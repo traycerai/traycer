@@ -2,7 +2,7 @@
  * A task session served by the artifact index lane, for suites whose
  * components ask `epic.index.*` questions.
  *
- *   const rig = createIndexLaneRig({ epicId, tabId });
+ *   const rig = createIndexLaneRig({ epicId, tabId, lane: true });
  *   renderHook(() => ..., { wrapper: rig.Wrapper });
  *   rig.lane.setIndexConfirmed(false); // the lane's `standing`
  *   rig.questions.answer("searchTitles", ...);
@@ -40,9 +40,11 @@ export interface IndexLaneRig {
   readonly Wrapper: (props: { readonly children: ReactNode }) => ReactNode;
 }
 
+/** `lane: false` is a task that reads its own artifacts: no index session opens. */
 export function createIndexLaneRig(args: {
   readonly epicId: string;
   readonly tabId: string;
+  readonly lane: boolean;
 }): IndexLaneRig {
   window.localStorage.clear();
   __getOpenEpicRegistryForTests().disposeAll();
@@ -52,7 +54,9 @@ export function createIndexLaneRig(args: {
   const queryClient = createAppQueryClient();
   const questions = createFakeEpicIndexQuestions(queryClient);
   setTestEpicSessionHostClientResolver(() => questions.hostClient);
-  setTestArtifactIndexLane(fakeArtifactIndexLaneSource(lane));
+  setTestArtifactIndexLane(
+    args.lane ? fakeArtifactIndexLaneSource(lane) : null,
+  );
   return {
     lane,
     questions,

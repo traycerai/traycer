@@ -936,6 +936,9 @@ export function createArtifactIndexSession(
       disposed = true;
       readSync.dispose();
       adapter.detach();
+      // Nothing a disposed session holds is confirmed any more: a reader
+      // that still holds it asks nothing of the computer.
+      update(unconfirmIndex);
       for (const pending of locates.values()) {
         pending.resolve({ kind: "cancelled" });
       }

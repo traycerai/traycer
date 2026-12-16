@@ -541,7 +541,6 @@ export function useMentionItems(params: UseMentionItemsParams): void {
     query: debouncedQuery,
     supportsArtifactIndex,
     requested: epicRequests.length > 0,
-    artifactsStep: isArtifactMentionStep(step),
   });
   const indexedArtifactEntries = indexedArtifacts.entries;
 
@@ -717,7 +716,11 @@ export function useMentionItems(params: UseMentionItemsParams): void {
       workspacePending: workspaceLoading,
       epicRequested: epicRequests.length > 0,
       epicPending: epicLoading,
-      indexPending: indexedArtifacts.loading,
+      indexPending: titleSearchHoldsLoading(
+        indexedArtifacts,
+        isArtifactMentionStep(step),
+        items.length,
+      ),
       githubPending: github.loading,
     });
 
@@ -741,6 +744,7 @@ export function useMentionItems(params: UseMentionItemsParams): void {
     refetchEpicMentions,
     epicFetching,
     titleSearch: indexedArtifacts.titleSearch,
+    titleSearchAsked: indexedArtifacts.asked,
   });
   const stepChrome = useMentionStepChrome({
     active,
@@ -875,6 +879,24 @@ function anySourcePending(input: SourcePendingInput): boolean {
   );
 }
 
+interface IndexedCurrentEpicArtifacts {
+  readonly entries: ReadonlyArray<EpicMentionArtifactSuggestion> | null;
+  /** Each entry's place in the answer, by row id. */
+  readonly ranks: ReadonlyMap<string, number>;
+  /** The search is asked: the task is read through the index lane and the step asks for its artifacts. */
+  readonly asked: boolean;
+  /**
+   * True while the search is asked and has no answer for this query: the
+   * serving computer has not answered, cannot yet (its index is not
+   * confirmed, or is loading), or failed. Which of this task's artifacts
+   * match is then unknown.
+   */
+  readonly unanswered: boolean;
+  /** Unanswered, and not because the search failed. */
+  readonly waiting: boolean;
+  readonly titleSearch: HostQueryResult<EpicIndexSearchTitlesResponse>;
+}
+
 /**
  * The current task's artifacts as mention suggestions, for a task read
  * through the index lane, which holds no artifact list: the serving
@@ -889,29 +911,7 @@ function useIndexedCurrentEpicArtifactEntries(args: {
   readonly query: string;
   readonly supportsArtifactIndex: boolean;
   readonly requested: boolean;
-  /** The picker is on the Artifacts step, whose list is this search's answer. */
-  readonly artifactsStep: boolean;
-}): {
-  readonly entries: ReadonlyArray<EpicMentionArtifactSuggestion> | null;
-  /** Each entry's place in the answer, by row id. */
-  readonly ranks: ReadonlyMap<string, number>;
-  /**
-   * True while the search is asked for and has no answer for this query:
-   * the serving computer has not answered, cannot yet (its index is not
-   * confirmed or is loading), or failed. Which of this task's artifacts
-   * match is then unknown.
-   */
-  readonly unanswered: boolean;
-  /**
-   * Whether the picker shows this search as loading: while its first answer
-   * is in flight, and on the Artifacts step until it has an answer or has
-   * failed, so that step never says nothing matched before the computer has
-   * looked. The root list shows its other rows meanwhile, with no spinner held
-   * for a computer that may take a while.
-   */
-  readonly loading: boolean;
-  readonly titleSearch: HostQueryResult<EpicIndexSearchTitlesResponse>;
-} {
+}): IndexedCurrentEpicArtifacts {
   const { handle, currentEpicId, supportsArtifactIndex } = args;
   const indexSession = useArtifactIndexSession();
   const sessionHostClient = useEpicSessionHostClient();
@@ -954,40 +954,63 @@ function useIndexedCurrentEpicArtifactEntries(args: {
         : new Map(entries.map((entry, index) => [entry.id, index])),
     [entries],
   );
-  const unanswered =
-    indexSession !== null &&
-    currentEpicId !== null &&
-    args.requested &&
-    answer?.kind !== "answer";
-  const loading =
-    titleSearch.isLoading ||
-    (args.artifactsStep && unanswered && titleSearch.error === null);
-  return { entries, ranks, unanswered, loading, titleSearch };
+  const asked =
+    indexSession !== null && currentEpicId !== null && args.requested;
+  const unanswered = asked && answer?.kind !== "answer";
+  return {
+    entries,
+    ranks,
+    asked,
+    unanswered,
+    waiting: unanswered && titleSearch.error === null,
+    titleSearch,
+  };
+}
+
+/**
+ * Whether this task's title search holds the menu as loading: while its
+ * first answer is in flight, and while it waits for an answer on the
+ * Artifacts step, whose list is its answer, or on a root list with no other
+ * row, which would otherwise say nothing matched. A root list with rows shows
+ * them, with no spinner held for a computer that may take a while.
+ */
+function titleSearchHoldsLoading(
+  indexed: IndexedCurrentEpicArtifacts,
+  artifactsStep: boolean,
+  rowCount: number,
+): boolean {
+  return (
+    indexed.titleSearch.isLoading ||
+    (indexed.waiting && (artifactsStep || rowCount === 0))
+  );
 }
 
 /**
  * The Artifacts step's refresh: the queries that list the artifacts, read
  * again. This task's artifacts come from the title search where it is asked,
- * so it is asked again too, under the same rule as the search itself.
+ * so it is asked again too, under the same rule as the search itself; where
+ * it is not asked, it is left alone.
  */
 function useArtifactRefresh(args: {
   readonly refetchEpicMentions: () => Promise<void>;
   readonly epicFetching: boolean;
   readonly titleSearch: HostQueryResult<EpicIndexSearchTitlesResponse>;
+  readonly titleSearchAsked: boolean;
 }): { readonly refetch: () => Promise<void>; readonly fetching: boolean } {
-  const { refetchEpicMentions, epicFetching, titleSearch } = args;
+  const { refetchEpicMentions, epicFetching, titleSearch, titleSearchAsked } =
+    args;
   const refetchTitleSearch = titleSearch.refetch;
-  // The cloud refetch re-reads the verdict at click time: the request list is
-  // a rendered fact, and a demotion between the render and the click would
-  // otherwise refetch the queries it still holds.
+  // The verdict is read again at click time: the request list is a rendered
+  // fact, and a demotion between the render and the click would otherwise
+  // refetch the queries it still holds. The title search is asked only beside
+  // the cloud's requests, so the same verdict gates it.
   const refetch = useCallback(async (): Promise<void> => {
+    if (!authorizesCloudCapability(useAuthStore.getState().status)) return;
     await Promise.all([
-      authorizesCloudCapability(useAuthStore.getState().status)
-        ? refetchEpicMentions()
-        : Promise.resolve(),
-      refetchTitleSearch(),
+      refetchEpicMentions(),
+      titleSearchAsked ? refetchTitleSearch() : undefined,
     ]);
-  }, [refetchEpicMentions, refetchTitleSearch]);
+  }, [refetchEpicMentions, refetchTitleSearch, titleSearchAsked]);
   return { refetch, fetching: epicFetching || titleSearch.isFetching };
 }
 

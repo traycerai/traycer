@@ -22,6 +22,8 @@ import {
   disposeIndexLaneRig,
   type IndexLaneRig,
 } from "@/lib/host/test-support/index-lane-session-rig";
+import { __getOpenEpicRegistryForTests } from "@/lib/registries/epic-session-registry";
+import type { ArtifactIndexSession } from "@/stores/epics/artifact-index/artifact-index-session";
 import { useArtifactIndexSession } from "@/stores/epics/artifact-index/artifact-index-session-context";
 
 vi.mock("@/lib/host", () => ({
@@ -112,7 +114,11 @@ function shownTitles(
 describe("an epic.index question's gate", () => {
   beforeEach(() => {
     vi.useFakeTimers();
-    rig = createIndexLaneRig({ epicId: EPIC_ID, tabId: "tab-index-question" });
+    rig = createIndexLaneRig({
+      epicId: EPIC_ID,
+      tabId: "tab-index-question",
+      lane: true,
+    });
   });
   afterEach(() => {
     cleanup();
@@ -123,6 +129,9 @@ describe("an epic.index question's gate", () => {
   describe.each(["notOpen", "loading"] as const)(
     "an `unavailable` answer (%s) while the lane stays confirmed",
     (reason) => {
+      // Only `loading` may already be stale when it arrives; `notOpen` waits
+      // for the lane's next confirmation.
+      const asks = reason === "loading" ? 2 : 1;
       it.each([
         {
           trigger: "a host recovery sweep",
@@ -155,18 +164,18 @@ describe("an epic.index question's gate", () => {
             await settle(0);
           },
         },
-      ])("is asked once more, and not again by $trigger", async ({ fire }) => {
+      ])("adds no request for $trigger", async ({ fire }) => {
         rig.questions.answer("searchTitles", { kind: "unavailable", reason });
         const view = mount(true);
         await settle(0);
         await settle(10_000);
 
-        expect(requestCount()).toBe(2);
+        expect(requestCount()).toBe(asks);
 
         await fire(view);
         await settle(FAR_PAST_ANY_RETRY_MS);
 
-        expect(requestCount()).toBe(2);
+        expect(requestCount()).toBe(asks);
       });
     },
   );
@@ -355,5 +364,127 @@ describe("an epic.index question's gate", () => {
     await settle(FAR_PAST_ANY_RETRY_MS);
 
     expect(fetchingFlags).not.toContain(true);
+  });
+
+  it("sends no recovery ask for a `loading` answer nobody wants, then exactly one when a reader wants it", async () => {
+    const held = rig.questions.holdNext("searchTitles");
+    const view = mount(true);
+    await settle(0);
+    view.rerender({ enabled: false });
+    held.release({ kind: "unavailable", reason: "loading" });
+    await settle(FAR_PAST_ANY_RETRY_MS);
+
+    expect(requestCount()).toBe(1);
+
+    rig.questions.answer("searchTitles", {
+      kind: "unavailable",
+      reason: "loading",
+    });
+    view.rerender({ enabled: true });
+    await settle(0);
+
+    expect(requestCount()).toBe(2);
+
+    createHostQueryInvalidator(rig.queryClient).invalidateHostScope(null, {
+      refetchActive: true,
+      recovery: "reconnect",
+    });
+    await settle(0);
+    await act(() => view.result.current.refetch());
+    await settle(FAR_PAST_ANY_RETRY_MS);
+
+    expect(requestCount()).toBe(2);
+  });
+
+  it("keeps an `unavailable` answer when its recovery ask fails, and sends nothing more", async () => {
+    rig.questions.answer("searchTitles", () => {
+      if (requestCount() > 1) throw new Error("the connection dropped");
+      return { kind: "unavailable", reason: "loading" };
+    });
+    const view = mount(true);
+    await settle(0);
+    await settle(FAR_PAST_ANY_RETRY_MS);
+    createHostQueryInvalidator(rig.queryClient).invalidateHostScope(null, {
+      refetchActive: true,
+      recovery: "reconnect",
+    });
+    await settle(FAR_PAST_ANY_RETRY_MS);
+
+    expect(requestCount()).toBe(2);
+    expect(view.result.current.data?.kind).toBe("unavailable");
+  });
+
+  it("asks a `notOpen` answer again only when the lane confirms the index anew", async () => {
+    rig.questions.answer("searchTitles", {
+      kind: "unavailable",
+      reason: "notOpen",
+    });
+    mount(true);
+    await settle(0);
+    await settle(FAR_PAST_ANY_RETRY_MS);
+
+    expect(requestCount()).toBe(1);
+
+    act(() => rig.lane.setIndexConfirmed(false));
+    await settle(0);
+    act(() => rig.lane.setIndexConfirmed(true));
+    await settle(FAR_PAST_ANY_RETRY_MS);
+
+    expect(requestCount()).toBe(2);
+  });
+
+  describe("a session opened again for the same task", () => {
+    function useSessionAndSearch(): {
+      readonly session: ArtifactIndexSession | null;
+      readonly search: HostQueryResult<EpicIndexSearchTitlesResponse>;
+    } {
+      return {
+        session: useArtifactIndexSession(),
+        search: useTitleSearch(true),
+      };
+    }
+
+    async function closeFirstSession(): Promise<ArtifactIndexSession> {
+      const first = renderHook(useSessionAndSearch, { wrapper: rig.Wrapper });
+      await settle(0);
+      const { session } = first.result.current;
+      if (session === null) throw new Error("the session did not open");
+      first.unmount();
+      __getOpenEpicRegistryForTests().disposeAll();
+      await settle(0);
+      return session;
+    }
+
+    it.each([
+      {
+        cached: "an `unavailable` answer",
+        first: { kind: "unavailable", reason: "notOpen" } as const,
+      },
+      { cached: "an answer", first: hitsFor(["Old"]) },
+    ])(
+      "asks afresh on its first confirmation, and shows neither the old session's cached $cached",
+      async ({ first }) => {
+        rig.questions.answer("searchTitles", first);
+        await closeFirstSession();
+
+        expect(requestCount()).toBe(1);
+
+        rig.questions.answer("searchTitles", hitsFor(["New"]));
+        const second = renderHook(useSessionAndSearch, {
+          wrapper: rig.Wrapper,
+        });
+        await settle(0);
+
+        expect(requestCount()).toBe(2);
+        expect(shownTitles(second.result.current.search.data)).toEqual(["New"]);
+      },
+    );
+
+    it("no longer reads as confirmed once disposed", async () => {
+      rig.questions.answer("searchTitles", hitsFor(["Old"]));
+      const session = await closeFirstSession();
+
+      expect(session.store.getState().indexConfirmed).toBe(false);
+    });
   });
 });
