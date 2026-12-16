@@ -21,10 +21,12 @@ it("keeps an authored sibling edit when two windows increment the same starting 
       { type: "paragraph", content: [{ type: "text", text: "shared base" }] },
     ],
   };
-  sender.composer.useComposerDraftStore
-    .getState()
-    .replaceDraft(address, baseContent, null);
-  sender.composer.recordComposerAuthoredEdit(address);
+  sender.composer.setAuthoredComposerSnapshot(
+    address,
+    target.hostId,
+    baseContent,
+    { from: 1, to: 1 },
+  );
   const { draftId } = sender.composer.readComposerDraftSnapshot(address);
   if (draftId === null) throw new Error("expected shared draft");
   await main.flush();
@@ -34,25 +36,34 @@ it("keeps an authored sibling edit when two windows increment the same starting 
   expect(sibling.composer.readComposerDraftSnapshot(address).content).toEqual(
     baseContent,
   );
-  sender.composer.useComposerDraftStore
-    .getState()
-    .replaceDraft(address, MESSAGE_CONTENT, null);
-  sender.composer.recordComposerAuthoredEdit(address);
+  sender.composer.setAuthoredComposerSnapshot(
+    address,
+    target.hostId,
+    MESSAGE_CONTENT,
+    { from: 1, to: 1 },
+  );
   await main.flush();
   const sentRevision =
     sender.composer.readComposerDraftSnapshot(address).revision;
   const messageId = dispatchCaptured(sender);
-  sibling.composer.useComposerDraftStore
-    .getState()
-    .replaceDraft(address, editedContent, null);
-  sibling.composer.recordComposerAuthoredEdit(address);
+  sibling.composer.setAuthoredComposerSnapshot(
+    address,
+    target.hostId,
+    editedContent,
+    { from: 1, to: 1 },
+  );
   expect(sibling.composer.readComposerDraftSnapshot(address)).toMatchObject({
-    draftId,
     content: editedContent,
     revision: sentRevision,
   });
+  const successor = sibling.composer.readComposerDraftSnapshot(address).draftId;
+  expect(successor).toEqual(expect.any(String));
+  expect(successor).not.toBe(draftId);
   await main.flush();
   const before = await openRenderer(main, ledger, "w3");
+  expect(before.composer.readComposerDraftSnapshot(address).draftId).toBe(
+    successor,
+  );
   expect(before.composer.readComposerDraftSnapshot(address).content).toEqual(
     editedContent,
   );
@@ -85,20 +96,24 @@ it("keeps an authored sibling edit when two windows increment the same starting 
 
 it("keeps another admitted payload when a window sends the older version it still shows", async () => {
   const { main, ledger, renderer: first } = await start();
-  first.composer.useComposerDraftStore
-    .getState()
-    .replaceDraft(address, MESSAGE_CONTENT, null);
-  first.composer.recordComposerAuthoredEdit(address);
+  first.composer.setAuthoredComposerSnapshot(
+    address,
+    target.hostId,
+    MESSAGE_CONTENT,
+    { from: 1, to: 1 },
+  );
   await main.flush();
 
   const release = parkComposerProjection(main, "w2");
   const sending = await openRenderer(main, ledger, "w2");
   const { draftId } = sending.composer.readComposerDraftSnapshot(address);
   if (draftId === null) throw new Error("expected the shared draft");
-  first.composer.useComposerDraftStore
-    .getState()
-    .replaceDraft(address, editedContent, null);
-  first.composer.recordComposerAuthoredEdit(address);
+  first.composer.setAuthoredComposerSnapshot(
+    address,
+    target.hostId,
+    editedContent,
+    { from: 1, to: 1 },
+  );
   await main.flush();
   expect(sending.composer.readComposerDraftSnapshot(address).content).toEqual(
     MESSAGE_CONTENT,
@@ -187,10 +202,12 @@ it("keeps a newer edit after Clear and refuses the previously taken host draft",
     }),
   ).toBe(false);
   await main.flush();
-  sibling.composer.useComposerDraftStore
-    .getState()
-    .replaceDraft(address, editedContent, null);
-  sibling.composer.recordComposerAuthoredEdit(address);
+  sibling.composer.setAuthoredComposerSnapshot(
+    address,
+    target.hostId,
+    editedContent,
+    { from: 1, to: 1 },
+  );
   await main.flush();
   const before = await openRenderer(main, ledger, "w3");
   const edited = before.composer.readComposerDraftSnapshot(address);

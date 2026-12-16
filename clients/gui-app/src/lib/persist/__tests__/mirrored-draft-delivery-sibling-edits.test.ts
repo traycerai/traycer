@@ -5,6 +5,7 @@ import {
   editedContent,
   mirroredDraft,
 } from "./mirrored-draft-delivery.fixture";
+import type { JsonContent } from "@traycer/protocol/common/registry";
 import { expect, it, vi } from "vitest";
 import { DesktopStateTestMain } from "./desktop-state-test-bridge";
 import { LandingSendsTestMain } from "./landing-sends-test-main";
@@ -49,10 +50,10 @@ it("publishes a live row again to a renderer opened while the retirement ledger 
 it("lets a sibling send the admitted original while keeping an unseen edit of its replica", async () => {
   const { main, ledger, renderer: editing } = await start();
   const store = editing.composer;
-  store.useComposerDraftStore
-    .getState()
-    .replaceDraft(address, MESSAGE_CONTENT, null);
-  store.recordComposerAuthoredEdit(address);
+  store.setAuthoredComposerSnapshot(address, target.hostId, MESSAGE_CONTENT, {
+    from: 1,
+    to: 1,
+  });
   const { draftId, generation } = store.readComposerDraftSnapshot(address);
   if (draftId === null) throw new Error("expected shared ID");
   store.composerDraftRememberSynced(draftId, 1, generation, target.hostId);
@@ -122,7 +123,7 @@ it("lets a sibling send the admitted original while keeping an unseen edit of it
   expect(replacement.content).toEqual(editedContent);
 });
 
-it.each(["caret movement", "authored edit"])(
+it.each(["caret movement", "authored edit", "paste with a lost reply"])(
   "requires authorship before a late %s creates a successor",
   async (change) => {
     const { main, ledger, renderer: stale } = await start();
@@ -161,7 +162,7 @@ it.each(["caret movement", "authored edit"])(
       },
     });
     expect(ledger.store.retiredState(draftId)).toBe("retired");
-    const lateContent = {
+    let lateContent: JsonContent = {
       type: "doc",
       content: [
         {
@@ -173,6 +174,36 @@ it.each(["caret movement", "authored edit"])(
     const store = stale.composer.useComposerDraftStore.getState();
     if (change === "caret movement") {
       store.setSelection(address, { from: 2, to: 2 }, target.hostId);
+    } else if (change === "paste with a lost reply") {
+      ledger.loseNextReply("w1", "author-composer-draft");
+      stale.composer.setAuthoredComposerSnapshot(
+        address,
+        target.hostId,
+        {
+          type: "doc",
+          content: [
+            {
+              type: "paragraph",
+              content: [
+                { type: "imageAttachment", attrs: { b64content: "pending" } },
+              ],
+            },
+          ],
+        },
+        { from: 1, to: 1 },
+      );
+      lateContent = {
+        type: "doc",
+        content: [
+          {
+            type: "paragraph",
+            content: [
+              { type: "imageAttachment", attrs: { hash: "a".repeat(64) } },
+            ],
+          },
+        ],
+      };
+      store.setSnapshot(address, lateContent, { from: 1, to: 1 });
     } else {
       stale.composer.setAuthoredComposerSnapshot(
         address,

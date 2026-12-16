@@ -109,7 +109,7 @@ describe("pending sandbox sends across registered account sign-out", () => {
       const landing = await import("@/stores/home/landing-draft-store");
       const { useLandingDraftStore } = landing;
       const {
-        recordComposerAuthoredEdit,
+        setAuthoredComposerSnapshot,
         readComposerDraftSnapshot,
         useComposerDraftStore,
       } = await import("@/stores/composer/composer-draft-store");
@@ -155,10 +155,12 @@ describe("pending sandbox sends across registered account sign-out", () => {
             },
           ],
         };
-        useComposerDraftStore
-          .getState()
-          .replaceDraft(draftAddress, messageContent, null);
-        recordComposerAuthoredEdit(draftAddress);
+        setAuthoredComposerSnapshot(
+          draftAddress,
+          fixture.SANDBOX_HOST,
+          messageContent,
+          { from: 1, to: 1 },
+        );
         await pair.main.service.flush();
         const savedDraft = readComposerDraftSnapshot(draftAddress);
         const draftId = requiredValue(

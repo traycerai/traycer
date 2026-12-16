@@ -15,6 +15,7 @@ import { chatDraftKey } from "@/lib/drafts/chat-draft-address";
 import { openChatWithMainAuth } from "./chat-draft-send-recovery.fixture";
 import {
   address,
+  target,
   createMirroredDraftDeliveryHarness,
   type Renderer,
 } from "./mirrored-draft-delivery-test-support";
@@ -32,10 +33,12 @@ function doc(text: string): JsonContent {
 
 /** One typed character, as the chat composer reports it. */
 function typeCharacter(renderer: Renderer, text: string): void {
-  renderer.composer.useComposerDraftStore
-    .getState()
-    .setSnapshot(address, doc(text), null);
-  renderer.composer.recordComposerAuthoredEdit(address);
+  renderer.composer.setAuthoredComposerSnapshot(
+    address,
+    target.hostId,
+    doc(text),
+    { from: 1, to: 1 },
+  );
 }
 
 interface EditReply {
@@ -394,10 +397,12 @@ it("keeps the record's row order when a read mixes the rows the window holds wit
   // The rows alternate between the windows, so the record's order is a, b, c, d.
   for (const [index, chat] of chats.entries()) {
     const window = index % 2 === 0 ? editing : sibling;
-    window.composer.useComposerDraftStore
-      .getState()
-      .setSnapshot(chat, doc(chat.chatId), null);
-    window.composer.recordComposerAuthoredEdit(chat);
+    window.composer.setAuthoredComposerSnapshot(
+      chat,
+      target.hostId,
+      doc(chat.chatId),
+      { from: 1, to: 1 },
+    );
     await main.flush();
   }
   const keys = chats.map(chatDraftKey);
@@ -407,10 +412,12 @@ it("keeps the record's row order when a read mixes the rows the window holds wit
 
   // Row c changes in the other window: the sibling decodes it between the
   // rows it holds.
-  editing.composer.useComposerDraftStore
-    .getState()
-    .setSnapshot(chats[2], doc("c edited"), null);
-  editing.composer.recordComposerAuthoredEdit(chats[2]);
+  editing.composer.setAuthoredComposerSnapshot(
+    chats[2],
+    target.hostId,
+    doc("c edited"),
+    { from: 1, to: 1 },
+  );
   await answered();
   await main.flush();
 

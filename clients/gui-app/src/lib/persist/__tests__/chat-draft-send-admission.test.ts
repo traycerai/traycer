@@ -5,6 +5,7 @@ import {
 } from "@/lib/sandboxes/__tests__/pending-send-fixtures";
 import {
   address,
+  target,
   base,
   createMirroredDraftDeliveryHarness,
   dispatchCaptured,
@@ -22,10 +23,12 @@ it("admits an edit and sends once while the same account is unverified, then res
   const { useAuthStore } = await import("@/stores/auth/auth-store");
   useAuthStore.setState({ status: "unverified" });
 
-  renderer.composer.useComposerDraftStore
-    .getState()
-    .replaceDraft(address, MESSAGE_CONTENT, null);
-  renderer.composer.recordComposerAuthoredEdit(address);
+  renderer.composer.setAuthoredComposerSnapshot(
+    address,
+    target.hostId,
+    MESSAGE_CONTENT,
+    { from: 1, to: 1 },
+  );
   const original = renderer.composer.readComposerDraftSnapshot(address);
   expect(original.draftEditId).toEqual(expect.any(String));
   await main.flush();
@@ -76,7 +79,12 @@ it.each(["signed-in", "unverified", "signing-in", "signed-out"])(
         main.setSignedOut();
         break;
     }
-    renderer.composer.recordComposerAuthoredEdit(address);
+    renderer.composer.setAuthoredComposerSnapshot(
+      address,
+      target.hostId,
+      MESSAGE_CONTENT,
+      { from: 1, to: 1 },
+    );
     expect(
       renderer.composer.readComposerDraftSnapshot(address).draftEditId,
     ).toBeUndefined();

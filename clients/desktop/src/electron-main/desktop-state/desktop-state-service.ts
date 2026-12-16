@@ -1425,10 +1425,10 @@ export class DesktopStateService {
       operation !== undefined && isAccountPreferenceOperation(operation)
         ? record
         : this.migrated(unit, record, edit.version);
-    const remaps: DraftRemapWrite[] = [];
+    const pendingWrites: PendingComposerWrite[] = [];
     const outcome = preferenceEditOutcome(
       live,
-      this.admitMirroredDraftEdits(unit, live, edit, remaps),
+      this.admitMirroredDraftEdits(unit, live, edit, pendingWrites),
     );
     if (
       outcome.kind === "applied" &&
@@ -1436,15 +1436,15 @@ export class DesktopStateService {
     ) {
       return { kind: "refused", reason: "invalid-record" };
     }
-    // Each image may complete in a separate write. Advance the remapped
+    // Each image may complete in a separate write. Advance the pending
     // editor's comparison only when its own row was actually accepted.
-    if (outcome.kind === "applied" && remaps.length > 0) {
+    if (outcome.kind === "applied" && pendingWrites.length > 0) {
       const state = asRecordValue(outcome.record.state ?? null);
       const rows = asRecordValue(state?.drafts ?? null);
-      for (const { key, slot, row, content } of remaps) {
+      for (const { key, slot, row, submitted } of pendingWrites) {
         if (rows?.[key] !== row) continue;
         const id = draftTakeSlotKey({ kind: "chat-composer", key });
-        this.draftTakeSlots.set(id, { ...slot, lastRemapContent: content });
+        this.draftTakeSlots.set(id, { ...slot, lastPendingRow: submitted });
       }
     }
     return outcome.kind === "applied" && jsonValuesEqual(outcome.record, record)
@@ -4700,7 +4700,7 @@ export class DesktopStateService {
     unit: RecordUnit,
     record: DesktopStateRecordValue | null,
     edit: PreferenceEdit,
-    remaps: DraftRemapWrite[],
+    pendingWrites: PendingComposerWrite[],
   ): PreferenceEdit {
     const collection = mirroredDraftField(unit);
     const retirements = this.landingStagingRetirements;
@@ -4726,16 +4726,18 @@ export class DesktopStateService {
         // A row with no id: a host delete's clear, or a sent draft's detach.
         const written = row ?? parseMirroredDraftRow(field.value);
         if (written === null) return [field];
-        if (row !== null && retirements.retiredState(row.draftId) === "retired")
-          return [];
         const kind =
           unit.route.file === "new-conversation-drafts"
             ? "new-chat"
             : unit.route.file === "composer-drafts-by-task"
               ? "chat-composer"
               : null;
-        if (kind === null) return [field];
-        const slot = this.draftTakeSlots.get(draftTakeSlotKey({ kind, key }));
+        const slot =
+          kind === null
+            ? undefined
+            : this.draftTakeSlots.get(draftTakeSlotKey({ kind, key }));
+        // A sibling Send can retire the input ID. Only an exact pending
+        // edit can resolve onto its successor, which must itself be live.
         if (
           kind === "chat-composer" &&
           typeof written.pendingComposerEditId === "string"
@@ -4750,13 +4752,14 @@ export class DesktopStateService {
           const value = JSON.stringify(resolved);
           if (
             slot?.inputId !== undefined &&
-            slot.inputId !== slot.draftId &&
             slot.editId === written.pendingComposerEditId &&
             !this.pendingDraftSlots.has(draftTakeSlotKey({ kind, key }))
           )
-            remaps.push({ key, slot, row: value, content: resolved.content });
+            pendingWrites.push({ key, slot, row: value, submitted: written });
           return [{ ...field, value }];
         }
+        if (row !== null && retirements.retiredState(row.draftId) === "retired")
+          return [];
         if (slot === undefined) return [field];
         // Any row, one without an id included, stands only on the latest edit
         // main admitted for the address: a window that has not seen it cannot
@@ -5116,11 +5119,11 @@ function mirroredComposerChatId(
 }
 
 interface AdmittedSlot extends DraftTakeSlot {
-  readonly lastRemapContent?: unknown;
+  readonly lastPendingRow?: Readonly<Record<string, unknown>>;
 }
 
-interface DraftRemapWrite {
-  readonly content: unknown;
+interface PendingComposerWrite {
+  readonly submitted: Readonly<Record<string, unknown>>;
   readonly key: string;
   readonly slot: DraftTakeSlot;
   readonly row: string;
@@ -5146,34 +5149,37 @@ function resolvePendingComposerWrite(
       (slot.editId === null || slot.editId === row.draftEditId)
       ? row
       : null;
-  if (slot.draftId === slot.inputId)
-    return { ...row, draftEditId: slot.editId };
-  const original = parseMirroredDraftRow(slot.row);
+  const original = slot.lastPendingRow ?? parseMirroredDraftRow(slot.row);
   if (
     original === null ||
     current === null ||
     current.draftEditId !== slot.editId ||
-    !jsonValuesEqual(current.content, slot.lastRemapContent ?? original.content)
+    current.draftId !== slot.draftId ||
+    !jsonValuesEqual(current.content, original.content)
   )
     return null;
-  const moved = confirmed
-    ? row
-    : parseMirroredDraftRow(
-        moveDraftPayload(row, slot.draftId, "chat-composer"),
-      );
+  const moved =
+    confirmed || slot.draftId === row.draftId
+      ? row
+      : parseMirroredDraftRow(
+          moveDraftPayload(row, slot.draftId, "chat-composer"),
+        );
   if (moved === null) return null;
-  return {
-    ...moved,
-    draftEditId: slot.editId,
-    chatTitle:
-      current.chatTitle === original.chatTitle
-        ? moved.chatTitle
-        : current.chatTitle,
-    epicTitle:
-      current.epicTitle === original.epicTitle
-        ? moved.epicTitle
-        : current.epicTitle,
-  };
+  // A sibling may have updated the annotation strip, titles or mirror
+  // state without editing the document. Carry only this editor's changes
+  // across that update and preserve the revision increment of each writer.
+  const merged: Record<string, unknown> = { ...current };
+  for (const [key, value] of Object.entries(moved)) {
+    if (jsonValuesEqual(current[key], original[key])) merged[key] = value;
+  }
+  if (
+    typeof current.revision === "number" &&
+    typeof original.revision === "number" &&
+    typeof moved.revision === "number"
+  )
+    merged.revision =
+      current.revision + Math.max(0, moved.revision - original.revision);
+  return { ...merged, draftEditId: slot.editId };
 }
 
 type SerializedMirroredDraftRow = Readonly<Record<string, unknown>> & {

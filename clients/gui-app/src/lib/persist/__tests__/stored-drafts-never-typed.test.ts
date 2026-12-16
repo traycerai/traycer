@@ -1,3 +1,4 @@
+import { createStubBrowserAnnotationPayloadFor } from "@/lib/browser-view/annotation/__tests__/browser-annotation-fixtures";
 import { readFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { act, cleanup, render } from "@testing-library/react";
@@ -571,14 +572,20 @@ it.each(["text", "pending image"])(
   },
 );
 
-async function holdFirstRemap(content: JsonContent, loseReply: boolean) {
+async function holdFirstRemap(
+  content: JsonContent,
+  loseReply: boolean,
+  lease: boolean,
+) {
   const { main, ledger } = await launchOverSeededFile(
     {
       drafts: {},
       pendingSubmittedDraftDeletes: NO_FENCES,
-      draftSlotsByAddress: {
-        [key(identity.chatId)]: { draftId: "successor", used: false },
-      },
+      draftSlotsByAddress: !lease
+        ? NO_FENCES
+        : {
+            [key(identity.chatId)]: { draftId: "successor", used: false },
+          },
     },
     null,
   );
@@ -609,22 +616,72 @@ async function holdFirstRemap(content: JsonContent, loseReply: boolean) {
   };
 }
 
-it("takes a sibling quote carrying the same edit stamp as a coalesced remap", async () => {
+it.each([true, false])(
+  "takes a sibling quote after pending authorship (leased %s)",
+  async (lease) => {
+    const { main, editor, ledger, release } = await holdFirstRemap(
+      typedDocument("typed"),
+      !lease,
+      lease,
+    );
+    const sibling = await harness.openRenderer(main, ledger, "w3");
+    const original = sibling.composer.readComposerDraftSnapshot(address);
+    if (lease) expect(original.draftId).toBe("successor");
+    expect(original.draftEditId).toEqual(expect.any(String));
+    const quoted = typedDocument("typed with a quote");
+    sibling.composer.useComposerDraftStore
+      .getState()
+      .replaceDraft(address, quoted, null);
+    expect(
+      sibling.composer.readComposerDraftSnapshot(address).draftEditId,
+    ).toBe(original.draftEditId);
+    await main.flush();
+    editor.composer.useComposerDraftStore
+      .getState()
+      .setSelection(address, { from: 1, to: 1 }, identity.hostId);
+    await main.flush();
+    await release();
+    const reopened = await harness.openRenderer(main, ledger, "w4");
+    expect(
+      reopened.composer.readComposerDraftSnapshot(address).content,
+    ).toEqual(quoted);
+    expect(editor.composer.readComposerDraftSnapshot(address)).toMatchObject({
+      draftId: original.draftId,
+      content: quoted,
+    });
+  },
+);
+
+it("retains an unseen browser annotation when the remapped editor moves its caret", async () => {
   const { main, editor, ledger, release } = await holdFirstRemap(
     typedDocument("typed"),
     false,
+    true,
   );
-  const sibling = await harness.openRenderer(main, ledger, "w3");
-  const original = sibling.composer.readComposerDraftSnapshot(address);
-  expect(original.draftId).toBe("successor");
-  expect(original.draftEditId).toEqual(expect.any(String));
-  const quoted = typedDocument("typed with a quote");
-  sibling.composer.useComposerDraftStore
-    .getState()
-    .replaceDraft(address, quoted, null);
-  expect(sibling.composer.readComposerDraftSnapshot(address).draftEditId).toBe(
-    original.draftEditId,
-  );
+  const { composer } = await harness.openRenderer(main, ledger, "w3");
+  const { payload } = createStubBrowserAnnotationPayloadFor({
+    annotationId: "recovered-browser-annotation",
+    tabId: "browser-tab",
+    sessionId: "browser-session",
+    comment: "Check the marked region",
+  });
+  composer.useComposerDraftStore.getState().addBrowserAnnotation(address, {
+    ...payload,
+    kind: "browser-annotation",
+    source: {
+      kind: "browser",
+      tabId: payload.tabId,
+      sessionId: payload.sessionId,
+      origin: payload.origin,
+      pageUrl: payload.pageUrl,
+      pageTitle: payload.pageTitle,
+    },
+    imageHash: "a".repeat(64),
+    imageFileName: "annotation.png",
+  });
+  const { browserAnnotations, revision } =
+    composer.readComposerDraftSnapshot(address);
+  expect(browserAnnotations).toHaveLength(1);
   await main.flush();
   editor.composer.useComposerDraftStore
     .getState()
@@ -632,13 +689,12 @@ it("takes a sibling quote carrying the same edit stamp as a coalesced remap", as
   await main.flush();
   await release();
   const reopened = await harness.openRenderer(main, ledger, "w4");
-  expect(reopened.composer.readComposerDraftSnapshot(address).content).toEqual(
-    quoted,
-  );
-  expect(editor.composer.readComposerDraftSnapshot(address)).toMatchObject({
-    draftId: "successor",
-    content: quoted,
-  });
+  for (const who of [editor, reopened]) {
+    expect(who.composer.readComposerDraftSnapshot(address)).toMatchObject({
+      browserAnnotations,
+      revision,
+    });
+  }
 });
 
 function imageDocument(attrs: Record<string, string>): JsonContent {
@@ -661,6 +717,7 @@ it("keeps the live paste when a sibling titles the remapped draft", async () => 
   const { main, editor, ledger, release } = await holdFirstRemap(
     content,
     false,
+    true,
   );
   const { resetEpoch } = editor.composer.readComposerDraftSnapshot(address);
   const sibling = await harness.openRenderer(main, ledger, "w3");
@@ -684,6 +741,7 @@ it.each([false, true])(
     const { main, editor, ledger, release } = await holdFirstRemap(
       imageDocument({ b64content: "pending-image" }),
       lost,
+      true,
     );
     const content = imageDocument({ hash: "a".repeat(64) });
     editor.composer.useComposerDraftStore
@@ -718,6 +776,7 @@ it.each([false, true])(
     const { main, editor, ledger, release } = await holdFirstRemap(
       paste(0),
       lost,
+      true,
     );
     const sibling = await harness.openRenderer(main, ledger, "w4");
     sibling.composer.useComposerDraftStore

@@ -14,7 +14,7 @@ import { Editor } from "@tiptap/core";
 
 import {
   composerDraftRememberSynced,
-  recordComposerAuthoredEdit,
+  setAuthoredComposerSnapshot,
   readComposerDraftSnapshot,
   useComposerDraftStore,
 } from "@/stores/composer/composer-draft-store";
@@ -901,10 +901,10 @@ describe("same-owner host refresh while the restored edit is provisional", () =>
     // draft store. The live control above establishes the normal rule: a
     // dirty local document wins over this newer same-owner refresh.
     act(() => {
-      useComposerDraftStore
-        .getState()
-        .setSnapshot(address, fixture.handle.getJSON(), { from: 12, to: 12 });
-      recordComposerAuthoredEdit(address);
+      setAuthoredComposerSnapshot(address, "host-1", fixture.handle.getJSON(), {
+        from: 12,
+        to: 12,
+      });
     });
 
     const confirmed = readComposerDraftSnapshot(address);

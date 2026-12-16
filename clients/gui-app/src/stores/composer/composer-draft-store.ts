@@ -1,5 +1,4 @@
 import {
-  authoredDesktopDraft,
   authorComposerSnapshot,
   desktopDraftTakeSource,
   releaseDeletedDraftSlot,
@@ -895,24 +894,6 @@ export function composerDraftTakeSource(address: ChatDraftAddress) {
     draft.draftId,
     row,
   );
-}
-
-export function recordComposerAuthoredEdit(address: ChatDraftAddress): void {
-  const key = chatDraftKey(address);
-  const draft = readComposerDraftSnapshot(address);
-  const { returnedDraftDeliveries: _debts, ...row } = persistedDraftRow(draft);
-  const draftEditId = authoredDesktopDraft(
-    { kind: "chat-composer", key },
-    draft.draftId,
-    row,
-  );
-  if (draftEditId !== null)
-    useComposerDraftStore.setState((state) => ({
-      drafts: {
-        ...state.drafts,
-        [key]: { ...draft, draftEditId },
-      },
-    }));
 }
 
 function persistedDraftRow(draft: DraftState): DraftState {
