@@ -1,4 +1,5 @@
-import { act, cleanup, render } from "@testing-library/react";
+import { act, cleanup, render, renderHook } from "@testing-library/react";
+import type { ReactNode } from "react";
 import { afterEach, describe, expect, it } from "vitest";
 import {
   recordNegotiatedHostMethods,
@@ -19,7 +20,9 @@ import {
   clearNewTaskBots,
   isNewTaskBotPending,
   noteNewTaskBot,
+  retireNewTaskBotsOf,
 } from "@/lib/bots-in-tasks/new-task-bot";
+import { useChatPowers } from "@/lib/bots-in-tasks/use-chat-powers";
 import { BASE_COMPUTER_METHODS } from "@/lib/bots-in-tasks/test-support/negotiated-methods";
 import {
   __getOpenEpicRegistryForTests,
@@ -164,6 +167,51 @@ describe("useIsCourierChat", () => {
       );
       return { handle, container: rendered.container };
     }
+
+    it("updates the conversation and powers only for its own first chat", () => {
+      warmEpic(EPIC_ID, []);
+      const handle = __getOpenEpicRegistryForTests().peek(EPIC_ID);
+      if (handle === null) throw new Error(`${EPIC_ID} is not warm`);
+      handleHostIds.set(handle, HOST);
+      const wrapper = ({ children }: { children: ReactNode }) => (
+        <EpicSessionContext value={handle}>{children}</EpicSessionContext>
+      );
+      // Mount separately so one reader's update cannot refresh the other.
+      const conversation = renderHook(
+        () => ({ value: useIsCourierChat(CHAT) }),
+        {
+          wrapper,
+        },
+      ).result;
+      const powers = renderHook(() => ({ value: useChatPowers(CHAT, HOST) }), {
+        wrapper,
+      }).result;
+      const initialConversation = conversation.current;
+      const initialPowers = powers.current;
+      expect(initialConversation.value).toBe(false);
+      expect(initialPowers.value).toBe("unknown");
+
+      function expectIdle() {
+        expect(conversation.current).toBe(initialConversation);
+        expect(powers.current).toBe(initialPowers);
+      }
+
+      act(() => noteNewTaskBot(HOST, "another-task", CHAT));
+      expectIdle();
+      act(() => retireNewTaskBotsOf("another-task"));
+      expectIdle();
+      act(() => noteNewTaskBot("another-host", EPIC_ID, CHAT));
+      expectIdle();
+      act(() => noteNewTaskBot(HOST, EPIC_ID, "another-chat"));
+      expectIdle();
+
+      act(() => noteNewTaskBot(HOST, EPIC_ID, CHAT));
+      expect(conversation.current.value).toBe(true);
+      expect(powers.current.value).toBe("full");
+      act(() => clearNewTaskBots());
+      expect(conversation.current.value).toBe(false);
+      expect(powers.current.value).toBe("unknown");
+    });
 
     it("opens a new task bot noted for (host, task, chat) as a conversation, but keeps another host or another task classic", () => {
       noteNewTaskBot(HOST, EPIC_ID, CHAT);
