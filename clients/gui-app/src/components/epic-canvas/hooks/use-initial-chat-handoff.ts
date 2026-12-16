@@ -42,6 +42,7 @@ import {
   chatTitleKind,
   type ChatTitleKind,
 } from "@/lib/bots-in-tasks/chat-title-kind";
+import { useUnlistedTaskBot } from "@/lib/bots-in-tasks/new-task-bot";
 import { taskChatCensus } from "@/lib/bots-in-tasks/task-chat-census";
 import { useMaybeOpenEpicHandle } from "@/providers/use-open-epic-handle";
 import { useMaybeEpicStore } from "@/hooks/use-epic-store";
@@ -96,6 +97,7 @@ export function useInitialChatHandoff(epicId: string, tabId: string): void {
     [canvasHostId, epicId, userId],
   );
   const sessionReady = useMaybeOpenEpicHandle() !== null;
+  const unlistedBot = useUnlistedTaskBot(canvasHostId, epicId);
   const handoff = useInitialChatHandoffStore((state) => {
     return sessionReady
       ? selectInitialChatHandoff(state, scope)
@@ -265,6 +267,13 @@ export function useInitialChatHandoff(epicId: string, tabId: string): void {
   // on whether the projection has caught up. Single effect so the mark and
   // its inverse can never race within the same commit.
   useLayoutEffect(() => {
+    // A successful folded send can be consumed before the independent
+    // bot list arrives. Keep that tile exempt from the deletion sweep.
+    if (
+      handoffChatId === null &&
+      unlistedBot?.chatId === markedChatIdRef.current
+    )
+      return;
     runCanvasHandoffTransition({
       tileHostId: handoffTileHostId,
       handoffChatId,
@@ -297,6 +306,7 @@ export function useInitialChatHandoff(epicId: string, tabId: string): void {
     projectedChatTitleKind,
     scope,
     unmarkArtifactPendingCreate,
+    unlistedBot,
     tabId,
   ]);
 }

@@ -61,10 +61,7 @@ import {
   useComposerHashPaste,
 } from "@/hooks/composer/use-composer-paste";
 import { useTypedPathsReach } from "@/hooks/composer/use-typed-paths-reach";
-import {
-  contentHasInput,
-  contentIsSubmittable,
-} from "@/lib/composer/composer-content";
+import { contentIsSubmittable } from "@/lib/composer/composer-content";
 import { settleFileNodeInContent } from "@/lib/composer/file-attachments";
 import type { FileNodeSettle } from "@/lib/composer/file-attachment-upload";
 import {
@@ -168,7 +165,6 @@ import {
   type ComposerPickerStore,
 } from "./picker/composer-picker-store";
 import { TextOnlyBoxContext } from "./text-only-box-context";
-import { draftWithBoxBelow } from "./draft-with-box-below";
 import {
   useTextOnlyAllowList,
   type TextOnlyAllowListProps,
@@ -981,7 +977,6 @@ function ChatComposerImpl(props: ChatComposerProps) {
     submittable: unsentSubmittable,
     noteEdit: noteUnsentEdit,
     noteSelection: noteUnsentSelection,
-    held: heldUnsentDraft,
   } = useUnsentDraftBox(restoredDraft, initialContent, initialSelection);
   // Text typed while the window was starting, when this composer is in the
   // tile the window restored. It goes into the draft as it is now: one that
@@ -1279,28 +1274,6 @@ function ChatComposerImpl(props: ChatComposerProps) {
     address: draftAddress,
     tabHostId,
   });
-  // The Send was answered: the box that took text only joins the chat's
-  // stored draft, the one merge there is. The draft keeps the box's text below
-  // what it held, once, and the caret where the person left it in that text.
-  // The box shows the draft as it starts to follow it (`useChatComposerDraft`);
-  // with nothing typed, the draft as it is.
-  const joinStoredDraft = useCallback((): void => {
-    // Suspense can replace the editor between the last edit and the
-    // answer. Join the held document before the next editor reads it.
-    pickerStore.getState().setTextOnly(false);
-    const { content: typed, selection } = heldUnsentDraft();
-    if (typed === null || !contentHasInput(typed)) return;
-    const joined = draftWithBoxBelow(
-      readComposerDraftSnapshot(draftAddress).content,
-      typed,
-      selection,
-    );
-    authority.noteEdit();
-    useComposerDraftStore
-      .getState()
-      .setSnapshot(draftAddress, joined.content, joined.selection);
-    recordComposerAuthoredEdit(draftAddress);
-  }, [authority, draftAddress, heldUnsentDraft, pickerStore]);
   useLayoutEffect(
     () =>
       restoredDraft?.onConfirmation?.(() => {
@@ -1311,7 +1284,9 @@ function ChatComposerImpl(props: ChatComposerProps) {
         const edit = pendingEdit.current;
         pendingEdit.current = null;
         if (restoredDraft.unsent !== undefined) {
-          joinStoredDraft();
+          // The task owner has already saved the held text and caret,
+          // even if the editor was absent when the answer arrived.
+          pickerStore.getState().setTextOnly(false);
           return;
         }
         const editor = editorRef.current;
@@ -1329,7 +1304,7 @@ function ChatComposerImpl(props: ChatComposerProps) {
           .setSnapshot(draftAddress, editor.getJSON(), edit.selection);
         recordComposerAuthoredEdit(draftAddress);
       }),
-    [authority, draftAddress, joinStoredDraft, restoredDraft],
+    [authority, draftAddress, pickerStore, restoredDraft],
   );
   // The first edit of a draft this host does not own forks it underneath
   // (a fresh id, same content) before the keystroke lands; the editor is
@@ -1898,10 +1873,6 @@ function useUnsentDraftBox(
   readonly submittable: boolean;
   readonly noteEdit: (content: JsonContent, selection: DraftSelection) => void;
   readonly noteSelection: (selection: DraftSelection) => void;
-  readonly held: () => {
-    readonly content: JsonContent | null;
-    readonly selection: DraftSelection | null;
-  };
 } {
   const unsent = restoredDraft?.unsent;
   const [start] = useState(() =>
@@ -1909,8 +1880,6 @@ function useUnsentDraftBox(
       ? null
       : { content: unsent.start, selection: unsent.startSelection },
   );
-  const contentRef = useRef(start?.content ?? null);
-  const selectionRef = useRef(start?.selection ?? null);
   const [submittable, setSubmittable] = useState(
     () =>
       start !== null &&
@@ -1920,7 +1889,6 @@ function useUnsentDraftBox(
   const noteSelection = useCallback(
     (selection: DraftSelection): void => {
       if (unsent === undefined) return;
-      selectionRef.current = selection;
       unsent.holdSelection(selection);
     },
     [unsent],
@@ -1928,19 +1896,11 @@ function useUnsentDraftBox(
   const noteEdit = useCallback(
     (content: JsonContent, selection: DraftSelection): void => {
       if (unsent === undefined) return;
-      contentRef.current = content;
       unsent.hold(content);
       noteSelection(selection);
       setSubmittable(contentIsSubmittable(content));
     },
     [noteSelection, unsent],
-  );
-  const held = useCallback(
-    () => ({
-      content: contentRef.current,
-      selection: selectionRef.current,
-    }),
-    [],
   );
   // An unsent box shows this window's text only: a draft another window
   // stored for the chat joins it above when the Send is answered.
@@ -1951,7 +1911,6 @@ function useUnsentDraftBox(
       submittable: false,
       noteEdit,
       noteSelection,
-      held,
     };
   return {
     editorStart: start.content ?? EMPTY_COMPOSER_DRAFT.content,
@@ -1959,7 +1918,6 @@ function useUnsentDraftBox(
     submittable: unsent !== undefined && submittable,
     noteEdit,
     noteSelection,
-    held,
   };
 }
 

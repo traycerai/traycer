@@ -122,6 +122,7 @@ describe("PendingTask's reserved task", () => {
     expect(pending.begin(beginInput(content))).toBe(true);
     const ids = reservedIds();
     expect(useEpicCanvasStore.getState().tabsById[ids.tabId]).toBeDefined();
+    useEpicCanvasStore.getState().markArtifactPendingCreate(ids.chatId);
     const scope = {
       hostId: HOST_ID,
       userId: SENDING_USER_ID,
@@ -142,6 +143,7 @@ describe("PendingTask's reserved task", () => {
     const canvas = useEpicCanvasStore.getState();
     expect(canvas.tabsById[ids.tabId]).toBeUndefined();
     expect(canvas.canvasByTabId[ids.tabId]).toBeUndefined();
+    expect(canvas.pendingCreateArtifactIds.has(ids.chatId)).toBe(false);
     expect(
       selectInitialChatHandoff(useInitialChatHandoffStore.getState(), scope),
     ).toBeNull();
@@ -180,10 +182,13 @@ describe("PendingTask's reserved task", () => {
   });
 
   it("names a sending draft's header tab as the untitled task", async () => {
-    installTabSyncCoordinator({ readyPromise: Promise.resolve() });
+    const ready = Promise.withResolvers<void>();
+    installTabSyncCoordinator({ readyPromise: ready.promise });
     onTestFinished(__resetTabSyncCoordinatorForTesting);
-    await Promise.resolve();
-    await Promise.resolve();
+    // The coordinator's own continuation on this promise was registered at
+    // install, so it has run by the time this one does.
+    ready.resolve();
+    await ready.promise;
     const id = useLandingDraftStore.getState().createDraft(null);
     draftId = id;
     pending = new PendingTask(id, () => undefined);
@@ -196,6 +201,23 @@ describe("PendingTask's reserved task", () => {
     pending.begin(beginInput(text("hello")));
 
     expect(nameOf()).toBe(UNTITLED_EPIC_TITLE);
+  });
+
+  it("drops the adopted reservation when its tab is closed before its route shows it", () => {
+    const content = text("hello");
+    expect(pending.begin(beginInput(content))).toBe(true);
+    const ids = reservedIds();
+    const draftAttempt = sendingAttempt(draftId, content);
+    pending.attach(draftAttempt, HOST_ID);
+    const landed = pending.landed(draftAttempt);
+    if (landed === null) throw new Error("expected the reserved tab");
+    useEpicCanvasStore.getState().adoptReservedEpicTab(landed.tab);
+    pending.settleLanded();
+    expect(taskReservationsSnapshot().get(draftId)?.state).toBe("adopted");
+
+    useEpicCanvasStore.getState().closeTab(ids.tabId);
+
+    expect(taskReservationsSnapshot().has(draftId)).toBe(false);
   });
 
   it("keeps what the task's box holds only while its create is pending", () => {

@@ -70,6 +70,8 @@ declare global {
       readonly deliverChatSnapshot: () => void;
       readonly transport: () => readonly string[];
       readonly storeChatDraft: (text: string) => void;
+      readonly deliverBotRecord: () => void;
+      readonly deliverChatReply: (text: string) => void;
     };
     __sendToSnapshot?: SendFrames;
     __openedSinceWatch?: string[];

@@ -6,7 +6,9 @@ import {
   withdrawInitialChatHandoff,
 } from "@/stores/epics/initial-chat-handoff-store";
 import {
+  composerDraftRowIsForeign,
   readComposerDraftSnapshot,
+  recordComposerAuthoredEdit,
   useComposerDraftStore,
 } from "@/stores/composer/composer-draft-store";
 import {
@@ -14,10 +16,24 @@ import {
   useEpicCanvasStore,
 } from "@/stores/epics/canvas/store";
 import { contentHasInput } from "@/lib/composer/composer-content";
-import { appendBlocks } from "@/components/chat/quote/append-quote-to-draft";
+import { draftWithBoxBelow } from "@/components/chat/composer/draft-with-box-below";
 import { plainTextParagraphs } from "@/lib/composer/plain-text-paragraphs";
 import { reportableErrorToast } from "@/lib/reportable-error-toast";
-import type { ReservedTask, TaskReservationStores } from "./pending-task";
+import {
+  retireAdoptedTaskReservation,
+  taskReservationsSnapshot,
+  type ReservedTask,
+  type TaskReservationStores,
+} from "./pending-task";
+
+// A background tab can close before its task route has ever rendered.
+useEpicCanvasStore.subscribe((state, previous) => {
+  if (state.openTabOrder === previous.openTabOrder) return;
+  for (const { tabId, state: phase } of taskReservationsSnapshot().values()) {
+    if (phase === "adopted" && !state.openTabOrder.includes(tabId))
+      retireAdoptedTaskReservation(tabId);
+  }
+});
 
 function scopeOf(task: ReservedTask) {
   return { hostId: task.hostId, userId: task.userId, epicId: task.ids.epicId };
@@ -63,6 +79,7 @@ function forgetTask(task: ReservedTask): void {
   try {
     withdrawInitialChatHandoff(scopeOf(task), ids.chatId, ids.clientActionId);
   } finally {
+    useEpicCanvasStore.getState().unmarkArtifactPendingCreate(ids.chatId);
     useEpicCanvasStore.getState().clearEpicTitlePending(ids.epicId);
     useEpicCanvasStore.getState().clearChatTitlePending(ids.chatId);
   }
@@ -112,17 +129,20 @@ export const pendingTaskStores: TaskReservationStores = {
         );
     forgetTask(task);
   },
-  keepTyped: (task, typed) => {
-    const blocks = heldBlocks(typed);
-    if (blocks.length === 0) return;
-    // Below whatever the chat's draft holds: another window may have written
-    // it, and this window owns only what its box held.
+  keepTyped: (task, typed, selection) => {
+    if (!contentHasInput(typed)) return;
     const address = { epicId: task.ids.epicId, chatId: task.ids.chatId };
-    const prior = readComposerDraftSnapshot(address).content;
+    const prior = readComposerDraftSnapshot(address);
+    const joined = draftWithBoxBelow(prior.content, typed, selection);
     try {
-      useComposerDraftStore
-        .getState()
-        .replaceDraft(address, appendBlocks(prior, blocks), null);
+      const store = useComposerDraftStore.getState();
+      if (
+        prior.draftId !== null &&
+        composerDraftRowIsForeign(prior, task.hostId)
+      )
+        store.detachDraftIdentity(address);
+      store.replaceDraft(address, joined.content, joined.selection);
+      recordComposerAuthoredEdit(address);
     } catch {
       // The task exists, so a storage error must not undo its placement. The
       // draft's row in memory is written before it is stored, so the box

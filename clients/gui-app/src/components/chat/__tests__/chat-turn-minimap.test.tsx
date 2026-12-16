@@ -151,9 +151,7 @@ function renderRegisteredMinimap(input: {
   readonly side: "left" | "right";
 }) {
   const viewport = document.createElement("div");
-  const measureRect = vi.fn(
-    () => ({ width: 1200, height: 600, top: 0, left: 0 }) as DOMRect,
-  );
+  const measureRect = vi.fn(() => new DOMRect(0, 0, 1200, 600));
   viewport.getBoundingClientRect = measureRect;
   document.body.append(viewport);
   const onSelect = vi.fn<(messageId: string) => void>();
@@ -519,8 +517,7 @@ describe("ChatTurnMinimap at the end of its list", () => {
 
   function attachedViewport(): HTMLDivElement {
     const viewport = document.createElement("div");
-    viewport.getBoundingClientRect = () =>
-      ({ width: 1200, height: 600, top: 0, left: 0 }) as DOMRect;
+    viewport.getBoundingClientRect = () => new DOMRect(0, 0, 1200, 600);
     document.body.append(viewport);
     return viewport;
   }
@@ -559,8 +556,7 @@ describe("ChatTurnMinimap in the commit that mounts its container", () => {
 describe("ChatTurnMinimap publication under a hidden rail", () => {
   it("still registers a navigable outline the phone tile bar can open", async () => {
     const viewport = document.createElement("div");
-    viewport.getBoundingClientRect = () =>
-      ({ width: 400, height: 600, top: 0, left: 0 }) as DOMRect;
+    viewport.getBoundingClientRect = () => new DOMRect(0, 0, 400, 600);
     document.body.append(viewport);
     const onSelect = vi.fn<(messageId: string) => void>();
     render(

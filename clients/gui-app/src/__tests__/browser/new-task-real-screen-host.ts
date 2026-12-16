@@ -28,9 +28,12 @@ import { setDesktopEpicOwnershipBridge } from "@/lib/windows/desktop-epic-owners
 import { createDesktopWindowsBridgeForTests } from "@/lib/windows/test-support/desktop-windows-bridge";
 import type { DesktopPerWindowStatePatch } from "@/lib/windows/types";
 import type { ChatStreamCallbacks } from "@traycer-clients/shared/host-transport/chat-stream-client";
+
+type ChatSnapshotFrame = Parameters<ChatStreamCallbacks["onSnapshot"]>[0];
 import { __setChatStreamClientFactoryForTests } from "@/lib/registries/chat-session-registry";
 import { extractPlainTextFromComposerJSONContent } from "@/lib/composer/tiptap-json-content";
 import { plainTextParagraphs } from "@/lib/composer/plain-text-paragraphs";
+import { bubbleReply } from "./courier-bubble-reply";
 import { useComposerDraftStore } from "@/stores/composer/composer-draft-store";
 
 /**
@@ -47,7 +50,9 @@ import { useComposerDraftStore } from "@/stores/composer/composer-draft-store";
  *   it adopts the warm handle. It refuses to grant a claim that has not
  *   arrived, so an early claim cannot be answered ahead of its time;
  * - `deliverSnapshot()` delivers the first snapshot: the bot the create named,
- *   and no artifacts, or with `&artifact=1` one spec, `SNAPSHOT_ARTIFACT_ID`;
+ *   and no artifacts, or with `&artifact=1` one spec, `SNAPSHOT_ARTIFACT_ID`.
+ *   Under `&holdBot=1` the snapshot comes without the bot's record, which the
+ *   spec delivers apart (`window.__newTaskChat.deliverBotRecord`);
  *
  * The bot's chat is the spec's too (`window.__newTaskChat`).
  *
@@ -78,7 +83,14 @@ export interface NewTaskRealScreenApi {
  * - `transport()` is the chat's transport in order: `stream:chat.subscribe`
  *   for each time its stream opens, `chat.snapshot` where its snapshot was
  *   delivered, and `chat.send <text>` for each message it was asked to send,
- *   one line per paragraph, an empty one a blank line;
+ *   one line per paragraph, an empty one a blank line, and `chat.stop` for
+ *   each Stop the chat was asked to send (none is answered);
+ * - `deliverChatReply(text)` answers the first message on the chat's stream:
+ *   a new snapshot of the chat with the first message as it was (its id and
+ *   time) and one courier reply, under `&started=1`, after the chat's own
+ *   snapshot;
+ * - `deliverBotRecord()` delivers the bot's record the task's snapshot held
+ *   back under `&holdBot=1`, once, after the task's snapshot;
  * - `storeChatDraft(text)` stores a draft for the chat, as another window
  *   would.
  */
@@ -86,6 +98,8 @@ export interface NewTaskChatApi {
   readonly deliverChatSnapshot: () => void;
   readonly transport: () => readonly string[];
   readonly storeChatDraft: (text: string) => void;
+  readonly deliverBotRecord: () => void;
+  readonly deliverChatReply: (text: string) => void;
 }
 
 declare global {
@@ -138,8 +152,9 @@ export function installNewTaskRealScreen(input: {
   >;
 } {
   const { priorDraft } = input;
-  const initialTurnStarted =
-    new URLSearchParams(window.location.search).get("started") === "1";
+  const query = new URLSearchParams(window.location.search);
+  const initialTurnStarted = query.get("started") === "1";
+  const holdBot = query.get("holdBot") === "1";
   if (priorDraft !== null) {
     const stop = subscribeTaskReservations(() => {
       const [reserved = null] = taskReservationsSnapshot().values();
@@ -228,6 +243,7 @@ export function installNewTaskRealScreen(input: {
     chatCallbacks = callbacks;
     return {
       sendAction: (frame) => {
+        if (frame.kind === "stop") chatTransport.push("chat.stop");
         if (frame.kind !== "send") return;
         chatTransport.push(`chat.send ${sentLines(frame.content)}`);
         queueMicrotask(() => {
@@ -256,6 +272,130 @@ export function installNewTaskRealScreen(input: {
     };
   });
 
+  // A task's first chat is its bot, as the host that made it says; the doc has
+  // no chats, so its record arrives as the host's records do.
+  const applyBotRecord = (): void => {
+    const { chatId } = requireCreated();
+    if (session === null) throw new Error("the session is not open");
+    const now = Date.now();
+    session.handle.store.getState().applyChatRecords(
+      [
+        {
+          chatId,
+          ownerUserId: input.userId,
+          originHostId: input.hostId,
+          title: "Inspect project",
+          isTitleEditedByUser: false,
+          parentChatId: null,
+          createdAt: now,
+          updatedAt: now,
+          archived: false,
+          archivedAt: null,
+          runSettingsSummary: null,
+          revision: 1,
+          visibility: "private",
+          origin: "own",
+          docResident: false,
+          head: null,
+          evicted: false,
+          pendingMove: false,
+          chatKind: "bot",
+        },
+      ],
+      null,
+    );
+  };
+
+  // The host stores the prompt after any edits queued while opening.
+  // Later snapshots preserve that time.
+  let openedAt = 0;
+  const firstMessageRow =
+    (): ChatSnapshotFrame["snapshot"]["chat"]["messages"] => {
+      return initialTurnStarted && firstMessage !== null
+        ? [
+            {
+              role: "user",
+              messageId: firstMessage.messageId,
+              sender: { type: "user", userId: input.userId },
+              message: {
+                kind: "user",
+                content: firstMessage.content,
+                browserAnnotations: [],
+              },
+              timestamp: openedAt,
+              sessionAnchor: null,
+            },
+          ]
+        : [];
+    };
+  const chatSnapshotFrame = (
+    messages: ChatSnapshotFrame["snapshot"]["chat"]["messages"],
+  ): ChatSnapshotFrame => {
+    const { epicId, chatId } = requireCreated();
+    return {
+      kind: "snapshot",
+      hasBinaryPayload: false,
+      epicId,
+      chatId,
+      snapshot: {
+        chat: {
+          id: chatId,
+          parentId: null,
+          userId: input.userId,
+          hostId: input.hostId,
+          title: "Inspect project",
+          createdAt: openedAt,
+          updatedAt: openedAt,
+          isTitleEditedByUser: false,
+          settings: null,
+          activeSessionChain: null,
+          claudePendingWakes: [],
+          messages,
+          events: [],
+          archivedAt: null,
+          pinnedUserProviderHandle: null,
+        },
+        access: { role: "owner", ownerUserId: input.userId, canAct: true },
+        queue: { status: "idle", items: [] },
+        runStatus: "idle",
+        turnInProgress: false,
+        sendWouldQueue: false,
+        activeTurn: null,
+        pendingApprovals: [],
+        pendingInterviews: [],
+        pendingRequests: [],
+        // The folder choice the Start Page sent the task with, none included.
+        worktreeBinding: {
+          entries: input.noFolder
+            ? []
+            : [
+                {
+                  workspacePath: "/home/fixture/project",
+                  mode: "local",
+                  worktreePath: null,
+                  repoIdentifier: null,
+                  branch: null,
+                  isPrimary: true,
+                  isImported: false,
+                  setupState: "not_required",
+                  setupTerminalSessionId: null,
+                  setupExitCode: null,
+                  setupFailedAt: null,
+                  createdAt: 1,
+                  ownedSubmodules: [],
+                },
+              ],
+        },
+        missingWorktreePaths: [],
+        pendingFileEditApprovals: [],
+        accumulatedFileChanges: [],
+        managedCommands: [],
+        heldUpdates: [],
+        portForwards: [],
+      },
+    };
+  };
+
   window.__newTaskRealScreen = {
     created: () => created,
     acknowledge: () => {
@@ -276,7 +416,7 @@ export function installNewTaskRealScreen(input: {
       granted.resolve();
     },
     deliverSnapshot: () => {
-      const { epicId, chatId } = requireCreated();
+      const { epicId } = requireCreated();
       if (session === null) throw new Error("the session is not open");
       const now = Date.now();
       // The doc the host sends: the spec artifact, when there is one, is a
@@ -301,39 +441,17 @@ export function installNewTaskRealScreen(input: {
         snapshotMeta(epicId, input.userId, doc, input.snapshotArtifact ? 1 : 0),
         Y.encodeStateAsUpdate(doc),
       );
-      // A task's first chat is its bot, as the host that made it says; the
-      // doc has no chats, so its record arrives as the host's records do.
-      session.handle.store.getState().applyChatRecords(
-        [
-          {
-            chatId,
-            ownerUserId: input.userId,
-            originHostId: input.hostId,
-            title: "Inspect project",
-            isTitleEditedByUser: false,
-            parentChatId: null,
-            createdAt: now,
-            updatedAt: now,
-            archived: false,
-            archivedAt: null,
-            runSettingsSummary: null,
-            revision: 1,
-            visibility: "private",
-            origin: "own",
-            docResident: false,
-            head: null,
-            evicted: false,
-            pendingMove: false,
-            chatKind: "bot",
-          },
-        ],
-        null,
-      );
+      if (!holdBot) applyBotRecord();
     },
   };
 
   window.__newTaskChat = {
     transport: () => chatTransport,
+    deliverBotRecord: () => {
+      if (!holdBot)
+        throw new Error("the bot's record was not held (&holdBot=1)");
+      applyBotRecord();
+    },
     storeChatDraft: (text) => {
       useComposerDraftStore
         .getState()
@@ -344,89 +462,23 @@ export function installNewTaskRealScreen(input: {
         );
     },
     deliverChatSnapshot: () => {
-      const { epicId, chatId } = requireCreated();
       if (chatCallbacks === null) throw new Error("the chat has no stream");
+      if (openedAt === 0) openedAt = Date.now();
       chatTransport.push("chat.snapshot");
-      const now = Date.now();
       chatCallbacks.onConnectionStatus("open", null, null, null);
-      chatCallbacks.onSnapshot({
-        kind: "snapshot",
-        hasBinaryPayload: false,
-        epicId,
-        chatId,
-        snapshot: {
-          chat: {
-            id: chatId,
-            parentId: null,
-            userId: input.userId,
-            hostId: input.hostId,
-            title: "Inspect project",
-            createdAt: now,
-            updatedAt: now,
-            isTitleEditedByUser: false,
-            settings: null,
-            activeSessionChain: null,
-            claudePendingWakes: [],
-            messages:
-              initialTurnStarted && firstMessage !== null
-                ? [
-                    {
-                      role: "user",
-                      messageId: firstMessage.messageId,
-                      sender: { type: "user", userId: input.userId },
-                      message: {
-                        kind: "user",
-                        content: firstMessage.content,
-                        browserAnnotations: [],
-                      },
-                      timestamp: now,
-                      sessionAnchor: null,
-                    },
-                  ]
-                : [],
-            events: [],
-            archivedAt: null,
-            pinnedUserProviderHandle: null,
-          },
-          access: { role: "owner", ownerUserId: input.userId, canAct: true },
-          queue: { status: "idle", items: [] },
-          runStatus: "idle",
-          turnInProgress: false,
-          sendWouldQueue: false,
-          activeTurn: null,
-          pendingApprovals: [],
-          pendingInterviews: [],
-          pendingRequests: [],
-          // The folder choice the Start Page sent the task with, none included.
-          worktreeBinding: {
-            entries: input.noFolder
-              ? []
-              : [
-                  {
-                    workspacePath: "/home/fixture/project",
-                    mode: "local",
-                    worktreePath: null,
-                    repoIdentifier: null,
-                    branch: null,
-                    isPrimary: true,
-                    isImported: false,
-                    setupState: "not_required",
-                    setupTerminalSessionId: null,
-                    setupExitCode: null,
-                    setupFailedAt: null,
-                    createdAt: 1,
-                    ownedSubmodules: [],
-                  },
-                ],
-          },
-          missingWorktreePaths: [],
-          pendingFileEditApprovals: [],
-          accumulatedFileChanges: [],
-          managedCommands: [],
-          heldUpdates: [],
-          portForwards: [],
-        },
-      });
+      chatCallbacks.onSnapshot(chatSnapshotFrame(firstMessageRow()));
+    },
+    deliverChatReply: (text) => {
+      if (chatCallbacks === null) throw new Error("the chat has no stream");
+      const first = firstMessageRow();
+      if (openedAt === 0 || first.length === 0)
+        throw new Error("the chat holds no first message to answer");
+      chatCallbacks.onSnapshot(
+        chatSnapshotFrame([
+          ...first,
+          bubbleReply("new-task-first-reply", text, openedAt + 1),
+        ]),
+      );
     },
   };
 

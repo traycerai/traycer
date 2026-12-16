@@ -1,6 +1,11 @@
 import { expect, test, type Page } from "@playwright/test";
 
-import { fixture, nextFrames, recordTileCrashes } from "./support/fixtures.ts";
+import {
+  centreOf,
+  fixture,
+  nextFrames,
+  recordTileCrashes,
+} from "./support/fixtures.ts";
 
 /**
  * A new task's first message is drawn in its chat tile from the press, from
@@ -405,8 +410,25 @@ test("a message queued before the task opens keeps the rail's active mark on its
 const FIRST_MESSAGE = "Inspect the project";
 const BUBBLE = "[data-user-message-display]";
 
-/** Sends the first message, answers the create and grants the tab's claim. */
-async function sendAndGrant(page: Page, query: string): Promise<void> {
+const SKELETON =
+  ':is([data-testid="tile-canvas"], [data-testid="epic-sidebar-column"]) :is([aria-busy="true"], [data-slot="skeleton"])';
+
+/** The chat, its one message, its box and the sidebar, painted, no skeleton. */
+async function expectChatHeld(page: Page): Promise<void> {
+  const bubbles = page.locator(BUBBLE);
+  for (const part of [
+    bubbles,
+    page.locator("[data-chat-composer]"),
+    page.getByTestId("epic-sidebar-column"),
+  ])
+    await expect(part).toBeVisible();
+  await expect(bubbles).toHaveCount(1);
+  await expect(bubbles).toContainText(FIRST_MESSAGE);
+  await expect(page.locator(SKELETON)).toHaveCount(0);
+}
+
+/** Sends the first message and waits for the create to reach the host. */
+async function sendFirst(page: Page, query: string): Promise<void> {
   await page.goto(`${fixture("new-draft-shortcut")}?${query}`);
   const editor = page.locator(
     '[data-visible="true"] [data-testid="composer-editor"]',
@@ -418,6 +440,10 @@ async function sendAndGrant(page: Page, query: string): Promise<void> {
   await expect
     .poll(() => page.evaluate(() => window.__newTaskRealScreen?.created()))
     .not.toBeNull();
+}
+
+/** Answers the create and grants the tab's claim. */
+async function answerAndGrant(page: Page): Promise<void> {
   const task = await page.evaluate(() =>
     window.__newTaskRealScreen?.reserved(),
   );
@@ -437,6 +463,12 @@ async function sendAndGrant(page: Page, query: string): Promise<void> {
   await expect
     .poll(() => chatTransport(page))
     .toContain("stream:chat.subscribe");
+}
+
+/** Sends the first message, answers the create and grants the tab's claim. */
+async function sendAndGrant(page: Page, query: string): Promise<void> {
+  await sendFirst(page, query);
+  await answerAndGrant(page);
 }
 
 function chatTransport(page: Page): Promise<readonly string[]> {
@@ -493,26 +525,10 @@ test("a chat that opens with the first message already in it keeps the chat, mes
   await sendAndGrant(page, "ack=held&pending=1&started=1");
   await page.evaluate(() => window.__newTaskChat?.deliverChatSnapshot());
 
-  const bubbles = page.locator(BUBBLE);
-  const shown = [
-    bubbles,
-    page.locator("[data-chat-composer]"),
-    page.getByTestId("epic-sidebar-column"),
-  ];
-  const expectHeld = async (): Promise<void> => {
-    for (const part of shown) await expect(part).toBeVisible();
-    await expect(bubbles).toHaveCount(1);
-    await expect(bubbles).toContainText(FIRST_MESSAGE);
-    await expect(
-      page.locator(
-        ':is([data-testid="tile-canvas"], [data-testid="epic-sidebar-column"]) :is([aria-busy="true"], [data-slot="skeleton"])',
-      ),
-    ).toHaveCount(0);
-  };
-  await expectHeld();
+  await expectChatHeld(page);
   for (let step = 0; step < 5; step += 1) {
     await nextFrames(page, 5);
-    await expectHeld();
+    await expectChatHeld(page);
   }
 
   // The task's snapshot arrives late: from its delivery, each of ten frames
@@ -554,5 +570,210 @@ test("a chat that opens with the first message already in it keeps the chat, mes
   await expect(page.getByTestId("task-panel-bot-row")).toContainText(
     "Inspect project",
   );
-  await expectHeld();
+  await expectChatHeld(page);
+});
+
+const BOTS_SECTION =
+  '[data-testid="epic-sidebar-column"] [data-left-panel-section-id="bots"]';
+
+interface BotFrame {
+  /** The Bots section's heading and its count, as new-task-real-screen reads it. */
+  readonly heading: string | null;
+  readonly rowChatIds: readonly (string | null)[];
+  readonly bubbles: readonly string[];
+}
+
+/** Samples the Bots heading, its rows and the bubbles in every frame. */
+async function recordBotFrames(page: Page): Promise<void> {
+  await page.evaluate(
+    ([section, bubble]) => {
+      const frames: BotFrame[] = [];
+      Reflect.set(window, "__botFrames", frames);
+      const painted = (element: Element): boolean => {
+        const { width, height } = element.getBoundingClientRect();
+        return (
+          width > 0 &&
+          height > 0 &&
+          element.checkVisibility({
+            checkOpacity: true,
+            checkVisibilityCSS: true,
+          })
+        );
+      };
+      const tick = (): void => {
+        frames.push({
+          heading:
+            document.querySelector(`${section} p`)?.parentElement
+              ?.textContent ?? null,
+          rowChatIds: Array.from(
+            document.querySelectorAll(
+              `${section} [data-testid="task-panel-bot-row"]`,
+            ),
+          )
+            .filter(painted)
+            .map((row) => row.getAttribute("data-chat-id")),
+          bubbles: Array.from(document.querySelectorAll(bubble))
+            .filter(painted)
+            .map((node) => node.textContent),
+        });
+        requestAnimationFrame(tick);
+      };
+      requestAnimationFrame(tick);
+    },
+    [BOTS_SECTION, BUBBLE],
+  );
+}
+
+/** The frames sampled since the last call. */
+async function takeBotFrames(page: Page): Promise<readonly BotFrame[]> {
+  const frames = await page.evaluate(() => {
+    const all = Reflect.get(window, "__botFrames") as BotFrame[];
+    return all.splice(0, all.length);
+  });
+  expect(frames.length).toBeGreaterThan(0);
+  return frames;
+}
+
+async function createdChatId(page: Page): Promise<string> {
+  const created = await page.evaluate(() =>
+    window.__newTaskRealScreen?.created(),
+  );
+  if (created === null || created === undefined)
+    throw new Error("expected the create to have reached the host");
+  return created.chatId;
+}
+
+const FIRST_REPLY = "Release branch is clean.";
+
+test("a chat open with the first message in it keeps one bot row and a Bots count of 1, in every frame, from the early chat through the bot's record and the first reply", async ({
+  page,
+}) => {
+  await sendAndGrant(page, "ack=held&pending=1&started=1&holdBot=1");
+  await page.evaluate(() => window.__newTaskChat?.deliverChatSnapshot());
+  const chatId = await createdChatId(page);
+  await expectChatHeld(page);
+  await recordBotFrames(page);
+  const expectRowHeld = async (stage: string): Promise<void> => {
+    await nextFrames(page, 10);
+    (await takeBotFrames(page)).forEach((frame, index) => {
+      const where = `${stage}, frame ${String(index)}`;
+      expect(frame.rowChatIds, `bot row ${where}`).toEqual([chatId]);
+      expect(frame.heading, `Bots heading ${where}`).toMatch(/bots\s*1$/i);
+    });
+  };
+  await expectRowHeld("chat open");
+
+  // The task's snapshot is in; the bot's record is not.
+  await page.evaluate(() => window.__newTaskRealScreen?.deliverSnapshot());
+  await expectRowHeld("snapshot, no record");
+
+  await page.evaluate(() => window.__newTaskChat?.deliverBotRecord());
+  await expect(page.getByTestId("task-panel-bot-row")).toContainText(
+    "Inspect project",
+  );
+  await expectRowHeld("record");
+  await expectChatHeld(page);
+
+  // The host answers the first message on the chat's stream: the same first
+  // row and one new reply, with no new stream.
+  const subscribes = async (): Promise<number> =>
+    (await chatTransport(page)).filter(
+      (line) => line === "stream:chat.subscribe",
+    ).length;
+  const subscribed = await subscribes();
+  const stable = {
+    composer: await page.locator("[data-chat-composer]").elementHandle(),
+    sidebar: await page.getByTestId("epic-sidebar-column").elementHandle(),
+  };
+  await page.evaluate(
+    (text) => window.__newTaskChat?.deliverChatReply(text),
+    FIRST_REPLY,
+  );
+  await expect(page.getByText(FIRST_REPLY)).toBeVisible();
+  await expectRowHeld("reply");
+  await expectChatHeld(page);
+  const kept = await page.evaluate(
+    ([composer, sidebar]) =>
+      composer === document.querySelector("[data-chat-composer]") &&
+      sidebar === document.querySelector('[data-testid="epic-sidebar-column"]'),
+    [stable.composer, stable.sidebar],
+  );
+  expect(kept, "the composer and the sidebar are the same nodes").toBe(true);
+  expect(await subscribes()).toBe(subscribed);
+  // The host started the first message, so nothing is sent for it.
+  expect(await sentMessages(page)).toEqual([]);
+});
+
+test("a message queued before the create is answered stays second behind a first message the chat stores late, and goes out once", async ({
+  page,
+}) => {
+  await sendFirst(page, "ack=held&pending=1&started=1&holdBot=1");
+  const box = page
+    .locator("[data-chat-composer] [contenteditable=true]")
+    .filter({ visible: true });
+  await box.click();
+  await page.keyboard.type(FOLLOW_UP);
+  await page.keyboard.press("Enter");
+  const bubbles = page.locator(BUBBLE);
+  await expect(bubbles).toHaveCount(2);
+  await expect(bubbles.nth(0)).toContainText(FIRST_MESSAGE);
+  await expect(bubbles.nth(1)).toContainText(FOLLOW_UP);
+  await recordBotFrames(page);
+
+  await answerAndGrant(page);
+  await nextFrames(page, 5);
+  // The chat stores the first message only now.
+  await page.evaluate(() => window.__newTaskChat?.deliverChatSnapshot());
+  await nextFrames(page, 5);
+  await page.evaluate(() => window.__newTaskRealScreen?.deliverSnapshot());
+  await nextFrames(page, 5);
+  await page.evaluate(() => window.__newTaskChat?.deliverBotRecord());
+  await expect
+    .poll(() => sentMessages(page))
+    .toEqual([`chat.send ${FOLLOW_UP}`]);
+  await nextFrames(page, 10);
+
+  (await takeBotFrames(page)).forEach((frame, index) => {
+    expect(frame.bubbles, `bubbles in frame ${String(index)}`).toEqual([
+      expect.stringContaining(FIRST_MESSAGE),
+      expect.stringContaining(FOLLOW_UP),
+    ]);
+  });
+  expect(await sentMessages(page)).toEqual([`chat.send ${FOLLOW_UP}`]);
+});
+
+test("Stop pressed in a chat that is idle before the task's snapshot and bot record sends nothing, and both messages go out in order after the record", async ({
+  page,
+}) => {
+  await sendAndGrant(page, "ack=held&pending=1&holdBot=1");
+  await page.evaluate(() => window.__newTaskChat?.deliverChatSnapshot());
+  const box = page
+    .locator("[data-chat-composer] [contenteditable=true]")
+    .filter({ visible: true });
+  await box.click();
+  await page.keyboard.type(FOLLOW_UP);
+  await page.keyboard.press("Enter");
+  const bubbles = page.locator(BUBBLE);
+  await expect(bubbles).toHaveCount(2);
+  await expect(bubbles.nth(0)).toContainText(FIRST_MESSAGE);
+  await expect(bubbles.nth(1)).toContainText(FOLLOW_UP);
+
+  const stops = async (): Promise<number> =>
+    (await chatTransport(page)).filter((line) => line === "chat.stop").length;
+  const stop = page.getByTestId("chat-stop-button").filter({ visible: true });
+  await expect(stop).toHaveCount(1);
+  const { x, y } = await centreOf(stop);
+  await page.mouse.click(x, y);
+  await nextFrames(page, 5);
+  expect(await stops()).toBe(0);
+  expect(await sentMessages(page)).toEqual([]);
+
+  await page.evaluate(() => window.__newTaskRealScreen?.deliverSnapshot());
+  await nextFrames(page, 5);
+  await page.evaluate(() => window.__newTaskChat?.deliverBotRecord());
+  await expect
+    .poll(() => sentMessages(page))
+    .toEqual([`chat.send ${FIRST_MESSAGE}`, `chat.send ${FOLLOW_UP}`]);
+  expect(await stops()).toBe(0);
+  await expect(bubbles).toHaveCount(2);
 });

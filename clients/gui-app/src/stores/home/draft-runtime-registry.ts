@@ -727,7 +727,9 @@ export class DraftRuntime {
       !this.moveHeld &&
       !this.attached() &&
       this.attempt === null &&
-      (this.closed || this.pendingTask.view.getState() === null) &&
+      // A failure can arrive after close. Retry still belongs to this
+      // runtime when the draft opens again.
+      this.pendingTask.view.getState() === null &&
       !this.guardedFlush
     );
   }

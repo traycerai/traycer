@@ -233,6 +233,49 @@ describe("a new task's opening rows", () => {
     ]);
   });
 
+  describe("when the stored first message was written after its follow-ups were queued", () => {
+    // The follow-ups' times are drawn after the stored row's, so they stay
+    // below it: only A's own time is the host's.
+    const storedLater = {
+      ...storedMessage("message-first", "Fix the build"),
+      timestamp: 2000,
+    };
+
+    it.each<[string, PendingUserMessage[], string]>([
+      ["waiting", [], "Sent"],
+      [
+        "with the second still sending",
+        [
+          {
+            ...pendingCopy("message-follow-1", "Then list open PRs"),
+            timestamp: 3000,
+          },
+        ],
+        "Sending",
+      ],
+    ])(
+      "draws the first message, then the follow-ups, once each, %s",
+      (_name, pendingUserMessages, secondStatus) => {
+        const { result } = render(
+          inputWith({ messages: [storedLater], pendingUserMessages }),
+        );
+
+        const userRows = result.current.filter((row) => row.role === "user");
+        expect(
+          userRows.map((row) => [
+            row.id,
+            row.createdAt,
+            row.statusLabel ?? null,
+          ]),
+        ).toEqual([
+          ["message-first", 2000, null],
+          ["message-follow-1", 2001, secondStatus],
+          ["message-follow-2", 2002, "Sent"],
+        ]);
+      },
+    );
+  });
+
   it("is replaced by the stored message with the same id, in one row", () => {
     const view = render(inputWith({}));
     view.rerender({

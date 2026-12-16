@@ -16,7 +16,10 @@ import type { SlashCommand } from "@/lib/composer/types";
 import type { BrowserAnnotationRecord } from "@/lib/browser-view/annotation/browser-annotation-record";
 import { STUB_ANNOTATION_ELEMENT } from "@/lib/browser-view/annotation/__tests__/browser-annotation-fixtures";
 import { createComposerToolbarStore } from "@/stores/composer/composer-toolbar-store";
-import { useComposerDraftStore } from "@/stores/composer/composer-draft-store";
+import {
+  readComposerDraftSnapshot,
+  useComposerDraftStore,
+} from "@/stores/composer/composer-draft-store";
 import { epic1Chat } from "@/lib/drafts/__tests__/epic-1-chat";
 
 const deliveries = vi.hoisted(() => ({ consulted: 0 }));
@@ -144,7 +147,7 @@ async function submitted(
     useChatComposerSubmit({
       taskId: "chat-commands-read",
       draftAddress: ADDRESS,
-      draftStored: true,
+      draftStored: !textOnly,
       textOnly,
       editorRef: { current: fakeEditor() },
       pickerStore,
@@ -202,6 +205,7 @@ describe("a submitted leading /command", () => {
     const content = await sentContent(READS_COMMANDS);
 
     expect(leadingNodeTypes(content)[0]).toBe("slashCommand");
+    expect(deliveries.consulted).toBeGreaterThan(0);
   });
 });
 
@@ -223,15 +227,11 @@ describe("a text-only box's send, with a browser annotation in the chat's stored
       ),
     ).toEqual([]);
     expect(sent.restore.browserAnnotations).toEqual([]);
-  });
-
-  it("consults no delivery of the stored draft, while a box that follows it does", async () => {
-    storeAnnotation();
-
-    await submitted(TEXT_ONLY);
     expect(deliveries.consulted).toBe(0);
-
-    await submitted(READS_COMMANDS);
-    expect(deliveries.consulted).toBeGreaterThan(0);
+    expect(
+      readComposerDraftSnapshot(ADDRESS).browserAnnotations.map(
+        (record) => record.annotationId,
+      ),
+    ).toEqual([ANNOTATION.annotationId]);
   });
 });

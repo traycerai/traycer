@@ -140,29 +140,78 @@ async function mountUnsent(
   return render(await openingBox(unsentDraft(start, hold, undefined)));
 }
 
-/** The box with its confirmation held, as the owner holds it until the create is answered. */
+/**
+ * The box with its confirmation held, as the owner holds it until the create is
+ * answered. `typed()` is the document and caret the box handed the owner, as
+ * the owner holds them for the answer.
+ */
 async function mountConfirmable(
   start: JsonContent | null,
   startSelection: { readonly from: number; readonly to: number } | null,
 ) {
   const held: { confirm: (() => void) | null } = { confirm: null };
-  const draft = unsentDraft(start, vi.fn(), (confirm) => {
-    held.confirm = confirm;
-    return () => {
-      held.confirm = null;
-    };
-  });
+  const box: {
+    content: JsonContent | null;
+    selection: { readonly from: number; readonly to: number } | null;
+  } = { content: start, selection: startSelection };
+  const draft = unsentDraft(
+    start,
+    (content) => {
+      box.content = content;
+    },
+    (confirm) => {
+      held.confirm = confirm;
+      return () => {
+        held.confirm = null;
+      };
+    },
+  );
   if (draft.unsent === undefined) throw new Error("expected an unsent draft");
   const view = render(
-    await openingBox({ ...draft, unsent: { ...draft.unsent, startSelection } }),
+    await openingBox({
+      ...draft,
+      unsent: {
+        ...draft.unsent,
+        startSelection,
+        holdSelection: (selection) => {
+          box.selection = selection;
+        },
+      },
+    }),
   );
   await waitFor(() => expect(held.confirm).not.toBeNull());
   return {
     view,
+    typed: () => ({ content: box.content, selection: box.selection }),
     confirm: () => {
       held.confirm?.();
     },
   };
+}
+
+/** The create's answer adopting the task: the one write of what the box held. */
+async function keepTypedAtAdoption(typed: {
+  readonly content: JsonContent | null;
+  readonly selection: { readonly from: number; readonly to: number } | null;
+}): Promise<void> {
+  const { pendingTaskStores } =
+    await import("@/stores/home/pending-task-stores");
+  if (typed.content === null) throw new Error("the box held nothing");
+  pendingTaskStores.keepTyped(
+    {
+      ids: {
+        epicId: address.epicId,
+        chatId: address.chatId,
+        tabId: "tab-unsent",
+        messageId: "message-unsent",
+        clientActionId: "action-unsent",
+      },
+      hostId: "host-1",
+      userId: null,
+    },
+    typed.content,
+    typed.selection,
+  );
 }
 
 function storedRow() {
@@ -340,54 +389,13 @@ describe("an unsent chat's message box", () => {
 });
 
 describe("an unsent chat's box at the create's answer", () => {
-  it("leaves a row that holds text from elsewhere below the person's own, instead of writing the box over it", async () => {
-    const { confirm } = await mountConfirmable(null, null);
-    await userEvent.type(await screen.findByRole("textbox"), "mine");
-    const both: JsonContent = {
-      type: "doc",
-      content: [
-        { type: "paragraph", content: [{ type: "text", text: "earlier" }] },
-        { type: "paragraph", content: [{ type: "text", text: "mine" }] },
-      ],
-    };
-
-    // The ack appends the held text below the row's, before the box takes it.
-    act(() => {
-      draftStore.useComposerDraftStore
-        .getState()
-        .replaceDraft(address, both, null);
-      confirm();
-    });
-
-    const stored = JSON.stringify(storedRow()?.content);
-    expect(stored).toContain("earlier");
-    expect(stored).toContain("mine");
-  });
-
-  it("writes the box's selection when the row already holds all of its text", async () => {
-    const { confirm } = await mountConfirmable(null, null);
-    await userEvent.type(await screen.findByRole("textbox"), "mine");
-    act(() => {
-      draftStore.useComposerDraftStore
-        .getState()
-        .replaceDraft(address, doc("mine"), null);
-    });
-    expect(storedRow()?.selection ?? null).toBeNull();
-
-    act(() => {
-      confirm();
-    });
-
-    expect(JSON.stringify(storedRow()?.content)).toContain("mine");
-    expect(storedRow()?.selection ?? null).not.toBeNull();
-  });
-
-  it("stores the row's text then the box's, each once, with the caret where it was in the person's text, below the row", async () => {
+  it("has the adoption leave a row that holds text from elsewhere above the person's own, with the caret in the person's text, and the confirm write nothing more", async () => {
     draftStore.useComposerDraftStore
       .getState()
       .replaceDraft(address, doc("earlier"), null);
-    const { confirm } = await mountConfirmable(null, null);
+    const { view, typed, confirm } = await mountConfirmable(null, null);
     await userEvent.type(await screen.findByRole("textbox"), "mine");
+    await waitFor(() => expect(typed().selection).toEqual({ from: 5, to: 5 }));
     const both: JsonContent = {
       type: "doc",
       content: [
@@ -396,17 +404,54 @@ describe("an unsent chat's box at the create's answer", () => {
       ],
     };
 
-    act(() => {
-      draftStore.useComposerDraftStore
-        .getState()
-        .replaceDraft(address, both, null);
-      confirm();
+    await act(async () => {
+      await keepTypedAtAdoption(typed());
     });
-
-    expect(storedRow()?.content).toEqual(both);
+    const kept = storedRow();
+    expect(kept?.content).toEqual(both);
     // The caret is after "mine" (position 5 in the box's own document), below
     // the row's paragraph of "earlier" (7 characters and two boundaries).
-    expect(storedRow()?.selection).toEqual({ from: 5 + 9, to: 5 + 9 });
+    expect(kept?.selection).toEqual({ from: 5 + 9, to: 5 + 9 });
+
+    act(() => {
+      confirm();
+    });
+    expect(storedRow()).toBe(kept);
+
+    view.rerender(await openingBox({ mayEdit: () => true }));
+    await waitFor(() => {
+      const shown = screen.getByRole("textbox").textContent;
+      expect(shown).toContain("earlier");
+      expect(shown).toContain("mine");
+    });
+    expect(storedRow()).toBe(kept);
+  });
+
+  it("keeps a row that already holds all of the box's text as it is, with the caret in that text", async () => {
+    draftStore.useComposerDraftStore
+      .getState()
+      .replaceDraft(address, doc("mine"), null);
+    const { view, typed, confirm } = await mountConfirmable(null, null);
+    await userEvent.type(await screen.findByRole("textbox"), "mine");
+    await waitFor(() => expect(typed().selection).toEqual({ from: 5, to: 5 }));
+
+    await act(async () => {
+      await keepTypedAtAdoption(typed());
+    });
+    const kept = storedRow();
+    expect(kept?.content).toEqual(doc("mine"));
+    expect(kept?.selection).toEqual({ from: 5, to: 5 });
+
+    act(() => {
+      confirm();
+    });
+    expect(storedRow()).toBe(kept);
+
+    view.rerender(await openingBox({ mayEdit: () => true }));
+    await waitFor(() =>
+      expect(screen.getByRole("textbox").textContent).toContain("mine"),
+    );
+    expect(storedRow()).toBe(kept);
   });
 
   it("writes nothing for a box with nothing typed, and shows the row once the box follows it", async () => {
@@ -434,7 +479,7 @@ describe("an unsent chat's box at the create's answer", () => {
     draftStore.useComposerDraftStore
       .getState()
       .replaceDraft(address, doc("earlier"), null);
-    const { confirm } = await mountConfirmable(doc("mine"), {
+    const { view, typed, confirm } = await mountConfirmable(doc("mine"), {
       from: 5,
       to: 5,
     });
@@ -447,12 +492,25 @@ describe("an unsent chat's box at the create's answer", () => {
       window.getSelection()?.setBaseAndExtent(text, 1, text, 1);
       document.dispatchEvent(new Event("selectionchange"));
     });
+    await waitFor(() => expect(typed().selection).toEqual({ from: 2, to: 2 }));
+
+    await act(async () => {
+      await keepTypedAtAdoption(typed());
+    });
+    const kept = storedRow();
+    expect(JSON.stringify(kept?.content)).toContain("mine");
+    expect(kept?.selection).toEqual({ from: 2 + 9, to: 2 + 9 });
 
     act(() => {
       confirm();
     });
+    expect(storedRow()).toBe(kept);
 
-    expect(JSON.stringify(storedRow()?.content)).toContain("mine");
-    expect(storedRow()?.selection).toEqual({ from: 2 + 9, to: 2 + 9 });
+    view.rerender(await openingBox({ mayEdit: () => true }));
+    await waitFor(() => {
+      const shown = screen.getByRole("textbox").textContent;
+      expect(shown).toContain("earlier");
+      expect(shown).toContain("mine");
+    });
   });
 });

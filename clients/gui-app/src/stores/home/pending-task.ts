@@ -85,7 +85,11 @@ export interface TaskReservationStores {
    * Adds `typed`, held in the box until the answer, below the chat's draft.
    * A draft that could not be stored stays in the box, and the person is told.
    */
-  readonly keepTyped: (task: ReservedTask, typed: JsonContent) => void;
+  readonly keepTyped: (
+    task: ReservedTask,
+    typed: JsonContent,
+    selection: DraftSelection | null,
+  ) => void;
   /**
    * Moves `task`'s queue to the task under `ids`, whose record is saved, and
    * withdraws `task`'s record and its names' marks.
@@ -771,14 +775,19 @@ export class PendingTask {
     const shown = this.shown;
     this.shown = false;
     reservation.close();
+    const selection = pendingTaskSelection(reservation.ids.epicId);
     const typed = takeHeldText(reservation.ids.epicId);
     try {
-      // Before the box hears of the answer, so its draft is there to keep.
-      if (typed !== null) reservation.stores.keepTyped(reservation, typed);
+      // The stored row includes the caret before any mounted box sees it.
+      if (typed !== null)
+        reservation.stores.keepTyped(reservation, typed, selection);
     } finally {
       if (shown && reservation.stores.isTabOpen(reservation.ids.tabId)) {
-        publishReservation(this.publication(reservation, "adopted"));
-        releaseTab(reservation.stores, reservation.tab);
+        try {
+          publishReservation(this.publication(reservation, "adopted"));
+        } finally {
+          releaseTab(reservation.stores, reservation.tab);
+        }
       } else {
         this.unshow(reservation);
       }

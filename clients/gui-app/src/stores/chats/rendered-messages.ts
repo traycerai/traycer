@@ -1746,7 +1746,11 @@ export function useRenderedMessages(
     const baseRows = [
       ...shownPersisted,
       ...shownActiveTurn,
-      ...dedupedPending,
+      ...placeOpeningFollowUps(opening, dedupedPending, [
+        shownPersisted,
+        shownActiveTurn,
+        shownWaiting,
+      ]),
       ...shownWaiting,
       ...live,
       ...stoppedWithoutAssistantRecords,
@@ -1850,6 +1854,7 @@ export function useRenderedMessages(
     setupCardRows,
     setupCardEntries,
     queuedPromptMessageIds,
+    opening,
     openingId,
     withdrawnMessageId,
     activeRunState,
@@ -4436,6 +4441,36 @@ export function renderOpeningRows(
   ctx: RenderedMessagesDisplayContext,
 ): ChatMessageModel[] {
   return renderPendingRows([], opening, opening.message.messageId, ctx);
+}
+
+/**
+ * The host can timestamp the first prompt after the person queued its replies.
+ * Only the temporary rows move. Keep the host's own timestamps untouched.
+ */
+function placeOpeningFollowUps(
+  opening: OpeningRows | null,
+  pending: readonly ChatMessageModel[],
+  hostRows: readonly (readonly ChatMessageModel[])[],
+): readonly ChatMessageModel[] {
+  if (opening === null || opening.followUps.length === 0) return pending;
+  const times = new Map<string, number>();
+  for (const rows of hostRows) {
+    for (const row of rows) times.set(row.id, row.createdAt);
+  }
+  let previous =
+    times.get(opening.message.messageId) ?? opening.message.timestamp;
+  for (const followUp of opening.followUps) {
+    previous =
+      times.get(followUp.messageId) ??
+      Math.max(previous + 1, followUp.timestamp);
+    times.set(followUp.messageId, previous);
+  }
+  return pending.map((row) => {
+    const time = times.get(row.id);
+    return time === undefined || time === row.createdAt
+      ? row
+      : { ...row, createdAt: time };
+  });
 }
 
 /**

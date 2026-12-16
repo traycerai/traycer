@@ -484,41 +484,89 @@ test("a refused create brings the draft back with its text and a Retry that send
     .toBe("reserved");
 });
 
+const TASK_SURFACE_DEV_PATH = "/src/components/epic-tabs/epic-surface.tsx";
+/** The bundled build writes every non-spec chunk here (`entryFileNames`). */
+const BUNDLED_SCRIPT_PATH = /\/assets\/[^/]+\.js$/;
+/**
+ * Both are JSX props of the task surface's root element, so they sit in the
+ * chunk that holds `EpicSurface` and are not in the selector strings other
+ * modules build (`[data-epic-surface="..."]`).
+ */
+const TASK_SURFACE_CODE_MARKERS = [
+  /["']data-shell-sheet["']\s*:\s*["']task["']/,
+  /["']data-epic-surface["']\s*:/,
+];
+/** The preview server bundles the task surface into a shared JS chunk. */
+async function holdTaskSurfaceCode(page: Page, held: Promise<void>) {
+  let requested = false;
+  await page.route(
+    (url) =>
+      url.pathname.endsWith(TASK_SURFACE_DEV_PATH) ||
+      BUNDLED_SCRIPT_PATH.test(url.pathname),
+    async (route) => {
+      if (
+        new URL(route.request().url()).pathname.endsWith(TASK_SURFACE_DEV_PATH)
+      ) {
+        requested = true;
+        await held;
+        await route.continue();
+        return;
+      }
+      const response = await route.fetch();
+      const body = await response.text();
+      if (TASK_SURFACE_CODE_MARKERS.every((marker) => marker.test(body))) {
+        requested = true;
+        await held;
+      }
+      await route.fulfill({ response, body });
+    },
+  );
+  return () => requested;
+}
+
 test("no composer editor can appear before the task surface's code is here, and a Send then shows the task in the frame after Enter", async ({
   page,
 }) => {
-  // The task surface's module is held in the dev server. The Start Page
+  // The task surface's code is held in the server's response. The Start Page
   // imports it, so the Start Page cannot evaluate, let alone be typed in.
   const held = Promise.withResolvers<void>();
-  const requested = Promise.withResolvers<void>();
-  await page.route("**/src/components/epic-tabs/epic-surface.tsx*", (route) => {
-    requested.resolve();
-    return held.promise.then(() => route.continue());
-  });
-  await page.setViewportSize({ width: 1280, height: 800 });
-  await page.goto(`${fixture("new-draft-shortcut")}?ack=held&pending=1`, {
-    waitUntil: "commit",
-  });
-  await requested.promise;
-  await nextFrames(page, 4);
-  await expect(page.locator('[data-testid="composer-editor"]')).toHaveCount(0);
+  try {
+    const requested = await holdTaskSurfaceCode(page, held.promise);
+    await page.setViewportSize({ width: 1280, height: 800 });
+    await page.goto(`${fixture("new-draft-shortcut")}?ack=held&pending=1`, {
+      waitUntil: "commit",
+    });
+    await expect
+      .poll(requested, {
+        message:
+          "the browser requested the task surface module or its bundled chunk",
+        timeout: 15_000,
+      })
+      .toBe(true);
+    await nextFrames(page, 4);
+    await expect(page.locator('[data-testid="composer-editor"]')).toHaveCount(
+      0,
+    );
 
-  held.resolve();
-  const editor = page.locator(
-    '[data-visible="true"] [data-testid="composer-editor"]',
-  );
-  await expect(editor).toBeVisible();
-  await editor.click();
-  await page.keyboard.type("A task whose code was slow");
-  await expect(page.getByRole("button", { name: "Send" })).toBeEnabled();
-  await watchFramesFromEnter(page, PARTS);
-  await page.keyboard.press("Enter");
-  await expect
-    .poll(() => page.evaluate(() => window.__sendFrames?.frames ?? 0))
-    .toBeGreaterThan(1);
+    held.resolve();
+    const editor = page.locator(
+      '[data-visible="true"] [data-testid="composer-editor"]',
+    );
+    await expect(editor).toBeVisible();
+    await editor.click();
+    await page.keyboard.type("A task whose code was slow");
+    await expect(page.getByRole("button", { name: "Send" })).toBeEnabled();
+    await watchFramesFromEnter(page, PARTS);
+    await page.keyboard.press("Enter");
+    await expect
+      .poll(() => page.evaluate(() => window.__sendFrames?.frames ?? 0))
+      .toBeGreaterThan(1);
 
-  const record = await stopRecording(page);
-  expect(record.parts.surface.firstSeen, "task surface first drawn").toBe(1);
-  expect(record.parts.surface.absentFrames, "absent frames").toEqual([]);
-  expect(record.parts.surface.replacedFrames, "replaced frames").toEqual([]);
+    const record = await stopRecording(page);
+    expect(record.parts.surface.firstSeen, "task surface first drawn").toBe(1);
+    expect(record.parts.surface.absentFrames, "absent frames").toEqual([]);
+    expect(record.parts.surface.replacedFrames, "replaced frames").toEqual([]);
+  } finally {
+    held.resolve();
+  }
 });

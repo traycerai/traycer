@@ -70,6 +70,7 @@ import {
   useComposerDraftStore,
 } from "@/stores/composer/composer-draft-store";
 import {
+  holdPendingTaskSelection,
   holdPendingTaskText,
   pendingTaskText,
   taskReservationsSnapshot,
@@ -824,6 +825,42 @@ describe("a draft closed while its create is out", () => {
 
     expect(draftText()).toBe("hello\nqueued words\nunfinished words");
   });
+
+  it("shows the draft with what was typed in the task when it is reopened after the create was refused, with one Retry that sends the create once more", async () => {
+    const { task, answer } = await closeWhileCreateIsOut();
+
+    await act(async () => {
+      answer.resolve({ refusal: { message: "not now" } });
+      await answer.promise;
+    });
+    await advance(0);
+    act(() => {
+      useLandingDraftStore.getState().openDraft(DRAFT_ID);
+    });
+    mountComposer(DRAFT_ID, null);
+    const restored = useLandingDraftStore
+      .getState()
+      .drafts.find((row) => row.id === DRAFT_ID);
+    if (restored === undefined || host.installEditor === null)
+      throw new Error("expected a restored editor");
+    host.content = restored.content;
+    host.installEditor();
+    await advance(0);
+
+    expect(draftText()).toBe("hello\nqueued words\nunfinished words");
+    expect(taskReservationsSnapshot().has(DRAFT_ID)).toBe(false);
+    expect(
+      useEpicCanvasStore.getState().tabsById[task.reservation.tabId],
+    ).toBeUndefined();
+    expect(pendingTaskText(task.reservation.epicId)).toBeNull();
+    expect(createEpic).toHaveBeenCalledTimes(1);
+
+    expect(screen.getAllByRole("button", { name: "Retry" })).toHaveLength(1);
+    fireEvent.click(screen.getByRole("button", { name: "Retry" }));
+    await advance(0);
+
+    expect(createEpic).toHaveBeenCalledTimes(2);
+  });
 });
 
 /** A Send pressed with its draft in the strip and the create unanswered. */
@@ -898,10 +935,17 @@ it("places the task and consumes the draft as the answer is handled, leaving no 
   expect(await restorableDraftIds()).not.toContain(DRAFT_ID);
 });
 
-it("places the task and tells the person the follow-up is still in the box when it cannot be saved at the answer", async () => {
+it("places the task and tells the person the follow-up is still in the box when it cannot be saved at the answer, keeping the stored draft above it, its caret, and releasing the reserved record", async () => {
   const { answer, task } = await sendFromDraftInStrip();
-  const { epicId } = task.reservation;
+  const { epicId, tabId } = task.reservation;
+  // Where the caret is in the follow-up's own text.
+  const caret = { from: 2, to: 4 };
+  // Another window stored a draft for the chat before this one's answer.
+  useComposerDraftStore
+    .getState()
+    .replaceDraft(task.address, textDoc("other window"), null);
   holdPendingTaskText(epicId, textDoc("follow-up"));
+  holdPendingTaskSelection(epicId, caret);
   // The composer drafts' storage is full; everything else writes.
   const draftsKey = useComposerDraftStore.persist.getOptions().name;
   const write = Storage.prototype.setItem.bind(window.localStorage);
@@ -918,20 +962,36 @@ it("places the task and tells the person the follow-up is still in the box when 
   onTestFinished(() => {
     error.mockRestore();
   });
+  const state = useComposerDraftStore.getState();
+  const replace = vi.spyOn(state, "replaceDraft");
+  onTestFinished(() => {
+    replace.mockRestore();
+  });
+  const canvas = useEpicCanvasStore.getState();
+  const release = vi.spyOn(canvas, "releaseReservedEpicTab");
+  onTestFinished(() => {
+    release.mockRestore();
+  });
 
   await answerCreate(answer);
 
   expect(taskReservationsSnapshot().get(DRAFT_ID)?.state).toBe("adopted");
-  expect(useEpicCanvasStore.getState().openTabOrder).toContain(
-    task.reservation.tabId,
-  );
+  expect(useEpicCanvasStore.getState().openTabOrder).toContain(tabId);
   expect(draftIsInStrip()).toBe(false);
-  expect(
-    extractPlainTextFromComposerJSONContent(
-      readComposerDraftSnapshot({ epicId, chatId: task.reservation.chatId })
-        .content,
-    ),
-  ).toBe("follow-up");
+  // One write for the chat's draft at the answer, though the storage refused it.
+  expect(replace).toHaveBeenCalledTimes(1);
+  expect(replace.mock.calls[0]?.[0]).toEqual(task.address);
+  // The reserved record is released whether or not the follow-up was stored.
+  expect(release).toHaveBeenCalledTimes(1);
+  expect(release.mock.calls[0]?.[0].tabId).toBe(tabId);
+  const kept = readComposerDraftSnapshot(task.address);
+  expect(kept.content.content).toEqual([
+    ...(textDoc("other window").content ?? []),
+    ...(textDoc("follow-up").content ?? []),
+  ]);
+  // Both positions sit after "other window" (12 characters) and the two block
+  // boundaries around it.
+  expect(kept.selection).toEqual({ from: caret.from + 14, to: caret.to + 14 });
   expect(error).toHaveBeenCalledWith("Couldn't save your follow-up.", {
     description:
       "It is still in the message box. Send it before you close this window.",

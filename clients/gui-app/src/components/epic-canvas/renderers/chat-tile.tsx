@@ -4504,9 +4504,9 @@ function useChatTileSessionViewModel(
   // subagent / Monitor) - neither of which corresponds to an active turn
   // they can act on or attribute an indicator to. See
   // `resolvedTurnStatus`'s doc comment for the exact derivation.
+  const turnStatus = resolvedTurnStatus(state, activeTurnStatus);
   const composerActiveTurnStatus =
-    resolvedTurnStatus(state, activeTurnStatus) ??
-    (drawsOpening ? "running" : null);
+    turnStatus ?? (drawsOpening ? "running" : null);
   const workingRowStatus = resolvedTurnStatus(
     { ...state, queueTurnContinuity: false },
     activeTurnStatus,
@@ -4736,9 +4736,9 @@ function useChatTileSessionViewModel(
     (action) => action.action === "approvalDecision",
   );
   const turnStopBusy = stopPending || composerActiveTurnStatus === "stopping";
-  // The first message on its way is a running turn (`drawsOpening`): its Stop
-  // is drawn as one before the chat can act, and is inert until it can.
-  const stopInert = drawsOpening && !canAct;
+  // The chat can already be writable while the first send is waiting
+  // for its bot record. A painted Working row alone has no turn to stop.
+  const stopInert = drawsOpening && (!canAct || turnStatus === null);
   const stopDisabled = turnStopBusy || (!canAct && !drawsOpening);
   const sessionChatActions = useChatActions(handle);
   const chatActions = useMemo(

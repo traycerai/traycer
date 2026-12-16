@@ -18,11 +18,10 @@ import {
 } from "@traycer/protocol/host/agent/gui/unary-schemas";
 import type { ChatStreamCallbacks } from "@traycer-clients/shared/host-transport/chat-stream-client";
 import { recordNegotiatedHostMethods } from "@traycer-clients/shared/host-transport/negotiated-manifest-registry";
-import { COURIER_PERSON_RECIPIENT } from "@traycer/protocol/host/courier/constants";
-import { messageSchema } from "@traycer/protocol/persistence/epic/messages";
 import type { Chat } from "@traycer/protocol/persistence/epic/schemas";
 import type { JsonContent } from "@traycer/protocol/common/registry";
 import type { ChatRunSettings } from "@traycer/protocol/host/agent/gui/subscribe";
+import { bubbleReply } from "./courier-bubble-reply";
 import { ChatTile } from "@/components/epic-canvas/renderers/chat-tile";
 import { renderHostedChatSurfaceBody } from "@/components/epic-canvas/surface-host/hosted-chat-surface-body";
 import { StableTileSurfaceHost } from "@/components/epic-canvas/surface-host/stable-tile-surface-host";
@@ -203,50 +202,6 @@ function userMessage(
     timestamp,
     sessionAnchor: null,
   };
-}
-
-function bubbleReply(
-  messageId: string,
-  text: string,
-  timestamp: number,
-): Chat["messages"][number] {
-  return messageSchema.parse({
-    role: "assistant",
-    messageId,
-    sender: {
-      type: "agent",
-      harnessId: "claude",
-      agentId: "claude",
-      displayName: "Claude",
-      reply: { expectsReply: false },
-      inReplyTo: null,
-    },
-    blocks: [
-      {
-        type: "tool_call",
-        blockId: `${messageId}-send`,
-        status: "completed",
-        timestamp,
-        toolName: "mcp__traycer_a2a__traycer_send_message",
-        agentMessageSend: {
-          receiverAgentId: COURIER_PERSON_RECIPIENT,
-          message: text,
-          responseId: null,
-          expectReply: false,
-        },
-        agentMessageReceipt: null,
-        error: null,
-      },
-    ],
-    startedAt: timestamp,
-    timestamp,
-    turnId: `${messageId}-turn`,
-    usage: null,
-    reasoningEffort: null,
-    serviceTier: null,
-    envCredentialVar: null,
-    imageResolutions: [],
-  });
 }
 
 function fullExchanges(count: number): Chat["messages"] {
