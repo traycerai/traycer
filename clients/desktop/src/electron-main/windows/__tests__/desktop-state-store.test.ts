@@ -449,6 +449,8 @@ describe("a window's projection through main to disk", () => {
       update: (patch) => windows.update("window-a", patch),
       requestWrite: () => windows.requestWrite("window-a"),
     });
+    const flushForSend = () =>
+      projection.flushForSend?.() ?? projection.flush();
 
     const ordinary = projection.update({
       landingDrafts: [draft("ordinary")],
@@ -464,7 +466,7 @@ describe("a window's projection through main to disk", () => {
     // The editor has already projected this edit into main's batch before Send.
     await Promise.resolve();
     expect(vi.getTimerCount()).toBe(1);
-    const pendingFlush = projection.flush();
+    const pendingFlush = flushForSend();
     expect(vi.getTimerCount()).toBe(0);
 
     // The first write is in flight through its async filesystem setup. Queue a
@@ -472,7 +474,7 @@ describe("a window's projection through main to disk", () => {
     const behind = projection.update({
       landingDrafts: [draft("draft-a"), draft("draft-b")],
     });
-    const behindFlush = projection.flush();
+    const behindFlush = flushForSend();
     await Promise.all([pending, pendingFlush, behind, behindFlush]);
 
     const reopened = new DesktopStateStore({ filePath, logger });
@@ -493,11 +495,13 @@ describe("a window's projection through main to disk", () => {
       update: (patch) => windows.update("window-a", patch),
       requestWrite: () => windows.requestWrite("window-a"),
     });
+    const flushForSend = () =>
+      projection.flushForSend?.() ?? projection.flush();
     const first = projection.update({ landingDrafts: [draft("a")] });
-    const writing = projection.flush();
+    const writing = flushForSend();
     expect(vi.getTimerCount()).toBe(0);
     const later = windows.update("window-b", { landingDrafts: [draft("b")] });
-    await Promise.all([first, writing, projection.flush()]);
+    await Promise.all([first, writing, flushForSend()]);
     projection.dispose();
     await vi.advanceTimersByTimeAsync(WRITE_BATCH_MS - 1);
     expect(faults.tempOpens).toBe(1);

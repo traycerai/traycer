@@ -975,6 +975,13 @@ export function setLandingDraftDesktopProjectionBridge(
     useLandingDraftStore.setState({ omittedDrafts: new Map() });
 }
 
+/** Keep the original acknowledgement, but ask main to start the write now. */
+export function flushLandingDraftProjectionForSend(): Promise<void> {
+  return (
+    desktopProjectionBridge?.flushForSend?.() ?? flushLandingDraftProjection()
+  );
+}
+
 /** Main's copy of this window's landing drafts, brought up to date. */
 export function flushLandingDraftProjection(): Promise<void> {
   if (desktopProjectionBridge !== null) return desktopProjectionBridge.flush();

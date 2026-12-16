@@ -1264,8 +1264,7 @@ export class DesktopStateStore {
     }
   }
 
-  /** Join the outstanding write and at most one queued batch without starting either. */
-  async settleLandingWrite(): Promise<void> {
+  private async settleLandingWrite(): Promise<void> {
     // Receipts resolve before the write clears inFlight.
     await this.inFlight;
 

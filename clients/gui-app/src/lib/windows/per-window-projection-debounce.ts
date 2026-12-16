@@ -5,6 +5,8 @@ export interface DesktopPerWindowProjectionBridge {
   update(patch: DesktopPerWindowStatePatch): Promise<void>;
   /** Resolves once everything this window projected is on disk. */
   flush(): Promise<void>;
+  /** A direct new task needs its own projection as soon as possible. */
+  flushForSend?(): Promise<void>;
   dispose(): void;
 }
 
@@ -165,18 +167,17 @@ export function createDesktopPerWindowProjectionBridge(
   // A send settled during the flush's awaits can record a refusal.
   const refusalUnresolved = (): boolean => unresolvedRefusal !== null;
 
-  // Typing may already have sent the patch before Send drained the editor.
-  const requestPendingWrite = (): void => {
-    if (inFlight.size > 0) target.requestWrite?.();
-  };
-
-  const resend = (patch: DesktopPerWindowStatePatch): Promise<void> => {
-    const saved = send(patch);
-    requestPendingWrite();
-    return saved;
-  };
-
-  const flush = async (): Promise<void> => {
+  const flush = async (reason: "send" | "batch"): Promise<void> => {
+    // Moves and staged removals need a settled file across windows. Only a
+    // direct Send can proceed on this window's durable update alone.
+    const requestPendingWrite = (): void => {
+      if (reason === "send" && inFlight.size > 0) target.requestWrite?.();
+    };
+    const resend = (patch: DesktopPerWindowStatePatch): Promise<void> => {
+      const saved = send(patch);
+      requestPendingWrite();
+      return saved;
+    };
     const admission = landingAdmission;
     const observedRefusal = refusalVersion;
     const refusedBeforeFlush =
@@ -268,7 +269,8 @@ export function createDesktopPerWindowProjectionBridge(
       }
       return pendingSend.promise;
     },
-    flush,
+    flush: () => flush("batch"),
+    flushForSend: () => flush("send"),
     dispose: () => {
       disposed = true;
     },

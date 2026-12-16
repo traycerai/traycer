@@ -1659,12 +1659,6 @@ export class PerWindowState {
       this.readAcceptedClear() === clearRevision;
     if (this.store === null || !current()) return false;
 
-    // An expedited projection can finish with another window's edit still
-    // batched. Let that batch settle before requiring the exact saved source.
-    if (!this.store.isDrained()) {
-      await this.store.settleLandingWrite();
-      if (!current()) return false;
-    }
     const source = this.checkPendingLandingReturn(
       windowId,
       accountId,

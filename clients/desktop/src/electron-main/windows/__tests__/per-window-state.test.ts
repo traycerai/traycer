@@ -10,6 +10,7 @@ import type {
   PerWindowStatePatch,
   PerWindowStateUpdateAcknowledgement,
 } from "../../../ipc-contracts/window-types";
+import { createDesktopPerWindowProjectionBridge } from "@/lib/windows/per-window-projection-debounce";
 import { DesktopAuthSession } from "../../auth/desktop-auth-session";
 import { FakeClock } from "../../desktop-state/__tests__/desktop-state-test-support";
 import { DesktopStateAdmissions } from "../../desktop-state/desktop-state-admissions";
@@ -351,8 +352,8 @@ describe("PerWindowState + EpicWindowOwnership persistence", () => {
     "replacement removed again",
     "busy save",
     "second busy save",
-    "another window queued before removal",
-    "reservation lost while queued",
+    "marked move after projection",
+    "staged removal after projection",
   ])("proves the staged removal for its own receipt: %s", async (lane) => {
     const { accounts, bind, close, sends, store, windows } =
       await openReturnWindows(join(tempDir, "desktop-windows.json"));
@@ -434,27 +435,45 @@ describe("PerWindowState + EpicWindowOwnership persistence", () => {
       expect(store.changeCount()).toBe(before);
 
       if (
-        lane === "another window queued before removal" ||
-        lane === "reservation lost while queued"
+        lane === "marked move after projection" ||
+        lane === "staged removal after projection"
       ) {
-        const first = windows.update(owner, {
-          landingAdmissionId: admissionId,
-          activeRoute: "/",
+        const projection = createDesktopPerWindowProjectionBridge({
+          update: (patch) =>
+            windows.update(owner, {
+              ...patch,
+              landingAdmissionId: admissionId,
+            }),
+          requestWrite: () => windows.requestWrite(owner),
         });
-        windows.requestWrite(owner);
+        const edit = projection.update({ activeRoute: "/" });
+        const drain = projection.flush();
         const other = windows.update("destination", {
           landingAdmissionId: admissionId,
           activeRoute: "/settings",
         });
-        await first;
-        expect(store.durableWindowSnapshots()).toBeNull();
-        const removing = remove(expected);
-        if (lane === "reservation lost while queued") pending = false;
-        await other;
-        expect(await removing).toBe(pending);
-        expect(windows.get(owner).landingDrafts).toEqual(
-          pending ? [] : [expected],
-        );
+        await Promise.all([edit, drain]);
+        projection.dispose();
+        if (lane === "marked move after projection") {
+          const move = windows.moveLandingDraft(owner, "destination", {
+            draftId: draft.id,
+            current: () => true,
+            marked: {
+              attemptId: "attempt",
+              recoveryDraftId: "recovery",
+              ownershipEpoch: null,
+              clearRevision: 0,
+              witness: () => "witness",
+            },
+          });
+          await other;
+          expect(move).not.toBeNull();
+          await move?.accepted;
+        } else {
+          const removed = await remove(expected);
+          await other;
+          expect(removed).toBe(true);
+        }
         return;
       }
 

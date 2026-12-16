@@ -85,6 +85,7 @@ import type { WorkspaceFolderInfo } from "@/stores/workspace/workspace-folders-s
 import {
   consumeConfirmedLandingDraft,
   flushLandingDraftProjection,
+  flushLandingDraftProjectionForSend,
   retireDesktopDraftRunSelection,
   useLandingDraftStore,
 } from "@/stores/home/landing-draft-store";
@@ -2013,7 +2014,7 @@ export function useLandingComposerActions(
         finalize();
         return;
       }
-      void flushLandingDraftProjection().then(finalize, () => {
+      void flushLandingDraftProjectionForSend().then(finalize, () => {
         if (
           !attemptAborted(input.attempt) &&
           !writePressEnded(input.press) &&
