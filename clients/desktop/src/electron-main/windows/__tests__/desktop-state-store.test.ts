@@ -509,6 +509,28 @@ describe("a window's projection through main to disk", () => {
     expect(faults.tempOpens).toBe(2);
   });
 
+  it("keeps the batch timer if a second window joins while the writer is busy", async () => {
+    const store = new DesktopStateStore({ filePath, logger });
+    await store.load();
+    const windows = new PerWindowState(store);
+    const first = windows.update("window-a", { activeRoute: "/" });
+    const writing = store.flush();
+    const projection = createDesktopPerWindowProjectionBridge({
+      update: (patch) => windows.update("window-a", patch),
+      requestWrite: () => windows.requestWrite("window-a"),
+    });
+    const edit = projection.update({ landingDrafts: [draft("a")] });
+    const send = projection.flushForSend?.() ?? projection.flush();
+    const joined = windows.update("window-b", { activeRoute: "/settings" });
+    await Promise.all([first, writing]);
+    await vi.advanceTimersByTimeAsync(WRITE_BATCH_MS - 1);
+    const timers = vi.getTimerCount();
+    await afterBatch(Promise.all([edit, send, joined]));
+    projection.dispose();
+    expect(timers).toBe(1);
+    expect(faults.tempOpens).toBe(2);
+  });
+
   it("does not put back a draft main moved out after a projection whose write failed", async () => {
     const store = new DesktopStateStore({ filePath, logger });
     await store.load();

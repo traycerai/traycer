@@ -1903,9 +1903,11 @@ export class DesktopStateStore {
     void this.scheduleWrite().catch(() => undefined);
   }
 
-  /** A window awaiting the running write cannot hurry another window's next batch. */
+  // Another window may need a settled file for a move or staged removal.
+  // Starting its batch early could split the edits that establish that proof.
   requestWrite(windowId: string): void {
-    if (!this.queuedWindows.has(windowId)) return;
+    if (this.queuedWindows.size !== 1 || !this.queuedWindows.has(windowId))
+      return;
     if (this.inFlight === null) this.startWrite();
     else this.writeAfterCurrent = true;
   }
@@ -2021,7 +2023,8 @@ export class DesktopStateStore {
     );
     void this.inFlight.finally(() => {
       this.inFlight = null;
-      const immediate = this.writeAfterCurrent;
+      // A second window could have joined since the request.
+      const immediate = this.writeAfterCurrent && this.queuedWindows.size === 1;
       this.writeAfterCurrent = false;
       const unreadable = this.unreadable;
       if (unreadable === null) {

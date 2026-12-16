@@ -448,11 +448,18 @@ describe("PerWindowState + EpicWindowOwnership persistence", () => {
         });
         const edit = projection.update({ activeRoute: "/" });
         const drain = projection.flush();
+        // Another window sends while the move or staged proof is draining.
+        // Its write request must not split this batch before the last edit.
+        const sending = windows.update("destination", {
+          landingAdmissionId: admissionId,
+          activeRoute: "/",
+        });
+        windows.requestWrite("destination");
         const other = windows.update("destination", {
           landingAdmissionId: admissionId,
           activeRoute: "/settings",
         });
-        await Promise.all([edit, drain]);
+        await Promise.all([edit, drain, sending]);
         projection.dispose();
         if (lane === "marked move after projection") {
           const move = windows.moveLandingDraft(owner, "destination", {
