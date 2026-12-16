@@ -1,4 +1,10 @@
-import { useCallback, useEffect, useMemo, useRef } from "react";
+import {
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+} from "react";
 import type { QueryClient } from "@tanstack/react-query";
 import type { StoreApi } from "zustand";
 import type { HostRpcRegistry } from "@traycer/protocol/host/index";
@@ -527,6 +533,22 @@ export function useEpicSyncChatRecords(
     query.refetch,
     chatDeltaIncompleteSeq,
   );
+
+  // A loaded chat can outlive the route that reads its records. Count each
+  // tab until it stops reading, keeping a successful query through the
+  // worker's projection so the transcript cannot flash between the two.
+  const reading = query.isEnabled && (query.isFetching || query.isSuccess);
+  useLayoutEffect(() => {
+    if (store === null || !reading) return;
+    store.setState((s) => ({
+      chatRecordListReaders: s.chatRecordListReaders + 1,
+    }));
+    return () => {
+      store.setState((s) => ({
+        chatRecordListReaders: s.chatRecordListReaders - 1,
+      }));
+    };
+  }, [store, reading]);
 
   const answer = query.data ?? null;
   const erroredAt = query.isError ? query.errorUpdatedAt : null;
