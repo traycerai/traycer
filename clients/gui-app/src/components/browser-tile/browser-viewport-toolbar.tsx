@@ -1,4 +1,4 @@
-import { useRef, useState, type KeyboardEvent } from "react";
+import { useRef, useState, type KeyboardEvent, type MouseEvent } from "react";
 import {
   ChevronDown,
   Ellipsis,
@@ -241,7 +241,7 @@ function ExpandedViewportToolbar({
                   : "Lock aspect ratio"
               }
               aria-pressed={controller.ratioLocked}
-              onPointerDown={(event) => event.preventDefault()}
+              onMouseDown={keepFocusOnPress}
               onClick={() => controller.setRatioLocked(!controller.ratioLocked)}
             >
               {controller.ratioLocked ? <Link2 /> : <Unlink2 />}
@@ -260,7 +260,7 @@ function ExpandedViewportToolbar({
               data-viewport-action
               aria-label="Rotate viewport"
               disabled={controller.disabled || size === null}
-              onPointerDown={(event) => event.preventDefault()}
+              onMouseDown={keepFocusOnPress}
               onClick={() => {
                 if (size !== null)
                   action(() => selectSize(size.height, size.width));
@@ -311,7 +311,7 @@ function ExpandedViewportToolbar({
             size="icon-sm"
             data-viewport-action
             aria-label={closeLabel}
-            onPointerDown={(event) => event.preventDefault()}
+            onMouseDown={keepFocusOnPress}
             onClick={controller.close}
           >
             <X />
@@ -325,6 +325,16 @@ function ExpandedViewportToolbar({
       )}
     </div>
   );
+}
+
+/**
+ * Leaves focus where it was through a press: on the typing input, so a
+ * phone's keyboard stays up, or on a dimension field. The focus move is the
+ * mouse-down's to cancel, and a cancelled pointer-down would keep that
+ * mouse-down from being dispatched at all.
+ */
+function keepFocusOnPress(event: MouseEvent<HTMLButtonElement>): void {
+  event.preventDefault();
 }
 
 function dimensionDraft(
