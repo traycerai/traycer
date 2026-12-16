@@ -2917,6 +2917,52 @@ export const HOST_METHOD_POLL_TABLE = {
     joinResponseTimeoutMs: USAGE_SUMMARY_RESPONSE_TIMEOUT_MS,
     poll: { kind: "fixed", intervalMs: 15 * MINUTE_MS },
   },
+  // The Task and Factory dashboard reads at the usage summary's cadence; its
+  // configuration, which a Bot can change, while the window is attended.
+  "host.factory.metrics": {
+    ...LATEST_SCHEDULING,
+    joinResponseTimeoutMs: USAGE_SUMMARY_RESPONSE_TIMEOUT_MS,
+    poll: { kind: "fixed", intervalMs: 15 * MINUTE_MS },
+  },
+  "host.factory.metrics.custom": {
+    ...LATEST_SCHEDULING,
+    joinResponseTimeoutMs: USAGE_SUMMARY_RESPONSE_TIMEOUT_MS,
+    poll: { kind: "fixed", intervalMs: 15 * MINUTE_MS },
+  },
+  // The command line publishes; the app never does.
+  "host.factory.metrics.publish": {
+    mode: "fifo",
+    joinResponseTimeoutMs: null,
+    poll: null,
+  },
+  "host.work.items.list": {
+    ...LATEST_SCHEDULING,
+    poll: { kind: "fixed", intervalMs: 15 * MINUTE_MS },
+  },
+  // The attention queue is acted on, so it follows a Bot's changes like the
+  // dashboard's configuration; an item's history is read when opened.
+  "host.work.items.attention": {
+    ...LATEST_SCHEDULING,
+    poll: {
+      kind: "fixed",
+      intervalMs: MINUTE_MS,
+      requiresWindowAttention: true,
+    },
+  },
+  "host.work.items.read": { ...LATEST_SCHEDULING, poll: null },
+  "host.factory.dashboard.get": {
+    ...LATEST_SCHEDULING,
+    poll: {
+      kind: "fixed",
+      intervalMs: MINUTE_MS,
+      requiresWindowAttention: true,
+    },
+  },
+  "host.factory.dashboard.reset": {
+    mode: "fifo",
+    joinResponseTimeoutMs: null,
+    poll: null,
+  },
 } satisfies Pick<HostMethodPolicyTable, ClientHostUnaryRpcMethod>;
 
 const hostMethodPolicyTable: Partial<HostMethodPolicyTable> =

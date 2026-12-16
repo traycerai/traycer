@@ -430,6 +430,18 @@ export const RPC_ERROR_CODES = [
   // Additive, as above.
   "CHAT_PUBLICATION_STALE_AUTHORITY",
   "NOT_FOUND",
+  // ─── A Factory's custom metrics (`host.factory.metrics.*`) ─────────────
+  //
+  // Additive, as above. Nothing was written on any of them.
+  //
+  // This deployment records no Factory metrics (503). Not retryable: the
+  // surface reads "not available here".
+  "E_FACTORY_METRICS_NOT_OFFERED",
+  // The Task defines no such metric name or version (404).
+  "E_FACTORY_METRIC_NOT_FOUND",
+  // An observation key already recorded for that metric version with other
+  // content (409); the message lists the keys.
+  "E_FACTORY_METRIC_CONFLICT",
 ] as const;
 
 export type RpcErrorCode = (typeof RPC_ERROR_CODES)[number];

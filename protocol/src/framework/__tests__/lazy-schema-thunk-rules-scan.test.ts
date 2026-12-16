@@ -104,6 +104,14 @@ const ALLOWED_UNANALYSED: ReadonlyMap<
     },
   ],
   [
+    "method-on-non-schema admitted.includes (protocol/src/host/factory-dashboard/schemas.ts)",
+    {
+      count: 1,
+      reason:
+        "The metric query refinement checks membership in a readonly list of origin strings for the selected traffic filter. Array.includes only reads that list at parse time.",
+    },
+  ],
+  [
     "method-on-non-schema PADDED_BASE64.test (protocol/src/environment/connector-bot-picture.ts)",
     {
       count: 1,

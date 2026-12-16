@@ -25,7 +25,27 @@ import {
   installHostConnectionRegistrySource,
   resetHostConnectionRegistryForTest,
 } from "@traycer-clients/shared/host-client/host-connection-registry";
-import { MockHostMessenger } from "@traycer-clients/shared/host-client/mock/mock-host-messenger";
+import {
+  MockHostMessenger,
+  type MockHandlerMap,
+} from "@traycer-clients/shared/host-client/mock/mock-host-messenger";
+import {
+  recordNegotiatedHostMethods,
+  resetNegotiatedManifests,
+} from "@traycer-clients/shared/host-transport/negotiated-manifest-registry";
+import {
+  DEFAULT_FACTORY_DASHBOARD_WIDGETS,
+  type FactoryDashboardConfig,
+  type FactoryMetricResult,
+  type FactoryWidget,
+  type WorkItemSummary,
+} from "@traycer/protocol/host/factory-dashboard";
+import {
+  customDefinition,
+  customWidget,
+  workItemFixture,
+} from "@/lib/factory-dashboard/__tests__/factory-work-fixtures";
+import { formatChangeTime } from "@/lib/factory-dashboard/factory-work-attention";
 import { createRequestContextFixture } from "@traycer-clients/shared/test-fixtures/request-context";
 import {
   HostRpcError,
@@ -230,6 +250,8 @@ beforeEach(() => {
 
 afterEach(() => {
   cleanup();
+  factoryHandlers = {};
+  resetNegotiatedManifests();
   useAuthStore.setState({ status: "signed-out", contextMetadata: null });
   mocks.sandboxRows = [];
   mocks.sandboxListError = false;
@@ -396,6 +418,19 @@ type SandboxUsageResponse = ResponseOfMethod<
   "host.usage.sandboxSummary"
 >;
 
+function firstArgAt<Request>(
+  calls: readonly (readonly [Request])[],
+  index: number,
+): Request {
+  const call = calls.at(index);
+  if (call === undefined) throw new Error(`no call at ${String(index)}`);
+  return call[0];
+}
+
+// Handlers for the work dashboard's calls; a case that wants them sets this
+// and records the methods its host negotiated. Reset after every case.
+let factoryHandlers: MockHandlerMap<HostRpcRegistry> = {};
+
 function renderDialog(
   handler: (request: UsageSummaryRequest) => UsageSummaryResponse,
   sandboxHandler:
@@ -423,6 +458,7 @@ function renderDialog(
       registry: hostRpcRegistry,
       requestId: () => "req-1",
       handlers: {
+        ...factoryHandlers,
         "host.usage.summary": handler,
         "host.usage.sandboxSummary":
           sandboxHandler ??
@@ -2015,6 +2051,91 @@ describe("<EpicUsageDialog />", () => {
     );
   });
 
+  it("switches the daily chart between cost, tokens and turns without re-requesting or changing scope", async () => {
+    const user = userEvent.setup();
+    const handler = vi.fn((_request: UsageSummaryRequest) => {
+      const base = usageSummaryResponseWithTwoBuckets();
+      const [claude, codex] = base.summary.buckets;
+      return {
+        ...base,
+        coverage: {
+          pricedFactCount: 3,
+          unpricedFactCount: 2,
+          pricedTokenCount: 570,
+          unpricedTokenCount: 15,
+        },
+        summary: {
+          ...base.summary,
+          outcomeBreakdown: { ...base.summary.outcomeBreakdown, completed: 5 },
+          usageCompletenessBreakdown: {
+            ...base.summary.usageCompletenessBreakdown,
+            measured: 5,
+          },
+          totals: {
+            ...base.summary.totals,
+            factCount: 5,
+            knownCostUsd: 2.5,
+            knownReasoningTokens: 20,
+            tokens: {
+              uncachedInputTokens: 110,
+              cacheReadInputTokens: 400,
+              cacheCreationTokens: 20,
+              outputTokens: 55,
+            },
+          },
+          buckets: [
+            {
+              ...claude,
+              factCount: 3,
+              tokens: {
+                uncachedInputTokens: 100,
+                cacheReadInputTokens: 400,
+                cacheCreationTokens: 20,
+                outputTokens: 50,
+              },
+              knownReasoningTokens: 20,
+            },
+            {
+              ...codex,
+              factCount: 2,
+              knownCostUsd: 0,
+              costProvenance: "unpriced" as const,
+              tokens: {
+                uncachedInputTokens: 10,
+                cacheReadInputTokens: 0,
+                cacheCreationTokens: 0,
+                outputTokens: 5,
+              },
+            },
+          ],
+        },
+      };
+    });
+    renderDialog(handler, undefined);
+    await screen.findByTestId("usage-cost-figure");
+    const plottedAug9 = (): readonly string[] => {
+      const row = within(screen.getByTestId("usage-daily-chart-data-table"))
+        .getAllByRole("row")
+        .find((entry) => entry.querySelector("th")?.textContent === "Aug 9");
+      if (row === undefined) throw new Error("no Aug 9 row in the chart table");
+      return Array.from(row.querySelectorAll("td"), (cell) => cell.textContent);
+    };
+    expect(plottedAug9()).toEqual(["$2.50", "$0.00"]);
+    expect(handler.mock.calls[0]?.[0]).toMatchObject({ epicId: "epic-1" });
+    const callsBefore = handler.mock.calls.length;
+
+    await user.click(screen.getByTestId("usage-metric-tokens"));
+    expect(plottedAug9()).toEqual(["570", "15"]);
+
+    await user.click(screen.getByTestId("usage-metric-turns"));
+    expect(plottedAug9()).toEqual(["3", "2"]);
+    expect(screen.getByTestId("usage-cost-footnote").textContent).toContain(
+      "2 turns not counted",
+    );
+
+    expect(handler).toHaveBeenCalledTimes(callsBefore);
+  });
+
   it("routes an empty window to the empty state, offering only wider windows", async () => {
     const user = userEvent.setup();
     const handler = vi.fn(
@@ -2420,5 +2541,1416 @@ describe("<EpicUsageDialog />", () => {
       expect(mocks.downloadBlobToDevice).toHaveBeenCalledTimes(1);
     });
     expect(mocks.saveBlobToDisk).toHaveBeenCalledTimes(1);
+  });
+
+  describe("on a host that serves the work dashboard", () => {
+    const FACTORY_METHODS = [
+      "host.usage.summary",
+      "host.usage.sandboxSummary",
+      "host.factory.metrics",
+      "host.factory.dashboard.get",
+      "host.factory.dashboard.reset",
+      "host.work.items.list",
+    ];
+
+    type MetricsRequest = RequestOfMethod<
+      HostRpcRegistry,
+      "host.factory.metrics"
+    >;
+    type ResetRequest = RequestOfMethod<
+      HostRpcRegistry,
+      "host.factory.dashboard.reset"
+    >;
+
+    function dashboardConfig(input: {
+      readonly widgets: readonly FactoryWidget[];
+      readonly overriddenWidgetIds: readonly string[];
+      readonly version: number;
+    }): FactoryDashboardConfig {
+      return {
+        epicId: "epic-1",
+        kind: "task",
+        version: input.version,
+        inherited: [...DEFAULT_FACTORY_DASHBOARD_WIDGETS],
+        overrides: { widgets: {} },
+        effective: [...input.widgets],
+        overriddenWidgetIds: [...input.overriddenWidgetIds],
+      };
+    }
+
+    const DEFAULT_CONFIG = dashboardConfig({
+      widgets: DEFAULT_FACTORY_DASHBOARD_WIDGETS,
+      overriddenWidgetIds: [],
+      version: 0,
+    });
+
+    // The inherited dashboard hides `inputs`; this one shows it again.
+    const INPUTS_SHOWN = dashboardConfig({
+      widgets: DEFAULT_FACTORY_DASHBOARD_WIDGETS.map((widget) =>
+        widget.widgetId === "inputs"
+          ? { ...widget, layout: { ...widget.layout, hidden: false } }
+          : widget,
+      ),
+      overriddenWidgetIds: ["inputs"],
+      version: 1,
+    });
+
+    function okMetric(
+      queryId: string,
+      count: number,
+      denominator: number | null,
+      rows: ReadonlyArray<{ group: string | null; count: number }>,
+    ): Extract<FactoryMetricResult, { status: "ok" }> {
+      return {
+        queryId,
+        status: "ok",
+        rows: rows.map((row) => ({
+          day: null,
+          group: row.group,
+          count: row.count,
+          denominator: null,
+        })),
+        total: { count, denominator },
+        freshness: { ingestedThroughAt: null, lagging: false },
+        captureFromAt: null,
+      };
+    }
+
+    // External: human 3 + monitor 1; internal: a2a_internal 2 + worker_parent 1.
+    function metricsResponse(request: MetricsRequest) {
+      return {
+        epicId: "epic-1",
+        window: usageSummaryResponse().summary.window,
+        asOfAt: Date.parse("2026-08-10T00:00:00Z"),
+        results: request.queries.map((query): FactoryMetricResult => {
+          switch (query.metric) {
+            case "messages.received":
+              return okMetric(query.queryId, 7, null, [
+                { group: "human", count: 3 },
+                { group: "monitor", count: 1 },
+                { group: "a2a_internal", count: 2 },
+                { group: "worker_parent", count: 1 },
+              ]);
+            case "work.firstDeliveries":
+              return query.groupBy === "kind"
+                ? okMetric(query.queryId, 4, null, [
+                    { group: "pull_request", count: 3 },
+                    { group: "answer", count: 1 },
+                  ])
+                : okMetric(query.queryId, 4, null, []);
+            case "work.iterations":
+              return okMetric(query.queryId, 9, null, []);
+            case "work.iteratedItems":
+              return okMetric(query.queryId, 3, null, []);
+            case "work.defectRate":
+              return {
+                ...okMetric(query.queryId, 1, 4, []),
+                rows: [
+                  {
+                    day: null,
+                    group: "pull_request",
+                    count: 1,
+                    denominator: 4,
+                  },
+                ],
+              };
+            case "work.openDefects":
+              return okMetric(query.queryId, 2, null, []);
+          }
+        }),
+      };
+    }
+
+    function serveFactory(config: () => FactoryDashboardConfig) {
+      const metrics = vi.fn(metricsResponse);
+      const items = vi.fn((_request: unknown) => ({
+        items: [],
+        nextCursor: null,
+      }));
+      const reset = vi.fn(
+        (
+          _request: ResetRequest,
+        ): { outcome: "applied"; dashboard: FactoryDashboardConfig } => ({
+          outcome: "applied",
+          dashboard: DEFAULT_CONFIG,
+        }),
+      );
+      factoryHandlers = {
+        "host.factory.metrics": metrics,
+        "host.factory.dashboard.get": config,
+        "host.factory.dashboard.reset": reset,
+        "host.work.items.list": items,
+      };
+      recordNegotiatedHostMethods(mockLocalHostEntry.hostId, FACTORY_METHODS);
+      return { metrics, items, reset };
+    }
+
+    function withUsageMetric(
+      metric: "usage.cost" | "usage.tokens" | "usage.turns",
+    ): readonly FactoryWidget[] {
+      return DEFAULT_FACTORY_DASHBOARD_WIDGETS.map((widget) =>
+        widget.source === "usage"
+          ? { ...widget, query: { ...widget.query, metric } }
+          : widget,
+      );
+    }
+
+    type UsageWidget = Extract<FactoryWidget, { source: "usage" }>;
+
+    function withUsageWidget(
+      patch: Pick<UsageWidget, "visualization" | "title" | "query"> & {
+        readonly span: 1 | 2 | 4;
+      },
+    ): FactoryDashboardConfig {
+      return dashboardConfig({
+        widgets: DEFAULT_FACTORY_DASHBOARD_WIDGETS.map((widget) =>
+          widget.source === "usage"
+            ? {
+                ...widget,
+                visualization: patch.visualization,
+                title: patch.title,
+                query: patch.query,
+                layout: { ...widget.layout, span: patch.span },
+              }
+            : widget,
+        ),
+        overriddenWidgetIds: ["usage"],
+        version: 1,
+      });
+    }
+
+    const SPEND_STAT = withUsageWidget({
+      visualization: "stat",
+      title: "Spend",
+      span: 1,
+      query: { metric: "usage.cost", bucket: "total", groupBy: null },
+    });
+
+    it("draws a stat usage widget alone and opens the full panel under Breakdowns", async () => {
+      const user = userEvent.setup();
+      serveFactory(() => SPEND_STAT);
+      renderDialog(usageSummaryResponse, undefined);
+
+      expect(
+        await screen.findByRole("heading", { name: "Spend" }),
+      ).toBeDefined();
+      const widget = screen.getByTestId("factory-widget-usage");
+      await within(widget).findByTestId("usage-cost-figure");
+      expect(screen.queryByTestId("usage-chat-breakdown")).toBeNull();
+      expect(
+        within(widget).queryByTestId("usage-daily-chart-data-table"),
+      ).toBeNull();
+      expect(screen.queryByTestId("epic-usage-copy-image")).toBeNull();
+      expect(screen.queryByTestId("epic-usage-download-image")).toBeNull();
+
+      const toggle = screen.getByTestId("factory-usage-breakdowns-toggle");
+      expect(toggle.getAttribute("aria-expanded")).toBe("false");
+      await user.click(toggle);
+
+      expect(toggle.getAttribute("aria-expanded")).toBe("true");
+      const breakdowns = await screen.findByTestId("factory-usage-breakdowns");
+      expect(
+        within(breakdowns).getByTestId("usage-daily-chart-data-table"),
+      ).toBeDefined();
+      expect(
+        within(breakdowns).getByTestId("usage-chat-breakdown"),
+      ).toBeDefined();
+      expect(screen.getByTestId("epic-usage-copy-image")).toBeDefined();
+      expect(screen.getByTestId("epic-usage-download-image")).toBeDefined();
+
+      await user.click(toggle);
+
+      expect(toggle.getAttribute("aria-expanded")).toBe("false");
+      expect(screen.queryByTestId("factory-usage-breakdowns")).toBeNull();
+      expect(screen.queryByTestId("epic-usage-download-image")).toBeNull();
+    });
+
+    it("draws a bars usage widget as one row per harness under its own title", async () => {
+      serveFactory(() =>
+        withUsageWidget({
+          visualization: "bars",
+          title: "Spend by tool",
+          span: 2,
+          query: { metric: "usage.cost", bucket: "total", groupBy: "harness" },
+        }),
+      );
+      renderDialog(usageSummaryResponse, undefined);
+
+      const widget = await screen.findByRole("region", {
+        name: "Spend by tool",
+      });
+      expect(
+        within(widget).getByRole("heading", { name: "Spend by tool" }),
+      ).toBeDefined();
+      const row = await within(widget).findByTestId("factory-bar-claude");
+      expect(within(row).getByText("$2.50")).toBeDefined();
+    });
+
+    it("keeps the full usage panel for a daily chart widget and titles it", async () => {
+      serveFactory(() =>
+        withUsageWidget({
+          visualization: "timeseries",
+          title: "Task spend",
+          span: 4,
+          query: { metric: "usage.cost", bucket: "day", groupBy: null },
+        }),
+      );
+      renderDialog(usageSummaryResponse, undefined);
+
+      const widget = await screen.findByRole("region", {
+        name: "Task spend",
+      });
+      expect(
+        within(widget).getByRole("heading", { name: "Task spend" }),
+      ).toBeDefined();
+      await within(widget).findByTestId("usage-cost-figure");
+      expect(
+        within(widget).getByTestId("usage-daily-chart-data-table"),
+      ).toBeDefined();
+      expect(
+        screen.queryByTestId("factory-usage-breakdowns-toggle"),
+      ).toBeNull();
+    });
+
+    it("says a stat usage widget could not load usage and points at Breakdowns", async () => {
+      serveFactory(() => SPEND_STAT);
+      renderDialog(() => {
+        throw new HostRpcError({
+          code: "FORBIDDEN",
+          message: "Access denied",
+          requestId: "usage-read",
+          method: "host.usage.summary",
+          fatalDetails: null,
+        });
+      }, undefined);
+
+      expect(
+        await screen.findByText(
+          "Couldn't load usage. Open Breakdowns to retry.",
+        ),
+      ).toBeDefined();
+    });
+
+    it("hides the widgets the inherited dashboard hides", async () => {
+      serveFactory(() => DEFAULT_CONFIG);
+      renderDialog(usageSummaryResponse, undefined);
+
+      await screen.findByTestId("factory-widget-messages");
+      expect(screen.queryByTestId("factory-widget-inputs")).toBeNull();
+      expect(screen.queryByTestId("factory-widget-iterations")).toBeNull();
+    });
+
+    it("states the defect rate as a fraction and names the cohort it counts", async () => {
+      serveFactory(() => DEFAULT_CONFIG);
+      renderDialog(usageSummaryResponse, undefined);
+
+      const widget = await screen.findByTestId("factory-widget-defectRate");
+      expect(
+        within(widget).getByRole("heading", {
+          name: "Defect rate by kind of items delivered in period",
+        }),
+      ).toBeDefined();
+      const row = await within(widget).findByTestId("factory-bar-pull_request");
+      expect(within(row).getByText("1/4 · 25%")).toBeDefined();
+      expect(
+        within(widget).getByText(
+          "Items with a confirmed defect, out of the items first delivered in this period.",
+        ),
+      ).toBeDefined();
+    });
+
+    describe("the work ledger", () => {
+      type AttentionRequest = RequestOfMethod<
+        HostRpcRegistry,
+        "host.work.items.attention"
+      >;
+      type AttentionResponse = ResponseOfMethod<
+        HostRpcRegistry,
+        "host.work.items.attention"
+      >;
+      type AttentionRow = AttentionResponse["items"][number];
+      type ReadRequest = RequestOfMethod<
+        HostRpcRegistry,
+        "host.work.items.read"
+      >;
+      type ReadResponse = ResponseOfMethod<
+        HostRpcRegistry,
+        "host.work.items.read"
+      >;
+
+      const WEEK_MS = 604_800_000;
+      const aug = (day: number): number => Date.UTC(2026, 7, day, 12);
+
+      function attentionRow(
+        reasons: AttentionRow["reasons"],
+        waitingSince: number,
+        item: Partial<WorkItemSummary>,
+      ): AttentionRow {
+        return { item: workItemFixture(item), reasons, waitingSince };
+      }
+
+      const FIVE_ROWS: readonly AttentionRow[] = [
+        attentionRow(["confirmed_open", "stale"], aug(3), {
+          itemId: "i1",
+          title: "Fix login",
+        }),
+        attentionRow(["confirmed_open"], aug(4), {
+          itemId: "i2",
+          title: "Add search",
+        }),
+        attentionRow(["pending_report"], aug(5), {
+          itemId: "i3",
+          title: "Tune cache",
+        }),
+        attentionRow(["stale"], aug(1), {
+          itemId: "i4",
+          title: "Draft plan",
+          status: "draft",
+        }),
+        attentionRow(["stale"], aug(2), {
+          itemId: "i5",
+          title: "Old review",
+          kind: "review",
+        }),
+      ];
+      const OPEN_DEFECT_ROW = attentionRow(["confirmed_open"], aug(4), {
+        itemId: "i2",
+        title: "Add search",
+      });
+      const FIVE_COUNTS: AttentionResponse["counts"] = {
+        confirmedOpen: 2,
+        pendingReport: 1,
+        stale: 3,
+        total: 5,
+      };
+      const NO_COUNTS: AttentionResponse["counts"] = {
+        confirmedOpen: 0,
+        pendingReport: 0,
+        stale: 0,
+        total: 0,
+      };
+
+      function attentionPage(input: {
+        readonly counts: AttentionResponse["counts"];
+        readonly items: readonly AttentionRow[];
+        readonly nextCursor: string | null;
+      }): AttentionResponse {
+        return {
+          asOfAt: aug(10),
+          staleAfterMs: WEEK_MS,
+          counts: input.counts,
+          items: [...input.items],
+          nextCursor: input.nextCursor,
+        };
+      }
+
+      // The host's behaviour: reasons narrow the rows and never the counts.
+      function attentionServer(
+        rows: readonly AttentionRow[],
+        counts: AttentionResponse["counts"],
+      ): (request: AttentionRequest) => AttentionResponse {
+        return (request) => {
+          const wanted = request.reasons;
+          const matching =
+            wanted === null
+              ? rows
+              : rows.filter((row) =>
+                  row.reasons.some((reason) => wanted.includes(reason)),
+                );
+          const start = request.cursor === null ? 0 : Number(request.cursor);
+          const end = start + request.limit;
+          return attentionPage({
+            counts,
+            items: matching.slice(start, end),
+            nextCursor: end < matching.length ? String(end) : null,
+          });
+        };
+      }
+
+      function readServer(
+        item: WorkItemSummary,
+      ): (request: ReadRequest) => ReadResponse {
+        return () => ({
+          item,
+          history: [
+            historyEntry(1, "register", "draft", "epic-1"),
+            historyEntry(2, "deliver", "delivered", "epic-1"),
+            historyEntry(3, "iterate", "revising", "epic-2"),
+          ],
+          historyTotal: 340,
+        });
+      }
+
+      function historyEntry(
+        version: number,
+        transition: ReadResponse["history"][number]["transition"],
+        statusAfter: ReadResponse["history"][number]["statusAfter"],
+        actorEpicId: string,
+      ): ReadResponse["history"][number] {
+        return {
+          version,
+          transition,
+          actorKind: "bot",
+          actorEpicId,
+          statusAfter,
+          occurredAt: aug(version),
+          iterationCounted: false,
+          ref: null,
+        };
+      }
+
+      function serveLedger(input: {
+        readonly attention: (request: AttentionRequest) => AttentionResponse;
+        readonly read: ((request: ReadRequest) => ReadResponse) | null;
+        readonly recent: readonly WorkItemSummary[];
+      }) {
+        const { metrics } = serveFactory(() => DEFAULT_CONFIG);
+        const attention = vi.fn(input.attention);
+        const read = vi.fn(
+          input.read ??
+            ((): ReadResponse => {
+              throw new Error("host.work.items.read is not offered");
+            }),
+        );
+        const list = vi.fn(() => ({
+          items: [...input.recent],
+          nextCursor: null,
+        }));
+        factoryHandlers = {
+          ...factoryHandlers,
+          "host.work.items.attention": attention,
+          "host.work.items.read": read,
+          "host.work.items.list": list,
+        };
+        recordNegotiatedHostMethods(mockLocalHostEntry.hostId, [
+          ...FACTORY_METHODS,
+          "host.work.items.attention",
+          ...(input.read === null ? [] : ["host.work.items.read"]),
+        ]);
+        return { metrics, attention, read, list };
+      }
+
+      async function renderQueue(): Promise<HTMLElement> {
+        renderDialog(usageSummaryResponse, undefined);
+        const attention = await screen.findByTestId("factory-attention");
+        await within(attention).findAllByTestId("factory-attention-row");
+        return attention;
+      }
+
+      it("shows no queue and sends no attention request to a host without it", async () => {
+        const { attention } = serveLedger({
+          attention: attentionServer(FIVE_ROWS, FIVE_COUNTS),
+          read: null,
+          recent: [],
+        });
+        recordNegotiatedHostMethods(mockLocalHostEntry.hostId, FACTORY_METHODS);
+        renderDialog(usageSummaryResponse, undefined);
+
+        await screen.findByTestId("factory-widget-messages");
+        expect(screen.queryByTestId("factory-attention")).toBeNull();
+        expect(attention).not.toHaveBeenCalled();
+      });
+
+      it("puts Needs attention above the widgets with exact counts, badges and waiting dates", async () => {
+        const { attention: handler } = serveLedger({
+          attention: attentionServer(FIVE_ROWS, FIVE_COUNTS),
+          read: null,
+          recent: [],
+        });
+        const attention = await renderQueue();
+
+        expect(
+          within(attention).getByRole("heading", { name: "Needs attention" }),
+        ).toBeDefined();
+        expect(
+          within(attention).getByTestId("factory-attention-scope").textContent,
+        ).toBe("Across all dates.");
+        const chipText = (reason: string): string | null =>
+          within(attention).getByTestId(`factory-attention-count-${reason}`)
+            .textContent;
+        expect(chipText("confirmed_open")).toBe("2 items with open defects");
+        expect(chipText("pending_report")).toBe("1 item with pending reports");
+        expect(chipText("stale")).toBe("3 items unchanged 7+ days");
+        const [first] = within(attention).getAllByTestId(
+          "factory-attention-row",
+        );
+        expect(within(first).getByText("Open defect")).toBeDefined();
+        expect(within(first).getByText("Unchanged 7+ days")).toBeDefined();
+        expect(within(first).getByText("Defect confirmed Aug 3")).toBeDefined();
+        expect(
+          within(attention).getByTestId("factory-attention-shown").textContent,
+        ).toBe("5 items");
+        expect(
+          screen
+            .getByTestId("factory-widget-messages")
+            .compareDocumentPosition(attention) &
+            Node.DOCUMENT_POSITION_PRECEDING,
+        ).toBeTruthy();
+        expect(handler.mock.calls[0]?.[0]).toEqual({
+          epicId: "epic-1",
+          labels: null,
+          reasons: null,
+          limit: 10,
+          cursor: null,
+        });
+      });
+
+      it("narrows the list to a pressed count and keeps every count in place", async () => {
+        const user = userEvent.setup();
+        const { attention: handler } = serveLedger({
+          attention: attentionServer(FIVE_ROWS, FIVE_COUNTS),
+          read: null,
+          recent: [],
+        });
+        const attention = await renderQueue();
+        const stale = within(attention).getByTestId(
+          "factory-attention-count-stale",
+        );
+
+        await user.click(stale);
+
+        expect(stale.getAttribute("aria-pressed")).toBe("true");
+        await waitFor(() => {
+          expect(
+            within(attention).getAllByTestId("factory-attention-row"),
+          ).toHaveLength(3);
+        });
+        expect(handler.mock.lastCall?.[0]).toMatchObject({
+          reasons: ["stale"],
+        });
+        expect(
+          within(attention).getByTestId(
+            "factory-attention-count-confirmed_open",
+          ),
+        ).toBeDefined();
+        // Asked for stale only, the first row waits since its last change.
+        expect(within(attention).getByText("Last changed Aug 3")).toBeDefined();
+
+        await user.click(stale);
+
+        await waitFor(() => {
+          expect(
+            within(attention).getAllByTestId("factory-attention-row"),
+          ).toHaveLength(5);
+        });
+        expect(handler.mock.lastCall?.[0]).toMatchObject({ reasons: null });
+      });
+
+      it("disables a count with no items and names a single item in the singular", async () => {
+        serveLedger({
+          attention: attentionServer([OPEN_DEFECT_ROW], {
+            confirmedOpen: 1,
+            pendingReport: 0,
+            stale: 0,
+            total: 1,
+          }),
+          read: null,
+          recent: [],
+        });
+        const attention = await renderQueue();
+
+        const open = within(attention).getByTestId(
+          "factory-attention-count-confirmed_open",
+        );
+        expect(open.textContent).toBe("1 item with open defects");
+        expect(open).toHaveProperty("disabled", false);
+        expect(
+          within(attention).getByTestId("factory-attention-count-stale"),
+        ).toHaveProperty("disabled", true);
+        expect(
+          within(attention).getByTestId(
+            "factory-attention-count-pending_report",
+          ),
+        ).toHaveProperty("disabled", true);
+      });
+
+      it("sends no new attention request when the period changes", async () => {
+        const user = userEvent.setup();
+        const { attention: handler, metrics } = serveLedger({
+          attention: attentionServer(FIVE_ROWS, FIVE_COUNTS),
+          read: null,
+          recent: [],
+        });
+        await renderQueue();
+        await waitFor(() => expect(metrics).toHaveBeenCalledTimes(1));
+        const attentionCalls = handler.mock.calls.length;
+
+        await user.click(screen.getByTestId("usage-window-30"));
+
+        // The metrics are read for the period; the queue is not.
+        await waitFor(() => expect(metrics).toHaveBeenCalledTimes(2));
+        expect(handler).toHaveBeenCalledTimes(attentionCalls);
+      });
+
+      it("narrows the queue by the label filter and says which labels", async () => {
+        const user = userEvent.setup();
+        const { attention: handler } = serveLedger({
+          attention: attentionServer(FIVE_ROWS, FIVE_COUNTS),
+          read: null,
+          recent: [],
+        });
+        const attention = await renderQueue();
+        const input = screen.getByLabelText("Filter work by label");
+
+        await user.type(input, "area=alerts{Enter}");
+
+        await waitFor(() => {
+          expect(
+            within(attention).getByTestId("factory-attention-scope")
+              .textContent,
+          ).toBe("Across all dates. Only items labelled area=alerts.");
+        });
+        await waitFor(() => {
+          expect(handler.mock.lastCall?.[0]).toMatchObject({
+            labels: [{ key: "area", value: "alerts" }],
+          });
+        });
+
+        await user.type(input, "team=core{Enter}");
+
+        await waitFor(() => {
+          expect(
+            within(attention).getByTestId("factory-attention-scope")
+              .textContent,
+          ).toBe(
+            "Across all dates. Only items labelled area=alerts and team=core.",
+          );
+        });
+        expect(handler.mock.lastCall?.[0]).toMatchObject({
+          labels: [
+            { key: "area", value: "alerts" },
+            { key: "team", value: "core" },
+          ],
+        });
+      });
+
+      it("says nothing needs attention when the queue is empty", async () => {
+        serveLedger({
+          attention: attentionServer([], NO_COUNTS),
+          read: null,
+          recent: [],
+        });
+        renderDialog(usageSummaryResponse, undefined);
+
+        const attention = await screen.findByTestId("factory-attention");
+        expect(
+          await within(attention).findByText("Nothing needs attention."),
+        ).toBeDefined();
+        expect(
+          within(attention).queryByTestId("factory-attention-counts"),
+        ).toBeNull();
+      });
+
+      it("offers Retry when the queue cannot load and shows it once it can", async () => {
+        const user = userEvent.setup();
+        const serve = attentionServer(FIVE_ROWS, FIVE_COUNTS);
+        let failing = true;
+        serveLedger({
+          attention: (request) => {
+            if (failing) {
+              throw new HostRpcError({
+                code: "FORBIDDEN",
+                message: "Access denied",
+                requestId: "attention-read",
+                method: "host.work.items.attention",
+                fatalDetails: null,
+              });
+            }
+            return serve(request);
+          },
+          read: null,
+          recent: [],
+        });
+        renderDialog(usageSummaryResponse, undefined);
+        const attention = await screen.findByTestId("factory-attention");
+        expect(
+          await within(attention).findByText(
+            "Couldn't load what needs attention.",
+          ),
+        ).toBeDefined();
+
+        failing = false;
+        await user.click(
+          within(attention).getByRole("button", { name: "Retry" }),
+        );
+
+        expect(
+          await within(attention).findAllByTestId("factory-attention-row"),
+        ).toHaveLength(5);
+      });
+
+      it("shows the first page as a part of the queue and adds each later row once", async () => {
+        const user = userEvent.setup();
+        const rows = Array.from({ length: 12 }, (_, index) =>
+          attentionRow(["stale"], aug(1), {
+            itemId: `s${String(index)}`,
+            title: `Stale ${String(index)}`,
+          }),
+        );
+        const { attention: handler } = serveLedger({
+          // The second page starts one row early, as a ledger that changed
+          // between pages might.
+          attention: (request) =>
+            attentionPage({
+              counts: { ...NO_COUNTS, stale: 12, total: 12 },
+              items:
+                request.cursor === null ? rows.slice(0, 10) : rows.slice(9),
+              nextCursor: request.cursor === null ? "c10" : null,
+            }),
+          read: null,
+          recent: [],
+        });
+        const attention = await renderQueue();
+        expect(
+          within(attention).getByTestId("factory-attention-shown").textContent,
+        ).toBe("Showing 10 of 12");
+
+        await user.click(
+          within(attention).getByTestId("factory-attention-more"),
+        );
+
+        await waitFor(() => {
+          expect(
+            within(attention).getAllByTestId("factory-attention-row"),
+          ).toHaveLength(12);
+        });
+        expect(handler.mock.lastCall?.[0]).toMatchObject({ cursor: "c10" });
+        for (const row of rows) {
+          expect(within(attention).getByText(row.item.title)).toBeDefined();
+        }
+        expect(
+          within(attention).getByTestId("factory-attention-shown").textContent,
+        ).toBe("12 items");
+        expect(
+          within(attention).queryByTestId("factory-attention-more"),
+        ).toBeNull();
+      });
+
+      it("opens an item's history from its title when the host reads items", async () => {
+        const user = userEvent.setup();
+        const item = workItemFixture({
+          itemId: "i1",
+          title: "Fix login",
+          purpose: "Stops the redirect loop.",
+        });
+        const { read } = serveLedger({
+          attention: attentionServer(FIVE_ROWS, FIVE_COUNTS),
+          read: readServer(item),
+          recent: [],
+        });
+        const attention = await renderQueue();
+        const [toggle] = within(attention).getAllByTestId(
+          "factory-work-item-toggle",
+        );
+        expect(toggle.getAttribute("aria-expanded")).toBe("false");
+
+        await user.click(toggle);
+
+        expect(toggle.getAttribute("aria-expanded")).toBe("true");
+        const region = await screen.findByRole("region", {
+          name: "History of Fix login",
+        });
+        expect(toggle.getAttribute("aria-controls")).toBe(region.id);
+        expect(firstArgAt(read.mock.calls, 0)).toEqual({
+          epicId: "epic-1",
+          itemId: "i1",
+        });
+        const entries = await within(region).findAllByTestId(
+          "factory-work-item-history-entry",
+        );
+        expect(entries.map((entry) => entry.textContent)).toEqual([
+          expect.stringContaining("Revision started"),
+          expect.stringContaining("Delivered"),
+          expect.stringContaining("Started as a draft"),
+        ]);
+        expect(entries[0]?.textContent).toContain("by another task");
+        expect(entries[1]?.textContent).toContain("by a bot");
+        expect(within(region).getByText("None recorded")).toBeDefined();
+        expect(
+          within(region).getByText("Stops the redirect loop."),
+        ).toBeDefined();
+        expect(
+          within(region).getByText("Showing the latest 3 of 340 changes."),
+        ).toBeDefined();
+      });
+
+      it("keeps titles plain text when the host cannot read items", async () => {
+        serveLedger({
+          attention: attentionServer(FIVE_ROWS, FIVE_COUNTS),
+          read: null,
+          recent: [],
+        });
+        const attention = await renderQueue();
+
+        expect(within(attention).getByText("Fix login")).toBeDefined();
+        expect(
+          within(attention).queryByTestId("factory-work-item-toggle"),
+        ).toBeNull();
+      });
+
+      it("opens history from a recent work row under a Work item column", async () => {
+        const user = userEvent.setup();
+        const recent = workItemFixture({
+          itemId: "r1",
+          title: "Recent change",
+        });
+        serveLedger({
+          attention: attentionServer([], NO_COUNTS),
+          read: readServer(recent),
+          recent: [recent],
+        });
+        renderDialog(usageSummaryResponse, undefined);
+
+        const row = await screen.findByTestId("factory-recent-work-row");
+        expect(
+          screen.getByRole("columnheader", { name: "Work item" }),
+        ).toBeDefined();
+        expect(
+          screen.getByRole("columnheader", { name: "Defect reports" }),
+        ).toBeDefined();
+        expect(
+          screen.queryByRole("columnheader", { name: "Quality" }),
+        ).toBeNull();
+        expect(within(row).getByText("None reported")).toBeDefined();
+
+        await user.click(within(row).getByTestId("factory-work-item-toggle"));
+
+        expect(
+          await screen.findByRole("region", {
+            name: "History of Recent change",
+          }),
+        ).toBeDefined();
+      });
+
+      it("links a web result and shows a script result as text", async () => {
+        serveLedger({
+          attention: attentionServer(
+            [
+              attentionRow(["stale"], aug(1), {
+                itemId: "link",
+                title: "Has a link",
+                result: { type: "url", url: "https://github.com/o/r/pull/12" },
+              }),
+              attentionRow(["stale"], aug(2), {
+                itemId: "script",
+                title: "Has a script",
+                result: { type: "url", url: "javascript:alert(1)" },
+              }),
+            ],
+            { ...NO_COUNTS, stale: 2, total: 2 },
+          ),
+          read: null,
+          recent: [],
+        });
+        const attention = await renderQueue();
+
+        const links = within(attention).getAllByTestId("factory-work-ref-link");
+        expect(links).toHaveLength(1);
+        expect(links[0]?.getAttribute("href")).toBe(
+          "https://github.com/o/r/pull/12",
+        );
+        expect(
+          within(attention).getByText("javascript:alert(1)"),
+        ).toBeDefined();
+        expect(
+          within(attention).queryByRole("link", {
+            name: "javascript:alert(1)",
+          }),
+        ).toBeNull();
+      });
+    });
+
+    describe("custom metric widgets", () => {
+      type CustomRequest = RequestOfMethod<
+        HostRpcRegistry,
+        "host.factory.metrics.custom"
+      >;
+      type CustomResponse = ResponseOfMethod<
+        HostRpcRegistry,
+        "host.factory.metrics.custom"
+      >;
+
+      const STAT = customWidget({});
+      const SERIES = customWidget({
+        widgetId: "ticketsSeries",
+        visualization: "timeseries",
+        query: {
+          name: "tickets",
+          version: 2,
+          bucket: "day",
+          labels: [{ key: "team", value: "core" }],
+        },
+        layout: { order: 21, span: 4, hidden: false },
+      });
+      const WITH_CUSTOM = dashboardConfig({
+        widgets: [...DEFAULT_FACTORY_DASHBOARD_WIDGETS, STAT, SERIES],
+        overriddenWidgetIds: ["ticketsStat", "ticketsSeries"],
+        version: 1,
+      });
+      const OBSERVED_AT = Date.UTC(2026, 7, 9, 10, 30);
+
+      function customError(
+        code: "E_FACTORY_METRIC_NOT_FOUND" | "RPC_ERROR",
+      ): HostRpcError {
+        return new HostRpcError({
+          code,
+          message: "refused",
+          requestId: "custom-read",
+          method: "host.factory.metrics.custom",
+          fatalDetails: null,
+        });
+      }
+
+      // The stat reads one total of `totalValue`; the series is dense over the
+      // request's window: a 0 yesterday and nothing the day before.
+      function customServer(totalValue: number) {
+        return (request: CustomRequest): CustomResponse => {
+          const { windowDays } = request;
+          const base = {
+            definition: customDefinition({}),
+            lastObservedAt: OBSERVED_AT,
+            lagging: false,
+            window: { ...usageSummaryResponse().summary.window, windowDays },
+          };
+          if (request.query.bucket === "total") {
+            return {
+              ...base,
+              points: [
+                {
+                  dayIndex: 0,
+                  value: totalValue,
+                  samples: 4,
+                  denominator: null,
+                },
+              ],
+            };
+          }
+          return {
+            ...base,
+            points: Array.from({ length: windowDays }, (_, dayIndex) => {
+              const fromEnd = windowDays - 1 - dayIndex;
+              if (fromEnd === 0)
+                return { dayIndex, value: 0, samples: 1, denominator: null };
+              if (fromEnd === 1)
+                return { dayIndex, value: 4, samples: 2, denominator: null };
+              return { dayIndex, value: null, samples: 0, denominator: null };
+            }),
+          };
+        };
+      }
+
+      function serveCustom(
+        handler: (request: CustomRequest) => CustomResponse,
+      ) {
+        const { metrics } = serveFactory(() => WITH_CUSTOM);
+        const custom = vi.fn(handler);
+        factoryHandlers = {
+          ...factoryHandlers,
+          "host.factory.metrics.custom": custom,
+        };
+        recordNegotiatedHostMethods(mockLocalHostEntry.hostId, [
+          ...FACTORY_METHODS,
+          "host.factory.metrics.custom",
+        ]);
+        return { custom, metrics };
+      }
+
+      it("requests each widget's pinned query for the window and again when the window changes", async () => {
+        const user = userEvent.setup();
+        const { custom } = serveCustom(customServer(12.5));
+        renderDialog(usageSummaryResponse, undefined);
+
+        await screen.findByTestId("factory-widget-ticketsStat");
+        await waitFor(() => expect(custom).toHaveBeenCalledTimes(2));
+        const requests = custom.mock.calls.map((call) => call[0]);
+        expect(requests).toContainEqual({
+          epicId: "epic-1",
+          timezone: "UTC",
+          windowDays: 7,
+          query: { name: "tickets", version: 2, bucket: "total", labels: null },
+        });
+        expect(requests).toContainEqual({
+          epicId: "epic-1",
+          timezone: "UTC",
+          windowDays: 7,
+          query: {
+            name: "tickets",
+            version: 2,
+            bucket: "day",
+            labels: [{ key: "team", value: "core" }],
+          },
+        });
+
+        await user.click(screen.getByTestId("usage-window-30"));
+
+        await waitFor(() => expect(custom).toHaveBeenCalledTimes(4));
+        expect(
+          custom.mock.calls.slice(2).map((call) => call[0].windowDays),
+        ).toEqual([30, 30]);
+      });
+
+      it("shows the stat with its target and that it was met or missed", async () => {
+        serveCustom(customServer(12.5));
+        renderDialog(usageSummaryResponse, undefined);
+
+        const widget = await screen.findByTestId("factory-widget-ticketsStat");
+        await waitFor(() => {
+          expect(
+            within(widget).getByTestId("factory-stat-value").textContent,
+          ).toBe("12.5 min");
+        });
+        expect(
+          within(widget).getByTestId("factory-stat-detail").textContent,
+        ).toBe("4 observations");
+        const target = within(widget).getByTestId("factory-custom-target");
+        expect(within(target).getByText("Target at most 30 min")).toBeDefined();
+        expect(within(target).getByText("Met")).toBeDefined();
+      });
+
+      it("marks a figure above an at-most target as missed", async () => {
+        serveCustom(customServer(45));
+        renderDialog(usageSummaryResponse, undefined);
+
+        const widget = await screen.findByTestId("factory-widget-ticketsStat");
+        const target = await within(widget).findByTestId(
+          "factory-custom-target",
+        );
+        expect(within(target).getByText("Missed")).toBeDefined();
+      });
+
+      it("opens the pinned definition under About", async () => {
+        const user = userEvent.setup();
+        serveCustom(customServer(12.5));
+        renderDialog(usageSummaryResponse, undefined);
+        const widget = await screen.findByTestId("factory-widget-ticketsStat");
+        const toggle = await within(widget).findByTestId(
+          "factory-custom-about-toggle",
+        );
+        expect(toggle.getAttribute("aria-expanded")).toBe("false");
+
+        await user.click(toggle);
+
+        expect(toggle.getAttribute("aria-expanded")).toBe("true");
+        const region = within(widget).getByRole("region", {
+          name: "About tickets",
+        });
+        expect(toggle.getAttribute("aria-controls")).toBe(region.id);
+        expect(within(region).getByText("Time to first triage.")).toBeDefined();
+        expect(within(region).getByText("tickets, version 2")).toBeDefined();
+        expect(
+          within(region).getByText("Duration: the mean of observations"),
+        ).toBeDefined();
+        expect(within(region).getByText("Unit: min")).toBeDefined();
+        expect(within(region).getByText("Labels: team, area")).toBeDefined();
+      });
+
+      it("states its scope and last observation, and ignores the work label filter", async () => {
+        const user = userEvent.setup();
+        const { custom, metrics } = serveCustom(customServer(12.5));
+        renderDialog(usageSummaryResponse, undefined);
+        const stat = await screen.findByTestId("factory-widget-ticketsStat");
+        const series = screen.getByTestId("factory-widget-ticketsSeries");
+        await within(stat).findByText(
+          `Last observed ${formatChangeTime(OBSERVED_AT)}.`,
+        );
+        expect(within(stat).getByText("Covers this whole task.")).toBeDefined();
+        await within(series).findByText(
+          "Covers this task's observations labelled team=core.",
+        );
+        expect(
+          within(stat).queryByText(
+            "Work label filters don't apply to custom metrics.",
+          ),
+        ).toBeNull();
+        await waitFor(() => expect(custom).toHaveBeenCalledTimes(2));
+        await waitFor(() => expect(metrics).toHaveBeenCalledTimes(1));
+
+        await user.type(
+          screen.getByLabelText("Filter work by label"),
+          "area=web{Enter}",
+        );
+
+        await waitFor(() => expect(metrics).toHaveBeenCalledTimes(2));
+        expect(
+          within(stat).getByText(
+            "Work label filters don't apply to custom metrics.",
+          ),
+        ).toBeDefined();
+        expect(custom).toHaveBeenCalledTimes(2);
+      });
+
+      it("draws the timeseries with a gap for a day without observations and a value for a zero day", async () => {
+        serveCustom(customServer(12.5));
+        renderDialog(usageSummaryResponse, undefined);
+        const series = await screen.findByTestId(
+          "factory-widget-ticketsSeries",
+        );
+
+        await waitFor(() => {
+          const table = within(series).getByTestId(
+            "usage-daily-chart-data-table",
+          );
+          const cells = (day: string) =>
+            Array.from(
+              within(table)
+                .getAllByRole("row")
+                .find((row) => row.querySelector("th")?.textContent === day)
+                ?.querySelectorAll("td") ?? [],
+              (cell) => cell.textContent,
+            );
+          expect(cells("Aug 9")).toEqual(["0 min"]);
+          expect(cells("Aug 8")).toEqual(["4 min"]);
+          expect(cells("Aug 7")).toEqual(["Unavailable"]);
+        });
+      });
+
+      it("states a refusal without offering Retry", async () => {
+        serveCustom(() => {
+          throw customError("E_FACTORY_METRIC_NOT_FOUND");
+        });
+        renderDialog(usageSummaryResponse, undefined);
+
+        const stat = await screen.findByTestId("factory-widget-ticketsStat");
+        expect(
+          await within(stat).findByText("No metric tickets v2 in this task."),
+        ).toBeDefined();
+        expect(
+          within(stat).queryByRole("button", { name: "Retry" }),
+        ).toBeNull();
+      });
+
+      it("offers Retry after a failure a retry may clear, and asks again when pressed", async () => {
+        const user = userEvent.setup();
+        const serve = customServer(12.5);
+        let failing = true;
+        const { custom } = serveCustom((request) => {
+          if (failing) throw customError("RPC_ERROR");
+          return serve(request);
+        });
+        renderDialog(usageSummaryResponse, undefined);
+        const stat = await screen.findByTestId("factory-widget-ticketsStat");
+        const retry = await within(stat).findByRole("button", {
+          name: "Retry",
+        });
+        const callsBefore = custom.mock.calls.length;
+
+        failing = false;
+        await user.click(retry);
+
+        await waitFor(() => {
+          expect(
+            within(stat).getByTestId("factory-stat-value").textContent,
+          ).toBe("12.5 min");
+        });
+        expect(custom.mock.calls.length).toBeGreaterThan(callsBefore);
+      });
+
+      it("says custom metrics are not available on a host without the method and asks nothing", async () => {
+        const { custom } = serveCustom(customServer(12.5));
+        recordNegotiatedHostMethods(mockLocalHostEntry.hostId, FACTORY_METHODS);
+        renderDialog(usageSummaryResponse, undefined);
+
+        const stat = await screen.findByTestId("factory-widget-ticketsStat");
+        expect(within(stat).getByText("Not available here yet.")).toBeDefined();
+        expect(custom).not.toHaveBeenCalled();
+      });
+    });
+
+    it("titles the dialog Work and usage and shows external inputs", async () => {
+      serveFactory(() => INPUTS_SHOWN);
+      renderDialog(usageSummaryResponse, undefined);
+
+      expect(
+        await screen.findByRole("heading", { name: "Work and usage" }),
+      ).toBeDefined();
+      const inputs = await screen.findByTestId("factory-widget-inputs");
+      await waitFor(() => {
+        expect(
+          within(inputs).getByTestId("factory-stat-value").textContent,
+        ).toBe("4");
+      });
+      expect(within(inputs).getByText("External inputs")).toBeDefined();
+      await screen.findByTestId("usage-cost-figure");
+    });
+
+    it("switches the messages widget to internal without a new metrics request", async () => {
+      const user = userEvent.setup();
+      const { metrics } = serveFactory(() => DEFAULT_CONFIG);
+      renderDialog(usageSummaryResponse, undefined);
+
+      const messages = await screen.findByTestId("factory-widget-messages");
+      await within(messages).findByTestId("factory-bar-human");
+      expect(
+        within(within(messages).getByTestId("factory-bar-human")).getByText(
+          "3",
+        ),
+      ).toBeDefined();
+      expect(metrics).toHaveBeenCalledTimes(1);
+      // The inherited messages widget starts on external traffic.
+      expect(
+        within(messages).getByRole("heading", {
+          name: "External inputs by source",
+        }),
+      ).toBeDefined();
+      expect(
+        within(messages).queryByTestId("factory-bar-a2a_internal"),
+      ).toBeNull();
+
+      await user.click(
+        screen.getByTestId("factory-widget-messages-traffic-internal"),
+      );
+
+      expect(within(messages).queryByTestId("factory-bar-human")).toBeNull();
+      expect(
+        within(
+          within(messages).getByTestId("factory-bar-a2a_internal"),
+        ).getByText("2"),
+      ).toBeDefined();
+      expect(
+        within(messages).getByRole("heading", {
+          name: "Internal messages by source",
+        }),
+      ).toBeDefined();
+      expect(metrics).toHaveBeenCalledTimes(1);
+    });
+
+    it("narrows work by a label filter, leaving the usage request alone and saying so", async () => {
+      const user = userEvent.setup();
+      const usage = vi.fn(usageSummaryResponse);
+      const { metrics, items } = serveFactory(() => DEFAULT_CONFIG);
+      renderDialog(usage, undefined);
+      await screen.findByTestId("usage-cost-figure");
+      await waitFor(() => expect(items).toHaveBeenCalledTimes(1));
+      const usageCalls = usage.mock.calls.length;
+      expect(
+        screen.queryByText("Label filters don't apply to usage."),
+      ).toBeNull();
+      const labelsOf = (request: MetricsRequest, metric: string) =>
+        request.queries.find((query) => query.metric === metric)?.filters
+          .labels;
+      expect(
+        labelsOf(firstArgAt(metrics.mock.calls, 0), "work.firstDeliveries"),
+      ).toBeNull();
+
+      await user.type(
+        screen.getByLabelText("Filter work by label"),
+        "area=web{Enter}",
+      );
+
+      await waitFor(() => expect(metrics).toHaveBeenCalledTimes(2));
+      const filtered = firstArgAt(metrics.mock.calls, 1);
+      expect(labelsOf(filtered, "work.firstDeliveries")).toEqual([
+        { key: "area", value: "web" },
+      ]);
+      expect(labelsOf(filtered, "messages.received")).toBeNull();
+      await waitFor(() => expect(items).toHaveBeenCalledTimes(2));
+      expect(items.mock.calls[1]?.[0]).toMatchObject({
+        labels: [{ key: "area", value: "web" }],
+      });
+      expect(
+        screen.getByText("Label filters don't apply to usage."),
+      ).toBeDefined();
+      expect(usage).toHaveBeenCalledTimes(usageCalls);
+    });
+
+    it("opens the usage chart on the metric the dashboard's usage widget names", async () => {
+      serveFactory(() =>
+        dashboardConfig({
+          widgets: withUsageMetric("usage.tokens"),
+          overriddenWidgetIds: ["usage"],
+          version: 2,
+        }),
+      );
+      renderDialog(usageSummaryResponse, undefined);
+
+      await waitFor(() => {
+        const row = within(
+          within(screen.getByTestId("factory-widget-usage")).getByTestId(
+            "usage-daily-chart-data-table",
+          ),
+        )
+          .getAllByRole("row")
+          .find((entry) => entry.querySelector("th")?.textContent === "Aug 9");
+        expect(
+          Array.from(
+            row?.querySelectorAll("td") ?? [],
+            (cell) => cell.textContent,
+          ),
+        ).toEqual(["150"]);
+      });
+    });
+
+    it("offers Restore defaults only for an overridden dashboard and resets at the version it read", async () => {
+      const user = userEvent.setup();
+      let current = dashboardConfig({
+        widgets: DEFAULT_FACTORY_DASHBOARD_WIDGETS,
+        overriddenWidgetIds: ["messages"],
+        version: 7,
+      });
+      const { reset } = serveFactory(() => current);
+      factoryHandlers = {
+        ...factoryHandlers,
+        "host.factory.dashboard.reset": (request) => {
+          reset(request);
+          current = DEFAULT_CONFIG;
+          return { outcome: "applied", dashboard: DEFAULT_CONFIG };
+        },
+      };
+      renderDialog(usageSummaryResponse, undefined);
+
+      await user.click(
+        await screen.findByTestId("factory-dashboard-restore-defaults"),
+      );
+
+      await waitFor(() => expect(reset).toHaveBeenCalledTimes(1));
+      const request = firstArgAt(reset.mock.calls, 0);
+      expect(request).toMatchObject({
+        epicId: "epic-1",
+        expectedVersion: 7,
+        widgetIds: null,
+      });
+      expect(request.operationId.length).toBeGreaterThan(0);
+      await waitFor(() => {
+        expect(
+          screen.queryByTestId("factory-dashboard-restore-defaults"),
+        ).toBeNull();
+      });
+    });
+
+    it("does not offer Restore defaults for a dashboard without overrides", async () => {
+      serveFactory(() => DEFAULT_CONFIG);
+      renderDialog(usageSummaryResponse, undefined);
+
+      await screen.findByTestId("factory-widget-messages");
+      expect(
+        screen.queryByTestId("factory-dashboard-restore-defaults"),
+      ).toBeNull();
+    });
+  });
+
+  it("keeps the Usage dialog and sends no work requests to a host without the work methods", async () => {
+    const metrics = vi.fn();
+    const config = vi.fn();
+    const items = vi.fn();
+    factoryHandlers = {
+      "host.factory.metrics": metrics,
+      "host.factory.dashboard.get": config,
+      "host.work.items.list": items,
+    };
+    recordNegotiatedHostMethods(mockLocalHostEntry.hostId, [
+      "host.usage.summary",
+      "host.usage.sandboxSummary",
+    ]);
+    renderDialog(usageSummaryResponse, undefined);
+
+    await screen.findByTestId("usage-cost-figure");
+    expect(screen.getByRole("heading", { name: "Usage" })).toBeDefined();
+    expect(
+      screen.queryByRole("heading", { name: "Work and usage" }),
+    ).toBeNull();
+    expect(screen.queryByTestId("factory-dashboard")).toBeNull();
+    expect(metrics).not.toHaveBeenCalled();
+    expect(config).not.toHaveBeenCalled();
+    expect(items).not.toHaveBeenCalled();
   });
 });

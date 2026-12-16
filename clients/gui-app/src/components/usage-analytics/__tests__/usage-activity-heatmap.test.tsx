@@ -184,6 +184,45 @@ describe("<UsageActivityHeatmap />", () => {
     expect(tooltip.textContent).toContain("Tokens20");
   });
 
+  it("shades by turns and includes unpriced turns across models", async () => {
+    const expensive = bucket("2026-08-05", 9);
+    const turnBuckets: readonly UsageBucket[] = [
+      { ...bucket("2026-08-03", 5), factCount: 3 },
+      {
+        ...bucket("2026-08-03", 0),
+        model: "grok-4",
+        costProvenance: "unpriced",
+        factCount: 2,
+      },
+      {
+        ...expensive,
+        tokens: { ...expensive.tokens, cacheReadInputTokens: 900 },
+      },
+    ];
+    render(
+      <TooltipProvider delayDuration={0}>
+        <UsageActivityHeatmap
+          calendar={buildUsageActivityCalendar(DAYS, turnBuckets, "turns")}
+          metric="turns"
+        />
+      </TooltipProvider>,
+    );
+    const tiles = screen.getAllByTestId("usage-activity-day");
+    const tile = tiles.find((entry) => entry.dataset.day === "2026-08-03");
+    if (tile === undefined) throw new Error("missing 2026-08-03 tile");
+    expect(tile.dataset.level).toBe("4");
+    expect(
+      tiles.find((entry) => entry.dataset.day === "2026-08-05")?.dataset.level,
+    ).toBe("2");
+    const table = within(screen.getByTestId("usage-activity-data-table"));
+    expect(table.getByRole("columnheader", { name: "Turns" })).toBeTruthy();
+    const row = table.getByRole("row", { name: /2026-08-03/ });
+    expect(within(row).getAllByRole("cell").at(-1)?.textContent).toBe("5");
+    fireEvent.pointerMove(tile);
+    const tooltip = await screen.findByRole("tooltip");
+    expect(tooltip.textContent).toMatch(/Turns5Cost/);
+  });
+
   it("opens on the most recent weeks, not the oldest", () => {
     // The year grid is wider than a narrow Settings pane. A fresh scroller
     // sits at scrollLeft 0 - the OLDEST weeks - so the current period, the
