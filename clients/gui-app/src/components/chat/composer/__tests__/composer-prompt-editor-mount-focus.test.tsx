@@ -10,6 +10,7 @@
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { act, cleanup, render, screen } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { Editor as TiptapEditor } from "@tiptap/core";
 
 import {
   PaneActivationFocusIntentContext,
@@ -20,10 +21,12 @@ import { resetPrimaryFocusCoordinatorForTests } from "@/lib/focus/primary-focus-
 import { PrimaryFocusCoordinatorProvider } from "@/lib/focus/primary-focus-coordinator-provider";
 import { ComposerPromptEditor } from "../composer-prompt-editor";
 import { createComposerPickerStore } from "../picker/composer-picker-store";
+import { editorOf, typeInto } from "./composer-editor-dom-support";
 
 afterEach(() => {
   cleanup();
   resetPrimaryFocusCoordinatorForTests();
+  vi.restoreAllMocks();
 });
 
 function Surface(props: {
@@ -51,6 +54,8 @@ function Surface(props: {
 function Editor(props: {
   readonly label: string;
   readonly isActive: boolean;
+  readonly disabled?: boolean;
+  readonly onDocumentChange?: () => void;
 }): ReactNode {
   const [pickerStore] = useState(() => createComposerPickerStore());
   return (
@@ -62,12 +67,12 @@ function Editor(props: {
       placeholder={props.label}
       editorClassName={undefined}
       isActive={props.isActive}
-      disabled={false}
+      disabled={props.disabled ?? false}
       slashProviderId="claude"
       hasPastedImageBytes={null}
       ingestPastedComposerImages={null}
       stabilizeImageAttachmentCaret={false}
-      onDocumentChange={() => undefined}
+      onDocumentChange={props.onDocumentChange ?? (() => undefined)}
       onSelectionChange={() => undefined}
       onSubmit={() => undefined}
       onPaste={() => undefined}
@@ -102,26 +107,52 @@ describe("a composer that mounts active in a focused surface", () => {
     expect(focusedEditorLabel()).toBe("new");
   });
 
-  it("takes focus from a visible unfocused partner without activating the partner's surface", () => {
+  it("takes focus from a visible partner and accepts input without reapplying editable on mount", () => {
+    const setEditable = vi.spyOn(TiptapEditor.prototype, "setEditable");
+    const onDocumentChange = vi.fn();
     const activatePartner = vi.fn();
-    const tree = (withNew: boolean) => (
+    const tree = (withNew: boolean, disabled: boolean) => (
       <PrimaryFocusCoordinatorProvider>
         <Surface focused={false} activate={activatePartner}>
           <Editor label="partner" isActive={false} />
         </Surface>
         {withNew ? (
           <Surface focused activate={() => undefined}>
-            <Editor label="new" isActive />
+            <Editor
+              label="new"
+              isActive
+              disabled={disabled}
+              onDocumentChange={onDocumentChange}
+            />
           </Surface>
         ) : null}
       </PrimaryFocusCoordinatorProvider>
     );
-    const view = render(tree(false));
+    const view = render(tree(false, false));
+    setEditable.mockClear();
 
-    view.rerender(tree(true));
+    view.rerender(tree(true, false));
 
-    expect(focusedEditorLabel()).toBe("new");
+    const freshEditor = screen.getByLabelText("new");
+    expect(document.activeElement).toBe(freshEditor);
     expect(activatePartner).not.toHaveBeenCalled();
+    expect(setEditable).not.toHaveBeenCalled();
+    expect(freshEditor.getAttribute("contenteditable")).toBe("true");
+
+    typeInto(freshEditor, "immediate");
+
+    expect(editorOf(freshEditor).getText()).toBe("immediate");
+    expect(onDocumentChange).toHaveBeenCalledTimes(1);
+
+    view.rerender(tree(true, true));
+
+    expect(freshEditor.getAttribute("contenteditable")).toBe("false");
+    expect(onDocumentChange).toHaveBeenCalledTimes(1);
+
+    view.rerender(tree(true, false));
+
+    expect(freshEditor.getAttribute("contenteditable")).toBe("true");
+    expect(onDocumentChange).toHaveBeenCalledTimes(1);
   });
 });
 

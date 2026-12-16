@@ -200,7 +200,7 @@ export interface Mounted {
   readonly update: (patch: Partial<SceneProps>) => void;
 }
 
-export function mount(initial: SceneProps): Mounted {
+export function prepareScene(): (props: SceneProps) => ReactElement {
   warmEpic(EPIC_ID, [
     chatProjection(BOT, {
       title: "Old bot",
@@ -213,8 +213,12 @@ export function mount(initial: SceneProps): Mounted {
   if (handle === null) throw new Error("the task is not warm");
   handleHostIds.set(handle, HOST);
   const client = new QueryClient();
-  const jsx = (props: SceneProps): ReactElement =>
+  return (props) =>
     createElement(SceneProviders, { client, handle, scene: props });
+}
+
+export function mount(initial: SceneProps): Mounted {
+  const jsx = prepareScene();
   let current = initial;
   const result = render(jsx(current));
   return {

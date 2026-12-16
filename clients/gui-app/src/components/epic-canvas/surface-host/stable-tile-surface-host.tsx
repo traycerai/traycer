@@ -64,6 +64,7 @@ import {
   usePaneVisible,
 } from "@/components/epic-tabs/pane-visibility-context";
 import { PaneActivationFocusIntentContext } from "@/components/epic-canvas/pane-activation";
+import { ChatEvictionBoundary } from "@/components/chat/chat-eviction-boundary";
 import { RestoredChatComposerOwner } from "@/components/chat/composer/restored-chat-composer";
 import {
   SelectedRestoredChatDraftContext,
@@ -245,20 +246,22 @@ export function StableTileSurfaceHost(
         aria-hidden
         className="invisible absolute left-0 top-0 h-0 w-0"
       />
-      {Array.from(recordInstanceIds, (instanceId) => (
-        <TileSurfaceRecord
-          key={instanceId}
-          instanceId={instanceId}
-          renderBody={props.renderRecordBody}
-          restored={
-            restored?.tile.tileInstanceId === instanceId &&
-            restoredPin.settledId !== instanceId
-              ? restored
-              : null
-          }
-          onRestoreSettled={restoredPin.settle}
-        />
-      ))}
+      <ChatEvictionBoundary instanceIds={recordInstanceIds}>
+        {Array.from(recordInstanceIds, (instanceId) => (
+          <TileSurfaceRecord
+            key={instanceId}
+            instanceId={instanceId}
+            renderBody={props.renderRecordBody}
+            restored={
+              restored?.tile.tileInstanceId === instanceId &&
+              restoredPin.settledId !== instanceId
+                ? restored
+                : null
+            }
+            onRestoreSettled={restoredPin.settle}
+          />
+        ))}
+      </ChatEvictionBoundary>
     </div>
   );
 }
@@ -267,10 +270,10 @@ function restoredRecordOrder(
   members: ReadonlySet<string>,
   restoredId: string | null,
   pinnedId: string | null,
-): Iterable<string> {
+): ReadonlySet<string> {
   if (restoredId === null || isChatRemoteDeleted(restoredId)) return members;
   if (restoredId !== pinnedId && !members.has(restoredId)) return members;
-  return [restoredId, ...Array.from(members).filter((id) => id !== restoredId)];
+  return new Set([restoredId, ...members]);
 }
 
 function applyRectToElement(element: HTMLElement, rect: TileSurfaceRect): void {
