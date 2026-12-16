@@ -85,7 +85,7 @@ export function SendToButton(props: SendToButtonProps): ReactNode {
           type="button"
           variant={props.variant}
           size="sm"
-          className="min-w-0 shrink overflow-hidden"
+          className="min-w-0 shrink justify-start overflow-hidden"
           disabled={busy || (sendTo === null && onNewBot === null)}
           // A press must not take focus from what it sends: the editor's
           // selection bar and a canvas selection go when their surface blurs.
@@ -108,8 +108,9 @@ export function SendToButton(props: SendToButtonProps): ReactNode {
             "New bot"
           ) : (
             <>
-              {/* Only the name shrinks; the words, icon and mark stay whole
-                  and are clipped by the button at the narrowest widths. */}
+              {/* Only the name shrinks; the words, icon and mark stay whole.
+                  Narrower still, the button clips from its end (its content
+                  starts at its left edge), so the icon is clipped last. */}
               <span className="shrink-0">{props.verb}</span>
               {/* Not drawn between flex items, but read: the button's name is
                   "Send to <name>", not one run-on word. */}{" "}

@@ -336,6 +336,7 @@ describe("in a narrow place", () => {
     expect(mainPart("Kickoff").classList.contains("overflow-hidden")).toBe(
       true,
     );
+    expect(mainPart("Kickoff").classList.contains("justify-start")).toBe(true);
   });
 
   it("keeps the words whole while the name shortens", () => {
