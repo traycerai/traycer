@@ -1,4 +1,6 @@
 import "./chat-tile-queue-edit-stubs";
+import { act } from "@testing-library/react";
+import { __getChatSessionRegistryForTests } from "@/lib/registries/chat-session-registry";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { resetNegotiatedManifests } from "@traycer-clients/shared/host-transport/negotiated-manifest-registry";
 import type { JsonContent } from "@traycer/protocol/common/registry";
@@ -158,6 +160,32 @@ describe("/btw that is not a thread", () => {
       sourceChatId: CHAT_ARTIFACT.id,
     });
   });
+});
+
+it("keeps both send callbacks across timestamp updates but reads a new title", async () => {
+  // Hold the mutation steady so only the chat snapshot changes.
+  createChatMutationTestState.mutateAsync = vi.fn();
+  await mountSideChatTile("bot", 6, true);
+  const session = __getChatSessionRegistryForTests().peek(
+    EPIC_ID,
+    CHAT_ARTIFACT.id,
+    CHAT_ARTIFACT.hostId,
+  );
+  if (session === null) throw new Error("expected chat session");
+  const chat = session.store.getState().chat;
+  if (chat === null) throw new Error("expected loaded chat");
+  const { onSubmitMessage, onSideChat } = submitCapture;
+  expect(onSubmitMessage).not.toBeNull();
+  expect(onSideChat).not.toBeNull();
+
+  const updated = { ...chat, updatedAt: chat.updatedAt + 1 };
+  act(() => session.store.setState({ chat: updated }));
+  expect(submitCapture.onSubmitMessage).toBe(onSubmitMessage);
+  expect(submitCapture.onSideChat).toBe(onSideChat);
+
+  act(() => session.store.setState({ chat: { ...updated, title: "Renamed" } }));
+  expect(submitCapture.onSubmitMessage).not.toBe(onSubmitMessage);
+  expect(submitCapture.onSideChat).not.toBe(onSideChat);
 });
 
 it("keeps the side-chat callback stable across rerenders and uses the current mutation", async () => {
