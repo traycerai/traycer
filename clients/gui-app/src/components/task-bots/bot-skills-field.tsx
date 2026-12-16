@@ -1,0 +1,72 @@
+import { useId, type ReactNode } from "react";
+import { useMutation } from "@tanstack/react-query";
+import { toast } from "sonner";
+import { openSkillsPage } from "@/components/settings/skill-store/open-skills-page";
+import { AgentSpinningDots } from "@/components/ui/agent-spinning-dots";
+import { Button } from "@/components/ui/button";
+import { useSkillStoreViewer } from "@/hooks/skill-store/use-skill-store-reads";
+import { skillStoreMutationKeys } from "@/lib/query-keys";
+import { readSkillPlaces } from "@/lib/skill-store/skill-store-call";
+import type { SkillsPick } from "@/lib/skill-store/skills-pick";
+
+/**
+ * A bot's line in its settings for the skills it uses: Browse opens
+ * Settings ▸ Skills with the bot picked. The bot's row is the picker's own,
+ * found by the server's search, so the page names the bot and its
+ * environment exactly as the picker does.
+ */
+export function BotSkillsField(props: {
+  readonly chatId: string;
+  readonly name: string;
+}): ReactNode {
+  const labelId = useId();
+  const { auth, userId } = useSkillStoreViewer();
+  const browse = useMutation<SkillsPick, Error>({
+    mutationKey: skillStoreMutationKeys.browseBot(props.chatId),
+    mutationFn: async () => {
+      if (auth === null || userId === null) throw new Error();
+      const page = await readSkillPlaces(
+        auth,
+        userId,
+        props.name,
+        "bots",
+        null,
+        null,
+      );
+      const row = page.rows.find(
+        (pick) => pick.kind === "bot" && pick.chatId === props.chatId,
+      );
+      if (row === undefined) throw new Error();
+      return row;
+    },
+    onSuccess: openSkillsPage,
+    onError: () => {
+      toast.error("Couldn't open this bot's skills.");
+    },
+  });
+  return (
+    <div className="flex items-center justify-between gap-3">
+      <span id={labelId} className="text-ui-sm font-medium text-foreground">
+        Skills
+      </span>
+      <Button
+        type="button"
+        variant="outline"
+        size="sm"
+        aria-describedby={labelId}
+        disabled={browse.isPending}
+        onClick={() => browse.mutate()}
+      >
+        Browse
+        {browse.isPending ? (
+          <AgentSpinningDots
+            className={undefined}
+            testId={undefined}
+            variant={undefined}
+            tone="muted"
+          />
+        ) : null}
+      </Button>
+    </div>
+  );
+}

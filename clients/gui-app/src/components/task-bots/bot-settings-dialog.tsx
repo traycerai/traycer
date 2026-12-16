@@ -25,6 +25,7 @@ import {
 } from "@/hooks/bot-triggers/use-bot-triggers";
 import { navigateToSettingsSection } from "@/lib/settings-navigation";
 import { BotMascot } from "@/components/task-bots/bot-mascot";
+import { BotSkillsField } from "@/components/task-bots/bot-skills-field";
 import { DeleteBotDialog } from "@/components/task-bots/delete-bot-dialog";
 import { chatRow } from "@/components/task-bots/chat-rows";
 import { MascotEditor } from "@/components/task-bots/mascot-editor";
@@ -642,6 +643,7 @@ function BotSettingsForm(props: BotSettingsFormProps): ReactNode {
           disabled={ownLocked || !appearanceSupported}
           onChange={setMascot}
         />
+        <BotSkillsField chatId={chat.id} name={chat.title} />
         <ConnectorSections
           connectors={connectors}
           saving={saving}

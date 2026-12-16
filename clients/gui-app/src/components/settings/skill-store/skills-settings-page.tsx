@@ -25,6 +25,7 @@ import { InfoTip } from "./info-tip";
 import { chooseSkillsPick, environmentPickFor } from "./open-skills-page";
 import { SkillsForPick } from "./skills-for-pick";
 import { SkillsPageMenu } from "./skills-page-menu";
+import { SkillsPicker } from "./skills-picker";
 
 /**
  * Settings ▸ Skills, under Account: the skills of an environment, a task or a
@@ -85,6 +86,7 @@ function PickedSkillsPage(props: { readonly pick: SkillsPick }): ReactNode {
       }
     >
       <SkillsPageShell pick={props.pick}>
+        <SkillsPicker pick={props.pick} onPick={chooseSkillsPick} />
         <SkillsForPick pick={props.pick} onPick={chooseSkillsPick} />
       </SkillsPageShell>
     </CloudPageFrame>

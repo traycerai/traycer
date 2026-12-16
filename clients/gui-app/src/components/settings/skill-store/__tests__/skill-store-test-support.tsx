@@ -338,6 +338,8 @@ export class SkillStoreShell {
     body: Record<string, unknown>,
   ): ShellAnswer {
     switch (route) {
+      case "places":
+        return answered({ rows: [], nextCursor: null });
       case "list":
         return answered({ skills: this.skills, reviewer: this.reviewer });
       case "deleted":

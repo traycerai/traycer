@@ -601,8 +601,8 @@ export interface IRunnerHost extends SandboxSetupBuildCalls {
   ): Promise<BotConnectorSettingsResult>;
   /**
    * `POST /api/skills/<route>` with `body` as JSON: the Skills settings page's
-   * one call to the team's skill store. The shell checks `route` against the
-   * six it knows and never takes an address from the window. Never throws.
+   * one call to the team's skill store. The shell checks `route` against
+   * `SKILLS_ROUTES` and never takes an address from the window. Never throws.
    */
   skillsRequest(
     bearerToken: string,

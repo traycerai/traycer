@@ -1,0 +1,340 @@
+import { useRef, useState, type ReactNode, type RefObject } from "react";
+import type { UseInfiniteQueryResult } from "@tanstack/react-query";
+import {
+  Bot,
+  Check,
+  ChevronDown,
+  Layers,
+  Search,
+  User,
+  Users,
+  X,
+} from "lucide-react";
+import { UnreadCountBadge } from "@/components/notifications/unread-count-badge";
+import { TeamReadFailed } from "@/components/settings/environment/team-read-failed";
+import { MutedAgentSpinner } from "@/components/ui/agent-spinning-dots";
+import { Button } from "@/components/ui/button";
+import {
+  InputGroup,
+  InputGroupAddon,
+  InputGroupInput,
+} from "@/components/ui/input-group";
+import {
+  Popover,
+  PopoverContent,
+  PopoverTitle,
+  PopoverTrigger,
+} from "@/components/ui/popover";
+import { TooltipWrapper } from "@/components/ui/tooltip-wrapper";
+import {
+  useSkillPlacesQuery,
+  type SkillPlacesPages,
+} from "@/hooks/skill-store/use-skill-places-query";
+import { useSkillsWaitingCounts } from "@/hooks/skill-store/use-skills-waiting-counts";
+import { isCoarsePointer } from "@/hooks/ui/use-coarse-pointer";
+import { useDebouncedValue } from "@/hooks/ui/use-debounced-value";
+import {
+  skillsPickKey,
+  skillsPickName,
+  type SkillPlacesKind,
+  type SkillsPick,
+} from "@/lib/skill-store/skills-pick";
+
+/** Each search goes to the server, so typing sends one once the person pauses. */
+const SEARCH_DEBOUNCE_MS = 200;
+
+/** About a row: the next page is asked for before the list runs out. */
+const NEXT_PAGE_MARGIN_PX = 36;
+
+const KIND_FILTERS: readonly {
+  readonly kind: SkillPlacesKind;
+  readonly label: string;
+}[] = [
+  { kind: "all", label: "All" },
+  { kind: "environments", label: "Environments" },
+  { kind: "tasks", label: "Tasks" },
+  { kind: "bots", label: "Bots" },
+];
+
+/**
+ * What the Skills page shows skills for, and the picker that changes it: one
+ * search, run on the server, across the environments the person belongs to
+ * and the tasks and bots they can open.
+ */
+export function SkillsPicker(props: {
+  readonly pick: SkillsPick;
+  readonly onPick: (pick: SkillsPick) => void;
+}): ReactNode {
+  const [open, setOpen] = useState(false);
+  const searchField = useRef<HTMLInputElement>(null);
+  return (
+    <Popover open={open} onOpenChange={setOpen}>
+      <PopoverTrigger asChild>
+        <Button type="button" variant="outline" className="max-w-full min-w-0">
+          <PickIcon pick={props.pick} />
+          <span className="truncate">{skillsPickName(props.pick)}</span>
+          {props.pick.kind === "environment" ? null : (
+            <span className="truncate font-normal text-muted-foreground">
+              {props.pick.environment.name}
+            </span>
+          )}
+          <ChevronDown
+            aria-hidden
+            data-icon="inline-end"
+            className="text-muted-foreground"
+          />
+        </Button>
+      </PopoverTrigger>
+      <PopoverContent
+        align="start"
+        aria-label="Show skills for"
+        className="w-[min(90vw,28rem)]"
+        // The picker opens to be searched. On a touch screen the keyboard
+        // would cover the list instead, so focus stays where Radix puts it.
+        onOpenAutoFocus={(event) => {
+          if (isCoarsePointer()) return;
+          event.preventDefault();
+          searchField.current?.focus();
+        }}
+      >
+        <SkillsPickerPanel
+          pick={props.pick}
+          searchField={searchField}
+          onClose={() => setOpen(false)}
+          onPick={(pick) => {
+            setOpen(false);
+            props.onPick(pick);
+          }}
+        />
+      </PopoverContent>
+    </Popover>
+  );
+}
+
+/**
+ * Mounted only while the picker is open, so each opening starts with nothing
+ * typed and All chosen, and nothing is read while it is closed.
+ */
+function SkillsPickerPanel(props: {
+  readonly pick: SkillsPick;
+  readonly searchField: RefObject<HTMLInputElement | null>;
+  readonly onClose: () => void;
+  readonly onPick: (pick: SkillsPick) => void;
+}): ReactNode {
+  const [search, setSearch] = useState("");
+  const [kind, setKind] = useState<SkillPlacesKind>("all");
+  const query = useDebouncedValue(search.trim(), SEARCH_DEBOUNCE_MS);
+  const places = useSkillPlacesQuery(query, kind, null);
+  return (
+    <>
+      <div className="flex items-center gap-2">
+        <PopoverTitle className="min-w-0 flex-1 ps-2">
+          Show skills for
+        </PopoverTitle>
+        <Button
+          type="button"
+          variant="ghost"
+          size="icon-xs"
+          aria-label="Close"
+          onClick={props.onClose}
+        >
+          <X aria-hidden />
+        </Button>
+      </div>
+      <InputGroup variant="search">
+        <InputGroupAddon align="inline-start">
+          <Search className="size-3.5" aria-hidden />
+        </InputGroupAddon>
+        <InputGroupInput
+          ref={props.searchField}
+          type="search"
+          value={search}
+          onChange={(event) => setSearch(event.target.value)}
+          placeholder="Search environments, tasks and bots"
+          aria-label="Search environments, tasks and bots"
+          autoComplete="off"
+          spellCheck={false}
+        />
+      </InputGroup>
+      <div role="group" aria-label="Kind" className="flex flex-wrap gap-0.5">
+        {KIND_FILTERS.map((filter) => (
+          <Button
+            key={filter.kind}
+            type="button"
+            size="xs"
+            variant="ghost"
+            aria-pressed={kind === filter.kind}
+            onClick={() => setKind(filter.kind)}
+          >
+            {filter.label}
+          </Button>
+        ))}
+      </div>
+      <PlaceList
+        places={places}
+        pick={props.pick}
+        onPick={props.onPick}
+        onClear={() => {
+          setSearch("");
+          setKind("all");
+          // The pressed button leaves with the empty list; the search keeps
+          // the keyboard in the picker.
+          props.searchField.current?.focus();
+        }}
+      />
+    </>
+  );
+}
+
+function PlaceList(props: {
+  readonly places: UseInfiniteQueryResult<SkillPlacesPages>;
+  readonly pick: SkillsPick;
+  readonly onPick: (pick: SkillsPick) => void;
+  readonly onClear: () => void;
+}): ReactNode {
+  const { places } = props;
+  const waitingCounts = useSkillsWaitingCounts();
+  if (places.data === undefined) {
+    if (places.isError)
+      return <LoadFailed onRetry={() => void places.refetch()} />;
+    return <Loading />;
+  }
+  const rows = places.data.pages.flatMap((page) => page.rows);
+  if (rows.length === 0)
+    return (
+      <div className="flex flex-col items-center gap-2.5 py-4">
+        <p role="status" className="text-muted-foreground">
+          No matches
+        </p>
+        <Button
+          type="button"
+          variant="outline"
+          size="sm"
+          onClick={props.onClear}
+        >
+          Clear search and filters
+        </Button>
+      </div>
+    );
+  const pickedKey = skillsPickKey(props.pick);
+  return (
+    <div
+      onScroll={(event) => {
+        // A failed page waits for its Retry rather than being asked again
+        // on every scroll.
+        if (!places.hasNextPage || places.isFetchNextPageError) return;
+        const list = event.currentTarget;
+        const left = list.scrollHeight - list.clientHeight - list.scrollTop;
+        if (left <= NEXT_PAGE_MARGIN_PX)
+          void places.fetchNextPage({ cancelRefetch: false });
+      }}
+      className="max-h-72 min-h-0 overflow-y-auto overscroll-contain"
+    >
+      <ul className="flex flex-col gap-px">
+        {rows.map((row) => (
+          <li key={skillsPickKey(row)}>
+            <PlaceRow
+              row={row}
+              picked={skillsPickKey(row) === pickedKey}
+              waiting={
+                row.kind === "environment"
+                  ? (waitingCounts.get(row.environment.environmentId) ?? 0)
+                  : 0
+              }
+              onPick={() => props.onPick(row)}
+            />
+          </li>
+        ))}
+      </ul>
+      {places.isFetchingNextPage ? <Loading /> : null}
+      {places.isFetchNextPageError ? (
+        <LoadFailed onRetry={() => void places.fetchNextPage()} />
+      ) : null}
+    </div>
+  );
+}
+
+function PlaceRow(props: {
+  readonly row: SkillsPick;
+  readonly picked: boolean;
+  /** Changes waiting for the viewer to decide; only an environment has any. */
+  readonly waiting: number;
+  readonly onPick: () => void;
+}): ReactNode {
+  const { row } = props;
+  return (
+    <button
+      type="button"
+      aria-current={props.picked || undefined}
+      onClick={props.onPick}
+      className="flex h-9 w-full min-w-0 items-center gap-2.5 rounded-md px-2 text-left outline-none hover:bg-foreground/5 focus-visible:bg-foreground/5 focus-visible:ring-2 focus-visible:ring-ring/50 focus-visible:ring-inset"
+    >
+      <PickIcon pick={row} />
+      <span className="min-w-0 flex-1 truncate">{skillsPickName(row)}</span>
+      {row.kind === "environment" ? (
+        <WaitingCount count={props.waiting} />
+      ) : (
+        <span className="max-w-[40%] min-w-0 truncate text-ui-xs text-muted-foreground">
+          {row.environment.name}
+        </span>
+      )}
+      {props.picked ? <Check aria-hidden className="size-4 shrink-0" /> : null}
+    </button>
+  );
+}
+
+function WaitingCount(props: { readonly count: number }): ReactNode {
+  if (props.count === 0) return null;
+  return (
+    <TooltipWrapper
+      label="Changes waiting for you to decide."
+      side="top"
+      sideOffset={undefined}
+      align="end"
+    >
+      <span className="inline-flex shrink-0">
+        <UnreadCountBadge
+          count={props.count}
+          size="sm"
+          testId="skills-picker-waiting-count"
+          corner={null}
+          noun="waiting"
+        />
+      </span>
+    </TooltipWrapper>
+  );
+}
+
+/** The icons the task list gives Personal and a team, and the app's task and bot icons. */
+function PickIcon(props: { readonly pick: SkillsPick }): ReactNode {
+  const className = "size-4 shrink-0 text-muted-foreground";
+  if (props.pick.kind === "task")
+    return <Layers aria-hidden className={className} />;
+  if (props.pick.kind === "bot")
+    return <Bot aria-hidden className={className} />;
+  return props.pick.environment.personal ? (
+    <User aria-hidden className={className} />
+  ) : (
+    <Users aria-hidden className={className} />
+  );
+}
+
+function Loading(): ReactNode {
+  return (
+    <p
+      role="status"
+      className="flex items-center gap-2 px-2 py-2 text-muted-foreground"
+    >
+      <MutedAgentSpinner />
+      Loading…
+    </p>
+  );
+}
+
+function LoadFailed(props: { readonly onRetry: () => void }): ReactNode {
+  return (
+    <div className="px-2 py-2">
+      <TeamReadFailed message="Couldn't load." onRetry={props.onRetry} />
+    </div>
+  );
+}
