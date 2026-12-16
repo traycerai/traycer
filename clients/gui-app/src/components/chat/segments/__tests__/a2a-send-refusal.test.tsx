@@ -219,6 +219,7 @@ function renderSend(error: string, variant: "card" | "row"): void {
         mcpApp={null}
         feedbackDraft={null}
         sandbox={null}
+        skillChange={null}
         agentMessageReceipt={null}
         agentMessageDelivery={null}
         isStreaming={false}
