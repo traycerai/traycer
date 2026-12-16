@@ -102,9 +102,14 @@ function bootOverlayWithMark(): Overlay {
     value: { escape: (value: string) => value },
   });
   installPopover(window);
+  // The overlay's shadow root is closed on a real page, which hides what is
+  // inside it from a listener on the window: keep it closed, and take the root
+  // from the call that makes it.
+  const overlayShadow: { root: ShadowRoot | null } = { root: null };
   const nativeAttachShadow = window.Element.prototype.attachShadow;
-  window.Element.prototype.attachShadow = function attachOpenShadow(init) {
-    return nativeAttachShadow.call(this, { ...init, mode: "open" });
+  window.Element.prototype.attachShadow = function captureShadow(init) {
+    overlayShadow.root = nativeAttachShadow.call(this, init);
+    return overlayShadow.root;
   };
   const target = document.querySelector("#target");
   if (!(target instanceof window.HTMLElement)) {
@@ -120,8 +125,11 @@ function bootOverlayWithMark(): Overlay {
   });
   window.eval(ANNOTATION_OVERLAY_GUEST_SOURCE);
   const host = document.querySelector('[data-traycer-annotation="host"]');
-  if (!(host instanceof window.HTMLElement) || host.shadowRoot === null) {
+  if (!(host instanceof window.HTMLElement) || overlayShadow.root === null) {
     throw new Error("annotation overlay did not boot");
+  }
+  if (host.shadowRoot !== null) {
+    throw new Error("the overlay's shadow root must stay closed");
   }
   window.dispatchEvent(
     new window.MouseEvent("pointerdown", {
@@ -141,7 +149,7 @@ function bootOverlayWithMark(): Overlay {
   }
   return {
     window,
-    shadow: host.shadowRoot,
+    shadow: overlayShadow.root,
     attachRequests: () =>
       pageEvents.flatMap((event) => {
         const parsed = sanitizeAnnotationBindingPayload(event);
@@ -173,14 +181,27 @@ function arrowButton(overlay: Overlay): HTMLButtonElement {
   return query(overlay, ".target-trigger", overlay.window.HTMLButtonElement);
 }
 
-function pressKey(overlay: Overlay, on: Element, key: string): void {
+/** A key press as the browser delivers it: it crosses the shadow boundary. */
+function pressKey(
+  overlay: Overlay,
+  on: Element,
+  init: KeyboardEventInit,
+): void {
   on.dispatchEvent(
     new overlay.window.KeyboardEvent("keydown", {
-      key,
+      ...init,
       bubbles: true,
       cancelable: true,
+      composed: true,
     }),
   );
+}
+
+/** A key press where the focus is, as the person makes it. */
+function pressKeyInFocus(overlay: Overlay, init: KeyboardEventInit): void {
+  const focused = overlay.shadow.activeElement;
+  if (focused === null) throw new Error("nothing in the overlay has focus");
+  pressKey(overlay, focused, init);
 }
 
 /** The chat whose list row holds focus. */
@@ -261,7 +282,7 @@ describe("the Send to button in the annotate layer", () => {
     expect(arrow.getAttribute("aria-label")).toBe("Choose who to send to");
     expect(arrow.getAttribute("aria-controls")).toBe(menu.id);
 
-    pressKey(overlay, arrow, "ArrowDown");
+    pressKey(overlay, arrow, { key: "ArrowDown" });
 
     expect(menu.matches(":popover-open")).toBe(true);
     expect(arrow.getAttribute("aria-expanded")).toBe("true");
@@ -271,13 +292,9 @@ describe("the Send to button in the annotate layer", () => {
   it("moves focus down and up the open list's rows with the arrow keys", () => {
     const overlay = bootOverlayWithMark();
     overlay.setTargets(TARGETS, "bot-alpha");
-    pressKey(overlay, arrowButton(overlay), "ArrowDown");
+    pressKey(overlay, arrowButton(overlay), { key: "ArrowDown" });
     const focusedAfter = (key: string): string | null => {
-      pressKey(
-        overlay,
-        overlay.shadow.activeElement ?? arrowButton(overlay),
-        key,
-      );
+      pressKeyInFocus(overlay, { key });
       return focusedChatId(overlay);
     };
 
@@ -322,25 +339,52 @@ describe("the Send to button in the annotate layer", () => {
     expect(overlay.attachRequests()).toEqual([chatId]);
   });
 
-  it("sends to the default when Enter is pressed in the comment box", () => {
-    const overlay = bootOverlayWithMark();
-    overlay.setTargets(TARGETS, "thread-alpha");
-    const comment = query(
-      overlay,
-      "textarea",
-      overlay.window.HTMLTextAreaElement,
-    );
+  describe("with the focus in the comment box", () => {
+    function focusedComment(overlay: Overlay): HTMLTextAreaElement {
+      const comment = query(
+        overlay,
+        "textarea",
+        overlay.window.HTMLTextAreaElement,
+      );
+      comment.focus();
+      return comment;
+    }
 
-    comment.dispatchEvent(
-      new overlay.window.KeyboardEvent("keydown", {
+    it("sends to the default when Enter is pressed", () => {
+      const overlay = bootOverlayWithMark();
+      overlay.setTargets(TARGETS, "thread-alpha");
+
+      pressKey(overlay, focusedComment(overlay), { key: "Enter" });
+
+      expect(overlay.attachRequests()).toEqual(["thread-alpha"]);
+    });
+
+    it("sends nothing when Shift+Enter breaks the line", () => {
+      const overlay = bootOverlayWithMark();
+      overlay.setTargets(TARGETS, "thread-alpha");
+
+      pressKey(overlay, focusedComment(overlay), {
         key: "Enter",
-        bubbles: true,
-        cancelable: true,
-        composed: true,
-      }),
-    );
+        shiftKey: true,
+      });
+
+      expect(overlay.attachRequests()).toEqual([]);
+    });
+  });
+
+  it("sends to the row in focus, not the default, when Enter is pressed in the open list, and closes it", () => {
+    const overlay = bootOverlayWithMark();
+    overlay.setTargets(TARGETS, "bot-alpha");
+    const menu = query(overlay, ".target-menu", overlay.window.HTMLElement);
+    pressKey(overlay, arrowButton(overlay), { key: "ArrowDown" });
+    pressKeyInFocus(overlay, { key: "ArrowDown" });
+    expect(focusedChatId(overlay)).toBe("thread-alpha");
+    expect(menu.matches(":popover-open")).toBe(true);
+
+    pressKeyInFocus(overlay, { key: "Enter" });
 
     expect(overlay.attachRequests()).toEqual(["thread-alpha"]);
+    expect(menu.matches(":popover-open")).toBe(false);
   });
 
   it("disables both parts when there is nobody to send to", () => {

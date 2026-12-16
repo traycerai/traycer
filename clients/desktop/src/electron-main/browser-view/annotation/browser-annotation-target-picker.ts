@@ -16,13 +16,14 @@ export interface AnnotationTargetPicker {
 export const ANNOTATION_TARGET_PICKER_CSS = [
   ".target-picker{display:flex;gap:1px;min-width:0;width:fit-content;max-width:100%;justify-self:end;}",
   ".target-send,.target-trigger{display:flex;align-items:center;min-height:32px;background:var(--annotation-primary);color:var(--annotation-primary-foreground);border:0;font-size:13px;font-weight:600;line-height:1.25;cursor:pointer;box-shadow:0 1px 2px rgba(0,0,0,.16);}",
-  ".target-send{gap:6px;min-width:0;padding:7px 10px;border-radius:var(--annotation-radius) 0 0 var(--annotation-radius);}",
+  ".target-send{gap:6px;min-width:0;overflow:hidden;padding:7px 10px;border-radius:var(--annotation-radius) 0 0 var(--annotation-radius);white-space:nowrap;}",
   ".target-trigger{flex:none;justify-content:center;width:32px;padding:0;border-radius:0 var(--annotation-radius) var(--annotation-radius) 0;}",
   ".target-trigger::after{content:'';width:7px;height:7px;border-right:1.5px solid currentColor;border-bottom:1.5px solid currentColor;transform:translateY(-2px) rotate(45deg);}",
   ".target-trigger[aria-expanded='true']{background:color-mix(in srgb,var(--annotation-primary) 88%,var(--annotation-background));}",
   ".target-send:focus-visible,.target-trigger:focus-visible,.target-option:focus-visible{outline:2px solid var(--annotation-ring);outline-offset:2px;}",
   ".target-send:disabled,.target-trigger:disabled{opacity:.45;cursor:default;}",
-  ".target-mark{flex:none;width:16px;height:16px;}",
+  ".target-verb,.target-mark{flex:none;}",
+  ".target-mark{width:16px;height:16px;}",
   ".target-mark[data-kind='thread']{fill:none;stroke:currentColor;stroke-width:2;stroke-linecap:round;stroke-linejoin:round;}",
   ".target-name{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;}",
   ".target-menu{position:fixed;inset:auto;z-index:2147483647;width:max-content;min-width:min(20ch,calc(100vw - 24px));max-width:min(40ch,calc(100vw - 24px));max-height:min(40vh,240px);overflow:auto;margin:0;padding:4px;border:1px solid var(--annotation-border);border-radius:calc(var(--annotation-radius) + 3px);background:var(--annotation-popover);color:var(--annotation-popover-foreground);box-shadow:0 10px 28px rgba(0,0,0,.24);}",
@@ -61,6 +62,10 @@ export function createAnnotationTargetPicker(input: {
   const send = D.createElement("button");
   send.type = "button";
   send.className = "target-send";
+  const verb = D.createElement("span");
+  verb.className = "target-verb";
+  verb.textContent = "Send to";
+  send.append(verb);
   const trigger = D.createElement("button");
   trigger.type = "button";
   trigger.className = "target-trigger";
@@ -171,9 +176,13 @@ export function createAnnotationTargetPicker(input: {
     targets = nextTargets;
     defaultTarget =
       targets.find((target) => target.chatId === nextDefaultChatId) ?? null;
-    send.replaceChildren("Send to");
+    send.replaceChildren(verb);
     if (defaultTarget !== null) {
-      send.append(createMark(defaultTarget), createName(defaultTarget.label));
+      send.append(
+        " ",
+        createMark(defaultTarget),
+        createName(defaultTarget.label),
+      );
     }
     menu.replaceChildren();
     for (const target of targets) {
@@ -249,12 +258,30 @@ export function createAnnotationTargetPicker(input: {
       const options = Array.from(
         menu.querySelectorAll<HTMLButtonElement>("button"),
       );
+      if (options.length === 0) return;
       // The list sits in the overlay's shadow root, where the document's
       // focused element is the shadow host, never the row.
-      const root = menu.getRootNode();
+      const rootNode = menu.getRootNode();
       const focused =
-        root instanceof ShadowRoot ? root.activeElement : D.activeElement;
+        rootNode instanceof ShadowRoot
+          ? rootNode.activeElement
+          : D.activeElement;
       const current = options.findIndex((option) => option === focused);
+      if (
+        event.key === "Enter" &&
+        !event.shiftKey &&
+        !event.altKey &&
+        !event.ctrlKey &&
+        !event.metaKey
+      ) {
+        const chatId = options[current]?.getAttribute("data-chat-id") ?? null;
+        if (chatId === null) return;
+        event.preventDefault();
+        event.stopPropagation();
+        close(false);
+        input.onSelect(chatId);
+        return;
+      }
       let next = current;
       if (event.key === "ArrowDown") next = (current + 1) % options.length;
       else if (event.key === "ArrowUp") {

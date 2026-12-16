@@ -18,6 +18,7 @@ const MODE_LABELS: Record<OverlayMode, string> = {
 
 export interface OverlayChrome {
   readonly host: HTMLDivElement;
+  readonly shadow: ShadowRoot;
   readonly layer: HTMLDivElement;
   readonly hover: HTMLDivElement;
   readonly hoverLabel: HTMLDivElement;
@@ -159,6 +160,7 @@ export function createOverlayChrome(input: {
 
   return {
     host,
+    shadow,
     layer,
     hover,
     hoverLabel,
