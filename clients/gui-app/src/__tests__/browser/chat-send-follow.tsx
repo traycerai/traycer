@@ -1,5 +1,4 @@
 import {
-  useLayoutEffect,
   useMemo,
   useState,
   useSyncExternalStore,
@@ -594,50 +593,6 @@ function scrollNode(): HTMLElement | null {
   return document.querySelector<HTMLElement>(
     '[data-testid="chat-messages-scroll"]',
   );
-}
-
-/** Main's overlay-list inset omits the marked open list; the makes-room
- * implementation removes that marker, so its measured dock height includes it. */
-function useOverlayListInsetExclusion(element: HTMLDivElement | null): number {
-  const [height, setHeight] = useState(0);
-  useLayoutEffect(() => {
-    if (element === null) {
-      setHeight(0);
-      return undefined;
-    }
-    const observer = new ResizeObserver(() => read());
-    const mutations = new MutationObserver(() => observeLists());
-    const read = (): void => {
-      const total = [
-        ...element.querySelectorAll<HTMLElement>(
-          "[data-chat-dock-overlay-list]",
-        ),
-      ]
-        .filter(
-          (list) =>
-            list.parentElement?.closest("[data-chat-dock-overlay-list]") ===
-            null,
-        )
-        .reduce((sum, list) => sum + list.getBoundingClientRect().height, 0);
-      setHeight((current) => (current === total ? current : total));
-    };
-    const observeLists = (): void => {
-      observer.disconnect();
-      for (const list of element.querySelectorAll<HTMLElement>(
-        "[data-chat-dock-overlay-list]",
-      )) {
-        observer.observe(list);
-      }
-      read();
-    };
-    mutations.observe(element, { childList: true, subtree: true });
-    observeLists();
-    return () => {
-      observer.disconnect();
-      mutations.disconnect();
-    };
-  }, [element]);
-  return height;
 }
 
 function promptBounds(node: HTMLElement): {
@@ -1329,8 +1284,6 @@ export function Fixture(): ReactElement {
     element: dockElement,
     height: dockHeight,
   } = useMeasuredElementHeight(false);
-  const overlayListHeight = useOverlayListInsetExclusion(dockElement);
-  const composerOverlayHeight = Math.max(0, dockHeight - overlayListHeight);
   const chrome = useChatDockChrome({
     snapshotLoaded: state.snapshotLoaded,
     epicId: EPIC_ID,
@@ -1442,9 +1395,7 @@ export function Fixture(): ReactElement {
                   pending: false,
                   onImplement: () => false,
                 }}
-                composerOverlayHeight={
-                  dockElement === null ? 0 : composerOverlayHeight
-                }
+                composerOverlayHeight={dockElement === null ? 0 : dockHeight}
                 subagentDrillIn={drillIn}
               />
             </WaitingSendContext>

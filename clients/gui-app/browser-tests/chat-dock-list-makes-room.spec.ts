@@ -6,8 +6,6 @@ const SCROLLER = '[data-testid="chat-messages-scroll"]';
 const COMPOSER = "[data-composer-shell]";
 const CHIP = '[data-testid="chat-dock-chip-background"]';
 const LIST = '[data-testid="chat-dock-attached-panel"]';
-const LAST_SEEDED_MESSAGE = '[data-message-id="seed-user-35"]';
-
 test.use({ deviceScaleFactor: 1, colorScheme: "light" });
 
 async function openFixture(
@@ -43,6 +41,7 @@ async function openFixture(
       }),
     )
     .toBe(true);
+  await nextFrames(page, 4);
 }
 
 async function clickChip(page: Page): Promise<void> {
@@ -52,26 +51,58 @@ async function clickChip(page: Page): Promise<void> {
 
 async function assertLastMessageAboveList(
   page: Page,
-  message = LAST_SEEDED_MESSAGE,
+  messageId: string | null = null,
 ): Promise<void> {
   await expect(page.locator(LIST)).toBeVisible();
   await expect
     .poll(async () =>
       page.evaluate(
-        ([rowSelector, listSelector]) => {
-          const row = document.querySelector<HTMLElement>(rowSelector);
+        ([messageId, listSelector]) => {
+          const scroller = document.querySelector<HTMLElement>(
+            '[data-testid="chat-messages-scroll"]',
+          );
+          const rows =
+            scroller?.querySelectorAll<HTMLElement>(
+              "[data-row-key][data-message-id]",
+            ) ?? [];
+          let row: HTMLElement | null = null;
+          if (messageId !== null) {
+            row =
+              scroller?.querySelector<HTMLElement>(
+                `[data-message-id="${messageId}"][data-row-key]`,
+              ) ?? null;
+          } else {
+            for (const candidate of rows) {
+              if (
+                row === null ||
+                candidate.getBoundingClientRect().bottom >
+                  row.getBoundingClientRect().bottom
+              ) {
+                row = candidate;
+              }
+            }
+          }
           const list = document.querySelector<HTMLElement>(listSelector);
+          const switcher = document.querySelector<HTMLElement>(
+            '[data-testid="chat-dock-switcher"]',
+          );
           const reading = window.__followDriver?.probe();
+          const listTop =
+            switcher !== null && switcher.getClientRects().length > 0
+              ? Math.min(
+                  list?.getBoundingClientRect().top ?? Number.POSITIVE_INFINITY,
+                  switcher.getBoundingClientRect().top,
+                )
+              : (list?.getBoundingClientRect().top ?? Number.POSITIVE_INFINITY);
           return (
             row !== null &&
             list !== null &&
             reading?.mode === "following-end" &&
             reading.distance <= 1 &&
-            row.getBoundingClientRect().bottom <=
-              list.getBoundingClientRect().top + 1
+            row.getBoundingClientRect().bottom <= listTop + 1
           );
         },
-        [message, LIST] as const,
+        [messageId, LIST] as const,
       ),
     )
     .toBe(true);
@@ -116,7 +147,7 @@ for (const mode of [
     await expect(
       page.locator(`${SCROLLER} [data-message-id="${messageId}"]`),
     ).toBeVisible();
-    await assertLastMessageAboveList(page, `[data-message-id="${messageId}"]`);
+    await assertLastMessageAboveList(page, messageId);
 
     await clickChip(page);
     await expect(page.locator(LIST)).toHaveCount(0);
@@ -187,11 +218,23 @@ for (const mode of [
       if (scroller === null) throw new Error("transcript scroller is missing");
       const box = scroller.getBoundingClientRect();
       const row = [
-        ...scroller.querySelectorAll<HTMLElement>("[data-message-id]"),
-      ].find((candidate) => {
-        const rect = candidate.getBoundingClientRect();
-        return rect.bottom > box.top && rect.top < box.bottom;
-      });
+        ...scroller.querySelectorAll<HTMLElement>(
+          "[data-row-key][data-message-id]",
+        ),
+      ]
+        .filter((candidate) => {
+          const rect = candidate.getBoundingClientRect();
+          return rect.bottom > box.top && rect.top < box.bottom;
+        })
+        .reduce<HTMLElement | undefined>(
+          (last, candidate) =>
+            last === undefined ||
+            candidate.getBoundingClientRect().bottom >
+              last.getBoundingClientRect().bottom
+              ? candidate
+              : last,
+          undefined,
+        );
       if (row === undefined) throw new Error("no visible message row");
       return {
         id: row.dataset.messageId,
@@ -224,6 +267,7 @@ for (const mode of [
       const scroller = document.querySelector<HTMLElement>(selector);
       if (scroller !== null) scroller.scrollTop = scroller.scrollHeight;
     }, SCROLLER);
+    await nextFrames(page, 4);
     await assertLastMessageAboveList(page);
     await page.evaluate(
       ([selector, height]) => {
