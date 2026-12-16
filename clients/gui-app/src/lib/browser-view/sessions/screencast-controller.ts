@@ -3185,7 +3185,9 @@ export function createScreencastController(options: {
     pointerDowns.size > 0 ||
     (activeArmEpoch === null && desiredArmEpoch !== null) ||
     (activeArmEpoch !== null &&
-      pendingInput.some((entry) => entry.kind === "touch")) ||
+      pendingInput.some(
+        (entry) => entry.kind === "touch" || entry.kind === "tap",
+      )) ||
     lastMuxInputSeq !== null;
 
   const settlePressWaiters = (): void => {
@@ -3609,6 +3611,8 @@ export function createScreencastController(options: {
     settleReplayedGestures(pressed);
     // After a stale replay, the first live press starts its own chain.
     if (discardedOnReplay) pointerClickCount = null;
+    // A stale tap dropped locally earns no acknowledgement.
+    settlePressWaiters();
   };
 
   /**
