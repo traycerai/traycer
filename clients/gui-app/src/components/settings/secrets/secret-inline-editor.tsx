@@ -9,6 +9,7 @@ import {
   type SyntheticEvent,
 } from "react";
 import { SecretsFormSubmit } from "@/components/settings/secrets/secrets-list-layout";
+import { pendingFocusProps } from "@/components/settings/secrets/use-secrets-focus-keeper";
 import { SecretValueField } from "@/components/settings/secrets/secret-value-field";
 import {
   useEscapeDismiss,
@@ -470,7 +471,8 @@ export function SecretInlineEditor(props: SecretInlineEditorProps): ReactNode {
       noValidate
       ref={formRef}
       onSubmit={submit}
-      className="col-span-full flex flex-col gap-3 py-4 pr-2"
+      className="col-span-full flex flex-col gap-3 py-4 pr-2 outline-none"
+      {...pendingFocusProps(isPending)}
       data-testid="secret-inline-editor"
     >
       <NameValueFields

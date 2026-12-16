@@ -1,5 +1,6 @@
 import { useRef, useState, type ReactNode, type SubmitEvent } from "react";
 import { SecretsFormSubmit } from "@/components/settings/secrets/secrets-list-layout";
+import { pendingFocusProps } from "@/components/settings/secrets/use-secrets-focus-keeper";
 import { useEscapeDismiss } from "@/components/settings/secrets/use-secret-value-draft";
 import { Button } from "@/components/ui/button";
 import {
@@ -95,7 +96,8 @@ export function SecretInlineAccessEditor(props: {
       ref={formRef}
       onSubmit={submit}
       aria-label={`Domain limits of ${props.secretName}`}
-      className="flex flex-col gap-3 pt-0.5"
+      className="flex flex-col gap-3 pt-0.5 outline-none"
+      {...pendingFocusProps(props.isSaving)}
       data-testid="secret-access-editor"
     >
       <DomainPatternFields

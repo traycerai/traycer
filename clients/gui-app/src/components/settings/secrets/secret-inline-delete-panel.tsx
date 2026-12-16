@@ -1,5 +1,6 @@
 import type { KeyboardEvent, ReactNode } from "react";
 import { SecretsFormSubmit } from "@/components/settings/secrets/secrets-list-layout";
+import { pendingFocusProps } from "@/components/settings/secrets/use-secrets-focus-keeper";
 import { Button } from "@/components/ui/button";
 import type { SecretUsedByLine } from "@/lib/sandboxes/secrets-page-copy";
 
@@ -42,7 +43,8 @@ export function SecretInlineDeletePanel(
     <section
       role="group"
       aria-label={`Remove ${props.secretName}`}
-      className="flex flex-wrap items-center justify-between gap-x-3 gap-y-2 pt-0.5"
+      className="flex flex-wrap items-center justify-between gap-x-3 gap-y-2 pt-0.5 outline-none"
+      {...pendingFocusProps(props.isPending)}
       data-testid="secret-inline-delete-panel"
     >
       <div className="flex min-w-0 flex-1 basis-1/2 flex-col gap-1 text-ui-sm">

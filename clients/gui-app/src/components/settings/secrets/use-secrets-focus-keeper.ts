@@ -19,6 +19,38 @@ function panelFocus(panel: Element): HTMLElement | null {
   return takesFocus(first) ? first : null;
 }
 
+/**
+ * Marks where focus waits while a control inside is disabled for its write:
+ * focusable by script only, and only then.
+ */
+export function pendingFocusProps(pending: boolean): {
+  readonly tabIndex: number | undefined;
+  readonly "data-pending-focus": "" | undefined;
+} {
+  return {
+    tabIndex: pending ? -1 : undefined,
+    "data-pending-focus": pending ? "" : undefined,
+  };
+}
+
+/**
+ * Where a control waits out its own pending write: the form it sits in, else
+ * its row's marked place (a removed key's opener).
+ */
+function pendingSpot(held: HeldFocus): HTMLElement | null {
+  const spot =
+    held.control.closest("[data-pending-focus]") ??
+    held.row?.querySelector("[data-pending-focus]") ??
+    null;
+  return takesFocus(spot) ? spot : null;
+}
+
+/** Focus parked while `from` is disabled for its write. */
+interface ParkedFocus {
+  readonly from: Element & HTMLOrSVGElement;
+  readonly at: HTMLElement;
+}
+
 /** The control last focused in the page, with the panel and row it sits in. */
 interface HeldFocus {
   readonly control: Element;
@@ -53,6 +85,10 @@ function focusTarget(
  * among them already has focus when it starts. Only focus the page lost is
  * moved: focus the person put elsewhere, another tile included, or dropped
  * on nothing while the control still took it, stays there.
+ *
+ * A control disabled for its own pending write parks the focus on its form,
+ * or its row's marked place, and gets it back once enabled again, unless the
+ * person has moved it since.
  * `region` takes focus last, so it has `tabIndex={-1}` while this runs.
  */
 export function useSecretsFocusKeeper(
@@ -64,14 +100,33 @@ export function useSecretsFocusKeeper(
     const root = region.current;
     if (!enabled || root === null) return;
     let held: HeldFocus | null = null;
+    let parked: ParkedFocus | null = null;
+    const unpark = (): boolean => {
+      if (parked === null) return false;
+      const { from, at } = parked;
+      if (!at.isConnected || document.activeElement !== at) {
+        parked = null;
+        return false;
+      }
+      if (!takesFocus(from)) return true;
+      parked = null;
+      from.focus({ preventScroll: true });
+      return true;
+    };
     const restore = (): void => {
-      if (held === null) return;
+      if (unpark() || held === null) return;
       const active = document.activeElement;
       const left = active !== null && active !== document.body;
       if (left && active !== held.control) return;
       if (takesFocus(held.control)) {
         // The person put focus nowhere; a later change is not theirs to undo.
         if (!left) held = null;
+        return;
+      }
+      const spot = held.control.isConnected ? pendingSpot(held) : null;
+      if (spot !== null && held.control instanceof HTMLElement) {
+        parked = { from: held.control, at: spot };
+        spot.focus({ preventScroll: true });
         return;
       }
       focusTarget(held, addSecret.current, root).focus({
@@ -97,6 +152,7 @@ export function useSecretsFocusKeeper(
       }
     };
     const onFocusIn = (event: FocusEvent): void => {
+      if (parked !== null && event.target !== parked.at) parked = null;
       hold(event.target instanceof Element ? event.target : null);
     };
     // A control removed or disabled while focused may also report focus

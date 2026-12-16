@@ -373,6 +373,7 @@ function RowHeader(props: {
         expanded={props.expanded}
         disabled={props.disabled}
         ariaLabel={`Details for ${props.name}`}
+        pendingFocus={false}
         testId="secret-row-name"
         onToggle={props.onToggle}
       />

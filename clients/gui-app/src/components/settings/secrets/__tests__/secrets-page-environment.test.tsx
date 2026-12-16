@@ -88,6 +88,7 @@ import {
 } from "@/components/settings/environment/__tests__/team-configuration-test-support";
 import {
   holdCall,
+  type HeldCall,
   holdingNotifications,
   openLimitsEditor,
   openRowMenuAction,
@@ -189,6 +190,8 @@ interface HarnessState {
   hiddenNames: string[];
   nextStale: StaleAnswer | null;
   nextAccessPutThrows: boolean;
+  /** A destroy answers refused, and the key stays listed. */
+  destroyRefused: boolean;
   /** The plain list read waits for this before it answers. */
   plainListGate: Promise<void> | null;
   /** Each `include=access` read waits for this before it answers. */
@@ -430,6 +433,7 @@ function mountSecretsPage(options: {
     hiddenNames: [],
     nextStale: null,
     nextAccessPutThrows: false,
+    destroyRefused: false,
     plainListGate: null,
     accessGate: null,
     capabilitiesGate: null,
@@ -509,6 +513,12 @@ function mountSecretsPage(options: {
       lastVerify: null,
     }),
     "environment.secrets.destroy": (params) => {
+      if (state.destroyRefused) {
+        return {
+          outcome: "refused" as const,
+          code: "version_current" as const,
+        };
+      }
       state.secrets = state.secrets.filter(
         (entry) => entry.secretId !== params.secretId,
       );
@@ -3588,7 +3598,7 @@ describe("Secrets page where the environment takes keys by name", () => {
       return confirm;
     }
 
-    it("keeps focus on Add's Save, pending and then refused, when Enter in Value sends the create", async () => {
+    it("parks focus on the Add form while Save is pending, and hands it back to the Value field after a refusal, when Enter in Value sends the create", async () => {
       const user = userEvent.setup();
       const { harness } = mountSecretsPage({
         source: personalPoolSource(),
@@ -3610,12 +3620,158 @@ describe("Secrets page where the environment takes keys by name", () => {
       await held.reached;
 
       const save = within(editor).getByTestId("secret-editor-submit");
-      expect(save.getAttribute("aria-disabled")).toBe("true");
-      expect(document.activeElement).toBe(save);
+      expect(save).toHaveProperty("disabled", true);
+      expect(save.hasAttribute("aria-disabled")).toBe(false);
+      expect(document.activeElement?.hasAttribute("data-pending-focus")).toBe(
+        true,
+      );
+      expect(editor.contains(document.activeElement)).toBe(true);
 
       held.release();
       await within(editor).findByTestId("secret-editor-problem");
-      expect(document.activeElement).toBe(save);
+      await waitFor(() => {
+        expect(document.activeElement).toBe(
+          within(editor).getByTestId("secret-editor-value"),
+        );
+      });
+      expect(save).toHaveProperty("disabled", false);
+    });
+
+    async function openLimitsSaveHeldRefused(user: UserEvent): Promise<{
+      readonly harness: TeamPageHarness;
+      readonly row: HTMLElement;
+      readonly panel: HTMLElement;
+      readonly save: HTMLElement;
+      readonly held: HeldCall;
+    }> {
+      const { harness } = mountOne(["a.example"]);
+      const row = await environmentRow("API_KEY");
+      harness.cloudResponses.set(ACCESS_PUT_KEY(SECRET_1_ID), () =>
+        authnAnswer(400, { code: "invalid", error: "Refused." }),
+      );
+      const panel = await openLimitsEditor(user, row);
+      await editFirstPattern(user, panel, "b.example");
+      const save = within(panel).getByTestId("secret-access-save");
+      const held = holdCall(harness, ACCESS_PUT_KEY(SECRET_1_ID), 0);
+      return { harness, row, panel, save, held };
+    }
+
+    it("parks focus on the Domain limits form while a Space-pressed Save is pending, and gives it back to an enabled Save after the refusal", async () => {
+      const user = userEvent.setup();
+      const { panel, save, held } = await openLimitsSaveHeldRefused(user);
+      act(() => {
+        save.focus();
+      });
+
+      await user.keyboard(" ");
+      await held.reached;
+
+      expect(save).toHaveProperty("disabled", true);
+      expect(save.hasAttribute("aria-disabled")).toBe(false);
+      expect(document.activeElement).toBe(
+        within(panel).getByTestId("secret-access-editor"),
+      );
+      held.release();
+      await screen.findByTestId("secret-access-error");
+      await waitFor(() => {
+        expect(document.activeElement).toBe(save);
+      });
+      expect(save).toHaveProperty("disabled", false);
+    });
+
+    it("leaves focus where the person put it while a row Save is pending, and Save does not take it back after the refusal", async () => {
+      const user = userEvent.setup();
+      const { row, panel, save, held } = await openLimitsSaveHeldRefused(user);
+      await user.click(save);
+      await held.reached;
+      await waitFor(() => {
+        expect(document.activeElement).toBe(
+          within(panel).getByTestId("secret-access-editor"),
+        );
+      });
+      const opener = within(row).getByTestId("secret-row-name");
+      act(() => {
+        opener.focus();
+      });
+
+      held.release();
+      await screen.findByTestId("secret-access-error");
+      await waitFor(() => {
+        expect(save).toHaveProperty("disabled", false);
+      });
+
+      expect(document.activeElement).toBe(opener);
+    });
+
+    it("puts focus on the row's menu when a row Replace accepted while its form held the parked focus closes the panel", async () => {
+      const user = userEvent.setup();
+      const { harness } = mountOne([]);
+      const row = await environmentRow("API_KEY");
+      await openRowMenuAction(user, row, "secret-row-replace");
+      const form = await within(row).findByTestId("secret-row-replace-form");
+      await user.type(
+        asInput(within(form).getByTestId("secret-editor-value")),
+        TYPED_SECRET,
+      );
+      const held = holdCall(harness, `PATCH ${BASE_PATH}/${SECRET_1_ID}`, 0);
+
+      await user.click(within(form).getByTestId("secret-editor-submit"));
+      await held.reached;
+      expect(document.activeElement).toBe(form);
+      held.release();
+
+      await waitFor(() => {
+        expect(screen.queryByTestId("secret-row-replace-form")).toBeNull();
+      });
+      await waitFor(() => {
+        expect(document.activeElement).toBe(
+          within(row).getByTestId("secret-row-menu"),
+        );
+      });
+    });
+
+    it("parks focus on the removed row's opener when Enter presses Retry cleanup, and gives it back to an enabled Retry after a refused destroy", async () => {
+      const user = userEvent.setup();
+      const { state } = mountSecretsPage({
+        source: personalPoolSource(),
+        secrets: [],
+        removed: [
+          {
+            id: SECRET_2_ID,
+            name: "OLD_KEY",
+            removal: removalFixture(false, ADDED_AT),
+          },
+        ],
+        setup: (held) => {
+          held.destroyRefused = true;
+        },
+      });
+      await user.click(await screen.findByTestId("secrets-removed-toggle"));
+      const row = await screen.findByTestId("removed-secret-row");
+      const opener = within(row).getByTestId("removed-secret-row-name");
+      await user.click(opener);
+      const retry = await within(row).findByTestId("removed-secret-retry");
+      const hold = openGate();
+      state.versionsGate = hold.promise;
+      act(() => {
+        retry.focus();
+      });
+
+      await user.keyboard("{Enter}");
+
+      await waitFor(() => {
+        expect(retry).toHaveProperty("disabled", true);
+      });
+      expect(retry.hasAttribute("aria-disabled")).toBe(false);
+      expect(document.activeElement).toBe(opener);
+      state.versionsGate = null;
+      hold.resolve();
+      await waitFor(() => {
+        expect(retry).toHaveProperty("disabled", false);
+      });
+      await waitFor(() => {
+        expect(document.activeElement).toBe(retry);
+      });
     });
 
     it("keeps focus on Save when a limits save is refused, which starts no refresh", async () => {
@@ -3767,7 +3923,7 @@ describe("Secrets page where the environment takes keys by name", () => {
       });
     });
 
-    it("keeps focus on Retry cleanup while it is pending, inert by aria-disabled", async () => {
+    it("parks focus on the removed row's opener while Retry cleanup is pending, with Retry natively disabled", async () => {
       const user = userEvent.setup();
       const { state } = mountSecretsPage({
         source: personalPoolSource(),
@@ -3790,10 +3946,12 @@ describe("Secrets page where the environment takes keys by name", () => {
       await user.click(retry);
 
       await waitFor(() => {
-        expect(retry.getAttribute("aria-disabled")).toBe("true");
+        expect(retry).toHaveProperty("disabled", true);
       });
-      expect(retry.hasAttribute("disabled")).toBe(false);
-      expect(document.activeElement).toBe(retry);
+      expect(retry.hasAttribute("aria-disabled")).toBe(false);
+      expect(document.activeElement).toBe(
+        within(row).getByTestId("removed-secret-row-name"),
+      );
       hold.resolve();
     });
   });
@@ -4624,7 +4782,7 @@ describe("Secrets page where the environment takes keys by name", () => {
 
       await user.click(retry);
       await waitFor(() => {
-        expect(retry.getAttribute("aria-disabled")).toBe("true");
+        expect(retry).toHaveProperty("disabled", true);
       });
       state.capabilities = REFUSES_VIEWER;
       await refreshCapabilities(harness);
@@ -4834,7 +4992,7 @@ describe("Secrets page where the environment takes keys by name", () => {
 
       await user.click(retry);
       await waitFor(() => {
-        expect(retry.getAttribute("aria-disabled")).toBe("true");
+        expect(retry).toHaveProperty("disabled", true);
       });
       state.capabilities = REFUSES_VIEWER;
       await refreshCapabilities(harness);

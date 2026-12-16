@@ -1335,7 +1335,7 @@ describe("SecretEnvironmentRow for a fixed key", () => {
     ).toBeTruthy();
   });
 
-  it("keeps focus on a pending Replace Save, and still there after a refused answer with the panel open", async () => {
+  it("marks the Replace form as the focus spot while Save is pending, natively disabled, and enables Save again after a refused answer with the panel open", async () => {
     const user = userEvent.setup();
     const mounted = mountSeededRow(environmentView({}), (state) => {
       state.replaceAnswers = [
@@ -1361,17 +1361,22 @@ describe("SecretEnvironmentRow for a fixed key", () => {
       expect(mounted.state.replaceRequests).toHaveLength(1);
     });
 
-    expect(save.getAttribute("aria-disabled")).toBe("true");
-    expect(document.activeElement).toBe(save);
+    expect(save).toHaveProperty("disabled", true);
+    expect(save.hasAttribute("aria-disabled")).toBe(false);
+    expect(form.hasAttribute("data-pending-focus")).toBe(true);
+    expect(form.getAttribute("tabindex")).toBe("-1");
     gate.resolve();
     expect(
       await within(form).findByTestId("secret-editor-problem"),
     ).toBeTruthy();
     expect(screen.queryByTestId("secret-row-replace-panel")).not.toBeNull();
-    expect(document.activeElement).toBe(save);
+    await waitFor(() => {
+      expect(save).toHaveProperty("disabled", false);
+    });
+    expect(form.hasAttribute("data-pending-focus")).toBe(false);
   });
 
-  it("keeps focus on a pending Domain limits Save, and still there after a refused answer with the panel open", async () => {
+  it("marks the Domain limits form as the focus spot while Save is pending, natively disabled, and enables Save again after a refused answer with the panel open", async () => {
     const user = userEvent.setup();
     const mounted = mountRow(environmentView({}));
     mounted.state.putAnswer = authnAnswer(400, {
@@ -1386,15 +1391,21 @@ describe("SecretEnvironmentRow for a fixed key", () => {
     await user.click(save);
     await held.reached;
 
-    expect(save.getAttribute("aria-disabled")).toBe("true");
-    expect(document.activeElement).toBe(save);
+    expect(save).toHaveProperty("disabled", true);
+    expect(save.hasAttribute("aria-disabled")).toBe(false);
+    const limitsForm = within(panel).getByTestId("secret-access-editor");
+    expect(limitsForm.hasAttribute("data-pending-focus")).toBe(true);
+    expect(limitsForm.getAttribute("tabindex")).toBe("-1");
     held.release();
     expect(await screen.findByTestId("secret-access-error")).toBeTruthy();
     expect(screen.queryByTestId("secret-row-access-panel")).not.toBeNull();
-    expect(document.activeElement).toBe(save);
+    await waitFor(() => {
+      expect(save).toHaveProperty("disabled", false);
+    });
+    expect(limitsForm.hasAttribute("data-pending-focus")).toBe(false);
   });
 
-  it("keeps focus on a pending Remove confirm, and still there after a refused answer with the panel open", async () => {
+  it("marks the Remove panel as the focus spot while confirm is pending, natively disabled, and enables confirm again after a refused answer with the panel open", async () => {
     const user = userEvent.setup();
     const mounted = mountRow(environmentView({}));
     mounted.state.destroyAnswers = [
@@ -1413,12 +1424,18 @@ describe("SecretEnvironmentRow for a fixed key", () => {
       expect(destroyRequests(mounted)).toHaveLength(1);
     });
 
-    expect(confirm.getAttribute("aria-disabled")).toBe("true");
-    expect(document.activeElement).toBe(confirm);
+    expect(confirm).toHaveProperty("disabled", true);
+    expect(confirm.hasAttribute("aria-disabled")).toBe(false);
+    const removePanel = screen.getByTestId("secret-inline-delete-panel");
+    expect(removePanel.hasAttribute("data-pending-focus")).toBe(true);
+    expect(removePanel.getAttribute("tabindex")).toBe("-1");
     gate.resolve();
     expect(await screen.findByTestId("secret-remove-error")).toBeTruthy();
     expect(screen.queryByTestId("secret-row-delete-panel")).not.toBeNull();
-    expect(document.activeElement).toBe(confirm);
+    await waitFor(() => {
+      expect(confirm).toHaveProperty("disabled", false);
+    });
+    expect(removePanel.hasAttribute("data-pending-focus")).toBe(false);
   });
 
   it("locks an open Replace form when the viewer becomes a reader, and keeps Cancel and the failed line without Retry", async () => {

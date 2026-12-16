@@ -89,6 +89,7 @@ function RemovedKeyRow(props: {
         expanded={open}
         disabled={false}
         ariaLabel={`Details for ${removed.name}`}
+        pendingFocus={retry.pending}
         testId="removed-secret-row-name"
         onToggle={() => setOpen((prior) => !prior)}
       />
@@ -117,9 +118,8 @@ function RemovedKeyRow(props: {
                 type="button"
                 variant="outline"
                 size="sm"
-                className="ml-auto aria-disabled:pointer-events-none aria-disabled:opacity-50"
-                disabled={environmentId === null}
-                aria-disabled={retry.pending || undefined}
+                className="ml-auto"
+                disabled={environmentId === null || retry.pending}
                 aria-label={`${REMOVED_SECRET_RETRY_LABEL} of ${removed.name}`}
                 onClick={() => {
                   if (environmentId === null) return;
@@ -197,6 +197,7 @@ export function SecretsRemovedRows(props: {
           expanded={open}
           disabled={false}
           ariaLabel={undefined}
+          pendingFocus={false}
           testId="secrets-removed-toggle"
           onToggle={() => setOpen((prior) => !prior)}
         />

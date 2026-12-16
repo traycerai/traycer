@@ -65,7 +65,7 @@ export function removalFixture(
 }
 
 /** A call a test holds open until it releases it. */
-interface HeldCall {
+export interface HeldCall {
   /** Settles once the held call has reached the server. */
   readonly reached: Promise<void>;
   readonly release: () => void;

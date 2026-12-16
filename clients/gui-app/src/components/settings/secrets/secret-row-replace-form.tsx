@@ -1,5 +1,6 @@
 import { useId, useRef, type ReactNode, type SubmitEvent } from "react";
 import { SecretsFormSubmit } from "@/components/settings/secrets/secrets-list-layout";
+import { pendingFocusProps } from "@/components/settings/secrets/use-secrets-focus-keeper";
 import { SecretValueField } from "@/components/settings/secrets/secret-value-field";
 import {
   useEscapeDismiss,
@@ -51,7 +52,8 @@ export function SecretRowReplaceForm(props: {
       noValidate
       aria-label={`Replace value of ${props.secretName}`}
       onSubmit={submit}
-      className="flex flex-wrap items-end justify-between gap-3 pt-0.5"
+      className="flex flex-wrap items-end justify-between gap-3 pt-0.5 outline-none"
+      {...pendingFocusProps(props.isPending)}
       data-testid="secret-row-replace-form"
     >
       <SecretValueField
