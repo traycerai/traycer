@@ -63,9 +63,10 @@ export function indexArtifactFileName(
 
 /**
  * The viewer a file artifact opens in. With content references in hand (a
- * content-grade pin) it reads the object's media type, as the tile does;
- * with the row alone it reads the name, and never asks for content to draw a
- * glyph. `null` for every other kind.
+ * content-grade pin, `confirmed` or `local`) it reads the object's media
+ * type, as the tile does; with the row alone, or content `unavailable`, it
+ * reads the name, and never asks for content to draw a glyph. `null` for
+ * every other kind.
  */
 export function indexArtifactFileViewer(
   artifact: EpicIndexArtifact,
@@ -73,7 +74,11 @@ export function indexArtifactFileViewer(
 ): ArtifactFileViewer | null {
   if (artifact.kind !== "file") return null;
   const name = indexArtifactFileName(artifact);
-  if (content?.coverage === "confirmed" && content.refs.refs === "object") {
+  if (
+    content !== null &&
+    content.coverage !== "unavailable" &&
+    content.refs.refs === "object"
+  ) {
     return artifactFileViewer(name, content.refs.object.mediaType);
   }
   return artifactFileViewerFromName(name);
