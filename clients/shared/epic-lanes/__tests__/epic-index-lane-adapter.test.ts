@@ -25,6 +25,7 @@ import {
 } from "../__testing__/epic-index-fixtures";
 import {
   createEpicIndexLaneAdapter,
+  type EpicIndexCoverageResult,
   type EpicIndexLaneAdapter,
   type EpicIndexLaneEvent,
   EpicIndexRange,
@@ -1394,6 +1395,84 @@ describe("epic index lane adapter", () => {
         events.filter((event) => event.kind === "declared").length -
           declaredBefore,
       ).toBe(1);
+    });
+
+    it("sends both frames of a split watch made on the replacement from the callback that replaced the subscription", () => {
+      const lane = new FakeEpicIndexLane({ autoConnect: true, mode: "sync" });
+      const events: EpicIndexLaneEvent[] = [];
+      let result: EpicIndexCoverageResult | null = null;
+      let replaceOnStanding = false;
+      const adapter = createEpicIndexLaneAdapter({
+        epicId: "epic-1",
+        streamClientFactory: indexStreamClientFactory(lane),
+        readMarks: () => null,
+        heldRevision: () => null,
+      });
+      adapter.attach({
+        emit: (event) => {
+          events.push(event);
+          if (event.kind !== "standing" || !replaceOnStanding) return;
+          replaceOnStanding = false;
+          adapter.resubscribe();
+          result = adapter.watch([
+            { levelId: "plain", key: ROOT_LEVEL, ranges: FIRST_TEN },
+            { levelId: "unread", key: UNREAD_ROOT_LEVEL, ranges: FIRST_TEN },
+          ]);
+        },
+      });
+      adapter.pin([{ artifactId: "a00000", grade: "row" }]);
+      replaceOnStanding = true;
+
+      lane.setIndexConfirmed(false);
+
+      expect(result).toEqual({ kind: "accepted" });
+      expect(lane.sessions).toHaveLength(2);
+      expect(
+        lane.sessions[1]
+          .sentOfKind("watch")
+          .map((frame) => frame.levels.map((level) => level.levelId)),
+      ).toEqual([["plain"], ["unread"]]);
+      expect(
+        events
+          .filter((event) => event.kind === "range")
+          .map((event) => event.levelId)
+          .sort(),
+      ).toEqual(["plain", "unread"]);
+    });
+
+    it("sends a subscription the consumer ends from the first range callback of a split watch only the first frame, and declares the replacement once, through openClient", () => {
+      const lane = new FakeEpicIndexLane({ autoConnect: true, mode: "sync" });
+      const events: EpicIndexLaneEvent[] = [];
+      let reconnectOnRange = true;
+      const adapter = createEpicIndexLaneAdapter({
+        epicId: "epic-1",
+        streamClientFactory: indexStreamClientFactory(lane),
+        readMarks: () => null,
+        heldRevision: () => null,
+      });
+      adapter.watch([
+        { levelId: "plain", key: ROOT_LEVEL, ranges: FIRST_TEN },
+        { levelId: "unread", key: UNREAD_ROOT_LEVEL, ranges: FIRST_TEN },
+      ]);
+      adapter.attach({
+        emit: (event) => {
+          events.push(event);
+          if (event.kind !== "range" || !reconnectOnRange) return;
+          reconnectOnRange = false;
+          lane.session.drop();
+          lane.session.connect();
+        },
+      });
+
+      expect(lane.sessions).toHaveLength(1);
+      expect(
+        lane.session
+          .sentOfKind("watch")
+          .map((frame) => frame.levels.map((level) => level.levelId)),
+      ).toEqual([["plain"], ["plain"], ["unread"]]);
+      expect(events.filter((event) => event.kind === "declared")).toHaveLength(
+        1,
+      );
     });
 
     it("answers a client frame sent from outside any frame handler before the send returns", () => {

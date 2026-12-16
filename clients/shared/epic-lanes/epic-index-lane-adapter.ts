@@ -566,10 +566,14 @@ export function createEpicIndexLaneAdapter(
     const [first, second] = fitsAfter(before, plain, previous)
       ? [plain, readFiltered]
       : [readFiltered, plain];
+    // The subscription this split began on, whatever callback is running: a
+    // watch made after a replacement belongs to the replacement.
+    const ownAttachment = attachment;
     const ownCycle = cycle;
     sendWatch(first);
-    // The levels stay held: the next subscription declares them afresh.
-    if (!stillCurrent(ownCycle)) return;
+    // Ended meanwhile: the levels stay held, and the next subscription
+    // declares them afresh.
+    if (attachment !== ownAttachment || cycle !== ownCycle) return;
     sendWatch(second);
     pruneSentCoverage();
   }
