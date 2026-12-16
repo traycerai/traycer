@@ -1,5 +1,6 @@
 import "./chat-tile-queue-edit-stubs";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import * as teardownDialog from "@/components/worktree/teardown-commit-dialog";
 import {
   act,
   fireEvent,
@@ -89,20 +90,32 @@ function labelAgent(): void {
 }
 
 describe("chat-tile saving a queued message's folders while a chat shell runs where the chat is bound", () => {
-  it("asks before a Save that moves a folder off the worktree a shell runs in, and says Save", async () => {
-    await editRow(null, [SHELL_UNDER_A]);
-    pickInEdit(LOCAL_PICK);
+  it("first mounts the folder question when Save asks, then confirms the current action", async () => {
+    const render = vi.spyOn(teardownDialog, "TeardownCommitDialog");
+    try {
+      await editRow(null, [SHELL_UNDER_A]);
+      pickInEdit(LOCAL_PICK);
+      expect(render).not.toHaveBeenCalled();
 
-    void saveEdit(submitCapture.onSubmitMessage);
+      const outcome = saveEdit(submitCapture.onSubmitMessage);
 
-    const dialog = await screen.findByTestId("teardown-commit-dialog");
-    expect(within(dialog).getByRole("button", { name: "Save" })).toBe(
-      screen.getByTestId("teardown-commit-immediate"),
-    );
-    expect(screen.getByTestId("teardown-disclosure").textContent).toContain(
-      "npm run dev",
-    );
-    expect(queueEditFrames()).toEqual([]);
+      const dialog = await screen.findByTestId("teardown-commit-dialog");
+      expect(render.mock.calls[0]?.[0].open).toBe(true);
+      expect(within(dialog).getByRole("button", { name: "Save" })).toBe(
+        screen.getByTestId("teardown-commit-immediate"),
+      );
+      expect(screen.getByTestId("teardown-disclosure").textContent).toContain(
+        "npm run dev",
+      );
+      expect(queueEditFrames()).toEqual([]);
+
+      fireEvent.click(screen.getByTestId("teardown-commit-immediate"));
+      expect(await outcome).toBe(true);
+      expect(render.mock.calls.at(-1)?.[0].open).toBe(false);
+      expect(queueEditFrames()).toHaveLength(1);
+    } finally {
+      render.mockRestore();
+    }
   });
 
   it("asks for a pick that imports another worktree over the bound one", async () => {

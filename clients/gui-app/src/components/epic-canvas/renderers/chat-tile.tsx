@@ -2273,6 +2273,17 @@ interface ChatTileSessionBodyProps extends ChatTileSessionViewProps {
   readonly surfaceVisible: boolean;
 }
 
+// Each confirmation opens from tile state, with no trigger inside its tree.
+// Keep it mounted from that first open through exit and focus return.
+function ChatTileDialogMount(props: {
+  readonly open: boolean;
+  readonly children: ReactNode;
+}) {
+  const [hasOpened, setHasOpened] = useState(props.open);
+  if (props.open && !hasOpened) setHasOpened(true);
+  return props.open || hasOpened ? props.children : null;
+}
+
 function ChatTileSessionViewBody(props: ChatTileSessionBodyProps) {
   const {
     blockId: composerHighlightBlockId,
@@ -3350,36 +3361,42 @@ function ChatTileSessionViewBody(props: ChatTileSessionBodyProps) {
                 </ComposerDropPane>
                 <ChatTileErrorNoticeToasts handle={view.handle} />
                 <ChatTileRestoreResultToasts handle={view.handle} />
-                <RevertOnEditDialog
-                  open={view.revertOnEdit.open}
-                  onOpenChange={view.revertOnEdit.onOpenChange}
-                  revertArtifacts={view.revertOnEdit.revertArtifacts}
-                  onRevertArtifactsChange={
-                    view.revertOnEdit.onRevertArtifactsChange
-                  }
-                  onRevert={view.revertOnEdit.onRevert}
-                  onDontRevert={view.revertOnEdit.onDontRevert}
-                  artifactCount={view.revertOnEdit.artifactCount}
-                  queuedCount={view.revertOnEdit.queuedCount}
-                />
-                <SteerSettingsConflictDialog
-                  key={view.steerRestart.identity}
-                  open={view.steerRestart.open}
-                  onOpenChange={view.steerRestart.onOpenChange}
-                  onRestart={view.steerRestart.onRestart}
-                  reasons={view.steerRestart.reasons}
-                  changed={view.steerRestart.changed}
-                  waiting={view.steerRestart.waiting}
-                />
-                <TeardownCommitDialog
-                  open={view.teardownCommit.open}
-                  choice={view.teardownCommit.choice}
-                  holders={view.teardownCommit.holders}
-                  immediateDisabled={view.teardownCommit.immediateDisabled}
-                  refusalReason={view.teardownCommit.refusalReason}
-                  onImmediate={view.teardownCommit.onImmediate}
-                  onDismiss={view.teardownCommit.onDismiss}
-                />
+                <ChatTileDialogMount open={view.revertOnEdit.open}>
+                  <RevertOnEditDialog
+                    open={view.revertOnEdit.open}
+                    onOpenChange={view.revertOnEdit.onOpenChange}
+                    revertArtifacts={view.revertOnEdit.revertArtifacts}
+                    onRevertArtifactsChange={
+                      view.revertOnEdit.onRevertArtifactsChange
+                    }
+                    onRevert={view.revertOnEdit.onRevert}
+                    onDontRevert={view.revertOnEdit.onDontRevert}
+                    artifactCount={view.revertOnEdit.artifactCount}
+                    queuedCount={view.revertOnEdit.queuedCount}
+                  />
+                </ChatTileDialogMount>
+                <ChatTileDialogMount open={view.steerRestart.open}>
+                  <SteerSettingsConflictDialog
+                    key={view.steerRestart.identity}
+                    open={view.steerRestart.open}
+                    onOpenChange={view.steerRestart.onOpenChange}
+                    onRestart={view.steerRestart.onRestart}
+                    reasons={view.steerRestart.reasons}
+                    changed={view.steerRestart.changed}
+                    waiting={view.steerRestart.waiting}
+                  />
+                </ChatTileDialogMount>
+                <ChatTileDialogMount open={view.teardownCommit.open}>
+                  <TeardownCommitDialog
+                    open={view.teardownCommit.open}
+                    choice={view.teardownCommit.choice}
+                    holders={view.teardownCommit.holders}
+                    immediateDisabled={view.teardownCommit.immediateDisabled}
+                    refusalReason={view.teardownCommit.refusalReason}
+                    onImmediate={view.teardownCommit.onImmediate}
+                    onDismiss={view.teardownCommit.onDismiss}
+                  />
+                </ChatTileDialogMount>
                 <ChatForkDialog
                   open={view.fork.open}
                   target={view.fork.target}

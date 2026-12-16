@@ -1,5 +1,6 @@
 import { optimisticQueuedItemId } from "@/stores/chats/optimistic-queue";
 import * as chatMessagesModule from "@/components/chat/chat-messages";
+import * as steerDialog from "@/components/chat/segments/steer-settings-conflict-dialog";
 import { toast } from "sonner";
 import { COURIER_PERSON_RECIPIENT } from "@traycer/protocol/host/courier/constants";
 import { accumulateEvent } from "@traycer/protocol/host/agent/gui/agent-runtime-accumulator";
@@ -13758,6 +13759,13 @@ describe("<ChatTile />", () => {
   });
 
   it("asks before a queued steer the host would restart the turn for, and sends it confirmed", async () => {
+    const render = vi.spyOn(steerDialog, "SteerSettingsConflictDialog");
+    onTestFinished(() => {
+      render.mockRestore();
+    });
+    // The composer has its own question and passes runsNext explicitly.
+    const tileCalls = () =>
+      render.mock.calls.filter(([props]) => props.runsNext === undefined);
     dockChat.forced = true;
     recordNegotiatedHostManifest(HOST_ID, {
       "agent.gui.listHarnesses": agentGuiListHarnessesV91.schemaVersion,
@@ -13854,6 +13862,8 @@ describe("<ChatTile />", () => {
     expect(first.restartConfirmed).toBe(false);
     expect(screen.queryByTestId("steer-settings-conflict-dialog")).toBeNull();
 
+    expect(tileCalls()).toHaveLength(0);
+
     // The host refuses it: steering would end the turn, for the images.
     act(() => {
       chatHarness.callbacks().onActionAck({
@@ -13873,6 +13883,7 @@ describe("<ChatTile />", () => {
     });
 
     const dialog = await screen.findByTestId("steer-settings-conflict-dialog");
+    expect(tileCalls()[0]?.[0].open).toBe(true);
     expect(dialog.textContent).toContain(
       "This bot can't take images while its turn is running.",
     );
@@ -13891,6 +13902,7 @@ describe("<ChatTile />", () => {
     await waitFor(() => {
       expect(screen.queryByTestId("steer-settings-conflict-dialog")).toBeNull();
     });
+    expect(tileCalls().at(-1)?.[0].open).toBe(false);
   });
 
   it("passes auto through a queued steer-now send when the harness row lists it", async () => {
