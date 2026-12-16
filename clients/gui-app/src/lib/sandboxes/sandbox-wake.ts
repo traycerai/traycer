@@ -8,7 +8,7 @@ import {
   isSandboxAsleep,
   isSandboxFrozenInEffect,
   SANDBOX_OUT_OF_CREDITS,
-  sandboxWakeCapacityRefusalMessage,
+  sandboxWakeRefusalMessage,
   type EnsureSandboxAwakeDeps,
   type SandboxWakeBudget,
   type SandboxWakeOutcome,
@@ -297,7 +297,7 @@ function toastWakeOutcome(
       });
       return;
     case "failed": {
-      const message = sandboxWakeCapacityRefusalMessage(outcome.failureCode);
+      const message = sandboxWakeRefusalMessage(outcome.failureCode);
       if (message === null) toastWakeFailed();
       else toast.error(message);
       return;

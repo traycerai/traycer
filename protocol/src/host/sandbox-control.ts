@@ -394,10 +394,29 @@ export const sandboxVerbGestureSchema = lazySchema(() =>
 );
 
 /**
+ * The failure code of a sandbox whose image failed verification. A refused
+ * Start or Resume records it behind its verb: `start:` or `resume:`.
+ */
+export const SANDBOX_IMAGE_VERIFICATION_FAILURE_CODE =
+  "firecracker-node-template-mismatch";
+
+/** Whether a failure code is {@link SANDBOX_IMAGE_VERIFICATION_FAILURE_CODE}, bare or behind a verb. */
+export function isSandboxImageVerificationFailure(
+  failureCode: string | null | undefined,
+): boolean {
+  return (
+    failureCode === SANDBOX_IMAGE_VERIFICATION_FAILURE_CODE ||
+    failureCode === `start:${SANDBOX_IMAGE_VERIFICATION_FAILURE_CODE}` ||
+    failureCode === `resume:${SANDBOX_IMAGE_VERIFICATION_FAILURE_CODE}`
+  );
+}
+
+/**
  * Support references by failure class: what a person reads and quotes for a
  * failure, in place of the provider's raw code.
  */
 const SANDBOX_SUPPORT_REFERENCES: ReadonlyMap<string, string> = new Map([
+  [SANDBOX_IMAGE_VERIFICATION_FAILURE_CODE, "SBX-0512"],
   ["credit-gate", "SBX-0402"],
   ["provider-unavailable", "SBX-0410"],
   ["provider-pending", "SBX-0411"],
@@ -430,6 +449,12 @@ export function sandboxSupportReference(
   failureCode: string | null,
 ): string | null {
   if (failureCode === null) return null;
+  if (isSandboxImageVerificationFailure(failureCode)) {
+    return (
+      SANDBOX_SUPPORT_REFERENCES.get(SANDBOX_IMAGE_VERIFICATION_FAILURE_CODE) ??
+      null
+    );
+  }
   const colon = failureCode.indexOf(":");
   const stage = colon === -1 ? null : failureCode.slice(0, colon);
   const failureClass =
