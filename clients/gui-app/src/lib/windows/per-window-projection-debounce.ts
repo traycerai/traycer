@@ -57,7 +57,7 @@ export function createDesktopPerWindowProjectionBridge(
   let sendCount = 0;
   let lastSaved = 0;
   let ordinaryDrains = 0;
-  let expedited = 0;
+  let expeditedThrough = 0;
   let landingAdmission: number | null = null;
   let accountScoped = false;
   let refusalVersion = 0;
@@ -222,18 +222,17 @@ export function createDesktopPerWindowProjectionBridge(
     return saved;
   };
 
-  const requestPendingWrite = (reason: Drain): boolean => {
+  const requestPendingWrite = (reason: Drain): void => {
     if (
       reason !== "send" ||
       ordinaryDrains > 0 ||
       inFlight.size === 0 ||
       !target.requestWrite
     )
-      return false;
+      return;
     // A lost scheduling hint leaves the original receipt intact.
+    expeditedThrough = sendCount;
     void target.requestWrite("send").catch(() => undefined);
-    expedited++;
-    return true;
   };
 
   const waitForReceipts = async (
@@ -264,15 +263,19 @@ export function createDesktopPerWindowProjectionBridge(
     for (const entry of owed.values())
       required = Math.max(required, entry.send);
     let through = sendCount;
-    const joinsSend = reason === "batch" && expedited > 0;
-    const expedite = requestPendingWrite(reason);
+    // Until a later ordinary save covers this projection, a move can
+    // still be inside the batch that Send would otherwise have waited for.
+    const joinsSend =
+      reason === "batch" &&
+      expeditedThrough > 0 &&
+      lastSaved <= expeditedThrough;
+    requestPendingWrite(reason);
     const retries: Promise<void>[] = [];
     const drain = { admission, retries };
     waitingDrains.add(drain);
     try {
       through = await waitForReceipts(joinsSend, through, retries);
     } finally {
-      if (expedite) expedited--;
       waitingDrains.delete(drain);
     }
     if (

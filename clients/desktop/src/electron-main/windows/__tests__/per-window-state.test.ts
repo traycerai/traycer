@@ -380,6 +380,8 @@ describe("PerWindowState + EpicWindowOwnership persistence", () => {
     "marked move after projection",
     "staged removal after projection",
     "marked move joining Send",
+    "marked move following Send",
+    "staged removal following Send",
     "marked move with delayed receipt joining Send",
     "staged removal with delayed receipt joining Send",
     "marked move with two writes joining Send",
@@ -468,7 +470,8 @@ describe("PerWindowState + EpicWindowOwnership persistence", () => {
       if (
         lane === "marked move after projection" ||
         lane === "staged removal after projection" ||
-        lane.endsWith("joining Send")
+        lane.endsWith("joining Send") ||
+        lane.endsWith("following Send")
       ) {
         const delayed = lane.includes("delayed receipt");
         const deliver = Promise.withResolvers<void>();
@@ -491,9 +494,14 @@ describe("PerWindowState + EpicWindowOwnership persistence", () => {
         });
         const edit = projection.update({ activeRoute: "/" });
         const send = () => projection.flushForSend?.() ?? projection.flush();
-        const joins = lane.endsWith("joining Send");
+        const follows = lane.endsWith("following Send");
+        const joins = follows || lane.endsWith("joining Send");
         const first = joins ? send() : projection.flush();
-        const second = joins ? projection.flush() : send();
+        const second = follows
+          ? undefined
+          : joins
+            ? projection.flush()
+            : send();
         if (delayed) {
           // The write and its scheduling hint finished, but the renderer
           // has not yet received the original update acknowledgement.
@@ -520,6 +528,7 @@ describe("PerWindowState + EpicWindowOwnership persistence", () => {
         });
         deliver.resolve();
         await Promise.all([edit, first, second]);
+        if (follows) await projection.flush();
         projection.dispose();
         if (lane.startsWith("marked move")) {
           const move = windows.moveLandingDraft(owner, "destination", {
