@@ -12,6 +12,7 @@ import {
   selectorCapture,
   submitCapture,
   createChatCapture,
+  createChatMutationTestState,
   tileSlashLookups,
 } from "./chat-tile-queue-edit-captures";
 
@@ -85,11 +86,13 @@ vi.mock("@/hooks/epic/use-epic-chat-mutations", async (importActual) => ({
     typeof import("@/hooks/epic/use-epic-chat-mutations")
   >()),
   useEpicCreateChatForHost: () => ({
-    mutateAsync: (request: CreateChatMutationInput) => {
-      const reply = Promise.withResolvers<CreateChatResponseV12>();
-      createChatCapture.calls.push({ request, reply });
-      return reply.promise;
-    },
+    mutateAsync:
+      createChatMutationTestState.mutateAsync ??
+      ((request: CreateChatMutationInput) => {
+        const reply = Promise.withResolvers<CreateChatResponseV12>();
+        createChatCapture.calls.push({ request, reply });
+        return reply.promise;
+      }),
     isPending: false,
   }),
 }));
