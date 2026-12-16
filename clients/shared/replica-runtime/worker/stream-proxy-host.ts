@@ -24,7 +24,10 @@ import {
   timeOpenStream,
   type OpenStreamMark,
 } from "@traycer-clients/shared/host-transport/open-timing";
-import { ARTIFACT_SUBSCRIBE_MIN_PUBLISHED_SEQ_MINOR } from "@traycer/protocol/host/epic/artifact-subscribe";
+import {
+  ARTIFACT_SUBSCRIBE_IDENTITY_GUARD_MINOR,
+  ARTIFACT_SUBSCRIBE_MIN_PUBLISHED_SEQ_MINOR,
+} from "@traycer/protocol/host/epic/artifact-subscribe";
 import type { HostStreamRpcRegistry } from "@traycer/protocol/host/registry";
 import type {
   MainToWorkerEvent,
@@ -84,6 +87,61 @@ function isCarriedMethod(method: string): method is EpicWorkerStreamMethod {
   return Object.hasOwn(EPIC_WORKER_STREAM_METHODS, method);
 }
 
+/**
+ * Whether an open carries an export's identity guard. Such an open is made
+ * only pinned at `artifact.subscribe@1.7`, so a peer below it is refused before
+ * any subscribe rather than handed the open projected through its own schema,
+ * which drops the guard. Whether a stream is guarded is fixed when it opens.
+ */
+function carriesGuard(params: unknown): boolean {
+  return (
+    typeof params === "object" &&
+    params !== null &&
+    "identityGuard" in params &&
+    params.identityGuard !== null &&
+    params.identityGuard !== undefined
+  );
+}
+
+const IDENTITY_GUARD_VERSION = {
+  major: 1,
+  minor: ARTIFACT_SUBSCRIBE_IDENTITY_GUARD_MINOR,
+} as const;
+
+function subscribeProxied(
+  streams: IStreamClient<HostStreamRpcRegistry>,
+  method: EpicWorkerStreamMethod,
+  guarded: boolean,
+  params: unknown,
+  paramsProvider: (() => unknown) | null,
+): IStreamSession {
+  if (!guarded) {
+    return paramsProvider === null
+      ? streams.subscribe(method, OPEN_PARAMS_PARSERS[method](params))
+      : streams.subscribeWithParamsProvider(method, () =>
+          OPEN_PARAMS_PARSERS[method](paramsProvider()),
+        );
+  }
+  if (paramsProvider === null) {
+    if (streams.subscribeAtVersion === undefined) {
+      throw new Error("This stream transport cannot pin a schema version");
+    }
+    return streams.subscribeAtVersion(
+      method,
+      IDENTITY_GUARD_VERSION,
+      OPEN_PARAMS_PARSERS[method](params),
+    );
+  }
+  if (streams.subscribeWithParamsProviderAtVersion === undefined) {
+    throw new Error("This stream transport cannot pin a schema version");
+  }
+  return streams.subscribeWithParamsProviderAtVersion(
+    method,
+    IDENTITY_GUARD_VERSION,
+    () => OPEN_PARAMS_PARSERS[method](paramsProvider()),
+  );
+}
+
 export function createStreamProxyHost(
   streams: IStreamClient<HostStreamRpcRegistry>,
   push: StreamProxyPush,
@@ -97,6 +155,8 @@ export function createStreamProxyHost(
   const sessions = new Map<number, IStreamSession>();
   /** Last params the worker pushed, per stream, for the provider form. */
   const heldParams = new Map<number, unknown>();
+  /** The streams opened with an identity guard, pinned for their life. */
+  const guardedStreams = new Set<number>();
   let disposed = false;
 
   function wire(
@@ -222,25 +282,30 @@ export function createStreamProxyHost(
             epicId === null
               ? undefined
               : timeOpenStream?.(epicId, null, streams);
+          const guarded =
+            method === "artifact.subscribe" && carriesGuard(params);
           let session: IStreamSession;
           try {
-            session = withParamsProvider
-              ? streams.subscribeWithParamsProvider(method, () =>
-                  // Re-read on every wire subscribe, including a reconnect
+            session = subscribeProxied(
+              streams,
+              method,
+              guarded,
+              params,
+              withParamsProvider
+                ? // Re-read on every wire subscribe, including a reconnect
                   // re-declare. Answers from the last value the worker pushed:
                   // the provider itself cannot cross, because `WsStreamClient`
                   // invokes it synchronously and a bridge round trip is not.
-                  OPEN_PARAMS_PARSERS[method](
-                    heldParams.get(streamId) ?? params,
-                  ),
-                )
-              : streams.subscribe(method, OPEN_PARAMS_PARSERS[method](params));
+                  () => heldParams.get(streamId) ?? params
+                : null,
+            );
           } catch (error) {
             mark?.failed();
             throw error;
           }
           mark?.bind(session);
           sessions.set(streamId, session);
+          if (guarded) guardedStreams.add(streamId);
           wire(streamId, session, method, mark);
           return;
         }
@@ -248,6 +313,15 @@ export function createStreamProxyHost(
           // A params push for a stream this host no longer holds is dropped -
           // the worker closed it, or an older generation is still draining.
           if (!sessions.has(event.params.streamId)) return;
+          // A stream's pin follows the guard it opened with, so a push that
+          // adds or drops the guard cannot ride the pin it was opened under.
+          if (
+            carriesGuard(event.params.params) !==
+            guardedStreams.has(event.params.streamId)
+          ) {
+            onReject("stream/params rejected: the identity guard changed");
+            return;
+          }
           heldParams.set(event.params.streamId, event.params.params);
           return;
         }
@@ -284,6 +358,7 @@ export function createStreamProxyHost(
           if (session === undefined) return;
           sessions.delete(event.stream.streamId);
           heldParams.delete(event.stream.streamId);
+          guardedStreams.delete(event.stream.streamId);
           session.close();
           return;
         }
@@ -297,6 +372,7 @@ export function createStreamProxyHost(
       const open = [...sessions.entries()];
       sessions.clear();
       heldParams.clear();
+      guardedStreams.clear();
       for (const [streamId, session] of open) {
         // Tell the worker BEFORE closing, even though the common case is a
         // worker about to be terminated. The uncommon case is the one that

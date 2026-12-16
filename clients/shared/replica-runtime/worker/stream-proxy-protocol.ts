@@ -38,7 +38,7 @@ import type { HostStreamRpcRegistry } from "@traycer/protocol/host/registry";
 import { epicSubscribeV13 } from "@traycer/protocol/host/epic/contracts";
 import { epicStateSubscribeV14 } from "@traycer/protocol/host/epic/state-subscribe";
 import { epicStatusSubscribeV10 } from "@traycer/protocol/host/epic/status-subscribe";
-import { artifactSubscribeV10 } from "@traycer/protocol/host/epic/artifact-subscribe";
+import { artifactSubscribeV17 } from "@traycer/protocol/host/epic/artifact-subscribe";
 import type {
   StreamCloseReason,
   StreamConnectionStatus,
@@ -119,7 +119,7 @@ export const OPEN_PARAMS_PARSERS: {
   "epic.status.subscribe": (value) =>
     epicStatusSubscribeV10.openRequestSchema.parse(value),
   "artifact.subscribe": (value) =>
-    artifactSubscribeV10.openRequestSchema.parse(value),
+    artifactSubscribeV17.openRequestSchema.parse(value),
 };
 
 /** The contracts the parsers name, exposed so the drift pin can compare them. */
@@ -131,7 +131,7 @@ export const OPEN_PARAMS_SCHEMA_SOURCES: {
   "epic.subscribe": epicSubscribeV13,
   "epic.state.subscribe": epicStateSubscribeV14,
   "epic.status.subscribe": epicStatusSubscribeV10,
-  "artifact.subscribe": artifactSubscribeV10,
+  "artifact.subscribe": artifactSubscribeV17,
 };
 
 /**

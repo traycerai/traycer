@@ -15,9 +15,11 @@
  * ## Pairing with `epic.state.subscribe@2`
  *
  * A client negotiates `epic.state.subscribe@2` only with a peer that also
- * serves this lane and the four `epic.index.*` questions; with any other peer
- * it stays on `epic.state.subscribe@1`, which still carries the whole index.
- * There is no mixed mode.
+ * serves this lane, the four `epic.index.*` questions, the checked delete
+ * (`epic.index.deleteSubtree`) and the export plan
+ * (`epic.index.exportSelection`); with any other peer it stays on
+ * `epic.state.subscribe@1`, which still carries the whole index. There is no
+ * mixed mode.
  *
  * ## Levels
  *
@@ -167,7 +169,9 @@
  * Budgets are per connection and aggregate: covered levels, held ranges in
  * total, ranges per level, rows per range and pins (the `EPIC_INDEX_MAX_*`
  * constants below). A request that would exceed one is refused whole with
- * `refused` naming the budget, and is never trimmed.
+ * `refused` naming the budget, and is never trimmed. A connection, here and
+ * throughout, is one subscription to this lane: two subscriptions, on one
+ * stream client or not, each hold their own coverage, budgets and read marks.
  *
  * A coverage frame (`watch`, `unwatch`, `pin`, `unpin`) is the unit of
  * refusal, and the refusal names it by its generation:
@@ -517,6 +521,17 @@ export const epicIndexFilterSchema = lazySchema(() =>
 );
 export type EpicIndexFilter = z.infer<typeof epicIndexFilterSchema>;
 
+/**
+ * A level is placed by each row's EFFECTIVE parent: its `parentId` when that
+ * names a live artifact the index holds, else the task root. A row whose
+ * `parentId` is anything else (a chat, a deleted artifact, an id the index
+ * does not hold) is listed exactly as a root row is, grouped under the root's
+ * folders by its `relativePath`, and still carries its true `parentId` on the
+ * wire. When its parent becomes live, or stops being live, the parent's live
+ * children move between the root level and the parent's own level. Whatever
+ * walks the tree follows effective parents: `childCount`, a `locate` chain,
+ * and the tree order and subtrees the questions read (`index-questions.ts`).
+ */
 export const epicIndexLevelKeySchema = lazySchema(() =>
   z.object({
     position: epicIndexPositionSchema,
@@ -1126,8 +1141,14 @@ export const epicIndexLocatedAnswerSchema = lazySchema(() =>
       result: z.literal("found"),
       steps: z.array(epicIndexLocatedStepSchema).min(1),
     }),
-    // Live, and the filter hides it.
+    // Live and reachable, and the filter hides it: a filter that matches it
+    // shows it.
     z.object({ result: z.literal("filteredOut") }),
+    // Live, and its chain of effective parents ({@link epicIndexLevelKeySchema})
+    // never reaches the task root: it is inside a parent cycle or below one. No
+    // level the client reaches from the root lists it, so no filter shows it.
+    // Answered whatever the filter, ahead of `filteredOut`.
+    z.object({ result: z.literal("unreachable") }),
     z.object({ result: z.literal("deleted") }),
     z.object({ result: z.literal("unknownId") }),
   ]),

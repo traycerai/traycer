@@ -1304,6 +1304,13 @@ export const HOST_METHOD_POLL_TABLE = {
     joinResponseTimeoutMs: null,
     poll: null,
   },
+  // Deleting an artifact and exactly the subtree the person confirmed. Each
+  // confirmed delete is its own action, so none may replace another.
+  "epic.index.deleteSubtree": {
+    mode: "fifo",
+    joinResponseTimeoutMs: null,
+    poll: null,
+  },
   // Updating artifact status persists workflow state.
   "epic.updateArtifactStatus": {
     mode: "fifo",
