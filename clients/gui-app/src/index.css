@@ -1398,7 +1398,8 @@ html[data-chips-as-twins]
   overflow-wrap: break-word;
 }
 
-.traycer-md-table-wrap a code {
+/* Keep identifier labels intact while letting prose links wrap. */
+.traycer-md-table-wrap a[data-single-token] {
   white-space: nowrap;
 }
 

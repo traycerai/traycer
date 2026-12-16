@@ -18,9 +18,17 @@ test("wide reports scroll inside the reply and compact tables fit", async ({
     await page.setViewportSize({ width, height: 900 });
     await expect(report).toHaveCSS("mask-image", /linear-gradient/);
     await expect(summary).toHaveCSS("mask-image", "none");
-    const link = report.locator("a strong code");
-    await expect(link).toHaveCSS("white-space", "nowrap");
-    expect(await link.evaluate((el) => el.getClientRects().length)).toBe(1);
+    for (const name of ["traycer-internal#14045", "traycer-internal#14050"]) {
+      const link = report.getByRole("link", { name });
+      await expect(link).toHaveCSS("white-space", "nowrap");
+      expect(await link.evaluate((el) => el.getClientRects().length)).toBe(1);
+    }
+    const prose = report.getByRole("link", {
+      name: "Darwin census and Linux smoke passed",
+    });
+    expect(
+      await prose.evaluate((el) => el.getClientRects().length),
+    ).toBeGreaterThan(1);
     expect(
       await report.evaluate((el) => el.scrollWidth - el.clientWidth),
     ).toBeGreaterThan(0);
