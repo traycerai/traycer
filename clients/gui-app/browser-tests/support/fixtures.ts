@@ -80,6 +80,20 @@ export async function nextFrames(page: Page, count: number): Promise<void> {
   }, count);
 }
 
+/**
+ * Every tile the canvas's error boundary caught on `page` from now on, as the
+ * boundary logs it. A crashed tile draws its fallback, which a check of what
+ * stays on screen can miss when another surface still draws the same parts.
+ */
+export function recordTileCrashes(page: Page): readonly string[] {
+  const crashes: string[] = [];
+  page.on("console", (message) => {
+    if (message.text().includes("[epic-canvas] tile crashed"))
+      crashes.push(message.text());
+  });
+  return crashes;
+}
+
 /** Far beyond a delivered wheel's latency on a loaded runner: a wheel that
  *  has not arrived by then never will, and the test says why instead of
  *  waiting out its own timeout. */

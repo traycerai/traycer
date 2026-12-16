@@ -243,6 +243,7 @@ vi.mock(
         return result;
       },
       insertDictatedText: (text) => instance.insertDictatedText(text),
+      insertPlainText: (text) => instance.insertPlainText(text),
       draftGeneration: () => instance.draftGeneration(),
       dismissActiveSuggestion: () => instance.dismissActiveSuggestion(),
     });
@@ -447,6 +448,8 @@ vi.mock("@/components/home/hooks/use-composer-toolbar-store", () => {
 
 vi.mock("@/components/home/hooks/use-landing-composer-actions", () => ({
   useLandingComposerActions: () => ({
+    // The press reserves the task's ids before the submit, as the real one does.
+    beginTask: () => true,
     submit: mocks.submit,
     admitIntroDraft: () => null,
   }),

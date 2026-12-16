@@ -1,3 +1,5 @@
+import { useUnlistedTaskBot } from "@/lib/bots-in-tasks/new-task-bot";
+import { useNewTaskHandoff } from "@/stores/epics/use-new-task-handoff";
 import type { ReactNode } from "react";
 import { BotMascot } from "@/components/task-bots/bot-mascot";
 import type { BotMascotSize } from "@/components/task-bots/bot-mascot-frame";
@@ -48,6 +50,7 @@ export function ResolvedTaskChatMarkIcon(props: {
  * the surface's ordinary icon, for a tab no mark decides.
  */
 export function TaskChatTabIcon(props: {
+  readonly epicId?: string;
   readonly tab: TaskChatTabIdentity;
   readonly worker: ReactNode;
   readonly fallback: ReactNode;
@@ -64,7 +67,25 @@ export function TaskChatTabIcon(props: {
 }): ReactNode {
   const handle = useMaybeOpenEpicHandle();
   const mark = useResolvedTaskChatMark(handle, props.tab);
-  if (mark === null) return props.fallback;
+  const first = useNewTaskHandoff(props.epicId ?? null);
+  const unlisted = useUnlistedTaskBot(props.tab.hostId, props.epicId ?? "");
+  if (mark === null) {
+    const opening =
+      first?.chatId === props.tab.chatId && first.hostId === props.tab.hostId;
+    if (
+      props.tab.ownerUserId === null &&
+      (opening || unlisted?.chatId === props.tab.chatId)
+    ) {
+      return (
+        <BotMascot
+          chatId={props.tab.chatId}
+          appearance={null}
+          size={props.mascotSize ?? "xs"}
+        />
+      );
+    }
+    return props.fallback;
+  }
   switch (mark.kind) {
     case "thread":
       return <ThreadMark className="size-3.5" />;

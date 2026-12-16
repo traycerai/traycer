@@ -21,7 +21,10 @@ import { writeKeyForVariables } from "@/lib/host/write-retry-keys";
 import { appLogger } from "@/lib/logger";
 import { Analytics, AnalyticsEvent } from "@/lib/analytics";
 import { hostQueryKeys } from "@/lib/query-keys";
-import { useOpenEpicHandle } from "@/providers/use-open-epic-handle";
+import {
+  useMaybeOpenEpicHandle,
+  useOpenEpicHandle,
+} from "@/providers/use-open-epic-handle";
 import type { CommandRecord } from "@traycer-clients/shared/replica-runtime";
 import { HostRpcError } from "@traycer-clients/shared/host-transport/host-messenger";
 import {
@@ -372,7 +375,7 @@ export function useEpicRenameArtifact(
   artifactId: string | null,
   trackUserIntent: boolean,
 ) {
-  const handle = useOpenEpicHandle();
+  const handle = useMaybeOpenEpicHandle();
   const isPending = useWriteFieldBusy(handle, "rename", artifactId);
   interface Variables {
     readonly epicId: string;
@@ -385,6 +388,7 @@ export function useEpicRenameArtifact(
   const mutateAsync = useCallback(
     async (variables: Variables): Promise<Response> => {
       try {
+        if (handle === null) return { updated: false };
         const result = await enqueueAndWait(
           handle,
           {

@@ -109,6 +109,7 @@ function mutableFakeEditor(initial: JsonContent): {
       removeImageAttachmentById: () => undefined,
       rewriteImageAttachmentHashById: () => false,
       insertDictatedText: () => undefined,
+      insertPlainText: () => undefined,
       draftGeneration: () => 0,
       dismissActiveSuggestion: () => false,
     },
@@ -151,6 +152,8 @@ function mountSubmit(
       useChatComposerSubmit({
         taskId,
         draftAddress: epic1Chat(taskId),
+        draftStored: true,
+        textOnly: false,
         editorRef: { current: editor },
         pickerStore: createComposerPickerStore(),
         toolbarStore,
@@ -367,6 +370,8 @@ describe("steering a queue edit that changes settings", () => {
       useChatComposerSubmit({
         taskId: "chat-queue-edit-steer",
         draftAddress: epic1Chat("chat-queue-edit-steer"),
+        draftStored: true,
+        textOnly: false,
         editorRef: { current: editor.handle },
         pickerStore: createComposerPickerStore(),
         toolbarStore,

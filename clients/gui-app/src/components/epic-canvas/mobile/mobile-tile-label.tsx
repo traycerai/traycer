@@ -6,7 +6,6 @@ import {
 } from "@/components/epic-canvas/canvas/tab-strip";
 import { tileChatIdentity } from "@/components/epic-canvas/mobile/mobile-tile-selection";
 import { TaskChatTabIcon } from "@/components/task-bots/task-chat-mark-icon";
-import type { TaskChatTabIdentity } from "@/components/task-bots/task-chat-mark";
 import {
   terminalTabDisplayTitle,
   terminalTabUsesLegacyReads,
@@ -192,6 +191,7 @@ function TileLabelBody(props: {
   return props.children({
     icon: (
       <MobileTileIcon
+        epicId={epicId}
         tile={tile}
         icon={
           <TabIcon
@@ -237,6 +237,7 @@ function browserAddress(url: string): string | null {
  * its tab's own icon.
  */
 function MobileTileIcon(props: {
+  readonly epicId: string;
   readonly tile: EpicCanvasTileRef;
   readonly icon: ReactNode;
   readonly worker: ReactNode;
@@ -244,19 +245,9 @@ function MobileTileIcon(props: {
   const chat = tileChatIdentity(props.tile);
   if (chat === null) return props.icon;
   return (
-    <MobileChatTileIcon chat={chat} icon={props.icon} worker={props.worker} />
-  );
-}
-
-/** A chat tile's icon: the mark {@link TaskChatTabIcon} decides. */
-function MobileChatTileIcon(props: {
-  readonly chat: TaskChatTabIdentity;
-  readonly icon: ReactNode;
-  readonly worker: ReactNode;
-}): ReactNode {
-  return (
     <TaskChatTabIcon
-      tab={props.chat}
+      epicId={props.epicId}
+      tab={chat}
       worker={props.worker}
       fallback={props.icon}
       botStateTile={null}

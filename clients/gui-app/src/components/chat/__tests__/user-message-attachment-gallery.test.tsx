@@ -12,6 +12,11 @@ import type { ReactElement } from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { UserMessageAttachmentGallery } from "@/components/chat/user-message-attachment-gallery";
+import { OpeningBotContext } from "@/components/courier/use-courier-chat";
+import {
+  sessionImageBytes,
+  sessionObjectUrl,
+} from "@/lib/composer/landing-image-store";
 import { useChatAttachmentBlobSrc } from "@/lib/attachments/use-attachment-blob-src";
 
 vi.mock(
@@ -23,6 +28,14 @@ vi.mock(
     useChatAttachmentBlobSrc: vi.fn(),
   }),
 );
+
+vi.mock("@/lib/composer/landing-image-store", async (importOriginal) => ({
+  ...(await importOriginal<
+    typeof import("@/lib/composer/landing-image-store")
+  >()),
+  sessionObjectUrl: vi.fn(),
+  sessionImageBytes: vi.fn(),
+}));
 
 afterEach(() => {
   cleanup();
@@ -45,6 +58,10 @@ function threeImageAttachments() {
     size: 128,
   }));
 }
+
+const PNG_MAGIC_BYTES = new Uint8Array([
+  0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a,
+]);
 
 function renderGallery(ui: ReactElement): void {
   render(
@@ -200,5 +217,63 @@ describe("UserMessageAttachmentGallery", () => {
     fireEvent.click(trigger);
 
     expect(await screen.findByText("Image unavailable")).not.toBeNull();
+  });
+
+  describe("an opening image whose chat read has not answered", () => {
+    function renderOpeningGallery(previewUrl: string): void {
+      renderGallery(
+        <OpeningBotContext.Provider
+          value={{
+            chatId: "chat-1",
+            hostId: "host-1",
+            previews: {
+              messageId: "message-first",
+              urls: new Map([["hash-a", previewUrl]]),
+            },
+          }}
+        >
+          <UserMessageAttachmentGallery
+            messageId="message-first"
+            align="end"
+            browserAnnotations={undefined}
+            attachments={threeImageAttachments().slice(0, 1)}
+          />
+        </OpeningBotContext.Provider>,
+      );
+    }
+
+    it("opens the viewer on the thumbnail's preview when the session still holds it", async () => {
+      vi.mocked(useChatAttachmentBlobSrc).mockReturnValue({
+        status: "unavailable",
+        src: null,
+      });
+      vi.mocked(sessionObjectUrl).mockReturnValue("blob:preview-a");
+      vi.mocked(sessionImageBytes).mockReturnValue(PNG_MAGIC_BYTES);
+      renderOpeningGallery("blob:preview-a");
+
+      fireEvent.click(screen.getByRole("button", { name: /^Open Image#1/ }));
+
+      await screen.findByRole("dialog");
+      expect(shownImageSrc()).toBe("blob:preview-a");
+    });
+
+    it("does not open the viewer on a preview the session no longer holds", async () => {
+      vi.mocked(useChatAttachmentBlobSrc).mockReturnValue({
+        status: "unavailable",
+        src: null,
+      });
+      vi.mocked(sessionObjectUrl).mockReturnValue("blob:preview-b");
+      vi.mocked(sessionImageBytes).mockReturnValue(PNG_MAGIC_BYTES);
+      renderOpeningGallery("blob:preview-a");
+
+      fireEvent.click(
+        screen.getByRole("button", {
+          name: "Open Image#1: hash-a.png (image unavailable)",
+        }),
+      );
+
+      expect(await screen.findByText("Image unavailable")).not.toBeNull();
+      expect(within(screen.getByRole("dialog")).queryByRole("img")).toBeNull();
+    });
   });
 });
