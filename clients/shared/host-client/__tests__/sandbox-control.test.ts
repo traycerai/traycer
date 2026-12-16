@@ -2507,7 +2507,13 @@ describe("ensureSandboxAwake", () => {
     });
 
     it.each([
-      { name: "after claim", reads: [launching, queued] },
+      {
+        name: "after claim",
+        reads: [
+          { ...launching, lastTransitionAt: queued.lastTransitionAt + 1 },
+          queued,
+        ],
+      },
       { name: "after failed reads", reads: [undefined] },
       {
         name: "when support disappears",
