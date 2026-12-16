@@ -74,6 +74,7 @@ const storedClaims = z.object({
   id: z.string().min(1).optional(),
   principal: z.string().optional(),
   teamId: z.string().min(1).optional(),
+  environmentId: z.string().min(1).optional(),
   actAs: z.undefined().optional(),
   cls: z.undefined().optional(),
 });
@@ -82,6 +83,12 @@ interface StoredHostAuth {
   readonly token: string;
   readonly expiresAtMs: number;
   readonly identity: ManagedCliIdentity;
+  /**
+   * The account the host acts as for this credential: the owner on a
+   * person's machine, the environment on a team's. `null` when the
+   * credential does not name it.
+   */
+  readonly actorId: string | null;
 }
 
 function readStoredHostAuth(
@@ -121,7 +128,9 @@ async function readStoredHostAuth(
             ? { kind: "user", id: claims.id, label: claims.id }
             : null;
       if (identity === null) continue;
-      const record = { token, expiresAtMs, identity };
+      const actorId =
+        identity.kind === "team" ? (claims.environmentId ?? null) : identity.id;
+      const record = { token, expiresAtMs, identity, actorId };
       if (mode === "online" && expiresAtMs <= Date.now()) {
         expired ??= record;
         continue;
@@ -179,6 +188,61 @@ export async function readManagedHostCredential(
   if (availability !== "available")
     throw managedUnavailable(availability === "unreachable");
   return stored;
+}
+
+/** Whom this machine's host acts for on its managed command line. */
+interface ManagedActor {
+  readonly kind: ManagedCliIdentity["kind"];
+  /** The owner's user id on a person's machine, the environment's on a team's. */
+  readonly userId: string;
+}
+
+/**
+ * The account `endpoint`'s managed door confirms for the stored credential,
+ * asked with that credential. Anything the door does not confirm, or confirms
+ * as another account than the credential names, fails closed.
+ */
+export async function readManagedActor(
+  endpoint: HostTransportEndpoint,
+  signal: AbortSignal | null,
+): Promise<ManagedActor> {
+  const stored = await readManagedHostCredential(endpoint, signal);
+  const url = managedAuthUrl(endpoint);
+  if (url === null || stored.actorId === null) throw managedUnavailable(false);
+  let response: Response;
+  try {
+    response = await fetch(url, {
+      headers: { authorization: `Bearer ${stored.token}` },
+      redirect: "error",
+      signal: managedDeadline(signal),
+    });
+  } catch {
+    throw managedUnavailable(true);
+  }
+  if (!response.ok) {
+    await response.body?.cancel();
+    if (
+      response.status === 503 &&
+      response.headers.get(MANAGED_CLI_WAITING_HEADER) === "1"
+    )
+      throw managedWaiting();
+    throw managedUnavailable(response.status >= 500);
+  }
+  let body: unknown;
+  try {
+    body = await response.json();
+  } catch {
+    throw managedUnavailable(true);
+  }
+  const account = managedCliAccountSchema.safeParse(body);
+  if (
+    !account.success ||
+    account.data.kind !== stored.identity.kind ||
+    account.data.id !== stored.identity.id ||
+    (account.data.kind === "user" && account.data.user.id !== account.data.id)
+  )
+    throw managedUnavailable(false);
+  return { kind: stored.identity.kind, userId: stored.actorId };
 }
 
 async function managedDoorAvailability(

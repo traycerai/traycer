@@ -325,6 +325,8 @@ These commands need [agent context](#agent-context).
 
 `task create` runs as the person signed in with `traycer login`. The default is a personal Task on this machine's running host (`traycer host ensure`). If you select a team computer or sandbox with `--host`, or create a team sandbox with `--sandbox --team`, the Task belongs to that team and its first message is billed to the team. Run this command from your own shell outside an [agent session](#agent-context).
 
+In a sandbox's own shell you don't sign in. There, `task create` without `--host` or `--sandbox` starts the Task on that sandbox: as its owner on a personal sandbox, and as the sandbox itself on a team sandbox. `--host` and `--sandbox` need your sign-in, so run those from your own computer.
+
 Exit code 0 means the Task and its first agent exist and the host accepted the message. With `--json`, the result includes `taskId`, `agentId`, and `alreadyCreated`. For a sandbox selected with `--host` or created with `--sandbox`, the result includes `sandboxName` when a name is available. If you omit `--model`, the command prints the model it picked and includes it as `model` in the JSON result.
 
 ### Task Create Options

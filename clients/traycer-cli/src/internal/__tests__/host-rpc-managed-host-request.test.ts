@@ -77,6 +77,7 @@ function storeCredential(token: string, identity: ManagedCliIdentity): void {
     token,
     expiresAtMs: Date.now() + 3_600_000,
     identity,
+    actorId: identity.kind === "user" ? identity.id : null,
   });
 }
 

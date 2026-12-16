@@ -159,6 +159,7 @@ export async function callHostRpc<
       params,
       await resolveManagedEndpoint(),
       PLAIN_DISPATCH,
+      null,
     );
   }
   const auth = await resolveHostAuth("required");
@@ -268,6 +269,7 @@ export async function callHostRpcWithDispatch<
       params,
       await resolveManagedEndpoint(),
       dispatch,
+      null,
     );
   }
   const { response } = await callHostRpcWithDispatchAndAuth(
@@ -300,10 +302,13 @@ export function createManagedHostRequest(): typeof callHostRpcWithDispatch {
       !isManagedCliAuth()
     )
       throw managedUnavailable(false);
-    return requestWithManagedHostAuth(method, params, endpoint, {
-      ...dispatch,
-      [checkManagedIdentity]: verify,
-    });
+    return requestWithManagedHostAuth(
+      method,
+      params,
+      endpoint,
+      { ...dispatch, [checkManagedIdentity]: verify },
+      null,
+    );
   };
 }
 
@@ -413,6 +418,7 @@ export async function callHostRpcWithAgentCredential<
         ? NO_RETRY_TRANSPORT_POLICY
         : DEFAULT_TRANSPORT_RETRY_POLICY,
       dispatch,
+      null,
     );
   } catch (err) {
     const refusal = hostRpcErrorForReporting(err);
@@ -557,7 +563,12 @@ export async function requireHostRpcCapabilityAtEndpoint(
   ) {
     throw hostNotRunningCliError();
   }
-  const client = createLocalRpcClient(null, NO_RETRY_TRANSPORT_POLICY, false);
+  const client = createLocalRpcClient(
+    null,
+    NO_RETRY_TRANSPORT_POLICY,
+    false,
+    null,
+  );
   const abortSignal = new AbortController().signal;
   if (isManagedCliAuth()) {
     const stored = await readManagedHostCredential(endpoint, abortSignal);
@@ -610,7 +621,7 @@ export async function callHostRpcAtExplicitEndpoint<
     hostId: endpoint.hostId,
   });
   if (isManagedCliAuth()) {
-    return requestWithManagedHostAuth(method, params, endpoint, dispatch);
+    return requestWithManagedHostAuth(method, params, endpoint, dispatch, null);
   }
   const auth = await resolveHostAuth("required");
   if (auth === null) {
@@ -772,6 +783,41 @@ async function verdictBeforeCaller<V>(
   }
 }
 
+interface RequestFrameRecorder {
+  readonly note: (data: unknown) => void;
+  /**
+   * Whether a frame carrying a request (not the open or a fatalError) went
+   * out on any socket of this call. Only this boolean survives, never the
+   * frame.
+   */
+  readonly written: () => boolean;
+}
+
+function requestFrameRecorder(): RequestFrameRecorder {
+  let requestWritten = false;
+  return {
+    note: (data) => {
+      try {
+        if (typeof data === "string") {
+          const frame: unknown = JSON.parse(data);
+          if (
+            typeof frame === "object" &&
+            frame !== null &&
+            !Array.isArray(frame) &&
+            "kind" in frame &&
+            (frame.kind === "open" || frame.kind === "fatalError")
+          )
+            return;
+        }
+      } catch {
+        // Not read: written, as is any frame this does not recognise as the open.
+      }
+      requestWritten = true;
+    },
+    written: () => requestWritten,
+  };
+}
+
 async function requestAtEndpoint<Method extends keyof HostRpcRegistry & string>(
   method: Method,
   params: RequestOfMethod<HostRpcRegistry, Method>,
@@ -797,27 +843,7 @@ async function requestAtEndpoint<Method extends keyof HostRpcRegistry & string>(
   // A refusal that may end the command is kept as evidence only: unless the
   // call was answered anyway, the gate decides what ends it.
   const ended: { refusal: CliRefusalEvidence | null } = { refusal: null };
-  // Whether a frame carrying a request (not the open or a fatalError) went out
-  // on any socket of this call. Only this boolean survives, never the frame.
-  let requestWritten = false;
-  const noteFrameSent = (data: unknown): void => {
-    try {
-      if (typeof data === "string") {
-        const frame: unknown = JSON.parse(data);
-        if (
-          typeof frame === "object" &&
-          frame !== null &&
-          !Array.isArray(frame) &&
-          "kind" in frame &&
-          (frame.kind === "open" || frame.kind === "fatalError")
-        )
-          return;
-      }
-    } catch {
-      // Not read: written, as is any frame this does not recognise as the open.
-    }
-    requestWritten = true;
-  };
+  const frames = requestFrameRecorder();
   const stopRefusals = session.tokens.onRefusalEndingCommand((evidence) => {
     if (evidence.hostId === endpoint.hostId) ended.refusal ??= evidence;
   });
@@ -891,16 +917,17 @@ async function requestAtEndpoint<Method extends keyof HostRpcRegistry & string>(
               processReleasedHosts.currentInstance(endpoint.hostId),
             ),
           requirePersonalSignIn: dispatch.requirePersonalSignIn === true,
-          noteFrameSent,
+          noteFrameSent: frames.note,
         },
         retryPolicy,
         dispatch,
+        null,
       );
     } catch (err) {
       // A caller that has given up gets its own ending at once: no verdict
       // read starts after its deadline, and one under way replaces nothing.
       if (dispatch.signal?.aborted === true) throw err;
-      if (!requestWritten && err instanceof HostCapabilityMissingError) {
+      if (!frames.written() && err instanceof HostCapabilityMissingError) {
         throw markWroteNoRequest(err);
       }
       // A request frame of this call was written: the host may have carried
@@ -910,7 +937,7 @@ async function requestAtEndpoint<Method extends keyof HostRpcRegistry & string>(
       // The one judgement for this exit, and the exit in the same turn as it.
       // With no refusal reported, the gate's verdict on the stored sign-in
       // rides on the refusal thrown now, to its synchronous mapping.
-      if (ended.refusal === null || requestWritten) {
+      if (ended.refusal === null || frames.written()) {
         const refusal = hostRpcErrorForReporting(err);
         if (refusal instanceof HostRpcError) {
           const judged = await verdictBeforeCaller(
@@ -923,7 +950,7 @@ async function requestAtEndpoint<Method extends keyof HostRpcRegistry & string>(
             rejectionOfRefusal.set(refusal, judged.value);
           }
         }
-        throw requestWritten ? err : markWroteNoRequest(err);
+        throw frames.written() ? err : markWroteNoRequest(err);
       }
       const judged = await verdictBeforeCaller(
         session.tokens.refusalEndingCommandNow(endpoint.hostId),
@@ -971,7 +998,10 @@ interface LocalHostDoor {
  * The factory a local call dials through: each socket reports every frame it
  * sends to the door before sending it, and sends it as it would have.
  */
-function recordingSocketFactory(localDoor: LocalHostDoor): IWebSocketFactory {
+function recordingSocketFactory(
+  noteFrameSent: (data: unknown) => void,
+  requirePersonalSignIn: boolean,
+): IWebSocketFactory {
   const inner = createCliWebSocketFactory();
   return {
     create: (url, priority) => {
@@ -979,10 +1009,10 @@ function recordingSocketFactory(localDoor: LocalHostDoor): IWebSocketFactory {
       const send = socket.send.bind(socket);
       socket.send = (data: string): void => {
         // The run slot can change while the host answers the open.
-        if (localDoor.requirePersonalSignIn && isManagedSignIn())
+        if (requirePersonalSignIn && isManagedSignIn())
           throw managedSignInRefusal();
         try {
-          localDoor.noteFrameSent(data);
+          noteFrameSent(data);
         } catch {
           // The recorder never throws; the frame goes out either way.
         }
@@ -1007,14 +1037,54 @@ export function isOlderManagedDoorRefusal(error: unknown): boolean {
   );
 }
 
-async function requestWithManagedHostAuth<
+/**
+ * The managed door's refusal of the method itself, decided at the host's
+ * method gate before any handler runs: the host carried out nothing.
+ */
+const managedDoorRefusals = new WeakSet<object>();
+
+/** Whether `error` is the managed door's refusal of the method asked. */
+export function isManagedDoorRefusal(error: unknown): boolean {
+  return (
+    typeof error === "object" &&
+    error !== null &&
+    managedDoorRefusals.has(error)
+  );
+}
+
+/**
+ * A call at `endpoint` presenting this machine's managed credential, sent only
+ * while that credential acts for `actorUserId`, the account
+ * `readManagedActor` confirmed. A failure before the request frame is written
+ * says so (`hostRpcWroteNoRequest`).
+ */
+export function callManagedHostRpcAsActor<
   Method extends keyof HostRpcRegistry & string,
 >(
   method: Method,
   params: RequestOfMethod<HostRpcRegistry, Method>,
   endpoint: HostTransportEndpoint,
+  actorUserId: string,
   dispatch: HostRpcDispatch,
 ): Promise<ResponseOfMethod<HostRpcRegistry, Method>> {
+  return requestWithManagedHostAuth(
+    method,
+    params,
+    endpoint,
+    dispatch,
+    actorUserId,
+  );
+}
+
+async function managedOpenAt(
+  method: string,
+  endpoint: HostTransportEndpoint,
+  dispatch: HostRpcDispatch,
+  actorUserId: string | null,
+): Promise<{
+  readonly websocketUrl: string;
+  readonly bearer: OpenFrameBearerSource;
+}> {
   if (
     endpoint.websocketUrl === null ||
     !isValidLocalHostWebsocketUrl(endpoint.websocketUrl)
@@ -1023,24 +1093,45 @@ async function requestWithManagedHostAuth<
   if (dispatch.requirePersonalSignIn === true) throw managedSignInRefusal();
   const stored = await readManagedHostCredential(endpoint, dispatch.signal);
   dispatch[checkManagedIdentity]?.(stored.identity);
-  const url = new URL(endpoint.websocketUrl);
+  if (actorUserId !== null && stored.actorId !== actorUserId)
+    throw managedUnavailable(false);
   const credential =
     method === "worktree.listBindingsForEpic" && stored.identity.kind === "team"
       ? readAgentCommandCredential(PROCESS_AGENT_ENVIRONMENT)
       : null;
-  const { websocketUrl, bearer } = managedRpcOpen(
-    url,
+  return managedRpcOpen(
+    new URL(endpoint.websocketUrl),
     stored.token,
     credential?.kind === "capability"
       ? credential.capability.bearer.getBearerToken()
       : null,
   );
+}
+
+async function requestWithManagedHostAuth<
+  Method extends keyof HostRpcRegistry & string,
+>(
+  method: Method,
+  params: RequestOfMethod<HostRpcRegistry, Method>,
+  endpoint: HostTransportEndpoint,
+  dispatch: HostRpcDispatch,
+  actorUserId: string | null,
+): Promise<ResponseOfMethod<HostRpcRegistry, Method>> {
+  const open = await managedOpenAt(
+    method,
+    endpoint,
+    dispatch,
+    actorUserId,
+  ).catch((error: unknown) => {
+    throw markWroteNoRequest(error);
+  });
+  const frames = requestFrameRecorder();
   try {
     return await requestWithHostToken(
       method,
       params,
-      { ...endpoint, websocketUrl },
-      bearer,
+      { ...endpoint, websocketUrl: open.websocketUrl },
+      open.bearer,
       {
         revalidateExpectedBearer: async () => "rejected",
         revalidateRefusedBearer: async () => "rejected",
@@ -1048,50 +1139,59 @@ async function requestWithManagedHostAuth<
       null,
       NO_RETRY_TRANSPORT_POLICY,
       { ...dispatch, reauthenticate: "before-request" },
+      frames.note,
     );
   } catch (error) {
-    const refusal = finalRefusalOf(error);
-    if (refusal instanceof HostRpcError) {
-      if (refusal.fatalDetails?.reason === MANAGED_CLI_REFUSAL)
-        throw managedSignInRefusal();
-      if (refusal.fatalDetails?.reason === MANAGED_CLI_WAITING)
-        throw managedWaiting();
-      if (refusal.fatalDetails?.retryable === true)
-        throw managedUnavailable(true);
-    }
-    if (refusal instanceof HostTransportFailureError)
-      throw managedUnavailable(true);
-    if (refusal instanceof HostRpcError && refusal.code === "UNAUTHORIZED")
-      throw managedUnavailable(false);
-    // The managed door's own refusal of a method this machine's command line
-    // may not call here.
-    if (
-      refusal instanceof HostRpcError &&
-      refusal.code === "MANAGED_NOT_AVAILABLE"
-    )
-      throw cliError({
-        code: CLI_ERROR_CODES.AUTH_REJECTED,
-        message: MANAGED_CLI_NOT_AVAILABLE,
-        details: null,
-        exitCode: 1,
-      });
-    // Only a door from before that code answers a bare VERB_NOT_ALLOWED.
-    if (
-      refusal instanceof HostRpcError &&
-      refusal.code === "VERB_NOT_ALLOWED"
-    ) {
-      const older = managedSignInRefusal();
-      olderDoorRefusals.add(older);
-      throw older;
-    }
-    throw error;
+    const failure = managedCallFailure(error);
+    throw frames.written() ? failure : markWroteNoRequest(failure);
   }
+}
+
+function managedCallFailure(error: unknown): unknown {
+  const refusal = finalRefusalOf(error);
+  if (refusal instanceof HostRpcError) {
+    if (refusal.fatalDetails?.reason === MANAGED_CLI_REFUSAL)
+      return managedSignInRefusal();
+    if (refusal.fatalDetails?.reason === MANAGED_CLI_WAITING)
+      return managedWaiting();
+    if (refusal.fatalDetails?.retryable === true)
+      return managedUnavailable(true);
+  }
+  if (refusal instanceof HostTransportFailureError)
+    return managedUnavailable(true);
+  if (refusal instanceof HostRpcError && refusal.code === "UNAUTHORIZED")
+    return managedUnavailable(false);
+  // The managed door's own refusal of a method this machine's command line
+  // may not call here.
+  if (
+    refusal instanceof HostRpcError &&
+    refusal.code === "MANAGED_NOT_AVAILABLE"
+  ) {
+    const notAvailable = cliError({
+      code: CLI_ERROR_CODES.AUTH_REJECTED,
+      message: MANAGED_CLI_NOT_AVAILABLE,
+      details: null,
+      exitCode: 1,
+    });
+    managedDoorRefusals.add(notAvailable);
+    return notAvailable;
+  }
+  // Only a door from before that code answers a bare VERB_NOT_ALLOWED.
+  if (refusal instanceof HostRpcError && refusal.code === "VERB_NOT_ALLOWED") {
+    const older = managedSignInRefusal();
+    olderDoorRefusals.add(older);
+    managedDoorRefusals.add(older);
+    return older;
+  }
+  return error;
 }
 
 function createLocalRpcClient(
   localDoor: LocalHostDoor | null,
   retryPolicy: TransportRetryPolicy,
   useReleasedUpdateManifest: boolean,
+  /** Told of every frame a call with no door sends, before it goes out. */
+  noteFrameSent: ((data: unknown) => void) | null,
 ): WsRpcClient<HostRpcRegistry> {
   return new WsRpcClient<HostRpcRegistry>({
     ...(localDoor === null
@@ -1140,9 +1240,14 @@ function createLocalRpcClient(
     registry: hostRpcRegistry,
     requestId: () => randomUUID(),
     webSocketFactory:
-      localDoor === null
-        ? createCliWebSocketFactory()
-        : recordingSocketFactory(localDoor),
+      localDoor !== null
+        ? recordingSocketFactory(
+            localDoor.noteFrameSent,
+            localDoor.requirePersonalSignIn,
+          )
+        : noteFrameSent !== null
+          ? recordingSocketFactory(noteFrameSent, false)
+          : createCliWebSocketFactory(),
     dialTimeoutMs: DEFAULT_DIAL_TIMEOUT_MS,
     frameTimeoutMs: FRAME_TIMEOUT_MS,
     hostAttestationWindowMs: attestationWindowForPolicy(retryPolicy),
@@ -1171,6 +1276,7 @@ async function requestWithHostToken<
   localDoor: LocalHostDoor | null,
   retryPolicy: TransportRetryPolicy,
   dispatch: HostRpcDispatch,
+  noteFrameSent: ((data: unknown) => void) | null,
 ): Promise<ResponseOfMethod<HostRpcRegistry, Method>> {
   const logger = createCliLogger(config.environment);
   const client = createLocalRpcClient(
@@ -1178,6 +1284,7 @@ async function requestWithHostToken<
     retryPolicy,
     dispatch[releasedUpdateManifest] === true &&
       isHostBelowCompatibilityFloor(endpoint.hostVersion),
+    noteFrameSent,
   );
   const messenger = createRetryingMessenger<HostRpcRegistry>(
     createAuthAwareMessenger<HostRpcRegistry>(
@@ -1305,7 +1412,8 @@ export async function resolveEndpoint(): Promise<HostTransportEndpoint> {
   };
 }
 
-async function resolveManagedEndpoint(): Promise<HostTransportEndpoint> {
+/** {@link resolveEndpoint}, with a stopped host worded for a managed sign-in. */
+export async function resolveManagedEndpoint(): Promise<HostTransportEndpoint> {
   try {
     return await resolveEndpoint();
   } catch (error) {

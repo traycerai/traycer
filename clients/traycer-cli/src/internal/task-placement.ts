@@ -47,6 +47,7 @@ import { acquireCliSignIn } from "./cli-host-tokens";
 import type { HostAuth } from "./host-auth";
 import {
   callHostRpcAtResolvedEndpoint,
+  callManagedHostRpcAsActor,
   hostRpcToCliError,
   hostRpcWroteNoRequest,
   isTransportFailureWithoutRefusal,
@@ -315,6 +316,32 @@ export function localTaskPlacement(
     createdBy,
     request: (method, params, dispatch) =>
       callHostRpcAtResolvedEndpoint(method, params, endpoint, auth, dispatch),
+    close: () => undefined,
+  };
+}
+
+/**
+ * This machine's host on its managed sign-in, sending only while that sign-in
+ * acts for `actorUserId`: the account the managed door confirmed, which
+ * creates and sends as itself.
+ */
+export function managedLocalTaskPlacement(
+  endpoint: HostTransportEndpoint,
+  actorUserId: string,
+): TaskPlacement {
+  return {
+    hostId: endpoint.hostId,
+    sentFromHostId: endpoint.hostId,
+    teamId: null,
+    createdBy: actorUserId,
+    request: (method, params, dispatch) =>
+      callManagedHostRpcAsActor(
+        method,
+        params,
+        endpoint,
+        actorUserId,
+        dispatch,
+      ),
     close: () => undefined,
   };
 }
