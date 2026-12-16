@@ -1,5 +1,5 @@
 import { act, cleanup, render, screen } from "@testing-library/react";
-import { useState, type ReactNode } from "react";
+import { Profiler, useState, type ReactNode } from "react";
 import {
   afterEach,
   beforeEach,
@@ -345,6 +345,36 @@ function focus(label: string): void {
     screen.getByLabelText(label).focus();
   });
 }
+
+describe("full-height phone layout commits", () => {
+  it("keeps the remembered owner without commits until the landscape keyboard rises", () => {
+    setLayoutViewportHeight(800);
+    lowerNativeKeyboard();
+    let commits = 0;
+    render(
+      <Profiler
+        id="focus-layout"
+        onRender={() => {
+          commits += 1;
+        }}
+      >
+        <Owners />
+      </Profiler>,
+    );
+    const mountCommits = commits;
+
+    focus("Reply");
+    focus("Sibling");
+    act(() => {
+      screen.getByLabelText("Sibling").blur();
+    });
+    expect(commits).toBe(mountCommits);
+
+    raiseNativeKeyboard(IPHONE_17);
+    expect(within("sibling")).toBe(true);
+    expect(within("reply")).toBe(false);
+  });
+});
 
 describe("useKeyboardFocusLayoutWithin", () => {
   beforeEach(() => {

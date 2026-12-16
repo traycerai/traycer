@@ -309,11 +309,11 @@ export function useComposerToolbarStore(
   // no-op on an unchanged account and host keep this synchronous timing
   // side-effect-free for every other render.
   const seeded = settingsSeed !== null;
-  const { data: list, dataUpdatedAt: providerUpdatedAt } =
-    useProvidersListForClient(hostClient, {
-      enabled: activityEnabled,
-      subscribed: activityEnabled,
-    });
+  const providersQuery = useProvidersListForClient(hostClient, {
+    enabled: activityEnabled,
+    subscribed: activityEnabled,
+  });
+  const { data: list, dataUpdatedAt: providerUpdatedAt } = providersQuery;
   const selectionOnList = useSelectionOnList(store, list);
   useLayoutEffect(() => {
     const state = store.getState();
@@ -360,11 +360,10 @@ export function useComposerToolbarStore(
   const harnesses = harnessesQuery.data?.harnesses;
   const { models, modelsLoaded } = useShownToolbarModels({
     store,
-    hostClient,
+    providersQuery,
     hostId,
     harnessId,
     modelsData,
-    activityEnabled,
     seedIsAuthoritative,
   });
   const keepsUnavailablePick =
@@ -560,11 +559,13 @@ function useToolbarModelsData(input: {
  */
 function useShownToolbarModels(input: {
   readonly store: ComposerToolbarStore;
-  readonly hostClient: HostClient<HostRpcRegistry> | null;
+  readonly providersQuery: {
+    readonly data: ProvidersListResponse | undefined;
+    readonly isError: boolean;
+  };
   readonly hostId: string | null;
   readonly harnessId: ProviderId;
   readonly modelsData: ReadonlyArray<ModelOption> | undefined;
-  readonly activityEnabled: boolean;
   readonly seedIsAuthoritative: boolean;
 }): {
   readonly models: ReadonlyArray<ModelOption>;
@@ -572,17 +573,12 @@ function useShownToolbarModels(input: {
 } {
   const {
     store,
-    hostClient,
+    providersQuery,
     hostId,
     harnessId,
     modelsData,
-    activityEnabled,
     seedIsAuthoritative,
   } = input;
-  const providersQuery = useProvidersListForClient(hostClient, {
-    enabled: activityEnabled,
-    subscribed: activityEnabled,
-  });
   const providersListCarriesHidden = providersListReportsHiddenModelProviders(
     useHostMethodSchemaVersion(hostId, "providers.list"),
   );
