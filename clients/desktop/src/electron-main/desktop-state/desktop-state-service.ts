@@ -301,9 +301,17 @@ interface WriteStreak {
   failing: boolean;
 }
 
+type RecordEditOutcome = PreferenceOperationOutcome & {
+  readonly detachedId?: string;
+};
+
 /** What an edit makes of the live record. */
 type RecordEditResult =
-  | { readonly kind: "set"; readonly value: DesktopStateRecordValue }
+  | {
+      readonly kind: "set";
+      readonly value: DesktopStateRecordValue;
+      readonly detachedId?: string;
+    }
   | { readonly kind: "unchanged" }
   | { readonly kind: "refused"; readonly refusal: string };
 
@@ -590,6 +598,9 @@ export class DesktopStateService {
   private landingStagingRetirements: LandingStagingRetirements | null = null;
   private readonly draftTakeSlots = new Map<string, DraftTakeSlot>();
   private readonly pendingDraftSlots = new Set<string>();
+  // A sibling may have collected a write before a carry. It can outlive
+  // the receipt, which disappears as soon as the host answers the delete.
+  private readonly detachedComposerIds = new Set<string>();
   private readonly takenDraftAddresses = new Map<string, DraftTakeAddress>();
   /**
    * By slot key, the draft id a host delete took off that address's row in a
@@ -1411,7 +1422,7 @@ export class DesktopStateService {
     unit: RecordUnit,
     record: DesktopStateRecordValue | null,
     edit: PreferenceEdit,
-  ): PreferenceOperationOutcome {
+  ): RecordEditOutcome {
     const { operation } = edit;
     if (operation !== undefined) {
       const ownRoute = isAccountPreferenceOperation(operation)
@@ -1426,11 +1437,13 @@ export class DesktopStateService {
       operation !== undefined && isAccountPreferenceOperation(operation)
         ? record
         : this.migrated(unit, record, edit.version);
-    const outcome = preferenceEditOutcome(
-      live,
+    const detach =
       operation?.kind === "composer-detach"
         ? this.detachComposerEdit(unit, live, edit.version, operation)
-        : this.admitMirroredDraftEdits(unit, live, edit),
+        : null;
+    const outcome = preferenceEditOutcome(
+      live,
+      detach ?? this.admitMirroredDraftEdits(unit, live, edit),
     );
     if (
       outcome.kind === "applied" &&
@@ -1438,9 +1451,11 @@ export class DesktopStateService {
     ) {
       return { kind: "refused", reason: "invalid-record" };
     }
-    return outcome.kind === "applied" && jsonValuesEqual(outcome.record, record)
-      ? { kind: "unchanged" }
-      : outcome;
+    if (outcome.kind !== "applied") return outcome;
+    if (jsonValuesEqual(outcome.record, record)) return { kind: "unchanged" };
+    return detach?.detachedId === undefined
+      ? outcome
+      : { ...outcome, detachedId: detach.detachedId };
   }
 
   private migrated(
@@ -1948,6 +1963,7 @@ export class DesktopStateService {
     this.clearRevision = revision;
     this.draftTakeSlots.clear();
     this.pendingDraftSlots.clear();
+    this.detachedComposerIds.clear();
     this.takenDraftAddresses.clear();
     this.releasedDraftIds.clear();
     this.admittedDraftEdits.clear();
@@ -4031,7 +4047,14 @@ export class DesktopStateService {
         applied = { outcome: "refused", refusal: result.refusal };
         break;
     }
-    const published = this.publishRecord(requestId, unit, applied, false);
+    const detachedId = result.kind === "set" ? result.detachedId : undefined;
+    if (detachedId !== undefined) this.detachedComposerIds.add(detachedId);
+    const published = this.publishRecord(
+      requestId,
+      unit,
+      applied,
+      detachedId !== undefined,
+    );
     return { applied, published };
   }
 
@@ -4379,6 +4402,10 @@ export class DesktopStateService {
     return { ...record, value: visible };
   }
 
+  composerDraftWasDetached(draftId: string): boolean {
+    return this.detachedComposerIds.has(draftId);
+  }
+
   admitDraftAuthorEdit(edit: AuthoredDraftEdit): DraftTakeSlot | null {
     if (edit.clearRevision !== this.clearRevision) return null;
     const { address } = edit;
@@ -4713,7 +4740,7 @@ export class DesktopStateService {
       PreferenceEdit["operation"],
       { kind: "composer-detach" }
     >,
-  ): PreferenceEdit {
+  ): PreferenceEdit & { readonly detachedId?: string } {
     const { key, windowId, hostId, pendingEditId } = operation;
     const state = asRecordValue(record?.state ?? null);
     const drafts = asRecordValue(state?.drafts ?? null);
@@ -4726,10 +4753,15 @@ export class DesktopStateService {
       draftTakeSlotKey({ kind: "chat-composer", key }),
     );
     const stamp = current?.draftEditId ?? null;
+    const pendingRemap =
+      pendingEditId !== null &&
+      pendingEditId === stamp &&
+      slot?.inputId === observed?.draftId &&
+      slot?.editId === stamp;
     if (
       current === null ||
       observed === null ||
-      current.draftId !== observed.draftId ||
+      (current.draftId !== observed.draftId && !pendingRemap) ||
       current.origin === "replica" ||
       (typeof current.ownerHostId === "string" &&
         current.ownerHostId !== hostId) ||
@@ -4753,7 +4785,13 @@ export class DesktopStateService {
       {
         kind: "set",
         path: ["pendingSubmittedDraftDeletes", current.draftId],
-        value: { hostId, retract: false },
+        value: {
+          hostId,
+          retract: false,
+          // A lost reply leaves the submitting window with the provisional
+          // id. Correlate this receipt in the record returned for that edit.
+          ...(current.draftId === observed.draftId ? {} : { pendingEditId }),
+        },
       },
     ];
     // An offline fork still owes its ancestor a retract. Its last reference
@@ -4772,7 +4810,7 @@ export class DesktopStateService {
     const leases = asRecordValue(state?.draftSlotsByAddress ?? null);
     if (asRecordValue(leases?.[key] ?? null)?.draftId === current.draftId)
       fields.push({ kind: "delete", path: ["draftSlotsByAddress", key] });
-    return { version, fields };
+    return { version, fields, detachedId: current.draftId };
   }
 
   private admitMirroredDraftEdits(
@@ -5321,12 +5359,16 @@ function editResult(value: DesktopStateRecordValue | null): RecordEditResult {
 }
 
 /** What an edit's outcome does to the record, as the write path takes it. */
-function recordEditResult(
-  outcome: PreferenceOperationOutcome,
-): RecordEditResult {
+function recordEditResult(outcome: RecordEditOutcome): RecordEditResult {
   switch (outcome.kind) {
     case "applied":
-      return { kind: "set", value: outcome.record };
+      return {
+        kind: "set",
+        value: outcome.record,
+        ...(outcome.detachedId === undefined
+          ? {}
+          : { detachedId: outcome.detachedId }),
+      };
     case "unchanged":
       return { kind: "unchanged" };
     case "refused":

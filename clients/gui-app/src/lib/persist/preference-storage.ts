@@ -343,6 +343,7 @@ export type SavedOperation =
 
 /** What an explicit edit did, once main applied it. */
 export interface PreferenceSendResult {
+  readonly detachRecord?: PreferenceRecord;
   readonly outcome: "applied" | "unchanged" | "refused";
   readonly refusal?: string;
 }
@@ -2247,13 +2248,17 @@ class DesktopPreferences implements PreferenceBackend {
     if (waiter === undefined) return;
     // Recovery may decide a held operation before its original reply
     // arrives. Keep the decision until the reply establishes its lifetime.
+    const decision =
+      waiter.edit?.operation?.kind === "composer-detach"
+        ? { ...applied, detachRecord: change.record }
+        : applied;
     if (waiter.copy.sentEdits.has(requestId)) {
-      waiter.earlyOutcome = applied;
+      waiter.earlyOutcome = decision;
       return;
     }
     this.outcomeWaiters.delete(requestId);
     waiter.copy.heldEdits.delete(requestId);
-    this.reportOutcome(waiter.key, waiter.edit, applied, waiter.listener);
+    this.reportOutcome(waiter.key, waiter.edit, decision, waiter.listener);
   }
 
   /** Apply the newest proven Clear once, even if its notice arrives late. */
@@ -2918,6 +2923,9 @@ class DesktopPreferences implements PreferenceBackend {
               edit,
               {
                 outcome: result.outcome ?? "applied",
+                ...(edit?.operation?.kind === "composer-detach"
+                  ? { detachRecord: result.record }
+                  : {}),
                 ...(result.refusal === undefined
                   ? {}
                   : { refusal: result.refusal }),

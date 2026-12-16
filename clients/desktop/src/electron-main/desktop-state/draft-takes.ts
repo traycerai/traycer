@@ -9,6 +9,7 @@ import {
 import { parseMirroredDraftRow } from "@traycer-clients/shared/landing-send-operations";
 
 export interface DraftTakeSlot {
+  readonly inputId?: string;
   readonly draftId: string;
   readonly row: string | null;
   readonly editId: string | null;
@@ -81,6 +82,7 @@ export function admitAuthoredDraftEdit(
   const draftId = current?.draftId ?? edit.draftId;
   return {
     draftId,
+    inputId: edit.draftId,
     editId: authoredDraftEditId(edit),
     used: true,
     leased: current?.leased === true,

@@ -17,7 +17,6 @@ let revision: number | null = null;
 const draftSignals = new Map<
   string,
   {
-    readonly controller: AbortController;
     readonly upload: AbortSignal;
     readonly blobs: AbortSignal;
   }
@@ -63,17 +62,22 @@ export function draftMirrorAttemptSignal(attempt: AbortSignal): AbortSignal {
 // A carry invalidates only this window's collected uploads. A sibling can
 // keep the same id and publish newer content after a declined detach.
 export function discardComposerUploads(draftId: string): void {
-  const previous = draftSignals.get(draftId);
+  // A dispatched create must still settle before the delete can run.
+  // Invalidate its dispatch guard without aborting the transport waiter.
   draftSignals.delete(draftId);
-  previous?.controller.abort();
 }
 
 function signalsForDraft(draftId: string) {
   const parent = draftMirrorWriteSignal();
   const existing = draftSignals.get(draftId);
   if (existing !== undefined) return existing;
-  const controller = new AbortController();
-  const upload = draftMirrorAttemptSignal(controller.signal);
+  const upload: AbortSignal = guardHostDispatch(
+    AbortSignal.any([parent]),
+    () =>
+      draftSignals.get(draftId)?.upload === upload &&
+      draftMirrorWriteIsCurrent(parent),
+  );
+  parentSignals.set(upload, parent);
   const blobs = guardHostDispatch(
     AbortSignal.any([upload]),
     () =>
@@ -81,7 +85,7 @@ function signalsForDraft(draftId: string) {
       desktopLandingDraftAdmission(draftId) === "allowed",
   );
   parentSignals.set(blobs, parent);
-  const signals = { controller, upload, blobs };
+  const signals = { upload, blobs };
   draftSignals.set(draftId, signals);
   return signals;
 }

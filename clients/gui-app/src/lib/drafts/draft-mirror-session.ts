@@ -895,8 +895,9 @@ export class DraftMirrorSession {
     const writes = await this.sink.collectDirtyWrites(this.hostId);
     for (const entry of writes) {
       if (wanted !== null && !wanted.has(entry.write.draftId)) continue;
-      if (!this.isCurrentWrite(signal)) return;
-      await this.sendUpsert(entry, entry.signal ?? signal);
+      if (signal.aborted) return;
+      const lifetime = entry.signal ?? signal;
+      if (this.isCurrentWrite(lifetime)) await this.sendUpsert(entry, lifetime);
     }
   }
 
@@ -911,8 +912,7 @@ export class DraftMirrorSession {
     signal: AbortSignal,
   ): Promise<void> {
     const draftId = entry.write.draftId;
-    if (signal.aborted || this.writeIsRetired(draftId))
-      return Promise.resolve();
+    if (this.writeIsRetired(draftId)) return Promise.resolve();
     const outstanding = this.sendChain.get(draftId);
     if (
       outstanding !== undefined &&

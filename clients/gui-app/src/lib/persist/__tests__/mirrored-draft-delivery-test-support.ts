@@ -214,6 +214,7 @@ export function holdComposerProjections(
  * returned `emitDelete` is the stream's delete frame.
  */
 export function mountEchoHost(renderer: Renderer, hostId: string) {
+  let pause: ((signal: AbortSignal) => Promise<void>) | null = null;
   const deletes: string[] = [];
   const upserts: DraftWrite[] = [];
   const revisions = new Map<string, number>();
@@ -224,7 +225,11 @@ export function mountEchoHost(renderer: Renderer, hostId: string) {
   const session = renderer.mirror.acquireDraftMirrorSession({
     hostId,
     client: withDraftTestRequestMethods({
-      request: (method: string, params: unknown) => {
+      request: (
+        method: string,
+        params: unknown,
+        options: { signal: AbortSignal },
+      ) => {
         if (method === "drafts.list")
           return Promise.resolve({
             drafts: [],
@@ -250,6 +255,11 @@ export function mountEchoHost(renderer: Renderer, hostId: string) {
             },
             revision,
           };
+          if (pause !== null) {
+            const wait = pause;
+            pause = null;
+            return wait(options.signal).then(() => ({ draft: document }));
+          }
           return Promise.resolve({ draft: document });
         }
         if (method === "drafts.delete") {
@@ -264,6 +274,18 @@ export function mountEchoHost(renderer: Renderer, hostId: string) {
   });
   return {
     session,
+    parkUpsert() {
+      const sent = Promise.withResolvers<AbortSignal>();
+      const reply = Promise.withResolvers<void>();
+      pause = (signal) => {
+        sent.resolve(signal);
+        signal.addEventListener("abort", () => reply.reject(signal.reason), {
+          once: true,
+        });
+        return reply.promise;
+      };
+      return { sent: sent.promise, finish: reply.resolve };
+    },
     upserts,
     deletes,
     subscribed: subscribed.promise,

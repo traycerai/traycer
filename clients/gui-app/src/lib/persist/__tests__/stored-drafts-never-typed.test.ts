@@ -642,3 +642,94 @@ it("keeps the fork delete and ancestor retract together before the detach reply"
   bridge.releaseReplies();
   await submitted;
 });
+
+it("waits for a dispatched create before deleting the source", async () => {
+  const { main, renderer } = await openChatWithMainAuth(harness);
+  const host = await connectedHost(renderer);
+  bindSource(renderer);
+  const pending = host.parkUpsert();
+  const id = authorSource(renderer);
+  const upload = host.session.flush([id]);
+  const waiter = await pending.sent;
+  await main.flush();
+  const submitted = renderer.mirror.submitComposerDraft(address);
+  await main.flush();
+  expect(waiter.aborted).toBe(false);
+  expect(host.deletes).toEqual([]);
+  pending.finish();
+  await upload;
+  await submitted;
+  expect(host.deletes).toEqual([id]);
+});
+
+it("blocks a sibling's collected upload even after the delete receipt is settled", async () => {
+  const { main, renderer, ledger } = await openChatWithMainAuth(harness);
+  const host = await connectedHost(renderer);
+  const id = authorSource(renderer);
+  await main.flush();
+  const sibling = await harness.openRenderer(main, ledger, "w2");
+  const otherHost = await connectedHost(sibling);
+  bindSource(sibling);
+  const release = await holdUpload(otherHost.session, id);
+  bindSource(renderer);
+  await renderer.mirror.submitComposerDraft(address);
+  await main.flush();
+  expect(host.deletes).toEqual([id]);
+  expect(renderer.composer.composerSubmittedDraftDeleteIsPending(id)).toBe(
+    false,
+  );
+  await release();
+  await main.flush();
+  expect(otherHost.upserts).toEqual([]);
+  const reopened = await harness.openRenderer(main, ledger, "w3");
+  expect(
+    reopened.composer.readComposerDraftSnapshot(address).draftId,
+  ).toBeNull();
+});
+
+it.each([false, true])(
+  "deletes the admitted successor before its projection arrives (lost reply %s)",
+  async (lost) => {
+    const { main, ledger } = await launchOverSeededFile(
+      {
+        drafts: {},
+        pendingSubmittedDraftDeletes: NO_FENCES,
+        draftSlotsByAddress: {
+          [key(address.chatId)]: { draftId: "successor", used: false },
+        },
+      },
+      null,
+      nodeDesktopStateFs,
+    );
+    const { editor, bridge } = await openCarryEditor(main, ledger);
+    const host = await connectedHost(editor);
+    bindSource(editor);
+    bridge.holdReplies = true;
+    const parked = bridge.replyParked();
+    if (lost) ledger.loseNextReply("w2", "author-draft");
+    const provisional = authorSource(editor);
+    await parked;
+    await main.flush();
+    const sibling = await harness.openRenderer(main, ledger, "w3");
+    const admitted =
+      sibling.composer.readComposerDraftSnapshot(address).draftId;
+    expect(admitted).toBe("successor");
+    expect(provisional).not.toBe(admitted);
+    const submitted = editor.mirror.submitComposerDraft(address);
+    await main.flush();
+    const offline = await harness.openRenderer(main, ledger, "w4");
+    expect(offline.composer.pendingSubmittedDraftDelete("successor")).toEqual({
+      hostId: identity.hostId,
+      retract: false,
+    });
+    bridge.holdReplies = false;
+    bridge.releaseReplies();
+    await submitted;
+    expect(host.deletes).toEqual(["successor"]);
+    await main.flush();
+    const reopened = await harness.openRenderer(main, ledger, "w5");
+    expect(
+      reopened.composer.readComposerDraftSnapshot(address).draftId,
+    ).toBeNull();
+  },
+);

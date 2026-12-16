@@ -899,13 +899,30 @@ export function composerDraftTakeSource(address: ChatDraftAddress) {
 // id eligible for remote deletion or blocking the sibling's own mirror.
 const detachingComposerIds = new Set<string>();
 
+function acceptedDetachId(
+  record: unknown,
+  inputId: string,
+  pendingEditId: string | null,
+): string | null {
+  if (!isRecord(record) || !isRecord(record.state)) return null;
+  const receipts = record.state.pendingSubmittedDraftDeletes;
+  if (!isRecord(receipts)) return null;
+  if (pendingEditId !== null) {
+    for (const [id, receipt] of Object.entries(receipts)) {
+      if (isRecord(receipt) && receipt.pendingEditId === pendingEditId)
+        return id;
+    }
+  }
+  return isRecord(receipts[inputId]) ? inputId : null;
+}
+
 /** A clone can open immediately. Only main can authorize removal of the
  * original, since the editor may still be waiting for a sibling's change. */
 export function detachDesktopComposerDraft(
   address: ChatDraftAddress,
   draftId: string,
   hostId: string,
-): Promise<boolean> | null {
+): Promise<string | null> | null {
   if (
     draftHome.kind !== "desktop" ||
     preferenceStorage.servesFromLocalStorage(COMPOSER_DRAFTS_KEY)
@@ -913,18 +930,21 @@ export function detachDesktopComposerDraft(
     return null;
   const source = composerDraftTakeSource(address);
   const pending = source?.pendingEdit;
+  const resolvedId = source?.draftId ?? draftId;
   const revision = preferenceStorage.editClearRevision();
   const operation = {
     kind: "composer-detach" as const,
     key: chatDraftKey(address),
-    observed:
-      source?.row ??
-      JSON.stringify(persistedDraftRow(readComposerDraftSnapshot(address))),
+    observed: JSON.stringify({
+      ...persistedDraftRow(readComposerDraftSnapshot(address)),
+      draftId: resolvedId,
+      draftEditId: source?.observedEditId,
+    }),
     pendingEditId: pending === undefined ? null : authoredDraftEditId(pending),
     hostId,
     windowId: draftHome.windowId,
   };
-  detachingComposerIds.add(draftId);
+  detachingComposerIds.add(resolvedId);
   detachComposerDraftAfterDispatch(address);
   return preferenceStorage
     .sendEdit(
@@ -936,26 +956,32 @@ export function detachDesktopComposerDraft(
       },
       revision,
     )
-    .then(({ outcome }) => {
+    .then(({ outcome, detachRecord }) => {
       if (
         outcome !== "applied" ||
         preferenceStorage.editClearRevision() !== revision
       )
-        return false;
+        return null;
+      const acceptedId = acceptedDetachId(
+        detachRecord?.value,
+        resolvedId,
+        operation.pendingEditId,
+      );
+      if (acceptedId === null) return null;
       // The reply can precede the record projection. Mirror only the accepted
       // receipt, without persisting a second write or clearing later typing.
       projectRoutedStore(COMPOSER_DRAFTS_KEY, () => {
         useComposerDraftStore.setState((state) => ({
           pendingSubmittedDraftDeletes: {
             ...state.pendingSubmittedDraftDeletes,
-            [draftId]: { hostId, retract: false },
+            [acceptedId]: { hostId, retract: false },
           },
         }));
       });
-      return true;
+      return acceptedId;
     })
     .finally(() => {
-      detachingComposerIds.delete(draftId);
+      detachingComposerIds.delete(resolvedId);
     });
 }
 

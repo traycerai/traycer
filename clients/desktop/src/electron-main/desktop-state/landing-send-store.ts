@@ -194,6 +194,7 @@ type StoreStatus =
 
 /** What the store needs from `DesktopStateService`. */
 export interface LandingSendsLedger {
+  composerDraftWasDetached?(draftId: string): boolean;
   admitDraftAuthorEdit?(
     edit: AuthoredDraftEdit,
   ): { readonly draftId: string } | null;
@@ -905,6 +906,7 @@ export class LandingSendStore {
   /** The admission authority for persisted, mirrored and imported IDs. */
   retiredState(draftId: string): LandingDraftRetiredState {
     if (
+      this.options.ledger.composerDraftWasDetached?.(draftId) === true ||
       this.takenDraftReceipts.has(draftId) ||
       this.openTakenDraftIds().has(draftId)
     )

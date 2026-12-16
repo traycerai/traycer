@@ -2412,6 +2412,7 @@ export async function submitComposerDraft(
   // re-dirty the id, the mirror could upsert it, and the tombstone that
   // follows would remove that content and mark it synced. Fenced first,
   // the next edit mints a fresh id and a fresh host row.
+  let deleteId = before.draftId;
   const detach = foreign
     ? null
     : detachDesktopComposerDraft(address, before.draftId, hostId);
@@ -2424,7 +2425,9 @@ export async function submitComposerDraft(
     );
   } else {
     discardComposerUploads(before.draftId);
-    if (!(await detach)) return;
+    const accepted = await detach;
+    if (accepted === null) return;
+    deleteId = accepted;
   }
   // A fork whose first write has not been acknowledged still carries
   // `supersedes`: the upsert that would make the host retract the
@@ -2442,7 +2445,7 @@ export async function submitComposerDraft(
     await retractDraftThroughHost(hostId, before.draftId);
     return;
   }
-  await retrySubmittedDraftDelete(before.draftId);
+  await retrySubmittedDraftDelete(deleteId);
 }
 
 /**
