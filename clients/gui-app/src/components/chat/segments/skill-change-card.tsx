@@ -1,9 +1,5 @@
 import { useEffect, useState, type ReactNode } from "react";
-import {
-  matchQuery,
-  useQueries,
-  useQueryClient,
-} from "@tanstack/react-query";
+import { matchQuery, useQueries, useQueryClient } from "@tanstack/react-query";
 import { Sparkles } from "lucide-react";
 import type { EnvironmentListResponseV11 } from "@traycer/protocol/host/environment/contracts";
 import type { ToolCallSkillChange } from "@traycer/protocol/persistence/epic/content-blocks";
