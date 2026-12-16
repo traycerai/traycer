@@ -275,6 +275,16 @@ interface SavedConnectRefusal {
   readonly origin: EnvironmentCloud;
 }
 
+function connectRefusalFeedback(
+  refusal: SavedConnectRefusal | null,
+): ReactNode {
+  return refusal !== null && refusal.origin.onOriginSignIn() ? (
+    <ConfigurationWriteFeedback
+      issue={{ kind: "refused", line: refusal.line }}
+    />
+  ) : null;
+}
+
 function connectorServicesGate(props: {
   readonly queryPending: boolean;
   readonly queryError: boolean;
@@ -294,12 +304,7 @@ function connectorServicesGate(props: {
       </McpPage>
     );
   }
-  const refusal =
-    props.refusal !== null && props.refusal.origin.onOriginSignIn() ? (
-      <ConfigurationWriteFeedback
-        issue={{ kind: "refused", line: props.refusal.line }}
-      />
-    ) : null;
+  const refusal = connectRefusalFeedback(props.refusal);
   if (props.queryError) {
     return (
       <McpPage>
@@ -610,13 +615,40 @@ interface ExistingTokenConnector {
   readonly notice: string | null;
 }
 
+function visibleConnectorDialogs(
+  fallback: NewTokenConnector | null,
+  editing: ExistingTokenConnector | null,
+  combinedUnavailable: boolean,
+) {
+  const visibleFallback = combinedUnavailable ? null : fallback;
+  const visibleEditor =
+    editing !== null &&
+    (!combinedUnavailable || catalogueEntry(editing.server.url) === undefined)
+      ? editing
+      : null;
+  return {
+    fallback: visibleFallback,
+    editing: visibleEditor,
+    hasNotice: Boolean(visibleFallback?.notice || visibleEditor?.notice),
+  };
+}
+
+function inlineConnectFeedback(
+  refusal: SavedConnectRefusal | null,
+  toolsPending: boolean,
+  directPending: boolean,
+  dialogNotice: boolean,
+): ReactNode {
+  if (toolsPending || directPending || dialogNotice) return null;
+  return connectRefusalFeedback(refusal);
+}
+
 function ConnectorWriteDialogs(props: {
   readonly adding: boolean;
   readonly onCloseAdding: () => void;
   readonly fallback: NewTokenConnector | null;
   readonly combined: RenderedConnectorRows;
   readonly listed: readonly ConfigurationConnectorServer[];
-  readonly combinedUnavailable: boolean;
   readonly onCloseFallback: () => void;
   readonly editingToken: ExistingTokenConnector | null;
   readonly onIssue: (issue: ConfigurationWriteIssue) => void;
@@ -636,7 +668,7 @@ function ConnectorWriteDialogs(props: {
           onClose={props.onCloseAdding}
         />
       ) : null}
-      {props.fallback !== null && !props.combinedUnavailable ? (
+      {props.fallback !== null ? (
         <McpServerDialog
           server={null}
           initialEntry={{
@@ -650,9 +682,7 @@ function ConnectorWriteDialogs(props: {
           onClose={props.onCloseFallback}
         />
       ) : null}
-      {editing !== null &&
-      (!props.combinedUnavailable ||
-        catalogueEntry(editing.server.url) === undefined) ? (
+      {editing !== null ? (
         <McpServerDialog
           server={editing.server}
           lockName={catalogueLabel(editing.server) !== null}
@@ -819,13 +849,13 @@ function EnvironmentMcpServers({
     useState<SavedConnectRefusal | null>(null);
   // A spent read may take down the rows before the mutation callback runs.
   // Store only the fixed refusal line while the write still owns this view.
-  const rememberConnectRefusal = (
-    line: string,
-    origin: EnvironmentCloud,
-  ): void => {
-    if (!pageCurrent() || !origin.onOriginSignIn()) return;
-    setConnectRefusal({ line, origin });
-  };
+  const rememberConnectRefusal = useCallback(
+    (line: string, origin: EnvironmentCloud): void => {
+      if (!pageCurrent() || !origin.onOriginSignIn()) return;
+      setConnectRefusal({ line, origin });
+    },
+    [pageCurrent, setConnectRefusal],
+  );
   const action = useConnectorAction((reason, origin) =>
     rememberConnectRefusal(connectRefusalLine(reason), origin),
   );
@@ -876,6 +906,7 @@ function EnvironmentMcpServers({
         setIssue({ kind: "refused", line: CONNECT_FAILED });
         return;
       }
+      setIssue(null);
       setConnectRefusal(null);
       mutateDirect(
         {
@@ -900,10 +931,7 @@ function EnvironmentMcpServers({
           onError: (error) => {
             if (!pageCurrent() || !origin.onOriginSignIn()) return;
             setAwaitingInstall(null);
-            setIssue({
-              kind: "refused",
-              line: directConnectFailureLine(error),
-            });
+            rememberConnectRefusal(directConnectFailureLine(error), origin);
           },
         },
       );
@@ -912,6 +940,7 @@ function EnvironmentMcpServers({
       mutateDirect,
       openLink,
       pageCurrent,
+      rememberConnectRefusal,
       runner,
       setIssue,
       setConnectRefusal,
@@ -1055,6 +1084,11 @@ function EnvironmentMcpServers({
   }
   const servicesNotice = connectorServicesNotice(environmentId, services, name);
   const combinedUnavailable = servicesReadMissing(environmentId, services.data);
+  const dialogs = visibleConnectorDialogs(
+    fallback,
+    editingToken,
+    combinedUnavailable,
+  );
   const combined: RenderedConnectorRows = {
     rows: connectorServiceRows(services),
     read: renderedRead,
@@ -1095,7 +1129,8 @@ function EnvironmentMcpServers({
       .refetch()
       .then((result) => {
         if (!pageCurrent() || !origin.onOriginSignIn()) return;
-        const server = result.data?.find((row) => row.serverId === serverId);
+        if (!result.isSuccess) return;
+        const server = result.data.find((row) => row.serverId === serverId);
         if (server === undefined) {
           setIssue({
             kind: "refused",
@@ -1126,12 +1161,15 @@ function EnvironmentMcpServers({
     origin: EnvironmentCloud,
   ): boolean => {
     if (result.reason === null) return false;
+    if (next.kind === "disconnect") {
+      setIssue({ kind: "refused", line: DISCONNECT_FAILED });
+      return true;
+    }
+    rememberConnectRefusal(connectRefusalLine(result.reason), origin);
     if (
       result.reason === "oauth_client_unconfigured" &&
       next.kind === "create"
     ) {
-      setIssue(null);
-      setConnectRefusal(null);
       if (result.serverId === null) {
         setFallback({
           entry: next.entry,
@@ -1150,8 +1188,6 @@ function EnvironmentMcpServers({
     ) {
       const server = query.data.find((row) => row.serverId === next.serverId);
       if (server !== undefined) {
-        setIssue(null);
-        setConnectRefusal(null);
         setEditingToken({
           server,
           enableAfterSave: result.reason === "oauth_client_unconfigured",
@@ -1160,13 +1196,6 @@ function EnvironmentMcpServers({
         return true;
       }
     }
-    setIssue({
-      kind: "refused",
-      line:
-        next.kind === "disconnect"
-          ? DISCONNECT_FAILED
-          : connectRefusalLine(result.reason),
-    });
     return true;
   };
   const run = (
@@ -1174,6 +1203,7 @@ function EnvironmentMcpServers({
     nextStep: ConnectorNextStep | null,
   ): void => {
     const origin = cloudSource?.() ?? null;
+    setIssue(null);
     setConnectRefusal(null);
     action.mutate(next, {
       onSuccess: (result) => {
@@ -1379,6 +1409,12 @@ function EnvironmentMcpServers({
   return (
     <McpPage>
       <section className="flex flex-col gap-3" aria-label="Connectors">
+        {inlineConnectFeedback(
+          connectRefusal,
+          action.isPending,
+          direct.isPending,
+          dialogs.hasNotice,
+        )}
         <ConfigurationWriteFeedback issue={issue} />
         {servicesNotice}
         <ConnectedServersHeading
@@ -1515,14 +1551,19 @@ function EnvironmentMcpServers({
         <ConnectorWriteDialogs
           adding={adding}
           onCloseAdding={() => setAdding(false)}
-          fallback={fallback}
+          fallback={dialogs.fallback}
           combined={combined}
           listed={query.data}
-          combinedUnavailable={combinedUnavailable}
-          onCloseFallback={() => setFallback(null)}
-          editingToken={editingToken}
+          onCloseFallback={() => {
+            setFallback(null);
+            setConnectRefusal(null);
+          }}
+          editingToken={dialogs.editing}
           onIssue={setIssue}
-          onCloseEditing={() => setEditingToken(null)}
+          onCloseEditing={() => {
+            setEditingToken(null);
+            setConnectRefusal(null);
+          }}
         />
       </section>
     </McpPage>

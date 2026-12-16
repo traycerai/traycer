@@ -407,13 +407,14 @@ describe("Guarded catalogue writes from the combined list", () => {
     },
   );
 
-  it("retires the rendered read when a guarded Connect conflicts and its reload fails, and arms no retry on that snapshot", async () => {
+  it("keeps the latest same-session refusal when a later Connect reload fails and then succeeds", async () => {
     const harness = mountLinear({
       status: "disconnected",
       snapshot: () => FIRST,
       custom: [],
     });
     let readable = true;
+    let connectAttempts = 0;
     harness.cloudResponses.set(`GET ${CONNECTOR_SERVICES_PATH}`, () =>
       readable
         ? {
@@ -427,7 +428,7 @@ describe("Guarded catalogue writes from the combined list", () => {
                     serverId: SELECTED_TOOLS_SERVER_ID,
                   },
                   events: null,
-                  actionSnapshot: FIRST,
+                  actionSnapshot: connectAttempts === 0 ? FIRST : FRESH,
                 },
               ],
             }),
@@ -435,12 +436,17 @@ describe("Guarded catalogue writes from the combined list", () => {
         : { status: 500, text: JSON.stringify({}) },
     );
     harness.cloudResponses.set(`POST ${connectPath}`, () => {
-      // The conflict spends this snapshot, and the reload that follows it
-      // cannot replace the answer it was read from.
+      connectAttempts += 1;
+      if (connectAttempts === 1) {
+        return {
+          status: 409,
+          text: JSON.stringify({ code: "revision_conflict" }),
+        };
+      }
       readable = false;
       return {
-        status: 409,
-        text: JSON.stringify({ code: "revision_conflict" }),
+        status: 503,
+        text: JSON.stringify({ code: "broker_unavailable" }),
       };
     });
 
@@ -452,27 +458,121 @@ describe("Guarded catalogue writes from the combined list", () => {
 
     await waitFor(() => expect(postsTo(harness, connectPath)).toHaveLength(1));
 
-    // The spent read is retired rather than left readable with its refused
-    // snapshot: the page asks for the list again instead of offering a retry
-    // that would send that snapshot a second time. The combined read retries
-    // once on its own before the reload settles, so this waits for both.
+    expect(
+      await screen.findByText(
+        "This connector changed. Refresh Connectors and try again.",
+      ),
+    ).toBeTruthy();
+
+    await waitFor(() => {
+      expect(
+        within(serverRow("Linear")).getByRole("button", { name: "Connect" }),
+      ).toBeTruthy();
+    });
+    fireEvent.click(
+      within(serverRow("Linear")).getByRole("button", { name: "Connect" }),
+    );
+    await waitFor(() => expect(postsTo(harness, connectPath)).toHaveLength(2));
     expect(
       await screen.findByText(/Couldn't read .*MCP servers\./u, undefined, {
         timeout: 5000,
       }),
     ).toBeTruthy();
     expect(
-      await screen.findByText(
-        "This connector changed. Refresh Connectors and try again.",
+      screen.getByText(
+        "Connecting is temporarily unavailable. Try again in a few minutes.",
       ),
     ).toBeTruthy();
     expect(screen.getByRole("button", { name: "Retry" })).toBeTruthy();
     expect(screen.queryByRole("button", { name: "Connect" })).toBeNull();
     expect(screen.queryByRole("button", { name: "Remove Linear" })).toBeNull();
-    await act(async () => {
-      await Promise.resolve();
+    readable = true;
+    fireEvent.click(screen.getByRole("button", { name: "Retry" }));
+    await waitFor(() => {
+      expect(
+        within(serverRow("Linear")).getByRole("button", { name: "Connect" }),
+      ).toBeTruthy();
     });
-    expect(postsTo(harness, connectPath)).toHaveLength(1);
+    expect(
+      screen.getByText(
+        "Connecting is temporarily unavailable. Try again in a few minutes.",
+      ),
+    ).toBeTruthy();
+    await waitFor(() =>
+      expect(
+        screen.queryByText(
+          "This connector changed. Refresh Connectors and try again.",
+        ),
+      ).toBeNull(),
+    );
+    expect(postsTo(harness, connectPath)).toHaveLength(2);
+    expect(
+      postsTo(harness, connectPath).map((request) => request.body),
+    ).toEqual([
+      { catalogueId: "linear", actionSnapshot: FIRST },
+      { catalogueId: "linear", actionSnapshot: FRESH },
+    ]);
+  });
+
+  it("clears an earlier refusal when the current Connect opens the token fallback", async () => {
+    let refreshed = false;
+    const harness = mountLinear({
+      status: "disconnected",
+      snapshot: () => (refreshed ? FRESH : FIRST),
+      custom: [],
+    });
+    let connectAttempts = 0;
+    harness.cloudResponses.set(`POST ${connectPath}`, () => {
+      connectAttempts += 1;
+      if (connectAttempts === 1) {
+        refreshed = true;
+        return {
+          status: 409,
+          text: JSON.stringify({ code: "revision_conflict" }),
+        };
+      }
+      return {
+        status: 409,
+        text: JSON.stringify({ code: "oauth_client_unconfigured" }),
+      };
+    });
+
+    render(<EnvironmentMcpServersPage />, { wrapper: harness.Wrapper });
+    await screen.findByRole("button", { name: "Remove Linear" });
+    fireEvent.click(
+      within(serverRow("Linear")).getByRole("button", { name: "Connect" }),
+    );
+    expect(
+      await screen.findByText(
+        "This connector changed. Refresh Connectors and try again.",
+      ),
+    ).toBeTruthy();
+
+    await waitFor(() => {
+      expect(
+        within(serverRow("Linear")).getByRole("button", { name: "Connect" }),
+      ).toBeTruthy();
+    });
+    fireEvent.click(
+      within(serverRow("Linear")).getByRole("button", { name: "Connect" }),
+    );
+    const dialog = await screen.findByRole("dialog");
+    expect(
+      within(dialog).getByText(
+        "Browser sign-in is unavailable for this connector. Use an access token if the service supports it.",
+      ),
+    ).toBeTruthy();
+    expect(
+      screen.queryByText(
+        "This connector changed. Refresh Connectors and try again.",
+      ),
+    ).toBeNull();
+    expect(
+      postsTo(harness, connectPath).map((request) => request.body),
+    ).toEqual([
+      { catalogueId: "linear", actionSnapshot: FIRST },
+      { catalogueId: "linear", actionSnapshot: FRESH },
+    ]);
   });
 
   /** The services cache row, as the hook stores it: the answer and its sequence. */
@@ -2234,11 +2334,13 @@ describe("direct provider write conflicts", () => {
         null,
       ),
     );
-    expect(
-      screen.queryByText(
-        "This connector changed. Refresh Connectors and try again.",
-      ),
-    ).toBeNull();
+    await waitFor(() =>
+      expect(
+        screen.queryByText(
+          "This connector changed. Refresh Connectors and try again.",
+        ),
+      ).toBeNull(),
+    );
 
     const starts = authnWritesSince(harness, 0).filter(
       (write) => write.path === startPath,

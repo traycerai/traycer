@@ -1388,6 +1388,109 @@ describe("Connector sign-in", () => {
     });
   });
 
+  it.each([
+    { label: "omits the created server", listFailure: false },
+    { label: "fails to reload the server list", listFailure: true },
+  ])(
+    "keeps browser sign-in guidance when Connect cannot reload a created server and the list $label",
+    async ({ listFailure }) => {
+      negotiateMethods(ALL_METHODS);
+      const entry = CONNECTOR_CATALOGUE.find(
+        (candidate) => candidate.id === "github",
+      );
+      if (entry === undefined)
+        throw new Error("GitHub is missing from the catalogue.");
+      const declaration = declaredServer({
+        serverId: SELECTED_TOOLS_SERVER_ID,
+        name: entry.id,
+        url: entry.url,
+        item: null,
+      });
+      let created = false;
+      let connectRefused = false;
+      let createAttempts = 0;
+      const base = "/api/v3/environments/env-a";
+      const server = oauthAuthnServer(declaration, "DISCONNECTED", false);
+      const harness = mountSignedInTeamPage(
+        poolSource("editor"),
+        handlers({ servers: () => [], hostServers: [] }),
+      );
+      harness.cloudResponses.set(`GET ${CONNECTOR_SERVICES_PATH}`, () => ({
+        status: 200,
+        text: JSON.stringify({
+          connectors: [
+            {
+              catalogueId: entry.id,
+              tools: {
+                status: "disconnected",
+                serverId: created ? declaration.serverId : null,
+              },
+              events: null,
+              actionSnapshot: created
+                ? CREATED_ACTION_SNAPSHOT
+                : EMPTY_ACTION_SNAPSHOT,
+            },
+          ],
+        }),
+      }));
+      harness.cloudResponses.set(`GET ${base}/mcp-servers`, () => {
+        if (connectRefused && listFailure)
+          return { status: 500, text: JSON.stringify({}) };
+        return {
+          status: 200,
+          text: JSON.stringify({
+            servers: created && !connectRefused ? [server] : [],
+          }),
+        };
+      });
+      harness.cloudResponses.set(`POST ${base}/mcp-servers`, () => {
+        createAttempts += 1;
+        created = true;
+        return { status: 201, text: JSON.stringify({ server }) };
+      });
+      harness.cloudResponses.set(
+        `POST ${base}/mcp-servers/${declaration.serverId}/connect`,
+        () => {
+          connectRefused = true;
+          return {
+            status: 409,
+            text: JSON.stringify({ code: "oauth_client_unconfigured" }),
+          };
+        },
+      );
+
+      render(<EnvironmentMcpServersPage />, { wrapper: harness.Wrapper });
+      const row = (await screen.findAllByRole("listitem")).find((item) =>
+        item.textContent.includes(entry.name),
+      );
+      if (row === undefined)
+        throw new Error("GitHub catalogue row was not rendered.");
+      await userEvent.click(
+        within(row).getByRole("button", { name: "Connect" }),
+      );
+
+      expect(await screen.findByText(BROWSER_SIGN_IN_UNAVAILABLE)).toBeTruthy();
+      if (listFailure) {
+        expect(
+          await screen.findByText(/Couldn't read .*MCP servers\./u),
+        ).toBeTruthy();
+        expect(screen.getByRole("button", { name: "Retry" })).toBeTruthy();
+      } else {
+        expect(
+          await screen.findByText("Couldn't read this connector. Try again."),
+        ).toBeTruthy();
+      }
+      expect(screen.queryByRole("dialog")).toBeNull();
+      expect(createAttempts).toBe(1);
+      expect(
+        authnWritesSince(harness, 0).filter(
+          (write) =>
+            write.method === "POST" && write.path === `${base}/mcp-servers`,
+        ),
+      ).toHaveLength(1);
+    },
+  );
+
   it("opens the credential editor on a header conflict without changing credentials", async () => {
     negotiateMethods(ALL_METHODS);
     openConnectorAuthorization.mockResolvedValue(undefined);
