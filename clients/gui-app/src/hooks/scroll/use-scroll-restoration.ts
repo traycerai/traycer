@@ -84,14 +84,9 @@ export function useScrollRestoration(
 
   const runRestore = useCallback((): void => {
     if (restoredRef.current || pendingFrameRef.current !== null) return;
-
-    function attempt(frame: number): void {
-      // The source window can overwrite the shared record after a local
-      // scroll. Check the destination on every attempt, including queued frames.
-      if (adapterRef.current.captureAnchor() !== null) {
-        restoredRef.current = true;
-        return;
-      }
+    let frame = 0;
+    function attempt(): void {
+      pendingFrameRef.current = null;
       const anchor = readReadingPosition(
         identity,
         surfaceKind,
@@ -99,20 +94,15 @@ export function useScrollRestoration(
       );
       const result =
         anchor === null ? "gave-up" : adapterRef.current.applyAnchor(anchor);
-      if (
-        (result === "retry" || result === "defend") &&
-        frame < MAX_RESTORE_FRAMES
-      ) {
-        pendingFrameRef.current = requestAnimationFrame(() => {
-          pendingFrameRef.current = null;
-          attempt(frame + 1);
-        });
-        return;
+      const retry = result === "retry" || result === "defend";
+      if (retry && frame < MAX_RESTORE_FRAMES) {
+        frame += 1;
+        pendingFrameRef.current = requestAnimationFrame(attempt);
+      } else {
+        restoredRef.current = true;
       }
-      restoredRef.current = true;
     }
-
-    attempt(0);
+    attempt();
   }, [identity, surfaceKind]);
 
   useLayoutEffect(() => {
@@ -132,6 +122,9 @@ export function useScrollRestoration(
   useLayoutEffect(() => {
     const reconcile = (): void => {
       if (reconciledExternalRef.current || !visible || !contentReady) return;
+      // A real local scroll populates the adapter's coherent mirror. Never let
+      // a late cross-window storage event jump over that newer interaction.
+      if (adapterRef.current.captureAnchor() !== null) return;
       reconciledExternalRef.current = true;
       restoredRef.current = false;
       runRestore();
@@ -148,10 +141,7 @@ export function useScrollRestoration(
     if (!visible) {
       // Became hidden: snapshot the last-known position so a later show or
       // remount can restore it, and re-arm the restore latch.
-      if (!firstRun && wasVisible) {
-        commit();
-        adapterRef.current.resetCapture();
-      }
+      if (!firstRun && wasVisible) commit();
       restoredRef.current = false;
       cancelRetry();
       return;
@@ -171,5 +161,12 @@ export function useScrollRestoration(
     };
   }, [commitIfTileLive, cancelRetry]);
 
-  return { cancelRetry, commit };
+  // Hidden bundle settlements and lifecycle snapshots must not consume a restore.
+  const commitScroll = useCallback(() => {
+    commit();
+    cancelRetry();
+    restoredRef.current = wasVisibleRef.current;
+  }, [cancelRetry, commit]);
+
+  return { cancelRetry, commit: commitScroll };
 }

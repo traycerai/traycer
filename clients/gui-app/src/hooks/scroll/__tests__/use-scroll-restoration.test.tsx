@@ -1,6 +1,8 @@
 import { fireEvent, render, renderHook, screen } from "@testing-library/react";
+import type { StateSnapshot, VirtuosoHandle } from "react-virtuoso";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { PaneVisibilityContext } from "@/components/epic-tabs/pane-visibility-context";
+import { useBundleDiffScrollRestoration } from "@/hooks/scroll/use-bundle-diff-scroll-restoration";
 import { useNativeDivScrollRestoration } from "@/hooks/scroll/use-native-div-scroll-restoration";
 import { useScrollRestoration } from "@/hooks/scroll/use-scroll-restoration";
 import type {
@@ -85,9 +87,6 @@ function makeMockAdapter(): MockAdapter {
       captureAnchor: () => {
         state.captureCalls += 1;
         return captureValue;
-      },
-      resetCapture: () => {
-        captureValue = null;
       },
       applyAnchor: (anchor) => {
         state.applied.push(anchor);
@@ -221,14 +220,13 @@ describe("useScrollRestoration", () => {
       useScrollRestoration("t2", mock.adapter, true, true),
     );
 
-    const capturesBeforeUnmount = mock.captureCalls;
     unmount();
 
     // The store's anchor sweep owns clearing on a permanent close; the hook
     // must not re-commit a dead tile (would resurrect a swept anchor) and must
     // not clear (would duplicate the sweep). So the pre-set anchor is left
-    // untouched here, and cleanup never calls capture.
-    expect(mock.captureCalls).toBe(capturesBeforeUnmount);
+    // untouched here, and capture is never called.
+    expect(mock.captureCalls).toBe(0);
     expect(read("t2")).toEqual(ANCHOR);
   });
 
@@ -352,51 +350,138 @@ describe("useScrollRestoration", () => {
     expect(scroller.scrollTop).toBe(40);
   });
 
-  describe("with a restore frame pending", () => {
+  describe("with a saved position from another window", () => {
     const STALE = { ...ANCHOR, scrollTop: 160 };
     const LOCAL = { ...ANCHOR, scrollTop: 40 };
 
-    function mountWithPendingRetry(viewKey: string) {
+    function seedFromOtherWindow(viewKey: string) {
       activateReadingPositionAccount("account-1");
       const target = durableIdentity(viewKey);
       saveReadingPosition(target, "native", STALE);
       flushPendingReadingPositionWrites();
-      const arrived = exactViewStorageEvent(target);
-      const mock = makeMockAdapter();
-      mock.queueApplyResults("retry");
-      const { result } = renderHook(() =>
-        useScrollRestoration(target, mock.adapter, true, true),
-      );
-      expect(mock.applied).toEqual([STALE]);
-      return { target, arrived, mock, hook: result };
+      return { target, arrived: exactViewStorageEvent(target) };
     }
 
-    it("keeps a local scroll over a stale source storage event", () => {
-      const { target, arrived, mock, hook } = mountWithPendingRetry("pending");
-      mock.setCaptureValue(LOCAL);
-      hook.current.commit();
-      expect(readReadingPosition(target, "native", isTileScrollAnchor)).toEqual(
-        LOCAL,
+    function readRegistry(target: ReadingPositionIdentity) {
+      return readReadingPosition(target, "native", isTileScrollAnchor);
+    }
+
+    describe("and a restore frame pending", () => {
+      function mountWithPendingRetry(viewKey: string) {
+        const seeded = seedFromOtherWindow(viewKey);
+        const mock = makeMockAdapter();
+        mock.queueApplyResults("retry");
+        const { result } = renderHook(() =>
+          useScrollRestoration(seeded.target, mock.adapter, true, true),
+        );
+        expect(mock.applied).toEqual([STALE]);
+        return { ...seeded, mock, hook: result };
+      }
+
+      it.each(["before", "after"])(
+        "keeps a local scroll when the stale source event arrives %s the local commit",
+        (order) => {
+          const { target, arrived, mock, hook } = mountWithPendingRetry(
+            `pending-${order}`,
+          );
+          if (order === "before") window.dispatchEvent(arrived);
+          mock.setCaptureValue(LOCAL);
+          hook.current.commit();
+          if (order === "after") window.dispatchEvent(arrived);
+          flushRaf();
+
+          expect(readRegistry(target)).toEqual(LOCAL);
+          expect(mock.applied).toEqual([STALE]);
+        },
       );
 
-      window.dispatchEvent(arrived);
-      expect(readReadingPosition(target, "native", isTileScrollAnchor)).toEqual(
-        STALE,
-      );
-      flushRaf();
+      it("uses a position that arrives before the retry when nothing moved locally", () => {
+        const { target, mock } = mountWithPendingRetry("pending-unmoved");
+        const arrivedLater = { ...ANCHOR, scrollTop: 80 };
+        saveReadingPosition(target, "native", arrivedLater);
+        flushPendingReadingPositionWrites();
+        window.dispatchEvent(exactViewStorageEvent(target));
+        flushRaf();
 
-      expect(mock.applied).toEqual([STALE]);
+        expect(mock.applied).toEqual([STALE, arrivedLater]);
+      });
     });
 
-    it("uses a position that arrives before the retry when nothing moved locally", () => {
-      const { target, mock } = mountWithPendingRetry("pending-unmoved");
-      const arrivedLater = { ...ANCHOR, scrollTop: 80 };
-      saveReadingPosition(target, "native", arrivedLater);
-      flushPendingReadingPositionWrites();
-      window.dispatchEvent(exactViewStorageEvent(target));
-      flushRaf();
+    it.each(["immediate", "delayed"])(
+      "keeps the local position after a stale event on show with %s layout",
+      (layout) => {
+        const { target, arrived } = seedFromOtherWindow("hidden-after-move");
+        const mock = makeMockAdapter();
+        const { result, rerender } = renderHook(
+          ({ visible }) =>
+            useScrollRestoration(target, mock.adapter, visible, true),
+          { initialProps: { visible: true } },
+        );
+        mock.setCaptureValue(LOCAL);
+        result.current.commit();
+        rerender({ visible: false });
+        if (layout === "delayed") mock.queueApplyResults("retry");
+        rerender({ visible: true });
+        window.dispatchEvent(arrived);
+        flushRaf();
 
-      expect(mock.applied).toEqual([STALE, arrivedLater]);
+        expect(mock.applied).toEqual(
+          layout === "delayed" ? [STALE, LOCAL, LOCAL] : [STALE, LOCAL],
+        );
+        expect(readRegistry(target)).toEqual(LOCAL);
+      },
+    );
+  });
+
+  it("reapplies a bundle diff position settled while the tile was hidden", () => {
+    const state = (scrollTop: number): StateSnapshot => ({
+      ranges: [],
+      scrollTop,
     });
+    let current = state(160);
+    const scrollTo = vi.fn();
+    const handle: VirtuosoHandle = {
+      autoscrollToBottom: vi.fn(),
+      getState: (callback) => callback(current),
+      scrollBy: vi.fn(),
+      scrollIntoView: vi.fn(),
+      scrollTo,
+      scrollToIndex: vi.fn(),
+    };
+    let visible = true;
+    const { result, rerender } = renderHook(
+      () => useBundleDiffScrollRestoration("bundle-tile", true),
+      {
+        wrapper: ({ children }) => (
+          <PaneVisibilityContext.Provider value={visible}>
+            {children}
+          </PaneVisibilityContext.Provider>
+        ),
+      },
+    );
+    result.current.virtuosoRef.current = handle;
+    result.current.isScrolling(false);
+
+    result.current.isScrolling(true);
+    visible = false;
+    rerender();
+    // The scroll that began while visible settles after the tile is hidden.
+    current = state(40);
+    result.current.isScrolling(false);
+    expect(
+      readReadingPosition(
+        identity("bundle-tile"),
+        "bundle-diff",
+        isTileScrollAnchor,
+      ),
+    ).toEqual({
+      kind: "bundle-diff",
+      virtuosoState: current,
+    });
+    current = state(0);
+    visible = true;
+    rerender();
+
+    expect(scrollTo).toHaveBeenLastCalledWith({ top: 40 });
   });
 });

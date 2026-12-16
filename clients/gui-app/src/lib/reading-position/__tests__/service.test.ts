@@ -177,6 +177,57 @@ describe("reading-position service", () => {
     unsubscribe();
   });
 
+  it("keeps a local position over a delayed source event after the service is reconstructed", () => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    const wallTime = Date.now();
+    const view = identity("delayed-source-view");
+    const read = () => readExactReadingPosition(view, "native", isTestAnchor);
+    // Three writes in one millisecond leave the source's updatedAt ahead of
+    // the wall clock a reconstructed service starts from.
+    saveReadingPosition(view, "native", { offset: 1 });
+    saveReadingPosition(view, "native", { offset: 2 });
+    saveReadingPosition(view, "native", { offset: 160 });
+    flushPendingReadingPositionWrites();
+    const key = Object.keys(window.localStorage).find((candidate) =>
+      candidate.includes(encodeURIComponent(view.viewKey)),
+    );
+    if (key === undefined) throw new Error("Expected exact-view storage key");
+    const sourceValue = window.localStorage.getItem(key);
+    if (sourceValue === null) throw new Error("Expected exact-view record");
+    const source = JSON.parse(sourceValue) as Record<string, unknown>;
+    expect(source.updatedAt).toBeGreaterThan(wallTime);
+    const dispatch = (newValue: string) =>
+      window.dispatchEvent(
+        new StorageEvent("storage", {
+          key,
+          newValue,
+          storageArea: window.localStorage,
+        }),
+      );
+
+    resetReadingPositionServiceForTests();
+    activateReadingPositionAccount("account-1");
+    expect(read()).toEqual({ offset: 160 });
+    saveReadingPosition(view, "native", { offset: 40 });
+
+    dispatch(sourceValue);
+    expect(read()).toEqual({ offset: 40 });
+
+    // The other window wrote a truly newer position to shared storage.
+    const newer = JSON.stringify({
+      ...source,
+      updatedAt: wallTime + 1000,
+      anchor: { offset: 90 },
+    });
+    window.localStorage.setItem(key, newer);
+    dispatch(newer);
+    expect(read()).toEqual({ offset: 90 });
+
+    flushPendingReadingPositionWrites();
+    expect(read()).toEqual({ offset: 90 });
+    expect(window.localStorage.getItem(key)).toBe(newer);
+  });
+
   it("rebinds live subscribers when the active account changes", () => {
     const view = identity("account-switch-subscriber");
     const listener = vi.fn();
