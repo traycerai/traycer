@@ -251,6 +251,56 @@ test.describe("at a desktop width, in a task's own menu", () => {
       },
     ]);
   });
+
+  test("a label being edited keeps the panel, its draft and the keyboard while the pointer crosses the menu beside it, and again on the way back", async ({
+    page,
+  }) => {
+    await page.clock.install();
+    await page.goto(fixture("task-labels-menu"));
+    await page.waitForFunction("window.__taskLabelsMenuProbe?.ready === true");
+    await nextFrames(page, 4);
+    await page.getByRole("button", { name: "Task row" }).click({
+      button: "right",
+    });
+    const menu = page.getByRole("menu").first();
+    await menu.getByRole("menuitem", { name: "Labels", exact: true }).hover();
+    await expect(page.getByRole("menu")).toHaveCount(2);
+    await page.getByRole("button", { name: "New label" }).click();
+    const name = page.getByRole("textbox", { name: "Name of the new label" });
+    const panel = page.getByRole("menu", { name: "Labels" });
+    await expect(name).toBeFocused();
+    await page.keyboard.type("Chor");
+
+    // Radix focuses each row of the menu the pointer crosses: left there, the
+    // keyboard would be in the menu, and the panel would close on the focus
+    // that left it.
+    const form = await name.boundingBox();
+    const taskAppearance = await menu
+      .getByRole("menuitem", { name: "Task appearance" })
+      .boundingBox();
+    if (form === null || taskAppearance === null)
+      throw new Error("no name field or Task appearance row");
+    await page.mouse.move(form.x + form.width / 2, form.y + form.height / 2);
+    await page.mouse.move(
+      taskAppearance.x + taskAppearance.width / 2,
+      taskAppearance.y + taskAppearance.height / 2,
+      { steps: 8 },
+    );
+    await nextFrames(page, 4);
+    await page.clock.runFor(600);
+    await expect(panel).toBeVisible();
+    await expect(name).toBeFocused();
+    await expect(name).toHaveValue("Chor");
+
+    await page.mouse.move(form.x + form.width / 2, form.y + form.height / 2, {
+      steps: 8,
+    });
+    await nextFrames(page, 4);
+    await page.clock.runFor(600);
+    await expect(panel).toBeVisible();
+    await expect(name).toBeFocused();
+    await expect(name).toHaveValue("Chor");
+  });
 });
 
 test.describe("on touch", () => {

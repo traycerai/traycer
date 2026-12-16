@@ -608,43 +608,6 @@ async function openLabelEditor(
   return editorForm(`Edit ${name}`);
 }
 
-/**
- * Boxes for what jsdom does not lay out, with the Labels panel at the right
- * of the menu and "Task appearance" just under "Labels": what Radix builds
- * the pointer grace area from.
- */
-function layOutMenu(): void {
-  const place = (element: Element, box: DOMRect): void => {
-    vi.spyOn(element, "getBoundingClientRect").mockReturnValue(box);
-  };
-  place(
-    screen.getByRole("menuitem", { name: "Labels" }),
-    new DOMRect(0, 0, 200, 32),
-  );
-  place(
-    screen.getByRole("menuitem", { name: "Task appearance" }),
-    new DOMRect(0, 32, 200, 32),
-  );
-  const panel = screen.getByRole("menu", { name: /Labels/ });
-  place(panel, new DOMRect(204, 0, 240, 300));
-  // Without a viewport, Radix's placement has no room to the right of the
-  // menu and moves the panel to its left, away from the pointer's path.
-  const root = document.documentElement;
-  Object.defineProperty(root, "clientWidth", {
-    configurable: true,
-    value: 1024,
-  });
-  Object.defineProperty(root, "clientHeight", {
-    configurable: true,
-    value: 768,
-  });
-  onTestFinished(() => {
-    Reflect.deleteProperty(root, "clientWidth");
-    Reflect.deleteProperty(root, "clientHeight");
-  });
-  panel.dataset.side = "right";
-}
-
 describe("the Labels panel in a task's menu", () => {
   describe("opening it", () => {
     /**
@@ -723,73 +686,25 @@ describe("the Labels panel in a task's menu", () => {
     });
   });
 
-  describe("the pointer crossing the menu", () => {
-    it("keeps the panel open when the pointer goes from Labels toward it across Task appearance, and its field takes focus on arrival", async () => {
-      const user = openPanel(EDITOR);
-      layOutMenu();
-      const labels = screen.getByRole("menuitem", { name: "Labels" });
-      const taskAppearance = screen.getByRole("menuitem", {
-        name: "Task appearance",
-      });
-
-      await user.pointer({
-        target: labels,
-        coords: { clientX: 100, clientY: 16 },
-      });
-      await user.pointer({
-        target: taskAppearance,
-        coords: { clientX: 150, clientY: 45 },
-      });
-
-      expect(searchField()).toBeTruthy();
-      expect(document.activeElement).not.toBe(taskAppearance);
-
-      await user.pointer({
-        target: searchField(),
-        coords: { clientX: 260, clientY: 20 },
-      });
-
-      expect(document.activeElement).toBe(searchField());
-    });
-
-    it("keeps the panel, the draft and the keyboard of a label being edited while the pointer crosses the menu beside it", async () => {
+  describe("a row of the menu beside the panel taking focus, as Radix gives it to a row the pointer rests on", () => {
+    it("keeps the panel, the draft and the keyboard of a label being edited", async () => {
       const user = openPanel(EDITOR);
       const form = await openNewLabelEditor(user);
       await user.type(nameField(form), "Chor");
-      layOutMenu();
-      const taskAppearance = screen.getByRole("menuitem", {
-        name: "Task appearance",
-      });
 
-      await user.pointer({
-        target: taskAppearance,
-        coords: { clientX: 60, clientY: 45 },
-      });
+      screen.getByRole("menuitem", { name: "Task appearance" }).focus();
 
       expect(editorForm("New label")).toBe(form);
       expect(document.activeElement).toBe(nameField(form));
       expect(nameField(form).value).toBe("Chor");
-
-      await user.pointer({
-        target: form,
-        coords: { clientX: 260, clientY: 20 },
-      });
-
-      expect(document.activeElement).toBe(nameField(form));
-      expect(nameField(form).value).toBe("Chor");
     });
 
-    it("types into a label being edited, and Enter creates it, while the pointer rests on a command row of the menu beside the panel", async () => {
+    it("lets the typing go on and Enter create the label instead of running the row", async () => {
       const user = openPanel(EDITOR);
       const form = await openNewLabelEditor(user);
       await user.type(nameField(form), "Park");
-      layOutMenu();
 
-      await user.pointer({
-        target: screen.getByRole("menuitem", { name: "Close Tab" }),
-        coords: { clientX: 60, clientY: 200 },
-      });
-      expect(document.activeElement).toBe(nameField(form));
+      screen.getByRole("menuitem", { name: "Close Tab" }).focus();
       await user.keyboard("ed draft{Enter}");
 
       expect(commands()).toEqual([
@@ -813,19 +728,19 @@ describe("the Labels panel in a task's menu", () => {
       expect(searchField()).toBeTruthy();
     });
 
-    it("steps the editor back on an Escape pressed while the pointer rests on the menu beside the panel", async () => {
-      const user = openPanel(EDITOR);
-      const form = await openLabelEditor(user, "Bug");
-      layOutMenu();
+    it("closes the panel, not the whole menu, on an Escape pressed while no label is being edited", () => {
+      openPanel(EDITOR);
 
-      await user.pointer({
-        target: screen.getByRole("menuitem", { name: "Task appearance" }),
-        coords: { clientX: 60, clientY: 45 },
+      screen.getByRole("menuitem", { name: "Task appearance" }).focus();
+      fireEvent.keyDown(document.activeElement ?? document.body, {
+        key: "Escape",
       });
-      await user.keyboard("{Escape}");
 
-      expect(form.isConnected).toBe(false);
-      expect(searchField()).toBeTruthy();
+      expect(screen.queryByRole("textbox")).toBeNull();
+      expect(screen.getByRole("menu")).toBeTruthy();
+      expect(document.activeElement).toBe(
+        screen.getByRole("menuitem", { name: "Labels" }),
+      );
     });
   });
 
@@ -1120,6 +1035,40 @@ describe("the Labels panel in a task's menu", () => {
           operations: [{ operation: "attach", labelId: NEW_LABEL_ID }],
         },
       ]);
+    });
+
+    it("holds the new label's row while its attach is on its way, and lets it be pressed once it answered", async () => {
+      let releaseAttach: () => void = () => undefined;
+      const attachHeld = new Promise<void>((resolve) => {
+        releaseAttach = resolve;
+      });
+      state.command.mockImplementation(async (action) => {
+        if (action.kind === "labels") await attachHeld;
+        const current = viewSource.readView();
+        if (current !== undefined)
+          viewSource.publish(viewAfter(current, action));
+      });
+      const user = openPanel(EDITOR);
+      const form = await openNewLabelEditor(user);
+      await user.type(nameField(form), "Chores{Enter}");
+      // The catalog shows the new row before the attach has answered.
+      expect(ownRow("Chores").getAttribute("aria-checked")).toBe("false");
+      expect(commands()).toHaveLength(2);
+
+      await user.click(ownRow("Chores"));
+
+      expect(ownRow("Chores").getAttribute("aria-disabled")).toBe("true");
+      expect(commands()).toHaveLength(2);
+      await act(async () => {
+        releaseAttach();
+        await attachHeld;
+      });
+      await waitFor(() =>
+        expect(ownRow("Chores").getAttribute("aria-disabled")).toBeNull(),
+      );
+      expect(ownRow("Chores").getAttribute("aria-checked")).toBe("true");
+      await user.click(ownRow("Chores"));
+      expect(commands()).toHaveLength(3);
     });
 
     it("opens an editor under the list on the next colour the person has not used", async () => {
