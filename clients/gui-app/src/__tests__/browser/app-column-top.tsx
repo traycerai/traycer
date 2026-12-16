@@ -103,7 +103,8 @@ const CHROME = appColumnChrome(CHROME_INPUT);
 
 // `?host=1` makes this computer the app's host, which the listing below is read
 // from; with `?listing=1`, `openTabs` makes the tabs Personal's tasks and
-// answers the environment directory.
+// answers the environment directory, which holds the team "acme" as well as
+// Personal unless `?team=0`.
 const runnerHost = new MockRunnerHost({
   signInUrl: "http://127.0.0.1:9/sign-in",
   authnBaseUrl: "http://127.0.0.1:9",
@@ -252,6 +253,7 @@ window.__appColumnTopProbe = {
         accountId: "fixture-user",
         hostIds: [FIXTURE_LOCAL_HOST.hostId],
         tasks,
+        includeTeam: search.get("team") !== "0",
         teamLabel: null,
       });
     }

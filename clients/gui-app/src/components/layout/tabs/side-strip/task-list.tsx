@@ -58,7 +58,7 @@ import { HEADER_STRIP_SCROLL_TEST_ID } from "../header-strip-geometry";
 import { rowDropSide, stripDropLine } from "../strip-drop-line";
 import type { TabStripController } from "../tab-strip-controller";
 import { stripRowsOf } from "../tab-strip-rows";
-import { useStripScroller } from "../use-strip-scroller";
+import { revealSelectedMember, useStripScroller } from "../use-strip-scroller";
 import {
   dropIndicatorOf,
   type DropIndicator,
@@ -223,6 +223,11 @@ export function TaskList(props: {
     itemCount: controller.headerItemIds.length,
     extraRef: setListNode,
   });
+  // A new grouping draws every row under new sections, which can carry the
+  // selected row out of view while it stays the selected one.
+  useLayoutEffect(() => {
+    if (listNode !== null) revealSelectedMember(listNode, VERTICAL_STRIP_AXIS);
+  }, [groupBy, listNode]);
   useSectionFocusKept(listNode, drawn);
   const draggedItemId = useActiveHeaderTab()?.stripItemId ?? null;
   const context: RowContext = {

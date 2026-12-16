@@ -121,6 +121,8 @@ export async function seedListedTasks(input: {
   readonly accountId: string;
   readonly hostIds: readonly string[];
   readonly tasks: readonly SeededTask[];
+  /** Whether the person is in the team "acme" as well as having Personal. */
+  readonly includeTeam: boolean;
   /** The team's name in the directory, or `null` for the fixture's "acme". */
   readonly teamLabel: string | null;
 }): Promise<void> {
@@ -135,10 +137,14 @@ export async function seedListedTasks(input: {
       [],
     ],
     {
-      environments: [
-        PERSONAL,
-        input.teamLabel === null ? TEAM : { ...TEAM, label: input.teamLabel },
-      ],
+      environments: input.includeTeam
+        ? [
+            PERSONAL,
+            input.teamLabel === null
+              ? TEAM
+              : { ...TEAM, label: input.teamLabel },
+          ]
+        : [PERSONAL],
     },
   );
   const page: ListTasksResponse = {
