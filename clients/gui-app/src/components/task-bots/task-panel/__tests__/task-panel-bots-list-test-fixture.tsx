@@ -184,6 +184,7 @@ export function mountBotsList(chats: ChatProjection[]): MountedPanel {
   const { chats: chatsSlice, artifacts } = handle.store.getState();
   handle.store.setState({
     snapshotLoaded: true,
+    chatRecordListAuthoritative: true,
     permissionRole: "editor",
     chatRecordStarters: Object.fromEntries(
       Object.entries(botsListState.starters).map(([chatId, starter]) => [

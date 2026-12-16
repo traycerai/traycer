@@ -43,17 +43,14 @@ import * as virtualList from "../task-panel-virtual-list";
 
 const botDeleteGuardSpies = vi.hoisted(() => ({
   botDeletePlan: vi.fn(),
-  keepsBot: vi.fn(),
 }));
 vi.mock("@/lib/task-bots/bot-delete-guard", async (importOriginal) => {
   const actual =
     await importOriginal<typeof import("@/lib/task-bots/bot-delete-guard")>();
   botDeleteGuardSpies.botDeletePlan.mockImplementation(actual.botDeletePlan);
-  botDeleteGuardSpies.keepsBot.mockImplementation(actual.keepsBot);
   return {
     ...actual,
     botDeletePlan: botDeleteGuardSpies.botDeletePlan,
-    keepsBot: botDeleteGuardSpies.keepsBot,
   };
 });
 
@@ -413,13 +410,12 @@ describe("the Bots panel of a 3,594-record task", () => {
     expect(listRows[listRows.length - 1]).toBe(before);
   });
 
-  it("runs zero botDeletePlan and keepsBot scans on unrelated store notifications while every menu is closed", () => {
+  it("runs zero botDeletePlan scans on unrelated store notifications while every menu is closed", () => {
     render(openPanel(TASK_A, tabA));
     expect(screen.getAllByTestId("task-panel-bot-row").length).toBeGreaterThan(
       0,
     );
     botDeleteGuardSpies.botDeletePlan.mockClear();
-    botDeleteGuardSpies.keepsBot.mockClear();
 
     const handle = __getOpenEpicRegistryForTests().peek(TASK_A);
     if (handle === null) throw new Error(`${TASK_A} is not warm`);
@@ -432,6 +428,5 @@ describe("the Bots panel of a 3,594-record task", () => {
     }
 
     expect(botDeleteGuardSpies.botDeletePlan).not.toHaveBeenCalled();
-    expect(botDeleteGuardSpies.keepsBot).not.toHaveBeenCalled();
   });
 });
