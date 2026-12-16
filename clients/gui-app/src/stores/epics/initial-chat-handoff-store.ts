@@ -128,7 +128,14 @@ export interface RegisterInitialChatHandoffInput extends InitialChatHandoffScope
   readonly draftDeliveries?: readonly DesktopDraftDelivery[];
 }
 
+interface NewTaskOpening {
+  readonly handoffKey: string;
+  readonly clientActionId: string;
+}
+
 interface InitialChatHandoffStore {
+  /** Local to the window that sent the task. Only the delivery record is persisted. */
+  readonly newTaskOpenings: ReadonlyMap<string, NewTaskOpening>;
   readonly handoffs: Readonly<Record<string, InitialChatHandoff>>;
   register: (input: RegisterInitialChatHandoffInput) => void;
   attachFollowUps: (
@@ -317,6 +324,7 @@ const handoffState: StateCreator<
   >(
     (set) => ({
       handoffs: {},
+      newTaskOpenings: new Map(),
       register: (input) => {
         const key = initialChatHandoffKey(input);
         set((state) => ({
@@ -501,7 +509,7 @@ const handoffState: StateCreator<
         });
       },
       resetForTests: () => {
-        set({ handoffs: {} });
+        set({ handoffs: {}, newTaskOpenings: new Map() });
       },
     }),
     {
@@ -603,6 +611,7 @@ export function registerInitialChatHandoff(
       return false;
     }
   }
+  markNewTaskOpening(input, previous);
   // A task has one opening slot. When a second chat takes it, the old
   // queue belongs in its original chat, ahead of any newer typing.
   if (
@@ -691,6 +700,103 @@ export function selectInitialChatHandoff(
   const key = initialChatHandoffKey(scope);
   return Object.hasOwn(state.handoffs, key) ? state.handoffs[key] : null;
 }
+
+/** Dispatch can save the same send twice. It must not reopen a closed tab's preview. */
+function markNewTaskOpening(
+  input: RegisterInitialChatHandoffInput,
+  previous: InitialChatHandoff | null,
+): void {
+  if (!input.opensNewTask || input.userId === null) return;
+  if (
+    previous?.clientActionId === input.clientActionId &&
+    previous.status !== "failed"
+  )
+    return;
+  const state = useInitialChatHandoffStore.getState();
+  const saved = selectInitialChatHandoff(state, input);
+  if (
+    saved?.status !== "pending" ||
+    saved.clientActionId !== input.clientActionId
+  )
+    return;
+  setHandoffMemory({
+    newTaskOpenings: new Map(state.newTaskOpenings).set(input.epicId, {
+      handoffKey: saved.key,
+      clientActionId: input.clientActionId,
+    }),
+  });
+}
+
+/** A first-message record may outlive the tab or come from another window. */
+export function selectNewTaskHandoff(
+  state: Pick<InitialChatHandoffStore, "handoffs" | "newTaskOpenings">,
+  epicId: string | null,
+  userId: string | null,
+): InitialChatHandoff | null {
+  if (epicId === null || userId === null) return null;
+  const opening = state.newTaskOpenings.get(epicId);
+  if (
+    opening === undefined ||
+    !Object.hasOwn(state.handoffs, opening.handoffKey)
+  )
+    return null;
+  const handoff = state.handoffs[opening.handoffKey];
+  return handoff.userId === userId &&
+    handoff.chatId !== null &&
+    handoff.opensNewTask &&
+    handoff.status !== "failed" &&
+    handoff.clientActionId === opening.clientActionId
+    ? handoff
+    : null;
+}
+
+/** An added chat keeps its live tab while loading; a new-task preview is window-local. */
+export function selectShowsInitialChatHandoff(
+  state: Pick<InitialChatHandoffStore, "handoffs" | "newTaskOpenings">,
+  epicId: string,
+  userId: string | null,
+): boolean {
+  if (userId === null) return false;
+  const handoff = selectInitialChatHandoff(state, {
+    epicId,
+    userId,
+    hostId: null,
+  });
+  if (handoff === null || handoff.status === "failed") return false;
+  return (
+    !handoff.opensNewTask ||
+    selectNewTaskHandoff(state, epicId, userId) !== null
+  );
+}
+
+/** Delivery survives a sign-in change, but the outgoing renderer presentation ends. */
+export function clearNewTaskOpenings(): void {
+  if (useInitialChatHandoffStore.getState().newTaskOpenings.size > 0)
+    setHandoffMemory({ newTaskOpenings: new Map() });
+}
+
+export function retireNewTaskOpening(epicId: string): void {
+  const state = useInitialChatHandoffStore.getState();
+  if (!state.newTaskOpenings.has(epicId)) return;
+  const openings = new Map(state.newTaskOpenings);
+  openings.delete(epicId);
+  setHandoffMemory({ newTaskOpenings: openings });
+}
+
+// Refusal, withdrawal, consumption and a desktop rehydrate can all replace the
+// durable row. A local opening belongs only to its own surviving delivery.
+useInitialChatHandoffStore.subscribe((state, previous) => {
+  if (state.handoffs === previous.handoffs) return;
+  for (const [epicId, opening] of state.newTaskOpenings) {
+    const row = state.handoffs[opening.handoffKey];
+    if (
+      !Object.hasOwn(state.handoffs, opening.handoffKey) ||
+      row.clientActionId !== opening.clientActionId ||
+      row.status === "failed"
+    )
+      retireNewTaskOpening(epicId);
+  }
+});
 
 export function sameImportedPending(
   current: InitialChatHandoff | null,

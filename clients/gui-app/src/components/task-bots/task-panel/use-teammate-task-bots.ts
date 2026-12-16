@@ -1,7 +1,8 @@
 import { createContext, useMemo } from "react";
 import { useCloudChatList } from "@/hooks/chats/use-cloud-chat-queries";
 import { useEpicSessionHostClient } from "@/hooks/epic/use-epic-session-host-client";
-import { useEpicStore } from "@/hooks/use-epic-store";
+import { EMPTY_PROJECTED_SLICES } from "@/stores/epics/open-epic/types";
+import { useMaybeEpicStore } from "@/hooks/use-epic-store";
 import { useCloudChatRowsStateKinds } from "@/lib/bots-in-tasks/unlabelled-cloud-chat";
 import { teammateTaskBots, type TeammateTaskBot } from "./teammate-task-chats";
 
@@ -44,9 +45,15 @@ export function useTeammateTaskBots(
  * loaded, while an empty list would say the task has none.
  */
 export function useTaskArtifactIds(): ReadonlyArray<string> | null {
-  const loaded = useEpicStore((state) => state.snapshotLoaded);
-  const live = useEpicStore((state) => state.artifacts.allIds);
-  const deleted = useEpicStore((state) => state.deletedArtifacts.allIds);
+  const loaded = useMaybeEpicStore((state) => state.snapshotLoaded, false);
+  const live = useMaybeEpicStore(
+    (state) => state.artifacts.allIds,
+    EMPTY_PROJECTED_SLICES.artifacts.allIds,
+  );
+  const deleted = useMaybeEpicStore(
+    (state) => state.deletedArtifacts.allIds,
+    EMPTY_PROJECTED_SLICES.deletedArtifacts.allIds,
+  );
   return useMemo(
     () => (loaded ? [...live, ...deleted] : null),
     [deleted, live, loaded],

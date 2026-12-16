@@ -64,7 +64,10 @@ import {
   type RefObject,
 } from "react";
 import { useShallow } from "zustand/react/shallow";
-import { useOpenEpicHandle } from "@/providers/use-open-epic-handle";
+import {
+  useMaybeOpenEpicHandle,
+  useOpenEpicHandle,
+} from "@/providers/use-open-epic-handle";
 import {
   useEpicArchiveChat,
   useEpicDeleteChat,
@@ -161,7 +164,7 @@ export function useChatSharingValue(epicId: string): SidebarChatSharingValue {
   });
   const hasCollaborators = taskHasCollaborators(collaboratorsQuery.data);
   const localChatIds = useEpicChatIds();
-  const recordListStore = useOpenEpicHandle().store;
+  const recordListStore = useMaybeOpenEpicHandle()?.store ?? null;
   const publicationRedirectRevision = useEpicChatPublicationRedirectRevision();
   const publicationRedirectRevisionSupported =
     useEpicChatPublicationRedirectRevisionSupported();
