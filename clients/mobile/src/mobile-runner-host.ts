@@ -591,6 +591,7 @@ export class MobileRunnerHost implements IRunnerHost {
   private fleetReadsStarted = 0;
   /** The ordinal of the newest read that published, or 0. */
   private newestPublishedFleetRead = 0;
+  private fleetReadFailedGeneration: number | null = null;
   /**
    * Each listing `adoptListing` put in front of the authority, keyed by the
    * response object `listRegisteredHosts` resolved with, to the identity
@@ -754,8 +755,8 @@ export class MobileRunnerHost implements IRunnerHost {
     // the authority's evidence. The first answer seeds both ports from
     // whatever credential survived the last launch; the fleet publish rides
     // behind the identity so its generation stamp is the seeded one, not the
-    // initial null's. A first read that fails is read again on the next
-    // resume or network change.
+    // initial null's. A failed sign-in or fleet read is retried on the
+    // next resume or network change.
     const selectionSignIn = new SignedInUser(
       this.tokenStore,
       (userId, previous) => {
@@ -766,8 +767,17 @@ export class MobileRunnerHost implements IRunnerHost {
       },
     );
     selectionSignIn.start();
-    this.systemResume.subscribe(() => selectionSignIn.readIfUnknown());
-    this.networkPath.subscribe(() => selectionSignIn.readIfUnknown());
+    const retryFailedReads = (): void => {
+      selectionSignIn.readIfUnknown();
+      if (
+        this.fleetReadFailedGeneration ===
+        this.selectionIdentity.current().generation
+      ) {
+        void this.refreshHostFleet();
+      }
+    };
+    this.systemResume.subscribe(retryFailedReads);
+    this.networkPath.subscribe(retryFailedReads);
   }
 
   /**
@@ -793,7 +803,7 @@ export class MobileRunnerHost implements IRunnerHost {
    * The generation is captured before the (async) read and re-checked after,
    * so a fetch that raced an identity transition is dropped rather than
    * stamped onto the new account - `superseded`. A read that fails or throws
-   * publishes nothing - `unavailable`; the authority keeps the fleet it had.
+   * reports `unavailable` without replacing the authority's fleet.
    *
    * Reads overlap (this, the identity edge, and every directory listing -
    * see `listRegisteredHosts`), and they finish in any order. A read that
@@ -808,12 +818,7 @@ export class MobileRunnerHost implements IRunnerHost {
     try {
       fleetRead = await this.resolveFleetHostIds(credentialVersion);
     } catch {
-      if (
-        this.selectionIdentity.current().generation !== identity.generation ||
-        this.mobileTokenStore.credentialVersion() !== credentialVersion
-      )
-        return { kind: "superseded" };
-      return { kind: "unavailable" };
+      fleetRead = null;
     }
     if (
       this.selectionIdentity.current().generation !== identity.generation ||
@@ -822,6 +827,10 @@ export class MobileRunnerHost implements IRunnerHost {
       return { kind: "superseded" };
     }
     if (fleetRead === null) {
+      if (read > this.newestPublishedFleetRead) {
+        this.fleetReadFailedGeneration = identity.generation;
+        this.selectionFleet.publishReadFailed(identity.generation);
+      }
       return { kind: "unavailable" };
     }
     this.publishFleetRead(
@@ -853,6 +862,7 @@ export class MobileRunnerHost implements IRunnerHost {
   ): void {
     if (read < this.newestPublishedFleetRead) return;
     this.newestPublishedFleetRead = read;
+    this.fleetReadFailedGeneration = null;
     const hosts = rows
       .filter(
         (row) =>
