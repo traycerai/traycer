@@ -246,7 +246,9 @@ async function runDirectConnectorAction(
 }
 
 /** Start or remove a service on the sign-in that pressed it. */
-export function useDirectConnectorAction() {
+export function useDirectConnectorAction(
+  onStartRefusal: (error: unknown, origin: EnvironmentCloud) => void,
+) {
   const queries = useQueryClient();
   const press = useCloudSavePress();
   const openLink = useOpenLink();
@@ -267,12 +269,21 @@ export function useDirectConnectorAction() {
           if (cloud === null) {
             throw new UnsentDirectWriteError(actionFailureLine(action));
           }
-          return runDirectConnectorAction(
-            cloud,
-            action,
-            () => actionStillCurrent(action, cloud, viewerId, auth),
-            openLink,
-          );
+          try {
+            return await runDirectConnectorAction(
+              cloud,
+              action,
+              () => actionStillCurrent(action, cloud, viewerId, auth),
+              openLink,
+            );
+          } catch (error) {
+            if (
+              action.kind === "start" &&
+              !(error instanceof UnsentDirectWriteError)
+            )
+              onStartRefusal(error, cloud);
+            throw error;
+          }
         },
       ),
     onSuccess: async (result) => {

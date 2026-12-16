@@ -3,11 +3,11 @@ import {
   ChevronRight,
   Lock,
   Maximize2,
-  MessagesSquare,
   MoreHorizontal,
   Plus,
   X,
 } from "lucide-react";
+import { ThreadGlyph } from "@/components/task-bots/thread-glyph";
 import { useStore } from "zustand";
 import { TaskCardStatus } from "./task-card-status";
 import type { TaskListBadgeColor } from "./task-list-grouping";
@@ -504,7 +504,7 @@ function TaskCardViewBody(props: TaskCardViewProps): ReactNode {
       {unread > 0 && botsReachable ? (
         <CardLinkRow
           icon={
-            <MessagesSquare
+            <ThreadGlyph
               className="size-4 shrink-0 text-muted-foreground"
               aria-hidden
             />

@@ -697,7 +697,6 @@ const MOVE_PAGES: ReadonlyArray<{
   readonly section: SettingsSectionId;
 }> = [
   { name: "Connectors", section: "mcp-servers" },
-  { name: "Skills", section: "skills" },
   { name: "Sandboxes", section: "sandboxes" },
   { name: "Storage", section: "storage" },
 ];
@@ -789,7 +788,7 @@ describe("Local pick of a computer listed offline: the Move offer pages", () => 
       away: false,
     },
   ])(
-    "Skills on a computer $name",
+    "Connectors on a computer $name",
     async ({ connectivity, version, servingLease, away }) => {
       world.minimumHostVersion = "1.4.0";
       world.awayAppVersion = version;
@@ -815,7 +814,7 @@ describe("Local pick of a computer listed offline: the Move offer pages", () => 
         toFake: ["setTimeout", "clearTimeout", "setInterval", "clearInterval"],
       });
       try {
-        render(settingsPage(harness, "skills"));
+        render(settingsPage(harness, "mcp-servers"));
         await act(async () => {
           await vi.advanceTimersByTimeAsync(0);
         });
@@ -855,7 +854,7 @@ describe("Local pick of a computer listed offline: the Move offer pages", () => 
   );
 
   it.each(MOVE_IN_PROGRESS_CASES)(
-    "$name: Skills keeps showing $line when the computer goes away, and sends it no further request",
+    "$name: Connectors keeps showing $line when the computer goes away, and sends it no further request",
     async (move) => {
       recordRegionManifests();
       localPick();
@@ -878,7 +877,7 @@ describe("Local pick of a computer listed offline: the Move offer pages", () => 
         toFake: ["setTimeout", "clearTimeout", "setInterval", "clearInterval"],
       });
       try {
-        const { rerender } = render(probedSettingsPage(harness, "skills"));
+        const { rerender } = render(probedSettingsPage(harness, "mcp-servers"));
         await act(async () => {
           await vi.advanceTimersByTimeAsync(0);
         });
@@ -900,7 +899,7 @@ describe("Local pick of a computer listed offline: the Move offer pages", () => 
         // G drops off the HOSTS list, inside the relay grace.
         setHostLists({ awayConnectivity: "offline", leases: [] });
         world.clients.set(AWAY_HOST_ID, awayClient().client);
-        rerender(probedSettingsPage(harness, "skills"));
+        rerender(probedSettingsPage(harness, "mcp-servers"));
         await act(async () => {
           await vi.advanceTimersByTimeAsync(0);
         });

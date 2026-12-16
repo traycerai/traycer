@@ -349,7 +349,9 @@ describe("Guarded catalogue writes from the combined list", () => {
     );
 
     expect(
-      await screen.findByText("Couldn't connect. Try again."),
+      await screen.findByText(
+        "This connector changed. Refresh Connectors and try again.",
+      ),
     ).toBeTruthy();
     expect(combinedReadFollows(harness, "POST", connectPath)).toBe(true);
     expect(postsTo(harness, connectPath)).toHaveLength(1);
@@ -367,13 +369,52 @@ describe("Guarded catalogue writes from the combined list", () => {
     ]);
   });
 
-  it("retires the rendered read when a guarded Connect conflicts and its reload fails, and arms no retry on that snapshot", async () => {
+  it.each([
+    [
+      403,
+      "environment_action_forbidden",
+      "You don’t have permission to connect here. Ask an environment admin for access or choose another environment.",
+    ],
+    [
+      404,
+      "environment_not_found",
+      "This environment is unavailable to you. Open an environment you can access and try again.",
+    ],
+  ] as const)(
+    "shows Settings guidance for an existing tools Connect refusal (%s %s) while connector reads succeed",
+    async (status, code, message) => {
+      const harness = mountLinear({
+        status: "disconnected",
+        snapshot: () => FIRST,
+        custom: [],
+      });
+      harness.cloudResponses.set(`POST ${connectPath}`, () => ({
+        status,
+        text: JSON.stringify({ code }),
+      }));
+
+      render(<EnvironmentMcpServersPage />, { wrapper: harness.Wrapper });
+      await screen.findByRole("button", { name: "Remove Linear" });
+      await userEvent.click(
+        within(serverRow("Linear")).getByRole("button", { name: "Connect" }),
+      );
+
+      expect(await screen.findByText(message)).toBeTruthy();
+      expect(
+        within(serverRow("Linear")).getByRole("button", { name: "Connect" }),
+      ).toBeTruthy();
+      expect(postsTo(harness, connectPath)).toHaveLength(1);
+    },
+  );
+
+  it("keeps the latest same-session refusal when a later Connect reload fails and then succeeds", async () => {
     const harness = mountLinear({
       status: "disconnected",
       snapshot: () => FIRST,
       custom: [],
     });
     let readable = true;
+    let connectAttempts = 0;
     harness.cloudResponses.set(`GET ${CONNECTOR_SERVICES_PATH}`, () =>
       readable
         ? {
@@ -387,7 +428,7 @@ describe("Guarded catalogue writes from the combined list", () => {
                     serverId: SELECTED_TOOLS_SERVER_ID,
                   },
                   events: null,
-                  actionSnapshot: FIRST,
+                  actionSnapshot: connectAttempts === 0 ? FIRST : FRESH,
                 },
               ],
             }),
@@ -395,12 +436,17 @@ describe("Guarded catalogue writes from the combined list", () => {
         : { status: 500, text: JSON.stringify({}) },
     );
     harness.cloudResponses.set(`POST ${connectPath}`, () => {
-      // The conflict spends this snapshot, and the reload that follows it
-      // cannot replace the answer it was read from.
+      connectAttempts += 1;
+      if (connectAttempts === 1) {
+        return {
+          status: 409,
+          text: JSON.stringify({ code: "revision_conflict" }),
+        };
+      }
       readable = false;
       return {
-        status: 409,
-        text: JSON.stringify({ code: "revision_conflict" }),
+        status: 503,
+        text: JSON.stringify({ code: "broker_unavailable" }),
       };
     });
 
@@ -412,22 +458,121 @@ describe("Guarded catalogue writes from the combined list", () => {
 
     await waitFor(() => expect(postsTo(harness, connectPath)).toHaveLength(1));
 
-    // The spent read is retired rather than left readable with its refused
-    // snapshot: the page asks for the list again instead of offering a retry
-    // that would send that snapshot a second time. The combined read retries
-    // once on its own before the reload settles, so this waits for both.
+    expect(
+      await screen.findByText(
+        "This connector changed. Refresh Connectors and try again.",
+      ),
+    ).toBeTruthy();
+
+    await waitFor(() => {
+      expect(
+        within(serverRow("Linear")).getByRole("button", { name: "Connect" }),
+      ).toBeTruthy();
+    });
+    fireEvent.click(
+      within(serverRow("Linear")).getByRole("button", { name: "Connect" }),
+    );
+    await waitFor(() => expect(postsTo(harness, connectPath)).toHaveLength(2));
     expect(
       await screen.findByText(/Couldn't read .*MCP servers\./u, undefined, {
         timeout: 5000,
       }),
     ).toBeTruthy();
+    expect(
+      screen.getByText(
+        "Connecting is temporarily unavailable. Try again in a few minutes.",
+      ),
+    ).toBeTruthy();
     expect(screen.getByRole("button", { name: "Retry" })).toBeTruthy();
     expect(screen.queryByRole("button", { name: "Connect" })).toBeNull();
     expect(screen.queryByRole("button", { name: "Remove Linear" })).toBeNull();
-    await act(async () => {
-      await Promise.resolve();
+    readable = true;
+    fireEvent.click(screen.getByRole("button", { name: "Retry" }));
+    await waitFor(() => {
+      expect(
+        within(serverRow("Linear")).getByRole("button", { name: "Connect" }),
+      ).toBeTruthy();
     });
-    expect(postsTo(harness, connectPath)).toHaveLength(1);
+    expect(
+      screen.getByText(
+        "Connecting is temporarily unavailable. Try again in a few minutes.",
+      ),
+    ).toBeTruthy();
+    await waitFor(() =>
+      expect(
+        screen.queryByText(
+          "This connector changed. Refresh Connectors and try again.",
+        ),
+      ).toBeNull(),
+    );
+    expect(postsTo(harness, connectPath)).toHaveLength(2);
+    expect(
+      postsTo(harness, connectPath).map((request) => request.body),
+    ).toEqual([
+      { catalogueId: "linear", actionSnapshot: FIRST },
+      { catalogueId: "linear", actionSnapshot: FRESH },
+    ]);
+  });
+
+  it("clears an earlier refusal when the current Connect opens the token fallback", async () => {
+    let refreshed = false;
+    const harness = mountLinear({
+      status: "disconnected",
+      snapshot: () => (refreshed ? FRESH : FIRST),
+      custom: [],
+    });
+    let connectAttempts = 0;
+    harness.cloudResponses.set(`POST ${connectPath}`, () => {
+      connectAttempts += 1;
+      if (connectAttempts === 1) {
+        refreshed = true;
+        return {
+          status: 409,
+          text: JSON.stringify({ code: "revision_conflict" }),
+        };
+      }
+      return {
+        status: 409,
+        text: JSON.stringify({ code: "oauth_client_unconfigured" }),
+      };
+    });
+
+    render(<EnvironmentMcpServersPage />, { wrapper: harness.Wrapper });
+    await screen.findByRole("button", { name: "Remove Linear" });
+    fireEvent.click(
+      within(serverRow("Linear")).getByRole("button", { name: "Connect" }),
+    );
+    expect(
+      await screen.findByText(
+        "This connector changed. Refresh Connectors and try again.",
+      ),
+    ).toBeTruthy();
+
+    await waitFor(() => {
+      expect(
+        within(serverRow("Linear")).getByRole("button", { name: "Connect" }),
+      ).toBeTruthy();
+    });
+    fireEvent.click(
+      within(serverRow("Linear")).getByRole("button", { name: "Connect" }),
+    );
+    const dialog = await screen.findByRole("dialog");
+    expect(
+      within(dialog).getByText(
+        "Browser sign-in is unavailable for this connector. Use an access token if the service supports it.",
+      ),
+    ).toBeTruthy();
+    expect(
+      screen.queryByText(
+        "This connector changed. Refresh Connectors and try again.",
+      ),
+    ).toBeNull();
+    expect(
+      postsTo(harness, connectPath).map((request) => request.body),
+    ).toEqual([
+      { catalogueId: "linear", actionSnapshot: FIRST },
+      { catalogueId: "linear", actionSnapshot: FRESH },
+    ]);
   });
 
   /** The services cache row, as the hook stores it: the answer and its sequence. */
@@ -517,7 +662,9 @@ describe("Guarded catalogue writes from the combined list", () => {
     // it: the newer answer is unspent, so the row stays readable and its next
     // press sends that snapshot.
     expect(
-      await screen.findByText("Couldn't connect. Try again."),
+      await screen.findByText(
+        "This connector changed. Refresh Connectors and try again.",
+      ),
     ).toBeTruthy();
     expect(screen.queryByText(/Couldn't read .*MCP servers\./u)).toBeNull();
     fireEvent.click(
@@ -1326,6 +1473,128 @@ describe("mapped direct connector starts from an environment row", () => {
     },
   );
 
+  it.each([
+    [
+      "linear",
+      "revision_conflict",
+      409,
+      "This connector changed. Refresh Connectors and try again.",
+    ],
+    [
+      "linear",
+      "broker_unavailable",
+      503,
+      "Connecting is temporarily unavailable. Try again in a few minutes.",
+    ],
+    [
+      "linear",
+      "connector_account_taken",
+      409,
+      "This Linear workspace is already connected to another Traycer environment. Use that environment or choose another workspace.",
+    ],
+    [
+      "slack",
+      "name_taken",
+      409,
+      "A connector already uses this name. Refresh Connectors and check the existing connection.",
+    ],
+    [
+      "linear",
+      null,
+      403,
+      "You don’t have permission to connect here. Ask an environment admin for access or choose another environment.",
+    ],
+  ] as const)(
+    "shows safe guidance when %s start is refused with %s",
+    async (provider, code, status, message) => {
+      negotiateMethods(ALL_METHODS);
+      const entry = CONNECTOR_CATALOGUE.find(
+        (candidate) => candidate.id === provider,
+      );
+      if (entry === undefined)
+        throw new Error(`${provider} is missing from the catalogue.`);
+      const declaration = declaredServer({
+        serverId: SELECTED_TOOLS_SERVER_ID,
+        name: entry.id,
+        url: entry.url,
+        credential: {
+          kind: "oauth",
+          secretId: null,
+          secretName: null,
+          owned: false,
+        },
+      });
+      const harness = mountSignedInTeamPage(
+        poolSource("editor"),
+        handlers({
+          servers: () => [declaration],
+          hostServers: [],
+        }),
+      );
+      harness.cloudResponses.set(
+        "GET /api/v3/environments/env-a/mcp-servers",
+        () => ({
+          status: 200,
+          text: JSON.stringify({
+            servers: [oauthAuthnServer(declaration, "CONNECTED", true)],
+          }),
+        }),
+      );
+      harness.cloudResponses.set(`GET ${CONNECTOR_SERVICES_PATH}`, () => ({
+        status: 200,
+        text: JSON.stringify({
+          connectors: [
+            {
+              catalogueId: provider,
+              tools: {
+                status: "connected",
+                serverId: SELECTED_TOOLS_SERVER_ID,
+              },
+              events: { status: "disconnected", installs: [] },
+              actionSnapshot: DIRECT_SERVICE_SNAPSHOT,
+            },
+          ],
+        }),
+      }));
+      harness.cloudResponses.set(
+        `POST /api/v3/environments/env-a/connector-installs/${provider}/start`,
+        () => ({
+          status,
+          text:
+            code === null
+              ? "{}"
+              : JSON.stringify({ error: "synthetic refusal detail", code }),
+        }),
+      );
+
+      render(<EnvironmentMcpServersPage />, { wrapper: harness.Wrapper });
+      const row = (await screen.findAllByRole("listitem")).find((candidate) =>
+        candidate.textContent.includes(entry.name),
+      );
+      if (row === undefined)
+        throw new Error(`${provider} catalogue row was not rendered.`);
+      const requestStart = harness.cloudRequests.length;
+      await userEvent.click(
+        within(row).getByRole("button", { name: "Connect" }),
+      );
+
+      expect(await screen.findByText(message)).toBeTruthy();
+      expect(screen.queryByText("synthetic refusal detail")).toBeNull();
+      expect(
+        authnWritesSince(harness, requestStart).map(({ method, path }) => ({
+          method,
+          path,
+        })),
+      ).toEqual([
+        {
+          method: "POST",
+          path: `/api/v3/environments/env-a/connector-installs/${provider}/start`,
+        },
+      ]);
+      expect(openConnectorAuthorization).not.toHaveBeenCalled();
+    },
+  );
+
   it("does not open a Jira authorization URL returned on GitLab's origin", async () => {
     negotiateMethods(ALL_METHODS);
     const entry = CONNECTOR_CATALOGUE.find(
@@ -2037,7 +2306,9 @@ describe("direct provider write conflicts", () => {
     await screen.findByText(entry.name, { exact: true });
     const row = serverRow(entry.name);
     await userEvent.click(within(row).getByRole("button", { name: "Connect" }));
-    await screen.findByText("Couldn't connect. Try again.");
+    await screen.findByText(
+      "This connector changed. Refresh Connectors and try again.",
+    );
 
     const writesAfterConflict = authnWritesSince(harness, 0).filter(
       (write) => write.path === startPath,
@@ -2062,6 +2333,13 @@ describe("direct provider write conflicts", () => {
         "auth",
         null,
       ),
+    );
+    await waitFor(() =>
+      expect(
+        screen.queryByText(
+          "This connector changed. Refresh Connectors and try again.",
+        ),
+      ).toBeNull(),
     );
 
     const starts = authnWritesSince(harness, 0).filter(

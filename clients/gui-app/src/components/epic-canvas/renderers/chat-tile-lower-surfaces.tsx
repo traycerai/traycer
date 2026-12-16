@@ -423,10 +423,6 @@ export interface ChatLowerQueueState {
   /** The edit's folders cannot be saved on this host; see `QueueEditWorkspace`. */
   readonly editFoldersBlocked: boolean;
   readonly value: ChatSessionState["queue"];
-  readonly resumeRequested: boolean;
-  readonly keepPausedRequested: boolean;
-  readonly onPause: () => string | null;
-  readonly onResume: () => string | null;
   readonly onEdit: (item: OpenChatQueuedPromptItem) => void;
   readonly onCancel: (item: OpenChatQueuedItem) => void;
   readonly onAbortSteer: (item: OpenChatQueuedPromptItem) => void;
@@ -438,6 +434,7 @@ export interface ChatLowerQueueState {
     item: OpenChatQueuedItem,
     beforeQueueItemId: string | null,
   ) => void;
+  readonly onLegacyResume: (() => string | null) | null;
   readonly onSteerNow: (item: OpenChatQueuedPromptItem) => void;
 }
 
@@ -992,18 +989,15 @@ const ChatLowerInteractionSurfacesBody = memo(
                       }
                       activeTurnStatus={props.turn.activeTurnStatus}
                       canAct={props.access.canAct}
-                      queueResumeRequested={props.queue.resumeRequested}
-                      queueKeepPausedRequested={props.queue.keepPausedRequested}
                       readOnly={props.access.isViewer}
                       editingQueueItemId={props.queue.editingItemId}
                       topSpacing={pinnedStackTopSpacing}
                       scrollRegionMaxHeightClass={scrollRegionMaxHeightClass}
-                      onQueuePause={props.queue.onPause}
-                      onQueueResume={props.queue.onResume}
                       onQueueEdit={props.queue.onEdit}
                       onQueueCancel={props.queue.onCancel}
                       onQueueAbortSteer={props.queue.onAbortSteer}
                       onQueueReorder={props.queue.onReorder}
+                      onQueueLegacyResume={props.queue.onLegacyResume}
                       onQueueSteerNow={props.queue.onSteerNow}
                       onBackgroundItemClick={props.onBackgroundItemClick}
                       onBackgroundItemStop={props.queue.onStopBackgroundItem}

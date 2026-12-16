@@ -115,6 +115,24 @@ const ALLOWED: readonly Allowed[] = [
     closedBy:
       "the owner ruled the task list's Group by names this choice Environment (Sidebar UX, 2026-12-16)",
   },
+  {
+    file: "gui-app/src/components/settings/skill-store/skills-picker.tsx",
+    text: "Search environments, tasks and bots",
+    closedBy:
+      "the owner ruled that the Skills picker searches environments, tasks and bots at once, with a filter named Environments (2026-12-16, 0e87ce10)",
+  },
+  {
+    file: "gui-app/src/components/settings/skill-store/skills-picker.tsx",
+    text: "Environments",
+    closedBy:
+      "the owner ruled that the Skills picker searches environments, tasks and bots at once, with a filter named Environments (2026-12-16, 0e87ce10)",
+  },
+  {
+    file: "gui-app/src/components/settings/skill-store/skills-sidebar-count.tsx",
+    text: "Changes waiting for you to decide, in every environment.",
+    closedBy:
+      "the owner approved the Skills page with this tooltip on the sidebar entry's count (2026-12-16, 3b87f2c3)",
+  },
 ];
 
 interface Hit {

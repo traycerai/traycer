@@ -1540,7 +1540,6 @@ vi.mock(
 import {
   McpServersSettingsPanel,
   ProvidersSettingsPanel,
-  SkillsSettingsPanel,
 } from "@/components/settings/panels/providers-settings-panel";
 import {
   PROVIDER_SETTINGS_RESET_CONSENT,
@@ -12226,7 +12225,7 @@ describe("<ProvidersSettingsPanel />", () => {
     expect(screen.queryByRole("tab", { name: "Permissions" })).toBeNull();
   });
 
-  describe("MCP servers and Skills pages (the Providers rail, narrowed to one tab)", () => {
+  describe("MCP servers page (the Providers rail, narrowed to one tab)", () => {
     beforeEach(() => {
       // Opencode and Cursor advertise MCP and Skills; Amp advertises Env only.
       providerMocks.listResult.data = {
@@ -12287,34 +12286,6 @@ describe("<ProvidersSettingsPanel />", () => {
       expect(screen.queryByRole("tab", { name: "Skills" })).toBeNull();
     });
 
-    it("draws the Skills page with only the providers that have Skills, on the Skills tab alone", () => {
-      render(
-        <TooltipProvider>
-          <SkillsSettingsPanel />
-        </TooltipProvider>,
-      );
-
-      expect(screen.getByRole("heading", { name: "Skills" })).toBeDefined();
-      expect(
-        screen.getByText(
-          "The skills each coding agent can use. Yours follow you to every host; one added on this computer stays here.",
-        ),
-      ).toBeDefined();
-      const names = railProviderNames();
-      expect(names.some((name) => /OpenCode/.test(name))).toBe(true);
-      expect(names.some((name) => /Cursor/.test(name))).toBe(true);
-      expect(names.some((name) => /Amp/.test(name))).toBe(false);
-      expect(
-        screen.getByRole("textbox", { name: "Search skills" }),
-      ).toBeDefined();
-      expect(screen.getAllByRole("tab")).toHaveLength(1);
-      expect(
-        screen.getByRole("tab", { name: "Skills" }).getAttribute("data-state"),
-      ).toBe("active");
-      expect(screen.queryByRole("tab", { name: "MCP" })).toBeNull();
-      expect(screen.queryByTestId("provider-mcp-tab")).toBeNull();
-    });
-
     it("opens the MCP tab for a deep link to one provider's MCP tab", () => {
       useProvidersFocusStore.getState().setFocusHarnessId("cursor");
       useProvidersFocusStore.getState().setFocusTab("mcp");
@@ -12333,7 +12304,7 @@ describe("<ProvidersSettingsPanel />", () => {
       expect(useProvidersFocusStore.getState().focusTab).toBeNull();
     });
 
-    it("says no provider supports MCP servers or skills when none of them has the tab", () => {
+    it("says no provider supports MCP servers when none of them has the tab", () => {
       providerMocks.listResult.data = {
         providers: [
           providerState({
@@ -12346,7 +12317,7 @@ describe("<ProvidersSettingsPanel />", () => {
         ],
       };
 
-      const mcp = render(
+      render(
         <TooltipProvider>
           <McpServersSettingsPanel />
         </TooltipProvider>,
@@ -12355,16 +12326,6 @@ describe("<ProvidersSettingsPanel />", () => {
         screen.getByText("No provider on this host supports MCP servers."),
       ).toBeDefined();
       expect(screen.queryAllByRole("tab")).toEqual([]);
-      mcp.unmount();
-
-      render(
-        <TooltipProvider>
-          <SkillsSettingsPanel />
-        </TooltipProvider>,
-      );
-      expect(
-        screen.getByText("No provider on this host supports skills."),
-      ).toBeDefined();
     });
 
     it("keeps the Providers page's own copy and rail on every provider", () => {
