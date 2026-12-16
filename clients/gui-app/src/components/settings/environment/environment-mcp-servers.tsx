@@ -572,21 +572,27 @@ function ListedConnectorRow(props: {
   );
 }
 
+interface NewTokenConnector {
+  readonly entry: ConnectorCatalogueEntry;
+  readonly name: string;
+  readonly notice: string | null;
+}
+
+interface ExistingTokenConnector {
+  readonly server: EnvironmentMcpServer;
+  readonly enableAfterSave: boolean;
+  readonly notice: string | null;
+}
+
 function ConnectorWriteDialogs(props: {
   readonly adding: boolean;
   readonly onCloseAdding: () => void;
-  readonly fallback: {
-    readonly entry: ConnectorCatalogueEntry;
-    readonly name: string;
-  } | null;
+  readonly fallback: NewTokenConnector | null;
   readonly combined: RenderedConnectorRows;
   readonly listed: readonly ConfigurationConnectorServer[];
   readonly combinedUnavailable: boolean;
   readonly onCloseFallback: () => void;
-  readonly editingToken: {
-    readonly server: EnvironmentMcpServer;
-    readonly enableAfterSave: boolean;
-  } | null;
+  readonly editingToken: ExistingTokenConnector | null;
   readonly onIssue: (issue: ConfigurationWriteIssue) => void;
   readonly onCloseEditing: () => void;
 }): ReactNode {
@@ -612,6 +618,7 @@ function ConnectorWriteDialogs(props: {
             url: props.fallback.entry.url,
           }}
           displayName={props.fallback.entry.name}
+          notice={props.fallback.notice}
           tokenOnly
           fence={renderedAbsenceFence(props.combined, props.fallback.entry.id)}
           onClose={props.onCloseFallback}
@@ -624,6 +631,7 @@ function ConnectorWriteDialogs(props: {
           server={editing.server}
           lockName={catalogueLabel(editing.server) !== null}
           displayName={connectorDisplayName(editing.server)}
+          notice={editing.notice}
           tokenOnly={editing.enableAfterSave}
           enableAfterSave={editing.enableAfterSave}
           fence={editingFence}
@@ -779,14 +787,9 @@ function EnvironmentMcpServers({
   );
   const runner = useRunnerHostOrNull();
   const [adding, setAdding] = useState(false);
-  const [fallback, setFallback] = useState<{
-    entry: ConnectorCatalogueEntry;
-    name: string;
-  } | null>(null);
-  const [editingToken, setEditingToken] = useState<{
-    server: EnvironmentMcpServer;
-    enableAfterSave: boolean;
-  } | null>(null);
+  const [fallback, setFallback] = useState<NewTokenConnector | null>(null);
+  const [editingToken, setEditingToken] =
+    useState<ExistingTokenConnector | null>(null);
   const [search, setSearch] = useState("");
   const [issue, setIssue] = useState<ConfigurationWriteIssue>(null);
   const [awaitingInstall, setAwaitingInstall] = useState<string | null>(null);
@@ -843,7 +846,14 @@ function EnvironmentMcpServers({
         },
         {
           onSuccess: (result) => {
-            if ("url" in result) setAwaitingInstall(catalogueId);
+            if (
+              !("url" in result) ||
+              !pageCurrent() ||
+              !origin.onOriginSignIn()
+            )
+              return;
+            setIssue(null);
+            setAwaitingInstall(catalogueId);
           },
           onError: (error) => {
             if (!pageCurrent() || !origin.onOriginSignIn()) return;
@@ -1033,10 +1043,14 @@ function EnvironmentMcpServers({
       sameConnectorUrl(server.url, entry.url),
     );
   });
-  const editCreatedToken = (serverId: string): void => {
+  const editCreatedToken = (
+    serverId: string,
+    origin: EnvironmentCloud,
+  ): void => {
     void query
       .refetch()
       .then((result) => {
+        if (!pageCurrent() || !origin.onOriginSignIn()) return;
         const server = result.data?.find((row) => row.serverId === serverId);
         if (server === undefined) {
           setIssue({
@@ -1045,14 +1059,19 @@ function EnvironmentMcpServers({
           });
           return;
         }
-        setEditingToken({ server, enableAfterSave: true });
+        setEditingToken({
+          server,
+          enableAfterSave: true,
+          notice: BROWSER_SIGN_IN_UNAVAILABLE,
+        });
       })
-      .catch(() =>
+      .catch(() => {
+        if (!pageCurrent() || !origin.onOriginSignIn()) return;
         setIssue({
           kind: "refused",
           line: "Couldn't read this connector. Try again.",
-        }),
-      );
+        });
+      });
   };
   const noteRefusal = (
     result: {
@@ -1060,54 +1079,40 @@ function EnvironmentMcpServers({
       readonly serverId: string | null;
     },
     next: Parameters<typeof action.mutate>[0],
+    origin: EnvironmentCloud,
   ): boolean => {
+    if (result.reason === null) return false;
     if (
       result.reason === "oauth_client_unconfigured" &&
       next.kind === "create"
     ) {
-      if (result.serverId === null)
-        setFallback({ entry: next.entry, name: next.name });
-      else editCreatedToken(result.serverId);
-      setIssue({
-        kind: "refused",
-        line: connectRefusals.get(result.reason) ?? CONNECT_FAILED,
-      });
-      return true;
-    }
-    if (result.reason === null) return false;
-    if (
-      result.reason === "oauth_client_unconfigured" &&
-      next.kind === "connect"
-    ) {
-      const server = query.data.find((row) => row.serverId === next.serverId);
-      if (server !== undefined) {
-        setEditingToken({
-          server,
-          enableAfterSave: true,
+      setIssue(null);
+      if (result.serverId === null) {
+        setFallback({
+          entry: next.entry,
+          name: next.name,
+          notice: BROWSER_SIGN_IN_UNAVAILABLE,
         });
+      } else {
+        editCreatedToken(result.serverId, origin);
       }
-      setIssue({
-        kind: "refused",
-        line: connectRefusals.get(result.reason) ?? CONNECT_FAILED,
-      });
       return true;
     }
     if (
-      result.reason === "connector_credential_conflict" &&
-      next.kind === "connect"
+      next.kind === "connect" &&
+      (result.reason === "oauth_client_unconfigured" ||
+        result.reason === "connector_credential_conflict")
     ) {
       const server = query.data.find((row) => row.serverId === next.serverId);
       if (server !== undefined) {
+        setIssue(null);
         setEditingToken({
           server,
-          enableAfterSave: false,
+          enableAfterSave: result.reason === "oauth_client_unconfigured",
+          notice: connectRefusals.get(result.reason) ?? CONNECT_FAILED,
         });
+        return true;
       }
-      setIssue({
-        kind: "refused",
-        line: connectRefusals.get(result.reason) ?? CONNECT_FAILED,
-      });
-      return true;
     }
     setIssue({
       kind: "refused",
@@ -1127,7 +1132,7 @@ function EnvironmentMcpServers({
       onSuccess: (result) => {
         if (!pageCurrent() || origin === null || !origin.onOriginSignIn())
           return;
-        if (noteRefusal(result, next)) return;
+        if (noteRefusal(result, next, origin)) return;
         setIssue(null);
         if (result.authorizationUrl === null) void refetchConnectorServices();
         if (result.authorizationUrl !== null && result.serverId !== null) {
@@ -1271,7 +1276,7 @@ function EnvironmentMcpServers({
         entry !== undefined &&
         (entry.signIn === "none" || entry.id === "square");
       if (tokenOnly && unifiedConnectStep(service).kind === "tools") {
-        setEditingToken({ server, enableAfterSave: true });
+        setEditingToken({ server, enableAfterSave: true, notice: null });
         return;
       }
       runService(service, entry);
@@ -1282,6 +1287,7 @@ function EnvironmentMcpServers({
       setEditingToken({
         server,
         enableAfterSave: true,
+        notice: null,
       });
       return;
     }
@@ -1417,7 +1423,7 @@ function EnvironmentMcpServers({
                         query.data.map((server) => server.name),
                       );
                       if (entry.id === "square") {
-                        setFallback({ entry, name });
+                        setFallback({ entry, name, notice: null });
                         return;
                       }
                       if (service !== undefined) {

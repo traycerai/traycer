@@ -55,6 +55,8 @@ const CREATED_ACTION_SNAPSHOT = {
   },
   install: null,
 } as const;
+const BROWSER_SIGN_IN_UNAVAILABLE =
+  "Browser sign-in is unavailable for this connector. Use an access token if the service supports it.";
 
 /** The snapshot of a disconnected GitHub row: its created server's, or the absence. */
 function disconnectedSnapshot(created: boolean) {
@@ -1152,7 +1154,7 @@ describe("Connector sign-in", () => {
     },
   );
 
-  it("opens the existing row's token editor when Connect reports an unconfigured client", async () => {
+  it("shows and clears the fixed-client guidance in the existing row's token editor", async () => {
     negotiateMethods(ALL_METHODS);
     const entry = CONNECTOR_CATALOGUE.find(
       (candidate) => candidate.id === "github",
@@ -1165,7 +1167,20 @@ describe("Connector sign-in", () => {
       url: entry.url,
       item: null,
     });
-    const wire = oauthAuthnServer(declaration, "DISCONNECTED", false);
+    let saved = false;
+    const wire = () => {
+      const server = oauthAuthnServer(declaration, "DISCONNECTED", false);
+      return saved
+        ? {
+            ...server,
+            authType: "PAT" as const,
+            credentials: {
+              ...server.credentials,
+              pat: { present: true, secretId: null },
+            },
+          }
+        : server;
+    };
     const base = "/api/v3/environments/env-a";
     const harness = mountSignedInTeamPage(
       poolSource("editor"),
@@ -1173,7 +1188,7 @@ describe("Connector sign-in", () => {
     );
     harness.cloudResponses.set(`GET ${base}/mcp-servers`, () => ({
       status: 200,
-      text: JSON.stringify({ servers: [wire] }),
+      text: JSON.stringify({ servers: [wire()] }),
     }));
     harness.cloudResponses.set(
       `POST ${base}/mcp-servers/${declaration.serverId}/connect`,
@@ -1182,6 +1197,17 @@ describe("Connector sign-in", () => {
         text: JSON.stringify({ code: "oauth_client_unconfigured" }),
       }),
     );
+    harness.cloudResponses.set(
+      `PATCH ${base}/mcp-servers/${declaration.serverId}`,
+      () => {
+        saved = true;
+        return { status: 200, text: JSON.stringify({ server: wire() }) };
+      },
+    );
+    harness.cloudResponses.set(`PUT ${base}/items/mcp_server`, () => ({
+      status: 200,
+      text: "{}",
+    }));
     render(<EnvironmentMcpServersPage />, { wrapper: harness.Wrapper });
     await screen.findByRole("button", { name: "Remove GitHub" });
     const fetchStart = harness.cloudRequests.length;
@@ -1194,6 +1220,8 @@ describe("Connector sign-in", () => {
       entry.url,
     );
     expect(within(dialog).getByLabelText("Secret value")).toBeTruthy();
+    expect(within(dialog).getByText(BROWSER_SIGN_IN_UNAVAILABLE)).toBeTruthy();
+    expect(screen.queryAllByText(BROWSER_SIGN_IN_UNAVAILABLE)).toHaveLength(1);
     expect(authnWritesSince(harness, fetchStart)).toEqual([
       {
         method: "POST",
@@ -1201,6 +1229,13 @@ describe("Connector sign-in", () => {
         body: {},
       },
     ]);
+    await userEvent.type(
+      within(dialog).getByLabelText("Secret value"),
+      "synthetic-token",
+    );
+    await userEvent.click(within(dialog).getByRole("button", { name: "Save" }));
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    expect(screen.queryByText(BROWSER_SIGN_IN_UNAVAILABLE)).toBeNull();
   });
 
   it("adds a token to the row created before a fixed-client Connect refusal", async () => {
@@ -1758,27 +1793,74 @@ describe("Connector sign-in", () => {
     ).toHaveLength(0);
   });
 
-  it("opens the custom server form when a fixed OAuth client is unconfigured", async () => {
+  it("shows and clears the fixed-client guidance in the new-server fallback form", async () => {
     negotiateMethods(ALL_METHODS);
     const entry = CONNECTOR_CATALOGUE.find(
       (candidate) => candidate.id === "github",
     );
     if (entry === undefined)
       throw new Error("GitHub is missing from the catalogue.");
+    const serverId = "770e8400-e29b-41d4-a716-446655440003";
+    let declaration = declaredServer({
+      serverId,
+      name: entry.id,
+      url: entry.url,
+      item: null,
+    });
+    let created = false;
+    let createAttempts = 0;
+    let saved = false;
+    const wire = () => {
+      const server = oauthAuthnServer(declaration, "DISCONNECTED", false);
+      return saved
+        ? {
+            ...server,
+            authType: "PAT" as const,
+            credentials: {
+              ...server.credentials,
+              pat: { present: true, secretId: null },
+            },
+          }
+        : server;
+    };
     const harness = mountSignedInTeamPage(
       poolSource("editor"),
-      handlers({ servers: () => [], hostServers: [] }),
+      handlers({
+        servers: () => (created ? [declaration] : []),
+        hostServers: [],
+      }),
     );
     exposeDisconnectedGithubService(harness);
     harness.cloudResponses.set(
-      "GET /api/v3/environments/env-a/mcp-servers",
-      () => ({ status: 200, text: JSON.stringify({ servers: [] }) }),
+      "POST /api/v3/environments/env-a/mcp-servers",
+      () => {
+        createAttempts += 1;
+        if (createAttempts === 1)
+          return {
+            status: 409,
+            text: JSON.stringify({ code: "oauth_client_unconfigured" }),
+          };
+        created = true;
+        saved = true;
+        return { status: 201, text: JSON.stringify({ server: wire() }) };
+      },
     );
     harness.cloudResponses.set(
-      "POST /api/v3/environments/env-a/mcp-servers",
+      "PUT /api/v3/environments/env-a/items/mcp_server",
+      () => {
+        saved = true;
+        declaration = {
+          ...declaration,
+          item: { key: entry.id, revision: 5, toolToggles: {}, offFor: [] },
+        };
+        return { status: 200, text: "{}" };
+      },
+    );
+    harness.cloudResponses.set(
+      "GET /api/v3/environments/env-a/mcp-servers",
       () => ({
-        status: 409,
-        text: JSON.stringify({ code: "oauth_client_unconfigured" }),
+        status: 200,
+        text: JSON.stringify({ servers: created ? [wire()] : [] }),
       }),
     );
 
@@ -1800,7 +1882,16 @@ describe("Connector sign-in", () => {
       entry.url,
     );
     expect(within(dialog).getByLabelText("Secret value")).toBeTruthy();
+    expect(within(dialog).getByText(BROWSER_SIGN_IN_UNAVAILABLE)).toBeTruthy();
+    expect(screen.queryAllByText(BROWSER_SIGN_IN_UNAVAILABLE)).toHaveLength(1);
     expect(toast.error).not.toHaveBeenCalled();
+    await userEvent.type(
+      within(dialog).getByLabelText("Secret value"),
+      "synthetic-token",
+    );
+    await userEvent.click(within(dialog).getByRole("button", { name: "Add" }));
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    expect(screen.queryByText(BROWSER_SIGN_IN_UNAVAILABLE)).toBeNull();
   });
 
   it("keeps Add custom connected to the existing HTTP and command form", async () => {
@@ -1956,7 +2047,9 @@ describe("one press creates then connects", () => {
       services: "absent",
     });
     expect(
-      await screen.findByText("Couldn't connect. Try again."),
+      await screen.findByText(
+        "This connector changed. Refresh Connectors and try again.",
+      ),
     ).toBeTruthy();
     expect(postPaths(harness)).toEqual([`${base}/mcp-servers`]);
   });
@@ -2002,7 +2095,9 @@ describe("one press creates then connects", () => {
       connectStatus: 409,
     });
     expect(
-      await screen.findByText("Couldn't connect. Try again."),
+      await screen.findByText(
+        "This connector changed. Refresh Connectors and try again.",
+      ),
     ).toBeTruthy();
     expect(postPaths(harness)).toEqual([
       `${base}/mcp-servers`,

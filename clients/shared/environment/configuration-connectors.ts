@@ -71,8 +71,9 @@ export class ConnectorStartRefusal extends EnvironmentCloudError {
   constructor(
     kind: EnvironmentErrorKind,
     readonly code: string,
+    message: string,
   ) {
-    super(kind, CONNECT_FAILED);
+    super(kind, message);
     this.name = "ConnectorStartRefusal";
   }
 }
@@ -141,7 +142,8 @@ export async function startConfigurationConnectorInstall(
     if (answer.status === 409 && code === "revision_conflict")
       throw new ConnectorRevisionConflictError(CONNECT_FAILED);
     const refusal = settingsRefusal(answer);
-    if (code !== null) throw new ConnectorStartRefusal(refusal.kind, code);
+    if (code !== null)
+      throw new ConnectorStartRefusal(refusal.kind, code, CONNECT_FAILED);
     throw refusal;
   }
   if (provider === "slack") {

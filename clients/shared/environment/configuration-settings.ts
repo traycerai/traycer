@@ -66,6 +66,7 @@ import {
 } from "./environment-cloud";
 import { readConfigurationHistory } from "./configuration-hosts";
 import { isHostNotBound } from "./expected-host";
+import { ConnectorStartRefusal } from "./configuration-connectors";
 
 function mutationOutcome(answer: EnvironmentAnswer): {
   outcome: "saved" | "forbidden" | "refused";
@@ -689,6 +690,13 @@ export async function connectConfigurationMcpServer(
   );
   if (!isSuccess(answer)) {
     const reason = errorBodyCode(answer.body);
+    if (
+      (answer.status === 403 && reason === "environment_action_forbidden") ||
+      (answer.status === 404 && reason === "environment_not_found")
+    ) {
+      const refusal = settingsRefusal(answer);
+      throw new ConnectorStartRefusal(refusal.kind, reason, refusal.message);
+    }
     switch (reason) {
       case "connector_credential_conflict":
       case "connector_not_ready":

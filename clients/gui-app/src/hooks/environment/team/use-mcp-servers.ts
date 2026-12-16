@@ -31,7 +31,10 @@ import type {
 import { useConfigurationSource } from "@/components/settings/environment/configuration-source";
 import { invalidateConfigurationReads } from "@/hooks/environment/environment-host-list-key";
 import { invalidateBotConnectorSettings } from "@/hooks/environment/use-direct-connector-action";
-import { listConfigurationConnectors } from "@traycer-clients/shared/environment/configuration-connectors";
+import {
+  ConnectorStartRefusal,
+  listConfigurationConnectors,
+} from "@traycer-clients/shared/environment/configuration-connectors";
 import {
   connectorServicesScopeKey,
   retireUnreplacedConnectorRead,
@@ -181,7 +184,10 @@ async function finishMcpConnect(
     target.environmentId,
     target.serverId,
     target.fence,
-  );
+  ).catch((error: unknown) => {
+    if (!(error instanceof ConnectorStartRefusal)) throw error;
+    return { authorizationUrl: null, reason: error.code };
+  });
   if (connected.reason === null && connected.authorizationUrl === null) {
     await handOver(target.environmentId);
   }

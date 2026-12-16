@@ -369,6 +369,44 @@ describe("Guarded catalogue writes from the combined list", () => {
     ]);
   });
 
+  it.each([
+    [
+      403,
+      "environment_action_forbidden",
+      "You don’t have permission to connect here. Ask an environment admin for access or choose another environment.",
+    ],
+    [
+      404,
+      "environment_not_found",
+      "This environment is unavailable to you. Open an environment you can access and try again.",
+    ],
+  ] as const)(
+    "shows Settings guidance for an existing tools Connect refusal (%s %s) while connector reads succeed",
+    async (status, code, message) => {
+      const harness = mountLinear({
+        status: "disconnected",
+        snapshot: () => FIRST,
+        custom: [],
+      });
+      harness.cloudResponses.set(`POST ${connectPath}`, () => ({
+        status,
+        text: JSON.stringify({ code }),
+      }));
+
+      render(<EnvironmentMcpServersPage />, { wrapper: harness.Wrapper });
+      await screen.findByRole("button", { name: "Remove Linear" });
+      await userEvent.click(
+        within(serverRow("Linear")).getByRole("button", { name: "Connect" }),
+      );
+
+      expect(await screen.findByText(message)).toBeTruthy();
+      expect(
+        within(serverRow("Linear")).getByRole("button", { name: "Connect" }),
+      ).toBeTruthy();
+      expect(postsTo(harness, connectPath)).toHaveLength(1);
+    },
+  );
+
   it("retires the rendered read when a guarded Connect conflicts and its reload fails, and arms no retry on that snapshot", async () => {
     const harness = mountLinear({
       status: "disconnected",
@@ -2182,6 +2220,11 @@ describe("direct provider write conflicts", () => {
         null,
       ),
     );
+    expect(
+      screen.queryByText(
+        "This connector changed. Refresh Connectors and try again.",
+      ),
+    ).toBeNull();
 
     const starts = authnWritesSince(harness, 0).filter(
       (write) => write.path === startPath,
