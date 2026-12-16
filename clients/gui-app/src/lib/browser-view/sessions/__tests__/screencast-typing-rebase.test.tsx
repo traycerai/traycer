@@ -1,5 +1,6 @@
 import { cleanup, fireEvent } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { BROWSER_TEXT_EDIT_LIMIT } from "@traycer/protocol/host/browser/field-reader";
 import type { MountedController } from "@/lib/browser-view/sessions/__tests__/screencast-controller-harness";
 import {
   PRESS_KINDS,
@@ -147,6 +148,7 @@ describe("a live field that corrects the prediction", () => {
       target: "another field",
       refusal: () => fieldB({ refusedSeq: 0 }),
       token: "field-2",
+      documentToken: "document-1",
     },
     {
       target: "the same field name in another document",
@@ -160,8 +162,9 @@ describe("a live field that corrects the prediction", () => {
           sampleSeq: nextSample(),
         }),
       token: "field-1",
+      documentToken: "document-2",
     },
-  ])("a refusal that returns $target", ({ refusal, token }) => {
+  ])("a refusal that returns $target", ({ refusal, token, documentToken }) => {
     it("sends no key held behind the refused read anywhere, tells once, and fresh input there still works", () => {
       const mounted = PRESS_KINDS[0].phone();
       const built = mounted.sent.length;
@@ -178,8 +181,66 @@ describe("a live field that corrects the prediction", () => {
       expect(pageFrames(mounted.sent.slice(fresh))).toEqual(
         keyMarks("KeyK", token),
       );
+      expect(
+        mounted.sent.slice(fresh).filter((frame) => frame.kind === "textRead"),
+      ).toMatchObject([{ documentToken, targetToken: token }]);
     });
   });
+
+  it("sends no piece of a long paste held behind a read the page answered with other text, and tells once", () => {
+    const mounted = PRESS_KINDS[0].phone();
+    const built = mounted.sent.length;
+    const xRead = typeXAndWait(mounted);
+    mounted.controller.preparePaste()("p".repeat(BROWSER_TEXT_EDIT_LIMIT + 1));
+    expect(pageFrames(mounted.sent.slice(built))).toEqual(KEY_X);
+
+    sample(mounted, "zax", 3, xRead);
+
+    expect(pageFrames(mounted.sent.slice(built))).toEqual(KEY_X);
+    expect(timesTold(mounted.fieldConflicts)).toBe(1);
+    const fresh = mounted.sent.length;
+    hardLetter(mounted, "k", "KeyK");
+    expect(pageFrames(mounted.sent.slice(fresh))).toEqual(
+      keyMarks("KeyK", "field-1"),
+    );
+  });
+
+  it.each([
+    {
+      page: "a range selected",
+      sampled: { selectionStart: 0, selectionEnd: 3 },
+    },
+    {
+      page: "a caret inside a mark",
+      sampled: {
+        selectionStart: 3,
+        selectionEnd: 3,
+        composingStart: 1,
+        composingEnd: 3,
+      },
+    },
+  ])(
+    "sends no held letter when the page answers x's read with $page, and tells once",
+    ({ sampled }) => {
+      const mounted = PRESS_KINDS[0].phone();
+      const built = mounted.sent.length;
+      const xRead = typeXAndWait(mounted);
+      hardLetter(mounted, "y", "KeyY");
+      expect(pageFrames(mounted.sent.slice(built))).toEqual(KEY_X);
+
+      mounted.controller.noteTextField(
+        field({
+          text: "zax",
+          appliedSeq: xRead,
+          sampleSeq: nextSample(),
+          ...sampled,
+        }),
+      );
+
+      expect(pageFrames(mounted.sent.slice(built))).toEqual(KEY_X);
+      expect(timesTold(mounted.fieldConflicts)).toBe(1);
+    },
+  );
 
   it("keeps y and cuts the Backspace and z behind it when the page answers other than predicted, and tells once", () => {
     const mounted = PRESS_KINDS[0].phone();

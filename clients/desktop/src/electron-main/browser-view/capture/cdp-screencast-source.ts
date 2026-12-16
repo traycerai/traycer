@@ -67,6 +67,9 @@ export const PAINT_HOLDING_LIMIT_MS = 5_000;
 /** How long a return to drawing waits for a frame newer than the block. */
 export const RECOVERY_FENCE_MS = 1_000;
 
+// A frame pair normally takes 15–38 ms. Allow 500 ms for a busy guest before taking a fresh picture anyway.
+const LAYOUT_PROBE_LIMIT_MS = 500;
+
 /**
  * How far ahead of `Date.now()` a current stamp can read. Chromium stamps a
  * frame from the same wall clock, in this process, when it captures it, and
@@ -274,12 +277,13 @@ export class CdpScreencastSource implements NativeCaptureSource {
   private lastZoom: number | null = null;
   /** The device size frames go out at, or the wait for a new one's layout. */
   private layout: FrameLayout | null = null;
+  private layoutDeadline: NodeJS.Timeout | null = null;
   /** The newest frame's navigation generation. */
   private navigationGeneration = 0;
   /**
    * The newest frame's view and its generation; `null` before a frame. Not
    * `current` from a page zoom change, seen by a frame or by a send, or from
-   * a scroll or pinch, until a frame taken after it replaces it.
+   * a resize, scroll or pinch, until a frame taken after it replaces it.
    */
   private view: {
     readonly key: FrameView;
@@ -311,6 +315,7 @@ export class CdpScreencastSource implements NativeCaptureSource {
   private textFocusContext: number | null = null;
   /** The observer's install failed: no observation until it installs again. */
   private textFocusFailed = false;
+  private textFocusScript: string | null = null;
   /** Readiness goes out before the first frame, once the install is sent. */
   private awaitingTextFocusReadiness = false;
   /** The session the screencast runs on, once attached. */
@@ -430,6 +435,7 @@ export class CdpScreencastSource implements NativeCaptureSource {
   stop(): void {
     if (this.stopped) return;
     this.stopped = true;
+    this.cancelLayoutDeadline();
     this.endRecovery();
     this.endPreStep();
     this.liftFence();
@@ -466,6 +472,7 @@ export class CdpScreencastSource implements NativeCaptureSource {
   private openEvents(): void {
     const sessions = this.sessions;
     this.events = null;
+    this.textFocusScript = null;
     this.clearTextFocus();
     this.eventsOpens += 1;
     const open = this.eventsOpens;
@@ -515,19 +522,17 @@ export class CdpScreencastSource implements NativeCaptureSource {
     const reporter = this.textFocusReporter;
     if (reporter === null) return;
     this.textFocusFailed = false;
-    void Promise.all([
+    // Even if the binding fails first, learn which script the retry must replace.
+    void Promise.allSettled([
       sessions.send(sessionId, "Runtime.addBinding", {
         name: BROWSER_DOCUMENT_SCOPE_BINDING,
         executionContextName: BROWSER_DOCUMENT_OBSERVER_WORLD,
       }),
       sessions.send(sessionId, "Runtime.enable", {}),
-      sessions.send(sessionId, "Page.addScriptToEvaluateOnNewDocument", {
-        source: BROWSER_DOCUMENT_OBSERVER_SOURCE,
-        worldName: BROWSER_DOCUMENT_OBSERVER_WORLD,
-        runImmediately: true,
-      }),
-    ]).catch(() => {
+      this.installFocusScript(sessions, sessionId),
+    ]).then((results) => {
       if (this.events !== sessionId || this.stopped) return;
+      if (results.every((result) => result.status === "fulfilled")) return;
       this.textFocusFailed = true;
       this.clearTextFocus();
     });
@@ -535,6 +540,37 @@ export class CdpScreencastSource implements NativeCaptureSource {
     this.awaitingTextFocusReadiness = false;
     reporter.ready(true);
     this.startScreencast();
+  }
+
+  private async installFocusScript(
+    sessions: CaptureSessions,
+    sessionId: string,
+  ): Promise<void> {
+    // Re-run in the current document once its binding works, without adding
+    // a second copy to every future document on this events session.
+    if (this.textFocusScript !== null) {
+      await sessions.send(
+        sessionId,
+        "Page.removeScriptToEvaluateOnNewDocument",
+        {
+          identifier: this.textFocusScript,
+        },
+      );
+      if (this.events !== sessionId || this.stopped) return;
+      this.textFocusScript = null;
+    }
+    const script = await sessions.send(
+      sessionId,
+      "Page.addScriptToEvaluateOnNewDocument",
+      {
+        source: BROWSER_DOCUMENT_OBSERVER_SOURCE,
+        worldName: BROWSER_DOCUMENT_OBSERVER_WORLD,
+        runImmediately: true,
+      },
+    );
+    if (this.events !== sessionId || this.stopped) return;
+    if (isRecord(script) && typeof script.identifier === "string")
+      this.textFocusScript = script.identifier;
   }
 
   private clearTextFocus(): void {
@@ -1137,6 +1173,8 @@ export class CdpScreencastSource implements NativeCaptureSource {
       this.layout = { kind: "shown", size: device };
       return false;
     }
+    // A press can still be queued against the old picture when the guest resizes.
+    if (this.view !== null) this.view = { ...this.view, current: false };
     this.probeLayout(device);
     return true;
   }
@@ -1156,6 +1194,10 @@ export class CdpScreencastSource implements NativeCaptureSource {
       priorFence: held?.kind === "probing" ? held.priorFence : this.fence,
     };
     this.layout = probe;
+    // A newer size can repeat the probe, but cannot extend the hold.
+    this.layoutDeadline ??= setTimeout(() => {
+      if (this.endProbe()) this.replaceCast();
+    }, LAYOUT_PROBE_LIMIT_MS);
     const sessions = this.sessions;
     const events = this.events;
     const unanswered = (): void => {
@@ -1184,7 +1226,7 @@ export class CdpScreencastSource implements NativeCaptureSource {
    * paint, or failed; one already ended is ignored.
    */
   private layoutCommitted(probe: LayoutProbe, painted: boolean): void {
-    if (this.stopped || this.layout !== probe) return;
+    if (this.layout !== probe || this.layoutDeadline === null) return;
     // The viewport moved again while the guest drew: wait for that layout.
     if (!sameViewportSize(probe.latest, probe.size)) {
       this.probeLayout(probe.latest);
@@ -1198,6 +1240,11 @@ export class CdpScreencastSource implements NativeCaptureSource {
     if (this.endProbe()) this.replaceCast();
   }
 
+  private cancelLayoutDeadline(): void {
+    if (this.layoutDeadline !== null) clearTimeout(this.layoutDeadline);
+    this.layoutDeadline = null;
+  }
+
   /**
    * Lifts the outstanding probe's hold, if there is one: the next cast
    * session starts from a repaint, and its first frame is a new view. The
@@ -1209,11 +1256,11 @@ export class CdpScreencastSource implements NativeCaptureSource {
    * the old document again.
    */
   private endProbe(): boolean {
+    this.cancelLayoutDeadline();
     const layout = this.layout;
     if (layout?.kind !== "probing" || this.navigationHolds(layout))
       return false;
     this.layout = { kind: "fresh" };
-    if (this.view !== null) this.view = { ...this.view, current: false };
     return true;
   }
 
@@ -1268,12 +1315,12 @@ type FrameLayout =
   | LayoutProbe
   | { readonly kind: "fresh" };
 
-/**
- * Resolves after the guest's second animation frame from now, with whether
- * its document has shown a first paint.
- */
-const LAYOUT_COMMIT_PROBE =
-  'new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(() => resolve(performance.getEntriesByType("paint").length > 0))))';
+/** A hidden guest can stop receiving animation frames even while its debugger answers. */
+const LAYOUT_COMMIT_PROBE = `new Promise((resolve) => {
+  const done = () => resolve(performance.getEntriesByType("paint").length > 0);
+  if (document.hidden) done();
+  else requestAnimationFrame(() => requestAnimationFrame(done));
+})`;
 
 /** Whether a `Runtime.evaluate` answer's value is `true`. */
 function readEvaluatedTrue(answer: unknown): boolean {

@@ -1,3 +1,4 @@
+import { runInNewContext } from "node:vm";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { BrowserViewDebugger } from "../../browser-view-port";
 import type { BrowserDebugLease } from "../../debug/browser-debug-session";
@@ -69,6 +70,7 @@ class FakeDebugger implements BrowserViewDebugger {
   readonly evaluateValues: boolean[] = [];
   /** Methods that answer with an error, once `enableGate` lets them answer. */
   readonly refused = new Set<string>();
+  private scriptsAdded = 0;
   attachCalls = 0;
   failAttachAt: number | null = null;
   attached = true;
@@ -133,6 +135,10 @@ class FakeDebugger implements BrowserViewDebugger {
       await this.enableGate;
     }
     if (this.refused.has(method)) throw new Error(`${method} refused`);
+    if (method === "Page.addScriptToEvaluateOnNewDocument") {
+      this.scriptsAdded += 1;
+      return { identifier: `script-${String(this.scriptsAdded)}` };
+    }
     if (method === "Runtime.evaluate") {
       const evaluateGate = this.evaluateGates.shift();
       if (evaluateGate !== undefined) await evaluateGate;
@@ -3200,6 +3206,136 @@ describe("CdpScreencastSource", () => {
       expect(h.views).toEqual([0]);
       h.source.stop();
     });
+
+    it("retires the newest view at the first frame of another size, not at the probe's end, and names the repainted frame a new view", async () => {
+      const h = await showing800x500({});
+      const probe = gate();
+      h.debuggerPort.evaluateGates.push(probe.promise);
+      expect(h.source.newestViewGeneration()).toBe(0);
+
+      h.frameShowing(9.91, GROWN);
+      expect(h.source.newestViewGeneration()).toBeNull();
+
+      probe.open();
+      await h.debuggerPort.waitForStarts(2);
+      expect(h.source.newestViewGeneration()).toBeNull();
+      h.frameShowing(9.92, GROWN);
+      expect(h.views).toEqual([0, 1]);
+      expect(h.source.newestViewGeneration()).toBe(1);
+      h.source.stop();
+    });
+
+    it("gives up on a probe that answers nothing within 500 ms: the cast is replaced once, the repaint's first frame goes out, and the late answer lifts no later probe", async () => {
+      const h = await showing800x500({});
+      const first = gate();
+      const second = gate();
+      h.debuggerPort.evaluateGates.push(first.promise, second.promise);
+      h.debuggerPort.evaluateValues.push(true);
+      const held = h.debuggerPort.cast();
+
+      h.frameShowing(9.91, GROWN);
+      await vi.advanceTimersByTimeAsync(499);
+      expect(h.debuggerPort.startsSent()).toBe(1);
+      expect(h.invalidations).toEqual([]);
+
+      await vi.advanceTimersByTimeAsync(1);
+      // Only the held probe is still unanswered once the replacement started.
+      await h.debuggerPort.until(() => h.debuggerPort.pending() === 1);
+      expect(h.debuggerPort.startsSent()).toBe(2);
+      expect(h.debuggerPort.sessions).toHaveLength(4);
+      expect(h.invalidations).toHaveLength(1);
+      h.frameOn(held, 9.92);
+      expect(h.frames).toHaveLength(1);
+      h.frameShowing(9.93, GROWN);
+      expect(h.frames.map((frame) => frame.height)).toEqual([500, 600]);
+      expect(h.views).toEqual([0, 1]);
+
+      // The next size change probes anew; the first probe's late answer is
+      // not its answer.
+      h.frameShowing(9.94, { deviceWidth: 700, deviceHeight: 600 });
+      expect(evaluates(h)).toHaveLength(2);
+      first.open();
+      await h.debuggerPort.until(() => h.debuggerPort.pending() === 1);
+      await vi.advanceTimersByTimeAsync(0);
+      expect(h.debuggerPort.startsSent()).toBe(2);
+      expect(h.debuggerPort.sessions).toHaveLength(4);
+      expect(h.invalidations).toHaveLength(1);
+      h.frameShowing(9.95, { deviceWidth: 700, deviceHeight: 600 });
+      expect(h.frames).toHaveLength(2);
+
+      second.open();
+      await h.debuggerPort.waitForStarts(3);
+      h.frameShowing(9.96, { deviceWidth: 700, deviceHeight: 600 });
+      expect(h.frames.map((frame) => frame.width)).toEqual([800, 800, 700]);
+      h.source.stop();
+    });
+
+    it("bounds the whole hold at 500 ms from its start: a re-probe for a newer size does not restart the timer", async () => {
+      const h = await showing800x500({});
+      const first = gate();
+      const second = gate();
+      h.debuggerPort.evaluateGates.push(first.promise, second.promise);
+
+      h.frameShowing(9.91, GROWN);
+      await vi.advanceTimersByTimeAsync(200);
+      h.frameShowing(9.92, { deviceWidth: 700, deviceHeight: 600 });
+      await vi.advanceTimersByTimeAsync(200);
+      first.open();
+      await h.debuggerPort.until(() => evaluates(h).length === 2);
+      await vi.advanceTimersByTimeAsync(99);
+      expect(h.debuggerPort.startsSent()).toBe(1);
+
+      await vi.advanceTimersByTimeAsync(1);
+      // Only the held re-probe is still unanswered once the replacement started.
+      await h.debuggerPort.until(() => h.debuggerPort.pending() === 1);
+      expect(h.debuggerPort.startsSent()).toBe(2);
+      expect(h.invalidations).toHaveLength(1);
+      h.source.stop();
+    });
+
+    it("cancels the probe's timeout when the capture stops", async () => {
+      const h = await showing800x500({});
+      const probe = gate();
+      h.debuggerPort.evaluateGates.push(probe.promise);
+      h.frameShowing(9.91, GROWN);
+      h.source.stop();
+      const attachedAtStop = attaches(h);
+
+      await vi.advanceTimersByTimeAsync(1_000);
+
+      expect(attaches(h)).toBe(attachedAtStop);
+      expect(h.invalidations).toEqual([]);
+    });
+
+    it("answers the probe at once from a hidden document with its paint state, asking for no animation frame", async () => {
+      const h = await showing800x500({});
+      const probe = gate();
+      h.debuggerPort.evaluateGates.push(probe.promise);
+      h.frameShowing(9.91, GROWN);
+      const expression = evaluates(h)[0]?.params.expression;
+      if (typeof expression !== "string") throw new Error("no probe sent");
+
+      // Each frame callback runs at once, so every expression settles.
+      const frames = vi.fn();
+      const run = (hidden: boolean, painted: boolean): unknown =>
+        runInNewContext(expression, {
+          document: { hidden },
+          performance: { getEntriesByType: () => (painted ? [{}] : []) },
+          requestAnimationFrame: (callback: (time: number) => void) => {
+            frames();
+            callback(0);
+            return 0;
+          },
+        });
+      const hiddenPainted = run(true, true);
+      const hiddenUnpainted = run(true, false);
+      expect(frames).not.toHaveBeenCalled();
+      await expect(hiddenPainted).resolves.toBe(true);
+      await expect(hiddenUnpainted).resolves.toBe(false);
+      await expect(run(false, true)).resolves.toBe(true);
+      expect(frames).toHaveBeenCalledTimes(2);
+      h.source.stop();
+    });
   });
 
   it("releases its debugger lease, draw hold, and listeners on stop", async () => {
@@ -3279,5 +3415,164 @@ describe("CdpScreencastSource", () => {
     expect(observed).toBe(1);
     expect(h.failures).toEqual([]);
     h.source.stop();
+  });
+
+  it("does not let a probe's answer after its timeout mark the document painted: a recent commit's fence stays up", async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date(10_000));
+    const h = setup({
+      navigation: {
+        outstanding: 0,
+        committedAtMs: performance.now() - (PAINT_HOLDING_LIMIT_MS - 1_000),
+      },
+    });
+    const probe = gate();
+    h.debuggerPort.evaluateGates.push(probe.promise);
+    h.debuggerPort.evaluateValues.push(true);
+    await h.debuggerPort.waitForStarts(1);
+    h.frame(9.98);
+    expect(h.frames).toEqual([]);
+
+    await vi.advanceTimersByTimeAsync(500);
+    await h.debuggerPort.until(() => h.debuggerPort.pending() === 1);
+    expect(h.debuggerPort.startsSent()).toBe(2);
+    h.frame(9.99);
+    h.frame(9.995);
+    expect(h.generations).toEqual([1, 2]);
+
+    probe.open();
+    await h.debuggerPort.until(() => h.debuggerPort.pending() === 0);
+    await vi.advanceTimersByTimeAsync(0);
+    h.frame(10);
+    expect(h.generations).toEqual([1, 2, 3]);
+    expect(h.source.settledNavigationGeneration()).toBeNull();
+    h.source.stop();
+  });
+
+  describe("the focus observer's install", () => {
+    const INSTALL_METHODS: ReadonlySet<string> = new Set([
+      "Runtime.addBinding",
+      "Page.addScriptToEvaluateOnNewDocument",
+      "Page.removeScriptToEvaluateOnNewDocument",
+    ]);
+
+    function installed() {
+      vi.useFakeTimers();
+      return setup({ textFocusReady: () => undefined });
+    }
+
+    function sent(
+      h: { readonly debuggerPort: FakeDebugger },
+      method: string,
+    ): FakeDebugger["commands"] {
+      return h.debuggerPort.commands.filter(
+        (command) => command.method === method,
+      );
+    }
+
+    async function idle(h: {
+      readonly debuggerPort: FakeDebugger;
+    }): Promise<void> {
+      await h.debuggerPort.until(() => h.debuggerPort.pending() === 0);
+      await vi.advanceTimersByTimeAsync(0);
+    }
+
+    const ADD = "Page.addScriptToEvaluateOnNewDocument";
+    const REMOVE = "Page.removeScriptToEvaluateOnNewDocument";
+
+    it("removes the first install's script by its identifier before the commit's retry adds one that observes the current document, when only the binding failed", async () => {
+      const h = installed();
+      h.debuggerPort.refused.add("Runtime.addBinding");
+      await waitForScreencastStarts(h.debuggerPort, undefined);
+      await h.settle();
+      await idle(h);
+      expect(sent(h, ADD)).toHaveLength(1);
+      expect(sent(h, REMOVE)).toEqual([]);
+
+      h.debuggerPort.refused.delete("Runtime.addBinding");
+      h.navigate("commit");
+      await h.debuggerPort.until(() => sent(h, ADD).length === 2);
+      await idle(h);
+
+      const commands = h.debuggerPort.commands.filter((command) =>
+        INSTALL_METHODS.has(command.method),
+      );
+      const removed = commands.findIndex(
+        (command) => command.method === REMOVE,
+      );
+      const added = commands.findLastIndex((command) => command.method === ADD);
+      expect(removed).toBeGreaterThan(0);
+      expect(removed).toBeLessThan(added);
+      expect(commands[removed]).toMatchObject({
+        sessionId: h.debuggerPort.events(),
+        params: { identifier: "script-1" },
+      });
+      expect(commands[added]?.params).toMatchObject({ runImmediately: true });
+      expect(sent(h, "Runtime.addBinding")).toHaveLength(2);
+      expect(h.failures).toEqual([]);
+      h.source.stop();
+    });
+
+    it("adds the script again, removing none, when the first install's script failed", async () => {
+      const h = installed();
+      h.debuggerPort.refused.add(ADD);
+      await waitForScreencastStarts(h.debuggerPort, undefined);
+      await h.settle();
+      await idle(h);
+
+      h.debuggerPort.refused.delete(ADD);
+      h.navigate("commit");
+      await h.debuggerPort.until(() => sent(h, ADD).length === 2);
+      await idle(h);
+
+      expect(sent(h, REMOVE)).toEqual([]);
+      expect(sent(h, ADD)[1]?.params).toMatchObject({ runImmediately: true });
+      h.source.stop();
+    });
+
+    it("adds no second script when the first one's removal fails", async () => {
+      const h = installed();
+      h.debuggerPort.refused.add("Runtime.addBinding");
+      await waitForScreencastStarts(h.debuggerPort, undefined);
+      await h.settle();
+      await idle(h);
+
+      h.debuggerPort.refused.delete("Runtime.addBinding");
+      h.debuggerPort.refused.add(REMOVE);
+      h.navigate("commit");
+      await idle(h);
+
+      expect(sent(h, REMOVE)).toHaveLength(1);
+      expect(sent(h, ADD)).toHaveLength(1);
+      expect(h.failures).toEqual([]);
+      h.source.stop();
+    });
+
+    it("never removes a script on a session a renewal replaced", async () => {
+      const h = installed();
+      h.debuggerPort.refused.add("Runtime.addBinding");
+      await waitForScreencastStarts(h.debuggerPort, undefined);
+      await h.settle();
+      await idle(h);
+      const before = h.debuggerPort.events();
+
+      h.renew();
+      await h.debuggerPort.until(() => sent(h, ADD).length === 2);
+      await idle(h);
+      expect(sent(h, REMOVE)).toEqual([]);
+      expect(sent(h, ADD)[1]?.sessionId).toBe(h.debuggerPort.events());
+      expect(h.debuggerPort.events()).not.toBe(before);
+
+      h.debuggerPort.refused.delete("Runtime.addBinding");
+      h.navigate("commit");
+      await idle(h);
+
+      expect(sent(h, REMOVE)).toHaveLength(1);
+      expect(sent(h, REMOVE)[0]).toMatchObject({
+        sessionId: h.debuggerPort.events(),
+        params: { identifier: "script-2" },
+      });
+      h.source.stop();
+    });
   });
 });
