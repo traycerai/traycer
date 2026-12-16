@@ -207,7 +207,11 @@ function PrQueueRow(
     [item.detailsUrl, onOpenDetails],
   );
   return (
+    // Named by its headline, so a screen reader moving between the rows'
+    // Send to buttons, which all name the same recipient, knows which is which.
     <div
+      role="group"
+      aria-label={text.headline}
       className="flex min-w-0 items-center gap-3 px-3 py-2.5 transition-colors not-first:border-t not-first:border-border/30 hover:bg-foreground/[0.02]"
       data-testid="pr-detail-queue-row"
       data-kind={item.kind}

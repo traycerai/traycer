@@ -111,66 +111,40 @@ describe("PrDetailQueue", () => {
     expect(screen.queryByLabelText("Open on GitHub")).toBeNull();
   });
 
-  it("sends each row's own item to the recipient it names, or lets the arrow pick another", () => {
-    const first = item({ key: "check:a", kind: "check-failure", actor: null });
+  it("sends the row's own item to the recipient it names, and names the row by its headline", () => {
+    const first = item({
+      key: "check:a",
+      kind: "check-failure",
+      title: "Run Pre-commit / pre-commit (pull_request)",
+      actor: null,
+    });
     const second = item({ key: "review:b" });
-    const designer = bot("bot-2", "Designer");
     const sent: [string, string][] = [];
     render(
       <PrDetailQueue
         queue={queue({ items: [first, second] })}
         epicId="epic-1"
-        recipients={{
-          recipients: [RELEASE_HELPER, designer],
-          sendTo: RELEASE_HELPER,
-        }}
+        recipients={{ recipients: [RELEASE_HELPER], sendTo: RELEASE_HELPER }}
         onSendItem={(each, chatId) => sent.push([each.key, chatId])}
         onSendItemToNewBot={() => undefined}
         onOpenDetails={() => undefined}
       />,
     );
 
-    const [, secondRow] = screen.getAllByTestId("pr-detail-queue-row");
+    // Both rows' buttons read "Send to Release helper"; the row's name is what
+    // tells them apart.
     fireEvent.click(
-      within(secondRow).getByRole("button", {
-        name: /Send to\s*Release helper/u,
+      within(
+        screen.getByRole("group", { name: "Actionable comments posted: 1" }),
+      ).getByRole("button", { name: /Send to\s*Release helper/u }),
+    );
+
+    expect(sent).toEqual([["review:b", "bot-1"]]);
+    expect(
+      screen.getByRole("group", {
+        name: "Run Pre-commit / pre-commit (pull_request)",
       }),
-    );
-    fireEvent.pointerDown(
-      within(screen.getAllByTestId("pr-detail-queue-row")[0]).getByRole(
-        "button",
-        { name: "Choose who to send to" },
-      ),
-      { button: 0, ctrlKey: false },
-    );
-    fireEvent.click(screen.getByRole("menuitem", { name: /Designer/u }));
-
-    expect(sent).toEqual([
-      ["review:b", "bot-1"],
-      ["check:a", "bot-2"],
-    ]);
-  });
-
-  it("reads New bot on every row when the task has no recipient, and asks for a new bot with that row's item", () => {
-    const first = item({ key: "check:a", kind: "check-failure", actor: null });
-    const second = item({ key: "review:b" });
-    const askedFor: string[] = [];
-    render(
-      <PrDetailQueue
-        queue={queue({ items: [first, second] })}
-        epicId="epic-1"
-        recipients={{ recipients: [], sendTo: null }}
-        onSendItem={() => undefined}
-        onSendItemToNewBot={(each) => askedFor.push(each.key)}
-        onOpenDetails={() => undefined}
-      />,
-    );
-
-    const newBotButtons = screen.getAllByRole("button", { name: "New bot" });
-    expect(newBotButtons).toHaveLength(2);
-    fireEvent.click(newBotButtons[1]);
-
-    expect(askedFor).toEqual(["review:b"]);
+    ).toBeTruthy();
   });
 
   it("still renders the calm state with no caveat and no rows", () => {

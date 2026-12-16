@@ -31,6 +31,7 @@ import {
   coolAllEpics,
 } from "@/components/layout/tabs/side-strip/__tests__/warm-epic-fixture";
 import { warmTask } from "@/components/task-bots/__tests__/chat-mark-fixture";
+import { tooltipTextFor } from "@/components/ui/__tests__/tooltip-probe";
 import { MarkTask } from "@/components/task-bots/__tests__/mark-task";
 import { useLastFocusedChatStore } from "@/stores/chat/last-focused-chat-store";
 import { useNewConversationModalOpenStore } from "@/stores/epics/new-conversation-modal-open-store";
@@ -342,7 +343,11 @@ const CHANGES_REQUESTED_REVIEW: PrActivitySection["items"][number] = {
  * alone is the job name, which a reusable workflow reports identically for
  * every job it runs.
  */
-const FAILING_CHECK_QUOTE = "check Run Pre-commit / pre-commit (pull_request)";
+const FAILING_CHECK_NAME = "Run Pre-commit / pre-commit (pull_request)";
+const FAILING_CHECK_QUOTE = `check ${FAILING_CHECK_NAME}`;
+
+/** What the two attention rows say they are about, in the order they list. */
+const QUEUE_ROW_HEADLINES = [FAILING_CHECK_NAME, CHANGES_REQUESTED_REVIEW.body];
 
 function ownedBy(chat: ChatProjection): PrOwnerRef {
   return { ownerId: chat.id, ownerKind: "chat" };
@@ -354,8 +359,12 @@ function draftText(epicId: string, chat: ChatProjection): string {
   );
 }
 
+/**
+ * An attention row, found by its headline: every row's Send to button names
+ * the same recipient, so the row's name is the only way to tell them apart.
+ */
 function queueRow(index: number): HTMLElement {
-  return screen.getAllByTestId("pr-detail-queue-row")[index];
+  return screen.getByRole("group", { name: QUEUE_ROW_HEADLINES[index] });
 }
 
 /** A Send to button's main part: "Send to", the recipient's mark, its name. */
@@ -1108,6 +1117,33 @@ describe("PrDetailBody", () => {
       ).toBeTruthy();
     });
 
+    it("keeps naming the recipient a row's main part sent to, after another bot's message box is used", async () => {
+      const epicId = "epic-send-main-part";
+      useLastFocusedChatStore.getState().recordFocusedChat(epicId, DESIGNER.id);
+      await openPullRequest({
+        epicId,
+        chats: [RELEASE_HELPER, DESIGNER],
+        owners: [],
+      });
+
+      fireEvent.click(
+        within(queueRow(0)).getByRole("button", {
+          name: sendToButtonName("Designer"),
+        }),
+      );
+      act(() => {
+        useLastFocusedChatStore
+          .getState()
+          .recordFocusedChat(epicId, RELEASE_HELPER.id);
+      });
+
+      expect(
+        within(queueRow(1)).getByRole("button", {
+          name: sendToButtonName("Designer"),
+        }),
+      ).toBeTruthy();
+    });
+
     it("stops naming a picked recipient once it is archived", async () => {
       // The pick is kept as an id and read back through the task's
       // recipients, so a chat that leaves them cannot stay the target.
@@ -1153,7 +1189,9 @@ describe("PrDetailBody", () => {
         owners: [ownedBy(TEST_FIXER)],
       });
 
-      fireEvent.click(screen.getAllByRole("button", { name: "New bot" })[0]);
+      fireEvent.click(
+        within(queueRow(1)).getByRole("button", { name: "New bot" }),
+      );
 
       expect(useNewConversationModalOpenStore.getState().request).toEqual({
         epicId,
@@ -1162,12 +1200,13 @@ describe("PrDetailBody", () => {
         parentId: null,
         hostId: null,
       });
-      expect(
-        JSON.stringify(
-          useNewConversationModalStore.getState().draftPatchesByEpicId[epicId]
-            ?.content,
-        ),
-      ).toContain(FAILING_CHECK_QUOTE);
+      // The second row's own item, not the first row's.
+      const draft = JSON.stringify(
+        useNewConversationModalStore.getState().draftPatchesByEpicId[epicId]
+          ?.content,
+      );
+      expect(draft).toContain(CHANGES_REQUESTED_REVIEW.body);
+      expect(draft).not.toContain(FAILING_CHECK_QUOTE);
       expect(tileNavigationMock.openTile).not.toHaveBeenCalled();
     });
 
@@ -1179,11 +1218,15 @@ describe("PrDetailBody", () => {
         owners: [ownedBy(DESIGNER)],
       });
 
-      fireEvent.click(
-        screen.getByRole("button", {
-          name: "Quote the description to Designer",
-        }),
+      const quoteDescription = screen.getByRole("button", {
+        name: "Quote the description to Designer",
+      });
+      // The chat stays closed, so the hover hint is where a sighted person
+      // learns which bot the quote went to.
+      expect(tooltipTextFor(quoteDescription)).toBe(
+        "Quote the description to Designer",
       );
+      fireEvent.click(quoteDescription);
       fireEvent.click(screen.getByRole("tab", { name: /Feedback/ }));
       fireEvent.click(
         screen.getByRole("button", {
@@ -1191,9 +1234,11 @@ describe("PrDetailBody", () => {
         }),
       );
       fireEvent.click(screen.getByRole("tab", { name: /Files/ }));
-      fireEvent.click(
-        screen.getByRole("button", { name: "Quote src/app.ts to Designer" }),
-      );
+      const quoteFile = screen.getByRole("button", {
+        name: "Quote src/app.ts to Designer",
+      });
+      expect(tooltipTextFor(quoteFile)).toBe("Quote src/app.ts to Designer");
+      fireEvent.click(quoteFile);
 
       const draft = draftText(epicId, DESIGNER);
       expect(draft).toContain("Some description");

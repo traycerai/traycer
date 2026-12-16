@@ -194,21 +194,32 @@ export function PrDetailFilesChanged(props: {
   );
 }
 
-/** Row-level quote affordance; revealed on hover, always reachable by keyboard. */
+/**
+ * Row-level quote affordance; revealed on hover, always reachable by keyboard.
+ * The tooltip names the recipient, since a quote leaves its chat closed.
+ */
 function PrFileQuoteButton(props: {
   readonly file: PrChangedFile;
   readonly quoteTo: PrQuoteTo<PrChangedFile>;
 }): ReactNode {
+  const label = `Quote ${props.file.path} to ${props.quoteTo.recipientTitle}`;
   return (
-    <button
-      type="button"
-      onClick={() => props.quoteTo.quote(props.file)}
-      aria-label={`Quote ${props.file.path} to ${props.quoteTo.recipientTitle}`}
-      data-testid="pr-detail-file-quote"
-      className="shrink-0 rounded p-0.5 text-muted-foreground/0 transition-colors group-hover:text-muted-foreground hover:text-foreground focus-visible:text-foreground focus-visible:ring-1 focus-visible:ring-ring focus-visible:outline-none"
+    <TooltipWrapper
+      label={label}
+      side="top"
+      sideOffset={undefined}
+      align={undefined}
     >
-      <TextQuote className="size-3" aria-hidden />
-    </button>
+      <button
+        type="button"
+        onClick={() => props.quoteTo.quote(props.file)}
+        aria-label={label}
+        data-testid="pr-detail-file-quote"
+        className="shrink-0 rounded p-0.5 text-muted-foreground/0 transition-colors group-hover:text-muted-foreground hover:text-foreground focus-visible:text-foreground focus-visible:ring-1 focus-visible:ring-ring focus-visible:outline-none"
+      >
+        <TextQuote className="size-3" aria-hidden />
+      </button>
+    </TooltipWrapper>
   );
 }
 

@@ -1,6 +1,6 @@
 /**
  * Session-only per-PR view state for the full-view tile: which tab is open and
- * which chat the person chose for its Send to and quote buttons.
+ * the chat the person last sent one of the PR's items to.
  *
  * Keyed by the PR's own GitHub coordinates, NOT by tile `instanceId`. The tile
  * ref is a pure coordinate identity that dedupes and reopens the same tile

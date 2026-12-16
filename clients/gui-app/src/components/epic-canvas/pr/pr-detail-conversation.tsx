@@ -624,7 +624,9 @@ function PrCardBody(props: {
 /**
  * Hover-revealed on pointer, always present for keyboard and screen readers.
  * With no recipient in the task it is disabled rather than hidden - a missing
- * button reads as "this cannot be quoted".
+ * button reads as "this cannot be quoted". The tooltip names the recipient,
+ * since a quote leaves its chat closed and nothing else on the tab says where
+ * it went.
  */
 function PrQuoteAction<Fact>(props: {
   /** What the label says is quoted: "the description". */
@@ -634,26 +636,33 @@ function PrQuoteAction<Fact>(props: {
   readonly testId: string;
 }): ReactNode {
   const { quoteTo } = props;
+  const label =
+    quoteTo === null
+      ? `Quote ${props.quoted}`
+      : `Quote ${props.quoted} to ${quoteTo.recipientTitle}`;
   return (
-    <button
-      type="button"
-      onClick={quoteTo === null ? undefined : () => quoteTo.quote(props.fact)}
-      disabled={quoteTo === null}
-      aria-label={
-        quoteTo === null
-          ? `Quote ${props.quoted}`
-          : `Quote ${props.quoted} to ${quoteTo.recipientTitle}`
-      }
-      data-testid={props.testId}
-      className={cn(
-        "shrink-0 rounded p-1 text-muted-foreground/0 transition-colors",
-        "group-hover/header:text-muted-foreground hover:text-foreground",
-        "focus-visible:text-foreground focus-visible:ring-1 focus-visible:ring-ring focus-visible:outline-none",
-        "disabled:pointer-events-none disabled:opacity-50",
-      )}
+    <TooltipWrapper
+      label={label}
+      side="top"
+      sideOffset={undefined}
+      align={undefined}
     >
-      <TextQuote className="size-3.5" aria-hidden />
-    </button>
+      <button
+        type="button"
+        onClick={quoteTo === null ? undefined : () => quoteTo.quote(props.fact)}
+        disabled={quoteTo === null}
+        aria-label={label}
+        data-testid={props.testId}
+        className={cn(
+          "shrink-0 rounded p-1 text-muted-foreground/0 transition-colors",
+          "group-hover/header:text-muted-foreground hover:text-foreground",
+          "focus-visible:text-foreground focus-visible:ring-1 focus-visible:ring-ring focus-visible:outline-none",
+          "disabled:pointer-events-none disabled:opacity-50",
+        )}
+      >
+        <TextQuote className="size-3.5" aria-hidden />
+      </button>
+    </TooltipWrapper>
   );
 }
 
