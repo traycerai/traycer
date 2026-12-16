@@ -259,6 +259,22 @@ describe("continuing a live chat", () => {
     recordNegotiatedHostMethods(PERSONAL_HOST_ID, ["chat.continueHere"]);
   });
 
+  it("updates the open host picker as destinations negotiate support for moving chats", () => {
+    resetNegotiatedManifests();
+    const ui = render(<OfflineChatMove {...args} />, { wrapper });
+    const destination = () => ui.queryByRole("button", { name: "This Mac" });
+    expect(destination()).not.toBeNull();
+    act(() => recordNegotiatedHostMethods(PERSONAL_HOST_ID, ["host.status"]));
+    expect(destination()).toBeNull();
+    expect(
+      ui.getByText("No other computers are available for this chat."),
+    ).toBeTruthy();
+    act(() =>
+      recordNegotiatedHostMethods(PERSONAL_HOST_ID, ["chat.continueHere"]),
+    );
+    expect(destination()).not.toBeNull();
+  });
+
   it("moves an offline chat without a source handshake after selecting a compatible destination", async () => {
     resetNegotiatedManifests();
     harness.directory = [

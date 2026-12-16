@@ -91,8 +91,7 @@ function continueTargetHostId(
     ) {
       return false;
     }
-    const methods = getNegotiatedHostMethods(entry.hostId);
-    return methods === null || methods.has(CONTINUE_METHOD);
+    return canReceiveChat(entry.hostId);
   });
   return target === undefined ? null : target.hostId;
 }
@@ -202,6 +201,11 @@ function sameTransferOwner(
   );
 }
 
+// A first pick can precede the destination's first handshake.
+function canReceiveChat(hostId: string): boolean {
+  return getNegotiatedHostMethods(hostId)?.has(CONTINUE_METHOD) !== false;
+}
+
 function moveCandidate(
   source: HostDirectoryEntry,
   target: HostDirectoryEntry,
@@ -217,13 +221,28 @@ function moveCandidate(
 export function useOfflineMoveTargets(sourceHostId: string) {
   const source = useHostDirectoryEntry(sourceHostId);
   const directory = useHostDirectoryList();
+  const entries = directory.data ?? NO_ENTRIES;
+  // One flag per directory row keeps the snapshot stable across unrelated handshakes.
+  const readSupport = useCallback(
+    () =>
+      entries
+        .map((entry) => (canReceiveChat(entry.hostId) ? "1" : "0"))
+        .join(""),
+    [entries],
+  );
+  const support = useSyncExternalStore(
+    subscribeNegotiatedManifests,
+    readSupport,
+    readSupport,
+  );
   return {
     loading: directory.isLoading,
     targets:
       source === null
         ? []
-        : (directory.data ?? NO_ENTRIES).filter((target) =>
-            moveCandidate(source, target),
+        : entries.filter(
+            (target, index) =>
+              support[index] === "1" && moveCandidate(source, target),
           ),
   };
 }
@@ -252,11 +271,7 @@ export function useLiveChatContinueHere(args: {
       !moveCandidate(source, target)
     )
       return null;
-    // A first pick can precede the destination's first handshake.
-    const methods = getNegotiatedHostMethods(target.hostId);
-    return methods === null || methods.has(CONTINUE_METHOD)
-      ? target.hostId
-      : null;
+    return canReceiveChat(target.hostId) ? target.hostId : null;
   }, [args.sourceHostId, args.offline, source, target]);
   const targetHostId = useSyncExternalStore(
     subscribeNegotiatedManifests,
