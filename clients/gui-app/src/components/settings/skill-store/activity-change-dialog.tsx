@@ -8,6 +8,7 @@ import {
   DialogFooter,
   DialogTitle,
 } from "@/components/ui/dialog";
+import { useSkillVersionQuery } from "@/hooks/skill-store/use-skill-store-reads";
 import { useCompactRelativeTime } from "@/lib/relative-time";
 import {
   activityAuthors,
@@ -17,9 +18,10 @@ import {
 } from "@/lib/skill-store/skill-activity";
 import type { ActivitySkill } from "@/lib/skill-store/skill-store-answers";
 import { READ_CHANGE_FAILED } from "./skill-dialog-words";
+import { SkillFilesTab } from "./skill-files-tab";
 import type { OpenOverList } from "./skill-open-selection";
 import { useComparedChange } from "./skill-version-change";
-import { SkillVersionComparison } from "./skill-version-comparison";
+import { MovedChips, SkillVersionComparison } from "./skill-version-comparison";
 
 /**
  * A skill as it was at the start of the period beside the skill now: one
@@ -36,17 +38,6 @@ export function ActivityChangeDialog(props: {
 }): ReactNode {
   const { skill, opens } = props;
   const age = useCompactRelativeTime(skill.changes[0].at);
-  const earliest = skill.changes[skill.changes.length - 1];
-  // Nothing in use here now is a removal only when the period ended with one.
-  // A skill that only stopped applying here keeps its text, so it is compared
-  // with itself and nothing reads as removed.
-  const compared = useComparedChange({
-    environmentId: props.environmentId,
-    skillId: skill.skillId,
-    beforeVersion: earliest.before,
-    afterVersion: skill.now ?? (endsRemoved(skill) ? null : earliest.before),
-    keepPlaces: false,
-  });
   return (
     <Dialog
       open
@@ -82,15 +73,10 @@ export function ActivityChangeDialog(props: {
           </DialogClose>
         </div>
         <div className="flex min-h-0 flex-1 flex-col px-4 pb-4">
-          <SkillVersionComparison
+          <PeriodBody
             environmentId={props.environmentId}
             skill={skill}
-            compared={compared}
-            headings={{ before: props.period.then, after: "Now" }}
-            movedAs="chips"
-            readFailed={READ_CHANGE_FAILED}
-            action={null}
-            onDrawn={undefined}
+            then={props.period.then}
           />
         </div>
         <DialogFooter className="flex-row items-center justify-end">
@@ -112,5 +98,101 @@ export function ActivityChangeDialog(props: {
         </DialogFooter>
       </DialogContent>
     </Dialog>
+  );
+}
+
+/**
+ * What View shows under its header. Nothing in use here now is a removal
+ * only when the period ended with one. A skill that only stopped applying
+ * here shows where it applied and its text at the start of the period, and
+ * nothing when it did not apply here then either.
+ */
+function PeriodBody(props: {
+  readonly environmentId: string;
+  readonly skill: ActivitySkill;
+  readonly then: string;
+}): ReactNode {
+  const { skill } = props;
+  const before = skill.changes[skill.changes.length - 1].before;
+  if (skill.now !== null || endsRemoved(skill))
+    return (
+      <PeriodComparison
+        environmentId={props.environmentId}
+        skill={skill}
+        before={before}
+        then={props.then}
+      />
+    );
+  if (before === null) return null;
+  return (
+    <LeftHere
+      environmentId={props.environmentId}
+      skill={skill}
+      version={before}
+      then={props.then}
+    />
+  );
+}
+
+/** The skill at the start of the period beside the skill now, or beside its removal. */
+function PeriodComparison(props: {
+  readonly environmentId: string;
+  readonly skill: ActivitySkill;
+  readonly before: string | null;
+  readonly then: string;
+}): ReactNode {
+  const compared = useComparedChange({
+    environmentId: props.environmentId,
+    skillId: props.skill.skillId,
+    beforeVersion: props.before,
+    afterVersion: props.skill.now,
+    keepPlaces: false,
+  });
+  return (
+    <SkillVersionComparison
+      environmentId={props.environmentId}
+      skill={props.skill}
+      compared={compared}
+      headings={{ before: props.then, after: "Now" }}
+      movedAs="chips"
+      readFailed={READ_CHANGE_FAILED}
+      action={null}
+      onDrawn={undefined}
+    />
+  );
+}
+
+/** A skill that stopped applying here: where it applied, and its text as it was then. */
+function LeftHere(props: {
+  readonly environmentId: string;
+  readonly skill: ActivitySkill;
+  readonly version: string;
+  readonly then: string;
+}): ReactNode {
+  const version = useSkillVersionQuery(
+    props.environmentId,
+    props.skill.skillId,
+    props.version,
+  );
+  return (
+    <div className="flex min-h-0 flex-1 flex-col gap-3">
+      {version.data === undefined ? null : (
+        <MovedChips
+          from={version.data.places}
+          to={[]}
+          owner={props.skill.owner}
+        />
+      )}
+      <p className="shrink-0 text-ui-xs font-medium text-muted-foreground">
+        {props.then}
+      </p>
+      <div className="flex min-h-0 flex-1 flex-col overflow-hidden rounded-md border border-border/60">
+        <SkillFilesTab
+          environmentId={props.environmentId}
+          skillId={props.skill.skillId}
+          version={version}
+        />
+      </div>
+    </div>
   );
 }
