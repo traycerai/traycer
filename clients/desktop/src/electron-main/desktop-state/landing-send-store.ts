@@ -1408,8 +1408,11 @@ export class LandingSendStore {
    * and forgets acknowledged ones the preference file already holds or a
    * later write replaced. Restores of one row are saved in order, each merged
    * over the one before, so only the latest is put back, over nothing or over
-   * an earlier one of them; every claim stays saved. A retired account's
-   * restores are never put back.
+   * an earlier one of them; every claim stays saved. A row whose latest
+   * restore is put back keeps all its receipts until a later start finds that
+   * restore in the preference file: the put-back is queued there, and the
+   * earlier ones name what it may be put back over again if it does not land.
+   * A retired account's restores are never put back.
    */
   private reinstallSavedRestores(): void {
     const state = this.readyState();
@@ -1423,25 +1426,22 @@ export class LandingSendStore {
     );
     const byRow = new Map<string, RestoreReceipt[]>();
     for (const receipt of live) {
-      const row = JSON.stringify([
-        receipt.address.kind,
-        receipt.address.key,
-        receipt.draftId,
-      ]);
+      const row = restoreReceiptRow(receipt);
       byRow.set(row, [...(byRow.get(row) ?? []), receipt]);
     }
-    const reinstalled = new Set<RestoreReceipt>();
-    for (const saved of byRow.values()) {
+    const unsaved = new Set<string>();
+    for (const [row, saved] of byRow) {
       const latest = saved[saved.length - 1];
       const earlier = new Set(saved.slice(0, -1).map(({ editId }) => editId));
       if (
         latest !== undefined &&
         ledger.reinstallDraftRestore?.(latest, earlier) === "reinstalled"
       )
-        reinstalled.add(latest);
+        unsaved.add(row);
     }
     const kept = live.filter(
-      (receipt) => reinstalled.has(receipt) || !receipt.acknowledged,
+      (receipt) =>
+        unsaved.has(restoreReceiptRow(receipt)) || !receipt.acknowledged,
     );
     if (kept.length !== state.restoreReceipts.length && this.retirementReady())
       this.commit({ ...state, restoreReceipts: kept }, "prune");
@@ -3919,6 +3919,15 @@ function readRestoreReceipts(value: unknown): readonly RestoreReceipt[] {
     const parsed = restoreReceiptSchema.safeParse(entry);
     return parsed.success ? [parsed.data] : [];
   });
+}
+
+/** The row a restore was written to: its slot and the draft it holds. */
+function restoreReceiptRow(receipt: RestoreReceipt): string {
+  return JSON.stringify([
+    receipt.address.kind,
+    receipt.address.key,
+    receipt.draftId,
+  ]);
 }
 
 /** Keeps the newest receipts, dropping acknowledged ones before owed ones. */

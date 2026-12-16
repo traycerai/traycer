@@ -322,6 +322,36 @@ it("puts back the latest of two restores of one row over the earlier one after a
   });
 });
 
+it("puts back the latest restore of a row again after a restart that stopped before its preference write landed", async () => {
+  const draftId = await restoreRowTwice();
+  const acknowledging = await startProcess();
+  answer(acknowledging.store, {
+    kind: "acknowledge-draft-restore",
+    claim: { ...CLAIM, id: "message-1" },
+  });
+  answer(acknowledging.store, {
+    kind: "acknowledge-draft-restore",
+    claim: { ...CLAIM, id: "message-2" },
+  });
+  acknowledging.store.dispose();
+  await acknowledging.service.flush();
+  const holdEarlierRestore = (service: DesktopStateService): void => {
+    service.admitDraftAuthorEdit(editOf(draftId, "editor-1", 1, "first"));
+  };
+
+  const second = await startProcessSeeded(holdEarlierRestore);
+  expect(slotOf(second)).toMatchObject({ editId: "editor-1:2" });
+  // The process stops here: the put-back's queued preference write is never
+  // flushed, so the preference file still holds the earlier restore.
+  second.store.dispose();
+  const third = await startProcessSeeded(holdEarlierRestore);
+
+  expect(slotOf(third)).toMatchObject({
+    editId: "editor-1:2",
+    row: expect.stringContaining("second"),
+  });
+});
+
 it("keeps a sibling's later edit of the row over the saved restores at restart", async () => {
   const draftId = await restoreRowTwice();
 
