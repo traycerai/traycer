@@ -103,6 +103,11 @@ import {
   tooltipTextNear,
 } from "@/components/ui/__tests__/tooltip-probe";
 import { useKeybindingStore } from "@/stores/settings/keybinding-store";
+import {
+  labelledOrganization,
+  ownTaskLabel,
+} from "@/__tests__/organization-label-fixtures";
+import { OrganizationContext } from "@/hooks/organization/organization-context";
 import { TASK_PIN_VIEWER } from "./task-pin-host-fixture";
 import { CHAT_STORE_TEST_ENVIRONMENT } from "@/stores/chats/test-support/chat-store-test-environment";
 
@@ -763,19 +768,23 @@ function NewTaskTarget(): null {
   return null;
 }
 
+let organization = labelledOrganization();
+
 function buildRouter(initialPath: string) {
   const rootRoute = createRootRoute({
     component: () => (
       <QueryClientProvider client={queryClient}>
-        <NewTaskTarget />
-        <TooltipProvider>
-          {/* The app's own join scope and top bridge (`AppColumnFrame`), so a
+        <OrganizationContext value={organization.context}>
+          <NewTaskTarget />
+          <TooltipProvider>
+            {/* The app's own join scope and top bridge (`AppColumnFrame`), so a
               joined tab's published outline reaches the real bridge. */}
-          <SheetJoinScope>
-            <TabStrip />
-            <SheetJoinBridge edge="top" />
-          </SheetJoinScope>
-        </TooltipProvider>
+            <SheetJoinScope>
+              <TabStrip />
+              <SheetJoinBridge edge="top" />
+            </SheetJoinScope>
+          </TooltipProvider>
+        </OrganizationContext>
       </QueryClientProvider>
     ),
   });
@@ -1049,30 +1058,16 @@ const ACTIVE_SPLIT_CASES: ReadonlyArray<ActiveSplitCase> = [
 installTabSyncCoordinator({ readyPromise: Promise.resolve() });
 
 /**
- * A tab's colour as the organization projection writes it: straight onto the
- * layout. There is no client action for it any more - colour belongs to the
- * account's task appearance.
+ * A tab's colour as the account holds it: a label of that colour on the
+ * tab's task, in the view the strip reads.
  */
 function seedTabColor(ref: TabRef, color: string): void {
-  const key = `${ref.kind}:${ref.id}`;
-  const current = useTabsStore.getState().customizations?.[key];
-  useTabsStore.setState({
-    customizations: {
-      ...useTabsStore.getState().customizations,
-      [key]: {
-        color,
-        icon: current?.icon ?? null,
-        groupId: current?.groupId ?? null,
-        // Stamped, because only the account's projection writes a colour.
-        organizationOwnerId: "user-1",
-      },
-    },
-  });
-  useTabsStore.getState().repair();
+  organization.setTaskLabels(ref.id, [ownTaskLabel("Colour", color)]);
 }
 
 describe("<TabStrip />", () => {
   beforeEach(() => {
+    organization = labelledOrganization();
     queryClient = new QueryClient({
       defaultOptions: {
         queries: { retry: false },
@@ -1603,30 +1598,45 @@ describe("<TabStrip />", () => {
     expect(edge()).toBe("#ff0000");
   });
 
-  it("draws no colour from a customization the account did not write, and draws it once it is stamped", async () => {
-    const { beta } = seedTwoEpicTabs();
-    // No `organizationOwnerId`: the retired machine-local colour and icon.
-    useTabsStore.setState({
-      customizations: {
-        ...useTabsStore.getState().customizations,
-        [`epic:${beta.id}`]: { color: "#ff0000", icon: "🚀", groupId: null },
-      },
-    });
+  it("outlines a task's active tab in its first label's colour over the ordinary fill, and draws an inactive one's edge line in it", async () => {
+    const { alpha, beta } = seedTwoEpicTabs();
+    // Listed by name, so "Ant" is first whatever order they were added in.
+    for (const ref of [alpha, beta]) {
+      organization.setTaskLabels(ref.id, [
+        ownTaskLabel("Bee", "#ff0000"),
+        ownTaskLabel("Ant", "#12ab34"),
+      ]);
+    }
     render(<RouterProvider router={buildRouter("/epics/e-a/e-a")} />);
-    const tab = await screen.findByTestId("tab-epic-e-b");
+    const active = await screen.findByTestId("tab-epic-e-a");
+    const inactive = screen.getByTestId("tab-epic-e-b");
 
-    expect(within(tab).queryByTestId("tab-color-edge-line")).toBeNull();
-    expect(tab.querySelector('[data-slot="tab-custom-icon"]')).toBeNull();
-
-    act(() => {
-      seedTabColor(beta, "#ff0000");
-    });
-
+    const box = within(active).getByTestId("tab-chrome-box");
+    expect(box.style.getPropertyValue("--swatch-border")).toBe("#12ab34");
+    expect(box.style.getPropertyValue("--swatch")).toBe(
+      "var(--color-background)",
+    );
     expect(
-      within(tab)
+      within(inactive)
         .getByTestId("tab-color-edge-line")
         .style.getPropertyValue("--swatch"),
-    ).toBe("#ff0000");
+    ).toBe("#12ab34");
+  });
+
+  it("outlines a split pair's focused half in its task's first label colour", async () => {
+    seedSplitHeaderTabs();
+    organization.setTaskLabels(EPIC_A.id, [
+      ownTaskLabel("Bee", "#ff0000"),
+      ownTaskLabel("Ant", "#12ab34"),
+    ]);
+    render(<RouterProvider router={buildRouter("/epics/e-a/e-a")} />);
+    const focused = await screen.findByTestId("tab-epic-e-a");
+
+    expect(
+      within(focused)
+        .getByTestId("split-member-raised-tab")
+        .style.getPropertyValue("--swatch"),
+    ).toBe("#12ab34");
   });
 
   describe("the task tray join (top strip)", () => {

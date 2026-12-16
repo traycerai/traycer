@@ -794,7 +794,7 @@ describe("tab recovery through the command coordinator", () => {
     },
   );
 
-  it("restores group metadata and per-tab appearance after a bulk group close", () => {
+  it("restores group metadata and each member's membership after a bulk group close", () => {
     const taskA = useEpicCanvasStore
       .getState()
       .openEpicTab("epic-group-a", "A");
@@ -819,13 +819,9 @@ describe("tab recovery through the command coordinator", () => {
       systemTabs: { history: null, settings: null },
       customizations: {
         [tabRefKey(refA)]: {
-          color: "#f28b82",
-          icon: "A",
           groupId: "group-recover",
         },
         [tabRefKey(refB)]: {
-          color: "#81c995",
-          icon: "B",
           groupId: "group-recover",
         },
       },
@@ -845,8 +841,6 @@ describe("tab recovery through the command coordinator", () => {
     expect(entry.items[0]).toMatchObject({
       placement: {
         customization: {
-          color: "#f28b82",
-          icon: "A",
           groupId: "group-recover",
         },
         group,
@@ -858,13 +852,9 @@ describe("tab recovery through the command coordinator", () => {
     expect(useTabsStore.getState().groups).toEqual({ "group-recover": group });
     expect(useTabsStore.getState().customizations).toMatchObject({
       [tabRefKey(refA)]: {
-        color: "#f28b82",
-        icon: "A",
         groupId: "group-recover",
       },
       [tabRefKey(refB)]: {
-        color: "#81c995",
-        icon: "B",
         groupId: "group-recover",
       },
     });
@@ -891,8 +881,8 @@ describe("tab recovery through the command coordinator", () => {
       activeItemId: tabItemId(refB),
       systemTabs: { history: null, settings: null },
       customizations: {
-        [tabRefKey(refA)]: { color: null, icon: "A", groupId: "renamed-group" },
-        [tabRefKey(refB)]: { color: null, icon: "B", groupId: "renamed-group" },
+        [tabRefKey(refA)]: { groupId: "renamed-group" },
+        [tabRefKey(refB)]: { groupId: "renamed-group" },
       },
       groups: { "renamed-group": oldGroup },
     });
@@ -1061,13 +1051,9 @@ describe("tab recovery through the command coordinator", () => {
       systemTabs: { history: null, settings: null },
       customizations: {
         [tabRefKey(refA)]: {
-          color: "#f28b82",
-          icon: "A",
           groupId: "old-group",
         },
         [tabRefKey(refB)]: {
-          color: "#81c995",
-          icon: "B",
           groupId: "old-group",
         },
       },
@@ -1441,8 +1427,8 @@ describe("strip motion marks from the command coordinator", () => {
       activeItemId: tabItemId(refC),
       systemTabs: { history: null, settings: null },
       customizations: {
-        [tabRefKey(refA)]: { color: null, icon: "A", groupId: "group-motion" },
-        [tabRefKey(refB)]: { color: null, icon: "B", groupId: "group-motion" },
+        [tabRefKey(refA)]: { groupId: "group-motion" },
+        [tabRefKey(refB)]: { groupId: "group-motion" },
       },
       groups: {
         "group-motion": { name: "Motion", color: "#8ab4f8", collapsed: false },
@@ -1470,8 +1456,8 @@ describe("strip motion marks from the command coordinator", () => {
       activeItemId: tabItemId(refB),
       systemTabs: { history: null, settings: null },
       customizations: {
-        [tabRefKey(refA)]: { color: null, icon: "A", groupId: "group-kept" },
-        [tabRefKey(refB)]: { color: null, icon: "B", groupId: "group-kept" },
+        [tabRefKey(refA)]: { groupId: "group-kept" },
+        [tabRefKey(refB)]: { groupId: "group-kept" },
       },
       groups: {
         "group-kept": { name: "Kept", color: "#8ab4f8", collapsed: false },

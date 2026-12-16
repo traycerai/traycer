@@ -98,8 +98,8 @@ export function TaskListRow(props: {
   /** Replaces the trailing edge while the tab-number chord is held. */
   readonly leaderBadge: ReactNode | null;
   readonly close: SideTabRowClose | null;
-  /** The tab's own colour, drawn as a bar on its leading edge. */
-  readonly accentColor: string | null;
+  /** The tab's colours, drawn as a bar on its leading edge. */
+  readonly colors: readonly string[];
   /**
    * Set only on the layout session's own tab (L-163): filled while active,
    * capped at rest, and lit while the other rows dim.
@@ -156,7 +156,7 @@ export function TaskListRow(props: {
         props.dragSource && "opacity-0",
       )}
     >
-      <RowEdgeMark session={props.session} color={props.accentColor} />
+      <RowEdgeMark session={props.session} colors={props.colors} />
       <div
         {...frame}
         className={cn(
@@ -412,12 +412,17 @@ function RowTrailing(props: {
  */
 function RowEdgeMark(props: {
   readonly session: "active" | "rest" | null;
-  readonly color: string | null;
+  readonly colors: readonly string[];
 }): ReactNode {
   if (props.session === null) {
-    return <SideTabAccent variant="expanded" color={props.color} />;
+    return <SideTabAccent variant="expanded" colors={props.colors} />;
   }
-  return <SideSessionMark session={props.session} tint={props.color} />;
+  return (
+    <SideSessionMark
+      session={props.session}
+      tint={props.colors.at(0) ?? null}
+    />
+  );
 }
 
 /**

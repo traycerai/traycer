@@ -5294,7 +5294,7 @@ function useChatTileSessionViewModel(
       node.id,
       node.name,
       profile,
-      state.chat,
+      state.chat?.title,
     ],
   );
 
@@ -5852,7 +5852,8 @@ function useChatTileSessionViewModel(
       node.id,
       profile,
       queueEditWorkspace,
-      state.chat,
+      state.chat?.title,
+      state.chat?.userId,
       state.worktreeBinding,
       viewTabId,
     ],

@@ -148,6 +148,7 @@ import { sampleWorkspaceTabModule } from "@/stores/tabs/kinds/sample-workspace";
 import { tabItemId } from "@/stores/tabs/layout";
 import { type TabsStoreState, useTabsStore } from "@/stores/tabs/store";
 import { tabAppearance } from "@/stores/tabs/types";
+import { FixtureOrganizationContext } from "./organization-fixture-context";
 import { seedSideStripTabs } from "./side-tab-strip-seed";
 import { AgentsSettingsPanel } from "@/components/settings/panels/agents-settings-panel";
 import { LayoutSettingsPanel } from "@/components/settings/panels/layout-settings-panel";
@@ -240,7 +241,7 @@ import "@/components/layout-editor/layout-editor.css";
  * tab is precisely what the chrome does with the colour it is handed.
  */
 const SESSION_TAB_COLOR: string | null =
-  tabAppearance(sampleWorkspaceTabModule.build(null))?.color ?? null;
+  tabAppearance(sampleWorkspaceTabModule.build(null))?.colors.at(0) ?? null;
 
 /**
  * The editor's own tab, on the geometry that puts it under the frame (L-163).
@@ -1633,33 +1634,35 @@ function CanvasWindow(props: {
   const stripEdge = sideTabStripEdge(chrome.placement);
   return (
     <div className="flex min-h-safe-dvh bg-canvas text-canvas-foreground">
-      <RootDndProvider>
-        <AppColumnFrame
-          columnRef={setColumn}
-          {...chrome}
-          header={<FixtureHeader form={form} />}
-          strip={
-            stripEdge === null ? null : (
-              <SideTabStrip
-                edge={stripEdge}
-                ownsTitleBar={
-                  form === null && sideStripOwnsTitleBar(chromeInput)
-                }
-              />
-            )
-          }
-          banners={null}
-          surface={
-            VARIANT.surface === "epic" ? (
-              <EpicSurfaceStandIn />
-            ) : (
-              <SampleRouteSheet />
-            )
-          }
-          mainTail={null}
-          tail={VARIANT.settings ? <AppStatusBar /> : null}
-        />
-      </RootDndProvider>
+      <FixtureOrganizationContext>
+        <RootDndProvider>
+          <AppColumnFrame
+            columnRef={setColumn}
+            {...chrome}
+            header={<FixtureHeader form={form} />}
+            strip={
+              stripEdge === null ? null : (
+                <SideTabStrip
+                  edge={stripEdge}
+                  ownsTitleBar={
+                    form === null && sideStripOwnsTitleBar(chromeInput)
+                  }
+                />
+              )
+            }
+            banners={null}
+            surface={
+              VARIANT.surface === "epic" ? (
+                <EpicSurfaceStandIn />
+              ) : (
+                <SampleRouteSheet />
+              )
+            }
+            mainTail={null}
+            tail={VARIANT.settings ? <AppStatusBar /> : null}
+          />
+        </RootDndProvider>
+      </FixtureOrganizationContext>
       {VARIANT.settings ? (
         <SettingsFixturePane />
       ) : (
