@@ -17,6 +17,7 @@ import {
 } from "@/components/epic-canvas/sidebar/test-support/artifact-tree-store-fixture";
 import { SORT_FIELD } from "@/lib/epic-sort";
 
+import { useArtifactReadStateStore } from "@/stores/epics/artifact-read-state-store";
 import { useEpicSidebarExpansionStore } from "@/stores/epics/epic-sidebar-expansion-store";
 import { useLeftPanelStore } from "@/stores/epics/left-panel-store";
 import {
@@ -101,6 +102,10 @@ function stampKidA(): void {
 beforeEach(() => {
   taskPanelLayout.reset();
   walks.count = 0;
+  useArtifactReadStateStore.setState({
+    seedAtByEpic: {},
+    lastSeenByArtifact: {},
+  });
   useEpicSidebarExpansionStore.setState({
     userExpandedByScope: {},
     userCollapsedByScope: {},
@@ -170,18 +175,30 @@ describe("a stamp that reorders a row's child list under a name sort", () => {
 
 describe("a stamp while a filter is on and a reveal is up", () => {
   it("does not walk the rows again", async () => {
+    // Only `unrelated` is unread: the filter leaves out the reveal's target.
+    useArtifactReadStateStore.getState().seedEpicArtifacts(EPIC_ID, [
+      { id: "parent", updatedAt: 10 },
+      { id: "kid-a", updatedAt: 1 },
+      { id: "kid-b", updatedAt: 2 },
+    ]);
     act(() => {
-      useLeftPanelStore.getState().toggleArtifactKind(EPIC_ID, "spec");
+      useLeftPanelStore.getState().setArtifactRead(EPIC_ID, "unread");
     });
+    expect(drawnIds()).toEqual(["unrelated"]);
+    expect(screen.queryByRole("treeitem", { name: /^b/ })).toBeNull();
+
     act(() => {
       requestSidebarNodeReveal(TAB_ID, "kid-b");
     });
     await waitFor(() => {
+      expect(screen.getByRole("treeitem", { name: /^b/ })).toBeDefined();
+    });
+    await waitFor(() => {
       expect(
         screen
-          .getByTestId("epic-sidebar-item-kid-b")
-          .getAttribute("data-sidebar-reveal-highlighted"),
-      ).toBe("true");
+          .getByRole("treeitem", { name: /^b/ })
+          .querySelector("[data-sidebar-reveal-highlighted='true']"),
+      ).not.toBeNull();
     });
     // The reveal's highlight is still up, which keeps its chain in the visible set.
     expect(
@@ -189,7 +206,7 @@ describe("a stamp while a filter is on and a reveal is up", () => {
     ).toBeDefined();
     const walked = walks.count;
 
-    // An artifact the reveal has nothing to do with.
+    // An artifact the reveal has nothing to do with, and still unread.
     act(() => {
       stampSeededArtifact(openHandle(), ARTIFACTS[3], 200);
     });

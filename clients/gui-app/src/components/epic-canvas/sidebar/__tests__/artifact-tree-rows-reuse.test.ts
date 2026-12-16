@@ -322,7 +322,13 @@ describe("the artifact tree's rows through a reorder of the roots in a folder", 
 
     expect(tree.reorder(["parent", "file-b", "file-a"])).toBeGreaterThan(0);
 
-    const keys = tree.now().rows.map((row) => row.key);
-    expect(keys.indexOf("file-b")).toBeLessThan(keys.indexOf("file-a"));
+    expect(tree.now().rows.map((row) => row.key)).toEqual([
+      "artifact-folder:docs",
+      "file-b",
+      "file-a",
+      "parent",
+      "kid-new",
+      "kid-old",
+    ]);
   });
 });

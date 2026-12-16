@@ -107,8 +107,9 @@ afterEach(() => {
 
 describe("stamps that swap two files inside a closed folder", () => {
   it("do not walk the panel's rows again", () => {
-    expect(screen.getByTestId("epic-sidebar-item-kid")).toBeDefined();
-    expect(screen.queryByTestId("epic-sidebar-item-file-a")).toBeNull();
+    // A tree item's name is its whole content, button labels included.
+    expect(screen.getByRole("treeitem", { name: /^Spec kid/ })).toBeDefined();
+    expect(screen.queryByRole("treeitem", { name: /a\.txt/ })).toBeNull();
     const walked = walks.count;
 
     // Each stamp makes the stamped file the newest root, so the two swap.

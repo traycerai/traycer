@@ -84,6 +84,24 @@ async function scanList(
         };
         requestAnimationFrame(tick);
       });
+    // What is wrong below the last shown row, `null` when nothing. At the end
+    // it meets the content's end, above the region's own bottom padding; a
+    // spacer after it would leave a gap.
+    const blankBelow = (
+      lastBottom: number,
+      viewBottom: number,
+      atEnd: boolean,
+    ): string | null => {
+      if (!atEnd) {
+        return lastBottom < viewBottom - 1 ? "blank band below" : null;
+      }
+      const padding = Number.parseFloat(
+        getComputedStyle(scroller).paddingBottom,
+      );
+      return lastBottom < viewBottom - padding - 1
+        ? "blank band below the last row"
+        : null;
+    };
     const problems: string[] = [];
     const maxTop = scroller.scrollHeight - scroller.clientHeight;
     const tops: number[] = [];
@@ -124,9 +142,8 @@ async function scanList(
       if (first.top > view.top + 8) {
         problems.push(`blank band above at scrollTop ${at}`);
       }
-      if (top < maxTop && last.bottom < view.bottom - 1) {
-        problems.push(`blank band below at scrollTop ${at}`);
-      }
+      const below = blankBelow(last.bottom, view.bottom, top >= maxTop);
+      if (below !== null) problems.push(`${below} at scrollTop ${at}`);
       for (let index = 1; index < shown.length; index += 1) {
         if (shown[index].top > shown[index - 1].bottom + 1) {
           problems.push(`gap between rows at scrollTop ${at}`);
