@@ -1,9 +1,8 @@
 /**
- * A new task opened before the environment directory answered is marked with
- * an environment that is provisional. Its Send waits for the directory, a few
- * seconds at most, so the task is created under the environment the directory
- * gives it. The composer, its real send actions and the real draft store are
- * under test; the create request is the harness's.
+ * A new task's Send, through the real composer, its real send actions and the
+ * real draft store; the create request is the harness's. A new task belongs
+ * wherever the computer picked in the composer belongs, so Send reads the
+ * owner from that computer as it stands when it is pressed.
  */
 import { toast } from "sonner";
 import { z } from "zod";
@@ -11,7 +10,6 @@ import {
   act,
   fireEvent,
   screen,
-  within,
   type RenderResult,
 } from "@testing-library/react";
 import {
@@ -36,22 +34,15 @@ import {
   prepareComposerContent,
   sharedComposerMocks,
 } from "./landing-composer-real-actions-harness";
-import {
-  NEW_TASK_SEND_HOLD_MS,
-  __resetNewTaskActionsForTesting,
-  markNewDraftAsNewTask,
-  registerNewTaskTarget,
-} from "@/components/task-bots/new-conversation-actions";
-import type {
-  IntroDraftEnvironment,
-  IntroDraftSpec,
-} from "@/components/task-bots/intro-drafts";
+import { markOpenedDraftAsNewTask } from "@/components/task-bots/intro-drafts";
+import { setMobileApp } from "@/lib/mobile-app";
 import {
   bindAccountPreferences,
   boundAccountPreferences,
 } from "@/lib/persist/preference-storage";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import { useStagedSandboxStore } from "@/stores/composer/staged-sandbox-store";
+import { useSurfaceHostSelectionStore } from "@/stores/host/surface-host-selection-store";
 import { STAGED_NEW_TARGET } from "@/stores/composer/__tests__/staged-sandbox-fixtures";
 import { useLandingDraftStore } from "@/stores/home/landing-draft-store";
 import { draftRuntimeRegistry } from "@/stores/home/draft-runtime-registry";
@@ -126,78 +117,62 @@ vi.mock("@/lib/epics/held-landing-sends", async (importOriginal) => {
 
 const { createEpic, host } = sharedComposerMocks();
 
-/** Who owns the computer the task is created on, as its directory row says. */
+const PERSON = { kind: "user", id: "user-a" } as const;
+const ACME = { kind: "team", id: "org-acme", name: "acme" } as const;
+const SOMEONE_ELSE = { kind: "user", id: "user-b" } as const;
+
+/** Who owns each computer, as the host directory's rows say. */
 const world = vi.hoisted(() => ({
-  owner: { kind: "user", id: "user-a" } as object,
+  owners: {} as Partial<Record<string, object>>,
 }));
 
 vi.mock(
   "@traycer-clients/shared/host-client/host-connection-registry",
   async (importOriginal) => ({
     ...(await importOriginal<object>()),
-    readHostDirectoryEntry: (hostId: string) =>
-      hostId === "host-test"
-        ? { hostId, label: "Test PC", kind: "local", owner: world.owner }
-        : null,
+    readHostDirectoryEntry: (hostId: string) => {
+      const owner = world.owners[hostId];
+      if (owner === undefined) return null;
+      return hostId === "host-test"
+        ? { hostId, label: "Test PC", kind: "local", owner }
+        : {
+            hostId,
+            label: hostId,
+            kind: "remote",
+            owner,
+            sandbox: null,
+            remoteStatus: null,
+            publicKey: `${hostId}-key`,
+          };
+    },
   }),
 );
 
-const PERSONAL: IntroDraftEnvironment = {
-  id: "personal",
-  bucket: "personal",
-  ownerId: null,
-  hostId: null,
-};
-
-const TEAM: IntroDraftEnvironment = {
-  id: "env-acme",
-  bucket: "team",
-  ownerId: "org-acme",
-  hostId: null,
-};
-
 /** A new id each test: a deleted draft's id is retired and is not drawn again. */
-let DRAFT_ID = "hold-draft-0";
+let DRAFT_ID = "send-draft-0";
 let draftCount = 0;
-const TEAM_OWNER = { kind: "team", id: "org-acme", name: "acme" };
-const USER_OWNER = { kind: "user", id: "user-a" };
-
-function taskSpec(environment: IntroDraftEnvironment): IntroDraftSpec {
-  return { environment };
-}
-
-const unregisters: Array<() => void> = [];
-
-/** Publishes where a new task starts, as the app shell does, answered or not. */
-function publish(environment: IntroDraftEnvironment, answered: boolean): void {
-  unregisters.push(
-    registerNewTaskTarget({
-      spec: taskSpec(environment),
-      navigate: vi.fn(),
-      answered,
-    }),
-  );
-}
-
-function draftIntro() {
-  return useLandingDraftStore
-    .getState()
-    .drafts.find((draft) => draft.id === DRAFT_ID)?.intro;
-}
 
 /**
- * A new task opened under Personal while the directory had not answered
- * (provisional), the composer mounted on it, and "hello" typed.
+ * A new task, the composer mounted on it and pinned to `hostId`, and "hello"
+ * typed.
  */
-async function provisionalNewTask(): Promise<RenderResult> {
+async function newTaskOn(hostId: string): Promise<RenderResult> {
   useLandingDraftStore.getState().createDraftWithId(DRAFT_ID, null);
-  publish(PERSONAL, false);
-  markNewDraftAsNewTask(DRAFT_ID);
-  expect(draftIntro()?.provisional).toBe(true);
+  markOpenedDraftAsNewTask(DRAFT_ID);
+  useSurfaceHostSelectionStore.getState().setSelection(LANDING_SURFACE, hostId);
   const view = mountComposer(DRAFT_ID, null);
   await prepareComposerContent();
   vi.useFakeTimers();
   return view;
+}
+
+/** The person picks another computer for the composer. */
+function moveComposerTo(hostId: string): void {
+  act(() => {
+    useSurfaceHostSelectionStore
+      .getState()
+      .setSelection(LANDING_SURFACE, hostId);
+  });
 }
 
 function press(): void {
@@ -270,19 +245,10 @@ function draftText(): string {
 }
 
 function sentOwner(): unknown {
-  return payloadAt(createEpic.mock.calls[0]?.[0], ["owner"]);
-}
-
-function sentText(): string {
-  const content = payloadAt(createEpic.mock.calls[0]?.[0], [
-    "epic",
-    "initialUserPrompt",
-  ]);
-  return typeof content === "string" ? content : "";
+  return payloadAt(createEpic.mock.calls[0]?.[0], ["owner"]) ?? null;
 }
 
 beforeEach(() => {
-  __resetNewTaskActionsForTesting();
   lostAnswer.enabled = false;
   lostAnswer.deadlineOutcome = "deadline-given-up";
   lostAnswer.pollVerdict = null;
@@ -290,8 +256,13 @@ beforeEach(() => {
   lostAnswer.probes = 0;
   useInitialChatHandoffStore.getState().resetForTests();
   useAccountContextStore.setState({ accountContext: { type: "PERSONAL" } });
-  DRAFT_ID = `hold-draft-${String(++draftCount)}`;
-  world.owner = USER_OWNER;
+  DRAFT_ID = `send-draft-${String(++draftCount)}`;
+  world.owners = {
+    "host-test": PERSON,
+    "host-mine": PERSON,
+    "host-acme": ACME,
+    "host-other": SOMEONE_ELSE,
+  };
   useAuthStore.setState({
     shareableTeams: [{ teamId: "org-acme", slug: "acme" } as never],
   });
@@ -299,8 +270,7 @@ beforeEach(() => {
 
 afterEach(() => {
   vi.useRealTimers();
-  for (const unregister of unregisters.splice(0)) unregister();
-  __resetNewTaskActionsForTesting();
+  setMobileApp(false);
   lostAnswer.enabled = false;
   lostAnswer.deadlineOutcome = "deadline-given-up";
   lostAnswer.pollVerdict = null;
@@ -314,37 +284,31 @@ afterEach(() => {
 });
 
 describe("a pending new task across draft and chat transitions", () => {
-  it("keeps a held send alive when a second draft opens and remains focused", async () => {
-    world.owner = TEAM_OWNER;
-    await provisionalNewTask();
+  it("keeps a pending send alive when a second draft opens and remains focused", async () => {
+    await newTaskOn("host-test");
     act(() => {
       draftRuntimeRegistry.flush(DRAFT_ID);
     });
     press();
-    await advance(500);
+    await advance(0);
+    expect(createEpic).toHaveBeenCalledTimes(1);
     const secondId = `${DRAFT_ID}-second`;
     act(() => {
       useLandingDraftStore.getState().createDraftWithId(secondId, null);
-      markNewDraftAsNewTask(secondId);
+      markOpenedDraftAsNewTask(secondId);
     });
     const first = useLandingDraftStore
       .getState()
       .drafts.find((draft) => draft.id === DRAFT_ID);
     expect(first?.closedOnThisDevice).not.toBe(true);
     expect(useLandingDraftStore.getState().activeDraftId).toBe(secondId);
-    act(() => {
-      publish(TEAM, true);
-    });
     await advance(0);
     expect(createEpic).toHaveBeenCalledTimes(1);
-    expect(sentOwner()).toEqual({ kind: "team", teamId: "org-acme" });
-    expect(useLandingDraftStore.getState().activeDraftId).toBe(secondId);
   });
 
   it("hands queued words, unfinished input and the captured billing context to the created chat", async () => {
     useLandingDraftStore.getState().createDraftWithId(DRAFT_ID, null);
-    publish(PERSONAL, true);
-    markNewDraftAsNewTask(DRAFT_ID);
+    markOpenedDraftAsNewTask(DRAFT_ID);
     mountComposer(DRAFT_ID, null);
     await prepareComposerContent();
     vi.useFakeTimers();
@@ -390,8 +354,7 @@ describe("an unanswered create", () => {
     async (recovery) => {
       lostAnswer.enabled = true;
       useLandingDraftStore.getState().createDraftWithId(DRAFT_ID, null);
-      publish(PERSONAL, true);
-      markNewDraftAsNewTask(DRAFT_ID);
+      markOpenedDraftAsNewTask(DRAFT_ID);
       mountComposer(DRAFT_ID, null);
       await prepareComposerContent();
       vi.useFakeTimers();
@@ -444,8 +407,7 @@ it.each(["exists", "absent", "unknown"] as const)(
   async (verdict) => {
     lostAnswer.enabled = true;
     useLandingDraftStore.getState().createDraftWithId(DRAFT_ID, null);
-    publish(PERSONAL, true);
-    markNewDraftAsNewTask(DRAFT_ID);
+    markOpenedDraftAsNewTask(DRAFT_ID);
     mountComposer(DRAFT_ID, null);
     await prepareComposerContent();
     vi.useFakeTimers();
@@ -502,105 +464,6 @@ it.each(["exists", "absent", "unknown"] as const)(
   },
 );
 
-describe("a Retry of a create whose answer was lost, pressed unchanged, then the draft changes before the attempt attaches", () => {
-  /**
-   * The lost create, its deadline passed, and Retry pressed with the text
-   * unchanged on a draft whose environment is still provisional: the press is
-   * held, so the draft can change before its attempt attaches.
-   */
-  async function retryAfterLostAnswer(
-    verdict: "absent" | "exists",
-  ): Promise<{ readonly lost: ReservedTask }> {
-    lostAnswer.enabled = true;
-    lostAnswer.probeVerdict = verdict;
-    await provisionalNewTask();
-    createEpic.mockRejectedValueOnce(
-      new HostTransportFailureError({
-        code: "RPC_ERROR",
-        message: "connection closed before reply",
-        requestId: "lost-create",
-        method: "epic.create",
-        fatalDetails: null,
-      }),
-    );
-    createEpic.mockImplementation(() => new Promise(() => undefined));
-    press();
-    const lost = reservedTask();
-    await advance(NEW_TASK_SEND_HOLD_MS);
-    expect(createEpic).toHaveBeenCalledTimes(1);
-    await advance(HELD_LANDING_SEND_DEADLINE_MS + 1);
-    expect(screen.getByRole("button", { name: "Retry" })).toBeTruthy();
-
-    fireEvent.click(screen.getByRole("button", { name: "Retry" }));
-    // The unchanged press took the lost create's ids again.
-    expect(reservedTask().reservation.epicId).toBe(lost.reservation.epicId);
-    return { lost };
-  }
-
-  it("goes out under new ids with the attempt's content when the lost create is absent, taking the queue and the unfinished text with it", async () => {
-    const { lost } = await retryAfterLostAnswer("absent");
-    typeInTask(["queued words"], "unfinished words");
-    useComposerDraftStore
-      .getState()
-      .replaceDraft(lost.address, textDoc("other window"), null);
-    editComposerContent(textDoc("hello with edits"));
-    act(() => {
-      draftRuntimeRegistry.flush(DRAFT_ID);
-    });
-    await advance(NEW_TASK_SEND_HOLD_MS);
-
-    expect(createEpic).toHaveBeenCalledTimes(2);
-    const second = createEpic.mock.calls[1]?.[0];
-    expect(payloadAt(second, ["epic", "initialUserPrompt"])).toBe(
-      "hello with edits",
-    );
-    const moved = reservedTask();
-    expect(payloadAt(second, ["epic", "id"])).toBe(moved.reservation.epicId);
-    expect(moved.reservation.epicId).not.toBe(lost.reservation.epicId);
-    expect(moved.reservation.tabId).not.toBe(lost.reservation.tabId);
-    const store = useEpicCanvasStore.getState();
-    expect(store.tabsById[moved.reservation.tabId]).toBeDefined();
-    expect(store.tabsById[lost.reservation.tabId]).toBeUndefined();
-    const handoffs = useInitialChatHandoffStore.getState();
-    expect(selectInitialChatHandoff(handoffs, lost.scope)).toBeNull();
-    expect(
-      selectInitialChatHandoff(handoffs, moved.scope)?.followUps?.map(
-        (entry) => entry.text,
-      ),
-    ).toEqual(["queued words"]);
-    // The held text moved with the task; the stored row, another window's,
-    // stayed under the old ids and none was written under the new ones.
-    expect(pendingTaskText(moved.reservation.epicId)).toEqual(
-      textDoc("unfinished words"),
-    );
-    expect(pendingTaskText(lost.reservation.epicId)).toBeNull();
-    expect(readComposerDraftSnapshot(lost.address).content).toEqual(
-      textDoc("other window"),
-    );
-    expect(
-      extractPlainTextFromComposerJSONContent(
-        readComposerDraftSnapshot(moved.address).content,
-      ),
-    ).toBe("");
-  });
-
-  it("sends nothing and keeps the edited draft unsent when the lost create exists", async () => {
-    const { lost } = await retryAfterLostAnswer("exists");
-    editComposerContent(textDoc("hello with edits"));
-    act(() => {
-      draftRuntimeRegistry.flush(DRAFT_ID);
-    });
-    await advance(NEW_TASK_SEND_HOLD_MS);
-
-    expect(createEpic).toHaveBeenCalledTimes(1);
-    expect(draftText()).toBe("hello with edits");
-    expect(taskReservationsSnapshot().has(DRAFT_ID)).toBe(false);
-    expect(
-      useEpicCanvasStore.getState().tabsById[lost.reservation.tabId],
-    ).toBeUndefined();
-  });
-});
-
 describe("the record of a failed Send whose lookup was answered", () => {
   function lostCreate(): void {
     createEpic.mockRejectedValueOnce(
@@ -617,8 +480,7 @@ describe("the record of a failed Send whose lookup was answered", () => {
 
   async function pressWithLostCreate(): Promise<ReservedTask> {
     useLandingDraftStore.getState().createDraftWithId(DRAFT_ID, null);
-    publish(PERSONAL, true);
-    markNewDraftAsNewTask(DRAFT_ID);
+    markOpenedDraftAsNewTask(DRAFT_ID);
     mountComposer(DRAFT_ID, null);
     await prepareComposerContent();
     vi.useFakeTimers();
@@ -652,48 +514,21 @@ describe("the record of a failed Send whose lookup was answered", () => {
   );
 });
 
-describe("a Retry after a refusal, when the draft was edited while the Send was held", () => {
-  /** Pressed, edited during the hold, refused; the box holds the edited text. */
-  async function refusedAfterEditDuringHold(): Promise<unknown> {
-    await provisionalNewTask();
+describe("a Retry after a refusal", () => {
+  it("gets fresh ids when the Retry carries changed text", async () => {
+    await newTaskOn("host-test");
     createEpic.mockResolvedValue({ refusal: { message: "not now" } });
     press();
-    await advance(500);
-    editComposerContent(textDoc("hello with edits"));
-    act(() => {
-      draftRuntimeRegistry.flush(DRAFT_ID);
-    });
-    await advance(NEW_TASK_SEND_HOLD_MS);
+    await advance(0);
     expect(createEpic).toHaveBeenCalledTimes(1);
-    expect(sentText()).toBe("hello with edits");
-    return createEpic.mock.calls[0]?.[0];
-  }
-
-  it("reuses the ids the refused create was issued under, though the press carried other text", async () => {
-    const first = await refusedAfterEditDuringHold();
-
-    fireEvent.click(screen.getByRole("button", { name: "Retry" }));
-    await advance(NEW_TASK_SEND_HOLD_MS);
-
-    expect(createEpic).toHaveBeenCalledTimes(2);
-    const second = createEpic.mock.calls[1]?.[0];
-    expect(payloadAt(second, ["epic", "id"])).toBe(
-      payloadAt(first, ["epic", "id"]),
-    );
-    expect(payloadAt(second, ["chat", "initialMessage", "messageId"])).toBe(
-      payloadAt(first, ["chat", "initialMessage", "messageId"]),
-    );
-  });
-
-  it("gets fresh ids when the Retry carries changed text", async () => {
-    const first = await refusedAfterEditDuringHold();
+    const first = createEpic.mock.calls[0]?.[0];
 
     editComposerContent(textDoc("another message"));
     act(() => {
       draftRuntimeRegistry.flush(DRAFT_ID);
     });
     press();
-    await advance(NEW_TASK_SEND_HOLD_MS);
+    await advance(0);
 
     expect(createEpic).toHaveBeenCalledTimes(2);
     const second = createEpic.mock.calls[1]?.[0];
@@ -706,8 +541,7 @@ describe("a Retry after a refusal, when the draft was edited while the Send was 
 describe("the ids of a Send that made no task", () => {
   it("are reused by an unchanged Retry after a definite refusal, whose record is withdrawn meanwhile", async () => {
     useLandingDraftStore.getState().createDraftWithId(DRAFT_ID, null);
-    publish(PERSONAL, true);
-    markNewDraftAsNewTask(DRAFT_ID);
+    markOpenedDraftAsNewTask(DRAFT_ID);
     mountComposer(DRAFT_ID, null);
     await prepareComposerContent();
     vi.useFakeTimers();
@@ -749,8 +583,7 @@ describe("a draft closed while its create is out", () => {
   /** Send pressed with the create unanswered, then the draft's tab closed. */
   async function closeWhileCreateIsOut() {
     useLandingDraftStore.getState().createDraftWithId(DRAFT_ID, null);
-    publish(PERSONAL, true);
-    markNewDraftAsNewTask(DRAFT_ID);
+    markOpenedDraftAsNewTask(DRAFT_ID);
     const view = mountComposer(DRAFT_ID, null);
     await prepareComposerContent();
     vi.useFakeTimers();
@@ -874,8 +707,7 @@ async function sendFromDraftInStrip() {
     systemTabs: { history: null, settings: null },
     stripOrder: [draftRef],
   });
-  publish(PERSONAL, true);
-  markNewDraftAsNewTask(DRAFT_ID);
+  markOpenedDraftAsNewTask(DRAFT_ID);
   mountComposer(DRAFT_ID, null);
   await prepareComposerContent();
   vi.useFakeTimers();
@@ -1029,8 +861,7 @@ it("keeps the task's reservation and opening mark when the answered create place
 
 it("keeps queued and unfinished follow-ups as editable draft paragraphs after close and reopen", async () => {
   useLandingDraftStore.getState().createDraftWithId(DRAFT_ID, null);
-  publish(PERSONAL, true);
-  markNewDraftAsNewTask(DRAFT_ID);
+  markOpenedDraftAsNewTask(DRAFT_ID);
   const view = mountComposer(DRAFT_ID, null);
   await prepareComposerContent();
   vi.useFakeTimers();
@@ -1070,8 +901,7 @@ it("keeps queued and unfinished follow-ups as editable draft paragraphs after cl
 
 it("retries a refused create, and the draft stays editable with its text after another refusal", async () => {
   useLandingDraftStore.getState().createDraftWithId(DRAFT_ID, null);
-  publish(PERSONAL, true);
-  markNewDraftAsNewTask(DRAFT_ID);
+  markOpenedDraftAsNewTask(DRAFT_ID);
   mountComposer(DRAFT_ID, null);
   await prepareComposerContent();
   vi.useFakeTimers();
@@ -1095,8 +925,7 @@ it("retries a refused create, and the draft stays editable with its text after a
 
 it("reserves the task's tab at the press and releases it with the draft back when the create is refused", async () => {
   useLandingDraftStore.getState().createDraftWithId(DRAFT_ID, null);
-  publish(PERSONAL, true);
-  markNewDraftAsNewTask(DRAFT_ID);
+  markOpenedDraftAsNewTask(DRAFT_ID);
   mountComposer(DRAFT_ID, null);
   await prepareComposerContent();
   vi.useFakeTimers();
@@ -1127,391 +956,159 @@ it("reserves the task's tab at the press and releases it with the draft back whe
   );
 });
 
-describe("the Send of a new task whose environment is provisional", () => {
-  it("goes out under the answered environment when the directory answers during the hold, the marker confirmed first", async () => {
-    world.owner = TEAM_OWNER;
-    await provisionalNewTask();
-    let markerAtCreate: unknown = "not created";
-    createEpic.mockImplementation(() => {
-      markerAtCreate = draftIntro();
-      return new Promise(() => undefined);
-    });
-
-    press();
-    await advance(1_000);
-
-    expect(createEpic).not.toHaveBeenCalled();
-    // The hold shows the person nothing: the text stays and Send stays live.
-    expect(
-      screen.getByRole<HTMLButtonElement>("button", { name: "Submit landing" })
-        .disabled,
-    ).toBe(false);
-
-    act(() => {
-      publish(TEAM, true);
-    });
-    await advance(0);
-
-    expect(createEpic).toHaveBeenCalledTimes(1);
-    expect(sentOwner()).toEqual({ kind: "team", teamId: "org-acme" });
-    expect(markerAtCreate).toMatchObject({ kind: "task", environment: TEAM });
-    expect(markerAtCreate).not.toHaveProperty("provisional");
-  });
-
-  it("goes out under Personal after the bound when the directory never answers, and not a moment before", async () => {
-    await provisionalNewTask();
-
-    press();
-    await advance(NEW_TASK_SEND_HOLD_MS - 1);
-
-    expect(createEpic).not.toHaveBeenCalled();
-
-    await advance(1);
-
-    expect(createEpic).toHaveBeenCalledTimes(1);
-    expect(sentOwner() ?? null).toBeNull();
-    expect(draftIntro()?.environment).toEqual(PERSONAL);
-  });
-
-  it("makes one create from Send pressed twice during the hold", async () => {
-    await provisionalNewTask();
-
-    press();
-    await advance(500);
-    press();
-    await advance(NEW_TASK_SEND_HOLD_MS);
-
-    expect(createEpic).toHaveBeenCalledTimes(1);
-  });
-
-  it("makes one create when the second press comes after the directory answered, before the send went out", async () => {
-    world.owner = TEAM_OWNER;
-    await provisionalNewTask();
-
-    press();
-    act(() => {
-      publish(TEAM, true);
-    });
-    press();
-    await advance(NEW_TASK_SEND_HOLD_MS);
-
-    expect(createEpic).toHaveBeenCalledTimes(1);
-  });
-
-  it("goes out under the answered environment even when the composer has not drawn it yet", async () => {
-    world.owner = TEAM_OWNER;
-    await provisionalNewTask();
-    press();
-    await advance(500);
-
-    // The directory answers outside any React flush: the held send runs on the
-    // answer's own microtask, before the composer's next render, so the owner
-    // it sends under is the draft's now, not the one the last render saw.
-    publish(TEAM, true);
-    for (let tick = 0; tick < 40; tick++) await Promise.resolve();
-
-    expect(createEpic).toHaveBeenCalledTimes(1);
-    expect(sentOwner()).toEqual({ kind: "team", teamId: "org-acme" });
-  });
-
-  it("sends once from two presses during the hold, even when the create settles at once", async () => {
-    await provisionalNewTask();
-    createEpic.mockImplementation(() =>
-      Promise.resolve({ refusal: { message: "not now" } }),
-    );
-
-    press();
-    await advance(500);
-    press();
-    await advance(NEW_TASK_SEND_HOLD_MS);
-
-    expect(createEpic).toHaveBeenCalledTimes(1);
-  });
-
-  it("holds the next press again when the held send was refused and the directory is still silent", async () => {
-    await provisionalNewTask();
-    createEpic.mockImplementation(() =>
-      Promise.resolve({ refusal: { message: "not now" } }),
-    );
-    press();
-    await advance(NEW_TASK_SEND_HOLD_MS);
-    expect(createEpic).toHaveBeenCalledTimes(1);
-
-    press();
-    await advance(NEW_TASK_SEND_HOLD_MS - 1);
-    expect(createEpic).toHaveBeenCalledTimes(1);
-    await advance(1);
-
-    expect(createEpic).toHaveBeenCalledTimes(2);
-  });
-
-  it("sends nothing when the draft is closed during the hold", async () => {
-    await provisionalNewTask();
-
-    press();
-    await advance(500);
-    act(() => {
-      useLandingDraftStore.getState().closeDraft(DRAFT_ID);
-    });
-    await advance(NEW_TASK_SEND_HOLD_MS);
-
-    expect(createEpic).not.toHaveBeenCalled();
-  });
-
-  it("sends nothing when the draft is deleted during the hold", async () => {
-    await provisionalNewTask();
-
-    press();
-    await advance(500);
-    act(() => {
-      useLandingDraftStore.getState().deleteDraft(DRAFT_ID);
-    });
-    await advance(NEW_TASK_SEND_HOLD_MS);
-
-    expect(createEpic).not.toHaveBeenCalled();
-  });
-
-  it("sends what the box holds when the hold ends, the words typed during it included", async () => {
-    await provisionalNewTask();
-    const longer: JsonContent = {
-      type: "doc",
-      content: [
-        { type: "paragraph", content: [{ type: "text", text: "hello world" }] },
-      ],
+it("makes one create when Send is pressed again while that create is still unanswered", async () => {
+  let release = (): void => undefined;
+  const pending = new Promise<{
+    readonly refusal: { readonly message: string };
+  }>((resolve) => {
+    release = () => {
+      resolve({ refusal: { message: "held" } });
     };
-
-    press();
-    await advance(500);
-    editComposerContent(longer);
-    await advance(NEW_TASK_SEND_HOLD_MS);
-
-    expect(createEpic).toHaveBeenCalledTimes(1);
-    expect(sentText()).toBe("hello world");
   });
+  createEpic.mockImplementation(() => pending);
+  await newTaskOn("host-test");
 
-  it("keeps the text in the box while held, and clears nothing before the send goes out", async () => {
-    await provisionalNewTask();
-
+  try {
     press();
-    await advance(1_000);
-
-    expect(createEpic).not.toHaveBeenCalled();
+    await advance(0);
+    expect(createEpic).toHaveBeenCalledTimes(1);
     expect(
-      screen.getByRole<HTMLButtonElement>("button", { name: "Submit landing" })
-        .disabled,
-    ).toBe(false);
-    expect(
-      useLandingDraftStore
-        .getState()
-        .drafts.find((draft) => draft.id === DRAFT_ID)?.content,
-    ).toMatchObject({ type: "doc" });
-  });
-});
-
-describe("the Send of a draft that is not held", () => {
-  it("goes out at once from a new task whose environment is not provisional", async () => {
-    useLandingDraftStore.getState().createDraftWithId(DRAFT_ID, null);
-    publish(PERSONAL, true);
-    markNewDraftAsNewTask(DRAFT_ID);
-    expect(draftIntro()?.provisional).toBeUndefined();
-    mountComposer(DRAFT_ID, null);
-    await prepareComposerContent();
-    vi.useFakeTimers();
+      screen.getByRole<HTMLButtonElement>("button", {
+        name: "Submit landing",
+      }).disabled,
+    ).toBe(true);
 
     press();
     await advance(0);
-
     expect(createEpic).toHaveBeenCalledTimes(1);
-  });
 
-  it("goes out at once from a new task whose directory has answered since it was opened", async () => {
-    await provisionalNewTask();
-    act(() => {
-      publish(PERSONAL, true);
-    });
-    expect(draftIntro()?.provisional).toBeUndefined();
-
-    press();
-    await advance(0);
-
-    expect(createEpic).toHaveBeenCalledTimes(1);
-  });
-
-  it("goes out at once from a draft no control marked as a new task", async () => {
-    useLandingDraftStore.getState().createDraftWithId(DRAFT_ID, null);
-    publish(PERSONAL, false);
-    mountComposer(DRAFT_ID, null);
-    await prepareComposerContent();
-    vi.useFakeTimers();
-
-    press();
-    await advance(0);
-
-    expect(createEpic).toHaveBeenCalledTimes(1);
-  });
-
-  it("makes one create when Send is pressed again while that create is still unanswered", async () => {
-    let release = (): void => undefined;
-    const pending = new Promise<{
-      readonly refusal: { readonly message: string };
-    }>((resolve) => {
-      release = () => {
-        resolve({ refusal: { message: "held" } });
-      };
-    });
-    createEpic.mockImplementation(() => pending);
-    useLandingDraftStore.getState().createDraftWithId(DRAFT_ID, null);
-    publish(PERSONAL, false);
-    mountComposer(DRAFT_ID, null);
-    await prepareComposerContent();
-    vi.useFakeTimers();
-
-    try {
-      press();
-      await advance(0);
-      expect(createEpic).toHaveBeenCalledTimes(1);
-      expect(
-        screen.getByRole<HTMLButtonElement>("button", {
-          name: "Submit landing",
-        }).disabled,
-      ).toBe(true);
-
-      press();
-      await advance(0);
-      expect(createEpic).toHaveBeenCalledTimes(1);
-
-      await act(async () => {
-        release();
-        await pending;
-      });
-      expect(createEpic).toHaveBeenCalledTimes(1);
-    } finally {
+    await act(async () => {
       release();
-    }
-  });
+      await pending;
+    });
+    expect(createEpic).toHaveBeenCalledTimes(1);
+  } finally {
+    release();
+  }
 });
 
-describe("a held Send whose composer is gone, and one on a staged sandbox", () => {
-  it("sends nothing when the composer unmounts during the hold, keeps the text, and sends once from the next composer", async () => {
-    const unhandled: unknown[] = [];
-    const onUnhandled = (reason: unknown): void => {
-      unhandled.push(reason);
-    };
-    process.on("unhandledRejection", onUnhandled);
-    try {
-      world.owner = TEAM_OWNER;
-      const view = await provisionalNewTask();
+describe("a new task is sent as whoever owns the computer picked for it", () => {
+  it("sends as the team once the composer moves from the person's own computer to a team's", async () => {
+    await newTaskOn("host-mine");
+
+    moveComposerTo("host-acme");
+    press();
+    await advance(0);
+
+    expect(createEpic).toHaveBeenCalledTimes(1);
+    expect(sentOwner()).toEqual({ kind: "team", teamId: "org-acme" });
+    expect(host.createDispatchHostIds).toEqual(["host-acme"]);
+  });
+
+  it("sends Personal once the composer moves from a team's computer to the person's own", async () => {
+    await newTaskOn("host-acme");
+
+    moveComposerTo("host-mine");
+    press();
+    await advance(0);
+
+    expect(createEpic).toHaveBeenCalledTimes(1);
+    expect(sentOwner()).toBeNull();
+    expect(host.createDispatchHostIds).toEqual(["host-mine"]);
+  });
+
+  it("on the installed phone, sends a new task on a team's computer as the team's", async () => {
+    setMobileApp(true);
+    await newTaskOn("host-acme");
+
+    press();
+    await advance(0);
+
+    expect(createEpic).toHaveBeenCalledTimes(1);
+    expect(sentOwner()).toEqual({ kind: "team", teamId: "org-acme" });
+  });
+
+  it("sends nothing on someone else's computer, keeps the text, and says to pick one of the person's own", async () => {
+    await newTaskOn("host-other");
+
+    press();
+    await advance(0);
+
+    expect(createEpic).not.toHaveBeenCalled();
+    expect(
+      screen.getByText(
+        "This computer isn't yours. Pick one of your own computers.",
+      ),
+    ).toBeTruthy();
+    act(() => {
+      draftRuntimeRegistry.flush(DRAFT_ID);
+    });
+    expect(draftText()).toBe("hello");
+  });
+
+  describe("with a sandbox staged", () => {
+    function stageSandbox(
+      configuration:
+        | { readonly kind: "personal" }
+        | {
+            readonly kind: "team";
+            readonly teamId: string;
+            readonly teamName: string;
+          },
+    ): void {
+      act(() => {
+        useStagedSandboxStore
+          .getState()
+          .stage(LANDING_SURFACE, { ...STAGED_NEW_TARGET, configuration });
+      });
+    }
+
+    beforeEach(() => {
+      // The harness signs user-a in; a staged send is handed to its task only
+      // while this window's account stores are that account's too, as they are
+      // once a person is signed in.
+      const previousTarget = boundAccountPreferences();
+      bindAccountPreferences({
+        accountId: "user-a",
+        legacyEmail: "user-a@example.com",
+      });
+      onTestFinished(() => bindAccountPreferences(previousTarget));
+    });
+
+    it("sends a staged team sandbox's task as that team's, on that team's computer", async () => {
+      await newTaskOn("host-acme");
+      vi.useRealTimers();
+      stageSandbox({ kind: "team", teamId: "org-acme", teamName: "acme" });
+      vi.useFakeTimers();
+
       press();
-      await advance(500);
-      view.unmount();
-      await advance(NEW_TASK_SEND_HOLD_MS);
-      for (let tick = 0; tick < 40; tick++) await Promise.resolve();
+      await advance(0);
+
+      expect(createEpic).toHaveBeenCalledTimes(1);
+      const request = createEpic.mock.calls[0]?.[0];
+      expect(payloadAt(request, ["owner"])).toEqual({
+        kind: "team",
+        teamId: "org-acme",
+      });
+      // The staged path: a task with no chat of its own yet.
+      expect(payloadAt(request, ["chat"])).toBeNull();
+    });
+
+    it("sends nothing on a team's computer with a personal sandbox staged, and says to pick one of the person's own computers", async () => {
+      await newTaskOn("host-acme");
+      vi.useRealTimers();
+      stageSandbox({ kind: "personal" });
+      vi.useFakeTimers();
+
+      press();
+      await advance(0);
 
       expect(createEpic).not.toHaveBeenCalled();
-      expect(unhandled).toEqual([]);
-      const stored = useLandingDraftStore
-        .getState()
-        .drafts.find((draft) => draft.id === DRAFT_ID);
-      if (stored === undefined) throw new Error("expected the draft kept");
-      expect(extractPlainTextFromComposerJSONContent(stored.content)).toBe(
-        "hello",
-      );
-
-      // The directory answers, and the person comes back to the draft.
-      vi.useRealTimers();
-      act(() => {
-        publish(TEAM, true);
-      });
-      mountComposer(DRAFT_ID, null);
-      await prepareComposerContent();
-      vi.useFakeTimers();
-      press();
-      await advance(0);
-
-      expect(createEpic).toHaveBeenCalledTimes(1);
-      expect(sentOwner()).toEqual({ kind: "team", teamId: "org-acme" });
-      expect(sentText()).toBe("hello");
-    } finally {
-      process.off("unhandledRejection", onUnhandled);
-    }
-  });
-
-  it("sends a staged team sandbox's task under the answered environment's team, the owner read when the hold ends", async () => {
-    // The harness signs user-a in; a staged send is handed to its task only
-    // while this window's account stores are that account's too, as they are
-    // once a person is signed in.
-    const previousTarget = boundAccountPreferences();
-    bindAccountPreferences({
-      accountId: "user-a",
-      legacyEmail: "user-a@example.com",
+      expect(
+        screen.getByText(
+          "To use this sandbox, pick one of your own computers.",
+        ),
+      ).toBeTruthy();
     });
-    onTestFinished(() => bindAccountPreferences(previousTarget));
-    world.owner = TEAM_OWNER;
-    await provisionalNewTask();
-    vi.useRealTimers();
-    act(() => {
-      useStagedSandboxStore.getState().stage(LANDING_SURFACE, {
-        ...STAGED_NEW_TARGET,
-        configuration: {
-          kind: "team",
-          teamId: "org-acme",
-          teamName: "acme",
-        },
-      });
-    });
-    vi.useFakeTimers();
-
-    press();
-    await advance(1_000);
-    expect(createEpic).not.toHaveBeenCalled();
-
-    act(() => {
-      publish(TEAM, true);
-    });
-    await advance(0);
-
-    expect(createEpic).toHaveBeenCalledTimes(1);
-    const request = createEpic.mock.calls[0]?.[0];
-    expect(payloadAt(request, ["owner"])).toEqual({
-      kind: "team",
-      teamId: "org-acme",
-    });
-    // The staged path: a task with no chat of its own yet.
-    expect(payloadAt(request, ["chat"])).toBeNull();
-  });
-});
-
-describe("the Start a factory idea on a draft whose send is held", () => {
-  const EMPTY: JsonContent = { type: "doc", content: [{ type: "paragraph" }] };
-
-  function ideas(): HTMLElement {
-    return screen.getByTestId("new-task-ideas");
-  }
-
-  it("is not offered once the held send's box is emptied, takes no press, is offered again when the hold ends, and nothing it said reaches the create", async () => {
-    host.renderHeader = true;
-    await provisionalNewTask();
-    createEpic.mockImplementation(() =>
-      Promise.resolve({ refusal: { message: "not now" } }),
-    );
-    press();
-    await advance(500);
-
-    editComposerContent(EMPTY);
-
-    expect(ideas().getAttribute("data-offered")).toBe("false");
-    expect(ideas().firstElementChild?.hasAttribute("inert")).toBe(true);
-    // jsdom does not stop a click on an inert button as a browser does, so this
-    // press reaches the handler: its own re-check must refuse it.
-    fireEvent.click(within(ideas()).getByText("Start a factory"));
-    expect(host.dictated).toEqual([]);
-
-    await advance(NEW_TASK_SEND_HOLD_MS);
-
-    expect(JSON.stringify(createEpic.mock.calls)).not.toContain(
-      "/factory-onboarding",
-    );
-    expect(host.dictated).toEqual([]);
-    expect(ideas().getAttribute("data-offered")).toBe("true");
   });
 });

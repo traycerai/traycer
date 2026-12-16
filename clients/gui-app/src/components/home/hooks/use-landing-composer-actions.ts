@@ -217,7 +217,6 @@ import {
 import type { ComposerPromptEditorHandle } from "@/components/chat/composer/composer-prompt-editor";
 import {
   introDraftAdmission,
-  introDraftPinsOwner,
   isIntroDraft,
   introDraftMarker,
   introDraftMarkedAs,
@@ -376,9 +375,9 @@ export interface LandingComposerActions {
     owner: LandingOwnerTeam | null,
   ) => LandingOwnerTeam | null | Promise<LandingOwnerTeam | null>;
   /**
-   * The refusal for a draft opened from the task list whose text is about to
-   * be sent, on the computer the task would be created on and the sandbox
-   * staged for it (`introDraftAdmission`); `null` for any other draft.
+   * The refusal for a new task whose text is about to be sent, on the
+   * computer the task would be created on and the sandbox staged for it
+   * (`introDraftAdmission`); `null` for any other draft.
    */
   readonly admitIntroDraft: (
     draftId: string | null,
@@ -586,20 +585,15 @@ export function useLandingComposerActions(
     },
     [auth, localHostId, queryClient],
   );
-  /**
-   * The create owner already accounts for the draft's choice or the host's
-   * default. A computer-only draft deliberately stays under its computer.
-   */
+  /** Where the new task lists until its first sync: under the create's owner. */
   const taskEnvironmentForCreate = useCallback(
     (
       userId: string | null,
-      intro: LandingDraftIntro | null,
       owner: LandingOwnerTeam | null,
       hostId: string,
     ): TaskSyncTarget | undefined => {
       const { status, contextMetadata } = useAuthStore.getState();
       if (
-        intro?.environment.bucket === "local" ||
         userId !== contextMetadata?.userId ||
         !authorizesCloudCapability(status)
       ) {
@@ -607,18 +601,9 @@ export function useLandingComposerActions(
       }
       if (owner === null) return { teamId: null, environmentId: null };
       const { teamId } = owner;
-      // A provisional selection can change until Send. Its team option
-      // already has a directory id, even when the host is remote.
-      if (
-        intro?.environment.bucket === "team" &&
-        intro.accountId === userId &&
-        intro.environment.ownerId === teamId
-      ) {
-        return { teamId, environmentId: intro.environment.id };
-      }
       const binding = localOwnerQuery(hostId)?.state.data;
       // The query is keyed by the dispatch host and account. Only its matching
-      // owner can supply an environment for an unmarked draft.
+      // owner can supply the team's environment.
       return {
         teamId,
         environmentId:
@@ -1522,7 +1507,6 @@ export function useLandingComposerActions(
             if (!canStartOwnedCreate()) return;
             const taskEnvironment = taskEnvironmentForCreate(
               userId,
-              introAtSend,
               owner,
               activeHostId,
             );
@@ -1968,16 +1952,9 @@ export function useLandingComposerActions(
             if (!createDispatched) launchIds.close();
           }
         };
-        const ownerAtSend = ():
-          | LandingOwnerTeam
-          | null
-          | Promise<LandingOwnerTeam | null> =>
-          landingOwnerStateOf(attempt.draftId) === "settled"
-            ? args.owner
-            : ownerForCreate(activeHostId, args.owner);
         let owner: LandingOwnerTeam | null | Promise<LandingOwnerTeam | null>;
         try {
-          owner = ownerAtSend();
+          owner = ownerForCreate(activeHostId, args.owner);
         } catch {
           ownerContinuationOwnsLaunch = true;
           stopBeforeDispatch();
@@ -2602,26 +2579,15 @@ export function useLandingComposerActions(
       | Promise<LandingPlacementRefusal | null> => {
       if (!isIntroDraft(draftId)) return null;
       const placement = resolveAdmittedPlacement();
-      const decide = (owner: IntroHostOwner | null) => {
-        const message = introDraftAdmission({
-          draftId,
-          host:
-            owner === null || placement.kind === "refused"
-              ? null
-              : {
-                  hostId: placement.hostId,
-                  owner,
-                  isThisComputer: placement.hostId === localHostId,
-                },
-          sandbox,
-        });
+      const decide = (hostOwner: IntroHostOwner | null) => {
+        const message = introDraftAdmission({ draftId, hostOwner, sandbox });
         return message === null ? null : { message };
       };
       if (placement.kind === "refused") return decide(null);
       const owner = readHostOwner(placement.hostId);
       return owner instanceof Promise ? owner.then(decide) : decide(owner);
     },
-    [localHostId, readHostOwner, resolveAdmittedPlacement],
+    [readHostOwner, resolveAdmittedPlacement],
   );
 
   const submit = useCallback(
@@ -2707,10 +2673,8 @@ export function useLandingComposerActions(
       const tabId = uuidv4();
       // Stored untitled; the displayed label is derived at render.
       const epicTitle = "";
-      const intro = introDraftMarker(args.draftId);
       const environment = taskEnvironmentForCreate(
         dispatchUserId,
-        intro,
         args.owner,
         hostId,
       );
@@ -3534,15 +3498,6 @@ function placeCreatedEpicInBackground(epicId: string, epicTitle: string): void {
   scheduleLandingImageReconcile();
   useEpicCanvasStore.getState().openEpicTabInBackground(epicId, epicTitle);
   toast.info("Task created in the background.");
-}
-
-/**
- * How a draft's create treats the owner it is sent: as it is for a draft whose
- * owner was fixed when it opened (`introDraftPinsOwner`), otherwise resolved
- * on the computer.
- */
-function landingOwnerStateOf(draftId: string): "resolve" | "settled" {
-  return introDraftPinsOwner(draftId) ? "settled" : "resolve";
 }
 
 /** A title is generated only for a task created untitled, so only it waits for one. */

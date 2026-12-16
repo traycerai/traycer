@@ -685,9 +685,9 @@ function isDeviceOnlyLandingDraft(draft: {
 /**
  * Whether a marker may be written on `draft`: only on a row the mirror never
  * took. A mirrored row is the host's, and the host's next copy of it replaces
- * the row whole, marker and all, so the environment a person chose for it
- * would be lost and what they add to it offered to that host. A New task or
- * New factory opened over a mirrored draft takes a fresh draft instead.
+ * the row whole, marker and all, so the marker would be lost and what the
+ * person adds to it offered to that host. A New task opened over a mirrored
+ * draft takes a fresh draft instead.
  */
 export function landingDraftMayTakeMarker(draft: {
   readonly adoption: LandingDraftAdoption;
@@ -3639,17 +3639,10 @@ function landingDraftIntroToDesktopValue(
 ): DesktopJsonValue {
   return {
     kind: intro.kind,
-    environment: {
-      id: intro.environment.id,
-      bucket: intro.environment.bucket,
-      ownerId: intro.environment.ownerId,
-      hostId: intro.environment.hostId,
-    },
     badgeColor: intro.badgeColor,
     openedAt: intro.openedAt,
     accountId: intro.accountId,
     hostId: intro.hostId,
-    ...(intro.provisional === true ? { provisional: true } : {}),
   };
 }
 

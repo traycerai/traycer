@@ -507,12 +507,6 @@ describe("useLandingDraftStore", () => {
   describe("a New task or New factory draft stays on this device", () => {
     const INTRO: LandingDraftIntro = {
       kind: "task",
-      environment: {
-        id: "personal",
-        bucket: "personal",
-        ownerId: null,
-        hostId: null,
-      },
       badgeColor: null,
       openedAt: 5,
       accountId: "user-1",
@@ -629,53 +623,38 @@ describe("useLandingDraftStore", () => {
       expect(unadopted).not.toContain(marked);
     });
 
-    const task: LandingDraftIntro = {
-      ...INTRO,
-      kind: "task",
-      badgeColor: null,
-    };
-    const pending: LandingDraftIntro = { ...task, provisional: true };
+    it("preserves the marker through close and desktop reload", async () => {
+      const main = projectToMainWindow();
+      try {
+        const { createDraft, setDraftContent, setDraftIntro, closeDraft } =
+          useLandingDraftStore.getState();
+        const id = createDraft(null);
+        setDraftContent(id, TYPED, null);
+        setDraftIntro(id, INTRO);
+        const open = await main.saved();
+        expect(open.landingDrafts[0]?.deviceOnly).toStrictEqual({
+          content: TYPED,
+          intro: INTRO,
+        });
 
-    it.each([
-      { name: "a factory", initial: INTRO, expected: INTRO },
-      { name: "a provisional task", initial: pending, expected: pending },
-      { name: "a confirmed task", initial: pending, expected: task },
-    ])(
-      "preserves the marker for $name through close and desktop reload",
-      async ({ initial, expected }) => {
-        const main = projectToMainWindow();
-        try {
-          const { createDraft, setDraftContent, setDraftIntro, closeDraft } =
-            useLandingDraftStore.getState();
-          const id = createDraft(null);
-          setDraftContent(id, TYPED, null);
-          setDraftIntro(id, initial);
-          const open = await main.saved();
-          expect(open.landingDrafts[0]?.deviceOnly).toStrictEqual({
-            content: TYPED,
-            intro: initial,
-          });
+        closeDraft(id);
+        const saved = await main.saved();
+        const row = saved.landingDrafts.find((draft) => draft.id === id);
+        expect(row?.closed).toBe(true);
+        expect(row?.content).toBeNull();
+        expect(row?.deviceOnly).toStrictEqual({
+          content: TYPED,
+          intro: INTRO,
+        });
 
-          if (initial !== expected) setDraftIntro(id, expected);
-          closeDraft(id);
-          const saved = await main.saved();
-          const row = saved.landingDrafts.find((draft) => draft.id === id);
-          expect(row?.closed).toBe(true);
-          expect(row?.content).toBeNull();
-          expect(row?.deviceOnly).toStrictEqual({
-            content: TYPED,
-            intro: expected,
-          });
-
-          resetStore();
-          applyLandingDraftDesktopProjection(saved);
-          expect(introOf(id)).toStrictEqual(expected);
-          expect(contentOf(id)).toEqual(TYPED);
-        } finally {
-          setLandingDraftDesktopProjectionBridge(null);
-        }
-      },
-    );
+        resetStore();
+        applyLandingDraftDesktopProjection(saved);
+        expect(introOf(id)).toStrictEqual(INTRO);
+        expect(contentOf(id)).toEqual(TYPED);
+      } finally {
+        setLandingDraftDesktopProjectionBridge(null);
+      }
+    });
 
     it("comes back from its own key after a reload, beside the drafts an older build kept", async () => {
       const marked = useLandingDraftStore.getState().createDraft(null);
@@ -843,7 +822,7 @@ describe("useLandingDraftStore", () => {
       ).not.toContain("both");
     });
 
-    it("a draft saved as a New factory comes back after a reload as a New task, its environment and the rest kept", async () => {
+    it("a draft saved as a New factory comes back after a reload as a New task, the rest kept", async () => {
       const saved = { ...INTRO, kind: "factory", badgeColor: "green" };
       const row = {
         id: "old-factory",
@@ -894,15 +873,50 @@ describe("useLandingDraftStore", () => {
       });
     });
 
+    it("a marker stored with the environment an older build gave it loads without it, and its desktop payload carries neither that nor the provisional flag", async () => {
+      const stored = {
+        ...INTRO,
+        environment: {
+          id: "env-acme",
+          bucket: "team",
+          ownerId: "org-acme",
+          hostId: null,
+        },
+        provisional: true,
+      };
+      window.localStorage.setItem(
+        DEVICE_ONLY_KEY,
+        JSON.stringify([
+          {
+            id: "old-task",
+            content: TYPED,
+            selection: null,
+            lastTouchedAt: 1,
+            settings: HAIKU_SETTINGS,
+            composerMode: "chat",
+            intro: stored,
+          },
+        ]),
+      );
+
+      const main = projectToMainWindow();
+      try {
+        await useLandingDraftStore.persist.rehydrate();
+
+        expect(introOf("old-task")).toStrictEqual(INTRO);
+        const saved = await main.saved();
+        expect(
+          saved.landingDrafts.find((draft) => draft.id === "old-task")
+            ?.deviceOnly,
+        ).toStrictEqual({ content: TYPED, intro: INTRO });
+      } finally {
+        setLandingDraftDesktopProjectionBridge(null);
+      }
+    });
+
     it("a New factory marker in another window's projection comes back as a New task", () => {
       const saved: DesktopJsonValue = {
         kind: "factory",
-        environment: {
-          id: INTRO.environment.id,
-          bucket: INTRO.environment.bucket,
-          ownerId: INTRO.environment.ownerId,
-          hostId: INTRO.environment.hostId,
-        },
         badgeColor: "green",
         openedAt: INTRO.openedAt,
         accountId: INTRO.accountId,

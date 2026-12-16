@@ -379,12 +379,6 @@ describe("DraftRuntimeRegistry", () => {
       useLandingDraftStore.getState().createDraftWithId("draft-a", null);
       useLandingDraftStore.getState().setDraftIntro("draft-a", {
         kind: "task",
-        environment: {
-          id: "personal",
-          bucket: "personal",
-          ownerId: null,
-          hostId: null,
-        },
         badgeColor: null,
         openedAt: 1,
         accountId: null,

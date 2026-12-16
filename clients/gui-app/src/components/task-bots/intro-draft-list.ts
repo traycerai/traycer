@@ -1,14 +1,14 @@
 import { useMemo } from "react";
 import {
   TASK_LIST_BADGE_COLORS,
-  TASK_LIST_PERSONAL_ID,
   TASK_LIST_SHARED_KEY,
   type TaskListBadgeColor,
-  type TaskListEnvironmentOption,
   type TaskListSection,
 } from "@/components/layout/tabs/side-strip/task-list-grouping";
-import type { HostOwnerRead } from "@/hooks/sandboxes/use-on-team-sandbox";
-import type { IntroDraftEnvironment, IntroDraftSpec } from "./intro-drafts";
+import { useComposerSurfaceHostKey } from "@/hooks/host/use-composer-surface-host-pin";
+import { useSurfaceHostPin } from "@/hooks/host/use-surface-host-pin";
+import { useHostOwnerTeamId } from "@/hooks/sandboxes/use-on-team-sandbox";
+import { useStagedSandbox } from "@/stores/composer/staged-sandbox-store";
 
 /** What the task list says about the tasks it lists. */
 export interface NewConversationTargets {
@@ -42,59 +42,23 @@ export function useNewConversationTargets(
 }
 
 /**
- * Where a new task starts when the composer's computer does not say:
- * Personal. Read from the environments alone, so every way of starting a new
- * task reads it, with or without the list on screen.
+ * The team whose task a new task opened in this window would be, `null` for
+ * Personal: a staged sandbox's (the task runs there), else the team that
+ * owns the composer's computer. The person's own computer, one whose owner
+ * is not known yet and someone else's are Personal here; Send refuses the
+ * last two. The list draws the open new task under this, so it moves with
+ * the computer picked in the composer.
  */
-export function newTaskSpec(
-  environments: readonly TaskListEnvironmentOption[],
-): IntroDraftSpec {
-  return newTaskSpecIn(personalOf(environments));
-}
-
-/**
- * Where the composer's computer would start a new task, read from who owns it
- * (`hostOwner`, `null` while not known): a team's computer under that team;
- * the person's own computer under Personal. `null` when the computer does
- * not say: its owner is not known, it is someone else's, or the list has no
- * environment for its team.
- */
-export function hostNewTaskSpec(
-  environments: readonly TaskListEnvironmentOption[],
-  hostOwner: HostOwnerRead | null,
-  userId: string | null,
-): IntroDraftSpec | null {
-  if (hostOwner?.kind === "user" && hostOwner.id === userId) {
-    return newTaskSpecIn(personalOf(environments));
+export function useNewTaskTeamId(): string | null {
+  const surfaceKey = useComposerSurfaceHostKey();
+  const staged = useStagedSandbox(surfaceKey);
+  const { resolvedHostId } = useSurfaceHostPin(surfaceKey);
+  const hostTeamId = useHostOwnerTeamId(resolvedHostId);
+  if (staged !== null && staged.phase !== "handoff") {
+    const configuration = staged.target.configuration;
+    return configuration.kind === "team" ? configuration.teamId : null;
   }
-  if (hostOwner?.kind !== "team") return null;
-  const team = environments.find(
-    (environment) =>
-      environment.bucket === "team" && environment.ownerId === hostOwner.id,
-  );
-  return team === undefined ? null : newTaskSpecIn(team);
-}
-
-function personalOf(
-  environments: readonly TaskListEnvironmentOption[],
-): TaskListEnvironmentOption | null {
-  return (
-    environments.find(
-      (environment) => environment.id === TASK_LIST_PERSONAL_ID,
-    ) ?? null
-  );
-}
-
-/** A new task under `taskEnvironment`, or under Personal for `null`. */
-export function newTaskSpecIn(
-  taskEnvironment: TaskListEnvironmentOption | null,
-): IntroDraftSpec {
-  return {
-    environment:
-      taskEnvironment === null
-        ? PERSONAL_ENVIRONMENT
-        : introEnvironment(taskEnvironment),
-  };
+  return hostTeamId;
 }
 
 function listedTaskEnvironmentId(
@@ -122,22 +86,4 @@ export function nextFactoryBadgeColor(
   const free = TASK_LIST_BADGE_COLORS.find((color) => !used.has(color));
   if (free !== undefined) return free;
   return TASK_LIST_BADGE_COLORS[taken.length % TASK_LIST_BADGE_COLORS.length];
-}
-
-const PERSONAL_ENVIRONMENT: IntroDraftEnvironment = {
-  id: TASK_LIST_PERSONAL_ID,
-  bucket: "personal",
-  ownerId: null,
-  hostId: null,
-};
-
-function introEnvironment(
-  environment: TaskListEnvironmentOption,
-): IntroDraftEnvironment {
-  return {
-    id: environment.id,
-    bucket: environment.bucket,
-    ownerId: environment.ownerId,
-    hostId: environment.hostId,
-  };
 }

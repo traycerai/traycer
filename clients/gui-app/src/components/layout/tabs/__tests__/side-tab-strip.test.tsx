@@ -593,25 +593,10 @@ vi.mock("@/hooks/ui/use-mobile-viewport", async (importOriginal) => {
   };
 });
 
-/** Where a new task starts, as the app shell's `NewTaskActionHost` publishes it. */
+/** The navigation a new task opens with, as the app shell's `NewTaskActionHost` publishes it. */
 function NewTaskTarget(): null {
   const navigate = useNavigate();
-  useEffect(
-    () =>
-      registerNewTaskTarget({
-        spec: {
-          environment: {
-            id: "personal",
-            bucket: "personal",
-            ownerId: null,
-            hostId: null,
-          },
-        },
-        navigate,
-        answered: true,
-      }),
-    [navigate],
-  );
+  useEffect(() => registerNewTaskTarget({ navigate }), [navigate]);
   return null;
 }
 
@@ -5192,7 +5177,7 @@ describe("<SideTabStrip />", () => {
       expect(router.state.location.pathname).toMatch(/^\/draft\//);
       expect(
         useLandingDraftStore.getState().drafts.map((draft) => draft.intro),
-      ).toMatchObject([{ kind: "task", environment: { id: "personal" } }]);
+      ).toMatchObject([{ kind: "task" }]);
     });
 
     it("draws no history-nav arrows in the collapsed rail, even with a real history stack", async () => {

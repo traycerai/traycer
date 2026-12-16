@@ -23,14 +23,8 @@ export function canPrepareDraftSandbox(input: {
   readonly poolDefault: boolean;
   readonly canMutate: boolean;
   readonly isSubmitting: boolean;
-  readonly sendHeld: boolean;
 }): boolean {
-  return (
-    input.poolDefault &&
-    input.canMutate &&
-    !input.isSubmitting &&
-    !input.sendHeld
-  );
+  return input.poolDefault && input.canMutate && !input.isSubmitting;
 }
 
 interface DraftInput {

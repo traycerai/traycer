@@ -23,17 +23,10 @@ import { pendingLandingSourceMatch } from "../pending-landing-source-match";
 const hash = "a".repeat(64);
 const marker = {
   kind: "task",
-  environment: {
-    id: "personal",
-    bucket: "personal",
-    ownerId: null,
-    hostId: null,
-  },
   badgeColor: null,
   openedAt: 1,
   accountId: "alice",
   hostId: null,
-  provisional: true,
 };
 const settings = {
   harnessId: "claude",

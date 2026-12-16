@@ -12,17 +12,10 @@ export const TASK_LIST_BADGE_COLORS = [
 
 export const landingDraftIntroSchema = z.object({
   kind: z.enum(["task", "factory"]),
-  environment: z.object({
-    id: z.string(),
-    bucket: z.enum(["personal", "team", "local"]),
-    ownerId: z.string().nullable(),
-    hostId: z.string().nullable(),
-  }),
   badgeColor: z.enum(TASK_LIST_BADGE_COLORS).nullable(),
   openedAt: z.number(),
   accountId: z.string().nullable(),
   hostId: z.string().nullable(),
-  provisional: z.literal(true).optional(),
 });
 
 /**

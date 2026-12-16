@@ -348,12 +348,6 @@ describe("PerWindowState + EpicWindowOwnership persistence", () => {
     const base = pendingReturnDraft("staged-source");
     const intro = {
       kind: "factory",
-      environment: {
-        id: "personal",
-        bucket: "personal",
-        ownerId: null,
-        hostId: null,
-      },
       accountId: "alice",
       hostId: "host-a",
       openedAt: 1,

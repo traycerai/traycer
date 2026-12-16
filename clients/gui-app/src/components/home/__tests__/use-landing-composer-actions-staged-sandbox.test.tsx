@@ -36,6 +36,7 @@ import { HostBelowMinimumError } from "@/lib/host/host-below-minimum-error";
 import { HOST_UPDATE_SKEW_COPY } from "@/lib/host/version-skew-copy";
 import { returnedSandboxMessageLine } from "@/lib/sandboxes/sandbox-strings";
 import {
+  installHostDirectoryRows,
   plainHostEntry,
   resetHostDirectoryRows,
   sandboxHostEntry,
@@ -119,6 +120,7 @@ import { act, cleanup, renderHook, waitFor } from "@testing-library/react";
 import type { ReactNode } from "react";
 import { useLandingReturnedSandbox } from "@/hooks/sandboxes/use-returned-sandbox-stage";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+
 import { __resetTabNavigationControllerForTesting } from "@/lib/tab-navigation";
 import { resetDraftBlobTransportForTests } from "@/lib/drafts/draft-blob-transport";
 import { resetCloudDraftImageRecoveryForTests } from "@/lib/drafts/cloud-draft-image-recovery";
@@ -1091,6 +1093,64 @@ describe("useLandingComposerActions.startTaskOnStagedSandbox", () => {
         request: { taskId: send.epicId, environmentId: "env-team-9" },
       },
     ]);
+    queryClient.clear();
+  });
+
+  it("admits a new task on the person's own computer with a team's sandbox staged, and creates it as Personal before attaching the team's environment", async () => {
+    // A computer of the person's, on the relay: its owner is read from the
+    // directory row.
+    const ownComputer = {
+      ...sandboxHostEntry(TEST_HOST_ID, null),
+      owner: { kind: "user" as const, id: "user-landing" },
+      sandbox: null,
+    };
+    installHostDirectoryRows([ownComputer]);
+    landingMocks.getActiveHost.mockReturnValue(ownComputer);
+    useAuthStore.setState({
+      shareableTeams: [{ teamId: "team-9", slug: "nine", avatarUrl: null }],
+    });
+    useStagedSandboxStore.getState().stage(SURFACE, TEAM_TARGET);
+    const draftId = useLandingDraftStore
+      .getState()
+      .createDraftWithId("draft-new-task", null);
+    useLandingDraftStore.getState().setDraftIntro(draftId, {
+      kind: "task",
+      badgeColor: null,
+      openedAt: 7,
+      accountId: "user-landing",
+      hostId: TEST_HOST_ID,
+    });
+    const queryClient = newQueryClient();
+    const { result } = renderHook(
+      () => useLandingComposerActions(useTestPlacementTarget()),
+      { wrapper: queryClientWrapper(queryClient) },
+    );
+
+    expect(
+      await result.current.admitIntroDraft(draftId, { teamId: "team-9" }),
+    ).toBeNull();
+    act(() => {
+      void result.current.startTaskOnStagedSandbox({
+        draftId,
+        owner: null,
+        sandboxTeamId: "team-9",
+        text: SUBMITTED_PROMPT,
+        hand,
+      });
+    });
+
+    await waitFor(() => {
+      expect(
+        landingMocks.request.mock.calls.some(
+          ([method]) => method === "epic.attachEnvironment",
+        ),
+      ).toBe(true);
+    });
+    expect(epicCreatePayload()).toMatchObject({ owner: null });
+    const methods = landingMocks.request.mock.calls.map(([method]) => method);
+    expect(methods.indexOf("epic.create")).toBeLessThan(
+      methods.indexOf("epic.attachEnvironment"),
+    );
     queryClient.clear();
   });
 
