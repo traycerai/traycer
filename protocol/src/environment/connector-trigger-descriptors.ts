@@ -5,6 +5,7 @@ import {
   CONNECTOR_TRIGGER_PARAMETER_TYPES,
   CONNECTOR_TRIGGER_SENDERS,
   connectorBindingDefinitionSchema,
+  connectorMentionScopeSchema,
   connectorProviderIdSchema,
   type ConnectorBindingSchema,
 } from "./connector-bindings";
@@ -133,6 +134,10 @@ const providerReader = lazySchema(() =>
     bindingSchema: z.object({
       triggers: z.array(triggerReader).max(64),
       scopeKinds: z.array(readerIdentifier).max(64),
+      mentionScope: z
+        .object(connectorMentionScopeSchema.shape)
+        .optional()
+        .catch(undefined),
     }),
     installs: z
       .array(z.object(install))
@@ -158,6 +163,9 @@ function knownProviders(
             return known === null ? [] : [known];
           }),
           scopeKinds: entry.bindingSchema.scopeKinds,
+          ...(entry.bindingSchema.mentionScope === undefined
+            ? {}
+            : { mentionScope: entry.bindingSchema.mentionScope }),
         },
         installs: entry.installs,
       },
