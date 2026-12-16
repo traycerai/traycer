@@ -159,7 +159,11 @@ function ReadComparison(props: {
   );
 }
 
-/** Where the skill applied, then where it applies now, as its chip says each. */
+/**
+ * Where the skill applied, then where it applies now, as its chip says each.
+ * A side with no place the person may see here is left out, with the arrow
+ * between them, so no arrow points from or to nothing.
+ */
 function MovedChips(props: {
   readonly from: readonly SkillPlace[];
   readonly to: readonly SkillPlace[];
@@ -172,11 +176,15 @@ function MovedChips(props: {
       {from === null ? null : (
         <SkillPlaceChip places={from} owner={props.owner} control="header" />
       )}
-      <ArrowRight
-        className="size-3.5 shrink-0 text-muted-foreground"
-        aria-hidden
-      />
-      <span className="sr-only">to</span>
+      {from === null || to === null ? null : (
+        <>
+          <ArrowRight
+            className="size-3.5 shrink-0 text-muted-foreground"
+            aria-hidden
+          />
+          <span className="sr-only">to</span>
+        </>
+      )}
       {to === null ? null : (
         <SkillPlaceChip places={to} owner={props.owner} control="header" />
       )}
