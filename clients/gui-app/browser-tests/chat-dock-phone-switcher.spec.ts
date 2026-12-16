@@ -628,15 +628,22 @@ test.describe("phone switcher tabs", () => {
       '[data-testid="chat-dock-attached-panel"] [data-dock-panel-body]',
     );
     await expect(list).toBeVisible();
-    await list.evaluate((node) => {
-      node.scrollTop = 139;
-    });
+    // The dock records the position on scroll, after scrollTop changes.
+    await list.evaluate(
+      (node) =>
+        new Promise<void>((resolve) => {
+          node.addEventListener("scroll", () => resolve(), { once: true });
+          node.scrollTop = 139;
+        }),
+    );
     await expect.poll(() => list.evaluate((node) => node.scrollTop)).toBe(139);
 
     await page.setViewportSize({ width: 767, height: 844 });
+    await expect(page.locator(SWITCHER)).toBeVisible();
     await expect.poll(() => list.evaluate((node) => node.scrollTop)).toBe(139);
 
     await page.setViewportSize({ width: 768, height: 844 });
+    await expect(todoSegment).toBeVisible();
     await expect.poll(() => list.evaluate((node) => node.scrollTop)).toBe(139);
   });
 
