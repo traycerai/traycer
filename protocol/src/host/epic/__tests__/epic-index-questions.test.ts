@@ -82,7 +82,11 @@ describe("epic.index.resolvePaths", () => {
     expect(request(many)).toBe(false);
   });
 
-  const artifactAnswer = (artifactKind: string, object: object) =>
+  const artifactAnswer = (
+    artifactKind: string,
+    naming: "confirmed" | "local" | null,
+    object: object,
+  ) =>
     responseSchema.safeParse({
       kind: "answer",
       paths: [
@@ -93,32 +97,114 @@ describe("epic.index.resolvePaths", () => {
             artifactId: "a",
             artifactKind,
             title: "T",
+            ...(naming === null ? {} : { naming }),
             object,
           },
         },
       ],
     }).success;
 
+  const unknownObjectRef = { ...objectRef, status: "unknown" } as const;
+
   it("states a file's confirmed object, distinct from unavailable coverage", () => {
     expect(
-      artifactAnswer("file", { coverage: "confirmed", object: objectRef }),
+      artifactAnswer("file", "confirmed", {
+        coverage: "confirmed",
+        object: objectRef,
+      }),
     ).toBe(true);
     expect(
-      artifactAnswer("file", { coverage: "confirmed", object: null }),
+      artifactAnswer("file", "confirmed", {
+        coverage: "confirmed",
+        object: null,
+      }),
     ).toBe(true);
-    expect(artifactAnswer("file", { coverage: "unavailable" })).toBe(true);
-    expect(artifactAnswer("file", { coverage: "confirmed" })).toBe(false);
+    expect(
+      artifactAnswer("file", "confirmed", { coverage: "unavailable" }),
+    ).toBe(true);
+    expect(artifactAnswer("file", "confirmed", { coverage: "confirmed" })).toBe(
+      false,
+    );
   });
 
-  it("answers a markdown artifact with a confirmed null object only", () => {
+  it("answers a markdown artifact with a confirmed null object only, under either naming", () => {
     for (const kind of ["spec", "ticket", "story", "review"]) {
+      for (const naming of ["confirmed", "local"] as const) {
+        expect(
+          artifactAnswer(kind, naming, {
+            coverage: "confirmed",
+            object: null,
+          }),
+        ).toBe(true);
+        expect(
+          artifactAnswer(kind, naming, {
+            coverage: "confirmed",
+            object: objectRef,
+          }),
+        ).toBe(false);
+        expect(artifactAnswer(kind, naming, { coverage: "unavailable" })).toBe(
+          false,
+        );
+        expect(
+          artifactAnswer(kind, naming, { coverage: "local", object: null }),
+        ).toBe(false);
+      }
+    }
+  });
+
+  it("requires an artifact answer to say how its path was named", () => {
+    expect(artifactAnswer("file", null, { coverage: "unavailable" })).toBe(
+      false,
+    );
+  });
+
+  it("states a file's local object with its own status, or none, under either naming", () => {
+    for (const naming of ["confirmed", "local"] as const) {
       expect(
-        artifactAnswer(kind, { coverage: "confirmed", object: null }),
+        artifactAnswer("file", naming, {
+          coverage: "local",
+          object: unknownObjectRef,
+        }),
       ).toBe(true);
       expect(
-        artifactAnswer(kind, { coverage: "confirmed", object: objectRef }),
+        artifactAnswer("file", naming, {
+          coverage: "local",
+          object: objectRef,
+        }),
+      ).toBe(true);
+      expect(
+        artifactAnswer("file", naming, { coverage: "local", object: null }),
+      ).toBe(true);
+    }
+    expect(artifactAnswer("file", "local", { coverage: "local" })).toBe(false);
+  });
+
+  it("refuses an unknown status on a confirmed object", () => {
+    expect(
+      artifactAnswer("file", "confirmed", {
+        coverage: "confirmed",
+        object: unknownObjectRef,
+      }),
+    ).toBe(false);
+  });
+
+  it("never states a confirmed object of a non-markdown artifact named from local heads", () => {
+    for (const kind of ["file", "html", "canvas"]) {
+      expect(
+        artifactAnswer(kind, "local", {
+          coverage: "confirmed",
+          object: objectRef,
+        }),
       ).toBe(false);
-      expect(artifactAnswer(kind, { coverage: "unavailable" })).toBe(false);
+      expect(
+        artifactAnswer(kind, "local", {
+          coverage: "confirmed",
+          object: null,
+        }),
+      ).toBe(false);
+      expect(artifactAnswer(kind, "local", { coverage: "unavailable" })).toBe(
+        true,
+      );
     }
   });
 

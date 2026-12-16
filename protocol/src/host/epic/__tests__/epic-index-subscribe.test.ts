@@ -262,6 +262,109 @@ function rangeFrame(overrides: object) {
   };
 }
 
+describe("epic.index.subscribe@1.0 local content", () => {
+  const unknownObject = { ...objectRef, status: "unknown" } as const;
+  const localFile = {
+    coverage: "local",
+    refs: { refs: "object", object: unknownObject },
+  } as const;
+
+  it("accepts local content of the kind the artifact has, and refuses another kind", () => {
+    const localHead = {
+      coverage: "local",
+      refs: { refs: "head", head: htmlHead },
+    } as const;
+    const localMarkdown = {
+      coverage: "local",
+      refs: { refs: "markdown", head: markdownHead, markdownBody: null },
+    } as const;
+    const accepted = [
+      liveEntry("file", "a", "content", localFile),
+      liveEntry("html", "a", "content", localHead),
+      liveEntry("spec", "a", "content", localMarkdown),
+    ];
+    for (const entry of accepted) {
+      expect(serverFrame.safeParse(pinsFrame([entry])).success).toBe(true);
+    }
+    const rejected = [
+      liveEntry("html", "a", "content", localFile),
+      liveEntry("file", "a", "content", localHead),
+      liveEntry("spec", "a", "content", localFile),
+      liveEntry("file", "a", "row", localFile),
+    ];
+    for (const entry of rejected) {
+      expect(serverFrame.safeParse(pinsFrame([entry])).success).toBe(false);
+    }
+  });
+
+  it("lets a local object have an unknown status and a local head have no capture time, and a confirmed one neither", () => {
+    const headWithoutTime = {
+      files: { "index.html": { ...unknownObject, mediaType: "text/html" } },
+      capturedAt: null,
+    } as const;
+    const local = {
+      coverage: "local",
+      refs: { refs: "head", head: headWithoutTime },
+    } as const;
+    expect(
+      serverFrame.safeParse(
+        pinsFrame([liveEntry("html", "a", "content", local)]),
+      ).success,
+    ).toBe(true);
+    const confirmedUnknown = {
+      coverage: "confirmed",
+      refs: { refs: "object", object: unknownObject },
+    } as const;
+    const confirmedNoTime = {
+      coverage: "confirmed",
+      refs: { refs: "head", head: { ...htmlHead, capturedAt: null } },
+    } as const;
+    // Built by hand: the typed helper admits only content the contract does.
+    const invalidEntry = (kind: "file" | "html", content: object) => ({
+      artifactId: "a",
+      grade: "content",
+      answer: { state: "live", row: pinnedRow(kind, "a"), content },
+    });
+    expect(
+      serverFrame.safeParse(pinsFrame([invalidEntry("file", confirmedUnknown)]))
+        .success,
+    ).toBe(false);
+    expect(
+      serverFrame.safeParse(pinsFrame([invalidEntry("html", confirmedNoTime)]))
+        .success,
+    ).toBe(false);
+  });
+
+  it("refuses a local head holding an own __proto__ file", () => {
+    const files = JSON.parse(
+      JSON.stringify({ "index.html": htmlHead.files["index.html"] }),
+    ) as Record<string, unknown>;
+    Object.defineProperty(files, "__proto__", {
+      value: htmlHead.files["index.html"],
+      enumerable: true,
+    });
+    const local = {
+      coverage: "local",
+      refs: { refs: "head", head: { files, capturedAt: null } },
+    };
+    expect(
+      serverFrame.safeParse(
+        pinsFrame([
+          {
+            artifactId: "a",
+            grade: "content",
+            answer: {
+              state: "live",
+              row: pinnedRow("html", "a"),
+              content: local,
+            },
+          },
+        ]),
+      ).success,
+    ).toBe(false);
+  });
+});
+
 describe("epic.index.subscribe@1.0 activity", () => {
   it("encodes activity as a decimal string without leading zeros, up to 40 digits", () => {
     const accepted = ["0", "7", "10", "9".repeat(40)];
@@ -482,13 +585,20 @@ describe("epic.index.subscribe@1.0 refusals", () => {
         { reason: "readStateUnavailable" },
       ],
       [{ target: "markRead", artifactId: "a" }, { reason: "historyMismatch" }],
-      [{ target: "markAllRead" }, { reason: "readStateUnavailable" }],
     ] as const;
     for (const [refusal, reason] of pairs) {
       const parsed = serverFrame.safeParse(refused(refusal, reason));
       expect(parsed.success).toBe(true);
       expect(parsed.data).toEqual(refused(refusal, reason));
     }
+  });
+
+  it("has no refusal target for a mark-all, which is answered by its own frame", () => {
+    expect(
+      serverFrame.safeParse(
+        refused({ target: "markAllRead" }, { reason: "readStateUnavailable" }),
+      ).success,
+    ).toBe(false);
   });
 
   it("rejects a reason its target cannot have", () => {
@@ -575,12 +685,46 @@ describe("epic.index.subscribe@1.0 read marks on the wire", () => {
     expect(clientFrame.safeParse(withoutHistory).success).toBe(false);
   });
 
-  it("sends markAllRead with its history", () => {
-    const frame = { kind: "markAllRead", ...clientText, history: "h" } as const;
+  it("sends markAllRead with its history and a request id of 1 to 64 characters", () => {
+    const frame = {
+      kind: "markAllRead",
+      ...clientText,
+      requestId: "mark-all-1",
+      history: "h",
+    } as const;
     expect(clientFrame.safeParse(frame).success).toBe(true);
     expect(
-      clientFrame.safeParse({ kind: "markAllRead", ...clientText }).success,
-    ).toBe(false);
+      clientFrame.safeParse({ ...frame, requestId: "r".repeat(64) }).success,
+    ).toBe(true);
+    for (const requestId of ["", "r".repeat(65)]) {
+      expect(clientFrame.safeParse({ ...frame, requestId }).success).toBe(
+        false,
+      );
+    }
+    const { history: _history, ...withoutHistory } = frame;
+    expect(clientFrame.safeParse(withoutHistory).success).toBe(false);
+    const { requestId: _requestId, ...withoutId } = frame;
+    expect(clientFrame.safeParse(withoutId).success).toBe(false);
+  });
+
+  it("answers a mark-all by its request id with issued, withheld or historyMismatch", () => {
+    const answered = {
+      kind: "markAllAnswered",
+      ...text,
+      requestId: "mark-all-1",
+    } as const;
+    for (const outcome of ["issued", "withheld", "historyMismatch"] as const) {
+      const frame = { ...answered, outcome };
+      expect(serverFrame.safeParse(frame).success).toBe(true);
+    }
+    for (const bad of [
+      { ...answered, outcome: "refused" },
+      { ...answered, outcome: "issued", requestId: "" },
+      { ...answered, outcome: "issued", requestId: "r".repeat(65) },
+      { ...answered },
+    ]) {
+      expect(serverFrame.safeParse(bad).success).toBe(false);
+    }
   });
 
   it("states whether the index is held as confirmed on every standing", () => {

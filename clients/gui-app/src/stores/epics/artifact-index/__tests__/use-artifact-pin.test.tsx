@@ -27,6 +27,11 @@ function contentLabel(content: EpicIndexContent | null): string {
   if (content.coverage === "confirmed") {
     return ` (content confirmed ${content.refs.refs})`;
   }
+  if (content.coverage === "local") {
+    const status =
+      content.refs.refs === "object" ? content.refs.object.status : "head";
+    return ` (content local ${content.refs.refs} ${status})`;
+  }
   return " (content unavailable)";
 }
 
@@ -131,6 +136,35 @@ describe("useArtifactPin", () => {
   afterEach(() => {
     cleanup();
     for (const session of openedSessions.splice(0)) session.dispose();
+  });
+
+  it("shows a file's local object, its unknown status an ordinary answer, and the confirmed one again after it", () => {
+    const opened = openLane();
+    renderPin(opened, "data", "content");
+    opened.settle();
+
+    act(() => {
+      opened.lane.setLocalContent("data", {
+        refs: "object",
+        object: {
+          sha256: "e".repeat(64),
+          byteLength: 3,
+          mediaType: "text/plain",
+          status: "unknown",
+        },
+      });
+    });
+    expect(status()).toBe("live");
+    expect(screen.getByRole("note").textContent).toBe(
+      "data.txt (content local object unknown)",
+    );
+    act(() => {
+      opened.lane.setLocalContent("data", null);
+    });
+
+    expect(screen.getByRole("note").textContent).toBe(
+      "data.txt (content confirmed object)",
+    );
   });
 
   it("is pending until the lane answers, then live with the row", () => {

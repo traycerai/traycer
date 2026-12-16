@@ -41,6 +41,7 @@ import {
 import {
   epicIndexAncestorSchema,
   epicIndexArtifactSchema,
+  epicIndexLocalObjectRefSchema,
   refineStrictlyAscending,
 } from "@traycer/protocol/host/epic/index-subscribe";
 
@@ -137,10 +138,19 @@ export type EpicIndexResolvePathsRequest = z.infer<
  *   folder-layout HTML or canvas root, a path in a bundle with no head file
  *   there). An HTML or canvas head as a whole is read by pinning the
  *   artifact at the `content` grade.
+ * - `local` - from content this serving computer holds in its own current
+ *   view, without a claim that Traycer cloud has it: the object a
+ *   `confirmed` answer would carry there, or `null` where there is none,
+ *   each object with its own `status`. It may be content acknowledged
+ *   before and read while offline or during an unrelated write; it says
+ *   neither that an upload is pending nor that the bytes are on the
+ *   computer. Only a computer serving the task itself answers it; Traycer
+ *   cloud never does.
  * - `unavailable` - the path's artifact is established but the coverage of
- *   its content is not confirmed. It is never "not found". Where an
- *   unconfirmed head could change which artifact the path names, the whole
- *   path is `unconfirmed` instead ({@link epicIndexResolvedPathSchema}).
+ *   its content is neither confirmed nor local. It is never "not found".
+ *   Where an unconfirmed head could change which artifact the path names,
+ *   the whole path is `unconfirmed` instead
+ *   ({@link epicIndexResolvedPathSchema}).
  *
  * Descriptive only: `epic.readArtifactObject` still decides every read.
  */
@@ -150,27 +160,35 @@ export const epicIndexPathObjectSchema = lazySchema(() =>
       coverage: z.literal("confirmed"),
       object: artifactObjectRefSchema.nullable(),
     }),
+    z.object({
+      coverage: z.literal("local"),
+      object: epicIndexLocalObjectRefSchema.nullable(),
+    }),
     z.object({ coverage: z.literal("unavailable") }),
   ]),
 );
 export type EpicIndexPathObject = z.infer<typeof epicIndexPathObjectSchema>;
+
+function isMarkdownKind(kind: string): boolean {
+  return (
+    kind === "spec" ||
+    kind === "ticket" ||
+    kind === "story" ||
+    kind === "review"
+  );
+}
 
 function refineMarkdownHasNoObject(
   resolved: {
     readonly artifactKind: string;
     readonly object:
       | { readonly coverage: "confirmed"; readonly object: unknown }
+      | { readonly coverage: "local"; readonly object: unknown }
       | { readonly coverage: "unavailable" };
   },
   ctx: z.RefinementCtx,
 ): void {
-  if (
-    resolved.artifactKind !== "spec" &&
-    resolved.artifactKind !== "ticket" &&
-    resolved.artifactKind !== "story" &&
-    resolved.artifactKind !== "review"
-  )
-    return;
+  if (!isMarkdownKind(resolved.artifactKind)) return;
   if (
     resolved.object.coverage === "confirmed" &&
     resolved.object.object === null
@@ -183,6 +201,27 @@ function refineMarkdownHasNoObject(
   });
 }
 
+/** An object read through a local naming is no more than local. */
+function refineLocalNamingHasNoConfirmedObject(
+  resolved: {
+    readonly artifactKind: string;
+    readonly naming: "confirmed" | "local";
+    readonly object: {
+      readonly coverage: "confirmed" | "local" | "unavailable";
+    };
+  },
+  ctx: z.RefinementCtx,
+): void {
+  if (resolved.naming !== "local" || resolved.object.coverage !== "confirmed")
+    return;
+  if (isMarkdownKind(resolved.artifactKind)) return;
+  ctx.addIssue({
+    code: "custom",
+    path: ["object"],
+    message: "A path named from local heads has no confirmed object.",
+  });
+}
+
 /**
  * What one path names, by the steps on the request. The artifact's identity
  * (`artifactId`, its kind and title) is answered from the index; `object`
@@ -192,12 +231,20 @@ function refineMarkdownHasNoObject(
  * Step 1 reads head files. A head the serving computer does not hold as
  * confirmed may place a file at the path when its artifact is HTML or canvas
  * and the path is under its tree path (folder layout) or under the directory
- * of its file (file layout). The answer stands only when every such artifact
- * is the one the path names whether or not its head places a file there;
- * then its `object` is `unavailable`. Otherwise the path is `unconfirmed`: an
- * unconfirmed head may add a claim that changes the answer, and the app asks
- * again later. `notFound` is stated only from confirmed coverage, and
- * `unconfirmed` is never read as it.
+ * of its file (file layout). The answer stands with `naming: "confirmed"` only
+ * when every such artifact is the one the path names whether or not its
+ * head places a file there; then its `object` is not `confirmed`.
+ *
+ * Where it does not stand, a computer serving the task itself reads the
+ * path again with each head it holds as `local` taken as it reads there,
+ * and only `unavailable` heads open. When that names one artifact by the
+ * same rule, the answer is that artifact with `naming: "local"`, and its
+ * `object` is `local` or `unavailable`.
+ *
+ * Every other path is `unconfirmed`: a head not held may add a claim that
+ * changes the answer, and the app asks again later. `notFound` and
+ * `ambiguous` are stated only from confirmed coverage, never from `local`
+ * heads, and `unconfirmed` is never read as `notFound`.
  *
  * A markdown artifact (`spec`, `ticket`, `story`, `review`) has no object at
  * any path: its `object` is always `confirmed` with `null`.
@@ -210,9 +257,18 @@ export const epicIndexResolvedPathSchema = lazySchema(() =>
         artifactId: z.string().min(1),
         artifactKind: epicArtifactKindSchema,
         title: z.string(),
+        /**
+         * `confirmed`: named from confirmed coverage alone, as the steps say.
+         * `local`: named only once the heads this serving computer holds as
+         * `local` are read as they are there, with only `unavailable` heads
+         * still able to place a file at the path. Traycer cloud names only
+         * `confirmed`.
+         */
+        naming: z.enum(["confirmed", "local"]),
         object: epicIndexPathObjectSchema,
       })
-      .superRefine(refineMarkdownHasNoObject),
+      .superRefine(refineMarkdownHasNoObject)
+      .superRefine(refineLocalNamingHasNoConfirmedObject),
     z.object({ result: z.literal("ambiguous") }),
     z.object({ result: z.literal("unconfirmed") }),
     z.object({ result: z.literal("notFound") }),

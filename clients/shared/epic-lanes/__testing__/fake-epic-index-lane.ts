@@ -8,9 +8,10 @@
  * and serves it by the contract's rules: levels by range under the fixed
  * order, folder rows from `relativePath`, filters with the ancestors that
  * reach a match, `childCount` and `unread` per row, pins at two grades with
- * their ancestor chains, `locate`, budgets and their refusals, generations,
- * read marks per connection with the shared eviction rule, `withheld`, and a
- * new authority epoch.
+ * their ancestor chains and content coverage (`local` only while it plays a
+ * computer serving the task), `locate`, budgets and their refusals,
+ * generations, read marks per connection with the shared eviction rule, a
+ * mark-all answered once by its id, `withheld`, and a new authority epoch.
  *
  * Revisions are a hash of what a level would serve to that connection (its
  * rows, total, the epoch and the read-mark history), so two equal revisions
@@ -44,12 +45,15 @@ import {
   type EpicIndexAncestor,
   type EpicIndexArtifact,
   type EpicIndexBudget,
+  type EpicIndexContent,
   type EpicIndexContentRefs,
   type EpicIndexDeletedArtifact,
   type EpicIndexFilter,
   type EpicIndexLevelKey,
   type EpicIndexLevelRow,
+  type EpicIndexLocalContentRefs,
   type EpicIndexLocatedAnswer,
+  type EpicIndexMarkAllOutcome,
   type EpicIndexPinAnswer,
   type EpicIndexPinGrade,
   type EpicIndexPosition,
@@ -339,6 +343,11 @@ class IndexView {
   }
 }
 
+interface HeldMarkAll {
+  readonly requestId: string;
+  readonly history: string;
+}
+
 /** One subscription, as the serving side holds it. */
 class ServedConnection {
   marks: EpicIndexDeviceReadMarks | null = null;
@@ -358,8 +367,8 @@ class ServedConnection {
   standing: EpicIndexReadStanding;
   /** Read state is withheld until a publishable cut lets the lane issue one. */
   owesWatermark = false;
-  /** A `markAllRead` whose answer waits for a publishable cut. */
-  markAllHeld = false;
+  /** `markAllRead`s whose answers wait for a publishable cut. */
+  readonly markAllHeld: HeldMarkAll[] = [];
   latestGeneration = 0;
   deletionsSent: number | null = null;
   readonly levels = new Map<string, ServedLevel>();
@@ -630,6 +639,13 @@ export class FakeEpicIndexLane implements IStreamClient<HostStreamRpcRegistry> {
   private withheld: Withheld | null = null;
   /** Whether the index is held as confirmed, as every `standing` says. */
   private indexConfirmed = true;
+  /**
+   * Whom the fake plays: a computer serving the task, which answers `local`
+   * content from its own view, or Traycer cloud, which never does.
+   */
+  private playing: "host" | "cloud" = "host";
+  /** Content held in the serving computer's own view only, by artifact id. */
+  private readonly localContent = new Map<string, EpicIndexLocalContentRefs>();
   private readonly entries = new Map<string, FakeIndexEntry>();
   private readonly deleted = new Map<string, EpicIndexDeletedArtifact>();
   private deletionsRevision = 1;
@@ -705,6 +721,33 @@ export class FakeEpicIndexLane implements IStreamClient<HostStreamRpcRegistry> {
     this.publish(false);
   }
 
+  /**
+   * Play a computer serving the task or Traycer cloud; every pin whose answer
+   * changes is answered again.
+   */
+  playAs(role: "host" | "cloud"): void {
+    this.playing = role;
+    this.publish(false);
+  }
+
+  /**
+   * Hold `refs` as the content of `artifactId` in the serving computer's own
+   * view, or `null` for none. While the fake plays a host it answers them
+   * `local` over any confirmed content, as for a write not yet acknowledged;
+   * every pin whose answer changes is answered again.
+   */
+  setLocalContent(
+    artifactId: string,
+    refs: EpicIndexLocalContentRefs | null,
+  ): void {
+    if (refs === null) {
+      this.localContent.delete(artifactId);
+    } else {
+      this.localContent.set(artifactId, refs);
+    }
+    this.publish(false);
+  }
+
   entry(artifactId: string): FakeIndexEntry | undefined {
     return this.entries.get(artifactId);
   }
@@ -724,9 +767,11 @@ export class FakeEpicIndexLane implements IStreamClient<HostStreamRpcRegistry> {
       if (reason !== null) {
         connection.setMarks(null);
         connection.owesWatermark = false;
-        connection.markAllHeld = false;
         connection.standing = { state: "withheld", reason };
         this.sendStanding(session, connection);
+        for (const held of connection.markAllHeld.splice(0)) {
+          this.answerMarkAll(session, held.requestId, "withheld");
+        }
         for (const [levelId, level] of [...connection.levels]) {
           if (level.key.filter.read === "all") continue;
           connection.levels.delete(levelId);
@@ -764,9 +809,14 @@ export class FakeEpicIndexLane implements IStreamClient<HostStreamRpcRegistry> {
         connection.owesWatermark = false;
         this.issue(session, connection, watermark);
         this.publishTo(session, connection, true);
-      } else if (connection.markAllHeld) {
-        connection.markAllHeld = false;
-        this.issue(session, connection, watermark);
+      } else if (connection.markAllHeld.length > 0) {
+        for (const held of connection.markAllHeld.splice(0)) {
+          if (held.history === connection.marks?.history) {
+            this.issueMarkAll(session, connection, held.requestId, watermark);
+          } else {
+            this.answerMarkAll(session, held.requestId, "historyMismatch");
+          }
+        }
         this.publishTo(session, connection, false);
       }
     }
@@ -953,8 +1003,10 @@ export class FakeEpicIndexLane implements IStreamClient<HostStreamRpcRegistry> {
         this.answerLocate(session, connection, frame);
         return;
       case "markRead":
-      case "markAllRead":
         this.answerMark(session, connection, frame);
+        return;
+      case "markAllRead":
+        this.answerMarkAllRead(session, connection, frame);
         return;
       case "ping":
         return;
@@ -1222,14 +1274,17 @@ export class FakeEpicIndexLane implements IStreamClient<HostStreamRpcRegistry> {
       ancestors: view.ancestors(entry),
     };
     if (grade === "row") return { state: "live", row };
-    return {
-      state: "live",
-      row,
-      content:
-        entry.content === null
-          ? { coverage: "unavailable" }
-          : { coverage: "confirmed", refs: entry.content },
-    };
+    return { state: "live", row, content: this.contentOf(entry) };
+  }
+
+  private contentOf(entry: FakeIndexEntry): EpicIndexContent {
+    const local =
+      this.playing === "host"
+        ? this.localContent.get(entry.artifact.id)
+        : undefined;
+    if (local !== undefined) return { coverage: "local", refs: local };
+    if (entry.content === null) return { coverage: "unavailable" };
+    return { coverage: "confirmed", refs: entry.content };
   }
 
   private answerLocate(
@@ -1337,12 +1392,12 @@ export class FakeEpicIndexLane implements IStreamClient<HostStreamRpcRegistry> {
   private answerMark(
     session: FakeEpicIndexLaneSession,
     connection: ServedConnection,
-    frame: Extract<ClientFrame, { readonly kind: "markRead" | "markAllRead" }>,
+    frame: Extract<ClientFrame, { readonly kind: "markRead" }>,
   ): void {
-    const target: RefusalTarget =
-      frame.kind === "markRead"
-        ? { target: "markRead", artifactId: frame.artifactId }
-        : { target: "markAllRead" };
+    const target: RefusalTarget = {
+      target: "markRead",
+      artifactId: frame.artifactId,
+    };
     const marks = connection.marks;
     if (marks === null) {
       this.refuse(session, target, { reason: "readStateUnavailable" });
@@ -1352,25 +1407,78 @@ export class FakeEpicIndexLane implements IStreamClient<HostStreamRpcRegistry> {
       this.refuse(session, target, { reason: "historyMismatch" });
       return;
     }
-    if (frame.kind === "markRead") {
-      const next = recordEpicIndexReadMark(
-        marks,
-        frame.history,
-        frame.artifactId,
-        frame.activity,
-      );
-      if (next !== null) connection.setMarks(next);
-    } else {
-      // The answer waits for a published cut rather than issue an
-      // unconfirmed one.
-      const watermark = this.cut(connection);
-      if (watermark === null) {
-        connection.markAllHeld = true;
-        return;
-      }
+    const next = recordEpicIndexReadMark(
+      marks,
+      frame.history,
+      frame.artifactId,
+      frame.activity,
+    );
+    if (next !== null) connection.setMarks(next);
+    this.publishTo(session, connection, false);
+  }
+
+  /** Every `markAllRead` is answered once, by its `requestId`. */
+  private answerMarkAllRead(
+    session: FakeEpicIndexLaneSession,
+    connection: ServedConnection,
+    frame: Extract<ClientFrame, { readonly kind: "markAllRead" }>,
+  ): void {
+    const marks = connection.marks;
+    if (marks === null) {
+      this.answerMarkAll(session, frame.requestId, "withheld");
+      return;
+    }
+    if (frame.history !== marks.history) {
+      this.answerMarkAll(session, frame.requestId, "historyMismatch");
+      return;
+    }
+    // The answer waits for a published cut rather than issue an unconfirmed
+    // one.
+    const watermark = this.cut(connection);
+    if (watermark === null) {
+      connection.markAllHeld.push({
+        requestId: frame.requestId,
+        history: frame.history,
+      });
+      return;
+    }
+    this.issueMarkAll(session, connection, frame.requestId, watermark);
+    this.publishTo(session, connection, false);
+  }
+
+  /**
+   * Issue `watermark` for a `markAllRead`: the `standing` stating it first,
+   * when it moves what the `standing` states, then the answer.
+   */
+  private issueMarkAll(
+    session: FakeEpicIndexLaneSession,
+    connection: ServedConnection,
+    requestId: string,
+    watermark: EpicIndexActivity,
+  ): void {
+    const standing = connection.standing;
+    if (
+      standing.state !== "issued" ||
+      standing.history !== this.history ||
+      standing.watermark !== watermark
+    ) {
       this.issue(session, connection, watermark);
     }
-    this.publishTo(session, connection, false);
+    this.answerMarkAll(session, requestId, "issued");
+  }
+
+  private answerMarkAll(
+    session: FakeEpicIndexLaneSession,
+    requestId: string,
+    outcome: EpicIndexMarkAllOutcome,
+  ): void {
+    session.deliver({
+      kind: "markAllAnswered",
+      hasBinaryPayload: false,
+      authorityEpoch: this.authorityEpoch,
+      requestId,
+      outcome,
+    });
   }
 
   private refuse(

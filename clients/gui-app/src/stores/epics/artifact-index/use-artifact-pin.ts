@@ -10,9 +10,13 @@
  * It answers one of four states, and only these may be acted on:
  *
  * - `live` - the row, its ancestor chain and, at the `content` grade, its
- *   content references (`confirmed` or `unavailable`; never read
- *   `unavailable` as empty). `readToken` is what to pass to `markRead` once
- *   this answer is shown: the activity drawn, in the history it belongs to.
+ *   content references with their coverage: `confirmed`, `local` or
+ *   `unavailable`, never read as empty. Content with references once shown
+ *   stays across a later `unavailable` until an answer with references
+ *   replaces it. `local` content is shown as `confirmed` is, through the same
+ *   object read, and is never taken for confirmed activity, proof of absence
+ *   or leave to write. `readToken` is what to pass to `markRead` once this
+ *   answer is shown: the activity drawn, in the history it belongs to.
  * - `deleted` - the marker: the artifact is gone, by statement.
  * - `unknownId` - the serving computer, holding the whole index, knows no
  *   such artifact.
@@ -35,6 +39,7 @@ import {
   type ArtifactPinAnswer,
   type ArtifactReadToken,
   type IndexPin,
+  type IndexPinContentWithRefs,
 } from "./artifact-index-store";
 
 export type ArtifactPinView =
@@ -67,14 +72,21 @@ export function artifactPinView(
       answer.state === "live" &&
       pin.answeredGrade !== "content")
   ) {
-    return { state: "pending", previous: answer ?? pin.previous };
+    const previous = answer ?? pin.previous;
+    return {
+      state: "pending",
+      previous: previous === null ? null : withHeldContent(previous, pin),
+    };
   }
   if (answer.state === "live") {
     const { activity } = answer.row;
     return {
       state: "live",
       row: answer.row,
-      content: grade === "content" ? answer.content : null,
+      content:
+        grade === "content"
+          ? shownContent(answer.content, pin.heldContent)
+          : null,
       readToken:
         pin.answeredUnder === null || activity === null
           ? null
@@ -82,6 +94,23 @@ export function artifactPinView(
     };
   }
   return answer;
+}
+
+/** Content as shown: across `unavailable`, the last with references. */
+function shownContent(
+  content: EpicIndexContent | null,
+  held: IndexPinContentWithRefs | null,
+): EpicIndexContent | null {
+  return content?.coverage === "unavailable" && held !== null ? held : content;
+}
+
+function withHeldContent(
+  answer: ArtifactPinAnswer,
+  pin: IndexPin,
+): ArtifactPinAnswer {
+  if (answer.state !== "live") return answer;
+  const content = shownContent(answer.content, pin.heldContent);
+  return content === answer.content ? answer : { ...answer, content };
 }
 
 export function useArtifactPin(

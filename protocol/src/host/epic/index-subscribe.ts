@@ -71,11 +71,12 @@
  * A level row carries what the task's index publishes about an artifact and
  * nothing about its content: no head, no object reference, no markdown body
  * marker. Content references ride only the `live` answer of a pin held at the
- * `content` grade, as `confirmed` or `unavailable`: the server answers
- * `confirmed` only from content coverage it holds as confirmed at the same
- * view as the row, and never sends a placeholder or a made-up head. A
- * reference describes content and authorises nothing: `epic.readArtifactObject`
- * still decides every read.
+ * `content` grade, as `confirmed`, `local` or `unavailable`: the server
+ * answers `confirmed` only from content coverage it holds as confirmed at the
+ * same view as the row, `local` only from a computer's own current view
+ * (`epicIndexContentSchema`), and never sends a placeholder or a made-up
+ * head. A reference describes content and authorises nothing:
+ * `epic.readArtifactObject` still decides every read.
  *
  * ## Pins
  *
@@ -249,11 +250,26 @@
  * - The app sends `markRead` and `markAllRead` only under a standing that
  *   names a history (`applied` or `issued`), with that history. Under
  *   `withheld` nothing reads unread, so there is nothing to mark; the server
- *   refuses a mark frame then (`readStateUnavailable`), and one naming
- *   another history (`historyMismatch`).
- * - `markAllRead` is answered by `standing` `issued` with the new watermark.
- *   The server holds the answer until it has a published cut rather than
- *   issue one from an unconfirmed cut.
+ *   refuses a `markRead` then (`readStateUnavailable`), and one naming
+ *   another history (`historyMismatch`). A `markAllRead` gets its answer
+ *   instead.
+ * - `markAllRead` names a `requestId` of the app's choosing, unique within
+ *   the subscription. On a live subscription it is answered exactly once, by
+ *   `markAllAnswered` with that id, across a change of authority epoch too,
+ *   so the app infers nothing from silence; only a subscription that ends
+ *   first leaves it unanswered. The answer is one of:
+ *   - `issued` - everything at or below the watermark now in force is read.
+ *     When the request moved the watermark, the `standing` `issued` stating
+ *     it is sent before the answer, so the answer finds it in force:
+ *     `standing` stays the one statement of the watermark.
+ *   - `withheld` - read state was withheld when the request arrived, or
+ *     became withheld before it could be answered. Nothing is marked.
+ *   - `historyMismatch` - it named a history other than the connection's,
+ *     when it arrived or by the time it could be answered. Nothing is
+ *     marked.
+ *
+ *   The server holds an `issued` answer until it has a published cut rather
+ *   than issue one from an unconfirmed cut.
  * - The app never holds or sends more than {@link EPIC_INDEX_MAX_READ_MARKS}
  *   marks for a task. When recording a mark would exceed it, the app drops
  *   the mark with the lowest activity (ties: lowest artifact id) until it
@@ -287,6 +303,7 @@
  * - `levelsChanged`    - covered levels moved to new revisions.
  * - `pins`             - answers for pinned ids.
  * - `located`          - the answer to one `locate`.
+ * - `markAllAnswered`  - the answer to one `markAllRead`, by its `requestId`.
  * - `refused`          - a request refused, or a level no longer covered, with
  *                        the reason.
  * - `pong`             - heartbeat response.
@@ -302,7 +319,7 @@
  *                   connection's marks and the offsets must be comparable with
  *                   the revisions this connection reads.
  * - `markRead`    - one artifact read at an activity, within the mark budget.
- * - `markAllRead` - everything read; answered with a new watermark.
+ * - `markAllRead` - everything read; answered by `markAllAnswered`.
  * - `ping`        - heartbeat.
  *
  * ## Degrade story
@@ -323,9 +340,11 @@ import {
   artifactHeadSchema,
   artifactManifestPathSchema,
   artifactObjectRefSchema,
+  artifactObjectStatusSchema,
   MARKDOWN_BODY_FIELD,
   MARKDOWN_BODY_OBJECT,
   markdownArtifactHeadSchema,
+  refuseOwnProtoFilesKey,
 } from "@traycer/protocol/persistence/epic/artifacts";
 
 // ─── Budgets ────────────────────────────────────────────────────────────────
@@ -663,15 +682,100 @@ export const epicIndexContentRefsSchema = lazySchema(() =>
 export type EpicIndexContentRefs = z.infer<typeof epicIndexContentRefsSchema>;
 
 /**
- * Content references with their coverage: `confirmed` from content coverage
- * the server holds as confirmed at the same view as the row, `unavailable`
- * otherwise. `unavailable` says nothing about whether content exists.
+ * An object reference in `local` content: an artifact object reference
+ * whose `status` may also be `unknown`, for an object this serving
+ * computer holds a reference to before Traycer cloud accepted it and whose
+ * upload state it cannot know. Never a guess: a reference whose status the
+ * computer does know (an object in its own root, a reference Traycer cloud
+ * accepted) carries that status.
+ */
+export const epicIndexLocalObjectRefSchema = lazySchema(() =>
+  artifactObjectRefSchema.extend({
+    status: z.union([artifactObjectStatusSchema, z.literal("unknown")]),
+  }),
+);
+export type EpicIndexLocalObjectRef = z.infer<
+  typeof epicIndexLocalObjectRefSchema
+>;
+
+/**
+ * An HTML or canvas head in `local` content: its objects may have an
+ * `unknown` status, and `capturedAt` is `null` where no capture time is
+ * known, as for a head assembled from references Traycer cloud has not
+ * accepted yet. Never an enqueue time or an earlier capture's time.
+ */
+export const epicIndexLocalHeadSchema = lazySchema(() =>
+  z.object({
+    files: z
+      .preprocess(
+        refuseOwnProtoFilesKey,
+        z.record(artifactManifestPathSchema, epicIndexLocalObjectRefSchema),
+      )
+      // A preprocess accepts unknown; keep files required in the input surface.
+      .nonoptional(),
+    capturedAt: z.number().nullable(),
+  }),
+);
+export type EpicIndexLocalHead = z.infer<typeof epicIndexLocalHeadSchema>;
+
+/**
+ * `local` content's references: {@link epicIndexContentRefsSchema} but for
+ * its objects and heads. A markdown artifact's are as `confirmed` has them:
+ * only a computer's own root serves markdown, with real statuses.
+ */
+export const epicIndexLocalContentRefsSchema = lazySchema(() =>
+  z.discriminatedUnion("refs", [
+    z.object({
+      refs: z.literal("object"),
+      object: epicIndexLocalObjectRefSchema,
+    }),
+    z.object({ refs: z.literal("head"), head: epicIndexLocalHeadSchema }),
+    z.object({
+      refs: z.literal("markdown"),
+      head: markdownArtifactHeadSchema.nullable(),
+      [MARKDOWN_BODY_FIELD]: z.literal(MARKDOWN_BODY_OBJECT).nullable(),
+    }),
+  ]),
+);
+export type EpicIndexLocalContentRefs = z.infer<
+  typeof epicIndexLocalContentRefsSchema
+>;
+
+/**
+ * Content references with their coverage:
+ *
+ * - `confirmed` - from content coverage the server holds as confirmed at
+ *   the same view as the row.
+ * - `local` - from content this serving computer holds in its own current
+ *   view, without a claim that Traycer cloud has it: real references, never
+ *   a synthetic or placeholder head. It may be content acknowledged before
+ *   and read while offline or during an unrelated write; it says neither
+ *   that an upload is pending nor that the bytes are on the computer. Only a
+ *   computer serving the task itself answers it; Traycer cloud never does.
+ * - `unavailable` - otherwise. It says nothing about whether content exists.
+ *
+ * The server answers a content pin again whenever its coverage changes, in
+ * either direction: content acknowledged, a write starting, a rollback, a
+ * replacement, authority lost.
+ *
+ * The app shows `local` content as it shows `confirmed`, through the same
+ * authorised object read: an object of `unknown` status is read like any
+ * other, and a head with no `capturedAt` shows no time; neither is an error.
+ * A reference does not promise the bytes: a read that finds them missing
+ * shows that, and never takes the artifact for deleted. A byte reply for a
+ * pin answer since replaced is dropped. `local` references are dropped when
+ * the serving computer or the authority epoch changes, and are never
+ * confirmed activity, a watermark, proof of absence or leave to write.
  */
 export const epicIndexContentSchema = lazySchema(() =>
   z.discriminatedUnion("coverage", [
     z.object({
       coverage: z.literal("confirmed"),
       refs: epicIndexContentRefsSchema,
+    }),
+    z.object({
+      coverage: z.literal("local"),
+      refs: epicIndexLocalContentRefsSchema,
     }),
     z.object({ coverage: z.literal("unavailable") }),
   ]),
@@ -719,7 +823,7 @@ function refineContentMatchesKind(
     };
     readonly content?:
       | {
-          readonly coverage: "confirmed";
+          readonly coverage: "confirmed" | "local";
           readonly refs: { readonly refs: EpicIndexContentRefs["refs"] };
         }
       | { readonly coverage: "unavailable" }
@@ -881,6 +985,14 @@ export type EpicIndexSubscribeOpenRequestV10 = z.infer<
 
 // ─── Server frames ──────────────────────────────────────────────────────────
 
+/** How a `markAllRead` was answered; see "Read marks". */
+export const epicIndexMarkAllOutcomeSchema = lazySchema(() =>
+  z.enum(["issued", "withheld", "historyMismatch"]),
+);
+export type EpicIndexMarkAllOutcome = z.infer<
+  typeof epicIndexMarkAllOutcomeSchema
+>;
+
 /** What a refusal is about. */
 export const epicIndexRefusalTargetSchema = lazySchema(() =>
   z.discriminatedUnion("target", [
@@ -900,7 +1012,6 @@ export const epicIndexRefusalTargetSchema = lazySchema(() =>
     }),
     z.object({ target: z.literal("locate"), requestId: z.string().min(1) }),
     z.object({ target: z.literal("markRead"), artifactId: artifactIdSchema }),
-    z.object({ target: z.literal("markAllRead") }),
   ]),
 );
 
@@ -912,7 +1023,7 @@ export const epicIndexRefusalTargetSchema = lazySchema(() =>
  * - `coverage` `pin` - `budget` (`pins`), `generationNotIncreasing`.
  * - `coverage` `unwatch` or `unpin` - `generationNotIncreasing`.
  * - `level` and `locate` - `readStateUnavailable`.
- * - `markRead` and `markAllRead` - `readStateUnavailable`, `historyMismatch`.
+ * - `markRead` - `readStateUnavailable`, `historyMismatch`.
  */
 export const epicIndexRefusalReasonSchema = lazySchema(() =>
   z.discriminatedUnion("reason", [
@@ -958,7 +1069,6 @@ function refusalFits(
     case "locate":
       return reason.reason === "readStateUnavailable";
     case "markRead":
-    case "markAllRead":
       return (
         reason.reason === "readStateUnavailable" ||
         reason.reason === "historyMismatch"
@@ -1127,6 +1237,13 @@ export const epicIndexSubscribeServerFrameSchemaV10 = lazySchema(() =>
       requestId: z.string().min(1),
       answer: epicIndexLocatedAnswerSchema,
     }),
+    z.object({
+      kind: z.literal("markAllAnswered"),
+      ...epicIndexServerFrameFields,
+      // The `requestId` of the `markAllRead` this answers.
+      requestId: z.string().min(1).max(64),
+      outcome: epicIndexMarkAllOutcomeSchema,
+    }),
     z
       .object({
         kind: z.literal("refused"),
@@ -1268,6 +1385,9 @@ export const epicIndexSubscribeClientFrameSchemaV10 = lazySchema(() =>
     z.object({
       kind: z.literal("markAllRead"),
       ...epicLaneTextFrameFields,
+      // The client's own id, unique within the subscription;
+      // `markAllAnswered` echoes it.
+      requestId: z.string().min(1).max(64),
       history: epicIndexHistorySchema,
     }),
     z.object({

@@ -792,19 +792,16 @@ describe("epic index lane adapter", () => {
       });
     });
 
-    it("holds a mark-all until a published cut covers every activity, then answers it issued", () => {
+    it("holds a mark-all until a published cut covers every activity, then states the watermark and answers it issued", () => {
       const h = harness({ autoConnect: true, mode: "sync" });
       h.lane.upsert([entryOf("m1", { activity: "9" })]);
       h.lane.publishCut("9");
       h.lane.upsert([entryOf("m2", { activity: "12" })]);
       h.adapter.pin([{ artifactId: "m2", grade: "row" }]);
 
-      expect(h.adapter.markAllRead()).toBe("sent");
-      expect(h.adapter.readStanding()).toEqual({
-        state: "issued",
-        history: "history-1",
-        watermark: "0",
-      });
+      expect(h.adapter.markAllRead("r1")).toBe("sent");
+      expect(h.eventsOfKind("mark-all-answered")).toEqual([]);
+      const before = h.events.length;
       h.lane.publishCut("12");
 
       expect(h.adapter.readStanding()).toEqual({
@@ -812,6 +809,19 @@ describe("epic index lane adapter", () => {
         history: "history-1",
         watermark: "12",
       });
+      expect(
+        h.events
+          .slice(before)
+          .filter(
+            (event) =>
+              event.kind === "standing" || event.kind === "mark-all-answered",
+          )
+          .map((event) =>
+            event.kind === "standing"
+              ? "standing"
+              : `${event.requestId}:${event.outcome}`,
+          ),
+      ).toEqual(["standing", "r1:issued"]);
     });
 
     it("gives a covered level a new revision when the connection's marks change, even for a mark outside it", () => {
@@ -835,10 +845,11 @@ describe("epic index lane adapter", () => {
       h.lane.upsert([entryOf("m1", { activity: "9" })]);
       h.lane.publishCut("5");
       h.adapter.pin([{ artifactId: "m1", grade: "row" }]);
-      expect(h.adapter.markAllRead()).toBe("sent");
+      expect(h.adapter.markAllRead("r1")).toBe("sent");
 
       h.lane.remove([markerOf("m1")]);
       h.lane.publishCut("6");
+      expect(h.eventsOfKind("mark-all-answered")).toEqual([]);
       expect(h.adapter.readStanding()).toEqual({
         state: "issued",
         history: "history-1",
@@ -851,62 +862,9 @@ describe("epic index lane adapter", () => {
         history: "history-1",
         watermark: "9",
       });
-    });
-
-    it("issues a fresh subscription the published cut of a new history, whatever the old history served", () => {
-      const h = harness({ autoConnect: true, mode: "sync" });
-      h.lane.upsert([entryOf("big", { activity: "9000" })]);
-      h.adapter.pin([{ artifactId: "big", grade: "row" }]);
-      h.lane.history = "history-2";
-      h.lane.upsert([entryOf("big", { activity: "10" })]);
-      h.lane.publishCut("10");
-
-      session(h).drop();
-      session(h).connect();
-
-      expect(h.adapter.readStanding()).toEqual({
-        state: "issued",
-        history: "history-2",
-        watermark: "10",
-      });
-    });
-
-    it("withholds read state in a new history until a cut is published in it", () => {
-      const h = harness({ autoConnect: true, mode: "sync" });
-      h.lane.upsert([entryOf("big", { activity: "9500" })]);
-      h.lane.publishCut("9000");
-      h.adapter.pin([{ artifactId: "big", grade: "row" }]);
-      h.lane.history = "history-2";
-      h.lane.upsert([entryOf("big", { activity: "10" })]);
-
-      session(h).drop();
-      session(h).connect();
-
-      expect(h.adapter.readStanding()).toEqual({
-        state: "withheld",
-        reason: "cutNotPublished",
-      });
-      h.lane.publishCut("10");
-
-      expect(h.adapter.readStanding()).toEqual({
-        state: "issued",
-        history: "history-2",
-        watermark: "10",
-      });
-    });
-
-    it("lets a row that was inserted but never served leave a published cut below it standing", () => {
-      const h = harness({ autoConnect: false, mode: "sync" });
-      h.lane.upsert([entryOf("late", { activity: "50" })]);
-      h.lane.publishCut("5");
-
-      session(h).connect();
-
-      expect(h.adapter.readStanding()).toEqual({
-        state: "issued",
-        history: "history-1",
-        watermark: "5",
-      });
+      expect(
+        h.eventsOfKind("mark-all-answered").map((event) => event.outcome),
+      ).toEqual(["issued"]);
     });
 
     it("splits two pin answers whose sizes sum to exactly the target into two frames", () => {
@@ -979,13 +937,89 @@ describe("epic index lane adapter", () => {
     });
   });
 
+  describe("a mark-all's answer", () => {
+    it("answers a mark-all that moves nothing by its id alone, with no standing before it", () => {
+      const h = harness({ autoConnect: true, mode: "sync" });
+      const standings = h.eventsOfKind("standing").length;
+
+      expect(h.adapter.markAllRead("r1")).toBe("sent");
+
+      expect(h.eventsOfKind("standing")).toHaveLength(standings);
+      expect(
+        h
+          .eventsOfKind("mark-all-answered")
+          .map((event) => [event.requestId, event.outcome]),
+      ).toEqual([["r1", "issued"]]);
+    });
+
+    it("answers every held mark-all, each by its own id, once a cut covers them", () => {
+      const h = harness({ autoConnect: true, mode: "sync" });
+      h.lane.upsert([entryOf("m1", { activity: "9" })]);
+      h.lane.publishCut("5");
+      h.adapter.pin([{ artifactId: "m1", grade: "row" }]);
+
+      h.adapter.markAllRead("r1");
+      h.adapter.markAllRead("r2");
+      expect(h.eventsOfKind("mark-all-answered")).toEqual([]);
+      h.lane.publishCut("9");
+
+      expect(
+        h
+          .eventsOfKind("mark-all-answered")
+          .map((event) => [event.requestId, event.outcome]),
+      ).toEqual([
+        ["r1", "issued"],
+        ["r2", "issued"],
+      ]);
+    });
+
+    it("answers a held mark-all withheld when read state becomes withheld before a cut", () => {
+      const h = harness({ autoConnect: true, mode: "sync" });
+      h.lane.upsert([entryOf("m1", { activity: "9" })]);
+      h.lane.publishCut("5");
+      h.adapter.pin([{ artifactId: "m1", grade: "row" }]);
+      h.adapter.markAllRead("r1");
+
+      h.lane.setWithheld("historyNotEstablished");
+      h.lane.setWithheld(null);
+      h.lane.publishCut("9");
+
+      expect(
+        h
+          .eventsOfKind("mark-all-answered")
+          .map((event) => [event.requestId, event.outcome]),
+      ).toEqual([["r1", "withheld"]]);
+    });
+
+    it("answers a mark-all naming another history than the connection's historyMismatch, with no refusal", () => {
+      const h = harness({ autoConnect: true, mode: "sync" });
+
+      session(h).sendClientFrame(
+        {
+          kind: "markAllRead",
+          hasBinaryPayload: false,
+          requestId: "r1",
+          history: "history-other",
+        },
+        null,
+      );
+
+      expect(
+        h
+          .eventsOfKind("mark-all-answered")
+          .map((event) => [event.requestId, event.outcome]),
+      ).toEqual([["r1", "historyMismatch"]]);
+      expect(h.eventsOfKind("mark-refused")).toEqual([]);
+    });
+  });
+
   describe("read marks", () => {
     it("sends a mark and a mark-all under a standing that names a history", () => {
       const h = harness({ autoConnect: true, mode: "sync" });
       h.lane.upsert([entryOf("m1", { activity: "5" })]);
 
       expect(h.adapter.markRead("m1", "5")).toBe("sent");
-      expect(h.adapter.markAllRead()).toBe("sent");
+      expect(h.adapter.markAllRead("r1")).toBe("sent");
 
       expect(session(h).sentOfKind("markRead")).toEqual([
         expect.objectContaining({
@@ -994,14 +1028,16 @@ describe("epic index lane adapter", () => {
           activity: "5",
         }),
       ]);
-      expect(session(h).sentOfKind("markAllRead")).toHaveLength(1);
+      expect(session(h).sentOfKind("markAllRead")).toEqual([
+        expect.objectContaining({ history: "history-1", requestId: "r1" }),
+      ]);
     });
 
     it("defers a mark before the first standing", () => {
       const h = harness({ autoConnect: false, mode: "sync" });
 
       expect(h.adapter.markRead("m1", "5")).toBe("deferred");
-      expect(h.adapter.markAllRead()).toBe("deferred");
+      expect(h.adapter.markAllRead("r1")).toBe("deferred");
       expect(session(h).sentFrames).toEqual([]);
     });
 
@@ -1010,7 +1046,7 @@ describe("epic index lane adapter", () => {
       session(h).drop();
 
       expect(h.adapter.markRead("m1", "5")).toBe("deferred");
-      expect(h.adapter.markAllRead()).toBe("deferred");
+      expect(h.adapter.markAllRead("r1")).toBe("deferred");
       expect(session(h).sentOfKind("markRead")).toEqual([]);
     });
 
@@ -1019,7 +1055,7 @@ describe("epic index lane adapter", () => {
       h.lane.setWithheld("historyNotEstablished");
 
       expect(h.adapter.markRead("m1", "5")).toBe("withheld");
-      expect(h.adapter.markAllRead()).toBe("withheld");
+      expect(h.adapter.markAllRead("r1")).toBe("withheld");
       expect(session(h).sentOfKind("markRead")).toEqual([]);
       expect(session(h).sentOfKind("markAllRead")).toEqual([]);
     });

@@ -51,6 +51,7 @@ import {
   type EpicIndexLevelKey,
   type EpicIndexLevelRow,
   type EpicIndexLocatedAnswer,
+  type EpicIndexMarkAllOutcome,
   type EpicIndexPinAnswer,
   type EpicIndexPinGrade,
   type EpicIndexReadMarks,
@@ -202,9 +203,15 @@ export type EpicIndexLaneEvent =
     }
   | {
       readonly kind: "mark-refused";
-      /** The artifact of a refused `markRead`; `null` for `markAllRead`. */
-      readonly artifactId: string | null;
+      /** The artifact of the refused `markRead`. */
+      readonly artifactId: string;
       readonly reason: EpicIndexRefusalReason;
+    }
+  /** The answer to the `markAllRead` sent with `requestId`. */
+  | {
+      readonly kind: "mark-all-answered";
+      readonly requestId: string;
+      readonly outcome: EpicIndexMarkAllOutcome;
     };
 
 export interface EpicIndexLaneHost {
@@ -263,7 +270,8 @@ export interface EpicIndexLaneAdapter {
     artifactId: string,
     activity: EpicIndexActivity,
   ): EpicIndexMarkOutcome;
-  markAllRead(): EpicIndexMarkOutcome;
+  /** Everything read, asked as `requestId`; see the `mark-all-answered` event. */
+  markAllRead(requestId: string): EpicIndexMarkOutcome;
   /**
    * Replace the subscription with a fresh one, which opens with the device's
    * marks as they are now. Coverage is declared again on its first `standing`.
@@ -689,9 +697,6 @@ export function createEpicIndexLaneAdapter(
       case "markRead":
         emit({ kind: "mark-refused", artifactId: refusal.artifactId, reason });
         return;
-      case "markAllRead":
-        emit({ kind: "mark-refused", artifactId: null, reason });
-        return;
     }
   }
 
@@ -774,6 +779,13 @@ export function createEpicIndexLaneAdapter(
           kind: "located",
           requestId: frame.requestId,
           answer: frame.answer,
+        });
+        return;
+      case "markAllAnswered":
+        emit({
+          kind: "mark-all-answered",
+          requestId: frame.requestId,
+          outcome: frame.outcome,
         });
         return;
       case "refused":
@@ -995,12 +1007,16 @@ export function createEpicIndexLaneAdapter(
       return "sent";
     },
 
-    markAllRead() {
+    markAllRead(requestId) {
       if (standing === null || standing.state === "withheld") {
         return standing === null ? "deferred" : "withheld";
       }
       if (!canSend() || client === null) return "deferred";
-      client.send({ kind: "markAllRead", history: standing.history });
+      client.send({
+        kind: "markAllRead",
+        requestId,
+        history: standing.history,
+      });
       return "sent";
     },
 

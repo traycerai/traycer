@@ -69,6 +69,29 @@ export const artifactObjectRefSchema = lazySchema(() =>
 export type ArtifactObjectRef = z.infer<typeof artifactObjectRefSchema>;
 
 /**
+ * A head's raw `files` input, refused when it holds an own `__proto__` key:
+ * z.record skips that key before checking its key schema, which would lose a
+ * manifest file silently.
+ */
+export function refuseOwnProtoFilesKey(
+  value: unknown,
+  ctx: z.RefinementCtx,
+): unknown {
+  if (
+    typeof value === "object" &&
+    value !== null &&
+    Object.hasOwn(value, "__proto__")
+  ) {
+    ctx.addIssue({
+      code: "custom",
+      message: "Artifact manifest files must not contain an own __proto__ key",
+    });
+    return z.NEVER;
+  }
+  return value;
+}
+
+/**
  * JSON projection of the Yjs head; Y.Map readers call toJSON before parsing.
  * head is a Y.Map; files is a Y.Map of path -> Y.Map containing sha256,
  * byteLength, mediaType and status. Each per-path map is one capture generation:
@@ -81,23 +104,7 @@ export const artifactHeadSchema = lazySchema(() =>
   z.object({
     files: z
       .preprocess(
-        (value, ctx) => {
-          // z.record skips an own __proto__ before checking its key schema.
-          // Refuse the raw key instead of silently losing a manifest file.
-          if (
-            typeof value === "object" &&
-            value !== null &&
-            Object.hasOwn(value, "__proto__")
-          ) {
-            ctx.addIssue({
-              code: "custom",
-              message:
-                "Artifact manifest files must not contain an own __proto__ key",
-            });
-            return z.NEVER;
-          }
-          return value;
-        },
+        refuseOwnProtoFilesKey,
         z.record(artifactManifestPathSchema, artifactObjectRefSchema),
       )
       // A preprocess accepts unknown; keep files required in the input surface.
