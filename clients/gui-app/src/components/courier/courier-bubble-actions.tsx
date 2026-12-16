@@ -10,10 +10,10 @@ import {
   Check,
   Copy,
   MessageSquarePlus,
-  MessagesSquare,
   MoreHorizontal,
   Reply,
 } from "lucide-react";
+import { ThreadGlyph } from "@/components/task-bots/thread-glyph";
 import type { CourierChatScope } from "@/components/courier/courier-chat-scope";
 import { COURIER_CHAT_TILE_SELECTOR } from "@/components/courier/courier-message-details";
 import {
@@ -643,7 +643,7 @@ export function CourierBubbleActions(props: {
           {/* Touch shows no tooltip, so the icon alone tells opening the
               thread (its own mark) from starting one. */}
           {hasThread ? (
-            <MessagesSquare className="size-3.5" aria-hidden />
+            <ThreadGlyph className="size-3.5" aria-hidden />
           ) : (
             <MessageSquarePlus className="size-3.5" aria-hidden />
           )}

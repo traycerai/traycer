@@ -7,10 +7,10 @@ import {
   GitBranch,
   Globe2,
   Layers,
-  MessagesSquare,
   Monitor,
   type LucideIcon,
 } from "lucide-react";
+import { ThreadGlyph } from "@/components/task-bots/thread-glyph";
 import type { ReactElement } from "react";
 import { MaterialFileIcon } from "@/components/material-file-icon";
 import {
@@ -231,7 +231,7 @@ export function hostCategoryIcon(): ReactElement {
 
 /** Icon for the **Threads** mention category. */
 export function threadCategoryIcon(): ReactElement {
-  return <MessagesSquare className={MENU_ICON_CLASS} aria-hidden />;
+  return <ThreadGlyph className={MENU_ICON_CLASS} aria-hidden />;
 }
 
 /** Icon for the **Terminals** mention category and its rows. */
