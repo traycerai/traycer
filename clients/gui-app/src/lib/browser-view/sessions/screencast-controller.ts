@@ -528,15 +528,16 @@ type TypingRetirement =
   /** The page stopped taking text. */
   | { readonly kind: "access" }
   /**
-   * The page's URL changed or a load began. Typing that names no target goes:
-   * text and keys held for the grant, which leave a claim in their place so
-   * they still take control; keys held for a field with no mirror; the
-   * undecided key; and a word for a field with no mirror. A mirrored field's
-   * typing and a desktop word name their document and target, which the page
-   * reports when they change (`leaveFieldState`, the host's withdrawal), so a
-   * URL change within the document keeps them.
+   * The text target can change: the page's URL changed or a load began
+   * (`navigated`), or the focused field's mode or tokens changed, its first
+   * sample included (`field`). Typing that carries no identity goes: raw
+   * keys (a predicted key's read turns into its checked edit), text and keys
+   * held for the grant (at a navigation a claim takes their place, so they
+   * still take control), the undecided key, and an unbound word. Typing that
+   * carries one stays until its own check fails: the numbered draft by its
+   * field's tokens, a desktop word's operations by its target.
    */
-  | { readonly kind: "navigated" }
+  | { readonly kind: "retarget"; readonly why: "navigated" | "field" }
   /**
    * The arm it was typed under is gone. `keepsField`: a mirrored field's own
    * typing waits for the resumed stream to check it. `keepsWord`: the
@@ -553,8 +554,8 @@ type TypingRetirement =
    * the host withdrew it (`withdrawn`), a page dialog opened (`dialog`), the
    * host ended one (`ended`), one outgrew what may be sent or held
    * (`overflow`), or the field was let go of (`discarded`): the keyboard
-   * closed or its input lost focus, or the field changed. `scope` names one
-   * desktop word, or `null` for every word.
+   * closed or its input lost focus. `scope` names one desktop word, or `null`
+   * for every word.
    */
   | {
       readonly kind: "word";
@@ -1506,11 +1507,12 @@ export function createScreencastController(options: {
 
   /**
    * An edge: the page stops taking text (access, a lost arm, a page dialog),
-   * the field is let go of (`discarded`), or the URL changes (`navigated`,
-   * which keeps typing that names its document). Every place is retired
-   * there, whatever is open, except a mirrored field's numbered draft, which
-   * stays while its field does. The other word reasons name a word's own
-   * target (withdrawn, ended, overflow) and retire that word alone.
+   * the field is let go of (`discarded`), or the text target can change
+   * (`retarget`, which keeps typing that carries its own identity). Every
+   * place is retired there, whatever is open, except a mirrored field's
+   * numbered draft, which stays while its field does. The other word reasons
+   * name a word's own target (withdrawn, ended, overflow) and retire that
+   * word alone.
    */
   const isEdge = (why: TypingRetirement): boolean =>
     why.kind !== "word" || why.why === "dialog" || why.why === "discarded";
@@ -1622,13 +1624,10 @@ export function createScreencastController(options: {
   /**
    * No key waits as itself across an edge, a mirrored field's included: what
    * the field applied stays in its draft, and the rest is dropped. Releases
-   * owed for sent downs, and keys that change no text, keep their place. A
-   * URL change keeps a mirrored field's keys: the read they wait behind
-   * checks the field's document.
+   * owed for sent downs, and keys that change no text, keep their place.
    */
   const retireHeldTyping = (why: TypingRetirement): boolean => {
-    if (!isEdge(why) || (why.kind === "navigated" && isMirroring()))
-      return false;
+    if (!isEdge(why)) return false;
     if (why.kind === "arm" && !why.keepsField)
       return dropHeldTyping(0, false, new Set());
     const drafted = isMirroring()
@@ -1689,8 +1688,8 @@ export function createScreencastController(options: {
   /**
    * Whether `why` retires this entry of the grant queue: text and
    * text-changing keys at every edge, and the desktop words' operations at
-   * every edge but another word's and a navigation, which their target
-   * survives until the host withdraws it.
+   * every edge but another word's and a change of target, which they
+   * survive until the host withdraws theirs.
    */
   const retiresFromGrant = (
     entry: PendingInput,
@@ -1698,7 +1697,7 @@ export function createScreencastController(options: {
   ): boolean => {
     if (entry.kind !== "composition")
       return isEdge(why) && isGrantTyping(entry);
-    if (why.kind === "navigated") return false;
+    if (why.kind === "retarget") return false;
     if (why.kind !== "word") return true;
     const { compositionId, targetToken } = entry.frame;
     const word = { armEpoch: entry.armEpoch, compositionId, targetToken };
@@ -1724,7 +1723,9 @@ export function createScreencastController(options: {
         entry.frame.compositionId !== openWord
       )
         dropped.push(entry);
-      return why.kind === "navigated" ? [{ kind: "claim" }] : [];
+      return why.kind === "retarget" && why.why === "navigated"
+        ? [{ kind: "claim" }]
+        : [];
     });
     return dropped.some(isGrantTyping) || wordsLeaveText(dropped);
   };
@@ -1746,8 +1747,8 @@ export function createScreencastController(options: {
   /**
    * A word for a field with no mirror is voided, so its end types nothing
    * and tells, when the page stops taking text, the arm goes, a page dialog
-   * opens or the page's field lets go of it. One dropped before its end
-   * tells here, when it has text.
+   * opens, the page's field lets go of it or the field changes. One dropped
+   * before its end tells here, when it has text.
    */
   const retireLegacyWord = (why: TypingRetirement): boolean => {
     if (
@@ -1760,9 +1761,9 @@ export function createScreencastController(options: {
       return false;
     if (compositionVoidedBy === null) invalidateLegacyTextTarget("displaced");
     const droppedNow =
-      why.kind === "word"
-        ? why.why === "discarded"
-        : why.kind === "arm" && !why.keepsWord;
+      (why.kind === "word" && why.why === "discarded") ||
+      (why.kind === "arm" && !why.keepsWord) ||
+      (why.kind === "retarget" && why.why === "field");
     return (
       droppedNow &&
       openComposition !== null &&
@@ -1796,7 +1797,8 @@ export function createScreencastController(options: {
    * A desktop word whose way to the page goes is not taken from then on, and
    * a mark it left is cancelled. On the access edge or across a reconnect it
    * lives to its own end, which tells; otherwise it is dropped now and tells
-   * here when it has text, unless the host ended it.
+   * here when it has text, unless the host ended it. A change of target
+   * leaves it to its own target, which the host withdraws.
    */
   const retireDesktopWord = (why: TypingRetirement): boolean => {
     const open = openComposition;
@@ -1804,7 +1806,7 @@ export function createScreencastController(options: {
     if (
       open === null ||
       mirror === null ||
-      why.kind === "navigated" ||
+      why.kind === "retarget" ||
       (why.kind === "word" && !inScope(wordOf(mirror), why.scope))
     )
       return false;
@@ -2329,8 +2331,11 @@ export function createScreencastController(options: {
   };
 
   /**
-   * Nothing typed against the field as it was carries into `frame`. Answers
-   * whether unsent typing was dropped.
+   * Nothing typed against the field as it was, nor anything that names no
+   * field, carries into `frame`, its first sample included: unsent typing is
+   * cut, typing with no identity retired, and an unbound word refused through
+   * its own end. A desktop word keeps to its own target. Answers whether
+   * typing was dropped.
    */
   const leaveFieldState = (frame: TextField): boolean => {
     cancelFieldSelection();
@@ -2339,7 +2344,8 @@ export function createScreencastController(options: {
       lost = fieldMirror.dropsTyping(frame, lastSentEditSeq) || lost;
       fieldMirror.reset(lastSentEditSeq);
     }
-    if (textField !== null) lost = letGoOfPageField() || lost;
+    lost = retireTyping({ kind: "retarget", why: "field" }) || lost;
+    if (openComposition?.mirror === null) endLocalWord();
     if (mirrorComposing) {
       discardCompositionEnd = true;
       composing = false;
@@ -3185,8 +3191,19 @@ export function createScreencastController(options: {
    */
   const letGoOfPageField = (): boolean => {
     const lost = retireTyping({ kind: "word", why: "discarded", scope: null });
+    if (openComposition !== null || composing) endLocalWord();
+    return lost;
+  };
+
+  /**
+   * Ends the open word here. An unbound word, one for a field with no mirror
+   * or begun before the field's first sample, belongs to no field: the rest
+   * of it, its updates and its end, is refused through its own end, since the
+   * native end request does nothing on web and Android.
+   */
+  const endLocalWord = (): void => {
     const open = openComposition;
-    if (open === null && !composing) return lost;
+    if (open?.mirror === null) discardCompositionEnd = true;
     openComposition = null;
     composing = false;
     compositionCommitted = null;
@@ -3194,7 +3211,6 @@ export function createScreencastController(options: {
     if (open !== null) open.input.value = "";
     reportComposing(false);
     endNativeComposition();
-    return lost;
   };
 
   const closeTextKeyboard = (restore: Element | null): void => {
@@ -5037,30 +5053,43 @@ export function createScreencastController(options: {
     }
   };
 
+  /** Input of a word whose rest is refused through its end. */
+  const refusedWordInput = (event: Event): boolean =>
+    discardCompositionEnd &&
+    event instanceof InputEvent &&
+    (event.isComposing ||
+      event.inputType === "insertCompositionText" ||
+      event.inputType === "insertFromComposition");
+
+  const handleMirroredBeforeInput = (event: InputEvent): void => {
+    const input = keyInput();
+    if (input === null) return;
+    if (event.inputType === "insertCompositionText") setPendingKey(null);
+    queueFieldSelection(input);
+    flushFieldSelection();
+    beforeMirrorInput = readMirrorControl(input);
+    if (
+      !textField?.multiline &&
+      (event.inputType === "insertLineBreak" ||
+        event.inputType === "insertParagraph")
+    ) {
+      event.preventDefault();
+      sendSyntheticKey("Enter");
+    } else if (
+      event.inputType === "deleteContentBackward" &&
+      input.selectionStart === 0 &&
+      input.selectionEnd === 0
+    ) {
+      event.preventDefault();
+      sendSyntheticKey("Backspace");
+    }
+  };
+
   const handleFieldBeforeInput = (event: InputEvent): boolean => {
     if (!isKeyInput(event.target)) return false;
+    if (refusedWordInput(event)) return true;
     if (isMirroring()) {
-      const input = keyInput();
-      if (input === null) return true;
-      if (event.inputType === "insertCompositionText") setPendingKey(null);
-      queueFieldSelection(input);
-      flushFieldSelection();
-      beforeMirrorInput = readMirrorControl(input);
-      if (
-        !textField?.multiline &&
-        (event.inputType === "insertLineBreak" ||
-          event.inputType === "insertParagraph")
-      ) {
-        event.preventDefault();
-        sendSyntheticKey("Enter");
-      } else if (
-        event.inputType === "deleteContentBackward" &&
-        input.selectionStart === 0 &&
-        input.selectionEnd === 0
-      ) {
-        event.preventDefault();
-        sendSyntheticKey("Backspace");
-      }
+      handleMirroredBeforeInput(event);
       return true;
     }
     if (
@@ -5154,14 +5183,7 @@ export function createScreencastController(options: {
   ): boolean => {
     if (!inputEnabled) return true;
     const native = event.nativeEvent;
-    if (
-      discardCompositionEnd &&
-      native instanceof InputEvent &&
-      (native.isComposing ||
-        native.inputType === "insertCompositionText" ||
-        native.inputType === "insertFromComposition")
-    )
-      return true;
+    if (refusedWordInput(native)) return true;
     if (!isMirroring()) return false;
     if (pendingKey !== null && native instanceof InputEvent) {
       if (
@@ -5536,7 +5558,8 @@ export function createScreencastController(options: {
       const foundLoading = loading && !navLoading;
       if (navigated || foundLoading) {
         invalidateLegacyTextTarget("navigated");
-        if (retireTyping({ kind: "navigated" })) tellTypingDropped();
+        if (retireTyping({ kind: "retarget", why: "navigated" }))
+          tellTypingDropped();
         carryHeldInputAcrossNavigation();
       }
       navUrl = url;
@@ -5767,6 +5790,7 @@ export function createScreencastController(options: {
         if (event.currentTarget === spentMirroredInput) return;
         // The key that started it is part of the composition, not a key.
         setPendingKey(null);
+        discardCompositionEnd = false;
         composing = true;
         // A word for a field with no mirror that starts while the page cannot
         // take it is not taken: its end types nothing, and tells only if it

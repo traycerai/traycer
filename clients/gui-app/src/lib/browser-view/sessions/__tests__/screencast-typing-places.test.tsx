@@ -1564,7 +1564,11 @@ type EdgeName =
   | "accessNone"
   | "urlChange"
   | "streamLost"
-  | "newArm";
+  | "newArm"
+  | "firstSample"
+  | "modeBecomesMirrored"
+  | "readerCycle"
+  | "withdrawn";
 const EDGE_NAMES: readonly EdgeName[] = [
   "dialog",
   "blur",
@@ -1576,10 +1580,22 @@ const EDGE_NAMES: readonly EdgeName[] = [
   "urlChange",
   "streamLost",
   "newArm",
+  "firstSample",
+  "modeBecomesMirrored",
+  "readerCycle",
+  "withdrawn",
 ];
 
 interface EdgePlace {
   readonly name: string;
+  /**
+   * What the place holds. Identified typing (a numbered draft, a desktop word's
+   * operations) carries its target and survives until its own check fails.
+   * Unidentified typing is retired when its target can change.
+   */
+  readonly identity: "identified" | "unidentified";
+  /** Whether the phone's keyboard is focused again by a settled tap. */
+  readonly focusedByTap: boolean;
   readonly build: () => MountedController;
   readonly type: (mounted: MountedController) => void;
   /** Opens a word with no text; `null` where a word cannot be open beside the place. */
@@ -1588,6 +1604,19 @@ interface EdgePlace {
   /** Whether the edge itself tells; a word tells at its own end instead. */
   readonly tellsAtEdge: boolean;
   readonly expected: (edge: EdgeName) => Trace | null;
+}
+
+/**
+ * A place's table row for an edge. The host's withdrawal of a word's target
+ * (`withdrawn`) belongs to a desktop word alone, so every other place leaves it
+ * out, along with the `notBuilt` moments that are not a change of target there.
+ */
+function momentOr(
+  edge: EdgeName,
+  notBuilt: readonly EdgeName[],
+  otherwise: Trace,
+): Trace | null {
+  return edge === "withdrawn" || notBuilt.includes(edge) ? null : otherwise;
 }
 
 const FIRST_URL = "https://first.test/";
@@ -1604,15 +1633,19 @@ function openDesktopWord(mounted: MountedController): void {
 }
 
 /**
- * `null`: the edge cannot be built beside the place through the real
- * controller. A phone that follows the page's text focus refuses the focus
- * every later press needs, so a mirrored field's keys cannot be typed after the
- * page's editable report (`notEditable`) is known; a desktop has no text focus
- * to hand off; and a place with no field frame has no field to change.
+ * `null`: the edge is not built for the place.
+ * - `withdrawn` is a desktop word's: the host withdraws its target.
+ * - A desktop follows no text focus, so a desktop word has no `notEditable` or
+ *   `handoff`.
+ * - Each change-of-target moment is built only where it is that moment: a
+ *   field change needs a field frame already, a first sample needs none, and
+ *   keys mode becoming mirrored needs a keys-mode field.
  */
 const EDGE_PLACES: readonly EdgePlace[] = [
   {
     name: "field keys behind a read",
+    identity: "unidentified",
+    focusedByTap: true,
     tellsAtEdge: true,
     build: () => {
       const mounted = mirroredPhone();
@@ -1625,24 +1658,17 @@ const EDGE_PLACES: readonly EdgePlace[] = [
     },
     openEmptyWord: openMirroredWord,
     finish: (mounted) => mounted.controller.noteTextField(X_LANDED),
-    expected: (edge) => {
-      if (edge === "notEditable") return null;
-      // A mirrored field's typing names its document and target, which a
-      // URL change within the document keeps.
-      if (edge === "urlChange")
-        return {
-          frames: [
-            ...READ_OF_X,
-            "key rawKeyDown Backspace",
-            "key keyUp Backspace",
-          ],
-          told: 0,
-        };
-      return { frames: READ_OF_X, told: 1 };
-    },
+    expected: (edge) =>
+      // The field already has its tokens and mode.
+      momentOr(edge, ["firstSample", "modeBecomesMirrored"], {
+        frames: READ_OF_X,
+        told: 1,
+      }),
   },
   {
     name: "grant queue",
+    identity: "unidentified",
+    focusedByTap: false,
     tellsAtEdge: true,
     build: () => {
       coarsePointer();
@@ -1653,10 +1679,13 @@ const EDGE_PLACES: readonly EdgePlace[] = [
     type: typeForGrant,
     openEmptyWord: openDesktopWord,
     finish: (mounted) => mounted.controller.noteArmed(1),
-    expected: (edge) => (edge === "fieldChange" ? null : DROPPED),
+    expected: (edge) =>
+      momentOr(edge, ["fieldChange", "modeBecomesMirrored"], DROPPED),
   },
   {
     name: "undecided key",
+    identity: "unidentified",
+    focusedByTap: false,
     tellsAtEdge: true,
     build: () => {
       coarsePointer();
@@ -1668,10 +1697,13 @@ const EDGE_PLACES: readonly EdgePlace[] = [
     // A word begun after the key is the key's own composition.
     openEmptyWord: null,
     finish: (mounted) => press(mounted, "k", "KeyK", false),
-    expected: () => DROPPED,
+    expected: (edge) =>
+      momentOr(edge, ["fieldChange", "modeBecomesMirrored"], DROPPED),
   },
   {
     name: "keys held before the field is named",
+    identity: "unidentified",
+    focusedByTap: true,
     tellsAtEdge: true,
     build: () => {
       const mounted = unclassifiedPhone();
@@ -1684,10 +1716,59 @@ const EDGE_PLACES: readonly EdgePlace[] = [
     },
     openEmptyWord: openMirroredWord,
     finish: (mounted) => mounted.controller.noteTextField(KEYS_FIELD),
-    expected: (edge) => (edge === "notEditable" ? null : DROPPED),
+    expected: (edge) => {
+      // The reader going away is keys mode, not a new target: the held keys go
+      // at once as keys mode types them.
+      if (edge === "readerCycle")
+        return {
+          frames: [
+            "key rawKeyDown KeyK",
+            "key char KeyK",
+            "key keyUp KeyK",
+            ...ARROW,
+          ],
+          told: 0,
+        };
+      return momentOr(edge, ["fieldChange", "modeBecomesMirrored"], DROPPED);
+    },
+  },
+  {
+    name: "numbered draft",
+    identity: "identified",
+    focusedByTap: false,
+    tellsAtEdge: false,
+    build: () => {
+      const mounted = mirroredPhone();
+      mounted.controller.noteNavState(FIRST_URL, false);
+      return mounted;
+    },
+    type: (mounted) => {
+      mounted.controller.setInputAccess("navigation");
+      typeIme(mounted, "ab", "b");
+    },
+    openEmptyWord: null,
+    finish: (mounted) => {
+      mounted.controller.setInputAccess("all");
+      mounted.controller.noteTextField(SAME_FIELD);
+    },
+    expected: (edge) => {
+      // The draft's field is already mirrored, so these are not moments here.
+      if (
+        edge === "withdrawn" ||
+        edge === "firstSample" ||
+        edge === "modeBecomesMirrored"
+      )
+        return null;
+      // The draft carries its field's tokens: its own check cuts it, once.
+      if (edge === "fieldChange" || edge === "newArm" || edge === "readerCycle")
+        return DROPPED;
+      return { frames: ["edit b"], told: 0 };
+    },
   },
   {
     name: "keys-mode word with text",
+    identity: "unidentified",
+    focusedByTap: false,
     tellsAtEdge: false,
     build: () => {
       const mounted = keysPhone();
@@ -1701,10 +1782,12 @@ const EDGE_PLACES: readonly EdgePlace[] = [
     openEmptyWord: null,
     finish: (mounted) =>
       fireEvent.compositionEnd(mounted.imeInput, { data: "秘密" }),
-    expected: () => DROPPED,
+    expected: (edge) => momentOr(edge, ["firstSample"], DROPPED),
   },
   {
     name: "keys-mode empty word",
+    identity: "unidentified",
+    focusedByTap: false,
     tellsAtEdge: false,
     build: () => {
       const mounted = keysPhone();
@@ -1715,13 +1798,17 @@ const EDGE_PLACES: readonly EdgePlace[] = [
     openEmptyWord: null,
     finish: (mounted) =>
       fireEvent.compositionEnd(mounted.imeInput, { data: "" }),
-    expected: () => ({ frames: [], told: 0 }),
+    expected: (edge) =>
+      momentOr(edge, ["firstSample"], { frames: [], told: 0 }),
   },
   {
     name: "desktop word with text",
+    identity: "identified",
+    focusedByTap: false,
     tellsAtEdge: false,
     build: () => {
       const mounted = wordSent();
+      mounted.controller.noteTextField(field({ sampleSeq: 1 }));
       mounted.controller.noteNavState(FIRST_URL, false);
       return mounted;
     },
@@ -1733,23 +1820,32 @@ const EDGE_PLACES: readonly EdgePlace[] = [
       if (
         edge === "notEditable" ||
         edge === "handoff" ||
-        edge === "fieldChange"
+        edge === "firstSample" ||
+        edge === "modeBecomesMirrored"
       )
         return null;
       if (edge === "dialog" || edge === "streamLost" || edge === "newArm")
         return { frames: [WORD_UPDATE], told: 1 };
-      // The host holds its word's target across a URL change within the document.
-      if (edge === "urlChange")
-        return { frames: [WORD_UPDATE, "word commit cat"], told: 0 };
-      return { frames: [WORD_UPDATE, "word cancel"], told: 1 };
+      // The word names its own target, which only the host's withdrawal ends.
+      if (
+        edge === "blur" ||
+        edge === "accessNavigation" ||
+        edge === "accessNone" ||
+        edge === "withdrawn"
+      )
+        return { frames: [WORD_UPDATE, "word cancel"], told: 1 };
+      return { frames: [WORD_UPDATE, "word commit cat"], told: 0 };
     },
   },
   {
     name: "desktop word erased to nothing",
+    identity: "identified",
+    focusedByTap: false,
     tellsAtEdge: false,
     build: () => {
       const mounted = wordSent();
       composeTo(mounted, "");
+      mounted.controller.noteTextField(field({ sampleSeq: 1 }));
       mounted.controller.noteNavState(FIRST_URL, false);
       return mounted;
     },
@@ -1761,7 +1857,8 @@ const EDGE_PLACES: readonly EdgePlace[] = [
       if (
         edge === "notEditable" ||
         edge === "handoff" ||
-        edge === "fieldChange"
+        edge === "firstSample" ||
+        edge === "modeBecomesMirrored"
       )
         return null;
       const sent = [WORD_UPDATE, "word update "];
@@ -1771,6 +1868,36 @@ const EDGE_PLACES: readonly EdgePlace[] = [
     },
   },
 ];
+
+const FIRST_MIRRORED = field({
+  text: "a",
+  selectionStart: 1,
+  selectionEnd: 1,
+  sampleSeq: 6,
+});
+
+/** The keyboard closes and a settled tap on an editable field focuses it again. */
+function refocusViaTap(mounted: MountedController): void {
+  const { controller, sent } = mounted;
+  const report = (settledTapId: number | null): void =>
+    controller.noteTextFocus({
+      kind: "textFocus",
+      hasBinaryPayload: false,
+      armEpoch: null,
+      documentRevision: 1,
+      settledTapId,
+      editable: true,
+    });
+  report(null);
+  controller.setVisible(true);
+  fireTap(mounted.overlay, { clientX: 200, clientY: 300 });
+  const up = sent.findLast(
+    (frame) => frame.kind === "pointer" && frame.type === "up",
+  );
+  if (up?.kind !== "pointer" || up.focusTapId === undefined)
+    throw new Error("the release carried no focus tap id");
+  report(up.focusTapId);
+}
 
 function runEdge(mounted: MountedController, edge: EdgeName): void {
   const { controller, imeInput } = mounted;
@@ -1802,7 +1929,15 @@ function runEdge(mounted: MountedController, edge: EdgeName): void {
     controller.noteStreamLost(true);
     controller.noteStreamOpened(true);
     controller.noteArmed(2);
-  } else controller.noteArmDisplaced();
+  } else if (edge === "newArm") controller.noteArmDisplaced();
+  else if (edge === "firstSample") controller.noteTextField(FIRST_MIRRORED);
+  else if (edge === "modeBecomesMirrored")
+    controller.noteTextField({ ...KEYS_FIELD, mode: "mirrored", sampleSeq: 4 });
+  else if (edge === "readerCycle") {
+    controller.noteTextFieldReady(false);
+    controller.noteTextFieldReady(true);
+    controller.noteTextField(FIRST_MIRRORED);
+  } else advertise(mounted, "editable-other");
 }
 
 describe("every edge retires the typing a place holds", () => {
@@ -1813,17 +1948,18 @@ describe("every edge retires the typing a place holds", () => {
       const columns =
         place.openEmptyWord === null ? ["no word"] : ["no word", "empty word"];
       for (const column of columns) {
-        it(`${place.name} · ${edge} · ${column}`, () => {
+        it(`${place.name} [${place.identity}] · ${edge} · ${column}`, () => {
           const mounted = place.build();
-          if (edge === "notEditable")
+          if (edge === "notEditable") {
             mounted.controller.noteTextFocusReady(true);
+            if (place.focusedByTap) refocusViaTap(mounted);
+          }
           place.type(mounted);
           if (column === "empty word") place.openEmptyWord?.(mounted);
           runEdge(mounted, edge);
-          if (place.tellsAtEdge)
-            expect(timesTold(mounted.fieldConflicts)).toBe(expected.told);
+          const toldAtEdge = timesTold(mounted.fieldConflicts);
           place.finish(mounted);
-
+          if (place.tellsAtEdge) expect(toldAtEdge).toBe(expected.told);
           expect(traceOf(mounted)).toEqual(expected);
         });
       }
@@ -2030,5 +2166,238 @@ describe("the keyboard closing, the text-focus handoff and a key at a non-edge",
       frames: [...READ_OF_X, ...BACKSPACE_FRAMES],
       told: 0,
     });
+  });
+});
+
+describe("typing held for a field whose target changes", () => {
+  const FIELD_B = field({
+    targetToken: "field-2",
+    text: "",
+    selectionStart: 0,
+    selectionEnd: 0,
+    sampleSeq: 3,
+  });
+
+  /** One update of the keyboard's own word, as the engine reports it. */
+  function wordUpdate(mounted: MountedController, text: string): void {
+    const { imeInput } = mounted;
+    imeInput.value = text;
+    imeInput.setSelectionRange(text.length, text.length);
+    fireEvent(
+      imeInput,
+      new InputEvent("beforeinput", {
+        bubbles: true,
+        cancelable: true,
+        inputType: "insertCompositionText",
+        data: text,
+        isComposing: true,
+      }),
+    );
+    fireEvent(
+      imeInput,
+      new InputEvent("input", {
+        bubbles: true,
+        inputType: "insertCompositionText",
+        data: text,
+        isComposing: true,
+      }),
+    );
+  }
+
+  function textEditsOf(mounted: MountedController) {
+    return mounted.sent.flatMap((frame) =>
+      frame.kind === "textEdit" ? [frame] : [],
+    );
+  }
+
+  /** Once shown, the notice is never cleared while the word runs on. */
+  function noticeStaysOnce(conflicts: readonly boolean[]): void {
+    expect(conflicts.slice(conflicts.indexOf(true))).not.toContain(false);
+  }
+
+  describe("a held key over video while the page navigates", () => {
+    function headlessVideoPhone(): MountedController {
+      const mounted = mirroredPhone();
+      mounted.setVideoPainting(true);
+      mounted.controller.setCaptureMode("video");
+      mounted.controller.noteViewportEpoch(1);
+      mounted.controller.noteNavState(FIRST_URL, false);
+      physical(mounted, { key: "x", code: "KeyX", value: "ax", caret: 2 });
+      return mounted;
+    }
+
+    it("keeps a key typed behind a read as the field's own edit, with no cast sequence on any key", () => {
+      const mounted = headlessVideoPhone();
+      physical(mounted, { key: "k", code: "KeyK", value: "axk", caret: 3 });
+      mounted.controller.noteNavState("https://new.test/", true);
+      mounted.controller.noteTextField(X_LANDED);
+
+      expect(traceOf(mounted)).toEqual({
+        frames: [...READ_OF_X, "edit k"],
+        told: 0,
+      });
+      expect(textEditsOf(mounted)).toMatchObject([
+        { text: "k", documentToken: "document-1", targetToken: "field-1" },
+      ]);
+      expect(
+        mounted.sent.filter(
+          (frame) => frame.kind === "keyboard" && "castSequence" in frame,
+        ),
+      ).toEqual([]);
+    });
+
+    it("retires a Backspace held behind a read, and tells", () => {
+      const mounted = headlessVideoPhone();
+      tap(mounted, "Backspace", "Backspace");
+      mounted.controller.noteNavState("https://new.test/", true);
+      mounted.controller.noteTextField(X_LANDED);
+
+      expect(traceOf(mounted)).toEqual({ frames: READ_OF_X, told: 1 });
+    });
+  });
+
+  describe("a keys-mode word that a mirrored field of another token meets", () => {
+    function composingInKeysField(text: string): MountedController {
+      const mounted = keysPhone();
+      fireEvent.compositionStart(mounted.imeInput);
+      if (text !== "") wordUpdate(mounted, text);
+      return mounted;
+    }
+
+    it("refuses the rest of the word, tells once, and keeps the notice through the refused update", () => {
+      const mounted = composingInKeysField("か");
+      mounted.controller.noteTextField(FIELD_B);
+      wordUpdate(mounted, "漢");
+      fireEvent.compositionEnd(mounted.imeInput, { data: "漢" });
+
+      expect(textEditsOf(mounted)).toEqual([]);
+      expect(timesTold(mounted.fieldConflicts)).toBe(1);
+      noticeStaysOnce(mounted.fieldConflicts);
+    });
+
+    it("does the same when the page loaded a new document first", () => {
+      const mounted = composingInKeysField("か");
+      mounted.controller.noteNavState(FIRST_URL, false);
+      mounted.controller.noteNavState("https://new.test/", true);
+      mounted.controller.noteTextField(FIELD_B);
+      wordUpdate(mounted, "漢");
+      fireEvent.compositionEnd(mounted.imeInput, { data: "漢" });
+
+      expect(textEditsOf(mounted)).toEqual([]);
+      expect(timesTold(mounted.fieldConflicts)).toBe(1);
+      noticeStaysOnce(mounted.fieldConflicts);
+    });
+
+    it("tells nothing for a word with no text", () => {
+      const mounted = composingInKeysField("");
+      mounted.controller.noteTextField(FIELD_B);
+      fireEvent.compositionEnd(mounted.imeInput, { data: "" });
+
+      expect(textEditsOf(mounted)).toEqual([]);
+      expect(timesTold(mounted.fieldConflicts)).toBe(0);
+    });
+
+    it("types a fresh word in the new field normally, with its tokens", () => {
+      const mounted = composingInKeysField("か");
+      mounted.controller.noteTextField(FIELD_B);
+      wordUpdate(mounted, "漢");
+      fireEvent.compositionEnd(mounted.imeInput, { data: "漢" });
+      const refused = textEditsOf(mounted).length;
+
+      mounted.imeInput.value = "";
+      fireEvent.compositionStart(mounted.imeInput);
+      wordUpdate(mounted, "字");
+      fireEvent.compositionEnd(mounted.imeInput, { data: "字" });
+
+      const typed = textEditsOf(mounted).slice(refused);
+      expect(typed).toMatchObject(
+        typed.map(() => ({
+          documentToken: "document-1",
+          targetToken: "field-2",
+        })),
+      );
+      expect(typed.at(-1)).toMatchObject({ text: "字", composing: false });
+    });
+  });
+
+  describe("a word begun before the field's first sample", () => {
+    const FIRST_SAMPLE = field({
+      text: "",
+      selectionStart: 0,
+      selectionEnd: 0,
+      sampleSeq: 2,
+    });
+
+    const REFUSALS = [
+      {
+        name: "navigation-only access",
+        enter: (mounted: MountedController) =>
+          mounted.controller.setInputAccess("navigation"),
+        leave: (mounted: MountedController) =>
+          mounted.controller.setInputAccess("all"),
+      },
+      {
+        name: "a page dialog",
+        enter: (mounted: MountedController) =>
+          mounted.controller.setActiveDialog(pageDialog(1)),
+        leave: (mounted: MountedController) =>
+          mounted.controller.setActiveDialog(null),
+      },
+    ] as const;
+
+    it.each(REFUSALS)(
+      "is not taken once the sample arrives and the page takes text again, under $name",
+      ({ enter, leave }) => {
+        const mounted = unclassifiedPhone();
+        enter(mounted);
+        fireEvent.compositionStart(mounted.imeInput);
+        wordUpdate(mounted, "か");
+        mounted.controller.noteTextField(FIRST_SAMPLE);
+        leave(mounted);
+        wordUpdate(mounted, "漢");
+        fireEvent.compositionEnd(mounted.imeInput, { data: "漢" });
+
+        expect(traceOf(mounted)).toEqual({ frames: [], told: 1 });
+      },
+    );
+
+    it.each(REFUSALS)(
+      "is not taken when it ends with its text and no further update, under $name",
+      ({ enter, leave }) => {
+        const mounted = unclassifiedPhone();
+        enter(mounted);
+        fireEvent.compositionStart(mounted.imeInput);
+        wordUpdate(mounted, "か");
+        mounted.controller.noteTextField(FIRST_SAMPLE);
+        leave(mounted);
+        fireEvent.compositionEnd(mounted.imeInput, { data: "か" });
+
+        expect(traceOf(mounted)).toEqual({ frames: [], told: 1 });
+      },
+    );
+  });
+
+  describe("a word begun while the reader is not ready", () => {
+    it.each([
+      ["with text", "か", 1],
+      ["empty", "", 0],
+    ] as const)(
+      "is not taken once the reader is ready and a sample arrives, %s",
+      (_name, started, told) => {
+        const mounted = keysPhone();
+        mounted.controller.noteTextFieldReady(false);
+        fireEvent.compositionStart(mounted.imeInput);
+        if (started !== "") wordUpdate(mounted, started);
+        mounted.controller.noteTextFieldReady(true);
+        mounted.controller.noteTextField(FIELD_B);
+        if (started !== "") wordUpdate(mounted, "漢");
+        fireEvent.compositionEnd(mounted.imeInput, {
+          data: started === "" ? "" : "漢",
+        });
+
+        expect(textEditsOf(mounted)).toEqual([]);
+        expect(timesTold(mounted.fieldConflicts)).toBe(told);
+      },
+    );
   });
 });
