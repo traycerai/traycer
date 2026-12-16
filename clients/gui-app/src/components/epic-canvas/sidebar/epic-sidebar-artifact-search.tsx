@@ -76,6 +76,10 @@ import {
   deriveArtifactSearchStatusMessage,
   useArtifactSearchResults,
 } from "@/components/epic-canvas/sidebar/use-artifact-search-results";
+import {
+  READ_STATE_UNAVAILABLE_DESCRIPTION,
+  READ_STATE_UNAVAILABLE_TITLE,
+} from "@/components/epic-canvas/sidebar/read-state-unavailable-copy";
 import { useArtifactSearchAvailable } from "@/components/epic-canvas/sidebar/artifact-search-availability";
 import {
   usePanelHeaderSearchOpen,
@@ -252,6 +256,7 @@ export function ArtifactSearchBox(props: ArtifactSearchBoxProps) {
     computerNeeded,
     isUnsupported,
     isError,
+    readFilterUnavailable,
     isFetching,
     refetch,
   } = useArtifactSearchResults({ epicId, debouncedQuery });
@@ -405,6 +410,7 @@ export function ArtifactSearchBox(props: ArtifactSearchBoxProps) {
     computerNeeded,
     isUnsupported,
     isError,
+    readFilterUnavailable,
     response,
     resultCount,
     staleActive: staleArtifactId !== null,
@@ -451,6 +457,7 @@ export function ArtifactSearchBox(props: ArtifactSearchBoxProps) {
           computerNeeded={computerNeeded}
           isUnsupported={isUnsupported}
           isError={isError}
+          readFilterUnavailable={readFilterUnavailable}
           isPending={response === null}
           isFetching={isFetching}
           onRetry={refetch}
@@ -472,6 +479,7 @@ interface ArtifactSearchResultsRegionProps {
   readonly computerNeeded: boolean;
   readonly isUnsupported: boolean;
   readonly isError: boolean;
+  readonly readFilterUnavailable: boolean;
   readonly isPending: boolean;
   readonly isFetching: boolean;
   readonly onRetry: () => void;
@@ -523,6 +531,17 @@ function ArtifactSearchResultsRegion(props: ArtifactSearchResultsRegionProps) {
           Retry
         </Button>
       </div>
+    );
+  }
+  if (props.readFilterUnavailable) {
+    return (
+      <SidebarPanelEmptyState
+        icon={SearchX}
+        title={READ_STATE_UNAVAILABLE_TITLE}
+        description={READ_STATE_UNAVAILABLE_DESCRIPTION}
+        action={null}
+        testId="epic-artifact-search-read-filter-unavailable"
+      />
     );
   }
   if (props.isPending) {

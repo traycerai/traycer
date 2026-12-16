@@ -9,6 +9,7 @@ import {
   render,
   screen,
   waitFor,
+  type RenderResult,
 } from "@testing-library/react";
 import { useCallback, useRef, type ReactElement } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -28,6 +29,7 @@ import {
   indexLaneWith,
   resetIndexLaneTask,
 } from "@/hooks/epic/__tests__/index-lane-task";
+import { EPIC_INDEX_MAX_PINS } from "@traycer/protocol/host/epic/index-subscribe";
 import { getEpicSessionController } from "@/lib/registries/epic-session-controller";
 import { useLeftPanelStore } from "@/stores/epics/left-panel-store";
 import { usePanelHeaderSearchStore } from "@/stores/epics/panel-header-search-store";
@@ -123,18 +125,22 @@ function SearchSlot(): ReactElement {
   return <div ref={setRef} />;
 }
 
-function renderSearch(): void {
-  render(
+function searchBox(query: string): ReactElement {
+  return (
     <InIndexLaneTask>
       <SearchSlot />
       <ArtifactSearchBox
         epicId={TASK_EPIC_ID}
         tabId={TAB_ID}
-        searchQuery="hit"
-        debouncedQuery="hit"
+        searchQuery={query}
+        debouncedQuery={query}
       />
-    </InIndexLaneTask>,
+    </InIndexLaneTask>
   );
+}
+
+function renderSearch(): RenderResult {
+  return render(searchBox("hit"));
 }
 
 /** Opens the task on the lane so its index session is published, with the device's read watermark in place. */
@@ -241,6 +247,71 @@ describe("artifact search read filter through the index lane", () => {
 
     expect(hits()).toEqual(["epic-artifact-search-result-fresh"]);
     expect(screen.queryByTestId("epic-artifact-search-loading")).toBeNull();
+  });
+
+  it("shows the answered hits that match while a later hit's pin waits past the pin budget", async () => {
+    const lane = await attachedLane();
+    lane.upsert([
+      entryOf("fresh", { activity: "9" }),
+      entryOf("late", { activity: "9" }),
+    ]);
+    const session =
+      getEpicSessionController().readArtifactIndexSession(TASK_EPIC_ID);
+    if (session === null) throw new Error("no index session");
+    for (let index = 0; index < EPIC_INDEX_MAX_PINS - 1; index += 1) {
+      session.acquirePin(`filler-${String(index)}`, "row");
+    }
+    await waitFor(() =>
+      expect(
+        lane.session.sentOfKind("pin").flatMap((f) => f.pins),
+      ).toHaveLength(EPIC_INDEX_MAX_PINS - 1),
+    );
+    respondWith(["fresh", "late"]);
+    useLeftPanelStore.getState().setArtifactRead(TASK_EPIC_ID, "unread");
+
+    renderSearch();
+
+    await waitFor(() =>
+      expect(hits()).toEqual(["epic-artifact-search-result-fresh"]),
+    );
+    expect(screen.queryByTestId("epic-artifact-search-loading")).toBeNull();
+  });
+
+  it("releases the hit pins when the query is cleared", async () => {
+    const lane = await attachedLane();
+    lane.upsert([entryOf("fresh", { activity: "9" })]);
+    respondWith(["fresh"]);
+    useLeftPanelStore.getState().setArtifactRead(TASK_EPIC_ID, "unread");
+    const view = renderSearch();
+    await waitFor(() =>
+      expect(hits()).toEqual(["epic-artifact-search-result-fresh"]),
+    );
+
+    view.rerender(searchBox(""));
+
+    await waitFor(() =>
+      expect(
+        lane.session.sentOfKind("unpin").flatMap((frame) => frame.artifactIds),
+      ).toEqual(["fresh"]),
+    );
+  });
+
+  it("says the read filter is unavailable, and takes no hit pins, while the lane withholds read state", async () => {
+    const lane = await attachedLane();
+    lane.upsert([entryOf("fresh", { activity: "9" })]);
+    act(() => lane.setWithheld("historyNotEstablished"));
+    respondWith(["fresh"]);
+    useLeftPanelStore.getState().setArtifactRead(TASK_EPIC_ID, "unread");
+
+    renderSearch();
+
+    expect(
+      await screen.findByTestId("epic-artifact-search-read-filter-unavailable"),
+    ).toBeTruthy();
+    expect(screen.getByRole("status").textContent).toBe(
+      "Read state isn't available right now.",
+    );
+    expect(lane.session.sentOfKind("pin")).toEqual([]);
   });
 
   it("holds no pin for the hits when the filter is All", async () => {

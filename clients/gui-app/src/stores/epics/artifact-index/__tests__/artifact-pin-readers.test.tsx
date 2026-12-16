@@ -1,7 +1,11 @@
 import { act, cleanup, render } from "@testing-library/react";
 import type { ReactElement } from "react";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { FakeEpicIndexLane } from "@traycer-clients/shared/epic-lanes/__testing__/fake-epic-index-lane";
+import {
+  FakeEpicIndexLane,
+  type FakeIndexEntry,
+} from "@traycer-clients/shared/epic-lanes/__testing__/fake-epic-index-lane";
+import type { ArtifactFileViewer } from "@/lib/files/artifact-file-viewer";
 import {
   entryOf,
   indexStreamClientFactory,
@@ -190,6 +194,27 @@ describe("useArtifactPinRequest", () => {
   });
 });
 
+const PPTX_MEDIA_TYPE =
+  "application/vnd.openxmlformats-officedocument.presentationml.presentation";
+
+/** `deck.bin`, whose name says nothing and whose object is a presentation. */
+function binaryDeck(content: FakeIndexEntry["content"]): FakeIndexEntry {
+  return {
+    ...entryOf("bin", { kind: "file", relativePath: "files/deck.bin" }),
+    content,
+  };
+}
+
+const DECK_OBJECT: FakeIndexEntry["content"] = {
+  refs: "object",
+  object: {
+    sha256: "b".repeat(64),
+    byteLength: 12,
+    mediaType: PPTX_MEDIA_TYPE,
+    status: "published",
+  },
+};
+
 describe("pinnedFileViewer", () => {
   it("draws from the name at row grade, and puts no content pin on the wire", () => {
     const opened = openLane();
@@ -219,5 +244,34 @@ describe("pinnedFileViewer", () => {
     expect(
       pinnedFileViewer(indexPinOf(opened.session.store.getState(), "blob")),
     ).toBe("text");
+  });
+
+  it("keeps the presentation viewer a content answer gave after a later answer has no content, and while the pin waits again", () => {
+    const opened = openLane();
+    opened.lane.upsert([binaryDeck(DECK_OBJECT)]);
+    opened.session.acquirePin("bin", "row");
+    opened.session.acquirePin("bin", "content");
+    opened.settle();
+    const viewer = (): ArtifactFileViewer | null =>
+      pinnedFileViewer(indexPinOf(opened.session.store.getState(), "bin"));
+    expect(viewer()).toBe("pptx");
+
+    opened.lane.upsert([binaryDeck(null)]);
+    opened.settle();
+    expect(viewer()).toBe("pptx");
+
+    act(() => opened.lane.session.drop());
+    expect(viewer()).toBe("pptx");
+  });
+
+  it("draws a file named by its bytes as the plain file glyph while no content answer has been held", () => {
+    const opened = openLane();
+    opened.lane.upsert([binaryDeck(DECK_OBJECT)]);
+    opened.session.acquirePin("bin", "row");
+    opened.settle();
+
+    expect(
+      pinnedFileViewer(indexPinOf(opened.session.store.getState(), "bin")),
+    ).toBeNull();
   });
 });

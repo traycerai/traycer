@@ -6,6 +6,8 @@
 import type { ReactElement } from "react";
 import { cleanup, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import type { FakeIndexEntry } from "@traycer-clients/shared/epic-lanes/__testing__/fake-epic-index-lane";
+import { getEpicSessionController } from "@/lib/registries/epic-session-controller";
 import {
   entryOf,
   markerOf,
@@ -216,6 +218,56 @@ describe("the comments target read through the index lane", () => {
     );
 
     await waitFor(() => expect(shownTitle()).toBe("file:deck:true"));
+  });
+
+  it("keeps a presentation commentable by its object's media type after its content answer is gone", async () => {
+    const deck = (content: FakeIndexEntry["content"]): FakeIndexEntry => ({
+      ...entryOf("bin", {
+        kind: "file",
+        title: "bin",
+        relativePath: "files/deck.bin",
+      }),
+      content,
+    });
+    const lane = indexLaneWith([
+      deck({
+        refs: "object",
+        object: {
+          sha256: "c".repeat(64),
+          byteLength: 12,
+          mediaType:
+            "application/vnd.openxmlformats-officedocument.presentationml.presentation",
+          status: "published",
+        },
+      }),
+    ]);
+    render(
+      <InIndexLaneTask>
+        <TargetProbe id="bin" nodeType="file" />
+      </InIndexLaneTask>,
+    );
+    await waitFor(() => expect(shownTitle()).toBe("file:bin:false"));
+    const session =
+      getEpicSessionController().readArtifactIndexSession(TASK_EPIC_ID);
+    if (session === null) throw new Error("no index session");
+
+    // An open tile holds the content grade, and the glyph reads what it got.
+    onTheLane(() => {
+      session.acquirePin("bin", "content");
+    });
+    await waitFor(() => expect(shownTitle()).toBe("file:bin:true"));
+
+    onTheLane(() => lane.upsert([deck(null)]));
+
+    await waitFor(() =>
+      expect(
+        lane.session
+          .sentOfKind("pin")
+          .flatMap((frame) => frame.pins)
+          .map((pin) => pin.grade),
+      ).toEqual(["row", "content"]),
+    );
+    expect(shownTitle()).toBe("file:bin:true");
   });
 
   it("never pins a node that is not an artifact", async () => {

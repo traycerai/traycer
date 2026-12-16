@@ -73,6 +73,7 @@ const INACTIVE_SEARCH: ArtifactSearchResults = {
   computerNeeded: false,
   isUnsupported: false,
   isError: false,
+  readFilterUnavailable: false,
   isFetching: false,
   refetch: () => {},
 };
@@ -88,6 +89,7 @@ const holder = vi.hoisted((): TestHolder => ({
     computerNeeded: false,
     isUnsupported: false,
     isError: false,
+    readFilterUnavailable: false,
     isFetching: false,
     refetch: () => {},
   },

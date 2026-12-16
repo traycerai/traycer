@@ -16,7 +16,7 @@ import {
   type ArtifactFileViewer,
 } from "@/lib/files/artifact-file-viewer";
 import { artifactFileName } from "@/lib/artifacts/artifact-object-paths";
-import type { IndexPin } from "./artifact-index-store";
+import type { IndexPin, IndexPinContentWithRefs } from "./artifact-index-store";
 import { artifactPinView, type ArtifactPinView } from "./use-artifact-pin";
 
 /** The live row's artifact, `null` for any other answer or none. */
@@ -85,21 +85,43 @@ export function indexArtifactFileViewer(
 }
 
 /**
- * A pinned file's viewer, from whatever the pin holds: its object's media
- * type while any holder keeps it at the content grade (an open tile), so a
- * glyph is never worse than the tile's, else its name. `null` for another
- * kind, or before the pin has a row to draw.
+ * A pinned file's viewer, from whatever the pin holds: an object's media type
+ * while it has one to draw (an open tile's content answer, or the last such
+ * answer it retains), so a glyph is never worse than the tile's, else its
+ * name. `null` for another kind, or before the pin has a row to draw.
  */
 export function pinnedFileViewer(
   pin: IndexPin | null,
 ): ArtifactFileViewer | null {
-  const withContent = artifactPinView(pin, "content");
-  if (withContent.state === "live") {
-    return indexArtifactFileViewer(
-      withContent.row.artifact,
-      withContent.content,
-    );
-  }
   const artifact = drawableIndexArtifact(artifactPinView(pin, "row"));
-  return artifact === null ? null : indexArtifactFileViewer(artifact, null);
+  if (artifact === null) return null;
+  return indexArtifactFileViewer(
+    artifact,
+    drawableIndexContent(artifactPinView(pin, "content")),
+  );
+}
+
+/**
+ * Content references a glyph may draw, as the content-grade view allows: the
+ * answer's own, or while it waits the last answer's, else what the pin
+ * retains. Reads only what holders already asked for; asks for nothing.
+ */
+function drawableIndexContent(
+  view: ArtifactPinView,
+): IndexPinContentWithRefs | null {
+  if (view.state === "live") {
+    return withRefs(view.content) ?? view.retained?.content ?? null;
+  }
+  if (view.state !== "pending") return null;
+  const previous =
+    view.previous?.state === "live" ? withRefs(view.previous.content) : null;
+  return previous ?? view.retained?.content ?? null;
+}
+
+function withRefs(
+  content: EpicIndexContent | null,
+): IndexPinContentWithRefs | null {
+  return content === null || content.coverage === "unavailable"
+    ? null
+    : content;
 }

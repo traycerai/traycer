@@ -7,6 +7,9 @@ import {
   entryOf,
   markerOf,
 } from "@traycer-clients/shared/epic-lanes/__testing__/epic-index-fixtures";
+import type { FakeEpicIndexLane } from "@traycer-clients/shared/epic-lanes/__testing__/fake-epic-index-lane";
+import { getEpicSessionController } from "@/lib/registries/epic-session-controller";
+import { indexPinOf } from "@/stores/epics/artifact-index/artifact-index-store";
 import { ChatUserMessageContent } from "@/components/chat/chat-user-message-content";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import {
@@ -104,6 +107,29 @@ const chip = (): HTMLElement => {
   return found;
 };
 
+function requestedPins(lane: FakeEpicIndexLane): string[] {
+  return lane.session
+    .sentOfKind("pin")
+    .flatMap((frame) => frame.pins.map((pin) => pin.artifactId));
+}
+
+/** The artifact's own pin has been answered, and the chip has drawn it. */
+async function answered(artifactId: string): Promise<void> {
+  await waitFor(() => {
+    const session =
+      getEpicSessionController().readArtifactIndexSession(TASK_EPIC_ID);
+    expect(session).not.toBeNull();
+    expect(
+      session === null
+        ? null
+        : indexPinOf(session.store.getState(), artifactId)?.answer,
+    ).toBeTruthy();
+  });
+  await act(async () => {
+    await Promise.resolve();
+  });
+}
+
 beforeEach(() => {
   resetIndexLaneTask();
   spies.openTaskArtifact.mockReset();
@@ -120,7 +146,7 @@ describe("an artifact mention chip through the index lane", () => {
     await attachIndexLane(lane);
     lane.session.hold();
     renderChip("doc");
-    await waitFor(() => expect(lane.session.sentOfKind("pin")).toHaveLength(1));
+    await waitFor(() => expect(requestedPins(lane)).toEqual(["doc"]));
 
     await userEvent.click(chip());
 
@@ -133,17 +159,13 @@ describe("an artifact mention chip through the index lane", () => {
       lane.session.resume();
       await Promise.resolve();
     });
-    expect(lane.session.deliveredFrames.some((f) => f.kind === "pins")).toBe(
-      true,
-    );
+    await answered("doc");
     await userEvent.click(chip());
 
-    await waitFor(() =>
-      expect(spies.openTaskArtifact).toHaveBeenCalledExactlyOnceWith(
-        TASK_EPIC_ID,
-        expect.objectContaining({ id: "doc", title: "Design doc" }),
-        expect.any(String),
-      ),
+    expect(spies.openTaskArtifact).toHaveBeenCalledExactlyOnceWith(
+      TASK_EPIC_ID,
+      expect.objectContaining({ id: "doc", title: "Design doc" }),
+      expect.any(String),
     );
     expect(spies.toastError).toHaveBeenCalledTimes(1);
   });
@@ -153,16 +175,14 @@ describe("an artifact mention chip through the index lane", () => {
     lane.remove([markerOf("gone")]);
     for (const id of ["gone", "never"]) {
       renderChip(id);
-      await waitFor(() =>
-        expect(lane.session.sentOfKind("pin").length).toBeGreaterThan(0),
-      );
+      await answered(id);
       spies.toastError.mockReset();
-      await waitFor(async () => {
-        await userEvent.click(chip());
-        expect(spies.toastError).toHaveBeenCalledWith(
-          "This artifact is no longer in the task",
-        );
-      });
+
+      await userEvent.click(chip());
+
+      expect(spies.toastError).toHaveBeenCalledExactlyOnceWith(
+        "This artifact is no longer in the task",
+      );
       cleanup();
     }
 

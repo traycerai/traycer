@@ -9,7 +9,7 @@
  * host is told apart from a failure. A second surface reimplementing this would
  * agree with the first only until one of them was edited.
  */
-import { useMemo, useState } from "react";
+import { useCallback, useMemo, useState, useSyncExternalStore } from "react";
 import { useShallow } from "zustand/react/shallow";
 import type {
   SearchArtifactHit,
@@ -34,8 +34,10 @@ import { isUnservedMethodCode } from "@traycer-clients/shared/host-client/host-r
 import type { ArtifactProjection } from "@/stores/epics/open-epic/types";
 import { useArtifactIndexSession } from "@/stores/epics/artifact-index/artifact-index-session-context";
 import { useArtifactPins } from "@/stores/epics/artifact-index/use-artifact-pins";
+import { READ_STATE_UNAVAILABLE_TITLE } from "./read-state-unavailable-copy";
 
 const EMPTY_HITS: ReadonlyArray<SearchArtifactHit> = Object.freeze([]);
+
 const NO_HIT_IDS: readonly string[] = Object.freeze([]);
 const NO_ARTIFACTS: Readonly<Record<string, ArtifactProjection>> =
   Object.freeze({});
@@ -56,6 +58,11 @@ export interface ArtifactSearchResults {
   readonly isUnsupported: boolean;
   /** A failure that is neither of the above. */
   readonly isError: boolean;
+  /**
+   * The Read filter is set but the serving computer has no read state in
+   * force, so no hit can be told read or unread.
+   */
+  readonly readFilterUnavailable: boolean;
   readonly isFetching: boolean;
   readonly refetch: () => void;
 }
@@ -147,7 +154,12 @@ export function useArtifactSearchResults(args: {
     isUnservedMethodCode(query.error.code);
   const isError = query.isError && !computerNeeded && !isUnsupported;
 
-  const readFiltered = useReadFilteredHits(epicId, filter.read, response);
+  const readFiltered = useReadFilteredHits({
+    epicId,
+    readFilter: filter.read,
+    response,
+    searchActive,
+  });
 
   return {
     searchActive,
@@ -156,6 +168,7 @@ export function useArtifactSearchResults(args: {
     computerNeeded,
     isUnsupported,
     isError,
+    readFilterUnavailable: readFiltered.readFilterUnavailable,
     isFetching: query.isFetching,
     refetch: () => {
       if (activeHostId !== null) redialHostForRetry(activeHostId);
@@ -166,27 +179,44 @@ export function useArtifactSearchResults(args: {
 
 /**
  * Hits after the renderer-only read filter, and the response they answer.
- * Where the task is read through the index lane, each hit's pin says whether
- * it is unread for this device, or while it waits the last live answer
- * heard; while any hit's pin has had no answer at all the filter has not
- * answered the search yet, and the response reads as `null` (loading, not no
- * matches). Elsewhere a hit's authoritative `updatedAt` comes from the
- * open-Epic projection. A hit that is not live (not in the projection, or a
- * pin answered `deleted` or `unknownId`) drops out whenever a read filter is
- * active.
+ * Where the task is read through the index lane, each hit's pin, held while
+ * the search is active, says whether it is unread for this device, or while
+ * it waits the last live answer heard. A hit whose pin has had no answer at
+ * all waits; while nothing is answered yet the response reads as `null`
+ * (loading, not no matches). With no read state in force, the filter is
+ * unavailable and classifies nothing. Elsewhere a hit's authoritative
+ * `updatedAt` comes from the open-Epic projection. A hit that is not live
+ * (not in the projection, or a pin answered `deleted` or `unknownId`) drops
+ * out whenever a read filter is active.
  */
-function useReadFilteredHits(
-  epicId: string,
-  readFilter: ArtifactReadFilter,
-  response: SearchArtifactsResponse | null,
-): {
+function useReadFilteredHits(args: {
+  readonly epicId: string;
+  readonly readFilter: ArtifactReadFilter;
+  readonly response: SearchArtifactsResponse | null;
+  readonly searchActive: boolean;
+}): {
   readonly results: ReadonlyArray<SearchArtifactHit>;
   readonly response: SearchArtifactsResponse | null;
+  readonly readFilterUnavailable: boolean;
 } {
+  const { epicId, readFilter, response, searchActive } = args;
   const indexSession = useArtifactIndexSession();
+  const subscribeStanding = useCallback(
+    (listener: () => void) =>
+      indexSession === null
+        ? () => undefined
+        : indexSession.store.subscribe(listener),
+    [indexSession],
+  );
+  const readStateWithheld = useSyncExternalStore(
+    subscribeStanding,
+    () => indexSession?.store.getState().standing?.state === "withheld",
+  );
   const hitPins = useArtifactPins(
     indexSession,
     indexSession !== null &&
+      searchActive &&
+      !readStateWithheld &&
       readFilter !== ARTIFACT_READ.All &&
       response !== null
       ? response.results.map((hit) => hit.artifactId)
@@ -203,28 +233,35 @@ function useReadFilteredHits(
     })),
   );
   return useMemo(() => {
-    if (response === null) return { results: EMPTY_HITS, response };
+    const unfiltered = { readFilterUnavailable: false, response };
+    if (response === null) return { ...unfiltered, results: EMPTY_HITS };
     if (readFilter === ARTIFACT_READ.All) {
-      return { results: response.results, response };
+      return { ...unfiltered, results: response.results };
     }
     if (indexSession !== null) {
+      if (readStateWithheld) {
+        return { readFilterUnavailable: true, response, results: EMPTY_HITS };
+      }
       const answers = response.results.map((hit) => {
         const view = hitPins.get(hit.artifactId) ?? null;
         return view === null || view.state === "pending"
           ? (view?.previous ?? null)
           : view;
       });
-      if (answers.some((answer) => answer === null)) {
-        return { results: EMPTY_HITS, response: null };
-      }
+      const results = response.results.filter((_hit, index) => {
+        const answer = answers[index];
+        if (answer?.state !== "live") return false;
+        const unread = answer.row.unread === "self";
+        return readFilter === ARTIFACT_READ.Unread ? unread : !unread;
+      });
+      // Answered hits show while others wait; with none to show yet, a hit
+      // still waiting keeps the search loading rather than empty.
+      const waiting =
+        results.length === 0 && answers.some((answer) => answer === null);
       return {
-        results: response.results.filter((_hit, index) => {
-          const answer = answers[index];
-          if (answer?.state !== "live") return false;
-          const unread = answer.row.unread === "self";
-          return readFilter === ARTIFACT_READ.Unread ? unread : !unread;
-        }),
-        response,
+        readFilterUnavailable: false,
+        response: waiting ? null : response,
+        results,
       };
     }
     const results = response.results.filter((hit) => {
@@ -238,11 +275,12 @@ function useReadFilteredHits(
       });
       return readFilter === ARTIFACT_READ.Unread ? unread : !unread;
     });
-    return { results, response };
+    return { ...unfiltered, results };
   }, [
     response,
     readFilter,
     indexSession,
+    readStateWithheld,
     hitPins,
     artifactsById,
     readState,
@@ -260,6 +298,7 @@ export function deriveArtifactSearchStatusMessage(args: {
   readonly computerNeeded: boolean;
   readonly isUnsupported: boolean;
   readonly isError: boolean;
+  readonly readFilterUnavailable: boolean;
   readonly response: SearchArtifactsResponse | null;
   readonly resultCount: number;
   readonly staleActive: boolean;
@@ -269,6 +308,7 @@ export function deriveArtifactSearchStatusMessage(args: {
   if (args.isUnsupported)
     return "Artifact search isn't available on this host.";
   if (args.isError) return "Artifact search failed.";
+  if (args.readFilterUnavailable) return READ_STATE_UNAVAILABLE_TITLE;
   if (args.staleActive) return "That artifact no longer exists.";
   if (args.response === null) return "Searching artifacts…";
   if (args.response.outcome === "mirror-unavailable") {
