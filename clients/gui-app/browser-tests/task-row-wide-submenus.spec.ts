@@ -115,34 +115,32 @@ test("Add to group submenu opened near the left edge stays readable, on screen, 
   await expect(page.getByRole("menu")).toHaveCount(2);
 });
 
-test("the keyboard moving to another row closes a submenu a resting pointer held open, leaving one submenu", async ({
+test("the keyboard moving to another row closes a submenu a resting pointer held open", async ({
   page,
 }) => {
   await page.clock.install();
   await openStrip(page);
   await openRowMenuAtEdge(page);
   const menu = page.getByRole("menu").first();
-  const appearance = page.getByRole("menuitem", {
-    name: "Task appearance",
+  const addToGroup = page.getByRole("menuitem", {
+    name: "Add to group",
     exact: true,
   });
-  await appearance.hover();
+  await addToGroup.hover();
   await expect(page.getByRole("menu")).toHaveCount(2);
   await nextFrames(page, 10);
 
   // The mouse stays where it is: only the keyboard moves from here.
-  await page.keyboard.press("ArrowDown");
-  await nextFrames(page, 4);
-  await page.keyboard.press("ArrowRight");
+  await page.keyboard.press("ArrowUp");
   await nextFrames(page, 10);
   // Past Radix's 300 ms of pointer grace, so a late close would have landed.
   await page.clock.runFor(600);
 
-  await expect(appearance).not.toHaveAttribute("aria-expanded", "true");
-  await expect(page.getByRole("menu")).toHaveCount(2);
+  await expect(addToGroup).not.toHaveAttribute("aria-expanded", "true");
+  await expect(page.getByRole("menu")).toHaveCount(1);
   await expect(
     menu.locator('[role="menuitem"][aria-expanded="true"]'),
-  ).toHaveCount(1);
+  ).toHaveCount(0);
 });
 
 test.describe("at a desktop width", () => {
@@ -156,8 +154,8 @@ test.describe("at a desktop width", () => {
     await openRowMenuAtEdge(page);
     const menu = page.getByRole("menu").first();
     const labels = menu.getByRole("menuitem", { name: "Labels", exact: true });
-    const taskAppearance = menu.getByRole("menuitem", {
-      name: "Task appearance",
+    const addToGroup = menu.getByRole("menuitem", {
+      name: "Add to group",
       exact: true,
     });
     await labels.hover();
@@ -167,7 +165,7 @@ test.describe("at a desktop width", () => {
     await nextFrames(page, 4);
 
     // From the left of the Labels row to the lower part of the panel: the
-    // path leaves the menu across "Task appearance" and the rows after it, in
+    // path leaves the menu across "Add to group" and the rows after it, in
     // a few steps, as a hand makes it within Radix's 300 ms of pointer grace.
     const from = await labels.boundingBox();
     const panel = await page.getByRole("menu").last().boundingBox();
@@ -182,7 +180,7 @@ test.describe("at a desktop width", () => {
 
     await expect(page.getByRole("menu")).toHaveCount(2);
     await expect(search).toBeFocused();
-    await expect(taskAppearance).not.toHaveAttribute("aria-expanded", "true");
+    await expect(addToGroup).not.toHaveAttribute("aria-expanded", "true");
   });
 });
 
@@ -275,15 +273,15 @@ test.describe("at a desktop width, in a task's own menu", () => {
     // keyboard would be in the menu, and the panel would close on the focus
     // that left it.
     const form = await name.boundingBox();
-    const taskAppearance = await menu
-      .getByRole("menuitem", { name: "Task appearance" })
+    const addToGroup = await menu
+      .getByRole("menuitem", { name: "Add to group" })
       .boundingBox();
-    if (form === null || taskAppearance === null)
-      throw new Error("no name field or Task appearance row");
+    if (form === null || addToGroup === null)
+      throw new Error("no name field or Add to group row");
     await page.mouse.move(form.x + form.width / 2, form.y + form.height / 2);
     await page.mouse.move(
-      taskAppearance.x + taskAppearance.width / 2,
-      taskAppearance.y + taskAppearance.height / 2,
+      addToGroup.x + addToGroup.width / 2,
+      addToGroup.y + addToGroup.height / 2,
       { steps: 8 },
     );
     await nextFrames(page, 4);

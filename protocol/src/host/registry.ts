@@ -14547,7 +14547,7 @@ const HOST_RPC_DRAFTS_REGISTRY_DEFINITION = {
   // an over-cap `@1.0` body still reaches the resolver and is refused by the
   // host store's own version-independent decoded cap.
   // `@1.2` adds `kind: "file"` (absent `kind` is still an image): a file may
-  // carry 16 MiB with its declared name and media type, and a stored file is
+  // carry 64 MiB with its declared name and media type, and a stored file is
   // answered with its path on the host. Request growth plus one optional
   // response key, which an older peer's frozen response strips; both upgrades
   // are identity.

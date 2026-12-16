@@ -83,7 +83,7 @@ function baseProps(): SideTabRowProps {
     shape: "row",
     active: false,
     session: null,
-    tint: null,
+    colors: [],
     inBlock: false,
     titleIcon: null,
     tile: { kind: "monogram", text: "FL" },
@@ -205,6 +205,14 @@ describe("SideTabRow expanded trailing slot", () => {
   });
 });
 
+/** The colour of each piece of an expanded row's accent bar, top to bottom. */
+function pieceColors(bar: HTMLElement): ReadonlyArray<string> {
+  return Array.from(
+    bar.querySelectorAll<HTMLElement>("[data-accent-piece]"),
+    (piece) => piece.style.getPropertyValue("--side-tab-accent"),
+  );
+}
+
 function byTestId(root: HTMLElement, testId: string): HTMLElement {
   const element = root.querySelector<HTMLElement>(`[data-testid="${testId}"]`);
   if (element === null) throw new Error(`expected ${testId}`);
@@ -303,17 +311,18 @@ describe("SideTabRow expanded paint", () => {
     ).toBe(false);
   });
 
-  it("keeps a tab's colour on the accent bar alone, and a colourless tab's bar transparent", () => {
-    const coloured = renderRow({ tint: "#3366ff" });
+  it("keeps a tab's colour on the accent bar alone, and a colourless tab's bar empty", () => {
+    const coloured = renderRow({ colors: ["#3366ff"] });
     const accent = byTestId(coloured, "side-tab-accent");
     expect(accent.dataset.accent).toBe("true");
-    expect(accent.style.getPropertyValue("--side-tab-accent")).toBe("#3366ff");
+    expect(pieceColors(accent)).toEqual(["#3366ff"]);
     cleanup();
 
-    const plain = renderRow({ tint: null });
+    const plain = renderRow({ colors: [] });
     const bar = byTestId(plain, "side-tab-accent");
     expect(bar.dataset.accent).toBe("false");
-    expect(bar.style.getPropertyValue("--side-tab-accent")).toBe("transparent");
+    expect(pieceColors(bar)).toEqual([]);
+    expect(bar.querySelector("[data-accent-more]")).toBeNull();
   });
 
   it("fills the active row and not an inactive one", () => {
@@ -365,7 +374,7 @@ describe("SideTabRow collapsed", () => {
     const row = renderRow({
       variant: "collapsed",
       active: true,
-      tint: "#22aa66",
+      colors: ["#22aa66"],
     });
     expect(hasClasses(row, SIDE_TAB_TILE_CLASS)).toBe(true);
     expect(hasClasses(row, SIDE_TAB_TILE_ACTIVE_CLASS)).toBe(true);
@@ -377,7 +386,7 @@ describe("SideTabRow collapsed", () => {
   });
 
   it("keeps the collapsed monogram chip neutral, the tab colour on the accent ring", () => {
-    const row = renderRow({ variant: "collapsed", tint: "#22aa66" });
+    const row = renderRow({ variant: "collapsed", colors: ["#22aa66"] });
     expect(row.dataset.tileKind).toBe("monogram");
     expect(row.textContent).toBe("FL");
     const chip = byTestId(row, "side-tab-monogram-chip");
@@ -394,7 +403,7 @@ describe("SideTabRow collapsed", () => {
   it("renders the accent ring transparent for a colourless tab, never a hashed colour", () => {
     const row = renderRow({
       variant: "collapsed",
-      tint: null,
+      colors: [],
       tile: { kind: "icon", icon: <svg data-testid="custom-icon" /> },
     });
     expect(row.dataset.tileKind).toBe("icon");
@@ -409,10 +418,10 @@ describe("SideTabRow collapsed", () => {
     );
   });
 
-  it("shows a neutral tile and a transparent accent while the title generates, ignoring an available tint", () => {
+  it("shows a neutral tile and a transparent accent while the title generates, ignoring an available colour", () => {
     const row = renderRow({
       variant: "collapsed",
-      tint: "#22aa66",
+      colors: ["#22aa66"],
       tile: { kind: "generating" },
     });
     expect(row.dataset.tileKind).toBe("generating");
@@ -580,7 +589,11 @@ describe("SideTabRow entry pulse", () => {
 
 describe("SideTabRow session row", () => {
   it("fills the active session row and keeps its marker lit", () => {
-    const row = renderRow({ session: "active", active: true, tint: "#f5a524" });
+    const row = renderRow({
+      session: "active",
+      active: true,
+      colors: ["#f5a524", "#3366ff"],
+    });
     expect(hasClasses(row, SIDE_TAB_SESSION_ACTIVE_CLASS)).toBe(true);
     expect(hasClasses(row, SESSION_TAB_LABEL_CLASS)).toBe(true);
     expect(hasClasses(row, SIDE_TAB_ACTIVE_CLASS)).toBe(false);
@@ -590,7 +603,7 @@ describe("SideTabRow session row", () => {
   });
 
   it("carries the resting cap in the tab colour", () => {
-    const row = renderRow({ session: "rest", tint: "#f5a524" });
+    const row = renderRow({ session: "rest", colors: ["#f5a524", "#3366ff"] });
     const marker = row.querySelector<HTMLElement>("[data-layout-session-tab]");
     expect(marker?.dataset.layoutSessionTab).toBe("rest");
     expect(marker?.dataset.orientation).toBe("vertical");

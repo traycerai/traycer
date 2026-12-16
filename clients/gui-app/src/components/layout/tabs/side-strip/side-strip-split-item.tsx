@@ -17,7 +17,7 @@ import { cn } from "@/lib/utils";
 import type { SplitSide } from "@/stores/tabs/layout";
 import { tabCommandCoordinator } from "@/stores/tabs/tab-command-coordinator";
 import type { TabSplitCommandId } from "@/stores/tabs/tab-split-commands";
-import type { HeaderTab } from "@/stores/tabs/types";
+import { NO_TAB_COLORS, type HeaderTab } from "@/stores/tabs/types";
 import type {
   HeaderStripItem,
   HeaderStripMember,
@@ -434,7 +434,7 @@ function SideFillableMember(
       shape={props.shape}
       active={props.focused}
       session={null}
-      tint={null}
+      colors={NO_TAB_COLORS}
       inBlock={props.inBlock}
       titleIcon={unavailable ? null : <Plus className="size-3.5 me-1" />}
       tile={{ kind: "icon", icon }}

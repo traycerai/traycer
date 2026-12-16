@@ -310,7 +310,7 @@ it("does not measure an expanded title when its hover card is unconditional", ()
     shape: "row",
     active: false,
     session: null,
-    tint: null,
+    colors: [],
     inBlock: false,
     titleIcon: null,
     tile: { kind: "monogram", text: "ST" },

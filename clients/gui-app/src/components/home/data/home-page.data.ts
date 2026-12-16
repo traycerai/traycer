@@ -1,7 +1,4 @@
-import {
-  taskOrganizationSchema,
-  type TaskOrganization,
-} from "@traycer/protocol/host/organization/schemas";
+import { taskOrganizationSchema } from "@traycer/protocol/host/organization/schemas";
 import type {
   PermissionRole,
   ListTaskLight,
@@ -15,6 +12,7 @@ import { taskOwningTeamId } from "@/lib/epics/team-task-owner";
 import { isEditableRole } from "@/lib/epic-permissions";
 import { grantedRole } from "@traycer/protocol/common/permission-role";
 import type { HistoryListedTask } from "@/lib/history-composition/history-row-peer";
+import type { DrawnTaskOrganization } from "@/hooks/organization/organization-context";
 import { POOL_HOST_ID } from "@traycer-clients/shared/host-client/host-directory";
 
 export type HistoryRecencyBucket = "today" | "yesterday" | "earlier";
@@ -40,7 +38,7 @@ const BUCKET_ORDER: Record<HistoryRecencyBucket, number> = {
 };
 
 export interface HistoryItem {
-  organization?: TaskOrganization;
+  organization?: DrawnTaskOrganization;
   id: string;
   epicId: string;
   taskType: HistoryItemTaskType;

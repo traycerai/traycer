@@ -153,7 +153,6 @@ vi.mock("@/hooks/organization/organization-context", async (load) => {
     register: () => () => undefined,
     openDialog: () => undefined,
     command: () => Promise.resolve(),
-    editAppearance: () => Promise.resolve(),
     refresh: () => Promise.resolve(),
   };
   return {

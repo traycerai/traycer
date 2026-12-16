@@ -322,8 +322,11 @@ function AddressedEpicTabMenuItems(
   const sessionHostId = useEpicSessionHostIdForEpic(props.tab.epicId);
   const windowHostId = useServingPeerHostId();
   const poolAnswersList =
-    accountWideAnswerer("epic.listTasks", null, useAppServingDecision()) ===
-    "pool";
+    accountWideAnswerer(
+      "epic.listTasks",
+      null,
+      useAppServingDecision("epic.listTasks"),
+    ) === "pool";
   if (
     poolAnswersList &&
     sessionHostId === POOL_HOST_ID &&

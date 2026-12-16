@@ -1,3 +1,4 @@
+import { replaceEqualDeep } from "@tanstack/react-query";
 import {
   accountWriteLifetimeCurrent,
   captureAccountWriteLifetime,
@@ -6461,8 +6462,16 @@ export function createChatSessionStoreWithNotificationDependencies(
           // never delivers is precisely the failure the gate exists for.
           preSnapshotRetries: null,
           transcriptBaselineEpoch,
-          worktreeBinding: frame.snapshot.worktreeBinding,
-          missingWorktreePaths: frame.snapshot.missingWorktreePaths,
+          // A transcript snapshot decodes the workspace again. Keep equal
+          // inputs stable for the composer's folder controls and fork action.
+          worktreeBinding: replaceEqualDeep(
+            state.worktreeBinding,
+            frame.snapshot.worktreeBinding,
+          ),
+          missingWorktreePaths: replaceEqualDeep(
+            state.missingWorktreePaths,
+            frame.snapshot.missingWorktreePaths,
+          ),
           liveAssistantMessage: liveAssistantForTurnStateFrame({
             current: state.liveAssistantMessage,
             previousTurnId,
