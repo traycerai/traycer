@@ -1,12 +1,14 @@
-import { ArrowRight, Check, Copy } from "lucide-react";
+import { ArrowRight, Check, ChevronDown, Copy, ListStart } from "lucide-react";
 import { type ReactNode } from "react";
 import { useStore } from "zustand";
 import type { ChatNextStepOffer } from "@traycer/protocol/host/agent/gui/chat-next-steps";
 import type { ToolInputDetail } from "@traycer/protocol/persistence/epic/content-blocks";
 import { Button } from "@/components/ui/button";
 import { TooltipWrapper } from "@/components/ui/tooltip-wrapper";
+import { useIsMobileViewport } from "@/hooks/ui/use-mobile-viewport";
 import { useClipboardCopy } from "@/hooks/ui/use-clipboard-copy";
 import { useMessageTime } from "@/lib/relative-time";
+import { cn } from "@/lib/utils";
 import { useScopedChatSession } from "./use-open-chat-requests";
 
 export interface LiveNextStepActions {
@@ -63,6 +65,7 @@ export function NextStepsList(props: {
   readonly listId: string;
 }): ReactNode {
   const { offer, actions } = props;
+  const phone = useIsMobileViewport();
   const stepOccurrences = new Map<string, number>();
   return (
     <section
@@ -71,10 +74,17 @@ export function NextStepsList(props: {
       aria-labelledby={`${props.listId}-heading`}
       className="min-w-0 px-3 pt-1 pb-2"
     >
-      <div className="flex items-center justify-between gap-2 py-1">
+      <div
+        className={cn(
+          "flex items-center gap-2 py-1",
+          phone ? "justify-end" : "justify-between",
+        )}
+      >
         <h3
           id={`${props.listId}-heading`}
-          className="text-ui-xs font-medium text-muted-foreground"
+          className={
+            phone ? "sr-only" : "text-ui-xs font-medium text-muted-foreground"
+          }
         >
           Next steps
         </h3>
@@ -136,13 +146,22 @@ export function NextStepRecord(props: {
   const at = outcome?.at ?? props.offeredAt;
   return (
     <details
-      className="min-w-0 rounded-md px-2 py-1 text-ui-xs text-muted-foreground"
+      className="group/record min-w-0 rounded-md text-ui-sm text-muted-foreground"
       data-testid="chat-next-steps-record"
     >
-      <summary className="cursor-pointer">
-        <span className="font-medium">{verdict}</span>
-        <span className="ms-2">{chosenStep ?? count}</span>
+      <summary className="flex cursor-pointer list-none items-center gap-2 rounded-md py-1 outline-none focus-visible:ring-3 focus-visible:ring-ring/50 [&::-webkit-details-marker]:hidden">
+        <ListStart className="size-3.5 shrink-0" aria-hidden />
+        <span className="shrink-0 font-medium text-foreground/80">
+          {verdict}
+        </span>
+        <span className="min-w-0 flex-1 wrap-break-word">
+          {chosenStep ?? count}
+        </span>
         {at === undefined ? null : <NextStepTime at={at} />}
+        <ChevronDown
+          className="size-3.5 shrink-0 -rotate-90 group-open/record:rotate-0"
+          aria-hidden
+        />
       </summary>
       <ol className="mt-2 list-decimal space-y-1 ps-6">
         {steps.map(({ key, value }, index) => (
@@ -164,7 +183,7 @@ function NextStepTime(props: { readonly at: number }): ReactNode {
     <time
       data-find-skip=""
       dateTime={new Date(props.at).toISOString()}
-      className="ms-2 whitespace-nowrap tabular-nums"
+      className="shrink-0 text-ui-xs whitespace-nowrap tabular-nums"
     >
       {label}
     </time>

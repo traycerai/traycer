@@ -39,6 +39,7 @@ export function useNextStepsDock(
   const open = openId === offer.id;
   const detail = `${offer.steps.length} ${offer.steps.length === 1 ? "step" : "steps"}`;
   const label = `Next steps, ${detail}`;
+  const icon = <ListStart className="size-3.5 shrink-0" aria-hidden />;
   const toggle = (): void => {
     setOpen(key, open ? null : offer.id);
   };
@@ -51,7 +52,7 @@ export function useNextStepsDock(
         key: "next-steps",
         testId: "chat-dock-next-steps-chip",
         segmentId: null,
-        icon: <ListStart aria-hidden />,
+        icon,
         name: "Next steps",
         text: String(offer.steps.length),
         words: (
@@ -81,7 +82,7 @@ export function useNextStepsDock(
         <ChatDockCompactChip
           variant="pill"
           tone="default"
-          icon={<ListStart aria-hidden />}
+          icon={icon}
           text={String(offer.steps.length)}
           working={false}
           lineDeltas={null}
