@@ -36,6 +36,7 @@ import type {
   OrganizationAction,
   OrganizationView,
 } from "@traycer/protocol/host/organization/contracts";
+import type { OrganizationDialog } from "@/components/organization/organization-dialogs";
 import { OrganizationMetadata } from "@/components/organization/organization-metadata";
 import { OrganizationProvider } from "@/hooks/organization/organization-provider";
 import {
@@ -216,8 +217,15 @@ vi.mock("@/hooks/host/use-host-query", () => ({
   useHostMutation: () => ({ mutateAsync: state.mutateAsync }),
 }));
 
-vi.mock("@/components/organization/organization-dialogs", () => ({
-  OrganizationDialogHost: () => null,
+// The dialogs are the real ones. The sheet portals to <body> and re-asserts
+// the app theme there, and its Factory row reads the task list and the
+// computer, which this file does not stand up.
+vi.mock("@/providers/use-resolved-theme", () => ({
+  useResolvedTheme: () => ({ resolvedTheme: "light", themePreset: "neutral" }),
+}));
+vi.mock("@/components/task-bots/factory-label", () => ({
+  FactoryLabelItem: () => null,
+  FactoryLabelSheetRow: () => null,
 }));
 
 vi.mock("@/lib/epic-selectors", async (load) => {
@@ -1758,6 +1766,64 @@ describe("OrganizationProvider host support", () => {
       renderProvider(new QueryClient(), <SupportProbe />);
 
       expect(screen.getByTestId("support").textContent).toBe(expected);
+    },
+  );
+});
+
+describe("OrganizationProvider dialogs", () => {
+  const LABELS_SHEET: OrganizationDialog = {
+    kind: "task-labels-sheet",
+    taskId: "task-1",
+    title: "Task",
+    rights: { kind: "row", canEdit: true },
+  };
+
+  function OpenDialog(props: { readonly dialog: OrganizationDialog }) {
+    const organization = useOrganization();
+    return (
+      <button
+        type="button"
+        onClick={() => organization?.openDialog(props.dialog)}
+      >
+        Open dialog
+      </button>
+    );
+  }
+
+  function openDialog(dialog: OrganizationDialog): void {
+    renderProvider(new QueryClient(), <OpenDialog dialog={dialog} />);
+    fireEvent.click(screen.getByRole("button", { name: "Open dialog" }));
+  }
+
+  it("shows the phone's Labels sheet while the host cannot take organization commands, where its rows turn read-only", () => {
+    state.support.current = false;
+
+    openDialog(LABELS_SHEET);
+
+    expect(screen.getByRole("dialog", { name: "Labels" })).toBeTruthy();
+  });
+
+  it("never shows the phone's Labels sheet while the host's request context belongs to another account", () => {
+    state.identity.authUserId = "user-2";
+
+    openDialog(LABELS_SHEET);
+
+    expect(screen.queryByRole("dialog")).toBeNull();
+  });
+
+  it.each([
+    { hostSupport: true, shown: true },
+    { hostSupport: false, shown: false },
+  ])(
+    "shows the Manage labels window only while the host takes organization commands ($hostSupport)",
+    ({ hostSupport, shown }) => {
+      state.support.current = hostSupport;
+
+      openDialog({ kind: "manage-labels" });
+
+      expect(
+        screen.queryByRole("dialog", { name: "Manage Labels" }) !== null,
+      ).toBe(shown);
     },
   );
 });

@@ -138,7 +138,7 @@ vi.mock("@/hooks/epics/use-epic-collaborators-query", () => ({
 
 // The Factory row reads the task list and the host's methods, which this file
 // does not stand up; its own cases are in use-epic-get-task-contexts-query.test.tsx.
-// Here it only marks where the submenu puts it, in the menu it is drawn in.
+// Here it only marks where the panel puts it, in the menu it is drawn in.
 vi.mock("@/components/task-bots/factory-label", async () => {
   const { ContextMenuCheckboxItem } =
     await import("@/components/ui/context-menu");
@@ -151,6 +151,7 @@ vi.mock("@/components/task-bots/factory-label", async () => {
         : ContextMenuCheckboxItem;
       return <CheckboxItem checked={false}>Factory</CheckboxItem>;
     },
+    FactoryLabelSheetRow: () => <button type="button">Factory</button>,
   };
 });
 
@@ -944,6 +945,7 @@ describe("TaskOrganizationMenu while the host connection is not ready", () => {
   function groupedView(): OrganizationView {
     return {
       ...state.view,
+      catalog: [label({ ownerId: "user-1", labelId: "mine", name: "Mine" })],
       groups: {
         version: "0",
         groups: [
@@ -1019,9 +1021,10 @@ describe("TaskOrganizationMenu while the host connection is not ready", () => {
     await user.click(screen.getByRole("menuitem", { name: "Labels" }));
     expect(
       screen
-        .getByRole("menuitem", { name: "Manage labels…" })
-        .getAttribute("aria-disabled"),
-    ).toBe("true");
+        .getByRole("menuitemcheckbox", { name: "Mine" })
+        .hasAttribute("disabled"),
+    ).toBe(true);
+    expect(screen.queryByRole("button", { name: "New label" })).toBeNull();
   });
 
   it("enables the same commands once the host is ready", async () => {
@@ -1043,9 +1046,10 @@ describe("TaskOrganizationMenu while the host connection is not ready", () => {
     await user.click(screen.getByRole("menuitem", { name: "Labels" }));
     expect(
       screen
-        .getByRole("menuitem", { name: "Manage labels…" })
-        .getAttribute("aria-disabled"),
-    ).toBeNull();
+        .getByRole("menuitemcheckbox", { name: "Mine" })
+        .hasAttribute("disabled"),
+    ).toBe(false);
+    expect(screen.getByRole("button", { name: "New label" })).toBeTruthy();
   });
 });
 
@@ -1092,21 +1096,22 @@ describe("a task's Labels submenu", () => {
     );
   }
 
-  it("lists Factory, the person's own labels and Manage labels…, and not other people's or system labels", () => {
+  it("lists the person's own labels, then Factory, and not other people's or system labels", () => {
     ownAndOthers();
     renderMenu(true);
 
     fireEvent.click(screen.getByRole("menuitem", { name: "Labels" }));
 
-    expect(submenuItems()).toEqual(["Factory", "Mine", "Manage labels…"]);
+    expect(submenuItems()).toEqual(["Mine", "Factory"]);
   });
 
-  it("offers only Factory and Manage labels… when the person has no labels", () => {
+  it("offers Factory and a New label row when the person has no labels", () => {
     renderMenu(true);
 
     fireEvent.click(screen.getByRole("menuitem", { name: "Labels" }));
 
-    expect(submenuItems()).toEqual(["Factory", "Manage labels…"]);
+    expect(submenuItems()).toEqual(["Factory"]);
+    expect(screen.getByRole("button", { name: "New label" })).toBeTruthy();
   });
 
   it("attaches an unticked label with its id, and keeps the menu open", async () => {
@@ -1156,7 +1161,7 @@ describe("a task's Labels submenu", () => {
     fireEvent.click(screen.getByRole("menuitem", { name: "Labels" }));
     const mine = screen.getByRole("menuitemcheckbox", { name: "Mine" });
 
-    expect(mine.getAttribute("aria-disabled")).toBe("true");
+    expect(mine.hasAttribute("disabled")).toBe(true);
     fireEvent.click(mine);
     expect(state.command).not.toHaveBeenCalled();
   });
@@ -1170,25 +1175,11 @@ describe("a task's Labels submenu", () => {
     expect(
       screen
         .getByRole("menuitemcheckbox", { name: "Mine" })
-        .getAttribute("aria-disabled"),
-    ).toBe("true");
+        .hasAttribute("disabled"),
+    ).toBe(true);
   });
 
-  it("opens the labels window for the task from Manage labels…", () => {
-    renderMenu(true);
-    fireEvent.click(screen.getByRole("menuitem", { name: "Labels" }));
-
-    fireEvent.click(screen.getByRole("menuitem", { name: "Manage labels…" }));
-
-    expect(state.organization.openDialog).toHaveBeenCalledWith({
-      kind: "labels",
-      taskId: "task-1",
-      canEdit: true,
-      poolFallback: false,
-    });
-  });
-
-  it("draws the same submenu, Factory first, in the phone dropdown", async () => {
+  it("draws the same panel in the dropdown", async () => {
     ownAndOthers();
     render(<TaskOrganizationDropdown taskId="task-1" canEdit title="Task" />);
     await userEvent
@@ -1197,7 +1188,7 @@ describe("a task's Labels submenu", () => {
 
     fireEvent.click(screen.getByRole("menuitem", { name: "Labels" }));
 
-    expect(submenuItems()).toEqual(["Factory", "Mine", "Manage labels…"]);
+    expect(submenuItems()).toEqual(["Mine", "Factory"]);
   });
 });
 
@@ -1252,6 +1243,25 @@ describe("a History row's organize menus and their last row", () => {
     fireEvent.contextMenu(screen.getByRole("button", { name: "Task row" }));
     return openMenu();
   }
+
+  it.each([
+    ["the ⋯ dropdown", openDropdown],
+    ["the right-click menu", () => Promise.resolve(renderRightClick())],
+  ] as const)(
+    "opens the Labels panel, with no Manage labels…, from %s",
+    async (_title, open) => {
+      await open();
+
+      fireEvent.click(screen.getByRole("menuitem", { name: "Labels" }));
+
+      expect(
+        screen.getByRole("textbox", { name: "Search labels" }),
+      ).toBeTruthy();
+      expect(
+        screen.queryByRole("menuitem", { name: "Manage labels…" }),
+      ).toBeNull();
+    },
+  );
 
   it("ends the phone's ⋯ dropdown on an item, not a divider", async () => {
     const menu = await openDropdown();
