@@ -1707,6 +1707,7 @@ export class DesktopStateStore {
           }
         : {}),
     };
+    if (this.unreadable === null) this.queuedWindows.add(windowId);
     return this.answerWrite([incoming], null);
   }
 
@@ -1730,6 +1731,7 @@ export class DesktopStateStore {
       windows: { ...this.payload.windows, [windowId]: snapshot },
     };
     this.unread?.windows.set(windowId, snapshot);
+    if (this.unreadable === null) this.queuedWindows.add(windowId);
     return this.answerWrite([snapshot], null);
   }
 
@@ -1906,6 +1908,7 @@ export class DesktopStateStore {
       held.delete(windowId);
       this.heldLanding = { ...this.heldLanding, windows: held };
     }
+    if (this.unreadable === null) this.queuedWindows.add(windowId);
     void this.scheduleWrite().catch(() => undefined);
   }
 

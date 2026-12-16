@@ -188,18 +188,33 @@ export function createDesktopPerWindowProjectionBridge(
     retries: Promise<void>[];
   }>();
 
+  // Draft operations are ordered. When an older operation was never
+  // applied, replay the outstanding sequence together as in a normal flush.
+  // Waiting on just the newer operation would leave the older one to run last.
+  const hasOverlappingEdits = (through: number): boolean => {
+    let older = false;
+    let newer = false;
+    for (const entry of owed.values()) {
+      if (!("patch" in entry.value)) continue;
+      if (entry.send <= through) older = true;
+      else newer = true;
+    }
+    return older && newer;
+  };
+
   const retryOwed = (
     through: number,
     admission: number | null,
     requestWrite: () => void,
   ): Promise<void> | null => {
     if (owed.size === 0 && unwrittenSend === null) return null;
+    const ordered = hasOverlappingEdits(through);
     const entries = [...owed.entries()].filter(
       ([, entry]) =>
-        entry.send <= through &&
+        (entry.send <= through || (ordered && "patch" in entry.value)) &&
         (!entry.landing || entry.admission === admission),
     );
-    // Newer in-flight edits must neither be replayed nor hide a failed save.
+    // Newer in-flight edits alone cannot hide a failed save.
     if (entries.length === 0 && unwrittenSend === null) return null;
     for (const [key] of entries) owed.delete(key);
     const canExpedite = through === sendCount;
@@ -247,7 +262,11 @@ export function createDesktopPerWindowProjectionBridge(
     try {
       await Promise.all(receipts(reason));
       // Join one later batch without chasing an unbounded stream of typing.
-      if (sendCount !== through) {
+      if (
+        sendCount !== through &&
+        retries.length === 0 &&
+        !hasOverlappingEdits(through)
+      ) {
         through = sendCount;
         await Promise.all(inFlight);
       }

@@ -442,6 +442,71 @@ describe("DesktopStateStore writes", () => {
 });
 
 describe("a window's projection through main to disk", () => {
+  it("keeps an unapplied edit before its newer replacement when draining", async () => {
+    const store = new DesktopStateStore({ filePath, logger });
+    await store.load();
+    const windows = new PerWindowState(store);
+    await afterBatch(
+      windows.update("window-a", { landingDrafts: [draft("a")] }),
+    );
+    let registered = false;
+    const projection = createDesktopPerWindowProjectionBridge({
+      update: (patch) =>
+        registered
+          ? windows.update("window-a", patch)
+          : Promise.resolve(undefined),
+    });
+    const edit = (lastTouchedAt: number) =>
+      projection.update({
+        landingDraftEdits: [
+          {
+            kind: "set",
+            draftId: "a",
+            ownershipEpoch: null,
+            clearRevision: 0,
+            fields: { lastTouchedAt },
+          },
+        ],
+      });
+    await expect(edit(1)).rejects.toThrow("main did not apply");
+    registered = true;
+    const neutral = projection.update({ activeTabId: "tab-a" });
+    const drain = projection.flush();
+    vi.advanceTimersByTime(WRITE_BATCH_MS);
+    const replacement = edit(2);
+    await neutral;
+    await vi.advanceTimersByTimeAsync(0);
+    await afterBatch(replacement);
+    await afterBatch(drain);
+    projection.dispose();
+    const reopened = new DesktopStateStore({ filePath, logger });
+    await reopened.load();
+    expect(
+      reopened.getWindowSnapshots()["window-a"]?.landingDrafts[0]
+        ?.lastTouchedAt,
+    ).toBe(2);
+  });
+
+  it.each(["snapshot", "delete", "stash"])(
+    "keeps a second window's %s on its batch timer",
+    async (kind) => {
+      const store = new DesktopStateStore({ filePath, logger });
+      await store.load();
+      const windows = new PerWindowState(store);
+      const pending = windows.update("window-a", { activeRoute: "/settings" });
+      const other =
+        kind === "snapshot"
+          ? store.setWindowSnapshot("window-b", snapshotWithTab("b", "Other"))
+          : kind === "stash"
+            ? store.stageUnclaimedLanding("window-b", [draft("b")], 1)
+            : store.deleteWindowSnapshot("window-b", false);
+      const sending = windows.requestWrite?.("window-a");
+      const timers = vi.getTimerCount();
+      await afterBatch(Promise.all([other, pending, sending]));
+      expect(timers).toBe(1);
+    },
+  );
+
   it("both drains await the retry of a draft main did not apply", async () => {
     const store = new DesktopStateStore({ filePath, logger });
     await store.load();
