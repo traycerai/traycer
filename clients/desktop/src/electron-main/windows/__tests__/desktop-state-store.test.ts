@@ -712,6 +712,63 @@ describe("a window's projection through main to disk", () => {
     },
   );
 
+  it("saves the required key before a later unrelated receipt can cover the drain", async () => {
+    const store = new DesktopStateStore({ filePath, logger });
+    await store.load();
+    const windows = new PerWindowState(store);
+    const missing = Promise.withResolvers<undefined>();
+    let registered = false;
+    const projection = createDesktopPerWindowProjectionBridge({
+      update: (patch) =>
+        registered ? windows.update("window-a", patch) : missing.promise,
+    });
+    const a = projection.update({ landingDrafts: [draft("a")] });
+    const drain = projection.flush();
+    const b = projection.update({ landingDrafts: [draft("b")] });
+    await Promise.resolve();
+    registered = true;
+    const neutral = projection.update({ activeTabId: "tab" });
+    missing.resolve(undefined);
+    await Promise.allSettled([a, b]);
+    await vi.advanceTimersByTimeAsync(0);
+    vi.advanceTimersByTime(WRITE_BATCH_MS);
+    const c = projection.update({ landingDrafts: [draft("c")] });
+    await neutral;
+    await drain;
+    const reopened = new DesktopStateStore({ filePath, logger });
+    await reopened.load();
+    await afterBatch(c);
+    projection.dispose();
+    expect(
+      reopened.getWindowSnapshots()["window-a"]?.landingDrafts[0]?.id,
+    ).toBe("b");
+  });
+
+  it("releases the shared-file check once the following drain has settled", async () => {
+    const store = new DesktopStateStore({ filePath, logger });
+    await store.load();
+    const windows = new PerWindowState(store);
+    const projection = createDesktopPerWindowProjectionBridge({
+      update: (patch) => windows.update("window-a", patch),
+      requestWrite: (mode) => windows.requestWrite("window-a", mode),
+    });
+    const first = projection.update({ activeTabId: "a" });
+    await afterBatch(
+      Promise.all([first, projection.flushForSend?.() ?? projection.flush()]),
+    );
+    await projection.flush();
+    const other = windows.update("window-b", { activeRoute: "/settings" });
+    let done = false;
+    const drain = projection.flush().then(() => {
+      done = true;
+    });
+    await vi.advanceTimersByTimeAsync(0);
+    const released = done;
+    await afterBatch(Promise.all([other, drain]));
+    projection.dispose();
+    expect(released).toBe(true);
+  });
+
   it("both drains await the retry of a draft main did not apply", async () => {
     const store = new DesktopStateStore({ filePath, logger });
     await store.load();

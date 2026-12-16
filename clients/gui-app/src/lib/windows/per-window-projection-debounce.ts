@@ -58,6 +58,7 @@ export function createDesktopPerWindowProjectionBridge(
   let lastSaved = 0;
   let ordinaryDrains = 0;
   let expeditedThrough = 0;
+  let unapplied = false;
   let landingAdmission: number | null = null;
   let accountScoped = false;
   let refusalVersion = 0;
@@ -134,8 +135,10 @@ export function createDesktopPerWindowProjectionBridge(
       ({ kind }) => kind === "confirm-recovery",
     );
     const attempt = target.update(patch).then((acknowledgement) => {
-      if (!acknowledgement)
+      if (!acknowledgement) {
+        unapplied = true;
         throw new Error("main did not apply the projection");
+      }
       // Even a landing refusal acknowledges the neutral part of the patch.
       // The admission and refusal checks below still reject the current draft.
       lastSaved = Math.max(lastSaved, sent);
@@ -152,6 +155,7 @@ export function createDesktopPerWindowProjectionBridge(
         throw new Error("main refused the landing projection");
       }
       settle();
+      if (owed.size === 0) unapplied = false;
       if (
         (patch.landingAdmissionId ?? null) === landingAdmission &&
         unresolvedRefusal !== null &&
@@ -189,6 +193,9 @@ export function createDesktopPerWindowProjectionBridge(
   // and lineage operations must retry at the original boundary, before a
   // new edit or an undo under a different ID can overtake them.
   const canJoinLater = (through: number): boolean => {
+    // A newer value can replace the missing key in owed. Preserve the
+    // original retry point until main has applied the outstanding edits.
+    if (unapplied) return false;
     for (const entry of owed.values()) {
       if (entry.send <= through || "patch" in entry.value) return false;
     }
@@ -233,6 +240,15 @@ export function createDesktopPerWindowProjectionBridge(
     // A lost scheduling hint leaves the original receipt intact.
     expeditedThrough = sendCount;
     void target.requestWrite("send").catch(() => undefined);
+  };
+
+  const settleAfterSend = async (): Promise<void> => {
+    try {
+      await target.requestWrite?.("settle");
+      expeditedThrough = 0;
+    } catch {
+      // A failed settlement leaves the next proof responsible for checking.
+    }
   };
 
   const waitForReceipts = async (
@@ -289,7 +305,7 @@ export function createDesktopPerWindowProjectionBridge(
     // Settle only after deciding this window's retries. An edit made
     // during settlement has its own receipt. Another window's failure
     // cannot reject ours. Moves still verify the exact file in main.
-    if (joinsSend) await target.requestWrite?.("settle").catch(() => undefined);
+    if (joinsSend) await settleAfterSend();
     if (
       admission !== landingAdmission ||
       observedRefusal !== refusalVersion ||
