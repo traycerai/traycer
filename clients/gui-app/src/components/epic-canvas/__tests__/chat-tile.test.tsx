@@ -15726,41 +15726,94 @@ describe("<ChatTile />", () => {
       expect(screen.queryAllByTestId("courier-sending-bar")).toHaveLength(0);
     });
 
-    it("hides legacy Resume when a queued prompt exists outside the loaded transcript", async () => {
+    it("offers legacy Resume only when the complete transcript index excludes the queued prompt", async () => {
+      const messageId = "persisted-legacy-prompt";
       const item = waitingPrompt("legacy", {
+        messageId,
         delivery: "next_turn",
         status: "paused",
         targetTurnId: null,
       });
-      await openWith([item]);
+      await openWith([]);
+      const frame = poolWindowedSnapshot({ canAct: true });
+      act(() => {
+        chatHarness.callbacks().onWindowedSnapshot({
+          ...frame,
+          snapshot: {
+            ...frame.snapshot,
+            queue: { status: "paused", pausedReason: "user", items: [item] },
+          },
+        });
+      });
+
       const handle = __getChatSessionRegistryForTests().peek(
         EPIC_ID,
         CHAT_ARTIFACT.id,
         HOST_ID,
       );
       if (handle === null) throw new Error("expected the chat session handle");
+      expect(handle.store.getState().transcriptDerived).not.toBeNull();
+      const resumeButton = () =>
+        screen.queryByRole("button", { name: "Resume queue" });
+
+      const existingRow = {
+        ...skeletonEntry("pool-window-message"),
+        role: "user" as const,
+      };
       act(() => {
-        handle.store.setState({
-          queue: { status: "paused", pausedReason: "user", items: [item] },
-        });
+        handle.store.setState((session) => ({
+          transcriptWindow: {
+            ...session.transcriptWindow,
+            rowCount: 2,
+            skeleton: [existingRow, undefined],
+            skeletonComplete: false,
+            invalidated: false,
+          },
+        }));
       });
-      expect(
-        screen.getByRole("button", { name: "Resume queue" }),
-      ).not.toBeNull();
+      expect(resumeButton()).toBeNull();
+
+      const otherRow = {
+        ...skeletonEntry("other-message"),
+        role: "user" as const,
+      };
+      act(() => {
+        handle.store.setState((session) => ({
+          transcriptWindow: {
+            ...session.transcriptWindow,
+            skeleton: [existingRow, otherRow],
+            skeletonComplete: true,
+            invalidated: true,
+          },
+        }));
+      });
+      expect(resumeButton()).toBeNull();
+
+      act(() => {
+        handle.store.setState((session) => ({
+          transcriptWindow: { ...session.transcriptWindow, invalidated: false },
+        }));
+      });
+      expect(resumeButton()).not.toBeNull();
 
       act(() => {
         handle.store.setState((session) => ({
           transcriptWindow: {
             ...session.transcriptWindow,
-            rowCount: 1,
-            skeleton: [skeletonEntry("message-legacy")],
-            skeletonComplete: true,
+            skeleton: [
+              existingRow,
+              { ...skeletonEntry(messageId), role: "user" },
+            ],
           },
         }));
       });
-
+      expect(
+        handle.store
+          .getState()
+          .messages.some((message) => message.messageId === messageId),
+      ).toBe(false);
       expect(screen.getByTestId("queued-message-row")).not.toBeNull();
-      expect(screen.queryByRole("button", { name: "Resume queue" })).toBeNull();
+      expect(resumeButton()).toBeNull();
     });
 
     it("draws nothing of an agent's message waiting to run: no queue row, no queue section and no Sending", async () => {
