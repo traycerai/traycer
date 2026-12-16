@@ -51,9 +51,12 @@ function sessionInstanceOf(session: ArtifactIndexSession): number {
 /**
  * The confirmation an answer belongs to: the session, the authority epoch
  * and which of the lane's confirmations of the index is in force, or `null`
- * while none is.
+ * while none is. A reader that keeps an answer past its question keeps it
+ * only while this is unchanged.
  */
-function confirmationOf(session: ArtifactIndexSession): string | null {
+export function epicIndexConfirmationOf(
+  session: ArtifactIndexSession,
+): string | null {
   const state = session.store.getState();
   return state.indexConfirmed
     ? JSON.stringify([
@@ -144,7 +147,7 @@ export function useEpicIndexQuestion<Method extends EpicIndexQuestionMethod>(
 ): HostQueryResult<ResponseOfMethod<HostRpcRegistry, Method>> {
   const { session, client, method, params } = args;
   const readConfirmation = useCallback(
-    () => (session === null ? null : confirmationOf(session)),
+    () => (session === null ? null : epicIndexConfirmationOf(session)),
     [session],
   );
   const confirmation = useSyncExternalStore(

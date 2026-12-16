@@ -3,10 +3,14 @@ import {
   act,
   fireEvent,
   render,
-  renderHook,
+  renderHook as renderHookBare,
   screen,
   waitFor,
+  type RenderHookOptions,
+  type RenderHookResult,
 } from "@testing-library/react";
+import { QueryClientProvider, type QueryClient } from "@tanstack/react-query";
+import { createAppQueryClient } from "@/lib/query-client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { Mock } from "vitest";
 import type { CloudChatSummary } from "@traycer/protocol/host/epic/cloud-chat";
@@ -535,6 +539,34 @@ vi.mock("@/hooks/chats/use-cloud-chat-queries", () => {
     },
   };
 });
+
+/**
+ * The route-sync hook asks the index lane's questions through Query, which the
+ * app always provides: every mount here gets this test's own client.
+ */
+let routeQueryClient: QueryClient | null = null;
+
+afterEach(() => {
+  routeQueryClient?.clear();
+  routeQueryClient = null;
+});
+
+function renderHook<Result, Props>(
+  callback: (props: Props) => Result,
+  options: RenderHookOptions<Props>,
+): RenderHookResult<Result, Props> {
+  routeQueryClient ??= createAppQueryClient();
+  const client = routeQueryClient;
+  const Inner = options.wrapper;
+  return renderHookBare(callback, {
+    ...options,
+    wrapper: (props: { readonly children: ReactNode }): ReactNode => (
+      <QueryClientProvider client={client}>
+        {Inner === undefined ? props.children : <Inner>{props.children}</Inner>}
+      </QueryClientProvider>
+    ),
+  });
+}
 
 const EPIC_ID = "route-sync-epic";
 const TAB_ID = "route-sync-tab";
@@ -4465,11 +4497,13 @@ describe("useEpicRouteSynchronization", () => {
       overlayField.setAttribute("aria-label", "Page dialog answer");
       document.body.append(guestWrapper, overlayField);
 
-      const activation = renderHook(() =>
-        usePaneActivationOwnership({
-          active: false,
-          activate: () => undefined,
-        }),
+      const activation = renderHook(
+        () =>
+          usePaneActivationOwnership({
+            active: false,
+            activate: () => undefined,
+          }),
+        {},
       );
 
       try {

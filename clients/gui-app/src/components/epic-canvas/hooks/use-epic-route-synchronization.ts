@@ -124,10 +124,18 @@ import {
 } from "@/lib/epic-selectors";
 import {
   resolveAutoOpenTarget,
+  resolveIndexAutoOpenTarget,
+  type AutoOpenAwaitingIndex,
+  type AutoOpenFirstOpenable,
+  type AutoOpenIndexLanding,
   type AutoOpenLanding,
   type AutoOpenLandingChats,
   type AutoOpenRecord,
 } from "@/lib/epic-auto-open";
+import {
+  useLandingFirstOpenable,
+  useLandingIndexArtifacts,
+} from "@/components/epic-canvas/hooks/use-landing-index-artifacts";
 import { useLeftPanelStore } from "@/stores/epics/left-panel-store";
 import { useCommentThreadsStore } from "@/stores/comments/comment-threads-store";
 import { requestCommentThreadAnchorReveal } from "@/lib/comments/comment-editor-registry";
@@ -318,7 +326,28 @@ export function useEpicRouteSynchronization(
     () => landingCloudChat(cloudChatList?.chats ?? [], NO_CHAT_IDS),
     [cloudChatList],
   );
-  const hasLandingCandidate = records.length > 0 || cloudLandingChat !== null;
+  // A task read through the index lane holds no artifact list: the landing
+  // pins the artifacts it is asked for, and asks the serving computer for the
+  // first openable one once it reaches that step (below).
+  const [firstOpenableWait, setFirstOpenableWait] =
+    useState<FirstOpenableWait | null>(null);
+  const [askingFirstOpenable, setAskingFirstOpenable] = useState(false);
+  const landingIndex = useLandingIndexArtifacts({
+    requestedArtifactId: focusArtifactId,
+    persistedFocus,
+    records,
+  });
+  const landingRecords = useMemo(
+    () =>
+      landingIndex.records.length === 0
+        ? records
+        : [...records, ...landingIndex.records],
+    [records, landingIndex.records],
+  );
+  const hasLandingCandidate =
+    landingRecords.length > 0 ||
+    cloudLandingChat !== null ||
+    landingIndex.hasArtifacts;
   // Only the chats a landing may choose count as an answer: an agent, a
   // thread or a pending conversion projected here must not stop the wait for
   // the cloud's chats. Read from the store as the landing reads it, not
@@ -522,12 +551,76 @@ export function useEpicRouteSynchronization(
     focusedAt,
     requestRetired: focusRequestRetired,
     chatRecordsAnswered: chatRecordListAuthoritative,
-    records,
+    records: landingRecords,
   });
   const requestedBoundHostId = boundHostOfRequest(
     epicId,
     requestedArtifactId,
     focusedAt,
+  );
+  const autoOpenKey = landingKeyOf({
+    epicId,
+    agentAnswer,
+    routeRequestedArtifactId,
+    requestKeyId,
+    focusedAt,
+  });
+  // Asked while the landing effect's last run ended waiting on it, and while
+  // this render's inputs still lead there: a chat that wins, or a tile the
+  // person opens, can arrive in the same update that would send the ask, and
+  // that render must not send it.
+  const { offered: offeredFirstOpenable, confirmation: indexConfirmation } =
+    useLandingFirstOpenable({
+      epicId,
+      asking: landingAsksFirstOpenable({
+        asking: askingFirstOpenable,
+        gates: {
+          snapshotLoaded,
+          agentRequestHoldsLanding,
+          suppression: {
+            agentRequestAsking,
+            nestedFocusEnabled,
+            nestedRouteTarget,
+            focusArtifactId: requestedArtifactId,
+            hasLandingCandidate,
+            requestOutrunsNestedRoute: focusRequestOutrunsNestedRoute,
+            landingAwaitsFirstRecords,
+          },
+          canvasHoldsTiles,
+        },
+        landing: () => ({
+          epicState: handle.store.getState(),
+          agentTarget,
+          landingRecords,
+          records,
+          requestedArtifactId,
+          requestedBoundHostId,
+          persistedFocus,
+          persistedFocusPending: landingIndex.persistedFocusPending,
+          landingChatsAnswered,
+          cloudChatList,
+          sessionHostId,
+        }),
+      }),
+    });
+  const firstOpenable = adoptedFirstOpenable(
+    firstOpenableWait,
+    { landingKey: autoOpenKey, confirmation: indexConfirmation },
+    offeredFirstOpenable,
+  );
+  const indexLanding = useMemo(
+    (): AutoOpenIndexLanding | null =>
+      landingIndex.readsIndex
+        ? {
+            persistedFocusPending: landingIndex.persistedFocusPending,
+            firstOpenable,
+          }
+        : null,
+    [
+      landingIndex.readsIndex,
+      landingIndex.persistedFocusPending,
+      firstOpenable,
+    ],
   );
   const artifactRequestOpen = routeRequestsFocus(
     requestKeyId,
@@ -724,8 +817,14 @@ export function useEpicRouteSynchronization(
     if (activeArtifactId !== focusArtifactId) return;
     const key = `${epicId}|${focusedAt ?? ""}|${focusThreadId}`;
     if (lastDeepLinkRef.current === key) return;
+    const type = landingRecords.find(
+      (record) => record.id === focusArtifactId,
+    )?.type;
+    // Its kind decides where the thread shows. A task read through the index
+    // lane knows it only from a live pin: until one answers, and for an
+    // artifact the index does not hold, the link waits unconsumed.
+    if (type === undefined && landingIndex.readsIndex) return;
     lastDeepLinkRef.current = key;
-    const type = records.find((record) => record.id === focusArtifactId)?.type;
     if (type !== "html" && type !== "canvas") {
       useLeftPanelStore.getState().revealCommentsPanel(tabId);
       useLeftPanelStore.getState().setActivePanelIdAndExpand(tabId, "comments");
@@ -744,7 +843,8 @@ export function useEpicRouteSynchronization(
     legacyFocusHonorableAfterArtifactActivation,
     epicId,
     tabId,
-    records,
+    landingRecords,
+    landingIndex.readsIndex,
   ]);
 
   const lastAutoOpenKey = useRef<string | null>(null);
@@ -758,6 +858,23 @@ export function useEpicRouteSynchronization(
     [epicId, tabId, focusArtifactId, focusAgentPublicId, focusedAt],
   );
   useEffect(() => {
+    // Each public-id request spends its own key, even when two requests
+    // resolve to the same artifact.
+    const key = autoOpenKey;
+    // The first openable artifact is asked for only while a run ends waiting
+    // on it (below); every other run withdraws the ask. The landing that
+    // waited takes the answer it is offered and keeps it, so it goes on
+    // reading it, settled empty included, rather than asking again; another
+    // landing's is dropped.
+    // eslint-disable-next-line react-hooks/set-state-in-effect -- whether the landing waits on the first openable artifact is decided here, past gates render cannot read (the spent-key ref, bot seeding); the one render it costs enables or withdraws the question.
+    setAskingFirstOpenable(false);
+    setFirstOpenableWait((wait) =>
+      keptFirstOpenableWait(
+        wait,
+        { landingKey: key, confirmation: indexConfirmation },
+        offeredFirstOpenable,
+      ),
+    );
     if (!snapshotLoaded || agentRequestHoldsLanding) return;
     if (
       shouldSuppressLegacyAutoOpen({
@@ -773,11 +890,6 @@ export function useEpicRouteSynchronization(
       return;
     }
 
-    // Each public-id request spends its own key, even when two requests
-    // resolve to the same artifact.
-    const autoOpenRequestId =
-      agentAnswer === null ? routeRequestedArtifactId : requestKeyId;
-    const key = `${epicId}|${autoOpenRequestId ?? ""}|${focusedAt ?? ""}`;
     const hasExplicitFocus = requestedArtifactId !== undefined;
     // A retirement SPENT this key (below), which is what stops a late record
     // reviving a request the person left. Coming back to the request's own
@@ -835,29 +947,23 @@ export function useEpicRouteSynchronization(
     // projection carries no agent rows yields an empty map - the resolver's
     // "no recency available" input.
     const epicState = handle.store.getState();
-    const candidates = autoOpenCandidates(
+    const { candidates, chats } = landingChoices({
+      epicState,
+      landingRecords,
       records,
       hasExplicitFocus,
-      epicState,
+      landingChatsAnswered,
+      cloudChatList,
       sessionHostId,
-    );
+    });
     const target = routeAutoOpenTarget({
       agentTarget,
       records: candidates,
+      index: indexLanding,
       focusArtifactId: requestedArtifactId,
       focusBoundHostId: requestedBoundHostId,
       persistedFocus,
-      chats: landingChats(
-        epicState,
-        landingChatsAnswered,
-        landingCloudChatAmong({
-          cloudChatList,
-          records,
-          candidates,
-          epicState,
-          laneHostId: sessionHostId,
-        }),
-      ),
+      chats,
       session: {
         epicId,
         chats: epicState.chats,
@@ -870,6 +976,17 @@ export function useEpicRouteSynchronization(
     // a later arrival of the same record cannot revive it.
     if (hasExplicitFocus && focusRequestRetired) {
       lastAutoOpenKey.current = key;
+      return;
+    }
+    // The index lane has not answered what the landing needs: the key stays
+    // unspent, and the answer arrives on this effect's own dependencies.
+    if (target !== null && "askFirstOpenable" in target) {
+      if (target.askFirstOpenable) {
+        setFirstOpenableWait((wait) =>
+          wait?.landingKey === key ? wait : { landingKey: key, adopted: null },
+        );
+        setAskingFirstOpenable(true);
+      }
       return;
     }
     if (target === null) {
@@ -1001,6 +1118,11 @@ export function useEpicRouteSynchronization(
   }, [
     snapshotLoaded,
     records,
+    landingRecords,
+    indexLanding,
+    autoOpenKey,
+    offeredFirstOpenable,
+    indexConfirmation,
     handle,
     focusArtifactId,
     agentRequest,
@@ -1901,11 +2023,8 @@ function readFocusRequestState(
   };
 }
 
-/**
- * Whether the legacy auto-open effect should no-op: a committed nested route
- * target already governs focus, or there is nothing to auto-open yet.
- */
-function shouldSuppressLegacyAutoOpen(args: {
+/** What decides whether the landing stands down before it resolves. */
+interface LegacyAutoOpenSuppression {
   /**
    * A request by public id whose question is out (`RouteFocusRequest.asking`).
    * Suppressing spends no key: the answer arrives on the effect's own
@@ -1934,7 +2053,15 @@ function shouldSuppressLegacyAutoOpen(args: {
    * target once an explicit request is present.
    */
   readonly landingAwaitsFirstRecords: boolean;
-}): boolean {
+}
+
+/**
+ * Whether the legacy auto-open effect should no-op: a committed nested route
+ * target already governs focus, or there is nothing to auto-open yet.
+ */
+function shouldSuppressLegacyAutoOpen(
+  args: LegacyAutoOpenSuppression,
+): boolean {
   const {
     agentRequestAsking,
     nestedFocusEnabled,
@@ -1962,14 +2089,208 @@ function shouldSuppressLegacyAutoOpen(args: {
 }
 
 /**
+ * The landing for `landingKey` waits, or waited, on the first openable
+ * artifact, and the answer it took, with the index confirmation it took it
+ * under, once it took one.
+ */
+interface FirstOpenableWait {
+  readonly landingKey: string;
+  readonly adopted: {
+    readonly confirmation: string;
+    readonly answer: AutoOpenFirstOpenable;
+  } | null;
+}
+
+/** The landing and the index confirmation an adopted answer is read under. */
+interface FirstOpenableReader {
+  readonly landingKey: string;
+  readonly confirmation: string | null;
+}
+
+/** The key one landing spends: see the auto-open effect. */
+function landingKeyOf(args: {
+  readonly epicId: string;
+  readonly agentAnswer: AgentFocusOpen | null;
+  readonly routeRequestedArtifactId: string | undefined;
+  readonly requestKeyId: string | undefined;
+  readonly focusedAt: number | undefined;
+}): string {
+  const requestId =
+    args.agentAnswer === null
+      ? args.routeRequestedArtifactId
+      : args.requestKeyId;
+  return `${args.epicId}|${requestId ?? ""}|${args.focusedAt ?? ""}`;
+}
+
+/**
+ * `wait` as a run of the landing effect starts: another landing's is
+ * dropped, and this one's takes the answer it is offered, once per index
+ * confirmation.
+ */
+function keptFirstOpenableWait(
+  wait: FirstOpenableWait | null,
+  reader: FirstOpenableReader,
+  offered: AutoOpenFirstOpenable | null,
+): FirstOpenableWait | null {
+  if (wait === null || wait.landingKey !== reader.landingKey) return null;
+  const { confirmation } = reader;
+  if (offered === null || confirmation === null) return wait;
+  if (wait.adopted?.confirmation === confirmation) return wait;
+  return {
+    landingKey: reader.landingKey,
+    adopted: { confirmation, answer: offered },
+  };
+}
+
+/**
+ * The answer the landing reads: the one it took under the confirmation still
+ * in force, else the one offered. A new confirmation asks afresh, as the
+ * question gate does.
+ */
+function adoptedFirstOpenable(
+  wait: FirstOpenableWait | null,
+  reader: FirstOpenableReader,
+  offered: AutoOpenFirstOpenable | null,
+): AutoOpenFirstOpenable | null {
+  if (
+    wait === null ||
+    wait.landingKey !== reader.landingKey ||
+    wait.adopted === null ||
+    wait.adopted.confirmation !== reader.confirmation
+  ) {
+    return offered;
+  }
+  return wait.adopted.answer;
+}
+
+/**
+ * Whether the first openable artifact is asked for in this render: the landing
+ * effect's last run ended waiting on it, and this render's inputs still lead
+ * there - past the gates that run before the landing resolves, and through
+ * the resolver itself with the answer withheld.
+ */
+function landingAsksFirstOpenable(args: {
+  readonly asking: boolean;
+  readonly gates: {
+    readonly snapshotLoaded: boolean;
+    readonly agentRequestHoldsLanding: boolean;
+    readonly suppression: LegacyAutoOpenSuppression;
+    readonly canvasHoldsTiles: boolean;
+  };
+  /** Read only once the gates pass. */
+  readonly landing: () => LandingReachInputs;
+}): boolean {
+  const { asking, gates } = args;
+  if (!asking) return false;
+  if (!gates.snapshotLoaded || gates.agentRequestHoldsLanding) return false;
+  if (shouldSuppressLegacyAutoOpen(gates.suppression)) return false;
+  const inputs = args.landing();
+  // A landing with no explicit request stands down on a canvas with tiles.
+  if (gates.canvasHoldsTiles && inputs.requestedArtifactId === undefined) {
+    return false;
+  }
+  return landingReachesFirstOpenable(inputs);
+}
+
+/** What a landing chooses among, read from the task as the landing reads it. */
+function landingChoices(args: {
+  readonly epicState: OpenEpicState;
+  /** The task's records with the artifacts its index pins. */
+  readonly landingRecords: ReadonlyArray<AutoOpenRecord>;
+  /** The task's own records. */
+  readonly records: ReadonlyArray<AutoOpenRecord>;
+  readonly hasExplicitFocus: boolean;
+  readonly landingChatsAnswered: boolean;
+  readonly cloudChatList:
+    | { readonly chats: readonly CloudChatSummaryV13[] }
+    | undefined;
+  readonly sessionHostId: string | null;
+}): {
+  readonly candidates: ReadonlyArray<AutoOpenRecord>;
+  readonly chats: AutoOpenLandingChats<CloudChatSummary> | null;
+} {
+  const candidates = autoOpenCandidates(
+    args.landingRecords,
+    args.hasExplicitFocus,
+    args.epicState,
+    args.sessionHostId,
+  );
+  return {
+    candidates,
+    chats: landingChats(
+      args.epicState,
+      args.landingChatsAnswered,
+      landingCloudChatAmong({
+        cloudChatList: args.cloudChatList,
+        records: args.records,
+        candidates,
+        epicState: args.epicState,
+        laneHostId: args.sessionHostId,
+      }),
+    ),
+  };
+}
+
+/**
+ * Whether the landing, on this render's inputs, still waits on the first
+ * openable artifact: the resolver the auto-open effect runs, read with that
+ * answer withheld.
+ */
+/** What {@link landingReachesFirstOpenable} reads. */
+interface LandingReachInputs {
+  readonly epicState: OpenEpicState;
+  readonly agentTarget: AgentFocusTarget | null;
+  readonly landingRecords: ReadonlyArray<AutoOpenRecord>;
+  readonly records: ReadonlyArray<AutoOpenRecord>;
+  readonly requestedArtifactId: string | undefined;
+  readonly requestedBoundHostId: string | null;
+  readonly persistedFocus: string | null;
+  readonly persistedFocusPending: boolean;
+  readonly landingChatsAnswered: boolean;
+  readonly cloudChatList:
+    | { readonly chats: readonly CloudChatSummaryV13[] }
+    | undefined;
+  readonly sessionHostId: string | null;
+}
+
+function landingReachesFirstOpenable(args: LandingReachInputs): boolean {
+  if (args.agentTarget !== null) return false;
+  const hasExplicitFocus = args.requestedArtifactId !== undefined;
+  const { candidates, chats } = landingChoices({ ...args, hasExplicitFocus });
+  const landing = resolveIndexAutoOpenTarget(
+    {
+      records: candidates,
+      request:
+        args.requestedArtifactId === undefined
+          ? null
+          : {
+              artifactId: args.requestedArtifactId,
+              boundHostId: args.requestedBoundHostId,
+            },
+      persistedFocus: args.persistedFocus,
+      chats,
+    },
+    { persistedFocusPending: args.persistedFocusPending, firstOpenable: null },
+  );
+  return (
+    landing !== null &&
+    landing.kind === "awaiting-index" &&
+    landing.askFirstOpenable
+  );
+}
+
+/**
  * What the auto-open effect opens: the address a public-id request was
  * answered with, which need not be in this task's list (another member's
  * chat) and so is not looked up there; else the tile the bare id or the
- * landing resolves to.
+ * landing resolves to. A task read through the index lane (`index`) can
+ * also answer that the landing waits on the lane.
  */
 function routeAutoOpenTarget(args: {
   readonly agentTarget: AgentFocusTarget | null;
   readonly records: ReadonlyArray<AutoOpenRecord>;
+  /** `null` where the task reads its own artifacts. */
+  readonly index: AutoOpenIndexLanding | null;
   readonly focusArtifactId: string | undefined;
   /** The host a bound optional request's chat must be on; see `resolveAutoOpenTarget`. */
   readonly focusBoundHostId: string | null;
@@ -1981,22 +2302,37 @@ function routeAutoOpenTarget(args: {
     readonly sessionHostId: string | null;
     readonly servingWitnessPresent: boolean;
   };
-}): EpicCanvasTileRef | null {
+}): EpicCanvasTileRef | AutoOpenAwaitingIndex | null {
   if (args.agentTarget !== null) {
     return { ...args.agentTarget, instanceId: uuidv4() };
   }
-  const landing = resolveAutoOpenTarget(
-    args.records,
+  const request =
     args.focusArtifactId === undefined
       ? null
       : {
           artifactId: args.focusArtifactId,
           boundHostId: args.focusBoundHostId,
-        },
-    args.persistedFocus,
-    args.chats,
-  );
-  return landing === null ? null : landingTileRef(landing, args.session);
+        };
+  const landing =
+    args.index === null
+      ? resolveAutoOpenTarget(
+          args.records,
+          request,
+          args.persistedFocus,
+          args.chats,
+        )
+      : resolveIndexAutoOpenTarget(
+          {
+            records: args.records,
+            request,
+            persistedFocus: args.persistedFocus,
+            chats: args.chats,
+          },
+          args.index,
+        );
+  if (landing === null) return null;
+  if (landing.kind === "awaiting-index") return landing;
+  return landingTileRef(landing, args.session);
 }
 
 /** The route's open, carrying the owner an agent answer verified. */

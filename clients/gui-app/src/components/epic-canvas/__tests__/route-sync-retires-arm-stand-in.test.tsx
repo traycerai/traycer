@@ -10,6 +10,8 @@ import { keylessDirectoryPq } from "@traycer-clients/shared/test-fixtures/remote
  */
 import { createElement, type ReactNode } from "react";
 import { cleanup, renderHook, waitFor } from "@testing-library/react";
+import { QueryClientProvider } from "@tanstack/react-query";
+import { createAppQueryClient } from "@/lib/query-client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import * as Y from "yjs";
 import type { CloudChatSummary } from "@traycer/protocol/host/epic/cloud-chat";
@@ -279,11 +281,16 @@ function beginStandIn(handle: OpenedStoreForTest): void {
 }
 
 function mountRouteSync(handle: OpenedStoreForTest) {
+  const queryClient = createAppQueryClient();
   const wrapper = (props: { readonly children: ReactNode }): ReactNode =>
     createElement(
-      EpicSessionContext.Provider,
-      { value: handle },
-      props.children,
+      QueryClientProvider,
+      { client: queryClient },
+      createElement(
+        EpicSessionContext.Provider,
+        { value: handle },
+        props.children,
+      ),
     );
   return renderHook(
     (intent: EpicRouteFocusIntent) => {
