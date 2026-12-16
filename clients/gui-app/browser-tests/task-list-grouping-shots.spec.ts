@@ -63,9 +63,12 @@ const BY_OWNERSHIP: Shot = {
   query: "listing=mixed&group=ownership",
   headings: 2,
 };
-/** `?listing=1` lists four tasks, all the viewer's own, all in Personal. */
+/**
+ * `?listing=1` lists four tasks, all the viewer's own, all in Personal, and
+ * `?team=0` leaves the team out, so the account has the one environment.
+ */
 const SINGLE_ENVIRONMENT: Shot = {
-  query: "listing=1",
+  query: "listing=1&team=0",
   tabs: 4,
   draft: false,
   headings: 0,
@@ -73,7 +76,7 @@ const SINGLE_ENVIRONMENT: Shot = {
 };
 const SINGLE_ENVIRONMENT_GROUPED: Shot = {
   ...SINGLE_ENVIRONMENT,
-  query: "listing=1&group=environment",
+  query: "listing=1&team=0&group=environment",
   headings: 1,
 };
 

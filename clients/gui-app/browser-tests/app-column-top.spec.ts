@@ -282,6 +282,59 @@ for (const width of [1400, 1100, 900, 800, 768]) {
   });
 }
 
+// A grouping's headings push the rows under them down, and the list is no
+// longer at its end. The selected task, at the end of a scrolled list, must
+// still be whole inside the list once the heading is drawn.
+test("choosing Environment in a list scrolled to its end keeps the last, selected task whole in view under the new heading", async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 1400, height: 400 });
+  await open(
+    page,
+    "placement=left&account=1&viewer=1&history=1&host=1&listing=1&team=0",
+  );
+  await page.evaluate(() => window.__appColumnTopProbe?.openTabs(12));
+  await expect(page.getByTestId("task-list-count")).toHaveText("12");
+  const list = page.getByTestId("header-tab-strip-scroll");
+  const last = page.getByTestId("tab-epic-fixture-tab-11");
+  // The fixture has no routes, so a click selects nothing: the selection is
+  // the tabs store's, as the router's would have made it.
+  await page.evaluate(
+    'import("/src/stores/tabs/store.ts").then((m) => { m.useTabsStore.setState({ activeItemId: m.useTabsStore.getState().items.at(-1)?.id ?? null }); })',
+  );
+  await expect(last).toHaveAttribute("aria-selected", "true");
+  await list.evaluate((node) => {
+    node.scrollTop = node.scrollHeight;
+  });
+  expect(await hangingOutside(last, list)).toEqual({ above: 0, below: 0 });
+
+  await page.getByTestId("task-list-view-options").click();
+  await page.getByRole("menuitemradio", { name: "Environment" }).click();
+  await expect(
+    page.getByRole("button", { name: "Personal, 12 open" }),
+  ).toBeVisible();
+
+  await expect
+    .poll(() => hangingOutside(last, list), { timeout: 3000 })
+    .toEqual({ above: 0, below: 0 });
+});
+
+/** How far `inner`'s box hangs past `outer`'s, above and below, as drawn. */
+async function hangingOutside(
+  inner: Locator,
+  outer: Locator,
+): Promise<{ readonly above: number; readonly below: number }> {
+  const innerBox = await boxOf(inner);
+  const outerBox = await boxOf(outer);
+  return {
+    above: Math.max(0, outerBox.y - innerBox.y),
+    below: Math.max(
+      0,
+      innerBox.y + innerBox.height - (outerBox.y + outerBox.height),
+    ),
+  };
+}
+
 // Windows and Linux keep their in-window menu in a zoomed window narrower than
 // the phone header's breakpoint: the title band above the task list holds it,
 // and nothing in the band may run under the caption buttons. The bell, History
