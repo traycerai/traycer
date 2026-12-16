@@ -75,6 +75,9 @@ export function removeTitle(name: string): string {
   return `Remove ${name}?`;
 }
 
+export const REMOVE_DESCRIPTION =
+  "Agents stop using it. Restore it from Deleted.";
+
 /**
  * What Remove will do, from the skill as the row shows it: a member's removal
  * of a frozen skill waits whole, and one of an Everywhere skill stops here and
@@ -86,7 +89,7 @@ export function removeDescription(skill: SkillWithCopy): string {
     if (skill.inUse.places.some((place) => place.kind === "all_users"))
       return "Stops on these computers. An admin decides for the rest.";
   }
-  return "Agents stop using it. Restore it from Deleted.";
+  return REMOVE_DESCRIPTION;
 }
 
 export function waitingLine(who: string, removes: boolean): string {

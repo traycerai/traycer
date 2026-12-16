@@ -22,6 +22,7 @@ import { teamEnvironments } from "@/components/settings/environment/__tests__/mc
 import { SkillsSettingsPage } from "@/components/settings/skill-store/skills-settings-page";
 import { SkillsSidebarCount } from "@/components/settings/skill-store/skills-sidebar-count";
 import { useSettingsEnvironmentPickStore } from "@/stores/settings/settings-environment-pick-store";
+import { RunnerHostProvider } from "@/providers/runner-host-provider";
 import { stopHoldingDrawing } from "./diff-drawing-gate";
 import { useAuthStore } from "@/stores/auth/auth-store";
 
@@ -29,6 +30,7 @@ import { useAuthStore } from "@/stores/auth/auth-store";
 export type Author = {
   readonly person: string | null;
   readonly bot: { readonly name: string | null } | null;
+  readonly traycer?: boolean;
 };
 
 export type Place =
@@ -90,6 +92,7 @@ export type DeletedSkill = {
     readonly at: number;
   };
   readonly restore: string | null;
+  readonly builtIn?: boolean;
 };
 
 export type HistoryVersion = {
@@ -134,14 +137,14 @@ export function minutesAgo(minutes: number): number {
 
 export const WHOLE_ENVIRONMENT: Place = { kind: "environment" };
 
-export const NOBODY: Author = { person: null, bot: null };
+export const NOBODY: Author = { person: null, bot: null, traycer: false };
 
 export function byPerson(person: string): Author {
-  return { person, bot: null };
+  return { person, bot: null, traycer: false };
 }
 
 export function byBot(name: string | null): Author {
-  return { person: null, bot: { name } };
+  return { person: null, bot: { name }, traycer: false };
 }
 
 /** A skill with a copy in use here; override only what a case is about. */
@@ -153,6 +156,7 @@ export function listedSkill(
     frozen: false,
     reviewer: true,
     shared: `${fields.skillId}-v1`,
+    builtIn: null,
     inUse: {
       version: `${fields.skillId}-v1`,
       name: fields.skillId,
@@ -192,6 +196,7 @@ export function deletedSkill(
       at: minutesAgo(60),
     },
     restore: `${fields.skillId}-v1`,
+    builtIn: false,
     ...fields,
   };
 }
@@ -257,6 +262,7 @@ export interface ShellCall {
 export class SkillStoreShell {
   readonly calls: ShellCall[] = [];
   skills: ListedSkill[] = [];
+  reviewer = true;
   deleted: DeletedSkill[] = [];
   histories = new Map<string, HistoryVersion[]>();
   versions = new Map<string, VersionAnswer>();
@@ -333,7 +339,7 @@ export class SkillStoreShell {
   ): ShellAnswer {
     switch (route) {
       case "list":
-        return answered({ skills: this.skills });
+        return answered({ skills: this.skills, reviewer: this.reviewer });
       case "deleted":
         return answered({ skills: this.deleted });
       case "history":
@@ -415,22 +421,32 @@ export function mountSkillsPage(
   environment: "team" | "personal",
   role: "owner" | "admin" | "editor" | "viewer",
 ): MountedSkillsPage {
-  // The membership list is what names the team on a page that cannot read.
-  // Personal uses the environment that source selected. Acme stays env-a.
+  return mountSkillsPageWithHandlers(shell, environment, role, {});
+}
+
+export function mountSkillsPageWithHandlers(
+  shell: SkillStoreShell,
+  environment: "team" | "personal",
+  role: "owner" | "admin" | "editor" | "viewer",
+  handlers: Parameters<typeof mountTeamPage>[1],
+): MountedSkillsPage {
   const source =
     environment === "team" ? poolSource(role) : personalPoolSource();
   if (source.kind !== "pool") {
     throw new Error("The skills page mount is a pool environment.");
   }
   const harness = mountTeamPage(source, {
+    ...handlers,
     "environment.list": () => teamEnvironments,
   });
   shell.environmentId = source.environmentId;
   signInAsPerson(harness, shell);
   render(
     <harness.Wrapper>
-      <SkillsSettingsPage environmentId={source.environmentId} />
-      <Toaster />
+      <RunnerHostProvider runnerHost={harness.runnerHost}>
+        <SkillsSettingsPage environmentId={source.environmentId} />
+        <Toaster />
+      </RunnerHostProvider>
     </harness.Wrapper>,
   );
   return { shell, harness };
@@ -511,6 +527,33 @@ export async function findNotice(title: string): Promise<HTMLElement> {
 /** Whether a notice with this first line is on the screen now. */
 export function noticeIsShown(title: string): boolean {
   return noticeShowing(title) !== null;
+}
+
+/**
+ * Resolves once the query under `queryKey` is in the state `ready` accepts: at
+ * once when it already is, else on the cache event that puts it there.
+ */
+export function whenQueryState(
+  harness: TeamPageHarness,
+  queryKey: readonly unknown[],
+  ready: () => boolean,
+): Promise<void> {
+  if (ready()) return Promise.resolve();
+  const serializedKey = JSON.stringify(queryKey);
+  return new Promise((resolve) => {
+    let unsubscribe = (): void => {};
+    let done = false;
+    const check = (): void => {
+      if (done || !ready()) return;
+      done = true;
+      unsubscribe();
+      resolve();
+    };
+    unsubscribe = harness.queryClient.getQueryCache().subscribe((event) => {
+      if (JSON.stringify(event.query.queryKey) === serializedKey) check();
+    });
+    check();
+  });
 }
 
 /** Takes the mounted page down and gives the next test the same start. */
