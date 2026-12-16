@@ -38,6 +38,10 @@ const PRIVATE_COLLECTION_DECISIONS = {
   surfaceVisibility: "one scalar per mounted surface in the fixed store charge",
   attendingSurfaces:
     "one id per mounted surface attending the chat; removed when it unmounts",
+  composerRestoreTargets:
+    "one resolver callback per mounted composer of the chat; removed when it unmounts",
+  pendingResumedHandBacks:
+    "resumed draft hand-backs awaiting composer or projection settlement; deleted as each settles",
   stagingRevisionByRestoredAction:
     "scalar sidecar bounded by outstanding restore actions",
   passiveFollowDemands: "one retry ledger per reader until release or reset",
