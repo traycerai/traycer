@@ -1031,6 +1031,64 @@ describe("readyTaskSandbox", () => {
           expect(verbMock.mock.calls[0]).not.toContain(true);
         });
 
+        describe("when another operation replaced the sandbox wake", () => {
+          const REPLACED = {
+            kind: "failed",
+            detail: "another operation replaced the sandbox wake",
+          } as const;
+          const configuredAwake = {
+            ...supported,
+            state: "awake" as const,
+            guestConfigured: true,
+            lastTransitionAt: supported.lastTransitionAt + 1,
+          };
+
+          it("reads the list once more and goes on to the host when the same sandbox is awake and configured", async () => {
+            awakeMock.mockResolvedValueOnce(REPLACED);
+            answerRows([configuredAwake]);
+
+            const host = await readyTaskSandbox(
+              taskCloud(TASK_CLOUD_EMAIL),
+              supported.hostId,
+              supported,
+              null,
+            );
+
+            expect(listMock).toHaveBeenCalledTimes(1);
+            expect(awakeMock).toHaveBeenCalledTimes(1);
+            expect(verbMock).not.toHaveBeenCalled();
+            expect(waitMock).toHaveBeenCalledTimes(1);
+            expect(waitMock.mock.calls[0][1]).toBe(supported.hostId);
+            expect(host).toEqual(CONNECTABLE);
+          });
+
+          it.each([
+            { name: "still starting", state: "starting" as const },
+            { name: "resting", state: "stopped" as const },
+          ])(
+            "reports a failed wake if the same sandbox is $name on the next read",
+            async ({ state }) => {
+              awakeMock.mockResolvedValueOnce(REPLACED);
+              answerRows([{ ...configuredAwake, state }]);
+
+              const error = await rejection(() =>
+                readyTaskSandbox(
+                  taskCloud(TASK_CLOUD_EMAIL),
+                  supported.hostId,
+                  supported,
+                  null,
+                ),
+              );
+
+              expect(error.message).toContain("couldn't wake the sandbox.");
+              expect(listMock).toHaveBeenCalledTimes(1);
+              expect(awakeMock).toHaveBeenCalledTimes(1);
+              expect(verbMock).not.toHaveBeenCalled();
+              expect(waitMock).not.toHaveBeenCalled();
+            },
+          );
+        });
+
         it("omits the opt-in against a server without capacity waiting", async () => {
           const old = summary({ state: "stopped", hostId: "host-sbx-1" });
           verbMock.mockResolvedValue({

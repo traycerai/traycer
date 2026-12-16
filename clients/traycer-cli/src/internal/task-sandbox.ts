@@ -461,6 +461,22 @@ export async function readyTaskSandbox(
     waiting.abort();
     for (const remove of listeners) remove();
   }
+  // Another wake may already have brought this same sandbox online.
+  if (
+    answer.kind === "failed" &&
+    answer.detail === "another operation replaced the sandbox wake"
+  ) {
+    const row = await read(null);
+    if (
+      row?.id === initial.id &&
+      row.lastTransitionAt >= last.lastTransitionAt &&
+      row.state === "awake" &&
+      !row.frozen
+    ) {
+      last = row;
+      answer = { kind: "awake" };
+    }
+  }
   switch (answer.kind) {
     case "awake":
       if (last.guestConfigured === false) {
