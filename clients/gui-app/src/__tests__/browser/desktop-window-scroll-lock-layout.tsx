@@ -7,7 +7,7 @@ import {
   DialogTrigger,
 } from "@/components/ui/dialog";
 
-function Fixture(): ReactElement {
+export function ScrollLockFixture(): ReactElement {
   return (
     <main
       className="relative flex h-safe-dvh w-full flex-col"
@@ -39,7 +39,7 @@ function Fixture(): ReactElement {
 function mountScrollLockLayout(): void {
   const root = document.querySelector("#root");
   if (!(root instanceof HTMLElement)) throw new Error("fixture root missing");
-  createRoot(root).render(<Fixture />);
+  createRoot(root).render(<ScrollLockFixture />);
 }
 
 mountScrollLockLayout();

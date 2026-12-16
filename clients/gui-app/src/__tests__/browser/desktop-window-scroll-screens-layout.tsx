@@ -154,7 +154,7 @@ function Face(): ReactElement {
   );
 }
 
-function Providers(): ReactElement {
+export function ScrollScreensFixture(): ReactElement {
   return (
     <QueryClientProvider client={queryClient}>
       <RunnerHostProvider runnerHost={runnerHost}>
@@ -184,7 +184,7 @@ function Providers(): ReactElement {
 function mountScrollScreens(): void {
   const root = document.querySelector("#root");
   if (!(root instanceof HTMLElement)) throw new Error("fixture root missing");
-  const rootRoute = createRootRoute({ component: Providers });
+  const rootRoute = createRootRoute({ component: ScrollScreensFixture });
   const indexRoute = createRoute({
     getParentRoute: () => rootRoute,
     path: "/",
