@@ -10,7 +10,7 @@ import {
   type ReactNode,
   type Ref,
 } from "react";
-import { useMutation } from "@tanstack/react-query";
+import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { Check, Copy, Lock, Pencil, Plus } from "lucide-react";
 import type {
   LabelDefinition,
@@ -872,6 +872,7 @@ function InlineLabelEditor(props: {
 /** Saves a label (a new one goes on the task once it exists), and deletes one. */
 function useLabelEditorCommands(taskId: string) {
   const organization = useOrganization();
+  const queryClient = useQueryClient();
   const capturePress = useWritePress();
   const saveLabel = usePressCapturedMutation<
     void,
@@ -904,13 +905,25 @@ function useLabelEditorCommands(taskId: string) {
           color: draft.color,
         },
       });
+      // The attach runs under the new row's own tick key, so a row that
+      // shows up before it answers waits for it instead of attaching again.
       // Once the label exists the editor is done with: an attach that fails
       // has already said why, and leaves the new label in the list, unticked.
-      await sendLabelCommandOnPress(organization, write, {
-        kind: "labels",
-        taskId,
-        operations: [{ operation: "attach", labelId }],
-      }).catch(() => undefined);
+      const ownerId = organization.userId;
+      if (ownerId === null) return;
+      await queryClient
+        .getMutationCache()
+        .build(queryClient, {
+          mutationKey: organizationKeys.labelToggle(taskId, ownerId, labelId),
+          mutationFn: () =>
+            sendLabelCommandOnPress(organization, write, {
+              kind: "labels",
+              taskId,
+              operations: [{ operation: "attach", labelId }],
+            }),
+        })
+        .execute(undefined)
+        .catch(() => undefined);
     },
   });
   const deleteLabel = useMutation({
