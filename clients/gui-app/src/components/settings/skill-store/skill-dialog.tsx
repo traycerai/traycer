@@ -102,8 +102,6 @@ export function SkillDialog(props: {
   // History's own read: a copy's source is History's first entry, and the
   // header names it too.
   const history = useSkillHistoryQuery(props.environmentId, skill.skillId);
-  const source = history.data?.derivedFrom ?? null;
-  const sourceLabel = source === null ? null : derivedFromLine(source);
   const target = changeable ?? {
     skillId: skill.skillId,
     name: skill.inUse.name,
@@ -132,13 +130,11 @@ export function SkillDialog(props: {
     <SkillDialogView
       name={skill.inUse.name}
       description={skill.inUse.description}
-      marks={{
-        builtIn: skill.builtIn === null ? null : "customized",
-        derivedFrom:
-          source === null || sourceLabel === null
-            ? null
-            : { label: sourceLabel, open: props.openSource(source) },
-      }}
+      marks={copyMarks(
+        skill,
+        history.data?.derivedFrom ?? null,
+        props.openSource,
+      )}
       placeChip={
         skill.builtIn === null ? (
           <div className="max-w-full min-w-0">
@@ -192,6 +188,22 @@ export function SkillDialog(props: {
   );
 }
 
+/** An in-use copy is a built-in's only as this environment customized it. */
+function copyMarks(
+  skill: SkillWithCopy,
+  source: SkillDerivation | null,
+  openSource: (source: SkillDerivation) => (() => void) | null,
+): SkillMarks {
+  const label = source === null ? null : derivedFromLine(source);
+  return {
+    builtIn: skill.builtIn === null ? null : "customized",
+    derivedFrom:
+      source === null || label === null
+        ? null
+        : { label, open: openSource(source) },
+  };
+}
+
 /** Presentation and controls shared by in-use and as-shipped copies. */
 type SkillDialogViewProps = {
   readonly name: string;
@@ -230,10 +242,7 @@ export function SkillDialogView(props: SkillDialogViewProps): ReactNode {
     readonly base: string | null;
   } | null>(null);
   const showRemoval =
-    removal !== null &&
-    props.confirmRemoval &&
-    props.canAct &&
-    props.canRemove;
+    removal !== null && props.confirmRemoval && props.canAct && props.canRemove;
   if (removal !== null && !showRemoval) setRemoval(null);
   const remove = (base: string | null): void =>
     props.onRemove(base, (written) => {

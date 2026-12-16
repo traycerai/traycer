@@ -90,7 +90,8 @@ export const BUILT_IN_MARK = {
 } as const;
 export const CUSTOMIZED_MARK = {
   label: "Customized",
-  tooltip: "This environment has its own version. Traycer's updates wait for approval.",
+  tooltip:
+    "This environment has its own version. Traycer's updates wait for approval.",
 } as const;
 export const DERIVED_FROM_TOOLTIP = "Started as a copy of this skill.";
 
