@@ -469,6 +469,7 @@ afterEach(() => {
   cleanup();
   queryClient.clear();
   vi.useRealTimers();
+  vi.unstubAllGlobals();
 });
 
 interface MenuOptions {
@@ -646,9 +647,15 @@ function layOutMenu(): void {
 
 describe("the Labels panel in a task's menu", () => {
   describe("opening it", () => {
-    /** A fake clock, as the panel hands focus to its search field on a timer. */
+    /**
+     * A clock only the test moves, as the panel hands focus to its search
+     * field on a timer and Radix opens a hovered submenu on another.
+     */
     function useClock(): UserEvent {
-      vi.useFakeTimers({ shouldAdvanceTime: true });
+      vi.useFakeTimers();
+      // Testing Library drains its waits through the clock of `jest`, which
+      // is how it tells a fake clock from a real one; this one is vitest's.
+      vi.stubGlobal("jest", { advanceTimersByTime: vi.advanceTimersByTime });
       return userEvent.setup({ advanceTimers: vi.advanceTimersByTime });
     }
 
@@ -693,6 +700,9 @@ describe("the Labels panel in a task's menu", () => {
       renderContextMenu(EDITOR);
 
       await user.hover(screen.getByRole("menuitem", { name: "Labels" }));
+      expect(
+        screen.queryByRole("textbox", { name: "Search labels" }),
+      ).toBeNull();
       // Radix opens a hovered submenu after 100ms.
       await advance(100);
       await advance(0);
@@ -1053,7 +1063,65 @@ describe("the Labels panel in a task's menu", () => {
     });
   });
 
+  describe("ticking, filtering out and back", () => {
+    it("keeps a tick on its way waiting after its row was filtered out and back", async () => {
+      const release = holdNextCommand();
+      const user = openPanel(EDITOR);
+      await user.click(ownRow("Bug"));
+
+      await user.type(searchField(), "doc");
+      expect(
+        screen.queryByRole("menuitemcheckbox", { name: "Bug" }),
+      ).toBeNull();
+      await user.clear(searchField());
+      await user.click(ownRow("Bug"));
+
+      expect(ownRow("Bug").getAttribute("aria-disabled")).toBe("true");
+      expect(commands()).toHaveLength(1);
+      await release();
+      await waitFor(() =>
+        expect(ownRow("Bug").getAttribute("aria-disabled")).toBeNull(),
+      );
+      await user.click(ownRow("Bug"));
+      expect(commands()).toHaveLength(2);
+    });
+  });
+
   describe("New label", () => {
+    it("holds the editor still while its save is on its way, so what was saved is what it shows", async () => {
+      const release = holdNextCommand();
+      const user = openPanel(EDITOR);
+      const form = await openNewLabelEditor(user);
+      await user.type(nameField(form), "Chores");
+      await user.click(within(form).getByRole("button", { name: "Create" }));
+      expect(commands()).toHaveLength(1);
+
+      await user.type(nameField(form), "X");
+      await user.click(colorRadio(form, "Pink"));
+
+      expect(nameField(form).readOnly).toBe(true);
+      expect(nameField(form).value).toBe("Chores");
+      expect(chosenColor(form)).toBe("Green");
+      await release();
+      await waitFor(() => expect(screen.queryByRole("form")).toBeNull());
+      expect(commands()).toEqual([
+        {
+          kind: "catalog",
+          command: {
+            operation: "create",
+            labelId: NEW_LABEL_ID,
+            name: "Chores",
+            color: GREEN,
+          },
+        },
+        {
+          kind: "labels",
+          taskId: TASK_ID,
+          operations: [{ operation: "attach", labelId: NEW_LABEL_ID }],
+        },
+      ]);
+    });
+
     it("opens an editor under the list on the next colour the person has not used", async () => {
       const user = openPanel(EDITOR);
 
@@ -1785,7 +1853,49 @@ describe("the Labels panel in a task's menu", () => {
     });
   });
 
+  describe("a cloud-served tab's task, as its label entry arrives", () => {
+    it("holds the labels read-only until the entry is published, then lets one be ticked", async () => {
+      mountTestSelectionAuthority({
+        hosts: [
+          {
+            hostId: "computer-offline",
+            kind: "remote",
+            teamOwned: false,
+            route: "relay-refused",
+          },
+        ],
+      });
+      seedLabels([BUG, DOCS, BACKEND], null);
+      const user = openPanel({ canEdit: false, poolLabelFallback: true });
+      expect(ownRow("Bug").hasAttribute("disabled")).toBe(true);
+
+      publish(viewOf([BUG, DOCS, BACKEND], []));
+
+      expect(ownRow("Bug").hasAttribute("disabled")).toBe(false);
+      await user.click(ownRow("Bug"));
+      expect(commands()).toEqual([
+        {
+          kind: "labels",
+          taskId: TASK_ID,
+          operations: [{ operation: "attach", labelId: "bug" }],
+        },
+      ]);
+    });
+  });
+
   describe("a task with no label entry yet", () => {
+    it("gives focus to a row's pencil, not to nothing, when its editor closes on a row that cannot be ticked yet", async () => {
+      seedLabels([BUG, DOCS, BACKEND], null);
+      const user = openPanel(EDITOR);
+      await openLabelEditor(user, "Bug");
+
+      await user.keyboard("{Escape}");
+
+      expect(document.activeElement).toBe(
+        screen.getByRole("button", { name: "Edit Bug" }),
+      );
+    });
+
     it("offers its own editor New label and the pencils, and holds ticking until the entry exists", async () => {
       seedLabels([BUG, DOCS, BACKEND], null);
       const user = openPanel(EDITOR);

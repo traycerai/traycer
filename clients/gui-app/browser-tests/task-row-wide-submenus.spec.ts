@@ -118,6 +118,7 @@ test("Add to group submenu opened near the left edge stays readable, on screen, 
 test("the keyboard moving to another row closes a submenu a resting pointer held open, leaving one submenu", async ({
   page,
 }) => {
+  await page.clock.install();
   await openStrip(page);
   await openRowMenuAtEdge(page);
   const menu = page.getByRole("menu").first();
@@ -134,6 +135,8 @@ test("the keyboard moving to another row closes a submenu a resting pointer held
   await nextFrames(page, 4);
   await page.keyboard.press("ArrowRight");
   await nextFrames(page, 10);
+  // Past Radix's 300 ms of pointer grace, so a late close would have landed.
+  await page.clock.runFor(600);
 
   await expect(appearance).not.toHaveAttribute("aria-expanded", "true");
   await expect(page.getByRole("menu")).toHaveCount(2);
@@ -148,6 +151,7 @@ test.describe("at a desktop width", () => {
   test("a diagonal move from Labels down toward the panel, across the rows under it, keeps the panel open with its search field focused", async ({
     page,
   }) => {
+    await page.clock.install();
     await openStrip(page);
     await openRowMenuAtEdge(page);
     const menu = page.getByRole("menu").first();
@@ -173,6 +177,8 @@ test.describe("at a desktop width", () => {
       steps: 10,
     });
     await nextFrames(page, 10);
+    // Past Radix's 300 ms of pointer grace, so a late close would have landed.
+    await page.clock.runFor(600);
 
     await expect(page.getByRole("menu")).toHaveCount(2);
     await expect(search).toBeFocused();
@@ -186,6 +192,7 @@ test.describe("at a desktop width, in a task's own menu", () => {
   test("a label being typed keeps the keyboard while the pointer rests on a row of the menu beside the panel, and Enter creates it instead of running the row", async ({
     page,
   }) => {
+    await page.clock.install();
     await page.goto(fixture("task-labels-menu"));
     await page.waitForFunction("window.__taskLabelsMenuProbe?.ready === true");
     await nextFrames(page, 4);
@@ -213,6 +220,7 @@ test.describe("at a desktop width, in a task's own menu", () => {
       { steps: 8 },
     );
     await nextFrames(page, 4);
+    await page.clock.runFor(600);
     await expect(name).toBeFocused();
     await page.keyboard.type("ed draft");
     await page.keyboard.press("Enter");

@@ -123,7 +123,7 @@ export function Page(): ReactNode {
   }, []);
   return (
     <FixtureOrganizationContext>
-      <div className="h-dvh bg-background p-4 text-foreground">
+      <div className="h-safe-dvh bg-background p-4 text-foreground">
         <ContextMenu>
           <ContextMenuTrigger asChild>
             <button type="button" className="w-56 rounded-md border p-3">

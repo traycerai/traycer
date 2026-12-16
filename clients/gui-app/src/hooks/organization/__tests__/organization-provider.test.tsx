@@ -1803,6 +1803,14 @@ describe("OrganizationProvider dialogs", () => {
     expect(screen.getByRole("dialog", { name: "Labels" })).toBeTruthy();
   });
 
+  it("never shows the phone's Labels sheet while the host's request context belongs to another account", () => {
+    state.identity.authUserId = "user-2";
+
+    openDialog(LABELS_SHEET);
+
+    expect(screen.queryByRole("dialog")).toBeNull();
+  });
+
   it.each([
     { hostSupport: true, shown: true },
     { hostSupport: false, shown: false },
