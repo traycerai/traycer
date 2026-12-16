@@ -203,8 +203,17 @@ function renderPreContent(
   frame: ChatTilePreContentFrame,
   sessionValue: ChatTilePreContentSession | null,
 ): RenderResult {
+  return renderPreContentOver("body", frame, sessionValue);
+}
+
+function renderPreContentOver(
+  calmWait: "body" | "transcript",
+  frame: ChatTilePreContentFrame,
+  sessionValue: ChatTilePreContentSession | null,
+): RenderResult {
   return render(
     <ChatTilePreContent
+      calmWait={calmWait}
       chatId="chat-1"
       testId={TEST_ID}
       frame={frame}
@@ -402,6 +411,7 @@ describe("<ChatTilePreContent />: the calm waits", () => {
     const { rerender } = render(
       <div>
         <ChatTilePreContent
+          calmWait="body"
           chatId="chat-1"
           testId={TEST_ID}
           frame={frame}
@@ -419,6 +429,7 @@ describe("<ChatTilePreContent />: the calm waits", () => {
     rerender(
       <section>
         <ChatTilePreContent
+          calmWait="body"
           chatId="chat-1"
           testId={TEST_ID}
           frame={frame}
@@ -458,6 +469,7 @@ describe("<ChatTilePreContent />: the calm waits", () => {
     const reloadStartedAt = Date.now();
     rerender(
       <ChatTilePreContent
+        calmWait="body"
         chatId="chat-1"
         testId={TEST_ID}
         frame={frameFor(
@@ -573,6 +585,45 @@ describe("<ChatTilePreContent />: the calm waits", () => {
   });
 });
 
+describe("<ChatTilePreContent /> over a transcript drawn before the snapshot", () => {
+  it("renders nothing for a calm wait", () => {
+    const { container } = renderPreContentOver(
+      "transcript",
+      frameFor(firstRenderWait(), "reachable", vi.fn()),
+      session({}),
+    );
+
+    expect(screen.queryByTestId(TEST_ID)).toBeNull();
+    expect(screen.queryByText(/Loading/)).toBeNull();
+    expect(container.textContent).toBe("");
+  });
+
+  it("renders nothing for a host that is not up yet", () => {
+    const { container } = renderPreContentOver(
+      "transcript",
+      frameFor(firstRenderWait(), "unreachable", vi.fn()),
+      session({}),
+    );
+
+    expect(screen.queryByTestId(TEST_ID)).toBeNull();
+    expect(container.textContent).toBe("");
+  });
+
+  it("still renders the failure body, with Try again, once the connection is lost", () => {
+    renderPreContentOver(
+      "transcript",
+      frameFor(firstRenderWait(), "reachable", vi.fn()),
+      session({ connectionStatus: "closed" }),
+    );
+
+    expect(arm()).toBe("taking-too-long");
+    expect(
+      screen.getByText(`The connection to "${LABEL}" was lost.`),
+    ).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Try again" })).toBeTruthy();
+  });
+});
+
 describe("<ChatTilePreContent />: escalation and Try again", () => {
   it("inherits an already-elapsed streak on mount instead of restarting the budget", () => {
     vi.useFakeTimers();
@@ -644,6 +695,7 @@ describe("<ChatTilePreContent />: escalation and Try again", () => {
     };
     rerender(
       <ChatTilePreContent
+        calmWait="body"
         chatId="chat-1"
         testId={TEST_ID}
         frame={frameFor(clickWait, "reachable", restartWait)}
@@ -694,6 +746,7 @@ describe("<ChatTilePreContent />: escalation and Try again", () => {
     };
     rerender(
       <ChatTilePreContent
+        calmWait="body"
         chatId="chat-1"
         testId={TEST_ID}
         frame={frameFor(clickWait, "reachable", restartWait)}
@@ -919,6 +972,7 @@ describe("<ChatTilePreContent />: verdicts", () => {
 
     rerender(
       <ChatTilePreContent
+        calmWait="body"
         chatId="chat-1"
         testId={TEST_ID}
         frame={frame}
@@ -1046,6 +1100,7 @@ describe("the chat's kind in the pre-content and set-aside sentences", () => {
     inTask(
       taskWithKinds(),
       <ChatTilePreContent
+        calmWait="body"
         chatId={chatId}
         testId={TEST_ID}
         frame={frameFor(firstRenderWait(), "reachable", vi.fn())}
@@ -1064,6 +1119,7 @@ describe("the chat's kind in the pre-content and set-aside sentences", () => {
     inTask(
       taskWithKinds(),
       <ChatTilePreContent
+        calmWait="body"
         chatId="chat-1"
         testId={TEST_ID}
         frame={frameFor(firstRenderWait(), "reachable", vi.fn())}

@@ -82,8 +82,11 @@ export function CourierWorkingLine(props: {
   readonly epicId: string;
   /** The bot's or thread's own chat, whose lists these are. */
   readonly chatId: string;
-  /** That chat's own agent, which the working list's Stop all stops. */
-  readonly self: AgentRow;
+  /**
+   * That chat's own agent, which the working list's Stop all stops; `null`
+   * before it is known, when nothing is listed.
+   */
+  readonly self: AgentRow | null;
   readonly workers: CourierWorkerLists;
   /** The chat's own working descendants, each with the host its Stop goes to. */
   readonly stopTargets: ReadonlyArray<AgentRow>;
@@ -98,6 +101,7 @@ export function CourierWorkingLine(props: {
   const [card, setCard] = useState<HTMLDivElement | null>(null);
   useCardFitsPane(card);
   const open = useWorkerListOpen(epicId, chatId);
+  const { self } = props;
   // The list asked for, while it has workers to list.
   const shownList = open !== null && workers[open].length > 0 ? open : null;
   const sections = courierWorkerSections({
@@ -151,7 +155,7 @@ export function CourierWorkingLine(props: {
           )}
         </span>
       )}
-      {shownList === null ? null : (
+      {shownList === null || self === null ? null : (
         // A card of its own, with the phone's switcher over the two lists at
         // its top, no taller than the room its pane has left. It lies over
         // the conversation, the gap above it included.
@@ -171,7 +175,7 @@ export function CourierWorkingLine(props: {
               listId={listId}
               workers={workers[shownList]}
               stopTargets={props.stopTargets}
-              self={props.self}
+              self={self}
             />
           </div>
         </div>

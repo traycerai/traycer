@@ -2,7 +2,7 @@ import type {
   NavigateNestedFocus,
   NestedFocusProvenance,
 } from "@/lib/epic-nested-focus-navigation";
-import { useEffect, useMemo, useRef } from "react";
+import { useLayoutEffect, useEffect, useMemo, useRef } from "react";
 import { v4 as uuidv4 } from "uuid";
 import { displayTitle } from "@/lib/display-title";
 import type {
@@ -30,6 +30,7 @@ import {
 import type { EpicCanvasTileRef } from "@/stores/epics/canvas/types";
 import {
   selectInitialChatHandoff,
+  selectNewTaskHandoff,
   useInitialChatHandoffStore,
   type InitialChatHandoff,
   type InitialChatHandoffScope,
@@ -41,7 +42,9 @@ import {
   chatTitleKind,
   type ChatTitleKind,
 } from "@/lib/bots-in-tasks/chat-title-kind";
+import { useUnlistedTaskBot } from "@/lib/bots-in-tasks/new-task-bot";
 import { taskChatCensus } from "@/lib/bots-in-tasks/task-chat-census";
+import { useMaybeOpenEpicHandle } from "@/providers/use-open-epic-handle";
 import { useMaybeEpicStore } from "@/hooks/use-epic-store";
 
 /**
@@ -93,9 +96,13 @@ export function useInitialChatHandoff(epicId: string, tabId: string): void {
     () => ({ hostId: canvasHostId, userId, epicId }),
     [canvasHostId, epicId, userId],
   );
-  const handoff = useInitialChatHandoffStore((state) =>
-    selectInitialChatHandoff(state, scope),
-  );
+  const sessionReady = useMaybeOpenEpicHandle() !== null;
+  const unlistedBot = useUnlistedTaskBot(canvasHostId, epicId);
+  const handoff = useInitialChatHandoffStore((state) => {
+    return sessionReady
+      ? selectInitialChatHandoff(state, scope)
+      : selectNewTaskHandoff(state, epicId, userId);
+  });
   const handoffTileHostId = handoffTileHost(handoff, canvasHostId);
   const snapshotLoaded = useEpicSnapshotLoaded();
   const connectionStatus = useEpicConnectionStatus();
@@ -142,28 +149,31 @@ export function useInitialChatHandoff(epicId: string, tabId: string): void {
   const handoffOpensNewTask = useInitialChatHandoffStore(
     (state) => selectInitialChatHandoff(state, scope)?.opensNewTask === true,
   );
-  const handoffCreatedAt = handoff?.createdAt ?? 0;
+  const dispatchedAt = projectionStart(handoff);
   const projectedChatId = projectedChat?.id ?? null;
   const projectedChatTitle = projectedChat?.title ?? null;
   // What the tab is named until the chat has a title. Before the chat
   // projects, the task panel's reading of a chat with no parent - which is
   // what a handoff creates - names it. Selected as the kind alone, so a change
   // to another chat of the task re-renders this only when the kind moves.
-  const projectedChatTitleKind = useMaybeEpicStore<ChatTitleKind>((state) => {
-    if (projectedChat !== null)
-      return chatTitleKind(projectedChat, taskChatCensus(state));
-    if (handoffChatId === null) return "chat";
-    return chatTitleKind(
-      {
-        id: handoffChatId,
-        parentId: null,
-        createdAt: 0,
-        updatedAt: 0,
-        archivedAt: null,
-      },
-      taskChatCensus(state),
-    );
-  }, "chat");
+  const projectedChatTitleKind = useMaybeEpicStore<ChatTitleKind>(
+    (state) => {
+      if (projectedChat !== null)
+        return chatTitleKind(projectedChat, taskChatCensus(state));
+      if (handoffChatId === null) return "chat";
+      return chatTitleKind(
+        {
+          id: handoffChatId,
+          parentId: null,
+          createdAt: 0,
+          updatedAt: 0,
+          archivedAt: null,
+        },
+        taskChatCensus(state),
+      );
+    },
+    handoffOpensNewTask ? "bot" : "chat",
+  );
   const adoptableChatId = adoptableChat?.id ?? null;
 
   // Bounded wait for the folded chat to exist at all. The tab is eager-opened
@@ -177,12 +187,12 @@ export function useInitialChatHandoff(epicId: string, tabId: string): void {
   // pending-create mark below and lets the sweep close the tab. Armed only for
   // `pending`: every later status implies the chat already projected, except
   // the `markInitialTurnStarted` jump to `sending`, where the host confirmed
-  // the chat exists. Measured from `createdAt` (persisted) so a reload does not
+  // the chat exists. Measured from dispatch (persisted) so a reload does not
   // restart the clock. Sibling of `new-chat.ts`'s CHAT_PROJECTION_WAIT_MS,
   // which bounds the same question for the in-Epic create-then-open flow.
   useEffect(() => {
     if (handoffChatId === null) return;
-    if (handoffStatus !== "pending") return;
+    if (handoffStatus !== "pending" || dispatchedAt === null) return;
     if (projectedChatId !== null) return;
     if (!epicReady(snapshotLoaded, connectionStatus, permissionRole)) return;
     const timeoutId = window.setTimeout(
@@ -201,7 +211,7 @@ export function useInitialChatHandoff(epicId: string, tabId: string): void {
         if (
           current === null ||
           current.chatId !== handoffChatId ||
-          current.createdAt !== handoffCreatedAt ||
+          current.updatedAt !== dispatchedAt ||
           current.status !== "pending"
         ) {
           return;
@@ -210,10 +220,7 @@ export function useInitialChatHandoff(epicId: string, tabId: string): void {
           .getState()
           .markFailed(scope, "The bot was never created.");
       },
-      Math.max(
-        CHAT_PROJECTION_DEADLINE_MS - (Date.now() - handoffCreatedAt),
-        0,
-      ),
+      Math.max(CHAT_PROJECTION_DEADLINE_MS - (Date.now() - dispatchedAt), 0),
     );
     return () => {
       window.clearTimeout(timeoutId);
@@ -221,7 +228,7 @@ export function useInitialChatHandoff(epicId: string, tabId: string): void {
   }, [
     connectionStatus,
     handoffChatId,
-    handoffCreatedAt,
+    dispatchedAt,
     handoffStatus,
     permissionRole,
     projectedChatId,
@@ -259,7 +266,14 @@ export function useInitialChatHandoff(epicId: string, tabId: string): void {
   // handoff has a chatId, and mark/unmark `pendingCreateArtifactIds` based
   // on whether the projection has caught up. Single effect so the mark and
   // its inverse can never race within the same commit.
-  useEffect(() => {
+  useLayoutEffect(() => {
+    // A successful folded send can be consumed before the independent
+    // bot list arrives. Keep that tile exempt from the deletion sweep.
+    if (
+      handoffChatId === null &&
+      unlistedBot?.chatId === markedChatIdRef.current
+    )
+      return;
     runCanvasHandoffTransition({
       tileHostId: handoffTileHostId,
       handoffChatId,
@@ -292,8 +306,16 @@ export function useInitialChatHandoff(epicId: string, tabId: string): void {
     projectedChatTitleKind,
     scope,
     unmarkArtifactPendingCreate,
+    unlistedBot,
     tabId,
   ]);
+}
+
+// A pending handoff's last registration is at dispatch. Its creation time
+// remains the press, even when uploading the attachments took a minute.
+function projectionStart(handoff: InitialChatHandoff | null): number | null {
+  if (handoff === null || handoff.unsent === true) return null;
+  return handoff.updatedAt;
 }
 
 interface ChatProjectionTransitionInput {

@@ -1136,6 +1136,7 @@
   }
 
   .pointer-cursors button:not(:disabled):not([aria-disabled="true"]),
+  .pointer-cursors button[data-retain-enabled-appearance],
   .pointer-cursors
     [role="button"]:not([aria-disabled="true"]):not([data-disabled]),
   .pointer-cursors a {

@@ -6,9 +6,8 @@ export type BotLeaving = "delete" | "archive";
 /**
  * The bots on their way out of a task, by task: a delete or an archive that
  * has started and whose result the task does not show yet. One per bot at a
- * time, held outside any surface, so a remounted or reopened settings dialog
- * cannot start a second one, and a leaving bot is never the one the task
- * counts on keeping.
+ * time, held outside any surface, so a remounted or reopened settings dialog,
+ * or another surface, cannot start a second one.
  */
 interface BotLeavingState {
   readonly leaving: Readonly<Record<string, BotLeaving>>;
@@ -30,24 +29,6 @@ export function botLeavingIn(
 ): BotLeaving | null {
   const entry = key(taskId, botId);
   return Object.hasOwn(leaving, entry) ? leaving[entry] : null;
-}
-
-/** The task's bots that are leaving, in `leaving`. */
-export function leavingBotIdsOf(
-  leaving: BotLeavingState["leaving"],
-  taskId: string,
-): ReadonlySet<string> {
-  const prefix = `${taskId}\u0000`;
-  return new Set(
-    Object.keys(leaving)
-      .filter((entry) => entry.startsWith(prefix))
-      .map((entry) => entry.slice(prefix.length)),
-  );
-}
-
-/** The task's bots that are leaving now. */
-export function leavingBotIds(taskId: string): ReadonlySet<string> {
-  return leavingBotIdsOf(useBotLeavingStore.getState().leaving, taskId);
 }
 
 /**
@@ -78,10 +59,13 @@ export function endBotLeaving(taskId: string, botId: string): void {
 
 /**
  * Ends the record once `shows` holds for the task's state: a bot that left
- * stays recorded until the task shows it gone, so it is never counted as a
- * bot the task keeps in between.
+ * stays recorded until the task shows it gone, so nothing starts another
+ * delete or archive of it in between. A store whose session has ended never
+ * shows it, and the task reopens on a new store, so that ends the record too.
  */
-export function endBotLeavingWhenShown<S>(
+export function endBotLeavingWhenShown<
+  S extends { readonly writeSessionEnded: boolean },
+>(
   taskId: string,
   botId: string,
   store: {
@@ -90,12 +74,14 @@ export function endBotLeavingWhenShown<S>(
   },
   shows: (state: S) => boolean,
 ): void {
-  if (shows(store.getState())) {
+  const settled = (state: S): boolean =>
+    state.writeSessionEnded || shows(state);
+  if (settled(store.getState())) {
     endBotLeaving(taskId, botId);
     return;
   }
   const stop = store.subscribe((state) => {
-    if (!shows(state)) return;
+    if (!settled(state)) return;
     stop();
     endBotLeaving(taskId, botId);
   });

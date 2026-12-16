@@ -20,6 +20,12 @@ import { AgentBrowserPip } from "@/components/epic-canvas/pip/agent-browser-pip"
 import { BrowserSessionsProvider } from "@/components/epic-canvas/renderers/browser-sessions-provider";
 import { SimulatorCatalogProvider } from "@/components/epic-canvas/renderers/simulator-catalog-provider";
 import { BotSettingsDialogMount } from "@/components/task-bots/bot-settings-dialog";
+import {
+  retireAdoptedTaskReservation,
+  useTaskReservationForTab,
+} from "@/stores/home/pending-task";
+import { useMessageBoxOnlyGuard } from "@/components/epic-tabs/task-create-pending";
+import { cn } from "@/lib/utils";
 
 interface EpicSurfaceProps {
   readonly epicId: string;
@@ -61,6 +67,19 @@ export function EpicSurface(props: EpicSurfaceProps) {
       ? route.search
       : null;
   const routeMatches = activeSearch !== null;
+  // From its Send until the route moves to the task, the draft's route shows
+  // this tab, and the surface takes focus as it would on its own route.
+  const reservation = useTaskReservationForTab(props.tabId);
+  const draftRoute = useMatch({
+    from: "/draft/$draftId",
+    shouldThrow: false,
+    select: (match) => match.params.draftId,
+  });
+  const shownBySend =
+    reservation !== null && draftRoute === reservation.draftId;
+  useEffect(() => {
+    if (routeMatches) retireAdoptedTaskReservation(props.tabId);
+  }, [props.tabId, routeMatches]);
   // Phones present one full-screen surface at a time: the epic sidebar
   // (artifact/chat/terminal tree + resize rail) is dropped below md so the
   // pane container spans the full width. Its navigation re-homes into the
@@ -98,7 +117,9 @@ export function EpicSurface(props: EpicSurfaceProps) {
                   <EpicRouteSessionBody
                     epicId={props.epicId}
                     tabId={props.tabId}
-                    active={Boolean(activity.focused && routeMatches)}
+                    active={Boolean(
+                      activity.focused && (routeMatches || shownBySend),
+                    )}
                     focusedAt={activeSearch?.focusedAt}
                     focusArtifactId={activeSearch?.focusArtifactId}
                     focusAgentPublicId={activeSearch?.focusAgentPublicId}
@@ -134,6 +155,9 @@ export function EpicSurfaceSheets(props: {
   readonly children: ReactNode;
 }): ReactNode {
   const { tabId, sidebarSide, sidebar } = props;
+  // The chat's message box may be drawn here or in its hosted record
+  // (`StableTileSurfaceHost`): both take the guard.
+  const messageBoxOnly = useMessageBoxOnlyGuard(tabId);
   // Hosted chat bodies (`StableTileSurfaceHost`) paint at rects the geometry
   // coordinator reads inside a ResizeObserver callback, and a ResizeObserver
   // reports SIZE changes only. Moving the sidebar to the other side moves the
@@ -148,8 +172,12 @@ export function EpicSurfaceSheets(props: {
     <div
       data-shell-sheet="task"
       style={{ anchorName: browserGuestCssSheetAnchorName(tabId) }}
-      className="flex min-h-0 min-w-0 flex-1 flex-row md:overflow-clip"
+      className={cn(
+        "flex min-h-0 min-w-0 flex-1 flex-row md:overflow-clip",
+        messageBoxOnly.className,
+      )}
       data-epic-surface={tabId}
+      onFocusCapture={messageBoxOnly.onFocusCapture}
     >
       {/* DOM order follows `sidebarSide`, never CSS `order`, so
           focus and reading order track what is on screen. Split panes each

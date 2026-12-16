@@ -268,6 +268,11 @@ export interface ChatLowerInteractionSurfacesProps {
 
 export interface ChatLowerRuntimeState {
   readonly snapshotLoaded: boolean;
+  /**
+   * A new task's first message stands in for the snapshot (`drawsOpening`):
+   * the box and the working line show, and Enter queues behind it.
+   */
+  readonly opening?: boolean;
   readonly restoredDraft?: RestoredChatDraft | null;
 }
 
@@ -362,7 +367,8 @@ export interface ChatLowerTurnState {
   /** Reads the live turn lifecycle, including ID-less activation boundaries. */
   readonly getStopConfirmationTarget: () => ChatStopConfirmationTarget;
   readonly stopDisabled: boolean;
-  readonly onStopTurn: () => string | null;
+  /** None while nothing here can stop the turn: Stop is drawn, and inert. */
+  readonly onStopTurn: (() => string | null) | null;
 }
 
 export interface ChatLowerInterviewState {
@@ -625,6 +631,7 @@ const ChatLowerInteractionSurfacesBody = memo(
     // sub-agents, raise the cascade prompt instead of stopping only its turn.
     // The button ignores the return value, so `null` here is just "handled".
     const requestStopTurn = useCallback((): string | null => {
+      if (turnOnStopTurn === null) return null;
       if (activeAgents.length > 0 || phoneLayout) {
         // The lifecycle revision distinguishes separate activations even when
         // both have a null turn ID. Keep it through the child-agent handoff too.
@@ -657,7 +664,7 @@ const ChatLowerInteractionSurfacesBody = memo(
         getActiveTurnForSteer: turnGetActiveTurnForSteer,
         getStopConfirmationTarget: turnGetStopConfirmationTarget,
         stopDisabled: turnStopDisabled,
-        onStopTurn: requestStopTurn,
+        onStopTurn: turnOnStopTurn === null ? null : requestStopTurn,
       }),
       [
         turnActiveTurnStatus,
@@ -670,6 +677,7 @@ const ChatLowerInteractionSurfacesBody = memo(
         turnGetActiveTurnForSteer,
         turnGetStopConfirmationTarget,
         turnStopDisabled,
+        turnOnStopTurn,
         requestStopTurn,
       ],
     );
@@ -771,6 +779,7 @@ const ChatLowerInteractionSurfacesBody = memo(
       epicId: props.epicId,
       chatId: props.chatId,
       snapshotLoaded: props.runtime.snapshotLoaded,
+      opening: props.runtime.opening === true,
       selfAgent: stopControls.self,
       workers: courierWorkers,
       stopTargets: activeAgents,
@@ -780,7 +789,8 @@ const ChatLowerInteractionSurfacesBody = memo(
     // What the open requests' reader, where they are answered, hands the line.
     const requestsShown = useOpenRequestsShown();
     const courierWorkingAnnouncer = useCourierWorkingAnnouncer({
-      snapshotLoaded: props.runtime.snapshotLoaded,
+      snapshotLoaded:
+        props.runtime.snapshotLoaded || props.runtime.opening === true,
       selfAgent: stopControls.self,
       workers: courierWorkers.working.length,
     });
@@ -1055,7 +1065,7 @@ const ChatLowerInteractionSurfacesBody = memo(
               onStopOnlyThis={() => {
                 setStopConfirmation(null);
                 if (!isConfirmedTurnCurrent()) return;
-                turnOnStopTurn();
+                turnOnStopTurn?.();
               }}
             />
             <ConfirmDestructiveDialog
@@ -1082,7 +1092,7 @@ const ChatLowerInteractionSurfacesBody = memo(
                   });
                   return;
                 }
-                turnOnStopTurn();
+                turnOnStopTurn?.();
               }}
             />
           </ChatDockCompactStripProvider>
@@ -1280,13 +1290,16 @@ interface CourierLine {
  * A bot's or thread's working line and its workers' segments, while its turn
  * runs, a worker of it works or waits, or one has failed. While it waits on
  * the person the card they answer says what it is doing, so the line drops
- * its step and keeps the workers' segments and lists. `null` when there is
- * none.
+ * its step and keeps the workers' segments and lists. It says the bot works
+ * before the bot's own agent is known, and a new task's first message draws
+ * it before the chat's snapshot. `null` when there is none.
  */
 function useCourierWorkingLine(props: {
   readonly epicId: string;
   readonly chatId: string;
   readonly snapshotLoaded: boolean;
+  /** A new task's first message stands in for the snapshot (`drawsOpening`). */
+  readonly opening: boolean;
   readonly selfAgent: AgentRow | null;
   readonly workers: CourierWorkerLists;
   /** What the lists' Stop may stop: the chat's own working descendants. */
@@ -1311,14 +1324,14 @@ function useCourierWorkingLine(props: {
     props.workers.working.length > 0 || props.workers.failed.length > 0;
   if (
     !courierLine ||
-    !props.snapshotLoaded ||
-    props.selfAgent === null ||
+    (!props.snapshotLoaded && !props.opening) ||
     (!hasWorkers && (!working || waitingOnPerson))
   ) {
     return null;
   }
   return courierLineParts({
     epicId: props.epicId,
+    chatId: props.selfAgent?.id ?? props.chatId,
     self: props.selfAgent,
     workers: props.workers,
     stopTargets: props.stopTargets,
@@ -1332,8 +1345,10 @@ function useCourierWorkingLine(props: {
 /** A bot's working line, built in its parts and as one row. */
 function courierLineParts(input: {
   readonly epicId: string;
-  /** The bot's or thread's own agent, whose lists these are. */
-  readonly self: AgentRow;
+  /** The bot's or thread's own chat, whose lists these are. */
+  readonly chatId: string;
+  /** Its own agent; `null` before it is known, when nothing is listed. */
+  readonly self: AgentRow | null;
   readonly workers: CourierWorkerLists;
   readonly stopTargets: ReadonlyArray<AgentRow>;
   readonly working: boolean;
@@ -1343,8 +1358,7 @@ function courierLineParts(input: {
   readonly open: WorkerList | null;
   readonly listId: string;
 }): CourierLine {
-  const { epicId, self, workers, open, listId } = input;
-  const chatId = self.id;
+  const { epicId, chatId, self, workers, open, listId } = input;
   const shownList = open !== null && workers[open].length > 0 ? open : null;
   return {
     lead: {
@@ -1362,7 +1376,7 @@ function courierLineParts(input: {
         listId,
       }),
       list:
-        shownList === null ? null : (
+        shownList === null || self === null ? null : (
           <CourierWorkerList
             epicId={epicId}
             chatId={chatId}
@@ -1900,9 +1914,9 @@ function AgentChatNotice(props: {
                 type="button"
                 variant="outline"
                 size="xs"
-                disabled={turn.stopDisabled}
+                disabled={turn.stopDisabled || turn.onStopTurn === null}
                 onClick={() => {
-                  turn.onStopTurn();
+                  turn.onStopTurn?.();
                 }}
                 data-testid="chat-stop-button"
               >
@@ -2078,7 +2092,8 @@ function composerSlotHidden(
   footerBlocksComposer: boolean,
 ): boolean {
   return (
-    !model.runtime.snapshotLoaded || (ownerUnavailable && footerBlocksComposer)
+    (!model.runtime.snapshotLoaded && model.runtime.opening !== true) ||
+    (ownerUnavailable && footerBlocksComposer)
   );
 }
 
@@ -2194,12 +2209,17 @@ function composerSendGate(
   const editing = model.queue.editingItem !== null;
   const restingMessage = model.access.restingSandbox !== undefined && !editing;
   const evictedMessage = model.access.parksEvictedSend === true && !editing;
+  // Before the chat can take it, a message queues behind the first one.
+  const openingMessage = model.runtime.opening === true && !editing;
   return {
     disabled:
       model.access.isViewer ||
-      (!model.access.canAct && !restingMessage && !evictedMessage),
+      (!model.access.canAct &&
+        !restingMessage &&
+        !evictedMessage &&
+        !openingMessage),
     hint:
-      restingMessage || evictedMessage
+      restingMessage || evictedMessage || openingMessage
         ? null
         : chatSendDisabledHint(model.access, chatKind),
   };

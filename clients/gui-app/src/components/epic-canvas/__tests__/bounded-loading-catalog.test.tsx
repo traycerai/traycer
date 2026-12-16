@@ -254,36 +254,21 @@ async function settleEpicSession(): Promise<void> {
 }
 
 /**
- * S2 — the audit's permanent trap for the presentation layer.
- *
- * An EMPTY host directory means this machine's own host has not published yet,
- * which the reachability hook answers `host-starting` for - correctly, because
- * a tile that called it dead would offer to fork a healthy thread. The defect
- * was that this state had NO EXIT: a chat bound to a host that never came back
- * sat behind "Waiting for the host to start…" forever, with the Clone offer -
- * the affordance that would have let the user carry on - gated on the very
- * state that never ended.
- *
- * These two tests are one claim in two halves, and BOTH halves are load-bearing:
- * withholding Clone early is what makes the state non-destructive, and offering
- * it at the deadline is what makes the state terminal.
+ * A missing directory can mean the host is still starting. Only offer to
+ * change hosts once the startup budget elapses.
  */
-describe("S2 — host-starting is bounded, and Clone arrives AT the deadline", () => {
-  it("withholds Clone while the host may still be starting", async () => {
+describe("S2 — host-starting is bounded, and Change host arrives AT the deadline", () => {
+  it("withholds Change host while the host may still be starting", async () => {
     renderChatTile();
     await settleEpicSession();
 
     expect(
       screen.getByTestId(`chat-host-starting-${CHAT_ARTIFACT.id}`),
     ).not.toBeNull();
-    // The whole point of the early state: cloning here would fork a thread
-    // whose host is seconds from publishing.
-    expect(
-      screen.queryByRole("button", { name: /^Clone( agent)?$/ }),
-    ).toBeNull();
+    expect(screen.queryByRole("button", { name: "Change host" })).toBeNull();
   });
 
-  it("falls to the unreachable banner WITH Clone once the budget elapses", async () => {
+  it("falls to the unreachable banner WITH Change host once the budget elapses", async () => {
     renderChatTile();
     await settleEpicSession();
     expect(
@@ -303,7 +288,7 @@ describe("S2 — host-starting is bounded, and Clone arrives AT the deadline", (
     ).not.toBeNull();
     // The affordance that was withheld forever.
     expect(
-      screen.queryByRole("button", { name: /^Clone( agent)?$/ }),
+      screen.queryByRole("button", { name: "Change host" }),
     ).not.toBeNull();
   });
 });
@@ -354,12 +339,12 @@ describe("S2 — the body under the strip", () => {
  * The offline strip follows the lease as well as the directory (the user
  * report: a remote host that went off sat behind a body saying it was offline
  * while nothing above it offered a way to continue). A dead-offline lease
- * mounts the Clone banner while the directory still says the host is
+ * mounts the Change host banner while the directory still says the host is
  * reachable, or has not answered yet; any other lease leaves the live tile
  * alone. The real reachability hook, lease hook and tile run; only the
  * directory list and the lease store are driven.
  */
-describe("a dead-offline lease draws the Clone banner over a directory that has not caught up", () => {
+describe("a dead-offline lease draws the Change host banner over a directory that has not caught up", () => {
   const bannerTestId = `chat-dead-tile-${CHAT_ARTIFACT.id}`;
 
   const remoteEntry: HostDirectoryEntry = {
@@ -388,7 +373,7 @@ describe("a dead-offline lease draws the Clone banner over a directory that has 
     useSelectionAuthorityStore.setState({ attached: true, leases: [lease] });
   }
 
-  it("mounts the banner and its Clone button while the directory says reachable", async () => {
+  it("mounts the banner and its Change host button while the directory says reachable", async () => {
     directoryState.data = [remoteEntry];
     publishLease(DEAD_OFFLINE);
     renderChatTile();
@@ -396,14 +381,14 @@ describe("a dead-offline lease draws the Clone banner over a directory that has 
 
     const banner = screen.getByTestId(bannerTestId);
     expect(banner.textContent).toContain(
-      'Clone this agent to continue while "Office Mac" is offline; the original stays there.',
+      'Continue this agent on another computer while "Office Mac" is offline.',
     );
-    expect(screen.getByRole("button", { name: "Clone" })).not.toBeNull();
+    expect(screen.getByRole("button", { name: "Change host" })).not.toBeNull();
     // The body above the strip points at the button the strip draws.
     expect(
       screen.getByTestId(`chat-tile-pre-content-${CHAT_ARTIFACT.id}`)
         .textContent,
-    ).toContain('Open Traycer on "Office Mac", or continue here as a new bot.');
+    ).toContain('Open Traycer on "Office Mac", or change host.');
     expect(
       screen.getByTestId(`chat-tile-pre-content-${CHAT_ARTIFACT.id}`)
         .textContent,
@@ -418,11 +403,9 @@ describe("a dead-offline lease draws the Clone banner over a directory that has 
     await settleEpicSession();
 
     const banner = screen.getByTestId(bannerTestId);
-    expect(banner.textContent).toContain(
-      "while the host is offline; the original stays there.",
-    );
+    expect(banner.textContent).toContain("while the host is offline.");
     expect(banner.textContent).not.toContain(CHAT_ARTIFACT.hostId);
-    expect(screen.getByRole("button", { name: "Clone" })).not.toBeNull();
+    expect(screen.getByRole("button", { name: "Change host" })).not.toBeNull();
   });
 
   it("names the host as the host, not its id, when the directory entry has no label", async () => {
@@ -432,9 +415,7 @@ describe("a dead-offline lease draws the Clone banner over a directory that has 
     await settleEpicSession();
 
     const banner = screen.getByTestId(bannerTestId);
-    expect(banner.textContent).toContain(
-      "while the host is offline; the original stays there.",
-    );
+    expect(banner.textContent).toContain("while the host is offline.");
     expect(banner.textContent).not.toContain(CHAT_ARTIFACT.hostId);
     const body = screen.getByTestId(
       `chat-tile-pre-content-${CHAT_ARTIFACT.id}`,
@@ -443,7 +424,7 @@ describe("a dead-offline lease draws the Clone banner over a directory that has 
     expect(body.textContent).not.toContain(CHAT_ARTIFACT.hostId);
   });
 
-  it("offers Clone in the banner and the body for an editor", async () => {
+  it("offers Change host in the banner and the body for an editor", async () => {
     epicHarness.install(null, "editor");
     directoryState.data = [remoteEntry];
     publishLease(DEAD_OFFLINE);
@@ -451,11 +432,11 @@ describe("a dead-offline lease draws the Clone banner over a directory that has 
     await settleEpicSession();
 
     expect(screen.getByTestId(bannerTestId)).not.toBeNull();
-    expect(screen.getByRole("button", { name: "Clone" })).not.toBeNull();
+    expect(screen.getByRole("button", { name: "Change host" })).not.toBeNull();
     expect(
       screen.getByTestId(`chat-tile-pre-content-${CHAT_ARTIFACT.id}`)
         .textContent,
-    ).toContain("or continue here as a new bot.");
+    ).toContain("or change host.");
   });
 
   it("draws no banner for a ready lease on a reachable host", async () => {
@@ -465,9 +446,7 @@ describe("a dead-offline lease draws the Clone banner over a directory that has 
     await settleEpicSession();
 
     expect(screen.queryByTestId(bannerTestId)).toBeNull();
-    expect(
-      screen.queryByRole("button", { name: /^Clone( agent)?$/ }),
-    ).toBeNull();
+    expect(screen.queryByRole("button", { name: "Change host" })).toBeNull();
   });
 
   it("draws no banner for a removed host the directory still lists", async () => {
@@ -477,9 +456,7 @@ describe("a dead-offline lease draws the Clone banner over a directory that has 
     await settleEpicSession();
 
     expect(screen.queryByTestId(bannerTestId)).toBeNull();
-    expect(
-      screen.queryByRole("button", { name: /^Clone( agent)?$/ }),
-    ).toBeNull();
+    expect(screen.queryByRole("button", { name: "Change host" })).toBeNull();
   });
 
   it("draws no banner while a live session to the host is ready, whatever the lease says", async () => {
@@ -490,8 +467,6 @@ describe("a dead-offline lease draws the Clone banner over a directory that has 
     await settleEpicSession();
 
     expect(screen.queryByTestId(bannerTestId)).toBeNull();
-    expect(
-      screen.queryByRole("button", { name: /^Clone( agent)?$/ }),
-    ).toBeNull();
+    expect(screen.queryByRole("button", { name: "Change host" })).toBeNull();
   });
 });

@@ -331,14 +331,19 @@ export function TabStrip(props: TabStripProps) {
   // `indicatorState` only ever answers about the rows its own host holds: the
   // active-host read left host B's `pendingFork` permanently dark and could
   // light a tab from an unrelated chat on A that shares its host-minted id.
+  const sessionReady = useMaybeOpenEpicHandle() !== null;
   const indicatorScopes = useMemo(
     () =>
-      chatIndicatorHostScopes(
-        tabs.flatMap((tab) =>
-          tab.type === "chat" ? [{ hostId: tab.hostId, chatId: tab.id }] : [],
-        ),
-      ),
-    [tabs],
+      sessionReady
+        ? chatIndicatorHostScopes(
+            tabs.flatMap((tab) =>
+              tab.type === "chat"
+                ? [{ hostId: tab.hostId, chatId: tab.id }]
+                : [],
+            ),
+          )
+        : [],
+    [sessionReady, tabs],
   );
   // Every chat tab on this strip belongs to the strip's epic; naming the owner lets each host layer ask for its exact
   // `home: local` partition in mixed mode instead of the pendingFork-only
@@ -549,8 +554,8 @@ function shortenedTitleClass(
 /**
  * A tab's icon in the canvas strip and wherever a tile is listed by its tab's
  * icon. A chat tab wears what {@link TaskChatTabIcon} decides: a bot its
- * mascot, a thread the thread mark, an agent the worker mark over its status;
- * anything else the tab kind's icon.
+ * mascot with its state on the corner, a thread the thread mark, an agent the
+ * worker mark over its status; anything else the tab kind's icon.
  */
 export function TabItemIcon(props: {
   readonly epicId: string;
@@ -570,6 +575,7 @@ export function TabItemIcon(props: {
   if (chat === null) return icon;
   return (
     <TaskChatTabIcon
+      epicId={props.epicId}
       tab={chat}
       worker={
         <WorkerTabIcon
@@ -579,6 +585,7 @@ export function TabItemIcon(props: {
         />
       }
       fallback={icon}
+      botStateTile={props.tab.type === "chat" ? props.tab : null}
     />
   );
 }

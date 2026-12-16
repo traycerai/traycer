@@ -1,4 +1,5 @@
 import { setEpicDraftHeld } from "@/lib/epics/epic-draft-guard";
+import { retireNewTaskOpening } from "@/stores/epics/initial-chat-handoff-store";
 import {
   createReturnPauseLifecycle,
   type ReturnPauseHost,
@@ -1573,6 +1574,7 @@ function createEpicSessionController(): EpicSessionController {
 
   /** The last tab left: release the session and forget the entry. */
   function leave(entry: ControllerEntry): void {
+    retireNewTaskOpening(entry.epicId);
     entries.delete(entry.epicId);
     detachWriteThroughs(entry);
     stopUnservedLifts(entry);

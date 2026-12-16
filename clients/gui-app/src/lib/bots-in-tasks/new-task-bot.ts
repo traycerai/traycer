@@ -17,6 +17,7 @@ import { sessionKeyOf } from "@traycer-clients/shared/replica-runtime";
 interface NewTaskBot {
   readonly epicId: string;
   readonly chatId: string;
+  readonly createdAt: number;
 }
 
 /** The most notes kept; the oldest goes first. */
@@ -58,7 +59,7 @@ export function noteNewTaskBot(
 ): void {
   const key = keyOf(hostId, epicId, chatId);
   if (pending.has(key)) return;
-  pending.set(key, { epicId, chatId });
+  pending.set(key, { epicId, chatId, createdAt: Date.now() });
   const keys = keysByEpic.get(epicId) ?? new Map<string, string>();
   keys.set(key, hostId);
   keysByEpic.set(epicId, keys);
@@ -122,6 +123,21 @@ function subscribe(listener: () => void): () => void {
   return () => {
     listeners.delete(listener);
   };
+}
+
+/** A successful create can outlive its message handoff before the bot is listed. */
+export function useUnlistedTaskBot(
+  hostId: string | null,
+  epicId: string,
+): NewTaskBot | null {
+  return useSyncExternalStore(subscribe, () => {
+    const keys = keysByEpic.get(epicId);
+    if (keys === undefined || hostId === null) return null;
+    for (const [key, host] of keys) {
+      if (host === hostId) return pending.get(key) ?? null;
+    }
+    return null;
+  });
 }
 
 /** Changes whenever a first chat is noted or retired, for readers to re-read. */

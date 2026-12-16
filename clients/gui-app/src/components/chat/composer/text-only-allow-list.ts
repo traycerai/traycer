@@ -1,0 +1,119 @@
+import {
+  useLayoutEffect,
+  type HTMLAttributes,
+  type RefObject,
+  type SyntheticEvent,
+} from "react";
+
+/**
+ * All that responds in a box that takes text only: its editor, and the
+ * button that queues what the editor holds.
+ */
+const RESPONDS = "[data-composer-editor], [data-queues-follow-up]";
+
+export type TextOnlyAllowListProps = Pick<
+  HTMLAttributes<HTMLElement>,
+  | "onPointerDownCapture"
+  | "onMouseDownCapture"
+  | "onTouchStartCapture"
+  | "onClickCapture"
+  | "onDoubleClickCapture"
+  | "onAuxClickCapture"
+  | "onContextMenuCapture"
+  | "onDragStartCapture"
+  | "onKeyDownCapture"
+  | "onKeyUpCapture"
+>;
+
+/**
+ * While `on`, nothing in the box (`box`, and the banners it draws above
+ * itself in `banners`) responds but its editor and the button that queues a
+ * follow-up. Every other element there is inert, one drawn later included,
+ * and a press, click or key aimed at what holds those two is stopped before
+ * anything there hears it: the returned handlers go on `box`.
+ */
+export function useTextOnlyAllowList(
+  on: boolean,
+  box: RefObject<HTMLElement | null>,
+  banners: HTMLElement | null,
+): TextOnlyAllowListProps {
+  useLayoutEffect(() => {
+    if (!on) return;
+    const roots = [box.current, banners].filter((root) => root !== null);
+    let inert = new Set<Element>();
+    const apply = (): void => {
+      const next = new Set<Element>();
+      for (const root of roots) collectInert(root, inert, next);
+      for (const element of inert)
+        if (!next.has(element)) element.removeAttribute("inert");
+      for (const element of next)
+        if (!inert.has(element)) element.setAttribute("inert", "");
+      inert = next;
+    };
+    apply();
+    const observer = new MutationObserver((records) => {
+      if (records.some((record) => !insideResponder(record.target))) apply();
+    });
+    for (const root of roots)
+      observer.observe(root, { childList: true, subtree: true });
+    return () => {
+      observer.disconnect();
+      for (const element of inert) element.removeAttribute("inert");
+    };
+  }, [banners, box, on]);
+  return on ? STOP_OUTSIDE_RESPONDERS : ALLOW_ALL;
+}
+
+/**
+ * Adds to `into` the elements under `element` that hold nothing that
+ * responds, at the highest level each is found. One made inert by its own
+ * owner is left to that owner.
+ */
+function collectInert(
+  element: Element,
+  ours: ReadonlySet<Element>,
+  into: Set<Element>,
+): void {
+  if (element.matches(RESPONDS)) return;
+  if (element.querySelector(RESPONDS) === null) {
+    if (ours.has(element) || !element.hasAttribute("inert")) into.add(element);
+    return;
+  }
+  for (const child of element.children) collectInert(child, ours, into);
+}
+
+/** A change inside the editor or the queue button moves nothing around them. */
+function insideResponder(node: Node): boolean {
+  const element = node instanceof Element ? node : node.parentElement;
+  return (element?.closest(RESPONDS) ?? null) !== null;
+}
+
+function aimedAtResponder(event: SyntheticEvent): boolean {
+  return (
+    event.target instanceof Element && event.target.closest(RESPONDS) !== null
+  );
+}
+
+function refuse(event: SyntheticEvent): void {
+  if (aimedAtResponder(event)) return;
+  event.stopPropagation();
+  event.preventDefault();
+}
+
+const STOP_OUTSIDE_RESPONDERS: TextOnlyAllowListProps = {
+  onPointerDownCapture: refuse,
+  onMouseDownCapture: refuse,
+  // Listened to passively, so only stopped.
+  onTouchStartCapture: (event) => {
+    if (!aimedAtResponder(event)) event.stopPropagation();
+  },
+  onClickCapture: refuse,
+  onDoubleClickCapture: refuse,
+  onAuxClickCapture: refuse,
+  onContextMenuCapture: refuse,
+  onDragStartCapture: refuse,
+  onKeyDownCapture: refuse,
+  onKeyUpCapture: refuse,
+};
+
+const ALLOW_ALL: TextOnlyAllowListProps = {};

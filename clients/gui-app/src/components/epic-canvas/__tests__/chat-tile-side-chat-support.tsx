@@ -164,6 +164,8 @@ export function mountComposer(content: JsonContent) {
     useChatComposerSubmit({
       taskId: EPIC_ID,
       draftAddress: address,
+      draftStored: true,
+      textOnly: false,
       editorRef,
       pickerStore: createComposerPickerStore(),
       toolbarStore: createComposerToolbarStore({

@@ -139,10 +139,12 @@ function ComposerSendButtonImpl(props: ComposerSendButtonProps) {
     ) : (
       <StopButton
         activeTurnStatus={activeTurnStatus}
-        disabled={(phone && stopHeldNow) || stopDisabled || onStopTurn === null}
-        onPress={() => {
-          onStopTurn?.();
-        }}
+        disabled={
+          (phone && stopHeldNow) ||
+          stopDisabled ||
+          activeTurnStatus === "stopping"
+        }
+        onPress={onStopTurn}
         touchSlop={touchSlop}
       />
     );
@@ -220,7 +222,11 @@ function SendButton(props: SendButtonProps) {
     >
       {/* The send/stop control is non-editable chrome and dims while a
           layout session is live (4.2). */}
-      <span data-layout-passive className="inline-flex">
+      <span
+        data-layout-passive
+        data-queues-follow-up={queueing ? "" : undefined}
+        className="inline-flex"
+      >
         <Button
           type="button"
           size="icon"
@@ -255,7 +261,8 @@ function SendButton(props: SendButtonProps) {
 interface StopButtonProps {
   activeTurnStatus: ChatActiveTurn["status"];
   disabled: boolean;
-  onPress: () => void;
+  /** None while nothing here can stop the turn: drawn as it is, and inert. */
+  onPress: (() => void) | null;
   /** Widen the hit area to 44px - only where the row leaves room for it. */
   touchSlop: boolean;
 }
@@ -263,7 +270,9 @@ interface StopButtonProps {
 function StopButton(props: StopButtonProps) {
   const { activeTurnStatus, disabled, onPress, touchSlop } = props;
   const label = activeTurnStatus === "stopping" ? "Stopping" : "Stop";
-  const press = usePressGuard(!disabled, onPress);
+  const press = usePressGuard(!disabled && onPress !== null, () => {
+    onPress?.();
+  });
   return (
     <TooltipWrapper
       label="Stop assistant turn"
@@ -271,7 +280,11 @@ function StopButton(props: StopButtonProps) {
       sideOffset={undefined}
       align={undefined}
     >
-      <span data-layout-passive className="inline-flex">
+      <span
+        data-layout-passive
+        className="inline-flex"
+        inert={onPress === null}
+      >
         <Button
           type="button"
           size="icon"

@@ -10,7 +10,6 @@ import {
   recordNegotiatedHostManifest,
   resetNegotiatedManifests,
 } from "@traycer-clients/shared/host-transport/negotiated-manifest-registry";
-import { LAST_BOT_REASON } from "@/lib/task-bots/bot-delete-guard";
 import { __getOpenEpicRegistryForTests } from "@/lib/registries/epic-session-registry";
 import { useBotSettingsDialogStore } from "@/components/task-bots/bot-settings-dialog-store";
 import {
@@ -244,7 +243,7 @@ describe("a bot row's three-dot and right-click menu", () => {
     expect(startFreshThreadSpy).toHaveBeenCalledWith(EPIC_ID, "a");
   });
 
-  it("keeps Archive and Delete enabled on the task's only bot and blocks inside each confirm with the last-bot reason", async () => {
+  it("offers Archive and Delete in the confirms of the task's only bot", async () => {
     mountBotsList([bot("a", 20)]);
     const user = userEvent.setup();
 
@@ -256,12 +255,10 @@ describe("a bot row's three-dot and right-click menu", () => {
 
     await user.click(archive);
     const archiveDialog = await screen.findByRole("dialog");
-    expect(within(archiveDialog).getByText(LAST_BOT_REASON)).not.toBeNull();
-    expect(
-      within(archiveDialog)
-        .getByRole("button", { name: "Archive" })
-        .hasAttribute("disabled"),
-    ).toBe(true);
+    const archiveConfirm = within(archiveDialog).getByRole("button", {
+      name: "Archive",
+    });
+    expect(archiveConfirm.hasAttribute("disabled")).toBe(false);
     await user.click(
       within(archiveDialog).getByRole("button", { name: "Cancel" }),
     );
@@ -269,12 +266,10 @@ describe("a bot row's three-dot and right-click menu", () => {
     await openMore("a");
     await user.click(await screen.findByTestId("task-panel-bot-delete-a"));
     const deleteDialog = await screen.findByRole("dialog");
-    expect(within(deleteDialog).getByText(LAST_BOT_REASON)).not.toBeNull();
-    expect(
-      within(deleteDialog)
-        .getByRole("button", { name: "Delete" })
-        .hasAttribute("disabled"),
-    ).toBe(true);
+    const deleteConfirm = within(deleteDialog).getByRole("button", {
+      name: "Delete",
+    });
+    expect(deleteConfirm.hasAttribute("disabled")).toBe(false);
   });
 
   it.each([
