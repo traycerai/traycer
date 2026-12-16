@@ -387,7 +387,6 @@ function Harness(props: {
           },
     memoryHostId: MEMORY_HOST,
     hosts: props.hosts,
-    forkOnNew: null,
   });
   useEffect(() => {
     latest = result;
@@ -414,7 +413,6 @@ function StagingPickerHarness(props: {
     },
     memoryHostId: MEMORY_HOST,
     hosts: props.hosts,
-    forkOnNew: null,
   });
   useEffect(() => {
     latest = result;
@@ -467,7 +465,6 @@ function ConsequencesHarness(props: {
     },
     memoryHostId: MEMORY_HOST,
     hosts: props.hosts,
-    forkOnNew: null,
   });
   useEffect(() => {
     latest = result;
@@ -1895,7 +1892,6 @@ describe("useSandboxStaging In this task", () => {
         surface: { surfaceKey: SURFACE, task, openTerminalInstead: null },
         memoryHostId: MEMORY_HOST,
         hosts: [LAPTOP, AWAKE, burst, automations, teammates],
-        forkOnNew: null,
       });
       useEffect(() => {
         latest = result;
@@ -2364,7 +2360,6 @@ describe("useSandboxStaging In this task, agent sandboxes the task's hosts omit"
       },
       memoryHostId: MEMORY_HOST,
       hosts: props.hosts,
-      forkOnNew: null,
     });
     useEffect(() => {
       latest = result;
