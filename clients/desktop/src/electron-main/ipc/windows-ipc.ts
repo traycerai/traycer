@@ -220,6 +220,20 @@ async function openEpicInNewWindow(
   title: string,
   tabId: string,
 ): Promise<OpenEpicInNewWindowResult> {
+  const sourceSnapshot =
+    bridge.perWindowState.landingProjection(sourceWindowId);
+  const { landingAdmissionId } = sourceSnapshot;
+  const current = bridge.perWindowState.landingMoveLifetime(
+    sourceWindowId,
+    landingAdmissionId,
+  );
+  const sourceTab = sourceSnapshot.epicTabs.find((tab) => tab.id === tabId);
+  if (
+    !current() ||
+    (bridge.perWindowState.requiresLandingAdmission() &&
+      sourceTab?.epicId !== epicId)
+  )
+    return { result: "queued-discard", windowId: "" };
   const currentOwner = bridge.ownership.getOwner(tabId);
   if (currentOwner !== null && currentOwner !== sourceWindowId) {
     if (bridge.windowRegistry.focusById(currentOwner)) {
@@ -228,8 +242,6 @@ async function openEpicInNewWindow(
     bridge.ownership.release(tabId, currentOwner);
   }
 
-  const sourceSnapshot = bridge.perWindowState.get(sourceWindowId);
-  const sourceTab = sourceSnapshot.epicTabs.find((tab) => tab.id === tabId);
   const movedTabId = sourceTab?.id ?? tabId;
   const destinationTab: PerWindowEpicViewTab = {
     id: movedTabId,
@@ -254,12 +266,14 @@ async function openEpicInNewWindow(
       : sourceActiveTabId;
 
   const destination = { windowId: null as string | null };
+  const route = buildEpicInitialRoute(epicId, movedTabId);
   let destinationWindowId: string;
   try {
     destinationWindowId = await bridge.windowRegistry.create({
-      initialRoute: buildEpicInitialRoute(epicId, movedTabId),
+      initialRoute: landingAdmissionId === undefined ? route : null,
       beforeLoad: (windowId) => {
         destination.windowId = windowId;
+        if (!current()) return;
         if (currentOwner === sourceWindowId) {
           bridge.ownership.transfer(movedTabId, sourceWindowId, windowId);
         } else {
@@ -273,6 +287,9 @@ async function openEpicInNewWindow(
         void Promise.resolve()
           .then(() =>
             bridge.perWindowState.update(windowId, {
+              seedFrom: sourceWindowId,
+              landingAdmissionId,
+              activeRoute: landingAdmissionId === undefined ? null : route,
               epicTabs: [destinationTab],
               activeTabId: movedTabId,
               tabStripLayout: null,
@@ -296,6 +313,7 @@ async function openEpicInNewWindow(
       },
     });
   } catch (err) {
+    if (!current()) throw err;
     await rollbackFailedEpicMove(
       bridge,
       movedTabId,
@@ -306,12 +324,14 @@ async function openEpicInNewWindow(
     throw err;
   }
 
+  if (!current()) return { result: "queued-discard", windowId: "" };
   // Deferred for the same reason as the destination write above: the move has
   // already succeeded here, so a synchronous throw from a synchronous `update`
   // implementation must not reject the completed move.
   void Promise.resolve()
     .then(() =>
       bridge.perWindowState.update(sourceWindowId, {
+        landingAdmissionId,
         epicTabs: remainingTabs,
         activeTabId: nextSourceActiveTabId,
         canvasByTabId: { [movedTabId]: null },

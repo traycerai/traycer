@@ -436,12 +436,11 @@ export class PerWindowState {
         this.store?.getWindowSnapshots()[windowId] ??
         previous ??
         createEmptyPerWindowSnapshot();
-      const neutral = neutralLandingSnapshot(current);
       const snapshot = {
-        ...neutral,
+        ...createEmptyPerWindowSnapshot(),
         revision: Math.max(
           (previous?.revision ?? 0) + 1,
-          neutral.revision ?? 0,
+          current.revision ?? 0,
         ),
       };
       this.snapshots.set(windowId, snapshot);
@@ -638,7 +637,7 @@ export class PerWindowState {
     const snapshot = this.servedLandingSnapshot(windowId);
     return this.isLandingBound(windowId)
       ? snapshot
-      : neutralLandingSnapshot(snapshot);
+      : { ...createEmptyPerWindowSnapshot(), revision: snapshot.revision ?? 0 };
   }
 
   /** Whether main keeps no tab for the window, drafts withheld from it included. */
@@ -733,6 +732,7 @@ export class PerWindowState {
     const cleared: Record<string, PerWindowSnapshot> = {};
     for (const [windowId, snapshot] of this.snapshots) {
       if (
+        this.accounts === null &&
         snapshot.landingDrafts.length === 0 &&
         snapshot.activeLandingDraftId === null &&
         (snapshot.landingPlacements?.length ?? 0) === 0 &&
@@ -740,7 +740,9 @@ export class PerWindowState {
       )
         continue;
       const next = {
-        ...neutralLandingSnapshot(snapshot),
+        ...(this.accounts === null
+          ? neutralLandingSnapshot(snapshot)
+          : createEmptyPerWindowSnapshot()),
         revision: (snapshot.revision ?? 0) + 1,
       };
       cleared[windowId] = next;
@@ -919,52 +921,27 @@ export class PerWindowState {
 
   update(
     windowId: string,
-    patch: PerWindowStatePatch,
+    // Only main seeds a new window before its renderer has loaded.
+    patch: PerWindowStatePatch & { readonly seedFrom?: string },
   ): Promise<PerWindowStateUpdateAcknowledgement> {
-    const binding = this.landingBindings.get(windowId);
-    const allowed =
-      this.accounts === null ||
-      (binding !== undefined &&
-        this.isLandingBound(windowId) &&
-        patch.landingAdmissionId !== undefined &&
-        this.accounts.canWrite(
-          windowId,
-          binding.accountId,
-          patch.landingAdmissionId,
-        ));
+    const currentAdmission = this.landingMoveLifetime(
+      patch.seedFrom ?? windowId,
+      patch.landingAdmissionId,
+    );
     const offeredLayout =
       this.accounts !== null && "tabStripLayout" in patch
         ? projectLandingLayout(patch.tabStripLayout ?? null)
         : null;
     const draftRoute = patch.activeRoute?.startsWith("/draft/") === true;
-    let landingRejected =
-      !allowed &&
-      ("landingDrafts" in patch ||
-        "landingDraftEdits" in patch ||
-        "landingLineageEdits" in patch ||
-        "activeLandingDraftId" in patch ||
-        draftRoute ||
-        offeredLayout?.hasDraft === true);
-    if (!allowed) {
-      const {
-        landingDrafts: _rows,
-        landingDraftEdits: _edits,
-        landingLineageEdits: _lineage,
-        activeLandingDraftId: _active,
-        ...neutral
-      } = patch;
-      if (landingRejected && this.isLandingBound(windowId)) {
-        const {
-          activeRoute: _route,
-          tabStripLayout: _layout,
-          ...safe
-        } = neutral;
-        patch = safe;
-      } else if (draftRoute) {
-        const { activeRoute: _route, ...withoutRoute } = neutral;
-        patch = withoutRoute;
-      } else patch = neutral;
-    }
+    // Empty probes still wait for durability. Every field a renderer can
+    // change belongs to the admission under which it captured the patch.
+    if (!currentAdmission() && Object.keys(patch).length > 0)
+      return Promise.resolve({
+        capabilities: this.capabilities(),
+        revision: this.get(windowId).revision ?? 0,
+        landingRejected: true,
+      });
+    let landingRejected = false;
     const authoritative = this.mountedSnapshot(windowId);
     const publishedRevision = this.snapshots.get(windowId)?.revision ?? 0;
     const stored =
@@ -1057,11 +1034,10 @@ export class PerWindowState {
         : null,
       tabStripLayout,
       ...(this.accounts !== null &&
-      ((allowed && offeredLayout !== null) ||
-        current.landingPlacements !== undefined)
+      (offeredLayout !== null || current.landingPlacements !== undefined)
         ? {
             landingPlacements:
-              allowed && offeredLayout !== null
+              offeredLayout !== null
                 ? offeredLayout.placements
                 : (current.landingPlacements ?? []),
           }
@@ -1076,11 +1052,9 @@ export class PerWindowState {
           }
         : {}),
       activeRoute:
-        !allowed && current.activeRoute?.startsWith("/draft/") === true
-          ? current.activeRoute
-          : "activeRoute" in patch
-            ? (patch.activeRoute ?? null)
-            : current.activeRoute,
+        "activeRoute" in patch
+          ? (patch.activeRoute ?? null)
+          : current.activeRoute,
     };
     const selected = clearClosedLandingSelection(
       this.reconcileLandingSnapshot(proposed, "store"),
@@ -1134,16 +1108,8 @@ export class PerWindowState {
       null,
     );
     return durableWrite.then(() => {
-      // A neutral-only update still publishes; a binding change during the
-      // write invalidates the update for this window.
-      const bound = this.landingBindings.get(windowId);
-      if (
-        this.accounts !== null &&
-        ((allowed && !this.isLandingBound(windowId)) ||
-          bound?.writeAdmissionId !== binding?.writeAdmissionId ||
-          bound?.accountId !== binding?.accountId ||
-          bound?.windowLifetime !== binding?.windowLifetime)
-      )
+      // The destination receives its seed when it binds.
+      if (!currentAdmission() || !this.isLandingBound(windowId))
         return acknowledgement;
       this.publishWindowUpdate(windowId, restoredDraftIds);
       for (const [owner, draftIds] of upgrades)

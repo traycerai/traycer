@@ -90,6 +90,7 @@ import type { DesktopPerWindowProjectionBridge } from "@/lib/windows/per-window-
 import {
   basePersistOptions,
   CURRENT_PERSIST_VERSION,
+  landingDraftKey,
   persistKey,
   STORE_KEYS,
 } from "@/lib/persist";
@@ -581,6 +582,7 @@ interface LandingDraftStoreState {
 }
 
 export const LANDING_DRAFT_PERSIST_KEY = persistKey(STORE_KEYS.landingDraft);
+let browserOwner = useAuthStore.getState().contextMetadata?.userId ?? null;
 const MAX_DRAFT_WORKSPACE_FOLDERS = 50;
 
 let projectedLandingLineage: LandingDraftLineage = {};
@@ -828,12 +830,24 @@ function joinDeviceOnlyDrafts(
   });
 }
 
+function ownsBrowserBucket(name: string): boolean {
+  return (
+    localPersistenceEnabled &&
+    !applyingDesktopProjection &&
+    browserOwner !== null &&
+    name === landingDraftKey(browserOwner) &&
+    !accountPreferencesServedByMainProcess()
+  );
+}
+
 const landingDraftStorage: StateStorage = {
   getItem: (name) =>
-    joinDeviceOnlyDrafts(
-      window.localStorage.getItem(name),
-      window.localStorage.getItem(deviceOnlyDraftsKey(name)),
-    ),
+    ownsBrowserBucket(name)
+      ? joinDeviceOnlyDrafts(
+          window.localStorage.getItem(name),
+          window.localStorage.getItem(deviceOnlyDraftsKey(name)),
+        )
+      : null,
   // Ordered to fail toward privacy and toward keeping text. Device-only rows
   // are written to their own key FIRST, and only then the shared key without
   // them: a failed private write leaves both keys as they were, so nothing
@@ -845,7 +859,7 @@ const landingDraftStorage: StateStorage = {
   // private. A row leaves the private key only as its task lands, and that
   // landing deletes the row next.
   setItem: (name, value) => {
-    if (!localPersistenceEnabled) return;
+    if (!ownsBrowserBucket(name)) return;
     const { shared, deviceOnly } = splitDeviceOnlyDrafts(value);
     if (deviceOnly !== null) {
       window.localStorage.setItem(deviceOnlyDraftsKey(name), deviceOnly);
@@ -856,6 +870,7 @@ const landingDraftStorage: StateStorage = {
     window.localStorage.removeItem(deviceOnlyDraftsKey(name));
   },
   removeItem: (name) => {
+    if (!ownsBrowserBucket(name)) return;
     window.localStorage.removeItem(name);
     window.localStorage.removeItem(deviceOnlyDraftsKey(name));
   },
@@ -3045,7 +3060,7 @@ export const useLandingDraftStore = createKeepingOneOpenDraft(
       },
     }),
     {
-      ...basePersistOptions(LANDING_DRAFT_PERSIST_KEY),
+      ...basePersistOptions(landingDraftKey(browserOwner)),
       storage: createJSONStorage(() => landingDraftStorage),
       // Serialization boundary [Mechanism A]: persisted landing drafts NEVER
       // carry base64. The in-memory `drafts` array is canonical and DOES hold a
@@ -3409,26 +3424,27 @@ useLandingDraftStore.subscribe((state, previous) => {
   projectLandingDraftsToDesktop(state, previous);
 });
 
-// Which drafts are shown follows the signed-in account
-// (`landingDraftShownNow`): another account re-reads every draft, and the
-// Start Page lets go of an active draft it no longer shows.
-let shownToUserId = useAuthStore.getState().profile?.userId ?? null;
+// Browser storage and Zustand hydration are synchronous. Drain the old editor
+// against its own key, then reset without publishing an empty incoming bucket.
 useAuthStore.subscribe((auth) => {
-  const userId = auth.profile?.userId ?? null;
-  if (userId === shownToUserId) return;
-  shownToUserId = userId;
-  useLandingDraftStore.setState((state) => {
-    const active = state.drafts.find(
-      (draft) => draft.id === state.activeDraftId,
-    );
-    return {
-      drafts: [...state.drafts],
-      activeDraftId:
-        active !== undefined && !landingDraftIntroShown(active.intro, userId)
-          ? null
-          : state.activeDraftId,
-    };
-  });
+  const next = auth.contextMetadata?.userId ?? null;
+  if (
+    next === browserOwner ||
+    !localPersistenceEnabled ||
+    accountPreferencesServedByMainProcess()
+  )
+    return;
+  try {
+    draftRuntimeRegistry.teardown();
+  } catch (error) {
+    appLogger.warn("[landing-draft] outgoing editor could not be saved", {
+      error: describeLogError(error),
+    });
+  }
+  resetLandingDraftsForAccountChange();
+  browserOwner = next;
+  useLandingDraftStore.persist.setOptions({ name: landingDraftKey(next) });
+  if (next !== null) void useLandingDraftStore.persist.rehydrate();
 });
 
 // A clear in any window empties this window's landing drafts, and the

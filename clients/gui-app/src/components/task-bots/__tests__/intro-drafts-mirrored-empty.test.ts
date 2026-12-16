@@ -26,6 +26,7 @@ import {
   installTabSyncCoordinator,
 } from "@/lib/tab-sync/tab-sync-coordinator";
 import { useAuthStore } from "@/stores/auth/auth-store";
+import { landingDraftKey } from "@/lib/persist";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
 import { EMPTY_LANDING_DRAFT_CONTENT } from "@/stores/home/landing-draft-content";
 import { draftRuntimeRegistry } from "@/stores/home/draft-runtime-registry";
@@ -34,7 +35,6 @@ import {
   applyLandingHostDocuments,
   collectLandingDirtyWrites,
   isOpenLandingDraft,
-  LANDING_DRAFT_PERSIST_KEY,
   resumableLandingDraftId,
   useLandingDraftStore,
   type LandingDraftTab,
@@ -50,6 +50,7 @@ import {
 } from "../intro-drafts";
 
 const HOST = "host-owner";
+const LANDING_DRAFT_PERSIST_KEY = landingDraftKey("user-1");
 const ADOPTED = "adopted-empty";
 const TEAM_SPEC: IntroDraftSpec = {
   environment: {
@@ -189,7 +190,7 @@ beforeEach(async () => {
   useAuthStore
     .getState()
     .setSignedIn(
-      { userId: "user-1", userName: "U", email: "u@example.com" },
+      { userId: "user-1", userName: "U", email: "" },
       { userId: "user-1", username: "U" },
       [],
     );

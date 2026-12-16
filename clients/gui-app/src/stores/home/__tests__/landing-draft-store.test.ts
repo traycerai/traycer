@@ -6,7 +6,7 @@ import {
   collectUnadoptedLandingDrafts,
   emptyLandingDraftWorkspaceSnapshot,
   EMPTY_LANDING_DRAFT_CONTENT,
-  LANDING_DRAFT_PERSIST_KEY,
+  LANDING_DRAFT_PERSIST_KEY as LEGACY_LANDING_DRAFT_PERSIST_KEY,
   mergeLandingDraftWorkspaceFolders,
   resumableLandingDraftId,
   removeLandingDraftWorkspaceFolder,
@@ -29,6 +29,11 @@ import * as landingImageMove from "@/lib/composer/landing-image-move";
 import type { ChatRunSettings } from "@traycer/protocol/host/agent/gui/subscribe";
 import type { JsonContent } from "@traycer/protocol/common/registry";
 import type { LandingDraftIntro } from "@/stores/home/landing-draft-intro";
+import { landingDraftKey } from "@/lib/persist";
+import { useAuthStore } from "@/stores/auth/auth-store";
+
+const BROWSER_OWNER = "landing-draft-test-owner";
+const LANDING_DRAFT_PERSIST_KEY = landingDraftKey(BROWSER_OWNER);
 
 function textContent(text: string): JsonContent {
   if (text.length === 0) return EMPTY_LANDING_DRAFT_CONTENT;
@@ -320,9 +325,15 @@ describe("removeLandingDraftWorkspaceFolder / setLandingDraftWorkspacePrimary (p
 });
 
 describe("useLandingDraftStore", () => {
-  beforeEach(() => {
+  beforeEach(async () => {
     window.localStorage.clear();
     resetStore();
+    useAuthStore.setState({
+      status: "signed-in",
+      profile: { userId: BROWSER_OWNER, userName: BROWSER_OWNER, email: "" },
+      contextMetadata: { userId: BROWSER_OWNER, username: BROWSER_OWNER },
+    });
+    await useLandingDraftStore.persist.rehydrate();
     // The app-wide host every draft snapshot buckets against (see the note at
     // the top of this file).
     useSelectionAuthorityStore.setState({
@@ -336,6 +347,12 @@ describe("useLandingDraftStore", () => {
     resetStore();
     draftRuntimeRegistry.resetForTesting();
     resetDraftMirrorCoordinatorForTests();
+    useAuthStore.setState({
+      status: "signed-out",
+      profile: null,
+      contextMetadata: null,
+    });
+    window.localStorage.clear();
   });
 
   it("adds a newly released draft without replacing an existing retained draft's local view", () => {
@@ -551,6 +568,109 @@ describe("useLandingDraftStore", () => {
     }
 
     const DEVICE_ONLY_KEY = `${LANDING_DRAFT_PERSIST_KEY}:device-only`;
+
+    it("leaves unscoped legacy drafts and their private half unclaimed", async () => {
+      const row = {
+        id: "legacy-unclaimed",
+        content: TYPED,
+        selection: null,
+        lastTouchedAt: 1,
+        settings: null,
+        workspace: emptyLandingDraftWorkspaceSnapshot(),
+        closed: false,
+      };
+      const legacyShared = JSON.stringify({
+        state: { drafts: [row], activeDraftId: row.id },
+        version: useLandingDraftStore.persist.getOptions().version,
+      });
+      const legacyPrivate = JSON.stringify([
+        { ...row, id: "legacy-private-unclaimed", intro: INTRO },
+      ]);
+      window.localStorage.setItem(
+        LEGACY_LANDING_DRAFT_PERSIST_KEY,
+        legacyShared,
+      );
+      window.localStorage.setItem(
+        `${LEGACY_LANDING_DRAFT_PERSIST_KEY}:device-only`,
+        legacyPrivate,
+      );
+
+      await useLandingDraftStore.persist.rehydrate();
+
+      expect(draftOf(row.id)).toBeUndefined();
+      expect(draftOf("legacy-private-unclaimed")).toBeUndefined();
+      expect(collectUnadoptedLandingDrafts().map(({ id }) => id)).not.toContain(
+        row.id,
+      );
+      expect(
+        window.localStorage.getItem(LEGACY_LANDING_DRAFT_PERSIST_KEY),
+      ).toBe(legacyShared);
+      expect(
+        window.localStorage.getItem(
+          `${LEGACY_LANDING_DRAFT_PERSIST_KEY}:device-only`,
+        ),
+      ).toBe(legacyPrivate);
+    });
+
+    it("restores both owner-scoped draft halves only after returning to their owner", async () => {
+      const id = useLandingDraftStore.getState().createDraft(null);
+      useLandingDraftStore.getState().setDraftIntro(id, INTRO);
+      useLandingDraftStore.getState().setDraftContent(id, TYPED, null);
+      const privateKey = `${LANDING_DRAFT_PERSIST_KEY}:device-only`;
+      expect(storedIds(privateKey)).toEqual([id]);
+
+      useAuthStore.setState({
+        status: "signed-in",
+        profile: {
+          userId: "other-synthetic-owner",
+          userName: "other-synthetic-owner",
+          email: "",
+        },
+        contextMetadata: {
+          userId: "other-synthetic-owner",
+          username: "other-synthetic-owner",
+        },
+      });
+      await useLandingDraftStore.persist.rehydrate();
+      expect(draftOf(id)).toBeUndefined();
+
+      useAuthStore.setState({
+        status: "signed-in",
+        profile: { userId: BROWSER_OWNER, userName: BROWSER_OWNER, email: "" },
+        contextMetadata: { userId: BROWSER_OWNER, username: BROWSER_OWNER },
+      });
+      await useLandingDraftStore.persist.rehydrate();
+      expect(draftOf(id)?.content).toEqual(TYPED);
+      expect(introOf(id)).toEqual(INTRO);
+    });
+
+    it("drains the outgoing editor into its owner bucket before switching", () => {
+      const id = useLandingDraftStore.getState().createDraft(null);
+      const runtime = draftRuntimeRegistry.attach(id);
+      if (runtime === null) throw new Error("expected an editor runtime");
+      runtime.setSnapshot(textContent("last outgoing edit"), null);
+
+      useAuthStore.setState({
+        status: "signed-in",
+        profile: {
+          userId: "other-synthetic-owner",
+          userName: "other-synthetic-owner",
+          email: "",
+        },
+        contextMetadata: {
+          userId: "other-synthetic-owner",
+          username: "other-synthetic-owner",
+        },
+      });
+
+      expect(window.localStorage.getItem(LANDING_DRAFT_PERSIST_KEY)).toContain(
+        "last outgoing edit",
+      );
+      expect(draftOf(id)).toBeUndefined();
+      expect(
+        window.localStorage.getItem(landingDraftKey("other-synthetic-owner")),
+      ).toBeNull();
+    });
 
     function contentOf(draftId: string): JsonContent | undefined {
       return useLandingDraftStore

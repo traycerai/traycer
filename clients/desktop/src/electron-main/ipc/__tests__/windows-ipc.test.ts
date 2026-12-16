@@ -5514,7 +5514,7 @@ describe("locally closed account draft moves", () => {
 });
 
 describe("account-aware per-window reset", () => {
-  it("clears neutral layout through IPC after Clear and rebind while retaining the new account draft", async () => {
+  it("ignores a delayed per-window clear after account Clear and rebind", async () => {
     const directory = await mkdtemp(
       join(tmpdir(), "traycer-account-window-clear-"),
     );
@@ -5605,15 +5605,17 @@ describe("account-aware per-window reset", () => {
         101,
       );
       expect(cleared).toMatchObject({
-        epicTabs: [],
-        activeTabId: null,
-        canvasByTabId: {},
-        tabStripLayout: null,
-        activeRoute: null,
+        epicTabs: [{ id: "neutral-tab", epicId: "epic-after-clear" }],
+        activeTabId: "neutral-tab",
+        canvasByTabId: { "neutral-tab": { layout: "split" } },
+        tabStripLayout: neutralLayout,
+        activeRoute: "/epic/epic-after-clear",
         landingDrafts: [draft],
         activeLandingDraftId: draft.id,
       });
-      expect(cleared).not.toHaveProperty("canvasByTabId.neutral-tab");
+      expect(cleared).toHaveProperty("canvasByTabId", {
+        "neutral-tab": { layout: "split" },
+      });
 
       await windows.snapshots.flush();
       const reopenedStore = new DesktopStateStore({
@@ -5628,14 +5630,16 @@ describe("account-aware per-window reset", () => {
       );
       try {
         expect(reopened.state.get("window-a")).toMatchObject({
-          epicTabs: [],
-          activeTabId: null,
-          tabStripLayout: null,
-          activeRoute: null,
+          epicTabs: [{ id: "neutral-tab", epicId: "epic-after-clear" }],
+          activeTabId: "neutral-tab",
+          tabStripLayout: neutralLayout,
+          activeRoute: "/epic/epic-after-clear",
           landingDrafts: [draft],
           activeLandingDraftId: draft.id,
         });
-        expect(reopened.state.get("window-a").canvasByTabId).toEqual({});
+        expect(reopened.state.get("window-a").canvasByTabId).toEqual({
+          "neutral-tab": { layout: "split" },
+        });
       } finally {
         reopened.dispose();
         await reopenedStore.flush();

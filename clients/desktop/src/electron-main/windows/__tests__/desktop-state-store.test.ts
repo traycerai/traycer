@@ -565,6 +565,64 @@ describe("a window's projection through main to disk", () => {
 });
 
 describe("DesktopStateStore across an account switch", () => {
+  it("keeps legacy tabs unclaimed and restores each admitted account's tabs after a cold reload", async () => {
+    const alice = credentialAccountHash("alice");
+    const bob = credentialAccountHash("bob");
+    const legacy = new DesktopStateStore({ filePath, logger });
+    await legacy.load();
+    await afterBatch(
+      legacy.setWindowSnapshot(
+        "shared",
+        snapshotWithTab("legacy-tab", "Legacy"),
+      ),
+    );
+
+    const mounted = async (hash: string) => {
+      const store = new DesktopStateStore({ filePath, logger });
+      await store.load();
+      store.isolateLanding();
+      const ledger = unreadLedger();
+      ledger.read({ generation: 0, cutoff: 0 });
+      const stop = store.bindClearFence(ledger);
+      await store.mountLandingAccount(
+        hash,
+        () => true,
+        () => true,
+      );
+      return { store, stop };
+    };
+
+    const asAlice = await mounted(alice);
+    expect(asAlice.store.getWindowSnapshots().shared?.epicTabs).toEqual([]);
+    await afterBatch(
+      asAlice.store.setWindowSnapshots(
+        { shared: snapshotWithTab("alice-tab", "Alice") },
+        [],
+        null,
+      ),
+    );
+    await asAlice.store.mountLandingAccount(
+      bob,
+      () => true,
+      () => true,
+    );
+    expect(asAlice.store.getWindowSnapshots().shared?.epicTabs).toEqual([]);
+    asAlice.stop();
+    await asAlice.store.flush();
+
+    const coldBob = await mounted(bob);
+    expect(coldBob.store.getWindowSnapshots().shared?.epicTabs).toEqual([]);
+    coldBob.stop();
+    await coldBob.store.flush();
+
+    const coldAlice = await mounted(alice);
+    expect(coldAlice.store.getWindowSnapshots().shared?.epicTabs).toEqual([
+      { id: "alice-tab", epicId: "epic-a", name: "Alice" },
+    ]);
+    coldAlice.stop();
+    await coldAlice.store.flush();
+  });
+
   it("reopens a window kept for another account's landing draft only for that account", async () => {
     const alice = credentialAccountHash("alice");
     const bob = credentialAccountHash("bob");

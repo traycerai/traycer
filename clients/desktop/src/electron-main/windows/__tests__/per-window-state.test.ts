@@ -2199,25 +2199,19 @@ describe("PerWindowState + EpicWindowOwnership persistence", () => {
     expect(reloaded.getWindowSnapshots()).toEqual({});
   });
 
-  it("publishes a neutral tab change sent without a landing admission", async () => {
+  it("refuses task state sent without the bound landing admission", async () => {
     const { bind, close, windows } = await openReturnWindows(
       join(tempDir, "desktop-windows-neutral.json"),
     );
     try {
       await bind("window-a");
-      const changes: PerWindowStateChange[] = [];
-      windows.on("change", (change) => changes.push(change));
-      await windows.update("window-a", {
+      const before = windows.get("window-a");
+      const result = await windows.update("window-a", {
         epicTabs: [{ id: "tab-a", epicId: "epic-a", name: "Alpha" }],
         activeTabId: "tab-a",
       });
-      expect(changes).toMatchObject([
-        {
-          windowId: "window-a",
-          origin: "update",
-          snapshot: { activeTabId: "tab-a" },
-        },
-      ]);
+      expect(result.landingRejected).toBe(true);
+      expect(windows.get("window-a")).toEqual(before);
     } finally {
       await close();
     }

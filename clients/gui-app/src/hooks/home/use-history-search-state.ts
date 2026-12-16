@@ -18,6 +18,10 @@ import {
   type HistorySearchPatch,
   type HistorySearchState,
 } from "@/lib/history-search";
+import {
+  captureAccountWriteLifetime,
+  accountWriteLifetimeCurrent,
+} from "@/lib/persist/preference-storage";
 import { useHistorySearchStore } from "@/stores/home/history-search-store";
 import { useDefaultHostGateOpen } from "@/components/layout/use-default-host-gate-open";
 import { useIsMobileViewport } from "@/hooks/ui/use-mobile-viewport";
@@ -94,6 +98,7 @@ export function useRouteHistorySearchState(
   const [draft, setDraft] = useState<DraftQueryState | null>(null);
   const routeKey = historySearchKey(routeSearch);
 
+  const queryOwner = useRef(captureAccountWriteLifetime());
   const pendingTimerRef = useRef<number | null>(null);
   const pendingQueryRef = useRef<string | null>(null);
   const latestDraftQueryRef = useRef<string | null>(null);
@@ -165,7 +170,11 @@ export function useRouteHistorySearchState(
       // History entry (a link, Back, Forward) brings its own search, and the
       // draft it replaces is dropped.
       const liveQuery = pendingQueryRef.current ?? latestDraftQueryRef.current;
-      if (liveQuery !== null && !isHistoryPath(event.toLocation.pathname))
+      if (
+        liveQuery !== null &&
+        !isHistoryPath(event.toLocation.pathname) &&
+        accountWriteLifetimeCurrent(queryOwner.current)
+      )
         useHistorySearchStore.getState().update({ query: liveQuery });
       cancelPendingTimer();
       latestDraftQueryRef.current = null;
@@ -303,7 +312,8 @@ export function useRouteHistorySearchState(
     pendingTimerRef.current = null;
     const nextQuery = pendingQueryRef.current;
     pendingQueryRef.current = null;
-    if (nextQuery === null) return;
+    if (nextQuery === null || !accountWriteLifetimeCurrent(queryOwner.current))
+      return;
     dispatchRouteSearch(nextQuery, {
       kind: "patch",
       patch: { query: nextQuery },
@@ -340,6 +350,7 @@ export function useRouteHistorySearchState(
           return;
         }
 
+        queryOwner.current = captureAccountWriteLifetime();
         pendingQueryRef.current = nextQuery;
         latestDraftQueryRef.current = nextQuery;
         setDraft((prev) => ({

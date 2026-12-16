@@ -32,6 +32,7 @@ import {
 } from "@/lib/composer/composer-clipboard";
 import { bytesToBase64 } from "@/lib/composer/image-base64";
 import { collectImageAtoms } from "@/lib/composer/image-atoms";
+import { landingDraftKey } from "@/lib/persist";
 import { imageHashKeys } from "@/lib/composer/landing-image-store";
 import {
   LANDING_IMAGE_BUDGET_BYTES,
@@ -43,10 +44,10 @@ import {
   emptyLandingDraftWorkspaceSnapshot,
   freshLandingMirrorState,
   isOpenLandingDraft,
-  LANDING_DRAFT_PERSIST_KEY,
   setLandingDraftDesktopProjectionBridge,
   useLandingDraftStore,
 } from "@/stores/home/landing-draft-store";
+import { useAuthStore } from "@/stores/auth/auth-store";
 import { putOnlyRequester } from "@/lib/composer/__tests__/file-attachment-fixtures";
 import {
   attachedFileNames,
@@ -66,6 +67,9 @@ import {
 import type { DesktopPerWindowStatePatch } from "@/lib/windows/types";
 import { useSettingsStore } from "@/stores/settings/settings-store";
 import { LandingComposer } from "../landing-composer";
+
+const TEST_OWNER = "paste-lifecycle-test-owner";
+const LANDING_DRAFT_PERSIST_KEY = landingDraftKey(TEST_OWNER);
 
 /** A keyed real composer for every draft that is open, as the tab host mounts them. */
 function OpenDraftsHarness(): ReactElement {
@@ -87,6 +91,24 @@ function OpenDraftsHarness(): ReactElement {
 }
 
 describe("landing paste lifecycle (real draft-runtime registry + keyed LandingComposer)", () => {
+  beforeEach(() => {
+    window.localStorage.clear();
+    useAuthStore.setState({
+      status: "signed-in",
+      profile: { userId: TEST_OWNER, userName: TEST_OWNER, email: "" },
+      contextMetadata: { userId: TEST_OWNER, username: TEST_OWNER },
+    });
+  });
+
+  afterEach(() => {
+    useAuthStore.setState({
+      status: "signed-out",
+      profile: null,
+      contextMetadata: null,
+    });
+    window.localStorage.clear();
+  });
+
   it("keeps the editor on the pool and restores its persisted draft when a computer is ready", async () => {
     const authority = mountTestSelectionAuthority({
       hosts: [

@@ -81,7 +81,6 @@ export function landingDraftIntroShown(
   return (
     intro === undefined ||
     intro.accountId === null ||
-    signedInUserId === null ||
     intro.accountId === signedInUserId
   );
 }

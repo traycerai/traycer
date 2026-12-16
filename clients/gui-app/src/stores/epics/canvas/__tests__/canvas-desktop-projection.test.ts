@@ -327,6 +327,40 @@ describe("buildDesktopProjectionPatch", () => {
       patch.canvasByTabId?.[TAB_ID]?.tilesByInstanceId[node.instanceId],
     ).toMatchObject({ sessionId: "sess-1", tabId: "tab-1" });
   });
+
+  it("resets the store's hidden tabs and canvases on an account change", () => {
+    const store = useEpicCanvasStore.getState();
+    store.openTileInTab(
+      TAB_ID,
+      makeOpenableNodeRef({
+        id: "spec-a",
+        instanceId: "inst-a",
+        type: "spec",
+        name: "A",
+        hostId: "host-1",
+      }),
+    );
+    useEpicCanvasStore.getState().closeTab(TAB_ID);
+    const hidden = useEpicCanvasStore.getState();
+    expect(hidden.openTabOrder).not.toContain(TAB_ID);
+    expect(hidden.tabsById[TAB_ID]).toBeDefined();
+    expect(hidden.canvasByTabId[TAB_ID]).toBeDefined();
+
+    applyEpicCanvasDesktopProjection({
+      ...echoSnapshot(),
+      epicTabs: [],
+      activeTabId: null,
+      canvasByTabId: {},
+      landingAccountChanged: true,
+    });
+
+    const reset = useEpicCanvasStore.getState();
+    expect(reset.tabsById).toEqual({});
+    expect(reset.canvasByTabId).toEqual({});
+    expect(reset.mostRecentTabIdByEpicId).toEqual({});
+    expect(reset.artifactTreeByEpicId).toEqual({});
+    expect(reset.closedTilePayloadsByTabId).toEqual({});
+  });
 });
 
 describe("projecting a task that is permanently removed while its header is closed", () => {

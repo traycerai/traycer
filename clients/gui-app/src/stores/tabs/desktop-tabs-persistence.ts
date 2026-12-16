@@ -916,6 +916,16 @@ function createDesktopTabsPersistenceController(
 
   const schedule = (): void => {
     if (disposed || failed) return;
+    const landingAdmission = agreedDesktopLandingAdmission(
+      appliedLandingAdmission,
+    );
+    // A new account can already be installed while the strip still shows the old one.
+    if (
+      desktopWriteAdmission() !== null &&
+      (landingAdmission === null ||
+        landingAdmission !== appliedLandingAdmission)
+    )
+      return;
     if (!isProjectionCoherent(activeRoute, currentLayout())) {
       supersede();
       return;
@@ -941,7 +951,7 @@ function createDesktopTabsPersistenceController(
       sequence: latestSequence,
       projection: desktopLayoutJson(layout),
       route,
-      landingAdmission: agreedDesktopLandingAdmission(appliedLandingAdmission),
+      landingAdmission,
     };
     clearTimer();
     timer = setTimeout(() => {
@@ -1011,9 +1021,8 @@ function createDesktopTabsPersistenceController(
         failed = true;
         clearTimer();
         configureDesktopTabsAuthority(false);
-      } else if (pending === null) {
-        // Main refused an older admission: offer the layout again under this one.
-        schedule();
+      } else {
+        acknowledgedSequence = Math.max(acknowledgedSequence, sequence);
       }
       throw error;
     });

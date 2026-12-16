@@ -317,7 +317,7 @@ export interface IpcPerWindowState
   capabilities(): PerWindowStateCapabilities;
   update(
     windowId: string,
-    patch: PerWindowStatePatch,
+    patch: PerWindowStatePatch & { readonly seedFrom?: string },
   ):
     | PerWindowStateUpdateAcknowledgement
     | void

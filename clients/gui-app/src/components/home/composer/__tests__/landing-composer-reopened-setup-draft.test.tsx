@@ -30,9 +30,9 @@ import {
 } from "../../__tests__/landing-attachment-fixture";
 import {
   emptyLandingDraftWorkspaceSnapshot,
-  LANDING_DRAFT_PERSIST_KEY,
   useLandingDraftStore,
 } from "@/stores/home/landing-draft-store";
+import { landingDraftKey } from "@/lib/persist";
 import { landingDraftOwnSurfaceKey } from "@/stores/host/surface-host-selection-store";
 import {
   readStagedSandbox,
@@ -53,6 +53,7 @@ import type { WritePress } from "@/hooks/use-write-press";
 const FIRST_SANDBOX_ID = "setup-first-sandbox";
 const SECOND_SANDBOX_ID = "setup-second-sandbox";
 const DRAFT_ID = "reopened-setup-offer";
+const LANDING_DRAFT_PERSIST_KEY = landingDraftKey("user-a");
 const PERSONAL_NEW: Extract<StagedSandboxTarget, { kind: "new" }> = {
   kind: "new",
   configuration: { kind: "personal" },
