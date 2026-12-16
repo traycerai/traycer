@@ -283,16 +283,6 @@ describe("an epic.index question's gate", () => {
     },
   );
 
-  it("asks nothing when a standing leaves the index confirmed", async () => {
-    rig.questions.answer("searchTitles", hitsFor(["Alpha"]));
-    mount(true);
-    await settle(0);
-    act(() => rig.lane.setWithheld("cutNotPublished"));
-    await settle(FAR_PAST_ANY_RETRY_MS);
-
-    expect(requestCount()).toBe(1);
-  });
-
   it("spends one recovery ask on an entry, not one for each later unavailable answer", async () => {
     // Only the recovery ask, the second request, finds the index loaded.
     rig.questions.answer("searchTitles", () =>

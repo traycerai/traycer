@@ -10,8 +10,7 @@
  *   declared again, whole, for the next, and keeps the lane's budgets: at
  *   most {@link EPIC_INDEX_MAX_RANGES_PER_LEVEL} pages a level, and when the
  *   levels held exceed the lane's aggregate budgets, the ones shown least
- *   recently stop being covered and keep their rows as a stale cache. A level
- *   filtered by read state is covered only while read state is in force.
+ *   recently stop being covered and keep their rows as a stale cache.
  * - **Pins** ({@link ArtifactIndexSession.acquirePin}): an id at a grade, while
  *   a component is mounted. Reference-counted; the wire holds each id once at
  *   the grade that covers every holder. Past the pin budget, holders wait:
@@ -26,9 +25,6 @@
  * a subscription answered is current only while it lasts: when it ends, rows
  * stay to draw and to declare again, and nothing is current until the next
  * one answers. A new authority epoch voids everything.
- *
- * Read marks live on the device, shared by every window; the session's
- * subscription is kept in step with them by `./artifact-index-read-sync`.
  */
 import {
   EPIC_INDEX_MAX_LEVELS,
@@ -47,7 +43,6 @@ import {
   type EpicIndexLaneEvent,
   type EpicIndexLevelCoverage,
   type EpicIndexRange,
-  type EpicIndexRefusalReason,
   type EpicIndexStreamClientFactory,
 } from "@traycer-clients/shared/epic-lanes/epic-index-lane-adapter";
 import type { StreamConnectionStatus } from "@traycer-clients/shared/host-transport/i-stream-session";
@@ -73,14 +68,8 @@ import {
   voidIndexForEpoch,
   type ArtifactIndexState,
   type ArtifactPinAnswer,
-  type ArtifactReadToken,
   type IndexLevelCoverage,
 } from "./artifact-index-store";
-import {
-  createIndexReadSync,
-  type ArtifactIndexReadMarksPort,
-  type MarkAllReadOutcome,
-} from "./artifact-index-read-sync";
 import { artifactPinView, type ArtifactPinView } from "./use-artifact-pin";
 
 /** Rows in one page of a level: the unit a window is covered in. */
@@ -98,10 +87,6 @@ const LEVEL_REFUSAL_RETRIES = 1;
 
 const COVERED: IndexLevelCoverage = { state: "covered" };
 const UNCOVERED: IndexLevelCoverage = { state: "uncovered" };
-const READ_STATE_REFUSED: IndexLevelCoverage = {
-  state: "refused",
-  reason: { reason: "readStateUnavailable" },
-};
 
 /** Offsets a reader draws in a level, end exclusive. */
 export interface IndexLevelWindow {
@@ -128,13 +113,11 @@ export type ArtifactPinOutcome =
 
 export type IndexLocateOutcome =
   | { readonly kind: "answer"; readonly answer: EpicIndexLocatedAnswer }
-  | { readonly kind: "refused"; readonly reason: EpicIndexRefusalReason }
   | { readonly kind: "cancelled" };
 
 export interface ArtifactIndexSessionOptions {
   readonly epicId: string;
   readonly streamClientFactory: EpicIndexStreamClientFactory;
-  readonly readMarks: ArtifactIndexReadMarksPort;
   /**
    * Runs coverage work after the current task, never during it. Production
    * passes `queueMicrotask`.
@@ -172,19 +155,6 @@ export interface ArtifactIndexSession {
     sort: EpicIndexSort,
     filter: EpicIndexFilter,
   ): Promise<IndexLocateOutcome>;
-  /**
-   * This device showed `artifactId` at the activity in `token`, the one its
-   * pin answer gave (`ArtifactPinView.readToken`). Nothing is marked unless
-   * the token's history is the one in force: an activity compares only
-   * within the history it was read in.
-   */
-  markRead(artifactId: string, token: ArtifactReadToken): void;
-  /**
-   * Everything is read. Sent now, or when the lane next declares coverage
-   * under the same history; settles once the lane answers, or once it can
-   * no longer.
-   */
-  markAllRead(): Promise<MarkAllReadOutcome>;
   /** Send the coverage gathered since the last flush now. */
   flush(): void;
   dispose(): void;
@@ -276,7 +246,7 @@ function planIndexLevelPages(
 export function createArtifactIndexSession(
   options: ArtifactIndexSessionOptions,
 ): ArtifactIndexSession {
-  const { epicId, readMarks, schedule, now } = options;
+  const { epicId, schedule, now } = options;
   const store = createStore<ArtifactIndexState>(
     () => INITIAL_ARTIFACT_INDEX_STATE,
   );
@@ -309,16 +279,9 @@ export function createArtifactIndexSession(
     if (next !== current) store.setState(next, true);
   }
 
-  const readSync = createIndexReadSync({
-    readMarks,
-    lane: () => adapter,
-    schedule,
-  });
-
   const adapter: EpicIndexLaneAdapter = createEpicIndexLaneAdapter({
     epicId,
     streamClientFactory: options.streamClientFactory,
-    readMarks: readSync.openRequestMarks,
     heldRevision: (key, range) => {
       const level = indexLevelOf(store.getState(), canonicalIndexLevelKey(key));
       return level === null ? null : heldRangeRevision(level, range);
@@ -336,23 +299,13 @@ export function createArtifactIndexSession(
 
   // ─── Levels ─────────────────────────────────────────────────────────────
 
-  /** A level the lane would refuse now: filtered by read state while none is in force. */
-  function readFilterWithheld(key: EpicIndexLevelKey): boolean {
-    return (
-      key.filter.read !== "all" &&
-      store.getState().standing?.state === "withheld"
-    );
-  }
-
   /**
    * The levels to cover, most recently shown first, within the aggregate
    * budgets. A level left out keeps its rows as a stale cache.
    */
   function admittedLevels(): ReadonlySet<string> {
     const ordered = [...holds.entries()]
-      .filter(
-        ([, level]) => level.windows.size > 0 && !readFilterWithheld(level.key),
-      )
+      .filter(([, level]) => level.windows.size > 0)
       .sort(([, a], [, b]) => b.shownAt - a.shownAt);
     const admitted = new Set<string>();
     let ranges = 0;
@@ -389,11 +342,7 @@ export function createArtifactIndexSession(
         }
         if (level.windows.size === 0) holds.delete(canonicalKey);
         update((state) =>
-          setIndexLevelCoverage(
-            state,
-            canonicalKey,
-            readFilterWithheld(level.key) ? READ_STATE_REFUSED : UNCOVERED,
-          ),
+          setIndexLevelCoverage(state, canonicalKey, UNCOVERED),
         );
         continue;
       }
@@ -675,59 +624,36 @@ export function createArtifactIndexSession(
       ...(newEpoch
         ? voidIndexForEpoch(state, event.authorityEpoch)
         : { ...state, authorityEpoch: event.authorityEpoch }),
-      standing: event.readMarks,
       indexConfirmed: event.indexConfirmed,
       indexConfirmations:
         state.indexConfirmations +
         (event.indexConfirmed && !state.indexConfirmed ? 1 : 0),
     }));
-    readSync.onStanding(event.readMarks);
-    const withheld = event.readMarks.state === "withheld";
-    if ((before.standing?.state === "withheld") !== withheld) {
-      // Read-filtered levels are covered only while read state is in force.
-      for (const level of holds.values()) {
-        if (level.key.filter.read !== "all") level.dirty = true;
-      }
-      scheduleFlush();
-    }
   }
 
   function onStatus(connection: StreamConnectionStatus): void {
     update((state) =>
       state.connection === connection ? state : { ...state, connection },
     );
-    readSync.onStatus(connection);
   }
 
   /** What the ended subscription answered or was told is not in force any more. */
   function onSubscriptionEnded(): void {
-    readSync.onSubscriptionEnded();
     // The next subscription answers every level it declares afresh, so a
     // re-read the ended one asked for is owed by nobody.
     for (const level of holds.values()) level.dirty = false;
     update(unconfirmIndex);
   }
 
-  function onLevelUncovered(
-    canonicalKey: string,
-    levelId: string,
-    reason: EpicIndexRefusalReason,
-  ): void {
+  function onLevelUncovered(canonicalKey: string, levelId: string): void {
     levelKeyById.delete(levelId);
     const level = holds.get(canonicalKey);
     if (level?.levelId === levelId) {
       level.levelId = null;
       level.sentRanges = [];
     }
-    const readState = reason.reason === "readStateUnavailable";
-    update((state) =>
-      setIndexLevelCoverage(
-        state,
-        canonicalKey,
-        readState ? { state: "refused", reason } : UNCOVERED,
-      ),
-    );
-    if (readState || level === undefined) return;
+    update((state) => setIndexLevelCoverage(state, canonicalKey, UNCOVERED));
+    if (level === undefined) return;
     if (level.refusals >= LEVEL_REFUSAL_RETRIES) return;
     level.refusals += 1;
     scheduleFlush();
@@ -795,7 +721,7 @@ export function createArtifactIndexSession(
         scheduleFlush();
         return;
       case "level-uncovered":
-        onLevelUncovered(canonicalKey, event.levelId, event.reason);
+        onLevelUncovered(canonicalKey, event.levelId);
         return;
     }
   }
@@ -811,7 +737,6 @@ export function createArtifactIndexSession(
         return;
       case "declared":
         scheduleFlush();
-        readSync.onDeclared();
         return;
       case "subscription-ended":
         onSubscriptionEnded();
@@ -840,39 +765,8 @@ export function createArtifactIndexSession(
         update((state) => clearIndexPinAnswer(state, event.artifactId));
         scheduleFlush();
         return;
-      default:
-        handleRequestAnswer(event);
-    }
-  }
-
-  /** The lane's answer to one request this session sent. */
-  function handleRequestAnswer(
-    event: Extract<
-      EpicIndexLaneEvent,
-      {
-        readonly kind:
-          | "located"
-          | "locate-refused"
-          | "mark-refused"
-          | "mark-all-answered";
-      }
-    >,
-  ): void {
-    switch (event.kind) {
       case "located":
         settleLocate(event.requestId, { kind: "answer", answer: event.answer });
-        return;
-      case "locate-refused":
-        settleLocate(event.requestId, {
-          kind: "refused",
-          reason: event.reason,
-        });
-        return;
-      case "mark-refused":
-        readSync.onMarkRefused(event.artifactId);
-        return;
-      case "mark-all-answered":
-        readSync.onMarkAllAnswered(event.requestId, event.outcome);
         return;
     }
   }
@@ -925,16 +819,11 @@ export function createArtifactIndexSession(
       });
     },
 
-    markRead: readSync.markRead,
-
-    markAllRead: readSync.markAllRead,
-
     flush,
 
     dispose() {
       if (disposed) return;
       disposed = true;
-      readSync.dispose();
       adapter.detach();
       // Nothing a disposed session holds is confirmed any more: a reader
       // that still holds it asks nothing of the computer.

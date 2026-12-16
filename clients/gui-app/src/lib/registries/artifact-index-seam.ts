@@ -27,7 +27,6 @@ import {
   createArtifactIndexSession,
   type ArtifactIndexSession,
 } from "@/stores/epics/artifact-index/artifact-index-session";
-import { artifactReadMarksPort } from "@/stores/epics/artifact-read-marks-store";
 
 /** Where a task session's index lane comes from. */
 export interface ArtifactIndexLaneSource {
@@ -70,21 +69,19 @@ export const SESSION_ARTIFACT_INDEX_LANE: ArtifactIndexLaneSource = {
   streamClientFor: (client) => client,
 };
 
-/** An index session for `epicId` on `streamClient`, with this device's read marks. */
+/** An index session for `epicId` on `streamClient`. */
 export function openArtifactIndexSession(
   epicId: string,
   streamClient: IStreamClient<HostStreamRpcRegistry>,
 ): ArtifactIndexSession {
   return createArtifactIndexSession({
     epicId,
-    streamClientFactory: (laneEpicId, callbacks, readMarksProvider) =>
+    streamClientFactory: (laneEpicId, callbacks) =>
       new EpicIndexStreamClient({
         wsStreamClient: streamClient,
         epicId: laneEpicId,
-        readMarksProvider,
         callbacks,
       }),
-    readMarks: artifactReadMarksPort(epicId),
     schedule: queueMicrotask,
     now: () => performance.now(),
   });

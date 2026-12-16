@@ -1,6 +1,6 @@
 import { act, cleanup, render } from "@testing-library/react";
 import type { ReactElement } from "react";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it } from "vitest";
 import {
   FakeEpicIndexLane,
   type FakeIndexEntry,
@@ -11,10 +11,6 @@ import {
   indexStreamClientFactory,
 } from "@traycer-clients/shared/epic-lanes/__testing__/epic-index-fixtures";
 import {
-  artifactReadMarksPort,
-  useArtifactReadMarksStore,
-} from "@/stores/epics/artifact-read-marks-store";
-import {
   createArtifactIndexSession,
   type ArtifactIndexSession,
   type ArtifactPinOutcome,
@@ -22,8 +18,6 @@ import {
 import { indexPinOf } from "../artifact-index-store";
 import { pinnedFileViewer } from "../pinned-artifact";
 import { useArtifactPinRequest } from "../use-artifact-pin-request";
-import { useArtifactPins } from "../use-artifact-pins";
-import type { ArtifactPinView } from "../use-artifact-pin";
 
 const openedSessions: ArtifactIndexSession[] = [];
 
@@ -46,7 +40,6 @@ function openLane(): Opened {
   const session = createArtifactIndexSession({
     epicId: "epic-1",
     streamClientFactory: indexStreamClientFactory(lane),
-    readMarks: artifactReadMarksPort("epic-1"),
     schedule: (task) => tasks.push(task),
     now: () => performance.now(),
   });
@@ -74,82 +67,9 @@ function pinned(opened: Opened): string[] {
     .flatMap((frame) => frame.pins.map((pin) => pin.artifactId));
 }
 
-function unpinned(opened: Opened): string[] {
-  return opened.lane.session
-    .sentOfKind("unpin")
-    .flatMap((frame) => frame.artifactIds);
-}
-
-beforeEach(() => {
-  localStorage.clear();
-  useArtifactReadMarksStore.setState({ marksByEpic: {} });
-});
-
 afterEach(() => {
   cleanup();
   for (const session of openedSessions.splice(0)) session.dispose();
-});
-
-describe("useArtifactPins", () => {
-  const maps: ReadonlyMap<string, ArtifactPinView>[] = [];
-
-  function PinsProbe({
-    session,
-    ids,
-  }: {
-    session: ArtifactIndexSession;
-    ids: readonly string[];
-  }): ReactElement {
-    maps.push(useArtifactPins(session, ids, "row"));
-    return <p>probe</p>;
-  }
-
-  beforeEach(() => {
-    maps.length = 0;
-  });
-
-  it("holds one wire pin per distinct id and answers each", () => {
-    const opened = openLane();
-    render(<PinsProbe session={opened.session} ids={["doc", "doc", "busy"]} />);
-    opened.settle();
-
-    expect(pinned(opened)).toEqual(["doc", "busy"]);
-    expect(maps.at(-1)?.get("doc")).toMatchObject({ state: "live" });
-    expect(maps.at(-1)?.get("busy")).toMatchObject({ state: "live" });
-  });
-
-  it("releases an id that leaves the list, and every id on unmount", () => {
-    const opened = openLane();
-    const view = render(
-      <PinsProbe session={opened.session} ids={["doc", "busy"]} />,
-    );
-    opened.settle();
-
-    view.rerender(<PinsProbe session={opened.session} ids={["doc"]} />);
-    opened.settle();
-    expect(unpinned(opened)).toEqual(["busy"]);
-
-    view.unmount();
-    opened.settle();
-    expect(unpinned(opened)).toEqual(["busy", "doc"]);
-  });
-
-  it("hands back the same map when an unrelated pin changes the store, so nothing re-renders", () => {
-    const opened = openLane();
-    render(<PinsProbe session={opened.session} ids={["doc"]} />);
-    opened.settle();
-    const before = maps.at(-1);
-    const renders = maps.length;
-
-    act(() => {
-      opened.session.acquirePin("busy", "row");
-    });
-    opened.settle();
-
-    expect(indexPinOf(opened.session.store.getState(), "busy")).not.toBeNull();
-    expect(maps).toHaveLength(renders);
-    expect(maps.at(-1)).toBe(before);
-  });
 });
 
 describe("useArtifactPinRequest", () => {

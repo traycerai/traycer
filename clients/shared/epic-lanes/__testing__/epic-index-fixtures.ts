@@ -3,13 +3,11 @@
  * the shared and the app's tests build the same fixtures.
  */
 import type {
-  EpicIndexActivity,
   EpicIndexArtifact,
   EpicIndexDeletedArtifact,
   EpicIndexFilter,
   EpicIndexLevelKey,
   EpicIndexPosition,
-  EpicIndexReadMarks,
   EpicIndexSort,
 } from "@traycer/protocol/host/epic/index-subscribe";
 import { EpicIndexStreamClient } from "../../host-transport/epic-index-stream-client";
@@ -25,7 +23,6 @@ import type { FakeEpicIndexLane, FakeIndexEntry } from "./fake-epic-index-lane";
 export const NO_FILTER: EpicIndexFilter = {
   statuses: [],
   kinds: [],
-  read: "all",
 };
 
 export const SORT_BY_NAME: EpicIndexSort = {
@@ -48,19 +45,12 @@ export const ROOT_LEVEL: EpicIndexLevelKey = levelKey(
   NO_FILTER,
 );
 
-export const UNREAD_ROOT_LEVEL: EpicIndexLevelKey = levelKey(
-  { kind: "root" },
-  SORT_BY_NAME,
-  { ...NO_FILTER, read: "unread" },
-);
-
 export interface EntryFields {
   readonly title: string;
   readonly parentId: string | null;
   readonly relativePath: string | null;
   readonly createdAt: number;
   readonly updatedAt: number;
-  readonly activity: EpicIndexActivity | null;
   readonly kind: EpicIndexArtifact["kind"];
 }
 
@@ -77,7 +67,6 @@ export function entryOf(
     relativePath: null,
     createdAt: 1,
     updatedAt: 1,
-    activity: null,
     kind: "spec",
     ...overrides,
   };
@@ -98,7 +87,6 @@ export function entryOf(
       : { ...common, kind: fields.kind };
   return {
     artifact,
-    activity: fields.activity,
     content:
       fields.kind === "file"
         ? {
@@ -143,7 +131,6 @@ export interface WiredIndexLane {
 }
 
 export interface WireOptions {
-  readonly readMarks: () => EpicIndexReadMarks | null;
   /** Revisions the consumer holds; `null` when it holds none. */
   readonly heldRevision: (
     key: EpicIndexLevelKey,
@@ -155,13 +142,8 @@ export interface WireOptions {
 export function indexStreamClientFactory(
   lane: FakeEpicIndexLane,
 ): EpicIndexStreamClientFactory {
-  return (epicId, callbacks, readMarksProvider) =>
-    new EpicIndexStreamClient({
-      wsStreamClient: lane,
-      epicId,
-      readMarksProvider,
-      callbacks,
-    });
+  return (epicId, callbacks) =>
+    new EpicIndexStreamClient({ wsStreamClient: lane, epicId, callbacks });
 }
 
 /** An adapter over the real stream client, attached to `lane`. */
@@ -172,7 +154,6 @@ export function wireAdapter(
   const adapter = createEpicIndexLaneAdapter({
     epicId: "epic-1",
     streamClientFactory: indexStreamClientFactory(lane),
-    readMarks: options.readMarks,
     heldRevision: options.heldRevision,
   });
   const events: EpicIndexLaneEvent[] = [];

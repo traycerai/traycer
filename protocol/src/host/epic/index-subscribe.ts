@@ -35,7 +35,7 @@
  * `revision`, its `total`, and the rows. A range read REPLACES what the client
  * held for that range. There are no per-row add or remove events inside a
  * level. When anything in a covered level changes - a row added, removed,
- * re-sorted, or changed, its `childCount` or its `unread` - the server sends
+ * re-sorted, or changed, its `childCount` included - the server sends
  * `levelsChanged` with the level's new revision and total, and the client
  * re-reads the ranges it wants by watching again.
  *
@@ -45,10 +45,8 @@
  *   sort direction applies to them only when the sort field is `name`; ties
  *   break by full path. A folder's place therefore does not depend on what
  *   happens inside it, so a burst of writes in a folder never moves its row.
- *   A change under a folder still changes that folder row's `childCount` and
- *   `unread` and its ancestors', whatever the sort, and such an aggregate
- *   change gives the level holding the folder row a new revision without
- *   moving the row.
+ *   A change under a folder that changes the folder row's `childCount` gives
+ *   the level holding that row a new revision without moving the row.
  * - Artifact rows follow, by the sort field: `updated` reads `updatedAt`,
  *   `created` reads `createdAt`, `name` reads `title`. The direction flips
  *   the field; ties break by artifact id ascending in both directions.
@@ -57,11 +55,9 @@
  *   NFC, compare their `toLowerCase()` forms by UTF-16 code unit (JavaScript's
  *   `<` on strings), then the NFC forms by code unit. No locale is consulted.
  *
- * Filters: `statuses` and `kinds` are sets (empty means no constraint) and
- * `read` is `all`, `read` or `unread`; facets combine with AND. A status
- * constraint drops every row whose status is null. `unread` matches an
- * artifact whose own `unread` is `self`; `read` matches one whose own `unread`
- * is not. A filtered level lists the matching rows plus every row needed to
+ * Filters: `statuses` and `kinds` are sets (empty means no constraint);
+ * facets combine with AND. A status constraint drops every row whose status
+ * is null. A filtered level lists the matching rows plus every row needed to
  * reach a match below it (an ancestor artifact or a folder), never an
  * unmatched descendant; a folder with nothing matching below it is not
  * listed. `childCount` counts a row's children under the same filter, so a
@@ -146,11 +142,10 @@
  *   handle at an older revision stale.
  *
  * The server mints revisions so that two equal tokens name the same content
- * for the same authority epoch, source incarnation, caller, level key,
- * read-mark history and connection read marks. It never answers
- * `rangeUnchanged` across a change of any of them - a re-authorization, a
- * switch of serving computer or a stale source always gets fresh content -
- * and never while the read standing is `withheld`.
+ * for the same authority epoch, source incarnation, caller and level key. It
+ * never answers `rangeUnchanged` across a change of any of them - a
+ * re-authorization, a switch of serving computer or a stale source always
+ * gets fresh content.
  *
  * `rangeUnchanged` answers one declared range of the `watch` that last set the
  * handle, and the coverage generation scopes it as it scopes every frame: an
@@ -171,12 +166,13 @@
  * constants below). A request that would exceed one is refused whole with
  * `refused` naming the budget, and is never trimmed. A connection, here and
  * throughout, is one subscription to this lane: two subscriptions, on one
- * stream client or not, each hold their own coverage, budgets and read marks.
+ * stream client or not, each hold their own coverage and budgets.
  *
  * A coverage frame (`watch`, `unwatch`, `pin`, `unpin`) is the unit of
- * refusal, and the refusal names it by its generation:
+ * refusal, and the only thing the lane refuses. The refusal names it by its
+ * generation:
  *
- * - Refused for a budget or for read state, it applies nothing it asked for
+ * - Refused for a budget, it applies nothing it asked for
  *   and leaves every handle it names uncovered - each `levelId` of a `watch`,
  *   each id of a `pin`, one it would have replaced or re-graded included - so
  *   the client never has to guess which coverage survived. Coverage it does
@@ -188,102 +184,8 @@
  *   latest generation stay as they were. It is a client defect, and the
  *   client's own record of its coverage no longer matches the server's.
  *
- * Each target has only the reasons that can apply to it
+ * Each coverage frame has only the reasons that can apply to it
  * ({@link epicIndexRefusalReasonSchema}).
- *
- * Read marks have a budget of their own, kept by the app (see below).
- *
- * ## Read marks
- *
- * Read state stays on the device. The app sends its marks for the task when it
- * opens this lane and a small update when it reads one artifact or marks
- * everything. The serving computer holds them in memory for this connection
- * only: never in a store, a shared snapshot, a cache or a log line. It stamps
- * `unread` on each row from the shared index plus this connection's marks, so
- * one reader's mark never moves another reader's revision.
- *
- * - An artifact's `activity` is opaque. It is ordered within one read-mark
- *   history, comparable with a watermark from that history, derived only from
- *   rows the server holds as confirmed (never from a write not yet answered),
- *   and never a wall-clock time. It may rise on a rewrite that changed no
- *   value; such an artifact reads as unread until it is marked again. It is
- *   `null` on a row with no confirmed activity yet (a creation not yet
- *   answered, a legacy row), in every standing, and the app records no mark
- *   for a `null` activity.
- * - Activity travels as a decimal string with no leading zeros
- *   ({@link epicIndexActivitySchema}): the record order it comes from can
- *   exceed the integers a JSON number carries exactly in JavaScript. Two
- *   values compare by length first (shorter is lower), then by code unit.
- * - A history token names the history activity values belong to: the task
- *   and the stretch of its records history over which they are comparable.
- *   Opaque, compared for equality only. A mark or a watermark from another
- *   history is never applied.
- * - A watermark the server issues is a cut it holds as confirmed and
- *   published, at or above the activity of every confirmed row the lane had
- *   served when it was issued. Rows that change afterwards sit above it and
- *   read as unread. The app's stored watermark is the highest cut it has been
- *   issued for that history: it only rises.
- * - An artifact is `self` unread when its activity is above the watermark and
- *   above its own mark, if it has one. A row is `inside` when it is not `self`
- *   and something in its subtree is `self`, whatever the level's filter.
- * - A change the person made, once answered, can sit above the confirmed cut
- *   and reads as unread until marked. The app marks the artifact it has open
- *   as it changes, which is how a person's own open artifact stays read.
- * - The `standing` frame states which marks are in force, and is re-sent when
- *   that changes. `applied`: the marks the app sent. `issued`: the server set
- *   this watermark - because the app sent no marks, sent marks from another
- *   history, or marked everything. For a history the app does not hold, the
- *   app replaces what it holds for the task with this watermark and no marks;
- *   for the history it holds, it raises its watermark and drops every mark at
- *   or below it, as the server does, so a mark sent while the answer was on
- *   its way survives it.
- * - `withheld` means no marks are in force, for one of two reasons.
- *   `historyNotEstablished`: the serving computer cannot name a stable
- *   history for what it serves (Traycer cloud's index read carries no
- *   portable history today, so it answers this until it can name one).
- *   `cutNotPublished`: it must issue a watermark and holds no published cut
- *   yet. Under `withheld`, every row's `unread` is `none`, a `watch` naming a
- *   level filtered by read state and a read-filtered `locate` are refused
- *   (`readStateUnavailable`), and the app keeps its stored marks untouched.
- *   On a change into `withheld`, the server stops covering every level
- *   filtered by read state and refuses each one (`level`, with the generation
- *   of the watch that set it), gives every other covered level a new revision
- *   so held rows read `none`, and answers every pin again. On a change out of
- *   it, every covered level gets a new revision and every pin is answered
- *   again; the app watches its read-filtered levels again itself.
- * - The app sends `markRead` and `markAllRead` only under a standing that
- *   names a history (`applied` or `issued`), with that history. Under
- *   `withheld` nothing reads unread, so there is nothing to mark; the server
- *   refuses a `markRead` then (`readStateUnavailable`), and one naming
- *   another history (`historyMismatch`). A `markAllRead` gets its answer
- *   instead.
- * - `markAllRead` names a `requestId` of the app's choosing, unique within
- *   the subscription. On a live subscription it is answered exactly once, by
- *   `markAllAnswered` with that id, across a change of authority epoch too,
- *   so the app infers nothing from silence; only a subscription that ends
- *   first leaves it unanswered. The answer carries the authority epoch in
- *   force when it is sent, not the one the request arrived under: one held
- *   across a change of epoch is answered in the new epoch. The answer is one
- *   of:
- *   - `issued` - everything at or below the watermark now in force is read.
- *     When the request moved the watermark, the `standing` `issued` stating
- *     it is sent before the answer, so the answer finds it in force:
- *     `standing` stays the one statement of the watermark.
- *   - `withheld` - read state was withheld when the request arrived, or
- *     became withheld before it could be answered. Nothing is marked.
- *   - `historyMismatch` - it named a history other than the one in force,
- *     when it arrived or by the time it could be answered. Nothing is
- *     marked.
- *
- *   The server holds an `issued` answer until it has a published cut rather
- *   than issue one from an unconfirmed cut.
- * - The app never holds or sends more than {@link EPIC_INDEX_MAX_READ_MARKS}
- *   marks for a task. When recording a mark would exceed it, the app drops
- *   the mark with the lowest activity (ties: lowest artifact id) until it
- *   fits, and the server applies the same rule to the same updates, so both
- *   hold the same set. The only effect is that an artifact read long ago may
- *   read as unread again; nothing unread is ever marked read. An open request
- *   over the budget fails validation: a defect, not a path to rely on.
  *
  * ## Authority
  *
@@ -295,9 +197,8 @@
  *
  * Server frames:
  *
- * - `standing`         - the authority epoch, the read-mark standing and whether
- *                        the index is held as confirmed. First, and again on
- *                        any change of any of them.
+ * - `standing`         - the authority epoch and whether the index is held as
+ *                        confirmed. First, and again on any change of either.
  * - `deletionsChanged` - the task's set of deleted artifacts changed: sent once
  *                        after the first `standing`, then on every change to
  *                        it, a restore, a purge and a change to a marker
@@ -310,9 +211,7 @@
  * - `levelsChanged`    - covered levels moved to new revisions.
  * - `pins`             - answers for pinned ids.
  * - `located`          - the answer to one `locate`.
- * - `markAllAnswered`  - the answer to one `markAllRead`, by its `requestId`.
- * - `refused`          - a request refused, or a level no longer covered, with
- *                        the reason.
+ * - `refused`          - a coverage frame refused, with the reason.
  * - `pong`             - heartbeat response.
  *
  * Client frames:
@@ -322,11 +221,8 @@
  * - `pin`/`unpin` - start or stop pinning ids; `pin` names each id's grade.
  *                   Pinning a pinned id answers it again.
  * - `locate`      - where an artifact is under a sort and filter. Asked here,
- *                   not as a unary call, because a read filter needs this
- *                   connection's marks and the offsets must be comparable with
- *                   the revisions this connection reads.
- * - `markRead`    - one artifact read at an activity, within the mark budget.
- * - `markAllRead` - everything read; answered by `markAllAnswered`.
+ *                   not as a unary call, because the offsets must be
+ *                   comparable with the revisions this connection reads.
  * - `ping`        - heartbeat.
  *
  * ## Degrade story
@@ -376,11 +272,6 @@ export const EPIC_INDEX_MAX_PIN_ANSWERS_PER_FRAME = 128;
  * answers across frames; only a single answer larger than this exceeds it.
  */
 export const EPIC_INDEX_PIN_FRAME_TARGET_BYTES = 256 * 1024;
-/**
- * Read marks the app holds and sends for one task; see "Read marks" above.
- * About 87 bytes a mark, so a full open request stays near 175 KB.
- */
-export const EPIC_INDEX_MAX_READ_MARKS = 2_000;
 
 /** Which budget a refusal names. */
 export const epicIndexBudgetSchema = lazySchema(() =>
@@ -401,21 +292,6 @@ const epicArtifactKindSchema = getRecordSchema(
   "latest",
 );
 
-/**
- * An artifact's activity, or a watermark: a decimal string with no leading
- * zeros. See "Read marks" above for how two compare.
- */
-export const epicIndexActivitySchema = lazySchema(() =>
-  z.string().regex(/^(?:0|[1-9][0-9]{0,39})$/),
-);
-export type EpicIndexActivity = z.infer<typeof epicIndexActivitySchema>;
-
-/** A read-mark history token: see "Read marks" above. */
-export const epicIndexHistorySchema = lazySchema(() =>
-  z.string().min(1).max(256),
-);
-export type EpicIndexHistory = z.infer<typeof epicIndexHistorySchema>;
-
 /** A level's revision: see "Delivery order" above. */
 export const epicIndexRevisionSchema = lazySchema(() =>
   z.string().min(1).max(256),
@@ -434,17 +310,6 @@ export const epicIndexLevelIdSchema = lazySchema(() =>
 
 const artifactIdSchema = lazySchema(() => z.string().min(1));
 const countSchema = lazySchema(() => z.number().int().nonnegative());
-
-/** `self`: the artifact itself is unread. `inside`: it is not, something below it is. */
-export const epicIndexUnreadSchema = lazySchema(() =>
-  z.enum(["self", "inside", "none"]),
-);
-export type EpicIndexUnread = z.infer<typeof epicIndexUnreadSchema>;
-
-/** A folder is never unread itself. */
-export const epicIndexFolderUnreadSchema = lazySchema(() =>
-  z.enum(["inside", "none"]),
-);
 
 // ─── Level keys ─────────────────────────────────────────────────────────────
 
@@ -516,7 +381,6 @@ export const epicIndexFilterSchema = lazySchema(() =>
   z.object({
     statuses: z.array(ticketStatusSchema).superRefine(refineStrictlyAscending),
     kinds: z.array(epicArtifactKindSchema).superRefine(refineStrictlyAscending),
-    read: z.enum(["all", "read", "unread"]),
   }),
 );
 export type EpicIndexFilter = z.infer<typeof epicIndexFilterSchema>;
@@ -536,9 +400,9 @@ export type EpicIndexFilter = z.infer<typeof epicIndexFilterSchema>;
  * every other member's effective parent is its `parentId`, so the loop is one
  * chain under that member and every live artifact is reached from the root.
  *
- * A row moves between the root level and a parent's level whenever its
- * effective parent changes, its parent becoming live or no longer live
- * included. Whatever walks the tree follows effective parents: `childCount`, a
+ * Whenever a row's effective parent changes, its parent becoming live or no
+ * longer live included, the row moves to the level of its new effective
+ * parent. Whatever walks the tree follows effective parents: `childCount`, a
  * `locate` chain, and the tree order and subtrees the questions read
  * (`index-questions.ts`).
  */
@@ -636,11 +500,10 @@ function refineFolderNameIsLastSegment(
 }
 
 /**
- * One row of a level. An artifact row carries its record, `childCount` under
- * the level's filter, `unread` for this connection and its `activity` so the
- * app can record a mark. A folder row carries its path (relative to the
- * level's root or artifact, the token a folder position hands back), its name,
- * `childCount` and `unread`.
+ * One row of a level. An artifact row carries its record and `childCount`
+ * under the level's filter. A folder row carries its path (relative to the
+ * level's root or artifact, the token a folder position hands back), its name
+ * and `childCount`.
  */
 export const epicIndexLevelRowSchema = lazySchema(() =>
   z.discriminatedUnion("row", [
@@ -648,8 +511,6 @@ export const epicIndexLevelRowSchema = lazySchema(() =>
       row: z.literal("artifact"),
       artifact: epicIndexArtifactSchema,
       childCount: countSchema,
-      unread: epicIndexUnreadSchema,
-      activity: epicIndexActivitySchema.nullable(),
     }),
     z
       .object({
@@ -657,7 +518,6 @@ export const epicIndexLevelRowSchema = lazySchema(() =>
         path: artifactManifestPathSchema,
         name: z.string().min(1),
         childCount: countSchema,
-        unread: epicIndexFolderUnreadSchema,
       })
       .superRefine(refineFolderNameIsLastSegment),
   ]),
@@ -792,8 +652,8 @@ export type EpicIndexLocalContentRefs = z.infer<
  * A reference does not promise the bytes: a read that finds them missing
  * shows that, and never takes the artifact for deleted. A byte reply for a
  * pin answer since replaced is dropped. `local` references are dropped when
- * the serving computer or the authority epoch changes, and are never
- * confirmed activity, a watermark, proof of absence or leave to write.
+ * the serving computer or the authority epoch changes, and are never proof of
+ * absence or leave to write.
  */
 export const epicIndexContentSchema = lazySchema(() =>
   z.discriminatedUnion("coverage", [
@@ -819,8 +679,6 @@ export const epicIndexPinnedRowSchema = lazySchema(() =>
   z.object({
     artifact: epicIndexArtifactSchema,
     childCount: countSchema,
-    unread: epicIndexUnreadSchema,
-    activity: epicIndexActivitySchema.nullable(),
     ancestors: z.array(epicIndexAncestorSchema),
   }),
 );
@@ -951,60 +809,11 @@ export const epicIndexPinEntrySchema = lazySchema(() =>
     .superRefine(refineAnswerFitsItsPin),
 );
 
-// ─── Read marks ─────────────────────────────────────────────────────────────
-
-/** This device read the artifact when its activity was `activity`. */
-export const epicIndexReadMarkSchema = lazySchema(() =>
-  z.object({
-    artifactId: artifactIdSchema,
-    activity: epicIndexActivitySchema,
-  }),
-);
-export type EpicIndexReadMark = z.infer<typeof epicIndexReadMarkSchema>;
-
-/**
- * The device's read state for one task: everything at or below `watermark` is
- * read, and each mark records one artifact read above it. A mark at or below
- * the watermark says nothing and is ignored; of two marks for one artifact the
- * higher holds. At most {@link EPIC_INDEX_MAX_READ_MARKS}, by the app's own
- * rule in "Read marks" above.
- */
-export const epicIndexReadMarksSchema = lazySchema(() =>
-  z.object({
-    history: epicIndexHistorySchema,
-    watermark: epicIndexActivitySchema,
-    marks: z.array(epicIndexReadMarkSchema).max(EPIC_INDEX_MAX_READ_MARKS),
-  }),
-);
-export type EpicIndexReadMarks = z.infer<typeof epicIndexReadMarksSchema>;
-
-/** Which marks this connection reads with: see "Read marks" above. */
-export const epicIndexReadStandingSchema = lazySchema(() =>
-  z.discriminatedUnion("state", [
-    z.object({ state: z.literal("applied"), history: epicIndexHistorySchema }),
-    z.object({
-      state: z.literal("issued"),
-      history: epicIndexHistorySchema,
-      watermark: epicIndexActivitySchema,
-    }),
-    z.object({
-      state: z.literal("withheld"),
-      reason: z.enum(["historyNotEstablished", "cutNotPublished"]),
-    }),
-  ]),
-);
-export type EpicIndexReadStanding = z.infer<typeof epicIndexReadStandingSchema>;
-
 // ─── Open request ───────────────────────────────────────────────────────────
 
-/**
- * `readMarks` is required and nullable: `null` says the device holds no marks
- * for this task, which the server answers by issuing a watermark.
- */
 export const epicIndexSubscribeOpenRequestSchemaV10 = lazySchema(() =>
   z.object({
     epicId: z.string().min(1),
-    readMarks: epicIndexReadMarksSchema.nullable(),
   }),
 );
 export type EpicIndexSubscribeOpenRequestV10 = z.infer<
@@ -1013,53 +822,26 @@ export type EpicIndexSubscribeOpenRequestV10 = z.infer<
 
 // ─── Server frames ──────────────────────────────────────────────────────────
 
-/** How a `markAllRead` was answered; see "Read marks". */
-export const epicIndexMarkAllOutcomeSchema = lazySchema(() =>
-  z.enum(["issued", "withheld", "historyMismatch"]),
-);
-export type EpicIndexMarkAllOutcome = z.infer<
-  typeof epicIndexMarkAllOutcomeSchema
->;
-
-/** What a refusal is about. */
+/** What a refusal is about: one coverage frame, by its generation; see "Budgets" above. */
 export const epicIndexRefusalTargetSchema = lazySchema(() =>
-  z.discriminatedUnion("target", [
-    // One coverage frame, by its generation; see "Budgets" above.
-    z.object({
-      target: z.literal("coverage"),
-      frame: z.enum(["watch", "unwatch", "pin", "unpin"]),
-      generation: epicIndexGenerationSchema,
-    }),
-    // A covered level the server stopped covering on a change into
-    // `withheld`, with the generation of the watch that set it, so a client
-    // that has watched that handle again since drops the refusal.
-    z.object({
-      target: z.literal("level"),
-      levelId: epicIndexLevelIdSchema,
-      generation: epicIndexGenerationSchema,
-    }),
-    z.object({ target: z.literal("locate"), requestId: z.string().min(1) }),
-    z.object({ target: z.literal("markRead"), artifactId: artifactIdSchema }),
-  ]),
+  z.object({
+    target: z.literal("coverage"),
+    frame: z.enum(["watch", "unwatch", "pin", "unpin"]),
+    generation: epicIndexGenerationSchema,
+  }),
 );
 
 /**
- * Why a request was refused. Each target has only these reasons:
+ * Why a coverage frame was refused. Each frame has only these reasons:
  *
- * - `coverage` `watch` - `budget` (`levels`, `ranges`, `rangesPerLevel`,
- *   `rowsPerRange`), `readStateUnavailable`, `generationNotIncreasing`.
- * - `coverage` `pin` - `budget` (`pins`), `generationNotIncreasing`.
- * - `coverage` `unwatch` or `unpin` - `generationNotIncreasing`.
- * - `level` and `locate` - `readStateUnavailable`.
- * - `markRead` - `readStateUnavailable`, `historyMismatch`.
+ * - `watch` - `budget` (`levels`, `ranges`, `rangesPerLevel`, `rowsPerRange`),
+ *   `generationNotIncreasing`.
+ * - `pin` - `budget` (`pins`), `generationNotIncreasing`.
+ * - `unwatch` or `unpin` - `generationNotIncreasing`.
  */
 export const epicIndexRefusalReasonSchema = lazySchema(() =>
   z.discriminatedUnion("reason", [
     z.object({ reason: z.literal("budget"), budget: epicIndexBudgetSchema }),
-    // The read standing is `withheld`.
-    z.object({ reason: z.literal("readStateUnavailable") }),
-    // A mark frame named a history other than the connection's.
-    z.object({ reason: z.literal("historyMismatch") }),
     // A coverage frame whose generation did not rise.
     z.object({ reason: z.literal("generationNotIncreasing") }),
   ]),
@@ -1068,39 +850,17 @@ export const epicIndexRefusalReasonSchema = lazySchema(() =>
 type EpicIndexRefusalTarget = z.infer<typeof epicIndexRefusalTargetSchema>;
 type EpicIndexRefusalReason = z.infer<typeof epicIndexRefusalReasonSchema>;
 
-function coverageRefusalFits(
-  frame: "watch" | "unwatch" | "pin" | "unpin",
-  reason: EpicIndexRefusalReason,
-): boolean {
-  switch (reason.reason) {
-    case "budget":
-      return frame === "pin"
-        ? reason.budget === "pins"
-        : frame === "watch" && reason.budget !== "pins";
-    case "readStateUnavailable":
-      return frame === "watch";
-    case "generationNotIncreasing":
-      return true;
-    case "historyMismatch":
-      return false;
-  }
-}
-
 function refusalFits(
   target: EpicIndexRefusalTarget,
   reason: EpicIndexRefusalReason,
 ): boolean {
-  switch (target.target) {
-    case "coverage":
-      return coverageRefusalFits(target.frame, reason);
-    case "level":
-    case "locate":
-      return reason.reason === "readStateUnavailable";
-    case "markRead":
-      return (
-        reason.reason === "readStateUnavailable" ||
-        reason.reason === "historyMismatch"
-      );
+  switch (reason.reason) {
+    case "budget":
+      return target.frame === "pin"
+        ? reason.budget === "pins"
+        : target.frame === "watch" && reason.budget !== "pins";
+    case "generationNotIncreasing":
+      return true;
   }
 }
 
@@ -1176,9 +936,7 @@ export const epicIndexSubscribeServerFrameSchemaV10 = lazySchema(() =>
      *   subscription: the server still holds the coverage it held, so the
      *   client takes what the frame states and does not replay that
      *   coverage. Replaying all of it follows the first `standing` of a
-     *   subscription only. Coverage the server has stopped holding is
-     *   another matter: read-filtered levels refused on a change into
-     *   `withheld` are watched again on the change out of it (Read marks).
+     *   subscription only.
      * - The client tells its readers `indexConfirmed`, so a reader waits on
      *   it rather than reading an unanswered pin as slow, and asks a question
      *   answered `unavailable` `loading` again once the latest `standing` it
@@ -1187,7 +945,6 @@ export const epicIndexSubscribeServerFrameSchemaV10 = lazySchema(() =>
     z.object({
       kind: z.literal("standing"),
       ...epicIndexServerFrameFields,
-      readMarks: epicIndexReadStandingSchema,
       /**
        * Whether the serving computer holds the task's whole index as
        * confirmed: until it does, no pin is answered `unknownId` and every
@@ -1268,14 +1025,6 @@ export const epicIndexSubscribeServerFrameSchemaV10 = lazySchema(() =>
       ...epicIndexServerFrameFields,
       requestId: z.string().min(1),
       answer: epicIndexLocatedAnswerSchema,
-    }),
-    z.object({
-      kind: z.literal("markAllAnswered"),
-      // `authorityEpoch` is the one in force when the answer is sent.
-      ...epicIndexServerFrameFields,
-      // The `requestId` of the `markAllRead` this answers.
-      requestId: z.string().min(1).max(64),
-      outcome: epicIndexMarkAllOutcomeSchema,
     }),
     z
       .object({
@@ -1407,21 +1156,6 @@ export const epicIndexSubscribeClientFrameSchemaV10 = lazySchema(() =>
       artifactId: artifactIdSchema,
       sort: epicIndexSortSchema,
       filter: epicIndexFilterSchema,
-    }),
-    z.object({
-      kind: z.literal("markRead"),
-      ...epicLaneTextFrameFields,
-      history: epicIndexHistorySchema,
-      artifactId: artifactIdSchema,
-      activity: epicIndexActivitySchema,
-    }),
-    z.object({
-      kind: z.literal("markAllRead"),
-      ...epicLaneTextFrameFields,
-      // The client's own id, unique within the subscription;
-      // `markAllAnswered` echoes it.
-      requestId: z.string().min(1).max(64),
-      history: epicIndexHistorySchema,
     }),
     z.object({
       kind: z.literal("ping"),

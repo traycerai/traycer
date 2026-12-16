@@ -845,7 +845,7 @@ function createEpicSessionController(): EpicSessionController {
    * replacement's own.
    *
    * It starts only once that handle is published: a handle no consumer ever
-   * saw opens no lane and touches none of the device's read marks. Whether
+   * saw opens no lane. Whether
    * the session uses the lane is decided once, as soon as its transport can
    * say, and the decision and the lane are held for the handle's life, a gap
    * in the environment included.

@@ -400,13 +400,6 @@ export const PERSIST_STORES = [
     leaf: "artifact-read-state",
     kind: "static",
   },
-  // Read marks for tasks read through the index lane; see
-  // `stores/epics/artifact-read-marks-store.ts`.
-  {
-    camelName: "artifactReadMarks",
-    leaf: "artifact-read-marks",
-    kind: "static",
-  },
   { camelName: "gitPanel", leaf: "git-panel", kind: "static" },
   { camelName: "prPanel", leaf: "pr-panel", kind: "static" },
   { camelName: "prPresence", leaf: "pr-presence", kind: "static" },

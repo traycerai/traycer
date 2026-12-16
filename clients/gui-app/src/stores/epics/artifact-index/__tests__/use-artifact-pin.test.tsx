@@ -1,6 +1,6 @@
 import { act, cleanup, render, screen } from "@testing-library/react";
 import type { ReactElement } from "react";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it } from "vitest";
 import type {
   EpicIndexContent,
   EpicIndexPinGrade,
@@ -11,10 +11,6 @@ import {
   indexStreamClientFactory,
   markerOf,
 } from "@traycer-clients/shared/epic-lanes/__testing__/epic-index-fixtures";
-import {
-  artifactReadMarksPort,
-  useArtifactReadMarksStore,
-} from "@/stores/epics/artifact-read-marks-store";
 import {
   createArtifactIndexSession,
   type ArtifactIndexSession,
@@ -52,18 +48,11 @@ function PinProbe({
           {contentLabel(view.content)}
         </p>
       ) : null}
-      {view?.state === "live" ? (
-        <p role="log">
-          {view.readToken === null
-            ? "no token"
-            : `token ${view.readToken.history}:${view.readToken.activity}`}
-        </p>
-      ) : null}
     </div>
   );
 }
 
-/** Every session a test opened, disposed after it so none keeps listening to the shared marks store. */
+/** Every session a test opened, disposed after it. */
 const openedSessions: ArtifactIndexSession[] = [];
 
 interface Opened {
@@ -81,7 +70,6 @@ function openLane(): Opened {
 function openOn(lane: FakeEpicIndexLane): Opened {
   lane.upsert([
     entryOf("doc", { title: "Design doc" }),
-    entryOf("busy", { title: "Busy doc", activity: "9" }),
     entryOf("data", { title: "data.txt", kind: "file" }),
   ]);
   lane.remove([markerOf("gone")]);
@@ -89,7 +77,6 @@ function openOn(lane: FakeEpicIndexLane): Opened {
   const session = createArtifactIndexSession({
     epicId: "epic-1",
     streamClientFactory: indexStreamClientFactory(lane),
-    readMarks: artifactReadMarksPort("epic-1"),
     schedule: (task) => tasks.push(task),
     now: () => performance.now(),
   });
@@ -128,11 +115,6 @@ function status(): string | null {
 }
 
 describe("useArtifactPin", () => {
-  beforeEach(() => {
-    localStorage.clear();
-    useArtifactReadMarksStore.setState({ marksByEpic: {} });
-  });
-
   afterEach(() => {
     cleanup();
     for (const session of openedSessions.splice(0)) session.dispose();
@@ -232,35 +214,6 @@ describe("useArtifactPin", () => {
     render(<PinProbe artifactId="doc" grade="row" />);
 
     expect(status()).toBe("none");
-  });
-
-  it("carries the read token of the activity drawn, in the history it was answered under", () => {
-    const opened = openLane();
-    renderPin(opened, "busy", "row");
-
-    opened.settle();
-
-    expect(screen.getByRole("log").textContent).toBe("token history-1:9");
-  });
-
-  it("carries no read token for an artifact with no activity", () => {
-    const opened = openLane();
-    renderPin(opened, "doc", "row");
-
-    opened.settle();
-
-    expect(screen.getByRole("log").textContent).toBe("no token");
-  });
-
-  it("carries no read token for an answer given while read state is withheld", () => {
-    const lane = new FakeEpicIndexLane({ autoConnect: true, mode: "sync" });
-    lane.setWithheld("cutNotPublished");
-    const opened = openOn(lane);
-    renderPin(opened, "busy", "row");
-
-    opened.settle();
-
-    expect(screen.getByRole("log").textContent).toBe("no token");
   });
 
   it("unpins when the component unmounts", () => {

@@ -1,6 +1,7 @@
 /**
- * The orders `epic.index.subscribe` fixes ("Levels" and "Read marks" in
- * `./index-subscribe.ts`), as the one copy every sorter imports: the serving
+ * The orders `epic.index.subscribe` fixes ("Levels" in `./index-subscribe.ts`)
+ * and the activity order `epic.index.searchTitles` ranks by
+ * (`./index-questions.ts`), as the one copy every sorter imports: the serving
  * computer, the pool and the app must agree on offsets to the row.
  *
  * - **Names** (folder names and titles): NFC, then the `toLowerCase()` forms
@@ -17,11 +18,8 @@
  * rule. Keys are plain data, strings and numbers only, so they cross
  * `postMessage` between threads unchanged.
  */
-import type {
-  EpicIndexActivity,
-  EpicIndexArtifact,
-  EpicIndexSort,
-} from "./index-subscribe";
+import type { EpicIndexActivity } from "./index-questions";
+import type { EpicIndexArtifact, EpicIndexSort } from "./index-subscribe";
 
 function byCodeUnit(a: string, b: string): number {
   if (a === b) return 0;
@@ -147,10 +145,7 @@ export function compareEpicIndexFolders(
   );
 }
 
-/**
- * Two activities, or an activity and a watermark: shorter is lower, then by
- * code unit. Valid only within one read-mark history.
- */
+/** Two activities of one task: shorter is lower, then by code unit. */
 export function compareEpicIndexActivity(
   a: EpicIndexActivity,
   b: EpicIndexActivity,

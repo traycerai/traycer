@@ -4,7 +4,6 @@ import {
   EPIC_INDEX_MAX_LEVELS,
   EPIC_INDEX_MAX_PIN_ANSWERS_PER_FRAME,
   EPIC_INDEX_MAX_ROWS_PER_RANGE,
-  EPIC_INDEX_MAX_READ_MARKS,
   type EpicIndexArtifact,
   type EpicIndexContent,
   type EpicIndexPinGrade,
@@ -64,8 +63,6 @@ function pinnedRow(kind: "file" | "html" | "spec", id: string) {
   return {
     artifact: artifact(kind, id),
     childCount: 0,
-    unread: "none",
-    activity: null,
     ancestors: [],
   } as const;
 }
@@ -238,13 +235,11 @@ describe("epic.index.subscribe@1.0 pins", () => {
   });
 });
 
-function artifactRow(activity: string | null) {
+function artifactRow() {
   return {
     row: "artifact",
     artifact: artifact("file", "a"),
     childCount: 0,
-    unread: "none",
-    activity,
   } as const;
 }
 
@@ -257,7 +252,7 @@ function rangeFrame(overrides: object) {
     revision: "r",
     total: 2,
     start: 0,
-    rows: [artifactRow(null), artifactRow(null)],
+    rows: [artifactRow(), artifactRow()],
     ...overrides,
   };
 }
@@ -365,30 +360,6 @@ describe("epic.index.subscribe@1.0 local content", () => {
   });
 });
 
-describe("epic.index.subscribe@1.0 activity", () => {
-  it("encodes activity as a decimal string without leading zeros, up to 40 digits", () => {
-    const accepted = ["0", "7", "10", "9".repeat(40)];
-    for (const activity of accepted) {
-      expect(
-        serverFrame.safeParse(rangeFrame({ rows: [artifactRow(activity)] }))
-          .success,
-      ).toBe(true);
-    }
-    const rejected = ["", "007", "-1", "1.5", "1e3", "9".repeat(41)];
-    for (const activity of rejected) {
-      expect(
-        serverFrame.safeParse(rangeFrame({ rows: [artifactRow(activity)] }))
-          .success,
-      ).toBe(false);
-    }
-    expect(
-      serverFrame.safeParse(
-        rangeFrame({ rows: [{ ...artifactRow(null), activity: 5 }] }),
-      ).success,
-    ).toBe(false);
-  });
-});
-
 describe("epic.index.subscribe@1.0 server frames", () => {
   it("lets a range hold no row past the level's total", () => {
     expect(serverFrame.safeParse(rangeFrame({})).success).toBe(true);
@@ -407,7 +378,6 @@ describe("epic.index.subscribe@1.0 server frames", () => {
       path: "research/notes",
       name: "notes",
       childCount: 1,
-      unread: "none",
     } as const;
     expect(
       serverFrame.safeParse(rangeFrame({ total: 1, rows: [folder] })).success,
@@ -493,7 +463,7 @@ const level = {
   key: {
     position: { kind: "root" },
     sort: { field: "updated", direction: "desc" },
-    filter: { statuses: [], kinds: [], read: "all" },
+    filter: { statuses: [], kinds: [] },
   },
   ranges: [{ start: 0, count: 10, heldRevision: null }],
 } as const;
@@ -541,7 +511,7 @@ describe("epic.index.subscribe@1.0 client frames", () => {
       clientFrame.safeParse(
         watchFrame([{ ...level, key: { ...level.key, filter } }]),
       ).success;
-    const base = { statuses: [], kinds: [], read: "all" } as const;
+    const base = { statuses: [], kinds: [] } as const;
     expect(
       withFilter({ ...base, statuses: [0, 2], kinds: ["html", "spec"] }),
     ).toBe(true);
@@ -551,28 +521,16 @@ describe("epic.index.subscribe@1.0 client frames", () => {
   });
 });
 
-describe("epic.index.subscribe@1.0 read marks", () => {
-  const marks = (count: number) =>
-    Array.from({ length: count }, (_, index) => ({
-      artifactId: `a${index}`,
-      activity: "1",
-    }));
+describe("epic.index.subscribe@1.0 open request", () => {
+  it("carries the task alone, and drops anything else a client sends", () => {
+    const parsed = openRequest.safeParse({
+      epicId: "e",
+      readMarks: { history: "h", watermark: "0", marks: [] },
+    });
 
-  it("caps the marks an open request carries", () => {
-    const open = (count: number) =>
-      openRequest.safeParse({
-        epicId: "e",
-        readMarks: { history: "h", watermark: "0", marks: marks(count) },
-      }).success;
-    expect(open(EPIC_INDEX_MAX_READ_MARKS)).toBe(true);
-    expect(open(EPIC_INDEX_MAX_READ_MARKS + 1)).toBe(false);
-  });
-
-  it("requires readMarks on open and lets it be null", () => {
-    expect(
-      openRequest.safeParse({ epicId: "e", readMarks: null }).success,
-    ).toBe(true);
-    expect(openRequest.safeParse({ epicId: "e" }).success).toBe(false);
+    expect(parsed.success).toBe(true);
+    expect(parsed.data).toEqual({ epicId: "e" });
+    expect(openRequest.safeParse({}).success).toBe(false);
   });
 });
 
@@ -603,15 +561,6 @@ describe("epic.index.subscribe@1.0 refusals", () => {
         { target: "coverage", frame: "unpin", generation: 3 },
         { reason: "generationNotIncreasing" },
       ],
-      [
-        { target: "level", levelId: "l", generation: 3 },
-        { reason: "readStateUnavailable" },
-      ],
-      [
-        { target: "locate", requestId: "q" },
-        { reason: "readStateUnavailable" },
-      ],
-      [{ target: "markRead", artifactId: "a" }, { reason: "historyMismatch" }],
     ] as const;
     for (const [refusal, reason] of pairs) {
       const parsed = serverFrame.safeParse(refused(refusal, reason));
@@ -620,12 +569,24 @@ describe("epic.index.subscribe@1.0 refusals", () => {
     }
   });
 
-  it("has no refusal target for a mark-all, which is answered by its own frame", () => {
-    expect(
-      serverFrame.safeParse(
-        refused({ target: "markAllRead" }, { reason: "readStateUnavailable" }),
-      ).success,
-    ).toBe(false);
+  it("refuses only coverage frames, and has no reason about read state", () => {
+    const targets = [
+      { target: "level", levelId: "l", generation: 3 },
+      { target: "locate", requestId: "q" },
+      { target: "markRead", artifactId: "a" },
+      { target: "markAllRead" },
+    ] as const;
+    for (const target of targets) {
+      expect(serverFrame.safeParse(refused(target, budget)).success).toBe(
+        false,
+      );
+    }
+    const coverage = { target: "coverage", frame: "watch", generation: 3 };
+    for (const reason of ["readStateUnavailable", "historyMismatch"]) {
+      expect(serverFrame.safeParse(refused(coverage, { reason })).success).toBe(
+        false,
+      );
+    }
   });
 
   it("rejects a reason its target cannot have", () => {
@@ -638,11 +599,6 @@ describe("epic.index.subscribe@1.0 refusals", () => {
     const rejected = [
       [pin, { reason: "budget", budget: "rowsPerRange" }],
       [unpin, { reason: "budget", budget: "pins" }],
-      [{ target: "locate", requestId: "q" }, budget],
-      [
-        { target: "markRead", artifactId: "a" },
-        { reason: "generationNotIncreasing" },
-      ],
     ] as const;
     for (const [refusal, reason] of rejected) {
       expect(serverFrame.safeParse(refused(refusal, reason)).success).toBe(
@@ -651,23 +607,19 @@ describe("epic.index.subscribe@1.0 refusals", () => {
     }
   });
 
-  it("states the generation inside the coverage and level targets only", () => {
+  it("states the generation inside the coverage target", () => {
     const withGeneration = {
       ...refused({ target: "coverage", frame: "watch" }, budget),
       generation: 3,
     };
     expect(serverFrame.safeParse(withGeneration).success).toBe(false);
-    expect(
-      serverFrame.safeParse(refused({ target: "level", levelId: "l" }, budget))
-        .success,
-    ).toBe(false);
   });
 });
 
 describe("epic.index.subscribe@1.0 frame sizes", () => {
   it("holds a range to the per-range row cap", () => {
     const rows = (count: number) =>
-      Array.from({ length: count }, () => artifactRow(null));
+      Array.from({ length: count }, () => artifactRow());
     const total = EPIC_INDEX_MAX_ROWS_PER_RANGE + 1;
     expect(
       serverFrame.safeParse(
@@ -698,98 +650,79 @@ describe("epic.index.subscribe@1.0 frame sizes", () => {
   });
 });
 
-describe("epic.index.subscribe@1.0 read marks on the wire", () => {
-  it("sends markRead with its history, artifact and activity", () => {
-    const frame = {
-      kind: "markRead",
-      ...clientText,
-      history: "h",
-      artifactId: "a",
-      activity: "12",
-    } as const;
-    expect(clientFrame.safeParse(frame).success).toBe(true);
-    const { history: _history, ...withoutHistory } = frame;
-    expect(clientFrame.safeParse(withoutHistory).success).toBe(false);
-  });
-
-  it("sends markAllRead with its history and a request id of 1 to 64 characters", () => {
-    const frame = {
-      kind: "markAllRead",
-      ...clientText,
-      requestId: "mark-all-1",
-      history: "h",
-    } as const;
-    expect(clientFrame.safeParse(frame).success).toBe(true);
-    expect(
-      clientFrame.safeParse({ ...frame, requestId: "r".repeat(64) }).success,
-    ).toBe(true);
-    for (const requestId of ["", "r".repeat(65)]) {
-      expect(clientFrame.safeParse({ ...frame, requestId }).success).toBe(
-        false,
-      );
-    }
-    const { history: _history, ...withoutHistory } = frame;
-    expect(clientFrame.safeParse(withoutHistory).success).toBe(false);
-    const { requestId: _requestId, ...withoutId } = frame;
-    expect(clientFrame.safeParse(withoutId).success).toBe(false);
-  });
-
-  it("answers a mark-all by its request id with issued, withheld or historyMismatch", () => {
-    const answered = {
-      kind: "markAllAnswered",
-      ...text,
-      requestId: "mark-all-1",
-    } as const;
-    for (const outcome of ["issued", "withheld", "historyMismatch"] as const) {
-      const frame = { ...answered, outcome };
-      expect(serverFrame.safeParse(frame).success).toBe(true);
-    }
-    for (const bad of [
-      { ...answered, outcome: "refused" },
-      { ...answered, outcome: "issued", requestId: "" },
-      { ...answered, outcome: "issued", requestId: "r".repeat(65) },
-      { ...answered },
-    ]) {
-      expect(serverFrame.safeParse(bad).success).toBe(false);
-    }
-  });
-
+describe("epic.index.subscribe@1.0 standing", () => {
   it("states whether the index is held as confirmed on every standing", () => {
-    const readMarks = { state: "applied", history: "h" } as const;
     for (const indexConfirmed of [true, false]) {
       expect(
-        serverFrame.safeParse({
-          kind: "standing",
-          ...text,
-          readMarks,
-          indexConfirmed,
-        }).success,
+        serverFrame.safeParse({ kind: "standing", ...text, indexConfirmed })
+          .success,
       ).toBe(true);
     }
+    expect(serverFrame.safeParse({ kind: "standing", ...text }).success).toBe(
+      false,
+    );
+  });
+
+  it("carries the authority epoch and the confirmed flag alone", () => {
+    const parsed = serverFrame.safeParse({
+      kind: "standing",
+      ...text,
+      readMarks: { state: "applied", history: "h" },
+      indexConfirmed: true,
+    });
+
+    expect(parsed.success).toBe(true);
+    expect(parsed.data).toEqual({
+      kind: "standing",
+      ...text,
+      indexConfirmed: true,
+    });
+  });
+
+  it("has no frames for read state", () => {
+    const clientFrames = [
+      {
+        kind: "markRead",
+        ...clientText,
+        history: "h",
+        artifactId: "a",
+        activity: "1",
+      },
+      { kind: "markAllRead", ...clientText, requestId: "r", history: "h" },
+    ];
+    for (const frame of clientFrames) {
+      expect(clientFrame.safeParse(frame).success).toBe(false);
+    }
     expect(
-      serverFrame.safeParse({ kind: "standing", ...text, readMarks }).success,
+      serverFrame.safeParse({
+        kind: "markAllAnswered",
+        ...text,
+        requestId: "r",
+        outcome: "issued",
+      }).success,
     ).toBe(false);
   });
 
-  it("states the standing as applied, issued with a watermark, or withheld with a reason", () => {
-    const standing = (readMarks: object) =>
-      serverFrame.safeParse({
-        kind: "standing",
-        ...text,
-        readMarks,
-        indexConfirmed: true,
-      }).success;
-    expect(standing({ state: "applied", history: "h" })).toBe(true);
-    expect(standing({ state: "issued", history: "h", watermark: "40" })).toBe(
-      true,
+  it("serves rows and filters without a read facet", () => {
+    const parsed = serverFrame.safeParse(
+      rangeFrame({
+        total: 1,
+        rows: [{ ...artifactRow(), unread: "self", activity: "5" }],
+      }),
     );
-    expect(standing({ state: "issued", history: "h" })).toBe(false);
-    expect(
-      standing({ state: "withheld", reason: "historyNotEstablished" }),
-    ).toBe(true);
-    expect(standing({ state: "withheld", reason: "cutNotPublished" })).toBe(
-      true,
+
+    expect(parsed.success).toBe(true);
+    expect(parsed.data).toMatchObject({ rows: [artifactRow()] });
+    const filter = { statuses: [], kinds: [], read: "unread" };
+    const watch = clientFrame.safeParse(
+      watchFrame([{ ...level, key: { ...level.key, filter } }]),
     );
-    expect(standing({ state: "withheld", reason: "other" })).toBe(false);
+    expect(watch.success).toBe(true);
+    expect(watch.data).toMatchObject({
+      levels: [{ key: { filter: { statuses: [], kinds: [] } } }],
+    });
+    expect(watch.data).not.toMatchObject({
+      levels: [{ key: { filter: { read: "unread" } } }],
+    });
   });
 });
