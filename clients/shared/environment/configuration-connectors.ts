@@ -16,9 +16,12 @@ import {
   EnvironmentCloudError,
   environmentPath,
   errorBodyCode,
+  isSuccess,
   parseSettings,
   sendSettings,
+  settingsRefusal,
   type EnvironmentCloud,
+  type EnvironmentErrorKind,
 } from "./environment-cloud";
 
 const CONNECT_FAILED = "Couldn't connect. Try again.";
@@ -54,14 +57,23 @@ export function isDirectStartProvider(
 
 /**
  * A guarded service write the server refused because the snapshot it carried
- * is no longer the current one. Its kind and message are the generic refusal
- * every caller already shows; only a caller that must refresh the read it
- * fenced against tells this apart.
+ * is no longer current. Callers can refresh the read or explain the refusal.
  */
 export class ConnectorRevisionConflictError extends EnvironmentCloudError {
   constructor(message: string) {
     super("invalid", message);
     this.name = "ConnectorRevisionConflictError";
+  }
+}
+
+/** Carries a stable start refusal to the caller's Connect surface. */
+export class ConnectorStartRefusal extends EnvironmentCloudError {
+  constructor(
+    kind: EnvironmentErrorKind,
+    readonly code: string,
+  ) {
+    super(kind, CONNECT_FAILED);
+    this.name = "ConnectorStartRefusal";
   }
 }
 
@@ -124,11 +136,13 @@ export async function startConfigurationConnectorInstall(
       "Could not connect this connector.",
     );
   }
-  if (
-    answer.status === 409 &&
-    errorBodyCode(answer.body) === "revision_conflict"
-  ) {
-    throw new ConnectorRevisionConflictError(CONNECT_FAILED);
+  if (!isSuccess(answer)) {
+    const code = errorBodyCode(answer.body);
+    if (answer.status === 409 && code === "revision_conflict")
+      throw new ConnectorRevisionConflictError(CONNECT_FAILED);
+    const refusal = settingsRefusal(answer);
+    if (code !== null) throw new ConnectorStartRefusal(refusal.kind, code);
+    throw refusal;
   }
   if (provider === "slack") {
     return parseSettings(

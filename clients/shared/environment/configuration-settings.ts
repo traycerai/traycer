@@ -687,14 +687,18 @@ export async function connectConfigurationMcpServer(
           actionSnapshot: fence.actionSnapshot,
         },
   );
-  if (answer.status === 409) {
+  if (!isSuccess(answer)) {
     const reason = errorBodyCode(answer.body);
-    if (
-      reason === "connector_credential_conflict" ||
-      reason === "oauth_client_unconfigured" ||
-      reason === "revision_conflict"
-    ) {
-      return { authorizationUrl: null, reason };
+    switch (reason) {
+      case "connector_credential_conflict":
+      case "connector_not_ready":
+      case "mcp_server_not_found":
+      case "oauth_client_unconfigured":
+      case "oauth_not_enabled":
+      case "revision_conflict":
+      case "relay_unavailable":
+      case "broker_unavailable":
+        return { authorizationUrl: null, reason };
     }
   }
   return {
