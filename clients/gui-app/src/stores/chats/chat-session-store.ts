@@ -5038,6 +5038,7 @@ export function createChatSessionStoreWithNotificationDependencies(
     readonly set: SendActionInput["set"];
     readonly get: SendActionInput["get"];
     readonly clientActionId: string;
+    readonly source: "stopButton" | "backgroundSession";
     readonly turnId: string | null;
   }): string | null =>
     sendAction({
@@ -5050,6 +5051,7 @@ export function createChatSessionStoreWithNotificationDependencies(
         chatId: options.chatId,
         clientActionId: input.clientActionId,
         turnId: input.turnId,
+        ...(input.source === "stopButton" ? { fromStopButton: true } : {}),
       },
       pending: basicPending(input.clientActionId, "stop"),
       pendingUserMessage: null,
@@ -5452,6 +5454,7 @@ export function createChatSessionStoreWithNotificationDependencies(
       }
       rawSet({ heldStop: null });
       const sent = sendTurnStopFrame({
+        source: "stopButton",
         set,
         get,
         clientActionId: held.clientActionId,
@@ -15156,6 +15159,7 @@ export function createChatSessionStoreWithNotificationDependencies(
           return clientActionId;
         }
         return sendTurnStopFrame({
+          source: "stopButton",
           set,
           get,
           clientActionId,
@@ -15378,6 +15382,7 @@ export function createChatSessionStoreWithNotificationDependencies(
           // send may still be waiting for admission; its held Stop must not
           // intercept this session-scoped action.
           const stopSent = sendTurnStopFrame({
+            source: "backgroundSession",
             set,
             get,
             clientActionId: uuidv4(),
