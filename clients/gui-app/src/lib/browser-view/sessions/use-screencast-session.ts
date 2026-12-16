@@ -61,7 +61,6 @@ import type {
 import {
   clampScreencastDpr,
   screencastProfile,
-  type ScreencastProfile,
 } from "@/lib/browser-view/sessions/screencast-profile";
 import {
   createVideoPlaneSession,
@@ -80,7 +79,6 @@ import {
   createBrowserMediaPeer,
 } from "@/lib/browser-view/tiles/webrtc-media-registry";
 
-const VIEWPORT_DEBOUNCE_MS = 200;
 const RECONNECTING_DETAILS = "Reconnecting to the screencast stream.";
 // The host sends an RTT probe every 10s, even when the page is unchanged.
 const HOST_PROBE_SILENCE_MS = 15_000;
@@ -256,6 +254,8 @@ type ScreencastStatePatch =
   | ((base: ScreencastRenderState) => Partial<ScreencastRenderState>);
 
 export interface ScreencastSessionOptions {
+  /** The pane measured without keyboard insets or preview controls. */
+  readonly captureArea: ScreencastFrameSize | null;
   readonly client: ScreencastHostClient | null;
   /**
    * The subscription's authorization scope: the epic whose canvas this tab is
@@ -1145,15 +1145,7 @@ export function useScreencastSession(
     visible,
   ]);
 
-  const sendViewport = useCallback((viewport: ScreencastViewportInput) => {
-    lastViewportRef.current = viewport;
-    streamRef.current?.sendClientFrame({
-      kind: "viewport",
-      hasBinaryPayload: false,
-      ...viewport,
-    });
-  }, []);
-  useScreencastViewportBridge(viewportRef, visible, profile, sendViewport);
+  useScreencastViewportBridge(options, streamRef, lastViewportRef);
 
   // Keeps the two dormant-snapshot latest-value refs current after every
   // commit - a plain PASSIVE effect (not a render-time write, which
@@ -1765,50 +1757,40 @@ function handleScreencastFrame(
 }
 
 function useScreencastViewportBridge(
-  ref: RefObject<HTMLElement | null>,
-  visible: boolean,
-  profile: ScreencastProfile,
-  sendViewport: (viewport: ScreencastViewportInput) => void,
+  options: Pick<ScreencastSessionOptions, "captureArea" | "visible">,
+  streamRef: RefObject<BrowserScreencastStreamClient | null>,
+  lastViewportRef: RefObject<ScreencastViewportInput | null>,
 ): void {
+  const { visible } = options;
+  const profile = screencastProfile();
+  // Capture and page geometry must share the keyboard-free measurement.
+  // A changed capture size can retire the host's input route mid-edit.
+  const captureWidth = options.captureArea?.width;
+  const captureHeight = options.captureArea?.height;
   useEffect(() => {
-    const element = ref.current;
-    if (element === null) return;
-    let timer: number | null = null;
-    const push = (width: number, height: number): void => {
-      sendViewport({
-        width: Math.max(1, Math.round(width)),
-        height: Math.max(1, Math.round(height)),
-        dpr: clampScreencastDpr(profile, window.devicePixelRatio),
-      });
+    if (!visible || !captureWidth || !captureHeight) return;
+    const viewport = {
+      width: Math.max(1, Math.round(captureWidth)),
+      height: Math.max(1, Math.round(captureHeight)),
+      dpr: clampScreencastDpr(profile, window.devicePixelRatio),
     };
-    const emit = (width: number, height: number): void => {
-      if (!visible) return;
-      if (timer !== null) window.clearTimeout(timer);
-      timer = window.setTimeout(() => {
-        timer = null;
-        push(width, height);
-      }, VIEWPORT_DEBOUNCE_MS);
-    };
-    const observer = new ResizeObserver((entries) => {
-      for (const entry of entries) {
-        emit(entry.contentRect.width, entry.contentRect.height);
-        break;
-      }
+    const previous = lastViewportRef.current;
+    if (sameFrameSize(previous, viewport) && previous?.dpr === viewport.dpr)
+      return;
+    lastViewportRef.current = viewport;
+    streamRef.current?.sendClientFrame({
+      kind: "viewport",
+      hasBinaryPayload: false,
+      ...viewport,
     });
-    observer.observe(element);
-    // The FIRST measurement is not resize churn, so it does not wait out the
-    // debounce: the host starts capturing at subscribe, and 200ms of silence
-    // is 200ms of capture against whatever metrics the tab was left on. A tile
-    // with no layout yet has nothing to state - the observer's own first
-    // callback covers that case.
-    if (visible && element.clientWidth > 0 && element.clientHeight > 0) {
-      push(element.clientWidth, element.clientHeight);
-    }
-    return () => {
-      observer.disconnect();
-      if (timer !== null) window.clearTimeout(timer);
-    };
-  }, [profile, ref, sendViewport, visible]);
+  }, [
+    captureWidth,
+    captureHeight,
+    profile,
+    visible,
+    streamRef,
+    lastViewportRef,
+  ]);
 }
 
 function applyArmRevocation(

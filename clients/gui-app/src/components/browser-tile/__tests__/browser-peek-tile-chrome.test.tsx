@@ -9,6 +9,7 @@ import {
   PEEK_NODE,
   clearScreencastOwner,
   agentOpenedHeldHereSessions,
+  peekSessions,
   hostDirectoryEntryModule,
   hostStreamClientForModule,
   liveStream as fixtureLiveStream,
@@ -284,6 +285,7 @@ describe("BrowserPeekTile toolbar chrome", () => {
     clearScreencastOwner();
     shell.coarse = false;
     vi.restoreAllMocks();
+    vi.useRealTimers();
   });
 
   it("shows no Controlling chip or Release on a person's own tab, armed or not", () => {
@@ -354,6 +356,71 @@ describe("BrowserPeekTile toolbar chrome", () => {
       );
     },
   );
+
+  it("reports the whole pane once and sends nothing when Take over appears and goes away over a fixed preset", async () => {
+    vi.useFakeTimers();
+    vi.spyOn(HTMLElement.prototype, "clientWidth", "get").mockReturnValue(1000);
+    vi.spyOn(HTMLElement.prototype, "clientHeight", "get").mockReturnValue(700);
+    const setViewport = vi.fn<BrowserSessionsState["setViewport"]>();
+    const reportViewport = vi.fn<BrowserSessionsState["reportViewport"]>();
+    const watching = (fitOwnerId: string): BrowserSessionsState => {
+      const base = peekSessions(PEEK_NODE, null);
+      const item = base.items[0];
+      return {
+        ...base,
+        supportsNativeBrowserShape: true,
+        setViewport,
+        reportViewport,
+        items: [
+          {
+            ...item,
+            tabs: item.tabs.map((tab) => ({ ...tab, agentDriven: true })),
+          },
+        ],
+        viewports: {
+          [PEEK_NODE.tabId]: {
+            sessionId: PEEK_NODE.sessionId,
+            tabId: PEEK_NODE.tabId,
+            intent: { mode: "fixed", width: 800, height: 600 },
+            applied: { width: 800, height: 600, dpr: 1 },
+            revision: 1,
+            source: "agent",
+            fitOwnerId,
+            touch: false,
+          },
+        },
+      };
+    };
+    const tile = (sessions: BrowserSessionsState) => (
+      <BrowserSessionsContext.Provider value={sessions}>
+        <BrowserPeekTile
+          scope={{ kind: "epic", epicId: "epic-1" }}
+          visible={hookState.visible}
+          onConvertToPip={() => {}}
+          onRequestNewTab={null}
+          onRequestCloseTab={null}
+          node={PEEK_NODE}
+          completeMeans="ended"
+        />
+      </BrowserSessionsContext.Provider>
+    );
+    const view = renderPeekTile(tile(watching("another-viewer")));
+    liveStream();
+    await act(() => vi.advanceTimersByTimeAsync(250));
+    expect(screen.getByRole("button", { name: "Take over" })).toBeTruthy();
+    expect(reportViewport.mock.calls.map(([report]) => report)).toMatchObject([
+      { claim: false, geometry: { width: 1000, height: 700 } },
+    ]);
+
+    view.rerender(
+      tile(watching(JSON.stringify([browserTabId(), PEEK_NODE.instanceId]))),
+    );
+    await act(() => vi.advanceTimersByTimeAsync(250));
+
+    expect(screen.queryByRole("button", { name: "Take over" })).toBeNull();
+    expect(reportViewport).toHaveBeenCalledTimes(1);
+    expect(setViewport).not.toHaveBeenCalled();
+  });
 
   it("fires a bound app chord from the address field and skips it from the armed IME", () => {
     window.localStorage.clear();

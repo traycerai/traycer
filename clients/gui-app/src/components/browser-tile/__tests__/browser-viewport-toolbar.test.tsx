@@ -38,6 +38,7 @@ function makeController(
     size: overrides.size === undefined ? state.applied : overrides.size,
     expanded: true,
     pending: false,
+    resetsToFit: state.intent.mode === "fixed",
     disabled: false,
     error: null,
     dismissError: vi.fn(),
