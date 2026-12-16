@@ -3621,9 +3621,26 @@ function parsePerWindowSnapshot(value: unknown): PerWindowSnapshot {
     landingDrafts,
     activeLandingDraftId,
     ...(Array.isArray(placements) ? { landingPlacements: placements } : {}),
-    tabStripLayout: parseJsonValue(obj.tabStripLayout) ?? null,
+    tabStripLayout: withoutRetiredLayoutFields(
+      parseJsonValue(obj.tabStripLayout) ?? null,
+    ),
     activeRoute: typeof obj.activeRoute === "string" ? obj.activeRoute : null,
   };
+}
+
+/**
+ * A saved tab layout without the personal groups and per-tab group choices
+ * older builds kept in it. Nothing reads them any more, and they name the
+ * account that saved them, so they are dropped as a snapshot loads - before
+ * any renderer, or the next account, can see them - and leave the file at the
+ * next save.
+ */
+function withoutRetiredLayoutFields(
+  layout: JsonValue | null,
+): JsonValue | null {
+  if (!isRecord(layout)) return layout;
+  const { groups: _groups, customizations: _customizations, ...rest } = layout;
+  return rest;
 }
 
 function emptyPerWindowSnapshot(): PerWindowSnapshot {

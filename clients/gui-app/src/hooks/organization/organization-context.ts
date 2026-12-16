@@ -17,13 +17,14 @@ import type { OrganizationDialog } from "@/components/organization/organization-
 import { compareLabels } from "@/components/organization/label-order";
 
 /**
- * Every organization edit this app sends. A task's personal appearance is
- * not one: the host still answers it for older apps, and this app neither
- * draws nor edits it.
+ * Every organization edit this app sends: labels and the label catalog. A
+ * task's personal appearance and personal groups are not among them: the host
+ * still answers both for older apps, and this app neither draws nor edits
+ * either.
  */
-export type OrganizationCommandAction = Exclude<
+export type OrganizationCommandAction = Extract<
   OrganizationAction,
-  { kind: "appearance" }
+  { kind: "catalog" | "labels" }
 >;
 
 export interface OrganizationContextValue {

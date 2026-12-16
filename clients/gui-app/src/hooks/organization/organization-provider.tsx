@@ -26,7 +26,6 @@ import { useShallow } from "zustand/react/shallow";
 import { toast } from "sonner";
 import {
   organizationSubscribeV11,
-  type OrganizationAction,
   type OrganizationCommand,
   type OrganizationView,
 } from "@traycer/protocol/host/organization/contracts";
@@ -320,8 +319,8 @@ export function OrganizationProvider({
     },
   });
   const { mutateAsync } = mutation;
-  const send = useCallback(
-    async (action: OrganizationAction): Promise<string> => {
+  const command = useCallback(
+    async (action: OrganizationCommandAction): Promise<void> => {
       const commandId = crypto.randomUUID();
       const current = lifecycle.current;
       if (current !== null && !current.failuresInitialized)
@@ -336,15 +335,8 @@ export function OrganizationProvider({
         client.getActiveHostId() !== hostId
       )
         throw new Error("Organization account changed.");
-      return commandId;
     },
     [mutateAsync, client, userId, hostId],
-  );
-  const command = useCallback(
-    async (action: OrganizationCommandAction): Promise<void> => {
-      await send(action);
-    },
-    [send],
   );
   const refresh = useCallback(async () => {
     const auth = useAuthStore.getState();

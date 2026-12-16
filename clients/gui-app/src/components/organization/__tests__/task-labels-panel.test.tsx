@@ -333,7 +333,6 @@ function viewAfter(
       };
     return view;
   }
-  if (action.kind !== "labels") return view;
   const entry = view.taskLabels[action.taskId] ?? { labels: [], removed: [] };
   let labels = entry.labels;
   for (const operation of action.operations) {

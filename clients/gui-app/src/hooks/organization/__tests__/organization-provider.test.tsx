@@ -245,7 +245,10 @@ const OLDER_HOST_GROUP: OrganizationView["groups"] = {
   groups: [
     { groupId: "group-1", name: "Project", color: "#8ab4f8", position: 0 },
   ],
-  memberships: [{ taskId: "task-1", groupId: "group-1", position: 0 }],
+  memberships: [
+    { taskId: "task-1", groupId: "group-1", position: 0 },
+    { taskId: "task-2", groupId: "group-1", position: 1 },
+  ],
 };
 
 function renderProvider(queryClient: QueryClient, children: ReactNode) {
@@ -738,6 +741,26 @@ describe("OrganizationProvider lifecycle projection", () => {
       "Urgent",
     );
     expect(state.mutateAsync).not.toHaveBeenCalled();
+  });
+
+  it("opens no task for the other members of a group an older host still sends", async () => {
+    state.view = { ...viewWithUrgentTask(), groups: OLDER_HOST_GROUP };
+    useEpicCanvasStore.getState().openEpicTab("task-1", "Task 1");
+    renderProvider(
+      new QueryClient(),
+      <TaskOrganizationRenderProbe taskId="task-1" />,
+    );
+
+    await waitFor(() =>
+      expect(screen.getByTestId("task-organization-task-1").textContent).toBe(
+        "Urgent",
+      ),
+    );
+
+    const { openTabOrder, tabsById } = useEpicCanvasStore.getState();
+    expect(openTabOrder.map((tabId) => tabsById[tabId]?.epicId)).toEqual([
+      "task-1",
+    ]);
   });
 
   it("does not re-render one task's organization probe when another task's labels change", async () => {
