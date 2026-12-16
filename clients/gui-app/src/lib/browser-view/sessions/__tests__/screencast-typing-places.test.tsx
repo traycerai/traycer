@@ -5,6 +5,7 @@ import type {
   BrowserScreencastClientFrame,
   BrowserScreencastServerFrame,
 } from "@traycer/protocol/host/browser/contracts";
+import type { ScreencastArmRequest } from "@/lib/browser-view/sessions/screencast-controller";
 import {
   FRAME_METADATA,
   armViaGesture,
@@ -151,6 +152,32 @@ function typeIme(
   imeInput.value = value;
   imeInput.setSelectionRange(value.length, value.length);
   fireEvent(imeInput, insert(data, "insertText"));
+}
+
+/** One update of the keyboard's own word, as the engine reports it. */
+function wordUpdate(mounted: MountedController, text: string): void {
+  const { imeInput } = mounted;
+  imeInput.value = text;
+  imeInput.setSelectionRange(text.length, text.length);
+  fireEvent(
+    imeInput,
+    new InputEvent("beforeinput", {
+      bubbles: true,
+      cancelable: true,
+      inputType: "insertCompositionText",
+      data: text,
+      isComposing: true,
+    }),
+  );
+  fireEvent(
+    imeInput,
+    new InputEvent("input", {
+      bubbles: true,
+      inputType: "insertCompositionText",
+      data: text,
+      isComposing: true,
+    }),
+  );
 }
 
 /** A physical printable key with its input event, as a hardware keyboard sends it. */
@@ -2005,7 +2032,7 @@ const EDGE_ACTIONS: Record<EdgeName, (mounted: MountedController) => void> = {
     controller.noteStreamOpened(true);
     controller.noteArmed(2);
   },
-  newArm: ({ controller }) => controller.noteArmDisplaced(),
+  newArm: ({ controller }) => controller.noteArmDisplaced("stolen"),
   firstSample: ({ controller }) => controller.noteTextField(FIRST_MIRRORED),
   modeBecomesMirrored: ({ controller }) =>
     controller.noteTextField({ ...KEYS_FIELD, mode: "mirrored", sampleSeq: 4 }),
@@ -2262,32 +2289,6 @@ describe("typing held for a field whose target changes", () => {
     selectionEnd: 0,
     sampleSeq: 3,
   });
-
-  /** One update of the keyboard's own word, as the engine reports it. */
-  function wordUpdate(mounted: MountedController, text: string): void {
-    const { imeInput } = mounted;
-    imeInput.value = text;
-    imeInput.setSelectionRange(text.length, text.length);
-    fireEvent(
-      imeInput,
-      new InputEvent("beforeinput", {
-        bubbles: true,
-        cancelable: true,
-        inputType: "insertCompositionText",
-        data: text,
-        isComposing: true,
-      }),
-    );
-    fireEvent(
-      imeInput,
-      new InputEvent("input", {
-        bubbles: true,
-        inputType: "insertCompositionText",
-        data: text,
-        isComposing: true,
-      }),
-    );
-  }
 
   function textEditsOf(mounted: MountedController) {
     return mounted.sent.flatMap((frame) =>
@@ -2704,7 +2705,8 @@ type ScheduleEvent =
 /** Events only the named schedules use. */
 type NamedEvent = ScheduleEvent | "imeLetter" | "letterM" | "arrowLeft";
 
-type PersonInput = "letter" | "nontext" | "backspace" | "pressB" | "pressC";
+type PressInput = "pressB" | "pressC";
+type PersonInput = "letter" | "nontext" | "backspace" | PressInput;
 
 const SCHEDULE_EVENTS: readonly ScheduleEvent[] = [
   "letter",
@@ -2726,6 +2728,10 @@ const SCHEDULE_BEFORE: ReadonlyArray<readonly [ScheduleEvent, ScheduleEvent]> =
     ["pressB", "pressC"],
   ];
 
+function isPress(input: PersonInput | null): input is PressInput {
+  return input === "pressB" || input === "pressC";
+}
+
 /** Whether an event is something the person did, not something the page did. */
 function personInputOf(event: NamedEvent): PersonInput | null {
   if (event === "letter" || event === "imeLetter" || event === "letterM")
@@ -2746,26 +2752,243 @@ function typeLetter(
   physical(mounted, { key, code, value, caret: value.length });
 }
 
-function reconnectAndPaint(mounted: MountedController): void {
+/** The stream is lost and redialled; returns the arm that resumes the field. */
+function reconnectAndPaint(
+  mounted: MountedController,
+): ScreencastArmRequest | null {
   const { controller } = mounted;
   controller.noteStreamLost(true);
   controller.retirePresentedFrame();
-  controller.noteStreamOpened(true);
+  const resume = controller.noteStreamOpened(true);
   const run = controller.noteFrameArrived(2, FRAME_METADATA);
   controller.notePresentedFrame({ sequence: 2, run });
+  return resume;
 }
 
+/**
+ * How the host answers the arm that resumes the field after a reconnect.
+ * `honoured` and `declined` both grant it, the second with A's first sample
+ * carrying a refusal; `revoked` is another viewer holding the tab; `silent`
+ * grants it and never samples.
+ */
+type HostAnswer = "honoured" | "declined" | "revoked" | "silent";
+type Holder = "this viewer" | "another viewer";
+
+/**
+ * The host as the schedule sees it: who holds the tab, the arms it has
+ * answered, and the samples it owes the holder. Samples reach this viewer only
+ * while it holds the tab; a press that carries a contender's epoch takes it.
+ */
 interface ScheduleWorld {
   readonly mounted: MountedController;
   readonly press: PressKind["press"];
+  readonly answer: HostAnswer;
+  /** How many frames the phone had sent before the schedule began. */
+  readonly baseline: number;
+  readonly armsAnswered: Set<number>;
+  readonly contenders: Set<number>;
   /** The next sample number, so every sample is newer than the last. */
   nextSample: number;
+  holder: Holder;
+  resumeEpoch: number | null;
+  resumeAnswered: boolean;
+  firstSampleOwed: boolean;
+  readsAnswered: number;
+  boundarySampled: boolean;
+}
+
+function newWorld(kind: PressKind, answer: HostAnswer): ScheduleWorld {
+  const mounted = kind.phone();
+  return {
+    mounted,
+    press: kind.press,
+    answer,
+    baseline: mounted.sent.length,
+    armsAnswered: new Set(),
+    contenders: new Set(),
+    nextSample: 10,
+    holder: "this viewer",
+    resumeEpoch: null,
+    resumeAnswered: false,
+    firstSampleOwed: false,
+    readsAnswered: 0,
+    boundarySampled: false,
+  };
+}
+
+/** The frames the phone sent since the schedule began. */
+function wireOf(world: ScheduleWorld): BrowserScreencastClientFrame[] {
+  return world.mounted.sent.slice(world.baseline);
 }
 
 function samplesFor(world: ScheduleWorld, overrides: Partial<TextField>) {
   const sampleSeq = world.nextSample;
   world.nextSample += 1;
   return field({ ...overrides, sampleSeq });
+}
+
+function holdsTab(world: ScheduleWorld): boolean {
+  return world.holder === "this viewer";
+}
+
+/** A sample reaches the viewer only while it holds the tab. */
+function deliverSample(world: ScheduleWorld, sample: TextField): void {
+  if (holdsTab(world)) world.mounted.controller.noteTextField(sample);
+}
+
+function textReadsOf(world: ScheduleWorld) {
+  return wireOf(world).flatMap((frame) =>
+    frame.kind === "textRead" ? [frame] : [],
+  );
+}
+
+/** The text a field holds once every key sent before `read` has landed in it. */
+function textAfterKeys(
+  world: ScheduleWorld,
+  read: { readonly targetToken: string },
+): string {
+  const base = read.targetToken === "field-1" ? "a" : "z";
+  const typed = wireOf(world).flatMap((frame) =>
+    frame.kind === "keyboard" && frame.type === "char"
+      ? [frame.code.slice(3).toLowerCase()]
+      : [],
+  );
+  return `${base}${typed.join("")}`;
+}
+
+/** The page's answer to the last read it was sent: its field after the edit. */
+function deliverAnswer(world: ScheduleWorld): void {
+  const reads = textReadsOf(world);
+  world.readsAnswered = reads.length;
+  const read = reads.at(-1);
+  if (read === undefined) return;
+  const text = textAfterKeys(world, read);
+  deliverSample(
+    world,
+    samplesFor(world, {
+      targetToken: read.targetToken,
+      text,
+      selectionStart: text.length,
+      selectionEnd: text.length,
+      appliedSeq: read.editSeq,
+    }),
+  );
+}
+
+function deliverFirstSample(world: ScheduleWorld): void {
+  const refused = world.firstSampleOwed && world.answer === "declined";
+  world.firstSampleOwed = false;
+  deliverSample(
+    world,
+    samplesFor(world, {
+      text: "a",
+      selectionStart: 1,
+      selectionEnd: 1,
+      refusedSeq: refused ? 1 : null,
+    }),
+  );
+}
+
+function deliverBoundarySample(world: ScheduleWorld): void {
+  if (holdsTab(world)) world.boundarySampled = true;
+  deliverSample(
+    world,
+    samplesFor(world, {
+      targetToken: "field-2",
+      text: "z",
+      selectionStart: 1,
+      selectionEnd: 1,
+    }),
+  );
+}
+
+/**
+ * The host's answer to the resume arm, the way the session hook applies it:
+ * a revocation counts only for an epoch the controller still names.
+ */
+function answerResume(world: ScheduleWorld): boolean {
+  const epoch = world.resumeEpoch;
+  if (epoch === null || world.resumeAnswered) return false;
+  world.resumeAnswered = true;
+  const { controller } = world.mounted;
+  if (world.answer === "revoked") {
+    if (
+      controller.activeArmEpoch() === epoch ||
+      controller.desiredArmEpoch() === epoch
+    )
+      controller.noteArmDisplaced("stolen");
+    return true;
+  }
+  controller.noteArmed(epoch);
+  controller.noteTextFieldReady(true);
+  world.firstSampleOwed = world.answer !== "silent";
+  return true;
+}
+
+/** `armed` for every arm the phone put on the wire and the host has not answered. */
+function answerArms(world: ScheduleWorld): boolean {
+  let progressed = false;
+  for (const frame of wireOf(world)) {
+    if (frame.kind !== "arm" || world.armsAnswered.has(frame.armEpoch))
+      continue;
+    world.armsAnswered.add(frame.armEpoch);
+    if (!holdsTab(world)) world.contenders.add(frame.armEpoch);
+    world.mounted.controller.noteArmed(frame.armEpoch);
+    world.mounted.controller.noteTextFieldReady(true);
+    progressed = true;
+  }
+  return progressed;
+}
+
+/** The first input that carries a contender's epoch makes it the holder. */
+function takeTab(world: ScheduleWorld): boolean {
+  if (holdsTab(world)) return false;
+  const taker = wireOf(world).find(
+    (frame) =>
+      (frame.kind === "pointer" ||
+        frame.kind === "keyboard" ||
+        frame.kind === "insertText") &&
+      world.contenders.has(frame.armEpoch),
+  );
+  if (taker === undefined) return false;
+  world.holder = "this viewer";
+  return true;
+}
+
+function pressAtBReached(world: ScheduleWorld): boolean {
+  return parseWire(wireOf(world)).units.some((unit) => unit.input === "pressB");
+}
+
+/** The samples the holder is owed: A's first, a read's answer, B's after a press at B. */
+function deliverOwed(world: ScheduleWorld): boolean {
+  if (!holdsTab(world)) return false;
+  if (world.firstSampleOwed) {
+    deliverFirstSample(world);
+    return true;
+  }
+  if (textReadsOf(world).length > world.readsAnswered) {
+    deliverAnswer(world);
+    return true;
+  }
+  if (!world.boundarySampled && pressAtBReached(world)) {
+    deliverBoundarySample(world);
+    return true;
+  }
+  return false;
+}
+
+/** The host answers every arm and sends every sample it owes, until nothing new is produced. */
+function settle(world: ScheduleWorld): void {
+  for (let round = 0; round < 12; round += 1) {
+    const progressed = [
+      answerResume(world),
+      answerArms(world),
+      takeTab(world),
+      deliverOwed(world),
+    ];
+    if (!progressed.some(Boolean)) return;
+  }
+  throw new Error("the host never went quiet");
 }
 
 const SCHEDULE_ACTIONS: Record<NamedEvent, (world: ScheduleWorld) => void> = {
@@ -2780,134 +3003,233 @@ const SCHEDULE_ACTIONS: Record<NamedEvent, (world: ScheduleWorld) => void> = {
   backspace: ({ mounted }) => tap(mounted, "Backspace", "Backspace"),
   pressB: ({ mounted, press: pressAt }) => pressAt(mounted, TAP),
   pressC: ({ mounted, press: pressAt }) => pressAt(mounted, SECOND_TAP),
-  answer: (world) =>
-    world.mounted.controller.noteTextField(
-      samplesFor(world, {
-        text: "ak",
-        selectionStart: 2,
-        selectionEnd: 2,
-        appliedSeq: 1,
-      }),
-    ),
-  sampleA: (world) =>
-    world.mounted.controller.noteTextField(
-      samplesFor(world, { text: "a", selectionStart: 1, selectionEnd: 1 }),
-    ),
-  sampleB: (world) =>
-    world.mounted.controller.noteTextField(
-      samplesFor(world, {
-        targetToken: "field-2",
-        text: "z",
-        selectionStart: 1,
-        selectionEnd: 1,
-      }),
-    ),
-  grant: ({ mounted }) => {
-    mounted.controller.noteArmed(2);
-    mounted.controller.noteTextFieldReady(true);
+  answer: deliverAnswer,
+  sampleA: deliverFirstSample,
+  sampleB: deliverBoundarySample,
+  grant: (world) => {
+    answerResume(world);
   },
-  reconnect: ({ mounted }) => reconnectAndPaint(mounted),
+  reconnect: (world) => {
+    const resume = reconnectAndPaint(world.mounted);
+    world.resumeEpoch = resume === null ? null : resume.armEpoch;
+    world.resumeAnswered = false;
+    if (world.answer === "revoked") world.holder = "another viewer";
+  },
 };
 
-/** Runs `order`, then brings the page to rest: the grant, then B's sample. */
+interface WireUnit {
+  readonly input: PersonInput;
+  /** The wire index of the unit's first and last frame. */
+  readonly start: number;
+  readonly end: number;
+}
+
+interface ParsedWire {
+  readonly units: WireUnit[];
+  /** A frame the wire carries twice, or a press, key or touch left open. */
+  readonly faults: string[];
+}
+
+function inputOfCode(code: string): PersonInput | null {
+  if (code === "KeyK" || code === "KeyM") return "letter";
+  if (code === "Backspace") return "backspace";
+  if (code === "Tab" || code === "ArrowLeft") return "nontext";
+  return null;
+}
+
+interface WireReading {
+  readonly units: WireUnit[];
+  readonly faults: string[];
+  readonly keysDown: Set<string>;
+  open: { readonly input: PressInput; readonly start: number } | null;
+}
+
+function readPointer(
+  reading: WireReading,
+  frame: Extract<BrowserScreencastClientFrame, { kind: "pointer" }>,
+  index: number,
+): void {
+  const input = frame.normalizedX < 0.5 ? "pressB" : "pressC";
+  if (frame.type === "down" || frame.type === "touchStart") {
+    if (reading.open !== null)
+      reading.faults.push(`press opened twice at ${index}`);
+    reading.open = { input, start: index };
+  } else if (frame.type === "up" || frame.type === "touchEnd") {
+    if (reading.open === null)
+      reading.faults.push(`press released twice at ${index}`);
+    else
+      reading.units.push({
+        input: reading.open.input,
+        start: reading.open.start,
+        end: index,
+      });
+    reading.open = null;
+  }
+}
+
+function readKey(
+  reading: WireReading,
+  frame: Extract<BrowserScreencastClientFrame, { kind: "keyboard" }>,
+  index: number,
+): void {
+  if (frame.type === "rawKeyDown") {
+    if (reading.keysDown.has(frame.code))
+      reading.faults.push(`${frame.code} down twice`);
+    reading.keysDown.add(frame.code);
+    const input = inputOfCode(frame.code);
+    if (input !== null) reading.units.push({ input, start: index, end: index });
+  } else if (frame.type === "keyUp") {
+    if (!reading.keysDown.delete(frame.code))
+      reading.faults.push(`${frame.code} released with no down at ${index}`);
+  }
+}
+
+/**
+ * Reads every frame the wire carries as the inputs the person made: a press
+ * is a pointer open and its release, a key is its down and its up, a text
+ * insertion is one letter. A second open, a release with no open, and an open
+ * left at the end are faults.
+ */
+function parseWire(wire: readonly BrowserScreencastClientFrame[]): ParsedWire {
+  const reading: WireReading = {
+    units: [],
+    faults: [],
+    keysDown: new Set(),
+    open: null,
+  };
+  for (const [index, frame] of wire.entries()) {
+    if (frame.kind === "pointer") readPointer(reading, frame, index);
+    else if (frame.kind === "keyboard") readKey(reading, frame, index);
+    else if (frame.kind === "insertText")
+      reading.units.push({ input: "letter", start: index, end: index });
+  }
+  if (reading.open !== null) reading.faults.push("a press never released");
+  for (const code of reading.keysDown)
+    reading.faults.push(`${code} never released`);
+  return { units: reading.units, faults: reading.faults };
+}
+
+/**
+ * Each wire unit matched to the later made input of its kind; a unit with no
+ * match is out of order or sent twice.
+ */
+function matchMade(
+  made: readonly PersonInput[],
+  units: readonly WireUnit[],
+): { readonly unmatched: PersonInput[]; readonly reached: Set<number> } {
+  const unmatched: PersonInput[] = [];
+  const reached = new Set<number>();
+  let from = 0;
+  for (const unit of units) {
+    const at = made.indexOf(unit.input, from);
+    if (at < 0) {
+      unmatched.push(unit.input);
+    } else {
+      reached.add(at);
+      from = at + 1;
+    }
+  }
+  return { unmatched, reached };
+}
+
+/** What a schedule recorded while it ran. */
 interface ScheduleRun {
-  readonly mounted: MountedController;
-  /** Typing made while a press had been made and its frames not yet sent. */
-  readonly typedBeforePressSent: boolean;
-  /** Typing made after the press's frames were sent. */
-  readonly typedAfterPressSent: boolean;
+  readonly world: ScheduleWorld;
+  /** Presses made but not yet sent when a reconnect discarded what was held. */
+  readonly lostToReconnect: readonly PressInput[];
+  /** Typing made while the earliest unsent press was still unsent. */
+  readonly typedWhileUnsent: ReadonlyArray<{
+    readonly press: PressInput;
+    readonly wireAt: number;
+  }>;
+  /** Presses that had been sent when typing was made after them. */
+  readonly typedAfterSent: ReadonlySet<PressInput>;
+}
+
+function pressesSentOf(world: ScheduleWorld): number {
+  return parseWire(wireOf(world)).units.filter((unit) => isPress(unit.input))
+    .length;
 }
 
 function runSchedule(
   kind: PressKind,
+  answer: HostAnswer,
   order: readonly NamedEvent[],
 ): ScheduleRun {
-  const mounted = kind.phone();
-  const world: ScheduleWorld = { mounted, press: kind.press, nextSample: 10 };
-  let pressMade = false;
-  let typedBeforePressSent = false;
-  let typedAfterPressSent = false;
+  const world = newWorld(kind, answer);
+  const pressesMade: PressInput[] = [];
+  const lostToReconnect: PressInput[] = [];
+  const typedWhileUnsent: Array<{ press: PressInput; wireAt: number }> = [];
+  const typedAfterSent = new Set<PressInput>();
   for (const event of order) {
     const input = personInputOf(event);
+    const sentCount = pressesSentOf(world);
     if (input === "letter" || input === "backspace") {
-      const pressSent = mounted.sent.some((frame) => frame.kind === "pointer");
-      if (pressMade && !pressSent) typedBeforePressSent = true;
-      if (pressMade && pressSent) typedAfterPressSent = true;
+      if (sentCount < pressesMade.length)
+        typedWhileUnsent.push({
+          press: pressesMade[sentCount],
+          wireAt: wireOf(world).length,
+        });
+      for (const sentPress of pressesMade.slice(0, sentCount))
+        typedAfterSent.add(sentPress);
     }
-    if (input === "pressB" || input === "pressC") pressMade = true;
+    if (event === "reconnect")
+      lostToReconnect.push(...pressesMade.slice(sentCount));
+    if (isPress(input)) pressesMade.push(input);
     SCHEDULE_ACTIONS[event](world);
   }
-  if (order.includes("letter") && !order.includes("answer"))
-    SCHEDULE_ACTIONS.answer(world);
-  if (order.includes("reconnect") && !order.includes("grant"))
-    SCHEDULE_ACTIONS.grant(world);
-  SCHEDULE_ACTIONS.sampleB(world);
-  return { mounted, typedBeforePressSent, typedAfterPressSent };
-}
-
-/** The input a frame belongs to, if it belongs to one. */
-function inputOfFrame(frame: BrowserScreencastClientFrame): PersonInput | null {
-  if (frame.kind === "keyboard") {
-    if (frame.code === "KeyK" || frame.code === "KeyM") return "letter";
-    if (frame.code === "Backspace") return "backspace";
-    if (frame.code === "Tab" || frame.code === "ArrowLeft") return "nontext";
-    return null;
-  }
-  if (frame.kind === "insertText") return "letter";
-  if (frame.kind === "textRead") return "letter";
-  if (frame.kind === "textEdit")
-    return frame.text === "" && frame.deleteBefore > 0 ? "backspace" : "letter";
-  if (frame.kind === "pointer")
-    return frame.normalizedX < 0.5 ? "pressB" : "pressC";
-  return null;
-}
-
-function firstFrameOf(
-  sent: readonly BrowserScreencastClientFrame[],
-  input: PersonInput,
-): number {
-  return sent.findIndex((frame) => inputOfFrame(frame) === input);
+  settle(world);
+  return { world, lostToReconnect, typedWhileUnsent, typedAfterSent };
 }
 
 /**
- * The page receives a subsequence of what the person did, in order. Dropped
- * text (a printable key, a letter, Backspace) is told once; a Tab or an arrow
- * may be dropped silently. A press is never dropped while the stream stays
- * open. Typing made while a press was unsent never becomes a read or an edit
- * of the field the press left.
+ * Every frame the wire carries is an input the person made, in the order they
+ * made it, once, and every press and key that opened released. Dropped text (a
+ * letter, Backspace) is told once; a Tab or an arrow may be dropped silently.
+ * With the stream open and the picture live, every press the person made
+ * reaches the wire, except one a reconnect discarded while it was held. Typing
+ * made while a press was unsent never becomes a read or an edit of the field
+ * the press left.
  */
 function expectOneOrder(order: readonly NamedEvent[], run: ScheduleRun): void {
-  const { mounted } = run;
+  const { world } = run;
   const made = order.flatMap((event) => {
     const input = personInputOf(event);
     return input === null ? [] : [input];
   });
-  const { sent } = mounted;
-  const reached = made.filter((input) => firstFrameOf(sent, input) >= 0);
-  const positions = reached.map((input) => firstFrameOf(sent, input));
-  expect(positions).toEqual([...positions].sort((a, b) => a - b));
-  if (!order.includes("reconnect"))
-    for (const input of made)
-      if (input === "pressB" || input === "pressC")
-        expect(reached).toContain(input);
-  const droppedText = made.filter(
-    (input) =>
-      (input === "letter" || input === "backspace") && !reached.includes(input),
+  const wire = wireOf(world);
+  const parsed = parseWire(wire);
+  expect(parsed.faults).toEqual([]);
+  const { unmatched, reached } = matchMade(
+    made,
+    parsed.units.filter((unit) => made.includes(unit.input)),
   );
-  const told = timesTold(mounted.fieldConflicts);
+  expect(unmatched).toEqual([]);
+  const dropped = made.filter((_, index) => !reached.has(index));
+  expect(
+    dropped.filter(
+      (input): input is PressInput =>
+        isPress(input) && !run.lostToReconnect.includes(input),
+    ),
+  ).toEqual([]);
+  const droppedText = dropped.filter(
+    (input) => input === "letter" || input === "backspace",
+  );
+  const told = timesTold(world.mounted.fieldConflicts);
   if (droppedText.length > 0) expect(told).toBe(1);
   const pageChangesTarget = order.some(
     (event) =>
       event === "reconnect" || event === "sampleA" || event === "sampleB",
   );
   if (droppedText.length === 0 && !pageChangesTarget) expect(told).toBe(0);
-  if (run.typedBeforePressSent && !run.typedAfterPressSent) {
-    const pressAt = sent.findIndex((frame) => frame.kind === "pointer");
+  for (const { press, wireAt } of run.typedWhileUnsent) {
+    if (run.typedAfterSent.has(press)) continue;
+    const goes = parsed.units.find((unit) => unit.input === press);
+    const from = goes === undefined ? wireAt : goes.end + 1;
     expect(
-      sent.filter(
+      wire.filter(
         (frame, index) =>
-          pressAt >= 0 &&
-          index > pressAt &&
+          index >= from &&
           (frame.kind === "textRead" || frame.kind === "textEdit") &&
           frame.targetToken === "field-1",
       ),
@@ -2955,11 +3277,25 @@ function scheduleOrders(): ScheduleEvent[][] {
     );
 }
 
+/** The host's three answers matter only to an order that reconnects. */
+function scheduleRows(): Array<{
+  readonly name: string;
+  readonly answer: HostAnswer;
+  readonly order: readonly ScheduleEvent[];
+}> {
+  const answers: readonly HostAnswer[] = ["honoured", "declined", "revoked"];
+  return orderRows(scheduleOrders()).flatMap(({ name, order }) =>
+    (order.includes("reconnect") ? answers : answers.slice(0, 1)).map(
+      (answer) => ({ name: `${answer} · ${name}`, answer, order }),
+    ),
+  );
+}
+
 describe("the page receives what the person did, in the order they did it", () => {
   const translatedTap = PRESS_KINDS[0];
 
-  it.each(orderRows(scheduleOrders()))("$name", ({ order }) => {
-    expectOneOrder(order, runSchedule(translatedTap, order));
+  it.each(scheduleRows())("$name", ({ answer, order }) => {
+    expectOneOrder(order, runSchedule(translatedTap, answer, order));
   });
 });
 
@@ -2968,6 +3304,7 @@ function pageFrames(sent: readonly BrowserScreencastClientFrame[]): string[] {
   const marks: string[] = [];
   for (const frame of sent) {
     if (frame.kind === "pointer") marks.push(`pointer ${frame.type}`);
+    else if (frame.kind === "arm") marks.push("arm");
     else if (frame.kind === "textRead" || frame.kind === "textEdit")
       marks.push(`${frame.kind} ${frame.targetToken}`);
     else marks.push(...typingFrames([frame]));
@@ -2984,8 +3321,8 @@ function pressMarks(kind: PressKind): string[] {
   return ["pointer down", "pointer up"];
 }
 
-/** The first press of a kind is the same marks twice only for a settled tap. */
-function secondPressMarks(kind: PressKind): string[] {
+/** What the page receives for a press after the first one. */
+function singlePressMarks(kind: PressKind): string[] {
   if (kind.name === "a native touch start")
     return ["pointer touchStart", "pointer touchEnd"];
   return ["pointer down", "pointer up"];
@@ -2995,10 +3332,9 @@ function playNamed(
   kind: PressKind,
   events: readonly NamedEvent[],
 ): MountedController {
-  const mounted = kind.phone();
-  const world: ScheduleWorld = { mounted, press: kind.press, nextSample: 10 };
+  const world = newWorld(kind, "honoured");
   for (const event of events) SCHEDULE_ACTIONS[event](world);
-  return mounted;
+  return world.mounted;
 }
 
 function aEditsOf(
@@ -3068,7 +3404,7 @@ describe("the named schedules", () => {
       expect(pageFrames(mounted.sent)).toEqual([
         ...pressMarks(kind),
         "text k",
-        ...secondPressMarks(kind),
+        ...singlePressMarks(kind),
       ]);
       expect(aEditsOf(mounted.sent)).toEqual([]);
       expect(timesTold(mounted.fieldConflicts)).toBe(0);
@@ -3108,6 +3444,205 @@ describe("the named schedules", () => {
         "text m",
       ]);
       expect(timesTold(mounted.fieldConflicts)).toBe(0);
+    },
+  );
+});
+
+type WorldStep = NamedEvent | ((world: ScheduleWorld) => void);
+
+function playWorld(
+  kind: PressKind,
+  answer: HostAnswer,
+  steps: readonly WorldStep[],
+): ScheduleWorld {
+  const world = newWorld(kind, answer);
+  for (const step of steps) {
+    if (typeof step === "function") step(world);
+    else SCHEDULE_ACTIONS[step](world);
+  }
+  return world;
+}
+
+const answerArmsStep = (world: ScheduleWorld): void => {
+  answerArms(world);
+};
+const beginWordWith =
+  (text: string) =>
+  ({ mounted }: ScheduleWorld): void => {
+    fireEvent.compositionStart(mounted.imeInput);
+    if (text !== "") wordUpdate(mounted, text);
+  };
+const endWordWith =
+  (text: string) =>
+  ({ mounted }: ScheduleWorld): void => {
+    fireEvent.compositionEnd(mounted.imeInput, { data: text });
+  };
+
+/** The arms the phone put on the wire since the schedule began. */
+function armsOf(world: ScheduleWorld) {
+  return wireOf(world).flatMap((frame) =>
+    frame.kind === "arm" ? [frame] : [],
+  );
+}
+
+describe("a press gets through while the picture is live", () => {
+  describe.each(PRESS_KINDS)(
+    "with $name, after another viewer took the tab",
+    (kind) => {
+      const single = singlePressMarks(kind);
+
+      it("a tap made after the revocation puts the new arm on the wire, then the tap, once", () => {
+        const world = playWorld(kind, "revoked", [
+          "reconnect",
+          "grant",
+          "pressB",
+          settle,
+        ]);
+        expect(armsOf(world)).toHaveLength(1);
+        const [arm] = armsOf(world);
+        expect(pageFrames(wireOf(world))).toEqual(["arm", ...single]);
+        expect(arm.armEpoch).toBeGreaterThan(world.resumeEpoch ?? Infinity);
+        expect(
+          wireOf(world).flatMap((frame) =>
+            frame.kind === "pointer" ? [frame.armEpoch] : [],
+          ),
+        ).toEqual([arm.armEpoch, arm.armEpoch]);
+        expect(timesTold(world.mounted.fieldConflicts)).toBe(0);
+      });
+
+      it("a tap made while the resume waits goes through the revocation: the new arm, then the tap, once", () => {
+        const world = playWorld(kind, "revoked", [
+          "reconnect",
+          "pressB",
+          "grant",
+          settle,
+        ]);
+        expect(armsOf(world)).toHaveLength(1);
+        const [arm] = armsOf(world);
+        expect(pageFrames(wireOf(world))).toEqual(["arm", ...single]);
+        expect(arm.armEpoch).toBeGreaterThan(world.resumeEpoch ?? Infinity);
+        expect(timesTold(world.mounted.fieldConflicts)).toBe(0);
+      });
+
+      it("a key, then a tap at another field, reach the wire in that order after one new arm, telling nothing", () => {
+        const world = playWorld(kind, "revoked", [
+          "reconnect",
+          "grant",
+          "letter",
+          "pressB",
+          settle,
+        ]);
+        expect(pageFrames(wireOf(world))).toEqual(["arm", "text k", ...single]);
+        expect(timesTold(world.mounted.fieldConflicts)).toBe(0);
+      });
+
+      it("a key held for the first sample is told once and the tap behind it goes, with no read or edit of the old field", () => {
+        const world = playWorld(kind, "revoked", [
+          "reconnect",
+          "letter",
+          "pressB",
+          "grant",
+          settle,
+        ]);
+        expect(pageFrames(wireOf(world))).toEqual(["arm", ...single]);
+        expect(aEditsOf(wireOf(world))).toEqual([]);
+        expect(timesTold(world.mounted.fieldConflicts)).toBe(1);
+      });
+
+      it("a tap kept through the revocation goes before the second tap made after the new arm is granted", () => {
+        const world = playWorld(kind, "revoked", [
+          "reconnect",
+          "pressB",
+          "grant",
+          answerArmsStep,
+          "pressC",
+          settle,
+        ]);
+        expect(pageFrames(wireOf(world))).toEqual([
+          "arm",
+          ...single,
+          ...single,
+        ]);
+        expect(
+          wireOf(world).flatMap((frame) =>
+            frame.kind === "pointer" &&
+            frame.type !== "down" &&
+            frame.type !== "touchStart"
+              ? [frame.normalizedX < 0.5 ? "B" : "C"]
+              : [],
+          ),
+        ).toEqual(["B", "C"]);
+        expect(timesTold(world.mounted.fieldConflicts)).toBe(0);
+      });
+    },
+  );
+
+  it("records what the client holds against a host that arms the resume and never samples (a state, not a liveness requirement)", () => {
+    const world = playWorld(PRESS_KINDS[0], "silent", [
+      "reconnect",
+      "grant",
+      "letter",
+      "pressB",
+      settle,
+    ]);
+    // The key waits for A's first sample and the tap waits behind it: neither
+    // reaches the wire, and nothing is told.
+    expect(pageFrames(wireOf(world))).toEqual([]);
+    expect(timesTold(world.mounted.fieldConflicts)).toBe(0);
+  });
+});
+
+describe("a word confirmed after a tap that waited is counted where it was abandoned", () => {
+  const HOLDS = ["the grant", "a backlog of three letters"] as const;
+  const BEGINS = ["か", ""] as const;
+  const SAMPLES = ["while the word is open", "after the word ends"] as const;
+  const rows = HOLDS.flatMap((hold) =>
+    BEGINS.flatMap((text) => SAMPLES.map((sample) => ({ hold, text, sample }))),
+  );
+
+  it.each(rows)(
+    "waiting for $hold, a word of '$text' and B's sample $sample",
+    ({ hold, text, sample }) => {
+      const lead: WorldStep[] =
+        hold === "the grant"
+          ? ["reconnect", "pressB", beginWordWith(text), "grant", "sampleA"]
+          : [
+              "letter",
+              "letterM",
+              "letter",
+              "pressB",
+              beginWordWith(text),
+              "answer",
+              "answer",
+            ];
+      const whileOpen: WorldStep[] =
+        sample === "while the word is open" ? ["sampleB"] : [];
+      const afterEnd: WorldStep[] =
+        sample === "after the word ends" ? ["sampleB"] : [];
+      const world = playWorld(PRESS_KINDS[0], "honoured", [
+        ...lead,
+        ...whileOpen,
+        endWordWith(text),
+        ...afterEnd,
+        settle,
+      ]);
+      const wire = wireOf(world);
+      expect(timesTold(world.mounted.fieldConflicts)).toBe(text === "" ? 0 : 1);
+      expect(
+        wire.filter(
+          (frame) =>
+            frame.kind === "composition" ||
+            (frame.kind === "insertText" && frame.text.includes("か")) ||
+            (frame.kind === "textEdit" && frame.text.includes("か")),
+        ),
+      ).toEqual([]);
+      const units = parseWire(wire).units;
+      expect(units.filter((unit) => isPress(unit.input))).toHaveLength(1);
+      const tapAt = units.findIndex((unit) => unit.input === "pressB");
+      expect(
+        units.slice(0, tapAt).every((unit) => unit.input === "letter"),
+      ).toBe(true);
+      expect(tapAt).toBe(units.length - 1);
     },
   );
 });
