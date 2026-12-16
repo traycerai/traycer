@@ -72,11 +72,11 @@ export function namesOpeningTile(
 }
 
 /**
- * Whether the live chat's transcript, once its body has committed, is still
- * held unpainted by its list (`mounted`), which the opening's own transcript
- * covers until the list shows its rows (`shown`). Kept outside React state so
- * the opening leaves in the same commit the list's rows are shown in: both
- * are external-store updates.
+ * How far the live chat has drawn its transcript: not yet (`none`), its list
+ * mounted with its rows held unpainted for their first layout (`mounted`),
+ * which the opening's own transcript covers, or shown (`shown`). Kept
+ * outside React state so the opening's parts leave in the same commit the
+ * live ones arrive in: both are external-store updates.
  */
 export function useLiveTranscript(): readonly [
   LiveTranscriptProgress,
@@ -102,14 +102,15 @@ function createLiveTranscriptStore(): LiveTranscriptStore {
     progress = next;
     listeners.forEach((listener) => listener());
   };
+  const subscribe = (listener: () => void): (() => void) => {
+    listeners.add(listener);
+    return () => {
+      listeners.delete(listener);
+    };
+  };
   return {
     get: () => progress,
-    subscribe: (listener: () => void) => {
-      listeners.add(listener);
-      return () => {
-        listeners.delete(listener);
-      };
-    },
+    subscribe,
     listener: {
       mounted: () => {
         if (progress === "none") move("mounted");
@@ -117,6 +118,8 @@ function createLiveTranscriptStore(): LiveTranscriptStore {
       shown: () => {
         if (progress !== "shown") move("shown");
       },
+      isShown: () => progress === "shown",
+      subscribe,
     },
   };
 }

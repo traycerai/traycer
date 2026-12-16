@@ -3,10 +3,12 @@ import { expect, test, type Page } from "@playwright/test";
 import { fixture, nextFrames } from "./support/fixtures.ts";
 
 /**
- * A new task's first message is drawn in its chat tile from the first frame,
- * from the handoff Send saved, and the chat's first snapshot swaps nothing
- * under the person's eyes: one bubble, one message box, no wait text, no
- * movement, and the caret stays in the box.
+ * A new task's first message is drawn in its chat tile from the press, from
+ * the handoff Send saved, and nothing that follows swaps anything under the
+ * person's eyes: the create's acknowledgement, the task's session, the chat's
+ * own session and its first snapshot. One bubble, one message box, the view
+ * eye, the minimap's rail mark and the working line in every frame, none of
+ * them moving, no wait text, and the caret stays in the box.
  */
 
 test.use({
@@ -20,11 +22,17 @@ const FOLLOW_UP = "Then list open PRs";
 
 type Rect = readonly [number, number, number, number];
 
+interface Painted {
+  readonly count: number;
+  readonly rect: Rect;
+}
+
 interface FrameSample {
-  readonly bubbles: number;
-  readonly boxes: number;
-  readonly bubble: Rect;
-  readonly box: Rect;
+  readonly bubble: Painted;
+  readonly box: Painted;
+  readonly eye: Painted;
+  readonly railMark: Painted;
+  readonly workingLine: Painted;
   readonly preContent: boolean;
   readonly waitText: boolean;
   readonly focusInBox: boolean;
@@ -32,19 +40,19 @@ interface FrameSample {
   readonly editorText: string;
 }
 
-/** Samples the page on every animation frame from the document's start. */
+/**
+ * Samples the page in every frame from the document's start, as it is
+ * painted: after the frame's resize observers have run, which can still move
+ * what an animation frame callback sees. An observer created in the frame
+ * is the last to run in it.
+ */
 async function recordFrames(page: Page): Promise<void> {
   await page.addInitScript(() => {
     const frames: FrameSample[] = [];
     let firstBox: Element | null = null;
     Reflect.set(window, "__openingFrames", frames);
-    const rectOf = (element: Element | null): Rect => {
-      if (element === null) return [0, 0, 0, 0];
-      const { x, y, width, height } = element.getBoundingClientRect();
-      return [x, y, width, height];
-    };
     // What the person sees: a list holds a row it has not laid out yet at
-    // opacity 0, so a bubble counts only once it and every ancestor paint.
+    // opacity 0, so an element counts only once it and every ancestor paint.
     const painted = (element: Element): boolean => {
       for (
         let node: Element | null = element;
@@ -55,22 +63,30 @@ async function recordFrames(page: Page): Promise<void> {
         if (style.opacity === "0" || style.visibility === "hidden")
           return false;
       }
-      return true;
+      const { width, height } = element.getBoundingClientRect();
+      return width > 0 && height > 0;
     };
-    const tick = (): void => {
-      const bubbles = Array.from(
-        document.querySelectorAll("[data-user-message-display]"),
-      ).filter(painted);
+    const sample = (selector: string): Painted => {
+      const shown = Array.from(document.querySelectorAll(selector)).filter(
+        painted,
+      );
+      const first = shown.at(0);
+      if (first === undefined) return { count: 0, rect: [0, 0, 0, 0] };
+      const { x, y, width, height } = first.getBoundingClientRect();
+      return { count: shown.length, rect: [x, y, width, height] };
+    };
+    const record = (): void => {
       const boxes = document.querySelectorAll("[data-chat-composer]");
       if (firstBox === null && boxes.length > 0) firstBox = boxes.item(0);
       frames.push({
+        bubble: sample("[data-user-message-display]"),
+        box: sample("[data-chat-composer]"),
+        eye: sample('[data-testid="courier-floating-eye"]'),
+        railMark: sample('[data-testid="chat-turn-minimap-tick"]'),
+        workingLine: sample('[data-testid="courier-working-status"]'),
         sameBox: boxes.length === 1 && boxes.item(0) === firstBox,
         editorText:
           document.querySelector("[data-composer-editor]")?.textContent ?? "",
-        bubbles: bubbles.length,
-        boxes: boxes.length,
-        bubble: rectOf(bubbles[0] ?? null),
-        box: rectOf(boxes.item(0)),
         preContent:
           document.querySelector('[data-testid^="chat-tile-pre-content"]') !==
           null,
@@ -79,6 +95,13 @@ async function recordFrames(page: Page): Promise<void> {
           boxElement.contains(document.activeElement),
         ),
       });
+    };
+    const tick = (): void => {
+      const observer = new ResizeObserver(() => {
+        observer.disconnect();
+        record();
+      });
+      observer.observe(document.documentElement);
       requestAnimationFrame(tick);
     };
     requestAnimationFrame(tick);
@@ -91,109 +114,131 @@ async function framesOf(page: Page): Promise<ReadonlyArray<FrameSample>> {
   );
 }
 
-const OPENING_QUERY = "order=chat-first&start=send&handoff=1";
+/** Drawn by the surface host from the press, before the create is answered. */
+const PRESS_QUERY = "order=chat-first&start=send&handoff=1&surface=1";
 
-async function openChat(page: Page, query: string): Promise<void> {
-  await page.goto(`${fixture("courier-first-send")}?${query}`);
+async function openAtPress(page: Page, extra: string): Promise<void> {
+  await page.goto(`${fixture("courier-first-send")}?${PRESS_QUERY}${extra}`);
   await expect(page.locator("[data-chat-composer]")).toBeVisible();
 }
 
-async function openUntilStreamConnected(page: Page): Promise<void> {
-  await openChat(page, OPENING_QUERY);
+/** The create's acknowledgement, then the task's session and the chat's. */
+async function openTask(page: Page): Promise<void> {
+  await page.evaluate("window.__firstSendProbe.acknowledgeCreate()");
+  await nextFrames(page, 5);
+  await page.evaluate("window.__firstSendProbe.deliverEpicHandle()");
   await page.waitForFunction("window.__firstSendProbe.streamConnected()");
+  await nextFrames(page, 5);
 }
 
-/**
- * The frames from the first one the chat is drawn in, box and bubble, which
- * must hold still to the end. The transcript's list holds its rows unpainted
- * for its first layout, so the box can be a few frames ahead of the bubble
- * when the tile first appears; from then on neither may go.
- */
-function framesFromFirstDrawn(
+/** From the first frame the record draws anything in. */
+function framesFromRecord(
   all: ReadonlyArray<FrameSample>,
 ): ReadonlyArray<FrameSample> {
-  const first = all.findIndex((frame) => frame.boxes > 0 && frame.bubbles > 0);
+  const first = all.findIndex(
+    (frame) =>
+      frame.box.count > 0 ||
+      frame.bubble.count > 0 ||
+      frame.eye.count > 0 ||
+      frame.railMark.count > 0 ||
+      frame.workingLine.count > 0,
+  );
   expect(first).toBeGreaterThanOrEqual(0);
   const frames = all.slice(first);
   expect(frames.length).toBeGreaterThan(10);
   return frames;
 }
 
+const HELD: ReadonlyArray<
+  keyof Pick<FrameSample, "bubble" | "box" | "eye" | "railMark" | "workingLine">
+> = ["bubble", "box", "eye", "railMark", "workingLine"];
+
+/**
+ * Where a part stands. The working line is held by its place: its width is
+ * its words', which settle in its first frames.
+ */
+function placeOf(part: (typeof HELD)[number], rect: Rect): Rect {
+  return part === "workingLine" ? [rect[0], rect[1], 0, rect[3]] : rect;
+}
+
 function expectHeldStill(frames: ReadonlyArray<FrameSample>): void {
-  for (const frame of frames) {
-    expect(frame.bubbles).toBe(1);
-    expect(frame.boxes).toBe(1);
+  const settled = frames[frames.length - 1];
+  frames.forEach((frame, index) => {
+    for (const part of HELD) {
+      expect(frame[part].count, `${part} in frame ${String(index)}`).toBe(1);
+      expect(
+        drift(
+          placeOf(part, frame[part].rect),
+          placeOf(part, settled[part].rect),
+        ),
+        `${part} moved in frame ${String(index)}`,
+      ).toBeLessThanOrEqual(RECT_EPSILON_PX);
+    }
     expect(frame.preContent).toBe(false);
     expect(frame.waitText).toBe(false);
-  }
-  const settled = frames[frames.length - 1];
-  for (const frame of frames) {
-    expect(drift(frame.bubble, settled.bubble)).toBeLessThanOrEqual(
-      RECT_EPSILON_PX,
-    );
-    expect(drift(frame.box, settled.box)).toBeLessThanOrEqual(RECT_EPSILON_PX);
-  }
+  });
 }
 
 function drift(a: Rect, b: Rect): number {
   return Math.max(...a.map((value, index) => Math.abs(value - b[index])));
 }
 
-test("the opening message and the box hold still from the first frame through the first snapshot", async ({
+test("the opening holds still from the press through the first snapshot", async ({
   page,
 }) => {
   await recordFrames(page);
-  await openUntilStreamConnected(page);
+  await openAtPress(page, "");
   const box = page.locator("[data-chat-composer] [contenteditable=true]");
   await box.focus();
   await nextFrames(page, 5);
+  await openTask(page);
   await page.evaluate("window.__firstSendProbe.deliverFirstSnapshot()");
   await nextFrames(page, 10);
 
-  const frames = framesFromFirstDrawn(await framesOf(page));
+  const frames = framesFromRecord(await framesOf(page));
   expectHeldStill(frames);
-  // The box was focused before the snapshot, and the snapshot never took it.
+  for (const frame of frames) expect(frame.sameBox).toBe(true);
+  // The box was focused at the press, and nothing after took it.
   const focused = frames.findIndex((frame) => frame.focusInBox);
   expect(focused).toBeGreaterThanOrEqual(0);
   expect(frames.slice(focused).every((frame) => frame.focusInBox)).toBe(true);
 });
 
-test("a message typed before the snapshot is drawn as a second row and clears the box", async ({
+test("a message typed before the task opens is drawn as a second row and clears the box", async ({
   page,
 }) => {
-  await openUntilStreamConnected(page);
+  await openAtPress(page, "");
   const box = page.locator("[data-chat-composer] [contenteditable=true]");
   await box.click();
   await page.keyboard.type(FOLLOW_UP);
   await page.keyboard.press("Enter");
 
-  await expect(page.locator("[data-user-message-display]")).toHaveCount(2);
-  await expect(
-    page.locator("[data-user-message-display]").nth(1),
-  ).toContainText(FOLLOW_UP);
+  const bubbles = page.locator("[data-user-message-display]");
+  await expect(bubbles).toHaveCount(2);
+  await expect(bubbles.nth(1)).toContainText(FOLLOW_UP);
   await expect(box).toHaveText("");
+  // The live chat draws the same two rows.
+  await openTask(page);
+  await expect(bubbles).toHaveCount(2);
+  await expect(bubbles.nth(1)).toContainText(FOLLOW_UP);
 });
 
 test("the box keeps its node, text and caret when the task's session arrives after the chat is drawn", async ({
   page,
 }) => {
   await recordFrames(page);
-  await openChat(page, `${OPENING_QUERY}&surface=1`);
+  await openAtPress(page, "");
   const box = page.locator("[data-chat-composer] [contenteditable=true]");
   await box.click();
   await page.keyboard.type("abc");
+  // Mid-text, where a box rebuilt with the same text would not put it.
+  await page.keyboard.press("ArrowLeft");
   await nextFrames(page, 5);
-  const framesBeforeHandle = (await framesOf(page)).length;
-  await page.evaluate("window.__firstSendProbe.deliverEpicHandle()");
-  await nextFrames(page, 5);
-  await page.waitForFunction("window.__firstSendProbe.streamConnected()");
+  await openTask(page);
   await page.evaluate("window.__firstSendProbe.deliverFirstSnapshot()");
   await nextFrames(page, 10);
 
-  const all = await framesOf(page);
-  const frames = framesFromFirstDrawn(all);
-  // Drawn before the handle, and held through it and the snapshot.
-  expect(all.length - frames.length).toBeLessThan(framesBeforeHandle);
+  const frames = framesFromRecord(await framesOf(page));
   expectHeldStill(frames);
   for (const frame of frames) expect(frame.sameBox).toBe(true);
   // From the frame the typing landed in, through the handle and the snapshot.
@@ -203,14 +248,47 @@ test("the box keeps its node, text and caret when the task's session arrives aft
     expect(frame.editorText).toBe("abc");
     expect(frame.focusInBox).toBe(true);
   }
-  const caretAtEnd = await box.evaluate((editor) => {
+  const caret = await box.evaluate((editor) => {
     const selection = window.getSelection();
-    if (selection === null || selection.rangeCount === 0) return false;
+    if (selection === null || selection.rangeCount === 0) return null;
     const range = selection.getRangeAt(0);
-    const tail = document.createRange();
-    tail.setStart(range.endContainer, range.endOffset);
-    tail.setEnd(editor, editor.childNodes.length);
-    return range.collapsed && tail.toString() === "";
+    const before = document.createRange();
+    before.setStart(editor, 0);
+    before.setEnd(range.endContainer, range.endOffset);
+    return { collapsed: range.collapsed, offset: before.toString().length };
   });
-  expect(caretAtEnd).toBe(true);
+  expect(caret).toEqual({ collapsed: true, offset: 2 });
+});
+
+test("a long first message in a short pane holds still from the press through the first snapshot", async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 820, height: 420 });
+  await recordFrames(page);
+  await openAtPress(page, "&prompt=long");
+  await nextFrames(page, 5);
+  await openTask(page);
+  await page.evaluate("window.__firstSendProbe.deliverFirstSnapshot()");
+  await nextFrames(page, 10);
+
+  expectHeldStill(framesFromRecord(await framesOf(page)));
+});
+
+test("a chat Send started in Detailed view is drawn in it from the press through the first snapshot", async ({
+  page,
+}) => {
+  await recordFrames(page);
+  await openAtPress(page, "&view=detailed");
+  await expect(
+    page.locator('[data-testid="courier-detailed-view-toggle"]'),
+  ).toHaveAttribute("aria-pressed", "true");
+  await nextFrames(page, 5);
+  await openTask(page);
+  await page.evaluate("window.__firstSendProbe.deliverFirstSnapshot()");
+  await nextFrames(page, 10);
+
+  expectHeldStill(framesFromRecord(await framesOf(page)));
+  await expect(
+    page.locator('[data-testid="courier-detailed-view-toggle"]'),
+  ).toHaveAttribute("aria-pressed", "true");
 });

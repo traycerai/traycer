@@ -1588,16 +1588,6 @@ export function useRenderedMessages(
     ],
   );
 
-  const { opening } = input;
-  const pending = useMemo(
-    () =>
-      renderPendingRows(
-        input.pendingUserMessages,
-        opening ?? null,
-        displayContext,
-      ),
-    [input.pendingUserMessages, opening, displayContext],
-  );
   const turnRunning = input.activeTurn !== null;
   const waiting = useMemo(
     () =>
@@ -1610,6 +1600,15 @@ export function useRenderedMessages(
         ),
       ),
     [waitingPersonSends, unansweredSendIds, turnRunning, displayContext],
+  );
+  const { opening, openingId } = useKeptOpening(
+    input.opening,
+    [persisted, activeTurn, waiting],
+    withdrawnMessageId,
+  );
+  const pending = useMemo(
+    () => renderPendingRows(input.pendingUserMessages, opening, displayContext),
+    [input.pendingUserMessages, opening, displayContext],
   );
 
   const live = useMemo(
@@ -1707,17 +1706,23 @@ export function useRenderedMessages(
     const persistedIds = new Set(
       [...shownPersisted, ...shownActiveTurn].map((message) => message.id),
     );
-    const dedupedPending = shownPending.filter(
-      (message) =>
-        !persistedIds.has(message.id) &&
-        !queuedPromptMessageIds.has(message.id),
-    );
     // A waiting message's transcript row is its copy once the host has
     // delivered it, which can be a frame before its queue item leaves.
     const shownWaiting = withoutWithdrawnUserRow(
       waiting,
       withdrawnMessageId,
     ).filter((message) => !persistedIds.has(message.id));
+    // A new task's first message yields to a queue item only where the queue
+    // item is drawn as a row.
+    const openingQueuedUndrawn =
+      openingId !== null &&
+      !shownWaiting.some((message) => message.id === openingId);
+    const dedupedPending = shownPending.filter(
+      (message) =>
+        !persistedIds.has(message.id) &&
+        (!queuedPromptMessageIds.has(message.id) ||
+          (message.id === openingId && openingQueuedUndrawn)),
+    );
 
     // `baseRows` = everything that sorts by `createdAt`. Assembled before the
     // cards so the common case can early-out without the anchor machinery. The
@@ -1830,6 +1835,7 @@ export function useRenderedMessages(
     setupCardRows,
     setupCardEntries,
     queuedPromptMessageIds,
+    openingId,
     withdrawnMessageId,
     activeRunState,
     activeTurnId,
@@ -4297,6 +4303,30 @@ function senderUserIdField(
   userId: string | null,
 ): Pick<ChatMessageModel, "senderUserId"> {
   return userId === null ? {} : { senderUserId: userId };
+}
+
+/**
+ * A new task's opening as the chat draws it: as handed, and once its handoff
+ * is consumed, as it last was until the host's own row for its first message
+ * is drawn or that message is withdrawn. The handoff can be consumed while
+ * the host holds the message in its queue, which Detailed view lists under
+ * the box rather than as a row.
+ */
+function useKeptOpening(
+  handed: OpeningRows | null | undefined,
+  hostRows: ReadonlyArray<ReadonlyArray<ChatMessageModel>>,
+  withdrawnMessageId: string | null,
+): { readonly opening: OpeningRows | null; readonly openingId: string | null } {
+  const [kept, setKept] = useState<OpeningRows | null>(null);
+  const handedRows = handed ?? null;
+  if (handedRows !== null && handedRows !== kept) setKept(handedRows);
+  const opening = handedRows ?? kept;
+  const openingId = opening === null ? null : opening.message.messageId;
+  const drawnElsewhere =
+    openingId === withdrawnMessageId ||
+    hostRows.some((rows) => rows.some((row) => row.id === openingId));
+  if (handedRows === null && kept !== null && drawnElsewhere) setKept(null);
+  return { opening, openingId };
 }
 
 /**

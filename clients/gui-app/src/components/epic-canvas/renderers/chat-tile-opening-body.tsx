@@ -1,8 +1,33 @@
-import { useMemo, useRef, type CSSProperties, type ReactNode } from "react";
+import {
+  use,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+  type CSSProperties,
+  type ReactNode,
+} from "react";
+import { createPortal } from "react-dom";
 import type { LegendListRef } from "@legendapp/list/react";
-import { ChatTimeline } from "@/components/chat/chat-timeline";
+import type { ChatDockRowLead } from "@/components/chat/chat-dock-compact-context";
+import { useLowerSurfacesInsetHeight } from "@/components/chat/chat-dock-overlay-list";
+import { ChatDockLeadLine } from "@/components/chat/chat-lower-dock";
+import { SeededChatTimeline } from "@/components/chat/chat-timeline";
+import { CHAT_TRANSCRIPT_RAIL_ROOM_CLASS } from "@/components/chat/chat-transcript-column";
+import { ChatTurnMinimap } from "@/components/chat/chat-turn-minimap";
+import { shouldMountChatTurnMinimap } from "@/components/chat/chat-turn-minimap-logic";
+import { RestoredComposerContext } from "@/components/chat/composer/restored-chat-composer-context";
+import {
+  CourierFloatingEye,
+  CourierViewEyeScope,
+} from "@/components/courier/courier-detailed-view-toggle";
 import { CourierSkinContext } from "@/components/courier/courier-skin-context";
 import { CourierThreadProvider } from "@/components/courier/courier-thread-provider";
+import { CourierWorkingStatus } from "@/components/courier/courier-working-line";
+import {
+  useCourierChatSkin,
+  useIsCourierChat,
+} from "@/components/courier/use-courier-chat";
 import { ChatDockWorkspaceControls } from "@/components/epic-canvas/renderers/chat-tile-lower-surfaces";
 import {
   openingBindingOf,
@@ -12,32 +37,45 @@ import {
 import { HostWorkspaceSelector } from "@/components/home/host-workspace-selector/host-workspace-selector";
 import { useHostClientForHostId } from "@/hooks/host/use-host-client-for-host-id";
 import { usePersonIdentityResolver } from "@/hooks/identity/use-person-identity";
+import { useIsMobileViewport } from "@/hooks/ui/use-mobile-viewport";
 import { useChatSendGateWorkspaceBindingsForClient } from "@/hooks/worktree/use-worktree-list-bindings-for-epic-query";
-import {
-  isNewTaskBotPending,
-  useNewTaskBotsVersion,
-} from "@/lib/bots-in-tasks/new-task-bot";
 import { renderedMessagesDisplayContext } from "@/lib/chat/sender-display";
-import { useReadingWidthStyle } from "@/lib/layout-overrides";
+import {
+  useArrangementValue,
+  useReadingWidthStyle,
+  useRegionShown,
+} from "@/lib/layout-overrides";
+import { cn } from "@/lib/utils";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import { renderOpeningRows } from "@/stores/chats/rendered-messages";
 import { transcriptListRows } from "@/stores/chats/transcript-list-rows";
-import { useCourierDetailedView } from "@/stores/courier/courier-detailed-view-store";
 
 const NO_LABELS = new Map<string, never>();
-const NO_BLOCK_IDS: ReadonlySet<string> = new Set();
-const noMessageActions = () => null;
+const selectNoTurn = (): void => undefined;
+const noInViewRefresh = (): void => undefined;
+
+/** A bot's working line while its first message is on its way. */
+const OPENING_WORKING_LEAD: ChatDockRowLead = {
+  status: <CourierWorkingStatus working workers={0} />,
+  workerSections: [],
+  list: null,
+};
 
 /**
  * A new task's chat before its task opens: the tile's frame with the first
- * message and the messages queued behind it, through the transcript's own
- * list and rows, laid out where the live tile lays them out. The live chat
- * replaces it in the commit it first draws in (`OpeningChatRecordBody`).
+ * message and the messages queued behind it, laid out where the live tile
+ * lays them out, painted from the first frame, with the chat's view eye, its
+ * minimap's rail and its working line in their places. The live chat
+ * replaces the eye, the rail and the line in the commit it draws its own in
+ * (`liveDrawn`), and the transcript once its list shows its rows
+ * (`HostedTileRecordBody`). The rail takes no input here: it has no list to
+ * move.
  */
 export function OpeningChatTranscript(props: {
   readonly chat: OpeningChat;
+  readonly liveDrawn: boolean;
 }): ReactNode {
-  const { chat } = props;
+  const { chat, liveDrawn } = props;
   const opening = useChatTileOpening(chat, true);
   const profile = useAuthStore((state) => state.profile);
   const identifyPerson = usePersonIdentityResolver();
@@ -69,21 +107,31 @@ export function OpeningChatTranscript(props: {
       }),
     [displayContext, opening],
   );
-  const courierSkin = useOpeningCourierSkin(chat);
+  const courierChat = useIsCourierChat(chat.chatId);
+  const courierSkin = useCourierChatSkin(chat.chatId);
   const readingWidth = useReadingWidthStyle();
+  // The box's dock, whose height the list keeps clear under its last row.
+  const owner = use(RestoredComposerContext);
+  const dock = owner?.dock ?? null;
+  const dockRows = owner?.dockRows ?? null;
+  const { setElement: setInsetElement, height: dockHeight } =
+    useLowerSurfacesInsetHeight(false);
+  useLayoutEffect(() => {
+    setInsetElement(dock);
+  }, [dock, setInsetElement]);
+  const transcriptRef = useRef<HTMLDivElement | null>(null);
   const listRef = useRef<LegendListRef | null>(null);
+  const listStartRef = useRef(0);
+  const atEndRef = useRef(true);
+  const topOffsetAdjustmentRef = useRef(0);
+  const inViewRefreshRef = useRef(noInViewRefresh);
+  const minimapSide = useArrangementValue("minimapSide");
+  const minimapShown = useRegionShown("minimap");
+  const mobileViewport = useIsMobileViewport();
+  const [railDrawsTurns, setRailDrawsTurns] = useState(false);
+  if (rows.length === 0) return null;
   const timeline = (
-    <ChatTimeline
-      oldHistory={null}
-      rows={rows}
-      taskTitle=""
-      backgroundToolBlockIds={NO_BLOCK_IDS}
-      getMessageActions={noMessageActions}
-      nextStepActions={null}
-      listRef={listRef}
-      initialScrollAtEnd
-      isTranscriptWindowInvalidated={false}
-    />
+    <SeededChatTimeline rows={rows} contentInsetEndAdjustment={dockHeight} />
   );
   return (
     <div className="absolute inset-0 flex min-h-0 flex-col">
@@ -94,8 +142,12 @@ export function OpeningChatTranscript(props: {
         >
           <CourierSkinContext value={courierSkin}>
             <div
+              ref={transcriptRef}
               data-chat-transcript=""
-              className="relative flex-1 overflow-hidden"
+              className={cn(
+                "relative flex-1 overflow-hidden",
+                railDrawsTurns && CHAT_TRANSCRIPT_RAIL_ROOM_CLASS[minimapSide],
+              )}
               style={
                 readingWidth.maxWidth === undefined
                   ? undefined
@@ -111,24 +163,56 @@ export function OpeningChatTranscript(props: {
               ) : (
                 timeline
               )}
+              {shouldMountChatTurnMinimap({
+                hasContent: true,
+                shown: minimapShown,
+                mobileViewport,
+              }) ? (
+                // Kept, unseen, under the live rail until the transcript
+                // goes: the room beside the column is the rail's.
+                <div
+                  className={cn(
+                    "contents max-md:hidden",
+                    liveDrawn && "invisible",
+                  )}
+                  inert
+                >
+                  <ChatTurnMinimap
+                    rows={rows}
+                    listStartRef={listStartRef}
+                    transcriptWindow={null}
+                    senderFirst={false}
+                    inViewRefreshRef={inViewRefreshRef}
+                    listRef={listRef}
+                    atEndRef={atEndRef}
+                    topOffsetAdjustmentRef={topOffsetAdjustmentRef}
+                    viewportRef={transcriptRef}
+                    bottomInset={dockHeight}
+                    onSelect={selectNoTurn}
+                    shown={minimapShown}
+                    side={minimapSide}
+                    onRailDrawsChange={setRailDrawsTurns}
+                  />
+                </div>
+              ) : null}
             </div>
+            {liveDrawn ? null : (
+              <CourierViewEyeScope chatId={chat.chatId} loaded hasMessages>
+                <CourierFloatingEye hidden={false} dock={dock} />
+              </CourierViewEyeScope>
+            )}
+            {liveDrawn || !courierChat || dockRows === null
+              ? null
+              : createPortal(
+                  <div className="pointer-events-none">
+                    <ChatDockLeadLine lead={OPENING_WORKING_LEAD} />
+                  </div>,
+                  dockRows,
+                )}
           </CourierSkinContext>
         </div>
       </div>
     </div>
-  );
-}
-
-/**
- * The conversation view a new task's first chat opens in, which it is before
- * its record arrives (`useIsCourierChat`), unless the person keeps it in
- * Detailed view.
- */
-function useOpeningCourierSkin(chat: OpeningChat): boolean {
-  useNewTaskBotsVersion();
-  const detailed = useCourierDetailedView(chat.chatId);
-  return (
-    isNewTaskBotPending(chat.hostId, chat.epicId, chat.chatId) && !detailed
   );
 }
 

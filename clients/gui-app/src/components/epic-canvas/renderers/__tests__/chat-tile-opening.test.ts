@@ -117,6 +117,56 @@ describe("queueOpeningFollowUp", () => {
     expect(followUps()).toEqual([]);
   });
 
+  it("queues paragraphs joined by hard breaks as text", () => {
+    registerOpening(true);
+    const lines: JsonContent = {
+      type: "doc",
+      content: [
+        {
+          type: "paragraph",
+          content: [
+            { type: "text", text: "one" },
+            { type: "hardBreak" },
+            { type: "text", text: "two" },
+          ],
+        },
+        { type: "paragraph", content: [{ type: "text", text: "three" }] },
+      ],
+    };
+
+    expect(queueOpeningFollowUp(CHAT, lines)).toBe(true);
+    expect(followUps()).toHaveLength(1);
+  });
+
+  const MENTION: JsonContent = {
+    type: "mention",
+    attrs: { id: "file-1", label: "readme.md" },
+  };
+  const MARKED: JsonContent = {
+    type: "text",
+    text: "bold",
+    marks: [{ type: "bold" }],
+  };
+
+  it.each<[string, JsonContent]>([
+    ["a mention", MENTION],
+    ["marked text", MARKED],
+  ])("leaves the box alone for %s", (_name, node) => {
+    registerOpening(true);
+    const content: JsonContent = {
+      type: "doc",
+      content: [
+        {
+          type: "paragraph",
+          content: [{ type: "text", text: "look at " }, node],
+        },
+      ],
+    };
+
+    expect(queueOpeningFollowUp(CHAT, content)).toBe(false);
+    expect(followUps()).toEqual([]);
+  });
+
   it("leaves the box alone for an empty message", () => {
     registerOpening(true);
 

@@ -483,12 +483,15 @@ import { useEpicCreateSeedHoldDriver } from "@/hooks/chats/use-epic-create-seed-
 import { useSetupTerminalListRefreshDriver } from "@/hooks/chats/use-setup-terminal-list-refresh-driver";
 import { useSetupTerminalTabRegisterDriver } from "@/hooks/chats/use-setup-terminal-tab-register-driver";
 import { useCloneSourceOwnerUserId } from "@/hooks/chats/use-clone-source-owner";
-import { type InitialChatHandoffScope } from "@/stores/epics/initial-chat-handoff-store";
+import {
+  selectOpeningHandoff,
+  useInitialChatHandoffStore,
+  type InitialChatHandoffScope,
+} from "@/stores/epics/initial-chat-handoff-store";
 import {
   openingBindingOf,
   queueOpeningFollowUp,
   useChatTileOpening,
-  useOpeningSessionStandIn,
   type OpeningChat,
 } from "@/components/epic-canvas/renderers/chat-tile-opening";
 import {
@@ -1351,31 +1354,18 @@ function LiveChatTile(props: ChatTileProps) {
       explainsLoad,
     ],
   );
-  // A new task's chat is drawn from its first frame, on a stand-in session
-  // until its own is acquired.
+  // A new task's chat is drawn from its first message by the record that
+  // hosts it until this tile draws its own (`OpeningChatTranscript`): an
+  // ordinary wait draws nothing over it.
   const profileUserId = useAuthStore((state) => state.profile?.userId ?? null);
-  const openingChat = useMemo<OpeningChat>(
-    () => ({
-      userId: profileUserId,
-      hostId: tabHostId,
-      epicId,
-      chatId: node.id,
-    }),
-    [epicId, node.id, profileUserId, tabHostId],
-  );
-  const retryStandInAcquisition = useMemo(
-    () =>
-      retryAcquisition === undefined
-        ? undefined
-        : () => {
-            retryAcquisition(() => undefined);
-          },
-    [retryAcquisition],
-  );
-  const viewHandle = useOpeningSessionStandIn(
-    openingChat,
-    handle,
-    retryStandInAcquisition,
+  const drawnOpening = useInitialChatHandoffStore(
+    (state) =>
+      selectOpeningHandoff(state, {
+        userId: profileUserId,
+        hostId: tabHostId,
+        epicId,
+        chatId: node.id,
+      }) !== null,
   );
   const surfaceRef = useRef<HTMLDivElement | null>(null);
   const loadFocusHold = useChatLoadFocusHold({
@@ -1478,7 +1468,7 @@ function LiveChatTile(props: ChatTileProps) {
     );
   }
 
-  if (viewHandle === null) {
+  if (handle === null) {
     return (
       <div
         ref={surfaceRef}
@@ -1497,7 +1487,7 @@ function LiveChatTile(props: ChatTileProps) {
             testId={`chat-tile-pre-content-${node.id}`}
             frame={preContentFrame}
             session={null}
-            calmWait="body"
+            calmWait={drawnOpening ? "transcript" : "body"}
           />
         </ChatStateLineContext>
         <ChatSandboxFooter line={sandbox.line} />
@@ -1548,7 +1538,7 @@ function LiveChatTile(props: ChatTileProps) {
                     <ChatTileCompositionContext value={composition}>
                       <ChatTileSessionView
                         titleOwner={titleOwner}
-                        handle={viewHandle}
+                        handle={handle}
                         node={node}
                         viewTabId={viewTabId}
                         tileId={props.tileId}

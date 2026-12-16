@@ -775,8 +775,8 @@ const ChatLowerInteractionSurfacesBody = memo(
     const courierWorkingLine = useCourierWorkingLine({
       epicId: props.epicId,
       chatId: props.chatId,
-      snapshotLoaded:
-        props.runtime.snapshotLoaded || props.runtime.opening === true,
+      snapshotLoaded: props.runtime.snapshotLoaded,
+      opening: props.runtime.opening === true,
       selfAgent: stopControls.self,
       workers: courierWorkers,
       stopTargets: activeAgents,
@@ -1287,13 +1287,16 @@ interface CourierLine {
  * A bot's or thread's working line and its workers' segments, while its turn
  * runs, a worker of it works or waits, or one has failed. While it waits on
  * the person the card they answer says what it is doing, so the line drops
- * its step and keeps the workers' segments and lists. `null` when there is
- * none.
+ * its step and keeps the workers' segments and lists. It says the bot works
+ * before the bot's own agent is known, and a new task's first message draws
+ * it before the chat's snapshot. `null` when there is none.
  */
 function useCourierWorkingLine(props: {
   readonly epicId: string;
   readonly chatId: string;
   readonly snapshotLoaded: boolean;
+  /** A new task's first message stands in for the snapshot (`drawsOpening`). */
+  readonly opening: boolean;
   readonly selfAgent: AgentRow | null;
   readonly workers: CourierWorkerLists;
   /** What the lists' Stop may stop: the chat's own working descendants. */
@@ -1318,14 +1321,14 @@ function useCourierWorkingLine(props: {
     props.workers.working.length > 0 || props.workers.failed.length > 0;
   if (
     !courierLine ||
-    !props.snapshotLoaded ||
-    props.selfAgent === null ||
+    (!props.snapshotLoaded && !props.opening) ||
     (!hasWorkers && (!working || waitingOnPerson))
   ) {
     return null;
   }
   return courierLineParts({
     epicId: props.epicId,
+    chatId: props.selfAgent?.id ?? props.chatId,
     self: props.selfAgent,
     workers: props.workers,
     stopTargets: props.stopTargets,
@@ -1339,8 +1342,10 @@ function useCourierWorkingLine(props: {
 /** A bot's working line, built in its parts and as one row. */
 function courierLineParts(input: {
   readonly epicId: string;
-  /** The bot's or thread's own agent, whose lists these are. */
-  readonly self: AgentRow;
+  /** The bot's or thread's own chat, whose lists these are. */
+  readonly chatId: string;
+  /** Its own agent; `null` before it is known, when nothing is listed. */
+  readonly self: AgentRow | null;
   readonly workers: CourierWorkerLists;
   readonly stopTargets: ReadonlyArray<AgentRow>;
   readonly working: boolean;
@@ -1350,8 +1355,7 @@ function courierLineParts(input: {
   readonly open: WorkerList | null;
   readonly listId: string;
 }): CourierLine {
-  const { epicId, self, workers, open, listId } = input;
-  const chatId = self.id;
+  const { epicId, chatId, self, workers, open, listId } = input;
   const shownList = open !== null && workers[open].length > 0 ? open : null;
   return {
     lead: {
@@ -1369,7 +1373,7 @@ function courierLineParts(input: {
         listId,
       }),
       list:
-        shownList === null ? null : (
+        shownList === null || self === null ? null : (
           <CourierWorkerList
             epicId={epicId}
             chatId={chatId}

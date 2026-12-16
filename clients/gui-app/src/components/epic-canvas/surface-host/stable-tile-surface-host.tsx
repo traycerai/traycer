@@ -111,16 +111,17 @@ import { useAuthStore } from "@/stores/auth/auth-store";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
 import { useTabsStore } from "@/stores/tabs/store";
 import { OpeningChatTranscript } from "@/components/epic-canvas/renderers/chat-tile-opening-body";
-import {
-  LiveBodyCommitted,
-  OpeningChatRecordDock,
-} from "@/components/epic-canvas/surface-host/opening-chat-record";
+import { OpeningChatRecordDock } from "@/components/epic-canvas/surface-host/opening-chat-record";
 import {
   useLiveTranscript,
   useRecordOpening,
   type OpeningRecord,
 } from "@/components/epic-canvas/surface-host/opening-record";
 import { TranscriptShownContext } from "@/components/chat/transcript-shown-context";
+import {
+  selectOpeningHandoff,
+  useInitialChatHandoffStore,
+} from "@/stores/epics/initial-chat-handoff-store";
 
 export interface StableTileSurfaceHostProps {
   readonly renderRecordBody: (
@@ -625,11 +626,18 @@ function HostedTileRecordBody(props: HostedTileRecordBodyProps): ReactNode {
   } = props;
   const dock = useHostedDockPresentation(props);
   const paneVisible = usePaneVisible();
-  // The live chat's first commit takes the box over, and its transcript
-  // replaces the opening's once its list shows its rows.
-  const [liveCommitted, setLiveCommitted] = useState(false);
-  const markLiveCommitted = useCallback(() => setLiveCommitted(true), []);
+  // The live chat draws its own transcript in place of the opening's, which
+  // goes once the live list shows its rows, or once there is no opening left
+  // to draw: the live list is then shown as it is.
   const [liveTranscript, liveTranscriptListener] = useLiveTranscript();
+  const openingHandoffActive = useInitialChatHandoffStore(
+    (state) =>
+      opening !== null && selectOpeningHandoff(state, opening.chat) !== null,
+  );
+  useLayoutEffect(() => {
+    if (opening !== null && !openingHandoffActive)
+      liveTranscriptListener.shown();
+  }, [liveTranscriptListener, opening, openingHandoffActive]);
   useLayoutEffect(() => {
     // The binding was retired, or its claim arrived after the ordinary
     // body mounted and could no longer own a startup editor.
@@ -649,9 +657,6 @@ function HostedTileRecordBody(props: HostedTileRecordBodyProps): ReactNode {
           >
             {props.renderBody(environment)}
           </TranscriptShownContext>
-          {opening === null ? null : (
-            <LiveBodyCommitted onCommitted={markLiveCommitted} />
-          )}
         </Suspense>
       </ConcealmentKeepsBoxContext>
     </HostedTileBodyBoundary>
@@ -667,9 +672,11 @@ function HostedTileRecordBody(props: HostedTileRecordBodyProps): ReactNode {
       inert={inert}
     >
       {body}
-      {opening === null ||
-      (liveCommitted && liveTranscript !== "mounted") ? null : (
-        <OpeningChatTranscript chat={opening.chat} />
+      {opening === null || liveTranscript === "shown" ? null : (
+        <OpeningChatTranscript
+          chat={opening.chat}
+          liveDrawn={liveTranscript === "mounted"}
+        />
       )}
     </div>
   );
@@ -687,7 +694,6 @@ function HostedTileRecordBody(props: HostedTileRecordBodyProps): ReactNode {
                 <OpeningChatRecordDock
                   opening={opening}
                   environment={environment}
-                  liveCommitted={liveCommitted}
                   presented={presented}
                   focused={dock.activity.focused}
                   composing={props.composing}

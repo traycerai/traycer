@@ -1,16 +1,20 @@
 /**
  * A hosted chat record drawn before its task opens: a new task's first chat,
  * whose slot publishes geometry while the task's session handle is still on
- * its way (`TileSurfaceSlot`). The record draws the first message and the
- * message box from the handoff Send saved, and the live chat takes both over
- * when the handle arrives: the box in place, the transcript in the commit the
- * live chat first draws in.
+ * its way (`TileSurfaceSlot`). The record draws the first message, the
+ * message box and the chat's chrome from the handoff Send saved, and the live
+ * chat takes each over as it draws its own: the box in place, the rest in
+ * the commit the live chat first draws it in.
  */
-import { useLayoutEffect, useMemo, type ReactNode } from "react";
+import { useMemo, type ReactNode } from "react";
 import {
   OpeningChatComposerOwner,
   type OpeningComposerPreLive,
 } from "@/components/chat/composer/restored-chat-composer";
+import {
+  OpeningBotContext,
+  useIsCourierChat,
+} from "@/components/courier/use-courier-chat";
 import {
   queueOpeningFollowUp,
   useChatTileOpening,
@@ -22,18 +26,33 @@ import {
 } from "@/components/epic-canvas/surface-host/opening-record";
 import type { TileSurfaceEnvironment } from "@/components/epic-canvas/surface-host/tile-surface-environment-registry";
 
-export function OpeningChatRecordDock(props: {
+interface OpeningChatRecordDockProps {
   readonly opening: OpeningRecord;
   readonly environment: TileSurfaceEnvironment;
-  readonly liveCommitted: boolean;
   readonly presented: boolean;
   readonly focused: boolean;
   readonly composing: boolean;
   readonly children: ReactNode;
-}): ReactNode {
+}
+
+export function OpeningChatRecordDock(
+  props: OpeningChatRecordDockProps,
+): ReactNode {
+  const { chatId, hostId } = props.opening.chat;
+  const openingBot = useMemo(() => ({ chatId, hostId }), [chatId, hostId]);
+  return (
+    <OpeningBotContext value={openingBot}>
+      <OpeningChatDockOwner {...props} />
+    </OpeningBotContext>
+  );
+}
+
+function OpeningChatDockOwner(props: OpeningChatRecordDockProps): ReactNode {
   const { opening, environment, focused } = props;
   const { chat, tile } = opening;
   const settings = useChatTileOpening(chat, true)?.settings ?? null;
+  // A bot's working line stands on the box (`OpeningChatTranscript`).
+  const lineDrawn = useIsCourierChat(chat.chatId);
   // The box's own settings, folders and Enter, from the first message, until
   // the live chat's composer takes the box over.
   const preLive = useMemo<OpeningComposerPreLive | null>(
@@ -51,15 +70,15 @@ export function OpeningChatRecordDock(props: {
             ),
             onSubmitMessage: (input) =>
               queueOpeningFollowUp(chat, input.content),
+            topSpacing: lineDrawn ? "connected" : "normal",
           },
-    [chat, focused, settings, tile.viewTabId],
+    [chat, focused, lineDrawn, settings, tile.viewTabId],
   );
   return (
     <OpeningChatComposerOwner
       tile={tile}
       hostId={chat.hostId}
       preLive={preLive}
-      liveCommitted={props.liveCommitted}
       routeMatches={namesOpeningTile(environment, tile)}
       presented={props.presented}
       liveReadOnly={environment?.presentation.readOnly === true}
@@ -68,15 +87,4 @@ export function OpeningChatRecordDock(props: {
       {props.children}
     </OpeningChatComposerOwner>
   );
-}
-
-/** Reports the commit the live chat first draws in, from inside its Suspense. */
-export function LiveBodyCommitted(props: {
-  readonly onCommitted: () => void;
-}): null {
-  const { onCommitted } = props;
-  useLayoutEffect(() => {
-    onCommitted();
-  }, [onCommitted]);
-  return null;
 }

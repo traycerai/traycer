@@ -1,4 +1,4 @@
-import { useLayoutEffect, useMemo } from "react";
+import { useMemo } from "react";
 import { v4 as uuidv4 } from "uuid";
 import { useShallow } from "zustand/react/shallow";
 import type { JsonContent } from "@traycer/protocol/common/registry";
@@ -7,14 +7,11 @@ import type {
   WorktreeBinding,
   WorktreeBindingSelectorRowV12,
 } from "@traycer/protocol/host/worktree-schemas";
-import { collectImageAtoms } from "@/lib/composer/image-atoms";
 import { plainTextParagraphs } from "@/lib/composer/plain-text-paragraphs";
 import {
   buildAttachmentsFromJSONContent,
   extractPlainTextFromComposerJSONContent,
 } from "@/lib/composer/tiptap-json-content";
-import { createPublishedChatSessionHandle } from "@/lib/chats/published-chat-session";
-import type { ChatSessionStoreHandle } from "@/stores/chats/chat-session-store";
 import type { OpeningRows } from "@/stores/chats/rendered-messages";
 import {
   selectOpeningHandoff,
@@ -106,14 +103,15 @@ export function useChatTileOpening(
 /**
  * Queues a message typed before the chat could take it behind the task's
  * first message, for the handoff's driver to send once the first message is
- * delivered. Text only: a message with an image stays in the box until the
- * chat can take it. `false` leaves the box as it is.
+ * delivered. The queue carries text only: a message with an image, a
+ * mention or anything else that is not text stays in the box until the chat
+ * can take it. `false` leaves the box as it is.
  */
 export function queueOpeningFollowUp(
   chat: OpeningChat,
   content: JsonContent,
 ): boolean {
-  if (collectImageAtoms(content).length > 0) return false;
+  if (!isPlainText(content)) return false;
   const text = extractPlainTextFromComposerJSONContent(content).trim();
   if (text.length === 0) return false;
   const store = useInitialChatHandoffStore.getState();
@@ -127,6 +125,22 @@ export function queueOpeningFollowUp(
       ...(handoff.followUps ?? []),
       { text, messageId: uuidv4(), clientActionId: uuidv4() },
     ],
+  );
+}
+
+/** The nodes a message of only text is made of. */
+const PLAIN_TEXT_NODES: ReadonlySet<string> = new Set([
+  "doc",
+  "paragraph",
+  "text",
+  "hardBreak",
+]);
+
+function isPlainText(content: JsonContent): boolean {
+  return (
+    PLAIN_TEXT_NODES.has(content.type ?? "") &&
+    (content.marks ?? []).length === 0 &&
+    (content.content ?? []).every(isPlainText)
   );
 }
 
@@ -155,50 +169,4 @@ export function openingBindingOf(
       createdAt: 0,
     })),
   };
-}
-
-/**
- * The session a new task's chat is drawn on until its own is acquired: no
- * stream drives it, it has not loaded, and it answers no access, so the tile
- * draws the same tree from its first frame and the live session takes its
- * place without a remount. A person's retry retries the acquisition.
- */
-export function useOpeningSessionStandIn(
-  chat: OpeningChat,
-  live: ChatSessionStoreHandle | null,
-  retryAcquisition: (() => void) | undefined,
-): ChatSessionStoreHandle | null {
-  const createdAt = useInitialChatHandoffStore(
-    (state) => selectOpeningHandoff(state, chat)?.createdAt ?? null,
-  );
-  const { epicId, chatId, userId, hostId } = chat;
-  const standIn = useMemo((): ChatSessionStoreHandle | null => {
-    if (createdAt === null || userId === null) return null;
-    const handle = createPublishedChatSessionHandle({
-      epicId,
-      chatId,
-      ownerUserId: userId,
-      title: "",
-      createdAt,
-      updatedAt: createdAt,
-      conversion: { messages: [], events: [], unreadableCount: 0 },
-    });
-    handle.store.setState({
-      snapshotLoaded: false,
-      connectionStatus: "connecting",
-      access: null,
-      chat: null,
-    });
-    // Served where the chat's own session will be, so the tile treats it as
-    // that session before it loads.
-    return { ...handle, servingHostId: hostId };
-  }, [chatId, createdAt, epicId, hostId, userId]);
-  useLayoutEffect(() => {
-    if (standIn === null) return;
-    const retry = (): void => {
-      retryAcquisition?.();
-    };
-    standIn.store.setState({ retry, retryFromUser: retry });
-  }, [retryAcquisition, standIn]);
-  return live ?? standIn;
 }

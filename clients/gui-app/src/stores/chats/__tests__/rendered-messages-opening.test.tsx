@@ -2,7 +2,10 @@ import { describe, expect, it } from "vitest";
 import { renderHook } from "@testing-library/react";
 import type { Message } from "@traycer/protocol/persistence/epic/schemas";
 import type { JsonContent } from "@traycer/protocol/common/registry";
-import type { ChatRunSettings } from "@traycer/protocol/host/agent/gui/subscribe";
+import type {
+  ChatQueuedItem,
+  ChatRunSettings,
+} from "@traycer/protocol/host/agent/gui/subscribe";
 import type { PendingUserMessage } from "@/stores/chats/chat-session-store";
 import {
   useRenderedMessages,
@@ -109,6 +112,29 @@ function storedMessage(
   };
 }
 
+function waitingItem(
+  messageId: string,
+  text: string,
+): Extract<ChatQueuedItem, { kind: "prompt" }> {
+  return {
+    kind: "prompt",
+    queueItemId: `queue-${messageId}`,
+    messageId,
+    message: { kind: "user", content: content(text), browserAnnotations: [] },
+    sender: SENDER,
+    settings: SETTINGS,
+    accountContext: { type: "PERSONAL" },
+    sentFromHostId: null,
+    delivery: "same_turn",
+    status: "steer_requested",
+    targetTurnId: "turn-1",
+    steerRequest: null,
+    fallbackReason: null,
+    createdAt: 1000,
+    updatedAt: 1000,
+  };
+}
+
 function inputWith(
   patch: Partial<RenderedMessagesInput>,
 ): RenderedMessagesInput {
@@ -183,5 +209,79 @@ describe("a new task's opening rows", () => {
     const { result } = render(inputWith({ opening: null }));
 
     expect(result.current.some((row) => row.role === "user")).toBe(false);
+  });
+
+  it("draws the stored copy's text, not the opening's, once the stored message arrives", () => {
+    const view = render(inputWith({}));
+    view.rerender({
+      current: inputWith({
+        messages: [storedMessage("message-first", "Fix the build, edited")],
+      }),
+    });
+
+    const rows = view.result.current.filter(
+      (row) => row.id === "message-first",
+    );
+    expect(rows).toHaveLength(1);
+    expect(rows[0]?.content).toBe("Fix the build, edited");
+  });
+
+  describe("when the host holds the first message in its queue", () => {
+    const queued = new Set(["message-first"]);
+
+    function firstRows<Row extends { readonly id: string }>(
+      rows: ReadonlyArray<Row>,
+    ): ReadonlyArray<Row> {
+      return rows.filter((row) => row.id === "message-first");
+    }
+
+    it("draws one row for it, keeps it after the handoff is consumed, and yields to the stored message", () => {
+      const view = render(
+        inputWith({ queuedPromptMessageIds: queued, opening: OPENING }),
+      );
+      expect(firstRows(view.result.current)).toHaveLength(1);
+
+      view.rerender({
+        current: inputWith({ queuedPromptMessageIds: queued, opening: null }),
+      });
+      expect(firstRows(view.result.current)).toHaveLength(1);
+      expect(firstRows(view.result.current)[0]?.content).toBe("Fix the build");
+
+      view.rerender({
+        current: inputWith({
+          queuedPromptMessageIds: queued,
+          opening: null,
+          messages: [storedMessage("message-first", "Fix the build, stored")],
+        }),
+      });
+      const rows = firstRows(view.result.current);
+      expect(rows).toHaveLength(1);
+      expect(rows[0]?.content).toBe("Fix the build, stored");
+    });
+
+    it("releases the kept opening when its message is withdrawn", () => {
+      const view = render(inputWith({ opening: OPENING }));
+      view.rerender({
+        current: inputWith({
+          opening: null,
+          withdrawnMessageId: "message-first",
+        }),
+      });
+
+      expect(firstRows(view.result.current)).toHaveLength(0);
+    });
+
+    it("draws the waiting row alone when the queue item is drawn as a row", () => {
+      const { result } = render(
+        inputWith({
+          queuedPromptMessageIds: queued,
+          waitingPersonSends: [waitingItem("message-first", "Fix the build")],
+        }),
+      );
+
+      const rows = firstRows(result.current);
+      expect(rows).toHaveLength(1);
+      expect(rows[0]?.statusLabel).toBe("Sent");
+    });
   });
 });

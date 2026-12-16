@@ -57,6 +57,7 @@ import { useDesktopDialogStore } from "@/stores/dialogs/desktop-dialog-store";
 import type { EpicStreamClientFactory } from "@/stores/epics/open-epic/store";
 import { openStoreForTest } from "@/stores/epics/open-epic/test-support/open-store-for-test";
 import { useInitialChatHandoffStore } from "@/stores/epics/initial-chat-handoff-store";
+import { startNewBotInView } from "@/stores/courier/courier-detailed-view-store";
 import "@/lib/theme-applier";
 import "@/index.css";
 
@@ -75,6 +76,12 @@ import "@/index.css";
  * - `?start=reopen`: snapshot sent immediately with prompt + short reply.
  * - `?start=full`: snapshot sent immediately with overflowing exchanges;
  *   `appendExchange()` adds another exchange.
+ * - `?handoff=1`: the first message is the one Send saved.
+ * - `?view=detailed`: Send started the chat in Detailed view.
+ * - `?surface=1` (with `handoff=1`, `order=chat-first`): the chat is drawn by
+ *   the stable surface host from the press, as the create is sent;
+ *   `acknowledgeCreate()` does what the create's acknowledgement does, and
+ *   `deliverEpicHandle()` hands the slot the task's session.
  */
 
 interface FirstSendFrameSample {
@@ -92,8 +99,8 @@ interface FirstSendFrameSample {
 
 interface FirstSendProbe {
   readonly streamConnected: () => boolean;
+  readonly acknowledgeCreate: () => void;
   readonly deliverEpicHandle: () => void;
-  readonly epicHandleDelivered: () => boolean;
   readonly deliverFirstSnapshot: () => void;
   readonly listBot: () => void;
   readonly replyLines: (lineCount: number) => void;
@@ -410,19 +417,25 @@ function applyBotRecord(): void {
   SESSION.store.getState().applyChatRecords([{ ...record, ...BOT_KIND }], null);
 }
 
-if (ORDER === "record-first") {
-  applyBotRecord();
-} else {
+const HANDOFF_SCOPE = { hostId: HOST_ID, userId: OWNER_ID, epicId: EPIC_ID };
+
+/** What the start page does when the host acknowledges the task's create. */
+function acknowledgeCreate(): void {
   markInitialChatLanded(HOST_ID, EPIC_ID, CHAT_ID);
   noteNewTaskBot(HOST_ID, EPIC_ID, CHAT_ID);
+  if (HANDOFF) {
+    useInitialChatHandoffStore
+      .getState()
+      .markInitialTurnStarted(HANDOFF_SCOPE, CHAT_ID);
+  }
 }
 
-// `?handoff=1`: the first message is the one Send saved, as `epic.create`'s
-// acknowledgement leaves it when the host started the turn from it.
+// `?handoff=1`: the first message is the one Send saved at the press, with
+// the view Send started the chat in.
 if (HANDOFF) {
-  const scope = { hostId: HOST_ID, userId: OWNER_ID, epicId: EPIC_ID };
+  startNewBotInView(CHAT_ID, PARAMS.get("view") === "detailed");
   useInitialChatHandoffStore.getState().register({
-    ...scope,
+    ...HANDOFF_SCOPE,
     chatId: CHAT_ID,
     content: docOf(PROMPT_TEXT),
     settings: RUN_SETTINGS,
@@ -433,7 +446,14 @@ if (HANDOFF) {
     clientActionId: "action-prompt",
     createdAt: BASE_AT,
   });
-  useInitialChatHandoffStore.getState().markInitialTurnStarted(scope, CHAT_ID);
+}
+
+// Drawn by the surface host from the press, the create is acknowledged when
+// the page says; otherwise it already was.
+if (ORDER === "record-first") {
+  applyBotRecord();
+} else if (!SURFACE) {
+  acknowledgeCreate();
 }
 
 recordNegotiatedHostMethods(HOST_ID, BRANCH_COMPUTER_METHODS);
@@ -671,14 +691,12 @@ if (SURFACE) {
   }));
 }
 
-let epicHandleDelivered = false;
 let deliverEpicHandle: () => void = () => undefined;
 
 function SurfaceChat(): ReactNode {
   const [handle, setHandle] = useState<typeof SESSION | null>(null);
   useEffect(() => {
     deliverEpicHandle = () => {
-      epicHandleDelivered = true;
       setHandle(SESSION);
     };
   }, []);
@@ -760,10 +778,10 @@ createRoot(container).render(<RouterProvider router={router} />);
 
 window.__firstSendProbe = {
   streamConnected: () => liveCallbacks !== null,
+  acknowledgeCreate,
   deliverEpicHandle: () => {
     deliverEpicHandle();
   },
-  epicHandleDelivered: () => epicHandleDelivered,
   deliverFirstSnapshot: () => {
     transcript = [userMessage(PROMPT_ID, PROMPT_TEXT, BASE_AT)];
     if (liveCallbacks !== null) sendSnapshot(liveCallbacks, true);

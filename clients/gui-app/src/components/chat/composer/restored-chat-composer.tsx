@@ -317,23 +317,25 @@ const mayAlways = () => true;
 /** What a new task's box shows before its chat draws its own. */
 export type OpeningComposerPreLive = Pick<
   ChatComposerProps,
-  "isActive" | "settingsSeed" | "workspaceControls" | "onSubmitMessage"
+  | "isActive"
+  | "settingsSeed"
+  | "workspaceControls"
+  | "onSubmitMessage"
+  | "topSpacing"
 >;
 
 /**
  * The dock a new task's chat record owns from before its task opens: the
  * message box drawn from the first message's settings, which the live chat
  * takes over without changing the editor's DOM node, as a restored draft's.
- * The chat's own composer replaces `input` once it registers; a live chat
- * that draws no composer leaves none (`liveCommitted`).
+ * The chat's own composer replaces `input` once it registers, for good: a
+ * live chat that later draws no composer leaves none.
  */
 export function OpeningChatComposerOwner(props: {
   readonly tile: StartupChatTile;
   readonly hostId: string;
   /** The box before the live chat draws its own; `null` draws none. */
   readonly preLive: OpeningComposerPreLive | null;
-  /** The live chat has committed, with its own composer or none. */
-  readonly liveCommitted: boolean;
   /** The record still names the tile the dock was made for. */
   readonly routeMatches: boolean;
   readonly presented: boolean;
@@ -343,6 +345,8 @@ export function OpeningChatComposerOwner(props: {
 }): ReactNode {
   const { tile, hostId } = props;
   const [live, setLive] = useState<LiveRestoredComposerSlot | null>(null);
+  const [liveTookBox, setLiveTookBox] = useState(false);
+  if (live !== null && !liveTookBox) setLiveTookBox(true);
   const [dock, setDock] = useState<HTMLDivElement | null>(null);
   const [dockRows, setDockRows] = useState<HTMLDivElement | null>(null);
   const binding = useMemo<BoundRestoredChatDraft>(
@@ -388,7 +392,7 @@ export function OpeningChatComposerOwner(props: {
           },
     [binding, preLive],
   );
-  const preLiveInput = props.liveCommitted ? null : openingInput;
+  const preLiveInput = liveTookBox ? null : openingInput;
   return (
     <RestoredComposerContext value={owner}>
       {props.children}
