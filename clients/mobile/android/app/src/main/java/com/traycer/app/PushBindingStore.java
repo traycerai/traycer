@@ -334,7 +334,7 @@ final class PushBindingStore {
 
         private final String id;
         private volatile boolean stopped;
-        private boolean retryRecoveredItem;
+        private boolean recheckItem;
         final Map<String, BindingException> failedReads = new HashMap<>();
 
         private Run(String id) {
@@ -765,7 +765,7 @@ final class PushBindingStore {
             // The live item can authorize cleanup even if this register gets
             // refused. A staged repair stays paused until its matching echo.
             if (wasPaused && item.confirmed && !readsPaused(s)) {
-                markRecoveredRuns();
+                recheckBlockedRuns();
                 scheduleConfirmedWork(s);
             }
             secretHash = item.hash();
@@ -825,6 +825,9 @@ final class PushBindingStore {
         try {
             return ack(pending, now, status, answer);
         } catch (BindingException error) {
+            // Readback failed after a possible rename. A fresh run can
+            // reconcile the pointer, but this ack cannot claim confirmation.
+            if (error instanceof PushInstallationSecret.PublicationUncertainException) recheckBlockedRuns();
             scheduleRemoves(now);
             throw error;
         }
@@ -840,7 +843,7 @@ final class PushBindingStore {
             confirmed = installationSecret.confirm(pending.origin, pending.installationId, pending.secretHash, answer.installationSecretHash);
             if (confirmed) {
                 confirmation++;
-                markRecoveredRuns();
+                recheckBlockedRuns();
                 pendingRemoveRefusals.clear();
                 registrationRequested = false;
             }
@@ -967,11 +970,11 @@ final class PushBindingStore {
             installationSecret.paused(trustedOrigin, s.optString("installationId"));
     }
 
-    private void markRecoveredRuns() {
+    private void recheckBlockedRuns() {
         // Android may decline to replace an in-flight job. Its final scan
         // must request a fresh run for work blocked by the cached failure.
         for (Run run : runs.values()) {
-            if (!run.failedReads.isEmpty()) run.retryRecoveredItem = true;
+            if (!run.failedReads.isEmpty()) run.recheckItem = true;
         }
     }
 
@@ -1069,20 +1072,26 @@ final class PushBindingStore {
      */
     boolean runJob(int jobId, Snapshot snapshot, Run run) {
         List<String> settled = new ArrayList<>();
+        boolean retry;
         try {
             for (String key : dueKeys(jobId, snapshot, run).keys) {
                 if (sendOne(key, snapshot, run)) settled.add(key);
             }
             DueKeys left = dueKeys(jobId, snapshot, run);
             left.keys.removeAll(settled);
-            return left.unreadable || !left.keys.isEmpty();
+            retry = left.unreadable || !left.keys.isEmpty();
         } catch (BindingException error) {
             // Unreadable now says nothing of what is left to send.
             LOG.log(Level.WARNING, "push binding job could not read its state", error);
-            return true;
+            retry = true;
         } finally {
-            runs.remove(run.id, run);
+            // Retire under the same lock as recheckBlockedRuns. A recovery
+            // after the last scan can still have marked this run.
+            synchronized (this) {
+                runs.remove(run.id, run);
+            }
         }
+        return retry || run.recheckItem;
     }
 
     /** The requests job `jobId` covers that still have sends left. */
@@ -1114,8 +1123,8 @@ final class PushBindingStore {
             try {
                 if (!sendable(s, key, snapshot, run)) it.remove();
             } catch (BindingException error) {
-                if (!run.retryRecoveredItem) requestRegistrationForLostItem(key, error);
-                if (run.retryRecoveredItem || !(error instanceof PushInstallationSecret.ReadPausedException)) unreadable = true;
+                if (!run.recheckItem) requestRegistrationForLostItem(key, error);
+                if (!(error instanceof PushInstallationSecret.ReadPausedException)) unreadable = true;
                 it.remove();
             }
         }
@@ -1215,7 +1224,10 @@ final class PushBindingStore {
                 // While the item is paused, the bearer is this row's only
                 // independent way out. Bound failed opens by its attempts too.
                 // An unsavable charge must not keep this run rescheduling.
-                if (request == null) return !run.stopped && !charge(key);
+                if (request == null) {
+                    if (run.stopped || run.recheckItem) return false;
+                    return !charge(key);
+                }
                 // Keep eligibility, the charge and the confirmation it uses
                 // together. A concurrent refusal must not consume an attempt
                 // by making a charged request ineligible before dispatch.
@@ -1347,7 +1359,7 @@ final class PushBindingStore {
                     installationSecret.readForJob(trustedOrigin, s.optString("installationId"), run) == null));
         } catch (PushInstallationSecret.ReadPausedException error) {
             if (!bearerHeld) throw error;
-            requestRegistrationForLostItem(key, error);
+            if (!run.recheckItem) requestRegistrationForLostItem(key, error);
             return null;
         }
         retryBearerless.remove(key);
@@ -1363,7 +1375,7 @@ final class PushBindingStore {
                 item = bearer == null && bearerHeld ? itemFor(address, run) : itemAtTarget(address, run);
             } catch (BindingException error) {
                 if (bearerHeld && error instanceof PushInstallationSecret.ReadPausedException) {
-                    requestRegistrationForLostItem(key, error);
+                    if (!run.recheckItem) requestRegistrationForLostItem(key, error);
                     return null;
                 }
                 if (bearer == null) throw error;

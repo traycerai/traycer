@@ -229,6 +229,11 @@ interface ProviderHandoff {
 /** What can answer a scheduled send before it reaches the wire. */
 type RegistrationReason = "strict" | "coalescible" | "native-ask" | "retry";
 
+interface RegistrationProbe {
+  readonly credential: number;
+  readonly registration: number;
+}
+
 export class MobilePushRegistration {
   private started = false;
   private state: PushRegistrationState = "pending";
@@ -280,7 +285,10 @@ export class MobilePushRegistration {
   /** A registration asked for while one was in flight; sent once it settles. */
   private registrationDeferred = false;
   /** Provider or credential notifications that a confirmed native write can satisfy. */
-  private coalescibleRegistrationDeferred: "ordinary" | number | null = null;
+  private coalescibleRegistrationDeferred:
+    | "ordinary"
+    | RegistrationProbe
+    | null = null;
   /**
    * Sends between their start and their request (the permission and
    * credential checks of a scheduled send, a resume, a Retry or a credential
@@ -299,7 +307,7 @@ export class MobilePushRegistration {
   private scheduledRegistration: {
     readonly timer: number;
     readonly reason: RegistrationReason;
-    readonly probe: number | null;
+    readonly probe: RegistrationProbe | null;
   } | null = null;
   /** Lets a send awaiting permission recognize a confirmation during that wait. */
   private nativeConfirmations = 0;
@@ -747,7 +755,7 @@ export class MobilePushRegistration {
     // A current-state request or native ask would repeat the send that
     // just settled, so the backoff replaces it.
     if (
-      this.scheduledRegistration?.probe === this.credentialRevision ||
+      this.probeCurrent(this.scheduledRegistration?.probe) ||
       this.scheduledRegistration?.reason === "strict" ||
       this.scheduledRegistration?.reason === "retry"
     )
@@ -1171,6 +1179,7 @@ export class MobilePushRegistration {
     const tokenStore = this.tokenSource;
     if (tokenStore === null) return;
     const revision = this.credentialRevision;
+    const providerRevision = this.registrationRevision;
     const confirmations = this.nativeConfirmations;
     const retry = this.nativeRetry;
     this.registrationsStarting += 1;
@@ -1194,7 +1203,10 @@ export class MobilePushRegistration {
         return;
       // A silent token refresh still needs the current address registered.
       // Only the credential that initiated this request can bypass the pause.
-      const probe = requestedProbe && credentials.token === initial.token;
+      const probe =
+        requestedProbe &&
+        credentials.token === initial.token &&
+        providerRevision === this.registrationRevision;
       // The timer has already fired. A direct send may have answered it or
       // replaced its retry while we waited for permission and credentials.
       if (reason === "retry" && (retry === null || retry !== this.nativeRetry))
@@ -1280,10 +1292,12 @@ export class MobilePushRegistration {
     // is read, so nothing read here is from before the wait; a sign-out during
     // a later one drops this request.
     const credentialRevision = this.credentialRevision;
+    const providerRevision = this.registrationRevision;
     while (this.signOutRemoves !== null) await this.signOutRemoves;
     if (
       probe &&
-      credentialRevision !== this.credentialRevision &&
+      (credentialRevision !== this.credentialRevision ||
+        providerRevision !== this.registrationRevision) &&
       this.bindingMode === "native"
     )
       return;
@@ -1305,7 +1319,10 @@ export class MobilePushRegistration {
             pending.token !== this.deviceToken ||
             pending.revision !== this.registrationRevision)
         ) {
-          this.coalescibleRegistrationDeferred = credentialRevision;
+          this.coalescibleRegistrationDeferred = {
+            credential: credentialRevision,
+            registration: providerRevision,
+          };
         } else {
           pending.probe ||= probe;
           this.coalescibleRegistrationDeferred ??= "ordinary";
@@ -1341,7 +1358,7 @@ export class MobilePushRegistration {
       // carries only native's own request stays one.
       const remainingMs = this.expiredBearerHold.graceEndsAt - now;
       if (remainingMs > 0) {
-        this.scheduleRegistration(remainingMs, reason, false);
+        this.scheduleRegistration(remainingMs, reason, probe);
         return;
       }
     }
@@ -1569,11 +1586,12 @@ export class MobilePushRegistration {
       const answered =
         nativeConfirmedApplied || nativeRetryFor?.answer?.terminal === true;
       const coalescible = this.coalescibleRegistrationDeferred;
+      const deferredProbe =
+        coalescible !== "ordinary" && this.probeCurrent(coalescible);
       // An ordinary request already on the wire cannot spend a later
       // credential probe. A paused answer still owes that one attempt.
       const retryCoalescible =
-        (coalescible !== null && !answered) ||
-        (readPaused && coalescible === this.credentialRevision);
+        (coalescible !== null && !answered) || (readPaused && deferredProbe);
       this.coalescibleRegistrationDeferred = null;
       const wantedKey = this.wantedRegistrationKey();
       const unmoved =
@@ -1595,16 +1613,13 @@ export class MobilePushRegistration {
         this.scheduleRegistration(
           SCHEDULED_REGISTRATION_DELAY_MS,
           nativeAskOnly ? "native-ask" : deferred ? "strict" : "coalescible",
-          coalescible === this.credentialRevision,
+          deferredProbe,
         );
       } else if (
         answered &&
         unmoved &&
         this.scheduledRegistration?.reason === "coalescible" &&
-        !(
-          readPaused &&
-          this.scheduledRegistration.probe === this.credentialRevision
-        )
+        !(readPaused && this.probeCurrent(this.scheduledRegistration.probe))
       ) {
         this.cancelScheduledRegistration();
       }
@@ -1731,20 +1746,28 @@ export class MobilePushRegistration {
         ? "strict"
         : reason;
     const pendingProbe = probe
-      ? this.credentialRevision
+      ? {
+          credential: this.credentialRevision,
+          registration: this.registrationRevision,
+        }
       : (this.scheduledRegistration?.probe ?? null);
     this.cancelScheduledRegistration();
-    const revision = this.registrationRevision;
     const timer = window.setTimeout(() => {
       this.scheduledRegistration = null;
       void this.registerIfGranted(
         false,
         merged,
-        pendingProbe === this.credentialRevision &&
-          revision === this.registrationRevision,
+        this.probeCurrent(pendingProbe),
       );
     }, delayMs);
     this.scheduledRegistration = { timer, reason: merged, probe: pendingProbe };
+  }
+
+  private probeCurrent(probe: RegistrationProbe | null | undefined): boolean {
+    return (
+      probe?.credential === this.credentialRevision &&
+      probe.registration === this.registrationRevision
+    );
   }
 
   private cancelScheduledRegistration(): void {

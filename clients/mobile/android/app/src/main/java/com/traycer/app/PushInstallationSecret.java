@@ -91,6 +91,12 @@ final class PushInstallationSecret {
         return id;
     }
 
+    static final class PublicationUncertainException extends PushBindingStore.BindingException {
+        PublicationUncertainException() {
+            super("installation pointer could not be verified");
+        }
+    }
+
     static final class ReadPausedException extends PushBindingStore.BindingException {
         final boolean repair;
 
@@ -156,6 +162,16 @@ final class PushInstallationSecret {
             save();
         }
 
+        void discardObsolete() {
+            try {
+                clear();
+            } catch (ReadPausedException ignored) {
+                // The next lookup will verify the new pointer again.
+            }
+            item = staged = replacement = null;
+            failures = repairStreak = stagedStreak = 0;
+        }
+
         void clear() throws ReadPausedException {
             if (failures == 0) return;
             try {
@@ -185,8 +201,10 @@ final class PushInstallationSecret {
             if (reads.replacement != null && !reads.replacement.equals(id)) return reads;
             if (id == null || id.equals(reads.item)) return reads;
             if (reads.staged != null && !reads.staged.equals(id)) throw new ReadPausedException(false);
-            reads.clear();
-            return new ReadBudget(reads.disk);
+            // The durable pointer supersedes this record. A failed cleanup
+            // must not assign the old item's pause to the published item.
+            reads.discardObsolete();
+            return reads;
         }
         return reads;
     }
@@ -356,9 +374,14 @@ final class PushInstallationSecret {
         } catch (IOException error) {
             // A directory sync can fail after rename. The durable reader
             // syncs again before returning the published ID.
-            if (!id.equals(reads.staged) || !id.equals(pointer(scope))) {
-                throw new PushBindingStore.BindingException("installation pointer could not be saved");
+            if (!id.equals(reads.staged)) throw new PushBindingStore.BindingException("installation pointer could not be saved");
+            String published;
+            try {
+                published = pointer(scope);
+            } catch (PushBindingStore.BindingException unreadable) {
+                throw new PublicationUncertainException();
             }
+            if (!id.equals(published)) throw new PushBindingStore.BindingException("installation pointer could not be saved");
         }
         try {
             reads.clear();

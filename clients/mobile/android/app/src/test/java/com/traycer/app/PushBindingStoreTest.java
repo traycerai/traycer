@@ -5910,6 +5910,61 @@ public class PushBindingStoreTest {
     }
 
     @Test
+    public void aPersistentlyFailingBudgetClearAfterADurablePromotionStillConfirmsAndDrains() throws Exception {
+        assertPromotionDuringABearerPostRequestsARerun(() -> readStatusDisk().failWrites = Integer.MAX_VALUE, false);
+    }
+
+    @Test
+    public void aFailedReadbackOfAPublishedPointerIsNotAConfirmationYetTheNextReadsResumeAndDrain() throws Exception {
+        assertPromotionDuringABearerPostRequestsARerun(() -> {
+            MemoryDisk pointer = currentSecretPointer();
+            pointer.duringNextWrite = () -> pointer.failReads = 1;
+            pointer.failAfterWrites = 1;
+        }, true);
+    }
+
+    @Test
+    public void aTransientBearerFailureOnALaterRowAfterAPromotionCostsNoAttemptAndTheItemServesTheNextRun() throws Exception {
+        twoRetainedRemovesAndAnOpenLogin();
+        failedItemReadRuns(repeated(READ_BUDGET, doubleNull()));
+        store.stageCleanup("user-c", "family-c", "synthetic-bearer-c");
+        store.transition(budgetBootId, 6, false, null, null);
+        store.transition(budgetBootId, 7, true, "user-e", "family-e");
+        store.stageCleanup("user-e", "family-e", "synthetic-bearer-e");
+        store.transition(budgetBootId, 8, false, null, null);
+        long incarnation = store.transition(budgetBootId, 9, true, "user-d", "family-d")[0];
+        long generation = store.providerToken("token-d");
+        String requestId = store.stampRegister(incarnation, generation, false).getString("requestId");
+        String hash = currentInstallationSecret().hash();
+        transport.answer = answer("applied");
+        transport.duringNextPost = () -> {
+            try {
+                assertTrue((Boolean) store.ack(requestId, 200,
+                    PushBindingStore.Answer.of(appliedWithEcho(incarnation, hash)))[2]);
+                keys.openFailure = new PushBindingStore.BindingException("synthetic transient bearer failure");
+            } catch (Exception error) {
+                throw new AssertionError(error);
+            }
+        };
+
+        assertTrue(runJob(store, PushBindingStore.REMOVE_JOB_ID, null));
+
+        assertEquals(1, transport.sent.size());
+        assertEquals(3, rowCount());
+        assertEquals(0, removeAttempts(2));
+        transport.sent.clear();
+        assertTrue(runJob(store, PushBindingStore.REMOVE_JOB_ID, null));
+        assertEquals(3, transport.sent.size());
+        assertNull(transport.sent.get(2).bearer);
+        assertNotNull(transport.sent.get(2).secret);
+        // Bearerless fallback closes the binding but retains the authenticated cleanup.
+        assertEquals(1, rowCount());
+        keys.openFailure = null;
+        assertFalse(runJob(store, PushBindingStore.REMOVE_JOB_ID, null));
+        assertEquals(0, rowCount());
+    }
+
+    @Test
     public void aDirectorySyncFailureAfterThePointerIsPublishedStillConfirmsAndRequestsTheRerun() throws Exception {
         assertPromotionDuringABearerPostRequestsARerun(() -> currentSecretPointer().failAfterWrites = 1, false);
     }
