@@ -9564,6 +9564,22 @@ function dedupeLedgerRecordsInOrder<T>(
   return out;
 }
 
+// Only viewport touches share this identity. The ledger revision alone cannot
+// distinguish a touch from an in-place text rewrite. Weak keys and a token
+// let an arbitrary sequence of touches share identity without keeping any
+// previous ledger alive.
+const touchGroups = new WeakMap<TranscriptWindow, symbol>();
+
+/** For readers of transcript content that never use eviction metadata. */
+export function sameTranscriptContent(
+  left: TranscriptWindow,
+  right: TranscriptWindow,
+): boolean {
+  if (left === right) return true;
+  const group = touchGroups.get(right);
+  return group !== undefined && touchGroups.get(left) === group;
+}
+
 /**
  * Advance `touchedAt` on every span overlapping `range`.
  *
@@ -9595,6 +9611,19 @@ function dedupeLedgerRecordsInOrder<T>(
  * carry, since the bound runs before any new report can arrive.
  */
 export function touchTranscriptRange(
+  window: TranscriptWindow,
+  range: OrdinalRange | null,
+): TranscriptWindow {
+  const touched = recordTranscriptRange(window, range);
+  if (touched !== window) {
+    const group = touchGroups.get(window) ?? Symbol();
+    touchGroups.set(window, group);
+    touchGroups.set(touched, group);
+  }
+  return touched;
+}
+
+function recordTranscriptRange(
   window: TranscriptWindow,
   range: OrdinalRange | null,
 ): TranscriptWindow {

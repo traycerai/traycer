@@ -40,6 +40,7 @@ import {
   rangeRecordsInstalled,
   planTranscriptHydration,
   settleWindowBytes,
+  sameTranscriptContent,
   spanChargeBytes,
   spanMessages,
   spanTouchStamp,
@@ -4287,6 +4288,41 @@ describe("eviction", () => {
     );
     // The now-untouched span at 10 is the coldest, so it goes instead of 0.
     expect(evicted.spans.map((span) => span.fromOrdinal)).toEqual([0, 28]);
+  });
+
+  it("recognizes a message rewrite between viewport reports at the same ledger revision", () => {
+    const seeded = applyRangeResponse(
+      windowWithSkeleton(10),
+      rangeResponse({
+        epoch: 1,
+        fromOrdinal: 0,
+        rowIds: ["row-0"],
+        messages: [userMessage("row-0", 0)],
+      }),
+      null,
+      null,
+    );
+    const range = { fromOrdinal: 0, toOrdinal: 1 };
+    const touched = touchTranscriptRange(seeded, range);
+    const touchedAgain = touchTranscriptRange(touched, range);
+
+    expect(sameTranscriptContent(seeded, touchedAgain)).toBe(true);
+
+    const ledgerRevision = touched.records.revision;
+    const rewritten = updateWindowMessage(
+      touched,
+      "row-0",
+      (message) => messageWithText(message, "rewritten"),
+      null,
+    );
+    expect(rewritten.held).toBe(true);
+    expect(rewritten.window.records.revision).toBe(ledgerRevision);
+    expect(sameTranscriptContent(touched, rewritten.window)).toBe(false);
+
+    const touchedAfterRewrite = touchTranscriptRange(rewritten.window, range);
+    expect(sameTranscriptContent(touchedAgain, touchedAfterRewrite)).toBe(
+      false,
+    );
   });
 
   it("touchTranscriptRange is identity-stable when nothing overlaps", () => {

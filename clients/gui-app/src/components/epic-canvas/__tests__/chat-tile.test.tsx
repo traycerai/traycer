@@ -18773,6 +18773,56 @@ describe("<ChatTile />", () => {
     });
   });
 
+  it("records visible rows without redrawing the tile until its transcript changes", async () => {
+    const view = vi.spyOn(revealPaint, "useChatTileRevealPaintHold");
+    onTestFinished(() => view.mockRestore());
+    setCourierDetailedView(CHAT_ARTIFACT.id, true);
+    chatHarness.teardown();
+    chatHarness.installDeferred();
+    setLegendListScrollContainerScrollHeightOverride(700);
+    renderChatTile();
+    await advanceLegendListTime(0);
+    const handle = __getChatSessionRegistryForTests().peek(
+      EPIC_ID,
+      CHAT_ARTIFACT.id,
+      HOST_ID,
+    );
+    if (handle === null) throw new Error("expected the chat session handle");
+    act(() => {
+      const initial = poolWindowedSnapshot({ canAct: true });
+      chatHarness.callbacks().onConnectionStatus("open", null, null, null);
+      chatHarness.callbacks().onWindowedSnapshot(initial);
+      chatHarness.callbacks().onSkeletonChunk(poolSkeletonChunk(initial, 1));
+    });
+    await settleLegendList();
+    expect(screen.getByText("Windowed pool message")).toBeTruthy();
+
+    const state = () => handle.store.getState();
+    act(() => state().reportVisibleTranscriptRange(null));
+    const before = state().transcriptWindow;
+    const range = { fromOrdinal: 0, toOrdinal: 1 };
+    view.mockClear();
+    act(() => state().reportVisibleTranscriptRange(range));
+    expect(state().transcriptWindow.visibleOrdinals).toEqual(range);
+    expect(state().transcriptWindow.clock).toBeGreaterThan(before.clock);
+    act(() => state().reportVisibleTranscriptRange(null));
+    expect(state().transcriptWindow.visibleOrdinals).toBeNull();
+    expect(view).not.toHaveBeenCalled();
+
+    act(() => {
+      const next = poolWindowedSnapshot({
+        canAct: true,
+        epoch: 2,
+        messageText: "Updated transcript",
+      });
+      chatHarness.callbacks().onWindowedSnapshot(next);
+      chatHarness.callbacks().onSkeletonChunk(poolSkeletonChunk(next, 2));
+    });
+    await settleLegendList();
+    expect(view).toHaveBeenCalled();
+    expect(screen.getByText("Updated transcript")).toBeTruthy();
+  });
+
   describe("the pinned todo list while a turn streams", () => {
     it("re-renders no todo row on a reasoning delta", async () => {
       setCourierDetailedView(CHAT_ARTIFACT.id, true);

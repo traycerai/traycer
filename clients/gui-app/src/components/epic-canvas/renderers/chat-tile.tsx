@@ -129,6 +129,8 @@ import { useQueueEditWorkspace } from "./use-queue-edit-workspace";
 import type { ChatForkMode } from "@/components/chat/chat-message";
 import { useStore } from "zustand";
 import { useShallow } from "zustand/react/shallow";
+import { shallow } from "zustand/shallow";
+import { useStoreWithEqualityFn } from "zustand/traditional";
 import { useTabProvidersList } from "@/hooks/providers/use-tab-providers-list-query";
 import type {
   ProviderCliState,
@@ -332,9 +334,10 @@ import {
   QueuedMessageStagesContext,
   type QueuedMessageStages,
 } from "@/components/chat/queued-message-stages";
-import type {
-  OrdinalRange,
-  TranscriptWindow,
+import {
+  type OrdinalRange,
+  sameTranscriptContent,
+  type TranscriptWindow,
 } from "@/stores/chats/transcript-window";
 import {
   chatTranscriptEventRowId,
@@ -3739,13 +3742,27 @@ function selectTranscriptEmpty(session: ChatSessionState): boolean {
   );
 }
 
+type TranscriptFields = Pick<
+  ChatSessionState,
+  | "snapshotLoaded"
+  | "transcriptBaselineEpoch"
+  | "transcriptHydrationSequence"
+  | "coldRewrittenMessageIds"
+  | "messages"
+  | "events"
+  | "transcriptRowContext"
+  | "transcriptWindow"
+  | "transcriptDerived"
+  | "liveAssistantMessage"
+>;
+
 /**
  * The session fields a chat tile only draws: its transcript. A hidden tile
  * reads them from the snapshot `useSurfaceViewStore` keeps (see there); every
  * other field the tile reads stays live, because something acts on it while
  * the tile is hidden.
  */
-function selectTranscriptFields(session: ChatSessionState) {
+function selectTranscriptFields(session: ChatSessionState): TranscriptFields {
   return {
     // Whether the rows below are a loaded transcript at all: drawn from the
     // same snapshot, so a hidden tile never mounts its list on a live "loaded"
@@ -3760,14 +3777,23 @@ function selectTranscriptFields(session: ChatSessionState) {
     // no extra render and no frame can render rows against the previous
     // hydration's context.
     transcriptRowContext: session.transcriptRowContext,
-    // Both already change identity on every windowed frame (they are rebuilt
-    // from the window), so subscribing to the window itself costs no extra
-    // render. The revert-scope resolution needs it to know whether the two
-    // arrays are the whole transcript or a slice of one.
+    // Revert scope needs to distinguish a whole transcript from a slice.
     transcriptWindow: session.transcriptWindow,
     transcriptDerived: session.transcriptDerived,
     liveAssistantMessage: session.liveAssistantMessage,
   };
+}
+
+function sameTranscriptFields(
+  previous: TranscriptFields,
+  next: TranscriptFields,
+): boolean {
+  if (previous.transcriptWindow === next.transcriptWindow)
+    return shallow(previous, next);
+  return (
+    sameTranscriptContent(previous.transcriptWindow, next.transcriptWindow) &&
+    shallow({ ...previous, transcriptWindow: next.transcriptWindow }, next)
+  );
 }
 
 // eslint-disable-next-line complexity
@@ -4109,9 +4135,10 @@ function useChatTileSessionViewModel(
       refreshMissingWorktreePaths: s.refreshMissingWorktreePaths,
     })),
   );
-  const transcript = useStore(
+  const transcript = useStoreWithEqualityFn(
     surfaceView.store,
-    useShallow(selectTranscriptFields),
+    selectTranscriptFields,
+    sameTranscriptFields,
   );
   // Read live, hidden or not: the queue projection decides which queued prompt
   // an open queue edit still names, and the composer's signed-out defaults

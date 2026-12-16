@@ -1,5 +1,7 @@
 import { useEffect, useMemo, useState } from "react";
 import { useStore } from "zustand";
+import { useStoreWithEqualityFn } from "zustand/traditional";
+import { sameTranscriptContent } from "@/stores/chats/transcript-window";
 import { selectRestorableSetupInterruption } from "@/stores/chats/chat-session-selectors";
 import type { ChatSessionStoreHandle } from "@/stores/chats/chat-session-store";
 import { useComposerDraftStore } from "@/stores/composer/composer-draft-store";
@@ -65,14 +67,12 @@ export function useChatSetupFailureRestoreDriver(
     handle.store,
     (state) => state.transcriptDerived,
   );
-  // The third input, and the one that makes the windowed answer live rather
-  // than as-of-the-last-snapshot: the records the host pushed since. Subscribed
-  // as the window itself, whose identity the store replaces whenever any of
-  // this moves, rather than as `.liveEvents` - a selector returning a nested
-  // array is stable only by luck of the reducer.
-  const transcriptWindow = useStore(
+  // The live pushes since the snapshot can change the answer. Reporting
+  // which rows are visible changes only their eviction priority.
+  const transcriptWindow = useStoreWithEqualityFn(
     handle.store,
     (state) => state.transcriptWindow,
+    sameTranscriptContent,
   );
   const interruption = useMemo(
     () =>
