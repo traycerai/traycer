@@ -1,4 +1,7 @@
-import { mirroredDraft } from "./mirrored-draft-delivery.fixture";
+import {
+  beginSuccessorUpsert,
+  mirroredDraft,
+} from "./mirrored-draft-delivery.fixture";
 import { createStubBrowserAnnotationPayloadFor } from "@/lib/browser-view/annotation/__tests__/browser-annotation-fixtures";
 import { readFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
@@ -1212,4 +1215,38 @@ it("keeps a later attachment dirty after a sibling retitles a complete draft", a
   );
   expect(editor.composer.composerDraftIsDirty(draftId)).toBe(true);
   await expectUpsert(editor, draftId, hashed);
+});
+
+it("keeps a sibling successor dirty when the previous text is acknowledged", async () => {
+  const { main, ledger, editor, release } = await holdFirstRemap(
+    typedDocument("before"),
+    false,
+    true,
+    false,
+  );
+  const acknowledge = await beginSuccessorUpsert(
+    editor,
+    "successor",
+    identity.hostId,
+    undefined,
+  );
+  const sibling = await harness.openRenderer(main, ledger, "w3");
+  const content = typedDocument("later sibling text");
+  sibling.composer.setAuthoredComposerSnapshot(
+    address,
+    identity.hostId,
+    content,
+    { from: 2, to: 2 },
+  );
+  await main.flush();
+  await release();
+  expect(editor.composer.readComposerDraftSnapshot(address).content).toEqual(
+    content,
+  );
+  await acknowledge();
+  await main.flush();
+  expect(editor.composer.composerDraftIsDirty("successor")).toBe(true);
+  const reopened = await harness.openRenderer(main, ledger, "w4");
+  expect(reopened.composer.composerDraftIsDirty("successor")).toBe(true);
+  await expectUpsert(reopened, "successor", content);
 });

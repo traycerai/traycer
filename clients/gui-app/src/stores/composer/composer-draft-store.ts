@@ -843,6 +843,7 @@ export const useComposerDraftStore = create<ComposerDraftStore>()(
         const held = rowsServedAsHeld(persistedState, currentState.drafts);
         const decoded = parsePersistedComposerDrafts(
           savedDraftRows(persistedState, held),
+          draftHome.kind === "desktop" ? currentState.drafts : {},
         );
         rememberReadRows(persistedState, held, decoded);
         // In the record's order, as a read that decoded every row gave them:
@@ -1021,7 +1022,7 @@ function withProjectedMetadata(
     selection: editor.selection,
     resetEpoch: editor.resetEpoch,
     // The editor and its in-flight upserts use the live generation.
-    // The decoded record starts counting from one on every read.
+    // A stripped document can differ from the live one on every read.
     generation: retained.generation,
     // A sibling can acknowledge this exact document. A saved
     // copy missing pending attachments covers only the stripped text.
@@ -1117,8 +1118,28 @@ function savedFences(persistedState: unknown): {
   return { pendingSubmittedDraftDeletes, movedFences };
 }
 
+// A fresh window starts counting at one. In an open window the mirror
+// can still be uploading the preceding document under this same ID. Give
+// different text (including a same-stamp quote) a later local generation.
+function projectedGeneration(
+  previous: DraftState | undefined,
+  draftId: string | null,
+  content: JsonContent,
+): number {
+  if (
+    previous === undefined ||
+    draftId === null ||
+    previous.draftId !== draftId
+  )
+    return 1;
+  return jsonValuesEqual(previous.content, content)
+    ? previous.generation
+    : previous.generation + 1;
+}
+
 function parsePersistedComposerDrafts(
   savedDrafts: Record<string, unknown>,
+  previous: Partial<Record<string, DraftState>>,
 ): Partial<Record<string, DraftState>> {
   const drafts: Partial<Record<string, DraftState>> = {};
   for (const [key, value] of Object.entries(savedDrafts)) {
@@ -1131,6 +1152,11 @@ function parsePersistedComposerDrafts(
     }
     const draftId = persistedComposerDraftId(value, address.chatId);
     const hostRevision = normalizedNonNegative(value.hostRevision);
+    const generation = projectedGeneration(
+      previous[key],
+      draftId,
+      value.content,
+    );
     const savedGeneration = normalizedNonNegative(value.generation);
     const hostAcknowledged =
       hostRevision > 0 &&
@@ -1149,11 +1175,11 @@ function parsePersistedComposerDrafts(
         typeof value.draftEditId === "string" ? value.draftEditId : undefined,
       hostRevision,
       lastTouchedAt: normalizedNonNegative(value.lastTouchedAt),
-      generation: 1,
+      generation,
       // A cleared row owes no write. A saved, acknowledged row must take a
       // newer host copy or tombstone without replaying its old content.
       // Records without acknowledgement still retry their local changes.
-      syncedGeneration: draftId === null || hostAcknowledged ? 1 : 0,
+      syncedGeneration: draftId === null || hostAcknowledged ? generation : 0,
       ownerHostId: normalizedNullableId(value.ownerHostId),
       origin: normalizedOrigin(value.origin),
       supersedes: migratedNullableId(normalizedNullableId(value.supersedes)),
@@ -1221,9 +1247,12 @@ export function readStoredComposerDraftContent(
   const persisted: unknown = stored.state;
   if (!hasDraftMap(persisted)) return null;
   const key = chatDraftKey(address);
-  const drafts = parsePersistedComposerDrafts({
-    [key]: persisted.drafts[key],
-  });
+  const drafts = parsePersistedComposerDrafts(
+    {
+      [key]: persisted.drafts[key],
+    },
+    {},
+  );
   return drafts[key]?.content ?? null;
 }
 
