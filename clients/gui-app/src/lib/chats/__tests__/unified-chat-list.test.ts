@@ -2,10 +2,8 @@ import { describe, expect, it } from "vitest";
 import type { CloudChatSummary } from "@traycer/protocol/host/epic/cloud-chat";
 import type { SortableNode } from "@/lib/epic-sort";
 import {
-  chatListLastActiveAtByKey,
   cloudChatBranchKeys,
   cloudChatParentRowKey,
-  localChatLastActiveAtById,
   nestCloudChats,
   type UnifiedChatEntry,
   type UnifiedCloudChatEntry,
@@ -20,8 +18,6 @@ import {
   mergeChatListEntries,
   selectUnfoldedCloudChats,
 } from "@/lib/chats/unified-chat-list";
-import { chatRecordKey } from "@/stores/epics/open-epic/chat-record-head";
-import type { ChatProjection } from "@/stores/epics/open-epic/types";
 
 /**
  * The fold and the interleave, driven by the geometry that motivated them.
@@ -488,100 +484,6 @@ describe("mergeChatListEntries", () => {
       localChatRowKey("chat-new"),
       localChatRowKey("chat-old"),
     ]);
-  });
-});
-
-describe("localChatLastActiveAtById / chatListLastActiveAtByKey", () => {
-  function projection(overrides: {
-    readonly id: string;
-    readonly hostId: string | null;
-    readonly userId: string | null;
-    readonly updatedAt: number;
-  }): ChatProjection {
-    return {
-      id: overrides.id,
-      title: overrides.id,
-      parentId: null,
-      createdAt: 1,
-      updatedAt: overrides.updatedAt,
-      userId: overrides.userId,
-      ownedByViewer: true,
-      hostId: overrides.hostId,
-      isTitleEditedByUser: false,
-      settings: null,
-      archivedAt: null,
-      // A registry-homed row: these fixtures exercise the content clock, and
-      // a chat's home has no part in it.
-      docResident: false,
-      pendingMove: false,
-    };
-  }
-  const HEAD = {
-    headSha256: "a".repeat(64),
-    throughRecordSeq: 3,
-    publishedAt: 950,
-  };
-
-  it("enters a foreign root's record head and a cloud row's, and nothing for a local-host root", () => {
-    // The same rule the chips render: a foreign record's clock is its record
-    // head; a local-host root keeps its own stamp and is simply absent.
-    const recordHeads = {
-      [chatRecordKey(VIEWER, "foreign")]: HEAD,
-      [chatRecordKey(VIEWER, "local")]: HEAD,
-      [chatRecordKey(INCUMBENT_ROW.identity.ownerUserId, WALKTHROUGH)]: HEAD,
-    };
-    const byId = localChatLastActiveAtById({
-      chatsById: {
-        foreign: projection({
-          id: "foreign",
-          hostId: OTHER_HOST,
-          userId: VIEWER,
-          updatedAt: 100,
-        }),
-        local: projection({
-          id: "local",
-          hostId: LOCAL_HOST,
-          userId: VIEWER,
-          updatedAt: 100,
-        }),
-      },
-      recordHeads,
-      sessionHostId: LOCAL_HOST,
-      ownCloudChatByLocalId: new Map(),
-    });
-    expect(byId.get("foreign")).toBe(950);
-    expect(byId.has("local")).toBe(false);
-    const byKey = chatListLastActiveAtByKey({
-      localLastActiveAtById: byId,
-      recordHeads,
-      cloudChats: [INCUMBENT_ROW],
-    });
-    expect(byKey.get(localChatRowKey("foreign"))).toBe(950);
-    expect(byKey.has(localChatRowKey("local"))).toBe(false);
-    expect(byKey.get(cloudChatRowKey(INCUMBENT_ROW.identity))).toBe(950);
-  });
-
-  it("falls back to the folded cloud row for a foreign root without a head, and skips a cloud row without one", () => {
-    const byId = localChatLastActiveAtById({
-      chatsById: {
-        foreign: projection({
-          id: "foreign",
-          hostId: OTHER_HOST,
-          userId: VIEWER,
-          updatedAt: 100,
-        }),
-      },
-      recordHeads: {},
-      sessionHostId: LOCAL_HOST,
-      ownCloudChatByLocalId: new Map([["foreign", INCUMBENT_ROW]]),
-    });
-    const byKey = chatListLastActiveAtByKey({
-      localLastActiveAtById: byId,
-      recordHeads: {},
-      cloudChats: [LOCAL_BACKUP_ROW],
-    });
-    expect(byKey.get(localChatRowKey("foreign"))).toBe(300);
-    expect(byKey.has(cloudChatRowKey(LOCAL_BACKUP_ROW.identity))).toBe(false);
   });
 });
 
