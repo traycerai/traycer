@@ -288,9 +288,9 @@ describe("attachFiles", () => {
     });
 
     expect(toasts.error).toHaveBeenCalledTimes(1);
-    expect(toasts.error.mock.calls[0][0]).toBe("huge.mov is 16.0 MiB");
+    expect(toasts.error.mock.calls[0][0]).toBe("huge.mov is 64.0 MiB");
     expect(toasts.error.mock.calls[0][1]).toMatchObject({
-      description: "Files can be up to 16.0 MiB.",
+      description: "Files can be up to 64.0 MiB.",
     });
     expect(attachedNames(rig)).toEqual([]);
     expect(rig.put).not.toHaveBeenCalled();
@@ -528,7 +528,7 @@ describe("the per-message file cap, by identity", () => {
       expect(attachedNames(rig).slice(19)).toEqual(["fits.txt"]),
     );
     expect(toasts.error).toHaveBeenCalledTimes(1);
-    expect(toasts.error.mock.calls[0][0]).toBe("huge.mov is 16.0 MiB");
+    expect(toasts.error.mock.calls[0][0]).toBe("huge.mov is 64.0 MiB");
   });
 });
 
@@ -922,7 +922,7 @@ describe("paste and drop on another machine", () => {
     expect(toasts.error).not.toHaveBeenCalled();
   });
 
-  it("a file over 16 MiB gets the size toast, and its resolvable path is not typed", async () => {
+  it("a file over 64 MiB gets the size toast, and its resolvable path is not typed", async () => {
     resolveDroppedFilePaths.mockResolvedValue(["/Users/me/huge.mov"]);
     const rig = makeRig({ seed: [] });
     render(<Zone rig={rig} route={rig.route} pathsReachTarget={false} />);
@@ -934,8 +934,8 @@ describe("paste and drop on another machine", () => {
     await settled(zone, rig);
     expect(toasts.error).toHaveBeenCalledTimes(1);
     expect(toasts.error).toHaveBeenCalledWith(
-      "huge.mov is 16.0 MiB",
-      { description: "Files can be up to 16.0 MiB." },
+      "huge.mov is 64.0 MiB",
+      { description: "Files can be up to 64.0 MiB." },
       {
         title: "File exceeded the size limit",
         message: null,

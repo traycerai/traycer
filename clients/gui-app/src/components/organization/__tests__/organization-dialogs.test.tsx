@@ -67,7 +67,6 @@ const state = vi.hoisted(() => {
     }),
     openDialog,
     command,
-    editAppearance: () => Promise.resolve(),
     refresh: () => Promise.resolve(),
   };
   const collaboratorRows: Array<{
@@ -123,23 +122,15 @@ vi.mock("@/components/layout/tabs/tab-appearance-menu", () => ({
   TabColorPicker: (props: {
     readonly color: string | null;
     readonly onChange: (color: string | null) => void;
-    readonly onDefault?: () => void;
   }) => (
-    <>
-      {props.onDefault ? (
-        <button type="button" aria-label="Default" onClick={props.onDefault}>
-          Default
-        </button>
-      ) : null}
-      <button
-        type="button"
-        aria-label="Choose color"
-        data-color={props.color ?? "default"}
-        onClick={() => props.onChange("#445566")}
-      >
-        Choose color
-      </button>
-    </>
+    <button
+      type="button"
+      aria-label="Choose color"
+      data-color={props.color ?? "default"}
+      onClick={() => props.onChange("#445566")}
+    >
+      Choose color
+    </button>
   ),
 }));
 

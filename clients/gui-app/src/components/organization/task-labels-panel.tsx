@@ -46,6 +46,7 @@ import {
   sendLabelCommandOnPress,
   SYSTEM_LABEL_NAME_REFUSAL,
 } from "./label-editing";
+import { compareLabels } from "./label-order";
 import { OrganizationDot } from "./organization-metadata";
 import { labelOwnerName } from "./organization-label-owner";
 
@@ -102,9 +103,6 @@ const ROW_SELECTOR =
 const UNAVAILABLE_ROW = ':disabled, [data-disabled], [aria-disabled="true"]';
 const TABBABLE =
   'input:not(:disabled), button:not(:disabled), [tabindex]:not([tabindex="-1"])';
-
-/** Names in the order a person reads a list: ignoring case, by their language. */
-const NAME_ORDER = new Intl.Collator(undefined, { sensitivity: "base" });
 
 /**
  * A task's labels, all handled in place: a search field that only searches,
@@ -342,7 +340,7 @@ function useTaskLabels(target: TaskLabelsTarget): TaskLabels {
       .filter((label) => label.kind === "custom" && label.ownerId === userId)
       // The host lists them in no particular order, so a new label would
       // jump once the host's copy of it arrived.
-      .sort((a, b) => NAME_ORDER.compare(a.name, b.name)),
+      .sort(compareLabels(userId)),
     shared: (applied ?? []).filter(
       (label) => label.kind === "custom" && label.ownerId !== userId,
     ),
@@ -655,18 +653,12 @@ function SharedLabels(props: {
     staleTime: 30000,
   });
   if (props.labels.length === 0) return null;
-  const rows = props.labels
-    .map((label) => ({
-      label,
-      owner:
-        collaborators.data?.flatRows.find((row) => row.userId === label.ownerId)
-          ?.displayName ?? labelOwnerName(label, userId),
-    }))
-    .sort(
-      (a, b) =>
-        NAME_ORDER.compare(a.owner, b.owner) ||
-        NAME_ORDER.compare(a.label.name, b.label.name),
-    );
+  const ownerOf = (label: LabelDefinition): string =>
+    collaborators.data?.flatRows.find((row) => row.userId === label.ownerId)
+      ?.displayName ?? labelOwnerName(label, userId);
+  const rows = [...props.labels]
+    .sort(compareLabels(userId))
+    .map((label) => ({ label, owner: ownerOf(label) }));
   const copy = (label: TaskLabel): void =>
     organization?.openDialog({
       kind: "copy-label",

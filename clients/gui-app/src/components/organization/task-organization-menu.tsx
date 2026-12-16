@@ -1,4 +1,3 @@
-import { TaskAppearancePicker } from "./task-appearance-picker";
 import { TaskLabelsSubmenu } from "./task-labels-submenu";
 import type { HistoryItem } from "@/components/home/data/home-page.data";
 import {
@@ -15,7 +14,6 @@ import { Button } from "@/components/ui/button";
 import {
   Check,
   Group,
-  Palette,
   Pencil,
   Plus,
   Ungroup,
@@ -118,37 +116,6 @@ export function TaskOrganizationMenu(props: {
         rightsUnknown={props.rightsUnknown}
       />
       <MenuSub>
-        <MenuSubTrigger
-          disabled={!canEditOrganization}
-          onPointerLeave={(event) => {
-            // A form keeps focus while the pointer crosses from its launcher.
-            // Radix's normal row-leave behavior focuses the parent menu and
-            // can dismiss the submenu before the field receives the click.
-            if (event.currentTarget.getAttribute("aria-expanded") === "true")
-              event.preventDefault();
-          }}
-        >
-          <Palette />
-          Task appearance
-        </MenuSubTrigger>
-        <MenuSubContent
-          layout="panel"
-          className="w-[var(--radix-popper-available-width)] min-w-0 max-w-xs max-h-[var(--radix-popper-available-height)] overflow-y-auto"
-          onFocus={(event) => {
-            if (event.target === event.currentTarget)
-              event.currentTarget.querySelector("input")?.focus();
-          }}
-        >
-          <TaskAppearancePicker taskId={props.taskId} />
-          {editGroup === null ? null : (
-            <MenuItem onSelect={editGroup}>
-              <Pencil />
-              Edit group…
-            </MenuItem>
-          )}
-        </MenuSubContent>
-      </MenuSub>
-      <MenuSub>
         <MenuSubTrigger>
           <Group />
           {groupId ? "Move to group" : "Add to group"}
@@ -219,6 +186,12 @@ export function TaskOrganizationMenu(props: {
           ))}
         </MenuSubContent>
       </MenuSub>
+      {editGroup === null ? null : (
+        <MenuItem disabled={!canEditOrganization} onSelect={editGroup}>
+          <Pencil />
+          Edit group…
+        </MenuItem>
+      )}
       {groupId ? (
         <MenuItem
           disabled={!canEditOrganization}

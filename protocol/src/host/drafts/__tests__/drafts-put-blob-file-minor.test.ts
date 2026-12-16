@@ -6,7 +6,7 @@ import {
 import { hostRpcRegistry } from "@traycer/protocol/host/index";
 import {
   FILE_ATTACHMENT_MAX_BASE64_LENGTH,
-  FILE_ATTACHMENT_MAX_BYTES,
+  DRAFT_BLOB_MAX_BASE64_LENGTH,
   draftsPutBlobRequestSchemaV11,
   draftsPutBlobRequestSchemaV12,
   draftsPutBlobResponseSchemaV12,
@@ -23,14 +23,12 @@ const FILE_PUT = {
 };
 
 describe("drafts.putBlob@1.2", () => {
-  it("accepts a 16 MiB file and refuses a body over the file cap", () => {
-    const sixteenMiB = Buffer.alloc(FILE_ATTACHMENT_MAX_BYTES).toString(
-      "base64",
-    );
+  it("accepts a 64 MiB file and refuses a body over the file cap", () => {
+    const bytesBase64 = "A".repeat(Math.ceil((64 * 1024 * 1024) / 3) * 4);
     expect(
       draftsPutBlobRequestSchemaV12.safeParse({
         ...FILE_PUT,
-        bytesBase64: sixteenMiB,
+        bytesBase64,
       }).success,
     ).toBe(true);
     expect(
@@ -42,13 +40,10 @@ describe("drafts.putBlob@1.2", () => {
   });
 
   it("keeps the image cap on an untagged put", () => {
-    const sixteenMiB = Buffer.alloc(FILE_ATTACHMENT_MAX_BYTES).toString(
-      "base64",
-    );
     expect(
       draftsPutBlobRequestSchemaV12.safeParse({
         sha256: SHA256,
-        bytesBase64: sixteenMiB,
+        bytesBase64: "A".repeat(DRAFT_BLOB_MAX_BASE64_LENGTH + 1),
       }).success,
     ).toBe(false);
   });

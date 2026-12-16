@@ -38,7 +38,11 @@ import type { EpicWriteCommandIntent } from "@/stores/epics/open-epic/runtime/ep
 import type { SnapshotMetaEpic } from "@traycer/protocol/host/epic/snapshot-meta";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
 import { useTabsStore } from "@/stores/tabs/store";
-import type { TabRef } from "@/stores/tabs/types";
+import {
+  labelledOrganization,
+  ownTaskLabel,
+} from "@/__tests__/organization-label-fixtures";
+import { OrganizationContext } from "@/hooks/organization/organization-context";
 import { tabAutoTint } from "@/components/layout/tabs/tab-identity";
 import { useSidebarRailWidthStore } from "@/stores/epics/sidebar-rail-width-store";
 import { useSideTabStripStore } from "@/stores/layout/side-tab-strip-store";
@@ -221,7 +225,11 @@ function buildEditableTitleSession(
 function QueryWrapper(props: { readonly children: ReactNode }) {
   const [client] = useState(() => new QueryClient());
   return (
-    <QueryClientProvider client={client}>{props.children}</QueryClientProvider>
+    <QueryClientProvider client={client}>
+      <OrganizationContext value={organization.context}>
+        {props.children}
+      </OrganizationContext>
+    </QueryClientProvider>
   );
 }
 
@@ -249,28 +257,7 @@ function renderColumnWithSession(handle: OpenedStoreForTest) {
   );
 }
 
-/**
- * A tab's colour as the organization projection writes it: straight onto the
- * layout. There is no client action for it any more - colour belongs to the
- * account's task appearance.
- */
-function seedTabColor(ref: TabRef, color: string): void {
-  const key = `${ref.kind}:${ref.id}`;
-  const current = useTabsStore.getState().customizations?.[key];
-  useTabsStore.setState({
-    customizations: {
-      ...useTabsStore.getState().customizations,
-      [key]: {
-        color,
-        icon: current?.icon ?? null,
-        groupId: current?.groupId ?? null,
-        // Stamped, because only the account's projection writes a colour.
-        organizationOwnerId: "user-1",
-      },
-    },
-  });
-  useTabsStore.getState().repair();
-}
+let organization = labelledOrganization();
 
 describe("<EpicSidebarColumn />", () => {
   beforeEach(() => {
@@ -1273,6 +1260,7 @@ describe("<EpicSidebarColumn />", () => {
 
 describe("<EpicSidebarColumn /> panel task header", () => {
   beforeEach(() => {
+    organization = labelledOrganization();
     window.localStorage.clear();
     useLeftPanelStore.setState({
       mainCollapsedByTabId: {},
@@ -1431,15 +1419,15 @@ describe("<EpicSidebarColumn /> panel task header", () => {
     expect(writes[0]).toMatchObject({ title: "Queued title" });
   });
 
-  it("tints the chip with the tab's own colour when it has one", () => {
+  it("tints the chip with the first colour of the task's labels", () => {
     useEpicCanvasStore
       .getState()
       .openEpicTabWithId(TAB_ID, EPIC_ID, "Header Task");
-    // The colour is written onto the strip's own layout item, so the ref has
-    // to be present in it first - unlike the epic-canvas tab record, this
-    // store has no seed for a ref that was never opened through it.
-    useTabsStore.getState().ensurePresent({ kind: "epic", id: TAB_ID });
-    seedTabColor({ kind: "epic", id: TAB_ID }, "#3355ee");
+    // Listed by name, so "Alpha" is the first whatever order they were added in.
+    organization.setTaskLabels(EPIC_ID, [
+      ownTaskLabel("Beta", "#ee5533"),
+      ownTaskLabel("Alpha", "#3355ee"),
+    ]);
 
     renderColumn();
 
@@ -1449,7 +1437,7 @@ describe("<EpicSidebarColumn /> panel task header", () => {
     expect(chip.style.getPropertyValue("--side-tab-tint")).toBe("#3355ee");
   });
 
-  it("falls back to the epic's auto tint when the tab has no colour", () => {
+  it("falls back to the epic's auto tint when the task has no coloured label", () => {
     useEpicCanvasStore
       .getState()
       .openEpicTabWithId(TAB_ID, EPIC_ID, "Header Task");

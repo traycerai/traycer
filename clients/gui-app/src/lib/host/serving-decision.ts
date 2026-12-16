@@ -5,6 +5,7 @@ import {
   type HostDirectoryEntry,
 } from "@traycer-clients/shared/host-client/host-directory";
 import {
+  hostRpcRouteOf,
   isTeamComputer,
   type HostServingDecision,
 } from "@traycer-clients/shared/host-client/host-rpc-routing";
@@ -133,28 +134,36 @@ function subscribeEnvironment(onChange: () => void): () => void {
   });
 }
 
-function skipEnvironmentSubscription(): () => void {
+function skipSubscription(): () => void {
   return () => undefined;
 }
 
 /**
- * The same decision, reactively, for the keys and gates of a render. It
- * re-renders when the serving peer moves, when that peer's manifest arrives
- * or changes, and when a team computer's served environment becomes known.
+ * Read only the manifests that can affect this RPC's answering peer. Pass
+ * null for the full decision when resolving multiple methods or streams.
+ * Both forms follow the serving peer and the team computer's environment.
  */
 export function useHostServingDecision(
   findHostById: (hostId: string) => HostDirectoryEntry | null,
+  method: string | null,
 ): HostServingDecision {
   const peerHostId = useServingPeerHostId();
-  const methods = useSyncExternalStore(subscribeNegotiatedManifests, () =>
-    peerHostId === null || peerHostId === POOL_HOST_ID
-      ? null
-      : getNegotiatedHostMethods(peerHostId),
+  // Only account-wide RPCs can change answering peer on a handshake.
+  // Stream families also check that the peer supports their unary methods.
+  const route = method === null ? null : hostRpcRouteOf(method);
+  const needsStreams = method === null || route === "account-wide-stream";
+  const needsMethods = needsStreams || route === "account-wide";
+  const methods = useSyncExternalStore(
+    needsMethods ? subscribeNegotiatedManifests : skipSubscription,
+    () =>
+      !needsMethods || peerHostId === null || peerHostId === POOL_HOST_ID
+        ? null
+        : getNegotiatedHostMethods(peerHostId),
   );
   const streamMethods = useSyncExternalStore(
-    subscribeNegotiatedStreamVersions,
+    needsStreams ? subscribeNegotiatedStreamVersions : skipSubscription,
     () =>
-      peerHostId === null
+      !needsStreams || peerHostId === null
         ? null
         : getNegotiatedStreamMethodVersions(peerHostId),
   );
@@ -168,7 +177,7 @@ export function useHostServingDecision(
     [teamPeerId],
   );
   const environmentId = useSyncExternalStore(
-    teamPeerId === null ? skipEnvironmentSubscription : subscribeEnvironment,
+    teamPeerId === null ? skipSubscription : subscribeEnvironment,
     readEnvironment,
   );
   return useMemo(
