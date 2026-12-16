@@ -50,8 +50,7 @@ const REFUSED = /^Couldn't read .+'s skills\.$/;
 const reviewConfirmation = vi.hoisted(() => ({
   answer: null as SkillListAnswer | null,
   onConfirmation: null as
-    | ((answer: Promise<SkillListAnswer | undefined>) => void)
-    | null,
+    ((answer: Promise<SkillListAnswer | undefined>) => void) | null,
 }));
 
 vi.mock("@/hooks/skill-store/use-skill-store-reads", async (importOriginal) => {

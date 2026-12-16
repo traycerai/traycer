@@ -99,6 +99,8 @@ function ReadComparison(props: {
   const offered = props.entryFileWhole ? withEntryFile(props.change) : changed;
   const chosen =
     offered.find((file) => file.path === chosenPath) ?? offered.at(0);
+  const chosenWhole =
+    props.entryFileWhole && chosen?.path === SKILL_ENTRY_FILE;
   useReportDrawn(props.onDrawn, chosen === undefined);
   const shift = shiftLine(
     props.change,
@@ -139,7 +141,7 @@ function ReadComparison(props: {
             skillId={props.skill.skillId}
             file={chosen}
             headings={props.headings}
-            whole={props.entryFileWhole && chosen.path === SKILL_ENTRY_FILE}
+            whole={chosenWhole}
             readFailed={props.readFailed}
             onDrawn={props.onDrawn}
           />
