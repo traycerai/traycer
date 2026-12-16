@@ -13,6 +13,7 @@ import type {
   NativeCaptureNavigationEvent,
   NativeCaptureSourceSink,
 } from "../native-capture-source";
+import { BROWSER_DOCUMENT_SCOPE_BINDING } from "@traycer/protocol/host/browser/document-observer";
 import type { NativeCaptureParams } from "@traycer/protocol/host/browser/contracts";
 
 interface DeferredStart {
@@ -294,6 +295,8 @@ function setup(options: {
   stopOnFailure?: boolean;
   /** Observes the page's text focus, reporting its readiness here. */
   textFocusReady?: (supported: boolean) => void;
+  /** Counts the focus observations the page reports. */
+  textFocusObserved?: () => void;
 }) {
   const debuggerPort = new FakeDebugger();
   debuggerPort.attachGate = options.attachGate ?? null;
@@ -394,7 +397,9 @@ function setup(options: {
     },
   };
   if (options.textFocusReady !== undefined) {
-    source.enableTextFocus(() => undefined, options.textFocusReady);
+    source.enableTextFocus((observation) => {
+      if (observation !== null) options.textFocusObserved?.();
+    }, options.textFocusReady);
   }
   source.start(params, sink);
   const emitFrame = (
@@ -2683,13 +2688,17 @@ describe("CdpScreencastSource", () => {
     expect(h.drawListener()).toBeNull();
   });
 
-  it("is ready once the focus observer's install is sent and keeps capturing through a dialog that holds every page answer, ending only on an install error", async () => {
+  it("is ready once the focus observer's install is sent and keeps capturing through a dialog that holds every page answer, then through an install error until the next document installs again", async () => {
     vi.useFakeTimers();
     const dialog = gate();
     const readiness: boolean[] = [];
+    let observed = 0;
     const h = setup({
       enableGate: dialog.promise,
       textFocusReady: (supported) => readiness.push(supported),
+      textFocusObserved: () => {
+        observed += 1;
+      },
     });
     await waitForScreencastStarts(h.debuggerPort, undefined);
     expect(readiness).toEqual([true]);
@@ -2709,13 +2718,42 @@ describe("CdpScreencastSource", () => {
     expect(readiness).toEqual([true]);
     expect(h.failures).toEqual([]);
 
-    // The dialog closes and the renewed session's install answers an error;
-    // the first session's error is no longer the capture's.
+    // The dialog closes and the renewed session's install answers an error:
+    // that is the observer's alone, never the capture's.
+    const report = (): void =>
+      h.debuggerPort.emit(
+        "message",
+        {},
+        "Runtime.bindingCalled",
+        {
+          name: BROWSER_DOCUMENT_SCOPE_BINDING,
+          payload: JSON.stringify({
+            documentToken: "document-1",
+            editable: true,
+            revision: 1,
+            lastNonEditableRevision: null,
+            targetToken: null,
+          }),
+          executionContextId: 5,
+        },
+        h.debuggerPort.events(),
+      );
     h.debuggerPort.refused.add("Runtime.addBinding");
     dialog.open();
-    await expect(h.waitForFailure()).resolves.toBe("source_unavailable");
-    expect(readiness).toEqual([true, false]);
-    expect(h.failures).toEqual(["source_unavailable"]);
+    await vi.advanceTimersByTimeAsync(10_000);
+    expect(h.failures).toEqual([]);
+    expect(readiness).toEqual([true]);
+    h.frame(2);
+    expect(h.frames).toHaveLength(2);
+    report();
+    expect(observed).toBe(0);
+
+    h.debuggerPort.refused.delete("Runtime.addBinding");
+    h.navigate("commit");
+    await h.debuggerPort.until(() => installs().length === 3);
+    report();
+    expect(observed).toBe(1);
+    expect(h.failures).toEqual([]);
     h.source.stop();
   });
 });

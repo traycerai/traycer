@@ -8,6 +8,12 @@ import type { BrowserViewEntry } from "../browser-view-entry";
 import { BrowserViewNativeCapture } from "../browser-view-native-capture";
 import { BrowserViewDebugSessions } from "../debug-session-for";
 import { createNativeCaptureEntry } from "./native-capture-test-fixtures";
+import { FIELD_SAMPLE } from "./input-event-fixtures";
+import {
+  BROWSER_FIELD_READER_OBSERVE,
+  BROWSER_FIELD_READER_STOP,
+  type BrowserFieldReaderSample,
+} from "@traycer/protocol/host/browser/field-reader";
 
 const CAPTURE_PARAMS = {
   quality: 80,
@@ -646,5 +652,108 @@ describe("BrowserViewNativeCapture logical viewport", () => {
     expect(frames).toEqual([{ width: 800, height: 500 }]);
     expect(getZoomFactor).toHaveBeenCalledTimes(1);
     source.stop();
+  });
+});
+
+describe("BrowserViewNativeCapture field reader", () => {
+  it("keeps the capture running when a reader that worked then fails, refuses field commands, and reports again on the next document", async () => {
+    const h = setup();
+    const { debugger: cdp } = h.contents;
+    cdp.responses.set("Page.getFrameTree", {
+      frameTree: { frame: { id: "main-frame" } },
+    });
+    cdp.responses.set("Page.createIsolatedWorld", { executionContextId: 77 });
+    cdp.responses.set("Runtime.evaluate", { result: { value: FIELD_SAMPLE } });
+    cdp.responses.set(`Runtime.evaluate:${BROWSER_FIELD_READER_STOP}`, {
+      result: { type: "undefined" },
+    });
+    const failures: string[] = [];
+    const samples: BrowserFieldReaderSample[] = [];
+    const source = h.capture.createSource(h.entry);
+    const ready: boolean[] = [];
+    const { enableTextField, setTextFieldObservation } = source;
+    if (enableTextField === undefined || setTextFieldObservation === undefined)
+      throw new Error("expected a source with a text field reader");
+    enableTextField(
+      (sample) => samples.push(sample),
+      (supported) => ready.push(supported),
+    );
+    source.start(CAPTURE_PARAMS, {
+      ...SILENT_SINK,
+      failed: (reason) => failures.push(reason),
+    });
+    try {
+      setTextFieldObservation(true, 1);
+      await vi.waitFor(() => expect(samples).toHaveLength(1));
+      expect(ready).toEqual([true]);
+
+      // The reader then returns something it cannot use.
+      cdp.responses.set(`Runtime.evaluate:${BROWSER_FIELD_READER_OBSERVE}`, {
+        result: { value: null },
+      });
+      setTextFieldObservation(false, 2);
+      setTextFieldObservation(true, 3);
+      const documentToken = FIELD_SAMPLE.documentToken;
+      const targetToken = FIELD_SAMPLE.targetToken ?? "";
+      const operations = [
+        {
+          kind: "edit",
+          documentToken,
+          targetToken,
+          deleteBefore: 0,
+          deleteAfter: 0,
+          replaceComposing: false,
+          expectedSelection: null,
+          text: "x",
+          composing: false,
+        },
+        { kind: "read", documentToken, targetToken },
+        {
+          kind: "select",
+          documentToken,
+          targetToken,
+          selectionStart: 0,
+          selectionEnd: 1,
+        },
+      ] as const;
+      for (const operation of operations) {
+        const command = h.debugSessions
+          .ensure(h.entry)
+          .dispatch({ kind: "root" }, { kind: "cdpApplyTextEdit", operation });
+        // Answered at once: no clock advances, so no input guard could expire.
+        await expect(
+          Promise.race([
+            command,
+            new Promise<"pending">((resolve) => {
+              setTimeout(() => resolve("pending"), 0);
+            }),
+          ]),
+        ).resolves.toEqual({
+          kind: "cdpApplyTextEdit",
+          ok: true,
+          outcome: "target-changed",
+          sample: null,
+        });
+      }
+      expect(failures).toEqual([]);
+      expect(ready).toEqual([true, false]);
+
+      // No `setTextFieldObservation` call from here: the subscription enabled
+      // before the failure reports on the next document by itself.
+      const quietSamples = samples.length;
+      cdp.responses.set(`Runtime.evaluate:${BROWSER_FIELD_READER_OBSERVE}`, {
+        result: { value: { ...FIELD_SAMPLE, documentToken: "document-2" } },
+      });
+      h.capture.observeNavigation(h.entry, "start");
+      h.capture.observeNavigation(h.entry, "commit");
+      await vi.waitFor(() =>
+        expect(samples.length).toBeGreaterThan(quietSamples),
+      );
+      expect(samples.at(-1)?.documentToken).toBe("document-2");
+      expect(ready).toEqual([true, false, true]);
+      expect(failures).toEqual([]);
+    } finally {
+      source.stop();
+    }
   });
 });

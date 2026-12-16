@@ -2627,7 +2627,9 @@ describe("BrowserPeekTile input ack", () => {
       composingStart: null,
       composingEnd: null,
       rect: { x: 10, y: 20, width: 120, height: 32 },
+      caret: null,
       appliedSeq: 0,
+      refusedSeq: null,
       sampleSeq: 0,
       ...overrides,
     };
@@ -3003,7 +3005,7 @@ describe("BrowserPeekTile input ack", () => {
     expect(input.value).toBe("ab");
   });
 
-  it("preserves a focused mirrored tail on a fresh open cycle before the first snapshot", () => {
+  it("does not resend a sent edit on a fresh open cycle, and tells the person", () => {
     const matchMedia = window.matchMedia.bind(window);
     vi.spyOn(window, "matchMedia").mockImplementation((query) => ({
       ...matchMedia(query),
@@ -3025,6 +3027,7 @@ describe("BrowserPeekTile input ack", () => {
     paintJpeg(1, [1, 2, 3]);
     const image = screencastImage();
     if (image === null) throw new Error("expected the initial picture");
+    giveSurfaceABox(image);
     markImageComplete(image);
     fireEvent.load(image);
     const controls = screen.getByRole("button", {
@@ -3121,16 +3124,14 @@ describe("BrowserPeekTile input ack", () => {
       stream.sentFrames.filter(
         (frame) => frame.kind === "textEdit" && frame.armEpoch === 2,
       ),
-    ).toMatchObject([{ kind: "textEdit", editSeq: 1, text: "b" }]);
+    ).toEqual([]);
     expect(
-      stream.sentFrames.filter(
-        (frame) => frame.kind === "textEdit" && frame.armEpoch === 2,
-      ),
-    ).toHaveLength(1);
+      screen.getByText("The field changed. Some typing wasn’t sent."),
+    ).toBeTruthy();
     expect(document.activeElement).toBe(input);
   });
 
-  it("stamps physical input queued across a retired cast and releases nonprintable keys", () => {
+  it("stamps a nonprintable key queued across a retired cast, releases it, and sends a printable key typed during the drop as the field's draft", () => {
     const matchMedia = window.matchMedia.bind(window);
     vi.spyOn(window, "matchMedia").mockImplementation((query) => ({
       ...matchMedia(query),
@@ -3152,6 +3153,7 @@ describe("BrowserPeekTile input ack", () => {
     paintJpeg(1, [1, 2, 3]);
     const initialImage = screencastImage();
     if (initialImage === null) throw new Error("expected the initial picture");
+    giveSurfaceABox(initialImage);
     markImageComplete(initialImage);
     fireEvent.load(initialImage);
     const controls = screen.getByRole("button", {
@@ -3235,49 +3237,48 @@ describe("BrowserPeekTile input ack", () => {
     markImageComplete(resumedImage);
     fireEvent.load(resumedImage);
 
-    const inputFrames = stream.sentFrames.filter(
-      (frame) => frame.kind === "keyboard" || frame.kind === "textRead",
+    const sentTyping = stream.sentFrames.filter(
+      (frame) =>
+        frame.kind === "keyboard" ||
+        frame.kind === "textRead" ||
+        frame.kind === "textEdit",
     );
-    expect(
-      inputFrames.map((frame) =>
-        frame.kind === "keyboard"
-          ? `keyboard:${String(frame.type)}:${String(frame.key)}`
-          : "textRead",
-      ),
-    ).toEqual([
+    const labels: string[] = [];
+    for (const frame of sentTyping) {
+      if (frame.kind === "keyboard")
+        labels.push(`keyboard:${String(frame.type)}:${String(frame.key)}`);
+      else if (frame.kind === "textEdit")
+        labels.push(`textEdit:${String(frame.text)}`);
+      else labels.push("textRead");
+    }
+    expect(labels).toEqual([
       "keyboard:rawKeyDown:ArrowLeft",
       "keyboard:keyUp:ArrowLeft",
-      "keyboard:rawKeyDown:c",
-      "keyboard:char:c",
-      "textRead",
-      "keyboard:keyUp:c",
+      "textEdit:c",
     ]);
-    const printableKeys = inputFrames.filter(
-      (frame) =>
-        frame.kind === "keyboard" &&
-        (frame.type === "rawKeyDown" || frame.type === "char"),
-    );
-    expect(printableKeys.map((frame) => frame.castSequence)).toEqual([2, 2, 2]);
-    const resumedNonPrintableDown = inputFrames.find(
-      (frame) =>
-        frame.kind === "keyboard" &&
-        frame.type === "rawKeyDown" &&
-        frame.code === "ArrowLeft",
+    const resumedNonPrintableDown = sentTyping.find(
+      (frame) => frame.kind === "keyboard" && frame.type === "rawKeyDown",
     );
     expect(resumedNonPrintableDown).toMatchObject({
       kind: "keyboard",
       type: "rawKeyDown",
+      code: "ArrowLeft",
       castSequence: 2,
     });
     expect(
-      inputFrames.filter((frame) => frame.kind === "textRead"),
+      sentTyping.filter((frame) => frame.kind === "textEdit"),
     ).toMatchObject([
-      { editSeq: 1, documentToken: "document-1", targetToken: "field-1" },
+      {
+        text: "c",
+        documentToken: "document-1",
+        targetToken: "field-1",
+        editSeq: 1,
+      },
     ]);
-    const keyUps = inputFrames.filter(
+    const keyUps = sentTyping.filter(
       (frame) => frame.kind === "keyboard" && frame.type === "keyUp",
     );
-    expect(keyUps.map((frame) => frame.code)).toEqual(["ArrowLeft", "KeyC"]);
+    expect(keyUps.map((frame) => frame.code)).toEqual(["ArrowLeft"]);
     for (const keyUp of keyUps) {
       expect(keyUp).not.toHaveProperty("castSequence");
       expect(browserScreencastV26.clientFrameSchema.parse(keyUp)).toEqual(
@@ -3286,7 +3287,7 @@ describe("BrowserPeekTile input ack", () => {
     }
   });
 
-  it("waits to stamp a physical key entered after resume snapshot until fresh JPEG paint", () => {
+  it("sends a physical key typed after the resume snapshot as the field's draft edit once a fresh JPEG paints", () => {
     const matchMedia = window.matchMedia.bind(window);
     vi.spyOn(window, "matchMedia").mockImplementation((query) => ({
       ...matchMedia(query),
@@ -3308,6 +3309,7 @@ describe("BrowserPeekTile input ack", () => {
     paintJpeg(1, [1, 2, 3]);
     const initialImage = screencastImage();
     if (initialImage === null) throw new Error("expected the initial picture");
+    giveSurfaceABox(initialImage);
     markImageComplete(initialImage);
     fireEvent.load(initialImage);
     const controls = screen.getByRole("button", {
@@ -3372,11 +3374,15 @@ describe("BrowserPeekTile input ack", () => {
     });
 
     physicalPrintable(input, "b", "KeyB", "ab");
-    expect(
-      stream.sentFrames.filter(
-        (frame) => frame.kind === "keyboard" || frame.kind === "textRead",
-      ),
-    ).toEqual([]);
+    const typingSent = (): string[] =>
+      stream.sentFrames.flatMap((frame) =>
+        frame.kind === "keyboard" ||
+        frame.kind === "textRead" ||
+        frame.kind === "textEdit"
+          ? [frame.kind]
+          : [],
+      );
+    expect(typingSent()).toEqual([]);
 
     paintJpeg(2, [4, 5, 6]);
     const resumedImage = screencastImage();
@@ -3384,43 +3390,20 @@ describe("BrowserPeekTile input ack", () => {
     markImageComplete(resumedImage);
     fireEvent.load(resumedImage);
 
-    const inputFrames = stream.sentFrames.filter(
-      (frame) => frame.kind === "keyboard" || frame.kind === "textRead",
-    );
+    expect(typingSent()).toEqual(["textEdit"]);
     expect(
-      inputFrames.map((frame) =>
-        frame.kind === "keyboard"
-          ? `keyboard:${String(frame.type)}:${String(frame.key)}`
-          : "textRead",
-      ),
-    ).toEqual([
-      "keyboard:rawKeyDown:b",
-      "keyboard:char:b",
-      "textRead",
-      "keyboard:keyUp:b",
-    ]);
-    expect(
-      inputFrames
-        .filter(
-          (frame) =>
-            frame.kind === "keyboard" &&
-            (frame.type === "rawKeyDown" || frame.type === "char"),
-        )
-        .map((frame) => frame.castSequence),
-    ).toEqual([2, 2]);
-    expect(
-      inputFrames.filter((frame) => frame.kind === "textRead"),
+      stream.sentFrames.filter((frame) => frame.kind === "textEdit"),
     ).toMatchObject([
-      { editSeq: 1, documentToken: "document-1", targetToken: "field-1" },
+      {
+        text: "b",
+        documentToken: "document-1",
+        targetToken: "field-1",
+        editSeq: 1,
+      },
     ]);
-    expect(
-      inputFrames.filter(
-        (frame) => frame.kind === "keyboard" && frame.type === "keyUp",
-      ),
-    ).toHaveLength(1);
   });
 
-  it("replays a physical key buffered behind an earlier edit across resume", () => {
+  it("sends a physical key buffered behind an earlier edit as a draft edit on the resumed arm", () => {
     const matchMedia = window.matchMedia.bind(window);
     vi.spyOn(window, "matchMedia").mockImplementation((query) => ({
       ...matchMedia(query),
@@ -3442,6 +3425,7 @@ describe("BrowserPeekTile input ack", () => {
     paintJpeg(1, [1, 2, 3]);
     const initialImage = screencastImage();
     if (initialImage === null) throw new Error("expected the initial picture");
+    giveSurfaceABox(initialImage);
     markImageComplete(initialImage);
     fireEvent.load(initialImage);
     const controls = screen.getByRole("button", {
@@ -3537,47 +3521,25 @@ describe("BrowserPeekTile input ack", () => {
     markImageComplete(resumedImage);
     fireEvent.load(resumedImage);
 
-    const resumedInput = stream.sentFrames.filter(
-      (frame) =>
-        (frame.kind === "keyboard" || frame.kind === "textRead") &&
-        frame.armEpoch === 2,
-    );
     expect(
-      resumedInput.map((frame) =>
-        frame.kind === "keyboard"
-          ? `keyboard:${String(frame.type)}:${String(frame.key)}`
-          : "textRead",
+      stream.sentFrames.filter(
+        (frame) =>
+          (frame.kind === "keyboard" || frame.kind === "textRead") &&
+          frame.armEpoch === 2,
       ),
-    ).toEqual([
-      "keyboard:rawKeyDown:b",
-      "keyboard:char:b",
-      "textRead",
-      "keyboard:keyUp:b",
-    ]);
-    expect(
-      resumedInput
-        .filter(
-          (frame) =>
-            frame.kind === "keyboard" &&
-            (frame.type === "rawKeyDown" || frame.type === "char"),
-        )
-        .map((frame) => frame.castSequence),
-    ).toEqual([2, 2]);
-    expect(
-      resumedInput.filter((frame) => frame.kind === "textRead"),
-    ).toMatchObject([
-      { editSeq: 1, documentToken: "document-1", targetToken: "field-1" },
-    ]);
-    expect(
-      resumedInput.filter(
-        (frame) => frame.kind === "keyboard" && frame.type === "keyUp",
-      ),
-    ).toHaveLength(1);
+    ).toEqual([]);
     expect(
       stream.sentFrames.filter(
         (frame) => frame.kind === "textEdit" && frame.armEpoch === 2,
       ),
-    ).toEqual([]);
+    ).toMatchObject([
+      {
+        text: "b",
+        documentToken: "document-1",
+        targetToken: "field-1",
+        editSeq: 1,
+      },
+    ]);
   });
 
   it("does not resume a field tail after deliberate close and retry", () => {
@@ -3602,6 +3564,7 @@ describe("BrowserPeekTile input ack", () => {
     paintJpeg(1, [1, 2, 3]);
     const image = screencastImage();
     if (image === null) throw new Error("expected the initial picture");
+    giveSurfaceABox(image);
     markImageComplete(image);
     fireEvent.load(image);
     const controls = screen.getByRole("button", {
@@ -3992,7 +3955,7 @@ describe("BrowserPeekTile input ack", () => {
     ["mark missing", false],
     ["original mark retained", true],
   ] as const)(
-    "reconciles a sent composition commit when reconnect reports %s",
+    "reconciles a sent composition commit when reconnect reports %s: a retained mark is told, never resent",
     (_case, markRetained) => {
       const matchMedia = window.matchMedia.bind(window);
       vi.spyOn(window, "matchMedia").mockImplementation((query) => ({
@@ -4051,6 +4014,7 @@ describe("BrowserPeekTile input ack", () => {
           text: "cat",
           composing: false,
           replaceComposing: true,
+          expectedSelection: null,
         },
       ]);
 
@@ -4093,33 +4057,166 @@ describe("BrowserPeekTile input ack", () => {
       markImageComplete(resumedImage);
       fireEvent.load(resumedImage);
 
-      if (markRetained) {
-        expect(mirroredEdits(stream)).toMatchObject([
-          { kind: "textEdit", armEpoch: 1, text: "cat", composing: false },
-          {
-            kind: "textEdit",
-            armEpoch: 2,
-            editSeq: 1,
-            text: "cat",
-            composing: false,
-            replaceComposing: true,
-          },
-        ]);
-        expect(mirroredEdits(stream)).toHaveLength(2);
-      } else {
-        expect(mirroredEdits(stream)).toMatchObject([
-          { kind: "textEdit", armEpoch: 1, text: "cat", composing: false },
-        ]);
-        expect(mirroredEdits(stream)).toHaveLength(1);
-      }
+      expect(mirroredEdits(stream)).toMatchObject([
+        { kind: "textEdit", armEpoch: 1, text: "cat", composing: false },
+      ]);
+      expect(mirroredEdits(stream)).toHaveLength(1);
       expect(input.value).toBe("cat");
-      expect(
-        screen.queryByText(
-          "The field changed. Some edits couldn’t be applied.",
-        ),
-      ).toBeNull();
+      const notice = screen.queryByText(
+        "The field changed. Some typing wasn’t sent.",
+      );
+      if (markRetained) expect(notice).not.toBeNull();
+      else expect(notice).toBeNull();
     },
   );
+
+  it("keeps a toolbar Paste as a draft while only navigation is allowed and sends it when input returns", async () => {
+    const matchMedia = window.matchMedia.bind(window);
+    vi.spyOn(window, "matchMedia").mockImplementation((query) => ({
+      ...matchMedia(query),
+      matches: query === "(pointer: coarse)",
+    }));
+    const readText = vi.fn(() => Promise.resolve("pasted"));
+    Object.defineProperty(navigator, "clipboard", {
+      configurable: true,
+      value: { readText },
+    });
+    renderPeekTile(
+      <BrowserPeekTile
+        scope={{ kind: "epic", epicId: "epic-1" }}
+        visible={hookState.visible}
+        onConvertToPip={() => {}}
+        onRequestNewTab={null}
+        onRequestCloseTab={null}
+        node={peekNode}
+        completeMeans="ended"
+      />,
+    );
+    const stream = liveStream();
+    act(() => stream.emitStatus("open"));
+    paintJpeg(1, [1, 2, 3]);
+    const image = screencastImage();
+    if (image === null) throw new Error("expected the initial picture");
+    markImageComplete(image);
+    fireEvent.load(image);
+    fireEvent.focus(
+      screen.getByRole("button", { name: "Browser screencast controls" }),
+    );
+    act(() => {
+      stream.emit(
+        { kind: "viewportEpoch", hasBinaryPayload: false, epoch: 1 },
+        null,
+      );
+      stream.emit(
+        { kind: "armed", hasBinaryPayload: false, armEpoch: 1 },
+        null,
+      );
+      stream.emit(
+        { kind: "textFieldReady", hasBinaryPayload: false, supported: true },
+        null,
+      );
+      stream.emit(
+        textFieldFrame({
+          text: "a",
+          selectionStart: 1,
+          selectionEnd: 1,
+          sampleSeq: 1,
+        }),
+        null,
+      );
+    });
+    imeInput().focus();
+    act(() => {
+      stream.emit(
+        { kind: "viewportEpoch", hasBinaryPayload: false, epoch: 2 },
+        null,
+      );
+    });
+
+    fireEvent.click(screen.getByRole("button", { name: "Paste" }));
+    await act(async () => {
+      await Promise.resolve();
+    });
+
+    expect(readText).toHaveBeenCalledTimes(1);
+    expect(mirroredEdits(stream)).toEqual([]);
+    expect(screen.getByText("Not sent yet: “apasted”")).toBeTruthy();
+
+    paintJpeg(2, [4, 5, 6]);
+    const repainted = screencastImage();
+    if (repainted === null) throw new Error("expected the repainted picture");
+    markImageComplete(repainted);
+    fireEvent.load(repainted);
+
+    expect(mirroredEdits(stream)).toMatchObject([
+      { kind: "textEdit", text: "pasted" },
+    ]);
+  });
+
+  it("says typing is not sent yet for a deletion made while the stream is lost", () => {
+    const matchMedia = window.matchMedia.bind(window);
+    vi.spyOn(window, "matchMedia").mockImplementation((query) => ({
+      ...matchMedia(query),
+      matches: query === "(pointer: coarse)",
+    }));
+    renderPeekTile(
+      <BrowserPeekTile
+        scope={{ kind: "epic", epicId: "epic-1" }}
+        visible={hookState.visible}
+        onConvertToPip={() => {}}
+        onRequestNewTab={null}
+        onRequestCloseTab={null}
+        node={peekNode}
+        completeMeans="ended"
+      />,
+    );
+    const stream = liveStream();
+    act(() => stream.emitStatus("open"));
+    paintJpeg(1, [1, 2, 3]);
+    const image = screencastImage();
+    if (image === null) throw new Error("expected the initial picture");
+    markImageComplete(image);
+    fireEvent.load(image);
+    fireEvent.focus(
+      screen.getByRole("button", { name: "Browser screencast controls" }),
+    );
+    act(() => {
+      stream.emit(
+        { kind: "armed", hasBinaryPayload: false, armEpoch: 1 },
+        null,
+      );
+      stream.emit(
+        { kind: "textFieldReady", hasBinaryPayload: false, supported: true },
+        null,
+      );
+      stream.emit(
+        textFieldFrame({
+          text: "ab",
+          selectionStart: 2,
+          selectionEnd: 2,
+          sampleSeq: 1,
+        }),
+        null,
+      );
+    });
+    const input = imeInput();
+    input.focus();
+
+    act(() => stream.emitStatus("reconnecting"));
+    input.value = "";
+    input.setSelectionRange(0, 0);
+    fireEvent(
+      input,
+      new InputEvent("input", {
+        bubbles: true,
+        cancelable: true,
+        inputType: "deleteContentBackward",
+        data: null,
+      }),
+    );
+
+    expect(screen.getByText("Typing not sent yet.")).toBeTruthy();
+  });
 
   it.each(["accepted edit", "new target"] as const)(
     "reports an incompatible relative deletion and clears the notice on %s",
@@ -4221,7 +4318,7 @@ describe("BrowserPeekTile input ack", () => {
       fireEvent.load(resumedImage);
 
       expect(
-        screen.getByText("The field changed. Some edits couldn’t be applied."),
+        screen.getByText("The field changed. Some typing wasn’t sent."),
       ).toBeTruthy();
       expect(mirroredEdits(stream)).toEqual([]);
       expect(input.value).toBe("ab");
@@ -4256,9 +4353,7 @@ describe("BrowserPeekTile input ack", () => {
         });
       }
       expect(
-        screen.queryByText(
-          "The field changed. Some edits couldn’t be applied.",
-        ),
+        screen.queryByText("The field changed. Some typing wasn’t sent."),
       ).toBeNull();
     },
   );

@@ -134,6 +134,7 @@ const FIELD_EDIT = {
     deleteBefore: 0,
     deleteAfter: 0,
     replaceComposing: false,
+    expectedSelection: null,
     text: "field text",
     composing: false,
   },
@@ -1583,6 +1584,7 @@ describe("BrowserViewAgentFocus", () => {
         deleteBefore: 0,
         deleteAfter: 0,
         replaceComposing: false,
+        expectedSelection: null,
         text: "private field text",
         composing: false,
       };
@@ -1701,7 +1703,6 @@ describe("BrowserViewAgentFocus", () => {
     const subscription = observer.subscribe(
       () => firstSample.resolve(),
       supported.resolve,
-      () => firstSample.reject(new Error("Reader failed")),
     );
     h.session.setFieldEditHandler(observer.apply.bind(observer));
     let field: Promise<BrowserCdpResult> | null = null;
@@ -1847,6 +1848,7 @@ describe("BrowserViewAgentFocus", () => {
         deleteBefore: 0,
         deleteAfter: 1,
         replaceComposing: false,
+        expectedSelection: null,
         text: "following field",
         composing: false,
       },
@@ -1895,6 +1897,7 @@ describe("BrowserViewAgentFocus", () => {
           deleteBefore: 1,
           deleteAfter: 0,
           replaceComposing: false,
+          expectedSelection: null,
           text: "active field",
           composing: false,
         },
@@ -2112,6 +2115,7 @@ describe("BrowserViewAgentFocus", () => {
         deleteBefore: 1,
         deleteAfter: 1,
         replaceComposing: true,
+        expectedSelection: null,
         text: "replacement",
         composing: true,
       },
@@ -2151,6 +2155,7 @@ describe("BrowserViewAgentFocus", () => {
         deleteBefore: 1,
         deleteAfter: 0,
         replaceComposing: false,
+        expectedSelection: null,
         text: "prepare target",
         composing: false,
       },
@@ -2191,6 +2196,7 @@ describe("BrowserViewAgentFocus", () => {
         deleteBefore: 1,
         deleteAfter: 0,
         replaceComposing: false,
+        expectedSelection: null,
         text: "begin target",
         composing: false,
       },
@@ -2242,6 +2248,7 @@ describe("BrowserViewAgentFocus", () => {
         deleteBefore: 1,
         deleteAfter: 0,
         replaceComposing: false,
+        expectedSelection: null,
         text: "move-in target",
         composing: false,
       },
@@ -2289,6 +2296,7 @@ describe("BrowserViewAgentFocus", () => {
       deleteBefore: 0,
       deleteAfter: 0,
       replaceComposing: false,
+      expectedSelection: null,
       text: "private field text",
       composing: false,
     };
@@ -2351,6 +2359,7 @@ describe("BrowserViewAgentFocus", () => {
       deleteBefore: 0,
       deleteAfter: 0,
       replaceComposing: false,
+      expectedSelection: null,
       text: "first edit",
       composing: false,
     };
@@ -2425,6 +2434,7 @@ describe("BrowserViewAgentFocus", () => {
         deleteBefore: 0,
         deleteAfter: 0,
         replaceComposing: false,
+        expectedSelection: null,
         text: "first field text",
         composing: false,
       };
@@ -2511,6 +2521,7 @@ describe("BrowserViewAgentFocus", () => {
       deleteBefore: 0,
       deleteAfter: 0,
       replaceComposing: false,
+      expectedSelection: null,
       text: "private field text",
       composing: false,
     };

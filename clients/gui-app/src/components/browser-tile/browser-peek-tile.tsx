@@ -777,6 +777,7 @@ function BrowserPeekViewer(props: BrowserPeekViewerProps) {
         viewport={frameViewport(visibleViewport, session.presentation, crashed)}
         surfaceRef={null}
         focusRect={session.textFieldRect}
+        caretRect={session.textFieldCaret}
         keyboardInputRef={session.refs.imeInputRef}
         onPinchStart={session.cancelTouchForPinch}
       >
@@ -1026,11 +1027,9 @@ function BrowserFieldPasteButton({
       onPointerDown={(event) => event.preventDefault()}
       onClick={() => {
         const paste = session.preparePaste();
-        if (paste === null) return;
         void Promise.resolve()
           .then(() => navigator.clipboard.readText())
-          .then(paste)
-          .catch(() => toast.error("Could not read the clipboard."));
+          .then(paste, () => toast.error("Could not read the clipboard."));
       }}
     >
       Paste
@@ -1112,7 +1111,10 @@ function visiblePagePresentation(
 
 function fieldEditStatus(session: ScreencastSession): string | null {
   if (session.fieldEditConflict)
-    return "The field changed. Some edits couldn’t be applied.";
+    return "The field changed. Some typing wasn’t sent.";
+  if (session.fieldDraft === "") return "Typing not sent yet.";
+  if (session.fieldDraft !== null)
+    return `Not sent yet: “${session.fieldDraft}”`;
   return session.composing ? "Composing text…" : null;
 }
 
@@ -1121,7 +1123,11 @@ function ScreencastPeekSurface(props: ScreencastPeekSurfaceProps) {
   const session = props.session;
   const presentation = visiblePagePresentation(props);
   const opening = presentation === "opening" && props.videoSnapshot === null;
-  const fieldStatus = presentation === "live" ? fieldEditStatus(session) : null;
+  // Typing that waits for the stream stays visible through its loss.
+  const fieldStatus =
+    presentation === "live" || presentation === "held"
+      ? fieldEditStatus(session)
+      : null;
   const inputOwnerId = props.inputOwnerId;
   const { overlayButtonRef, imeInputRef } = session.refs;
   const frameSize = session.frameSize;

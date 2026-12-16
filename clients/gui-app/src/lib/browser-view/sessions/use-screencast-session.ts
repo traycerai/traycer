@@ -47,6 +47,7 @@ import {
   createScreencastController,
   type ScreencastController,
   type ScreencastDialog,
+  type ScreencastFieldInput,
   type ScreencastImeHandlers,
   type ScreencastInputAccess,
   type ScreencastInputTransport,
@@ -130,6 +131,10 @@ export interface ScreencastImage extends ScreencastPresentedFrame {
   readonly src: string;
 }
 
+type TextFieldRect = NonNullable<
+  Extract<BrowserScreencastServerFrame, { kind: "textField" }>["rect"]
+>;
+
 interface InputGrant {
   readonly epoch: number | "preArm";
   readonly transport: "peer" | "mux";
@@ -138,12 +143,11 @@ interface InputGrant {
 type Picture = "opening" | "current" | "obsolete";
 
 export interface ScreencastSession {
-  readonly textFieldRect?: {
-    readonly x: number;
-    readonly y: number;
-    readonly width: number;
-    readonly height: number;
-  } | null;
+  readonly textFieldRect?: TextFieldRect | null;
+  /** The focused field's caret line, when the page can place it. */
+  readonly textFieldCaret: TextFieldRect | null;
+  /** Typing the stream has not carried yet, shown where the field status is. */
+  readonly fieldDraft: string | null;
   readonly refs: ScreencastSessionRefs;
   /** The latest JPEG, kept available for negotiation and fallback. */
   readonly image: ScreencastImage | null;
@@ -391,8 +395,12 @@ export function useScreencastSession(
   const [fieldEditConflict, setFieldEditConflict] = useState(false);
   const [textField, setTextField] = useState<Pick<
     Extract<BrowserScreencastServerFrame, { kind: "textField" }>,
-    "rect" | "mode"
+    "rect" | "caret" | "mode"
   > | null>(null);
+  const [fieldInput, setFieldInput] = useState<ScreencastFieldInput>({
+    draft: null,
+    canPaste: false,
+  });
   const hostEntry = useHostDirectoryEntry(hostId);
   const registeredHosts = useRegisteredHosts();
   const hostPlatform = registeredHosts.data?.hosts
@@ -574,6 +582,7 @@ export function useScreencastSession(
             sameTextFieldRect(current, next) ? current : next,
           );
         },
+        onFieldInputChange: setFieldInput,
         onGrant: (epoch, transport) => {
           const owner = clientRef.current;
           if (owner !== null)
@@ -1429,7 +1438,7 @@ export function useScreencastSession(
     dialog,
     composing,
     fieldEditConflict,
-    ...textFieldPresentation(textField),
+    ...textFieldPresentation(textField, fieldInput),
     preparePaste: controller.preparePaste,
     disarm: controller.disarm,
     requestNav: controller.requestNav,
@@ -1518,34 +1527,49 @@ function sameFrameSize(
 function textFieldPresentation(
   field: Pick<
     Extract<BrowserScreencastServerFrame, { kind: "textField" }>,
-    "rect" | "mode"
+    "rect" | "caret"
   > | null,
-): Pick<ScreencastSession, "textFieldRect" | "canPasteToField"> {
+  input: ScreencastFieldInput,
+): Pick<
+  ScreencastSession,
+  "textFieldRect" | "textFieldCaret" | "fieldDraft" | "canPasteToField"
+> {
   return {
     textFieldRect: field?.rect ?? null,
-    canPasteToField: field?.mode === "mirrored",
+    textFieldCaret: field?.caret ?? null,
+    fieldDraft: input.draft,
+    canPasteToField: input.canPaste,
   };
+}
+
+function sameRect(
+  left: TextFieldRect | null,
+  right: TextFieldRect | null,
+): boolean {
+  if (left === null || right === null) return left === right;
+  return (
+    left.x === right.x &&
+    left.y === right.y &&
+    left.width === right.width &&
+    left.height === right.height
+  );
 }
 
 function sameTextFieldRect(
   left: Pick<
     Extract<BrowserScreencastServerFrame, { kind: "textField" }>,
-    "rect" | "mode"
+    "rect" | "caret" | "mode"
   > | null,
   right: Pick<
     Extract<BrowserScreencastServerFrame, { kind: "textField" }>,
-    "rect" | "mode"
+    "rect" | "caret" | "mode"
   > | null,
 ): boolean {
   if (left === null || right === null) return left === right;
-  if (left.mode !== right.mode) return false;
-  if (left.rect === null || right.rect === null)
-    return left.rect === right.rect;
   return (
-    left.rect.x === right.rect.x &&
-    left.rect.y === right.rect.y &&
-    left.rect.width === right.rect.width &&
-    left.rect.height === right.rect.height
+    left.mode === right.mode &&
+    sameRect(left.rect, right.rect) &&
+    sameRect(left.caret, right.caret)
   );
 }
 

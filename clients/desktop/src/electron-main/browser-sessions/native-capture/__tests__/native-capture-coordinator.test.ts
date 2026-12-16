@@ -137,6 +137,7 @@ describe("NativeCaptureCoordinator", () => {
       composingStart: null,
       composingEnd: null,
       rect: null,
+      caret: null,
     };
     h.fieldReports.get("registration-1")?.(fieldSample, 13);
 

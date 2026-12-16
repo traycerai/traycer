@@ -26,6 +26,19 @@ import type {
   BrowserViewportPresentation,
 } from "./use-browser-viewport";
 
+interface PageRect {
+  readonly x: number;
+  readonly y: number;
+  readonly width: number;
+  readonly height: number;
+}
+
+/** A vertical extent in client pixels. */
+interface Span {
+  readonly top: number;
+  readonly height: number;
+}
+
 /** Shared geometry keeps native guests and streamed previews in the same frame. */
 export function BrowserViewportFrame({
   viewport,
@@ -34,6 +47,7 @@ export function BrowserViewportFrame({
   notice,
   children,
   focusRect,
+  caretRect,
   keyboardInputRef,
   onPinchStart,
   registrationId,
@@ -45,12 +59,9 @@ export function BrowserViewportFrame({
   readonly children: ReactNode;
   readonly keyboardInputRef?: RefObject<HTMLElement | null>;
   readonly onPinchStart?: (pointerId: number) => boolean;
-  readonly focusRect?: {
-    readonly x: number;
-    readonly y: number;
-    readonly width: number;
-    readonly height: number;
-  } | null;
+  readonly focusRect?: PageRect | null;
+  /** The focused field's caret line, in the same page coordinates. */
+  readonly caretRect?: PageRect | null;
   readonly registrationId?: string | null;
 }) {
   const { areaRef, scrollRef, controller, paintedSize } = viewport;
@@ -82,6 +93,7 @@ export function BrowserViewportFrame({
   const { keyboardPanInset, panToInput } = useKeyboardPan({
     viewport,
     focusRect,
+    caretRect,
     keyboardInputRef,
     frameRef,
     lastTap,
@@ -330,6 +342,7 @@ function viewportFrameGeometry(viewport: BrowserViewportPresentation): {
 function useKeyboardPan({
   viewport,
   focusRect,
+  caretRect,
   keyboardInputRef,
   frameRef,
   lastTap,
@@ -338,15 +351,8 @@ function useKeyboardPan({
 }: {
   readonly viewport: BrowserViewportPresentation;
   readonly keyboardInputRef: RefObject<HTMLElement | null> | undefined;
-  readonly focusRect:
-    | {
-        readonly x: number;
-        readonly y: number;
-        readonly width: number;
-        readonly height: number;
-      }
-    | null
-    | undefined;
+  readonly focusRect: PageRect | null | undefined;
+  readonly caretRect: PageRect | null | undefined;
   readonly frameRef: RefObject<HTMLDivElement | null>;
   readonly lastTap: RefObject<{ x: number; y: number } | null>;
   readonly width: number;
@@ -380,18 +386,23 @@ function useKeyboardPan({
         keyboardInputRef.current !== frame.ownerDocument.activeElement)
     )
       return;
-    const point = focusRect ?? lastTap.current;
-    if (point === null) return;
     const frameBox = frame.getBoundingClientRect();
     const scale = frameBox.height / applied.height;
+    const span = (y: number, extent: number): Span => ({
+      top: frameBox.top + y * scale,
+      height: extent * scale,
+    });
+    const field = focusRect ?? null;
+    const typing = typingLine(field, caretRect ?? null, lastTap.current);
     panFieldIntoView(
       scroll,
-      frameBox.top + point.y * scale,
-      (focusRect?.height ?? 0) * scale,
+      field === null ? null : span(field.y, field.height),
+      typing === null ? null : span(typing.y, typing.height),
     );
   }, [
     applied,
     browserKeyboardInset,
+    caretRect,
     focusRect,
     frameRef,
     keyboardInputRef,
@@ -407,10 +418,37 @@ function useKeyboardPan({
   };
 }
 
+/**
+ * Where the person types, in page coordinates: the caret's line, else the tap
+ * that placed the caret when it landed in the field. Neither known: `null`,
+ * and a field too tall to show whole stays where the page put it.
+ */
+function typingLine(
+  field: PageRect | null,
+  caret: PageRect | null,
+  tap: { readonly x: number; readonly y: number } | null,
+): { readonly y: number; readonly height: number } | null {
+  if (caret !== null) return caret;
+  if (
+    tap !== null &&
+    (field === null ||
+      (tap.x >= field.x &&
+        tap.x <= field.x + field.width &&
+        tap.y >= field.y &&
+        tap.y <= field.y + field.height))
+  )
+    return { y: tap.y, height: 0 };
+  return null;
+}
+
+/**
+ * Shows the whole field when it fits above the keyboard, and otherwise the
+ * line being typed on. Whatever is already in view stays where it is.
+ */
 function panFieldIntoView(
   scroll: HTMLDivElement,
-  fieldTop: number,
-  fieldHeight: number,
+  field: Span | null,
+  caret: Span | null,
 ): void {
   const box = scroll.getBoundingClientRect();
   const visual = window.visualViewport ?? null;
@@ -420,13 +458,15 @@ function panFieldIntoView(
       ? box.bottom
       : Math.min(box.bottom, visual.offsetTop + visual.height);
   if (bottom <= top) return;
-  const fieldBottom = fieldTop + fieldHeight;
-  const margin = Math.min(16, Math.max(0, bottom - top - fieldHeight));
-  // A field spanning both edges cannot fit. Leave it where the reader put it.
-  if (fieldTop < top && fieldBottom < bottom)
-    scroll.scrollTop += fieldTop - top - margin;
-  else if (fieldBottom > bottom && fieldTop > top)
-    scroll.scrollTop += fieldBottom - bottom + margin;
+  const target = field !== null && field.height <= bottom - top ? field : caret;
+  if (target === null) return;
+  const targetBottom = target.top + target.height;
+  if (target.top >= top && targetBottom <= bottom) return;
+  const margin = Math.min(16, Math.max(0, bottom - top - target.height));
+  scroll.scrollTop +=
+    target.top < top
+      ? target.top - top - margin
+      : targetBottom - bottom + margin;
 }
 
 function ViewportGateLayer(props: {

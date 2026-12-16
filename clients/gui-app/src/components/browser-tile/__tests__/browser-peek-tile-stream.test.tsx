@@ -3694,6 +3694,57 @@ describe("BrowserPeekTile quiet stream status", () => {
     );
   });
 
+  describe("typing held for the grant when the connection is held", () => {
+    it.each([
+      { order: "grant during the hold", grantDuringHold: true },
+      { order: "grant after continuation", grantDuringHold: false },
+    ])(
+      "never sends the text or Enter typed before the grant, and still sends ArrowLeft: $order",
+      ({ grantDuringHold }) => {
+        showPaintedPicture();
+        const stream = liveStream();
+        const ime = imeInput();
+        fireEvent(
+          ime,
+          new InputEvent("input", {
+            bubbles: true,
+            cancelable: true,
+            inputType: "insertText",
+            data: "x",
+          }),
+        );
+        fireEvent.keyDown(ime, { key: "Enter", code: "Enter" });
+        fireEvent.keyUp(ime, { key: "Enter", code: "Enter" });
+        fireEvent.keyDown(ime, { key: "ArrowLeft", code: "ArrowLeft" });
+        fireEvent.keyUp(ime, { key: "ArrowLeft", code: "ArrowLeft" });
+        expect(framesOfKind(stream, "arm")).toMatchObject([{ kind: "arm" }]);
+
+        act(() => stream.emitContinuityStatus("reconnecting", "held"));
+        if (grantDuringHold) {
+          emitArmed(stream, 1);
+          act(() => stream.emitContinuityStatus("open", "continued"));
+        } else {
+          act(() => stream.emitContinuityStatus("open", "continued"));
+          emitArmed(stream, 1);
+        }
+
+        expect(framesOfKind(stream, "insertText")).toEqual([]);
+        expect(
+          framesOfKind(stream, "keyboard").filter(
+            (frame) => frame.code === "Enter",
+          ),
+        ).toEqual([]);
+        expect(framesOfKind(stream, "keyboard")).toMatchObject([
+          { type: "rawKeyDown", code: "ArrowLeft" },
+          { type: "keyUp", code: "ArrowLeft" },
+        ]);
+        expect(
+          screen.getByText("The field changed. Some typing wasn’t sent."),
+        ).toBeTruthy();
+      },
+    );
+  });
+
   it("makes the page, keyboard and toolbar unavailable during an ordinary reconnect without consuming keys, then recovers without replay", () => {
     showPaintedPicture();
     const stream = pageWithHistory();

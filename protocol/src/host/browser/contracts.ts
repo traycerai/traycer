@@ -26,7 +26,11 @@ import {
   projectBrowserCdpResultToV20,
 } from "@traycer/protocol/host/browser/cdp-contracts";
 import { browserCompositionOperationSchema } from "@traycer/protocol/host/browser/composition";
-import { browserFieldReaderSampleSchema } from "@traycer/protocol/host/browser/field-reader";
+import {
+  BROWSER_TEXT_EDIT_LIMIT,
+  browserFieldReaderSampleSchema,
+  browserTextEditSelectionSchema,
+} from "@traycer/protocol/host/browser/field-reader";
 import {
   BROWSER_VIEWPORT_MAX_EDGE,
   browserViewportGeometrySchema,
@@ -3942,6 +3946,12 @@ export const browserScreencastServerFrameSchema = lazySchema(() =>
         ...textFrameFields,
         ...browserFieldReaderSampleSchema.shape,
         appliedSeq: z.number().int().nonnegative(),
+        /**
+         * Set on the first sample after the host refused that edit. It has
+         * dropped it and every later edit it held or receives, and accepts
+         * next only `appliedSeq + 1`.
+         */
+        refusedSeq: z.number().int().positive().nullable(),
       })
       .strict(),
   ]),
@@ -4377,8 +4387,9 @@ export const browserScreencastClientFrameSchema = lazySchema(() =>
         deleteBefore: z.number().int().nonnegative(),
         deleteAfter: z.number().int().nonnegative(),
         replaceComposing: z.boolean(),
-        text: z.string().max(4096),
+        text: z.string().max(BROWSER_TEXT_EDIT_LIMIT),
         composing: z.boolean(),
+        expectedSelection: browserTextEditSelectionSchema.nullable(),
       })
       .strict(),
     z

@@ -142,7 +142,9 @@ function textFieldFrame(
     composingStart: null,
     composingEnd: null,
     rect: { x: 10, y: 20, width: 120, height: 32 },
+    caret: null,
     appliedSeq: 0,
+    refusedSeq: null,
     sampleSeq: 0,
     ...overrides,
   };
@@ -421,7 +423,7 @@ describe("BrowserPeekTile input capture", () => {
   });
 
   it.each(["caret move", "typing"] as const)(
-    "drops a delayed same-target paste after %s",
+    "pastes a delayed same-target paste where the caret is after %s",
     async (interveningInput) => {
       const matchMedia = window.matchMedia.bind(window);
       vi.spyOn(window, "matchMedia").mockImplementation((query) => ({
@@ -481,15 +483,16 @@ describe("BrowserPeekTile input capture", () => {
       });
 
       if (interveningInput === "caret move") {
-        expect(framesOfKind(stream, "textEdit")).toEqual([]);
-        expect(input.value).toBe("abcd");
-        expect(input.selectionStart).toBe(3);
+        expect(framesOfKind(stream, "textEdit")).toMatchObject([
+          { kind: "textEdit", editSeq: 2, text: "late paste", deleteBefore: 0 },
+        ]);
+        expect(input.value).toBe("abclate pasted");
       } else {
         expect(framesOfKind(stream, "textEdit")).toMatchObject([
           { kind: "textEdit", editSeq: 1, text: "e" },
+          { kind: "textEdit", editSeq: 2, text: "late paste" },
         ]);
-        expect(framesOfKind(stream, "textEdit")).toHaveLength(1);
-        expect(input.value).toBe("aebcd");
+        expect(input.value).toBe("aelate pastebcd");
       }
     },
   );
@@ -552,6 +555,7 @@ describe("BrowserPeekTile input capture", () => {
           selectionStart: 2,
           selectionEnd: 2,
           appliedSeq: 1,
+          refusedSeq: null,
           sampleSeq: 2,
         }),
         null,

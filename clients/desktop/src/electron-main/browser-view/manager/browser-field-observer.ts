@@ -35,8 +35,8 @@ interface FieldSubscriber {
     observationGeneration: number,
   ) => void;
   readonly ready: (supported: boolean) => void;
-  readonly failed: () => void;
-  readiness: "pending" | "supported" | "unsupported";
+  /** `quiet`: announced ready, then not ready until the reader attaches again. */
+  readiness: "pending" | "supported" | "quiet" | "unsupported";
   lastDocumentToken: string | null;
   lastSampleSeq: number;
   activation: number;
@@ -70,6 +70,11 @@ export class BrowserFieldObserver {
   private readonly inputTurn = new BrowserInputTurn();
   private work: Promise<void> = Promise.resolve();
   private installed = false;
+  /**
+   * The reader failed after it worked. Until it attaches again (`reset`), it
+   * sends no sample and every field command is refused.
+   */
+  private quiet = false;
   private running = false;
   private navigating = false;
   private initialObservation: AbortController | null = null;
@@ -86,13 +91,11 @@ export class BrowserFieldObserver {
       observationGeneration: number,
     ) => void,
     ready: (supported: boolean) => void,
-    failed: () => void,
   ): BrowserFieldSubscription {
     const subscriber: FieldSubscriber = {
       enabled: false,
       sample,
       ready,
-      failed,
       readiness: "pending",
       lastDocumentToken: null,
       lastSampleSeq: -1,
@@ -203,6 +206,7 @@ export class BrowserFieldObserver {
     this.context = null;
     this.contextAttachment = null;
     this.installed = false;
+    this.quiet = false;
     this.running = false;
     this.generation += 1;
     this.signalInvalidated();
@@ -216,18 +220,37 @@ export class BrowserFieldObserver {
       .then(() => this.reconcile(generation))
       .catch(() => {
         if (generation !== this.generation) return;
+        let worked = false;
         for (const subscriber of this.subscribers) {
           if (subscriber.readiness === "supported") {
-            subscriber.readiness = "unsupported";
-            subscriber.failed();
-            continue;
-          }
-          if (subscriber.readiness === "pending") {
+            worked = true;
+            subscriber.readiness = "quiet";
+            subscriber.ready(false);
+          } else if (subscriber.readiness === "pending") {
             subscriber.readiness = "unsupported";
             subscriber.ready(false);
           }
         }
+        if (worked) this.quietUntilAttached();
       });
+  }
+
+  /**
+   * A reader failure is the reader's alone, never the capture's: the reader
+   * announces not ready, stops for this document, sends no sample, and every
+   * field command is refused, so the host falls back to keys. The next
+   * document, or a fresh attachment, attaches it again (`reset`) and announces
+   * ready again.
+   */
+  private quietUntilAttached(): void {
+    this.stopCurrentReader();
+    this.quiet = true;
+    this.context = null;
+    this.contextAttachment = null;
+    this.installed = false;
+    this.running = false;
+    this.generation += 1;
+    this.signalInvalidated();
   }
 
   private async reconcile(generation: number): Promise<void> {
@@ -267,6 +290,7 @@ export class BrowserFieldObserver {
       lease.release();
       return;
     }
+    if (this.quiet) return;
     await lease.ready();
     if (
       generation !== this.generation ||
@@ -321,7 +345,11 @@ export class BrowserFieldObserver {
       this.contextAttachment = this.session.attachment();
       this.installed = true;
       for (const subscriber of this.subscribers) {
-        if (subscriber.readiness !== "pending") continue;
+        if (
+          subscriber.readiness !== "pending" &&
+          subscriber.readiness !== "quiet"
+        )
+          continue;
         subscriber.readiness = "supported";
         subscriber.ready(true);
       }
@@ -715,6 +743,7 @@ export class BrowserFieldObserver {
           deleteBefore: operation.deleteBefore,
           deleteAfter: operation.deleteAfter,
           replaceComposing: operation.replaceComposing,
+          expectedSelection: operation.expectedSelection,
         };
         ensureAllowed();
         const prepared = await this.session.sendMutatingCommand(
