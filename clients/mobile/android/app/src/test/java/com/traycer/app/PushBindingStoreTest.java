@@ -6160,8 +6160,8 @@ public class PushBindingStoreTest {
         assertFalse(new PushInstallationSecret(secretDisks, keys).paused(ORIGIN, installationId()));
     }
 
-    @Test
-    public void aGoodReadWithAFailedClearAfterSevenDoubleNullsRestartsTheStreakSoOneMoreNeitherStagesNorPauses() throws Exception {
+    /** `freshStoreBefore` reopens the store between the failed clear and the next failure. */
+    private void assertAGoodReadWithAFailedClearAfterSevenDoubleNullsRestartsTheStreak(boolean freshStoreBefore) throws Exception {
         long incarnation = twoRetainedRemovesAndAnOpenLogin();
         long generation = store.providerToken("token-streak-restart");
         String hash = currentInstallationSecret().hash();
@@ -6173,11 +6173,31 @@ public class PushBindingStoreTest {
         assertEquals(hash, signedRegisterFields(store.stampRegister(incarnation, generation, false)).getString("installationSecretHash"));
 
         readStatusDisk().failWrites = 0;
+        PushBindingStore on = freshStoreBefore ? restart(new RecordingJobs()) : store;
+        if (freshStoreBefore) on.boot(ORIGIN, "android", "production");
         keys.installationOpenFailure = doubleNull();
-        assertThrows(PushBindingStore.AmbiguousKeyException.class, () -> store.stampRegister(incarnation, generation, false));
+        assertThrows(PushBindingStore.AmbiguousKeyException.class, () -> on.stampRegister(incarnation, generation, false));
         assertEquals(1, storedFailures());
         assertTrue(new JSONObject(new String(readStatusDisk().bytes, StandardCharsets.UTF_8)).isNull("staged"));
         assertTrue(Arrays.equals(pointerBefore, currentSecretPointer().bytes));
         assertEquals(1, secretDisks.itemFiles(ORIGIN, installationId()));
+
+        // The new series reaches its own eighth qualifying read: six more fail, the next stages a successor.
+        for (int i = 0; i < READ_BUDGET - 2; i++) {
+            assertThrows(PushBindingStore.AmbiguousKeyException.class, () -> on.stampRegister(incarnation, generation, false));
+        }
+        assertNotNull(on.stampRegister(incarnation, generation, false));
+        assertFalse(new JSONObject(new String(readStatusDisk().bytes, StandardCharsets.UTF_8)).isNull("staged"));
+        assertTrue(Arrays.equals(pointerBefore, currentSecretPointer().bytes));
+    }
+
+    @Test
+    public void aGoodReadWithAFailedClearAfterSevenDoubleNullsRestartsTheStreakSoOneMoreNeitherStagesNorPauses() throws Exception {
+        assertAGoodReadWithAFailedClearAfterSevenDoubleNullsRestartsTheStreak(false);
+    }
+
+    @Test
+    public void aFreshStoreAfterAGoodReadWithAFailedClearKeepsTheRestartedStreak() throws Exception {
+        assertAGoodReadWithAFailedClearAfterSevenDoubleNullsRestartsTheStreak(true);
     }
 }
