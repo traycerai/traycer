@@ -12,6 +12,7 @@ import { SecretsFormSubmit } from "@/components/settings/secrets/secrets-list-la
 import { SecretValueField } from "@/components/settings/secrets/secret-value-field";
 import {
   useEscapeDismiss,
+  useHeldEnterIgnored,
   useSecretValueDraft,
   type SecretValueDraft,
 } from "@/components/settings/secrets/use-secret-value-draft";
@@ -29,6 +30,7 @@ import {
   SecretAddLimitDomainsToggle,
 } from "@/components/settings/secrets/secret-inline-editor-environment-create";
 import { useDomainPatternRows } from "@/components/settings/secrets/secret-inline-editor-environment-draft";
+import { SECRET_REPLACE_ANYWAY_LABEL } from "@/lib/sandboxes/secrets-page-copy";
 
 export type SecretInlineEditorMode =
   | { readonly kind: "add" }
@@ -37,6 +39,8 @@ export type SecretInlineEditorMode =
       readonly secretId: string;
       readonly secretName: string;
       readonly expectedVersionId: string;
+      /** The target is the value a stale answer named, chosen only by Save. */
+      readonly anyway: boolean;
     };
 
 export interface ExistingSecretLookupEntry {
@@ -214,8 +218,14 @@ function NameValueFields({
   );
 }
 
+function submitLabel(replacing: boolean, anyway: boolean): string {
+  if (!replacing) return "Save secret";
+  return anyway ? SECRET_REPLACE_ANYWAY_LABEL : "Save";
+}
+
 function EditorButtons(props: {
   readonly replacing: boolean;
+  readonly anyway: boolean;
   readonly emptyPageClear: boolean;
   readonly isPending: boolean;
   readonly canSubmit: boolean;
@@ -245,7 +255,7 @@ function EditorButtons(props: {
         onKeyDown={undefined}
         testId="secret-editor-submit"
       >
-        {props.replacing ? "Save" : "Save secret"}
+        {submitLabel(props.replacing, props.anyway)}
       </SecretsFormSubmit>
     </div>
   );
@@ -389,6 +399,7 @@ export function SecretInlineEditor(props: SecretInlineEditorProps): ReactNode {
   };
 
   useEscapeDismiss(formRef, isPending || pristine ? null : dismiss);
+  useHeldEnterIgnored(formRef);
 
   const onNamePaste = (event: ClipboardEvent<HTMLInputElement>): void => {
     if (replacing || isPending) return;
@@ -508,6 +519,7 @@ export function SecretInlineEditor(props: SecretInlineEditorProps): ReactNode {
         buttons={
           <EditorButtons
             replacing={replacing}
+            anyway={mode.kind === "replace" && mode.anyway}
             emptyPageClear={emptyPageClear}
             isPending={isPending}
             canSubmit={canSubmitEditor(trimmedName, value, isPending)}

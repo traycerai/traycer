@@ -84,6 +84,8 @@ type AddResult =
       readonly kind: "replace";
       readonly entry: ExistingSecretLookupEntry;
       readonly problem: string | null;
+      /** The entry's version is the one a stale answer named. */
+      readonly anyway: boolean;
     };
 
 /**
@@ -141,6 +143,7 @@ function addEditorFace(
           secretId: result.entry.secretId,
           secretName: result.entry.name,
           expectedVersionId: result.entry.currentVersionId,
+          anyway: result.anyway,
         },
         problem:
           result.problem === null
@@ -164,20 +167,25 @@ function addEditorFace(
   }
 }
 
-/** A refused Replace from Add keeps its target, now compared against what the answer named. */
+/**
+ * A refused Replace from Add keeps its draft and its target. A stale answer
+ * names the value now current; Save targets it only as "Replace anyway", so
+ * the person chooses it again before anything is sent.
+ */
 function refusedReplace(
   prior: AddResult | null,
   answer: Extract<InlineReplaceAnswer, { readonly kind: "refused" }>,
 ): AddResult | null {
   if (prior?.kind !== "replace") return prior;
-  const { entry } = prior;
+  const newer = answer.stale?.currentVersionId ?? null;
   return {
     kind: "replace",
-    entry: {
-      ...entry,
-      currentVersionId: answer.currentVersionId ?? entry.currentVersionId,
-    },
+    entry:
+      newer === null
+        ? prior.entry
+        : { ...prior.entry, currentVersionId: newer },
     problem: answer.message,
+    anyway: newer !== null || prior.anyway,
   };
 }
 
@@ -442,7 +450,12 @@ export function EnvironmentSecretsPage(props: {
                 .finally(release);
             }}
             onSwitchToReplace={(entry) => {
-              setResult({ kind: "replace", entry, problem: null });
+              setResult({
+                kind: "replace",
+                entry,
+                problem: null,
+                anyway: false,
+              });
             }}
             onCancel={closeInlineAdd}
             pageEmptyList={emptyList}

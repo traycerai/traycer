@@ -1,7 +1,10 @@
 import { useQueryClient } from "@tanstack/react-query";
 import { useState } from "react";
 import type { HostClient } from "@traycer-clients/shared/host-client/host-client";
-import type { EnvironmentSecret } from "@traycer/protocol/host/environment-schemas";
+import type {
+  EnvironmentSecret,
+  SecretVersion,
+} from "@traycer/protocol/host/environment-schemas";
 import { invalidateEnvironmentReads } from "@/hooks/environment/use-environment-cloud";
 import { useSecretsMayWriteNow } from "@/hooks/environment/team/use-environment-secret-access";
 import {
@@ -18,6 +21,31 @@ interface SecretRowTarget {
   /** The secret by id, and its current version as the list last named it. */
   readonly secret: Pick<EnvironmentSecret, "secretId" | "currentVersionId">;
   readonly removing: boolean;
+}
+
+/**
+ * The current version by the newer of the list and a versions read, either of
+ * which may be the older answer. Only a read that records the list's version
+ * superseded or destroyed came after it, and then its own current version or
+ * its absence stands. Any other read may predate the list: one that never saw
+ * that version, or saw it still pending. A list that names no current value
+ * is never overruled: nothing is offered against a value that may be gone.
+ */
+export function latestCurrentVersionId(
+  listed: Pick<EnvironmentSecret, "currentVersionId">,
+  read: { readonly versions: readonly SecretVersion[] } | undefined,
+): string | null {
+  if (read === undefined || listed.currentVersionId === null) {
+    return listed.currentVersionId;
+  }
+  const seen = read.versions.find(
+    (version) => version.versionId === listed.currentVersionId,
+  );
+  const replaced =
+    seen !== undefined &&
+    (seen.supersededAt !== null || seen.destroyedAt !== null);
+  if (!replaced) return listed.currentVersionId;
+  return read.versions.find((version) => version.current)?.versionId ?? null;
 }
 
 /** A secret's versions read, polled while its removal is unfinished. */

@@ -92,6 +92,9 @@ export function secretCustodySentence(personal: boolean, name: string): string {
 export const SECRET_REPLACE_STALE =
   "Changed somewhere else just now. Look again before you replace it.";
 
+/** Save's label once a replacement came back stale: it replaces the newer value. */
+export const SECRET_REPLACE_ANYWAY_LABEL = "Replace anyway";
+
 /** If a secret leaked: the order that closes it fastest. */
 export const SECRET_RECOVERY_TITLE = "If this secret leaked";
 

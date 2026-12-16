@@ -75,6 +75,8 @@ import {
   SECRET_ACCESS_CONFLICT_MESSAGE,
   SECRET_APPLYING_LABEL,
   SECRET_DELIVERY_FAILED_LINE,
+  SECRET_REPLACE_ANYWAY_LABEL,
+  SECRET_REPLACE_UNCONFIRMED,
   SECRET_REPLACED_LABEL,
   formatSecretUpdatedDate,
   secretRemoveImpactLine,
@@ -1567,6 +1569,289 @@ describe("SecretEnvironmentRow for a fixed key", () => {
     expect(
       mounted.state.replaceRequests.map((request) => request.expectedVersionId),
     ).toEqual([VERSION_1_ID, VERSION_3_ID]);
+  });
+
+  /** Opens Replace on the fixed key, types a value and presses Save once. */
+  async function saveOnceRefused(
+    user: UserEvent,
+    mounted: MountedRow,
+  ): Promise<HTMLElement> {
+    await openRowMenuAction(user, theRow(), "secret-row-replace");
+    const form = await within(theRow()).findByTestId("secret-row-replace-form");
+    await user.type(
+      asInput(within(form).getByTestId("secret-editor-value")),
+      TYPED_VALUE,
+    );
+    await user.click(within(form).getByTestId("secret-editor-submit"));
+    await within(form).findByTestId("secret-editor-problem");
+    await waitFor(() => {
+      expect(mounted.harness.queryClient.isMutating()).toBe(0);
+    });
+    return form;
+  }
+
+  it("keeps the draft and sends nothing after a stale Replace until Save reads Replace anyway", async () => {
+    const user = userEvent.setup();
+    const mounted = mountSeededRow(fixedView({}), (state) => {
+      state.replaceAnswers = [
+        {
+          outcome: "stale",
+          currentVersionId: VERSION_3_ID,
+          changedBy: { kind: "dashboard" },
+        },
+        { outcome: "accepted", rotationId: "rot-1", versionId: VERSION_2_ID },
+      ];
+    });
+
+    const form = await saveOnceRefused(user, mounted);
+
+    expect(mounted.state.replaceRequests).toHaveLength(1);
+    expect(within(form).getByTestId("secret-editor-submit").textContent).toBe(
+      SECRET_REPLACE_ANYWAY_LABEL,
+    );
+    expect(asInput(within(form).getByTestId("secret-editor-value")).value).toBe(
+      TYPED_VALUE,
+    );
+
+    await user.click(within(form).getByTestId("secret-editor-submit"));
+    await waitFor(() => {
+      expect(mounted.state.replaceRequests).toHaveLength(2);
+    });
+    expect(
+      mounted.state.replaceRequests.map((request) => request.expectedVersionId),
+    ).toEqual([VERSION_1_ID, VERSION_3_ID]);
+  });
+
+  it("keeps Save's label and the original version after a Replace the host could not confirm", async () => {
+    const user = userEvent.setup();
+    const mounted = mountSeededRow(fixedView({}), (state) => {
+      state.replaceAnswers = [];
+    });
+
+    const form = await saveOnceRefused(user, mounted);
+
+    expect(within(form).getByTestId("secret-editor-problem").textContent).toBe(
+      SECRET_REPLACE_UNCONFIRMED,
+    );
+    expect(within(form).getByTestId("secret-editor-submit").textContent).toBe(
+      "Save",
+    );
+    await user.click(within(form).getByTestId("secret-editor-submit"));
+    await waitFor(() => {
+      expect(mounted.state.replaceRequests).toHaveLength(2);
+    });
+    expect(
+      mounted.state.replaceRequests.map((request) => request.expectedVersionId),
+    ).toEqual([VERSION_1_ID, VERSION_1_ID]);
+  });
+
+  it("points the Value input at the refusal's alert paragraph, and at nothing before there is one", async () => {
+    const user = userEvent.setup();
+    const mounted = mountSeededRow(fixedView({}), (state) => {
+      state.replaceAnswers = [
+        {
+          outcome: "stale",
+          currentVersionId: VERSION_3_ID,
+          changedBy: { kind: "dashboard" },
+        },
+      ];
+    });
+    await openRowMenuAction(user, theRow(), "secret-row-replace");
+    const form = await within(theRow()).findByTestId("secret-row-replace-form");
+    const field = asInput(within(form).getByTestId("secret-editor-value"));
+    expect(field.hasAttribute("aria-describedby")).toBe(false);
+
+    await user.type(field, TYPED_VALUE);
+    await user.click(within(form).getByTestId("secret-editor-submit"));
+    const problem = await within(form).findByTestId("secret-editor-problem");
+
+    expect(problem.getAttribute("role")).toBe("alert");
+    expect(problem.id).not.toBe("");
+    expect(field.getAttribute("aria-describedby")).toBe(problem.id);
+    await waitFor(() => {
+      expect(mounted.harness.queryClient.isMutating()).toBe(0);
+    });
+  });
+
+  it.each([
+    {
+      where: "Save",
+      focus: (form: HTMLElement) =>
+        within(form).getByTestId("secret-editor-submit"),
+    },
+    {
+      where: "the Value field",
+      focus: (form: HTMLElement) =>
+        within(form).getByTestId("secret-editor-value"),
+    },
+  ])(
+    "sends one Replace when Enter is held on $where over a stale answer, and a fresh Enter then sends the newer version",
+    async ({ focus }) => {
+      const user = userEvent.setup();
+      const mounted = mountSeededRow(fixedView({}), (state) => {
+        state.replaceAnswers = [
+          {
+            outcome: "stale",
+            currentVersionId: VERSION_3_ID,
+            changedBy: { kind: "dashboard" },
+          },
+          { outcome: "accepted", rotationId: "rot-1", versionId: VERSION_2_ID },
+        ];
+      });
+      await openRowMenuAction(user, theRow(), "secret-row-replace");
+      const form = await within(theRow()).findByTestId(
+        "secret-row-replace-form",
+      );
+      await user.type(
+        asInput(within(form).getByTestId("secret-editor-value")),
+        TYPED_VALUE,
+      );
+      act(() => {
+        focus(form).focus();
+      });
+
+      await user.keyboard("{Enter>5/}");
+      await within(form).findByTestId("secret-editor-problem");
+      await waitFor(() => {
+        expect(mounted.harness.queryClient.isMutating()).toBe(0);
+      });
+
+      expect(mounted.state.replaceRequests).toHaveLength(1);
+      expect(within(form).getByTestId("secret-editor-submit").textContent).toBe(
+        SECRET_REPLACE_ANYWAY_LABEL,
+      );
+
+      act(() => {
+        focus(form).focus();
+      });
+      await user.keyboard("{Enter}");
+      await waitFor(() => {
+        expect(mounted.state.replaceRequests).toHaveLength(2);
+      });
+      expect(
+        mounted.state.replaceRequests.map(
+          (request) => request.expectedVersionId,
+        ),
+      ).toEqual([VERSION_1_ID, VERSION_3_ID]);
+    },
+  );
+
+  describe("opening Replace on the latest known current version", () => {
+    /** Mounts with the versions read answered, then lets it settle. */
+    async function mountAnswered(
+      view: RowView,
+      versions: SecretVersion[],
+    ): Promise<MountedRow> {
+      const mounted = mountSeededRow(view, (state) => {
+        state.versions = versions;
+      });
+      await waitFor(() => {
+        expect(mounted.state.versionsAnswered).toBeGreaterThan(0);
+        expect(mounted.harness.queryClient.isFetching()).toBe(0);
+      });
+      return mounted;
+    }
+
+    async function replaceSavedVersion(
+      user: UserEvent,
+      mounted: MountedRow,
+    ): Promise<string> {
+      await openRowMenuAction(user, theRow(), "secret-row-replace");
+      const form = await within(theRow()).findByTestId(
+        "secret-row-replace-form",
+      );
+      await user.type(
+        asInput(within(form).getByTestId("secret-editor-value")),
+        TYPED_VALUE,
+      );
+      await user.click(within(form).getByTestId("secret-editor-submit"));
+      await waitFor(() => {
+        expect(mounted.state.replaceRequests).toHaveLength(1);
+      });
+      return mounted.state.replaceRequests[0].expectedVersionId;
+    }
+
+    it("opens on v2 when the list names v1 and a versions read names v1 superseded and v2 current", async () => {
+      const user = userEvent.setup();
+      const mounted = await mountAnswered(fixedView({}), [
+        version(VERSION_2_ID, 2, true),
+        version(VERSION_1_ID, 1, false),
+      ]);
+
+      expect(await replaceSavedVersion(user, mounted)).toBe(VERSION_2_ID);
+    });
+
+    it("opens on the list's v2 when the cached read still has v1 current and v2 only pending, neither superseded nor destroyed", async () => {
+      const user = userEvent.setup();
+      const mounted = await mountAnswered(fixedView({}), [
+        version(VERSION_1_ID, 1, true),
+        { ...version(VERSION_2_ID, 2, false), supersededAt: null },
+      ]);
+      mounted.rendered.rerender(
+        mounted.view(
+          fixedView({
+            secret: secretRowFixture({
+              secretId: SECRET_ID,
+              name: "STRIPE_KEY",
+              destinations: ["api.stripe.com"],
+              currentVersionId: VERSION_2_ID,
+              updatedAt: ADDED_AT,
+            }),
+          }),
+        ),
+      );
+
+      expect(await replaceSavedVersion(user, mounted)).toBe(VERSION_2_ID);
+    });
+
+    it("offers no Replace when the list names v1 and a versions read names v1 superseded with no current version", async () => {
+      const user = userEvent.setup();
+      await mountAnswered(fixedView({}), [version(VERSION_1_ID, 1, false)]);
+
+      await waitFor(async () => {
+        expect(await menuEntries(user)).toEqual(["secret-row-remove"]);
+      });
+    });
+
+    it("opens on the list's v2 when a cached versions read lists only v1 as current", async () => {
+      const user = userEvent.setup();
+      const mounted = await mountAnswered(fixedView({}), [
+        version(VERSION_1_ID, 1, true),
+      ]);
+      mounted.rendered.rerender(
+        mounted.view(
+          fixedView({
+            secret: secretRowFixture({
+              secretId: SECRET_ID,
+              name: "STRIPE_KEY",
+              destinations: ["api.stripe.com"],
+              currentVersionId: VERSION_2_ID,
+              updatedAt: ADDED_AT,
+            }),
+          }),
+        ),
+      );
+
+      expect(await replaceSavedVersion(user, mounted)).toBe(VERSION_2_ID);
+    });
+
+    it("offers no Replace when the list names no current value, even if a versions read names one", async () => {
+      const user = userEvent.setup();
+      await mountAnswered(
+        fixedView({
+          secret: secretRowFixture({
+            secretId: SECRET_ID,
+            name: "STRIPE_KEY",
+            destinations: ["api.stripe.com"],
+            currentVersionId: null,
+            updatedAt: ADDED_AT,
+          }),
+        }),
+        [version(VERSION_1_ID, 1, true)],
+      );
+
+      expect(await menuEntries(user)).toEqual(["secret-row-remove"]);
+    });
   });
 
   it("focuses Cancel when the editor opens while the access read is pending", async () => {

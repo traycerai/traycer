@@ -103,7 +103,9 @@ import { SecretsSettingsPanel } from "@/components/settings/panels/secrets-setti
 import { SecretsPage } from "@/components/settings/secrets/secrets-page";
 import { SECRET_DUPLICATE_NAME_MESSAGE } from "@/lib/sandboxes/secret-value-editor-model";
 import {
+  SECRET_REPLACE_ANYWAY_LABEL,
   SECRET_REPLACE_STALE,
+  SECRET_REPLACE_UNCONFIRMED,
   REMOVED_SECRETS_CLEANUP,
   REMOVED_SECRETS_NEEDS_RETRY,
   REMOVED_SECRET_RETRY_LABEL,
@@ -820,10 +822,21 @@ async function pollList(harness: TeamPageHarness): Promise<void> {
 
 /** Every read and write the page started has answered. */
 async function settled(harness: TeamPageHarness): Promise<void> {
-  await waitFor(() => {
-    expect(harness.queryClient.isFetching()).toBe(0);
-    expect(harness.queryClient.isMutating()).toBe(0);
-  });
+  const { queryClient } = harness;
+  const idle = (): boolean =>
+    queryClient.isFetching() === 0 && queryClient.isMutating() === 0;
+  if (idle()) return;
+  const { promise, resolve } = Promise.withResolvers<void>();
+  const unsubscribe = [
+    queryClient.getQueryCache(),
+    queryClient.getMutationCache(),
+  ].map((cache) =>
+    cache.subscribe(() => {
+      if (idle()) resolve();
+    }),
+  );
+  await promise;
+  for (const stop of unsubscribe) stop();
 }
 
 async function typeNameAndValue(
@@ -1392,7 +1405,15 @@ describe("Secrets page where the environment takes keys by name", () => {
       ).toBeTruthy();
     });
 
-    it("takes the version a stale Replace from Add names over the one the list shows, and sends it on the second Save", async () => {
+    const clickSave = async (user: UserEvent, editor: HTMLElement) => {
+      await user.click(within(editor).getByTestId("secret-editor-submit"));
+    };
+
+    /** Add's taken name turned into Replace, pinned to v1 while the list shows v2; the first Replace answers `first`. */
+    async function openAddReplaceAnsweredBy(
+      first: "stale" | "unconfirmed",
+      submit: (user: UserEvent, editor: HTMLElement) => Promise<void>,
+    ) {
       const user = userEvent.setup();
       const { harness, state } = mountSecretsPage({
         source: personalPoolSource(),
@@ -1403,7 +1424,6 @@ describe("Secrets page where the environment takes keys by name", () => {
         state.createBodies.push(
           sandboxSecretValueCreateRequestSchema.parse(request.body),
         );
-        // The list publishes the key at v2; the answer names v1.
         state.secrets = [
           makeSecret({ name: "WEATHER_TOKEN", versionId: VERSION_2_ID }),
         ];
@@ -1424,26 +1444,28 @@ describe("Secrets page where the environment takes keys by name", () => {
             body: replaceBodySchema.parse(request.body),
           });
           replaces += 1;
-          // Neither the pin nor the list's v2: the reply names a newer value.
-          if (replaces === 1) {
-            return authnAnswer(409, {
-              code: "secret_version_stale",
-              currentVersionId: VERSION_REPLACED_ID,
-              changedBy: { kind: "dashboard" },
+          if (replaces > 1) {
+            return authnAnswer(200, {
+              secret: toListRow(
+                makeSecret({
+                  name: "WEATHER_TOKEN",
+                  versionId: VERSION_REPLACED_ID,
+                }),
+                false,
+              ),
+              rotation: {
+                rotationId: "50000000-0000-4000-8000-000000000001",
+                versionId: VERSION_REPLACED_ID,
+              },
             });
           }
-          return authnAnswer(200, {
-            secret: toListRow(
-              makeSecret({
-                name: "WEATHER_TOKEN",
-                versionId: VERSION_REPLACED_ID,
-              }),
-              false,
-            ),
-            rotation: {
-              rotationId: "50000000-0000-4000-8000-000000000001",
-              versionId: VERSION_REPLACED_ID,
-            },
+          if (first === "unconfirmed") {
+            throw new Error("simulated transport failure");
+          }
+          return authnAnswer(409, {
+            code: "secret_version_stale",
+            currentVersionId: VERSION_REPLACED_ID,
+            changedBy: { kind: "dashboard" },
           });
         },
       );
@@ -1451,12 +1473,33 @@ describe("Secrets page where the environment takes keys by name", () => {
       await user.click(
         await within(editor).findByTestId("secret-editor-replace-instead"),
       );
-      await user.click(within(editor).getByTestId("secret-editor-submit"));
+      await submit(user, editor);
       await waitFor(() => {
         expect(
-          within(editor).getByTestId("secret-editor-problem").textContent,
-        ).toContain(SECRET_REPLACE_STALE);
+          within(editor).getByTestId("secret-editor-problem"),
+        ).toBeTruthy();
       });
+      await settled(harness);
+      return { user, state, editor };
+    }
+
+    it("keeps the typed value and sends nothing after a stale Replace from Add until Save reads Replace anyway", async () => {
+      const { user, state, editor } = await openAddReplaceAnsweredBy(
+        "stale",
+        clickSave,
+      );
+
+      expect(
+        within(editor).getByTestId("secret-editor-problem").textContent,
+      ).toContain(SECRET_REPLACE_STALE);
+      expect(
+        within(editor).getByTestId("secret-editor-submit").textContent,
+      ).toBe(SECRET_REPLACE_ANYWAY_LABEL);
+      expect(
+        asInput(within(editor).getByTestId("secret-editor-value")).value,
+      ).toBe(TYPED_SECRET);
+      expect(state.replaceBodies).toHaveLength(1);
+
       await user.click(within(editor).getByTestId("secret-editor-submit"));
 
       await waitFor(() => {
@@ -1465,6 +1508,72 @@ describe("Secrets page where the environment takes keys by name", () => {
       expect(
         state.replaceBodies.map((entry) => entry.body.expectedVersionId),
       ).toEqual([VERSION_1_ID, VERSION_REPLACED_ID]);
+    });
+
+    it.each([
+      {
+        where: "Save",
+        focus: (editor: HTMLElement) =>
+          within(editor).getByTestId("secret-editor-submit"),
+      },
+      {
+        where: "the Value field",
+        focus: (editor: HTMLElement) =>
+          within(editor).getByTestId("secret-editor-value"),
+      },
+    ])(
+      "sends one Replace from Add when Enter is held on $where over a stale answer, and a fresh Enter then sends the newer version",
+      async ({ focus }) => {
+        const { user, state, editor } = await openAddReplaceAnsweredBy(
+          "stale",
+          async (typist, form) => {
+            act(() => {
+              focus(form).focus();
+            });
+            await typist.keyboard("{Enter>5/}");
+          },
+        );
+
+        expect(state.replaceBodies).toHaveLength(1);
+        expect(
+          within(editor).getByTestId("secret-editor-submit").textContent,
+        ).toBe(SECRET_REPLACE_ANYWAY_LABEL);
+
+        act(() => {
+          focus(editor).focus();
+        });
+        await user.keyboard("{Enter}");
+
+        await waitFor(() => {
+          expect(state.replaceBodies).toHaveLength(2);
+        });
+        expect(state.replaceBodies[1].body.expectedVersionId).toBe(
+          VERSION_REPLACED_ID,
+        );
+      },
+    );
+
+    it("keeps Save's label and the original version after an unconfirmed Replace from Add", async () => {
+      const { user, state, editor } = await openAddReplaceAnsweredBy(
+        "unconfirmed",
+        clickSave,
+      );
+
+      expect(
+        within(editor).getByTestId("secret-editor-problem").textContent,
+      ).toContain(SECRET_REPLACE_UNCONFIRMED);
+      expect(
+        within(editor).getByTestId("secret-editor-submit").textContent,
+      ).toBe("Save");
+
+      await user.click(within(editor).getByTestId("secret-editor-submit"));
+
+      await waitFor(() => {
+        expect(state.replaceBodies).toHaveLength(2);
+      });
+      expect(
+        state.replaceBodies.map((entry) => entry.body.expectedVersionId),
+      ).toEqual([VERSION_1_ID, VERSION_1_ID]);
     });
 
     it("says to use the row only while a row of that name is listed, and the generic taken-name line once the list drops it", async () => {
@@ -1735,6 +1844,9 @@ describe("Secrets page where the environment takes keys by name", () => {
       const failing = failCalls(harness, LIST_KEY, asksForAccess);
 
       const banner = await screen.findByTestId("secrets-page-error");
+      await waitFor(() => {
+        expect(banner.getAttribute("role")).toBe("alert");
+      });
       expect(rowOf("API_KEY").getAttribute("data-secret-mode")).toBe("unknown");
       const readsBefore = accessReads(harness);
       failing.stop();
@@ -2507,8 +2619,10 @@ describe("Secrets page where the environment takes keys by name", () => {
       });
 
       const row = await screen.findByTestId("secrets-page-error");
+      await waitFor(() => {
+        expect(row.getAttribute("role")).toBe("alert");
+      });
       expect(row.tagName).toBe("LI");
-      expect(row.getAttribute("role")).toBe("alert");
       expect(within(row).getByRole("button", { name: "Retry" })).toBeTruthy();
     });
 
@@ -2792,7 +2906,7 @@ describe("Secrets page where the environment takes keys by name", () => {
     }
 
     it("gives a viewer the released names list, with no environment list and no Read only badge", async () => {
-      mountSecretsPage({
+      const { harness } = mountSecretsPage({
         source: poolSourceWith({ effectiveRole: "viewer" }),
         capabilities: { environmentSecretsWrite: false },
         secrets: [makeSecret({ name: "API_KEY" })],
@@ -2800,6 +2914,11 @@ describe("Secrets page where the environment takes keys by name", () => {
       });
 
       expect(await screen.findByRole("list", { name: "Secrets" })).toBeTruthy();
+      await waitFor(() => {
+        expect(capabilityReads(harness)).toBe(1);
+      });
+      await settled(harness);
+      await drawn();
       expect(screen.queryAllByTestId("secret-environment-row")).toHaveLength(0);
       expect(screen.queryByTestId("secrets-list")).toBeNull();
       expect(screen.queryByTestId("secrets-read-only")).toBeNull();
@@ -3164,7 +3283,12 @@ describe("Secrets page where the environment takes keys by name", () => {
               fireEvent.click(save);
             });
           });
-          afterList = { ...afterList, lists: afterList.lists + 1 };
+          // The list refresh and the access read it starts, drawn after the press.
+          afterList = {
+            ...afterList,
+            lists: afterList.lists + 1,
+            access: afterList.access + 1,
+          };
         } else {
           await pollList(harness);
           await waitFor(() => {
@@ -3189,9 +3313,7 @@ describe("Secrets page where the environment takes keys by name", () => {
         expect(
           asInput(within(editor).getByTestId("secret-editor-value")).value,
         ).toBe(TYPED_SECRET);
-        const after = followUps(harness, state);
-        expect(after.lists).toBe(afterList.lists);
-        expect(after.handovers).toBe(afterList.handovers);
+        expect(followUps(harness, state)).toEqual(afterList);
       },
     );
 
@@ -3845,6 +3967,67 @@ describe("Secrets page where the environment takes keys by name", () => {
       expect(document.activeElement).toBe(elsewhere);
     });
 
+    it("leaves focus on the page when a row's control was blurred on purpose and a refresh then removes that row", async () => {
+      const { harness, state } = mountSecretsPage({
+        source: personalPoolSource(),
+        secrets: [
+          makeSecret({ name: "KEY_A" }),
+          makeSecret({
+            secretId: SECRET_2_ID,
+            name: "KEY_B",
+            versionId: VERSION_2_ID,
+          }),
+        ],
+      });
+      const menu = within(await environmentRow("KEY_A")).getByTestId(
+        "secret-row-menu",
+      );
+      act(() => {
+        menu.focus();
+      });
+      expect(document.activeElement).toBe(menu);
+      act(() => {
+        menu.blur();
+      });
+      expect(document.activeElement).toBe(document.body);
+      await Promise.resolve();
+      state.secrets = [makeSecret({ name: "KEY_B", secretId: SECRET_2_ID })];
+
+      await pollList(harness);
+
+      await waitFor(() => {
+        expect(screen.queryByText("KEY_A")).toBeNull();
+      });
+      expect(document.activeElement).toBe(document.body);
+    });
+
+    it("moves focus on to Add secret when a refresh removes the row whose control still holds focus", async () => {
+      const { harness, state } = mountSecretsPage({
+        source: personalPoolSource(),
+        secrets: [
+          makeSecret({ name: "KEY_A" }),
+          makeSecret({
+            secretId: SECRET_2_ID,
+            name: "KEY_B",
+            versionId: VERSION_2_ID,
+          }),
+        ],
+      });
+      const menu = within(await environmentRow("KEY_A")).getByTestId(
+        "secret-row-menu",
+      );
+      act(() => {
+        menu.focus();
+      });
+      state.secrets = [makeSecret({ name: "KEY_B", secretId: SECRET_2_ID })];
+
+      await pollList(harness);
+
+      await waitFor(() => {
+        expect(document.activeElement).toBe(screen.getByTestId("secrets-add"));
+      });
+    });
+
     it("opens Add without taking focus when a refresh empties the list", async () => {
       const { harness, state } = mountOne([]);
       await environmentRow("API_KEY");
@@ -4369,7 +4552,7 @@ describe("Secrets page where the environment takes keys by name", () => {
         capabilities: { environmentSecretsEnabled: false },
       },
     ])("keeps the names list for $why", async ({ capabilities }) => {
-      mountSecretsPage({
+      const { harness } = mountSecretsPage({
         source: viewerSource(),
         capabilities: {
           environmentSecretsWrite: false,
@@ -4381,6 +4564,11 @@ describe("Secrets page where the environment takes keys by name", () => {
       });
 
       expect(await screen.findByRole("list", { name: "Secrets" })).toBeTruthy();
+      await waitFor(() => {
+        expect(capabilityReads(harness)).toBe(1);
+      });
+      await settled(harness);
+      await drawn();
       expect(screen.queryAllByTestId("secret-environment-row")).toHaveLength(0);
       expect(screen.queryByTestId("secrets-list")).toBeNull();
       expect(screen.queryByTestId("secrets-read-only")).toBeNull();
@@ -4742,6 +4930,35 @@ describe("Secrets page where the environment takes keys by name", () => {
       await settled(harness);
 
       expect(harness.paramsOf("environment.secrets.verify")).toEqual([]);
+    });
+
+    it("removes the version its preview names when the list advances to v2 over a cached versions read that still shows v1 current", async () => {
+      const user = userEvent.setup();
+      const { harness, state } = mountReleasedStaleEditor();
+      await screen.findByTestId("secret-row");
+      await settled(harness);
+      state.secrets = [
+        makeSecret({ name: "API_KEY", versionId: VERSION_2_ID }),
+      ];
+      await pollList(harness);
+      await settled(harness);
+
+      await user.click(screen.getByTestId("secret-row-remove"));
+      const dialog = await screen.findByTestId("confirm-destructive-dialog");
+      await waitFor(() => {
+        expect(dialog.textContent).toContain("Version 1.");
+      });
+      await user.click(within(dialog).getByTestId("confirm-action"));
+
+      await waitFor(() => {
+        expect(harness.paramsOf("environment.secrets.destroy")).toEqual([
+          {
+            environmentId: ENV,
+            secretId: SECRET_1_ID,
+            versionId: VERSION_1_ID,
+          },
+        ]);
+      });
     });
 
     it("sends no second capabilities read when a viewer is promoted and demoted again while the first is still held", async () => {

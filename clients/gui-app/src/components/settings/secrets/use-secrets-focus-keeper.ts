@@ -51,7 +51,8 @@ function focusTarget(
  * while the row is still there, else to "Add secret", else to the page
  * itself. It watches the page and the header's "Add secret", from whatever
  * among them already has focus when it starts. Only focus the page lost is
- * moved: focus the person put elsewhere, another tile included, stays there.
+ * moved: focus the person put elsewhere, another tile included, or dropped
+ * on nothing while the control still took it, stays there.
  * `region` takes focus last, so it has `tabIndex={-1}` while this runs.
  */
 export function useSecretsFocusKeeper(
@@ -98,6 +99,24 @@ export function useSecretsFocusKeeper(
     const onFocusIn = (event: FocusEvent): void => {
       hold(event.target instanceof Element ? event.target : null);
     };
+    // A control removed or disabled while focused may also report focus
+    // leaving it; once that settles, only a control that still takes focus
+    // was left by the person.
+    const onFocusOut = (event: FocusEvent): void => {
+      const left = held;
+      if (
+        left === null ||
+        event.target !== left.control ||
+        event.relatedTarget !== null
+      ) {
+        return;
+      }
+      queueMicrotask(() => {
+        const active = document.activeElement;
+        const nowhere = active === null || active === document.body;
+        if (held === left && nowhere && takesFocus(left.control)) held = null;
+      });
+    };
     observer.observe(root, {
       childList: true,
       subtree: true,
@@ -106,9 +125,11 @@ export function useSecretsFocusKeeper(
     });
     hold(document.activeElement);
     document.addEventListener("focusin", onFocusIn);
+    document.addEventListener("focusout", onFocusOut);
     return () => {
       observer.disconnect();
       document.removeEventListener("focusin", onFocusIn);
+      document.removeEventListener("focusout", onFocusOut);
     };
   }, [region, addSecret, enabled]);
 }
