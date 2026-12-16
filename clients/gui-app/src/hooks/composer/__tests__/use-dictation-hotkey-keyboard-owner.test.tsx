@@ -19,6 +19,7 @@ function DictationOwner(props: { readonly start: () => void }) {
 function OpenModelPicker() {
   usePickerLeaderScope({
     open: true,
+    controlsHidden: false,
     railEntries: [],
     onEntryChange: () => undefined,
     reasoning: null,

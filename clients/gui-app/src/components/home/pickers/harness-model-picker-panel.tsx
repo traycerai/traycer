@@ -1,5 +1,4 @@
 import { PickerPopoverContent } from "@/components/home/pickers/picker-popover";
-import { DraftSandboxPickerContext } from "@/components/composer/composer-staged-surface-key";
 import { useCoarsePointerOpenAutoFocus } from "@/hooks/ui/use-coarse-pointer-open-autofocus";
 import { useComposerFocusSurfaceId } from "@/components/home/composer/composer-focus-surface-context";
 import {
@@ -48,7 +47,6 @@ import type { HarnessModelRow } from "@/components/home/data/harness-model-searc
 import type { ProviderTerminalLoginSurface } from "@/lib/providers/provider-terminal-login-surface";
 import type { VirtuosoHandle } from "react-virtuoso";
 import {
-  use,
   useCallback,
   useRef,
   useState,
@@ -174,6 +172,7 @@ export interface HarnessModelPickerPanelBodyProps {
 }
 
 interface HarnessModelPickerPanelProps extends HarnessModelPickerPanelBodyProps {
+  readonly sandboxPicker: ReactNode;
   readonly trimmedQuery: string;
   readonly onKeyDown: (event: KeyboardEvent<HTMLElement>) => void;
   /**
@@ -198,12 +197,10 @@ const PICKER_BODY_HEIGHT =
 /** The picker's popover: the body in its Radix surface. */
 export function HarnessModelPickerPanel(props: HarnessModelPickerPanelProps) {
   const composerSurfaceId = useComposerFocusSurfaceId();
-  const sandboxPicker = props.closeFocusesComposer
-    ? use(DraftSandboxPickerContext)
-    : null;
   const { contentRef, onOpenAutoFocus: coarseOpenAutoFocus } =
     useCoarsePointerOpenAutoFocus();
   const {
+    sandboxPicker,
     trimmedQuery,
     onQueryChange,
     onKeyDown,

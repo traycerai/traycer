@@ -165,13 +165,29 @@ export function useDraftSandboxStart(input: DraftInput): {
       start(false);
   }, [choice, hasDraft, mode, offer, start, userId]);
 
-  if (offer === null) return { noteEdit, line: null, picker: null };
-  const dismiss = () =>
+  const dismiss = () => {
+    if (offer === null) return;
     setChoice({
       target: offer.stage.target,
       userId: offer.userId,
       mode: "manual",
     });
+  };
+  const turnOff =
+    automatic && userId !== null ? (
+      <Button
+        type="button"
+        variant="link"
+        size="inline-xs"
+        onClick={() => {
+          useSandboxShapeMemoryStore.getState().setAutoStart(userId, false);
+          dismiss();
+        }}
+      >
+        Turn off automatic startup
+      </Button>
+    ) : null;
+  if (offer === null) return { noteEdit, line: turnOff, picker: null };
   const cancel = () => {
     const current = readStagedSandbox(offer.surfaceKey);
     if (current !== offer.stage) return;
@@ -188,20 +204,6 @@ export function useDraftSandboxStart(input: DraftInput): {
       Start sandbox
     </Button>
   );
-  const turnOff = automatic ? (
-    <Button
-      type="button"
-      variant="link"
-      size="inline-xs"
-      onClick={() => {
-        useSandboxShapeMemoryStore.getState().setAutoStart(offer.userId, false);
-        dismiss();
-      }}
-    >
-      Turn off automatic startup
-    </Button>
-  ) : null;
-
   function controls(): ReactNode {
     if (offer === null) return null;
     if (offer.waiting)

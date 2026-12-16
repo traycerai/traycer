@@ -7,7 +7,7 @@ import {
   type StagedSandboxTarget,
 } from "@/stores/composer/staged-sandbox-store";
 import { useAuthStore } from "@/stores/auth/auth-store";
-import { cleanup, render, screen, within } from "@testing-library/react";
+import { act, cleanup, render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { useState } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -201,6 +201,27 @@ describe("Always start when I type", () => {
     await type();
     expect(run).not.toHaveBeenCalled();
     expect(screen.getByRole("button", { name: "Start once" })).toBeTruthy();
+  });
+
+  it("still turns off from the line after the stage is gone, with no offer and no start", async () => {
+    mount("draft-a", STAGED_NEW_TARGET, EMPTY);
+    await type();
+    await userEvent.click(
+      screen.getByRole("button", { name: "Always start when I type" }),
+    );
+    expect(run).toHaveBeenCalledTimes(1);
+
+    act(() => useStagedSandboxStore.getState().clear("draft-a"));
+    await userEvent.click(
+      line().getByRole("button", { name: "Turn off automatic startup" }),
+    );
+
+    expect(
+      useSandboxShapeMemoryStore.getState().autoStartByUser["user-a"],
+    ).toBe(false);
+    expect(run).toHaveBeenCalledTimes(1);
+    expect(screen.queryByRole("button", { name: "Start once" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Start sandbox" })).toBeNull();
   });
 
   it("spends its edit on a clear, so a later restore starts nothing", async () => {

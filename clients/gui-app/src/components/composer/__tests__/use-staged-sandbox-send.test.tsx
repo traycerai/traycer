@@ -3030,9 +3030,9 @@ describe("useStagedSandboxSend's preparation", () => {
 });
 
 describe("useStagedSandboxHandoff for a sandbox started from a draft", () => {
-  it("prepares the draft for the new host and clears the stage without resubmitting", () => {
-    const submit = vi.fn(() => true);
-    const prepareHandoff = vi.fn<(hostId: string) => void>();
+  const submit = vi.fn(() => true);
+
+  function stageDraftHandoff(): void {
     useStagedSandboxStore.getState().stage(SURFACE, STAGED_NEW_TARGET);
     useStagedSandboxStore.getState().report(SURFACE, {
       phase: "handoff",
@@ -3043,23 +3043,50 @@ describe("useStagedSandboxHandoff for a sandbox started from a draft", () => {
       openTerminal: false,
       failure: null,
     });
+  }
 
-    function DraftHandoff() {
-      useStagedSandboxHandoff({
-        surfaceKey: SURFACE,
-        resolvedHostId: NEW_HOST,
-        canSubmit: true,
-        submit,
-        prepareHandoff,
-        ownerId: "draft-1",
-        watchOwner: ownerGoneOnUnmount,
-      });
-      return null;
-    }
-    render(<DraftHandoff />);
+  function DraftHandoff(props: {
+    readonly prepareHandoff: (hostId: string) => void | boolean;
+  }) {
+    useStagedSandboxHandoff({
+      surfaceKey: SURFACE,
+      resolvedHostId: NEW_HOST,
+      canSubmit: true,
+      submit,
+      prepareHandoff: props.prepareHandoff,
+      ownerId: "draft-1",
+      watchOwner: ownerGoneOnUnmount,
+    });
+    return null;
+  }
+
+  beforeEach(() => {
+    submit.mockClear();
+  });
+
+  it("prepares the draft for the new host and clears the stage without resubmitting", () => {
+    const prepareHandoff = vi.fn<(hostId: string) => void>();
+    stageDraftHandoff();
+    render(<DraftHandoff prepareHandoff={prepareHandoff} />);
 
     expect(prepareHandoff).toHaveBeenCalledWith(NEW_HOST);
     expect(submit).not.toHaveBeenCalled();
     expect(readStagedSandbox(SURFACE)).toBeNull();
+  });
+
+  it("keeps the stage while preparing is refused, and clears it without resubmitting once an updated callback prepares", () => {
+    const refuse = vi.fn<(hostId: string) => boolean>(() => false);
+    const accept = vi.fn<(hostId: string) => boolean>(() => true);
+    stageDraftHandoff();
+    const view = render(<DraftHandoff prepareHandoff={refuse} />);
+
+    expect(refuse).toHaveBeenCalledWith(NEW_HOST);
+    expect(readStagedSandbox(SURFACE)?.phase).toBe("handoff");
+
+    view.rerender(<DraftHandoff prepareHandoff={accept} />);
+
+    expect(accept).toHaveBeenCalledWith(NEW_HOST);
+    expect(readStagedSandbox(SURFACE)).toBeNull();
+    expect(submit).not.toHaveBeenCalled();
   });
 });

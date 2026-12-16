@@ -1288,6 +1288,16 @@ function handoffLaunch(
   return { kind: "scope", scope: launchScope };
 }
 
+/** A modal prepares synchronously. A landing draft may still be binding its workspace. */
+function finishDraftPreparation(
+  surfaceKey: string,
+  stage: StagedSandbox,
+  prepared: boolean | void,
+): void {
+  if (prepared === false || readStagedSandbox(surfaceKey) !== stage) return;
+  useStagedSandboxStore.getState().clear(surfaceKey);
+}
+
 /** Record the surface's preparation for the new host while its stage still owns this lineage. */
 function recordHandoffPreparation(
   pass: HandoffPass,
@@ -1548,11 +1558,12 @@ export function useStagedSandboxHandoff(input: {
       return gate.release;
     }
     if (preparingDraft(current)) {
-      // A ready model is not permission to submit the editor. Only reset
-      // folders from the old host, then leave the normal Send in charge.
-      prepareHandoff(preparedHostId);
-      if (readStagedSandbox(surfaceKey) === current)
-        useStagedSandboxStore.getState().clear(surfaceKey);
+      // A draft start only prepares the workspace. Send remains explicit.
+      finishDraftPreparation(
+        surfaceKey,
+        current,
+        prepareHandoff(preparedHostId),
+      );
       return;
     }
     const retryAuthority = gate.retryAuthority;
