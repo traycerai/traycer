@@ -389,11 +389,31 @@ export const BROWSER_FIELD_READER_SOURCE = `(() => {
     return lines;
   };
   const plainSpacing = (value) => !value || value === "normal" || parseFloat(value) === 0;
+  // A line keeps its place under translations and positive scales. A
+  // rotation, a skew or a flip on the field or above it moves the line where
+  // the bounds cannot show, so the caret is not placed.
+  const axisAligned = (element) => {
+    for (let node = element; node; node = node.parentElement || node.getRootNode().host || null) {
+      const style = node.ownerDocument.defaultView.getComputedStyle(node);
+      if (style.rotate && style.rotate !== "none") return false;
+      if (style.scale && style.scale !== "none" && !style.scale.split(" ").every((part) => parseFloat(part) > 0)) return false;
+      if (!style.transform || style.transform === "none") continue;
+      const matrix = /^matrix\\(([^)]*)\\)$/.exec(style.transform);
+      if (!matrix) return false;
+      const [a, b, c, d] = matrix[1].split(",").map(Number);
+      if (b !== 0 || c !== 0 || !(a > 0) || !(d > 0)) return false;
+    }
+    return true;
+  };
   const textareaCaret = (element, bounds) => {
     const style = element.ownerDocument.defaultView.getComputedStyle(element);
     const height = parseFloat(style.lineHeight) || parseFloat(style.fontSize) * 1.2;
     const value = element.value, end = element.selectionEnd ?? 0;
-    const lineBox = (line) => ({ top: bounds.top + element.clientTop + parseFloat(style.paddingTop) + line * height - element.scrollTop, height });
+    // The line metrics are in the element's own units and the bounds as drawn,
+    // so they are scaled by the drawn height over the laid-out one.
+    const scale = bounds.height / element.offsetHeight;
+    if (!(scale > 0) || !Number.isFinite(scale) || !axisAligned(element)) return null;
+    const lineBox = (line) => ({ top: bounds.top + (element.clientTop + parseFloat(style.paddingTop) + line * height - element.scrollTop) * scale, height: height * scale });
     // Unwrapped, each line of the value is one line of the box.
     if ((attribute(element, "wrap") || "").toLowerCase() === "off" || style.whiteSpace === "pre") return lineBox(value.slice(0, end).split("\\n").length - 1);
     // Only the default wrapping is measured; any other cannot be placed.

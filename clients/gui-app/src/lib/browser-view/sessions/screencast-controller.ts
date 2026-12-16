@@ -1309,12 +1309,43 @@ export function createScreencastController(options: {
     if (changed) publishGrant();
   };
 
+  /**
+   * The one access check at the last place input leaves, so what was queued
+   * under full access (a wheel's animation frame, a swipe's last delta) is
+   * asked again when it goes. While access is limited only what ends input
+   * the page already has goes (`maySendWhileHeld`). When access is limited
+   * to navigation, navigation goes too, and so does a wheel that names no
+   * surface: it scrolls nothing and only takes control, as navigation does.
+   */
+  const accessAdmits = (input: ControllerInput): boolean =>
+    inputAccess === "all" ||
+    maySendWhileHeld(wireFrame(input)) ||
+    (inputAccess === "navigation" &&
+      (isNavigationFrame(input) ||
+        (input.kind === "pointer" &&
+          input.type === "wheel" &&
+          namesNoSurface(input))));
+
+  /**
+   * A native contact that travelled ends as cancelled while access is
+   * limited: its moves since access narrowed were withheld, and an end
+   * carries no point, so the page would take it as a tap where the contact
+   * last was.
+   */
+  const endWithheldContact = (input: ControllerInput): ControllerInput =>
+    inputAccess !== "all" &&
+    input.kind === "touch" &&
+    input.frame.type === "touchEnd" &&
+    input.contact.travelled
+      ? { ...input, frame: { ...input.frame, type: "touchCancel" } }
+      : input;
+
   const sendWireInput = (
     input: ControllerInput,
     channel: BrowserInputChannelLabel | null,
   ): void => {
-    if (inputAccess === "none" && !maySendWhileHeld(wireFrame(input))) return;
-    sendAllowedWireInput(input, channel);
+    if (!accessAdmits(input)) return;
+    sendAllowedWireInput(endWithheldContact(input), channel);
     if (endsFocusInput(input) && focusWindow?.kind === "open") {
       focusWindow = { kind: "owed" };
       probeFocus();
@@ -2937,7 +2968,9 @@ export function createScreencastController(options: {
     const field = canPasteNow() ? textField : null;
     const documentToken = field?.documentToken ?? null;
     const targetToken = field?.targetToken ?? null;
-    // The text goes where the caret is when it arrives, in the same field only.
+    // The text goes where the caret is when it arrives, in the same field
+    // only, and only while that field is known to have focus: input made
+    // while the clipboard was read may have moved it (`typingNamesNoField`).
     return (text) => {
       if (text === "") {
         toast.error("The clipboard is empty.");
@@ -2946,6 +2979,7 @@ export function createScreencastController(options: {
       if (
         targetToken === null ||
         !canPasteNow() ||
+        typingNamesNoField() ||
         textField?.documentToken !== documentToken ||
         textField.targetToken !== targetToken
       ) {

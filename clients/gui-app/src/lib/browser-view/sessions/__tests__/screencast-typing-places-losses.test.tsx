@@ -63,8 +63,9 @@ describe("an inert contact on either side of a lost tap", () => {
     expect(parsed.faults).toEqual([]);
     const reached = parsed.units.map((unit) => unit.identity);
     // Identified typing keeps its field whatever contacts surround it.
-    expect(reached).toContain("letter:k");
-    expect(reached).toContain("letter:m");
+    expect(
+      reached.filter((identity) => identity.startsWith("letter:")),
+    ).toEqual(["letter:k", "letter:m"]);
     // The tap was lost, and no contact that cannot tap restores typing.
     expect(
       parsed.units.filter((unit) => isPress(unit.input) && unit.focuses),

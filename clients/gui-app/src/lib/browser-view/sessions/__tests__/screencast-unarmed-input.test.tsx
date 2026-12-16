@@ -1534,15 +1534,21 @@ describe("an undecided key across the edge of navigation-only access", () => {
   }
 
   it.each(["under navigation", "after access returns"] as const)(
-    "sends nothing for the key and tells once when its keyup comes %s",
+    "sends nothing for the key and tells once when access narrows, with its keyup coming %s",
     (when) => {
       const mounted = armedDesktop();
       const { controller, imeInput, sent, fieldConflicts } = mounted;
 
       fireEvent.keyDown(imeInput, { key: "k", code: "KeyK" });
+      expect(told(fieldConflicts)).toBe(0);
       controller.setInputAccess("navigation");
-      if (when === "after access returns") controller.setInputAccess("all");
+      expect(told(fieldConflicts)).toBe(1);
+      if (when === "after access returns") {
+        controller.setInputAccess("all");
+        expect(told(fieldConflicts)).toBe(1);
+      }
       fireEvent.keyUp(imeInput, { key: "k", code: "KeyK" });
+      expect(told(fieldConflicts)).toBe(1);
       controller.setInputAccess("all");
 
       expect(keyFrames(sent)).toEqual([]);

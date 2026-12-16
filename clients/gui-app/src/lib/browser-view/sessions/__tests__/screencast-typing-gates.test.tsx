@@ -447,7 +447,15 @@ describe("held text shares the fate of the press it follows", () => {
       "a sample naming another field while the press is held keeps a $how m behind it: m goes after the press, and only y's own loss is told",
       ({ type }) => {
         const world = typedBehindATap(kind, type);
-        world.mounted.controller.noteTextField(fieldB({ sampleSeq: 900 }));
+        deliverSample(
+          world,
+          samplesFor(world, {
+            targetToken: "field-2",
+            text: "z",
+            selectionStart: 1,
+            selectionEnd: 1,
+          }),
+        );
         settle(world);
         const wire = wireOf(world);
         const pressed = wire.findLastIndex((frame) => frame.kind === "pointer");
@@ -590,14 +598,16 @@ describe("a pen during a hold on a phone that follows page focus", () => {
       readonly pointerId: number;
     },
   ): void {
+    const mask = at.button === 2 ? 2 : 1;
     const init = {
       pointerId: at.pointerId,
       pointerType: "pen",
       isPrimary: true,
       clientX: TAP.clientX + at.dx,
       clientY: TAP.clientY,
-      button: at.button,
-      buttons: phase === "up" ? 0 : 1 << at.button,
+      // A move changes no button, and the secondary button's mask is 2.
+      button: phase === "move" ? -1 : at.button,
+      buttons: phase === "up" ? 0 : mask,
       detail: 1,
     };
     if (phase === "down") fireEvent.pointerDown(mounted.overlay, init);
