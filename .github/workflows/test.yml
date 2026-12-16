@@ -1035,7 +1035,7 @@ jobs:
             /^protocol\/src\/persistence\/chat-transcript\/skeleton-resume\.ts$/ ||
             /^protocol\/src\/persistence\/epic\/(artifacts|chat-events|chat|checkpoint-manifests|connector-proposal|content-blocks|foundation|images)\.ts$/ ||
             /^protocol\/src\/persistence\/epic\/(markdown-revision|messages|open-harness-records|role-claims|schemas|senders|tui-agents)\.ts$/ ||
-            /^protocol\/src\/host\/agent\/gui\/(agent-runtime|chat-subscribe-connector-minors|message-delivery|open-harness-pre-mcp-app|open-harness-wire|subscribe-windowed|subscribe|unary-schemas)\.ts$/ ||
+            /^protocol\/src\/host\/agent\/gui\/(agent-runtime|chat-subscribe-connector-minors|chat-subscribe-held-records|message-delivery|open-harness-pre-mcp-app|open-harness-wire|subscribe-windowed|subscribe|unary-schemas)\.ts$/ ||
             /^protocol\/src\/host\/agent\/shared\.ts$/ ||
             /^protocol\/src\/host\/auto-mode\/contracts\.ts$/ ||
             /^protocol\/src\/host\/bot\/(colors|schemas)\.ts$/ ||
