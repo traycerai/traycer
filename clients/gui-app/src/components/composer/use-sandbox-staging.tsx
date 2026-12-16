@@ -70,13 +70,14 @@ import {
 import { useStageFallbackHostLine } from "@/hooks/sandboxes/use-stage-fallback-host-line";
 import { useSandboxCosts } from "@/hooks/sandboxes/use-sandbox-costs-query";
 import { useMaybeEpicStore } from "@/hooks/use-epic-store";
-import { useSampledNow } from "@/lib/relative-time";
+import { useSampledNowForDisplay } from "@/lib/relative-time";
 import { stagedSandboxName } from "@/lib/sandboxes/staged-sandbox-name";
 import { supersedeReturnedSandbox } from "@/lib/sandboxes/returned-sandbox";
 import { wakeSandboxOnPick } from "@/lib/sandboxes/sandbox-wake";
 import {
   SANDBOX_DEFAULT_IDLE_MINUTES,
   sandboxAwakeTodayMs,
+  sandboxPublicState,
   sandboxShapeAndCostLine,
   sandboxShapeLine,
   sandboxTodayCost,
@@ -537,7 +538,16 @@ export function useSandboxStaging(input: {
     "",
   );
   const costs = useSandboxCosts().data ?? null;
-  const now = useSampledNow();
+  // Only an awake, non-burst sandbox can accrue a local estimate.
+  const now = useSampledNowForDisplay(
+    reads &&
+      input.hosts.some((host) => {
+        const summary = host.sandbox?.summary;
+        return (
+          summary?.burst === false && sandboxPublicState(summary) === "awake"
+        );
+      }),
+  );
 
   const wakeHint = stageWakeHint(surface);
   const composer = useMemo<HostSwitcherComposerMode>(() => {

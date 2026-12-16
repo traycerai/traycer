@@ -1,3 +1,4 @@
+import { weakMapMemoize } from "reselect";
 import { useMemo } from "react";
 import {
   hostNotificationSenderContext,
@@ -9,7 +10,8 @@ import {
 } from "@/lib/epic-selectors";
 import { notificationChatOf } from "@/components/notifications/notification-chat";
 import {
-  useMergedNotificationRows,
+  useMergedNotificationSelector,
+  sameOrderedItems,
   type MergedNotificationRow,
 } from "@/stores/notifications/merged-notifications";
 
@@ -127,19 +129,27 @@ export function selectNeedsYouItems(
 ): ReadonlyArray<NeedsYouItem> {
   const items: NeedsYouItem[] = [];
   for (const row of rows) {
-    const reason = needsYouReasonOf(row);
-    if (reason === null) continue;
-    items.push({
-      row,
-      reason,
-      ask: ASK_BY_REASON[reason],
-      taskTitle: row.title,
-      agentTitle: agentTitleOf(row),
-      createdAt: row.createdAt,
-    });
+    const item = needsYouItem(row, agentTitleOf);
+    if (item !== null) items.push(item);
   }
   return items;
 }
+
+const needsYouItem = weakMapMemoize(function needsYouItem(
+  row: MergedNotificationRow,
+  agentTitleOf: (row: MergedNotificationRow) => string | null,
+): NeedsYouItem | null {
+  const reason = needsYouReasonOf(row);
+  if (reason === null) return null;
+  return {
+    row,
+    reason,
+    ask: ASK_BY_REASON[reason],
+    taskTitle: row.title,
+    agentTitle: agentTitleOf(row),
+    createdAt: row.createdAt,
+  };
+});
 
 /**
  * The item named as the app names its task and its chat, where this window
@@ -193,16 +203,61 @@ function itemChatName(
   return name === taskTitle ? null : name;
 }
 
+const NO_ITEMS: readonly NeedsYouItem[] = [];
+function filedChatTitle(row: MergedNotificationRow): string | null {
+  return row.filedChatTitle ?? null;
+}
+
+const filedItems = weakMapMemoize(
+  (rows: readonly MergedNotificationRow[]) =>
+    selectNeedsYouItems(rows, filedChatTitle),
+  { resultEqualityCheck: sameOrderedItems },
+);
+
+// Equal task groups must have the same first item. Key by that item so a
+// departed task leaves no permanent cache entry under its id.
+const priorGroups = new WeakMap<
+  NeedsYouItem,
+  WeakRef<readonly NeedsYouItem[]>
+>();
+const filedByEpic = weakMapMemoize((items: readonly NeedsYouItem[]) => {
+  const groups = new Map<string, readonly NeedsYouItem[]>();
+  for (const [epicId, group] of groupNeedsYouByEpic(items)) {
+    const previous = priorGroups.get(group[0])?.deref();
+    if (previous !== undefined && sameOrderedItems(previous, group)) {
+      groups.set(epicId, previous);
+    } else {
+      groups.set(epicId, group);
+      priorGroups.set(group[0], new WeakRef(group));
+    }
+  }
+  return groups;
+});
+
+type PromptScope = "all" | { readonly epicId: string } | null;
+
+// Bot summaries only need the prompt and its destination. Live titles are
+// subscribed to by the surfaces that actually display them.
+export function useFiledNeedsYouItems(
+  scope: PromptScope,
+): readonly NeedsYouItem[] {
+  return useMergedNotificationSelector((rows) => {
+    if (scope === null) return NO_ITEMS;
+    const items = filedItems(rows);
+    return scope === "all"
+      ? items
+      : (filedByEpic(items).get(scope.epicId) ?? NO_ITEMS);
+  });
+}
+
 /**
- * Every prompt waiting on the person, newest first (the merged feed's order).
+ * Live titles for the requested prompts, newest first. A null scope reads none.
  * One item per chat and kind: the host keys a prompt row per chat.
  */
-export function useNeedsYouItems(): ReadonlyArray<NeedsYouItem> {
-  const rows = useMergedNotificationRows();
-  const filed = useMemo(
-    () => selectNeedsYouItems(rows, (row) => row.filedChatTitle ?? null),
-    [rows],
-  );
+export function useNeedsYouItems(
+  scope: PromptScope,
+): ReadonlyArray<NeedsYouItem> {
+  const filed = useFiledNeedsYouItems(scope);
   const refs = useMemo(
     () =>
       filed.map((item) => ({

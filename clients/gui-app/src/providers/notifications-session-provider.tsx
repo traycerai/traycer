@@ -113,7 +113,7 @@ import type {
   HostNotificationsEntityRef,
 } from "@traycer/protocol/host/notifications/contracts";
 import {
-  useMergedNotificationsActions,
+  useNotificationReadActions,
   type MergedNotificationRow,
 } from "@/stores/notifications/merged-notifications";
 import { activationResultHandler } from "@/lib/notifications/notification-activation-result";
@@ -391,7 +391,7 @@ export function NotificationsSessionProvider(
     replicaFeed,
   } = useNotificationsFeedComposition(requestContextUserId);
   // The session body itself consumes the mode (through
-  // `useMergedNotificationsActions`), and a component cannot read a context it
+  // `useNotificationReadActions`), and a component cannot read a context it
   // renders. So the outer shell owns the negotiation and the provider, and the
   // body sits underneath it - taking the entry and client as props so the
   // transient stream client is built exactly once.
@@ -482,7 +482,7 @@ function NotificationsSessionBody(
   const showNotification = useNotificationShow();
   const notifies = useNotificationNotifies();
   const { activate } = useNotificationActivationWithNavigate(props.navigate);
-  const mergedActions = useMergedNotificationsActions();
+  const mergedActions = useNotificationReadActions();
   const windowsBridge = useWindowsBridge();
   const status = useAuthStore((state) => state.status);
   const userId = useAuthStore((state) => state.contextMetadata?.userId ?? null);

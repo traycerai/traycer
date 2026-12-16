@@ -502,6 +502,14 @@ export const UNKNOWN_FLEET_UPDATE_VIEW: FleetUpdateView = {
   errorCode: null,
 };
 
+// Only the live idle projection is independent of the observation time.
+// A stale idle observation below still carries its own last-seen timestamp.
+const IDLE_FLEET_UPDATE_VIEW: FleetUpdateView = {
+  ...UNKNOWN_FLEET_UPDATE_VIEW,
+  kind: "idle",
+  qualified: false,
+};
+
 export interface FleetUpdateViewInput {
   /** `null` when nothing has been observed for this host yet. */
   readonly observation: FleetUpdateObservation | null;
@@ -660,7 +668,7 @@ export function projectFleetUpdateView(
         lastObservedAtMs: observation.observedAtMs,
       };
     }
-    return { ...UNKNOWN_FLEET_UPDATE_VIEW, kind: "idle", qualified: false };
+    return IDLE_FLEET_UPDATE_VIEW;
   }
 
   if (operation.kind === "unavailable") {
