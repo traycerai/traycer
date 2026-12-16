@@ -112,6 +112,9 @@ type UsageSummaryResponse = ResponseOfMethod<
 const mocks = vi.hoisted(() => ({
   sandboxRows: [] as SandboxSummary[],
   sandboxListError: false,
+  sandboxListRetainsCachedData: false,
+  sandboxListFetching: false,
+  sandboxListStale: false,
   taskHosts: ["host-sbx-1"] as string[],
   endedTaskHosts: [] as string[],
   taskHostsDenied: false,
@@ -167,10 +170,14 @@ vi.mock("@/components/sandboxes/sandbox-usage-detail", () => ({
 
 vi.mock("@/hooks/sandboxes/use-sandbox-list-query", () => ({
   useSandboxList: () => ({
-    data: mocks.sandboxListError ? undefined : { sandboxes: mocks.sandboxRows },
+    data:
+      mocks.sandboxListError && !mocks.sandboxListRetainsCachedData
+        ? undefined
+        : { sandboxes: mocks.sandboxRows },
     isSuccess: !mocks.sandboxListError,
     isError: mocks.sandboxListError,
-    isFetching: false,
+    isFetching: mocks.sandboxListFetching,
+    isStale: mocks.sandboxListStale,
     dataUpdatedAt: 100,
   }),
   useSandboxReadsEnabled: () => true,
@@ -256,6 +263,9 @@ afterEach(() => {
   useAuthStore.setState({ status: "signed-out", contextMetadata: null });
   mocks.sandboxRows = [];
   mocks.sandboxListError = false;
+  mocks.sandboxListRetainsCachedData = false;
+  mocks.sandboxListFetching = false;
+  mocks.sandboxListStale = false;
   mocks.taskHosts = ["host-sbx-1"];
   mocks.endedTaskHosts = [];
   mocks.taskHostsDenied = false;
@@ -1695,6 +1705,128 @@ describe("<EpicUsageDialog />", () => {
       }
     },
   );
+
+  it.each([
+    {
+      label: "failed list retaining cached empty rows",
+      list: "failed" as const,
+      coverage: "unavailable" as const,
+      status: "Sandbox usage unavailable.",
+    },
+    {
+      label: "refetching list retaining cached empty rows",
+      list: "fetching" as const,
+      coverage: "partial" as const,
+      status: "Sandbox charges are still catching up.",
+    },
+    {
+      label: "stale list retaining cached empty rows",
+      list: "stale" as const,
+      coverage: "unavailable" as const,
+      status: "Sandbox usage unavailable.",
+    },
+  ])(
+    "does not infer an empty report-only task from a $label",
+    async ({ list, coverage, status }) => {
+      mocks.taskNavigation = false;
+      mocks.sandboxRows = [];
+      mocks.sandboxListError = list === "failed";
+      mocks.sandboxListRetainsCachedData = list === "failed";
+      mocks.sandboxListFetching = list === "fetching";
+      mocks.sandboxListStale = list === "stale";
+      renderDialog(usageSummaryResponse, () => ({
+        window: { fromAtMs: 0, toAtMs: 1 },
+        coverage,
+        sandboxes: [],
+      }));
+
+      const statusNode = await screen.findByText(status);
+      const summary = statusNode.closest("section");
+      if (summary === null) throw new Error("missing sandbox summary");
+      expect(
+        within(summary).queryByText("No sandbox usage in this period."),
+      ).toBeNull();
+      expect(
+        within(summary).queryByRole("heading", {
+          name: "Sandboxes · $0.00",
+        }),
+      ).toBeNull();
+    },
+  );
+
+  it("keeps a report-only task loading with an empty list until a partial charge report arrives", async () => {
+    mocks.taskNavigation = false;
+    mocks.sandboxRows = [];
+    const pending = Promise.withResolvers<SandboxUsageResponse>();
+    const handler = vi.fn(() => pending.promise);
+    renderDialog(usageSummaryResponse, handler);
+    await waitFor(() => expect(handler).toHaveBeenCalledTimes(1));
+    expect(await screen.findByText("Loading sandbox usage…")).toBeDefined();
+    expect(screen.queryByText("No sandbox usage in this period.")).toBeNull();
+
+    await act(async () => {
+      pending.resolve({
+        window: { fromAtMs: 0, toAtMs: 1 },
+        coverage: "partial",
+        sandboxes: [
+          {
+            sandboxId: "destroyed-sandbox",
+            settledAmountMc: 1250,
+            awakeMinutes: 35,
+            suspendedMinutes: 8,
+            lifetimeAwakeMinutes: 900,
+            days: [],
+          },
+        ],
+      });
+      await pending.promise;
+    });
+
+    const heading = await screen.findByRole("heading", {
+      name: "Sandboxes · $1.25",
+    });
+    const summary = heading.closest("section");
+    if (summary === null) throw new Error("missing sandbox summary");
+    expect(
+      within(summary).getByText("Sandbox charges are still catching up."),
+    ).toBeDefined();
+    expect(
+      within(summary).queryByText("No sandbox usage in this period."),
+    ).toBeNull();
+  });
+
+  it("withholds a report-only task charge when its endpoint becomes unavailable", async () => {
+    mocks.taskNavigation = false;
+    mocks.sandboxRows = [];
+    mocks.sandboxListError = false;
+    mocks.sandboxListFetching = false;
+    mocks.sandboxListStale = false;
+    const handler = vi.fn((): SandboxUsageResponse => ({
+      window: { fromAtMs: 0, toAtMs: 1 },
+      coverage: "complete",
+      sandboxes: [
+        {
+          sandboxId: "destroyed-sandbox",
+          settledAmountMc: 1250,
+          awakeMinutes: 35,
+          suspendedMinutes: 8,
+          lifetimeAwakeMinutes: 900,
+          days: [],
+        },
+      ],
+    }));
+    const { rerender } = renderDialog(usageSummaryResponse, handler);
+    await screen.findByRole("heading", { name: "Sandboxes · $1.25" });
+
+    mocks.endpointAvailable = false;
+    act(() => rerender());
+
+    await screen.findByText("Sandbox usage unavailable.");
+    expect(
+      screen.queryByRole("heading", { name: "Sandboxes · $1.25" }),
+    ).toBeNull();
+    expect(screen.queryByText("No sandbox usage in this period.")).toBeNull();
+  });
 
   it("shows an empty report-only task state after a failed report with an empty account list", async () => {
     mocks.taskNavigation = false;
