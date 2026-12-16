@@ -442,8 +442,31 @@ describe("DesktopStateStore writes", () => {
 });
 
 describe("a window's projection through main to disk", () => {
-  it.each(["before", "during"])(
-    "keeps an unapplied edit %s a drain before its newer replacement",
+  it("keeps the shared timer after a failed write", async () => {
+    const store = new DesktopStateStore({ filePath, logger });
+    await store.load();
+    const windows = new PerWindowState(store);
+    const projection = createDesktopPerWindowProjectionBridge({
+      update: (patch) => windows.update("window-a", patch),
+      requestWrite: () => windows.requestWrite("window-a"),
+    });
+    faults.tempOpenFailures = 1;
+    const first = projection.update({ activeTabId: "tab-a" });
+    const other = windows.update("window-b", { activeTabId: "tab-b" });
+    const sent = projection.flushForSend?.() ?? projection.flush();
+    const firstBatch = Promise.allSettled([first, other]);
+    await afterBatch(firstBatch);
+    await vi.advanceTimersByTimeAsync(0);
+    const later = windows.update("window-b", { activeTabId: "tab-c" });
+    await vi.advanceTimersByTimeAsync(WRITE_BATCH_MS);
+    await store.flush();
+    await Promise.all([sent, later]);
+    projection.dispose();
+    expect(faults.tempOpens).toBe(2);
+  });
+
+  it.each(["before", "during", "with late reply", "after replacement reply"])(
+    "keeps the newer draft when the first edit goes unacknowledged (%s)",
     async (when) => {
       const store = new DesktopStateStore({ filePath, logger });
       await store.load();
@@ -451,12 +474,11 @@ describe("a window's projection through main to disk", () => {
       await afterBatch(
         windows.update("window-a", { landingDrafts: [draft("a")] }),
       );
+      const refused = Promise.withResolvers<undefined>();
       let registered = false;
       const projection = createDesktopPerWindowProjectionBridge({
         update: (patch) =>
-          registered
-            ? windows.update("window-a", patch)
-            : Promise.resolve(undefined),
+          registered ? windows.update("window-a", patch) : refused.promise,
       });
       const edit = (lastTouchedAt: number) =>
         projection.update({
@@ -470,6 +492,7 @@ describe("a window's projection through main to disk", () => {
             },
           ],
         });
+      if (when === "before" || when === "during") refused.resolve(undefined);
       if (when === "before")
         await expect(edit(1)).rejects.toThrow("main did not apply");
       registered = true;
@@ -481,10 +504,20 @@ describe("a window's projection through main to disk", () => {
         await expect(edit(1)).rejects.toThrow("main did not apply");
         registered = true;
       }
+      let late: Promise<void> | undefined;
+      if (when === "with late reply" || when === "after replacement reply") {
+        registered = false;
+        late = expect(edit(1)).rejects.toThrow("main did not apply");
+        await Promise.resolve();
+        registered = true;
+      }
       const replacement = edit(2);
       await neutral;
       await vi.advanceTimersByTimeAsync(0);
+      if (when === "with late reply") refused.resolve(undefined);
       await afterBatch(replacement);
+      if (when === "after replacement reply") refused.resolve(undefined);
+      await late;
       await afterBatch(drain);
       projection.dispose();
       const reopened = new DesktopStateStore({ filePath, logger });

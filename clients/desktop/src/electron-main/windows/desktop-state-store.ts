@@ -2043,6 +2043,8 @@ export class DesktopStateStore {
       },
       (err: unknown) => {
         this.dirty = true;
+        // The pending payload still includes every participant in the failed write.
+        this.keepBatchTimer = true;
         this.unreadable =
           err instanceof DesktopStateFileUnreadableError ? err : null;
         if (this.retryAttempt === 0) {

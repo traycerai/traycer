@@ -73,7 +73,7 @@ export function createDesktopPerWindowProjectionBridge(
       send: number;
       admission: number | null;
       landing: boolean;
-      unapplied: boolean;
+      saved: boolean;
     }
   >();
   /**
@@ -84,6 +84,13 @@ export function createDesktopPerWindowProjectionBridge(
   let unwrittenSend: number | null = null;
   const inFlight = new Set<Promise<void>>();
 
+  // Another drain can take an unapplied value out of owed to retry it.
+  // Drains that were waiting on the same projection need that result too.
+  const waitingDrains = new Set<{
+    admission: number | null;
+    retries: Promise<void>[];
+  }>();
+
   const send = (patch: DesktopPerWindowStatePatch): Promise<void> => {
     sendCount += 1;
     const sent = sendCount;
@@ -93,19 +100,33 @@ export function createDesktopPerWindowProjectionBridge(
         send: sent,
         admission: patch.landingAdmissionId ?? null,
         landing: isLandingValue(value),
-        unapplied: false,
+        saved: false,
       });
     }
-    const settle = (): void => {
+    const settle = (saved: boolean): void => {
+      // A drain can receive the outcome of a later ordered edit first.
+      // Keep the saved suffix until the earlier operations have settled,
+      // so a retry never writes an older value over a newer one.
+      let earlierPending = false;
       for (const [id, entry] of owed) {
-        if (entry.send === sent) owed.delete(id);
+        const ordered = "patch" in entry.value;
+        if (entry.send === sent) {
+          if (!saved || !ordered) {
+            owed.delete(id);
+            continue;
+          }
+          entry.saved = true;
+        }
+        if (!ordered) continue;
+        if (!entry.saved) earlierPending = true;
+        else if (!earlierPending || waitingDrains.size === 0) owed.delete(id);
       }
     };
     const retainConfirmation = (error: unknown): never => {
       // Ordinary changes may already be applied in main. Replaying them
       // could undo a later change, but a confirmation can safely be sent
       // again even if the failure happened before main received it.
-      settle();
+      settle(false);
       if (
         confirmations !== undefined &&
         confirmations.length > 0 &&
@@ -120,7 +141,7 @@ export function createDesktopPerWindowProjectionBridge(
           send: sent,
           admission: patch.landingAdmissionId ?? null,
           landing: true,
-          unapplied: true,
+          saved: false,
         });
       }
       unwrittenSend = Math.max(unwrittenSend ?? 0, sent);
@@ -130,11 +151,8 @@ export function createDesktopPerWindowProjectionBridge(
       ({ kind }) => kind === "confirm-recovery",
     );
     const attempt = target.update(patch).then((acknowledgement) => {
-      if (!acknowledgement) {
-        for (const entry of owed.values())
-          if (entry.send === sent) entry.unapplied = true;
+      if (!acknowledgement)
         throw new Error("main did not apply the projection");
-      }
       // Even a landing refusal acknowledges the neutral part of the patch.
       // The admission and refusal checks below still reject the current draft.
       lastSaved = Math.max(lastSaved, sent);
@@ -143,14 +161,14 @@ export function createDesktopPerWindowProjectionBridge(
         "landingRejected" in acknowledgement &&
         acknowledgement.landingRejected === true
       ) {
-        settle();
+        settle(false);
         if ((patch.landingAdmissionId ?? null) === landingAdmission) {
           refusalVersion += 1;
           unresolvedRefusal = sent;
         }
         throw new Error("main refused the landing projection");
       }
-      settle();
+      settle(true);
       if (
         (patch.landingAdmissionId ?? null) === landingAdmission &&
         unresolvedRefusal !== null &&
@@ -187,33 +205,15 @@ export function createDesktopPerWindowProjectionBridge(
   const receipts = (reason: Drain) =>
     reason === "batch" ? [...inFlight, ...settling] : inFlight;
 
-  // Another drain can take an unapplied value out of owed to retry it.
-  // Drains that were waiting on the same projection need that result too.
-  const waitingDrains = new Set<{
-    admission: number | null;
-    retries: Promise<void>[];
-  }>();
-
-  // Draft operations are ordered. When an older operation was never
-  // applied, replay the outstanding sequence together as in a normal flush.
-  // Waiting on just the newer operation would leave the older one to run last.
-  const hasOverlappingEdits = (through: number): boolean => {
-    let earlier = false;
-    for (const entry of owed.values()) {
-      if (!("patch" in entry.value)) continue;
-      if (earlier && entry.send > through) return true;
-      if (entry.unapplied) earlier = true;
-    }
-    return false;
-  };
-
   const retryOwed = (
     through: number,
     admission: number | null,
     requestWrite: () => void,
   ): Promise<void> | null => {
     if (owed.size === 0 && unwrittenSend === null) return null;
-    const ordered = hasOverlappingEdits(through);
+    const ordered = [...owed.values()].some(
+      (entry) => entry.send <= through && "patch" in entry.value,
+    );
     const entries = [...owed.entries()].filter(
       ([, entry]) =>
         (entry.send <= through || (ordered && "patch" in entry.value)) &&
@@ -267,11 +267,7 @@ export function createDesktopPerWindowProjectionBridge(
     try {
       await Promise.all(receipts(reason));
       // Join one later batch without chasing an unbounded stream of typing.
-      if (
-        sendCount !== through &&
-        retries.length === 0 &&
-        !hasOverlappingEdits(through)
-      ) {
+      if (sendCount !== through && retries.length === 0) {
         through = sendCount;
         await Promise.all(inFlight);
       }
