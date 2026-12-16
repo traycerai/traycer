@@ -1,3 +1,5 @@
+import { sandboxCapacityWait } from "@traycer-clients/shared/host-client/sandbox-control";
+import { SandboxCapacityWait } from "@/components/hosts/sandbox-capacity-wait";
 import { useState, type ReactNode } from "react";
 import { MoreHorizontal } from "lucide-react";
 import { useNavigate } from "@tanstack/react-router";
@@ -139,23 +141,11 @@ export function SandboxRowActions(props: SandboxRowActionsProps): ReactNode {
   );
 }
 
-function SandboxLifecycleRowActions(
-  props: SandboxRowActionsProps & { readonly settingsFailure: boolean },
-): ReactNode {
-  const { summary, configuration } = props;
-  const chooseAnother = useChooseAnotherHost();
-  const verb = useSandboxVerb(summary.id);
-  const destroy = useSandboxDestroy(summary);
-  const operation = useSandboxOperation(summary.id);
-  const pendingVerb = operation?.kind === "pending" ? operation.verb : null;
-  const patch = useSandboxPatch(summary.id);
-  const repair = useSandboxRepairGuestConfigurationOnHost(summary.hostId);
-  const repairGuestSetup = useSandboxRepairGuestSetupOnHost(summary.hostId);
-  const applyingOperation = useSandboxSettingsOperation(summary.hostId);
-  const openLink = useOpenLink();
-  const runnerHost = useRunnerHost();
-  const openOnLanding = useOpenSandboxOnLanding();
-  const openAutomationTerminal = useOpenAutomationTerminal({
+function useRowAutomationTerminal(
+  summary: SandboxSummary,
+  configuration: SandboxPageConfiguration,
+) {
+  return useOpenAutomationTerminal({
     existing: {
       hostId: summary.hostId,
       sandboxId: summary.id,
@@ -166,6 +156,28 @@ function SandboxLifecycleRowActions(
         ? summary.environmentId
         : null,
   });
+}
+
+function SandboxLifecycleRowActions(
+  props: SandboxRowActionsProps & { readonly settingsFailure: boolean },
+): ReactNode {
+  const { summary, configuration } = props;
+  const chooseAnother = useChooseAnotherHost();
+  const verb = useSandboxVerb(summary);
+  const destroy = useSandboxDestroy(summary);
+  const operation = useSandboxOperation(summary.id);
+  const pendingVerb = operation?.kind === "pending" ? operation.verb : null;
+  const patch = useSandboxPatch(summary.id);
+  const repair = useSandboxRepairGuestConfigurationOnHost(summary.hostId);
+  const repairGuestSetup = useSandboxRepairGuestSetupOnHost(summary.hostId);
+  const applyingOperation = useSandboxSettingsOperation(summary.hostId);
+  const openLink = useOpenLink();
+  const runnerHost = useRunnerHost();
+  const openOnLanding = useOpenSandboxOnLanding();
+  const openAutomationTerminal = useRowAutomationTerminal(
+    summary,
+    configuration,
+  );
   const now = useSampledNow();
   const actions = sandboxRowActions({
     summary,
@@ -278,14 +290,18 @@ function SandboxLifecycleRowActions(
           {giveAnother}
         </Button>
       )}
-      <SandboxRowPrimaryAction
-        primary={primary}
-        pendingVerb={pendingVerb}
-        busy={busy}
-        resumeOffered={offered("resume")}
-        dialogOpen={dialog !== null}
-        run={run}
-      />
+      {sandboxCapacityWait(summary) !== null ? (
+        <SandboxCapacityWait summary={summary} />
+      ) : (
+        <SandboxRowPrimaryAction
+          primary={primary}
+          pendingVerb={pendingVerb}
+          busy={busy}
+          resumeOffered={offered("resume")}
+          dialogOpen={dialog !== null}
+          run={run}
+        />
+      )}
       {inlineActions.map((action) => (
         <Button
           key={action}
@@ -326,7 +342,9 @@ function SandboxLifecycleRowActions(
         sandboxId={summary.id}
         name={summary.displayName}
         configuration={props.credits ?? undefined}
-        operation={shownOperation}
+        operation={
+          sandboxCapacityWait(summary) === null ? shownOperation : null
+        }
         busy={busy}
         onRetry={(pressed) => {
           if (pressed === "destroy")

@@ -12,7 +12,7 @@ import { useAuthStore } from "@/stores/auth/auth-store";
 
 interface PoolSandboxStart {
   readonly accepted: SandboxCreateAccepted;
-  readonly directory: HostDirectoryService;
+  readonly directory: Pick<HostDirectoryService, "findById" | "onChange">;
   readonly current: () => boolean;
   readonly openTransport: (
     hostId: string,
@@ -50,12 +50,11 @@ export async function finishPoolSandboxStart(
   const { accepted, directory, current } = input;
   const { hostId, sandbox } = accepted;
   const budgetMs = Math.max(WAKE_TIMEOUT_MS, sandbox.wakeBudgetMs ?? 0);
-  const expiresAt = Date.now() + budgetMs;
+  let expiresAt = Date.now() + budgetMs;
   const failure = Promise.withResolvers<() => void>();
-  const timer = window.setTimeout(
-    () => failure.resolve(toastWakeFailed),
-    budgetMs,
-  );
+  const startTimer = () =>
+    window.setTimeout(() => failure.resolve(toastWakeFailed), budgetMs);
+  let timer = startTimer();
   const signInEnded = watch<"sign-in-ended">(
     () => (current() ? null : "sign-in-ended"),
     useAuthStore.subscribe,
@@ -65,12 +64,14 @@ export async function finishPoolSandboxStart(
     // A repeated create can return a sleeping sandbox. Wake it before
     // waiting for a route, since a sleeping sandbox can have none.
     let wakeRequested = false;
+    let wakePending = false;
+    let recheckRoute = (): void => undefined;
     const listed = watch<"dialable">(
       () => {
         const entry = directory.findById(hostId);
         if (entry === null) return null;
         if (!wakeRequested && !ready(hostId)) {
-          wakeRequested = wakeSandboxOnPickWithNotice(
+          const wake = wakeSandboxOnPickWithNotice(
             entry,
             sandbox,
             (show) => {
@@ -78,10 +79,30 @@ export async function finishPoolSandboxStart(
             },
             current,
           );
+          wakeRequested = wake !== null;
+          if (wake !== null && sandbox.capacityWaitSupported === true) {
+            // The wake owns the queue and launch budgets. Only start timing
+            // the connection once it confirms the sandbox is awake.
+            wakePending = true;
+            clearTimeout(timer);
+            expiresAt = Infinity;
+            void wake.then((outcome) => {
+              if (!current() || outcome?.kind !== "awake") {
+                failure.resolve(() => undefined);
+                return;
+              }
+              wakePending = false;
+              timer = startTimer();
+              recheckRoute();
+            });
+          }
         }
-        return dialableHostEndpoint(entry) === null ? null : "dialable";
+        return wakePending || dialableHostEndpoint(entry) === null
+          ? null
+          : "dialable";
       },
       (check) => {
+        recheckRoute = check;
         const subscription = directory.onChange(check);
         return () => subscription.dispose();
       },

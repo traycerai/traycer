@@ -1,3 +1,4 @@
+import { SandboxCapacityWait } from "@/components/hosts/sandbox-capacity-wait";
 import type { ReactNode } from "react";
 import { toast } from "sonner";
 import {
@@ -225,6 +226,7 @@ function SandboxDetailsSections(props: {
         data-testid="sandbox-details-status"
       >
         <h3 className="text-ui-sm font-medium">Status</h3>
+        <SandboxCapacityWait summary={summary} actionOnly />
         <dl className="grid grid-cols-[auto_1fr] gap-x-3 gap-y-1 text-ui-xs">
           {entry.status.map((row) => (
             <div key={row.label} className="contents">
