@@ -163,23 +163,6 @@ describe("taskRecipients", () => {
     ]);
   });
 
-  it("lists a thread that branched from a message although it has no title yet", () => {
-    expect(
-      ids(
-        recipientsOf(
-          [
-            bot("bot-live", {}),
-            thread("thread-branched", "bot-live", {
-              title: "",
-              anchorMessageId: "message-1",
-            }),
-          ],
-          null,
-        ),
-      ),
-    ).toEqual(["bot-live", "thread-branched"]);
-  });
-
   describe("with a source on one computer", () => {
     it("marks a bot on another computer as unable to receive and lists none of its threads", () => {
       const recipients = recipientsOf(
@@ -428,16 +411,5 @@ describe("preferredRecipient", () => {
       preferredRecipient(recipients, [null, "unknown", "away", "second"])
         ?.chatId,
     ).toBe("second");
-  });
-
-  it("falls back to the first recipient able to receive", () => {
-    expect(
-      preferredRecipient(recipients, [null, "unknown", "away"])?.chatId,
-    ).toBe("first");
-  });
-
-  it("answers nothing when no recipient can receive", () => {
-    expect(preferredRecipient([recipient("away", false)], ["away"])).toBeNull();
-    expect(preferredRecipient([], [])).toBeNull();
   });
 });

@@ -161,6 +161,29 @@ describe("taskBotMentionEntries bots", () => {
     );
   });
 
+  // Send to offers only the bots whose message box the person can write in;
+  // the @ menu mentions any bot, so it must not read the same list.
+  it("lists a teammate's bot, and its threads, though the person cannot write in it", () => {
+    const teammates = chat("bot-t", "Teammate's", {
+      chatKind: "bot",
+      createdAt: 9,
+      ownedByViewer: false,
+    });
+    const teammatesThread = chat("thread-t", "Their thread", {
+      chatKind: "thread",
+      threadOf: "bot-t",
+      ownedByViewer: false,
+    });
+
+    expect(botIds([ALPHA, teammates, teammatesThread], null)).toEqual([
+      "bot-a",
+      "bot-t",
+    ]);
+    expect(threadIds([ALPHA, teammates, teammatesThread], null)).toEqual([
+      "thread-t",
+    ]);
+  });
+
   it("does not list a chat whose role rests on a parent the task has not shown", () => {
     const adopted = chat("adopted", "Adopted", { parentId: "not-arrived" });
     expect(botIds([ALPHA, adopted], null)).toEqual(["bot-a"]);

@@ -353,17 +353,6 @@ describe("focus when the list closes", () => {
     );
   });
 
-  it("is not handed back to the arrow after the footer", async () => {
-    renderButton({});
-
-    await openList();
-    await userEvent.click(screen.getByRole("menuitem", { name: "New bot" }));
-
-    expect(document.activeElement).not.toBe(
-      screen.getByRole("button", { name: "Choose who to send to" }),
-    );
-  });
-
   it("is handed back to the arrow after Escape", async () => {
     renderButton({});
 

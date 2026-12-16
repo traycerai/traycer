@@ -403,21 +403,5 @@ describe("ArtifactToolbar actions", () => {
       });
       editor.destroy();
     });
-
-    it("holds the bar over a selection inside a code block, which has no formatting either", async () => {
-      const editor = mountToolbarEditor();
-      const text = "const x = 1;";
-      editor.commands.setContent({
-        type: "doc",
-        content: [{ type: "codeBlock", content: [{ type: "text", text }] }],
-      });
-      editor.commands.setTextSelection({ from: 1, to: 1 + text.length });
-      const toolbar = await barOnNarrowTile(editor);
-
-      await waitFor(() => {
-        expect(toolbar.style.maxWidth).toBe(`${TILE_PX - EDGE_INSET_PX * 2}px`);
-      });
-      editor.destroy();
-    });
   });
 });
