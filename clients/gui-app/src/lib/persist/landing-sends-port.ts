@@ -144,13 +144,21 @@ export function installDesktopLandingSends(next: LandingSendsBridge): void {
     if (receipt !== undefined)
       importDesktopLandingDraftRetirement(id, receipt, null);
   }
-  const retirement = callLandingRetirement({ kind: "retirement-view" });
-  if (retirement.kind === "retirement-view")
-    hearRetirements(retirement.snapshot);
   next.onChange((view) => {
     if (bridge === next) hearView(view, false);
   });
-  readLandingSendsView();
+  const initial = callLandingRetirement({ kind: "retirement-view" });
+  if (initial.kind === "retirement-view") {
+    hearRetirements(initial.snapshot);
+    if (initial.deliveries !== undefined) {
+      hearView(initial.deliveries, true);
+      return;
+    }
+  }
+  // Losing the retirement reply must not prevent independent delivery
+  // reconciliation. A received null delivery view above is authoritative.
+  const list = callLandingRetirement({ kind: "list" });
+  hearView(list.kind === "listed" ? list.view : null, true);
 }
 
 /** Whether this window keeps its landing Sends in main (the desktop). */
@@ -271,6 +279,19 @@ export function desktopLandingDraftAdmission(
   const answer = callLandingRetirement({ kind: "check-draft", draftId });
   if (answer.kind !== "draft-checked") return "unavailable";
   return answer.delivered ? "retired" : "allowed";
+}
+
+/** One main turn for a synchronous group of reads. Never carry this
+ * answer across a wait, a store write, or into publication. A null batch
+ * leaves the caller on its single-row path. */
+export function desktopAllowedDraftIds(
+  ids: string[],
+): ReadonlySet<string> | null {
+  if (bridge === null || ids.length < 2) return null;
+  const reply = callLandingRetirement({ kind: "check-drafts", draftIds: ids });
+  // A missing batch falls back to independent checks. A successful empty
+  // set rejects every row, even if a later read would give another answer.
+  return reply.kind === "drafts-checked" ? new Set(reply.allowedIds) : null;
 }
 
 export function admitDesktopDraftPublication(
@@ -733,11 +754,6 @@ export function recordDesktopDraftDeliveries(
 
 function heard(response: LandingSendsResponse): void {
   if ("view" in response) hearView(response.view, false);
-}
-
-function readLandingSendsView(): void {
-  const answer = callLandingRetirement({ kind: "list" });
-  hearView(answer.kind === "listed" ? answer.view : null, true);
 }
 
 /**

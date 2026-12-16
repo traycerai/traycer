@@ -26,10 +26,6 @@ import {
   userRow,
 } from "./chat-messages-old-history-helpers";
 
-vi.mock("@/hooks/pr/use-owner-pr-references", () => ({
-  useOwnerPrItems: () => [],
-}));
-
 /**
  * The turn rail in a bot's bubble view, through the real list: its entries are
  * the person's messages the view draws.

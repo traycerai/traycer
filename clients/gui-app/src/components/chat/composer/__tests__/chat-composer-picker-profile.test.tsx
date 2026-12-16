@@ -10,7 +10,9 @@ import type { ReactNode } from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { NO_PROVIDER_FALLBACK } from "@/components/chat/fallback/fallback-state";
-import { ChatComposer } from "../chat-composer";
+import { ChatComposer, type ChatComposerProps } from "../chat-composer";
+import type { UseComposerPickerItemsParams } from "../picker/use-composer-picker-items";
+import type { ComposerPickerStore } from "../picker/composer-picker-store";
 import { MISSING_PROFILE_MESSAGE } from "@traycer-clients/shared/host-transport/profile-lifecycle-rejection";
 import type { ProviderReauthReason } from "../use-provider-reauth-gate";
 
@@ -26,8 +28,9 @@ import type { ProviderReauthReason } from "../use-provider-reauth-gate";
  * `useComposerPickerItems({...})` call - over a real reactive toolbar store, and
  * records what that call received.
  *
- * Stand-ins, all unrelated to the profile path: the picker hook (it is the
- * capture point), the host/tab/epic/draft/gate hooks and every child surface.
+ * The real picker hook and slash-command transformation run against a stable
+ * loaded catalog result. The remaining stand-ins are unrelated host/tab/epic/
+ * draft/gate hooks and child surfaces.
  */
 
 const captured = vi.hoisted(() => ({
@@ -35,6 +38,26 @@ const captured = vi.hoisted(() => ({
   publishRouting: (_routing: "policy" | "hold" | null): void => undefined,
   policyEnabled: null as boolean | null,
   sent: vi.fn(),
+  pickerStore: null as ComposerPickerStore | null,
+  commandsQuery: {
+    data: {
+      harnessId: "claude",
+      commands: [
+        {
+          harnessId: "claude",
+          name: "plan",
+          description: "Plan something",
+          argumentHint: null,
+          kind: "slash-command",
+          metadata: {},
+        },
+      ],
+    },
+    isPending: false,
+    isFetching: false,
+    error: null,
+    refetch: () => Promise.resolve(undefined),
+  },
   calls: [] as Array<{
     readonly harnessId: string;
     readonly profileId: string | null;
@@ -62,19 +85,38 @@ vi.mock("@/hooks/sandboxes/use-sandbox-agent-gate", () => ({
   }),
 }));
 
-vi.mock("../picker/use-composer-picker-items", () => ({
-  useComposerPickerItems: (params: {
-    readonly harnessId: string;
-    readonly profileId: string | null;
-    readonly isActive: boolean;
-  }) => {
-    captured.calls.push({
-      harnessId: params.harnessId,
-      profileId: params.profileId,
-      isActive: params.isActive,
-    });
-  },
+vi.mock("../picker/use-mention-items", () => ({
+  useMentionItems: () => undefined,
 }));
+
+vi.mock(
+  "@/hooks/harnesses/use-gui-harness-catalog",
+  async (importOriginal) => ({
+    ...(await importOriginal<
+      typeof import("@/hooks/harnesses/use-gui-harness-catalog")
+    >()),
+    useGuiHarnessCommandsQuery: () => captured.commandsQuery,
+  }),
+);
+
+vi.mock("../picker/use-composer-picker-items", async (importOriginal) => {
+  const actual =
+    await importOriginal<
+      typeof import("../picker/use-composer-picker-items")
+    >();
+  return {
+    ...actual,
+    useComposerPickerItems: (params: UseComposerPickerItemsParams) => {
+      captured.pickerStore = params.pickerStore;
+      captured.calls.push({
+        harnessId: params.harnessId,
+        profileId: params.profileId,
+        isActive: params.isActive,
+      });
+      actual.useComposerPickerItems(params);
+    },
+  };
+});
 
 vi.mock("@/components/home/hooks/use-composer-toolbar-store", async () => {
   const { createComposerToolbarStore } =
@@ -347,12 +389,15 @@ afterEach(() => {
   captured.reason = null;
   captured.publishRouting(null);
   captured.policyEnabled = null;
+  captured.pickerStore = null;
   captured.sent.mockClear();
 });
 
-function mountComposer() {
-  const queryClient = new QueryClient();
-  return render(
+function composerTree(
+  queryClient: QueryClient,
+  onSideChat: ChatComposerProps["onSideChat"],
+) {
+  return (
     <QueryClientProvider client={queryClient}>
       <ChatComposer
         taskId="chat-1"
@@ -368,7 +413,7 @@ function mountComposer() {
         fallbackSettingsSeed={null}
         providerFallback={NO_PROVIDER_FALLBACK}
         onSubmitMessage={null}
-        onSideChat={null}
+        onSideChat={onSideChat}
         onSettingsChange={null}
         activeTurnStatus={null}
         steerCapable={false}
@@ -388,8 +433,12 @@ function mountComposer() {
         topSlot={null}
         restingSandbox={null}
       />
-    </QueryClientProvider>,
+    </QueryClientProvider>
   );
+}
+
+function mountComposer() {
+  return render(composerTree(new QueryClient(), null));
 }
 
 describe("ChatComposer forwards the selected toolbar profile to useComposerPickerItems", () => {
@@ -419,6 +468,30 @@ describe("ChatComposer forwards the selected toolbar profile to useComposerPicke
       profileId: "profile-b",
       isActive: true,
     });
+  });
+
+  it("keeps the loaded command map stable across side-chat callback changes while updating availability", () => {
+    const client = new QueryClient();
+    const view = render(composerTree(client, () => true));
+    const pickerStore = captured.pickerStore;
+    if (pickerStore === null) {
+      throw new Error("expected the composer picker store");
+    }
+
+    const loadedCommands = pickerStore.getState().knownSlashCommands;
+    expect(Array.from(loadedCommands?.keys() ?? [])).toEqual([
+      "btw",
+      "plan",
+      "side",
+    ]);
+
+    view.rerender(composerTree(client, () => false));
+    expect(pickerStore.getState().knownSlashCommands).toBe(loadedCommands);
+
+    view.rerender(composerTree(client, null));
+    expect(
+      Array.from(pickerStore.getState().knownSlashCommands?.keys() ?? []),
+    ).toEqual(["plan"]);
   });
 });
 

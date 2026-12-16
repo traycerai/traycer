@@ -260,14 +260,16 @@ public class PushBindingKeystoreTest {
         return false;
     }
 
+    /** Modern Android: the item's key is genuinely gone while the Keystore still reads the signing key. */
     @Test
+    @Config(sdk = 36)
     public void aMissingItemKeyIsReplacedWhenTheSameKeystoreStillReadsTheSigningKey() throws Exception {
         PushInstallationSecret.Item original = confirmedItem();
         holdTheSigningKey();
         String oldAlias = itemAlias();
         String oldId = itemId();
         byte[] oldPointer = disks.pointerForIdentity(ORIGIN, INSTALLATION_ID).bytes.clone();
-        store.answersNull.add(oldAlias);
+        store.keys.remove(oldAlias);
 
         PushInstallationSecret.Item replacement = secrets.getOrCreate(ORIGIN, INSTALLATION_ID);
 
@@ -281,30 +283,36 @@ public class PushBindingKeystoreTest {
     }
 
     /**
-     * The accepted Android 8-11 limit: a readable control between two item-key
-     * nulls cannot tell a failed lookup from a gone key, so the item is replaced.
+     * Android 8-11 cannot tell a failed lookup from a gone key: a readable
+     * control between two item-key nulls fails the attempt and keeps everything.
      */
     @Test
-    public void twoItemKeyNullsAroundAReadableControlReplaceTheItem() throws Exception {
+    public void twoItemKeyNullsAroundAReadableControlFailRetryablyAndKeepTheItem() throws Exception {
         PushInstallationSecret.Item original = confirmedItem();
         holdTheSigningKey();
-        String oldAlias = itemAlias();
-        String oldId = itemId();
-        store.nullsRemaining.put(oldAlias, 2);
+        String alias = itemAlias();
+        byte[] pointerBefore = disks.pointerForIdentity(ORIGIN, INSTALLATION_ID).bytes.clone();
+        byte[] ciphertextBefore = disks.forIdentity(ORIGIN, INSTALLATION_ID).bytes.clone();
+        store.nullsRemaining.put(alias, 2);
         store.reads.clear();
 
-        PushInstallationSecret.Item replacement = secrets.getOrCreate(ORIGIN, INSTALLATION_ID);
+        Exception failure = assertThrows(PushBindingStore.BindingException.class,
+            () -> secrets.getOrCreate(ORIGIN, INSTALLATION_ID));
 
-        assertFalse(replacement.confirmed);
-        assertFalse(original.hash().equals(replacement.hash()));
-        assertTrue(store.deleted.contains(oldAlias));
-        assertNull(disks.byScope.get(disks.scope(ORIGIN, INSTALLATION_ID) + "-" + oldId));
-        assertEquals(1, disks.itemFiles(ORIGIN, INSTALLATION_ID));
-        assertEquals(replacement.hash(), secrets.read(ORIGIN, INSTALLATION_ID).hash());
-        assertEquals(Integer.valueOf(0), store.nullsRemaining.get(oldAlias));
+        assertFalse(failure instanceof PushBindingStore.UnusableSecretException);
         List<String> touched = new ArrayList<>();
-        for (String[] read : store.reads) if (read[1].equals(oldAlias) || read[1].equals(controlAlias())) touched.add(read[1]);
-        assertEquals(Arrays.asList(oldAlias, controlAlias(), oldAlias), touched);
+        for (String[] read : store.reads) if (read[1].equals(alias) || read[1].equals(controlAlias())) touched.add(read[1]);
+        assertEquals(Arrays.asList(alias, controlAlias(), alias), touched);
+        assertTrue(store.deleted.isEmpty());
+        assertTrue(store.keys.containsKey(alias));
+        assertTrue(Arrays.equals(pointerBefore, disks.pointerForIdentity(ORIGIN, INSTALLATION_ID).bytes));
+        assertTrue(Arrays.equals(ciphertextBefore, disks.forIdentity(ORIGIN, INSTALLATION_ID).bytes));
+        assertEquals(1, disks.itemFiles(ORIGIN, INSTALLATION_ID));
+
+        // Both nulls are spent: the next read opens the same confirmed item.
+        PushInstallationSecret.Item later = secrets.read(ORIGIN, INSTALLATION_ID);
+        assertEquals(original.hash(), later.hash());
+        assertTrue(later.confirmed);
     }
 
     @Test
@@ -317,9 +325,10 @@ public class PushBindingKeystoreTest {
         store.reads.clear();
         store.loads = 0;
 
-        assertThrows(PushBindingStore.UnusableSecretException.class,
+        Exception failure = assertThrows(PushBindingStore.BindingException.class,
             () -> keys.openInstallation(INSTALLATION_ID, scope, sealed));
 
+        assertFalse(failure instanceof PushBindingStore.UnusableSecretException);
         // Target, control, then the target once more, all on the one instance.
         assertEquals(1, store.loads);
         assertEquals(3, store.reads.size());

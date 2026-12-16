@@ -91,9 +91,9 @@ final class PushInstallationSecret {
 
     /**
      * Reading never replaces the item or its wrapping key.
-     * UnusableSecretException when the stored item can never be read: its
-     * pointer or plaintext is corrupt, its file or key is gone, or its bytes
-     * fail authentication. Any other BindingException when it may read later.
+     * UnusableSecretException requires corruption, a missing file, a key
+     * known to be missing or invalidated, or failed authentication.
+     * An ambiguous key lookup leaves the item available for a later attempt.
      */
     Item read(String origin, String installationId) throws PushBindingStore.BindingException {
         LOCK.lock();

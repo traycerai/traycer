@@ -5813,6 +5813,9 @@ const BLOCK_HANDLERS: {
     ...(block.quotedPersonMessage === undefined
       ? {}
       : { quotedPersonMessage: block.quotedPersonMessage }),
+    ...(block.nextSteps === undefined || block.nextSteps.length === 0
+      ? {}
+      : { nextSteps: block.nextSteps }),
     ...(block.personReaction === undefined
       ? {}
       : { personReaction: block.personReaction }),

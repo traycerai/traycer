@@ -309,6 +309,9 @@ vi.mock("@/stores/resources/resources-registry", async (importOriginal) => {
     >();
   return {
     ...actual,
+    getGlobalResourceProjection: () =>
+      globalResourceProjectionMock.projection ??
+      actual.getGlobalResourceProjection(),
     useGlobalResourceProjection: () => {
       const real = actual.useGlobalResourceProjection();
       return globalResourceProjectionMock.projection ?? real;

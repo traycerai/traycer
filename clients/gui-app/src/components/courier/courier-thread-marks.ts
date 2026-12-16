@@ -71,8 +71,6 @@ export interface CourierMarksContext {
   readonly now: number;
   /** The bubbles the person had not seen; `null` marks none. */
   readonly unseen: CourierUnseen | null;
-  /** The bot turns whose pull request cards are drawn after the turn. */
-  readonly endCards: ReadonlySet<string>;
   /** When the greeting drawn above the first message was sent; `null` for none. */
   readonly greetedAt: number | null;
   /**
@@ -238,8 +236,6 @@ interface Walk {
   floor: number;
   /** The bubbles the person had not seen; `null` marks none. */
   readonly unseen: CourierUnseen | null;
-  /** The bot turns that end on pull request cards drawn after them. */
-  readonly endCards: ReadonlySet<string>;
 }
 
 /** What tells who wrote a person's row, beside the row itself. */
@@ -399,10 +395,6 @@ function walkTurn(
       }
     }
   }
-  if (walk.endCards.has(message.id)) {
-    run.endsOnBubble = false;
-    run.endsOnRequest = false;
-  }
   run.messageId = message.id;
   run.running = message.runState !== null;
   run.anchor = rowKey;
@@ -467,7 +459,6 @@ export function courierThreadMarks(
     run: null,
     floor: Number.NEGATIVE_INFINITY,
     unseen: context.unseen,
-    endCards: context.endCards,
   };
   const now = context.now;
   let previousMessageId: string | null = null;

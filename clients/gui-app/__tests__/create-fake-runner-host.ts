@@ -381,8 +381,6 @@ export function createFakeRunnerHost(
       Promise.resolve({ kind: "network-error" as const, detail: "fake" }),
     replaceEnvironmentApiKey: () =>
       Promise.resolve({ kind: "failed" as const }),
-    decideSecretRequest: () =>
-      Promise.resolve({ kind: "network-error" as const, detail: "fake" }),
     openExternalLink: () => Promise.resolve(),
     getRegisteredUrlSchemes: () => Promise.resolve([]),
     requestMicrophoneAccess: () => Promise.resolve("granted" as const),

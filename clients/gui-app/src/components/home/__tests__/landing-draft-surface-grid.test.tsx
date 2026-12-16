@@ -173,6 +173,7 @@ it("rebinds the mounted landing composer on retirement readiness without per-dra
     if (request.kind === "retirement-view")
       return {
         kind: "retirement-view",
+        deliveries: null,
         snapshot: { revision: 1, retiredIds: [] },
       };
     if (request.kind === "allocate-draft")

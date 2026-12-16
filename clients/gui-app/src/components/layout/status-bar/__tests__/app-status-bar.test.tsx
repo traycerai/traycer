@@ -205,13 +205,14 @@ vi.mock("@/stores/resources/resources-registry", async (importOriginal) => {
     >();
   return {
     ...actual,
-    useGlobalResourceProjection: () =>
+    getGlobalResourceProjection: () =>
       resourceProjection.value ?? actual.EMPTY_GLOBAL_RESOURCE_PROJECTION,
   };
 });
 
 vi.mock("@/hooks/resources/use-desktop-app-resource-usage", () => ({
-  useDesktopAppResourceUsage: () => null,
+  getDesktopAppResourceSnapshot: () => null,
+  subscribeDesktopAppResourceUsage: () => () => undefined,
 }));
 
 vi.mock("@/hooks/resources/use-global-resources-unsupported", () => ({

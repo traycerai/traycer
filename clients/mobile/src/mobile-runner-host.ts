@@ -244,7 +244,6 @@ import {
   type VoiceTrayAction,
 } from "@traycer-clients/shared/host-client/voice-sessions";
 import {
-  decideSecretRequestViaHttp,
   replaceEnvironmentApiKeyViaHttp,
   type EnvironmentApiKeyReplaceRequest,
   type EnvironmentApiKeyReplaceResult,
@@ -254,9 +253,7 @@ import {
   type EnvironmentProvidersFetchResult,
   type SandboxGrantsFetchResult,
   type TeamEnvironmentFetchResult,
-  type SecretRequestDecideFetchResult,
 } from "@traycer-clients/shared/host-client/sandbox-secrets";
-import type { SecretRequestDecision } from "@traycer/protocol/host/sandbox-secrets";
 import type {
   SandboxAutomationOpenTarget,
   SandboxCreateRequest,
@@ -1729,21 +1726,6 @@ export class MobileRunnerHost implements IRunnerHost {
       this.authnBaseUrl,
       bearerToken,
       environmentId,
-    );
-  }
-
-  decideSecretRequest(
-    bearerToken: string,
-    environmentId: string | null,
-    requestId: string,
-    decision: SecretRequestDecision,
-  ): Promise<SecretRequestDecideFetchResult> {
-    return decideSecretRequestViaHttp(
-      this.authnBaseUrl,
-      bearerToken,
-      environmentId,
-      requestId,
-      decision,
     );
   }
 

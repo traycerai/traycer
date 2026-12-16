@@ -52,6 +52,7 @@ import {
   toolCallArtifactStampSchema,
   toolCallQuotedPersonMessageSchema,
   toolCallPersonReactionSchema,
+  toolCallNextStepsSchema,
   externalReplyStampSchema,
   workflowActivityEntrySchema,
   type AgentFailureReason,
@@ -643,9 +644,18 @@ export const toolCallCompletedEventSchemaPreConnectorProposal = lazySchema(() =>
     externalReply: externalReplyStampSchema.optional(),
   }),
 );
-export const toolCallCompletedEventSchema = lazySchema(() =>
+/** Tool-call completion on `chat.subscribe@1.58`: the connector proposal, and no next steps. */
+export const toolCallCompletedEventSchemaPreNextSteps = lazySchema(() =>
   toolCallCompletedEventSchemaPreConnectorProposal.extend({
     connectorProposal: connectorProposalStampSchema.optional(),
+  }),
+);
+export const toolCallCompletedEventSchema = lazySchema(() =>
+  toolCallCompletedEventSchemaPreNextSteps.extend({
+    // The next steps a send to the person offers, host-stamped on an accepted
+    // `traycer_reply` (`chat.subscribe@1.59`). Optional for the same reason
+    // as `quotedPersonMessage`.
+    nextSteps: toolCallNextStepsSchema.optional(),
   }),
 );
 // Frozen through chat.subscribe@1.30.

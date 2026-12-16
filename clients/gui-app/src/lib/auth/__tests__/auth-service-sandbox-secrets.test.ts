@@ -12,7 +12,6 @@ import {
 import type {
   SandboxGrantsFetchResult,
   TeamEnvironmentFetchResult,
-  SecretRequestDecideFetchResult,
 } from "@traycer-clients/shared/host-client/sandbox-secrets";
 import { AuthService } from "@/lib/auth/auth-service";
 import { useAuthStore } from "@/stores/auth/auth-store";
@@ -193,17 +192,6 @@ describe("AuthService cloud calls", () => {
 
       expect(getSandboxGrants).not.toHaveBeenCalled();
     });
-
-    it("decideSecretRequest answers unauthorized and never reaches the runner host", async () => {
-      const { service, host } = makeService();
-      const decideSecretRequest = vi.spyOn(host, "decideSecretRequest");
-
-      await expect(
-        service.decideSecretRequest("env-1", "req-1", "approve"),
-      ).resolves.toEqual({ kind: "unauthorized" });
-
-      expect(decideSecretRequest).not.toHaveBeenCalled();
-    });
   });
 
   describe("signed out, environments", () => {
@@ -371,72 +359,21 @@ describe("AuthService cloud calls", () => {
       );
     });
 
-    it("decideSecretRequest hands the runner host the bearer, the request and the decision and returns its result", async () => {
-      const { service, host } = await signedInService();
-      const result: SecretRequestDecideFetchResult = {
-        kind: "ok",
-        status: "approved",
-        decidedBy: "Ana",
-      };
-      const decideSecretRequest = vi
-        .spyOn(host, "decideSecretRequest")
-        .mockResolvedValue(result);
-
-      await expect(
-        service.decideSecretRequest("env-1", "req-1", "approve"),
-      ).resolves.toBe(result);
-
-      expect(decideSecretRequest).toHaveBeenCalledTimes(1);
-      const decisionCall = decideSecretRequest.mock.calls.at(0);
-      expect(
-        decisionCall !== undefined &&
-          decisionCall[0] === BEARER &&
-          decisionCall[1] === "env-1" &&
-          decisionCall[2] === "req-1" &&
-          decisionCall[3] === "approve",
-      ).toBe(true);
-    });
-
     it("hands the runner host a null environment as null", async () => {
       const { service, host } = await signedInService();
       const getSandboxGrants = vi
         .spyOn(host, "getSandboxGrants")
         .mockResolvedValue(SUMMARY_RESULT);
-      const decideSecretRequest = vi
-        .spyOn(host, "decideSecretRequest")
-        .mockResolvedValue({ kind: "not-found" });
 
       await service.getSandboxGrants(null, "host-1");
-      await service.decideSecretRequest(null, "req-1", "decline");
 
       const grantCall = getSandboxGrants.mock.calls.at(0);
-      const decisionCall = decideSecretRequest.mock.calls.at(0);
       expect(
         grantCall !== undefined &&
           grantCall[0] === BEARER &&
           grantCall[1] === null &&
-          grantCall[2] === "host-1" &&
-          decisionCall !== undefined &&
-          decisionCall[0] === BEARER &&
-          decisionCall[1] === null &&
-          decisionCall[2] === "req-1" &&
-          decisionCall[3] === "decline",
+          grantCall[2] === "host-1",
       ).toBe(true);
-    });
-
-    it("decideSecretRequest returns a conflict the runner host reports unchanged", async () => {
-      const { service, host } = await signedInService();
-      const conflict: SecretRequestDecideFetchResult = {
-        kind: "conflict",
-        status: "pending",
-        code: "secret_required",
-        decidedBy: null,
-      };
-      vi.spyOn(host, "decideSecretRequest").mockResolvedValue(conflict);
-
-      await expect(
-        service.decideSecretRequest("env-1", "req-1", "approve_default"),
-      ).resolves.toBe(conflict);
     });
   });
 
