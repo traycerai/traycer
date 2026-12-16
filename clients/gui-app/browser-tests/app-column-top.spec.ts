@@ -1621,6 +1621,11 @@ for (const scheme of ["dark", "light"] as const) {
       await picture("mac-default-some");
 
       await select("personal");
+      await expect(
+        page
+          .getByTestId("side-strip-list-controls-below-band")
+          .getByTestId("task-list-switcher-row-new"),
+      ).toBeVisible();
       await picture("mac-default-one-split");
 
       // One team with a long name: the icon is all the row holds, and the name
@@ -1651,6 +1656,8 @@ for (const scheme of ["dark", "light"] as const) {
       await expectNameInTooltip();
       await picture("mac-wide-400-long-name");
 
+      await switcher.evaluate((node) => node.blur());
+      await expect(page.getByRole("tooltip")).toHaveCount(0);
       await setStripWidth(page, 240);
       await expect(switcher).toHaveAttribute("data-form", "icon");
       await expectNameInTooltip();
