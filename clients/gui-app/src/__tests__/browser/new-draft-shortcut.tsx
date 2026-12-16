@@ -5,7 +5,7 @@ import {
   type ReactNode,
 } from "react";
 import { createRoot } from "react-dom/client";
-import { create, useStore } from "zustand";
+import { create } from "zustand";
 import { DndContext } from "@dnd-kit/core";
 import {
   createMemoryHistory,
@@ -372,8 +372,6 @@ if (pendingMode) {
   };
 }
 
-const controllerStarted = create<boolean>(() => false);
-
 // `?ack=held`: the create is answered by the spec (`window.__newTaskRealScreen`).
 const ackHeld =
   new URLSearchParams(window.location.search).get("ack") === "held";
@@ -384,9 +382,6 @@ const heldCreate = ackHeld
   ? installNewTaskRealScreen({
       hostId: localHost.hostId,
       userId: FIXTURE_USER_ID,
-      startController: () => {
-        controllerStarted.setState(true);
-      },
     })
   : null;
 
@@ -727,11 +722,6 @@ export function AppSurface(): ReactElement {
   );
 }
 
-/** `?ack=held`: the app's session controller runs once the spec opens the session. */
-function ControllerAfterSession(): ReactElement | null {
-  return useStore(controllerStarted) ? <EpicSessionControllerBridge /> : null;
-}
-
 function buildRouter() {
   const rootRoute = createRootRoute({
     component: () => (
@@ -754,7 +744,7 @@ function buildRouter() {
                     <SignedIn>
                       <TabNavigationRouteBridge />
                       <NewTaskActionHost />
-                      <ControllerAfterSession />
+                      <EpicSessionControllerBridge />
                       <OwnershipAnswer>
                         <AppSurface />
                       </OwnershipAnswer>

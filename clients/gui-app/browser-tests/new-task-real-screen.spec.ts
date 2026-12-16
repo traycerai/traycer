@@ -46,7 +46,6 @@ declare global {
     __newTaskRealScreen?: {
       readonly created: () => { epicId: string; chatId: string } | null;
       readonly acknowledge: () => void;
-      readonly openSession: () => void;
       readonly deliverSnapshot: () => void;
     };
     __newTaskRecorder?: Recorder;
@@ -68,7 +67,7 @@ function startRecording(page: Page): Promise<void> {
     const heading = (id: string): Element | null =>
       section(id)?.querySelector("p") ?? null;
     const recorder: Recorder = {
-      stage: "acknowledged",
+      stage: "draft",
       frames: [],
       stop: () => undefined,
     };
@@ -145,6 +144,16 @@ function startRecording(page: Page): Promise<void> {
       });
       requestAnimationFrame(sample);
     };
+    // The press itself starts the pre-ack stage, so the first frame after it
+    // is the first frame of that stage.
+    document.addEventListener(
+      "keydown",
+      (event) => {
+        if (event.key === "Enter" && recorder.stage === "draft")
+          recorder.stage = "pre-ack";
+      },
+      { capture: true },
+    );
     window.__newTaskRecorder = recorder;
     requestAnimationFrame(sample);
   });
@@ -174,7 +183,7 @@ function expectSameRect(
   }
 }
 
-test("a new task's sidebar and tab strip never show a loading state or move from the acknowledgement to the first snapshot", async ({
+test("a new task's sidebar and tab strip never show a loading state or move from the press through the acknowledgement to the first snapshot", async ({
   page,
 }) => {
   await page.setViewportSize({ width: 1280, height: 800 });
@@ -185,24 +194,23 @@ test("a new task's sidebar and tab strip never show a loading state or move from
   await expect(editor).toBeVisible();
   await editor.click();
   await page.keyboard.type("Fix the flaky upload test");
+  await startRecording(page);
   await page.keyboard.press("Enter");
   await expect
     .poll(() =>
       page.evaluate(() => window.__newTaskRealScreen?.created() ?? null),
     )
     .not.toBeNull();
-
-  await startRecording(page);
-  await page.evaluate(() => {
-    window.__newTaskRealScreen?.acknowledge();
-  });
   await expect(page.getByTestId("task-panel-bot-row")).toHaveCount(1);
   const slot = await page.getByTestId("tile-surface-slot").elementHandle();
   await nextFrames(page, 2);
 
-  await setStage(page, "handle");
+  // The host registers the task's session as it answers, so the shell is
+  // ready from the acknowledgement.
   await page.evaluate(() => {
-    window.__newTaskRealScreen?.openSession();
+    if (window.__newTaskRecorder !== undefined)
+      window.__newTaskRecorder.stage = "acknowledged";
+    window.__newTaskRealScreen?.acknowledge();
   });
   await expect(page.getByTestId("epic-shell")).toHaveAttribute(
     "data-session-ready",
@@ -229,9 +237,14 @@ test("a new task's sidebar and tab strip never show a loading state or move from
   // are whole in every frame.
   const first = frames.findIndex((frame) => frame.shell);
   expect(first).toBeGreaterThanOrEqual(0);
+  // The frame after the press is the first with the shell.
+  expect(frames[first].stage).toBe("pre-ack");
+  expect(frames.slice(0, first).every((frame) => frame.stage === "draft")).toBe(
+    true,
+  );
   const drawn = frames.slice(first);
   expect(new Set(drawn.map((frame) => frame.stage))).toEqual(
-    new Set(["acknowledged", "handle", "snapshot"]),
+    new Set(["pre-ack", "acknowledged", "snapshot"]),
   );
   const [reference] = drawn;
   for (const frame of drawn) {
@@ -249,10 +262,9 @@ test("a new task's sidebar and tab strip never show a loading state or move from
     expect(frame.tabLabels.join("|"), `the chat's tab ${where}`).toMatch(
       /New bot|Inspect project/,
     );
-    if (frame.stage === "acknowledged") {
+    if (frame.stage === "pre-ack") {
       expect(frame.sessionReady, `epic shell ${where}`).toBe("false");
-    }
-    if (frame.stage === "snapshot") {
+    } else {
       expect(frame.sessionReady, `epic shell ${where}`).toBe("true");
     }
     expectSameRect(frame.botRow, reference.botRow, `bot row ${where}`);
@@ -266,7 +278,7 @@ test("a new task's sidebar and tab strip never show a loading state or move from
       reference.addTerminal,
       `Terminals add button ${where}`,
     );
-    // Off while the task has no session handle; on once it has one.
+    // Off while the task has no session handle; on from the acknowledgement.
     expect(
       frame.addTerminalDisabled,
       `Terminals add button disabled ${where}`,

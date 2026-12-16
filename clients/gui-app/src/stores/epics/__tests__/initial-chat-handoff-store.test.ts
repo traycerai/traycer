@@ -9,6 +9,7 @@ import {
   migrateInitialChatHandoffState,
   registerInitialChatHandoff,
   selectInitialChatHandoff,
+  selectNewTaskHandoff,
   selectOpeningHandoff,
   useInitialChatHandoffStore,
   withdrawInitialChatHandoff,
@@ -611,5 +612,107 @@ describe("the record a Send saves at its press, before its create goes out", () 
         ?.unsent,
     ).toBeUndefined();
     expect(persistedHandoffs()).toHaveProperty(KEY);
+  });
+});
+
+describe("a rehydrate in a window holding the record of a Send that has not gone out", () => {
+  const OTHER_SCOPE: InitialChatHandoffScope = {
+    hostId: "host-1",
+    userId: "user-1",
+    epicId: "epic-other",
+  };
+
+  beforeEach(() => {
+    localStorage.clear();
+    resetUndeliveredSendsForTests();
+    useInitialChatHandoffStore.getState().resetForTests();
+  });
+
+  function stateOf(key: string) {
+    return useInitialChatHandoffStore.getState().handoffs[key];
+  }
+
+  /** The unsent press, with a follow-up queued behind it, and another writer's stored record. */
+  async function unsentPressBesideAnotherWriter() {
+    expect(
+      registerInitialChatHandoff(
+        registration({ unsent: true, opensNewTask: true }),
+      ),
+    ).toBe(true);
+    useInitialChatHandoffStore
+      .getState()
+      .attachFollowUps(SCOPE, CHAT_ID, "msg-1", [
+        { text: "queued", messageId: "f-1", clientActionId: "f-cai-1" },
+      ]);
+    expect(
+      registerInitialChatHandoff(
+        registration({
+          ...OTHER_SCOPE,
+          chatId: "chat-other",
+          messageId: "msg-other",
+          clientActionId: "cai-other",
+        }),
+      ),
+    ).toBe(true);
+    await useInitialChatHandoffStore.persist.rehydrate();
+  }
+
+  it("keeps the unsent record with its follow-ups, and the stored record of the other writer", async () => {
+    await unsentPressBesideAnotherWriter();
+
+    expect(stateOf(initialChatHandoffKey(SCOPE))).toMatchObject({
+      unsent: true,
+      followUps: [{ text: "queued" }],
+    });
+    expect(stateOf(initialChatHandoffKey(OTHER_SCOPE))).toMatchObject({
+      clientActionId: "cai-other",
+    });
+  });
+
+  it("keeps the mark that the task was just sent", async () => {
+    await unsentPressBesideAnotherWriter();
+
+    expect(
+      selectNewTaskHandoff(
+        useInitialChatHandoffStore.getState(),
+        SCOPE.epicId,
+        SCOPE.userId,
+      )?.clientActionId,
+    ).toBe("cai-1");
+  });
+
+  it("lets the stored row of the same key win over the held unsent one", async () => {
+    registerInitialChatHandoff(registration({ unsent: true }));
+    registerInitialChatHandoff(
+      registration({
+        ...OTHER_SCOPE,
+        chatId: "chat-other",
+        messageId: "msg-other",
+        clientActionId: "cai-other",
+      }),
+    );
+    const name = persistKey(STORE_KEYS.initialChatHandoff);
+    const raw = localStorage.getItem(name);
+    if (raw === null) throw new Error("expected a stored blob");
+    const blob = JSON.parse(raw) as {
+      state: { handoffs: Record<string, Record<string, unknown>> };
+    };
+    const key = initialChatHandoffKey(SCOPE);
+    blob.state.handoffs[key] = {
+      ...blob.state.handoffs[initialChatHandoffKey(OTHER_SCOPE)],
+      key,
+      epicId: SCOPE.epicId,
+      chatId: "stored-chat",
+      clientActionId: "stored-action",
+    };
+    localStorage.setItem(name, JSON.stringify(blob));
+
+    await useInitialChatHandoffStore.persist.rehydrate();
+
+    expect(stateOf(key)).toMatchObject({
+      chatId: "stored-chat",
+      clientActionId: "stored-action",
+    });
+    expect(stateOf(key).unsent).toBeUndefined();
   });
 });

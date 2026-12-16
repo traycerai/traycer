@@ -53,8 +53,12 @@ import { useStagedSandboxStore } from "@/stores/composer/staged-sandbox-store";
 import { STAGED_NEW_TARGET } from "@/stores/composer/__tests__/staged-sandbox-fixtures";
 import { useLandingDraftStore } from "@/stores/home/landing-draft-store";
 import { draftRuntimeRegistry } from "@/stores/home/draft-runtime-registry";
+import { useTabsStore } from "@/stores/tabs/store";
+import { tabItemId } from "@/stores/tabs/layout";
+import type { TabRef } from "@/stores/tabs/types";
 import {
   selectInitialChatHandoff,
+  selectNewTaskHandoff,
   useInitialChatHandoffStore,
   type InitialChatHandoffScope,
 } from "@/stores/epics/initial-chat-handoff-store";
@@ -64,6 +68,8 @@ import {
   useComposerDraftStore,
 } from "@/stores/composer/composer-draft-store";
 import {
+  holdPendingTaskText,
+  pendingTaskText,
   taskReservationsSnapshot,
   type TaskReservation,
 } from "@/stores/home/pending-task";
@@ -71,6 +77,12 @@ import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
 
 const lostAnswer = vi.hoisted(() => ({
   enabled: false,
+  /** What the deadline's lookup finds, while `enabled`. */
+  deadlineOutcome: "deadline-given-up" as
+    | "deadline-given-up"
+    | "deadline-absent",
+  /** What the error path's poll finds, when set. */
+  pollVerdict: null as EpicExistenceVerdict | null,
   probeVerdict: null as EpicExistenceVerdict | null,
   probes: 0,
 }));
@@ -89,10 +101,12 @@ vi.mock("@/lib/epics/epic-existence-poll", async (importOriginal) => {
     },
     pollEpicExistence: (
       input: Parameters<typeof actual.pollEpicExistence>[0],
-    ) =>
-      lostAnswer.enabled
-        ? Promise.resolve("unknown" as const)
-        : actual.pollEpicExistence(input),
+    ) => {
+      if (lostAnswer.pollVerdict !== null)
+        return Promise.resolve(lostAnswer.pollVerdict);
+      if (lostAnswer.enabled) return Promise.resolve("unknown" as const);
+      return actual.pollEpicExistence(input);
+    },
   };
 });
 vi.mock("@/lib/epics/held-landing-sends", async (importOriginal) => {
@@ -102,7 +116,7 @@ vi.mock("@/lib/epics/held-landing-sends", async (importOriginal) => {
     ...actual,
     decideAtDeadline: (...args: Parameters<typeof actual.decideAtDeadline>) =>
       lostAnswer.enabled
-        ? Promise.resolve("deadline-given-up" as const)
+        ? Promise.resolve(lostAnswer.deadlineOutcome)
         : actual.decideAtDeadline(...args),
   };
 });
@@ -266,6 +280,8 @@ function sentText(): string {
 beforeEach(() => {
   __resetNewTaskActionsForTesting();
   lostAnswer.enabled = false;
+  lostAnswer.deadlineOutcome = "deadline-given-up";
+  lostAnswer.pollVerdict = null;
   lostAnswer.probeVerdict = null;
   lostAnswer.probes = 0;
   useInitialChatHandoffStore.getState().resetForTests();
@@ -282,6 +298,8 @@ afterEach(() => {
   for (const unregister of unregisters.splice(0)) unregister();
   __resetNewTaskActionsForTesting();
   lostAnswer.enabled = false;
+  lostAnswer.deadlineOutcome = "deadline-given-up";
+  lostAnswer.pollVerdict = null;
   lostAnswer.probeVerdict = null;
   lostAnswer.probes = 0;
   useInitialChatHandoffStore.getState().resetForTests();
@@ -553,6 +571,23 @@ describe("a Retry of a create whose answer was lost, pressed unchanged, then the
     );
   });
 
+  it("carries what the task's box holds to the new epic id", async () => {
+    const { lost } = await retryAfterLostAnswer("absent");
+    holdPendingTaskText(lost.reservation.epicId, textDoc("typed in the box"));
+    editComposerContent(textDoc("hello with edits"));
+    act(() => {
+      draftRuntimeRegistry.flush(DRAFT_ID);
+    });
+    await advance(NEW_TASK_SEND_HOLD_MS);
+
+    const moved = reservedTask();
+    expect(moved.reservation.epicId).not.toBe(lost.reservation.epicId);
+    expect(pendingTaskText(moved.reservation.epicId)).toEqual(
+      textDoc("typed in the box"),
+    );
+    expect(pendingTaskText(lost.reservation.epicId)).toBeNull();
+  });
+
   it("sends nothing and keeps the edited draft unsent when the lost create exists", async () => {
     const { lost } = await retryAfterLostAnswer("exists");
     editComposerContent(textDoc("hello with edits"));
@@ -567,6 +602,108 @@ describe("a Retry of a create whose answer was lost, pressed unchanged, then the
     expect(
       useEpicCanvasStore.getState().tabsById[lost.reservation.tabId],
     ).toBeUndefined();
+  });
+});
+
+describe("the record of a failed Send whose lookup was answered", () => {
+  function lostCreate(): void {
+    createEpic.mockRejectedValueOnce(
+      new HostTransportFailureError({
+        code: "RPC_ERROR",
+        message: "connection closed before reply",
+        requestId: "lost-create",
+        method: "epic.create",
+        fatalDetails: null,
+      }),
+    );
+    createEpic.mockImplementation(() => new Promise(() => undefined));
+  }
+
+  async function pressWithLostCreate(): Promise<ReservedTask> {
+    useLandingDraftStore.getState().createDraftWithId(DRAFT_ID, null);
+    publish(PERSONAL, true);
+    markNewDraftAsNewTask(DRAFT_ID);
+    mountComposer(DRAFT_ID, null);
+    await prepareComposerContent();
+    vi.useFakeTimers();
+    lostCreate();
+    press();
+    const task = reservedTask();
+    await advance(0);
+    return task;
+  }
+
+  function recordOf(task: ReservedTask) {
+    return selectInitialChatHandoff(
+      useInitialChatHandoffStore.getState(),
+      task.scope,
+    );
+  }
+
+  it.each([
+    { verdict: "absent", kept: false },
+    { verdict: "unknown", kept: true },
+  ] as const)(
+    "after a rejected create, a poll that found $verdict keeps the record: $kept",
+    async ({ verdict, kept }) => {
+      lostAnswer.pollVerdict = verdict;
+      const task = await pressWithLostCreate();
+      await advance(0);
+
+      expect(taskReservationsSnapshot().has(DRAFT_ID)).toBe(false);
+      expect(recordOf(task) !== null).toBe(kept);
+    },
+  );
+});
+
+describe("a Retry after a refusal, when the draft was edited while the Send was held", () => {
+  /** Pressed, edited during the hold, refused; the box holds the edited text. */
+  async function refusedAfterEditDuringHold(): Promise<unknown> {
+    await provisionalNewTask();
+    createEpic.mockResolvedValue({ refusal: { message: "not now" } });
+    press();
+    await advance(500);
+    editComposerContent(textDoc("hello with edits"));
+    act(() => {
+      draftRuntimeRegistry.flush(DRAFT_ID);
+    });
+    await advance(NEW_TASK_SEND_HOLD_MS);
+    expect(createEpic).toHaveBeenCalledTimes(1);
+    expect(sentText()).toBe("hello with edits");
+    return createEpic.mock.calls[0]?.[0];
+  }
+
+  it("reuses the ids the refused create was issued under, though the press carried other text", async () => {
+    const first = await refusedAfterEditDuringHold();
+
+    fireEvent.click(screen.getByRole("button", { name: "Retry" }));
+    await advance(NEW_TASK_SEND_HOLD_MS);
+
+    expect(createEpic).toHaveBeenCalledTimes(2);
+    const second = createEpic.mock.calls[1]?.[0];
+    expect(payloadAt(second, ["epic", "id"])).toBe(
+      payloadAt(first, ["epic", "id"]),
+    );
+    expect(payloadAt(second, ["chat", "initialMessage", "messageId"])).toBe(
+      payloadAt(first, ["chat", "initialMessage", "messageId"]),
+    );
+  });
+
+  it("gets fresh ids when the Retry carries changed text", async () => {
+    const first = await refusedAfterEditDuringHold();
+
+    editComposerContent(textDoc("another message"));
+    act(() => {
+      draftRuntimeRegistry.flush(DRAFT_ID);
+    });
+    press();
+    await advance(NEW_TASK_SEND_HOLD_MS);
+
+    expect(createEpic).toHaveBeenCalledTimes(2);
+    const second = createEpic.mock.calls[1]?.[0];
+    expect(payloadAt(second, ["epic", "id"])).not.toBe(
+      payloadAt(first, ["epic", "id"]),
+    );
   });
 });
 
@@ -691,6 +828,54 @@ describe("a draft closed while its create is out", () => {
 
     expect(draftText()).toBe("hello\nqueued words\nunfinished words");
   });
+});
+
+it("keeps the task's reservation and opening mark when the answered create places it and closes the draft", async () => {
+  useLandingDraftStore.getState().createDraftWithId(DRAFT_ID, null);
+  // The draft's slot in the strip, which the placement replaces.
+  const draftRef: TabRef = { kind: "draft", id: DRAFT_ID };
+  useTabsStore.setState({
+    version: 2,
+    items: [{ kind: "tab", id: tabItemId(draftRef), ref: draftRef }],
+    activeItemId: tabItemId(draftRef),
+    systemTabs: { history: null, settings: null },
+    stripOrder: [draftRef],
+  });
+  publish(PERSONAL, true);
+  markNewDraftAsNewTask(DRAFT_ID);
+  mountComposer(DRAFT_ID, null);
+  await prepareComposerContent();
+  vi.useFakeTimers();
+  const answer = Promise.withResolvers<unknown>();
+  createEpic.mockImplementation(() => answer.promise);
+  press();
+  await advance(0);
+  const { reservation, scope } = reservedTask();
+  const clientActionId = selectNewTaskHandoff(
+    useInitialChatHandoffStore.getState(),
+    reservation.epicId,
+    reservation.userId,
+  )?.clientActionId;
+  expect(clientActionId).toBeDefined();
+
+  await act(async () => {
+    answer.resolve({ roomInfo: null });
+    await answer.promise;
+  });
+  await advance(0);
+
+  const adopted = taskReservationsSnapshot().get(DRAFT_ID);
+  expect(adopted?.state).toBe("adopted");
+  expect(adopted?.epicId).toBe(reservation.epicId);
+  expect(adopted?.tabId).toBe(reservation.tabId);
+  expect(adopted?.chatId).toBe(reservation.chatId);
+  expect(
+    selectNewTaskHandoff(
+      useInitialChatHandoffStore.getState(),
+      scope.epicId,
+      scope.userId,
+    )?.clientActionId,
+  ).toBe(clientActionId);
 });
 
 it("keeps queued and unfinished follow-ups as editable draft paragraphs after close and reopen", async () => {
