@@ -10,7 +10,8 @@
  *   declared again, whole, for the next, and keeps the lane's budgets: at
  *   most {@link EPIC_INDEX_MAX_RANGES_PER_LEVEL} pages a level, and when the
  *   levels held exceed the lane's aggregate budgets, the ones shown least
- *   recently stop being covered and keep their rows as a stale cache.
+ *   recently stop being covered and keep their rows as a stale cache. A level
+ *   filtered by read state is covered only while read state is in force.
  * - **Pins** ({@link ArtifactIndexSession.acquirePin}): an id at a grade, while
  *   a component is mounted. Reference-counted; the wire holds each id once at
  *   the grade that covers every holder. Past the pin budget, holders wait:
@@ -21,7 +22,14 @@
  * render that mounts many rows sends one frame, not one per row.
  *
  * The lane says when a level moved (`levelsChanged`); the session reads the
- * held pages again under the new revision, coalesced to the latest one.
+ * held pages again under the new revision, coalesced to the latest one. What
+ * a subscription answered is current only while it lasts: when it ends, rows
+ * stay to draw and to declare again, and nothing is current until the next
+ * one answers. A new authority epoch voids everything.
+ *
+ * Read marks live on the device ({@link ArtifactIndexReadMarksPort}), shared
+ * by every window. The session tells its own subscription what the device
+ * holds and the subscription does not, whichever window recorded it.
  */
 import {
   EPIC_INDEX_MAX_LEVELS,
@@ -41,10 +49,20 @@ import {
   createEpicIndexLaneAdapter,
   type EpicIndexLaneAdapter,
   type EpicIndexLaneEvent,
+  type EpicIndexLevelCoverage,
   type EpicIndexRange,
   type EpicIndexRefusalReason,
   type EpicIndexStreamClientFactory,
 } from "@traycer-clients/shared/epic-lanes/epic-index-lane-adapter";
+import {
+  compareEpicIndexActivity,
+  epicIndexDeviceReadMarksFromWire,
+  epicIndexReadMarksForWire,
+  issueEpicIndexWatermark,
+  recordEpicIndexReadMark,
+  type EpicIndexDeviceReadMarks,
+} from "@traycer-clients/shared/epic-lanes/epic-index-read-marks";
+import type { StreamConnectionStatus } from "@traycer-clients/shared/host-transport/i-stream-session";
 import { createStore, type StoreApi } from "zustand/vanilla";
 import {
   INITIAL_ARTIFACT_INDEX_STATE,
@@ -62,17 +80,33 @@ import {
   removeIndexPin,
   setIndexLevelCoverage,
   setIndexPinGrade,
+  unconfirmIndex,
+  unconfirmIndexLevel,
   voidIndexForEpoch,
   type ArtifactIndexState,
   type ArtifactPinAnswer,
+  type IndexLevelCoverage,
 } from "./artifact-index-store";
 
 /** Rows in one page of a level: the unit a window is covered in. */
-export const INDEX_LEVEL_PAGE_SIZE = 100;
+const INDEX_LEVEL_PAGE_SIZE = 100;
 /** Rows beyond a window's edges that are read ahead of a scroll. */
 const INDEX_LEVEL_OVERSCAN = 40;
 /** Released pins whose last answer is kept to draw a re-pinned id at once. */
 const RECENT_PIN_ANSWERS = 512;
+/**
+ * Times a level the lane refused for a budget is covered again at once. The
+ * plan keeps the budgets, so a refusal is the two sides counting differently
+ * for a moment; past this the level waits for the next change to cover it.
+ */
+const LEVEL_REFUSAL_RETRIES = 1;
+
+const COVERED: IndexLevelCoverage = { state: "covered" };
+const UNCOVERED: IndexLevelCoverage = { state: "uncovered" };
+const READ_STATE_REFUSED: IndexLevelCoverage = {
+  state: "refused",
+  reason: { reason: "readStateUnavailable" },
+};
 
 /** Offsets a reader draws in a level, end exclusive. */
 export interface IndexLevelWindow {
@@ -94,16 +128,21 @@ export interface IndexLevelHold {
 
 /** The device's read marks for this task, as the session reads and records them. */
 export interface ArtifactIndexReadMarksPort {
-  /** The marks the open request carries, or `null` when the device holds none. */
-  readonly forOpen: () => EpicIndexReadMarks | null;
+  /** The device's marks for this task, or `null` when it holds none. */
+  readonly read: () => EpicIndexDeviceReadMarks | null;
+  /**
+   * Call `listener` on every change to them, made in this window or another.
+   * Returns the unsubscribe.
+   */
+  readonly subscribe: (listener: () => void) => () => void;
   /** Take what a `standing` says about the device's marks. */
   readonly applyStanding: (standing: EpicIndexReadStanding) => void;
-  /** Record a read; `true` when the device's marks changed. */
+  /** Record a read of `artifactId` at `activity` under `history`. */
   readonly record: (
     history: string,
     artifactId: string,
     activity: EpicIndexActivity,
-  ) => boolean;
+  ) => void;
 }
 
 export type IndexLocateOutcome =
@@ -116,8 +155,8 @@ export interface ArtifactIndexSessionOptions {
   readonly streamClientFactory: EpicIndexStreamClientFactory;
   readonly readMarks: ArtifactIndexReadMarksPort;
   /**
-   * Runs coverage work after the current task. Production passes
-   * `queueMicrotask`; a test may run it at once.
+   * Runs coverage work after the current task, never during it. Production
+   * passes `queueMicrotask`.
    */
   readonly schedule: (task: () => void) => void;
   /** A monotonic clock for cache recency. */
@@ -140,9 +179,17 @@ export interface ArtifactIndexSession {
     sort: EpicIndexSort,
     filter: EpicIndexFilter,
   ): Promise<IndexLocateOutcome>;
-  /** This device read `artifactId` at `activity`. */
-  markRead(artifactId: string, activity: EpicIndexActivity | null): void;
-  /** Everything is read; the lane answers with a new watermark. */
+  /**
+   * This device read `artifactId`, at the activity its pin's live answer
+   * carries. Nothing is marked unless the id is pinned and answered under
+   * the read-mark history in force: an activity compares only within the
+   * history it was read in.
+   */
+  markRead(artifactId: string): void;
+  /**
+   * Everything is read. Sent now, or when the lane next declares coverage
+   * under the same history; the lane answers with a new watermark.
+   */
   markAllRead(): void;
   /** Send the coverage gathered since the last flush now. */
   flush(): void;
@@ -151,6 +198,11 @@ export interface ArtifactIndexSession {
 
 interface LevelHolds {
   readonly key: EpicIndexLevelKey;
+  /**
+   * Each holder's window. Empty once the last holder released, until the
+   * next flush drops the entry: a holder that takes the level again before
+   * then takes its coverage over.
+   */
   readonly windows: Map<symbol, IndexLevelWindow | null>;
   /** The handle the lane covers this level under while it is covered. */
   levelId: string | null;
@@ -160,6 +212,8 @@ interface LevelHolds {
   dirty: boolean;
   /** When a holder last drew rows of it. */
   shownAt: number;
+  /** Budget refusals since the lane last answered it. */
+  refusals: number;
 }
 
 interface PinHolders {
@@ -188,7 +242,7 @@ function sameRanges(
  * declared again `rangeUnchanged`. At most
  * {@link EPIC_INDEX_MAX_RANGES_PER_LEVEL}, nearest the windows first.
  */
-export function planIndexLevelPages(
+function planIndexLevelPages(
   windows: readonly (IndexLevelWindow | null)[],
   total: number | null,
 ): readonly EpicIndexRange[] {
@@ -251,6 +305,15 @@ export function createArtifactIndexSession(
   let nextRequestId = 0;
   let flushScheduled = false;
   let disposed = false;
+  /** The marks the latest open request carried, as the lane reads them. */
+  let openedWith: EpicIndexDeviceReadMarks | null = null;
+  /**
+   * The marks the lane holds for this subscription, as far as this session
+   * has told it; `null` until a `standing` names a history.
+   */
+  let laneMarks: EpicIndexDeviceReadMarks | null = null;
+  /** A mark-all asked for under `history`, until the lane answers it. */
+  let pendingMarkAll: { readonly history: string; sent: boolean } | null = null;
 
   function update(
     transition: (state: ArtifactIndexState) => ArtifactIndexState,
@@ -260,10 +323,17 @@ export function createArtifactIndexSession(
     if (next !== current) store.setState(next, true);
   }
 
+  function openRequestMarks(): EpicIndexReadMarks | null {
+    const held = readMarks.read();
+    const wire = held === null ? null : epicIndexReadMarksForWire(held);
+    openedWith = wire === null ? null : epicIndexDeviceReadMarksFromWire(wire);
+    return wire;
+  }
+
   const adapter: EpicIndexLaneAdapter = createEpicIndexLaneAdapter({
     epicId,
     streamClientFactory: options.streamClientFactory,
-    readMarks: readMarks.forOpen,
+    readMarks: openRequestMarks,
     heldRevision: (key, range) => {
       const level = indexLevelOf(store.getState(), canonicalIndexLevelKey(key));
       return level === null ? null : heldRangeRevision(level, range);
@@ -281,6 +351,14 @@ export function createArtifactIndexSession(
 
   // ─── Levels ─────────────────────────────────────────────────────────────
 
+  /** A level the lane would refuse now: filtered by read state while none is in force. */
+  function readFilterWithheld(key: EpicIndexLevelKey): boolean {
+    return (
+      key.filter.read !== "all" &&
+      store.getState().standing?.state === "withheld"
+    );
+  }
+
   /**
    * The levels to cover, most recently shown first, within the aggregate
    * budgets. A level left out keeps its rows as a stale cache.
@@ -288,9 +366,7 @@ export function createArtifactIndexSession(
   function admittedLevels(): ReadonlySet<string> {
     const ordered = [...holds.entries()]
       .filter(
-        ([canonicalKey]) =>
-          indexLevelOf(store.getState(), canonicalKey)?.coverage.state !==
-          "refused",
+        ([, level]) => level.windows.size > 0 && !readFilterWithheld(level.key),
       )
       .sort(([, a], [, b]) => b.shownAt - a.shownAt);
     const admitted = new Set<string>();
@@ -313,32 +389,27 @@ export function createArtifactIndexSession(
     return planIndexLevelPages([...level.windows.values()], total);
   }
 
-  /** Not covered any more; a refusal for read state stays stated. */
-  function markUncovered(canonicalKey: string): void {
-    update((state) =>
-      indexLevelOf(state, canonicalKey)?.coverage.state === "refused"
-        ? state
-        : setIndexLevelCoverage(state, canonicalKey, { state: "uncovered" }),
-    );
-  }
-
   function flushLevels(): void {
     const admitted = admittedLevels();
     const unwatch: string[] = [];
-    const watch: {
-      levelId: string;
-      key: EpicIndexLevelKey;
-      ranges: readonly EpicIndexRange[];
-    }[] = [];
-    for (const [canonicalKey, level] of holds) {
+    const watch: EpicIndexLevelCoverage[] = [];
+    const watchedKeys: string[] = [];
+    for (const [canonicalKey, level] of [...holds]) {
       if (!admitted.has(canonicalKey)) {
         if (level.levelId !== null) {
           unwatch.push(level.levelId);
           levelKeyById.delete(level.levelId);
           level.levelId = null;
           level.sentRanges = [];
-          markUncovered(canonicalKey);
         }
+        if (level.windows.size === 0) holds.delete(canonicalKey);
+        update((state) =>
+          setIndexLevelCoverage(
+            state,
+            canonicalKey,
+            readFilterWithheld(level.key) ? READ_STATE_REFUSED : UNCOVERED,
+          ),
+        );
         continue;
       }
       const pages = plannedPages(canonicalKey, level);
@@ -353,45 +424,41 @@ export function createArtifactIndexSession(
         nextLevelId += 1;
         level.levelId = `L${nextLevelId}`;
         levelKeyById.set(level.levelId, canonicalKey);
+        // A new coverage of the level: what it held may have moved while it
+        // was not covered, so nothing is current until the lane answers.
+        update((state) =>
+          unconfirmIndexLevel(
+            ensureIndexLevel(state, level.key, now()),
+            canonicalKey,
+          ),
+        );
       }
       level.sentRanges = pages;
       level.dirty = false;
       watch.push({ levelId: level.levelId, key: level.key, ranges: pages });
-    }
-    for (const [levelId, canonicalKey] of [...levelKeyById]) {
-      if (holds.has(canonicalKey)) continue;
-      unwatch.push(levelId);
-      levelKeyById.delete(levelId);
-      markUncovered(canonicalKey);
+      watchedKeys.push(canonicalKey);
     }
     if (unwatch.length > 0) adapter.unwatch(unwatch);
     if (watch.length === 0) return;
-    for (const level of watch) {
-      const canonicalKey = canonicalIndexLevelKey(level.key);
-      update((state) =>
-        setIndexLevelCoverage(
-          ensureIndexLevel(state, level.key, now()),
-          canonicalKey,
-          { state: "covered" },
-        ),
-      );
-    }
-    const result = adapter.watch(watch);
-    if (result.kind === "refused") {
-      // The plan keeps the budgets, so a refusal here is a defect in it;
-      // leave the levels uncovered rather than guess which to keep.
-      for (const level of watch) {
-        const canonicalKey = canonicalIndexLevelKey(level.key);
+    const accepted = adapter.watch(watch).kind === "accepted";
+    for (const [index, canonicalKey] of watchedKeys.entries()) {
+      if (!accepted) {
+        // The plan keeps the budgets, so a refusal here is a defect in it;
+        // leave the levels uncovered rather than guess which to keep.
+        levelKeyById.delete(watch[index].levelId);
         const held = holds.get(canonicalKey);
         if (held !== undefined) {
-          levelKeyById.delete(level.levelId);
           held.levelId = null;
           held.sentRanges = [];
         }
-        update((state) =>
-          setIndexLevelCoverage(state, canonicalKey, { state: "uncovered" }),
-        );
       }
+      update((state) =>
+        setIndexLevelCoverage(
+          state,
+          canonicalKey,
+          accepted ? COVERED : UNCOVERED,
+        ),
+      );
     }
   }
 
@@ -407,6 +474,7 @@ export function createArtifactIndexSession(
         sentRanges: [],
         dirty: false,
         shownAt: now(),
+        refusals: 0,
       };
       holds.set(canonicalKey, level);
     }
@@ -437,10 +505,7 @@ export function createArtifactIndexSession(
       release() {
         if (released) return;
         released = true;
-        const held = holds.get(canonicalKey);
-        if (held === undefined) return;
-        held.windows.delete(token);
-        if (held.windows.size === 0) holds.delete(canonicalKey);
+        holds.get(canonicalKey)?.windows.delete(token);
         scheduleFlush();
       },
     };
@@ -488,6 +553,10 @@ export function createArtifactIndexSession(
    * grade, then in order of acquisition. The rest keep waiting.
    */
   function admittedPins(): { artifactId: string; grade: EpicIndexPinGrade }[] {
+    // Until this subscription's coverage is declared nothing is on the wire,
+    // and the declaration would send what was admitted in admission order:
+    // pins wait, and are admitted by grade once it is.
+    if (!adapter.isDeclared()) return [];
     const pin: { artifactId: string; grade: EpicIndexPinGrade }[] = [];
     const rank = (holders: PinHolders): number =>
       gradeOf(holders) === "content" ? 0 : 1;
@@ -571,6 +640,99 @@ export function createArtifactIndexSession(
     };
   }
 
+  // ─── Read marks ─────────────────────────────────────────────────────────
+
+  /** What a `standing` says the lane holds for this subscription. */
+  function trackLaneMarks(standing: EpicIndexReadStanding): void {
+    if (standing.state === "withheld") return;
+    if (
+      pendingMarkAll !== null &&
+      pendingMarkAll.history !== standing.history
+    ) {
+      pendingMarkAll = null;
+    }
+    if (standing.state === "applied") {
+      if (laneMarks !== null && laneMarks.history === standing.history) return;
+      laneMarks = openedWith?.history === standing.history ? openedWith : null;
+      return;
+    }
+    laneMarks = issueEpicIndexWatermark(
+      laneMarks ?? openedWith,
+      standing.history,
+      standing.watermark,
+    );
+    if (pendingMarkAll?.sent === true) pendingMarkAll = null;
+  }
+
+  /**
+   * Tell the lane what the device holds and it does not: a mark recorded
+   * since this subscription opened, by this window or another, and a
+   * mark-all still owed. A watermark travels only in an open request, so a
+   * device cut above the lane's replaces the subscription, once for each cut
+   * it did not open with.
+   */
+  function reconcileMarks(): void {
+    if (disposed || !adapter.isDeclared()) return;
+    const standing = adapter.readStanding();
+    if (standing === null || standing.state === "withheld") return;
+    sendOwedMarkAll(standing.history);
+    sendDeviceMarks(standing.history);
+  }
+
+  function sendOwedMarkAll(history: string): void {
+    const owed = pendingMarkAll;
+    if (owed === null || owed.sent || owed.history !== history) return;
+    // Sent before it goes: the lane may answer before the send returns, and
+    // the answer must find it sent.
+    owed.sent = true;
+    if (adapter.markAllRead() !== "sent") owed.sent = false;
+  }
+
+  function sendDeviceMarks(history: string): void {
+    const device = readMarks.read();
+    if (device?.history !== history || laneMarks?.history !== history) return;
+    if (compareEpicIndexActivity(device.watermark, laneMarks.watermark) > 0) {
+      if (
+        openedWith?.history !== history ||
+        compareEpicIndexActivity(device.watermark, openedWith.watermark) > 0
+      ) {
+        adapter.resubscribe();
+      }
+      return;
+    }
+    for (const [artifactId, activity] of Object.entries(device.marks)) {
+      const next = recordEpicIndexReadMark(
+        laneMarks,
+        history,
+        artifactId,
+        activity,
+      );
+      if (next === null) continue;
+      laneMarks = next;
+      // Not sent: the subscription is ending, and the next one opens with it.
+      if (adapter.markRead(artifactId, activity) !== "sent") return;
+    }
+  }
+
+  /** The lane refused a mark: it does not hold it, so it is owed again. */
+  function onMarkRefused(artifactId: string | null): void {
+    if (artifactId === null) {
+      pendingMarkAll = null;
+      return;
+    }
+    if (laneMarks === null || !Object.hasOwn(laneMarks.marks, artifactId)) {
+      return;
+    }
+    laneMarks = {
+      ...laneMarks,
+      marks: Object.fromEntries(
+        Object.entries(laneMarks.marks).filter(([id]) => id !== artifactId),
+      ),
+    };
+  }
+
+  const stopReadingMarks = readMarks.subscribe(reconcileMarks);
+
   // ─── Lane events ────────────────────────────────────────────────────────
 
   function coveredRanges(canonicalKey: string): readonly EpicIndexRange[] {
@@ -580,28 +742,66 @@ export function createArtifactIndexSession(
   function onStanding(
     event: Extract<EpicIndexLaneEvent, { readonly kind: "standing" }>,
   ): void {
-    const previous = store.getState();
-    const wasWithheld = previous.standing?.state === "withheld";
-    update((state) => {
-      const voided =
-        state.authorityEpoch !== null &&
-        state.authorityEpoch !== event.authorityEpoch
-          ? voidIndexForEpoch(state, event.authorityEpoch)
-          : { ...state, authorityEpoch: event.authorityEpoch };
-      return { ...voided, standing: event.readMarks };
-    });
+    const before = store.getState();
+    const newEpoch =
+      before.authorityEpoch !== null &&
+      before.authorityEpoch !== event.authorityEpoch;
+    if (newEpoch) recentAnswers.clear();
+    update((state) => ({
+      ...(newEpoch
+        ? voidIndexForEpoch(state, event.authorityEpoch)
+        : { ...state, authorityEpoch: event.authorityEpoch }),
+      standing: event.readMarks,
+    }));
+    trackLaneMarks(event.readMarks);
     readMarks.applyStanding(event.readMarks);
-    if (wasWithheld && event.readMarks.state !== "withheld") {
-      // Read state is back: cover the read-filtered levels still held.
-      for (const [canonicalKey, level] of holds) {
-        if (level.key.filter.read === "all") continue;
-        update((state) =>
-          setIndexLevelCoverage(state, canonicalKey, { state: "uncovered" }),
-        );
-        level.dirty = true;
+    const withheld = event.readMarks.state === "withheld";
+    if ((before.standing?.state === "withheld") !== withheld) {
+      // Read-filtered levels are covered only while read state is in force.
+      for (const level of holds.values()) {
+        if (level.key.filter.read !== "all") level.dirty = true;
       }
       scheduleFlush();
     }
+    reconcileMarks();
+  }
+
+  function onStatus(connection: StreamConnectionStatus): void {
+    update((state) =>
+      state.connection === connection ? state : { ...state, connection },
+    );
+  }
+
+  /** What the ended subscription answered or was told is not in force any more. */
+  function onSubscriptionEnded(): void {
+    laneMarks = null;
+    if (pendingMarkAll !== null) pendingMarkAll.sent = false;
+    update(unconfirmIndex);
+  }
+
+  function onLevelUncovered(
+    canonicalKey: string,
+    levelId: string,
+    reason: EpicIndexRefusalReason,
+  ): void {
+    levelKeyById.delete(levelId);
+    const level = holds.get(canonicalKey);
+    if (level?.levelId === levelId) {
+      level.levelId = null;
+      level.sentRanges = [];
+    }
+    const readState = reason.reason === "readStateUnavailable";
+    update((state) =>
+      setIndexLevelCoverage(
+        state,
+        canonicalKey,
+        readState ? { state: "refused", reason } : UNCOVERED,
+      ),
+    );
+    if (readState || level === undefined) return;
+    if (level.refusals >= LEVEL_REFUSAL_RETRIES) return;
+    level.refusals += 1;
+    scheduleFlush();
   }
 
   function handleLevelEvent(
@@ -617,8 +817,12 @@ export function createArtifactIndexSession(
     >,
   ): void {
     const canonicalKey = canonicalIndexLevelKey(event.key);
+    // Only the handle the level is covered under now speaks for it.
+    if (levelKeyById.get(event.levelId) !== canonicalKey) return;
+    const level = holds.get(canonicalKey);
     switch (event.kind) {
       case "range":
+        if (level !== undefined) level.refusals = 0;
         update((state) =>
           applyIndexRange(
             state,
@@ -638,6 +842,7 @@ export function createArtifactIndexSession(
         scheduleFlush();
         return;
       case "range-unchanged":
+        if (level !== undefined) level.refusals = 0;
         update((state) =>
           applyIndexRangeUnchanged(state, canonicalKey, {
             start: event.range.start,
@@ -647,7 +852,7 @@ export function createArtifactIndexSession(
           }),
         );
         return;
-      case "level-changed": {
+      case "level-changed":
         update((state) =>
           applyIndexLevelChanged(
             state,
@@ -656,30 +861,13 @@ export function createArtifactIndexSession(
             event.total,
           ),
         );
-        const level = holds.get(canonicalKey);
         if (level === undefined) return;
         level.dirty = true;
         scheduleFlush();
         return;
-      }
-      case "level-uncovered": {
-        const level = holds.get(canonicalKey);
-        if (level !== undefined && level.levelId === event.levelId) {
-          levelKeyById.delete(event.levelId);
-          level.levelId = null;
-          level.sentRanges = [];
-        }
-        update((state) =>
-          setIndexLevelCoverage(
-            state,
-            canonicalKey,
-            event.reason.reason === "readStateUnavailable"
-              ? { state: "refused", reason: event.reason }
-              : { state: "uncovered" },
-          ),
-        );
+      case "level-uncovered":
+        onLevelUncovered(canonicalKey, event.levelId, event.reason);
         return;
-      }
     }
   }
 
@@ -687,14 +875,17 @@ export function createArtifactIndexSession(
     if (disposed) return;
     switch (event.kind) {
       case "status":
-        update((state) =>
-          state.connection === event.status.connection
-            ? state
-            : { ...state, connection: event.status.connection },
-        );
+        onStatus(event.status.connection);
         return;
       case "standing":
         onStanding(event);
+        return;
+      case "declared":
+        scheduleFlush();
+        reconcileMarks();
+        return;
+      case "subscription-ended":
+        onSubscriptionEnded();
         return;
       case "deletions-changed":
         update((state) => ({ ...state, deletionsRevision: event.revision }));
@@ -730,6 +921,7 @@ export function createArtifactIndexSession(
         });
         return;
       case "mark-refused":
+        onMarkRefused(event.artifactId);
         return;
     }
   }
@@ -781,17 +973,27 @@ export function createArtifactIndexSession(
       });
     },
 
-    markRead(artifactId, activity) {
-      if (activity === null || disposed) return;
-      const standing = adapter.readStanding();
+    markRead(artifactId) {
+      if (disposed) return;
+      const state = store.getState();
+      const standing = state.standing;
       if (standing === null || standing.state === "withheld") return;
-      if (!readMarks.record(standing.history, artifactId, activity)) return;
-      adapter.markRead(artifactId, activity);
+      const pin = indexPinOf(state, artifactId);
+      const answer = pin?.answer ?? null;
+      if (answer?.state !== "live") return;
+      if (pin?.answeredUnder !== standing.history) return;
+      const activity = answer.row.activity;
+      if (activity === null) return;
+      readMarks.record(standing.history, artifactId, activity);
+      reconcileMarks();
     },
 
     markAllRead() {
       if (disposed) return;
-      adapter.markAllRead();
+      const standing = store.getState().standing;
+      if (standing === null || standing.state === "withheld") return;
+      pendingMarkAll = { history: standing.history, sent: false };
+      reconcileMarks();
     },
 
     flush,
@@ -799,6 +1001,7 @@ export function createArtifactIndexSession(
     dispose() {
       if (disposed) return;
       disposed = true;
+      stopReadingMarks();
       adapter.detach();
       for (const pending of locates.values()) {
         pending.resolve({ kind: "cancelled" });

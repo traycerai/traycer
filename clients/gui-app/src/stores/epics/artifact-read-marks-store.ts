@@ -18,10 +18,9 @@ import { create } from "zustand";
 import { createJSONStorage } from "zustand/middleware";
 import type {
   EpicIndexActivity,
-  EpicIndexReadMarks,
   EpicIndexReadStanding,
 } from "@traycer/protocol/host/epic/index-subscribe";
-import { epicIndexReadMarksForWire } from "@traycer-clients/shared/epic-lanes/epic-index-read-marks";
+import type { EpicIndexDeviceReadMarks } from "@traycer-clients/shared/epic-lanes/epic-index-read-marks";
 import { persistRouted } from "@/lib/persist/routed-persist";
 import {
   installCrossWindowRehydrate,
@@ -116,14 +115,11 @@ installCrossWindowRehydrate(
   ARTIFACT_READ_MARKS_PERSIST_KEY,
 );
 
-/** The marks a task's index lane opens with, or `null` when the device holds none. */
-export function artifactReadMarksForOpen(
+function marksOf(
+  byEpic: ArtifactReadMarksByEpic,
   epicId: string,
-): EpicIndexReadMarks | null {
-  const byEpic = useArtifactReadMarksStore.getState().marksByEpic;
-  return Object.hasOwn(byEpic, epicId)
-    ? epicIndexReadMarksForWire(byEpic[epicId])
-    : null;
+): EpicIndexDeviceReadMarks | null {
+  return Object.hasOwn(byEpic, epicId) ? byEpic[epicId] : null;
 }
 
 /** What a `standing` says about the device's marks for the task. */
@@ -150,11 +146,22 @@ export function artifactReadMarksPort(
   epicId: string,
 ): ArtifactIndexReadMarksPort {
   return {
-    forOpen: () => artifactReadMarksForOpen(epicId),
+    read: () =>
+      marksOf(useArtifactReadMarksStore.getState().marksByEpic, epicId),
+    subscribe: (listener) =>
+      useArtifactReadMarksStore.subscribe((state, previous) => {
+        if (
+          marksOf(state.marksByEpic, epicId) !==
+          marksOf(previous.marksByEpic, epicId)
+        ) {
+          listener();
+        }
+      }),
     applyStanding: (standing) => applyReadStanding(epicId, standing),
-    record: (history, artifactId, activity) =>
+    record: (history, artifactId, activity) => {
       useArtifactReadMarksStore
         .getState()
-        .recordRead(epicId, history, artifactId, activity),
+        .recordRead(epicId, history, artifactId, activity);
+    },
   };
 }

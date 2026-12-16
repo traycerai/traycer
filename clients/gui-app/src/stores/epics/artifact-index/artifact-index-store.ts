@@ -32,12 +32,8 @@ import type { StreamConnectionStatus } from "@traycer-clients/shared/host-transp
 export interface HeldIndexRange {
   readonly start: number;
   readonly count: number;
-  /**
-   * The revision these rows were read at, or `null` once a new authority
-   * epoch voided them: still drawn while fresh rows are on their way, never
-   * declared as held.
-   */
-  readonly revision: EpicIndexRevision | null;
+  /** The revision these rows were read at, declared when the range is covered again. */
+  readonly revision: EpicIndexRevision;
   readonly rows: readonly EpicIndexLevelRow[];
   /** When this range was last read, for evicting cached ranges. */
   readonly readAt: number;
@@ -54,7 +50,12 @@ export type IndexLevelCoverage =
 
 export interface IndexLevel {
   readonly key: EpicIndexLevelKey;
-  /** The latest revision the lane stated for the level, `null` before any. */
+  /**
+   * The latest revision the lane stated for the level on this coverage of
+   * it, `null` until it states one. Rows read at another revision are not
+   * current: a level covered again, or a subscription that ended, confirms
+   * nothing until the lane answers.
+   */
   readonly revision: EpicIndexRevision | null;
   /** The latest total the lane stated, `null` before any. */
   readonly total: number | null;
@@ -79,10 +80,18 @@ export type ArtifactPinAnswer =
 export interface IndexPin {
   /** The grade held on the wire, `null` while the pin waits for budget. */
   readonly grade: EpicIndexPinGrade | null;
-  /** The answer at the current grade, `null` until the lane answers it. */
+  /**
+   * The answer this subscription gave, `null` until it answers. Content in
+   * it is confirmed only while `answeredGrade` is `content`.
+   */
   readonly answer: ArtifactPinAnswer | null;
   /** The grade `answer` was given at. */
   readonly answeredGrade: EpicIndexPinGrade | null;
+  /**
+   * The read-mark history in force when `answer` arrived, `null` when none
+   * was: an activity in it compares only within that history.
+   */
+  readonly answeredUnder: string | null;
   /** The last answer this device heard for the id, for drawing while it waits. */
   readonly previous: ArtifactPinAnswer | null;
 }
@@ -110,30 +119,34 @@ export const INITIAL_ARTIFACT_INDEX_STATE: ArtifactIndexState = {
 
 /** Cached ranges a level keeps beside the ones it covers. */
 const MAX_CACHED_RANGES_PER_LEVEL = 4;
-/** Levels the store keeps, covered or cached. */
-const MAX_HELD_LEVELS = 160;
+/**
+ * Levels the store keeps rows for beyond the ones the lane covers, and level
+ * entries no reader holds, together.
+ */
+const MAX_CACHED_LEVELS = 160;
 
 /**
  * One spelling per level key. The contract sends sets strictly ascending, so
  * a key built by the app already has one spelling; this only orders the
- * object's members.
+ * object's members. Each identifier stays its own JSON value, so no two keys
+ * share a spelling whatever their ids and paths contain.
  */
 export function canonicalIndexLevelKey(key: EpicIndexLevelKey): string {
   const { position, sort, filter } = key;
-  let where: string;
+  let where: readonly (string | null)[];
   switch (position.kind) {
     case "root":
-      where = "root";
+      where = ["root"];
       break;
     case "artifact":
-      where = `artifact:${position.artifactId}`;
+      where = ["artifact", position.artifactId];
       break;
     case "folder":
-      where = `folder:${
-        position.parent.kind === "root"
-          ? "root"
-          : `artifact:${position.parent.artifactId}`
-      }:${position.path}`;
+      where = [
+        "folder",
+        position.parent.kind === "root" ? null : position.parent.artifactId,
+        position.path,
+      ];
       break;
   }
   return JSON.stringify([
@@ -193,14 +206,33 @@ export function ensureIndexLevel(
   });
 }
 
+function sameCoverage(a: IndexLevelCoverage, b: IndexLevelCoverage): boolean {
+  if (a.state !== "refused" || b.state !== "refused")
+    return a.state === b.state;
+  return a.reason.reason === b.reason.reason;
+}
+
 export function setIndexLevelCoverage(
   state: ArtifactIndexState,
   canonicalKey: string,
   coverage: IndexLevelCoverage,
 ): ArtifactIndexState {
   const level = indexLevelOf(state, canonicalKey);
-  if (level === null) return state;
+  if (level === null || sameCoverage(level.coverage, coverage)) return state;
   return withLevel(state, canonicalKey, { ...level, coverage });
+}
+
+/**
+ * The lane covers the level afresh: the rows held stay to be drawn and
+ * declared, and none is current until the lane states a revision.
+ */
+export function unconfirmIndexLevel(
+  state: ArtifactIndexState,
+  canonicalKey: string,
+): ArtifactIndexState {
+  const level = indexLevelOf(state, canonicalKey);
+  if (level === null || level.revision === null) return state;
+  return withLevel(state, canonicalKey, { ...level, revision: null });
 }
 
 /**
@@ -308,7 +340,11 @@ export function applyIndexLevelChanged(
   return withLevel(state, canonicalKey, { ...level, revision, total });
 }
 
-/** The rows of a held range, if it is current at the level's revision. */
+/**
+ * The revision the rows held for exactly this `start` and `count` were read
+ * at, whether or not it is the level's latest: declared with the range, it
+ * lets the lane answer `rangeUnchanged` when they still are the rows there.
+ */
 export function heldRangeRevision(
   level: IndexLevel,
   range: { readonly start: number; readonly count: number },
@@ -320,12 +356,9 @@ export function heldRangeRevision(
   return held?.revision ?? null;
 }
 
-/** Whether a held range is read at the level's latest revision. */
-export function isHeldRangeCurrent(
-  level: IndexLevel,
-  range: HeldIndexRange,
-): boolean {
-  return range.revision !== null && range.revision === level.revision;
+/** Whether a held range is read at the revision the lane last confirmed. */
+function isHeldRangeCurrent(level: IndexLevel, range: HeldIndexRange): boolean {
+  return range.revision === level.revision;
 }
 
 /** One row of a level by offset, from whichever held range has it. */
@@ -353,54 +386,113 @@ export function indexLevelRowAt(
 }
 
 /**
- * A new authority epoch voids everything held from the lane: rows stay drawn
- * as stale until fresh ones arrive but are never declared as held again, and
- * every pin waits for its fresh answer.
+ * A new authority epoch voids everything held from the lane: what the old
+ * authority served is not readable under the new one, so levels keep only
+ * their keys and coverage, pins only their grades, and the Deleted list's
+ * cue starts over. The lane follows with fresh content for every covered
+ * range, a fresh answer for every pin and a `deletionsChanged`.
  */
 export function voidIndexForEpoch(
   state: ArtifactIndexState,
   authorityEpoch: string,
 ): ArtifactIndexState {
-  const levels: Record<string, IndexLevel> = {};
-  for (const [canonicalKey, level] of Object.entries(state.levels)) {
-    levels[canonicalKey] = {
-      ...level,
-      revision: null,
-      ranges: level.ranges.map((range) => ({ ...range, revision: null })),
-    };
-  }
-  const pins: Record<string, IndexPin> = {};
-  for (const [artifactId, pin] of Object.entries(state.pins)) {
-    pins[artifactId] = {
-      ...pin,
-      answer: null,
-      answeredGrade: null,
-      previous: pin.answer ?? pin.previous,
-    };
-  }
-  return { ...state, authorityEpoch, levels, pins };
+  return {
+    ...state,
+    authorityEpoch,
+    deletionsRevision: null,
+    levels: Object.fromEntries(
+      Object.entries(state.levels).map(
+        ([canonicalKey, level]): [string, IndexLevel] => [
+          canonicalKey,
+          { ...level, revision: null, total: null, ranges: [] },
+        ],
+      ),
+    ),
+    pins: Object.fromEntries(
+      Object.entries(state.pins).map(
+        ([artifactId, pin]): [string, IndexPin] => [
+          artifactId,
+          {
+            grade: pin.grade,
+            answer: null,
+            answeredGrade: null,
+            answeredUnder: null,
+            previous: null,
+          },
+        ],
+      ),
+    ),
+  };
 }
 
-/** Evict cached levels the session no longer holds, least recently used first. */
+/**
+ * The subscription that answered ended: nothing it answered is confirmed.
+ * Rows stay held, to draw and to declare again; every pin waits for the next
+ * subscription's answer, with its last one as `previous`.
+ */
+export function unconfirmIndex(state: ArtifactIndexState): ArtifactIndexState {
+  return {
+    ...state,
+    levels: Object.fromEntries(
+      Object.entries(state.levels).map(
+        ([canonicalKey, level]): [string, IndexLevel] => [
+          canonicalKey,
+          level.revision === null ? level : { ...level, revision: null },
+        ],
+      ),
+    ),
+    pins: Object.fromEntries(
+      Object.entries(state.pins).map(
+        ([artifactId, pin]): [string, IndexPin] => [
+          artifactId,
+          pin.answer === null
+            ? pin
+            : {
+                ...pin,
+                answer: null,
+                answeredGrade: null,
+                answeredUnder: null,
+                previous: pin.answer,
+              },
+        ],
+      ),
+    ),
+  };
+}
+
+/**
+ * Bound the rows held beyond the lane's coverage. Past
+ * {@link MAX_CACHED_LEVELS}, the least recently used go first: a level no
+ * reader holds is dropped, and one a reader holds but the lane does not
+ * cover keeps its entry and loses its rows.
+ */
 export function evictIndexLevels(
   state: ArtifactIndexState,
   held: ReadonlySet<string>,
 ): ArtifactIndexState {
   const entries = Object.entries(state.levels);
-  if (entries.length <= MAX_HELD_LEVELS) return state;
   const evictable = entries
-    .filter(([canonicalKey]) => !held.has(canonicalKey))
+    .filter(
+      ([canonicalKey, level]) =>
+        !held.has(canonicalKey) ||
+        (level.coverage.state !== "covered" && level.ranges.length > 0),
+    )
     .sort(([, a], [, b]) => a.usedAt - b.usedAt);
-  const drop = new Set(
+  if (evictable.length <= MAX_CACHED_LEVELS) return state;
+  const evicted = new Set(
     evictable
-      .slice(0, entries.length - MAX_HELD_LEVELS)
+      .slice(0, evictable.length - MAX_CACHED_LEVELS)
       .map(([canonicalKey]) => canonicalKey),
   );
-  if (drop.size === 0) return state;
   return {
     ...state,
     levels: Object.fromEntries(
-      entries.filter(([canonicalKey]) => !drop.has(canonicalKey)),
+      entries.flatMap(([canonicalKey, level]): [string, IndexLevel][] => {
+        if (!evicted.has(canonicalKey)) return [[canonicalKey, level]];
+        return held.has(canonicalKey)
+          ? [[canonicalKey, { ...level, ranges: [] }]]
+          : [];
+      }),
     ),
   };
 }
@@ -423,6 +515,22 @@ function answerOf(
   }
 }
 
+/**
+ * The pin as a row-grade answer: once the wire stops holding the id at the
+ * content grade, the content it answered is no longer kept current.
+ */
+function withoutContent(pin: IndexPin): IndexPin {
+  if (pin.answeredGrade !== "content") return pin;
+  return {
+    ...pin,
+    answer:
+      pin.answer?.state === "live"
+        ? { ...pin.answer, content: null }
+        : pin.answer,
+    answeredGrade: "row",
+  };
+}
+
 /** A pin the session holds, at `grade` on the wire or waiting for budget. */
 export function setIndexPinGrade(
   state: ArtifactIndexState,
@@ -432,10 +540,21 @@ export function setIndexPinGrade(
 ): ArtifactIndexState {
   const pin = indexPinOf(state, artifactId);
   if (pin !== null && pin.grade === grade) return state;
-  const next: IndexPin =
-    pin === null
-      ? { grade, answer: null, answeredGrade: null, previous }
-      : { ...pin, grade };
+  let next: IndexPin;
+  if (pin === null) {
+    next = {
+      grade,
+      answer: null,
+      answeredGrade: null,
+      answeredUnder: null,
+      previous,
+    };
+  } else {
+    next =
+      grade === "content"
+        ? { ...pin, grade }
+        : withoutContent({ ...pin, grade });
+  }
   return { ...state, pins: { ...state.pins, [artifactId]: next } };
 }
 
@@ -448,6 +567,7 @@ export function applyIndexPinAnswer(
   const pin = indexPinOf(state, artifactId);
   if (pin === null) return state;
   const mapped = answerOf(answer, grade);
+  const standing = state.standing;
   return {
     ...state,
     pins: {
@@ -456,6 +576,10 @@ export function applyIndexPinAnswer(
         grade: pin.grade,
         answer: mapped,
         answeredGrade: grade,
+        answeredUnder:
+          standing === null || standing.state === "withheld"
+            ? null
+            : standing.history,
         previous: mapped,
       },
     },
@@ -478,6 +602,7 @@ export function clearIndexPinAnswer(
         grade: null,
         answer: null,
         answeredGrade: null,
+        answeredUnder: null,
         previous: pin.answer ?? pin.previous,
       },
     },

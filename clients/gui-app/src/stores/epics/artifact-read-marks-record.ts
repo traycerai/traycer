@@ -31,30 +31,39 @@ function isPlainRecord(
   return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 
-/** One task's marks as persisted, or `null` when the value is not that shape. */
-export function parseDeviceReadMarks(
-  value: unknown,
-): EpicIndexDeviceReadMarks | null {
+/**
+ * One task's marks as persisted, or `null` when the value is not that shape.
+ * Records are rebuilt as own properties, so any id, `__proto__` included,
+ * keeps its entry.
+ */
+function parseDeviceReadMarks(value: unknown): EpicIndexDeviceReadMarks | null {
   if (!isPlainRecord(value)) return null;
   const { history, watermark, marks } = value;
   if (typeof history !== "string" || history.length === 0) return null;
   if (!isActivity(watermark) || !isPlainRecord(marks)) return null;
-  const parsed: Record<string, string> = {};
-  for (const [artifactId, activity] of Object.entries(marks)) {
-    if (isActivity(activity)) Object.assign(parsed, { [artifactId]: activity });
-  }
-  return { history, watermark, marks: parsed };
+  return {
+    history,
+    watermark,
+    marks: Object.fromEntries(
+      Object.entries(marks).flatMap(
+        ([artifactId, activity]): [string, string][] =>
+          isActivity(activity) ? [[artifactId, activity]] : [],
+      ),
+    ),
+  };
 }
 
 /** Every task's marks as persisted; entries of another shape are dropped. */
 export function parseReadMarksByEpic(value: unknown): ArtifactReadMarksByEpic {
   if (!isPlainRecord(value)) return {};
-  const parsed: Record<string, EpicIndexDeviceReadMarks> = {};
-  for (const [epicId, entry] of Object.entries(value)) {
-    const marks = parseDeviceReadMarks(entry);
-    if (marks !== null) Object.assign(parsed, { [epicId]: marks });
-  }
-  return parsed;
+  return Object.fromEntries(
+    Object.entries(value).flatMap(
+      ([epicId, entry]): [string, EpicIndexDeviceReadMarks][] => {
+        const marks = parseDeviceReadMarks(entry);
+        return marks === null ? [] : [[epicId, marks]];
+      },
+    ),
+  );
 }
 
 function marksOf(

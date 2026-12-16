@@ -5,6 +5,7 @@ import {
   type DevicePreferenceOperation,
 } from "@traycer-clients/shared/device-preference-operations";
 import { applyDevicePreferenceOperation } from "@/lib/persist/apply-device-preference-operation";
+import { parseReadMarksByEpic } from "@/stores/epics/artifact-read-marks-record";
 import {
   closeMains,
   createMain,
@@ -149,6 +150,21 @@ describe("device read marks: the applier", () => {
   });
 });
 
+describe("device read marks: the record", () => {
+  it("keeps the entry of a task and the mark of an artifact whose id is __proto__", () => {
+    const persisted: unknown = JSON.parse(
+      '{"__proto__":{"history":"h1","watermark":"1","marks":{"__proto__":"5"}}}',
+    );
+
+    const parsed = parseReadMarksByEpic(persisted);
+
+    expect(Object.keys(parsed)).toEqual(["__proto__"]);
+    expect(Object.entries(Object.values(parsed)[0].marks)).toEqual([
+      ["__proto__", "5"],
+    ]);
+  });
+});
+
 describe("device read marks: the store", () => {
   beforeEach(() => {
     window.localStorage.clear();
@@ -173,10 +189,10 @@ describe("device read marks: the store", () => {
     expect(fresh.useArtifactReadMarksStore.getState().marksByEpic).toEqual({
       e: { history: "h1", watermark: "10", marks: { a: "15" } },
     });
-    expect(fresh.artifactReadMarksForOpen("e")).toEqual({
+    expect(fresh.artifactReadMarksPort("e").read()).toEqual({
       history: "h1",
       watermark: "10",
-      marks: [{ artifactId: "a", activity: "15" }],
+      marks: { a: "15" },
     });
   });
 
@@ -217,7 +233,7 @@ describe("device read marks: the store", () => {
     const fresh = await import("@/stores/epics/artifact-read-marks-store");
 
     expect(fresh.useArtifactReadMarksStore.getState().marksByEpic).toEqual({});
-    expect(fresh.artifactReadMarksForOpen("e")).toBeNull();
+    expect(fresh.artifactReadMarksPort("e").read()).toBeNull();
   });
 
   it("changes nothing for a read the record already holds", async () => {

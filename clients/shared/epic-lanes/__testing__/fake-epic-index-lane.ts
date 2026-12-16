@@ -345,6 +345,10 @@ class ServedConnection {
   /** Bumped whenever `marks` changes, so cached levels are read again. */
   marksVersion = 0;
   standing: EpicIndexReadStanding;
+  /** Read state is withheld until a publishable cut lets the lane issue one. */
+  owesWatermark = false;
+  /** A `markAllRead` whose answer waits for a publishable cut. */
+  markAllHeld = false;
   latestGeneration = 0;
   deletionsSent: number | null = null;
   readonly levels = new Map<string, ServedLevel>();
@@ -560,6 +564,7 @@ type LocatedStep = Extract<
   { readonly result: "found" }
 >["steps"][number];
 
+const UTF8 = new TextEncoder();
 const NO_FILTER: EpicIndexFilter = { statuses: [], kinds: [], read: "all" };
 const ANY_SORT: EpicIndexSort = { field: "updated", direction: "desc" };
 
@@ -663,6 +668,8 @@ export class FakeEpicIndexLane implements IStreamClient<HostStreamRpcRegistry> {
       if (connection === null) continue;
       if (reason !== null) {
         connection.setMarks(null);
+        connection.owesWatermark = false;
+        connection.markAllHeld = false;
         connection.standing = { state: "withheld", reason };
         this.sendStanding(session, connection);
         for (const [levelId, level] of [...connection.levels]) {
@@ -675,24 +682,34 @@ export class FakeEpicIndexLane implements IStreamClient<HostStreamRpcRegistry> {
           );
         }
       } else {
-        const watermark = this.cut();
-        connection.setMarks(
-          issueEpicIndexWatermark(null, this.history, watermark),
-        );
-        connection.standing = {
-          state: "issued",
-          history: this.history,
-          watermark,
-        };
-        this.sendStanding(session, connection);
+        this.issueOrWithhold(session, connection);
       }
       this.publishTo(session, connection, true);
     }
   }
 
-  /** Publish a cut, which the lane issues while it is above every activity. */
+  /**
+   * Publish a cut. The lane issues it only while it is at or above every
+   * activity it holds; a watermark or a mark-all answer that waited for one
+   * goes out as soon as it is.
+   */
   publishCut(cut: EpicIndexActivity): void {
     this.publishedCut = cut;
+    const watermark = this.cut();
+    if (watermark === null) return;
+    for (const session of this.sessions) {
+      const connection = session.connection;
+      if (connection === null) continue;
+      if (connection.owesWatermark) {
+        connection.owesWatermark = false;
+        this.issue(session, connection, watermark);
+        this.publishTo(session, connection, true);
+      } else if (connection.markAllHeld) {
+        connection.markAllHeld = false;
+        this.issue(session, connection, watermark);
+        this.publishTo(session, connection, false);
+      }
+    }
   }
 
   /**
@@ -739,47 +756,75 @@ export class FakeEpicIndexLane implements IStreamClient<HostStreamRpcRegistry> {
 
   // ─── Serving ────────────────────────────────────────────────────────────
 
-  /** The watermark the lane issues: the published cut, or the highest activity held. */
-  cut(): EpicIndexActivity {
-    let highest: EpicIndexActivity = this.publishedCut ?? "0";
+  /**
+   * The watermark the lane may issue now. With no cut published, the fake
+   * publishes as it goes: the highest activity held. With one published, that
+   * cut while it is at or above every activity held, and otherwise `null`:
+   * nothing may be issued until a later cut covers them.
+   */
+  cut(): EpicIndexActivity | null {
+    let highest: EpicIndexActivity = "0";
     for (const entry of this.entries.values()) {
       if (entry.activity === null) continue;
       if (compareEpicIndexActivity(entry.activity, highest) > 0) {
         highest = entry.activity;
       }
     }
-    return highest;
+    if (this.publishedCut === null) return highest;
+    return compareEpicIndexActivity(this.publishedCut, highest) >= 0
+      ? this.publishedCut
+      : null;
+  }
+
+  /** Issue `watermark` for the lane's history, as a `standing`. */
+  private issue(
+    session: FakeEpicIndexLaneSession,
+    connection: ServedConnection,
+    watermark: EpicIndexActivity,
+  ): void {
+    connection.setMarks(
+      issueEpicIndexWatermark(connection.marks, this.history, watermark),
+    );
+    connection.standing = { state: "issued", history: this.history, watermark };
+    this.sendStanding(session, connection);
+  }
+
+  /** Issue a watermark now, or withhold read state until a cut allows one. */
+  private issueOrWithhold(
+    session: FakeEpicIndexLaneSession,
+    connection: ServedConnection,
+  ): void {
+    const watermark = this.cut();
+    if (watermark !== null) {
+      this.issue(session, connection, watermark);
+      return;
+    }
+    connection.owesWatermark = true;
+    connection.standing = { state: "withheld", reason: "cutNotPublished" };
+    this.sendStanding(session, connection);
   }
 
   open(
     session: FakeEpicIndexLaneSession,
     readMarks: EpicIndexReadMarks | null,
   ): void {
-    let connection: ServedConnection;
-    if (this.withheld !== null) {
-      connection = new ServedConnection({
-        state: "withheld",
-        reason: this.withheld,
-      });
-    } else if (readMarks === null || readMarks.history !== this.history) {
-      const watermark = this.cut();
-      connection = new ServedConnection({
-        state: "issued",
-        history: this.history,
-        watermark,
-      });
-      connection.setMarks(
-        issueEpicIndexWatermark(null, this.history, watermark),
-      );
-    } else {
-      connection = new ServedConnection({
-        state: "applied",
-        history: this.history,
-      });
-      connection.setMarks(epicIndexDeviceReadMarksFromWire(readMarks));
-    }
+    const withheld: EpicIndexReadStanding = {
+      state: "withheld",
+      reason: this.withheld ?? "cutNotPublished",
+    };
+    const connection = new ServedConnection(withheld);
     session.connection = connection;
-    this.sendStanding(session, connection);
+    if (this.withheld !== null) {
+      this.sendStanding(session, connection);
+    } else if (readMarks === null || readMarks.history !== this.history) {
+      // No marks of this history to apply: issue a watermark, or withhold
+      // read state until a published cut allows one.
+      this.issueOrWithhold(session, connection);
+    } else {
+      connection.setMarks(epicIndexDeviceReadMarksFromWire(readMarks));
+      connection.standing = { state: "applied", history: this.history };
+      this.sendStanding(session, connection);
+    }
     this.sendDeletions(session, connection);
   }
 
@@ -883,7 +928,7 @@ export class FakeEpicIndexLane implements IStreamClient<HostStreamRpcRegistry> {
       );
     };
     if (
-      this.withheld !== null &&
+      connection.standing.state === "withheld" &&
       frame.levels.some((level) => level.key.filter.read !== "all")
     ) {
       refuseWatch({ reason: "readStateUnavailable" });
@@ -908,7 +953,7 @@ export class FakeEpicIndexLane implements IStreamClient<HostStreamRpcRegistry> {
       for (const range of level.ranges) {
         if (
           range.heldRevision === computed.revision &&
-          this.withheld === null
+          connection.standing.state !== "withheld"
         ) {
           session.deliver({
             kind: "rangeUnchanged",
@@ -1017,7 +1062,8 @@ export class FakeEpicIndexLane implements IStreamClient<HostStreamRpcRegistry> {
       bytes = 0;
     };
     for (const answer of answers) {
-      const size = JSON.stringify(answer).length;
+      // The target is in bytes on the wire: UTF-8, not UTF-16 code units.
+      const size = UTF8.encode(JSON.stringify(answer)).byteLength;
       if (
         batch.length >= EPIC_INDEX_MAX_PIN_ANSWERS_PER_FRAME ||
         (batch.length > 0 && bytes + size > EPIC_INDEX_PIN_FRAME_TARGET_BYTES)
@@ -1066,7 +1112,10 @@ export class FakeEpicIndexLane implements IStreamClient<HostStreamRpcRegistry> {
     connection: ServedConnection,
     frame: Extract<ClientFrame, { readonly kind: "locate" }>,
   ): void {
-    if (this.withheld !== null && frame.filter.read !== "all") {
+    if (
+      connection.standing.state === "withheld" &&
+      frame.filter.read !== "all"
+    ) {
       this.refuse(
         session,
         { target: "locate", requestId: frame.requestId },
@@ -1187,16 +1236,14 @@ export class FakeEpicIndexLane implements IStreamClient<HostStreamRpcRegistry> {
       );
       if (next !== null) connection.setMarks(next);
     } else {
+      // The answer waits for a published cut rather than issue an
+      // unconfirmed one.
       const watermark = this.cut();
-      connection.setMarks(
-        issueEpicIndexWatermark(marks, frame.history, watermark),
-      );
-      connection.standing = {
-        state: "issued",
-        history: frame.history,
-        watermark,
-      };
-      this.sendStanding(session, connection);
+      if (watermark === null) {
+        connection.markAllHeld = true;
+        return;
+      }
+      this.issue(session, connection, watermark);
     }
     this.publishTo(session, connection, false);
   }
@@ -1270,8 +1317,16 @@ export class FakeEpicIndexLane implements IStreamClient<HostStreamRpcRegistry> {
         : connection.standing.history;
     const computed = {
       rows,
+      // Scoped as the contract scopes it: the connection's read marks are
+      // part of it, so a mark anywhere gives the level a new revision.
       revision: hashString(
-        JSON.stringify([this.authorityEpoch, history, key, rows]),
+        JSON.stringify([
+          this.authorityEpoch,
+          history,
+          connection.marks,
+          key,
+          rows,
+        ]),
       ),
     };
     connection.levelCache.set(cacheKey, {

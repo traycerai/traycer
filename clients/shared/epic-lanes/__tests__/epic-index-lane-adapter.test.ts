@@ -223,6 +223,37 @@ describe("epic index lane adapter", () => {
     });
   });
 
+  describe("subscription lifecycle", () => {
+    it("tells its consumer when coverage is declared and when the subscription ends", () => {
+      const h = harness({ autoConnect: false, mode: "sync" });
+      expect(h.adapter.isDeclared()).toBe(false);
+
+      session(h).connect();
+      expect(h.adapter.isDeclared()).toBe(true);
+      session(h).drop();
+      expect(h.adapter.isDeclared()).toBe(false);
+      session(h).connect();
+
+      expect(
+        h.events
+          .map((event) => event.kind)
+          .filter(
+            (kind) => kind === "declared" || kind === "subscription-ended",
+          ),
+      ).toEqual(["declared", "subscription-ended", "declared"]);
+    });
+
+    it("does not end the subscription over a held outage", () => {
+      const h = harness({ autoConnect: true, mode: "sync" });
+
+      session(h).hold();
+      session(h).resume();
+
+      expect(h.eventsOfKind("subscription-ended")).toEqual([]);
+      expect(h.adapter.isDeclared()).toBe(true);
+    });
+  });
+
   describe("stale answers", () => {
     it("drops the answer to a level that was watched again before it arrived", () => {
       const h = harness({ autoConnect: true, mode: "queued" });
@@ -230,7 +261,7 @@ describe("epic index lane adapter", () => {
         { levelId: "L1", key: ROOT_LEVEL, ranges: [{ start: 0, count: 2 }] },
       ]);
       h.adapter.watch([
-        { levelId: "L1", key: ROOT_LEVEL, ranges: [{ start: 2, count: 1 }] },
+        { levelId: "L1", key: ROOT_LEVEL, ranges: [{ start: 0, count: 3 }] },
       ]);
 
       h.lane.flush();
@@ -239,7 +270,7 @@ describe("epic index lane adapter", () => {
       expect(ranges(h.events)).toEqual([
         expect.objectContaining({
           levelId: "L1",
-          range: { start: 2, count: 1 },
+          range: { start: 0, count: 3 },
         }),
       ]);
     });
@@ -392,25 +423,65 @@ describe("epic index lane adapter", () => {
       expect(h.adapter.isPinned("p5")).toBe(true);
     });
 
-    it("starts a fresh subscription when the server says a generation did not increase", () => {
+    it("replaces the subscription when the server says a generation did not increase, and declares coverage on the new one", () => {
       const h = harness({ autoConnect: true, mode: "sync" });
-      const served = session(h).connection;
+      const retired = session(h);
+      const served = retired.connection;
       if (served === null) throw new Error("The lane is not open.");
       served.latestGeneration = 100;
 
       h.adapter.watch([{ levelId: "L1", key: ROOT_LEVEL, ranges: FIRST_TEN }]);
 
-      expect(session(h).deliveredOfKind("refused")).toEqual([
+      expect(retired.deliveredOfKind("refused")).toEqual([
         expect.objectContaining({
           reason: { reason: "generationNotIncreasing" },
         }),
       ]);
-      expect(session(h).deliveredOfKind("standing")).toHaveLength(2);
-      const watches = session(h).sentOfKind("watch");
-      expect(watches).toHaveLength(2);
-      expect(watches[1].generation).toBeGreaterThan(watches[0].generation);
+      expect(retired.closed).toBe(true);
+      expect(h.lane.sessions).toHaveLength(2);
+      const fresh = session(h);
+      expect(fresh).not.toBe(retired);
+      const watches = fresh.sentOfKind("watch");
+      expect(watches).toHaveLength(1);
+      expect(watches[0].generation).toBeGreaterThan(
+        retired.sentOfKind("watch")[0].generation,
+      );
       expect(h.adapter.isLevelCovered("L1")).toBe(true);
       expect(ranges(h.events)).toHaveLength(1);
+    });
+
+    it("uncovers the handles of a refused frame even after a newer frame's answer arrived first", () => {
+      const h = harness({ autoConnect: true, mode: "queued" });
+      h.adapter.watch([{ levelId: "L1", key: ROOT_LEVEL, ranges: FIRST_TEN }]);
+      h.adapter.pin([{ artifactId: "a00000", grade: "row" }]);
+      const epoch = h.lane.authorityEpoch;
+
+      session(h).deliver({
+        kind: "pins",
+        hasBinaryPayload: false,
+        authorityEpoch: epoch,
+        generation: 2,
+        answers: [
+          {
+            artifactId: "a00000",
+            grade: "row",
+            answer: { state: "unknownId" },
+          },
+        ],
+      });
+      session(h).deliver({
+        kind: "refused",
+        hasBinaryPayload: false,
+        authorityEpoch: epoch,
+        refusal: { target: "coverage", frame: "watch", generation: 1 },
+        reason: { reason: "budget", budget: "levels" },
+      });
+
+      expect(h.eventsOfKind("pin-answer")).toHaveLength(1);
+      expect(h.eventsOfKind("level-uncovered")).toEqual([
+        expect.objectContaining({ levelId: "L1" }),
+      ]);
+      expect(h.adapter.isLevelCovered("L1")).toBe(false);
     });
 
     it("returns read-filtered levels as uncovered when read state becomes withheld, and keeps the rest", () => {
@@ -563,6 +634,118 @@ describe("epic index lane adapter", () => {
         reason: "budget",
         budget: "levels",
       });
+    });
+  });
+
+  describe("a batch at the range budget", () => {
+    it("sends the frame that fits first when a plain level grows and a read-filtered one shrinks", () => {
+      const h = harness({ autoConnect: true, mode: "sync" });
+      const four: readonly EpicIndexRange[] = [0, 10, 20, 30].map((start) => ({
+        start,
+        count: 10,
+      }));
+      const fillers = ids("F", 30).map((levelId) => ({
+        levelId,
+        key: ROOT_LEVEL,
+        ranges: four,
+      }));
+      const lone = { levelId: "F30", key: ROOT_LEVEL, ranges: FIRST_TEN };
+      const plain = { levelId: "P", key: ROOT_LEVEL, ranges: four.slice(0, 3) };
+      const unread = { levelId: "U", key: UNREAD_ROOT_LEVEL, ranges: four };
+      expect(h.adapter.watch([...fillers, lone, plain, unread])).toEqual({
+        kind: "accepted",
+      });
+      const sent = session(h).sentOfKind("watch").length;
+
+      h.adapter.watch([
+        { ...plain, ranges: four },
+        { ...unread, ranges: four.slice(0, 3) },
+      ]);
+
+      expect(
+        session(h)
+          .sentOfKind("watch")
+          .slice(sent)
+          .map((frame) => frame.levels.map((level) => level.levelId)),
+      ).toEqual([["U"], ["P"]]);
+      expect(session(h).deliveredOfKind("refused")).toEqual([]);
+      expect(h.adapter.isLevelCovered("P")).toBe(true);
+      expect(h.adapter.isLevelCovered("U")).toBe(true);
+    });
+  });
+
+  describe("the lane's cut and marks", () => {
+    it("withholds read state until a published cut covers every activity", () => {
+      const h = harness({ autoConnect: false, mode: "sync" });
+      h.lane.upsert([entryOf("m1", { activity: "9" })]);
+      h.lane.publishCut("3");
+
+      session(h).connect();
+      expect(h.adapter.readStanding()).toEqual({
+        state: "withheld",
+        reason: "cutNotPublished",
+      });
+      h.lane.publishCut("9");
+
+      expect(h.adapter.readStanding()).toEqual({
+        state: "issued",
+        history: "history-1",
+        watermark: "9",
+      });
+    });
+
+    it("holds a mark-all until a published cut covers every activity, then answers it issued", () => {
+      const h = harness({ autoConnect: true, mode: "sync" });
+      h.lane.upsert([entryOf("m1", { activity: "9" })]);
+      h.lane.publishCut("9");
+      h.lane.upsert([entryOf("m2", { activity: "12" })]);
+
+      expect(h.adapter.markAllRead()).toBe("sent");
+      expect(h.adapter.readStanding()).toEqual({
+        state: "issued",
+        history: "history-1",
+        watermark: "0",
+      });
+      h.lane.publishCut("12");
+
+      expect(h.adapter.readStanding()).toEqual({
+        state: "issued",
+        history: "history-1",
+        watermark: "12",
+      });
+    });
+
+    it("gives a covered level a new revision when the connection's marks change, even for a mark outside it", () => {
+      const h = harness({ autoConnect: true, mode: "sync" });
+      h.adapter.watch([{ levelId: "L1", key: ROOT_LEVEL, ranges: FIRST_TEN }]);
+      h.keepRanges();
+      const oldRevision = ranges(h.events)[0].revision;
+
+      expect(h.adapter.markRead("ghost", "50")).toBe("sent");
+
+      const changed = h.eventsOfKind("level-changed");
+      expect(changed).toHaveLength(1);
+      expect(changed[0].revision).not.toBe(oldRevision);
+      h.adapter.watch([{ levelId: "L1", key: ROOT_LEVEL, ranges: FIRST_TEN }]);
+      expect(h.eventsOfKind("range-unchanged")).toEqual([]);
+      expect(ranges(h.events)).toHaveLength(2);
+    });
+
+    it("splits pin answers across frames by their size in UTF-8 bytes", () => {
+      const h = harness({ autoConnect: true, mode: "sync" });
+      const title = "\u754c".repeat(60_000);
+      h.lane.upsert([entryOf("big1", { title }), entryOf("big2", { title })]);
+
+      h.adapter.pin([
+        { artifactId: "big1", grade: "row" },
+        { artifactId: "big2", grade: "row" },
+      ]);
+
+      expect(
+        session(h)
+          .deliveredOfKind("pins")
+          .map((frame) => frame.answers.length),
+      ).toEqual([1, 1]);
     });
   });
 

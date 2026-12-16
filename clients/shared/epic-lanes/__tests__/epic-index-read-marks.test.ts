@@ -176,5 +176,21 @@ describe("epic index read marks", () => {
         }),
       ).toEqual({ history: "h1", watermark: "100", marks: { a: "130" } });
     });
+
+    it("keeps the mark of an artifact whose id is __proto__ across the wire", () => {
+      const held = {
+        history: "h1",
+        watermark: "100",
+        marks: Object.fromEntries([["__proto__", "150"]]),
+      };
+
+      const wire = epicIndexReadMarksForWire(held);
+      const back = epicIndexDeviceReadMarksFromWire(wire);
+
+      expect(wire.marks).toEqual([
+        { artifactId: "__proto__", activity: "150" },
+      ]);
+      expect(Object.entries(back.marks)).toEqual([["__proto__", "150"]]);
+    });
   });
 });

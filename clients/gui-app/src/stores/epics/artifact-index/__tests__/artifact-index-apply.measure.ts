@@ -12,11 +12,15 @@ import {
   type EpicIndexAncestor,
   type EpicIndexSubscribeServerFrameV10,
 } from "@traycer/protocol/host/epic/index-subscribe";
-import { FakeEpicIndexLane } from "@traycer-clients/shared/epic-lanes/__testing__/fake-epic-index-lane";
+import {
+  FakeEpicIndexLane,
+  type FakeIndexEntry,
+} from "@traycer-clients/shared/epic-lanes/__testing__/fake-epic-index-lane";
 import {
   ROOT_LEVEL,
   entryOf,
   indexStreamClientFactory,
+  rootEntries,
 } from "@traycer-clients/shared/epic-lanes/__testing__/epic-index-fixtures";
 import {
   artifactReadMarksPort,
@@ -65,8 +69,9 @@ function ancestorChain(): EpicIndexAncestor[] {
   ];
 }
 
-function setup() {
+function setup(entries: readonly FakeIndexEntry[]) {
   const lane = new FakeEpicIndexLane({ autoConnect: true, mode: "sync" });
+  lane.upsert(entries);
   const tasks: (() => void)[] = [];
   let clock = 0;
   const session = createArtifactIndexSession({
@@ -87,14 +92,15 @@ function setup() {
   return { lane, session, settle };
 }
 
+/** The median time to deliver each group of frames, a group being one sample. */
 function timeFrames(
-  frames: readonly EpicIndexSubscribeServerFrameV10[],
+  groups: readonly (readonly EpicIndexSubscribeServerFrameV10[])[],
   deliver: (frame: EpicIndexSubscribeServerFrameV10) => void,
 ): number {
   const samples: number[] = [];
-  for (const [index, frame] of frames.entries()) {
+  for (const [index, group] of groups.entries()) {
     const startedAt = performance.now();
-    deliver(frame);
+    for (const frame of group) deliver(frame);
     const elapsed = performance.now() - startedAt;
     if (index >= WARMUP) samples.push(elapsed);
   }
@@ -107,9 +113,13 @@ describe("artifact index apply", () => {
     useArtifactReadMarksStore.setState({ marksByEpic: {} });
   });
 
-  it("applies one full range frame", () => {
-    const { lane, session, settle } = setup();
-    session.holdLevel(ROOT_LEVEL).setWindow({ start: 0, end: 100 });
+  it("applies 200 rows as two full range frames, one per 100-row page", () => {
+    const { lane, session, settle } = setup(
+      rootEntries(EPIC_INDEX_MAX_ROWS_PER_RANGE),
+    );
+    session
+      .holdLevel(ROOT_LEVEL)
+      .setWindow({ start: 0, end: EPIC_INDEX_MAX_ROWS_PER_RANGE });
     settle();
     const watched = lane.session.sentOfKind("watch")[0].levels[0].levelId;
     const generation = lane.session.connection?.latestGeneration ?? 1;
@@ -127,7 +137,7 @@ describe("artifact index apply", () => {
         activity: String(1_000 + index),
       }),
     );
-    const frames = Array.from({ length: WARMUP + ITERATIONS }, (_, index) => ({
+    const page = (index: number, start: number) => ({
       kind: "range" as const,
       hasBinaryPayload: false as const,
       authorityEpoch: lane.authorityEpoch,
@@ -135,11 +145,15 @@ describe("artifact index apply", () => {
       levelId: watched,
       revision: `rev-${index}`,
       total: rows.length,
-      start: 0,
-      rows,
-    }));
+      start,
+      rows: rows.slice(start, start + 100),
+    });
+    const groups = Array.from({ length: WARMUP + ITERATIONS }, (_, index) => [
+      page(index, 0),
+      page(index, 100),
+    ]);
 
-    const ms = timeFrames(frames, (frame) =>
+    const ms = timeFrames(groups, (frame) =>
       lane.session.deliverUnparsed(frame),
     );
 
@@ -147,15 +161,21 @@ describe("artifact index apply", () => {
       session.store.getState(),
       canonicalIndexLevelKey(ROOT_LEVEL),
     );
-    expect(level?.ranges[0].rows).toHaveLength(EPIC_INDEX_MAX_ROWS_PER_RANGE);
+    // The first read covers a page past the total (planned before the total
+    // was known), which holds no rows.
+    expect(
+      level?.ranges
+        .filter((range) => range.start < EPIC_INDEX_MAX_ROWS_PER_RANGE)
+        .map((range) => range.rows.length),
+    ).toEqual([100, 100]);
     console.warn(
-      `range frame, 200 rows: median ${ms.toFixed(3)} ms over ${ITERATIONS}`,
+      `range frames, 200 rows as two pages: median ${ms.toFixed(3)} ms over ${ITERATIONS}`,
     );
     expect(ms).toBeLessThan(BUDGET_MS);
   });
 
   it("applies one full pins frame", () => {
-    const { lane, session, settle } = setup();
+    const { lane, session, settle } = setup([]);
     const ids = Array.from(
       { length: EPIC_INDEX_MAX_PIN_ANSWERS_PER_FRAME },
       (_, index) => `file-${index}`,
@@ -197,13 +217,15 @@ describe("artifact index apply", () => {
         },
       };
     });
-    const frames = Array.from({ length: WARMUP + ITERATIONS }, () => ({
-      kind: "pins" as const,
-      hasBinaryPayload: false as const,
-      authorityEpoch: lane.authorityEpoch,
-      generation,
-      answers,
-    }));
+    const frames = Array.from({ length: WARMUP + ITERATIONS }, () => [
+      {
+        kind: "pins" as const,
+        hasBinaryPayload: false as const,
+        authorityEpoch: lane.authorityEpoch,
+        generation,
+        answers,
+      },
+    ]);
 
     const ms = timeFrames(frames, (frame) =>
       lane.session.deliverUnparsed(frame),

@@ -156,19 +156,20 @@ export function epicIndexReadMarksForWire(
 export function epicIndexDeviceReadMarksFromWire(
   wire: EpicIndexReadMarks,
 ): EpicIndexDeviceReadMarks {
-  const marks: Record<string, EpicIndexActivity> = {};
+  const marks = new Map<string, EpicIndexActivity>();
   for (const mark of wire.marks) {
-    const previous = markOf(marks, mark.artifactId);
+    const previous = marks.get(mark.artifactId);
     if (
-      previous === null ||
+      previous === undefined ||
       compareEpicIndexActivity(mark.activity, previous) > 0
     ) {
-      Object.assign(marks, { [mark.artifactId]: mark.activity });
+      marks.set(mark.artifactId, mark.activity);
     }
   }
   return {
     history: wire.history,
     watermark: wire.watermark,
-    marks: marksAbove(marks, wire.watermark),
+    // Built as own properties, so any id, `__proto__` included, keeps its mark.
+    marks: marksAbove(Object.fromEntries(marks), wire.watermark),
   };
 }

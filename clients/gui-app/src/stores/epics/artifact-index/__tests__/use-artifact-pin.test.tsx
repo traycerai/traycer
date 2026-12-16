@@ -1,7 +1,10 @@
-import { cleanup, render, screen, waitFor } from "@testing-library/react";
+import { act, cleanup, render, screen } from "@testing-library/react";
 import type { ReactElement } from "react";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import type { EpicIndexPinGrade } from "@traycer/protocol/host/epic/index-subscribe";
+import type {
+  EpicIndexContent,
+  EpicIndexPinGrade,
+} from "@traycer/protocol/host/epic/index-subscribe";
 import { FakeEpicIndexLane } from "@traycer-clients/shared/epic-lanes/__testing__/fake-epic-index-lane";
 import {
   entryOf,
@@ -19,6 +22,14 @@ import {
 import { ArtifactIndexSessionContext } from "../artifact-index-session-context";
 import { useArtifactPin } from "../use-artifact-pin";
 
+function contentLabel(content: EpicIndexContent | null): string {
+  if (content === null) return " (row)";
+  if (content.coverage === "confirmed") {
+    return ` (content confirmed ${content.refs.refs})`;
+  }
+  return " (content unavailable)";
+}
+
 function PinProbe({
   artifactId,
   grade,
@@ -33,9 +44,7 @@ function PinProbe({
       {view?.state === "live" ? (
         <p role="note">
           {view.row.artifact.title}
-          {view.content === null
-            ? " (row)"
-            : ` (content ${view.content.coverage})`}
+          {contentLabel(view.content)}
         </p>
       ) : null}
     </div>
@@ -45,20 +54,40 @@ function PinProbe({
 interface Opened {
   readonly lane: FakeEpicIndexLane;
   readonly session: ArtifactIndexSession;
+  /** Runs the flushes the session scheduled, inside `act`. */
+  settle(): void;
 }
 
 function openLane(): Opened {
   const lane = new FakeEpicIndexLane({ autoConnect: true, mode: "sync" });
-  lane.upsert([entryOf("doc", { title: "Design doc" })]);
+  lane.upsert([
+    entryOf("doc", { title: "Design doc" }),
+    entryOf("data", { title: "data.txt", kind: "file" }),
+  ]);
   lane.remove([markerOf("gone")]);
+  const tasks: (() => void)[] = [];
   const session = createArtifactIndexSession({
     epicId: "epic-1",
     streamClientFactory: indexStreamClientFactory(lane),
     readMarks: artifactReadMarksPort("epic-1"),
-    schedule: queueMicrotask,
+    schedule: (task) => tasks.push(task),
     now: () => performance.now(),
   });
-  return { lane, session };
+  return {
+    lane,
+    session,
+    settle: () => {
+      act(() => {
+        for (
+          let task = tasks.shift();
+          task !== undefined;
+          task = tasks.shift()
+        ) {
+          task();
+        }
+      });
+    },
+  };
 }
 
 function renderPin(
@@ -73,66 +102,96 @@ function renderPin(
   );
 }
 
-describe("useArtifactPin", () => {
-  afterEach(cleanup);
+function status(): string | null {
+  return screen.getByRole("status").textContent;
+}
 
+describe("useArtifactPin", () => {
   beforeEach(() => {
     localStorage.clear();
     useArtifactReadMarksStore.setState({ marksByEpic: {} });
   });
 
-  it("is pending until the lane answers, then live with the row", async () => {
-    renderPin(openLane(), "doc", "row");
+  afterEach(cleanup);
 
-    expect(screen.getByRole("status").textContent).toBe("pending");
-    expect(await screen.findByText("live")).toBeTruthy();
+  it("is pending until the lane answers, then live with the row", () => {
+    const opened = openLane();
+    renderPin(opened, "doc", "row");
+    expect(status()).toBe("pending");
+
+    opened.settle();
+
+    expect(status()).toBe("live");
     expect(screen.getByRole("note").textContent).toBe("Design doc (row)");
   });
 
-  it("carries the content references of a content-grade pin", async () => {
-    renderPin(openLane(), "doc", "content");
+  it("carries the confirmed object reference of a file pinned at the content grade", () => {
+    const opened = openLane();
+    renderPin(opened, "data", "content");
 
-    const note = await screen.findByRole("note");
-    expect(note.textContent).toBe("Design doc (content unavailable)");
+    opened.settle();
+
+    expect(screen.getByRole("note").textContent).toBe(
+      "data.txt (content confirmed object)",
+    );
   });
 
-  it("is deleted for a deleted artifact", async () => {
-    renderPin(openLane(), "gone", "row");
+  it("carries content unavailable for a markdown artifact the lane holds no confirmed content for", () => {
+    const opened = openLane();
+    renderPin(opened, "doc", "content");
 
-    expect(await screen.findByText("deleted")).toBeTruthy();
+    opened.settle();
+
+    expect(screen.getByRole("note").textContent).toBe(
+      "Design doc (content unavailable)",
+    );
   });
 
-  it("is unknownId for an id the index does not know", async () => {
-    renderPin(openLane(), "nope", "row");
+  it("is deleted for a deleted artifact", () => {
+    const opened = openLane();
+    renderPin(opened, "gone", "row");
 
-    expect(await screen.findByText("unknownId")).toBeTruthy();
+    opened.settle();
+
+    expect(status()).toBe("deleted");
+  });
+
+  it("is unknownId for an id the index does not know", () => {
+    const opened = openLane();
+    renderPin(opened, "nope", "row");
+
+    opened.settle();
+
+    expect(status()).toBe("unknownId");
   });
 
   it("is none with no id to pin", () => {
     const opened = openLane();
     renderPin(opened, null, "row");
 
-    expect(screen.getByRole("status").textContent).toBe("none");
+    opened.settle();
+
+    expect(status()).toBe("none");
     expect(opened.lane.session.sentOfKind("pin")).toEqual([]);
   });
 
   it("is none where the task is not read through the index lane", () => {
     render(<PinProbe artifactId="doc" grade="row" />);
 
-    expect(screen.getByRole("status").textContent).toBe("none");
+    expect(status()).toBe("none");
   });
 
-  it("unpins when the component unmounts", async () => {
+  it("unpins when the component unmounts", () => {
     const opened = openLane();
     const view = renderPin(opened, "doc", "row");
-    await screen.findByText("live");
+    opened.settle();
+    expect(status()).toBe("live");
 
     view.unmount();
+    opened.settle();
 
-    await waitFor(() => {
-      expect(opened.lane.session.sentOfKind("unpin")).toEqual([
-        expect.objectContaining({ artifactIds: ["doc"] }),
-      ]);
-    });
+    expect(opened.lane.session.sentOfKind("unpin")).toEqual([
+      expect.objectContaining({ artifactIds: ["doc"] }),
+    ]);
   });
 });

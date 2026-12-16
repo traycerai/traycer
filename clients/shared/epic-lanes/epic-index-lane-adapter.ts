@@ -27,16 +27,17 @@
  *   the `standing` tells it whether read state is in force before it names a
  *   level filtered by read state, which the server would refuse.
  * - **Refusals.** A refused coverage frame leaves every handle it named
- *   uncovered on the server. The adapter keeps, per frame still unanswered,
- *   which handles it named, and uncovers those whose generation is still the
- *   refused one. A `generationNotIncreasing` refusal is a client defect after
- *   which the two sides no longer agree on coverage, so the adapter starts a
- *   fresh subscription rather than guess.
+ *   uncovered on the server. The adapter keeps which handles each `watch` and
+ *   `pin` frame named for as long as one of them is still at that frame's
+ *   generation, and on a refusal uncovers those. A `generationNotIncreasing`
+ *   refusal is a client defect after which the two sides no longer agree on
+ *   coverage, so the adapter replaces the subscription rather than guess.
  * - **Budgets.** The client never sends coverage over a budget. A request that
  *   would exceed one is refused here, whole, and changes nothing.
  *
  * Read-filtered levels travel in their own `watch` frame, apart from the rest,
- * so a refusal for read state never takes other levels with it.
+ * so a refusal for read state never takes other levels with it. Of the two
+ * frames, the one the server can take within its budgets first goes first.
  */
 import {
   EPIC_INDEX_MAX_LEVELS,
@@ -77,7 +78,6 @@ export type EpicIndexRefusalReason = z.infer<
 /** The subset of the index lane's stream client this adapter drives. */
 export interface EpicIndexLaneStreamClient {
   send(frame: EpicIndexClientFrame): void;
-  requestReconnect(): void;
   close(): void;
 }
 
@@ -136,6 +136,16 @@ export type EpicIndexLaneEvent =
       readonly authorityEpoch: string;
       readonly readMarks: EpicIndexReadStanding;
     }
+  /**
+   * This subscription's coverage is declared: what is sent from here goes out
+   * at once, and the server answers everything covered afresh.
+   */
+  | { readonly kind: "declared" }
+  /**
+   * The subscription that had a `standing` is gone. Nothing it answered is
+   * confirmed any more; the next one declares the coverage again.
+   */
+  | { readonly kind: "subscription-ended" }
   | { readonly kind: "deletions-changed"; readonly revision: string }
   | {
       readonly kind: "range";
@@ -252,12 +262,17 @@ export interface EpicIndexLaneAdapter {
     activity: EpicIndexActivity,
   ): EpicIndexMarkOutcome;
   markAllRead(): EpicIndexMarkOutcome;
+  /**
+   * Replace the subscription with a fresh one, which opens with the device's
+   * marks as they are now. Coverage is declared again on its first `standing`.
+   */
+  resubscribe(): void;
   /** The latest `standing`'s read state, `null` before the first. */
   readStanding(): EpicIndexReadStanding | null;
+  /** Whether this subscription's coverage is declared (see the `declared` event). */
+  isDeclared(): boolean;
   isLevelCovered(levelId: string): boolean;
   isPinned(artifactId: string): boolean;
-  /** The ranges a covered level holds, `null` when it is not covered. */
-  levelRanges(levelId: string): readonly EpicIndexRange[] | null;
 }
 
 interface CoveredLevel {
@@ -272,7 +287,10 @@ interface CoveredPin {
   generation: number;
 }
 
-/** What one coverage frame named, kept until the server has passed it. */
+/**
+ * What one `watch` or `pin` frame named, kept while a refusal of it could
+ * still uncover something: while one of its handles is at its generation.
+ */
 type SentCoverage =
   | {
       readonly names: "levels";
@@ -316,6 +334,14 @@ function checkRanges(
   }
   return null;
 }
+
+/** Levels and ranges held, as the server counts them against its budgets. */
+interface CoverageCount {
+  readonly levels: number;
+  readonly ranges: number;
+}
+
+const NO_COVERAGE: CoverageCount = { levels: 0, ranges: 0 };
 
 export function createEpicIndexLaneAdapter(
   sources: EpicIndexLaneAdapterSources,
@@ -363,6 +389,66 @@ export function createEpicIndexLaneAdapter(
     if (declared || !standingThisCycle || !sendable()) return;
     declared = true;
     redeclare();
+    emit({ kind: "declared" });
+  }
+
+  /** The subscription is gone, or replaced; the next one starts with nothing. */
+  function endCycle(): void {
+    const hadStanding = standingThisCycle;
+    standingThisCycle = false;
+    declared = false;
+    sentCoverage.clear();
+    if (hadStanding) emit({ kind: "subscription-ended" });
+  }
+
+  function openClient(): void {
+    client = streamClientFactory(epicId, buildCallbacks(attachment), readMarks);
+    // A transport may open, and the lane lead with `standing`, while the
+    // client is still being built, before there was a client to send on.
+    maybeDeclare();
+  }
+
+  function coverageCount(): CoverageCount {
+    let ranges = 0;
+    for (const level of levels.values()) ranges += level.ranges.length;
+    return { levels: levels.size, ranges };
+  }
+
+  /**
+   * Whether the server stays within its level and range budgets after taking
+   * the watch of `levelIds` alone, from `before`, where `previous` is how many
+   * ranges each of them held then (`null`: not covered).
+   */
+  function fitsAfter(
+    before: CoverageCount,
+    levelIds: readonly string[],
+    previous: ReadonlyMap<string, number | null>,
+  ): boolean {
+    let levelCount = before.levels;
+    let rangeCount = before.ranges;
+    for (const levelId of levelIds) {
+      const had = previous.get(levelId) ?? null;
+      if (had === null) levelCount += 1;
+      rangeCount += (levels.get(levelId)?.ranges.length ?? 0) - (had ?? 0);
+    }
+    return (
+      levelCount <= EPIC_INDEX_MAX_LEVELS && rangeCount <= EPIC_INDEX_MAX_RANGES
+    );
+  }
+
+  /** Forget frames none of whose handles is still at the frame's generation. */
+  function pruneSentCoverage(): void {
+    for (const [generation, sent] of sentCoverage) {
+      const live =
+        sent.names === "levels"
+          ? sent.levelIds.some(
+              (levelId) => levels.get(levelId)?.generation === generation,
+            )
+          : sent.artifactIds.some(
+              (artifactId) => pins.get(artifactId)?.generation === generation,
+            );
+      if (!live) sentCoverage.delete(generation);
+    }
   }
 
   function nextGeneration(): number {
@@ -397,8 +483,17 @@ export function createEpicIndexLaneAdapter(
     client.send({ kind: "watch", generation, levels: wireLevels });
   }
 
-  /** Read-filtered levels go in a frame of their own; see the module doc. */
-  function sendWatchSplit(levelIds: readonly string[]): void {
+  /**
+   * Read-filtered levels go in a frame of their own; see the module doc. The
+   * server takes the two frames one at a time, so the one that fits its
+   * budgets alone goes first: a batch that shrinks one level and grows
+   * another must not exceed a budget halfway.
+   */
+  function sendWatchSplit(
+    levelIds: readonly string[],
+    before: CoverageCount,
+    previous: ReadonlyMap<string, number | null>,
+  ): void {
     const plain: string[] = [];
     const readFiltered: string[] = [];
     for (const levelId of levelIds) {
@@ -406,8 +501,14 @@ export function createEpicIndexLaneAdapter(
       if (level === undefined) continue;
       (isReadFiltered(level.key) ? readFiltered : plain).push(levelId);
     }
-    sendWatch(plain);
-    sendWatch(readFiltered);
+    if (fitsAfter(before, plain, previous)) {
+      sendWatch(plain);
+      sendWatch(readFiltered);
+    } else {
+      sendWatch(readFiltered);
+      sendWatch(plain);
+    }
+    pruneSentCoverage();
   }
 
   function sendPin(artifactIds: readonly string[]): void {
@@ -423,6 +524,7 @@ export function createEpicIndexLaneAdapter(
     });
     sentCoverage.set(generation, { names: "pins", artifactIds });
     client.send({ kind: "pin", generation, pins: wirePins });
+    pruneSentCoverage();
   }
 
   /**
@@ -445,7 +547,7 @@ export function createEpicIndexLaneAdapter(
   function redeclare(): void {
     sentCoverage.clear();
     if (readStateWithheld()) dropReadFilteredLevels();
-    sendWatchSplit([...levels.keys()]);
+    sendWatchSplit([...levels.keys()], NO_COVERAGE, new Map());
     sendPin([...pins.keys()]);
     for (const request of pendingLocates.values()) sendLocate(request);
   }
@@ -458,13 +560,6 @@ export function createEpicIndexLaneAdapter(
       sort: request.sort,
       filter: request.filter,
     });
-  }
-
-  /** Every frame carrying the latest generation passes the frames before it. */
-  function passGeneration(generation: number): void {
-    for (const sent of [...sentCoverage.keys()]) {
-      if (sent < generation) sentCoverage.delete(sent);
-    }
   }
 
   function acceptsLevel(
@@ -502,9 +597,9 @@ export function createEpicIndexLaneAdapter(
     switch (refusal.target) {
       case "coverage": {
         if (reason.reason === "generationNotIncreasing") {
-          // The two sides no longer agree on coverage; start over.
-          sentCoverage.clear();
-          client?.requestReconnect();
+          // The two sides no longer agree on coverage. A reconnect may
+          // continue the same subscription, so replace it.
+          resubscribe();
           return;
         }
         const sent = sentCoverage.get(refusal.generation);
@@ -534,6 +629,7 @@ export function createEpicIndexLaneAdapter(
         if (level === undefined || level.generation !== refusal.generation)
           return;
         levels.delete(refusal.levelId);
+        pruneSentCoverage();
         emit({
           kind: "level-uncovered",
           levelId: refusal.levelId,
@@ -567,7 +663,6 @@ export function createEpicIndexLaneAdapter(
         emit({ kind: "deletions-changed", revision: frame.revision });
         return;
       case "range": {
-        passGeneration(frame.generation);
         const level = acceptsLevel(frame.levelId, frame.generation);
         if (level === null) return;
         const range = level.ranges.find((held) => held.start === frame.start);
@@ -588,7 +683,6 @@ export function createEpicIndexLaneAdapter(
         return;
       }
       case "rangeUnchanged": {
-        passGeneration(frame.generation);
         const level = acceptsLevel(frame.levelId, frame.generation);
         if (level === null) return;
         const range = level.ranges.find((held) => held.start === frame.start);
@@ -603,7 +697,6 @@ export function createEpicIndexLaneAdapter(
         return;
       }
       case "levelsChanged":
-        passGeneration(frame.generation);
         for (const changed of frame.levels) {
           const level = acceptsLevel(changed.levelId, frame.generation);
           if (level === null) continue;
@@ -617,7 +710,6 @@ export function createEpicIndexLaneAdapter(
         }
         return;
       case "pins":
-        passGeneration(frame.generation);
         for (const entry of frame.answers) {
           const pin = pins.get(entry.artifactId);
           if (pin === undefined || frame.generation < pin.generation) continue;
@@ -654,13 +746,9 @@ export function createEpicIndexLaneAdapter(
         if (current !== attachment) return;
         connection = status;
         held = status === "reconnecting" && continuity === "held";
-        if (status !== "open" && !held) {
-          // The subscription is gone (or not yet made): the next one starts
-          // with no coverage and is declared on its first `standing`.
-          standingThisCycle = false;
-          declared = false;
-          sentCoverage.clear();
-        }
+        // Not held: the subscription is gone (or not yet made), and the next
+        // one starts with no coverage and is declared on its first `standing`.
+        if (status !== "open" && !held) endCycle();
         emit({
           kind: "status",
           status: {
@@ -688,6 +776,18 @@ export function createEpicIndexLaneAdapter(
     return null;
   }
 
+  function resubscribe(): void {
+    if (host === null) return;
+    attachment += 1;
+    const retired = client;
+    client = null;
+    connection = "connecting";
+    held = false;
+    endCycle();
+    retired?.close();
+    openClient();
+  }
+
   return {
     attach(nextHost) {
       host = nextHost;
@@ -696,14 +796,7 @@ export function createEpicIndexLaneAdapter(
       declared = false;
       connection = "connecting";
       held = false;
-      client = streamClientFactory(
-        epicId,
-        buildCallbacks(attachment),
-        readMarks,
-      );
-      // A transport may open, and the lane lead with `standing`, while the
-      // client is still being built, before there was a client to send on.
-      maybeDeclare();
+      openClient();
     },
 
     detach() {
@@ -741,6 +834,13 @@ export function createEpicIndexLaneAdapter(
       for (const level of requested) next.set(level.levelId, level);
       const overBudget = checkLevels(next);
       if (overBudget !== null) return { kind: "refused", ...overBudget };
+      const before = coverageCount();
+      const previous = new Map<string, number | null>(
+        requested.map((level): [string, number | null] => [
+          level.levelId,
+          levels.get(level.levelId)?.ranges.length ?? null,
+        ]),
+      );
       for (const level of requested) {
         levels.set(level.levelId, {
           key: level.key,
@@ -751,16 +851,26 @@ export function createEpicIndexLaneAdapter(
           generation: lastGeneration,
         });
       }
-      if (canSend()) sendWatchSplit(requested.map((level) => level.levelId));
+      if (canSend()) {
+        sendWatchSplit(
+          requested.map((level) => level.levelId),
+          before,
+          previous,
+        );
+      }
       return { kind: "accepted" };
     },
 
     unwatch(levelIds) {
       const covered = levelIds.filter((levelId) => levels.delete(levelId));
-      if (covered.length === 0 || !canSend() || client === null) return;
-      const generation = nextGeneration();
-      sentCoverage.set(generation, { names: "levels", levelIds: covered });
-      client.send({ kind: "unwatch", generation, levelIds: covered });
+      if (covered.length === 0) return;
+      pruneSentCoverage();
+      if (!canSend() || client === null) return;
+      client.send({
+        kind: "unwatch",
+        generation: nextGeneration(),
+        levelIds: covered,
+      });
     },
 
     pin(requested) {
@@ -794,10 +904,14 @@ export function createEpicIndexLaneAdapter(
       const pinned = artifactIds.filter((artifactId) =>
         pins.delete(artifactId),
       );
-      if (pinned.length === 0 || !canSend() || client === null) return;
-      const generation = nextGeneration();
-      sentCoverage.set(generation, { names: "pins", artifactIds: pinned });
-      client.send({ kind: "unpin", generation, artifactIds: pinned });
+      if (pinned.length === 0) return;
+      pruneSentCoverage();
+      if (!canSend() || client === null) return;
+      client.send({
+        kind: "unpin",
+        generation: nextGeneration(),
+        artifactIds: pinned,
+      });
     },
 
     locate(request) {
@@ -832,12 +946,14 @@ export function createEpicIndexLaneAdapter(
       return "sent";
     },
 
+    resubscribe,
+
     readStanding: () => standing,
+
+    isDeclared: () => declared,
 
     isLevelCovered: (levelId) => levels.has(levelId),
 
     isPinned: (artifactId) => pins.has(artifactId),
-
-    levelRanges: (levelId) => levels.get(levelId)?.ranges ?? null,
   };
 }

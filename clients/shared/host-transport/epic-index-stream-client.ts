@@ -96,20 +96,14 @@ export class EpicIndexStreamClient {
   }
 
   /**
-   * Sends one client frame. A frame sent while the session is reconnecting is
-   * dropped by the transport; the adapter re-declares its coverage when the
-   * session opens again.
+   * Sends one client frame. While the session is `held` the frame queues for
+   * the resume; while it is otherwise reconnecting the transport drops it, and
+   * the adapter declares its coverage again on the next subscription.
    */
   send(frame: EpicIndexClientFrame): void {
     if (this.closed) return;
     const envelope: StreamFrameEnvelope = { ...frame, hasBinaryPayload: false };
     this.session.sendClientFrame(envelope, null);
-  }
-
-  /** Drops the socket and subscribes again through the session's backoff. */
-  requestReconnect(): void {
-    if (this.closed) return;
-    this.session.requestReconnect();
   }
 
   /** Tears down the underlying session. Idempotent. */
