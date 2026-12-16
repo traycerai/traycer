@@ -178,10 +178,6 @@ const ALLOWED_COPY: ReadonlyArray<VocabularyAllowance> = [
     texts: ["Local"],
   },
   {
-    file: "components/settings/skill-store/built-in-skills-tab.tsx",
-    texts: ["Frozen"],
-  },
-  {
     file: "components/settings/skill-store/built-in-following-dialog.tsx",
     texts: ["Frozen"],
   },

@@ -32,6 +32,7 @@ function shellWithOneSkill(options: {
   readonly waiting: boolean;
 }): SkillStoreShell {
   const shell = new SkillStoreShell();
+  shell.reviewer = options.reviewer;
   shell.skills = [
     listedSkill({
       skillId: "release-notes",
@@ -44,7 +45,6 @@ function shellWithOneSkill(options: {
         description: "Writes the release notes.",
         places: [{ kind: "environment" }],
         changedAt: Date.now() - 600_000,
-        usedInstead: null,
       },
       waiting: options.waiting
         ? [
@@ -112,7 +112,7 @@ describe("a skill's Frozen switch follows its reviewer flag alone, and Remove an
       // A person who may not decide still sees that the skill is frozen.
       expect(
         within(dialog).queryByRole("button", {
-          name: "Frozen. Agents' changes need an admin's approval.",
+          name: "Frozen. Agents' changes wait for approval.",
         }) !== null,
       ).toBe(!reviewer);
 
@@ -224,18 +224,26 @@ describe("a waiting change on the Needs approval strip", () => {
     },
   );
 
-  it("has no mark saying who decides in a person's own environment", async () => {
+  it("gives the person Review and the admin's mark in their own environment", async () => {
     const shell = shellWithOneSkill({
       reviewer: true,
       frozen: true,
       waiting: true,
     });
+    // A change to a team's skill is the team's to decide, so Personal lists
+    // only the person's own.
+    shell.skills = shell.skills.map((skill) => ({
+      ...skill,
+      owner: { kind: "user", name: null },
+    }));
     mountSkillsPage(shell, "personal", "owner");
 
     const strip = await screen.findByRole("region", { name: "Needs approval" });
 
     expect(within(strip).getByRole("button", { name: "Review" })).toBeTruthy();
-    expect(within(strip).queryByRole("button", { name: /decide/ })).toBeNull();
+    expect(
+      within(strip).getByRole("button", { name: "Any admin can decide." }),
+    ).toBeTruthy();
   });
 });
 

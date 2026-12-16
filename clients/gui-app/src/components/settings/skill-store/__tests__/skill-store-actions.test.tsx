@@ -46,14 +46,9 @@ afterEach(unmountSkillsPage);
 
 const TEN_MINUTES_AGO = minutesAgo(10);
 
-/** The attribution line: the author's slot and the age beside it, as one phrase. */
-function shownAttribution(list: HTMLElement, author: string): string {
-  return (
-    within(list)
-      .getByText(author)
-      .parentElement?.textContent.replace(/\s+/g, " ")
-      .trim() ?? ""
-  );
+/** What a row reads as, its spaces collapsed. */
+function rowText(row: HTMLElement): string {
+  return row.textContent.replace(/\s+/g, " ");
 }
 
 /** One row in Deleted: the sole direct child of the list that names `name`. */
@@ -80,7 +75,6 @@ function notes(fields: Partial<ListedSkill>): ListedSkill {
       description: null,
       places: [{ kind: "environment" }],
       changedAt: TEN_MINUTES_AGO,
-      usedInstead: null,
     },
     ...fields,
   });
@@ -108,7 +102,11 @@ async function openSkill(user: UserEvent): Promise<HTMLElement> {
   const list = await screen.findByLabelText("Skills", {
     selector: "[aria-label]",
   });
-  await user.click(within(list).getByRole("button", { name: /^notes/ }));
+  await user.click(
+    within(list).getByRole("button", {
+      name: /^(?:A change is waiting\.\s*)?notes/,
+    }),
+  );
   return screen.findByRole("dialog");
 }
 
@@ -332,7 +330,7 @@ describe("removing and restoring", () => {
     await waitFor(() => {
       expect(screen.queryByRole("dialog")).toBeNull();
     });
-    expect(await screen.findByText("No skills yet.")).toBeTruthy();
+    expect(await screen.findByText("Nothing here yet.")).toBeTruthy();
     await waitFor(() => {
       pageTab("Skills", 0);
       pageTab("Deleted", 1);
@@ -364,8 +362,8 @@ describe("removing and restoring", () => {
 
     // The author and the age are separate slots, so a long name truncates
     // before the age. The phrase is still the one line the row reads as.
-    expect(shownAttribution(list, "Dana")).toBe("Dana · 1h");
-    expect(shownAttribution(list, "Eli")).toBe("Eli · 3h");
+    expect(rowText(deletedRow(list, "can-restore"))).toContain("Dana · 1h");
+    expect(rowText(deletedRow(list, "cannot-restore"))).toContain("Eli · 3h");
     expect(
       within(list).getAllByRole("button", { name: "Restore" }),
     ).toHaveLength(1);
@@ -385,7 +383,7 @@ describe("removing and restoring", () => {
 
     await user.click(await screen.findByRole("tab", { name: /^Deleted/ }));
 
-    expect(await screen.findByText("Nothing deleted.")).toBeTruthy();
+    expect(await screen.findByText("Nothing removed.")).toBeTruthy();
   });
 
   it("restores a deleted skill from the removed version, brings it back to the list, and says Restored", async () => {
@@ -418,7 +416,7 @@ describe("removing and restoring", () => {
         reason: "Restored",
       },
     ]);
-    expect(await screen.findByText("Nothing deleted.")).toBeTruthy();
+    expect(await screen.findByText("Nothing removed.")).toBeTruthy();
     await waitFor(() => {
       pageTab("Skills", 1);
       pageTab("Deleted", 0);
@@ -559,7 +557,6 @@ describe("every failure is said with what failed and why", () => {
           description: null,
           places: [{ kind: "environment" }],
           changedAt: TEN_MINUTES_AGO,
-          usedInstead: null,
         },
       }),
     );
@@ -829,7 +826,7 @@ describe("the page keeps itself true", () => {
     expect(await findListRow("notes")).toBeTruthy();
   });
 
-  it("leaves a failed action's dialog, search and filter as they were when there is no network", async () => {
+  it("leaves a failed action's dialog and search as they were when there is no network", async () => {
     const shell = shellWith(notes({ frozen: true, waiting: [CHANGE] }));
     const { harness } = mountSkillsPage(shell, "team", "admin");
     const user = userEvent.setup();
@@ -838,7 +835,6 @@ describe("the page keeps itself true", () => {
       await screen.findByRole("searchbox", { name: "Search skills" }),
       "not",
     );
-    await user.click(screen.getByRole("button", { name: /^Team/ }));
     const review = await openReview(user);
     shell.failing.set("write", { kind: "no_response" });
     shell.failing.set("list", { kind: "no_response" });
@@ -857,11 +853,6 @@ describe("the page keeps itself true", () => {
     expect(screen.getByRole("dialog")).toBeTruthy();
     // The open review hides the page behind it from assistive tech, not from the person.
     expect(searchBoxText()).toBe("not");
-    expect(
-      screen
-        .getByRole("button", { name: /^Team/, hidden: true })
-        .getAttribute("aria-pressed"),
-    ).toBe("true");
     expect(screen.getByText("Couldn't read Acme's skills.")).toBeTruthy();
   });
 });

@@ -208,7 +208,6 @@ describe("a Review from the bell", () => {
           description: null,
           places: [{ kind: "environment" }],
           changedAt: 1_000,
-          usedInstead: null,
         },
         waiting: [
           waitingChange({
