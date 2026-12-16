@@ -56,7 +56,7 @@ function formatToolAddressedAgentMessage(
   const header = `[traycer:agent-message] from ${formatAgentMessageSenderLabel(input.sender)}`;
   if (input.reply === null) return `${header}\n\n${input.body}`;
   const replyLine = input.reply.expectsReply
-    ? `[traycer:agent-message] A reply is expected. Use the traycer_send_message tool to reply with responseId="${input.reply.responseId}".
+    ? `[traycer:agent-message] A reply is expected. Use the traycer_send_message tool to reply with responseId="${singleLine(input.reply.responseId)}".
 [traycer:agent-message] The responseId names this sender's thread, not this single message: follow-up messages may arrive with the same responseId, and one reply with it answers everything on the thread. Only a reply carrying the responseId completes the request — a fresh message does not.`
     : "[traycer:agent-message] No reply is required.";
 
@@ -66,14 +66,40 @@ ${replyLine}
 ${input.body}`;
 }
 
+/**
+ * The sender's label on one line. Every field is the sending peer's to set, so
+ * each is passed through {@link singleLine}: none can end the header and write
+ * a line of its own.
+ */
 export function formatAgentMessageSenderLabel(
   sender: AgentMessageSenderDisplay,
 ): string {
+  const agentId = singleLine(sender.agentId);
   const senderName =
     sender.title !== null
-      ? `${sender.title} (agent ${sender.agentId})`
-      : `agent ${sender.agentId}`;
+      ? `${singleLine(sender.title)} (agent ${agentId})`
+      : `agent ${agentId}`;
   const harnessSuffix =
-    sender.harnessId !== null ? ` [${sender.harnessId}]` : "";
+    sender.harnessId !== null ? ` [${singleLine(sender.harnessId)}]` : "";
   return `${senderName}${harnessSuffix}`;
+}
+
+/**
+ * `text` with every line break and control character written as an escape
+ * (`\n`, `\r`, `\t`, or `\uXXXX`), so a header field stays on its line. Only
+ * header fields pass through it; the message body is never changed.
+ */
+function singleLine(text: string): string {
+  return text.replace(/[\p{Cc}\p{Zl}\p{Zp}]/gu, (char) => {
+    switch (char) {
+      case "\n":
+        return "\\n";
+      case "\r":
+        return "\\r";
+      case "\t":
+        return "\\t";
+      default:
+        return `\\u${(char.codePointAt(0) ?? 0).toString(16).padStart(4, "0")}`;
+    }
+  });
 }

@@ -93,10 +93,6 @@ function makeHostManagement(
         outcome: { kind: "ok" as const, value: null },
       }),
     cliManifest: () => Promise.resolve(null),
-    maintenanceUpdateCheck: notImplemented("maintenanceUpdateCheck"),
-    maintenanceDoctor: notImplemented("maintenanceDoctor"),
-    maintenanceInstallationInfo: notImplemented("maintenanceInstallationInfo"),
-    maintenanceInstallVersion: notImplemented("maintenanceInstallVersion"),
     restartHostIfIdle: notImplemented("restartHostIfIdle"),
     restartHostServiceIfHostIdle: notImplemented(
       "restartHostServiceIfHostIdle",

@@ -100,7 +100,7 @@ interface HostSwitcherActionPresentation {
   readonly emptyTestId: string;
 }
 
-/** Staging and fork actions owned by the composer or new-terminal surface. */
+/** Staging and transfer actions owned by the composer or new-terminal surface. */
 export interface HostSwitcherComposerMode {
   readonly viewerUserId: string | null;
   readonly showConnectComputer: boolean;
@@ -123,8 +123,8 @@ export interface HostSwitcherComposerMode {
   readonly stagedBusy: boolean;
   /** The host named by an existing stage, even if its registration disappears. */
   readonly stagedHostId?: string | null;
-  /** A chat opens a fork on every host pick, including an awake computer. */
-  readonly pickMode?: "stage" | "fork";
+  /** A chat transfers to the picked host without staging a draft. */
+  readonly pickMode?: "stage" | "transfer";
   readonly stageWakeHint?: string | null;
   /** A refused pick keeps the menu open. True confirms an existing-host stage. */
   readonly onPickHost: (host: HostScopeOption) => boolean | void;
@@ -728,8 +728,8 @@ function HostSwitcherMenu(
       props.readHostAtDispatch,
     );
     if (host === null) return;
-    // A fork onto the chat's own host does nothing, including when it sleeps.
-    if (composer?.pickMode === "fork" && hostId === selectedId) {
+    // A transfer to the chat's own host does nothing, including when it sleeps.
+    if (composer?.pickMode === "transfer" && hostId === selectedId) {
       onDismiss();
       return;
     }
@@ -739,7 +739,10 @@ function HostSwitcherMenu(
     if (accepted === false) return;
     if (composer === null && props.intent !== "view")
       wakeSandboxOnPick(host, null);
-    if (composer?.pickMode !== "fork" && [accepted, staged].includes(true)) {
+    if (
+      composer?.pickMode !== "transfer" &&
+      [accepted, staged].includes(true)
+    ) {
       props.onAccepted?.(hostId);
     }
     onDismiss();

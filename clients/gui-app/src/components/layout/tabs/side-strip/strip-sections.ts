@@ -11,7 +11,6 @@ import { tabRefKey } from "@/stores/tabs/layout";
 import type { HeaderTab } from "@/stores/tabs/types";
 import type { SideTabLiveAgents } from "./agent-meter";
 import { railBadgeOf } from "./rail-badge-kind";
-import type { StripItemGroup } from "./strip-item-tabs";
 import type { ChatTitleKind } from "@/lib/bots-in-tasks/chat-title-kind";
 import { chatTitleKindForTask } from "@/lib/bots-in-tasks/chat-title-kind-for-task";
 
@@ -205,8 +204,6 @@ export interface StripTabEntry {
   readonly stripIndex: number;
   /** The more urgent half's section. */
   readonly section: StripSection;
-  /** The tab group the item is in; `null` for an ungrouped item. */
-  readonly group: StripItemGroup | null;
   readonly members: ReadonlyArray<StripTabMember>;
 }
 
@@ -224,44 +221,6 @@ export type StripSectionEntry = StripTabEntry | StripPromptEntry;
 export interface StripSectionGroup {
   readonly section: StripSection;
   readonly entries: ReadonlyArray<StripSectionEntry>;
-}
-
-/** What a section draws in order: an entry of no group, or one group's run of tasks. */
-export type SectionSegment =
-  | { readonly kind: "entry"; readonly entry: StripSectionEntry }
-  | {
-      readonly kind: "group";
-      /** The run's first item, which keys it. */
-      readonly key: string;
-      readonly group: StripItemGroup;
-      readonly entries: Array<StripTabEntry>;
-    };
-
-/**
- * The entries a section draws, each run of one group's tasks in a segment of
- * its own.
- */
-export function sectionSegmentsOf(
-  shown: ReadonlyArray<StripSectionEntry>,
-): ReadonlyArray<SectionSegment> {
-  const segments: Array<SectionSegment> = [];
-  for (const entry of shown) {
-    const last = segments.at(-1);
-    if (entry.kind !== "tabs" || entry.group === null) {
-      segments.push({ kind: "entry", entry });
-    } else if (last?.kind === "group" && last.group.id === entry.group.id) {
-      last.entries.push(entry);
-    } else {
-      const { group } = entry;
-      segments.push({
-        kind: "group",
-        key: entry.itemId,
-        group,
-        entries: [entry],
-      });
-    }
-  }
-  return segments;
 }
 
 /**

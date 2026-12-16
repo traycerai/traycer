@@ -1738,10 +1738,6 @@ describe("PerWindowState + EpicWindowOwnership persistence", () => {
         },
       },
       activationHistory: [closedTask, leftTask],
-      customizations: {
-        "epic:tab-left": { color: "blue" },
-        "epic:tab-right": { color: "red" },
-      },
     };
     const afterThirdOpens = {
       ...originalLayout,

@@ -13,6 +13,7 @@ import {
   X,
 } from "lucide-react";
 import { TRAYCER_SYSTEM_SENDER_AGENT_ID } from "@traycer/protocol/host/agent/system-sender";
+import { peerSenderTitle } from "@traycer/protocol/agent/agent-sender-reservation";
 import { useSampledNow } from "@/lib/relative-time";
 import { CourierQuoteStrip } from "@/components/courier/courier-quote-strip";
 import { ReplyQuoteEditCard } from "@/components/courier/courier-reply-edit";
@@ -587,10 +588,14 @@ function AgentMessageDisplayView({
     direction: "received",
     messageId,
   });
+  // Every name a peer can be shown under passes the reserved-name rule: the
+  // live one (`useA2AMessagePeer` applies it) and the ones the message stored,
+  // which a host that predates the rule may have kept. Only Traycer's own
+  // messages, rendered above, read as Traycer.
   const senderName =
     sender?.title ??
-    agentMessage?.senderTitle ??
-    agentSenderInfo.senderTitle ??
+    peerSenderTitle(agentMessage?.senderTitle ?? null) ??
+    peerSenderTitle(agentSenderInfo.senderTitle ?? null) ??
     `${agentSenderInfo.agentId.slice(0, 8)}…`;
   const expectReply =
     agentMessage?.reply.expectsReply ?? agentSenderInfo.expectReply;

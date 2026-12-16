@@ -165,11 +165,13 @@ function sessionTileWithOptions(
     readonly reportViewport?: BrowserSessionsState["reportViewport"];
     readonly openTab?: BrowserSessionsState["openTab"];
     readonly attachTab?: BrowserSessionsState["attachTab"];
+    readonly unsupportedMessage?: string;
   },
 ) {
   const sessions: BrowserSessionsState = {
     hostId: session.hostId,
-    lifecycle: "live",
+    lifecycle:
+      options.unsupportedMessage === undefined ? "live" : "unsupported",
     inventoryReady: options.inventoryReady,
     retryCrashedTab: options.retryCrashedTab,
     supportsNativeBrowserShape: options.supportsNativeBrowserShape,
@@ -184,7 +186,7 @@ function sessionTileWithOptions(
     connectionGeneration: 1,
     items: [session],
     viewports: options.viewports ?? {},
-    errorMessage: null,
+    errorMessage: options.unsupportedMessage ?? null,
     retry: vi.fn(),
     openTab: options.openTab ?? vi.fn(),
     prepareOpenTab: vi.fn(),
@@ -627,6 +629,46 @@ it("keeps the BrowserTabTile viewer, keyboard and painted frame through reachabi
   expect(streamClient.sessions).toEqual([stream]);
 });
 
+it("replaces a held frame with the host's refusal once the browser stream turns unsupported", () => {
+  const streamClient = new ScreencastLineStreamClient(
+    true,
+    CURRENT_SCREENCAST_LINE,
+  );
+  hooks.client = streamClient;
+  const session = sessionInfo({
+    hostId: "host-test",
+    sessionId: SESSION_ID,
+    runtime: AWAKE,
+    tabs: [tabInfo({ tabId: "tab-1", url: PAGE, status: "ready" })],
+  });
+  const view = renderPeekTile(
+    sessionTileWithOptions(session, "tab-1", null, {
+      client: VIEWER,
+      inventoryReady: true,
+      supportsNativeBrowserShape: true,
+      viewports: ownedFixedViewport(SESSION_ID, "tab-1"),
+    }),
+  );
+  const stream = liveStream({ streamClient });
+  open(stream);
+  paintFrame(stream);
+  expect(screen.getByAltText("Browser screencast")).toBeTruthy();
+
+  view.rerender(
+    sessionTileWithOptions(session, "tab-1", null, {
+      client: VIEWER,
+      inventoryReady: false,
+      supportsNativeBrowserShape: false,
+      unsupportedMessage: "This host doesn't support browsers. Update it.",
+    }),
+  );
+
+  expect(screen.getByTestId("browser-tab-unsupported").textContent).toBe(
+    "This host doesn't support browsers. Update it.",
+  );
+  expect(screen.queryByAltText("Browser screencast")).toBeNull();
+});
+
 it("keeps a dormant placeholder scoped to its frame identity and cache generation", () => {
   const streamClient = new ScreencastLineStreamClient(
     true,
@@ -813,6 +855,49 @@ it("offers Retry on a crashed bound Electron tab for peers without native-shape 
   );
   expect(screen.queryByTestId("native-tab")).toBeNull();
   expect(streamClient.sessions).toHaveLength(0);
+});
+
+it("replaces Retry with the host's refusal when a crashed, unbound Electron tab loses support", async () => {
+  desk.windowId = "window-1";
+  const streamClient = new ScreencastLineStreamClient(
+    true,
+    CURRENT_SCREENCAST_LINE,
+  );
+  hooks.client = streamClient;
+  const crashed = localElectronSession("crashed", ELECTRON.revision);
+  const options = {
+    client: NATIVE_CLIENT,
+    supportsNativeBrowserShape: false,
+    retryCrashedTab: vi.fn(() => Promise.resolve()),
+    attachTab: vi.fn(() => Promise.resolve()),
+    openTab: vi.fn(),
+  };
+  const view = renderPeekTile(
+    sessionTileWithOptions(crashed, "tab-1", null, {
+      ...options,
+      inventoryReady: true,
+    }),
+  );
+  expect(screen.getByRole("button", { name: "Retry" })).toBeTruthy();
+
+  const unsupportedMessage = "This host doesn't support browsers. Update it.";
+  view.rerender(
+    sessionTileWithOptions(crashed, "tab-1", null, {
+      ...options,
+      inventoryReady: false,
+      unsupportedMessage,
+    }),
+  );
+  await act(() => vi.advanceTimersByTimeAsync(10_000));
+
+  expect(screen.getByTestId("browser-tab-unsupported").textContent).toBe(
+    unsupportedMessage,
+  );
+  expect(screen.queryByRole("button", { name: "Retry" })).toBeNull();
+  expect(streamClient.sessions).toHaveLength(0);
+  expect(options.retryCrashedTab).not.toHaveBeenCalled();
+  expect(options.attachTab).not.toHaveBeenCalled();
+  expect(options.openTab).not.toHaveBeenCalled();
 });
 
 it("offers Retry at once on an older peer and recovers with exactly one request per tap", async () => {

@@ -102,7 +102,7 @@ function PickerSheetContent(props: PickerPopoverContentProps): ReactNode {
     <SheetContent
       side="bottom"
       showCloseButton={false}
-      className="gap-0 pb-safe-bottom data-[side=bottom]:max-h-[min(86dvh,calc(var(--spacing-safe-dvh)-var(--spacing-safe-bottom)))]"
+      className="gap-0 pb-safe-bottom data-[side=bottom]:bottom-(--keyboard-inset) data-[side=bottom]:max-h-[min(86dvh,calc(var(--spacing-safe-dvh)-var(--spacing-safe-bottom)))]"
       onOpenAutoFocus={onOpenAutoFocus ?? declineListSearchAutoFocus}
       {...content}
     >

@@ -16,11 +16,9 @@ import type { TabRef } from "./types";
 const REOPEN_STAGGER_MS = 30;
 /** ...and all of them have started by this point, however many there are. */
 const REOPEN_STAGGER_CAP_MS = 240;
-/** A group chip that comes back with its tabs opens first; they follow. */
-const GROUP_LEAD_MS = 60;
 /**
  * A mark the strip has not read by then belongs to a change it never drew:
- * the tabs sit in a side strip, or the item was collapsed into its group.
+ * the tabs sit in a side strip.
  */
 const MARK_TTL_MS = 1000;
 
@@ -38,17 +36,13 @@ const reopenGlows = new Map<string, number>();
 type ClosingListener = (closingKeys: ReadonlyArray<string>) => void;
 const closingListeners = new Set<ClosingListener>();
 
-export function stripGroupMarkKey(groupId: string): string {
-  return `group:${groupId}`;
-}
-
 function isFresh(markedAt: number): boolean {
   return performance.now() - markedAt < MARK_TTL_MS;
 }
 
 /**
- * Marks for a strip that never drew them (a side strip, a tab collapsed into
- * its group) would otherwise pile up; each new gesture sweeps the old ones.
+ * Marks for a strip that never drew them (a side strip) would otherwise pile
+ * up; each new gesture sweeps the old ones.
  */
 function sweepStaleMarks(): void {
   for (const [key, mark] of entrances)
@@ -66,26 +60,19 @@ export function markOpenedTabs(refs: ReadonlyArray<TabRef>): void {
 }
 
 /**
- * The strip items a reopen opened, one ref each, in strip order.
- * `returningGroupIds` are the groups the reopen recreated, whose chips lead
- * their tabs back in. `glowRef` is the tab of a single reopen, which earns the
- * join glow once it is selected so the eye finds it.
+ * The strip items a reopen opened, one ref each, in strip order. `glowRef` is
+ * the tab of a single reopen, which earns the join glow once it is selected so
+ * the eye finds it.
  */
 export function markReopenedTabs(input: {
   readonly refs: ReadonlyArray<TabRef>;
-  readonly returningGroupIds: ReadonlyArray<string>;
   readonly glowRef: TabRef | null;
 }): void {
   sweepStaleMarks();
   const markedAt = performance.now();
-  const lead = input.returningGroupIds.length > 0 ? GROUP_LEAD_MS : 0;
-  for (const groupId of input.returningGroupIds) {
-    entrances.set(stripGroupMarkKey(groupId), { delayMs: 0, markedAt });
-  }
   input.refs.forEach((ref, index) => {
     entrances.set(tabRefKey(ref), {
-      delayMs:
-        lead + Math.min(index * REOPEN_STAGGER_MS, REOPEN_STAGGER_CAP_MS),
+      delayMs: Math.min(index * REOPEN_STAGGER_MS, REOPEN_STAGGER_CAP_MS),
       markedAt,
     });
   });

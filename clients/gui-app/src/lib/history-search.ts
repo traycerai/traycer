@@ -39,16 +39,12 @@ export const historySearchParamsSchema = z.object({
     .optional(),
   historyLabels: z.union([z.string(), z.array(z.string())]).optional(),
   historyLabelMode: historyMatchModeSchema.optional(),
-  historyGroups: z.union([z.string(), z.array(z.string())]).optional(),
-  historyUngrouped: z.boolean().optional(),
   historySort: historySortSchema.optional(),
 });
 
 export interface HistorySearchState {
   readonly labelNames?: ReadonlyArray<string>;
   readonly labelMode?: HistoryMatchMode;
-  readonly groupIds?: ReadonlyArray<string>;
-  readonly includeUngrouped?: boolean;
   readonly query: string;
   readonly repos: ReadonlyArray<string>;
   readonly repoMode: HistoryMatchMode;
@@ -72,8 +68,6 @@ export type HistorySearchPatch = Partial<
     HistorySearchState,
     | "labelNames"
     | "labelMode"
-    | "groupIds"
-    | "includeUngrouped"
     | "query"
     | "repos"
     | "repoMode"
@@ -98,8 +92,6 @@ export const HISTORY_SEARCH_DEBOUNCE_MS = 250;
 export const DEFAULT_HISTORY_SEARCH: HistorySearchState = {
   labelNames: [],
   labelMode: "any",
-  groupIds: [],
-  includeUngrouped: false,
   query: "",
   repos: [],
   repoMode: "any",
@@ -126,8 +118,6 @@ export const DEFAULT_HISTORY_SEARCH: HistorySearchState = {
 export function hasActiveHistoryFilters(search: HistorySearchState): boolean {
   return (
     (search.labelNames?.length ?? 0) > 0 ||
-    (search.groupIds?.length ?? 0) > 0 ||
-    !!search.includeUngrouped ||
     search.repos.length > 0 ||
     search.workspaces.length > 0 ||
     search.chatHosts.length > 0 ||
@@ -140,8 +130,6 @@ export function hasActiveHistoryFilters(search: HistorySearchState): boolean {
 const persistedHistorySearchSchema = z.object({
   labelNames: z.array(z.string()).optional(),
   labelMode: historyMatchModeSchema.optional(),
-  groupIds: z.array(z.string()).optional(),
-  includeUngrouped: z.boolean().optional(),
   query: z.string().optional(),
   repos: z.array(z.string()).optional(),
   repoMode: historyMatchModeSchema.optional(),
@@ -172,8 +160,6 @@ export function normalizePersistedHistorySearch(
   return {
     labelNames: parsed.data.labelNames ?? [],
     labelMode: parsed.data.labelMode ?? "any",
-    groupIds: parsed.data.groupIds ?? [],
-    includeUngrouped: parsed.data.includeUngrouped ?? false,
     query: parsed.data.query ?? DEFAULT_HISTORY_SEARCH.query,
     repos: parsed.data.repos ?? DEFAULT_HISTORY_SEARCH.repos,
     repoMode: parsed.data.repoMode ?? DEFAULT_HISTORY_SEARCH.repoMode,
@@ -201,8 +187,6 @@ export function parseHistorySearch(
   return {
     labelNames: normalizeRepos(parsed.data.historyLabels),
     labelMode: parsed.data.historyLabelMode ?? "any",
-    groupIds: normalizeChatHosts(parsed.data.historyGroups),
-    includeUngrouped: parsed.data.historyUngrouped ?? false,
     query,
     repos: normalizeRepos(parsed.data.historyRepos),
     repoMode: parsed.data.historyRepoMode ?? DEFAULT_HISTORY_SEARCH.repoMode,
@@ -250,9 +234,6 @@ function patchOrganizationSearch(
   return {
     labelNames: patch.labelNames ?? current.labelNames ?? [],
     labelMode: patch.labelMode ?? current.labelMode ?? "any",
-    groupIds: patch.groupIds ?? current.groupIds ?? [],
-    includeUngrouped:
-      patch.includeUngrouped ?? current.includeUngrouped ?? false,
   };
 }
 function organizationSearchParams(state: HistorySearchState) {
@@ -260,8 +241,6 @@ function organizationSearchParams(state: HistorySearchState) {
     historyLabels: state.labelNames?.length ? state.labelNames : undefined,
     historyLabelMode:
       (state.labelNames?.length ?? 0) > 1 ? state.labelMode : undefined,
-    historyGroups: state.groupIds?.length ? state.groupIds : undefined,
-    historyUngrouped: state.includeUngrouped || undefined,
   };
 }
 
@@ -305,6 +284,7 @@ export function historySearchToParams(
 export type HistorySearchParamKey =
   | "historyLabels"
   | "historyLabelMode"
+  // Retired filters, still cleared so an old link's value leaves the URL.
   | "historyGroups"
   | "historyUngrouped"
   | "historyQuery"

@@ -280,7 +280,6 @@ describe("sectionTaskCount", () => {
       itemId: `tab-${epicId}`,
       stripIndex,
       section,
-      group: null,
       members: [
         {
           tab: epicTab(epicId),

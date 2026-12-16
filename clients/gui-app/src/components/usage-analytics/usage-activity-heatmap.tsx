@@ -14,7 +14,11 @@ import {
   formatDayLabel,
   formatMetricValue,
 } from "@/lib/usage-analytics/format-metric-value";
-import type { UsageMetric } from "@/lib/usage-analytics/usage-chart-data";
+import { USAGE_METRIC_LABELS } from "@/lib/usage-analytics/usage-metric-labels";
+import {
+  USAGE_METRICS,
+  type UsageMetric,
+} from "@/lib/usage-analytics/usage-chart-data";
 
 const WEEKDAY_ROW_LABELS: ReadonlyArray<{
   readonly row: number;
@@ -49,7 +53,7 @@ function zipWeekdays(
  * `--usage-heat-N` sequential ramp (one hue; light→dark in light mode,
  * dark→bright in dark mode - GitHub's own convention, since "busier" means
  * "further from the surface") scoped under `.usage-chart-root` beside the
- * categorical palette. Hovering a tile states the day's cost and tokens
+ * categorical palette. Hovering a tile states the day’s cost, tokens and turns
  * together, whichever metric is coloring it.
  * Tiles are marks, not layout, so their fixed pixel size is fine; the grid
  * itself scrolls horizontally rather than squeezing tiles unreadable.
@@ -192,20 +196,16 @@ function DayTile(props: {
   );
 }
 
-/**
- * The hover states BOTH metrics for the day, whichever one is coloring
- * the tiles: the reader comparing two days wants the dollars and the
- * tokens side by side, not a picker round-trip. The selected metric leads
- * so the number that explains the tile's shade is the first one read.
- * A day with no turns says so once rather than listing two zeros.
- */
+/** Lead with the value that determines the tile shade. */
 function DayTooltipBody(props: {
   readonly cell: UsageActivityCell;
   readonly metric: UsageMetric;
 }): ReactNode {
   const { cell, metric } = props;
-  const ordered: readonly UsageMetric[] =
-    metric === "cost" ? ["cost", "tokens"] : ["tokens", "cost"];
+  const ordered = [
+    metric,
+    ...USAGE_METRICS.filter((entry) => entry !== metric),
+  ];
   return (
     <div className="flex flex-col gap-0.5">
       <p className="font-medium">{formatDayWithYear(cell.day)}</p>
@@ -216,7 +216,7 @@ function DayTooltipBody(props: {
           {ordered.map((entry) => (
             <div key={entry} className="contents">
               <dt className="text-muted-foreground">
-                {entry === "cost" ? "Cost" : "Tokens"}
+                {USAGE_METRIC_LABELS[entry]}
               </dt>
               <dd className="text-right tabular-nums">
                 {activityValueLabel(cell, entry)}
@@ -237,6 +237,7 @@ function formatDayWithYear(day: string): string {
 }
 
 function metricValueOf(cell: UsageActivityCell, metric: UsageMetric): number {
+  if (metric === "turns") return cell.factCount;
   return metric === "cost" ? cell.costUsd : cell.tokens;
 }
 
@@ -263,15 +264,6 @@ function activityValueLabel(
   return `${String(cell.factCount)} ${turnWord} · not counted`;
 }
 
-/**
- * The calendar's values for anyone not using a pointer: one row per day
- * that saw activity. Days with none are omitted - a year of "No usage"
- * rows is noise, and their absence is itself the information.
- *
- * Metric-independent by construction: it states both columns, exactly as
- * the tooltip does, so the relief channel never depends on which metric
- * happens to be coloring the grid.
- */
 function UsageActivityDataTable(props: {
   readonly calendar: UsageActivityCalendar;
 }): ReactNode {
@@ -286,16 +278,20 @@ function UsageActivityDataTable(props: {
       <thead>
         <tr>
           <th scope="col">Day</th>
-          <th scope="col">Cost</th>
-          <th scope="col">Tokens</th>
+          {USAGE_METRICS.map((metric) => (
+            <th key={metric} scope="col">
+              {USAGE_METRIC_LABELS[metric]}
+            </th>
+          ))}
         </tr>
       </thead>
       <tbody>
         {active.map((cell) => (
           <tr key={cell.day}>
             <th scope="row">{cell.day}</th>
-            <td>{activityValueLabel(cell, "cost")}</td>
-            <td>{activityValueLabel(cell, "tokens")}</td>
+            {USAGE_METRICS.map((metric) => (
+              <td key={metric}>{activityValueLabel(cell, metric)}</td>
+            ))}
           </tr>
         ))}
       </tbody>

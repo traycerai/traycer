@@ -67,10 +67,6 @@ import {
   desktopLandingDraftPresentation,
   desktopLandingSends,
 } from "@/lib/persist/landing-sends-port";
-import {
-  parseTabCustomizations,
-  parseTabGroups,
-} from "@/stores/tabs/tab-groups";
 
 const DEBOUNCE_MS = 100;
 
@@ -79,7 +75,6 @@ interface DesktopTabsPersistenceController {
   flush(): Promise<DesktopPerWindowStateUpdateAcknowledgement>;
   canApplySnapshot(snapshot: DesktopPerWindowSnapshot): boolean;
   commitAppliedSnapshot(snapshot: DesktopPerWindowSnapshot): void;
-  applyOrganizationLayout(snapshot: DesktopPerWindowSnapshot): void;
   hasPending(): boolean;
   dispose(): void;
 }
@@ -801,12 +796,6 @@ function isValidNeutralRoute(
   );
 }
 
-export function applyDesktopOrganizationLayout(
-  snapshot: DesktopPerWindowSnapshot,
-): void {
-  activeController?.applyOrganizationLayout(snapshot);
-}
-
 export function installDesktopTabsPersistence(
   bridge: DesktopTabsPersistenceBridge,
   initialRevision: number,
@@ -892,7 +881,6 @@ function createDesktopTabsPersistenceController(
   initialRevision: number,
 ): DesktopTabsPersistenceController {
   let activeRoute: string | null = null;
-  let organizationLayoutRevision = 0;
   let latestSequence = 0;
   let acknowledgedSequence = 0;
   // One floor spans negotiated handshake revisions, durable local write acks,
@@ -903,7 +891,6 @@ function createDesktopTabsPersistenceController(
     readonly sequence: number;
     readonly projection: DesktopJsonValue;
     readonly route: string | null;
-    readonly organizationRevision: number;
     readonly landingAdmission: number | null;
   } | null = null;
   // The layout moved past the queued offer and the route has not caught up.
@@ -954,7 +941,6 @@ function createDesktopTabsPersistenceController(
       sequence: latestSequence,
       projection: desktopLayoutJson(layout),
       route,
-      organizationRevision: organizationLayoutRevision,
       landingAdmission: agreedDesktopLandingAdmission(appliedLandingAdmission),
     };
     clearTimer();
@@ -990,13 +976,7 @@ function createDesktopTabsPersistenceController(
       });
     }
     pending = null;
-    const {
-      sequence,
-      projection,
-      route,
-      organizationRevision,
-      landingAdmission,
-    } = offer;
+    const { sequence, projection, route, landingAdmission } = offer;
     const write = writeChain
       .catch(() => null)
       .then(async () => {
@@ -1006,9 +986,6 @@ function createDesktopTabsPersistenceController(
           ...(landingAdmission === null
             ? {}
             : { landingAdmissionId: landingAdmission }),
-          ...(organizationRevision === 0
-            ? {}
-            : { organizationLayoutRevision: organizationRevision }),
         });
         if (!isAcknowledgement(acknowledgement)) {
           throw new Error(
@@ -1047,8 +1024,6 @@ function createDesktopTabsPersistenceController(
       state.items !== previous.items ||
       state.activeItemId !== previous.activeItemId ||
       state.activationHistory !== previous.activationHistory ||
-      state.customizations !== previous.customizations ||
-      state.groups !== previous.groups ||
       state.systemTabs !== previous.systemTabs
     ) {
       schedule();
@@ -1064,34 +1039,11 @@ function createDesktopTabsPersistenceController(
     flush,
     canApplySnapshot: (snapshot) =>
       (snapshot.revision ?? 0) > revisionFloor &&
-      (snapshot.organizationLayoutRevision ?? 0) >=
-        organizationLayoutRevision &&
       latestSequence === acknowledgedSequence,
-    applyOrganizationLayout: (snapshot) => {
-      const revision = snapshot.organizationLayoutRevision ?? 0;
-      if (revision <= organizationLayoutRevision) return;
-      organizationLayoutRevision = revision;
-      const layout = snapshot.tabStripLayout;
-      const organizations = isRecord(layout) ? layout : {};
-      useTabsStore.setState((state) => ({
-        groups: reconcileOrganizationRows(
-          state.groups,
-          parseTabGroups(organizations.groups),
-        ),
-        customizations: reconcileOrganizationRows(
-          state.customizations,
-          parseTabCustomizations(organizations.customizations),
-        ),
-      }));
-    },
     commitAppliedSnapshot: (snapshot) => {
       const revision = snapshot.revision ?? 0;
       if (revision <= revisionFloor) return;
       revisionFloor = revision;
-      organizationLayoutRevision = Math.max(
-        organizationLayoutRevision,
-        snapshot.organizationLayoutRevision ?? 0,
-      );
     },
     hasPending: () => pending !== null || superseded,
     dispose: () => {
@@ -1100,22 +1052,6 @@ function createDesktopTabsPersistenceController(
       unsubscribe();
     },
   };
-}
-
-function reconcileOrganizationRows<
-  T extends { readonly organizationOwnerId?: string | null },
->(
-  current: Readonly<Record<string, T>> | undefined,
-  saved: Readonly<Record<string, T>>,
-): Readonly<Record<string, T>> {
-  return Object.fromEntries([
-    ...Object.entries(current ?? {}).filter(
-      ([, row]) => typeof row.organizationOwnerId !== "string",
-    ),
-    ...Object.entries(saved).filter(
-      ([, row]) => typeof row.organizationOwnerId === "string",
-    ),
-  ]);
 }
 
 function hasPersistedV2Layout(
@@ -1171,8 +1107,6 @@ function currentLayout(): PersistedTabStripLayout {
     activeItemId: state.activeItemId,
     systemTabs: state.systemTabs,
     activationHistory: state.activationHistory,
-    customizations: state.customizations,
-    groups: state.groups,
   };
 }
 
@@ -1230,15 +1164,6 @@ function neutralDesktopLayout(
       : {
           activationHistory: layout.activationHistory.filter(
             (ref) => ref.kind !== "draft",
-          ),
-        }),
-    ...(layout.customizations === undefined
-      ? {}
-      : {
-          customizations: Object.fromEntries(
-            Object.entries(layout.customizations).filter(
-              ([key]) => !key.startsWith("draft:"),
-            ),
           ),
         }),
   });
@@ -1539,18 +1464,6 @@ function desktopLayoutJson(layout: PersistedTabStripLayout): DesktopJsonValue {
     items: layout.items.map(desktopStripItemJson),
     activeItemId: layout.activeItemId,
     activationHistory: (layout.activationHistory ?? []).map(desktopRefJson),
-    customizations: Object.fromEntries(
-      Object.entries(layout.customizations ?? {}).map(([key, value]) => [
-        key,
-        { ...value },
-      ]),
-    ),
-    groups: Object.fromEntries(
-      Object.entries(layout.groups ?? {}).map(([key, value]) => [
-        key,
-        { ...value },
-      ]),
-    ),
     systemTabs: {
       history: desktopSystemTabJson(layout.systemTabs.history),
       settings: desktopSystemTabJson(layout.systemTabs.settings),

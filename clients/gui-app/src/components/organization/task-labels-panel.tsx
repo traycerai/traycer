@@ -38,7 +38,7 @@ import { useServedByCloud } from "@/lib/host/serving-decision";
 import { isPlainEnter } from "@/lib/keybindings/plain-enter";
 import { organizationKeys } from "@/lib/query-keys/organization-query-keys";
 import { cn } from "@/lib/utils";
-import { TAB_COLORS } from "@/stores/tabs/tab-groups";
+import { LABEL_COLORS } from "./label-colors";
 import {
   LABEL_NAME_MAX_LENGTH,
   nextUnusedLabelColor,
@@ -1049,9 +1049,9 @@ function LabelColorSwatches(props: {
 }) {
   const selected = props.value.toLowerCase();
   // A colour from before labels had only these nine leaves none chosen.
-  const tabStop = TAB_COLORS.some(({ value }) => value === selected)
+  const tabStop = LABEL_COLORS.some(({ value }) => value === selected)
     ? selected
-    : TAB_COLORS[0].value;
+    : LABEL_COLORS[0].value;
   return (
     <div
       role="radiogroup"
@@ -1081,7 +1081,7 @@ function LabelColorSwatches(props: {
         next.click();
       }}
     >
-      {TAB_COLORS.map(({ name, value }) => (
+      {LABEL_COLORS.map(({ name, value }) => (
         <button
           key={value}
           type="button"

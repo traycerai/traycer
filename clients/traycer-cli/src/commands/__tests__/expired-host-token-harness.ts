@@ -7,7 +7,6 @@ import { NO_HOST_TOKEN_PROBE } from "@traycer/protocol/framework/door-reason";
 import { writeJsonFileAtomic } from "@traycer/protocol/config/credentials-fs";
 import { cliCredentialsPath } from "@traycer/protocol/config/paths";
 import type { StoredCredentials } from "@traycer/protocol/config/credentials";
-import type { ConnectionManifest } from "@traycer/protocol/framework/ws-protocol";
 import { processReleasedHosts } from "@traycer-clients/shared/host-transport/released-sign-on";
 import {
   createHostTokenFilePersistence,
@@ -233,8 +232,6 @@ export interface OpenSeen {
 
 export class FakeHost {
   readonly opens: OpenSeen[] = [];
-  /** The methods this host does not serve (a host older than the command). */
-  lacks: readonly string[] = [];
   /** The answer to the held, expired token; by open index, else `expired`. */
   expired: DoorScript = ANSWERS_AT_ONCE("token-expired");
   readonly expiredAt = new Map<number, DoorScript>();
@@ -498,7 +495,7 @@ export class FakeHost {
       if (script.answer === "admit" || script.answer === "admit-then-expired") {
         socket.fireText({
           kind: "openAck",
-          manifest: this.servedManifest(open.manifest),
+          manifest: open.manifest,
           optionalManifest: open.optionalManifest,
           capabilities: this.capabilities,
         });
@@ -530,13 +527,6 @@ export class FakeHost {
     if (token === STORED_SIGN_IN) return this.signIn;
     unscriptedBearers.push({ door: "stream", token });
     return ANSWERS_AT_ONCE("unknown-bearer");
-  }
-
-  private servedManifest(manifest: unknown): ConnectionManifest {
-    const asked = manifest as ConnectionManifest;
-    return Object.fromEntries(
-      Object.entries(asked).filter(([method]) => !this.lacks.includes(method)),
-    );
   }
 }
 

@@ -337,18 +337,6 @@ describe("organization dialogs", () => {
     await waitFor(() => expect(document.activeElement).toBe(opener));
   });
 
-  it("returns focus to the opener after a new-group cancellation", async () => {
-    render(
-      <FocusHarness initialDialog={{ kind: "new-group", taskId: "task-1" }} />,
-    );
-    const opener = screen.getByRole("button", { name: "Open organization" });
-    opener.focus();
-    fireEvent.click(opener);
-    fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
-
-    await waitFor(() => expect(document.activeElement).toBe(opener));
-  });
-
   it("preserves the opener through label management and its editor", async () => {
     state.view.taskLabels = {
       "task-1": { labels: [], removed: [] },
@@ -394,53 +382,6 @@ describe("organization dialogs", () => {
     fireEvent.keyDown(screen.getByRole("dialog"), { key: "Escape" });
 
     await waitFor(() => expect(document.activeElement).toBe(document.body));
-  });
-
-  it("leaves no command when creating a group is cancelled", async () => {
-    const user = userEvent.setup();
-    const onClose = vi.fn();
-    render(
-      <OrganizationDialogHost
-        dialog={{ kind: "new-group", taskId: "task-1" }}
-        onClose={onClose}
-      />,
-    );
-
-    await user.click(screen.getByRole("button", { name: "Cancel" }));
-
-    expect(state.command).not.toHaveBeenCalled();
-    expect(onClose).toHaveBeenCalledOnce();
-  });
-
-  it("creates and assigns a new group in one ordered action", async () => {
-    const user = userEvent.setup();
-    renderDialog({ kind: "new-group", taskId: "task-1" });
-
-    await user.type(screen.getByLabelText("Name"), "Backend work");
-    await user.click(screen.getByRole("button", { name: "Create group" }));
-
-    await waitFor(() => expect(state.command).toHaveBeenCalledOnce());
-    const action = state.command.mock.calls[0][0];
-    if (action.kind !== "groups") {
-      throw new Error("Expected a groups organization action");
-    }
-    expect(action.operations).toHaveLength(2);
-    const createOperation = action.operations.at(0);
-    const moveOperation = action.operations.at(1);
-    if (
-      createOperation === undefined ||
-      moveOperation === undefined ||
-      createOperation.operation !== "create" ||
-      moveOperation.operation !== "moveTask"
-    ) {
-      throw new Error("Expected create followed by moveTask");
-    }
-    expect(createOperation.name).toBe("Backend work");
-    expect(createOperation.color).toMatch(/^#[0-9a-fA-F]{6}$/);
-    expect(createOperation.position).toBe(0);
-    expect(moveOperation.taskId).toBe("task-1");
-    expect(moveOperation.position).toBe(0);
-    expect(moveOperation.groupId).toBe(createOperation.groupId);
   });
 
   it("lets a viewer inspect and copy a foreign label without editing assignments", async () => {
@@ -750,7 +691,7 @@ describe("organization dialogs", () => {
     });
   });
 
-  it("shows complete read-only group and label ownership details to a viewer", () => {
+  it("shows complete read-only label ownership details to a viewer, and no group an older host still sends", () => {
     const first = label({
       ownerId: "owner-a",
       labelId: "label-a",
@@ -789,10 +730,7 @@ describe("organization dialogs", () => {
     expect(
       screen.getByRole("heading", { name: "Task organization" }),
     ).toBeTruthy();
-    const groupSection = screen.getByLabelText("Group");
-    expect(groupSection.textContent).toContain(
-      "A group name that remains complete",
-    );
+    expect(screen.queryByLabelText("Group")).toBeNull();
     const labelsSection = screen.getByLabelText("Labels");
     expect(labelsSection.textContent).toContain("Alice Long Collaborator Name");
     expect(labelsSection.textContent).toContain("Bob Long Collaborator Name");

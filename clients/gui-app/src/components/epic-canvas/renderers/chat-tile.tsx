@@ -183,6 +183,7 @@ import {
   ChatAttachmentScopeContext,
   type ChatAttachmentScopeValue,
 } from "@/components/chat/chat-attachment-scope-context";
+import { ChatSurfaceAttentionContext } from "@/components/chat/chat-surface-attention-context";
 import {
   WorkingVerbContext,
   useWorkingVerb,
@@ -307,7 +308,7 @@ import {
 } from "@/lib/composer/composer-content-image-roots";
 import { useComposerDraftStore } from "@/stores/composer/composer-draft-store";
 import type { ChatMessage as ChatMessageModel } from "@/stores/composer/chat-store";
-import type { StagedSandboxTarget } from "@/stores/composer/staged-sandbox-store";
+
 import {
   dispatchedWorktreeIntentForDisplay,
   failedWorktreePathsForDisplay,
@@ -480,6 +481,7 @@ import { useInitialChatHandoffDriver } from "@/hooks/chats/use-initial-chat-hand
 import { useChatActions } from "@/hooks/chats/use-chat-actions";
 import { useChatSetupFailureRestoreDriver } from "@/hooks/chats/use-chat-setup-failure-restore-driver";
 import { useChatMessageDeliveryRestoreDriver } from "@/hooks/chats/use-chat-message-delivery-restore-driver";
+import { useChatRestoreDraftTarget } from "@/hooks/chats/use-chat-restore-draft-target";
 import { useEpicCreateSeedHoldDriver } from "@/hooks/chats/use-epic-create-seed-hold-driver";
 import { useSetupTerminalListRefreshDriver } from "@/hooks/chats/use-setup-terminal-list-refresh-driver";
 import { useSetupTerminalTabRegisterDriver } from "@/hooks/chats/use-setup-terminal-tab-register-driver";
@@ -578,10 +580,7 @@ import {
   composerHasBlockingApprovals,
 } from "./chat-approval-visibility";
 import { chatActivityIndicator } from "@/stores/chats/chat-run-activity";
-import {
-  useSurfaceViewStore,
-  type SurfaceView,
-} from "@/stores/chats/surface-view-store";
+import { useSurfaceViewStore } from "@/stores/chats/surface-view-store";
 import { displayChatStore } from "@/lib/perf/open-timing";
 import { useChatTileRevealPaintHold } from "./chat-tile-reveal-paint-hold";
 import {
@@ -990,7 +989,9 @@ function ChatTileForChat(props: ChatTileProps) {
   const tabHostId = useTabHostId();
   const epicHostId = useMaybeOpenEpicHandle()?.hostId ?? null;
   const chatId = props.node.id;
-  const pendingMove = useEpicChatPendingMove(chatId);
+  // The tile's own host: a same-id agent moving on another host holds
+  // nothing here, so this tile's live session mounts as usual.
+  const pendingMove = useEpicChatPendingMove(chatId, tabHostId);
   // Set aside: its data could not be converted, so it mounts none of the live
   // tile either, and reads nothing, while the reason holds.
   const setAside = useSetAsideChat(chatId, tabHostId);
@@ -1858,7 +1859,7 @@ export function ChatDeadTileBannerContainer(
       <div
         role="status"
         data-testid={props.testId}
-        className="flex flex-wrap items-center gap-2 border-b border-border px-4 py-2 text-ui-sm text-muted-foreground"
+        className="order-last flex flex-wrap items-center gap-2 border-t border-border px-4 py-2 text-ui-sm text-muted-foreground"
       >
         <span className="min-w-0 flex-1">{stateLine.line}</span>
         {stateLine.actions}
@@ -1883,7 +1884,7 @@ export function ChatDeadTileBannerContainer(
         }}
         actionUnavailable={!continues && offer.unavailableOnPool}
         cloning={offer.cloning || continueOffer.continuing}
-        className={undefined}
+        className={continues ? "order-last border-b-0 border-t" : undefined}
         testId={props.testId}
       />
       {offer.profileRecovery !== null ? (
@@ -2061,7 +2062,7 @@ function transcriptJumpCardKind(
   return backgroundItemCardKind(item.kind);
 }
 
-function useComposerNavigationHighlight(shown: boolean): {
+function useComposerNavigationHighlight(): {
   readonly blockId: string | null;
   readonly generation: number;
   readonly highlightComposerBlock: (blockId: string) => void;
@@ -2074,6 +2075,9 @@ function useComposerNavigationHighlight(shown: boolean): {
   // The ring's time runs only while the card can paint: a jump can land while
   // this tile is kept mounted under `display:none` and shown a moment later,
   // and the CSS animation only starts then too.
+  const paneVisible = usePaneVisible();
+  const tabSelected = useTabBodySelected();
+  const shown = paneVisible && tabSelected;
   useEffect(() => {
     if (composerHighlight === null || !shown) return;
     const timer = window.setTimeout(() => {
@@ -2107,16 +2111,6 @@ function useComposerNavigationHighlight(shown: boolean): {
  * why the host holds the chat on that line, for the composer's line.
  */
 export function ChatTileSessionView(props: ChatTileSessionViewProps) {
-  // Hiding or revealing a transcript updates its snapshot during render.
-  // Keep the retry here so the session body runs with the settled snapshot.
-  const paneVisible = usePaneVisible();
-  const tabSelected = useTabBodySelected();
-  const surfaceVisible = paneVisible && tabSelected;
-  const surfaceView = useSurfaceViewStore(
-    props.handle.store,
-    surfaceVisible,
-    TRANSCRIPT_VIEW_POLICY,
-  );
   const tileChatKind = useChatTitleKind(props.node.id);
   const opencodeLine = useStore(props.handle.store, (s) =>
     s.chat === null ? null : chatOpencodeLine(s.chat),
@@ -2134,11 +2128,7 @@ export function ChatTileSessionView(props: ChatTileSessionViewProps) {
       <ChatOpencodeLineHeldContext.Provider value={opencodeLineHeld}>
         <ChatRetirementHoldContext value={retirementHeld}>
           <ChatTitleKindContext value={tileChatKind}>
-            <ChatTileSessionViewBody
-              {...props}
-              surfaceView={surfaceView}
-              surfaceVisible={surfaceVisible}
-            />
+            <ChatTileSessionViewBody {...props} />
           </ChatTitleKindContext>
         </ChatRetirementHoldContext>
       </ChatOpencodeLineHeldContext.Provider>
@@ -2268,18 +2258,13 @@ function chatTileOwnerUserId(props: ChatTileSessionViewProps): string | null {
   );
 }
 
-interface ChatTileSessionBodyProps extends ChatTileSessionViewProps {
-  readonly surfaceView: SurfaceView<ChatSessionState>;
-  readonly surfaceVisible: boolean;
-}
-
-function ChatTileSessionViewBody(props: ChatTileSessionBodyProps) {
+function ChatTileSessionViewBody(props: ChatTileSessionViewProps) {
   const {
     blockId: composerHighlightBlockId,
     generation: composerHighlightGeneration,
     highlightComposerBlock,
     clearComposerHighlight,
-  } = useComposerNavigationHighlight(props.surfaceVisible);
+  } = useComposerNavigationHighlight();
   const view = useChatTileSessionViewModel(
     props,
     composerHighlightBlockId,
@@ -3092,6 +3077,11 @@ function ChatTileSessionViewBody(props: ChatTileSessionBodyProps) {
       view,
     });
 
+  const surfaceAttention = useMemo(
+    () => ({ surfaceId: view.viewTabId, attending: view.attending }),
+    [view.viewTabId, view.attending],
+  );
+
   // The chat's reactions reach every bubble under it from here, around the
   // whole tile, so no part of the tree below is wrapped for them.
   const tile = (
@@ -3125,15 +3115,6 @@ function ChatTileSessionViewBody(props: ChatTileSessionBodyProps) {
                     instanceId={view.node.instanceId}
                   />
                 ) : null}
-                <LiveChatMove
-                  live={props.isLiveSession}
-                  visible={view.surfaceVisible}
-                  canAct={view.lower.access.canAct}
-                  epicId={view.currentEpicId}
-                  chatId={view.node.id}
-                  sourceHostId={view.tabHostId}
-                  name={view.chatTitle}
-                />
                 {/* A flex CONTAINER (not just an item): ChatSessionMessagesSurface's
                  * transcript root relies on `flex-1` from ITS immediate parent to
                  * get a definite height (h-full on LegendList needs a real
@@ -3380,6 +3361,15 @@ function ChatTileSessionViewBody(props: ChatTileSessionBodyProps) {
                   onImmediate={view.teardownCommit.onImmediate}
                   onDismiss={view.teardownCommit.onDismiss}
                 />
+                <LiveChatMove
+                  enabled={view.lower.access.canAct}
+                  epicId={view.currentEpicId}
+                  chatId={view.node.id}
+                  sourceHostId={view.tabHostId}
+                  targetHostId={view.moveTarget}
+                  name={view.chatTitle}
+                  onClose={() => view.setMoveTarget(null)}
+                />
                 <ChatForkDialog
                   open={view.fork.open}
                   target={view.fork.target}
@@ -3396,7 +3386,9 @@ function ChatTileSessionViewBody(props: ChatTileSessionBodyProps) {
   );
   return (
     <CourierReactionsContext value={view.reactions}>
-      {tile}
+      <ChatSurfaceAttentionContext value={surfaceAttention}>
+        {tile}
+      </ChatSurfaceAttentionContext>
     </CourierReactionsContext>
   );
 }
@@ -3772,7 +3764,7 @@ function selectTranscriptFields(session: ChatSessionState) {
 
 // eslint-disable-next-line complexity
 function useChatTileSessionViewModel(
-  props: ChatTileSessionBodyProps,
+  props: ChatTileSessionViewProps,
   composerHighlightBlockId: string | null,
   composerHighlightGeneration: number,
 ) {
@@ -3907,9 +3899,10 @@ function useChatTileSessionViewModel(
   // focus (`isActive`'s `globallyActive` half) is deliberately excluded - an
   // unfocused split pane is still visible. The same chat rendered by several
   // surfaces rolls up to visible-if-any inside the handle.
-  const { surfaceView, surfaceVisible } = props;
+  const paneVisible = usePaneVisible();
   const paneFocused = usePaneFocused();
   const tabSelected = useTabBodySelected();
+  const surfaceVisible = paneVisible && tabSelected;
   const surfaceFocused = chatTileCatalogActivity(
     paneFocused,
     tabSelected,
@@ -3923,14 +3916,15 @@ function useChatTileSessionViewModel(
   }, [handle, surfaceVisible, viewTabId]);
   // Attention for requests an agent raised: this surface shows the chat, it
   // is the focused one, and the window is visible and has focus. The agent
-  // waits briefly for a live answer only while some surface attends.
+  // waits briefly for a live answer only while some surface attends. The
+  // value is also held for the child agents whose cards this tile's bar draws.
+  const [attending, setAttending] = useState(false);
   useEffect(() => {
     if (!surfaceVisible || !surfaceFocused) return;
     const report = (): void => {
-      handle.setSurfaceAttending(
-        viewTabId,
-        isDocumentVisible() && document.hasFocus(),
-      );
+      const now = isDocumentVisible() && document.hasFocus();
+      setAttending(now);
+      handle.setSurfaceAttending(viewTabId, now);
     };
     report();
     const unsubscribe = subscribeDocumentVisibility(report);
@@ -3940,6 +3934,7 @@ function useChatTileSessionViewModel(
       unsubscribe();
       window.removeEventListener("focus", report);
       window.removeEventListener("blur", report);
+      setAttending(false);
       handle.setSurfaceAttending(viewTabId, false);
     };
   }, [handle, surfaceFocused, surfaceVisible, viewTabId]);
@@ -3951,9 +3946,11 @@ function useChatTileSessionViewModel(
   const [forkTarget, setForkTarget] = useState<ChatForkDialogTarget | null>(
     null,
   );
+  const [moveTarget, setMoveTarget] = useState<string | null>(null);
   const [prevForkNodeId, setPrevForkNodeId] = useState(node.id);
   if (node.id !== prevForkNodeId) {
     setPrevForkNodeId(node.id);
+    setMoveTarget(null);
     setForkTarget(null);
   }
   const replaceDraftContent = useComposerDraftStore(
@@ -4039,6 +4036,11 @@ function useChatTileSessionViewModel(
   // The handoff state is owned by `useInitialChatHandoffDriver` below;
   // this component does not subscribe to the handoff store to avoid
   // re-rendering the entire tile whenever the handoff transitions.
+  const surfaceView = useSurfaceViewStore(
+    handle.store,
+    surfaceVisible,
+    TRANSCRIPT_VIEW_POLICY,
+  );
   const transcriptLayoutHandleRef = useRef<ChatTranscriptLayoutHandle | null>(
     null,
   );
@@ -4585,6 +4587,36 @@ function useChatTileSessionViewModel(
   );
   const getQueuedSteerRestartConfirmationSupported =
     handle.store.getState().queuedSteerRestartConfirmationSupported;
+  // Whether this tile's composer takes a person's input now: the chat's write
+  // refusal as rendered and as it stands, and no sandbox footer replacing the
+  // composer.
+  const sandboxFooterBlocksComposer = use(
+    ChatSandboxFooterBlocksComposerContext,
+  );
+  const composerTakesRestore = useCallback(
+    () => !sandboxFooterBlocksComposer && !inputClosed && !inputClosedNow(),
+    [inputClosed, inputClosedNow, sandboxFooterBlocksComposer],
+  );
+  // The one slot every restorer below writes: the one this tile's composer
+  // writes, a restored editor's included.
+  const restoreDraftTarget = useChatRestoreDraftTarget({
+    tile: {
+      epicId: currentEpicId,
+      chatId: node.id,
+      viewTabId,
+      tileInstanceId: node.instanceId,
+    },
+    tabHostId: viewModelHostId,
+    servingHostId: handle.servingHostId,
+    composerWritable: composerTakesRestore,
+  });
+  useLayoutEffect(
+    () =>
+      handle.store
+        .getState()
+        .bindComposerRestoreTarget(restoreDraftTarget.resolve),
+    [handle.store, restoreDraftTarget],
+  );
   // Declared HERE rather than beside its other readers further down: the
   // initial-chat handoff driver below consumes it too, and a `const` used above
   // its declaration is a TDZ error rather than a hoist. Nothing about the
@@ -4593,6 +4625,7 @@ function useChatTileSessionViewModel(
   const waitingForFollowUps = useInitialChatHandoffDriver({
     handle,
     nodeId: node.id,
+    draftTarget: restoreDraftTarget,
     scope: handoffScope,
     profileUserId: profile?.userId ?? null,
     getDraftBlobBridgeSupported,
@@ -4600,7 +4633,7 @@ function useChatTileSessionViewModel(
   });
   useChatSetupFailureRestoreDriver({
     handle,
-    nodeId: node.id,
+    draftTarget: restoreDraftTarget,
   });
   // The opening the host withdrew before it started (`chat.subscribe@1.15`'s
   // delivery view) comes back from the view alone, ahead of any draft - every
@@ -4608,7 +4641,7 @@ function useChatTileSessionViewModel(
   useChatMessageDeliveryRestoreDriver({
     waitingForFollowUps,
     handle,
-    nodeId: node.id,
+    draftTarget: restoreDraftTarget,
     profileUserId: profile?.userId ?? null,
   });
   // Ends the create-time binding-seed hold once THIS chat's worktree
@@ -5153,32 +5186,6 @@ function useChatTileSessionViewModel(
     forkAtAssistantMessage(null, "plain", null, FORK_ON_SOURCE_HOST);
   }, [forkAtAssistantMessage]);
 
-  // Switching hosts clones the chat from the latest checkpoint available to
-  // the destination at submit time. Per-message forks still name an exact reply.
-  const forkChatOnHost = useCallback(
-    (targetHostId: string): void => {
-      forkAtAssistantMessage(null, "plain", null, {
-        initialHostId: targetHostId,
-        onlyHostIds: null,
-        stagedSandbox: null,
-        carriesComposerDraft: false,
-      });
-    },
-    [forkAtAssistantMessage],
-  );
-  // A New row picked in the chat's host chip: the fork lands on that new
-  // sandbox, which the dialog's send creates first.
-  const forkChatOnNewSandbox = useCallback(
-    (target: Extract<StagedSandboxTarget, { kind: "new" }>): void => {
-      forkAtAssistantMessage(null, "plain", null, {
-        initialHostId: null,
-        onlyHostIds: null,
-        stagedSandbox: target,
-        carriesComposerDraft: false,
-      });
-    },
-    [forkAtAssistantMessage],
-  );
   // A chat on a host no team owns, in a team's task, continues on that team's
   // hosts - the fork dialog lists them only.
   const continueOnTeamHosts = useCallback(
@@ -6191,8 +6198,7 @@ function useChatTileSessionViewModel(
           missingWorktreePaths: effectiveMissingPaths,
           bindingResolved: state.snapshotLoaded,
           onBindingCommitted: clearMissingPathsAfterBindingCommit,
-          onForkOnHost: forkChatOnHost,
-          onForkOnNewSandbox: forkChatOnNewSandbox,
+          onMoveToHost: canAct ? setMoveTarget : null,
         }}
       />
     );
@@ -6213,8 +6219,7 @@ function useChatTileSessionViewModel(
     composerActiveTurnStatus,
     hasTurnActivity,
     clearMissingPathsAfterBindingCommit,
-    forkChatOnHost,
-    forkChatOnNewSandbox,
+    canAct,
     viewTabId,
   ]);
   const usageChip = useMemo(
@@ -6654,6 +6659,7 @@ function useChatTileSessionViewModel(
     transcriptWindow: windowedTranscript ? transcript.transcriptWindow : null,
     surfaceVisible,
     surfaceFocused,
+    attending,
     getMessageActions: messageActionsFor,
     nextStepActions,
     planActions,
@@ -6761,6 +6767,8 @@ function useChatTileSessionViewModel(
         setTeardownDialog(null);
       },
     },
+    moveTarget,
+    setMoveTarget,
     fork: {
       open: forkTarget !== null,
       target: forkTarget,

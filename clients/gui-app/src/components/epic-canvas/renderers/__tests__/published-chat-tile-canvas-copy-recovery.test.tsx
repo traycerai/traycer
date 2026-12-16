@@ -9,6 +9,7 @@ import { servingBehaviour } from "@traycer-clients/shared/cloud-chat/__tests__/_
 import { chatSubscribeV17 } from "@traycer/protocol/host/agent/gui/contracts";
 import { useAppLocalNotificationsStore } from "@/stores/notifications/app-local-notifications-store";
 import { advanceLegendListTime } from "@/components/chat/__tests__/legend-list-test-environment";
+import { POOL_HOST_ID } from "@traycer-clients/shared/host-client/host-directory";
 import { clearChatPartCache } from "@/lib/chats/cloud-chat-part-cache";
 
 installPublishedChatTileHooks();
@@ -424,6 +425,68 @@ describe("TabGroupView with the live and published chat renderers", () => {
       originalSend,
     ]);
     expect(canvas.canvasStreamCallbacks).toHaveLength(beforeRetry + 1);
+  });
+
+  it("recovers an evicted chat on its ready computer when the pool cannot serve its index", async () => {
+    createCanvasAuthority("ready");
+    canvas.session.store.setState({
+      evictedChatIds: new Set([OWNER_NODE.id]),
+    });
+    const serving = {
+      ownerHostId: OWNER_NODE.hostId,
+      state: "at-rest",
+      catchingUp: null,
+    } as const;
+    canvas.canvasServingWitness = {
+      ...canvas.poolAtRestWitness,
+      servingFor: () => serving,
+    };
+    await clearChatPartCache(undefined);
+    const node = {
+      id: OWNER_NODE.id,
+      hostId: OWNER_NODE.hostId,
+      name: OWNER_NODE.name,
+      type: "chat",
+      instanceId: "untagged-evicted-chat-pool-refusal",
+    } as const;
+    openCanvasChat(node);
+    renderCanvas();
+    await advanceLegendListTime(0);
+
+    // A saved chat without an owner tag uses the shared registry slot on either peer.
+    const poolHandle = await waitForCanvasHandle(node, "owner");
+    expect(poolHandle.servingHostId).toBe(POOL_HOST_ID);
+    const poolCallbacks = canvas.canvasStreamCallbacks.at(0);
+    const poolHandshake = canvas.poolSessionFixtures.at(0)?.currentHandshake();
+    if (
+      poolCallbacks === undefined ||
+      poolHandshake === null ||
+      poolHandshake === undefined
+    ) {
+      throw new Error("expected the pool stream and its ready handshake");
+    }
+    act(() => {
+      poolCallbacks.onPoolStreamHandshake?.(poolHandshake);
+      poolCallbacks.onConnectionStatus("open", null, null, null);
+      poolCallbacks.onConnectionStatus(
+        "closed",
+        FATAL_INDEX_UNAVAILABLE,
+        null,
+        null,
+      );
+    });
+    expect(poolHandle.store.getState().poolCopyRefusal).not.toBeNull();
+    expect(await screen.findByText("here is the change")).not.toBeNull();
+    const ownerHandle = await waitForCanvasHandle(node, "owner");
+    expect(ownerHandle.servingHostId).toBe(OWNER_NODE.hostId);
+    const ownerCallbacks = canvas.canvasStreamCallbacks.at(1);
+    if (ownerCallbacks === undefined) {
+      throw new Error("expected the automatic owner stream");
+    }
+    const ownerText = "The owner snapshot restores the untagged chat";
+    deliverWindow(ownerCallbacks, ownerText);
+    expect(await screen.findByText(ownerText)).not.toBeNull();
+    expect(screen.queryByText("here is the change")).toBeNull();
   });
 
   it("does not report a computer owner probe failure before the copy is adopted", async () => {

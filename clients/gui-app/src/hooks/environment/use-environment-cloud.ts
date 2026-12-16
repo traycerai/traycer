@@ -386,6 +386,15 @@ export function useEnvironmentCloudQuery<
   );
 }
 
+/**
+ * The query an own read answers. TanStack aborts `signal` when it cancels the
+ * query, and only once a read has touched `signal`: a read that never does is
+ * not cancelled.
+ */
+export interface EnvironmentCloudOwnReadQuery {
+  readonly signal: AbortSignal;
+}
+
 /** Keyed where a host read of `method` would be, with `params` naming the environment. */
 export function useEnvironmentCloudOwnRead<
   TData,
@@ -393,7 +402,10 @@ export function useEnvironmentCloudOwnRead<
 >(args: {
   readonly method: keyof HostRpcRegistry & string;
   readonly params: Params;
-  readonly read: (cloud: EnvironmentCloud) => Promise<TData>;
+  readonly read: (
+    cloud: EnvironmentCloud,
+    query: EnvironmentCloudOwnReadQuery,
+  ) => Promise<TData>;
   readonly enabled: boolean;
   /** A mounted review must see proposals that do not move the live revision. */
   readonly staleTime?: number;
@@ -430,12 +442,14 @@ export function useEnvironmentCloudOwnRead<
         ...stampHostRpcMethod(undefined, method),
         ...signInReadMeta(viewerId, null),
       },
-      queryFn: () =>
+      // The context is handed on whole, so its `signal` is touched only by a
+      // read that uses it.
+      queryFn: (query) =>
         withHostQueryErrorBoundary(method, async () => {
           cloudVerdictPreflight(method)();
           if (cloud === null) throw hostClientUnavailableError(method);
           try {
-            return await read(cloud());
+            return await read(cloud(), query);
           } catch (error) {
             throw environmentCloudHostError(method, error);
           }

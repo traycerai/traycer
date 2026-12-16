@@ -1256,8 +1256,6 @@ export class TabNavigationController {
       // New Task must expose the composer even when the inherited panel
       // layout fills the Start Page. Existing-draft navigation keeps its layout.
       useLandingPanelStore.getState().setPanelMaximized(ref.id, false);
-      if (requested.groupId !== undefined)
-        useTabsStore.getState().setTabGroup(ref, requested.groupId);
       return draftTabIntent(ref.id);
     }
     if (requested.kind === "open-epic") {

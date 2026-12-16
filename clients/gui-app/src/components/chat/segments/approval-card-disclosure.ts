@@ -119,14 +119,31 @@ export const JUDGE_OUT_OF_TIME_HUMAN_LINE =
   "The judge didn't finish in time, so it's asking you instead.";
 
 /**
- * Which of the three situations a recognised machine string describes.
+ * The person's own message moved while the judge was deciding, so its allow
+ * no longer stood for what they asked.
+ */
+const JUDGE_INSTRUCTIONS_MOVED_HUMAN_LINE =
+  "You sent a new message while the judge was checking this, so it's asking you instead.";
+
+/** The workspace moved under the judge's allow. */
+const JUDGE_WORKSPACE_MOVED_HUMAN_LINE =
+  "The workspace changed while the judge was checking this, so it's asking you instead.";
+
+/**
+ * Which situation a recognised machine string describes: the three judge
+ * failures, or a person's message or the workspace moving while it decided.
  *
  * Not on the wire: the approval reason is `{ rule, text }` and carries no
  * outcome, so the only thing the client can read is the string itself. Putting
  * an outcome on the wire is a protocol change (and seam territory); reading
  * the constants the host already spells is not.
  */
-export type JudgeFailureFamily = "did-not-run" | "no-verdict" | "out-of-time";
+export type JudgeFailureFamily =
+  | "did-not-run"
+  | "no-verdict"
+  | "out-of-time"
+  | "instructions-moved"
+  | "workspace-moved";
 
 /**
  * The constants that name a family outright, restated from the host's
@@ -145,6 +162,14 @@ const JUDGE_FAILURE_FAMILY_BY_REASON: ReadonlyMap<string, JudgeFailureFamily> =
     ["auto: judge returned no verdict", "no-verdict"],
     ["auto: unparseable verdict", "no-verdict"],
     ["auto: judge timed out", "out-of-time"],
+    [
+      "auto: your instructions changed while the judge was deciding, so this action was not checked against them",
+      "instructions-moved",
+    ],
+    [
+      "auto: the workspace changed while the judge was deciding",
+      "workspace-moved",
+    ],
   ]);
 
 /**
@@ -189,7 +214,7 @@ export function isJudgeUnavailableReason(text: string): boolean {
  *
  * Deliberately `null` rather than `"did-not-run"` for the unrecognised case,
  * even though both render the same sentence: the host emits four more
- * constants than the three families cover (`auto: turn stopped`, `auto: judge
+ * constants than the families cover (`auto: turn stopped`, `auto: judge
  * preflight timed out`, `auto: judge tools unavailable`, `auto: account policy
  * could not be read`), and for every one of them "couldn't run the judge" is
  * already true. Keeping them out of the map says so, and keeps the map a list
@@ -289,6 +314,15 @@ export function judgeUnavailableCause(text: string): string | null {
   return cause.length > 0 ? cause : null;
 }
 
+const FAMILY_HUMAN_LINE: Readonly<
+  Record<Exclude<JudgeFailureFamily, "did-not-run">, string>
+> = {
+  "no-verdict": JUDGE_NO_VERDICT_HUMAN_LINE,
+  "out-of-time": JUDGE_OUT_OF_TIME_HUMAN_LINE,
+  "instructions-moved": JUDGE_INSTRUCTIONS_MOVED_HUMAN_LINE,
+  "workspace-moved": JUDGE_WORKSPACE_MOVED_HUMAN_LINE,
+};
+
 /**
  * The sentence that goes beneath a machine string, for every machine string.
  *
@@ -302,14 +336,8 @@ export function judgeUnavailableHumanLine(
   text: string,
 ): JudgeUnavailableHumanLine {
   const family = judgeFailureFamily(text);
-  if (family === "no-verdict") {
-    return { sentence: JUDGE_NO_VERDICT_HUMAN_LINE, fixInJudgeSettings: false };
-  }
-  if (family === "out-of-time") {
-    return {
-      sentence: JUDGE_OUT_OF_TIME_HUMAN_LINE,
-      fixInJudgeSettings: false,
-    };
+  if (family !== null && family !== "did-not-run") {
+    return { sentence: FAMILY_HUMAN_LINE[family], fixInJudgeSettings: false };
   }
   return {
     sentence: judgeCouldNotRunSentence(judgeUnavailableCause(text)),

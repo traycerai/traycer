@@ -51,7 +51,7 @@ import {
   poolStatusLaneSnapshot,
   type PoolTaskTransportSpy,
 } from "@/lib/registries/test-support/epic-session-pool-test-support";
-import { Profiler, useState, type ComponentProps, type ReactNode } from "react";
+import { useState, type ComponentProps, type ReactNode } from "react";
 import { toolCallBlockSchema } from "@traycer/protocol/persistence/epic/content-blocks";
 import { sandboxQueryKeys } from "@/lib/query-keys/sandbox-query-keys";
 import type { AuthService } from "@/lib/auth/auth-service";
@@ -1364,7 +1364,6 @@ import {
 } from "@/components/epic-canvas/renderers/chat-tile";
 import { parseTileRef } from "@/stores/epics/canvas/tile-schema";
 import { PoolChatHandshakeChanged } from "@traycer-clients/shared/host-transport/chat-stream-client";
-import * as revealPaint from "@/components/epic-canvas/renderers/chat-tile-reveal-paint-hold";
 import * as sessionConnectivity from "@/lib/host/session-connectivity";
 import * as hostConnectionRegistry from "@traycer-clients/shared/host-client/host-connection-registry";
 import * as chatPrewarmHandoff from "@/components/epic-canvas/chat-prewarm-handoff";
@@ -4339,6 +4338,34 @@ describe("<ChatTile />", () => {
         .getAttribute("data-mount-id"),
     ).toBe(mountId);
     expect(pendingTabShellMounts).toBe(1);
+    expect(chatHarness.streamCreations()).toBe(1);
+  });
+
+  it("mounts the live tile, with its subscription, when the same chat is pending its move only on another host", async () => {
+    const queryClient = new QueryClient({
+      defaultOptions: { queries: { retry: false, gcTime: 0 } },
+    });
+    const epicSession = newEmptyEpicSessionForUser(EPIC_ID, HOST_ID, "owner-1");
+    epicSession.store.getState().applyChatRecords(
+      [
+        {
+          ...chatStarterRecord(null),
+          originHostId: "host-elsewhere",
+          pendingMove: true,
+        },
+      ],
+      null,
+    );
+    expect(
+      epicSession.store.getState().chats.byId[CHAT_ARTIFACT.id],
+    ).toMatchObject({ hostId: "host-elsewhere", pendingMove: true });
+
+    render(chatTileProviders(queryClient, <PendingMoveTabShell />, HOST_ID));
+    await advanceLegendListTime(0);
+    await waitForChatTileLoaded();
+
+    expect(screen.queryByTestId("chat-tile-pending-move-chat-1")).toBeNull();
+    expect(screen.getByText("Host chat content")).toBeTruthy();
     expect(chatHarness.streamCreations()).toBe(1);
   });
 
@@ -18902,33 +18929,6 @@ describe("<ChatTile />", () => {
       });
       return tile;
     }
-
-    it("runs the session view once before committing a hide or reveal", async () => {
-      const check = vi.spyOn(revealPaint, "useChatTileRevealPaintHold");
-      const queryClient = new QueryClient({
-        defaultOptions: { queries: { retry: false, gcTime: 0 } },
-      });
-      const tile = chatTileTestTree(queryClient, true, CHAT_ARTIFACT);
-      const onRender = vi.fn(() =>
-        check.mock.calls.map(([input]) => input.visible),
-      );
-      const tree = (visible: boolean) => (
-        <Profiler id="session" onRender={onRender}>
-          <PaneVisibilityContext value={visible}>{tile}</PaneVisibilityContext>
-        </Profiler>
-      );
-      const rendered = render(tree(true));
-      await waitForChatTileLoaded();
-
-      for (const visible of [false, true]) {
-        check.mockClear();
-        onRender.mockClear();
-        rendered.rerender(tree(visible));
-        // Later commits can follow changes to the live store.
-        expect(onRender.mock.results[0]?.value).toEqual([visible]);
-      }
-      expect(screen.getByText("Host chat content")).toBeTruthy();
-    });
 
     it("B1 - an approval answered elsewhere releases the fullscreen blocker while hidden", async () => {
       const tile = await mountHiddenStreamingTile();

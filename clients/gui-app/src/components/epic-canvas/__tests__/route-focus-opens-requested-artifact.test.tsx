@@ -60,6 +60,10 @@ import {
   __resetTabSyncCoordinatorForTesting,
   installTabSyncCoordinator,
 } from "@/lib/tab-sync/tab-sync-coordinator";
+import {
+  markOptionalFocusRequest,
+  readOptionalFocusRequest,
+} from "@/lib/optional-focus-requests";
 import { useTabsStore } from "@/stores/tabs/store";
 import {
   emptyTabStripLayout,
@@ -134,6 +138,10 @@ const persistentHistoryState = vi.hoisted(() => ({
 // mid-test, matching `useEpicArtifactRecords`'s own controllable-store
 // pattern above.
 const snapshotLoadedState = vi.hoisted(() => ({ loaded: true }));
+
+// Whether the epic's chat record list has answered; a case starts it unanswered
+// and answers it together with the record it pushes.
+const chatListState = vi.hoisted(() => ({ authoritative: true }));
 
 /**
  * The part of a navigate call this suite reads: the search REDUCER the route
@@ -232,7 +240,7 @@ vi.mock("@/lib/epic-selectors", async (importOriginal) => ({
   epicNodeRecency: () => ({}),
   useEpicArtifactRecords: (): ReadonlyArray<TestRecord> =>
     useSyncExternalStore(recordsStore.subscribe, recordsStore.get),
-  useEpicChatRecordListAuthoritative: () => true,
+  useEpicChatRecordListAuthoritative: () => chatListState.authoritative,
   useEpicChatRecordListFailed: () => false,
   useEpicLastFocusedArtifactId: () => null,
   useEpicSnapshotLoaded: () => snapshotLoadedState.loaded,
@@ -519,6 +527,7 @@ describe("route focus opens the requested artifact", () => {
     openEpicHandleState.setLastFocusedThreadId.mockClear();
     persistentHistoryState.controller = null;
     snapshotLoadedState.loaded = true;
+    chatListState.authoritative = true;
     resetNestedFocusNavigationIntentsForTests();
   });
 
@@ -1778,4 +1787,232 @@ describe("route focus opens the requested artifact", () => {
       );
     },
   );
+
+  describe("an optional focus request for a converted terminal agent", () => {
+    const CHAT_ID = "converted-chat";
+
+    /**
+     * The request the Task fallback of a terminal row's notice marks: optional,
+     * bound to `boundHostId`, and carried on the route by `focusedAt`.
+     */
+    function markRequest(focusedAt: number, boundHostId: string | null): void {
+      const request = {
+        epicId: EPIC_ID,
+        artifactId: CHAT_ID,
+        focusedAt,
+      };
+      markOptionalFocusRequest(request, boundHostId);
+      expect(readOptionalFocusRequest(request)).toEqual({ boundHostId });
+    }
+
+    /** Mounts before the chat list has answered, then answers it with `records`. */
+    async function answerListWith(
+      focusedAt: number,
+      records: ReadonlyArray<TestRecord>,
+    ): Promise<void> {
+      chatListState.authoritative = false;
+      mountHook(baseIntent({ focusArtifactId: CHAT_ID, focusedAt }));
+      expect(openArtifactIds(TAB_ID)).not.toContain(CHAT_ID);
+      await act(async () => {
+        chatListState.authoritative = true;
+        recordsStore.set(records);
+        await Promise.resolve();
+      });
+    }
+
+    it("opens the chat when its record arrives on the bound host", async () => {
+      markRequest(7_000, "host-B");
+
+      await answerListWith(7_000, [
+        record({ id: CHAT_ID, type: "chat", hostId: "host-B" }),
+      ]);
+
+      await waitFor(() => {
+        expect(openArtifactIds(TAB_ID)).toContain(CHAT_ID);
+      });
+    });
+
+    it("is over when the record arrives only on another host: the Task lands without opening it", async () => {
+      vi.useFakeTimers();
+      try {
+        markRequest(7_100, "host-B");
+        // A canvas that already holds a tile spends its landing key and
+        // chooses nothing, so only the request could open the chat.
+        const seededId = "seeded-spec";
+        useEpicCanvasStore.getState().openTileInTab(
+          TAB_ID,
+          makeOpenableNodeRef({
+            id: seededId,
+            instanceId: `${seededId}-instance`,
+            type: "spec",
+            name: "Seeded",
+            hostId: HOST_ID,
+          }),
+        );
+
+        await answerListWith(7_100, [
+          record({ id: seededId, type: "spec", name: "Seeded" }),
+          record({ id: CHAT_ID, type: "chat", hostId: HOST_ID }),
+        ]);
+        await act(async () => {
+          await vi.advanceTimersByTimeAsync(60_000);
+        });
+
+        expect(openArtifactIds(TAB_ID)).not.toContain(CHAT_ID);
+        expect(activeArtifactId(TAB_ID)).toBe(seededId);
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+
+    describe("while the chat list is still answering, with a record of the id cached on another host", () => {
+      const CACHED = () =>
+        record({ id: CHAT_ID, type: "chat", hostId: HOST_ID });
+
+      function mountUnanswered(focusedAt: number): void {
+        chatListState.authoritative = false;
+        recordsStore.set([CACHED()]);
+        mountHook(baseIntent({ focusArtifactId: CHAT_ID, focusedAt }));
+      }
+
+      it("does not consume the request, and opens the chat once the list answers with it on the bound host", async () => {
+        markRequest(7_300, "host-B");
+        mountUnanswered(7_300);
+        expect(openArtifactIds(TAB_ID)).not.toContain(CHAT_ID);
+
+        await act(async () => {
+          chatListState.authoritative = true;
+          recordsStore.set([
+            CACHED(),
+            record({ id: CHAT_ID, type: "chat", hostId: "host-B" }),
+          ]);
+          await Promise.resolve();
+        });
+
+        await waitFor(() => {
+          expect(openArtifactIds(TAB_ID)).toContain(CHAT_ID);
+        });
+      });
+
+      it("is over when the list answers without the id on the bound host: the seeded tile stays active", async () => {
+        vi.useFakeTimers();
+        try {
+          markRequest(7_400, "host-B");
+          const seededId = "seeded-spec";
+          useEpicCanvasStore.getState().openTileInTab(
+            TAB_ID,
+            makeOpenableNodeRef({
+              id: seededId,
+              instanceId: `${seededId}-instance`,
+              type: "spec",
+              name: "Seeded",
+              hostId: HOST_ID,
+            }),
+          );
+          mountUnanswered(7_400);
+          expect(openArtifactIds(TAB_ID)).not.toContain(CHAT_ID);
+
+          await act(async () => {
+            chatListState.authoritative = true;
+            recordsStore.set([
+              record({ id: seededId, type: "spec", name: "Seeded" }),
+            ]);
+            await vi.advanceTimersByTimeAsync(60_000);
+          });
+
+          expect(openArtifactIds(TAB_ID)).not.toContain(CHAT_ID);
+          expect(activeArtifactId(TAB_ID)).toBe(seededId);
+        } finally {
+          vi.useRealTimers();
+        }
+      });
+    });
+
+    describe("with a same-id tile already active on another host", () => {
+      /** The tab holds, and is showing, a tile of the chat's id. */
+      function activate(type: "chat" | "terminal", hostId: string): void {
+        const tile = {
+          id: CHAT_ID,
+          instanceId: `${CHAT_ID}-${type}-${hostId}`,
+          name: "Held",
+          hostId,
+        };
+        useEpicCanvasStore
+          .getState()
+          .openTileInTab(
+            TAB_ID,
+            type === "terminal"
+              ? { ...tile, type, titleSource: "default", cwd: "/repo" }
+              : makeOpenableNodeRef({ ...tile, type }),
+          );
+      }
+
+      /** Mounts with the list unanswered, then answers it with the chat on host-B. */
+      async function answerWithBoundChat(focusedAt: number): Promise<void> {
+        chatListState.authoritative = false;
+        mountHook(baseIntent({ focusArtifactId: CHAT_ID, focusedAt }));
+        await act(async () => {
+          chatListState.authoritative = true;
+          recordsStore.set([
+            record({ id: CHAT_ID, type: "chat", hostId: "host-B" }),
+          ]);
+          await Promise.resolve();
+        });
+      }
+
+      it("is not answered by a chat of the id on another host: the bound chat opens beside it once its record arrives", async () => {
+        markRequest(7_500, "host-B");
+        activate("chat", "host-A");
+
+        await answerWithBoundChat(7_500);
+
+        await waitFor(() => {
+          expect(
+            openTiles(TAB_ID).filter(
+              (tile) => tile.type === "chat" && tile.hostId === "host-B",
+            ),
+          ).toHaveLength(1);
+        });
+        expect(openTiles(TAB_ID)).toHaveLength(2);
+      });
+
+      it("is not answered by a terminal of the id on the bound host: the chat takes its place once its record arrives", async () => {
+        markRequest(7_550, "host-B");
+        activate("terminal", "host-B");
+
+        await answerWithBoundChat(7_550);
+
+        await waitFor(() => {
+          expect(openTiles(TAB_ID)).toEqual([
+            expect.objectContaining({
+              id: CHAT_ID,
+              type: "chat",
+              hostId: "host-B",
+            }),
+          ]);
+        });
+      });
+
+      it("is answered by the chat already active on the bound host: nothing opens", async () => {
+        markRequest(7_600, "host-B");
+        activate("chat", "host-B");
+
+        await answerWithBoundChat(7_600);
+
+        expect(openTiles(TAB_ID)).toHaveLength(1);
+      });
+    });
+
+    it("is answered by a record on any host when the mark names none, as a terminal row's does", async () => {
+      markRequest(7_200, null);
+
+      await answerListWith(7_200, [
+        record({ id: CHAT_ID, type: "chat", hostId: HOST_ID }),
+      ]);
+
+      await waitFor(() => {
+        expect(openArtifactIds(TAB_ID)).toContain(CHAT_ID);
+      });
+    });
+  });
 });

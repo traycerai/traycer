@@ -12,25 +12,17 @@ import { readFile, stat, mkdir, writeFile } from "node:fs/promises";
 import { join, posix, win32 } from "node:path";
 import { traycerDataRoot } from "@traycer/protocol/config/data-root";
 import { log } from "../app/logger";
-import {
-  runBundledTraycerCliJson,
-  runTraycerCliJson,
-  TraycerCliError,
-} from "../cli/traycer-cli";
+import { runTraycerCliJson, TraycerCliError } from "../cli/traycer-cli";
 import { RunnerHostInvoke } from "../../ipc-contracts/ipc-channels";
 import type {
   HostAvailableSnapshot,
   HostAvailableVersionEntry,
   HostDoctorIssue,
   HostDoctorReport,
-  HostGetInstallationInfoResponse,
   HostInstalledRecord,
   HostLogsTailResult,
   HostRegistryUpdateState,
   HostRemovalState,
-  HostUpdateCheckResponseV11,
-  MaintenanceDoctorProjection,
-  MaintenanceInstallDispatch,
   DoctorRepairDispatch,
   QueuedDoctorRepairResult,
   HostRestartRequestResult,
@@ -40,17 +32,6 @@ import type {
   HostUninstallResult,
   TraycerUninstallResult,
 } from "../../ipc-contracts/host-management-types";
-import {
-  hostAvailableManifestSchema,
-  hostDoctorIssueSchema,
-  hostIncludePreReleasesSourceSchema,
-  type HostIncludePreReleasesSource,
-} from "@traycer/protocol/host/maintenance/index";
-import {
-  readHostInstallRecordAtPath,
-  readHostStagedRecordAt,
-  readStoredCliInstallManifestAtPath,
-} from "@traycer/protocol/config/installation";
 import {
   backgroundMutationOutcome,
   type ConvergeReadyVersionPolicy,
@@ -227,46 +208,6 @@ function mentionsUnknownOption(text: string): boolean {
   );
 }
 
-/**
- * The CLI envelope's resolved inclusion and provenance, or a fail-closed
- * reconstruction from the request when this CLI predates them.
- *
- * Same rule and same fallback as the host resolver's `parseAvailableInclusion`
- * — including its refusal to ever synthesise `installed-rc`, which asserts a
- * derivation only the CLI can have performed.
- */
-function readCliInclusion(
-  payload: unknown,
-  requested: boolean | undefined,
-): {
-  readonly effectiveIncludePreReleases: boolean;
-  readonly includePreReleasesSource: HostIncludePreReleasesSource;
-} {
-  const record = isPlainObject(payload) ? payload : {};
-  const source = hostIncludePreReleasesSourceSchema.safeParse(
-    record.includePreReleasesSource,
-  );
-  const effective = record.includePreReleases;
-  if (source.success && typeof effective === "boolean") {
-    return {
-      effectiveIncludePreReleases: effective,
-      includePreReleasesSource: source.data,
-    };
-  }
-  if (requested === undefined) {
-    return {
-      effectiveIncludePreReleases: false,
-      includePreReleasesSource: "stable-default",
-    };
-  }
-  return {
-    effectiveIncludePreReleases: requested,
-    includePreReleasesSource: requested
-      ? "explicit-include"
-      : "explicit-exclude",
-  };
-}
-
 function optionalNumber(raw: unknown, key: string): number | null {
   if (!isPlainObject(raw)) return null;
   const value = raw[key];
@@ -279,63 +220,6 @@ function nullableString(raw: unknown, key: string): string | null {
   if (value === null || value === undefined) return null;
   if (typeof value === "string") return value;
   throw new Error(`${key} must be a string or null`);
-}
-
-/**
- * Whether an admission block represents UPDATE work.
- *
- * Scope first: the lane is exclusive and the caller has ALREADY refused the
- * competing install by the time it asks - this bit never admits anything.
- * It picks between two presentations of that refusal: `true` becomes the
- * protocol's `already-updating` (an informational toast that ARMS the
- * Overview's accepted-update latch), `false` a retryable refusal carrying
- * the lane's message. On a pre-1.2.0 host the latch releases only on a
- * scope flip or its full 60s timer - the `host.status.updateProgress`
- * frame that normally frees it is a field these hosts never publish - so a
- * wrong `true` is a minute-long lock of the page's update and lifecycle
- * controls, while a wrong `false` is an error-styled toast whose text
- * (`laneBusyRestartMessage`) still names the update. That asymmetry sets
- * the rule: answer `true` only when the lane work can OUTLAST the latch it
- * arms, so the lock is protecting a swap that is genuinely still running.
- *
- *  - `install` / `apply` qualify by definition: version-moving, and
- *    minutes-long against the 60s window.
- *  - `ensure` qualifies only with NUMERIC progress evidence. Its service
- *    branches (`runServiceRegister`, `runStart`, the repair retry) narrate
- *    through the same null-metric `host-provision` events without touching
- *    the version, and its no-op fast path returns before any progress at
- *    all; only the version-moving path reports numbers - the staging
- *    download's `bytes`/`totalBytes`/`percent`, the extract's `workUnits` -
- *    and those are its long windows. Null-metric moments inside a real
- *    install (source resolution, the locked promote) fall to the retryable
- *    side, the cheap direction.
- *  - `activate` does NOT qualify, deliberately. The lane cannot say which
- *    arm triggered it: the genuine update tail (pendingActivation) and the
- *    legacy stamp-repair (`activationUnknown` - a record with
- *    `runtimeVersion: null`, which launch converge activates with NO update
- *    staged, on exactly this pre-1.2.0 population) are one kind at
- *    admission. Both are a seconds-long service cycle either way - work the
- *    60s latch would outlive many times over, guarding a swap that already
- *    finished while the page sits locked.
- *
- * Every other kind (register, deregister, respawn, recoverIfDown,
- * freePortAndRestart, uninstallHost, removeTraycer, stopHost) and the login-item
- * refresh take the same exclusive lane without ever touching the version.
- * Listed positively so a NEW `MutationKind` defaults to "not an update".
- */
-function admissionBlockIsUpdateWork(block: LifecycleAdmissionBlock): boolean {
-  if (block.kind === "login-item-refresh") return false;
-  if (block.lane.kind === "ensure") {
-    const progress = block.lane.progress;
-    return (
-      progress !== null &&
-      (progress.percent !== null ||
-        progress.bytes !== null ||
-        progress.totalBytes !== null ||
-        progress.workUnits !== null)
-    );
-  }
-  return block.lane.kind === "install" || block.lane.kind === "apply";
 }
 
 function projectMutationOutcome<
@@ -926,9 +810,8 @@ function userRepairIntent(
  * one the update just restarted anyway. So a watched restart is refused
  * instead.
  *
- * Same atomicity rule as `maintenance:installVersion`: test admission and
- * submit with NO await in between, because a read that crosses an await is
- * already history. `respawn()` registers on the tail synchronously, and
+ * Test admission and submit with NO await in between, because a read that
+ * crosses an await is already history. `respawn()` registers on the tail synchronously, and
  * building the intent is synchronous too - only its guard runs later, at the
  * head of the lane.
  *
@@ -1010,30 +893,6 @@ export function admissionBlockRestartMessage(
     case "login-item-refresh":
       return "Traycer is refreshing this host's background service registration. Try again once that finishes.";
   }
-}
-
-/**
- * Classify a `runBundledTraycerCliJson` rejection into the wire taxonomy the
- * host's own maintenance resolvers produce from the same CLI, so the GUI's
- * local fallback renders the same words for the same fault on either lane.
- *
- * The mapping leans on `cli/traycer-cli.ts`'s throw shapes:
- *  - a PLAIN `Error` is thrown only by invocation resolution — for this lane,
- *    `resolveBundledTraycerCliInvocation` found no bundled CLI under app
- *    resources — which is the host taxonomy's `cli-unavailable` (no CLI on
- *    this machine to shell);
- *  - `exitCode === 0 && code === null` is the "ran to a clean exit but emitted
- *    no terminal result line" arm: a CLI speaking a shape this build cannot
- *    read, the taxonomy's `invalid-output`;
- *  - every other `TraycerCliError` (error envelope, crash, timeout) is the CLI
- *    running and not completing — `cli-failed`.
- */
-export function classifyCliShellError(
-  err: unknown,
-): "cli-unavailable" | "cli-failed" | "invalid-output" {
-  if (!(err instanceof TraycerCliError)) return "cli-unavailable";
-  if (err.exitCode === 0 && err.code === null) return "invalid-output";
-  return "cli-failed";
 }
 
 async function probeRegistry(): Promise<RegistryUpdateCacheFile> {
@@ -1501,8 +1360,8 @@ export function registerHostManagementIpc(bridge: RunnerIpcBridge): void {
   bridge.handleInvoke(
     RunnerHostInvoke.traycerHostLogs,
     async (_event, raw: unknown) => {
-      // Fenced like the maintenance projections, and for the same reason: this
-      // reads THIS machine's log, so a scope frozen on host A that has since
+      // Fenced because this reads THIS machine's log, so a scope frozen on
+      // host A that has since
       // been replaced would render B's log — its paths, ports and workspace
       // names — under A's name. The fence SPANS the CLI call: `traycer host
       // logs` takes long enough for A to be replaced while it runs, and the
@@ -1555,9 +1414,9 @@ export function registerHostManagementIpc(bridge: RunnerIpcBridge): void {
       } catch (err) {
         // ONE retry, only for an explicit exclusion this CLI is too old to
         // spell, and only on a positively identified unknown-option refusal.
-        // Unlike the maintenance lanes below, this one resolves the DISCOVERED
-        // manifest/PATH CLI (`runTraycerCliJson`, not the bundled
-        // version-matched one), so it can be older than the app driving it.
+        // This resolves the DISCOVERED manifest/PATH CLI (`runTraycerCliJson`,
+        // not the bundled version-matched one), so it can be older than the
+        // app driving it.
         // Dropping the flag is not a degradation: a CLI that does not know it
         // also predates derived defaults, so its no-flag behaviour is already
         // stable-only — what explicit false asked for.
@@ -1579,204 +1438,6 @@ export function registerHostManagementIpc(bridge: RunnerIpcBridge): void {
         }
         throw err;
       }
-    },
-  );
-
-  // ── The maintenance-RPC projections ────────────────────────────────────
-  // These three answer the v1.2.0 `host.*` maintenance RPCs for the GUI's
-  // local fallback (a local host ≤ 1.1.11 negotiated the family away), so
-  // each resolves the PROTOCOL response shape rather than a renderer mirror.
-  // Failure classification lives here in main — an invoke rejection loses
-  // its error shape at the context-bridge boundary, so the renderer could
-  // never rebuild the taxonomy from a rethrow. The projections mirror the
-  // host's own resolvers over the same producers: the bundled CLI's JSON and
-  // the shared on-disk install records (read with the protocol's own
-  // schema-strict readers, so a field the wire contract requires can never
-  // be silently dropped or fabricated in between). "Bundled" is load-bearing:
-  // these shell `runBundledTraycerCliJson`, never the discovered
-  // manifest/PATH CLI the general-purpose handlers above resolve — a stale or
-  // keyless manual install would otherwise stay authoritative and disable
-  // this repair lane while a healthy version-matched CLI sits in resources
-  // (the same D7 rule `HostController` follows for host mutations).
-
-  bridge.handleInvoke(
-    RunnerHostInvoke.traycerMaintenanceUpdateCheck,
-    async (_event, raw: unknown): Promise<HostUpdateCheckResponseV11> => {
-      const expectedHostId = optionalString(raw, "expectedHostId") ?? "";
-      return fencedLocalHostRead(bridge, expectedHostId, async () => {
-        const requested = triStateBoolean(raw, "includePreReleases");
-        const args = availableArgsForOverride(requested);
-        let payload: unknown;
-        try {
-          payload = await runBundledTraycerCliJson<unknown>(args);
-        } catch (err) {
-          // Every failure classifies, including a build without trusted registry
-          // keys. Deliberately NOT `traycerHostAvailable`'s
-          // `emptyAvailableSnapshot()` normalisation: that lane's consumer reads
-          // an empty snapshot as "nothing to install", while a protocol manifest
-          // with `latest: ""` reaches a consumer that reads `latest` as a real
-          // version — it renders `v is available, but <host> can't install it.`
-          // whenever the installed version is unknown. The host's own
-          // `host.update.check` resolver returns the classified outcome for any
-          // non-ok CLI result and never synthesises a manifest, and this lane
-          // answers the same wire contract, so it classifies too.
-          return { outcome: classifyCliShellError(err) };
-        }
-        const manifest = hostAvailableManifestSchema.safeParse(
-          isPlainObject(payload) ? payload.manifest : undefined,
-        );
-        if (!manifest.success) {
-          log.warn(
-            "[host-management] maintenance update-check payload invalid",
-            {
-              issues: manifest.error.issues.slice(0, 3),
-            },
-          );
-          return { outcome: "invalid-output" };
-        }
-        // The CLI envelope's own resolved inclusion and provenance, preserved
-        // rather than re-derived. This lane answers the same wire contract as
-        // the host's `host.update.check` resolver, and dropping the metadata
-        // here would make the Settings explanation appear on a remote host and
-        // vanish on a local one for identical CLI output.
-        return {
-          outcome: "ok",
-          manifest: manifest.data,
-          ...readCliInclusion(payload, requested),
-        };
-      });
-    },
-  );
-
-  bridge.handleInvoke(
-    RunnerHostInvoke.traycerMaintenanceDoctor,
-    async (_event, raw: unknown): Promise<MaintenanceDoctorProjection> => {
-      const expectedHostId = optionalString(raw, "expectedHostId") ?? "";
-      return fencedLocalHostRead(bridge, expectedHostId, async () => {
-        let payload: unknown;
-        try {
-          payload = await runBundledTraycerCliJson<unknown>([
-            "host",
-            "doctor",
-            "--json",
-          ]);
-        } catch (err) {
-          return { status: classifyCliShellError(err) };
-        }
-        // Schema-strict, unlike `projectDoctorReport` above, whose tolerant
-        // coercions make a malformed payload indistinguishable from a clean
-        // bill of health. On this lane a report the protocol cannot parse IS
-        // the `invalid-output` arm — the same answer the host's resolver gives
-        // for the same bytes.
-        const issues = hostDoctorIssueSchema
-          .array()
-          .safeParse(isPlainObject(payload) ? payload.issues : undefined);
-        if (!issues.success) {
-          log.warn("[host-management] maintenance doctor payload invalid", {
-            issues: issues.error.issues.slice(0, 3),
-          });
-          return { status: "invalid-output" };
-        }
-        return {
-          status: "ok",
-          issues: issues.data.map(projectDoctorIssue),
-        };
-      });
-    },
-  );
-
-  bridge.handleInvoke(
-    RunnerHostInvoke.traycerMaintenanceInstallationInfo,
-    async (_event, raw: unknown): Promise<HostGetInstallationInfoResponse> => {
-      const expectedHostId = optionalString(raw, "expectedHostId") ?? "";
-      return fencedLocalHostRead(bridge, expectedHostId, async () => {
-        // Byte-for-byte the host resolver's `readInstallationInfo`, pointed at
-        // the desktop's own path authority for the same files: a missing
-        // install record IS the unmanaged/tree-run state, a corrupt one throws
-        // (never mistaken for "not installed"), and the staged sidecar stays
-        // best-effort tolerant. `readInstalledHostRecord` above is deliberately
-        // NOT reused: its lossy defaults (`archiveSha256: ""`,
-        // `installedAt` from mtime) would fabricate wire fields.
-        const layout = activeLayout();
-        const installRecord = await readHostInstallRecordAtPath(
-          layout.installRecordFile,
-        );
-        if (installRecord === null) return { status: "unmanaged" };
-        const [stagedRecord, cliManifest] = await Promise.all([
-          readHostStagedRecordAt(layout.stagedDir),
-          readStoredCliInstallManifestAtPath(
-            join(cliSlotRootForEnvironment(activeEnvironment), "manifest.json"),
-          ),
-        ]);
-        return { status: "managed", installRecord, stagedRecord, cliManifest };
-      });
-    },
-  );
-
-  bridge.handleInvoke(
-    RunnerHostInvoke.traycerMaintenanceInstallVersion,
-    async (_event, raw: unknown): Promise<MaintenanceInstallDispatch> => {
-      const version = optionalString(raw, "version") ?? "";
-      const force = optionalBoolean(raw, "force");
-      const expectedHostId = optionalString(raw, "expectedHostId") ?? "";
-      // BEFORE the lane test, never between it and the submission.
-      const identity = await checkLocalHostIsStill(bridge, expectedHostId);
-      if (!identity.ok) {
-        throw Object.assign(new Error(identity.message), {
-          code: identity.code,
-        });
-      }
-      // ATOMIC test-and-submit, and the reason this is a separate channel from
-      // `traycerHostInstallVersion`. The lane is exclusive but it does not
-      // refuse a distinct intent — `enqueueMutation` chains it onto
-      // `mutationTail` — so a caller that tests the lane in one IPC round trip
-      // and submits in the next can be overtaken by the banner, the tray or
-      // the background reconciler, and its install lands right after theirs.
-      //
-      // Main is single-threaded and the install registers on the tail
-      // synchronously, so testing the lane and calling it with NO await in
-      // between admits no interleaving. Do not insert one: an `await
-      // clearHostRemovalIfSet()` here (as the sibling handler does) would
-      // reopen exactly the window this exists to close — the version pin
-      // clears the removed-by-user sentinel inside the mutation body anyway.
-      const installBlock =
-        bridge.options.hostController.lifecycleAdmissionBlock;
-      if (installBlock !== null) {
-        // WHAT holds the lane decides how the compatibility lane answers.
-        // Only real update work may be reported as `already-updating`;
-        // anything else is transient contention and says so.
-        return {
-          kind: "lane-busy",
-          updateInFlight: admissionBlockIsUpdateWork(installBlock),
-          message: admissionBlockRestartMessage(installBlock),
-        };
-      }
-      const outcome =
-        await bridge.options.hostController.installVersionFromSettingsFallback(
-          version,
-          force,
-        );
-      if (outcome.kind === "ok") {
-        // Same forced re-probe as `traycerHostInstallVersion` above, for the
-        // same stale-cache reason: the install record on disk now names the
-        // new version, and without `force` the pre-install cache — reachable
-        // and minutes old — would keep serving the OLD `installedVersion`
-        // (and `updateAvailable`) for the rest of the 24h TTL, so the tray
-        // and Updates row keep advertising the version this dispatch just
-        // installed. Fire-and-forget: the install already committed, so a
-        // rejection in this secondary probe must never turn the dispatched
-        // outcome into a rejected invoke.
-        void refreshRegistryUpdateState(bridge.options.hostController, {
-          force: true,
-          maxAgeMs: null,
-        }).catch((err: unknown) => {
-          log.warn(
-            "[host-management] registry refresh after maintenance install failed",
-            { err },
-          );
-        });
-      }
-      return { kind: "dispatched", outcome: projectMutationOutcome(outcome) };
     },
   );
 

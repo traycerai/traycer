@@ -81,6 +81,9 @@ describe("curated core highlighter (smoke)", () => {
       startState: null,
     });
     if (highlighted === null) throw new Error("HTML highlight was unavailable");
+    const productionText = hastToHtml(highlighted.tree).replace(/<[^>]*>/g, "");
+    expect(productionText).toContain('const answer = "ok";');
+    expect(productionText).toContain(".card { color: red; }");
     expect(core.getLoadedLanguages()).toContain("html");
     expect(core.getLoadedLanguages()).toContain("javascript");
     expect(core.getLoadedLanguages()).toContain("css");
@@ -96,9 +99,18 @@ describe("curated core highlighter (smoke)", () => {
       themes: [themeRegistration],
       engine: createJavaScriptRegexEngine(),
     });
-    const oracle = eager.codeToHast(htmlCode, { lang: "html", theme });
+    const curated = core.codeToHast(htmlCode, {
+      lang: "html",
+      theme,
+      tokenizeTimeLimit: COMPLETE_TOKENIZATION,
+    });
+    const oracle = eager.codeToHast(htmlCode, {
+      lang: "html",
+      theme,
+      tokenizeTimeLimit: COMPLETE_TOKENIZATION,
+    });
 
-    expect(hastToHtml(highlighted.tree)).toBe(hastToHtml(oracle));
+    expect(hastToHtml(curated)).toBe(hastToHtml(oracle));
   });
 
   it.each(["cpp-macro-first", "cpp-first"] as const)(

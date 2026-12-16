@@ -84,6 +84,7 @@ import type { OrganizationDialog } from "@/components/organization/organization-
 import type { OrganizationView } from "@traycer/protocol/host/organization/contracts";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { holdEpicBatchDelete } from "@/hooks/epic/__tests__/hold-epic-batch-delete";
+import { ownTaskLabel } from "@/__tests__/organization-label-fixtures";
 import type { UseHistoryQueryParams } from "@/hooks/home/use-history-query";
 
 const queryClient = new QueryClient({
@@ -342,15 +343,15 @@ function historyItem(overrides: Partial<HistoryItem>): HistoryItem {
   };
 }
 
-const GROUP = { groupId: "group-1", name: "Backend", color: "#445566" };
+const LABEL = ownTaskLabel("Backend", "#445566");
 
 /**
- * A signed-in account that takes organization edits, holding `groupedTaskIds`
- * in one group. The view is what the account answers, so it says the same
- * thing about those tasks as the rows' own `groupedOrganization` does.
+ * A signed-in account that takes organization edits, holding the label on
+ * `labeledTaskIds`. The view is what the account answers, so it says the same
+ * thing about those tasks as the rows' own `labeledOrganization` does.
  */
 function supportedOrganization(
-  groupedTaskIds: ReadonlyArray<string>,
+  labeledTaskIds: ReadonlyArray<string>,
 ): StagedOrganization {
   return {
     supported: true,
@@ -358,17 +359,14 @@ function supportedOrganization(
     userId: "user-test",
     readView: () => ({
       catalog: [],
-      groups: {
-        version: "1",
-        groups: [{ ...GROUP, position: 0 }],
-        memberships: groupedTaskIds.map((taskId, position) => ({
-          taskId,
-          groupId: GROUP.groupId,
-          position,
-        })),
-      },
+      groups: { version: "1", groups: [], memberships: [] },
       appearances: [],
-      taskLabels: {},
+      taskLabels: Object.fromEntries(
+        labeledTaskIds.map((taskId) => [
+          taskId,
+          { labels: [LABEL], removed: [] },
+        ]),
+      ),
       ready: true,
       authenticationRequired: false,
       pending: [],
@@ -379,12 +377,12 @@ function supportedOrganization(
   };
 }
 
-/** A task that sits in a group, so its row draws an organization chip. */
-function groupedOrganization(taskId: string): TaskOrganization {
+/** A task with a label, so its row draws an organization chip. */
+function labeledOrganization(taskId: string): TaskOrganization {
   return {
-    labels: [],
+    labels: [LABEL],
     appearance: { taskId, version: "0", color: null, icon: null },
-    group: GROUP,
+    group: null,
   };
 }
 
@@ -1384,12 +1382,12 @@ describe("<MobileHistoryList /> (via <EpicsListPanel /> at a mobile viewport)", 
         "epic-two",
       ]);
       testState.items = [
-        historyItem({ organization: groupedOrganization("epic-from-history") }),
+        historyItem({ organization: labeledOrganization("epic-from-history") }),
         historyItem({
           id: "history-epic-2",
           epicId: "epic-two",
           title: "Second history item",
-          organization: groupedOrganization("epic-two"),
+          organization: labeledOrganization("epic-two"),
         }),
       ];
       const held = holdEpicBatchDelete(queryClient, ["epic-from-history"]);

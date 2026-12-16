@@ -25,8 +25,6 @@ describe("history search params", () => {
     expect(search).toEqual({
       labelNames: [],
       labelMode: "any",
-      groupIds: [],
-      includeUngrouped: false,
       query: "  api  ",
       repos: ["traycer/gui-app", "traycer/server"],
       repoMode: "all",
@@ -152,32 +150,34 @@ describe("history search params", () => {
     ).toBeUndefined();
   });
 
-  it("round-trips label and group categories, including all-mode and Ungrouped", () => {
+  it("round-trips label categories, including all-mode", () => {
     const parsed = parseHistorySearch({
       historyLabels: ["zeta", " alpha ", "zeta", " alpha  "],
       historyLabelMode: "all",
-      historyGroups: ["group-b", " group-a "],
-      historyUngrouped: true,
     });
 
     expect(parsed.labelNames).toEqual(["alpha", "zeta"]);
     expect(parsed.labelMode).toBe("all");
-    expect(parsed.groupIds).toEqual(["group-a", "group-b"]);
-    expect(parsed.includeUngrouped).toBe(true);
 
     const params = historySearchToParams(parsed);
     expect(params).toMatchObject({
       historyLabels: ["alpha", "zeta"],
       historyLabelMode: "all",
-      historyGroups: ["group-a", "group-b"],
-      historyUngrouped: true,
     });
     expect(parseHistorySearch(params)).toMatchObject({
       labelNames: ["alpha", "zeta"],
       labelMode: "all",
-      groupIds: ["group-a", "group-b"],
-      includeUngrouped: true,
     });
+  });
+
+  it("ignores the group filter an old link carries, and clears it from the URL", () => {
+    const old = { historyGroups: ["group-a"], historyUngrouped: true };
+
+    expect(parseHistorySearch(old)).toEqual(parseHistorySearch({}));
+    expect(historySearchToParams(parseHistorySearch(old))).not.toHaveProperty(
+      "historyGroups",
+    );
+    expect(clearHistorySearchParams({ ...old, keep: 1 })).toEqual({ keep: 1 });
   });
 
   it("omits label mode when only one label is selected", () => {

@@ -697,7 +697,7 @@ describe("<CurrentTasksSection />", () => {
   });
 
   describe("task organization", () => {
-    it("shows a task's group and labels on its row, and nothing of a personal appearance an older host still sends", () => {
+    it("shows a task's labels on its row, and nothing of a personal group or appearance an older host still sends", () => {
       setGroups({ open: [task("a", {}), task("b", {})] });
       renderSectionWithOrganization(
         organizationView({
@@ -726,7 +726,7 @@ describe("<CurrentTasksSection />", () => {
 
       expect(
         within(rowItem("a")).getByRole("button", {
-          name: "Task organization: Group: Backend; Label: Urgent",
+          name: "Task organization: Label: Urgent",
         }),
       ).not.toBeNull();
       expect(
@@ -875,9 +875,6 @@ describe("<CurrentTasksSection />", () => {
       expect(
         screen.queryByRole("menuitem", { name: "Task appearance" }),
       ).toBeNull();
-      expect(
-        screen.getByRole("menuitem", { name: "Add to group" }),
-      ).not.toBeNull();
       expect(
         screen.getByRole("menuitem", { name: "Open in Background" }),
       ).not.toBeNull();
