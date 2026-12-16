@@ -103,6 +103,12 @@ const listedSkillFields = {
   reviewer: z.boolean(),
   /** The shared version, the base of every write; null while nothing of the skill is shared. */
   shared: z.string().nullable(),
+  /**
+   * On a copy derived from a skill Traycer ships, under any name, that
+   * built-in's id (the name it first shipped under). A server from before
+   * copies were followed leaves it out, which reads as null.
+   */
+  followsBuiltIn: z.string().nullable().default(null),
 };
 
 /**
