@@ -7,6 +7,8 @@ import {
   botChannelsResponseSchema,
   connectorBindingDetailsAnswerReaderSchema,
   connectorBindingDetailsListResponseReaderSchema,
+  connectorBindingAllowResponseReaderSchema,
+  connectorBindingListQuerySchema,
   connectorBindingListResponseReaderSchema,
   connectorBindingOptionsResponseReaderSchema,
   connectorBindingStateWriteSchema,
@@ -346,6 +348,25 @@ describe("connector binding wire", () => {
     updatedAt: "2026-12-12T08:30:00.000Z",
   } as const;
 
+  it("accepts an optional trimmed proposal reference on the strict list query", () => {
+    expect(connectorBindingListQuerySchema.parse(BOT)).toEqual(BOT);
+    expect(
+      connectorBindingListQuerySchema.parse({
+        ...BOT,
+        proposalRef: " card-1 ",
+      }),
+    ).toEqual({ ...BOT, proposalRef: "card-1" });
+    for (const invalid of [
+      { ...BOT, environmentId: "env-1" },
+      { ...BOT, proposalRef: " " },
+      { ...BOT, proposalRef: "x".repeat(65) },
+    ]) {
+      expect(connectorBindingListQuerySchema.safeParse(invalid).success).toBe(
+        false,
+      );
+    }
+  });
+
   it("takes a write without an environment id and refuses one that names it", () => {
     expect(connectorBindingWriteSchema.parse(binding)).toEqual(binding);
     expect(
@@ -412,6 +433,77 @@ describe("connector binding wire", () => {
         binding: { ...binding, paused: true, origin: "chat" },
       }),
     ).toEqual({ binding: { ...binding, paused: true, origin: "chat" } });
+  });
+
+  it("reads Allow's detailed binding and preserves alreadyAdded", () => {
+    for (const alreadyAdded of [false, true]) {
+      expect(
+        connectorBindingAllowResponseReaderSchema.parse({
+          binding: { ...binding, paused: false, origin: "chat" },
+          alreadyAdded,
+        }),
+      ).toEqual({
+        binding: { ...binding, paused: false, origin: "chat" },
+        alreadyAdded,
+      });
+    }
+    for (const response of [
+      { binding: { ...binding, paused: false, origin: "chat" } },
+      {
+        binding: { ...binding, paused: false, origin: "chat" },
+        alreadyAdded: "yes",
+      },
+      {
+        binding: { ...binding, paused: false, origin: "invalid" },
+        alreadyAdded: false,
+      },
+    ]) {
+      expect(
+        connectorBindingAllowResponseReaderSchema.safeParse(response).success,
+      ).toBe(false);
+    }
+  });
+
+  it("reads explicit proposal decisions and requires a bound decision to match one visible row", () => {
+    for (const state of ["unseen", "removed", "disconnected"] as const) {
+      expect(
+        connectorBindingDetailsListResponseReaderSchema.parse({
+          bindings: [binding],
+          proposalDecision: { state },
+        }).proposalDecision,
+      ).toEqual({ state });
+    }
+
+    const bound = {
+      state: "bound",
+      bindingId: binding.id,
+      createdAt: binding.createdAt,
+    } as const;
+    expect(
+      connectorBindingDetailsListResponseReaderSchema.parse({
+        bindings: [binding],
+        proposalDecision: bound,
+      }).proposalDecision,
+    ).toEqual(bound);
+    for (const response of [
+      { bindings: [], proposalDecision: bound },
+      {
+        bindings: [binding],
+        proposalDecision: { ...bound, createdAt: "2026-12-12T08:31:00.000Z" },
+      },
+      {
+        bindings: [
+          binding,
+          { ...binding, createdAt: "2026-12-12T08:31:00.000Z" },
+        ],
+        proposalDecision: bound,
+      },
+    ]) {
+      expect(
+        connectorBindingDetailsListResponseReaderSchema.safeParse(response)
+          .success,
+      ).toBe(false);
+    }
   });
 
   it("reads a list whose bindings carry the resolved environment, dropping it", () => {

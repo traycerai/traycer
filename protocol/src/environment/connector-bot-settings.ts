@@ -28,6 +28,10 @@ export type ConnectorBotKey = z.infer<typeof connectorBotKeySchema>;
 
 const proposalRef = lazySchema(() => z.string().trim().min(1).max(64));
 
+export const connectorBindingListQuerySchema = lazySchema(() =>
+  connectorBotKeySchema.extend({ proposalRef: proposalRef.optional() }),
+);
+
 /** Allow names the card and the install the person selected. The server owns origin. */
 export const connectorBindingAllowRequestSchema = lazySchema(() =>
   connectorBotKeySchema
@@ -118,15 +122,49 @@ export const connectorBindingDetailsReaderSchema = lazySchema(() =>
 export type ConnectorBindingDetails = z.infer<
   typeof connectorBindingDetailsReaderSchema
 >;
+
+/** Only an explicit unseen decision lets a reopened card offer Allow. */
+const proposalDecisionSchema = lazySchema(() =>
+  z.discriminatedUnion("state", [
+    z.object({ state: z.literal("unseen") }),
+    z.object({ state: z.literal("removed") }),
+    z.object({ state: z.literal("disconnected") }),
+    z.object({
+      state: z.literal("bound"),
+      bindingId: identifier,
+      createdAt: connectorBindingWriteSchema.shape.createdAt,
+    }),
+  ]),
+);
+export type ConnectorProposalDecision = z.infer<typeof proposalDecisionSchema>;
+
 export const connectorBindingDetailsListResponseReaderSchema = lazySchema(() =>
-  z.object({
-    bindings: z.array(connectorBindingDetailsReaderSchema).max(1_000),
-    supportsPause: z.boolean().default(false),
-  }),
+  z
+    .object({
+      bindings: z.array(connectorBindingDetailsReaderSchema).max(1_000),
+      supportsPause: z.boolean().default(false),
+      proposalDecision: proposalDecisionSchema.optional(),
+    })
+    .refine(({ bindings, proposalDecision }) => {
+      if (proposalDecision?.state !== "bound") return true;
+      const matches = bindings.filter(
+        (binding) => binding.id === proposalDecision.bindingId,
+      );
+      return (
+        matches.length === 1 &&
+        matches[0]?.createdAt === proposalDecision.createdAt
+      );
+    }, "A bound proposal must identify one visible binding"),
 );
 export const connectorBindingDetailsAnswerReaderSchema = lazySchema(() =>
   z.object({
     binding: connectorBindingDetailsReaderSchema,
+  }),
+);
+
+export const connectorBindingAllowResponseReaderSchema = lazySchema(() =>
+  connectorBindingDetailsAnswerReaderSchema.extend({
+    alreadyAdded: z.boolean(),
   }),
 );
 
