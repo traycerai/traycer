@@ -484,19 +484,20 @@ function landedParentKind(
 }
 
 /**
- * The parent kind a mutation's own point read lands with over a held row. The
- * read is fenced against neither the list nor the stream, so it contributes no
- * kind at any revision: for the same parent the held kind stays, stated or
- * not, and a read naming another parent lands `unconfirmed` until the list or
- * the stream states that parent's kind.
+ * The parent kind a mutation's own point read lands with, over a held row or
+ * as a new one. The read is fenced against neither the list nor the stream, so
+ * it contributes no kind at any revision: for the same parent the held kind
+ * stays, stated or not, and a read naming any other parent, or seeding a row
+ * nothing holds, lands `unconfirmed` until the list or the stream states that
+ * parent's kind. A row with no parent has no kind to wait for.
  */
 function pointReadParentKind(
   read: HeldChatRecordRow,
-  held: HeldChatRecordRow,
+  held: HeldChatRecordRow | null,
 ): HeldChatRecordRow["parentKind"] {
-  return read.parentChatId === held.parentChatId
-    ? held.parentKind
-    : "unconfirmed";
+  if (held !== null && read.parentChatId === held.parentChatId)
+    return held.parentKind;
+  return read.parentChatId === null ? read.parentKind : "unconfirmed";
 }
 
 /** A missing or null external fact can be filled at the same revision. */
@@ -1206,11 +1207,10 @@ export function createChatRecordTable(
           held,
         );
         return published(
-          table.applyPointRead(
-            held === null
-              ? read
-              : { ...read, parentKind: pointReadParentKind(read, held) },
-          ),
+          table.applyPointRead({
+            ...read,
+            parentKind: pointReadParentKind(read, held),
+          }),
         );
       }
       confirmedDeletions.add(identityKey(mutation));

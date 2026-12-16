@@ -274,6 +274,30 @@ describe("a confirmed mutation's point read at an equal revision", () => {
     expect(held.archivedAt).toBe(5);
   });
 
+  it("lands a row it seeds in an empty session as unconfirmed, until the list or the stream states a kind", () => {
+    const session = openSession();
+
+    confirm(
+      session,
+      row("artifact", { revision: 2, archived: true, archivedAt: 5 }),
+    );
+
+    const seeded = session.store.getState().chats.byId[CHAT_ID];
+    expect(seeded.archivedAt).toBe(5);
+    expect(seeded.parentKind).toBe("unconfirmed");
+
+    session.store
+      .getState()
+      .applyChatRecords(
+        [row("unconfirmed", { revision: 2, archived: true, archivedAt: 5 })],
+        session.store.getState().peekChatIngestSeq(),
+      );
+    expect(parentKindOf(session)).toBe("unconfirmed");
+
+    applyDelta(session, row("deleted-artifact", { revision: 2 }));
+    expect(parentKindOf(session)).toBe("deleted-artifact");
+  });
+
   it("lands unconfirmed for a read that names another parent, even when it states a kind", () => {
     const session = openSession();
     session.store
