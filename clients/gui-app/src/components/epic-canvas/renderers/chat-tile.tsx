@@ -423,7 +423,7 @@ import {
   type EvictedChatSend,
 } from "@/hooks/chats/use-evicted-chat-send";
 import { useEvictedSendAckRefusals } from "@/hooks/chats/use-evicted-send-ack-refusals";
-import { LiveChatMove } from "./live-chat-move";
+import { LiveChatMove, OfflineChatMove } from "./live-chat-move";
 import { useChatContinueHere } from "@/hooks/chats/use-chat-continue-here";
 import {
   useEpicCreateChatForHost,
@@ -614,6 +614,7 @@ import { useServingPeerHostId } from "@/lib/host/serving-decision";
 import { useHostRefusesEpicStore } from "@/hooks/chats/use-host-refuses-epic-store";
 import { MobileDrawerVisibleTilePaintReporter } from "@/components/layout/shell/mobile-drawer-history-gate";
 import {
+  canChangeOfflineHost,
   chatPreContentStrip,
   type ChatTilePreContentFrame,
 } from "./chat-pre-content";
@@ -1379,7 +1380,7 @@ function LiveChatTile(props: ChatTileProps) {
   //
   // The strip is the one `chatPreContentStrip` names, so the body below it
   // reads the same answer: a lease that reads dead and offline draws the
-  // offline strip and its Clone offer while the directory still says the
+  // offline strip and its recovery action while the directory still says the
   // host is reachable.
   const deadTileBanner = (() => {
     // A sandbox's one line is its only line: no offline or starting strip
@@ -1803,7 +1804,7 @@ function useDeadTileCloneOffer(props: DeadTileOfferSource) {
   };
 }
 
-/** The dead-tile banner and its Clone offer. */
+/** The dead-tile banner and its recovery action. */
 export function ChatDeadTileBannerContainer(
   props: ChatDeadTileBannerContainerProps,
 ): ReactNode {
@@ -1841,7 +1842,13 @@ export function ChatDeadTileBannerContainer(
     ownedByViewer,
     environmentOwned,
   });
+  const [choosingHost, setChoosingHost] = useState(false);
   const continues = continueOffer.eligible && props.reason === "host-offline";
+  const reason = continues ? "sandbox-removed" : props.reason;
+  const moves = canChangeOfflineHost(reason, {
+    ownedByViewer,
+    environmentOwned,
+  });
   const ownerName = useCollaboratorDisplayName(props.epicId, sourceOwnerUserId);
   const cloneTargetLabel = useChatCloneTargetLabel();
   // A sandbox's footer under the chat says its state.
@@ -1870,7 +1877,7 @@ export function ChatDeadTileBannerContainer(
     <>
       <ChatDeadTileBanner
         hostLabel={props.hostLabel}
-        reason={continues ? "sandbox-removed" : props.reason}
+        reason={reason}
         ownedByViewer={ownedByViewer}
         ownerName={ownerName}
         cloneTargetLabel={cloneTargetLabel}
@@ -1878,15 +1885,25 @@ export function ChatDeadTileBannerContainer(
         showsPublishedCopy={props.showsPublishedCopy}
         continueTargetLabel={continueOffer.targetLabel}
         chatKind={chatKind}
-        onClone={() => {
-          if (continues) continueOffer.continueHere();
+        onAction={() => {
+          if (moves) setChoosingHost(true);
+          else if (continues) continueOffer.continueHere();
           else if (!offer.readUnavailableOnPool()) offer.clone();
         }}
-        actionUnavailable={!continues && offer.unavailableOnPool}
-        cloning={offer.cloning || continueOffer.continuing}
+        actionUnavailable={!continues && !moves && offer.unavailableOnPool}
+        actionPending={offer.cloning || continueOffer.continuing}
         className={continues ? "order-last border-b-0 border-t" : undefined}
         testId={props.testId}
       />
+      {moves && choosingHost ? (
+        <OfflineChatMove
+          epicId={props.epicId}
+          chatId={props.chatId}
+          sourceHostId={props.sourceHostId}
+          name={sourceTitle}
+          onClose={() => setChoosingHost(false)}
+        />
+      ) : null}
       {offer.profileRecovery !== null ? (
         <CloneProfileRecovery
           client={offer.profileRecovery.client}

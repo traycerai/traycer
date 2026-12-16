@@ -1,4 +1,7 @@
-import { LiveChatMove } from "@/components/epic-canvas/renderers/live-chat-move";
+import {
+  LiveChatMove,
+  OfflineChatMove,
+} from "@/components/epic-canvas/renderers/live-chat-move";
 import type { ReactNode } from "react";
 import {
   QueryClient,
@@ -254,6 +257,39 @@ describe("continuing a live chat", () => {
     harness.directory = [source, target];
     recordNegotiatedHostMethods(SOURCE_HOST_ID, ["chat.give"]);
     recordNegotiatedHostMethods(PERSONAL_HOST_ID, ["chat.continueHere"]);
+  });
+
+  it("moves an offline chat without a source handshake after selecting a compatible destination", async () => {
+    resetNegotiatedManifests();
+    harness.directory = [
+      { ...source, transportDialability: "not-dialable" },
+      target,
+      {
+        ...remoteEntry(TARGET_HOST_ID, null),
+        owner: { kind: "user", id: "another" },
+      },
+    ];
+    const client = clientAnswering({
+      kind: "ready",
+      operationId: OPERATION_ID,
+      ownerHostId: PERSONAL_HOST_ID,
+    });
+    const request = vi.spyOn(client, "request");
+    harness.client.mockReturnValue(client);
+    const ui = render(<OfflineChatMove {...args} />, { wrapper });
+    expect(ui.queryByText("label-" + TARGET_HOST_ID)).toBeNull();
+    fireEvent.click(ui.getByRole("button", { name: "This Mac" }));
+    expect(request).not.toHaveBeenCalled();
+    fireEvent.click(ui.getByRole("button", { name: "Move" }));
+    await waitFor(() => expect(harness.openTile).toHaveBeenCalledTimes(1));
+    expect(request.mock.calls[0].slice(0, 2)).toEqual([
+      "chat.continueHere",
+      expect.objectContaining({ chatId: args.chatId, force: false }),
+    ]);
+    expect(harness.openTile.mock.calls[0][0].node).toMatchObject({
+      id: args.chatId,
+      hostId: PERSONAL_HOST_ID,
+    });
   });
 
   it("requires confirmation and opens the destination even if the source closes", async () => {

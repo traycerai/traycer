@@ -202,25 +202,54 @@ function sameTransferOwner(
   );
 }
 
+function moveCandidate(
+  source: HostDirectoryEntry,
+  target: HostDirectoryEntry,
+): boolean {
+  return (
+    !sourceIsRemoved(source) &&
+    target.hostId !== source.hostId &&
+    target.transportDialability === "dialable" &&
+    sameTransferOwner(source, target)
+  );
+}
+
+export function useOfflineMoveTargets(sourceHostId: string) {
+  const source = useHostDirectoryEntry(sourceHostId);
+  const directory = useHostDirectoryList();
+  return {
+    loading: directory.isLoading,
+    targets:
+      source === null
+        ? []
+        : (directory.data ?? NO_ENTRIES).filter((target) =>
+            moveCandidate(source, target),
+          ),
+  };
+}
+
 export function useLiveChatContinueHere(args: {
   readonly epicId: string;
   readonly chatId: string;
   readonly sourceHostId: string;
   readonly targetHostId: string;
+  readonly offline?: boolean;
   readonly name: string;
   readonly onClose: () => void;
 }) {
   const source = useHostDirectoryEntry(args.sourceHostId);
   const target = useHostDirectoryEntry(args.targetHostId);
   const readTarget = useCallback(() => {
+    // A cold offline tile has no source handshake. The destination still
+    // asks for a Give before taking over from the saved transcript.
+    const methodsAtSource = getNegotiatedHostMethods(args.sourceHostId);
     if (
       source === null ||
-      sourceIsRemoved(source) ||
-      !getNegotiatedHostMethods(args.sourceHostId)?.has("chat.give") ||
+      (methodsAtSource === null
+        ? !args.offline
+        : !methodsAtSource.has("chat.give")) ||
       target === null ||
-      target.hostId === args.sourceHostId ||
-      target.transportDialability !== "dialable" ||
-      !sameTransferOwner(source, target)
+      !moveCandidate(source, target)
     )
       return null;
     // A first pick can precede the destination's first handshake.
@@ -228,7 +257,7 @@ export function useLiveChatContinueHere(args: {
     return methods === null || methods.has(CONTINUE_METHOD)
       ? target.hostId
       : null;
-  }, [args.sourceHostId, source, target]);
+  }, [args.sourceHostId, args.offline, source, target]);
   const targetHostId = useSyncExternalStore(
     subscribeNegotiatedManifests,
     readTarget,

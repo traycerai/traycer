@@ -1,3 +1,4 @@
+import type { ChatDeadTileBannerReason } from "./dead-tile-banner";
 import type {
   HostLeaseDeadState,
   HostLeaseSnapshot,
@@ -278,12 +279,11 @@ export interface ChatPreContentInput {
  * directory's cloud presence keeps a host that just vanished connectable for
  * minutes. Without this the body said the host was offline while nothing
  * above it offered a way to continue. A host that is starting keeps its
- * starting strip, which never offers Clone.
+ * starting strip, which never offers a move.
  *
  * A ready live session outranks the lease, as it outranks the directory in
  * `useHostReachability`: the lease arrives on its own path and can still read
- * dead for a render after the session to the host is up, and a Clone offer
- * over a working chat invites a fork of a healthy agent.
+ * dead for a render after the session to the host is up.
  */
 export function chatPreContentStrip(
   status: HostReachabilityStatus,
@@ -699,8 +699,7 @@ function waitingForHostHeadline(
 /**
  * Arm 3's second line: what the reader can do about a remote host that is
  * offline. The other machine is the one that needs a person, and the strip
- * above is where this one continues - offered only while that strip draws
- * Clone. A local host's own recovery, and a removed or incompatible
+ * above lets the owner change hosts. A local host's own recovery, and a removed or incompatible
  * host, keep the headline alone. So does a host this client holds a ready
  * live session to: that machine is already on and running Traycer, and only
  * the lease has not caught up.
@@ -716,7 +715,7 @@ function hostGoneDetail(
   // reads offline whether the machine is off or only unreachable from here.
   const openThere = `Open Traycer on ${host}`;
   return axes.strip === "offline"
-    ? `${openThere}, or continue here as a new bot.`
+    ? `${openThere}, or change host.`
     : `${openThere}.`;
 }
 
@@ -839,4 +838,17 @@ function describeFatalCopy(
     offersHostUpdate: false,
     offersTryAgain: true,
   };
+}
+
+// A collaborator can copy shared history but cannot move someone else's chat.
+export function canChangeOfflineHost(
+  reason: ChatDeadTileBannerReason,
+  owner: {
+    readonly ownedByViewer: boolean;
+    readonly environmentOwned: boolean;
+  },
+): boolean {
+  return (
+    reason === "host-offline" && (owner.ownedByViewer || owner.environmentOwned)
+  );
 }
