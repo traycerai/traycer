@@ -442,6 +442,58 @@ describe("DesktopStateStore writes", () => {
 });
 
 describe("a window's projection through main to disk", () => {
+  it("retries an unapplied undo offer together with its pending link", async () => {
+    const store = new DesktopStateStore({ filePath, logger });
+    await store.load();
+    const windows = new PerWindowState(store);
+    await afterBatch(
+      windows.update("window-a", { landingDrafts: [draft("a")] }),
+    );
+    let registered = false;
+    const projection = createDesktopPerWindowProjectionBridge({
+      update: (patch) =>
+        registered
+          ? windows.update("window-a", patch)
+          : Promise.resolve(undefined),
+    });
+    await expect(
+      projection.update({
+        landingLineageEdits: [
+          {
+            kind: "offer-undo",
+            draftId: "a",
+            ownershipEpoch: null,
+            undoOfferId: "hold",
+          },
+        ],
+      }),
+    ).rejects.toThrow("main did not apply");
+    registered = true;
+    const neutral = projection.update({ activeTabId: "tab-a" });
+    const drain = projection.flush();
+    vi.advanceTimersByTime(WRITE_BATCH_MS);
+    const restored = projection.update({
+      landingLineageEdits: [
+        {
+          kind: "link",
+          predecessor: "a",
+          draftId: "b",
+          ownershipEpoch: null,
+          undoOfferId: "hold",
+        },
+      ],
+    });
+    await neutral;
+    await vi.advanceTimersByTimeAsync(0);
+    await afterBatch(restored);
+    await afterBatch(drain);
+    projection.dispose();
+    expect(store.getLandingDraftLineage().b).toMatchObject({
+      key: "a",
+      status: "live",
+    });
+  });
+
   it("a recovery retry cannot overwrite another draft's applied edit after a disk failure", async () => {
     const store = new DesktopStateStore({ filePath, logger });
     await store.load();
@@ -532,7 +584,13 @@ describe("a window's projection through main to disk", () => {
     expect(faults.tempOpens).toBe(2);
   });
 
-  it.each(["before", "during", "with late reply", "after replacement reply"])(
+  it.each([
+    "before",
+    "during",
+    "with late reply",
+    "after replacement reply",
+    "during second write",
+  ])(
     "keeps the newer draft when the first edit goes unacknowledged (%s)",
     async (when) => {
       const store = new DesktopStateStore({ filePath, logger });
@@ -559,8 +617,13 @@ describe("a window's projection through main to disk", () => {
             },
           ],
         });
-      if (when === "before" || when === "during") refused.resolve(undefined);
-      if (when === "before")
+      if (
+        when === "before" ||
+        when === "during" ||
+        when === "during second write"
+      )
+        refused.resolve(undefined);
+      if (when === "before" || when === "during second write")
         await expect(edit(1)).rejects.toThrow("main did not apply");
       registered = true;
       const neutral = projection.update({ activeTabId: "tab-a" });
@@ -577,6 +640,17 @@ describe("a window's projection through main to disk", () => {
         late = expect(edit(1)).rejects.toThrow("main did not apply");
         await Promise.resolve();
         registered = true;
+      }
+      if (when === "during second write") {
+        const second = projection.update({ activeTabId: "tab-b" });
+        await neutral;
+        await vi.advanceTimersByTimeAsync(0);
+        const final = edit(2);
+        await afterBatch(Promise.all([second, final]));
+        await afterBatch(drain);
+        projection.dispose();
+        expect(windows.get("window-a").landingDrafts[0]?.lastTouchedAt).toBe(2);
+        return;
       }
       const replacement = edit(2);
       await neutral;

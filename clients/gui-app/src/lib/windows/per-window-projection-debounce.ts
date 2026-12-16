@@ -188,26 +188,18 @@ export function createDesktopPerWindowProjectionBridge(
   const receipts = (reason: Drain) =>
     reason === "batch" ? [...inFlight, ...settling] : inFlight;
 
-  // At the original flush boundary, keep overlapping operations on a
-  // draft in order. Waiting for a newer edit alone could leave the older
-  // operation to run last. Acknowledged values have already left owed.
-  const orderedSends = (through: number): Set<number> => {
-    const sends = new Set<number>();
-    const pending = new Map<string, number>();
-    for (const { value, send } of owed.values()) {
-      if (value.key !== "landingDraftEdits") continue;
-      for (const edit of value.patch.landingDraftEdits ?? []) {
-        if (edit.kind === "confirm-recovery") continue;
-        const id = edit.kind === "create" ? edit.draft.id : edit.draftId;
-        const previous = pending.get(id);
-        if (previous !== undefined && previous !== send && send > through) {
-          sends.add(previous);
-          sends.add(send);
-        }
-        pending.set(id, send);
-      }
+  // An unapplied edit must be retried at the original flush boundary,
+  // before any newer edit can settle. Draft and lineage operations form
+  // one sequence even when an undo restores a draft under a different ID.
+  const canJoinLater = (through: number): boolean => {
+    let operation: number | null = null;
+    for (const entry of owed.values()) {
+      if (entry.send <= through) return false;
+      if (!("patch" in entry.value)) continue;
+      if (operation !== null && entry.send !== operation) return false;
+      operation = entry.send;
     }
-    return sends;
+    return true;
   };
 
   const retryOwed = (
@@ -216,11 +208,9 @@ export function createDesktopPerWindowProjectionBridge(
     requestWrite: () => void,
   ): Promise<void> | null => {
     if (owed.size === 0 && unwrittenSend === null) return null;
-    const ordered = orderedSends(through);
     const entries = [...owed.entries()].filter(
       ([, entry]) =>
-        (entry.send <= through ||
-          (ordered.has(entry.send) && "patch" in entry.value)) &&
+        entry.send <= through &&
         (!entry.landing || entry.admission === admission),
     );
     // Newer in-flight edits alone cannot hide a failed save.
@@ -271,13 +261,10 @@ export function createDesktopPerWindowProjectionBridge(
     try {
       await Promise.all(receipts(reason));
       // Join one later batch without chasing an unbounded stream of typing.
-      if (
-        sendCount !== through &&
-        retries.length === 0 &&
-        orderedSends(through).size === 0
-      ) {
+      if (sendCount !== through && retries.length === 0) {
+        const join = canJoinLater(through);
         through = sendCount;
-        await Promise.all(inFlight);
+        if (join) await Promise.all(inFlight);
       }
     } finally {
       waitingDrains.delete(drain);
