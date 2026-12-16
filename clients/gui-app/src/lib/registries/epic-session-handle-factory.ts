@@ -27,6 +27,7 @@ import {
 } from "@/stores/epics/open-epic/store";
 import type { HostClient } from "@traycer-clients/shared/host-client/host-client";
 import type { AttributableDurableStreamTransport } from "@/lib/host/durable-stream-transport";
+import type { ArtifactRecordPort } from "@/stores/epics/open-epic/artifact-record";
 import type { HostRpcRegistry } from "@traycer/protocol/host/index";
 import {
   getEpicRuntimeWorkerFactory,
@@ -136,6 +137,8 @@ export interface EpicSessionHandleSpec {
     readonly artifactId: string;
     readonly source: OpenEpicStoreHandle;
   }[];
+  /** The handle's artifact records from its index lane; see the store's option. */
+  readonly artifactRecords?: ArtifactRecordPort;
   /**
    * The host terminated the epic stream with `UNAUTHORIZED`, so the current
    * context bearer is no longer accepted. The caller re-validates the live
@@ -492,6 +495,9 @@ export function createEpicSessionHandle(
       ...(spec.readHeldDisplayedWriters === undefined
         ? {}
         : { readHeldDisplayedWriters: spec.readHeldDisplayedWriters }),
+      ...(spec.artifactRecords === undefined
+        ? {}
+        : { artifactRecords: spec.artifactRecords }),
       // The same value the runtime binding above was built with - see its own
       // comment. Carried onto the handle so the registry's cap-guard can tell
       // whether the activity plane speaks for this session.

@@ -189,6 +189,7 @@ import {
   openArtifactIndexSession,
   type ArtifactIndexLaneSource,
 } from "@/lib/registries/artifact-index-seam";
+import { createArtifactRecordPort } from "./artifact-record-port";
 import {
   decidedPresence,
   lanePresence,
@@ -903,6 +904,19 @@ function createEpicSessionController(): EpicSessionController {
   }
 
   /**
+   * Whether `handle`'s session reads its artifacts through the index lane, as
+   * the seam decides it: `null` while its transport cannot say. A handle with
+   * no stream client of its own reads its projection.
+   */
+  function readsThroughLane(handle: OpenEpicStoreHandle): boolean | null {
+    const client = handleStreamClients.get(handle);
+    if (client === undefined) return false;
+    if (environment === null) return null;
+    const source = environment.artifactIndexLane;
+    return source === null ? false : source.serves(client);
+  }
+
+  /**
    * What `handle`'s session says of the artifacts a return wait holds, read
    * the way the seam decides that session reads them. The entry's index
    * session answers for the handle it is attached to. Any other handle on the
@@ -919,10 +933,9 @@ function createEpicSessionController(): EpicSessionController {
     const client = handleStreamClients.get(handle);
     if (client === undefined) return projectedPresence(handle);
     const decide = (): ReturnArtifactPresence | null => {
-      if (environment === null) return null;
-      const source = environment.artifactIndexLane;
-      const served = source === null ? false : source.serves(client);
+      const served = readsThroughLane(handle);
       if (served === null) return null;
+      const source = environment?.artifactIndexLane ?? null;
       if (source === null || !served) return projectedPresence(handle);
       const attached = entry.artifactIndex;
       if (attached?.handle !== handle) {
@@ -2383,6 +2396,23 @@ function createEpicSessionController(): EpicSessionController {
                   source,
                 }))
             : [],
+        artifactRecords: createArtifactRecordPort({
+          readsThroughLane: () =>
+            built === null ? null : readsThroughLane(built),
+          session: () =>
+            built !== null && entry.artifactIndex?.handle === built
+              ? entry.artifactIndex.session
+              : null,
+          // Every change to the entry's index session is published. The
+          // lane's decision lands with the handshake, which the handle's own
+          // store publishes.
+          subscribe: (listener) => {
+            listeners.add(listener);
+            return () => {
+              listeners.delete(listener);
+            };
+          },
+        }),
         openTransport: env.openTransport,
         // READ AT CALL TIME, never captured: the cross-host refusal depends
         // on seeing the entry's target and session as they are when asked.

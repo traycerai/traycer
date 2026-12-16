@@ -265,6 +265,14 @@ import {
   type PoolReplacementReparentFailure,
 } from "@/lib/local-epic-write-outcome";
 import type { EpicWriteAdoptionCandidate } from "./runtime/epic-write-adoption-prefix";
+import {
+  liveKindsDiffer,
+  PENDING_ARTIFACT_RECORD,
+  projectedArtifactRecord,
+  sameArtifactRecord,
+  type ArtifactRecord,
+  type ArtifactRecordPort,
+} from "./artifact-record";
 import { toastIndeterminateHostWrite } from "@/lib/owner-host-write-error-toast";
 import {
   EMPTY_OCCUPIED_WRITE_FIELDS,
@@ -324,6 +332,11 @@ export interface OpenEpicStoreOptions {
     readonly artifactId: string;
     readonly source: OpenEpicStoreHandle;
   }[];
+  /**
+   * Where this handle reads artifact records its server sends no rows for:
+   * its index lane's row pins. See `artifactRecordOf`.
+   */
+  readonly artifactRecords?: ArtifactRecordPort;
   /**
    * The host this session is established against. Carried straight onto the
    * returned handle - see {@link OpenEpicStoreHandle.hostId}.
@@ -1708,6 +1721,8 @@ export interface OpenEpicStoreHandle {
   readonly onMountedBodiesChanged?: (listener: () => void) => () => void;
   /** Re-evaluate an established display when a pending move ends. */
   readonly refreshDisplayedWriterAuthority?: () => void;
+  /** An artifact's record as this session holds it; see `artifactRecordOf`. */
+  readonly readArtifactRecord?: (artifactId: string) => ArtifactRecord;
   /** Apply genuine active-handle access loss to this held display. */
   readonly setExternalDisplayedWriterLoss?: (
     artifactId: string,
@@ -1862,6 +1877,52 @@ export function createOpenEpicStore(
 
   let storeApi: StoreApi<OpenEpicState> | null = null;
   const externalWriterLoss = new Map<string, "writable" | "lost" | undefined>();
+
+  /**
+   * An artifact's record, the one place that knows where this handle holds
+   * it. On the lanes arm, a handle whose server sends no artifact rows
+   * (state@2) reads its index lane's row pin, `pending` until that answers.
+   * Every other handle reads the projection: its server sends the rows
+   * (state@1), or, on the legacy arm, the legacy adapter fills them from the
+   * root document whatever state major the transport negotiated. The
+   * projection branch goes once every server serves the index lane.
+   */
+  function artifactRecordOf(
+    state: OpenEpicState,
+    artifactId: string,
+  ): ArtifactRecord {
+    const pinned =
+      state.installedArm === "lanes"
+        ? (options.artifactRecords?.read(artifactId) ?? null)
+        : null;
+    return pinned ?? projectedArtifactRecord(state, artifactId);
+  }
+
+  /**
+   * The record the authority checks last acted on for a displayed writer,
+   * never `pending`: a writer is judged against what was last confirmed, so
+   * a record that goes unanswered and returns of another kind still revokes.
+   */
+  const actedOnRecords = new Map<string, ArtifactRecord>();
+
+  /**
+   * Whether a refused held body may be asked for again: not once its record
+   * is deleted, and not while the record has not answered.
+   */
+  function mayRetryHeldBody(record: ArtifactRecord): boolean {
+    return record.state !== "deleted" && record.state !== "pending";
+  }
+
+  /** The record a held source's session holds for the artifact. */
+  function sourceRecordOf(
+    source: OpenEpicStoreHandle,
+    artifactId: string,
+  ): ArtifactRecord {
+    return (
+      source.readArtifactRecord?.(artifactId) ??
+      projectedArtifactRecord(source.store.getState(), artifactId)
+    );
+  }
   const acknowledgedCommentDeletions = new Map<string, Map<string, boolean>>();
   const mainProjectionAccount = createMainProjectionAccount();
   /**
@@ -2062,6 +2123,7 @@ export function createOpenEpicStore(
    */
   let disposed = false;
   let unsubscribeAuthUserId: (() => void) | null = null;
+  let unsubscribeArtifactRecords: (() => void) | null = null;
 
   /**
    * Waiters this session promised to settle and can no longer answer.
@@ -2508,8 +2570,10 @@ export function createOpenEpicStore(
     let result: Partial<Record<string, "writable" | "lost">> | null = null;
     for (const id of ids) {
       const before = previous[id];
-      const oldKind = current.artifacts.byId[id]?.kind;
-      const newKind = next.artifacts.byId[id]?.kind;
+      // A record not answered yet revokes nothing and is not acted on.
+      const record = artifactRecordOf(next, id);
+      const actedOn = actedOnRecords.get(id) ?? artifactRecordOf(current, id);
+      if (record.state !== "pending") actedOnRecords.set(id, record);
       const revoked =
         externalWriterLoss.has(id) ||
         next.accessLost ||
@@ -2517,10 +2581,8 @@ export function createOpenEpicStore(
         (next.permissionRole !== null &&
           !isWritablePermissionRole(next.permissionRole)) ||
         (current.permissionRole !== null && patch.permissionRole === null) ||
-        Object.hasOwn(next.deletedArtifacts.byId, id) ||
-        (Object.hasOwn(current.artifacts.byId, id) &&
-          Object.hasOwn(next.artifacts.byId, id) &&
-          oldKind !== newKind);
+        record.state === "deleted" ||
+        liveKindsDiffer(actedOn, record);
       const room = next.artifactRooms;
       let value = before;
       if (revoked) value = "lost";
@@ -2563,14 +2625,13 @@ export function createOpenEpicStore(
     for (const { artifactId, source } of options.readHeldDisplayedWriters?.() ??
       []) {
       if (source.store.getState === storeApi?.getState) continue;
-      const sourceKind =
-        source.store.getState().artifacts.byId[artifactId]?.kind;
-      const nextKind = next.artifacts.byId[artifactId]?.kind;
-      const removed = Object.hasOwn(next.deletedArtifacts.byId, artifactId);
-      const differentKind =
-        Object.hasOwn(source.store.getState().artifacts.byId, artifactId) &&
-        Object.hasOwn(next.artifacts.byId, artifactId) &&
-        sourceKind !== nextKind;
+      // A record not answered yet neither revokes nor restores.
+      const record = artifactRecordOf(next, artifactId);
+      const removed = record.state === "deleted";
+      const differentKind = liveKindsDiffer(
+        sourceRecordOf(source, artifactId),
+        record,
+      );
       const roleLost =
         (next.permissionRole !== null &&
           !isWritablePermissionRole(next.permissionRole)) ||
@@ -2583,13 +2644,30 @@ export function createOpenEpicStore(
         roleLost
       ) {
         source.setExternalDisplayedWriterLoss?.(artifactId, true);
-      } else if (
-        next.permissionRole !== null &&
-        Object.hasOwn(next.artifacts.byId, artifactId)
-      ) {
+      } else if (next.permissionRole !== null && record.state === "live") {
         source.setExternalDisplayedWriterLoss?.(artifactId, false);
       }
     }
+  }
+
+  /** Judges the held and displayed writers again against the state now. */
+  function refreshWriterAuthority(): void {
+    const state = storeApi?.getState();
+    if (state === undefined) return;
+    propagateHeldWriterAuthority(state, {
+      accessLost: state.accessLost,
+      permissionRole: state.permissionRole,
+      epicDeleted: state.epicDeleted,
+      artifacts: state.artifacts,
+      deletedArtifacts: state.deletedArtifacts,
+    });
+    const displayedWriterByArtifactId = displayedWriterProjection(
+      state,
+      {},
+      Object.keys(state.displayedWriterByArtifactId),
+    );
+    if (displayedWriterByArtifactId !== state.displayedWriterByArtifactId)
+      storeApi?.setState({ displayedWriterByArtifactId });
   }
 
   function projectMountedWriters(
@@ -2963,6 +3041,7 @@ export function createOpenEpicStore(
     )
       return;
     externalWriterLoss.delete(artifactId);
+    actedOnRecords.delete(artifactId);
     const state = storeApi?.getState();
     if (
       state === undefined ||
@@ -3406,8 +3485,12 @@ export function createOpenEpicStore(
       const state = storeApi?.getState();
       const sourceState = source.store.getState();
       const rooms = state?.artifactRooms;
-      const sourceKind = sourceState.artifacts.byId[artifactId]?.kind;
-      const successorKind = state?.artifacts.byId[artifactId]?.kind;
+      // A body is adopted only onto a record answered live, of the kind the
+      // source holds when it holds one; one not answered yet waits.
+      const record =
+        state === undefined
+          ? PENDING_ARTIFACT_RECORD
+          : artifactRecordOf(state, artifactId);
       return (
         sessionEndedReason === null &&
         state?.accessLost === false &&
@@ -3419,10 +3502,8 @@ export function createOpenEpicStore(
           isWritablePermissionRole(state.permissionRole)) &&
         (captures.length === 0 ||
           rooms?.readOnlyByArtifactId?.[artifactId] !== true) &&
-        Object.hasOwn(state.artifacts.byId, artifactId) &&
-        !Object.hasOwn(state.deletedArtifacts.byId, artifactId) &&
-        (!Object.hasOwn(sourceState.artifacts.byId, artifactId) ||
-          sourceKind === successorKind) &&
+        record.state === "live" &&
+        !liveKindsDiffer(sourceRecordOf(source, artifactId), record) &&
         !sourceState.accessLost &&
         sourceState.epicDeleted === null &&
         getBodyWriteBinding() === binding &&
@@ -3915,15 +3996,9 @@ export function createOpenEpicStore(
               bodyDocs.isResidentDoc(artifactId, candidate)
             );
           }
-          function compatibleTarget(
-            current: OpenEpicState,
-            original: OpenEpicState,
-          ): boolean {
-            const sameKind =
-              !Object.hasOwn(original.artifacts.byId, artifactId) ||
-              !Object.hasOwn(current.artifacts.byId, artifactId) ||
-              original.artifacts.byId[artifactId].kind ===
-                current.artifacts.byId[artifactId].kind;
+          function compatibleTarget(current: OpenEpicState): boolean {
+            // No writer is established on a record not answered yet.
+            const record = artifactRecordOf(current, artifactId);
             return (
               current.displayedWriterByArtifactId[artifactId] === undefined &&
               !externalWriterLoss.has(artifactId) &&
@@ -3933,18 +4008,22 @@ export function createOpenEpicStore(
               current.hostTransportStatus === "open" &&
               current.permissionRole !== null &&
               isWritablePermissionRole(current.permissionRole) &&
-              !Object.hasOwn(current.deletedArtifacts.byId, artifactId) &&
-              sameKind &&
+              record.state !== "deleted" &&
+              record.state !== "pending" &&
+              !liveKindsDiffer(sourceRecordOf(source, artifactId), record) &&
               matchingRoom(current)
             );
           }
           storeApi?.setState((current) => {
             const original = source.store.getState();
-            if (
-              !outgoingWritable(original) ||
-              !compatibleTarget(current, original)
-            )
+            if (!outgoingWritable(original) || !compatibleTarget(current))
               return current;
+            // The writer is granted on this record; a later live of another
+            // kind revokes it, even after a gap with no answer.
+            actedOnRecords.set(
+              artifactId,
+              artifactRecordOf(current, artifactId),
+            );
             return {
               displayedWriterByArtifactId: {
                 ...current.displayedWriterByArtifactId,
@@ -4736,7 +4815,7 @@ export function createOpenEpicStore(
             state.accessLost ||
             state.epicDeleted !== null ||
             state.writeSessionEnded ||
-            Object.hasOwn(state.deletedArtifacts.byId, artifactId) ||
+            !mayRetryHeldBody(artifactRecordOf(state, artifactId)) ||
             namedBodies.demandBinding() === null ||
             held === null ||
             !held.ownsBinding() ||
@@ -4749,11 +4828,31 @@ export function createOpenEpicStore(
             payload: { artifactId, refusal },
           });
         }
+        // The record as the handoff last saw it: a change wakes it, whether
+        // it arrives in the projection or as the record's pin answering.
+        let seenRecord =
+          storeApi === null
+            ? PENDING_ARTIFACT_RECORD
+            : artifactRecordOf(storeApi.getState(), artifactId);
+        const recordMoved = (state: OpenEpicState): boolean => {
+          const record = artifactRecordOf(state, artifactId);
+          if (sameArtifactRecord(record, seenRecord)) return false;
+          seenRecord = record;
+          return true;
+        };
+        const releaseRecord = options.artifactRecords?.hold(artifactId);
+        const unsubscribeRecords = options.artifactRecords?.subscribe(() => {
+          const state = storeApi?.getState();
+          if (state === undefined) return;
+          retryHeldRefusal(state);
+          if (recordMoved(state)) onAuthorityUpdate();
+        });
         // eslint-disable-next-line complexity -- Distinct authority changes wake the same held handoff.
         const unsubscribe = storeApi?.subscribe((state, previous) => {
           const rooms = state.artifactRooms;
           const oldRooms = previous.artifactRooms;
           retryHeldRefusal(state);
+          const recordChanged = recordMoved(state);
           if (state.installedArm !== previous.installedArm) {
             if (
               state.installedArm === "lanes" &&
@@ -4769,12 +4868,9 @@ export function createOpenEpicStore(
               oldRooms.bodyPublishedSeqByArtifactId?.[artifactId] ||
             state.permissionRole !== previous.permissionRole ||
             state.hostTransportStatus !== previous.hostTransportStatus ||
-            state.artifacts.byId[artifactId]?.kind !==
-              previous.artifacts.byId[artifactId]?.kind ||
+            recordChanged ||
             state.artifacts.byId[artifactId]?.artifactRoomId !==
-              previous.artifacts.byId[artifactId]?.artifactRoomId ||
-            Object.hasOwn(state.deletedArtifacts.byId, artifactId) !==
-              Object.hasOwn(previous.deletedArtifacts.byId, artifactId)
+              previous.artifacts.byId[artifactId]?.artifactRoomId
           )
             onAuthorityUpdate();
           if (
@@ -4796,6 +4892,8 @@ export function createOpenEpicStore(
           releaseHeldStaging();
           inspected = null;
           unsubscribe?.();
+          unsubscribeRecords?.();
+          releaseRecord?.();
           void readBodyProgressSeed(artifactId, watch, "release");
           if (bodyProgressDestinations.get(artifactId) === subscription) {
             bodyProgressDestinations.delete(artifactId);
@@ -6580,6 +6678,8 @@ export function createOpenEpicStore(
             if (disposed) return;
             unsubscribeAuthUserId?.();
             unsubscribeAuthUserId = null;
+            unsubscribeArtifactRecords?.();
+            unsubscribeArtifactRecords = null;
             disposed = true;
             // No pane shows the task any more: a first chat still waiting for
             // its row is not drawn as its bot when the task opens again.
@@ -6974,6 +7074,12 @@ export function createOpenEpicStore(
   // viewer hides nothing.
   runtime.currentUser(lastExternalViewer, externalViewerEpoch);
 
+  // A record answered on the index lane reaches the writers' authority as a
+  // projected one does with the frame that carries it.
+  unsubscribeArtifactRecords =
+    options.artifactRecords?.subscribe(() => {
+      if (!disposed) refreshWriterAuthority();
+    }) ?? null;
   unsubscribeAuthUserId = useAuthStore.subscribe((state) => {
     const nextUserId = state.profile?.userId ?? null;
     if (nextUserId === lastExternalViewer || disposed) return;
@@ -7166,21 +7272,10 @@ export function createOpenEpicStore(
       // Canceling a move can leave a terminally refused editor without a
       // successor even though the worker has no further frame to publish.
       if (state.installedArm === "lanes") namedBodies.updateProofs();
-      propagateHeldWriterAuthority(state, {
-        accessLost: state.accessLost,
-        permissionRole: state.permissionRole,
-        epicDeleted: state.epicDeleted,
-        artifacts: state.artifacts,
-        deletedArtifacts: state.deletedArtifacts,
-      });
-      const displayedWriterByArtifactId = displayedWriterProjection(
-        state,
-        {},
-        Object.keys(state.displayedWriterByArtifactId),
-      );
-      if (displayedWriterByArtifactId !== state.displayedWriterByArtifactId)
-        storeApi?.setState({ displayedWriterByArtifactId });
+      refreshWriterAuthority();
     },
+    readArtifactRecord: (artifactId) =>
+      artifactRecordOf(store.getState(), artifactId),
     setExternalDisplayedWriterLoss: (artifactId, lost) => {
       const state = storeApi?.getState();
       if (state === undefined) return;
