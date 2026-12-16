@@ -1,8 +1,7 @@
-import { useCallback, useSyncExternalStore } from "react";
+import { useCallback, useEffect, useSyncExternalStore } from "react";
 import { useQueryClient } from "@tanstack/react-query";
 import type { HostClient } from "@traycer-clients/shared/host-client/host-client";
 import { HostRequestControlFlowError } from "@traycer-clients/shared/host-client/host-request-coordinator";
-import { guardHostDispatch } from "@traycer/protocol/host-transport/dispatch-lifetime";
 import type {
   RequestOfMethod,
   ResponseOfMethod,
@@ -34,9 +33,9 @@ interface EntryDisposition {
   /** The last reply was `unavailable`, so the entry is not asked again. */
   unavailable: boolean;
   /**
-   * The entry's one recovery ask: `owed` while a `loading` answer came in
-   * under a confirmation still in force but no reader wanted the entry, and
-   * `spent` once asked.
+   * The entry's one recovery ask: `owed` once a `loading` answer is in the
+   * cache, having come in under a confirmation still in force, and `spent`
+   * once asked.
    */
   recovery: "owed" | "spent" | null;
 }
@@ -108,14 +107,11 @@ function isLoadingAnswer(data: unknown): boolean {
   );
 }
 
-/**
- * An `unavailable` answer stays until the next confirmation moves the key,
- * unless its recovery ask is owed, which the next reader to want it sends.
- */
+/** An `unavailable` answer stays until the next confirmation moves the key. */
 function answerStaleTime(query: object): number {
-  const disposition = DISPOSITIONS.get(query);
-  if (disposition?.unavailable !== true) return EPIC_INDEX_ANSWER_STALE_MS;
-  return disposition.recovery === "owed" ? 0 : Infinity;
+  return DISPOSITIONS.get(query)?.unavailable === true
+    ? Infinity
+    : EPIC_INDEX_ANSWER_STALE_MS;
 }
 
 function refused(): HostRequestControlFlowError {
@@ -145,9 +141,9 @@ export interface UseEpicIndexQuestionArgs<
  * force. An `unavailable` answer is not asked again under the confirmation it
  * came in, by a timer, a retry, a refetch or a recovery sweep, with one
  * exception: a `loading` answer that arrives while the lane already says that
- * same confirmation is in force is asked once more, at once or when a reader
- * next wants it. If that ask fails or is cancelled, the `unavailable` answer
- * stands.
+ * same confirmation is in force is asked once more, as a request of its own
+ * once that answer is in the cache, by a reader that wants it then. If that
+ * ask fails or is cancelled, the `unavailable` answer stands.
  */
 export function useEpicIndexQuestion<Method extends EpicIndexQuestionMethod>(
   args: UseEpicIndexQuestionArgs<Method>,
@@ -172,15 +168,19 @@ export function useEpicIndexQuestion<Method extends EpicIndexQuestionMethod>(
   // Read when a request is about to leave, not at render: `enabled` does not
   // reach a `refetch()`, a retry already scheduled, a recovery sweep or a
   // request waiting in the host client's queue.
-  const admits = (entry: { readonly isActive: () => boolean }): boolean =>
-    confirmation !== null &&
-    readConfirmation() === confirmation &&
-    entry.isActive();
+  const admits = useCallback(
+    (entry: { readonly isActive: () => boolean }): boolean =>
+      confirmation !== null &&
+      readConfirmation() === confirmation &&
+      entry.isActive(),
+    [confirmation, readConfirmation],
+  );
   const dispatchIsCurrent = (): boolean => {
     const entry = queryClient.getQueryCache().get(entryHash);
     return entry !== undefined && admits(entry);
   };
-  return useHostQueryWithResponseMap<
+  const enabled = args.enabled && confirmation !== null;
+  const result = useHostQueryWithResponseMap<
     HostRpcRegistry,
     Method,
     ResponseOfMethod<HostRpcRegistry, Method>
@@ -189,10 +189,7 @@ export function useEpicIndexQuestion<Method extends EpicIndexQuestionMethod>(
     method,
     params,
     cacheKeyIdentity,
-    options: {
-      enabled: args.enabled && confirmation !== null,
-      staleTime: answerStaleTime,
-    },
+    options: { enabled, staleTime: answerStaleTime },
     preflight: () => {
       const entry = queryClient.getQueryCache().get(entryHash);
       if (entry === undefined || !admits(entry)) throw refused();
@@ -202,43 +199,33 @@ export function useEpicIndexQuestion<Method extends EpicIndexQuestionMethod>(
       disposition.recovery = "spent";
     },
     dispatchIsCurrent,
-    mapResponse: async ({ response, queryKey, signal }) => {
+    mapResponse: ({ response, queryKey }) => {
       const entry = queryClient.getQueryCache().find({ queryKey, exact: true });
       if (entry === undefined) return response;
       const disposition = dispositionOf(entry);
       disposition.unavailable = isUnavailableAnswer(response);
       if (
-        client === null ||
-        !isLoadingAnswer(response) ||
-        disposition.recovery !== null ||
-        readConfirmation() !== confirmation
+        isLoadingAnswer(response) &&
+        disposition.recovery === null &&
+        readConfirmation() === confirmation
       ) {
-        return response;
-      }
-      if (!entry.isActive()) {
         disposition.recovery = "owed";
-        return response;
       }
-      disposition.recovery = "spent";
-      try {
-        const recovered = await client.requestWithOptions(method, params, {
-          idempotencyKey: null,
-          responseTimeoutMs: null,
-          requiredHostMethodVersion: null,
-          signal,
-          dispatchSignal: guardHostDispatch(
-            AbortSignal.any([signal]),
-            dispatchIsCurrent,
-          ),
-        });
-        disposition.unavailable = isUnavailableAnswer(recovered);
-        return recovered;
-      } catch (error) {
-        if (signal.aborted || error instanceof HostRequestControlFlowError) {
-          throw error;
-        }
-        return response;
-      }
+      return response;
     },
   });
+  // The owed recovery ask is a fetch of its own, sent once the `loading`
+  // answer it follows is in the cache: if it is cancelled, Query reverts to
+  // that answer, never to an older one.
+  const { data, fetchStatus, refetch } = result;
+  useEffect(() => {
+    if (!enabled || fetchStatus !== "idle" || !isUnavailableAnswer(data)) {
+      return;
+    }
+    const entry = queryClient.getQueryCache().get(entryHash);
+    if (entry === undefined || !admits(entry)) return;
+    if (DISPOSITIONS.get(entry)?.recovery !== "owed") return;
+    void refetch({ cancelRefetch: false });
+  }, [admits, data, enabled, entryHash, fetchStatus, queryClient, refetch]);
+  return result;
 }

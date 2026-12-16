@@ -537,6 +537,45 @@ describe("an epic.index question's gate", () => {
 
       expect(requestsFor("q")).toBe(2);
     });
+
+    it("keeps showing the unavailable answer, not the empty answer cached before it, when the reader leaves and comes back", async () => {
+      rig.questions.answer("searchTitles", hitsFor([]));
+      const view = renderHook(
+        (props: { readonly query: string }) => useQueryNamed(props.query),
+        { wrapper: rig.Wrapper, initialProps: { query: "q" } },
+      );
+      await settle(0);
+
+      expect(view.result.current.data).toEqual(hitsFor([]));
+
+      await settle(10_000);
+      const refresh = rig.questions.holdNext("searchTitles");
+      act(() => {
+        void view.result.current.refetch();
+      });
+      await settle(0);
+      const recovery = rig.questions.holdNext("searchTitles");
+      refresh.release({ kind: "unavailable", reason: "loading" });
+      await settle(0);
+
+      expect(requestsFor("q")).toBe(3);
+
+      rig.questions.answer("searchTitles", hitsFor(["Other"]));
+      view.rerender({ query: "other" });
+      await settle(0);
+      view.rerender({ query: "q" });
+      await settle(0);
+      recovery.release({ kind: "unavailable", reason: "loading" });
+      await settle(0);
+      createHostQueryInvalidator(rig.queryClient).invalidateHostScope(null, {
+        refetchActive: true,
+        recovery: "reconnect",
+      });
+      await settle(FAR_PAST_ANY_RETRY_MS);
+
+      expect(requestsFor("q")).toBe(3);
+      expect(view.result.current.data?.kind).toBe("unavailable");
+    });
   });
 
   describe("a read queued behind an older call for the same question", () => {

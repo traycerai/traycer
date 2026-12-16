@@ -8,6 +8,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { entryOf } from "@traycer-clients/shared/epic-lanes/__testing__/epic-index-fixtures";
 import {
   mentionProviderRegistry,
+  ROOT_MENTION_STEP,
   type MentionFlowStep,
 } from "@/lib/composer/mentions";
 import { render, screen } from "@testing-library/react";
@@ -16,6 +17,7 @@ import { markTargetAnswer } from "@traycer/protocol/host-transport/remote/rpc-ty
 import { setTestEpicSessionHostClientResolver } from "@/lib/registries/test-support/epic-session-controller-test-support";
 import { ComposerMenu } from "../../menu/composer-menu";
 import type { EpicMentionArtifactSuggestion } from "@traycer/protocol/host/epic/unary-schemas";
+import type { EpicIndexSearchTitlesResponse } from "@traycer/protocol/host/epic/index-questions";
 import {
   createIndexLaneRig,
   disposeIndexLaneRig,
@@ -646,5 +648,69 @@ describe("useMentionItems on the index lane", () => {
       expect(screen.getByText("Couldn't load artifacts.")).toBeTruthy();
       expect(screen.queryByText("No matching mentions")).toBeNull();
     });
+  });
+
+  it("keeps a typed root search loading, not dismissed, after a refresh the reader leaves and returns to", async () => {
+    const emptyAnswer: EpicIndexSearchTitlesResponse = {
+      kind: "answer",
+      hits: [],
+      nextCursor: null,
+    };
+    rig.questions.answer("searchTitles", (request) =>
+      request.query === "Zeta"
+        ? emptyAnswer
+        : { kind: "unavailable", reason: "notOpen" },
+    );
+    openArtifactsStep("Zeta");
+    mount();
+    await settle(1_000);
+
+    expect(searchTitleRequests()).toHaveLength(1);
+
+    const refresh = rig.questions.holdNext("searchTitles");
+    const pressRefresh = pickerStore.getState().stepChrome?.refresh;
+    if (pressRefresh === null || pressRefresh === undefined) {
+      throw new Error("the Artifacts step offers no refresh");
+    }
+    act(() => {
+      void pressRefresh.onRefresh();
+    });
+    await settle(0);
+    const recovery = rig.questions.holdNext("searchTitles");
+    refresh.release({ kind: "unavailable", reason: "loading" });
+    await settle(0);
+
+    expect(searchTitleRequests()).toHaveLength(3);
+
+    act(() => pickerStore.getState().setStep(ROOT_MENTION_STEP));
+    for (const query of ["Other", "Zeta"]) {
+      act(() =>
+        pickerStore.getState().updateRange({
+          sessionId: 1,
+          range: { from: 0, to: query.length + 1 },
+          query,
+          slashScope: null,
+          clientRect: null,
+        }),
+      );
+      await settle(1_000);
+    }
+    recovery.release({ kind: "unavailable", reason: "loading" });
+    await settle(FAR_PAST_ANY_RETRY_MS);
+    render(
+      <ComposerMenu
+        pickerStore={pickerStore}
+        replyRow={null}
+        menuCopy={mentionProviderRegistry.menuCopy}
+        listboxId={null}
+      />,
+    );
+
+    expect(
+      searchTitleRequests().filter((request) => request.query === "Zeta"),
+    ).toHaveLength(3);
+    expect(dismiss).not.toHaveBeenCalled();
+    expect(screen.getByText("Loading…")).toBeTruthy();
+    expect(screen.queryByText("No matching mentions")).toBeNull();
   });
 });
