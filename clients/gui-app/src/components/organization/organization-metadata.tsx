@@ -7,19 +7,14 @@ import {
 } from "./organization-label-owner";
 import type { CSSProperties } from "react";
 import { Group, Tag } from "lucide-react";
-import type {
-  LabelDefinition,
-  TaskOrganization,
-} from "@traycer/protocol/host/organization/schemas";
+import type { LabelDefinition } from "@traycer/protocol/host/organization/schemas";
 import { useEpicCollaboratorsQuery } from "@/hooks/epics/use-epic-collaborators-query";
 import {
   useOrganization,
   useOrganizationView,
   useTaskOrganization,
+  type DrawnTaskOrganization,
 } from "@/hooks/organization/organization-context";
-const iconSegmenter = new Intl.Segmenter(undefined, {
-  granularity: "grapheme",
-});
 
 export function OrganizationDot({ color }: { readonly color: string | null }) {
   return (
@@ -36,7 +31,7 @@ export function OrganizationDot({ color }: { readonly color: string | null }) {
 }
 export function OrganizationDetails(props: {
   readonly taskId: string;
-  readonly fallback: TaskOrganization | undefined;
+  readonly fallback: DrawnTaskOrganization | undefined;
 }) {
   const organization = useOrganization();
   const data = useTaskOrganization(props.taskId, props.fallback);
@@ -87,7 +82,7 @@ export function OrganizationDetails(props: {
 export function OrganizationMetadata(props: {
   readonly taskId: string;
   readonly canEdit: boolean;
-  readonly fallback: TaskOrganization | undefined;
+  readonly fallback: DrawnTaskOrganization | undefined;
 }) {
   const organization = useOrganization();
   const data = useTaskOrganization(props.taskId, props.fallback);
@@ -160,36 +155,6 @@ export function OrganizationMetadata(props: {
     </TooltipWrapper>
   );
 }
-export function TaskPersonalDecoration(props: {
-  readonly taskId: string;
-  readonly fallback: TaskOrganization | undefined;
-}) {
-  const data = useTaskOrganization(props.taskId, props.fallback);
-  if (!data) return null;
-  return (
-    <>
-      {data.appearance.icon ? (
-        <span
-          className="shrink-0 text-ui-xs"
-          aria-label={`Custom icon: ${data.appearance.icon}`}
-        >
-          {Array.from(
-            iconSegmenter.segment(data.appearance.icon),
-            (part) => part.segment,
-          )
-            .slice(0, 2)
-            .join("")}
-        </span>
-      ) : null}
-      {!data.group && data.appearance.color ? (
-        <span className="flex shrink-0 items-center">
-          <OrganizationDot color={data.appearance.color} />
-        </span>
-      ) : null}
-    </>
-  );
-}
-
 export function OrganizationSyncNote(props: {
   readonly taskId: string | null;
   readonly labels: readonly LabelDefinition[];
@@ -204,7 +169,6 @@ export function OrganizationSyncNote(props: {
   if (props.includeGroups) scopes.add("groups");
   if (props.taskId !== null) {
     scopes.add(`labels:${props.taskId}`);
-    scopes.add(`appearance:${props.taskId}`);
     scopes.add(`automation:${props.taskId}`);
   }
   // Group delivery has only a collection-wide scope; it cannot identify work

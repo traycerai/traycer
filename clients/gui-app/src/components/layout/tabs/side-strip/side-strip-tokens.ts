@@ -138,15 +138,27 @@ export const SIDE_TAB_SESSION_ACTIVE_CLASS = "bg-warning-foreground";
  * The per-tab colour accent (owner ruling, fix/layout-regression-and-improvements):
  * an expanded row's 4px bar down its own leading edge, inside the row's own
  * padding - never tinted, never auto-hashed (`tabAutoTint` no longer
- * reaches this mark). Rendered on every row outside a group's block or column,
- * coloured through `--side-tab-accent`; a colourless tab sets it to
- * `transparent`, so the mark reserves its space without inventing a colour. A
- * row inside a group draws none: its block or column carries the group's colour.
+ * reaches this mark). It stacks one piece per colour with 2px between them,
+ * so a tab with one colour draws one whole bar. Rendered on every row outside
+ * a group's block or column; a colourless tab draws it with no pieces, so the
+ * mark reserves its space without inventing a colour. A row inside a group
+ * draws none: its block or column carries the group's colour.
  */
 export const SIDE_TAB_ACCENT_BAR_CLASS =
-  "pointer-events-none absolute inset-y-1.5 start-0 w-1 rounded-full bg-(--side-tab-accent)";
+  "pointer-events-none absolute inset-y-1.5 start-0 flex w-1 flex-col gap-0.5";
+/** One colour's share of the bar, coloured through `--side-tab-accent`. */
+export const SIDE_TAB_ACCENT_PIECE_CLASS =
+  "min-h-0 flex-1 rounded-full bg-(--side-tab-accent)";
 /**
- * The same accent, as a ring around the collapsed 40px tile (no room for a left
+ * The bar's last piece when there are more colours than it draws: three 2px
+ * dots, which keep their size while the colour pieces above share the rest.
+ */
+export const SIDE_TAB_ACCENT_MORE_CLASS =
+  "flex flex-none flex-col items-center gap-px";
+export const SIDE_TAB_ACCENT_MORE_DOT_CLASS =
+  "size-0.5 rounded-full bg-muted-foreground";
+/**
+ * The first colour, as a ring around the collapsed 40px tile (no room for a left
  * bar there). `z-22` is one above the sheet-join bridge (`z-index: 21` in
  * `index.css`): the ring is a shadow drawn 2px OUTSIDE the tile, so on the
  * active, joined tile its right side lies inside the bridge's box, and at the

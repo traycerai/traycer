@@ -44,15 +44,15 @@ export interface HeaderTabDragGhost {
 
 // Exactly `HeaderTabAppearance`'s fields. This guard once checked a richer
 // shape (`icon` as a record, `scope`, `assetRefreshKey`, `iconRejected`) that
-// the type no longer has; every real appearance then failed it, the ghost
-// fell back to `null`, and a coloured tab lost its colour (and its icon) for
-// the length of every drag. A type guard's body is not checked against the
-// type it asserts, so keep the two in step - `dnd-store.test.ts` pins it.
+// the type no longer had; every real appearance then failed it, the ghost
+// fell back to `null`, and a coloured tab lost its colour for the length of
+// every drag. A type guard's body is not checked against the type it
+// asserts, so keep the two in step - `dnd-store.test.ts` pins it.
 function isHeaderTabAppearance(value: unknown): value is HeaderTabAppearance {
   if (!isRecord(value)) return false;
   return (
-    (value.color === null || typeof value.color === "string") &&
-    (value.icon === null || typeof value.icon === "string")
+    Array.isArray(value.colors) &&
+    value.colors.every((color) => typeof color === "string")
   );
 }
 

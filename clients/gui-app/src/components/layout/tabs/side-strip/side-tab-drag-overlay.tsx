@@ -14,7 +14,11 @@ import { useRegisteredEpicTitleGenerating } from "@/lib/epic-selectors";
 import { useSideStripDrawnCollapsed } from "@/components/layout/tabs/mobile-strip-form-context";
 import { useNeedsYouItems } from "@/stores/notifications/needs-you-items";
 import type { NotificationIndicatorState } from "@/stores/notifications/notification-indicator-state";
-import { tabAppearance, type HeaderTab } from "@/stores/tabs/types";
+import {
+  NO_TAB_COLORS,
+  tabAppearance,
+  type HeaderTab,
+} from "@/stores/tabs/types";
 import type {
   HeaderStripItem,
   HeaderStripMember,
@@ -203,7 +207,7 @@ function OverlayMember(props: {
       shape={props.shape}
       active={props.focused}
       session={null}
-      tint={null}
+      colors={NO_TAB_COLORS}
       inBlock={false}
       titleIcon={unavailable ? null : <Plus className="size-3.5 me-1" />}
       tile={{ kind: "icon", icon }}
@@ -276,7 +280,6 @@ function OverlayTabRow(props: {
   const leading = (
     <TabLeadingIcon
       icon={tab.icon}
-      identity={null}
       titleGenerationPending={titleGenerating}
       activityStatus={activityStatus}
       indicatorState={indicatorState}
@@ -290,11 +293,10 @@ function OverlayTabRow(props: {
       shape={props.shape}
       active={props.active}
       session={null}
-      tint={appearance?.color ?? null}
+      colors={appearance?.colors ?? NO_TAB_COLORS}
       inBlock={false}
-      titleIcon={sideTabTitleIconOf({ appearance, icon: tab.icon })}
+      titleIcon={sideTabTitleIconOf(tab.icon)}
       tile={sideTabTileOf({
-        appearance,
         title: resolvedTabName,
         titleGenerating,
         fallback: leading,

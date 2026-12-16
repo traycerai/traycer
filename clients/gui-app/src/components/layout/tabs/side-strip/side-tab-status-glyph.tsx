@@ -19,7 +19,6 @@ export function SideTabStatusGlyph(props: {
     <span className="flex has-[[data-slot=tab-status-icon]:empty]:hidden">
       <TabLeadingIcon
         icon={null}
-        identity={null}
         titleGenerationPending={props.titleGenerating}
         activityStatus={props.activityStatus}
         indicatorState={props.indicatorState}

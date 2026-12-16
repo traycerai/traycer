@@ -9,16 +9,19 @@ import type {
   OrganizationAction,
   OrganizationView,
 } from "@traycer/protocol/host/organization/contracts";
-import type { TaskOrganization } from "@traycer/protocol/host/organization/schemas";
+import type {
+  TaskLabel,
+  TaskOrganization,
+} from "@traycer/protocol/host/organization/schemas";
 import type { OrganizationDialog } from "@/components/organization/organization-dialogs";
-import type { WritePress } from "@/hooks/use-write-press";
+import { compareLabels } from "@/components/organization/label-order";
+import { labelOwnerName } from "@/components/organization/organization-label-owner";
 
-export type AppearanceAction = Extract<
-  OrganizationAction,
-  { kind: "appearance" }
->;
-
-/** Every organization edit but appearance, which goes through `editAppearance`. */
+/**
+ * Every organization edit this app sends. A task's personal appearance is
+ * not one: the host still answers it for older apps, and this app neither
+ * draws nor edits it.
+ */
 export type OrganizationCommandAction = Exclude<
   OrganizationAction,
   { kind: "appearance" }
@@ -56,17 +59,7 @@ export interface OrganizationContextValue {
   readonly subscribeView: (listener: () => void) => () => void;
   readonly register: (key: string, taskIds: readonly string[]) => () => void;
   readonly openDialog: (dialog: OrganizationDialog) => void;
-  /** Sends one edit other than an appearance edit. */
   readonly command: (action: OrganizationCommandAction) => Promise<void>;
-  /**
-   * Sends one appearance edit, made with `press`. It is drawn in the view at
-   * once and sent one at a time per task: one made while another is out waits
-   * for it, and the promise settles with the command that carried it.
-   */
-  readonly editAppearance: (
-    action: AppearanceAction,
-    press: WritePress,
-  ) => Promise<void>;
   readonly refresh: () => Promise<void>;
 }
 export const OrganizationContext =
@@ -128,11 +121,18 @@ export function useOrganizationView<T>(
   return useStoreWithEqualityFn(store, select, isEqual);
 }
 
+/**
+ * What the app draws of a task's organization: its labels and its group. A
+ * task's personal appearance still arrives with them from older hosts and
+ * servers, and nothing reads it.
+ */
+export type DrawnTaskOrganization = Pick<TaskOrganization, "labels" | "group">;
+
 /** One task's organization, re-rendering only when that task's own changes. */
 export function useTaskOrganization(
   taskId: string,
-  fallback: TaskOrganization | undefined,
-): TaskOrganization | undefined {
+  fallback: DrawnTaskOrganization | undefined,
+): DrawnTaskOrganization | undefined {
   return useOrganizationView(
     (view) => taskOrganization(view, taskId, fallback),
     sameTaskOrganization,
@@ -140,38 +140,59 @@ export function useTaskOrganization(
 }
 
 function sameTaskOrganization(
-  a: TaskOrganization | undefined,
-  b: TaskOrganization | undefined,
+  a: DrawnTaskOrganization | undefined,
+  b: DrawnTaskOrganization | undefined,
 ): boolean {
   if (a === b) return true;
   if (a === undefined || b === undefined) return false;
   return (
     a.group === b.group &&
-    (a.labels === b.labels ||
-      (a.labels.length === 0 && b.labels.length === 0)) &&
-    (a.appearance === b.appearance ||
-      (a.appearance.taskId === b.appearance.taskId &&
-        a.appearance.version === b.appearance.version &&
-        a.appearance.color === b.appearance.color &&
-        a.appearance.icon === b.appearance.icon))
+    (a.labels === b.labels || (a.labels.length === 0 && b.labels.length === 0))
   );
+}
+
+const NO_COLORS: readonly string[] = [];
+
+/**
+ * The colours of a task's labels, the person's own and other people's alike,
+ * in the order the Labels panel lists them; none for no task. A system label
+ * adds none. Re-renders only when the colours or their order change.
+ */
+export function useTaskLabelColors(taskId: string | null): readonly string[] {
+  const userId = useOrganization()?.userId ?? null;
+  return useOrganizationView((view) => {
+    const labels =
+      taskId === null ? undefined : view?.taskLabels[taskId]?.labels;
+    if (labels === undefined) return NO_COLORS;
+    return (
+      labels
+        .filter(
+          (label): label is TaskLabel & { readonly color: string } =>
+            label.kind === "custom" && label.color !== null,
+        )
+        // A row has no owners' names to hand, so other people's labels go by
+        // the panel's stand-in for a name, which orders them by account.
+        .sort(compareLabels(userId, (label) => labelOwnerName(label, userId)))
+        .map((label) => label.color)
+    );
+  }, sameColors);
+}
+
+function sameColors(a: readonly string[], b: readonly string[]): boolean {
+  return a.length === b.length && a.every((color, index) => color === b[index]);
 }
 
 /** The parts of a view {@link taskOrganization} reads. */
 export type OrganizationTaskSlices = Pick<
   OrganizationView,
-  "groups" | "appearances" | "taskLabels"
+  "groups" | "taskLabels"
 >;
 
 function selectTaskSlices(
   view: OrganizationView | undefined,
 ): OrganizationTaskSlices | undefined {
   if (view === undefined) return undefined;
-  return {
-    groups: view.groups,
-    appearances: view.appearances,
-    taskLabels: view.taskLabels,
-  };
+  return { groups: view.groups, taskLabels: view.taskLabels };
 }
 
 function sameTaskSlices(
@@ -179,18 +200,14 @@ function sameTaskSlices(
   b: OrganizationTaskSlices | undefined,
 ): boolean {
   if (a === undefined || b === undefined) return a === b;
-  return (
-    a.groups === b.groups &&
-    a.appearances === b.appearances &&
-    a.taskLabels === b.taskLabels
-  );
+  return a.groups === b.groups && a.taskLabels === b.taskLabels;
 }
 
 /**
- * Every task's groups, appearance and labels, for a list that draws many
- * tasks. A frame that moved only the History token, the catalog or the
- * pending queue leaves all three untouched (the view cache shares unchanged
- * structure across frames), so it does not reach the list.
+ * Every task's groups and labels, for a list that draws many tasks. A frame
+ * that moved only the History token, the catalog or the pending queue leaves
+ * both untouched (the view cache shares unchanged structure across frames),
+ * so it does not reach the list.
  */
 export function useOrganizationTaskSlices():
   | OrganizationTaskSlices
@@ -201,26 +218,19 @@ export function useOrganizationTaskSlices():
 export function taskOrganization(
   view: OrganizationTaskSlices | undefined,
   taskId: string,
-  fallback: TaskOrganization | undefined,
-): TaskOrganization | undefined {
+  fallback: DrawnTaskOrganization | undefined,
+): DrawnTaskOrganization | undefined {
   if (view === undefined) return fallback;
   const groupId = view.groups.memberships.find(
     (m) => m.taskId === taskId,
   )?.groupId;
   const group = view.groups.groups.find((g) => g.groupId === groupId) ?? null;
-  const appearance =
-    view.appearances.find((a) => a.taskId === taskId) ?? fallback?.appearance;
   const labels =
     (Object.hasOwn(view.taskLabels, taskId)
       ? view.taskLabels[taskId]?.labels
       : undefined) ?? fallback?.labels;
-  if (appearance === undefined && labels === undefined && group === null)
-    return fallback;
-  return {
-    group,
-    appearance: appearance ?? { taskId, version: "0", color: null, icon: null },
-    labels: labels ?? [],
-  };
+  if (labels === undefined && group === null) return fallback;
+  return { group, labels: labels ?? [] };
 }
 
 export function organizationPreflight(

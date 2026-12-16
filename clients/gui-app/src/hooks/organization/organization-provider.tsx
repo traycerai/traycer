@@ -62,7 +62,6 @@ import {
   type TabCustomization,
   type TabGroup,
 } from "@/stores/tabs/tab-groups";
-import { useAppearanceEdits } from "./use-appearance-edits";
 
 const EMPTY_TASK_IDS: string[] = [];
 
@@ -190,12 +189,12 @@ export function OrganizationProvider({
     if (accountUserId === null) return;
     const state = useTabsStore.getState();
     const customizations = Object.fromEntries(
-      Object.entries(state.customizations ?? {}).map(([id, appearance]) => [
+      Object.entries(state.customizations ?? {}).map(([id, customization]) => [
         id,
-        appearance.organizationOwnerId &&
-        appearance.organizationOwnerId !== accountUserId
+        customization.organizationOwnerId &&
+        customization.organizationOwnerId !== accountUserId
           ? { ...DEFAULT_TAB_CUSTOMIZATION }
-          : appearance,
+          : customization,
       ]),
     );
     useTabsStore.setState({ customizations });
@@ -311,12 +310,6 @@ export function OrganizationProvider({
       queryClient.setQueryData<OrganizationView>(key, (previous) => ({
         ...next,
         ready: previous?.ready || next.ready,
-        appearances: [
-          ...(previous?.appearances.filter(
-            (a) => !requestedIds.has(a.taskId),
-          ) ?? []),
-          ...next.appearances,
-        ],
         taskLabels: {
           ...Object.fromEntries(
             Object.entries(previous?.taskLabels ?? {}).filter(
@@ -381,13 +374,6 @@ export function OrganizationProvider({
     },
     [mutateAsync, client, userId, hostId],
   );
-  const appearance = useAppearanceEdits({
-    scope,
-    view: query.data,
-    send,
-    sender: client,
-  });
-  const { edit: editAppearance } = appearance;
   const command = useCallback(
     async (action: OrganizationCommandAction): Promise<void> => {
       await send(action);
@@ -503,17 +489,16 @@ export function OrganizationProvider({
     // re-run this effect.
   }, [supported, query.data, openIds, command, lifecycle, recoveries]);
   // Declared after the effect that opens saved siblings, so a tab it opened
-  // is projected in the same pass. It draws the view with unacknowledged
-  // appearance edits applied, which is what the pickers show. `scope` is a
-  // dependency so a host or account change projects again.
-  const projectedView = appearance.view;
+  // is projected in the same pass. `scope` is a dependency so a host or
+  // account change projects again.
+  const view = query.data;
   useEffect(() => {
     if (!supported || lifecycle.current === null) return;
-    if (projectedView === undefined || !projectedView.ready) return;
-    projectOrganizationToTabs(projectedView, userId);
-  }, [supported, projectedView, openIds, lifecycle, userId, scope]);
+    if (view === undefined || !view.ready) return;
+    projectOrganizationToTabs(view, userId);
+  }, [supported, view, openIds, lifecycle, userId, scope]);
   const [viewSource] = useState(createOrganizationViewSource);
-  const shownView = ownAccount ? projectedView : undefined;
+  const shownView = ownAccount ? view : undefined;
   useLayoutEffect(() => {
     viewSource.publish(shownView);
   }, [viewSource, shownView]);
@@ -539,7 +524,6 @@ export function OrganizationProvider({
       subscribeView: viewSource.subscribeView,
       register,
       command,
-      editAppearance,
       refresh,
       openDialog,
     }),
@@ -551,7 +535,6 @@ export function OrganizationProvider({
       viewSource,
       register,
       command,
-      editAppearance,
       refresh,
       openDialog,
     ],
@@ -704,10 +687,10 @@ function createOrganizationViewSource() {
 }
 
 /**
- * Writes the view's groups and each open tab's appearance into the tab store.
- * Most frames change neither - a moved History token, another task's labels -
- * and the store is left alone for them: every strip row selects these maps,
- * so a write of equal content re-renders the whole strip.
+ * Writes the view's groups and each open tab's group into the tab store. Most
+ * frames change neither - a moved History token, another task's labels - and
+ * the store is left alone for them: every strip row selects these maps, so a
+ * write of equal content re-renders the whole strip.
  */
 function projectOrganizationToTabs(
   view: OrganizationView,
@@ -758,7 +741,7 @@ function projectedGroup(
   return current !== undefined && sameEntries(current, next) ? null : next;
 }
 
-/** An open tab's drawn appearance, or `null` when the strip already has it. */
+/** An open tab's group as the account has it, or `null` when the strip already has it. */
 function projectedCustomization(
   view: OrganizationView,
   epicId: string,
@@ -767,7 +750,7 @@ function projectedCustomization(
 ): TabCustomization | null {
   const org = taskOrganization(view, epicId, undefined);
   if (org === undefined) {
-    // Groups are account-wide, even before this task's appearance loads.
+    // Groups are account-wide, even before this task's labels load.
     if (!current?.groupId || current.organizationOwnerId !== userId)
       return null;
     return { ...current, groupId: null };
@@ -776,8 +759,6 @@ function projectedCustomization(
     ...(current ?? DEFAULT_TAB_CUSTOMIZATION),
     organizationOwnerId: userId,
     groupId: org.group?.groupId ?? null,
-    color: org.appearance.color,
-    icon: org.appearance.icon,
   };
   return current !== undefined && sameEntries(current, next) ? null : next;
 }
@@ -805,15 +786,6 @@ function organizationFiltersChanged(
   )
     return true;
   // Loading metadata for a new page must not invalidate the page that loaded it.
-  if (
-    previous.appearances.some((appearance) => {
-      const current = next.appearances.find(
-        (row) => row.taskId === appearance.taskId,
-      );
-      return JSON.stringify(appearance) !== JSON.stringify(current);
-    })
-  )
-    return true;
   return Object.entries(previous.taskLabels).some(
     ([id, labels]) =>
       Object.hasOwn(next.taskLabels, id) &&
