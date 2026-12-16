@@ -1,3 +1,6 @@
+import { HostRuntimeContext, useHostBinding } from "@/lib/host";
+import { sandboxCapacityWait } from "@traycer-clients/shared/host-client/sandbox-control";
+import { SandboxCapacityWait } from "@/components/hosts/sandbox-capacity-wait";
 import {
   selectComposerDraft,
   useComposerDraftStore,
@@ -259,7 +262,11 @@ function StoppedReceiptOwner(props: {
   readonly tabId: string | null;
 }): ReactNode {
   const { receipt } = props;
-  const verb = useSandboxVerb(receipt.sandboxId);
+  const row = useSandboxList().data?.sandboxes.find(
+    (sandbox) => sandbox.id === receipt.sandboxId,
+  );
+  const verb = useSandboxVerb(row ?? receipt.sandboxId);
+  const binding = useHostBinding();
   const mutate = verb.mutate;
   const start = useCallback((): void => {
     if ((useAuthStore.getState().profile?.userId ?? null) !== receipt.userId)
@@ -275,9 +282,6 @@ function StoppedReceiptOwner(props: {
     });
   }, [mutate, receipt.id, receipt.userId]);
   const operation = useSandboxOperation(receipt.sandboxId);
-  const row = useSandboxList().data?.sandboxes.find(
-    (sandbox) => sandbox.id === receipt.sandboxId,
-  );
   const pending =
     verb.isPending || row?.state === "starting" || row?.state === "resuming";
   const failure = useSandboxOperationFailure({
@@ -292,14 +296,23 @@ function StoppedReceiptOwner(props: {
     onRetry: start,
   });
   const startSandbox = useMemo(
-    () => ({ start, pending, failure }),
-    [start, pending, failure],
+    () =>
+      row !== undefined && sandboxCapacityWait(row) !== null
+        ? null
+        : { start, pending, failure },
+    [start, pending, failure, row],
   );
   return (
     <ReturnedSendReceipt
       {...props}
       startSandbox={startSandbox}
-      sandboxLine={null}
+      sandboxLine={
+        startSandbox === null && row !== undefined ? (
+          <HostRuntimeContext.Provider value={binding}>
+            <SandboxCapacityWait summary={row} />
+          </HostRuntimeContext.Provider>
+        ) : null
+      }
     />
   );
 }

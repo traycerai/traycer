@@ -90,6 +90,10 @@ import {
 } from "./commands/profile-mutations";
 import { buildWorkspaceListCommand } from "./commands/workspace-list";
 import { buildWorktreeCreateCommand } from "./commands/worktree-create";
+import {
+  cancelSandboxWakeCommand,
+  listSandboxWaitsCommand,
+} from "./commands/sandbox-cancel-wake";
 import { buildTaskCreateCommand } from "./commands/task-create";
 import {
   buildMetricsPublishCommand,
@@ -1136,6 +1140,7 @@ function registerCommands(program: Command): void {
   registerProfileCommands(program);
   registerWorkspaceCommands(program);
   registerWorktreeCommands(program);
+  registerSandboxCommands(program);
   registerTaskCommands(program);
   registerMetricsCommands(program);
   registerAgentCommands(program);
@@ -3556,6 +3561,29 @@ function registerWorktreeCommands(program: Command): void {
           typeof opts.sourceBranch === "string" ? opts.sourceBranch : null,
         carryUncommittedChanges: opts.carryUncommitted === true,
       }),
+  );
+}
+
+function registerSandboxCommands(program: Command): void {
+  const sandbox = program
+    .command("sandbox")
+    .description("Manage sandboxes waiting for capacity");
+  withRunner(
+    sandbox
+      .command("waits")
+      .description("List queued starts and resumes and how to cancel each one"),
+    () => listSandboxWaitsCommand,
+  );
+  withRunner(
+    sandbox
+      .command("cancel-wake")
+      .argument("<sandbox-id>", "Sandbox ID from traycer sandbox waits")
+      .argument("<operation-id>", "Operation ID of the wait to cancel")
+      .description(
+        "Cancel a start or resume that is still waiting for capacity",
+      ),
+    (_opts, [sandboxId, operationId]) =>
+      cancelSandboxWakeCommand(sandboxId ?? "", operationId ?? ""),
   );
 }
 

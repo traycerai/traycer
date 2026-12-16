@@ -12,6 +12,7 @@ import {
   type ReactNode,
 } from "react";
 import { queryOptions, useQueryClient } from "@tanstack/react-query";
+import { sandboxCapacityWait } from "@traycer-clients/shared/host-client/sandbox-control";
 import type {
   SandboxSummary,
   SandboxVerbGesture,
@@ -553,6 +554,31 @@ function stopOffered(
   return row?.state === "awake" && !waking;
 }
 
+function stagedCapacityWaitSummary(
+  stage: StagedSandbox | null,
+  row: SandboxSummary | undefined,
+  listFailed: boolean,
+): SandboxSummary | undefined {
+  if (
+    stage?.phase !== "creating" ||
+    stage.failure !== null ||
+    listFailed ||
+    row === undefined ||
+    sandboxCapacityWait(row) === null
+  )
+    return undefined;
+  const hostId =
+    stage.createdHostId ??
+    (stage.target.kind === "existing" ? stage.target.hostId : null);
+  if (row.hostId !== hostId) return undefined;
+  if (
+    typeof stage.wakeOperationId === "string" &&
+    stage.wakeOperationId !== row.wakeOperationId
+  )
+    return undefined;
+  return row;
+}
+
 /**
  * The facts the setup line reads beyond its stage: the cost line, and for the
  * shape refusal the region, the shape and whether a smaller one is affordable.
@@ -580,6 +606,11 @@ export function useSetupLineFacts(
   const sandboxResting =
     stageRow?.state === "suspended" || stageRow?.state === "stopped";
   const sandboxWakeRefusalMessage = stagedWakeRefusalMessage(stage, stageRow);
+  const capacityWaitSummary = stagedCapacityWaitSummary(
+    stage,
+    stageRow,
+    sandboxList.isError,
+  );
   const operation = useSandboxOperation(stageSandboxId ?? "");
   const sandboxStoppable = stopOffered(
     stage,
@@ -622,6 +653,7 @@ export function useSetupLineFacts(
         sandboxStoppable,
         sandboxResting,
         sandboxWakeRefusalMessage,
+        capacityWaitSummary,
       };
     }
     const { shape, configuration } = stage.target;
@@ -658,6 +690,7 @@ export function useSetupLineFacts(
       sandboxStoppable,
       sandboxResting,
       sandboxWakeRefusalMessage,
+      capacityWaitSummary,
     };
   }, [
     catalogue,
@@ -667,6 +700,7 @@ export function useSetupLineFacts(
     sandboxResting,
     sandboxStoppable,
     sandboxWakeRefusalMessage,
+    capacityWaitSummary,
     stage,
     teamBalanceMc,
     user,

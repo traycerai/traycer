@@ -2750,7 +2750,9 @@ describe("a send recovered without its message going back to a task", () => {
 describe("a send whose sandbox rests while it waits for the agent", () => {
   const FRESH = Date.now() + 60_000;
 
-  function rowIn(state: "suspended" | "stopped" | "awake"): SandboxSummary {
+  function rowIn(
+    state: "suspended" | "stopped" | "awake" | "resuming",
+  ): SandboxSummary {
     return sandboxSummaryFixture({
       id: SANDBOX_ID,
       hostId: SANDBOX_HOST,
@@ -2758,6 +2760,50 @@ describe("a send whose sandbox rests while it waits for the agent", () => {
       environmentId: PERSONAL_ENVIRONMENT_ID,
     });
   }
+
+  it("keeps a rehydrated message visible while its sandbox waits for capacity", async () => {
+    onTestFinished(installImmediateExclusiveLocks());
+    seed({
+      ...SEEDED,
+      target: RESUME_TARGET,
+      phase: "creating",
+      created: true,
+      elapsedSeconds: 240,
+    });
+    const queued = {
+      ...rowIn("resuming"),
+      capacityWait: {
+        operationId: "550e8400-e29b-41d4-a716-446655440000",
+        since: Date.now() - 240_000,
+      },
+      wakeOperationId: "550e8400-e29b-41d4-a716-446655440000",
+      capacityWaitSupported: true as const,
+    } satisfies SandboxSummary;
+    mocks.listReadAt = FRESH;
+    mocks.sandboxes = [queued];
+    mocks.listSandboxes.mockResolvedValue(listAnswers([queued]));
+    mount();
+
+    await waitFor(() => {
+      expect(readStagedSandbox(SURFACE)?.wakeOperationId).toBe(
+        queued.wakeOperationId,
+      );
+    });
+    const setupLine = screen.getByTestId("sandbox-setup-line");
+    expect(setupLine.textContent).toContain("Waiting for capacity");
+    expect(screen.getByTestId("pending-sandbox-message").textContent).toBe(
+      "fix the login bug",
+    );
+    expect(
+      screen.getByRole("button", { name: "Cancel the message" }),
+    ).toBeDefined();
+    expect(mocks.wake).not.toHaveBeenCalled();
+
+    expect(usePendingSandboxSendStore.getState().sends[SEND_ID]?.text).toBe(
+      "fix the login bug",
+    );
+    expect(createChatCalls()).toEqual([]);
+  });
 
   it.each(["suspended", "stopped"] as const)(
     "brings the message back past handoff when a %s sandbox rests, and wakes nothing",

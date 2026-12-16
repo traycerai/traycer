@@ -1,3 +1,5 @@
+import { SANDBOX_CAPACITY_WAIT_CANCELLED } from "@traycer/protocol/host/sandbox-control";
+import { sandboxCapacityWait } from "@traycer-clients/shared/host-client/sandbox-control";
 import { sandboxCostQueryOptions } from "@/hooks/sandboxes/use-sandbox-cost-query";
 import type {
   SandboxCost,
@@ -33,10 +35,12 @@ import {
   sandboxRetentionIsWithdrawn,
   sandboxShapeLine,
   sandboxSupportReferenceLine,
+  sandboxWakeCancelled,
 } from "@/lib/sandboxes/sandbox-row-lines";
 import {
   KEPT_UNTIL_YOU_DESTROY_IT,
   SANDBOX_LIST_FAILED,
+  WAITING_FOR_CAPACITY,
   formatSandboxCost,
 } from "@/lib/sandboxes/sandbox-strings";
 import { useAuthStore } from "@/stores/auth/auth-store";
@@ -168,7 +172,10 @@ function statusRows(input: SandboxDetailsInput): SandboxDetailsRow[] {
   const rows: SandboxDetailsRow[] = [
     {
       label: "State",
-      value: sandboxRowStateWord(summary),
+      value:
+        sandboxCapacityWait(summary) === null
+          ? sandboxRowStateWord(summary)
+          : WAITING_FOR_CAPACITY,
     },
     {
       label: "Last report",
@@ -277,6 +284,8 @@ const RESTING_STATES: ReadonlySet<string> = new Set([
  * support reference.
  */
 function operationVerb(entry: SandboxHistoryEntry): string {
+  if (entry.outcomeDetail === SANDBOX_CAPACITY_WAIT_CANCELLED)
+    return "Wake cancelled";
   if (entry.state === "failed") {
     return sandboxFailedToStart(entry.outcomeDetail);
   }
@@ -459,7 +468,7 @@ function exportStatusEntries(
   summary: SandboxSummary,
 ): [string, string][] {
   const entries = status.map((row): [string, string] => [row.label, row.value]);
-  if (summary.failureCode !== null) {
+  if (summary.failureCode !== null && !sandboxWakeCancelled(summary)) {
     entries.push(["Failure code", summary.failureCode]);
   }
   return entries;
@@ -514,7 +523,10 @@ function sandboxReason(summary: SandboxSummary): string | null {
 }
 
 function detailsStatus(summary: SandboxSummary): DetailsStatus {
-  const state = sandboxRowStateWord(summary);
+  const state =
+    sandboxCapacityWait(summary) === null
+      ? sandboxRowStateWord(summary)
+      : WAITING_FOR_CAPACITY;
   const reason = sandboxReason(summary);
   return {
     summary: [state, sandboxShapeLine(summary), sandboxRegionLabel(summary)]

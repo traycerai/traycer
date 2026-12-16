@@ -51,6 +51,7 @@ import {
 import {
   hostRow,
   SANDBOX_SELECTION,
+  summary,
   TASK_CLOUD_EMAIL,
   taskCloud,
   taskCloudWithState,
@@ -167,54 +168,6 @@ function catalogue(): SandboxCatalogue {
   };
 }
 
-function summary(overrides: Partial<SandboxSummary>): SandboxSummary {
-  return {
-    id: "sbx_1",
-    hostId: "host-sbx-1",
-    kind: "agent",
-    provider: "firecracker",
-    region: "us-east",
-    os: "linux",
-    cpus: 2,
-    memoryMb: 4096,
-    diskMb: 20480,
-    displayName: "build-box",
-    state: "awake",
-    frozen: false,
-    updating: false,
-    failureCode: null,
-    idleMinutes: null,
-    burst: false,
-    createdByHostId: null,
-    createdByAgentId: null,
-    createdAt: 1_791_000_000_000,
-    lastTransitionAt: 1_791_000_010_000,
-    lastActivityAt: null,
-    destroyedAt: null,
-    frozenAt: null,
-    guestConfigured: null,
-    guestConfigFailureReason: null,
-    phase: null,
-    routes: null,
-    priceMcPerHour: { awakeMc: 120, suspendedMc: 4, stoppedMc: 2 },
-    environmentId: null,
-    createdBy: null,
-    wakePayer: null,
-    keptBy: null,
-    restingSince: null,
-    destroyAfterRestingMinutes: null,
-    destroyAt: null,
-    createdByTaskId: null,
-    createdByAgentName: null,
-    createdByTaskTitle: null,
-    keptAt: null,
-    operation: null,
-    regionLabel: null,
-    withdrawalEndsAt: null,
-    ...overrides,
-  };
-}
-
 function ctx(): CommandContext {
   return {
     runtime: {
@@ -286,6 +239,12 @@ function refusedAnswer(fields: {
 }
 
 beforeEach(() => {
+  for (const variable of [
+    "TRAYCER_AGENT_ID",
+    "TRAYCER_EPIC_ID",
+    "TRAYCER_AGENT_SESSION_CAPABILITY",
+  ])
+    vi.stubEnv(variable, undefined);
   listMock.mockReset();
   catalogueMock.mockResolvedValue({ kind: "ok", catalogue: catalogue() });
   teamEnvMock.mockResolvedValue({
@@ -296,6 +255,7 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+  vi.unstubAllEnvs();
   vi.useRealTimers();
   stderrMock.mockReset();
   flushMock.mockReset();
@@ -637,41 +597,54 @@ describe("readyTaskSandbox", () => {
     expect(listMock).not.toHaveBeenCalled();
   });
 
-  it("looks up the cached proxy token again on a poll after an hour", async () => {
+  it("looks up the cached proxy token again once a healthy queued wake has waited past an hour", async () => {
     vi.useFakeTimers();
     const start = Date.now();
     vi.mocked(cliIapProxyToken).mockImplementation(async () =>
       Date.now() - start > 60 * 60_000 ? "proxy-new" : "proxy-old",
     );
-    const row = summary({ state: "suspended" });
+    const row = summary({ state: "suspended", capacityWaitSupported: true });
+    const queued = {
+      ...row,
+      state: "resuming" as const,
+      wakeOperationId: "0b1f6a52-9d0e-4c53-8a57-2f4f2d7a9c11",
+      capacityWait: {
+        operationId: "0b1f6a52-9d0e-4c53-8a57-2f4f2d7a9c11",
+        since: start,
+      },
+    };
     verbMock.mockResolvedValue({
       kind: "ok",
       settled: false,
       state: "resuming",
     });
-    listMock
-      .mockImplementationOnce(async () => {
-        vi.advanceTimersByTime(61 * 60_000);
-        return {
-          kind: "ok",
-          response: { sandboxes: [{ ...row, state: "resuming" }] },
-        };
-      })
-      .mockResolvedValue({
-        kind: "ok",
-        response: { sandboxes: [summary({ state: "awake" })] },
-      });
+    // Each mocked sleep moves the clock by one poll interval, so the queue
+    // stays healthy and answers until an hour has passed.
+    listMock.mockImplementation(async () => ({
+      kind: "ok",
+      response: {
+        sandboxes: [
+          Date.now() - start <= 60 * 60_000
+            ? queued
+            : summary({
+                state: "awake",
+                wakeOperationId: queued.wakeOperationId,
+                lastTransitionAt: queued.lastTransitionAt + 1,
+              }),
+        ],
+      },
+    }));
 
     await readyTaskSandbox(taskCloud(TASK_CLOUD_EMAIL), row.hostId, row, null);
 
+    const proxies = listMock.mock.calls.map(([, , proxy]) => proxy);
     expect(verbMock.mock.calls[0][2]).toBe("proxy-old");
-    expect(listMock.mock.calls.map(([, , proxy]) => proxy)).toEqual([
-      "proxy-old",
-      "proxy-new",
-    ]);
+    expect(proxies[0]).toBe("proxy-old");
+    expect(proxies.at(-1)).toBe("proxy-new");
+    expect(new Set(proxies)).toEqual(new Set(["proxy-old", "proxy-new"]));
   });
 
-  describe("with no time limit", () => {
+  describe("while observing a sandbox", () => {
     const POLL_INTERVAL_MS = 2_000;
 
     // Each delay advances the fake clock just as a real poll would.
@@ -986,6 +959,164 @@ describe("readyTaskSandbox", () => {
           "waiting for the sandbox to be ready (creating)",
           "waiting for the sandbox to be ready (starting)",
         ]);
+      });
+
+      describe("capacity wait", () => {
+        const OPERATION_ID = "0b1f6a52-9d0e-4c53-8a57-2f4f2d7a9c11";
+        const supported = summary({
+          state: "stopped",
+          hostId: "host-sbx-1",
+          capacityWaitSupported: true,
+        });
+        const queued: SandboxSummary = {
+          ...supported,
+          state: "starting",
+          wakeOperationId: OPERATION_ID,
+          capacityWait: { operationId: OPERATION_ID, since: 1_791_000_020_000 },
+        };
+
+        it("opts in on a supported row, says it is waiting for capacity with the cancel command, and sends one wake", async () => {
+          verbMock.mockResolvedValue({
+            kind: "ok",
+            settled: false,
+            state: "starting",
+          });
+          answerRows([
+            queued,
+            queued,
+            {
+              ...supported,
+              state: "awake",
+              wakeOperationId: OPERATION_ID,
+              lastTransitionAt: queued.lastTransitionAt + 1,
+            },
+          ]);
+
+          const messages = await messagesOf(() =>
+            readyTaskSandbox(
+              taskCloud(TASK_CLOUD_EMAIL),
+              supported.hostId,
+              supported,
+              null,
+            ),
+          );
+
+          expect(
+            verbMock.mock.calls[0].filter((a) => typeof a === "boolean"),
+          ).toEqual([true]);
+          expect(verbMock).toHaveBeenCalledTimes(1);
+          expect(messages).toContain(
+            `Waiting for capacity. To cancel, run traycer sandbox cancel-wake ${supported.id} ${OPERATION_ID}`,
+          );
+        });
+
+        it("does not opt in from an agent session that holds only the session capability, since it cannot run cancel-wake", async () => {
+          vi.stubEnv("TRAYCER_AGENT_SESSION_CAPABILITY", "capability-fixture");
+          verbMock.mockResolvedValue({
+            kind: "ok",
+            settled: false,
+            state: "starting",
+          });
+          answerRows([queued, { ...queued, state: "awake" }]);
+
+          await readyTaskSandbox(
+            taskCloud(TASK_CLOUD_EMAIL),
+            supported.hostId,
+            supported,
+            null,
+          );
+
+          expect(verbMock).toHaveBeenCalledTimes(1);
+          expect(verbMock.mock.calls[0]).not.toContain(true);
+        });
+
+        it("omits the opt-in against a server without capacity waiting", async () => {
+          const old = summary({ state: "stopped", hostId: "host-sbx-1" });
+          verbMock.mockResolvedValue({
+            kind: "ok",
+            settled: false,
+            state: "starting",
+          });
+          answerRows([
+            { ...old, state: "starting" },
+            { ...old, state: "awake" },
+          ]);
+
+          const messages = await messagesOf(() =>
+            readyTaskSandbox(
+              taskCloud(TASK_CLOUD_EMAIL),
+              old.hostId,
+              old,
+              null,
+            ),
+          );
+
+          expect(verbMock.mock.calls[0]).not.toContain(true);
+          expect(messages.join("\n")).not.toContain("Waiting for capacity");
+        });
+
+        it.each([
+          { enrichment: "with the operation", withOperation: true },
+          { enrichment: "without the operation", withOperation: false },
+        ])(
+          "ends a terminal cancellation $enrichment on its own message, not as Ctrl-C, ignoring an older marker at rest",
+          async ({ withOperation }) => {
+            const MARKER = "capacity-wait-cancelled";
+            const at = supported.lastTransitionAt;
+            const cancelledRest = (transitionAt: number): SandboxSummary => ({
+              ...supported,
+              state: "stopped",
+              failureCode: MARKER,
+              lastTransitionAt: transitionAt,
+              wakeOperationId: OPERATION_ID,
+              operation: withOperation
+                ? {
+                    at: transitionAt,
+                    fromState: "stopped",
+                    state: "stopped",
+                    cause: "wake",
+                    outcomeCause: "failure",
+                    outcomeDetail: MARKER,
+                    actor: null,
+                    gesture: null,
+                  }
+                : null,
+            });
+            // An earlier cancellation already rests on the row before this
+            // press, so its marker alone must not end this wait.
+            const earlier = cancelledRest(at);
+            verbMock.mockResolvedValue({
+              kind: "ok",
+              settled: false,
+              state: "starting",
+            });
+            answerRows([
+              earlier,
+              { ...queued, lastTransitionAt: at + 1, failureCode: null },
+              cancelledRest(at + 2),
+              // A regression that keeps polling past the rest ends awake
+              // here, so the test fails instead of hanging.
+              { ...supported, state: "awake", lastTransitionAt: at + 3 },
+            ]);
+
+            const error = await rejection(() =>
+              readyTaskSandbox(
+                taskCloud(TASK_CLOUD_EMAIL),
+                supported.hostId,
+                earlier,
+                null,
+              ),
+            );
+
+            expect(error).not.toBeInstanceOf(CommandCancelled);
+            expect(error.message).toContain("cancel");
+            expect(error.message).not.toContain(MARKER);
+            expect(verbMock).toHaveBeenCalledTimes(1);
+            expect(
+              stderrMock.mock.calls.map(([x]) => x).join(""),
+            ).not.toContain("Stopped waiting");
+          },
+        );
       });
 
       it("reports nothing for a sandbox that is already awake", async () => {

@@ -135,6 +135,7 @@ export interface PendingSendFacts {
   readonly inFlight: boolean;
   readonly attachPending: boolean;
   readonly wakeInFlight: boolean;
+  readonly waitingForCapacity?: boolean;
   readonly epicConfirmed: boolean;
   readonly stageStatus: "missing" | "staged" | "creating" | "handoff";
   /** The stage's sandbox rested on its own while its delivery waited. */
@@ -716,6 +717,9 @@ function reachableHost(
   state: PendingSendState,
   facts: PendingSendFacts,
 ): PendingSendTransition {
+  // A queued host has no client yet. Its absence cannot settle a claim.
+  if (facts.host === "waking" && facts.waitingForCapacity)
+    return result(state, ["poll"], facts);
   if (facts.host === "resting") {
     const blocker = state.blocker === "none" ? "host" : state.blocker;
     return result({ ...state, blocker }, ["poll"], facts);

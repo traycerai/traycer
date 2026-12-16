@@ -32,6 +32,8 @@ import {
  */
 export const CONSEQUENCES_WORDING_VERSION = 4;
 
+export const WAITING_FOR_CAPACITY = "Waiting for capacity";
+
 export const WINDOWS_SANDBOX_LIMITATION =
   "Windows sandboxes have no desktop or Computer Use.";
 

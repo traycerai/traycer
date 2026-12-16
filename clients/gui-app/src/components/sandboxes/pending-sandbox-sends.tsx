@@ -20,6 +20,7 @@ import {
   useLandingSendStamps,
 } from "@/lib/persist/landing-sends-port";
 import { SandboxRetryApplyingButton } from "@/components/sandboxes/sandbox-retry-applying-button";
+import { SandboxCapacityWait } from "@/components/hosts/sandbox-capacity-wait";
 import { SandboxOperationFailure } from "@/components/hosts/sandbox-operation-failure";
 import { unnamedTeamCreditsRanOut } from "@/components/hosts/sandbox-card-model";
 import {
@@ -158,7 +159,10 @@ import {
   recordStoppedSandboxSend,
 } from "@/stores/sandboxes/stopped-sandbox-send-receipt-store";
 import { startSandboxWake } from "@/lib/sandboxes/sandbox-wake";
-import type { SandboxWakeOutcome } from "@traycer-clients/shared/host-client/sandbox-control";
+import {
+  sandboxCapacityWait,
+  type SandboxWakeOutcome,
+} from "@traycer-clients/shared/host-client/sandbox-control";
 import type { StageConfiguration } from "@/lib/sandboxes/sandbox-stage-model";
 import { Analytics, AnalyticsEvent } from "@/lib/analytics";
 import {
@@ -3074,6 +3078,8 @@ function sandboxEnvironment(
     ...environment,
     observation: row.observation,
     host,
+    waitingForCapacity:
+      row.row !== null && sandboxCapacityWait(row.row) !== null,
     frozen: row.row?.frozen ?? false,
     settingsReady:
       row.row?.guestConfigured !== false && environment.settingsReady,
@@ -3483,6 +3489,48 @@ function finishDispatchUi(
   });
 }
 
+function pendingDispatchView(
+  send: PendingSandboxSend,
+  dispatch: PendingSandboxSendDispatch,
+  row: PendingSandboxRowFacts,
+  readiness: Pick<PendingSendFacts, "clientReady" | "settingsReady">,
+): {
+  readonly line: PendingSendView["line"];
+  readonly retryable: boolean;
+  readonly capacityWaitSummary: SandboxSummary | null;
+} {
+  const environment = sandboxEnvironment(row, {
+    ...UNKNOWN_PENDING_SEND_FACTS,
+    ...readiness,
+    inFlight: pendingDispatchInFlight(send.id),
+    agentReady: true,
+    modelReady: true,
+  });
+  const stored = pendingSendState(send, "none");
+  const facts = pendingSendFactsFor(send, environment);
+  const { view } = transitionPendingSend(
+    stored,
+    sandboxObservation(dispatch.blocker ?? "none", environment),
+    facts,
+  );
+  // The view can run ahead of the stored record, which is what a Retry asks.
+  const retryable =
+    view.canRetry &&
+    transitionPendingSend(
+      stored,
+      "request-dispatch-retry",
+      facts,
+    ).effects.includes("request-dispatch-retry");
+  return {
+    line: view.line,
+    retryable,
+    capacityWaitSummary:
+      environment.waitingForCapacity && view.line === "waiting"
+        ? row.row
+        : null,
+  };
+}
+
 /**
  * A claimed send. Until the sandbox takes the request, its setup line stays
  * above the message; only a refusal or a failure replaces it with the
@@ -3510,43 +3558,33 @@ function PendingDispatchItem(props: {
   );
   const stage = useStagedSandbox(pendingSendSurfaceKey(props.id));
   if (send === null) return null;
-  const environment = sandboxEnvironment(row, {
-    ...UNKNOWN_PENDING_SEND_FACTS,
-    clientReady: client !== null,
-    settingsReady: settings.ready,
-    inFlight: pendingDispatchInFlight(props.id),
-    agentReady: true,
-    modelReady: true,
-  });
-  const stored = pendingSendState(send, "none");
-  // A marked claim shows what main recorded and serves, as legacy shows its own.
-  const facts = Object.hasOwn(send, "landingSource")
-    ? markedPendingSendFacts(props.id, environment, "served")
-    : pendingSandboxSendFacts(props.id, environment);
-  const { view } = transitionPendingSend(
-    stored,
-    sandboxObservation(props.dispatch.blocker ?? "none", environment),
-    facts,
+  const { line, retryable, capacityWaitSummary } = pendingDispatchView(
+    send,
+    props.dispatch,
+    row,
+    { clientReady: client !== null, settingsReady: settings.ready },
   );
-  // The view can run ahead of the stored record, which is what a Retry asks.
-  const retryable =
-    view.canRetry &&
-    transitionPendingSend(
-      stored,
-      "request-dispatch-retry",
-      facts,
-    ).effects.includes("request-dispatch-retry");
-  if (stage !== null && (view.line === "waiting" || view.line === "creating"))
+  if (capacityWaitSummary !== null)
+    return (
+      <div
+        className="flex w-full flex-col gap-2"
+        data-testid="pending-sandbox-send"
+      >
+        <SandboxCapacityWait summary={capacityWaitSummary} />
+        <PendingSendMessage send={send} />
+      </div>
+    );
+  if (stage !== null && (line === "waiting" || line === "creating"))
     return <PendingStagedSendItem send={send} tabId={props.tabId} />;
   let title: ReactNode;
   if (captureNeedsUpdate) title = CAPTURE_HOST_UPDATE_LINE;
-  else if (view.line === "settings")
+  else if (line === "settings")
     title = pendingSettingsTitle(row.row, settings.data);
   else
     title = (
       <PendingDispatchLine
         kind={send.request.kind}
-        line={view.line}
+        line={line}
         row={row.row}
         wakeRefusal={
           stagedWakeRefusalMessage(stage, row.row) ??
@@ -3563,7 +3601,7 @@ function PendingDispatchItem(props: {
         className="flex flex-wrap items-center gap-2 text-ui-xs"
         data-testid="pending-sandbox-dispatch"
       >
-        {STATIONARY_DISPATCH_LINES.has(view.line) ? null : (
+        {STATIONARY_DISPATCH_LINES.has(line) ? null : (
           <AgentSpinningDots
             className={undefined}
             testId={undefined}
@@ -3571,15 +3609,15 @@ function PendingDispatchItem(props: {
           />
         )}
         <span>{title}</span>
-        {view.line === "settings" ? (
+        {line === "settings" ? (
           <PendingDispatchSettingsDetail row={row.row} status={settings.data} />
         ) : null}
-        {view.line === "credits" || view.line === "settings" ? (
+        {line === "credits" || line === "settings" ? (
           <PendingDispatchRemedy
             id={props.dispatch.delivery.sandboxId}
             userId={props.userId}
             row={row.row}
-            failure={view.line}
+            failure={line}
           />
         ) : null}
         {retryable ? (
