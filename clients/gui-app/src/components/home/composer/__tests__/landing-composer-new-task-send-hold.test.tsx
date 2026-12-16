@@ -237,9 +237,13 @@ function reservedTask(): ReservedTask {
   };
 }
 
-/** What the person did in the task's chat while its create was unanswered. */
+/**
+ * What the person did in the task's chat while its create was unanswered:
+ * queued words in the task's record, and the unfinished text this window's
+ * box holds until the answer.
+ */
 function typeInTask(queued: readonly string[], unfinished: string): void {
-  const { reservation, scope, address } = reservedTask();
+  const { reservation, scope } = reservedTask();
   act(() => {
     useInitialChatHandoffStore.getState().attachFollowUps(
       scope,
@@ -251,9 +255,7 @@ function typeInTask(queued: readonly string[], unfinished: string): void {
         clientActionId: `follow-up-action-${String(index)}`,
       })),
     );
-    useComposerDraftStore
-      .getState()
-      .setSnapshot(address, textDoc(unfinished), null);
+    holdPendingTaskText(reservation.epicId, textDoc(unfinished));
   });
 }
 
@@ -536,6 +538,9 @@ describe("a Retry of a create whose answer was lost, pressed unchanged, then the
   it("goes out under new ids with the attempt's content when the lost create is absent, taking the queue and the unfinished text with it", async () => {
     const { lost } = await retryAfterLostAnswer("absent");
     typeInTask(["queued words"], "unfinished words");
+    useComposerDraftStore
+      .getState()
+      .replaceDraft(lost.address, textDoc("other window"), null);
     editComposerContent(textDoc("hello with edits"));
     act(() => {
       draftRuntimeRegistry.flush(DRAFT_ID);
@@ -561,31 +566,20 @@ describe("a Retry of a create whose answer was lost, pressed unchanged, then the
         (entry) => entry.text,
       ),
     ).toEqual(["queued words"]);
+    // The held text moved with the task; the stored row, another window's,
+    // stayed under the old ids and none was written under the new ones.
+    expect(pendingTaskText(moved.reservation.epicId)).toEqual(
+      textDoc("unfinished words"),
+    );
+    expect(pendingTaskText(lost.reservation.epicId)).toBeNull();
+    expect(readComposerDraftSnapshot(lost.address).content).toEqual(
+      textDoc("other window"),
+    );
     expect(
       extractPlainTextFromComposerJSONContent(
         readComposerDraftSnapshot(moved.address).content,
       ),
-    ).toBe("unfinished words");
-    expect(readComposerDraftSnapshot(lost.address).content).not.toEqual(
-      textDoc("unfinished words"),
-    );
-  });
-
-  it("carries what the task's box holds to the new epic id", async () => {
-    const { lost } = await retryAfterLostAnswer("absent");
-    holdPendingTaskText(lost.reservation.epicId, textDoc("typed in the box"));
-    editComposerContent(textDoc("hello with edits"));
-    act(() => {
-      draftRuntimeRegistry.flush(DRAFT_ID);
-    });
-    await advance(NEW_TASK_SEND_HOLD_MS);
-
-    const moved = reservedTask();
-    expect(moved.reservation.epicId).not.toBe(lost.reservation.epicId);
-    expect(pendingTaskText(moved.reservation.epicId)).toEqual(
-      textDoc("typed in the box"),
-    );
-    expect(pendingTaskText(lost.reservation.epicId)).toBeNull();
+    ).toBe("");
   });
 
   it("sends nothing and keeps the edited draft unsent when the lost create exists", async () => {

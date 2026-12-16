@@ -8,7 +8,10 @@ import {
   onTestFinished,
 } from "vitest";
 import { UNTITLED_EPIC_TITLE } from "@/lib/display-title";
-import { readComposerDraftSnapshot } from "@/stores/composer/composer-draft-store";
+import {
+  readComposerDraftSnapshot,
+  useComposerDraftStore,
+} from "@/stores/composer/composer-draft-store";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
 import {
   selectInitialChatHandoff,
@@ -88,7 +91,7 @@ describe("PendingTask's reserved task", () => {
     expect(reservedIds().tabId).not.toBe(first.tabId);
   });
 
-  it("releases the reservation and the canvas record when the send fails, handing back what was typed in the task", () => {
+  it("releases the reservation and the canvas record when the send fails, handing back what this window typed in the task", () => {
     const content = text("hello");
     expect(pending.begin(beginInput(content))).toBe(true);
     const ids = reservedIds();
@@ -224,6 +227,164 @@ describe("PendingTask's reserved task", () => {
 
     expect(readAtAdoption).toEqual([text("typed in the box")]);
     expect(pendingTaskText(ids.epicId)).toBeNull();
+  });
+
+  describe("a stored chat draft, as another window left it", () => {
+    function storeRow(epicId: string, chatId: string, value: string): void {
+      useComposerDraftStore
+        .getState()
+        .replaceDraft({ epicId, chatId }, text(value), null);
+    }
+
+    function failedSend(): { epicId: string; chatId: string } {
+      const content = text("hello");
+      expect(pending.begin(beginInput(content))).toBe(true);
+      return reservedIds();
+    }
+
+    it("is left as it was, and none of it reaches the landing draft, when a Send fails with nothing held", () => {
+      const ids = failedSend();
+      storeRow(ids.epicId, ids.chatId, "other window");
+      const draftAttempt = sendingAttempt(draftId, text("hello"));
+      pending.attach(draftAttempt, HOST_ID);
+
+      pending.finish(draftAttempt);
+
+      expect(restored).toEqual([]);
+      expect(
+        readComposerDraftSnapshot({ epicId: ids.epicId, chatId: ids.chatId })
+          .content,
+      ).toEqual(text("other window"));
+    });
+
+    it("is left as it was when a failed Send hands back the held text, and only the held text returns", () => {
+      const ids = failedSend();
+      storeRow(ids.epicId, ids.chatId, "other window");
+      holdPendingTaskText(ids.epicId, text("held here"));
+      const draftAttempt = sendingAttempt(draftId, text("hello"));
+      pending.attach(draftAttempt, HOST_ID);
+
+      pending.finish(draftAttempt);
+
+      expect(restored).toEqual([[...(text("held here").content ?? [])]]);
+      expect(
+        readComposerDraftSnapshot({ epicId: ids.epicId, chatId: ids.chatId })
+          .content,
+      ).toEqual(text("other window"));
+    });
+
+    it("keeps its blocks above the held text, which the answer appends", () => {
+      const content = text("hello");
+      expect(pending.begin(beginInput(content))).toBe(true);
+      const ids = reservedIds();
+      storeRow(ids.epicId, ids.chatId, "B");
+      holdPendingTaskText(ids.epicId, text("A"));
+      const draftAttempt = sendingAttempt(draftId, content);
+      pending.attach(draftAttempt, HOST_ID);
+      const landed = pending.landed(draftAttempt);
+      if (landed === null) throw new Error("expected the reserved tab");
+      useEpicCanvasStore.getState().adoptReservedEpicTab(landed.tab);
+
+      pending.settleLanded();
+
+      expect(
+        readComposerDraftSnapshot({ epicId: ids.epicId, chatId: ids.chatId })
+          .content,
+      ).toEqual({
+        type: "doc",
+        content: [...(text("B").content ?? []), ...(text("A").content ?? [])],
+      });
+    });
+  });
+
+  describe("input that holds no sendable text", () => {
+    const blank: { what: string; doc: JsonContent }[] = [
+      { what: "whitespace", doc: text("   ") },
+      {
+        what: "two empty paragraphs",
+        doc: {
+          type: "doc",
+          content: [{ type: "paragraph" }, { type: "paragraph" }],
+        },
+      },
+      {
+        what: "a hard break",
+        doc: {
+          type: "doc",
+          content: [{ type: "paragraph", content: [{ type: "hardBreak" }] }],
+        },
+      },
+    ];
+
+    it.each(blank)(
+      "goes back to the landing draft when the Send fails: $what",
+      ({ doc }) => {
+        expect(pending.begin(beginInput(text("hello")))).toBe(true);
+        holdPendingTaskText(reservedIds().epicId, doc);
+
+        pending.edit();
+
+        expect(restored).toEqual([doc.content]);
+      },
+    );
+
+    it.each(blank)(
+      "is appended to the chat's draft at the answer: $what",
+      ({ doc }) => {
+        const content = text("hello");
+        expect(pending.begin(beginInput(content))).toBe(true);
+        const ids = reservedIds();
+        holdPendingTaskText(ids.epicId, doc);
+        const draftAttempt = sendingAttempt(draftId, content);
+        pending.attach(draftAttempt, HOST_ID);
+        const landed = pending.landed(draftAttempt);
+        if (landed === null) throw new Error("expected the reserved tab");
+        useEpicCanvasStore.getState().adoptReservedEpicTab(landed.tab);
+
+        pending.settleLanded();
+
+        expect(
+          readComposerDraftSnapshot({ epicId: ids.epicId, chatId: ids.chatId })
+            .content.content,
+        ).toEqual(doc.content);
+      },
+    );
+
+    const emptyBox: JsonContent = {
+      type: "doc",
+      content: [{ type: "paragraph" }],
+    };
+
+    it("adds nothing for an empty box when the Send fails", () => {
+      expect(pending.begin(beginInput(text("hello")))).toBe(true);
+      holdPendingTaskText(reservedIds().epicId, emptyBox);
+
+      pending.edit();
+
+      expect(restored).toEqual([]);
+    });
+
+    it("adds nothing for an empty box at the answer", () => {
+      const content = text("hello");
+      expect(pending.begin(beginInput(content))).toBe(true);
+      const ids = reservedIds();
+      holdPendingTaskText(ids.epicId, emptyBox);
+      const draftAttempt = sendingAttempt(draftId, content);
+      pending.attach(draftAttempt, HOST_ID);
+      const landed = pending.landed(draftAttempt);
+      if (landed === null) throw new Error("expected the reserved tab");
+      useEpicCanvasStore.getState().adoptReservedEpicTab(landed.tab);
+
+      pending.settleLanded();
+
+      expect(
+        readComposerDraftSnapshot({ epicId: ids.epicId, chatId: ids.chatId })
+          .content,
+      ).toEqual(
+        readComposerDraftSnapshot({ epicId: "never-typed", chatId: "none" })
+          .content,
+      );
+    });
   });
 
   it("empties the held text when the reservations are cleared", () => {

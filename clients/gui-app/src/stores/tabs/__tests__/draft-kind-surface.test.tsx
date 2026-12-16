@@ -1,11 +1,12 @@
 import { act, cleanup, render, screen } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { draftTabModule } from "@/stores/tabs/kinds/draft";
+import { preloadEpicSurface } from "@/stores/tabs/kinds/epic";
 import type { HeaderTab } from "@/stores/tabs/types";
 
-// The task surface's code, loaded when the test says.
+// The task surface's code, which stays unloaded or fails to load.
 const epicSurfaceLoad = vi.hoisted(() => ({
-  release: null as (() => void) | null,
+  settle: null as ((failed: boolean) => void) | null,
 }));
 vi.mock("@/stores/tabs/kinds/epic", async (importOriginal) => {
   const actual =
@@ -13,8 +14,11 @@ vi.mock("@/stores/tabs/kinds/epic", async (importOriginal) => {
   return {
     ...actual,
     preloadEpicSurface: () =>
-      new Promise<void>((resolve) => {
-        epicSurfaceLoad.release = resolve;
+      new Promise<void>((resolve, reject) => {
+        epicSurfaceLoad.settle = (failed) => {
+          if (failed) reject(new Error("chunk missing"));
+          else resolve();
+        };
       }),
   };
 });
@@ -42,18 +46,22 @@ describe("a Start Page's surface", () => {
     cleanup();
   });
 
-  it("draws nothing until the task surface's code is loaded too, then draws", async () => {
+  it("draws while the task surface's code is still loading", async () => {
     render(draftTabModule.descriptor.surface.render(DRAFT_TAB));
-    await vi.waitFor(() => {
-      expect(epicSurfaceLoad.release).not.toBeNull();
-    });
-    expect(screen.queryByTestId("draft-surface")).toBeNull();
-
-    await act(async () => {
-      epicSurfaceLoad.release?.();
-      await Promise.resolve();
-    });
 
     expect(await screen.findByTestId("draft-surface")).toBeTruthy();
+  });
+
+  it("draws and stays drawn when the task surface's code fails to load", async () => {
+    render(draftTabModule.descriptor.surface.render(DRAFT_TAB));
+    expect(await screen.findByTestId("draft-surface")).toBeTruthy();
+
+    await act(async () => {
+      const load = preloadEpicSurface();
+      epicSurfaceLoad.settle?.(true);
+      await load.catch(() => undefined);
+    });
+
+    expect(screen.getByTestId("draft-surface")).toBeTruthy();
   });
 });

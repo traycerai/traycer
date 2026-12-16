@@ -16,6 +16,10 @@ import type {
 } from "@/stores/epics/open-epic/store";
 import type { ArtifactProjection } from "@/stores/epics/open-epic/types";
 import { openStoreForTestAtHost } from "@/stores/epics/open-epic/test-support/open-store-for-test";
+import { setDesktopEpicOwnershipBridge } from "@/lib/windows/desktop-epic-ownership";
+import { createDesktopWindowsBridgeForTests } from "@/lib/windows/test-support/desktop-windows-bridge";
+import type { DesktopPerWindowStatePatch } from "@/lib/windows/types";
+import { preloadEpicSurface } from "@/stores/tabs/kinds/epic";
 import { fixtureTreeSlice } from "./chat-tree-fixture-session";
 
 /**
@@ -24,19 +28,30 @@ import { fixtureTreeSlice } from "./chat-tree-fixture-session";
  *
  * - `acknowledge()` answers the held `epic.create`. The host registers the
  *   task's session with no snapshot yet just before it answers, as a host that
- *   opened the task would, and the app's session controller adopts that warm
- *   handle when the answer places the tab;
+ *   opened the task would;
+ * - `grantOwnership()` answers the desktop ownership claim the placed tab
+ *   sends to the main process. Until then the app's session controller
+ *   acquires nothing, and once it is granted it adopts the warm handle;
  * - `deliverSnapshot()` delivers the first snapshot: the bot the create named,
  *   and no artifacts, or with `&artifact=1` one spec, `SNAPSHOT_ARTIFACT_ID`.
  *
- * Nothing else about the task is answered, so until the ack the tab has no
+ * Nothing else about the task is answered, so until the grant the tab has no
  * session handle.
  */
 export interface NewTaskRealScreenApi {
   /** The ids the held `epic.create` named, once it reached the host. */
   readonly created: () => { epicId: string; chatId: string } | null;
   readonly acknowledge: () => void;
+  /** Whether the held `epic.create` has been answered. */
+  readonly answered: () => boolean;
+  readonly grantOwnership: () => void;
   readonly deliverSnapshot: () => void;
+  /**
+   * Resolves once the task surface's code is here, as it is on a Start Page
+   * that has been open a moment. A Send before then keeps the draft until it
+   * is (`TopLevelTabHost`).
+   */
+  readonly taskSurfaceLoaded: () => Promise<void>;
 }
 
 declare global {
@@ -75,6 +90,21 @@ export function installNewTaskRealScreen(input: {
   readonly createHandler: MockMethodHandler<HostRpcRegistry, "epic.create">;
 } {
   const acknowledged = Promise.withResolvers<void>();
+  const granted = Promise.withResolvers<void>();
+  let answered = false;
+  // On desktop the controller acquires a tab's session only once the main
+  // process grants the window its claim; the spec holds that grant.
+  setDesktopEpicOwnershipBridge(
+    createDesktopWindowsBridgeForTests(
+      {
+        claims: [],
+        releases: [],
+        focusRequests: [],
+        perWindowUpdates: [] as DesktopPerWindowStatePatch[],
+      },
+      () => granted.promise.then(() => ({ ok: true as const })),
+    ),
+  );
   let created: { epicId: string; chatId: string } | null = null;
   let session: {
     readonly handle: OpenEpicStoreHandle;
@@ -119,6 +149,11 @@ export function installNewTaskRealScreen(input: {
     acknowledge: () => {
       acknowledged.resolve();
     },
+    answered: () => answered,
+    grantOwnership: () => {
+      granted.resolve();
+    },
+    taskSurfaceLoaded: preloadEpicSurface,
     deliverSnapshot: () => {
       const { epicId, chatId } = requireCreated();
       if (session === null) throw new Error("the session is not open");
@@ -204,6 +239,7 @@ export function installNewTaskRealScreen(input: {
       created = { epicId: request.epic.id, chatId: request.chat.chatId };
       await acknowledged.promise;
       openSession(request.epic.id);
+      answered = true;
       return { roomInfo: null, task: null, initialTurnStarted: false };
     },
   };

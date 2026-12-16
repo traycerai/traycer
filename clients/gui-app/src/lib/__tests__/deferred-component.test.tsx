@@ -257,6 +257,57 @@ describe("deferredComponent", () => {
       expect(controlled.load).toHaveBeenCalledTimes(1);
     });
 
+    it("starts a new load on the next call after one failed, and a fresh mount draws once it resolves", async () => {
+      const failure = new Error("chunk missing");
+      const load = vi
+        .fn<() => Promise<typeof Hello>>()
+        .mockRejectedValueOnce(failure)
+        .mockResolvedValueOnce(Hello);
+      const { Component, preload } = deferredComponent(load);
+      await expect(preload()).rejects.toBe(failure);
+      expect(load).toHaveBeenCalledTimes(1);
+
+      await act(async () => {
+        await preload();
+      });
+
+      expect(load).toHaveBeenCalledTimes(2);
+      render(
+        <Boundary>
+          <Component name="Ada" />
+        </Boundary>,
+      );
+      expect(screen.getByText("Hello Ada")).toBeTruthy();
+      await expect(preload()).resolves.toBeUndefined();
+      expect(load).toHaveBeenCalledTimes(2);
+    });
+
+    it("starts a new load on the next call after one timed out in a built app", async () => {
+      vi.stubEnv("DEV", false);
+      vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+      const load = vi
+        .fn<() => Promise<typeof Hello>>()
+        .mockReturnValueOnce(new Promise(() => undefined))
+        .mockResolvedValueOnce(Hello);
+      const { Component, preload } = deferredComponent(load);
+      const timedOut = preload();
+      const outcome = expect(timedOut).rejects.toThrow(/10000 ms/);
+      await vi.advanceTimersByTimeAsync(10_000);
+      await outcome;
+
+      await act(async () => {
+        await preload();
+      });
+
+      expect(load).toHaveBeenCalledTimes(2);
+      render(
+        <Boundary>
+          <Component name="Ada" />
+        </Boundary>,
+      );
+      expect(screen.getByText("Hello Ada")).toBeTruthy();
+    });
+
     it("loads once for a component mounted under StrictMode, then draws it", async () => {
       const controlled = controlledLoad();
       const { Component, preload } = deferredComponent(controlled.load);

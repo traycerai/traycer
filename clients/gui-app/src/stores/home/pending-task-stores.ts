@@ -5,12 +5,16 @@ import {
   useInitialChatHandoffStore,
   withdrawInitialChatHandoff,
 } from "@/stores/epics/initial-chat-handoff-store";
-import { useComposerDraftStore } from "@/stores/composer/composer-draft-store";
+import {
+  readComposerDraftSnapshot,
+  useComposerDraftStore,
+} from "@/stores/composer/composer-draft-store";
 import {
   prepareGuardedEpicTab,
   useEpicCanvasStore,
 } from "@/stores/epics/canvas/store";
-import { contentIsSubmittable } from "@/lib/composer/composer-content";
+import { contentHasInput } from "@/lib/composer/composer-content";
+import { appendBlocks } from "@/components/chat/quote/append-quote-to-draft";
 import { plainTextParagraphs } from "@/lib/composer/plain-text-paragraphs";
 import type { ReservedTask, TaskReservationStores } from "./pending-task";
 
@@ -29,17 +33,9 @@ function queuedFollowUps(task: ReservedTask) {
     : [];
 }
 
-function addressOf(task: ReservedTask) {
-  return { epicId: task.ids.epicId, chatId: task.ids.chatId };
-}
-
-/**
- * The unfinished text of the task's message box, which the box keeps only in
- * the Send's memory while the create is out (`holdPendingTaskText`).
- */
-function typedParagraphs(held: JsonContent | null): JsonContent[] {
-  if (held === null || !contentIsSubmittable(held)) return [];
-  return held.content ?? [];
+/** What this window's box held, as blocks; a stored draft is never read. */
+function heldBlocks(held: JsonContent | null): JsonContent[] {
+  return held !== null && contentHasInput(held) ? (held.content ?? []) : [];
 }
 
 /** Withdraws the record of a task that does not exist, and its names' marks. */
@@ -80,7 +76,7 @@ export const pendingTaskStores: TaskReservationStores = {
           );
       if (!taskMayExist) forgetTask(task);
     } finally {
-      paragraphs.push(...typedParagraphs(held));
+      paragraphs.push(...heldBlocks(held));
     }
     return paragraphs;
   },
@@ -98,10 +94,15 @@ export const pendingTaskStores: TaskReservationStores = {
     forgetTask(task);
   },
   keepTyped: (task, typed) => {
-    if (contentIsSubmittable(typed))
-      useComposerDraftStore
-        .getState()
-        .replaceDraft(addressOf(task), typed, null);
+    const blocks = heldBlocks(typed);
+    if (blocks.length === 0) return;
+    // Below whatever the chat's draft holds: another window may have written
+    // it, and this window owns only what its box held.
+    const address = { epicId: task.ids.epicId, chatId: task.ids.chatId };
+    const prior = readComposerDraftSnapshot(address).content;
+    useComposerDraftStore
+      .getState()
+      .replaceDraft(address, appendBlocks(prior, blocks), null);
   },
   retireOpening: retireNewTaskOpening,
   isTabOpen: (tabId) =>
