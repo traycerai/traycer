@@ -2,7 +2,7 @@
  * Quote-to-chat payloads for the PR full view.
  *
  * The view is read-only, so the ONE thing it can do that GitHub
- * cannot is hand a fact to the agent that wrote the branch. Every quotable
+ * cannot is hand a fact to a bot of the task. Every quotable
  * surface therefore produces a structured block - a provenance header line
  * plus the body - rather than bare selected text, so the receiving agent knows
  * which PR and which kind of finding it is looking at without being told.
@@ -20,10 +20,7 @@ import type {
   PrDetailCore,
   PrReviewThread,
 } from "@traycer/protocol/host/pr-schemas";
-import {
-  appendQuoteToDraft,
-  buildQuoteBlockquote,
-} from "@/components/chat/quote/append-quote-to-draft";
+import { buildQuoteBlockquote } from "@/components/chat/quote/append-quote-to-draft";
 import {
   formatPrActorName,
   formatPrCheckStatusLabel,
@@ -33,13 +30,13 @@ import { prReviewThreadAnchor } from "./pr-conversation";
 import { formatPrCheckName } from "./pr-check-groups";
 
 /**
- * A chat a quote can be sent to. `id` is the composer draft
- * key (`taskId`), which is what `appendQuoteToDraft` writes against.
+ * What one kind of quote button in the view does: quotes a fact into the
+ * message box of the recipient it names. `null` where the task has no
+ * recipient.
  */
-export interface PrQuoteTarget {
-  readonly id: string;
-  readonly title: string;
-  readonly updatedAt: number;
+export interface PrQuoteTo<Fact> {
+  readonly recipientTitle: string;
+  readonly quote: (fact: Fact) => void;
 }
 
 /** `owner/repo#number` - the provenance every payload leads with. */
@@ -164,17 +161,4 @@ export function buildPrDescriptionQuote(core: PrDetailCore): JsonContent {
     text: quoteText([`PR ${formatPrSlug(core)} · description`], core.body),
     fenceLanguage: null,
   });
-}
-
-/**
- * Sends a built payload to a target's composer draft. Thin on purpose: the
- * draft store, focus behaviour and node shape are all the chat quote feature's,
- * so a PR quote and a transcript quote can never drift apart.
- */
-export function sendPrQuoteToTarget(
-  epicId: string,
-  target: PrQuoteTarget,
-  node: JsonContent,
-): void {
-  appendQuoteToDraft({ epicId, chatId: target.id }, node);
 }

@@ -80,6 +80,12 @@ interface Allowed {
 
 const ALLOWED: readonly Allowed[] = [
   {
+    file: "gui-app/src/components/settings/skill-store/skill-list-tab.tsx",
+    text: "This environment has its own version. Traycer's updates wait for approval.",
+    closedBy:
+      "the owner approved the Skills page from its prototype (2026-12-17): a built-in an environment changed reads Customized, with this tooltip",
+  },
+  {
     file: "gui-app/src/components/settings/skill-store/skill-dialog-words.ts",
     text: "This environment has its own version. Traycer's updates wait for approval.",
     closedBy:
@@ -153,6 +159,24 @@ const ALLOWED: readonly Allowed[] = [
     text: "Environments",
     closedBy:
       "the task list groups tasks by environment; the owner ruled the switcher is named Environments (2026-11-30)",
+  },
+  {
+    file: "gui-app/src/components/settings/skill-store/skills-picker.tsx",
+    text: "Search environments, tasks and bots",
+    closedBy:
+      "the owner ruled that the Skills picker searches environments, tasks and bots at once, with a filter named Environments (2026-12-16, 0e87ce10)",
+  },
+  {
+    file: "gui-app/src/components/settings/skill-store/skills-picker.tsx",
+    text: "Environments",
+    closedBy:
+      "the owner ruled that the Skills picker searches environments, tasks and bots at once, with a filter named Environments (2026-12-16, 0e87ce10)",
+  },
+  {
+    file: "gui-app/src/components/settings/skill-store/skills-sidebar-count.tsx",
+    text: "Changes waiting for you to decide, in every environment.",
+    closedBy:
+      "the owner approved the Skills page with this tooltip on the sidebar entry's count (2026-12-16, 3b87f2c3)",
   },
 ];
 

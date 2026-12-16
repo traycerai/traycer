@@ -388,7 +388,6 @@ export function ToolSegment(props: ToolSegmentProps) {
     return (
       <SkillChangeCard
         change={props.skillChange}
-        at={props.startedAt}
         findUnitId={props.headerFindUnitId}
       />
     );

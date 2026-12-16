@@ -1,3 +1,4 @@
+import { useTaskAwaitingFirstSession } from "@/stores/epics/use-new-task-handoff";
 import { useNewTerminalPickerDisabled } from "./use-new-terminal-picker-disabled";
 import { useColumnOverlayPlacement } from "@/components/layout/column-edge-context";
 /**
@@ -51,10 +52,13 @@ interface NewTerminalPickerProps {
 
 export function NewTerminalPicker(props: NewTerminalPickerProps) {
   const placement = useColumnOverlayPlacement("row");
+  const opening = useTaskAwaitingFirstSession(props.epicId);
   const { epicId, onLaunched, tabId } = props;
   const surfaceKey = useTabSurfaceKey("new-terminal", tabId);
   const { disabled, readDisabled } = useNewTerminalPickerDisabled(tabId);
-  const isOpen = usePanelHeaderMenuOpen(tabId, "terminals", "create");
+  const awaitingSession = opening && !disabled;
+  const menuOpen = usePanelHeaderMenuOpen(tabId, "terminals", "create");
+  const isOpen = menuOpen && !opening;
   const setMenuOpen = usePanelHeaderMenuStore((state) => state.setMenuOpen);
   const setIsOpen = useCallback(
     (open: boolean) => setMenuOpen(tabId, "terminals", "create", open),
@@ -79,9 +83,9 @@ export function NewTerminalPicker(props: NewTerminalPickerProps) {
       // the explicit-row reset and double-launch latch that used to be reset
       // here now start fresh with the body itself.
       if (!open) dismissNewTerminalSandboxStage(surfaceKey);
-      setIsOpen(open && !readDisabled());
+      setIsOpen(open && !opening && !readDisabled());
     },
-    [readDisabled, setIsOpen, surfaceKey],
+    [opening, readDisabled, setIsOpen, surfaceKey],
   );
 
   const handleLaunch = useCallback(
@@ -108,7 +112,8 @@ export function NewTerminalPicker(props: NewTerminalPickerProps) {
           type="button"
           variant="muted"
           size="icon-sm"
-          disabled={disabled}
+          disabled={opening || disabled}
+          retainEnabledAppearance={awaitingSession}
           aria-label="New terminal"
           data-testid="epic-terminals-panel-add"
         >

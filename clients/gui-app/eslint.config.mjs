@@ -3181,6 +3181,7 @@ export default tseslint.config(
       "src/components/resources/resource-monitor-popover.tsx",
       "src/components/settings/panels/appearance-settings-panel.tsx",
       "src/components/simulator-tile/simulator-surface.tsx",
+      "src/components/task-bots/bot-tab-state-mark.tsx",
       "src/components/ui/hover-card.tsx",
       "src/components/ui/shimmer.tsx",
       "src/components/ui/start-truncated-text.tsx",

@@ -5,8 +5,6 @@ import { TaskChatMark } from "@/components/task-bots/task-chat-mark-icon";
 import { ConfirmDestructiveDialog } from "@/components/ui/confirm-destructive-dialog";
 import {
   botHasBotBelow,
-  keepsBot,
-  LAST_BOT_REASON,
   NESTED_BOT_REASON,
 } from "@/lib/task-bots/bot-delete-guard";
 import { useOpenEpicHandle } from "@/providers/use-open-epic-handle";
@@ -14,7 +12,6 @@ import {
   beginBotLeaving,
   endBotLeaving,
   endBotLeavingWhenShown,
-  leavingBotIds,
 } from "@/stores/task-bots/bot-leaving-store";
 import type { BotGroupMember } from "@/components/task-bots/task-panel/task-bots-model";
 import { useActiveBotGroup } from "@/components/task-bots/task-panel/use-task-bots";
@@ -59,8 +56,6 @@ export function ArchiveBotDialog(props: {
   readonly epicId: string;
   readonly bot: ChatProjection;
   readonly hostId: string;
-  /** A task's last bot is never archived. */
-  readonly last: boolean;
   readonly onOpenChange: (open: boolean) => void;
   readonly onArchived: () => void;
   /** The button that opened the confirmation, which closing returns focus to. */
@@ -95,11 +90,6 @@ export function ArchiveBotDialog(props: {
     working.has(entry.id),
   );
   const handle = useOpenEpicHandle();
-  // The task keeps another bot, by the rule every delete keeps, asked again
-  // when the archive starts and before the bot itself goes: a bot that is
-  // being deleted or archived is not one the task keeps.
-  const keepsAnotherBot = (): boolean =>
-    keepsBot(handle.store.getState(), [bot.id], leavingBotIds(epicId));
   const recordClient = useEpicRecordMutationClient();
   const archiveChats = useEpicArchiveChats();
   const hostOf = (entry: BotGroupMember): string => entry.hostId ?? hostId;
@@ -167,7 +157,6 @@ export function ArchiveBotDialog(props: {
           botName,
         );
       }
-      if (!keepsAnotherBot()) return lastBot(botName);
       if ((await archiveStep([self])) > 0) {
         return failed(`Couldn't archive ${botName}.`, botName);
       }
@@ -193,8 +182,8 @@ export function ArchiveBotDialog(props: {
           reason: `${NESTED_BOT_REASON} ${botName} stays.`,
         };
       }
-      if (!keepsAnotherBot()) return lastBot(botName);
-      // This bot is leaving from here on, so no other bot counts on it.
+      // This bot is leaving from here on, so no other delete or archive of
+      // it starts meanwhile.
       if (!beginBotLeaving(epicId, bot.id, "archive")) {
         return {
           kind: "failed",
@@ -236,7 +225,7 @@ export function ArchiveBotDialog(props: {
       cascadeSummary={null}
       actionLabel={busy.length > 0 ? "Stop & archive" : "Archive"}
       isPending={archive.isPending}
-      blockedReason={props.last ? LAST_BOT_REASON : null}
+      blockedReason={null}
       onConfirm={() => {
         archive.mutate();
       }}
@@ -347,10 +336,6 @@ function groupSentence(
 
 function countOf(n: number, noun: string): string {
   return `${String(n)} ${noun}${n === 1 ? "" : "s"}`;
-}
-
-function lastBot(botName: string): ArchiveBotResult {
-  return { kind: "failed", reason: `${LAST_BOT_REASON} ${botName} stays.` };
 }
 
 function failed(what: string, botName: string): ArchiveBotResult {

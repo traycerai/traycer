@@ -31,6 +31,7 @@ import { useBuiltInFollowingAction } from "./use-built-in-following-action";
 
 export function BuiltInFollowingDialog(props: {
   readonly environmentId: string;
+  readonly builtInId: string;
   readonly name: string;
   /** The description the app ships it with. */
   readonly description: string;
@@ -45,7 +46,11 @@ export function BuiltInFollowingDialog(props: {
   const read = useHostQuery({
     client: props.client,
     method: "environment.builtInSkills.read",
-    params: { environmentId: props.environmentId, name: props.name },
+    params: {
+      environmentId: props.environmentId,
+      name: props.name,
+      id: props.builtInId,
+    },
     cacheKeyIdentity: undefined,
     options: { enabled: props.client !== null },
   });
@@ -113,7 +118,7 @@ export function BuiltInFollowingDialog(props: {
       onRemove={(base, done) =>
         action.mutate({ kind: "remove", base, onFailed: () => done(false) })
       }
-      onReset={null}
+      reset={null}
     />
   );
 }

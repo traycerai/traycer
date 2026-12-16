@@ -1,35 +1,23 @@
 import "../../../../../__tests__/test-browser-apis";
-import { useState, type ReactNode } from "react";
-import { render, screen, waitFor, within } from "@testing-library/react";
+import { screen, waitFor, within } from "@testing-library/react";
 import userEvent, { type UserEvent } from "@testing-library/user-event";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { Toaster } from "sonner";
 import {
-  ConfigurationSourceContext,
-  type ConfigurationSource,
-} from "@/components/settings/environment/configuration-source";
-import { SkillsSettingsPanel } from "@/components/settings/panels/providers-settings-panel";
-import {
-  mountTeamPage,
-  personalPoolSource,
-  poolSource,
-} from "@/components/settings/environment/__tests__/team-configuration-test-support";
-import { teamEnvironments } from "@/components/settings/environment/__tests__/mcp-skills-test-support";
-import { useAuthStore } from "@/stores/auth/auth-store";
-import {
-  SIGNED_IN_USER,
+  ACME_PLACE,
+  PERSONAL_PLACE,
   SkillStoreShell,
   WHOLE_ENVIRONMENT,
   answered,
   deletedSkill,
+  environmentRow,
   findListRow,
   historyVersion,
-  levelPill,
   listedSkill,
   lockOf,
   minutesAgo,
   mountSkillsPage,
   noticeIsShown,
+  pickInPicker,
   searchBoxText,
   unmountSkillsPage,
   waitingChange,
@@ -98,7 +86,6 @@ function notesHistory(): SkillStoreShell {
         description: null,
         places: [WHOLE_ENVIRONMENT],
         changedAt: minutesAgo(10),
-        usedInstead: null,
       },
     }),
   ];
@@ -261,7 +248,6 @@ describe("an offline restore of a loaded version", () => {
           description: null,
           places: [WHOLE_ENVIRONMENT],
           changedAt: minutesAgo(10),
-          usedInstead: null,
         },
       }),
     ];
@@ -389,92 +375,26 @@ function skillAt(
       description,
       places,
       changedAt: minutesAgo(10),
-      usedInstead: null,
     },
   });
 }
 
-/** The list top to bottom: a group's heading as its text, a row as its skill's name. */
-function drawnOrder(names: readonly string[]): string[] {
-  return Array.from(screen.getByLabelText("Skills").children).map((child) => {
-    if (child.tagName !== "BUTTON") return child.textContent;
-    const name = names.find((candidate) =>
-      child.textContent.startsWith(candidate),
-    );
-    if (name === undefined)
-      throw new Error(`unexpected row: ${child.textContent}`);
-    return name;
-  });
-}
-
-describe("search inside Bots", () => {
-  it("keeps a skill under every bot it belongs to, drops an empty group, and leaves the counts", async () => {
-    const shell = new SkillStoreShell();
-    const names = ["field-notes", "atlas-only", "quill-notes"];
-    shell.skills = [
-      skillAt(
-        "field-notes",
-        [BOT("Atlas", "chat-atlas"), BOT("Scribe", "chat-scribe")],
-        "Shared across bots",
-      ),
-      skillAt("atlas-only", [BOT("Atlas", "chat-atlas")], "Atlas ledger"),
-      skillAt("quill-notes", [BOT("Quill", "chat-quill")], "Quill ledger"),
-    ];
-    mountSkillsPage(shell, "team", "admin");
-    const user = userEvent.setup();
-    await findListRow("field-notes");
-
-    expect(levelPill("All", 3).getAttribute("aria-pressed")).toBe("true");
-    expect(levelPill("Bots", 3)).toBeTruthy();
-    expect(levelPill("Tasks", 0)).toBeTruthy();
-
-    await user.click(levelPill("Bots", 3));
-    await user.type(
-      screen.getByRole("searchbox", { name: "Search skills" }),
-      "shared",
-    );
-
-    expect(drawnOrder(names)).toEqual([
-      "Atlas",
-      "field-notes",
-      "Scribe",
-      "field-notes",
-    ]);
-    expect(levelPill("All", 3)).toBeTruthy();
-    expect(levelPill("Bots", 3)).toBeTruthy();
-    expect(levelPill("Tasks", 0)).toBeTruthy();
-
-    await user.click(levelPill("All", 3));
-
-    expect(drawnOrder(names)).toEqual(["field-notes"]);
-    expect(levelPill("Bots", 3)).toBeTruthy();
-  });
-});
-
-describe("the search and the level", () => {
-  function twoSkills(): SkillStoreShell {
+describe("the search", () => {
+  it("is kept through Deleted", async () => {
     const shell = new SkillStoreShell();
     shell.skills = [
       skillAt("notes", [WHOLE_ENVIRONMENT], "Team notes"),
       skillAt("scribe-skill", [BOT("Scribe", "chat-scribe")], "For Scribe"),
     ];
     shell.deleted = [deletedSkill({ skillId: "retired" })];
-    return shell;
-  }
-
-  it("keeps both through Deleted", async () => {
-    mountSkillsPage(twoSkills(), "team", "admin");
+    mountSkillsPage(shell, "team", "admin");
     const user = userEvent.setup();
     await findListRow("notes");
     await user.type(
       screen.getByRole("searchbox", { name: "Search skills" }),
       "scribe",
     );
-    await user.click(levelPill("Bots", 1));
-    expect(drawnOrder(["notes", "scribe-skill"])).toEqual([
-      "Scribe",
-      "scribe-skill",
-    ]);
+    expect(screen.queryByRole("button", { name: /^notes/ })).toBeNull();
 
     await user.click(screen.getByRole("tab", { name: /^Deleted/ }));
     expect(await screen.findByText("retired")).toBeTruthy();
@@ -482,64 +402,31 @@ describe("the search and the level", () => {
     await user.click(screen.getByRole("tab", { name: /^Skills/ }));
 
     expect(searchBoxText()).toBe("scribe");
-    expect(levelPill("Bots", 1).getAttribute("aria-pressed")).toBe("true");
-    expect(drawnOrder(["notes", "scribe-skill"])).toEqual([
-      "Scribe",
-      "scribe-skill",
-    ]);
+    expect(await findListRow("scribe-skill")).toBeTruthy();
+    expect(screen.queryByRole("button", { name: /^notes/ })).toBeNull();
   });
 
-  it("clears both when the configuration changes", async () => {
-    const shell = twoSkills();
-    const harness = mountTeamPage(poolSource("admin"), {
-      "environment.list": () => teamEnvironments,
-    });
-    vi.spyOn(harness.auth, "skillsRequest").mockImplementation(shell.request);
-    useAuthStore.setState({
-      status: "signed-in",
-      profile: {
-        userId: SIGNED_IN_USER,
-        userName: "Me",
-        email: "me@example.test",
-      },
-      contextMetadata: { userId: SIGNED_IN_USER, username: "me" },
-    });
-    function Page(): ReactNode {
-      const [source, setSource] = useState<ConfigurationSource>(
-        poolSource("admin"),
-      );
-      return (
-        <ConfigurationSourceContext.Provider value={source}>
-          <button type="button" onClick={() => setSource(personalPoolSource())}>
-            Switch configuration
-          </button>
-          <SkillsSettingsPanel />
-        </ConfigurationSourceContext.Provider>
-      );
-    }
-    const { Wrapper } = harness;
-    render(
-      <Wrapper>
-        <Page />
-        <Toaster />
-      </Wrapper>,
-    );
+  it("clears when the page moves to another environment", async () => {
+    const shell = new SkillStoreShell();
+    shell.skills = [
+      skillAt("notes", [WHOLE_ENVIRONMENT], "Team notes"),
+      skillAt("scribe-skill", [BOT("Scribe", "chat-scribe")], "For Scribe"),
+    ];
+    shell.places = [environmentRow(PERSONAL_PLACE), environmentRow(ACME_PLACE)];
+    mountSkillsPage(shell, "team", "admin");
+    shell.environmentId = null;
     const user = userEvent.setup();
     await findListRow("notes");
     await user.type(
       screen.getByRole("searchbox", { name: "Search skills" }),
       "no such skill",
     );
-    await user.click(levelPill("Bots", 1));
     expect(screen.getByText("No skills match.")).toBeTruthy();
 
-    await user.click(
-      screen.getByRole("button", { name: "Switch configuration" }),
-    );
+    await pickInPicker(user, "Acme", "Personal");
 
     expect(await findListRow("notes")).toBeTruthy();
     expect(searchBoxText()).toBe("");
-    expect(levelPill("All", 2).getAttribute("aria-pressed")).toBe("true");
   });
 });
 
@@ -560,7 +447,6 @@ function restoringProposal(fields: Partial<ListedSkill>): SkillStoreShell {
         description: null,
         places: [WHOLE_ENVIRONMENT],
         changedAt: minutesAgo(10),
-        usedInstead: null,
       },
       waiting: [waitingChange({ version: "w-back", name: "notes" })],
       ...fields,
@@ -638,7 +524,6 @@ describe("Accepting restores this skill", () => {
           description: null,
           places: [WHOLE_ENVIRONMENT],
           changedAt: minutesAgo(10),
-          usedInstead: null,
         },
         waiting: [waitingChange({ version: "w-back", name: "notes" })],
       }),
@@ -671,7 +556,6 @@ describe("Accepting restores this skill", () => {
           description: null,
           places: [WHOLE_ENVIRONMENT],
           changedAt: minutesAgo(10),
-          usedInstead: null,
         },
         waiting: [
           waitingChange({ version: "w-back", name: "notes", gone: true }),

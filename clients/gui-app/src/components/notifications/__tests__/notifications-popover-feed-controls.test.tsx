@@ -42,6 +42,10 @@ import {
   type SkillReviewRequest,
 } from "@/stores/notifications/skill-review-requests-store";
 import { useAuthStore } from "@/stores/auth/auth-store";
+import { useSettingsEnvironmentPickStore } from "@/stores/settings/settings-environment-pick-store";
+import { useSkillsPickStore } from "@/stores/settings/skills-pick-store";
+import { setSystemTabModalApi } from "@/stores/tabs/system-tab-modal-bridge";
+import { PERSONAL_CONFIGURATION_ID } from "@/lib/settings-environment-pages";
 import type { NotificationsStreamCallbacks } from "@traycer-clients/shared/host-transport/notifications-stream-client";
 import {
   type NotificationEntry,
@@ -2230,29 +2234,114 @@ describe("NotificationsPopover feed controls (T05)", () => {
       expect(focusedRowId()).toBeUndefined();
     });
   });
+
+  describe("Review on a waiting skill change", () => {
+    const settings = {
+      active: null,
+      openSettings: vi.fn(),
+      openHistory: vi.fn(),
+      close: vi.fn(),
+      setSection: vi.fn(),
+      isOverlayActive: () => false,
+    };
+
+    beforeEach(() => {
+      settings.openSettings.mockClear();
+      setSystemTabModalApi(settings);
+      useAuthStore.setState({
+        status: "signed-in",
+        profile: {
+          userId: "user-a",
+          userName: "A",
+          email: "a@example.test",
+        },
+        contextMetadata: { userId: "user-a", username: "a" },
+      });
+    });
+
+    afterEach(() => {
+      setSystemTabModalApi(null);
+      useSkillsPickStore.setState({ pick: null });
+      useSettingsEnvironmentPickStore.setState({ pick: null });
+    });
+
+    it.each([
+      {
+        request: waitingNotesRequest(),
+        skillsPick: {
+          kind: "environment",
+          environment: {
+            environmentId: "env-team",
+            name: "Acme",
+            personal: false,
+          },
+        },
+        environmentPick: { kind: "team", environmentId: "env-team" },
+      },
+      {
+        request: {
+          ...waitingNotesRequest(),
+          configurationId: PERSONAL_CONFIGURATION_ID,
+          environmentId: "env-personal",
+          environmentName: "Personal",
+        },
+        skillsPick: {
+          kind: "environment",
+          environment: {
+            environmentId: "env-personal",
+            name: "Personal",
+            personal: true,
+          },
+        },
+        environmentPick: { kind: "personal" },
+      },
+    ])(
+      "opens Settings on Skills for $skillsPick.environment.name, the environment the change waits in",
+      async ({ request, skillsPick, environmentPick }) => {
+        useSkillReviewRequestsStore.setState({
+          userId: "user-a",
+          requests: [request],
+        });
+        renderPopover();
+
+        fireEvent.click(await screen.findByTestId("skill-review-item"));
+
+        expect(settings.openSettings).toHaveBeenCalledExactlyOnceWith(
+          expect.objectContaining({ section: "skills" }),
+        );
+        expect(useSkillsPickStore.getState().pick).toEqual(skillsPick);
+        expect(useSettingsEnvironmentPickStore.getState().pick).toEqual(
+          environmentPick,
+        );
+      },
+    );
+  });
 });
 
 /** A change on Notes waiting for the signed-in reviewer: the bell's skill request. */
 function waitingNotesRequest(): SkillReviewRequest {
   const change = {
     version: "w1",
-    environment: { kind: "team" as const, name: "Acme" },
+    environment: { kind: "team" as const, name: "Acme", environmentId: null },
     gone: false,
     name: "Notes",
     by: { person: null, bot: { name: "Scribe" }, traycer: false, agent: null },
     reason: "",
     at: 1_000,
+    places: [],
   };
   return {
     configurationId: "env-team",
     environmentId: "env-team",
+    environmentName: "Acme",
     skill: {
       skillId: "notes",
-      owner: { kind: "team", name: "Acme" },
+      owner: { kind: "team", name: "Acme", environmentId: null },
       frozen: false,
       reviewer: true,
       builtIn: null,
       followsBuiltIn: null,
+      usedInstead: null,
       shared: "v1",
       inUse: {
         version: "v1",
@@ -2260,7 +2349,7 @@ function waitingNotesRequest(): SkillReviewRequest {
         description: null,
         places: [{ kind: "environment" }],
         changedAt: 1_000,
-        usedInstead: null,
+        by: null,
       },
       waiting: [change],
     },

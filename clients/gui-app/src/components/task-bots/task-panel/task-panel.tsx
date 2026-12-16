@@ -63,7 +63,9 @@ import {
 } from "@/lib/layout/rail-view";
 import { LinkTargetProvider } from "@/lib/links/link-target-provider";
 import { cn } from "@/lib/utils";
-import { useOpenEpicHandle } from "@/providers/use-open-epic-handle";
+import { useNewTaskHandoff } from "@/stores/epics/use-new-task-handoff";
+import { UNKNOWN_HOST_PLACEHOLDER } from "@/lib/host/constants";
+import { useMaybeOpenEpicHandle } from "@/providers/use-open-epic-handle";
 import { useLeftPanelStore } from "@/stores/epics/left-panel-store";
 import type { TaskBotSummary } from "./task-bots-model";
 import { TaskPanelBotsTab } from "./task-panel-bots-tab";
@@ -125,7 +127,10 @@ function TaskPanelBody(props: {
   readonly tabId: string;
 }): ReactNode {
   const { epicId, tabId } = props;
-  const handle = useOpenEpicHandle();
+  const handle = useMaybeOpenEpicHandle();
+  const handoff = useNewTaskHandoff(epicId);
+  const sessionHostId =
+    handle?.hostId ?? handoff?.hostId ?? UNKNOWN_HOST_PLACEHOLDER;
   const close = useTaskPanelDrawerClose() ?? keepOpen;
   const setActivePanelId = useLeftPanelStore((state) => state.setActivePanelId);
   const rail = useLayoutRail();
@@ -154,7 +159,7 @@ function TaskPanelBody(props: {
   const frontBotId = useFrontBotChatId(tabId);
   const addFolder = useAddFolderAction({
     epicId,
-    sessionHostId: handle.hostId,
+    sessionHostId,
     bots,
     frontBotId,
   });
@@ -162,10 +167,18 @@ function TaskPanelBody(props: {
     <TaskPanelFrame
       epicId={epicId}
       tabId={tabId}
-      sessionReady
-      menu={<TaskPanelMoreMenu epicId={epicId} tabId={tabId} />}
+      sessionReady={handle !== null}
+      menu={
+        handle === null ? (
+          <OpeningTaskMore />
+        ) : (
+          <TaskPanelMoreMenu epicId={epicId} tabId={tabId} />
+        )
+      }
     >
-      <ArtifactReadLifecycleBridge epicId={epicId} tabId={tabId} />
+      {handle !== null && (
+        <ArtifactReadLifecycleBridge epicId={epicId} tabId={tabId} />
+      )}
       {/* Pull request rows and comment bodies carry links that need an
           in-app destination outside any tile. */}
       <LinkTargetProvider epicId={epicId} viewTabId={tabId}>
@@ -198,7 +211,7 @@ function TaskPanelBody(props: {
                     epicId={epicId}
                     tabId={tabId}
                     panelId={definition.id}
-                    sessionHostId={handle.hostId}
+                    sessionHostId={sessionHostId}
                     bots={bots}
                     frontBotId={frontBotId}
                   />
@@ -309,6 +322,24 @@ export function TaskPanelLoading(props: {
         <Skeleton className="h-3 w-5/6 rounded" />
       </div>
     </TaskPanelFrame>
+  );
+}
+
+export function OpeningTaskMore() {
+  const inDrawer = useTaskPanelDrawerClose() !== null;
+  return (
+    <Button
+      type="button"
+      disabled
+      retainEnabledAppearance
+      variant="muted"
+      size="icon-sm"
+      aria-label="More"
+      data-testid="task-panel-more"
+      className={inDrawer ? DRAWER_HEAD_BUTTON_CLASS : undefined}
+    >
+      <MoreHorizontal />
+    </Button>
   );
 }
 

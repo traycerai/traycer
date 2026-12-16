@@ -710,8 +710,8 @@ export function stoppedSandboxLine(
   return `Stopped ${name}. ${returnedSandboxMessageLine(savedInDrafts)}`;
 }
 /** A Stop on a task with no chat: its composer isn't on screen. */
-export function stoppedAddAgentLine(name: string): string {
-  return `Stopped ${name}. Your message wasn't sent; it's in Add agent.`;
+export function stoppedAddBotLine(name: string): string {
+  return `Stopped ${name}. Your message wasn't sent; it's in Add bot.`;
 }
 export function returnedSandboxMessageLine(savedInDrafts: boolean): string {
   return `Your message wasn't sent; ${savedInDrafts ? "it's saved in your drafts." : "it's back in the composer."}`;
@@ -722,7 +722,7 @@ export function restedDraftLine(restingLine: string): string {
 }
 /** A task with no chat, whose message waits in a composer that isn't on screen. */
 export function restedTaskMessageLine(name: string, stopped: boolean): string {
-  return `${name} is ${stopped ? "stopped" : "suspended"}. Your message wasn't sent; it's in Add agent.`;
+  return `${name} is ${stopped ? "stopped" : "suspended"}. Your message wasn't sent; it's in Add bot.`;
 }
 export function couldntStopLine(name: string): string {
   return `Couldn't stop ${name}`;

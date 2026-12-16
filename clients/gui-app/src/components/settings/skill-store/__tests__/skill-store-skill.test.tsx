@@ -61,7 +61,6 @@ function shellWithFiles(
         description: LONG_DESCRIPTION,
         places: [{ kind: "environment" }],
         changedAt: minutesAgo(10),
-        usedInstead: null,
       },
     }),
   ];
@@ -95,7 +94,7 @@ describe("one skill", () => {
     await user.click(await findListRow("notes"));
     const dialog = await screen.findByRole("dialog", { name: "notes" });
 
-    expect(within(dialog).getByText("Team")).toBeTruthy();
+    expect(within(dialog).getByText("All of Acme")).toBeTruthy();
 
     await user.click(within(dialog).getByRole("button", { name: "Close" }));
 

@@ -2584,7 +2584,7 @@ function dropSkillChangeBlocks(row: unknown): unknown {
     return row;
   const original = row.blocks;
   const blocks = original.filter(
-    (block) => !isRecord(block) || !("skillChange" in block),
+    (block) => !isRecord(block) || block.skillChange === undefined,
   );
   return blocks.length === original.length ? row : { ...row, blocks };
 }

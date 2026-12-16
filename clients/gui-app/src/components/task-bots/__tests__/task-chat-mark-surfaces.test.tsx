@@ -1,10 +1,8 @@
 import type { ReactNode } from "react";
 import { afterEach, describe, expect, it } from "vitest";
-import { cleanup, render, screen } from "@testing-library/react";
+import { cleanup, render } from "@testing-library/react";
 import { ComposerMentionDecorator } from "@/components/chat/composer/nodes/composer-mention-decorator";
 import { taskChatMentionEntry } from "@/components/chat/composer/picker/task-bot-mention-entries";
-import { ChatTargetMenu } from "@/components/epic-canvas/renderers/chat-target-menu/chat-target-menu";
-import type { QuoteChatTarget } from "@/components/epic-canvas/renderers/chat-target-menu/quote-chat-targets";
 import {
   chatProjection,
   coolAllEpics,
@@ -25,10 +23,9 @@ import {
 
 /**
  * The chat marks in the lists that name a chat of the open task, through the
- * real consumers: the @-menu's row icon, an inserted chat mention's chip and
- * the Send to agent roster. A bot wears its own mascot, a thread the thread
- * mark, an agent the worker mark; a chat the task does not place keeps the
- * list's chat glyph.
+ * real consumers: the @-menu's row icon and an inserted chat mention's chip.
+ * A bot wears its own mascot, a thread the thread mark, an agent the worker
+ * mark; a chat the task does not place keeps the list's chat glyph.
  */
 
 const EPIC_ID = "epic-chat-marks";
@@ -196,43 +193,5 @@ describe("an inserted chat mention's chip", () => {
 
   it("keeps the chat glyph for a mention of another task whose chat id names this task's bot", () => {
     expect(marks(renderIn(true, chip("bot-1", "elsewhere")))).toEqual(GLYPH);
-  });
-});
-
-function target(chatId: string, title: string): QuoteChatTarget {
-  return {
-    chatId,
-    title,
-    isOpen: true,
-    isLastFocused: false,
-    isOnOtherHost: false,
-  };
-}
-
-describe("the Send to agent roster", () => {
-  it("marks each row by its chat's kind, the chat glyph for a chat the task does not hold", () => {
-    renderIn(
-      true,
-      <ChatTargetMenu
-        targets={[
-          target("bot-1", "Builder"),
-          target("thread-1", "Review"),
-          target("agent-1", "Runner"),
-          target("stranger", "Elsewhere"),
-        ]}
-        onSelectChat={() => undefined}
-        onSelectNewChat={null}
-        open
-        onOpenChange={() => undefined}
-        onClosed={null}
-        trigger={<button type="button">Send</button>}
-      />,
-    );
-    const row = (name: string): HTMLElement =>
-      screen.getByRole("menuitem", { name });
-    expect(marks(row("Builder"))).toEqual(MASCOT("bot-1"));
-    expect(marks(row("Review"))).toEqual(THREAD);
-    expect(marks(row("Runner"))).toEqual(WORKER);
-    expect(marks(row("Elsewhere"))).toEqual(GLYPH);
   });
 });

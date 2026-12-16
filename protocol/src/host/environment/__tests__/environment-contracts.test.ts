@@ -38,6 +38,7 @@ import {
   environmentConfigurationSkillsSetPolicyV10,
   environmentConfigurationSkillsSetProvidersV10,
   environmentBuiltInSkillsListV10,
+  environmentBuiltInSkillsListV11,
   environmentBuiltInSkillsReadV10,
   environmentBuiltInSkillsReadV11,
   environmentConfigurationSkillsUploadV10,
@@ -1545,6 +1546,7 @@ describe("the environments redesign's new @1.0 methods", () => {
             : wire.method === "environment.configuration.mcpServers.put" ||
                 wire.method === "environment.configuration.guide.get" ||
                 wire.method === "environment.configuration.skills.list" ||
+                wire.method === "environment.builtInSkills.list" ||
                 wire.method === "environment.builtInSkills.read" ||
                 wire.method === "environment.plans.list" ||
                 wire.method === "environment.plans.unlink"
@@ -2259,6 +2261,45 @@ describe("environment.configuration.skills.list@1.1", () => {
   });
 });
 
+describe("environment.builtInSkills.list@1.1", () => {
+  it("carries fixed ids and upgrades older responses using their names", () => {
+    const answer = {
+      outcome: "listed",
+      release: "1.4.0",
+      skills: [
+        {
+          id: "traycer-review",
+          name: "traycer-code-review",
+          description: "Review code",
+        },
+      ],
+    };
+    expect(
+      environmentBuiltInSkillsListV11.responseSchema.parse(answer),
+    ).toEqual(answer);
+    const older = {
+      outcome: "listed",
+      release: "1.3.0",
+      skills: [{ name: "traycer-review", description: "Review code" }],
+    };
+    expect(
+      decodeResponsePayloadWithContext(
+        hostRpcRegistry["environment.builtInSkills.list"],
+        { major: 1, minor: 1 },
+        { major: 1, minor: 0 },
+        older,
+        "list-request",
+        "environment.builtInSkills.list",
+        { environmentId: TEAM.environmentId },
+        "host-1",
+      ),
+    ).toEqual({
+      ...older,
+      skills: [{ ...older.skills[0], id: "traycer-review" }],
+    });
+  });
+});
+
 describe("environment.builtInSkills.read@1.1", () => {
   const ONE_ZERO = { major: 1, minor: 0 } as const;
   const ONE_ONE = { major: 1, minor: 1 } as const;
@@ -2282,6 +2323,18 @@ describe("environment.builtInSkills.read@1.1", () => {
       "host-1",
     );
   }
+
+  it("accepts a fixed id alongside the requested name", () => {
+    expect(
+      environmentBuiltInSkillsReadV11.requestSchema.parse({
+        ...request,
+        id: "traycer-review",
+      }),
+    ).toEqual({ ...request, id: "traycer-review" });
+    expect(
+      environmentBuiltInSkillsReadV11.requestSchema.parse(request),
+    ).toEqual(request);
+  });
 
   it("answers the built-in's fixed id beside its release and files, and refuses a read without one", () => {
     const answer = {
@@ -2336,3 +2389,4 @@ describe("environment.builtInSkills.read@1.1", () => {
     ).toThrow(/require the request/);
   });
 });
+

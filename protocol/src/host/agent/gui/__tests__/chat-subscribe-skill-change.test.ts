@@ -23,11 +23,12 @@ const SKILL_CHANGE = {
 };
 
 // A transcript row as the host stores it: the card of a changed skill beside
-// an ordinary call, which carries no stamp.
+// a call that has no stamp, one with the key absent and one holding it undefined.
 function mixedRow(): Record<string, unknown> {
   return assistantRow([
     toolCallBlock("card", { skillChange: SKILL_CHANGE }),
     toolCallBlock("ordinary", {}),
+    toolCallBlock("undefined-stamp", { skillChange: undefined }),
   ]);
 }
 
@@ -38,7 +39,7 @@ describe("chat.subscribe skill-change stamp negotiation", () => {
     minor: CHAT_SUBSCRIBE_SKILL_CHANGE_MINOR - 1,
   } as const;
 
-  it("drops the card of a changed skill from snapshot chat, tail and range, keeping a call that has no stamp", () => {
+  it("drops the card of a changed skill from snapshot chat, tail and range, keeping a call whose stamp is absent or undefined", () => {
     const snapshot = projectChatServerFrameForVersion(
       bothTranscriptsFrame(mixedRow),
       latest,
@@ -51,7 +52,10 @@ describe("chat.subscribe skill-change stamp negotiation", () => {
     const projected = [...transcripts(snapshot), ...transcripts(range)];
     expect(projected).toHaveLength(3);
     for (const blocks of projected)
-      expect(blocks.map((block) => block.blockId)).toEqual(["ordinary"]);
+      expect(blocks.map((block) => block.blockId)).toEqual([
+        "ordinary",
+        "undefined-stamp",
+      ]);
     expect(chatSubscribeV160.serverFrameSchema.safeParse(range).success).toBe(
       true,
     );

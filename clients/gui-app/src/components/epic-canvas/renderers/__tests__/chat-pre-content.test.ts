@@ -744,7 +744,7 @@ describe("arm 3: the host is gone", () => {
         reachabilityStatus: "reachable",
         hostKind: "remote",
       },
-      `Open Traycer on "${LABEL}", or continue here as a new agent.`,
+      `Open Traycer on "${LABEL}", or change host.`,
     ],
     [
       "a remote host the directory still checks",
@@ -753,7 +753,7 @@ describe("arm 3: the host is gone", () => {
         reachabilityStatus: "checking",
         hostKind: "remote",
       },
-      `Open Traycer on "${LABEL}", or continue here as a new agent.`,
+      `Open Traycer on "${LABEL}", or change host.`,
     ],
     [
       "a remote host the directory calls unreachable",
@@ -762,7 +762,17 @@ describe("arm 3: the host is gone", () => {
         reachabilityStatus: "unreachable",
         hostKind: "remote",
       },
-      `Open Traycer on "${LABEL}", or continue here as a new agent.`,
+      `Open Traycer on "${LABEL}", or change host.`,
+    ],
+    [
+      "a remote host the directory still calls reachable, for a worker",
+      {
+        lease: DEAD_OFFLINE,
+        reachabilityStatus: "reachable",
+        hostKind: "remote",
+        chatKind: "agent",
+      },
+      `Open Traycer on "${LABEL}", or change host.`,
     ],
     [
       // The session proves the machine is on and running Traycer.
@@ -783,7 +793,7 @@ describe("arm 3: the host is gone", () => {
         hostKind: "remote",
         hostLabel: null,
       },
-      "Open Traycer on the host, or continue here as a new agent.",
+      "Open Traycer on the host, or change host.",
     ],
     [
       "this machine's own host",
@@ -1231,10 +1241,10 @@ describe("negative controls over every input", () => {
     expect(offline).toBeGreaterThan(0);
   });
 
-  it("points at continuing here only where the strip above draws Clone", () => {
+  it("offers a host change only with the offline strip", () => {
     let pointing = 0;
     for (const value of inputs) {
-      if (!bodyText(value).includes("continue here as a new agent")) continue;
+      if (!bodyText(value).includes("change host")) continue;
       pointing += 1;
       expect(
         chatPreContentStrip(
@@ -1263,8 +1273,8 @@ describe("negative controls over every input", () => {
       if (value.reachabilityStatus === "host-starting") {
         expect(text).not.toContain("Waiting for the host to start");
       }
-      // The strip's own sentence leads with the clone action.
-      expect(text).not.toMatch(/Clone this (agent|bot|thread)/);
+      // Only the strip needs to name the chat.
+      expect(text).not.toMatch(/Continue this (agent|bot|thread)/);
     }
   });
 

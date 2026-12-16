@@ -46,14 +46,23 @@ export type ComparedChange =
  * review knows when the change is on screen. `beforeVersion` is null where
  * there is nothing before (the first version, or a new skill's empty Now).
  */
-export function useComparedChange(
-  environmentId: string,
-  skillId: string,
-  beforeVersion: string | null,
-  afterVersion: string,
-): ComparedChange {
-  const before = useSkillVersionQuery(environmentId, skillId, beforeVersion);
-  const after = useSkillVersionQuery(environmentId, skillId, afterVersion);
+export function useComparedChange(input: {
+  readonly environmentId: string;
+  readonly skillId: string;
+  readonly beforeVersion: string | null;
+  readonly afterVersion: string;
+  readonly keepPlaces: boolean;
+}): ComparedChange {
+  const before = useSkillVersionQuery(
+    input.environmentId,
+    input.skillId,
+    input.beforeVersion,
+  );
+  const after = useSkillVersionQuery(
+    input.environmentId,
+    input.skillId,
+    input.afterVersion,
+  );
   if (before.isError || after.isError)
     return {
       kind: "failed",
@@ -64,18 +73,19 @@ export function useComparedChange(
     };
   if (
     after.data === undefined ||
-    (beforeVersion !== null && before.data === undefined)
+    (input.beforeVersion !== null && before.data === undefined)
   )
     return { kind: "reading" };
   return {
     kind: "read",
-    change: changeBetween(before.data ?? null, after.data),
+    change: changeBetween(before.data ?? null, after.data, input.keepPlaces),
   };
 }
 
 function changeBetween(
   before: SkillVersion | null,
   after: SkillVersion,
+  keepPlaces: boolean,
 ): VersionChange {
   const live = before === null || before.gone ? null : before;
   const kept = live !== null && !after.gone ? live : null;
@@ -92,7 +102,7 @@ function changeBetween(
     removes: live !== null && after.gone,
     renamedTo: kept !== null && kept.name !== after.name ? after.name : null,
     moved:
-      kept !== null && !samePlaces(kept.places, after.places)
+      !keepPlaces && kept !== null && !samePlaces(kept.places, after.places)
         ? { from: kept.places, to: after.places }
         : null,
     restores: before !== null && before.gone && !after.gone,

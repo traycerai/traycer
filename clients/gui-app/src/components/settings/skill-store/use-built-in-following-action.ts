@@ -12,15 +12,12 @@ import {
 } from "@/hooks/skill-store/use-skill-store-writes";
 import { skillStoreMutationKeys } from "@/lib/query-keys";
 import {
+  builtInIdOf,
   skillListSchema,
   type ListedSkill,
-  type SkillList,
   type SkillWritten,
 } from "@/lib/skill-store/skill-store-answers";
-import {
-  readSkillStore,
-  SkillStoreNotAdmittedError,
-} from "@/lib/skill-store/skill-store-call";
+import { readSkillStore } from "@/lib/skill-store/skill-store-call";
 
 type Action =
   | { readonly kind: "freeze" | "unfreeze" }
@@ -31,17 +28,6 @@ type Action =
     };
 type Target = { readonly skillId: string; readonly version: string };
 
-async function readForRemoval(
-  caller: SkillWriteCaller,
-): Promise<SkillList | null> {
-  try {
-    return await readSkillStore(caller, "list", {}, skillListSchema);
-  } catch (error) {
-    if (error instanceof SkillStoreNotAdmittedError) return null;
-    throw error;
-  }
-}
-
 async function targetFor(
   caller: SkillWriteCaller,
   reviewer: boolean,
@@ -51,10 +37,12 @@ async function targetFor(
   const files = await read();
   if (files?.outcome !== "read") throw new Error();
   if (nameToRemove !== null) {
-    const fresh = await readForRemoval(caller);
+    const fresh = await readSkillStore(caller, "list", {}, skillListSchema);
     if (
-      fresh === null ||
-      fresh.skills.some((skill) => skill.builtIn?.name === nameToRemove)
+      fresh.skills.some(
+        (skill) =>
+          skill.builtIn !== null && builtInIdOf(skill.builtIn) === files.id,
+      )
     )
       return null;
   }
@@ -113,19 +101,21 @@ export function useBuiltInFollowingAction(input: {
           if (action.kind === "remove") {
             const { base } = action;
             if (base === null || skill.waiting.length > 0) return null;
-            return readForRemoval(caller).then((list) => {
-              const current = list?.skills.find(
-                (entry) => entry.skillId === skill.skillId,
-              );
-              if (
-                current === undefined ||
-                current.shared !== base ||
-                current.inUse !== null ||
-                current.waiting.length > 0
-              )
-                return null;
-              return removeWrite({ skillId: skill.skillId, base });
-            });
+            return readSkillStore(caller, "list", {}, skillListSchema).then(
+              (list) => {
+                const current = list.skills.find(
+                  (entry) => entry.skillId === skill.skillId,
+                );
+                if (
+                  current === undefined ||
+                  current.shared !== base ||
+                  current.inUse !== null ||
+                  current.waiting.length > 0
+                )
+                  return null;
+                return removeWrite({ skillId: skill.skillId, base });
+              },
+            );
           }
           if (action.kind === "freeze" || skill.waiting.length > 0)
             return freezeWrite(skill.skillId, action.kind === "freeze");

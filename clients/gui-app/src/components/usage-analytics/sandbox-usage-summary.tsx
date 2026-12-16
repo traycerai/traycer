@@ -24,7 +24,10 @@ import { formatUsd } from "@/lib/usage-analytics/cost-format";
 import { formatSandboxMillicredits } from "@/lib/usage-analytics/format-sandbox-millicredits";
 import { formatSandboxUsageMinutes } from "@/lib/sandboxes/format-usage-duration";
 
-interface SandboxUsageSummaryProps {
+type SandboxUsageSummaryProps = (
+  | { readonly scope: "account" }
+  | { readonly scope: "task"; readonly allowEmptyList: boolean }
+) & {
   readonly summary: HostSandboxUsageSummaryResponse | null;
   readonly model: UsageSummaryResponse | null;
   readonly loading?: boolean;
@@ -32,32 +35,56 @@ interface SandboxUsageSummaryProps {
   readonly taskRows?: readonly SandboxSummary[] | null;
   readonly taskHosts?: TaskHostsView;
   readonly sandboxRows?: readonly SandboxSummary[];
-}
+};
 
 export function SandboxUsageSummary(
   props: SandboxUsageSummaryProps,
 ): ReactNode {
   return props.taskRows === undefined ? (
-    <AccountSandboxUsageSummary {...props} />
+    <ReportSandboxUsageSummary {...props} />
   ) : (
-    <SandboxUsageSummaryContent {...props} />
-  );
-}
-
-function AccountSandboxUsageSummary(
-  props: SandboxUsageSummaryProps,
-): ReactNode {
-  const list = useSandboxList();
-  return (
     <SandboxUsageSummaryContent
       {...props}
-      sandboxRows={list.data?.sandboxes ?? []}
+      confirmedEmptyList={props.sandboxRows?.length === 0}
     />
   );
 }
 
+// Account Usage and tasks without navigation both resolve names from the list.
+function ReportSandboxUsageSummary(props: SandboxUsageSummaryProps): ReactNode {
+  const list = useSandboxList();
+  const confirmedEmptyList =
+    list.isSuccess &&
+    !list.isFetching &&
+    !list.isStale &&
+    list.data?.sandboxes.length === 0;
+  return (
+    <SandboxUsageSummaryContent
+      {...props}
+      sandboxRows={list.data?.sandboxes ?? []}
+      confirmedEmptyList={confirmedEmptyList}
+    />
+  );
+}
+
+type SandboxUsageSummaryContentProps = SandboxUsageSummaryProps & {
+  readonly confirmedEmptyList: boolean;
+};
+
+function hasNoSandboxUsage(props: SandboxUsageSummaryContentProps): boolean {
+  // A destroyed sandbox can leave the account list while its charges remain.
+  return (
+    !props.loading &&
+    (props.summary?.sandboxes.length ?? 0) === 0 &&
+    (props.summary?.coverage === "complete" ||
+      (props.scope === "task" &&
+        props.allowEmptyList &&
+        props.confirmedEmptyList))
+  );
+}
+
 function SandboxUsageSummaryContent(
-  props: SandboxUsageSummaryProps,
+  props: SandboxUsageSummaryContentProps,
 ): ReactNode {
   const sandboxes = props.sandboxRows ?? [];
   const summary =
@@ -72,7 +99,11 @@ function SandboxUsageSummaryContent(
     return (
       <section className="space-y-2">
         <h3 className="text-ui-sm font-semibold">Sandboxes</h3>
-        <SandboxUsageStatus loading={props.loading === true} unavailable />
+        {empty ? (
+          emptyStatus
+        ) : (
+          <SandboxUsageStatus loading={props.loading === true} unavailable />
+        )}
       </section>
     );
   const rows = summaryRows(props, summary, sandboxes);
@@ -127,16 +158,6 @@ function sandboxHeading(
 ): string {
   if (empty) return "Sandboxes";
   return `Sandboxes · ${loading ? "Loading…" : total}`;
-}
-
-function hasNoSandboxUsage(props: SandboxUsageSummaryProps): boolean {
-  if (props.loading === true || (props.summary?.sandboxes.length ?? 0) > 0)
-    return false;
-  // A destroyed sandbox leaves the account list but can still have charges.
-  return (
-    props.summary?.coverage === "complete" ||
-    (props.taskRows !== undefined && props.sandboxRows?.length === 0)
-  );
 }
 
 function SandboxUsageStatus(props: {

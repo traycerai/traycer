@@ -3,7 +3,6 @@ import { Toaster } from "sonner";
 import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent, { type UserEvent } from "@testing-library/user-event";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { ConfigurationSourceBoundary } from "@/components/settings/environment/configuration-source-boundary";
 import {
   reachableHost,
   teamEnvironments,
@@ -14,9 +13,13 @@ import {
   poolSource,
 } from "@/components/settings/environment/__tests__/team-configuration-test-support";
 import { SkillsSettingsPage } from "@/components/settings/skill-store/skills-settings-page";
+import { skillListSchema } from "@/lib/skill-store/skill-store-answers";
+import { environmentPick } from "@/lib/skill-store/skills-pick";
+import { useSkillsPickStore } from "@/stores/settings/skills-pick-store";
 import { RunnerHostProvider } from "@/providers/runner-host-provider";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import {
+  ACME_PLACE,
   ENVIRONMENT_ID,
   SIGNED_IN_USER,
   SkillStoreShell,
@@ -66,7 +69,6 @@ function everywhere(fields: Partial<ListedSkill>): ListedSkill {
       description: null,
       places: [{ kind: "all_users" }],
       changedAt: minutesAgo(10),
-      usedInstead: null,
     },
     ...fields,
   });
@@ -98,8 +100,8 @@ async function askToRemove(
   return screen.findByRole("dialog", { name: "Remove notes?" });
 }
 
-/** The Skills page under the skills-section boundary, whose list names `role`. */
-function mountThroughSkillsBoundary(
+/** The Skills page opened on Acme, whose environment list names `role`. */
+function mountSkillsPageAs(
   shell: SkillStoreShell,
   role: "viewer" | "editor",
   failed: { current: boolean },
@@ -121,7 +123,11 @@ function mountThroughSkillsBoundary(
       outcome: "listed",
       release: "app-v1",
       skills: [
-        { name: "traycer-notes", description: "Shipped team instructions." },
+        {
+          id: "traycer-notes",
+          name: "traycer-notes",
+          description: "Shipped team instructions.",
+        },
       ],
     }),
     "environment.builtInSkills.read": ({ name }) => ({
@@ -149,15 +155,11 @@ function mountThroughSkillsBoundary(
     contextMetadata: { userId: SIGNED_IN_USER, username: "me" },
   });
   shell.environmentId = ENVIRONMENT_ID;
+  useSkillsPickStore.setState({ pick: environmentPick(ACME_PLACE) });
   render(
     <harness.Wrapper>
       <RunnerHostProvider runnerHost={harness.runnerHost}>
-        <ConfigurationSourceBoundary
-          section="skills"
-          target={{ kind: "team", environmentId: ENVIRONMENT_ID }}
-        >
-          <SkillsSettingsPage environmentId={ENVIRONMENT_ID} />
-        </ConfigurationSourceBoundary>
+        <SkillsSettingsPage />
         <Toaster />
       </RunnerHostProvider>
     </harness.Wrapper>,
@@ -181,7 +183,6 @@ function shellWithChangedBuiltIn(): SkillStoreShell {
         description: "Changed team instructions.",
         places: [{ kind: "environment" }],
         changedAt: minutesAgo(10),
-        usedInstead: null,
       },
       waiting: [],
     }),
@@ -291,14 +292,14 @@ describe("what Remove tells a member, and what the store's answer says afterward
     await findNotice("Removed. Sent for approval.");
     expect(noticeIsShown("Removed")).toBe(false);
     expect(noticeIsShown("Sent for approval")).toBe(false);
-    expect(await screen.findByText("No skills yet.")).toBeTruthy();
+    expect(await screen.findByText("Nothing here yet.")).toBeTruthy();
     const strip = await screen.findByRole("region", { name: "Needs approval" });
     expect(within(strip).getByText("notes")).toBeTruthy();
     expect(within(strip).getByRole("button", { name: "View" })).toBeTruthy();
 
     await user.click(screen.getByRole("tab", { name: /^Deleted/ }));
 
-    expect(await screen.findByText("Nothing deleted.")).toBeTruthy();
+    expect(await screen.findByText("Nothing removed.")).toBeTruthy();
   });
 
   it("tells a reviewer the ordinary consequence on a frozen Everywhere skill, and Cancel writes nothing", async () => {
@@ -352,7 +353,7 @@ describe("a restore's notice follows the store, and a waiting one leaves no Rest
     };
     mountSkillsPage(shell, "team", "editor");
     const user = userEvent.setup();
-    await user.click(screen.getByRole("tab", { name: /^Deleted/ }));
+    await user.click(await screen.findByRole("tab", { name: /^Deleted/ }));
     await user.click(await screen.findByRole("button", { name: "Restore" }));
 
     await findNotice("Sent for approval");
@@ -388,7 +389,6 @@ describe("a restore's notice follows the store, and a waiting one leaves no Rest
           description: null,
           places: [{ kind: "all_users" }],
           changedAt: minutesAgo(10),
-          usedInstead: null,
         },
       }),
     );
@@ -403,7 +403,6 @@ describe("a restore's notice follows the store, and a waiting one leaves no Rest
             description: null,
             places: [{ kind: "all_users" }],
             changedAt: minutesAgo(0),
-            usedInstead: null,
           },
           waiting: [
             waitingChange({
@@ -463,10 +462,9 @@ describe("a restore's notice follows the store, and a waiting one leaves no Rest
 describe("Built-in controls follow the store on the Skills page", () => {
   it("shows a configuration viewer the real Built-in row and its store-offered actions", async () => {
     const shell = shellWithChangedBuiltIn();
-    mountThroughSkillsBoundary(shell, "viewer", { current: false });
+    mountSkillsPageAs(shell, "viewer", { current: false });
     const user = userEvent.setup();
 
-    await user.click(await screen.findByRole("tab", { name: "Built-in" }));
     expect(
       await screen.findByRole("button", { name: /^traycer-notes/ }),
     ).toBeTruthy();
@@ -483,10 +481,7 @@ describe("Built-in controls follow the store on the Skills page", () => {
 
   it("says nothing to an editor, who can change Built-in", async () => {
     const shell = shellWithChangedBuiltIn();
-    mountThroughSkillsBoundary(shell, "editor", { current: false });
-    const user = userEvent.setup();
-
-    await user.click(await screen.findByRole("tab", { name: "Built-in" }));
+    mountSkillsPageAs(shell, "editor", { current: false });
 
     expect(
       await screen.findByRole("button", { name: /^traycer-notes/ }),
@@ -498,9 +493,8 @@ describe("Built-in controls follow the store on the Skills page", () => {
   it("says the team could not be read again, above the page, and not that the viewer can only see", async () => {
     const failed = { current: false };
     const shell = shellWithChangedBuiltIn();
-    const harness = mountThroughSkillsBoundary(shell, "viewer", failed);
+    const harness = mountSkillsPageAs(shell, "viewer", failed);
     const user = userEvent.setup();
-    await user.click(await screen.findByRole("tab", { name: "Built-in" }));
     expect(
       await screen.findByRole("button", { name: /^traycer-notes/ }),
     ).toBeTruthy();
@@ -544,7 +538,6 @@ function heldApart(reviewer: boolean): ListedSkill {
       description: null,
       places: [{ kind: "environment" }],
       changedAt: minutesAgo(10),
-      usedInstead: null,
     },
   });
 }
@@ -651,7 +644,6 @@ function settled(version: string): ListedSkill {
       description: null,
       places: [{ kind: "environment" }],
       changedAt: minutesAgo(10),
-      usedInstead: null,
     },
   });
 }
@@ -690,7 +682,10 @@ describe("an open Remove question keeps the base it was asked about", () => {
     const later = settled("v2");
     shell.skills = [later];
     act(() => {
-      harness.queryClient.setQueryData(list[0].queryKey, { skills: [later] });
+      harness.queryClient.setQueryData(
+        list[0].queryKey,
+        skillListSchema.parse({ skills: [later] }),
+      );
     });
     const question = await screen.findByRole("dialog", {
       name: "Remove notes?",

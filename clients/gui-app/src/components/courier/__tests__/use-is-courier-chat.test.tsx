@@ -4,7 +4,10 @@ import {
   recordNegotiatedHostMethods,
   resetNegotiatedManifests,
 } from "@traycer-clients/shared/host-transport/negotiated-manifest-registry";
-import { useIsCourierChat } from "@/components/courier/use-courier-chat";
+import {
+  OpeningBotContext,
+  useIsCourierChat,
+} from "@/components/courier/use-courier-chat";
 import { TabHostProvider } from "@/components/epic-canvas/tab-host-provider";
 import {
   chatProjection,
@@ -412,5 +415,33 @@ describe("useIsCourierChat", () => {
         }).container.textContent,
       ).toBe("classic");
     });
+  });
+});
+
+describe("useIsCourierChat for a new task's first chat before its task opens", () => {
+  function openingView(chatId: string): string | null {
+    return render(
+      <OpeningBotContext value={{ chatId: CHAT, hostId: HOST }}>
+        <ProbeOf chatId={chatId} />
+      </OpeningBotContext>,
+    ).container.textContent;
+  }
+
+  function ProbeOf(props: { readonly chatId: string }): string {
+    return useIsCourierChat(props.chatId) ? "conversation" : "classic";
+  }
+
+  it("is a conversation for the opening chat with no task open", () => {
+    expect(openingView(CHAT)).toBe("conversation");
+  });
+
+  it("keeps another chat classic", () => {
+    expect(openingView("chat-other")).toBe("classic");
+  });
+
+  it("keeps it classic when its host runs an older Traycer", () => {
+    recordNegotiatedHostMethods(HOST, BASE_COMPUTER_METHODS);
+
+    expect(openingView(CHAT)).toBe("classic");
   });
 });

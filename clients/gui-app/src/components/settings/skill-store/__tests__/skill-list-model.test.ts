@@ -1,0 +1,495 @@
+import { describe, expect, it } from "vitest";
+import {
+  deletedSkillsSchema,
+  skillListSchema,
+  skillName,
+  type DeletedSkill as AnsweredDeletedSkill,
+  type ListedSkill as AnsweredSkill,
+} from "@/lib/skill-store/skill-store-answers";
+import type { SkillsPick } from "@/lib/skill-store/skills-pick";
+import {
+  listRows,
+  pickList,
+  waitingLinesFor,
+  type PickList,
+  type ShippedSkill,
+  type SubGroup,
+} from "../skill-list-model";
+import {
+  ACME_OWNER,
+  EVERYWHERE,
+  HOTFIX_BOT,
+  HOTFIX_TASK_ID,
+  PERSONAL_ENVIRONMENT,
+  PERSONAL_OWNER,
+  PERSONAL_PICK,
+  RELEASE_BOT,
+  RELEASE_BOT_PICK,
+  RELEASE_TASK,
+  RELEASE_TASK_PICK,
+  SHIPPED,
+  TEAM_ENVIRONMENT,
+  TEAM_OWNER,
+  TEAM_PICK,
+  WHOLE_ENVIRONMENT,
+  newSkillWaiting,
+  skillOn,
+  skillWithCopy,
+  teamSkills,
+  withWaiting,
+} from "./skill-list-world";
+import {
+  deletedSkill,
+  listedSkill,
+  minutesAgo,
+  type ListedSkill,
+  type Place,
+} from "./skill-store-test-support";
+
+/** The environment's skills as the app reads them, once parsed. */
+function answered(skills: readonly ListedSkill[]): readonly AnsweredSkill[] {
+  return skillListSchema.parse({ reviewer: true, skills }).skills;
+}
+
+function answeredDeleted(
+  skills: readonly Parameters<typeof deletedSkill>[0][],
+): readonly AnsweredDeletedSkill[] {
+  return deletedSkillsSchema.parse({ skills: skills.map(deletedSkill) }).skills;
+}
+
+/** What the page lists for `pick`, with Traycer's one shipped built-in and nothing removed. */
+function listFor(pick: SkillsPick, skills: readonly ListedSkill[]): PickList {
+  return pickList(
+    pick,
+    listRows(pick.environment, answered(skills), SHIPPED, []),
+    false,
+  );
+}
+
+interface NamedGroup {
+  readonly heading: string;
+  readonly rows: readonly string[];
+}
+
+/** A list as its three groups of names, each sub-heading with the names under it. */
+function namesIn(list: PickList): {
+  readonly own: readonly string[];
+  readonly inside: readonly NamedGroup[];
+  readonly outside: readonly NamedGroup[];
+} {
+  const named = (group: SubGroup): NamedGroup => ({
+    heading: group.heading,
+    rows: group.rows.map((row) => row.name),
+  });
+  return {
+    own: list.own.map((row) => row.name),
+    inside: list.inside.map(named),
+    outside: list.outside.map(named),
+  };
+}
+
+/** What pressing each sub-heading picks, by its heading. */
+function picksBy(
+  groups: readonly SubGroup[],
+): Record<string, SkillsPick | null> {
+  return Object.fromEntries(
+    groups.map((group) => [group.heading, group.picks]),
+  );
+}
+
+describe("what a pick's list holds", () => {
+  it("lists an environment's own skills, then those on its tasks and bots (tasks first), then Traycer's, each by name", () => {
+    expect(namesIn(listFor(TEAM_PICK, teamSkills()))).toEqual({
+      own: ["alpha-rule", "everywhere-rule", "style-guide"],
+      inside: [
+        { heading: "Task · Hotfix", rows: ["hotfix-notes"] },
+        {
+          heading: "Task · Release 2.1",
+          rows: ["release-checklist", "release-notes"],
+        },
+        { heading: "Bot · Docs bot", rows: ["shared-on-bots"] },
+        { heading: "Bot · Hotfix bot", rows: ["triage"] },
+        {
+          heading: "Bot · Release bot",
+          rows: ["review-steps", "shared-on-bots"],
+        },
+      ],
+      outside: [
+        { heading: "From Traycer · built-in", rows: ["traycer-review"] },
+      ],
+    });
+  });
+
+  it("lists a task's own skills, only its bots' skills inside, and what reaches it from outside", () => {
+    expect(namesIn(listFor(RELEASE_TASK_PICK, teamSkills()))).toEqual({
+      own: ["release-checklist", "release-notes"],
+      inside: [
+        { heading: "Bot · Docs bot", rows: ["shared-on-bots"] },
+        {
+          heading: "Bot · Release bot",
+          rows: ["review-steps", "shared-on-bots"],
+        },
+      ],
+      outside: [
+        {
+          heading: "From traycerai",
+          rows: ["alpha-rule", "everywhere-rule", "style-guide"],
+        },
+        { heading: "From Traycer · built-in", rows: ["traycer-review"] },
+      ],
+    });
+  });
+
+  it("lists a bot's own skills and what reaches it from outside, with no inside group, and keeps a chat of another task out", () => {
+    // A chat id is unique only within its task.
+    const sameChatInAnotherTask = skillOn(TEAM_OWNER, "other-task-same-chat", [
+      { ...RELEASE_BOT, taskId: HOTFIX_TASK_ID },
+    ]);
+
+    expect(
+      namesIn(
+        listFor(RELEASE_BOT_PICK, [...teamSkills(), sameChatInAnotherTask]),
+      ),
+    ).toEqual({
+      own: ["review-steps", "shared-on-bots"],
+      inside: [],
+      outside: [
+        {
+          heading: "From its task · Release 2.1",
+          rows: ["release-checklist", "release-notes"],
+        },
+        {
+          heading: "From traycerai",
+          rows: ["alpha-rule", "everywhere-rule", "style-guide"],
+        },
+        { heading: "From Traycer · built-in", rows: ["traycer-review"] },
+      ],
+    });
+  });
+
+  it("lists a team's Everywhere skill in Personal under that team, whose heading picks the team's own environment", () => {
+    const list = listFor(PERSONAL_PICK, [
+      skillOn(PERSONAL_OWNER, "my-notes", [WHOLE_ENVIRONMENT]),
+      skillOn(TEAM_OWNER, "team-everywhere", [EVERYWHERE]),
+      skillOn(ACME_OWNER, "acme-everywhere", [EVERYWHERE]),
+    ]);
+
+    expect(namesIn(list)).toEqual({
+      own: ["my-notes"],
+      inside: [],
+      outside: [
+        { heading: "From Acme", rows: ["acme-everywhere"] },
+        { heading: "From traycerai", rows: ["team-everywhere"] },
+        { heading: "From Traycer · built-in", rows: ["traycer-review"] },
+      ],
+    });
+    expect(picksBy(list.outside)["From traycerai"]).toEqual(TEAM_PICK);
+  });
+});
+
+describe("what pressing a sub-heading picks", () => {
+  it("picks a task or a bot it names, and nothing for one the person cannot open", () => {
+    const list = listFor(TEAM_PICK, [
+      skillOn(TEAM_OWNER, "release-checklist", [RELEASE_TASK]),
+      skillOn(TEAM_OWNER, "review-steps", [RELEASE_BOT]),
+      skillOn(TEAM_OWNER, "private-task", [
+        { kind: "factory", taskId: "task-x", name: null },
+      ]),
+      skillOn(TEAM_OWNER, "private-bot", [
+        { kind: "bot", taskId: "task-x", chatId: "chat-x", name: null },
+      ]),
+      // A server from before a bot named its task cannot say which one to pick.
+      skillOn(TEAM_OWNER, "old-server-bot", [
+        { kind: "bot", taskId: null, chatId: "chat-old", name: "Old bot" },
+      ]),
+    ]);
+
+    expect(picksBy(list.inside)).toEqual({
+      "Task · Release 2.1": RELEASE_TASK_PICK,
+      "Bot · Release bot": RELEASE_BOT_PICK,
+      "Task · A task": null,
+      "Bot · A bot": null,
+      "Bot · Old bot": null,
+    });
+  });
+
+  it("picks the task or environment a bot's outside group is named for, and nothing for Traycer's built-ins", () => {
+    const list = listFor(RELEASE_BOT_PICK, teamSkills());
+
+    expect(picksBy(list.outside)).toEqual({
+      "From its task · Release 2.1": RELEASE_TASK_PICK,
+      "From traycerai": TEAM_PICK,
+      "From Traycer · built-in": null,
+    });
+  });
+});
+
+describe("where Traycer's built-ins are listed", () => {
+  it("lists an untouched built-in and a customized one under Traycer, a following copy on one bot under that bot, and none that was removed here", () => {
+    const shipped: readonly ShippedSkill[] = [
+      ...SHIPPED,
+      {
+        id: "traycer-custom",
+        name: "traycer-custom",
+        description: "Shipped text.",
+      },
+      {
+        id: "traycer-follow",
+        name: "traycer-follow",
+        description: "Shipped text.",
+      },
+      {
+        id: "traycer-gone",
+        name: "traycer-gone",
+        description: "Shipped text.",
+      },
+    ];
+    const customized = listedSkill({
+      skillId: "copy-custom",
+      owner: TEAM_OWNER,
+      builtIn: { name: "traycer-custom", settled: "s1" },
+      inUse: {
+        version: "copy-custom-v1",
+        name: "traycer-custom",
+        description: "The team's text.",
+        places: [WHOLE_ENVIRONMENT],
+        changedAt: minutesAgo(10),
+      },
+    });
+    // The owner's copy that still follows the app: nothing in use, but it applies to one bot.
+    const following = listedSkill({
+      skillId: "copy-follow",
+      owner: TEAM_OWNER,
+      builtIn: { name: "traycer-follow", settled: "s1", places: [RELEASE_BOT] },
+      inUse: null,
+    });
+    const rows = listRows(
+      TEAM_ENVIRONMENT,
+      answered([customized, following]),
+      shipped,
+      answeredDeleted([
+        { skillId: "copy-gone", name: "traycer-gone", builtIn: true },
+      ]),
+    );
+
+    expect(namesIn(pickList(TEAM_PICK, rows, false))).toEqual({
+      own: [],
+      inside: [{ heading: "Bot · Release bot", rows: ["traycer-follow"] }],
+      outside: [
+        {
+          heading: "From Traycer · built-in",
+          rows: ["traycer-custom", "traycer-review"],
+        },
+      ],
+    });
+    expect(
+      Object.fromEntries(
+        rows.map((row) => [row.name, row.builtIn?.customized]),
+      ),
+    ).toEqual({
+      "traycer-review": false,
+      "traycer-custom": true,
+      "traycer-follow": false,
+    });
+  });
+
+  it("follows a built-in by its fixed id when the app renames it, keying a shipped row by that id", () => {
+    const shipped: readonly ShippedSkill[] = [
+      {
+        id: "traycer-first-name",
+        name: "traycer-renamed",
+        description: "Shipped under a new name.",
+      },
+      {
+        id: "traycer-dropped",
+        name: "traycer-dropped-renamed",
+        description: "Shipped under a new name.",
+      },
+      { id: "traycer-plain", name: "traycer-plain", description: "Shipped." },
+    ];
+    const customized = listedSkill({
+      skillId: "copy-first-name",
+      owner: TEAM_OWNER,
+      builtIn: {
+        id: "traycer-first-name",
+        name: "traycer-first-name",
+        settled: "s1",
+      },
+      inUse: {
+        version: "copy-first-name-v1",
+        name: "traycer-first-name",
+        description: "The team's text.",
+        places: [WHOLE_ENVIRONMENT],
+        changedAt: minutesAgo(10),
+      },
+    });
+    const rows = listRows(
+      TEAM_ENVIRONMENT,
+      answered([customized]),
+      shipped,
+      answeredDeleted([
+        {
+          skillId: "copy-dropped",
+          name: "traycer-dropped",
+          builtIn: true,
+          builtInId: "traycer-dropped",
+        },
+      ]),
+    );
+
+    expect(rows.map((row) => [row.key, row.name, row.builtIn])).toEqual([
+      [
+        "copy-first-name",
+        "traycer-first-name",
+        { id: "traycer-first-name", customized: true },
+      ],
+      [
+        "built-in:traycer-plain",
+        "traycer-plain",
+        { id: "traycer-plain", customized: false },
+      ],
+    ]);
+  });
+
+  it("marks a stock built-in not in use when a same-name skill reaches the whole environment, and leaves it active when scoped only to a task or bot", () => {
+    const shipped: readonly ShippedSkill[] = [
+      { id: "traycer-env", name: "traycer-env", description: "Shipped env." },
+      {
+        id: "traycer-everywhere",
+        name: "traycer-everywhere",
+        description: "Shipped everywhere.",
+      },
+      {
+        id: "traycer-task",
+        name: "traycer-task",
+        description: "Shipped task.",
+      },
+      { id: "traycer-bot", name: "traycer-bot", description: "Shipped bot." },
+    ];
+    const rows = listRows(
+      TEAM_ENVIRONMENT,
+      answered([
+        skillOn(TEAM_OWNER, "traycer-env", [WHOLE_ENVIRONMENT]),
+        skillOn(TEAM_OWNER, "traycer-everywhere", [EVERYWHERE]),
+        skillOn(TEAM_OWNER, "traycer-task", [RELEASE_TASK]),
+        skillOn(TEAM_OWNER, "traycer-bot", [RELEASE_BOT]),
+      ]),
+      shipped,
+      [],
+    );
+
+    const stockNotInUse = Object.fromEntries(
+      rows
+        .filter((row) => row.skill === null)
+        .map((row) => [row.name, row.notInUse]),
+    );
+    expect(stockNotInUse).toEqual({
+      "traycer-env": { usedInstead: null },
+      "traycer-everywhere": { usedInstead: null },
+      "traycer-task": null,
+      "traycer-bot": null,
+    });
+  });
+
+  it("keeps a stock built-in's notInUse generic in Personal when both a team Everywhere copy and a Personal copy share its name", () => {
+    const rows = listRows(
+      PERSONAL_ENVIRONMENT,
+      answered([
+        {
+          ...skillWithCopy(TEAM_OWNER, "team-review", {
+            name: "traycer-review",
+            places: [EVERYWHERE],
+          }),
+          usedInstead: "personal-review",
+        },
+        skillWithCopy(PERSONAL_OWNER, "personal-review", {
+          name: "traycer-review",
+          places: [WHOLE_ENVIRONMENT],
+        }),
+      ]),
+      SHIPPED,
+      [],
+    );
+
+    const stock = rows.find((row) => row.skill === null);
+    expect(stock?.notInUse).toEqual({ usedInstead: null });
+  });
+});
+
+describe("what Needs approval holds for a pick", () => {
+  /** Each line as "skill:change:opens", oldest first. */
+  function linesFor(
+    pick: SkillsPick,
+    skills: readonly ListedSkill[],
+  ): string[] {
+    const answeredSkills = answered(skills);
+    const rows = listRows(pick.environment, answeredSkills, SHIPPED, []);
+    const list = pickList(pick, rows, false);
+    return waitingLinesFor(pick, rows, list, answeredSkills).map(
+      (line) => `${skillName(line.skill)}:${line.change.version}:${line.opens}`,
+    );
+  }
+
+  it("lists a bot's changes only on the skills listed for that bot, and on a new skill that would apply to it", () => {
+    expect(
+      linesFor(RELEASE_BOT_PICK, [
+        withWaiting(
+          skillOn(TEAM_OWNER, "review-steps", [RELEASE_BOT]),
+          "w-steps",
+          50,
+        ),
+        withWaiting(
+          skillOn(TEAM_OWNER, "triage", [HOTFIX_BOT]),
+          "w-triage",
+          45,
+        ),
+        withWaiting(
+          skillOn(TEAM_OWNER, "style-guide", [WHOLE_ENVIRONMENT]),
+          "w-style",
+          40,
+        ),
+        newSkillWaiting("new-for-release-bot", [RELEASE_BOT], 30),
+        newSkillWaiting("new-for-hotfix-bot", [HOTFIX_BOT], 20),
+      ]),
+    ).toEqual([
+      "review-steps:w-steps:skill",
+      "style-guide:w-style:skill",
+      "new-for-release-bot:new-for-release-bot-w:change",
+    ]);
+  });
+
+  it("lists a waiting restore of a removed skill, which has no row, only where it would apply", () => {
+    // A skill someone removed, restored by a member: nothing is in use, but it was shared before.
+    const restoring = (
+      name: string,
+      places: readonly Place[],
+    ): ListedSkill => ({
+      ...newSkillWaiting(name, places, 20),
+      shared: `${name}-v1`,
+    });
+
+    expect(
+      linesFor(RELEASE_BOT_PICK, [
+        restoring("restore-for-release-bot", [RELEASE_BOT]),
+        restoring("restore-for-hotfix-bot", [HOTFIX_BOT]),
+      ]),
+    ).toEqual(["restore-for-release-bot:restore-for-release-bot-w:change"]);
+  });
+
+  it("leaves a change to a team's skill out of Personal, which the team decides", () => {
+    expect(
+      linesFor(PERSONAL_PICK, [
+        withWaiting(
+          skillOn(PERSONAL_OWNER, "my-notes", [WHOLE_ENVIRONMENT]),
+          "w-mine",
+          50,
+        ),
+        withWaiting(
+          skillOn(TEAM_OWNER, "team-everywhere", [EVERYWHERE]),
+          "w-team",
+          40,
+        ),
+      ]),
+    ).toEqual(["my-notes:w-mine:skill"]);
+  });
+});
