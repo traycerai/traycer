@@ -2996,6 +2996,32 @@ export class LandingSendStore {
     };
   }
 
+  // The host can answer absent before an already dispatched sibling create
+  // arrives. Keep the scoped retirement across restart before removing the
+  // composer receipt. A later listing can then rearm the delete.
+  confirmComposerDelete(
+    draftId: string,
+    hostId: string,
+    accountId: string,
+  ): boolean {
+    if (!this.retirementReady() || !this.isCurrentDraftAccount(accountId))
+      return false;
+    const state = this.readyState();
+    const scopeHash = takenDraftScopeHash(draftId, { hostId, accountId });
+    const existing = state.retirements.entries.get(draftId);
+    if (existing !== undefined) return existing.taken?.scopeHash === scopeHash;
+    const retired = updateTakenDraftHostFence(state.retirements, draftId, {
+      scopeHash,
+      observedRevision: 0,
+    });
+    const retirements = confirmLandingDraftHostDelete(
+      retired,
+      draftId,
+      this.options.clock.now(),
+    );
+    return this.commit({ ...state, retirements }, "confirm-delete");
+  }
+
   private confirmDelete(
     request: Extract<LandingSendsRequest, { readonly kind: "confirm-delete" }>,
     state: LandingSendsState,

@@ -127,6 +127,11 @@ export interface LandingStagingRetirements {
   retiredState(draftId: string): "retired" | "live" | "unknown";
   retirementReady(): boolean;
   noteServedMirroredDraft?(draftId: string): void;
+  confirmComposerDelete?(
+    draftId: string,
+    hostId: string,
+    accountId: string,
+  ): boolean;
   onRetirementChange(listener: () => void): () => void;
 }
 
@@ -4764,7 +4769,7 @@ export class DesktopStateService {
       { kind: "composer-detach" }
     >,
   ): PreferenceEdit & { readonly detached?: DetachedComposer } {
-    const { key, windowId, hostId, pendingEditId } = operation;
+    const { key, windowId, hostId, pendingEditId, accountId } = operation;
     const state = asRecordValue(record?.state ?? null);
     const drafts = asRecordValue(state?.drafts ?? null);
     const current = serializedDraftRow(
@@ -4810,6 +4815,7 @@ export class DesktopStateService {
         path: ["pendingSubmittedDraftDeletes", current.draftId],
         value: {
           hostId,
+          accountId,
           retract: false,
           // A lost reply leaves the submitting window with the provisional
           // id. Correlate this receipt in the record returned for that edit.
@@ -4826,7 +4832,7 @@ export class DesktopStateService {
       fields.push({
         kind: "set-if-missing",
         path: ["pendingSubmittedDraftDeletes", current.supersedes],
-        value: { hostId, retract: true },
+        value: { hostId, accountId, retract: true },
       });
     if (windowId !== null)
       fields.push({ kind: "delete", path: ["canvasByWindow", windowId, key] });
@@ -4857,8 +4863,14 @@ export class DesktopStateService {
       ...edit,
       fields: edit.fields.filter((field) => {
         const [map, key] = field.path;
-        if (map !== collection || field.path.length !== 2 || key === undefined)
-          return true;
+        if (field.path.length !== 2 || key === undefined) return true;
+        if (
+          map === "pendingSubmittedDraftDeletes" &&
+          field.kind === "delete" &&
+          unit.route.file === "composer-drafts-by-task"
+        )
+          return confirmComposerReceipt(retirements, state, key);
+        if (map !== collection) return true;
         const chatId = mirroredComposerChatId(unit, key);
         const current = serializedDraftRow(rows?.[key], chatId);
         if (field.kind === "delete")
@@ -5226,6 +5238,28 @@ function retryDelay(attempt: number): number {
 
 function draftTakeSlotKey(address: DraftTakeAddress): string {
   return JSON.stringify([address.kind, address.key]);
+}
+
+function confirmComposerReceipt(
+  retirements: LandingStagingRetirements,
+  state: DesktopStateRecordValue | null,
+  key: string,
+): boolean {
+  const receipts = asRecordValue(state?.pendingSubmittedDraftDeletes ?? null);
+  const receipt = asRecordValue(receipts?.[key] ?? null);
+  if (
+    typeof receipt?.accountId !== "string" ||
+    typeof receipt.hostId !== "string" ||
+    receipt.retract === true
+  )
+    return true;
+  return (
+    retirements.confirmComposerDelete?.(
+      key,
+      receipt.hostId,
+      receipt.accountId,
+    ) === true
+  );
 }
 
 function mirroredDraftField(unit: RecordUnit): string | null {

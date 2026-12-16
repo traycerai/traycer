@@ -220,7 +220,7 @@ export function mountEchoHost(renderer: Renderer, hostId: string) {
 export function mountSharedEchoHost(
   renderer: Renderer,
   hostId: string,
-  live: Set<string> | null,
+  live: Map<string, DraftDocument> | null,
 ) {
   let pause: ((signal: AbortSignal) => Promise<void>) | null = null;
   const deletes: string[] = [];
@@ -240,7 +240,7 @@ export function mountSharedEchoHost(
       ) => {
         if (method === "drafts.list")
           return Promise.resolve({
-            drafts: [],
+            drafts: live === null ? [] : [...live.values()],
             tombstones: [],
             snapshotSeq: 0,
             scopeId: null,
@@ -267,11 +267,11 @@ export function mountSharedEchoHost(
             const wait = pause;
             pause = null;
             return wait(options.signal).then(() => {
-              live?.add(write.draftId);
+              live?.set(write.draftId, document);
               return { draft: document };
             });
           }
-          live?.add(write.draftId);
+          live?.set(write.draftId, document);
           return Promise.resolve({ draft: document });
         }
         if (method === "drafts.delete") {

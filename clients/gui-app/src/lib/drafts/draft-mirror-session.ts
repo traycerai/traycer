@@ -54,6 +54,7 @@ export interface DraftDirtyWrite {
  * it does not, retried on the same schedule until the host answers.
  */
 export interface PendingHostDelete {
+  readonly accountId?: string;
   readonly draftId: string;
   readonly retract: boolean;
 }
@@ -469,6 +470,18 @@ export class DraftMirrorSession {
     return this.removeOnHost(draftId, "delete", () =>
       this.runDeleteOnHost(draftId, null, press),
     );
+  }
+
+  removePendingDraft(pending: PendingHostDelete): Promise<DraftDeleteOutcome> {
+    if (pending.accountId !== undefined)
+      return this.deleteDeliveredOnHost(
+        pending.draftId,
+        pending.accountId,
+        pending.retract,
+      );
+    return pending.retract
+      ? this.retractOnHostOutcome(pending.draftId)
+      : this.deleteOnHostOutcome(pending.draftId, null);
   }
 
   /** A desktop delivery belongs to the account that sent it. */
@@ -1043,9 +1056,7 @@ export class DraftMirrorSession {
   private async retryPendingDeletes(signal: AbortSignal): Promise<void> {
     for (const pending of this.sink.pendingDeletesForHost(this.hostId)) {
       if (!draftMirrorWriteIsCurrent(signal)) return;
-      const outcome = pending.retract
-        ? await this.retractOnHostOutcome(pending.draftId)
-        : await this.deleteOnHostOutcome(pending.draftId, null);
+      const outcome = await this.removePendingDraft(pending);
       if (outcome !== "failed") {
         this.sink.settleDelete(this.hostId, pending.draftId, outcome);
       }
@@ -1103,7 +1114,11 @@ export class DraftMirrorSession {
     this.streamSession?.close();
     this.streamSession = null;
     for (const pending of this.sink.pendingDeletesForHost(this.hostId)) {
-      this.sink.settleDelete(this.hostId, pending.draftId, "unsupported");
+      if (
+        pending.accountId === undefined ||
+        pending.accountId === this.sessionOwner
+      )
+        this.sink.settleDelete(this.hostId, pending.draftId, "unsupported");
     }
   }
 

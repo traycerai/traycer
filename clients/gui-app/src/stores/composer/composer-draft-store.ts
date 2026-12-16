@@ -33,6 +33,7 @@ import {
   servedDraftRecord,
 } from "@/lib/persist/desktop-drafts";
 import type { JsonContent } from "@traycer/protocol/common/registry";
+import { currentDraftBlobOwnerId } from "@/lib/drafts/draft-blob-transport";
 import type { PendingHostDelete } from "@/lib/drafts/draft-mirror-session";
 import type { DraftDocument, DraftPublication } from "@traycer/protocol/host";
 import { isJsonContent } from "@/lib/editor/prosemirror-json";
@@ -151,6 +152,8 @@ export interface DraftState {
 }
 
 export interface PendingSubmittedDraftDelete {
+  /** A desktop carry belongs to the account that submitted it. */
+  readonly accountId?: string;
   readonly hostId: string;
   /**
    * The pending request is a `drafts.retract` of a cloud row `hostId` does
@@ -533,7 +536,9 @@ export const useComposerDraftStore = create<ComposerDraftStore>()(
         const key = writableChatDraftKey(address);
         if (key === null) return;
         const current = get().drafts[key];
-        if (current === undefined) return;
+        // A projected clear has no shared row. The editor's caret report
+        // must not become an independent write over a refused detach.
+        if (current === undefined || projectedClears.has(current)) return;
         if (
           current.selection?.from === selection?.from &&
           current.selection?.to === selection?.to
@@ -735,7 +740,8 @@ export const useComposerDraftStore = create<ComposerDraftStore>()(
         // an unchanged state included, and a drafts listing calls this once
         // per tombstone: an id with nothing pending must not reach `set`.
         const pending = get().pendingSubmittedDraftDeletes;
-        if (pending[draftId] === undefined) return;
+        const receipt = pending[draftId];
+        if (receipt === undefined || !canSettleReceipt(receipt)) return;
         const pendingSubmittedDraftDeletes = { ...pending };
         delete pendingSubmittedDraftDeletes[draftId];
         set({ pendingSubmittedDraftDeletes });
@@ -750,7 +756,8 @@ export const useComposerDraftStore = create<ComposerDraftStore>()(
         if (key === null) return;
         set((state) => {
           const current = state.drafts[key];
-          if (current === undefined) return state;
+          if (current === undefined || projectedClears.has(current))
+            return state;
           // An unanswered projector must not blank a label the list already
           // has - see the interface doc. Each title is kept independently:
           // the epic title resolves through a different read than the chat's
@@ -852,6 +859,7 @@ export const useComposerDraftStore = create<ComposerDraftStore>()(
         const decoded = parsePersistedComposerDrafts(
           savedDraftRows(persistedState, held),
         );
+        advanceReplacementEpochs(decoded, currentState.drafts);
         rememberReadRows(persistedState, held, decoded);
         // In the record's order, as a read that decoded every row gave them:
         // a lookup by draft id takes the first row that matches.
@@ -937,12 +945,16 @@ export function detachDesktopComposerDraft(
     preferenceStorage.servesFromLocalStorage(COMPOSER_DRAFTS_KEY)
   )
     return null;
+  const accountId = currentDraftBlobOwnerId();
+  if (accountId === null) return Promise.resolve(null);
+  const ancestor = readComposerDraftSnapshot(address).supersedes;
   const source = composerDraftTakeSource(address);
   const pending = source?.pendingEdit;
   const resolvedId = source?.draftId ?? draftId;
   const revision = preferenceStorage.editClearRevision();
   const operation = {
     kind: "composer-detach" as const,
+    accountId,
     key: chatDraftKey(address),
     observed: JSON.stringify({
       ...persistedDraftRow(readComposerDraftSnapshot(address)),
@@ -971,19 +983,35 @@ export function detachDesktopComposerDraft(
         preferenceStorage.editClearRevision() !== revision
       )
         return null;
+      const record = detachRecord?.value;
+      if (!isRecord(record)) return null;
       const acceptedId = acceptedDetachId(
-        detachRecord?.value,
+        record,
         resolvedId,
         operation.pendingEditId,
       );
       if (acceptedId === null) return null;
+      const { pendingSubmittedDraftDeletes: receipts } = savedFences(
+        record.state,
+      );
+      const primary = receipts[acceptedId];
+      if (primary?.accountId !== accountId || primary.hostId !== hostId)
+        return null;
+      const accepted: Record<string, PendingSubmittedDraftDelete> = {
+        [acceptedId]: primary,
+      };
+      if (ancestor !== null) {
+        const retract = receipts[ancestor];
+        if (retract?.accountId === accountId && retract.retract)
+          accepted[ancestor] = retract;
+      }
       // The reply can precede the record projection. Mirror only the accepted
       // receipt, without persisting a second write or clearing later typing.
       projectRoutedStore(COMPOSER_DRAFTS_KEY, () => {
         useComposerDraftStore.setState((state) => ({
           pendingSubmittedDraftDeletes: {
             ...state.pendingSubmittedDraftDeletes,
-            [acceptedId]: { hostId, retract: false },
+            ...accepted,
           },
         }));
       });
@@ -1128,7 +1156,12 @@ function savedFences(persistedState: unknown): {
     // A fence keyed by the retired prefixed id guards the same row the host
     // now holds under the derived id.
     const fencedId = migratedLegacyComposerDraftId(draftId);
-    const fence = { hostId, retract: value.retract === true };
+    const accountId = normalizedNullableId(value.accountId);
+    const fence = {
+      hostId,
+      retract: value.retract === true,
+      ...(accountId === null ? {} : { accountId }),
+    };
     if (fencedId !== draftId) {
       movedFences.push({ from: draftId, to: fencedId, fence });
     }
@@ -1248,6 +1281,24 @@ export function readStoredComposerDraftContent(
   return drafts[key]?.content ?? null;
 }
 
+// Persisted epochs belong to the writing window. A new window can type
+// from epoch zero while this editor still has a Send waiting for bytes.
+function advanceReplacementEpochs(
+  decoded: Partial<Record<string, DraftState>>,
+  current: Partial<Record<string, DraftState>>,
+): void {
+  if (draftHome.kind !== "desktop") return;
+  for (const [key, row] of Object.entries(decoded)) {
+    const prior = current[key];
+    if (
+      row !== undefined &&
+      prior !== undefined &&
+      row.resetEpoch <= prior.resetEpoch
+    )
+      decoded[key] = { ...row, resetEpoch: prior.resetEpoch + 1 };
+  }
+}
+
 function preserveProjectedClears(
   drafts: Partial<Record<string, DraftState>>,
   held: Partial<Record<string, DraftState>>,
@@ -1265,6 +1316,7 @@ function preserveProjectedClears(
 function clearedProjection(current: DraftState): DraftState {
   const cleared = {
     ...EMPTY_COMPOSER_DRAFT,
+    selection: EMPTY_COMPOSER_SELECTION,
     resetEpoch: current.resetEpoch + 1,
     revision: current.revision + 1,
   };
@@ -1415,6 +1467,13 @@ export function pendingSubmittedDraftDelete(
   );
 }
 
+function canSettleReceipt(receipt: PendingSubmittedDraftDelete): boolean {
+  return (
+    receipt.accountId === undefined ||
+    receipt.accountId === currentDraftBlobOwnerId()
+  );
+}
+
 /** Every entry still pending a request through `hostId`, with its kind. */
 export function pendingSubmittedDraftDeletesForHost(
   hostId: string,
@@ -1422,7 +1481,17 @@ export function pendingSubmittedDraftDeletesForHost(
   return Object.entries(
     useComposerDraftStore.getState().pendingSubmittedDraftDeletes,
   ).flatMap(([draftId, pending]) =>
-    pending?.hostId === hostId ? [{ draftId, retract: pending.retract }] : [],
+    pending?.hostId === hostId && canSettleReceipt(pending)
+      ? [
+          {
+            draftId,
+            retract: pending.retract,
+            ...(pending.accountId === undefined
+              ? {}
+              : { accountId: pending.accountId }),
+          },
+        ]
+      : [],
   );
 }
 

@@ -1124,6 +1124,8 @@ function rejectRetiredDraftDocument(document: DraftDocument): boolean {
 }
 
 function handleRejectedDraftDocument(document: DraftDocument): boolean {
+  if (document.kind === "chat-composer" && document.revision > 0)
+    observeRetiredUpsert(document);
   const retractHost = pendingLandingDraftRetractHostId(document.draftId);
   if (retractHost !== null) {
     void retractDraftThroughHost(retractHost, document.draftId);
@@ -2442,8 +2444,11 @@ export async function submitComposerDraft(
   // row's ownership reads; a host that already retracted it (the ack raced
   // this submit) has nothing left to pay.
   if (before.supersedes !== null) {
-    store.recordPendingSubmittedDraftRetract(before.supersedes, hostId);
-    await retractDraftThroughHost(hostId, before.supersedes);
+    if (detach !== null) await retrySubmittedDraftDelete(before.supersedes);
+    else {
+      store.recordPendingSubmittedDraftRetract(before.supersedes, hostId);
+      await retractDraftThroughHost(hostId, before.supersedes);
+    }
   }
   if (foreign) {
     store.recordPendingSubmittedDraftRetract(before.draftId, hostId);
@@ -2468,9 +2473,7 @@ export async function retrySubmittedDraftDelete(
   if (pending === null) return;
   const session = sessions.get(pending.hostId)?.session;
   if (session === undefined) return;
-  const outcome = pending.retract
-    ? await session.retractOnHostOutcome(draftId)
-    : await session.deleteOnHostOutcome(draftId, null);
+  const outcome = await session.removePendingDraft({ draftId, ...pending });
   if (outcome !== "failed") {
     useComposerDraftStore.getState().completeSubmittedDraftDelete(draftId);
   }

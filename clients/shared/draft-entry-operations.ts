@@ -24,6 +24,7 @@ export type DraftRecordKey = (typeof DRAFT_RECORD_KEYS)[number];
 export const COMPOSER_DRAFTS_KEY = DRAFT_RECORD_KEYS[0];
 
 const fenceSchema = z.strictObject({
+  accountId: z.string().min(1).optional(),
   hostId: z.string(),
   retract: z.boolean(),
 });
@@ -93,6 +94,7 @@ export const draftEntryOperationSchemas = [
   // Main checks the source before committing the detach and its host receipt.
   z.strictObject({
     kind: z.literal("composer-detach"),
+    accountId: z.string().min(1),
     key: z.string().min(1),
     observed: z.string(),
     pendingEditId: z.string().nullable(),

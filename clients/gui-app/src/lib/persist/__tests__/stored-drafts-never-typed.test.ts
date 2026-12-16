@@ -3,6 +3,7 @@ import { join } from "node:path";
 import { act, cleanup, render } from "@testing-library/react";
 import { createElement } from "react";
 import { AllSelection, TextSelection } from "@tiptap/pm/state";
+import type { DraftDocument } from "@traycer/protocol/host";
 import type { JsonContent } from "@traycer/protocol/common/registry";
 import { afterEach, expect, it, vi } from "vitest";
 import { z } from "zod";
@@ -24,6 +25,7 @@ import {
   base,
   dispatchCaptured,
   parkComposerProjection,
+  holdComposerProjections,
   identity,
   mountEchoHost,
   mountSharedEchoHost,
@@ -165,8 +167,7 @@ function windowKeys(renderer: Renderer): string[] {
 
 const NO_FENCES = {};
 
-it("saves no row for a caret placed in a chat with no row, and saves the typed text once typed", async () => {
-  const { main, renderer } = await openChatWithMainAuth(harness);
+async function mountSourceEditor() {
   const { ComposerDraftEditorHarness } =
     await import("@/components/chat/composer/__tests__/composer-draft-test-support");
   const editorRef: { current: ComposerPromptEditorHandle | null } = {
@@ -189,6 +190,12 @@ it("saves no row for a caret placed in a chat with no row, and saves the typed t
   if (input === null) throw new Error("editor view missing");
   const { view } = editorOf(input);
 
+  return view;
+}
+
+it("saves no row for a caret placed in a chat with no row, and saves the typed text once typed", async () => {
+  const { main, renderer } = await openChatWithMainAuth(harness);
+  const view = await mountSourceEditor();
   act(() => {
     view.focus();
     // The editor reports only a selection that changed: select the empty
@@ -636,16 +643,122 @@ it("keeps the fork delete and ancestor retract together before the detach reply"
   await main.flush();
   const reopened = await harness.openRenderer(main, ledger, "w3");
   expect(reopened.composer.pendingSubmittedDraftDelete(id)).toEqual({
+    accountId: identity.userId,
     hostId: identity.hostId,
     retract: false,
   });
   expect(reopened.composer.pendingSubmittedDraftDelete("ancestor")).toEqual({
+    accountId: identity.userId,
     hostId: identity.hostId,
     retract: true,
   });
   bridge.holdReplies = false;
   bridge.releaseReplies();
   await submitted;
+});
+
+async function openSavedSource() {
+  return launchOverSeededFile(
+    {
+      drafts: { [key(address.chatId)]: typedRow(address.chatId, "typed") },
+      pendingSubmittedDraftDeletes: NO_FENCES,
+      draftSlotsByAddress: NO_FENCES,
+    },
+    null,
+    nodeDesktopStateFs,
+  );
+}
+
+it("keeps the mounted editor's empty caret local when another window changed the saved draft", async () => {
+  const { main, ledger } = await openSavedSource();
+  const sibling = await harness.openRenderer(main, ledger, "w1");
+  const { editor, bridge } = await openCarryEditor(main, ledger);
+  const view = await mountSourceEditor();
+  const quoted = typedDocument("typed with a quote");
+  sibling.composer.useComposerDraftStore
+    .getState()
+    .replaceDraft(address, quoted, null);
+  await main.flush();
+  expect(editor.composer.readComposerDraftSnapshot(address).content).toEqual(
+    typedDocument("typed"),
+  );
+  bridge.holdReplies = true;
+  let submitted: Promise<void> | undefined;
+  await act(async () => {
+    submitted = editor.mirror.submitComposerDraft(address);
+    await main.flush();
+  });
+  act(() => {
+    view.dispatch(view.state.tr.setSelection(new AllSelection(view.state.doc)));
+    view.dispatch(
+      view.state.tr.setSelection(TextSelection.create(view.state.doc, 1, 1)),
+    );
+  });
+  await main.flush();
+  bridge.holdReplies = false;
+  await act(async () => {
+    bridge.releaseReplies();
+    await submitted;
+    await main.flush();
+  });
+  const reader = await harness.openRenderer(main, ledger, "w3");
+  expect(reader.composer.readComposerDraftSnapshot(address).content).toEqual(
+    quoted,
+  );
+});
+
+it("keeps Send invalid after a third window types into the empty source", async () => {
+  const { main, ledger } = await openSavedSource();
+  const notices = holdComposerProjections(main, "w1");
+  const reader = await harness.openRenderer(main, ledger, "w1");
+  const intent = reader.composer.readComposerDraftSnapshot(address);
+  const other = await harness.openRenderer(main, ledger, "w2");
+  bindSource(other);
+  notices.hold();
+  await other.mirror.submitComposerDraft(address);
+  await main.flush();
+  const throughClear = notices.count();
+  const writer = await harness.openRenderer(main, ledger, "w3");
+  const nextId = authorSource(writer);
+  await main.flush();
+  notices.deliver(throughClear);
+  expect(reader.composer.readComposerDraftSnapshot(address).draftId).toBeNull();
+  notices.release();
+  const replacement = reader.composer.readComposerDraftSnapshot(address);
+  expect(replacement.draftId).toBe(nextId);
+  expect(replacement.resetEpoch).toBeGreaterThan(intent.resetEpoch);
+});
+
+it("keeps the source delete with the cloning account across a delayed answer and reconnect", async () => {
+  const { main, ledger } = await openChatWithMainAuth(harness);
+  const { editor, bridge } = await openCarryEditor(main, ledger);
+  bindSource(editor);
+  const id = authorSource(editor);
+  await main.flush();
+  bridge.holdReplies = true;
+  const parked = bridge.replyParked();
+  const submitted = editor.mirror.submitComposerDraft(address);
+  await main.flush();
+  await parked;
+  const { useAuthStore } = await import("@/stores/auth/auth-store");
+  const original = useAuthStore.getState();
+  main.setSignedIn("account-b", "b@example.test");
+  useAuthStore.setState({
+    contextMetadata: { userId: "account-b", username: "second" },
+  });
+  const switched = await connectedHost(editor);
+  bridge.holdReplies = false;
+  bridge.releaseReplies();
+  await submitted;
+  await main.flush();
+  await switched.session.refresh();
+  expect(switched.deletes).toEqual([]);
+  expect(editor.composer.composerSubmittedDraftDeleteIsPending(id)).toBe(true);
+  editor.mirror.releaseDraftMirrorSession(identity.hostId);
+  main.setSignedIn(identity.userId, "a@example.test");
+  useAuthStore.setState(original);
+  const back = await connectedHost(editor);
+  expect(back.deletes).toEqual([id]);
 });
 
 it("invalidates an outstanding Send when a sibling carries the draft", async () => {
@@ -718,77 +831,87 @@ it.each(["annotation", "quote"])(
   },
 );
 
-it("owes a new delete if a sibling create reaches the host after the first delete", async () => {
-  const { main, renderer, ledger } = await openChatWithMainAuth(harness);
-  const live = new Set<string>();
-  async function connect(editor: Renderer) {
-    const host = mountSharedEchoHost(editor, identity.hostId, live);
-    harness.cleanup.push(() =>
-      editor.mirror.releaseDraftMirrorSession(identity.hostId),
+it.each([false, true])(
+  "owes a new delete after a late sibling create (sessions released %s)",
+  async (closed) => {
+    const { main, renderer, ledger } = await openChatWithMainAuth(harness);
+    const live = new Map<string, DraftDocument>();
+    async function connect(editor: Renderer) {
+      const host = mountSharedEchoHost(editor, identity.hostId, live);
+      harness.cleanup.push(() =>
+        editor.mirror.releaseDraftMirrorSession(identity.hostId),
+      );
+      await host.subscribed;
+      await host.session.refresh();
+      bindSource(editor);
+      return host;
+    }
+    const writer = await connect(renderer);
+    const pending = writer.parkUpsert();
+    const id = authorSource(renderer);
+    const uploading = writer.session.flush([id]);
+    await pending.sent;
+    await main.flush();
+    const sibling = await harness.openRenderer(main, ledger, "w2");
+    const other = await connect(sibling);
+    await sibling.mirror.submitComposerDraft(address);
+    await main.flush();
+    expect(other.deletes).toEqual([id]);
+    expect(live.has(id)).toBe(false);
+    if (closed) {
+      renderer.mirror.releaseDraftMirrorSession(identity.hostId);
+      sibling.mirror.releaseDraftMirrorSession(identity.hostId);
+    }
+    pending.finish();
+    await uploading;
+    await main.flush();
+    expect(live.has(id)).toBe(true);
+    await ledger.close();
+    await main.quit();
+    const restarted = await DesktopStateTestMain.createIn(
+      main.directory,
+      new DesktopStateTestAuthSession(),
+      nodeDesktopStateFs,
     );
-    await host.subscribed;
-    await host.session.refresh();
-    bindSource(editor);
-    return host;
-  }
-  const writer = await connect(renderer);
-  const pending = writer.parkUpsert();
-  const id = authorSource(renderer);
-  const uploading = writer.session.flush([id]);
-  await pending.sent;
-  await main.flush();
-  const sibling = await harness.openRenderer(main, ledger, "w2");
-  const other = await connect(sibling);
-  await sibling.mirror.submitComposerDraft(address);
-  await main.flush();
-  expect(other.deletes).toEqual([id]);
-  expect(live.has(id)).toBe(false);
-  pending.finish();
-  await uploading;
-  await main.flush();
-  expect(live.has(id)).toBe(true);
-  await ledger.close();
-  await main.quit();
-  const restarted = await DesktopStateTestMain.createIn(
-    main.directory,
-    new DesktopStateTestAuthSession(),
-    nodeDesktopStateFs,
-  );
-  harness.preferences = restarted;
-  const reopened = await LandingSendsTestMain.attach(
-    restarted.service,
-    restarted.directory,
-    new ManualSendsClock(),
-  );
-  harness.retirements = reopened;
-  const reader = await harness.openRenderer(restarted, reopened, "w3");
-  await connect(reader);
-  const delivery = reopened
-    .view()
-    .deliveries.find((entry) => entry.draftId === id);
-  if (!delivery?.deleteTarget) throw new Error("missing late create receipt");
-  reader.port.acknowledgeLandingDeliveries(delivery.revision, [id]);
-  expect(
-    await reader.mirror.deleteDeliveredLandingDraft(
-      delivery.deleteTarget,
-      id,
-      null,
-    ),
-  ).toBe("deleted");
-  reader.port.confirmDeliveredLandingDraftDelete(
-    id,
-    delivery.revision,
-    delivery.deleteTarget,
-  );
-  expect(live.has(id)).toBe(false);
-  expect(
-    reopened
+    harness.preferences = restarted;
+    const reopened = await LandingSendsTestMain.attach(
+      restarted.service,
+      restarted.directory,
+      new ManualSendsClock(),
+    );
+    harness.retirements = reopened;
+    const reader = await harness.openRenderer(restarted, reopened, "w3");
+    await connect(reader);
+    expect(
+      reader.composer.readComposerDraftSnapshot(address).draftId,
+    ).toBeNull();
+    const delivery = reopened
       .view()
-      .deliveries.some(
-        (entry) => entry.draftId === id && entry.deleteTarget !== null,
+      .deliveries.find((entry) => entry.draftId === id);
+    if (!delivery?.deleteTarget) throw new Error("missing late create receipt");
+    reader.port.acknowledgeLandingDeliveries(delivery.revision, [id]);
+    expect(
+      await reader.mirror.deleteDeliveredLandingDraft(
+        delivery.deleteTarget,
+        id,
+        null,
       ),
-  ).toBe(false);
-});
+    ).toBe("deleted");
+    reader.port.confirmDeliveredLandingDraftDelete(
+      id,
+      delivery.revision,
+      delivery.deleteTarget,
+    );
+    expect(live.has(id)).toBe(false);
+    expect(
+      reopened
+        .view()
+        .deliveries.some(
+          (entry) => entry.draftId === id && entry.deleteTarget !== null,
+        ),
+    ).toBe(false);
+  },
+);
 
 it("waits for a dispatched create before deleting the source", async () => {
   const { main, renderer } = await openChatWithMainAuth(harness);
@@ -866,6 +989,7 @@ it.each([false, true])(
     await main.flush();
     const offline = await harness.openRenderer(main, ledger, "w4");
     expect(offline.composer.pendingSubmittedDraftDelete("successor")).toEqual({
+      accountId: identity.userId,
       hostId: identity.hostId,
       retract: false,
     });
