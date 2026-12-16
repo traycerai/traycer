@@ -47,6 +47,15 @@ export const CLIENT_SERVED_STREAM_MAJORS: ServedMajorsByMethod = {
    * indefinitely for GUIs that have not updated.
    */
   "epic.subscribe": [1],
+  /**
+   * `@2` only: this client has no `@1` half. The registry still installs `@1`
+   * because the host keeps serving it, so without these an endpoint that
+   * offered only `@1` would negotiate it and be sent `@2`'s scope-shaped open
+   * request, which the strict `@1` schemas refuse. Pinned, that endpoint reads
+   * as not serving the method.
+   */
+  "browser.sessions": [2],
+  "browser.screencast": [2],
   // `satisfies` pins every key to a REGISTRY stream method name: a registry
   // rename would otherwise leave a stale key behind, `buildStreamManifest`
   // would look the renamed method up as absent, and the restriction this

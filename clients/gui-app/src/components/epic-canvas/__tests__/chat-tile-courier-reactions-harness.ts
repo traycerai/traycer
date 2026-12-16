@@ -61,6 +61,5 @@ export function reactButton(): HTMLElement | null {
 export function openPicker(): void {
   const button = reactButton();
   if (button === null) throw new Error("expected the React button");
-  // Radix's DropdownMenuTrigger opens on pointerdown, not the click event.
-  fireEvent.pointerDown(button, { button: 0, ctrlKey: false });
+  fireEvent.click(button);
 }

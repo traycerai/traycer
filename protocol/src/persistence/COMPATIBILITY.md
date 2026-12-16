@@ -882,3 +882,38 @@ id, reason and dismissal state. An older reader preserves the raw block and
 re-emits it, so this field adds no reader floor. `chat.subscribe` 1.58 carries
 the stamp on transcript rows and tool completions. Earlier streams omit the
 stamp while retaining the other fields on the block and event.
+
+### Reply next steps (chat-sync 1.24)
+
+A tool block for a send to the person may carry an optional `nextSteps`: the
+messages the send offers the person to send back with one click, in the order
+a reader draws them. The host stamps it from an accepted `traycer_reply`, and
+never writes an empty list; its absence means the send offers none. The wire
+puts no bound on the list or its entries, so a later writer's limits need no
+reader floor.
+
+`chat.subscribe` 1.59 carries it on rows in full snapshots, tails and ranges
+and on `tool_call.completed`. Every line through 1.58 keeps its frozen
+tool-block and completed-event leaves, and outbound projection removes the key
+for them. No reader floor: an older chat-sync reader keeps the raw block,
+which its preserved variant re-emits verbatim. The legacy epic record is
+unchanged and never carries the key.
+
+### Skill change (chat-sync 1.25)
+
+A tool block may carry an optional `skillChange`: the change an agent made to
+a skill, with the operation, the environment whose store holds the skill, the
+skill's id and name, the version the change made, and whether the change
+waits for an admin. Only the host writes it, on a card of its own: a
+`tool_call.completed` under a block id the host mints. Its absence means the
+block is not a skill change card.
+
+No `chat.subscribe` line carries it yet. Every registered line, through
+1.60, keeps its frozen tool-block and completed-event leaves and is sent no
+such block at all: the host drops the completion and outbound projection drops
+the block from rows, since without its stamp it would draw as a second row of
+the agent's own call. 1.61 (`CHAT_SUBSCRIBE_SKILL_CHANGE_MINOR`) will carry it
+on rows in full snapshots, tails and ranges and on `tool_call.completed` once
+it is registered with the app's card. No reader floor: an older chat-sync
+reader keeps the raw block, which its preserved variant re-emits verbatim. The
+legacy epic record is unchanged and never carries the key.

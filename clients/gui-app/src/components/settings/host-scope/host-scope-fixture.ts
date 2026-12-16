@@ -162,13 +162,7 @@ export function hostScopeFixture(overrides: Partial<HostScope>): HostScope {
     // tested against it took branches they never take in the app.
     status: host === null ? "unreachable" : "following",
     client: null,
-    // False by default for the same reason `client` is null: a suite about
-    // the fallback lane must say so explicitly, and every other suite keeps
-    // the plain-RPC branches production takes on a current host.
-    localMaintenanceFallback: false,
     setHostId: () => undefined,
-    makeActive: () => Promise.resolve(false),
-    isActivating: false,
     isLoading: false,
     listsFailed: false,
     retryLists: () => undefined,
@@ -223,7 +217,6 @@ export function hostOptionsFixture(
   return {
     hosts,
     readHosts: () => hosts,
-    activeHostId: hosts[0]?.hostId ?? null,
     isLoading: false,
     directoryResolved: true,
     directoryFailed: false,

@@ -128,7 +128,6 @@ export function registerPerWindowStateIpc(bridge: RunnerIpcBridge): void {
             ? neutral
             : empty),
           canvasByTabId,
-          organizationLayoutRevision: current.organizationLayoutRevision,
         }),
       );
       return answer !== undefined && "unwritten" in answer ? answer : undefined;

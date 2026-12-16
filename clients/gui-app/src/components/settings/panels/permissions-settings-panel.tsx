@@ -55,6 +55,7 @@ import {
 } from "@/components/settings/environment/configuration-source";
 import { EnvironmentHostBinding } from "@/components/settings/environment/environment-host-binding";
 import { EnvironmentPolicy } from "@/components/settings/environment/team-permissions";
+import { TeamMessageReview } from "@/components/settings/environment/team-message-review";
 import { useConfigurationName } from "@/components/settings/environment/team-pick-label";
 import { BrowserAgentAccessGroup } from "@/components/settings/panels/browser-agent-access-group";
 import {
@@ -482,7 +483,7 @@ function permissionTabs(
   const tabs = PERMISSIONS_TABS.filter(
     (value) =>
       environmentComputer === null ||
-      ((value !== "activity" || accountRules) &&
+      ((value !== "activity" || accountRules || environmentComputer) &&
         (value !== "rules" || accountRules || teamPolicy) &&
         ((value !== "judge" && value !== "allowed") || environmentComputer)),
   );
@@ -643,6 +644,7 @@ function HostPermissionsSettingsPanel(props: {
         >
           <div className="flex flex-col gap-6">
             {teamPolicy ? <EnvironmentPolicy /> : null}
+            <TeamMessageReview />
             {props.accountRules
               ? gated(
                   <RulesTab
@@ -661,13 +663,19 @@ function HostPermissionsSettingsPanel(props: {
           className="pt-5"
           {...contentLabel("activity")}
         >
-          {props.accountRules
+          {/* A team computer lists only the caller's own chats' decisions,
+              and has no account rules for "Allow from now on…" to draft. */}
+          {props.accountRules || props.environmentComputer === true
             ? gated(
                 <ActivityTab
-                  onAllowFromNowOn={(draft) => {
-                    setTab("rules");
-                    enqueueDraft(draft);
-                  }}
+                  onAllowFromNowOn={
+                    props.accountRules
+                      ? (draft) => {
+                          setTab("rules");
+                          enqueueDraft(draft);
+                        }
+                      : null
+                  }
                   onFixInJudge={() => setTab("judge")}
                 />,
               )

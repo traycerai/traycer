@@ -41,7 +41,13 @@ describe("epic.readChatFile@1.0", () => {
     ).toEqual({ ok: false, reason: "missing" });
   });
 
-  it("refuses a found body over the file cap", () => {
+  it("accepts a 64 MiB file and refuses a found body over the file cap", () => {
+    expect(
+      readChatFileResponseSchema.safeParse({
+        ...FOUND,
+        bytesBase64: "A".repeat(Math.ceil((64 * 1024 * 1024) / 3) * 4),
+      }).success,
+    ).toBe(true);
     expect(
       readChatFileResponseSchema.safeParse({
         ...FOUND,

@@ -12,7 +12,7 @@ import {
   usesCreditsClause,
 } from "@/lib/sandboxes/sandbox-strings";
 
-export type HostChoiceMode = "view" | "stage" | "wake" | "sweep" | "fork";
+export type HostChoiceMode = "view" | "stage" | "wake" | "sweep" | "transfer";
 
 interface HostChoiceOwner {
   readonly kind: HostScopeSandbox["ownerKind"];
@@ -141,7 +141,7 @@ export function hostChoiceConsequence(
     case "sweep":
       return `Wakes on switch · ${hostChoiceWakeCost(host, sandbox)}`;
     case "wake":
-    case "fork":
+    case "transfer":
       return `Wakes on selection · ${hostChoiceWakeCost(host, sandbox)}`;
   }
 }

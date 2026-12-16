@@ -440,9 +440,8 @@ describe("selectByIdRestrictions", () => {
 });
 
 /**
- * D12 write path, upper half: `selectionAuthority` is banned except for the
- * two files in `selectionAuthorityWriteAllowlist`, enforced at the config
- * layer (below), not by a runtime allowlist parameter here.
+ * Only the host runtime provider may bind the selection authority.
+ * The config tests below check that exemption.
  */
 describe("selectionAuthorityRestrictions", () => {
   const restrictions = selectionLayerRuleModule.selectionAuthorityRestrictions;
@@ -450,15 +449,15 @@ describe("selectionAuthorityRestrictions", () => {
   it.each([
     {
       name: "plain member access",
-      code: "runnerHost.selectionAuthority.activate(hostId);",
+      code: "runnerHost.selectionAuthority.reportEvidence(report);",
     },
     {
       name: "computed literal member access",
-      code: 'runnerHost["selectionAuthority"].activate(hostId);',
+      code: 'runnerHost["selectionAuthority"].reportEvidence(report);',
     },
     {
       name: "computed template member access",
-      code: "runnerHost[`selectionAuthority`].activate(hostId);",
+      code: "runnerHost[`selectionAuthority`].reportEvidence(report);",
     },
     {
       name: "destructure identifier",
@@ -799,8 +798,8 @@ async function fileHasEffectiveHostReadRestriction(
 
 describe("eslint config retains selectById across every no-restricted-syntax override block", () => {
   // One real file per block that rewrites `no-restricted-syntax`
-  // (`eslint.config.mjs`, grep the rule name): the general base block, both
-  // `selectionAuthorityWriteAllowlist` files, `markdown-anchor.tsx`,
+  // (`eslint.config.mjs`, grep the rule name): the general base block, the
+  // host runtime provider, `markdown-anchor.tsx`,
   // `tab-navigation.ts` (see the fix at :429-457 - this row is what would
   // have caught that gap), `tab-command-coordinator.ts`, the two tab `kinds/`
   // descriptors, `epic-tab-route-components.tsx`, and the four
@@ -837,34 +836,22 @@ describe("eslint config retains selectById across every no-restricted-syntax ove
   );
 });
 
-describe("eslint config gates selectionAuthority to its write allowlist", () => {
-  const ORDINARY_FILE = "src/lib/registries/epic-session-registry.ts";
-  const WRITE_ALLOWLIST_FILES =
-    selectionLayerRuleModule.selectionAuthorityWriteAllowlist;
-
-  it("keeps selectionAuthority restricted on an ordinary production file", async () => {
-    expect(await fileHasSelectionAuthorityRestriction(ORDINARY_FILE)).toBe(
-      true,
-    );
+describe("eslint config gates selectionAuthority to the host runtime provider", () => {
+  it.each([
+    "src/lib/registries/epic-session-registry.ts",
+    "src/components/settings/host-scope/use-host-scope.ts",
+  ])("keeps selectionAuthority restricted on %s", async (file) => {
+    expect(await fileHasSelectionAuthorityRestriction(file)).toBe(true);
   });
 
-  it.each(WRITE_ALLOWLIST_FILES.map((file) => ({ file })))(
-    "lifts selectionAuthority for allowlisted writer $file",
-    async ({ file }) => {
-      expect(await fileHasSelectionAuthorityRestriction(file)).toBe(false);
-    },
-  );
-
-  it.each(WRITE_ALLOWLIST_FILES.map((file) => ({ file })))(
-    "POSITIVE: $file still carries selectById, proving the lift is selective, not a wholesale drop",
-    async ({ file }) => {
-      // Without this pairing, a block that dropped ALL selection-layer
-      // restrictions for these two files (not just selectionAuthority) would
-      // still pass the "absent" assertion above - the exemption working would
-      // be indistinguishable from the whole guard being disabled here.
-      expect(await fileHasSelectByIdRestriction(file)).toBe(true);
-    },
-  );
+  it("allows only the host runtime provider to bind the authority", async () => {
+    const file = singleEntry(
+      selectionLayerRuleModule.selectionAuthorityWriteAllowlist,
+    );
+    expect(file).toBe("src/providers/host-runtime-provider.tsx");
+    expect(await fileHasSelectionAuthorityRestriction(file)).toBe(false);
+    expect(await fileHasSelectByIdRestriction(file)).toBe(true);
+  });
 });
 
 function singleEntry(list: readonly string[]): string {

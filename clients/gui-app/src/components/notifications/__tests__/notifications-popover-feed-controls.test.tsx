@@ -104,10 +104,8 @@ vi.mock("@/hooks/host/use-addressable-host-id", () => ({
   useAddressableHostId: () => activeHostIdRef.value,
 }));
 
-// The notification centre reads its host from `useNotificationResolveHost` (the local
-// host that owns the streams), not from the app-wide active host. Projected
-// from this suite's existing host ref so the scenario it was already
-// describing is unchanged.
+// The notification streams belong to the local computer. Drive their owner
+// through the same fixture as the notification resolver.
 vi.mock("@/hooks/notifications/use-notification-host", () => ({
   useNotificationResolveHostId: () => activeHostIdRef.value,
   useNotificationResolveHost: () => ({

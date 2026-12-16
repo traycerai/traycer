@@ -1,3 +1,10 @@
+import { TEAM_MEMBERSHIP_REQUIRED_MESSAGE } from "@traycer-clients/shared/host-transport/local-open-auth";
+import { DOOR_STATE_TITLES } from "@/lib/host/door-state-titles";
+import {
+  useHostDoorState,
+  hostDoorStateFor,
+} from "@/stores/host/host-door-state-store";
+import { useSignOutConfirmStore } from "@/stores/auth/sign-out-confirm-store";
 import { useHostStatusReading } from "@/components/settings/host-scope/use-host-read-refusal";
 import { useServedByCloud } from "@/lib/host/serving-decision";
 import { redialHostForRetry } from "@/lib/host/session-connectivity";
@@ -20,11 +27,7 @@ import {
 } from "@/components/host/host-restart-copy";
 import { DoctorSheet } from "@/components/settings/panels/host-settings-doctor-sheet";
 import { HostIdentityCard } from "@/components/settings/host-scope/host-identity-card";
-import {
-  hostOptionCanActivate,
-  hostOptionTeamOwner,
-  isTeamComputerElsewhere,
-} from "@/components/settings/host-scope/host-option-model";
+import { hostOptionTeamOwner } from "@/components/settings/host-scope/host-option-model";
 import { HostLifecycleModeLine } from "@/components/settings/host-scope/host-lifecycle-mode-line";
 import {
   MINIMUM_HOST_VERSION,
@@ -173,10 +176,6 @@ import type {
   HostStatusUpdateOperation,
 } from "@traycer/protocol/host/status/index";
 
-// Matches the RPC Doctor card's own tail size, so a report read over the
-// bridge shows the same amount of log as one read over `diagnostics.logs.tail`.
-const DOCTOR_BRIDGE_LOG_TAIL_LINES = 200;
-
 /** How long an accepted install may hold the page before progress appears. */
 const UPDATE_INSTALL_ACCEPTED_LATCH_MS = 60_000;
 
@@ -212,13 +211,8 @@ const LOCAL_RECORD_TICK_MS = 1_000;
  * machine, so no surface built on it can be part of a page that promises to
  * describe any host.
  *
- * A PINNED HEADER OVER FOUR TABS. The header is who this host is and the verbs
- * that act on it - name, tag, Activate, the `⋯` menu, the health line, what is
- * working now - and it never moves, so switching tabs never hides Restart or
- * Activate. Under it, the notices strip - the update in flight, the account's
- * wait on open work, the offline notice, each only while it applies
- * (`host-overview-notices.tsx`) - and then Installation · Updates · Data ·
- * Ports, one body at a time (`host-overview-tabs.tsx`). Each tab body is its
+ * The host name, actions, health and notices stay visible across tabs
+ * (`host-overview-notices.tsx`, `host-overview-tabs.tsx`). Each tab body is its
  * own component (`host-overview-*-tab.tsx`) and draws what it is handed: the
  * queries, the mutations and every dialog stay HERE, so the update card in the
  * strip, the answer card and the version list on Updates are still one hook
@@ -263,6 +257,9 @@ export function HostOverviewPanel(props: {
   const host = scope.host;
   // Only the owner or a team Admin or Editor can read a held plan.
   const previousAccount = useHostPreviousAccount(scope.hostId);
+  const localDoor = useHostDoorState(
+    host?.isLocalMachine || host?.entry?.kind === "local" ? host.hostId : null,
+  );
 
   // THE SCOPE'S OWN CLIENT, read directly rather than through the ambient
   // binding.
@@ -403,7 +400,6 @@ export function HostOverviewPanel(props: {
     serviceRegister: serviceRegisterDegrade,
     serviceDeregister: serviceDeregisterDegrade,
   } = useOverviewCapabilities(scope.hostId, {
-    maintenanceFallback: scope.localMaintenanceFallback,
     restartForceRoute: forceRestartLocalHostId !== null,
   });
   // THIS machine's host started in a terminal: the app never restarts a run it
@@ -586,36 +582,6 @@ export function HostOverviewPanel(props: {
       toastFromRunnerError(error, "Couldn't restart host");
     },
   });
-  // The Doctor sheet's log read for a host with no `diagnostics.*` family —
-  // every released host below the maintenance floor, which is exactly the
-  // population this fallback serves. Same file, read from this machine
-  // instead of asked for over an RPC the host does not have, so the report's
-  // Show logs button keeps working rather than becoming a refusal. Keyed on
-  // the shared runner key so it dedupes with any other read of this log.
-  const bridgeDoctorLogs = useMutation<readonly string[]>({
-    mutationKey: runnerMutationKeys.hostDoctorBridgeLogs(),
-    mutationFn: async () => {
-      if (management === null) {
-        throw new Error("No local host bridge is available.");
-      }
-      // Fenced on the SAME id the page's other bridge writes use. Without it
-      // this read is the one place a replaced local host still gets rendered
-      // under the old host's report — a log is host-scoped content, and the
-      // fallback exists precisely for hosts too old to answer for themselves.
-      // `null` means this page's host is not this machine, where a local log
-      // has nothing to do with the report; refused rather than read, exactly
-      // like `restartHostIfIdle`'s own null arm above.
-      if (forceRestartLocalHostId === null) {
-        throw new Error("This page's host is not this computer.");
-      }
-      const result = await management.getHostLogs({
-        tailLines: DOCTOR_BRIDGE_LOG_TAIL_LINES,
-        expectedHostId: forceRestartLocalHostId,
-      });
-      return result.tail.length === 0 ? [] : result.tail.split("\n");
-    },
-  });
-
   // CACHE-derived, not observer-derived, for the page-wide gate. The panel's
   // inner tree is keyed per scope, so switching hosts unmounts this
   // component and a remounted `useMutation` observer starts idle even while
@@ -1782,8 +1748,6 @@ export function HostOverviewPanel(props: {
       doctorDegrade={doctorDegrade}
       restartPending={restartDialogOwnDispatch}
       anyPending={anyPending}
-      isActive={host.isActive}
-      connectable={host.connectable}
       // Only offered when there is an override to clear. A host running
       // under its own default name has nothing to reset, and the write
       // would be the no-op `submitRename` already guards.
@@ -1795,19 +1759,6 @@ export function HostOverviewPanel(props: {
       resetNameDegrade={renameDegrade}
       onRestart={() => openRestartConfirm()}
       onOpenDoctor={() => setDoctorOpen(true)}
-      // A management-only row (the Automations pod or an unconfirmed
-      // sandbox) appears in the list but cannot be activated.
-      onMakeActive={
-        hostOptionCanActivate(host)
-          ? () => {
-              void scope.makeActive(host.hostId);
-            }
-          : null
-      }
-      teamOwned={
-        host.sandbox?.teamOwned === true || isTeamComputerElsewhere(host)
-      }
-      activateBusy={scope.isActivating}
       onCopyHostId={() => hostIdCopy.copy(host.hostId)}
     />
   );
@@ -1884,6 +1835,33 @@ export function HostOverviewPanel(props: {
 
   // A sandbox comes back by its own Resume; a second one would be billed.
   const computerNeeded = servedByCloud && host.sandbox === null;
+  // A placed local computer can still answer while refusing this account.
+  const membershipRefused = localDoor?.kind === "not-a-member";
+  let offlineNotice = null;
+  if (previousAccount === null && (offline || membershipRefused)) {
+    if (membershipRefused) {
+      offlineNotice = {
+        message: TEAM_MEMBERSHIP_REQUIRED_MESSAGE,
+        onSwitchAccount: () => {
+          // A change of sign-in clears the refusal. A stale press must not
+          // offer to sign the new account out.
+          if (hostDoorStateFor(localDoor.hostId) === localDoor)
+            useSignOutConfirmStore.getState().setOpen(true);
+        },
+      };
+    } else if (
+      localDoor?.kind === "token-expired" ||
+      localDoor?.kind === "token-unavailable"
+    ) {
+      offlineNotice = DOOR_STATE_TITLES[localDoor.kind];
+    } else {
+      offlineNotice = describeHostOfflineNotice({
+        hostName: displayName,
+        view: operationView,
+        accountKnowsHost: registryItem !== null,
+      });
+    }
+  }
   const notices = (
     <HostOverviewNotices
       previousAccount={
@@ -1899,15 +1877,7 @@ export function HostOverviewPanel(props: {
       // One notice carrying what the page last knew, in place of every other
       // unreachable wording in the strip - including the update card's
       // retained "Last seen: …", whose phase the notice carries instead.
-      offlineNotice={
-        offline && previousAccount === null
-          ? describeHostOfflineNotice({
-              hostName: displayName,
-              view: operationView,
-              accountKnowsHost: registryItem !== null,
-            })
-          : null
-      }
+      offlineNotice={offlineNotice}
       // Also while a restart hides the offline line: it may be the only way
       // back for a host Settings shows from its account row.
       offlineRetry={
@@ -2593,14 +2563,7 @@ export function HostOverviewPanel(props: {
                   openRestartConfirm();
                 },
                 bridgeRestartPending: forceRestartInFlight || anyPending,
-                // `diagnostics.logs.tail` is absent from every released host
-                // below the maintenance floor (verified against the
-                // `host-v1.1.11` protocol-surface asset: no `diagnostics.*`
-                // at all), and this fallback is what puts a Doctor report —
-                // and its Show logs button — in front of those hosts.
                 rpcLogsSupported: logsSupported,
-                onBridgeLogs: () => bridgeDoctorLogs.mutateAsync(),
-                bridgeLogsPending: bridgeDoctorLogs.isPending,
                 onLocalFix: props.onLocalDoctorFix,
                 localFixPendingCode: props.localDoctorFixPendingCode,
               }
@@ -3014,11 +2977,7 @@ interface OverviewCapabilities {
    * "the RPC works". Same tri-state treatment as `logsSupported` below.
    */
   readonly restartSupported: boolean;
-  /**
-   * Whether `diagnostics.logs.tail` is servable. `false` only for a host below
-   * the maintenance floor, whose Doctor sheet this fallback enables — its log
-   * read has to go over the bridge or the Show logs button cannot work.
-   */
+  /** Whether `diagnostics.logs.tail` is servable. */
   readonly logsSupported: boolean;
   readonly doctor: OverviewDegradeReason | null;
   readonly installInfo: OverviewDegradeReason | null;
@@ -3041,15 +3000,9 @@ interface OverviewCapabilities {
 /**
  * What can stand in for a method the handshake refused, threaded from the
  * page rather than re-derived here so enablement and routing read the same
- * facts the client construction read.
+ * facts.
  */
 interface OverviewFallbackRoutes {
-  /**
-   * `scope.localMaintenanceFallback`: the scope's client is the decorator
-   * that serves the pinned four maintenance methods over the desktop CLI
-   * lane (`lib/host/local-maintenance-fallback-client.ts`).
-   */
-  readonly maintenanceFallback: boolean;
   /** A bridge respawn exists to stand in for a refused `host.restart`. */
   readonly restartForceRoute: boolean;
 }
@@ -3069,12 +3022,6 @@ function useOverviewCapabilities(
     // the other - and inferring write support from a readable identity opened
     // Edit name against a host whose handshake said it cannot save, turning
     // Save into an RPC the negotiation already ruled out.
-    //
-    // DELIBERATELY NOT fallback-served. A ≤1.1.11 host never reads
-    // `host-name.json`, so a bridge-written rename would split this page's
-    // name from the registry `displayName` every other surface shows for as
-    // long as the host stays old. A degraded pencil is honest; identity
-    // split-brain is not.
     identitySet: overviewMethodDegrade(
       useHostMethodSupport(hostId, "host.identity.set"),
     ),
@@ -3086,27 +3033,16 @@ function useOverviewCapabilities(
       restartSupport === false && fallback.restartForceRoute,
     restartSupported: restartSupport !== false,
     logsSupported: logsSupport !== false,
-    doctor: resolveOverviewMethodDegrade(
-      useHostMethodSupport(hostId, "host.doctor"),
-      fallback.maintenanceFallback,
-    ),
-    installInfo: resolveOverviewMethodDegrade(
+    doctor: overviewMethodDegrade(useHostMethodSupport(hostId, "host.doctor")),
+    installInfo: overviewMethodDegrade(
       useHostMethodSupport(hostId, "host.getInstallationInfo"),
-      fallback.maintenanceFallback,
     ),
-    updateCheck: resolveOverviewMethodDegrade(
+    updateCheck: overviewMethodDegrade(
       useHostMethodSupport(hostId, "host.update.check"),
-      fallback.maintenanceFallback,
     ),
-    updateInstall: resolveOverviewMethodDegrade(
+    updateInstall: overviewMethodDegrade(
       useHostMethodSupport(hostId, "host.update.install"),
-      fallback.maintenanceFallback,
     ),
-    // The service trio is DELIBERATELY outside the fallback: no IPC member
-    // carries service state, `label`, or `manifestPath` (required in the ok
-    // arm), and the old bridge derivation lacked `externally-managed` — the
-    // NORMAL state on a Desktop-managed macOS. They keep today's unsupported
-    // notice until the host updates.
     serviceStatus: overviewMethodDegrade(
       useHostMethodSupport(hostId, "host.service.status"),
     ),

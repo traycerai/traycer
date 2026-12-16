@@ -27,6 +27,7 @@ import {
   listAgentsResponseSchemaV100,
   listAgentsResponseSchemaV101,
   listAgentsResponseSchemaV102,
+  listAgentsResponseSchemaV103,
   listAgentsResponseSchema,
 } from "../../src/host/agent/shared";
 import {
@@ -178,9 +179,12 @@ const FIXTURES = {
   // 10.2 froze when 10.3 opened for serviceTier; its dump did not change by
   // the freeze.
   "agent.list@10.2": dump(listAgentsResponseSchemaV102),
+  // 10.3 froze when 10.4 opened for the `screened` reach; its dump did not
+  // change by the freeze.
+  "agent.list@10.3": dump(listAgentsResponseSchemaV103),
   // The head line. It dumps LIVE, so the next attempt to grow the row goes red
   // on this line.
-  "agent.list@10.3": dump(listAgentsResponseSchema),
+  "agent.list@10.4": dump(listAgentsResponseSchema),
   "providers.list@1.0": dump(providersListResponseSchemaV10),
   "providers.list@2.0": dump(providersListResponseSchemaV20),
   // Frozen with Amp, before `profiles` (the v4.0 cut) - pinned now that this

@@ -1,7 +1,9 @@
 import {
   CHAT_SUBSCRIBE_EXTERNAL_MESSAGE_MINOR,
   CHAT_SUBSCRIBE_CONNECTOR_PROPOSAL_MINOR,
+  CHAT_SUBSCRIBE_REPLY_NEXT_STEPS_MINOR,
 } from "./agent/gui/chat-subscribe-connector-minors";
+import { CHAT_SUBSCRIBE_HELD_RECORDS_MINOR } from "./agent/gui/chat-subscribe-held-records";
 import { epicSetTaskKindV10 } from "./epic/task-kind";
 import { hostAccountSettingsRefreshV10 } from "@traycer/protocol/host/account-settings/contracts";
 import {
@@ -55,6 +57,8 @@ import {
   chatSubscribeV156,
   chatSubscribeV157,
   chatSubscribeV158,
+  chatSubscribeV159,
+  chatSubscribeV160,
 } from "./agent/gui/subscribe";
 import type { RequiredHostMethodVersion } from "../host-transport/remote/rpc-types";
 import { chatPrestartRuntimeV10 } from "./agent/gui/prestart-runtime";
@@ -199,7 +203,9 @@ import {
   agentListV101,
   agentListV102,
   agentListV103,
+  agentListV104,
   agentListUpgradeV102ToV103,
+  agentListUpgradeV103ToV104,
   agentListUpgradeV101ToV102,
   agentSelectionGuideV10,
   agentSelectionGuideGlobalGetV10,
@@ -210,6 +216,8 @@ import {
   agentSendMessageV10,
   agentSendMessageV11,
   agentSendMessageUpgradeV11ToV12,
+  agentSendMessageV13,
+  agentSendMessageUpgradeV12ToV13,
   agentSendMessageV12,
   agentStopV10,
   agentForkV10,
@@ -743,6 +751,12 @@ import {
   chatSearchV11,
 } from "@traycer/protocol/host/chat-search/contracts";
 import {
+  a2aReviewDecideV10,
+  a2aReviewListV10,
+  a2aReviewReadV10,
+  a2aReviewScreeningStatusV10,
+} from "@traycer/protocol/host/a2a-review/contracts";
+import {
   chatContinueHereV11,
   chatGiveV10,
   chatServingSubscribeV10,
@@ -803,6 +817,16 @@ import {
   hostUsageSummaryV20,
   hostUsageSummaryV30,
 } from "@traycer/protocol/host/usage-analytics/contracts";
+import {
+  hostFactoryDashboardGetV10,
+  hostFactoryDashboardResetV10,
+  hostFactoryMetricsCustomV10,
+  hostFactoryMetricsPublishV10,
+  hostFactoryMetricsV10,
+  hostWorkItemsAttentionV10,
+  hostWorkItemsListV10,
+  hostWorkItemsReadV10,
+} from "@traycer/protocol/host/factory-dashboard/contracts";
 import {
   hostGetRateLimitUsageV10,
   hostGetRateLimitUsageV11,
@@ -1359,6 +1383,8 @@ import {
   hostNotificationsCloudFeedSubscribeV18,
   hostNotificationsCloudFeedSubscribeV19,
   hostNotificationsCloudFeedSubscribeV110,
+  hostNotificationsCloudFeedSubscribeV111,
+  hostNotificationsCloudFeedSubscribeV112,
   hostNotificationsCloudFeedMarkRead,
   hostNotificationsCloudFeedMarkAllRead,
   hostNotificationsCloudFeedResolve,
@@ -1367,6 +1393,7 @@ import {
   hostNotificationsSubscribeV10,
   notificationsSubscribeV10,
   notificationsSubscribeV11,
+  notificationsSubscribeV12,
 } from "@traycer/protocol/host/notifications/contracts";
 import { RELEASED_FLOOR_METHOD_NAMES } from "@traycer/protocol/host/released-floor";
 import {
@@ -1433,7 +1460,10 @@ import {
   chatAutoArchiveSetV10,
 } from "@traycer/protocol/host/chat-auto-archive/contracts";
 import {
+  permissionAllowsListUpgradeV10ToV11,
   permissionAllowsListV10,
+  permissionAllowsListV11,
+  permissionAllowsRemoveRuleV10,
   permissionAllowsRemoveV10,
 } from "@traycer/protocol/host/permission-allows/contracts";
 import {
@@ -7265,6 +7295,55 @@ const HOST_RPC_REGISTRY_BASE_DEFINITION = {
   // why none of them may enter `RELEASED_FLOOR_METHOD_NAMES`, and why neither
   // setting could live
   // in the CLI config's `features` block.
+  // A team environment's review queue of screened messages, read and decided
+  // by a current admin through their own host. Off-floor: a host that
+  // predates it does not advertise it, and the client offers no queue.
+  "a2aReview.list": {
+    degrade: { kind: "unsupported" },
+    1: {
+      latestMinor: 0,
+      versions: {
+        0: { contract: a2aReviewListV10, upgradeFromPreviousVersion: null },
+      },
+      downgradePathsFromLatest: {},
+    },
+  },
+  "a2aReview.read": {
+    degrade: { kind: "unsupported" },
+    1: {
+      latestMinor: 0,
+      versions: {
+        0: { contract: a2aReviewReadV10, upgradeFromPreviousVersion: null },
+      },
+      downgradePathsFromLatest: {},
+    },
+  },
+  "a2aReview.decide": {
+    degrade: { kind: "unsupported" },
+    1: {
+      latestMinor: 0,
+      versions: {
+        0: { contract: a2aReviewDecideV10, upgradeFromPreviousVersion: null },
+      },
+      downgradePathsFromLatest: {},
+    },
+  },
+  // Whether Auto screening can be chosen for a team environment's bots, for
+  // its settings editor, asked by a current admin through their own host.
+  // Off-floor, like the queue.
+  "a2aReview.screening.status": {
+    degrade: { kind: "unsupported" },
+    1: {
+      latestMinor: 0,
+      versions: {
+        0: {
+          contract: a2aReviewScreeningStatusV10,
+          upgradeFromPreviousVersion: null,
+        },
+      },
+      downgradePathsFromLatest: {},
+    },
+  },
   "autoJudge.get": {
     degrade: { kind: "unsupported" },
     1: {
@@ -7430,11 +7509,22 @@ const HOST_RPC_REGISTRY_BASE_DEFINITION = {
   "permissionAllows.list": {
     degrade: { kind: "unsupported" },
     1: {
-      latestMinor: 0,
+      // @1.0 is RELEASED with a strict one-arm union, so the "Always allow"
+      // rule row opens @1.1 rather than widening it in place.
+      latestMinor: 1,
       versions: {
         0: {
           contract: permissionAllowsListV10,
           upgradeFromPreviousVersion: null,
+        },
+        1: {
+          contract: permissionAllowsListV11,
+          upgradeFromPreviousVersion: permissionAllowsListUpgradeV10ToV11,
+          // `allows` gains the `rule` arm, response VALUE growth a 1.0
+          // caller cannot parse. Emission-gated: host dispatch serves a 1.0
+          // caller `projectPermissionAllowsListResponseToV10`, which drops
+          // the rule rows.
+          responseGrowthProjectionGated: true,
         },
       },
       downgradePathsFromLatest: {},
@@ -7447,6 +7537,19 @@ const HOST_RPC_REGISTRY_BASE_DEFINITION = {
       versions: {
         0: {
           contract: permissionAllowsRemoveV10,
+          upgradeFromPreviousVersion: null,
+        },
+      },
+      downgradePathsFromLatest: {},
+    },
+  },
+  "permissionAllows.removeRule": {
+    degrade: { kind: "unsupported" },
+    1: {
+      latestMinor: 0,
+      versions: {
+        0: {
+          contract: permissionAllowsRemoveRuleV10,
           upgradeFromPreviousVersion: null,
         },
       },
@@ -8339,6 +8442,112 @@ const HOST_RPC_REGISTRY_BASE_DEFINITION = {
       versions: {
         0: {
           contract: hostServiceDeregisterV10,
+          upgradeFromPreviousVersion: null,
+        },
+      },
+      downgradePathsFromLatest: {},
+    },
+  },
+  // The Task and Factory dashboard: optional like `host.usage.sandboxSummary`
+  // below. An older host lacks them and the client hides the work widgets.
+  "host.factory.metrics": {
+    degrade: { kind: "unsupported" },
+    1: {
+      latestMinor: 0,
+      versions: {
+        0: {
+          contract: hostFactoryMetricsV10,
+          upgradeFromPreviousVersion: null,
+        },
+      },
+      downgradePathsFromLatest: {},
+    },
+  },
+  "host.factory.metrics.publish": {
+    degrade: { kind: "unsupported" },
+    1: {
+      latestMinor: 0,
+      versions: {
+        0: {
+          contract: hostFactoryMetricsPublishV10,
+          upgradeFromPreviousVersion: null,
+        },
+      },
+      downgradePathsFromLatest: {},
+    },
+  },
+  "host.factory.metrics.custom": {
+    degrade: { kind: "unsupported" },
+    1: {
+      latestMinor: 0,
+      versions: {
+        0: {
+          contract: hostFactoryMetricsCustomV10,
+          upgradeFromPreviousVersion: null,
+        },
+      },
+      downgradePathsFromLatest: {},
+    },
+  },
+  "host.factory.dashboard.get": {
+    degrade: { kind: "unsupported" },
+    1: {
+      latestMinor: 0,
+      versions: {
+        0: {
+          contract: hostFactoryDashboardGetV10,
+          upgradeFromPreviousVersion: null,
+        },
+      },
+      downgradePathsFromLatest: {},
+    },
+  },
+  "host.factory.dashboard.reset": {
+    degrade: { kind: "unsupported" },
+    1: {
+      latestMinor: 0,
+      versions: {
+        0: {
+          contract: hostFactoryDashboardResetV10,
+          upgradeFromPreviousVersion: null,
+        },
+      },
+      downgradePathsFromLatest: {},
+    },
+  },
+  "host.work.items.list": {
+    degrade: { kind: "unsupported" },
+    1: {
+      latestMinor: 0,
+      versions: {
+        0: {
+          contract: hostWorkItemsListV10,
+          upgradeFromPreviousVersion: null,
+        },
+      },
+      downgradePathsFromLatest: {},
+    },
+  },
+  "host.work.items.attention": {
+    degrade: { kind: "unsupported" },
+    1: {
+      latestMinor: 0,
+      versions: {
+        0: {
+          contract: hostWorkItemsAttentionV10,
+          upgradeFromPreviousVersion: null,
+        },
+      },
+      downgradePathsFromLatest: {},
+    },
+  },
+  "host.work.items.read": {
+    degrade: { kind: "unsupported" },
+    1: {
+      latestMinor: 0,
+      versions: {
+        0: {
+          contract: hostWorkItemsReadV10,
           upgradeFromPreviousVersion: null,
         },
       },
@@ -9358,7 +9567,7 @@ const HOST_RPC_REGISTRY_BASE_MIDDLE_DEFINITION = {
   "agent.sendMessage": {
     degrade: { kind: "unsupported" },
     1: {
-      latestMinor: 2,
+      latestMinor: 3,
       versions: {
         0: {
           contract: agentSendMessageV10,
@@ -9375,6 +9584,13 @@ const HOST_RPC_REGISTRY_BASE_MIDDLE_DEFINITION = {
         2: {
           contract: agentSendMessageV12,
           upgradeFromPreviousVersion: agentSendMessageUpgradeV11ToV12,
+        },
+        // @1.3 adds `screening` to the response: a message held for a
+        // receiving team's review, with its review id. A caller below 1.3 is
+        // refused such a send before anything is held, never answered "sent".
+        3: {
+          contract: agentSendMessageV13,
+          upgradeFromPreviousVersion: agentSendMessageUpgradeV12ToV13,
         },
       },
       downgradePathsFromLatest: {},
@@ -14542,7 +14758,7 @@ const HOST_RPC_DRAFTS_REGISTRY_DEFINITION = {
   // an over-cap `@1.0` body still reaches the resolver and is refused by the
   // host store's own version-independent decoded cap.
   // `@1.2` adds `kind: "file"` (absent `kind` is still an image): a file may
-  // carry 16 MiB with its declared name and media type, and a stored file is
+  // carry 64 MiB with its declared name and media type, and a stored file is
   // answered with its path on the host. Request growth plus one optional
   // response key, which an older peer's frozen response strips; both upgrades
   // are identity.
@@ -14965,8 +15181,13 @@ const HOST_RPC_ID_CARRYING_REGISTRY_DEFINITION = {
     //
     // @10.3 adds the concrete service tier inside `runConfig`; the upgrade
     // fills null for older hosts and the nine downgrade origins move with it.
+    //
+    // @10.4 adds the `screened` reach value: value growth, so the entry is
+    // projection-gated. The host answers `other_principal` in its place to a
+    // caller below 10.4 (`agent-list-resolver.ts`); the upgrade is the
+    // identity, and the nine downgrade origins move to 10.4.
     10: {
-      latestMinor: 3,
+      latestMinor: 4,
       versions: {
         0: {
           contract: agentListV100,
@@ -14983,6 +15204,11 @@ const HOST_RPC_ID_CARRYING_REGISTRY_DEFINITION = {
         3: {
           contract: agentListV103,
           upgradeFromPreviousVersion: agentListUpgradeV102ToV103,
+        },
+        4: {
+          contract: agentListV104,
+          upgradeFromPreviousVersion: agentListUpgradeV103ToV104,
+          responseGrowthProjectionGated: true,
         },
       },
       downgradePathsFromLatest: {
@@ -16314,18 +16540,17 @@ const HOST_STREAM_RPC_REGISTRY_NOTIFICATIONS_FEED_DEFINITION = {
 const HOST_STREAM_RPC_REGISTRY_NOTIFICATIONS_DEFINITION = {
   "notifications.subscribe": {
     1: {
-      // @1.1 adds the additive, server-only `awareness` frame (agent-activity
-      // presence on the per-user notification room). @1.0 stays installed and
-      // FROZEN: a client that negotiated it must never receive the new kind -
-      // the emitting resolver MUST gate on the negotiated version rather than
-      // assuming the peer will tolerate an unknown frame.
-      latestMinor: 1,
+      // @1.1 adds awareness. @1.2 adds state vectors on open and snapshot.
+      latestMinor: 2,
       versions: {
         0: {
           contract: notificationsSubscribeV10,
         },
         1: {
           contract: notificationsSubscribeV11,
+        },
+        2: {
+          contract: notificationsSubscribeV12,
         },
       },
     },
@@ -16342,7 +16567,7 @@ const HOST_STREAM_RPC_REGISTRY_NOTIFICATIONS_DEFINITION = {
   },
   "host.notifications.cloudFeed.subscribe": {
     1: {
-      latestMinor: 10,
+      latestMinor: 12,
       versions: {
         0: {
           contract: hostNotificationsCloudFeedSubscribeV10,
@@ -16373,6 +16598,10 @@ const HOST_STREAM_RPC_REGISTRY_NOTIFICATIONS_DEFINITION = {
         9: { contract: hostNotificationsCloudFeedSubscribeV19 },
         // `@1.10`: `request.opened`.
         10: { contract: hostNotificationsCloudFeedSubscribeV110 },
+        // `@1.11`: `a2a.review.decided`.
+        11: { contract: hostNotificationsCloudFeedSubscribeV111 },
+        // `@1.12`: `a2a.review.pending`.
+        12: { contract: hostNotificationsCloudFeedSubscribeV112 },
       },
     },
   },
@@ -16382,7 +16611,7 @@ const HOST_STREAM_RPC_REGISTRY_NOTIFICATIONS_DEFINITION = {
  * Combined streaming-RPC registry for the `/stream` WS manifest.
  *
  * One manifest per `/stream` WS: `epic.subscribe@1.1`,
- * `chat.subscribe@1.6`, `notifications.subscribe@1.1`,
+ * `chat.subscribe@1.6`, `notifications.subscribe@1.2`,
  * `terminal.subscribe@1.7`, `git.subscribeStatus@1.3`,
  * `browser.sessions@1.0`, `browser.screencast@1.0`,
  * `resources.subscribe@1.4`, `epic.communicationGraph.subscribe@1.0`, `speech.dictate@1.0`,
@@ -17515,7 +17744,7 @@ const HOST_STREAM_RPC_REGISTRY_DEFINITION = {
   ...HOST_STREAM_RPC_REGISTRY_OTHER_DEFINITION,
   "chat.subscribe": {
     1: {
-      latestMinor: CHAT_SUBSCRIBE_CONNECTOR_PROPOSAL_MINOR,
+      latestMinor: CHAT_SUBSCRIBE_HELD_RECORDS_MINOR,
       versions: {
         0: {
           contract: chatSubscribeV10,
@@ -17772,6 +18001,15 @@ const HOST_STREAM_RPC_REGISTRY_DEFINITION = {
         // @1.58: connector proposal stamps.
         [CHAT_SUBSCRIBE_CONNECTOR_PROPOSAL_MINOR]: {
           contract: chatSubscribeV158,
+        },
+        // @1.59: a send to the person's `nextSteps` (stripped below).
+        [CHAT_SUBSCRIBE_REPLY_NEXT_STEPS_MINOR]: {
+          contract: chatSubscribeV159,
+        },
+        // @1.60: held records on `loadRange`; record tags and omissions on
+        // `range` (a request without `held` gets every record whole).
+        [CHAT_SUBSCRIBE_HELD_RECORDS_MINOR]: {
+          contract: chatSubscribeV160,
         },
       },
     },

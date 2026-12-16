@@ -6,12 +6,14 @@ import { toast } from "sonner";
 import {
   ensureSandboxAwake,
   isSandboxAsleep,
+  isSandboxFrozenInEffect,
   SANDBOX_OUT_OF_CREDITS,
   sandboxWakeCapacityRefusalMessage,
   type EnsureSandboxAwakeDeps,
   type SandboxWakeBudget,
   type SandboxWakeOutcome,
 } from "@traycer-clients/shared/host-client/sandbox-control";
+import type { HostDirectoryEntry } from "@traycer-clients/shared/host-client/host-directory";
 import { isRemoteHostDirectoryEntry } from "@traycer-clients/shared/host-client/remote-fetcher";
 import type { HostListResponse } from "@traycer/protocol/host/host-status";
 import type {
@@ -21,7 +23,10 @@ import type {
 import type { AuthService } from "@/lib/auth/auth-service";
 import { hostChoiceWakeTermsKey } from "@/components/settings/host-scope/host-choice-consequence";
 import { isSleepingSandboxPick } from "@/components/settings/host-scope/host-option-model";
-import type { HostScopeOption } from "@/components/settings/host-scope/host-scope-model";
+import {
+  sandboxStateOf,
+  type HostScopeOption,
+} from "@/components/settings/host-scope/host-scope-model";
 import type { HostDirectoryService } from "@/lib/host";
 import { getHostBindingSnapshot } from "@/lib/host/runtime";
 import { queryClient } from "@/lib/query-client";
@@ -557,19 +562,26 @@ export function wakeSandboxOnPickWithOutcome(
 
 /** The pool start owns the notice while its readiness deadline is running. */
 export function wakeSandboxOnPickWithNotice(
-  host: HostScopeOption,
+  entry: HostDirectoryEntry,
+  sandbox: SandboxSummary,
   report: (show: () => void) => void,
   onOriginSignIn: () => boolean,
-): void {
-  if (!onOriginSignIn()) return;
-  if (!isSleepingSandboxPick(host)) return;
+): boolean {
+  if (!onOriginSignIn() || !isRemoteHostDirectoryEntry(entry)) return false;
+  const state = sandboxStateOf(entry.sandbox?.state ?? null, sandbox);
+  if (
+    !isSandboxAsleep(state) ||
+    isSandboxFrozenInEffect(state, entry.sandbox?.frozen ?? sandbox.frozen)
+  )
+    return false;
   void startSandboxWakeWithNotice({
     client: queryClient,
     binding: getHostBindingSnapshot(),
-    hostId: host.hostId,
+    hostId: entry.hostId,
     gesture: null,
     pickedHost: null,
     report,
     onOriginSignIn,
   });
+  return true;
 }

@@ -42,6 +42,18 @@ export function resolveEpicId(flag: string | null): string {
   );
 }
 
+/**
+ * The Task or Factory of the shell or Monitor the host started
+ * (`TRAYCER_SHELL_EPIC_ID`). A shell carries no agent identity, so a command
+ * reading it acts as the person signed in on this computer.
+ */
+export function resolveShellEpicId(): string {
+  return requireValue(
+    readEnvOrFlag(null, "TRAYCER_SHELL_EPIC_ID"),
+    "traycer: task id required - run this in a shell or Monitor that Traycer started (TRAYCER_SHELL_EPIC_ID).",
+  );
+}
+
 export function resolveSenderAgentId(flag: string | null): string {
   return requireValue(
     readAgentId(flag),

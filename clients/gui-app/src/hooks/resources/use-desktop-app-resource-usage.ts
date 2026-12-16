@@ -120,6 +120,14 @@ function sampleDesktopAppResourceUsage(): void {
     )
     .finally(() => {
       desktopAppResourceInFlight = false;
+      // A new subscriber's immediate sample may have been blocked by the
+      // previous generation's IPC. Don't leave it waiting for the next tick.
+      if (
+        generation !== desktopAppResourceGeneration &&
+        desktopAppResourceListeners.size > 0
+      ) {
+        sampleDesktopAppResourceUsage();
+      }
     });
 }
 

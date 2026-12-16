@@ -703,10 +703,6 @@ export interface IpcHostController {
     pin: string,
     force: boolean,
   ): Promise<MutationOutcome<InstallVersionOk>>;
-  installVersionFromSettingsFallback(
-    pin: string,
-    force: boolean,
-  ): Promise<MutationOutcome<InstallVersionOk>>;
   registerService(
     intent: LocalHostMutationIntent,
   ): Promise<GuardedMutationOutcome<ServiceRegistrationOk>>;
@@ -735,7 +731,6 @@ export interface IpcHostController {
 }
 
 export interface RunnerIpcOptions {
-  readonly desktopState?: DesktopStateService;
   readonly sandboxArtifacts?: SandboxArtifactServer;
   readonly host: IpcHostLifecycle;
   readonly hostController: IpcHostController;
@@ -754,7 +749,6 @@ export interface RunnerIpcOptions {
 }
 
 export interface RunnerIpcRegistryOptions {
-  readonly desktopState?: DesktopStateService;
   readonly sandboxArtifacts?: SandboxArtifactServer;
   readonly host: IpcHostLifecycle;
   readonly hostController: IpcHostController;

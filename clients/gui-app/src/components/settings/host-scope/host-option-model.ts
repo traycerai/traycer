@@ -31,13 +31,9 @@ import type {
  *   the header's usage popover). A host this client cannot dial is a legal
  *   pick: the surface then says why it is empty, and picking it is how you get
  *   back to it when it returns.
- * - `bind`: make it the host this window RUNS on — where new work lands (the
- *   composer, the shell's Select host dialog). A host this client cannot dial
- *   is not a legal answer there, so its row is inert rather than a click that
- *   could only fail.
- * - `pin`: scope this surface's RPCs; never rebinds the window (git-diff
- *   panel, file tree, new-terminal picker). Undialable rows stay inert, and
- *   there is no "Active" chip — same pick legality as `bind`, different write.
+ * - `bind`: choose where work starts, for example in a worktree picker.
+ * - `pin`: scope this surface's RPCs (git diff, files, new terminal).
+ *   Both `pin` and `bind` require a dialable host or a wakeable sandbox.
  *
  * All intents draw the SAME row. Which hosts exist, what they are called and
  * whether they can be reached is one answer everywhere; only the consequence of
@@ -122,7 +118,7 @@ export function isHostOptionSelectable(
  * there) and not frozen. Picking it in a `pin` or `bind` picker is the user's next
  * action, which wakes it (`wakeSandboxOnPick`), so the row is offered
  * whatever its route says: a sleeping sandbox reads `offline`, and past the
- * relay fuse's grace it has no route at all. The pin or preference is stored
+ * relay fuse's grace it has no route at all. The pin is stored
  * at once; the surface resolves to its fallback while the sandbox's lease
  * reads dead, so nothing lands on it before it answers, and returns to it
  * when it does. A frozen sandbox is never offered: a wake would only refuse.
@@ -501,8 +497,7 @@ export function sandboxStateWord(sandbox: HostScopeSandbox): string {
  * burst, it might be, and a burst sandbox offered once is the leak.
  *
  * The server pool (`kind: "pool"`) is hidden from every list: it serves the
- * cloud's own read paths and is not a machine anyone picks, activates or
- * manages.
+ * cloud's own read paths and is not a machine anyone picks or manages.
  */
 export type HostPickerGroup =
   | "personal"
@@ -566,25 +561,6 @@ function viewerStartedOrKept(
     summary.keptBy?.userId === viewer.userId
   );
 }
-
-/**
- * Whether Activate may be offered for this row: exactly the rows a full-host
- * picker offers. The host list keeps burst sandboxes and an unconfirmed
- * sandbox (`summary === null`) visible for management. Activating one would
- * route the window's new work to a task-owned sandbox, which every picker
- * hides for that reason. Asked
- * without the composer's viewer, so who started a sandbox never decides it.
- */
-export function hostOptionCanActivate(host: HostScopeOption): boolean {
-  return hostOptionPickerGroup(host, false, null) !== "hidden";
-}
-
-/**
- * Why a team's host is never this window's host. Shown on its disabled
- * Activate and as the refusal when a switch to one is asked for anyway.
- */
-export const TEAM_HOST_ACTIVATE_REASON =
-  "A team's machine can't be the app's default.";
 
 /**
  * One team's computers and sandboxes, with agent-created burst sandboxes
@@ -743,48 +719,5 @@ export function pickableHostOptions(
     ...groups.personal,
     ...groups.sandboxes,
     ...groups.teams.flatMap((team) => [...team.computers, ...team.sandboxes]),
-  ];
-}
-
-/**
- * A team's physical computer other than the one this app runs on. The
- * selection authority never serves it as the app-wide host (`team-host`); a
- * member reaches it in a tab. The account menu leaves it out and Settings'
- * Activate is disabled for it.
- */
-export function isTeamComputerElsewhere(host: HostScopeOption): boolean {
-  return (
-    host.sandbox === null &&
-    hostOptionTeamOwner(host) !== null &&
-    !host.isLocalMachine
-  );
-}
-
-/**
- * The rows the app-wide host may be switched to (the account menu): personal
- * hosts, a team's computer only when it is the one this app runs on, then the
- * person's own pickable sandboxes. A team's computer elsewhere is never one:
- * the selection authority refuses it (`team-host`) and a member reaches it in
- * a tab, so offering it would be a pick that does nothing. Nor is a team's
- * sandbox - it serves its team's environment, and the authority refuses it.
- * A team sandbox whose registry row has not arrived lands in the own-sandbox
- * group (grouping reads the row's owner), so the directory's `teamOwned` fact
- * excludes it too. The row the app is on (`keepHostId`) always stays.
- */
-export function appWideHostOptions(
-  hosts: readonly HostScopeOption[],
-  keepHostId: string | null,
-): readonly HostScopeOption[] {
-  const groups = groupHostOptions(hosts, false, null, keepHostId);
-  return [
-    ...groups.personal,
-    ...groups.teams.flatMap((team) =>
-      team.computers.filter(
-        (host) => !isTeamComputerElsewhere(host) || host.hostId === keepHostId,
-      ),
-    ),
-    ...groups.sandboxes.filter(
-      (host) => host.sandbox === null || !host.sandbox.teamOwned,
-    ),
   ];
 }

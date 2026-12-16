@@ -62,6 +62,7 @@ it("presents 40 draft rows and the one open draft's header tab from pushed retir
       publish(snapshot);
       return {
         kind: "retirement-view",
+        deliveries: null,
         snapshot: { revision: 1, retiredIds: ["saved-0"] },
       };
     }
@@ -157,6 +158,7 @@ it("keeps a fresh draft allowed when a queued ready view predates its held alloc
       if (request.kind === "retirement-view")
         return {
           kind: "retirement-view",
+          deliveries: null,
           snapshot: { revision: 1, retiredIds: [] },
         };
       if (request.kind === "allocate-draft")
@@ -209,6 +211,7 @@ it("holds a legacy retirement while main cannot save it", async () => {
     if (request.kind === "retirement-view") {
       return {
         kind: "retirement-view",
+        deliveries: null,
         snapshot: { revision: 1, retiredIds: [], pendingIds: [draftId] },
       };
     }
@@ -277,6 +280,7 @@ it("holds a legacy draft when its retirement request fails to reach main at boot
         if (request.kind === "retirement-view")
           return {
             kind: "retirement-view",
+            deliveries: null,
             snapshot: { revision: 1, retiredIds: [] },
           };
         if (request.kind === "check-draft")

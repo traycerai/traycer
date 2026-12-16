@@ -1580,9 +1580,10 @@ export const HOST_METHOD_POLL_TABLE = {
   "epic.readCloudChatPart": { ...LATEST_SCHEDULING, poll: null },
   "epic.listCloudChatPayloads": { ...LATEST_SCHEDULING, poll: null },
   "epic.readCloudChatPayload": { ...LATEST_SCHEDULING, poll: null },
-  // Whether threads' starting messages are still in their bots' chats. Not
-  // polled: the thread's view asks again when it opens, regains focus or
-  // reconnects, and when it sees the bot's chat change.
+  // Whether a thread's starting message is still in its bot's chat. Not
+  // polled: a view reads again whenever its bot record's head changes (a new
+  // entry), on focus, and, while that record is hidden, a bounded few times
+  // of its own (`use-thread-start.ts`).
   "epic.readThreadStarts": { ...LATEST_SCHEDULING, poll: null },
   // One chat image attachment's bytes. Not polled, and it must not be: the
   // answer is content-addressed, so a hash that resolved once resolves to the
@@ -1591,8 +1592,8 @@ export const HOST_METHOD_POLL_TABLE = {
   // interval here would re-fetch megabytes to re-learn a constant.
   "epic.readChatAttachment": { ...LATEST_SCHEDULING, poll: null },
   // A file attachment's bytes, fetched when its chip is opened. Content-addressed
-  // like the image read, so nothing polls it. Up to 16 MiB in one response, so
-  // it declares the same two-minute budget `drafts.putBlob` does.
+  // like the image read, so nothing polls it. Its 64 MiB cap needs the same
+  // response budget as `drafts.putBlob`.
   "epic.readChatFile": {
     ...LATEST_SCHEDULING,
     joinResponseTimeoutMs: CHAT_FILE_READ_RESPONSE_TIMEOUT_MS,
@@ -2663,6 +2664,17 @@ export const HOST_METHOD_POLL_TABLE = {
     joinResponseTimeoutMs: null,
     poll: null,
   },
+  // A team's screening policy: its editor opts in to the read's cadence, so
+  // another Admin's save reaches a clean field without a manual refresh.
+  "environment.configuration.a2aScreeningPolicy.get": {
+    ...LATEST_SCHEDULING,
+    poll: CONFIGURATION_READ_POLL,
+  },
+  "environment.configuration.a2aScreeningPolicy.put": {
+    mode: "fifo",
+    joinResponseTimeoutMs: null,
+    poll: null,
+  },
   "environment.members.invite": {
     mode: "fifo",
     joinResponseTimeoutMs: null,
@@ -2817,6 +2829,21 @@ export const HOST_METHOD_POLL_TABLE = {
     joinResponseTimeoutMs: null,
     poll: null,
   },
+  // A team environment's review queue. The open queue opts in to the list's
+  // cadence so rows another admin decided leave without a manual refresh;
+  // nothing else reads it. A body is read once, when a row is expanded.
+  "a2aReview.list": {
+    ...LATEST_SCHEDULING,
+    poll: { kind: "fixed", intervalMs: 15 * SECOND_MS },
+  },
+  "a2aReview.read": { ...LATEST_SCHEDULING, poll: null },
+  "a2aReview.decide": {
+    mode: "fifo",
+    joinResponseTimeoutMs: null,
+    poll: null,
+  },
+  // Whether the settings editor may offer Auto screening; read when it opens.
+  "a2aReview.screening.status": { ...LATEST_SCHEDULING, poll: null },
   // Auto mode's two host-scoped settings. Both are get/set pairs over a host
   // config file, so they take the `config.logLevels.*` shape above: a bounded
   // read that may coalesce, and a write that may not.
@@ -2844,11 +2871,15 @@ export const HOST_METHOD_POLL_TABLE = {
   // The tab refetches on mount and on its own refresh; a cadence here would
   // wake the host for a log that grows only while an Auto mode turn runs.
   "autoJudge.listRecent": { ...LATEST_SCHEDULING, poll: null },
-  // The host's live "Allow in this chat" passes (Permissions ▸ Allowed). Not
-  // polled here: the tab re-reads on its own only while the host is still
-  // filling the list.
+  // The host's live allows (Permissions ▸ Allowed). Not polled here: the tab
+  // re-reads on its own only while the host is still filling the list.
   "permissionAllows.list": { ...LATEST_SCHEDULING, poll: null },
   "permissionAllows.remove": {
+    mode: "fifo",
+    joinResponseTimeoutMs: null,
+    poll: null,
+  },
+  "permissionAllows.removeRule": {
     mode: "fifo",
     joinResponseTimeoutMs: null,
     poll: null,
@@ -2915,6 +2946,52 @@ export const HOST_METHOD_POLL_TABLE = {
     ...LATEST_SCHEDULING,
     joinResponseTimeoutMs: USAGE_SUMMARY_RESPONSE_TIMEOUT_MS,
     poll: { kind: "fixed", intervalMs: 15 * MINUTE_MS },
+  },
+  // The Task and Factory dashboard reads at the usage summary's cadence; its
+  // configuration, which a Bot can change, while the window is attended.
+  "host.factory.metrics": {
+    ...LATEST_SCHEDULING,
+    joinResponseTimeoutMs: USAGE_SUMMARY_RESPONSE_TIMEOUT_MS,
+    poll: { kind: "fixed", intervalMs: 15 * MINUTE_MS },
+  },
+  "host.factory.metrics.custom": {
+    ...LATEST_SCHEDULING,
+    joinResponseTimeoutMs: USAGE_SUMMARY_RESPONSE_TIMEOUT_MS,
+    poll: { kind: "fixed", intervalMs: 15 * MINUTE_MS },
+  },
+  // The command line publishes; the app never does.
+  "host.factory.metrics.publish": {
+    mode: "fifo",
+    joinResponseTimeoutMs: null,
+    poll: null,
+  },
+  "host.work.items.list": {
+    ...LATEST_SCHEDULING,
+    poll: { kind: "fixed", intervalMs: 15 * MINUTE_MS },
+  },
+  // The attention queue is acted on, so it follows a Bot's changes like the
+  // dashboard's configuration; an item's history is read when opened.
+  "host.work.items.attention": {
+    ...LATEST_SCHEDULING,
+    poll: {
+      kind: "fixed",
+      intervalMs: MINUTE_MS,
+      requiresWindowAttention: true,
+    },
+  },
+  "host.work.items.read": { ...LATEST_SCHEDULING, poll: null },
+  "host.factory.dashboard.get": {
+    ...LATEST_SCHEDULING,
+    poll: {
+      kind: "fixed",
+      intervalMs: MINUTE_MS,
+      requiresWindowAttention: true,
+    },
+  },
+  "host.factory.dashboard.reset": {
+    mode: "fifo",
+    joinResponseTimeoutMs: null,
+    poll: null,
   },
 } satisfies Pick<HostMethodPolicyTable, ClientHostUnaryRpcMethod>;
 

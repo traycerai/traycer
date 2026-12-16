@@ -6,7 +6,6 @@ import type {
   DesktopWindowsBridge,
 } from "@/lib/windows/types";
 import {
-  applyDesktopOrganizationLayout,
   clearDesktopTabsPersistence,
   commitAppliedDesktopTabsSnapshot,
   configureBrowserTabsPersistence,
@@ -256,44 +255,48 @@ describe("desktop tabs persistence", () => {
     });
   });
 
-  it("keeps a queued projection in its original organization revision", async () => {
+  it("hydrates a saved layout that still carries personal groups, and does not write them back", async () => {
     const tabId = useEpicCanvasStore
       .getState()
       .openEpicTabWithId("tab-a", "epic-a", "Alpha");
     const ref = { kind: "epic", id: tabId } as const;
-    useTabsStore.getState().setStripOrder([ref]);
-    const outgoing = {
-      color: "#ff8bcb",
-      icon: null,
-      groupId: null,
-      organizationOwnerId: "outgoing",
+    const snapshot: DesktopPerWindowSnapshot = {
+      ...emptySnapshot(),
+      revision: 3,
+      activeRoute: "/epics/epic-a/tab-a",
+      tabStripLayout: {
+        version: 2,
+        items: [{ kind: "tab", id: tabItemId(ref), ref }],
+        activeItemId: tabItemId(ref),
+        systemTabs: { history: null, settings: null },
+        customizations: {
+          [`epic:${tabId}`]: {
+            color: "#ff8bcb",
+            icon: null,
+            groupId: "work",
+            organizationOwnerId: "user-1",
+          },
+        },
+        groups: {
+          work: {
+            name: "Work",
+            color: "#8ab4f8",
+            collapsed: true,
+            organizationOwnerId: "user-1",
+          },
+        },
+      },
     };
-    useTabsStore.setState({ customizations: { "epic:tab-a": outgoing } });
+
+    hydrateDesktopTabs(snapshot, true, null);
+
+    expect(flattenLayoutRefs(useTabsStore.getState())).toEqual([ref]);
     const updates: DesktopPerWindowStatePatch[] = [];
     installDesktopTabsPersistence(acknowledgedBridge(updates), 0);
     updateDesktopTabsActiveRoute("/epics/epic-a/tab-a");
-
-    const queued = flushDesktopTabsPersistence();
-    applyDesktopOrganizationLayout({
-      ...emptySnapshot(),
-      organizationLayoutRevision: 2,
-    });
-    expect(useTabsStore.getState().customizations).toEqual({});
-    expect(flattenLayoutRefs(useTabsStore.getState())).toEqual([ref]);
-    expect(updates).toHaveLength(0);
-    await queued;
-    expect(updates[0]).toMatchObject({
-      tabStripLayout: { customizations: { "epic:tab-a": outgoing } },
-    });
-    expect(updates[0]?.organizationLayoutRevision).toBeUndefined();
-
-    const fresh = { ...outgoing, color: "#8ab4f8" };
-    useTabsStore.setState({ customizations: { "epic:tab-a": fresh } });
     await flushDesktopTabsPersistence();
-    expect(updates[1]).toMatchObject({
-      organizationLayoutRevision: 2,
-      tabStripLayout: { customizations: { "epic:tab-a": fresh } },
-    });
+    expect(updates[0]?.tabStripLayout).not.toHaveProperty("groups");
+    expect(updates[0]?.tabStripLayout).not.toHaveProperty("customizations");
   });
 
   it("rejects the flush barrier when desktop does not return a durable acknowledgement", async () => {
@@ -322,6 +325,14 @@ describe("desktop tabs persistence", () => {
     tabs.focusRef(refA);
     const updates: DesktopPerWindowStatePatch[] = [];
     const bridge = acknowledgedBridge(updates);
+    await bridge.perWindowState.update({
+      epicTabs: [
+        { id: tabA, epicId: "epic-a", name: "Alpha" },
+        { id: tabB, epicId: "epic-b", name: "Beta" },
+      ],
+      activeTabId: tabA,
+    });
+    updates.length = 0;
     installDesktopTabsPersistence(bridge, 0);
     updateDesktopTabsActiveRoute("/epics/epic-a/tab-a");
     const first = await flushDesktopTabsPersistence();

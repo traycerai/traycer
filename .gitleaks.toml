@@ -157,6 +157,7 @@ condition = "AND"
 regexTarget = "secret"
 paths = [
   '''^clients/gui-app/src/components/settings/panels/__tests__/provider-env-overrides-section\.test\.tsx$''',
+  '''^clients/gui-app/src/components/settings/secrets/__tests__/secret-environment-row\.test\.tsx$''',
   '''^clients/gui-app/src/components/settings/secrets/__tests__/secret-remove-preview-computers\.test\.tsx$''',
   '''^clients/gui-app/src/components/settings/secrets/__tests__/secret-remove-preview\.test\.tsx$''',
   '''^clients/gui-app/src/components/settings/environment/__tests__/environment-mcp-servers\.test\.tsx$''',
@@ -259,3 +260,11 @@ paths = [
   '''^clients/gui-app/src/components/hosts/__tests__/sandbox-handoff-dialog\.test\.tsx$''',
 ]
 regexes = ['''^01JF5Z8Q3W4X5Y6Z7A8B9C0D1E$''']
+[[rules.allowlists]]
+description = "Keyboard chord in the new-task end-to-end browser spec: `Alt+Shift+KeyM` is a Playwright key chord the spec presses to check that the model picker's shortcut opens nothing before the task is confirmed. A chord name is never a credential; the generic-api-key rule fires on the `KeyM` token beside it in the list. Scoped to the exact chord and the one spec so any other value there still reports. The full-history Secret scan reads the unmerged branch that introduces the spec (`real-screen/chat`, #6315 into `integration/new-task-real-screen`), so main needs this before it lands."
+condition = "AND"
+regexTarget = "secret"
+paths = [
+  '''^clients/gui-app/browser-tests/new-task-send-to-snapshot\.spec\.ts$''',
+]
+regexes = ['''^Alt\+Shift\+KeyM$''']

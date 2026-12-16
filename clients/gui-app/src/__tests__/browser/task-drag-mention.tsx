@@ -52,7 +52,7 @@ import {
   sampleNoop,
 } from "@/components/sample-workspace/sample-workspace-scene";
 import { useEpicDndStore } from "@/components/epic-canvas/dnd/dnd-store";
-import { useMeasuredElementHeight } from "@/hooks/ui/use-measured-element-height";
+import { useLowerSurfacesInsetHeight } from "@/components/chat/chat-dock-overlay-list";
 import {
   composerTurnStatus,
   resolvedTurnStatus,
@@ -860,6 +860,7 @@ function makeChatSession(chatId: string, title: string): ChatSession {
         draftBlobBridgeSupported: () => false,
         requestTranscriptRange: () => undefined,
         requestResnapshot: () => undefined,
+        heldRecordsLine: () => null,
         close: () => undefined,
       };
     },
@@ -1034,7 +1035,7 @@ export function ChatPane(props: { readonly chatId: string }): ReactNode {
   const state = useStore(handle.store);
   const drillIn = useSubagentDrillIn(state.snapshotLoaded);
   const { setElement: setLowerSurfacesElement, height: lowerSurfacesHeight } =
-    useMeasuredElementHeight(false);
+    useLowerSurfacesInsetHeight(false);
   const composerStatus = resolvedTurnStatus(
     state,
     composerTurnStatus(state.runStatus),

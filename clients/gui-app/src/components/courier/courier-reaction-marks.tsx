@@ -1,8 +1,10 @@
 import {
   memo,
+  useEffect,
   useRef,
   useState,
   type ComponentProps,
+  type KeyboardEvent,
   type ReactNode,
 } from "react";
 import { SmilePlus } from "lucide-react";
@@ -16,6 +18,11 @@ import {
   DropdownMenuSeparator,
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
+import {
+  Popover,
+  PopoverContent,
+  PopoverTrigger,
+} from "@/components/ui/popover";
 import { TooltipWrapper } from "@/components/ui/tooltip-wrapper";
 import {
   actionTabIndex,
@@ -31,6 +38,9 @@ import {
   type CourierOtherReaction,
 } from "@/components/courier/courier-reactions-context";
 import { useCourierSkin } from "@/components/courier/courier-skin-context";
+import { CourierReactionChoices } from "@/components/courier/courier-reaction-choices";
+import { CourierFocusReactions } from "@/components/courier/courier-focus-menu";
+import { useCourierFocusMenu } from "@/components/courier/use-courier-focus-menu";
 import {
   COURIER_REACTION_EMOJI,
   courierReactionName,
@@ -245,12 +255,280 @@ function returnFocusTo(trigger: HTMLElement): void {
 }
 
 /**
- * React, in a bot's bubble's actions after Reply: the set as a menu, one named
- * row each, the reaction already left marked as the current choice. Picking
+ * {@link returnFocusTo}, leaving the list where it is: the row of reactions
+ * hands focus back to a React the person may have scrolled away from.
+ */
+function returnFocusInPlace(trigger: HTMLElement): void {
+  focusReturning.add(trigger);
+  try {
+    trigger.focus({ preventScroll: true });
+  } finally {
+    focusReturning.delete(trigger);
+  }
+}
+
+/**
+ * React, in a bot's bubble's actions after Reply: off a touch screen a row of
+ * the six reactions over the button ({@link CourierReactionRow}), on one a menu
+ * of them ({@link CourierReactionMenu}). Sized and named like the line's other
+ * buttons.
+ */
+export function CourierReactionPicker(props: {
+  /** The bot's send the bubble draws, which names this button for focus. */
+  readonly blockId: string;
+  readonly current: CourierReactionEmoji | null;
+  readonly onPick: (emoji: CourierReactionEmoji | null) => void;
+}): ReactNode {
+  const { size } = useCourierActionLine();
+  return size === "icon-sm-touch" ? (
+    <CourierReactionMenu
+      blockId={props.blockId}
+      current={props.current}
+      onPick={props.onPick}
+    />
+  ) : (
+    <CourierReactionRow
+      blockId={props.blockId}
+      current={props.current}
+      onPick={props.onPick}
+    />
+  );
+}
+
+/**
+ * How a row of reactions closed, for where the focus goes: back to React
+ * after a pick or Escape, on along the page's order after Tab (`"next"`) or
+ * Shift+Tab (`"previous"`), and nowhere after anything else (a scroll of the
+ * list, a click elsewhere, the message or React going away).
+ */
+type RowClose = "back" | "next" | "previous" | null;
+
+/**
+ * A row of the six reactions over React, the one the person gave pressed. One
+ * click gives a reaction and closes the row; a click on the pressed one takes
+ * it back. The row stays inside the list, under the button at its top, and
+ * closes on a second click on React, on Escape or Tab, and as soon as the list
+ * scrolls, so it never stands over other messages or the message box.
+ */
+function CourierReactionRow(props: {
+  readonly blockId: string;
+  readonly current: CourierReactionEmoji | null;
+  readonly onPick: (emoji: CourierReactionEmoji | null) => void;
+}): ReactNode {
+  const { size, tooltipBoundary } = useCourierActionLine();
+  const { blockId, current, onPick } = props;
+  const buttonRef = useRef<HTMLButtonElement>(null);
+  const rowRef = useRef<HTMLDivElement>(null);
+  const picked = useRef(false);
+  const closing = useRef<RowClose>(null);
+  const [open, setOpen] = useState(false);
+  // The part of the conversation the row stays inside, found as it opens:
+  // the list, so it flips under the button rather than covering the pane's
+  // header, and keeps 8px from the list's edges.
+  const [boundary, setBoundary] = useState<HTMLElement | null>(null);
+  const [labelOpen, setLabelOpen] = useState(false);
+  useCloseOnScroll(open, boundary, setOpen);
+  const close = (how: RowClose): void => {
+    closing.current = how;
+    setOpen(false);
+  };
+  // One opening sends at most once: a second click while the row closes
+  // would otherwise send again and undo the first (set, then clear).
+  const choose = (emoji: CourierReactionEmoji | null): void => {
+    if (picked.current) return;
+    picked.current = true;
+    onPick(emoji);
+    close("back");
+  };
+  return (
+    <Popover
+      open={open}
+      onOpenChange={(next) => {
+        if (next) {
+          picked.current = false;
+          closing.current = null;
+          setLabelOpen(false);
+          const button = buttonRef.current;
+          setBoundary(button === null ? null : scrollParent(button));
+        }
+        setOpen(next);
+      }}
+    >
+      {/* The popover's trigger outside the label's, so the button carries
+          the popover's `data-state`: the bubble's actions stay shown while
+          the row is open. */}
+      <PopoverTrigger asChild>
+        <TooltipWrapper
+          label="React"
+          side="top"
+          sideOffset={undefined}
+          align={undefined}
+          collisionBoundary={tooltipBoundary}
+          open={labelOpen}
+          onOpenChange={(next) => {
+            const trigger = buttonRef.current;
+            // Shut while the row is open over it, and for focus handed back.
+            const masked =
+              open || (trigger !== null && focusReturning.has(trigger));
+            if (next && masked) return;
+            setLabelOpen(next);
+          }}
+        >
+          <Button
+            ref={buttonRef}
+            type="button"
+            variant="ghost"
+            size={size}
+            tabIndex={actionTabIndex(size)}
+            aria-label="React"
+            data-courier-react-trigger={blockId}
+          >
+            <SmilePlus className="size-3.5" aria-hidden />
+          </Button>
+        </TooltipWrapper>
+      </PopoverTrigger>
+      <PopoverContent
+        ref={rowRef}
+        layout="strip"
+        side="top"
+        align="center"
+        sideOffset={7}
+        collisionBoundary={boundary ?? tooltipBoundary ?? undefined}
+        collisionPadding={8}
+        aria-label="Reactions"
+        data-testid="courier-reaction-row"
+        onOpenAutoFocus={(event) => {
+          event.preventDefault();
+          const row = rowRef.current;
+          const start =
+            row?.querySelector<HTMLElement>("[aria-pressed=true]") ??
+            row?.querySelector<HTMLElement>("button") ??
+            null;
+          start?.focus({ preventScroll: true });
+        }}
+        onEscapeKeyDown={() => {
+          closing.current = "back";
+        }}
+        onCloseAutoFocus={(event) => {
+          event.preventDefault();
+          const how = closing.current;
+          closing.current = null;
+          picked.current = false;
+          const trigger = buttonRef.current;
+          if (trigger === null || how === null) return;
+          if (how === "back") {
+            // After a pick or Escape, focus goes back to React with its
+            // label shut, and the list stays where it is.
+            returnFocusInPlace(trigger);
+            return;
+          }
+          tabbableBeside(trigger, rowRef.current, how)?.focus();
+        }}
+        onKeyDown={(event) => {
+          if (event.key === "Tab" && !event.altKey && !event.ctrlKey) {
+            // Tab leaves the row for the page's order around React.
+            event.preventDefault();
+            close(event.shiftKey ? "previous" : "next");
+            return;
+          }
+          moveAlongRow(event);
+        }}
+      >
+        <CourierReactionChoices
+          size="row"
+          current={current}
+          tabIndex={0}
+          onPicked={choose}
+        />
+      </PopoverContent>
+    </Popover>
+  );
+}
+
+/** Left and right (and Home and End) move along the row of reactions. */
+function moveAlongRow(event: KeyboardEvent<HTMLDivElement>): void {
+  const keys = Array.from(
+    event.currentTarget.querySelectorAll<HTMLElement>("button"),
+  );
+  if (keys.length === 0) return;
+  const at = keys.findIndex((key) => key === document.activeElement);
+  const next = rowStep(event.key, at, keys.length);
+  if (next === null) return;
+  event.preventDefault();
+  keys[next]?.focus();
+}
+
+function rowStep(key: string, at: number, count: number): number | null {
+  switch (key) {
+    case "ArrowRight":
+      return at < 0 ? 0 : (at + 1) % count;
+    case "ArrowLeft":
+      return at < 0 ? count - 1 : (at - 1 + count) % count;
+    case "Home":
+      return 0;
+    case "End":
+      return count - 1;
+    default:
+      return null;
+  }
+}
+
+/** What a key's Tab reaches in the page. */
+const TABBABLE =
+  "a[href], button:not([disabled]), input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]";
+
+/**
+ * The element Tab (`"next"`) or Shift+Tab (`"previous"`) reaches from `from`
+ * in the page's order, outside `skip` (the closing row).
+ */
+function tabbableBeside(
+  from: HTMLElement,
+  skip: HTMLElement | null,
+  how: "next" | "previous",
+): HTMLElement | null {
+  const order = Array.from(
+    document.querySelectorAll<HTMLElement>(TABBABLE),
+  ).filter(
+    (element) =>
+      element === from ||
+      (element.tabIndex >= 0 &&
+        skip?.contains(element) !== true &&
+        element.getClientRects().length > 0),
+  );
+  const at = order.indexOf(from);
+  if (at < 0) return null;
+  return order[how === "next" ? at + 1 : at - 1] ?? null;
+}
+
+/**
+ * Closes the row (`setOpen(false)`) as soon as the list `scroller` scrolls
+ * while it is open: the row stands over the message it was opened from, and a
+ * scroll carries the message away from it.
+ */
+function useCloseOnScroll(
+  open: boolean,
+  scroller: HTMLElement | null,
+  setOpen: (open: boolean) => void,
+): void {
+  useEffect(() => {
+    if (!open || scroller === null) return;
+    const close = (): void => {
+      setOpen(false);
+    };
+    scroller.addEventListener("scroll", close, { passive: true });
+    return () => {
+      scroller.removeEventListener("scroll", close);
+    };
+  }, [open, scroller, setOpen]);
+}
+
+/**
+ * React on a touch screen, in a bot's bubble's actions after Reply: the set as
+ * a menu, one named row each, the reaction already left marked as the current choice. Picking
  * another replaces it; picking the current one again, or Remove reaction,
  * takes it back. Sized and named like the line's other buttons.
  */
-export function CourierReactionPicker(props: {
+function CourierReactionMenu(props: {
   /** The bot's send the bubble draws, which names this button for focus. */
   readonly blockId: string;
   readonly current: CourierReactionEmoji | null;
@@ -268,6 +546,16 @@ export function CourierReactionPicker(props: {
     picked.current = true;
     onPick(emoji);
   };
+  const focusMenu = useCourierFocusMenu();
+  if (focusMenu !== null) {
+    return (
+      <CourierFocusReactions
+        menu={focusMenu}
+        current={current}
+        onPick={onPick}
+      />
+    );
+  }
   return (
     <DropdownMenu
       onOpenChange={(open) => {
@@ -349,6 +637,14 @@ export function CourierReactionPicker(props: {
 
 function capitalized(text: string): string {
   return text.charAt(0).toUpperCase() + text.slice(1);
+}
+
+function scrollParent(element: HTMLElement): HTMLElement | null {
+  for (let at = element.parentElement; at !== null; at = at.parentElement) {
+    const overflow = getComputedStyle(at).overflowY;
+    if (overflow === "auto" || overflow === "scroll") return at;
+  }
+  return null;
 }
 
 /**

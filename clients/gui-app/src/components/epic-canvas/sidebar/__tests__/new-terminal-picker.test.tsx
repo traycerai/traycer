@@ -258,7 +258,6 @@ vi.mock("@/components/settings/host-scope/use-host-options", () => ({
     hostOptionsFixture({
       hosts: offeredHostOptions(),
       readHosts: offeredHostOptions,
-      activeHostId: "host-1",
     }),
 }));
 
@@ -999,7 +998,6 @@ describe("<NewTerminalPicker />", () => {
         },
       ],
       authenticatedSessions: true,
-      savedPick: "host-1",
       readyComputers: ["host-1"],
     });
     openPicker();

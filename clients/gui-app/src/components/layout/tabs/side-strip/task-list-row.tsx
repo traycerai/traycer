@@ -98,8 +98,8 @@ export function TaskListRow(props: {
   /** Replaces the trailing edge while the tab-number chord is held. */
   readonly leaderBadge: ReactNode | null;
   readonly close: SideTabRowClose | null;
-  /** The tab's own colour, drawn as a bar on its leading edge. */
-  readonly accentColor: string | null;
+  /** The tab's colours, drawn as a bar on its leading edge. */
+  readonly colors: readonly string[];
   /**
    * Set only on the layout session's own tab (L-163): filled while active,
    * capped at rest, and lit while the other rows dim.
@@ -156,7 +156,7 @@ export function TaskListRow(props: {
         props.dragSource && "opacity-0",
       )}
     >
-      <RowEdgeMark session={props.session} color={props.accentColor} />
+      <RowEdgeMark session={props.session} colors={props.colors} />
       <div
         {...frame}
         className={cn(
@@ -168,6 +168,7 @@ export function TaskListRow(props: {
         {props.pairPreview ?? (
           <>
             <RowTitle
+              draft={props.draft}
               row={props.row}
               title={props.title}
               className={box.title}
@@ -228,6 +229,7 @@ export function TaskListRow(props: {
 
 /** A factory's badge, then the name, which fades at its edge as every title in the strip is cut. */
 function RowTitle(props: {
+  readonly draft: boolean;
   readonly row: TaskListGroupInput;
   readonly title: ReactNode;
   readonly className: string;
@@ -237,30 +239,33 @@ function RowTitle(props: {
   const ref = useRef<HTMLSpanElement | null>(null);
   // The name keeps a readable floor beside the marks, which fold to their
   // glyphs before it gives any of it up; a rename input keeps none.
+  const slotRef = useRef<HTMLSpanElement | null>(null);
+  const draft = props.draft && typeof props.title === "string";
   const floor = useNameFloor(
     ref,
     typeof props.title === "string" ? props.title : "",
+    draft ? slotRef : null,
   );
   const kept = floor !== null && typeof props.title === "string";
+  const measuredStyle = kept
+    ? ({
+        "--task-name-floor": String(floor) + "px",
+        "--task-name-shrink": NAME_FLOOR_SHRINK,
+      } as CSSProperties)
+    : undefined;
   return (
     <>
       {props.row.kind === "factory" ? (
         <FactoryBadge color={props.row.badgeColor} className={undefined} />
       ) : null}
       <span
+        ref={slotRef}
         data-testid="task-list-row-name"
-        style={
-          kept
-            ? ({
-                "--task-name-floor": `${String(floor)}px`,
-                "--task-name-shrink": NAME_FLOOR_SHRINK,
-              } as CSSProperties)
-            : undefined
-        }
+        style={draft ? DRAFT_NAME_STYLE : measuredStyle}
         className={cn(
           SIDE_TAB_TITLE_CLASS,
           "flex min-w-0 flex-1 items-center truncate",
-          kept && NAME_FLOOR_CLASS,
+          (draft || kept) && NAME_FLOOR_CLASS,
           props.className,
         )}
       >
@@ -290,8 +295,11 @@ function RowTitle(props: {
  * `flex-1`'s, which a basis beside it must not drop.
  */
 const NAME_FLOOR_CLASS =
-  "grow basis-(--task-name-floor) shrink-(--task-name-shrink)";
+  "grow basis-[var(--task-name-floor,0%)] shrink-(--task-name-shrink)";
 const NAME_FLOOR_SHRINK = "0.001";
+const DRAFT_NAME_STYLE = {
+  "--task-name-shrink": NAME_FLOOR_SHRINK,
+} as CSSProperties;
 
 /** Whether a row's card is shut, opened by the pointer or focus, or opened by its opener. */
 type RowCardState = "shut" | "hover" | "opener";
@@ -404,12 +412,17 @@ function RowTrailing(props: {
  */
 function RowEdgeMark(props: {
   readonly session: "active" | "rest" | null;
-  readonly color: string | null;
+  readonly colors: readonly string[];
 }): ReactNode {
   if (props.session === null) {
-    return <SideTabAccent variant="expanded" color={props.color} />;
+    return <SideTabAccent variant="expanded" colors={props.colors} />;
   }
-  return <SideSessionMark session={props.session} tint={props.color} />;
+  return (
+    <SideSessionMark
+      session={props.session}
+      tint={props.colors.at(0) ?? null}
+    />
+  );
 }
 
 /**

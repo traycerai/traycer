@@ -53,10 +53,6 @@ import {
   type SandboxPatchRequest,
   type SandboxVerbGesture,
 } from "@traycer/protocol/host/sandbox-control";
-import {
-  SECRET_REQUEST_DECISIONS,
-  type SecretRequestDecision,
-} from "@traycer/protocol/host/sandbox-secrets";
 
 export function assertString(
   value: unknown,
@@ -394,10 +390,6 @@ export function parsePerWindowStatePatch(value: unknown): PerWindowStatePatch {
   if ("tabStripLayout" in obj) {
     Object.assign(patch, {
       tabStripLayout: parseJsonValue(obj.tabStripLayout) ?? null,
-      ...(typeof obj.organizationLayoutRevision === "number" &&
-      Number.isSafeInteger(obj.organizationLayoutRevision)
-        ? { organizationLayoutRevision: obj.organizationLayoutRevision }
-        : {}),
     });
   }
   if ("activeRoute" in obj) {
@@ -792,18 +784,6 @@ function requireNonNegativeInteger(value: unknown, name: string): number {
     throw new Error(`${name} must be a non-negative integer`);
   }
   return value;
-}
-
-export function parseSecretRequestDecision(
-  value: unknown,
-): SecretRequestDecision {
-  const decision = SECRET_REQUEST_DECISIONS.find((known) => known === value);
-  if (decision === undefined) {
-    throw new Error(
-      'decideSecretRequest.decision must be "approve", "approve_default" or "decline"',
-    );
-  }
-  return decision;
 }
 
 export function parseSandboxLifecycleVerb(

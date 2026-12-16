@@ -34,10 +34,9 @@ import { getNegotiatedStreamMethodVersion } from "../host-transport/negotiated-s
  * - `sender-host` - `agent.sendMessage`: the host that runs the SENDING
  *   agent's chat. The send contract authorizes only a local sender, and
  *   cross-host delivery happens from there; the pool refuses it.
- * - `selected-host` - RPCs about the person's input devices (`speech.*`):
- *   the person's own selected single-tenant host, whatever the caller's
- *   target is. Never a sandbox and never the pool, so audio and on-device
- *   models never leave the person's machines.
+ * - `selected-host` - Input-device RPCs (`speech.*`) go to the effective
+ *   computer regardless of the caller's target. Sandboxes and the pool
+ *   cannot serve input devices.
  * - `account-wide` - methods a computer could answer:
  *   History (`epic.listTasks`), the title a reference to a chat is drawn with
  *   (`epic.getChatTitle`), the notification cloud feed
@@ -334,11 +333,10 @@ function streamFamilyAnswerer(
 }
 
 /**
- * Where one unary call of `method` goes. `target` is the host the caller's
- * requester names, or `null` for a requester bound to no host (the app served
- * by the pool has no effective computer), and `targetMethods` what that peer
- * negotiated (`null` before its first handshake); `selectedHost` is the
- * person's selected host, for `selected-host`; `serving` and
+ * Where one unary call of `method` goes. `target` is the requester's host
+ * or `null` if unbound. `targetMethods` lists the methods that peer negotiated
+ * (`null` before its first handshake). `selectedHost` is the effective
+ * computer for `selected-host` calls. `serving` and
  * `callEnvironmentId` decide an `account-wide` call.
  */
 export function decideHostRpcDispatch(
@@ -491,8 +489,8 @@ export function decideHostStreamDispatch(
  * cache entry are filed under it, so a list's key names the peer that answers
  * it and a move between peers is one refetch; within a session the answer is
  * stable, since it moves only with the serving peer or that peer's manifest.
- * An input-device answer is filed under the person's selected host when the
- * reader knows it (`null` keeps the caller's).
+ * An input-device answer is filed under the effective computer when the
+ * reader knows it (`null` keeps the caller's host id).
  */
 export function hostRpcServingTierHostId(
   method: string,
@@ -626,6 +624,10 @@ export function chatServingHostId(
 }
 
 export const HOST_UNARY_RPC_ROUTES = {
+  "a2aReview.decide": "target-host",
+  "a2aReview.list": "target-host",
+  "a2aReview.read": "target-host",
+  "a2aReview.screening.status": "target-host",
   "agent.archive": "target-host",
   "agent.configure": "target-host",
   "agent.create": "target-host",
@@ -747,6 +749,8 @@ export const HOST_UNARY_RPC_ROUTES = {
   "environment.configuration.mcpServers.put": "account-wide",
   "environment.configuration.mcpServers.setEnabled": "account-wide",
   "environment.configuration.policy.put": "account-wide",
+  "environment.configuration.a2aScreeningPolicy.get": "account-wide",
+  "environment.configuration.a2aScreeningPolicy.put": "account-wide",
   "environment.configuration.skills.import": "target-host",
   "environment.configuration.skills.restoreBundled": "target-host",
   "environment.configuration.skills.search": "target-host",
@@ -915,6 +919,11 @@ export const HOST_UNARY_RPC_ROUTES = {
   "host.agent.createFromRemoteSender": "target-host",
   "host.chatFork.get": "target-host",
   "host.doctor": "target-host",
+  "host.factory.dashboard.get": "target-host",
+  "host.factory.dashboard.reset": "target-host",
+  "host.factory.metrics": "target-host",
+  "host.factory.metrics.custom": "target-host",
+  "host.factory.metrics.publish": "target-host",
   "host.fileCopy.cancel": "target-host",
   "host.fileCopy.start": "target-host",
   "host.fileCopy.status": "target-host",
@@ -966,6 +975,9 @@ export const HOST_UNARY_RPC_ROUTES = {
   "host.usage.sandboxResources": "target-host",
   "host.usage.sandboxSummary": "target-host",
   "host.usage.summary": "addressed-peer",
+  "host.work.items.attention": "target-host",
+  "host.work.items.list": "target-host",
+  "host.work.items.read": "target-host",
   "lifecycle.claimShutdown": "target-host",
   "lifecycle.commitShutdown": "target-host",
   "lifecycle.releaseShutdown": "target-host",
@@ -990,6 +1002,7 @@ export const HOST_UNARY_RPC_ROUTES = {
   "organization.refresh": "account-wide-stream",
   "permissionAllows.list": "target-host",
   "permissionAllows.remove": "target-host",
+  "permissionAllows.removeRule": "target-host",
   "phase.migrateToEpic": "target-host",
   "portForward.cutLease": "target-host",
   "portForward.listForHost": "target-host",

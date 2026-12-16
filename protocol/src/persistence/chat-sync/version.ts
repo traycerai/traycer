@@ -231,7 +231,14 @@ import { lazySchema } from "@traycer/protocol/framework/lazy-schema";
 // transcript or queue contains it because they cannot decode that union arm.
 // 1.23 adds an optional connector proposal to a tool call. Older readers
 // preserve the raw block and do not need a new reader floor for the stamp.
-export const CHAT_SYNC_SCHEMA_VERSION = { major: 1, minor: 23 } as const;
+// 1.24 carries an optional `nextSteps` on a tool call block: the messages a
+// send to the person offers them to send back with one click. No reader
+// floor, for 1.19's reason.
+// 1.25 carries an optional `skillChange` on a tool call block: the change an
+// agent made to a skill, on a card the host writes itself. No reader floor:
+// an older reader keeps the raw block and its preserved variant re-emits it
+// verbatim.
+export const CHAT_SYNC_SCHEMA_VERSION = { major: 1, minor: 25 } as const;
 
 export type ChatSyncSchemaVersion = typeof CHAT_SYNC_SCHEMA_VERSION;
 

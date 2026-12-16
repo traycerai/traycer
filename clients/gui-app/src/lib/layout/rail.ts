@@ -302,18 +302,18 @@ export function railStackOf(
 
 /**
  * The shipped rail: every panel in canonical order, no dividers (L-155), and
- * three stacks (L-166): Bots with Artifacts, Terminals with Browsers and
- * Simulators, and Git Diff with Pull Requests. A stack shares one body so that
- * a panel with little to show in a task takes no rail slot of its own, and the
- * rail names it by its top member. Where Simulators or Pull Requests does not
- * apply, the stack draws without it.
+ * three stacks (L-166): Bots with Artifacts, Browsers with Simulators, and Git
+ * Diff with Pull Requests; Terminals stands alone. A stack shares one body so
+ * that a panel with little to show in a task takes no rail slot of its own, and
+ * the rail names it by its top member. Where Simulators or Pull Requests does
+ * not apply, the stack draws without it.
  *
  * The rails earlier builds shipped are kept, frozen, where an install that
  * still has one is moved onto this one (`layout-persisted.ts`).
  */
 const DEFAULT_RAIL_STACKS: ReadonlyArray<ReadonlyArray<RailRegionId>> = [
   ["railBots", "railArtifacts"],
-  ["railTerminals", "railBrowsers", "railSimulators"],
+  ["railBrowsers", "railSimulators"],
   ["railGitDiff", "railPullRequests"],
 ];
 

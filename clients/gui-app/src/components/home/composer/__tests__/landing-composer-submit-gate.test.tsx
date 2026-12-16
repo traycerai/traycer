@@ -1246,13 +1246,11 @@ function StagedHostChip(): ReactElement {
     },
     memoryHostId: "host-test",
     hosts: CHIP_HOSTS,
-    forkOnNew: null,
   });
   return (
     <HostSwitcher
       hosts={CHIP_HOSTS}
       selected={CHIP_HOST}
-      activeHostId="host-test"
       onSelect={() => undefined}
       action={null}
       surface="inline"

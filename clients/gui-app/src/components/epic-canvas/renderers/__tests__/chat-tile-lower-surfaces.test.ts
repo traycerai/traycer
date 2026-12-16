@@ -105,31 +105,26 @@ describe("humanActionableApprovals", () => {
 });
 
 /**
- * Revised (the runtime
- * half previously mounted a hand-copied structural twin of the measurement
- * effect, which could not fail for a real production lifecycle defect -
- * only for a change to the twin itself). The measurement is now extracted
- * into `useMeasuredElementHeight` (`src/hooks/ui/use-measured-element-
- * height.ts`), which `chat-tile.tsx` actually imports and calls - its own
- * `__tests__/use-measured-element-height.test.tsx` is the REAL runtime
- * coverage (attach/detach, rounding, non-positive-reading guard, all against
- * the production hook, not a copy). This file pins only that `chat-tile.tsx`
- * wires that hook's output into `composerOverlayHeight` - full
- * `ChatTileSessionView` mount (session store + stream + composer) is still
- * out of scope for this gap-fill.
+ * `chat-tile.tsx` measures its lower surfaces through
+ * `useLowerSurfacesInsetHeight` (`src/components/chat/chat-dock-overlay-list.ts`),
+ * which delegates ResizeObserver plumbing to `useMeasuredElementHeightBy` while
+ * excluding chip-opened overlay lists. Runtime coverage lives in
+ * `chat-dock-overlay-list.test.tsx` and `use-measured-element-height.test.tsx`;
+ * this file pins only that `chat-tile.tsx` wires that hook's output into
+ * `composerOverlayHeight`.
  */
 describe("chat-tile lowerSurfacesHeight → composerOverlayHeight (ticket 18 rider)", () => {
-  it("wires useMeasuredElementHeight's output into ChatSessionMessagesSurface as composerOverlayHeight", () => {
+  it("wires useLowerSurfacesInsetHeight's output into ChatSessionMessagesSurface as composerOverlayHeight", () => {
     const here = dirname(fileURLToPath(import.meta.url));
     const source = readFileSync(join(here, "../chat-tile.tsx"), "utf8");
 
-    // Production wiring snapshot (chat-tile.tsx, the useMeasuredElementHeight
+    // Production wiring snapshot (chat-tile.tsx, the useLowerSurfacesInsetHeight
     // call site + the composerOverlayHeight prop pass).
     expect(source).toMatch(
-      /import\s*\{\s*useMeasuredElementHeight\s*\}\s*from\s*"@\/hooks\/ui\/use-measured-element-height"/,
+      /import\s*\{\s*useLowerSurfacesInsetHeight\s*\}\s*from\s*"@\/components\/chat\/chat-dock-overlay-list"/,
     );
     expect(source).toMatch(
-      /setElement:\s*setLowerSurfacesElement,\s*\n\s*element:\s*lowerSurfacesElement,\s*\n\s*height:\s*lowerSurfacesHeight,\s*\n\s*\}\s*=\s*useMeasuredElementHeight\(!view\.surfaceVisible\)/,
+      /setElement:\s*setLowerSurfacesElement,\s*\n\s*element:\s*lowerSurfacesElement,\s*\n\s*height:\s*lowerSurfacesHeight,\s*\n\s*\}\s*=\s*useLowerSurfacesInsetHeight\(!view\.surfaceVisible\)/,
     );
     expect(source).toMatch(
       /composerOverlayHeight=\{\s*lowerSurfacesElement\s*===\s*null\s*\?\s*0\s*:\s*lowerSurfacesHeight\s*\}/,
@@ -158,6 +153,7 @@ describe("chat-tile lowerSurfacesHeight → composerOverlayHeight (ticket 18 rid
       "z-10",
       "overflow-hidden",
       "[scrollbar-gutter:stable]",
+      "has-[[data-chat-dock-overlay-list]]:z-50",
     ]);
     expect(overlayClasses.some((token) => token.startsWith("bg-"))).toBe(false);
     expect(overlayClasses.some((token) => token.startsWith("after:"))).toBe(

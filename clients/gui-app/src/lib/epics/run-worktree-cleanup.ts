@@ -1,4 +1,3 @@
-import { WorktreeDeleteStreamClient } from "@traycer-clients/shared/host-transport/worktree-delete-stream-client";
 import { WorktreeDeleteBatchStreamClient } from "@traycer-clients/shared/host-transport/worktree-delete-batch-stream-client";
 import type { WorktreeDeletionSource } from "@traycer/protocol/host/worktree-delete-batch-stream";
 import type { DurableStreamTransport } from "@/lib/host/durable-stream-transport";
@@ -63,38 +62,26 @@ const EMPTY_OUTCOME: WorktreeCleanupOutcome = {
   uncertain: [],
 };
 
-// Fan-out cap for the FALLBACK path only (an older host with no batch command
-// method). On a current host the cleanup is one command and the host schedules
-// its targets, where the cap can actually bound the machine rather than one
-// window's share of it.
-const MAX_PARALLEL_CLEANUP_STREAMS = 2;
-
 /**
  * Runs one user-approved, multi-path worktree cleanup, resolving once every
  * path has an observed outcome.
  *
- * On a current host this is ONE `worktree.deleteBatchByPath@1.0` command. That
- * is the point of the migration: the renderer used to be the only place that
- * knew the paths were one user action, so the host could not attribute a
- * durable completion notification to it and could not finish the work if this
- * window went away. Now it can do both. The caller supplies the durable source
+ * This is ONE `worktree.deleteBatchByPath` command, so the host can attribute
+ * a durable completion notification to the user action and finish the work if
+ * this window goes away. The caller supplies the durable source
  * (`task_cleanup` after deleting Tasks, `task_sweep` for the standalone Sweep
  * action) so telemetry and future presentation can distinguish the workflows
  * without adding a notification kind.
  *
- * On an older host - one whose handshake rejects the batch method outright,
- * before any subscribe frame asks it to delete anything - the previous bounded
- * per-path fan-out runs instead, unchanged.
- *
  * This is intentionally NOT wired into the Settings `useWorktreeDeleteRun`
  * store: that store owns the Settings progress modal / strip / backgrounding
  * UX. Task deletion and Sweep only need a tally for their summary toasts, so
- * they drive the stream clients directly with `scripts: null` (the host
+ * they drive the stream client directly with `scripts: null` (the host
  * resolves each worktree's own committed teardown scripts).
  *
- * The host-side busy-check stays intact on both paths: a path that became
- * in-use after the dialog opened is declined and lands in `failed`, never
- * silently force-removed.
+ * The host-side busy-check stays intact: a path that became in-use after the
+ * dialog opened is declined and lands in `failed`, never silently
+ * force-removed.
  */
 export interface WorktreeCleanupRequest {
   readonly hostId: string;
@@ -104,26 +91,14 @@ export interface WorktreeCleanupRequest {
   readonly stopOwnersPaths: ReadonlySet<string>;
 }
 
-export async function runWorktreeCleanup(
+export function runWorktreeCleanup(
   openStreamTransport: (hostId: string) => DurableStreamTransport,
   request: WorktreeCleanupRequest,
 ): Promise<WorktreeCleanupOutcome> {
   // No approved paths is not a command. Opening one would burn a `commandId`
   // and ask the host for a "you deleted nothing" notification row.
-  if (request.paths.length === 0) return EMPTY_OUTCOME;
-  const forcePaths = request.paths.filter((path) =>
-    request.stopOwnersPaths.has(path),
-  );
-  const normalPaths = request.paths.filter(
-    (path) => !request.stopOwnersPaths.has(path),
-  );
-  if (forcePaths.length === 0) {
-    return runNormalCleanup(openStreamTransport, request, normalPaths);
-  }
-
-  // A force target's consent field is safety-significant. Pin the command to
-  // @1.1 so a 1.0 host rejects at openAck instead of schema-stripping it.
-  const attempt = await runCleanupCommand(openStreamTransport, {
+  if (request.paths.length === 0) return Promise.resolve(EMPTY_OUTCOME);
+  return runCleanupCommand(openStreamTransport, {
     hostId: request.hostId,
     targets: request.paths.map((worktreePath) => ({
       worktreePath,
@@ -132,61 +107,7 @@ export async function runWorktreeCleanup(
     source: request.source,
     epicId: request.epicId,
   });
-  if (attempt.kind === "outcome") return attempt.outcome;
-
-  // The pinned open was rejected before subscribe. Preserve the old-host
-  // behavior: normal targets use a fresh @1.0 batch attempt, while consented
-  // targets use the released per-path stream.
-  const [normal, force] = await Promise.all([
-    runNormalCleanup(openStreamTransport, request, normalPaths),
-    runFallbackCleanupSafely({
-      openStreamTransport,
-      hostId: request.hostId,
-      paths: forcePaths,
-      stopOwners: true,
-    }),
-  ]);
-  return combineCleanupOutcomes(normal, force);
 }
-
-async function runNormalCleanup(
-  openStreamTransport: (hostId: string) => DurableStreamTransport,
-  request: WorktreeCleanupRequest,
-  paths: ReadonlyArray<string>,
-): Promise<WorktreeCleanupOutcome> {
-  if (paths.length === 0) return EMPTY_OUTCOME;
-  const attempt = await runCleanupCommand(openStreamTransport, {
-    hostId: request.hostId,
-    targets: paths.map((worktreePath) => ({
-      worktreePath,
-      stopOwners: false,
-    })),
-    source: request.source,
-    epicId: request.epicId,
-  });
-  if (attempt.kind === "outcome") return attempt.outcome;
-  return runFallbackCleanupSafely({
-    openStreamTransport,
-    hostId: request.hostId,
-    paths,
-    stopOwners: false,
-  });
-}
-
-function combineCleanupOutcomes(
-  first: WorktreeCleanupOutcome,
-  second: WorktreeCleanupOutcome,
-): WorktreeCleanupOutcome {
-  return {
-    removed: [...first.removed, ...second.removed],
-    failed: [...first.failed, ...second.failed],
-    uncertain: [...first.uncertain, ...second.uncertain],
-  };
-}
-
-type CleanupCommandAttempt =
-  | { readonly kind: "outcome"; readonly outcome: WorktreeCleanupOutcome }
-  | { readonly kind: "unsupported" };
 
 /**
  * Opens one host-owned deletion command over every approved path and reports
@@ -210,15 +131,15 @@ function runCleanupCommand(
     readonly source: WorktreeDeletionSource;
     readonly epicId: string | undefined;
   },
-): Promise<CleanupCommandAttempt> {
+): Promise<WorktreeCleanupOutcome> {
   const { hostId, targets, source, epicId } = input;
   const paths = targets.map((target) => target.worktreePath);
-  return new Promise<CleanupCommandAttempt>((resolve) => {
+  return new Promise<WorktreeCleanupOutcome>((resolve) => {
     const removed: string[] = [];
     const failed: WorktreeCleanupFailure[] = [];
     const pending = new Set(paths);
     const holder = newCloseHolder();
-    const state = { settled: false, startSent: false };
+    const state = { settled: false };
 
     /**
      * What the targets still open at settle time become. `failed` carries the
@@ -236,46 +157,19 @@ function runCleanupCommand(
       const stillPending = [...pending];
       pending.clear();
       resolve({
-        kind: "outcome",
-        outcome: {
-          removed,
-          failed:
-            unsettled.kind === "failed"
-              ? [
-                  ...failed,
-                  ...stillPending.map((worktreePath) => ({
-                    worktreePath,
-                    reason: unsettled.reason,
-                  })),
-                ]
-              : failed,
-          uncertain: unsettled.kind === "uncertain" ? stillPending : [],
-        },
+        removed,
+        failed:
+          unsettled.kind === "failed"
+            ? [
+                ...failed,
+                ...stillPending.map((worktreePath) => ({
+                  worktreePath,
+                  reason: unsettled.reason,
+                })),
+              ]
+            : failed,
+        uncertain: unsettled.kind === "uncertain" ? stillPending : [],
       });
-    };
-    /**
-     * This host has no such method, so the per-path fallback runs the work
-     * instead.
-     *
-     * Safe precisely because `onUnsupported` comes from the openAck
-     * compatibility check - the host never received a subscribe frame, so
-     * nothing was attempted and re-issuing the work cannot double it. Only
-     * still-pending paths are handed over, so a path that somehow already
-     * settled is never deleted twice.
-     */
-    const reportUnsupported = (): void => {
-      if (state.settled) return;
-      // Only an initial compatibility rejection has the no-side-effect
-      // guarantee. A replacement host rejecting an observe arrives after the
-      // command may have started, so its remaining targets stay uncertain.
-      if (state.startSent) {
-        settle({ kind: "uncertain" });
-        return;
-      }
-      state.settled = true;
-      requestClose(holder);
-      pending.clear();
-      resolve({ kind: "unsupported" });
     };
     const settleTargetRemoved = (worktreePath: string): void => {
       if (!pending.delete(worktreePath)) return;
@@ -327,7 +221,6 @@ function runCleanupCommand(
                 });
                 settle({ kind: "failed", reason });
               },
-              onUnsupported: () => reportUnsupported(),
               // Before the start request was sent the host never had it:
               // nothing was attempted. The transport entering backoff, or a
               // close, fails the paths rather than leaving them unknown; a
@@ -340,7 +233,6 @@ function runCleanupCommand(
                   });
               },
               onConnectionStatus: ({ status, continuity, startSent }) => {
-                state.startSent = startSent;
                 if (continuity === "held") return;
                 if (status !== "reconnecting" && status !== "closed") return;
                 // After the send the command may exist and keeps running
@@ -371,170 +263,6 @@ function runCleanupCommand(
         error: error instanceof Error ? error.message : String(error),
       });
       settle({ kind: "failed", reason: openFailureReason(error) });
-    }
-  });
-}
-
-/**
- * Per-path `worktree.deleteByPath` fan-out, bounded to
- * {@link MAX_PARALLEL_CLEANUP_STREAMS} in flight. Used for older hosts that
- * cannot serve the batch command. Force paths use it only after an @1.1-pinned
- * batch open was rejected before subscribe.
- *
- * A drop after the stream opened is `uncertain` — the host may still finish
- * the delete — matching the batch command. A drop before open, an open
- * failure, or an app terminal `failed`/`deleted: false` is `failed`.
- *
- * Expected never to reject - each path settles through
- * {@link deleteOneWorktree}. The caller still handles rejection, because the
- * "always settles" invariant belongs to the caller's promise, not to this
- * function's present implementation.
- */
-async function runFallbackCleanup(input: {
-  readonly openStreamTransport: (hostId: string) => DurableStreamTransport;
-  readonly hostId: string;
-  readonly paths: ReadonlyArray<string>;
-  readonly stopOwners: boolean;
-}): Promise<WorktreeCleanupOutcome> {
-  const removed: string[] = [];
-  const failed: WorktreeCleanupFailure[] = [];
-  const uncertain: string[] = [];
-  const queue = [...input.paths];
-
-  const worker = async (): Promise<void> => {
-    for (let path = queue.shift(); path !== undefined; path = queue.shift()) {
-      const outcome = await deleteOneWorktree({
-        openStreamTransport: input.openStreamTransport,
-        hostId: input.hostId,
-        worktreePath: path,
-        stopOwners: input.stopOwners,
-      });
-      if (outcome.kind === "removed") {
-        removed.push(path);
-      } else if (outcome.kind === "failed") {
-        failed.push({ worktreePath: path, reason: outcome.reason });
-      } else {
-        uncertain.push(path);
-      }
-    }
-  };
-
-  const workerCount = Math.min(
-    MAX_PARALLEL_CLEANUP_STREAMS,
-    input.paths.length,
-  );
-  await Promise.all(Array.from({ length: workerCount }, () => worker()));
-
-  return { removed, failed, uncertain };
-}
-
-async function runFallbackCleanupSafely(input: {
-  readonly openStreamTransport: (hostId: string) => DurableStreamTransport;
-  readonly hostId: string;
-  readonly paths: ReadonlyArray<string>;
-  readonly stopOwners: boolean;
-}): Promise<WorktreeCleanupOutcome> {
-  try {
-    return await runFallbackCleanup(input);
-  } catch {
-    // A fallback worker can only reject through an exceptional client-side
-    // failure after the fan-out started. Its filesystem outcomes are unknown;
-    // never reject the parent Task/Sweep flow or replay destructive work.
-    return { removed: [], failed: [], uncertain: [...input.paths] };
-  }
-}
-
-type DeleteOneOutcome =
-  | { readonly kind: "removed" }
-  | { readonly kind: "failed"; readonly reason: string }
-  | { readonly kind: "uncertain" };
-
-/**
- * Every per-path delete settles: on an app terminal frame (`complete`/`failed`),
- * on the FIRST connection drop after start (`reconnecting`/`closed`), or on a
- * synchronous open failure. The session is torn down immediately so the
- * transport's reconnect loop can't re-issue the `subscribe` frame (which would
- * re-run the host delete pipeline) - so exactly one subscribe is ever sent per
- * path, and the overall promise always resolves.
- *
- * A drop after `open` is `uncertain` (the host may still finish). Before the
- * session opened, a `reconnecting` is waited out as the transport redials; the
- * transport entering backoff, a close, an open failure, or an app terminal
- * failure is `failed`.
- */
-function deleteOneWorktree(input: {
-  readonly openStreamTransport: (hostId: string) => DurableStreamTransport;
-  readonly hostId: string;
-  readonly worktreePath: string;
-  readonly stopOwners: boolean;
-}): Promise<DeleteOneOutcome> {
-  return new Promise<DeleteOneOutcome>((resolve) => {
-    const holder = newCloseHolder();
-    const state = { settled: false };
-    const finish = (outcome: DeleteOneOutcome): void => {
-      if (state.settled) return;
-      state.settled = true;
-      requestClose(holder);
-      resolve(outcome);
-    };
-    try {
-      const owned = openOwnedDurableStreamClient(
-        input.openStreamTransport,
-        input.hostId,
-        (wsStreamClient) =>
-          new WorktreeDeleteStreamClient({
-            wsStreamClient,
-            worktreePath: input.worktreePath,
-            scripts: null,
-            stopOwners: input.stopOwners,
-            callbacks: {
-              onStarted: () => {},
-              onPhase: () => {},
-              onOutput: () => {},
-              onComplete: (deleted) =>
-                finish(
-                  deleted
-                    ? { kind: "removed" }
-                    : { kind: "failed", reason: DECLINED_REASON },
-                ),
-              onFailed: (reason) => finish({ kind: "failed", reason }),
-              onDroppedAfterStart: () => {
-                if (!state.settled) {
-                  appLogger.warn(
-                    "[worktree-cleanup] delete stream dropped before completing; the worktree may or may not have been removed",
-                    { worktreePath: input.worktreePath },
-                  );
-                }
-                finish({ kind: "uncertain" });
-              },
-              // A drop or close after the request was sent arrives as
-              // `onDroppedAfterStart`, so these came before it: nothing was
-              // started, and no subscribe went out to repeat. The transport
-              // entering backoff, or a close, fails it, so the summary toast
-              // and the cache invalidation still fire; a `reconnecting` is
-              // waited out, as the transport redials.
-              onBackoffEntered: () =>
-                finish({ kind: "failed", reason: NEVER_REACHED_HOST_REASON }),
-              onConnectionStatus: (
-                status,
-                _reason,
-                _retryCause,
-                continuity,
-              ) => {
-                if (continuity === "held") return;
-                if (status !== "closed") return;
-                finish({ kind: "failed", reason: NEVER_REACHED_HOST_REASON });
-              },
-            },
-          }),
-      );
-      adoptClose(holder, owned.close);
-    } catch (error) {
-      appLogger.warn("[worktree-cleanup] failed to open delete stream", {
-        worktreePath: input.worktreePath,
-        error: error instanceof Error ? error.message : String(error),
-      });
-      finish({ kind: "failed", reason: openFailureReason(error) });
     }
   });
 }

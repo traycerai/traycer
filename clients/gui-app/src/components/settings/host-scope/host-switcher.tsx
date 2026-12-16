@@ -1,6 +1,12 @@
 import { AgentSpinningDots } from "@/components/ui/agent-spinning-dots";
 import { Badge } from "@/components/ui/badge";
-import { useState, type ReactNode } from "react";
+import {
+  useLayoutEffect,
+  useRef,
+  useState,
+  type ReactNode,
+  type RefObject,
+} from "react";
 import {
   HOST_FROZEN_WORD,
   HOST_KIND_WORDS,
@@ -14,6 +20,12 @@ import {
   selectedDestinationId,
 } from "./host-switcher-choices";
 import { HostSwitcherNewSandbox } from "./host-switcher-new-sandbox";
+import { ConnectComputerAction } from "@/components/host/connect-computer-action";
+import {
+  HOST_PICKER_ACTION_ICON,
+  HOST_PICKER_ACTION_ROW,
+  HOST_PICKER_STATUS_LINE,
+} from "./host-picker-action-row";
 import {
   PickerPopover,
   PickerPopoverContent,
@@ -21,7 +33,7 @@ import {
 } from "@/components/home/pickers/picker-popover";
 import { Button } from "@/components/ui/button";
 import { TooltipWrapper } from "@/components/ui/tooltip-wrapper";
-import { useIsTextTruncated } from "@/hooks/ui/use-is-text-truncated";
+import { isTextTruncated } from "@/hooks/ui/use-is-text-truncated";
 import { HostGlyph } from "@/components/settings/host-scope/host-glyph";
 import { HostOptionRow } from "@/components/settings/host-scope/host-option-row";
 import {
@@ -88,9 +100,10 @@ interface HostSwitcherActionPresentation {
   readonly emptyTestId: string;
 }
 
-/** Staging and fork actions owned by the composer or new-terminal surface. */
+/** Staging and transfer actions owned by the composer or new-terminal surface. */
 export interface HostSwitcherComposerMode {
   readonly viewerUserId: string | null;
+  readonly showConnectComputer: boolean;
   /** Already-permitted task hosts in task order. Null for a landing draft. */
   readonly inThisTask: readonly HostScopeOption[] | null;
   readonly refusalFor?: (host: HostScopeOption) => string | null;
@@ -110,8 +123,8 @@ export interface HostSwitcherComposerMode {
   readonly stagedBusy: boolean;
   /** The host named by an existing stage, even if its registration disappears. */
   readonly stagedHostId?: string | null;
-  /** A chat opens a fork on every host pick, including an awake computer. */
-  readonly pickMode?: "stage" | "fork";
+  /** A chat transfers to the picked host without staging a draft. */
+  readonly pickMode?: "stage" | "transfer";
   readonly stageWakeHint?: string | null;
   /** A refused pick keeps the menu open. True confirms an existing-host stage. */
   readonly onPickHost: (host: HostScopeOption) => boolean | void;
@@ -240,7 +253,6 @@ const HOST_SWITCHER_ACTIONS: Record<
 interface HostSwitcherProps {
   readonly hosts: readonly HostScopeOption[];
   readonly selected: HostScopeOption | null;
-  readonly activeHostId: string | null;
   readonly onSelect: (hostId: string) => boolean | void;
   readonly recentIds?: readonly string[];
   /** Read the current option from the caller's scope before applying an explicit choice. */
@@ -384,10 +396,11 @@ export function HostSwitcher(props: HostSwitcherProps): ReactNode {
             // own width under a wider trigger reads as an unrelated panel that
             // happened to land there — the connection between "this row" and "these
             // choices" is carried by the shared left edge AND the shared width. The
-            // 20rem is a FLOOR for the narrow case (the rail, whose trigger is far
-            // too narrow to read host names in), not a size.
+            // 24rem is a FLOOR for the narrow case (the rail, whose trigger is far
+            // too narrow to read host names in), not a size: it is what the five
+            // type filters need to share one line.
             className={cn(
-              "w-[min(90vw,20rem)] min-w-[var(--radix-popover-trigger-width)] max-w-[var(--radix-popover-content-available-width)]",
+              "w-[min(90vw,24rem)] min-w-[var(--radix-popover-trigger-width)] max-w-[var(--radix-popover-content-available-width)]",
               surface.list,
             )}
             data-testid="settings-host-switcher-list"
@@ -621,17 +634,64 @@ function unavailableSelection(
     : null;
 }
 
-function hostSwitcherMenuAction(
-  props: HostSwitcherProps,
-  composer: HostSwitcherComposerMode | null,
-): (HostSwitcherActionPresentation & { readonly onSelect: () => void }) | null {
-  if (
+function hostSwitcherMenuFooter(
+  props: HostSwitcherProps & { readonly onDismiss: () => void },
+  unavailable: string | null,
+): ReactNode {
+  const { composer, onDismiss } = props;
+  const hideAddHost =
     props.action?.kind === "add-host" &&
     props.hosts.length === 0 &&
-    (props.isLoading || props.listsFailed)
-  )
-    return null;
-  return hostSwitcherTrailingAction(props.action, composer);
+    (props.isLoading || props.listsFailed);
+  const action = hostSwitcherTrailingAction(
+    hideAddHost ? null : props.action,
+    composer,
+  );
+  if (action === null && composer === null && unavailable === null) return null;
+  return (
+    <>
+      {unavailable !== null ? (
+        <p role="status" className={HOST_PICKER_STATUS_LINE}>
+          {unavailable}
+        </p>
+      ) : null}
+      {composer === null ? null : (
+        <>
+          <HostSwitcherNewSandbox
+            composer={composer}
+            disabled={props.disabled}
+            onDismiss={onDismiss}
+          />
+          {composer.showConnectComputer ? (
+            // Starts on the rows' icon column.
+            <div className="px-2 py-1">
+              <ConnectComputerAction
+                beforeOpen={() => {
+                  onDismiss();
+                  return true;
+                }}
+                size="sm"
+              />
+            </div>
+          ) : null}
+        </>
+      )}
+      {action === null ? null : (
+        <button
+          type="button"
+          className={HOST_PICKER_ACTION_ROW}
+          data-testid={action.testId}
+          onClick={() => {
+            onDismiss();
+            action.onSelect();
+          }}
+        >
+          <action.icon aria-hidden className={HOST_PICKER_ACTION_ICON} />
+          {action.label}
+        </button>
+      )}
+    </>
+  );
 }
 
 function HostSwitcherMenu(
@@ -656,7 +716,6 @@ function HostSwitcherMenu(
         .join(" · "),
     };
   });
-  const action = hostSwitcherMenuAction(props, composer);
   const unavailable = unavailableSelection(props, selectedId, byId);
   const [lifetime] = useState(captureAccountWriteLifetime);
   const choose = (hostId: string): void => {
@@ -669,8 +728,8 @@ function HostSwitcherMenu(
       props.readHostAtDispatch,
     );
     if (host === null) return;
-    // A fork onto the chat's own host does nothing, including when it sleeps.
-    if (composer?.pickMode === "fork" && hostId === selectedId) {
+    // A transfer to the chat's own host does nothing, including when it sleeps.
+    if (composer?.pickMode === "transfer" && hostId === selectedId) {
       onDismiss();
       return;
     }
@@ -680,7 +739,10 @@ function HostSwitcherMenu(
     if (accepted === false) return;
     if (composer === null && props.intent !== "view")
       wakeSandboxOnPick(host, null);
-    if (composer?.pickMode !== "fork" && [accepted, staged].includes(true)) {
+    if (
+      composer?.pickMode !== "transfer" &&
+      [accepted, staged].includes(true)
+    ) {
       props.onAccepted?.(hostId);
     }
     onDismiss();
@@ -708,45 +770,7 @@ function HostSwitcherMenu(
             <HostOptionRow host={row.host} choiceName={choice.name} />
           ) : null;
         }}
-        footer={
-          action === null &&
-          composer === null &&
-          unavailable === null ? null : (
-            <>
-              {unavailable !== null ? (
-                <p
-                  role="status"
-                  className="px-3 py-1 text-ui-xs text-muted-foreground"
-                >
-                  {unavailable}
-                </p>
-              ) : null}
-              {composer === null ? null : (
-                <HostSwitcherNewSandbox
-                  composer={composer}
-                  disabled={props.disabled}
-                  onDismiss={onDismiss}
-                />
-              )}
-              {action === null ? null : (
-                <Button
-                  type="button"
-                  variant="ghost"
-                  size="sm"
-                  className="w-full justify-start"
-                  data-testid={action.testId}
-                  onClick={() => {
-                    onDismiss();
-                    action.onSelect();
-                  }}
-                >
-                  <action.icon aria-hidden />
-                  {action.label}
-                </Button>
-              )}
-            </>
-          )
-        }
+        footer={hostSwitcherMenuFooter(props, unavailable)}
       />
     </>
   );
@@ -809,16 +833,29 @@ function HostSwitcherStagedBusy(props: {
  * which remounts the trigger and drops keyboard focus, so the name is always
  * the label and the tooltip opens only while that name is cut off.
  */
-function useHostSwitcherTriggerTooltip(isTruncated: boolean): {
-  readonly open: boolean;
-  readonly onOpenChange: (next: boolean) => void;
-} {
-  const [tooltipOpen, setTooltipOpen] = useState(false);
-  if (!isTruncated && tooltipOpen) setTooltipOpen(false);
+function useHostSwitcherTriggerTooltip(
+  label: string,
+  nameRef: RefObject<HTMLSpanElement | null>,
+) {
+  const [open, setOpen] = useState(false);
+  // A closed trigger needs no layout. While open, the name can start
+  // fitting either because the label changed or the trigger grew.
+  useLayoutEffect(() => {
+    const name = nameRef.current;
+    if (!open || name === null) return;
+    const closeIfFits = (): void => {
+      if (!isTextTruncated(name)) setOpen(false);
+    };
+    closeIfFits();
+    const observer = new ResizeObserver(closeIfFits);
+    observer.observe(name);
+    return () => observer.disconnect();
+  }, [label, nameRef, open]);
   return {
-    open: isTruncated && tooltipOpen,
-    onOpenChange: (next) => {
-      if (isTruncated) setTooltipOpen(next);
+    open,
+    onOpenChange: (next: boolean) => {
+      const name = nameRef.current;
+      setOpen(next && name !== null && isTextTruncated(name));
     },
   };
 }
@@ -834,10 +871,8 @@ function HostSwitcherTrigger(props: {
   const { selected } = props;
   const text = hostSwitcherTriggerText(props.intent, selected, props.composer);
   const triggerStatus = text.status;
-  const { ref: nameRef, isTruncated } = useIsTextTruncated<HTMLSpanElement>(
-    text.label,
-  );
-  const tooltip = useHostSwitcherTriggerTooltip(isTruncated);
+  const nameRef = useRef<HTMLSpanElement>(null);
+  const tooltip = useHostSwitcherTriggerTooltip(text.label, nameRef);
 
   return (
     <TooltipWrapper

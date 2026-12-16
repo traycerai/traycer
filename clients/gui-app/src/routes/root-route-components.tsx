@@ -30,6 +30,7 @@ import { useSkillReviewReader } from "@/hooks/skill-store/use-skill-review-reade
 import { useDeliveredNotificationsFeedTrigger } from "@/hooks/notifications/use-delivered-notifications-feed-trigger";
 import { SystemTabModalHost } from "@/components/layout/dialogs/system-tab-modal-host";
 import { SweepReviewDialogHost } from "@/components/epics/sweep-review-dialog-host";
+import { A2aReviewQueueDialogHost } from "@/components/a2a-review/a2a-review-queue-dialog";
 import { ChatSearchDialogHost } from "@/components/chat-search/chat-search-dialog-host";
 import { NotificationsMobileSheet } from "@/components/notifications/notifications-mobile-sheet";
 import { WindowHostModalHost } from "@/components/layout/dialogs/window-host-modal-host";
@@ -207,6 +208,7 @@ export function RootComponent() {
                 <SystemTabModalHost />
                 <ChatSearchDialogHost />
                 <SweepReviewDialogHost />
+                <A2aReviewQueueDialogHost />
                 {/* The retrospective and move sheets. Here rather than in
                     Settings: the retrospective sheet opens by itself once on
                     the first launch after the update, whatever the window

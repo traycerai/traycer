@@ -129,7 +129,6 @@ const directory: HostDirectoryEntry[] = [mockLocalHostEntry, HOST_B];
 function applyEffectiveHostId(hostId: string | null): void {
   const snapshot: SelectionKernelSnapshot = {
     attached: true,
-    preferredHostId: hostId,
     targetHostId: hostId,
     effectiveHostId: hostId,
     servingPeer: hostId === null ? null : { kind: "computer", hostId },

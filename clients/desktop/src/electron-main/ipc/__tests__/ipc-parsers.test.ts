@@ -9,7 +9,6 @@ import {
   parseSandboxLifecycleVerb,
   parseSandboxVerbGesture,
   parseSandboxPatchRequest,
-  parseSecretRequestDecision,
 } from "../ipc-parsers";
 
 vi.mock("../../app/logger", () => ({
@@ -119,39 +118,6 @@ describe("assertNullableString", () => {
     for (const bad of [undefined, 7, true, {}, ["env-1"]]) {
       expect(() => assertNullableString(bad, "ctx.environmentId")).toThrow(
         "ctx.environmentId requires a string or null argument",
-      );
-    }
-  });
-});
-
-// The renderer's `decideSecretRequest` crosses IPC as `unknown`, and the
-// decision goes into the body of a write the broker acts on: the parser is the
-// whole guard between a renderer value and that body.
-describe("parseSecretRequestDecision", () => {
-  it("accepts exactly the three decisions", () => {
-    for (const decision of ["approve", "approve_default", "decline"] as const) {
-      expect(parseSecretRequestDecision(decision)).toBe(decision);
-    }
-  });
-
-  it("throws on anything else, naming the field", () => {
-    for (const bad of [
-      "approved",
-      "Approve",
-      " approve",
-      "approve ",
-      "approve-default",
-      "deny",
-      "",
-      undefined,
-      null,
-      42,
-      true,
-      ["approve"],
-      { decision: "approve" },
-    ]) {
-      expect(() => parseSecretRequestDecision(bad)).toThrow(
-        'decideSecretRequest.decision must be "approve", "approve_default" or "decline"',
       );
     }
   });

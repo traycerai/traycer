@@ -989,8 +989,9 @@ function TaskBotFlatRow(props: {
  * control opens the bot. Every other control comes after the name and is
  * positioned, so it paints above that overlay and keeps its own press.
  *
- * The row drags to a message box to mention the bot. The "…" keeps its press
- * from starting it.
+ * The row drags to a message box to mention the bot, and onto the canvas to
+ * open it there as an artifact row does. The "…" keeps its press from
+ * starting it.
  *
  * While the task's chats are updated, a bot that carries a reason says so in
  * its state line, working or not. One set aside does not open and has no
@@ -1049,6 +1050,9 @@ function TaskBotRow(props: {
     sessionHostId: props.sessionHostId,
     chat: bot.chat,
     rowKind: "bot",
+    // As its title button: a set-aside bot shows none, and `openBotTab`
+    // opens nothing for a bot the host is still moving.
+    opens: !setAside && !bot.chat.pendingMove,
   });
   return (
     <SidebarRowMenuHost
@@ -1268,9 +1272,10 @@ function TaskThreadRow(props: {
     sessionHostId: props.sessionHostId,
     chat: thread.chat,
     rowKind: "thread",
+    opens: powers !== "set-aside",
   });
   // Set aside: it does not open, and Report is all it offers. It still drags
-  // onto a message box, as the @-menu still offers it.
+  // onto a message box, as the @-menu still offers it, and nowhere else.
   if (powers === "set-aside") {
     return (
       <div

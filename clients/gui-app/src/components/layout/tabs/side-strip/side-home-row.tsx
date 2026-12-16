@@ -1,6 +1,7 @@
 import type { KeyboardEvent, ReactNode, SyntheticEvent } from "react";
 import { House } from "lucide-react";
 import { useLayoutRegion } from "@/components/layout-editor/use-layout-region";
+import { NO_TAB_COLORS } from "@/stores/tabs/types";
 import { HomeTabContextMenu } from "../tab-strip-context-menu";
 import {
   SideTabRow,
@@ -81,8 +82,7 @@ function SideHomeRowBody(props: SideHomeRowProps): ReactNode {
       shape="row"
       active={isActive}
       session={null}
-      tint={null}
-      inBlock={false}
+      colors={NO_TAB_COLORS}
       titleIcon={titleIcon}
       tile={{ kind: "icon", icon }}
       badge={null}

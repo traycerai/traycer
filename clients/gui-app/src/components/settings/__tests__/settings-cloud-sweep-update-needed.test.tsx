@@ -86,7 +86,6 @@ vi.mock("@/components/settings/host-scope/use-host-options", () => ({
           entry: { ...mockRemoteHostEntry, version: "0.0.1" },
         }),
       ],
-      activeHostId: null,
     }),
 }));
 vi.mock("@/hooks/chats/use-cloud-chat-queries", async (original) => ({

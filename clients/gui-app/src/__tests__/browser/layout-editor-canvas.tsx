@@ -24,7 +24,6 @@ import { MockRunnerHost } from "@traycer-clients/shared/host-client/mock/mock-ru
 import type { HostDirectoryEntry } from "@traycer-clients/shared/host-client/host-directory";
 import type { LocalHostSnapshot } from "@traycer-clients/shared/platform/runner-host";
 import { createRendererContextFixture } from "@traycer-clients/shared/test-fixtures/request-context";
-import type { HostListResponse } from "@traycer/protocol/host/host-status";
 import { providersListResponseSchema } from "@traycer/protocol/host/provider-schemas";
 import { rateLimitUsageResponseSchemaV40 } from "@traycer/protocol/host/rate-limit/schemas";
 import { RateLimitPollProvider } from "@/providers/rate-limit-poll-provider";
@@ -149,6 +148,7 @@ import { sampleWorkspaceTabModule } from "@/stores/tabs/kinds/sample-workspace";
 import { tabItemId } from "@/stores/tabs/layout";
 import { type TabsStoreState, useTabsStore } from "@/stores/tabs/store";
 import { tabAppearance } from "@/stores/tabs/types";
+import { FixtureOrganizationContext } from "./organization-fixture-context";
 import { seedSideStripTabs } from "./side-tab-strip-seed";
 import { AgentsSettingsPanel } from "@/components/settings/panels/agents-settings-panel";
 import { LayoutSettingsPanel } from "@/components/settings/panels/layout-settings-panel";
@@ -241,7 +241,7 @@ import "@/components/layout-editor/layout-editor.css";
  * tab is precisely what the chrome does with the colour it is handed.
  */
 const SESSION_TAB_COLOR: string | null =
-  tabAppearance(sampleWorkspaceTabModule.build(null))?.color ?? null;
+  tabAppearance(sampleWorkspaceTabModule.build(null))?.colors.at(0) ?? null;
 
 /**
  * The editor's own tab, on the geometry that puts it under the frame (L-163).
@@ -312,10 +312,7 @@ interface CanvasVariant {
   readonly view: SideStripView;
   /** Signed in, so the foot draws the account row and the strip the Notifications. */
   readonly account: boolean;
-  /**
-   * Three hosts in the directory: two dialable, one
-   * with no route, so the account menu's Host section draws every row state.
-   */
+  /** This computer and two remotes, one offline. */
   readonly hosts: boolean;
   /**
    * This computer's host alone, with a registry that lists nothing else:
@@ -470,14 +467,6 @@ interface LayoutCanvasProbe {
   /** The task panel collapsed to its rail, through the store the rail's toggle writes. */
   readonly setPanelCollapsed: (collapsed: boolean) => void;
   /**
-   * Holds every host activation until `releaseActivations` (R1-A2), so the
-   * driver can reopen the account menu while a switch is still in flight;
-   * `activationCount` is how many reached the authority.
-   */
-  readonly holdActivations: () => void;
-  readonly releaseActivations: () => void;
-  readonly activationCount: () => number;
-  /**
    * Everything a check changes LIVE, back to the document as it was loaded,
    * so one load can serve every check that shares its load-time
    * configuration (`wco`, `surface`, `account`, `hosts`, `header`,
@@ -577,14 +566,6 @@ const VARIANT = readVariant();
 const INITIAL_VOICE_INPUT_ENABLED =
   useSettingsStore.getState().voiceInputEnabled;
 
-/**
- * The `hosts=1` fleet: this computer's host ("Mac
- * Studio", which the authority derives as the window's host), a remote this
- * window can dial, and one with no route - the row the account menu's Host
- * section draws inert. The remotes are both the directory's (the remote
- * fetcher) and the mock authority's fleet, so an Activate from the menu goes
- * through the real authority engine.
- */
 const FIXTURE_LOCAL_HOST: LocalHostSnapshot = {
   hostId: "fixture-host-studio",
   websocketUrl: "ws://127.0.0.1:9/studio",
@@ -597,7 +578,6 @@ const FIXTURE_LOCAL_HOST: LocalHostSnapshot = {
 const FIXTURE_REMOTE_HOSTS: readonly HostDirectoryEntry[] = [
   {
     hostId: "fixture-host-builder",
-    // Long enough to wrap across lines inside the account menu's width cap.
     label: "build-vm-01.asia-south2-b.c.example-project.internal (staging)",
     kind: "remote",
     websocketUrl: "ws://127.0.0.1:9/builder",
@@ -606,7 +586,6 @@ const FIXTURE_REMOTE_HOSTS: readonly HostDirectoryEntry[] = [
   },
   {
     hostId: "fixture-host-mini",
-    // Offline and long: an inert row still shows its full name.
     label: "gpu-runner-02.us-central1-a.c.example-project.internal (nightly)",
     kind: "remote",
     websocketUrl: null,
@@ -658,42 +637,6 @@ function resetLayout(): void {
 const queryClient = new QueryClient({
   defaultOptions: { queries: { retry: false }, mutations: { retry: false } },
 });
-
-/**
- * What the account's host registry says under `hosts=1`: the gpu runner last
- * checked in a day ago and is offline, which is what gives its row the word.
- * The fixture has no authn, whose fetch answers a signed-out `null`, so the
- * registry query is answered with this whenever it holds anything else.
- */
-const FIXTURE_REGISTRY: HostListResponse = {
-  hosts: FIXTURE_REMOTE_HOSTS.map((entry) => ({
-    hostId: entry.hostId,
-    displayName: entry.label,
-    platform: "darwin",
-    kind: "personal",
-    publicKey: "fixture",
-    createdAt: "2026-09-01T00:00:00.000Z",
-    updatePolicy: "manual",
-    status: {
-      connectivity: entry.websocketUrl === null ? "offline" : "connectable",
-      viewerReachability: "unknown",
-      clientCloud: "ok",
-      updateState: "current",
-      appVersion: entry.version,
-      lastSeenAt: new Date(Date.now() - 86_400_000).toISOString(),
-    },
-  })),
-};
-if (VARIANT.hosts) {
-  queryClient.getQueryCache().subscribe(() => {
-    for (const query of queryClient
-      .getQueryCache()
-      .findAll({ queryKey: ["auth", "registered-hosts"] })) {
-      if (query.state.data !== FIXTURE_REGISTRY)
-        queryClient.setQueryData(query.queryKey, FIXTURE_REGISTRY);
-    }
-  });
-}
 
 /**
  * The indicator answer `setIndicators` last gave, kept on EVERY
@@ -842,28 +785,6 @@ const runnerHost = new MockRunnerHost({
   hasLocalHost: undefined,
   traycerCli: undefined,
 });
-
-/**
- * The authority's `activate`, wrapped so the driver can hold a switch in
- * flight (R1-A2): the mock authority answers at once, so without a hold there
- * is no pending state to look at. Calls are counted when they reach the
- * authority, which is what a second, unguarded switch would change.
- */
-let heldActivations: Array<() => void> | null = null;
-let activationCount = 0;
-{
-  const authority = runnerHost.selectionAuthority;
-  const activate = authority.activate.bind(authority);
-  Reflect.set(authority, "activate", async (hostId: string) => {
-    activationCount += 1;
-    const held = heldActivations;
-    if (held !== null)
-      await new Promise<void>((resolve) => {
-        held.push(resolve);
-      });
-    return activate(hostId);
-  });
-}
 
 let requestCounter = 0;
 
@@ -1232,15 +1153,6 @@ function buildProbe(): LayoutCanvasProbe {
     setTabPlacement: (placement) => {
       writeArrangementField("tabStripPlacement", placement);
     },
-    holdActivations: () => {
-      heldActivations = [];
-    },
-    releaseActivations: () => {
-      const held = heldActivations ?? [];
-      heldActivations = null;
-      for (const resolve of held) resolve();
-    },
-    activationCount: () => activationCount,
     setPanelCollapsed: (collapsed) => {
       useLeftPanelStore.getState().setMainCollapsed(EPIC_SURFACE_ID, collapsed);
     },
@@ -1722,33 +1634,35 @@ function CanvasWindow(props: {
   const stripEdge = sideTabStripEdge(chrome.placement);
   return (
     <div className="flex min-h-safe-dvh bg-canvas text-canvas-foreground">
-      <RootDndProvider>
-        <AppColumnFrame
-          columnRef={setColumn}
-          {...chrome}
-          header={<FixtureHeader form={form} />}
-          strip={
-            stripEdge === null ? null : (
-              <SideTabStrip
-                edge={stripEdge}
-                ownsTitleBar={
-                  form === null && sideStripOwnsTitleBar(chromeInput)
-                }
-              />
-            )
-          }
-          banners={null}
-          surface={
-            VARIANT.surface === "epic" ? (
-              <EpicSurfaceStandIn />
-            ) : (
-              <SampleRouteSheet />
-            )
-          }
-          mainTail={null}
-          tail={VARIANT.settings ? <AppStatusBar /> : null}
-        />
-      </RootDndProvider>
+      <FixtureOrganizationContext>
+        <RootDndProvider>
+          <AppColumnFrame
+            columnRef={setColumn}
+            {...chrome}
+            header={<FixtureHeader form={form} />}
+            strip={
+              stripEdge === null ? null : (
+                <SideTabStrip
+                  edge={stripEdge}
+                  ownsTitleBar={
+                    form === null && sideStripOwnsTitleBar(chromeInput)
+                  }
+                />
+              )
+            }
+            banners={null}
+            surface={
+              VARIANT.surface === "epic" ? (
+                <EpicSurfaceStandIn />
+              ) : (
+                <SampleRouteSheet />
+              )
+            }
+            mainTail={null}
+            tail={VARIANT.settings ? <AppStatusBar /> : null}
+          />
+        </RootDndProvider>
+      </FixtureOrganizationContext>
       {VARIANT.settings ? (
         <SettingsFixturePane />
       ) : (

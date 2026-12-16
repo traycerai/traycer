@@ -34,14 +34,11 @@ export function useHostMentionEntries(
     if (step.kind !== "root" && !inHosts) return existing;
     // The unsearched root list already offers the Hosts category in its place
     // among the others: the registry builds that row from the host count.
-    if (!inHosts && query.trim().length === 0) return existing;
+    const normalizedQuery = query.trim().toLowerCase();
+    if (!inHosts && normalizedQuery.length === 0) return existing;
     const hostEntries: MentionMenuEntry[] = hosts
       .flatMap((host) => {
-        const score = scoreLabelAndId(
-          host.label,
-          host.hostId,
-          query.trim().toLowerCase(),
-        );
+        const score = scoreLabelAndId(host.label, host.hostId, normalizedQuery);
         if (score === null) return [];
         const entry: MentionMenuEntry = {
           id: `host:${host.hostId}`,
@@ -82,44 +79,42 @@ export function useHostMentionEntries(
         matchedCount: null,
       };
     }
-    const category: MentionMenuEntry = {
-      id: "provider:hosts",
-      labelPrefix: null,
-      label: "Hosts",
-      detail: "",
-      description: "Hosts",
-      searchText: hostEntries.length > 0 ? query : null,
-      disabledReason: null,
-      icon: hostCategoryIcon(),
-      action: {
-        kind: "navigate",
-        step: {
-          kind: "provider",
-          providerId: "hosts",
-          stepId: "root",
-          workspacePath: null,
+    if (
+      hosts.length > 0 &&
+      scoreLabelAndId("Hosts", "hosts", normalizedQuery) !== null
+    ) {
+      const category: MentionMenuEntry = {
+        id: "provider:hosts",
+        labelPrefix: null,
+        label: "Hosts",
+        detail: "",
+        description: "Hosts",
+        searchText: null,
+        disabledReason: null,
+        icon: hostCategoryIcon(),
+        action: {
+          kind: "navigate",
+          step: {
+            kind: "provider",
+            providerId: "hosts",
+            stepId: "root",
+            workspacePath: null,
+          },
+          clearQuery: true,
         },
-        clearQuery: hostEntries.length === 0,
-      },
-      updatedAt: null,
-      archived: false,
-      dormant: false,
-      preview: null,
-    };
-    const categoryMatches =
-      hostEntries.length > 0 ||
-      scoreLabelAndId("Hosts", "hosts", query.trim().toLowerCase()) !== null;
-    const candidates: RootSearchCandidate[] =
-      hosts.length === 0 || !categoryMatches
-        ? []
-        : [
-            {
-              entry: category,
-              providerId: "hosts",
-              path: null,
-              pickedAt: null,
-            },
-          ];
+        updatedAt: null,
+        archived: false,
+        dormant: false,
+        preview: null,
+      };
+      hostEntries.push(category);
+    }
+    const candidates: RootSearchCandidate[] = hostEntries.map((entry) => ({
+      entry,
+      providerId: "hosts",
+      path: null,
+      pickedAt: null,
+    }));
     const ranked = rankRootSearchEntries(
       [...(existing.candidates ?? []), ...candidates],
       rootRankingQuery(query),

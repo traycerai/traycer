@@ -584,12 +584,15 @@ describe("new-conversation modal mounted editor host updates", () => {
         ?.selection,
     ).toEqual({ from: 1, to: 1 });
     expect(editorDocument()).toEqual(hostContent);
-    await userEvent.type(editor, " typed");
+    act(() => handle.focusAtEnd("hold-view"));
+    await userEvent.type(editor, " typed", { skipClick: true });
     await waitFor(() => {
+      const typedHostContent = typed("host body typed");
+      expect(editorDocument()).toEqual(typedHostContent);
       expect(
         useNewConversationModalStore.getState().draftPatchesByEpicId["epic-1"]
           ?.content,
-      ).toEqual(editorDocument());
+      ).toEqual(typedHostContent);
     });
     expect(JSON.stringify(editorDocument())).toContain("host body typed");
     const nextMirrorWrite = collectDraftMirrorDirtyWrites(SESSION_HOST_ID).find(
@@ -692,6 +695,13 @@ describe("new-conversation modal mounted editor host updates", () => {
       throw new Error("the modal's editor is not mounted");
     act(() => editorHandle.focusAtEnd("hold-view"));
     await userEvent.type(mountedEditor, " edited");
+    await waitFor(() => {
+      expect(editorDocument()).toEqual(editedOriginalBody);
+      expect(
+        useNewConversationModalStore.getState().draftPatchesByEpicId["epic-1"]
+          ?.content,
+      ).toEqual(editedOriginalBody);
+    });
     expect(editorDocument()).toEqual(editedOriginalBody);
     act(() => {
       expect(editorOf(mountedEditor).commands.undo()).toBe(true);

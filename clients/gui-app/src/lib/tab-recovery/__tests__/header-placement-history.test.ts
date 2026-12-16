@@ -71,27 +71,14 @@ describe("closed header placement history", () => {
     expect(entry.items[0]).not.toHaveProperty("placement");
   });
 
-  it("round-trips split, customization, and group placement through hydration", async () => {
+  it("round-trips split placement through hydration", async () => {
     const ref = { kind: "epic" as const, id: "placement-epic" };
-    const placement = {
-      split: placementSplit(),
-      customization: {
-        color: "#f28b82",
-        icon: "★",
-        groupId: "placement-group",
-      },
-      group: {
-        name: "Placement group",
-        color: "#8ab4f8",
-        collapsed: true,
-      },
-    };
     const item: ClosedHeaderTab = {
       kind: "epic",
       tab: { epicId: ref.id, tabId: ref.id, name: "Placement" },
       canvas: emptyCanvas(),
       index: 1,
-      placement,
+      placement: { split: placementSplit() },
     };
 
     recordClosedHeaderTab(item);
@@ -108,13 +95,18 @@ describe("closed header placement history", () => {
       throw new Error("expected the hydrated placement entry");
     }
     expect(entry.items).toEqual([item]);
-    expect(entry.items[0]).toMatchObject({
-      placement: {
-        split: placement.split,
-        customization: placement.customization,
-        group: placement.group,
-      },
-    });
+  });
+
+  it("keeps the split of a journal entry an older build wrote with a customization and group", () => {
+    const split = placementSplit();
+
+    expect(
+      closedHeaderPlacementSchema.parse({
+        split,
+        customization: { groupId: "placement-group" },
+        group: { name: "Placement group", color: "#8ab4f8", collapsed: true },
+      }),
+    ).toEqual({ split });
   });
 
   it("has no journal shape for the pinned Home tab", () => {

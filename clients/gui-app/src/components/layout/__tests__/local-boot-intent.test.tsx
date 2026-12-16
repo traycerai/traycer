@@ -39,22 +39,6 @@ vi.mock("@tanstack/react-router", async (importOriginal) => {
   return { ...actual, useRouterState: () => "/" };
 });
 
-/**
- * The blocker this file pins: `canProvision` used to be "the target is not
- * remote", which is TRUE for a target that has not resolved at all. A user
- * whose durable selection names a remote host - and whose directory row for
- * it has not arrived - therefore armed the real local-host lifecycle on the
- * machine in front of them: `convergeReady` fired, the removal-state sentinel
- * was read, the one-shot attempt latch was spent on an episode that belonged
- * to a different computer, and the surface said "Starting local Traycer
- * Host…" about a host nobody asked to start.
- *
- * The other half is the opposite mistake: refusing ALL unresolved targets
- * would silence a first-ever install, which has no directory row until
- * provisioning creates one. Both arms are asserted here against the real
- * provider chain, because the defect lived in the wiring between them.
- */
-
 const LOCAL_HOST_ID = "desktop-pid-1";
 const REMOTE_HOST_ID = "remote-host-x";
 
@@ -150,10 +134,6 @@ function buildManagementSpy(): ManagementSpy {
         outcome: { kind: "ok" as const, value: null },
       }),
     cliManifest: () => Promise.resolve(null),
-    maintenanceUpdateCheck: notImplemented("maintenanceUpdateCheck"),
-    maintenanceDoctor: notImplemented("maintenanceDoctor"),
-    maintenanceInstallationInfo: notImplemented("maintenanceInstallationInfo"),
-    maintenanceInstallVersion: notImplemented("maintenanceInstallVersion"),
     restartHostIfIdle: notImplemented("restartHostIfIdle"),
     restartHostServiceIfHostIdle: notImplemented(
       "restartHostServiceIfHostIdle",
@@ -220,7 +200,6 @@ function messengerFactory(): MessengerFactory<HostRpcRegistry> {
 }
 
 interface MountedChain {
-  readonly runnerHost: MockRunnerHost;
   readonly setStartPageShown: (shown: boolean) => void;
 }
 
@@ -233,10 +212,8 @@ function mountRealChain(
   management: IHostManagement,
   localHostSetup: LocalHostSetup,
   startPageShown: boolean,
-  remoteHosts: readonly HostDirectoryEntry[],
 ): MountedChain {
   const runnerHost = buildRunnerHost(management, localHostSetup);
-  runnerHost.setHosts(remoteHosts);
   const queryClient = new QueryClient({
     defaultOptions: { queries: { retry: false }, mutations: { retry: false } },
   });
@@ -252,8 +229,6 @@ function mountRealChain(
           messengerFactory={factory}
           invalidator={null}
           requestId={null}
-          // No remote rows: the persisted remote pick stays UNRESOLVED, which
-          // is the whole scenario.
           remoteFetcher={remoteFetcher}
           fallback={<div data-testid="runtime-fallback">runtime loading</div>}
         >
@@ -275,7 +250,6 @@ function mountRealChain(
   );
   const { rerender } = render(chain(startPageShown));
   return {
-    runnerHost,
     setStartPageShown: (shown) => rerender(chain(shown)),
   };
 }
@@ -373,18 +347,8 @@ afterEach(() => {
 });
 
 describe("local-boot intent", () => {
-  it("arms nothing local for an unresolved REMOTE selection", async () => {
-    // The intent is the selection AUTHORITY's derived effective host now
-    // (redesign P1.2), not a persisted key `resolveLocalBootIntent` reads
-    // from storage. `lastSelectedHostKey` had no production reader at all and
-    // is deleted; `lastLocalHostIdKey` is still LIVE - read by
-    // `host-directory-service.ts:22,46` - so this comment used to assert a
-    // deadness that was true of one key and false of the other. Registering the remote host in the
-    // authority's fleet (so derivation can name it effective) while the
-    // DIRECTORY's own remoteFetcher still returns nothing for it reproduces
-    // "the directory row never arrives"; with no local host up and no other
-    // fleet member, the derivation's third arm makes it effective without
-    // an explicit Activate.
+  it("leaves local provisioning idle while the only remote computer has no directory row", async () => {
+    // The authority knows the computer before the directory can dial it.
     const spy = buildManagementSpy();
     const runnerHost = buildRunnerHost(spy.management, "first-install");
     runnerHost.setHosts([REMOTE_ROW]);
@@ -478,12 +442,12 @@ describe("local-boot intent", () => {
     //
     // Here the local host EXISTS in the fleet and has never been dialed, which
     // is exactly when D14 wants it, so the authority requests the ensure and
-    // it must arrive at management. The remote-preferred test above is the
+    // it must arrive at management. The remote-only test above is the
     // negative arm of the same mechanism: derivation that does NOT want local
     // must leave the controller alone.
     const spy = buildManagementSpy();
 
-    mountRealChain(spy.management, "running", false, []);
+    mountRealChain(spy.management, "running", false);
 
     await waitFor(() => {
       expect(spy.convergeReadyCalls()).toBe(1);
@@ -491,8 +455,6 @@ describe("local-boot intent", () => {
   });
 
   it("does NOT provision a first-ever start from the RENDERER - that actor moved to main", async () => {
-    // Nothing preferred and no local row yet: a genuine cold local start.
-    //
     // THE ACTOR MOVED, and this test moved with it. It used to assert that
     // the renderer ran the ensure and drew the install card, because
     // the local-host gate fired a once-per-mount `convergeReady`. P1.3
@@ -511,7 +473,7 @@ describe("local-boot intent", () => {
     // it waits.
     const spy = buildManagementSpy();
 
-    mountRealChain(spy.management, "first-install", false, []);
+    mountRealChain(spy.management, "first-install", false);
 
     await waitFor(() => {
       expect(screen.queryByTestId("runtime-fallback")).toBeNull();
@@ -595,7 +557,7 @@ describe("local-boot intent", () => {
       const spy = buildManagementSpy();
       const gateFrames = recordGateFrames();
 
-      mountRealChain(spy.management, "running", true, []);
+      mountRealChain(spy.management, "running", true);
 
       await waitFor(() => {
         expect(screen.getByTestId("start-page-draft")).toBeTruthy();
@@ -607,7 +569,7 @@ describe("local-boot intent", () => {
     });
 
     it("blocks a running, still-connecting host when the Start page is not shown", async () => {
-      mountRealChain(buildManagementSpy().management, "running", false, []);
+      mountRealChain(buildManagementSpy().management, "running", false);
 
       await waitFor(() => {
         expect(localLeaseStatus()).toBe("connecting");
@@ -616,49 +578,8 @@ describe("local-boot intent", () => {
       expect(screen.queryByTestId("start-page-draft")).toBeNull();
     });
 
-    it("blocks the Start page while the pick targets a remote host, though this machine's host is running", async () => {
-      // Held off the Start page until the pick lands, or the running host
-      // would have opened it first.
-      const chain = mountRealChain(
-        buildManagementSpy().management,
-        "running",
-        false,
-        [REMOTE_ROW],
-      );
-      await waitFor(() => {
-        expect(localLeaseStatus()).toBe("connecting");
-      });
-      await act(async () => {
-        await chain.runnerHost.selectionAuthority.activate(REMOTE_HOST_ID);
-      });
-      await waitFor(() => {
-        expect(useSelectionAuthorityStore.getState().targetHostId).toBe(
-          REMOTE_HOST_ID,
-        );
-      });
-
-      chain.setStartPageShown(true);
-
-      expect(gateReadiness()).not.toBeNull();
-      expect(screen.queryByTestId("start-page-draft")).toBeNull();
-
-      // The target alone was the block.
-      await act(async () => {
-        await chain.runnerHost.selectionAuthority.activate(LOCAL_HOST_ID);
-      });
-      await waitFor(() => {
-        expect(screen.getByTestId("start-page-draft")).toBeTruthy();
-      });
-      expect(localLeaseStatus()).toBe("connecting");
-    });
-
     it("lets the Start page through while this machine's host starts", async () => {
-      mountRealChain(
-        buildManagementSpy().management,
-        "known-but-down",
-        true,
-        [],
-      );
+      mountRealChain(buildManagementSpy().management, "known-but-down", true);
 
       await waitFor(() => {
         expect(screen.getByTestId("start-page-draft")).toBeTruthy();
@@ -668,7 +589,7 @@ describe("local-boot intent", () => {
 
     it("blocks the same start when the Start page is not shown", async () => {
       const spy = buildManagementSpy();
-      mountRealChain(spy.management, "known-but-down", false, []);
+      mountRealChain(spy.management, "known-but-down", false);
 
       await waitFor(() => {
         expect(spy.removalStateCalls()).toBeGreaterThan(0);
@@ -684,7 +605,6 @@ describe("local-boot intent", () => {
         buildManagementSpy().management,
         "known-but-down",
         true,
-        [],
       );
       await waitFor(() => {
         expect(screen.getByTestId("start-page-draft")).toBeTruthy();
@@ -700,12 +620,7 @@ describe("local-boot intent", () => {
     });
 
     it("still blocks a first install, which has no local host id to target", async () => {
-      mountRealChain(
-        buildManagementSpy().management,
-        "first-install",
-        true,
-        [],
-      );
+      mountRealChain(buildManagementSpy().management, "first-install", true);
 
       await waitFor(() => {
         expect(gateReadiness()).toBe("loading-host");
@@ -717,7 +632,7 @@ describe("local-boot intent", () => {
 
     it("keeps the block until the removal read answers, then lets the page through", async () => {
       const hold = holdRemovalRead(buildManagementSpy());
-      mountRealChain(hold.management, "known-but-down", true, []);
+      mountRealChain(hold.management, "known-but-down", true);
 
       await waitFor(() => {
         expect(hold.reads()).toBeGreaterThan(0);
@@ -737,43 +652,9 @@ describe("local-boot intent", () => {
       expect(screen.queryByTestId("host-ready-gate")).toBeNull();
     });
 
-    it("keeps the block while the person's pick targets a remote host, and opens once it targets this machine", async () => {
-      const hold = holdRemovalRead(buildManagementSpy());
-      const chain = mountRealChain(hold.management, "known-but-down", true, [
-        REMOTE_ROW,
-      ]);
-      await waitFor(() => {
-        expect(hold.reads()).toBeGreaterThan(0);
-      });
-      await act(async () => {
-        await chain.runnerHost.selectionAuthority.activate(REMOTE_HOST_ID);
-      });
-      await waitFor(() => {
-        expect(useSelectionAuthorityStore.getState().targetHostId).toBe(
-          REMOTE_HOST_ID,
-        );
-      });
-
-      await act(() => {
-        hold.answer(false);
-        return Promise.resolve();
-      });
-
-      expect(gateReadiness()).not.toBeNull();
-      expect(screen.queryByTestId("start-page-draft")).toBeNull();
-
-      // The removal answer has landed, so the target alone was the block.
-      await act(async () => {
-        await chain.runnerHost.selectionAuthority.activate(LOCAL_HOST_ID);
-      });
-      await waitFor(() => {
-        expect(screen.getByTestId("start-page-draft")).toBeTruthy();
-      });
-    });
-
     it("draws the removed-host recovery card when the removal read answers removed", async () => {
       const hold = holdRemovalRead(buildManagementSpy());
-      mountRealChain(hold.management, "known-but-down", true, []);
+      mountRealChain(hold.management, "known-but-down", true);
       await waitFor(() => {
         expect(hold.reads()).toBeGreaterThan(0);
       });

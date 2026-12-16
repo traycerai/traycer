@@ -127,8 +127,7 @@ function createFixture(seed: Readonly<Record<string, boolean>>): Fixture {
     gets: () => gets,
     sets: () => sets,
     activate: (entry) => {
-      // "The active host moved" is a NEW pinned requester plus the new id, the
-      // same pair every app-wide surface re-renders with.
+      // Changing the serving computer updates the pinned requester and ID together.
       client.current = spine.createRequester(
         entry.hostId === mockRemoteHostEntry.hostId
           ? mockRemoteHostEntry

@@ -47,10 +47,9 @@ export const SECOND_TASK: TaskIds = {
 
 export interface FleetOptions {
   readonly computers: readonly HostFleetEntry[];
-  readonly savedPick: string | null;
 }
 
-export const NO_COMPUTERS: FleetOptions = { computers: [], savedPick: null };
+export const NO_COMPUTERS: FleetOptions = { computers: [] };
 
 export interface TaskOnController {
   readonly presentation: () => EpicSessionPresentationState;
@@ -89,7 +88,6 @@ export function openPoolTaskOnShell(
   const controller = getEpicSessionController();
   const authority = mountTestSelectionAuthority({
     hosts: fleet.computers,
-    savedPick: fleet.savedPick,
   });
   const epicByStream = new Map<PoolEndpointSocket, Map<number, string>>();
   endpoint.observer = {

@@ -190,7 +190,7 @@ function renderPanel(): void {
 }
 
 describe("<UsageSettingsPanel /> account-group scoping", () => {
-  it("reads through the active host even when the sidebar's host pick is dead", async () => {
+  it("reads account usage from the serving computer even when the sidebar pick is offline", async () => {
     // This section moved from the Host group to Account, but it kept
     // resolving transport and gating through the Host-group picker's REMEMBERED
     // scope. Picking a host that had gone away therefore hid an account-level
@@ -211,7 +211,7 @@ describe("<UsageSettingsPanel /> account-group scoping", () => {
     expect(screen.queryByTestId("usage-unsupported-notice")).toBeNull();
   });
 
-  it("reports capability against the active host, not the picked one", async () => {
+  it("checks account usage support on the serving computer despite a different sidebar pick", async () => {
     // The dead pick advertising the method must not enable the section, and -
     // more importantly - its silence must not disable it either.
     recordNegotiatedHostMethods(DEAD_PICKED_HOST_ID, ["host.usage.summary"]);
@@ -221,11 +221,8 @@ describe("<UsageSettingsPanel /> account-group scoping", () => {
     expect(screen.queryByTestId("usage-cost-figure")).toBeNull();
   });
 
-  it("gives a terminal answer with no active host, rather than spinning forever", async () => {
-    // With no active host there is nothing to hand shake with, so the support
-    // signal stays `null` permanently - the pending branch could never
-    // resolve. This section is reachable for any scope, so a fresh install
-    // reaches exactly this state.
+  it("shows the no-host notice when no computer serves the app", async () => {
+    // A fresh install has no computer to answer the capability check.
     activeHostIdHolder.current = null;
     renderPanel();
 
@@ -239,7 +236,7 @@ describe("<UsageSettingsPanel /> account-group scoping", () => {
     renderPanel();
 
     const notice = await screen.findByTestId("usage-unsupported-notice");
-    // Named from the ACTIVE host, since that is the one that fell short.
+    // The notice names the computer that answered the capability check.
     expect(notice.textContent).toContain("This machine");
     expect(screen.queryByTestId("usage-support-pending")).toBeNull();
   });

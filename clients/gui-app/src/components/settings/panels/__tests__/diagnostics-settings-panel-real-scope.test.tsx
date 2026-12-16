@@ -36,7 +36,6 @@ vi.mock("@/components/settings/host-scope/use-host-options", () => ({
   useHostOptions: () =>
     hostOptionsFixture({
       hosts: harness.hosts,
-      activeHostId: harness.activeHostId,
     }),
 }));
 
@@ -95,8 +94,7 @@ vi.mock("@/lib/host", async (importOriginal) => {
   return {
     ...actual,
     useHostClient: () => harness.clients[harness.activeHostId],
-    // The ambient binding stays on the active host A: only the panel's real
-    // scoped provider may hand it X's client.
+    // The app stays on computer A. Only the panel's scoped provider can supply X's client.
     useHostBinding: () =>
       use(actual.HostRuntimeContext) ?? {
         hostClient: harness.clients[harness.activeHostId],
@@ -106,11 +104,7 @@ vi.mock("@/lib/host", async (importOriginal) => {
 });
 
 vi.mock("@/providers/use-runner-host", () => ({
-  useRunnerHost: () => ({
-    selectionAuthority: {
-      activate: () => Promise.resolve({ ok: true as const }),
-    },
-  }),
+  useRunnerHost: () => ({}),
   useRunnerHostOrNull: () => null,
 }));
 

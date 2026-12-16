@@ -9,6 +9,7 @@ import {
   type OpenChatSubscribeWindowedServerFrame,
 } from "@traycer/protocol/host/agent/gui/subscribe";
 import type { ChatLoadRangeRequest } from "@traycer/protocol/host/agent/gui/subscribe-windowed";
+import { chatSubscribeSupportsHeldRecords } from "@traycer/protocol/host/agent/gui/chat-subscribe-held-records";
 import {
   CHAT_SUBSCRIBE_OPEN_EXPECTATION_MINOR,
   type ChatOpenExpectation,
@@ -48,6 +49,8 @@ import type { IStreamClient, StreamParamsProvider } from "./i-stream-client";
  * these directly into Zustand so raw stream envelopes do not leak into React.
  */
 export interface ChatStreamCallbacks {
+  /** Local observation only. The store decides which snapshot was accepted. */
+  readonly onOpenStream?: ((stream: IStreamSession) => void) | undefined;
   readonly onSnapshot: (
     frame: Extract<ChatSubscribeServerFrame, { readonly kind: "snapshot" }>,
   ) => void;
@@ -475,6 +478,7 @@ export class ChatStreamClient {
       pinned,
       paramsProvider,
     );
+    options.callbacks.onOpenStream?.(this.session);
     // The serving peer checks the expectation before it sends anything, so a
     // pinned session's first frame is the acceptance.
     let acceptanceReported = !pinned;
@@ -588,6 +592,19 @@ export class ChatStreamClient {
       version.major === 1 &&
       version.minor >= CHAT_SUBSCRIBE_REQUEST_MINOR
     );
+  }
+
+  /**
+   * The negotiated minor when THIS session's line carries held records
+   * (`chat.subscribe@1.60`), or `null` below it. A caller keeps the records it
+   * may declare apart per line, because a later line can serve a record in a
+   * shape an earlier one did not.
+   */
+  heldRecordsLine(): number | null {
+    const version = this.session.getNegotiatedSchemaVersion();
+    return version !== null && chatSubscribeSupportsHeldRecords(version)
+      ? version.minor
+      : null;
   }
 
   /** Whether THIS session's host can materialize hash-only draft images at send. */

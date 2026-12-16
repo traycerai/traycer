@@ -28,7 +28,7 @@ vi.mock(
 );
 // The account lists no computer at all.
 vi.mock("@/components/settings/host-scope/use-host-options", () => ({
-  useHostOptions: () => hostOptionsFixture({ hosts: [], activeHostId: null }),
+  useHostOptions: () => hostOptionsFixture({ hosts: [] }),
 }));
 vi.mock("@/hooks/chats/use-cloud-chat-queries", async (original) => ({
   ...(await original<typeof import("@/hooks/chats/use-cloud-chat-queries")>()),

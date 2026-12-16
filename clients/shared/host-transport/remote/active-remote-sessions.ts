@@ -78,7 +78,7 @@ export interface RemoteSessionIdentity {
    *    chat/terminal/epic sessions - a re-subscribe just re-snapshots.
    *  - `"terminal"` (`auth: null`) is what `openOneShotStreamTransport` picks
    *    deliberately for a side-effecting one-shot (Settings ▸ Worktrees
-   *    `worktree.deleteByPath`): re-sending that subscribe would re-run the
+   *    `worktree.deleteBatchByPath`): re-sending that subscribe would re-run the
    *    teardown script and git removal.
    *
    * Sharing across the two is unsafe in BOTH directions - a one-shot adopting
@@ -172,9 +172,9 @@ interface CacheEntry {
    * deliberately DISTINCT from `identity.authRecovery`: that field describes
    * what an UNAUTHORIZED fatal does, while this one describes whether a
    * reconnect's subscribe replay is safe to provoke. Today the two correlate
-   * (the one-shot `worktree.deleteByPath` transport is the only `terminal`
-   * consumer and the only replay-unsafe one), but a start->observe one-shot
-   * stream could be replay-safe while still wanting terminal auth - so
+   * (the one-shot worktree delete transport is the only `terminal` consumer
+   * and the only replay-unsafe one), but a one-shot stream could be
+   * replay-safe while still wanting terminal auth - so
    * safety is stated by the acquirer, not inferred.
    *
    * Stable per cached identity in practice: replay-unsafe consumers never
@@ -1214,7 +1214,7 @@ function retireEntry(key: string, entry: CacheEntry): void {
  * Replay-unsafe entries are skipped in BOTH modes, and this is the one gate
  * standing between the sweep and a re-executed side effect: a session
  * reconnect replays every retained logical subscribe at the next `openAck`,
- * and for a one-shot destructive stream (`worktree.deleteByPath`) that replay
+ * and for a one-shot destructive stream (`worktree.deleteBatchByPath`) that replay
  * RE-RUNS the operation. A forced drop of a healthy mux would manufacture
  * exactly that replay, and even a probe only hastens a loss the entry's own
  * keepalive would surface - so an entry that declared itself ineligible at

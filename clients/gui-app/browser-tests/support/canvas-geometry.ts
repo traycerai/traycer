@@ -241,7 +241,7 @@ export async function moveItemFirst(page: Page, itemId: string): Promise<void> {
          if (idx <= 0) return {};
          const item = state.items[idx];
          const without = state.items.filter((_entry, i) => i !== idx);
-         return { items: [item, ...without], groups: {}, customizations: {} };
+         return { items: [item, ...without] };
        });
      })`,
   );

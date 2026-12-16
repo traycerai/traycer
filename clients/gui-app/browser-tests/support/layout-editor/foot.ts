@@ -5,12 +5,6 @@ import { clickAt } from "./input.ts";
 import { waitForStableBoxes, waitUntil } from "./waits.ts";
 import { nextFrames } from "../fixtures.ts";
 
-/**
- * The strip's foot: the readings row and the account
- * menu's Host section. What each read is, and the problems each finds
- * in it, so a spec can poll them and a header spec can reuse the menu's.
- */
-
 // --- the readings row --------------------------------------------------------
 
 /** The readings row's `gap-2` (the rail's own 8px tile gap), and the foot's `gap-2` above the account row. */
@@ -311,83 +305,20 @@ export async function readingPopoverProblems(
   return problems;
 }
 
-// --- the account menu's Host section ---------------------------------------
+// --- the account menu -------------------------------------------------------
 
-/** The hosts the fixture's registry holds (`hosts=1`), and what each one's name does in the menu. */
-export const HOST_ROWS: ReadonlyArray<{
-  readonly hostId: string;
-  readonly fullName: string;
-}> = [
-  {
-    hostId: "fixture-host-builder",
-    fullName: "build-vm-01.asia-south2-b.c.example-project.internal (staging)",
-  },
-  {
-    hostId: "fixture-host-mini",
-    fullName:
-      "gpu-runner-02.us-central1-a.c.example-project.internal (nightly)",
-  },
-  { hostId: "fixture-host-studio", fullName: "Mac Studio" },
-];
-
-/** The menu's own cap (`max-w-64`): a host name never widens it. */
 const USER_MENU_MAX_WIDTH_PX = 256;
-
-interface HostMenuRow {
-  readonly hostId: string;
-  readonly name: string | null;
-  readonly nameVisible: boolean;
-  readonly oneLine: boolean;
-  readonly truncated: boolean;
-  readonly overflows: boolean;
-}
-
-const HOST_MENU_PROBE = `(() => {
-  const section = document.querySelector('[data-testid="user-menu-host-section"]');
-  if (section === null) return null;
-  return [...section.querySelectorAll('[data-testid^="user-menu-host-option-"]')].map((row) => {
-    const hostId = row.getAttribute("data-testid").slice("user-menu-host-option-".length);
-    const fullName = ${JSON.stringify(HOST_ROWS)}.find((host) => host.hostId === hostId)?.fullName;
-    const name = [...row.querySelectorAll("span")].find((span) => span.childElementCount === 0 && span.textContent === fullName);
-    const box = row.getBoundingClientRect();
-    const inside = (rect, parent) =>
-      rect.left >= parent.left - 0.5 && rect.right <= parent.right + 0.5 &&
-      rect.top >= parent.top - 0.5 && rect.bottom <= parent.bottom + 0.5;
-    const nameBox = name?.getBoundingClientRect();
-    const nameStyle = name === undefined ? null : getComputedStyle(name);
-    const lineHeight = nameStyle === null
-      ? 0
-      : parseFloat(nameStyle.lineHeight) || parseFloat(nameStyle.fontSize) * 1.5;
-    return {
-      hostId,
-      name: name?.textContent ?? null,
-      nameVisible: name !== undefined &&
-        name.checkVisibility({ checkOpacity: true, checkVisibilityCSS: true }) &&
-        nameBox.width > 0 && inside(nameBox, box),
-      oneLine: name !== undefined && nameBox.height > 0 && nameBox.height <= lineHeight * 1.5,
-      truncated: name !== undefined && name.scrollWidth > name.clientWidth + 0.5,
-      overflows: row.scrollWidth > row.clientWidth + 1 ||
-        row.scrollHeight > row.clientHeight + 1 ||
-        [...row.querySelectorAll("*")].some((child) =>
-          child.checkVisibility() && !inside(child.getBoundingClientRect(), box)),
-    };
-  });
-})()`;
-
-function readHostRows(page: Page): Promise<readonly HostMenuRow[] | null> {
-  return page.evaluate<readonly HostMenuRow[] | null>(HOST_MENU_PROBE);
-}
 
 /**
  * One real click on the account trigger opens the menu; the frames after it
  * are the chance a double toggle would have to close it again.
  */
-export async function openHostMenu(page: Page): Promise<void> {
+export async function openAccountMenu(page: Page): Promise<void> {
   const trigger = await requireRect(page, '[data-testid="user-menu-trigger"]');
   await clickAt(page, trigger.cx, trigger.cy, "left");
   await waitUntil(
     page,
-    `document.querySelector('[data-testid="user-menu-host-section"]') !== null`,
+    `document.querySelector('[data-testid="user-menu-content"]') !== null`,
   );
   await waitForStableBoxes(page, ['[data-testid="user-menu-content"]'], 12);
 }
@@ -418,39 +349,10 @@ function opensTowardTrigger(toward: MenuToward, geo: MenuGeometry): boolean {
   return geo.menu.top >= geo.trigger.bottom - 0.5;
 }
 
-function hostRowProblems(
-  hostId: string,
-  fullName: string,
-  row: HostMenuRow | undefined,
-): string[] {
-  if (row === undefined) return [`no ${hostId} row`];
-  const problems: string[] = [];
-  if (row.name !== fullName || !row.nameVisible) {
-    problems.push(`${hostId}'s name is not visible`);
-  }
-  if (!row.oneLine) {
-    problems.push(`${hostId}'s name does not occupy one line`);
-  }
-  if (hostId !== "fixture-host-studio" && !row.truncated) {
-    problems.push(`${hostId}'s long name is not truncated`);
-  }
-  if (row.overflows) {
-    problems.push(`${hostId}'s contents overflow its row`);
-  }
-  return problems;
-}
-
-/**
- * A menu's width whatever a host is called - no wider than 256px, inside
- * the window, opening toward the content. Host names occupy one line and
- * truncate when needed; no row's contents overflow it. Call with the menu open.
- */
-export async function hostMenuProblems(
+export async function accountMenuProblems(
   page: Page,
   toward: MenuToward,
 ): Promise<string[]> {
-  const rows = await readHostRows(page);
-  if (rows === null) return ["the menu has no Host section"];
   const geo = await page.evaluate<MenuGeometry | null>(`(() => {
     const r = (s) => { const n = document.querySelector(s); if (n === null) return null; const b = n.getBoundingClientRect(); return { left: b.left, right: b.right, top: b.top, bottom: b.bottom, width: b.width }; };
     const menu = r('[data-testid="user-menu-content"]');
@@ -477,10 +379,6 @@ export async function hostMenuProblems(
     problems.push(
       `the menu ${JSON.stringify(geo.menu)} does not open ${toward} of ${JSON.stringify(geo.trigger)}`,
     );
-  }
-  for (const { hostId, fullName } of HOST_ROWS) {
-    const row = rows.find((entry) => entry.hostId === hostId);
-    problems.push(...hostRowProblems(hostId, fullName, row));
   }
   return problems;
 }

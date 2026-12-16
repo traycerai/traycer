@@ -38,10 +38,7 @@ interface EditorButtonTestState {
   isPending: boolean;
   availability: string[];
   hasLocalHost: boolean;
-  // Keyed by hostId, not by any "active"/"effective" concept - the button
-  // dispatches on the caller's OWN `hostClient` now (Y6) and gates purely on
-  // whether the OPEN TARGET's own host is local, so the fixture below answers
-  // per hostId rather than off one ambient "the active host" value.
+  // The editor button checks whether the caller's target is local.
   hostKindByHostId: Record<string, string>;
   // Finder's own gate (`useFinderOpenAvailability`) - independent of the host
   // directory lookup above, which the button also consults for its editor

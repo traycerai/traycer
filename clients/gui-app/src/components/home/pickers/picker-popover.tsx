@@ -65,6 +65,7 @@ const SHEET_BODY_LAYOUTS = {
   padded: "gap-2.5 px-4 pb-4",
   bare: "",
   panel: "overflow-hidden",
+  strip: "flex-row gap-0.5 px-4 pb-4",
 } as const;
 
 /**
@@ -101,7 +102,7 @@ function PickerSheetContent(props: PickerPopoverContentProps): ReactNode {
     <SheetContent
       side="bottom"
       showCloseButton={false}
-      className="gap-0 pb-safe-bottom data-[side=bottom]:max-h-[min(86dvh,calc(var(--spacing-safe-dvh)-var(--spacing-safe-bottom)))]"
+      className="gap-0 pb-safe-bottom data-[side=bottom]:bottom-(--keyboard-inset) data-[side=bottom]:max-h-[min(86dvh,calc(var(--spacing-safe-dvh)-var(--spacing-safe-bottom)))]"
       onOpenAutoFocus={onOpenAutoFocus ?? declineListSearchAutoFocus}
       {...content}
     >

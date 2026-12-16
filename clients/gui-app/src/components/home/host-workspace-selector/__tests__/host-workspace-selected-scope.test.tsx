@@ -140,7 +140,6 @@ vi.mock("@/components/settings/host-scope/use-host-options", async () => {
           }),
           ...mocks.extraHosts,
         ],
-        activeHostId: "tab-host-id",
       }),
   };
 });
@@ -263,27 +262,34 @@ describe("ActiveHostWorkspaceControls selected scope", () => {
     useAuthStore.setState({ status: "signed-out", contextMetadata: null });
   });
 
-  it("routes a selected-scope pick to onSelect and never to directory.selectById", () => {
-    renderStacked({
-      kind: "selected",
-      hostId: "tab-host-id",
-      hostClient: null,
-      onSelect: mocks.onSelect,
-      refusalByHostId: NO_HOST_OPTION_REFUSALS,
-      unselectableExceptHostId: null,
-      onlyHostIds: null,
-    });
+  it.each(["tab-host-id", null])(
+    "routes a dialog pick from %s to its own selection",
+    (hostId) => {
+      renderStacked({
+        kind: "selected",
+        hostId,
+        hostClient: null,
+        onSelect: mocks.onSelect,
+        refusalByHostId: NO_HOST_OPTION_REFUSALS,
+        unselectableExceptHostId: null,
+        onlyHostIds: null,
+      });
 
-    fireEvent.click(screen.getByTestId("settings-host-switcher"));
-    const browse = screen.queryByRole("button", { name: "Browse all hosts" });
-    if (browse !== null) fireEvent.click(browse);
-    fireEvent.click(
-      screen.getByTestId("settings-host-switcher-option-other-host-id"),
-    );
+      const trigger = screen.getByTestId("settings-host-switcher");
+      if (hostId === null)
+        expect(trigger.textContent).not.toContain("Tab host");
+      fireEvent.click(trigger);
+      const browse = screen.queryByRole("button", { name: "Browse all hosts" });
+      if (browse !== null) fireEvent.click(browse);
+      fireEvent.click(
+        screen.getByTestId("settings-host-switcher-option-other-host-id"),
+      );
 
-    expect(mocks.onSelect).toHaveBeenCalledWith("other-host-id");
-    expect(mocks.selectById).not.toHaveBeenCalled();
-  });
+      expect(mocks.onSelect).toHaveBeenCalledWith("other-host-id");
+      expect(mocks.pinSetSelection).not.toHaveBeenCalled();
+      expect(mocks.selectById).not.toHaveBeenCalled();
+    },
+  );
 
   it("records an accepted composer pin in recents without moving the app-wide directory", () => {
     useAuthStore.setState({

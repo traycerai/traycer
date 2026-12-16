@@ -1,53 +1,48 @@
-import type { ReactNode } from "react";
-import { useMutation } from "@tanstack/react-query";
-import { Pencil, Tag } from "lucide-react";
-import type { LabelDefinition } from "@traycer/protocol/host/organization/schemas";
-import { FactoryLabelItem } from "@/components/task-bots/factory-label";
+import { useRef, useState, type ReactNode } from "react";
+import { ChevronRight, Tag } from "lucide-react";
 import {
-  ContextMenuCheckboxItem,
   ContextMenuItem,
-  ContextMenuSeparator,
   ContextMenuSub,
   ContextMenuSubContent,
   ContextMenuSubTrigger,
 } from "@/components/ui/context-menu";
 import {
-  DropdownMenuCheckboxItem,
   DropdownMenuItem,
-  DropdownMenuSeparator,
   DropdownMenuSub,
   DropdownMenuSubContent,
   DropdownMenuSubTrigger,
 } from "@/components/ui/dropdown-menu";
+import { useOrganization } from "@/hooks/organization/organization-context";
+import { useIsMobileViewport } from "@/hooks/ui/use-mobile-viewport";
+import { cn } from "@/lib/utils";
 import {
-  useOrganization,
-  useOrganizationView,
-} from "@/hooks/organization/organization-context";
-import { useServedByCloud } from "@/lib/host/serving-decision";
-import { organizationKeys } from "@/lib/query-keys/organization-query-keys";
-import { OrganizationDot } from "./organization-metadata";
+  TaskLabelsPanel,
+  type TaskLabelsPanelHandle,
+  type TaskLabelsTarget,
+} from "./task-labels-panel";
 import { useWideSubmenu } from "./use-wide-submenu";
 
-/**
- * A task's Labels, ticked in place: "Factory" first, read from the task
- * itself, then the person's own labels, then "Manage labels…", which
- * opens the labels window for everything else (others' labels, creating,
- * renaming). Ticking one of the person's labels keeps the menu open;
- * Factory closes it, as the task then moves between factories and tasks.
- */
-export function TaskLabelsSubmenu(props: {
-  readonly taskId: string;
-  /** Whether the person may change the task. */
-  readonly canEdit: boolean;
+type TaskLabelsSubmenuProps = TaskLabelsTarget & {
+  /** The task's title, which the phone's sheet names. */
+  readonly title: string | undefined;
   /** Drawn in a dropdown menu rather than a context menu. */
   readonly dropdown: boolean;
-  /** A tab's menu: its labels may be changed where the cloud lists them for the task. */
-  readonly poolLabelFallback: boolean;
-  /** Whether the read that says if the person may change the task failed. */
-  readonly rightsUnknown: boolean;
-  /** Whether organization changes can be sent now. */
-  readonly canEditOrganization: boolean;
-}): ReactNode {
+};
+
+/**
+ * A task menu's Labels. On a desktop it opens the Labels panel beside the
+ * menu; on a phone, the same panel as a sheet from the bottom of the screen.
+ */
+export function TaskLabelsSubmenu(props: TaskLabelsSubmenuProps): ReactNode {
+  const mobile = useIsMobileViewport();
+  return mobile ? (
+    <TaskLabelsSheetItem {...props} />
+  ) : (
+    <TaskLabelsPanelSubmenu {...props} />
+  );
+}
+
+function TaskLabelsPanelSubmenu(props: TaskLabelsSubmenuProps): ReactNode {
   const Sub = props.dropdown ? DropdownMenuSub : ContextMenuSub;
   const SubTrigger = props.dropdown
     ? DropdownMenuSubTrigger
@@ -55,106 +50,110 @@ export function TaskLabelsSubmenu(props: {
   const SubContent = props.dropdown
     ? DropdownMenuSubContent
     : ContextMenuSubContent;
-  const Item = props.dropdown ? DropdownMenuItem : ContextMenuItem;
-  const CheckboxItem = props.dropdown
-    ? DropdownMenuCheckboxItem
-    : ContextMenuCheckboxItem;
-  const Separator = props.dropdown
-    ? DropdownMenuSeparator
-    : ContextMenuSeparator;
-  const wideSubmenu = useWideSubmenu();
-  const organization = useOrganization();
-  const servedByCloud = useServedByCloud();
-  const catalog = useOrganizationView((view) => view?.catalog, Object.is);
-  const applied = useOrganizationView(
-    (view) => view?.taskLabels[props.taskId]?.labels,
-    Object.is,
-  );
-  const toggleLabel = useMutation({
-    mutationKey: organizationKeys.workflow("toggle-label"),
-    mutationFn: async (input: {
-      readonly label: LabelDefinition;
-      readonly attached: boolean;
-    }) => {
-      if (organization === null) return;
-      await organization.command({
-        kind: "labels",
-        taskId: props.taskId,
-        operations: [
-          input.attached
-            ? {
-                operation: "remove",
-                ownerId: input.label.ownerId,
-                labelId: input.label.labelId,
-              }
-            : { operation: "attach", labelId: input.label.labelId },
-        ],
-      });
-    },
-  });
-  const userId = organization?.userId ?? null;
-  const own = (catalog ?? []).filter(
-    (label) => label.kind === "custom" && label.ownerId === userId,
-  );
-  // The labels window's rule: the task's own editors, or on a tab the cloud
-  // listing the task's labels, which it does only for a task the person may
-  // change.
-  const labelsEditable =
-    props.canEditOrganization &&
-    applied !== undefined &&
-    (props.canEdit || (props.poolLabelFallback && servedByCloud));
-  const attached = (label: LabelDefinition): boolean =>
-    (applied ?? []).some(
-      (entry) =>
-        entry.ownerId === label.ownerId && entry.labelId === label.labelId,
-    );
+  const [open, setOpen] = useState(false);
+  const triggerRef = useRef<HTMLDivElement>(null);
+  const panelHandle = useRef<TaskLabelsPanelHandle>(null);
+  const {
+    ref: contentRef,
+    className: wideClassName,
+    onFocusOutside,
+  } = useWideSubmenu();
+  // Escape steps back one level: from the panel to its row in the menu.
+  const exit = (): void => {
+    setOpen(false);
+    triggerRef.current?.focus();
+  };
   return (
-    <Sub>
-      <SubTrigger>
+    <Sub open={open} onOpenChange={setOpen}>
+      <SubTrigger ref={triggerRef}>
         <Tag />
         Labels
       </SubTrigger>
-      <SubContent {...wideSubmenu}>
-        <FactoryLabelItem
-          taskId={props.taskId}
-          canEdit={props.canEdit}
-          rightsUnknown={props.rightsUnknown}
-          dropdown={props.dropdown}
+      <SubContent
+        ref={contentRef}
+        className={cn(wideClassName, "min-w-56 max-w-xs")}
+        onFocusOutside={(event) => {
+          onFocusOutside(event);
+          // While a label is being edited, the menu beside the panel never
+          // takes the keyboard: Radix focuses each of its rows the pointer
+          // rests on, so typing would land in the menu and Enter would run
+          // that row. The panel stays open and focus goes straight back to
+          // where it was in the panel, or to the name field.
+          const panel = contentRef.current;
+          const editor =
+            panel?.querySelector("[data-labels-panel-editor]") ?? null;
+          if (panel === null || editor === null) return;
+          event.preventDefault();
+          const left = event.detail.originalEvent.relatedTarget;
+          const back =
+            left instanceof HTMLElement && panel.contains(left)
+              ? left
+              : editor.querySelector<HTMLElement>("[data-labels-panel-home]");
+          back?.focus({ preventScroll: true });
+        }}
+        onPointerEnter={(event) => {
+          // Radix gives focus to each menu row the pointer crosses, the
+          // "Labels" row included: back in the panel, its field takes it.
+          if (!event.currentTarget.contains(document.activeElement))
+            event.currentTarget
+              .querySelector<HTMLElement>("[data-labels-panel-home]")
+              ?.focus({ preventScroll: true });
+        }}
+        onEscapeKeyDown={(event) => {
+          // Never the whole menu at once. Inside the panel, the panel steps
+          // back itself; from the menu beside it, it is asked to.
+          event.preventDefault();
+          const inside =
+            event.target instanceof Node &&
+            contentRef.current?.contains(event.target) === true;
+          if (!inside) panelHandle.current?.escape();
+        }}
+        onFocus={(event) => {
+          // The submenu itself takes focus as the keyboard opens it, and as a
+          // pointer leaves the Factory row; a key there would reach the
+          // menu's own typeahead. Default-prevented, Radix does not go on to
+          // hand that focus to the panel's first menu item (Factory).
+          if (event.target !== event.currentTarget) return;
+          event.preventDefault();
+          event.currentTarget
+            .querySelector<HTMLElement>("[data-labels-panel-home]")
+            ?.focus({ preventScroll: true });
+        }}
+      >
+        <TaskLabelsPanel
+          target={props}
+          surface={{ kind: "menu", dropdown: props.dropdown }}
+          autoFocusSearch
+          onExit={exit}
+          handleRef={panelHandle}
         />
-        <Separator />
-        {own.map((label) => (
-          <CheckboxItem
-            key={label.labelId}
-            checked={attached(label)}
-            disabled={!labelsEditable || toggleLabel.isPending}
-            onSelect={(event) => {
-              event.preventDefault();
-            }}
-            onCheckedChange={() => {
-              if (!labelsEditable || toggleLabel.isPending) return;
-              toggleLabel.mutate({ label, attached: attached(label) });
-            }}
-          >
-            <OrganizationDot color={label.color} />
-            <span className="max-w-48 truncate">{label.name}</span>
-          </CheckboxItem>
-        ))}
-        {own.length > 0 ? <Separator /> : null}
-        <Item
-          disabled={!props.canEditOrganization}
-          onSelect={() =>
-            organization?.openDialog({
-              kind: "labels",
-              taskId: props.taskId,
-              canEdit: props.canEdit,
-              poolFallback: props.poolLabelFallback,
-            })
-          }
-        >
-          <Pencil />
-          Manage labels…
-        </Item>
       </SubContent>
     </Sub>
+  );
+}
+
+/** A phone has no room beside its menu: Labels opens a sheet instead. */
+function TaskLabelsSheetItem(props: TaskLabelsSubmenuProps): ReactNode {
+  const Item = props.dropdown ? DropdownMenuItem : ContextMenuItem;
+  const organization = useOrganization();
+  return (
+    <Item
+      onSelect={() =>
+        organization?.openDialog({
+          kind: "task-labels-sheet",
+          taskId: props.taskId,
+          title: props.title,
+          // Only a tab's menu has the pool fallback, and a tab's rights can
+          // still be on their way: the sheet reads them itself.
+          rights: props.poolLabelFallback
+            ? { kind: "tab" }
+            : { kind: "row", canEdit: props.canEdit },
+        })
+      }
+    >
+      <Tag />
+      Labels
+      <ChevronRight className="ml-auto" />
+    </Item>
   );
 }

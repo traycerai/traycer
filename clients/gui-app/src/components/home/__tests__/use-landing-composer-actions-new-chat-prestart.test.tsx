@@ -27,7 +27,12 @@ import {
 import { act, cleanup, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { HostTransportFailureError } from "@traycer-clients/shared/host-transport/host-messenger";
-import { closeAllNewChatPrestarts } from "@/lib/epics/new-chat-prestart";
+import { buildChatRunSettings } from "@/lib/composer/chat-run-settings";
+import {
+  NEW_TASK_PRESTART_TARGET,
+  closeAllNewChatPrestarts,
+  takeNewChatLaunchIds,
+} from "@/lib/epics/new-chat-prestart";
 import { draftRuntimeRegistry } from "@/stores/home/draft-runtime-registry";
 import { useInitialChatHandoffStore } from "@/stores/epics/initial-chat-handoff-store";
 import { useLandingDraftStore } from "@/stores/home/landing-draft-store";
@@ -105,6 +110,31 @@ describe("the Start page's early agent through Send", () => {
         permissionMode: "supervised",
       },
     });
+  });
+
+  it("takes matching stream ids without committing the landing composer again", () => {
+    const { harness, session, toolbarStore } = startPrestartedDraft();
+    const before = harness.composerCommits();
+
+    act(() => {
+      const ids = takeNewChatLaunchIds(DRAFT_ID, TEST_HOST_ID, {
+        target: NEW_TASK_PRESTART_TARGET,
+        settings: buildChatRunSettings(toolbarStore.getState()),
+        workspaceMode: session.params.workspaceMode,
+        worktreeIntent: null,
+        workspaceFolders: [],
+      });
+      expect(ids.epicId).toBe(session.params.epicId);
+      expect(ids.chatId).toBe(session.params.chatId);
+    });
+
+    expect(harness.composerCommits()).toBe(before);
+    expect(session.closed).toBe(false);
+    act(() => {
+      closeAllNewChatPrestarts();
+    });
+    expect(session.closed).toBe(true);
+    expect(prestartHost.pins.held).toBe(0);
   });
 
   it("starts a draft in folders with no worktree intent on one Local row per folder, primary first, and its create still carries none", async () => {

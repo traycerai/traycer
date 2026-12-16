@@ -34,7 +34,6 @@ function cardTimeUnder(segment: MessageSegment): string | null {
     courierThreadMarks(rowsEndingOn(segment), {
       now: AT,
       unseen: null,
-      endCards: new Set(),
       greetedAt: null,
       group: false,
       viewerUserId: null,
@@ -105,7 +104,6 @@ const DAY = 24 * 60 * MINUTE;
 const CONTEXT: CourierMarksContext = {
   now: new Date(2026, 5, 10, 0, 0, 0, 0).getTime(),
   unseen: null,
-  endCards: new Set(),
   greetedAt: START,
   group: false,
   viewerUserId: null,

@@ -32,6 +32,26 @@ import {
 
 type Fact = readonly [label: string, value: string | null];
 
+/** The label and value grid of a details card; a fact without a value is left out. */
+export function HostInfoFacts(props: {
+  readonly facts: readonly Fact[];
+}): ReactNode {
+  return (
+    <dl className="grid grid-cols-[fit-content(52%)_minmax(0,1fr)] gap-x-2.5 gap-y-2 border-t pt-2 text-ui-xs">
+      {props.facts.map(([label, value]) =>
+        value ? (
+          <Fragment key={label}>
+            <dt className="text-muted-foreground">{label}</dt>
+            <dd className="text-end font-medium wrap-anywhere tabular-nums">
+              {value}
+            </dd>
+          </Fragment>
+        ) : null,
+      )}
+    </dl>
+  );
+}
+
 function platformLabel(platform: string | null): string | null {
   const os = formatPlatform(platform);
   const arch = formatArchitecture(platform);
@@ -157,7 +177,7 @@ function actionHint(choice: HostChoice): string | null {
   )
     return choice.info.stageWakeHint ?? choice.consequence;
   if (!choice.wakeLabel || !choice.info) return choice.consequence;
-  return choice.info.mode === "wake" || choice.info.mode === "fork"
+  return choice.info.mode === "wake" || choice.info.mode === "transfer"
     ? "Selecting this sandbox wakes it."
     : "Switching to this sandbox wakes it.";
 }
@@ -225,18 +245,7 @@ export function HostChoiceInfoContent(props: {
         {glyph}
         {hostNameFromLabel(choice.name, choice.hostId)}
       </h2>
-      <dl className="grid grid-cols-[fit-content(52%)_minmax(0,1fr)] gap-x-2.5 gap-y-2 border-t pt-2 text-ui-xs">
-        {facts.map(([label, value]) =>
-          value ? (
-            <Fragment key={label}>
-              <dt className="text-muted-foreground">{label}</dt>
-              <dd className="text-end font-medium wrap-anywhere tabular-nums">
-                {value}
-              </dd>
-            </Fragment>
-          ) : null,
-        )}
-      </dl>
+      <HostInfoFacts facts={facts} />
       {notes ? (
         <p className="mt-2 text-ui-xs wrap-anywhere text-muted-foreground">
           {notes}

@@ -96,6 +96,29 @@ function registryItem(displayName: string | null): HostListItem {
   };
 }
 
+it("lists this computer first and the others by name even when the last one serves", () => {
+  const rows = buildHostScopeOptions({
+    leases: [],
+    authorityAttached: false,
+    directory: [],
+    registry: [
+      { ...registryItem("Studio"), hostId: "serving" },
+      { ...registryItem("Workstation"), hostId: "local" },
+      { ...registryItem("Laptop"), hostId: "other" },
+    ],
+    localHostId: "local",
+    activeHostId: "serving",
+    localService: undefined,
+    localPlatform: null,
+    hasLiveSession: (hostId) => hostId === "serving",
+    localHostSettingUp: false,
+    localHostTerminalRunNote: null,
+    sandboxes: null,
+    nowMs: 0,
+  });
+  expect(rows.map((row) => row.hostId)).toEqual(["local", "other", "serving"]);
+});
+
 describe("buildHostScopeOptions connectable", () => {
   it("marks an available entry with a URL connectable", () => {
     expect(connectableFor(entry({}))).toBe(true);
@@ -334,11 +357,8 @@ describe("resolveScopedHost", () => {
     ).toEqual({ hostId: null, vanishedHostId: null });
   });
 
-  it("never silently retargets a failed pick at the active host", () => {
-    // The whole reason this resolution exists: a pick that cannot be honoured
-    // resolves to NOTHING. Falling through to the active host would aim an
-    // administration surface — and any destructive dialog on it — at a machine
-    // the user never chose.
+  it("leaves a failed pick unresolved even when a computer serves the app", () => {
+    // Falling back could direct a destructive action to a computer the user never chose.
     for (const listsFailed of [true, false]) {
       expect(
         resolve({
@@ -351,7 +371,7 @@ describe("resolveScopedHost", () => {
     }
   });
 
-  it("follows the active host when nothing was pinned", () => {
+  it("follows the serving computer when nothing is pinned", () => {
     expect(
       resolve({
         hosts: [ACTIVE, PINNED],
@@ -362,7 +382,7 @@ describe("resolveScopedHost", () => {
     ).toEqual({ hostId: ACTIVE.hostId, vanishedHostId: null });
   });
 
-  describe("with nothing pinned and the active host's row missing", () => {
+  describe("when nothing is pinned and the serving computer is missing from the list", () => {
     const OTHER = hostScopeOptionFixture({ hostId: "host-other" });
 
     function following(input: {

@@ -194,6 +194,202 @@ test("a long staged label truncates beside the gear, which stays inside the row"
   await expect(page.getByRole("tooltip")).toHaveText(label);
 });
 
+test("every row of the composer's picker starts on one icon column and one text column", async ({
+  page,
+}) => {
+  await page.setViewportSize(VIEWPORT);
+  await page.goto(fixture("host-picker-composer-footer"));
+  await page.getByRole("button", { name: /^Host: Pro/ }).click();
+  const popup = page.getByTestId("settings-host-switcher-list");
+  await expect(popup).toBeVisible();
+  // The popup scales in, and a row measured mid-scale is off its column.
+  await popup.evaluate((element) =>
+    Promise.all(element.getAnimations().map((animation) => animation.finished)),
+  );
+
+  const rows = [
+    popup.getByRole("option").first(),
+    popup.getByRole("button", { name: "Browse all hosts" }),
+    popup.getByTestId("host-switcher-new-sandbox-team:acme"),
+    popup.getByTestId("host-switcher-manage-sandboxes"),
+  ];
+  const columns = await Promise.all(
+    rows.map((row) =>
+      row.evaluate((element) => {
+        const icon = element.querySelector("svg");
+        if (icon === null) throw new Error("a picker row has no icon");
+        const walker = element.ownerDocument.createTreeWalker(
+          element,
+          NodeFilter.SHOW_TEXT,
+        );
+        const text = walker.nextNode();
+        if (text === null) throw new Error("a picker row has no text");
+        const range = element.ownerDocument.createRange();
+        range.selectNodeContents(text);
+        return {
+          icon: Math.round(icon.getBoundingClientRect().left),
+          text: Math.round(range.getBoundingClientRect().left),
+        };
+      }),
+    ),
+  );
+  expect(columns).toHaveLength(4);
+  for (const column of columns) expect(column).toEqual(columns[0]);
+
+  const edges = await popup.evaluate((element) => ({
+    heading: Math.round(
+      element.querySelector("h3")?.getBoundingClientRect().left ?? -1,
+    ),
+    configuration: Math.round(
+      element
+        .querySelector('[aria-label="Sandbox configuration"]')
+        ?.getBoundingClientRect().left ?? -2,
+    ),
+  }));
+  const connect = await popup
+    .getByRole("button", { name: "Connect a computer" })
+    .boundingBox();
+  if (connect === null) throw new Error("Connect a computer did not lay out");
+  expect(Math.abs(connect.x - columns[0].icon)).toBeLessThanOrEqual(1);
+  // A glyph is centred in its box, so its edge may land on the half pixel.
+  expect(Math.abs(edges.heading - columns[0].icon)).toBeLessThanOrEqual(1);
+  expect(Math.abs(edges.configuration - columns[0].icon)).toBeLessThanOrEqual(
+    1,
+  );
+});
+
+test("the new-sandbox offer is one line and its terms open from the info button", async ({
+  page,
+}) => {
+  await page.setViewportSize(VIEWPORT);
+  await page.goto(fixture("host-picker-composer-footer"));
+  await page.getByRole("button", { name: /^Host: Pro/ }).click();
+  const popup = page.getByTestId("settings-host-switcher-list");
+  const offer = popup.getByTestId("host-switcher-new-sandbox-team:acme");
+  const host = popup.getByRole("option").first();
+  const rowHeights = await popup.evaluate((element) => {
+    const offerRow = element.querySelector<HTMLElement>(
+      '[data-testid="host-switcher-new-sandbox-team:acme"]',
+    );
+    const hostRow = element.querySelector<HTMLElement>('[role="option"]');
+    if (offerRow === null || hostRow === null)
+      throw new Error("the picker rows did not lay out");
+    return {
+      offer: offerRow.getBoundingClientRect().height,
+      host: hostRow.getBoundingClientRect().height,
+    };
+  });
+  expect(Math.abs(rowHeights.offer - rowHeights.host)).toBeLessThanOrEqual(1);
+
+  await expect(offer).toContainText("uses Acme's credits");
+
+  const terms = page.getByTestId("host-switcher-new-sandbox-terms");
+  const info = popup.getByRole("button", {
+    name: "Details for New Acme sandbox",
+  });
+  await expect(terms).toHaveCount(0);
+  await info.hover();
+  await expect(terms).toBeVisible();
+  await expect(terms.getByRole("term")).toHaveText([
+    "System",
+    "Size",
+    "While awake",
+    "Paid from",
+  ]);
+  await expect(terms.getByRole("definition")).toHaveText([
+    "Linux",
+    "2 vCPU · 4 GB, grows to 16 vCPU · 64 GB RAM",
+    "$0.14–$1.44 / hour",
+    "Acme's credits",
+  ]);
+  await expect(terms).toBeInViewport({ ratio: 1 });
+  await host.hover();
+  await expect(terms).toHaveCount(0);
+
+  // Focus stays in the search field: Escape closes the hovered card only.
+  const search = popup.getByPlaceholder("Search computers and sandboxes");
+  await expect(search).toBeFocused();
+  await info.hover();
+  await expect(terms).toBeVisible();
+  await page.keyboard.press("Escape");
+  await expect(terms).toHaveCount(0);
+  await expect(popup).toBeVisible();
+  await expect(search).toBeFocused();
+
+  // A host's card and this one are never open together.
+  await host.hover();
+  await page.keyboard.press("ArrowDown");
+  await page.keyboard.press("ArrowRight");
+  const hostCard = page.locator('[data-slot="host-choice-card"]');
+  await expect(hostCard).toBeVisible();
+  await info.hover();
+  await expect(terms).toBeVisible();
+  await expect(hostCard).toHaveCount(0);
+  await page.keyboard.press("Escape");
+  await expect(terms).toHaveCount(0);
+  await expect(popup).toBeVisible();
+
+  // A press on a hovered card keeps it; leaving no longer closes it.
+  await host.hover();
+  await info.hover();
+  await expect(terms).toBeVisible();
+  await info.click();
+  await expect(terms).toBeVisible();
+  await host.hover();
+  await expect(terms).toBeVisible();
+  await page.keyboard.press("Escape");
+  await expect(terms).toHaveCount(0);
+  await expect(popup).toBeVisible();
+
+  // The other order: a pinned card gives way to a host's hovered card, and
+  // focus it held comes back into the picker.
+  await info.click();
+  await expect(terms).toBeVisible();
+  await terms.click();
+  await popup.getByRole("option", { name: /^Air/ }).hover();
+  await popup.getByRole("button", { name: "Details for Air" }).hover();
+  await expect(hostCard).toBeVisible();
+  await expect(terms).toHaveCount(0);
+  await expect(info).toBeFocused();
+});
+
+test("a short window keeps every filter on one line and more than one host in view", async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 1000, height: 340 });
+  await page.goto(`${fixture("host-switcher-picker-viewport")}?many=1`);
+  await page.getByRole("button", { name: /Settings host: Air/ }).click();
+  await page.getByRole("button", { name: "Browse all hosts" }).click();
+
+  const filters = page.getByRole("group", { name: "Filter by type" });
+  const chips = await filters
+    .getByRole("button")
+    .evaluateAll((buttons) =>
+      buttons.map((button) => button.getBoundingClientRect().top),
+    );
+  expect(chips).toHaveLength(5);
+  expect(new Set(chips).size).toBe(1);
+  await expect(
+    filters.getByRole("button", { name: "Agent sandboxes" }),
+  ).toBeInViewport({ ratio: 1 });
+  await expect(page.getByText("280 hosts")).toBeInViewport({ ratio: 1 });
+
+  const hostList = page.getByRole("listbox", { name: "Hosts" });
+  const rows = hostList.getByRole("option");
+  await expect(rows.nth(0)).toBeInViewport({ ratio: 1 });
+  await expect(rows.nth(1)).toBeInViewport({ ratio: 1 });
+  const listBox = await hostList.boundingBox();
+  const secondRow = await rows.nth(1).boundingBox();
+  if (listBox === null || secondRow === null)
+    throw new Error("the host list did not lay out");
+  expect(secondRow.y + secondRow.height).toBeLessThanOrEqual(
+    listBox.y + listBox.height,
+  );
+  await expect(page.getByTestId("settings-host-switcher-add")).toBeInViewport({
+    ratio: 1,
+  });
+});
+
 test("a narrow viewport keeps the long host list bounded and its footer reachable", async ({
   page,
 }) => {

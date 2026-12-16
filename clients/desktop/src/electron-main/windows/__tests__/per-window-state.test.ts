@@ -598,6 +598,7 @@ describe("PerWindowState + EpicWindowOwnership persistence", () => {
           admissionId,
           id,
           source,
+          "settled-file",
         );
       if (lane === "committed") expect(await retire()).toBe(false);
       signal.throwIfAborted();
@@ -771,6 +772,7 @@ describe("PerWindowState + EpicWindowOwnership persistence", () => {
           cold.accounts.current().admissionId,
           pendingId,
           { draftId: draft.id, windowId, ownershipEpoch, clearRevision: 0 },
+          "settled-file",
         );
       expect(cold.sends.retiredState(draft.id)).toBe("retired");
       expect(check(owner, epoch)).toBe(epoch === null);
@@ -883,6 +885,7 @@ describe("PerWindowState + EpicWindowOwnership persistence", () => {
           state.accounts.current().admissionId,
           pendingId,
           source,
+          "settled-file",
         ),
     };
   }
@@ -1690,6 +1693,191 @@ describe("PerWindowState + EpicWindowOwnership persistence", () => {
     });
   });
 
+  it("keeps an older v2 layout aligned with open tasks after a split side closes", async () => {
+    const filePath = join(tempDir, "saved-tabs.json");
+    const store = new DesktopStateStore({ filePath, logger });
+    await store.load();
+    const perWindowState = new PerWindowState(store);
+    const leftTask = { kind: "epic", id: "tab-left" };
+    const closedTask = { kind: "epic", id: "tab-right" };
+    const settings = { kind: "settings", id: "settings" };
+    const history = { kind: "history", id: "history" };
+    const thirdTab = {
+      kind: "tab",
+      id: "tab:epic:tab-third",
+      ref: { kind: "epic", id: "tab-third" },
+    };
+    const originalLayout = {
+      version: 2,
+      items: [
+        {
+          kind: "split",
+          id: "task-split",
+          left: { kind: "tab", ref: leftTask },
+          right: { kind: "tab", ref: closedTask },
+          focusedSide: "right",
+          routeBackingSide: "right",
+          leftRatio: 0.4,
+        },
+        { kind: "tab", id: "tab:settings:settings", ref: settings },
+        { kind: "tab", id: "tab:history:history", ref: history },
+      ] as const,
+      activeItemId: null,
+      systemTabs: {
+        history: {
+          id: "history",
+          kind: "history",
+          name: "History",
+          lastPath: null,
+        },
+        settings: {
+          id: "settings",
+          kind: "settings",
+          name: "Settings",
+          lastPath: "/settings/general",
+        },
+      },
+      activationHistory: [closedTask, leftTask],
+    };
+    const afterThirdOpens = {
+      ...originalLayout,
+      items: [...originalLayout.items, thirdTab],
+    };
+    const afterClose = {
+      ...afterThirdOpens,
+      items: [
+        { kind: "tab", id: "tab:epic:tab-left", ref: leftTask },
+        ...originalLayout.items.slice(1),
+        thirdTab,
+      ],
+      activationHistory: [leftTask],
+    };
+    const expectDurable = async (
+      expectedTabs: readonly string[],
+      layout: unknown,
+      route: string | null,
+    ) => {
+      const live = perWindowState.get("window-a");
+      expect(live.epicTabs.map(({ id }) => id)).toEqual(expectedTabs);
+      expect(live.tabStripLayout).toEqual(layout);
+      expect(live.activeRoute).toBe(route);
+      const reopened = new DesktopStateStore({ filePath, logger });
+      await reopened.load();
+      const saved = reopened.getWindowSnapshots()["window-a"];
+      expect(saved?.epicTabs.map(({ id }) => id)).toEqual(expectedTabs);
+      expect(saved?.tabStripLayout).toEqual(layout);
+      expect(saved?.activeRoute).toBe(route);
+    };
+
+    const opened = await perWindowState.update("window-a", {
+      epicTabs: [
+        { id: "tab-left", epicId: "epic-left", name: "Left task" },
+        { id: "tab-right", epicId: "epic-right", name: "Right task" },
+      ],
+      activeTabId: "tab-right",
+      tabStripLayout: originalLayout,
+      activeRoute: "/epics/epic-right/tab-right?view=activity",
+    });
+    expect(opened.revision).toBe(1);
+    await expectDurable(
+      ["tab-left", "tab-right"],
+      originalLayout,
+      "/epics/epic-right/tab-right?view=activity",
+    );
+
+    const thirdOpened = await perWindowState.update("window-a", {
+      epicTabs: [
+        { id: "tab-left", epicId: "epic-left", name: "Left task" },
+        { id: "tab-right", epicId: "epic-right", name: "Right task" },
+        { id: "tab-third", epicId: "epic-third", name: "Third task" },
+      ],
+      activeTabId: "tab-third",
+    });
+    expect(thirdOpened.revision).toBe(2);
+    await expectDurable(
+      ["tab-left", "tab-right", "tab-third"],
+      afterThirdOpens,
+      "/epics/epic-right/tab-right?view=activity",
+    );
+
+    const closed = await perWindowState.update("window-a", {
+      epicTabs: [
+        { id: "tab-left", epicId: "epic-left", name: "Left task" },
+        { id: "tab-third", epicId: "epic-third", name: "Third task" },
+      ],
+      activeTabId: "tab-left",
+    });
+    expect(closed.revision).toBe(3);
+    await expectDurable(["tab-left", "tab-third"], afterClose, null);
+
+    const staleLayout = await perWindowState.update("window-a", {
+      tabStripLayout: originalLayout,
+      activeRoute: "/epics/epic-right/tab-right?view=activity",
+    });
+    expect(staleLayout.revision).toBe(3);
+    await expectDurable(["tab-left", "tab-third"], afterClose, null);
+  });
+
+  it("keeps the remaining flat tab selected after a late layout for a closed tab", async () => {
+    const filePath = join(tempDir, "flat-tab-close.json");
+    const store = new DesktopStateStore({ filePath, logger });
+    await store.load();
+    const perWindowState = new PerWindowState(store);
+    const tabA = { kind: "epic", id: "a" };
+    const tabB = { kind: "epic", id: "b" };
+    const itemA = { kind: "tab", id: "tab:epic:a", ref: tabA };
+    const itemB = { kind: "tab", id: "tab:epic:b", ref: tabB };
+    const originalLayout = {
+      version: 2,
+      items: [itemA, itemB],
+      activeItemId: "tab:epic:b",
+      systemTabs: { history: null, settings: null },
+      activationHistory: [tabB, tabA],
+    };
+    const layoutWithASelected = {
+      ...originalLayout,
+      items: [itemA],
+      activeItemId: "tab:epic:a",
+      activationHistory: [tabA],
+    };
+    const staleRoute = "/epics/epic-b/b?view=activity";
+    const expectActiveA = async () => {
+      expect(perWindowState.get("window-a")).toMatchObject({
+        epicTabs: [{ id: "a" }],
+        tabStripLayout: layoutWithASelected,
+        activeRoute: null,
+      });
+      const reloaded = new DesktopStateStore({ filePath, logger });
+      await reloaded.load();
+      expect(reloaded.getWindowSnapshots()["window-a"]).toMatchObject({
+        epicTabs: [{ id: "a" }],
+        tabStripLayout: layoutWithASelected,
+        activeRoute: null,
+      });
+    };
+
+    await perWindowState.update("window-a", {
+      epicTabs: [
+        { id: "a", epicId: "epic-a", name: "A" },
+        { id: "b", epicId: "epic-b", name: "B" },
+      ],
+      activeTabId: "b",
+      activeRoute: staleRoute,
+      tabStripLayout: originalLayout,
+    });
+    await perWindowState.update("window-a", {
+      epicTabs: [{ id: "a", epicId: "epic-a", name: "A" }],
+      activeTabId: "a",
+    });
+    await expectActiveA();
+
+    await perWindowState.update("window-a", {
+      tabStripLayout: originalLayout,
+      activeRoute: staleRoute,
+    });
+    await expectActiveA();
+  });
+
   it("propagates one failed durable update and recovers the following revision", async () => {
     const filePath = join(tempDir, "durable-retry.json");
     const store = new DesktopStateStore({ filePath, logger });
@@ -2132,6 +2320,20 @@ describe("PerWindowState + EpicWindowOwnership persistence", () => {
       canvasByTabId: { "tab-dup": { layout: "right" } },
       landingDrafts: [],
       activeLandingDraftId: null,
+      tabStripLayout: {
+        version: 2,
+        items: [
+          {
+            kind: "tab",
+            id: "tab:epic:tab-dup",
+            ref: { kind: "epic", id: "tab-dup" },
+          },
+        ],
+        activeItemId: "tab:epic:tab-dup",
+        systemTabs: { history: null, settings: null },
+        activationHistory: [{ kind: "epic", id: "tab-dup" }],
+      },
+      activeRoute: "/epics/epic-a/tab-dup?view=activity",
     });
 
     const result = store.reconcileRestoredWindows({
@@ -2151,6 +2353,14 @@ describe("PerWindowState + EpicWindowOwnership persistence", () => {
       canvasByTabId: {},
       landingDrafts: [],
       activeLandingDraftId: null,
+      tabStripLayout: {
+        version: 2,
+        items: [],
+        activeItemId: null,
+        systemTabs: { history: null, settings: null },
+        activationHistory: [],
+      },
+      activeRoute: null,
     });
     expect(ownership.snapshot()).toEqual([
       { tabId: "tab-dup", epicId: "epic-a", windowId: "window-a" },

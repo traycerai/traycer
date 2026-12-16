@@ -154,7 +154,6 @@ function PdfDocument(props: PdfPreviewProps): ReactNode {
     // still false after an await - cleanup flips it from outside this
     // closure.
     const isCancelled = (): boolean => cancelled;
-    let binding: ViewerBinding | null = null;
     let loadingTask: PDFDocumentLoadingTask | null = null;
     let resizeObserver: ResizeObserver | null = null;
 
@@ -171,10 +170,7 @@ function PdfDocument(props: PdfPreviewProps): ReactNode {
       // silently (see `pdf-asset-urls.ts`).
       loadingTask = getDocument({ data: bytes, ...pdfDataFileUrls() });
       const pdfDocument = await loadingTask.promise;
-      if (isCancelled()) {
-        void pdfDocument.destroy();
-        return;
-      }
+      if (isCancelled()) return;
 
       const eventBus = new EventBus();
       const linkService = new PDFLinkService({
@@ -251,8 +247,12 @@ function PdfDocument(props: PdfPreviewProps): ReactNode {
       // `setDocument`, and an outline fetch that lost that race left every
       // handler no-op'ing against a null binding - a page or search typed in
       // that window was silently dropped.
-      binding = { viewer, eventBus, linkService, document: pdfDocument };
-      bindingRef.current = binding;
+      bindingRef.current = {
+        viewer,
+        eventBus,
+        linkService,
+        document: pdfDocument,
+      };
 
       // Keep the automatic fit in force across container resizes (tile
       // resize, outline pane toggle, first layout after a zero-width
@@ -266,8 +266,7 @@ function PdfDocument(props: PdfPreviewProps): ReactNode {
       resizeObserver.observe(container);
 
       // pdf.js types promise an array, but a document without an outline
-      // resolves `null` at runtime. Cancellation past this point is the
-      // cleanup's business - `binding` is set, so it destroys the document.
+      // resolves `null` at runtime.
       const outlineItems: readonly PdfOutlineEntry[] | null = await pdfDocument
         .getOutline()
         .catch((): null => null);
@@ -287,14 +286,8 @@ function PdfDocument(props: PdfPreviewProps): ReactNode {
       cancelled = true;
       bindingRef.current = null;
       resizeObserver?.disconnect();
-      if (binding !== null) {
-        // Destroying the document tears down the viewer's render loop; the
-        // container's DOM goes with this component's unmount. (5.x types
-        // no longer accept `setDocument(null)` as an explicit detach.)
-        void binding.document.destroy();
-      } else {
-        void loadingTask?.destroy();
-      }
+      // The loading task owns the worker even after its document resolves.
+      void loadingTask?.destroy();
     };
   }, [props.url]);
 

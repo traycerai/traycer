@@ -345,8 +345,13 @@ export function transcriptMessageFoldFactsEqual(
  * part of every stored row's order key, so rows a version-2 state produced
  * would sort against this build's rows by a stale pass; the state declines and
  * the store re-folds.
+ *
+ * 4: rederive row body digests and byte lengths after block defaults changed.
+ * Bump this version and refresh row-body-digest-frozen.test.ts whenever
+ * decoding or projecting stored records changes a persisted row, including
+ * its body digest or the byte lengths used to serve it.
  */
-export const TRANSCRIPT_FOLD_STATE_VERSION = 3;
+export const TRANSCRIPT_FOLD_STATE_VERSION = 4;
 
 /**
  * Where the record walk the increment re-runs starts.

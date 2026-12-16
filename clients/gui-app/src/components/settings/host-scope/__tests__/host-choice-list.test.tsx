@@ -343,6 +343,7 @@ describe("HostChoiceList", () => {
       immediate: true,
       compactLabel: "Suspended",
       wakeLabel: "Wake · $0.12/h · Acme",
+      wakeCue: "Wake",
       detail: "Acme · Sandbox · Suspended",
       consequence:
         "Wakes on selection · $0.12 an hour while awake · uses Acme's credits",
@@ -386,7 +387,7 @@ describe("HostChoiceList", () => {
       row("paid").querySelectorAll('[data-slot="host-choice-cue"]'),
     ).toHaveLength(1);
     expect(row("paid").querySelector("[data-host-wake]")?.textContent).toBe(
-      "Wake · $0.12/h · Acme",
+      "Wake",
     );
     expect(
       screen.getByRole("option", {

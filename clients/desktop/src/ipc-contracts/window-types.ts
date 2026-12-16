@@ -216,9 +216,6 @@ export interface PerWindowSnapshot {
   /** Main's shared route while an account draft route is mounted. */
   readonly neutralActiveRoute?: string | null;
   /** Opaque renderer-owned JSON for the version-2 tab strip. */
-  readonly organizationLayoutRevision?: number;
-  /** An account-authority notice reconciles just the organization fields. */
-  readonly organizationLayoutOnly?: boolean;
   readonly tabStripLayout?: JsonValue | null;
   /** Last accepted app-relative route, paired atomically with tabStripLayout. */
   readonly activeRoute?: string | null;
@@ -233,7 +230,6 @@ export interface PerWindowStatePatch {
   readonly landingDraftEdits?: readonly LandingDraftProjectionEdit<PerWindowLandingDraft>[];
   readonly landingDrafts?: readonly PerWindowLandingDraft[];
   readonly activeLandingDraftId?: string | null;
-  readonly organizationLayoutRevision?: number;
   readonly tabStripLayout?: JsonValue | null;
   readonly activeRoute?: string | null;
 }

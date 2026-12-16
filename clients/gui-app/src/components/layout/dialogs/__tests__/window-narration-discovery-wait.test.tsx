@@ -69,7 +69,7 @@ vi.mock("@/hooks/host/use-host-provisioning-progress", () => ({
 }));
 
 // The narrator's previous-account read resolves a requester for the window's
-// host; one with no active host never reaches a ready state, so that read
+// host; one with no serving computer never reaches a ready state, so that read
 // stays idle and these cases see only the discovery wait.
 const NEVER_READY_HOST_CLIENT = vi.hoisted(() => ({
   createRequesterForHostId: () => ({
@@ -248,7 +248,6 @@ const READY_CONTROLLER: HostReadinessController = {
 function applySnapshot(overrides: Partial<SelectionKernelSnapshot>): void {
   const snapshot: SelectionKernelSnapshot = {
     attached: true,
-    preferredHostId: null,
     targetHostId: null,
     effectiveHostId: null,
     servingPeer: null,

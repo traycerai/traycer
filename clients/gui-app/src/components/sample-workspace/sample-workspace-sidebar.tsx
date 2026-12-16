@@ -183,7 +183,6 @@ export function SampleWorkspaceSidebar(): ReactNode {
           chip={
             <MonogramChip
               tile={sideTabTileOf({
-                appearance: null,
                 title: SAMPLE_TASK_TITLE,
                 titleGenerating: false,
                 fallback: null,

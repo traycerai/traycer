@@ -109,9 +109,15 @@ export interface EpicCanvasSidebarNodeDragData {
    */
   readonly ownerUserId: string | null;
   /**
-   * The row can only be mentioned: a bot or thread row of the task panel,
-   * whose only drop is a message box, where it becomes the chip the box's
-   * @-menu gives for that chat.
+   * A bot or thread row of the task panel: on a message box it becomes the
+   * chip the box's @-menu gives for that chat, and on the canvas it opens the
+   * tile a click on the row opens. `false` for an artifact row.
+   */
+  readonly chatRow: boolean;
+  /**
+   * The row can only be mentioned: a task panel chat row that a click does
+   * not open (set aside, or a bot being moved), whose only drop is a message
+   * box.
    */
   readonly mentionOnly: boolean;
 }
@@ -652,6 +658,7 @@ function readSidebarNodeSource(
     hostId: value.hostId,
     nodeId: value.nodeId,
     ownerUserId: isNonEmptyString(value.ownerUserId) ? value.ownerUserId : null,
+    chatRow: value.chatRow === true,
     mentionOnly: value.mentionOnly === true,
   };
 }

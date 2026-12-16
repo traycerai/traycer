@@ -21,3 +21,15 @@ const REACTION_NAMES: Readonly<Record<CourierReactionEmoji, string>> = {
 export function courierReactionName(emoji: CourierReactionEmoji): string {
   return REACTION_NAMES[emoji];
 }
+
+/**
+ * The reaction left once `emoji` is picked while `current` is the person's:
+ * that one, or none when it is the one they already gave (a second pick takes
+ * it back).
+ */
+export function courierReactionAfterPick(
+  emoji: CourierReactionEmoji,
+  current: CourierReactionEmoji | null,
+): CourierReactionEmoji | null {
+  return emoji === current ? null : emoji;
+}

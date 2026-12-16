@@ -9,7 +9,6 @@ import {
 import {
   AVAILABLE_HOST_ROW_SURFACE_STATE,
   groupHostOptions,
-  hostOptionCanActivate,
   hostOptionKindLabel,
   hostOptionPickerGroup,
   hostOptionStatusWord,
@@ -266,25 +265,6 @@ describe("sandbox grouping predicates", () => {
     expect(hostOptionPickerGroup(unanswered, true, null)).toBe("sandbox");
   });
 
-  it("offers Activate for exactly the rows a picker offers", () => {
-    const pod = hostScopeOptionFixture({
-      hostId: "a",
-      kind: "sandbox",
-      sandbox: {
-        state: "awake",
-        frozen: false,
-        summary: sandboxSummaryFixture({ hostId: "a", kind: "automation" }),
-        ownerKind: "unknown",
-        teamOwned: false,
-      },
-    });
-    expect(hostOptionCanActivate(personal)).toBe(true);
-    expect(hostOptionCanActivate(normal)).toBe(true);
-    expect(hostOptionCanActivate(pod)).toBe(false);
-    expect(hostOptionCanActivate(burst)).toBe(false);
-    expect(hostOptionCanActivate(unanswered)).toBe(false);
-  });
-
   it("keeps the list's own order inside each group and never drops the row a surface points at", () => {
     const groups = groupHostOptions(
       [normal, burst, personal, unanswered],
@@ -380,7 +360,7 @@ describe("sleeping sandbox picks", () => {
     expect(pickableHostOptions([pod], null)).toEqual([]);
   });
 
-  it("hides the Automations pod from every picker and the host list, and never activates it", () => {
+  it("hides the Automations pod from every picker and the host list", () => {
     for (const state of ["awake", "released"] as const) {
       const pod = sandboxOption({
         state,
@@ -391,7 +371,6 @@ describe("sleeping sandbox picks", () => {
       expect(hostOptionPickerGroup(pod, false, null)).toBe("hidden");
       expect(hostOptionPickerGroup(pod, false, { userId: "u" })).toBe("hidden");
       expect(hostOptionPickerGroup(pod, true, null)).toBe("hidden");
-      expect(hostOptionCanActivate(pod)).toBe(false);
       expect(groupHostOptions([pod], false, null, null).sandboxes).toEqual([]);
       expect(groupHostOptions([pod], true, null, null).sandboxes).toEqual([]);
     }

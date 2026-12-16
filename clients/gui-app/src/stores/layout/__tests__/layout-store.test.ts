@@ -537,14 +537,18 @@ describe("useLayoutStore", () => {
             : [entry],
       );
 
-      await rehydrateFrom({
-        basePreset: "default",
-        overrides: {
-          railSkills: { shown: "hidden" },
-          railArtifacts: { shown: "hidden" },
+      writeLayoutRecordAtVersion(
+        {
+          basePreset: "default",
+          overrides: {
+            railSkills: { shown: "hidden" },
+            railArtifacts: { shown: "hidden" },
+          },
+          arrangement: { ...DEFAULT_ARRANGEMENT, rail: storedRail },
         },
-        arrangement: { ...DEFAULT_ARRANGEMENT, rail: storedRail },
-      });
+        11,
+      );
+      await useLayoutStore.persist.rehydrate();
 
       const snapshot = getLayoutSnapshot();
       expect(snapshot.arrangement.rail).toEqual(
@@ -1877,7 +1881,7 @@ describe("the defaults that changed for a new install only", () => {
     });
     expect(railStacks(state().arrangement.rail)).toEqual([
       { kind: "stack", id: "stack:railBots+railArtifacts" },
-      { kind: "stack", id: "stack:railTerminals+railBrowsers+railSimulators" },
+      { kind: "stack", id: "stack:railBrowsers+railSimulators" },
       { kind: "stack", id: "stack:railGitDiff+railPullRequests" },
     ]);
     expect(fileTreeShown(state())).toBe("hidden");

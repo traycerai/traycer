@@ -1,4 +1,11 @@
-import { cleanup, render, screen } from "@testing-library/react";
+import { Profiler } from "react";
+import {
+  act,
+  cleanup,
+  render,
+  renderHook,
+  screen,
+} from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { ChatBackupStatusResponse } from "@traycer/protocol/host/epic/chat-backup-status";
 import { __getOpenEpicRegistryForTests } from "@/lib/registries/epic-session-registry";
@@ -10,6 +17,7 @@ import {
   resetAgentActivity,
 } from "@/__tests__/agent-activity-harness";
 import { useEpicChatBackupStatus } from "@/components/epic-canvas/panels/epic-chat-backup-status";
+import { useSampledNow } from "@/lib/relative-time";
 
 const EPIC_ID = "epic-a";
 const MINUTE_MS = 60_000;
@@ -78,9 +86,37 @@ describe("useEpicChatBackupStatus", () => {
 
   afterEach(() => {
     cleanup();
+    vi.useRealTimers();
     __getOpenEpicRegistryForTests().disposeAll();
     resetAgentActivity();
   });
+
+  it.each(["no cloud task", "up-to-date backups"] as const)(
+    "does not redraw on a clock tick with %s",
+    (dormantCase) => {
+      vi.useFakeTimers();
+      if (dormantCase === "no cloud task") {
+        mocks.noCloudTask = true;
+        mocks.data = { chats: [statusRow({ chatId: "chat-local" })] };
+      } else {
+        mocks.data = { chats: [statusRow({ status: "current" })] };
+      }
+      const statusRenders = vi.fn();
+      const clock = renderHook(useSampledNow);
+      render(
+        <Profiler id="backup" onRender={statusRenders}>
+          <EpicBackupStatusIndicator epicId={EPIC_ID} />
+        </Profiler>,
+      );
+      const before = clock.result.current;
+      statusRenders.mockClear();
+      act(() => {
+        vi.advanceTimersByTime(MINUTE_MS);
+      });
+      expect(clock.result.current).not.toBe(before);
+      expect(statusRenders).not.toHaveBeenCalled();
+    },
+  );
 
   it("stays silent on a local-homed epic even while every chat reads behind", () => {
     // On a local home every chat is honestly `behind` forever - there is no
@@ -266,6 +302,24 @@ describe("useEpicChatBackupStatus", () => {
     render(<EpicBackupStatusIndicator epicId={EPIC_ID} />);
 
     expect(screen.getByRole("status").textContent).toBe("Backing up agents");
+  });
+
+  it("refreshes the settling label when a quiet chat crosses the backup threshold", () => {
+    vi.useFakeTimers();
+    const now = Date.now();
+    registerEpicSession([
+      chatProjection("chat-settling", now - 44 * MINUTE_MS),
+    ]);
+    mocks.data = { chats: [statusRow({ chatId: "chat-settling" })] };
+    render(<EpicBackupStatusIndicator epicId={EPIC_ID} />);
+
+    expect(screen.getByRole("status").textContent).toBe("Backing up agents");
+    act(() => {
+      vi.advanceTimersByTime(MINUTE_MS);
+    });
+    expect(screen.getByRole("status").textContent).toContain(
+      "Agent backup behind",
+    );
   });
 
   it("alarms once a behind chat has been idle past the threshold", () => {

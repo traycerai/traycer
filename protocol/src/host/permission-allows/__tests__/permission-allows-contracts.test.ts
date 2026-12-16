@@ -5,13 +5,16 @@ import { RELEASED_FLOOR_METHOD_NAMES } from "@traycer/protocol/host/released-flo
 import {
   PERMISSION_ALLOW_TEXT_MAX_CHARS,
   permissionAllowsListV10,
+  permissionAllowsListV11,
+  permissionAllowsRemoveRuleV10,
   permissionAllowsRemoveV10,
+  projectPermissionAllowsListResponseToV10,
 } from "@traycer/protocol/host/permission-allows/contracts";
 
 /**
- * `permissionAllows.list` / `permissionAllows.remove` are optional
- * capabilities: neither may enter the released floor, which is fail-closed on
- * the method-name union.
+ * `permissionAllows.list` / `permissionAllows.remove` /
+ * `permissionAllows.removeRule` are optional capabilities: none may enter the
+ * released floor, which is fail-closed on the method-name union.
  */
 
 const CHAT_ALLOW = {
@@ -27,33 +30,51 @@ const CHAT_ALLOW = {
   fromAgentChat: false,
 };
 
+const RULE_ALLOW = {
+  kind: "rule" as const,
+  ruleId: "rule-1",
+  repo: "/repos/app",
+  subject: { kind: "command" as const, command: "git push" },
+  allowedAt: "2026-12-14T10:00:00.000Z",
+};
+
 function listResponseWith(subject: unknown) {
-  return permissionAllowsListV10.responseSchema.safeParse({
+  return permissionAllowsListV11.responseSchema.safeParse({
     allows: [{ ...CHAT_ALLOW, subject }],
     complete: true,
   });
 }
 
 describe("permission-allows protocol contracts", () => {
-  it("registers both methods at 1.0, off the released floor, with unsupported degrade", () => {
+  it("registers list at 1.1 over a 1.0 line, and remove and removeRule at 1.0, all off the released floor with unsupported degrade", () => {
     expect(() =>
       validateVersionedRpcRegistry({
         "permissionAllows.list": hostRpcRegistry["permissionAllows.list"],
         "permissionAllows.remove": hostRpcRegistry["permissionAllows.remove"],
+        "permissionAllows.removeRule":
+          hostRpcRegistry["permissionAllows.removeRule"],
       }),
     ).not.toThrow();
 
+    const list = hostRpcRegistry["permissionAllows.list"];
+    expect(list[1].latestMinor).toBe(1);
+    expect(list[1].versions[0].contract).toBe(permissionAllowsListV10);
+    expect(list[1].versions[1].contract).toBe(permissionAllowsListV11);
+
     for (const [method, contract] of [
-      ["permissionAllows.list", permissionAllowsListV10],
+      ["permissionAllows.list", permissionAllowsListV11],
       ["permissionAllows.remove", permissionAllowsRemoveV10],
+      ["permissionAllows.removeRule", permissionAllowsRemoveRuleV10],
     ] as const) {
       expect(RELEASED_FLOOR_METHOD_NAMES).not.toContain(method);
-      const entry = hostRpcRegistry[method];
-      expect(entry.degrade).toEqual({ kind: "unsupported" });
-      expect(entry[1].latestMinor).toBe(0);
-      expect(entry[1].versions[0].contract).toBe(contract);
-      expect(contract.schemaVersion).toEqual({ major: 1, minor: 0 });
+      expect(hostRpcRegistry[method].degrade).toEqual({
+        kind: "unsupported",
+      });
+      expect(contract.method).toBe(method);
     }
+    expect(hostRpcRegistry["permissionAllows.removeRule"][1].latestMinor).toBe(
+      0,
+    );
   });
 
   it("parses a list response carrying each subject kind", () => {
@@ -109,5 +130,53 @@ describe("permission-allows protocol contracts", () => {
         }).success,
       ).toBe(false);
     }
+  });
+
+  it("parses a rule row at 1.1 with each place, and a 1.0 reader refuses it", () => {
+    for (const place of [
+      { kind: "folder", rel: "" },
+      { kind: "folder", rel: "src" },
+      { kind: "path", path: "/tmp/elsewhere" },
+      { kind: "anywhere" },
+    ]) {
+      expect(
+        permissionAllowsListV11.responseSchema.safeParse({
+          allows: [{ ...RULE_ALLOW, place }],
+          complete: true,
+        }).success,
+      ).toBe(true);
+    }
+    expect(
+      permissionAllowsListV10.responseSchema.safeParse({
+        allows: [RULE_ALLOW],
+        complete: true,
+      }).success,
+    ).toBe(false);
+  });
+
+  it("serves a 1.0 caller the chat passes only, without their place", () => {
+    const projected = projectPermissionAllowsListResponseToV10({
+      allows: [
+        { ...CHAT_ALLOW, place: { kind: "folder", rel: "src" } },
+        RULE_ALLOW,
+      ],
+      complete: false,
+    });
+
+    expect(projected).toEqual({ allows: [CHAT_ALLOW], complete: false });
+    expect(
+      permissionAllowsListV10.responseSchema.safeParse(projected).success,
+    ).toBe(true);
+  });
+
+  it("rejects a removeRule request with no rule id", () => {
+    expect(
+      permissionAllowsRemoveRuleV10.requestSchema.safeParse({ ruleId: "r-1" })
+        .success,
+    ).toBe(true);
+    expect(
+      permissionAllowsRemoveRuleV10.requestSchema.safeParse({ ruleId: "" })
+        .success,
+    ).toBe(false);
   });
 });

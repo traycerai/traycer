@@ -155,6 +155,7 @@ function PageWithRevisionRead(props: { readonly client: EnvironmentClient }) {
       hostId={WINDOW_HOST}
       emptyText={SECRETS_EMPTY_TEXT}
       hostName={() => "window host"}
+      onHeaderActionChange={() => undefined}
     />
   );
 }

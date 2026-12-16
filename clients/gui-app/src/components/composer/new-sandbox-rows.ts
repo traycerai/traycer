@@ -25,6 +25,7 @@ import {
   type TeamBalanceMc,
 } from "@/lib/sandboxes/sandbox-stage-model";
 import {
+  awakePriceDollars,
   fundedRowPrice,
   NEEDS_CREDITS,
   needsCreditsRow,
@@ -33,6 +34,7 @@ import {
   SANDBOX_SIZES_NOT_LOADED,
   sandboxOsLabel,
   sandboxSizeLabel,
+  teamPossessive,
   usesCreditsClause,
 } from "@/lib/sandboxes/sandbox-strings";
 import { useHostBinding } from "@/lib/host";
@@ -166,6 +168,7 @@ export function newRowPresentation(
         catalogueState === "loading"
           ? "Loading sizes and regions…"
           : SANDBOX_SIZES_NOT_LOADED,
+      terms: [],
       configuration: copy,
       disabled: catalogueState === "loading",
     };
@@ -175,28 +178,49 @@ export function newRowPresentation(
       configurationKey: stageConfigurationKey(facts.configuration),
       label: head,
       subLine: SANDBOXES_CANT_BE_CREATED,
+      terms: [],
       configuration: copy,
       disabled: true,
     };
   }
   const parts: string[] = [];
+  const terms: (readonly [string, string])[] = [];
   if (facts.shape !== null) {
-    parts.push(
-      sandboxOsLabel(facts.shape.os),
-      sandboxSizeLabel(facts.shape.cpus, facts.shape.memoryMb, facts.grows),
+    const os = sandboxOsLabel(facts.shape.os);
+    const size = sandboxSizeLabel(
+      facts.shape.cpus,
+      facts.shape.memoryMb,
+      facts.grows,
     );
+    parts.push(os, size);
+    terms.push(["System", os], ["Size", `${size} RAM`]);
   }
   if (facts.price !== null) {
     parts.push(newRowPrice(facts.price, facts.needsCredits));
+    terms.push(["While awake", newRowRate(facts.price, facts.needsCredits)]);
   }
   parts.push(usesCreditsClause(copy));
+  terms.push([
+    "Paid from",
+    copy.kind === "personal"
+      ? "Your credits"
+      : `${teamPossessive(copy.teamName)} credits`,
+  ]);
   return {
     configurationKey: stageConfigurationKey(facts.configuration),
     label: facts.needsCredits ? `${head} · ${NEEDS_CREDITS}` : head,
     subLine: parts.join(" · "),
+    terms,
     configuration: copy,
     disabled: false,
   };
+}
+
+/** The sub-line's price as a card value: `$0.12 / hour`, with its `from`. */
+function newRowRate(price: StagePrice, needsCredits: boolean): string {
+  const rate = `${awakePriceDollars(price.awakeMcPerHour, price.offer)} / hour`;
+  const from = needsCredits ? price.offer === null : !price.exact;
+  return from ? `from ${rate}` : rate;
 }
 
 function newRowPrice(price: StagePrice, needsCredits: boolean): string {

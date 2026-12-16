@@ -38,7 +38,6 @@ vi.mock("@/components/settings/host-scope/use-host-options", async () => {
     });
   const options = hostOptionsFixture({
     hosts: [away("away-x", "Away X"), away("away-y", "Away Y")],
-    activeHostId: null,
   });
   return { useHostOptions: () => options };
 });

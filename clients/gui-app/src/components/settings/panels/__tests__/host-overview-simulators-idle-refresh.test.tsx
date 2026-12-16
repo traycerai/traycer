@@ -13,9 +13,7 @@ import { MockHostMessenger } from "@traycer-clients/shared/host-client/mock/mock
 import { createRequestContextFixture } from "@traycer-clients/shared/test-fixtures/request-context";
 import { HostTransportFailureError } from "@traycer-clients/shared/host-transport/host-messenger";
 import type { ConfigSimulatorResponse } from "@traycer/protocol/host/simulator/schemas";
-import { buildOverviewManagement } from "@/components/settings/panels/__tests__/host-overview-test-support";
 import { hostRpcRegistry, type HostRpcRegistry } from "@/lib/host";
-import { createLocalMaintenanceFallbackClient } from "@/lib/host/local-maintenance-fallback-client";
 import { hostRpcSchedulingPolicy } from "@/lib/host-rpc-policy/host-method-policy-table";
 import { createAppQueryClient } from "@/lib/query-client";
 
@@ -36,7 +34,7 @@ import { createAppQueryClient } from "@/lib/query-client";
  *
  * The client is the shape Settings hands down for THIS machine's host: an
  * id-pinned requester (`createRequesterForHostId`, what `useHostClient()`
- * resolves while the page follows the active host) under the
+ * resolves while the page follows the serving computer) under the
  * local-maintenance fallback decorator, which `use-host-scope.ts` wraps every
  * local-host scope client in. Both are Proxies that re-point some members, so
  * the host id the invalidation is keyed by travels through two of them.
@@ -141,11 +139,7 @@ function buildScopeClient(options: { readonly loseAnswer: boolean }): {
     }),
   );
   return {
-    client: createLocalMaintenanceFallbackClient({
-      client: spine.createRequesterForHostId(mockLocalHostEntry.hostId),
-      localHostId: mockLocalHostEntry.hostId,
-      management: buildOverviewManagement({}),
-    }),
+    client: spine.createRequesterForHostId(mockLocalHostEntry.hostId),
     messenger,
   };
 }

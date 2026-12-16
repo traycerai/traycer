@@ -7,11 +7,11 @@ import {
   Check,
   CheckCircle2,
   FolderX,
-  KeyRound,
   MessageCircle,
   MessageSquarePlus,
   MessageSquareX,
   Shield,
+  ShieldAlert,
   UserMinus,
   UserPlus,
   type LucideIcon,
@@ -29,7 +29,6 @@ import {
   NotificationMarkBadge,
 } from "@/components/notifications/notification-chat-mark";
 import { notificationChatOf } from "@/components/notifications/notification-chat";
-import { SecretGrantRequestCard } from "@/components/notifications/secret-grant-request-card";
 import type { HostDirectoryEntry } from "@traycer-clients/shared/host-client/host-directory";
 import {
   hostUnavailability,
@@ -44,8 +43,11 @@ import { useRelativeTimestamp } from "@/lib/relative-time";
 import { cn } from "@/lib/utils";
 import {
   type MergedNotificationRow,
+  type ReviewQueueDetail,
   useMergedNotificationRow,
 } from "@/stores/notifications/merged-notifications";
+import { useEnvironmentListQuery } from "@/hooks/environment/use-environment-list-query";
+import { a2aReviewPendingTitle } from "@traycer/protocol/host/notifications/presentation";
 import {
   type NotificationEvent,
   NOTIFICATION_EVENT_TYPES,
@@ -309,7 +311,7 @@ export function NotificationRow(props: NotificationRowProps): ReactNode {
 }
 
 /**
- * A row's own controls (a grant request's card, a feedback draft's Send) sit
+ * A row's own controls (a feedback draft's Send) sit
  * UNDER the row's main area and never inside it, because that area is one
  * button when the row is navigable and the controls are buttons of their own.
  *
@@ -337,15 +339,6 @@ function notificationRowInlineControls(
   row: MergedNotificationRow,
   originUnavailable: boolean,
 ): ReactNode {
-  const secrets = row.secrets ?? null;
-  if (secrets !== null) {
-    return (
-      <SecretGrantRequestCard
-        detail={secrets}
-        resolved={row.resolvedAt !== null}
-      />
-    );
-  }
   if (
     row.payload === null ||
     row.payload.kind !== "feedbackDraft" ||
@@ -375,13 +368,21 @@ function NotificationRowMain(props: {
   const description = useAgentActivityStore((state) =>
     notificationBody(props.row, state.byHost),
   );
-  const body = (
-    <NotificationRowBody
-      title={props.row.title}
-      body={description}
-      isRead={props.isRead}
-    />
-  );
+  const reviewQueue = props.row.reviewQueue ?? null;
+  const body =
+    reviewQueue === null ? (
+      <NotificationRowBody
+        title={props.row.title}
+        body={description}
+        isRead={props.isRead}
+      />
+    ) : (
+      <ReviewQueueRowBody
+        queue={reviewQueue}
+        body={description}
+        isRead={props.isRead}
+      />
+    );
 
   if (props.isNavigable && props.originUnavailability === null) {
     return (
@@ -474,6 +475,34 @@ interface NotificationRowBodyProps {
   readonly title: string;
   readonly body: string;
   readonly isRead: boolean;
+}
+
+/**
+ * A team's waiting count, titled with the team's name when the person's
+ * environment list names it, else "your team". Mounted only for those rows,
+ * so no other row reads the list.
+ */
+function ReviewQueueRowBody(props: {
+  readonly queue: ReviewQueueDetail;
+  readonly body: string;
+  readonly isRead: boolean;
+}): ReactNode {
+  const environments = useEnvironmentListQuery(true);
+  const team = environments.data?.environments.find(
+    (row) =>
+      row.environmentId === props.queue.environmentId &&
+      row.ownerKind === "organization",
+  );
+  return (
+    <NotificationRowBody
+      title={a2aReviewPendingTitle(
+        props.queue.pendingCount,
+        team?.label ?? "your team",
+      )}
+      body={props.body}
+      isRead={props.isRead}
+    />
+  );
 }
 
 function NotificationRowBody(props: NotificationRowBodyProps): ReactNode {
@@ -576,10 +605,6 @@ const FAILED_CHAT: RowGlyph = {
   icon: MessageSquareX,
   colorClassName: FAILURE_COLOR,
 };
-const SECRET_GLYPH: RowGlyph = {
-  icon: KeyRound,
-  colorClassName: NEUTRAL_COLOR,
-};
 
 /**
  * The fallback glyph of every host kind. A record, so a new kind cannot
@@ -605,8 +630,6 @@ const HOST_KIND_GLYPHS: Record<
     icon: NOTIFICATION_STATUS_TONES.browser.Icon,
     colorClassName: NOTIFICATION_STATUS_TONES.browser.className,
   },
-  // A secret is the subject of this row, whatever the request's state.
-  "secret.grant.requested": SECRET_GLYPH,
   // The reader's own role is the subject, so the row carries the same shield as
   // the task-sharing role change it mirrors.
   "team.role.changed": { icon: Shield, colorClassName: INVITE_COLOR },
@@ -630,7 +653,13 @@ const HOST_KIND_GLYPHS: Record<
     icon: MessageSquareX,
     colorClassName: FAILURE_COLOR,
   },
+  // A team's review of the reader's agent message; the title names the
+  // decision, so the glyph stays neutral for all three.
+  "a2a.review.decided": { icon: Shield, colorClassName: NEUTRAL_COLOR },
+  // Messages waiting for the reader's team review: a queue to work through.
+  "a2a.review.pending": { icon: ShieldAlert, colorClassName: NEUTRAL_COLOR },
   // Never rendered: the merged rows drop the kind.
+  "secret.grant.requested": NEUTRAL_BELL,
   "secret.export.minted": NEUTRAL_BELL,
   "secret.rotated": NEUTRAL_BELL,
   "secret.removed": NEUTRAL_BELL,

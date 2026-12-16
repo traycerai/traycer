@@ -300,21 +300,13 @@ describe("deriveWindowNarration", () => {
       });
     });
 
-    it("P2 FIX - a restarting REMOTE target is not a local launch: the arm needs the target to be this machine, which localHostExpected cannot say", () => {
-      // `localHostExpected` describes the SHELL - "can this app boot some
-      // local host" - and stays true on a desktop whose target is a remote.
-      // The authority's own hold is local-target-only, so with a preferred
-      // remote cycling and the rest of the fleet offline it derives a REAL ∅.
-      // Relabelling that as cold-start put this machine's provisioning card
-      // (Retry, install progress, the bootstrap log) in front of a host this
-      // app has no lifecycle for, and withheld the offline recovery until the
-      // remote's restart episode expired.
+    it("does not show local launch progress for a restarting remote computer", () => {
       const state = deriveWindowNarration(
         baseInput({
           attached: true,
           effectiveHostId: null,
           hasBeenServed: false,
-          targetHostId: "host-remote",
+          targetHostId: "host-local",
           localHostId: "host-local",
           leases: [
             lease({ hostId: "host-remote", status: "restarting-expected" }),
@@ -1109,7 +1101,6 @@ function renderWindowNarrationHook(serving: boolean) {
   act(() => {
     useSelectionAuthorityStore.getState().applyKernelSnapshot({
       attached: true,
-      preferredHostId: WINDOW_NARRATION_HOST_ID,
       targetHostId: WINDOW_NARRATION_HOST_ID,
       effectiveHostId: serving ? WINDOW_NARRATION_HOST_ID : null,
       servingPeer: serving
@@ -1159,7 +1150,6 @@ function publishPoolNarrationWithLeases(
   act(() => {
     useSelectionAuthorityStore.getState().applyKernelSnapshot({
       attached: true,
-      preferredHostId: null,
       targetHostId: null,
       effectiveHostId: null,
       servingPeer: serving ? { kind: "pool" } : null,

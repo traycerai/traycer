@@ -384,6 +384,7 @@ function renderPage(host: RotationHost): QueryClient {
         hostId={HOST_ID}
         emptyText={SECRETS_EMPTY_TEXT}
         hostName={(hostId) => (hostId === "host-2" ? "dev-box" : hostId)}
+        onHeaderActionChange={() => undefined}
       />
     </RunnerHostContext.Provider>,
     { wrapper: host.harness.Wrapper },

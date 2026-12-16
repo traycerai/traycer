@@ -69,6 +69,7 @@ function warmSession(hostId: string): {
           draftBlobBridgeSupported: () => true,
           requestTranscriptRange: () => undefined,
           requestResnapshot: () => undefined,
+          heldRecordsLine: () => null,
           close: () => {
             closes += 1;
           },
