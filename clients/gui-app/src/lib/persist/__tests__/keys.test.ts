@@ -60,6 +60,10 @@ describe("persist key builders — output-preserving against current source", ()
     expect(persistKey("artifact-read-state")).toBe(
       "traycer-gui-app:artifact-read-state",
     );
+    // Source: src/stores/epics/artifact-read-marks-store.ts
+    expect(persistKey("artifact-read-marks")).toBe(
+      "traycer-gui-app:artifact-read-marks",
+    );
     // Source: src/stores/epics/git-panel-store.ts
     expect(persistKey("git-panel")).toBe("traycer-gui-app:git-panel");
     // Source: src/stores/epics/pr-panel-store.ts

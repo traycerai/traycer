@@ -506,6 +506,18 @@ export class FakeEpicIndexLaneSession implements IStreamSession {
     this.serverHandler?.({ ...parsed }, null);
   }
 
+  /**
+   * Hand the client a frame as the transport would, without this fake's own
+   * parse and record, so a measurement times only what the client does with
+   * it. The caller builds a frame the contract accepts.
+   */
+  deliverUnparsed(frame: ServerFrame): void {
+    if (this.closed || this.connection === null || this.status !== "open") {
+      return;
+    }
+    this.serverHandler?.({ ...frame }, null);
+  }
+
   sentOfKind<Kind extends ClientFrame["kind"]>(
     kind: Kind,
   ): Extract<ClientFrame, { readonly kind: Kind }>[] {
