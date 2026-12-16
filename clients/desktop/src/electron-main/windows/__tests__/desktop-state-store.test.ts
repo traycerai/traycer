@@ -442,6 +442,73 @@ describe("DesktopStateStore writes", () => {
 });
 
 describe("a window's projection through main to disk", () => {
+  it("a recovery retry cannot overwrite another draft's applied edit after a disk failure", async () => {
+    const store = new DesktopStateStore({ filePath, logger });
+    await store.load();
+    const windows = new PerWindowState(store);
+    await afterBatch(
+      windows.update("window-a", { landingDrafts: [draft("a")] }),
+    );
+    let attempts = 0;
+    const projection = createDesktopPerWindowProjectionBridge({
+      update: (patch) => {
+        const edits = patch.landingDraftEdits ?? [];
+        if (
+          edits.some((edit) => edit.kind === "confirm-recovery") &&
+          ++attempts === 1
+        )
+          return Promise.reject(new Error("confirmation failed"));
+        return windows.update("window-a", {
+          ...patch,
+          landingDraftEdits: edits.filter(
+            (edit) => edit.kind !== "confirm-recovery",
+          ),
+        });
+      },
+      requestWrite: () => windows.requestWrite("window-a"),
+    });
+    await expect(
+      projection.update({
+        landingDraftEdits: [
+          {
+            kind: "confirm-recovery",
+            draftId: "x",
+            token: "x",
+            clearRevision: 0,
+          },
+        ],
+      }),
+    ).rejects.toThrow("confirmation failed");
+    const edit = (lastTouchedAt: number) =>
+      projection.update({
+        landingDraftEdits: [
+          {
+            kind: "set",
+            draftId: "a",
+            ownershipEpoch: null,
+            clearRevision: 0,
+            fields: { lastTouchedAt },
+          },
+        ],
+      });
+    const first = edit(1);
+    await Promise.resolve();
+    vi.advanceTimersByTime(WRITE_BATCH_MS);
+    const later = edit(2);
+    const drain = projection.flushForSend?.() ?? projection.flush();
+    await first;
+    faults.tempOpenFailures = 1;
+    await expect(afterBatch(later)).rejects.toThrow("injected write failure");
+    await afterBatch(drain);
+    projection.dispose();
+    const reopened = new DesktopStateStore({ filePath, logger });
+    await reopened.load();
+    expect(
+      reopened.getWindowSnapshots()["window-a"]?.landingDrafts[0]
+        ?.lastTouchedAt,
+    ).toBe(2);
+  });
+
   it("keeps the shared timer after a failed write", async () => {
     const store = new DesktopStateStore({ filePath, logger });
     await store.load();
