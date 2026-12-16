@@ -873,7 +873,7 @@ describe("useLandingDraftStore", () => {
       });
     });
 
-    it("a marker stored with the environment an older build gave it loads without it, and its desktop payload carries neither that nor the provisional flag", async () => {
+    it("a marker stored with the environment and provisional flag an older build gave it loads with both as stored, and its desktop payload carries them unchanged", async () => {
       const stored = {
         ...INTRO,
         environment: {
@@ -903,12 +903,12 @@ describe("useLandingDraftStore", () => {
       try {
         await useLandingDraftStore.persist.rehydrate();
 
-        expect(introOf("old-task")).toStrictEqual(INTRO);
+        expect(introOf("old-task")).toStrictEqual(stored);
         const saved = await main.saved();
         expect(
           saved.landingDrafts.find((draft) => draft.id === "old-task")
             ?.deviceOnly,
-        ).toStrictEqual({ content: TYPED, intro: INTRO });
+        ).toStrictEqual({ content: TYPED, intro: stored });
       } finally {
         setLandingDraftDesktopProjectionBridge(null);
       }

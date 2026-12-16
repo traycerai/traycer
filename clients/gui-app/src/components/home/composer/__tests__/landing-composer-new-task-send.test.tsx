@@ -34,6 +34,7 @@ import {
   prepareComposerContent,
   sharedComposerMocks,
 } from "./landing-composer-real-actions-harness";
+import * as actionsModule from "@/components/home/hooks/use-landing-composer-actions";
 import { markOpenedDraftAsNewTask } from "@/components/task-bots/intro-drafts";
 import { setMobileApp } from "@/lib/mobile-app";
 import {
@@ -246,6 +247,54 @@ function draftText(): string {
 
 function sentOwner(): unknown {
   return payloadAt(createEpic.mock.calls[0]?.[0], ["owner"]) ?? null;
+}
+
+function sentText(): string {
+  const content = payloadAt(createEpic.mock.calls[0]?.[0], [
+    "epic",
+    "initialUserPrompt",
+  ]);
+  return typeof content === "string" ? content : "";
+}
+
+/**
+ * The admission of a Send the composer is held on, until the test lets it
+ * through: a press has reserved its task, but its submission has not attached
+ * to it yet, which is when the draft can still change under the press (an
+ * owner read still in flight holds a real admission the same way).
+ */
+const admission = { gate: null as Promise<void> | null };
+
+/** Holds the admission of the next presses open; the returned function lets them through. */
+function holdAdmission(): () => void {
+  const open = Promise.withResolvers<void>();
+  admission.gate = open.promise;
+  return () => {
+    admission.gate = null;
+    open.resolve();
+  };
+}
+
+function holdAdmissionsOnRequest(): void {
+  const useActions = actionsModule.useLandingComposerActions;
+  const spy = vi
+    .spyOn(actionsModule, "useLandingComposerActions")
+    .mockImplementation((target) => {
+      const actions = useActions(target);
+      return {
+        ...actions,
+        admitIntroDraft: (...args) => {
+          const { gate } = admission;
+          return gate === null
+            ? actions.admitIntroDraft(...args)
+            : gate.then(() => actions.admitIntroDraft(...args));
+        },
+      };
+    });
+  onTestFinished(() => {
+    spy.mockRestore();
+    admission.gate = null;
+  });
 }
 
 beforeEach(() => {
@@ -464,6 +513,110 @@ it.each(["exists", "absent", "unknown"] as const)(
   },
 );
 
+describe("a Retry of a create whose answer was lost, pressed unchanged, then the draft changes before the attempt attaches", () => {
+  beforeEach(holdAdmissionsOnRequest);
+
+  /**
+   * The lost create, its deadline passed, and Retry pressed with the text
+   * unchanged while its admission is held open: the press took the lost
+   * create's ids, and the draft can change before its attempt attaches.
+   */
+  async function retryAfterLostAnswer(
+    verdict: "absent" | "exists",
+  ): Promise<{ readonly lost: ReservedTask; readonly letThrough: () => void }> {
+    lostAnswer.enabled = true;
+    lostAnswer.probeVerdict = verdict;
+    await newTaskOn("host-test");
+    createEpic.mockRejectedValueOnce(
+      new HostTransportFailureError({
+        code: "RPC_ERROR",
+        message: "connection closed before reply",
+        requestId: "lost-create",
+        method: "epic.create",
+        fatalDetails: null,
+      }),
+    );
+    createEpic.mockImplementation(() => new Promise(() => undefined));
+    press();
+    const lost = reservedTask();
+    await advance(0);
+    expect(createEpic).toHaveBeenCalledTimes(1);
+    await advance(HELD_LANDING_SEND_DEADLINE_MS + 1);
+    expect(screen.getByRole("button", { name: "Retry" })).toBeTruthy();
+
+    const letThrough = holdAdmission();
+    fireEvent.click(screen.getByRole("button", { name: "Retry" }));
+    // The unchanged press took the lost create's ids again.
+    expect(reservedTask().reservation.epicId).toBe(lost.reservation.epicId);
+    return { lost, letThrough };
+  }
+
+  it("goes out under new ids with the attempt's content when the lost create is absent, taking the queue and the unfinished text with it", async () => {
+    const { lost, letThrough } = await retryAfterLostAnswer("absent");
+    typeInTask(["queued words"], "unfinished words");
+    useComposerDraftStore
+      .getState()
+      .replaceDraft(lost.address, textDoc("other window"), null);
+    editComposerContent(textDoc("hello with edits"));
+    act(() => {
+      draftRuntimeRegistry.flush(DRAFT_ID);
+    });
+    letThrough();
+    await advance(0);
+
+    expect(createEpic).toHaveBeenCalledTimes(2);
+    const second = createEpic.mock.calls[1]?.[0];
+    expect(payloadAt(second, ["epic", "initialUserPrompt"])).toBe(
+      "hello with edits",
+    );
+    const moved = reservedTask();
+    expect(payloadAt(second, ["epic", "id"])).toBe(moved.reservation.epicId);
+    expect(moved.reservation.epicId).not.toBe(lost.reservation.epicId);
+    expect(moved.reservation.tabId).not.toBe(lost.reservation.tabId);
+    const store = useEpicCanvasStore.getState();
+    expect(store.tabsById[moved.reservation.tabId]).toBeDefined();
+    expect(store.tabsById[lost.reservation.tabId]).toBeUndefined();
+    const handoffs = useInitialChatHandoffStore.getState();
+    expect(selectInitialChatHandoff(handoffs, lost.scope)).toBeNull();
+    expect(
+      selectInitialChatHandoff(handoffs, moved.scope)?.followUps?.map(
+        (entry) => entry.text,
+      ),
+    ).toEqual(["queued words"]);
+    // The held text moved with the task; the stored row, another window's,
+    // stayed under the old ids and none was written under the new ones.
+    expect(pendingTaskText(moved.reservation.epicId)).toEqual(
+      textDoc("unfinished words"),
+    );
+    expect(pendingTaskText(lost.reservation.epicId)).toBeNull();
+    expect(readComposerDraftSnapshot(lost.address).content).toEqual(
+      textDoc("other window"),
+    );
+    expect(
+      extractPlainTextFromComposerJSONContent(
+        readComposerDraftSnapshot(moved.address).content,
+      ),
+    ).toBe("");
+  });
+
+  it("sends nothing and keeps the edited draft unsent when the lost create exists", async () => {
+    const { lost, letThrough } = await retryAfterLostAnswer("exists");
+    editComposerContent(textDoc("hello with edits"));
+    act(() => {
+      draftRuntimeRegistry.flush(DRAFT_ID);
+    });
+    letThrough();
+    await advance(0);
+
+    expect(createEpic).toHaveBeenCalledTimes(1);
+    expect(draftText()).toBe("hello with edits");
+    expect(taskReservationsSnapshot().has(DRAFT_ID)).toBe(false);
+    expect(
+      useEpicCanvasStore.getState().tabsById[lost.reservation.tabId],
+    ).toBeUndefined();
+  });
+});
+
 describe("the record of a failed Send whose lookup was answered", () => {
   function lostCreate(): void {
     createEpic.mockRejectedValueOnce(
@@ -514,14 +667,45 @@ describe("the record of a failed Send whose lookup was answered", () => {
   );
 });
 
-describe("a Retry after a refusal", () => {
-  it("gets fresh ids when the Retry carries changed text", async () => {
+describe("a Retry after a refusal, when the draft was edited while the Send's admission was open", () => {
+  beforeEach(holdAdmissionsOnRequest);
+
+  /** Pressed, edited while its admission was open, refused; the box holds the edited text. */
+  async function refusedAfterEditDuringAdmission(): Promise<unknown> {
     await newTaskOn("host-test");
     createEpic.mockResolvedValue({ refusal: { message: "not now" } });
+    const letThrough = holdAdmission();
     press();
+    await advance(500);
+    editComposerContent(textDoc("hello with edits"));
+    act(() => {
+      draftRuntimeRegistry.flush(DRAFT_ID);
+    });
+    letThrough();
     await advance(0);
     expect(createEpic).toHaveBeenCalledTimes(1);
-    const first = createEpic.mock.calls[0]?.[0];
+    expect(sentText()).toBe("hello with edits");
+    return createEpic.mock.calls[0]?.[0];
+  }
+
+  it("reuses the ids the refused create was issued under, though the press carried other text", async () => {
+    const first = await refusedAfterEditDuringAdmission();
+
+    fireEvent.click(screen.getByRole("button", { name: "Retry" }));
+    await advance(0);
+
+    expect(createEpic).toHaveBeenCalledTimes(2);
+    const second = createEpic.mock.calls[1]?.[0];
+    expect(payloadAt(second, ["epic", "id"])).toBe(
+      payloadAt(first, ["epic", "id"]),
+    );
+    expect(payloadAt(second, ["chat", "initialMessage", "messageId"])).toBe(
+      payloadAt(first, ["chat", "initialMessage", "messageId"]),
+    );
+  });
+
+  it("gets fresh ids when the Retry carries changed text", async () => {
+    const first = await refusedAfterEditDuringAdmission();
 
     editComposerContent(textDoc("another message"));
     act(() => {

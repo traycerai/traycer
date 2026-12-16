@@ -75,6 +75,7 @@ import {
 import { useComposerRunSettingsStore } from "@/stores/composer/composer-run-settings-store";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
 import { useInitialChatHandoffStore } from "@/stores/epics/initial-chat-handoff-store";
+import { useHostLocalTasksStore } from "@/stores/layout/host-local-tasks-store";
 import {
   emptyLandingDraftWorkspaceSnapshot,
   LANDING_DRAFT_PERSIST_KEY,
@@ -715,6 +716,10 @@ describe("useLandingComposerActions.startTaskOnStagedSandbox", () => {
     resetLandingImageBudgetReservationsForTesting();
     composerLiveImageRoots.clear();
     useInitialChatHandoffStore.getState().resetForTests();
+    useHostLocalTasksStore.setState(
+      useHostLocalTasksStore.getInitialState(),
+      true,
+    );
     useComposerRunSettingsStore.getState().resetForTests();
     useWorkspaceFoldersStore.setState({ byHost: {} });
     useWorktreeIntentStagingStore.getState().resetForTests();
@@ -1096,7 +1101,12 @@ describe("useLandingComposerActions.startTaskOnStagedSandbox", () => {
     queryClient.clear();
   });
 
-  it("admits a new task on the person's own computer with a team's sandbox staged, and creates it as Personal before attaching the team's environment", async () => {
+  /**
+   * A new task on the person's own computer, a sandbox of team-9 staged for
+   * it: the combination a task that is created as Personal and joins the team
+   * as it starts.
+   */
+  function newTaskOnOwnComputerWithTeamSandbox() {
     // A computer of the person's, on the relay: its owner is read from the
     // directory row.
     const ownComputer = {
@@ -1125,19 +1135,28 @@ describe("useLandingComposerActions.startTaskOnStagedSandbox", () => {
       () => useLandingComposerActions(useTestPlacementTarget()),
       { wrapper: queryClientWrapper(queryClient) },
     );
+    const start = () => {
+      act(() => {
+        void result.current.startTaskOnStagedSandbox({
+          draftId,
+          owner: null,
+          sandboxTeamId: "team-9",
+          text: SUBMITTED_PROMPT,
+          hand,
+        });
+      });
+    };
+    return { result, draftId, queryClient, start };
+  }
+
+  it("admits a new task on the person's own computer with a team's sandbox staged, and creates it as Personal before attaching the team's environment", async () => {
+    const { result, draftId, queryClient, start } =
+      newTaskOnOwnComputerWithTeamSandbox();
 
     expect(
       await result.current.admitIntroDraft(draftId, { teamId: "team-9" }),
     ).toBeNull();
-    act(() => {
-      void result.current.startTaskOnStagedSandbox({
-        draftId,
-        owner: null,
-        sandboxTeamId: "team-9",
-        text: SUBMITTED_PROMPT,
-        hand,
-      });
-    });
+    start();
 
     await waitFor(() => {
       expect(
@@ -1151,6 +1170,27 @@ describe("useLandingComposerActions.startTaskOnStagedSandbox", () => {
     expect(methods.indexOf("epic.create")).toBeLessThan(
       methods.indexOf("epic.attachEnvironment"),
     );
+    queryClient.clear();
+  });
+
+  it("lists that task under the sandbox's team from the create, not under Personal until its first sync", async () => {
+    const { queryClient, start } = newTaskOnOwnComputerWithTeamSandbox();
+
+    start();
+
+    await waitFor(() => {
+      expect(hasEpicCreateRequest()).toBe(true);
+    });
+    const epicId = epicIdFromCreatePayload(epicCreatePayload());
+    if (epicId === null) throw new Error("expected the created task's id");
+    await waitFor(() => {
+      expect(
+        useHostLocalTasksStore.getState().syncingTasks.get(epicId),
+      ).toBeDefined();
+    });
+    expect(
+      useHostLocalTasksStore.getState().syncingTasks.get(epicId)?.teamId,
+    ).toBe("team-9");
     queryClient.clear();
   });
 

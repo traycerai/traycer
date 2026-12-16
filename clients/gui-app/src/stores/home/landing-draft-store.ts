@@ -3643,6 +3643,12 @@ function landingDraftIntroToDesktopValue(
     openedAt: intro.openedAt,
     accountId: intro.accountId,
     hostId: intro.hostId,
+    ...(intro.environment === undefined
+      ? {}
+      : { environment: toDesktopJsonValue(intro.environment) }),
+    ...(intro.provisional === undefined
+      ? {}
+      : { provisional: toDesktopJsonValue(intro.provisional) }),
   };
 }
 

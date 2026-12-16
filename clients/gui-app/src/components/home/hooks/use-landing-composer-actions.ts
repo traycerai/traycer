@@ -2620,14 +2620,10 @@ export function useLandingComposerActions(
       if (placement.kind === "refused") {
         return { message: placement.message };
       }
+      const attachTeamId = sandboxTeamToJoin(args.sandboxTeamId, args.owner);
       const taskHostRefusal = (): LandingPlacementRefusal | null => {
         const hostRefusal = refuseTaskHost(args.owner, placement.hostId);
         if (hostRefusal !== null) return hostRefusal;
-        const attachTeamId =
-          args.sandboxTeamId !== null &&
-          args.sandboxTeamId !== args.owner?.teamId
-            ? args.sandboxTeamId
-            : null;
         const attachmentHostId = attachClient?.getActiveHostId() ?? null;
         if (
           attachTeamId !== null &&
@@ -2673,10 +2669,9 @@ export function useLandingComposerActions(
       const tabId = uuidv4();
       // Stored untitled; the displayed label is derived at render.
       const epicTitle = "";
-      const environment = taskEnvironmentForCreate(
-        dispatchUserId,
-        args.owner,
-        hostId,
+      const environment = listedUnderJoinedTeam(
+        taskEnvironmentForCreate(dispatchUserId, args.owner, hostId),
+        attachTeamId,
       );
       const desktopPressUnready = (): boolean =>
         args.draftId === null ||
@@ -3498,6 +3493,33 @@ function placeCreatedEpicInBackground(epicId: string, epicTitle: string): void {
   scheduleLandingImageReconcile();
   useEpicCanvasStore.getState().openEpicTabInBackground(epicId, epicTitle);
   toast.info("Task created in the background.");
+}
+
+/**
+ * The team a task started on a staged sandbox joins as it starts
+ * (`attachTeamAfterCreate`): the sandbox's, when the task is not created
+ * under it; `null` for a personal sandbox or the owner's own team.
+ */
+function sandboxTeamToJoin(
+  sandboxTeamId: string | null,
+  owner: LandingOwnerTeam | null,
+): string | null {
+  return sandboxTeamId !== null && sandboxTeamId !== owner?.teamId
+    ? sandboxTeamId
+    : null;
+}
+
+/**
+ * Where a new task lists until its first sync: under the team it joins as it
+ * starts, so it does not show under Personal in between.
+ */
+function listedUnderJoinedTeam(
+  created: TaskSyncTarget | undefined,
+  joinedTeamId: string | null,
+): TaskSyncTarget | undefined {
+  return created === undefined || joinedTeamId === null
+    ? created
+    : { teamId: joinedTeamId, environmentId: null };
 }
 
 /** A title is generated only for a task created untitled, so only it waits for one. */

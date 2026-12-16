@@ -242,6 +242,42 @@ describe("pending landing return proposal", () => {
     ).toBeNull();
   });
 
+  it("proposes a return for a pending send whose marker is the old shape, and matches the row it proposed", () => {
+    const content = {
+      type: "doc",
+      content: [
+        { type: "paragraph", content: [{ type: "text", text: "please fix" }] },
+      ],
+    };
+    // What a build that stored a new task's environment wrote into the send.
+    const oldMarker = {
+      ...marker,
+      environment: {
+        id: "personal",
+        bucket: "personal",
+        ownerId: null,
+        hostId: null,
+      },
+      provisional: true,
+    };
+    const raw = source(content, oldMarker, "please fix");
+    const record = pendingLandingReturnRecord(raw, "send-1", "alice");
+    if (record === null) throw new Error("invalid pending fixture");
+
+    const result = proposal(raw);
+
+    if (result === null) throw new Error("the old-shape marker was refused");
+    expect(result.draft.deviceOnly).toEqual({ content, intro: oldMarker });
+    expect(
+      pendingLandingRowMatch(
+        record,
+        result.draft.id,
+        result.draft,
+        result.draft,
+      ),
+    ).not.toBeNull();
+  });
+
   it("matches a projected ordinary empty group and holds an unprojected source", () => {
     const content: JsonContent = {
       type: "doc",

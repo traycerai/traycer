@@ -18,13 +18,19 @@ export interface LandingDraftIntro {
   readonly accountId: string | null;
   /** The composer's host when it opened. */
   readonly hostId: string | null;
+  /**
+   * What a marker saved by an older build named, never read: carried as it
+   * was stored so the marker is written back unchanged (see the shared
+   * `landingDraftIntroSchema`).
+   */
+  readonly environment?: unknown;
+  readonly provisional?: unknown;
 }
 
 /**
  * A stored marker, or `null` for one that does not read as one. A new
  * factory's marker, which no control starts any longer, reads as a new task:
- * a factory is a task with its Factory label ticked. A marker stored by an
- * older build loses the environment it named.
+ * a factory is a task with its Factory label ticked.
  */
 export function parseLandingDraftIntro(
   value: unknown,

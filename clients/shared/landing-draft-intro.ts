@@ -16,6 +16,12 @@ export const landingDraftIntroSchema = z.object({
   openedAt: z.number(),
   accountId: z.string().nullable(),
   hostId: z.string().nullable(),
+  // Written by builds that stored a new task's environment. Nothing reads
+  // them: they are kept so a marker saved then reads and writes back exactly
+  // as stored, which the desktop's exact checks of a draft and of a pending
+  // send compare.
+  environment: z.unknown().optional(),
+  provisional: z.unknown().optional(),
 });
 
 /**
