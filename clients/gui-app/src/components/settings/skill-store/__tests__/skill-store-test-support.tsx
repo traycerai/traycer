@@ -72,6 +72,8 @@ export type ListedSkill = {
   readonly shared: string | null;
   /** Set on this environment's copy of a skill Traycer ships; a server that predates built-ins leaves it out. */
   readonly builtIn?: { readonly name: string; readonly settled: string } | null;
+  /** Set on a copy derived from a built-in under any name, to that built-in's id; a server that predates followed copies leaves it out. */
+  readonly followsBuiltIn?: string | null;
   readonly inUse: {
     readonly version: string;
     readonly name: string;
@@ -157,6 +159,7 @@ export function listedSkill(
     reviewer: true,
     shared: `${fields.skillId}-v1`,
     builtIn: null,
+    followsBuiltIn: null,
     inUse: {
       version: `${fields.skillId}-v1`,
       name: fields.skillId,

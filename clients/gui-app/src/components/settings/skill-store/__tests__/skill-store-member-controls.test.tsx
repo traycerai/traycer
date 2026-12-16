@@ -126,6 +126,7 @@ function mountThroughSkillsBoundary(
     }),
     "environment.builtInSkills.read": ({ name }) => ({
       outcome: "read",
+      id: name,
       release: "app-v1",
       files: [
         {

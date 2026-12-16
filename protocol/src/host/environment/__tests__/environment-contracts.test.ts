@@ -9,6 +9,7 @@ import { hostRpcRegistry } from "@traycer/protocol/host/index";
 import { RELEASED_FLOOR_METHOD_NAMES } from "@traycer/protocol/host/released-floor";
 import {
   decodeResponsePayload,
+  decodeResponsePayloadWithContext,
   prepareRequestPayload,
 } from "@traycer/protocol/host-transport/remote/rpc-codec";
 import {
@@ -40,6 +41,7 @@ import {
   environmentConfigurationSkillsUpdateV10,
   environmentBuiltInSkillsListV10,
   environmentBuiltInSkillsReadV10,
+  environmentBuiltInSkillsReadV11,
   environmentConfigurationSkillsUploadV10,
   environmentHistoryV10,
   environmentPlansListV10,
@@ -1551,6 +1553,7 @@ describe("the environments redesign's new @1.0 methods", () => {
             : wire.method === "environment.configuration.mcpServers.put" ||
                 wire.method === "environment.configuration.guide.get" ||
                 wire.method === "environment.configuration.skills.list" ||
+                wire.method === "environment.builtInSkills.read" ||
                 wire.method === "environment.plans.list" ||
                 wire.method === "environment.plans.unlink"
               ? 1
@@ -2269,6 +2272,84 @@ describe("environment.configuration.skills.list@1.1", () => {
       revision: null,
       skills: [row],
     });
+  });
+});
+
+describe("environment.builtInSkills.read@1.1", () => {
+  const ONE_ZERO = { major: 1, minor: 0 } as const;
+  const ONE_ONE = { major: 1, minor: 1 } as const;
+  const method = "environment.builtInSkills.read";
+  const registry = hostRpcRegistry[method];
+  const request = {
+    environmentId: TEAM.environmentId,
+    name: "traycer-review",
+  };
+  const files = [{ path: "SKILL.md", content: SKILL_MD_BASE64 }];
+
+  function decodeFromOlderComputer(answer: unknown): unknown {
+    return decodeResponsePayloadWithContext(
+      registry,
+      ONE_ONE,
+      ONE_ZERO,
+      answer,
+      "read-request",
+      method,
+      request,
+      "host-1",
+    );
+  }
+
+  it("answers the built-in's fixed id beside its release and files, and refuses a read without one", () => {
+    const answer = {
+      outcome: "read",
+      id: "traycer-first-name",
+      release: "1.4.0",
+      files,
+    };
+    expect(
+      environmentBuiltInSkillsReadV11.responseSchema.parse(answer),
+    ).toEqual(answer);
+    for (const bad of [
+      { outcome: "read", release: "1.4.0", files },
+      { ...answer, id: "" },
+    ]) {
+      expect(
+        environmentBuiltInSkillsReadV11.responseSchema.safeParse(bad).success,
+      ).toBe(false);
+    }
+  });
+
+  it("gives an @1.0 computer's read the name asked for as its id", () => {
+    const answer = environmentBuiltInSkillsReadV10.responseSchema.parse({
+      outcome: "read",
+      release: "1.4.0",
+      files,
+    });
+    const upgraded = decodeFromOlderComputer(answer);
+    expect(upgraded).toEqual({ ...answer, id: request.name });
+    expect(
+      environmentBuiltInSkillsReadV11.responseSchema.parse(upgraded),
+    ).toEqual(upgraded);
+  });
+
+  it.each([{ outcome: "not_found" }, { outcome: "not_served" }])(
+    "passes an @1.0 computer's $outcome answer through unchanged",
+    (answer) => {
+      expect(decodeFromOlderComputer(answer)).toEqual(answer);
+    },
+  );
+
+  it("refuses to upgrade an @1.0 read when the request it answers is not known", () => {
+    expect(() =>
+      decodeResponsePayload(
+        registry,
+        ONE_ONE,
+        ONE_ZERO,
+        { outcome: "read", release: "1.4.0", files },
+        "read-request",
+        method,
+      ),
+    ).toThrow(/require the request/);
   });
 });
 

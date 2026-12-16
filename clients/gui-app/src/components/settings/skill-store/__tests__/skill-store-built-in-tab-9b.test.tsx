@@ -77,6 +77,8 @@ type BuiltInMountOptions = {
   readonly failRead?: { enabled: boolean };
   readonly readBarrier?: Promise<void>;
   readonly readFiles?: (name: string) => BuiltInFile[];
+  /** The id every read answers; the name asked for when left out. */
+  readonly builtInId?: string;
 };
 
 function builtInFiles(name: string): BuiltInFile[] {
@@ -274,6 +276,7 @@ function mountBuiltInPageWithOptions(
         ? { outcome: "not_found" }
         : {
             outcome: "read",
+            id: options.builtInId ?? name,
             release: options.release ?? RELEASE,
             files: (options.readFiles ?? builtInFiles)(name),
           };
@@ -2209,7 +2212,10 @@ describe("the Built-in tab", () => {
     expect(within(dialog).getByText("Changed")).toBeTruthy();
   });
 
-  it("adopts the shipped files before the first unfreeze", async () => {
+  it("adopts the shipped files under the built-in's id before the first unfreeze", async () => {
+    // A built-in's id is the name it first shipped under, so a renamed one
+    // answers an id other than the name the tab asked for.
+    const builtInId = "traycer-first-name";
     const shell = shellWith();
     shell.onWrite = (operation) => {
       if (operation.kind === "adopt") {
@@ -2234,7 +2240,7 @@ describe("the Built-in tab", () => {
         stillWaiting: 0,
       });
     };
-    mountBuiltInPage(shell, true, "admin");
+    mountBuiltInPageWithOptions(shell, true, "admin", { builtInId });
     const user = userEvent.setup();
     await openBuiltIn(user);
     const dialog = await openShippedSkill(user, "traycer-new");
@@ -2248,6 +2254,7 @@ describe("the Built-in tab", () => {
       ]);
     });
     expect(shell.writes()[0]).toMatchObject({
+      builtInId,
       release: RELEASE,
       files: [{ path: "SKILL.md" }, { path: "guide.txt" }],
     });
