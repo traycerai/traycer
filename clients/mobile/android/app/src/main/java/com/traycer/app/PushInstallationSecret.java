@@ -174,13 +174,16 @@ final class PushInstallationSecret {
             String id;
             try {
                 id = pointer(scope);
+            } catch (PushBindingStore.UnusableSecretException corrupt) {
+                // Only authenticated registration can see the staged item.
+                // Its exact acknowledgement can restore a lost pointer.
+                return reads;
             } catch (PushBindingStore.BindingException error) {
                 if (reads.staged == null) return reads;
                 throw new ReadPausedException(false);
             }
             if (reads.replacement != null && !reads.replacement.equals(id)) return reads;
-            if (id == null && reads.staged == null) return reads;
-            if (id != null && id.equals(reads.item)) return reads;
+            if (id == null || id.equals(reads.item)) return reads;
             if (reads.staged != null && !reads.staged.equals(id)) throw new ReadPausedException(false);
             reads.clear();
             return new ReadBudget(reads.disk);
@@ -353,7 +356,14 @@ final class PushInstallationSecret {
         } catch (IOException error) {
             throw new PushBindingStore.BindingException("installation pointer could not be saved");
         }
-        reads.clear();
+        try {
+            reads.clear();
+        } catch (ReadPausedException error) {
+            // Publishing the confirmed candidate committed the repair. The
+            // next read reconciles its marker and sweep can retire the old item.
+            if (reads.staged == null) throw error;
+            return;
+        }
         if (reads.item != null && !reads.item.equals(id)) deleteCandidate(scope + "-" + reads.item);
     }
 
@@ -453,7 +463,8 @@ final class PushInstallationSecret {
                     String id = candidate.substring(65);
                     if (id.equals(current)) continue;
                     try {
-                        if (id.equals(reads(scope).staged)) continue;
+                        ReadBudget budget = reads(scope);
+                        if (budget.staged != null && (id.equals(budget.staged) || id.equals(budget.item))) continue;
                     } catch (PushBindingStore.BindingException error) {
                         blockedScopes.add(scope);
                         continue;

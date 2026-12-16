@@ -334,6 +334,7 @@ final class PushBindingStore {
 
         private final String id;
         private volatile boolean stopped;
+        private boolean retryRecoveredItem;
         final Map<String, BindingException> failedReads = new HashMap<>();
 
         private Run(String id) {
@@ -757,7 +758,18 @@ final class PushBindingStore {
         JSONArray set = prefs == null ? new JSONArray() : prefs.optJSONArray("set");
         long prefSeq = prefs == null ? 0 : prefs.optLong("prefSeq");
         String installationId = s.optString("installationId");
-        String secretHash = legacyDev ? null : installationSecret.getOrCreate(trustedOrigin, installationId, probe).hash();
+        String secretHash = null;
+        if (!legacyDev) {
+            boolean wasPaused = probe && readsPaused(s);
+            PushInstallationSecret.Item item = installationSecret.getOrCreate(trustedOrigin, installationId, probe);
+            // The live item can authorize cleanup even if this register gets
+            // refused. A staged repair stays paused until its matching echo.
+            if (wasPaused && item.confirmed && !readsPaused(s)) {
+                markRecoveredRuns();
+                scheduleConfirmedWork(s);
+            }
+            secretHash = item.hash();
+        }
         long revision = nextSeq(s);
         JSONObject fields = new JSONObject();
         put(fields, "kind", "register");
@@ -828,6 +840,7 @@ final class PushBindingStore {
             confirmed = installationSecret.confirm(pending.origin, pending.installationId, pending.secretHash, answer.installationSecretHash);
             if (confirmed) {
                 confirmation++;
+                markRecoveredRuns();
                 pendingRemoveRefusals.clear();
                 registrationRequested = false;
             }
@@ -846,9 +859,7 @@ final class PushBindingStore {
             JSONObject s = state();
             resetAttempts(s);
             save(s);
-            scheduleRemoves(s);
-            JSONObject[] due = newPrefsDue(s);
-            if (due != null && !readsPaused(s)) jobs.schedule(PREFS_JOB_ID, prefsSnapshot(due[0], due[1]));
+            scheduleConfirmedWork(s);
         } else if (!canAcknowledge) {
             scheduleRemoves(now);
         }
@@ -956,6 +967,20 @@ final class PushBindingStore {
             installationSecret.paused(trustedOrigin, s.optString("installationId"));
     }
 
+    private void markRecoveredRuns() {
+        // Android may decline to replace an in-flight job. Its final scan
+        // must request a fresh run for work blocked by the cached failure.
+        for (Run run : runs.values()) {
+            if (!run.failedReads.isEmpty()) run.retryRecoveredItem = true;
+        }
+    }
+
+    private void scheduleConfirmedWork(JSONObject s) {
+        scheduleRemoves(s);
+        JSONObject[] due = newPrefsDue(s);
+        if (due != null && !readsPaused(s)) jobs.schedule(PREFS_JOB_ID, prefsSnapshot(due[0], due[1]));
+    }
+
     private boolean canTryBearer(JSONObject remove) {
         if (remove.isNull("origin") || !remove.has("bearer") ||
             retryBearerless.contains(REMOVE_KEY + remove.optString("requestId"))) return false;
@@ -976,6 +1001,7 @@ final class PushBindingStore {
         if (readsPaused(s)) {
             for (int i = 0; i < rows.length(); i++) {
                 JSONObject row = rows.optJSONObject(i);
+                if (row.optInt("attempts") >= MAX_ATTEMPTS) continue;
                 if (trustedOrigin.equals(row.optString("origin", trustedOrigin)) && !canTryBearer(row)) continue;
                 jobs.schedule(REMOVE_JOB_ID, null);
                 return;
@@ -1088,8 +1114,8 @@ final class PushBindingStore {
             try {
                 if (!sendable(s, key, snapshot, run)) it.remove();
             } catch (BindingException error) {
-                requestRegistrationForLostItem(key, error);
-                if (!(error instanceof PushInstallationSecret.ReadPausedException)) unreadable = true;
+                if (!run.retryRecoveredItem) requestRegistrationForLostItem(key, error);
+                if (run.retryRecoveredItem || !(error instanceof PushInstallationSecret.ReadPausedException)) unreadable = true;
                 it.remove();
             }
         }
@@ -1123,6 +1149,9 @@ final class PushBindingStore {
             ownIssuer = !remove.isNull("origin");
             scopedBearer = ownIssuer && remove.has("bearer") && !retryBearerless.contains(key);
             boolean spent = remove.optInt("attempts") >= MAX_ATTEMPTS;
+            // A stopped scan reports outstanding attempts without opening
+            // keys or spending a read. An in-flight answer still settles.
+            if (run.stopped) return !spent;
             if (!oldIssuer && pendingRemoveRefusals.containsKey(key)) {
                 try {
                     resolveRemoveRefusals(s, key, run);
@@ -1141,9 +1170,10 @@ final class PushBindingStore {
             if (uncertain403Held.containsKey(key) && !scopedBearer && !hasNewConfirmedItem(s, key, run)) return false;
             if (oldIssuer) return true;
             if (scopedBearer) return !readsPaused(s) || canTryBearer(remove);
-        } else if ((uncertain403Held.containsKey(key) && !hasNewConfirmedItem(s, key, run)) ||
-            !snapshotDue(s, snapshot) || s.optInt("prefsAttempts") >= MAX_ATTEMPTS) {
-            return false;
+        } else {
+            if (!snapshotDue(s, snapshot) || s.optInt("prefsAttempts") >= MAX_ATTEMPTS) return false;
+            if (run.stopped) return true;
+            if (uncertain403Held.containsKey(key) && !hasNewConfirmedItem(s, key, run)) return false;
         }
         if (nativeRecoveryActive(s.optString("origin", null))) return false;
         if (!legacyDev && trustedOrigin != null && trustedOrigin.equals(s.optString("origin", null))) {

@@ -1662,6 +1662,45 @@ describe("MobilePushRegistration native registration consumer", () => {
     ]);
   });
 
+  it("gives a queued credential probe one attempt at 1000 ms after a nonterminal ordinary failure, then retries without it", async () => {
+    vi.useFakeTimers();
+    const binding = new FakeBinding([]);
+    const input = setup({
+      current: credentials(bearer("family-a"), "user-a"),
+      binding,
+      registerResult: OK_WITH_ANSWER,
+      removeResult: OK_WITH_ANSWER,
+    });
+    await startRegistered(input, "provider-token");
+    const permission = holdPermission(input);
+    await input.source.signIn(
+      credentials(
+        bearer("family-a").replace("signature", "signature-changed"),
+        "user-a",
+      ),
+    );
+    await permission.started;
+    binding.rejectNextRegisterWith = new Error("synthetic ordinary failure");
+    const onWire = holdRegister(binding);
+    input.plugin.emitRegistration("provider-token");
+    await onWire.started;
+    // The probe's own attempt fails too, so the automatic retry that follows is the one under test.
+    binding.rejectNextRegisterWith = new Error("synthetic probe failure");
+    permission.release();
+    onWire.release();
+
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(binding.nativeRegisters).toHaveLength(3);
+    await vi.advanceTimersByTimeAsync(60_000);
+
+    expect(binding.nativeRegisters.map(({ probe }) => probe)).toEqual([
+      undefined,
+      undefined,
+      true,
+      undefined,
+    ]);
+  });
+
   it("ends the retry episode, failed, when native reports the item reads are paused", async () => {
     vi.useFakeTimers();
     const binding = new FakeBinding([]);

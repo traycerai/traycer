@@ -5807,4 +5807,153 @@ public class PushBindingStoreTest {
         assertFalse(runJob(store, PushBindingStore.REMOVE_JOB_ID, null));
         assertEquals(0, rowCount());
     }
+
+    @Test
+    public void aSuccessfulProbeOnTheConfirmedLiveItemSchedulesQueuedRemovalsBeforeEvenA401Ack() throws Exception {
+        long incarnation = twoRetainedRemovesAndAnOpenLogin();
+        long generation = store.providerToken("token-probe-401");
+        failedItemReadRuns(repeated(READ_BUDGET, ordinary()));
+        keys.installationOpenFailure = null;
+        jobs.scheduled.clear();
+        int[] onWire = new int[1];
+        transport.status = 401;
+        transport.duringNextPost = () -> onWire[0] = jobs.count(PushBindingStore.REMOVE_JOB_ID);
+
+        store.register(incarnation, generation, "synthetic-bearer", true);
+
+        assertTrue(onWire[0] > 0);
+    }
+
+    @Test
+    public void aProbeOnAStagedCandidateSchedulesNoRemovals() throws Exception {
+        Staged staged = candidateStaged(false, repeated(READ_BUDGET, doubleNull()));
+        jobs.scheduled.clear();
+        transport.status = 401;
+
+        store.register(staged.incarnation, staged.generation, "synthetic-bearer", true);
+
+        assertTrue(jobs.scheduled.isEmpty());
+    }
+
+    @Test
+    public void aPausedRowWhoseBearerSpentEightAttemptsIsNotScheduledOnStopButIsAfterBoot() throws Exception {
+        twoRetainedRemovesAndAnOpenLogin();
+        failedItemReadRuns(repeated(READ_BUDGET, ordinary()));
+        store.stageCleanup("user-c", "family-c", "synthetic-bearer-c");
+        store.transition(budgetBootId, 6, false, null, null);
+        transport.status = 503;
+        for (int run = 0; run < READ_BUDGET; run++) runJob(store, PushBindingStore.REMOVE_JOB_ID, null);
+        assertEquals(READ_BUDGET, transport.sent.size());
+        jobs.scheduled.clear();
+
+        store.appStopped();
+
+        assertEquals(0, jobs.count(PushBindingStore.REMOVE_JOB_ID));
+        RecordingJobs restartedJobs = new RecordingJobs();
+        restart(restartedJobs).boot(ORIGIN, "android", "production");
+        assertNotNull(restartedJobs.last(PushBindingStore.REMOVE_JOB_ID));
+    }
+
+    /** Android refuses to replace the job while the independent bearer POST is on the wire. */
+    private void assertPromotionDuringABearerPostRequestsARerun(OnWire armFailure, boolean ackFails) throws Exception {
+        twoRetainedRemovesAndAnOpenLogin();
+        failedItemReadRuns(repeated(READ_BUDGET, doubleNull()));
+        store.stageCleanup("user-c", "family-c", "synthetic-bearer-c");
+        store.transition(budgetBootId, 6, false, null, null);
+        long incarnation = store.transition(budgetBootId, 7, true, "user-d", "family-d")[0];
+        long generation = store.providerToken("token-d");
+        String requestId = store.stampRegister(incarnation, generation, false).getString("requestId");
+        String hash = currentInstallationSecret().hash();
+        transport.answer = answer("applied");
+        transport.duringNextPost = () -> {
+            try {
+                armFailure.run();
+                jobs.refuse = true;
+                PushBindingStore.Answer echo = PushBindingStore.Answer.of(appliedWithEcho(incarnation, hash));
+                if (ackFails) assertThrows(PushBindingStore.BindingException.class, () -> store.ack(requestId, 200, echo));
+                else assertTrue((Boolean) store.ack(requestId, 200, echo)[2]);
+            } catch (Exception error) {
+                throw new AssertionError(error);
+            } finally {
+                jobs.refuse = false;
+            }
+        };
+
+        assertTrue(runJob(store, PushBindingStore.REMOVE_JOB_ID, null));
+
+        assertEquals(1, transport.sent.size());
+        assertEquals("synthetic-bearer-c", transport.sent.get(0).bearer);
+        assertEquals(2, rowCount());
+        assertFalse(runJob(store, PushBindingStore.REMOVE_JOB_ID, null));
+        assertEquals(0, rowCount());
+    }
+
+    @Test
+    public void anExactPromotionDuringAnIndependentBearerPostRequestsARerunForTheBearerlessRows() throws Exception {
+        assertPromotionDuringABearerPostRequestsARerun(() -> {}, false);
+    }
+
+    @Test
+    public void aFailedBudgetClearAfterADurablePromotionStillConfirmsAndRequestsTheRerun() throws Exception {
+        assertPromotionDuringABearerPostRequestsARerun(() -> readStatusDisk().failWrites = 1, false);
+    }
+
+    @Test
+    public void aFailedStateSaveAfterTheConfirmationMakesTheAckThrowYetStillRequestsTheRerun() throws Exception {
+        assertPromotionDuringABearerPostRequestsARerun(() -> disk.failWrites = 1, true);
+    }
+
+    @Test
+    public void anIntactStagedCandidateStaysPausedForJobsAfterTheOldPointerIsLostButRegistrationRestoresIt() throws Exception {
+        Staged staged = candidateStaged(false, repeated(READ_BUDGET, doubleNull()));
+        String oldId = new String(staged.pointer, StandardCharsets.UTF_8);
+        String oldItem = secretDisks.scope(ORIGIN, installationId()) + "-" + oldId;
+        currentSecretPointer().bytes = null;
+
+        assertFalse(runJob(store, PushBindingStore.REMOVE_JOB_ID, null));
+        new PushInstallationSecret(secretDisks, keys).sweep();
+
+        assertTrue(transport.sent.isEmpty());
+        assertNotNull(secretDisks.byScope.get(oldItem).bytes);
+        currentSecretPointer().bytes = "broken".getBytes(StandardCharsets.UTF_8);
+        String requestId = store.stampRegister(staged.incarnation, staged.generation, true).getString("requestId");
+        assertFalse(runJob(store, PushBindingStore.REMOVE_JOB_ID, null));
+        assertTrue(transport.sent.isEmpty());
+        assertTrue((Boolean) store.ack(requestId, 200,
+            PushBindingStore.Answer.of(appliedWithEcho(staged.incarnation, staged.candidateHash)))[2]);
+        assertEquals(staged.candidateHash, currentInstallationSecret().hash());
+        transport.answer = answer("applied");
+        assertFalse(runJob(store, PushBindingStore.REMOVE_JOB_ID, null));
+        assertEquals(0, rowCount());
+    }
+
+    @Test
+    public void aValidThirdPointerIsRejectedForAStagedCandidateAndTheOriginalItemIsKept() throws Exception {
+        Staged staged = candidateStaged(false, repeated(READ_BUDGET, doubleNull()));
+        String oldItem = secretDisks.scope(ORIGIN, installationId()) + "-" + new String(staged.pointer, StandardCharsets.UTF_8);
+        byte[] third = "0123456789abcdef0123456789abcdef".getBytes(StandardCharsets.UTF_8);
+        currentSecretPointer().bytes = third.clone();
+
+        assertThrows(PushInstallationSecret.ReadPausedException.class, () -> store.ack(staged.requestId, 200,
+            PushBindingStore.Answer.of(appliedWithEcho(staged.incarnation, staged.candidateHash))));
+        new PushInstallationSecret(secretDisks, keys).sweep();
+
+        assertTrue(Arrays.equals(third, currentSecretPointer().bytes));
+        assertNotNull(secretDisks.byScope.get(oldItem).bytes);
+        assertEquals(2, rowCount());
+    }
+
+    @Test
+    public void aRunStoppedBeforeItStartsCannotSpendTheEighthRead() throws Exception {
+        twoRetainedRemovesAndAnOpenLogin();
+        failedItemReadRuns(repeated(READ_BUDGET - 1, ordinary()));
+        int opens = keys.installationOpens;
+        PushBindingStore.Run run = store.startRun("a stopped run");
+        store.stopRun("a stopped run");
+
+        assertTrue(store.runJob(PushBindingStore.REMOVE_JOB_ID, null, run));
+
+        assertEquals(opens, keys.installationOpens);
+        assertFalse(new PushInstallationSecret(secretDisks, keys).paused(ORIGIN, installationId()));
+    }
 }

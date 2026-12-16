@@ -742,10 +742,12 @@ export class MobilePushRegistration {
       attempts: episode.attempts + 1,
       terminal: false,
     };
-    // A pending edit, recovery or earlier backoff is the try this charges.
+    // A queued foreground probe, edit, recovery or earlier backoff is
+    // the try this charges. A probe keeps its own foreground timer.
     // A current-state request or native ask would repeat the send that
     // just settled, so the backoff replaces it.
     if (
+      this.scheduledRegistration?.probe === this.credentialRevision ||
       this.scheduledRegistration?.reason === "strict" ||
       this.scheduledRegistration?.reason === "retry"
     )
