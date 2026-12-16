@@ -1,4 +1,6 @@
-import { useSyncExternalStore } from "react";
+import { useSyncExternalStore, type ReactNode } from "react";
+import { QueryClientProvider } from "@tanstack/react-query";
+import { createAppQueryClient } from "@/lib/query-client";
 import { act, renderHook, waitFor } from "@testing-library/react";
 import {
   afterEach,
@@ -400,10 +402,22 @@ function baseIntent(over: Partial<EpicRouteFocusIntent>): EpicRouteFocusIntent {
   };
 }
 
+/** The route-sync hook asks through Query, which the app always provides: a client of this mount's own. */
+function queryClientWrapper(): (props: {
+  readonly children: ReactNode;
+}) => ReactNode {
+  const queryClient = createAppQueryClient();
+  return (props) => (
+    <QueryClientProvider client={queryClient}>
+      {props.children}
+    </QueryClientProvider>
+  );
+}
+
 function mountHook(intent: EpicRouteFocusIntent) {
   return renderHook(
     (props: EpicRouteFocusIntent) => useEpicRouteSynchronization(props),
-    { initialProps: intent },
+    { initialProps: intent, wrapper: queryClientWrapper() },
   );
 }
 
@@ -1161,6 +1175,7 @@ describe("route focus opens the requested artifact", () => {
           focusedAt: 1300,
         }),
         reactStrictMode: true,
+        wrapper: queryClientWrapper(),
       },
     );
 
@@ -1197,6 +1212,7 @@ describe("route focus opens the requested artifact", () => {
           focusedAt: 1400,
         }),
         reactStrictMode: true,
+        wrapper: queryClientWrapper(),
       },
     );
 
