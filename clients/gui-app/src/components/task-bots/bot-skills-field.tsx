@@ -30,10 +30,7 @@ export function BotSkillsField(props: {
         const page = await readSkillPlaces(
           auth,
           userId,
-          "",
-          "bots",
-          null,
-          props.taskId,
+          { query: "", kind: "bots", environmentId: null, taskId: props.taskId },
           cursor,
         );
         const row = page.rows.find(

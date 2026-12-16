@@ -16,7 +16,7 @@ import {
 import {
   skillPlacesAnswerSchema,
   type SkillPlacesAnswer,
-  type SkillPlacesKind,
+  type SkillPlacesSearch,
 } from "./skills-pick";
 
 export type SkillStoreAuth = Pick<AuthService, "skillsRequest">;
@@ -163,24 +163,17 @@ export async function readSkillStore<T>(
 /**
  * One page of the search for the places skills apply to. It searches the
  * person's environments rather than acting in one, so it names none as its
- * caller. `environmentId` keeps the rows to one of them; null searches every
- * one. `taskId` keeps them to one task and its bots. `cursor` is null for the
- * first page, else the previous page's `nextCursor`.
+ * caller. `cursor` is null for the first page, else the previous page's
+ * `nextCursor`.
  */
 export async function readSkillPlaces(
   auth: SkillStoreAuth,
   userId: string,
-  query: string,
-  kind: SkillPlacesKind,
-  environmentId: string | null,
-  taskId: string | null,
+  search: SkillPlacesSearch,
   cursor: string | null,
 ): Promise<SkillPlacesAnswer> {
   const answer = await callSkillStore(auth, userId, "places", {
-    query,
-    kind,
-    environmentId,
-    taskId,
+    ...search,
     cursor,
   });
   return answerAs(answer, skillPlacesAnswerSchema);

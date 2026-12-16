@@ -1,4 +1,4 @@
-import type { SkillPlacesKind } from "@/lib/skill-store/skills-pick";
+import type { SkillPlacesSearch } from "@/lib/skill-store/skills-pick";
 
 /**
  * Keys for the skill store's reads on the Skills settings page, per person
@@ -52,21 +52,15 @@ export const skillStoreQueryKeys = {
    * The search for the places skills apply to, its pages kept together.
    * `environmentId` is the one it keeps to, or null for every environment.
    */
-  places: (
-    userId: string | null,
-    query: string,
-    kind: SkillPlacesKind,
-    environmentId: string | null,
-    taskId: string | null,
-  ) =>
+places: (userId: string | null, search: SkillPlacesSearch) =>
     [
       "skillStore",
       userId,
       "places",
-      query,
-      kind,
-      environmentId,
-      taskId,
+      search.query,
+      search.kind,
+      search.environmentId,
+      search.taskId,
     ] as const,
   /**
    * The bell's configurations for one sign-in: the raw directory of Personal

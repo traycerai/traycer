@@ -184,16 +184,16 @@ describe("navigationSource", () => {
     }
   });
 
-  it("lists the Connectors, Skills and Agents pages in the settings sub-page", () => {
+  it("lists the Connectors, Skills and Agents pages in the settings sub-page, Skills under Account", () => {
     const items = captureSettingsSubpage("/");
-    for (const [id, label] of [
-      ["mcp-servers", "Connectors"],
-      ["skills", "Skills"],
-      ["agents", "Agents"],
+    for (const [id, label, badge] of [
+      ["mcp-servers", "Connectors", "Environment"],
+      ["skills", "Skills", "Account"],
+      ["agents", "Agents", "Environment"],
     ] as const) {
       const item = items.find((i) => i.id === `nav:settings/${id}`);
       expect(item?.label, id).toBe(label);
-      expect(item?.statusBadge, id).toBe("Environment");
+      expect(item?.statusBadge, id).toBe(badge);
     }
   });
 

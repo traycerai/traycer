@@ -44,6 +44,18 @@ export type SkillPlacesAnswer = z.infer<typeof skillPlacesAnswerSchema>;
 /** The picker's filters, as the search takes them. */
 export type SkillPlacesKind = "all" | "environments" | "tasks" | "bots";
 
+/**
+ * One search of the places skills apply to: the words typed, the kind, and
+ * optionally one environment (`environmentId`) or one task and its bots
+ * (`taskId`) to keep the rows to; null for every one.
+ */
+export interface SkillPlacesSearch {
+  readonly query: string;
+  readonly kind: SkillPlacesKind;
+  readonly environmentId: string | null;
+  readonly taskId: string | null;
+}
+
 export function environmentPick(environment: SkillsPickEnvironment): SkillsPick {
   return { kind: "environment", environment };
 }
