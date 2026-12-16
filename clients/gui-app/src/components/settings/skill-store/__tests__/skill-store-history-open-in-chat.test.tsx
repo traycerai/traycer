@@ -1,7 +1,11 @@
 import "../../../../../__tests__/test-browser-apis";
 import { screen, within } from "@testing-library/react";
-import userEvent from "@testing-library/user-event";
+import userEvent, { type UserEvent } from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import {
+  recordHostOlderThanDataRefusal,
+  resetHostOlderThanDataRefusalsForTests,
+} from "@/lib/chats/host-older-than-data-refusals";
 import {
   chatTranscriptJumpKey,
   useChatTranscriptJumpStore,
@@ -19,11 +23,19 @@ import {
   unmountSkillsPage,
 } from "./skill-store-test-support";
 
-/** The computer the worker's chat lives on, which the task's chat list names. */
-const CHAT_HOST = "host-of-the-worker";
+/** The computer the worker's chat lives on, as the task's chat list names it. */
+const OWNER_HOST = "host-of-the-worker";
+/** The computer serving the task, which holds a published copy of the chat. */
+const SESSION_HOST = "host-serving-the-task";
+const TASK_ID = "task-7";
+const CHAT_ID = "chat-worker-9";
+const BLOCK_ID = "block-save-3";
 
 const chatOpening = vi.hoisted(() => ({
-  asked: [] as { readonly taskId: string; readonly chatId: string }[],
+  waitedFor: [] as { readonly taskId: string; readonly chatId: string }[],
+  opened: [] as { readonly taskId: string; readonly chatId: string }[],
+  /** Whether the task can open the chat, as its session holds it. */
+  taskOpensIt: true,
 }));
 const routerNavigation = vi.hoisted(() => ({
   navigate: vi.fn(() => Promise.resolve()),
@@ -40,17 +52,36 @@ vi.mock("@tanstack/react-router", async (importOriginal) => ({
   useRouterState: () => false,
 }));
 
-// Waiting for a task to open its session is the one part of opening a chat
-// that needs a live task; once the task has the chat, this hands it over at
-// once, and everything after it runs as the app runs it.
+// A task's session and its chat list are live state, so the two calls that
+// reach them are stood in: the wait hands over the chat as the task's list
+// holds it (its owner and the computer serving the task), and the open
+// answers whether the task's session took it. The tile the chat opens as, and
+// the jump parked for it, are the app's own.
 vi.mock("@/components/task-bots/task-panel/when-task-chat-ready", () => ({
   whenTaskChatReady: (
     taskId: string,
     chatId: string,
-    act: (handle: object, chat: { readonly hostId: string }) => void,
+    act: (
+      handle: { readonly hostId: string },
+      chat: {
+        readonly title: string;
+        readonly hostId: string;
+        readonly userId: string;
+      },
+    ) => void,
   ) => {
-    chatOpening.asked.push({ taskId, chatId });
-    act({}, { hostId: CHAT_HOST });
+    chatOpening.waitedFor.push({ taskId, chatId });
+    act(
+      { hostId: SESSION_HOST },
+      { title: "Reword steps", hostId: OWNER_HOST, userId: "user-owner" },
+    );
+  },
+}));
+
+vi.mock("@/components/task-bots/task-panel/task-panel-open", () => ({
+  openTaskChat: (taskId: string, chatId: string): boolean => {
+    chatOpening.opened.push({ taskId, chatId });
+    return chatOpening.taskOpensIt;
   },
 }));
 
@@ -65,13 +96,16 @@ vi.mock("@/components/diff/diff-content-primitive", async () => {
 beforeEach(() => {
   __resetTabNavigationControllerForTesting();
   routerNavigation.navigate.mockClear();
-  chatOpening.asked.length = 0;
+  chatOpening.waitedFor.length = 0;
+  chatOpening.opened.length = 0;
+  chatOpening.taskOpensIt = true;
   useChatTranscriptJumpStore.setState({ requestsByChatId: {} });
 });
 
 afterEach(() => {
   unmountSkillsPage();
   __resetTabNavigationControllerForTesting();
+  resetHostOlderThanDataRefusalsForTests();
 });
 
 function shellWithAWorkersSave(): SkillStoreShell {
@@ -100,9 +134,9 @@ function shellWithAWorkersSave(): SkillStoreShell {
       version: "v2",
       reason: "Reworded the steps",
       by: byAgent({
-        taskId: "task-7",
-        chatId: "chat-worker-9",
-        blockId: "block-save-3",
+        taskId: TASK_ID,
+        chatId: CHAT_ID,
+        blockId: BLOCK_ID,
         name: "Reword steps",
       }),
     }),
@@ -112,25 +146,66 @@ function shellWithAWorkersSave(): SkillStoreShell {
   return shell;
 }
 
+async function pressOpenInChat(user: UserEvent): Promise<void> {
+  mountSkillsPage(shellWithAWorkersSave(), "team", "admin");
+  await user.click(await findListRow("notes"));
+  const dialog = await screen.findByRole("dialog", { name: "notes" });
+  await user.click(within(dialog).getByRole("tab", { name: "History" }));
+  await user.click(
+    await within(dialog).findByRole("button", { name: "Open in chat" }),
+  );
+}
+
+/** Every jump parked, by the chat and host it is parked under. */
+function parkedJumps(): Record<string, unknown> {
+  return Object.fromEntries(
+    Object.entries(useChatTranscriptJumpStore.getState().requestsByChatId).map(
+      ([key, request]) => [key, request?.target],
+    ),
+  );
+}
+
 describe("Open in chat on a History entry saved by an agent", () => {
-  it("asks for the agent's own task and chat, and parks a jump to the block its save left there", async () => {
-    mountSkillsPage(shellWithAWorkersSave(), "team", "admin");
-    const user = userEvent.setup();
-    await user.click(await findListRow("notes"));
-    const dialog = await screen.findByRole("dialog", { name: "notes" });
-    await user.click(within(dialog).getByRole("tab", { name: "History" }));
+  it("waits for the agent's task to hold the chat, opens that chat as the task opens it, and parks a jump to the block of the save on the computer that owns it", async () => {
+    await pressOpenInChat(userEvent.setup());
 
-    await user.click(
-      await within(dialog).findByRole("button", { name: "Open in chat" }),
-    );
-
-    expect(chatOpening.asked).toEqual([
-      { taskId: "task-7", chatId: "chat-worker-9" },
+    expect(chatOpening.waitedFor).toEqual([
+      { taskId: TASK_ID, chatId: CHAT_ID },
     ]);
-    expect(
-      useChatTranscriptJumpStore.getState().requestsByChatId[
-        chatTranscriptJumpKey(CHAT_HOST, "chat-worker-9")
-      ]?.target,
-    ).toEqual({ kind: "block", blockId: "block-save-3" });
+    expect(chatOpening.opened).toEqual([{ taskId: TASK_ID, chatId: CHAT_ID }]);
+    expect(parkedJumps()).toEqual({
+      [chatTranscriptJumpKey(OWNER_HOST, CHAT_ID)]: {
+        kind: "block",
+        blockId: BLOCK_ID,
+      },
+    });
+  });
+
+  it("parks the jump on the computer serving the task when the owner refuses the task's store, so the chat opens as its published copy", async () => {
+    recordHostOlderThanDataRefusal({
+      hostId: OWNER_HOST,
+      epicId: TASK_ID,
+      hostVersion: null,
+      now: Date.now(),
+    });
+
+    await pressOpenInChat(userEvent.setup());
+
+    expect(chatOpening.opened).toEqual([{ taskId: TASK_ID, chatId: CHAT_ID }]);
+    expect(parkedJumps()).toEqual({
+      [chatTranscriptJumpKey(SESSION_HOST, CHAT_ID)]: {
+        kind: "block",
+        blockId: BLOCK_ID,
+      },
+    });
+  });
+
+  it("parks no jump when the task cannot open the chat", async () => {
+    chatOpening.taskOpensIt = false;
+
+    await pressOpenInChat(userEvent.setup());
+
+    expect(chatOpening.opened).toEqual([{ taskId: TASK_ID, chatId: CHAT_ID }]);
+    expect(parkedJumps()).toEqual({});
   });
 });
