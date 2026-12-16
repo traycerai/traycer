@@ -11,7 +11,11 @@ import {
 import { StatusGlyph } from "@/components/notifications/status-glyph";
 import { useHostReachability } from "@/hooks/agent/use-host-reachability";
 import { useChatRowPowers } from "@/lib/bots-in-tasks/use-chat-powers";
-import { useAdmittedChatOpenMember } from "@/lib/chats/chat-open-expectations";
+import {
+  readChatTileSurfaceMounted,
+  readChatTileSurfaceOwner,
+  subscribeChatTileSurface,
+} from "@/lib/chats/chat-tile-surface-owner";
 import { useOpenEpicId } from "@/lib/epic-selectors";
 import {
   useExistingChatSessionHandle,
@@ -21,6 +25,7 @@ import {
   isChatRemoteDeleted,
   subscribeChatRemoteDeletion,
 } from "@/components/epic-canvas/surface-host/remote-deleted-chat-registry";
+import { useAuthStore } from "@/stores/auth/auth-store";
 import type { EpicArtifactRef } from "@/stores/epics/canvas/types";
 import { cn } from "@/lib/utils";
 import {
@@ -89,9 +94,7 @@ function BotTabStateSlot(props: {
  * Whether the tab draws the viewer's own live, steerable chat of the bot
  * whose row gave `state`, so its mark is never more than the tab shows:
  *
- * - the owner the tile is tagged or opened for, when it names one, is the
- *   bot's own (a live tab of another account's chat under the same id and
- *   host is another chat);
+ * - the tile's chat is the row's chat by owner ({@link tileOwnerIsRows});
  * - the bot's row does not say it is read-only or set aside;
  * - the session the tile selected, when one is open, is not a read-only pool
  *   copy and does not know the viewer as anything but the owner (unknown
@@ -106,11 +109,20 @@ function useTabShowsOwnLiveBot(
   state: BotTabState,
 ): boolean {
   const epicId = useOpenEpicId();
-  const admitted = useAdmittedChatOpenMember(
-    { epicId, chatId: tile.id, hostId: tile.hostId },
-    tile.instanceId,
+  const viewer = useAuthStore((auth) => auth.profile?.userId ?? null);
+  const mounted = useSyncExternalStore(subscribeChatTileSurface, () =>
+    readChatTileSurfaceMounted(tile.instanceId),
   );
-  const owner = tile.ownerUserId ?? admitted?.expected.ownerUserId ?? null;
+  const mountedOwner = useSyncExternalStore(subscribeChatTileSurface, () =>
+    readChatTileSurfaceOwner({
+      epicId,
+      chatId: tile.id,
+      hostId: tile.hostId,
+      instanceId: tile.instanceId,
+      ownerUserId: tile.ownerUserId,
+    }),
+  );
+  const tag = tile.ownerUserId ?? null;
   const powers = useChatRowPowers(tile.id, state.hostId);
   // The session the tile last selected; a tile opened for an owner selects
   // its own, and none is read before it does.
@@ -118,7 +130,7 @@ function useTabShowsOwnLiveBot(
   const session = useExistingChatSessionHandle(
     epicId,
     selected ?? tile.id,
-    selected === null && owner !== null ? null : tile.hostId,
+    selected === null && tag !== null ? null : tile.hostId,
   );
   const subscribeSession = useCallback(
     (listener: () => void) =>
@@ -136,12 +148,46 @@ function useTabShowsOwnLiveBot(
   );
   const reachability = useHostReachability(tile.hostId);
   return (
-    (owner === null || owner === state.ownerUserId) &&
+    tileOwnerIsRows({
+      mounted,
+      mountedOwner,
+      tag,
+      rowOwner: state.ownerUserId,
+      viewer,
+    }) &&
     powers === "full" &&
     !sessionReadOnly &&
     !takenInline &&
     reachability.status !== "unreachable"
   );
+}
+
+/**
+ * Whether the chat a bot's tab draws is the chat of the row that gave its
+ * state, by owner. Where the tile's body is mounted, the owner it is shown
+ * for decides: it must equal the row's owner, or, for a row that names no
+ * owner, confirm the tile's own tag; while it is not yet established the tab
+ * claims nothing. Where no body is mounted, a tagged tile's tag must equal
+ * the row's owner, and an untagged tile, the viewer's own chat by
+ * construction, shows only a row the viewer owns. Known gap: an unmounted,
+ * untagged tab whose row is the viewer's personal chat, while the tab would
+ * mount a team chat of the same host and id, shows the personal row's state
+ * until it is mounted.
+ */
+function tileOwnerIsRows(input: {
+  readonly mounted: boolean;
+  readonly mountedOwner: string | null;
+  readonly tag: string | null;
+  readonly rowOwner: string | null;
+  readonly viewer: string | null;
+}): boolean {
+  const { mountedOwner, tag, rowOwner } = input;
+  if (input.mounted) {
+    if (mountedOwner === null) return false;
+    return rowOwner === null ? mountedOwner === tag : mountedOwner === rowOwner;
+  }
+  if (tag !== null) return tag === rowOwner;
+  return rowOwner !== null && rowOwner === input.viewer;
 }
 
 /** The mark, where the tab draws the bot's own live chat. */
