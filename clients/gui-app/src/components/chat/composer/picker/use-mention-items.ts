@@ -1,6 +1,9 @@
 import { useHostDirectoryListQuery } from "@/hooks/host/use-host-directory-list-query";
 import { useHostMentionEntries } from "@/hooks/composer/use-host-mention-entries";
-import { isMarkdownArtifactKind } from "@/lib/artifacts/node-display";
+import {
+  isMarkdownArtifactKind,
+  MARKDOWN_ARTIFACT_KINDS,
+} from "@/lib/artifacts/node-display";
 import {
   useCallback,
   useEffect,
@@ -37,6 +40,14 @@ import { useCloudEpicTasksQuery } from "@/hooks/epics/use-cloud-epic-tasks-query
 import { useHostDirectory, type HostRpcRegistry } from "@/lib/host";
 import { useDebouncedValue } from "@/hooks/ui/use-debounced-value";
 import { useMaybeOpenEpicHandle } from "@/providers/use-open-epic-handle";
+import { useEpicSessionHostClient } from "@/hooks/epic/use-epic-session-host-client";
+import { useEpicIndexSearchTitles } from "@/hooks/epic/use-epic-index-search-titles-query";
+import type { HostQueryResult } from "@/hooks/host/use-host-query";
+import { useArtifactIndexSession } from "@/stores/epics/artifact-index/artifact-index-session-context";
+import type { OpenEpicStoreHandle } from "@/stores/epics/open-epic/store";
+import type { EpicIndexArtifact } from "@traycer/protocol/host/epic/index-subscribe";
+import type { EpicIndexSearchTitlesResponse } from "@traycer/protocol/host/epic/index-questions";
+import type { EpicArtifactKind } from "@traycer/protocol/common/registry";
 import type {
   ArtifactProjection,
   ArtifactsSlice,
@@ -350,10 +361,19 @@ export function useMentionItems(params: UseMentionItemsParams): void {
     readiness.hostId,
     "epic.mentionArtifacts",
   );
+  // A task read through the index lane holds no artifact list: its own
+  // artifacts come from the serving computer's title search instead
+  // (`indexedArtifactEntries` below).
+  const indexSession = useArtifactIndexSession();
   const localArtifactEntries = useMemo<
     ReadonlyArray<EpicMentionArtifactSuggestion>
   >(() => {
-    if (!active || handle === null || currentEpicId === null) {
+    if (
+      !active ||
+      handle === null ||
+      currentEpicId === null ||
+      indexSession !== null
+    ) {
       return EMPTY_ARTIFACT_ENTRIES;
     }
     const state = handle.store.getState();
@@ -366,7 +386,14 @@ export function useMentionItems(params: UseMentionItemsParams): void {
     return supportsArtifactIndex
       ? entries
       : entries.filter((entry) => isMarkdownArtifactKind(entry.artifactType));
-  }, [active, handle, currentEpicId, debouncedQuery, supportsArtifactIndex]);
+  }, [
+    active,
+    handle,
+    currentEpicId,
+    debouncedQuery,
+    supportsArtifactIndex,
+    indexSession,
+  ]);
 
   // Gated on `active`: while the picker is closed this composer holds no
   // tasks-cache subscription at all, so background cache ticks can't recompute
@@ -505,6 +532,16 @@ export function useMentionItems(params: UseMentionItemsParams): void {
     ],
   );
 
+  // Asked only where the epic lane is asked at all: its rows merge into it.
+  const indexedArtifacts = useIndexedCurrentEpicArtifactEntries({
+    handle,
+    currentEpicId,
+    query: debouncedQuery,
+    supportsArtifactIndex,
+    requested: epicRequests.length > 0,
+  });
+  const indexedArtifactEntries = indexedArtifacts.entries;
+
   const {
     data: workspaceEntries,
     isLoading: workspaceLoading,
@@ -553,17 +590,25 @@ export function useMentionItems(params: UseMentionItemsParams): void {
     if (currentEpicId === null) {
       return enrichedCloud.length === 0 ? EMPTY_EPIC_ENTRIES : enrichedCloud;
     }
-    const merged = mergeCurrentEpicArtifactMentions(
-      localArtifactEntries,
-      enrichedCloud,
-      currentEpicId,
-    );
+    const merged =
+      indexedArtifactEntries === null
+        ? mergeCurrentEpicArtifactMentions(
+            localArtifactEntries,
+            enrichedCloud,
+            currentEpicId,
+          )
+        : mergeIndexedCurrentEpicArtifactMentions(
+            indexedArtifactEntries,
+            enrichedCloud,
+            currentEpicId,
+          );
     return merged.length === 0 ? EMPTY_EPIC_ENTRIES : merged;
   }, [
     remoteEpicEntries,
     epicTitleByIdFromCache,
     currentEpicId,
     localArtifactEntries,
+    indexedArtifactEntries,
   ]);
   const epicEntries = useMemo<ReadonlyArray<EpicMentionEntry>>(() => {
     return mergeTaskAndArtifactMentionEntries(
@@ -654,7 +699,10 @@ export function useMentionItems(params: UseMentionItemsParams): void {
   );
 
   // A source counts only when it was actually asked for rows: an idle query's
-  // flags say nothing about a step that never requested it.
+  // flags say nothing about a step that never requested it. The title search
+  // counts only while it is fetching: a question held back until the serving
+  // computer holds the task's index is disabled, not pending, so it never pins
+  // the menu open waiting.
   const loading =
     active &&
     anySourcePending({
@@ -662,6 +710,7 @@ export function useMentionItems(params: UseMentionItemsParams): void {
       workspacePending: workspaceLoading,
       epicRequested: epicRequests.length > 0,
       epicPending: epicLoading,
+      indexPending: indexedArtifacts.titleSearch.isLoading,
       githubPending: github.loading,
     });
 
@@ -672,6 +721,7 @@ export function useMentionItems(params: UseMentionItemsParams): void {
       workspacePending: workspaceFetching,
       epicRequested: epicRequests.length > 0,
       epicPending: epicFetching,
+      indexPending: indexedArtifacts.titleSearch.isFetching,
       // The header spinner AND the `Checking…` stamp show during
       // a background refetch, the same as Artifacts - so the GitHub
       // sections drive it too. They sit in the same menu as the section that
@@ -809,15 +859,73 @@ interface SourcePendingInput {
   readonly workspacePending: boolean;
   readonly epicRequested: boolean;
   readonly epicPending: boolean;
+  /** The current task's title search, which rides the epic lane's request. */
+  readonly indexPending: boolean;
   readonly githubPending: boolean;
 }
 
 function anySourcePending(input: SourcePendingInput): boolean {
   return (
     (input.workspaceRequested && input.workspacePending) ||
-    (input.epicRequested && input.epicPending) ||
+    (input.epicRequested && (input.epicPending || input.indexPending)) ||
     input.githubPending
   );
+}
+
+/**
+ * The current task's artifacts as mention suggestions, for a task read
+ * through the index lane, which holds no artifact list: the serving
+ * computer's title-search hits for the query, in its order. It matches and
+ * ranks by the contract's rule, which the picker shows as given. `entries` is
+ * `null` until there is an answer (or where the task holds its own artifacts),
+ * and the picker then shows the cloud's list alone.
+ */
+function useIndexedCurrentEpicArtifactEntries(args: {
+  readonly handle: OpenEpicStoreHandle | null;
+  readonly currentEpicId: string | null;
+  readonly query: string;
+  readonly supportsArtifactIndex: boolean;
+  readonly requested: boolean;
+}): {
+  readonly entries: ReadonlyArray<EpicMentionArtifactSuggestion> | null;
+  readonly titleSearch: HostQueryResult<EpicIndexSearchTitlesResponse>;
+} {
+  const { handle, currentEpicId, supportsArtifactIndex } = args;
+  const indexSession = useArtifactIndexSession();
+  const sessionHostClient = useEpicSessionHostClient();
+  const titleSearch = useEpicIndexSearchTitles({
+    session: indexSession,
+    client: sessionHostClient,
+    epicId: currentEpicId ?? "",
+    query: args.query.trim(),
+    kinds: supportsArtifactIndex
+      ? EVERY_ARTIFACT_KIND
+      : MARKDOWN_ARTIFACT_KINDS,
+    limit: MENTION_RESULT_LIMIT,
+    enabled: currentEpicId !== null && args.requested,
+  });
+  const answer = titleSearch.data;
+  const entries = useMemo(() => {
+    if (
+      indexSession === null ||
+      currentEpicId === null ||
+      answer?.kind !== "answer"
+    ) {
+      return null;
+    }
+    const epicTitle = taskMentionTitle(
+      handle?.store.getState().epic.title ?? "",
+    );
+    return answer.hits.map(({ artifact }) =>
+      localArtifactSuggestion(
+        indexArtifactMentionFields(artifact),
+        currentEpicId,
+        epicTitle,
+        displayTitle(artifact.title, artifact.kind),
+      ),
+    );
+  }, [answer, currentEpicId, handle, indexSession]);
+  return { entries, titleSearch };
 }
 
 interface MentionStepChromeInput {
@@ -982,6 +1090,8 @@ const EMPTY_BROWSER_TAB_ENTRIES: ReadonlyArray<BrowserTabMentionEntry> = [];
 const EMPTY_BROWSER_TAB_SOURCES: ReadonlyArray<BrowserTabMentionSource> = [];
 const EMPTY_ATTACHED_ROOTS: ReadonlySet<string> = new Set();
 const EMPTY_ARTIFACT_ENTRIES: ReadonlyArray<EpicMentionArtifactSuggestion> = [];
+/** A title search over every kind: the contract reads an empty set as no constraint. */
+const EVERY_ARTIFACT_KIND: readonly EpicArtifactKind[] = [];
 const EMPTY_TITLE_MAP: ReadonlyMap<string, string> = new Map();
 
 function buildChatMentionEntry(
@@ -1333,6 +1443,19 @@ export type MentionedArtifact = Pick<
   "id" | "kind" | "title" | "status" | "updatedAt"
 >;
 
+/** An index row's fields as a mention reads them: no status for a kind without one. */
+function indexArtifactMentionFields(
+  artifact: EpicIndexArtifact,
+): MentionedArtifact {
+  return {
+    id: artifact.id,
+    kind: artifact.kind,
+    title: artifact.title,
+    status: "status" in artifact ? artifact.status : null,
+    updatedAt: artifact.updatedAt,
+  };
+}
+
 function localArtifactSuggestion(
   artifact: MentionedArtifact,
   currentEpicId: string,
@@ -1430,6 +1553,28 @@ export function mergeCurrentEpicArtifactMentions(
     ...merged
       .filter((entry) => !isCurrentEpicArtifact(entry))
       .toSorted(byRecency),
+  ];
+}
+
+/**
+ * {@link mergeCurrentEpicArtifactMentions} for a task read through the index
+ * lane: the current task's artifacts are the serving computer's title-search
+ * hits, first and in the order it gave them, and they replace the cloud's
+ * capped copies of the same task's artifacts. Other tasks' entries follow,
+ * by last update, as before.
+ */
+export function mergeIndexedCurrentEpicArtifactMentions(
+  indexedCurrentEpicEntries: ReadonlyArray<EpicMentionArtifactSuggestion>,
+  cloudEntries: ReadonlyArray<EpicMentionEntry>,
+  currentEpicId: string,
+): ReadonlyArray<EpicMentionEntry> {
+  const others = cloudEntries.filter(
+    (entry) =>
+      !(entry.kind === "epic-artifact" && entry.epicId === currentEpicId),
+  );
+  return [
+    ...indexedCurrentEpicEntries,
+    ...others.toSorted((a, b) => (b.updatedAt ?? 0) - (a.updatedAt ?? 0)),
   ];
 }
 

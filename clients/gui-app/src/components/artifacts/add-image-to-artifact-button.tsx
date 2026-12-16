@@ -3,7 +3,9 @@ import { FilePlus2 } from "lucide-react";
 import { prosemirrorJSONToYXmlFragment } from "@tiptap/y-tiptap";
 import { MAX_ARTIFACT_IMAGE_BYTES } from "@traycer/protocol/host/epic/unary-schemas";
 import * as Y from "yjs";
+import { EPIC_INDEX_MAX_SEARCH_HITS } from "@traycer/protocol/host/epic/index-questions";
 import { Button } from "@/components/ui/button";
+import { Input } from "@/components/ui/input";
 import { AgentSpinningDots } from "@/components/ui/agent-spinning-dots";
 import {
   Popover,
@@ -18,7 +20,15 @@ import {
   useArtifactImageOperations,
   type ArtifactImagePreparation,
 } from "@/hooks/artifacts/use-artifact-image-operations";
-import { isMarkdownArtifactKind } from "@/lib/artifacts/node-display";
+import {
+  isMarkdownArtifactKind,
+  MARKDOWN_ARTIFACT_KINDS,
+} from "@/lib/artifacts/node-display";
+import { displayTitle } from "@/lib/display-title";
+import { useEpicIndexSearchTitles } from "@/hooks/epic/use-epic-index-search-titles-query";
+import { useEpicSessionHostClient } from "@/hooks/epic/use-epic-session-host-client";
+import { useDebouncedValue } from "@/hooks/ui/use-debounced-value";
+import { useArtifactIndexSession } from "@/stores/epics/artifact-index/artifact-index-session-context";
 import {
   ArtifactBodyUnavailableError,
   holdArtifactBody,
@@ -118,6 +128,76 @@ async function writeToMountedBody(
 
 const ADD_FAILED = "Please try again.";
 
+/** Matches the sidebar's search debounce: one request per typed word. */
+const SEARCH_DEBOUNCE_MS = 200;
+
+interface ArtifactChoice {
+  readonly id: string;
+  readonly title: string;
+}
+
+/**
+ * The markdown artifacts the image can go to. A task read through the index
+ * lane holds no artifact list, so there they are the serving computer's
+ * title-search hits for what the person typed, in its order; otherwise they
+ * are the task's own markdown artifacts.
+ */
+type ArtifactChoices =
+  | {
+      readonly state: "listed";
+      readonly artifacts: readonly ArtifactChoice[];
+      /** What the person typed, `""` with no search field. */
+      readonly query: string;
+    }
+  | { readonly state: "waiting" }
+  | { readonly state: "failed" };
+
+function useArtifactChoices(
+  epicId: string,
+  open: boolean,
+  query: string,
+): ArtifactChoices {
+  const indexSession = useArtifactIndexSession();
+  const sessionHostClient = useEpicSessionHostClient();
+  const records = useEpicArtifactRecords();
+  const debouncedQuery = useDebouncedValue(query.trim(), SEARCH_DEBOUNCE_MS);
+  const titleSearch = useEpicIndexSearchTitles({
+    session: indexSession,
+    client: sessionHostClient,
+    epicId,
+    query: debouncedQuery,
+    kinds: MARKDOWN_ARTIFACT_KINDS,
+    limit: EPIC_INDEX_MAX_SEARCH_HITS,
+    enabled: open,
+  });
+  const answer = titleSearch.data;
+  const titleSearchFailed = titleSearch.isError;
+  return useMemo((): ArtifactChoices => {
+    if (indexSession === null) {
+      return {
+        state: "listed",
+        artifacts: records.flatMap((record) =>
+          isMarkdownArtifactKind(record.type)
+            ? [{ id: record.id, title: record.name }]
+            : [],
+        ),
+        query: "",
+      };
+    }
+    if (answer?.kind === "answer") {
+      return {
+        state: "listed",
+        artifacts: answer.hits.map(({ artifact }) => ({
+          id: artifact.id,
+          title: displayTitle(artifact.title, artifact.kind),
+        })),
+        query: debouncedQuery,
+      };
+    }
+    return titleSearchFailed ? { state: "failed" } : { state: "waiting" };
+  }, [answer, debouncedQuery, indexSession, records, titleSearchFailed]);
+}
+
 export function AddImageToArtifactButton(props: {
   readonly source: AddToArtifactImageSource;
   readonly alt: string;
@@ -126,12 +206,15 @@ export function AddImageToArtifactButton(props: {
   const epicId = useOpenEpicId();
   const handle = useOpenEpicHandle();
   const operations = useArtifactImageOperations(epicId);
-  const records = useEpicArtifactRecords();
-  const artifacts = useMemo(
-    () => records.filter((record) => isMarkdownArtifactKind(record.type)),
-    [records],
-  );
-  const [open, setOpen] = useState(false);
+  const searchable = useArtifactIndexSession() !== null;
+  const [open, setOpenState] = useState(false);
+  const [query, setQuery] = useState("");
+  const choices = useArtifactChoices(epicId, open, query);
+  // Each opening starts a fresh search.
+  const setOpen = (next: boolean): void => {
+    setOpenState(next);
+    if (!next) setQuery("");
+  };
 
   const capturePress = useWritePress();
   // Every leg waits for the one before it, so each goes out only on the
@@ -249,33 +332,24 @@ export function AddImageToArtifactButton(props: {
         onClick={stopImageClick}
       >
         <p className="px-2 pb-2 text-ui-sm font-medium">Add to artifact</p>
+        {searchable ? (
+          <div className="px-2 pb-2">
+            <Input
+              size="sm"
+              type="search"
+              placeholder="Search artifacts"
+              aria-label="Search artifacts"
+              value={query}
+              onChange={(event) => setQuery(event.target.value)}
+            />
+          </div>
+        ) : null}
         <div className="max-h-[min(50vh,20rem)] overflow-y-auto">
-          {artifacts.length === 0 ? (
-            <p className="px-2 py-3 text-ui-sm text-muted-foreground">
-              No artifacts available.
-            </p>
-          ) : (
-            artifacts.map((artifact) => (
-              <button
-                key={artifact.id}
-                type="button"
-                className="flex w-full items-center rounded-md px-2 py-1.5 text-left text-ui-sm hover:bg-accent disabled:opacity-60"
-                disabled={addMutation.isPending}
-                onClick={() => addMutation.mutate(artifact.id)}
-              >
-                <span className="truncate">{artifact.name}</span>
-                {addMutation.isPending &&
-                addMutation.variables === artifact.id ? (
-                  <AgentSpinningDots
-                    className="ml-auto"
-                    testId={undefined}
-                    variant={undefined}
-                    tone="muted"
-                  />
-                ) : null}
-              </button>
-            ))
-          )}
+          <ArtifactChoiceList
+            choices={choices}
+            addingId={addMutation.isPending ? addMutation.variables : null}
+            onPick={(artifactId) => addMutation.mutate(artifactId)}
+          />
         </div>
         {addError === null ? null : (
           <p
@@ -288,6 +362,58 @@ export function AddImageToArtifactButton(props: {
       </PopoverContent>
     </Popover>
   );
+}
+
+function ArtifactChoiceList(props: {
+  readonly choices: ArtifactChoices;
+  /** The artifact the image is being added to, while it is. */
+  readonly addingId: string | null;
+  readonly onPick: (artifactId: string) => void;
+}): ReactNode {
+  const { choices, addingId } = props;
+  if (choices.state === "waiting") {
+    return (
+      <div className="flex justify-center px-2 py-3">
+        <AgentSpinningDots
+          className={undefined}
+          testId={undefined}
+          variant={undefined}
+          tone="muted"
+        />
+      </div>
+    );
+  }
+  if (choices.state === "failed" || choices.artifacts.length === 0) {
+    let notice = "Couldn’t load artifacts.";
+    if (choices.state === "listed") {
+      notice =
+        choices.query.length === 0
+          ? "No artifacts available."
+          : "No matching artifacts.";
+    }
+    return (
+      <p className="px-2 py-3 text-ui-sm text-muted-foreground">{notice}</p>
+    );
+  }
+  return choices.artifacts.map((artifact) => (
+    <button
+      key={artifact.id}
+      type="button"
+      className="flex w-full items-center rounded-md px-2 py-1.5 text-left text-ui-sm hover:bg-accent disabled:opacity-60"
+      disabled={addingId !== null}
+      onClick={() => props.onPick(artifact.id)}
+    >
+      <span className="truncate">{artifact.title}</span>
+      {addingId === artifact.id ? (
+        <AgentSpinningDots
+          className="ml-auto"
+          testId={undefined}
+          variant={undefined}
+          tone="muted"
+        />
+      ) : null}
+    </button>
+  ));
 }
 
 async function prepareClientImage(
