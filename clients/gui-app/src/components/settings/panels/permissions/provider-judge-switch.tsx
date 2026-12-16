@@ -40,9 +40,9 @@ const LINE_CLASSNAME = "text-ui-sm text-muted-foreground";
  *
  * A SWITCH only for a provider whose catalog row reports `nativeAutoJudge`; a
  * switch with one option is not a switch, so every other provider gets one
- * line naming Traycer's judge. Under the switch, one line says what choosing
- * the classifier costs: your rules don't apply to it, and it replaces
- * Traycer's judge for the provider's conversations.
+ * line naming Traycer's judge. Under the switch, one line says what the
+ * selected reviewer does: Traycer's judge checks commands against your rules;
+ * the classifier is faster and free, but your rules don't apply to it.
  *
  * **Two gates, and the second is the write's own.** `nativeAutoJudge` rides
  * the catalog's minor, and `providers.setAutoJudge` is registered `degrade:
@@ -190,11 +190,12 @@ export function ProviderJudgeSwitch(props: {
         </Select>
         {settling ? <MutedAgentSpinner /> : null}
       </div>
-      {/* What choosing the classifier costs. Said here because this is the
+      {/* What the selected reviewer does. Said here because this is the
           switch's only home; the Judge tab only points to it. */}
-      <p className={LINE_CLASSNAME} data-testid="provider-auto-judge-warning">
-        Faster and free, but your rules don&apos;t apply to it, and it replaces
-        Traycer&apos;s judge for this provider&apos;s conversations.
+      <p className={LINE_CLASSNAME} data-testid="provider-auto-judge-help">
+        {value === "provider"
+          ? "Faster and free, but your rules don't apply to it, and it replaces Traycer's judge for this provider's conversations."
+          : "Checks each command against your rules."}
       </p>
     </div>
   );

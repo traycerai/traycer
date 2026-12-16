@@ -486,7 +486,7 @@ function toolInputDisplay(
 
 // A Codex command approval is named, in its input and its description alike,
 // by the shell Codex runs it under; the card shows the command its model typed.
-function approvalDisplay(
+export function approvalDisplay(
   toolName: string,
   description: string,
   input: unknown,

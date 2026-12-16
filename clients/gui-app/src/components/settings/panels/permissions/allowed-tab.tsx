@@ -6,6 +6,7 @@ import { useEffect, useRef, useState, type ReactNode } from "react";
 import { useNavigate } from "@tanstack/react-router";
 import type {
   PermissionAllow,
+  PermissionAllowPlace,
   PermissionAllowSubject,
 } from "@traycer/protocol/host/permission-allows/contracts";
 import { botIdSchema } from "@traycer/protocol/host/bot/schemas";
@@ -19,6 +20,7 @@ import {
 import { HostReadFailure } from "@/components/settings/host-scope/host-scope-gate";
 import {
   usePermissionAllowRemoveMutation,
+  usePermissionAllowRemoveRuleMutation,
   usePermissionAllowsQuery,
 } from "@/hooks/auto-mode/use-permission-allows";
 import { useRefetchOnWindowFocus } from "@/hooks/use-refetch-on-window-focus";
@@ -28,17 +30,21 @@ import { useHostSupportsMethod } from "@/hooks/host/use-host-supports-method";
 import { useRequesterHostId } from "@/hooks/host/use-requester-host-id";
 import { useHostClient } from "@/lib/host";
 import { openChatSearchResult } from "@/lib/chat-search/open-chat-search-result";
+import { basenameOfPath } from "@/lib/path";
 import { useRelativeTimestamp } from "@/lib/relative-time";
 import { cn } from "@/lib/utils";
 import { useSystemTabModalActions } from "@/stores/tabs/use-system-tab-modal";
 
-const REMOVED_NOTE = "Removed. The agent asks you next time.";
+const REMOVED_NOTE = "Removed. The agent may ask you next time.";
 const REMOVED_ALWAYS_NOTE =
   "Removed from this conversation. A rule you saved may still allow it.";
 
+type ChatAllow = Extract<PermissionAllow, { kind: "chat" }>;
+type RuleAllow = Extract<PermissionAllow, { kind: "rule" }>;
+
 /**
- * Settings ▸ Permissions ▸ Allowed: every "Allow in this chat" still live on
- * this host, newest first, each with Remove.
+ * Settings ▸ Permissions ▸ Allowed: every "Allow in this chat" and "Always
+ * allow" rule still live on this host, newest first, each with Remove.
  */
 export function AllowedTab(): ReactNode {
   return (
@@ -77,6 +83,12 @@ function AllowedList(props: { readonly hostId: string | null }): ReactNode {
     props.hostId,
     "permissionAllows.remove",
   );
+  // A host without `removeRule` predates rules and lists none; the row hides
+  // Remove rather than offering a button that cannot work.
+  const canRemoveRule = useHostSupportsMethod(
+    props.hostId,
+    "permissionAllows.removeRule",
+  );
   useRefetchOnWindowFocus(query.refetch);
   const [note, setNote] = useState<string | null>(null);
   const noteRef = useRef<HTMLParagraphElement>(null);
@@ -107,7 +119,7 @@ function AllowedList(props: { readonly hostId: string | null }): ReactNode {
   const openChat =
     hostId === null
       ? null
-      : (allow: PermissionAllow): void => {
+      : (allow: ChatAllow): void => {
           close();
           openChatSearchResult(
             navigate,
@@ -188,16 +200,25 @@ function AllowedList(props: { readonly hostId: string | null }): ReactNode {
               </Button>
             </span>
           </div>
-          {data.allows.map((allow) => (
-            <AllowedRow
-              key={allow.requestId}
-              allow={allow}
-              taskTitle={taskTitles.get(allow.taskId) ?? null}
-              onOpen={openChat}
-              onNote={setNote}
-              canRemove={canRemove}
-            />
-          ))}
+          {data.allows.map((allow) =>
+            allow.kind === "chat" ? (
+              <ChatAllowRow
+                key={`chat:${allow.requestId}`}
+                allow={allow}
+                taskTitle={taskTitles.get(allow.taskId) ?? null}
+                onOpen={openChat}
+                onNote={setNote}
+                canRemove={canRemove}
+              />
+            ) : (
+              <RuleAllowRow
+                key={`rule:${allow.ruleId}`}
+                allow={allow}
+                onNote={setNote}
+                canRemove={canRemoveRule}
+              />
+            ),
+          )}
         </div>
       )}
     </div>
@@ -231,34 +252,47 @@ function subjectText(subject: PermissionAllowSubject): string {
   }
 }
 
-function familyNote(allow: PermissionAllow): string | null {
+function familyNote(allow: ChatAllow): string | null {
   if (allow.alsoCovers === 0) return null;
-  if (allow.fromAgentChat) {
-    return "Also covers the conversation that started this agent and its other agents.";
-  }
-  return allow.alsoCovers === 1
-    ? "Also covers the agent it started."
-    : `Also covers the ${allow.alsoCovers} agents it started.`;
+  // The family the host counts takes in agents started after the allow too,
+  // so the note names who it covers rather than how many there are now.
+  return allow.fromAgentChat
+    ? "Also covers the conversation that started this agent and all its agents, now and later."
+    : "Also covers the agents working with it, now and later.";
 }
 
-function AllowedRow(props: {
-  readonly allow: PermissionAllow;
-  readonly taskTitle: string | null;
-  /** `null` while the host's id is not known: the title is not a link then. */
-  readonly onOpen: ((allow: PermissionAllow) => void) | null;
-  readonly onNote: (note: string | null) => void;
-  readonly canRemove: boolean;
+/**
+ * Where a command is allowed; `null` when the host names no place (a file
+ * edit or other tool, whose subject says it). `anywhere` is the one wording
+ * that differs: a rule holds anywhere in its repo, a chat pass in its chat.
+ */
+function placeLine(
+  place: PermissionAllowPlace | undefined,
+  anywhere: string,
+): string | null {
+  if (place === undefined) return null;
+  switch (place.kind) {
+    case "folder":
+      return place.rel === "" ? "In the repo root" : `In ${place.rel}`;
+    case "path":
+      return `In ${place.path}`;
+    case "anywhere":
+      return anywhere;
+  }
+}
+
+/** One row's four cells; each kind of allow fills the second and the last. */
+function AllowedRowShell(props: {
+  readonly subject: PermissionAllowSubject;
+  readonly always: boolean;
+  readonly notes: ReadonlyArray<string>;
+  readonly allowedAt: string;
+  readonly conversation: ReactNode;
+  readonly remove: ReactNode;
 }): ReactNode {
-  const { allow, onOpen, onNote } = props;
-  const remove = usePermissionAllowRemoveMutation();
-  const label = subjectKindLabel(allow.subject);
-  const text = subjectText(allow.subject);
-  const title =
-    allow.chatTitle === "" ? "Untitled conversation" : allow.chatTitle;
-  // A bot's conversation has no chat tile to open, and no task name.
-  const bot = botIdSchema.safeParse(allow.taskId).success;
-  const family = familyNote(allow);
-  const allowedAt = Date.parse(allow.allowedAt);
+  const label = subjectKindLabel(props.subject);
+  const text = subjectText(props.subject);
+  const allowedAt = Date.parse(props.allowedAt);
   return (
     <div
       role="row"
@@ -273,7 +307,7 @@ function AllowedRow(props: {
       >
         <div className="flex min-h-5 items-center gap-1.5 text-ui-xs text-muted-foreground">
           <span>{label}</span>
-          {allow.always ? (
+          {props.always ? (
             <Badge variant="muted" size="xs">
               Always allowed
             </Badge>
@@ -284,37 +318,20 @@ function AllowedRow(props: {
             {text}
           </code>
         ) : null}
-        {allow.always ? (
-          <p className="mt-0.5 text-ui-xs text-muted-foreground">
-            Removing it here doesn&apos;t change your saved rules.
+        {props.notes.map((note) => (
+          <p
+            key={note}
+            className="mt-0.5 text-ui-xs break-all text-muted-foreground"
+          >
+            {note}
           </p>
-        ) : null}
+        ))}
       </div>
       <div
         role="cell"
         className="flex w-full min-w-0 flex-col text-foreground sm:w-auto"
       >
-        {onOpen === null || bot ? (
-          <span className="truncate text-ui-sm text-foreground">{title}</span>
-        ) : (
-          <Button
-            type="button"
-            variant="link"
-            size="inline"
-            className="max-w-full min-w-0 shrink justify-start font-normal text-current"
-            onClick={() => onOpen(allow)}
-          >
-            <span className="truncate">{title}</span>
-          </Button>
-        )}
-        {props.taskTitle === null || bot ? null : (
-          <div className="truncate text-ui-xs text-muted-foreground">
-            {props.taskTitle}
-          </div>
-        )}
-        {family === null ? null : (
-          <p className="mt-1 text-ui-xs text-muted-foreground">{family}</p>
-        )}
+        {props.conversation}
       </div>
       <div
         role="cell"
@@ -323,12 +340,98 @@ function AllowedRow(props: {
         {Number.isNaN(allowedAt) ? null : <AllowedTime at={allowedAt} />}
       </div>
       <div role="cell" className="ml-auto flex justify-end sm:-mt-0.5 sm:ml-0">
-        <Button
-          type="button"
-          variant="muted-outline"
-          size="xs"
-          disabled={!props.canRemove || remove.isPending}
-          aria-label={`Remove: ${text.length > 0 ? text : label}`}
+        {props.remove}
+      </div>
+    </div>
+  );
+}
+
+function RemoveButton(props: {
+  readonly subject: PermissionAllowSubject;
+  readonly disabled: boolean;
+  readonly pending: boolean;
+  readonly onClick: () => void;
+}): ReactNode {
+  const text = subjectText(props.subject);
+  return (
+    <Button
+      type="button"
+      variant="muted-outline"
+      size="xs"
+      disabled={props.disabled || props.pending}
+      aria-label={`Remove: ${text.length > 0 ? text : subjectKindLabel(props.subject)}`}
+      onClick={props.onClick}
+    >
+      {props.pending ? (
+        <AgentSpinningDots
+          className={undefined}
+          testId={undefined}
+          variant={undefined}
+        />
+      ) : null}
+      Remove
+    </Button>
+  );
+}
+
+function ChatAllowRow(props: {
+  readonly allow: ChatAllow;
+  readonly taskTitle: string | null;
+  /** `null` while the host's id is not known: the title is not a link then. */
+  readonly onOpen: ((allow: ChatAllow) => void) | null;
+  readonly onNote: (note: string | null) => void;
+  readonly canRemove: boolean;
+}): ReactNode {
+  const { allow, onOpen, onNote } = props;
+  const remove = usePermissionAllowRemoveMutation();
+  const title =
+    allow.chatTitle === "" ? "Untitled conversation" : allow.chatTitle;
+  // A bot's conversation has no chat tile to open, and no task name.
+  const bot = botIdSchema.safeParse(allow.taskId).success;
+  const family = familyNote(allow);
+  const place = placeLine(allow.place, "In this conversation only");
+  const notes = [
+    ...(place === null ? [] : [place]),
+    ...(allow.always
+      ? ["Removing it here doesn't change your saved rules."]
+      : []),
+  ];
+  return (
+    <AllowedRowShell
+      subject={allow.subject}
+      always={allow.always}
+      notes={notes}
+      allowedAt={allow.allowedAt}
+      conversation={
+        <>
+          {onOpen === null || bot ? (
+            <span className="truncate text-ui-sm text-foreground">{title}</span>
+          ) : (
+            <Button
+              type="button"
+              variant="link"
+              size="inline"
+              className="max-w-full min-w-0 shrink justify-start font-normal text-current"
+              onClick={() => onOpen(allow)}
+            >
+              <span className="truncate">{title}</span>
+            </Button>
+          )}
+          {props.taskTitle === null || bot ? null : (
+            <div className="truncate text-ui-xs text-muted-foreground">
+              {props.taskTitle}
+            </div>
+          )}
+          {family === null ? null : (
+            <p className="mt-1 text-ui-xs text-muted-foreground">{family}</p>
+          )}
+        </>
+      }
+      remove={
+        <RemoveButton
+          subject={allow.subject}
+          disabled={!props.canRemove}
+          pending={remove.isPending}
           onClick={() => {
             onNote(null);
             remove
@@ -347,18 +450,51 @@ function AllowedRow(props: {
                 () => {},
               );
           }}
-        >
-          {remove.isPending ? (
-            <AgentSpinningDots
-              className={undefined}
-              testId={undefined}
-              variant={undefined}
-            />
-          ) : null}
-          Remove
-        </Button>
-      </div>
-    </div>
+        />
+      }
+    />
+  );
+}
+
+function RuleAllowRow(props: {
+  readonly allow: RuleAllow;
+  readonly onNote: (note: string | null) => void;
+  readonly canRemove: boolean;
+}): ReactNode {
+  const { allow, onNote } = props;
+  const remove = usePermissionAllowRemoveRuleMutation();
+  const place = placeLine(allow.place, "Anywhere in this repo");
+  return (
+    <AllowedRowShell
+      subject={allow.subject}
+      always
+      notes={place === null ? [] : [place]}
+      allowedAt={allow.allowedAt}
+      conversation={
+        <span className="truncate text-ui-sm text-foreground">
+          Every conversation in {basenameOfPath(allow.repo)}
+        </span>
+      }
+      remove={
+        props.canRemove ? (
+          <RemoveButton
+            subject={allow.subject}
+            disabled={false}
+            pending={remove.isPending}
+            onClick={() => {
+              onNote(null);
+              remove.mutateAsync({ ruleId: allow.ruleId }).then(
+                (response) => {
+                  if (response.removed) onNote(REMOVED_NOTE);
+                },
+                // The mutation's own toast reports the failure; the row stays.
+                () => {},
+              );
+            }}
+          />
+        ) : null
+      }
+    />
   );
 }
 
