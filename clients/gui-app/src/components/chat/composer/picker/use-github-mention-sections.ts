@@ -126,9 +126,9 @@ export function useGithubMentionSections(
   // each read is disabled while the other section is open, and the follow-up
   // guard must outlive that - see `UseGithubMentionCatalogParams.pickerActive`.
   const pickerActive = supported && active;
-  // Only an open picker displays relative ages. Otherwise a clock refresh
-  // from opening another chat would render this whole composer again.
-  const now = useSampledNowForDisplay(pickerActive);
+  // An open step can still show cached rows after the host drops support.
+  // A closed picker has no ages to update on a sibling chat's clock refresh.
+  const now = useSampledNowForDisplay(active);
   const pullRequestCatalog = useGithubMentionCatalog({
     client,
     scope,
