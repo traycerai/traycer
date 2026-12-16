@@ -3813,8 +3813,7 @@ describe("Secrets page where the environment takes keys by name", () => {
       });
       gate.resolve();
 
-      const close = await screen.findByTestId("secret-remove-cancel");
-      expect(close.textContent).toBe("Close");
+      const close = await within(row).findByRole("button", { name: "Close" });
       expect(screen.queryByTestId("secret-remove-confirm")).toBeNull();
       await waitFor(() => {
         expect(document.activeElement).toBe(close);
