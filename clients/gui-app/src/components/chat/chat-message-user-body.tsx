@@ -405,34 +405,15 @@ function RequestAnswerBubble(props: {
   const group = useCourierThreadMarks()?.group === true;
   const jump = useRequestJump();
   const now = useSampledNow();
-  const besideActions = useCourierBesideActions();
-  const touch = useCourierTouchLine();
-  const scoped = useCourierChatScope() !== null;
-  const [bubble, setBubble] = useState<HTMLDivElement | null>(null);
-  const [column, setColumn] = useState<HTMLDivElement | null>(null);
-  const answerText =
-    recorded !== null && recorded.kind === "question"
-      ? questionAnswerText(recorded)
-      : null;
-  const courierLine: AnswerCourierInput | null =
-    answerText === null
-      ? null
-      : {
-          messageId: props.messageId,
-          at: props.sentAt,
-          unstored: false,
-          steered: false,
-          copyText: answerText,
-          structuredContent: null,
-          onEdit: null,
-          details: false,
-          shownSentAt: props.sentAt,
-          bubble,
-          column,
-        };
+  const actions = useRequestAnswerActions(
+    recorded,
+    props.messageId,
+    props.sentAt,
+  );
+  const courierLine = actions.line;
   return (
     <div
-      ref={setColumn}
+      ref={actions.setColumn}
       className={cn(
         "flex w-full min-w-0 flex-col",
         otherPerson ? "items-start" : "items-end",
@@ -440,31 +421,14 @@ function RequestAnswerBubble(props: {
       )}
       data-user-message-display=""
       data-request-answer=""
-      data-courier-bubble-group={courierLine === null ? undefined : ""}
+      data-courier-bubble-group={actions.marker}
     >
       <div
-        ref={setBubble}
-        data-courier-bubble-box={courierLine === null ? undefined : ""}
-        tabIndex={
-          courierLine === null
-            ? undefined
-            : userBubbleTabIndex({
-                courierSkin,
-                scoped,
-                unstored: false,
-                copyText: courierLine.copyText,
-                touch,
-              })
-        }
-        style={
-          courierLine === null
-            ? undefined
-            : ({ "--courier-strip-room": COURIER_STRIP_ROOM } as CSSProperties)
-        }
-        className={userBubbleFrameClass(
-          courierSkin,
-          besideActions && courierLine !== null,
-        )}
+        ref={actions.setBubble}
+        data-courier-bubble-box={actions.marker}
+        tabIndex={actions.tabIndex}
+        style={actions.style}
+        className={actions.frameClass}
       >
         <UserMessageBubble>
           <UserMessageStamp
@@ -506,6 +470,80 @@ function RequestAnswerBubble(props: {
 
 /** An answer's line, before the name a reply to it gives its author. */
 type AnswerCourierInput = Omit<UserMessageCourierInput, "place" | "author">;
+
+/**
+ * What an answer's bubble needs for its actions: its line (`null` for any
+ * answer but a question's), the refs its line is measured from, and the
+ * bubble frame's focus, width and markers, as a person's own bubble has them.
+ */
+interface RequestAnswerActions {
+  readonly line: AnswerCourierInput | null;
+  readonly setColumn: (column: HTMLDivElement | null) => void;
+  readonly setBubble: (bubble: HTMLDivElement | null) => void;
+  readonly marker: "" | undefined;
+  readonly tabIndex: 0 | -1 | undefined;
+  readonly style: CSSProperties | undefined;
+  readonly frameClass: string;
+}
+
+function useRequestAnswerActions(
+  recorded: RecordedRequest | null,
+  messageId: string,
+  sentAt: number,
+): RequestAnswerActions {
+  const courierSkin = useCourierSkin();
+  const besideActions = useCourierBesideActions();
+  const touch = useCourierTouchLine();
+  const scoped = useCourierChatScope() !== null;
+  const [bubble, setBubble] = useState<HTMLDivElement | null>(null);
+  const [column, setColumn] = useState<HTMLDivElement | null>(null);
+  const copyText =
+    recorded !== null && recorded.kind === "question"
+      ? questionAnswerText(recorded)
+      : null;
+  const frameClass = userBubbleFrameClass(
+    courierSkin,
+    besideActions && copyText !== null,
+  );
+  if (copyText === null) {
+    return {
+      line: null,
+      setColumn,
+      setBubble,
+      marker: undefined,
+      tabIndex: undefined,
+      style: undefined,
+      frameClass,
+    };
+  }
+  return {
+    line: {
+      messageId,
+      at: sentAt,
+      unstored: false,
+      steered: false,
+      copyText,
+      structuredContent: null,
+      onEdit: null,
+      details: false,
+      shownSentAt: sentAt,
+      bubble,
+      column,
+    },
+    setColumn,
+    setBubble,
+    marker: "",
+    tabIndex: userBubbleTabIndex({
+      courierSkin,
+      scoped,
+      unstored: false,
+      copyText,
+      touch,
+    }),
+    style: { "--courier-strip-room": COURIER_STRIP_ROOM } as CSSProperties,
+    frameClass,
+  };
+}
 
 /**
  * An answer's actions or its thread, in a bot's conversation only. A reply
