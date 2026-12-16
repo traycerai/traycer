@@ -1156,7 +1156,7 @@ export class MobilePushRegistration {
   private async registerIfGranted(
     permissionKnownGranted: boolean,
     reason: RegistrationReason | "refresh",
-    probe: boolean,
+    requestedProbe: boolean,
   ): Promise<void> {
     const wantedKey = this.wantedRegistrationKey();
     if (
@@ -1185,12 +1185,14 @@ export class MobilePushRegistration {
       const credentials = await tokenStore.get();
       if (credentials === null) return;
       if (
-        probe &&
+        requestedProbe &&
         (revision !== this.credentialRevision ||
-          credentials.token !== initial.token ||
           credentials.user.id !== initial.user.id)
       )
         return;
+      // A silent token refresh still needs the current address registered.
+      // Only the credential that initiated this request can bypass the pause.
+      const probe = requestedProbe && credentials.token === initial.token;
       // The timer has already fired. A direct send may have answered it or
       // replaced its retry while we waited for permission and credentials.
       if (reason === "retry" && (retry === null || retry !== this.nativeRetry))
@@ -1277,7 +1279,12 @@ export class MobilePushRegistration {
     // a later one drops this request.
     const credentialRevision = this.credentialRevision;
     while (this.signOutRemoves !== null) await this.signOutRemoves;
-    if (probe && credentialRevision !== this.credentialRevision) return;
+    if (
+      probe &&
+      credentialRevision !== this.credentialRevision &&
+      this.bindingMode === "native"
+    )
+      return;
     if (this.registrationInFlight) {
       if (reason === "native-ask") {
         this.nativeAskDeferred = true;

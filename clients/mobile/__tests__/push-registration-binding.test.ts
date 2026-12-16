@@ -1434,6 +1434,7 @@ describe("MobilePushRegistration native registration consumer", () => {
     await vi.waitFor(() => expect(binding.nativeRegisters).toHaveLength(2));
 
     expect(binding.nativeRegisters[1].bearer).toBe(refreshedBearer);
+    expect(binding.nativeRegisters[1].probe).toBeUndefined();
     expect(input.registers).toEqual([]);
   });
 
@@ -1617,6 +1618,7 @@ describe("MobilePushRegistration native registration consumer", () => {
       await paused.promise;
       subscription.dispose();
       if (withEdit) await input.push.setMutedSeverities("user-a", ["done"]);
+      await vi.advanceTimersByTimeAsync(1_000);
       await vi.waitFor(() =>
         expect(binding.nativeRegisterCompletions).toHaveLength(2),
       );
