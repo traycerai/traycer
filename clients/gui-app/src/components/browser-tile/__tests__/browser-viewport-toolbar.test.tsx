@@ -52,6 +52,7 @@ function makeController(
     setRatio: vi.fn(),
     fitOwnedHere: true,
     open: vi.fn(),
+    close: vi.fn(),
     reset: vi.fn<BrowserViewportController["reset"]>(() => Promise.resolve()),
     resize: vi.fn<BrowserViewportController["resize"]>(() => Promise.resolve()),
     setRatioLocked: vi.fn(),
@@ -71,6 +72,15 @@ function dimensionInput(axis: "width" | "height"): HTMLInputElement {
     throw new Error(`expected ${axis} viewport input`);
   }
   return input;
+}
+
+/** Chooses the explicit Fit entry of the real dimensions menu. */
+function chooseFit(): void {
+  fireEvent.pointerDown(
+    screen.getByRole("button", { name: "Viewport dimensions" }),
+    { button: 0 },
+  );
+  fireEvent.click(screen.getByRole("menuitem", { name: "Fit to pane" }));
 }
 
 function handlesScrollRef(clientWidth: number): { current: HTMLDivElement } {
@@ -130,26 +140,79 @@ describe("BrowserViewportToolbar", () => {
     expect(width.value).toBe("390");
   });
 
-  it("does not commit a stale draft when Reset to Fit or a preset is chosen", async () => {
+  it("renders no editor while the controller keeps it shut", () => {
+    renderToolbar(makeController({ expanded: false }));
+
+    expect(
+      screen.queryByRole("spinbutton", { name: "Viewport width" }),
+    ).toBeNull();
+    expect(
+      screen.queryByRole("button", { name: "Close size controls" }),
+    ).toBeNull();
+  });
+
+  it.each(["fixed", "fit"] as const)(
+    "closes a %s editor with the X alone, never resizing or resetting",
+    async (mode) => {
+      const resize = vi.fn<BrowserViewportController["resize"]>(() =>
+        Promise.resolve(),
+      );
+      const reset = vi.fn<BrowserViewportController["reset"]>(() =>
+        Promise.resolve(),
+      );
+      const close = vi.fn();
+      renderToolbar(
+        makeController({
+          state: viewportState(390, 844, mode),
+          size: { width: 390, height: 844 },
+          resize,
+          reset,
+          close,
+        }),
+      );
+      expect(screen.queryByRole("button", { name: "Reset to Fit" })).toBeNull();
+
+      fireEvent.click(
+        screen.getByRole("button", { name: "Close size controls" }),
+      );
+      await act(() => Promise.resolve());
+
+      expect(close).toHaveBeenCalledOnce();
+      expect(reset).not.toHaveBeenCalled();
+      expect(resize).not.toHaveBeenCalled();
+    },
+  );
+
+  it("does not commit a stale draft when the editor is closed, Fit to pane or a preset is chosen", async () => {
     const resize = vi.fn<BrowserViewportController["resize"]>(() =>
       Promise.resolve(),
     );
     const reset = vi.fn<BrowserViewportController["reset"]>(() =>
       Promise.resolve(),
     );
-    const controller = makeController({ resize, reset });
+    const close = vi.fn();
+    const controller = makeController({ resize, reset, close });
     renderToolbar(controller);
     const width = dimensionInput("width");
     fireEvent.focus(width);
     fireEvent.change(width, { target: { value: "500" } });
 
-    fireEvent.click(screen.getByRole("button", { name: "Reset to Fit" }));
+    fireEvent.click(
+      screen.getByRole("button", { name: "Close size controls" }),
+    );
     await act(() => Promise.resolve());
-    expect(reset).toHaveBeenCalledOnce();
+    expect(close).toHaveBeenCalledOnce();
     expect(resize).not.toHaveBeenCalledWith(500, 844, null);
 
     fireEvent.focus(width);
     fireEvent.change(width, { target: { value: "600" } });
+    chooseFit();
+    await act(() => Promise.resolve());
+    expect(reset).toHaveBeenCalledOnce();
+    expect(resize).not.toHaveBeenCalledWith(600, 844, null);
+
+    fireEvent.focus(width);
+    fireEvent.change(width, { target: { value: "700" } });
     fireEvent.pointerDown(
       screen.getByRole("button", { name: "Viewport dimensions" }),
       { button: 0 },
@@ -157,6 +220,7 @@ describe("BrowserViewportToolbar", () => {
     fireEvent.click(screen.getByRole("menuitem", { name: /Desktop/ }));
     await act(() => Promise.resolve());
     expect(resize).toHaveBeenCalledWith(1440, 900, null);
+    expect(resize).not.toHaveBeenCalledWith(700, 844, null);
   });
 
   it("latches ratio edits and rotates from the current host size", async () => {
@@ -360,7 +424,7 @@ describe("BrowserViewportToolbar", () => {
       clientY: 10,
     });
     fireEvent.pointerUp(handle, { pointerId: 1 });
-    fireEvent.click(screen.getByRole("button", { name: "Reset to Fit" }));
+    chooseFit();
     act(() => {
       flushFrame?.(0);
     });

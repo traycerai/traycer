@@ -448,7 +448,7 @@ it("keeps the live subscription, control and open dialog when the tab wakes", ()
   expect(overlay()).toBe(controls);
 });
 
-it("keeps the full pane through Continue here and Reconnecting on a fixed page", async () => {
+it("sends no extra viewport reports or size changes for Continue here and Reconnecting", async () => {
   const width = vi
     .spyOn(HTMLElement.prototype, "clientWidth", "get")
     .mockReturnValue(1000);
@@ -552,9 +552,18 @@ it("keeps the BrowserTabTile viewer, keyboard and painted frame through reachabi
   });
   const image = paintFrame(stream);
   const ime = screen.getByRole("textbox", { name: "Browser IME input" });
+  // A fixed size never opens the editor by itself: the person asks for it.
+  expect(
+    screen.queryByRole("spinbutton", { name: "Viewport width" }),
+  ).toBeNull();
+  const responsive = screen.getByRole("button", {
+    name: "Responsive viewport",
+  });
+  expect(responsive).toHaveProperty("disabled", false);
+  fireEvent.click(responsive);
   const width = screen.getByRole("spinbutton", { name: "Viewport width" });
   const height = screen.getByRole("spinbutton", { name: "Viewport height" });
-  const release = screen.getByRole("button", { name: "Release control" });
+  expect(screen.queryByRole("button", { name: /^Release/ })).toBeNull();
   expect(width).toHaveProperty("value", "800");
   expect(height).toHaveProperty("value", "600");
   act(() => ime.focus());
@@ -572,7 +581,7 @@ it("keeps the BrowserTabTile viewer, keyboard and painted frame through reachabi
   expect(height).toHaveProperty("value", "600");
   expect(width).toHaveProperty("disabled", true);
   expect(height).toHaveProperty("disabled", true);
-  expect(release).toHaveProperty("disabled", true);
+  expect(responsive).toHaveProperty("disabled", true);
   expect(screen.getByRole("button", { name: "Back" })).toHaveProperty(
     "disabled",
     true,
@@ -603,7 +612,7 @@ it("keeps the BrowserTabTile viewer, keyboard and painted frame through reachabi
   expect(height).toHaveProperty("value", "600");
   expect(width).toHaveProperty("disabled", true);
   expect(height).toHaveProperty("disabled", true);
-  expect(release).toHaveProperty("disabled", true);
+  expect(responsive).toHaveProperty("disabled", true);
   await act(() => vi.advanceTimersByTimeAsync(4_999));
   expect(screen.queryByText("Reconnecting")).toBeNull();
   await act(() => vi.advanceTimersByTimeAsync(1));
@@ -619,11 +628,11 @@ it("keeps the BrowserTabTile viewer, keyboard and painted frame through reachabi
   );
   expect(width).toHaveProperty("disabled", true);
   expect(height).toHaveProperty("disabled", true);
-  expect(release).toHaveProperty("disabled", true);
+  expect(responsive).toHaveProperty("disabled", true);
   view.rerender(renderTile(true, true));
   expect(width).toHaveProperty("disabled", false);
   expect(height).toHaveProperty("disabled", false);
-  expect(release).toHaveProperty("disabled", false);
+  expect(responsive).toHaveProperty("disabled", false);
   expect(screen.getByRole("textbox", { name: "Browser IME input" })).toBe(ime);
   expect(ime).toHaveProperty("disabled", false);
   expect(streamClient.sessions).toEqual([stream]);
@@ -1716,9 +1725,7 @@ it("replaces a stopped viewer once and resets its state in either order", () => 
     expect(stream.closed).toBe(true);
     expect(overlay()).not.toBe(controls);
     expect(screen.queryByText("Page dialog")).toBeNull();
-    expect(
-      screen.queryByRole("button", { name: "Release control" }),
-    ).toBeNull();
+    expect(screen.queryByRole("button", { name: /^Release/ })).toBeNull();
     view.unmount();
   }
 });

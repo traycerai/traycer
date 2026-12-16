@@ -327,7 +327,7 @@ describe("remote text field mirror", () => {
     } else {
       controller.noteTextFieldReady(false);
     }
-    if (cause === "explicit disarm") controller.disarm();
+    if (cause === "explicit disarm") controller.clearLocalArm(true);
     controller.noteStreamLost(true);
     if (cause === "focus loss") {
       imeInput.blur();
@@ -468,7 +468,7 @@ describe("remote text field mirror", () => {
       armViaGesture(mounted, 1);
 
       controller.setVisible(false);
-      controller.disarm();
+      controller.clearLocalArm(true);
       controller.setVisible(true);
       imeInput.focus();
       expect(document.activeElement).toBe(imeInput);
@@ -2455,7 +2455,16 @@ describe("remote text field mirror", () => {
 
     expect(
       sent.slice(beforeReconnect).filter((frame) => frame.kind === "textEdit"),
-    ).toMatchObject([{ kind: "textEdit", armEpoch: 2, editSeq: 1, text: "b" }]);
+    ).toMatchObject([
+      {
+        kind: "textEdit",
+        armEpoch: 2,
+        editSeq: 1,
+        text: "b",
+        deleteBefore: 0,
+        deleteAfter: 0,
+      },
+    ]);
     expect(sent.filter((frame) => frame.kind === "textEdit")).toHaveLength(1);
   });
 
@@ -3870,6 +3879,7 @@ describe("remote text field mirror", () => {
       );
       fireEvent.keyDown(imeInput, { key: "Shift", code: "ShiftLeft" });
       controller.setInputAccess("none");
+      const beforeHold = sent.length;
       fireEvent.keyUp(imeInput, { key: "Shift", code: "ShiftLeft" });
       backspaceLeftToField(imeInput, "", 0);
 
@@ -3890,6 +3900,9 @@ describe("remote text field mirror", () => {
           frame.kind === "keyboard" ? [`${frame.type} ${frame.code}`] : [],
         ),
       ).toEqual(["rawKeyDown ShiftLeft", "keyUp ShiftLeft"]);
+      expect(
+        sent.slice(beforeHold).filter((frame) => frame.kind === "textEdit"),
+      ).toEqual([]);
       expect(timesTold(fieldConflicts)).toBe(1);
     });
   });

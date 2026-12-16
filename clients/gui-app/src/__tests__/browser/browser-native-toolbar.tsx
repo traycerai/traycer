@@ -59,6 +59,7 @@ const VIEWPORT: BrowserViewportController = {
   setRatio: noop,
   fitOwnedHere: true,
   open: noop,
+  close: noop,
   reset: () => Promise.resolve(),
   resize: () => Promise.resolve(),
   setRatioLocked: noop,
@@ -67,7 +68,6 @@ const VIEWPORT: BrowserViewportController = {
 };
 
 export function ToolbarFixture() {
-  const [held, setHeld] = useState(true);
   const [navigations, setNavigations] = useState<readonly string[]>([]);
   // The tile's own address draft, so typing, Escape and focus behave as there.
   const liveUrl = navigations.at(-1) ?? "https://example.com/";
@@ -137,8 +137,6 @@ export function ToolbarFixture() {
           controller={controller}
           pictureInPicture={{ disabled: false, convert: noop }}
           loading={false}
-          canRelease={held}
-          onRelease={() => setHeld(false)}
         />
       </div>
       <output data-testid="navigations">{JSON.stringify(navigations)}</output>

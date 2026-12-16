@@ -7,13 +7,10 @@ import {
   type ReactNode,
   type RefObject,
 } from "react";
-import { MousePointerBan } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { wheelDeltaToPixels } from "@/lib/wheel-delta-to-pixels";
 import { BrowserViewportToolbar } from "./browser-viewport-toolbar";
 import { BrowserViewportHandles } from "./browser-viewport-handles";
-import { Badge } from "@/components/ui/badge";
-import { TooltipWrapper } from "@/components/ui/tooltip-wrapper";
 import { Button } from "@/components/ui/button";
 import { OverGuestPage } from "./over-guest-page";
 import { useVirtualKeyboardInset } from "@/hooks/ui/use-virtual-keyboard-inset";
@@ -479,47 +476,6 @@ function ViewportGateLayer(props: {
     <OverGuestPage registrationId={props.registrationId}>
       {props.children}
     </OverGuestPage>
-  );
-}
-
-export function BrowserReleaseButton(props: {
-  readonly shown: boolean;
-  readonly label?: string;
-  readonly disabled?: boolean;
-  readonly onRelease: () => void;
-}): ReactNode {
-  if (!props.shown) return null;
-  return (
-    <div
-      data-browser-release
-      className="flex shrink-0 items-center gap-1 @min-[6rem]/native-browser:pr-2"
-    >
-      <Badge variant="outline" className="@max-[36rem]/native-browser:hidden">
-        Controlling
-      </Badge>
-      <TooltipWrapper
-        label={props.label ?? "Release"}
-        side="bottom"
-        sideOffset={undefined}
-        align="end"
-      >
-        <Button
-          type="button"
-          variant="ghost"
-          size="xs"
-          aria-label={props.label}
-          className="@max-[6rem]/native-browser:w-[min(24px,100cqi)]"
-          disabled={props.disabled}
-          onClick={props.onRelease}
-        >
-          <MousePointerBan
-            aria-hidden
-            className="hidden @max-[12rem]/native-browser:block"
-          />
-          <span className="@max-[12rem]/native-browser:sr-only">Release</span>
-        </Button>
-      </TooltipWrapper>
-    </div>
   );
 }
 

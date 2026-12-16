@@ -295,7 +295,7 @@ function heldBy(
     readonly openedBy: BrowserSessionInfo["openedBy"];
     readonly agentDriven: boolean;
   },
-  actions: Pick<BrowserSessionsState, "takeOverTab" | "releaseTab">,
+  actions: Pick<BrowserSessionsState, "takeOverTab">,
 ): BrowserSessionsState {
   const sessions = agentWatchSessions(viewerId);
   const item = sessions.items[0];
@@ -764,16 +764,14 @@ describe("BrowserPeekTile", () => {
     ).toEqual([]);
   });
 
-  it("takes over an agent tab deliberately and offers release only to its owner", () => {
+  it("takes over an agent tab deliberately, and shows no Release or Controlling once it is held", () => {
     vi.spyOn(HTMLElement.prototype, "clientWidth", "get").mockReturnValue(848);
     vi.spyOn(HTMLElement.prototype, "clientHeight", "get").mockReturnValue(648);
     const takeOverTab =
       vi.fn<NonNullable<BrowserSessionsState["takeOverTab"]>>();
-    const releaseTab = vi.fn<NonNullable<BrowserSessionsState["releaseTab"]>>();
     const sessions = {
       ...agentWatchSessions("another-viewer"),
       takeOverTab,
-      releaseTab,
     };
     const view = renderPeekTile(
       <BrowserSessionsContext.Provider value={sessions}>
@@ -781,9 +779,6 @@ describe("BrowserPeekTile", () => {
       </BrowserSessionsContext.Provider>,
     );
 
-    expect(
-      screen.queryByRole("button", { name: "Release control" }),
-    ).toBeNull();
     fireEvent.click(screen.getByRole("button", { name: "Take over" }));
     expect(takeOverTab).toHaveBeenCalledTimes(1);
     const viewerId = takeOverTab.mock.calls[0][2];
@@ -793,111 +788,23 @@ describe("BrowserPeekTile", () => {
       viewerId,
     );
 
-    const currentViewport = sessions.viewports[PEEK_NODE.tabId];
-    if (currentViewport === undefined) {
-      throw new Error("expected current viewport fixture");
-    }
-    const owned = {
-      ...sessions,
-      viewports: {
-        ...sessions.viewports,
-        [PEEK_NODE.tabId]: {
-          ...currentViewport,
-          fitOwnerId: viewerId,
-        },
-      },
-    };
-    view.rerender(
-      <BrowserSessionsContext.Provider value={owned}>
-        {peekTileElement()}
-      </BrowserSessionsContext.Provider>,
-    );
-    fireEvent.click(screen.getByRole("button", { name: "Release control" }));
-    expect(releaseTab).toHaveBeenCalledExactlyOnceWith(
-      PEEK_NODE.sessionId,
-      PEEK_NODE.tabId,
-      viewerId,
-    );
-  });
-
-  it("keeps Release on a tab the agent opened after the agent stops acting on it", () => {
-    vi.spyOn(HTMLElement.prototype, "clientWidth", "get").mockReturnValue(848);
-    vi.spyOn(HTMLElement.prototype, "clientHeight", "get").mockReturnValue(648);
-    const takeOverTab =
-      vi.fn<NonNullable<BrowserSessionsState["takeOverTab"]>>();
-    const releaseTab = vi.fn<NonNullable<BrowserSessionsState["releaseTab"]>>();
-    const sessions = {
-      ...agentWatchSessions("another-viewer"),
-      takeOverTab,
-      releaseTab,
-    };
-    const view = renderPeekTile(
-      <BrowserSessionsContext.Provider value={sessions}>
-        {peekTileElement()}
-      </BrowserSessionsContext.Provider>,
-    );
-    fireEvent.click(screen.getByRole("button", { name: "Take over" }));
-    const viewerId = takeOverTab.mock.calls[0][2];
-
+    // The agent keeps acting on a tab this viewer now holds: no conflict,
+    // so no Take over, and nothing to release either.
     view.rerender(
       <BrowserSessionsContext.Provider
         value={heldBy(
           viewerId,
-          { openedBy: "agent", agentDriven: false },
-          {
-            takeOverTab,
-            releaseTab,
-          },
+          { openedBy: "agent", agentDriven: true },
+          { takeOverTab },
         )}
       >
         {peekTileElement()}
       </BrowserSessionsContext.Provider>,
     );
-    fireEvent.click(screen.getByRole("button", { name: "Release control" }));
-
-    expect(releaseTab).toHaveBeenCalledExactlyOnceWith(
-      PEEK_NODE.sessionId,
-      PEEK_NODE.tabId,
-      viewerId,
-    );
-  });
-
-  it("offers no Release on a held tab the person opened", () => {
-    vi.spyOn(HTMLElement.prototype, "clientWidth", "get").mockReturnValue(848);
-    vi.spyOn(HTMLElement.prototype, "clientHeight", "get").mockReturnValue(648);
-    const takeOverTab =
-      vi.fn<NonNullable<BrowserSessionsState["takeOverTab"]>>();
-    const view = renderPeekTile(
-      <BrowserSessionsContext.Provider
-        value={{
-          ...agentWatchSessions("another-viewer"),
-          takeOverTab,
-        }}
-      >
-        {peekTileElement()}
-      </BrowserSessionsContext.Provider>,
-    );
-    fireEvent.click(screen.getByRole("button", { name: "Take over" }));
-    const viewerId = takeOverTab.mock.calls[0][2];
-
-    view.rerender(
-      <BrowserSessionsContext.Provider
-        value={heldBy(
-          viewerId,
-          { openedBy: "user", agentDriven: true },
-          {
-            takeOverTab,
-            releaseTab: () => undefined,
-          },
-        )}
-      >
-        {peekTileElement()}
-      </BrowserSessionsContext.Provider>,
-    );
-
-    expect(
-      screen.queryByRole("button", { name: "Release control" }),
-    ).toBeNull();
+    expect(screen.queryByRole("button", { name: "Take over" })).toBeNull();
+    expect(screen.queryByRole("button", { name: /^Release/ })).toBeNull();
+    expect(screen.queryByText("Controlling")).toBeNull();
+    expect(takeOverTab).toHaveBeenCalledTimes(1);
   });
 
   it("takes an agent's tab at once on a phone, before any width settle, with its measured touch shape", () => {
@@ -1385,10 +1292,10 @@ describe("BrowserPeekTile", () => {
     expect(peekTile().querySelector(".ring-primary")).not.toBeNull();
   });
 
-  it("ignores an armed ack that arrives after an explicit Release", () => {
+  it("ignores an armed ack that arrives after the host revoked the claim", () => {
     renderPeekTile(
       <BrowserSessionsContext.Provider
-        value={agentOpenedHeldHereSessions(PEEK_NODE, () => undefined)}
+        value={agentOpenedHeldHereSessions(PEEK_NODE)}
       >
         {peekTileElement()}
       </BrowserSessionsContext.Provider>,
@@ -1410,12 +1317,7 @@ describe("BrowserPeekTile", () => {
         null,
       );
     });
-    fireEvent.click(screen.getByRole("button", { name: "Release control" }));
-    expect(stream.sentFrames).toContainEqual({
-      kind: "disarm",
-      hasBinaryPayload: false,
-      armEpoch: 1,
-    });
+    emitRevoked(stream, 1, "stolen");
     act(() => {
       stream.emit(
         { kind: "armed", hasBinaryPayload: false, armEpoch: 1 },

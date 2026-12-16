@@ -4,9 +4,10 @@
 @container native-tools (width < calc(62px + 2.5rem)) {
   [data-browser-toolbar-row] {
     --fold-address: 1;
-    justify-content: flex-end;
+    anchor-name: --browser-tools;
+    justify-content: center;
     gap: 0;
-    padding-inline: 3px 0;
+    padding-inline: 0;
   }
 
   [data-browser-address-form]:not(:popover-open) {
@@ -46,24 +47,4 @@
   color: var(--popover-foreground);
   background: var(--popover);
   box-shadow: var(--shadow-md);
-}
-
-/* Leave room for the 3px focus ring regardless of interface font size. */
-@container native-browser (width < 6rem) {
-  [data-browser-release] {
-    padding-right: 3px;
-  }
-}
-
-/* Two 24px icon targets and 3px on each outer edge. */
-@container native-browser (width < 54px) {
-  [data-browser-release] {
-    display: none;
-  }
-
-  [data-browser-toolbar-row] {
-    --fold-release: 1;
-    justify-content: center;
-    padding-inline: 0;
-  }
 }

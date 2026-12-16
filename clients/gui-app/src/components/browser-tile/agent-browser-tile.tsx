@@ -765,8 +765,6 @@ export function ElectronTabSurface(props: ElectronTabSurfaceProps) {
           disabled: props.onConvertToPip === null,
           convert: () => props.onConvertToPip?.(),
         }}
-        canRelease={viewport.canRelease}
-        onRelease={viewport.release}
       />
       <BrowserViewportFrame
         viewport={viewport}

@@ -73,7 +73,8 @@ export interface BrowserViewportController {
   readonly resizeScale: number;
   readonly setRatio: (ratio: number) => void;
   readonly fitOwnedHere: boolean;
-  readonly open: (trigger: HTMLButtonElement | null) => void;
+  readonly open: ((trigger: HTMLButtonElement | null) => void) | null;
+  readonly close: () => void;
   readonly resetsToFit: boolean;
   readonly reset: () => Promise<void>;
   readonly resize: (
@@ -105,12 +106,10 @@ export interface BrowserViewportPresentation {
   readonly claim: () => void;
   readonly onInteraction: (event: SyntheticEvent) => void;
   readonly takeoverRequired: boolean;
-  readonly canRelease: boolean;
   readonly nativeShape: boolean;
   readonly watchOnly: boolean;
   readonly inputDisabled: boolean;
   readonly takeOver: () => void;
-  readonly release: () => void;
 }
 
 interface ViewportFailure {
@@ -140,8 +139,12 @@ export function useBrowserViewport(
   const sessions = useMaybeBrowserSessionsContext();
   const coordinatorKey = useMaybeBrowserSessionsCoordinatorKey();
   const viewerId = useBrowserViewerId(input.instanceId);
-  const { state, nativeShape, canRelease, ownedHere, watchOnly } =
-    viewportOwnership(sessions, input.sessionId, input.tabId, viewerId);
+  const { state, nativeShape, ownedHere, watchOnly } = viewportOwnership(
+    sessions,
+    input.sessionId,
+    input.tabId,
+    viewerId,
+  );
   const nativeViewport = useNativeViewportPresentation(
     input.registrationId,
     state,
@@ -558,6 +561,12 @@ export function useBrowserViewport(
   ): Promise<void> => {
     await apply({ mode: "fixed", width, height }, origin);
   };
+  const close = (): void => {
+    setPreviewScale(null);
+    setOpened(false);
+    (openedFrom.current ?? triggerRef.current)?.focus();
+    openedFrom.current = null;
+  };
   const reset = async (): Promise<void> => {
     if (resetsToFit) {
       const applied = apply({ mode: "fit" }, null);
@@ -565,13 +574,10 @@ export function useBrowserViewport(
       await applied;
       if (actionRevision.current !== revision) return;
     }
-    setPreviewScale(null);
-    setOpened(false);
-    (openedFrom.current ?? triggerRef.current)?.focus();
-    openedFrom.current = null;
+    close();
   };
   const open = (trigger: HTMLButtonElement | null): void => {
-    if (state === null || expanded || !canChange || watchOnly) return;
+    if (state === null || expanded) return;
     openedFrom.current = trigger;
     // Opening changes only the preview. Actual size changes still go
     // through the native apply path that preserves annotations first.
@@ -596,10 +602,6 @@ export function useBrowserViewport(
     takeOverTab(input.sessionId, input.tabId, viewerId);
     if (geometryRef.current !== null) sendGeometry(geometryRef.current, "fit");
   };
-  const release = (): void => {
-    if (canRelease)
-      sessions?.releaseTab?.(input.sessionId, input.tabId, viewerId);
-  };
   if (state === null)
     return {
       captureArea,
@@ -611,12 +613,10 @@ export function useBrowserViewport(
       paintedSize: null,
       controller: null,
       takeoverRequired: watchOnly,
-      canRelease,
       nativeShape,
       watchOnly,
       inputDisabled: input.disabled || watchOnly,
       takeOver,
-      release,
     };
   const { size, scale, resizeScale, fitOwnedHere, guestViewport, paintedSize } =
     viewportLayout({
@@ -641,12 +641,10 @@ export function useBrowserViewport(
     guestViewport,
     paintedSize,
     takeoverRequired: watchOnly,
-    canRelease,
     nativeShape,
     watchOnly,
     inputDisabled: input.disabled || watchOnly,
     takeOver,
-    release,
     controller: {
       state:
         nativeViewport === null
@@ -674,7 +672,8 @@ export function useBrowserViewport(
         if (ratio !== null) setRatio(nextRatio);
       },
       fitOwnedHere,
-      open,
+      open: canChange ? open : null,
+      close,
       resetsToFit,
       reset,
       resize,
@@ -711,7 +710,7 @@ function openingNativeFit(
 /**
  * A new guest can already fill this pane while the inventory still describes
  * the old window. Keep its Fit local from the claim through the holder echo.
- * This affects presentation only. Access and Release follow the host.
+ * This affects presentation only. Access follows the host.
  */
 function useNativeFitClaim({
   paneFocused,
@@ -833,24 +832,6 @@ function readWebVirtualKeyboard(): {
   return null;
 }
 
-/**
- * Whether an agent is acting on the tab now (`agentDriven`) and whether an
- * agent opened its session. Release keys on the opener: it returns an agent's
- * tab to the agent's shape whether or not the agent is acting on it.
- */
-function agentTab(
-  sessions: BrowserSessionsState | null,
-  sessionId: string,
-  tabId: string,
-): { readonly agentDriven: boolean; readonly agentOpened: boolean } {
-  const session = sessions?.items.find((item) => item.sessionId === sessionId);
-  return {
-    agentDriven:
-      session?.tabs.find((item) => item.tabId === tabId)?.agentDriven === true,
-    agentOpened: session?.openedBy === "agent",
-  };
-}
-
 function viewportOwnership(
   sessions: BrowserSessionsState | null,
   sessionId: string,
@@ -859,21 +840,21 @@ function viewportOwnership(
 ): {
   readonly state: BrowserViewportState | null;
   readonly nativeShape: boolean;
-  readonly canRelease: boolean;
   readonly ownedHere: boolean;
   readonly watchOnly: boolean;
 } {
   const observed = sessions?.viewports[tabId];
   const state = observed?.sessionId === sessionId ? observed : null;
   const nativeShape = sessions?.supportsNativeBrowserShape === true;
-  const { agentDriven, agentOpened } = agentTab(sessions, sessionId, tabId);
+  const tab = sessions?.items
+    .find((item) => item.sessionId === sessionId)
+    ?.tabs.find((item) => item.tabId === tabId);
   const ownedHere = state?.fitOwnerId === viewerId;
   return {
     state,
     nativeShape,
-    canRelease: nativeShape && agentOpened && ownedHere,
     ownedHere,
-    watchOnly: nativeShape && agentDriven && !ownedHere,
+    watchOnly: nativeShape && tab?.agentDriven === true && !ownedHere,
   };
 }
 
@@ -884,9 +865,9 @@ function previewLayout(
 ): string | null {
   // Only watchers can magnify the picture with the controls closed.
   // A different holder can present a new layout at the same dimensions.
-  return takeoverRequired && state !== null
-    ? `${area.width}x${area.height}/${state.applied?.width}x${state.applied?.height}/${state.intent.mode}/${state.fitOwnerId ?? ""}`
-    : null;
+  if (!takeoverRequired || state === null)
+    return state?.source === "agent" ? state.intent.mode : null;
+  return `${area.width}x${area.height}/${state.applied?.width}x${state.applied?.height}/${state.intent.mode}/${state.fitOwnerId ?? ""}`;
 }
 
 function useViewportChoice(target: string, fixed: boolean) {
@@ -926,7 +907,7 @@ function useViewportPreview(
   nativeViewport: BrowserGuestViewportPresentation | null,
   {
     target,
-    opened,
+    opened: expanded,
     takeoverRequired,
     area,
   }: {
@@ -945,7 +926,6 @@ function useViewportPreview(
   const fixed =
     state?.intent.mode === "fixed" || nativeViewport?.intent.mode === "fixed";
   const choice = useViewportChoice(target, fixed);
-  const expanded = opened || fixed;
   const layout = previewLayout(takeoverRequired, state, area);
   if (
     preview !== null &&
