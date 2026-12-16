@@ -1,12 +1,33 @@
 import { expect, test, type Page } from "@playwright/test";
 
-import { centreOf, fixture, nextFrames } from "./support/fixtures.ts";
+import { centreOf, fixture } from "./support/fixtures.ts";
 
 const SCROLLER = '[data-testid="chat-messages-scroll"]';
 const COMPOSER = "[data-composer-shell]";
 const CHIP = '[data-testid="chat-dock-chip-background"]';
 const LIST = '[data-testid="chat-dock-attached-panel"]';
+const SLOT = '[data-testid="chat-dock-attached-panel-slot"]';
+const LOWER_SURFACES = "[data-chat-lower-surfaces-overlay]";
+const DOCK = '[data-testid="chat-lower-dock"]';
+
 test.use({ deviceScaleFactor: 1, colorScheme: "light" });
+
+interface DockMeasurements {
+  readonly slotPresent: boolean;
+  readonly slotHeight: number;
+  readonly measuredChildHeight: number;
+  readonly lowerSurfacesHeight: number;
+  readonly transcriptInset: number;
+}
+
+interface Anchor {
+  readonly id: string;
+  readonly top: number;
+  readonly bottom: number;
+  readonly scrollTop: number;
+  readonly scrollerTop: number;
+  readonly dockTop: number;
+}
 
 async function openFixture(
   page: Page,
@@ -25,6 +46,9 @@ async function openFixture(
   await expect(page.locator(SCROLLER)).toBeVisible();
   await expect(page.locator(COMPOSER)).toBeVisible();
   await expect(page.locator(CHIP)).toBeVisible();
+  await page.evaluate(async () => {
+    await document.fonts.ready;
+  });
   await page.evaluate((selector) => {
     const scroller = document.querySelector<HTMLElement>(selector);
     if (scroller !== null) scroller.scrollTop = scroller.scrollHeight;
@@ -41,7 +65,6 @@ async function openFixture(
       }),
     )
     .toBe(true);
-  await nextFrames(page, 4);
 }
 
 async function clickChip(page: Page): Promise<void> {
@@ -49,18 +72,80 @@ async function clickChip(page: Page): Promise<void> {
   await page.mouse.click(point.x, point.y);
 }
 
-async function assertLastMessageAboveList(
+async function readDockMeasurements(page: Page): Promise<DockMeasurements> {
+  return page.evaluate(
+    ([scrollerSelector, slotSelector, lowerSelector]) => {
+      const scroller = document.querySelector<HTMLElement>(scrollerSelector);
+      const slot = document.querySelector<HTMLElement>(slotSelector);
+      const measuredChild = slot?.firstElementChild;
+      const lowerSurfaces = document.querySelector<HTMLElement>(lowerSelector);
+      return {
+        slotPresent: slot !== null,
+        slotHeight: slot?.getBoundingClientRect().height ?? 0,
+        measuredChildHeight: measuredChild?.getBoundingClientRect().height ?? 0,
+        lowerSurfacesHeight: lowerSurfaces?.getBoundingClientRect().height ?? 0,
+        transcriptInset:
+          scroller === null
+            ? Number.NaN
+            : Number.parseFloat(
+                getComputedStyle(scroller).getPropertyValue(
+                  "--transcript-end-inset",
+                ),
+              ),
+      };
+    },
+    [SCROLLER, SLOT, LOWER_SURFACES] as const,
+  );
+}
+
+async function waitForDockPanelOpen(page: Page): Promise<void> {
+  await expect(page.locator(SLOT)).toBeVisible();
+  await expect
+    .poll(async () => {
+      const geometry = await readDockMeasurements(page);
+      return (
+        geometry.slotPresent &&
+        geometry.measuredChildHeight > 0 &&
+        Math.abs(geometry.slotHeight - geometry.measuredChildHeight) <= 1 &&
+        Math.abs(geometry.transcriptInset - geometry.lowerSurfacesHeight) <= 1
+      );
+    })
+    .toBe(true);
+}
+
+async function waitForDockPanelClosed(page: Page): Promise<void> {
+  await expect
+    .poll(async () => {
+      const geometry = await readDockMeasurements(page);
+      return (
+        !geometry.slotPresent &&
+        Math.abs(geometry.transcriptInset - geometry.lowerSurfacesHeight) <= 1
+      );
+    })
+    .toBe(true);
+}
+
+async function openDockAndSettle(page: Page): Promise<void> {
+  await clickChip(page);
+  await waitForDockPanelOpen(page);
+}
+
+async function closeDockAndSettle(page: Page): Promise<void> {
+  await clickChip(page);
+  await waitForDockPanelClosed(page);
+}
+
+async function assertLastMessageVisibleAtDock(
   page: Page,
   messageId: string | null,
 ): Promise<void> {
-  await expect(page.locator(LIST)).toBeVisible();
   await expect
     .poll(async () =>
       page.evaluate(
-        ([messageId, listSelector]) => {
-          const scroller = document.querySelector<HTMLElement>(
-            '[data-testid="chat-messages-scroll"]',
-          );
+        ([messageId, scrollerSelector, dockSelector]) => {
+          const scroller =
+            document.querySelector<HTMLElement>(scrollerSelector);
+          const dock = document.querySelector<HTMLElement>(dockSelector);
           const findLastRow = (): HTMLElement | null => {
             if (messageId !== null) {
               return (
@@ -83,51 +168,182 @@ async function assertLastMessageAboveList(
             }
             return lastRow;
           };
-          const readListTop = (list: HTMLElement | null): number => {
-            if (list === null) return Number.POSITIVE_INFINITY;
-            const switcher = document.querySelector<HTMLElement>(
-              '[data-testid="chat-dock-switcher"]',
-            );
-            if (switcher === null || switcher.getClientRects().length === 0) {
-              return list.getBoundingClientRect().top;
-            }
-            return Math.min(
-              list.getBoundingClientRect().top,
-              switcher.getBoundingClientRect().top,
-            );
-          };
           const row = findLastRow();
-          const list = document.querySelector<HTMLElement>(listSelector);
           const reading = window.__followDriver?.probe();
-          const listTop = readListTop(list);
           return (
             row !== null &&
-            list !== null &&
+            scroller !== null &&
+            dock !== null &&
             reading?.mode === "following-end" &&
             reading.distance <= 1 &&
-            row.getBoundingClientRect().bottom <= listTop + 1
+            row.getBoundingClientRect().top >=
+              scroller.getBoundingClientRect().top - 1 &&
+            row.getBoundingClientRect().bottom <=
+              dock.getBoundingClientRect().top + 1
           );
         },
-        [messageId, LIST] as const,
+        [messageId, SCROLLER, DOCK] as const,
       ),
     )
     .toBe(true);
 }
 
-async function openDockAndSettle(page: Page): Promise<void> {
-  await clickChip(page);
-  await expect(page.locator(LIST)).toBeVisible();
+async function readAnchor(page: Page, messageId: string): Promise<Anchor> {
+  return page.evaluate(
+    ([scrollerSelector, dockSelector, id]) => {
+      const scroller = document.querySelector<HTMLElement>(scrollerSelector);
+      const dock = document.querySelector<HTMLElement>(dockSelector);
+      const row = scroller?.querySelector<HTMLElement>(
+        `[data-message-id="${id}"][data-row-key]`,
+      );
+      if (
+        scroller === null ||
+        dock === null ||
+        row === null ||
+        row === undefined
+      ) {
+        throw new Error("transcript anchor is missing");
+      }
+      const rowBox = row.getBoundingClientRect();
+      return {
+        id,
+        top: rowBox.top,
+        bottom: rowBox.bottom,
+        scrollTop: scroller.scrollTop,
+        scrollerTop: scroller.getBoundingClientRect().top,
+        dockTop: dock.getBoundingClientRect().top,
+      };
+    },
+    [SCROLLER, DOCK, messageId] as const,
+  );
+}
+
+async function findFullyVisibleAnchor(
+  page: Page,
+  listHeightToSubtract: number,
+): Promise<Anchor> {
+  return page.evaluate(
+    ([scrollerSelector, dockSelector, listHeight]) => {
+      const scroller = document.querySelector<HTMLElement>(scrollerSelector);
+      const dock = document.querySelector<HTMLElement>(dockSelector);
+      if (scroller === null || dock === null) {
+        throw new Error("transcript or dock is missing");
+      }
+      const scrollerTop = scroller.getBoundingClientRect().top;
+      const dockTop = dock.getBoundingClientRect().top;
+      const lastVisibleRow = [
+        ...scroller.querySelectorAll<HTMLElement>(
+          "[data-row-key][data-message-id]",
+        ),
+      ].reduce<HTMLElement | null>((last, candidate) => {
+        const box = candidate.getBoundingClientRect();
+        return box.top >= scrollerTop &&
+          box.bottom <= dockTop - listHeight &&
+          (last === null || box.bottom > last.getBoundingClientRect().bottom)
+          ? candidate
+          : last;
+      }, null);
+      if (lastVisibleRow === null) {
+        throw new Error("no fully visible transcript anchor above the dock");
+      }
+      const rowBox = lastVisibleRow.getBoundingClientRect();
+      return {
+        id: lastVisibleRow.dataset.messageId ?? "",
+        top: rowBox.top,
+        bottom: rowBox.bottom,
+        scrollTop: scroller.scrollTop,
+        scrollerTop,
+        dockTop,
+      };
+    },
+    [SCROLLER, DOCK, listHeightToSubtract] as const,
+  );
+}
+
+async function waitForFullyVisibleAnchor(
+  page: Page,
+  listHeightToSubtract: number,
+): Promise<Anchor> {
+  await expect
+    .poll(async () =>
+      page.evaluate(
+        ([scrollerSelector, dockSelector, listHeight]) => {
+          const scroller =
+            document.querySelector<HTMLElement>(scrollerSelector);
+          const dock = document.querySelector<HTMLElement>(dockSelector);
+          if (scroller === null || dock === null) return false;
+          const scrollerTop = scroller.getBoundingClientRect().top;
+          const dockTop = dock.getBoundingClientRect().top;
+          const available = [
+            ...scroller.querySelectorAll<HTMLElement>(
+              "[data-row-key][data-message-id]",
+            ),
+          ].some((row) => {
+            const box = row.getBoundingClientRect();
+            return box.top >= scrollerTop && box.bottom <= dockTop - listHeight;
+          });
+          return available;
+        },
+        [SCROLLER, DOCK, listHeightToSubtract] as const,
+      ),
+    )
+    .toBe(true);
+  return findFullyVisibleAnchor(page, listHeightToSubtract);
+}
+
+async function scrollReaderUp(page: Page, listHeight: number): Promise<void> {
+  const point = await page.evaluate(
+    ([scrollerSelector, dockSelector]) => {
+      const scroller = document.querySelector<HTMLElement>(scrollerSelector);
+      const dock = document.querySelector<HTMLElement>(dockSelector);
+      if (scroller === null || dock === null) {
+        throw new Error("transcript or dock is missing");
+      }
+      const scrollerBox = scroller.getBoundingClientRect();
+      const visibleBottom = Math.min(
+        scrollerBox.bottom,
+        dock.getBoundingClientRect().top,
+      );
+      return {
+        x: scrollerBox.left + scrollerBox.width / 2,
+        y: scrollerBox.top + (visibleBottom - scrollerBox.top) / 2,
+      };
+    },
+    [SCROLLER, DOCK] as const,
+  );
+  await page.mouse.move(point.x, point.y);
+  for (let attempt = 0; attempt < 3; attempt += 1) {
+    await page.mouse.wheel(0, -Math.ceil(listHeight * 1.5));
+    const detached = await page
+      .waitForFunction(
+        () => window.__followDriver?.probe().mode !== "following-end",
+        undefined,
+        { timeout: 1000 },
+      )
+      .then(() => true)
+      .catch(() => false);
+    if (detached) return;
+  }
+  throw new Error("reader did not detach after wheel scrolling");
+}
+
+async function scrollTranscriptToEnd(page: Page): Promise<void> {
+  await page.evaluate((selector) => {
+    const scroller = document.querySelector<HTMLElement>(selector);
+    if (scroller !== null) scroller.scrollTop = scroller.scrollHeight;
+  }, SCROLLER);
   await expect
     .poll(async () =>
       page.evaluate(() => {
-        const panel = document.querySelector<HTMLElement>(
-          '[data-testid="chat-dock-attached-panel"]',
+        const reading = window.__followDriver?.probe();
+        return (
+          reading !== undefined &&
+          reading.mode === "following-end" &&
+          reading.distance <= 1
         );
-        return panel?.getBoundingClientRect().height ?? 0;
       }),
     )
-    .toBeGreaterThan(0);
-  await nextFrames(page, 4);
+    .toBe(true);
 }
 
 for (const mode of [
@@ -139,54 +355,31 @@ for (const mode of [
   }) => {
     await openFixture(page, { ...mode, width: 1000, height: 700 });
     await openDockAndSettle(page);
-    await assertLastMessageAboveList(page, null);
+    await assertLastMessageVisibleAtDock(page, null);
 
     const messageId = await page.evaluate(() => {
       const driver = window.__followDriver;
       if (driver === undefined) throw new Error("chat fixture is not ready");
-      return driver.send("A new host message arrives", { image: false });
+      return driver.host.incomingAgentMessage("A concise incoming update.");
     });
-    await page.evaluate(
-      (id) => window.__followDriver?.host.acceptNow(id),
-      messageId,
-    );
     await expect(
-      page.locator(`${SCROLLER} [data-message-id="${messageId}"]`),
+      page.locator(
+        `${SCROLLER} [data-message-id="${messageId}"][data-row-key]`,
+      ),
     ).toBeVisible();
-    await assertLastMessageAboveList(page, messageId);
+    await assertLastMessageVisibleAtDock(page, messageId);
 
-    await clickChip(page);
-    await expect(page.locator(LIST)).toHaveCount(0);
-    await expect
-      .poll(async () =>
-        page.evaluate(
-          ([rowSelector, composerSelector]) => {
-            const row = document.querySelector<HTMLElement>(rowSelector);
-            const composer =
-              document.querySelector<HTMLElement>(composerSelector);
-            const reading = window.__followDriver?.probe();
-            return (
-              row !== null &&
-              composer !== null &&
-              reading?.mode === "following-end" &&
-              reading.distance <= 1 &&
-              row.getBoundingClientRect().bottom <=
-                composer.getBoundingClientRect().top + 1
-            );
-          },
-          [`[data-message-id="${messageId}"]`, COMPOSER] as const,
-        ),
-      )
-      .toBe(true);
+    await closeDockAndSettle(page);
+    await assertLastMessageVisibleAtDock(page, messageId);
   });
 }
 
-test("Phone: opening Background keeps the latest message visible above the list", async ({
+test("Phone: opening Background keeps the latest message visible above the dock", async ({
   page,
 }) => {
   await openFixture(page, { courier: false, width: 390, height: 844 });
   await openDockAndSettle(page);
-  await assertLastMessageAboveList(page, null);
+  await assertLastMessageVisibleAtDock(page, null);
 });
 
 for (const mode of [
@@ -201,127 +394,25 @@ for (const mode of [
     const listHeight = await page
       .locator(LIST)
       .evaluate((element) => element.getBoundingClientRect().height);
-    await clickChip(page);
-    await expect(page.locator(LIST)).toHaveCount(0);
-    await page.evaluate(
-      ([selector, height]) => {
-        const scroller = document.querySelector<HTMLElement>(selector);
-        if (scroller !== null)
-          scroller.scrollTop = Math.max(0, scroller.scrollTop - height * 1.5);
-      },
-      [SCROLLER, listHeight] as const,
-    );
-    await expect
-      .poll(async () =>
-        page.evaluate(
-          () => window.__followDriver?.probe().mode !== "following-end",
-        ),
-      )
-      .toBe(true);
+    await closeDockAndSettle(page);
+    await scrollReaderUp(page, listHeight);
+    const beforeOpen = await waitForFullyVisibleAnchor(page, listHeight);
 
-    const before = await page.evaluate((selector) => {
-      const scroller = document.querySelector<HTMLElement>(selector);
-      if (scroller === null) throw new Error("transcript scroller is missing");
-      const box = scroller.getBoundingClientRect();
-      const row = [
-        ...scroller.querySelectorAll<HTMLElement>(
-          "[data-row-key][data-message-id]",
-        ),
-      ]
-        .filter((candidate) => {
-          const rect = candidate.getBoundingClientRect();
-          return rect.bottom > box.top && rect.top < box.bottom;
-        })
-        .reduce<HTMLElement | undefined>(
-          (last, candidate) =>
-            last === undefined ||
-            candidate.getBoundingClientRect().bottom >
-              last.getBoundingClientRect().bottom
-              ? candidate
-              : last,
-          undefined,
-        );
-      if (row === undefined) throw new Error("no visible message row");
-      return {
-        id: row.dataset.messageId,
-        top: row.getBoundingClientRect().top,
-        scrollTop: scroller.scrollTop,
-      };
-    }, SCROLLER);
     await openDockAndSettle(page);
-    const whileOpen = await page.evaluate(
-      ([selector, id]) => {
-        const scroller = document.querySelector<HTMLElement>(selector);
-        const row = scroller?.querySelector<HTMLElement>(
-          `[data-message-id="${id}"]`,
-        );
-        if (scroller === null || row === null || row === undefined)
-          throw new Error("reading row is missing");
-        return {
-          top: row.getBoundingClientRect().top,
-          scrollTop: scroller.scrollTop,
-        };
-      },
-      [SCROLLER, before.id] as const,
-    );
-    expect(Math.abs(whileOpen.top - before.top)).toBeLessThanOrEqual(1);
+    const afterOpen = await readAnchor(page, beforeOpen.id);
+    expect(Math.abs(afterOpen.top - beforeOpen.top)).toBeLessThanOrEqual(1);
     expect(
-      Math.abs(whileOpen.scrollTop - before.scrollTop),
+      Math.abs(afterOpen.scrollTop - beforeOpen.scrollTop),
     ).toBeLessThanOrEqual(1);
+    expect(afterOpen.top).toBeGreaterThanOrEqual(afterOpen.scrollerTop - 1);
+    expect(afterOpen.bottom).toBeLessThanOrEqual(afterOpen.dockTop + 1);
 
-    await page.evaluate((selector) => {
-      const scroller = document.querySelector<HTMLElement>(selector);
-      if (scroller !== null) scroller.scrollTop = scroller.scrollHeight;
-    }, SCROLLER);
-    await nextFrames(page, 4);
-    await assertLastMessageAboveList(page, null);
-    await page.evaluate(
-      ([selector, height]) => {
-        const scroller = document.querySelector<HTMLElement>(selector);
-        if (scroller !== null)
-          scroller.scrollTop = Math.max(0, scroller.scrollTop - height * 1.5);
-      },
-      [SCROLLER, listHeight] as const,
-    );
-    await expect
-      .poll(async () =>
-        page.evaluate(
-          () => window.__followDriver?.probe().mode !== "following-end",
-        ),
-      )
-      .toBe(true);
-    const beforeClose = await page.evaluate(
-      ([selector, id]) => {
-        const scroller = document.querySelector<HTMLElement>(selector);
-        const row = scroller?.querySelector<HTMLElement>(
-          `[data-message-id="${id}"]`,
-        );
-        if (scroller === null || row === null || row === undefined)
-          throw new Error("reading row is missing");
-        return {
-          top: row.getBoundingClientRect().top,
-          scrollTop: scroller.scrollTop,
-        };
-      },
-      [SCROLLER, before.id] as const,
-    );
-    await clickChip(page);
-    await expect(page.locator(LIST)).toHaveCount(0);
-    const afterClose = await page.evaluate(
-      ([selector, id]) => {
-        const scroller = document.querySelector<HTMLElement>(selector);
-        const row = scroller?.querySelector<HTMLElement>(
-          `[data-message-id="${id}"]`,
-        );
-        if (scroller === null || row === null || row === undefined)
-          throw new Error("reading row is missing");
-        return {
-          top: row.getBoundingClientRect().top,
-          scrollTop: scroller.scrollTop,
-        };
-      },
-      [SCROLLER, before.id] as const,
-    );
+    await scrollTranscriptToEnd(page);
+    await assertLastMessageVisibleAtDock(page, null);
+    await scrollReaderUp(page, listHeight);
+    const beforeClose = await waitForFullyVisibleAnchor(page, 0);
+    await closeDockAndSettle(page);
+    const afterClose = await readAnchor(page, beforeClose.id);
     expect(Math.abs(afterClose.top - beforeClose.top)).toBeLessThanOrEqual(1);
     expect(
       Math.abs(afterClose.scrollTop - beforeClose.scrollTop),

@@ -28,6 +28,8 @@ import type {
   Chat,
   ChatEvent,
 } from "@traycer/protocol/persistence/epic/schemas";
+import { COURIER_PERSON_RECIPIENT } from "@traycer/protocol/host/courier/constants";
+import { messageSchema } from "@traycer/protocol/persistence/epic/messages";
 import type {
   ChatActiveTurn,
   ChatQueuedItem,
@@ -139,13 +141,8 @@ const SETTINGS: ChatRunSettings = {
 
 type ScenarioKind = "idle" | "background-only" | "activating" | "running";
 
-interface SendOptions {
-  readonly image: boolean;
-}
-
 interface SendDriver {
   open: (kind: ScenarioKind) => void;
-  send: (text: string, options: SendOptions) => string;
   /**
    * A message parked as the tile parks one for a chat its host dropped the
    * records of (`parkedSend`): nothing is sent, and the row is drawn through
@@ -156,6 +153,7 @@ interface SendDriver {
     accept: (messageId: string) => void;
     /** The host stores the message at this clock, after the rows before it. */
     acceptNow: (messageId: string) => void;
+    incomingAgentMessage: (text: string) => string;
     turnStarted: (messageId: string) => void;
     queueAdded: (messageId: string) => void;
     queueRemoved: () => void;
@@ -303,6 +301,14 @@ const SEED_TURNS = 36;
 function seededMessages(withEarlier: boolean): Chat["messages"] {
   const out: Chat["messages"][number][] = [];
   for (let turn = 0; turn < SEED_TURNS; turn += 1) {
+    const replyText = DOCK_LIST
+      ? `Reply ${String(turn)}.`
+      : Array.from(
+          { length: 2 + (turn % 3) },
+          (_unused, paragraph) =>
+            `Reply ${String(turn)}, paragraph ${String(paragraph + 1)}. ` +
+            "The quick brown fox jumps over the lazy dog. ".repeat(5),
+        ).join("\n\n");
     out.push({
       role: "user",
       messageId: `seed-user-${String(turn)}`,
@@ -332,12 +338,7 @@ function seededMessages(withEarlier: boolean): Chat["messages"] {
           blockId: `seed-text-${String(turn)}`,
           status: "completed",
           timestamp: 11 + turn * 2,
-          text: Array.from(
-            { length: 2 + (turn % 3) },
-            (_unused, paragraph) =>
-              `Reply ${String(turn)}, paragraph ${String(paragraph + 1)}. ` +
-              "The quick brown fox jumps over the lazy dog. ".repeat(5),
-          ).join("\n\n"),
+          text: replyText,
           providerNotice: null,
         },
       ],
@@ -460,6 +461,7 @@ function queuedItem(
 
 const sentTexts = new Map<string, string>();
 const sentContents = new Map<string, JsonContent>();
+let incomingAgentMessageCount = 0;
 
 function sentContent(messageId: string): JsonContent {
   return (
@@ -693,23 +695,6 @@ const driver: SendDriver = {
     ];
     for (const listener of parkedListeners) listener();
   },
-  send: (text, options) => {
-    const sent = handle.store.getState().sendMessage({
-      content: promptContent(text, options.image),
-      sender: { type: "user", userId: OWNER_ID },
-      settings: SETTINGS,
-      attachments: [],
-      deliveryPolicy: "auto",
-      restore: {
-        content: promptContent(text, options.image),
-        browserAnnotations: [],
-      },
-    });
-    if (sent === null) throw new Error("the send was refused");
-    sentTexts.set(sent.messageId, text);
-    sentContents.set(sent.messageId, promptContent(text, options.image));
-    return sent.messageId;
-  },
   host: {
     accept: (messageId) => {
       liveCallbacks().onMessageAccepted({
@@ -750,6 +735,55 @@ const driver: SendDriver = {
           sessionAnchor: null,
         },
       });
+    },
+    incomingAgentMessage: (text) => {
+      incomingAgentMessageCount += 1;
+      const messageId = `incoming-agent-${String(incomingAgentMessageCount)}`;
+      const timestamp = Date.now() + incomingAgentMessageCount;
+      liveCallbacks().onMessageAccepted({
+        kind: "messageAccepted",
+        hasBinaryPayload: false,
+        epicId: EPIC_ID,
+        chatId: CHAT_ID,
+        message: messageSchema.parse({
+          role: "assistant",
+          messageId,
+          sender: {
+            type: "agent",
+            harnessId: "claude",
+            agentId: "claude",
+            displayName: "Claude",
+            reply: { expectsReply: false },
+            inReplyTo: null,
+          },
+          blocks: [
+            {
+              type: "tool_call",
+              blockId: `${messageId}-send`,
+              status: "completed",
+              timestamp,
+              toolName: "mcp__traycer_a2a__traycer_send_message",
+              agentMessageSend: {
+                receiverAgentId: COURIER_PERSON_RECIPIENT,
+                message: text,
+                responseId: null,
+                expectReply: false,
+              },
+              agentMessageReceipt: null,
+              error: null,
+            },
+          ],
+          startedAt: timestamp,
+          timestamp,
+          turnId: `turn-${messageId}`,
+          usage: null,
+          reasoningEffort: null,
+          serviceTier: null,
+          envCredentialVar: null,
+          imageResolutions: [],
+        }),
+      });
+      return `assistant:turn-${messageId}`;
     },
     turnStarted: (messageId) => {
       liveCallbacks().onTurnStateChanged({

@@ -32,8 +32,6 @@ interface ChatFollowDriver {
   readonly open: (
     kind: "idle" | "background-only" | "activating" | "running",
   ) => void;
-  /** Sends a message as the person pressing Enter does; returns its id. */
-  readonly send: (text: string, options: { readonly image: boolean }) => string;
   readonly lastMessageId: () => string | null;
   readonly stops: () => number;
   readonly probe: () => ChatFollowReading;
@@ -42,6 +40,7 @@ interface ChatFollowDriver {
   readonly host: {
     readonly accept: (messageId: string) => void;
     readonly acceptNow: (messageId: string) => void;
+    readonly incomingAgentMessage: (text: string) => string;
     readonly turnStarted: (messageId: string) => void;
     readonly queueAdded: (messageId: string) => void;
     readonly agentQueueAdded: (messageId: string) => void;
