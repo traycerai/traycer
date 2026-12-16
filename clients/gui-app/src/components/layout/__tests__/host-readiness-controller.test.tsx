@@ -318,12 +318,6 @@ describe("local-plane admission for the removal-sentinel read", () => {
       runDoctorRepairQueued: notImplemented("runDoctorRepairQueued"),
       freePortAndRestartIfIdle: notImplemented("freePortAndRestartIfIdle"),
       cliManifest: () => Promise.resolve(null),
-      maintenanceUpdateCheck: notImplemented("maintenanceUpdateCheck"),
-      maintenanceDoctor: notImplemented("maintenanceDoctor"),
-      maintenanceInstallationInfo: notImplemented(
-        "maintenanceInstallationInfo",
-      ),
-      maintenanceInstallVersion: notImplemented("maintenanceInstallVersion"),
       restartHostIfIdle: notImplemented("restartHostIfIdle"),
       restartHostServiceIfHostIdle: notImplemented(
         "restartHostServiceIfHostIdle",
@@ -1032,12 +1026,6 @@ describe("HostReadinessControllerProvider - server-pool race and Start page sett
       runDoctorRepairQueued: notImplemented("runDoctorRepairQueued"),
       freePortAndRestartIfIdle: notImplemented("freePortAndRestartIfIdle"),
       cliManifest: () => Promise.resolve(null),
-      maintenanceUpdateCheck: notImplemented("maintenanceUpdateCheck"),
-      maintenanceDoctor: notImplemented("maintenanceDoctor"),
-      maintenanceInstallationInfo: notImplemented(
-        "maintenanceInstallationInfo",
-      ),
-      maintenanceInstallVersion: notImplemented("maintenanceInstallVersion"),
       restartHostIfIdle: notImplemented("restartHostIfIdle"),
       restartHostServiceIfHostIdle: notImplemented(
         "restartHostServiceIfHostIdle",

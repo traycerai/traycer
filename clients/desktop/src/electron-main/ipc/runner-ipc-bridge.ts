@@ -703,10 +703,6 @@ export interface IpcHostController {
     pin: string,
     force: boolean,
   ): Promise<MutationOutcome<InstallVersionOk>>;
-  installVersionFromSettingsFallback(
-    pin: string,
-    force: boolean,
-  ): Promise<MutationOutcome<InstallVersionOk>>;
   registerService(
     intent: LocalHostMutationIntent,
   ): Promise<GuardedMutationOutcome<ServiceRegistrationOk>>;
