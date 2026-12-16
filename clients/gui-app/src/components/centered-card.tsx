@@ -58,10 +58,10 @@ export function HostBootCard(props: {
   /**
    * Caps the card at ITS LAYER's height and scrolls it inside, for a card
    * drawn in a FIXED layer that cannot grow the page. A card in the gate frame
-   * or the runtime fallback sits in a `min-h-svh` column that scrolls as a
-   * whole, so it passes `false`; the narrator's startup layer passes `true`,
-   * because a failed face with the bootstrap log open can outgrow a small
-   * window.
+   * or the runtime fallback sits in a window-tall column that scrolls itself
+   * (the desktop document never scrolls), so it passes `false`; the narrator's
+   * startup layer passes `true`, because a failed face with the bootstrap log
+   * open can outgrow a small window.
    *
    * `max-h-full`, against the layer - NOT a viewport unit. The layer starts
    * below the app header, so it is shorter than the viewport, and a cap

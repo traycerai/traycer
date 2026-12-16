@@ -842,7 +842,7 @@ export function DefaultHostReadyGate(props: {
   const cardReadiness = gateCardReadiness(predicateInput);
   return (
     <div
-      className="flex min-h-safe-svh w-full flex-col bg-background text-foreground"
+      className="flex h-safe-svh w-full flex-col overflow-y-auto bg-background text-foreground"
       data-testid="host-ready-gate"
       data-readiness={readiness.kind}
       data-narrated-by-window-modal={cardReadiness === null ? "true" : "false"}
@@ -959,7 +959,7 @@ function FallbackFrame(props: {
 }): ReactNode {
   return (
     <div
-      className="flex min-h-0 min-w-0 flex-1 items-center justify-center bg-background p-6 text-foreground"
+      className="flex min-w-0 flex-1 items-center justify-center bg-background p-6 text-foreground"
       data-testid={props.testId}
     >
       <FallbackCard
