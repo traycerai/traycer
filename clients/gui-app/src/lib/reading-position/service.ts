@@ -198,9 +198,6 @@ function isContentTombstoned(identity: ReadingPositionIdentity): boolean {
 }
 
 function touchMemory(key: string, record: ReadingPositionRecord): void {
-  // A moved view can arrive ahead of this window's clock. Its next save
-  // must sort after the position the reader actually saw.
-  lastUpdatedAt = Math.max(lastUpdatedAt, record.updatedAt);
   records.delete(key);
   records.set(key, record);
   while (records.size > MAX_STORED_RECORDS) {
@@ -784,18 +781,12 @@ function handleStorageEvent(event: StorageEvent): void {
     return;
   }
   if (!event.key.startsWith(prefix)) return;
-  const parsed = event.newValue === null ? null : parseRecord(event.newValue);
-  if (parsed === null) {
+  if (event.newValue === null) {
     records.delete(event.key);
   } else {
-    const current = records.get(event.key) ?? pendingWrites.get(event.key);
-    if (parsed.slot === "view" && current !== undefined) {
-      if (parsed.updatedAt < current.updatedAt) return;
-      if (parsed.updatedAt === current.updatedAt) return notifyKey(event.key);
-      // A pending local flush must not undo a newer write from another window.
-      pendingWrites.delete(event.key);
-    }
-    touchMemory(event.key, parsed);
+    const parsed = parseRecord(event.newValue);
+    if (parsed === null) records.delete(event.key);
+    else touchMemory(event.key, parsed);
   }
   notifyKey(event.key);
 }

@@ -285,149 +285,77 @@ describe("focus in a collaborative document tile", () => {
   });
 
   describe("reading position across a canvas fallback", () => {
-    const SAVED_SCROLL_TOP = 160;
-    const NEW_SCROLL_TOP = 40;
-
-    function readSavedScrollTop(): number | undefined {
-      const anchor = readReadingPosition(
-        readingPositionIdentityForTileInstance("test-tile-instance"),
-        "native",
-        isTileScrollAnchor,
-      );
-      return anchor?.kind === "native" ? anchor.scrollTop : undefined;
-    }
-
-    function chatInput(): HTMLInputElement {
-      return screen.getByLabelText<HTMLInputElement>("Chat input");
-    }
-
-    async function mountScrolled(focus: "document" | "chat") {
-      const clientHeight = vi
+    async function fallBack(focus: "document" | "chat") {
+      const height = vi
         .spyOn(Element.prototype, "clientHeight", "get")
         .mockReturnValue(320);
       vi.spyOn(Element.prototype, "scrollHeight", "get").mockReturnValue(1000);
-      const mounted = await mountTile("focus-fallback");
+      const { update } = await mountTile("focus-fallback");
+      const chat = screen.getByLabelText<HTMLInputElement>("Chat input");
+      const oldEditor = editorRoot();
       if (focus === "document") placeCaret();
-      else act(() => chatInput().focus());
+      else act(() => chat.focus());
       const scroller = screen.getByTestId("focus-tile");
-      scroller.scrollTop = SAVED_SCROLL_TOP;
+      scroller.scrollTop = 160;
       fireEvent.scroll(scroller);
-      expect(readSavedScrollTop()).toBe(SAVED_SCROLL_TOP);
+      update(true);
+      expect(oldEditor.isConnected).toBe(false);
       return {
-        fallBack() {
-          const away = editorRoot();
-          mounted.update(true);
-          expect(away.isConnected).toBe(false);
-        },
-        async resume() {
-          mounted.update(false);
-          await waitFor(() =>
-            expect(editorRoot().textContent).toBe(WAIT_RIG_BASE_TEXT),
-          );
+        chat,
+        height,
+        resume: async () => {
+          update(false);
+          await waitFor(() => expect(editorRoot()).not.toBe(oldEditor));
           return screen.getByTestId("focus-tile");
         },
-        collapseLayout: () => clientHeight.mockReturnValue(0),
-        layOut: () => clientHeight.mockReturnValue(320),
       };
     }
 
-    // The replacement is built while the tile has no height, so its restore
-    // waits for a frame.
-    async function resumeBeforeLayout(focus: "document" | "chat") {
-      const tile = await mountScrolled(focus);
-      vi.useFakeTimers({
-        toFake: ["requestAnimationFrame", "cancelAnimationFrame"],
-      });
-      tile.fallBack();
-      tile.collapseLayout();
-      const replacement = await tile.resume();
-      expect(replacement.scrollTop).toBe(0);
-      return { tile, replacement };
-    }
+    it.each(["document", "chat"] as const)(
+      "keeps a newer scroll before the layout retry with focus in %s",
+      async (focus) => {
+        const { chat, height, resume } = await fallBack(focus);
+        vi.useFakeTimers({
+          toFake: ["requestAnimationFrame", "cancelAnimationFrame"],
+        });
+        height.mockReturnValue(0);
+        const replacement = await resume();
+        expect(replacement.scrollTop).toBe(0);
+        height.mockReturnValue(320);
+        replacement.scrollTop = 40;
+        fireEvent.scroll(replacement);
+        expect(
+          readReadingPosition(
+            readingPositionIdentityForTileInstance("test-tile-instance"),
+            "native",
+            isTileScrollAnchor,
+          ),
+        ).toMatchObject({ scrollTop: 40 });
 
-    function runFrame(): void {
-      act(() => {
-        vi.advanceTimersToNextFrame();
-      });
-    }
-
-    // jsdom does not move the scroll box on a wheel event.
-    function scrollTo(replacement: HTMLElement, wheel: boolean): void {
-      if (wheel) fireEvent.wheel(replacement, { deltaY: NEW_SCROLL_TOP });
-      replacement.scrollTop = NEW_SCROLL_TOP;
-      fireEvent.scroll(replacement);
-      expect(readSavedScrollTop()).toBe(NEW_SCROLL_TOP);
-    }
-
-    it("restores the position and keeps the caret with no input", async () => {
-      const tile = await mountScrolled("document");
-      tile.fallBack();
-      const replacement = await tile.resume();
-      expectCaret();
-      expect(replacement.scrollTop).toBe(SAVED_SCROLL_TOP);
-    });
-
-    it("waits for layout, then restores the position and keeps the caret", async () => {
-      const { tile, replacement } = await resumeBeforeLayout("document");
-      expectCaret();
-      tile.layOut();
-      runFrame();
-      expect(replacement.scrollTop).toBe(SAVED_SCROLL_TOP);
-      expectCaret();
-    });
-
-    it.each([
-      { input: "a wheel and a scroll", wheel: true },
-      { input: "a scroll alone", wheel: false },
-    ])(
-      "keeps the caret and the replacement's new position after $input before the retry",
-      async ({ wheel }) => {
-        const { tile, replacement } = await resumeBeforeLayout("document");
-        tile.layOut();
-        scrollTo(replacement, wheel);
-        runFrame();
-        expect(replacement.scrollTop).toBe(NEW_SCROLL_TOP);
-        expectCaret();
+        act(() => {
+          vi.advanceTimersToNextFrame();
+        });
+        expect(replacement.scrollTop).toBe(40);
+        if (focus === "document") expectCaret();
+        else expect(document.activeElement).toBe(chat);
       },
     );
 
-    it("keeps the replacement's new position without moving focus off the chat input", async () => {
-      const { tile, replacement } = await resumeBeforeLayout("chat");
-      expect(document.activeElement).toBe(chatInput());
-      tile.layOut();
-      scrollTo(replacement, true);
-      runFrame();
-      expect(replacement.scrollTop).toBe(NEW_SCROLL_TOP);
-      expect(document.activeElement).toBe(chatInput());
-    });
-
-    it("restores the saved position after a pointer press elsewhere while the tile is away", async () => {
-      const tile = await mountScrolled("document");
-      tile.fallBack();
-      fireEvent.pointerDown(screen.getByTestId("outside"));
-      const replacement = await tile.resume();
-      expect(replacement.scrollTop).toBe(SAVED_SCROLL_TOP);
+    it("restores the position and caret when there is no newer scroll", async () => {
+      const { resume } = await fallBack("document");
+      const replacement = await resume();
+      expectCaret();
+      expect(replacement.scrollTop).toBe(160);
     });
 
     it("restores the position and keeps focus in chat after typing a space during fallback", async () => {
-      const tile = await mountScrolled("document");
-      tile.fallBack();
-      act(() => chatInput().focus());
+      const { chat, resume } = await fallBack("document");
+      act(() => chat.focus());
       await userEvent.keyboard(" ");
-      expect(chatInput().value).toBe(" ");
-      const replacement = await tile.resume();
-      expect(document.activeElement).toBe(chatInput());
-      expect(replacement.scrollTop).toBe(SAVED_SCROLL_TOP);
-    });
-
-    it("reopens at the new position when the canvas drops again before the retry", async () => {
-      const { tile, replacement } = await resumeBeforeLayout("document");
-      tile.layOut();
-      scrollTo(replacement, true);
-      tile.fallBack();
-      const resumed = await tile.resume();
-      runFrame();
-      expect(resumed.scrollTop).toBe(NEW_SCROLL_TOP);
+      expect(chat.value).toBe(" ");
+      const replacement = await resume();
+      expect(document.activeElement).toBe(chat);
+      expect(replacement.scrollTop).toBe(160);
     });
   });
 

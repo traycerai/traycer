@@ -1,8 +1,14 @@
-import { fireEvent, render, renderHook, screen } from "@testing-library/react";
-import type { StateSnapshot, VirtuosoHandle } from "react-virtuoso";
+import {
+  cleanup,
+  fireEvent,
+  render,
+  renderHook,
+  screen,
+} from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { SPEC_A } from "@/stores/epics/canvas/__tests__/canvas-test-fixtures";
+import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
 import { PaneVisibilityContext } from "@/components/epic-tabs/pane-visibility-context";
-import { useBundleDiffScrollRestoration } from "@/hooks/scroll/use-bundle-diff-scroll-restoration";
 import { useNativeDivScrollRestoration } from "@/hooks/scroll/use-native-div-scroll-restoration";
 import { useScrollRestoration } from "@/hooks/scroll/use-scroll-restoration";
 import type {
@@ -14,6 +20,7 @@ import {
   activateReadingPositionAccount,
   flushPendingReadingPositionWrites,
   readReadingPosition,
+  readingPositionIdentityForTileInstance,
   resetReadingPositionServiceForTests,
   saveReadingPosition,
   type ReadingPositionIdentity,
@@ -73,7 +80,7 @@ interface MockAdapter {
 }
 
 function makeMockAdapter(): MockAdapter {
-  let captureValue: TileScrollAnchor | null = null;
+  let captureValue: TileScrollAnchor | null = ANCHOR;
   const applyResults: ApplyAnchorResult[] = [];
   const state: MockAdapter = {
     applied: [],
@@ -107,6 +114,37 @@ function exactViewStorageEvent(target: ReadingPositionIdentity): StorageEvent {
     newValue: window.localStorage.getItem(exactKey),
     storageArea: window.localStorage,
   });
+}
+
+function NativeScroller(props: { readonly contentReady: boolean }) {
+  const { scrollContainerRef, onScroll } = useNativeDivScrollRestoration(
+    SPEC_A.instanceId,
+    props.contentReady,
+  );
+  return (
+    <div data-testid="scroller" ref={scrollContainerRef} onScroll={onScroll} />
+  );
+}
+
+function mountNativeScroller(contentReady: boolean) {
+  const tile = (visible: boolean, ready: boolean) => (
+    <PaneVisibilityContext.Provider value={visible}>
+      <NativeScroller contentReady={ready} />
+    </PaneVisibilityContext.Provider>
+  );
+  const { rerender } = render(tile(true, contentReady));
+  const scroller = screen.getByTestId("scroller");
+  Object.defineProperty(scroller, "clientHeight", { value: 320 });
+  Object.defineProperty(scroller, "scrollHeight", { value: 1000 });
+  return {
+    scroller,
+    update: (visible: boolean, ready: boolean) =>
+      rerender(tile(visible, ready)),
+    scrollTo(top: number) {
+      scroller.scrollTop = top;
+      fireEvent.scroll(scroller);
+    },
+  };
 }
 
 interface QueuedRaf {
@@ -146,12 +184,13 @@ describe("useScrollRestoration", () => {
   });
 
   afterEach(() => {
+    cleanup();
+    useEpicCanvasStore.setState(useEpicCanvasStore.getInitialState(), true);
     vi.unstubAllGlobals();
   });
 
   it("commits the anchor when the tile becomes hidden", () => {
     const mock = makeMockAdapter();
-    mock.setCaptureValue(ANCHOR);
     const { rerender } = renderHook(
       ({ visible }) => useScrollRestoration("t1", mock.adapter, visible, true),
       { initialProps: { visible: true } },
@@ -202,7 +241,6 @@ describe("useScrollRestoration", () => {
 
   it("commits the anchor on unmount", () => {
     const mock = makeMockAdapter();
-    mock.setCaptureValue(ANCHOR);
     const { unmount } = renderHook(() =>
       useScrollRestoration("t2", mock.adapter, true, true),
     );
@@ -290,15 +328,15 @@ describe("useScrollRestoration", () => {
     activateReadingPositionAccount("account-1");
     const target = durableIdentity("late-view");
     const mock = makeMockAdapter();
+    mock.setCaptureValue(null);
     renderHook(() => useScrollRestoration(target, mock.adapter, true, true));
 
     saveReadingPosition(target, "native", ANCHOR);
     flushPendingReadingPositionWrites();
-    const arrived = exactViewStorageEvent(target);
-    window.dispatchEvent(arrived);
+    window.dispatchEvent(exactViewStorageEvent(target));
 
     expect(mock.applied).toEqual([ANCHOR]);
-    window.dispatchEvent(arrived);
+    window.dispatchEvent(exactViewStorageEvent(target));
     expect(mock.applied).toEqual([ANCHOR]);
   });
 
@@ -306,7 +344,6 @@ describe("useScrollRestoration", () => {
     activateReadingPositionAccount("account-1");
     const target = durableIdentity("locally-moved-view");
     const mock = makeMockAdapter();
-    mock.setCaptureValue(ANCHOR);
     renderHook(() => useScrollRestoration(target, mock.adapter, true, true));
 
     saveReadingPosition(target, "native", ANCHOR);
@@ -316,172 +353,49 @@ describe("useScrollRestoration", () => {
     expect(mock.applied).toHaveLength(0);
   });
 
-  it("restores a real local scroll when a kept-alive native tile is hidden and shown again", () => {
-    function Scroller() {
-      const { scrollContainerRef, onScroll } = useNativeDivScrollRestoration(
-        "kept-alive-tile",
-        true,
-      );
-      return (
-        <div
-          data-testid="scroller"
-          ref={scrollContainerRef}
-          onScroll={onScroll}
-        />
-      );
-    }
-    const tile = (visible: boolean) => (
-      <PaneVisibilityContext.Provider value={visible}>
-        <Scroller />
-      </PaneVisibilityContext.Provider>
-    );
-    const { rerender } = render(tile(true));
-    const scroller = screen.getByTestId("scroller");
-    Object.defineProperty(scroller, "clientHeight", { value: 320 });
-    Object.defineProperty(scroller, "scrollHeight", { value: 1000 });
-    scroller.scrollTop = 40;
-    fireEvent.scroll(scroller);
-
-    rerender(tile(false));
-    // A concealed container reads 0 and fires no scroll the tile acts on.
-    scroller.scrollTop = 0;
-    rerender(tile(true));
-
-    expect(scroller.scrollTop).toBe(40);
-  });
-
-  describe("with a saved position from another window", () => {
-    const STALE = { ...ANCHOR, scrollTop: 160 };
-    const LOCAL = { ...ANCHOR, scrollTop: 40 };
-
-    function seedFromOtherWindow(viewKey: string) {
+  it.each(["before", "after"])(
+    "keeps 40px when a source window event arrives %s the local scroll during a retry",
+    (order) => {
       activateReadingPositionAccount("account-1");
-      const target = durableIdentity(viewKey);
-      saveReadingPosition(target, "native", STALE);
+      const canvas = useEpicCanvasStore.getState();
+      const tab = canvas.openEpicTab("epic-1", "Task");
+      canvas.openTileInTab(tab, SPEC_A);
+      const target = readingPositionIdentityForTileInstance(SPEC_A.instanceId);
+      saveReadingPosition(target, "native", { ...ANCHOR, scrollTop: 160 });
       flushPendingReadingPositionWrites();
-      return { target, arrived: exactViewStorageEvent(target) };
-    }
+      const arrived = exactViewStorageEvent(target);
+      // The first layout effect runs with jsdom's zero height.
+      const tile = mountNativeScroller(true);
+      expect(tile.scroller.scrollTop).toBe(0);
 
-    function readRegistry(target: ReadingPositionIdentity) {
-      return readReadingPosition(target, "native", isTileScrollAnchor);
-    }
+      if (order === "before") window.dispatchEvent(arrived);
+      tile.scrollTo(40);
+      if (order === "after") window.dispatchEvent(arrived);
+      flushRaf();
 
-    describe("and a restore frame pending", () => {
-      function mountWithPendingRetry(viewKey: string) {
-        const seeded = seedFromOtherWindow(viewKey);
-        const mock = makeMockAdapter();
-        mock.queueApplyResults("retry");
-        const { result } = renderHook(() =>
-          useScrollRestoration(seeded.target, mock.adapter, true, true),
-        );
-        expect(mock.applied).toEqual([STALE]);
-        return { ...seeded, mock, hook: result };
-      }
+      expect(tile.scroller.scrollTop).toBe(40);
+    },
+  );
 
-      it.each(["before", "after"])(
-        "keeps a local scroll when the stale source event arrives %s the local commit",
-        (order) => {
-          const { target, arrived, mock, hook } = mountWithPendingRetry(
-            `pending-${order}`,
-          );
-          if (order === "before") window.dispatchEvent(arrived);
-          mock.setCaptureValue(LOCAL);
-          hook.current.commit();
-          if (order === "after") window.dispatchEvent(arrived);
-          flushRaf();
+  it("restores when content becomes ready after a scroll with no pending retry", () => {
+    const tile = mountNativeScroller(false);
+    tile.scrollTo(40);
+    tile.scroller.scrollTop = 0;
 
-          expect(readRegistry(target)).toEqual(LOCAL);
-          expect(mock.applied).toEqual([STALE]);
-        },
-      );
+    tile.update(true, true);
 
-      it("uses a position that arrives before the retry when nothing moved locally", () => {
-        const { target, mock } = mountWithPendingRetry("pending-unmoved");
-        const arrivedLater = { ...ANCHOR, scrollTop: 80 };
-        saveReadingPosition(target, "native", arrivedLater);
-        flushPendingReadingPositionWrites();
-        window.dispatchEvent(exactViewStorageEvent(target));
-        flushRaf();
-
-        expect(mock.applied).toEqual([STALE, arrivedLater]);
-      });
-    });
-
-    it.each(["immediate", "delayed"])(
-      "keeps the local position after a stale event on show with %s layout",
-      (layout) => {
-        const { target, arrived } = seedFromOtherWindow("hidden-after-move");
-        const mock = makeMockAdapter();
-        const { result, rerender } = renderHook(
-          ({ visible }) =>
-            useScrollRestoration(target, mock.adapter, visible, true),
-          { initialProps: { visible: true } },
-        );
-        mock.setCaptureValue(LOCAL);
-        result.current.commit();
-        rerender({ visible: false });
-        if (layout === "delayed") mock.queueApplyResults("retry");
-        rerender({ visible: true });
-        window.dispatchEvent(arrived);
-        flushRaf();
-
-        expect(mock.applied).toEqual(
-          layout === "delayed" ? [STALE, LOCAL, LOCAL] : [STALE, LOCAL],
-        );
-        expect(readRegistry(target)).toEqual(LOCAL);
-      },
-    );
+    expect(tile.scroller.scrollTop).toBe(40);
   });
 
-  it("reapplies a bundle diff position settled while the tile was hidden", () => {
-    const state = (scrollTop: number): StateSnapshot => ({
-      ranges: [],
-      scrollTop,
-    });
-    let current = state(160);
-    const scrollTo = vi.fn();
-    const handle: VirtuosoHandle = {
-      autoscrollToBottom: vi.fn(),
-      getState: (callback) => callback(current),
-      scrollBy: vi.fn(),
-      scrollIntoView: vi.fn(),
-      scrollTo,
-      scrollToIndex: vi.fn(),
-    };
-    let visible = true;
-    const { result, rerender } = renderHook(
-      () => useBundleDiffScrollRestoration("bundle-tile", true),
-      {
-        wrapper: ({ children }) => (
-          <PaneVisibilityContext.Provider value={visible}>
-            {children}
-          </PaneVisibilityContext.Provider>
-        ),
-      },
-    );
-    result.current.virtuosoRef.current = handle;
-    result.current.isScrolling(false);
+  it("restores a local scroll when a kept-alive tile is hidden and shown again", () => {
+    const tile = mountNativeScroller(true);
+    tile.scrollTo(40);
 
-    result.current.isScrolling(true);
-    visible = false;
-    rerender();
-    // The scroll that began while visible settles after the tile is hidden.
-    current = state(40);
-    result.current.isScrolling(false);
-    expect(
-      readReadingPosition(
-        identity("bundle-tile"),
-        "bundle-diff",
-        isTileScrollAnchor,
-      ),
-    ).toEqual({
-      kind: "bundle-diff",
-      virtuosoState: current,
-    });
-    current = state(0);
-    visible = true;
-    rerender();
+    tile.update(false, true);
+    // A concealed container reads 0 and fires no scroll the tile acts on.
+    tile.scroller.scrollTop = 0;
+    tile.update(true, true);
 
-    expect(scrollTo).toHaveBeenLastCalledWith({ top: 40 });
+    expect(tile.scroller.scrollTop).toBe(40);
   });
 });

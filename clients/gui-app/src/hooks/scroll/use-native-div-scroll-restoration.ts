@@ -93,8 +93,9 @@ export function useNativeDivScrollRestoration(
   const onScroll = useCallback(
     (event: UIEvent<HTMLDivElement>): void => {
       const el = event.currentTarget;
-      // A late scroll from a removed or concealed box can report a spurious zero.
-      if (!el.isConnected || el.clientHeight === 0) return;
+      // A concealed container reports a zero-height box; ignore so a
+      // hidden-state read never clobbers the saved position.
+      if (el.clientHeight === 0) return;
       liveMetricsRef.current = {
         scrollTop: el.scrollTop,
         scrollLeft: el.scrollLeft,
