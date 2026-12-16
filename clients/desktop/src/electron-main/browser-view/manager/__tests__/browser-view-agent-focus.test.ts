@@ -1581,26 +1581,32 @@ describe("BrowserViewAgentFocus", () => {
     expect(h.agentPress()).toBeNull();
   });
 
-  it("scales a remote wheel's deltas by each input's own guestScale", async () => {
-    const h = new FocusHarness();
-    h.guestScale = 217 / 402;
-    await h.dispatch(POINTER_WHEEL);
-    h.guestScale = 335 / 402;
-    await h.dispatch(POINTER_WHEEL);
+  it.each([
+    ["remote", POINTER_WHEEL],
+    ["agent", MOUSE_WHEEL],
+  ] as const)(
+    "scales %s wheel deltas by each input's own guestScale",
+    async (_name, wheel) => {
+      const h = new FocusHarness();
+      h.guestScale = 217 / 402;
+      await h.dispatch(wheel);
+      h.guestScale = 335 / 402;
+      await h.dispatch(wheel);
 
-    expect(h.matching("agent", "Input.dispatchMouseEvent")).toMatchObject([
-      {
-        type: "mouseWheel",
-        deltaX: 40 * (217 / 402),
-        deltaY: -120 * (217 / 402),
-      },
-      {
-        type: "mouseWheel",
-        deltaX: 40 * (335 / 402),
-        deltaY: -120 * (335 / 402),
-      },
-    ]);
-  });
+      expect(h.matching("agent", "Input.dispatchMouseEvent")).toMatchObject([
+        {
+          type: "mouseWheel",
+          deltaX: 40 * (217 / 402),
+          deltaY: -120 * (217 / 402),
+        },
+        {
+          type: "mouseWheel",
+          deltaX: 40 * (335 / 402),
+          deltaY: -120 * (335 / 402),
+        },
+      ]);
+    },
+  );
 
   it.each([
     ["absent", undefined],
@@ -1621,15 +1627,13 @@ describe("BrowserViewAgentFocus", () => {
     },
   );
 
-  it("leaves a remote click and an agent's wheel unscaled under a guestScale", async () => {
+  it("leaves a remote click unscaled under a guestScale", async () => {
     const h = new FocusHarness();
     h.guestScale = 217 / 402;
     await h.dispatch(POINTER_PRESS);
-    await h.dispatch(MOUSE_WHEEL);
 
     expect(h.matching("agent", "Input.dispatchMouseEvent")).toMatchObject([
       { type: "mousePressed", x: 4, y: 5, button: "left" },
-      { type: "mouseWheel", x: 4, y: 5, deltaX: 40, deltaY: -120 },
     ]);
   });
 
