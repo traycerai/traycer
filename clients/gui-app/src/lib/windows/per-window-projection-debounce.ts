@@ -236,14 +236,10 @@ export function createDesktopPerWindowProjectionBridge(
   };
 
   const waitForReceipts = async (
-    joinsSend: boolean,
     through: number,
     retries: Promise<void>[],
   ): Promise<number> => {
     await Promise.all(inFlight);
-    // A move or staged removal needs the whole file settled. Another
-    // window can edit between main's write and delivery of this receipt.
-    if (joinsSend) await target.requestWrite?.("settle");
     // Join one later batch without chasing an unbounded stream of typing.
     if (sendCount === through || retries.length > 0) return through;
     const latest = sendCount;
@@ -274,7 +270,7 @@ export function createDesktopPerWindowProjectionBridge(
     const drain = { admission, retries };
     waitingDrains.add(drain);
     try {
-      through = await waitForReceipts(joinsSend, through, retries);
+      through = await waitForReceipts(through, retries);
     } finally {
       waitingDrains.delete(drain);
     }
@@ -290,6 +286,10 @@ export function createDesktopPerWindowProjectionBridge(
     if (retries.length > 0) await Promise.all(retries);
     if (lastSaved < required)
       throw new Error("main did not save the projection");
+    // Settle only after deciding this window's retries. An edit made
+    // during settlement has its own receipt. Another window's failure
+    // cannot reject ours. Moves still verify the exact file in main.
+    if (joinsSend) await target.requestWrite?.("settle").catch(() => undefined);
     if (
       admission !== landingAdmission ||
       observedRefusal !== refusalVersion ||

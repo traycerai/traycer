@@ -866,30 +866,64 @@ describe("a window's projection through main to disk", () => {
     projection.dispose();
   });
 
-  it("does not replay an edit made while an ordinary flush waits for a shared file", async () => {
+  it.each(["snapshot", "create"])(
+    "does not replay a %s made while an ordinary flush waits for a shared file",
+    async (kind) => {
+      const store = new DesktopStateStore({ filePath, logger });
+      await store.load();
+      const windows = new PerWindowState(store);
+      const update = vi.fn((patch: PerWindowStatePatch) =>
+        windows.update("window-a", patch),
+      );
+      const projection = createDesktopPerWindowProjectionBridge({
+        update,
+        requestWrite: (mode) => windows.requestWrite("window-a", mode),
+      });
+      const first = projection.update({ landingDrafts: [draft("a")] });
+      const sent = projection.flushForSend?.() ?? projection.flush();
+      expect(vi.getTimerCount()).toBe(0);
+      const drain = projection.flush();
+      const other = windows.update("window-b", { activeRoute: "/settings" });
+      await Promise.all([first, sent]);
+      await vi.advanceTimersByTimeAsync(0);
+      vi.advanceTimersByTime(WRITE_BATCH_MS);
+      const later = projection.update(
+        kind === "snapshot"
+          ? { landingDrafts: [draft("b")] }
+          : {
+              landingDraftEdits: [
+                { kind: "create", draft: draft("b"), clearRevision: 0 },
+              ],
+            },
+      );
+      await other;
+      await afterBatch(Promise.all([drain, later]));
+      projection.dispose();
+      expect(update).toHaveBeenCalledTimes(2);
+    },
+  );
+
+  it("does not inherit another window's failed save after Send", async () => {
     const store = new DesktopStateStore({ filePath, logger });
     await store.load();
     const windows = new PerWindowState(store);
-    const update = vi.fn((patch: PerWindowStatePatch) =>
-      windows.update("window-a", patch),
-    );
     const projection = createDesktopPerWindowProjectionBridge({
-      update,
+      update: (patch) => windows.update("window-a", patch),
       requestWrite: (mode) => windows.requestWrite("window-a", mode),
     });
-    const first = projection.update({ landingDrafts: [draft("a")] });
-    const sent = projection.flushForSend?.() ?? projection.flush();
-    expect(vi.getTimerCount()).toBe(0);
-    const drain = projection.flush();
-    const other = windows.update("window-b", { activeRoute: "/settings" });
-    await Promise.all([first, sent]);
+    const first = projection.update({ activeRoute: "/settings" });
+    await afterBatch(
+      Promise.all([first, projection.flushForSend?.() ?? projection.flush()]),
+    );
+    faults.tempOpenFailures = 1;
+    const other = windows.update("window-b", { activeRoute: "/" });
+    const results = Promise.allSettled([other, projection.flush()]);
     await vi.advanceTimersByTimeAsync(0);
-    vi.advanceTimersByTime(WRITE_BATCH_MS);
-    const later = projection.update({ landingDrafts: [draft("b")] });
-    await other;
-    await afterBatch(Promise.all([drain, later]));
+    const [failed, own] = await afterBatch(results);
+    await store.flush();
     projection.dispose();
-    expect(update).toHaveBeenCalledTimes(2);
+    expect(failed.status).toBe("rejected");
+    expect(own.status).toBe("fulfilled");
   });
 
   it("keeps the batch timer if a second window joins while the writer is busy", async () => {
