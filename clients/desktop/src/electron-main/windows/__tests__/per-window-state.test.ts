@@ -351,6 +351,8 @@ describe("PerWindowState + EpicWindowOwnership persistence", () => {
     "replacement removed again",
     "busy save",
     "second busy save",
+    "another window queued before removal",
+    "reservation lost while queued",
   ])("proves the staged removal for its own receipt: %s", async (lane) => {
     const { accounts, bind, close, sends, store, windows } =
       await openReturnWindows(join(tempDir, "desktop-windows.json"));
@@ -430,6 +432,31 @@ describe("PerWindowState + EpicWindowOwnership persistence", () => {
       }
       if (lane === "original") expect(await remove(replacement)).toBe(false);
       expect(store.changeCount()).toBe(before);
+
+      if (
+        lane === "another window queued before removal" ||
+        lane === "reservation lost while queued"
+      ) {
+        const first = windows.update(owner, {
+          landingAdmissionId: admissionId,
+          activeRoute: "/",
+        });
+        windows.requestWrite(owner);
+        const other = windows.update("destination", {
+          landingAdmissionId: admissionId,
+          activeRoute: "/settings",
+        });
+        await first;
+        expect(store.durableWindowSnapshots()).toBeNull();
+        const removing = remove(expected);
+        if (lane === "reservation lost while queued") pending = false;
+        await other;
+        expect(await removing).toBe(pending);
+        expect(windows.get(owner).landingDrafts).toEqual(
+          pending ? [] : [expected],
+        );
+        return;
+      }
 
       // A saved listener can queue another edit before the removal receipt resolves.
       const stop = store.onWindowFileSaved(() => {
