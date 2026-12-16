@@ -293,6 +293,39 @@ describe("where Traycer's built-ins are listed", () => {
     });
   });
 
+  it("opens a following built-in's first waiting change as its fallback review, and a plain one as its detail", () => {
+    const shipped: readonly ShippedSkill[] = [
+      { id: "traycer-follow", name: "traycer-follow", description: "Shipped." },
+      { id: "traycer-quiet", name: "traycer-quiet", description: "Shipped." },
+    ];
+    const following = withWaiting(
+      listedSkill({
+        skillId: "copy-follow",
+        owner: TEAM_OWNER,
+        builtIn: { name: "traycer-follow", settled: "s1" },
+        inUse: null,
+      }),
+      "change-v1",
+      5,
+    );
+    const rows = listRows(TEAM_ENVIRONMENT, answered([following]), shipped, []);
+
+    expect(
+      Object.fromEntries(rows.map((row) => [row.name, row.opens])),
+    ).toEqual({
+      "traycer-follow": {
+        kind: "built-in",
+        name: "traycer-follow",
+        fallbackReview: {
+          kind: "review",
+          skillId: "copy-follow",
+          version: "change-v1",
+        },
+      },
+      "traycer-quiet": { kind: "built-in", name: "traycer-quiet" },
+    });
+  });
+
   it("follows a built-in by its fixed id when the app renames it, keying a shipped row by that id", () => {
     const shipped: readonly ShippedSkill[] = [
       {
