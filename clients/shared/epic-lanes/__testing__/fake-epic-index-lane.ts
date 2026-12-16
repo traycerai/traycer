@@ -342,6 +342,17 @@ class IndexView {
 /** One subscription, as the serving side holds it. */
 class ServedConnection {
   marks: EpicIndexDeviceReadMarks | null = null;
+  /** The marks the open request carried, which leaving `withheld` applies again. */
+  openMarks: EpicIndexDeviceReadMarks | null = null;
+  /**
+   * The highest activity this connection has been served, in a range or a
+   * pin answer, and the history it was served under. A watermark issued here
+   * must be at or above it, a row deleted since included.
+   */
+  served: {
+    readonly history: string;
+    readonly activity: EpicIndexActivity;
+  } | null = null;
   /** Bumped whenever `marks` changes, so cached levels are read again. */
   marksVersion = 0;
   standing: EpicIndexReadStanding;
@@ -369,6 +380,18 @@ class ServedConnection {
   setMarks(marks: EpicIndexDeviceReadMarks | null): void {
     this.marks = marks;
     this.marksVersion += 1;
+  }
+
+  /** Note that `activity` was served under `history`. */
+  serve(history: string, activity: EpicIndexActivity | null): void {
+    if (activity === null) return;
+    if (
+      this.served === null ||
+      this.served.history !== history ||
+      compareEpicIndexActivity(activity, this.served.activity) > 0
+    ) {
+      this.served = { history, activity };
+    }
   }
 }
 
@@ -471,6 +494,30 @@ export class FakeEpicIndexLaneSession implements IStreamSession {
     this.status = "reconnecting";
     this.held = false;
     this.statusHandler?.("reconnecting", null, null, null);
+  }
+
+  /** The stream ends for good, as the host's fatal error ends it. */
+  closeFatally(): void {
+    if (this.closed) return;
+    this.connection = null;
+    this.queued.length = 0;
+    this.outbound.length = 0;
+    this.status = "closed";
+    this.statusHandler?.(
+      "closed",
+      {
+        kind: "fatalError",
+        details: {
+          code: "CLIENT_CLOSED",
+          reason: "the fake lane ended the stream",
+          incompatibleMethods: null,
+          upgradeGuidance: null,
+        },
+        signInVerdict: null,
+      },
+      null,
+      null,
+    );
   }
 
   /** The connection is down but the server holds the subscription; sends queue. */
@@ -590,8 +637,6 @@ export class FakeEpicIndexLane implements IStreamClient<HostStreamRpcRegistry> {
   private indexVersion = 0;
   /** A published cut above every activity held, set by {@link publishCut}. */
   private publishedCut: EpicIndexActivity | null = null;
-  /** The highest activity the lane has served, deleted rows included. */
-  private highestServed: EpicIndexActivity = "0";
 
   constructor(options: FakeEpicIndexLaneOptions) {
     this.autoConnect = options.autoConnect;
@@ -638,12 +683,6 @@ export class FakeEpicIndexLane implements IStreamClient<HostStreamRpcRegistry> {
     for (const entry of entries) {
       this.entries.set(entry.artifact.id, entry);
       if (this.deleted.delete(entry.artifact.id)) this.deletionsRevision += 1;
-      if (
-        entry.activity !== null &&
-        compareEpicIndexActivity(entry.activity, this.highestServed) > 0
-      ) {
-        this.highestServed = entry.activity;
-      }
     }
     this.indexVersion += 1;
     this.publish(false);
@@ -691,6 +730,11 @@ export class FakeEpicIndexLane implements IStreamClient<HostStreamRpcRegistry> {
             { reason: "readStateUnavailable" },
           );
         }
+      } else if (connection.openMarks?.history === this.history) {
+        // The marks the open request carried are in force again.
+        connection.setMarks(connection.openMarks);
+        connection.standing = { state: "applied", history: this.history };
+        this.sendStanding(session, connection);
       } else {
         this.issueOrWithhold(session, connection);
       }
@@ -705,11 +749,11 @@ export class FakeEpicIndexLane implements IStreamClient<HostStreamRpcRegistry> {
    */
   publishCut(cut: EpicIndexActivity): void {
     this.publishedCut = cut;
-    const watermark = this.cut();
-    if (watermark === null) return;
     for (const session of this.sessions) {
       const connection = session.connection;
       if (connection === null) continue;
+      const watermark = this.cut(connection);
+      if (watermark === null) continue;
       if (connection.owesWatermark) {
         connection.owesWatermark = false;
         this.issue(session, connection, watermark);
@@ -748,14 +792,26 @@ export class FakeEpicIndexLane implements IStreamClient<HostStreamRpcRegistry> {
 
   /**
    * Hold the index as confirmed or not. Every open connection gets a
-   * `standing` saying so; coverage is untouched.
+   * `standing` saying so; coverage is untouched. While it is not, a pin on
+   * an id the index does not hold is not answered, and it is answered
+   * `unknownId` once the index is confirmed.
    */
   setIndexConfirmed(confirmed: boolean): void {
     if (this.indexConfirmed === confirmed) return;
     this.indexConfirmed = confirmed;
     for (const session of this.sessions) {
       const connection = session.connection;
-      if (connection !== null) this.sendStanding(session, connection);
+      if (connection === null) continue;
+      this.sendStanding(session, connection);
+      // Pins held while the index was unconfirmed are answered now.
+      if (confirmed) {
+        this.answerPins(
+          session,
+          connection,
+          [...connection.pins.keys()],
+          false,
+        );
+      }
     }
   }
 
@@ -780,16 +836,32 @@ export class FakeEpicIndexLane implements IStreamClient<HostStreamRpcRegistry> {
   // ─── Serving ────────────────────────────────────────────────────────────
 
   /**
-   * The watermark the lane may issue now. With no cut published, the fake
-   * publishes as it goes: the highest activity held. With one published, that
-   * cut while it is at or above every activity the lane has served, a row
-   * deleted since included, and otherwise `null`: nothing may be issued
-   * until a later cut covers them.
+   * The watermark the lane may issue on `connection` now. With no cut
+   * published, the fake publishes as it goes: the highest activity held or
+   * served there. With one published, that cut while it is at or above every
+   * activity the connection was served in this history, a row deleted since
+   * included, and otherwise `null`: nothing may be issued until a later cut
+   * covers them.
    */
-  cut(): EpicIndexActivity | null {
-    const highest = this.highestServed;
-    if (this.publishedCut === null) return highest;
-    return compareEpicIndexActivity(this.publishedCut, highest) >= 0
+  private cut(connection: ServedConnection): EpicIndexActivity | null {
+    const served =
+      connection.served?.history === this.history
+        ? connection.served.activity
+        : null;
+    if (this.publishedCut === null) {
+      let highest: EpicIndexActivity = served ?? "0";
+      for (const entry of this.entries.values()) {
+        if (
+          entry.activity !== null &&
+          compareEpicIndexActivity(entry.activity, highest) > 0
+        ) {
+          highest = entry.activity;
+        }
+      }
+      return highest;
+    }
+    if (served === null) return this.publishedCut;
+    return compareEpicIndexActivity(this.publishedCut, served) >= 0
       ? this.publishedCut
       : null;
   }
@@ -812,7 +884,7 @@ export class FakeEpicIndexLane implements IStreamClient<HostStreamRpcRegistry> {
     session: FakeEpicIndexLaneSession,
     connection: ServedConnection,
   ): void {
-    const watermark = this.cut();
+    const watermark = this.cut(connection);
     if (watermark !== null) {
       this.issue(session, connection, watermark);
       return;
@@ -843,6 +915,8 @@ export class FakeEpicIndexLane implements IStreamClient<HostStreamRpcRegistry> {
       connection.standing = { state: "applied", history: this.history };
       this.sendStanding(session, connection);
     }
+    connection.openMarks =
+      readMarks === null ? null : epicIndexDeviceReadMarksFromWire(readMarks);
     this.sendDeletions(session, connection);
   }
 
@@ -1023,6 +1097,10 @@ export class FakeEpicIndexLane implements IStreamClient<HostStreamRpcRegistry> {
     computed: ComputedLevel,
     range: { readonly start: number; readonly count: number },
   ): void {
+    const rows = computed.rows.slice(range.start, range.start + range.count);
+    for (const row of rows) {
+      if (row.row === "artifact") connection.serve(this.history, row.activity);
+    }
     session.deliver({
       kind: "range",
       hasBinaryPayload: false,
@@ -1032,7 +1110,7 @@ export class FakeEpicIndexLane implements IStreamClient<HostStreamRpcRegistry> {
       revision: computed.revision,
       total: computed.rows.length,
       start: range.start,
-      rows: computed.rows.slice(range.start, range.start + range.count),
+      rows,
     });
   }
 
@@ -1061,9 +1139,14 @@ export class FakeEpicIndexLane implements IStreamClient<HostStreamRpcRegistry> {
       const pin = connection.pins.get(artifactId);
       if (pin === undefined) continue;
       const answer = this.pinAnswer(view, artifactId, pin.grade);
+      // `unknownId` is stated only from an index held as confirmed.
+      if (answer.state === "unknownId" && !this.indexConfirmed) continue;
       const serialized = JSON.stringify(answer);
       if (!force && serialized === pin.answered) continue;
       pin.answered = serialized;
+      if (answer.state === "live") {
+        connection.serve(this.history, answer.row.activity);
+      }
       answers.push({ artifactId, grade: pin.grade, answer });
     }
     const frameOf = (batched: PinEntry[]) => ({
@@ -1261,7 +1344,7 @@ export class FakeEpicIndexLane implements IStreamClient<HostStreamRpcRegistry> {
     } else {
       // The answer waits for a published cut rather than issue an
       // unconfirmed one.
-      const watermark = this.cut();
+      const watermark = this.cut(connection);
       if (watermark === null) {
         connection.markAllHeld = true;
         return;

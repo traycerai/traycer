@@ -294,6 +294,35 @@ describe("epic index lane adapter", () => {
       ).toHaveLength(1);
     });
 
+    it("keeps the replacement as the client when its predecessor's first standing arrives inside the factory and the consumer resubscribes from it", () => {
+      const lane = new FakeEpicIndexLane({ autoConnect: true, mode: "sync" });
+      lane.upsert(rootEntries(3));
+      const adapter = createEpicIndexLaneAdapter({
+        epicId: "epic-1",
+        streamClientFactory: indexStreamClientFactory(lane),
+        readMarks: () => null,
+        heldRevision: () => null,
+      });
+      let replaced = false;
+      adapter.attach({
+        emit: (event) => {
+          if (event.kind === "standing" && !replaced) {
+            replaced = true;
+            adapter.resubscribe();
+          }
+        },
+      });
+
+      adapter.watch([{ levelId: "L1", key: ROOT_LEVEL, ranges: FIRST_TEN }]);
+
+      expect(lane.sessions).toHaveLength(2);
+      expect(lane.sessions[0].sentFrames).toEqual([]);
+      expect(lane.sessions[0].closed).toBe(true);
+      expect(lane.sessions[1].sentOfKind("watch")).toHaveLength(1);
+      adapter.detach();
+      expect(lane.sessions[1].closed).toBe(true);
+    });
+
     it("changes no coverage when a standing is sent again within a subscription", () => {
       const h = harness({ autoConnect: true, mode: "sync" });
       h.adapter.watch([{ levelId: "L1", key: ROOT_LEVEL, ranges: FIRST_TEN }]);
@@ -743,11 +772,13 @@ describe("epic index lane adapter", () => {
 
   describe("the lane's cut and marks", () => {
     it("withholds read state until a published cut covers every activity", () => {
-      const h = harness({ autoConnect: false, mode: "sync" });
+      const h = harness({ autoConnect: true, mode: "sync" });
       h.lane.upsert([entryOf("m1", { activity: "9" })]);
       h.lane.publishCut("3");
+      h.adapter.pin([{ artifactId: "m1", grade: "row" }]);
 
-      session(h).connect();
+      h.lane.setWithheld("historyNotEstablished");
+      h.lane.setWithheld(null);
       expect(h.adapter.readStanding()).toEqual({
         state: "withheld",
         reason: "cutNotPublished",
@@ -766,6 +797,7 @@ describe("epic index lane adapter", () => {
       h.lane.upsert([entryOf("m1", { activity: "9" })]);
       h.lane.publishCut("9");
       h.lane.upsert([entryOf("m2", { activity: "12" })]);
+      h.adapter.pin([{ artifactId: "m2", grade: "row" }]);
 
       expect(h.adapter.markAllRead()).toBe("sent");
       expect(h.adapter.readStanding()).toEqual({
@@ -802,6 +834,7 @@ describe("epic index lane adapter", () => {
       const h = harness({ autoConnect: true, mode: "sync" });
       h.lane.upsert([entryOf("m1", { activity: "9" })]);
       h.lane.publishCut("5");
+      h.adapter.pin([{ artifactId: "m1", grade: "row" }]);
       expect(h.adapter.markAllRead()).toBe("sent");
 
       h.lane.remove([markerOf("m1")]);
@@ -817,6 +850,38 @@ describe("epic index lane adapter", () => {
         state: "issued",
         history: "history-1",
         watermark: "9",
+      });
+    });
+
+    it("issues a fresh subscription the published cut of a new history, whatever the old history served", () => {
+      const h = harness({ autoConnect: true, mode: "sync" });
+      h.lane.upsert([entryOf("big", { activity: "9000" })]);
+      h.adapter.pin([{ artifactId: "big", grade: "row" }]);
+      h.lane.history = "history-2";
+      h.lane.upsert([entryOf("big", { activity: "10" })]);
+      h.lane.publishCut("10");
+
+      session(h).drop();
+      session(h).connect();
+
+      expect(h.adapter.readStanding()).toEqual({
+        state: "issued",
+        history: "history-2",
+        watermark: "10",
+      });
+    });
+
+    it("lets a row that was inserted but never served leave a published cut below it standing", () => {
+      const h = harness({ autoConnect: false, mode: "sync" });
+      h.lane.upsert([entryOf("late", { activity: "50" })]);
+      h.lane.publishCut("5");
+
+      session(h).connect();
+
+      expect(h.adapter.readStanding()).toEqual({
+        state: "issued",
+        history: "history-1",
+        watermark: "5",
       });
     });
 

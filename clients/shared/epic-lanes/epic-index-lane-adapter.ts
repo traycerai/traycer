@@ -425,12 +425,21 @@ export function createEpicIndexLaneAdapter(
   }
 
   function openClient(): void {
-    within(attachment, () => {
-      client = streamClientFactory(
+    const owner = attachment;
+    within(owner, () => {
+      const created = streamClientFactory(
         epicId,
-        buildCallbacks(attachment),
+        buildCallbacks(owner),
         readMarks,
       );
+      // Replaced while it was being built (its first `standing` arrived
+      // inside the factory and a consumer replaced it): the replacement owns
+      // the lane, and this one is closed unused.
+      if (owner !== attachment) {
+        created.close();
+        return;
+      }
+      client = created;
       // A transport may open, and the lane lead with `standing`, while the
       // client is still being built, before there was a client to send on.
       maybeDeclare();

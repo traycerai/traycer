@@ -623,7 +623,7 @@ export function createArtifactIndexSession(
       standing: event.readMarks,
       indexConfirmed: event.indexConfirmed,
     }));
-    readSync.onStanding(event.readMarks);
+    readSync.onStanding(event);
     const withheld = event.readMarks.state === "withheld";
     if ((before.standing?.state === "withheld") !== withheld) {
       // Read-filtered levels are covered only while read state is in force.
@@ -638,6 +638,7 @@ export function createArtifactIndexSession(
     update((state) =>
       state.connection === connection ? state : { ...state, connection },
     );
+    if (connection === "closed") readSync.onClosed();
   }
 
   /** What the ended subscription answered or was told is not in force any more. */
