@@ -933,6 +933,36 @@ function acceptedDetachId(
   return isRecord(receipts[inputId]) ? inputId : null;
 }
 
+// On refusal main keeps the shared record unchanged, so there may be no
+// projection to undo the optimistic clear. Restore only that clear, leaving
+// subsequent local typing and other chats alone.
+function restoreDeclinedSource(
+  key: string,
+  cleared: DraftState,
+  persisted: unknown,
+): void {
+  if (!hasDraftMap(persisted)) return;
+  const row = parsePersistedComposerDrafts(
+    deserializedEntries({ [key]: persisted.drafts[key] }),
+  )[key];
+  if (row === undefined) return;
+  const canvas = savedWindowAnnotations(persisted)[key] ?? [];
+  projectRoutedStore(COMPOSER_DRAFTS_KEY, () => {
+    useComposerDraftStore.setState((state) => {
+      const current = state.drafts[key];
+      if (current === undefined || projectedClears.get(current) !== cleared)
+        return state;
+      return {
+        drafts: withRowAt(state.drafts, key, {
+          ...row,
+          browserAnnotations: [...row.browserAnnotations, ...canvas],
+          resetEpoch: Math.max(row.resetEpoch, current.resetEpoch + 1),
+        }),
+      };
+    });
+  });
+}
+
 /** A clone can open immediately. Only main can authorize removal of the
  * original, since the editor may still be waiting for a sibling's change. */
 export function detachDesktopComposerDraft(
@@ -967,6 +997,7 @@ export function detachDesktopComposerDraft(
   };
   detachingComposerIds.add(resolvedId);
   detachComposerDraftAfterDispatch(address);
+  const cleared = readComposerDraftSnapshot(address);
   return preferenceStorage
     .sendEdit(
       COMPOSER_DRAFTS_KEY,
@@ -978,13 +1009,12 @@ export function detachDesktopComposerDraft(
       revision,
     )
     .then(({ outcome, detachRecord }) => {
-      if (
-        outcome !== "applied" ||
-        preferenceStorage.editClearRevision() !== revision
-      )
-        return null;
+      if (preferenceStorage.editClearRevision() !== revision) return null;
       const record = detachRecord?.value;
       if (!isRecord(record)) return null;
+      if (outcome === "unchanged")
+        restoreDeclinedSource(operation.key, cleared, record.state);
+      if (outcome !== "applied") return null;
       const acceptedId = acceptedDetachId(
         record,
         resolvedId,

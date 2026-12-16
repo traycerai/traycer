@@ -307,6 +307,7 @@ interface WriteStreak {
 }
 
 interface DetachedComposer {
+  readonly receipts: readonly string[];
   readonly draftId: string;
   readonly key: string;
 }
@@ -608,6 +609,7 @@ export class DesktopStateService {
   private landingStagingRetirements: LandingStagingRetirements | null = null;
   private readonly draftTakeSlots = new Map<string, DraftTakeSlot>();
   private readonly pendingDraftSlots = new Set<string>();
+  private readonly uncommittedDetaches = new Map<string, DetachedComposer>();
   // A sibling may have collected a write before a carry. It can outlive
   // the receipt, which disappears as soon as the host answers the delete.
   private readonly detachedComposerIds = new Set<string>();
@@ -4004,6 +4006,14 @@ export class DesktopStateService {
     }
     this.applyHeldEdits(unit);
     const { applied, published } = this.applyEdit(unit, edit, requestId);
+    if (this.uncommittedDetaches.has(requestId)) {
+      this.runTurn(() => this.writeRecord(unit));
+      return {
+        requestId,
+        outcome: "held",
+        record: published ?? this.servedRecord(unit, unit.current),
+      };
+    }
     return {
       requestId,
       record: published ?? this.servedRecord(unit, unit.current),
@@ -4061,6 +4071,7 @@ export class DesktopStateService {
     if (detached !== undefined) {
       // Like a Send, a carry closes this id to publication but still lets
       // an editor on the same chat submit unseen typing to its successor.
+      this.uncommittedDetaches.set(requestId, detached);
       this.detachedComposerIds.add(detached.draftId);
       const address: DraftTakeAddress = {
         kind: "chat-composer",
@@ -4068,14 +4079,14 @@ export class DesktopStateService {
       };
       this.takenDraftAddresses.set(detached.draftId, address);
       this.forgetDraftSlot(draftTakeSlotKey(address), detached.draftId);
+      // Project the empty source immediately. Only the successful rename
+      // authorizes another device to lose its copy of the source.
+      return { applied, published: this.publishRecord(null, unit, null, true) };
     }
-    const published = this.publishRecord(
-      requestId,
-      unit,
+    return {
       applied,
-      detached !== undefined,
-    );
-    return { applied, published };
+      published: this.publishRecord(requestId, unit, applied, false),
+    };
   }
 
   private applyHeldEdits(unit: RecordUnit): void {
@@ -4202,6 +4213,19 @@ export class DesktopStateService {
     if (entry === undefined || entry.settled !== null) return;
     entry.settled = result;
     entry.unit.unsettled.delete(requestId);
+    if (this.uncommittedDetaches.delete(requestId)) {
+      const unit = entry.unit;
+      if (result.outcome === "durable")
+        unit.current = { ...unit.current, revision: this.nextRevision() };
+      this.publishRecord(
+        requestId,
+        unit,
+        result.outcome === "durable"
+          ? { outcome: "applied" }
+          : { outcome: "refused", refusal: LIFETIME_REFUSAL },
+        true,
+      );
+    }
     for (const waiter of entry.waiters.splice(0)) {
       waiter.resolve({
         ...result,
@@ -4417,13 +4441,44 @@ export class DesktopStateService {
       record.value,
       "serve",
     );
-    if (visible === record.value) return record;
-    this.heldMirroredDraftRecords.add(unit);
-    return { ...record, value: visible };
+    if (visible !== record.value) this.heldMirroredDraftRecords.add(unit);
+    const value =
+      unit.route.file === "composer-drafts-by-task"
+        ? this.committedReceipts(visible)
+        : visible;
+    return value === record.value ? record : { ...record, value };
   }
 
-  composerDraftWasDetached(draftId: string): boolean {
-    return this.detachedComposerIds.has(draftId);
+  // A sibling may reconnect and retry a delete before the submitting
+  // window gets its answer. Hide the new receipts on every read until
+  // the composer file contains the clone as well as its delete intent.
+  private committedReceipts(
+    value: DesktopStateRecordValue,
+  ): DesktopStateRecordValue {
+    if (this.uncommittedDetaches.size === 0) return value;
+    const state = asRecordValue(value.state ?? null);
+    const fences = asRecordValue(state?.pendingSubmittedDraftDeletes ?? null);
+    if (fences === null) return value;
+    const pendingSubmittedDraftDeletes = { ...fences };
+    for (const { receipts } of this.uncommittedDetaches.values())
+      for (const id of receipts) delete pendingSubmittedDraftDeletes[id];
+    return { ...value, state: { ...state, pendingSubmittedDraftDeletes } };
+  }
+
+  private receiptIsPendingCommit(id: string): boolean {
+    for (const { receipts } of this.uncommittedDetaches.values())
+      if (receipts.includes(id)) return true;
+    return false;
+  }
+
+  composerDraftWasDetached(
+    draftId: string,
+    phase: "applied" | "durable",
+  ): boolean {
+    return (
+      this.detachedComposerIds.has(draftId) &&
+      (phase === "applied" || !this.receiptIsPendingCommit(draftId))
+    );
   }
 
   admitDraftAuthorEdit(edit: AuthoredDraftEdit): DraftTakeSlot | null {
@@ -4823,17 +4878,23 @@ export class DesktopStateService {
         },
       },
     ];
+    const receipts = [current.draftId];
     // An offline fork still owes its ancestor a retract. Its last reference
     // disappears with the source, even if the submitting window closes.
     if (
       typeof current.supersedes === "string" &&
-      current.supersedes !== current.draftId
-    )
+      current.supersedes !== current.draftId &&
+      asRecordValue(state?.pendingSubmittedDraftDeletes ?? null)?.[
+        current.supersedes
+      ] === undefined
+    ) {
+      receipts.push(current.supersedes);
       fields.push({
         kind: "set-if-missing",
         path: ["pendingSubmittedDraftDeletes", current.supersedes],
         value: { hostId, accountId, retract: true },
       });
+    }
     if (windowId !== null)
       fields.push({ kind: "delete", path: ["canvasByWindow", windowId, key] });
     const leases = asRecordValue(state?.draftSlotsByAddress ?? null);
@@ -4846,7 +4907,11 @@ export class DesktopStateService {
         value: { draftId: current.draftId, used: true, released: true },
       });
     }
-    return { version, fields, detached: { draftId: current.draftId, key } };
+    return {
+      version,
+      fields,
+      detached: { draftId: current.draftId, key, receipts },
+    };
   }
 
   private admitMirroredDraftEdits(
@@ -4869,7 +4934,10 @@ export class DesktopStateService {
           field.kind === "delete" &&
           unit.route.file === "composer-drafts-by-task"
         )
-          return confirmComposerReceipt(retirements, state, key);
+          return (
+            !this.receiptIsPendingCommit(key) &&
+            confirmComposerReceipt(retirements, state, key)
+          );
         if (map !== collection) return true;
         const chatId = mirroredComposerChatId(unit, key);
         const current = serializedDraftRow(rows?.[key], chatId);

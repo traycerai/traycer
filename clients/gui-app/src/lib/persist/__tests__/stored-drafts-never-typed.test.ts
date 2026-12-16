@@ -657,7 +657,7 @@ it("keeps the fork delete and ancestor retract together before the detach reply"
   await submitted;
 });
 
-async function openSavedSource() {
+async function openSavedSource(fs: typeof nodeDesktopStateFs) {
   return launchOverSeededFile(
     {
       drafts: { [key(address.chatId)]: typedRow(address.chatId, "typed") },
@@ -665,12 +665,109 @@ async function openSavedSource() {
       draftSlotsByAddress: NO_FENCES,
     },
     null,
-    nodeDesktopStateFs,
+    fs,
   );
 }
 
+it("restores the sibling quote before a declined carry lets a host echo through", async () => {
+  const { main, ledger } = await openSavedSource(nodeDesktopStateFs);
+  const sibling = await harness.openRenderer(main, ledger, "w1");
+  const { editor } = await openCarryEditor(main, ledger);
+  bindSource(editor);
+  const before = editor.composer.readComposerDraftSnapshot(address);
+  if (before.draftId === null) throw new Error("missing source");
+  const quoted = typedDocument("typed with a quote");
+  sibling.composer.useComposerDraftStore
+    .getState()
+    .replaceDraft(address, quoted, null);
+  await main.flush();
+  await editor.mirror.submitComposerDraft(address);
+  const { composerDocument } =
+    await import("../../drafts/__tests__/draft-listing-test-support");
+  const echo = composerDocument(before.draftId, 1, address);
+  if (echo.kind !== "chat-composer") throw new Error("expected chat");
+  await editor.mirror.applyIncomingDraftDocument({
+    ...echo,
+    ownerHostId: identity.hostId,
+    portable: { ...echo.portable, content: before.content },
+  });
+  await main.flush();
+  const reader = await harness.openRenderer(main, ledger, "w3");
+  expect(reader.composer.readComposerDraftSnapshot(address).content).toEqual(
+    quoted,
+  );
+  expect(editor.composer.readComposerDraftSnapshot(address).content).toEqual(
+    quoted,
+  );
+});
+
+it("leaves newer typing alone when the declined carry reply arrives late", async () => {
+  const { main, ledger } = await openSavedSource(nodeDesktopStateFs);
+  const sibling = await harness.openRenderer(main, ledger, "w1");
+  const { editor, bridge } = await openCarryEditor(main, ledger);
+  bindSource(editor);
+  sibling.composer.useComposerDraftStore
+    .getState()
+    .replaceDraft(address, typedDocument("quoted"), null);
+  await main.flush();
+  bridge.holdReplies = true;
+  const parked = bridge.replyParked();
+  const submitted = editor.mirror.submitComposerDraft(address);
+  await parked;
+  const newer = typedDocument("new typing");
+  editor.composer.useComposerDraftStore
+    .getState()
+    .setSnapshot(address, newer, null);
+  editor.composer.recordComposerAuthoredEdit(address);
+  bridge.holdReplies = false;
+  bridge.releaseReplies();
+  await submitted;
+  await main.flush();
+  expect(editor.composer.readComposerDraftSnapshot(address).content).toEqual(
+    newer,
+  );
+});
+
+it("holds the host delete until the clone and detach reach disk", async () => {
+  let fail = false;
+  const { main, ledger } = await openSavedSource({
+    ...nodeDesktopStateFs,
+    rename: async (from, to) => {
+      if (fail && to.endsWith(COMPOSER_FILE))
+        throw Object.assign(new Error("disk unavailable"), { code: "EIO" });
+      await nodeDesktopStateFs.rename(from, to);
+    },
+  });
+  const editor = await harness.openRenderer(main, ledger, "w1");
+  bindSource(editor);
+  const host = await connectedHost(editor);
+  await main.flush();
+  const { carryComposerDraft } =
+    await import("../../drafts/carry-composer-draft");
+  const clone = { ...address, chatId: "clone" };
+  fail = true;
+  carryComposerDraft(address, clone);
+  expect(editor.composer.readComposerDraftSnapshot(clone).content).toEqual(
+    typedDocument("typed"),
+  );
+  await main.flush();
+  const sibling = await harness.openRenderer(main, ledger, "w2");
+  expect(
+    sibling.composer.composerSubmittedDraftDeleteIsPending(
+      `draft-${address.chatId}`,
+    ),
+  ).toBe(false);
+  const other = await connectedHost(sibling);
+  expect(await savedKeys(main)).toEqual([key(address.chatId)]);
+  expect([...host.deletes, ...other.deletes]).toEqual([]);
+  fail = false;
+  await main.flush();
+  expect(await savedKeys(main)).toEqual([key(clone.chatId)]);
+  expect(host.deletes).toEqual([`draft-${address.chatId}`]);
+});
+
 it("keeps the mounted editor's empty caret local when another window changed the saved draft", async () => {
-  const { main, ledger } = await openSavedSource();
+  const { main, ledger } = await openSavedSource(nodeDesktopStateFs);
   const sibling = await harness.openRenderer(main, ledger, "w1");
   const { editor, bridge } = await openCarryEditor(main, ledger);
   const view = await mountSourceEditor();
@@ -708,7 +805,7 @@ it("keeps the mounted editor's empty caret local when another window changed the
 });
 
 it("keeps Send invalid after a third window types into the empty source", async () => {
-  const { main, ledger } = await openSavedSource();
+  const { main, ledger } = await openSavedSource(nodeDesktopStateFs);
   const notices = holdComposerProjections(main, "w1");
   const reader = await harness.openRenderer(main, ledger, "w1");
   const intent = reader.composer.readComposerDraftSnapshot(address);

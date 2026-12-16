@@ -194,7 +194,10 @@ type StoreStatus =
 
 /** What the store needs from `DesktopStateService`. */
 export interface LandingSendsLedger {
-  composerDraftWasDetached?(draftId: string): boolean;
+  composerDraftWasDetached?(
+    draftId: string,
+    phase: "applied" | "durable",
+  ): boolean;
   admitDraftAuthorEdit?(
     edit: AuthoredDraftEdit,
   ): { readonly draftId: string } | null;
@@ -906,7 +909,8 @@ export class LandingSendStore {
   /** The admission authority for persisted, mirrored and imported IDs. */
   retiredState(draftId: string): LandingDraftRetiredState {
     if (
-      this.options.ledger.composerDraftWasDetached?.(draftId) === true ||
+      this.options.ledger.composerDraftWasDetached?.(draftId, "applied") ===
+        true ||
       this.takenDraftReceipts.has(draftId) ||
       this.openTakenDraftIds().has(draftId)
     )
@@ -1394,7 +1398,10 @@ export class LandingSendStore {
     fallbackTarget: LandingDraftDeleteTarget | null,
   ): boolean {
     if (
-      this.options.ledger.composerDraftWasDetached?.(supersededId) === true ||
+      this.options.ledger.composerDraftWasDetached?.(
+        supersededId,
+        "applied",
+      ) === true ||
       this.originatedChatTakes.has(supersededId) ||
       this.openTakenDraftIds().has(supersededId) ||
       this.readyState().retirements.entries.has(supersededId) ||
@@ -2434,7 +2441,7 @@ export class LandingSendStore {
     const target = this.publishingDrafts.get(draftId);
     if (
       target === undefined ||
-      !this.options.ledger.composerDraftWasDetached?.(draftId)
+      !this.options.ledger.composerDraftWasDetached?.(draftId, "durable")
     )
       return undefined;
     return {
