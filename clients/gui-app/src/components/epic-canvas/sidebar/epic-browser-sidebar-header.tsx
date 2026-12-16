@@ -87,6 +87,7 @@ export function BrowsersPanelActions(props: LeftPanelSlotProps) {
           variant="muted"
           size="icon-sm"
           disabled={opening}
+          retainEnabledAppearance={opening}
           aria-label="Search browsers"
           data-testid="epic-browsers-panel-search"
           onClick={() => openSearch(props.tabId, BROWSERS_PANEL_ID, "")}
@@ -148,6 +149,7 @@ export function BrowserOfflineFilter(props: {
           variant="muted"
           size="icon-sm"
           disabled={opening}
+          retainEnabledAppearance={opening}
           aria-label={label}
           data-testid={
             props.mobile

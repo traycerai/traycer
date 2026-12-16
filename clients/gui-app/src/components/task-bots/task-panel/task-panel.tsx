@@ -331,6 +331,7 @@ export function OpeningTaskMore() {
     <Button
       type="button"
       disabled
+      retainEnabledAppearance
       variant="muted"
       size="icon-sm"
       aria-label="More"

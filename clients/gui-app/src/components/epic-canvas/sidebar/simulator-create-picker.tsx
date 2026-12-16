@@ -155,6 +155,7 @@ export function SimulatorCreatePicker(props: {
           variant="muted"
           size="icon-sm"
           disabled={opening}
+          retainEnabledAppearance={opening}
           aria-label="Add simulator"
           data-testid={props.testId}
         >

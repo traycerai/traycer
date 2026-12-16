@@ -56,6 +56,7 @@ export function NewTerminalPicker(props: NewTerminalPickerProps) {
   const { epicId, onLaunched, tabId } = props;
   const surfaceKey = useTabSurfaceKey("new-terminal", tabId);
   const { disabled, readDisabled } = useNewTerminalPickerDisabled(tabId);
+  const awaitingSession = opening && !disabled;
   const menuOpen = usePanelHeaderMenuOpen(tabId, "terminals", "create");
   const isOpen = menuOpen && !opening;
   const setMenuOpen = usePanelHeaderMenuStore((state) => state.setMenuOpen);
@@ -112,6 +113,7 @@ export function NewTerminalPicker(props: NewTerminalPickerProps) {
           variant="muted"
           size="icon-sm"
           disabled={opening || disabled}
+          retainEnabledAppearance={awaitingSession}
           aria-label="New terminal"
           data-testid="epic-terminals-panel-add"
         >

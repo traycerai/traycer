@@ -2142,6 +2142,8 @@ function useCollapseAllPanelAction(
 }
 
 export function TreePanelActions(props: TreePanelActionsProps) {
+  const handoff = useNewTaskHandoff(props.epicId);
+  const snapshotLoaded = useEpicStore((state) => state.snapshotLoaded);
   const permissionRole = useEpicPermissionRole();
   const connectionStatus = useEpicConnectionStatus();
   const isDisconnected = connectionStatus === "closed";
@@ -2303,6 +2305,12 @@ export function TreePanelActions(props: TreePanelActionsProps) {
     isDisconnected,
   );
   const artifactsAddDisabled = !canMutate || addIsPending;
+  const awaitingPermission =
+    handoff !== null &&
+    !snapshotLoaded &&
+    permissionRole === null &&
+    !isDisconnected &&
+    !addIsPending;
   const artifactsPresentation = resolveDisabledPresentation(
     artifactsAddDisabled,
     artifactsDisabledTooltip,
@@ -2335,7 +2343,8 @@ export function TreePanelActions(props: TreePanelActionsProps) {
         aria-label={props.addLabel}
         aria-disabled={artifactsPresentation.ariaDisabled ? true : undefined}
         data-testid={props.triggerTestId}
-        className={cn(ARIA_DISABLED_TRIGGER_CLASS)}
+        retainEnabledAppearance={awaitingPermission}
+        className={awaitingPermission ? undefined : ARIA_DISABLED_TRIGGER_CLASS}
         disabled={artifactsPresentation.nativeDisabled}
       >
         {addIsPending ? (
@@ -2468,6 +2477,7 @@ function OpeningArtifactActions(props: LeftPanelHeaderSlotProps) {
         disabled
         variant="muted"
         size="icon-sm"
+        retainEnabledAppearance
         aria-label="Add artifact"
       >
         <Plus className="size-4" />
@@ -2745,6 +2755,7 @@ function CommentsPanelActions(props: LeftPanelHeaderSlotProps) {
       variant="muted"
       size="icon-sm"
       disabled={opening}
+      retainEnabledAppearance={opening}
       aria-label="Close comments"
       data-testid="epic-sidebar-comments-close"
       onClick={() => setActivePanelId(props.tabId, DEFAULT_LEFT_PANEL_ID)}
