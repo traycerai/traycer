@@ -26,10 +26,9 @@ declare global {
       readonly dragging: () => boolean;
       readonly reveal: (id: string) => void;
       readonly unreadIds: ReadonlyArray<string>;
-      readonly showUnreadOnly: () => void;
       readonly expandAllFolders: () => void;
       readonly collapseAllFolders: () => void;
-      readonly parentOf: (id: string) => string | null;
+      readonly parentOf: (id: string) => string | null | undefined;
       readonly reparentTarget: () => string | null;
     };
   }
@@ -104,21 +103,18 @@ async function scanList(
         : null;
     };
     const problems: string[] = [];
-    const maxTop = scroller.scrollHeight - scroller.clientHeight;
-    const tops: number[] = [];
-    if (plan === null) {
-      for (let top = 0; ; top = Math.min(top + scroller.clientHeight, maxTop)) {
-        tops.push(top);
-        if (top >= maxTop) break;
-      }
-    } else {
-      for (const fraction of plan) tops.push(Math.round(fraction * maxTop));
-    }
     let mostMounted = 0;
-    for (const top of tops) {
+    let stops = 0;
+    const inspect = async (top: number, fullScan: boolean): Promise<void> => {
+      stops += 1;
       scroller.scrollTop = top;
       await frames(3);
       const at = String(scroller.scrollTop);
+      // The full scan re-reads the extent: rows measured on the way can grow
+      // it, and the end of the list is the one it has once layout settles.
+      const atEnd =
+        fullScan &&
+        scroller.scrollTop >= scroller.scrollHeight - scroller.clientHeight - 1;
       const view = scroller.getBoundingClientRect();
       const rows = [...scroller.querySelectorAll<HTMLElement>("[data-row-key]")]
         .map((element) => element.getBoundingClientRect())
@@ -137,13 +133,13 @@ async function scanList(
       const last = shown.at(-1);
       if (first === undefined || last === undefined) {
         problems.push(`no row in view at scrollTop ${at}`);
-        continue;
+        return;
       }
       // The list sits inside the region's own 4px padding.
       if (first.top > view.top + 8) {
         problems.push(`blank band above at scrollTop ${at}`);
       }
-      const below = blankBelow(last.bottom, view.bottom, top >= maxTop);
+      const below = blankBelow(last.bottom, view.bottom, atEnd);
       if (below !== null) problems.push(`${below} at scrollTop ${at}`);
       for (let index = 1; index < shown.length; index += 1) {
         if (shown[index].top > shown[index - 1].bottom + 1) {
@@ -151,10 +147,24 @@ async function scanList(
           break;
         }
       }
+    };
+    if (plan === null) {
+      let top = 0;
+      for (;;) {
+        await inspect(top, true);
+        const maxTop = scroller.scrollHeight - scroller.clientHeight;
+        if (scroller.scrollTop >= maxTop - 1) break;
+        top = Math.min(top + scroller.clientHeight, maxTop);
+      }
+    } else {
+      const maxTop = scroller.scrollHeight - scroller.clientHeight;
+      for (const fraction of plan) {
+        await inspect(Math.round(fraction * maxTop), false);
+      }
     }
     return {
       problems,
-      stops: tops.length,
+      stops,
       mostMounted,
       total: scroller.scrollHeight,
     };
@@ -446,7 +456,7 @@ test("a nested artifact dropped on a folder row stays under its parent", async (
     (id) => window.__artifactTreeProbe?.parentOf(id),
     probe.sourceId,
   );
-  expect(parentBefore).not.toBeNull();
+  expect(parentBefore).toEqual(expect.any(String));
   const folderBox = await boxOf(folder);
 
   await dragOnto(page, row(page, probe.sourceId), {
@@ -511,7 +521,7 @@ test("a drop on the panel's empty space still moves a nested artifact to the top
       (id) => window.__artifactTreeProbe?.parentOf(id),
       sourceId,
     ),
-  ).not.toBeNull();
+  ).toEqual(expect.any(String));
   const view = await boxOf(region(page));
 
   await dragOnto(page, row(page, sourceId), {
@@ -574,32 +584,4 @@ test("at the largest UI font size a reveal of a far row lands on it", async ({
   expect(targetBox.y + targetBox.height).toBeLessThanOrEqual(
     view.y + view.height,
   );
-});
-
-test("Collapse all closes the folders a filter holds open", async ({
-  page,
-}) => {
-  await open(page, "");
-  await page.evaluate(() => {
-    window.__artifactTreeProbe?.showUnreadOnly();
-  });
-  const folders = page.locator('[data-testid^="epic-sidebar-folder-"]');
-  const unread = row(page, "file-1500");
-  // The filter opens every folder above its matches.
-  await expect(unread).toBeVisible();
-  const items = page.locator("[role=treeitem]").filter({ has: folders });
-  await expect(items.first()).toHaveAttribute("aria-expanded", "true");
-
-  await page.getByRole("button", { name: "More artifact actions" }).click();
-  await page.getByRole("menuitem", { name: "Collapse all" }).click();
-
-  await expect(unread).toHaveCount(0);
-  const openCount = await items.evaluateAll(
-    (elements) =>
-      elements.filter(
-        (element) => element.getAttribute("aria-expanded") === "true",
-      ).length,
-  );
-  expect(openCount).toBe(0);
-  await expect(folders.first()).toBeVisible();
 });

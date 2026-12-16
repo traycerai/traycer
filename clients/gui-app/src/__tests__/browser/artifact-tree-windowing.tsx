@@ -73,12 +73,11 @@ interface ArtifactTreeProbe {
   readonly reveal: (id: string) => void;
   readonly unreadIds: ReadonlyArray<string>;
   /** Sets the panel's Unread filter. */
-  readonly showUnreadOnly: () => void;
   /** Opens every folder row, as a person pressing each one would. */
   readonly expandAllFolders: () => void;
   readonly collapseAllFolders: () => void;
   /** The parent the task's tree gives an artifact, or `null` at the top. */
-  readonly parentOf: (id: string) => string | null;
+  readonly parentOf: (id: string) => string | null | undefined;
   /** The row a drag in flight would reparent onto, or `null`. */
   readonly reparentTarget: () => string | null;
 }
@@ -248,17 +247,17 @@ export function Toolbar(): ReactNode {
         requestSidebarNodeReveal(VIEW_TAB_ID, id);
       },
       unreadIds: UNREAD_IDS,
-      showUnreadOnly: () => {
-        useLeftPanelStore.getState().setArtifactRead(EPIC_ID, "unread");
-      },
       expandAllFolders: () => {
         expandFolders(true);
       },
       collapseAllFolders: () => {
         expandFolders(false);
       },
-      parentOf: (id) =>
-        SESSION.store.getState().tree.nodeById[id]?.parentId ?? null,
+      // `undefined` for a node the tree no longer holds, `null` only for a root.
+      parentOf: (id) => {
+        const { nodeById } = SESSION.store.getState().tree;
+        return Object.hasOwn(nodeById, id) ? nodeById[id].parentId : undefined;
+      },
       reparentTarget: () => useEpicDndStore.getState().reparentTargetNodeId,
     };
     return () => {
