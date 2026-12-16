@@ -94,6 +94,31 @@ export interface ArtifactReadToken {
   readonly activity: EpicIndexActivity;
 }
 
+/**
+ * What a reader marks read once it shows an answer's row or content: its
+ * activity in the history in force when it arrived. `null` when either is
+ * missing.
+ */
+export function pinReadToken(
+  answeredUnder: string | null,
+  activity: EpicIndexActivity | null,
+): ArtifactReadToken | null {
+  return answeredUnder === null || activity === null
+    ? null
+    : { history: answeredUnder, activity };
+}
+
+/**
+ * Content with references a pin was answered at the `content` grade, kept
+ * for a content holder to draw while a later answer has none, with what to
+ * mark read once it is drawn: the activity of the answer that carried it,
+ * never a later one's.
+ */
+export interface RetainedPinContent {
+  readonly content: IndexPinContentWithRefs;
+  readonly readToken: ArtifactReadToken | null;
+}
+
 export interface IndexPin {
   /** The grade held on the wire, `null` while the pin waits for budget. */
   readonly grade: EpicIndexPinGrade | null;
@@ -113,11 +138,11 @@ export interface IndexPin {
   readonly previous: ArtifactPinAnswer | null;
   /**
    * The latest content with references the pin was answered at the
-   * `content` grade, shown across a later `unavailable` until an answer with
+   * `content` grade, kept across a later `unavailable` until an answer with
    * references takes its place. A `deleted` or `unknownId` answer, a drop to
    * the `row` grade and a new authority epoch clear it.
    */
-  readonly heldContent: IndexPinContentWithRefs | null;
+  readonly retainedContent: RetainedPinContent | null;
 }
 
 export interface ArtifactIndexState {
@@ -461,7 +486,7 @@ export function voidIndexForEpoch(
             answeredGrade: null,
             answeredUnder: null,
             previous: null,
-            heldContent: null,
+            retainedContent: null,
           },
         ],
       ),
@@ -561,20 +586,27 @@ function answerOf(
   }
 }
 
+/** `answer` as a row-grade answer: its content, if any, dropped. */
+export function withoutAnswerContent(
+  answer: ArtifactPinAnswer,
+): ArtifactPinAnswer {
+  return answer.state === "live" && answer.content !== null
+    ? { ...answer, content: null }
+    : answer;
+}
+
 /**
  * The pin as a row-grade answer: once the wire stops holding the id at the
- * content grade, the content it answered is no longer kept current.
+ * content grade, the content it answered is no longer kept current, and none
+ * of it is kept to draw.
  */
 function withoutContent(pin: IndexPin): IndexPin {
-  if (pin.answeredGrade !== "content") return { ...pin, heldContent: null };
   return {
     ...pin,
-    answer:
-      pin.answer?.state === "live"
-        ? { ...pin.answer, content: null }
-        : pin.answer,
-    answeredGrade: "row",
-    heldContent: null,
+    answer: pin.answer === null ? null : withoutAnswerContent(pin.answer),
+    answeredGrade: pin.answeredGrade === null ? null : "row",
+    previous: pin.previous === null ? null : withoutAnswerContent(pin.previous),
+    retainedContent: null,
   };
 }
 
@@ -595,7 +627,7 @@ export function setIndexPinGrade(
       answeredGrade: null,
       answeredUnder: null,
       previous,
-      heldContent: null,
+      retainedContent: null,
     };
   } else {
     next =
@@ -606,21 +638,25 @@ export function setIndexPinGrade(
   return { ...state, pins: { ...state.pins, [artifactId]: next } };
 }
 
-/** The content a pin holds once `answer` arrives at `grade`. */
-function heldContentAfter(
+/** The content a pin keeps once `answer` arrives at `grade`. */
+function retainedContentAfter(
   pin: IndexPin,
   answer: ArtifactPinAnswer,
   grade: EpicIndexPinGrade,
-): IndexPinContentWithRefs | null {
+  answeredUnder: string | null,
+): RetainedPinContent | null {
   // `deleted` and `unknownId` end what was shown.
   if (answer.state !== "live") return null;
   // A row-grade answer says nothing of content.
-  if (grade !== "content") return pin.heldContent;
+  if (grade !== "content") return pin.retainedContent;
   const { content } = answer;
   if (content === null || content.coverage === "unavailable") {
-    return pin.heldContent;
+    return pin.retainedContent;
   }
-  return content;
+  return {
+    content,
+    readToken: pinReadToken(answeredUnder, answer.row.activity),
+  };
 }
 
 export function applyIndexPinAnswer(
@@ -633,6 +669,10 @@ export function applyIndexPinAnswer(
   if (pin === null) return state;
   const mapped = answerOf(answer, grade);
   const standing = state.standing;
+  const answeredUnder =
+    standing === null || standing.state === "withheld"
+      ? null
+      : standing.history;
   return {
     ...state,
     pins: {
@@ -641,12 +681,14 @@ export function applyIndexPinAnswer(
         grade: pin.grade,
         answer: mapped,
         answeredGrade: grade,
-        answeredUnder:
-          standing === null || standing.state === "withheld"
-            ? null
-            : standing.history,
+        answeredUnder,
         previous: mapped,
-        heldContent: heldContentAfter(pin, mapped, grade),
+        retainedContent: retainedContentAfter(
+          pin,
+          mapped,
+          grade,
+          answeredUnder,
+        ),
       },
     },
   };

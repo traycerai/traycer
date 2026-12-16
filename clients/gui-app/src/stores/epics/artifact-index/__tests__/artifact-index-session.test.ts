@@ -402,6 +402,7 @@ describe("artifact index session: levels", () => {
       expect(artifactPinView(pin, "row")).toEqual({
         state: "pending",
         previous: null,
+        retained: null,
       });
     });
 
@@ -1252,7 +1253,11 @@ describe("artifact index session: coverage", () => {
 
       expect(
         artifactPinView(indexPinOf(r.session.store.getState(), "nope"), "row"),
-      ).toEqual({ state: "pending", previous: { state: "unknownId" } });
+      ).toEqual({
+        state: "pending",
+        previous: { state: "unknownId" },
+        retained: null,
+      });
       const level = levelOfKey(r, ROOT_LEVEL);
       expect(level === null ? null : indexLevelRowAt(level, 0)?.current).toBe(
         false,
@@ -1847,6 +1852,17 @@ describe("artifact index session: local content", () => {
     return view.state === "live" ? view.content : null;
   }
 
+  /** What a content holder draws in place of the answer's content. */
+  function retainedOf(r: Rig, artifactId: string) {
+    const view = artifactPinView(
+      indexPinOf(r.session.store.getState(), artifactId),
+      "content",
+    );
+    return view.state === "live" || view.state === "pending"
+      ? view.retained
+      : null;
+  }
+
   function pendingContentOf(r: Rig, artifactId: string) {
     const view = artifactPinView(
       indexPinOf(r.session.store.getState(), artifactId),
@@ -1883,16 +1899,18 @@ describe("artifact index session: local content", () => {
     expect(contentOf(r, "data")?.coverage).toBe("confirmed");
   });
 
-  it("keeps the latest content with references across an unavailable answer, and takes the next one with references", () => {
+  it("states an unavailable answer as unavailable, offers the last content with references as retained, and replaces it with the next", () => {
     const r = pinnedPage();
     r.lane.setLocalContent("page", localHead);
     expect(contentOf(r, "page")).toEqual({
       coverage: "local",
       refs: localHead,
     });
+    expect(retainedOf(r, "page")).toBeNull();
 
     r.lane.setLocalContent("page", null);
-    expect(contentOf(r, "page")).toEqual({
+    expect(contentOf(r, "page")).toEqual({ coverage: "unavailable" });
+    expect(retainedOf(r, "page")?.content).toEqual({
       coverage: "local",
       refs: localHead,
     });
@@ -1902,6 +1920,40 @@ describe("artifact index session: local content", () => {
       coverage: "local",
       refs: otherHead,
     });
+    expect(retainedOf(r, "page")).toBeNull();
+  });
+
+  it("marks a retained content read at the activity of the answer that carried it, not the later one's", () => {
+    const lane = new FakeEpicIndexLane({ autoConnect: true, mode: "sync" });
+    lane.publishCut("5");
+    const r = rig(lane, [entryOf("data", { kind: "file", activity: "7" })]);
+    r.session.acquirePin("data", "content");
+    r.settle();
+    lane.upsert([
+      { ...entryOf("data", { kind: "file", activity: "8" }), content: null },
+    ]);
+    r.settle();
+
+    const view = artifactPinView(
+      indexPinOf(r.session.store.getState(), "data"),
+      "content",
+    );
+    if (view.state !== "live") throw new Error("expected a live answer");
+    expect(view.content).toEqual({ coverage: "unavailable" });
+    expect(view.readToken).toEqual({ history: "history-1", activity: "8" });
+    expect(view.retained?.content.coverage).toBe("confirmed");
+    expect(view.retained?.readToken).toEqual({
+      history: "history-1",
+      activity: "7",
+    });
+    const retainedToken = view.retained?.readToken ?? null;
+    if (retainedToken === null) throw new Error("expected a token");
+
+    r.session.markRead("data", retainedToken);
+
+    expect(lane.session.sentOfKind("markRead")).toEqual([
+      expect.objectContaining({ artifactId: "data", activity: "7" }),
+    ]);
   });
 
   it("shows unavailable content as unavailable when nothing with references was held", () => {
@@ -1910,30 +1962,35 @@ describe("artifact index session: local content", () => {
     expect(contentOf(r, "page")).toEqual({ coverage: "unavailable" });
   });
 
-  it("clears the held content on a new authority epoch, so a later unavailable answer shows none", () => {
+  it("clears the retained content on a new authority epoch, so a later unavailable answer offers none", () => {
     const r = pinnedPage();
     r.lane.setLocalContent("page", localHead);
     r.lane.setLocalContent("page", null);
-    expect(contentOf(r, "page")?.coverage).toBe("local");
+    expect(retainedOf(r, "page")?.content.coverage).toBe("local");
 
     r.lane.changeAuthorityEpoch("epoch-2");
 
     expect(contentOf(r, "page")).toEqual({ coverage: "unavailable" });
+    expect(retainedOf(r, "page")).toBeNull();
   });
 
-  it("clears the held content when the artifact is deleted", () => {
+  it("answers a deleted artifact deleted, then an artifact of the same id with no content unavailable, with no retained content", () => {
     const r = pinnedPage();
     r.lane.setLocalContent("page", localHead);
     expect(contentOf(r, "page")?.coverage).toBe("local");
 
-    r.lane.setLocalContent("page", null);
     r.lane.remove([markerOf("page")]);
+    expect(
+      artifactPinView(indexPinOf(r.session.store.getState(), "page"), "content")
+        .state,
+    ).toBe("deleted");
     r.lane.upsert([entryOf("page", { kind: "html" })]);
 
     expect(contentOf(r, "page")).toEqual({ coverage: "unavailable" });
+    expect(retainedOf(r, "page")).toBeNull();
   });
 
-  it("clears the held content when the pin drops to the row grade and is held at content again", () => {
+  it("clears the retained content when the pin drops to the row grade, and offers none to a content holder re-acquired during the gap", () => {
     const r = openRig([entryOf("page", { kind: "html" })]);
     r.session.acquirePin("page", "row");
     const releaseContent = r.session.acquirePin("page", "content");
@@ -1941,16 +1998,49 @@ describe("artifact index session: local content", () => {
     r.lane.setLocalContent("page", localHead);
     expect(contentOf(r, "page")?.coverage).toBe("local");
 
+    r.lane.session.drop();
     releaseContent();
     r.settle();
-    r.lane.setLocalContent("page", null);
+    const rowView = artifactPinView(
+      indexPinOf(r.session.store.getState(), "page"),
+      "row",
+    );
+    expect(rowView).toMatchObject({ state: "pending", retained: null });
+    expect(
+      rowView.state === "pending" && rowView.previous?.state === "live"
+        ? rowView.previous.content
+        : "no previous",
+    ).toBeNull();
     r.session.acquirePin("page", "content");
-    r.settle();
 
-    expect(contentOf(r, "page")).toEqual({ coverage: "unavailable" });
+    expect(retainedOf(r, "page")).toBeNull();
+    expect(pendingContentOf(r, "page")).toBeNull();
   });
 
-  it("keeps the held content over a subscription that ends, and the pending view still shows it", () => {
+  it("offers a row holder no content from the answers recently cached for an id every holder released", () => {
+    const r = openRig([entryOf("data", { kind: "file" })]);
+    const releaseContent = r.session.acquirePin("data", "content");
+    r.settle();
+    expect(contentOf(r, "data")?.coverage).toBe("confirmed");
+
+    releaseContent();
+    r.settle();
+    r.session.acquirePin("data", "row");
+
+    const view = artifactPinView(
+      indexPinOf(r.session.store.getState(), "data"),
+      "row",
+    );
+    let drawn: unknown = "no answer";
+    if (view.state === "live") {
+      drawn = view.content;
+    } else if (view.state === "pending" && view.previous?.state === "live") {
+      drawn = view.previous.content;
+    }
+    expect(drawn).toBeNull();
+  });
+
+  it("keeps the last answer's content over a subscription that ends, in the pending view's previous", () => {
     const r = pinnedPage();
     r.lane.setLocalContent("page", localHead);
 
@@ -1960,6 +2050,7 @@ describe("artifact index session: local content", () => {
       coverage: "local",
       refs: localHead,
     });
+    expect(retainedOf(r, "page")).toBeNull();
   });
 
   it("never shows local content from a lane playing Traycer cloud", () => {

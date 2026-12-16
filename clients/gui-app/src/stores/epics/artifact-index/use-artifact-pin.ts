@@ -11,18 +11,22 @@
  *
  * - `live` - the row, its ancestor chain and, at the `content` grade, its
  *   content references with their coverage: `confirmed`, `local` or
- *   `unavailable`, never read as empty. Content with references once shown
- *   stays across a later `unavailable` until an answer with references
- *   replaces it. `local` content is shown as `confirmed` is, through the same
- *   object read, and is never taken for confirmed activity, proof of absence
- *   or leave to write. `readToken` is what to pass to `markRead` once this
- *   answer is shown: the activity drawn, in the history it belongs to.
+ *   `unavailable`, never read as empty. `local` content is shown as
+ *   `confirmed` is, through the same object read, and is never taken for
+ *   confirmed activity, proof of absence or leave to write. `readToken` is
+ *   what to pass to `markRead` once this answer is shown: the activity
+ *   drawn, in the history it belongs to.
  * - `deleted` - the marker: the artifact is gone, by statement.
  * - `unknownId` - the serving computer, holding the whole index, knows no
  *   such artifact.
  * - `pending` - not answered yet. Wait; never close or refuse on it.
  *   `previous` is the last answer this device heard for the id, for drawing
  *   while it waits, and is not an answer.
+ *
+ * A content holder whose answer has no content with references gets
+ * `retained`: the content with references it was last answered, to draw in
+ * its place until an answer with references comes. It is not this answer's
+ * content; drawn, it is marked read with its own `readToken`.
  *
  * `null` when there is no id or the task is not read through the index lane.
  */
@@ -36,19 +40,29 @@ import type {
 import { useArtifactIndexSession } from "./artifact-index-session-context";
 import {
   indexPinOf,
+  pinReadToken,
+  withoutAnswerContent,
   type ArtifactPinAnswer,
   type ArtifactReadToken,
   type IndexPin,
-  type IndexPinContentWithRefs,
+  type RetainedPinContent,
 } from "./artifact-index-store";
 
 export type ArtifactPinView =
-  | { readonly state: "pending"; readonly previous: ArtifactPinAnswer | null }
+  | {
+      readonly state: "pending";
+      readonly previous: ArtifactPinAnswer | null;
+      readonly retained: RetainedPinContent | null;
+    }
   | {
       readonly state: "live";
       readonly row: EpicIndexPinnedRow;
-      /** Present exactly when the pin was asked for at the `content` grade. */
+      /**
+       * This answer's content with its own coverage; present exactly when the
+       * pin was asked for at the `content` grade.
+       */
       readonly content: EpicIndexContent | null;
+      readonly retained: RetainedPinContent | null;
       /** `null` when the row has no activity or no read state was in force. */
       readonly readToken: ArtifactReadToken | null;
     }
@@ -63,7 +77,7 @@ export function artifactPinView(
   pin: IndexPin | null,
   grade: EpicIndexPinGrade,
 ): ArtifactPinView {
-  if (pin === null) return { state: "pending", previous: null };
+  if (pin === null) return { state: "pending", previous: null, retained: null };
   const answer = pin.answer;
   // A content holder waits through a row-grade answer for its content.
   if (
@@ -73,44 +87,43 @@ export function artifactPinView(
       pin.answeredGrade !== "content")
   ) {
     const previous = answer ?? pin.previous;
+    // A row holder draws no content, whatever an earlier answer carried.
+    const drawn =
+      previous === null || grade === "content"
+        ? previous
+        : withoutAnswerContent(previous);
     return {
       state: "pending",
-      previous: previous === null ? null : withHeldContent(previous, pin),
+      previous: drawn,
+      retained: retainedFor(pin, grade, drawn),
     };
   }
   if (answer.state === "live") {
-    const { activity } = answer.row;
+    const content = grade === "content" ? answer.content : null;
     return {
       state: "live",
       row: answer.row,
-      content:
-        grade === "content"
-          ? shownContent(answer.content, pin.heldContent)
-          : null,
-      readToken:
-        pin.answeredUnder === null || activity === null
-          ? null
-          : { history: pin.answeredUnder, activity },
+      content,
+      retained: retainedFor(pin, grade, answer),
+      readToken: pinReadToken(pin.answeredUnder, answer.row.activity),
     };
   }
   return answer;
 }
 
-/** Content as shown: across `unavailable`, the last with references. */
-function shownContent(
-  content: EpicIndexContent | null,
-  held: IndexPinContentWithRefs | null,
-): EpicIndexContent | null {
-  return content?.coverage === "unavailable" && held !== null ? held : content;
-}
-
-function withHeldContent(
-  answer: ArtifactPinAnswer,
+/**
+ * What a holder at `grade` draws in place of `answer`'s content: for a
+ * content holder whose answer has none with references, the last that had.
+ */
+function retainedFor(
   pin: IndexPin,
-): ArtifactPinAnswer {
-  if (answer.state !== "live") return answer;
-  const content = shownContent(answer.content, pin.heldContent);
-  return content === answer.content ? answer : { ...answer, content };
+  grade: EpicIndexPinGrade,
+  answer: ArtifactPinAnswer | null,
+): RetainedPinContent | null {
+  if (grade !== "content") return null;
+  const content = answer?.state === "live" ? answer.content : null;
+  if (content !== null && content.coverage !== "unavailable") return null;
+  return pin.retainedContent;
 }
 
 export function useArtifactPin(

@@ -148,8 +148,8 @@ export type EpicIndexResolvePathsRequest = z.infer<
  *   cloud never does.
  * - `unavailable` - the path's artifact is established but the coverage of
  *   its content is neither confirmed nor local. It is never "not found".
- *   Where an unconfirmed head could change which artifact the path names,
- *   the whole path is `unconfirmed` instead
+ *   Where a head held neither as confirmed nor as `local` could change which
+ *   artifact the path names, the whole path is `unconfirmed` instead
  *   ({@link epicIndexResolvedPathSchema}).
  *
  * Descriptive only: `epic.readArtifactObject` still decides every read.
@@ -239,12 +239,13 @@ function refineLocalNamingHasNoConfirmedObject(
  * path again with each head it holds as `local` taken as it reads there,
  * and only `unavailable` heads open. When that names one artifact by the
  * same rule, the answer is that artifact with `naming: "local"`, and its
- * `object` is `local` or `unavailable`.
+ * `object`, unless it is a markdown artifact's, is `local` or
+ * `unavailable`.
  *
- * Every other path is `unconfirmed`: a head not held may add a claim that
- * changes the answer, and the app asks again later. `notFound` and
- * `ambiguous` are stated only from confirmed coverage, never from `local`
- * heads, and `unconfirmed` is never read as `notFound`.
+ * Where neither stands, the path is `unconfirmed`: a head not held may add a
+ * claim that changes the answer, and the app asks again later. `notFound`
+ * and `ambiguous` are stated only from confirmed coverage, never from
+ * `local` heads, and `unconfirmed` is never read as `notFound`.
  *
  * A markdown artifact (`spec`, `ticket`, `story`, `review`) has no object at
  * any path: its `object` is always `confirmed` with `null`.

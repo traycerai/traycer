@@ -714,6 +714,7 @@ export class FakeEpicIndexLane implements IStreamClient<HostStreamRpcRegistry> {
   remove(markers: readonly EpicIndexDeletedArtifact[]): void {
     for (const marker of markers) {
       this.entries.delete(marker.id);
+      this.localContent.delete(marker.id);
       this.deleted.set(marker.id, marker);
     }
     this.deletionsRevision += 1;
@@ -770,7 +771,7 @@ export class FakeEpicIndexLane implements IStreamClient<HostStreamRpcRegistry> {
         connection.standing = { state: "withheld", reason };
         this.sendStanding(session, connection);
         for (const held of connection.markAllHeld.splice(0)) {
-          this.answerMarkAll(session, held.requestId, "withheld");
+          this.answerMarkAll(session, connection, held.requestId, "withheld");
         }
         for (const [levelId, level] of [...connection.levels]) {
           if (level.key.filter.read === "all") continue;
@@ -811,10 +812,11 @@ export class FakeEpicIndexLane implements IStreamClient<HostStreamRpcRegistry> {
         this.publishTo(session, connection, true);
       } else if (connection.markAllHeld.length > 0) {
         for (const held of connection.markAllHeld.splice(0)) {
-          if (held.history === connection.marks?.history) {
+          const refused = this.markAllRefused(connection, held.history);
+          if (refused === null) {
             this.issueMarkAll(session, connection, held.requestId, watermark);
           } else {
-            this.answerMarkAll(session, held.requestId, "historyMismatch");
+            this.answerMarkAll(session, connection, held.requestId, refused);
           }
         }
         this.publishTo(session, connection, false);
@@ -1189,6 +1191,9 @@ export class FakeEpicIndexLane implements IStreamClient<HostStreamRpcRegistry> {
     session: FakeEpicIndexLaneSession,
     connection: ServedConnection,
   ): void {
+    // A subscription replaced meanwhile, from a callback of an earlier frame,
+    // hears nothing of the old one.
+    if (session.connection !== connection) return;
     session.deliver({
       kind: "standing",
       hasBinaryPayload: false,
@@ -1423,13 +1428,9 @@ export class FakeEpicIndexLane implements IStreamClient<HostStreamRpcRegistry> {
     connection: ServedConnection,
     frame: Extract<ClientFrame, { readonly kind: "markAllRead" }>,
   ): void {
-    const marks = connection.marks;
-    if (marks === null) {
-      this.answerMarkAll(session, frame.requestId, "withheld");
-      return;
-    }
-    if (frame.history !== marks.history) {
-      this.answerMarkAll(session, frame.requestId, "historyMismatch");
+    const refused = this.markAllRefused(connection, frame.history);
+    if (refused !== null) {
+      this.answerMarkAll(session, connection, frame.requestId, refused);
       return;
     }
     // The answer waits for a published cut rather than issue an unconfirmed
@@ -1447,6 +1448,22 @@ export class FakeEpicIndexLane implements IStreamClient<HostStreamRpcRegistry> {
   }
 
   /**
+   * Why a `markAllRead` under `history` marks nothing now: no marks in force,
+   * or marks of another history than the request's and the lane's; `null`
+   * when it may be issued.
+   */
+  private markAllRefused(
+    connection: ServedConnection,
+    history: string,
+  ): "withheld" | "historyMismatch" | null {
+    if (connection.marks === null) return "withheld";
+    if (history !== connection.marks.history || history !== this.history) {
+      return "historyMismatch";
+    }
+    return null;
+  }
+
+  /**
    * Issue `watermark` for a `markAllRead`: the `standing` stating it first,
    * when it moves what the `standing` states, then the answer.
    */
@@ -1456,6 +1473,7 @@ export class FakeEpicIndexLane implements IStreamClient<HostStreamRpcRegistry> {
     requestId: string,
     watermark: EpicIndexActivity,
   ): void {
+    if (session.connection !== connection) return;
     const standing = connection.standing;
     if (
       standing.state !== "issued" ||
@@ -1464,14 +1482,17 @@ export class FakeEpicIndexLane implements IStreamClient<HostStreamRpcRegistry> {
     ) {
       this.issue(session, connection, watermark);
     }
-    this.answerMarkAll(session, requestId, "issued");
+    this.answerMarkAll(session, connection, requestId, "issued");
   }
 
+  /** Answered only on the subscription that asked. */
   private answerMarkAll(
     session: FakeEpicIndexLaneSession,
+    connection: ServedConnection,
     requestId: string,
     outcome: EpicIndexMarkAllOutcome,
   ): void {
+    if (session.connection !== connection) return;
     session.deliver({
       kind: "markAllAnswered",
       hasBinaryPayload: false,
@@ -1586,6 +1607,7 @@ export class FakeEpicIndexLane implements IStreamClient<HostStreamRpcRegistry> {
     connection: ServedConnection,
     forcePins: boolean,
   ): void {
+    if (session.connection !== connection) return;
     const changed: { levelId: string; revision: string; total: number }[] = [];
     for (const [levelId, level] of connection.levels) {
       const computed = this.computeLevel(connection, level.key);
