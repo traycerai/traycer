@@ -78,6 +78,23 @@ type SandboxResponse = ResponseOfMethod<
   "host.usage.sandboxSummary"
 >;
 
+function destroyedSandboxReport(amountMc: number): SandboxResponse {
+  return {
+    window: { fromAtMs: 0, toAtMs: 1 },
+    coverage: "complete",
+    sandboxes: [
+      {
+        sandboxId: "destroyed-sandbox",
+        settledAmountMc: amountMc,
+        awakeMinutes: 35,
+        suspendedMinutes: 8,
+        lifetimeAwakeMinutes: 900,
+        days: [],
+      },
+    ],
+  };
+}
+
 type ResourceRequest = RequestOfMethod<
   HostRpcRegistry,
   "host.usage.sandboxResources"
@@ -432,22 +449,15 @@ describe("account sandbox usage scope", () => {
       "host.usage.summary",
       "host.usage.sandboxSummary",
     ]);
-    fixtureInitialSandboxReply = {
-      window: { fromAtMs: 0, toAtMs: 1 },
-      coverage: "complete",
-      sandboxes: [
-        {
-          sandboxId: "destroyed-sandbox",
-          settledAmountMc: 1250,
-          awakeMinutes: 35,
-          suspendedMinutes: 8,
-          lifetimeAwakeMinutes: 900,
-          days: [],
-        },
-      ],
-    };
+    fixtureInitialSandboxReply = destroyedSandboxReport(750);
     const user = userEvent.setup();
-    const { sandboxRequests, messenger } = renderPanel(null);
+    const { sandboxRequests, messenger, setSandboxReply } = renderPanel(null);
+    await screen.findByRole("heading", { name: "Sandboxes · $0.75" });
+    expect(sandboxRequests.at(-1)).toMatchObject({
+      owner: { kind: "environment", environmentId: PERSONAL_ID },
+    });
+    fixtureInitialSandboxReply = null;
+    setSandboxReply(() => destroyedSandboxReport(1250));
     await user.click(screen.getByTestId("usage-owner-picker"));
     await user.click(
       await screen.findByTestId(`usage-owner-option-${TEAM_ID}`),
@@ -466,6 +476,9 @@ describe("account sandbox usage scope", () => {
     const heading = await screen.findByRole("heading", {
       name: "Sandboxes · $1.25",
     });
+    expect(
+      screen.queryByRole("heading", { name: "Sandboxes · $0.75" }),
+    ).toBeNull();
     const sandboxSection = heading.closest("section");
     if (sandboxSection === null) throw new Error("missing sandbox summary");
     const reportRow = within(sandboxSection).getByRole("row", {
@@ -494,6 +507,18 @@ describe("account sandbox usage scope", () => {
       screen.queryByRole("button", { name: "Retry sandbox usage" }),
     ).toBeNull();
     expect(screen.queryByText("No sandbox usage in this period.")).toBeNull();
+
+    const sandboxQueries = queryClient.getQueryCache().findAll({
+      predicate: (entry) =>
+        hostQueryKeys.matchesMethodOnAnyHost(
+          entry.queryKey,
+          "host.usage.sandboxSummary",
+        ),
+    });
+    expect(sandboxQueries).toHaveLength(1);
+    const sandboxQuery = sandboxQueries[0];
+    expect(sandboxQuery.isDisabled()).toBe(true);
+    expect(sandboxQuery.state.fetchFailureCount).toBe(0);
   });
 
   it("keeps unreadable coverage unavailable while the account list has a sandbox", async () => {
