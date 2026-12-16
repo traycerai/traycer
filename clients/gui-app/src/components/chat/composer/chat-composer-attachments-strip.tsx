@@ -1,4 +1,4 @@
-import { use } from "react";
+import { memo, use } from "react";
 import type { JsonContent } from "@traycer/protocol/common/registry";
 
 import {
@@ -13,10 +13,12 @@ import { QueueEditReplyQuoteContext } from "@/components/courier/use-reply-quote
 import { QueueEditDraftPill } from "@/components/chat/composer/queue-edit-draft-pill";
 import { useLandingImageFetcher } from "@/hooks/composer/use-landing-image-fetcher";
 import { useChatImageFetcher } from "@/lib/attachments/use-chat-image-fetcher";
+import { containsImageAtoms } from "@/lib/composer/image-atoms";
 import { scheduleLandingImageReconcile } from "@/lib/composer/landing-image-gc";
 import { sessionObjectUrl } from "@/lib/composer/landing-image-store";
 import type { ChatDraftAddress } from "@/lib/drafts/chat-draft-address";
 import {
+  EMPTY_COMPOSER_DRAFT,
   selectComposerDraft,
   useComposerDraftStore,
 } from "@/stores/composer/composer-draft-store";
@@ -36,6 +38,17 @@ interface ChatComposerAttachmentsStripProps {
 }
 
 export function ChatComposerAttachmentsStrip(
+  props: ChatComposerAttachmentsStripProps,
+) {
+  // Only image atoms depend on the document. Keep the other controls stable
+  // across text edits and let their own subscriptions deliver changes.
+  const content = containsImageAtoms(props.content)
+    ? props.content
+    : EMPTY_COMPOSER_DRAFT.content;
+  return <StripControls {...props} content={content} />;
+}
+
+const StripControls = memo(function StripControls(
   props: ChatComposerAttachmentsStripProps,
 ) {
   // Chat-plane bytes for hash-only chips, scoped by the surrounding tile's
@@ -102,6 +115,6 @@ export function ChatComposerAttachmentsStrip(
       />
     </>
   );
-}
+});
 
 const EMPTY_ANNOTATIONS: readonly never[] = [];
