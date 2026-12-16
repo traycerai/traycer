@@ -2491,14 +2491,22 @@ describe("typing held for a field whose target changes", () => {
 const TAP = { clientX: 200, clientY: 300 } as const;
 const SECOND_TAP = { clientX: 600, clientY: 300 } as const;
 
+type PressAt = (
+  mounted: MountedController,
+  point: { readonly clientX: number; readonly clientY: number },
+) => void;
+
 interface PressKind {
   readonly name: string;
   /** A phone with mirrored A at `a|`, ready for the press. */
   readonly phone: () => MountedController;
-  readonly press: (
-    mounted: MountedController,
-    point: { readonly clientX: number; readonly clientY: number },
-  ) => void;
+  readonly press: PressAt;
+  /** A tap of the kind's own device, made once the host is quiet. */
+  readonly tap: PressAt;
+  /** Whether the person's input can move the page's focus: false for a drag or a cancel. */
+  readonly movesFocus: boolean;
+  /** Whether the kind's contacts are native touch frames. */
+  readonly native: boolean;
   /** Whether a same-document URL update drops a press still held in the grant queue. */
   readonly dropsOnUrlUpdate: boolean;
 }
@@ -2519,6 +2527,38 @@ function nativeTouchPhone(): MountedController {
   return mounted;
 }
 
+function nativeContact(point: Parameters<PressAt>[1]) {
+  return {
+    pointerId: 9,
+    pointerType: "touch",
+    isPrimary: true,
+    ...point,
+    button: 0,
+  } as const;
+}
+
+const nativeTap: PressAt = (mounted, point) => {
+  const touch = nativeContact(point);
+  fireEvent.pointerDown(mounted.overlay, { ...touch, buttons: 1 });
+  fireEvent.pointerUp(mounted.overlay, { ...touch, buttons: 0 });
+};
+
+/** A native contact that travels past the tap slop and lifts. */
+const nativeDrag: PressAt = (mounted, point) => {
+  const touch = nativeContact(point);
+  const far = { clientX: point.clientX + 40, clientY: point.clientY };
+  fireEvent.pointerDown(mounted.overlay, { ...touch, buttons: 1 });
+  fireEvent.pointerMove(mounted.overlay, { ...touch, ...far, buttons: 1 });
+  fireEvent.pointerUp(mounted.overlay, { ...touch, ...far, buttons: 0 });
+};
+
+/** A native contact the platform cancels. */
+const nativeCancel: PressAt = (mounted, point) => {
+  const touch = nativeContact(point);
+  fireEvent.pointerDown(mounted.overlay, { ...touch, buttons: 1 });
+  fireEvent.pointerCancel(mounted.overlay, touch);
+};
+
 const PRESS_KINDS: readonly PressKind[] = [
   {
     name: "a translated tap",
@@ -2528,6 +2568,9 @@ const PRESS_KINDS: readonly PressKind[] = [
       return mounted;
     },
     press: (mounted, point) => fireTap(mounted.overlay, point),
+    tap: (mounted, point) => fireTap(mounted.overlay, point),
+    movesFocus: true,
+    native: false,
     dropsOnUrlUpdate: false,
   },
   {
@@ -2537,17 +2580,10 @@ const PRESS_KINDS: readonly PressKind[] = [
       mounted.controller.setVisible(true);
       return mounted;
     },
-    press: (mounted, point) => {
-      const touch = {
-        pointerId: 9,
-        pointerType: "touch",
-        isPrimary: true,
-        ...point,
-        button: 0,
-      } as const;
-      fireEvent.pointerDown(mounted.overlay, { ...touch, buttons: 1 });
-      fireEvent.pointerUp(mounted.overlay, { ...touch, buttons: 0 });
-    },
+    press: nativeTap,
+    tap: nativeTap,
+    movesFocus: true,
+    native: true,
     dropsOnUrlUpdate: true,
   },
   {
@@ -2559,7 +2595,27 @@ const PRESS_KINDS: readonly PressKind[] = [
       return mounted;
     },
     press: (mounted, point) => fireTap(mounted.overlay, point),
+    tap: (mounted, point) => fireTap(mounted.overlay, point),
+    movesFocus: true,
+    native: false,
     dropsOnUrlUpdate: false,
+  },
+];
+
+/** Native contacts that cannot act as a tap, held and dropped like a press but losing nothing. */
+const [, NATIVE_TAP_KIND] = PRESS_KINDS;
+const INERT_NATIVE_KINDS: readonly PressKind[] = [
+  {
+    ...NATIVE_TAP_KIND,
+    name: "a native drag",
+    press: nativeDrag,
+    movesFocus: false,
+  },
+  {
+    ...NATIVE_TAP_KIND,
+    name: "a native cancel",
+    press: nativeCancel,
+    movesFocus: false,
   },
 ];
 
@@ -2892,6 +2948,8 @@ interface ScheduleWorld {
   readonly pressesMade: PressInput[];
   /** Indexes into `pressesMade` of presses dropped when their claim ended. */
   readonly pressesLost: Set<number>;
+  /** Indexes into `pressesMade` of contacts that could not tap, dropped unsent with no loss. */
+  readonly pressesDropped: Set<number>;
   /**
    * How many presses the person had made when a claim end dropped one that
    * had not reached the page: text typed until the next press is made is dropped.
@@ -2923,6 +2981,7 @@ function newWorld(kind: PressKind, answer: HostAnswer): ScheduleWorld {
     kind,
     pressesMade: [],
     pressesLost: new Set(),
+    pressesDropped: new Set(),
     textBlockedAt: null,
   };
 }
@@ -2938,19 +2997,33 @@ function samplesFor(world: ScheduleWorld, overrides: Partial<TextField>) {
   return field({ ...overrides, sampleSeq });
 }
 
-/** The made presses not yet sent and not dropped, earliest first. */
-function unsentPresses(world: ScheduleWorld): number[] {
-  const live = world.pressesMade
+/** The made presses not dropped, earliest first. */
+function livePresses(world: ScheduleWorld): number[] {
+  return world.pressesMade
     .map((_, index) => index)
-    .filter((index) => !world.pressesLost.has(index));
-  return live.slice(pressesSentOf(world));
+    .filter(
+      (index) =>
+        !world.pressesLost.has(index) && !world.pressesDropped.has(index),
+    );
 }
 
-/** A claim ended: what was held for it is dropped. */
+/** The made presses not yet sent and not dropped, earliest first. */
+function unsentPresses(world: ScheduleWorld): number[] {
+  return livePresses(world).slice(pressesSentOf(world));
+}
+
+/**
+ * A claim ended: what was held for it is dropped. A press is lost and closes
+ * typing; a contact that could not tap leaves nothing behind.
+ */
 function endClaim(world: ScheduleWorld): void {
   const unsent = unsentPresses(world);
-  if (unsent.length > 0) world.textBlockedAt = world.pressesMade.length;
-  for (const index of unsent) world.pressesLost.add(index);
+  if (world.kind.movesFocus) {
+    if (unsent.length > 0) world.textBlockedAt = world.pressesMade.length;
+    for (const index of unsent) world.pressesLost.add(index);
+  } else {
+    for (const index of unsent) world.pressesDropped.add(index);
+  }
 }
 
 /** Whether text typed now is dropped: a press that never reached the page was discarded. */
@@ -3153,7 +3226,9 @@ function takeTab(world: ScheduleWorld): boolean {
 }
 
 function pressReached(world: ScheduleWorld, press: PressInput): boolean {
-  return parseWire(wireOf(world)).units.some((unit) => unit.input === press);
+  return parseWire(wireOf(world)).units.some(
+    (unit) => unit.input === press && unit.focuses,
+  );
 }
 
 function deliverSecondBoundarySample(world: ScheduleWorld): void {
@@ -3275,6 +3350,8 @@ interface WireUnit {
   /** The wire index of the unit's first and last frame. */
   readonly start: number;
   readonly end: number;
+  /** Whether the unit is a press that could tap: a tap, a click, or a one-finger touch that stayed. */
+  readonly focuses: boolean;
 }
 
 interface ParsedWire {
@@ -3314,7 +3391,15 @@ interface WireReading {
   /** The last control sequence number seen for each arm epoch. */
   readonly lastSeq: Map<number, number>;
   readonly editSeqs: Set<string>;
-  open: { readonly input: PressInput; readonly start: number } | null;
+  open: {
+    readonly input: PressInput;
+    readonly start: number;
+    /** The fingers of a native touch still down, and every finger it had. */
+    fingers: number;
+    readonly touchIds: Set<number | null>;
+    /** A move, a cancel or a second finger rules the tap out. */
+    inert: boolean;
+  } | null;
 }
 
 /** Control frames count up within one arm: a repeat or a step back is a fault. */
@@ -3331,28 +3416,90 @@ function readSequence(
   reading.lastSeq.set(frame.armEpoch, frame.seq);
 }
 
+type OpenPress = NonNullable<WireReading["open"]>;
+
+function openPress(
+  input: PressInput,
+  index: number,
+  touchId: number | null,
+): OpenPress {
+  return {
+    input,
+    start: index,
+    fingers: 1,
+    touchIds: new Set([touchId]),
+    inert: false,
+  };
+}
+
+/** The open press ends as one unit; one a move, a cancel or a second finger touched cannot tap. */
+function closePress(reading: WireReading, index: number): void {
+  const { open } = reading;
+  if (open === null) return;
+  reading.units.push({
+    input: open.input,
+    identity: open.input,
+    start: open.start,
+    end: index,
+    focuses: !open.inert,
+  });
+  reading.open = null;
+}
+
+function readTouch(
+  reading: WireReading,
+  frame: Extract<BrowserScreencastClientFrame, { kind: "pointer" }>,
+  index: number,
+): void {
+  const { open } = reading;
+  const touchId = frame.touchId ?? null;
+  if (frame.type === "touchStart") {
+    if (open === null) {
+      reading.open = openPress(inputAt(frame), index, touchId);
+    } else if (open.touchIds.has(touchId)) {
+      // A finger the press already had is a new contact: the earlier one was
+      // retired without a lift, as a lost stream does.
+      reading.faults.push(`press opened twice at ${index}`);
+      reading.open = openPress(inputAt(frame), index, touchId);
+    } else {
+      open.touchIds.add(touchId);
+      open.fingers += 1;
+      open.inert = true;
+    }
+    return;
+  }
+  if (open === null) {
+    reading.faults.push(`${frame.type} with no touch start at ${index}`);
+    return;
+  }
+  if (frame.type === "touchMove") open.inert = true;
+  else if (frame.type === "touchCancel") {
+    open.inert = true;
+    closePress(reading, index);
+  } else if (frame.type === "touchEnd") {
+    open.fingers -= 1;
+    if (open.fingers === 0) closePress(reading, index);
+  }
+}
+
+function inputAt(frame: { readonly normalizedX: number }): PressInput {
+  return frame.normalizedX < 0.5 ? "pressB" : "pressC";
+}
+
 function readPointer(
   reading: WireReading,
   frame: Extract<BrowserScreencastClientFrame, { kind: "pointer" }>,
   index: number,
 ): void {
-  const input = frame.normalizedX < 0.5 ? "pressB" : "pressC";
-  if (frame.type === "down" || frame.type === "touchStart") {
+  if (frame.type === "down") {
     if (reading.open !== null)
       reading.faults.push(`press opened twice at ${index}`);
-    reading.open = { input, start: index };
-  } else if (frame.type === "up" || frame.type === "touchEnd") {
+    reading.open = openPress(inputAt(frame), index, null);
+  } else if (frame.type === "up") {
     if (reading.open === null)
       reading.faults.push(`press released twice at ${index}`);
-    else
-      reading.units.push({
-        input: reading.open.input,
-        identity: reading.open.input,
-        start: reading.open.start,
-        end: index,
-      });
-    reading.open = null;
-  }
+    closePress(reading, index);
+  } else if (frame.type.startsWith("touch")) readTouch(reading, frame, index);
 }
 
 function readKey(
@@ -3371,6 +3518,7 @@ function readKey(
         identity: identityOfCode(frame.code, input),
         start: index,
         end: index,
+        focuses: false,
       });
   } else if (frame.type === "char") {
     if (chars === undefined)
@@ -3398,6 +3546,7 @@ function readEdit(
       identity: `letter:${frame.text}`,
       start: index,
       end: index,
+      focuses: false,
     });
   else if (frame.deleteBefore > 0)
     reading.units.push({
@@ -3405,6 +3554,7 @@ function readEdit(
       identity: "backspace",
       start: index,
       end: index,
+      focuses: false,
     });
 }
 
@@ -3441,6 +3591,7 @@ function parseWire(wire: readonly BrowserScreencastClientFrame[]): ParsedWire {
         identity: `letter:${frame.text}`,
         start: index,
         end: index,
+        focuses: false,
       });
   }
   if (reading.open !== null) reading.faults.push("a press never released");
@@ -3521,7 +3672,7 @@ function runSchedule(
         if (character !== undefined) blockedCharacters.push(character);
       }
       const unsent = unsentPresses(world);
-      if (unsent.length > 0) {
+      if (unsent.length > 0 && world.kind.movesFocus) {
         const press = world.pressesMade[unsent[0]];
         typedWhileUnsent.push({
           press,
@@ -3532,16 +3683,17 @@ function runSchedule(
           wireAt: wireOf(world).length,
         });
       }
-      const live = world.pressesMade
-        .map((_, index) => index)
-        .filter((index) => !world.pressesLost.has(index));
+      const live = livePresses(world);
       for (const sentIndex of live.slice(0, pressesSentOf(world)))
         typedAfterSent.add(world.pressesMade[sentIndex]);
     }
     if (isPress(input)) {
       world.pressesMade.push(input);
       // Input made while access is `none` never reaches the page.
-      if (world.accessNone) world.pressesLost.add(world.pressesMade.length - 1);
+      if (world.accessNone)
+        (world.kind.movesFocus ? world.pressesLost : world.pressesDropped).add(
+          world.pressesMade.length - 1,
+        );
     }
     SCHEDULE_ACTIONS[event](world);
   }
@@ -3571,7 +3723,7 @@ const FRESH_TAP = { clientX: 700, clientY: 300 } as const;
  */
 function expectFreshTapGoes(world: ScheduleWorld): void {
   const before = world.mounted.sent.length;
-  world.press(world.mounted, FRESH_TAP);
+  world.kind.tap(world.mounted, FRESH_TAP);
   settle(world);
   const after = world.mounted.sent.slice(before);
   expect(
@@ -3616,7 +3768,10 @@ function expectOneOrder(order: readonly NamedEvent[], run: ScheduleRun): void {
       : [],
   );
   expect(
-    droppedPresses.filter((index) => !world.pressesLost.has(index)),
+    droppedPresses.filter(
+      (index) =>
+        !world.pressesLost.has(index) && !world.pressesDropped.has(index),
+    ),
   ).toEqual([]);
   const droppedText = dropped.filter(
     (input) =>
@@ -3823,9 +3978,18 @@ function scheduleRows(): ScheduleRow[] {
   });
   // A declined resume differs from an honoured one only in the refusal it
   // adds to A's first sample, which matters where typing waits for that sample.
+  // Without a letter it matters only to a Backspace, or a Tab made before B.
+  const tabBeforeB = (order: readonly NamedEvent[]): boolean => {
+    const tab = order.indexOf("nontext");
+    return tab >= 0 && tab < order.indexOf("pressB");
+  };
+  const declinedMatters = (order: readonly NamedEvent[]): boolean =>
+    order.includes("letter") ||
+    order.includes("backspace") ||
+    tabBeforeB(order);
   const answersFor = (order: readonly NamedEvent[]): readonly HostAnswer[] => {
     if (!order.includes("reconnect")) return answers.slice(0, 1);
-    return order.includes("letter") ? answers : ["honoured", "revoked"];
+    return declinedMatters(order) ? answers : ["honoured", "revoked"];
   };
   const generic = orderRows(scheduleOrders()).flatMap(({ name, order }) =>
     answersFor(order).map((answer) => row(translated, answer, name, order)),
@@ -3839,12 +4003,13 @@ function scheduleRows(): ScheduleRow[] {
     ...orderRows(lossOrders("letterX")),
     ...orderRows(lossOrders("imeLetterX")),
   ];
-  const withLoss = PRESS_KINDS.flatMap((kind) =>
+  const heldKinds = [...PRESS_KINDS, ...INERT_NATIVE_KINDS];
+  const withLoss = heldKinds.flatMap((kind) =>
     loss.flatMap(({ name, order }) =>
       answers.map((answer) => row(kind, answer, name, order)),
     ),
   );
-  const withUrl = PRESS_KINDS.flatMap((kind) => [
+  const withUrl = heldKinds.flatMap((kind) => [
     ...orderRows(urlOrders()).map(({ name, order }) =>
       row(kind, "honoured", name, order),
     ),
@@ -3855,9 +4020,66 @@ function scheduleRows(): ScheduleRow[] {
   return [...generic, ...withAccess, ...withLoss, ...withUrl];
 }
 
+/**
+ * A contact that could not tap costs the person no typing: every letter made
+ * once the claim it was held for has ended (a URL update) and, after a lost
+ * stream, resumed reaches the page.
+ */
+function expectNoTypingLostToInertContact(
+  order: readonly NamedEvent[],
+  world: ScheduleWorld,
+): void {
+  const claimEnd = order.includes("streamLoss")
+    ? order.indexOf("grant")
+    : order.indexOf("urlUpdate");
+  const owed = order.slice(claimEnd + 1).flatMap((event) => {
+    const character = LETTER_CHARACTER[event];
+    return character === undefined ? [] : [`letter:${character}`];
+  });
+  const reached = parseWire(wireOf(world)).units.map((unit) => unit.identity);
+  for (const identity of owed) expect(reached).toContain(identity);
+}
+
+describe("a Backspace made after a reconnect, before B, with no letter typed", () => {
+  const ORDER: readonly NamedEvent[] = [
+    "reconnect",
+    "backspace",
+    "pressB",
+    "grant",
+  ];
+  const [translated] = PRESS_KINDS;
+  const unitsOf = (world: ScheduleWorld): string[] =>
+    parseWire(wireOf(world)).units.map((unit) => unit.identity);
+
+  it("goes before B when the host honours the resume", () => {
+    const { world } = runSchedule(translated, "honoured", ORDER);
+    expect(unitsOf(world)).toEqual(["backspace", "pressB"]);
+    expect(timesTold(world.mounted.fieldConflicts)).toBe(0);
+  });
+
+  it("is dropped, and told once, when the host declines the resume, while B is sent", () => {
+    const { world } = runSchedule(translated, "declined", ORDER);
+    expect(unitsOf(world)).toEqual(["pressB"]);
+    expect(timesTold(world.mounted.fieldConflicts)).toBe(1);
+  });
+});
+
 describe("the page receives what the person did, in the order they did it", () => {
-  it.each(scheduleRows())("$name", ({ kind, answer, order }) => {
+  const rows = scheduleRows();
+  it.each(
+    rows.filter(({ kind, answer }) => kind.movesFocus || answer !== "honoured"),
+  )("$name", ({ kind, answer, order }) => {
     expectOneOrder(order, runSchedule(kind, answer, order));
+  });
+
+  it.each(
+    rows.filter(
+      ({ kind, answer }) => !kind.movesFocus && answer === "honoured",
+    ),
+  )("$name: the contact costs no typing", ({ kind, answer, order }) => {
+    const run = runSchedule(kind, answer, order);
+    expectNoTypingLostToInertContact(order, run.world);
+    expectOneOrder(order, run);
   });
 });
 
@@ -3876,8 +4098,7 @@ function pageFrames(sent: readonly BrowserScreencastClientFrame[]): string[] {
 
 /** What the page receives for one press of each kind. */
 function pressMarks(kind: PressKind): string[] {
-  if (kind.name === "a native touch start")
-    return ["pointer touchStart", "pointer touchEnd"];
+  if (kind.native) return ["pointer touchStart", "pointer touchEnd"];
   if (kind.name === "a settled focus tap")
     return ["pointer down", "pointer up", "pointer down", "pointer up"];
   return ["pointer down", "pointer up"];
@@ -3885,8 +4106,7 @@ function pressMarks(kind: PressKind): string[] {
 
 /** What the page receives for a press after the first one. */
 function singlePressMarks(kind: PressKind): string[] {
-  if (kind.name === "a native touch start")
-    return ["pointer touchStart", "pointer touchEnd"];
+  if (kind.native) return ["pointer touchStart", "pointer touchEnd"];
   return ["pointer down", "pointer up"];
 }
 
@@ -4100,7 +4320,7 @@ const freshFrame = ({ mounted }: ScheduleWorld): void => {
 /** The presses that reached the wire, named by where they landed. */
 function pointersOf(world: ScheduleWorld): string[] {
   return parseWire(wireOf(world)).units.flatMap((unit) =>
-    isPress(unit.input) ? [unit.input.slice(-1)] : [],
+    isPress(unit.input) && unit.focuses ? [unit.input.slice(-1)] : [],
   );
 }
 const beginWordWith =
@@ -4836,6 +5056,187 @@ describe("a same-document URL update with a native tap held", () => {
   );
 });
 
+const SECOND_NATIVE_FINGER = {
+  ...NATIVE_FINGER,
+  pointerId: 10,
+  isPrimary: false,
+  clientX: TAP.clientX + 60,
+} as const;
+const FAR = { clientX: TAP.clientX + 40, clientY: TAP.clientY } as const;
+const secondNativeFingerDown: WorldStep = ({ mounted }) => {
+  fireEvent.pointerDown(mounted.overlay, {
+    ...SECOND_NATIVE_FINGER,
+    buttons: 1,
+  });
+};
+const secondNativeFingerUp: WorldStep = ({ mounted }) => {
+  fireEvent.pointerUp(mounted.overlay, { ...SECOND_NATIVE_FINGER, buttons: 0 });
+};
+const nativeFingerMovesFar: WorldStep = ({ mounted }) => {
+  fireEvent.pointerMove(mounted.overlay, {
+    ...NATIVE_FINGER,
+    ...FAR,
+    buttons: 1,
+  });
+};
+const nativeFingerUpFar: WorldStep = ({ mounted }) => {
+  fireEvent.pointerUp(mounted.overlay, {
+    ...NATIVE_FINGER,
+    ...FAR,
+    buttons: 0,
+  });
+};
+const nativeFingerCancelled: WorldStep = ({ mounted }) => {
+  fireEvent.pointerCancel(mounted.overlay, NATIVE_FINGER);
+};
+
+/** A native contact that is no press: it cannot move the page's focus. */
+const INERT_CONTACTS: ReadonlyArray<{
+  readonly name: string;
+  readonly steps: readonly WorldStep[];
+  /** The contact's frames when nothing drops them, by type. */
+  readonly pointers: readonly string[];
+}> = [
+  {
+    name: "a touch the platform cancels",
+    steps: [nativeFingerDown, nativeFingerCancelled],
+    pointers: ["touchStart", "touchCancel"],
+  },
+  {
+    name: "a swipe that lifts",
+    steps: [nativeFingerDown, nativeFingerMovesFar, nativeFingerUpFar],
+    pointers: ["touchStart", "touchMove", "touchEnd"],
+  },
+  {
+    name: "a swipe whose travel past the slop comes only at the lift",
+    steps: [nativeFingerDown, nativeFingerUpFar],
+    pointers: ["touchStart", "touchMove", "touchEnd"],
+  },
+  {
+    name: "a completed two-finger pinch",
+    steps: [
+      nativeFingerDown,
+      secondNativeFingerDown,
+      nativeFingerUp,
+      secondNativeFingerUp,
+    ],
+    pointers: ["touchStart", "touchStart", "touchEnd", "touchEnd"],
+  },
+];
+
+describe("a same-document URL update with a native contact that is no press held", () => {
+  const [, nativeTouch] = PRESS_KINDS;
+  const KEYS = [
+    {
+      how: "a soft-keyboard insertion",
+      type: (letter: string): WorldStep => softInsertion(letter),
+    },
+    {
+      how: "a hardware key",
+      type: (letter: string): WorldStep =>
+        hardLetter(letter, `Key${letter.toUpperCase()}`),
+    },
+  ] as const;
+  /** The letters that reached the page in order, whether sent as keys or as edits. */
+  const lettersOf = (world: ScheduleWorld): string[] =>
+    parseWire(wireOf(world)).units.flatMap((unit) =>
+      unit.input === "letter" ? [unit.identity] : [],
+    );
+  const LETTERS = ["letter:x", "letter:y", "letter:k", "letter:j"];
+  /** Every read and edit on the wire is of field A. */
+  const onlyFieldA = (world: ScheduleWorld): void => {
+    expect(
+      wireOf(world).flatMap((frame) =>
+        frame.kind === "textRead" || frame.kind === "textEdit"
+          ? [frame.targetToken]
+          : [],
+      ),
+    ).not.toContain("field-2");
+  };
+
+  describe.each(INERT_CONTACTS)("$name", ({ steps, pointers }) => {
+    it.each(KEYS)(
+      "$how: y goes once, k and j go as A's edits in order, the contact reaches no page and nothing is told",
+      ({ type }) => {
+        const world = playWorld(nativeTouch, "honoured", [
+          urlUpdate(SEARCH_URL),
+          hardLetter("x", "KeyX"),
+          hardLetter("y", "KeyY"),
+          ...steps,
+          urlUpdate(SEARCH_URL_UPDATED),
+          "answer",
+          acknowledgedEdits,
+          type("k"),
+          settle,
+          type("j"),
+          settle,
+        ]);
+        expect(lettersOf(world)).toEqual(LETTERS);
+        onlyFieldA(world);
+        expect(pressFramesOf(world)).toEqual([]);
+        expect(timesTold(world.mounted.fieldConflicts)).toBe(0);
+        runSteps(world, ["pressC", settle]);
+        expect(pointersOf(world)).toEqual(["C"]);
+      },
+    );
+
+    it.each(KEYS)(
+      "$how: with no URL update the contact goes, then k and j go as A's edits in order",
+      ({ type }) => {
+        const world = playWorld(nativeTouch, "honoured", [
+          urlUpdate(SEARCH_URL),
+          hardLetter("x", "KeyX"),
+          hardLetter("y", "KeyY"),
+          ...steps,
+          "answer",
+          acknowledgedEdits,
+          type("k"),
+          settle,
+          type("j"),
+          settle,
+        ]);
+        expect(lettersOf(world)).toEqual(LETTERS);
+        onlyFieldA(world);
+        expect(
+          pressFramesOf(world).flatMap((frame) =>
+            frame.kind === "pointer" ? [frame.type] : [],
+          ),
+        ).toEqual(pointers);
+        expect(timesTold(world.mounted.fieldConflicts)).toBe(0);
+      },
+    );
+  });
+
+  describe("a pinch still in progress at the update", () => {
+    it.each(KEYS)(
+      "$how: both fingers down, no loss, k and j go as A's edits in order, and lifting them sends nothing",
+      ({ type }) => {
+        const world = playWorld(nativeTouch, "honoured", [
+          urlUpdate(SEARCH_URL),
+          hardLetter("x", "KeyX"),
+          hardLetter("y", "KeyY"),
+          nativeFingerDown,
+          secondNativeFingerDown,
+          urlUpdate(SEARCH_URL_UPDATED),
+          "answer",
+          acknowledgedEdits,
+          type("k"),
+          settle,
+          type("j"),
+          settle,
+          nativeFingerUp,
+          secondNativeFingerUp,
+          settle,
+        ]);
+        expect(lettersOf(world)).toEqual(LETTERS);
+        onlyFieldA(world);
+        expect(pressFramesOf(world)).toEqual([]);
+        expect(timesTold(world.mounted.fieldConflicts)).toBe(0);
+      },
+    );
+  });
+});
+
 const touchFinger = (pointerId: number) =>
   ({
     pointerId,
@@ -4978,6 +5379,41 @@ const DROPPED_PRESSES: readonly DroppedPress[] = [
     olderHost: false,
     heldBehindTyping: true,
   },
+  {
+    name: "a press lost first, then a cancelled native contact dropped at the update",
+    kind: NATIVE_KIND,
+    steps: [
+      ({ mounted }) => {
+        mounted.controller.retirePresentedFrame();
+      },
+      nativeFingerDown,
+      nativeFingerUp,
+      freshFrame,
+      nativeFingerDown,
+      nativeFingerCancelled,
+      urlUpdate(SEARCH_URL_UPDATED),
+    ],
+    freshPress: ["pressC", settle],
+    pointersAfter: ["C"],
+    olderHost: false,
+    heldBehindTyping: true,
+  },
+  {
+    name: "a second press on a held button lost first, then a swipe dropped at the update",
+    kind: NATIVE_KIND,
+    steps: [
+      mouseDown,
+      secondMouseDown,
+      nativeFingerDown,
+      nativeFingerMovesFar,
+      nativeFingerUpFar,
+      urlUpdate(SEARCH_URL_UPDATED),
+    ],
+    freshPress: [mouseUp, "pressC", settle],
+    pointersAfter: ["B", "C"],
+    olderHost: false,
+    heldBehindTyping: true,
+  },
 ];
 
 describe("after a press is dropped, typing is refused until a fresh press reaches the page", () => {
@@ -5068,6 +5504,28 @@ describe("input that is not a dropped press keeps typing admitted", () => {
         },
       ],
       pointers: [],
+    },
+    {
+      name: "a native finger that travelled past the slop when the pointers are abandoned",
+      kind: NATIVE_KIND,
+      steps: [
+        hardLetter("x", "KeyX"),
+        nativeFingerDown,
+        nativeFingerMovesFar,
+        ...claimEnds["pointers abandoned"],
+      ],
+      pointers: ["touchStart", "touchMove", "touchCancel"],
+    },
+    {
+      name: "a second finger down when the pointers are abandoned",
+      kind: NATIVE_KIND,
+      steps: [
+        hardLetter("x", "KeyX"),
+        nativeFingerDown,
+        secondNativeFingerDown,
+        ...claimEnds["pointers abandoned"],
+      ],
+      pointers: ["touchStart", "touchStart", "touchCancel"],
     },
     {
       name: "a native touchcancel",

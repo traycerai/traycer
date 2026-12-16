@@ -654,6 +654,29 @@ type PendingTextFocusTap = {
   } | null;
 };
 
+/**
+ * One native touch gesture, from its first finger down until it ends. Its
+ * held frames carry it, so input held for the grant judges the gesture as a
+ * whole (`nativeContactIsPress`).
+ */
+interface NativeContact {
+  secondFinger: boolean;
+  /** A finger travelled past the tap slop. */
+  travelled: boolean;
+  /** Cancelled by the platform or here, or it left the painted frame. */
+  cancelled: boolean;
+}
+
+/**
+ * Whether a native contact did, or still could, act as a tap, which is what
+ * can move the page's focus: the one definition of a native press, for the
+ * live gesture and for input held for the grant alike. A second finger,
+ * travel past the slop or a cancel rules the tap out for good.
+ */
+function nativeContactIsPress(contact: NativeContact): boolean {
+  return !contact.secondFinger && !contact.travelled && !contact.cancelled;
+}
+
 /** The one finger a touch gesture is being translated from. */
 interface ActiveTouch {
   readonly pointerId: number;
@@ -784,7 +807,7 @@ type PendingInput =
     }
   | {
       readonly kind: "touch";
-      readonly contact: symbol;
+      readonly contact: NativeContact;
       readonly frame: ScreencastPointerInput;
     }
   | { readonly kind: "lostPress" }
@@ -1031,7 +1054,7 @@ export function createScreencastController(options: {
     number,
     {
       readonly capture: CapturedPointer | null;
-      readonly contact: symbol;
+      readonly contact: NativeContact;
       readonly downSurface: PressSurface;
       readonly startX: number;
       readonly startY: number;
@@ -1040,7 +1063,6 @@ export function createScreencastController(options: {
       lastX: number;
       lastY: number;
       lastFrame: ScreencastPointerInput;
-      mayFocus: boolean;
     }
   >();
   let focusPress: FocusPress | null = null;
@@ -3223,22 +3245,28 @@ export function createScreencastController(options: {
     }
   };
 
-  /** A held entry whose leaving unsent loses a press the person made. */
+  /**
+   * A held entry whose leaving unsent loses a press the person made. A
+   * native contact counts at its start, and only while it is a press as a
+   * whole.
+   */
   const startsPress = (entry: PendingInput): boolean =>
     entry.kind === "tap" ||
     entry.kind === "lostPress" ||
     (entry.kind === "pointer" && entry.frame.type === "down") ||
-    (entry.kind === "touch" && entry.frame.type === "touchStart");
+    (entry.kind === "touch" &&
+      entry.frame.type === "touchStart" &&
+      nativeContactIsPress(entry.contact));
 
   /**
    * The one way input held for the grant leaves it unsent: `drops` names what
    * leaves, and what stays keeps its order. A press among what leaves (a
-   * pointer down, a native touch start, a tap, or a loss already recorded) is
-   * lost. It stays as a `lostPress` in its place, which the replay notes in
-   * its turn (`noteLostPress`), so typing made before it still goes and
-   * typing made after it does not (`typingTargetLost`). With nothing else
-   * left to order it against, it closes new typing at once. A native contact
-   * whose start leaves is retired: its later frames go nowhere.
+   * pointer down, a native contact that could tap, a tap, or a loss already
+   * recorded) is lost. It stays as a `lostPress` in its place, which the
+   * replay notes in its turn (`noteLostPress`), so typing made before it still
+   * goes and typing made after it does not (`typingTargetLost`). With nothing
+   * else left to order it against, it closes new typing at once. A native
+   * contact whose start leaves is retired: its later frames go nowhere.
    */
   const dropHeldInput = (drops: (entry: PendingInput) => boolean): void => {
     const kept: PendingInput[] = [];
@@ -3295,9 +3323,9 @@ export function createScreencastController(options: {
    * made on, so they go as they were made and the host refuses them if that
    * page is gone; an older host would land some of them, so there only a tap
    * is kept, judged on its frame when it is replayed (`pressStillAimed`). A
-   * native touch is lost. A nav is a request about no page at all. A mirrored
-   * word stays in order with those requests until the host withdraws its
-   * target.
+   * native touch is dropped, a lost press only if it could tap. A nav is a
+   * request about no page at all. A mirrored word stays in order with those
+   * requests until the host withdraws its target.
    */
   const carryHeldInputAcrossNavigation = (): void => {
     const judged = readHostJudgesStalePress();
@@ -4675,7 +4703,7 @@ export function createScreencastController(options: {
   };
 
   const sendNativeTouch = (
-    contact: symbol,
+    contact: NativeContact,
     frame: ScreencastPointerInput,
   ): void => {
     // The arm grant can precede the field snapshot. Both fingers must
@@ -4694,6 +4722,7 @@ export function createScreencastController(options: {
   const cancelNativeTouch = (at: number): void => {
     const first = nativeTouches.values().next().value;
     if (first === undefined) return;
+    first.contact.cancelled = true;
     sendNativeTouch(first.contact, {
       ...first.lastFrame,
       type: "touchCancel",
@@ -4703,15 +4732,17 @@ export function createScreencastController(options: {
   };
 
   /**
-   * Ends, for the person, what they are still pressing. A finger down that
-   * has not scrolled, translated or native, is a press that never reaches
-   * the page (`noteLostPress`): its release, with nothing left to end,
-   * records nothing. A native contact gets its cancel.
+   * Ends, for the person, what they are still pressing. A translated finger
+   * down that has not scrolled, or a native contact that could still tap, is
+   * a press that never reaches the page (`noteLostPress`): its release, with
+   * nothing left to end, records nothing. A native contact gets its cancel.
    */
   const abandonTouches = (at: number): void => {
     if (
       (activeTouch !== null && !activeTouch.scrolling) ||
-      [...nativeTouches.values()].some((touch) => touch.mayFocus)
+      [...nativeTouches.values()].some((touch) =>
+        nativeContactIsPress(touch.contact),
+      )
     )
       noteLostPress();
     cancelNativeTouch(at);
@@ -4766,8 +4797,12 @@ export function createScreencastController(options: {
       return;
     }
     retiredTouches.delete(event.pointerId);
-    if (first !== undefined) first.mayFocus = false;
-    const contact = first?.contact ?? Symbol();
+    if (first !== undefined) first.contact.secondFinger = true;
+    const contact = first?.contact ?? {
+      secondFinger: false,
+      travelled: false,
+      cancelled: false,
+    };
     nativeTouches.set(event.pointerId, {
       capture: capturePointer(event),
       contact,
@@ -4782,7 +4817,6 @@ export function createScreencastController(options: {
       },
       imeFocus: composing ? commitCompositionForPress() : null,
       lastFrame: frame,
-      mayFocus: first === undefined,
     });
     armForGesture();
     sendNativeTouch(contact, frame);
@@ -4799,8 +4833,11 @@ export function createScreencastController(options: {
       settlePressWaiters();
       return;
     }
-    // Slop determines only whether to open the local keyboard.
-    touch.mayFocus &&= !travelExceedsSlop(touch, event.clientX, event.clientY);
+    touch.contact.travelled ||= travelExceedsSlop(
+      touch,
+      event.clientX,
+      event.clientY,
+    );
     touch.lastX = event.clientX;
     touch.lastY = event.clientY;
     touch.lastFrame = frame;
@@ -4826,14 +4863,18 @@ export function createScreencastController(options: {
         buttons: touch.lastFrame.buttons,
       });
     }
-    const focus =
-      touch.mayFocus && !travelExceedsSlop(touch, event.clientX, event.clientY)
-        ? focusTapFor(
-            touch.imeFocus ?? commitCompositionForPress(),
-            pressStillAimed(touch.downSurface),
-            touch.localFocus,
-          )
-        : {};
+    touch.contact.travelled ||= travelExceedsSlop(
+      touch,
+      event.clientX,
+      event.clientY,
+    );
+    const focus = nativeContactIsPress(touch.contact)
+      ? focusTapFor(
+          touch.imeFocus ?? commitCompositionForPress(),
+          pressStillAimed(touch.downSurface),
+          touch.localFocus,
+        )
+      : {};
     sendNativeTouch(touch.contact, { ...frame, ...focus });
     nativeTouches.delete(event.pointerId);
     releaseCapture(touch.capture);
