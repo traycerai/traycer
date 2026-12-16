@@ -1015,15 +1015,20 @@ function rowsPreservedOverStaleOwnProjection(
       current.draftId === stale.draftId
         ? current
         : remappedComposerRow(current, stale.draftId, stale.draftEditId);
-    if (stale.remappedFrom !== undefined) {
+    if (stale.authored !== undefined) {
       const raw = persistedState.drafts[key];
-      if (!isRemappedSnapshot(raw, stale.remappedFrom, stale.draftId)) {
+      const { submitted, remapped } = stale.authored;
+      if (!remapped || !isRemappedSnapshot(raw, submitted, stale.draftId)) {
         // A sibling can update metadata on the same document. Accept the
         // update without replaying a stripped document over a live paste.
+        const stripped = persistedDraftRow(current).content;
         if (
-          !jsonValuesEqual(incoming.content, persistedDraftRow(current).content)
+          !remapped &&
+          current[pendingComposerStamp] === undefined &&
+          stripped === current.content
         )
           continue;
+        if (!jsonValuesEqual(incoming.content, stripped)) continue;
         retained = {
           ...incoming,
           content: current.content,

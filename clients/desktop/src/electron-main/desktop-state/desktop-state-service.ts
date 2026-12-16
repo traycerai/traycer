@@ -5129,6 +5129,38 @@ interface PendingComposerWrite {
   readonly row: string;
 }
 
+// Apply just the additions and removals this editor observed. A union
+// would resurrect a sibling's removal from an older local copy.
+function pendingAnnotations(
+  base: unknown,
+  live: unknown,
+  submitted: unknown,
+): unknown {
+  if (!Array.isArray(base) || !Array.isArray(live) || !Array.isArray(submitted))
+    return live;
+  const id = (value: unknown) =>
+    typeof value === "object" &&
+    value !== null &&
+    "annotationId" in value &&
+    typeof value.annotationId === "string"
+      ? value.annotationId
+      : null;
+  const before = new Set(base.map(id));
+  const after = new Set(submitted.map(id));
+  const seen = new Set(live.map(id));
+  const result: unknown[] = live.filter(
+    (record: unknown) => !before.has(id(record)) || after.has(id(record)),
+  );
+  for (const record of submitted) {
+    const key = id(record);
+    if (key !== null && !before.has(key) && !seen.has(key)) {
+      seen.add(key);
+      result.push(record);
+    }
+  }
+  return result;
+}
+
 // A missing authorship reply leaves two possible stamps. The slot alone
 // decides which write stands. Never persist the hint or let a provisional
 // ID replace an edit or quote that arrived in the meantime.
@@ -5171,6 +5203,8 @@ function resolvePendingComposerWrite(
   const merged: Record<string, unknown> = { ...current };
   for (const [key, value] of Object.entries(moved)) {
     if (jsonValuesEqual(current[key], original[key])) merged[key] = value;
+    else if (key === "browserAnnotations")
+      merged[key] = pendingAnnotations(original[key], current[key], value);
   }
   if (
     typeof current.revision === "number" &&

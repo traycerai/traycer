@@ -31,7 +31,10 @@ export interface DraftProjectionIdentity {
 export interface StaleOwnDraftProjection {
   readonly draftId: string;
   readonly draftEditId: string | undefined;
-  readonly remappedFrom?: string;
+  readonly authored?: {
+    readonly submitted: string;
+    readonly remapped: boolean;
+  };
 }
 
 const lastEdits = new Map<string, LatestEdit>();
@@ -58,16 +61,15 @@ function holdsInput(
   );
 }
 
-// A remap strips pending image nodes for persistence. Accept the new
-// identity without replacing the live editor with its own stripped copy.
-function isOwnComposerRemap(
+// Only match the edit this window actually authored. A saved row omits
+// pending image nodes whether main changed the identity or kept it.
+function isOwnComposerSnapshot(
   current: DraftProjectionIdentity,
   projected: DraftProjectionIdentity,
   latest: LatestEdit,
 ): boolean {
   return (
     latest.edit.address.kind === "chat-composer" &&
-    projected.draftId !== latest.edit.draftId &&
     (holdsInput(current, latest) ||
       (current.draftId === projected.draftId &&
         current.draftEditId === projected.draftEditId)) &&
@@ -100,11 +102,14 @@ export function staleOwnDraftProjection(
     return null;
   const targetDraftId = latest.admittedId ?? latest.edit.draftId;
   const latestEditId = authoredDraftEditId(latest.edit);
-  if (isOwnComposerRemap(current, projected, latest))
+  if (isOwnComposerSnapshot(current, projected, latest))
     return {
       draftId: projected.draftId,
       draftEditId: latestEditId,
-      remappedFrom: latest.edit.row,
+      authored: {
+        submitted: latest.edit.row,
+        remapped: projected.draftId !== latest.edit.draftId,
+      },
     };
   if (projected.draftId !== targetDraftId) return null;
   const currentHoldsLatest =
@@ -189,7 +194,7 @@ export function authorComposerSnapshot(
       draftId: edit.draftId,
       draftEditId: null,
       remapped: false,
-      pendingEditId: undefined,
+      pendingEditId: editId,
       maySchedule: false,
     };
   // Follow the confirmed slot now. A paste can finish hashing before the

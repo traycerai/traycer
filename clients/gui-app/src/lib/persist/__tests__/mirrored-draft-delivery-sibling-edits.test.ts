@@ -47,81 +47,105 @@ it("publishes a live row again to a renderer opened while the retirement ledger 
   );
 });
 
-it("lets a sibling send the admitted original while keeping an unseen edit of its replica", async () => {
-  const { main, ledger, renderer: editing } = await start();
-  const store = editing.composer;
-  store.setAuthoredComposerSnapshot(address, target.hostId, MESSAGE_CONTENT, {
-    from: 1,
-    to: 1,
-  });
-  const { draftId, generation } = store.readComposerDraftSnapshot(address);
-  if (draftId === null) throw new Error("expected shared ID");
-  store.composerDraftRememberSynced(draftId, 1, generation, target.hostId);
-  await main.flush();
+it.each(["text", "paste"])(
+  "lets a sibling send the original while keeping an unseen replica edit (%s)",
+  async (kind) => {
+    const { main, ledger, renderer: editing } = await start();
+    const store = editing.composer;
+    store.setAuthoredComposerSnapshot(address, target.hostId, MESSAGE_CONTENT, {
+      from: 1,
+      to: 1,
+    });
+    const { draftId, generation } = store.readComposerDraftSnapshot(address);
+    if (draftId === null) throw new Error("expected shared ID");
+    store.composerDraftRememberSynced(draftId, 1, generation, target.hostId);
+    await main.flush();
 
-  const release = parkComposerProjection(main, "w2");
-  const sending = await openRenderer(main, ledger, "w2");
-  expect(
-    store.applyComposerHostDocument({
-      ...mirroredDraft({
-        draftId,
-        kind: "chat-composer",
-        chatId: address.chatId,
-        content: MESSAGE_CONTENT,
+    const release = parkComposerProjection(main, "w2");
+    const sending = await openRenderer(main, ledger, "w2");
+    expect(
+      store.applyComposerHostDocument({
+        ...mirroredDraft({
+          draftId,
+          kind: "chat-composer",
+          chatId: address.chatId,
+          content: MESSAGE_CONTENT,
+        }),
+        origin: "replica",
+        ownerHostId: "other-host",
+        adoption: { state: "adopted", hostId: "other-host" },
       }),
-      origin: "replica",
-      ownerHostId: "other-host",
-      adoption: { state: "adopted", hostId: "other-host" },
-    }),
-  ).toBe(true);
-  expect(store.readComposerDraftSnapshot(address).origin).toBe("replica");
-  store.setAuthoredComposerSnapshot(address, target.hostId, editedContent, {
-    from: 1,
-    to: 1,
-  });
-  // The slot used to order sibling sends and the fork's mirrored
-  // delivery are distinct until the edit is projected back.
-  const fork = store.readComposerDraftSnapshot(address);
-  expect(fork.draftId).not.toBe(draftId);
-  expect(fork.supersedes).toBe(draftId);
-  expect(
-    editing.mirror.captureComposerDraftDeliveries(address, target.hostId)
-      .draftDeliveries,
-  ).toMatchObject([
-    { draftId: fork.draftId, source: { draftId } },
-    { draftId, target: { retract: true } },
-  ]);
-  await main.flush();
-  expect(sending.composer.readComposerDraftSnapshot(address)).toMatchObject({
-    draftId,
-    content: MESSAGE_CONTENT,
-  });
-  const messageId = dispatchCaptured(sending);
-  expect(sending.session.sent.some((action) => action.kind === "send")).toBe(
-    true,
-  );
-  release();
-  sending.session.callbacks().onMessageDeliveryChanged({
-    ...base,
-    kind: "messageDeliveryChanged",
-    delivery: {
-      messageId,
-      revision: 1,
-      state: {
-        phase: "started",
-        turnId: "turn",
-        assistantMessageId: "assistant-message",
+    ).toBe(true);
+    expect(store.readComposerDraftSnapshot(address).origin).toBe("replica");
+    const image = (attrs: Record<string, string>): JsonContent => ({
+      type: "doc",
+      content: [
+        { type: "paragraph", content: [{ type: "imageAttachment", attrs }] },
+      ],
+    });
+    const finalContent =
+      kind === "paste" ? image({ hash: "a".repeat(64) }) : editedContent;
+    store.setAuthoredComposerSnapshot(
+      address,
+      target.hostId,
+      kind === "paste" ? image({ b64content: "pending" }) : editedContent,
+      {
+        from: 1,
+        to: 1,
       },
-      worktreeIntent: null,
-    },
-  });
-  await main.flush();
-  expect(ledger.store.retiredState(draftId)).toBe("retired");
-  const reopened = await openRenderer(main, ledger, "w3");
-  const replacement = reopened.composer.readComposerDraftSnapshot(address);
-  expect(replacement.draftId).not.toBe(draftId);
-  expect(replacement.content).toEqual(editedContent);
-});
+    );
+    // The slot used to order sibling sends and the fork's mirrored
+    // delivery are distinct until the edit is projected back.
+    const fork = store.readComposerDraftSnapshot(address);
+    expect(fork.draftId).not.toBe(draftId);
+    expect(fork.supersedes).toBe(draftId);
+    expect(
+      editing.mirror.captureComposerDraftDeliveries(address, target.hostId)
+        .draftDeliveries,
+    ).toMatchObject([
+      { draftId: fork.draftId, source: { draftId } },
+      { draftId, target: { retract: true } },
+    ]);
+    if (kind === "paste")
+      store.useComposerDraftStore
+        .getState()
+        .setSnapshot(address, finalContent, { from: 1, to: 1 });
+    await main.flush();
+    const observer = await openRenderer(main, ledger, "w4");
+    expect(
+      observer.composer.readComposerDraftSnapshot(address).content,
+    ).toEqual(finalContent);
+    expect(sending.composer.readComposerDraftSnapshot(address)).toMatchObject({
+      draftId,
+      content: MESSAGE_CONTENT,
+    });
+    const messageId = dispatchCaptured(sending);
+    expect(sending.session.sent.some((action) => action.kind === "send")).toBe(
+      true,
+    );
+    release();
+    sending.session.callbacks().onMessageDeliveryChanged({
+      ...base,
+      kind: "messageDeliveryChanged",
+      delivery: {
+        messageId,
+        revision: 1,
+        state: {
+          phase: "started",
+          turnId: "turn",
+          assistantMessageId: "assistant-message",
+        },
+        worktreeIntent: null,
+      },
+    });
+    await main.flush();
+    expect(ledger.store.retiredState(draftId)).toBe("retired");
+    const reopened = await openRenderer(main, ledger, "w3");
+    const replacement = reopened.composer.readComposerDraftSnapshot(address);
+    expect(replacement.draftId).not.toBe(draftId);
+    expect(replacement.content).toEqual(finalContent);
+  },
+);
 
 it.each(["caret movement", "authored edit", "paste with a lost reply"])(
   "requires authorship before a late %s creates a successor",

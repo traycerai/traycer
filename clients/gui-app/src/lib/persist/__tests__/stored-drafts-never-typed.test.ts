@@ -652,50 +652,63 @@ it.each([true, false])(
   },
 );
 
-it("retains an unseen browser annotation when the remapped editor moves its caret", async () => {
-  const { main, editor, ledger, release } = await holdFirstRemap(
-    typedDocument("typed"),
-    false,
-    true,
-  );
-  const { composer } = await harness.openRenderer(main, ledger, "w3");
-  const { payload } = createStubBrowserAnnotationPayloadFor({
-    annotationId: "recovered-browser-annotation",
-    tabId: "browser-tab",
-    sessionId: "browser-session",
-    comment: "Check the marked region",
-  });
-  composer.useComposerDraftStore.getState().addBrowserAnnotation(address, {
-    ...payload,
-    kind: "browser-annotation",
-    source: {
-      kind: "browser",
-      tabId: payload.tabId,
-      sessionId: payload.sessionId,
-      origin: payload.origin,
-      pageUrl: payload.pageUrl,
-      pageTitle: payload.pageTitle,
-    },
-    imageHash: "a".repeat(64),
-    imageFileName: "annotation.png",
-  });
-  const { browserAnnotations, revision } =
-    composer.readComposerDraftSnapshot(address);
-  expect(browserAnnotations).toHaveLength(1);
-  await main.flush();
-  editor.composer.useComposerDraftStore
-    .getState()
-    .setSelection(address, { from: 1, to: 1 }, identity.hostId);
-  await main.flush();
-  await release();
-  const reopened = await harness.openRenderer(main, ledger, "w4");
-  for (const who of [editor, reopened]) {
-    expect(who.composer.readComposerDraftSnapshot(address)).toMatchObject({
-      browserAnnotations,
-      revision,
+it.each([true, false])(
+  "keeps the sibling annotation on a pending write (local annotation %s)",
+  async (addLocal) => {
+    const { main, editor, ledger, release } = await holdFirstRemap(
+      typedDocument("typed"),
+      false,
+      true,
+    );
+    const { composer } = await harness.openRenderer(main, ledger, "w3");
+    const { payload } = createStubBrowserAnnotationPayloadFor({
+      annotationId: "recovered-browser-annotation",
+      tabId: "browser-tab",
+      sessionId: "browser-session",
+      comment: "Check the marked region",
     });
-  }
-});
+    composer.useComposerDraftStore.getState().addBrowserAnnotation(address, {
+      ...payload,
+      kind: "browser-annotation",
+      source: {
+        kind: "browser",
+        tabId: payload.tabId,
+        sessionId: payload.sessionId,
+        origin: payload.origin,
+        pageUrl: payload.pageUrl,
+        pageTitle: payload.pageTitle,
+      },
+      imageHash: "a".repeat(64),
+      imageFileName: "annotation.png",
+    });
+    const { browserAnnotations, revision } =
+      composer.readComposerDraftSnapshot(address);
+    expect(browserAnnotations).toHaveLength(1);
+    await main.flush();
+    const local = {
+      ...browserAnnotations[0],
+      annotationId: "other-browser-annotation",
+    };
+    if (addLocal)
+      editor.composer.useComposerDraftStore
+        .getState()
+        .addBrowserAnnotation(address, local);
+    editor.composer.useComposerDraftStore
+      .getState()
+      .setSelection(address, { from: 1, to: 1 }, identity.hostId);
+    await main.flush();
+    await release();
+    const reopened = await harness.openRenderer(main, ledger, "w4");
+    for (const who of [editor, reopened]) {
+      expect(who.composer.readComposerDraftSnapshot(address)).toMatchObject({
+        browserAnnotations: addLocal
+          ? [...browserAnnotations, local]
+          : browserAnnotations,
+        revision: revision + (addLocal ? 1 : 0),
+      });
+    }
+  },
+);
 
 function imageDocument(attrs: Record<string, string>): JsonContent {
   return {
@@ -712,28 +725,43 @@ function imageDocument(attrs: Record<string, string>): JsonContent {
   };
 }
 
-it("keeps the live paste when a sibling titles the remapped draft", async () => {
-  const content = imageDocument({ b64content: "pending-image" });
-  const { main, editor, ledger, release } = await holdFirstRemap(
-    content,
-    false,
-    true,
-  );
-  const { resetEpoch } = editor.composer.readComposerDraftSnapshot(address);
-  const sibling = await harness.openRenderer(main, ledger, "w3");
-  sibling.composer.useComposerDraftStore
-    .getState()
-    .setComposerDraftTitles(address, "Chat", "Epic");
-  await main.flush();
-  await release();
-  expect(editor.composer.readComposerDraftSnapshot(address)).toMatchObject({
-    draftId: "successor",
-    chatTitle: "Chat",
-    content,
-    resetEpoch,
-    selection: { from: 2, to: 2 },
-  });
-});
+it.each([
+  [false, true],
+  [true, true],
+  [true, false],
+  [false, false],
+])(
+  "keeps the live paste when a sibling changes titles (lost %s, leased %s)",
+  async (lost, leased) => {
+    const content = imageDocument({ b64content: "pending-image" });
+    const { main, editor, ledger, release } = await holdFirstRemap(
+      content,
+      lost,
+      leased,
+    );
+    const { resetEpoch, draftId } =
+      editor.composer.readComposerDraftSnapshot(address);
+    const sibling = await harness.openRenderer(main, ledger, "w3");
+    sibling.composer.useComposerDraftStore
+      .getState()
+      .setComposerDraftTitles(address, "Chat", "Epic");
+    await main.flush();
+    await release();
+    sibling.composer.useComposerDraftStore
+      .getState()
+      .setComposerDraftTitles(address, "Chat", "Retitled");
+    await main.flush();
+    await editor.composer.useComposerDraftStore.persist.rehydrate();
+    expect(editor.composer.readComposerDraftSnapshot(address)).toMatchObject({
+      draftId: leased ? "successor" : draftId,
+      chatTitle: "Chat",
+      epicTitle: "Retitled",
+      content,
+      resetEpoch,
+      selection: { from: 2, to: 2 },
+    });
+  },
+);
 
 it.each([false, true])(
   "reopens an image hashed before the remap projection (lost reply %s)",
