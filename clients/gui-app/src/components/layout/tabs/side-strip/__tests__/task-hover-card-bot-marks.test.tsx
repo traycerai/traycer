@@ -374,6 +374,39 @@ describe("the bots the hover card lists past four", () => {
     expect(screen.getByText("1 more bot")).toBeTruthy();
   });
 
+  it("does not promote a fifth bot whose only state is a failed thread of its own", () => {
+    warmEpic(OPEN_TASK, [
+      ...Array.from({ length: 5 }, (_, index) =>
+        chatProjection(`bot-${String(index + 1)}`, {
+          title: `Bot ${String(index + 1)}`,
+          chatKind: "bot",
+          userId: OWNER,
+          hostId: SESSION_HOST,
+          createdAt: index + 1,
+          updatedAt: 1,
+        }),
+      ),
+      chatProjection("thread-5", {
+        title: "Thread 5",
+        chatKind: "thread",
+        threadOf: "bot-5",
+        userId: OWNER,
+        hostId: SESSION_HOST,
+        updatedAt: 1,
+      }),
+    ]);
+    reportActivity(["bot-4"], []);
+    failChats(["thread-5"]);
+    renderCard(OPEN_TASK);
+
+    expect(cardRows().map(nameOf)).toEqual([
+      "Bot 4",
+      "Bot 1",
+      "Bot 2",
+      "Bot 3",
+    ]);
+  });
+
   it("keeps the order bots came in among bots of one rank, and drops the later ones", () => {
     warmBots(6);
     reportActivity(["bot-2", "bot-4", "bot-5", "bot-6"], []);

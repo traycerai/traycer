@@ -10,6 +10,7 @@ import {
   taskAgentsOutsideBots,
   taskBotAgents,
   type TaskBotState,
+  type TaskBotSummary,
   type TaskChatRow,
   type TaskThreadSummary,
 } from "../task-bots-model";
@@ -80,15 +81,22 @@ function inputOf(chats: ReadonlyArray<TaskChatRow>, reads: Reads) {
   };
 }
 
-function stateOf(
+function summaryOf(
   chats: ReadonlyArray<TaskChatRow>,
   reads: Reads,
-): TaskBotState {
+): TaskBotSummary {
   const found = summarizeTaskBots(inputOf(chats, reads)).find(
     (summary) => summary.chat.id === "bot",
   );
   if (found === undefined) throw new Error("no bot");
-  return found.state;
+  return found;
+}
+
+function stateOf(
+  chats: ReadonlyArray<TaskChatRow>,
+  reads: Reads,
+): TaskBotState {
+  return summaryOf(chats, reads).state;
 }
 
 /** The marks of thread `id` of the bot. */
@@ -271,13 +279,15 @@ describe("a bot's activity, needs you and failed, each on its own", () => {
     expect(stateOf(chats, { failed: ["under"] }).failed).toBe(false);
   });
 
-  it("does not read Failed for a failed worker of an archived thread", () => {
+  it("does not read Failed for a failed worker of an archived thread, on the bot or in the task's Failed", () => {
     const chats = [
       BOT,
       thread("gone", { archivedAt: 5 }),
       chat("gone-worker", { chatKind: "agent", parentId: "gone" }),
     ];
-    expect(stateOf(chats, { failed: ["gone-worker"] }).failed).toBe(false);
+    const found = summaryOf(chats, { failed: ["gone-worker", "gone"] });
+    expect(found.state.failed).toBe(false);
+    expect(found.groupFailed).toBe(false);
   });
 
   it("reads each failure under the worker's own host", () => {
@@ -389,6 +399,9 @@ describe("a bot's state and the archive", () => {
       ownFailed: false,
       activeWorkers: 0,
     });
+    expect(summaryOf(chats, { turn: ["gone-worker"] }).groupActivity).toBe(
+      "idle",
+    );
   });
 
   it("still counts an archived worker and a worker under an archived worker, as before", () => {

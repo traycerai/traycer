@@ -23,6 +23,7 @@ import type {
   HostNotificationsIndicatorState,
   HostNotificationsIndicatorStateResponse,
 } from "@traycer/protocol/host/notifications/contracts";
+import { makePublishedChatTileRef } from "@/stores/epics/canvas/tile-schema/published-chat-tile";
 import { MobileOpenTabsMenu } from "@/components/epic-canvas/mobile/mobile-open-tabs-menu";
 import {
   chatProjection,
@@ -661,6 +662,77 @@ describe("an untitled thread nobody wrote in", () => {
       ).toHaveLength(0);
     },
   );
+
+  it("shows its failure and its first turn on its own tile, which no Bots row lists yet", async () => {
+    warmUntitledThread();
+    hostReportsFailure(HOST_A, THREAD_ID);
+    hostReportsActivity(HOST_A, [THREAD_ID], []);
+
+    renderMenu(openTaskWithTile(THREAD_ID, HOST_A));
+    const menu = await openMenu();
+    expect(drawnByTestId(menu, "side-tab-failed-chip")).toHaveLength(1);
+    expect(menu.textContent).toContain("Working");
+  });
+});
+
+describe("a teammate's published copy of a chat in the phone's open-tabs menu", () => {
+  const THREAD_ID = "c-shared-thread";
+  const VIEWER = "viewer-user";
+
+  function warmFailedThread(): void {
+    warmEpic(EPIC_ID, [
+      chatProjection(BOT_ID, {
+        title: "Deploy checker",
+        parentId: null,
+        chatKind: "bot",
+        hostId: HOST_A,
+        userId: VIEWER,
+        updatedAt: 1,
+      }),
+      chatProjection(THREAD_ID, {
+        title: "Why the deploy failed",
+        chatKind: "thread",
+        threadOf: BOT_ID,
+        hostId: HOST_A,
+        userId: VIEWER,
+        updatedAt: 2,
+      }),
+    ]);
+    hostReportsFailure(HOST_A, THREAD_ID);
+  }
+
+  function openPublishedCopy(ownerUserId: string): string {
+    const canvas = useEpicCanvasStore.getState();
+    const tabId = canvas.openEpicTab(EPIC_ID, "Task");
+    useEpicCanvasStore.getState().openTileInTab(
+      tabId,
+      makePublishedChatTileRef({
+        taskId: EPIC_ID,
+        chatId: THREAD_ID,
+        ownerUserId,
+        ownerHostId: HOST_A,
+        name: "Why the deploy failed",
+        hostId: HOST_A,
+      }),
+    );
+    return tabId;
+  }
+
+  it("takes no failure from the person's own chat of the same id, and their own tile does", async () => {
+    warmFailedThread();
+
+    renderMenu(openPublishedCopy("teammate-user"));
+    expect(
+      drawnByTestId(await openMenu(), "side-tab-failed-chip"),
+    ).toHaveLength(0);
+    cleanup();
+    resetCanvas();
+
+    renderMenu(openTaskWithTile(THREAD_ID, HOST_A));
+    expect(
+      drawnByTestId(await openMenu(), "side-tab-failed-chip"),
+    ).toHaveLength(1);
+  });
 });
 
 describe("the phone's open-tabs menu reads a worker's failure under its own host", () => {

@@ -30,7 +30,7 @@ import type { TeammateTaskBot } from "../teammate-task-chats";
 import { revealChatInTaskPanel } from "../task-panel-reveal";
 import { cloudChatRowKey } from "@/lib/chats/unified-chat-list";
 import type { CloudChatSummaryV13 } from "@traycer/protocol/host/epic/cloud-chat-kind";
-import { drawnByTestId } from "./bot-marks-queries";
+import { drawn, drawnByTestId } from "./bot-marks-queries";
 import {
   archived,
   bot,
@@ -218,6 +218,15 @@ function noWorkerIsDrawn(): void {
   expect(screen.queryByRole("tree", { hidden: true })).toBeNull();
   expect(headings()).not.toContain("Without a bot");
   expect(screen.queryByText(/^Worker w/)).toBeNull();
+}
+
+/** The row of thread `id` in the Bots panel. */
+function threadRow(id: string): HTMLElement {
+  const row = document.querySelector<HTMLElement>(
+    `[data-testid="task-panel-thread-row"][data-sidebar-node-id="${id}"]`,
+  );
+  if (row === null) throw new Error(`no row for thread ${id}`);
+  return row;
 }
 
 function failedChipsOn(row: HTMLElement): number {
@@ -883,9 +892,9 @@ describe("a bot's row reads what happens under it, with Show archived off and on
       if (archivedShown) setShowArchived(true);
     });
 
-    it("says Working, with no count, while a worker of a thread of the bot is in a turn", () => {
+    it("says Working, with no count, while a worker of the bot is in a turn", () => {
       mountBotsList(SEED);
-      setWorking(["w3"]);
+      setWorking(["w1"]);
 
       const row = botRow("botA");
       expect(within(row).getByTestId("bot-activity-word").textContent).toBe(
@@ -900,6 +909,17 @@ describe("a bot's row reads what happens under it, with Show archived off and on
       ).toMatch(/^Idle/);
     });
 
+    it("marks the thread's row, not the bot's, while a worker of the thread is in a turn", () => {
+      mountBotsList(SEED);
+      setWorking(["w3"]);
+
+      expect(
+        within(botRow("botA")).getByTestId("bot-activity-word").textContent,
+      ).toMatch(/^Idle/);
+      expect(drawn(botRow("botA"), ".working-dots")).toHaveLength(0);
+      expect(drawn(threadRow("th1"), ".working-dots")).toHaveLength(1);
+    });
+
     it("says Waiting while a worker only works in the background", () => {
       mountBotsList(SEED);
       setBackground(["w2x"]);
@@ -912,7 +932,7 @@ describe("a bot's row reads what happens under it, with Show archived off and on
       );
     });
 
-    it("says Failed beside Working for a failed thread of a bot that works", () => {
+    it("keeps a failed thread off the row of a bot that works, and shows it on the thread's row", () => {
       botsListState.unreadFailures = new Set(["th1"]);
       mountBotsList(SEED);
       setWorking(["w1"]);
@@ -921,12 +941,14 @@ describe("a bot's row reads what happens under it, with Show archived off and on
       expect(within(row).getByTestId("bot-activity-word").textContent).toBe(
         "Working",
       );
-      expect(failedChipsOn(row)).toBe(1);
+      expect(failedChipsOn(row)).toBe(0);
+      expect(
+        drawnByTestId(threadRow("th1"), "thread-failed-glyph"),
+      ).toHaveLength(1);
     });
 
     it.each([
       ["directly under the bot", "w1"],
-      ["under a thread of the bot", "w3"],
       ["under another worker", "w2x"],
     ])("says Failed on a bot's row for a failed worker %s", (_where, id) => {
       botsListState.unreadFailures = new Set([id]);
@@ -934,6 +956,16 @@ describe("a bot's row reads what happens under it, with Show archived off and on
 
       expect(failedChipsOn(botRow("botA"))).toBe(1);
       expect(failedChipsOn(botRow("botB"))).toBe(0);
+    });
+
+    it("says Failed on the thread's row, not the bot's, for a failed worker under the thread", () => {
+      botsListState.unreadFailures = new Set(["w3"]);
+      mountBotsList(SEED);
+
+      expect(failedChipsOn(botRow("botA"))).toBe(0);
+      expect(
+        drawnByTestId(threadRow("th1"), "thread-failed-glyph"),
+      ).toHaveLength(1);
     });
 
     it("says no Failed on a bot's row for an archived worker's failure", () => {

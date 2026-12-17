@@ -6,6 +6,7 @@ import { MobileTileLabel } from "@/components/epic-canvas/mobile/mobile-tile-lab
 import {
   tileChatHostId,
   tileChatId,
+  tileChatIdentity,
   type MobileEpicTile,
 } from "@/components/epic-canvas/mobile/mobile-tile-selection";
 import { useMobileEpicTiles } from "@/components/epic-canvas/mobile/use-mobile-epic-tiles";
@@ -20,14 +21,17 @@ import {
   BotNameBesideMarks,
   BotStateMarks,
 } from "@/components/task-bots/task-panel/bot-state-marks";
-import type {
-  TaskBotState,
-  TaskBotSummary,
-  TaskChatMarks,
-  TaskChatRow,
+import {
+  threadsOf,
+  type TaskBotState,
+  type TaskBotSummary,
+  type TaskChatMarks,
+  type TaskChatRow,
+  type TaskThreadSummary,
 } from "@/components/task-bots/task-panel/task-bots-model";
 import { TaskChatIndicatorScope } from "@/components/task-bots/task-panel/task-chat-indicator-scope";
 import {
+  useOpenTaskBotSummaries,
   useOpenTaskBots,
   useOpenTaskChatRows,
 } from "@/components/task-bots/task-panel/use-task-bots";
@@ -136,6 +140,9 @@ function OpenTabsListBody(props: {
   const { epicId, tabId } = props;
   const { tiles, currentInstanceId, selectTile } = useMobileEpicTiles(tabId);
   const bots = useOpenTaskBots(epicId);
+  // Every thread, written in or not: a thread's tile wears its state from its
+  // first turn, before its title lists it in the Bots panel.
+  const threads = threadsOf(useOpenTaskBotSummaries(epicId));
   // A bot's or a thread's chat, by tile; `null` for every other tile. A
   // tile is that chat only on the host that serves it: another host's chat
   // of the same id is another chat.
@@ -159,7 +166,16 @@ function OpenTabsListBody(props: {
     const chatId = taskChatIds[index];
     return chatId === null
       ? []
-      : [{ tile, chatId, hostId: tileChatHostId(tile.ref) }];
+      : [
+          {
+            tile,
+            shown: {
+              chatId,
+              hostId: tileChatHostId(tile.ref),
+              ownerUserId: tileChatIdentity(tile.ref)?.ownerUserId ?? null,
+            },
+          },
+        ];
   });
   const beside = tiles.filter((_, index) => taskChatIds[index] === null);
   const select = (value: string) => {
@@ -181,12 +197,12 @@ function OpenTabsListBody(props: {
             value={currentInstanceId ?? ""}
             onValueChange={select}
           >
-            {inTask.map(({ tile, chatId, hostId }) => (
+            {inTask.map(({ tile, shown }) => (
               <TaskTabRow
                 key={tile.instanceId}
                 epicId={epicId}
                 tile={tile}
-                state={tabState(bots, chatId, hostId)}
+                state={tabState({ bots, threads }, shown)}
                 onClose={close}
               />
             ))}
@@ -358,8 +374,8 @@ type TabState =
  * A bot's or a thread's state as a tile on `hostId` shows it: Failed only
  * for a failure filed under that host, of its own chat when it is served
  * there or of a worker under it served there, whatever it is doing. Read
- * from the same summary the panel reads. A chat whose host is not known adds
- * no failure to a tile whose host is.
+ * from the summaries the panel reads. A chat whose host is not known adds no
+ * failure to a tile whose host is.
  */
 function stateOnHost<State extends TaskChatMarks>(
   row: {
@@ -385,25 +401,49 @@ function servedBy(
   return chatHostId === null || chatHostId === tileHostId;
 }
 
+/**
+ * Whether a task chat owned by `chatUserId` is the chat a tile shows. A
+ * published copy names its owner, and a fork keeps its source's id, so a
+ * copy of another person's chat is not the viewer's chat of the same id; a
+ * live tile names none. An owner that is not known is not told apart.
+ */
+function ownedAsShown(
+  chatUserId: string | null,
+  tileOwnerUserId: string | null,
+): boolean {
+  return (
+    tileOwnerUserId === null ||
+    chatUserId === null ||
+    chatUserId === tileOwnerUserId
+  );
+}
+
+/** The state of the bot or thread a tile shows; `null` for neither. */
 function tabState(
-  bots: ReadonlyArray<TaskBotSummary>,
-  chatId: string,
-  hostId: string | null,
+  rows: {
+    readonly bots: ReadonlyArray<TaskBotSummary>;
+    /** Every thread of the task's bots, written in or not. */
+    readonly threads: ReadonlyArray<TaskThreadSummary>;
+  },
+  shown: {
+    readonly chatId: string;
+    readonly hostId: string | null;
+    readonly ownerUserId: string | null;
+  },
 ): TabState | null {
-  for (const bot of bots) {
-    if (bot.chat.id === chatId && servedBy(bot.chat.hostId, hostId)) {
-      return {
-        kind: "bot",
-        state: stateOnHost(bot, hostId),
-        bot: bot.chat,
-      };
-    }
-    const thread = bot.threads.find(
-      (entry) =>
-        entry.chat.id === chatId && servedBy(entry.chat.hostId, hostId),
-    );
-    if (thread === undefined) continue;
-    return { kind: "thread", state: stateOnHost(thread, hostId) };
+  const isShown = (chat: TaskChatRow): boolean =>
+    chat.id === shown.chatId &&
+    servedBy(chat.hostId, shown.hostId) &&
+    ownedAsShown(chat.userId, shown.ownerUserId);
+  const bot = rows.bots.find((entry) => isShown(entry.chat));
+  if (bot !== undefined) {
+    return {
+      kind: "bot",
+      state: stateOnHost(bot, shown.hostId),
+      bot: bot.chat,
+    };
   }
-  return null;
+  const thread = rows.threads.find((entry) => isShown(entry.chat));
+  if (thread === undefined) return null;
+  return { kind: "thread", state: stateOnHost(thread, shown.hostId) };
 }

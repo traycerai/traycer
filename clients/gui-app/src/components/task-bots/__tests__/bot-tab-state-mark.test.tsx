@@ -4,7 +4,12 @@ import { cleanup, render, screen, within } from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act } from "@testing-library/react";
 import type { StoreApi } from "zustand/vanilla";
-import { TabItemIcon } from "@/components/epic-canvas/canvas/tab-strip";
+import {
+  TabItemIcon,
+  TabStrip,
+} from "@/components/epic-canvas/canvas/tab-strip";
+import { TooltipProvider } from "@/components/ui/tooltip";
+import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
 import { TaskChatTabIcon } from "@/components/task-bots/task-chat-mark-icon";
 import { BotTabStatesScope } from "@/components/task-bots/bot-tab-states-scope";
 import {
@@ -81,6 +86,12 @@ vi.mock("@/hooks/agent/use-host-reachability", async (importOriginal) => {
   };
 });
 
+// A tab resolves its bound host's client for renames; these tests render
+// outside a <HostRuntimeProvider>.
+vi.mock("@/hooks/host/use-host-client-for-host-id", () => ({
+  useHostClientForHostId: () => null,
+}));
+
 vi.mock("@/hooks/notifications/use-fleet-notification-indicators", () => ({
   useFleetNotificationIndicators: (input: {
     readonly scopes: ReadonlyArray<{
@@ -146,6 +157,7 @@ beforeEach(() => {
 
 afterEach(() => {
   cleanup();
+  useEpicCanvasStore.setState(useEpicCanvasStore.getInitialState(), true);
   useAuthStore.setState({ profile: null });
   disposeAllChatSessions();
   coolAllEpics();
@@ -288,7 +300,13 @@ function renderWithReader(
   );
 }
 
-/** A task of `chats` whose canvas strip draws a tab for each of `tileIds`, under the real reader. */
+const VIEW_TAB_ID = "bot-tab-state-view-tab";
+const GROUP_ID = "bot-tab-state-group";
+
+/**
+ * A task of `chats` whose real canvas tab strip draws a tab for each of
+ * `tileIds`, under the real reader the task canvas mounts around its strips.
+ */
 function renderTaskTabs(
   chats: ReadonlyArray<ChatProjection>,
   tileIds: ReadonlyArray<string>,
@@ -296,38 +314,70 @@ function renderTaskTabs(
   warmEpic(EPIC, chats);
   const handle = __getOpenEpicRegistryForTests().peek(EPIC);
   if (handle === null) throw new Error("task was not opened");
+  const tabs: ReadonlyArray<EpicCanvasTileRef> = tileIds.map((id) => ({
+    id,
+    instanceId: `${id}-tab`,
+    type: "chat",
+    name: "Chat title",
+    hostId: "host-a",
+  }));
+  useEpicCanvasStore.setState({
+    tabsById: {
+      [VIEW_TAB_ID]: { tabId: VIEW_TAB_ID, epicId: EPIC, name: "Task" },
+    },
+    canvasByTabId: {
+      [VIEW_TAB_ID]: {
+        activePaneId: GROUP_ID,
+        root: {
+          kind: "pane",
+          id: GROUP_ID,
+          tabInstanceIds: tabs.map((tab) => tab.instanceId),
+          activeTabId: tabs[0].instanceId,
+          previewTabId: null,
+          activationHistory: [tabs[0].instanceId],
+        },
+        tilesByInstanceId: Object.fromEntries(
+          tabs.map((tab) => [tab.instanceId, tab]),
+        ),
+        sizesByGroupId: {},
+      },
+    },
+  });
   const queryClient = new QueryClient({
     defaultOptions: { queries: { retry: false } },
   });
-  function Providers(props: { children: ReactNode }): ReactNode {
-    return (
-      <QueryClientProvider client={queryClient}>
-        <EpicSessionContext.Provider value={handle}>
-          <BotTabStatesScope epicId={EPIC}>{props.children}</BotTabStatesScope>
-        </EpicSessionContext.Provider>
-      </QueryClientProvider>
-    );
-  }
   return render(
-    <>
-      {tileIds.map((id) => (
-        <div key={id} data-testid={`tab-${id}`}>
-          <TabItemIcon
-            epicId={EPIC}
-            tab={{
-              id,
-              instanceId: `${id}-tab`,
-              type: "chat",
-              name: "Chat title",
-              hostId: "host-a",
-            }}
-            titleGenerationPending={false}
-            browserPresentation={null}
-          />
-        </div>
-      ))}
-    </>,
-    { wrapper: Providers },
+    <QueryClientProvider client={queryClient}>
+      <TooltipProvider delayDuration={0}>
+        <EpicSessionContext.Provider value={handle}>
+          <BotTabStatesScope epicId={EPIC}>
+            <TabStrip
+              epicId={EPIC}
+              tabId={VIEW_TAB_ID}
+              groupId={GROUP_ID}
+              tabs={tabs}
+              activeTabId={tabs[0].instanceId}
+              onSelectTab={() => undefined}
+              onCloseTab={() => undefined}
+              onPromotePreview={() => undefined}
+              onSplit={() => undefined}
+              onCloseGroup={() => undefined}
+              onOpenBlankTab={() => undefined}
+              canRenameTabs
+              menuHandlers={{
+                onClose: () => undefined,
+                onCloseOthers: () => undefined,
+                onCloseRight: () => undefined,
+                onCloseAll: () => undefined,
+                onSplit: () => undefined,
+                onRevealInSidebar: () => undefined,
+                onRename: () => undefined,
+              }}
+            />
+          </BotTabStatesScope>
+        </EpicSessionContext.Provider>
+      </TooltipProvider>
+    </QueryClientProvider>,
   );
 }
 
@@ -832,34 +882,10 @@ describe("bot tab state marks", () => {
     const THREAD = "thread";
 
     function markOf(tabId: string): HTMLElement | null {
-      return within(screen.getByTestId(`tab-${tabId}`)).queryByTestId(
+      return within(screen.getByTestId(`tab-item-${tabId}-tab`)).queryByTestId(
         "bot-tab-state-mark",
       );
     }
-
-    it("leaves the bot's tab unmarked for a thread's failure, and marks the thread's own", () => {
-      failureAnswers.byHost.set("host-a", {
-        epics: {},
-        chats: { [THREAD]: FAILED },
-        complete: true,
-      });
-      renderTaskTabs([BOT_CHAT, threadChat(THREAD, "Why")], ["bot", THREAD]);
-
-      expect(markOf("bot")).toBeNull();
-      expect(markOf(THREAD)?.getAttribute("data-mark")).toBe("failed");
-    });
-
-    it("leaves the bot's tab unmarked while a thread works, and marks the thread's own", () => {
-      __setAgentActivityStateForTests(
-        { [EPIC]: { working: [THREAD], turn: [THREAD] } },
-        "local",
-        "connected",
-      );
-      renderTaskTabs([BOT_CHAT, threadChat(THREAD, "Why")], ["bot", THREAD]);
-
-      expect(markOf("bot")).toBeNull();
-      expect(markOf(THREAD)?.getAttribute("data-mark")).toBe("working");
-    });
 
     it("marks a thread's tab for a worker of its own that works, and not its bot's", () => {
       __setAgentActivityStateForTests(
@@ -920,11 +946,14 @@ describe("bot tab state marks", () => {
             pendingInterviews: [{ blockId: "question", requestedAt: 1 }],
           });
         }
-        renderTaskTabs([BOT_CHAT, threadChat(THREAD, "Why")], [THREAD]);
+        renderTaskTabs([BOT_CHAT, threadChat(THREAD, "Why")], ["bot", THREAD]);
 
+        expect(markOf("bot")).toBeNull();
         expect(markOf(THREAD)?.getAttribute("data-mark")).toBe(mark);
         expect(
-          within(screen.getByTestId(`tab-${THREAD}`)).getByLabelText(label),
+          within(screen.getByTestId(`tab-item-${THREAD}-tab`)).getByLabelText(
+            label,
+          ),
         ).not.toBeNull();
         expect(screen.getByTestId("thread-tab-glyph").className).toContain(
           "size-3.5",
