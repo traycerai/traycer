@@ -12,6 +12,7 @@ import { LazyMotion, domAnimation } from "motion/react";
 import type {
   ListTaskLight,
   ReorderPinnedTasksRequest,
+  ReorderPinnedTasksResponse,
   SetEpicPinnedRequest,
 } from "@traycer/protocol/host/epic/unary-schemas";
 import { MockHostMessenger } from "@traycer-clients/shared/host-client/mock/mock-host-messenger";
@@ -56,6 +57,9 @@ interface PinnedDragProbe {
   readonly setPinnedRequests: () => readonly SetEpicPinnedRequest[];
   readonly detachRequests: () => readonly string[];
   readonly tearOffPreview: () => boolean;
+  readonly holdNextReorder: () => void;
+  readonly releaseHeldReorder: () => void;
+  readonly activate: (epicId: string) => void;
 }
 
 declare global {
@@ -160,36 +164,61 @@ const TASK_2 = makeTask({
   factory: false,
 });
 
-const INITIAL_PINNED: readonly ListTaskLight[] = [
-  PIN_OPEN_A,
-  PIN_CLOSED_B,
-  PIN_OPEN_C,
-  PIN_LOCAL_D,
-];
+const OVERFLOW_MODE =
+  new URLSearchParams(window.location.search).get("overflow") === "1";
 
-const ALL_TASKS: readonly ListTaskLight[] = [
-  PIN_OPEN_A,
-  PIN_CLOSED_B,
-  PIN_OPEN_C,
-  PIN_LOCAL_D,
-  TASK_1,
-  FACTORY_1,
-  TASK_2,
-];
+const OVERFLOW_PINNED: readonly ListTaskLight[] = Array.from(
+  { length: 24 },
+  (_, index) => {
+    const num = String(index + 1).padStart(2, "0");
+    return makeTask({
+      id: `pin-${num}`,
+      title: `Pinned Task ${num}`,
+      pinned: true,
+      home: "cloud",
+      factory: false,
+    });
+  },
+);
+
+const INITIAL_PINNED: readonly ListTaskLight[] = OVERFLOW_MODE
+  ? OVERFLOW_PINNED
+  : [PIN_OPEN_A, PIN_CLOSED_B, PIN_OPEN_C, PIN_LOCAL_D];
+
+const ALL_TASKS: readonly ListTaskLight[] = OVERFLOW_MODE
+  ? [...OVERFLOW_PINNED, TASK_1]
+  : [
+      PIN_OPEN_A,
+      PIN_CLOSED_B,
+      PIN_OPEN_C,
+      PIN_LOCAL_D,
+      TASK_1,
+      FACTORY_1,
+      TASK_2,
+    ];
 
 const OPEN_TABS: ReadonlyArray<{
   readonly id: string;
   readonly title: string;
-}> = [
-  { id: "pin-open-a", title: "Pin Open A" },
-  { id: "pin-open-c", title: "Pin Open C" },
-  { id: "task-1", title: "Task One" },
-  { id: "factory-1", title: "Factory One" },
-  { id: "task-2", title: "Task Two" },
-];
+}> = OVERFLOW_MODE
+  ? [
+      { id: "pin-01", title: "Pinned Task 01" },
+      { id: "pin-02", title: "Pinned Task 02" },
+      { id: "pin-24", title: "Pinned Task 24" },
+      { id: "task-1", title: "Task One" },
+    ]
+  : [
+      { id: "pin-open-a", title: "Pin Open A" },
+      { id: "pin-open-c", title: "Pin Open C" },
+      { id: "task-1", title: "Task One" },
+      { id: "factory-1", title: "Factory One" },
+      { id: "task-2", title: "Task Two" },
+    ];
 
 let serverVersion = 7;
 let serverPinned: ListTaskLight[] = [...INITIAL_PINNED];
+let holdReorder = false;
+let releaseHeldReorderFn: (() => void) | null = null;
 const reorderRequests: ReorderPinnedTasksRequest[] = [];
 const setPinnedRequests: SetEpicPinnedRequest[] = [];
 const detachRequests: string[] = [];
@@ -254,15 +283,29 @@ const messengerFactory: MessengerFactory<HostRpcRegistry> = ({ registry }) =>
           taskIds: [...request.taskIds],
           expectedVersion: request.expectedVersion,
         });
-        const byId = new Map(serverPinned.map((task) => [idOf(task), task]));
-        const nextCloud = request.taskIds.flatMap((id) => {
-          const found = byId.get(id);
-          return found !== undefined && found.home !== "local" ? [found] : [];
-        });
-        const localRows = serverPinned.filter((task) => task.home === "local");
-        serverPinned = [...nextCloud, ...localRows];
-        serverVersion += 1;
-        return { saved: true, version: String(serverVersion) };
+        const apply = (): ReorderPinnedTasksResponse => {
+          const byId = new Map(serverPinned.map((task) => [idOf(task), task]));
+          const nextCloud = request.taskIds.flatMap((id) => {
+            const found = byId.get(id);
+            return found !== undefined && found.home !== "local" ? [found] : [];
+          });
+          const localRows = serverPinned.filter(
+            (task) => task.home === "local",
+          );
+          serverPinned = [...nextCloud, ...localRows];
+          serverVersion += 1;
+          return { saved: true, version: String(serverVersion) };
+        };
+        if (holdReorder) {
+          holdReorder = false;
+          return new Promise<ReorderPinnedTasksResponse>((resolve) => {
+            releaseHeldReorderFn = () => {
+              releaseHeldReorderFn = null;
+              resolve(apply());
+            };
+          });
+        }
+        return apply();
       },
       "epic.setPinned": (request) => {
         setPinnedRequests.push(request);
@@ -373,6 +416,17 @@ export function PinnedDragFixture(): ReactNode {
       setPinnedRequests: () => [...setPinnedRequests],
       detachRequests: () => [...detachRequests],
       tearOffPreview: () => useEpicDndStore.getState().headerTearOffPreview,
+      holdNextReorder: () => {
+        holdReorder = true;
+      },
+      releaseHeldReorder: () => {
+        releaseHeldReorderFn?.();
+      },
+      activate: (epicId) => {
+        useTabsStore.setState({
+          activeItemId: tabItemId({ kind: "epic", id: epicId }),
+        });
+      },
     };
     return () => {
       unpublish();

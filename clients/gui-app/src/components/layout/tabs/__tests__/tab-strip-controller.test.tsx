@@ -29,7 +29,11 @@ import {
   createRouter,
   RouterProvider,
 } from "@tanstack/react-router";
-import { useTabStripController } from "@/components/layout/tabs/tab-strip-controller";
+import {
+  useTabStripController,
+  type TabStripController,
+} from "@/components/layout/tabs/tab-strip-controller";
+import { toast } from "sonner";
 import { TabStrip } from "@/components/layout/tabs/tab-strip";
 import { TabContextMenuContent } from "@/components/layout/tabs/tab-strip-context-menu";
 import { ContextMenu, ContextMenuTrigger } from "@/components/ui/context-menu";
@@ -308,8 +312,10 @@ function registerTaskSession(epicId: string, hostId: string): void {
 function PoolTaskMenuPresentation(props: {
   readonly epicId: string;
   readonly existingReading?: TaskPinnedState | null;
+  readonly onController?: (controller: TabStripController) => void;
 }): ReactNode {
   const controller = useTabStripController();
+  props.onController?.(controller);
   const tab = controller.tabs.find(
     (candidate): candidate is Extract<HeaderTab, { kind: "epic" }> =>
       candidate.kind === "epic" && candidate.epicId === props.epicId,
@@ -457,6 +463,7 @@ async function mountPoolOnlyTaskMenu(options: {
 }): Promise<{
   readonly messenger: MockHostMessenger<HostRpcRegistry>;
   readonly selection: SelectionAuthorityFixture;
+  readonly getController: () => TabStripController;
 }> {
   const {
     epicId,
@@ -638,6 +645,10 @@ async function mountPoolOnlyTaskMenu(options: {
   else if (taskComputer !== null)
     registerTaskSession(epicId, taskComputer.hostId);
   else if (livePoolSession) registerPoolTaskSession(epicId);
+  let latestController: TabStripController | null = null;
+  const captureController = (captured: TabStripController): void => {
+    latestController = captured;
+  };
   render(
     <RouterProvider
       router={buildRouter(
@@ -645,12 +656,24 @@ async function mountPoolOnlyTaskMenu(options: {
         windowPeer === "personal" ? (
           <ComputerContextTaskMenuPresentation epicId={epicId} />
         ) : (
-          <PoolTaskMenuPresentation epicId={epicId} />
+          <PoolTaskMenuPresentation
+            epicId={epicId}
+            onController={captureController}
+          />
         ),
       )}
     />,
   );
-  return { messenger, selection };
+  return {
+    messenger,
+    selection,
+    getController: () => {
+      if (latestController === null) {
+        throw new Error("TabStripController was not mounted");
+      }
+      return latestController;
+    },
+  };
 }
 
 async function renderAt(path: string): Promise<HTMLElement> {
@@ -1154,6 +1177,91 @@ describe("useTabStripController", () => {
     }
   });
 
+  it("dispatches Unpin and Undo to the epic.listPinned serving tier for a restored pinned open tab with no live session in a pool build, and drops mismatched or unpinned readings", async () => {
+    const epicId = "pool-restored-pinned-open-tab";
+    const toastSpy = vi.spyOn(toast, "success");
+    const { messenger, getController } = await mountPoolOnlyTaskMenu({
+      epicId,
+      listed: false,
+      livePoolSession: false,
+    });
+    await screen.findByText("Open task menu");
+    expect(sessions.getEpicSessionHostId(epicId)).toBeNull();
+
+    // 1. Serving tier mismatch drops the dispatch.
+    act(() => {
+      getController().onSetTaskPinned(epicId, false, "Restored task", {
+        pinned: true,
+        pinnedKnown: true,
+        home: undefined,
+        hostId: "host-other",
+      });
+    });
+    expect(
+      messenger.calls.filter((call) => call.method === "epic.setPinned"),
+    ).toEqual([]);
+
+    // 2. Unpinned reading drops the dispatch.
+    act(() => {
+      getController().onSetTaskPinned(epicId, true, "Restored task", {
+        pinned: false,
+        pinnedKnown: true,
+        home: undefined,
+        hostId: POOL_HOST_ID,
+      });
+    });
+    expect(
+      messenger.calls.filter((call) => call.method === "epic.setPinned"),
+    ).toEqual([]);
+
+    // 3. Matching pinnedPeerId dispatches Unpin to POOL_HOST_ID and Undo re-pins to POOL_HOST_ID.
+    act(() => {
+      getController().onSetTaskPinned(epicId, false, "Restored task", {
+        pinned: true,
+        pinnedKnown: true,
+        home: undefined,
+        hostId: POOL_HOST_ID,
+      });
+    });
+    await waitFor(() => {
+      expect(
+        messenger.calls.filter((call) => call.method === "epic.setPinned"),
+      ).toHaveLength(1);
+    });
+    expect(
+      messenger.calls.find((call) => call.method === "epic.setPinned"),
+    ).toMatchObject({
+      authority: { endpoint: { hostId: POOL_HOST_ID } },
+      params: { epicId, pinned: false },
+    });
+
+    await waitFor(() => {
+      expect(toastSpy).toHaveBeenCalledTimes(1);
+    });
+    const [message, options] = toastSpy.mock.calls[0] ?? [];
+    expect(message).toBe("Unpinned \u201CRestored task\u201D");
+    const action = options?.action;
+    if (!isToastAction(action)) {
+      throw new Error("expected Undo action on toast.success");
+    }
+    expect(action.label).toBe("Undo");
+    act(() => {
+      action.onClick();
+    });
+
+    await waitFor(() => {
+      expect(
+        messenger.calls.filter((call) => call.method === "epic.setPinned"),
+      ).toHaveLength(2);
+    });
+    expect(
+      messenger.calls.filter((call) => call.method === "epic.setPinned")[1],
+    ).toMatchObject({
+      authority: { endpoint: { hostId: POOL_HOST_ID } },
+      params: { epicId, pinned: true },
+    });
+  });
+
   it("keeps one live registration per id under the real header strip", async () => {
     openEpicTab("e-a");
     render(<RouterProvider router={buildRouter("/elsewhere", <TabStrip />)} />);
@@ -1192,3 +1300,15 @@ describe("useTabStripController", () => {
     expect(list.getAttribute("data-dialogs-returned")).toBe("true");
   });
 });
+
+function isToastAction(
+  value: unknown,
+): value is { readonly label: unknown; readonly onClick: () => void } {
+  return (
+    typeof value === "object" &&
+    value !== null &&
+    "label" in value &&
+    "onClick" in value &&
+    typeof value.onClick === "function"
+  );
+}

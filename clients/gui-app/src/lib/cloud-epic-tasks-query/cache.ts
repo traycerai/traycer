@@ -9,6 +9,7 @@ import {
 } from "@/lib/query/subscribe-to-query-family";
 import type {
   GetTaskContextsResponse,
+  ListPinnedTasksResponse,
   ListTaskLight,
   ListTasksResponse,
   TaskContextResult,
@@ -20,6 +21,7 @@ import {
 } from "@/stores/epics/cloud-epic-tasks-pages-store";
 import {
   isCloudEpicTasksQueryKey,
+  isEpicListPinnedQueryKey,
   isEpicPinReadingQueryKey,
   isEpicTaskContextsQueryKey,
   queryKeys,
@@ -372,14 +374,23 @@ export function updateEpicTitleInCloudTaskCaches(
       epicPinReadingQueryKeyMatchesScope(query.queryKey, scope),
   })) {
     if (response === undefined) continue;
-    const next = updateEpicTitleInCloudTasksResponse(
-      response,
-      epicId,
-      normalizedTitle,
-    );
+    const next = updateEpicTitleInTasksList(response, epicId, normalizedTitle);
     if (next === response) continue;
     queryClient.setQueryData<ListTasksResponse>(queryKey, next);
   }
+  // `epic.listPinned` is account-wide and `staleTime: Infinity`: a rename sent
+  // to the task's session host can update a task listed on the pool or another
+  // serving computer, so patch every serving tier's entry for this viewer.
+  patchMatchingQueries(
+    queryClient,
+    (query) =>
+      epicListPinnedQueryKeyMatchesScope(query.queryKey, {
+        hostId: null,
+        userId: scope.userId,
+      }),
+    (response: ListPinnedTasksResponse) =>
+      updateEpicTitleInTasksList(response, epicId, normalizedTitle),
+  );
   // Batch-title entries (`epic.getTaskContexts`) are a second copy of the same
   // ListTaskLight rows. Patch them in the same write so rename never leaves a
   // stale owner chip in Settings ▸ Worktrees.
@@ -839,11 +850,24 @@ export function epicTaskContextsQueryKeyMatchesScope(
   );
 }
 
-function updateEpicTitleInCloudTasksResponse(
-  response: ListTasksResponse,
-  epicId: string,
-  title: string,
-): ListTasksResponse {
+/**
+ * Scope match for `epic.listPinned` keys:
+ * `["host", servingHostId, "epic.listPinned", params, userId]`.
+ */
+export function epicListPinnedQueryKeyMatchesScope(
+  queryKey: readonly unknown[],
+  scope: CloudEpicTasksCacheScope,
+): boolean {
+  return (
+    isEpicListPinnedQueryKey(queryKey) &&
+    (scope.hostId === null || queryKey[1] === scope.hostId) &&
+    queryKey[4] === scope.userId
+  );
+}
+
+function updateEpicTitleInTasksList<
+  TResponse extends { readonly tasks: readonly ListTaskLight[] },
+>(response: TResponse, epicId: string, title: string): TResponse {
   const tasks = response.tasks.map((task) => {
     const next = updateEpicTitleInListTaskLight(task, epicId, title);
     return next ?? task;

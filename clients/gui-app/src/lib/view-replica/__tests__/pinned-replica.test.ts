@@ -5,6 +5,7 @@ import type {
   ListTaskLight,
 } from "@traycer/protocol/host/epic/unary-schemas";
 import {
+  notePinnedConfirmedWrite,
   pinnedReplicaAddress,
   pinnedReplicaService,
   rememberPinnedList,
@@ -112,5 +113,32 @@ describe("pinned replica", () => {
 
     expect(readPinned(ACCOUNT, HOST)).toBeNull();
     expect(readPinned("", HOST)).toBeNull();
+  });
+
+  it("hides older saved copies after notePinnedConfirmedWrite and allows newer ones to hit", async () => {
+    const confirmedAccount = "user-confirmed-write";
+    await viewReplicaStore.warm(confirmedAccount);
+    const now = Date.now();
+    rememberPinnedList({
+      accountId: confirmedAccount,
+      servingTier: "tier-confirmed",
+      page: pinnedPage(taskLight("before-write", null)),
+      observedAt: now - 10_000,
+    });
+    expect(readPinned(confirmedAccount, "tier-confirmed")).not.toBeNull();
+
+    notePinnedConfirmedWrite(confirmedAccount);
+    expect(readPinned(confirmedAccount, "tier-confirmed")).toBeNull();
+
+    rememberPinnedList({
+      accountId: confirmedAccount,
+      servingTier: "tier-confirmed",
+      page: pinnedPage(taskLight("after-write", null)),
+      observedAt: Date.now() + 10_000,
+    });
+    const refreshed = readPinned(confirmedAccount, "tier-confirmed");
+    expect(refreshed === null ? null : pinnedTaskIds(refreshed)).toEqual([
+      "after-write",
+    ]);
   });
 });

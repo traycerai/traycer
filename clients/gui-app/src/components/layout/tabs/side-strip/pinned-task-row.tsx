@@ -10,7 +10,6 @@ import type { DraggableSyntheticListeners } from "@dnd-kit/core";
 import { useSortable } from "@dnd-kit/sortable";
 import { CSS } from "@dnd-kit/utilities";
 import { Pin } from "lucide-react";
-import { toast } from "sonner";
 import type { ListTaskLight } from "@traycer/protocol/host/epic/unary-schemas";
 import { readProcessHostRpcTierPlan } from "@traycer-clients/shared/host-client/host-rpc-routing";
 import { useEpicDndStore } from "@/components/epic-canvas/dnd/dnd-store";
@@ -22,14 +21,9 @@ import {
   ContextMenuTrigger,
 } from "@/components/ui/context-menu";
 import { useEpicPinLocalHomeSupported } from "@/hooks/epic/use-epic-pin-local-home-support";
-import {
-  epicPinDispatchAdmitted,
-  useEpicSetPinned,
-  usePendingSetPinnedEpicIds,
-} from "@/hooks/epic/use-epic-set-pinned-mutation";
+import { usePendingSetPinnedEpicIds } from "@/hooks/epic/use-epic-set-pinned-mutation";
 import { useTaskLabelColors } from "@/hooks/organization/organization-context";
 import { openEpicFromList } from "@/lib/commands/actions/open-epic-from-list";
-import { useHostClient } from "@/lib/host";
 import { cn } from "@/lib/utils";
 import {
   authorizesCloudCapability,
@@ -59,6 +53,13 @@ export interface PinnedRowDragSlot {
   readonly isDragging: boolean;
 }
 
+export interface ClosedPinnedUnpinInput {
+  readonly epicId: string;
+  readonly title: string;
+  readonly isLocalHome: boolean;
+  readonly dispatchHostId: string | null;
+}
+
 export interface PinnedTaskRowProps {
   readonly task: ListTaskLight;
   readonly row: TaskListGroupInput;
@@ -70,6 +71,7 @@ export interface PinnedTaskRowProps {
   readonly environmentName: string | null;
   readonly anyDragging: boolean;
   readonly dragSlot: PinnedRowDragSlot | null;
+  readonly onUnpin: (input: ClosedPinnedUnpinInput) => void;
 }
 
 /**
@@ -78,13 +80,16 @@ export interface PinnedTaskRowProps {
  * (pointer-only reorder, no keyboard drag advertised).
  */
 export function SortablePinnedTaskRow(
-  props: Omit<PinnedTaskRowProps, "dragSlot">,
+  props: Omit<PinnedTaskRowProps, "dragSlot"> & {
+    readonly dragDisabled: boolean;
+  },
 ): ReactNode {
+  const { dragDisabled, ...rowProps } = props;
   const { listeners, setNodeRef, transform, transition, isDragging } =
-    useSortable({ id: props.row.id });
+    useSortable({ id: rowProps.row.id, disabled: dragDisabled });
   return (
     <PinnedTaskRow
-      {...props}
+      {...rowProps}
       dragSlot={{
         listeners,
         setNodeRef,
@@ -204,6 +209,7 @@ export function PinnedTaskRow(props: PinnedTaskRowProps): ReactNode {
           title={row.title}
           isLocalHome={isLocalHome}
           answeringPeerId={props.answeringPeerId}
+          onUnpin={props.onUnpin}
         />
       </ContextMenu>
     </div>
@@ -215,10 +221,9 @@ function PinnedTaskUnpinMenu(props: {
   readonly title: string;
   readonly isLocalHome: boolean;
   readonly answeringPeerId: string | null;
+  readonly onUnpin: (input: ClosedPinnedUnpinInput) => void;
 }): ReactNode {
-  const { epicId, title, isLocalHome } = props;
-  const hostClient = useHostClient();
-  const { mutate: setEpicPinned } = useEpicSetPinned();
+  const { epicId, title, isLocalHome, onUnpin } = props;
   const pendingPinIds = usePendingSetPinnedEpicIds();
   const poolConfigured = readProcessHostRpcTierPlan().pool !== null;
   const dispatchHostId =
@@ -234,40 +239,6 @@ function PinnedTaskUnpinMenu(props: {
   });
   const unavailable = unavailableReason !== null;
   const isPending = pendingPinIds.has(epicId);
-  const onUnpin = (): void => {
-    const variables = {
-      epicId,
-      pinned: false,
-      isLocalHome,
-      hostId: dispatchHostId,
-    };
-    if (!epicPinDispatchAdmitted(variables, hostClient.getActiveHostId())) {
-      return;
-    }
-    setEpicPinned(variables, {
-      onSuccess: () => {
-        toast.success(`Unpinned “${title}”`, {
-          action: {
-            label: "Undo",
-            onClick: () => {
-              const undo = {
-                epicId,
-                pinned: true,
-                isLocalHome,
-                hostId: dispatchHostId,
-              };
-              if (
-                !epicPinDispatchAdmitted(undo, hostClient.getActiveHostId())
-              ) {
-                return;
-              }
-              setEpicPinned(undo);
-            },
-          },
-        });
-      },
-    });
-  };
   return (
     <ContextMenuContent
       className="max-w-(--radix-popper-available-width)"
@@ -282,7 +253,12 @@ function PinnedTaskUnpinMenu(props: {
             event.preventDefault();
             return;
           }
-          onUnpin();
+          onUnpin({
+            epicId,
+            title,
+            isLocalHome,
+            dispatchHostId,
+          });
         }}
       >
         <Pin className="fill-current" />

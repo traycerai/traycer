@@ -26,6 +26,7 @@ import type { HostRuntimeBinding } from "@/providers/host-runtime-provider";
 import { HostRuntimeContext } from "@/lib/host/runtime";
 import { hostQueryKeys } from "@/lib/query-keys/host-query-keys";
 import {
+  notePinnedConfirmedWrite,
   pinnedReplicaAddress,
   pinnedReplicaService,
   rememberPinnedList,
@@ -180,6 +181,7 @@ beforeEach(async () => {
 
 afterEach(async () => {
   cleanup();
+  vi.restoreAllMocks();
   useAuthStore.getState().setSignedOut();
   clientRef.current = null;
   runtimeBindingRef.current = null;
@@ -288,6 +290,55 @@ describe("useEpicListPinned", () => {
     await waitFor(() =>
       expect(rendered.result.current.data?.version).toBe("2"),
     );
+  });
+
+  it("timestamps replica writes from request start so a pre-write fetch settling after notePinnedConfirmedWrite cannot paint, while a post-write fetch can", async () => {
+    signInAs(VIEWER);
+    let now = 1_000;
+    vi.spyOn(Date, "now").mockImplementation(() => now);
+
+    const first = deferredAnswer();
+    let callCount = 0;
+    let notifyFirstStarted: () => void = () => undefined;
+    const firstStarted = new Promise<void>((resolve) => {
+      notifyFirstStarted = resolve;
+    });
+    const fixture = createFixture(() => {
+      callCount += 1;
+      if (callCount === 1) {
+        notifyFirstStarted();
+        return first.promise;
+      }
+      return pinnedPage("fresh");
+    });
+
+    const rendered = renderHook(() => useEpicListPinned(), {
+      wrapper: fixture.Wrapper,
+    });
+    await firstStarted;
+
+    // Confirmed pin write lands while fetch 1 (started at t=1_000) is still in flight.
+    now = 2_000;
+    notePinnedConfirmedWrite(VIEWER);
+
+    // Fetch 1 settles later (t=3_000), but its observedAt was captured at t=1_000 < floor 2_000.
+    now = 3_000;
+    first.resolve(pinnedPage("stale"));
+    await waitFor(() =>
+      expect(pinnedIds(rendered.result.current.data)).toEqual(["stale"]),
+    );
+    const address = pinnedReplicaAddress(VIEWER, POOL_TIER);
+    expect(viewReplicaStore.read(pinnedReplicaService, address)).toBeNull();
+
+    // A refetch started after the write (t=4_000 > floor 2_000) saves a readable replica.
+    now = 4_000;
+    await invalidateEpicListPinned(fixture.queryClient, null);
+    await waitFor(() =>
+      expect(pinnedIds(rendered.result.current.data)).toEqual(["fresh"]),
+    );
+    expect(
+      pinnedIds(viewReplicaStore.read(pinnedReplicaService, address)?.page),
+    ).toEqual(["fresh"]);
   });
 });
 

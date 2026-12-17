@@ -5,16 +5,21 @@ import {
   fireEvent,
   render,
   screen,
+  waitFor,
   within,
 } from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { toast } from "sonner";
 import { HostClient } from "@traycer-clients/shared/host-client/host-client";
 import { MockHostMessenger } from "@traycer-clients/shared/host-client/mock/mock-host-messenger";
 import { HostRpcError } from "@traycer-clients/shared/host-transport/host-messenger";
+import { createRequestContextFixture } from "@traycer-clients/shared/test-fixtures/request-context";
 import type {
   ListPinnedTasksResponse,
   ListTaskLight,
+  SetEpicPinnedRequest,
+  SetEpicPinnedResponse,
 } from "@traycer/protocol/host/epic/unary-schemas";
 import type { OrganizationView } from "@traycer/protocol/host/organization/contracts";
 import { TestRouterProvider } from "@/__tests__/with-test-router";
@@ -31,7 +36,8 @@ import {
   __setAgentActivityStateForTests,
 } from "@/stores/agent-activity-store";
 import { useSideTabStripStore } from "@/stores/layout/side-tab-strip-store";
-import { tabRefKey } from "@/stores/tabs/layout";
+import { tabItemId, tabRefKey } from "@/stores/tabs/layout";
+import type { HeaderStripItem } from "@/stores/tabs/use-header-tabs";
 import { useTabVisualOrderStore } from "@/stores/tabs/tab-visual-order-store";
 import { TaskList } from "../task-list";
 import {
@@ -40,8 +46,10 @@ import {
 } from "../task-list-grouping";
 import { coolAllEpics, warmEpic } from "./warm-epic-fixture";
 import {
+  HOST_A,
   TEAM,
   VIEWER,
+  computerEntry,
   controller,
   draftTab,
   epicTab,
@@ -60,8 +68,19 @@ import {
   world,
 } from "./task-list-sections-world";
 
+vi.mock("sonner", () => {
+  const base = vi.fn();
+  return {
+    toast: Object.assign(base, {
+      error: vi.fn(),
+      success: vi.fn(),
+      dismiss: vi.fn(),
+    }),
+  };
+});
+
 const queryClient = new QueryClient({
-  defaultOptions: { queries: { retry: false } },
+  defaultOptions: { queries: { retry: false }, mutations: { retry: false } },
 });
 
 const pinnedState = vi.hoisted(() => ({
@@ -69,7 +88,12 @@ const pinnedState = vi.hoisted(() => ({
   isPlaceholderData: false,
   error: null as HostRpcError | null,
   peerId: "host-a" as string | null,
-  pendingChanges: new Map<string, boolean>(),
+  pendingChangesOverride: null as ReadonlyMap<string, boolean> | null,
+  setPinnedHandler: null as
+    | ((
+        request: SetEpicPinnedRequest,
+      ) => SetEpicPinnedResponse | Promise<SetEpicPinnedResponse>)
+    | null,
 }));
 
 vi.mock("@/hooks/epics/use-cloud-epic-tasks-query", () => ({
@@ -95,7 +119,7 @@ vi.mock("@/hooks/epic/use-epic-list-pinned-query", async (importOriginal) => {
   };
 });
 vi.mock("@/hooks/epic/use-epic-reorder-pinned-mutation", () => ({
-  useEpicReorderPinned: () => ({ mutate: vi.fn() }),
+  useEpicReorderPinned: () => ({ mutate: vi.fn(), isPending: false }),
 }));
 vi.mock("@/hooks/epic/use-epic-set-pinned-mutation", async (importOriginal) => {
   const actual =
@@ -104,9 +128,17 @@ vi.mock("@/hooks/epic/use-epic-set-pinned-mutation", async (importOriginal) => {
     >();
   return {
     ...actual,
-    useEpicSetPinned: () => ({ mutate: vi.fn() }),
-    usePendingSetPinnedChanges: () => pinnedState.pendingChanges,
-    usePendingSetPinnedEpicIds: () => new Set<string>(),
+    usePendingSetPinnedChanges: () => {
+      const live = actual.usePendingSetPinnedChanges();
+      return pinnedState.pendingChangesOverride ?? live;
+    },
+  };
+});
+vi.mock("@/lib/host/runtime", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@/lib/host/runtime")>();
+  return {
+    ...actual,
+    useHostClient: () => organizationClient,
   };
 });
 vi.mock("@/lib/host", async (importOriginal) => {
@@ -157,23 +189,44 @@ vi.mock("@/hooks/host/use-effective-host-id", () => ({
 vi.mock("@/hooks/host/use-host-client-for-host-id", () => ({
   useHostClientForHostId: () => organizationClient,
 }));
-vi.mock("@/hooks/host/use-host-query", () => ({
-  useHostQuery: () => ({
-    data: { kind: "snapshot", chats: [] },
-    isError: false,
-    fetchStatus: "idle",
-  }),
-}));
+vi.mock("@/hooks/host/use-host-query", async (importOriginal) => {
+  const actual =
+    await importOriginal<typeof import("@/hooks/host/use-host-query")>();
+  return {
+    ...actual,
+    useHostQuery: () => ({
+      data: { kind: "snapshot", chats: [] },
+      isError: false,
+      fetchStatus: "idle",
+    }),
+  };
+});
 
-const organizationClient = new HostClient<HostRpcRegistry>({
+const hostEntry = computerEntry({ kind: "user", id: VIEWER });
+const baseOrganizationClient = new HostClient<HostRpcRegistry>({
   registry: hostRpcRegistry,
   invalidator: { invalidateHostScope: () => undefined },
+  findHostById: (hostId) => (hostId === HOST_A ? hostEntry : null),
   messenger: new MockHostMessenger<HostRpcRegistry>({
     registry: hostRpcRegistry,
     requestId: () => "request-1",
-    handlers: {},
+    handlers: {
+      "epic.setPinned": (request) =>
+        pinnedState.setPinnedHandler !== null
+          ? pinnedState.setPinnedHandler(request)
+          : { pinned: request.pinned },
+    },
   }),
 });
+baseOrganizationClient.setRequestContext(
+  createRequestContextFixture({
+    origin: "renderer",
+    bearerToken: "test",
+    identity: { userId: VIEWER, username: VIEWER, providerHandle: VIEWER },
+  }),
+);
+const organizationClient =
+  baseOrganizationClient.createRequesterForHostId(HOST_A);
 
 function createOrganization(
   onRegister: (ids: readonly string[]) => void,
@@ -275,12 +328,14 @@ function setPinned(
 }
 
 beforeEach(() => {
+  vi.clearAllMocks();
   resetWorld();
   pinnedState.data = undefined;
   pinnedState.isPlaceholderData = false;
   pinnedState.error = null;
-  pinnedState.peerId = "host-a";
-  pinnedState.pendingChanges = new Map();
+  pinnedState.peerId = HOST_A;
+  pinnedState.pendingChangesOverride = null;
+  pinnedState.setPinnedHandler = null;
 });
 
 afterEach(() => {
@@ -511,28 +566,184 @@ describe("TaskList Pinned block", () => {
     expect(rowsOf("all").map(([, id]) => id)).toEqual(["tab-epic-u1"]);
 
     // 1. Clicking Pin on u1 moves it into Pinned immediately.
-    pinnedState.pendingChanges = new Map([["u1", true]]);
+    pinnedState.pendingChangesOverride = new Map([["u1", true]]);
     rerender();
     expect(pinnedRowIds()).toEqual(["p1", "u1"]);
     expect(sectionKeys()).toEqual([TASK_LIST_PINNED_KEY]);
 
     // Refetch settles with u1 included and pending change clears -> stays put with no flicker.
     setPinned([p1, u1], { isPlaceholderData: false, version: "2" });
-    pinnedState.pendingChanges = new Map();
+    pinnedState.pendingChangesOverride = new Map();
     rerender();
     expect(pinnedRowIds()).toEqual(["p1", "u1"]);
     expect(sectionKeys()).toEqual([TASK_LIST_PINNED_KEY]);
 
     // 2. Clicking Unpin on p1 moves it back below immediately.
-    pinnedState.pendingChanges = new Map([["p1", false]]);
+    pinnedState.pendingChangesOverride = new Map([["p1", false]]);
     rerender();
     expect(pinnedRowIds()).toEqual(["u1"]);
     expect(rowsOf("all").map(([, id]) => id)).toEqual(["tab-epic-p1"]);
 
     // Failed write clears pending change while list still contains p1 -> p1 returns to Pinned.
-    pinnedState.pendingChanges = new Map();
+    pinnedState.pendingChangesOverride = new Map();
     rerender();
     expect(pinnedRowIds()).toEqual(["p1", "u1"]);
     expect(sectionKeys()).toEqual([TASK_LIST_PINNED_KEY]);
   });
+
+  it("shows the Unpinned toast and dispatches Undo when unpinning the last closed pinned row unmounts both the row and PinnedSectionBlock", async () => {
+    const lastPin = mine("p-last");
+    const unpinned = mine("u1");
+    openTabs([epicTab("u1")], [unpinned], "u1");
+    setPinned([lastPin], { isPlaceholderData: false, version: "1" });
+
+    const requests: SetEpicPinnedRequest[] = [];
+    let resolveUnpin: (response: SetEpicPinnedResponse) => void = () =>
+      undefined;
+    let notifyUnpinDispatched: () => void = () => undefined;
+    const unpinDispatched = new Promise<void>((resolve) => {
+      notifyUnpinDispatched = resolve;
+    });
+    let notifyUndoDispatched: () => void = () => undefined;
+    const undoDispatched = new Promise<void>((resolve) => {
+      notifyUndoDispatched = resolve;
+    });
+    pinnedState.setPinnedHandler = (request) => {
+      requests.push(request);
+      if (!request.pinned) {
+        notifyUnpinDispatched();
+        return new Promise<SetEpicPinnedResponse>((resolve) => {
+          resolveUnpin = resolve;
+        });
+      }
+      notifyUndoDispatched();
+      return { pinned: true };
+    };
+
+    await renderList(createOrganization(() => undefined));
+    expect(sectionKeys()).toEqual([TASK_LIST_PINNED_KEY, "all"]);
+
+    const closedRow = screen.getByTestId("pinned-task-row-p-last");
+    fireEvent.contextMenu(closedRow);
+    const unpinItem = await screen.findByTestId("pinned-row-unpin-p-last");
+    fireEvent.click(unpinItem);
+
+    await unpinDispatched;
+    // The real pending change unmounts both PinnedTaskRow and PinnedSectionBlock while RPC is in flight.
+    await waitFor(() => expect(sectionKeys()).toEqual(["all"]));
+    expect(screen.queryByTestId("pinned-task-row-p-last")).toBeNull();
+    expect(requests).toEqual([{ epicId: "p-last", pinned: false }]);
+
+    act(() => {
+      resolveUnpin({ pinned: false });
+    });
+
+    await waitFor(() => expect(toast.success).toHaveBeenCalledTimes(1));
+
+    const [message, options] = vi.mocked(toast.success).mock.calls[0] ?? [];
+    expect(message).toBe("Unpinned \u201Cp-last\u201D");
+    const action = options?.action;
+    if (!isToastAction(action)) {
+      throw new Error("expected Undo action on toast.success");
+    }
+    expect(action.label).toBe("Undo");
+    act(() => {
+      action.onClick();
+    });
+
+    await undoDispatched;
+    expect(requests).toEqual([
+      { epicId: "p-last", pinned: false },
+      { epicId: "p-last", pinned: true },
+    ]);
+  });
+
+  it("keeps a duplicated pinned open tab drawn below Pinned, prefers the active duplicate in Pinned, counts both, includes both in visualOrderOf, and offers Unpin on the duplicate below", async () => {
+    const dupTask = mine("p-dup");
+    const unpinned = mine("u1");
+    const dupTab1 = {
+      ...epicTab("p-dup"),
+      id: "dup-1",
+      route: "/epics/p-dup/dup-1",
+    };
+    const dupTab2 = {
+      ...epicTab("p-dup"),
+      id: "dup-2",
+      route: "/epics/p-dup/dup-2",
+    };
+    const u1Tab = epicTab("u1");
+    const dupItem1: HeaderStripItem = {
+      kind: "tab",
+      id: tabItemId({ kind: "epic", id: dupTab1.id }),
+      tab: dupTab1,
+    };
+    const dupItem2: HeaderStripItem = {
+      kind: "tab",
+      id: tabItemId({ kind: "epic", id: dupTab2.id }),
+      tab: dupTab2,
+    };
+    const u1Item: HeaderStripItem = {
+      kind: "tab",
+      id: tabItemId(refOf(u1Tab)),
+      tab: u1Tab,
+    };
+    setPinned([dupTask], { isPlaceholderData: false, version: "1" });
+
+    // 1. When the second duplicate is active, Pinned draws dup-2 and dup-1 stays below.
+    openItems([dupItem1, dupItem2, u1Item], [dupTask, unpinned], dupItem2.id);
+    const { rerender } = await renderList(createOrganization(() => undefined));
+
+    expect(sectionKeys()).toEqual([TASK_LIST_PINNED_KEY, "all"]);
+    expect(
+      within(sectionOf(TASK_LIST_PINNED_KEY)).getByTestId("tab-epic-dup-2"),
+    ).toBeTruthy();
+    expect(
+      within(sectionOf(TASK_LIST_PINNED_KEY)).queryByTestId("tab-epic-dup-1"),
+    ).toBeNull();
+    expect(rowsOf("all")).toEqual([
+      ["all", "tab-epic-dup-1"],
+      ["all", "tab-epic-u1"],
+    ]);
+    // Both duplicate open tabs + u1 = 3.
+    expect(screen.getByTestId("task-list-count").textContent).toBe("3");
+    // visualOrderOf includes both duplicates: active dup-2 in Pinned first, then dup-1 and u1 below.
+    expect(useTabVisualOrderStore.getState().keys).toEqual([
+      tabRefKey({ kind: "epic", id: "dup-2" }),
+      tabRefKey({ kind: "epic", id: "dup-1" }),
+      tabRefKey(refOf(u1Tab)),
+    ]);
+
+    // Right-clicking the duplicate tab below still offers Unpin.
+    const belowDuplicate = within(sectionOf("all")).getByTestId(
+      "tab-epic-dup-1",
+    );
+    fireEvent.contextMenu(belowDuplicate);
+    const pinItem = await screen.findByTestId("tab-pin-history-dup-1");
+    expect(pinItem.textContent).toBe("Unpin");
+    expect(pinItem.getAttribute("aria-disabled")).toBeNull();
+
+    // 2. When neither duplicate is active, Pinned falls back to the first (dup-1) and dup-2 stays below.
+    openItems([dupItem1, dupItem2, u1Item], [dupTask, unpinned], u1Item.id);
+    rerender();
+
+    expect(
+      within(sectionOf(TASK_LIST_PINNED_KEY)).getByTestId("tab-epic-dup-1"),
+    ).toBeTruthy();
+    expect(rowsOf("all")).toEqual([
+      ["all", "tab-epic-dup-2"],
+      ["all", "tab-epic-u1"],
+    ]);
+  });
 });
+
+function isToastAction(
+  value: unknown,
+): value is { readonly label: unknown; readonly onClick: () => void } {
+  return (
+    typeof value === "object" &&
+    value !== null &&
+    "label" in value &&
+    "onClick" in value &&
+    typeof value.onClick === "function"
+  );
+}

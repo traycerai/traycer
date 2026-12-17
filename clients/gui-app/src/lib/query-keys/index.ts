@@ -9,6 +9,7 @@ export {
 } from "@/lib/query-keys/cloud-query-keys";
 export {
   hostQueryKeys,
+  isEpicListPinnedQueryKey,
   isEpicTaskContextsQueryKey,
 } from "@/lib/query-keys/host-query-keys";
 export { uiQueryKeys } from "@/lib/query-keys/ui-query-keys";

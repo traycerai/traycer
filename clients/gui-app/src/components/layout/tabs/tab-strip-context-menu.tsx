@@ -8,8 +8,12 @@ import {
   getEpicSessionHostId,
   useEpicSessionHostIdForEpic,
 } from "@/lib/registries/epic-session-registry";
+import { useOptionalHostClient } from "@/lib/host";
 import { useServingPeerHostId } from "@/lib/host/serving-decision";
-import { useAppServingDecision } from "@/lib/host/app-serving-decision";
+import {
+  readServingTierHostId,
+  useAppServingDecision,
+} from "@/lib/host/app-serving-decision";
 import {
   useCallback,
   useId,
@@ -454,6 +458,7 @@ function AddressedPinItems(
   },
 ): ReactNode {
   const { reading, sessionHostId, onSetAddressedTaskPinned, tab } = props;
+  const hostClient = useOptionalHostClient();
   return (
     <EpicTabMenuItems
       {...props}
@@ -465,11 +470,43 @@ function AddressedPinItems(
       onSetTaskPinned={(pinned, effectiveReading) => {
         if (
           effectiveReading !== null &&
-          getEpicSessionHostId(tab.epicId) === effectiveReading.hostId
-        )
+          canDispatchAddressedPin({
+            epicId: tab.epicId,
+            effectiveReading,
+            taskListPin: props.taskListPin ?? null,
+            callerHostId: hostClient?.getActiveHostId() ?? null,
+          })
+        ) {
           onSetAddressedTaskPinned?.(pinned, effectiveReading);
+        }
       }}
     />
+  );
+}
+
+function canDispatchAddressedPin(input: {
+  readonly epicId: string;
+  readonly effectiveReading: TaskPinnedState;
+  readonly taskListPin: TaskListPinOverride | null;
+  readonly callerHostId: string | null;
+}): boolean {
+  const liveSessionHostId = getEpicSessionHostId(input.epicId);
+  if (liveSessionHostId !== null) {
+    return liveSessionHostId === input.effectiveReading.hostId;
+  }
+  const pinnedRowHostId =
+    input.taskListPin?.pinned === true
+      ? (input.taskListPin.pinnedRow?.hostId ?? null)
+      : null;
+  if (
+    pinnedRowHostId === null ||
+    input.effectiveReading.hostId !== pinnedRowHostId
+  ) {
+    return false;
+  }
+  return (
+    pinnedRowHostId ===
+    readServingTierHostId("epic.listPinned", input.callerHostId, null, null)
   );
 }
 

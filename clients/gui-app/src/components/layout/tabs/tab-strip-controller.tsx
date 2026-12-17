@@ -29,6 +29,7 @@ import {
 } from "@/stores/tabs/use-header-tabs";
 import { useTabsStore } from "@/stores/tabs/store";
 import { useHostClient } from "@/lib/host";
+import { readServingTierHostId } from "@/lib/host/app-serving-decision";
 import { getEpicSessionHostId } from "@/lib/registries/epic-session-registry";
 import { readProcessHostRpcTierPlan } from "@traycer-clients/shared/host-client/host-rpc-routing";
 import { tabDuplicate, tabResolveIntent } from "@/stores/tabs/registry";
@@ -332,19 +333,21 @@ function useTaskPinDispatch(
         taskPinnedStatesRef.current.get(epicId),
       );
       const isLocalHome = reading?.home === "local";
-      const sessionHostId = poolConfigured
-        ? getEpicSessionHostId(epicId)
+      const poolHostId = poolConfigured
+        ? resolvePoolTaskPinHostId(
+            getEpicSessionHostId(epicId),
+            addressedReading,
+            hostClient.getActiveHostId(),
+          )
         : null;
-      if (
-        poolConfigured &&
-        (sessionHostId === null || addressedReading?.hostId !== sessionHostId)
-      )
-        return;
+      if (poolConfigured && poolHostId === null) return;
       // Local-home pins must reach the owning computer. On another host,
       // epicHomeVerdict would fall through to a cloud write for a missing row.
       // When a pool is configured, a cloud pin follows this open task's session
-      // so the app's serving computer cannot act on its behalf.
-      const hostId = isLocalHome ? reading.hostId : sessionHostId;
+      // (or the peer answering `epic.listPinned` for a restored/parked pinned
+      // tab with no live session) so an unrelated serving computer cannot act
+      // on its behalf.
+      const hostId = isLocalHome ? reading.hostId : poolHostId;
       const variables = { epicId, pinned, isLocalHome, hostId };
       // Fail closed on the CAPABILITY, not just in the menu. The Undo action
       // below is a second entry into this dispatch that no menu gate can
@@ -402,6 +405,33 @@ function getHeaderTab(ref: TabRef): HeaderTab | null {
     getHeaderTabs().find((tab) => tab.kind === ref.kind && tab.id === ref.id) ??
     null
   );
+}
+
+function resolvePoolTaskPinHostId(
+  sessionHostId: string | null,
+  addressedReading: TaskPinnedState | null,
+  callerHostId: string | null,
+): string | null {
+  if (addressedReading === null || addressedReading.hostId === null) {
+    return null;
+  }
+  if (sessionHostId !== null) {
+    return addressedReading.hostId === sessionHostId ? sessionHostId : null;
+  }
+  // Restored or parked pinned open tab with no live session: allow unpinning
+  // through the peer currently answering `epic.listPinned`.
+  if (!addressedReading.pinnedKnown || !addressedReading.pinned) {
+    return null;
+  }
+  const pinnedPeerId = readServingTierHostId(
+    "epic.listPinned",
+    callerHostId,
+    null,
+    null,
+  );
+  return pinnedPeerId !== null && addressedReading.hostId === pinnedPeerId
+    ? pinnedPeerId
+    : null;
 }
 
 function resolveDispatchPinReading(

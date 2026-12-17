@@ -106,6 +106,8 @@ export interface TaskListGroupInput {
   readonly draft: boolean;
   /** The row is a split pair, which stays in its place below Pinned. */
   readonly split?: boolean;
+  /** Strip item id when this row represents an open tab, distinct across duplicates. */
+  readonly itemId?: string;
 }
 
 /** How the person asked the list to be grouped, "none" being the default. */
@@ -230,8 +232,9 @@ export function taskListEnvironments(
  * - "ownership": "Mine", the rows the viewer created, the draft and a new
  *   task during its first sync among them; then "By others".
  *
- * Rows whose id is in `pinnedTaskIds` are drawn in the Pinned block and left
- * out of `sections`, except split pairs, which stay in their place below.
+ * Open lone rows whose `itemId` is in `pinnedOpenItemIds` are drawn in the
+ * Pinned block and left out of `sections`; split pairs and duplicate open tabs
+ * of the same pinned task stay in their place below.
  * `environmentSections` places every open row together with `pinnedRows`
  * (pinned tasks that are not open) so every pinned row has an environment and
  * people-mark placement.
@@ -244,10 +247,10 @@ export function groupTaskList<Row extends TaskListGroupInput>(input: {
   readonly environments: readonly TaskListEnvironmentOption[];
   readonly viewerId: string | null;
   readonly groupBy: TaskListGroupBy;
-  readonly pinnedTaskIds?: ReadonlySet<string>;
+  readonly pinnedOpenItemIds?: ReadonlySet<string>;
   readonly pinnedRows?: readonly TaskListGroupInput[];
 }): TaskListModel<Row> {
-  const { rows, environments, viewerId, pinnedTaskIds, pinnedRows } = input;
+  const { rows, environments, viewerId, pinnedOpenItemIds, pinnedRows } = input;
   const openIds = new Set(rows.map((row) => row.id));
   const extraRows =
     pinnedRows === undefined || pinnedRows.length === 0
@@ -259,9 +262,14 @@ export function groupTaskList<Row extends TaskListGroupInput>(input: {
     viewerId,
   );
   const drawnRows =
-    pinnedTaskIds === undefined || pinnedTaskIds.size === 0
+    pinnedOpenItemIds === undefined || pinnedOpenItemIds.size === 0
       ? rows
-      : rows.filter((row) => row.split === true || !pinnedTaskIds.has(row.id));
+      : rows.filter(
+          (row) =>
+            row.split === true ||
+            row.itemId === undefined ||
+            !pinnedOpenItemIds.has(row.itemId),
+        );
   return {
     sections: drawnSectionsFor(input.groupBy, {
       rows: drawnRows,

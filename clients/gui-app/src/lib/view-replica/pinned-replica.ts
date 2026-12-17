@@ -99,3 +99,11 @@ export function rememberPinnedList(input: {
     sourceGeneration: null,
   });
 }
+
+/** A pin write was confirmed: older pinned lists must not paint. */
+export function notePinnedConfirmedWrite(accountId: string): void {
+  viewReplicaStore.noteConfirmedWrite(accountId, SERVICE, {
+    at: Date.now(),
+    generation: null,
+  });
+}

@@ -104,11 +104,11 @@ describe("none", () => {
 
   it("returns no sections when every row is omitted", () => {
     const model = groupTaskList({
-      rows: [own("t1")],
+      rows: [{ ...own("t1"), itemId: "item-t1" }],
       environments: ALL,
       viewerId: VIEWER,
       groupBy: "none",
-      pinnedTaskIds: new Set(["t1"]),
+      pinnedOpenItemIds: new Set(["item-t1"]),
     });
 
     expect(model.sections).toEqual([]);
@@ -387,33 +387,38 @@ describe("environmentSections", () => {
     ]);
   });
 
-  it("omits pinned lone rows from drawn sections while keeping split pairs below and placing closed pinned rows in environmentSections", () => {
-    const openPinned = inTeam("p-open", VIEWER);
-    const splitPinned = row("p-split", { split: true });
-    const unpinned = own("u1");
+  it("omits pinned lone rows by itemId while keeping split pairs and duplicate open tabs below and placing closed pinned rows in environmentSections", () => {
+    const openPinned = { ...inTeam("p-open", VIEWER), itemId: "item-p-open-1" };
+    const duplicateOpenPinned = {
+      ...inTeam("p-open", VIEWER),
+      itemId: "item-p-open-2",
+    };
+    const splitPinned = row("p-split", { split: true, itemId: "item-p-split" });
+    const unpinned = { ...own("u1"), itemId: "item-u1" };
     const closedTeamPin = inTeam("p-closed-team", OTHER);
     const closedSharedPin = shared("p-closed-shared");
 
     const model = groupTaskList({
-      rows: [openPinned, splitPinned, unpinned],
+      rows: [openPinned, duplicateOpenPinned, splitPinned, unpinned],
       environments: ALL,
       viewerId: VIEWER,
       groupBy: "environment",
-      pinnedTaskIds: new Set([
-        "p-open",
-        "p-split",
-        "p-closed-team",
-        "p-closed-shared",
-      ]),
-      pinnedRows: [openPinned, closedTeamPin, closedSharedPin],
+      pinnedOpenItemIds: new Set(["item-p-open-1", "item-p-split"]),
+      pinnedRows: [closedTeamPin, closedSharedPin],
     });
 
     expect(layout(model.sections)).toEqual([
       ["personal", "Personal", ["p-split", "u1"]],
+      [TEAM.environmentId, "acme", ["p-open"]],
     ]);
+    expect(
+      model.sections
+        .find((section) => section.key === TEAM.environmentId)
+        ?.rows.map((entry) => entry.itemId),
+    ).toEqual(["item-p-open-2"]);
     expect(layout(model.environmentSections)).toEqual([
       ["personal", "Personal", ["p-split", "u1"]],
-      [TEAM.environmentId, "acme", ["p-open", "p-closed-team"]],
+      [TEAM.environmentId, "acme", ["p-open", "p-open", "p-closed-team"]],
       ["shared", "Shared", ["p-closed-shared"]],
     ]);
   });

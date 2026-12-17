@@ -251,3 +251,147 @@ test("a factory row can be dragged among regular tasks with no factories-first b
     flat.indexOf("epic:factory-1"),
   );
 });
+
+test("disables dragging in Pinned while a reorder is in flight and re-enables it once saved", async ({
+  page,
+}) => {
+  await openFixture(page);
+
+  await page.evaluate("window.__pinnedDragProbe.holdNextReorder()");
+
+  // Drag 1: move closed cloud pin B above open cloud pin A (held in flight).
+  const closedB = await centreOf(rowLocator(page, "pin-closed-b"));
+  const openA = await centreOf(rowLocator(page, "pin-open-a"));
+  await dragByPointer(page, closedB, { x: openA.x, y: openA.y - 4 });
+
+  await expect
+    .poll(async () => (await readProbe(page)).reorderRequests)
+    .toEqual([
+      {
+        taskIds: ["pin-closed-b", "pin-open-a", "pin-open-c"],
+        expectedVersion: "7",
+      },
+    ]);
+  expect((await readProbe(page)).pinnedOrder).toEqual([
+    "pin-closed-b",
+    "pin-open-a",
+    "pin-open-c",
+    "pin-local-d",
+  ]);
+
+  // Attempt Drag 2 while Drag 1 is still pending: ignored, no second request, no snap-back.
+  const openCWhilePending = await centreOf(rowLocator(page, "pin-open-c"));
+  const topWhilePending = await centreOf(rowLocator(page, "pin-closed-b"));
+  await dragByPointer(page, openCWhilePending, {
+    x: topWhilePending.x,
+    y: topWhilePending.y - 4,
+  });
+
+  const midState = await readProbe(page);
+  expect(midState.reorderRequests).toHaveLength(1);
+  expect(midState.pinnedOrder).toEqual([
+    "pin-closed-b",
+    "pin-open-a",
+    "pin-open-c",
+    "pin-local-d",
+  ]);
+
+  // Release Drag 1 ({ saved: true, version: "8" }) and retry Drag 2: now succeeds with version "8".
+  await page.evaluate("window.__pinnedDragProbe.releaseHeldReorder()");
+  await nextFrames(page, 4);
+
+  const openCAfterSave = await centreOf(rowLocator(page, "pin-open-c"));
+  const topAfterSave = await centreOf(rowLocator(page, "pin-closed-b"));
+  await dragByPointer(page, openCAfterSave, {
+    x: topAfterSave.x,
+    y: topAfterSave.y - 4,
+  });
+
+  await expect
+    .poll(async () => (await readProbe(page)).reorderRequests)
+    .toEqual([
+      {
+        taskIds: ["pin-closed-b", "pin-open-a", "pin-open-c"],
+        expectedVersion: "7",
+      },
+      {
+        taskIds: ["pin-open-c", "pin-closed-b", "pin-open-a"],
+        expectedVersion: "8",
+      },
+    ]);
+  expect((await readProbe(page)).pinnedOrder).toEqual([
+    "pin-open-c",
+    "pin-closed-b",
+    "pin-open-a",
+    "pin-local-d",
+  ]);
+});
+
+test("selecting a pinned open tab near the top keeps it in the visible scrollport when Pinned overflows", async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 1100, height: 360 });
+  await page.goto(`${PAGE_URL}?overflow=1`);
+  await page.waitForFunction("window.__pinnedDragProbe?.ready === true");
+  await page.locator('[data-task-list-section="pinned"]').waitFor();
+  await expect
+    .poll(async () => (await readProbe(page)).pinnedOrder.length)
+    .toBe(24);
+  await nextFrames(page, 4);
+
+  const scrollStateSchema = z.object({
+    scrollHeight: z.number(),
+    clientHeight: z.number(),
+    scrollTop: z.number(),
+    scrollerTop: z.number(),
+    scrollerBottom: z.number(),
+    rowTop: z.number(),
+    rowBottom: z.number(),
+  });
+  const readScrollState = async (epicId: string) =>
+    scrollStateSchema.parse(
+      await page.evaluate((id: string) => {
+        const scroller = document.querySelector<HTMLElement>(
+          '[data-testid="header-tab-strip-scroll"]',
+        );
+        const row = document.querySelector<HTMLElement>(
+          `[data-task-list-row="${id}"]`,
+        );
+        if (scroller === null || row === null) {
+          throw new Error(`missing scroller or row ${id}`);
+        }
+        const sBox = scroller.getBoundingClientRect();
+        const rBox = row.getBoundingClientRect();
+        return {
+          scrollHeight: scroller.scrollHeight,
+          clientHeight: scroller.clientHeight,
+          scrollTop: scroller.scrollTop,
+          scrollerTop: sBox.top,
+          scrollerBottom: sBox.bottom,
+          rowTop: rBox.top,
+          rowBottom: rBox.bottom,
+        };
+      }, epicId),
+    );
+
+  // First confirm Pinned genuinely overflows the sidebar scrollport.
+  const initial = await readScrollState("pin-02");
+  expect(initial.scrollHeight).toBeGreaterThan(initial.clientHeight + 100);
+
+  // 1. Activate pin-24 (bottom) so the scrollport scrolls down, then activate pin-02 (near top).
+  await page.evaluate('window.__pinnedDragProbe.activate("pin-24")');
+  await nextFrames(page, 4);
+  const atBottom = await readScrollState("pin-24");
+  expect(atBottom.scrollTop).toBeGreaterThan(100);
+
+  await page.evaluate('window.__pinnedDragProbe.activate("pin-02")');
+  await nextFrames(page, 4);
+  const afterTopSelect = await readScrollState("pin-02");
+  expect(afterTopSelect.rowTop).toBeGreaterThanOrEqual(
+    afterTopSelect.scrollerTop - 1,
+  );
+  expect(afterTopSelect.rowBottom).toBeLessThanOrEqual(
+    afterTopSelect.scrollerBottom + 1,
+  );
+  expect(afterTopSelect.scrollTop).toBeLessThan(atBottom.scrollTop - 200);
+});

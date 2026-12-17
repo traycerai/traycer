@@ -1,3 +1,4 @@
+import "fake-indexeddb/auto";
 import { createElement, type ReactNode } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
@@ -161,6 +162,13 @@ import {
   usePendingSetPinnedEpicIds,
 } from "@/hooks/epic/use-epic-set-pinned-mutation";
 import { epicMutationKeys, hostQueryKeys, queryKeys } from "@/lib/query-keys";
+import {
+  pinnedReplicaAddress,
+  pinnedReplicaService,
+  rememberPinnedList,
+} from "@/lib/view-replica/pinned-replica";
+import { viewReplicaStore } from "@/lib/view-replica/view-replica-store";
+import { taskLight } from "@/lib/view-replica/__tests__/replica-fixtures";
 import { useAuthStore } from "@/stores/auth/auth-store";
 
 const PROFILE = { userId: "user-1", userName: "U", email: "u@example.com" };
@@ -1009,6 +1017,34 @@ describe("useEpicSetPinned", () => {
 
     expect(toast.error).toHaveBeenCalledTimes(1);
     expect(toast.error).toHaveBeenCalledWith("Couldn't update pinned task.");
+  });
+
+  it("invalidates the saved Pinned replica on success even when no useEpicListPinned observer is mounted", async () => {
+    const accountId = "user-pinned-replica";
+    await viewReplicaStore.evict({ kind: "identity-retired" });
+    await viewReplicaStore.warm(accountId);
+    rememberPinnedList({
+      accountId,
+      servingTier: "host-1",
+      page: { version: "4", tasks: [taskLight("epic-1", null)] },
+      observedAt: Date.now() - 10_000,
+    });
+    const address = pinnedReplicaAddress(accountId, "host-1");
+    expect(viewReplicaStore.read(pinnedReplicaService, address)).not.toBeNull();
+
+    const queryClient = new QueryClient();
+    renderHook(() => useEpicSetPinned(), {
+      wrapper: makeWrapper(queryClient),
+    });
+
+    await capturedOptions.onSuccess?.(
+      { pinned: false },
+      followingVars("epic-1", false),
+      { hostId: "host-1", userId: accountId },
+    );
+
+    expect(viewReplicaStore.read(pinnedReplicaService, address)).toBeNull();
+    await viewReplicaStore.evict({ kind: "identity-retired" });
   });
 });
 

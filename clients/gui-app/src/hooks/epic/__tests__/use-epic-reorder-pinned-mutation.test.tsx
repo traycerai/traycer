@@ -37,6 +37,7 @@ import {
 import {
   pinnedReplicaAddress,
   pinnedReplicaService,
+  rememberPinnedList,
 } from "@/lib/view-replica/pinned-replica";
 import {
   historyPage,
@@ -504,6 +505,110 @@ describe("useEpicReorderPinned", () => {
     });
 
     expect(pinnedIds(rendered.result.current.list.data)).toEqual(["a", "b"]);
+    expect(toast.error).toHaveBeenCalledWith("Couldn't save the order.");
+  });
+
+  it("cancels an in-flight cold-start epic.listPinned fetch on drag so a late pre-drag answer cannot overwrite the saved order or replica", async () => {
+    rememberPinnedList({
+      accountId: VIEWER,
+      servingTier: POOL_TIER,
+      page: pinnedPage("7", ["a", "b"]),
+      observedAt: 100,
+    });
+    let resolveInitialList: (page: ListPinnedTasksResponse) => void = () =>
+      undefined;
+    let notifyInitialStarted: () => void = () => undefined;
+    const initialStarted = new Promise<void>((resolve) => {
+      notifyInitialStarted = resolve;
+    });
+    const fixture = createFixture(pinnedPage("7", ["a", "b"]));
+    fixture.setListHandler(() => {
+      notifyInitialStarted();
+      return new Promise<ListPinnedTasksResponse>((resolve) => {
+        resolveInitialList = resolve;
+      });
+    });
+    fixture.setReorderHandler(() => ({ saved: true, version: "8" }));
+
+    const rendered = renderHook(() => usePinnedHarness(), {
+      wrapper: fixture.Wrapper,
+    });
+    await initialStarted;
+    expect(pinnedIds(rendered.result.current.list.data)).toEqual(["a", "b"]);
+    expect(rendered.result.current.list.isPlaceholderData).toBe(true);
+
+    await act(async () => {
+      await rendered.result.current.reorder.mutateAsync({
+        taskIds: ["b", "a"],
+        expectedVersion: "7",
+        optimisticTasks: [taskLight("b", null), taskLight("a", null)],
+      });
+    });
+
+    // Late resolution of the cancelled pre-drag initial fetch must not overwrite cache or replica.
+    await act(async () => {
+      resolveInitialList(pinnedPage("7", ["a", "b"]));
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+
+    expect(rendered.result.current.list.data?.version).toBe("8");
+    expect(pinnedIds(rendered.result.current.list.data)).toEqual(["b", "a"]);
+    const saved = viewReplicaStore.read(
+      pinnedReplicaService,
+      pinnedReplicaAddress(VIEWER, POOL_TIER),
+    );
+    expect(saved?.page.version).toBe("8");
+    expect(pinnedIds(saved?.page)).toEqual(["b", "a"]);
+  });
+
+  it("restarts the initial epic.listPinned fetch when a cold-start drag errors before the first read settled", async () => {
+    rememberPinnedList({
+      accountId: VIEWER,
+      servingTier: POOL_TIER,
+      page: pinnedPage("7", ["a", "b"]),
+      observedAt: 100,
+    });
+    let listCalls = 0;
+    let notifyFirstStarted: () => void = () => undefined;
+    const firstStarted = new Promise<void>((resolve) => {
+      notifyFirstStarted = resolve;
+    });
+    const fixture = createFixture(pinnedPage("7", ["a", "b"]));
+    fixture.setListHandler(() => {
+      listCalls += 1;
+      if (listCalls === 1) {
+        notifyFirstStarted();
+        return new Promise<ListPinnedTasksResponse>(() => undefined);
+      }
+      return pinnedPage("9", ["c", "d"]);
+    });
+    fixture.setReorderHandler(() =>
+      Promise.reject(rpcError("epic.reorderPinned", "offline")),
+    );
+
+    const rendered = renderHook(() => usePinnedHarness(), {
+      wrapper: fixture.Wrapper,
+    });
+    await firstStarted;
+    expect(rendered.result.current.list.isPlaceholderData).toBe(true);
+
+    await act(async () => {
+      await expect(
+        rendered.result.current.reorder.mutateAsync({
+          taskIds: ["b", "a"],
+          expectedVersion: "7",
+          optimisticTasks: [taskLight("b", null), taskLight("a", null)],
+        }),
+      ).rejects.toThrow("offline");
+    });
+
+    await waitFor(() => {
+      expect(listCalls).toBe(2);
+      expect(rendered.result.current.list.isPlaceholderData).toBe(false);
+      expect(rendered.result.current.list.data?.version).toBe("9");
+      expect(pinnedIds(rendered.result.current.list.data)).toEqual(["c", "d"]);
+    });
     expect(toast.error).toHaveBeenCalledWith("Couldn't save the order.");
   });
 });

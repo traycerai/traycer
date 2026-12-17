@@ -34,6 +34,10 @@ import { openStoreForTest } from "@/stores/epics/open-epic/test-support/open-sto
 import type { HeaderTab } from "@/stores/tabs/types";
 import type { TaskPinnedState } from "@/hooks/epic/use-epic-task-pinned-states-query";
 import { useAuthStore } from "@/stores/auth/auth-store";
+import * as routing from "@traycer-clients/shared/host-client/host-rpc-routing";
+import { POOL_HOST_ID } from "@traycer-clients/shared/host-client/host-directory";
+import { poolEntry } from "@traycer-clients/shared/host-client/__tests__/routing-entry-fixtures";
+import * as appServingDecision from "@/lib/host/app-serving-decision";
 
 /**
  * `useEpicPinLocalHomeSupported` resolves a host client, which throws outside a
@@ -1001,6 +1005,7 @@ describe("TabContextMenuContent taskListPin override", () => {
 
   afterEach(() => {
     cleanup();
+    vi.restoreAllMocks();
     useAuthStore.getState().setSignedOut();
     pinSupportState.supported = false;
     pinSupportState.supportedByHostId.clear();
@@ -1138,5 +1143,48 @@ describe("TabContextMenuContent taskListPin override", () => {
       hostId: null,
       pinnedKnown: true,
     });
+  });
+
+  it("dispatches Unpin for a restored pinned open tab with no live session in a pool build only when pinnedRow.hostId matches the epic.listPinned serving tier", async () => {
+    useAuthStore.getState().setSignedIn(PROFILE, CONTEXT, []);
+    vi.spyOn(routing, "readProcessHostRpcTierPlan").mockReturnValue(
+      routing.createHostRpcTierPlan(poolEntry),
+    );
+    const servingTierSpy = vi
+      .spyOn(appServingDecision, "readServingTierHostId")
+      .mockReturnValue(POOL_HOST_ID);
+    const onSetTaskPinned = vi.fn<(pinned: boolean) => void>();
+    const onSetAddressedTaskPinned =
+      vi.fn<(pinned: boolean, reading: TaskPinnedState) => void>();
+
+    renderWithOverride({
+      taskPinnedState: null,
+      taskListPin: {
+        pinned: true,
+        pinnedRow: { home: "cloud", hostId: POOL_HOST_ID },
+      },
+      onSetTaskPinned,
+      onSetAddressedTaskPinned,
+    });
+
+    const item = await screen.findByTestId(`tab-pin-history-${EPIC_TAB.id}`);
+    expect(item.textContent).toBe("Unpin");
+    expect(item.getAttribute("aria-disabled")).toBeNull();
+
+    // Matching serving tier dispatches Unpin through the pinned peer.
+    fireEvent.click(item);
+    expect(onSetAddressedTaskPinned).toHaveBeenCalledTimes(1);
+    expect(onSetAddressedTaskPinned).toHaveBeenCalledWith(false, {
+      pinned: true,
+      pinnedKnown: true,
+      home: undefined,
+      hostId: POOL_HOST_ID,
+    });
+
+    // When the serving tier disagrees, Unpin is refused and not dispatched.
+    onSetAddressedTaskPinned.mockClear();
+    servingTierSpy.mockReturnValue("host-other");
+    fireEvent.click(item);
+    expect(onSetAddressedTaskPinned).not.toHaveBeenCalled();
   });
 });

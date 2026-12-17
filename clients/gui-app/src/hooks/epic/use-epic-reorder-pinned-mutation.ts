@@ -112,14 +112,12 @@ export function useEpicReorderPinned() {
           cacheKeyIdentity: [viewerUserId],
           serving,
         });
+        await queryClient.cancelQueries(
+          { queryKey, exact: true },
+          { revert: true },
+        );
         const previousData =
           queryClient.getQueryData<ListPinnedTasksResponse>(queryKey);
-        if (previousData !== undefined) {
-          await queryClient.cancelQueries(
-            { queryKey, exact: true },
-            { revert: true },
-          );
-        }
         queryClient.setQueryData<ListPinnedTasksResponse>(queryKey, {
           version: variables.expectedVersion,
           tasks: [...variables.optimisticTasks],
@@ -194,11 +192,20 @@ export function useEpicReorderPinned() {
       },
       onError: (error, _variables, ctx) => {
         if (ctx !== undefined) {
-          restorePreviousPinnedList(
-            queryClient,
-            ctx.queryKey,
-            ctx.previousData,
-          );
+          if (ctx.previousData !== undefined) {
+            queryClient.setQueryData<ListPinnedTasksResponse>(
+              ctx.queryKey,
+              ctx.previousData,
+            );
+          } else {
+            // Restart active observers after clearing the optimistic value so
+            // an initial `epic.listPinned` read cancelled in `onMutate` is not
+            // left stranded pending/idle.
+            void queryClient.resetQueries({
+              queryKey: ctx.queryKey,
+              exact: true,
+            });
+          }
         }
         toastFromHostError(error, REORDER_ERROR_MESSAGE);
       },

@@ -79,7 +79,9 @@ export function useEpicListPinned(): SingleHostQueryResult<ListPinnedTasksRespon
     method: "epic.listPinned",
     params: LIST_PINNED_TASKS_REQUEST,
     cacheKeyIdentity: [viewerUserId],
-    mapResponse: ({ response, queryKey }) => {
+    captureRequestContext: () => Date.now(),
+    mapResponse: ({ response, queryKey, requestContext, signal }) => {
+      if (signal.aborted) return response;
       const answeredTier =
         typeof queryKey[1] === "string" ? queryKey[1] : servingTier;
       const answeredAccount =
@@ -88,7 +90,7 @@ export function useEpicListPinned(): SingleHostQueryResult<ListPinnedTasksRespon
         accountId: answeredAccount,
         servingTier: answeredTier,
         page: response,
-        observedAt: Date.now(),
+        observedAt: requestContext ?? Date.now(),
       });
       return response;
     },

@@ -41,6 +41,7 @@ import { historyPinUnavailableTooltip } from "@/components/epics/history-pin-ava
 import { negotiatedSetPinnedServesLocalHome } from "@/lib/epic-pin-admission";
 import { readNegotiatedMethodVersion } from "@/lib/host/read-negotiated-method-version";
 import { noteHistoryConfirmedWrite } from "@/lib/view-replica/history-replica";
+import { notePinnedConfirmedWrite } from "@/lib/view-replica/pinned-replica";
 import {
   authorizesCloudCapability,
   useAuthStore,
@@ -218,9 +219,10 @@ export function useEpicSetPinned() {
       ) => {
         if (ctx.hostId === null || ctx.userId === null) return;
         const scope = { hostId: ctx.hostId, userId: ctx.userId };
-        // A cached History page from before this pin would put the old bit
-        // back on the next cold open.
+        // A cached History or Pinned page from before this pin would put the
+        // old bit back on the next cold open.
         noteHistoryConfirmedWrite(ctx.userId);
+        notePinnedConfirmedWrite(ctx.userId);
         // A computer pin patches `epic.getTaskContexts` instead of
         // invalidating it: a refetch there is a cloud batch of up to 50 ids. A
         // read that was issued before the write and lands after it would put
