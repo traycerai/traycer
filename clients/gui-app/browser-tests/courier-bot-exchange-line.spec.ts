@@ -17,6 +17,12 @@ declare global {
       >;
       readonly conversationId: (peerId: string) => string;
     };
+    __exchangeRun?: {
+      readonly loadOlder: () => void;
+      readonly append: () => void;
+      readonly index: () => void;
+      readonly indexes: (rowId: string) => boolean;
+    };
   }
 }
 
@@ -34,6 +40,144 @@ async function open(page: Page, caseName: string): Promise<Locator> {
     )
     .toBe(true);
   return line;
+}
+
+async function textTopFrames(
+  page: Page,
+  text: string,
+  frames: number,
+): Promise<ReadonlyArray<number>> {
+  return page.evaluate(
+    ({ target, count }) =>
+      new Promise<ReadonlyArray<number>>((resolve) => {
+        const tops: number[] = [];
+        let frame = 0;
+        const read = (): void => {
+          const node = Array.from(
+            document.querySelectorAll("p, span, div"),
+          ).find(
+            (element) =>
+              element.childElementCount === 0 && element.textContent === target,
+          );
+          tops.push(node?.getBoundingClientRect().top ?? Number.NaN);
+          frame += 1;
+          if (frame >= count) resolve(tops);
+          else requestAnimationFrame(read);
+        };
+        requestAnimationFrame(read);
+      }),
+    { target: text, count: frames },
+  );
+}
+
+async function alignExchangeLineAtScrollTop(page: Page): Promise<void> {
+  const geometry = () =>
+    page.evaluate(() => {
+      const bubble = Array.from(document.querySelectorAll("p, span, div")).find(
+        (element) =>
+          element.childElementCount === 0 &&
+          element.textContent ===
+            "Changelog bot sent the changelog. Drafting the notes now.",
+      );
+      if (bubble === undefined) throw new Error("target bubble is missing");
+      const line = Array.from(
+        document.querySelectorAll("[data-courier-exchange-line]"),
+      )
+        .filter(
+          (element) =>
+            element.getBoundingClientRect().top <
+            bubble.getBoundingClientRect().top,
+        )
+        .at(-1);
+      if (line === undefined) throw new Error("exchange line is missing");
+      let scroller: HTMLElement | null = line.parentElement;
+      while (
+        scroller !== null &&
+        !(
+          scroller.scrollHeight > scroller.clientHeight + 2 &&
+          /(auto|scroll)/.test(getComputedStyle(scroller).overflowY)
+        )
+      ) {
+        scroller = scroller.parentElement;
+      }
+      if (scroller === null) throw new Error("transcript scroller is missing");
+      return {
+        lineTop: line.getBoundingClientRect().top,
+        scrollTop: scroller.getBoundingClientRect().top,
+        x: scroller.getBoundingClientRect().left + scroller.clientWidth / 2,
+        y: scroller.getBoundingClientRect().top + scroller.clientHeight / 2,
+      };
+    });
+
+  for (let step = 0; step < 10; step += 1) {
+    const current = await geometry();
+    const delta = current.lineTop - (current.scrollTop - 4);
+    if (Math.abs(delta) <= 1) return;
+    await page.mouse.move(current.x, current.y);
+    await page.mouse.wheel(0, delta);
+    await expect
+      .poll(async () => {
+        const next = await geometry();
+        return Math.abs(next.lineTop - (next.scrollTop - 4));
+      })
+      .toBeLessThanOrEqual(1);
+  }
+  throw new Error("exchange line did not align with the scroll container");
+}
+
+async function assertPagingKeepsBubblePosition(
+  page: Page,
+  caseName: string,
+  missing: string | null,
+  expected: RegExp,
+): Promise<void> {
+  await page.setViewportSize({ width: 390, height: 660 });
+  await page.goto(
+    `${fixture("courier-bot-exchange-line")}?case=${caseName}${missing === null ? "" : `&missing=${missing}`}`,
+  );
+  const bubble = page.getByText(
+    "Changelog bot sent the changelog. Drafting the notes now.",
+    { exact: true },
+  );
+  for (let step = 0; step < 60; step += 1) {
+    if ((await bubble.count()) > 0) break;
+    await page.mouse.move(195, 330);
+    await page.mouse.wheel(0, -300);
+    await page.evaluate(
+      () =>
+        new Promise<void>((resolve) => requestAnimationFrame(() => resolve())),
+    );
+  }
+  await expect(bubble).toBeVisible();
+  await page.evaluate(() => document.fonts.ready);
+  const line = page.locator("[data-courier-exchange-line]").first();
+  await expect(line).toBeVisible();
+  await alignExchangeLineAtScrollTop(page);
+  const beforeY = (await boxOf(bubble)).y;
+
+  // Recorded from before the load, so a jump while the rows hydrate is
+  // caught even when the bubble is back by the time the line rewords.
+  const duringLoad = textTopFrames(
+    page,
+    "Changelog bot sent the changelog. Drafting the notes now.",
+    60,
+  );
+  await page.evaluate(() => window.__exchangeRun?.loadOlder());
+  await expect
+    .poll(() => page.locator("[data-courier-exchange-line] p").textContent())
+    .toMatch(expected);
+  const tops = [
+    ...(await duringLoad),
+    ...(await textTopFrames(
+      page,
+      "Changelog bot sent the changelog. Drafting the notes now.",
+      30,
+    )),
+  ];
+  expect(tops).toHaveLength(90);
+  for (const top of tops) {
+    expect(Math.abs(top - beforeY)).toBeLessThanOrEqual(1);
+  }
 }
 
 test.describe("Focused bot exchange line layout", () => {
@@ -198,24 +342,117 @@ test.describe("Focused bot exchange line layout", () => {
     await expect(page.locator("body")).not.toContainText("zebra-17");
   });
 
-  test("shows sent and received lines for the same thread", async ({
+  test("joins a sent and a received line for the same thread into one", async ({
     page,
   }) => {
     await open(page, "received-thread");
-    const sent = page.locator('[data-courier-exchange-line="sent"]');
-    const received = page.locator('[data-courier-exchange-line="received"]');
-    await expect(sent).toHaveCount(1);
-    await expect(received).toHaveCount(1);
-    await expect(sent.locator("p")).toContainText("Messaged");
-    await expect(received.locator("p")).toContainText("Heard from");
+    const line = page.locator('[data-courier-exchange-line="both"]');
+    await expect(page.locator("[data-courier-exchange-line]")).toHaveCount(1);
+    await expect(line.locator("p")).toContainText(
+      /Exchanged 2 messages with.*Changelog wording/,
+    );
     await expect(
-      sent.getByRole("button", { name: "Changelog wording" }),
+      line.getByRole("button", { name: "Changelog wording" }),
     ).toBeVisible();
-    await expect(
-      received.getByRole("button", { name: "Changelog wording" }),
-    ).toBeVisible();
-    await expect(sent.getByTestId("thread-mark")).toBeVisible();
-    await expect(received.getByTestId("thread-mark")).toBeVisible();
+    await expect(line.getByTestId("thread-mark")).toBeVisible();
+  });
+
+  test("joins a back and forth at its first received message", async ({
+    page,
+  }) => {
+    await open(page, "back-and-forth");
+    const lines = page.locator("[data-courier-exchange-line]");
+    await expect(lines).toHaveCount(1);
+    const line = lines.first();
+    await expect(line).toHaveAttribute("data-courier-exchange-line", "both");
+    await expect(line.locator("p")).toContainText(
+      /Exchanged 4 messages with.*Changelog bot/,
+    );
+    await line.getByRole("button", { name: "Read these messages" }).click();
+    await expect
+      .poll(() =>
+        page.evaluate(() => {
+          const probe = window.__exchangeProbe;
+          if (probe === undefined) return false;
+          const id = probe.conversationId("exchange-hook-lab");
+          return probe.targets()[id]?.messageId === "message-2";
+        }),
+      )
+      .toBe(true);
+  });
+
+  test("counts three messages sent to one peer", async ({ page }) => {
+    const line = await open(page, "sent-three");
+    await expect(page.locator("[data-courier-exchange-line]")).toHaveCount(1);
+    await expect(line.locator("p")).toContainText(
+      /Messaged.*Changelog bot.*3 times/,
+    );
+  });
+
+  test("keeps the bubble anchored when paging joins one older message", async ({
+    page,
+  }) => {
+    await assertPagingKeepsBubblePosition(
+      page,
+      "window-page",
+      "one",
+      /Exchanged 2 messages with/,
+    );
+  });
+
+  test("keeps the bubble anchored when paging joins the whole exchange run", async ({
+    page,
+  }) => {
+    await assertPagingKeepsBubblePosition(
+      page,
+      "window-page-whole",
+      null,
+      /Exchanged 4 messages with/,
+    );
+  });
+
+  test("keeps the earlier bubble anchored through a live append and index", async ({
+    page,
+  }) => {
+    await page.setViewportSize({ width: 390, height: 660 });
+    await page.goto(`${fixture("courier-bot-exchange-line")}?case=window-live`);
+    const earlier = page.getByText("Earlier answer 19.", { exact: true });
+    await expect(earlier).toBeVisible();
+    await earlier.scrollIntoViewIfNeeded();
+    await page.evaluate(() => document.fonts.ready);
+    const beforeY = (await boxOf(earlier)).y;
+    const lines = page.locator("[data-courier-exchange-line]");
+    await expect(lines).toHaveCount(1);
+
+    let tops = textTopFrames(page, "Earlier answer 19.", 30);
+    await page.evaluate(() => window.__exchangeRun?.append());
+    await expect(lines).toHaveCount(1);
+    await expect(lines.first()).toHaveAttribute(
+      "data-courier-exchange-line",
+      "both",
+    );
+    await expect(lines.locator("p")).toContainText(/Exchanged 4 messages with/);
+    const afterAppend = await tops;
+    expect(afterAppend).toHaveLength(30);
+    for (const top of afterAppend) {
+      expect(Math.abs(top - beforeY)).toBeLessThanOrEqual(1);
+    }
+
+    expect(
+      await page.evaluate(() => window.__exchangeRun?.indexes("message-23")),
+    ).toBe(false);
+    tops = textTopFrames(page, "Earlier answer 19.", 30);
+    await page.evaluate(() => window.__exchangeRun?.index());
+    await expect
+      .poll(() =>
+        page.evaluate(() => window.__exchangeRun?.indexes("message-23")),
+      )
+      .toBe(true);
+    const afterIndex = await tops;
+    expect(afterIndex).toHaveLength(30);
+    for (const top of afterIndex) {
+      expect(Math.abs(top - beforeY)).toBeLessThanOrEqual(1);
+    }
   });
 });
 
