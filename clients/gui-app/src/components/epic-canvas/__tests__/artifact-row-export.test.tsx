@@ -1,19 +1,28 @@
 /**
- * A row's Export, as the sidebar and the phone switcher both call it: on a
+ * A row's Export, as the sidebar and the phone switcher both draw it: on a
  * task read through the index lane the row names itself as one explicit pick
  * and the computer plans the export; on any other task the export is the one
- * the row always ran.
+ * the row always ran. Exactly one of the two exporters is mounted, and the
+ * other's hook is never called.
  */
-import type { ReactNode } from "react";
-import { cleanup, renderHook, waitFor } from "@testing-library/react";
+import { useEffect, type ReactNode } from "react";
+import {
+  cleanup,
+  render,
+  renderHook,
+  screen,
+  waitFor,
+} from "@testing-library/react";
 import { unzipSync } from "fflate";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { mockLocalHostEntry } from "@traycer-clients/shared/host-client/mock/mock-host-directory";
 import { entryOf } from "@traycer-clients/shared/epic-lanes/__testing__/epic-index-fixtures";
+import {
+  ArtifactRowExport,
+  type ArtifactRowExportAction,
+} from "@/components/epic-canvas/artifact-row-export";
 import { openSeededArtifactStore } from "@/components/epic-canvas/sidebar/test-support/artifact-tree-store-fixture";
 import { epicIndexConfirmationOf } from "@/hooks/epic/use-epic-index-question";
-import { useArtifactIndexSession } from "@/stores/epics/artifact-index/artifact-index-session-context";
-import { useArtifactRowExport } from "@/hooks/epic/use-artifact-row-export";
 import {
   endFrame,
   entryFrame,
@@ -27,21 +36,62 @@ import {
   type IndexLaneRig,
 } from "@/lib/host/test-support/index-lane-session-rig";
 import { EpicSessionContext } from "@/lib/registries/epic-session-registry";
+import type { ArtifactIndexSession } from "@/stores/epics/artifact-index/artifact-index-session";
+import {
+  ArtifactIndexSessionContext,
+  useArtifactIndexSession,
+} from "@/stores/epics/artifact-index/artifact-index-session-context";
 import type { OpenedStoreForTest } from "@/stores/epics/open-epic/test-support/open-store-for-test";
 
-const legacy = vi.hoisted(() => ({ inputs: [] as unknown[] }));
+const legacy = vi.hoisted(() => ({
+  inputs: [] as unknown[],
+  active: 0,
+  renders: 0,
+}));
+const indexed = vi.hoisted(() => ({ active: 0 }));
 const saves = vi.hoisted(() => ({
   blobs: [] as Blob[],
   names: [] as string[],
 }));
-vi.mock("@/hooks/epic/use-epic-export-artifacts-mutation", () => ({
-  useEpicExportArtifacts: () => ({
-    isPending: false,
-    mutate: (input: unknown) => {
-      legacy.inputs.push(input);
+vi.mock("@/hooks/epic/use-epic-export-artifacts-mutation", async () => {
+  const { useEffect: useMountEffect } = await import("react");
+  return {
+    useEpicExportArtifacts: () => {
+      legacy.renders += 1;
+      useMountEffect(() => {
+        legacy.active += 1;
+        return () => {
+          legacy.active -= 1;
+        };
+      }, []);
+      return {
+        isPending: false,
+        mutate: (input: unknown) => {
+          legacy.inputs.push(input);
+        },
+      };
     },
-  }),
-}));
+  };
+});
+vi.mock("@/hooks/epic/use-index-artifact-export", async (importOriginal) => {
+  const original =
+    await importOriginal<
+      typeof import("@/hooks/epic/use-index-artifact-export")
+    >();
+  const { useEffect: useMountEffect } = await import("react");
+  return {
+    ...original,
+    useIndexArtifactExport: (session: ArtifactIndexSession) => {
+      useMountEffect(() => {
+        indexed.active += 1;
+        return () => {
+          indexed.active -= 1;
+        };
+      }, []);
+      return original.useIndexArtifactExport(session);
+    },
+  };
+});
 vi.mock("@/lib/files/save-blob-to-disk", async (importOriginal) => {
   const original =
     await importOriginal<typeof import("@/lib/files/save-blob-to-disk")>();
@@ -86,6 +136,30 @@ let rig: IndexLaneRig;
 let handle: OpenedStoreForTest | null = null;
 let stream: FakeIndexExportStreamClient;
 
+/** The action the row hands its child, kept for the test to press. */
+const probe: { action: ArtifactRowExportAction | null } = { action: null };
+
+function ActionProbe(props: { readonly action: ArtifactRowExportAction }) {
+  const { action } = props;
+  useEffect(() => {
+    probe.action = action;
+    return () => {
+      probe.action = null;
+    };
+  }, [action]);
+  return (
+    <output data-testid="row-export" data-pending={String(action.isPending)} />
+  );
+}
+
+function Row(props: { readonly artifactId: string }) {
+  return (
+    <ArtifactRowExport epicId={EPIC_ID} artifactId={props.artifactId}>
+      {(action) => <ActionProbe action={action} />}
+    </ArtifactRowExport>
+  );
+}
+
 function Wrapper(props: { readonly children: ReactNode }) {
   if (handle === null) throw new Error("no store");
   return (
@@ -95,6 +169,11 @@ function Wrapper(props: { readonly children: ReactNode }) {
       </EpicSessionContext.Provider>
     </rig.Wrapper>
   );
+}
+
+function pressable(): ArtifactRowExportAction {
+  if (probe.action === null) throw new Error("the row has no export action");
+  return probe.action;
 }
 
 function entry(id: string, parentId: string | null) {
@@ -107,11 +186,8 @@ function entry(id: string, parentId: string | null) {
   });
 }
 
-async function mount(artifactId: string) {
-  const view = renderHook(() => useArtifactRowExport(EPIC_ID, artifactId), {
-    wrapper: Wrapper,
-  });
-  // The row exports once the index session has a confirmed index.
+/** The row's index session, once the task has a confirmed index. */
+async function confirmedSession(): Promise<ArtifactIndexSession> {
   const held = renderHook(() => useArtifactIndexSession(), {
     wrapper: Wrapper,
   });
@@ -121,7 +197,8 @@ async function mount(artifactId: string) {
       session === null ? null : epicIndexConfirmationOf(session),
     ).not.toBeNull();
   });
-  return view;
+  if (held.result.current === null) throw new Error("no index session");
+  return held.result.current;
 }
 
 async function savedFiles(): Promise<Record<string, string>> {
@@ -137,6 +214,10 @@ async function savedFiles(): Promise<Record<string, string>> {
 
 beforeEach(() => {
   legacy.inputs.length = 0;
+  legacy.active = 0;
+  legacy.renders = 0;
+  indexed.active = 0;
+  probe.action = null;
   saves.blobs.length = 0;
   saves.names.length = 0;
   handle = openSeededArtifactStore(EPIC_ID, [], null);
@@ -150,7 +231,7 @@ afterEach(() => {
   disposeIndexLaneRig();
 });
 
-describe("useArtifactRowExport on the index lane", () => {
+describe("ArtifactRowExport on the index lane", () => {
   beforeEach(() => {
     rig = createIndexLaneRig({ epicId: EPIC_ID, tabId: TAB_ID, lane: true });
     rig.lane.upsert([entryOf("a-1", { kind: "spec", title: "Spec a-1" })]);
@@ -161,9 +242,10 @@ describe("useArtifactRowExport on the index lane", () => {
       entry("a-1", null),
       endFrame({ entries: 1, skipped: 0, authorityEpoch: PLAN_EPOCH }),
     ]);
-    const view = await mount("a-1");
+    await confirmedSession();
+    render(<Row artifactId="a-1" />, { wrapper: Wrapper });
 
-    view.result.current.mutate({
+    pressable().mutate({
       artifacts: [{ id: "a-1", title: "Spec a-1" }],
       format: "markdown",
       archive: false,
@@ -194,9 +276,10 @@ describe("useArtifactRowExport on the index lane", () => {
       entry("c-1", "a-1"),
       endFrame({ entries: 2, skipped: 0, authorityEpoch: PLAN_EPOCH }),
     ]);
-    const view = await mount("a-1");
+    await confirmedSession();
+    render(<Row artifactId="a-1" />, { wrapper: Wrapper });
 
-    view.result.current.mutate({
+    pressable().mutate({
       artifacts: [{ id: "a-1", title: "Spec a-1" }],
       format: "markdown",
       archive: true,
@@ -221,9 +304,10 @@ describe("useArtifactRowExport on the index lane", () => {
       endFrame({ entries: 1, skipped: 0, authorityEpoch: PLAN_EPOCH }),
     ]);
     stream.serveBodies((body) => body.emitUnavailable("identityChanged", true));
-    const view = await mount("a-1");
+    await confirmedSession();
+    render(<Row artifactId="a-1" />, { wrapper: Wrapper });
 
-    view.result.current.mutate({
+    pressable().mutate({
       artifacts: [{ id: "a-1", title: "Spec a-1" }],
       format: "markdown",
       archive: false,
@@ -232,20 +316,25 @@ describe("useArtifactRowExport on the index lane", () => {
     });
 
     await waitFor(() => expect(stream.bodies).toHaveLength(1));
-    await waitFor(() => expect(view.result.current.isPending).toBe(false));
+    await waitFor(() =>
+      expect(screen.getByTestId("row-export").dataset.pending).toBe("false"),
+    );
     expect(saves.blobs).toHaveLength(0);
+  });
+
+  it("mounts only the indexed exporter, and leaves the legacy hook uncalled", async () => {
+    await confirmedSession();
+    render(<Row artifactId="a-1" />, { wrapper: Wrapper });
+
+    expect(indexed.active).toBe(1);
+    expect(legacy.active).toBe(0);
+    expect(legacy.renders).toBe(0);
   });
 });
 
-describe("useArtifactRowExport on a task without an index session", () => {
-  beforeEach(() => {
-    rig = createIndexLaneRig({ epicId: EPIC_ID, tabId: TAB_ID, lane: false });
-  });
-
-  it("runs the export the row always ran and opens no stream", () => {
-    const view = renderHook(() => useArtifactRowExport(EPIC_ID, "a-1"), {
-      wrapper: Wrapper,
-    });
+describe("ArtifactRowExport on a task without an index session", () => {
+  it("runs the export the row always ran, with no query client and no stream", () => {
+    render(<Row artifactId="a-1" />);
     const input = {
       artifacts: [{ id: "a-1", title: "Spec a-1" }],
       format: "pdf" as const,
@@ -254,9 +343,43 @@ describe("useArtifactRowExport on a task without an index session", () => {
       includeNested: true,
     };
 
-    view.result.current.mutate(input);
+    pressable().mutate(input);
 
     expect(legacy.inputs).toEqual([input]);
+    expect(legacy.active).toBe(1);
+    expect(indexed.active).toBe(0);
     expect(stream.opened).toEqual([]);
+  });
+});
+
+describe("ArtifactRowExport entering and leaving index mode", () => {
+  beforeEach(() => {
+    rig = createIndexLaneRig({ epicId: EPIC_ID, tabId: TAB_ID, lane: true });
+    rig.lane.upsert([entryOf("a-1", { kind: "spec", title: "Spec a-1" })]);
+  });
+
+  it("keeps one exporter mounted across each change, and never calls the other's hook while it is active", async () => {
+    const session = await confirmedSession();
+    function Tree(props: { readonly session: ArtifactIndexSession | null }) {
+      return (
+        <ArtifactIndexSessionContext.Provider value={props.session}>
+          <Row artifactId="a-1" />
+        </ArtifactIndexSessionContext.Provider>
+      );
+    }
+    const view = render(<Tree session={session} />, { wrapper: Wrapper });
+    expect([indexed.active, legacy.active, legacy.renders]).toEqual([1, 0, 0]);
+
+    view.rerender(<Tree session={null} />);
+    expect([indexed.active, legacy.active]).toEqual([0, 1]);
+    const legacyRenders = legacy.renders;
+    expect(legacyRenders).toBeGreaterThan(0);
+
+    view.rerender(<Tree session={session} />);
+    expect([indexed.active, legacy.active]).toEqual([1, 0]);
+    expect(legacy.renders).toBe(legacyRenders);
+
+    view.rerender(<Tree session={null} />);
+    expect([indexed.active, legacy.active]).toEqual([0, 1]);
   });
 });

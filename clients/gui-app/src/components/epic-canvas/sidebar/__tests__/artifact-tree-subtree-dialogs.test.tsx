@@ -28,6 +28,7 @@ import {
 } from "@/components/epic-canvas/sidebar/test-support/open-artifact-tiles-in-two-tabs";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
 import type { EpicIndexSummarizeSubtreesResponse } from "@traycer/protocol/host/epic/index-questions";
+import { useArtifactIndexSession } from "@/stores/epics/artifact-index/artifact-index-session-context";
 import { EpicSessionContext } from "@/lib/registries/epic-session-registry";
 import { mockLocalHostEntry } from "@traycer-clients/shared/host-client/mock/mock-host-directory";
 import {
@@ -226,10 +227,18 @@ let rig: IndexLaneRig | null = null;
 let handle: OpenedStoreForTest | null = null;
 let exportStream: FakeIndexExportStreamClient | null = null;
 
+/** Rendered once the task's index session is published to the panel. */
+function IndexSessionProbe(): ReactNode {
+  return useArtifactIndexSession() === null ? null : (
+    <output data-testid="index-session-ready" />
+  );
+}
+
 function Panel(): ReactNode {
   if (handle === null) throw new Error("no store");
   return (
     <EpicSessionContext.Provider value={handle}>
+      <IndexSessionProbe />
       <ArtifactTreePanelBody epicId={EPIC_ID} tabId={TAB_ID} />
     </EpicSessionContext.Provider>
   );
@@ -355,15 +364,21 @@ describe("the Delete dialog of an artifact row on the index lane", () => {
     // A file takes no document export, so its menu asks nothing itself.
     rig?.questions.answer("summarizeSubtrees", answerOf(NONE, FILE_ROW));
     renderOnLane();
+    // The seeded tree draws the row's button before the lane's session is
+    // published, and publishing remounts the row's export boundary.
+    await screen.findByTestId("index-session-ready");
     fireEvent.pointerDown(
       await screen.findByRole("button", {
         name: "Artifact actions for f-row.pdf",
       }),
       { button: 0 },
     );
+    const deleteItem = await screen.findByTestId(
+      `epic-sidebar-delete-${FILE_ROW}`,
+    );
     expect(summaryRequests()).toBe(0);
 
-    fireEvent.click(screen.getByTestId(`epic-sidebar-delete-${FILE_ROW}`));
+    fireEvent.click(deleteItem);
     await screen.findByRole("dialog");
 
     await waitFor(() => expect(summaryRequests()).toBe(1));

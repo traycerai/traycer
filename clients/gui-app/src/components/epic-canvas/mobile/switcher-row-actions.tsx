@@ -41,7 +41,10 @@ import {
   CHAT_NOT_ADOPTED_COPY,
   type ChatWriteRoute,
 } from "@/stores/epics/open-epic/chat-write-routing";
-import { useArtifactRowExport } from "@/hooks/epic/use-artifact-row-export";
+import {
+  ArtifactRowExport,
+  type ArtifactRowExportAction,
+} from "@/components/epic-canvas/artifact-row-export";
 import { useIndexArtifactExportAvailable } from "@/hooks/epic/use-index-artifact-export";
 import {
   countsNestedMarkdown,
@@ -369,13 +372,19 @@ function SwitcherRowActionsGate(
     </Button>
   );
   if (!mounted) return trigger;
+  const bodyProps = { ...props, trigger, open, onOpenChange: setOpen };
+  if (props.kind !== "artifact") {
+    return <SwitcherRowActionsBody {...bodyProps} exportArtifacts={null} />;
+  }
   return (
-    <SwitcherRowActionsBody
-      {...props}
-      trigger={trigger}
-      open={open}
-      onOpenChange={setOpen}
-    />
+    <ArtifactRowExport epicId={props.epicId} artifactId={props.nodeId}>
+      {(exportArtifacts) => (
+        <SwitcherRowActionsBody
+          {...bodyProps}
+          exportArtifacts={exportArtifacts}
+        />
+      )}
+    </ArtifactRowExport>
   );
 }
 
@@ -385,6 +394,7 @@ function SwitcherRowActionsBody(
     readonly trigger: ReactElement;
     readonly open: boolean;
     readonly onOpenChange: (open: boolean) => void;
+    readonly exportArtifacts: ArtifactRowExportAction | null;
   },
 ) {
   const { epicId, tabId, kind, nodeId, name, canMutate, trigger, open } = props;
@@ -413,7 +423,7 @@ function SwitcherRowActionsBody(
   const artifactRenameId = kind === "artifact" ? nodeId : null;
   const renameBusy = useWriteFieldBusy(epicHandle, "rename", artifactRenameId);
   const deleteArtifact = useEpicDeleteArtifact(nodeId);
-  const exportArtifacts = useArtifactRowExport(epicId, nodeId);
+  const { exportArtifacts } = props;
   const isArtifact = kind === "artifact";
   const indexSession = useArtifactIndexSession();
   const laneDeleteSession = isArtifact ? indexSession : null;
@@ -546,10 +556,10 @@ function SwitcherRowActionsBody(
     renameRoute,
     deleteRoute,
     renameBusy,
-    exportPending: exportArtifacts.isPending,
+    exportPending: exportArtifacts?.isPending ?? false,
     closePending: killTerminal.isPending,
     onExport: (format, includeNested) =>
-      exportArtifacts.mutate({
+      exportArtifacts?.mutate({
         artifacts: [{ id: nodeId, title: name }],
         format,
         archive: includeNested,
