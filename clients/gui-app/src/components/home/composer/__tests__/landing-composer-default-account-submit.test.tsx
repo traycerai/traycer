@@ -404,13 +404,7 @@ describe("a web Send whose account signs out before a refusal answers", () => {
     await clickComposerSend();
     await waitFor(() => expect(createEpic).toHaveBeenCalledTimes(1));
 
-    act(() => {
-      useAuthStore.setState({
-        status: "signed-out",
-        contextMetadata: null,
-        profile: null,
-      });
-    });
+    // Capture the sending task before sign-out clears the signed-out map.
     const task = [...pendingTasks.getState().values()].at(0);
     if (task === undefined) throw new Error("the Send began no pending task");
     const pressEnded = Promise.withResolvers<void>();
@@ -418,6 +412,13 @@ describe("a web Send whose account signs out before a refusal answers", () => {
       if (view?.failed === true) pressEnded.resolve();
     });
     onTestFinished(stopWatching);
+    act(() => {
+      useAuthStore.setState({
+        status: "signed-out",
+        contextMetadata: null,
+        profile: null,
+      });
+    });
     await act(async () => {
       firstAnswer.resolve(
         createEpicResponseSchemaV16.parse({
@@ -485,13 +486,7 @@ describe("a web Send whose account signs out before a refusal answers", () => {
     await waitFor(() => expect(createEpic).toHaveBeenCalledTimes(1));
     const firstRequest = createEpic.mock.calls[0]?.[0];
 
-    act(() => {
-      useAuthStore.setState({
-        status: "signed-out",
-        contextMetadata: null,
-        profile: null,
-      });
-    });
+    // Capture the sending runtime before sign-out retires it and empties the store.
     const draftId = useLandingDraftStore.getState().drafts[0]?.id ?? null;
     const runtime = draftRuntimeRegistry.getOrHydrate(draftId);
     if (runtime === null) throw new Error("the Send has no draft runtime");
@@ -500,6 +495,13 @@ describe("a web Send whose account signs out before a refusal answers", () => {
       if (!state.isSubmitting) pressEnded.resolve();
     });
     onTestFinished(stopWatching);
+    act(() => {
+      useAuthStore.setState({
+        status: "signed-out",
+        contextMetadata: null,
+        profile: null,
+      });
+    });
     await act(async () => {
       firstAnswer.resolve(
         createEpicResponseSchemaV16.parse({
@@ -537,7 +539,10 @@ describe("a web Send whose account signs out before a refusal answers", () => {
 
     await waitFor(() => expect(createEpic).toHaveBeenCalledTimes(2));
     await waitFor(() =>
-      expect(runtime.store.getState().isSubmitting).toBe(false),
+      expect(
+        draftRuntimeRegistry.getOrHydrate(draftId)?.store.getState()
+          .isSubmitting ?? false,
+      ).toBe(false),
     );
     const secondRequest = createEpic.mock.calls[1]?.[0];
     const firstEpicId = payloadAt(firstRequest, ["epic", "id"]);

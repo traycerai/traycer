@@ -238,8 +238,10 @@ export function registerDesktopStateIpc(
   }
   accounts.trackStagingCutoffs(() => service.stagingCutoffs());
   const windowOf = (event: IpcMainInvokeEvent): string | null =>
-    bridge.windowRegistry.getRecordByWebContentsId(event.sender.id)?.windowId ??
-    null;
+    typeof event?.sender?.id === "number"
+      ? (bridge.windowRegistry.getRecordByWebContentsId(event.sender.id)
+          ?.windowId ?? null)
+      : null;
   /** The window that sent each Clear still being accepted. */
   const clearingWindows = new Map<string, string>();
 
