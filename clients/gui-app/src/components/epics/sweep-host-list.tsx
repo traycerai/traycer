@@ -5,7 +5,6 @@ import {
   useState,
   type ReactNode,
 } from "react";
-import { HostPickerRefreshSlot } from "@/components/settings/host-scope/host-refresh-buttons";
 import type { HostClient } from "@traycer-clients/shared/host-client/host-client";
 import { Button } from "@/components/ui/button";
 import { HostOptionRow } from "@/components/settings/host-scope/host-option-row";
@@ -90,7 +89,6 @@ export function SweepHostList(props: SweepHostListProps): ReactNode {
             const choice = choices.find((candidate) => candidate.hostId === id);
             if (choice !== undefined && !choice.disabled) props.onPick(choice);
           }}
-          refreshControl={<HostPickerRefreshSlot />}
           onDismiss={props.onDismiss}
           renderRow={(choice: HostChoice) => {
             const row = rows.get(choice.hostId);

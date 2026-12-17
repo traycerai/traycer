@@ -1879,6 +1879,50 @@ describe("RunnerIpcBridge", () => {
     bridge.dispose();
   });
 
+  it("passes destroySandbox's once-recorded flag on to the shared call only when it is true, and refuses a non-boolean", async () => {
+    const mod = await import("../register-runner-ipc");
+    const bridge = new mod.RunnerIpcBridge({
+      host: new FakeHost(),
+      hostController: new FakeHostController(),
+      authnBaseUrl: "http://localhost:5005",
+      authRedirectUri: null,
+      tray: null,
+      zoomController: undefined,
+      authTokenStore: undefined,
+      window: buildWindow(),
+    });
+    bridge.install();
+    const handler = ipcMainState.handlers.get(RunnerHostInvoke.destroySandbox);
+    if (handler === undefined) {
+      throw new Error("destroySandbox handler missing");
+    }
+    destroySandboxViaHttpMock.mockClear();
+    await handler(bareEvent(), "bearer-1", "sbx_1", true, true);
+    expect(destroySandboxViaHttpMock).toHaveBeenLastCalledWith(
+      config.serverBaseUrl,
+      "bearer-1",
+      IAP_PROXY_TOKEN,
+      "sbx_1",
+      true,
+      true,
+    );
+    await handler(bareEvent(), "bearer-1", "sbx_1", true);
+    expect(destroySandboxViaHttpMock).toHaveBeenLastCalledWith(
+      config.serverBaseUrl,
+      "bearer-1",
+      IAP_PROXY_TOKEN,
+      "sbx_1",
+      true,
+    );
+    for (const bad of ["true", null, 1, {}]) {
+      await expect(
+        handler(bareEvent(), "bearer-1", "sbx_1", true, bad),
+      ).resolves.toMatchObject(INVOKE_FAILURE);
+    }
+    expect(destroySandboxViaHttpMock).toHaveBeenCalledTimes(2);
+    bridge.dispose();
+  });
+
   it("registers and validates cancelSandboxWake arguments before HTTP", async () => {
     const mod = await import("../register-runner-ipc");
     const bridge = new mod.RunnerIpcBridge({

@@ -1,5 +1,4 @@
 import type { ReactNode } from "react";
-import { HostPickerRefreshSlot } from "@/components/settings/host-scope/host-refresh-buttons";
 import { HostChoiceList } from "@/components/settings/host-scope/host-choice-list";
 import type { HostChoice } from "@/components/settings/host-scope/host-choice-model";
 import { useHostChoiceRecents } from "@/components/settings/host-scope/host-choice-recents";
@@ -140,7 +139,6 @@ function TeamViewingChoices(props: {
         recordAccepted(hostId);
         onDismiss();
       }}
-      refreshControl={<HostPickerRefreshSlot />}
       onDismiss={onDismiss}
       renderRow={null}
       footer={null}

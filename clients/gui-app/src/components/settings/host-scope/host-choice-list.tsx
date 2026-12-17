@@ -9,6 +9,7 @@ import {
   type KeyboardEvent,
   type ReactNode,
 } from "react";
+import { HostPickerRefreshSlot } from "@/components/settings/host-scope/host-refresh-buttons";
 import {
   ArrowLeft,
   Box,
@@ -53,8 +54,6 @@ interface HostChoiceListProps {
   readonly renderAction?: (choice: HostChoice) => ReactNode;
   readonly getRowDetails?: (choice: HostChoice) => string | null;
   readonly footer: ReactNode;
-  /** The list's refresh button; omitted, the header has none. */
-  readonly refreshControl?: ReactNode;
 }
 
 function DefaultHostContent({
@@ -209,14 +208,12 @@ function HostChoiceHeading(props: {
   readonly expanded: boolean;
   readonly countLabel: string;
   readonly onBack: () => void;
-  readonly refreshControl: ReactNode;
 }): ReactNode {
-  if (!props.heading && !props.expanded && props.refreshControl === undefined)
-    return null;
+  if (!props.heading && !props.expanded) return null;
   return (
     <div
       className={cn(
-        "flex shrink-0 items-center gap-1 py-1.5 pe-9",
+        "flex shrink-0 items-center gap-1 py-1.5 pe-16",
         // The title, or the back arrow's glyph, starts on the rows' icon column.
         props.expanded ? "ps-1.75" : "ps-3",
       )}
@@ -245,12 +242,15 @@ function HostChoiceHeading(props: {
           {props.countLabel}
         </span>
       ) : null}
-      {props.refreshControl === undefined ? null : (
-        <span className={cn("shrink-0", !props.expanded && "ms-auto")}>
-          {props.refreshControl}
-        </span>
-      )}
     </div>
+  );
+}
+
+function HostChoiceRefresh(props: { readonly closeShown: boolean }): ReactNode {
+  return (
+    <HostPickerRefreshSlot
+      className={cn("absolute top-1", props.closeShown ? "end-8" : "end-1")}
+    />
   );
 }
 
@@ -539,7 +539,6 @@ export function HostChoiceList(props: HostChoiceListProps): ReactNode {
           expanded={expanded}
           countLabel={countLabel}
           onBack={() => resetFilters(false)}
-          refreshControl={props.refreshControl}
         />
         {showSearch ? (
           <CommandInput
@@ -706,6 +705,10 @@ export function HostChoiceList(props: HostChoiceListProps): ReactNode {
             <X aria-hidden />
           </Button>
         ) : null}
+        {/* After the search field and the results in DOM order, so the popover
+            opens on the field and the first tabbable is the field; placed in
+            the header the way Close is. */}
+        <HostChoiceRefresh closeShown={props.heading !== ""} />
       </div>
     </Command>
   );

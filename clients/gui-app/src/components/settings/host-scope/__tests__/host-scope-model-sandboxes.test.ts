@@ -45,6 +45,7 @@ function item(overrides: Partial<HostListItem>): HostListItem {
 function build(input: {
   readonly registry: readonly HostListItem[];
   readonly sandboxes: readonly SandboxSummary[] | null;
+  readonly listFailed?: boolean;
 }): ReadonlyMap<string, HostScopeOption> {
   const options = buildHostScopeOptions({
     leases: [],
@@ -61,6 +62,7 @@ function build(input: {
     localHostSettingUp: false,
     localHostTerminalRunNote: null,
     sandboxes: input.sandboxes,
+    sandboxListFailed: input.listFailed === true,
     nowMs: 0,
   });
   return new Map(options.map((option) => [option.hostId, option]));
@@ -90,11 +92,12 @@ describe("buildHostScopeOptions sandbox facts", () => {
     expect(option?.sandbox).toBeNull();
   });
 
-  it("takes a sandbox's state and summary from the control plane's row for the same host, and the frozen flag from the registry", () => {
+  it("takes a sandbox's state, frozen flag and summary from the control plane's row for the same host", () => {
     const summary = sandboxSummaryFixture({
       id: "sbx_1",
       hostId: "sbx-host",
       state: "suspended",
+      frozen: false,
       burst: true,
     });
     const options = build({
@@ -113,7 +116,7 @@ describe("buildHostScopeOptions sandbox facts", () => {
     expect(options.get("sbx-host")?.kind).toBe("sandbox");
     expect(options.get("sbx-host")?.sandbox).toEqual({
       state: "suspended",
-      frozen: true,
+      frozen: false,
       summary,
       ownerKind: "unknown",
       teamOwned: false,
@@ -150,6 +153,55 @@ describe("buildHostScopeOptions sandbox facts", () => {
       expect(option?.sandbox?.state).toBe(inFlight);
     },
   );
+
+  it("lets the registry's state and frozen show when the list's latest read failed, whatever stale row it kept", () => {
+    const stale = sandboxSummaryFixture({
+      id: "sbx_1",
+      hostId: "sbx-host",
+      state: "awake",
+      frozen: false,
+    });
+    const option = build({
+      registry: [
+        item({
+          hostId: "sbx-host",
+          kind: "sandbox",
+          sandboxState: "suspended",
+          sandboxFrozen: true,
+        }),
+      ],
+      sandboxes: [stale],
+      listFailed: true,
+    }).get("sbx-host");
+    expect(option?.sandbox?.state).toBe("suspended");
+    expect(option?.sandbox?.frozen).toBe(true);
+    expect(option?.sandbox?.summary).toBe(stale);
+  });
+
+  it("shows a thawed sandbox unfrozen and selectable while the registry still says frozen", () => {
+    const thawed = sandboxSummaryFixture({
+      id: "sbx_1",
+      hostId: "sbx-host",
+      state: "resuming",
+      frozen: false,
+    });
+    const option = build({
+      registry: [
+        item({
+          hostId: "sbx-host",
+          kind: "sandbox",
+          sandboxState: "suspended",
+          sandboxFrozen: true,
+        }),
+      ],
+      sandboxes: [thawed],
+    }).get("sbx-host");
+    expect(option?.sandbox?.state).toBe("resuming");
+    expect(option?.sandbox?.frozen).toBe(false);
+    expect(option?.sandbox ? sandboxStateWord(option.sandbox) : null).not.toBe(
+      "Frozen",
+    );
+  });
 
   it("reads a sandbox the registry still has as creating by the list row that is past it", () => {
     // The send to a new sandbox dispatches on the list's `awake`; the registry

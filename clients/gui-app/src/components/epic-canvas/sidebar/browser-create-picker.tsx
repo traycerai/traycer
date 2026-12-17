@@ -1,5 +1,4 @@
 import { useTaskAwaitingFirstSession } from "@/stores/epics/use-new-task-handoff";
-import { HostPickerRefreshSlot } from "@/components/settings/host-scope/host-refresh-buttons";
 import type { BrowserCatalogModel } from "@/hooks/browser/use-browser-catalog-inventory";
 import type { HostScopeOption } from "@/components/settings/host-scope/host-scope-model";
 import { isBrowserDeviceOffline } from "./browser-device-availability";
@@ -430,7 +429,6 @@ export function BrowserCreatePicker(props: {
             heading="New browser on"
             alwaysShowSearch
             onChoose={choose}
-            refreshControl={<HostPickerRefreshSlot />}
             onDismiss={() => setOpen(false)}
             renderRow={null}
             footer={feedback}

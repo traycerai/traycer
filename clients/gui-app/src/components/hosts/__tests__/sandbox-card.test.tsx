@@ -942,6 +942,7 @@ function resolvedSandbox(input: {
         frozen: input.summaryFrozen,
       }),
     ],
+    sandboxListFailed: false,
     nowMs: 0,
   });
   const sandbox = options.find(
@@ -954,12 +955,25 @@ function resolvedSandbox(input: {
 }
 
 describe("facts as the scope resolves them", () => {
-  it("shows the host list's thaw, not the stale summary's frozen flag", () => {
+  it("shows the control plane's frozen flag, not the host list's thaw", () => {
     const sandbox = resolvedSandbox({
       listed: { state: "suspended", frozen: false },
       summaryFrozen: true,
     });
-    // The builder prefers the host list: thawed.
+    // The control plane's row is the record: it says frozen.
+    expect(sandbox.frozen).toBe(true);
+
+    renderCard(sandbox);
+
+    expect(screen.queryByTestId("sandbox-card-state-line")).toBeNull();
+    expect(actionTestIds()).toEqual(["sandbox-card-destroy"]);
+  });
+
+  it("shows the control plane's thaw while the host list still says frozen", () => {
+    const sandbox = resolvedSandbox({
+      listed: { state: "suspended", frozen: true },
+      summaryFrozen: false,
+    });
     expect(sandbox.frozen).toBe(false);
 
     renderCard(sandbox);
@@ -970,19 +984,6 @@ describe("facts as the scope resolves them", () => {
       "sandbox-card-resume",
       "sandbox-card-destroy",
     ]);
-  });
-
-  it("keeps a frozen row's payer unknown when the creator-less summary has no environment", () => {
-    const sandbox = resolvedSandbox({
-      listed: { state: "suspended", frozen: true },
-      summaryFrozen: false,
-    });
-    expect(sandbox.frozen).toBe(true);
-
-    renderCard(sandbox);
-
-    expect(screen.queryByTestId("sandbox-card-state-line")).toBeNull();
-    expect(actionTestIds()).toEqual(["sandbox-card-destroy"]);
   });
 
   it("keeps a frozen summary's payer unknown when the host list carries no sandbox facts", () => {
@@ -2367,6 +2368,7 @@ describe("Overview Costs and Secrets tabs", () => {
       hasLiveSession: () => false,
       localHostSettingUp: false,
       localHostTerminalRunNote: null,
+      sandboxListFailed: false,
       nowMs: 0,
     });
     const sandbox = options[0]?.sandbox;

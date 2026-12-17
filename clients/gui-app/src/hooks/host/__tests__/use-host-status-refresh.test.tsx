@@ -162,6 +162,59 @@ describe("the host status refresh button", () => {
     expect(binding.auth.listSandboxes).toHaveBeenCalledTimes(2);
   });
 
+  it("sends each read once for two clicks in the same frame", async () => {
+    const { binding, directory, fetchRegisteredHosts, queryClient } = setup();
+    render(
+      <QueryClientProvider client={queryClient}>
+        <Picker />
+      </QueryClientProvider>,
+    );
+    const button = await screen.findByRole("button", {
+      name: "Refresh hosts",
+    });
+    await vi.waitFor(() => {
+      expect(fetchRegisteredHosts).toHaveBeenCalledTimes(1);
+      expect(binding.auth.listSandboxes).toHaveBeenCalledTimes(1);
+    });
+    await vi.waitFor(() =>
+      expect(
+        queryClient.getQueryState(sandboxQueryKeys.list(binding.auth, VIEWER))
+          ?.fetchStatus,
+      ).toBe("idle"),
+    );
+    act(() => {
+      button.click();
+      button.click();
+    });
+    await vi.waitFor(() => {
+      expect(fetchRegisteredHosts).toHaveBeenCalledTimes(2);
+      expect(binding.auth.listSandboxes).toHaveBeenCalledTimes(2);
+    });
+    expect(directory.refresh).toHaveBeenCalledTimes(1);
+    act(() => directory.finish());
+  });
+
+  it("does not cancel a read already in flight when it refreshes", async () => {
+    const { binding, fetchRegisteredHosts, queryClient } = setup();
+    const inFlight = Promise.withResolvers<SandboxListFetchResult>();
+    binding.auth.listSandboxes.mockReturnValueOnce(inFlight.promise);
+    render(
+      <QueryClientProvider client={queryClient}>
+        <Picker />
+      </QueryClientProvider>,
+    );
+    const button = await screen.findByRole("button", {
+      name: "Refresh hosts",
+    });
+    await vi.waitFor(() =>
+      expect(binding.auth.listSandboxes).toHaveBeenCalledTimes(1),
+    );
+    await vi.waitFor(() => expect(fetchRegisteredHosts).toHaveBeenCalled());
+    act(() => button.click());
+    expect(binding.auth.listSandboxes).toHaveBeenCalledTimes(1);
+    act(() => inFlight.resolve(EMPTY_LIST));
+  });
+
   it("re-reads only the sandbox list on the Sandboxes page", async () => {
     const { binding, directory, fetchRegisteredHosts, queryClient } = setup();
     render(

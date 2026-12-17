@@ -62,6 +62,16 @@ it("keeps the five-argument runSandboxVerb call for old callers and forwards the
   ]);
 });
 
+it("sends destroySandbox's once-recorded flag only when it is asked for", async () => {
+  const bridge = buildAuthBridge();
+  await bridge.destroySandbox("test-bearer", "sbx_1", true);
+  await bridge.destroySandbox("test-bearer", "sbx_1", true, true);
+  expect(fake.invoke.mock.calls).toEqual([
+    [RunnerHostInvoke.destroySandbox, "test-bearer", "sbx_1", true],
+    [RunnerHostInvoke.destroySandbox, "test-bearer", "sbx_1", true, true],
+  ]);
+});
+
 it("cancels a capacity wait over its own channel", async () => {
   fake.invoke.mockResolvedValueOnce({ kind: "ok" });
   const bridge = buildAuthBridge();

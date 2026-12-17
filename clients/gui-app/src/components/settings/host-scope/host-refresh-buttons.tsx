@@ -34,8 +34,10 @@ export function SandboxListRefreshButton(): ReactNode {
 }
 
 /** The refresh button every host picker carries; nothing without a host runtime. */
-export function HostPickerRefreshSlot(): ReactNode {
+export function HostPickerRefreshSlot(props: {
+  readonly className: string;
+}): ReactNode {
   return useHostBinding() === null ? null : (
-    <HostPickerRefreshButton className="size-7" />
+    <HostPickerRefreshButton className={props.className} />
   );
 }

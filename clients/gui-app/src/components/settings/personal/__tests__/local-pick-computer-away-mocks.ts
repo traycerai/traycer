@@ -110,6 +110,7 @@ export async function hostOptionsModule(): Promise<object> {
           localHostSettingUp: false,
           localHostTerminalRunNote: null,
           sandboxes: null,
+          sandboxListFailed: false,
           nowMs: Date.now(),
         });
         world.options = hostOptionsFixture({

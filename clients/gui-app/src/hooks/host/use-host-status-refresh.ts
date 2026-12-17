@@ -1,4 +1,4 @@
-import { useCallback } from "react";
+import { useCallback, useRef, useSyncExternalStore } from "react";
 import { useIsFetching, useQueryClient } from "@tanstack/react-query";
 import { useHostBinding } from "@/lib/host";
 import { authQueryKeys, sandboxQueryKeys } from "@/lib/query-keys";
@@ -11,9 +11,10 @@ export interface StatusRefresh {
 
 /**
  * Re-reads what a host picker shows: the directory, the registered hosts and
- * the sandbox list. `refreshing` is the two queries' own fetch state; the
- * button's spinner also holds until the directory read ends. `undefined`
- * while there is no host runtime to read through.
+ * the sandbox list. `refreshing` is the directory's own read plus the two
+ * queries' fetch state. A press while a refresh runs does nothing, and no read
+ * cancels one already in flight (the 60 s tick's, or a press's settle).
+ * `undefined` while there is no host runtime to read through.
  */
 export function useHostPickerRefresh(): StatusRefresh | undefined {
   const binding = useHostBinding();
@@ -32,19 +33,43 @@ export function useHostPickerRefresh(): StatusRefresh | undefined {
     queryKey: listKey ?? sandboxQueryKeys.listMissing(),
     exact: true,
   });
+  const readingDirectory = useSyncExternalStore(
+    useCallback(
+      (notify: () => void) => {
+        if (directory === null) return () => undefined;
+        const subscription = directory.onRefreshStateChange(notify);
+        return () => subscription.dispose();
+      },
+      [directory],
+    ),
+    () => directory !== null && directory.isRefreshing(),
+  );
+  const running = useRef(false);
   const onRefresh = useCallback(async (): Promise<void> => {
+    if (running.current) return;
     if (directory === null || registryKey === null || listKey === null) return;
-    await Promise.all([
-      directory.refresh(),
-      queryClient.refetchQueries({ queryKey: registryKey, exact: true }),
-      queryClient.refetchQueries({ queryKey: listKey, exact: true }),
-    ]);
+    running.current = true;
+    try {
+      await Promise.all([
+        directory.refresh(),
+        queryClient.refetchQueries(
+          { queryKey: registryKey, exact: true },
+          { cancelRefetch: false },
+        ),
+        queryClient.refetchQueries(
+          { queryKey: listKey, exact: true },
+          { cancelRefetch: false },
+        ),
+      ]);
+    } finally {
+      running.current = false;
+    }
   }, [directory, listKey, queryClient, registryKey]);
   return directory === null
     ? undefined
     : {
         onRefresh,
-        refreshing: readingRegistry + readingList > 0,
+        refreshing: readingDirectory || readingRegistry + readingList > 0,
       };
 }
 
@@ -59,9 +84,18 @@ export function useSandboxListRefresh(): StatusRefresh | undefined {
     queryKey: listKey ?? sandboxQueryKeys.listMissing(),
     exact: true,
   });
+  const running = useRef(false);
   const onRefresh = useCallback(async (): Promise<void> => {
-    if (listKey === null) return;
-    await queryClient.refetchQueries({ queryKey: listKey, exact: true });
+    if (running.current || listKey === null) return;
+    running.current = true;
+    try {
+      await queryClient.refetchQueries(
+        { queryKey: listKey, exact: true },
+        { cancelRefetch: false },
+      );
+    } finally {
+      running.current = false;
+    }
   }, [listKey, queryClient]);
   return listKey === null ? undefined : { onRefresh, refreshing: reading > 0 };
 }

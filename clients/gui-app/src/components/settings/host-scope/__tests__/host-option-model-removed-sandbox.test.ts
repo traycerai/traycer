@@ -43,6 +43,7 @@ describe("groupHostOptions for a removed sandbox", () => {
           keptBy: ME,
         }),
       ],
+      sandboxListFailed: false,
       nowMs: 0,
     });
 

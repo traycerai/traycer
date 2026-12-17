@@ -163,6 +163,12 @@ export interface BuildHostScopeOptionsInput {
    * unknown rather than inventing "not burst".
    */
   readonly sandboxes: readonly SandboxSummary[] | null;
+  /**
+   * The list's latest read failed, so its rows are older than the registry's
+   * answer: the registry then speaks for a sandbox's state and frozen, and the
+   * rows keep only the facts the registry does not carry.
+   */
+  readonly sandboxListFailed: boolean;
   readonly nowMs: number;
 }
 
@@ -205,7 +211,12 @@ export function buildHostScopeOptions(
       updateState: item?.status.updateState ?? null,
       entry,
       item,
-      ...sandboxFactsOf(entry, item, sandboxes?.get(hostId) ?? null),
+      ...sandboxFactsOf(
+        entry,
+        item,
+        sandboxes?.get(hostId) ?? null,
+        input.sandboxListFailed,
+      ),
     };
   });
   const listed = new Set(hostIds);
@@ -286,25 +297,26 @@ export function isUnenrolledSandboxOption(host: HostScopeOption): boolean {
 }
 
 /**
- * The registry kind and sandbox facts of one row. The registry row speaks
- * first (it is what `include=sandboxState` answered); a directory-only row
- * falls back to its entry's own copy of the same answer.
+ * The registry kind and sandbox facts of one row. The control plane's row is
+ * the record: while its list's latest read stands, it speaks for the row's
+ * state and frozen together, and the registry's answer (a projection of it,
+ * and the only one a failed list leaves current) stands in only when the list
+ * has no row or its latest read failed.
  */
 function scopeSandboxRow(
   known: Pick<RemoteHostSandboxFacts, "state" | "frozen"> | null,
   summary: SandboxSummary | null,
-  principalKind: "user" | "team" | undefined,
-  entryFacts: RemoteHostSandboxFacts | null,
+  listFailed: boolean,
+  ownership: Pick<HostScopeSandbox, "ownerKind" | "teamOwned">,
 ): HostScopeSandbox {
-  const state = sandboxStateOf(known?.state ?? null, summary);
+  const record = listFailed ? null : summary;
+  const state = record === null ? (known?.state ?? null) : record.state;
+  const frozen = record === null ? (known?.frozen ?? false) : record.frozen;
   return {
     state,
-    frozen: isSandboxFrozenInEffect(
-      state,
-      known?.frozen ?? summary?.frozen ?? false,
-    ),
+    frozen: isSandboxFrozenInEffect(state, frozen),
     summary,
-    ...sandboxOwnership(principalKind, entryFacts, summary),
+    ...ownership,
   };
 }
 
@@ -312,6 +324,7 @@ function sandboxFactsOf(
   entry: HostDirectoryEntry | null,
   item: HostListItem | null,
   summary: SandboxSummary | null,
+  listFailed: boolean,
 ): Pick<HostScopeOption, "kind" | "sandbox"> {
   const entryFacts =
     entry !== null && isRemoteHostDirectoryEntry(entry) ? entry.sandbox : null;
@@ -326,22 +339,14 @@ function sandboxFactsOf(
     sandbox: scopeSandboxRow(
       known,
       summary,
-      item?.owner?.kind ?? entry?.owner?.kind,
-      entryFacts,
+      listFailed,
+      sandboxOwnership(
+        item?.owner?.kind ?? entry?.owner?.kind,
+        entryFacts,
+        summary,
+      ),
     ),
   };
-}
-
-/**
- * The row's sandbox state: the control plane's row when the list has one, the
- * registry's word only when it has none. The row is the record; the registry's
- * `sandboxState` is a projection of it.
- */
-export function sandboxStateOf(
-  knownState: HostSandboxState | null,
-  summary: SandboxSummary | null,
-): HostSandboxState | null {
-  return summary === null ? knownState : summary.state;
 }
 
 /**
