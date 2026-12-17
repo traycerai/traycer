@@ -3425,6 +3425,48 @@ describe("local unary session", () => {
     });
   });
 
+  it("a host advertising only a removed epic.listCloudChats minor gets no call", async () => {
+    const { factory, sockets } = makeFactory();
+    const client = makeClientFor(hostRpcRegistry, factory);
+    const bearer = new MutableBearerLease("token-a", USER_A);
+    const refused = captureRejection(
+      client.request(
+        "epic.listCloudChats",
+        { taskId: "task-1" },
+        optionsFor(bearer, new AbortController().signal, null, false, null),
+      ),
+    );
+    const discovering = sockets[0];
+    if (discovering === undefined) {
+      throw new Error("expected the discovering socket");
+    }
+    const opened = discovering.socket.nextSend();
+    discovering.socket.fireOpen();
+    await opened;
+    const open = openFrames(discovering)[0];
+    if (open === undefined) {
+      throw new Error("expected the open");
+    }
+    client.releaseIdleLocalSessions();
+    discovering.socket.fireMessage({
+      kind: "openAck",
+      manifest: open.manifest,
+      optionalManifest: { "epic.listCloudChats": { major: 1, minor: 2 } },
+      capabilities: [UNARY_CAPABILITY_PERSISTENT_SESSION],
+    });
+    const error = await refused;
+    expect(error).toBeInstanceOf(HostRpcError);
+    expect(error).toMatchObject({
+      code: "RPC_ERROR",
+      message: "No installed contract for method 'epic.listCloudChats' 1.2",
+    });
+    expect(requestFrames(discovering)).toHaveLength(0);
+    expect(discovering.socket.closed).toEqual({
+      code: 1000,
+      reason: "session-closed",
+    });
+  });
+
   it("closes a released session when a replay key cannot be honoured", async () => {
     const { factory, sockets } = makeFactory();
     const client = makeClient(factory, 0);

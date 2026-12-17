@@ -939,10 +939,9 @@ describe("a task the list reads by id", () => {
     expect(
       model.environmentSections.map((section) => [
         section.key,
-        section.factories.map((row) => row.id),
-        section.tasks.map((row) => row.id),
+        section.rows.map((row) => [row.id, row.kind]),
       ]),
-    ).toEqual([["personal", [FACTORY_ID], []]]);
+    ).toEqual([["personal", [[FACTORY_ID, "factory"]]]]);
     expect(facts()?.byId.get(FACTORY_ID)?.badgeColor).toBe("green");
   });
 

@@ -2,10 +2,13 @@ import { queryOptions, QueryClient } from "@tanstack/react-query";
 import { beforeEach, describe, expect, it } from "vitest";
 import type {
   GetTaskContextsResponse,
+  ListPinnedTasksResponse,
   ListTaskLight,
   ListTasksResponse,
   TaskLight,
 } from "@traycer/protocol/host/epic/unary-schemas";
+import { POOL_HOST_ID } from "@traycer-clients/shared/host-client/host-directory";
+import { LIST_PINNED_TASKS_REQUEST } from "@/lib/view-replica/pinned-replica";
 import { isFoundTaskContext } from "@traycer/protocol/host/epic/unary-schemas";
 import {
   LIST_CLOUD_TASKS_REQUEST,
@@ -529,6 +532,55 @@ describe("updateEpicTitleInCloudTaskCaches", () => {
     expect(taskTitleAt(queryClient, batchKey, "epic-a")).toBe("Renamed Alpha");
     expect(taskTitleAt(queryClient, batchKey, "epic-b")).toBe("Beta");
     expect(taskTitleAt(queryClient, otherUserBatchKey, "epic-a")).toBe("Alpha");
+  });
+
+  it("patches epic.listPinned entries for the same viewer across any serving tier while leaving other users untouched", () => {
+    const queryClient = new QueryClient();
+    const poolPinnedKey = [
+      ...hostQueryKeys.method(
+        POOL_HOST_ID,
+        "epic.listPinned",
+        LIST_PINNED_TASKS_REQUEST,
+      ),
+      "user-1",
+    ];
+    const otherUserPinnedKey = [
+      ...hostQueryKeys.method(
+        POOL_HOST_ID,
+        "epic.listPinned",
+        LIST_PINNED_TASKS_REQUEST,
+      ),
+      "user-2",
+    ];
+    queryClient.setQueryData<ListPinnedTasksResponse>(poolPinnedKey, {
+      version: "5",
+      tasks: [
+        taskLight("epic-a", "Old Alpha", "traycer/gui-app", "user-1"),
+        taskLight("epic-b", "Beta", "traycer/gui-app", "user-1"),
+      ],
+    });
+    queryClient.setQueryData<ListPinnedTasksResponse>(otherUserPinnedKey, {
+      version: "2",
+      tasks: [taskLight("epic-a", "Old Alpha", "traycer/gui-app", "user-2")],
+    });
+
+    updateEpicTitleInCloudTaskCaches(
+      queryClient,
+      { hostId: "host-session", userId: "user-1" },
+      "epic-a",
+      "Renamed Alpha",
+    );
+
+    expect(
+      queryClient
+        .getQueryData<ListPinnedTasksResponse>(poolPinnedKey)
+        ?.tasks.map((task) => task.epic?.light?.title),
+    ).toEqual(["Renamed Alpha", "Beta"]);
+    expect(
+      queryClient
+        .getQueryData<ListPinnedTasksResponse>(otherUserPinnedKey)
+        ?.tasks.map((task) => task.epic?.light?.title),
+    ).toEqual(["Old Alpha"]);
   });
 });
 

@@ -38,9 +38,8 @@ import "@/index.css";
  * The real Bots tab of the task panel, with no bot of the
  * viewer's own, over the rows the task's `epic.listCloudChats` answers: one
  * top-level chat of a teammate whose computer states no kind for it, and 46
- * chats under it, 44 of them archived. The list is answered on a computer
- * that states kinds, and the teammate list is the product's own hook
- * (`useTeammateTaskBots`) over that answer.
+ * chats under it, 44 of them archived. The teammate list is the product's own
+ * hook (`useTeammateTaskBots`) over that answer.
  *
  * `window.__teammateUnlabelledProbe` only says the page is ready.
  */
@@ -106,7 +105,6 @@ const CLOUD_ROWS: ReadonlyArray<CloudChatSummaryV13> = [
   ),
 ];
 
-// The computer answers `epic.listCloudChats` at the minor that carries kinds.
 recordNegotiatedHostManifest(
   HOST_ID,
   manifestOf(BRANCH_COMPUTER_METHODS, {
