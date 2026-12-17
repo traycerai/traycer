@@ -136,9 +136,9 @@ function sendCloneCreate(input: {
   readonly request: CreateChatMutationInput;
   readonly callbacks: CreateChatCommandCallbacks;
   readonly published: ClonePublishedFields | null;
-  readonly canReplace: () => boolean;
+  readonly cloneStillCurrent: () => boolean;
 }): void {
-  const { send, request, callbacks, published, canReplace } = input;
+  const { send, request, callbacks, published, cloneStillCurrent } = input;
   if (published === null) {
     send(request, callbacks);
     return;
@@ -159,6 +159,7 @@ function sendCloneCreate(input: {
   let withdrew = false;
   const guard = {
     isCurrent: () => {
+      if (!cloneStillCurrent()) return false;
       withdrew ||= !published.isCurrent();
       return !withdrew;
     },
@@ -169,7 +170,10 @@ function sendCloneCreate(input: {
     {
       onSuccess: callbacks.onSuccess,
       onError: (error) => {
-        if (isUnsentClonePublicationWithdrawal(error, guard) && canReplace()) {
+        if (
+          isUnsentClonePublicationWithdrawal(error, guard) &&
+          cloneStillCurrent()
+        ) {
           withoutPublication();
         } else {
           callbacks.onError(error);
@@ -395,7 +399,7 @@ export function useChatCloneOnHostSwitch(
           request: { ...request, expectedViewerUserId: viewerUserId },
           callbacks,
           published,
-          canReplace: () =>
+          cloneStillCurrent: () =>
             !cancel.signal.aborted &&
             signInUnchanged() &&
             cloneTargetClient.getRequestContextUserId() === viewerUserId,

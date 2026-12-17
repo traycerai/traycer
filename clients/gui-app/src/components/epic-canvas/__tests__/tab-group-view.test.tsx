@@ -2463,8 +2463,8 @@ describe("<TabGroupView /> published-copy fallback for an unreachable bound host
     },
   );
 
-  it.each(["queued", "committed"] as const)(
-    "withdraws a cloud listing with a %s settings-only create",
+  it.each(["queued", "committed", "closed"] as const)(
+    "fences a cloud listing when the settings-only create is %s",
     async (phase) => {
       resetNegotiatedManifests();
       onTestFinished(resetNegotiatedManifests);
@@ -2492,6 +2492,18 @@ describe("<TabGroupView /> published-copy fallback for an unreachable bound host
       expect(
         socket.sentFrames.filter((frame) => frame.kind === "request"),
       ).toEqual([]);
+      if (phase === "closed") {
+        cleanup();
+        socket.fireMessage(acceptedCreateOpenAck());
+        const unsent = await firstOutcome;
+        expect(unsent).toBeInstanceOf(HostRequestAbortedError);
+        expect(mayHaveReachedHost(unsent)).toBe(false);
+        expect(
+          socket.sentFrames.filter((frame) => frame.kind === "request"),
+        ).toEqual([]);
+        expect(queued.requestCompletions()).toHaveLength(1);
+        return;
+      }
       const written = socket.nextSend();
       if (phase === "queued") act(() => setCloneCloudVerdict(false));
       socket.fireMessage(acceptedCreateOpenAck());
