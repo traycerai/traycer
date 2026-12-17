@@ -37,6 +37,7 @@ import { SnapshotDiffTile } from "./snapshot-diff-tile";
 import { ManagedCommandOutputTile } from "./managed-command-output-tile";
 import { CommGraphTile } from "./comm-graph-tile";
 import { DeletedArtifactsTile } from "./deleted-artifacts-tile";
+import { AgentConversationTile } from "@/components/agent-conversation/agent-conversation-tile";
 import { PublishedChatTile } from "./published-chat-tile";
 import { PrDetailTile } from "./pr-detail-tile";
 import { PrDiffTile } from "./pr-diff-tile";
@@ -159,6 +160,11 @@ const TILE_RENDERERS: TileRendererRegistry = {
     <CommGraphTile node={node} viewTabId={viewTabId} />
   ),
   "deleted-artifacts": ({ node }) => <DeletedArtifactsTile node={node} />,
+  // Epic-scoped like the communication graph, whose log it reads: the
+  // surrounding `TabHostProvider` carries the ref's inert placeholder.
+  "agent-conversation": ({ node, isActive }) => (
+    <AgentConversationTile node={node} isActive={isActive} />
+  ),
   // The ordinary chat surface fed from a published copy - see the tile's own
   // note. Bound, like every tile, to the tab's host: that host SERVES the cloud
   // read, and the chat's owning host is metadata the locked composer names.

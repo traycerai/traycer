@@ -5,11 +5,7 @@
  * serving host is the helper's own, never the pool's.
  */
 import { epicStateSubscribeServerFrameSchemaV11 } from "@traycer/protocol/host/epic/state-subscribe";
-import { epicStatusSubscribeServerFrameSchemaV13 } from "@traycer/protocol/host/epic/status-subscribe";
-import type {
-  EpicStatusSnapshotFrame,
-  EpicStatusTransitionFrame,
-} from "@traycer-clients/shared/host-transport/epic-status-stream-client";
+import type { EpicStatusTransitionFrame } from "@traycer-clients/shared/host-transport/epic-status-stream-client";
 import type {
   EpicStateDeltaFrame,
   EpicStateSnapshotFrame,
@@ -29,6 +25,11 @@ import {
   openStoreForTest,
   type OpenedStoreForTest,
 } from "./open-store-for-test";
+import {
+  laneStateSnapshot,
+  laneStatusSnapshot,
+  type LaneTaskDeletion,
+} from "./lane-session-fixture";
 
 const EPIC_ID = "epic-lane-authority-replacement";
 
@@ -101,15 +102,7 @@ export interface LaneStateChanges {
 /** What a status snapshot says about the viewer's role and the task's deletion. */
 export interface LaneStatusFacts {
   readonly permissionRole: "editor" | null;
-  readonly deletion:
-    | { readonly state: "none" }
-    | {
-        readonly state: "deleted";
-        readonly attribution: {
-          readonly deletedByDisplayName: string | null;
-          readonly deletedByTraycerUserId: string | null;
-        };
-      };
+  readonly deletion: LaneTaskDeletion;
 }
 
 /** An editor on a task that is not deleted: the rig's ordinary snapshot. */
@@ -117,69 +110,6 @@ export const EDITOR_OF_LIVE_TASK: LaneStatusFacts = {
   permissionRole: "editor",
   deletion: { state: "none" },
 };
-
-function statusSnapshot(
-  authorityEpoch: string,
-  facts: LaneStatusFacts,
-  chatMigrationGeneration: string | null,
-): EpicStatusSnapshotFrame {
-  const parsed = epicStatusSubscribeServerFrameSchemaV13.parse({
-    kind: "snapshot",
-    hasBinaryPayload: false,
-    authorityEpoch,
-    securityEpoch: 1,
-    // EDITOR: this suite's write-gate assertions are incidental to its real
-    // subject (the transport legs and the pill), but a role that grants no
-    // write access would still shut writes for a second, unrelated reason.
-    permissionRole: facts.permissionRole,
-    cloudSyncStatus: "connected",
-    // The durability leg, and it has to be STATED. This lane reports
-    // `peerSpeaksDurabilityLegs: true` unconditionally (see
-    // `durabilityLegsOf` in `epic-status-lane-adapter.ts`), so an omitted
-    // `durability` here is not "a peer that predates the datum" - it is the
-    // wire's stated UNKNOWN, and `syncedClaimIsHonest` refuses the green claim
-    // over it. A frame without this key made the pill read `connected`, which
-    // is the correct rendering of that frame and not the state this case is
-    // about: its subject is the transport legs across an authority
-    // replacement, over an epic that really is durable in the cloud.
-    durability: "cloud",
-    dirty: false,
-    migration: null,
-    deletion: facts.deletion,
-    ...(chatMigrationGeneration === null ? {} : { chatMigrationGeneration }),
-  });
-  if (parsed.kind !== "snapshot") {
-    throw new Error(`expected a status snapshot, got ${parsed.kind}`);
-  }
-  return parsed;
-}
-
-function stateSnapshot(
-  authorityEpoch: string,
-  basis: "cold" | "authorityEpochChanged",
-  position: number,
-  deletedArtifacts: EpicStateSnapshotFrame["deletedArtifacts"],
-): EpicStateSnapshotFrame {
-  const parsed = epicStateSubscribeServerFrameSchemaV11.parse({
-    kind: "snapshot",
-    hasBinaryPayload: false,
-    authorityEpoch,
-    basis,
-    position,
-    reconciledWithCloud: true,
-    artifactRecords: [],
-    deletedArtifacts,
-    commentThreads: [],
-    epicMeta: {
-      revision: 1,
-      meta: { title: "Lane epic", updatedAt: 1000 },
-    },
-  });
-  if (parsed.kind !== "snapshot") {
-    throw new Error(`expected a state snapshot, got ${parsed.kind}`);
-  }
-  return parsed;
-}
 
 export function openLaneRig(options: LaneRigOptions): LaneRig {
   // The LATEST callbacks only, reassigned on every factory call - which is
@@ -249,7 +179,12 @@ export function openLaneRig(options: LaneRigOptions): LaneRig {
       throw new Error("the status lane factory was not invoked");
     }
     statusCallbacks.onSnapshot(
-      statusSnapshot(authorityEpoch, facts, null),
+      laneStatusSnapshot({
+        authorityEpoch,
+        permissionRole: facts.permissionRole,
+        deletion: facts.deletion,
+        chatMigrationGeneration: null,
+      }),
       true,
     );
   }
@@ -262,7 +197,12 @@ export function openLaneRig(options: LaneRigOptions): LaneRig {
       throw new Error("the status lane factory was not invoked");
     }
     statusCallbacks.onSnapshot(
-      statusSnapshot(authorityEpoch, EDITOR_OF_LIVE_TASK, generation),
+      laneStatusSnapshot({
+        authorityEpoch,
+        permissionRole: EDITOR_OF_LIVE_TASK.permissionRole,
+        deletion: EDITOR_OF_LIVE_TASK.deletion,
+        chatMigrationGeneration: generation,
+      }),
       true,
     );
   }
@@ -303,7 +243,15 @@ export function openLaneRig(options: LaneRigOptions): LaneRig {
       throw new Error("the state lane factory was not invoked");
     }
     stateCallbacks.onSnapshot(
-      stateSnapshot(authorityEpoch, basis, position, []),
+      laneStateSnapshot({
+        authorityEpoch,
+        basis,
+        position,
+        title: "Lane epic",
+        artifactRecords: [],
+        deletedArtifacts: [],
+        commentThreads: [],
+      }),
     );
   }
 
@@ -317,7 +265,15 @@ export function openLaneRig(options: LaneRigOptions): LaneRig {
       throw new Error("the state lane factory was not invoked");
     }
     stateCallbacks.onSnapshot(
-      stateSnapshot(authorityEpoch, basis, position, deletedArtifacts),
+      laneStateSnapshot({
+        authorityEpoch,
+        basis,
+        position,
+        title: "Lane epic",
+        artifactRecords: [],
+        deletedArtifacts,
+        commentThreads: [],
+      }),
     );
   }
 

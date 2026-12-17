@@ -247,7 +247,7 @@ beforeEach(() => {
     profile: { userId: VIEWER, userName: VIEWER, email: "viewer@x.test" },
     contextMetadata: { userId: VIEWER, username: VIEWER },
   });
-  session = newEmptyEpicSessionForUser(EPIC_ID, HOST_A, VIEWER);
+  session = newEmptyEpicSessionForUser(EPIC_ID, HOST_A, VIEWER).handle;
 });
 
 afterEach(() => {

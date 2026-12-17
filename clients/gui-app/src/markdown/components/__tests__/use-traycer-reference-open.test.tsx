@@ -178,7 +178,11 @@ describe("useTraycerReferenceOpenHandler", () => {
       evicted: false,
       pendingMove: true,
     };
-    const session = newEmptyEpicSessionForUser("epic-1", "host-1", "user-1");
+    const session = newEmptyEpicSessionForUser(
+      "epic-1",
+      "host-1",
+      "user-1",
+    ).handle;
     session.store.getState().applyChatRecords([pendingRow], null);
     const openTabsBefore = useEpicCanvasStore.getState().openTabOrder;
 

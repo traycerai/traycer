@@ -1,6 +1,10 @@
 import { Fragment, use, useCallback, type ReactNode } from "react";
-import { Bot } from "lucide-react";
-import type { CourierExchange } from "@/components/courier/courier-bot-exchanges";
+import { Bot, ChevronRight } from "lucide-react";
+import { useOpenAgentConversation } from "@/components/agent-conversation/use-open-agent-conversation";
+import {
+  courierPeerName,
+  type CourierExchange,
+} from "@/components/courier/courier-bot-exchanges";
 import { useCourierChatScope } from "@/components/courier/courier-chat-scope";
 import { useClickNotDrag } from "@/components/chat/use-click-not-drag";
 import { chatRow } from "@/components/task-bots/chat-rows";
@@ -9,8 +13,7 @@ import { openTaskChat } from "@/components/task-bots/task-panel/task-panel-open"
 import { Button } from "@/components/ui/button";
 import { useMaybeEpicStore } from "@/hooks/use-epic-store";
 import { MobileTileOpenTargetContext } from "@/lib/canvas/tile-open/mobile-tile-open-target-context";
-import { displayTitle } from "@/lib/display-title";
-import { peerSenderTitle } from "@traycer/protocol/agent/agent-sender-reservation";
+import { cn } from "@/lib/utils";
 import { useChatTitleKind } from "@/lib/bots-in-tasks/use-chat-title-kind";
 import type { OpenEpicState } from "@/stores/epics/open-epic/store";
 import "@/components/layout/shell/mobile-shell-touch-targets.css";
@@ -25,15 +28,32 @@ const NAMED_PEERS = 3;
  * name, a bot by its mascot and a thread by the thread mark: "Messaged A",
  * "A and B", "A, B and C", "A, B and 2 others". It has no time and no
  * actions; a name opens that chat. The line never wraps: names shorten
- * instead, so on touch each name's taller hit area covers only that name.
+ * instead, so on touch each name's taller hit area covers only that name. A
+ * line naming one chat is itself a button, behind its names, opening the
+ * tab of this chat's conversation with that chat at the line's message; its
+ * chevron says so.
  */
 export function CourierBotExchangeLine(props: {
   readonly exchange: CourierExchange;
 }): ReactNode {
-  const { direction, peers } = props.exchange;
+  const { direction, peers, messageId } = props.exchange;
   const named =
     peers.length > NAMED_PEERS ? peers.slice(0, NAMED_PEERS - 1) : peers;
   const others = peers.length - named.length;
+  const scope = useCourierChatScope();
+  const openConversation = useOpenAgentConversation();
+  const peer = peers.length === 1 ? peers[0] : null;
+  const open =
+    scope === null || peer === null
+      ? null
+      : () => {
+          openConversation({
+            epicId: scope.taskId,
+            from: scope.chatId,
+            to: peer,
+            messageId,
+          });
+        };
   return (
     <div
       data-courier-exchange-line={direction}
@@ -44,31 +64,53 @@ export function CourierBotExchangeLine(props: {
       // bubble drawn after it, so the line stands above that bubble there.
       className="flex w-full justify-center px-4 py-1.5 pointer-coarse:relative pointer-coarse:z-10"
     >
-      <p className="m-0 flex max-w-full min-w-0 items-center justify-center gap-x-1 text-center text-ui-xs whitespace-nowrap text-muted-foreground">
-        <span className="shrink-0">
-          {direction === "sent" ? "Messaged" : "Heard from"}
-        </span>
-        {named.map((peer, index) => {
-          const last = index === named.length - 1;
-          // A comma after every name but the last two, and "and" before the
-          // last; past three, a comma after each name before the count.
-          const comma = others === 0 ? index < named.length - 2 : !last;
-          return (
-            <Fragment key={peer}>
-              {index > 0 && last && others === 0 ? (
-                <span className="shrink-0">and</span>
-              ) : null}
-              <span className="inline-flex min-w-0 items-center">
-                <ExchangePeerName chatId={peer} />
-                {comma ? <span className="shrink-0">,</span> : null}
-              </span>
-            </Fragment>
-          );
-        })}
-        {others === 0 ? null : (
-          <span className="shrink-0">and {others} others</span>
+      <div className="relative flex max-w-full min-w-0">
+        {/* The whole line opens the conversation; the names, drawn above
+            it, open their own chats. */}
+        {open === null ? null : (
+          <Button
+            type="button"
+            variant="plain-link"
+            size="inline"
+            onClick={open}
+            aria-label="Read these messages"
+            className="absolute inset-0"
+          />
         )}
-      </p>
+        <p
+          className={cn(
+            "m-0 flex max-w-full min-w-0 items-center justify-center gap-x-1 text-center text-ui-xs whitespace-nowrap text-muted-foreground",
+            open !== null && "pointer-events-none",
+          )}
+        >
+          <span className="shrink-0">
+            {direction === "sent" ? "Messaged" : "Heard from"}
+          </span>
+          {named.map((peer, index) => {
+            const last = index === named.length - 1;
+            // A comma after every name but the last two, and "and" before
+            // the last; past three, a comma after each name before the count.
+            const comma = others === 0 ? index < named.length - 2 : !last;
+            return (
+              <Fragment key={peer}>
+                {index > 0 && last && others === 0 ? (
+                  <span className="shrink-0">and</span>
+                ) : null}
+                <span className="pointer-events-auto inline-flex min-w-0 items-center">
+                  <ExchangePeerName chatId={peer} />
+                  {comma ? <span className="shrink-0">,</span> : null}
+                </span>
+              </Fragment>
+            );
+          })}
+          {others === 0 ? null : (
+            <span className="shrink-0">and {others} others</span>
+          )}
+          {open === null ? null : (
+            <ChevronRight className="size-3 shrink-0" aria-hidden />
+          )}
+        </p>
+      </div>
     </div>
   );
 }
@@ -95,7 +137,7 @@ function ExchangePeerName(props: { readonly chatId: string }): ReactNode {
       variant="plain-link"
       size="inline-xs"
       {...press}
-      className="max-w-48 min-w-0 shrink"
+      className="relative max-w-48 min-w-0 shrink"
     >
       <TaskChatMark
         chat={{ chatId, ownerUserId: null, hostId: record?.hostId ?? null }}
@@ -104,7 +146,7 @@ function ExchangePeerName(props: { readonly chatId: string }): ReactNode {
         mascotSize={14}
       />
       <span className="min-w-0 truncate font-normal text-foreground/75">
-        {exchangePeerName(
+        {courierPeerName(
           chatId,
           record?.title ?? "",
           kind === "thread" ? "thread" : "bot",
@@ -112,18 +154,4 @@ function ExchangePeerName(props: { readonly chatId: string }): ReactNode {
       </span>
     </Button>
   );
-}
-
-/**
- * A chat's name as the line shows it: its title, or "New bot" / "New thread"
- * while it has none. A title that would read as Traycer's is not shown, so
- * the chat is named by its id instead, as the Detailed view names it.
- */
-function exchangePeerName(
-  chatId: string,
-  title: string,
-  kind: "bot" | "thread",
-): string {
-  if (title.length === 0) return displayTitle(title, kind);
-  return peerSenderTitle(title) ?? `${chatId.slice(0, 8)}…`;
 }

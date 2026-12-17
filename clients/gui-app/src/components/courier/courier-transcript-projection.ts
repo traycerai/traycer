@@ -218,6 +218,7 @@ function receivedJoinedAcrossRows(
     {
       direction: "received",
       peers: joinedExchangePeers(before.peers, after.peers),
+      messageId: before.messageId,
     },
   );
   joinedRows.set(row, { previous, joined: { previous: line, rest: null } });
@@ -258,7 +259,10 @@ function linesJoinedAcrossRows(
       line.peers,
     );
   const joinedLine = timed(
-    markCourierExchange({ ...last }, { direction: "sent", peers }),
+    markCourierExchange(
+      { ...last },
+      { direction: "sent", peers, messageId: line.messageId },
+    ),
     lineAt,
   );
   const rest = row.segments.slice(leading);
@@ -425,7 +429,8 @@ function projectRow(
       ? null
       : markCourierExchange(
           { ...row },
-          { direction: "received", peers: [peer] },
+          // A received row's own id is the receipt its sender's send carries.
+          { direction: "received", peers: [peer], messageId: row.id },
         );
   }
   if (row.role !== "assistant") return null;
@@ -480,6 +485,7 @@ function joinedExchangeLines(
   let line: {
     readonly segment: MessageSegment;
     peers: ReadonlyArray<string>;
+    readonly messageId: string | null;
   } | null = null;
   for (const segment of segments) {
     const exchange = courierExchangeOf(segment);
@@ -487,7 +493,11 @@ function joinedExchangeLines(
       line = null;
       joined.push(segment);
     } else if (line === null) {
-      line = { segment, peers: exchange.peers };
+      line = {
+        segment,
+        peers: exchange.peers,
+        messageId: exchange.messageId,
+      };
       joined.push(segment);
     } else {
       // A line is a copy this projection made, so it can be marked again.
@@ -495,6 +505,7 @@ function joinedExchangeLines(
       markCourierExchange(line.segment, {
         direction: "sent",
         peers: line.peers,
+        messageId: line.messageId,
       });
     }
   }
@@ -578,7 +589,11 @@ function projectToolSegment(
           timed(
             markCourierExchange(
               { ...segment },
-              { direction: "sent", peers: [peer] },
+              {
+                direction: "sent",
+                peers: [peer],
+                messageId: segment.agentMessageReceipt?.messageId ?? null,
+              },
             ),
             segment.startedAt,
           ),
