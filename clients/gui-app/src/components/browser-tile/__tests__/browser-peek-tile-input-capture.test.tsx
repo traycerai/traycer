@@ -1,5 +1,16 @@
 import "../../../../__tests__/test-browser-apis";
-import { act, cleanup, fireEvent, screen } from "@testing-library/react";
+import {
+  getMobileAppPlatform,
+  setMobileApp,
+  setMobileAppPlatform,
+} from "@/lib/mobile-app";
+import {
+  act,
+  cleanup,
+  fireEvent,
+  render,
+  screen,
+} from "@testing-library/react";
 import { renderPeekTile } from "@/components/browser-tile/__tests__/browser-peek-tile-render";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
@@ -19,6 +30,14 @@ import {
 } from "@/components/browser-tile/__tests__/browser-peek-tile-stream-fixture";
 import { UNAIMED_CLICK } from "@/lib/browser-view/sessions/__tests__/screencast-controller-harness";
 import { BrowserPeekTile } from "@/components/browser-tile/browser-peek-tile";
+import { TapToDismissKeyboard } from "@/components/browser-tile/__tests__/tap-to-dismiss-keyboard";
+import { setNativeClipboardTextRead } from "@/lib/native-clipboard";
+import {
+  boxAround,
+  touchEndOn,
+  touchStartOn,
+} from "@/components/browser-tile/__tests__/touch-press";
+import { toast } from "sonner";
 import type {
   BrowserScreencastMetadata,
   BrowserScreencastServerFrame,
@@ -140,7 +159,9 @@ function textFieldFrame(
     composingStart: null,
     composingEnd: null,
     rect: { x: 10, y: 20, width: 120, height: 32 },
+    caret: null,
     appliedSeq: 0,
+    refusedSeq: null,
     sampleSeq: 0,
     ...overrides,
   };
@@ -353,6 +374,7 @@ function installAnimationFrameQueue(): {
 }
 
 describe("BrowserPeekTile input capture", () => {
+  const originalPlatform = getMobileAppPlatform();
   beforeEach(() => {
     hookState.visible = true;
     inputCaptureNode = nextInputCaptureNode();
@@ -364,6 +386,8 @@ describe("BrowserPeekTile input capture", () => {
 
   afterEach(() => {
     cleanup();
+    setMobileAppPlatform(originalPlatform);
+    setMobileApp(false);
     Reflect.deleteProperty(navigator, "clipboard");
     vi.restoreAllMocks();
   });
@@ -418,8 +442,98 @@ describe("BrowserPeekTile input capture", () => {
     expect(readText).toHaveBeenCalledTimes(1);
   });
 
+  it.each(["android", "ios"] as const)(
+    "keeps the keyboard's field focused and pastes once when a finger presses Paste on %s",
+    async (platform) => {
+      setMobileApp(true);
+      setMobileAppPlatform(platform);
+      const matchMedia = window.matchMedia.bind(window);
+      vi.spyOn(window, "matchMedia").mockImplementation((query) => ({
+        ...matchMedia(query),
+        matches: query === "(pointer: coarse)",
+      }));
+      const readText = vi.fn(() => Promise.resolve("pasted once"));
+      Object.defineProperty(navigator, "clipboard", {
+        configurable: true,
+        value: { readText },
+      });
+      render(<TapToDismissKeyboard />);
+      renderInputTile();
+      const stream = liveStream();
+      armPeekTile(stream);
+      emitMirroredField(stream);
+      imeInput().focus();
+      const paste = screen.getByRole("button", { name: "Paste" });
+      const point = boxAround(paste);
+      let signalTextEdit: () => void = () => {};
+      const textEditSent = new Promise<void>((resolve) => {
+        signalTextEdit = resolve;
+      });
+      const deliver = stream.sendClientFrame.bind(stream);
+      vi.spyOn(stream, "sendClientFrame").mockImplementation(
+        (frame, payload) => {
+          deliver(frame, payload);
+          if (frame.kind === "textEdit") signalTextEdit();
+        },
+      );
+
+      expect(touchStartOn(paste, point)).toBe(false);
+      touchEndOn(paste, point);
+
+      await textEditSent;
+      expect(document.activeElement).toBe(imeInput());
+      expect(framesOfKind(stream, "textEdit")).toMatchObject([
+        { kind: "textEdit", text: "pasted once" },
+      ]);
+      expect(readText).toHaveBeenCalledTimes(1);
+      expect(screen.queryByRole("button", { name: "Paste" })).not.toBeNull();
+    },
+  );
+
+  it("tells the person when the clipboard cannot be read, sends nothing, and reads again on the next press", async () => {
+    setMobileApp(true);
+    setMobileAppPlatform("android");
+    const matchMedia = window.matchMedia.bind(window);
+    vi.spyOn(window, "matchMedia").mockImplementation((query) => ({
+      ...matchMedia(query),
+      matches: query === "(pointer: coarse)",
+    }));
+    const readText = vi.fn(() => Promise.reject(new Error("refused")));
+    Object.defineProperty(navigator, "clipboard", {
+      configurable: true,
+      value: { readText },
+    });
+    let signalTold: () => void = () => {};
+    const told = (): Promise<void> =>
+      new Promise<void>((resolve) => {
+        signalTold = resolve;
+      });
+    vi.spyOn(toast, "error").mockImplementation(() => {
+      signalTold();
+      return 1;
+    });
+    renderInputTile();
+    const stream = liveStream();
+    armPeekTile(stream);
+    emitMirroredField(stream);
+    imeInput().focus();
+    const firstTold = told();
+
+    fireEvent.click(screen.getByRole("button", { name: "Paste" }));
+    await firstTold;
+
+    expect(toast.error).toHaveBeenCalledWith("Could not read the clipboard.");
+    expect(framesOfKind(stream, "textEdit")).toEqual([]);
+    expect(screen.queryByRole("button", { name: "Paste" })).not.toBeNull();
+    const secondTold = told();
+    fireEvent.click(screen.getByRole("button", { name: "Paste" }));
+    await secondTold;
+    expect(readText).toHaveBeenCalledTimes(2);
+    expect(toast.error).toHaveBeenCalledTimes(2);
+  });
+
   it.each(["caret move", "typing"] as const)(
-    "drops a delayed same-target paste after %s",
+    "pastes a delayed same-target paste where the caret is after %s",
     async (interveningInput) => {
       const matchMedia = window.matchMedia.bind(window);
       vi.spyOn(window, "matchMedia").mockImplementation((query) => ({
@@ -479,15 +593,16 @@ describe("BrowserPeekTile input capture", () => {
       });
 
       if (interveningInput === "caret move") {
-        expect(framesOfKind(stream, "textEdit")).toEqual([]);
-        expect(input.value).toBe("abcd");
-        expect(input.selectionStart).toBe(3);
+        expect(framesOfKind(stream, "textEdit")).toMatchObject([
+          { kind: "textEdit", editSeq: 2, text: "late paste", deleteBefore: 0 },
+        ]);
+        expect(input.value).toBe("abclate pasted");
       } else {
         expect(framesOfKind(stream, "textEdit")).toMatchObject([
           { kind: "textEdit", editSeq: 1, text: "e" },
+          { kind: "textEdit", editSeq: 2, text: "late paste" },
         ]);
-        expect(framesOfKind(stream, "textEdit")).toHaveLength(1);
-        expect(input.value).toBe("aebcd");
+        expect(input.value).toBe("aelate pastebcd");
       }
     },
   );
@@ -550,6 +665,7 @@ describe("BrowserPeekTile input capture", () => {
           selectionStart: 2,
           selectionEnd: 2,
           appliedSeq: 1,
+          refusedSeq: null,
           sampleSeq: 2,
         }),
         null,
@@ -920,45 +1036,6 @@ describe("BrowserPeekTile input capture", () => {
     });
 
     expect(releasePointerCapture).toHaveBeenCalledWith(1);
-  });
-
-  it("releases pointer capture on an explicit Release", () => {
-    renderPeekTile(
-      <BrowserPeekTile
-        scope={{ kind: "epic", epicId: "epic-1" }}
-        visible={hookState.visible}
-        onConvertToPip={() => {}}
-        onRequestNewTab={null}
-        onRequestCloseTab={null}
-        node={inputCaptureNode}
-        completeMeans="ended"
-      />,
-    );
-    const stream = liveStream();
-    presentLiveFrame(stream, 7, JPEG_SEQ_7, JPEG_METADATA);
-    armPeekTile(stream);
-    const button = overlayButton();
-    const releasePointerCapture = vi.spyOn(button, "releasePointerCapture");
-
-    fireEvent.pointerDown(
-      button,
-      pointerEventInit({
-        clientX: 400,
-        clientY: 300,
-        button: 0,
-        buttons: 1,
-        detail: 0,
-      }),
-    );
-    fireEvent.click(screen.getByRole("button", { name: "Release control" }));
-
-    expect(releasePointerCapture).toHaveBeenCalledWith(1);
-    expect(framesOfKind(stream, "disarm")).toContainEqual({
-      kind: "disarm",
-      hasBinaryPayload: false,
-      armEpoch: 1,
-    });
-    expect(peekTile().querySelector(".ring-primary")).toBeNull();
   });
 
   it("releases pointer capture when the stream leaves open", () => {
@@ -2109,7 +2186,7 @@ describe("BrowserPeekTile input capture", () => {
     expect(framesOfKind(stream, "pointer")).toEqual(PRESSED_ON_FRAME_7);
   });
 
-  it("blocks pointer input during video fallback before a new JPEG paints", () => {
+  it("never targets the retired JPEG sequence after a fallback without a viewport epoch", () => {
     const stream = renderInputTile();
     presentLiveFrame(stream, 7, JPEG_SEQ_7, { ...JPEG_METADATA, timestamp: 7 });
     armPeekTile(stream);
@@ -2498,43 +2575,6 @@ describe("BrowserPeekTile input capture", () => {
       }),
     ]);
   });
-  it("blocks pointer input at the JPEG kept up while video negotiates", () => {
-    // The host stopped the cast to attempt video, and the last JPEG stays on
-    // screen until a decoded video frame replaces it. The epoch names the
-    // video, not that picture, so a click on it would land somewhere the
-    // viewer never saw: it names no surface. Epoch correlation itself is pinned in
-    // `screencast-input-correlation.test.tsx`.
-    renderPeekTile(
-      <BrowserPeekTile
-        scope={{ kind: "epic", epicId: "epic-1" }}
-        visible={hookState.visible}
-        onConvertToPip={() => {}}
-        onRequestNewTab={null}
-        onRequestCloseTab={null}
-        node={inputCaptureNode}
-        completeMeans="ended"
-      />,
-    );
-    const stream = liveStream();
-    const image = presentLiveFrame(stream, 7, JPEG_SEQ_7, JPEG_METADATA);
-    armPeekTile(stream);
-    act(() => {
-      stream.emit(
-        { kind: "captureMode", hasBinaryPayload: false, mode: "video" },
-        null,
-      );
-      stream.emit(
-        { kind: "viewportEpoch", hasBinaryPayload: false, epoch: 9 },
-        null,
-      );
-    });
-
-    expect(image.isConnected).toBe(true);
-    expect(image.hidden).toBe(false);
-    sendPointerClick(overlayButton(), 400, 300);
-    expect(framesOfKind(stream, "pointer")).toEqual([]);
-  });
-
   it("drops the video plane when the transport dies", () => {
     // The epoch and the mode were both established by a transport that is
     // gone; the next one starts on JPEG until the host says otherwise.
@@ -2581,5 +2621,44 @@ describe("BrowserPeekTile input capture", () => {
         viewportEpoch: null,
       }),
     ]);
+  });
+
+  // Last in the file: the native read, once installed, stays for the file.
+  it("pastes the text the native read returns and never reads through the web clipboard", async () => {
+    const nativeRead = vi.fn(() => Promise.resolve("from the app"));
+    setNativeClipboardTextRead(nativeRead);
+    const webRead = vi.fn(() => Promise.resolve("from the web"));
+    Object.defineProperty(navigator, "clipboard", {
+      configurable: true,
+      value: { readText: webRead },
+    });
+    const matchMedia = window.matchMedia.bind(window);
+    vi.spyOn(window, "matchMedia").mockImplementation((query) => ({
+      ...matchMedia(query),
+      matches: query === "(pointer: coarse)",
+    }));
+    renderInputTile();
+    const stream = liveStream();
+    armPeekTile(stream);
+    emitMirroredField(stream);
+    imeInput().focus();
+    let signalTextEdit: () => void = () => {};
+    const textEditSent = new Promise<void>((resolve) => {
+      signalTextEdit = resolve;
+    });
+    const deliver = stream.sendClientFrame.bind(stream);
+    vi.spyOn(stream, "sendClientFrame").mockImplementation((frame, payload) => {
+      deliver(frame, payload);
+      if (frame.kind === "textEdit") signalTextEdit();
+    });
+
+    fireEvent.click(screen.getByRole("button", { name: "Paste" }));
+
+    await textEditSent;
+    expect(framesOfKind(stream, "textEdit")).toMatchObject([
+      { kind: "textEdit", text: "from the app" },
+    ]);
+    expect(nativeRead).toHaveBeenCalledTimes(1);
+    expect(webRead).not.toHaveBeenCalled();
   });
 });

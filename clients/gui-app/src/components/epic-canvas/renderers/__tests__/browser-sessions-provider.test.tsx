@@ -775,9 +775,15 @@ describe("BrowserSessionsProvider (ticket 08 epic subscription)", () => {
     const box = surface?.parentElement?.parentElement;
     if (!(box instanceof HTMLElement))
       throw new Error("expected the painted viewport box");
+    // A fixed size keeps its editor shut until the person asks for it.
+    expect(
+      screen.queryByRole("spinbutton", { name: "Viewport width" }),
+    ).toBeNull();
+    fireEvent.click(
+      screen.getByRole("button", { name: "Responsive viewport" }),
+    );
     const width = screen.getByRole("spinbutton", { name: "Viewport width" });
     const height = screen.getByRole("spinbutton", { name: "Viewport height" });
-    const release = screen.getByRole("button", { name: "Release control" });
     const scale = screen.getByRole("button", { name: "Preview scale" });
     const scaleLabel = scale.textContent;
     expect(width).toHaveProperty("value", "800");
@@ -785,6 +791,7 @@ describe("BrowserSessionsProvider (ticket 08 epic subscription)", () => {
     expect(box.style.width).toBe("800px");
     expect(box.style.height).toBe("600px");
 
+    const framesBeforeLoss = coordinatorStream.sentFrames.length;
     vi.useFakeTimers();
     act(() => {
       coordinatorStream.emitStatus("reconnecting", "held");
@@ -822,7 +829,6 @@ describe("BrowserSessionsProvider (ticket 08 epic subscription)", () => {
     expect(height).toHaveProperty("value", "600");
     expect(width).toHaveProperty("disabled", true);
     expect(height).toHaveProperty("disabled", true);
-    expect(release).toHaveProperty("disabled", true);
 
     act(() => {
       coordinatorStream.emitStatus("open", null);
@@ -842,13 +848,11 @@ describe("BrowserSessionsProvider (ticket 08 epic subscription)", () => {
     expect(scale.textContent).toBe(scaleLabel);
     expect(width).toHaveProperty("disabled", true);
     expect(height).toHaveProperty("disabled", true);
-    expect(release).toHaveProperty("disabled", true);
 
     act(() => coordinatorStream.emit(viewportState, null));
     expect(screen.getByAltText("Browser screencast")).toBe(image);
     expect(width).toHaveProperty("disabled", true);
     expect(height).toHaveProperty("disabled", true);
-    expect(release).toHaveProperty("disabled", true);
     act(() => {
       screencastStream.emit(
         {
@@ -886,7 +890,12 @@ describe("BrowserSessionsProvider (ticket 08 epic subscription)", () => {
     fireEvent.load(image);
     expect(width).toHaveProperty("disabled", false);
     expect(height).toHaveProperty("disabled", false);
-    expect(release).toHaveProperty("disabled", false);
+    // Losing the connection and getting it back is not a person using the tab.
+    expect(
+      coordinatorStream.sentFrames
+        .slice(framesBeforeLoss)
+        .filter((frame) => frame.kind === "reportViewport" && frame.claim),
+    ).toEqual([]);
     rendered.unmount();
   });
 

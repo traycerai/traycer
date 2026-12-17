@@ -1,4 +1,5 @@
 import "../../../../__tests__/test-browser-apis";
+import { textFocusFrame } from "@/lib/browser-view/sessions/__tests__/screencast-controller-harness";
 import {
   act,
   cleanup,
@@ -329,14 +330,12 @@ describe("BrowserPeekTile on a coarse pointer", () => {
     // The landed page focuses its own field, with no tap behind it.
     act(() => {
       stream.emit(
-        {
-          kind: "textFocus",
-          hasBinaryPayload: false,
+        textFocusFrame({
           armEpoch: 1,
           documentRevision: 1,
           settledTapId: null,
           editable: true,
-        },
+        }),
         null,
       );
     });
@@ -399,16 +398,15 @@ describe("BrowserPeekTile on a coarse pointer", () => {
         const release = framesOfKind(stream, "pointer").at(-1);
         if (typeof release?.focusTapId !== "number")
           throw new Error("settled touch release did not carry its tap id");
+        const settledTapId = release.focusTapId;
         act(() => {
           stream.emit(
-            {
-              kind: "textFocus",
-              hasBinaryPayload: false,
+            textFocusFrame({
               armEpoch: 1,
               documentRevision: 1,
-              settledTapId: release.focusTapId,
+              settledTapId,
               editable: true,
-            },
+            }),
             null,
           );
         });

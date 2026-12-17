@@ -549,11 +549,13 @@ export interface LandingPanelStoreState {
    * instead is the selection revision from when the page raised it, and the
    * rule is the one its sibling uses - the answer may take the selection while
    * the reader has not moved it, and lands quietly once they have.
+   * Returns the selected instance (possibly already adopted), or null when
+   * the open did not take the selection.
    */
   readonly addPageOpenedTab: (
     tab: LandingPanelTabRef,
     claim: LandingPageOpenedClaim,
-  ) => void;
+  ) => string | null;
   readonly activateTab: (instanceId: string) => void;
   readonly renameTab: (instanceId: string, name: string) => void;
   /** Refreshes a derived title without overwriting a user rename. */
@@ -920,26 +922,25 @@ export const useLandingPanelStore = create<LandingPanelStoreState>()(
             selectionRevision,
           };
         }),
-      addPageOpenedTab: (tab, claim) =>
-        set((state) => {
-          const existing = findEquivalentTab(state.tabs, tab);
-          const landed = existing?.instanceId ?? tab.instanceId;
-          const tabs = existing === undefined ? [...state.tabs, tab] : null;
-          // A background popup deliberately leaves the reader where they are -
-          // except when there is nowhere to leave them. An empty selection is
-          // what closing the last row leaves behind, and a strip holding rows
-          // with none of them selected is a panel nobody can reach.
-          const wanted = claim.foreground || state.activeInstanceId === null;
-          if (!wanted || !ownsPageOpenedSelection(state, claim)) {
-            // The strip still gains the tab; only the selection is withheld.
-            // A popup with no row would be unreachable, which is the same
-            // reason `fulfillPlaceholder` lands a tab that lost its row.
-            return tabs === null ? state : { tabs };
-          }
-          return tabs === null
+      addPageOpenedTab: (tab, claim) => {
+        const state = get();
+        const existing = findEquivalentTab(state.tabs, tab);
+        const landed = existing?.instanceId ?? tab.instanceId;
+        const tabs = existing === undefined ? [...state.tabs, tab] : null;
+        // A background open only takes an empty selection. Even a foreground
+        // one must leave a later choice alone, while keeping the tab reachable.
+        const wanted = claim.foreground || state.activeInstanceId === null;
+        if (!wanted || !ownsPageOpenedSelection(state, claim)) {
+          if (tabs !== null) set({ tabs });
+          return null;
+        }
+        set(
+          tabs === null
             ? { activeInstanceId: landed }
-            : { tabs, activeInstanceId: landed };
-        }),
+            : { tabs, activeInstanceId: landed },
+        );
+        return landed;
+      },
       // The placeholder is activatable like any other strip row: it is a real
       // tab from the user's side, and `⌘1`-`⌘9` / clicking it must reach it.
       activateTab: (instanceId) =>

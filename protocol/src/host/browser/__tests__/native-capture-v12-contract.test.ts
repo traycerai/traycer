@@ -27,6 +27,7 @@ const fieldSample = {
   composingStart: null,
   composingEnd: null,
   rect: { x: 4, y: 8, width: 120, height: 24 },
+  caret: null,
 } as const;
 
 describe("nativeCapture.open@1.2 field mirror contract", () => {
@@ -62,6 +63,7 @@ describe("nativeCapture.open@1.2 field mirror contract", () => {
       selectionStart: 0,
       selectionEnd: 0,
       rect: null,
+      caret: null,
     } as const;
 
     for (const frame of [ready, sample]) {
@@ -156,6 +158,7 @@ describe("nativeCapture.open@1.2 field mirror contract", () => {
       hasBinaryPayload: false,
       ...fieldSample,
       appliedSeq: 0,
+      refusedSeq: null,
     } as const;
     expect(browserScreencastServerFrameSchema.parse(viewerFrame)).toEqual(
       viewerFrame,
