@@ -13,6 +13,7 @@ import {
   SideTabMeter,
   type SideTabLiveAgents,
 } from "../side-strip/agent-meter";
+import type { RailBadgeKind } from "../side-strip/rail-badge-kind";
 import {
   NO_LIVE_AGENTS,
   useSideTabLiveAgents,
@@ -560,7 +561,7 @@ describe("SideTabMeter main-driven 20 Hz breathing pulse", () => {
         expect(prev[slot]).toBeLessThanOrEqual(1);
         expect(Math.abs(next[slot] - prev[slot])).toBeLessThanOrEqual(0.07);
       }
-      // 250 ms stagger = 5 ticks of 50 ms: slot k five ticks later matches slot k-1 now.
+      // 250 ms stagger = 5 ticks of 50 ms: slot k matches slot 0 shifted by k * 5 ticks.
       for (let slot = 1; slot < 4; slot += 1) {
         const delayedStep = (step + slot * 5) % 32;
         expect(history[delayedStep][slot]).toBeCloseTo(prev[0], 4);
@@ -592,7 +593,7 @@ describe("SideTabMeter main-driven 20 Hz breathing pulse", () => {
 
     // Simulate a 337 ms main-thread stall before the due 50 ms timer runs.
     const timerNow = performance.now.bind(performance);
-    let stallMs = 337;
+    const stallMs = 337;
     vi.spyOn(performance, "now").mockImplementation(() => timerNow() + stallMs);
 
     act(() => {
@@ -622,20 +623,34 @@ describe("SideTabMeter main-driven 20 Hz breathing pulse", () => {
     const thirdAfterStall = Number(pip.style.opacity);
     expect(thirdAfterStall - secondAfterStall).toBeGreaterThan(0.04);
     expect(thirdAfterStall - secondAfterStall).toBeLessThanOrEqual(0.07);
-    stallMs = 0;
   });
 
-  it("stops redrawing and clears inline opacity when pips go idle, flip kind in place, hide, or turn motion off", () => {
+  it("stops redrawing when hidden or off screen, and clears inline opacity when idle, flipped in place, pane/tab-hidden, or motion-off", () => {
     vi.useFakeTimers();
     const reduced = stubReducedMotionWithListener(false);
     const io = installFakeIntersectionObserver();
 
+    function renderMeter(options: {
+      readonly agents: SideTabLiveAgents;
+      readonly attention: RailBadgeKind | null;
+      readonly paneVisible?: boolean;
+      readonly tabSelected?: boolean;
+    }) {
+      return (
+        <PaneVisibilityContext.Provider value={options.paneVisible ?? true}>
+          <TabBodySelectedContext.Provider value={options.tabSelected ?? true}>
+            <SideTabMeter
+              agents={options.agents}
+              attention={options.attention}
+              size="row"
+            />
+          </TabBodySelectedContext.Provider>
+        </PaneVisibilityContext.Provider>
+      );
+    }
+
     const { rerender } = render(
-      <SideTabMeter
-        agents={agents(2, 0, "covered")}
-        attention={null}
-        size="row"
-      />,
+      renderMeter({ agents: agents(2, 0, "covered"), attention: null }),
     );
     const initialPips = Array.from(
       meter().querySelectorAll<HTMLElement>("[data-pip]"),
@@ -653,11 +668,7 @@ describe("SideTabMeter main-driven 20 Hz breathing pulse", () => {
     // Slot 1 changes in place (`key={pip.slot}`) from turn to background while
     // slot 0 keeps running: slot 1 clears its inline opacity and slot 0 keeps its phase.
     rerender(
-      <SideTabMeter
-        agents={agents(1, 1, "covered")}
-        attention="approval"
-        size="row"
-      />,
+      renderMeter({ agents: agents(1, 1, "covered"), attention: "approval" }),
     );
     const afterDemote = Array.from(
       meter().querySelectorAll<HTMLElement>("[data-pip]"),
@@ -670,7 +681,7 @@ describe("SideTabMeter main-driven 20 Hz breathing pulse", () => {
     expect(afterDemote[0].style.opacity).toBe(slot0At250);
     expect(vi.getTimerCount()).toBe(1);
 
-    // Off-screen via IntersectionObserver: timer stops and opacity holds frozen.
+    // Off-screen via IntersectionObserver: timer stops and opacity holds frozen until re-entry.
     io.report(afterDemote[0], false);
     expect(vi.getTimerCount()).toBe(0);
     act(() => {
@@ -680,14 +691,16 @@ describe("SideTabMeter main-driven 20 Hz breathing pulse", () => {
     io.report(afterDemote[0], true);
     expect(vi.getTimerCount()).toBe(1);
 
-    // Document hidden & desktop window off-screen each stop the timer cleanly.
+    // Document hidden & desktop window off-screen each pause the timer (holding last opacity).
     setDocumentHidden(true);
     expect(vi.getTimerCount()).toBe(0);
+    expect(afterDemote[0].style.opacity).toBe(slot0At250);
     setDocumentHidden(false);
     expect(vi.getTimerCount()).toBe(1);
 
     setDesktopWindowOnScreen(false);
     expect(vi.getTimerCount()).toBe(0);
+    expect(afterDemote[0].style.opacity).toBe(slot0At250);
     setDesktopWindowOnScreen(true);
     expect(vi.getTimerCount()).toBe(1);
 
@@ -719,51 +732,58 @@ describe("SideTabMeter main-driven 20 Hz breathing pulse", () => {
     expect(afterDemote[0].style.opacity).not.toBe("");
     expect(vi.getTimerCount()).toBe(1);
 
-    // Hidden keep-alive pane and unselected tab body each stop subscription and clear opacity.
+    // Hiding the keep-alive pane in place keeps the same DOM node, clears opacity, and stops ticking.
     rerender(
-      <PaneVisibilityContext.Provider value={false}>
-        <SideTabMeter
-          agents={agents(1, 0, "covered")}
-          attention={null}
-          size="row"
-        />
-      </PaneVisibilityContext.Provider>,
+      renderMeter({
+        agents: agents(1, 0, "covered"),
+        attention: null,
+        paneVisible: false,
+      }),
     );
+    expect(turnPips(meter())[0]).toBe(afterDemote[0]);
     expect(meter().querySelectorAll("[data-breathing]")).toHaveLength(0);
-    expect(turnPips(meter())[0].style.opacity).toBe("");
+    expect(afterDemote[0].style.opacity).toBe("");
     expect(vi.getTimerCount()).toBe(0);
 
+    // Restoring pane visibility resumes on the same node, then deselecting the tab body clears in place.
     rerender(
-      <TabBodySelectedContext.Provider value={false}>
-        <SideTabMeter
-          agents={agents(1, 0, "covered")}
-          attention={null}
-          size="row"
-        />
-      </TabBodySelectedContext.Provider>,
+      renderMeter({
+        agents: agents(1, 0, "covered"),
+        attention: null,
+        paneVisible: true,
+        tabSelected: true,
+      }),
     );
-    expect(
-      meter().querySelector<HTMLElement>('[data-pip="turn"]')?.style.opacity,
-    ).toBe("");
-    expect(vi.getTimerCount()).toBe(0);
-
-    // Back to visible, then idle (0 turn agents): timer stops and remaining pips have empty opacity.
-    rerender(
-      <SideTabMeter
-        agents={agents(1, 0, "covered")}
-        attention={null}
-        size="row"
-      />,
-    );
+    expect(turnPips(meter())[0]).toBe(afterDemote[0]);
+    expect(afterDemote[0].style.opacity).not.toBe("");
     expect(vi.getTimerCount()).toBe(1);
 
     rerender(
-      <SideTabMeter
-        agents={agents(0, 1, "covered")}
-        attention={null}
-        size="row"
-      />,
+      renderMeter({
+        agents: agents(1, 0, "covered"),
+        attention: null,
+        paneVisible: true,
+        tabSelected: false,
+      }),
     );
+    expect(turnPips(meter())[0]).toBe(afterDemote[0]);
+    expect(afterDemote[0].style.opacity).toBe("");
+    expect(vi.getTimerCount()).toBe(0);
+
+    // Back to visible, then idle (0 turn agents): timer stops and remaining pip has empty opacity.
+    rerender(
+      renderMeter({
+        agents: agents(1, 0, "covered"),
+        attention: null,
+        paneVisible: true,
+        tabSelected: true,
+      }),
+    );
+    expect(turnPips(meter())[0]).toBe(afterDemote[0]);
+    expect(afterDemote[0].style.opacity).not.toBe("");
+    expect(vi.getTimerCount()).toBe(1);
+
+    rerender(renderMeter({ agents: agents(0, 1, "covered"), attention: null }));
     expect(vi.getTimerCount()).toBe(0);
     expect(
       meter().querySelector<HTMLElement>('[data-pip="background"]')?.style

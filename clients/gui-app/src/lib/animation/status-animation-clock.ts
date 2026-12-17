@@ -60,7 +60,7 @@ export const STATUS_ANIMATION_SMOOTH_CADENCE_MS = STATUS_ANIMATION_TICK_MS;
 export const STATUS_ANIMATION_PULSE_CADENCE_MS = STATUS_ANIMATION_TICK_MS * 2;
 
 /** 20 Hz grid for the side-strip agent meter's 1.6 s breathing pulse (32 steps, 50 ms each). */
-export const STATUS_ANIMATION_METER_TICK_MS = 50;
+const STATUS_ANIMATION_METER_TICK_MS = 50;
 
 export type StatusAnimationWriter = (elapsedMs: number) => void;
 
