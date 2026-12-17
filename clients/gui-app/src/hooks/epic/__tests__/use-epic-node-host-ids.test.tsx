@@ -13,18 +13,14 @@
 import { createElement, type ReactNode } from "react";
 import { afterEach, describe, expect, it } from "vitest";
 import { act, cleanup, renderHook } from "@testing-library/react";
-import * as Y from "yjs";
 import type { ChatRecordSummaryV17 } from "@traycer/protocol/host/epic/chat-records";
-import type { SnapshotMetaEpic } from "@traycer/protocol/host/epic/snapshot-meta";
 import {
   answeringWorkspaceContext,
   createLaneSessionDriver,
   emptyWorkspaceContext,
   laneTask,
 } from "@/stores/epics/open-epic/test-support/lane-session-fixture";
-import type { EpicStreamCallbacks } from "@traycer-clients/shared/host-transport/epic-stream-client";
 import { useAuthStore } from "@/stores/auth/auth-store";
-import { type EpicStreamClientFactory } from "@/stores/epics/open-epic/store";
 import {
   openStoreForTest,
   type OpenedStoreForTest,
@@ -33,37 +29,6 @@ import { EpicSessionContext } from "@/lib/registries/epic-session-registry";
 import { useEpicNodeHostIds } from "@/hooks/epic/use-epic-node-host-ids";
 
 const EPIC_ID = "epic-node-host-ids-test";
-
-function encodeBase64(bytes: Uint8Array): string {
-  return btoa(String.fromCharCode(...bytes));
-}
-
-function makeMeta(): SnapshotMetaEpic {
-  return {
-    schemaVersion: "1.0",
-    epicLight: {
-      id: "epic-node-host-ids-test",
-      title: "Epic test",
-      initialUserPrompt: "",
-      ticketCount: 0,
-      specCount: 0,
-      storyCount: 0,
-      reviewCount: 0,
-      status: "open",
-      createdAt: 0,
-      updatedAt: 0,
-      createdBy: "u",
-      version: "1",
-    },
-    permissionRole: "editor",
-    repos: [],
-    workspaces: [],
-    repoMapping: [],
-    workspaceFolders: [],
-    unresolvedRepos: [],
-    hostStateVectorBase64: encodeBase64(Y.encodeStateVector(new Y.Doc())),
-  };
-}
 
 /** One open handle per test, disposed in `afterEach` - never shared. */
 let session: OpenedStoreForTest | null = null;
@@ -88,43 +53,6 @@ function openSession(): OpenedStoreForTest {
     writeCommand: null,
   });
   lanes.serve(laneTask({ title: "Epic test", permissionRole: "editor" }));
-  session = handle;
-  return handle;
-}
-
-/**
- * Opens a session over the `epic.subscribe@1` stream and feeds `seedDoc`'s doc
- * through as the root snapshot. Only the doc-only chat case uses it: the lane
- * arm never feeds the doc, and a listed row always names a host.
- */
-function openLegacyDocSession(
-  seedDoc: (doc: Y.Doc) => void,
-): OpenedStoreForTest {
-  const captured: { value: EpicStreamCallbacks | null } = { value: null };
-  const factory: EpicStreamClientFactory = (_id, callbacks) => {
-    captured.value = callbacks;
-    return {
-      applyUpdate: () => undefined,
-      awareness: () => undefined,
-      applyArtifactRoomUpdate: () => undefined,
-      artifactRoomAwareness: () => undefined,
-      retryMigration: () => undefined,
-      close: () => undefined,
-    };
-  };
-  const handle = openStoreForTest({
-    epicId: EPIC_ID,
-    userId: null,
-    factories: {
-      streamClientFactory: factory,
-      laneSelection: null,
-    },
-    writeCommand: null,
-  });
-  if (captured.value === null) throw new Error("factory not invoked");
-  const seed = new Y.Doc();
-  seedDoc(seed);
-  captured.value.onSnapshot(makeMeta(), Y.encodeStateAsUpdate(seed));
   session = handle;
   return handle;
 }
@@ -163,26 +91,6 @@ function chatRecord(
   };
 }
 
-/**
- * A doc-resident chat entry with NO `hostId` key at all - what a chat that
- * predates `Chat.hostId` looks like on the wire (`docChatEntry` in
- * `chat-records-union.test.ts`, whose `chats.byId.legacy.hostId` this
- * mirrors). Never answered by a record row, so this is the only way to put
- * one in front of the hook.
- */
-function seedLegacyDocChat(doc: Y.Doc, id: string, title: string): void {
-  const chat = new Y.Map<unknown>();
-  chat.set("id", id);
-  chat.set("title", title);
-  chat.set("parentId", null);
-  chat.set("createdAt", 1);
-  chat.set("updatedAt", 1);
-  chat.set("isTitleEditedByUser", false);
-  const chats = new Y.Map<unknown>();
-  chats.set(id, chat);
-  doc.getMap("epic").set("chats", chats);
-}
-
 afterEach(() => {
   cleanup();
   session?.dispose();
@@ -214,16 +122,6 @@ describe("useEpicNodeHostIds", () => {
 
   it("contributes nothing for an Epic with no chats", () => {
     openSession();
-    const { result } = renderHook(() => useEpicNodeHostIds(), {
-      wrapper: Wrapper,
-    });
-    expect(result.current.size).toBe(0);
-  });
-
-  it("contributes nothing for a legacy chat that predates `Chat.hostId`", () => {
-    openLegacyDocSession((doc) =>
-      seedLegacyDocChat(doc, "legacy", "Legacy chat"),
-    );
     const { result } = renderHook(() => useEpicNodeHostIds(), {
       wrapper: Wrapper,
     });

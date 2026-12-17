@@ -442,6 +442,16 @@ export const RPC_ERROR_CODES = [
   // An observation key already recorded for that metric version with other
   // content (409); the message lists the keys.
   "E_FACTORY_METRIC_CONFLICT",
+  // First Send (`epic.createChat@1.8`): no chat or message committed.
+  // Older peers keep the status and message under RPC_ERROR.
+  // The bot's workspace binding isn't ready to copy (409, retryable).
+  "THREAD_WORKSPACE_PENDING",
+  // The anchored bot message does not exist on the parent bot chat (400).
+  "ANCHOR_NOT_FOUND",
+  // The parent isn't an accessible bot of this task (400).
+  "THREAD_BOT_INVALID",
+  // This Records host cannot create threads (409).
+  "NATIVE_THREADS_UNAVAILABLE",
 ] as const;
 
 export type RpcErrorCode = (typeof RPC_ERROR_CODES)[number];

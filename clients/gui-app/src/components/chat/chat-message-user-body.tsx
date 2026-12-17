@@ -1403,8 +1403,8 @@ const WAITING_STEP_LABEL: Readonly<Record<WaitingSendOffer["action"], string>> =
  * the message's way to the model; the content alone anywhere else. Until the
  * host has the message its content is drawn fainter there (`faded`). While
  * the host holds it and the bot has not taken it, whatever the reason, it
- * reads "Waiting" there in place of its time. One that must wait for the
- * running turn makes the word a button, named by what its question offers,
+ * shows the waiting bar there in place of its time. One that must wait for
+ * the running turn makes the bar a button, named by what its question offers,
  * where this chat can answer it now.
  */
 function UserMessageStamp(props: {

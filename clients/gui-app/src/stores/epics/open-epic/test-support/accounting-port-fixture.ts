@@ -2,7 +2,6 @@
  * A recording {@link EpicRuntimeAccountingPort}, for the suites that drive the
  * accounting seam without the real books.
  *
- * One site for the same reason `INERT_ROOT_STATE_PORT` is one: the port is a
  * type that fixtures MIRROR by hand, so every member added to it is a compile
  * error at each of them. It records rather than merely absorbing because the
  * seam's whole claim is about WHICH call a push turns into - a port that

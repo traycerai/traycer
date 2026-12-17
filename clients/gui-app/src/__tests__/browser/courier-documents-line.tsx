@@ -3,6 +3,11 @@ import { QueryClient } from "@tanstack/react-query";
 import { COURIER_PERSON_RECIPIENT } from "@traycer/protocol/host/courier/constants";
 import type { EarlyMetaEpic } from "@traycer/protocol/host/epic/snapshot-meta";
 import { ChatMessages } from "@/components/chat/chat-messages";
+import {
+  ChatDiffTargetContext,
+  type ChatSnapshotDiffOpener,
+  type ChatSnapshotHashDiffRequest,
+} from "@/components/chat/chat-diff-target";
 import { makeMessageAt } from "@/components/chat/__tests__/chat-message-fixtures";
 import { useSubagentDrillIn } from "@/components/chat/segments/subagent-open-as-chat";
 import { TranscriptQueuePauseReasonSupportContext } from "@/components/chat/use-transcript-queue-pause-reason-support";
@@ -166,11 +171,33 @@ function sceneDocuments(): ReadonlyArray<DocumentSeed> {
 }
 
 const DOCUMENT_SEEDS = sceneDocuments();
+const recordedFullDiffRequests: ChatSnapshotHashDiffRequest[] = [];
+
+const DOCUMENT_DIFF_OPENER: ChatSnapshotDiffOpener = {
+  segment: () => ({ onClick: () => undefined, onDoubleClick: () => undefined }),
+  cumulative: () => ({
+    onClick: () => undefined,
+    onDoubleClick: () => undefined,
+  }),
+  cumulativeBundle: () => () => undefined,
+  hash: (request) => ({
+    onClick: () => {
+      window.__documentsLineProbe?.recordFullDiffRequest(request);
+    },
+    onDoubleClick: () => {
+      window.__documentsLineProbe?.recordFullDiffRequest(request);
+    },
+  }),
+};
 
 function operation(
   seed: DocumentSeed,
   index: number,
 ): ArtifactOperationSegment {
+  const change = {
+    beforeHash: seed.operation === "create" ? null : `before-${String(index)}`,
+    afterHash: seed.operation === "delete" ? null : `after-${String(index)}`,
+  };
   return {
     id: `operation-${seed.id}-${String(index)}`,
     kind: "artifact_operation",
@@ -178,7 +205,7 @@ function operation(
     artifactKind: "ticket",
     artifactId: seed.id,
     title: seed.title,
-    change: null,
+    change,
     changedAt: TODAY + index * 60_000,
   };
 }
@@ -339,6 +366,10 @@ declare global {
         readonly id: string;
         readonly type: string;
       }>;
+      readonly fullDiffRequests: () => ReadonlyArray<ChatSnapshotHashDiffRequest>;
+      readonly recordFullDiffRequest: (
+        request: ChatSnapshotHashDiffRequest,
+      ) => void;
     };
   }
 }
@@ -353,6 +384,10 @@ window.__documentsLineProbe = {
               tile === undefined ? [] : [{ id: tile.id, type: tile.type }],
             ),
     ),
+  fullDiffRequests: () => recordedFullDiffRequests,
+  recordFullDiffRequest: (request) => {
+    recordedFullDiffRequests.push(request);
+  },
 };
 
 useSettingsStore
@@ -388,46 +423,48 @@ function Transcript(): ReactNode {
     setInstanceLive(INSTANCE_ID, true);
   }, []);
   return (
-    <CourierSkinContext value>
-      <CourierChatScopeContext value={SCOPE}>
-        <TranscriptQueuePauseReasonSupportContext value={false}>
-          <div
-            className="flex min-h-0 flex-1 flex-col"
-            data-chat-keyboard-scroll-scope=""
-            data-active="true"
-          >
-            <TileMinimapScope tileInstanceId={INSTANCE_ID}>
-              <ChatMessages
-                taskTitle="Records bot"
-                taskId={CHAT_ID}
-                epicId={EPIC_ID}
-                hostId={null}
-                payerHostId={null}
-                messages={MESSAGES}
-                transcriptWindow={null}
-                onVisibleOrdinalRangeChange={() => undefined}
-                onFindReadOrdinalChange={() => undefined}
-                baselineEpoch={0}
-                hydrationSequence={0}
-                coldRewrittenMessageIds={new Set()}
-                backgroundItems={undefined}
-                getMessageActions={() => null}
-                nextStepActions={null}
-                instanceId={INSTANCE_ID}
-                visible
-                systemOverlayActive={false}
-                scrollRequest={null}
-                onScrollRequestSettled={null}
-                onReaderMoved={null}
-                layoutHandleRef={null}
-                composerOverlayHeight={0}
-                subagentDrillIn={subagentDrillIn}
-              />
-            </TileMinimapScope>
-          </div>
-        </TranscriptQueuePauseReasonSupportContext>
-      </CourierChatScopeContext>
-    </CourierSkinContext>
+    <ChatDiffTargetContext value={DOCUMENT_DIFF_OPENER}>
+      <CourierSkinContext value>
+        <CourierChatScopeContext value={SCOPE}>
+          <TranscriptQueuePauseReasonSupportContext value={false}>
+            <div
+              className="flex min-h-0 flex-1 flex-col"
+              data-chat-keyboard-scroll-scope=""
+              data-active="true"
+            >
+              <TileMinimapScope tileInstanceId={INSTANCE_ID}>
+                <ChatMessages
+                  taskTitle="Records bot"
+                  taskId={CHAT_ID}
+                  epicId={EPIC_ID}
+                  hostId={null}
+                  payerHostId={null}
+                  messages={MESSAGES}
+                  transcriptWindow={null}
+                  onVisibleOrdinalRangeChange={() => undefined}
+                  onFindReadOrdinalChange={() => undefined}
+                  baselineEpoch={0}
+                  hydrationSequence={0}
+                  coldRewrittenMessageIds={new Set()}
+                  backgroundItems={undefined}
+                  getMessageActions={() => null}
+                  nextStepActions={null}
+                  instanceId={INSTANCE_ID}
+                  visible
+                  systemOverlayActive={false}
+                  scrollRequest={null}
+                  onScrollRequestSettled={null}
+                  onReaderMoved={null}
+                  layoutHandleRef={null}
+                  composerOverlayHeight={0}
+                  subagentDrillIn={subagentDrillIn}
+                />
+              </TileMinimapScope>
+            </div>
+          </TranscriptQueuePauseReasonSupportContext>
+        </CourierChatScopeContext>
+      </CourierSkinContext>
+    </ChatDiffTargetContext>
   );
 }
 

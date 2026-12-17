@@ -71,6 +71,7 @@ import {
 } from "@/lib/registries/epic-session-registry";
 import {
   openStoreForTest,
+  openStoreForTestAtHost,
   type OpenedStoreForTest,
 } from "@/stores/epics/open-epic/test-support/open-store-for-test";
 import type { ChatRunSettings } from "@traycer/protocol/host/agent/gui/subscribe";
@@ -88,7 +89,12 @@ import { useSelectionAuthorityStore } from "@/stores/host/selection-authority-st
 import { flattenLayoutRefs } from "@/stores/tabs/layout";
 import { tabCommandCoordinator } from "@/stores/tabs/tab-command-coordinator";
 import type { TabRef } from "@/stores/tabs/types";
-import { silentLaneFactories } from "@/stores/epics/open-epic/test-support/lane-session-fixture";
+import {
+  createLaneSessionDriver,
+  laneTask,
+  silentLaneFactories,
+} from "@/stores/epics/open-epic/test-support/lane-session-fixture";
+import { absentLaneUnaries } from "@/stores/epics/open-epic/test-support/absent-lane-unaries";
 
 const { toastInfo } = vi.hoisted(() => ({ toastInfo: vi.fn() }));
 vi.mock("sonner", () => ({ toast: { info: toastInfo } }));
@@ -147,7 +153,6 @@ function replaceSession(
     registry.replaceMounted(epicId, outgoing, successor, {
       hostStamp: TEST_HOST_ID,
       ownerIdentityKey: "owner-1",
-      editsTransferredToReplacement: false,
     });
   });
   expect(registry.peek(epicId)).toBe(successor);
@@ -2120,6 +2125,111 @@ describe("EpicAccessCoordinator", () => {
     });
   });
 
+  it.each(["FORBIDDEN", "NOT_FOUND"] as const)(
+    "closes the mounted task when a refusal probe reports %s before its lead",
+    async (code) => {
+      const lanes = createLaneSessionDriver({
+        unaries: absentLaneUnaries(),
+        onLanesOpened: null,
+      });
+      let missingArtifact = false;
+      const handle = openStoreForTestAtHost(
+        {
+          epicId: "epic-1",
+          userId: null,
+          writeCommand: null,
+          factories: {
+            laneSelection: {
+              ...lanes.factories.laneSelection,
+              support: (method) =>
+                missingArtifact && method === "artifact.subscribe"
+                  ? "unsupported"
+                  : "supported",
+            },
+          },
+        },
+        TEST_HOST_ID,
+      );
+      __getOpenEpicRegistryForTests().acquire("epic-1", () => handle);
+      seedTabs(
+        [{ tabId: "tab-1", epicId: "epic-1", name: "Epic One" }],
+        "tab-1",
+      );
+      renderCoordinatorAt("/epics/epic-1/tab-1");
+      await act(async () => {
+        lanes.serve(laneTask({ permissionRole: "editor" }));
+        await handle.flush();
+      });
+      expect(handle.store.getState().permissionRole).toBe("editor");
+
+      const initial = lanes.statusCallbacks();
+      await act(async () => {
+        missingArtifact = true;
+        initial.onConnectionStatus(
+          "closed",
+          {
+            kind: "fatalError",
+            signInVerdict: null,
+            details: {
+              code: "INCOMPATIBLE",
+              reason: "Required task lane unavailable",
+              incompatibleMethods: null,
+              upgradeGuidance: {
+                clientShouldUpgrade: false,
+                hostShouldUpgrade: true,
+              },
+            },
+          },
+          null,
+          null,
+        );
+        await handle.flush();
+        handle.requestFreshSnapshot();
+        await handle.flush();
+      });
+      expect(handle.store.getState().snapshotFetchError?.code).toBe(
+        "INCOMPATIBLE",
+      );
+      expect(useEpicCanvasStore.getState().openTabOrder).toEqual(["tab-1"]);
+      const probe = lanes.statusCallbacks();
+      expect(probe).not.toBe(initial);
+
+      await act(async () => {
+        missingArtifact = false;
+        probe.onHandshake?.(() => true);
+        probe.onConnectionStatus("open", null, null, null);
+        probe.onConnectionStatus(
+          "closed",
+          {
+            kind: "fatalError",
+            signInVerdict: null,
+            details: {
+              code,
+              reason: "Task unavailable on this computer",
+              incompatibleMethods: null,
+              upgradeGuidance: null,
+            },
+          },
+          null,
+          null,
+        );
+        await handle.flush();
+      });
+      expect(handle.store.getState()).toMatchObject({
+        accessLost: true,
+        permissionRole: null,
+        snapshotFetchError: { code, upgradeGuidance: null },
+      });
+      await waitFor(() =>
+        expect(useEpicCanvasStore.getState().openTabOrder).toEqual([]),
+      );
+      expect(toastInfo).toHaveBeenCalledWith(expect.any(String), {
+        id: "epic-access:epic-1",
+        cancel: null,
+      });
+    },
+  );
+
   it("closes an active tab with a neutral toast when the room is unavailable on open", async () => {
     const handle = registerSession("epic-1");
     seedTabs([{ tabId: "tab-1", epicId: "epic-1", name: "Epic One" }], "tab-1");
@@ -3014,7 +3124,6 @@ describe("EpicAccessCoordinator", () => {
           registry.replaceMounted("epic-1", predecessor, successor, {
             hostStamp: TEST_HOST_ID,
             ownerIdentityKey: "owner-1",
-            editsTransferredToReplacement: false,
           }),
         ).toBe(true);
         handle = successor;

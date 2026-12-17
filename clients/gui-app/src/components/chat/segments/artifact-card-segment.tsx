@@ -65,11 +65,14 @@ type MarkdownArtifactCardSegmentProps = Omit<
  * real button, sibling to the open-artifact button, so the header has valid
  * interactive markup. Opens / closes the merged diff connected below the card.
  */
-function ArtifactDiffToggle(props: {
+export function ArtifactDiffToggle(props: {
   readonly open: boolean;
   readonly onToggle: () => void;
+  /** What the diff is of, for its name among several; `null` on a card. */
+  readonly subject: string | null;
 }) {
   const label = props.open ? "Hide diff" : "View diff";
+  const name = props.subject === null ? label : `${label}: ${props.subject}`;
   return (
     <TooltipWrapper
       label={label}
@@ -79,7 +82,7 @@ function ArtifactDiffToggle(props: {
     >
       <button
         type="button"
-        aria-label={label}
+        aria-label={name}
         aria-expanded={props.open}
         onClick={(event) => {
           event.stopPropagation();
@@ -88,6 +91,7 @@ function ArtifactDiffToggle(props: {
         className={cn(
           "flex size-5 shrink-0 cursor-pointer items-center justify-center rounded-md border transition-colors",
           "focus-visible:ring-1 focus-visible:ring-ring focus-visible:outline-none",
+          // muted-fill-ok: open, a border-border outlines the toggle and its glyph swings to text-foreground
           props.open
             ? "border-border bg-muted/60 text-foreground"
             : "border-transparent text-muted-foreground hover:bg-muted/50 hover:text-foreground",
@@ -408,6 +412,7 @@ function ArtifactDiffControls(props: {
         <ArtifactDiffToggle
           open={props.diffOpen}
           onToggle={props.onToggleDiff}
+          subject={null}
         />
       ) : null}
       {props.diffOpen && props.change !== null ? (
@@ -416,6 +421,7 @@ function ArtifactDiffControls(props: {
           beforeHash={props.change.beforeHash}
           afterHash={props.change.afterHash}
           title={props.openTitle}
+          subject={null}
         />
       ) : null}
     </>

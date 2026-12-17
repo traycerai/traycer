@@ -6,7 +6,7 @@ import type {
   WaitingChange,
 } from "@/lib/skill-store/skill-store-answers";
 import type { SkillReviewAsked } from "@/stores/tabs/settings-open-intent-store";
-import type { DeletedRow } from "./skill-list-model";
+import { standsInForAppFolder, type DeletedRow } from "./skill-list-model";
 
 /**
  * What is open over the list. Only which: the entry is looked up in the list
@@ -263,8 +263,13 @@ export function resolveChangedSelection(
 ): OpenOverList | null {
   if (open?.kind !== "built-in" || list === null || list === undefined)
     return null;
+  // A changed copy on some tasks or bots leaves Traycer's own for the rest,
+  // so the detail stays on it; only a copy that stands in everywhere takes over.
   const skill = list.skills.find(
-    (entry) => entry.builtIn?.name === open.name && entry.inUse !== null,
+    (entry) =>
+      entry.builtIn?.name === open.name &&
+      entry.inUse !== null &&
+      standsInForAppFolder(entry),
   );
   return skill === undefined ? null : { kind: "skill", skillId: skill.skillId };
 }

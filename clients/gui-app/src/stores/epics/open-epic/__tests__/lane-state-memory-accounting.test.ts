@@ -111,9 +111,6 @@ function openLaneStore(): {
     epicId: EPIC_ID,
     userId: null,
     factories: {
-      streamClientFactory: () => {
-        throw new Error("the legacy stream must not open in this lane test");
-      },
       laneSelection,
     },
     writeCommand: null,

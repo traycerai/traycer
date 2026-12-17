@@ -115,6 +115,7 @@ export class LogicalStream implements IStreamSession, OutboundDebtStream {
    * the "guessed high" failure the consumers of that value parse against.
    */
   private negotiated = false;
+  private handshakeMethodSupport: ((method: string) => boolean) | null = null;
   private poolStreamHandshake: ReadonlyMap<string, SchemaVersion> | null = null;
   private readonly port: LogicalStreamPort;
 
@@ -272,6 +273,16 @@ export class LogicalStream implements IStreamSession, OutboundDebtStream {
    */
   getNegotiatedSchemaVersion(): SchemaVersion | null {
     return this.negotiated ? this.schemaVersion : null;
+  }
+
+  recordHandshakeMethodSupport(supports: (method: string) => boolean): void {
+    this.handshakeMethodSupport = supports;
+  }
+
+  getHandshakeMethodSupport(method: string): boolean | null {
+    return this.negotiated
+      ? (this.handshakeMethodSupport?.(method) ?? null)
+      : null;
   }
 
   hasSentOpenRequest(): boolean {

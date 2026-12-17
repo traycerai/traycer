@@ -583,7 +583,6 @@ describe("useEpicRenameChat routing", () => {
         chatsById,
         isChatRow: true,
         nodeId: REMOTE_CHAT_ID,
-        sessionHostId: LOCAL.hostId,
       }),
     ).toBe("registry-rpc");
 
@@ -943,7 +942,6 @@ describe("useEpicDeleteAgentSubtree preflight and progress", () => {
         chatsById: fixture.handle.store.getState().chats.byId,
         isChatRow: true,
         nodeId: SUBTREE_PARENT_ID,
-        sessionHostId: LOCAL.hostId,
       }),
     ).toBe("unavailable");
 

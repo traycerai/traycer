@@ -122,7 +122,6 @@ describe("epic tab host projection", () => {
       {
         hostStamp: "host-a",
         ownerIdentityKey: null,
-        editsTransferredToReplacement: false,
       },
     );
     expect(replaced).toBe(true);

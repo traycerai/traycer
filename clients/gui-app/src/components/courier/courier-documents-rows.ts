@@ -68,3 +68,27 @@ export function courierDocumentsRows(
   }
   return rows;
 }
+
+const CHANGE_ORDER = { created: 0, edited: 1, deleted: 2 };
+
+/**
+ * The documents a line stands for, in the list it opens: new ones first, in
+ * the order they were made, then the edited and the deleted ones, the most
+ * recently changed first.
+ */
+export function courierDocumentsListOrder(
+  documents: ReadonlyArray<CourierDocumentChange>,
+): ReadonlyArray<CourierDocumentChange> {
+  return documents.toSorted((a, b) => {
+    const byChange = CHANGE_ORDER[a.change] - CHANGE_ORDER[b.change];
+    if (byChange !== 0 || a.change === "created") return byChange;
+    return b.changedAt - a.changedAt;
+  });
+}
+
+/** What a list row says on its right about the document's changes. */
+export function courierDocumentTag(document: CourierDocumentChange): string {
+  if (document.change === "created") return "New";
+  if (document.change === "deleted") return "Deleted";
+  return document.changes > 1 ? `${String(document.changes)} edits` : "Edited";
+}

@@ -25,7 +25,9 @@ import {
   epicCreateChatUpgradeV14ToV15,
   epicCreateChatV16,
   epicCreateChatV17,
+  epicCreateChatV18,
   epicCreateChatUpgradeV16ToV17,
+  epicCreateChatUpgradeV17ToV18,
   epicCreateChatUpgradeV15ToV16,
   epicUpdateChatRunSettingsV12,
   epicUpdateChatRunSettingsV13,
@@ -1501,6 +1503,7 @@ import {
   epicCommunicationGraphSubscribeV11,
   hostCommunicationGraphCloudFeedSubscribeV10,
   hostCommunicationGraphCloudFeedSubscribeV11,
+  hostCommunicationGraphReadPairPageV10,
 } from "@traycer/protocol/host/epic/communication-graph";
 import {
   hostInventorySubscribeV10,
@@ -10148,7 +10151,7 @@ const HOST_RPC_REGISTRY_BASE_MIDDLE_DEFINITION = {
   "epic.createChat": {
     degrade: { kind: "unsupported" },
     1: {
-      latestMinor: 7,
+      latestMinor: 8,
       versions: {
         0: {
           contract: epicCreateChatV10,
@@ -10203,6 +10206,12 @@ const HOST_RPC_REGISTRY_BASE_MIDDLE_DEFINITION = {
           upgradeFromPreviousVersion: epicCreateChatUpgradeV16ToV17,
           // The host throws on a mismatched opening below this minor.
           responseGrowthProjectionGated: true,
+        },
+        // First Send: inherit unmasked settings. `resolution` is a new key,
+        // stripped on projection to older minors, not growth of an old value.
+        8: {
+          contract: epicCreateChatV18,
+          upgradeFromPreviousVersion: epicCreateChatUpgradeV17ToV18,
         },
       },
       downgradePathsFromLatest: {},
@@ -11186,6 +11195,22 @@ const HOST_RPC_REGISTRY_BASE_TAIL_DEFINITION = {
       versions: {
         0: {
           contract: epicListTaskHostsV10,
+          upgradeFromPreviousVersion: null,
+        },
+      },
+      downgradePathsFromLatest: {},
+    },
+    degrade: { kind: "unsupported" },
+  },
+  // One page of the messages two sides of a task sent each other, read from
+  // cloud history. Optional (non-floor): a host or pool without it answers
+  // `unsupported`, and the conversation view reads the whole feed as before.
+  "host.communicationGraph.readPairPage": {
+    1: {
+      latestMinor: 0,
+      versions: {
+        0: {
+          contract: hostCommunicationGraphReadPairPageV10,
           upgradeFromPreviousVersion: null,
         },
       },

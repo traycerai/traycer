@@ -4,7 +4,6 @@ import type { CloudChatSummary } from "@traycer/protocol/host/epic/cloud-chat";
 import { useMaybeOpenEpicHandle } from "@/providers/use-open-epic-handle";
 import { chatRecordKey } from "@/stores/epics/open-epic/chat-record-head";
 import { useMaybeEpicStore } from "@/hooks/use-epic-store";
-import { getEpicSessionHandleHostId } from "@/lib/registries/epic-session-registry";
 import type {
   ChatProjection,
   ChatsSlice,
@@ -37,15 +36,8 @@ export function useCloneSourceProjection(
     useShallow((state) => {
       if (handle?.epicId !== source.epicId || !source.sourceOwnerUserId)
         return null;
-      // The union can carry settings from a separate doc entry under this id.
-      // Qualify the entry itself. A hostless one belongs to its serving replica.
-      const doc = ownedSourceRow(state.docChats, source);
-      const documentHostId = doc?.hostId ?? getEpicSessionHandleHostId(handle);
-      const sourceDoc = documentHostId === source.sourceHostId ? doc : null;
       const record = ownedSourceRow(state.chats, source);
-      if (record?.hostId !== source.sourceHostId) return sourceDoc;
-      const settings = sourceDoc?.settings ?? null;
-      return record.settings === settings ? record : { ...record, settings };
+      return record?.hostId === source.sourceHostId ? record : null;
     }),
     null,
   );

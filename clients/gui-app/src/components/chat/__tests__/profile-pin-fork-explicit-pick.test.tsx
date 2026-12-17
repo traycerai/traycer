@@ -16,7 +16,7 @@ import {
 } from "@traycer/protocol/host/index";
 import { createRequestContextFixture } from "@traycer-clients/shared/test-fixtures/request-context";
 import { createAuthenticatedUserFixture } from "@traycer-clients/shared/test-fixtures/authenticated-user";
-import type { CreateChatMutationInput } from "@/hooks/epic/use-epic-chat-mutations";
+import type { CreateChatRequestV18 } from "@traycer/protocol/host/epic/unary-schemas";
 import type { ComposerToolbarStore } from "@/stores/composer/composer-toolbar-store";
 import type {
   ProviderCliState,
@@ -29,7 +29,7 @@ import {
 import type { RemovedProviderProfile } from "@/components/providers/provider-profile-model";
 
 const dialogMocks = vi.hoisted(() => ({
-  createRequests: [] as CreateChatMutationInput[],
+  createRequests: [] as CreateChatRequestV18[],
   listVersion: 0,
   listeners: new Set<() => void>(),
   providersByClient: new Map<unknown, ProviderCliState[]>(),
@@ -386,7 +386,7 @@ function titleTheFork(): void {
 }
 
 /** The `epic.createChat` request that reached the host's messenger. */
-async function submitFork(): Promise<CreateChatMutationInput> {
+async function submitFork(): Promise<CreateChatRequestV18> {
   titleTheFork();
   const fork = screen.getByRole<HTMLButtonElement>("button", { name: "Fork" });
   await waitFor(() => {

@@ -14,35 +14,9 @@ import {
 import { POOL_HOST_ID } from "@traycer-clients/shared/host-client/host-directory";
 import type { ConfirmedChatMutation } from "@traycer-clients/shared/replica-runtime/worker/bridge-protocol";
 /**
- * The composition root: the object the 3,600-line closure was cut into.
- *
- * It holds the three planes, the adapter that feeds them, and the ORDER they
- * run in. That last part is the whole point. The closure's ordering invariants
- * were recorded in prose - "read the dirty state before clearing the queue",
- * "adopt the role before re-projecting so the dead sweep's gate is up", "clear
- * the queues before publishing the new role" - and every one of them is now a
- * sequence of method calls in a named function, where a reader can see what
- * happens between two steps.
- *
- * It is deliberately thin everywhere else. It does not project, decode, or
- * evict; it owns the pieces that do. Anything richer here would recreate the
- * closure with a different indentation.
- *
- * ## The batch window, and where it is deliberately absent
- *
- * A wire frame can move more than one plane - a root snapshot settles records
- * AND control AND, on a viewer downgrade, the doc plane - and the closure wrote
- * each of those as ONE `set`. Zustand notifies every subscriber on every write
- * and each notification re-runs the selector of every mounted consumer in the
- * epic, so collapsing a multi-plane frame back to one write is a behaviour
- * requirement, not tidiness. `routeEvent` and the two multi-plane commands
- * (`requestFreshSnapshot`, `discardUnsyncedEdits`) open that window.
- *
- * Everything else does NOT, and that is equally deliberate. A doc mutation, a
- * record ingest and an overlay stamp each cost exactly one store write today,
- * and wrapping them would collapse writes the closure spent separately -
- * changing how often subscribers are woken in the other direction. The rule is
- * to match the closure's write count, not to minimise it.
+ * Coordinates the task's status, record and requested artifact-body lanes.
+ * Publish their coupled transitions in one delivery batch so a renderer
+ * cannot observe new permissions with the previous record or body authority.
  */
 import * as Y from "yjs";
 import type { Awareness } from "y-protocols/awareness";
@@ -50,7 +24,6 @@ import type { CompatibleChatRecordSummary } from "@traycer/protocol/host/epic/ch
 import type { RecordListRecencyPatch } from "@traycer/protocol/host/epic/record-list-revision";
 import type { ChatRecordDelta } from "@traycer-clients/shared/host-transport/chat-records-stream-client";
 import type {
-  AdapterDetachReason,
   CommandIdFactory,
   CommandQueue,
   CommandRecord,
@@ -59,7 +32,6 @@ import type {
   ReplicaResetCause,
   ReplicaTransitionToken,
   RuntimeEnvironment,
-  RuntimeTimer,
   SendOutcome,
 } from "@traycer-clients/shared/replica-runtime";
 import {
@@ -72,7 +44,6 @@ import type { RetainedValueSize } from "@/stores/replica-memory/retained-value-s
 import type { HotDocBudgetSink } from "@/stores/replica-memory/hot-doc-budget";
 import type { EpicRuntimeAccountingPort } from "./epic-runtime-accounting-port";
 import { artifactBodyFragmentName } from "@traycer/protocol/persistence/epic/artifacts";
-import type { EpicDocRecordArms } from "../projection-helpers";
 import type {
   ChatsSlice,
   EpicArtifactRoomAvailability,
@@ -83,15 +54,16 @@ import type {
   PendingChatCreationCloudRow,
   RetainedChatCreation,
 } from "../pending-chat-creations";
+import type { EarlyMetaEpic } from "@traycer/protocol/host/epic/snapshot-meta";
 import type {
-  EarlyMetaEpic,
-  SnapshotMetaEpic,
-} from "@traycer/protocol/host/epic/snapshot-meta";
+  FatalErrorDetails,
+  IncompatibleMethodDetails,
+} from "@traycer/protocol/framework/ws-protocol";
+import { buildIncompatibleReason } from "@traycer/protocol/framework/compat-helpers";
 import type { RetryChatMigrationResponse } from "@traycer/protocol/host/epic/lane-unaries";
 import type {
   EpicControlEvent,
   EpicOutboundRequest,
-  EpicRuntimeEvent,
 } from "./epic-runtime-events";
 import type {
   EpicControlProjection,
@@ -127,30 +99,23 @@ import {
   type ArtifactRoomColdSettlement,
   type ArtifactRoomColdState,
 } from "./artifact-room-tier";
-import { createEpicRecordsReplica, LOCAL_ORIGIN } from "./epic-records-replica";
+import { createEpicRecordsReplica } from "./epic-records-replica";
 import { createEpicRoomsReplica } from "./epic-rooms-replica";
 import { createEpicControlReplica } from "./epic-control-replica";
-import {
-  createLegacyEpicStreamAdapter,
-  type EpicStreamClientFactory,
-} from "./legacy-epic-stream-adapter";
 import type {
   ArtifactStreamClientFactory,
   EpicStateStreamClientFactory,
   EpicStatusStreamClientFactory,
 } from "@traycer-clients/shared/epic-lanes";
+import { createEpicLaneArm } from "./epic-lane-arm";
 import {
-  createEpicLaneArm,
-  type EpicLaneArm,
-  type EpicLaneProbeOutcome,
-} from "./epic-lane-arm";
-import {
-  readEpicAdapterVerdict,
-  type EpicAdapterArm,
-  type EpicAdapterVerdict,
-  type EpicMethodSupportReader,
+  EPIC_LANE_METHODS,
+  hostServesEpicLanes,
+} from "@traycer-clients/shared/epic-lanes";
+import type {
+  EpicAdapterArm,
+  EpicMethodSupportReader,
 } from "./epic-adapter-selection";
-import { planEpicAdapterTransition } from "./epic-adapter-lifecycle";
 import {
   classifyEpicWriteCommandFailure,
   UNCONFIRMED_WRITE_EXPIRY,
@@ -168,7 +133,6 @@ export interface EpicReplicaRuntimeOptions {
    * which is a live read rather than a construction-time capture.
    */
   readonly environment: RuntimeEnvironment;
-  readonly streamClientFactory: EpicStreamClientFactory;
   /**
    * Where the planes publish. Supplied by the consumer because delivery is a
    * consumer concern - a zustand `setState` today, a `postMessage` once the
@@ -194,14 +158,6 @@ export interface EpicReplicaRuntimeOptions {
    */
   readonly getCurrentUserId: () => string | null;
   /**
-   * Whether the epic doc is still a chat record SOURCE - read live, because
-   * it is settled by what this host negotiated for `epic.listChatRecords` and
-   * that arrives on its own schedule. Supplied by the composition root: the negotiated-manifest
-   * registry is ambient main-thread state and must not be reached from inside
-   * `runtime/`. See `EpicDocRecordArms`.
-   */
-  readonly getDocArm: () => EpicDocRecordArms;
-  /**
    * Invoked when the host closes the epic stream with an `UNAUTHORIZED` fatal
    * error. Production wires this to `AuthService.revalidateCurrentContext()`.
    * May be `null` in tests that do not exercise the auth-recovery path.
@@ -209,28 +165,14 @@ export interface EpicReplicaRuntimeOptions {
   readonly onAuthError: (() => void) | null;
   readonly commandIdFactory: CommandIdFactory;
   readonly writeCommandSender: EpicWriteCommandSender;
-  /**
-   * Everything the lane arm needs, or `null` when this caller cannot serve
-   * lanes at all.
-   *
-   * ONE field rather than three, and nullable rather than three nullable
-   * members, because the three are only ever meaningful together: a support
-   * reader with no stream clients cannot open anything, and stream clients with
-   * no support reader could never be selected. `null` is a fact about the
-   * CALLER - a consumer that never built the clients - and it pins the arm to
-   * legacy without the support reader ever being consulted.
-   */
-  readonly laneSelection: EpicLaneSelectionSources | null;
+  readonly laneSelection: EpicLaneSelectionSources;
 }
 
-/** What a lane-capable composition supplies. All of it, or none. */
+/** Streams and unaries used by a task session. */
 export interface EpicLaneSelectionSources {
   /**
-   * This connection's negotiated support for the three lane methods, read LIVE.
-   *
-   * Selection is per CONNECTION: a host that upgrades under an open tab
-   * reconnects advertising the lanes, and the tab moves to them. See
-   * `epic-adapter-selection.ts` for why `"unknown"` is not a selection.
+   * Negotiated support on the current connection. Unknown support during
+   * reconnect can hold installed lanes while the new handshake settles.
    */
   readonly support: EpicMethodSupportReader;
   /** Notified whenever any method's support changes. Returns an unsubscribe. */
@@ -243,16 +185,7 @@ export interface EpicLaneSelectionSources {
    * and every lane is a method on it, so a per-tile body does not dial.
    */
   readonly artifactStreamClientFactory: ArtifactStreamClientFactory;
-  /**
-   * The two unaries that complete the lane surface.
-   *
-   * Inside `laneSelection` rather than beside it, under this interface's own
-   * rule: they are only ever meaningful together with the three stream
-   * factories. Both are unreachable on the legacy arm - `epic.subscribe@1`
-   * carries the workspace context as its `earlyMeta` frame and the retry as a
-   * client frame - so a caller that has one has all five, and `null` remains
-   * one fact about the caller.
-   */
+  /** Workspace context and migration retry on this task's requester. */
   readonly unaries: EpicLaneUnaries;
 }
 
@@ -305,35 +238,6 @@ export interface EpicReplicaRuntime {
   readonly doc: Y.Doc;
   readonly awareness: Awareness;
   /**
-   * The root replica's whole state, encoded for transfer into another session.
-   *
-   * A PORT over what two call sites do today as `Y.encodeStateAsUpdate(handle.doc)`
-   * against a doc they reach directly. Introduced while the replica is still
-   * in-process - "seams before relocation" - so the flip changes this port's
-   * IMPLEMENTATION and not one call site.
-   *
-   * Async from the start for the same reason. A `Uint8Array` return would have
-   * to become a `Promise` at the flip, and that is the signature change that
-   * would then ripple through both callers' lifecycles at the worst moment.
-   * Paying it here makes the flip a one-file change.
-   */
-  encodeRootState(): Promise<Uint8Array>;
-  /**
-   * Apply another session's encoded root state into this one.
-   *
-   * `asLocalEdit` is not a convenience: the two merge sites differ, and the
-   * difference is load-bearing. The provider's replacement merge applies with
-   * `LOCAL_ORIGIN` so the union routes through the replacement's normal
-   * local-update path and unacknowledged edits survive for recovery; the
-   * registry's retention merge applies with no origin, because a retained
-   * buffer is not re-sending anything. Collapsing them would either strand
-   * edits or re-send a whole document.
-   *
-   * Answers whether the update LANDED. `false` means the caller must treat the
-   * edits as still living only in the source - see the merge sites.
-   */
-  applyRootUpdate(update: Uint8Array, asLocalEdit: boolean): Promise<boolean>;
-  /**
    * Bumped every time the root replica is REPLACED. The consumer compares it to
    * decide whether the doc/awareness handles it publishes are still current -
    * those are live objects, not projections, so they cannot cross a sink.
@@ -344,10 +248,8 @@ export interface EpicReplicaRuntime {
   start(): void;
 
   // ── Local writes ────────────────────────────────────────────────────────
-  applyLocalUpdate(updateBytes: Uint8Array): void;
-  sendAwareness(awarenessBytes: Uint8Array): void;
   discardUnsyncedEdits(): void;
-  requestFreshSnapshot(): void;
+  requestFreshSnapshot(hostChanged: boolean): void;
   retryMigration(): void;
   /**
    * Ask the status lane's host to run the chat migration again. Pending until
@@ -403,10 +305,6 @@ export interface EpicReplicaRuntime {
   expirePendingChatCreationForCloudRow(row: PendingChatCreationCloudRow): void;
 
   // ── Doc mutations and the optimistic overlay ────────────────────────────
-  renameArtifact(artifactId: string, nextTitle: string): boolean;
-  deleteArtifact(artifactId: string): boolean;
-  reparentArtifact(artifactId: string, newParentId: string | null): boolean;
-  setEpicTitle(nextTitle: string): boolean;
   beginRenameMutation(nodeId: string, nextTitle: string): string | null;
   beginEpicTitleMutation(nextTitle: string): string | null;
   beginReparentMutation(
@@ -418,7 +316,6 @@ export interface EpicReplicaRuntime {
     outcome: "landed" | "failed",
   ): boolean;
   isLatestRenameStamp(nodeId: string, requestId: string): boolean;
-  readArtifactTitle(artifactId: string): string | null;
 
   // ── Live-Y escape hatches ───────────────────────────────────────────────
   getArtifactFragment(artifactId: string): Y.XmlFragment | null;
@@ -584,11 +481,9 @@ export function createEpicReplicaRuntime(
   const {
     epicId,
     environment,
-    streamClientFactory,
     delivery,
     accounting,
     getCurrentUserId,
-    getDocArm,
     onAuthError,
     commandIdFactory,
     writeCommandSender,
@@ -646,32 +541,6 @@ export function createEpicReplicaRuntime(
    */
   let replacementSettledForTransition: ReplicaTransitionToken | null = null;
   const isDisposed = (): boolean => disposed;
-  /**
-   * Last snapshot's wire bytes, not a live encode of the resident doc.
-   * Honest while `@1` is the wire: the floor is measured-not-evicted, and
-   * the snapshot is the figure we actually received.
-   */
-  let rootSettledBytes = 0;
-  let rootSettleIdleTimer: RuntimeTimer | null = null;
-  let rootSettleMaxTimer: RuntimeTimer | null = null;
-  const cancelRootSettle = (): void => {
-    rootSettleIdleTimer?.cancel();
-    rootSettleMaxTimer?.cancel();
-    rootSettleIdleTimer = null;
-    rootSettleMaxTimer = null;
-  };
-  const settleRoot = (): void => {
-    cancelRootSettle();
-    if (disposed) return;
-    rootSettledBytes = Y.encodeStateAsUpdate(records.doc).byteLength;
-    accounting.settleRootBytes(rootSettledBytes);
-  };
-  const resetRootCharge = (): void => {
-    cancelRootSettle();
-    if (disposed) return;
-    rootSettledBytes = 0;
-    accounting.settleRootBytes(0);
-  };
   let laneRowSize: RetainedValueSize = {
     rawBytes: 0,
     estimatedHeapBytes: 0,
@@ -743,44 +612,21 @@ export function createEpicReplicaRuntime(
     environment,
     sink: controlSink,
     effects: {
-      clearLocalWritePathsAndCoverage: () => {
+      clearLocalWritePaths: () => {
         // Rooms first, then the root: the root's publish recomputes divergence,
         // and it has to see rooms that are already clear.
         tier.clearAllPending("permission-loss");
         records.clearLocalWritePaths();
       },
       drainWritePathsAfterReconnect: () => drainWritePathsAfterReconnect(),
-      emitRootAwareness: () => records.emitCurrentAwareness(),
     },
     onAuthError,
     isDisposed,
   });
 
-  /**
-   * One outbound request, routed to the arm that is actually installed.
-   *
-   * Only the two BODY kinds are rerouted, and they are addressed by the tier's
-   * doc key - the artifact id on the lane arm (see `artifactBodyDocKey`) - so
-   * choosing the destination is the whole translation.
-   *
-   * The remaining three keep going to the `@1` adapter, which is where they
-   * belong and where they can still be sent from: `retry-migration` serves a
-   * modal that is a `@1` concept, and the root doc is not a write path on the
-   * lane arm at all - that arm's records are typed rows and its writes go
-   * through the command queue. If a root frame were ever produced there it
-   * would reach a detached adapter and be dropped rather than misrouted, which
-   * is the safe direction but not a guarantee this function makes.
-   *
-   * Returns the OUTCOME rather than discarding it, because on the lane arm a
-   * caller's `canSend*` predicate is no longer sufficient to know a frame went
-   * out. Epic-level facts say the SESSION may write; a body lane refuses
-   * independently of them - it has no adapter yet, or no `docGuid` because no
-   * snapshot has seeded it - and only the outcome carries that.
-   */
   function sendOutbound(request: EpicOutboundRequest): SendOutcome {
-    if (taskFenced) return { kind: "dropped", reason: "no-transport" };
-    if (installedArm !== "lanes" || laneArm === null) {
-      return adapter.send(request);
+    if (taskFenced || laneRefused || installedArm === null) {
+      return { kind: "dropped", reason: "no-transport" };
     }
     switch (request.kind) {
       case "room-update":
@@ -793,20 +639,12 @@ export function createEpicReplicaRuntime(
           request.artifactRoomId,
           request.frame,
         );
-      case "root-update":
-      case "root-awareness":
-      case "retry-migration":
-        return adapter.send(request);
     }
   }
 
   const tier = createArtifactRoomTier({
     environment,
     session: control.facts,
-    // Body writes go out on the arm that is installed. On `@1` they ride the
-    // one epic stream; on the lane arm each body has its own subscription and
-    // its own `docGuid` write guard, so sending them down the legacy adapter
-    // would post them to a socket that arm never opened.
     send: (request) => sendOutbound(request),
     // The GATED form: these fire on every keystroke-level room edit and every
     // inbound room frame, and the closure gated them for that reason.
@@ -815,7 +653,7 @@ export function createEpicReplicaRuntime(
     onBodyOffered: (offered) => options.onBodyOffered?.(offered),
     onSentBatchRevoked: (artifactId) => {
       if (installedArm === "lanes")
-        laneArm?.bodies.retireAfterPermissionLoss(artifactId);
+        laneArm.bodies.retireAfterPermissionLoss(artifactId);
     },
     isDisposed,
     budget: budgetSink,
@@ -829,47 +667,12 @@ export function createEpicReplicaRuntime(
     sink: roomsSink,
     publishDivergence: () => records.publishDivergence(),
     isDisposed,
-    // Which artifacts a body-doc key covers, per arm.
-    //
-    // On the LANE arm the key IS the artifact - `artifact.subscribe` serves one
-    // body per doc - so the fan-out is the identity. It must not fall through
-    // to the mapping below: that arm's artifacts carry `artifactRoomId: null`
-    // (the wire omits the field), so the filter would match nothing, and since
-    // `deriveAvailability` fans out through here for EVERY key, an empty answer
-    // would publish an empty availability map - every body reading as never
-    // ready, on the arm that is meant to be indistinguishable from `@1`.
-    //
-    // Answering before the artifact appears in the slice is deliberate and is
-    // the same retention `@1` gets: the value is published, and a consumer
-    // looking up its own id finds it the moment that id exists.
-    //
-    // On the `@1` arm a room hosts MANY bodies, so the mapping is real. Read
-    // off the records plane's PUBLISHED artifacts slice rather than the root
-    // doc: it is the runtime's own projection, so this stays
-    // worker-relocatable, and it is the value every consumer already agrees on.
-    artifactIdsForRoom: (artifactBodyDocKeyValue) => {
-      if (installedArm === "lanes") return [artifactBodyDocKeyValue];
-      const artifacts = records.sink.read().artifacts;
-      return artifacts.allIds.filter(
-        (id) => artifacts.byId[id].artifactRoomId === artifactBodyDocKeyValue,
-      );
-    },
+    // Keep the availability entry even if its artifact row has yet to arrive.
+    artifactIdsForRoom: (artifactId) => [artifactId],
   });
 
   const records = createEpicRecordsReplica({
     epicId,
-    onRootDocChanged: (updateBytes) => {
-      if (disposed) return;
-      accounting.chargeRootProvisional(updateBytes);
-      // Each edit adds only its received update. A whole-doc encode is paid
-      // after a quiet burst or at most once per two seconds under a continuous
-      // stream, never on the edit's synchronous path. The maximum delay also
-      // ensures provisional growth eventually wakes global byte eviction.
-      rootSettleIdleTimer?.cancel();
-      rootSettleIdleTimer = environment.scheduler.schedule(250, settleRoot);
-      rootSettleMaxTimer ??= environment.scheduler.schedule(2_000, settleRoot);
-    },
-    onRootDocReplaced: resetRootCharge,
     onRetainedRowsChanged: (size) => {
       recordRowSize = size;
       settleReplicaData();
@@ -887,10 +690,6 @@ export function createEpicReplicaRuntime(
     session: control.facts,
     sink: recordsSink,
     getCurrentUserId,
-    getDocArm,
-    send: (request) => {
-      sendOutbound(request);
-    },
     divergentRoomIds: () => tier.divergentRoomIds(),
     isDisposed,
     commandIdFactory,
@@ -899,12 +698,6 @@ export function createEpicReplicaRuntime(
     },
   });
 
-  const adapter = createLegacyEpicStreamAdapter({
-    epicId,
-    streamClientFactory,
-    readSeedOffer: () => records.readSeedOffer(),
-    isDisposed,
-  });
   metadataOverlaySize = records.overlay.retainedSize();
 
   function applyControlEvent(event: EpicControlEvent): void {
@@ -919,7 +712,7 @@ export function createEpicReplicaRuntime(
         event.kind === "permission-changed") &&
       control.facts.isWritableRole()
     ) {
-      laneArm?.bodies.reopenAfterPermissionGrant();
+      laneArm.bodies.reopenAfterPermissionGrant();
     }
     if (!control.facts.hasFreshRootSnapshotForOpenCycle()) {
       records.overlay.interruptWriteSend();
@@ -1123,7 +916,7 @@ export function createEpicReplicaRuntime(
       intent,
       witness,
       recordsAuthority,
-      revision: laneArm?.artifactRevision(intent.artifactId) ?? null,
+      revision: laneArm.artifactRevision(intent.artifactId) ?? null,
       confirmed: false,
     });
   }
@@ -1168,7 +961,7 @@ export function createEpicReplicaRuntime(
         unchangedSinceSend:
           sent.recordsAuthority === recordsAuthority &&
           sent.revision !== null &&
-          laneArm?.artifactRevision(sent.intent.artifactId) === sent.revision,
+          laneArm.artifactRevision(sent.intent.artifactId) === sent.revision,
       });
     }
     return records.stampDependentWriteAdoption({
@@ -1335,7 +1128,7 @@ export function createEpicReplicaRuntime(
   accounting.registerBooks({
     materializedRoomIds: () => tier.materializedIds(),
     demoteColdestUnpinned: (overBytes) => tier.demoteColdestUnpinned(overBytes),
-    measureRootBytes: () => rootSettledBytes,
+    measureRootBytes: () => 0,
     measureReplicaDataBytes: replicaDataSize,
     projectionCounts: () => {
       const projection = records.sink.read();
@@ -1352,47 +1145,6 @@ export function createEpicReplicaRuntime(
   // ── Sequencing ────────────────────────────────────────────────────────────
 
   /**
-   * A landed root snapshot, in the exact order the closure ran it.
-   *
-   * Two orderings here are load-bearing and neither is expressible as a
-   * dependency between the planes:
-   *
-   *  1. The divergence is read INSIDE `ingestSnapshot`, before the unsynced
-   *     queue is cleared, because it is the state the landing settles ON.
-   *  2. The role is adopted BEFORE the re-projection, because the projection
-   *     runs the overlay's dead sweep and that sweep's gate reads this cycle's
-   *     snapshot freshness. Re-projecting first would judge every pending chain
-   *     against a replica whose authority had not been declared yet.
-   */
-  function applyRootSnapshot(meta: SnapshotMetaEpic, update: Uint8Array): void {
-    const divergence = records.ingestSnapshot(meta, update);
-    cancelRootSettle();
-    rootSettledBytes = update.byteLength;
-    accounting.settleRootBytes(update.byteLength);
-    control.adoptSnapshotRole(grantedRole(meta.permissionRole));
-    records.publishSnapshotLanded(meta, divergence);
-    // The mapping half of the availability fan-out. A `@1` room reports `ready`
-    // independently of any snapshot, so a room frame can arrive BEFORE the
-    // artifacts that live in it exist - the room-keyed value was retained and
-    // becomes visible only now, when the artifacts naming that room appear.
-    // Gated inside, so a snapshot that moved no artifact costs no publish.
-    rooms.republishAvailability();
-    control.noteSnapshotLanded(grantedRole(meta.permissionRole));
-    if (!control.facts.isWritableRole()) {
-      // Fail closed: a client whose role the snapshot revoked keeps no body
-      // state at all. The divergence republish is unconditional
-      // because the closure's write here was.
-      rooms.dropAllOnViewerDowngrade();
-      records.publishDivergence();
-      return;
-    }
-    if (control.facts.transportStatus() === "open") {
-      tier.flushAllPending();
-      commandQueue.retryPending();
-    }
-  }
-
-  /**
    * Drain both write paths after a reconnect settles.
    *
    * Gated on the transport being open AND this cycle having its root snapshot:
@@ -1403,216 +1155,192 @@ export function createEpicReplicaRuntime(
     if (control.facts.transportStatus() !== "open") return;
     if (!control.facts.hasFreshRootSnapshotForOpenCycle()) return;
     if (installedArm === "lanes" && !control.facts.isWritableRole()) return;
-    records.flushPendingRootUpdates();
     tier.flushAllPending();
     commandQueue.retryPending();
-    records.emitCurrentAwareness();
   }
 
-  // ── Adapter selection ─────────────────────────────────────────────────────
-  //
-  // Which arm serves this connection, and what happens when that changes. The
-  // DECISION is `epic-adapter-selection.ts`, the ORDERED STEPS are
-  // `epic-adapter-lifecycle.ts`, and this is the only place that executes them -
-  // so the mid-session upgrade every long-lived tab hits exactly once has one
-  // implementation rather than one per caller.
-
-  const laneArm: EpicLaneArm | null =
-    laneSelection === null
-      ? null
-      : createEpicLaneArm({
-          onRetainedRowsChanged: (size) => {
-            laneRowSize = size;
-            settleReplicaData();
-          },
-          epicId,
-          environment,
-          stateStreamClientFactory: (id, callbacks, resume) =>
-            laneSelection.stateStreamClientFactory(
-              id,
-              {
-                ...callbacks,
-                // A records-only reseed carries both the reset and the replacement rows.
-                onSnapshot: (frame) =>
-                  delivery.batch(() => callbacks.onSnapshot(frame)),
-                onResumed: (frame) => {
-                  callbacks.onResumed(frame);
-                  // A pool resume can be followed by replay deltas. If the
-                  // subscribe was already in flight when an adoption was
-                  // prepared, ask for a full records answer before sending.
-                  if (!onPool || !hasCarriedWritesToSend()) return;
-                  environment.scheduler.scheduleMicrotask(() => {
-                    if (
-                      !isDisposed() &&
-                      !taskFenced &&
-                      !transportDetached &&
-                      recordsAuthority === null &&
-                      hasCarriedWritesToSend()
-                    )
-                      laneArm?.reopenRecordsTransport();
-                  });
-                },
-              },
-              onPool
-                ? () => (hasCarriedWritesToSend() ? null : resume())
-                : resume,
-            ),
-          statusStreamClientFactory: (id, callbacks) =>
-            laneSelection.statusStreamClientFactory(id, {
-              ...callbacks,
-              onSnapshot: (frame, durability) => {
-                // A positive loss on the epoch-changing frame must reach the old view.
-                permissionTransition =
-                  (grantedRole(frame.permissionRole) === null &&
-                    frame.deletion.state !== "unknown") ||
-                  frame.deletion.state === "deleted";
-                try {
-                  delivery.batch(() => callbacks.onSnapshot(frame, durability));
-                } finally {
-                  permissionTransition = false;
-                }
-              },
-              onTransition: (frame, durability) => {
-                permissionTransition =
-                  (frame.kind === "permissionChanged" &&
-                    grantedRole(frame.permissionRole) === null) ||
-                  frame.kind === "epicDeleted";
-                try {
-                  delivery.batch(() =>
-                    callbacks.onTransition(frame, durability),
-                  );
-                } finally {
-                  permissionTransition = false;
-                }
-              },
-            }),
-          getCurrentUserId,
-          isDisposed: () => isDisposed() || taskFenced,
-          onStateSlices: (slices) => {
-            delivery.batch(() => {
-              records.applyLaneState(slices);
+  const laneArm = createEpicLaneArm({
+    onRetainedRowsChanged: (size) => {
+      laneRowSize = size;
+      settleReplicaData();
+    },
+    epicId,
+    environment,
+    stateStreamClientFactory: (id, callbacks, resume) =>
+      laneSelection.stateStreamClientFactory(
+        id,
+        {
+          ...callbacks,
+          // A records-only reseed carries both the reset and the replacement rows.
+          onSnapshot: (frame) =>
+            delivery.batch(() => callbacks.onSnapshot(frame)),
+          onResumed: (frame) => {
+            callbacks.onResumed(frame);
+            // A pool resume can be followed by replay deltas. If the
+            // subscribe was already in flight when an adoption was
+            // prepared, ask for a full records answer before sending.
+            if (!onPool || !hasCarriedWritesToSend()) return;
+            environment.scheduler.scheduleMicrotask(() => {
+              if (
+                !isDisposed() &&
+                !taskFenced &&
+                !transportDetached &&
+                recordsAuthority === null &&
+                hasCarriedWritesToSend()
+              )
+                laneArm.reopenRecordsTransport();
             });
           },
-          onStateLeadSnapshot: (authorityEpoch, resumed) => {
-            if (taskFenced) return;
-            // Carried writes need the full records answer requested above.
-            if (resumed && onPool && hasCarriedWritesToSend()) return;
-            delivery.batch(() => {
-              if (!resumed) records.publishLaneSnapshotLoaded();
-              recordsAuthority = authorityEpoch;
-              needsRecordsAfterSecurityReset = false;
-              if (onPool && poolOpenStatus === "failed") {
-                fenceTask("failed");
-                return;
-              }
-              reconcileLaneRole();
-            });
-          },
-          onControlEvent: (event) => {
-            delivery.batch(() => {
-              if (event.kind === "control-snapshot") {
-                // The adapter restates permission immediately after this
-                // boundary. Only guarded callbacks reach the join.
-                statusAuthority = laneArm?.observedAuthorityEpoch() ?? null;
-                // A current control snapshot settles stale overlays even
-                // when the role cannot yet authorize a new action.
-                control.noteControlSnapshot();
-                return;
-              }
-              if (event.kind === "permission-changed") {
-                statusRole = grantedRole(event.role);
-                if (statusRole === null && permissionTransition) {
-                  applyControlEvent(event);
-                  return;
-                }
-                reconcileLaneRole();
-                return;
-              }
-              if (event.kind === "transport-status")
-                applyLaneTransportStatus(event);
-              else applyControlEvent(event);
-            });
-          },
-          getWorkspaceContext: () =>
-            laneSelection.unaries.getWorkspaceContext(),
-          // The status lane owns permissions. Workspace context can come
-          // from a cached mirror with no role, or finish after a revocation;
-          // it updates record metadata only. Unlike @1's earlyMeta bootstrap,
-          // it must never overwrite the status lane's displayed role.
-          //
-          // This used to be the ONE lane callback that deliberately skipped
-          // `noteInboundFrameApplied`, so that a unary answer a replacement
-          // itself triggers could not clear the replacement's own guard. The
-          // guard is keyed on the TRANSITION now and is never cleared by a
-          // frame at all, so the hook - and the carve-out it needed - are both
-          // gone. What that carve-out was working around is stated in full on
-          // `replaceForAuthority`.
-          onWorkspaceContext: (context) => {
-            delivery.batch(() => {
-              records.applyEarlyMeta(context);
-            });
-          },
-          onReplacementRequested: (reason, transition) => {
-            replaceForAuthority(reason, transition);
-          },
-          artifactStreamClientFactory:
-            laneSelection.artifactStreamClientFactory,
-          // The tier IS the seed authority: a body it does not hold offers
-          // nothing, so the host answers with a full seed rather than a delta
-          // against state this client threw away.
-          readDocSeed: (artifactId) => tier.readDocSeedOffer(artifactId),
-          readBodyPosition: (artifactId, docGuid) => {
-            const { accessLost, epicDeleted } = control.sink.read();
-            if (
-              disposed ||
-              transportDetached ||
-              accessLost ||
-              epicDeleted !== null
-            ) {
-              return null;
-            }
-            const { artifactRooms } = roomsSink.read();
-            if (
-              artifactRooms.onChainByArtifactId?.[artifactId] !== true ||
-              artifactRooms.docGuidByArtifactId?.[artifactId] !== docGuid ||
-              artifactRooms.readOnlyByArtifactId?.[artifactId] === true
-            ) {
-              return null;
-            }
-            return (
-              artifactRooms.bodyPublishedSeqByArtifactId?.[artifactId] ?? null
-            );
-          },
-          onRoomEvent: (event, bodyMoved) => {
-            if (taskFenced) return;
-            if (bodyMoved) rooms.noteBodyMoved(event.artifactRoomId);
-            if (bodyMoved && tier.holdsBody(event.artifactRoomId)) {
-              // Retire the worker attachment and archive its basis. The renderer
-              // keeps the mounted editor while the replacement lane opens.
-              tier.invalidate(event.artifactRoomId, true);
-              return;
-            }
-            if (
-              event.kind === "room-snapshot" &&
-              (onPool || getCurrentUserId() !== null) &&
-              tier.replacesHeldBody(event.artifactRoomId, event.docGuid)
-            ) {
-              fenceTask("replace");
-              return;
-            }
-            delivery.batch(() => {
-              rooms.apply(event);
-            });
-          },
-          onProbeOutcome: (outcome) => {
-            applyProbeOutcome(outcome);
-          },
-          onRequiredLaneUnsupported: (lane) => {
-            applyRequiredLaneUnsupported(lane);
-          },
-        });
+        },
+        onPool ? () => (hasCarriedWritesToSend() ? null : resume()) : resume,
+      ),
+    statusStreamClientFactory: (id, callbacks) =>
+      laneSelection.statusStreamClientFactory(id, {
+        ...callbacks,
+        onSnapshot: (frame, durability) => {
+          // A positive loss on the epoch-changing frame must reach the old view.
+          permissionTransition =
+            (grantedRole(frame.permissionRole) === null &&
+              frame.deletion.state !== "unknown") ||
+            frame.deletion.state === "deleted";
+          try {
+            delivery.batch(() => callbacks.onSnapshot(frame, durability));
+          } finally {
+            permissionTransition = false;
+          }
+        },
+        onTransition: (frame, durability) => {
+          permissionTransition =
+            (frame.kind === "permissionChanged" &&
+              grantedRole(frame.permissionRole) === null) ||
+            frame.kind === "epicDeleted";
+          try {
+            delivery.batch(() => callbacks.onTransition(frame, durability));
+          } finally {
+            permissionTransition = false;
+          }
+        },
+      }),
+    getCurrentUserId,
+    isDisposed: () => isDisposed() || taskFenced || laneRefused,
+    onStateSlices: (slices) => {
+      delivery.batch(() => {
+        records.applyLaneState(slices);
+      });
+    },
+    onStateLeadSnapshot: (authorityEpoch, resumed) => {
+      if (taskFenced) return;
+      // Carried writes need the full records answer requested above.
+      if (resumed && onPool && hasCarriedWritesToSend()) return;
+      delivery.batch(() => {
+        if (!resumed) records.publishLaneSnapshotLoaded();
+        recordsAuthority = authorityEpoch;
+        needsRecordsAfterSecurityReset = false;
+        if (onPool && poolOpenStatus === "failed") {
+          fenceTask("failed");
+          return;
+        }
+        reconcileLaneRole();
+      });
+    },
+    onControlEvent: (event) => {
+      delivery.batch(() => {
+        if (event.kind === "control-snapshot") {
+          // The adapter restates permission immediately after this
+          // boundary. Only guarded callbacks reach the join.
+          statusAuthority = laneArm.observedAuthorityEpoch();
+          // A current control snapshot settles stale overlays even
+          // when the role cannot yet authorize a new action.
+          control.noteControlSnapshot();
+          return;
+        }
+        if (event.kind === "permission-changed") {
+          statusRole = grantedRole(event.role);
+          if (statusRole === null && permissionTransition) {
+            applyControlEvent(event);
+            return;
+          }
+          reconcileLaneRole();
+          return;
+        }
+        if (event.kind === "transport-status") applyLaneTransportStatus(event);
+        else applyControlEvent(event);
+      });
+    },
+    getWorkspaceContext: () => laneSelection.unaries.getWorkspaceContext(),
+    // The status lane owns permissions. Workspace context can come
+    // from a cached mirror with no role, or finish after a revocation;
+    // it updates record metadata only. Unlike @1's earlyMeta bootstrap,
+    // it must never overwrite the status lane's displayed role.
+    //
+    // This used to be the ONE lane callback that deliberately skipped
+    // `noteInboundFrameApplied`, so that a unary answer a replacement
+    // itself triggers could not clear the replacement's own guard. The
+    // guard is keyed on the TRANSITION now and is never cleared by a
+    // frame at all, so the hook - and the carve-out it needed - are both
+    // gone. What that carve-out was working around is stated in full on
+    // `replaceForAuthority`.
+    onWorkspaceContext: (context) => {
+      delivery.batch(() => {
+        records.applyEarlyMeta(context);
+      });
+    },
+    onReplacementRequested: (reason, transition) => {
+      replaceForAuthority(reason, transition);
+    },
+    artifactStreamClientFactory: laneSelection.artifactStreamClientFactory,
+    // The tier IS the seed authority: a body it does not hold offers
+    // nothing, so the host answers with a full seed rather than a delta
+    // against state this client threw away.
+    readDocSeed: (artifactId) => tier.readDocSeedOffer(artifactId),
+    readBodyPosition: (artifactId, docGuid) => {
+      const { accessLost, epicDeleted } = control.sink.read();
+      if (disposed || transportDetached || accessLost || epicDeleted !== null) {
+        return null;
+      }
+      const { artifactRooms } = roomsSink.read();
+      if (
+        artifactRooms.onChainByArtifactId?.[artifactId] !== true ||
+        artifactRooms.docGuidByArtifactId?.[artifactId] !== docGuid ||
+        artifactRooms.readOnlyByArtifactId?.[artifactId] === true
+      ) {
+        return null;
+      }
+      return artifactRooms.bodyPublishedSeqByArtifactId?.[artifactId] ?? null;
+    },
+    onRoomEvent: (event, bodyMoved) => {
+      if (taskFenced) return;
+      if (bodyMoved) rooms.noteBodyMoved(event.artifactRoomId);
+      if (bodyMoved && tier.holdsBody(event.artifactRoomId)) {
+        // Retire the worker attachment and archive its basis. The renderer
+        // keeps the mounted editor while the replacement lane opens.
+        tier.invalidate(event.artifactRoomId, true);
+        return;
+      }
+      if (
+        event.kind === "room-snapshot" &&
+        (onPool || getCurrentUserId() !== null) &&
+        tier.replacesHeldBody(event.artifactRoomId, event.docGuid)
+      ) {
+        fenceTask("replace");
+        return;
+      }
+      delivery.batch(() => {
+        rooms.apply(event);
+      });
+    },
+    onProbeSucceeded: () => {
+      if (!onPool) installLanes();
+    },
+    onRequiredLaneUnsupported: applyRequiredLaneUnsupported,
+  });
 
   let installedArm: EpicAdapterArm | null = null;
+  let laneRefused = false;
+  let awaitingFreshLaneSupport = false;
+  let refusalRequiresProbeHandshake = false;
+  let rejoiningRefusedLanes = false;
+  let stopRefusalProbe: (() => void) | null = null;
   let unsubscribeLaneSupport: (() => void) | null = null;
 
   function settlePoolOpenDenial(): void {
@@ -1651,6 +1379,7 @@ export function createEpicReplicaRuntime(
   function applyLaneTransportStatus(
     event: Extract<EpicControlEvent, { kind: "transport-status" }>,
   ): void {
+    if (event.status === "closed") rejoiningRefusedLanes = false;
     if (event.continuity === null) {
       if (event.carriesRecords) recordsAuthority = null;
       if (event.ownsControlCycle) {
@@ -1729,6 +1458,10 @@ export function createEpicReplicaRuntime(
       statusAuthority !== null && statusAuthority === recordsAuthority
         ? statusRole
         : null;
+    if (role !== null) {
+      refusalRequiresProbeHandshake = false;
+      rejoiningRefusedLanes = false;
+    }
     applyControlEvent({ kind: "control-snapshot", role });
     if (role !== null) {
       if (!taskReady && !taskFenced) {
@@ -1740,7 +1473,7 @@ export function createEpicReplicaRuntime(
       // A security change discarded the rows without changing the
       // authority. The still-open records stream owes no new snapshot.
       needsRecordsAfterSecurityReset = false;
-      laneArm?.reopenRecordsTransport();
+      laneArm.reopenRecordsTransport();
     }
   }
 
@@ -1772,55 +1505,14 @@ export function createEpicReplicaRuntime(
     });
   }
 
-  function attachArm(arm: EpicAdapterArm): void {
-    if (arm === "legacy") {
-      // Retire an outstanding capability probe first. On this path the probe
-      // has just answered method-unsupported, so its status stream is a socket
-      // held open for a question already settled; the arm's per-lane attach
-      // state makes this a no-op when no probe ran.
-      laneArm?.detach("superseded");
-      // The doc head: the projector binds the root `Y.Doc` and the `@1` adapter
-      // opens the one multiplexed socket.
-      records.start();
-      adapter.attach({
-        environment,
-        emit: routeEvent,
-        // `@1` cannot report a resume outcome - see the adapter's module doc.
-        reportResume: () => {},
-        reportStatus: () => {},
-        // Replacement on this line is client-initiated only: `@1` carries no
-        // epoch, so there is no authority-side signal that could ask for one.
-        requestReplacement: () => {},
-      });
-      return;
+  function installLanes(): void {
+    if (disposed || transportDetached || laneRefused) return;
+    if (installedArm === null) {
+      installedArm = "lanes";
+      records.attachLaneHead();
+      delivery.publish({ installedArm });
     }
-    if (laneArm === null) return;
-    records.attachLaneHead();
     laneArm.attach();
-  }
-
-  function detachArm(arm: EpicAdapterArm, reason: AdapterDetachReason): void {
-    if (arm === "legacy") {
-      adapter.detach(reason);
-      return;
-    }
-    laneArm?.detach(reason);
-  }
-
-  /**
-   * Close whatever this runtime has open, installed arm or not.
-   *
-   * The `installedArm === null` branch is the one worth naming: a connection
-   * still being probed holds a status stream under NO arm, and a teardown that
-   * only ever detached the installed arm would leave that socket open for the
-   * lifetime of the client.
-   */
-  function detachWhateverIsOpen(reason: AdapterDetachReason): void {
-    if (installedArm !== null) {
-      detachArm(installedArm, reason);
-      return;
-    }
-    laneArm?.detach(reason);
   }
 
   /**
@@ -1888,15 +1580,13 @@ export function createEpicReplicaRuntime(
       taskReady = false;
       delivery.publish({ poolTaskStatus: null });
     }
-    records.clearUnsyncedQueue();
     if (replacesTransportUnderReset(cause)) {
-      control.beginFreshCycle();
+      control.beginFreshCycle(false);
     } else {
       control.beginAuthorityReplacementCycle();
     }
     records.replaceReplica();
-    records.resetCoverage();
-    laneArm?.reset(cause);
+    laneArm.reset(cause);
     if (
       installedArm === "lanes" &&
       cause.origin === "authority" &&
@@ -1904,7 +1594,7 @@ export function createEpicReplicaRuntime(
     ) {
       // Stop the former attachments immediately. Keep their local bodies until
       // the replacement seeds can reconcile them.
-      laneArm?.bodies.detachAll("superseded");
+      laneArm.bodies.detachAll("superseded");
       rooms.invalidateBindings();
       rooms.project();
     } else {
@@ -1915,7 +1605,7 @@ export function createEpicReplicaRuntime(
     // security-epoch replacement does, because it is the one authority-side
     // reason that empties the tier without moving the authority epoch the body
     // subscriptions are keyed on, so nothing downstream would reopen them.
-    laneArm?.rebuildBodiesAfterReset(cause);
+    laneArm.rebuildBodiesAfterReset(cause);
     records.publishFreshCycle();
   }
 
@@ -1939,7 +1629,7 @@ export function createEpicReplicaRuntime(
    * Defined as {@link resetAllPlanes} MINUS exactly two steps, and the two it
    * keeps that look droppable are the point:
    *
-   *  - `laneArm?.reset(cause)` STAYS. It resets the arm's own state replica -
+   *  - `laneArm.reset(cause)` STAYS. It resets the arm's own state replica -
    *    the records plane's other half - so dropping it would leave the arm
    *    holding the old rows and watermark while the runtime's records plane is
    *    empty. Half a reseed is worse than none.
@@ -1950,10 +1640,8 @@ export function createEpicReplicaRuntime(
   function resetStateRecordsOnly(cause: ReplicaResetCause): void {
     recordsAuthority = null;
     delivery.batch(() => {
-      records.clearUnsyncedQueue();
       records.replaceReplica();
-      records.resetCoverage();
-      laneArm?.reset(cause);
+      laneArm.reset(cause);
       records.publishFreshCycle();
     });
   }
@@ -2016,149 +1704,156 @@ export function createEpicReplicaRuntime(
     });
   }
 
-  /**
-   * The key the body tier holds one artifact's live doc under, per arm.
-   *
-   * `@1` addresses a body by the ROOM that hosts it - one room, many bodies -
-   * and reads the mapping off the records plane. `artifact.subscribe` has no
-   * rooms at all: it serves one body per doc, addressed by artifact id under an
-   * authority epoch, so on that arm the artifact IS the key.
-   *
-   * Both arms answer `null` for a body this client cannot address yet, which is
-   * what every caller already branches on.
-   */
   function artifactBodyDocKey(artifactId: string): string | null {
-    if (installedArm === "lanes") return artifactId;
-    return records.readArtifactRoomId(artifactId);
+    return installedArm === "lanes" ? artifactId : null;
   }
 
-  function executeTransition(verdict: EpicAdapterVerdict): void {
-    const transition = planEpicAdapterTransition(installedArm, verdict);
-    if (transition.steps.length === 0) {
-      installedArm = transition.installed;
-      options.delivery.publish({ installedArm });
-      return;
-    }
-    if (
-      installedArm === "lanes" &&
-      transition.installed === "legacy" &&
-      holdsNamedComputerBody()
-    ) {
-      fenceTask("replace");
-      return;
-    }
-    for (const step of transition.steps) {
-      switch (step.kind) {
-        case "detach":
-          detachArm(step.arm, "superseded");
-          break;
-        case "reset":
-          delivery.batch(() => {
-            resetAllPlanes(step.cause);
-          });
-          break;
-        case "bump-generation":
-          replicaGenerationCounter += 1;
-          break;
-        case "attach":
-          attachArm(step.arm);
-          break;
-      }
-    }
-    installedArm = transition.installed;
-    options.delivery.publish({ installedArm });
+  function refusedLaneMethod(): (typeof EPIC_LANE_METHODS)[number] | undefined {
+    return EPIC_LANE_METHODS.find(
+      (method) => laneSelection.support(method) === "unsupported",
+    );
   }
 
-  /**
-   * Re-read the manifest and move the arm if it says to.
-   *
-   * Idempotent and cheap: an unchanged verdict plans no steps, and an
-   * `"undecided"` one holds whatever is installed - which is what makes this
-   * safe to call from a support-change listener that also fires on every
-   * reconnect's support reset.
-   *
-   * ## Undecided without the LANES installed is the PROBE case, not a hold
-   *
-   * The hold rule ("an undecided verdict never displaces an installed arm")
-   * describes a reconnect, where support was wiped but an arm is already
-   * serving. It is a rule about not TEARING DOWN a working arm, and the probe
-   * respects it: probing leaves whatever is installed serving, and only a
-   * probe that succeeds moves anything.
-   *
-   * With no arm installed there is nothing to hold and, worse, nothing that
-   * would ever make the verdict decide: the client learns a method's support
-   * from a subscribe completing, so a runtime that installs nothing while it
-   * waits opens no subscribe, receives no answer, and stalls on that
-   * connection permanently. So that case probes rather than waits - see
-   * {@link EpicLaneArm.probe}.
-   *
-   * An installed LEGACY arm is the same stall one step later, and it is the
-   * one a relay reaches every time. `RemoteStreamClient.getMethodSupport` is
-   * `"unknown"` forever and its support subscription is a no-op, so on a
-   * remote host the verdict is `"undecided"` for the life of the runtime: the
-   * first probe fails against an old host, legacy installs, and the tab is
-   * then pinned to `@1` no matter what the host becomes. Nothing short of
-   * recreating the runtime moved it - not the reconnect, not the re-handshake
-   * that a host upgraded in place performs, because neither produces a
-   * manifest verdict on that transport. Re-probing on the same edge is what
-   * makes "a host that upgrades under this tab moves onto the lanes" true on
-   * the transport where the manifest cannot say so.
-   *
-   * The cost on a host that is genuinely legacy is one refused subscribe per
-   * reconnect - the same one the first open already pays. A LOCAL legacy host
-   * mostly avoids even that: its client learns `"unsupported"` from the failed
-   * subscribe, so its verdict is `"legacy"` rather than `"undecided"` until a
-   * reconnect wipes it.
-   */
+  function probeRefusedLanes(): void {
+    if (stopRefusalProbe !== null) return;
+    let handshakeSupportsLanes: boolean | null = null;
+    let probeCycle = 0;
+    let closeProbe: (() => void) | null = null;
+    const stop = (): void => {
+      if (stopRefusalProbe !== stop) return;
+      stopRefusalProbe = null;
+      closeProbe?.();
+    };
+    stopRefusalProbe = stop;
+    // This subscription owns its reconnects. A new endpoint retires it, and
+    // only its current handshake and a live status reply can lift the refusal.
+    const probe = laneSelection.statusStreamClientFactory(epicId, {
+      onHandshake: (supports) => {
+        const verdicts = EPIC_LANE_METHODS.map(supports);
+        handshakeSupportsLanes = verdicts.includes(null)
+          ? null
+          : verdicts.every((verdict) => verdict === true);
+      },
+      onSnapshot: () => {
+        const cycle = probeCycle;
+        environment.scheduler.scheduleMicrotask(() => {
+          if (stopRefusalProbe !== stop || cycle !== probeCycle) return;
+          if (handshakeSupportsLanes === true) recoverRefusedLanes(true);
+          else if (
+            handshakeSupportsLanes === null &&
+            !refusalRequiresProbeHandshake &&
+            hostServesEpicLanes(laneSelection.support)
+          )
+            recoverRefusedLanes(true);
+          else stop();
+        });
+      },
+      onTransition: () => {},
+      onConnectionStatus: (status, reason, _retryCause, continuity) => {
+        const cycle = ++probeCycle;
+        if (status !== "open") handshakeSupportsLanes = null;
+        if (
+          status !== "closed" &&
+          !(status === "open" && handshakeSupportsLanes === false)
+        )
+          return;
+        environment.scheduler.scheduleMicrotask(() => {
+          if (stopRefusalProbe !== stop || cycle !== probeCycle) return;
+          if (
+            status === "closed" &&
+            reason?.kind === "fatalError" &&
+            reason.details.retryable !== true &&
+            reason.details.code !== "INCOMPATIBLE"
+          ) {
+            // The probe is still parked, but the peer has now answered with
+            // a task or transport verdict. Apply the ordinary status policy.
+            refusalRequiresProbeHandshake = true;
+            delivery.batch(() =>
+              applyLaneTransportStatus({
+                kind: "transport-status",
+                status,
+                continuity,
+                reason,
+                durabilityStatusNegotiated: true,
+                ownsControlCycle: true,
+                carriesRecords: false,
+              }),
+            );
+          }
+          stop();
+        });
+      },
+    });
+    if (stopRefusalProbe === stop) closeProbe = () => probe.close();
+    else probe.close();
+  }
+
+  function recoverRefusedLanes(allSupported: boolean): void {
+    awaitingFreshLaneSupport = false;
+    laneArm.detach("superseded");
+    laneRefused = false;
+    rejoiningRefusedLanes = true;
+    control.beginFreshCycle(true);
+    if (allSupported) installLanes();
+    else laneArm.probe();
+    // Keep the newly negotiated transport evidence in place through attach.
+    // Closing the probe can synchronously notify the support listener again.
+    stopRefusalProbe?.();
+  }
+
   function applySelection(): void {
-    if (disposed || taskFenced || (onPool && transportDetached)) return;
-    const verdict =
-      laneSelection === null
-        ? "legacy"
-        : readEpicAdapterVerdict(laneSelection.support);
-    if (onPool) {
-      if (verdict === "legacy") {
+    if (disposed || taskFenced || transportDetached) return;
+    const allSupported = hostServesEpicLanes(laneSelection.support);
+    if (laneRefused) {
+      if (refusalRequiresProbeHandshake || stopRefusalProbe !== null) return;
+      // A repeated advertisement from the connection that just refused a
+      // lane cannot open another attempt. Wait for capability to be withdrawn
+      // and then established by a fresh handshake.
+      if (!allSupported) awaitingFreshLaneSupport = true;
+      else if (awaitingFreshLaneSupport) recoverRefusedLanes(true);
+      return;
+    }
+    const refusedMethod = refusedLaneMethod();
+    if (refusedMethod !== undefined) {
+      if (onPool) {
         unservedCause = "lanes";
         fenceTask("failed");
+        return;
       }
-      if (verdict === "lanes") executeTransition(verdict);
+      const incompatibleMethods: readonly IncompatibleMethodDetails[] = [
+        {
+          method: refusedMethod,
+          blocking: "no-bridge",
+          clientCanonical: null,
+          hostCanonical: null,
+        },
+      ];
+      applyRequiredLaneUnsupported(
+        refusedMethod === "epic.status.subscribe" ? "status" : "other",
+        {
+          code: "INCOMPATIBLE",
+          reason: buildIncompatibleReason(incompatibleMethods),
+          incompatibleMethods,
+          upgradeGuidance: null,
+        },
+      );
       return;
     }
-    if (installedArm !== "lanes" && verdict === "undecided") {
-      // Idempotent: the arm opens one status stream however often this is
-      // called, and every reconnect's support reset lands here again.
-      //
-      // RETURNS without transitioning, which for an installed legacy arm is
-      // the same no-op `executeTransition("undecided")` would have run - it
-      // plans no steps against a held arm - minus a re-publish of an
-      // `installedArm` that did not move. The legacy adapter goes on serving
-      // while the probe is outstanding; only a probe that SUCCEEDS displaces
-      // it, through the ordinary transition.
-      laneArm?.probe();
-      return;
+    if (allSupported) {
+      installLanes();
+    } else if (!onPool && installedArm === null) {
+      // Method support can stay unknown over the relay. Start with the status
+      // lane and keep any installed lanes during a reconnect's support reset.
+      laneArm.probe();
     }
-    executeTransition(verdict);
   }
 
-  /**
-   * A lane the installed arm requires is not served. Fall back to legacy.
-   *
-   * The installed arm requires ALL its required lanes to be served. A host can serve `epic.status.subscribe` and
-   * refuse `epic.state.subscribe` - a rolling upgrade, a lane behind a flag -
-   * and on that host the probe succeeds, the arm installs, and the records
-   * lane then dies with a typed refusal that no manifest will ever repeat. The
-   * result is an epic that renders nothing, on the arm whose whole contract is
-   * to be indistinguishable from `@1`.
-   *
-   * So this is a full replacement rather than a degraded mode: detach the lane
-   * arm, reset the planes, open `@1`. Idempotent - the arm reports once, and
-   * an arm already replaced is not replaced again.
-   */
-  function applyRequiredLaneUnsupported(lane: "status" | "other"): void {
-    if (disposed || (!onPool && installedArm !== "lanes")) return;
+  function applyRequiredLaneUnsupported(
+    lane: "status" | "other",
+    reason: FatalErrorDetails,
+  ): void {
+    if (disposed || taskFenced || transportDetached || laneRefused) return;
     if (onPool) {
-      // Every report here is an `INCOMPATIBLE` close: this connection cannot
-      // serve a task lane to this app, which no Retry on it changes.
       unservedCause = "lanes";
       if (lane === "status" && !taskReady) {
         delivery.batch(() => endPoolOpenStatus("failed"));
@@ -2167,89 +1862,23 @@ export function createEpicReplicaRuntime(
       }
       return;
     }
-    executeTransition("legacy");
-  }
-
-  /**
-   * The probe answered. Install on THAT, without consulting the manifest.
-   *
-   * This is the half that makes the probe a probe rather than a hopeful open.
-   * Reading support here would reintroduce the stall it exists to prevent: a
-   * remote peer's `getMethodSupport` stays `"unknown"` forever, because the mux
-   * resolves an incompatible method as a fatal on the subscribe attempt and
-   * never as a queryable pre-check. The subscribe's own outcome is the only
-   * evidence both transports produce, so it is the only thing that can decide.
-   *
-   * Ignored once the LANES are installed: a manifest that resolved first has
-   * already settled this, and the probe's stream was adopted by that install.
-   * The lane arm answers `"succeeded"` off any control frame, and an installed
-   * lane arm produces those continuously, so this gate is also what keeps the
-   * steady state from re-deciding itself on every status snapshot.
-   *
-   * An installed LEGACY arm is deliberately NOT ignored, and that is the half
-   * that makes a re-probe mean anything. `"unsupported"` there is the answer
-   * legacy is already the response to - `executeTransition` plans no steps and
-   * nothing moves - while `"succeeded"` is a host that has been upgraded under
-   * this tab, and taking it runs the same legacy-to-lanes transition the
-   * manifest path runs. Reached only through `applySelection`'s re-probe, so
-   * on any transport where the manifest CAN decide, it already has.
-   */
-  function applyProbeOutcome(outcome: EpicLaneProbeOutcome): void {
-    if (disposed) return;
-    if (onPool) {
-      if (outcome === "unsupported") applyRequiredLaneUnsupported("status");
-      return;
-    }
-    if (installedArm === "lanes") return;
-    if (outcome === "succeeded") {
-      executeTransition("lanes");
-      return;
-    }
-    if (installedArm === "legacy") {
-      // A REFUSED re-probe, and it has to retire its own stream. The
-      // transition would plan no steps against an arm already legacy, so it
-      // never reaches `attachArm` - which is the only other caller of this
-      // `detach` and the reason the FIRST refusal cleans up after itself. Left
-      // out, the probe's status stream stays open on a question already
-      // answered and the arm's single answer stays spent, so the next
-      // reconnect's `probe()` finds the lane attached, emits no subscribe, and
-      // every re-probe after the first is silently inert.
-      laneArm?.detach("superseded");
-      return;
-    }
-    executeTransition("legacy");
-  }
-
-  function routeEvent(runtimeEvent: EpicRuntimeEvent): void {
+    laneRefused = true;
+    awaitingFreshLaneSupport = !hostServesEpicLanes(laneSelection.support);
     delivery.batch(() => {
-      switch (runtimeEvent.plane) {
-        case "root":
-          if (runtimeEvent.event.kind === "root-snapshot") {
-            applyRootSnapshot(
-              runtimeEvent.event.meta,
-              runtimeEvent.event.update,
-            );
-            return;
-          }
-          records.apply(runtimeEvent.event);
-          // A later root update can create an artifact naming a room already
-          // reported `ready`, which is the same "mapping arrived second" case
-          // as the snapshot above.
-          rooms.republishAvailability();
-          return;
-        case "rooms":
-          rooms.apply(runtimeEvent.event);
-          return;
-        case "control":
-          // The metadata-only frame settles a field on each of two planes:
-          // `snapshotMeta` here, the displayed role there. One frame, two
-          // decoded halves, one store write.
-          if (runtimeEvent.event.kind === "early-meta") {
-            records.applyEarlyMeta(runtimeEvent.event.meta);
-          }
-          applyControlEvent(runtimeEvent.event);
-          return;
-      }
+      applyLaneTransportStatus({
+        kind: "transport-status",
+        status: "closed",
+        continuity: null,
+        reason: { kind: "fatalError", details: reason, signInVerdict: null },
+        durabilityStatusNegotiated: true,
+        ownsControlCycle: true,
+        carriesRecords: true,
+      });
+    });
+    // Refusal can arrive inside a stream callback. End the subscriptions
+    // without resetting the replicas or the work held for replay.
+    environment.scheduler.scheduleMicrotask(() => {
+      if (laneRefused && !disposed) laneArm.closeTransport();
     });
   }
 
@@ -2261,24 +1890,36 @@ export function createEpicReplicaRuntime(
    * cleared and must not reopen until after - otherwise the host is handed an
    * offer naming state this client has just thrown away.
    */
-  function requestFreshSnapshot(): void {
-    if (disposed || taskFenced) return;
+  function requestFreshSnapshot(hostChanged: boolean): void {
+    if (disposed || taskFenced || transportDetached) return;
+    if (hostChanged) {
+      if (laneRefused) {
+        refusalRequiresProbeHandshake = true;
+        stopRefusalProbe?.();
+        probeRefusedLanes();
+      }
+      return;
+    }
+    if (rejoiningRefusedLanes) return;
+    if (laneRefused) {
+      if (stopRefusalProbe !== null) return;
+      if (!refusalRequiresProbeHandshake && refusedLaneMethod() === undefined) {
+        recoverRefusedLanes(hostServesEpicLanes(laneSelection.support));
+      } else {
+        probeRefusedLanes();
+      }
+      return;
+    }
     delivery.batch(() => {
-      records.clearUnsyncedQueue();
       if (installedArm === "lanes") resetLaneRole(false);
-      control.beginFreshCycle();
+      control.beginFreshCycle(false);
       // Close BEFORE discarding and open AFTER: the re-subscribe reads the
       // resume offer (a `@1` seed offer, or the lane's applied cursor), and an
       // offer taken before the discard would name state this client has just
       // thrown away.
-      if (installedArm === "lanes") {
-        laneArm?.closeTransport();
-      } else {
-        adapter.closeTransport();
-      }
+      laneArm.closeTransport();
       records.replaceReplica();
-      laneArm?.reset({ origin: "client", intent: "fresh-snapshot-requested" });
-      records.resetCoverage();
+      laneArm.reset({ origin: "client", intent: "fresh-snapshot-requested" });
       // The rooms plane's reset, carrying its PROVENANCE: nothing is wrong
       // upstream, the client asked. Naming an authority reason here (
       // `"resume-too-old"` is the tempting one) would put a fabricated
@@ -2288,16 +1929,13 @@ export function createEpicReplicaRuntime(
       records.publishFreshCycle();
       replicaGenerationCounter += 1;
     });
-    if (installedArm === "lanes") {
-      laneArm?.openTransport();
-    } else {
-      adapter.openTransport();
-    }
+    laneArm.openTransport();
   }
 
   function detachTransport(): void {
     if (disposed || transportDetached) return;
     transportDetached = true;
+    stopRefusalProbe?.();
     tier.cancelCarryWaiters(undefined);
     rooms.cancelTakeoverSeedReads();
     // Fence incoming frames and end subscriptions while keeping the local
@@ -2306,7 +1944,7 @@ export function createEpicReplicaRuntime(
       if (onPool && poolOpenRecordsDenied) endPoolOpenStatus("closed");
       if (installedArm === "lanes") resetLaneRole(false);
       records.detach();
-      detachWhateverIsOpen("transport-only");
+      laneArm.detach("transport-only");
       control.noteTransportDetached();
     });
   }
@@ -2318,42 +1956,11 @@ export function createEpicReplicaRuntime(
     get awareness() {
       return records.awareness;
     },
-    encodeRootState: () => Promise.resolve(Y.encodeStateAsUpdate(records.doc)),
-    applyRootUpdate: (update, asLocalEdit) => {
-      if (disposed) return Promise.resolve(false);
-      // Reported, not thrown. A merge that cannot land is a fact the caller
-      // must act on - it decides whether the source's edits have been
-      // transferred - and a throw at this seam would reach a synchronous
-      // lifecycle callback that has no way to answer it.
-      try {
-        if (asLocalEdit) Y.applyUpdate(records.doc, update, LOCAL_ORIGIN);
-        else Y.applyUpdate(records.doc, update);
-        return Promise.resolve(true);
-      } catch {
-        return Promise.resolve(false);
-      }
-    },
     replicaGeneration: () => replicaGenerationCounter,
 
     start(): void {
-      // Selection FIRST, then the listener. On a connection whose manifest has
-      // not resolved this installs nothing at all - it does not open
-      // `epic.subscribe@1` speculatively - and the status lane's own open is
-      // the probe that settles it. The listener is what carries a host that
-      // upgrades under this tab onto the lanes without a reopen.
       applySelection();
-      unsubscribeLaneSupport =
-        laneSelection?.subscribeSupport(() => {
-          applySelection();
-        }) ?? null;
-    },
-
-    applyLocalUpdate: (updateBytes) => {
-      records.applyLocalUpdate(updateBytes);
-    },
-
-    sendAwareness(awarenessBytes): void {
-      records.sendAwareness(awarenessBytes);
+      unsubscribeLaneSupport = laneSelection.subscribeSupport(applySelection);
     },
 
     discardUnsyncedEdits(): void {
@@ -2362,7 +1969,7 @@ export function createEpicReplicaRuntime(
           const discardedSentRooms = tier.clearAllPending("discard");
           if (installedArm !== "lanes") return;
           for (const artifactId of discardedSentRooms) {
-            laneArm?.bodies.restartAfterDiscard(artifactId);
+            laneArm.bodies.restartAfterDiscard(artifactId);
           }
         });
         rooms.republishAvailability();
@@ -2372,70 +1979,32 @@ export function createEpicReplicaRuntime(
     requestFreshSnapshot,
 
     retryMigration(): void {
-      if (disposed) return;
-      // Nothing to retry until at least one migration has surfaced on this
-      // session. Modal-only paths gate the button on `migration.status ===
-      // "error"`, but this guard keeps the contract honest if a stray call
-      // slips through.
+      if (disposed || taskFenced || transportDetached) return;
       if (control.migrationStatus() !== "error") return;
-      // If the underlying WS session is no longer open (e.g. the migration
-      // error came from a fatal close transition rather than a
-      // `migrationFailed` server frame), an in-stream `retryMigration` would be
-      // sent to a dead session and silently dropped by `ws-stream-client` -
-      // permanently trapping the user on the Prepare step with no recovery.
-      // Fall back to a full session reopen instead; `requestFreshSnapshot`
-      // resets migration to idle then opens a fresh client, and the host
-      // re-runs migration if needed, emitting a fresh `migrationStarted` that
-      // snaps the slice back to running. Re-apply the optimistic running flip
-      // AFTER the reopen so the modal doesn't briefly flash to idle (which
-      // would unmount it) before the host's first progress frame.
-      const reopen = control.facts.transportStatus() !== "open";
-      if (reopen) requestFreshSnapshot();
-      const retryToken = control.markMigrationRetrying();
-      if (reopen) return;
-      // WHICH ARM, because the two speak different transports for this one
-      // gesture and the legacy spelling is not merely suboptimal on the lane
-      // arm - it is inert. `adapter` is the `@1` stream adapter, and on the
-      // lane arm it is detached, so `send` answers `dropped` and the modal
-      // sits in `retrying` until the whole session is reopened. The button
-      // looked like it worked; nothing had been asked of the host.
-      //
-      // Deliberately still fire-and-forget from here. The unary's ANSWER is a
-      // statement that the host accepted the retry, and progress arrives on the
-      // status lane either way - so awaiting it would only let this method
-      // decide something the control replica already owns.
-      //
-      // A REJECTION is the exception, and it is the one case the control
-      // replica cannot own: a refused retry - an absent requester, a host that
-      // declines, a bridge failure - produces no migration frame at all, so
-      // nothing ever moves the slice off the optimistic `running` flip above.
-      // The modal would sit on a running body with its Retry button gone, for
-      // the rest of the session. The token makes the restore conditional, so a
-      // rejection that arrives after the host has started reporting cannot
-      // overwrite real progress with a fabricated error.
-      if (installedArm === "lanes" && laneSelection !== null) {
-        void laneSelection.unaries.retryMigration().catch(() => {
-          control.markMigrationRetryRefused(retryToken);
-          // The CAUSE is still swallowed here, and only the cause: it is
-          // reported at the dispatcher, which holds it, and rethrowing from a
-          // detached continuation would surface as an unhandled rejection with
-          // no stack back to the gesture.
-        });
+      // Migration can keep status open while the host withholds records.
+      // The unary needs a live status leg, even before task access can join.
+      if (control.sink.read().controlTransportStatus !== "open") {
+        requestFreshSnapshot(false);
+        // Keep Retry available until a real reopen begins.
+        if (!laneRefused && control.migrationStatus() === "idle")
+          control.markMigrationRetrying();
         return;
       }
-      // The `@1` arm answers synchronously, and its refusals are the same
-      // class: a detached or reconnecting adapter answers `queued`/`dropped`,
-      // and neither produces a migration frame either.
-      const outcome = adapter.send({ kind: "retry-migration" });
-      if (outcome.kind !== "sent")
+      const retryToken = control.markMigrationRetrying();
+      if (installedArm !== "lanes") {
         control.markMigrationRetryRefused(retryToken);
+        return;
+      }
+      void laneSelection.unaries.retryMigration().catch(() => {
+        control.markMigrationRetryRefused(retryToken);
+      });
     },
 
     retryChatMigration(): void {
       if (disposed) return;
       // The chat migration rides `epic.status.subscribe@1.3`, which only the
       // lane arm subscribes to.
-      if (installedArm !== "lanes" || laneSelection === null) return;
+      if (installedArm !== "lanes") return;
       const binding = control.beginChatMigrationRetry();
       if (binding === null) return;
       // Either way the call is over. An answer on a binding lost since then
@@ -2503,12 +2072,6 @@ export function createEpicReplicaRuntime(
       records.expirePendingChatCreationForCloudRow(row);
     },
 
-    renameArtifact: (artifactId, nextTitle) =>
-      records.renameArtifact(artifactId, nextTitle),
-    deleteArtifact: (artifactId) => records.deleteArtifact(artifactId),
-    reparentArtifact: (artifactId, newParentId) =>
-      records.reparentArtifact(artifactId, newParentId),
-    setEpicTitle: (nextTitle) => records.setEpicTitle(nextTitle),
     beginRenameMutation: (nodeId, nextTitle) =>
       records.beginRenameMutation(nodeId, nextTitle),
     beginEpicTitleMutation: (nextTitle) =>
@@ -2519,7 +2082,6 @@ export function createEpicReplicaRuntime(
       records.overlay.retire(requestId, outcome),
     isLatestRenameStamp: (nodeId, requestId) =>
       records.overlay.isLatestRenameStamp(nodeId, requestId),
-    readArtifactTitle: (artifactId) => records.readArtifactTitle(artifactId),
 
     /**
      * PURE. This runs inside store selectors, so it must not materialize, touch
@@ -2644,11 +2206,11 @@ export function createEpicReplicaRuntime(
       tier.pauseSending(paused ? (docKey) => rooms.isOnChain(docKey) : null),
     settleBodyCarryOwners: (input) => tier.settleCarryOwners(input),
     retryArtifactBody: (artifactId, refusal) => {
-      if (installedArm === "lanes") laneArm?.bodies.retry(artifactId, refusal);
+      if (installedArm === "lanes") laneArm.bodies.retry(artifactId, refusal);
     },
     setArtifactPublishedSeqDemand: (artifactId, need) => {
       if (installedArm === "lanes") {
-        laneArm?.bodies.setPublishedSeqDemand(artifactId, need);
+        laneArm.bodies.setPublishedSeqDemand(artifactId, need);
       }
     },
     cancelArtifactBodyCarryAvailability: (docKey) =>
@@ -2767,11 +2329,9 @@ export function createEpicReplicaRuntime(
     acquireArtifactBodyLease(artifactId): () => void {
       const docKey = artifactBodyDocKey(artifactId);
       if (docKey === null || disposed) return () => {};
-      // Demand on the BODY LANE, taken before the tier lease. On the lane arm
-      // a body is not served until something asks for it - unlike `@1`, where
-      // every room arrives whether or not a tile is open - so the lease is
-      // also the subscribe. Idempotent, and a no-op on the legacy arm.
-      const bodyDemanded = installedArm === "lanes" && laneArm !== null;
+      // A body subscription is created on demand. Register demand before
+      // leasing the replica so the host's seed can complete the lease.
+      const bodyDemanded = installedArm === "lanes";
       if (bodyDemanded) laneArm.bodies.ensureAttached(artifactId);
       const hadReplica = tier.peek(docKey) !== null;
       const grant = rooms.acquireLease(docKey);
@@ -2831,11 +2391,12 @@ export function createEpicReplicaRuntime(
     dispose(): void {
       if (disposed) return;
       disposed = true;
+      stopRefusalProbe?.();
       // Transport first, replica second - the closure's order. Nothing may be
       // decoded into a doc that is about to be destroyed, and while the guards
       // above would already refuse it, "already refused" is a weaker property
       // than "the socket was gone first".
-      detachWhateverIsOpen("disposed");
+      laneArm.detach("disposed");
       unsubscribeLaneSupport?.();
       unsubscribeLaneSupport = null;
       unsubscribeCommandQueue();
@@ -2851,7 +2412,6 @@ export function createEpicReplicaRuntime(
       control.dispose();
       rooms.dispose();
       accounting.unregisterBooks();
-      cancelRootSettle();
     },
 
     isDisposed,

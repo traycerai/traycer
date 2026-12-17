@@ -1,10 +1,8 @@
 /**
  * The lane arm: the adapters wired to the replicas.
  *
- * Everything here is composition. The adapters decode, the replicas decide what
- * may be applied, and this module is the ORDER and the ROUTING between them -
- * the same job `createLegacyEpicStreamAdapter`'s attachment does for the `@1`
- * arm, which is why the two are interchangeable to the runtime above.
+ * Route decoded frames to the replicas and coordinate which facts are
+ * published after a complete envelope has been applied.
  *
  * ## The four wiring obligations, and where each one is discharged
  *
@@ -25,14 +23,8 @@
  *    runtime decides once. Two lanes each asking for one real epoch change is
  *    two true statements, not two replacements.
  *
- * ## Why the control replica is fed translated `@1` events
- *
- * The migration modal's state machine, the access-lost latch, the transport
- * policy and the freshness latches are identical on both arms; only the words
- * differ. So the status lane translates at this boundary
- * (`lane-control-translation.ts`) and the control replica keeps one
- * implementation. A second control replica would be a second answer to "is this
- * epic writable".
+ * Status frames are translated into the control replica's events. It owns
+ * permissions, migration, transport continuity and freshness.
  */
 import type {
   AdapterDetachReason,
@@ -57,6 +49,7 @@ import {
   createEpicStatusLaneAdapter,
   createWorkspaceContextRefreshPolicy,
 } from "@traycer-clients/shared/epic-lanes";
+import type { FatalErrorDetails } from "@traycer/protocol/framework/ws-protocol";
 import type { ArtifactSubscribeSeedOffer } from "@traycer/protocol/host/epic/artifact-subscribe";
 import type { EarlyMetaEpic } from "@traycer/protocol/host/epic/snapshot-meta";
 import type { EpicControlEvent, EpicRoomEvent } from "./epic-runtime-events";
@@ -132,47 +125,14 @@ export interface EpicLaneArmSources {
   ) => number | null;
   /** One decoded body frame, in the rooms plane's vocabulary. */
   readonly onRoomEvent: (event: EpicRoomEvent, bodyMoved: boolean) => void;
-  /**
-   * What the capability probe learned, reported EXACTLY once per arm.
-   *
-   * This is the selection input, and it is deliberately not a manifest read.
-   * A remote peer's `getMethodSupport` answers `"unknown"` forever - the mux
-   * resolves an incompatible method as a fatal on the subscribe attempt rather
-   * than as a queryable pre-check - so a runtime that waits for support to
-   * resolve never installs an arm on a relay connection and the epic never
-   * renders. The subscribe's own outcome is the only evidence that exists on
-   * both transports.
-   */
-  readonly onProbeOutcome: (outcome: EpicLaneProbeOutcome) => void;
-  /**
-   * A lane this arm REQUIRES has been refused by the host, reported at most
-   * once per arm.
-   *
-   * Separate from {@link onProbeOutcome} because it is a different question
-   * asked at a different time. The probe answers "can this connection serve
-   * lanes at all", once, before anything is installed. This answers "a lane
-   * the installed arm depends on is not served", which can only be learned
-   * AFTER installation - and on a forever-unknown remote connection it is the
-   * only way it can ever be learned, since the manifest never resolves.
-   *
-   * The arm is only an arm if every required lane is served. A host that
-   * serves status but refuses state is a real class (a rolling upgrade, a lane
-   * behind a flag), and on it a "lanes" arm renders no records at all - which
-   * is not "degraded relative to `@1`", it is empty. So this is a fallback to
-   * legacy, not a partial mode.
-   */
-  readonly onRequiredLaneUnsupported: (lane: "status" | "other") => void;
+  /** A control frame proves the status lane can serve this connection. */
+  readonly onProbeSucceeded: () => void;
+  /** A required status, records or body lane was refused by the host. */
+  readonly onRequiredLaneUnsupported: (
+    lane: "status" | "other",
+    reason: FatalErrorDetails,
+  ) => void;
 }
-
-/**
- * What opening the status lane proved about this connection.
- *
- * Two members, both positive statements about an observed event - a frame
- * arrived, or the mux refused the method. There is deliberately no "pending"
- * member: not-yet-answered is the absence of a call, not a value, so nothing
- * downstream can branch on a probe result that has not happened.
- */
-export type EpicLaneProbeOutcome = "succeeded" | "unsupported";
 
 export interface EpicLaneArm {
   /**
@@ -264,7 +224,7 @@ export function createEpicLaneArm(sources: EpicLaneArmSources): EpicLaneArm {
     readDocSeed,
     readBodyPosition,
     onRoomEvent,
-    onProbeOutcome,
+    onProbeSucceeded,
     onRequiredLaneUnsupported,
   } = sources;
 
@@ -303,22 +263,8 @@ export function createEpicLaneArm(sources: EpicLaneArmSources): EpicLaneArm {
     // existed. Latching a failure would be worse than reporting it, since the
     // next trigger's fetch is exactly what recovers a transient one.
     //
-    // Why "the streams are supported" settles it for a UNARY, which is not in
-    // `EPIC_LANE_METHODS` and has no `getMethodSupport` entry to check: the
-    // host registry introduces `epic.getWorkspaceContext@1.0` and the three
-    // `@1.0` lane subscriptions together, each documented with the SAME
-    // degrade - a peer without them is a peer still serving `epic.subscribe@1`,
-    // whose `earlyMeta` frame is this exact payload. A host process serves the
-    // registry it was built with, so "three lanes but no context read" is not a
-    // state any host version produces. That is a fact about the release
-    // boundary, not about this arm, which is why it is worth writing down: the
-    // read IS optional and off the released floor, so the day one of the four
-    // version-gates ahead of the others, this handler is where the decision
-    // lands. Reaching for the legacy arm then would be the wrong lever anyway -
-    // it would trade three working lanes for one metadata payload - and
-    // recovering the refusal's CODE here is not available either, since
-    // `epic-lane-unary-dispatch` flattens the cause to a message string on
-    // purpose.
+    // Workspace context shipped with the three task lanes. A failed read
+    // leaves the refresh pending for the next policy trigger.
     //
     // "The next trigger" is the policy's obligation, not this arm's, and it
     // holds because the policy retries a first read that failed on the status
@@ -445,8 +391,13 @@ export function createEpicLaneArm(sources: EpicLaneArmSources): EpicLaneArm {
         // this one renders no records at all, and on a forever-unknown remote
         // connection nothing else would ever say so - the manifest never
         // resolves, and the status lane is already happily connected.
-        if (isMethodIncompatibleClose(status.closeReason)) {
-          reportRequiredLaneUnsupported("other");
+        const reason = status.closeReason;
+        if (
+          reason?.kind === "fatalError" &&
+          isMethodIncompatibleClose(reason)
+        ) {
+          onRequiredLaneUnsupported("other", reason.details);
+          return;
         }
         onControlEvent({
           kind: "transport-status",
@@ -496,59 +447,19 @@ export function createEpicLaneArm(sources: EpicLaneArmSources): EpicLaneArm {
     // an arm without `artifact.subscribe` cannot. Routed through the arm's
     // once-per-arm reporter, so a canvas with twelve open tiles asks for ONE
     // replacement rather than twelve.
-    onLaneUnsupported: () => reportRequiredLaneUnsupported("other"),
+    onLaneUnsupported: (reason) => onRequiredLaneUnsupported("other", reason),
   });
 
-  /**
-   * Whether this arm has already answered the capability question. One answer
-   * per arm: the outcome installs an adapter, and a second report would ask the
-   * runtime to re-decide something it has already acted on.
-   */
-  let probeAnswered = false;
-
-  function answerProbe(outcome: EpicLaneProbeOutcome): void {
-    if (probeAnswered) return;
-    probeAnswered = true;
-    onProbeOutcome(outcome);
-  }
-
-  /**
-   * Whether this arm has already reported a required lane refused.
-   *
-   * Once per ARM, not once per lane and emphatically not once per tile: a
-   * canvas with twelve open bodies whose host refuses `artifact.subscribe`
-   * would otherwise ask for twelve replacements of one replica.
-   *
-   * Cleared by {@link detach}, which is what makes it once per arm rather than
-   * once per SESSION. This object outlives the arms it serves: a fallback to
-   * `@1` detaches, a later host upgrade re-selects lanes, and that is a NEW
-   * arm on the same instance. A latch that never cleared would swallow the
-   * second arm's refusal and leave the lanes half-installed with nothing left
-   * to repair it - the exact state this signal exists to prevent, reachable
-   * again one selection later.
-   *
-   * `detach` and not `attach`, and not a reconnect: a HOLD-resume plans no
-   * transition steps, so it never detaches, which is precisely how the
-   * once-per-arm guarantee survives a support reset.
-   */
-  let requiredLaneUnsupportedReported = false;
-
-  function reportRequiredLaneUnsupported(lane: "status" | "other"): void {
-    if (requiredLaneUnsupportedReported) return;
-    requiredLaneUnsupportedReported = true;
-    onRequiredLaneUnsupported(lane);
-  }
+  let probeSucceeded = false;
 
   function attachStatus(): void {
     statusAdapter.attach({
       environment,
       emit: (event: ControlEvent) => {
-        // ANY control frame proves the subscribe is being served, which is the
-        // whole capability question. Read off the frame rather than off the
-        // manifest because the manifest is exactly what a remote peer never
-        // resolves - see `answerProbe`'s callers and
-        // `isMethodIncompatibleClose`.
-        answerProbe("succeeded");
+        if (!probeSucceeded) {
+          probeSucceeded = true;
+          onProbeSucceeded();
+        }
         // The LANE's event, before translation. The refetch obligation is
         // written against this vocabulary - the policy decides which frames
         // move the workspace context - and `legacyControlEventOf` narrows some
@@ -568,39 +479,12 @@ export function createEpicLaneArm(sources: EpicLaneArmSources): EpicLaneArm {
       // to report - its whole state is one snapshot frame.
       reportResume: () => {},
       reportStatus: (status) => {
-        // The ONLY capability evidence a remote session produces: the mux
-        // resolves an incompatible method as a fatal on the subscribe attempt,
-        // never as a queryable pre-check. A client that waits for
-        // `getMethodSupport` to move waits forever.
-        if (isMethodIncompatibleClose(status.closeReason)) {
-          // Before the probe answers, this IS the answer. After it, the arm is
-          // already installed and this is a required lane going away, which
-          // `answerProbe` would swallow (one answer per arm). Decided BEFORE
-          // `answerProbe` runs, because that call is synchronous all the way
-          // through the legacy install, whose `detach` resets the required-lane
-          // latch - so reporting unconditionally afterwards re-spent the latch
-          // on an arm that was already over. The next lanes arm then inherited
-          // it spent, and a genuine refusal under that arm (the host moved back
-          // to an old build) reached nobody: `answerProbe` a no-op, the report
-          // a no-op, and the `return` below skipping the status consumers.
-          const armWasInstalled = probeAnswered;
-          answerProbe("unsupported");
-          if (armWasInstalled) reportRequiredLaneUnsupported("status");
-          // And that is ALL this close is. It is an answer to a capability
-          // question, not a transport event about the epic, so it must not
-          // reach the consumers below. Forwarded, it read as a fatal close on
-          // the control cycle: `applyTransportStatus` published
-          // `snapshotFetchError` ("Host update needed", with the method named)
-          // and cleared the write gate. On a cold open the legacy arm's own
-          // root snapshot happened to clear the error a moment later; on a
-          // RE-probe - every reconnect on a relay, whose support is unknown
-          // forever - legacy was already installed, the transition planned no
-          // steps, no snapshot was owed, and the error stayed up over a
-          // healthy `@1` session with the epic read-only until Retry. The two
-          // legitimate responses to this close are the arm install above
-          // (first probe) and the replacement `reportRequiredLaneUnsupported`
-          // requests (a lane going away under an installed arm); both open a
-          // session that reports its own status.
+        const reason = status.closeReason;
+        if (
+          reason?.kind === "fatalError" &&
+          isMethodIncompatibleClose(reason)
+        ) {
+          onRequiredLaneUnsupported("status", reason.details);
           return;
         }
         // The CONTROL lane's transitions and not the records lane's, because
@@ -697,19 +581,7 @@ export function createEpicLaneArm(sources: EpicLaneArmSources): EpicLaneArm {
         stateAdapter.detach(reason);
         stateAttached = false;
       }
-      // This arm is over. Whatever attaches next is a new one and gets its own
-      // single answer - see the latch's own doc for why session-scoped was a
-      // defect rather than a simplification.
-      requiredLaneUnsupportedReported = false;
-      // The PROBE latch is the same rule, and it was the one member of the
-      // pair not being reset here. Leaving it set made "one answer per arm"
-      // read as one answer per RUNTIME, because this arm object is a `const`
-      // built once and only ever detached - so a legacy install (which detaches
-      // the probe's stream through this very function) permanently spent the
-      // arm's only answer. Nothing could then move a tab whose host upgraded
-      // underneath it, which is exactly the case the latch's doc says a new
-      // attachment gets a fresh answer for.
-      probeAnswered = false;
+      probeSucceeded = false;
       // Sockets down, DEMAND kept: a transport-only detach and a replacement
       // are both followed by a reopen that must restore the same bodies.
       bodies.detachAll(reason);

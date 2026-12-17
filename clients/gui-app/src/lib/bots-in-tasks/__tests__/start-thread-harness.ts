@@ -12,7 +12,7 @@ import type { HostRpcRegistry } from "@traycer/protocol/host/index";
 import type { SchemaVersion } from "@traycer/protocol/framework/index";
 import type { ChatRecordSummaryV110 } from "@traycer/protocol/host/epic/chat-records";
 import type {
-  CreateChatRequestV16,
+  CreateChatRequestV18,
   SetChatArchivedRequest,
 } from "@traycer/protocol/host/epic/unary-schemas";
 import type { Chat } from "@traycer/protocol/persistence/epic/schemas";
@@ -70,7 +70,7 @@ interface ChatSessionFixture {
 export interface App {
   readonly tabId: string;
   /** Every `epic.createChat` the host was sent, in order. */
-  readonly createChatRequests: CreateChatRequestV16[];
+  readonly createChatRequests: CreateChatRequestV18[];
   /** Every `epic.setChatArchived` the host was sent, in order. */
   readonly archiveRequests: SetChatArchivedRequest[];
   /** Resolves every held `epic.createChat`, each with the chat id it asked for. */
@@ -246,7 +246,7 @@ async function bootApp(createChat: CreateChatAnswer): Promise<App> {
   // The task's session is stamped with the harness's own host id.
   const hostId = "test-host";
   const hostEntry = { ...mockLocalHostEntry, hostId };
-  const createChatRequests: CreateChatRequestV16[] = [];
+  const createChatRequests: CreateChatRequestV18[] = [];
   const archiveRequests: SetChatArchivedRequest[] = [];
   const heldCreates: Array<() => void> = [];
   const handshake = new Map<string, SchemaVersion>([
@@ -261,7 +261,7 @@ async function bootApp(createChat: CreateChatAnswer): Promise<App> {
           rows: [],
           folderlessCwd: null,
         }),
-        "epic.createChat": (request: CreateChatRequestV16) => {
+        "epic.createChat": (request) => {
           createChatRequests.push(request);
           if (createChat === "never") return new Promise(() => undefined);
           if (

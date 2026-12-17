@@ -111,6 +111,7 @@ export function routerAdapterFor(
         intent.kind !== "new-draft" &&
         intent.kind !== "complete-epic-migration" &&
         intent.kind !== "promote-settings" &&
+        intent.kind !== "promote-history" &&
         routeIntentViaModalBridge(intent, api)
       ) {
         return;

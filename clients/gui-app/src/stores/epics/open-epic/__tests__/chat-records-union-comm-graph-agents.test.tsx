@@ -1,8 +1,3 @@
-/**
- * The older-host document arm as the comm graph reads it: a host that still
- * carries a chat's run settings in the epic document. The listed row's harness
- * decides which of the two a node believes.
- */
 const bindingMock = vi.hoisted(
   (): { current: { readonly hostClient: unknown } | null } => ({
     current: null,
@@ -18,11 +13,7 @@ import { act, cleanup, renderHook } from "@testing-library/react";
 import { QueryClientProvider } from "@tanstack/react-query";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { ReactNode } from "react";
-import * as Y from "yjs";
-import type { SnapshotMetaEpic } from "@traycer/protocol/host/epic/snapshot-meta";
 import type { ChatRunSettings } from "@traycer/protocol/persistence/epic/foundation";
-import { createTypedMap } from "@traycer/protocol/utils/yjs-utils";
-import type { EpicStreamCallbacks } from "@traycer-clients/shared/host-transport/epic-stream-client";
 import { HostClient } from "@traycer-clients/shared/host-client/host-client";
 import { mockLocalHostEntry } from "@traycer-clients/shared/host-client/mock/mock-host-directory";
 import { MockHostMessenger } from "@traycer-clients/shared/host-client/mock/mock-host-messenger";
@@ -39,7 +30,11 @@ import { hostQueryKeys } from "@/lib/query-keys";
 import { createAppQueryClient } from "@/lib/query-client";
 import { EpicSessionContext } from "@/lib/registries/epic-session-registry";
 import { chatListRow } from "@/lib/registries/test-support/record-list-rows";
-import { type EpicStreamClientFactory } from "@/stores/epics/open-epic/store";
+import {
+  createLaneSessionDriver,
+  laneTask,
+} from "../test-support/lane-session-fixture";
+import { absentLaneUnaries } from "../test-support/absent-lane-unaries";
 import {
   openStoreForTest,
   type OpenedStoreForTest,
@@ -60,70 +55,33 @@ const SETTINGS: ChatRunSettings = {
   profileId: null,
 };
 
-function sessionMeta(): SnapshotMetaEpic {
-  return {
-    schemaVersion: "1.0",
-    epicLight: {
-      id: EPIC_ID,
-      title: "Epic test",
-      initialUserPrompt: "",
-      ticketCount: 0,
-      specCount: 0,
-      storyCount: 0,
-      reviewCount: 0,
-      status: "open",
-      createdAt: 0,
-      updatedAt: 0,
-      createdBy: "u",
-      version: "1",
-    },
-    permissionRole: "editor",
-    repos: [],
-    workspaces: [],
-    repoMapping: [],
-    workspaceFolders: [],
-    unresolvedRepos: [],
-    hostStateVectorBase64: btoa(
-      String.fromCharCode(...Y.encodeStateVector(new Y.Doc())),
-    ),
-  };
-}
-
-/** A session whose document holds one chat that carries run settings. */
-function sessionWithDocChat(): OpenedStoreForTest {
-  const captured: { value: EpicStreamCallbacks | null } = { value: null };
-  const factory: EpicStreamClientFactory = (_id, callbacks) => {
-    captured.value = callbacks;
-    return {
-      applyUpdate: () => undefined,
-      awareness: () => undefined,
-      applyArtifactRoomUpdate: () => undefined,
-      artifactRoomAwareness: () => undefined,
-      retryMigration: () => undefined,
-      close: () => undefined,
-    };
-  };
+async function sessionWithDocumentRow(
+  summary: string | null,
+): Promise<OpenedStoreForTest> {
+  const lanes = createLaneSessionDriver({
+    unaries: absentLaneUnaries(),
+    onLanesOpened: null,
+  });
   const handle = openStoreForTest({
     epicId: EPIC_ID,
-    userId: null,
-    factories: { streamClientFactory: factory, laneSelection: null },
+    userId: "viewer-1",
+    factories: lanes.factories,
     writeCommand: null,
   });
-  if (captured.value === null) throw new Error("factory not invoked");
-  const donor = new Y.Doc();
-  const chat = new Y.Map<unknown>();
-  chat.set("id", CHAT_ID);
-  chat.set("title", "Doc chat");
-  chat.set("parentId", null);
-  chat.set("createdAt", 1);
-  chat.set("updatedAt", 1);
-  chat.set("isTitleEditedByUser", false);
-  chat.set("hostId", HOST);
-  chat.set("settings", createTypedMap(SETTINGS));
-  const chats = new Y.Map<unknown>();
-  chats.set(CHAT_ID, chat);
-  donor.getMap("epic").set("chats", chats);
-  captured.value.onSnapshot(sessionMeta(), Y.encodeStateAsUpdate(donor));
+  lanes.serve(laneTask({ title: "Epic test", permissionRole: "editor" }));
+  handle.store.getState().applyChatRecords(
+    [
+      {
+        ...chatListRow(CHAT_ID, "Doc chat", 0),
+        ownerUserId: "viewer-1",
+        originHostId: HOST,
+        docResident: true,
+        runSettingsSummary: summary,
+      },
+    ],
+    null,
+  );
+  await handle.flush();
   return handle;
 }
 
@@ -142,9 +100,8 @@ afterEach(() => {
   session = null;
 });
 
-/** A host that answers no run settings for any chat, as one does for a chat it will not serve. */
-function bindHostAnsweringNoSettings(
-  shouldFail: () => boolean,
+function bindHost(
+  runSettings: () => ChatRunSettings | null,
 ): HostClient<HostRpcRegistry> {
   const spine = new HostClient<HostRpcRegistry>({
     registry: hostRpcRegistry,
@@ -156,11 +113,11 @@ function bindHostAnsweringNoSettings(
       requestId: () => "req-1",
       handlers: {
         "epic.getChatRunSettingsBatch": (params) => {
-          if (shouldFail()) throw new Error("host unavailable");
+          const settings = runSettings();
           return {
             entries: params.chatIds.map((chatId) => ({
               chatId,
-              settings: null,
+              settings,
             })),
           };
         },
@@ -202,100 +159,73 @@ function renderAgents(handle: OpenedStoreForTest, readsModels: boolean) {
   return renderHook(() => useCommGraphAgents(readsModels), { wrapper });
 }
 
-describe("useCommGraphAgents over an older host's document", () => {
-  it("reads the harness and model off a document chat's run settings", () => {
-    session = sessionWithDocChat();
-
-    const { result } = renderAgents(session, false);
-
-    const node = result.current.nodes.find((entry) => entry.id === CHAT_ID);
-    expect(node?.harnessId).toBe("claude");
-    expect(node?.model).toBe("opus");
-  });
-
+describe("Office models for a document-resident chat listed by its host", () => {
   it.each([
-    { summary: "codex", harnessId: "codex" },
-    { summary: "future-harness", harnessId: null },
+    { summary: "codex", harnessId: "codex", model: null },
+    { summary: "future-harness", harnessId: null, model: null },
+    { summary: "claude", harnessId: "claude", model: "opus" },
+    { summary: null, harnessId: null, model: "opus" },
   ])(
-    "leaves the document's model unknown when the listed record names $summary",
-    async ({ summary, harnessId }) => {
-      session = sessionWithDocChat();
-      const { result } = renderAgents(session, false);
-      const handle = session;
+    "uses the host's model only when compatible with the listed harness $summary",
+    async ({ summary, harnessId, model }) => {
+      bindHost(() => SETTINGS);
+      session = await sessionWithDocumentRow(summary);
+      vi.useFakeTimers();
 
+      const { result } = renderAgents(session, true);
+      expect(
+        result.current.nodes.find((entry) => entry.id === CHAT_ID),
+      ).toMatchObject({
+        harnessId,
+        model: null,
+      });
       await act(async () => {
-        handle.store.getState().applyChatRecords(
-          [
-            {
-              ...chatListRow(CHAT_ID, "Doc chat", 0),
-              originHostId: HOST,
-              docResident: true,
-              runSettingsSummary: summary,
-            },
-          ],
-          null,
-        );
-        await handle.flush();
+        await vi.advanceTimersByTimeAsync(1);
       });
 
-      const node = result.current.nodes.find((entry) => entry.id === CHAT_ID);
-      expect(node?.harnessId).toBe(harnessId);
-      expect(node?.model).toBeNull();
+      expect(
+        result.current.nodes.find((entry) => entry.id === CHAT_ID),
+      ).toMatchObject({
+        harnessId,
+        model,
+      });
     },
   );
-
-  it("keeps the document's model when a listed record for the chat names no harness", async () => {
-    session = sessionWithDocChat();
-    const { result } = renderAgents(session, false);
-    const handle = session;
-
-    await act(async () => {
-      handle.store.getState().applyChatRecords(
-        [
-          {
-            ...chatListRow(CHAT_ID, "Doc chat", 0),
-            originHostId: HOST,
-            docResident: true,
-            runSettingsSummary: null,
-          },
-        ],
-        null,
-      );
-      await handle.flush();
-    });
-
-    const node = result.current.nodes.find((entry) => entry.id === CHAT_ID);
-    expect(node?.harnessId).toBeNull();
-    expect(node?.model).toBe("opus");
-  });
 
   it.each(["invalidation", "credentials"] as const)(
     "keeps an authoritative null when a refresh fails after %s",
     async (refresh) => {
-      session = sessionWithDocChat();
+      let answer: ChatRunSettings | null = SETTINGS;
       let fail = false;
-      const host = bindHostAnsweringNoSettings(() => fail);
+      const host = bindHost(() => {
+        if (fail) throw new Error("host unavailable");
+        return answer;
+      });
+      session = await sessionWithDocumentRow("claude");
       vi.useFakeTimers();
       const { result } = renderAgents(session, true);
-      expect(
-        result.current.nodes.find((entry) => entry.id === CHAT_ID)?.model,
-      ).toBe("opus");
-
-      await act(async () => {
-        await vi.advanceTimersByTimeAsync(1);
-      });
-      expect(
-        result.current.nodes.find((entry) => entry.id === CHAT_ID)?.model,
-      ).toBeNull();
-      expect(
-        result.current.nodes.find((entry) => entry.id === CHAT_ID)?.harnessId,
-      ).toBe("claude");
-
-      fail = true;
+      const model = () =>
+        result.current.nodes.find((entry) => entry.id === CHAT_ID)?.model;
       const queryKey = hostQueryKeys.methodScope(
         HOST,
         "epic.getChatRunSettingsBatch",
       );
+
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(1);
+      });
+      expect(model()).toBe("opus");
+
+      answer = null;
+      await act(async () => {
+        await queryClient.invalidateQueries({ queryKey });
+        await vi.advanceTimersByTimeAsync(1);
+      });
+      expect(model()).toBeNull();
+      expect(
+        result.current.nodes.find((entry) => entry.id === CHAT_ID)?.harnessId,
+      ).toBe("claude");
+      fail = true;
       await act(async () => {
         if (refresh === "credentials") {
           for (const userId of ["other-1", "viewer-1"]) {
@@ -317,9 +247,7 @@ describe("useCommGraphAgents over an older host's document", () => {
         "error",
         "idle",
       ]);
-      expect(
-        result.current.nodes.find((entry) => entry.id === CHAT_ID)?.model,
-      ).toBeNull();
+      expect(model()).toBeNull();
     },
   );
 });

@@ -379,7 +379,13 @@ function historyEvents(input: SandboxDetailsInput): SandboxDetailsEvent[] {
   const { summary, cost, viewerUserId } = input;
   // Prefer recorded operations. Older ledgers describe the timeline as segments.
   if (cost !== null && cost.history.length > 0) {
-    const events = cost.history.map((entry) => historyEntryEvent(entry, input));
+    // The cost read can lag Cancel. A wake in progress has no outcome yet.
+    const events = cost.history
+      .filter(
+        ({ state, untilAt }) =>
+          untilAt !== null || (state !== "starting" && state !== "resuming"),
+      )
+      .map((entry) => historyEntryEvent(entry, input));
     if (summary.keptBy !== null) {
       events.push({
         at: summary.keptAt,
