@@ -5888,6 +5888,7 @@ function useChatTileSessionViewModel(
         sourceChatTitle: state.chat?.title ?? "",
         sourceOwnerUserId: state.chat?.userId ?? null,
         command: input.command,
+        browserAnnotations: input.browserAnnotations,
         content: input.content,
         settings: input.settings,
         ...(input.draftDeliveries === undefined

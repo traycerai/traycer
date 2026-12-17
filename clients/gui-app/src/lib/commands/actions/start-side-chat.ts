@@ -1,7 +1,8 @@
 import { v4 as uuidv4 } from "uuid";
+import type { BrowserAnnotationRecord } from "@/lib/browser-view/annotation/browser-annotation-record";
 import type { JsonContent } from "@traycer/protocol/common/registry";
 import type { ChatRunSettings } from "@traycer/protocol/host/agent/gui/subscribe";
-import type { CreateChatInitialMessageV14 } from "@traycer/protocol/host/epic/unary-schemas";
+import type { CreateChatInitialMessageV15 } from "@traycer/protocol/host/epic/unary-schemas";
 import type { WorktreeIntent } from "@traycer/protocol/host/worktree-schemas";
 import type { HostRpcError } from "@traycer-clients/shared/host-transport/host-messenger";
 
@@ -97,9 +98,10 @@ export interface StartSideChatArgs {
   readonly command: SideChatCommandName;
   /** The prompt with the command stripped; empty for a bare `/btw`. */
   readonly content: JsonContent;
+  readonly browserAnnotations?: readonly BrowserAnnotationRecord[] | undefined;
   readonly settings: ChatRunSettings;
   readonly draftDeliveries?: readonly DesktopDraftDelivery[];
-  readonly accountContext: CreateChatInitialMessageV14["accountContext"];
+  readonly accountContext: CreateChatInitialMessageV15["accountContext"];
   /** The source chat's visible workspace, so the fork works in the same place. */
   readonly worktreeIntent: WorktreeIntent | null;
   readonly placement: ExplicitTilePlacement | null;
@@ -169,6 +171,7 @@ export function startSideChat(args: StartSideChatArgs): StartedSideChat | null {
       ...scope,
       chatId,
       content: args.content,
+      browserAnnotations: args.browserAnnotations,
       accountContext: args.accountContext,
       settings: args.settings,
       worktreeIntent,
@@ -186,6 +189,7 @@ export function startSideChat(args: StartSideChatArgs): StartedSideChat | null {
       !trackDesktopChatDraftSend(draftScope, messageId, args.draftDeliveries, {
         clientActionId,
         content: args.content,
+        browserAnnotations: args.browserAnnotations,
         accountContext: args.accountContext,
         settings: args.settings,
         worktreeIntent,
@@ -198,11 +202,14 @@ export function startSideChat(args: StartSideChatArgs): StartedSideChat | null {
     // open; the handoff finds it open and leaves it there.
     if (thread !== null) thread.open(chatId);
   }
-  const initialMessage: CreateChatInitialMessageV14 | null = hasMessage
+  const initialMessage: CreateChatInitialMessageV15 | null = hasMessage
     ? {
         messageId,
         clientActionId,
         content: args.content,
+        ...(args.browserAnnotations?.length
+          ? { browserAnnotations: [...args.browserAnnotations] }
+          : {}),
         sender: { type: "user", userId: args.userId },
         settings: args.settings,
         accountContext: args.accountContext,
