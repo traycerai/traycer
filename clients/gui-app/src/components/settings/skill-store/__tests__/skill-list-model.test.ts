@@ -67,6 +67,31 @@ function listFor(pick: SkillsPick, skills: readonly ListedSkill[]): PickList {
   );
 }
 
+/** The owner's changed copy of Traycer's one shipped built-in, in use on `places`. */
+function changedCopyOn(places: readonly Place[]): ListedSkill {
+  return listedSkill({
+    skillId: "copy-review",
+    owner: TEAM_OWNER,
+    builtIn: { name: "traycer-review", settled: "s1" },
+    inUse: {
+      version: "copy-review-v1",
+      name: "traycer-review",
+      description: "The team's text.",
+      places,
+      changedAt: minutesAgo(10),
+    },
+  });
+}
+
+/** Every row a pick lists, whichever group holds it. */
+function allRowsOf(list: PickList) {
+  return [
+    ...list.own,
+    ...list.inside.flatMap((group) => group.rows),
+    ...list.outside.flatMap((group) => group.rows),
+  ];
+}
+
 interface NamedGroup {
   readonly heading: string;
   readonly rows: readonly string[];
@@ -276,6 +301,18 @@ describe("what a pick's list holds", () => {
     expect(tasksOwn?.skill?.skillId).toBe("style-guide-task");
     expect(tasksOwn?.notInUse).toBeNull();
     expect(fromOutside?.notInUse).toEqual({ usedInstead: tasksOwn?.skill });
+  });
+
+  it("marks Traycer's own row not in use on the bot a changed copy covers, and on no other pick", () => {
+    const skills = [changedCopyOn([RELEASE_BOT])];
+    const stockOn = (pick: SkillsPick) =>
+      allRowsOf(listFor(pick, skills)).find((row) => row.skill === null);
+
+    expect(stockOn(RELEASE_BOT_PICK)?.notInUse?.usedInstead?.skillId).toBe(
+      "copy-review",
+    );
+    expect(stockOn(OPS_BOT_PICK)?.notInUse).toBeNull();
+    expect(stockOn(TEAM_PICK)?.notInUse).toBeNull();
   });
 });
 
@@ -538,6 +575,31 @@ describe("where Traycer's built-ins are listed", () => {
 
     const stock = rows.find((row) => row.skill === null);
     expect(stock?.notInUse).toEqual({ usedInstead: null });
+  });
+
+  it("keeps Traycer's own row beside a changed copy that covers only some bots", () => {
+    const rows = listRows(
+      TEAM_ENVIRONMENT,
+      answered([changedCopyOn([RELEASE_BOT])]),
+      SHIPPED,
+      [],
+    );
+
+    expect(rows.map((row) => [row.key, row.notInUse])).toEqual([
+      ["copy-review", null],
+      ["built-in:traycer-review", null],
+    ]);
+  });
+
+  it("lists no row of Traycer's own beside a changed copy that covers the whole environment", () => {
+    const rows = listRows(
+      TEAM_ENVIRONMENT,
+      answered([changedCopyOn([WHOLE_ENVIRONMENT])]),
+      SHIPPED,
+      [],
+    );
+
+    expect(rows.map((row) => row.key)).toEqual(["copy-review"]);
   });
 });
 
