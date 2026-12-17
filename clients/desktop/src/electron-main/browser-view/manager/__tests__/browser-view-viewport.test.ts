@@ -43,6 +43,33 @@ class ReadbackWebContents extends FakeWebContents {
   }
 }
 
+class DelayedLayoutWebContents extends FakeWebContents {
+  prePresentationReads = 0;
+  postPresentationReads = 0;
+
+  constructor(
+    private readonly starting: BrowserViewportGeometry,
+    private readonly laidOut: BrowserViewportGeometry,
+    private readonly laidOutOnPostRead: number,
+    private readonly hasPresented: () => boolean,
+  ) {
+    super();
+  }
+
+  executeJavaScript(_script: string, _userGesture: boolean): Promise<unknown> {
+    if (!this.hasPresented()) {
+      this.prePresentationReads += 1;
+      return Promise.resolve(this.starting);
+    }
+    this.postPresentationReads += 1;
+    return Promise.resolve(
+      this.postPresentationReads >= this.laidOutOnPostRead
+        ? this.laidOut
+        : this.starting,
+    );
+  }
+}
+
 class ZoomScaledReadbackWebContents extends FakeWebContents {
   private zoom = 1;
 
@@ -952,5 +979,103 @@ describe("BrowserViewViewport", () => {
       { mode: "fixed", width: 390, height: 844 },
       { mode: "fit" },
     ]);
+  });
+
+  it("waits for a local Fit guest to lay out to the pane size before resolving", async () => {
+    vi.useFakeTimers();
+    const starting: BrowserViewportGeometry = {
+      width: 1280,
+      height: 800,
+      dpr: 1,
+    };
+    const pane: BrowserViewportGeometry = {
+      width: 437,
+      height: 666,
+      dpr: 1,
+    };
+    let presentedIntents: readonly unknown[] = [];
+    const webContents = new DelayedLayoutWebContents(
+      starting,
+      pane,
+      2,
+      () => presentedIntents.length > 0,
+    );
+    const setup = createUnacknowledgedViewport(
+      starting,
+      () => false,
+      true,
+      webContents,
+    );
+    presentedIntents = setup.presentedIntents;
+
+    let settled = false;
+    const applying = setup.viewport.apply(setup.entry, {
+      ...viewportInput(),
+      intent: { mode: "fit" },
+      geometry: pane,
+    });
+    void applying.then(
+      () => {
+        settled = true;
+      },
+      () => {
+        settled = true;
+      },
+    );
+
+    await vi.advanceTimersByTimeAsync(0);
+    expect(webContents.prePresentationReads).toBe(1);
+    expect(webContents.postPresentationReads).toBe(1);
+    expect(settled).toBe(false);
+
+    await vi.advanceTimersByTimeAsync(25);
+    await expect(applying).resolves.toEqual(pane);
+    expect(webContents.postPresentationReads).toBe(2);
+    expect(setup.presentedIntents).toEqual([{ mode: "fit" }]);
+  });
+
+  it("times out a local Fit whose guest stays at its starting size without rolling it back", async () => {
+    vi.useFakeTimers();
+    const starting: BrowserViewportGeometry = {
+      width: 1280,
+      height: 800,
+      dpr: 1,
+    };
+    const pane: BrowserViewportGeometry = {
+      width: 437,
+      height: 666,
+      dpr: 1,
+    };
+    const { entry, viewport, presentedIntents } = createUnacknowledgedViewport(
+      starting,
+      () => false,
+      true,
+      null,
+    );
+
+    let settled = false;
+    const applying = viewport.apply(entry, {
+      ...viewportInput(),
+      intent: { mode: "fit" },
+      geometry: pane,
+    });
+    void applying.then(
+      () => {
+        settled = true;
+      },
+      () => {
+        settled = true;
+      },
+    );
+    await vi.advanceTimersByTimeAsync(3_999);
+    expect(settled).toBe(false);
+
+    const rejection = expect(applying).rejects.toThrow(
+      "The browser did not apply its viewport in time.",
+    );
+    await vi.advanceTimersByTimeAsync(1);
+    await rejection;
+
+    expect(presentedIntents).toEqual([{ mode: "fit" }]);
   });
 });
