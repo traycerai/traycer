@@ -6,6 +6,7 @@ import {
 } from "react";
 import type { CourierBubbleTime } from "@/components/courier/courier-thread-marks";
 import { courierWidestClockLabel } from "@/components/courier/courier-time-label";
+import { CourierWaitingBar } from "@/components/courier/courier-waiting-bar";
 import { useTimestampsShown } from "@/components/chat/use-timestamp-drawn";
 import { hasRenderableMessageTime } from "@/lib/relative-time";
 import { TooltipWrapper } from "@/components/ui/tooltip-wrapper";
@@ -45,18 +46,18 @@ const PERSON_STAMP_MIN = "5.75em";
  * order.
  *
  * One exception to a corner without a status: a person's message the host
- * holds and the bot has not taken reads "Waiting" in place of its time
- * (`waiting`), whatever holds it, and its time once the bot has it. The word
- * fits the room the time keeps, so with times shown nothing moves as it
- * comes and goes. With times hidden the corner shows only while the word
- * does, in the room of the word itself. Where a step can be taken for the
- * message, the word is a button that opens it.
+ * holds and the bot has not taken shows a small travelling bar in place of
+ * its time (`waiting`), whatever holds it, and its time once the bot has it.
+ * The bar fits the room the time keeps, so with times shown nothing moves as
+ * it comes and goes. With times hidden the corner shows only while the bar
+ * does, in the room of the word "Waiting". Where a step can be taken for the
+ * message, the bar is a button that opens it.
  */
 export function CourierStampedBubble(props: {
   readonly side: "bot" | "person";
   readonly time: CourierBubbleTime | null;
   readonly faded: boolean;
-  /** "Waiting" in place of the time, or `null` for a message the bot has. */
+  /** The waiting bar in place of the time, or `null` for a message the bot has. */
   readonly waiting: CourierBubbleWaiting | null;
   readonly children: ReactNode;
 }): ReactNode {
@@ -119,14 +120,14 @@ export function CourierStampedBubble(props: {
 }
 
 /**
- * A message the bot has not taken. `step` is what a tap on "Waiting" leads
- * to, or `null` where nothing can be done for it now, and the word is text.
+ * A message the bot has not taken. `step` is what a tap on its waiting bar
+ * leads to, or `null` where nothing can be done for it now.
  */
 export interface CourierBubbleWaiting {
   readonly step: CourierWaitingStep | null;
 }
 
-/** The step a tap on "Waiting" opens, named by `label`. */
+/** The step a tap on the waiting bar opens, named by `label`. */
 export interface CourierWaitingStep {
   /** The button's name and tooltip, such as "Waiting. Send now". */
   readonly label: string;
@@ -139,9 +140,10 @@ const WAITING_LABEL = "Waiting";
 /**
  * The label the last line of text keeps room for: on the person's side the
  * widest clock this device writes, so the room holds whichever time the
- * message reads, the device's at send or the host's once stored, and
- * "Waiting" in its place; on the bot's, whose times do not change, its own.
- * With times hidden only "Waiting" draws a corner, in its own room.
+ * message reads, the device's at send or the host's once stored, and the
+ * waiting bar in its place; on the bot's, whose times do not change, its own.
+ * With times hidden only the waiting bar draws a corner, in the room of the
+ * word it stands for.
  */
 function roomLabel(
   side: "bot" | "person",
@@ -205,9 +207,9 @@ function BubbleStamp(props: {
 }
 
 /**
- * "Waiting": text where nothing can be done for the message now, hidden from
- * assistive technology, which reads the row's own status line; else the
- * button.
+ * The waiting bar: named "Waiting" by its tooltip where nothing can be done
+ * for the message now, and hidden from assistive technology, which reads the
+ * row's own status line; else the button.
  */
 function WaitingWord(props: {
   readonly waiting: CourierBubbleWaiting;
@@ -215,23 +217,30 @@ function WaitingWord(props: {
   const { step } = props.waiting;
   if (step === null) {
     return (
-      <span aria-hidden data-testid="courier-waiting">
-        {WAITING_LABEL}
-      </span>
+      <TooltipWrapper
+        label={WAITING_LABEL}
+        side="top"
+        sideOffset={6}
+        align="end"
+      >
+        <span aria-hidden data-testid="courier-waiting">
+          <CourierWaitingBar />
+        </span>
+      </TooltipWrapper>
     );
   }
   return <WaitingButton step={step} />;
 }
 
 /**
- * "Waiting", in the time's own type so it fits the room kept for it, with a
- * hit area larger than the word that takes no room. It grows sideways and
- * down only: Show more sits just above the time. On a touch screen the
- * button's own box is the larger area (`courier-bubble-stamp.css`), so a tap
- * near its edge is the button's and not the next message's; its focus ring
- * stays on the word. A tap opens the question its name says; it does not select the
- * bubble. While a request about the message is on its way it is drawn
- * fainter and a tap does nothing.
+ * The waiting bar as a button, on the time's own line so it fits the room
+ * kept for it, with a hit area larger than the bar that takes no room. It
+ * grows sideways and down only: Show more sits just above the time. On a
+ * touch screen the button's own box is the larger area
+ * (`courier-bubble-stamp.css`), so a tap near its edge is the button's and
+ * not the next message's; its focus ring stays on the bar. A tap opens the
+ * question its name says; it does not select the bubble. While a request
+ * about the message is on its way it is drawn fainter and a tap does nothing.
  */
 function WaitingButton(props: {
   readonly step: CourierWaitingStep;
@@ -256,13 +265,8 @@ function WaitingButton(props: {
           step.pending ? "cursor-default opacity-55" : "cursor-pointer",
         )}
       >
-        <span
-          className={cn(
-            "rounded-sm underline decoration-dotted underline-offset-2 group-focus-visible/waiting:ring-2 group-focus-visible/waiting:ring-ring",
-            !step.pending && "group-hover/waiting:decoration-solid",
-          )}
-        >
-          {WAITING_LABEL}
+        <span className="inline-flex rounded-full group-focus-visible/waiting:ring-2 group-focus-visible/waiting:ring-ring">
+          <CourierWaitingBar />
         </span>
       </button>
     </TooltipWrapper>
