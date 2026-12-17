@@ -470,7 +470,7 @@ function useNeedsApprovalAsk(input: {
   readonly search: string;
   readonly open: OpenOverList | null;
   readonly listing: PickListing;
-  readonly listState: { readonly dataUpdatedAt: number } | undefined;
+  readonly listState: { readonly dataUpdateCount: number } | undefined;
   readonly reread: () => Promise<unknown>;
 }): {
   readonly asked: number | null;
@@ -481,21 +481,22 @@ function useNeedsApprovalAsk(input: {
     readonly id: number;
     readonly pickKey: string;
     readonly search: string;
-    readonly readAt: number;
+    readonly reads: number;
   } | null>(null);
   const waiting = input.listing.list?.waiting.length ?? 0;
-  const listReadAt = input.listState?.dataUpdatedAt ?? 0;
+  // Counted, not timed: two reads in one millisecond are still two.
+  const listReads = input.listState?.dataUpdateCount ?? 0;
   if (
     held !== null &&
     (input.tab !== "skills" ||
       held.pickKey !== input.pickKey ||
       held.search !== input.search ||
       input.open !== null ||
-      (listReadAt > held.readAt && waiting === 0))
+      (listReads > held.reads && waiting === 0))
   )
     setHeld(null);
   const waitsForRead =
-    held !== null && held.readAt === listReadAt && waiting === 0;
+    held !== null && held.reads === listReads && waiting === 0;
   const { reread } = input;
   useEffect(() => {
     if (waitsForRead) void reread();
@@ -511,7 +512,7 @@ function useNeedsApprovalAsk(input: {
               id,
               pickKey: input.pickKey,
               search: input.search,
-              readAt: listReadAt,
+              reads: listReads,
             },
       ),
     shown,
