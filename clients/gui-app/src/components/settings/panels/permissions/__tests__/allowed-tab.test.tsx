@@ -843,7 +843,41 @@ describe("<AllowedTab />", () => {
       );
       expect(screen.getByText("rm -rf build")).toBeTruthy();
       expect(screen.queryByText(REMOVED_LINE)).toBeNull();
-      expect(page.lists.count).toBe(1);
+      await waitFor(() => expect(page.lists.count).toBe(2));
+      expect(screen.getByText("rm -rf build")).toBeTruthy();
+    });
+
+    it("drops a synced rule the host stopped itself when its removal fails", async () => {
+      let remaining: ReadonlyArray<PermissionAllow> = [
+        rule({
+          ruleId: "rule-synced",
+          repo: "github.com/traycerai/traycer",
+          synced: true,
+        }),
+      ];
+      const page = renderPage({
+        negotiated: BOTH_METHODS,
+        list: () => Promise.resolve(answer(remaining, true)),
+        remove: () => {
+          remaining = [];
+          return Promise.reject(failure("permissionAllows.removeRule"));
+        },
+      });
+
+      fireEvent.click(
+        await screen.findByRole("button", { name: "Remove: bun run lint" }),
+      );
+
+      await waitFor(() =>
+        expect(screen.queryByText("bun run lint")).toBeNull(),
+      );
+      expect(page.ruleRemoves).toEqual([{ ruleId: "rule-synced" }]);
+      expect(page.lists.count).toBe(2);
+      expect(toastFromHostError).toHaveBeenCalledTimes(1);
+      expect(toastFromHostError.mock.calls[0][1]).toBe(
+        "Couldn't remove the allowed action.",
+      );
+      expect(screen.queryByText(REMOVED_LINE)).toBeNull();
     });
   });
 });
