@@ -247,10 +247,7 @@ export function useChatCloneOnHostSwitch(
         );
       },
       onCloneFailed: settle,
-      onCloneCreated: () => {
-        cancel.abort();
-        setPressedTargetHostId(null);
-      },
+      onCloneCreated: settle,
       navigateNestedFocus,
       createChat: (request, callbacks) => {
         createChat.mutate(

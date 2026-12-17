@@ -34,6 +34,7 @@ import {
 } from "@traycer/protocol/persistence/epic/foundation";
 import {
   cloneReadDeadline,
+  type CloneReadDeadline,
   type ReadCloneHostSettings,
 } from "@/lib/commands/actions/clone-settings-read";
 
@@ -141,7 +142,7 @@ interface ResolveClonedChatSettingsInput {
   readonly sourceClient: HostClient<HostRpcRegistry> | null;
   /** The clone's one deadline for reads from the source, started at the
    *  click. Nothing new is asked of the source once it has ended. */
-  readonly sourceReadDeadline: AbortSignal;
+  readonly sourceReadDeadline: CloneReadDeadline;
   readonly readCloneHostSettings: ReadCloneHostSettings;
   readonly targetHostId: string;
   readonly targetReads: CloneTargetReads;
@@ -228,7 +229,7 @@ function sourceProviderList(
     client === null ||
     managedProvider === null ||
     input.tuple.settings.profileBinding !== undefined ||
-    input.sourceReadDeadline.aborted ||
+    input.sourceReadDeadline.signal.aborted ||
     input.cancel.aborted
   )
     return Promise.resolve(null);

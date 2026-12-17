@@ -281,7 +281,7 @@ function baseCloneArgs(
     directory: BOTH_HOSTS,
     createChat: vi.fn<CreateChatCommand>(),
     readRetryTuple: () => Promise.resolve(null),
-    sourceReadDeadline: NEVER_ENDS,
+    sourceReadDeadline: { signal: NEVER_ENDS, expiresAt: Infinity },
     readCloneHostSettings: createCloneSettingsReader(
       createAppQueryClient(),
       AUTHENTICATED_USER_FIXTURE_ID,

@@ -25,12 +25,18 @@ import { readHostReadiness } from "@/hooks/host/use-reactive-host-readiness";
  */
 export const CLONE_SETTINGS_READ_BUDGET_MS = 5_000;
 
+export interface CloneReadDeadline {
+  readonly signal: AbortSignal;
+  readonly expiresAt: number;
+}
+
 /**
- * A signal that ends {@link CLONE_SETTINGS_READ_BUDGET_MS} from now, or as soon
- * as `cancel` does: the deadline every read handed it shares.
+ * The monotonic expiration bounds acceptance even when the timer task is
+ * delayed. The signal ends pending work on expiration or cancellation.
  */
-export function cloneReadDeadline(cancel: AbortSignal): AbortSignal {
+export function cloneReadDeadline(cancel: AbortSignal): CloneReadDeadline {
   const deadline = new AbortController();
+  const expiresAt = performance.now() + CLONE_SETTINGS_READ_BUDGET_MS;
   const end = (): void => {
     clearTimeout(timer);
     cancel.removeEventListener("abort", end);
@@ -39,7 +45,11 @@ export function cloneReadDeadline(cancel: AbortSignal): AbortSignal {
   const timer = setTimeout(end, CLONE_SETTINGS_READ_BUDGET_MS);
   cancel.addEventListener("abort", end);
   if (cancel.aborted) end();
-  return deadline.signal;
+  return { signal: deadline.signal, expiresAt };
+}
+
+function beforeCloneReadDeadline(deadline: CloneReadDeadline): boolean {
+  return !deadline.signal.aborted && performance.now() < deadline.expiresAt;
 }
 
 /**
@@ -48,24 +58,24 @@ export function cloneReadDeadline(cancel: AbortSignal): AbortSignal {
  */
 export function readBeforeDeadline<T>(
   read: Promise<T>,
-  deadline: AbortSignal,
+  deadline: CloneReadDeadline,
 ): Promise<T | null> {
   return new Promise<T | null>((resolve) => {
     const onEnd = (): void => resolve(null);
-    deadline.addEventListener("abort", onEnd);
+    deadline.signal.addEventListener("abort", onEnd);
     // Handled before the deadline is checked, so a read that rejects after an
     // already-ended deadline settled this never surfaces as unhandled.
     read.then(
       (value) => {
-        deadline.removeEventListener("abort", onEnd);
-        resolve(value);
+        deadline.signal.removeEventListener("abort", onEnd);
+        resolve(beforeCloneReadDeadline(deadline) ? value : null);
       },
       () => {
-        deadline.removeEventListener("abort", onEnd);
+        deadline.signal.removeEventListener("abort", onEnd);
         resolve(null);
       },
     );
-    if (deadline.aborted) resolve(null);
+    if (!beforeCloneReadDeadline(deadline)) resolve(null);
   });
 }
 
@@ -79,7 +89,7 @@ interface CloneHostReadInput<Method extends CloneHostReadMethod> {
   readonly hostId: string;
   readonly method: Method;
   readonly params: RequestOfMethod<HostRpcRegistry, Method>;
-  readonly deadline: AbortSignal;
+  readonly deadline: CloneReadDeadline;
 }
 
 export type ReadCloneHostSettings = <Method extends CloneHostReadMethod>(
@@ -103,8 +113,9 @@ export function createCloneSettingsReader(
     params,
     deadline,
   }: CloneHostReadInput<Method>) => {
-    const signal = AbortSignal.any([cancel, deadline]);
-    if (client === null || signal.aborted) return null;
+    const signal = AbortSignal.any([cancel, deadline.signal]);
+    const bound = { ...deadline, signal };
+    if (client === null || !beforeCloneReadDeadline(bound)) return null;
     const readiness = readHostReadiness(client);
     if (
       !readiness.canExecute ||
@@ -113,7 +124,7 @@ export function createCloneSettingsReader(
     )
       return null;
     const isCurrent = (): boolean =>
-      !signal.aborted &&
+      beforeCloneReadDeadline(bound) &&
       client.getActiveHostId() === hostId &&
       client.getRequestContextUserId() === viewerUserId;
 
@@ -146,7 +157,7 @@ export function createCloneSettingsReader(
     try {
       const answer = await readBeforeDeadline(
         queryClient.fetchQuery({ ...options, retry: false }),
-        signal,
+        bound,
       );
       return isCurrent() ? answer : null;
     } finally {

@@ -26,6 +26,7 @@ import {
   CLONE_SETTINGS_READ_BUDGET_MS,
   cloneReadDeadline,
   createCloneSettingsReader,
+  type CloneReadDeadline,
 } from "../clone-settings-read";
 import { createAppQueryClient } from "@/lib/query-client";
 import {
@@ -258,6 +259,10 @@ function buildClientWithRemovedProfiles(
 }
 
 const NEVER_ENDS = new AbortController().signal;
+const NO_DEADLINE: CloneReadDeadline = {
+  signal: NEVER_ENDS,
+  expiresAt: Infinity,
+};
 
 /** A source computer this window holds no manifest for unless a case records one. */
 const SOURCE_HOST_ID = "source-host";
@@ -283,7 +288,7 @@ interface ResolveInput {
 function resolveWith(
   input: ResolveInput,
   live: boolean,
-  sourceReadDeadline: AbortSignal,
+  sourceReadDeadline: CloneReadDeadline,
 ) {
   const readCloneHostSettings = createCloneSettingsReader(
     createAppQueryClient(),
@@ -311,12 +316,12 @@ function resolveWith(
 
 /** A tuple the source computer answered during the clone. */
 function resolve(input: ResolveInput) {
-  return resolveWith(input, true, NEVER_ENDS);
+  return resolveWith(input, true, NO_DEADLINE);
 }
 
 /** A tuple from a session, a cached answer or a frozen document. */
 function resolveStale(input: ResolveInput) {
-  return resolveWith(input, false, NEVER_ENDS);
+  return resolveWith(input, false, NO_DEADLINE);
 }
 
 /** The source's tuple on the target's Terminal sign-in, with the notice. */
@@ -1107,7 +1112,11 @@ describe("resolveClonedChatSettings last-used account that moved", () => {
       sourceSettings: namedSource,
       sourceClient: null,
       targetClient: buildClient(
-        [{ ...profile("R", "managed", "Other", "acct-2"), aliases: ["F"] }],
+        [
+          profile("ambient", "ambient", "Terminal", "acct-9"),
+          profile("other", "managed", "Other", "acct-3"),
+          { ...profile("R", "managed", "Moved", "acct-2"), aliases: ["F"] },
+        ],
         [],
       ),
       targetRememberedProfile: { profileId: "F" },

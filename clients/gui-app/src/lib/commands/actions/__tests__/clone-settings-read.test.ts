@@ -18,9 +18,9 @@ describe("cloneReadDeadline", () => {
     const deadline = cloneReadDeadline(new AbortController().signal);
 
     await vi.advanceTimersByTimeAsync(CLONE_SETTINGS_READ_BUDGET_MS - 1);
-    expect(deadline.aborted).toBe(false);
+    expect(deadline.signal.aborted).toBe(false);
     await vi.advanceTimersByTimeAsync(1);
-    expect(deadline.aborted).toBe(true);
+    expect(deadline.signal.aborted).toBe(true);
   });
 
   it("ends as soon as the clone is cancelled", () => {
@@ -29,14 +29,14 @@ describe("cloneReadDeadline", () => {
 
     cancel.abort();
 
-    expect(deadline.aborted).toBe(true);
+    expect(deadline.signal.aborted).toBe(true);
   });
 
   it("is already over for a clone already cancelled", () => {
     const cancel = new AbortController();
     cancel.abort();
 
-    expect(cloneReadDeadline(cancel.signal).aborted).toBe(true);
+    expect(cloneReadDeadline(cancel.signal).signal.aborted).toBe(true);
   });
 });
 

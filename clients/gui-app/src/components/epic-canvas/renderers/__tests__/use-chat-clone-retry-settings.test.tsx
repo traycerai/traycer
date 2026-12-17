@@ -639,7 +639,7 @@ describe("the Clone click's fork attempt", () => {
       });
     const { requests } = scriptCreateChat(null);
 
-    pressClone(SESSION_SETTINGS);
+    const cloning = pressClone(SESSION_SETTINGS);
 
     expect(requests).toEqual([
       {
@@ -651,6 +651,7 @@ describe("the Clone click's fork attempt", () => {
         settings: null,
       },
     ]);
+    expect(cloning.current.cloning).toBe(false);
   });
 
   it("has already asked the source computer when the refusal arrives after the click returned, which only that computer's own answer can satisfy", async () => {
@@ -672,6 +673,29 @@ describe("the Clone click's fork attempt", () => {
 });
 
 describe("the settings-only retry's tuple", () => {
+  it("drops a source answer after monotonic expiry even while its deadline timer is pending", async () => {
+    vi.useFakeTimers();
+    let now = 0;
+    const clock = vi.spyOn(performance, "now").mockImplementation(() => now);
+    try {
+      const answer = Promise.withResolvers<{
+        settings: ChatRunSettings | null;
+      }>();
+      sourceComputer.answer = () => answer.promise;
+      const { requests, settled } = scriptCreateChat(checkpointUnavailable());
+
+      pressClone(null);
+      await sourceComputer.reached;
+      now = CLONE_SETTINGS_READ_BUDGET_MS + 1;
+      answer.resolve({ settings: ANSWERED_SETTINGS });
+      await settled;
+
+      expect(requests.map((request) => request.settings)).toEqual([null, null]);
+    } finally {
+      clock.mockRestore();
+    }
+  });
+
   it("is the source computer's live answer when it answers before the deadline, with its mode kept", async () => {
     sourceComputer.answer = () =>
       Promise.resolve({ settings: ANSWERED_SETTINGS });

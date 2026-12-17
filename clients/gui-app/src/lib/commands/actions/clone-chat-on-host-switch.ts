@@ -24,7 +24,10 @@ import {
 import type { NavigateNestedFocus } from "@/lib/epic-nested-focus-navigation";
 import { Analytics, AnalyticsEvent } from "@/lib/analytics";
 import { readHostOwnLastProfile } from "@/stores/composer/composer-harness-memory-store";
-import type { ReadCloneHostSettings } from "@/lib/commands/actions/clone-settings-read";
+import type {
+  CloneReadDeadline,
+  ReadCloneHostSettings,
+} from "@/lib/commands/actions/clone-settings-read";
 
 // `classifyRecoverableForkFailure` - which of the two client-visible ways a
 // latest-checkpoint fork request can fail this flow recovers from, if any -
@@ -119,7 +122,7 @@ export interface CloneChatOnHostSwitchArgs {
   readonly readRetryTuple: () => Promise<CloneRetryTuple | null>;
   /** The clone's one deadline for reads from the source computer, started at
    *  the click. */
-  readonly sourceReadDeadline: AbortSignal;
+  readonly sourceReadDeadline: CloneReadDeadline;
   readonly readCloneHostSettings: ReadCloneHostSettings;
   /** Whether the person who pressed Clone is still the one signed in. A tuple
    *  read for one person is never sent for another: the retry is abandoned. */
