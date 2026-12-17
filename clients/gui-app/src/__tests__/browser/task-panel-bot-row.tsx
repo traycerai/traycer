@@ -822,6 +822,7 @@ function SurfaceBody(): ReactNode {
               servingHostId: null,
               tabId: TASK_TAB_ID,
               factoryBadge: null,
+              environmentName: null,
               close: {
                 label: "Close",
                 testId: "surface-close",
