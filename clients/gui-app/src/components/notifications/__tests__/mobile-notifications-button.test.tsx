@@ -34,7 +34,13 @@ vi.mock("@/lib/analytics", () => ({
   analyticsCountBucket: () => "none",
 }));
 
-import { cleanup, fireEvent, render, screen } from "@testing-library/react";
+import {
+  cleanup,
+  fireEvent,
+  render,
+  screen,
+  within,
+} from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { MobileNotificationsButton } from "@/components/notifications/mobile-notifications-button";
 import { useAuthStore } from "@/stores/auth/auth-store";
@@ -174,12 +180,11 @@ describe("MobileNotificationsButton", () => {
         seedSkillBell(SKILL_BELL_USER_ID, { decisions, notices });
         render(<MobileNotificationsButton />);
 
-        const button = await screen.findByTestId("mobile-notifications-button");
-        expect(button.getAttribute("aria-label")).toBe(label);
-        expect(
-          screen.queryByTestId("mobile-notifications-needs-you-badge")
-            ?.textContent ?? null,
-        ).toBe(badge);
+        const button = await screen.findByRole("button", { name: label });
+        const needsYouBadge = within(button).queryByTestId(
+          "mobile-notifications-needs-you-badge",
+        );
+        expect(needsYouBadge?.textContent ?? null).toBe(badge);
       },
     );
   });

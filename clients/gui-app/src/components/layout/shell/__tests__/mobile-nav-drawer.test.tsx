@@ -602,12 +602,11 @@ describe("MobileNavDrawer", () => {
           seedSkillBell("u1", { decisions, notices });
           renderDrawer();
 
-          const row = await screen.findByTestId("mobile-nav-notifications");
-          expect(row.getAttribute("aria-label")).toBe(label);
-          expect(
-            screen.queryByTestId("mobile-nav-notifications-needs-you-count")
-              ?.textContent ?? null,
-          ).toBe(count);
+          const row = await screen.findByRole("button", { name: label });
+          const needsYouCount = within(row).queryByTestId(
+            "mobile-nav-notifications-needs-you-count",
+          );
+          expect(needsYouCount?.textContent ?? null).toBe(count);
         },
       );
     });

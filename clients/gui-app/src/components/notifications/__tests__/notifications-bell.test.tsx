@@ -7,6 +7,7 @@ import {
   render,
   screen,
   waitFor,
+  within,
 } from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import * as Y from "yjs";
@@ -622,13 +623,11 @@ describe("NotificationsBell", () => {
         seedSkillBell(SKILL_BELL_USER_ID, { decisions, notices });
         mountBell(createRunnerHost(), undefined);
 
-        expect(
-          screen.getByTestId("notifications-bell").getAttribute("aria-label"),
-        ).toBe(label);
-        expect(
-          screen.queryByTestId("notifications-needs-you-badge")?.textContent ??
-            null,
-        ).toBe(badge);
+        const bell = screen.getByRole("button", { name: label });
+        const needsYouBadge = within(bell).queryByTestId(
+          "notifications-needs-you-badge",
+        );
+        expect(needsYouBadge?.textContent ?? null).toBe(badge);
       },
     );
   });

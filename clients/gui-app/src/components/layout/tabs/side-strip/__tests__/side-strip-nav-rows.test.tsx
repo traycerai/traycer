@@ -544,7 +544,7 @@ describe("SideStripNavRows", () => {
           mix: "decisions only",
           decisions: 1,
           notices: 0,
-          label: "Notifications, 1 need you",
+          label: "Notifications, 1 needs you",
           count: "1",
         },
         {
@@ -577,12 +577,9 @@ describe("SideStripNavRows", () => {
           renderStrip("left");
           await screen.findByTestId("side-tab-strip");
 
-          expect(
-            screen.getByTestId("side-strip-inbox").getAttribute("aria-label"),
-          ).toBe(label);
-          expect(
-            screen.queryByTestId("side-strip-inbox-count")?.textContent ?? null,
-          ).toBe(count);
+          const row = screen.getByRole("button", { name: label });
+          const pill = within(row).queryByTestId("side-strip-inbox-count");
+          expect(pill?.textContent ?? null).toBe(count);
         },
       );
     });

@@ -289,11 +289,12 @@ describe("the bell's Changed without approval line", () => {
     ).toBeTruthy();
     expect(screen.queryByTestId("changed-without-approval-group")).toBeNull();
     expect(screen.queryByText("Changed without approval")).toBeNull();
-    // The button itself is read, so a bell that left the page fails here too.
-    const bell = screen.getByTestId("mobile-notifications-button");
-    expect(bell.getAttribute("aria-label")).not.toContain(
-      "changed without approval",
-    );
+    // Still on the page, and named without the notice.
+    expect(
+      screen.getByRole("button", {
+        name: "Notifications, status unavailable",
+      }),
+    ).toBeTruthy();
   });
 
   it("counts two skills as one line, and leaves out a change that does not count", async () => {

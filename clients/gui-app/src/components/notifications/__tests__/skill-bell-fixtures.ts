@@ -31,13 +31,16 @@ export function signInAsSkillBellUser(): void {
   );
 }
 
-function waitingRequest(index: number): SkillReviewRequest {
-  const skillId = `skill-${index}`;
+/** A change on a team's skill waiting for the signed-in reviewer: the bell's skill request. */
+export function waitingSkillRequest(
+  skillId: string,
+  name: string,
+): SkillReviewRequest {
   const change = {
     version: `${skillId}-w`,
     environment: { kind: "team" as const, name: "Acme", environmentId: null },
     gone: false,
-    name: skillId,
+    name,
     by: { person: null, bot: { name: "Scribe" }, traycer: false, agent: null },
     reason: "",
     at: 1_000,
@@ -58,7 +61,7 @@ function waitingRequest(index: number): SkillReviewRequest {
       shared: `${skillId}-v1`,
       inUse: {
         version: `${skillId}-v1`,
-        name: skillId,
+        name,
         description: null,
         places: [{ kind: "environment" }],
         changedAt: 1_000,
@@ -84,7 +87,7 @@ export function seedSkillBell(userId: string, mix: SkillBellMix): void {
   useSkillReviewRequestsStore.setState({
     userId,
     requests: Array.from({ length: mix.decisions }, (_unused, index) =>
-      waitingRequest(index),
+      waitingSkillRequest(`skill-${index}`, `Skill ${index}`),
     ),
   });
   useSkillChangeLinesStore.setState({
