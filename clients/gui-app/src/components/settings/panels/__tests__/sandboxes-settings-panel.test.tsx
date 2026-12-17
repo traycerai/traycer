@@ -1,3 +1,6 @@
+import { observeSandboxSetup } from "@/lib/host/return-watch";
+import { useSetupAfter } from "@/hooks/sandboxes/use-sandbox-setup-held";
+import { AUTHENTICATED_USER_FIXTURE_ID } from "@traycer-clients/shared/test-fixtures/authenticated-user";
 import { useSandboxDetailsStore } from "@/stores/sandboxes/sandbox-details-store";
 import {
   afterEach,
@@ -50,7 +53,10 @@ import {
   refusal,
   type FakeSandboxBinding,
 } from "@/hooks/sandboxes/__tests__/sandbox-binding-fixture";
-import { sandboxHostEntry } from "@/lib/sandboxes/__tests__/sandbox-host-directory-fixture";
+import {
+  offlineSandboxHost,
+  sandboxHostEntry,
+} from "@/lib/sandboxes/__tests__/sandbox-host-directory-fixture";
 import { SANDBOX_FIRST_BOOT_FAILURE_COPIES } from "@/lib/sandboxes/__tests__/sandbox-first-boot-failure-copies";
 import {
   authQueryKeys,
@@ -615,6 +621,7 @@ function names(): string[] {
 
 describe("<SandboxesSettingsPanel />", () => {
   beforeEach(() => {
+    useSetupAfter.setState(new Map(), true);
     mocks.binding = null;
     mocks.fallbackBinding = createFakeSandboxBinding();
     mocks.entry = null;
@@ -1202,6 +1209,42 @@ describe("<SandboxesSettingsPanel />", () => {
       "Resume",
     );
     expect(within(element).queryByText("Add credits ↗")).toBeNull();
+  });
+
+  it("holds stale setup and cached settings repairs while preserving Stop and withdrawal", () => {
+    mocks.realActions = true;
+    mocks.settingsItems = [{ kind: "setup_script", status: "failed" }];
+    recordNegotiatedHostManifest("host-setup-failed", {
+      "host.sandbox.repairGuestConfiguration": { major: 1, minor: 1 },
+    });
+    useAuthStore.setState({
+      status: "signed-in",
+      contextMetadata: {
+        userId: AUTHENTICATED_USER_FIXTURE_ID,
+        username: "viewer",
+      },
+    });
+    const sandbox = row("setup-failed", {
+      state: "awake",
+      guestConfigured: false,
+      withdrawalEndsAt: Date.now() + 60_000,
+    });
+    mocks.sandboxes = [sandbox];
+    mocks.sessionFailed = true;
+    observeSandboxSetup([offlineSandboxHost(sandbox.hostId)], new Set());
+
+    const panel = renderUi(<SandboxesSettingsPanel />);
+    panel.rerender(<SandboxesSettingsPanel />);
+
+    expect(
+      within(rowOf(sandbox.id)).getByTestId("sandboxes-row-clock").textContent,
+    ).toBe("Running, but Traycer can't connect");
+    const held = within(rowOf(sandbox.id));
+    expect(held.queryByText(/settings didn't apply/)).toBeNull();
+    expect(held.queryByRole("button", { name: "Retry applying" })).toBeNull();
+    expect(held.queryByRole("button", { name: "Repair setup" })).toBeNull();
+    expect(held.getByRole("button", { name: "Stop" })).toBeTruthy();
+    expect(held.getByTestId("sandboxes-row-withdrawal")).toBeTruthy();
   });
 
   it("keeps the charge notice and Stop action when setup failed and the host is unreachable", () => {
