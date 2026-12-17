@@ -536,6 +536,9 @@ export const HOST_METHOD_POLL_TABLE = {
     joinResponseTimeoutMs: null,
     poll: null,
   },
+  // One page of a pair's messages. Never polled: new messages reach an open
+  // conversation through the feed the first page resumes.
+  "host.communicationGraph.readPairPage": { ...LATEST_SCHEDULING, poll: null },
   "host.doctor": { ...LATEST_SCHEDULING, poll: null },
   "host.update.check": {
     ...LATEST_SCHEDULING,

@@ -907,6 +907,8 @@ export const HOST_UNARY_RPC_ROUTES = {
   "git.listChangedFiles": "target-host",
   "host.agent.createFromRemoteSender": "target-host",
   "host.chatFork.get": "target-host",
+  // A pair's page follows the feed it resumes: the same peer serves both.
+  "host.communicationGraph.readPairPage": "addressed-peer",
   "host.doctor": "target-host",
   "host.factory.dashboard.get": "target-host",
   "host.factory.dashboard.reset": "target-host",
