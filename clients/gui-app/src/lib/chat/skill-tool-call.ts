@@ -29,18 +29,18 @@ export function skillCallDisplayInput(
 ): ToolCallInput {
   const detail = input.inputDetail;
   if (toolName !== "skill" || detail?.kind !== "fields") return input;
-  const skillName =
-    detail.entries
-      .map((entry) => traycerSkillName(entry.value))
-      .find((name) => name !== null) ?? null;
+  const skillNames = detail.entries.map((entry) =>
+    traycerSkillName(entry.value),
+  );
+  const skillName = skillNames.find((name) => name !== null) ?? null;
   if (skillName === null) return input;
   return {
     inputSummary: skillName,
     inputDetail: {
       kind: "fields",
-      entries: detail.entries.map((entry) => ({
+      entries: detail.entries.map((entry, index) => ({
         ...entry,
-        value: traycerSkillName(entry.value) ?? entry.value,
+        value: skillNames[index] ?? entry.value,
       })),
     },
   };
