@@ -97,6 +97,11 @@ export type WaitingChange = {
   readonly at: number;
   /** Where the change would apply here; a server from before it was sent leaves it out. */
   readonly places?: readonly Place[];
+  /** What taking it would change of the shared version; a server from before it was sent leaves it out. */
+  readonly changes?: {
+    readonly text: boolean;
+    readonly places: boolean;
+  };
 };
 
 export type ListedSkill = {

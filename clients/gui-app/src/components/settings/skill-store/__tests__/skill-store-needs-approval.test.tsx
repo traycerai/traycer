@@ -4,6 +4,8 @@ import userEvent from "@testing-library/user-event";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { requireViewingHostClient } from "@/components/settings/environment/__tests__/team-configuration-test-support";
 import {
+  RELEASE_BOT,
+  RELEASE_TASK,
   TEAM_OWNER,
   TEAM_PICK,
   WHOLE_ENVIRONMENT,
@@ -12,6 +14,8 @@ import {
 } from "./skill-list-world";
 import {
   SkillStoreShell,
+  byBot,
+  byPerson,
   listedSkill,
   minutesAgo,
   mountSkillsPageForPick,
@@ -43,6 +47,15 @@ vi.mock("@/hooks/chats/use-cloud-chat-queries", async (importOriginal) => ({
 }));
 
 afterEach(unmountSkillsPage);
+
+/** The line of the strip that names `skill`. */
+function lineOf(strip: HTMLElement, skill: string): HTMLElement {
+  const line = within(strip)
+    .getByRole("button", { name: skill })
+    .closest("div");
+  if (line === null) throw new Error(`the strip has no line for ${skill}`);
+  return line;
+}
 
 /** A skill in use on the whole environment with one change waiting on it. */
 function waitingOn(
@@ -91,8 +104,50 @@ describe("the Needs approval strip", () => {
 
     expect(strip.textContent).toMatch(/^Needs approval4 waiting/);
     expect(strip.textContent).toMatch(
-      /beta.*Dana\s·\s3h.*gamma.*A bot\s·\s1h.*alpha.*Scribe\s·\s5m.*delta.*Someone\s·\s2m/s,
+      /beta.*Change\s·\sDana\s·\s3h.*gamma.*Change\s·\sA bot\s·\s1h.*alpha.*Change\s·\sScribe\s·\s5m.*delta.*Change\s·\sSomeone\s·\s2m/s,
     );
+  });
+
+  it("says what a change does first, then who asked with the one task or bot it reaches, then how long ago", async () => {
+    const shell = new SkillStoreShell();
+    shell.skills = [
+      waitingOn("alpha", {
+        version: "w-a",
+        by: byBot("Scribe"),
+        places: [RELEASE_BOT],
+        changes: { text: true, places: false },
+        at: minutesAgo(5),
+      }),
+      waitingOn("beta", {
+        version: "w-b",
+        by: byPerson("Dana"),
+        gone: true,
+        places: [RELEASE_TASK],
+        at: minutesAgo(15),
+      }),
+    ];
+    mountSkillsPageForPick(
+      shell,
+      TEAM_PICK,
+      "admin",
+      shippedSkillsHandlers([]),
+    );
+
+    const strip = await screen.findByRole("region", { name: "Needs approval" });
+    const bot = lineOf(strip, "alpha");
+    const person = lineOf(strip, "beta");
+
+    expect(bot.textContent).toMatch(
+      /Change\s·\sScribe\s·\sfor Release bot\s·\s5m/,
+    );
+    expect(person.textContent).toMatch(
+      /Removal\s·\sDana\s·\sin Release 2\.1\s·\s15m/,
+    );
+    // The mark sits beside the name of an agent who asked, and a person has none.
+    expect(
+      bot.querySelector(".lucide-bot")?.nextElementSibling?.textContent,
+    ).toBe("Scribe · for Release bot");
+    expect(person.querySelector(".lucide-bot")).toBeNull();
   });
 
   it("opens the skill from its name on a line", async () => {
@@ -208,7 +263,7 @@ describe("the Needs approval strip", () => {
     expect(within(review).getByRole("button", { name: "Accept" })).toBeTruthy();
   });
 
-  it("gives an admin Review on each line, marks only a never-shared skill new, and reads Traycer's update as from Traycer", async () => {
+  it("gives an admin Review on each line, reads only a never-shared skill as a new skill, and Traycer's update as from Traycer", async () => {
     const shell = new SkillStoreShell();
     shell.skills = [
       waitingOn("style-guide", {
@@ -256,8 +311,16 @@ describe("the Needs approval strip", () => {
         within(strip).getByRole("button", { name: "Any admin can decide." }),
       ),
     ).toBe("Any admin can decide.");
-    expect(within(strip).getAllByText("new")).toHaveLength(1);
-    expect(strip.textContent).toMatch(/Traycer\s·\s2h/);
+    expect(within(strip).queryByText("new")).toBeNull();
+    expect(lineOf(strip, "brand-new").textContent).toMatch(
+      /New skill\s·\sScribe\s·\s10m/,
+    );
+    expect(lineOf(strip, "restoring-one").textContent).toMatch(
+      /Change\s·\sScribe\s·\s15m/,
+    );
+    expect(lineOf(strip, "traycer-update").textContent).toMatch(
+      /Update\s·\sTraycer\s·\s2h/,
+    );
   });
 
   it("gives a member View, and says an admin decides", async () => {
