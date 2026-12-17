@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useSyncExternalStore } from "react";
-import { useQueryClient } from "@tanstack/react-query";
+import { useQueryClient, type QueryClient } from "@tanstack/react-query";
 import type { HostClient } from "@traycer-clients/shared/host-client/host-client";
 import { HostRequestControlFlowError } from "@traycer-clients/shared/host-client/host-request-coordinator";
 import type {
@@ -115,6 +115,38 @@ function refused(): HostRequestControlFlowError {
   return new HostRequestControlFlowError("request-superseded");
 }
 
+/** Whether the client's own retry policy retries a failed ask, as Query reads it. */
+function clientRetries(
+  queryClient: QueryClient,
+  failureCount: number,
+  error: Error,
+): boolean {
+  const policy = queryClient.getDefaultOptions().queries?.retry;
+  if (typeof policy === "function") return policy(failureCount, error);
+  if (typeof policy === "number") return failureCount < policy;
+  // Query's own default where the client sets none: three retries.
+  return policy ?? failureCount < 3;
+}
+
+/**
+ * What a reader that keeps its previous answer shows while the next question
+ * is answered: the previous entry's answer, only when it was filed under the
+ * same confirmation, the last segment of every key here.
+ */
+function previousAnswerUnder(
+  confirmation: string | null,
+): <T>(
+  previousData: T | undefined,
+  previousQuery: { readonly queryKey: readonly unknown[] } | undefined,
+) => T | undefined {
+  return (previousData, previousQuery) =>
+    confirmation !== null &&
+    previousQuery?.queryKey.at(-1) === confirmation &&
+    !isUnavailableAnswer(previousData)
+      ? previousData
+      : undefined;
+}
+
 export interface UseEpicIndexQuestionArgs<
   Method extends EpicIndexQuestionMethod,
 > {
@@ -125,6 +157,11 @@ export interface UseEpicIndexQuestionArgs<
   readonly method: Method;
   readonly params: RequestOfMethod<HostRpcRegistry, Method>;
   readonly enabled: boolean;
+  /**
+   * Shows the previous answer while the next question is answered, under the
+   * same confirmation only: for a reader that asks again as the person types.
+   */
+  readonly keepPreviousAnswer: boolean;
 }
 
 /**
@@ -140,7 +177,7 @@ export interface UseEpicIndexQuestionArgs<
  * exception: a `loading` answer, once it is in the cache, is asked once more
  * while the lane still says the confirmation it came in under is in force,
  * and a reader wants it. If that ask fails or is cancelled, the
- * `unavailable` answer stands.
+ * `unavailable` answer stands; a failure is not retried, and stands with it.
  */
 export function useEpicIndexQuestion<Method extends EpicIndexQuestionMethod>(
   args: UseEpicIndexQuestionArgs<Method>,
@@ -176,15 +213,32 @@ export function useEpicIndexQuestion<Method extends EpicIndexQuestionMethod>(
     const entry = queryClient.getQueryCache().get(entryHash);
     return entry !== undefined && admits(entry);
   };
+  // Inferred here rather than in place: `Method` leaves the host query's
+  // option type conditional, and a `retry` written into it is refused.
+  const options = {
+    enabled: args.enabled && confirmation !== null,
+    staleTime: answerStaleTime,
+    placeholderData: args.keepPreviousAnswer
+      ? previousAnswerUnder(confirmation)
+      : undefined,
+    // The recovery ask of a cached `loading` answer is never retried: its
+    // first failure stands. Waiting out a retry's delay, a host sweep may
+    // cancel it back to the `unavailable` answer, dropping the failure with
+    // nothing left to ask. Every other ask keeps the client's own policy.
+    retry: (failureCount: number, error: Error): boolean => {
+      const entry = queryClient.getQueryCache().get(entryHash);
+      if (entry !== undefined && isUnavailableAnswer(entry.state.data)) {
+        return false;
+      }
+      return clientRetries(queryClient, failureCount, error);
+    },
+  };
   const result = useHostQuery<HostRpcRegistry, Method>({
     client,
     method,
     params,
     cacheKeyIdentity,
-    options: {
-      enabled: args.enabled && confirmation !== null,
-      staleTime: answerStaleTime,
-    },
+    options,
     // Judged on the answer Query holds, not on a reply it may not commit: a
     // fetch Query cancels reverts to what was cached before it.
     preflight: () => {

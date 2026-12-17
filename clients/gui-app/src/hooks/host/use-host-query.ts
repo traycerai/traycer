@@ -39,6 +39,7 @@ import {
 } from "@traycer-clients/shared/host-client/host-rpc-routing";
 import { HostRequestControlFlowError } from "@traycer-clients/shared/host-client/host-request-coordinator";
 import {
+  HostRequestAbortedError,
   HostRpcError,
   toHostRpcError,
   type RequestOfMethod,
@@ -267,18 +268,66 @@ function dispatchesWithOptions(args: {
   );
 }
 
-/** The dispatch lifetime that carries `dispatchIsCurrent`, when there is one. */
+/** One request attempt's record of its dispatch guard. */
+interface DispatchGuardRecord {
+  /** Set when the guard refused this attempt's dispatch. */
+  refused: boolean;
+}
+
+/**
+ * The dispatch lifetime that carries `dispatchIsCurrent`, when there is one.
+ * A refusal is recorded as the guard gives it: whether the read is wanted
+ * again by the time the failure arrives does not make it a failure.
+ */
 function dispatchLifetime(
   signal: AbortSignal,
   dispatchIsCurrent: (() => boolean) | undefined,
+  record: DispatchGuardRecord,
 ): { readonly dispatchSignal?: AbortSignal } {
   if (dispatchIsCurrent === undefined) return {};
   return {
-    dispatchSignal: guardHostDispatch(
-      AbortSignal.any([signal]),
-      dispatchIsCurrent,
-    ),
+    dispatchSignal: guardHostDispatch(AbortSignal.any([signal]), () => {
+      const current = dispatchIsCurrent();
+      if (!current) record.refused = true;
+      return current;
+    }),
   };
+}
+
+/** A dispatch this attempt's own guard dropped before it was sent. */
+function droppedByDispatchGuard(
+  error: unknown,
+  record: DispatchGuardRecord,
+): boolean {
+  return (
+    record.refused &&
+    error instanceof HostRequestAbortedError &&
+    !error.mayHaveDispatched
+  );
+}
+
+/** What a failed request attempt throws, once it has reverted what it must. */
+function failedAttemptOutcome(
+  error: unknown,
+  attempt: {
+    readonly guardRecord: DispatchGuardRecord;
+    readonly signal: AbortSignal;
+    readonly cancelCurrentFetch: () => void;
+  },
+): unknown {
+  if (error instanceof HostBelowMinimumError) {
+    // Throwing a silent cancellation alone leaves an initial fetch in
+    // flight, where the recovery sweep deliberately does not reach it.
+    attempt.cancelCurrentFetch();
+  }
+  if (droppedByDispatchGuard(error, attempt.guardRecord)) {
+    // Never sent: the read was withdrawn, not failed. It reverts quietly, as
+    // a refused preflight does, before Query decides on a retry; an attempt
+    // already cancelled has nothing left to revert.
+    if (!attempt.signal.aborted) attempt.cancelCurrentFetch();
+    return new HostRequestControlFlowError("request-superseded");
+  }
+  return error;
 }
 
 function runHostQueryPreflight(
@@ -604,6 +653,7 @@ export function useHostQueryWithResponseMap<
   // Coordinator control flow deliberately remains TanStack cancellation.
   const request = ({ signal }: QueryFunctionContext): Promise<TData> =>
     withHostQueryErrorBoundary(method, async () => {
+      const guardRecord: DispatchGuardRecord = { refused: false };
       try {
         // Refused here as dispatch would refuse it, so nothing is sent.
         if (computerNeeded) throw computerNeededError(method);
@@ -642,7 +692,7 @@ export function useHostQueryWithResponseMap<
             idempotencyKey: null,
             requiredHostMethodVersion: requirement,
             signal,
-            ...dispatchLifetime(signal, args.dispatchIsCurrent),
+            ...dispatchLifetime(signal, args.dispatchIsCurrent, guardRecord),
           });
         } else if (requirement !== null) {
           response = await client.requestWithSignalRequiringHostMethodVersion(
@@ -662,12 +712,11 @@ export function useHostQueryWithResponseMap<
           signal,
         });
       } catch (error) {
-        if (error instanceof HostBelowMinimumError) {
-          // Throwing a silent cancellation alone leaves an initial fetch in
-          // flight, where the recovery sweep deliberately does not reach it.
-          cancelCurrentFetch();
-        }
-        throw error;
+        throw failedAttemptOutcome(error, {
+          guardRecord,
+          signal,
+          cancelCurrentFetch,
+        });
       }
     });
 

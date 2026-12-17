@@ -39,5 +39,6 @@ export function useEpicIndexFirstOpenable(
     method: "epic.index.firstOpenable",
     params,
     enabled: args.enabled,
+    keepPreviousAnswer: false,
   });
 }

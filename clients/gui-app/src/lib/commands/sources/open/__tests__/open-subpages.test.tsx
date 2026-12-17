@@ -1,6 +1,8 @@
 import { keylessDirectoryPq } from "@traycer-clients/shared/test-fixtures/remote-host-identity";
 import { mountTestSelectionAuthority } from "@/lib/host/test-support/selection-authority-fixture";
 import { createElement } from "react";
+import { QueryClientProvider } from "@tanstack/react-query";
+import { createAppQueryClient } from "@/lib/query-client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   act,
@@ -1061,8 +1063,11 @@ describe("rendered Open palette on a cold pool", () => {
 function renderItems(
   hook: (ctx: CommandContext) => ReadonlyArray<CommandItem>,
 ): ReadonlyArray<CommandItem> {
-  return renderHook<ReadonlyArray<CommandItem>, unknown>(() => hook(CTX)).result
-    .current;
+  const queryClient = createAppQueryClient();
+  return renderHook<ReadonlyArray<CommandItem>, unknown>(() => hook(CTX), {
+    wrapper: ({ children }) =>
+      createElement(QueryClientProvider, { client: queryClient }, children),
+  }).result.current;
 }
 
 const poolServingWitness: RetainingChatServingWitness = {

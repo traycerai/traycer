@@ -4,6 +4,7 @@
  * `leased` and are never demoted; evictionEffectiveness is read through
  * collectReplicaMemoryTelemetry against a real eviction.
  */
+import { createArtifactIndexRowBook } from "@/stores/replica-memory/artifact-index-rows";
 import { afterEach, describe, expect, it, vi, type Mock } from "vitest";
 import * as Y from "yjs";
 import type {
@@ -250,6 +251,7 @@ function createBudgetedHarness(softLimitBytes: number): BudgetedHarness {
     chatWindows,
     hotDocs,
     epicReplicas,
+    artifactIndexes: createArtifactIndexRowBook(),
     observedCeilingBytes: 10_000_000,
     recency,
     nextRuntimeToken(): string {
