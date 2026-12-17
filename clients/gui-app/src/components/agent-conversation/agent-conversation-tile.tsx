@@ -161,7 +161,18 @@ function PairConversationGate(props: {
     authorizesCloudCapability(state.status),
   );
   const noRelay = directory !== undefined && relayHostIds.length === 0;
-  if (!cloudAuthorized || noRelay) {
+  const pairPossible = cloudAuthorized && !noRelay;
+  // Before the paged read first runs, a missing verdict or relay only waits
+  // (a tab opened during sign-in still gets the paged read). Once it has run,
+  // losing either is a fallback like any other: the tab stays on the
+  // whole-feed view for its life rather than remount the paged body later.
+  const [pairStarted, setPairStarted] = useState(false);
+  if (pairPossible && !pairStarted) setPairStarted(true);
+  const lostAfterStart = pairStarted && !pairPossible;
+  useEffect(() => {
+    if (lostAfterStart) onFallback();
+  }, [lostAfterStart, onFallback]);
+  if (!pairPossible) {
     return (
       <FeedConversationBody
         node={node}
@@ -236,31 +247,45 @@ function PairConversationBody(props: {
     [events, previous, sides],
   );
   if (conversation !== previous) setPrevious(conversation);
-  const landing = useLandingRequest(node.id, conversation.rowByMessageId);
-  // Where the reader left this tab, read once as the list will restore it.
+  const openedLanding = useLandingRequest(node.id, conversation.rowByMessageId);
+  // Where the reader left this tab, read once as the list will restore it;
+  // given up, like a landing, once the reader moves first.
   const [savedAnchor] = useState(() => savedReadingAnchor(node));
+  const [readerMoved, setReaderMoved] = useState(false);
   const restorePending =
+    !readerMoved &&
     savedAnchor !== null &&
     !conversation.rows.some(
       (row) => savedAnchor === row.id || savedAnchor.startsWith(`${row.id}#`),
     );
-  // A message the tab was opened at, or the place the reader left it, that
-  // is older than what is in: read back until it arrives, the pair's start is
-  // reached, or the reader moves.
+  const landingReaderMoved = openedLanding.readerMoved;
+  const landing = useMemo(
+    (): AgentConversationLanding => ({
+      ...openedLanding,
+      readerMoved: () => {
+        setReaderMoved(true);
+        landingReaderMoved();
+      },
+    }),
+    [landingReaderMoved, openedLanding],
+  );
+  // Whether the list's first row is in view, as the list last said.
+  const [startVisible, setStartVisible] = useState(false);
+  // Read back while something older is wanted: a message the tab was opened
+  // at, the place the reader left it, or the top the reader is looking at.
+  // Asked again whenever the read can be (its relay back, a page landed), so
+  // a reader resting at the top is not left waiting for a scroll.
   const { loadOlder, loadingOlder, reachedStart } = pair;
+  const wantsOlder = landing.pending || restorePending || startVisible;
   useEffect(() => {
-    if ((landing.pending || restorePending) && !loadingOlder && !reachedStart) {
-      loadOlder();
-    }
-  }, [landing.pending, loadOlder, loadingOlder, reachedStart, restorePending]);
+    if (wantsOlder && !loadingOlder && !reachedStart) loadOlder();
+  }, [loadOlder, loadingOlder, reachedStart, wantsOlder]);
   const older = useMemo(
     (): AgentConversationOlderPages => ({
       loading: loadingOlder,
-      onStartVisibleChange: (startVisible) => {
-        if (startVisible) loadOlder();
-      },
+      onStartVisibleChange: setStartVisible,
     }),
-    [loadOlder, loadingOlder],
+    [loadingOlder],
   );
   // Empty is only a fact once the pair's first message and every arm are in.
   const history: CommGraphHistoryState =
