@@ -62,22 +62,6 @@ const placeSchema = z.discriminatedUnion("kind", [
 ]);
 export type SkillPlace = z.infer<typeof placeSchema>;
 
-/**
- * A wider place the person may widen a skill to from here: the task its bots
- * are in, the whole environment, or all users. A task is offered only when
- * the person can open it, so it always has a name.
- */
-const wideningSchema = z.discriminatedUnion("kind", [
-  z.object({
-    kind: z.literal("factory"),
-    taskId: z.string(),
-    name: z.string(),
-  }),
-  z.object({ kind: z.literal("environment") }),
-  z.object({ kind: z.literal("all_users") }),
-]);
-export type SkillWidening = z.infer<typeof wideningSchema>;
-
 const ownerSchema = z.object({
   kind: z.enum(["team", "user"]),
   name: z.string().nullable(),
@@ -321,11 +305,6 @@ export const skillVersionSchema = z.object({
   /** Every place for the reviewer; those that apply here for anyone else. */
   places: z.array(placeSchema),
   files: z.array(versionFileSchema),
-  /**
-   * Where the person may widen this version to from here, narrowest first.
-   * Absent from a server that offers no widening, which leaves the chip plain.
-   */
-  wider: z.array(wideningSchema).optional(),
 });
 export type SkillVersion = z.infer<typeof skillVersionSchema>;
 
@@ -337,12 +316,13 @@ export const skillFilesSchema = z.object({
 /**
  * A write that was made (200). A freeze lists the environments whose change
  * went out of use, an unfreeze those whose change went into use; the screen
- * reads only how many.
+ * reads only how many. A change names the skill it made, which for an add is
+ * the new skill.
  */
 export const skillWrittenSchema = z.discriminatedUnion("outcome", [
-  z.object({ outcome: z.literal("live") }),
-  z.object({ outcome: z.literal("live_here") }),
-  z.object({ outcome: z.literal("waiting") }),
+  z.object({ outcome: z.literal("live"), skillId: z.string() }),
+  z.object({ outcome: z.literal("live_here"), skillId: z.string() }),
+  z.object({ outcome: z.literal("waiting"), skillId: z.string() }),
   z.object({ outcome: z.literal("frozen"), held: z.array(z.unknown()) }),
   z.object({ outcome: z.literal("unfrozen"), released: z.array(z.unknown()) }),
   // The first change to a built-in starts by adopting it: the answer names

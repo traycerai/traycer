@@ -1,6 +1,5 @@
 import type {
   SkillDerivation,
-  SkillWidening,
   SkillWithCopy,
   WaitingChange,
 } from "@/lib/skill-store/skill-store-answers";
@@ -39,40 +38,18 @@ export const NO_CHANGES = "No changes.";
 /** In place of a diff, under a move that changes no file. */
 export const NO_FILE_CHANGES = "No file changes.";
 
-export const WIDEN_TO = "Widen to";
-
-/** At the right of the task in the Widen to menu. */
-export const TASK_LEVEL = "Task";
-
-/** The task's hint in the Widen to menu. */
-export function everyAgentInTask(task: string): string {
-  return `Every agent in the task ${task}.`;
+/** The one question before "Applies to" narrows a skill; the line under it says who loses it. */
+export function narrowTitle(name: string): string {
+  return `Narrow ${name}?`;
 }
 
-export function widenTitle(name: string, destination: string): string {
-  return `Widen ${name} to ${destination}?`;
+/** Under Add skill's drop area, for anything given that is not one skill. */
+export function notASkillLine(label: string): string {
+  return `${label} is not a skill. It needs a SKILL.md with a name and a description.`;
 }
 
-/** The widening question's sentence when the widening will wait for an admin. */
-export const WIDEN_NEEDS_APPROVAL =
-  "Sends the widening to an admin for approval. Only an agent can narrow it after approval.";
-
-/**
- * The widening question's sentence when the widening takes effect at once:
- * who gets the skill. `personal`: the page is a person's own settings.
- */
-export function widenDescription(to: SkillWidening, personal: boolean): string {
-  switch (to.kind) {
-    case "factory":
-      return `Every agent in the task ${to.name} gets it. Only an agent can narrow it again.`;
-    case "environment":
-      return personal
-        ? "Every agent on your own computers gets it. Only an agent can narrow it again."
-        : "Every agent on the team's computers gets it. Only an agent can narrow it again.";
-    case "all_users":
-      return "Every agent on the team's computers and each member's own computers gets it. Only an agent can narrow it again.";
-  }
-}
+/** Beside the name Add skill read, when the environment already has a skill of that name. */
+export const NAME_ALREADY_HERE = "Already here. Rename it in the file.";
 
 /** The opened skill's lock, one pair of words for both its states. */
 export const SELF_EVOLVING = "Self-evolving";

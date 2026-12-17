@@ -12,14 +12,17 @@ import {
 import type { HostRpcRegistry } from "@/lib/host";
 import type {
   ListedSkill,
+  SkillInUse,
   WaitingChange,
 } from "@/lib/skill-store/skill-store-answers";
+import type { SkillsPickEnvironment } from "@/lib/skill-store/skills-pick";
 import {
   READ_SKILL_FAILED,
   REMOVAL_WAITS,
   REMOVE_DESCRIPTION,
 } from "./skill-dialog-words";
 import { SkillDialogView } from "./skill-dialog";
+import { SkillHeaderAppliesTo } from "./skill-header-applies-to";
 import { SkillHistoryTab } from "./skill-history-tab";
 import type { SkillListsStatus } from "./skill-list-model";
 import {
@@ -30,9 +33,11 @@ import {
 import { useBuiltInFollowingAction } from "./use-built-in-following-action";
 
 export function BuiltInFollowingDialog(props: {
-  readonly environmentId: string;
+  readonly environment: SkillsPickEnvironment;
   readonly builtInId: string;
   readonly name: string;
+  /** Where it applies here: the whole environment until a copy says otherwise. */
+  readonly places: SkillInUse["places"];
   /** The description the app ships it with. */
   readonly description: string;
   readonly skill: ListedSkill | null;
@@ -43,30 +48,26 @@ export function BuiltInFollowingDialog(props: {
   readonly onRemoved: () => void;
   readonly onReview: (change: WaitingChange) => void;
 }): ReactNode {
+  const { environmentId } = props.environment;
   const read = useHostQuery({
     client: props.client,
     method: "environment.builtInSkills.read",
-    params: {
-      environmentId: props.environmentId,
-      name: props.name,
-      id: props.builtInId,
-    },
+    params: { environmentId, name: props.name, id: props.builtInId },
     cacheKeyIdentity: undefined,
     options: { enabled: props.client !== null },
   });
+  const reread = async (): Promise<
+    EnvironmentBuiltInSkillsReadResponse | undefined
+  > => {
+    const fresh = await read.refetch();
+    return fresh.isError ? undefined : fresh.data;
+  };
   const following = useBuiltInFollowingAction({
-    environmentId: props.environmentId,
+    environment: props.environment,
     name: props.name,
     skill: props.skill,
     reviewer: props.reviewer,
-    onRemoved: (outcome) => {
-      if (outcome === "live") props.onRemoved();
-      else props.onClose();
-    },
-    read: async () => {
-      const fresh = await read.refetch();
-      return fresh.isError ? undefined : fresh.data;
-    },
+    read: reread,
   });
   const action = following.mutation;
   const canRead = read.data?.outcome === "read";
@@ -86,7 +87,18 @@ export function BuiltInFollowingDialog(props: {
       waiting={props.skill?.waiting.at(0)}
       description={props.description}
       marks={{ builtIn: "as-shipped", derivedFrom: null }}
-      placeChip={null}
+      appliesTo={
+        <FollowingAppliesTo
+          environment={props.environment}
+          name={props.name}
+          places={props.places}
+          skill={props.skill}
+          reviewer={props.reviewer}
+          storeStatus={props.storeStatus}
+          canRead={canRead}
+          read={reread}
+        />
+      }
       pending={following.writing}
       freezePending={freezing}
       canAct={
@@ -97,7 +109,7 @@ export function BuiltInFollowingDialog(props: {
       canRemove={canRead ? waitingCount === 0 : false}
       files={
         <FollowingFiles
-          environmentId={props.environmentId}
+          environmentId={environmentId}
           skill={props.skill}
           response={read.data}
           failed={read.isError}
@@ -105,7 +117,7 @@ export function BuiltInFollowingDialog(props: {
         />
       }
       history={followingHistory(
-        props.environmentId,
+        environmentId,
         props.skill,
         canChange,
         props.onClose,
@@ -116,9 +128,61 @@ export function BuiltInFollowingDialog(props: {
         action.mutate({ kind: frozen ? "freeze" : "unfreeze" })
       }
       onRemove={(base, done) =>
-        action.mutate({ kind: "remove", base, onFailed: () => done(false) })
+        action.mutate({
+          kind: "remove",
+          base,
+          onRemoved: (outcome) => {
+            if (outcome === "live") props.onRemoved();
+            else props.onClose();
+          },
+          onFailed: () => done(false),
+        })
       }
       onReset={null}
+    />
+  );
+}
+
+/**
+ * "Applies to" of a built-in that follows the app, offered as Remove is:
+ * while its text can be read and nothing waits on it. It is sent on its
+ * copy's shared version, or, with no copy yet, on one adopted then.
+ */
+function FollowingAppliesTo(props: {
+  readonly environment: SkillsPickEnvironment;
+  readonly name: string;
+  readonly places: SkillInUse["places"];
+  readonly skill: ListedSkill | null;
+  readonly reviewer: boolean;
+  readonly storeStatus: SkillListsStatus;
+  readonly canRead: boolean;
+  readonly read: () => Promise<
+    EnvironmentBuiltInSkillsReadResponse | undefined
+  >;
+}): ReactNode {
+  const following = useBuiltInFollowingAction({
+    environment: props.environment,
+    name: props.name,
+    skill: props.skill,
+    reviewer: props.reviewer,
+    read: props.read,
+  });
+  const apply = following.mutation;
+  const offered =
+    props.canRead &&
+    props.storeStatus === "ready" &&
+    (props.skill?.waiting.length ?? 0) === 0;
+  return (
+    <SkillHeaderAppliesTo
+      name={props.name}
+      environment={props.environment}
+      places={props.places}
+      base={props.skill?.shared ?? null}
+      disabled={!offered || following.writing}
+      pending={apply.isPending}
+      onApply={(appliesTo, opened) =>
+        apply.mutate({ kind: "applies-to", appliesTo, ...opened })
+      }
     />
   );
 }
