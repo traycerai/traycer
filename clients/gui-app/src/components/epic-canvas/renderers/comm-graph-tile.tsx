@@ -273,7 +273,10 @@ function EmptyCommGraph(props: { readonly tileInstanceId: string }) {
 
 export function CommGraphTile(props: CommGraphTileProps) {
   const { node, viewTabId } = props;
-  const { nodes: epicAgents, hostIds } = useCommGraphAgents();
+  // Only the office draws a model; the node graph asks no host for one.
+  const { nodes: epicAgents, hostIds } = useCommGraphAgents(
+    node.view.mode === "office",
+  );
   // THE DEV BENCH, substituted as far upstream as there is: everything below -
   // the timeline projection, the visible set, the partition, the plan - runs on
   // whatever this is, so a benched office is the office. `null` in production,

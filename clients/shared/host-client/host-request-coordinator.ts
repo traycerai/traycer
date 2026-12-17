@@ -599,8 +599,9 @@ export class HostRequestCoordinator<Registry extends VersionedRpcRegistry> {
   }
 }
 
-// A second observer can keep a stalled read alive after the first retries.
-// Preserve the authority prefix for host transitions and never fork a write.
+// A stalled copy can outlive its retry, and a clone's reads have their own
+// dispatch guard and deadline. Keep the authority prefix for host transitions
+// and leave writes on their original queue.
 function copyReadQueueKey(
   keys: { readonly mode: RpcSchedulingMode; readonly queueKey: string },
   method: string,
@@ -612,6 +613,9 @@ function copyReadQueueKey(
     case "epic.readCloudChatPart":
     case "epic.listCloudChatPayloads":
     case "epic.chatReplicaRead":
+    case "epic.getChatRunSettings":
+    case "agent.gui.listHarnesses":
+    case "providers.list":
       return `${keys.queueKey}:${retryId}`;
     default:
       return keys.queueKey;

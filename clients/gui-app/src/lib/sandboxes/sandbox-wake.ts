@@ -25,7 +25,7 @@ import type { AuthService } from "@/lib/auth/auth-service";
 import { hostChoiceWakeTermsKey } from "@/components/settings/host-scope/host-choice-consequence";
 import { isSleepingSandboxPick } from "@/components/settings/host-scope/host-option-model";
 import {
-  sandboxStateOf,
+  sandboxStateOfSnapshotAgainstEntry,
   type HostScopeOption,
 } from "@/components/settings/host-scope/host-scope-model";
 import type { HostDirectoryService } from "@/lib/host";
@@ -233,6 +233,7 @@ async function wakeSandboxHost(
         gesture: origin.gesture,
         timeoutMs,
         waitForCapacity,
+        answerOnceRecorded: false,
       });
       origin.onRequest(request);
       return request;
@@ -426,17 +427,13 @@ function pickerWakeCheck(
     const item =
       registry?.hosts.find((host) => host.hostId === pick.hostId) ?? null;
     const entry = binding.directory.findById(pick.hostId);
-    const directorySandbox =
-      entry !== null && isRemoteHostDirectoryEntry(entry)
-        ? entry.sandbox
-        : null;
     const currentTerms = hostChoiceWakeTermsKey({
       ...pick,
       item,
       entry,
       sandbox: {
         state: row.state,
-        frozen: item?.sandboxFrozen ?? directorySandbox?.frozen ?? false,
+        frozen: row.frozen,
         summary: row,
         // The summary identifies a team's creator but carries no owner principal.
         teamOwned: row.createdBy !== null,
@@ -626,7 +623,10 @@ export function wakeSandboxOnPickWithNotice(
   onOriginSignIn: () => boolean,
 ): Promise<SandboxWakeOutcome | null> | null {
   if (!onOriginSignIn() || !isRemoteHostDirectoryEntry(entry)) return null;
-  const state = sandboxStateOf(entry.sandbox?.state ?? null, sandbox);
+  const state = sandboxStateOfSnapshotAgainstEntry(
+    entry.sandbox?.state ?? null,
+    sandbox,
+  );
   if (
     !isSandboxAsleep(state) ||
     isSandboxFrozenInEffect(state, entry.sandbox?.frozen ?? sandbox.frozen)

@@ -29,10 +29,12 @@ const SETTINGS: ChatRunSettings = {
   profileId: null,
 };
 
+const VIEWER = "viewer-1";
+
 describe("useChatRunSettingsBatch", () => {
   beforeEach(() => {
     useAuthStore.setState({
-      contextMetadata: { userId: "viewer-1", username: "viewer-1" },
+      contextMetadata: { userId: VIEWER, username: VIEWER },
     });
   });
 
@@ -75,7 +77,11 @@ describe("useChatRunSettingsBatch", () => {
       }),
     });
     spine.setRequestContext(
-      createRequestContextFixture({ origin: "renderer", bearerToken: "tok-1" }),
+      createRequestContextFixture({
+        origin: "renderer",
+        bearerToken: "tok-1",
+        identity: { userId: VIEWER, username: VIEWER, providerHandle: null },
+      }),
     );
     const client = spine.createRequester(mockLocalHostEntry);
     const Wrapper = (props: { readonly children: ReactNode }): ReactNode => (

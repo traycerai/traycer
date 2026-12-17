@@ -419,6 +419,7 @@ function renderInModal(onClose: () => void): void {
         <SystemTabModalSurface
           active={{ kind: "history", section: null }}
           editingTheme={false}
+          onPromote={null}
           onClose={onClose}
         />
       </DialogPrimitive.Root>

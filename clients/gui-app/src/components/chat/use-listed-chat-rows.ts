@@ -48,6 +48,7 @@ export function listedChatRows(
         : undefined,
       pendingMove:
         ref.pendingMove || projectionPendingMove(chatsById, ref.chatId),
+      listedHarnessId: ref.listedHarnessId,
     });
   }
   for (const record of treeRecords) {
@@ -66,6 +67,8 @@ export function listedChatRows(
       publicId: undefined,
       projectionOwnerUserId: ownerUserId,
       pendingMove: chatsById[record.id].pendingMove,
+      // This row IS the projection's chat, so its harness is that entry's.
+      listedHarnessId: chatsById[record.id].listedHarnessId ?? null,
     });
   }
   return rows;

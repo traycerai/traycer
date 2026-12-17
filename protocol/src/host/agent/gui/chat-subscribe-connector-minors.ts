@@ -13,3 +13,6 @@ export const CHAT_SUBSCRIBE_REPLY_NEXT_STEPS_MINOR = 59;
  * below it is sent no such card at all.
  */
 export const CHAT_SUBSCRIBE_SKILL_CHANGE_MINOR = 61;
+
+/** The first chat line that can display a host-stamped trigger proposal. */
+export const CHAT_SUBSCRIBE_TRIGGER_PROPOSAL_MINOR = 62;

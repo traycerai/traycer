@@ -1,6 +1,7 @@
 import {
   useCallback,
   useEffect,
+  useMemo,
   useRef,
   useState,
   type ReactNode,
@@ -26,6 +27,7 @@ import { useWindowsBridgeHydrated } from "@/providers/windows-bridge-context";
 import { useSideTabStripStore } from "@/stores/layout/side-tab-strip-store";
 import { useTitleBarDraggingSuppressed } from "@/stores/layout/title-bar-drag-store";
 import { useTabsStore } from "@/stores/tabs/store";
+import { fixedSettingsItemId } from "@/stores/tabs/fixed-system-tabs";
 import {
   useMobileStripForm,
   useSideStripCollapseOffered,
@@ -84,6 +86,12 @@ export function SideTabStrip(props: {
   const hydrated = useWindowsBridgeHydrated();
   const persistedStripCount = useTabsStore((state) => state.stripOrder.length);
   const mobileForm = useMobileStripForm();
+  // The desktop list's rail and sections leave out the fixed Settings row's
+  // item; the phone's open-tab rows keep every tab.
+  const listController = useWithoutFixedSettings(
+    controller,
+    mobileForm === null,
+  );
   const collapsed = useSideStripDrawnCollapsed();
   const storedWidthPx = useSideTabStripStore((state) => state.widthPx);
   const widthPx =
@@ -163,13 +171,15 @@ export function SideTabStrip(props: {
                 homeIsActive={controller.homeIsActive}
                 onHomeTab={controller.onHomeTab}
                 onNewTab={controller.onNewTab}
+                tabs={controller.tabs}
+                onCloseTab={controller.onClose}
                 onToggleCollapsed={collapseOffered ? widthEasing.toggle : null}
                 taskCount={controller.tabs.length}
                 openTabRows={mobileForm !== null}
               />
             </TooltipProvider>
             <TabStripIndicatorScope indicators={controller.indicators}>
-              <StripSectionsScope controller={controller}>
+              <StripSectionsScope controller={listController}>
                 {mobileForm !== null && hydrated ? (
                   // The phone shell switches and starts tasks from its rows,
                   // so it keeps the open tabs, collapsed or not.
@@ -180,7 +190,7 @@ export function SideTabStrip(props: {
                   />
                 ) : (
                   <TaskListBody
-                    controller={controller}
+                    controller={listController}
                     edge={edge}
                     hydrated={hydrated}
                     skeletonCount={persistedStripCount}
@@ -243,6 +253,32 @@ function TaskListBody(props: {
     );
   }
   return <TaskList controller={props.controller} edge={props.edge} />;
+}
+
+/**
+ * `controller` without the fixed Settings row's item, when `desktop`: the top
+ * block draws that row (and its tile on the rail), so the rail's tiles and
+ * sections leave it out - it is drawn once, and is no tile to reorder or drop
+ * onto. Other items keep their strip indexes, so drops still land where the
+ * layout has them.
+ */
+function useWithoutFixedSettings(
+  controller: TabStripController,
+  desktop: boolean,
+): TabStripController {
+  const fixedItemId = useTabsStore(fixedSettingsItemId);
+  return useMemo(
+    () =>
+      !desktop || fixedItemId === null
+        ? controller
+        : {
+            ...controller,
+            headerItemIds: controller.headerItemIds.filter(
+              (itemId) => itemId !== fixedItemId,
+            ),
+          },
+    [controller, desktop, fixedItemId],
+  );
 }
 
 /**

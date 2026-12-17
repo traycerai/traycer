@@ -27,6 +27,7 @@ function chatRow(
     publicId,
     projectionOwnerUserId: ownerUserId,
     pendingMove: false,
+    listedHarnessId: null,
   };
 }
 
@@ -143,6 +144,7 @@ describe("resolveAgentReference: the GUI order", () => {
       publicId: undefined,
       projectionOwnerUserId: "owner-1",
       pendingMove: false,
+      listedHarnessId: null,
     };
 
     expect(resolveGui("storage-1", [old])).toMatchObject({

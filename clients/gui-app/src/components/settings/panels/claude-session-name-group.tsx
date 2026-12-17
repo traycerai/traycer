@@ -26,6 +26,7 @@ import { useHostScopedMutationForClient } from "@/hooks/host/use-host-scoped-mut
 import { trackSettingChanged } from "@/lib/analytics";
 import { configMutationKeys, sessionNamesWriteScope } from "@/lib/query-keys";
 import { useHostClient, type HostRpcRegistry } from "@/lib/host";
+import { useCanEditConfiguration } from "@/components/settings/environment/configuration-source";
 import { HostReadFailure } from "@/components/settings/host-scope/host-scope-gate";
 
 const SESSION_NAMES_GET = "config.sessionNames.get";
@@ -159,6 +160,7 @@ function ClaudeSessionNameField(props: {
   readonly onSave: (claudeTemplate: string, onFailed: () => void) => void;
 }): ReactNode {
   const { state, saving, onSave } = props;
+  const canEdit = useCanEditConfiguration();
   const saved = state.claudeTemplate;
   const inputId = useId();
   const inputRef = useRef<HTMLInputElement | null>(null);
@@ -194,6 +196,7 @@ function ClaudeSessionNameField(props: {
   });
 
   const commit = (next: string): void => {
+    if (!canEdit) return;
     const trimmed = next.trim();
     if (trimmed !== next) setDraft(trimmed);
     if (templateProblem(trimmed, state.placeholders) !== null) return;
@@ -244,7 +247,7 @@ function ClaudeSessionNameField(props: {
             className="w-full"
             placeholder={state.defaultClaudeTemplate}
             value={draft}
-            disabled={saving}
+            disabled={saving || !canEdit}
             onChange={(event) => {
               refusedDraft.current = false;
               setDraft(event.target.value);
@@ -268,7 +271,7 @@ function ClaudeSessionNameField(props: {
             size="sm"
           />
           {saving ? <MutedAgentSpinner /> : null}
-          {draft !== state.defaultClaudeTemplate ? (
+          {canEdit && draft !== state.defaultClaudeTemplate ? (
             <Button
               ref={resetRef}
               type="button"

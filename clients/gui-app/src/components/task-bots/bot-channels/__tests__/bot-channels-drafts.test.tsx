@@ -15,6 +15,7 @@ import {
   STAMP,
   binding,
   buttonNamed,
+  buttonOf,
   checkboxes,
   createServer,
   handleInput,
@@ -41,8 +42,68 @@ function saveResult(): string {
 }
 
 async function addChannelNamed(user: UserEvent, name: RegExp): Promise<void> {
-  await user.click(buttonNamed("Add channel"));
-  await user.click(await screen.findByRole("option", { name }));
+  if (screen.queryByRole("textbox", { name: "Handle" }) !== null) {
+    await user.keyboard("{Escape}");
+  }
+  const service = await openSlackService(user);
+  await user.click(
+    within(service).getByRole("button", { name: "Add channel" }),
+  );
+  const picker = await screen.findByRole("dialog", { name: "Add channel" });
+  await user.click(within(picker).getByRole("button", { name }));
+}
+
+async function openSlackService(user: UserEvent): Promise<HTMLElement> {
+  const open = screen.queryByRole("dialog", { name: "Slack" });
+  if (open !== null) return open;
+  const region = await sectionLoaded();
+  await user.click(within(region).getByRole("button", { name: "Slack" }));
+  return screen.findByRole("dialog", { name: "Slack" });
+}
+
+async function openSlackRule(
+  user: UserEvent,
+  channel: string,
+): Promise<HTMLElement> {
+  const openGroup = screen.queryByRole("group", {
+    name: `Starts on for #${channel}`,
+  });
+  if (openGroup !== null) return openGroup;
+  if (screen.queryByRole("group", { name: /Starts on for #/ }) !== null) {
+    await user.keyboard("{Escape}");
+  }
+  const service = await openSlackService(user);
+  await user.click(
+    await within(service).findByRole("button", {
+      name: new RegExp(`Starts on for #${channel}:`),
+    }),
+  );
+  return screen.findByRole("group", { name: `Starts on for #${channel}` });
+}
+
+async function slackRuleButtons(user: UserEvent): Promise<readonly string[]> {
+  if (screen.queryByRole("group", { name: /Starts on for #/ }) !== null) {
+    await user.keyboard("{Escape}");
+  }
+  const service = await openSlackService(user);
+  return within(service)
+    .queryAllByRole("button", { name: /Starts on for #/ })
+    .map((button) => button.getAttribute("aria-label") ?? "");
+}
+
+async function openHandleEditor(user: UserEvent): Promise<HTMLInputElement> {
+  const current = screen.queryByRole("textbox", { name: "Handle" });
+  if (current instanceof HTMLInputElement) return current;
+  if (screen.queryByRole("group", { name: /Starts on for #/ }) !== null) {
+    await user.keyboard("{Escape}");
+  }
+  const service = await openSlackService(user);
+  const shown = within(service).queryByRole("textbox", { name: "Handle" });
+  if (shown instanceof HTMLInputElement) return shown;
+  await user.click(
+    within(service).getByRole("button", { name: "Edit handle" }),
+  );
+  return screen.getByRole("textbox", { name: "Handle" });
 }
 
 async function chooseAudience(user: UserEvent, name: string): Promise<void> {
@@ -70,7 +131,7 @@ describe("a binding's stored triggers", () => {
     const user = userEvent.setup();
     mount(server, EDITABLE);
 
-    await screen.findByText("general");
+    await openSlackRule(user, "general");
     await user.click(nth(checkboxes("Mention"), 0));
     await user.click(buttonNamed("Save"));
 
@@ -100,7 +161,7 @@ describe("a binding's stored triggers", () => {
     const user = userEvent.setup();
     mount(server, EDITABLE);
 
-    await screen.findByText("general");
+    await openSlackRule(user, "general");
     const emoji = inputNamed("Emoji");
     expect(emoji.value).toBe("eyes");
     await user.clear(emoji);
@@ -133,18 +194,30 @@ describe("the bound-channel list's read", () => {
       bindings: [MENTION_ONLY],
       bindingsGate: gate.promise,
     });
+    const user = userEvent.setup();
     mount(server, EDITABLE);
 
     await sectionLoaded();
 
     expect(screen.getByText("list pending")).not.toBeNull();
-    expect(screen.getByRole("group", { name: "Channels" })).not.toBeNull();
-    expect(screen.queryByRole("button", { name: "Add channel" })).toBeNull();
-    expect(screen.queryAllByRole("checkbox")).toHaveLength(0);
+    expect(screen.getByRole("region", { name: "Channels" })).not.toBeNull();
+    const service = await openSlackService(user);
+    expect(
+      within(service).queryByRole("button", { name: "Add channel" }),
+    ).toBeNull();
+    expect(
+      within(service).queryByRole("button", { name: /Starts on for/ }),
+    ).toBeNull();
     expect(pendingFields()).toBe("");
     gate.resolve();
-    await screen.findByText("general");
-    expect(buttonNamed("Add channel").disabled).toBe(false);
+    await openSlackRule(user, "general");
+    expect(
+      buttonOf(
+        within(await openSlackService(user)).getByRole("button", {
+          name: "Add channel",
+        }),
+      ).disabled,
+    ).toBe(false);
   });
 
   it("says an outage under Channels and reads the rows again on Retry", async () => {
@@ -157,15 +230,16 @@ describe("the bound-channel list's read", () => {
     mount(server, EDITABLE);
 
     await screen.findByText("list outage");
-    const group = screen.getByRole("group", { name: "Channels" });
-    expect(within(group).getByText("Couldn't load Channels.")).not.toBeNull();
-    expect(screen.queryByRole("button", { name: "Add channel" })).toBeNull();
-    expect(screen.queryAllByRole("checkbox")).toHaveLength(0);
+    const service = await openSlackService(user);
+    expect(within(service).getByText("Couldn't load Channels.")).not.toBeNull();
+    expect(
+      within(service).queryByRole("button", { name: "Add channel" }),
+    ).toBeNull();
     expect(pendingFields()).toBe("");
     server.state.bindingsFailure = null;
-    await user.click(within(group).getByRole("button", { name: "Retry" }));
+    await user.click(within(service).getByRole("button", { name: "Retry" }));
 
-    await screen.findByText("general");
+    await openSlackRule(user, "general");
     expect(opsOf(server, "bindings.list")).toHaveLength(4);
     expect(screen.queryByText("Couldn't load Channels.")).toBeNull();
   });
@@ -183,13 +257,14 @@ describe("the bound-channel list's read", () => {
     const gate = Promise.withResolvers<void>();
     server.state.bindingsFailure = null;
     server.state.bindingsGate = gate.promise;
-    await user.click(buttonNamed("Retry"));
+    const service = await openSlackService(user);
+    await user.click(within(service).getByRole("button", { name: "Retry" }));
 
     await screen.findByText("list pending");
     expect(screen.queryByRole("button", { name: "Retry" })).toBeNull();
     expect(screen.queryByText("Couldn't load Channels.")).toBeNull();
     gate.resolve();
-    await screen.findByText("general");
+    await openSlackRule(user, "general");
     expect(screen.queryByRole("button", { name: "Retry" })).toBeNull();
   });
 
@@ -201,7 +276,7 @@ describe("the bound-channel list's read", () => {
     const user = userEvent.setup();
     const view = mount(server, EDITABLE);
 
-    await screen.findByText("general");
+    await openSlackRule(user, "general");
     server.state.bindingsFailure = { kind: "unavailable" };
     await act(async () => {
       await view.queryClient.invalidateQueries({
@@ -212,7 +287,8 @@ describe("the bound-channel list's read", () => {
     const gate = Promise.withResolvers<void>();
     server.state.bindingsFailure = null;
     server.state.bindingsGate = gate.promise;
-    await user.click(buttonNamed("Retry"));
+    const service = await openSlackService(user);
+    await user.click(within(service).getByRole("button", { name: "Retry" }));
 
     await waitFor(() => {
       expect(buttonNamed("Retry").disabled).toBe(true);
@@ -220,7 +296,7 @@ describe("the bound-channel list's read", () => {
     gate.resolve();
     await screen.findByText("list ready");
     expect(screen.queryByRole("button", { name: "Retry" })).toBeNull();
-    expect(screen.getByText("general")).not.toBeNull();
+    await openSlackRule(user, "general");
   });
 
   it.each([
@@ -239,8 +315,12 @@ describe("the bound-channel list's read", () => {
 
       await screen.findByText("list refused");
 
-      expect(screen.queryByRole("group", { name: "Channels" })).toBeNull();
-      expect(screen.queryByText("Couldn't load Channels.")).toBeNull();
+      const service = await openSlackService(user);
+      expect(
+        within(service).queryByRole("button", { name: /Starts on for/ }),
+      ).toBeNull();
+      expect(within(service).queryByText("Couldn't load Channels.")).toBeNull();
+      await openHandleEditor(user);
       await user.clear(handleInput());
       await user.type(handleInput(), "other-name");
       expect(pendingFields()).toBe("Handle");
@@ -252,7 +332,8 @@ describe("a draft belongs to its bot and viewer", () => {
   const enabled = { channels: [ENABLED_SLACK], bindings: [MENTION_ONLY] };
 
   async function draftEdits(user: UserEvent): Promise<void> {
-    await screen.findByText("general");
+    await openSlackRule(user, "general");
+    await openHandleEditor(user);
     await user.clear(handleInput());
     await user.type(handleInput(), "renamed");
     await addChannelNamed(user, /random/);
@@ -260,14 +341,16 @@ describe("a draft belongs to its bot and viewer", () => {
     expect(pendingFields()).toBe("Handle,Channels,Who can message");
   }
 
-  async function expectNoDraft(): Promise<void> {
-    await screen.findByText("general");
+  async function expectNoDraft(user: UserEvent): Promise<void> {
+    await openSlackRule(user, "general");
     await waitFor(() => {
       expect(
         screen.getByRole("combobox", { name: "Who can message" }).textContent,
       ).toContain("People with access to this bot");
     });
+    await openHandleEditor(user);
     expect(handleInput().value).toBe("triage-bot");
+    await openSlackRule(user, "general");
     expect(checkboxes("Mention")).toHaveLength(1);
     expect(pendingFields()).toBe("");
   }
@@ -288,10 +371,10 @@ describe("a draft belongs to its bot and viewer", () => {
       { ...EDITABLE, bot: { ...BOT, botChatId: "chat-2" } },
       server,
     );
-    await expectNoDraft();
+    await expectNoDraft(user);
     view.rerender(EDITABLE, server);
 
-    await expectNoDraft();
+    await expectNoDraft(user);
   });
 
   it("starts another signed-in account clean, and does not bring the first account's edits back", async () => {
@@ -301,26 +384,38 @@ describe("a draft belongs to its bot and viewer", () => {
     await draftEdits(user);
 
     signIn("user-2");
-    await expectNoDraft();
+    await expectNoDraft(user);
     signIn("user-1");
 
-    await expectNoDraft();
+    await expectNoDraft(user);
   });
 
   it("reads each client's answers apart, even for the same bot and account", async () => {
-    const first = createServer({ channels: [NOT_CONNECTED_SLACK] });
-    const second = createServer({ channels: [ENABLED_SLACK] });
+    const first = createServer({ channels: [DISABLED_SLACK] });
+    const second = createServer({
+      channels: [ENABLED_SLACK],
+      bindings: [MENTION_ONLY],
+    });
+    const user = userEvent.setup();
     const view = mount(first, EDITABLE);
 
-    await screen.findByText("Not connected");
+    await within(await openSlackService(user)).findByRole("button", {
+      name: "Add Slack",
+    });
+    await user.click(buttonNamed("Close Slack"));
     view.rerender(EDITABLE, second);
 
-    await screen.findByText("Connected");
+    await openSlackRule(user, "general");
     expect(opsOf(second, "channels.list")).toHaveLength(1);
-    expect(screen.queryByText("Not connected")).toBeNull();
+    expect(screen.queryByRole("button", { name: "Add Slack" })).toBeNull();
+    await user.click(buttonNamed("Close Slack"));
     view.rerender(EDITABLE, first);
-    await screen.findByText("Not connected");
-    expect(screen.queryByText("Connected")).toBeNull();
+    await within(await openSlackService(user)).findByRole("button", {
+      name: "Add Slack",
+    });
+    expect(
+      screen.queryByRole("group", { name: "Starts on for #general" }),
+    ).toBeNull();
   });
 });
 
@@ -334,20 +429,23 @@ describe("a taken handle", () => {
     mount(server, EDITABLE);
 
     await sectionLoaded();
+    await openHandleEditor(user);
     await user.clear(handleInput());
     await user.type(handleInput(), "taken-name");
     await user.click(buttonNamed("Save"));
 
-    await screen.findByText("That handle is taken in Slack.");
+    await waitFor(() => expect(saveResult()).toBe("Handle:false"));
     expect(saveResult()).toBe("Handle:false");
+    await openHandleEditor(user);
     expect(handleInput().value).toBe("taken-name");
     expect(handleInput().getAttribute("aria-invalid")).toBe("true");
     await user.type(handleInput(), "2");
+    expect(document.activeElement).toBe(handleInput());
     expect(screen.queryByText("That handle is taken in Slack.")).toBeNull();
     expect(handleInput().value).toBe("taken-name2");
   });
 
-  it("replaces a stored refusal with validation on edit, then offers Connect for a valid handle", async () => {
+  it("replaces a stored refusal with validation on edit, then stages Add Slack for a valid handle", async () => {
     const server = createServer({
       channels: [{ ...DISABLED_SLACK, refusal: "handle_taken" }],
     });
@@ -355,29 +453,120 @@ describe("a taken handle", () => {
     mount(server, EDITABLE);
 
     await sectionLoaded();
+    await openHandleEditor(user);
 
     expect(screen.getByText("That handle is taken in Slack.")).not.toBeNull();
     expect(handleInput().value).toBe("triage-bot");
     await user.type(handleInput(), "2");
     expect(screen.queryByText("That handle is taken in Slack.")).toBeNull();
 
+    await openHandleEditor(user);
     await user.clear(handleInput());
     await user.type(handleInput(), "has space");
+    expect(document.activeElement).toBe(handleInput());
+    expect(handleInput().value).toBe("has space");
     const hint = screen.getByText(/^Start with a letter or number/);
     expect(handleInput().getAttribute("aria-describedby")).toBe(hint.id);
     expect(handleInput().getAttribute("aria-invalid")).toBe("true");
-    expect(buttonNamed("Connect Slack").disabled).toBe(true);
+    expect(buttonNamed("Add Slack").disabled).toBe(false);
 
+    await openHandleEditor(user);
     await user.clear(handleInput());
     await user.type(handleInput(), "clean-handle");
 
+    expect(document.activeElement).toBe(handleInput());
+    expect(handleInput().value).toBe("clean-handle");
     expect(handleInput().getAttribute("aria-invalid")).toBe("false");
-    expect(buttonNamed("Connect Slack").disabled).toBe(false);
-    expect(
-      screen.getByText("Select Connect to use this handle now."),
-    ).not.toBeNull();
+    expect(buttonNamed("Add Slack").disabled).toBe(false);
     expect(pendingFields()).toBe("");
+    await user.click(buttonNamed("Add Slack"));
+    expect(pendingFields()).toBe("Channels");
     expect(opsOf(server, "channels.update")).toHaveLength(0);
+  });
+
+  it("keeps an invalid handle draft editable when its Slack submenu is reopened", async () => {
+    const server = createServer({
+      channels: [{ ...DISABLED_SLACK, refusal: "handle_taken" }],
+    });
+    const user = userEvent.setup();
+    mount(server, EDITABLE);
+    await sectionLoaded();
+    await user.click(buttonNamed("Slack"));
+    await screen.findByRole("dialog", { name: "Slack" });
+    await openHandleEditor(user);
+    await user.clear(handleInput());
+    await user.type(handleInput(), "not valid");
+    expect(document.activeElement).toBe(handleInput());
+    expect(handleInput().getAttribute("aria-invalid")).toBe("true");
+
+    await user.click(buttonNamed("Close Slack"));
+    expect(screen.queryByRole("dialog", { name: "Slack" })).toBeNull();
+    await user.click(buttonNamed("Slack"));
+    await screen.findByRole("dialog", { name: "Slack" });
+
+    expect(handleInput().value).toBe("not valid");
+    expect(handleInput().getAttribute("aria-invalid")).toBe("true");
+    await user.type(handleInput(), "-fixed");
+    expect(document.activeElement).toBe(handleInput());
+    expect(handleInput().value).toBe("not valid-fixed");
+  });
+});
+
+describe("a channel submenu whose service disappears", () => {
+  it("retires a Slack submenu on disconnect and does not reopen when Slack returns", async () => {
+    const server = createServer({ channels: [ENABLED_SLACK] });
+    const user = userEvent.setup();
+    const view = mount(server, EDITABLE);
+    await sectionLoaded();
+    await user.click(buttonNamed("Slack"));
+    await screen.findByRole("dialog", { name: "Slack" });
+    await user.click(buttonNamed("Edit handle"));
+    await openHandleEditor(user);
+    await user.clear(handleInput());
+    await user.type(handleInput(), "invalid handle");
+
+    server.state.channels = [NOT_CONNECTED_SLACK];
+    await refetch(view.queryClient, "channels");
+    await screen.findByText("channels loaded");
+    await waitFor(() =>
+      expect(screen.queryByRole("dialog", { name: "Slack" })).toBeNull(),
+    );
+
+    server.state.channels = [DISABLED_SLACK];
+    await refetch(view.queryClient, "channels");
+    await screen.findByText("channels loaded");
+    expect(screen.queryByRole("dialog", { name: "Slack" })).toBeNull();
+    expect(screen.getByText(/Connection changed/)).not.toBeNull();
+    expect(buttonNamed("Discard unavailable edits").disabled).toBe(false);
+  });
+
+  it("retires a Slack submenu on a failed channels read, keeps edits, and stays closed after Retry", async () => {
+    const server = createServer({ channels: [ENABLED_SLACK] });
+    const user = userEvent.setup();
+    const view = mount(server, EDITABLE);
+    await sectionLoaded();
+    await user.click(buttonNamed("Slack"));
+    await screen.findByRole("dialog", { name: "Slack" });
+    await user.click(buttonNamed("Edit handle"));
+    await openHandleEditor(user);
+    await user.clear(handleInput());
+    await user.type(handleInput(), "invalid handle");
+
+    server.state.channelsFailure = { kind: "unavailable" };
+    await refetch(view.queryClient, "channels");
+    await screen.findByText("channels failed");
+    await waitFor(() =>
+      expect(screen.queryByRole("dialog", { name: "Slack" })).toBeNull(),
+    );
+
+    server.state.channelsFailure = null;
+    await user.click(buttonNamed("Retry"));
+    await screen.findByText("channels loaded");
+    expect(screen.queryByRole("dialog", { name: "Slack" })).toBeNull();
+    await user.click(buttonNamed("Slack"));
+    await screen.findByRole("dialog", { name: "Slack" });
+    expect(handleInput().value).toBe("invalid handle");
+    expect(handleInput().getAttribute("aria-invalid")).toBe("true");
   });
 });
 
@@ -391,9 +580,10 @@ describe("a write that lost to a newer one", () => {
     const user = userEvent.setup();
     mount(server, EDITABLE);
 
-    await screen.findByText("general");
+    await openSlackRule(user, "general");
     await user.click(nth(checkboxes("Every message"), 0));
-    await user.click(nth(checkboxes("Mention"), 1));
+    await openSlackRule(user, "C9");
+    await user.click(nth(checkboxes("Mention"), 0));
     expect(pendingFields()).toBe("Channels");
     server.state.bindings = [
       {
@@ -411,6 +601,7 @@ describe("a write that lost to a newer one", () => {
     await waitFor(() => {
       expect(saveResult()).toBe("Channels:false");
     });
+    await openSlackRule(user, "general");
     await waitFor(() => {
       expect(isChecked(nth(checkboxes("Emoji"), 0))).toBe(true);
     });
@@ -501,9 +692,11 @@ describe("Save order", () => {
     const user = userEvent.setup();
     mount(server, EDITABLE);
 
-    await screen.findByText("general");
-    await user.click(nth(screen.getAllByRole("button", { name: "Remove" }), 0));
-    await addChannelNamed(user, /general/);
+    await openSlackRule(user, "general");
+    await user.click(
+      await screen.findByRole("button", { name: "Remove #general" }),
+    );
+    await addChannelNamed(user, /random/);
     expect(pendingFields()).toBe("Channels");
     await user.click(buttonNamed("Save"));
     await waitFor(() => {
@@ -544,7 +737,7 @@ describe("an edit held while its read is down", () => {
     const user = userEvent.setup();
     const view = mount(server, EDITABLE);
 
-    await screen.findByText("general");
+    await openSlackRule(user, "general");
     await user.click(nth(checkboxes("Every message"), 0));
     expect(buttonNamed("Save").disabled).toBe(false);
     server.state.bindingsFailure = { kind: "unavailable" };
@@ -554,13 +747,13 @@ describe("an edit held while its read is down", () => {
     expect(buttonNamed("Save").disabled).toBe(true);
     server.state.bindingsFailure = null;
     await user.click(
-      within(screen.getByRole("group", { name: "Channels" })).getByRole(
-        "button",
-        { name: "Retry" },
-      ),
+      within(await openSlackService(user)).getByRole("button", {
+        name: "Retry",
+      }),
     );
 
     await screen.findByText("list ready");
+    await openSlackRule(user, "general");
     expect(isChecked(nth(checkboxes("Every message"), 0))).toBe(true);
     expect(pendingFields()).toBe("Channels");
     expect(buttonNamed("Save").disabled).toBe(false);
@@ -588,7 +781,7 @@ describe("an edit held while its read is down", () => {
     const user = userEvent.setup();
     const view = mount(server, EDITABLE);
 
-    await screen.findByText("general");
+    await openSlackRule(user, "general");
     await user.click(nth(checkboxes("Every message"), 0));
     const gate = Promise.withResolvers<void>();
     server.state.bindingsGate = gate.promise;
@@ -603,6 +796,7 @@ describe("an edit held while its read is down", () => {
     gate.resolve();
 
     await screen.findByText("list ready");
+    await openSlackRule(user, "general");
     expect(isChecked(nth(checkboxes("Every message"), 0))).toBe(true);
     expect(pendingFields()).toBe("Channels");
     expect(buttonNamed("Save").disabled).toBe(false);
@@ -614,6 +808,7 @@ describe("an edit held while its read is down", () => {
     const view = mount(server, EDITABLE);
 
     await sectionLoaded();
+    await openHandleEditor(user);
     await user.clear(handleInput());
     await user.type(handleInput(), "night-watch");
     expect(pendingFields()).toBe("Handle");
@@ -626,6 +821,7 @@ describe("an edit held while its read is down", () => {
     await user.click(buttonNamed("Retry"));
 
     await screen.findByText("channels loaded");
+    await openHandleEditor(user);
     expect(handleInput().value).toBe("night-watch");
     expect(buttonNamed("Save").disabled).toBe(false);
     await user.click(buttonNamed("Save"));
@@ -692,6 +888,7 @@ describe("an edit held while its read is down", () => {
     mount(server, EDITABLE);
 
     await screen.findByText("list outage");
+    await openHandleEditor(user);
     await user.clear(handleInput());
     await user.type(handleInput(), "night-watch");
 
@@ -709,12 +906,9 @@ describe("a channels read in error", () => {
     const user = userEvent.setup();
     const view = mount(server, EDITABLE);
 
-    await screen.findByText("general");
+    await openSlackRule(user, "general");
     await user.click(nth(checkboxes("Every message"), 0));
     expect(pendingFields()).toBe("Channels");
-    expect(
-      screen.getByText("Select Save to apply your changes to Channels."),
-    ).not.toBeNull();
     server.state.channelsFailure = { kind: "forbidden" };
     await refetch(view.queryClient, "channels");
 
@@ -725,6 +919,7 @@ describe("a channels read in error", () => {
     await refetch(view.queryClient, "channels");
 
     await screen.findByText("channels loaded");
+    await openSlackRule(user, "general");
     expect(isChecked(nth(checkboxes("Every message"), 0))).toBe(true);
     expect(pendingFields()).toBe("Channels");
     expect(buttonNamed("Save").disabled).toBe(false);
@@ -755,9 +950,10 @@ describe("a Save and the sign-in it was made under", () => {
     const user = userEvent.setup();
     mount(server, EDITABLE);
 
-    await screen.findByText("C9");
-    await user.click(nth(screen.getAllByRole("button", { name: "Remove" }), 0));
-    await user.click(nth(checkboxes("Mention"), 0));
+    await openSlackRule(user, "C9");
+    await user.click(await screen.findByRole("button", { name: "Remove #C9" }));
+    await openSlackRule(user, "general");
+    await user.click(nth(checkboxes("Every message"), 0));
     expect(pendingFields()).toBe("Channels");
     await user.click(buttonNamed("Save"));
     await waitFor(() => {
@@ -781,7 +977,7 @@ describe("a Save and the sign-in it was made under", () => {
     const user = userEvent.setup();
     mount(server, EDITABLE);
 
-    await screen.findByText("general");
+    await openSlackRule(user, "general");
     await user.click(nth(checkboxes("Every message"), 0));
     expect(pendingFields()).toBe("Channels");
     act(() => {
@@ -789,7 +985,7 @@ describe("a Save and the sign-in it was made under", () => {
     });
     signIn("user-1");
 
-    await screen.findByText("general");
+    await openSlackRule(user, "general");
     expect(pendingFields()).toBe("");
     expect(isChecked(nth(checkboxes("Every message"), 0))).toBe(false);
     const sentBefore = server.requests.length;
@@ -806,12 +1002,12 @@ describe("a Save and the sign-in it was made under", () => {
     const user = userEvent.setup();
     const view = mount(server, EDITABLE);
 
-    await screen.findByText("general");
+    await openSlackRule(user, "general");
     await user.click(nth(checkboxes("Every message"), 0));
     expect(pendingFields()).toBe("Channels");
     view.rerender(EDITABLE, { ...server, client: server.newClient() });
 
-    await screen.findByText("general");
+    await openSlackRule(user, "general");
     expect(pendingFields()).toBe("");
     expect(isChecked(nth(checkboxes("Every message"), 0))).toBe(false);
   });
@@ -827,7 +1023,7 @@ describe("what a lost write leaves held", () => {
     const user = userEvent.setup();
     mount(server, EDITABLE);
 
-    await screen.findByText("general");
+    await openSlackRule(user, "general");
     await user.click(nth(checkboxes("Mention"), 0));
     await user.click(nth(checkboxes("Mention"), 0));
     expect(pendingFields()).toBe("");
@@ -845,6 +1041,7 @@ describe("what a lost write leaves held", () => {
     await waitFor(() => {
       expect(saveResult()).toBe("Channels:false");
     });
+    await openSlackRule(user, "general");
     await waitFor(() => {
       expect(isChecked(nth(checkboxes("Mention"), 0))).toBe(false);
     });
@@ -880,8 +1077,8 @@ describe("what a lost write leaves held", () => {
     const user = userEvent.setup();
     const view = mount(server, EDITABLE);
 
-    await screen.findByText("general");
     await addChannelNamed(user, /random/);
+    await openSlackRule(user, "general");
     await user.click(nth(checkboxes("Every message"), 0));
     expect(pendingFields()).toBe("Channels");
     await user.click(buttonNamed("Save"));
@@ -890,18 +1087,17 @@ describe("what a lost write leaves held", () => {
       expect(saveResult()).toBe("Channels:false");
     });
     expect(opsOf(server, "bindings.create")).toHaveLength(1);
-    await waitFor(() => {
-      expect(checkboxes("Mention")).toHaveLength(2);
+    await waitFor(async () => {
+      expect(await slackRuleButtons(user)).toHaveLength(2);
     });
-    expect(screen.getByText("random")).not.toBeNull();
     expect(pendingFields()).toBe("Channels");
     server.state.bindings = server.state.bindings.filter(
       (row) => row.scopeKey !== "channel:C2",
     );
     await refetch(view.queryClient, "bindings");
 
-    await waitFor(() => {
-      expect(checkboxes("Mention")).toHaveLength(1);
+    await waitFor(async () => {
+      expect(await slackRuleButtons(user)).toHaveLength(1);
     });
     const sentBefore = server.requests.length;
     server.state.bindingUpdateFailure = null;
@@ -935,7 +1131,7 @@ describe("what a lost write leaves held", () => {
     const user = userEvent.setup();
     const view = mount(server, EDITABLE);
 
-    await screen.findByText("general");
+    await openSlackRule(user, "general");
     await user.click(nth(checkboxes("Every message"), 0));
     await chooseAudience(user, "Everyone in the environment");
     expect(pendingFields()).toBe("Channels,Who can message");
@@ -973,7 +1169,7 @@ describe("an answer from a session that has moved on", () => {
     const user = userEvent.setup();
     const view = mount(server, EDITABLE);
 
-    await screen.findByText("general");
+    await openSlackRule(user, "general");
     await user.click(nth(checkboxes("Every message"), 0));
     expect(pendingFields()).toBe("Channels");
     server.state.bindingsGate = gate.promise;
@@ -994,7 +1190,7 @@ describe("an answer from a session that has moved on", () => {
     await screen.findByText("list pending");
     gate.resolve();
 
-    await screen.findByText("C9");
+    await openSlackRule(user, "C9");
     await waitFor(() => {
       expect(view.queryClient.isFetching()).toBe(0);
     });
@@ -1012,7 +1208,13 @@ describe("an answer from a session that has moved on", () => {
     const view = mount(server, EDITABLE);
 
     await sectionLoaded();
-    await user.click(buttonNamed("Connect Slack"));
+    await user.click(
+      within(await openSlackService(user)).getByRole("button", {
+        name: "Add Slack",
+      }),
+    );
+    await user.click(buttonNamed("Close Slack"));
+    await user.click(buttonNamed("Save"));
     await waitFor(() => {
       expect(opsOf(server, "channels.update")).toHaveLength(1);
     });
@@ -1021,7 +1223,7 @@ describe("an answer from a session that has moved on", () => {
     });
     server.state.channels = [NOT_CONNECTED_SLACK];
     signIn("user-1");
-    await screen.findByText("Not connected");
+    await screen.findByText("channels loaded");
     gate.resolve();
 
     await waitFor(() => {
@@ -1030,7 +1232,6 @@ describe("an answer from a session that has moved on", () => {
     expect(server.state.channels).toMatchObject([
       { state: "connected", enabled: true },
     ]);
-    expect(screen.getByText("Not connected")).not.toBeNull();
     expect(screen.queryByText("Connected")).toBeNull();
   });
 });
@@ -1039,6 +1240,7 @@ describe("an answer from a session that has moved on", () => {
 function expectNoControlOn(): void {
   for (const name of [
     "Connect Slack",
+    "Add Slack",
     "Disconnect Slack",
     "Add channel",
     "Remove",
@@ -1064,7 +1266,7 @@ describe("a client ahead of the signed-in account", () => {
     const user = userEvent.setup();
     const view = mount(server, EDITABLE);
 
-    await screen.findByText("general");
+    await openSlackRule(user, "general");
     await user.click(nth(checkboxes("Every message"), 0));
     expect(pendingFields()).toBe("Channels");
     const sentBefore = server.requests.length;
@@ -1079,10 +1281,17 @@ describe("a client ahead of the signed-in account", () => {
 
   it("keeps Connect off", async () => {
     const server = createServer({ channels: [DISABLED_SLACK] });
+    const user = userEvent.setup();
     const view = mount(server, EDITABLE);
 
     await sectionLoaded();
-    expect(buttonNamed("Connect Slack").disabled).toBe(false);
+    expect(
+      buttonOf(
+        within(await openSlackService(user)).getByRole("button", {
+          name: "Add Slack",
+        }),
+      ).disabled,
+    ).toBe(false);
     const sentBefore = server.requests.length;
     server.moveClientIdentity("user-2");
     view.rerender(EDITABLE, server);
@@ -1161,7 +1370,7 @@ describe("a sign-in that moves without the store showing it", () => {
     const user = userEvent.setup();
     mount(server, EDITABLE);
 
-    await screen.findByText("general");
+    await openSlackRule(user, "general");
     await user.click(nth(checkboxes("Every message"), 0));
     expect(pendingFields()).toBe("Channels");
     const channelsBefore = opsOf(server, "channels.list").length;
@@ -1177,7 +1386,7 @@ describe("a sign-in that moves without the store showing it", () => {
     await waitFor(() => {
       expect(opsOf(server, "bindings.list")).toHaveLength(bindingsBefore + 1);
     });
-    await screen.findByText("general");
+    await openSlackRule(user, "general");
     expect(pendingFields()).toBe("");
     expect(isChecked(nth(checkboxes("Every message"), 0))).toBe(false);
   });
@@ -1192,28 +1401,38 @@ describe("the install a channel setting belongs to", () => {
     const user = userEvent.setup();
     const view = mount(server, EDITABLE);
 
-    await screen.findByText("general");
+    await openSlackRule(user, "general");
     await user.click(nth(checkboxes("Every message"), 0));
     expect(pendingFields()).toBe("Channels");
     const sentBefore = server.requests.length;
     server.state.channels = [NOT_CONNECTED_SLACK];
     await refetch(view.queryClient, "channels");
     await refetch(view.queryClient, "bindings");
-
-    await screen.findByText("Not connected");
-    expect(buttonNamed("Open Connectors to set up Slack")).not.toBeNull();
-    expect(screen.queryAllByRole("checkbox")).toHaveLength(0);
-    expect(screen.queryByRole("button", { name: "Add channel" })).toBeNull();
-    expect(screen.queryByText("general")).toBeNull();
+    await screen.findByText("channels loaded");
+    expect(screen.getByText(/Connection changed/)).not.toBeNull();
+    const writesBeforeDiscard = writeRequests(server, sentBefore);
+    expect(writesBeforeDiscard).toEqual([]);
+    expect(buttonNamed("Save").disabled).toBe(true);
     server.state.channels = [ENABLED_SLACK];
     await refetch(view.queryClient, "channels");
     await refetch(view.queryClient, "bindings");
 
-    await screen.findByText("general");
-    expect(isChecked(nth(checkboxes("Every message"), 0))).toBe(true);
-    expect(pendingFields()).toBe("Channels");
+    expect(buttonNamed("Save").disabled).toBe(true);
+    expect(writeRequests(server, sentBefore)).toEqual([]);
+    await user.click(buttonNamed("Discard unavailable edits"));
+
+    await openSlackRule(user, "general");
+    expect(isChecked(nth(checkboxes("Every message"), 0))).toBe(false);
+    expect(pendingFields()).toBe("");
     expect(writeRequests(server, sentBefore)).toEqual([]);
     expect(server.state.bindings).toEqual([MENTION_ONLY]);
+    const sentBeforeReselection = server.requests.length;
+    await user.click(nth(checkboxes("Every message"), 0));
+    await user.click(buttonNamed("Save"));
+    await waitFor(() => {
+      expect(opsOf(server, "bindings.update")).toHaveLength(1);
+    });
+    expect(writeRequests(server, sentBeforeReselection)).toHaveLength(1);
   });
 
   it("reads a different install like one never configured, never removes the old settings, and creates under the new install", async () => {
@@ -1224,7 +1443,7 @@ describe("the install a channel setting belongs to", () => {
     const user = userEvent.setup();
     const view = mount(server, EDITABLE);
 
-    await screen.findByText("general");
+    await openSlackRule(user, "general");
     await user.click(nth(checkboxes("Every message"), 0));
     expect(pendingFields()).toBe("Channels");
     const sentBefore = server.requests.length;
@@ -1237,7 +1456,9 @@ describe("the install a channel setting belongs to", () => {
       expect(screen.queryByText("general")).toBeNull();
     });
     expect(screen.queryAllByRole("checkbox")).toHaveLength(0);
-    expect(pendingFields()).toBe("");
+    expect(screen.getByText(/Connection changed/)).not.toBeNull();
+    expect(buttonNamed("Save").disabled).toBe(true);
+    expect(writeRequests(server, sentBefore)).toEqual([]);
     await waitFor(() => {
       expect(
         server.requests.some(
@@ -1246,6 +1467,8 @@ describe("the install a channel setting belongs to", () => {
         ),
       ).toBe(true);
     });
+    expect(buttonNamed("Save").disabled).toBe(true);
+    await user.click(buttonNamed("Discard unavailable edits"));
     await user.click(buttonNamed("Save"));
     expect(writeRequests(server, sentBefore)).toEqual([]);
 

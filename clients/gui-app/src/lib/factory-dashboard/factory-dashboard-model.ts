@@ -14,8 +14,8 @@ import {
   type FactoryWorkLabel,
   type HostFactoryMetricsResponse,
 } from "@traycer/protocol/host/factory-dashboard";
+import type { DashboardWidgetConfig } from "@/lib/factory-dashboard/factory-dashboard-layout";
 import { ownValue } from "@/lib/own-value";
-import type { UsageMetric } from "@/lib/usage-analytics/usage-chart-data";
 
 export type FactoryMetricsOkResult = Extract<
   FactoryMetricResult,
@@ -24,10 +24,6 @@ export type FactoryMetricsOkResult = Extract<
 export type FactoryWorkWidget = Extract<
   FactoryWidget,
   { readonly source: "work" }
->;
-export type FactoryUsageWidget = Extract<
-  FactoryWidget,
-  { readonly source: "usage" }
 >;
 export type FactoryItemsWidget = Extract<
   FactoryWidget,
@@ -437,11 +433,10 @@ const TRAFFIC_MESSAGE_TITLES: Readonly<Record<FactoryTraffic, string>> = {
 
 /** A widget's own title, else one named for what it counts. */
 export function factoryWidgetTitle(
-  widget: FactoryWidget,
+  widget: DashboardWidgetConfig,
   traffic: FactoryTraffic,
 ): string {
   if (widget.title !== null) return widget.title;
-  if (widget.source === "usage") return "Daily usage";
   if (widget.source === "items") return "Recent work";
   if (widget.source === "custom") return widget.query.name;
   const { metric } = widget.query;
@@ -505,16 +500,4 @@ export function freshnessNote(freshness: {
   if (!freshness.lagging) return null;
   if (freshness.ingestedThroughAt === null) return "Counts are catching up.";
   return `Counts are catching up. Current to ${CLOCK_FORMAT.format(freshness.ingestedThroughAt)}.`;
-}
-
-/** The usage chart metric a usage widget asks for. */
-export function usageMetricOfWidget(widget: FactoryUsageWidget): UsageMetric {
-  switch (widget.query.metric) {
-    case "usage.cost":
-      return "cost";
-    case "usage.tokens":
-      return "tokens";
-    case "usage.turns":
-      return "turns";
-  }
 }

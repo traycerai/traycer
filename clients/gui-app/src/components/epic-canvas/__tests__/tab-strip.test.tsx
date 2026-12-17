@@ -746,6 +746,7 @@ describe("<TabStrip />", () => {
             originHostId: node.hostId,
             title,
             pendingMove: false,
+            runSettingsSummary: null,
           },
         ],
         null,

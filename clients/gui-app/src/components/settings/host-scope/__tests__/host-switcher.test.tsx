@@ -244,6 +244,10 @@ function offlineComputer(
   });
 }
 
+vi.mock("@/hooks/host/use-refresh-host-directory-on-open", () => ({
+  useRefreshHostDirectoryOnOpen: () => undefined,
+}));
+
 describe("<HostSwitcher /> Browse filters", () => {
   it("keeps offline computers in a flat list and filters them without reopening groups", () => {
     const selectedOffline = offlineComputer(
@@ -1046,6 +1050,7 @@ describe("<HostSwitcher /> a host nobody named", () => {
       localHostSettingUp: false,
       localHostTerminalRunNote: null,
       sandboxes: null,
+      sandboxListFailed: false,
       nowMs: 0,
     });
     const view = render(

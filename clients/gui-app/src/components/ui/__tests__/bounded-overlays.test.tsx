@@ -183,6 +183,10 @@ vi.mock("@/components/settings/host-scope/host-option-row", () => ({
   ),
 }));
 
+vi.mock("@/components/settings/host-scope/host-refresh-buttons", () => ({
+  HostPickerRefreshControl: () => null,
+}));
+
 vi.mock("@/lib/host", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@/lib/host")>()),
   useHostClient: () => requireTeamHostClient(),

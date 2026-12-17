@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { z } from "zod";
+import { hostRpcRegistry } from "@traycer/protocol/host/registry";
 import {
   defineRpcContract,
   defineUpgradePath,
@@ -214,6 +215,66 @@ function makeCoordinator(): HostRequestCoordinator<typeof registry> {
 }
 
 describe("HostRequestCoordinator", () => {
+  it.each([false, true])(
+    "preserves providers.list scheduling with forced auth refresh %s",
+    async (forceAuthRefresh) => {
+      const coordinator = new HostRequestCoordinator({
+        registry: hostRpcRegistry,
+        schedulingPolicy: {
+          modeFor: () => (forceAuthRefresh ? "fifo" : "latest"),
+          joinResponseTimeoutMs: () => null,
+        },
+      });
+      const requestAuthority = authority("host-a", "user-a");
+      const authorityDomain = domain("same");
+      const started: string[] = [];
+
+      const send = (id: string) => {
+        const reached = Promise.withResolvers<void>();
+        const answer =
+          Promise.withResolvers<
+            ResponseOfMethod<typeof hostRpcRegistry, "providers.list">
+          >();
+        const result = coordinator.request({
+          hostId: "host-a",
+          userId: "user-a",
+          method: "providers.list",
+          params: { native: null, forceAuthRefresh },
+          copyReadRetryId: forceAuthRefresh ? id : undefined,
+          authority: requestAuthority,
+          authorityDomain,
+          signal: undefined,
+          execute: () => {
+            started.push(id);
+            reached.resolve();
+            return answer.promise;
+          },
+        });
+        return { result, reached: reached.promise, answer };
+      };
+
+      const first = send("first");
+      const second = send("second");
+      const third = send("third");
+      expect(started).toEqual(["first"]);
+      first.answer.resolve({ providers: [], native: null });
+      await second.reached;
+      expect(started).toEqual(["first", "second"]);
+      const secondAnswer = { providers: [], native: null };
+      second.answer.resolve(secondAnswer);
+      if (forceAuthRefresh) {
+        await third.reached;
+        third.answer.resolve({ providers: [], native: null });
+        expect(started).toEqual(["first", "second", "third"]);
+      } else {
+        expect(await third.result).toBe(secondAnswer);
+        expect(started).toEqual(["first", "second"]);
+      }
+      await Promise.all([first.result, second.result, third.result]);
+      coordinator.dispose();
+    },
+  );
+
   it("isolates latest reads selected with different caller contracts", async () => {
     const coordinator = makeCoordinator();
     const legacy = deferred<{ value: string; detail?: string }>();

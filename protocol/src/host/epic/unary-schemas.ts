@@ -3685,12 +3685,15 @@ export const createChatRequestSchemaV15 = lazySchema(() =>
 export type CreateChatRequestV15 = z.infer<typeof createChatRequestSchemaV15>;
 
 /**
- * Opens the new chat as one thread of a bot chat in the same task. The thread
- * starts with no transcript: `anchorMessageId` is the content-block id of the
- * bot message it was branched from, at most 128 characters (null for a fresh
- * thread), and `anchorAt` is that message's time. The host refuses, before
- * creating anything, a `botChatId` that is not a bot of this task and an
- * `anchorMessageId` longer than 128 characters.
+ * Opens the new chat as one thread of a bot chat in the same task.
+ * `anchorMessageId` is the content-block id of the bot message it was branched
+ * from, at most 128 characters (null for a fresh thread), and `anchorAt` is
+ * that message's time. A thread with no `forkSource` starts with no
+ * transcript; one with a `forkSource` is a fork of the bot or of another
+ * thread of that bot, with its transcript and provider session. The host
+ * refuses, before creating anything, a `botChatId` that is not a bot of this
+ * task, an `anchorMessageId` longer than 128 characters, and a `forkSource`
+ * that is neither the bot nor one of its threads.
  */
 export const createChatThreadSchema = lazySchema(() =>
   z.object({

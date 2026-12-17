@@ -34,8 +34,8 @@ import { SandboxBridgeHost } from "@/lib/sandbox/bridge-host";
 import type { CanvasLayoutNode } from "@/lib/sandbox/canvas-layout-bridge";
 import { RunnerHostProvider } from "@/providers/runner-host-provider";
 import { useAuthStore } from "@/stores/auth/auth-store";
-import type { EpicStreamClientFactory } from "@/stores/epics/open-epic/store";
 import { openStoreForTest } from "@/stores/epics/open-epic/test-support/open-store-for-test";
+import { silentLaneFactories } from "@/stores/epics/open-epic/test-support/lane-session-fixture";
 import "@/index.css";
 
 /**
@@ -309,21 +309,10 @@ useAuthStore
     { userId: "user-1", username: "U" },
     [],
   );
-const noopEpicStreamClientFactory: EpicStreamClientFactory = () => ({
-  applyUpdate: () => undefined,
-  awareness: () => undefined,
-  applyArtifactRoomUpdate: () => undefined,
-  artifactRoomAwareness: () => undefined,
-  retryMigration: () => undefined,
-  close: () => undefined,
-});
 const epicHandle = openStoreForTest({
   epicId: EPIC_ID,
   userId: "user-1",
-  factories: {
-    streamClientFactory: noopEpicStreamClientFactory,
-    laneSelection: null,
-  },
+  factories: silentLaneFactories(),
   writeCommand: null,
 });
 epicHandle.store.setState({ durabilityStatus: null });

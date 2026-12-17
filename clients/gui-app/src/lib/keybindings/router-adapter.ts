@@ -110,6 +110,7 @@ export function routerAdapterFor(
         intent.kind !== "open-phase-migration" &&
         intent.kind !== "new-draft" &&
         intent.kind !== "complete-epic-migration" &&
+        intent.kind !== "promote-settings" &&
         routeIntentViaModalBridge(intent, api)
       ) {
         return;

@@ -22,7 +22,10 @@ describe("thread composer draft", () => {
     const app = await boot("held");
     app.putRows([(hostId) => chatRow(BOT_ID, {}, hostId)]);
     const start = await import("@/lib/bots-in-tasks/start-thread");
-    start.createBotThreadWithDraft(TASK_ID, BOT_ID, anchor, quote);
+    start.createBotThreadWithDraft(TASK_ID, BOT_ID, anchor, {
+      draft: quote,
+      fork: null,
+    });
     await settle();
     expect(app.createChatRequests).toHaveLength(1);
     const chatId = app.createChatRequests[0].chatId;
@@ -46,7 +49,10 @@ describe("thread composer draft", () => {
     const start = await import("@/lib/bots-in-tasks/start-thread");
     const { readComposerDraftSnapshot, useComposerDraftStore } =
       await import("@/stores/composer/composer-draft-store");
-    start.createBotThreadWithDraft(TASK_ID, BOT_ID, anchor, quote);
+    start.createBotThreadWithDraft(TASK_ID, BOT_ID, anchor, {
+      draft: quote,
+      fork: null,
+    });
     await settle();
     const chatId = app.createChatRequests[0].chatId;
     const draftAddress = address(chatId);
@@ -65,7 +71,10 @@ describe("thread composer draft", () => {
         ),
     ]);
     await settle();
-    start.createBotThreadWithDraft(TASK_ID, BOT_ID, anchor, quote);
+    start.createBotThreadWithDraft(TASK_ID, BOT_ID, anchor, {
+      draft: quote,
+      fork: null,
+    });
     await settle();
     expect(app.createChatRequests).toHaveLength(1);
     expect(app.chatTabIds()).toEqual([chatId]);
@@ -95,7 +104,10 @@ describe("thread composer draft", () => {
     const app = await boot("store-not-ready");
     app.putRows([(hostId) => chatRow(BOT_ID, {}, hostId)]);
     const start = await import("@/lib/bots-in-tasks/start-thread");
-    start.createBotThreadWithDraft(TASK_ID, BOT_ID, anchor, quote);
+    start.createBotThreadWithDraft(TASK_ID, BOT_ID, anchor, {
+      draft: quote,
+      fork: null,
+    });
     await settle();
     const chatId = app.createChatRequests[0].chatId;
     const { readComposerDraftSnapshot } =
@@ -109,7 +121,10 @@ describe("thread composer draft", () => {
     const app = await boot("transport-error");
     app.putRows([(hostId) => chatRow(BOT_ID, {}, hostId)]);
     const start = await import("@/lib/bots-in-tasks/start-thread");
-    start.createBotThreadWithDraft(TASK_ID, BOT_ID, anchor, quote);
+    start.createBotThreadWithDraft(TASK_ID, BOT_ID, anchor, {
+      draft: quote,
+      fork: null,
+    });
     await settle();
     const chatId = app.createChatRequests[0].chatId;
     const { readComposerDraftSnapshot } =
@@ -123,7 +138,10 @@ describe("thread composer draft", () => {
     const app = await boot("answer");
     app.putRows([(hostId) => chatRow(BOT_ID, {}, hostId)]);
     const start = await import("@/lib/bots-in-tasks/start-thread");
-    start.createBotThreadWithDraft(TASK_ID, BOT_ID, anchor, quote);
+    start.createBotThreadWithDraft(TASK_ID, BOT_ID, anchor, {
+      draft: quote,
+      fork: null,
+    });
     await settle();
     const chatId = app.createChatRequests[0].chatId;
     const { readComposerDraftSnapshot, useComposerDraftStore } =
@@ -156,7 +174,10 @@ describe("thread composer draft", () => {
       .getState()
       .replaceDraft(address(chatId), existing, selection);
     const beforeReopen = readComposerDraftSnapshot(address(chatId));
-    start.createBotThreadWithDraft(TASK_ID, BOT_ID, anchor, quote);
+    start.createBotThreadWithDraft(TASK_ID, BOT_ID, anchor, {
+      draft: quote,
+      fork: null,
+    });
     await settle();
     expect(app.createChatRequests).toHaveLength(1);
     expect(app.chatTabIds()).toEqual([chatId]);
@@ -167,7 +188,7 @@ describe("thread composer draft", () => {
     const app = await boot("answer");
     app.putRows([(hostId) => chatRow(BOT_ID, {}, hostId)]);
     const start = await import("@/lib/bots-in-tasks/start-thread");
-    start.createBotThread(TASK_ID, BOT_ID, anchor);
+    start.createBotThread(TASK_ID, BOT_ID, anchor, null);
     await settle();
     const chatId = app.createChatRequests[0].chatId;
     const { readComposerDraftSnapshot } =

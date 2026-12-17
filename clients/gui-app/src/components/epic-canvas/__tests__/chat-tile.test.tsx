@@ -1,3 +1,4 @@
+import * as chatCloneModule from "@/components/epic-canvas/renderers/use-chat-clone-on-host-switch";
 import { optimisticQueuedItemId } from "@/stores/chats/optimistic-queue";
 import * as chatMessagesModule from "@/components/chat/chat-messages";
 import { toast } from "sonner";
@@ -7829,6 +7830,7 @@ describe("<ChatTile />", () => {
         title: label,
         publicId: startsWithNoPublicId ? null : publicId,
         pendingMove: false,
+        runSettingsSummary: null,
       };
       epic.store.getState().applyChatRecordRefs([listed], null, true, viewer);
       const canvas = useEpicCanvasStore.getState();
@@ -9496,7 +9498,10 @@ describe("<ChatTile />", () => {
       };
       chatHarness.teardown();
       chatHarness.install(access, []);
-      renderChatTile();
+      const cloneOffer = vi.spyOn(chatCloneModule, "useChatCloneOnHostSwitch");
+      onTestFinished(() => cloneOffer.mockRestore());
+      const openedOwner = "opened-sandbox-owner";
+      renderChatTileWithNode({ ...CHAT_ARTIFACT, ownerUserId: openedOwner });
       await advanceLegendListTime(0);
       await waitFor(() => {
         expect(screen.queryByTestId("chat-tile-pre-content-chat-1")).toBeNull();
@@ -9515,6 +9520,13 @@ describe("<ChatTile />", () => {
       );
       expect(screen.queryByRole("button", { name: "Send" })).toBeNull();
       expect(screen.queryByText(/Read-only viewer/)).toBeNull();
+      expect(cloneOffer).toHaveBeenCalledWith(
+        expect.objectContaining({
+          chatId: CHAT_ARTIFACT.id,
+          sourceHostId: HOST_ID,
+          sourceOwnerUserId: openedOwner,
+        }),
+      );
     },
   );
 
@@ -18811,6 +18823,7 @@ describe("<ChatTile />", () => {
                 title: input.liveTitle,
                 publicId: null,
                 pendingMove: false,
+                runSettingsSummary: null,
               },
             ],
             null,

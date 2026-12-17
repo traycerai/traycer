@@ -637,7 +637,7 @@ export function CourierBubbleActions(props: {
         <BubbleActionButton
           label={hasThread ? "Open thread" : "Create thread"}
           onClick={() => {
-            createBotThread(scope.taskId, scope.botChatId, anchor);
+            createBotThread(scope.taskId, scope.botChatId, anchor, null);
           }}
         >
           {/* Touch shows no tooltip, so the icon alone tells opening the

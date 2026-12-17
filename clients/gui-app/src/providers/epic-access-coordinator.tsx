@@ -1,3 +1,4 @@
+import { refreshConnectorUsage } from "@/hooks/bot-connectors/bot-connector-settings-read";
 import { use, useEffect, useRef } from "react";
 import { useNavigate, useRouterState } from "@tanstack/react-router";
 import {
@@ -231,17 +232,14 @@ export function EpicAccessCoordinator() {
 
     const runClose = (epicId: string, reason: DeadEpicReason): void => {
       const ownerUserId = registry.peek(epicId)?.userId ?? null;
-      if (
-        ownerUserId !== null &&
-        (useAuthStore.getState().profile?.userId ?? null) !== ownerUserId
-      )
-        return;
+      const viewerUserId = useAuthStore.getState().profile?.userId ?? null;
+      if (ownerUserId !== null && viewerUserId !== ownerUserId) return;
+      if (queryClient !== undefined) void refreshConnectorUsage(queryClient);
       const wasActive = activeEpicIdRef.current === epicId;
       announceEpicLoss(epicId, reason);
       // An unavailable room can be a revoke or a transient failure, so its
       // title lookups need a fresh answer. A deletion is settled in its own
       // scope below instead.
-      const viewerUserId = useAuthStore.getState().profile?.userId ?? null;
       if (
         reason.kind !== "deleted" &&
         queryClient !== undefined &&
@@ -287,6 +285,7 @@ export function EpicAccessCoordinator() {
         deletingHostId: notification.hostId,
       };
       if (queryClient !== undefined) {
+        void refreshConnectorUsage(queryClient);
         if (scopes.hostScopedIds.length > 0) {
           removeDeletedEpicsFromCloudTaskCaches(
             queryClient,

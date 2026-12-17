@@ -1,3 +1,4 @@
+import { refreshConnectorUsage } from "@/hooks/bot-connectors/bot-connector-settings-read";
 import {
   useQueryClient,
   type QueryClient,
@@ -373,6 +374,7 @@ export function useEpicCreateForClient(
             reportEpicCreateRefusal(response.refusal, ctx.hostId);
           return;
         }
+        if (variables.chat) void refreshConnectorUsage(queryClient);
         Analytics.getInstance().track(AnalyticsEvent.TaskCreated, {
           mode: "chat",
         });

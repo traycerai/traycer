@@ -269,6 +269,48 @@ describe("useSystemPageBecomesModal", () => {
     expect(useTabsStore.getState().systemTabs.history).toBeNull();
   });
 
+  it("keeps a held Settings tab in the background on a wide startup", async () => {
+    publishModalApi();
+    const epicPath = seedEpicTab();
+    const epicItemId = useTabsStore.getState().activeItemId;
+    useTabsStore.getState().openSystemTab({
+      kind: "settings",
+      name: "Settings",
+      lastPath: "/settings/host",
+    });
+    useTabsStore.setState((state) => ({
+      ...state,
+      activeItemId: epicItemId,
+      systemTabs: {
+        ...state.systemTabs,
+        settings: {
+          id: "settings",
+          kind: "settings",
+          name: "Settings",
+          lastPath: "/settings/host",
+          openedAsTab: true,
+        },
+      },
+    }));
+    const router = buildRouter(memoryHistory([epicPath]), {
+      hookMounted: true,
+      hydrated: true,
+    });
+    const activeItemId = useTabsStore.getState().activeItemId;
+    render(<RouterProvider router={router} />);
+
+    await waitFor(() => expect(hostControl.modal).not.toBeNull());
+    await waitFor(() => {
+      expect(router.state.location.pathname).toBe(epicPath);
+      expect(useTabsStore.getState().systemTabs.settings).toMatchObject({
+        openedAsTab: true,
+        lastPath: "/settings/host",
+      });
+      expect(useTabsStore.getState().activeItemId).toBe(activeItemId);
+    });
+    expect(router.state.location.search).not.toHaveProperty("settingsOverlay");
+  });
+
   it("keeps the routed Settings page on a wide window until the modal's host is up, then converts it", async () => {
     // The readiness gate is closed: nothing has published a modal API, so the
     // routed page is the one form of Settings a blocked startup can show.

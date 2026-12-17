@@ -1,6 +1,5 @@
 import { expect, it } from "vitest";
 import type { JsonContent } from "@traycer/protocol/common/registry";
-import type { ChatMessageDeliveryV142 } from "@traycer/protocol/host/agent/gui/message-delivery";
 import type { LandingSendsRequest } from "@traycer-clients/shared/landing-send-operations";
 import type { ChatRestoreDraftTarget } from "@/hooks/chats/use-chat-restore-draft-target";
 import type { ChatDraftAddress } from "@/lib/drafts/chat-draft-address";
@@ -28,6 +27,7 @@ import {
   savedLease,
   target,
   type Renderer,
+  withdrawOpening,
 } from "./mirrored-draft-delivery-test-support";
 
 /**
@@ -108,30 +108,6 @@ async function newMain() {
   return { main, ledger };
 }
 
-function withdrawnDelivery(messageId: string): ChatMessageDeliveryV142 {
-  return {
-    messageId,
-    revision: 1,
-    state: {
-      phase: "withdrawn",
-      code: "MESSAGE_START_INTERRUPTED",
-      reason: "The opening message was not sent. Retry when ready.",
-      missingHashes: [],
-      restore: { content: RESTORED },
-      restoreClaimed: false,
-    },
-    worktreeIntent: null,
-  };
-}
-
-function withdraw(renderer: Renderer, messageId: string): void {
-  renderer.session.callbacks().onMessageDeliveryChanged({
-    ...base,
-    kind: "messageDeliveryChanged",
-    delivery: withdrawnDelivery(messageId),
-  });
-}
-
 /** The draft taken by a send of this window, with the take left leased. */
 async function sendAndLeaveLeased(
   main: DesktopStateTestMain,
@@ -176,7 +152,7 @@ it("restores a withdrawn opening onto the exact lease the send left, merges over
   const { main, ledger } = await newMain();
   const w1 = await openWindow(main, ledger, "w1");
   const { messageId, freshId } = await sendAndLeaveLeased(main, w1);
-  withdraw(w1.renderer, messageId);
+  withdrawOpening(w1.renderer, messageId, RESTORED);
 
   await w1.mountDelivery(plainTarget);
   await main.flush();
@@ -198,7 +174,7 @@ it("refuses when Main's clear revision moved: no acknowledgement, the prompt sta
   const { main, ledger } = await newMain();
   const w1 = await openWindow(main, ledger, "w1");
   const { messageId } = await sendAndLeaveLeased(main, w1);
-  withdraw(w1.renderer, messageId);
+  withdrawOpening(w1.renderer, messageId, RESTORED);
   w1.tamper = (request) =>
     request.kind === "restore-draft"
       ? {
@@ -239,7 +215,7 @@ it("merges over a sibling's typing that reached Main after the restore read the 
   const { messageId, freshId } = await sendAndLeaveLeased(main, w1);
   const w2 = await openWindow(main, ledger, "w2");
   held.hold();
-  withdraw(w1.renderer, messageId);
+  withdrawOpening(w1.renderer, messageId, RESTORED);
   w2.renderer.composer.useComposerDraftStore
     .getState()
     .replaceDraft(address, SIBLING, null);
@@ -286,7 +262,7 @@ async function restoredInFirstWindow() {
   const { main, ledger } = await newMain();
   const w1 = await openWindow(main, ledger, "w1");
   const { messageId } = await sendAndLeaveLeased(main, w1);
-  withdraw(w1.renderer, messageId);
+  withdrawOpening(w1.renderer, messageId, RESTORED);
   await w1.mountDelivery(plainTarget);
   await main.flush();
   expect(acks(w1.renderer)).toBe(1);
@@ -304,7 +280,7 @@ it("a second window's restore of a withdrawal the host already recorded is claim
   // this window.
   window.localStorage.clear();
   const w2 = await openWindow(main, ledger, "w2");
-  withdraw(w2.renderer, messageId);
+  withdrawOpening(w2.renderer, messageId, RESTORED);
   await w2.mountDelivery(plainTarget);
   await main.flush();
 
@@ -322,7 +298,7 @@ it("a second window finding the restore saved but never acknowledged re-sends th
 
   window.localStorage.clear();
   const w2 = await openWindow(main, ledger, "w2");
-  withdraw(w2.renderer, messageId);
+  withdrawOpening(w2.renderer, messageId, RESTORED);
   await w2.mountDelivery(plainTarget);
   await main.flush();
 
@@ -496,7 +472,7 @@ it("after Main restarts, a window opened on the saved restore that the host neve
 
   window.localStorage.clear();
   const w2 = await openWindow(restarted, reopened, "w2");
-  withdraw(w2.renderer, messageId);
+  withdrawOpening(w2.renderer, messageId, RESTORED);
   await w2.mountDelivery(plainTarget);
   await restarted.flush();
 
@@ -508,7 +484,7 @@ it("after Main restarts, a window opened on the saved restore that the host neve
   await restarted.flush();
   window.localStorage.clear();
   const w3 = await openWindow(restarted, reopened, "w3");
-  withdraw(w3.renderer, messageId);
+  withdrawOpening(w3.renderer, messageId, RESTORED);
   await w3.mountDelivery(plainTarget);
   await restarted.flush();
   expect(acks(w3.renderer)).toBe(0);

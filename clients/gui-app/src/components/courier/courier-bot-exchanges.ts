@@ -55,17 +55,6 @@ export function joinedExchangePeers(
   return joined;
 }
 
-/**
- * Whether every segment of `segments` is a line naming the chats the bot
- * messaged: a turn that tells the person nothing.
- */
-export function isExchangeOnly(segments: ReadonlyArray<object>): boolean {
-  return (
-    segments.length > 0 &&
-    segments.every((segment) => courierExchangeOf(segment) !== null)
-  );
-}
-
 /** How many of `segments` are lines before the first that is not. */
 export function leadingExchangeCount(segments: ReadonlyArray<object>): number {
   const first = segments.findIndex(

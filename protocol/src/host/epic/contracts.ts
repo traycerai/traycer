@@ -2886,9 +2886,10 @@ export const epicCreateChatUpgradeV14ToV15 = defineUpgradePath<
 
 /**
  * `@1.6`: `thread` opens the new chat as a thread of a bot chat in the same
- * task. The upgrade parses through the `@1.6` schema; a `@1.5` caller never
- * sends the key, which the host reads as a plain chat. The response is
- * unchanged.
+ * task, forked from the bot or one of its threads when it also names a
+ * `forkSource`. The upgrade parses through the `@1.6` schema; a `@1.5`
+ * caller never sends the key, which the host reads as a plain chat. The
+ * response is unchanged.
  */
 export const epicCreateChatV16 = defineRpcContract({
   method: "epic.createChat",

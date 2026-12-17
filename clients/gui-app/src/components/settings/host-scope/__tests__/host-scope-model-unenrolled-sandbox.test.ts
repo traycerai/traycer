@@ -71,6 +71,7 @@ function build(input: {
     localHostSettingUp: false,
     localHostTerminalRunNote: null,
     sandboxes: input.sandboxes,
+    sandboxListFailed: false,
     nowMs: 0,
   });
 }

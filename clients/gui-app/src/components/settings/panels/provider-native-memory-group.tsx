@@ -13,6 +13,7 @@ import { Switch } from "@/components/ui/switch";
 import { SettingsGroup } from "@/components/settings/settings-group";
 import { SettingsRow } from "@/components/settings/settings-row";
 import { PROVIDERS } from "@/components/settings/panels/providers-settings.definitions";
+import { useCanEditConfiguration } from "@/components/settings/environment/configuration-source";
 import { useAddressableHostId } from "@/hooks/host/use-addressable-host-id";
 import {
   useHostMethodSchemaVersion,
@@ -62,6 +63,7 @@ export function ProviderNativeMemoryGroup(props: {
   readonly state: ProviderCliState;
 }): ReactNode {
   const providerId = props.state.providerId;
+  const canEdit = useCanEditConfiguration();
   const hostId = useAddressableHostId();
   const setSupported = useHostMethodSupport(
     hostId,
@@ -129,9 +131,10 @@ export function ProviderNativeMemoryGroup(props: {
                 type="button"
                 variant="outline"
                 size="sm"
-                disabled={settling}
+                disabled={settling || !canEdit}
                 data-testid="provider-native-memory-enable-only"
                 onClick={() => {
+                  if (!canEdit) return;
                   setEcho({
                     chosen: true,
                     against: stored,
@@ -167,11 +170,11 @@ export function ProviderNativeMemoryGroup(props: {
             {settling ? <MutedAgentSpinner /> : null}
             <Switch
               checked={value}
-              disabled={settling}
+              disabled={settling || !canEdit}
               aria-label={`Use ${providerName} memories`}
               data-testid="provider-native-memory-switch"
               onCheckedChange={(next) => {
-                if (next === value) return;
+                if (!canEdit || next === value) return;
                 setEcho({
                   chosen: next,
                   against: stored,

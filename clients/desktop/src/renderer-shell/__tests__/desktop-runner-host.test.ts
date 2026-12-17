@@ -1249,6 +1249,47 @@ describe("DesktopRunnerHost.runSandboxVerb", () => {
   });
 });
 
+describe("DesktopRunnerHost.destroySandbox", () => {
+  it("hands the preload bridge the once-recorded flag only when it is asked for", async () => {
+    const destroySandbox = vi.fn<DesktopPreloadBridge["destroySandbox"]>(
+      async () => ({ kind: "ok", settled: false }),
+    );
+    const host = new DesktopRunnerHost({
+      bridge: { ...buildFakeBridge(null).bridge, destroySandbox },
+      signInUrl: "https://auth.example.invalid/sign-in",
+    });
+
+    await host.destroySandbox("bearer-1", "sbx_1", true, undefined);
+    await host.destroySandbox("bearer-1", "sbx_1", true, true);
+
+    expect(destroySandbox.mock.calls).toEqual([
+      ["bearer-1", "sbx_1", true],
+      ["bearer-1", "sbx_1", true, true],
+    ]);
+  });
+});
+
+describe("DesktopRunnerHost.runSandboxVerb once-recorded flag", () => {
+  it("hands the bridge the flag, after the capacity-wait slot, only when it is asked for", async () => {
+    const runSandboxVerb = vi.fn<DesktopPreloadBridge["runSandboxVerb"]>(
+      async () => ({ kind: "ok", settled: false, state: "suspending" }),
+    );
+    const host = new DesktopRunnerHost({
+      bridge: { ...buildFakeBridge(null).bridge, runSandboxVerb },
+      signInUrl: "https://auth.example.invalid/sign-in",
+    });
+    const args = ["bearer-1", "sbx_1", "suspend", null, 87_000] as const;
+
+    await host.runSandboxVerb(...args, undefined, true);
+    await host.runSandboxVerb(...args, undefined, undefined);
+
+    expect(runSandboxVerb.mock.calls).toEqual([
+      [...args, false, true],
+      [...args],
+    ]);
+  });
+});
+
 describe("DesktopRunnerHost capacity wait compatibility", () => {
   it("keeps the old run bridge call shape when a legacy host cannot cancel", async () => {
     const runSandboxVerb = vi.fn<DesktopPreloadBridge["runSandboxVerb"]>(

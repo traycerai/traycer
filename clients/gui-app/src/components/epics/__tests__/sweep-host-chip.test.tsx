@@ -125,6 +125,10 @@ vi.mock("@/lib/host/runtime", () => {
   };
 });
 
+vi.mock("@/components/settings/host-scope/host-refresh-buttons", () => ({
+  HostPickerRefreshControl: () => null,
+}));
+
 vi.mock("@/lib/sandboxes/sandbox-wake", () => ({
   wakeSandboxOnPick: vi.fn(),
 }));

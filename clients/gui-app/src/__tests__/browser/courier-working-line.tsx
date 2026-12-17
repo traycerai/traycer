@@ -25,8 +25,7 @@ import "@/components/layout/shell/mobile-shell-touch-targets.css";
  *
  * The real `CourierWorkingLine` above a bot's message box, its list of working
  * agents open: one agent whose host reports a long line for the tool it is
- * running. With a mouse the line is truncated and its tooltip holds the rest;
- * on touch, where the tooltip cannot open, it wraps.
+ * running, which its row does not show.
  */
 const DOING =
   "Running the full integration suite against the staging database and waiting for the migration job to finish";

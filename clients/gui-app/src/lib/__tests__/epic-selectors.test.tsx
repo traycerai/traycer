@@ -18,7 +18,6 @@ import {
   epicNodeRefForNodeId,
   useEpicArtifactRecords,
   useEpicChatBackupHasNoCloudTask,
-  useEpicChatHarnessId,
   useEpicAgentReference,
   useEpicCommentsHaveNoUsableRoom,
   useEpicFileArtifactViewer,
@@ -186,39 +185,6 @@ describe("useRegisteredEpicLiveAgents", () => {
       "bot",
       "agent",
     ]);
-  });
-});
-
-describe("useEpicChatHarnessId", () => {
-  it("tracks a GUI harness and missing legacy settings", () => {
-    const handle = createHandle("epic-chat-harness");
-    handle.store.setState({
-      chats: {
-        allIds: ["chat-1"],
-        byId: {
-          "chat-1": chat("chat-1", "claude"),
-        },
-      },
-    });
-
-    const { result } = renderHook(() => useEpicChatHarnessId("chat-1"), {
-      wrapper: openEpicWrapper(handle),
-    });
-
-    expect(result.current).toBe("claude");
-
-    act(() => {
-      handle.store.setState({
-        chats: {
-          allIds: ["chat-1"],
-          byId: {
-            "chat-1": chat("chat-1", null),
-          },
-        },
-      });
-    });
-
-    expect(result.current).toBeNull();
   });
 });
 

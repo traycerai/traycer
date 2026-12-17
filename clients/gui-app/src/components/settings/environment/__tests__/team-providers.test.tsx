@@ -11,7 +11,7 @@ import {
 import userEvent from "@testing-library/user-event";
 import { afterAll, afterEach, describe, expect, it, vi } from "vitest";
 import type { EnvironmentProfileRecords } from "@traycer-clients/shared/host-client/profile-record-actions";
-import { TeamProviders } from "@/components/settings/environment/team-providers";
+import { EnvironmentProviderSource } from "@/components/settings/environment/environment-provider-source";
 import { cloudProviderKeyKeys } from "@/lib/query-keys/cloud-provider-key-keys";
 import {
   registerDetailsProvider,
@@ -131,7 +131,7 @@ afterAll(() => {
   vi.doUnmock("@/lib/links/open-link");
 });
 
-describe("TeamProviders items", () => {
+describe("Provider settings for an environment", () => {
   it("shows every provider and follows the first configured row until a click", async () => {
     const setSection = vi.fn<(section: SettingsSectionId) => void>();
     publishSettingsApi(setSection);
@@ -154,7 +154,7 @@ describe("TeamProviders items", () => {
       }),
     });
     seedLegacyProviderRecords(harness, source);
-    render(<TeamProviders />, { wrapper: harness.Wrapper });
+    render(<EnvironmentProviderSource />, { wrapper: harness.Wrapper });
 
     expect(
       await screen.findByRole("combobox", { name: "Provider" }),
@@ -166,7 +166,10 @@ describe("TeamProviders items", () => {
       name: "Providers",
     });
     expect(rail.className).toContain("hidden");
-    expect(rail.className).toContain("lg:flex");
+    expect(rail.className).toContain("md:flex");
+    expect(
+      within(rail).getByRole("button", { name: "Filter providers" }),
+    ).toBeTruthy();
     await waitFor(() => {
       expect(railButton("Codex").getAttribute("aria-current")).toBe("true");
     });
@@ -186,6 +189,13 @@ describe("TeamProviders items", () => {
       title: "Claude Code",
       subtitle: null,
     });
+    const search = within(rail).getByRole("textbox", {
+      name: "Search providers",
+    });
+    await userEvent.type(search, "Claude");
+    expect(within(rail).queryByRole("button", { name: /^Codex/ })).toBeNull();
+    expect(screen.getByText("OpenAI's Codex CLI.")).toBeTruthy();
+    await userEvent.clear(search);
     await userEvent.click(railButton("Claude Code"));
     expect(railButton("Claude Code").getAttribute("aria-current")).toBe("true");
     expect(railButton("Codex").getAttribute("aria-current")).toBeNull();
@@ -202,7 +212,7 @@ describe("TeamProviders items", () => {
       ...handlers(() => []),
       "environment.plans.list": () => plans.promise,
     });
-    render(<TeamProviders />, { wrapper: harness.Wrapper });
+    render(<EnvironmentProviderSource />, { wrapper: harness.Wrapper });
 
     const rail = await screen.findByRole("navigation", {
       name: "Providers",
@@ -238,7 +248,7 @@ describe("TeamProviders items", () => {
         cursorProfile("Cursor Home", 2),
       ]),
     });
-    render(<TeamProviders />, { wrapper: harness.Wrapper });
+    render(<EnvironmentProviderSource />, { wrapper: harness.Wrapper });
 
     const rail = await screen.findByRole("navigation", {
       name: "Providers",
@@ -274,7 +284,7 @@ describe("TeamProviders items", () => {
       }),
     });
     seedLegacyProviderRecords(harness, source);
-    render(<TeamProviders />, { wrapper: harness.Wrapper });
+    render(<EnvironmentProviderSource />, { wrapper: harness.Wrapper });
 
     const rail = await screen.findByRole("navigation", {
       name: "Providers",
@@ -303,7 +313,7 @@ describe("TeamProviders items", () => {
         ],
       }),
     });
-    render(<TeamProviders />, { wrapper: harness.Wrapper });
+    render(<EnvironmentProviderSource />, { wrapper: harness.Wrapper });
 
     const rail = await screen.findByRole("navigation", {
       name: "Providers",
@@ -326,7 +336,7 @@ describe("TeamProviders items", () => {
       ...handlers(() => []),
       "environment.secrets.list": () => secrets.promise,
     });
-    render(<TeamProviders />, { wrapper: harness.Wrapper });
+    render(<EnvironmentProviderSource />, { wrapper: harness.Wrapper });
 
     const rail = await screen.findByRole("navigation", {
       name: "Providers",
@@ -348,7 +358,7 @@ describe("TeamProviders items", () => {
     expect(railButton("Claude Code").getAttribute("aria-current")).toBe("true");
   });
 
-  it("orders Plans & limits as Profiles, then rate limits", async () => {
+  it("orders Profiles & Limits as Profiles, then rate limits", async () => {
     const harness = mountVerifiedTeamProvidersPage(
       poolSource("editor"),
       {
@@ -364,7 +374,7 @@ describe("TeamProviders items", () => {
       },
       null,
     );
-    render(<TeamProviders />, { wrapper: harness.Wrapper });
+    render(<EnvironmentProviderSource />, { wrapper: harness.Wrapper });
 
     await waitFor(() => {
       expect(railButton("Cursor").getAttribute("aria-current")).toBe("true");
@@ -394,7 +404,7 @@ describe("TeamProviders items", () => {
         revision: 8,
       }),
     });
-    render(<TeamProviders />, { wrapper: harness.Wrapper });
+    render(<EnvironmentProviderSource />, { wrapper: harness.Wrapper });
 
     await userEvent.click(await screen.findByRole("tab", { name: "Env" }));
     await userEvent.click(
@@ -434,7 +444,7 @@ describe("TeamProviders items", () => {
         revision: 8,
       }),
     });
-    render(<TeamProviders />, { wrapper: harness.Wrapper });
+    render(<EnvironmentProviderSource />, { wrapper: harness.Wrapper });
 
     await waitFor(() => expect(railButton("Claude Code")).toBeTruthy());
     await userEvent.click(railButton("Claude Code"));
@@ -472,7 +482,7 @@ describe("TeamProviders items", () => {
         native: null,
       }),
     });
-    render(<TeamProviders />, { wrapper: harness.Wrapper });
+    render(<EnvironmentProviderSource />, { wrapper: harness.Wrapper });
 
     await userEvent.click(await screen.findByRole("tab", { name: "Env" }));
 
@@ -485,7 +495,7 @@ describe("TeamProviders items", () => {
       poolSource("editor"),
       handlers(() => [envOverride("https://old.example", 7)]),
     );
-    render(<TeamProviders />, { wrapper: harness.Wrapper });
+    render(<EnvironmentProviderSource />, { wrapper: harness.Wrapper });
 
     await userEvent.click(await screen.findByRole("tab", { name: "Env" }));
 
@@ -502,7 +512,7 @@ describe("TeamProviders items", () => {
         native: null,
       }),
     });
-    render(<TeamProviders />, { wrapper: harness.Wrapper });
+    render(<EnvironmentProviderSource />, { wrapper: harness.Wrapper });
 
     await userEvent.click(
       await screen.findByRole("button", { name: /^Cursor/ }),
@@ -539,10 +549,12 @@ describe("TeamProviders items", () => {
       },
       { "providers.list": { major: 10, minor: 20 } },
     );
-    const { unmount } = render(<TeamProviders />, { wrapper: editor.Wrapper });
+    const { unmount } = render(<EnvironmentProviderSource />, {
+      wrapper: editor.Wrapper,
+    });
 
     await userEvent.click(
-      await screen.findByRole("tab", { name: "Pack version" }),
+      await screen.findByRole("tab", { name: "CLI & Args" }),
     );
     const field = await screen.findByLabelText("claude-pack pinned version");
     expect(screen.queryByText(/unreported-pack/)).toBeNull();
@@ -572,18 +584,26 @@ describe("TeamProviders items", () => {
       providerHandlers,
       { "providers.list": { major: 10, minor: 20 } },
     );
-    render(<TeamProviders />, { wrapper: viewer.Wrapper });
+    render(<EnvironmentProviderSource />, { wrapper: viewer.Wrapper });
     await userEvent.click(
-      await screen.findByRole("tab", { name: "Pack version" }),
+      await screen.findByRole("tab", { name: "CLI & Args" }),
     );
     expect(
       await screen.findByText("claude-pack: 1.2.0 · Downloads automatically"),
     ).toBeTruthy();
     expect(screen.queryByText(/unreported-pack/)).toBeNull();
     expect(screen.queryByLabelText("claude-pack pinned version")).toBeNull();
+    const enable = screen.getByRole("switch", { name: "Enabled" });
+    expect(enable.hasAttribute("disabled")).toBe(true);
+    await userEvent.click(enable);
+    expect(viewer.paramsOf("providers.setEnabled")).toEqual([]);
+    await userEvent.click(screen.getByRole("tab", { name: "Env" }));
+    expect(
+      await screen.findByText("Variables for the selected provider."),
+    ).toBeTruthy();
   });
 
-  it("starts a newly selected provider on Plans & limits when the previous provider's Pack version tab is gone", async () => {
+  it("starts a newly selected provider on Profiles & Limits when the previous provider's CLI & Args tab is gone", async () => {
     apiKeyPageHost.viewerId = "team-test-user";
     const harness = mountVerifiedTeamProvidersPage(
       poolSource("editor"),
@@ -603,14 +623,14 @@ describe("TeamProviders items", () => {
       },
       { "providers.list": { major: 10, minor: 20 } },
     );
-    render(<TeamProviders />, { wrapper: harness.Wrapper });
+    render(<EnvironmentProviderSource />, { wrapper: harness.Wrapper });
 
     await userEvent.click(
-      await screen.findByRole("tab", { name: "Pack version" }),
+      await screen.findByRole("tab", { name: "CLI & Args" }),
     );
     expect(
       screen
-        .getByRole("tab", { name: "Pack version" })
+        .getByRole("tab", { name: "CLI & Args" })
         .getAttribute("aria-selected"),
     ).toBe("true");
 
@@ -619,9 +639,9 @@ describe("TeamProviders items", () => {
     );
 
     await waitFor(() => {
-      expect(screen.queryByRole("tab", { name: "Pack version" })).toBeNull();
+      expect(screen.queryByRole("tab", { name: "CLI & Args" })).toBeNull();
     });
-    const plans = screen.getByRole("tab", { name: "Plans & limits" });
+    const plans = screen.getByRole("tab", { name: "Profiles & Limits" });
     expect(plans.getAttribute("aria-selected")).toBe("true");
     expect(screen.getByRole("tabpanel").getAttribute("id")).toBe(
       plans.getAttribute("aria-controls"),
@@ -651,7 +671,7 @@ describe("TeamProviders items", () => {
         },
         null,
       );
-      render(<TeamProviders />, { wrapper: harness.Wrapper });
+      render(<EnvironmentProviderSource />, { wrapper: harness.Wrapper });
 
       expect(
         await screen.findByRole("switch", {
@@ -701,14 +721,14 @@ describe("TeamProviders items", () => {
       poolSource("editor"),
       handlers(() => []),
     );
-    render(<TeamProviders />, { wrapper: harness.Wrapper });
+    render(<EnvironmentProviderSource />, { wrapper: harness.Wrapper });
 
     const rail = await screen.findByRole("navigation", { name: "Providers" });
     const trigger = screen.getByRole("combobox", { name: "Provider" });
     let wrapper: HTMLElement | null = trigger;
     let phone = false;
     while (wrapper !== null) {
-      if (wrapper.className.includes("lg:hidden")) {
+      if (wrapper.className.includes("md:hidden")) {
         phone = true;
         break;
       }
@@ -717,6 +737,7 @@ describe("TeamProviders items", () => {
     expect(phone).toBe(true);
     const railNames = within(rail)
       .getAllByRole("button")
+      .filter((button) => button.hasAttribute("data-settings-provider-id"))
       .map((button) => accessibleName(button));
     await userEvent.click(trigger);
     const options = (await screen.findAllByRole("option")).map((option) =>
@@ -741,7 +762,7 @@ describe("TeamProviders items", () => {
       profileId: "work",
       startSignIn: true,
     });
-    render(<TeamProviders />, { wrapper: harness.Wrapper });
+    render(<EnvironmentProviderSource />, { wrapper: harness.Wrapper });
     await screen.findByRole("navigation", { name: "Providers" });
     await userEvent.click(railButton("Cursor"));
     expect(railButton("Cursor").getAttribute("aria-current")).toBe("true");
@@ -770,7 +791,7 @@ describe("TeamProviders items", () => {
       poolSource("editor"),
       handlers(() => []),
     );
-    render(<TeamProviders />, { wrapper: harness.Wrapper });
+    render(<EnvironmentProviderSource />, { wrapper: harness.Wrapper });
 
     await screen.findByRole("navigation", { name: "Providers" });
     expect(railButton("Cursor").getAttribute("aria-current")).toBe("true");

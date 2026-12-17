@@ -670,13 +670,102 @@ describe("Restore this version for a member on a frozen skill", () => {
   });
 });
 
-describe("a removal in History", () => {
-  it("shows that the version removes the skill, and offers no Restore this version", async () => {
+describe("a removal and a restore in History", () => {
+  /** The skill was removed at v2, brought back at v3 and edited at v4. */
+  function removedThenRestored(): SkillStoreShell {
+    const shell = new SkillStoreShell();
+    shell.skills = [skillInUse("v4", { shared: "v4" })];
+    shell.histories.set("notes", [
+      historyVersion({
+        version: "v1",
+        reason: "First draft",
+        at: minutesAgo(4 * 60),
+      }),
+      historyVersion({
+        version: "v2",
+        reason: "Cleaning up",
+        gone: true,
+        at: minutesAgo(3 * 60),
+      }),
+      historyVersion({
+        version: "v3",
+        reason: "Put it back",
+        at: minutesAgo(2 * 60),
+      }),
+      historyVersion({
+        version: "v4",
+        reason: "Second draft",
+        at: minutesAgo(60),
+      }),
+    ]);
+    for (const version of ["v1", "v2", "v3", "v4"])
+      shell.addVersion(
+        version,
+        { "SKILL.md": `# ${version}\n` },
+        { name: "notes", gone: version === "v2" },
+      );
+    return shell;
+  }
+
+  it("draws the removal and the restore after it as entries of their own, each reading what happened instead of the reason it was saved with, and only the newest Current", async () => {
+    mountSkillsPage(removedThenRestored(), "team", "admin");
+    const user = userEvent.setup();
+
+    const dialog = await openHistory(user);
+
+    const [edit, restored, removed, created] = entriesOf(dialog);
+    expect(entriesOf(dialog)).toHaveLength(4);
+    expect(edit).toContain("Second draft");
+    expect(edit).toContain("Current");
+    expect(restored).toContain("Restored");
+    expect(restored).not.toContain("Put it back");
+    expect(removed).toContain("Removed");
+    expect(removed).not.toContain("Cleaning up");
+    expect(created).toContain("First draft");
+    expect(created).toContain("Created");
+    expect(within(dialog).getAllByText("Current")).toHaveLength(1);
+  });
+
+  it("says what a removal and a restore did in place of a comparison, and offers Restore this version on neither, though an ordinary older version offers it", async () => {
+    mountSkillsPage(removedThenRestored(), "team", "admin");
+    const user = userEvent.setup();
+    const dialog = await openHistory(user);
+    const restoreThisVersion = (): HTMLElement | null =>
+      within(dialog).queryByRole("button", { name: "Restore this version" });
+
+    await user.click(within(dialog).getByRole("button", { name: /Removed/ }));
+    expect(
+      await within(dialog).findByText(
+        "Removed. Agents stopped using it, and it went under Deleted.",
+      ),
+    ).toBeTruthy();
+    expect(restoreThisVersion()).toBeNull();
+
+    await user.click(within(dialog).getByRole("button", { name: /Restored/ }));
+    expect(
+      await within(dialog).findByText("Brought back from Deleted."),
+    ).toBeTruthy();
+    expect(restoreThisVersion()).toBeNull();
+
+    await user.click(
+      within(dialog).getByRole("button", { name: /First draft/ }),
+    );
+    expect(
+      await within(dialog).findByRole("button", {
+        name: "Restore this version",
+      }),
+    ).toBeTruthy();
+  });
+});
+
+describe("a version whose read says it removes the skill", () => {
+  it("shows that it removes the skill and offers no Restore this version on it, though History does not mark it removed", async () => {
     const shell = new SkillStoreShell();
     shell.skills = [skillInUse("v3", { shared: "v3" })];
+    // A History without the removal flag, as an older server answers it.
     shell.histories.set("notes", [
       historyVersion({ version: "v1", reason: "First draft" }),
-      historyVersion({ version: "v2", reason: "Removed" }),
+      historyVersion({ version: "v2", reason: "Cleaning up" }),
       historyVersion({ version: "v3", reason: "Second draft" }),
     ]);
     shell.addVersion("v1", { "SKILL.md": "first line\n" }, { name: "notes" });
@@ -691,7 +780,7 @@ describe("a removal in History", () => {
     const dialog = await openHistory(user);
 
     await user.click(
-      await within(dialog).findByRole("button", { name: /Removed/ }),
+      await within(dialog).findByRole("button", { name: /Cleaning up/ }),
     );
 
     expect(await within(dialog).findByText("Removes this skill.")).toBeTruthy();

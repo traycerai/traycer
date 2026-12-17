@@ -31,6 +31,7 @@ export interface ChannelScopeGroup {
   readonly team: ChannelOption | null;
   readonly channels: ReadonlyArray<ChannelOption>;
   readonly failed: boolean;
+  readonly selectedScopeKey: string | null;
 }
 
 function channelScopeOptionsQueryOptions(
@@ -58,7 +59,7 @@ function channelScopeOptionsQueryOptions(
         return [
           {
             team: null,
-            channels: await readPages(viewer, base),
+            ...(await readPages(viewer, base)),
             failed: false,
           },
         ];
@@ -69,9 +70,11 @@ function channelScopeOptionsQueryOptions(
       return Promise.all(
         teams.options.map(async (team) => {
           try {
+            const page = await readPage(viewer, base, team.key);
             return {
               team,
-              channels: (await readPage(viewer, base, team.key)).options,
+              channels: page.options,
+              selectedScopeKey: page.selectedScopeKey ?? null,
               failed: false,
             };
           } catch (error: unknown) {
@@ -80,7 +83,7 @@ function channelScopeOptionsQueryOptions(
               error.failure.kind === "unauthorized"
             )
               throw error;
-            return { team, channels: [], failed: true };
+            return { team, channels: [], selectedScopeKey: null, failed: true };
           }
         }),
       );
@@ -93,7 +96,7 @@ function channelScopeOptionsQueryOptions(
 interface ChannelScopeOptionsScope {
   readonly provider: "discord" | "teams";
   readonly installKey: string;
-  /** The Connect picker is open; nothing is read before it is. */
+  /** The picker or its saved destination is visible. */
   readonly open: boolean;
 }
 
@@ -123,13 +126,15 @@ async function readPage(
 async function readPages(
   viewer: BotConnectorViewer,
   base: ConnectorBindingOptionsQuery,
-): Promise<ReadonlyArray<ChannelOption>> {
+): Promise<Pick<ChannelScopeGroup, "channels" | "selectedScopeKey">> {
+  let selectedScopeKey: string | null = null;
   const options: ChannelOption[] = [];
   const seen = new Set<string>();
   let cursor: string | null = null;
   for (let page = 0; page < MAX_CHANNEL_PAGES; page += 1) {
     const answer = await readPage(viewer, base, cursor);
     for (const option of answer.options) {
+      if (answer.selectedScopeKey === option.key) selectedScopeKey = option.key;
       if (seen.has(option.key)) continue;
       seen.add(option.key);
       options.push(option);
@@ -137,5 +142,5 @@ async function readPages(
     cursor = answer.nextCursor;
     if (cursor === null) break;
   }
-  return options;
+  return { channels: options, selectedScopeKey };
 }

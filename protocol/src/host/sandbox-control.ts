@@ -1250,6 +1250,9 @@ export const SANDBOX_REFUSAL_CODE_TEAM_HOST_EXISTS = "team_host_exists";
  */
 export type SandboxLifecycleVerb = "suspend" | "resume" | "stop" | "start";
 
+/** The body key that asks a lifecycle verb to answer once it is recorded. */
+export const SANDBOX_ANSWER_ONCE_RECORDED_KEY = "answerOnceRecorded";
+
 /**
  * The optional body of `POST /api/sandboxes/:id/<verb>`: the gesture the
  * verb came from, recorded on the operation it starts (History's "Resumed by
@@ -1260,6 +1263,12 @@ export interface SandboxLifecycleVerbRequest {
   readonly gesture: SandboxVerbGesture | null;
   /** Start and Resume only, when both ends support observation and cancellation. */
   readonly waitForCapacity?: true;
+  /**
+   * Asks the server to answer once it has recorded the transition, with the
+   * row as it stands, instead of holding the request until the row is at
+   * rest. A server before the field ignores it and answers at rest.
+   */
+  readonly [SANDBOX_ANSWER_ONCE_RECORDED_KEY]?: true;
 }
 
 /** A cancelled wake carries this marker in both `failureCode` and the operation's

@@ -129,6 +129,13 @@ export const SIDE_STRIP_ARRIVAL_GLOW_MS = 600;
  * the row's own padding.
  */
 export const SIDE_TAB_LEADING_CLASS = "size-4 me-2";
+/**
+ * A fixed row over the task list (Home, a Settings tab): its icon on the row's
+ * padding, where a task title starts, and its title after an 8px gap, in a
+ * task row's title tone, so the rows read as the list's own.
+ */
+export const SIDE_FIXED_ROW_ICON_CLASS = "size-4 me-2";
+export const SIDE_FIXED_ROW_TONE = { title: "normal", detail: null } as const;
 export const SIDE_TAB_TITLE_CLASS = "text-[0.8125rem] leading-4";
 export const SIDE_TAB_TRAILING_CLASS = "min-w-5 h-5";
 export const SIDE_TAB_ACTIVE_CLASS = "bg-foreground/8";
