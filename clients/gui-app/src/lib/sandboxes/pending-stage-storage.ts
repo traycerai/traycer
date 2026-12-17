@@ -356,35 +356,61 @@ export async function swapTerminalRequest(
 ): Promise<boolean> {
   const key = terminalRequestKey(userId, anchor);
   if (next !== null)
-    return writeTerminalRequest(
+    return writeTerminalRequest({
       key,
       expected,
-      JSON.stringify(returnedSandboxToJson(next)),
-    );
+      value: JSON.stringify(returnedSandboxToJson(next)),
+      allow: null,
+    });
   const release = await takeLiveLock(liveLockName(key));
   if (release === null) return false;
   try {
-    return await writeTerminalRequest(
+    return await writeTerminalRequest({
       key,
       expected,
-      UNDELIVERED_SEND_TOMBSTONE,
-    );
+      value: UNDELIVERED_SEND_TOMBSTONE,
+      allow: null,
+    });
   } finally {
     await release();
   }
 }
 
-async function writeTerminalRequest(
-  key: string,
-  expected: StoredReturnedSandbox | null,
-  value: string,
-): Promise<boolean> {
+/**
+ * Like {@link swapTerminalRequest} for a write (`next !== null`), but re-checks
+ * `allow()` inside the write lock (or just before main's write on the desktop)
+ * so a cancelled or replaced press never writes a stale request.
+ */
+export async function swapTerminalRequestIf(input: {
+  readonly userId: string;
+  readonly anchor: string;
+  readonly expected: StoredReturnedSandbox | null;
+  readonly next: StoredReturnedSandbox;
+  readonly allow: () => boolean;
+}): Promise<boolean> {
+  return writeTerminalRequest({
+    key: terminalRequestKey(input.userId, input.anchor),
+    expected: input.expected,
+    value: JSON.stringify(returnedSandboxToJson(input.next)),
+    allow: input.allow,
+  });
+}
+
+async function writeTerminalRequest(input: {
+  readonly key: string;
+  readonly expected: StoredReturnedSandbox | null;
+  readonly value: string;
+  readonly allow: (() => boolean) | null;
+}): Promise<boolean> {
+  const { key, expected, value, allow } = input;
   const holdsExpected = (raw: string | null): boolean =>
     sameStoredReturnedSandbox(parseReturnedSandbox(parse(raw)), expected);
   try {
     if (desktopUndeliveredSends()) {
+      if (allow !== null && !allow()) return false;
       const saved = readUndeliveredSendAt(key);
       if (!holdsExpected(saved.value)) return false;
+      if (allow !== null && !allow()) return false;
       const result = writeUndeliveredSends(
         [{ kind: "put", key, value, expected: saved.value }],
         saved.revision,
@@ -397,6 +423,7 @@ async function writeTerminalRequest(
     const locks = webLocks();
     if (locks === undefined) return false;
     return await locks.request(`traycer:${key}`, () => {
+      if (allow !== null && !allow()) return false;
       if (!holdsExpected(localStorage.getItem(key))) return false;
       localStorage.setItem(key, value);
       return localStorage.getItem(key) === value;
@@ -471,27 +498,43 @@ async function takeLiveLock(
 
 /**
  * Takes, or keeps, the live hold on `userId`'s request on `anchor` for the
- * run keyed `owner` on `surfaceKey`. False while another window holds it.
+ * run keyed `owner` on `surfaceKey`. Returns a release callback for the hold
+ * this call installed (no-op if superseded, or if the surface already held
+ * that lock), or `null` while another window holds it or `isCurrent()` turns
+ * false.
  */
-export async function holdTerminalRequestLive(
-  surfaceKey: string,
-  userId: string,
-  anchor: string,
-  owner: string,
-): Promise<boolean> {
+export async function holdTerminalRequestLive(input: {
+  readonly surfaceKey: string;
+  readonly userId: string;
+  readonly anchor: string;
+  readonly owner: string;
+  readonly isCurrent: () => boolean;
+}): Promise<(() => Promise<void>) | null> {
+  const { surfaceKey, userId, anchor, owner, isCurrent } = input;
+  if (!isCurrent()) return null;
   const name = liveLockName(terminalRequestKey(userId, anchor));
   const held = liveHolds.get(surfaceKey);
   if (held?.name === name) {
     held.owner = owner;
-    return true;
+    return () => Promise.resolve();
   }
   await releaseTerminalRequestLive(surfaceKey, null);
+  if (!isCurrent()) return null;
   const release = await takeLiveLock(name);
-  if (release === null) return false;
+  if (release === null) return null;
+  if (!isCurrent()) {
+    await release();
+    return null;
+  }
   const previous = liveHolds.get(surfaceKey);
-  liveHolds.set(surfaceKey, { name, owner, release });
+  const entry: LiveHold = { name, owner, release };
+  liveHolds.set(surfaceKey, entry);
   if (previous !== undefined) void previous.release();
-  return true;
+  return () => {
+    if (liveHolds.get(surfaceKey) !== entry) return Promise.resolve();
+    liveHolds.delete(surfaceKey);
+    return entry.release();
+  };
 }
 
 /**

@@ -72,6 +72,7 @@ import type {
   LocalCredentialRemovalFact,
 } from "@/lib/auth/auth-service";
 import { pressSignIn, type PressSignIn } from "@/lib/auth/press-sign-in";
+import { readTerminalRequest } from "@/lib/sandboxes/pending-stage-storage";
 import { signedInUserId } from "@/lib/sandboxes/sandbox-account-fence";
 import {
   accountWriteLifetimeCurrent,
@@ -90,6 +91,7 @@ import {
   attachHandoffOwnerClaimant,
   handoffOwnerLive,
   holdHandoffOwner,
+  isTerminalRequestRetiring,
   wakeHandoffOwner,
   markStagedSandboxInUse,
   preparingDraft,
@@ -276,6 +278,41 @@ export function startStagedTerminal(
 }
 
 /**
+ * Whether pressing Open terminal on `surfaceKey` should anchor `stage` to the
+ * active `draftId`. On the shared window surface, a pick moves to the draft
+ * shown unless its key is still saved (and not being retired) under its prior
+ * draft.
+ */
+function shouldAnchorLandingTerminalToDraft(
+  surfaceKey: string,
+  stage: StagedSandbox | null,
+  draftId: string | null,
+): boolean {
+  if (
+    draftId === null ||
+    stage === null ||
+    stage.phase === "handoff" ||
+    stage.target.kind !== "new"
+  )
+    return false;
+  if (stage.ownerId === null) return true;
+  if (
+    !isWindowComposerSurfaceKey(surfaceKey) ||
+    stage.phase !== "staged" ||
+    stage.sendTaken ||
+    stage.ownerId === draftId
+  )
+    return false;
+  const userId = signedInUserId();
+  return !(
+    stage.clientRequestId !== null &&
+    readTerminalRequest(userId, stage.ownerId)?.clientRequestId ===
+      stage.clientRequestId &&
+    !isTerminalRequestRetiring(userId, stage.ownerId, stage.clientRequestId)
+  );
+}
+
+/**
  * A terminal asked for on the landing composer's stage: the panel's `+` and
  * the staged block's `Open terminal instead`. The stage takes it as its first
  * action, and the start page's terminal panel opens it on the sandbox once it
@@ -290,20 +327,9 @@ export function openLandingStagedTerminal(
   if (stagedSandboxMoveInFlight(surfaceKey)) return { kind: "moving" };
   const draftId = useLandingDraftStore.getState().activeDraftId;
   const stage = readStagedSandbox(surfaceKey);
-  // The window's shared surface keeps a pick across drafts: a press saves it
-  // under the draft shown, not one shown before.
-  const ownerDue =
-    stage?.ownerId === null ||
-    (isWindowComposerSurfaceKey(surfaceKey) &&
-      stage?.phase === "staged" &&
-      !stage.sendTaken &&
-      stage.ownerId !== draftId);
   if (
     draftId !== null &&
-    stage !== null &&
-    ownerDue &&
-    stage.phase !== "handoff" &&
-    stage.target.kind === "new"
+    shouldAnchorLandingTerminalToDraft(surfaceKey, stage, draftId)
   ) {
     useStagedSandboxStore.getState().report(surfaceKey, { ownerId: draftId });
   }

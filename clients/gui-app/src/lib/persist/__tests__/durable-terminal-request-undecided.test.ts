@@ -91,9 +91,15 @@ describe("a terminal create key on the desktop when main cannot prove a write", 
     ).toBe(true);
 
     // Pressing again replaces that key with a proven one, then creates once.
-    const proven = press(true, {
-      createSandbox: () => ({ kind: "network-error", detail: "lost" }),
-    });
+    const stageAfterUnproven = store.getState().bySurface[tab];
+    if (stageAfterUnproven === undefined)
+      throw new Error("expected stage after unproven write");
+    const proven = press(
+      window.staged.stagedCreateNeedsFreshKey(stageAfterUnproven),
+      {
+        createSandbox: () => ({ kind: "network-error", detail: "lost" }),
+      },
+    );
     await proven.done;
 
     const sent = proven.built.auth.requests.map(
@@ -108,5 +114,88 @@ describe("a terminal create key on the desktop when main cannot prove a write", 
     expect(
       stagedValues(main).some((value) => value.includes(unprovenKey ?? "")),
     ).toBe(false);
+  });
+
+  it("marks a cancelled key spent after an undecided re-save and proves a fresh key before creating", async () => {
+    const fs = new UnprovenSyncFs();
+    const main = await start(null, fs);
+    const window = await openWindow(main, "window-1");
+    const run = await import("@/lib/sandboxes/staged-sandbox-run");
+    const scripted =
+      await import("@/lib/sandboxes/__tests__/staged-sandbox-run-harness");
+    const tab = tabSurfaceKey("new-terminal", "tab-unproven-resave");
+    const taskId = "task-unproven-resave";
+    const store = window.staged.useStagedSandboxStore;
+    const press = (
+      fresh: boolean,
+      script: Parameters<typeof scripted.harness>[0],
+    ) => {
+      const built = scripted.harness(script, true, 1_000_000);
+      store.getState().report(tab, { sendTaken: true });
+      return {
+        built,
+        done: run.runStagedSandbox(
+          tab,
+          fresh,
+          { taskId, resume: false },
+          { ...built.deps, userId: USER },
+        ),
+      };
+    };
+
+    // Press 1 installs K1, then Cancel tombstones K1 while keeping it on stage.
+    store.getState().stage(tab, TARGET);
+    const first = press(false, {
+      createSandbox: () => ({ kind: "network-error", detail: "lost" }),
+    });
+    await first.done;
+    const k1 = first.built.auth.requests[0]?.clientRequestId;
+    if (!k1) throw new Error("expected first key");
+    expect(stagedValues(main).some((value) => value.includes(k1))).toBe(true);
+
+    store.getState().cancel(tab);
+    await vi.waitFor(() =>
+      expect(stagedValues(main).some((value) => value.includes(k1))).toBe(
+        false,
+      ),
+    );
+    const afterCancel = store.getState().bySurface[tab];
+    if (afterCancel === undefined)
+      throw new Error("expected stage after cancel");
+    expect(afterCancel.clientRequestId).toBe(k1);
+    expect(window.staged.stagedCreateNeedsFreshKey(afterCancel)).toBe(false);
+
+    // Press 2 re-saves K1, but main cannot decide the write while keeping K1.
+    fs.failNextCommitSync = true;
+    const second = press(window.staged.stagedCreateNeedsFreshKey(afterCancel), {
+      createSandbox: () => ({ kind: "network-error", detail: "lost" }),
+    });
+    await second.done;
+    fs.failWrites = false;
+    expect(second.built.auth.requests).toEqual([]);
+    const afterUnproven = store.getState().bySurface[tab];
+    if (afterUnproven === undefined)
+      throw new Error("expected stage after undecided re-save");
+    expect(afterUnproven.clientRequestId).toBe(k1);
+    expect(stagedValues(main).some((value) => value.includes(k1))).toBe(true);
+    expect(window.staged.stagedCreateNeedsFreshKey(afterUnproven)).toBe(true);
+
+    // Press 3 mints K2 and proves K1 -> K2 in main before dispatching Create.
+    const third = press(
+      window.staged.stagedCreateNeedsFreshKey(afterUnproven),
+      {
+        createSandbox: () => ({ kind: "network-error", detail: "lost" }),
+      },
+    );
+    await third.done;
+    const sent = third.built.auth.requests.map(
+      (request) => request.clientRequestId,
+    );
+    expect(sent).toHaveLength(1);
+    expect(sent[0]).not.toBe(k1);
+    expect(
+      stagedValues(main).some((value) => value.includes(sent[0] ?? "")),
+    ).toBe(true);
+    expect(stagedValues(main).some((value) => value.includes(k1))).toBe(false);
   });
 });

@@ -2167,6 +2167,7 @@ describe("a draft with a saved terminal request, over a pool suggestion", () => 
   function SuggestedThenRestored(props: {
     readonly draftId: string | null;
     readonly hasDraft: boolean;
+    readonly active: boolean;
   }): null {
     const ownKey =
       props.draftId === null ? null : landingDraftOwnSurfaceKey(props.draftId);
@@ -2176,12 +2177,12 @@ describe("a draft with a saved terminal request, over a pool suggestion", () => 
         : WINDOW,
     );
     const unavailable = usePoolComputerUnavailable(null);
-    useLandingReturnedSandbox(surfaceKey, props.draftId, true);
+    useLandingReturnedSandbox(surfaceKey, props.draftId, props.active);
     usePoolSandboxDefault({
       hosts: [LAPTOP],
       surfaceKey,
       landingDraftId: props.draftId,
-      active: true,
+      active: props.active,
       pinnedHostId: null,
       unavailable,
       hasDraft: props.hasDraft,
@@ -2218,7 +2219,7 @@ describe("a draft with a saved terminal request, over a pool suggestion", () => 
       }).publishRegistry([]);
       mocks.defaults.personal = TEAM_DEFAULTS;
       const view = render(
-        <SuggestedThenRestored draftId={null} hasDraft={false} />,
+        <SuggestedThenRestored draftId={null} hasDraft={false} active />,
       );
       expect(readStagedSandbox(WINDOW)).toMatchObject({
         clientRequestId: null,
@@ -2227,7 +2228,7 @@ describe("a draft with a saved terminal request, over a pool suggestion", () => 
       expect(readStagedSandbox(WINDOW)?.target.name).not.toBe("saved-terminal");
 
       view.rerender(
-        <SuggestedThenRestored draftId={DRAFT} hasDraft={hasDraft} />,
+        <SuggestedThenRestored draftId={DRAFT} hasDraft={hasDraft} active />,
       );
 
       const surfaceKey = readStagedSandbox(ownKey) !== null ? ownKey : WINDOW;
@@ -2261,6 +2262,50 @@ describe("a draft with a saved terminal request, over a pool suggestion", () => 
       ]);
     },
   );
+
+  it("re-reads and stages a retained draft's saved request when it flips active", async () => {
+    const ownKey = landingDraftOwnSurfaceKey(DRAFT);
+    const locks = installFakeWebLocks();
+    const drafts = useLandingDraftStore.getState();
+    onTestFinished(() => {
+      locks.releaseAll();
+      locks.restore();
+      useLandingDraftStore.setState({
+        drafts: drafts.drafts,
+        activeDraftId: drafts.activeDraftId,
+      });
+      useStagedSandboxStore.getState().clear(WINDOW);
+      useStagedSandboxStore.getState().clear(ownKey);
+    });
+    drafts.createDraftWithId(DRAFT, null);
+    mountTestSelectionAuthority({
+      hosts: [],
+      accountId: "u1",
+    }).publishRegistry([]);
+    mocks.defaults.personal = TEAM_DEFAULTS;
+
+    // Mounted retained (inactive) before any request is saved for the draft.
+    const view = render(
+      <SuggestedThenRestored draftId={DRAFT} hasDraft active={false} />,
+    );
+    expect(readStagedSandbox(WINDOW)).toBeNull();
+    expect(readStagedSandbox(ownKey)).toBeNull();
+
+    const saved = {
+      target: { ...PERSONAL_NEW, name: "saved-retained-terminal" },
+      clientRequestId: "key-saved-retained",
+      userId: "u1",
+    };
+    expect(await swapTerminalRequest("u1", DRAFT, null, saved)).toBe(true);
+
+    // Flipping active re-reads storage and stages the saved request.
+    view.rerender(<SuggestedThenRestored draftId={DRAFT} hasDraft active />);
+    const surfaceKey = readStagedSandbox(ownKey) !== null ? ownKey : WINDOW;
+    expect(readStagedSandbox(surfaceKey)).toMatchObject({
+      clientRequestId: saved.clientRequestId,
+      target: { kind: "new", name: "saved-retained-terminal" },
+    });
+  });
 });
 
 describe("useSandboxStaging host picks", () => {
