@@ -21237,15 +21237,18 @@ describe("EpicSessionController: automatic return from the pool to a computer", 
       });
       installLocalAutomaticReturnTarget(hostId, openTransport);
       const faults: Array<() => void> = [];
+      const workerTargets: RuntimeWorkerLike[] = [];
       __setEpicRuntimeWorkerFactoryForTests(() => {
         const worker = createProxiedInProcessEpicRuntimeWorker().createWorker();
-        return {
+        const target: RuntimeWorkerLike = {
           ...worker,
           onWorkerFault: (listener) => {
             faults.push(() => listener("the refused computer worker died"));
-            return worker.onWorkerFault(listener);
+            worker.onWorkerFault(listener);
           },
         };
+        workerTargets.push(target);
+        return target;
       });
 
       const createHandle = epicSessionHandleFactory.createEpicSessionHandle;
@@ -21415,6 +21418,19 @@ describe("EpicSessionController: automatic return from the pool to a computer", 
         expect(sockets).toHaveLength(socketCount);
         expect(candidate.store.getState().snapshotFetchError).toBe(refusal);
 
+        const worker = workerTargets[0];
+        assertTestFixture(worker, "expected the returning task worker");
+        const proxyEvents: WorkerToMainEvent[] = [];
+        const observeProxy = (message: BridgeMessageEventLike): void => {
+          const frame = message.data;
+          if (isWorkerToMainFrame(frame) && frame.frame === "event")
+            proxyEvents.push(frame.event);
+        };
+        worker.addEventListener("message", observeProxy);
+        onTestFinished(() =>
+          worker.removeEventListener("message", observeProxy),
+        );
+
         const superseded = await changeEndpoint({
           ...endpoint,
           version: "2.0.2",
@@ -21422,6 +21438,47 @@ describe("EpicSessionController: automatic return from the pool to a computer", 
         act(() => completeHandshake(superseded));
         await advance(1);
         expect(subscribeFrame(superseded).method).toBe("epic.status.subscribe");
+        const [opened] = proxyEvents.filter(
+          (event) => event.kind === "stream/open",
+        );
+        assertTestFixture(opened, "expected the probe's worker subscription");
+        expect(opened.open.method).toBe("epic.status.subscribe");
+        const { streamId } = opened.open;
+
+        const retiredLead = statusLaneSnapshot("retired-probe-epoch");
+        const deliverToWorker = worker.postMessage.bind(worker);
+        const heldLeads: Array<() => void> = [];
+        const workerPost = vi
+          .spyOn(worker, "postMessage")
+          .mockImplementation((message, transfer) => {
+            if (
+              isMainToWorkerFrame(message) &&
+              message.frame === "event" &&
+              message.event.kind === "stream/frame" &&
+              message.event.frame.envelope.authorityEpoch ===
+                retiredLead.authorityEpoch
+            ) {
+              expect(message.event.frame).toMatchObject({
+                streamId,
+                envelope: retiredLead,
+                binaryPayload: null,
+              });
+              heldLeads.push(() => deliverToWorker(message, transfer));
+              return;
+            }
+            deliverToWorker(message, transfer);
+          });
+        onTestFinished(() => workerPost.mockRestore());
+        act(() => superseded.fireText(retiredLead));
+        expect(heldLeads).toHaveLength(1);
+        const [releaseLead] = heldLeads;
+        assertTestFixture(
+          releaseLead,
+          "expected a lead at the worker boundary",
+        );
+        expect(sockets).toHaveLength(socketCount);
+        expectServingPool();
+
         const receiveRetired = superseded.onmessage;
         assertTestFixture(
           receiveRetired,
@@ -21430,11 +21487,20 @@ describe("EpicSessionController: automatic return from the pool to a computer", 
         const retiredClose = vi.spyOn(superseded, "close");
         probe = await changeEndpoint({ ...endpoint, version: "2.0.3" });
         expect(retiredClose).toHaveBeenCalledOnce();
+        expect(proxyEvents).toContainEqual({
+          kind: "stream/close",
+          stream: { streamId },
+        });
+        act(releaseLead);
+        await advance(1);
+        expect(sockets).toHaveLength(socketCount);
+        expect(
+          proxyEvents.filter((event) => event.kind === "stream/open"),
+        ).toHaveLength(2);
+        expect(candidate.store.getState().snapshotFetchError).toBe(refusal);
+        expectServingPool();
+
         act(() => {
-          receiveRetired({
-            type: "text",
-            data: JSON.stringify(statusLaneSnapshot("retired-probe-epoch")),
-          });
           receiveRetired({
             type: "text",
             data: JSON.stringify({
