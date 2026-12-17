@@ -954,6 +954,8 @@ import {
   epicListChatRecordsV111,
   epicListChatRecordsUpgradeV111ToV112,
   epicListChatRecordsV112,
+  epicListChatRecordsUpgradeV112ToV113,
+  epicListChatRecordsV113,
   epicSetChatAppearanceV10,
   epicSetChatDescriptionV10,
   epicReadThreadStartsV10,
@@ -978,6 +980,8 @@ import {
   epicListCloudChatsUpgradeV11ToV12,
   epicListCloudChatsV13,
   epicListCloudChatsUpgradeV12ToV13,
+  epicListCloudChatsV14,
+  epicListCloudChatsUpgradeV13ToV14,
   epicListCloudChatsUpgradeV10ToV11,
   epicListCollaboratorsV10,
   epicListTaskHostsV10,
@@ -11124,9 +11128,11 @@ const HOST_RPC_REGISTRY_BASE_TAIL_DEFINITION = {
   // All five degrade `unsupported` together, and the client hides the cloud-chat
   // surface rather than rendering a failure - a host that predates the surface
   // has nothing a user can do about except update it.,
+  // @1.4 adds the request's archive filter, an optional key an older host's
+  // schema strips; rows are unchanged from @1.3.
   "epic.listCloudChats": {
     1: {
-      latestMinor: 3,
+      latestMinor: 4,
       versions: {
         0: {
           contract: epicListCloudChatsV10,
@@ -11143,6 +11149,10 @@ const HOST_RPC_REGISTRY_BASE_TAIL_DEFINITION = {
         3: {
           contract: epicListCloudChatsV13,
           upgradeFromPreviousVersion: epicListCloudChatsUpgradeV12ToV13,
+        },
+        4: {
+          contract: epicListCloudChatsV14,
+          upgradeFromPreviousVersion: epicListCloudChatsUpgradeV13ToV14,
         },
       },
       downgradePathsFromLatest: {},
@@ -11336,10 +11346,11 @@ const HOST_RPC_REGISTRY_BASE_TAIL_DEFINITION = {
   // @1.10 says on each row what the chat is as a bot (appearance, thread
   // origin, its kind), optional added keys; a @1.9 peer's rows upgrade
   // unchanged. @1.11 adds the bot's description and @1.12 the external
-  // conversation of a thread, each an optional added key.
+  // conversation of a thread, each an optional added key. @1.13 adds the
+  // request's `select` and a reply arm for each select.
   "epic.listChatRecords": {
     1: {
-      latestMinor: 12,
+      latestMinor: 13,
       versions: {
         7: {
           contract: epicListChatRecordsV17,
@@ -11368,6 +11379,14 @@ const HOST_RPC_REGISTRY_BASE_TAIL_DEFINITION = {
           contract: epicListChatRecordsV112,
           upgradeFromPreviousVersion: epicListChatRecordsUpgradeV111ToV112,
           // No `responseGrowthProjectionGated`: zod strips the optional external conversation for a 1.11 peer.
+        },
+        13: {
+          contract: epicListChatRecordsV113,
+          upgradeFromPreviousVersion: epicListChatRecordsUpgradeV112ToV113,
+          // The added arms answer a request carrying `select`, which only a
+          // 1.13 caller can send: an older caller's request upgrades with none,
+          // and is answered `snapshot` or `unchanged`.
+          responseGrowthProjectionGated: true,
         },
       },
       downgradePathsFromLatest: {},

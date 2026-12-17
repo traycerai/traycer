@@ -90,7 +90,7 @@ describe("cloud chat creator attribution on the 1.1 read surfaces", () => {
     };
 
     const current = v11.responseSchema.parse(response);
-    expect(line.latestMinor).toBe(3);
+    expect(line.latestMinor).toBe(4);
     expect(current.chats.map((chat) => chat.creatorUserId)).toEqual([
       "creator-1",
       null,

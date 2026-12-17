@@ -13,6 +13,7 @@ import { POOL_HOST_ID } from "@traycer-clients/shared/host-client/host-directory
 import {
   CHAT_RECORD_PUBLIC_ID_LIST_MINOR,
   type ChatRecordSummaryV18,
+  type ListChatRecordsResponseV113,
 } from "@traycer/protocol/host/epic/chat-records";
 import type {
   RecordListRecencyPatch,
@@ -78,6 +79,57 @@ function reconnectCounter(store: StoreApi<OpenEpicState>): {
     }
   });
   return counter;
+}
+
+// Answers a whole read cannot receive, per store: how many have dropped the
+// task's stamps, and whether one has dropped them since a whole answer was
+// last applied under the facts as they stood. The count is part of the same
+// facts, so no tab of the task sends a stamp it held before such an answer,
+// whichever tab's read it answered: the tabs share the store and the list's
+// cache entry, and a retry may leave from any of them. Only the first such
+// answer after an applied one counts, so a peer that keeps answering this way
+// moves the facts once, not on every failure.
+const malformedAnswersByStore = new WeakMap<
+  StoreApi<OpenEpicState>,
+  { readonly count: number; readonly countedSinceApply: boolean }
+>();
+
+type WholeReadAnswer = Extract<
+  ListChatRecordsResponseV113,
+  { kind: "snapshot" | "unchanged" }
+>;
+
+/**
+ * Fails a whole read answered as it cannot be: in an arm only a read with
+ * `select` receives, or `unchanged` to a read that sent no stamp, which only a
+ * snapshot answers. The first such answer since a whole answer was applied
+ * drops every tab's stamp.
+ */
+function assertWholeReadAnswer(
+  response: ListChatRecordsResponseV113,
+  store: StoreApi<OpenEpicState> | null,
+  sentStamp: boolean,
+): asserts response is WholeReadAnswer {
+  if (response.kind === "snapshot") return;
+  if (response.kind === "unchanged" && sentStamp) return;
+  const held = store === null ? undefined : malformedAnswersByStore.get(store);
+  if (store !== null && held?.countedSinceApply !== true) {
+    malformedAnswersByStore.set(store, {
+      count: (held?.count ?? 0) + 1,
+      countedSinceApply: true,
+    });
+  }
+  throw new Error(
+    `epic.listChatRecords answered a whole read that ${sentStamp ? "sent" : "sent no"} stamp with "${response.kind}".`,
+  );
+}
+
+/** A whole answer was applied under the facts as they stand. */
+function rearmMalformedAnswerCount(store: StoreApi<OpenEpicState>): void {
+  const held = malformedAnswersByStore.get(store);
+  if (held?.countedSinceApply === true) {
+    malformedAnswersByStore.set(store, { ...held, countedSinceApply: false });
+  }
 }
 
 // The facts the list's latest request left under, per store, or the facts a
@@ -378,10 +430,11 @@ export function useEpicSyncChatRecords(
   // (epic, viewer, host, store generation), so the stamp dies with the row set
   // it describes - see {@link useRecordListStamp}.
   // A snapshot, never `unchanged`, after a mutation invalidated the list, a
-  // reconnect, or a change in the list's negotiated version: the facts below
-  // ride with each dispatch, and a held stamp is sent back only under the
-  // facts it was answered under. A downgrade's unchanged reply would
-  // otherwise keep richer public ids the older host never states.
+  // reconnect, a change in the list's negotiated version, or an answer in an
+  // arm this read cannot receive: the facts below ride with each dispatch,
+  // and a held stamp is sent back only under the facts it was answered under.
+  // A downgrade's unchanged reply would otherwise keep richer public ids the
+  // older host never states.
   // The reconnect and the version change also ask for that snapshot at once,
   // rather than leaving it to the next poll.
   const reconnects = useMemo(
@@ -415,8 +468,9 @@ export function useEpicSyncChatRecords(
         invalidationsByHost.get(invalidationKey(hostId)) ?? 0,
         reconnects?.count ?? 0,
         listVersionKey(hostId),
+        store === null ? 0 : (malformedAnswersByStore.get(store)?.count ?? 0),
       ].join(":"),
-    [hostId, reconnects],
+    [hostId, reconnects, store],
   );
   const heldSnapshotFacts = useRef<string | null>(null);
   const stamp = useRecordListStamp({
@@ -427,6 +481,10 @@ export function useEpicSyncChatRecords(
     readSnapshotIncompleteSeq: readChatSnapshotIncompleteSeq,
     readRowSetGeneration: readRefsViewerGeneration,
   });
+  // The stamp a dispatch sends: the one held, under the facts it was answered
+  // under, else none.
+  const stampToSend = (): RecordListStamp | null =>
+    heldSnapshotFacts.current === readSnapshotFacts() ? stamp.read() : null;
   const query = useHostQueryWithResponseMap<
     HostRpcRegistry,
     "epic.listChatRecords",
@@ -437,6 +495,7 @@ export function useEpicSyncChatRecords(
       readonly refsSeq: number;
       readonly refsViewerGeneration: number;
       readonly snapshotFacts: string;
+      readonly sentStamp: boolean;
       readonly publicIdStated: boolean;
       readonly viewerUserId: string;
     } | null
@@ -448,11 +507,7 @@ export function useEpicSyncChatRecords(
     // What this client holds, at the moment the request leaves. An older host
     // never sees it at all: the request is projected onto the negotiated
     // minor, and `@1.2`'s schema has no `knownRevision` to project it into.
-    buildRequest: (base) => ({
-      ...base,
-      knownRevision:
-        heldSnapshotFacts.current === readSnapshotFacts() ? stamp.read() : null,
-    }),
+    buildRequest: (base) => ({ ...base, knownRevision: stampToSend() }),
     options: {
       enabled: epicId.length > 0 && viewerUserId.length > 0,
       staleTime: 10_000,
@@ -483,11 +538,27 @@ export function useEpicSyncChatRecords(
         refsSeq: state.chatRecordRefs.seq,
         refsViewerGeneration: state.chatRecordRefs.viewerGeneration,
         snapshotFacts,
+        // `buildRequest` ran in this same dispatch, just before.
+        sentStamp: stampToSend() !== null,
         publicIdStated: listStatesPublicIds(hostId),
         viewerUserId,
       };
     },
     mapResponse: ({ response, requestContext }) => {
+      // This read sends no `select`, so only the whole list's arms answer it,
+      // and `unchanged` only when it sent a stamp. Any other answer fails the
+      // read as a malformed one does: none of its rows or its stamp is
+      // applied, the list is not marked complete, and once the retries are
+      // spent the list reads as failed. Rows applied from earlier answers
+      // stay; the rows a session carried from the one it replaced, shown only
+      // until its first answer, retire then, as on any failed read. The facts
+      // move, so no tab sends a stamp again until a snapshot asked for after
+      // the answer is applied.
+      assertWholeReadAnswer(
+        response,
+        store,
+        requestContext?.sentStamp === true,
+      );
       nextRecordAnswerSequence += 1;
       const context = requestContext ?? null;
       return {
@@ -701,6 +772,8 @@ export function useEpicSyncChatRecords(
         answer.snapshotFacts !== readSnapshotFacts()
       ) {
         void refetchOnEdge.current?.();
+      } else {
+        rearmMalformedAnswerCount(store);
       }
     }
     store.getState().markChatRecordListAuthoritative();
