@@ -3193,7 +3193,10 @@ export function createScreencastController(options: {
     (activeArmEpoch === null && desiredArmEpoch !== null) ||
     (activeArmEpoch !== null &&
       pendingInput.some(
-        (entry) => entry.kind === "touch" || entry.kind === "tap",
+        (entry) =>
+          entry.kind === "touch" ||
+          entry.kind === "tap" ||
+          entry.kind === "pointer",
       )) ||
     lastMuxInputSeq !== null;
 
