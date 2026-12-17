@@ -3420,6 +3420,40 @@ describe("useBrowserViewport tile chrome never resizes the page", () => {
     expect(document.activeElement).toBe(more);
   });
 
+  it("leaves focus in a text input outside the size controls when they close", async () => {
+    await mount(fitState(true, 1), LOCAL);
+    await openRow();
+    const typing = document.createElement("textarea");
+    document.body.append(typing);
+    try {
+      act(() => typing.focus());
+
+      fireEvent.click(
+        screen.getByRole("button", { name: "Close size controls" }),
+      );
+      await settle();
+
+      expect(document.activeElement).toBe(typing);
+    } finally {
+      typing.remove();
+    }
+  });
+
+  it("returns focus to the toggle when the size controls close with focus inside them", async () => {
+    await mount(fitState(true, 1), LOCAL);
+    await openRow();
+    const close = screen.getByRole("button", { name: "Close size controls" });
+    expect(close.closest("[data-viewport-controls]")).not.toBeNull();
+    act(() => close.focus());
+
+    fireEvent.click(close);
+    await settle();
+
+    expect(document.activeElement).toBe(
+      screen.getByRole("button", { name: "Responsive viewport" }),
+    );
+  });
+
   it.each([true, false])(
     "dismisses a settled Fit row locally with Close size controls at 373x632 (holder %s)",
     async (holder) => {

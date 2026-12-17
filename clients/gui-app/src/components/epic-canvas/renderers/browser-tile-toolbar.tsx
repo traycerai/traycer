@@ -28,6 +28,7 @@ import type { TileController } from "@/components/epic-canvas/renderers/tile-con
 import { AgentSpinningDots } from "@/components/ui/agent-spinning-dots";
 import type { BrowserAnnotationSessionController } from "@/hooks/browser/use-browser-annotation-session";
 import { Button } from "@/components/ui/button";
+import { FocusKeepingButton } from "@/components/browser-tile/focus-keeping-button";
 import {
   InputGroup,
   InputGroupAddon,
@@ -1009,9 +1010,8 @@ function BrowserResponsiveToggle({
       sideOffset={undefined}
       align={undefined}
     >
-      <Button
+      <FocusKeepingButton
         ref={setTrigger}
-        type="button"
         variant="ghost"
         size="icon-sm"
         data-viewport-action
@@ -1021,7 +1021,7 @@ function BrowserResponsiveToggle({
         onClick={(event) => viewport.open?.(event.currentTarget)}
       >
         <MonitorSmartphone />
-      </Button>
+      </FocusKeepingButton>
     </TooltipWrapper>
   );
 }

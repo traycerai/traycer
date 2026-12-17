@@ -20,6 +20,14 @@ import {
 } from "@/components/epic-canvas/renderers/tile-controller";
 import type { BrowserAnnotationSessionController } from "@/hooks/browser/use-browser-annotation-session";
 import { TooltipProvider } from "@/components/ui/tooltip";
+import { makeController as makeViewportController } from "@/components/browser-tile/__tests__/browser-viewport-fixture";
+import { TapToDismissKeyboard } from "@/components/browser-tile/__tests__/tap-to-dismiss-keyboard";
+import {
+  boxAround,
+  touchEndOn,
+  touchStartOn,
+} from "@/components/browser-tile/__tests__/touch-press";
+import { setMobileApp } from "@/lib/mobile-app";
 
 const openLink = vi.hoisted(() => vi.fn());
 
@@ -644,5 +652,61 @@ describe("BrowserTileComputerName", () => {
     expect(screen.getByTestId("browser-tile-computer-name").textContent).toBe(
       "Studio Mac",
     );
+  });
+});
+
+describe("BrowserTileToolbarCompact Responsive viewport while a text input has focus", () => {
+  afterEach(() => {
+    cleanup();
+    setMobileApp(false);
+    vi.restoreAllMocks();
+  });
+
+  function mountBesideTypingInput(
+    open: (trigger: HTMLButtonElement | null) => void,
+  ): {
+    readonly typing: HTMLTextAreaElement;
+    readonly toggle: HTMLElement;
+  } {
+    setMobileApp(true);
+    render(
+      <TooltipProvider delayDuration={0}>
+        <TapToDismissKeyboard />
+        <textarea aria-label="Typing input" />
+        <BrowserTileToolbarCompact
+          controller={{
+            ...makeController(PRIMARY_TILE_CHROME_CAPABILITIES, ANNOTATION),
+            viewport: makeViewportController({ open, expanded: false }),
+          }}
+          loading={false}
+          openOnPhone={null}
+        />
+      </TooltipProvider>,
+    );
+    const typing = screen.getByLabelText<HTMLTextAreaElement>("Typing input");
+    typing.focus();
+    return {
+      typing,
+      toggle: screen.getByRole("button", { name: "Responsive viewport" }),
+    };
+  }
+
+  it("opens the size controls from a finger's press once, and keeps focus on the input", () => {
+    const open = vi.fn();
+    const { typing, toggle } = mountBesideTypingInput(open);
+    const point = boxAround(toggle);
+
+    expect(touchStartOn(toggle, point)).toBe(false);
+    touchEndOn(toggle, point);
+
+    expect(open).toHaveBeenCalledTimes(1);
+    expect(open).toHaveBeenCalledWith(toggle);
+    expect(document.activeElement).toBe(typing);
+  });
+
+  it("cancels the mouse-down so the press leaves focus on the input", () => {
+    const { toggle } = mountBesideTypingInput(vi.fn());
+
+    expect(fireEvent.mouseDown(toggle)).toBe(false);
   });
 });

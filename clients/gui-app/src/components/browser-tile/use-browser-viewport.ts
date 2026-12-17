@@ -596,7 +596,8 @@ export function useBrowserViewport(
     setOpened(false);
     const opening = editor.current;
     editor.current = null;
-    if (opening) (opening.trigger ?? triggerRef.current)?.focus();
+    if (opening && closingStrandsFocus())
+      (opening.trigger ?? triggerRef.current)?.focus();
   };
   const reset = async (): Promise<void> => {
     if (resetsToFit) {
@@ -725,6 +726,21 @@ export function useBrowserViewport(
       },
     },
   };
+}
+
+/**
+ * Whether closing the size controls leaves focus nowhere: it is inside them,
+ * or already on nothing. Only then does it go back to the toggle. A press that
+ * kept focus in the page's typing input leaves it there, so a phone's keyboard
+ * stays up.
+ */
+function closingStrandsFocus(): boolean {
+  const active = document.activeElement;
+  return (
+    active === null ||
+    active === document.body ||
+    active.closest("[data-viewport-controls]") !== null
+  );
 }
 
 interface NativeFitClaim {

@@ -1,4 +1,4 @@
-import { useRef, useState, type KeyboardEvent, type MouseEvent } from "react";
+import { useRef, useState, type KeyboardEvent } from "react";
 import {
   ChevronDown,
   Ellipsis,
@@ -28,6 +28,7 @@ import {
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
 import { AgentSpinningDots } from "@/components/ui/agent-spinning-dots";
+import { FocusKeepingButton } from "./focus-keeping-button";
 import type { BrowserViewportController } from "./use-browser-viewport";
 
 const PRESETS = [
@@ -230,8 +231,8 @@ function ExpandedViewportToolbar({
                 : "Lock aspect ratio"
             }
           >
-            <Button
-              type="button"
+            <FocusKeepingButton
+              ref={undefined}
               variant="ghost"
               size="icon-sm"
               data-viewport-action
@@ -241,11 +242,10 @@ function ExpandedViewportToolbar({
                   : "Lock aspect ratio"
               }
               aria-pressed={controller.ratioLocked}
-              onMouseDown={keepFocusOnPress}
               onClick={() => controller.setRatioLocked(!controller.ratioLocked)}
             >
               {controller.ratioLocked ? <Link2 /> : <Unlink2 />}
-            </Button>
+            </FocusKeepingButton>
           </TooltipWrapper>
           <TooltipWrapper
             side="bottom"
@@ -253,21 +253,20 @@ function ExpandedViewportToolbar({
             align={undefined}
             label="Rotate viewport"
           >
-            <Button
-              type="button"
+            <FocusKeepingButton
+              ref={undefined}
               variant="ghost"
               size="icon-sm"
               data-viewport-action
               aria-label="Rotate viewport"
               disabled={controller.disabled || size === null}
-              onMouseDown={keepFocusOnPress}
               onClick={() => {
                 if (size !== null)
                   action(() => selectSize(size.height, size.width));
               }}
             >
               <RotateCw />
-            </Button>
+            </FocusKeepingButton>
           </TooltipWrapper>
         </span>
         <div className="hidden shrink-0 @[36rem]/viewport:block">
@@ -305,17 +304,16 @@ function ExpandedViewportToolbar({
           align={undefined}
           label={closeLabel}
         >
-          <Button
-            type="button"
+          <FocusKeepingButton
+            ref={undefined}
             variant="ghost"
             size="icon-sm"
             data-viewport-action
             aria-label={closeLabel}
-            onMouseDown={keepFocusOnPress}
             onClick={controller.close}
           >
             <X />
-          </Button>
+          </FocusKeepingButton>
         </TooltipWrapper>
       </div>
       {message === null ? null : (
@@ -325,16 +323,6 @@ function ExpandedViewportToolbar({
       )}
     </div>
   );
-}
-
-/**
- * Leaves focus where it was through a press: on the typing input, so a
- * phone's keyboard stays up, or on a dimension field. The focus move is the
- * mouse-down's to cancel, and a cancelled pointer-down would keep that
- * mouse-down from being dispatched at all.
- */
-function keepFocusOnPress(event: MouseEvent<HTMLButtonElement>): void {
-  event.preventDefault();
 }
 
 function dimensionDraft(
