@@ -41,9 +41,12 @@ import {
   artifactObjectRefSchema,
 } from "@traycer/protocol/persistence/epic/artifacts";
 import {
+  EPIC_INDEX_PIN_FRAME_TARGET_BYTES,
   epicIndexAncestorSchema,
   epicIndexArtifactSchema,
   epicIndexLocalObjectRefSchema,
+  epicIndexPositionSchema,
+  type EpicIndexPosition,
   refineStrictlyAscending,
 } from "@traycer/protocol/host/epic/index-subscribe";
 
@@ -53,8 +56,6 @@ export const EPIC_INDEX_MAX_PATHS_PER_REQUEST = 200;
 export const EPIC_INDEX_MAX_SEARCH_HITS = 50;
 /** The longest `epic.index.searchTitles` query, in UTF-16 code units. */
 export const EPIC_INDEX_MAX_SEARCH_QUERY_LENGTH = 200;
-/** Artifacts one `epic.index.summarizeSubtrees` request may select. */
-export const EPIC_INDEX_MAX_SUMMARY_ARTIFACTS = 500;
 /**
  * The longest opaque value a serving computer mints for the app to hand back
  * unchanged, in UTF-16 code units: a search cursor, a subtree token, an
@@ -381,28 +382,154 @@ export type EpicIndexSearchTitlesResponse = z.infer<
   typeof epicIndexSearchTitlesResponseSchema
 >;
 
+// ─── A selection ────────────────────────────────────────────────────────────
+
+/** Positions one selection may name: the request bound over the shortest position, `{"kind":"root"}` and a separator. */
+export const EPIC_INDEX_MAX_SELECTION_POSITIONS =
+  EPIC_INDEX_PIN_FRAME_TARGET_BYTES / 16;
+/** Ids one of a selection's two pick lists may name: the request bound over the shortest id, `"x"` and a separator. */
+export const EPIC_INDEX_MAX_SELECTION_PICKS =
+  EPIC_INDEX_PIN_FRAME_TARGET_BYTES / 4;
+
+/**
+ * Where a position sorts in a selection, so one set of positions has one
+ * spelling: its kind, then its artifact id or its parent and path, each its
+ * own JSON value, compared by UTF-16 code unit.
+ */
+function positionOrderKey(position: EpicIndexPosition): string {
+  switch (position.kind) {
+    case "root":
+      return JSON.stringify(["root"]);
+    case "artifact":
+      return JSON.stringify(["artifact", position.artifactId]);
+    case "folder":
+      return JSON.stringify([
+        "folder",
+        position.parent.kind === "root" ? null : position.parent.artifactId,
+        position.path,
+      ]);
+  }
+}
+
+function refineSelectionLists(
+  selection: {
+    readonly positions: readonly EpicIndexPosition[];
+    readonly include: readonly string[];
+    readonly exclude: readonly string[];
+  },
+  ctx: z.RefinementCtx,
+): void {
+  refineStrictlyAscending(selection.positions.map(positionOrderKey), ctx);
+  const excluded = new Set(selection.exclude);
+  selection.include.forEach((artifactId, index) => {
+    if (!excluded.has(artifactId)) return;
+    ctx.addIssue({
+      code: "custom",
+      path: ["include", index],
+      message: "An id is picked in or out, never both.",
+    });
+  });
+}
+
+/**
+ * What a person selected in the artifact tree, named without its rows, so a
+ * selection of any size costs the request its own size.
+ *
+ * - `positions` are levels (`index-subscribe.ts`) the person selected whole:
+ *   the task root, an artifact, or a folder under either. A selection names
+ *   no sort, so no write and no re-sort invalidates it.
+ * - The SELECTED ROWS are the artifact rows of the levels at `positions`,
+ *   less `exclude`, plus `include`. A level's artifact rows are the live
+ *   artifacts whose effective parent is the position's artifact (or the
+ *   root) and that sit at that position, not in a folder below it: exactly
+ *   the artifact rows the level lists. A folder row is never selected.
+ * - A row that joins a selected level before it is resolved is selected, and
+ *   one that leaves is not: the person confirms what the summary answers,
+ *   and a delete's token refuses whatever moved after it.
+ * - An `include` id that is not live is answered `notLive`. An `exclude` id
+ *   that is not live, or is in no selected level, changes nothing. A position
+ *   that no longer exists resolves to nothing; it is not an error.
+ * - Chats are not in a selection: the app holds a task's chats whole.
+ *
+ * `positions` are in one canonical order with no repeats; `include` and
+ * `exclude` are each in ascending id order (`index-order.ts`'s id tie, by
+ * UTF-16 code unit) with no repeats, and the two share no id. A whole request
+ * that carries a selection encodes to at most
+ * {@link EPIC_INDEX_PIN_FRAME_TARGET_BYTES} as UTF-8 JSON
+ * ({@link refineEncodedWithinFrameTarget}); each list's cap is that bound over
+ * its shortest item, so the byte bound binds first.
+ */
+export const epicIndexSelectionSchema = lazySchema(() =>
+  z
+    .object({
+      positions: z
+        .array(epicIndexPositionSchema)
+        .max(EPIC_INDEX_MAX_SELECTION_POSITIONS),
+      include: z
+        .array(z.string().min(1))
+        .max(EPIC_INDEX_MAX_SELECTION_PICKS)
+        .superRefine(refineStrictlyAscending),
+      exclude: z
+        .array(z.string().min(1))
+        .max(EPIC_INDEX_MAX_SELECTION_PICKS)
+        .superRefine(refineStrictlyAscending),
+    })
+    .superRefine(refineSelectionLists),
+);
+export type EpicIndexSelection = z.infer<typeof epicIndexSelectionSchema>;
+
+const utf8 = new TextEncoder();
+
+/** A selection request or summary page fits the frame target as UTF-8 JSON. */
+export function refineEncodedWithinFrameTarget(
+  value: object,
+  ctx: z.RefinementCtx,
+): void {
+  if (
+    utf8.encode(JSON.stringify(value)).length <=
+    EPIC_INDEX_PIN_FRAME_TARGET_BYTES
+  ) {
+    return;
+  }
+  ctx.addIssue({
+    code: "custom",
+    message: "The encoded message exceeds the frame target.",
+  });
+}
+
 // ─── epic.index.summarizeSubtrees ───────────────────────────────────────────
 
 /**
- * A selection of artifacts: one row for a row's own menu, several for a bulk
- * action. Each id once.
+ * Entries one page may hold, `subtrees` and `notLive` together: the frame
+ * target divided by 32. A subtree entry is at least 50 bytes, so pages
+ * of subtrees reach the byte bound before they reach the entry cap.
+ */
+export const EPIC_INDEX_MAX_SUMMARY_PAGE_ENTRIES =
+  EPIC_INDEX_PIN_FRAME_TARGET_BYTES / 32;
+
+/**
+ * `cursor` is `null` for the first page, else the previous page's
+ * `nextCursor`, under the same selection.
  */
 export const epicIndexSummarizeSubtreesRequestSchema = lazySchema(() =>
-  z.object({
-    epicId: z.string().min(1),
-    artifactIds: z
-      .array(z.string().min(1))
-      .min(1)
-      .max(EPIC_INDEX_MAX_SUMMARY_ARTIFACTS)
-      .superRefine(refineStrictlyAscending),
-  }),
+  z
+    .object({
+      epicId: z.string().min(1),
+      selection: epicIndexSelectionSchema,
+      cursor: z
+        .string()
+        .min(1)
+        .max(EPIC_INDEX_MAX_OPAQUE_VALUE_LENGTH)
+        .nullable(),
+    })
+    .superRefine(refineEncodedWithinFrameTarget),
 );
 export type EpicIndexSummarizeSubtreesRequest = z.infer<
   typeof epicIndexSummarizeSubtreesRequestSchema
 >;
 
 /**
- * What one selected artifact's subtree was when it was summarized, for the
+ * What one outermost selected subtree was when it was summarized, for the
  * delete to check (`index-delete.ts`). Opaque: the app never reads, builds or
  * changes one, and hands it back as it came. It grants nothing; the delete
  * still checks the caller's right to delete.
@@ -445,112 +572,131 @@ export const epicIndexSubtreeTokenSchema = lazySchema(() =>
 );
 export type EpicIndexSubtreeToken = z.infer<typeof epicIndexSubtreeTokenSchema>;
 
-const epicIndexSelectedSubtreeSchema = lazySchema(() =>
+const epicIndexSummarizedSubtreeSchema = lazySchema(() =>
   z.object({
     artifactId: z.string().min(1),
-    within: z.string().min(1).nullable(),
     subtreeToken: epicIndexSubtreeTokenSchema,
+    /**
+     * The selected rows in this subtree, its root included: the weight a
+     * delete of it stands for in "Deleted X of Y selected".
+     */
+    selected: z.number().int().positive(),
   }),
 );
 
-function refineSelectionSplit(
-  answer: {
+function refineSummaryPage(
+  page: {
+    readonly subtrees: readonly { readonly artifactId: string }[];
     readonly notLive: readonly string[];
-    readonly subtrees: readonly {
-      readonly artifactId: string;
-      readonly within: string | null;
-    }[];
   },
   ctx: z.RefinementCtx,
 ): void {
-  const selected = answer.notLive.length + answer.subtrees.length;
-  if (selected < 1 || selected > EPIC_INDEX_MAX_SUMMARY_ARTIFACTS) {
+  if (
+    page.subtrees.length + page.notLive.length >
+    EPIC_INDEX_MAX_SUMMARY_PAGE_ENTRIES
+  ) {
     ctx.addIssue({
       code: "custom",
       path: ["subtrees"],
-      message: "The two lists hold the 1 to 500 ids a request selects.",
+      message: "A page holds no more entries than its cap.",
     });
   }
-  const notLive = new Set(answer.notLive);
-  const outermost = new Set<string>();
-  for (const subtree of answer.subtrees) {
-    if (subtree.within === null) outermost.add(subtree.artifactId);
-  }
-  answer.subtrees.forEach((subtree, index) => {
-    if (notLive.has(subtree.artifactId)) {
-      ctx.addIssue({
-        code: "custom",
-        path: ["subtrees", index, "artifactId"],
-        message: "A selected id is either live or not live.",
-      });
-    }
-    if (subtree.within !== null && !outermost.has(subtree.within)) {
-      ctx.addIssue({
-        code: "custom",
-        path: ["subtrees", index, "within"],
-        message: "`within` names a listed subtree that is within none.",
-      });
-    }
+  const notLive = new Set(page.notLive);
+  page.subtrees.forEach((subtree, index) => {
+    if (!notLive.has(subtree.artifactId)) return;
+    ctx.addIssue({
+      code: "custom",
+      path: ["subtrees", index, "artifactId"],
+      message: "An id is live or not live, not both.",
+    });
   });
 }
 
 /**
- * What the selection reaches BEYOND itself, and a token for each selected
- * subtree, all read at one confirmed view.
+ * One page of what a selection reaches, walked in ascending id order
+ * (`index-order.ts`'s id tie). The walk's candidates are the selected rows
+ * and the `include` ids; each is one of:
  *
- * `descendantsByKind` counts every live descendant of every selected artifact
- * once by kind, the selected artifacts not counted (a selected child is a row
- * the person already named). Every kind is present. A delete answers its own
- * count, which leaves out only its own root, so an artifact selected under
- * another selected one is counted by that delete and not here.
+ * - outermost and live (no selected row on its effective-parent chain): a
+ *   `subtrees` entry, with its token and its `selected` count;
+ * - an `include` id that is not live: in `notLive`;
+ * - selected, live and under another selected row: in no list; its
+ *   outermost subtree counts it.
  *
- * `subtrees` and `notLive` split the selection between them: each selected id
- * is in exactly one, and each list is in ascending id order. The schema holds
- * the split to the request's size; the app, which holds both, checks that
- * together they are exactly the ids it asked about. `notLive` lists
- * the selected ids that are not live artifacts, which add nothing to the
- * counts. `subtrees` holds each live one with its token and `within`: the
- * outermost selected artifact above it, or `null` where no selected artifact
- * is above it. Deleting a subtree whose `within` is `null` deletes every
- * subtree within it, so the app sends a delete for those alone.
+ * Deleting an outermost subtree deletes every selected row within it, so the
+ * app sends one delete per `subtrees` entry (`index-delete.ts`).
  *
- * A token is minted only from a whole, confirmed view, never from a default
- * standing in for a field. A confirmed view already holds what a token binds
- * (`indexConfirmed`, `index-subscribe.ts`). While the index is first loading,
- * being restored or replaced, or without authority, the whole answer is
- * `unavailable` (`loading`), which the app waits out. A view
- * that holds both root-owned and records entries binds both sources and is
- * summarized like any other; the delete is where such a subtree can be
- * `withheld`.
+ * The counts cover this page's subtrees: `selectedByKind` their selected
+ * rows, `descendantsByKind` every other live descendant, each kind present.
+ * The app sums the pages; Σ `selected` is how many rows the selection names.
+ * Chats are not counted: the app holds them whole.
  *
- * Chats are not counted: a chat is never a descendant of an artifact for a
- * delete (deleting an artifact removes artifacts alone), and the app holds a
- * task's chats whole, so it counts them itself.
+ * A page:
+ *
+ * - is read at one published revision, so its counts and tokens agree. A
+ *   serving computer whose view moves while it reads a page reads the page
+ *   again, or answers `unavailable` (`loading`), and the app asks again with
+ *   the same cursor. Nothing holds a revision across pages, so a total over
+ *   pages is not one moment's: a row that joins the selection after the
+ *   first page may be on no page, whatever its id, and so may a row that
+ *   becomes outermost because its selected ancestor left; a row that moves
+ *   from one page's subtree into a later page's is counted on both, and the
+ *   earlier subtree's delete answers `changed`.
+ * - encodes, whole, to at most {@link EPIC_INDEX_PIN_FRAME_TARGET_BYTES}, and
+ *   may be underfilled (the serving computer bounds a page's work too) or
+ *   empty with a non-null cursor (a run of nested rows): the cursor records
+ *   the last id walked, not the last one returned.
+ *
+ * `nextCursor` is `null` on the last page. It is opaque and signed: it binds
+ * the canonical selection, this method, the caller, the task, the serving
+ * backend and its history (as a token does) and the last id walked, holding
+ * that id as `searchTitles`' cursor does (a prefix and a digest), since ids
+ * have no length cap. It does not bind the index revision. The caller is
+ * authorized again on every page. A cursor the serving computer can no
+ * longer continue (another computer, a history change, a reload) answers
+ * `cursorExpired`, and the app starts again from the first page; one sent
+ * with another selection, or that fails its check, is refused with
+ * `E_INVALID_PARAMS`.
+ *
+ * A token is minted only from a whole, confirmed view. While the index is
+ * first loading, being restored or replaced, or without authority, a page is
+ * `unavailable` (`loading`).
  */
 export const epicIndexSummarizeSubtreesResponseSchema = lazySchema(() =>
   z.discriminatedUnion("kind", [
     z
       .object({
         kind: z.literal("answer"),
-        descendantsByKind: z.record(
-          epicArtifactKindSchema,
-          z.number().int().nonnegative(),
-        ),
-        notLive: z
-          .array(z.string().min(1))
-          .max(EPIC_INDEX_MAX_SUMMARY_ARTIFACTS)
-          .superRefine(refineStrictlyAscending),
         subtrees: z
-          .array(epicIndexSelectedSubtreeSchema)
-          .max(EPIC_INDEX_MAX_SUMMARY_ARTIFACTS)
+          .array(epicIndexSummarizedSubtreeSchema)
+          .max(EPIC_INDEX_MAX_SUMMARY_PAGE_ENTRIES)
           .superRefine((subtrees, ctx) => {
             refineStrictlyAscending(
               subtrees.map((subtree) => subtree.artifactId),
               ctx,
             );
           }),
+        notLive: z
+          .array(z.string().min(1))
+          .max(EPIC_INDEX_MAX_SUMMARY_PAGE_ENTRIES)
+          .superRefine(refineStrictlyAscending),
+        selectedByKind: z.record(
+          epicArtifactKindSchema,
+          z.number().int().nonnegative(),
+        ),
+        descendantsByKind: z.record(
+          epicArtifactKindSchema,
+          z.number().int().nonnegative(),
+        ),
+        nextCursor: z
+          .string()
+          .min(1)
+          .max(EPIC_INDEX_MAX_OPAQUE_VALUE_LENGTH)
+          .nullable(),
       })
-      .superRefine(refineSelectionSplit),
+      .superRefine(refineSummaryPage)
+      .superRefine(refineEncodedWithinFrameTarget),
+    z.object({ kind: z.literal("cursorExpired") }),
     unavailableSchema,
   ]),
 );
