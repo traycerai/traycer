@@ -536,11 +536,24 @@ function computeSeededStack(
  * The browser web app uses neither - it has a URL bar and its own back button,
  * so TanStack's default browser history is correct there.
  */
+function initialHeldFilters(
+  persisted: PersistedState | null,
+  dropped: number,
+): ReadonlyArray<string> | null {
+  if (
+    persisted === null ||
+    persisted.account === null ||
+    !persisted.saved.some((href, i) => href !== persisted.entries[i])
+  )
+    return null;
+  return persisted.saved.slice(dropped, dropped + MAX_ENTRIES);
+}
+
 export function createPersistentMemoryHistory(
   initialRoute: string | null,
   windowId: string | null,
 ): PersistentRouterHistory {
-  const persisted = loadPersistedState(windowId);
+  let persisted = loadPersistedState(windowId);
   const shellOverride = consumeShellOverride(initialRoute, windowId);
   if (shellOverride === "/") {
     // A bare-`/` shell override is the deliberate "start at the landing" signal:
@@ -551,30 +564,26 @@ export function createPersistentMemoryHistory(
     // to write a `/` current entry, so the immediate persist below leaves
     // localStorage cleared.
     clearPersistedState(windowId);
+    persisted = null;
   }
-
-  // The account whose History filters the live stack holds. The saved
-  // stack's filters wait in `held` until the window's account is known: a
-  // marked stack on disk is not overwritten before then.
-  let mark = persisted?.account ?? null;
-  let held =
-    persisted !== null &&
-    persisted.account !== null &&
-    persisted.saved.some((href, i) => href !== persisted.entries[i])
-      ? persisted.saved
-      : null;
-  const save = (): void => {
-    if (held === null) persistState(windowId, entries, index, mark);
-  };
 
   const seed = computeSeededStack(persisted, shellOverride);
   const entries: string[] = seed.entries;
   const states: LocationState[] = entries.map((_entry, i) =>
     makeInitialState(i),
   );
-  let index = seed.index;
+  const seedIndex = seed.index;
   // Bound a legacy/oversized seed before anything reads the stack.
-  index = capStackInPlace(entries, states, index);
+  let index = capStackInPlace(entries, states, seedIndex);
+
+  // The account whose History filters the live stack holds. The saved
+  // stack's filters wait in `held` until the window's account is known: a
+  // marked stack on disk is not overwritten before then.
+  let mark = persisted?.account ?? null;
+  let held = initialHeldFilters(persisted, seedIndex - index);
+  const save = (): void => {
+    if (held === null) persistState(windowId, entries, index, mark);
+  };
 
   let blockers: Parameters<
     NonNullable<Parameters<typeof createHistory>[0]["setBlockers"]>

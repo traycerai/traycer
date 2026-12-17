@@ -1619,6 +1619,83 @@ describe("task tabs saved before account sections", () => {
     expect(tabsOf(next, "window-a")).toEqual([legacyTab]);
   });
 
+  it("keeps a closed pre-account window's held tabs when an account mounts later in the same launch", async () => {
+    await writeLegacyWindows({
+      "window-a": snapshotWithTab("legacy-tab", "Legacy"),
+      "window-b": snapshotWithTab("tab-b", "Bravo"),
+    });
+    const store = await start();
+    store.deleteWindowSnapshot("window-a", false);
+    await store.mountLandingAccount(
+      alice,
+      () => true,
+      () => true,
+    );
+    expect(tabsOf(store, "window-a")).toEqual([legacyTab]);
+
+    await afterBatch(
+      store.setWindowSnapshot("window-b", snapshotWithTab("tab-b", "Bravo")),
+    );
+    expect(JSON.parse(await readFile(filePath, "utf8"))).toMatchObject({
+      landingByAccount: {
+        [alice]: {
+          windows: {
+            "window-a": {
+              tasks: { epicTabs: [legacyTab], activeTabId: "legacy-tab" },
+            },
+          },
+        },
+      },
+    });
+    expect(tabsOf(await mounted(alice, true), "window-a")).toEqual([legacyTab]);
+  });
+
+  it("keeps a closed sole pre-account window restorable while signed out so reopening restores its held tabs", async () => {
+    await writeLegacyWindows({
+      "window-a": snapshotWithTab("legacy-tab", "Legacy"),
+    });
+    const store = await start();
+    store.deleteWindowSnapshot("window-a", false);
+    await afterBatch(store.flush());
+
+    expect(
+      store.getRestorableWindowEntries().map(({ windowId }) => windowId),
+    ).toEqual(["window-a"]);
+    await store.mountLandingAccount(
+      alice,
+      () => true,
+      () => true,
+    );
+    expect(tabsOf(store, "window-a")).toEqual([legacyTab]);
+  });
+
+  it("keeps a pre-account window's held tabs when the window is closed while desktop-windows.json is unread", async () => {
+    await writeLegacyWindows({
+      "window-a": snapshotWithTab("legacy-tab", "Legacy"),
+    });
+    faults.readFailures = 1;
+    const store = await start();
+    expect(store.loadedAuthoritatively()).toBe(false);
+    store.deleteWindowSnapshot("window-a", false);
+    await afterBatch(store.flush());
+
+    expect(store.loadedAuthoritatively()).toBe(true);
+    expect(
+      store.getRestorableWindowEntries().map(({ windowId }) => windowId),
+    ).toEqual(["window-a"]);
+    await store.mountLandingAccount(
+      alice,
+      () => true,
+      () => true,
+    );
+    expect(tabsOf(store, "window-a")).toEqual([legacyTab]);
+
+    await afterBatch(
+      store.setWindowSnapshot("window-b", snapshotWithTab("tab-b", "Bravo")),
+    );
+    expect(tabsOf(await mounted(alice, true), "window-a")).toEqual([legacyTab]);
+  });
+
   const noTasks: PerWindowSnapshot = {
     epicTabs: [],
     activeTabId: null,
@@ -1917,6 +1994,218 @@ describe("task tabs saved before account sections", () => {
     expect(tabsOf(await mounted(alice, false), "window-a")).toEqual([
       legacyTab,
     ]);
+  });
+});
+
+describe("saved account task tabs while the import index is unread", () => {
+  const alice = credentialAccountHash("alice");
+  const emptyWindow: PerWindowSnapshot = {
+    epicTabs: [],
+    activeTabId: null,
+    canvasByTabId: {},
+    landingDrafts: [],
+    activeLandingDraftId: null,
+  };
+  const stripItem = (id: string): JsonValue => ({
+    kind: "tab",
+    id: `tab:epic:${id}`,
+    ref: { kind: "epic", id },
+  });
+  const strip = (id: string): JsonValue => ({
+    version: 2,
+    items: [stripItem(id)],
+    activeItemId: `tab:epic:${id}`,
+  });
+
+  async function seedAccountWindows(
+    windows: Readonly<Record<string, PerWindowSnapshot>>,
+  ): Promise<void> {
+    const seed = new DesktopStateStore({ filePath, logger });
+    await seed.load();
+    seed.isolateLanding();
+    const ledger = unreadLedger();
+    ledger.read({ generation: 0, cutoff: 0 });
+    const stop = seed.bindClearFence(ledger);
+    await seed.mountLandingAccount(
+      alice,
+      () => true,
+      () => true,
+    );
+    await afterBatch(seed.setWindowSnapshots(windows, [], null));
+    stop();
+  }
+
+  async function openWithUnreadIndex() {
+    const store = new DesktopStateStore({ filePath, logger });
+    await store.load();
+    store.isolateLanding();
+    const stop = store.bindClearFence({
+      ...unreadLedger(),
+      unreadIndexRevision: () => 1,
+      unreadIndexAllowsSends: () => true,
+      savePendingIndexWrite: () => Promise.resolve(),
+      removePendingIndexWrite: () => Promise.resolve(),
+    });
+    await store.mountLandingAccount(
+      alice,
+      () => true,
+      () => true,
+    );
+    return { store, stop };
+  }
+
+  async function reopenReadable() {
+    const store = new DesktopStateStore({ filePath, logger });
+    await store.load();
+    store.isolateLanding();
+    const ledger = {
+      ...unreadLedger(),
+      indexWriteWasCleared: () => false,
+      removePendingIndexWrite: () => Promise.resolve(),
+    };
+    ledger.read({ generation: 0, cutoff: 0 });
+    const stop = store.bindClearFence(ledger);
+    await store.mountLandingAccount(
+      alice,
+      () => true,
+      () => true,
+    );
+    return { store, stop };
+  }
+
+  it("keeps an upgraded account's saved task tabs, canvas and strip layout when visiting Settings or opening a start-page draft while the import index is unread", async () => {
+    const oldTabA = { id: "tab-old-a", epicId: "epic-old-a", name: "Old A" };
+    const oldTabB = { id: "tab-old-b", epicId: "epic-old-b", name: "Old B" };
+    const oldCanvasA: JsonValue = { tiles: ["tile-a"] };
+    const oldCanvasB: JsonValue = { tiles: ["tile-b"] };
+    await seedAccountWindows({
+      "window-a": {
+        ...emptyWindow,
+        epicTabs: [oldTabA],
+        activeTabId: oldTabA.id,
+        canvasByTabId: { [oldTabA.id]: oldCanvasA },
+        tabStripLayout: strip(oldTabA.id),
+        activeRoute: `/epics/${oldTabA.epicId}/${oldTabA.id}`,
+      },
+      "window-b": {
+        ...emptyWindow,
+        epicTabs: [oldTabB],
+        activeTabId: oldTabB.id,
+        canvasByTabId: { [oldTabB.id]: oldCanvasB },
+        tabStripLayout: strip(oldTabB.id),
+        activeRoute: `/epics/${oldTabB.epicId}/${oldTabB.id}`,
+      },
+    });
+
+    const held = await openWithUnreadIndex();
+    await afterBatch(
+      held.store.setWindowSnapshots(
+        {
+          "window-a": {
+            ...emptyWindow,
+            activeRoute: "/settings/general",
+          },
+          "window-b": {
+            ...emptyWindow,
+            tabStripLayout: {
+              version: 2,
+              items: [
+                {
+                  kind: "tab",
+                  id: "tab:draft:held-draft",
+                  ref: { kind: "draft", id: "held-draft" },
+                },
+              ],
+              activeItemId: "tab:draft:held-draft",
+            },
+            landingDrafts: [draft("held-draft")],
+            activeLandingDraftId: "held-draft",
+            activeRoute: "/draft/held-draft",
+          },
+        },
+        [],
+        null,
+      ),
+    );
+    await held.store.flush();
+    held.stop();
+
+    const next = await reopenReadable();
+    expect(next.store.getWindowSnapshots()["window-a"]).toMatchObject({
+      epicTabs: [oldTabA],
+      activeTabId: oldTabA.id,
+      canvasByTabId: { [oldTabA.id]: oldCanvasA },
+      tabStripLayout: {
+        items: [stripItem(oldTabA.id)],
+        activeItemId: `tab:epic:${oldTabA.id}`,
+      },
+      activeRoute: `/epics/${oldTabA.epicId}/${oldTabA.id}`,
+    });
+    expect(next.store.getWindowSnapshots()["window-b"]).toMatchObject({
+      epicTabs: [oldTabB],
+      activeTabId: oldTabB.id,
+      canvasByTabId: { [oldTabB.id]: oldCanvasB },
+      tabStripLayout: {
+        items: [stripItem(oldTabB.id)],
+        activeItemId: `tab:epic:${oldTabB.id}`,
+      },
+      landingDrafts: [expect.objectContaining({ id: "held-draft" })],
+      activeLandingDraftId: "held-draft",
+      activeRoute: "/draft/held-draft",
+    });
+    next.stop();
+    await next.store.flush();
+  });
+
+  it("keeps both a newly opened task tab and an upgraded account's saved task tabs, canvas and strip layout when the import index is unread", async () => {
+    const oldTab = { id: "tab-old", epicId: "epic-old", name: "Old" };
+    const newTab = { id: "tab-new", epicId: "epic-new", name: "New" };
+    const oldCanvas: JsonValue = { tiles: ["old-tile"] };
+    const newCanvas: JsonValue = { tiles: ["new-tile"] };
+    await seedAccountWindows({
+      "window-a": {
+        ...emptyWindow,
+        epicTabs: [oldTab],
+        activeTabId: oldTab.id,
+        canvasByTabId: { [oldTab.id]: oldCanvas },
+        tabStripLayout: strip(oldTab.id),
+        activeRoute: `/epics/${oldTab.epicId}/${oldTab.id}`,
+      },
+    });
+
+    const held = await openWithUnreadIndex();
+    await afterBatch(
+      held.store.setWindowSnapshots(
+        {
+          "window-a": {
+            ...emptyWindow,
+            epicTabs: [newTab],
+            activeTabId: newTab.id,
+            canvasByTabId: { [newTab.id]: newCanvas },
+            tabStripLayout: strip(newTab.id),
+            activeRoute: `/epics/${newTab.epicId}/${newTab.id}`,
+          },
+        },
+        [],
+        null,
+      ),
+    );
+    await held.store.flush();
+    held.stop();
+
+    const next = await reopenReadable();
+    expect(next.store.getWindowSnapshots()["window-a"]).toMatchObject({
+      epicTabs: [newTab, oldTab],
+      activeTabId: newTab.id,
+      activeRoute: `/epics/${newTab.epicId}/${newTab.id}`,
+      canvasByTabId: { [oldTab.id]: oldCanvas, [newTab.id]: newCanvas },
+      tabStripLayout: {
+        items: [stripItem(newTab.id), stripItem(oldTab.id)],
+        activeItemId: `tab:epic:${newTab.id}`,
+      },
+    });
+    next.stop();
+    await next.store.flush();
   });
 });
 

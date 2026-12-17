@@ -1418,4 +1418,63 @@ describe("History filters follow the account that saved them", () => {
     const mirror = createPersistentMemoryHistory(null, "window-b");
     expect(controllerOf(mirror).getEntries()).toEqual([FILTERED, TAIL]);
   });
+
+  it("discards remembered mark and held filters on a bare landing shell override", () => {
+    bindAccount(ACCOUNT_A);
+    seedStack("window-a", [TAIL, FILTERED]).destroy();
+    expect(savedAccount("window-a")).toBe(ACCOUNT_A);
+    bindAccount(null);
+
+    const history = createPersistentMemoryHistory("/", "window-a");
+    const controller = controllerOf(history);
+    expect(window.localStorage.getItem(storageKey("window-a"))).toBeNull();
+
+    history.push(STRIPPED);
+    expect(readPersisted("window-a")).toEqual({
+      entries: ["/", STRIPPED],
+      index: 1,
+    });
+    expect(savedAccount("window-a")).toBeNull();
+
+    bindAccount(ACCOUNT_A);
+
+    expect(controller.getEntries()).toEqual(["/", STRIPPED]);
+    expect(history.location.search).toBe(
+      "?historyScope=messages&campaign=keep",
+    );
+    expect(readPersisted("window-a")).toEqual({
+      entries: ["/", STRIPPED],
+      index: 1,
+    });
+    expect(savedAccount("window-a")).toBe(ACCOUNT_A);
+  });
+
+  it("keeps held filters aligned when capping an oversized persisted marked stack", () => {
+    bindAccount(null);
+    const oversized = Array.from({ length: 105 }, (_unused, i) =>
+      i === 102 ? FILTERED : `/epics/epic-${i}/tab-${i}`,
+    );
+    window.localStorage.setItem(
+      storageKey("window-a"),
+      JSON.stringify({
+        entries: oversized,
+        index: oversized.length - 1,
+        account: ACCOUNT_A,
+      }),
+    );
+
+    const history = createPersistentMemoryHistory(null, "window-a");
+    const controller = controllerOf(history);
+    expect(controller.getEntries().length).toBe(100);
+    expect(controller.getEntries()[97]).toBe(STRIPPED);
+    const keys = controller.getEntryKeys();
+
+    bindAccount(ACCOUNT_A);
+
+    expect(controller.getEntries().length).toBe(100);
+    expect(controller.getEntries()[97]).toBe(FILTERED);
+    expect(controller.getEntryKeys()).toEqual(keys);
+    expect(savedAccount("window-a")).toBe(ACCOUNT_A);
+    expect(readPersisted("window-a")?.entries[97]).toBe(FILTERED);
+  });
 });

@@ -220,7 +220,6 @@ interface HeldLandingRows {
  */
 interface UnreadChanges {
   readonly windows: Map<string, PerWindowSnapshot | null>;
-  readonly closedWindows: Set<string>;
   ownership: boolean;
   readonly landingLineageEdits: LandingDraftLineageEdit[];
 }
@@ -1041,18 +1040,16 @@ export class DesktopStateStore {
     // moves them into its section. A held mount's windows were served already.
     const taken = !this.landingOwnerIndexHeld;
     const unowned = Object.fromEntries(
-      Object.entries(taken ? this.unownedTasks : {}).filter(
-        ([, tasks]) =>
-          tasks.epicTabs.length > 0 ||
-          stripShowsTabs(tasks.tabStripLayout) ||
-          tasks.activeRoute != null,
+      Object.entries(taken ? this.unownedTasks : {}).filter(([, tasks]) =>
+        showsTasks(tasks),
       ),
     );
     if (taken) this.unownedTasks = {};
     const saved = { ...section?.windows };
-    for (const [id, neutral] of Object.entries(windows))
-      if (unowned[id] !== undefined)
-        saved[id] ??= splitLandingSnapshot(neutral).landing;
+    for (const id of Object.keys(unowned))
+      saved[id] ??= splitLandingSnapshot(
+        windows[id] ?? emptyPerWindowSnapshot(),
+      ).landing;
     for (const [id, landing] of Object.entries(saved)) {
       const neutral = windows[id] ?? emptyPerWindowSnapshot();
       const merged = this.landingOwnerIndexHeld
@@ -1426,33 +1423,53 @@ export class DesktopStateStore {
     const owner = this.landingOwner;
     const sections = this.payload.landingByAccount ?? {};
     const windows = { ...this.payload.windows };
+    for (const id of this.storedRestorableWindowIds(owner, sections))
+      windows[id] ??= emptyPerWindowSnapshot();
+    if (owner === null) return windows;
+    for (const [id, snapshot] of Object.entries(windows))
+      if (this.hiddenForMountedOwner(id, snapshot, owner, sections))
+        delete windows[id];
+    return windows;
+  }
+
+  private storedRestorableWindowIds(
+    owner: string | null,
+    sections: Readonly<Record<string, AccountLandingSection>>,
+  ): readonly string[] {
+    const ids: string[] = [];
     for (const [hash, section] of Object.entries(sections))
       if (owner === null || hash === owner)
         for (const [id, landing] of Object.entries(section.windows))
-          if (hasStoredLandingWindow(landing))
-            windows[id] ??= emptyPerWindowSnapshot();
+          if (hasStoredLandingWindow(landing)) ids.push(id);
     for (const claim of this.pendingLandingClaims)
-      for (const id of Object.keys(claim.windows))
-        windows[id] ??= emptyPerWindowSnapshot();
-    if (owner === null) return windows;
-    for (const [id, snapshot] of Object.entries(windows))
-      if (
-        snapshot.epicTabs.length === 0 &&
-        !hasLandingRows(snapshot) &&
-        (snapshot.activeRoute ?? null) === null &&
-        this.unclaimedLanding[id] === undefined &&
-        this.heldLanding?.windows.has(id) !== true &&
-        !this.pendingLandingClaims.some(
-          (claim) => claim.windows[id] !== undefined,
-        ) &&
-        !hasStoredLandingWindow(sections[owner]?.windows[id]) &&
-        Object.entries(sections).some(
-          ([hash, section]) =>
-            hash !== owner && hasStoredLandingWindow(section.windows[id]),
-        )
+      ids.push(...Object.keys(claim.windows));
+    for (const [id, tasks] of Object.entries(this.unownedTasks))
+      if (showsTasks(tasks)) ids.push(id);
+    return ids;
+  }
+
+  private hiddenForMountedOwner(
+    id: string,
+    snapshot: PerWindowSnapshot,
+    owner: string,
+    sections: Readonly<Record<string, AccountLandingSection>>,
+  ): boolean {
+    return (
+      snapshot.epicTabs.length === 0 &&
+      !hasLandingRows(snapshot) &&
+      (snapshot.activeRoute ?? null) === null &&
+      !showsTasks(this.unownedTasks[id]) &&
+      this.unclaimedLanding[id] === undefined &&
+      this.heldLanding?.windows.has(id) !== true &&
+      !this.pendingLandingClaims.some(
+        (claim) => claim.windows[id] !== undefined,
+      ) &&
+      !hasStoredLandingWindow(sections[owner]?.windows[id]) &&
+      Object.entries(sections).some(
+        ([hash, section]) =>
+          hash !== owner && hasStoredLandingWindow(section.windows[id]),
       )
-        delete windows[id];
-    return windows;
+    );
   }
 
   getOwnershipEntries(): readonly OwnershipEntry[] {
@@ -1463,6 +1480,7 @@ export class DesktopStateStore {
 
   private retainsLandingWindow(windowId: string): boolean {
     return (
+      showsTasks(this.unownedTasks[windowId]) ||
       this.unclaimedLanding[windowId] !== undefined ||
       this.heldLanding?.windows.has(windowId) === true ||
       this.pendingLandingClaims.some(
@@ -1755,7 +1773,6 @@ export class DesktopStateStore {
   /** `keepLanding` keeps the mounted account's drafts under this window. */
   deleteWindowSnapshot(windowId: string, keepLanding: boolean): void {
     // Tabs saved before accounts stay held until an account takes them.
-    this.unread?.closedWindows.add(windowId);
     const windows: Record<string, PerWindowSnapshot> = {
       ...this.payload.windows,
     };
@@ -2240,8 +2257,7 @@ export class DesktopStateStore {
       )
         this.intakeUnclaimed(windowId, eligible);
       const tasks = taskWindow(split.neutral);
-      if (tasks !== undefined && !changes.closedWindows.has(windowId))
-        this.unownedTasks[windowId] = tasks;
+      if (tasks !== undefined) this.unownedTasks[windowId] = tasks;
       recovered[windowId] = emptyWindowAtRevision(split.neutral);
     }
     if (this.landingIsolated) {
@@ -3333,6 +3349,15 @@ function emptyWindowAtRevision(snapshot: PerWindowSnapshot): PerWindowSnapshot {
   return { ...emptyPerWindowSnapshot(), revision: snapshot.revision ?? 0 };
 }
 
+function showsTasks(tasks: TaskWindow | undefined): boolean {
+  return (
+    tasks !== undefined &&
+    (tasks.epicTabs.length > 0 ||
+      stripShowsTabs(tasks.tabStripLayout) ||
+      tasks.activeRoute != null)
+  );
+}
+
 /**
  * A window's own tasks with the held ones it lacks added after them, the
  * person's selection kept; the held ones alone when it has no task tab.
@@ -3478,7 +3503,10 @@ function mergeLandingWindow(
     ),
   );
   return {
-    tasks: current.tasks ?? incoming.tasks,
+    tasks:
+      current.tasks === undefined
+        ? incoming.tasks
+        : withHeldTabs(current.tasks, incoming.tasks),
     landingDrafts: drafts,
     activeLandingDraftId: selected,
     activeRoute:
@@ -3550,7 +3578,6 @@ function withoutLandingRows(
 function emptyUnreadChanges(): UnreadChanges {
   return {
     windows: new Map(),
-    closedWindows: new Set(),
     ownership: false,
     landingLineageEdits: [],
   };

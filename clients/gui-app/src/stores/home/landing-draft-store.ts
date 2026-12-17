@@ -908,8 +908,14 @@ function rowAccount(row: unknown): unknown {
 function adoptSharedLandingDrafts(name: string): void {
   const shared = LANDING_DRAFT_PERSIST_KEY;
   const sharedEntry = readDraftEntry(shared);
+  if (sharedEntry === null) return;
   const rows = entryRows(sharedEntry);
-  if (rows.length === 0) return;
+  const sharedOmitted = entryState(sharedEntry).omittedDrafts;
+  if (
+    rows.length === 0 &&
+    (!Array.isArray(sharedOmitted) || sharedOmitted.length === 0)
+  )
+    return;
   const own = readDraftEntry(name);
   const held = new Set(entryRows(own).map(rowId));
   const taken = rows.filter((row) =>
@@ -3539,13 +3545,20 @@ useAuthStore.subscribe((auth) => {
   resetLandingDraftsForAccountChange();
   browserOwner = next;
   useLandingDraftStore.persist.setOptions({ name: landingDraftKey(next) });
-  if (next !== null)
-    void useLandingDraftStore.persist.rehydrate().then(() => {
-      const kept = unsavedByAccount.get(next);
+  if (next !== null) {
+    void useLandingDraftStore.persist.rehydrate();
+    const kept = unsavedByAccount.get(next);
+    if (kept !== undefined && browserOwner === next) {
       unsavedByAccount.delete(next);
-      if (kept !== undefined && browserOwner === next)
+      try {
         useLandingDraftStore.setState(kept);
-    });
+      } catch (error) {
+        appLogger.warn("[landing-draft] kept edits could not be saved", {
+          error: describeLogError(error),
+        });
+      }
+    }
+  }
 });
 
 // A full storage cannot save an account's last edits at a switch. They stay

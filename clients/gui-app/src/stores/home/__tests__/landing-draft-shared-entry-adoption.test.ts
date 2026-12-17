@@ -408,3 +408,23 @@ it("keeps the selection an account already had when the shared entry's omitted d
     "host-only",
   ]);
 });
+
+it("adopts omitted drafts and clears the shared entry when drafts is empty", () => {
+  seedSharedEntry([{ id: "trimmed", text: "trimmed text" }]);
+  editSavedLandingState(LANDING_DRAFT_PERSIST_KEY, {
+    drafts: [],
+    omittedDrafts: [HOST_ONLY_DRAFT],
+    activeDraftId: null,
+    resumeDraftId: null,
+  });
+
+  bindOwner(OWNER_A);
+
+  expect([...useLandingDraftStore.getState().omittedDrafts.keys()]).toEqual([
+    "host-only",
+  ]);
+  expect(savedLandingState(landingDraftKey(OWNER_A))).toMatchObject({
+    omittedDrafts: [HOST_ONLY_DRAFT],
+  });
+  expectSharedEntryGone();
+});
