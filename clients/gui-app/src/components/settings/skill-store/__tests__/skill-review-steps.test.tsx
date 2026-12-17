@@ -211,6 +211,7 @@ describe("a review that steps through the changes waiting", () => {
         replaced: ["beta-w"],
         result: { version: "beta-w" },
         reason: "Accepted",
+        frozen: null,
       },
     ]);
     expect(noticeIsShown(CHANGED)).toBe(false);
