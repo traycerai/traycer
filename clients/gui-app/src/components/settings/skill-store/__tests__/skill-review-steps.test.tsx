@@ -184,9 +184,7 @@ describe("a review that steps through the changes waiting", () => {
     });
     const strip = await screen.findByRole("region", { name: "Needs approval" });
     await waitFor(() => {
-      expect(
-        within(strip).queryByRole("button", { name: "gamma" }),
-      ).toBeNull();
+      expect(within(strip).queryByRole("button", { name: "gamma" })).toBeNull();
     });
     expect(within(strip).getByRole("button", { name: "alpha" })).toBeTruthy();
     expect(within(strip).getByRole("button", { name: "beta" })).toBeTruthy();

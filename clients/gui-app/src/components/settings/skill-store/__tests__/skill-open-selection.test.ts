@@ -37,9 +37,11 @@ function threeSkills(): readonly AnsweredSkill[] {
 function linesOf(skills: readonly AnsweredSkill[]): readonly WaitingLine[] {
   return skills
     .flatMap((skill) =>
-      skill.waiting.map(
-        (change): WaitingLine => ({ skill, change, opens: "skill" }),
-      ),
+      skill.waiting.map((change): WaitingLine => ({
+        skill,
+        change,
+        opens: "skill",
+      })),
     )
     .sort((a, b) => a.change.at - b.change.at);
 }
