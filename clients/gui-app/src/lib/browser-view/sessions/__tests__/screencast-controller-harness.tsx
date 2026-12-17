@@ -25,6 +25,21 @@ export const FRAME_METADATA = {
   timestamp: 8,
 } as const;
 
+export type TextFocusFrame = Extract<
+  BrowserScreencastServerFrame,
+  { readonly kind: "textFocus" }
+>;
+
+/** A host's answer that names no field's hints, as one from before they were sent. */
+export function textFocusFrame(
+  answer: Pick<
+    TextFocusFrame,
+    "armEpoch" | "documentRevision" | "settledTapId" | "editable"
+  >,
+): TextFocusFrame {
+  return { kind: "textFocus", hasBinaryPayload: false, field: null, ...answer };
+}
+
 /** A painted frame of the run the controller starts in (no frame received yet). */
 export function presentedAt(sequence: number): ScreencastPresentedFrame {
   return { sequence, run: 0 };

@@ -1,5 +1,6 @@
 import { cleanup } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import type { BrowserFieldHints } from "@traycer/protocol/host/browser/field-reader";
 import { setMobileApp, setMobileAppPlatform } from "@/lib/mobile-app";
 import {
   armViaGesture,
@@ -7,6 +8,7 @@ import {
   mountController,
   presentedAt,
   type MountedController,
+  textFocusFrame,
 } from "@/lib/browser-view/sessions/__tests__/screencast-controller-harness";
 import {
   field,
@@ -94,6 +96,82 @@ function parsedMode(mounted: MountedController): string {
   ].includes(mode)
     ? mode
     : "";
+}
+
+/** A text field that asks for none of the keyboard's hints. */
+const TEXT_FIELD_HINTS: BrowserFieldHints = {
+  inputType: "text",
+  inputMode: null,
+  enterKeyHint: null,
+  autocapitalize: null,
+  autocorrect: null,
+  spellcheck: null,
+};
+
+const WORDS_HINTS: BrowserFieldHints = {
+  ...TEXT_FIELD_HINTS,
+  autocapitalize: "words",
+  autocorrect: true,
+  spellcheck: true,
+};
+
+interface ProxyAttributes {
+  readonly capitalize: string | null;
+  readonly correct: string | null;
+  readonly spellcheck: boolean | null;
+  readonly inputMode: string | null;
+  readonly enterKeyHint: string | null;
+}
+
+function proxyAttributes(mounted: MountedController): ProxyAttributes {
+  const { imeInput } = mounted;
+  return {
+    capitalize: imeInput.getAttribute("autocapitalize"),
+    correct: imeInput.getAttribute("autocorrect"),
+    spellcheck: imeInput.hasAttribute("spellcheck")
+      ? imeInput.spellcheck
+      : null,
+    inputMode: imeInput.getAttribute("inputmode"),
+    enterKeyHint: imeInput.getAttribute("enterkeyhint"),
+  };
+}
+
+/**
+ * A tap on a field whose answer, carrying `field`, lands after a sample that
+ * named no field. Answers the proxy's attributes as each focus lands on it.
+ */
+function answerAfterNoFieldSample(
+  mounted: MountedController,
+  field: BrowserFieldHints | null,
+): ProxyAttributes[] {
+  const { controller, overlay, imeInput, sent } = mounted;
+  controller.noteTextFocusReady(true);
+  controller.setVisible(true);
+  controller.notePresentedFrame(presentedAt(7));
+  const atFocus: ProxyAttributes[] = [];
+  imeInput.addEventListener("focus", () => {
+    atFocus.push(proxyAttributes(mounted));
+  });
+
+  fireTap(overlay, { clientX: 200, clientY: 300 });
+  const tap = sent.findLast(
+    (frame) => frame.kind === "pointer" && frame.type === "up",
+  );
+  if (tap?.kind !== "pointer" || tap.focusTapId === undefined)
+    throw new Error("touch release did not carry its focus tap id");
+  sampleNoField(mounted);
+  if (atFocus.length > 0)
+    throw new Error("the keyboard rose before the answer");
+  controller.noteTextFocus({
+    ...textFocusFrame({
+      armEpoch: 1,
+      documentRevision: 1,
+      settledTapId: tap.focusTapId,
+      editable: true,
+    }),
+    field,
+  });
+  return atFocus;
 }
 
 describe("keyboard hints", () => {
@@ -194,38 +272,102 @@ describe("keyboard hints", () => {
     expect(mounted.imeInput.spellcheck).toBe(false);
   });
 
-  it("raises the keyboard with no capitals when the host's answer lands after a sample that named no field", () => {
+  it("raises the keyboard with no capitals when the host's answer carries no hints and lands after a sample that named no field", () => {
     const mounted = phone("ios", false);
-    const { controller, overlay, imeInput, sent } = mounted;
-    controller.noteTextFocusReady(true);
-    controller.setVisible(true);
-    controller.notePresentedFrame(presentedAt(7));
-    const atFocus: Array<string | null> = [];
-    imeInput.addEventListener("focus", () => {
-      atFocus.push(imeInput.getAttribute("autocapitalize"));
-    });
 
-    fireTap(overlay, { clientX: 200, clientY: 300 });
-    const tap = sent.findLast(
-      (frame) => frame.kind === "pointer" && frame.type === "up",
-    );
-    if (tap?.kind !== "pointer" || tap.focusTapId === undefined)
-      throw new Error("touch release did not carry its focus tap id");
-    sampleNoField(mounted);
-    expect(atFocus).toEqual([]);
-    controller.noteTextFocus({
-      kind: "textFocus",
-      hasBinaryPayload: false,
-      armEpoch: 1,
-      documentRevision: 1,
-      settledTapId: tap.focusTapId,
-      editable: true,
-    });
-    expect(atFocus).toEqual(["none"]);
+    const atFocus = answerAfterNoFieldSample(mounted, null);
+
+    expect(atFocus.map((proxy) => proxy.capitalize)).toEqual(["none"]);
 
     sample(mounted, { targetToken: "field-1", autocapitalize: "off" });
 
-    expect(imeInput.getAttribute("autocapitalize")).toBe("off");
+    expect(mounted.imeInput.getAttribute("autocapitalize")).toBe("off");
+  });
+
+  it("raises the keyboard with the hints the field asks for when the answer carries them", () => {
+    const mounted = phone("ios", false);
+
+    const atFocus = answerAfterNoFieldSample(mounted, {
+      ...TEXT_FIELD_HINTS,
+      autocapitalize: "words",
+      autocorrect: true,
+      spellcheck: true,
+    });
+
+    expect(atFocus).toEqual([
+      {
+        capitalize: "words",
+        correct: "on",
+        spellcheck: true,
+        inputMode: "text",
+        enterKeyHint: null,
+      },
+    ]);
+  });
+
+  it("raises the keyboard with the platform's own hints when the field asks for none", () => {
+    const mounted = phone("ios", false);
+
+    const atFocus = answerAfterNoFieldSample(mounted, TEXT_FIELD_HINTS);
+
+    expect(atFocus).toEqual([
+      {
+        capitalize: null,
+        correct: null,
+        spellcheck: null,
+        inputMode: "text",
+        enterKeyHint: null,
+      },
+    ]);
+  });
+
+  it("raises the keyboard in an email field's mode and enter key, with no capitals", () => {
+    const mounted = phone("ios", false);
+
+    const atFocus = answerAfterNoFieldSample(mounted, {
+      ...TEXT_FIELD_HINTS,
+      inputType: "email",
+      enterKeyHint: "go",
+    });
+
+    expect(
+      atFocus.map((proxy) => [proxy.inputMode, proxy.enterKeyHint]),
+    ).toEqual([["email", "go"]]);
+    expect(atFocus.map((proxy) => proxy.capitalize)).toEqual(["none"]);
+  });
+
+  it("leaves Android's keyboard input running when the field's sample repeats the hints its answer raised the keyboard with", () => {
+    const mounted = phone("android", false);
+    const [raised] = answerAfterNoFieldSample(mounted, WORDS_HINTS);
+    expect(raised.capitalize).toBe("words");
+
+    sample(mounted, { targetToken: "field-1", ...WORDS_HINTS });
+
+    expect(hintsOf(mounted)).toEqual({
+      capitalize: "words",
+      mode: raised.inputMode,
+    });
+  });
+
+  it("restarts Android's keyboard input once when the field's sample changes a hint its answer raised the keyboard with", () => {
+    const mounted = phone("android", false);
+    const [raised] = answerAfterNoFieldSample(mounted, WORDS_HINTS);
+
+    sample(mounted, {
+      targetToken: "field-1",
+      ...WORDS_HINTS,
+      autocapitalize: "none",
+    });
+    const restarted = hintsOf(mounted);
+    expect(restarted.capitalize).toBe("none");
+    expect(restarted.mode).not.toBe(raised.inputMode);
+
+    sample(mounted, {
+      targetToken: "field-1",
+      ...WORDS_HINTS,
+      autocapitalize: "none",
+    });
+    expect(hintsOf(mounted)).toEqual(restarted);
   });
 
   it("leaves Android's keyboard input running when a sample naming no field follows a field already at the key relay's hints", () => {

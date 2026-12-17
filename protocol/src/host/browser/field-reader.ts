@@ -73,16 +73,29 @@ export type BrowserFieldReaderSample = z.infer<
   typeof browserFieldReaderSampleSchema
 >;
 
-/** Installed in an isolated world. The carrier starts it only while control is held. */
-export const BROWSER_FIELD_READER_SOURCE = `(() => {
-  if (globalThis.traycerFieldReader) return;
-  const token = () => crypto.getRandomValues(new Uint32Array(4)).join("-");
-  const splitsPair = (text, index) => index > 0 && index < text.length && text.charCodeAt(index - 1) >= 0xd800 && text.charCodeAt(index - 1) <= 0xdbff && text.charCodeAt(index) >= 0xdc00 && text.charCodeAt(index) <= 0xdfff;
-  const documentToken = token();
-  // privateFocus keeps the text mirror off for the rest of a focus; privateHints
-  // keeps the keyboard's learning hints off for a field that may hold a secret.
-  let target = null, targetToken = null, mode = "keys", privateFocus = false, privateHints = false, previous = "", running = false, animation = 0, sampleSeq = 0;
-  let composingStart = null, composingEnd = null;
+/** The keyboard hints a field asks for: the part of a sample a viewer's keyboard takes. */
+export const browserFieldHintsSchema = lazySchema(() =>
+  browserFieldReaderSampleSchema
+    .pick({
+      inputType: true,
+      inputMode: true,
+      enterKeyHint: true,
+      autocapitalize: true,
+      autocorrect: true,
+      spellcheck: true,
+    })
+    .strict(),
+);
+
+export type BrowserFieldHints = z.infer<typeof browserFieldHintsSchema>;
+
+/**
+ * Isolated-world source for the reader's field rules, shared by the reader and
+ * a tap's focus read so both judge a field's hints alike. `hintsFor` answers
+ * the hints of the element focus stops at: a field that may hold a secret, or
+ * a frame, canvas or custom element the reader cannot see into, asks for none.
+ */
+export const BROWSER_FIELD_HINTS_SOURCE = `(() => {
   const attribute = (element, name) => element.getAttribute(name);
   const booleanAttribute = (element, name) => {
     const value = attribute(element, name);
@@ -100,6 +113,43 @@ export const BROWSER_FIELD_READER_SOURCE = `(() => {
     if (descendants && element.isContentEditable && [...element.querySelectorAll("*")].some((child) => child.ownerDocument.defaultView.getComputedStyle(child).webkitTextSecurity !== "none")) return "private";
     return (tag === "textarea" || element.isContentEditable || (tag === "input" && ["text", "search", "url", "tel"].includes(type))) ? "mirrored" : "keys";
   };
+  const editable = (element) => element && !element.disabled && !element.readOnly && ((element.localName === "input" && !["button", "checkbox", "color", "file", "hidden", "image", "radio", "range", "reset", "submit"].includes(element.type)) || element.localName === "textarea" || element.isContentEditable);
+  const opaque = (element) => {
+    if (!element) return false;
+    const role = (attribute(element, "role") || "").toLowerCase().trim().split(/\\s+/)[0];
+    if (["button", "checkbox", "radio", "switch", "slider", "scrollbar", "progressbar", "menu", "menubar", "menuitem", "menuitemcheckbox", "menuitemradio", "tab", "link", "option", "treeitem", "tree", "listbox", "grid", "gridcell", "row", "columnheader", "rowheader", "separator"].includes(role)) return false;
+    if (element.localName === "iframe" || element.localName === "frame" || element.localName === "canvas" || element.localName.includes("-")) return true;
+    const host = ["article", "aside", "blockquote", "div", "footer", "h1", "h2", "h3", "h4", "h5", "h6", "header", "main", "nav", "p", "section", "span"].includes(element.localName);
+    return host && (!element.hasAttribute("tabindex") || ["textbox", "searchbox", "combobox"].includes(role));
+  };
+  // privateHints turns off the hints that learn from what is typed.
+  const hintFields = (element, privateHints) => ({
+    inputType: element ? (element.isContentEditable ? "contenteditable" : element.localName === "input" ? element.type : element.localName) : "",
+    inputMode: element ? attribute(element, "inputmode") : null,
+    enterKeyHint: element ? attribute(element, "enterkeyhint") : null,
+    autocapitalize: !element ? null : privateHints ? "none" : attribute(element, "autocapitalize"),
+    autocorrect: !element ? null : privateHints ? false : booleanAttribute(element, "autocorrect"),
+    spellcheck: !element ? null : privateHints ? false : booleanAttribute(element, "spellcheck"),
+  });
+  const hintsFor = (element) => {
+    if (!element) return null;
+    if (editable(element)) return hintFields(element, classify(element, true) === "private");
+    return opaque(element) ? hintFields(element, true) : null;
+  };
+  return { attribute, classify, editable, opaque, hintFields, hintsFor };
+})()`;
+
+/** Installed in an isolated world. The carrier starts it only while control is held. */
+export const BROWSER_FIELD_READER_SOURCE = `(() => {
+  if (globalThis.traycerFieldReader) return;
+  const token = () => crypto.getRandomValues(new Uint32Array(4)).join("-");
+  const splitsPair = (text, index) => index > 0 && index < text.length && text.charCodeAt(index - 1) >= 0xd800 && text.charCodeAt(index - 1) <= 0xdbff && text.charCodeAt(index) >= 0xdc00 && text.charCodeAt(index) <= 0xdfff;
+  const documentToken = token();
+  // privateFocus keeps the text mirror off for the rest of a focus; privateHints
+  // keeps the keyboard's learning hints off for a field that may hold a secret.
+  let target = null, targetToken = null, mode = "keys", privateFocus = false, privateHints = false, previous = "", running = false, animation = 0, sampleSeq = 0;
+  let composingStart = null, composingEnd = null;
+  const { attribute, classify, editable, opaque, hintFields } = ${BROWSER_FIELD_HINTS_SOURCE};
   const active = () => {
     let root = document, element = root.activeElement, x = 0, y = 0, scaleX = 1, scaleY = 1;
     while (element) {
@@ -129,15 +179,6 @@ export const BROWSER_FIELD_READER_SOURCE = `(() => {
       break;
     }
     return { element, x, y, scaleX, scaleY };
-  };
-  const editable = (element) => element && !element.disabled && !element.readOnly && ((element.localName === "input" && !["button", "checkbox", "color", "file", "hidden", "image", "radio", "range", "reset", "submit"].includes(element.type)) || element.localName === "textarea" || element.isContentEditable);
-  const opaque = (element) => {
-    if (!element) return false;
-    const role = (attribute(element, "role") || "").toLowerCase().trim().split(/\\s+/)[0];
-    if (["button", "checkbox", "radio", "switch", "slider", "scrollbar", "progressbar", "menu", "menubar", "menuitem", "menuitemcheckbox", "menuitemradio", "tab", "link", "option", "treeitem", "tree", "listbox", "grid", "gridcell", "row", "columnheader", "rowheader", "separator"].includes(role)) return false;
-    if (element.localName === "iframe" || element.localName === "frame" || element.localName === "canvas" || element.localName.includes("-")) return true;
-    const host = ["article", "aside", "blockquote", "div", "footer", "h1", "h2", "h3", "h4", "h5", "h6", "header", "main", "nav", "p", "section", "span"].includes(element.localName);
-    return host && (!element.hasAttribute("tabindex") || ["textbox", "searchbox", "combobox"].includes(role));
   };
   const blockTags = ["address", "article", "aside", "blockquote", "div", "footer", "h1", "h2", "h3", "h4", "h5", "h6", "header", "li", "main", "nav", "ol", "p", "pre", "section", "ul"];
   const inlineTags = ["a", "b", "code", "em", "i", "mark", "s", "small", "span", "strong", "sub", "sup", "u"];
@@ -499,12 +540,7 @@ export const BROWSER_FIELD_READER_SOURCE = `(() => {
     const line = !element || !bounds || mode !== "mirrored" ? null : element.isContentEditable ? editorCaret(element) : element.localName === "textarea" ? textareaCaret(element, bounds) : null;
     const sample = {
       documentToken, sampleSeq: emitted ? sampleSeq++ : sampleSeq, targetToken, mode,
-      inputType: element ? (element.isContentEditable ? "contenteditable" : element.localName === "input" ? element.type : element.localName) : "",
-      inputMode: element ? attribute(element, "inputmode") : null,
-      enterKeyHint: element ? attribute(element, "enterkeyhint") : null,
-      autocapitalize: !element ? null : privateHints ? "none" : attribute(element, "autocapitalize"),
-      autocorrect: !element ? null : privateHints ? false : booleanAttribute(element, "autocorrect"),
-      spellcheck: !element ? null : privateHints ? false : booleanAttribute(element, "spellcheck"),
+      ...hintFields(element, privateHints),
       multiline: !!element && (element.localName === "textarea" || element.isContentEditable),
       text, windowStart, selectionStart: start, selectionEnd: end,
       composingStart: mode === "mirrored" ? composingStart : null,

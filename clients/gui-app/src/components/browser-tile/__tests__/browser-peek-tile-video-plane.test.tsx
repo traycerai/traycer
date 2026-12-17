@@ -3082,7 +3082,7 @@ describe("BrowserPeekTile input ack", () => {
 
     act(() => stream.emitStatus("open"));
     expect(liveStream()).toBe(stream);
-    expect(stream.negotiatedSchemaVersion).toEqual({ major: 2, minor: 6 });
+    expect(stream.negotiatedSchemaVersion).toEqual(CURRENT_SCREENCAST_LINE);
     const resumeArm = stream.sentFrames.findLast(
       (frame) => frame.kind === "arm",
     );

@@ -1175,7 +1175,7 @@ describe("BrowserPeekTile touch translation", () => {
     const stream = renderNativeTouchTile(
       {
         major: CURRENT_SCREENCAST_LINE.major,
-        minor: Math.max(0, CURRENT_SCREENCAST_LINE.minor - 1),
+        minor: BROWSER_SCREENCAST_NATIVE_INPUT_MINOR - 1,
       },
       {},
     );
@@ -1215,7 +1215,7 @@ describe("BrowserPeekTile touch translation", () => {
   it("retires the pre-arm pinch without replaying its input under the older screencast fallback", () => {
     const line = {
       major: CURRENT_SCREENCAST_LINE.major,
-      minor: Math.max(0, CURRENT_SCREENCAST_LINE.minor - 1),
+      minor: BROWSER_SCREENCAST_NATIVE_INPUT_MINOR - 1,
     };
 
     const stream = renderNativeTouchTile(line, {});
@@ -1275,7 +1275,7 @@ describe("BrowserPeekTile touch translation", () => {
     const stream = renderNativeTouchTile(
       {
         major: CURRENT_SCREENCAST_LINE.major,
-        minor: Math.max(0, CURRENT_SCREENCAST_LINE.minor - 1),
+        minor: BROWSER_SCREENCAST_NATIVE_INPUT_MINOR - 1,
       },
       {},
     );
