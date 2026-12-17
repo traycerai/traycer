@@ -712,13 +712,7 @@ import {
   managedCommandViewV10,
 } from "@traycer/protocol/host/managed-command/contracts";
 import {
-  hostAgentCreateFromRemoteSenderV10,
-  hostAgentCreateFromRemoteSenderV11,
-  hostAgentCreateFromRemoteSenderV12,
   hostAgentCreateFromRemoteSenderV13,
-  hostAgentCreateFromRemoteSenderUpgradeV10ToV11,
-  hostAgentCreateFromRemoteSenderUpgradeV11ToV12,
-  hostAgentCreateFromRemoteSenderUpgradeV12ToV13,
   hostFileCopyCancelV10,
   hostFileCopyStartV10,
   hostFileCopyStatusV10,
@@ -5935,10 +5929,10 @@ export const AGENT_FORK_SPEED_REQUIRED_HOST_VERSION: RequiredHostMethodVersion =
     version: { major: 1, minor: 1 },
   };
 
-export const HOST_AGENT_CREATE_SERVICE_TIER_REQUIRED_HOST_VERSION: RequiredHostMethodVersion =
+export const HOST_AGENT_CREATE_SENDER_TASK_REQUIRED_HOST_VERSION: RequiredHostMethodVersion =
   {
     method: "host.agent.createFromRemoteSender",
-    version: { major: 1, minor: 1 },
+    version: { major: 1, minor: 3 },
   };
 
 export const PROVIDERS_LIST_ANTIGRAVITY_CLI_REQUIRED_HOST_VERSION: RequiredHostMethodVersion =
@@ -12546,24 +12540,9 @@ const HOST_RPC_REGISTRY_BASE_TAIL_DEFINITION = {
     1: {
       latestMinor: 3,
       versions: {
-        0: {
-          contract: hostAgentCreateFromRemoteSenderV10,
-          upgradeFromPreviousVersion: null,
-        },
-        1: {
-          contract: hostAgentCreateFromRemoteSenderV11,
-          upgradeFromPreviousVersion:
-            hostAgentCreateFromRemoteSenderUpgradeV10ToV11,
-        },
-        2: {
-          contract: hostAgentCreateFromRemoteSenderV12,
-          upgradeFromPreviousVersion:
-            hostAgentCreateFromRemoteSenderUpgradeV11ToV12,
-        },
         3: {
           contract: hostAgentCreateFromRemoteSenderV13,
-          upgradeFromPreviousVersion:
-            hostAgentCreateFromRemoteSenderUpgradeV12ToV13,
+          upgradeFromPreviousVersion: null,
         },
       },
       downgradePathsFromLatest: {},

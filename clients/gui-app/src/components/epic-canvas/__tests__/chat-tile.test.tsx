@@ -4318,6 +4318,57 @@ describe("<ChatTile />", () => {
     ).toBeNull();
     expect(screen.queryByRole("dialog")).toBeNull();
 
+    // The lane's result naming this chat and its owner unchecked ends the
+    // wait: Report instead of the spinner, still no session or normal actions.
+    useDesktopDialogStore.getState().setReportIssueAvailable(true);
+    const spinnerId = "chat-tile-pending-move-chat-1-spinner";
+    const setUnchecked = (ownerUserId: string | null) => {
+      act(() => {
+        epicSession.store.setState({
+          chatMigration: {
+            generation: "generation-1",
+            seq: 1,
+            result: {
+              runId: 1,
+              quiet: false,
+              outcome: "updating",
+              reason: null,
+              kindlessAreUpdating: true,
+              exemptChatIds: [],
+              uncheckedChatIds:
+                ownerUserId === null
+                  ? []
+                  : [{ chatId: CHAT_ARTIFACT.id, ownerUserId }],
+              setAsideChatIds: [],
+              counts: { labelled: 0, unchecked: 1, setAside: 0, waiting: 0 },
+            },
+            lastFinished: null,
+          },
+        });
+      });
+    };
+    expect(screen.getByTestId(spinnerId)).toBeTruthy();
+
+    setUnchecked("another-owner");
+    await advanceLegendListTime(0);
+    expect(screen.getByTestId(spinnerId)).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "Report issue" })).toBeNull();
+
+    setUnchecked("owner-1");
+    await advanceLegendListTime(0);
+    expect(screen.queryByTestId(spinnerId)).toBeNull();
+    expect(screen.getByRole("button", { name: "Report issue" })).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "Send" })).toBeNull();
+    expect(
+      screen.queryByRole("button", { name: /fork|clone|continue/i }),
+    ).toBeNull();
+    expect(chatHarness.streamCreations()).toBe(0);
+
+    setUnchecked(null);
+    await advanceLegendListTime(0);
+    expect(screen.getByTestId(spinnerId)).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "Report issue" })).toBeNull();
+
     act(() => {
       epicSession.store.getState().applyChatRecordDelta({
         kind: "upsert",
