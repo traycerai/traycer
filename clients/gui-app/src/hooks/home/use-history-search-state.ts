@@ -101,7 +101,8 @@ export function useRouteHistorySearchState(
   const [draft, setDraft] = useState<DraftQueryState | null>(null);
   const routeKey = historySearchKey(routeSearch);
 
-  const queryOwner = useRef(captureAccountWriteLifetime());
+  const [ownerAtMount] = useState(captureAccountWriteLifetime);
+  const queryOwner = useRef(ownerAtMount);
   const pendingTimerRef = useRef<number | null>(null);
   const pendingQueryRef = useRef<string | null>(null);
   const latestDraftQueryRef = useRef<string | null>(null);

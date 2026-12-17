@@ -90,23 +90,47 @@ function OpenDraftsHarness(): ReactElement {
   );
 }
 
-describe("landing paste lifecycle (real draft-runtime registry + keyed LandingComposer)", () => {
-  beforeEach(() => {
-    window.localStorage.clear();
-    useAuthStore.setState({
-      status: "signed-in",
-      profile: { userId: TEST_OWNER, userName: TEST_OWNER, email: "" },
-      contextMetadata: { userId: TEST_OWNER, username: TEST_OWNER },
-    });
+/** Drafts persist only under a signed-in account, so every case binds one. */
+function signInTestOwner(store: typeof useAuthStore): void {
+  store.setState({
+    status: "signed-in",
+    profile: { userId: TEST_OWNER, userName: TEST_OWNER, email: "" },
+    contextMetadata: { userId: TEST_OWNER, username: TEST_OWNER },
   });
+}
 
-  afterEach(() => {
+beforeEach(() => {
+  window.localStorage.clear();
+  signInTestOwner(useAuthStore);
+});
+
+afterEach(() => {
+  useAuthStore.setState({
+    status: "signed-out",
+    profile: null,
+    contextMetadata: null,
+  });
+  window.localStorage.clear();
+});
+
+describe("landing paste lifecycle (real draft-runtime registry + keyed LandingComposer)", () => {
+  it("saves nothing and throws nothing while no account is signed in", () => {
     useAuthStore.setState({
       status: "signed-out",
       profile: null,
       contextMetadata: null,
     });
-    window.localStorage.clear();
+
+    const draftId = useLandingDraftStore.getState().createDraft(null);
+    useLandingDraftStore
+      .getState()
+      .setDraftContent(draftId, typed("typed while signed out"), null);
+
+    expect(
+      useLandingDraftStore.getState().drafts.map((draft) => draft.id),
+    ).toContain(draftId);
+    expect(window.localStorage.getItem(LANDING_DRAFT_PERSIST_KEY)).toBeNull();
+    expect(window.localStorage.getItem(landingDraftKey(null))).toBeNull();
   });
 
   it("keeps the editor on the pool and restores its persisted draft when a computer is ready", async () => {
@@ -172,6 +196,7 @@ describe("landing paste lifecycle (real draft-runtime registry + keyed LandingCo
     useLandingDraftStore.setState({ drafts: [], activeDraftId: null });
     window.localStorage.setItem(LANDING_DRAFT_PERSIST_KEY, savedBytes);
     vi.resetModules();
+    signInTestOwner((await import("@/stores/auth/auth-store")).useAuthStore);
     const freshLandingDraftModule =
       await import("@/stores/home/landing-draft-store");
     expect(freshLandingDraftModule.useLandingDraftStore).not.toBe(
@@ -571,6 +596,9 @@ describe("landing paste lifecycle (real draft-runtime registry + keyed LandingCo
       flush: () => Promise.resolve(),
       dispose: () => undefined,
     });
+    const storedBeforePaste = window.localStorage.getItem(
+      LANDING_DRAFT_PERSIST_KEY,
+    );
 
     const bytes = bytesOf([3, 3, 3]);
     render(<KeyedLandingComposerHarness />);
@@ -591,13 +619,10 @@ describe("landing paste lifecycle (real draft-runtime registry + keyed LandingCo
     );
     expect(inMemoryAtoms[0]?.b64content).not.toBeNull();
 
-    // localStorage partialize strips the pending node entirely.
-    await waitFor(() => {
-      const raw = window.localStorage.getItem(LANDING_DRAFT_PERSIST_KEY);
-      expect(raw).not.toBeNull();
-      expect(serializedHasStringB64(raw)).toBe(false);
-      expect(raw).not.toContain("imageAttachment");
-    });
+    // With a desktop projection installed the paste writes nothing to localStorage.
+    expect(window.localStorage.getItem(LANDING_DRAFT_PERSIST_KEY)).toBe(
+      storedBeforePaste,
+    );
 
     // Desktop projection strips the pending node entirely.
     const outbound = latestProjectedContent(desktopPatches);

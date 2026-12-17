@@ -732,7 +732,6 @@ export class PerWindowState {
     const cleared: Record<string, PerWindowSnapshot> = {};
     for (const [windowId, snapshot] of this.snapshots) {
       if (
-        this.accounts === null &&
         snapshot.landingDrafts.length === 0 &&
         snapshot.activeLandingDraftId === null &&
         (snapshot.landingPlacements?.length ?? 0) === 0 &&
@@ -740,9 +739,7 @@ export class PerWindowState {
       )
         continue;
       const next = {
-        ...(this.accounts === null
-          ? neutralLandingSnapshot(snapshot)
-          : createEmptyPerWindowSnapshot()),
+        ...neutralLandingSnapshot(snapshot),
         revision: (snapshot.revision ?? 0) + 1,
       };
       cleared[windowId] = next;

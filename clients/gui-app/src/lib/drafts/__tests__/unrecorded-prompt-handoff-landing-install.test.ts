@@ -526,6 +526,9 @@ describe("unrecorded prompt handoff - a returned sandbox rides in the install", 
     useAuthStore.setState({
       contextMetadata: { userId: "user-1", username: "U" },
     });
+    // Binding reloads user-1's saved drafts, including the previous case's
+    // row under the same recovery id.
+    useLandingDraftStore.setState({ drafts: [], activeDraftId: null });
   });
 
   afterEach(() => {

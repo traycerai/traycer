@@ -14,9 +14,12 @@ import { currentDraftBlobOwnerId } from "./draft-blob-transport";
 import type { PendingHostDelete } from "./draft-mirror-session";
 
 import {
+  landingDraftRetirementKey,
   landingDraftRetirementPrefix,
   readLandingRetirementAt,
+  readStoredLandingDraftRetirement,
   retirementIdsUnder,
+  storedLandingDraftRetirementIds,
   type LegacyLandingDraftRetirement as LandingDraftRetirement,
 } from "@/lib/persist/legacy-landing-draft-retirements";
 
@@ -38,7 +41,9 @@ function receiptKey(draftId: string): string {
 function readRetirement(draftId: string): LandingDraftRetirement | undefined {
   return (
     volatileRetirements.get(receiptKey(draftId)) ??
-    readLandingRetirementAt(receiptKey(draftId))
+    readLandingRetirementAt(receiptKey(draftId)) ??
+    // Written before receipts had an account: every account honours it.
+    readStoredLandingDraftRetirement(draftId)
   );
 }
 
@@ -70,6 +75,7 @@ function retiredIds(): readonly string[] {
           : [],
       ),
       ...retirementIdsUnder(retirementPrefix()),
+      ...storedLandingDraftRetirementIds(),
     ]),
   ];
 }
@@ -299,6 +305,7 @@ export function completeLandingDraftDelete(draftId: string): void {
 export function resetLandingDraftRetirementsForTests(): void {
   for (const draftId of retiredIds()) {
     window.localStorage.removeItem(receiptKey(draftId));
+    window.localStorage.removeItem(landingDraftRetirementKey(draftId));
   }
   volatileRetirements.clear();
 }

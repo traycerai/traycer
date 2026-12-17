@@ -178,25 +178,33 @@ describe("the list's New task draft", () => {
     }
   });
 
-  it("is hidden, and kept, while another account is signed in, and cannot be sent; back with its own account", () => {
+  it("leaves memory while another account is signed in and comes back with its text and marker; a row marked for another account cannot be sent", () => {
     signIn("user-1");
     const draftId = openPersonal();
     useLandingDraftStore.getState().setDraftContent(draftId, TYPED, null);
+    const marker = rowOf(draftId)?.intro;
 
     signIn("user-2");
 
-    const row = rowOf(draftId);
-    if (row === undefined) throw new Error("expected the draft kept");
-    expect(isOpenLandingDraft(row)).toBe(false);
+    expect(rowOf(draftId)).toBeUndefined();
     expect(useLandingDraftStore.getState().activeDraftId).not.toBe(draftId);
-    expect(introDraftAdmission({ draftId, host: null, sandbox: null })).toMatch(
-      /another account/,
-    );
+    const foreignId = openPersonal();
+    const foreign = rowOf(foreignId)?.intro;
+    if (foreign === undefined) throw new Error("expected a marked draft");
+    useLandingDraftStore
+      .getState()
+      .setDraftIntro(foreignId, { ...foreign, accountId: "user-1" });
+    expect(
+      introDraftAdmission({ draftId: foreignId, host: null, sandbox: null }),
+    ).toMatch(/another account/);
+    useLandingDraftStore.getState().deleteDraft(foreignId);
 
     signIn("user-1");
 
     const back = rowOf(draftId);
-    if (back === undefined) throw new Error("expected the draft kept");
+    if (back === undefined) throw new Error("expected the draft back");
+    expect(back.content).toEqual(TYPED);
+    expect(back.intro).toEqual(marker);
     expect(isOpenLandingDraft(back)).toBe(true);
     expect(introDraftAdmission({ draftId, host: null, sandbox: null })).toBe(
       null,

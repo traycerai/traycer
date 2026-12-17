@@ -1,0 +1,360 @@
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { landingDraftKey } from "@/lib/persist";
+import { useAuthStore } from "@/stores/auth/auth-store";
+import {
+  landingDocument,
+  OWNER_HOST_ID,
+  typed,
+} from "@/lib/drafts/__tests__/draft-listing-test-support";
+import {
+  setDraftLocalDeleteListener,
+  setDraftLocalEditListener,
+  setDraftLocalFlushListener,
+} from "@/lib/drafts/draft-local-edits";
+import { resetDraftMirrorCoordinatorForTests } from "@/lib/drafts/draft-mirror-coordinator";
+import { resetLandingDraftRetirementsForTests } from "@/lib/drafts/landing-draft-retirement";
+import { STAGED_NEW_TARGET } from "@/stores/composer/__tests__/staged-sandbox-fixtures";
+import { draftRuntimeRegistry } from "@/stores/home/draft-runtime-registry";
+import type { LandingDraftIntro } from "@/stores/home/landing-draft-intro";
+import {
+  adoptLandingDraft,
+  applyLandingHostDocument,
+  isOpenLandingDraft,
+  LANDING_DRAFT_PERSIST_KEY,
+  landingDraftRememberSynced,
+  useLandingDraftStore,
+} from "@/stores/home/landing-draft-store";
+import {
+  moveOwnerEntryToSharedEntry,
+  savedLandingDraftIds,
+} from "./shared-landing-entry.fixture";
+
+const OWNER_A = "adoption-owner-a";
+const OWNER_B = "adoption-owner-b";
+const SEEDING_OWNER = "adoption-seeding-owner";
+const SHARED_DEVICE_ONLY_KEY = `${LANDING_DRAFT_PERSIST_KEY}:device-only`;
+
+function bindOwner(userId: string | null): void {
+  useAuthStore.setState(
+    userId === null
+      ? { status: "signed-out", profile: null, contextMetadata: null }
+      : {
+          status: "signed-in",
+          profile: { userId, userName: userId, email: "" },
+          contextMetadata: { userId, username: userId },
+        },
+  );
+}
+
+function resetStores(): void {
+  bindOwner(null);
+  useLandingDraftStore.setState(useLandingDraftStore.getInitialState(), true);
+  window.localStorage.clear();
+  resetLandingDraftRetirementsForTests();
+  resetDraftMirrorCoordinatorForTests();
+  draftRuntimeRegistry.resetForTesting();
+}
+
+beforeEach(() => {
+  resetStores();
+  setDraftLocalEditListener(() => undefined);
+  setDraftLocalFlushListener(() => undefined);
+  setDraftLocalDeleteListener(() => undefined);
+});
+
+afterEach(() => {
+  vi.restoreAllMocks();
+  setDraftLocalEditListener(null);
+  setDraftLocalFlushListener(null);
+  setDraftLocalDeleteListener(null);
+  resetStores();
+});
+
+function introFor(accountId: string | null): LandingDraftIntro {
+  return {
+    kind: "task",
+    environment: {
+      id: "personal",
+      bucket: "personal",
+      ownerId: null,
+      hostId: null,
+    },
+    badgeColor: null,
+    openedAt: 1,
+    accountId,
+    hostId: null,
+  };
+}
+
+interface SharedRow {
+  readonly id: string;
+  readonly text: string;
+  /** A New task marker naming this account (`null`: signed out). */
+  readonly introFor?: string | null;
+  /** The account the draft's given-back sandbox was returned under. */
+  readonly returnedFor?: string;
+  /** Saved as already synced with the host at revision 1. */
+  readonly synced?: true;
+  readonly closed?: true;
+}
+
+/**
+ * The entry the build before per-account drafts left behind: the real store
+ * writes `rows` under a throwaway account, and its two keys become the shared
+ * ones. Ends signed out with nothing in memory. Call it once per test, after
+ * any owner's own entry is saved: binding the throwaway account would adopt an
+ * earlier shared entry.
+ */
+function seedSharedEntry(rows: readonly SharedRow[]): void {
+  bindOwner(SEEDING_OWNER);
+  const store = useLandingDraftStore.getState();
+  for (const row of rows) {
+    store.createDraftWithId(row.id, null);
+    store.setDraftContent(row.id, typed(row.text), null);
+    if (row.introFor !== undefined)
+      store.setDraftIntro(row.id, introFor(row.introFor));
+    if (row.returnedFor !== undefined)
+      store.setDraftReturnedSandbox(row.id, {
+        target: STAGED_NEW_TARGET,
+        clientRequestId: null,
+        userId: row.returnedFor,
+      });
+    if (row.synced === true) {
+      adoptLandingDraft(row.id, OWNER_HOST_ID);
+      const saved = rowOf(row.id);
+      if (saved === undefined) throw new Error(`${row.id} was not created`);
+      landingDraftRememberSynced(row.id, 1, saved.generation, OWNER_HOST_ID);
+    }
+    if (row.closed === true) store.closeDraft(row.id);
+  }
+  moveOwnerEntryToSharedEntry(SEEDING_OWNER, LANDING_DRAFT_PERSIST_KEY);
+  bindOwner(null);
+}
+
+function rowOf(id: string) {
+  return useLandingDraftStore.getState().drafts.find((row) => row.id === id);
+}
+
+function draftIds(): string[] {
+  return useLandingDraftStore
+    .getState()
+    .drafts.map(({ id }) => id)
+    .sort();
+}
+
+function sharedIds(): string[] {
+  return savedLandingDraftIds(LANDING_DRAFT_PERSIST_KEY).sort();
+}
+
+function savedIds(owner: string): string[] {
+  return savedLandingDraftIds(landingDraftKey(owner)).sort();
+}
+
+function expectSharedEntryGone(): void {
+  expect(window.localStorage.getItem(LANDING_DRAFT_PERSIST_KEY)).toBeNull();
+  expect(window.localStorage.getItem(SHARED_DEVICE_ONLY_KEY)).toBeNull();
+}
+
+it("adopts own-marked and unmarked rows once, and a second load or a switch away and back adds no copy", async () => {
+  seedSharedEntry([
+    { id: "own-intro", text: "intro text", introFor: OWNER_A },
+    { id: "plain", text: "plain text" },
+    { id: "own-returned", text: "returned text", returnedFor: OWNER_A },
+  ]);
+  const ids = ["own-intro", "own-returned", "plain"];
+  expect(sharedIds()).toEqual(ids);
+
+  bindOwner(OWNER_A);
+
+  expect(draftIds()).toEqual(ids);
+  expect(rowOf("plain")?.content).toEqual(typed("plain text"));
+  expect(rowOf("own-intro")?.content).toEqual(typed("intro text"));
+  expect(rowOf("own-intro")?.intro?.accountId).toBe(OWNER_A);
+  expect(rowOf("own-returned")?.returnedSandbox?.userId).toBe(OWNER_A);
+  expect(savedIds(OWNER_A)).toEqual(ids);
+  expectSharedEntryGone();
+
+  await useLandingDraftStore.persist.rehydrate();
+  expect(draftIds()).toEqual(ids);
+  expect(savedIds(OWNER_A)).toEqual(ids);
+
+  bindOwner(OWNER_B);
+  expect(draftIds()).toEqual([]);
+  bindOwner(OWNER_A);
+  expect(draftIds()).toEqual(ids);
+  expect(savedIds(OWNER_A)).toEqual(ids);
+  expectSharedEntryGone();
+});
+
+it("leaves a row marked by another account's intro in the shared entry until that account loads", () => {
+  seedSharedEntry([
+    { id: "for-b", text: "b's task", introFor: OWNER_B },
+    { id: "mine", text: "a's text" },
+  ]);
+
+  bindOwner(OWNER_A);
+
+  expect(draftIds()).toEqual(["mine"]);
+  expect(savedIds(OWNER_A)).toEqual(["mine"]);
+  expect(sharedIds()).toEqual(["for-b"]);
+
+  bindOwner(OWNER_B);
+
+  expect(draftIds()).toEqual(["for-b"]);
+  expect(rowOf("for-b")?.content).toEqual(typed("b's task"));
+  expect(savedIds(OWNER_B)).toEqual(["for-b"]);
+  expectSharedEntryGone();
+  expect(savedIds(OWNER_A)).toEqual(["mine"]);
+});
+
+it("leaves a row marked only by another account's returned sandbox in the shared entry until that account loads", () => {
+  seedSharedEntry([
+    { id: "for-b", text: "b's sandbox text", returnedFor: OWNER_B },
+    { id: "mine", text: "a's text" },
+  ]);
+
+  bindOwner(OWNER_A);
+
+  expect(draftIds()).toEqual(["mine"]);
+  expect(sharedIds()).toEqual(["for-b"]);
+
+  bindOwner(OWNER_B);
+
+  expect(draftIds()).toEqual(["for-b"]);
+  expect(rowOf("for-b")?.returnedSandbox?.userId).toBe(OWNER_B);
+  expect(savedIds(OWNER_B)).toEqual(["for-b"]);
+  expectSharedEntryGone();
+});
+
+it("loses and doubles no row when the shared entry's rewrite fails once after the owner's entry was written", async () => {
+  seedSharedEntry([
+    { id: "crash-plain", text: "plain text" },
+    { id: "crash-intro", text: "intro text", introFor: OWNER_A },
+  ]);
+  const ids = ["crash-intro", "crash-plain"];
+  const setItem: Storage["setItem"] = Reflect.get(Storage.prototype, "setItem");
+  const removeItem: Storage["removeItem"] = Reflect.get(
+    Storage.prototype,
+    "removeItem",
+  );
+  let failed = false;
+  const failOnce = (key: string): void => {
+    if (key !== LANDING_DRAFT_PERSIST_KEY || failed) return;
+    failed = true;
+    throw new DOMException("write failed", "QuotaExceededError");
+  };
+  vi.spyOn(Storage.prototype, "setItem").mockImplementation(function (
+    this: Storage,
+    key: string,
+    value: string,
+  ) {
+    failOnce(key);
+    setItem.call(this, key, value);
+  });
+  vi.spyOn(Storage.prototype, "removeItem").mockImplementation(function (
+    this: Storage,
+    key: string,
+  ) {
+    failOnce(key);
+    removeItem.call(this, key);
+  });
+
+  bindOwner(OWNER_A);
+
+  expect(failed).toBe(true);
+  expect([...new Set([...savedIds(OWNER_A), ...sharedIds()])].sort()).toEqual(
+    ids,
+  );
+
+  await useLandingDraftStore.persist.rehydrate();
+
+  expect(draftIds()).toEqual(ids);
+  expect(savedIds(OWNER_A)).toEqual(ids);
+  expectSharedEntryGone();
+});
+
+it("ends a row the host also returns as one draft with the host's newer revision", () => {
+  seedSharedEntry([{ id: "also-on-host", text: "old text", synced: true }]);
+  bindOwner(OWNER_A);
+  expect(rowOf("also-on-host")?.hostRevision).toBe(1);
+
+  const host = landingDocument("also-on-host", 2, "edited elsewhere");
+  expect(applyLandingHostDocument(host, host.portable.content)).toBe(true);
+
+  expect(draftIds()).toEqual(["also-on-host"]);
+  expect(rowOf("also-on-host")?.content).toEqual(typed("edited elsewhere"));
+  expect(rowOf("also-on-host")?.hostRevision).toBe(2);
+  expect(savedIds(OWNER_A)).toEqual(["also-on-host"]);
+});
+
+it("ends a row the host also returns as one draft with the local edit the host has not seen", () => {
+  seedSharedEntry([{ id: "also-on-host", text: "typed here, never synced" }]);
+  bindOwner(OWNER_A);
+
+  const host = landingDocument("also-on-host", 2, "older on the host");
+  expect(applyLandingHostDocument(host, host.portable.content)).toBe(true);
+
+  expect(draftIds()).toEqual(["also-on-host"]);
+  expect(rowOf("also-on-host")?.content).toEqual(
+    typed("typed here, never synced"),
+  );
+  expect(rowOf("also-on-host")?.adoption).toEqual({
+    state: "adopted",
+    hostId: OWNER_HOST_ID,
+  });
+});
+
+it("still loads the owner's own entry when the shared entry is not JSON, and leaves the shared entry as it was", () => {
+  bindOwner(OWNER_A);
+  const store = useLandingDraftStore.getState();
+  store.createDraftWithId("own-row", null);
+  store.setDraftContent("own-row", typed("own text"), null);
+  bindOwner(null);
+  expect(draftIds()).toEqual([]);
+  window.localStorage.setItem(LANDING_DRAFT_PERSIST_KEY, "{not json");
+
+  bindOwner(OWNER_A);
+
+  expect(draftIds()).toEqual(["own-row"]);
+  expect(rowOf("own-row")?.content).toEqual(typed("own text"));
+  expect(window.localStorage.getItem(LANDING_DRAFT_PERSIST_KEY)).toBe(
+    "{not json",
+  );
+});
+
+it("keeps the owner's own row when a shared row has the same id", () => {
+  bindOwner(OWNER_A);
+  const store = useLandingDraftStore.getState();
+  store.createDraftWithId("same-id", null);
+  store.setDraftContent("same-id", typed("owner's text"), null);
+  bindOwner(null);
+  seedSharedEntry([{ id: "same-id", text: "shared text" }]);
+
+  bindOwner(OWNER_A);
+
+  expect(draftIds()).toEqual(["same-id"]);
+  expect(rowOf("same-id")?.content).toEqual(typed("owner's text"));
+  expect(savedIds(OWNER_A)).toEqual(["same-id"]);
+  expectSharedEntryGone();
+});
+
+it("keeps an adopted closed row closed, and keeps it closed when the host's closed copy arrives", async () => {
+  seedSharedEntry([{ id: "put-away", text: "closed text", closed: true }]);
+
+  bindOwner(OWNER_A);
+
+  const adopted = rowOf("put-away");
+  expect(adopted?.closed).toBe(true);
+  expect(adopted !== undefined && isOpenLandingDraft(adopted)).toBe(false);
+  expect(useLandingDraftStore.getState().activeDraftId).not.toBe("put-away");
+  expectSharedEntryGone();
+
+  const open = landingDocument("put-away", 2, "closed text");
+  const host = { ...open, portable: { ...open.portable, closed: true } };
+  expect(applyLandingHostDocument(host, host.portable.content)).toBe(true);
+  await useLandingDraftStore.persist.rehydrate();
+
+  expect(draftIds()).toEqual(["put-away"]);
+  expect(rowOf("put-away")?.closed).toBe(true);
+  expect(useLandingDraftStore.getState().activeDraftId).not.toBe("put-away");
+});

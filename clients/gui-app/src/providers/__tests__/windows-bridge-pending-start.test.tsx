@@ -84,6 +84,7 @@ import {
   desktopRestoredRouteWaiting,
   desktopStartupNavigationObserved,
   flushDesktopTabsPersistence,
+  hasPendingDesktopTabsWrite,
 } from "@/stores/tabs/desktop-tabs-persistence";
 import { isHomeTabEnabled, useLayoutStore } from "@/stores/layout/layout-store";
 import {
@@ -1484,7 +1485,8 @@ describe("<WindowsBridgeProvider />", () => {
         });
         // Drain the untagged local write before the distinct main notice.
         // The bootstrap writer is not installed until verification returns.
-        if (phase === "incremental") await flushDesktopTabsPersistence();
+        if (phase === "incremental" && hasPendingDesktopTabsWrite())
+          await flushDesktopTabsPersistence();
         const pendingNeutralProof = captureDesktopPendingBind(
           beforeNeutralNavigationSnapshot,
         );
@@ -1495,9 +1497,10 @@ describe("<WindowsBridgeProvider />", () => {
         const layoutChangesBeforeHydration = hydratedLayoutChanges;
         if (phase === "incremental") hydrationStarted = true;
         const noticeStartIndex = pending.deliveredProjectionNotices.length;
-        // Only the authoritative layout includes History. The first pass
-        // must install the captured local layout before losing its proof.
+        // Only the authoritative layout includes History. It was written under
+        // the account that is then lost, so the window never installs it.
         const neutralLayout = neutralSettingsLayout(true);
+        const localLayout = neutralSettingsLayout(false);
         pending.setHoldProjectionNotices(true);
         const neutralUpdate = await pending.perWindow.update("window-1", {
           activeRoute: "/settings",
@@ -1533,6 +1536,9 @@ describe("<WindowsBridgeProvider />", () => {
           hydrationStarted = true;
           pending.releaseBootstrapVerification();
         }
+        const stripWritesBeforeLoss = pending.updates.filter(
+          (patch) => "tabStripLayout" in patch,
+        ).length;
         pending.setHoldProjectionNotices(false);
         expect(
           pending.deliveredProjectionNotices
@@ -1554,13 +1560,17 @@ describe("<WindowsBridgeProvider />", () => {
         await waitFor(() => {
           expect(accountLossTriggered).toBe(true);
           expect(pending.router.state.location.pathname).toBe("/settings");
-          expect(useTabsStore.getState().systemTabs.settings?.lastPath).toBe(
-            "/settings",
-          );
-          expect(useTabsStore.getState().items).toEqual(neutralLayout.items);
-          expect(useTabsStore.getState().activeItemId).toBe(
-            neutralLayout.activeItemId,
-          );
+          // The lost account's layout never comes back on either path.
+          expect(useTabsStore.getState().systemTabs.history).toBeNull();
+          if (phase === "bootstrap") {
+            expect(useTabsStore.getState().systemTabs.settings?.lastPath).toBe(
+              "/settings",
+            );
+            expect(useTabsStore.getState().items).toEqual(localLayout.items);
+            expect(useTabsStore.getState().activeItemId).toBe(
+              localLayout.activeItemId,
+            );
+          }
           expect(useLandingDraftStore.getState().drafts).toEqual([]);
           expect(desktopPendingLandingStartAdmission()).toBeNull();
           if (phase === "bootstrap")
@@ -1569,6 +1579,10 @@ describe("<WindowsBridgeProvider />", () => {
         expect(hydratedLayoutChanges).toBeGreaterThan(
           layoutChangesBeforeHydration,
         );
+        // The loss leaves only a declined write: no strip write leaves the window.
+        expect(
+          pending.updates.filter((patch) => "tabStripLayout" in patch),
+        ).toHaveLength(stripWritesBeforeLoss);
         expect(transactionDepthAtAccountLoss).toBe(1);
         expect(tabCommandCoordinator.getLedger().suppressionDepth).toBe(0);
         expect(nestedTabStoreNotification).toBe(false);

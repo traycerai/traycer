@@ -240,9 +240,10 @@ describe.each(["direct", "step back through persistent history"] as const)(
           historyOverlay: true,
         });
       });
+      // A desktop window's saved Back stack carries no History filters.
       expect(
         document.querySelector('[data-testid="modal-query"]')?.textContent,
-      ).toBe("foo");
+      ).toBe(kind === "direct" ? "foo" : "");
     });
   },
 );

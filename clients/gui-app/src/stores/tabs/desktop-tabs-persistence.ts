@@ -5,6 +5,7 @@ import {
   currentDesktopClearRevision,
   desktopWriteAdmission,
   installedAccountPreferences,
+  subscribeAccountPreferences,
   type PreferenceAdmission,
 } from "@/lib/persist/preference-storage";
 import { admitsLocalPlane, useAuthStore } from "@/stores/auth/auth-store";
@@ -76,6 +77,7 @@ interface DesktopTabsPersistenceController {
   canApplySnapshot(snapshot: DesktopPerWindowSnapshot): boolean;
   commitAppliedSnapshot(snapshot: DesktopPerWindowSnapshot): void;
   hasPending(): boolean;
+  offerDeclinedWrite(): void;
   dispose(): void;
 }
 
@@ -225,6 +227,7 @@ export function observeDesktopLandingRoute(
   const applied = snapshot.landingAdmissionId ?? null;
   let changed = appliedLandingAdmission !== applied;
   appliedLandingAdmission = applied;
+  if (changed) activeController?.offerDeclinedWrite();
   appliedPendingLandingDraft = pendingLandingDraftOf(snapshot);
   if (landingRouteState === "ready" && admittedLandingRoute !== null) {
     if (!admittedLandingRouteHolds(snapshot, admittedLandingRoute)) {
@@ -914,6 +917,7 @@ function createDesktopTabsPersistenceController(
     clearTimer();
   };
 
+  let declined = false;
   const schedule = (): void => {
     if (disposed || failed) return;
     const landingAdmission = agreedDesktopLandingAdmission(
@@ -924,8 +928,11 @@ function createDesktopTabsPersistenceController(
       desktopWriteAdmission() !== null &&
       (landingAdmission === null ||
         landingAdmission !== appliedLandingAdmission)
-    )
+    ) {
+      declined = true;
       return;
+    }
+    declined = false;
     if (!isProjectionCoherent(activeRoute, currentLayout())) {
       supersede();
       return;
@@ -1028,6 +1035,10 @@ function createDesktopTabsPersistenceController(
     });
   };
 
+  const offerDeclinedWrite = (): void => {
+    if (declined) schedule();
+  };
+  const unsubscribeInstall = subscribeAccountPreferences(offerDeclinedWrite);
   const unsubscribe = useTabsStore.subscribe((state, previous) => {
     if (
       state.items !== previous.items ||
@@ -1055,10 +1066,12 @@ function createDesktopTabsPersistenceController(
       revisionFloor = revision;
     },
     hasPending: () => pending !== null || superseded,
+    offerDeclinedWrite,
     dispose: () => {
       disposed = true;
       clearTimer();
       unsubscribe();
+      unsubscribeInstall();
     },
   };
 }

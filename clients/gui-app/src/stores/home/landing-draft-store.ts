@@ -840,14 +840,69 @@ function ownsBrowserBucket(name: string): boolean {
   );
 }
 
+function readDraftEntry(name: string): string | null {
+  return joinDeviceOnlyDrafts(
+    window.localStorage.getItem(name),
+    window.localStorage.getItem(deviceOnlyDraftsKey(name)),
+  );
+}
+
+function entryRows(value: string | null): readonly unknown[] {
+  const parsed: unknown = value === null ? null : JSON.parse(value);
+  return isRecord(parsed) &&
+    isRecord(parsed.state) &&
+    Array.isArray(parsed.state.drafts)
+    ? parsed.state.drafts
+    : [];
+}
+
+/** The account a row names: its New task mark, else its returned sandbox's. */
+function rowAccount(row: unknown): unknown {
+  if (!isRecord(row)) return null;
+  const intro = isRecord(row.intro) ? row.intro.accountId : null;
+  const returned = isRecord(row.returnedSandbox)
+    ? row.returnedSandbox.userId
+    : null;
+  return intro ?? returned ?? null;
+}
+
+// Every account shared one entry before entries were per account. Its rows
+// with this account's mark or none land here by id before they leave it, so a
+// pass repeated or cut short between the writes makes no second copy.
+function adoptSharedLandingDrafts(name: string): void {
+  const shared = LANDING_DRAFT_PERSIST_KEY;
+  const rows = entryRows(readDraftEntry(shared));
+  if (rows.length === 0) return;
+  const own = readDraftEntry(name);
+  const held = new Set(entryRows(own).map(rowId));
+  const taken = rows.filter((row) =>
+    [null, browserOwner].some((account) => account === rowAccount(row)),
+  );
+  const fresh = taken.filter((row) => !held.has(rowId(row)));
+  const merged = joinDeviceOnlyDrafts(own, JSON.stringify(fresh));
+  if (fresh.length > 0 && merged !== null)
+    landingDraftStorage.setItem(name, merged);
+  const left = rows.filter((row) => !taken.includes(row));
+  const rest = joinDeviceOnlyDrafts(null, JSON.stringify(left));
+  if (left.length > 0 && rest !== null)
+    window.localStorage.setItem(shared, rest);
+  else window.localStorage.removeItem(shared);
+  window.localStorage.removeItem(deviceOnlyDraftsKey(shared));
+}
+
 const landingDraftStorage: StateStorage = {
-  getItem: (name) =>
-    ownsBrowserBucket(name)
-      ? joinDeviceOnlyDrafts(
-          window.localStorage.getItem(name),
-          window.localStorage.getItem(deviceOnlyDraftsKey(name)),
-        )
-      : null,
+  getItem: (name) => {
+    if (!ownsBrowserBucket(name)) return null;
+    try {
+      adoptSharedLandingDrafts(name);
+    } catch (error) {
+      // An unreadable shared entry must not keep this account's drafts away.
+      appLogger.warn("[landing-draft] shared drafts were not adopted", {
+        error: describeLogError(error),
+      });
+    }
+    return readDraftEntry(name);
+  },
   // Ordered to fail toward privacy and toward keeping text. Device-only rows
   // are written to their own key FIRST, and only then the shared key without
   // them: a failed private write leaves both keys as they were, so nothing
