@@ -676,7 +676,19 @@ function keyboardUpFrame(initial: {
   readonly caretRect: FieldRect | null;
   readonly focusTarget: string | null;
   readonly room: number;
-}): {
+}) {
+  return mountKeyboardUpFrame(initial, false);
+}
+
+function mountKeyboardUpFrame(
+  initial: {
+    readonly focusRect: FieldRect | null;
+    readonly caretRect: FieldRect | null;
+    readonly focusTarget: string | null;
+    readonly room: number;
+  },
+  nativeTouch: boolean,
+): {
   readonly scroll: HTMLDivElement;
   readonly mounted: MountedController;
   readonly show: (
@@ -689,7 +701,7 @@ function keyboardUpFrame(initial: {
   vi.stubGlobal("ResizeObserver", ControllableViewportResizeObserver);
   vi.spyOn(HTMLElement.prototype, "clientWidth", "get").mockReturnValue(800);
   vi.spyOn(HTMLElement.prototype, "clientHeight", "get").mockReturnValue(600);
-  const mounted = scrollableController();
+  const mounted = scrollableController(nativeTouch);
   const queryClient = new QueryClient();
   const tree = (
     focusRect: FieldRect | null,
@@ -740,11 +752,11 @@ function keyboardUpFrame(initial: {
   };
 }
 
-/** A controller on a painted video tab, armed, whose touch scrolls reach the host as wheels. */
-function scrollableController(): MountedController {
+/** A controller on a painted video tab, armed, on translated or native touch. */
+function scrollableController(nativeTouch: boolean): MountedController {
   const mounted = mountController({
     readHostIsMac: () => null,
-    readNativeTouch: () => false,
+    readNativeTouch: () => nativeTouch,
   });
   mounted.setVideoPainting(true);
   mounted.controller.setCaptureMode("video");
@@ -3163,7 +3175,7 @@ describe("useBrowserViewport", () => {
       room: BOX_ROOM_PX,
     });
     raiseKeyboard();
-    const reference = scrollableController();
+    const reference = scrollableController(false);
     vi.useFakeTimers({
       toFake: [
         "Date",
@@ -3231,6 +3243,135 @@ describe("useBrowserViewport", () => {
           sumOf(wheelDeltas(reference)),
       ),
     ).toBeLessThan(1);
+  });
+
+  it("pans the keyboard band on a native touch drag and cancels on lift so the page is not clicked", () => {
+    const { scroll, mounted } = mountKeyboardUpFrame(
+      {
+        focusRect: null,
+        caretRect: null,
+        focusTarget: null,
+        room: BOX_ROOM_PX,
+      },
+      true,
+    );
+    raiseKeyboard();
+    mounted.sent.length = 0;
+
+    // 60 px upward drag fits entirely inside BOX_ROOM_PX (80 px).
+    dragFingerThrough(mounted.overlay, 400, [370, 340]);
+
+    expect(scroll.scrollTop).toBe(60);
+    const types = mounted.sent.flatMap((frame) =>
+      frame.kind === "pointer" ? [frame.type] : [],
+    );
+    expect(types).toEqual(["touchStart", "touchCancel"]);
+  });
+
+  it("exhausts the keyboard band on a native touch drag and sends native moves and end for the remainder", () => {
+    const { scroll, mounted } = mountKeyboardUpFrame(
+      {
+        focusRect: null,
+        caretRect: null,
+        focusTarget: null,
+        room: BOX_ROOM_PX,
+      },
+      true,
+    );
+    raiseKeyboard();
+    mounted.sent.length = 0;
+
+    // 180 px upward drag: first 50 px stay inside BOX_ROOM_PX (80 px), then 130 px exhaust the band and move on the page.
+    dragFingerThrough(mounted.overlay, 400, [350, 290, 220]);
+
+    expect(scroll.scrollTop).toBe(BOX_ROOM_PX);
+    const types = mounted.sent.flatMap((frame) =>
+      frame.kind === "pointer" ? [frame.type] : [],
+    );
+    expect(types).toEqual(["touchStart", "touchMove", "touchMove", "touchEnd"]);
+  });
+
+  it("leaves the keyboard band alone for a native tap and for a two-finger pinch", () => {
+    const { scroll, mounted } = mountKeyboardUpFrame(
+      {
+        focusRect: null,
+        caretRect: null,
+        focusTarget: null,
+        room: BOX_ROOM_PX,
+      },
+      true,
+    );
+    raiseKeyboard();
+    mounted.sent.length = 0;
+
+    // Tap inside slop (< 8 px): must not pan and must send touchEnd.
+    dragFingerThrough(mounted.overlay, 400, [398]);
+    expect(scroll.scrollTop).toBe(0);
+    expect(
+      mounted.sent.flatMap((frame) =>
+        frame.kind === "pointer" ? [frame.type] : [],
+      ),
+    ).toEqual(["touchStart", "touchMove", "touchEnd"]);
+
+    // Two-finger pinch: must not pan the keyboard band.
+    mounted.sent.length = 0;
+    fireEvent.pointerDown(mounted.overlay, {
+      pointerId: 10,
+      pointerType: "touch",
+      isPrimary: true,
+      clientX: 160,
+      clientY: 400,
+      button: 0,
+      buttons: 1,
+    });
+    fireEvent.pointerDown(mounted.overlay, {
+      pointerId: 11,
+      pointerType: "touch",
+      isPrimary: false,
+      clientX: 240,
+      clientY: 400,
+      button: 0,
+      buttons: 1,
+    });
+    fireEvent.pointerMove(mounted.overlay, {
+      pointerId: 10,
+      pointerType: "touch",
+      isPrimary: true,
+      clientX: 100,
+      clientY: 320,
+      button: 0,
+      buttons: 1,
+    });
+    fireEvent.pointerUp(mounted.overlay, {
+      pointerId: 10,
+      pointerType: "touch",
+      isPrimary: true,
+      clientX: 100,
+      clientY: 320,
+      button: 0,
+      buttons: 0,
+    });
+    fireEvent.pointerUp(mounted.overlay, {
+      pointerId: 11,
+      pointerType: "touch",
+      isPrimary: false,
+      clientX: 240,
+      clientY: 400,
+      button: 0,
+      buttons: 0,
+    });
+    expect(scroll.scrollTop).toBe(0);
+    expect(
+      mounted.sent.flatMap((frame) =>
+        frame.kind === "pointer" ? [frame.type] : [],
+      ),
+    ).toEqual([
+      "touchStart",
+      "touchStart",
+      "touchMove",
+      "touchEnd",
+      "touchEnd",
+    ]);
   });
 
   it("resets a manual preview scale when an agent returns the viewport to Fit", async () => {
