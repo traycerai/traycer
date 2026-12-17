@@ -47,6 +47,7 @@ export function createHarness(): ChatTileHarness {
           sent.push(frame);
         },
         sameTurnSteeringProtocolSupported: () => true,
+        accessPublicationProtocolSupported: () => true,
         draftBlobBridgeSupported: () => true,
         requestTranscriptRange: () => undefined,
         requestResnapshot: () => undefined,
@@ -104,6 +105,9 @@ export function emitSnapshotWithQueue(
         pinnedUserProviderHandle: null,
       },
       access: { role: "owner", ownerUserId: OWNER_ID, canAct: true },
+      chatRole: { kind: "bot" },
+      accessVerdict: { kind: "allowed" },
+      publication: { kind: "published" },
       queue: { status: "idle", items: [...queueItems] },
       runStatus: "idle",
       activeTurn: null,

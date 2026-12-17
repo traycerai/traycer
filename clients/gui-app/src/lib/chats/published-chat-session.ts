@@ -246,6 +246,7 @@ export interface PublishedChatSessionInput {
   readonly title: string;
   readonly createdAt: number;
   readonly updatedAt: number;
+  readonly chatKind?: "bot" | "thread" | "agent" | null;
   readonly conversion: PublishedChatConversion;
 }
 
@@ -346,6 +347,13 @@ export function publishedChatSessionState(
     portForwards: [],
     // The chat's own host answers a person's write; a copy is not that host.
     personWrite: null,
+    chatRole:
+      input.chatKind !== undefined && input.chatKind !== null
+        ? { kind: input.chatKind }
+        : { kind: "pending" },
+    accessVerdict: { kind: "inapplicable" },
+    publication: { kind: "published" },
+    accessVerdictEpoch: 0,
     runStatus: "idle",
     activeTurn: null,
     turnLifecycleRevision: 0,

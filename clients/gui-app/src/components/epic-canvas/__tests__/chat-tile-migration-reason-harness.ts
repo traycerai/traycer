@@ -10,8 +10,17 @@ import {
   __getOpenEpicRegistryForTests,
   getEpicSessionHandleHostId,
 } from "@/lib/registries/epic-session-registry";
+import type {
+  ChatAccessVerdict,
+  ChatPublicationFact,
+  ChatRoleFact,
+} from "@traycer/protocol/host/agent/gui/chat-subscribe-access-publication";
 import type { ChatMigrationResult } from "@/stores/epics/open-epic/runtime/chat-migration-slice";
-import { CHAT_ARTIFACT, EPIC_ID } from "./chat-tile-queue-edit-harness";
+import {
+  CHAT_ARTIFACT,
+  chatHarness,
+  EPIC_ID,
+} from "./chat-tile-queue-edit-harness";
 
 // What the chat tile's migration-reason tests share: the words a chat's notice
 // says, the lane's result, and the steps that put a tile in a state: its
@@ -123,4 +132,31 @@ export function setResult(result: Partial<ChatMigrationResult>): void {
       },
     });
   });
+}
+
+/** Delivers an `accessPublicationChanged` verdict frame on the tile's active stream. */
+export function emitAccessPublication(
+  chatRole: ChatRoleFact,
+  accessVerdict: ChatAccessVerdict,
+  publication: ChatPublicationFact,
+): void {
+  act(() => {
+    chatHarness.callbacks().onAccessPublicationChanged({
+      kind: "accessPublicationChanged",
+      hasBinaryPayload: false,
+      epicId: EPIC_ID,
+      chatId: CHAT_ARTIFACT.id,
+      chatRole,
+      accessVerdict,
+      publication,
+    });
+  });
+}
+
+/** Delivers a published host verdict frame for the tile's chat. */
+export function emitHostVerdict(
+  chatRole: ChatRoleFact,
+  accessVerdict: ChatAccessVerdict,
+): void {
+  emitAccessPublication(chatRole, accessVerdict, { kind: "published" });
 }

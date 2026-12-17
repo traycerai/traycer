@@ -1,15 +1,8 @@
 import "./chat-tile-queue-edit-stubs";
-import { forgetChatCreatedHere } from "@/lib/bots-in-tasks/created-here";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { act, fireEvent, screen } from "@testing-library/react";
-import {
-  recordNegotiatedHostMethods,
-  resetNegotiatedManifests,
-} from "@traycer-clients/shared/host-transport/negotiated-manifest-registry";
-import { handleHostIds } from "@/lib/registries/epic-session-registry";
 import { submitCapture } from "./chat-tile-queue-edit-captures";
 import {
-  CHAT_ARTIFACT,
   chatHarness,
   cleanUpQueueEditTileTest,
   editRow,
@@ -25,25 +18,15 @@ import {
   toastTitles,
 } from "./chat-tile-queue-edit-harness";
 import {
-  BASE_COMPUTER_METHODS,
-  BRANCH_COMPUTER_METHODS,
-} from "@/lib/bots-in-tasks/test-support/negotiated-methods";
-import {
   UNCHECKED_NOTICE,
-  namedUnchecked,
-  UNKNOWN_NOTICE,
   AGENT_NOTICE,
+  emitHostVerdict,
   waitForOpenConversation,
-  liveHandle,
-  publishKindlessRecord,
-  publishRecord,
-  publishRecordOn,
-  setResult,
 } from "./chat-tile-migration-reason-harness";
 
-// Which computer a chat lives on: the task's own team computer, another
-// host's chat of the same id, and a chat on another computer that runs an older
-// Traycer.
+// Host access-verdict transitions on the chat's stream: team/unchecked -> agent,
+// and an older host stream (< 1.63) refusing writes + teardown commits until it
+// reconnects on 1.63 with an `allowed` verdict.
 
 beforeEach(() => {
   resetQueueEditTileTest();
@@ -51,31 +34,24 @@ beforeEach(() => {
 });
 afterEach(cleanUpQueueEditTileTest);
 
-describe("a chat with no stated kind on the task's own team computer", () => {
-  it("keeps a committed agent read-only when a team result precedes the record", async () => {
+describe("host verdict transitions on a chat", () => {
+  it("keeps a committed agent read-only when unchecked-team precedes the agent verdict", async () => {
     renderChatTile();
     await waitForOpenConversation();
-    publishKindlessRecord();
 
-    setResult({ uncheckedChatIds: namedUnchecked("team") });
+    emitHostVerdict(
+      {
+        kind: "historical",
+        historical: { state: "unchecked", reason: "team" },
+      },
+      { kind: "refused", code: "unchecked-team" },
+    );
     expect(screen.getByText(UNCHECKED_NOTICE)).not.toBeNull();
     expect(screen.queryByRole("button", { name: "Send" })).toBeNull();
 
-    publishRecord("agent");
+    emitHostVerdict({ kind: "agent" }, { kind: "refused", code: "agent" });
     expect(screen.getByText(AGENT_NOTICE)).not.toBeNull();
     expect(screen.queryByRole("button", { name: "Send" })).toBeNull();
-  });
-});
-
-describe("a chat of the same id on another host", () => {
-  it("that states an agent leaves this host's chat open", async () => {
-    renderChatTile();
-    await waitForOpenConversation();
-
-    publishRecordOn("agent", "host-b");
-
-    expect(screen.queryByText(AGENT_NOTICE)).toBeNull();
-    expect(screen.getByRole("button", { name: "Send" })).not.toBeNull();
   });
 });
 
@@ -83,42 +59,40 @@ describe("a chat on another computer that runs an older Traycer", () => {
   const OLDER_NOTICE =
     /^This bot is on .+, which runs an older Traycer\. Update Traycer there to use it from here\.$/;
 
-  afterEach(resetNegotiatedManifests);
-
-  /** The task's session is another host's; the chat's host showed `methods`. */
-  function chatHostShows(methods: readonly string[]): void {
+  function connectAsOlderHost(): void {
+    hostState.accessPublicationSupported = false;
     act(() => {
-      // A chat this window did not make: its host's answer decides.
-      forgetChatCreatedHere(CHAT_ARTIFACT.id);
-      handleHostIds.set(liveHandle(), "host-task");
-      recordNegotiatedHostMethods(CHAT_ARTIFACT.hostId, methods);
+      chatHarness
+        .callbacks()
+        .onConnectionStatus("reconnecting", null, null, null);
+      chatHarness.callbacks().onConnectionStatus("open", null, null, null);
     });
   }
 
-  it("shows its notice with Update now in place of the message box; once that computer updates it is not ready, with no Try again, until that computer states its kind", async () => {
+  function reconnectWithAllowedVerdict(): void {
+    hostState.accessPublicationSupported = true;
+    act(() => {
+      chatHarness
+        .callbacks()
+        .onConnectionStatus("reconnecting", null, null, null);
+      chatHarness.callbacks().onConnectionStatus("open", null, null, null);
+    });
+    emitHostVerdict({ kind: "bot" }, { kind: "allowed" });
+  }
+
+  it("shows its notice with Update now in place of the message box, and opens again once reconnected on 1.63", async () => {
     renderChatTile();
     await waitForOpenConversation();
 
-    chatHostShows(BASE_COMPUTER_METHODS);
+    connectAsOlderHost();
 
     expect(screen.getByText(OLDER_NOTICE)).not.toBeNull();
     expect(screen.getByTestId("chat-older-computer-update")).not.toBeNull();
     expect(screen.queryByRole("button", { name: "Send" })).toBeNull();
 
-    // The task's own host offers Try again; it asks that host, not this one.
-    act(() => {
-      recordNegotiatedHostMethods("host-task", BRANCH_COMPUTER_METHODS);
-    });
-    chatHostShows(BRANCH_COMPUTER_METHODS);
+    reconnectWithAllowedVerdict();
 
     expect(screen.queryByText(OLDER_NOTICE)).toBeNull();
-    expect(screen.getByText(UNKNOWN_NOTICE)).not.toBeNull();
-    expect(screen.queryByRole("button", { name: "Send" })).toBeNull();
-    expect(screen.queryByRole("button", { name: "Try again" })).toBeNull();
-
-    publishRecordOn("bot", CHAT_ARTIFACT.hostId);
-
-    expect(screen.queryByText(UNKNOWN_NOTICE)).toBeNull();
     expect(screen.getByRole("button", { name: "Send" })).not.toBeNull();
   });
 
@@ -127,7 +101,7 @@ describe("a chat on another computer that runs an older Traycer", () => {
     await waitForOpenConversation();
     const sendBefore = submitCapture.onSubmitMessage;
 
-    chatHostShows(BASE_COMPUTER_METHODS);
+    connectAsOlderHost();
 
     expect(await saveEdit(sendBefore)).toBe(false);
     expect(chatHarness.sent).toEqual([]);
@@ -140,7 +114,7 @@ describe("a chat on another computer that runs an older Traycer", () => {
     void saveEdit(submitCapture.onSubmitMessage);
     await screen.findByTestId("teardown-commit-dialog");
 
-    chatHostShows(BASE_COMPUTER_METHODS);
+    connectAsOlderHost();
     const toastsBefore = toastTitles().length;
     fireEvent.click(screen.getByTestId("teardown-commit-immediate"));
 
@@ -159,7 +133,7 @@ describe("a chat on another computer that runs an older Traycer", () => {
     void saveEdit(submitCapture.onSubmitMessage);
     await screen.findByTestId("teardown-commit-dialog");
 
-    chatHostShows(BASE_COMPUTER_METHODS);
+    connectAsOlderHost();
     const toastsBefore = toastTitles().length;
     fireEvent.click(screen.getByTestId("teardown-commit-immediate"));
 

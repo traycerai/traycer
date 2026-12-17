@@ -64,6 +64,7 @@ import {
   chatSubscribeV160,
   chatSubscribeV161,
   chatSubscribeV162,
+  chatSubscribeV163,
 } from "@traycer/protocol/host/agent/gui/subscribe";
 import { supportsAutoPermissionMode } from "@traycer/protocol/host/agent/gui/chat-frame-compat";
 import {
@@ -276,6 +277,7 @@ const CHAT_SUBSCRIBE_LINES = [
   { label: "1.60", contract: chatSubscribeV160 },
   { label: "1.61", contract: chatSubscribeV161 },
   { label: "1.62", contract: chatSubscribeV162 },
+  { label: "1.63", contract: chatSubscribeV163 },
 ] as const;
 
 // The boundary is never restated as a literal - that minor has been renumbered

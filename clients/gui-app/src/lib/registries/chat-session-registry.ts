@@ -1450,6 +1450,7 @@ function useChatSessionBinding(
           factoryEpicId,
           factoryChatId,
           callbacks,
+          servingHostId,
         );
       }
       // `openOwnedDurableStreamClient` owns the transport for the typed
@@ -1537,6 +1538,8 @@ function useChatSessionBinding(
           result.client.queuedSteerRestartConfirmationSupported(),
         queuedWorktreeIntentProtocolSupported: () =>
           result.client.queuedWorktreeIntentProtocolSupported(),
+        accessPublicationProtocolSupported: () =>
+          result.client.accessPublicationProtocolSupported(),
       };
     };
 

@@ -11,6 +11,10 @@ import {
 import type { ChatLoadRangeRequest } from "@traycer/protocol/host/agent/gui/subscribe-windowed";
 import { chatSubscribeSupportsHeldRecords } from "@traycer/protocol/host/agent/gui/chat-subscribe-held-records";
 import {
+  chatSubscribeSupportsAccessPublication,
+  type ChatSubscribeAccessPublicationChangedServerFrame,
+} from "@traycer/protocol/host/agent/gui/chat-subscribe-access-publication";
+import {
   CHAT_SUBSCRIBE_OPEN_EXPECTATION_MINOR,
   type ChatOpenExpectation,
 } from "@traycer/protocol/host/agent/gui/subscribe";
@@ -218,6 +222,9 @@ export interface ChatStreamCallbacks {
       ChatSubscribeServerFrame,
       { readonly kind: "personWriteChanged" }
     >,
+  ) => void;
+  readonly onAccessPublicationChanged: (
+    frame: ChatSubscribeAccessPublicationChangedServerFrame,
   ) => void;
   /**
    * `retryCause` is the host's reason for a retryable close, on the
@@ -607,6 +614,17 @@ export class ChatStreamClient {
       : null;
   }
 
+  /**
+   * Whether THIS session's negotiated line states `chatRole`, `accessVerdict`
+   * and `publication` (`chat.subscribe@1.63`), or `null` while the handshake has
+   * not yet reported a negotiated version.
+   */
+  accessPublicationProtocolSupported(): boolean | null {
+    const version = this.session.getNegotiatedSchemaVersion();
+    if (version === null) return null;
+    return chatSubscribeSupportsAccessPublication(version);
+  }
+
   /** Whether THIS session's host can materialize hash-only draft images at send. */
   draftBlobBridgeSupported(): boolean {
     const version = this.session.getNegotiatedSchemaVersion();
@@ -913,6 +931,10 @@ export class ChatStreamClient {
         this.callbacks.onPersonWriteChanged(frame);
         return;
       }
+      case "accessPublicationChanged": {
+        this.callbacks.onAccessPublicationChanged(frame);
+        return;
+      }
       case "pong": {
         return;
       }
@@ -1181,6 +1203,10 @@ export class ChatStreamClient {
       }
       case "personWriteChanged": {
         this.callbacks.onPersonWriteChanged(frame);
+        return;
+      }
+      case "accessPublicationChanged": {
+        this.callbacks.onAccessPublicationChanged(frame);
         return;
       }
       case "pong": {

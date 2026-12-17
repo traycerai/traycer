@@ -1,0 +1,593 @@
+import "./chat-tile-queue-edit-stubs";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { act, fireEvent, screen, waitFor } from "@testing-library/react";
+import type { ChatMessageDeliveryV142 } from "@traycer/protocol/host/agent/gui/message-delivery";
+import type {
+  ChatAccessVerdict,
+  ChatPublicationFact,
+  ChatRoleFact,
+  ChatSubscribeClientFrame,
+} from "@traycer/protocol/host/agent/gui/subscribe";
+import type { ChatStreamCallbacks } from "@traycer-clients/shared/host-transport/chat-stream-client";
+import {
+  __getChatSessionRegistryForTests,
+  __setChatStreamClientFactoryForTests,
+} from "@/lib/registries/chat-session-registry";
+import {
+  effectiveChatAccessVerdict,
+  effectiveChatRole,
+  type ChatSessionStoreHandle,
+  type ChatStreamClientHandle,
+} from "@/stores/chats/chat-session-store";
+import {
+  conflictChatNotice,
+  unavailableAccessNotice,
+  unconfirmedAccessNotice,
+} from "@/lib/bots-in-tasks/chat-powers";
+import { useComposerDraftStore } from "@/stores/composer/composer-draft-store";
+import { useDesktopDialogStore } from "@/stores/dialogs/desktop-dialog-store";
+import { useInitialChatHandoffStore } from "@/stores/epics/initial-chat-handoff-store";
+import { listedCloneComputer } from "../renderers/__tests__/listed-clone-wire-test-support";
+import {
+  liveCloneFixture,
+  submitCapture,
+} from "./chat-tile-queue-edit-captures";
+
+vi.mock("@/lib/host/runtime", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@/lib/host/runtime")>();
+  return {
+    ...actual,
+    useHostBinding: () =>
+      liveCloneFixture.current === null
+        ? null
+        : {
+            hostClient: liveCloneFixture.current.spine,
+            directory: liveCloneFixture.current.directory,
+          },
+  };
+});
+import {
+  CHAT_ARTIFACT,
+  cleanUpQueueEditTileTest,
+  emitChatSnapshot,
+  EPIC_ID,
+  hostState,
+  QUEUED_CONTENT,
+  QUEUED_SETTINGS,
+  renderChatTile,
+  resetQueueEditTileTest,
+  saveEdit,
+} from "./chat-tile-queue-edit-harness";
+import { waitForOpenConversation } from "./chat-tile-migration-reason-harness";
+
+const OWNER_ID = "owner-1";
+const OLDER_NOTICE =
+  /^This bot is on .+, which runs an older Traycer\. Update Traycer there to use it from here\.$/;
+
+interface TrackedStreamHarness {
+  readonly sent: ChatSubscribeClientFrame[];
+  readonly openedCount: () => number;
+  readonly closedCount: () => number;
+  readonly latestCallbacks: () => ChatStreamCallbacks;
+  setAccessPublicationSupported(supported: boolean): void;
+  emitSnapshotVerdict(options: {
+    readonly access: "owner" | "viewer";
+    readonly chatRole: ChatRoleFact;
+    readonly accessVerdict: ChatAccessVerdict;
+    readonly publication: ChatPublicationFact;
+    readonly messageDelivery?: ChatMessageDeliveryV142;
+  }): void;
+  emitAccessChanged(
+    chatRole: ChatRoleFact,
+    accessVerdict: ChatAccessVerdict,
+    publication: ChatPublicationFact,
+  ): void;
+}
+
+function installTrackedStream(options: {
+  readonly autoOpen: boolean;
+  readonly accessPublicationSupported: boolean;
+}): TrackedStreamHarness {
+  let supported = options.accessPublicationSupported;
+  let opened = 0;
+  let closed = 0;
+  let latest: ChatStreamCallbacks | null = null;
+  const sent: ChatSubscribeClientFrame[] = [];
+
+  __setChatStreamClientFactoryForTests((_epicId, _chatId, callbacks) => {
+    opened += 1;
+    latest = callbacks;
+    if (options.autoOpen) {
+      setTimeout(() => {
+        callbacks.onConnectionStatus("open", null, null, null);
+        emitChatSnapshot(callbacks, "owner", []);
+      }, 0);
+    }
+    const client: ChatStreamClientHandle = {
+      sendAction: (frame) => {
+        sent.push(frame);
+      },
+      sameTurnSteeringProtocolSupported: () => true,
+      queuedWorktreeIntentProtocolSupported: () => true,
+      accessPublicationProtocolSupported: () => supported,
+      draftBlobBridgeSupported: () => true,
+      requestTranscriptRange: () => undefined,
+      requestResnapshot: () => undefined,
+      heldRecordsLine: () => null,
+      close: () => {
+        closed += 1;
+      },
+    };
+    return client;
+  });
+
+  const requireCallbacks = (): ChatStreamCallbacks => {
+    if (latest === null) throw new Error("expected active chat stream");
+    return latest;
+  };
+
+  return {
+    sent,
+    openedCount: () => opened,
+    closedCount: () => closed,
+    latestCallbacks: requireCallbacks,
+    setAccessPublicationSupported: (nextSupported) => {
+      supported = nextSupported;
+    },
+    emitSnapshotVerdict: (input) => {
+      const callbacks = requireCallbacks();
+      act(() => {
+        callbacks.onConnectionStatus("open", null, null, null);
+        emitChatSnapshot(
+          {
+            ...callbacks,
+            onSnapshot: (frame) => {
+              callbacks.onSnapshot({
+                ...frame,
+                snapshot: {
+                  ...frame.snapshot,
+                  access: {
+                    role: input.access,
+                    ownerUserId: OWNER_ID,
+                    canAct: input.access === "owner",
+                  },
+                  chatRole: input.chatRole,
+                  accessVerdict: input.accessVerdict,
+                  publication: input.publication,
+                  ...(input.messageDelivery === undefined
+                    ? {}
+                    : { messageDelivery: input.messageDelivery }),
+                },
+              });
+            },
+          },
+          input.access,
+          [],
+        );
+      });
+    },
+    emitAccessChanged: (chatRole, accessVerdict, publication) => {
+      const callbacks = requireCallbacks();
+      act(() => {
+        callbacks.onAccessPublicationChanged({
+          kind: "accessPublicationChanged",
+          hasBinaryPayload: false,
+          epicId: EPIC_ID,
+          chatId: CHAT_ARTIFACT.id,
+          chatRole,
+          accessVerdict,
+          publication,
+        });
+      });
+    },
+  };
+}
+
+function tileChatHandle(): ChatSessionStoreHandle {
+  const handle = __getChatSessionRegistryForTests().peek(
+    EPIC_ID,
+    CHAT_ARTIFACT.id,
+    CHAT_ARTIFACT.hostId,
+  );
+  if (handle === null) throw new Error("expected mounted chat session handle");
+  return handle;
+}
+
+describe("ChatTile T5 access & publication verdicts", () => {
+  beforeEach(() => {
+    resetQueueEditTileTest();
+    hostState.turnRunning = false;
+    useDesktopDialogStore.setState({ reportIssueAvailable: true });
+    useInitialChatHandoffStore.getState().resetForTests();
+    liveCloneFixture.current = null;
+  });
+
+  afterEach(() => {
+    useInitialChatHandoffStore.getState().resetForTests();
+    liveCloneFixture.current = null;
+    cleanUpQueueEditTileTest();
+  });
+
+  it("holds Send with Checking access and Retry across reconnect until the new epoch snapshot arrives", async () => {
+    const stream = installTrackedStream({
+      autoOpen: true,
+      accessPublicationSupported: true,
+    });
+    renderChatTile();
+    await waitForOpenConversation();
+    act(() => {
+      useComposerDraftStore
+        .getState()
+        .replaceDraft(
+          { epicId: EPIC_ID, chatId: CHAT_ARTIFACT.id },
+          QUEUED_CONTENT,
+          null,
+        );
+    });
+
+    const handle = tileChatHandle();
+    expect(effectiveChatAccessVerdict(handle.store.getState())).toEqual({
+      kind: "allowed",
+    });
+    expect(screen.queryByTestId("chat-access-pending")).toBeNull();
+    await waitFor(() => {
+      const initialSend = screen.getByRole("button", { name: "Send" });
+      expect(initialSend.getAttribute("aria-disabled")).toBeNull();
+    });
+
+    // Reconnect opens generation 2 before its snapshot arrives: verdict & role
+    // revert to pending and Send stays disabled with "Checking access..." + Retry.
+    act(() => {
+      stream
+        .latestCallbacks()
+        .onConnectionStatus("reconnecting", null, null, null);
+      stream.latestCallbacks().onConnectionStatus("open", null, null, null);
+    });
+
+    expect(effectiveChatAccessVerdict(handle.store.getState())).toEqual({
+      kind: "pending",
+    });
+    expect(effectiveChatRole(handle.store.getState())).toEqual({
+      kind: "pending",
+    });
+    const pendingBar = screen.getByTestId("chat-access-pending");
+    expect(pendingBar.textContent).toContain("Checking access…");
+    const pendingSend = screen.getByRole("button", { name: "Send" });
+    expect(pendingSend.getAttribute("aria-disabled")).toBe("true");
+    expect(pendingSend.hasAttribute("disabled")).toBe(false);
+    fireEvent.focus(pendingSend);
+    expect(screen.getByRole("tooltip").textContent).toContain(
+      "Checking access…",
+    );
+    fireEvent.click(pendingSend);
+    expect(await saveEdit(submitCapture.onSubmitMessage)).toBe(false);
+    expect(stream.sent).toEqual([]);
+
+    const streamsBeforeRetry = stream.openedCount();
+    fireEvent.click(screen.getByTestId("chat-access-retry"));
+    await waitFor(() => {
+      expect(stream.openedCount()).toBe(streamsBeforeRetry + 1);
+    });
+    expect(stream.closedCount()).toBe(1);
+
+    // Wait for the autoOpen snapshot on the retried stream to settle `allowed`.
+    await waitFor(() => {
+      expect(screen.queryByTestId("chat-access-pending")).toBeNull();
+    });
+    const recoveredSend = screen.getByRole("button", { name: "Send" });
+    expect(recoveredSend.getAttribute("aria-disabled")).toBeNull();
+    expect(await saveEdit(submitCapture.onSubmitMessage)).toBe(true);
+    expect(stream.sent.map((frame) => frame.kind)).toEqual(["send"]);
+  });
+
+  it("shows older-host ONLY once status becomes open on a < 1.63 handshake, never during reconnecting", async () => {
+    const stream = installTrackedStream({
+      autoOpen: true,
+      accessPublicationSupported: true,
+    });
+    renderChatTile();
+    await waitForOpenConversation();
+    const handle = tileChatHandle();
+
+    stream.setAccessPublicationSupported(false);
+    act(() => {
+      stream
+        .latestCallbacks()
+        .onConnectionStatus("reconnecting", null, null, null);
+    });
+
+    expect(effectiveChatAccessVerdict(handle.store.getState())).toEqual({
+      kind: "pending",
+    });
+    expect(screen.queryByText(OLDER_NOTICE)).toBeNull();
+    expect(screen.queryByTestId("chat-older-computer-update")).toBeNull();
+
+    act(() => {
+      stream.latestCallbacks().onConnectionStatus("open", null, null, null);
+    });
+
+    expect(effectiveChatAccessVerdict(handle.store.getState())).toEqual({
+      kind: "unavailable",
+      reason: "older-host",
+    });
+    expect(screen.getByText(OLDER_NOTICE)).not.toBeNull();
+    expect(screen.getByTestId("chat-older-computer-update")).not.toBeNull();
+    expect(screen.queryByRole("button", { name: "Send" })).toBeNull();
+    expect(stream.sent).toEqual([]);
+  });
+
+  it("renders read-only surfaces on read-only-pool and not-owner, even when snapshot.access.canAct is true", async () => {
+    const stream = installTrackedStream({
+      autoOpen: false,
+      accessPublicationSupported: true,
+    });
+    renderChatTile();
+    await waitFor(() => {
+      expect(stream.openedCount()).toBe(1);
+    });
+
+    stream.emitSnapshotVerdict({
+      access: "owner",
+      chatRole: { kind: "bot" },
+      accessVerdict: { kind: "refused", code: "read-only-pool" },
+      publication: { kind: "published" },
+    });
+
+    await waitFor(() => {
+      expect(
+        document.querySelector('[data-testid^="chat-tile-pre-content-"]'),
+      ).toBeNull();
+    });
+    expect(screen.queryByRole("button", { name: "Send" })).toBeNull();
+    expect(screen.queryByTestId("composer-editor")).toBeNull();
+    expect(submitCapture.onSubmitMessage).toBeNull();
+
+    stream.emitAccessChanged(
+      { kind: "bot" },
+      { kind: "refused", code: "not-owner" },
+      { kind: "published" },
+    );
+
+    expect(screen.queryByRole("button", { name: "Send" })).toBeNull();
+    expect(screen.queryByTestId("composer-editor")).toBeNull();
+    expect(submitCapture.onSubmitMessage).toBeNull();
+  });
+
+  it("holds opening handoffs and follow-ups on read-only-pool, not-owner, and reconnect pending until allowed on the current epoch", async () => {
+    const target = listedCloneComputer(CHAT_ARTIFACT.hostId, OWNER_ID);
+    liveCloneFixture.current = {
+      hostId: CHAT_ARTIFACT.hostId,
+      spine: target.spine,
+      directory: target.directory,
+    };
+    const stream = installTrackedStream({
+      autoOpen: false,
+      accessPublicationSupported: true,
+    });
+    const scope = {
+      hostId: CHAT_ARTIFACT.hostId,
+      userId: OWNER_ID,
+      epicId: EPIC_ID,
+    };
+    const handoffStore = useInitialChatHandoffStore.getState();
+    handoffStore.register({
+      ...scope,
+      chatId: CHAT_ARTIFACT.id,
+      content: QUEUED_CONTENT,
+      settings: QUEUED_SETTINGS,
+      worktreeIntent: null,
+      placement: null,
+      opensNewTask: false,
+      messageId: "msg-opening",
+      clientActionId: "cai-opening",
+      createdAt: 1,
+    });
+    handoffStore.markChatCreated(scope, CHAT_ARTIFACT.id);
+    handoffStore.attachFollowUps(scope, CHAT_ARTIFACT.id, "msg-opening", [
+      {
+        text: "Follow up after opening",
+        messageId: "msg-follow-up",
+        clientActionId: "cai-follow-up",
+        accountContext: { type: "PERSONAL" },
+      },
+    ]);
+    handoffStore.markWaitingChat(scope);
+
+    renderChatTile();
+    await waitFor(() => {
+      expect(stream.openedCount()).toBe(1);
+    });
+
+    // Even when snapshot.access.canAct is true, read-only-pool and not-owner do
+    // not dispatch the opening send or drain follow-ups.
+    stream.emitSnapshotVerdict({
+      access: "owner",
+      chatRole: { kind: "bot" },
+      accessVerdict: { kind: "refused", code: "read-only-pool" },
+      publication: { kind: "published" },
+    });
+    expect(stream.sent).toEqual([]);
+
+    stream.emitAccessChanged(
+      { kind: "bot" },
+      { kind: "refused", code: "not-owner" },
+      { kind: "published" },
+    );
+    expect(stream.sent).toEqual([]);
+
+    // Opening becomes allowed on generation 1 -> initial message sends, while
+    // follow-up waits on messageDelivery === "pending".
+    stream.emitAccessChanged(
+      { kind: "bot" },
+      { kind: "allowed" },
+      { kind: "published" },
+    );
+    await waitFor(() => {
+      expect(stream.sent).toHaveLength(1);
+    });
+    const openingFrame = stream.sent[0];
+    if (openingFrame.kind !== "send") {
+      throw new Error("expected initial send frame");
+    }
+    expect(openingFrame.messageId).toBe("msg-opening");
+
+    act(() => {
+      stream.latestCallbacks().onMessageDeliveryChanged({
+        kind: "messageDeliveryChanged",
+        hasBinaryPayload: false,
+        epicId: EPIC_ID,
+        chatId: CHAT_ARTIFACT.id,
+        delivery: {
+          messageId: "msg-opening",
+          revision: 1,
+          worktreeIntent: null,
+          state: { phase: "pending" },
+        },
+      });
+    });
+
+    // Reconnect before generation 2's snapshot lands, then transition delivery
+    // to "started": follow-ups must NOT drain while verdict is pending.
+    act(() => {
+      stream
+        .latestCallbacks()
+        .onConnectionStatus("reconnecting", null, null, null);
+      stream.latestCallbacks().onConnectionStatus("open", null, null, null);
+      stream.latestCallbacks().onMessageDeliveryChanged({
+        kind: "messageDeliveryChanged",
+        hasBinaryPayload: false,
+        epicId: EPIC_ID,
+        chatId: CHAT_ARTIFACT.id,
+        delivery: {
+          messageId: "msg-opening",
+          revision: 2,
+          worktreeIntent: null,
+          state: {
+            phase: "started",
+            turnId: "turn-opening",
+            assistantMessageId: "assistant-opening",
+          },
+        },
+      });
+    });
+    expect(stream.sent).toHaveLength(1);
+
+    // Generation 2 snapshot with read-only-pool still holds the follow-up.
+    stream.emitSnapshotVerdict({
+      access: "owner",
+      chatRole: { kind: "bot" },
+      accessVerdict: { kind: "refused", code: "read-only-pool" },
+      publication: { kind: "published" },
+      messageDelivery: {
+        messageId: "msg-opening",
+        revision: 2,
+        worktreeIntent: null,
+        state: {
+          phase: "started",
+          turnId: "turn-opening",
+          assistantMessageId: "assistant-opening",
+        },
+      },
+    });
+    expect(stream.sent).toHaveLength(1);
+
+    // Allowed on generation 2 -> follow-up drains immediately.
+    stream.emitAccessChanged(
+      { kind: "bot" },
+      { kind: "allowed" },
+      { kind: "published" },
+    );
+    await waitFor(() => {
+      expect(stream.sent).toHaveLength(2);
+    });
+    const followUpFrame = stream.sent[1];
+    if (followUpFrame.kind !== "send") {
+      throw new Error("expected follow-up send frame");
+    }
+    expect(followUpFrame.messageId).toBe("msg-follow-up");
+  });
+
+  it("shows unavailable read-error notice with Retry and Report, keeps the subscriber, and sends once allowed arrives", async () => {
+    const stream = installTrackedStream({
+      autoOpen: false,
+      accessPublicationSupported: true,
+    });
+    renderChatTile();
+    await waitFor(() => {
+      expect(stream.openedCount()).toBe(1);
+    });
+
+    stream.emitSnapshotVerdict({
+      access: "owner",
+      chatRole: { kind: "bot" },
+      accessVerdict: { kind: "unavailable", reason: "read-error" },
+      publication: { kind: "unavailable", reason: "read-error" },
+    });
+
+    await waitFor(() => {
+      expect(screen.getByText(unavailableAccessNotice("bot"))).not.toBeNull();
+    });
+    expect(screen.getByTestId("chat-access-retry")).not.toBeNull();
+    expect(screen.queryByRole("button", { name: "Send" })).toBeNull();
+    expect(stream.closedCount()).toBe(0);
+    expect(stream.openedCount()).toBe(1);
+
+    fireEvent.click(screen.getByRole("button", { name: "Report issue" }));
+    expect(useDesktopDialogStore.getState().reportIssueContext).toMatchObject({
+      code: "chat-access:unavailable",
+      message: unavailableAccessNotice("bot"),
+    });
+
+    // Unconfirmed access offers Retry without Report issue.
+    stream.emitAccessChanged(
+      { kind: "bot" },
+      { kind: "unavailable", reason: "task-role-unconfirmed" },
+      { kind: "published" },
+    );
+    expect(screen.getByText(unconfirmedAccessNotice("bot"))).not.toBeNull();
+    expect(screen.getByTestId("chat-access-retry")).not.toBeNull();
+    expect(screen.queryByRole("button", { name: "Report issue" })).toBeNull();
+
+    // Recovery on the SAME subscriber opens the composer and enables sending.
+    stream.emitAccessChanged(
+      { kind: "bot" },
+      { kind: "allowed" },
+      { kind: "published" },
+    );
+    expect(stream.closedCount()).toBe(0);
+    expect(stream.openedCount()).toBe(1);
+    expect(screen.queryByText(unconfirmedAccessNotice("bot"))).toBeNull();
+    expect(screen.getByRole("button", { name: "Send" })).not.toBeNull();
+
+    expect(await saveEdit(submitCapture.onSubmitMessage)).toBe(true);
+    expect(stream.sent.map((frame) => frame.kind)).toEqual(["send"]);
+  });
+
+  it("refuses writes and offers Report issue only on local/cloud kind conflict", async () => {
+    const stream = installTrackedStream({
+      autoOpen: true,
+      accessPublicationSupported: true,
+    });
+    renderChatTile();
+    await waitForOpenConversation();
+    const sendBefore = submitCapture.onSubmitMessage;
+
+    stream.emitAccessChanged(
+      { kind: "bot" },
+      { kind: "refused", code: "conflict" },
+      { kind: "conflict", cloudKind: "agent" },
+    );
+
+    expect(screen.getByText(conflictChatNotice("bot"))).not.toBeNull();
+    expect(screen.queryByTestId("chat-access-retry")).toBeNull();
+    expect(screen.queryByRole("button", { name: "Send" })).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Report issue" }));
+    expect(useDesktopDialogStore.getState().reportIssueContext).toMatchObject({
+      code: "chat-access:kind-conflict",
+      message: conflictChatNotice("bot"),
+    });
+
+    expect(await saveEdit(sendBefore)).toBe(false);
+    expect(stream.sent).toEqual([]);
+  });
+});

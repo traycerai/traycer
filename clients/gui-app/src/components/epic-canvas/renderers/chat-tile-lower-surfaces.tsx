@@ -21,13 +21,17 @@ import {
 } from "react";
 import { Lock } from "lucide-react";
 import { ReportIssueAction } from "@/components/report-issue/report-issue-action";
-import { useEpicSessionHostId } from "@/hooks/epic/use-epic-session-host-id";
-import { useMaybeEpicStore } from "@/hooks/use-epic-store";
 import { useChatMigrationRetry } from "@/components/epic-canvas/use-chat-migration-retry";
 import { AgentSpinningDots } from "@/components/ui/agent-spinning-dots";
 import {
   chatPowersNotice,
+  conflictChatNotice,
+  conflictReportContext,
+  setAsideReportContext,
+  unavailableAccessNotice,
+  unavailableAccessReportContext,
   uncheckedReportContext,
+  unconfirmedAccessNotice,
 } from "@/lib/bots-in-tasks/chat-powers";
 import { HostUpdateAction } from "@/components/settings/host-scope/host-update-required-action";
 import { useHostReachability } from "@/hooks/agent/use-host-reachability";
@@ -36,7 +40,6 @@ import {
   OlderComputerCloneAction,
   type NoticeChat,
 } from "./older-computer-clone-action";
-import { useHostReportsOlderTraycer } from "@/lib/bots-in-tasks/older-computer-version";
 import { useChatTileHostLabel } from "./use-chat-tile-host-label";
 import { MessageBotButton } from "./message-bot-button";
 import {
@@ -320,6 +323,10 @@ export interface ChatLowerAccessState {
    * their own gates.
    */
   readonly messageInput: boolean;
+  /** True while an open connection awaits its own snapshot's access verdict. */
+  readonly accessPending?: boolean;
+  /** Re-subscribes the chat stream to refresh an unconfirmed or unavailable verdict. */
+  readonly onRetryAccess?: (() => void) | undefined;
 }
 
 /** What stands where an agent's message box would be. */
@@ -330,13 +337,14 @@ export const AGENT_CHAT_NOTICE =
  * Why the composer's send is blocked, for the send button's tooltip. `canAct`
  * folds role and connection: a viewer can never act; a non-viewer with
  * `canAct === false` means the chat stream is not open (host reconnecting
- * after a drop / renderer resume).
+ * after a drop / renderer resume) or its access verdict is still pending.
  */
 function chatSendDisabledHint(
   access: ChatLowerAccessState,
   chatKind: ChatTitleKind,
 ): string | null {
   if (access.canAct) return null;
+  if (access.accessPending === true) return "Checking access…";
   if (access.readOnlyNotice !== null) return access.readOnlyNotice;
   if (access.isViewer)
     return `You have view-only access to this ${chatNoun(chatKind)}`;
@@ -1516,6 +1524,7 @@ function composerStandIn(
             topSpacing={layout.topSpacing}
             turn={model.turn}
             chat={noticeChatOf(model)}
+            onRetryAccess={model.access.onRetryAccess}
           />
         ) : null}
         <ComposerSlotShell
@@ -1665,6 +1674,7 @@ function ComposerSurface(props: {
             topSpacing="connected"
             turn={model.turn}
             chat={noticeChatOf(model)}
+            onRetryAccess={model.access.onRetryAccess}
           />
         )}
       </>
@@ -1686,6 +1696,7 @@ function ComposerSurface(props: {
             topSpacing={belowSpacing}
             turn={model.turn}
             chat={noticeChatOf(model)}
+            onRetryAccess={model.access.onRetryAccess}
           />
         ) : null}
         <ComposerSlotShell
@@ -1739,6 +1750,7 @@ function ComposerSurface(props: {
           topSpacing={belowSpacing}
           turn={model.turn}
           chat={noticeChatOf(model)}
+          onRetryAccess={model.access.onRetryAccess}
         />
       </>
     );
@@ -1870,17 +1882,14 @@ function AgentChatNotice(props: {
   readonly turn: ChatLowerTurnState | null;
   /** The chat the notice stands for, which an older computer's Clone copies. */
   readonly chat: NoticeChat;
+  readonly onRetryAccess: (() => void) | undefined;
 }): ReactNode {
   const { turn } = props;
   const status = turn?.activeTurnStatus ?? null;
   const migrationReason = useContext(ChatReadOnlyReasonContext);
-  const olderElsewhereHostId = useOlderElsewhereHostId(migrationReason);
   const chatKind = useTileChatTitleKind();
-  const notice = readOnlyChatNotice(
-    migrationReason,
-    olderElsewhereHostId,
-    chatKind,
-  );
+  const notice = readOnlyChatNotice(migrationReason, chatKind);
+  const olderHostId = olderNoticeHostId(migrationReason);
   return (
     <ComposerSlotShell topSpacing={props.topSpacing} bottomSpacing="normal">
       <ReadOnlyComposerNotice
@@ -1901,38 +1910,13 @@ function AgentChatNotice(props: {
                 {status === "stopping" ? "Stopping" : "Stop"}
               </Button>
             )}
-            {migrationReason === "unchecked" ? (
-              <UncheckedChatActions chatId={props.chat.chatId} />
-            ) : null}
-            {migrationReason === "unchecked-elsewhere" ? (
-              <UncheckedChatReport />
-            ) : null}
-            {migrationReason === "unknown" ? <ChatMigrationTryAgain /> : null}
-            {migrationReason !== null && typeof migrationReason !== "string" ? (
-              <HostUpdateAction
-                hostId={migrationReason.hostId}
-                testId="chat-older-computer-update"
-                buttonVariant="outline"
-              />
-            ) : null}
-            {olderElsewhereHostId === null ? null : (
-              <HostUpdateAction
-                hostId={olderElsewhereHostId}
-                testId="chat-older-computer-update"
-                buttonVariant="outline"
-              />
-            )}
-            <OlderComputerClone
+            <AgentChatReasonActions
+              migrationReason={migrationReason}
+              chatKind={chatKind}
               chat={props.chat}
-              hostId={olderNoticeHostId(migrationReason, olderElsewhereHostId)}
+              olderHostId={olderHostId}
+              onRetryAccess={props.onRetryAccess}
             />
-            {/* An agent's chat: its bot is where the person writes. */}
-            {migrationReason === null && olderElsewhereHostId === null ? (
-              <MessageBotButton
-                epicId={props.chat.epicId}
-                chatId={props.chat.chatId}
-              />
-            ) : null}
           </>
         }
       />
@@ -1940,18 +1924,101 @@ function AgentChatNotice(props: {
   );
 }
 
-/**
- * The host of a chat nothing has said is open, on a computer this app has not
- * reached in this run, when the host directory says that computer runs an
- * older Traycer; else `null`. Its notice then says so and offers its update,
- * as for an older computer this app has reached.
- */
-function useOlderElsewhereHostId(
-  reason: ChatReadOnlyReason | null,
-): string | null {
-  const tabHostId = useTabHostId();
-  const reportsOlder = useHostReportsOlderTraycer(tabHostId);
-  return reason === "unknown-elsewhere" && reportsOlder ? tabHostId : null;
+function AgentChatReasonActions(props: {
+  readonly migrationReason: ChatReadOnlyReason | null;
+  readonly chatKind: ChatTitleKind;
+  readonly chat: NoticeChat;
+  readonly olderHostId: string | null;
+  readonly onRetryAccess: (() => void) | undefined;
+}): ReactNode {
+  const { migrationReason, chatKind, chat, olderHostId, onRetryAccess } = props;
+  if (migrationReason === null) {
+    return (
+      <>
+        <OlderComputerClone chat={chat} hostId={null} />
+        <MessageBotButton epicId={chat.epicId} chatId={chat.chatId} />
+      </>
+    );
+  }
+  if (typeof migrationReason !== "string") {
+    return (
+      <>
+        {olderHostId !== null ? (
+          <HostUpdateAction
+            hostId={olderHostId}
+            testId="chat-older-computer-update"
+            buttonVariant="outline"
+          />
+        ) : null}
+        <OlderComputerClone chat={chat} hostId={olderHostId} />
+      </>
+    );
+  }
+  switch (migrationReason) {
+    case "unchecked":
+      return (
+        <>
+          <ChatMigrationTryAgain />
+          <UncheckedChatReport />
+        </>
+      );
+    case "unchecked-elsewhere":
+      return <UncheckedChatReport />;
+    case "updating":
+      return null;
+    case "set-aside":
+      return (
+        <ReportIssueAction
+          context={setAsideReportContext(chatKind)}
+          presentation="text"
+          variant="muted"
+          className="shrink-0"
+        />
+      );
+    case "conflict":
+      return (
+        <ReportIssueAction
+          context={conflictReportContext(chatKind)}
+          presentation="text"
+          variant="muted"
+          className="shrink-0"
+        />
+      );
+    case "access-unconfirmed":
+      return onRetryAccess === undefined ? null : (
+        <Button
+          type="button"
+          variant="outline"
+          size="xs"
+          onClick={onRetryAccess}
+          data-testid="chat-access-retry"
+        >
+          Retry
+        </Button>
+      );
+    case "access-unavailable":
+      return (
+        <>
+          {onRetryAccess === undefined ? null : (
+            <Button
+              type="button"
+              variant="outline"
+              size="xs"
+              onClick={onRetryAccess}
+              data-testid="chat-access-retry"
+            >
+              Retry
+            </Button>
+          )}
+          <ReportIssueAction
+            context={unavailableAccessReportContext(chatKind)}
+            presentation="text"
+            variant="muted"
+            className="shrink-0"
+          />
+        </>
+      );
+  }
 }
 
 /** The chat a composer surface's notice stands for. */
@@ -1964,15 +2031,8 @@ function noticeChatOf(model: ComposerSurfaceModel): NoticeChat {
   };
 }
 
-/**
- * The computer the notice says runs an older Traycer, or `null` when it says
- * no such thing: a computer this app reached, or one the directory reports.
- */
-function olderNoticeHostId(
-  reason: ChatReadOnlyReason | null,
-  olderElsewhereHostId: string | null,
-): string | null {
-  if (olderElsewhereHostId !== null) return olderElsewhereHostId;
+/** The computer the notice says runs an older Traycer, or `null`. */
+function olderNoticeHostId(reason: ChatReadOnlyReason | null): string | null {
   if (reason === null || typeof reason === "string") return null;
   return reason.hostId;
 }
@@ -1991,18 +2051,16 @@ function OlderComputerClone(props: {
 /** What stands in place of the message box, for `reason`. */
 function readOnlyChatNotice(
   reason: ChatReadOnlyReason | null,
-  olderElsewhereHostId: string | null,
   chatKind: ChatTitleKind,
 ): ReactNode {
-  if (olderElsewhereHostId !== null) {
-    return <OlderComputerNotice hostId={olderElsewhereHostId} />;
-  }
   if (reason === null) return AGENT_CHAT_NOTICE;
-  if (reason === "unknown-elsewhere")
-    return chatPowersNotice("unknown", chatKind);
-  if (reason === "unchecked-elsewhere")
+  if (reason === "unchecked" || reason === "unchecked-elsewhere")
     return chatPowersNotice("unchecked", chatKind);
-  if (typeof reason === "string") return chatPowersNotice(reason, chatKind);
+  if (reason === "updating" || reason === "set-aside")
+    return chatPowersNotice(reason, chatKind);
+  if (reason === "conflict") return conflictChatNotice(chatKind);
+  if (reason === "access-unconfirmed") return unconfirmedAccessNotice(chatKind);
+  if (reason === "access-unavailable") return unavailableAccessNotice(chatKind);
   return <OlderComputerNotice hostId={reason.hostId} />;
 }
 
@@ -2016,38 +2074,6 @@ function OlderComputerNotice(props: { readonly hostId: string }): ReactNode {
   return olderComputerNotice(
     useChatTileHostLabel(reachability, props.hostId),
     chatKind,
-  );
-}
-
-function UncheckedChatActions({
-  chatId,
-}: {
-  readonly chatId: string;
-}): ReactNode {
-  const laneHostId = useEpicSessionHostId();
-  const canRetry = useMaybeEpicStore((state) => {
-    const row = state.chats.byId[chatId];
-    const result = state.chatMigration.result;
-    if (
-      !Object.hasOwn(state.chats.byId, chatId) ||
-      row.userId === null ||
-      laneHostId === null ||
-      row.hostId !== laneHostId ||
-      result === null
-    )
-      return false;
-    const entry = result.uncheckedChatIds.find(
-      (chat) => chat.chatId === chatId && chat.ownerUserId === row.userId,
-    );
-    return entry === undefined
-      ? result.outcome === "could-not-finish"
-      : entry.reason === "unreachable";
-  }, false);
-  return (
-    <>
-      {canRetry ? <ChatMigrationTryAgain /> : null}
-      <UncheckedChatReport />
-    </>
   );
 }
 
@@ -2157,6 +2183,7 @@ function ViewerComposerSurface(props: {
         topSpacing={layout.topSpacing}
         turn={null}
         chat={noticeChatOf(model)}
+        onRetryAccess={model.access.onRetryAccess}
       />
     );
   }
@@ -2265,6 +2292,8 @@ function LiveChatComposer(props: {
   );
   // Status leaves subscribe to the chat directly. Keep their slot stable
   // when the surrounding surface updates for an unrelated turn change.
+  const accessPending = model.access.accessPending === true;
+  const onRetryAccess = model.access.onRetryAccess;
   const topSlot = useMemo(
     () => (
       <>
@@ -2275,15 +2304,36 @@ function LiveChatComposer(props: {
             onContinue={model.composer.onContinueOnTeamHosts}
           />
         </div>
+        {accessPending ? (
+          <div
+            className="flex items-center justify-between gap-2 px-3 py-1.5 text-xs text-muted-foreground"
+            data-testid="chat-access-pending"
+          >
+            <span>Checking access…</span>
+            {onRetryAccess === undefined ? null : (
+              <Button
+                type="button"
+                variant="outline"
+                size="xs"
+                onClick={onRetryAccess}
+                data-testid="chat-access-retry"
+              >
+                Retry
+              </Button>
+            )}
+          </div>
+        ) : null}
         <ChatComposerDeliveryStatus hideReconnecting={sandboxSays} />
         <ChatComposerOpencodeLineHeld />
         <ChatRetirementHoldBanner />
       </>
     ),
     [
+      accessPending,
       focusLayout,
       model.composer.currentEpicId,
       model.composer.onContinueOnTeamHosts,
+      onRetryAccess,
       sandboxSays,
       tabHostId,
     ],

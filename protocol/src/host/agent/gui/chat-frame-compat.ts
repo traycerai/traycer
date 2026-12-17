@@ -13,6 +13,14 @@ export {
   CHAT_SUBSCRIBE_TRIGGER_PROPOSAL_MINOR,
 } from "./chat-subscribe-connector-minors";
 import { chatSubscribeSupportsHeldRecords } from "./chat-subscribe-held-records";
+import {
+  CHAT_SUBSCRIBE_ACCESS_PUBLICATION_MINOR,
+  chatSubscribeSupportsAccessPublication,
+} from "./chat-subscribe-access-publication";
+export {
+  CHAT_SUBSCRIBE_ACCESS_PUBLICATION_MINOR,
+  chatSubscribeSupportsAccessPublication,
+};
 /**
  * Version-aware projections for the `chat.subscribe` stream that both ends
  * need and neither owns alone.
@@ -2416,7 +2424,13 @@ export function projectChatServerFrameForVersion(
                 projectRemoteShellsFrame(
                   projectToolCallStampsFrame(
                     projectHostCardFrame(
-                      projectHeldRecordsFrame(frame, negotiated),
+                      projectHeldRecordsFrame(
+                        projectAccessPublicationSnapshotFrame(
+                          frame,
+                          negotiated,
+                        ),
+                        negotiated,
+                      ),
                       negotiated,
                     ),
                     negotiated,
@@ -2616,6 +2630,28 @@ function projectHostCardFrame(
     );
     return blocks.length === original.length ? row : { ...row, blocks };
   });
+}
+
+function projectAccessPublicationSnapshotFrame(
+  frame: ProjectedChatSubscribeServerFrame,
+  negotiated: SchemaVersion | null,
+): ProjectedChatSubscribeServerFrame {
+  if (chatSubscribeSupportsAccessPublication(negotiated)) return frame;
+  if (frame.kind !== "snapshot" || !isRecord(frame.snapshot)) return frame;
+  if (
+    !("chatRole" in frame.snapshot) &&
+    !("accessVerdict" in frame.snapshot) &&
+    !("publication" in frame.snapshot)
+  ) {
+    return frame;
+  }
+  const {
+    chatRole: _chatRole,
+    accessVerdict: _accessVerdict,
+    publication: _publication,
+    ...snapshot
+  } = frame.snapshot;
+  return { ...frame, snapshot };
 }
 
 /** The first `chat.subscribe` minor that carries a shell on another host. */

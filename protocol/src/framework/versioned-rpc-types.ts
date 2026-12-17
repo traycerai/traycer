@@ -423,6 +423,8 @@ export const RPC_ERROR_CODES = [
   "AGENT_CHAT_READ_ONLY",
   "CHAT_BEING_UPDATED",
   "CHAT_NOT_CHECKED",
+  "CHAT_KIND_CONFLICT",
+  "CHAT_ACCESS_UNAVAILABLE",
   // ─── A whole draft saved or deleted through the pool ───────────────────
   //
   // `drafts.mutateWhole`: the person's drafts scope moved on before the

@@ -8,19 +8,18 @@ import {
   within,
 } from "@testing-library/react";
 import type {
+  ChatAccessVerdict,
+  ChatRoleFact,
+} from "@traycer/protocol/host/agent/gui/chat-subscribe-access-publication";
+import type {
   ChatKind,
   ChatRecordSummaryV17,
   ChatRecordSummaryV110,
 } from "@traycer/protocol/host/epic/chat-records";
 import {
-  recordNegotiatedHostMethods,
-  resetNegotiatedManifests,
-} from "@traycer-clients/shared/host-transport/negotiated-manifest-registry";
-import {
   __getOpenEpicRegistryForTests,
   getEpicSessionHandleHostId,
 } from "@/lib/registries/epic-session-registry";
-import { forgetChatCreatedHere } from "@/lib/bots-in-tasks/created-here";
 import { setCourierDetailedView } from "@/stores/courier/courier-detailed-view-store";
 import {
   CHAT_ARTIFACT,
@@ -32,14 +31,11 @@ import {
   renderChatTile,
   resetQueueEditTileTest,
 } from "./chat-tile-queue-edit-harness";
-import { BASE_COMPUTER_METHODS } from "@/lib/bots-in-tasks/test-support/negotiated-methods";
 
 // A bot's simple question card (the chips above its message box) answers and
 // skips only while the chat takes a person's message, as the full card does:
-// closed with the box while the chat's own host says it is being updated, or
-// while its computer runs an older Traycer, and open with it.
-
-const BEING_UPDATED = { code: "CHAT_BEING_UPDATED", reason: "updating" };
+// closed with the box while its host refuses writes as updating, or while the
+// connected host does not support access verdicts, and open with it.
 
 beforeEach(() => {
   resetQueueEditTileTest();
@@ -47,10 +43,7 @@ beforeEach(() => {
   // The bubble view, not Detailed.
   setCourierDetailedView(CHAT_ARTIFACT.id, false);
 });
-afterEach(() => {
-  resetNegotiatedManifests();
-  cleanUpQueueEditTileTest();
-});
+afterEach(cleanUpQueueEditTileTest);
 
 function laneHostId(): string {
   const handle = __getOpenEpicRegistryForTests().get(EPIC_ID);
@@ -92,17 +85,19 @@ function publishBot(): void {
   });
 }
 
-function hostSays(
-  personWriteRefusal: { code: string; reason: string } | null,
+function emitVerdict(
+  chatRole: ChatRoleFact,
+  accessVerdict: ChatAccessVerdict,
 ): void {
   act(() => {
-    chatHarness.callbacks().onPersonWriteChanged({
-      kind: "personWriteChanged",
+    chatHarness.callbacks().onAccessPublicationChanged({
+      kind: "accessPublicationChanged",
       hasBinaryPayload: false,
       epicId: EPIC_ID,
       chatId: CHAT_ARTIFACT.id,
-      chatKind: "bot",
-      personWriteRefusal,
+      chatRole,
+      accessVerdict,
+      publication: { kind: "published" },
     });
   });
 }
@@ -120,10 +115,6 @@ async function askedBot(): Promise<void> {
     expect(__getOpenEpicRegistryForTests().get(EPIC_ID)).not.toBeNull();
   });
   publishBot();
-  // A chat this window did not make: what its host says decides.
-  act(() => {
-    forgetChatCreatedHere(CHAT_ARTIFACT.id);
-  });
   emitPendingQuestion("Which path should we take?");
   await screen.findByRole("region", { name: "Question from the agent" });
 }
@@ -142,7 +133,7 @@ function card(): HTMLElement {
 describe("a bot's simple question card", () => {
   it("answers and skips while the chat takes a person's message", async () => {
     await askedBot();
-    hostSays(null);
+    emitVerdict({ kind: "bot" }, { kind: "allowed" });
 
     expect(chip(card(), "Option A").disabled).toBe(false);
     expect(chip(card(), "Skip").disabled).toBe(false);
@@ -154,7 +145,10 @@ describe("a bot's simple question card", () => {
 
   it("is closed while the chat's host says it is being updated, and opens again with the box", async () => {
     await askedBot();
-    hostSays(BEING_UPDATED);
+    emitVerdict(
+      { kind: "historical", historical: { state: "updating" } },
+      { kind: "refused", code: "updating" },
+    );
 
     expect(chip(card(), "Option A").disabled).toBe(true);
     expect(chip(card(), "Option B").disabled).toBe(true);
@@ -164,20 +158,22 @@ describe("a bot's simple question card", () => {
       "interviewAnswer",
     );
 
-    hostSays(null);
+    emitVerdict({ kind: "bot" }, { kind: "allowed" });
 
     expect(chip(card(), "Option A").disabled).toBe(false);
     expect(chip(card(), "Skip").disabled).toBe(false);
   });
 
   it("is closed while the chat's computer runs an older Traycer", async () => {
-    // An older host states nothing of a person's write, so the task's view
-    // of the chat decides.
     await askedBot();
     expect(chip(card(), "Option A").disabled).toBe(false);
 
+    hostState.accessPublicationSupported = false;
     act(() => {
-      recordNegotiatedHostMethods(laneHostId(), BASE_COMPUTER_METHODS);
+      chatHarness
+        .callbacks()
+        .onConnectionStatus("reconnecting", null, null, null);
+      chatHarness.callbacks().onConnectionStatus("open", null, null, null);
     });
 
     expect(chip(card(), "Option A").disabled).toBe(true);
