@@ -764,17 +764,15 @@ describe("useCommGraphAgents model read", () => {
   });
 
   it("refreshes a chunk once when Office and a retained conversation see a harness change", async () => {
-    let settings = settingsOf(OPUS, "claude");
-    const host = addHost(
-      HOST_A,
-      answering(() => settings),
-    );
+    const { host, request } = holdingHost(HOST_A);
     installBinding();
     await listRows([listedRow("chat-a", "claude", VIEWER, HOST_A)]);
-    vi.useFakeTimers();
     const office = render(true);
     const conversation = render(false);
-    await settle();
+    const initial = await request(0);
+    vi.useFakeTimers();
+    answerEach(initial, settingsOf(OPUS, "claude"));
+    await flushModelUpdates();
     expect(host.asked).toEqual([["chat-a"]]);
     expect(nodeOf(office.result.current.nodes, "chat-a")?.model).toBe(OPUS);
     expect(
@@ -782,7 +780,6 @@ describe("useCommGraphAgents model read", () => {
     ).toBeNull();
 
     vi.useRealTimers();
-    settings = settingsOf(CODEX_MODEL, "codex");
     await upsert("chat-a", HOST_A, {
       revision: 2,
       runSettingsSummary: "codex",
@@ -790,7 +787,10 @@ describe("useCommGraphAgents model read", () => {
       updatedAt: 1,
       createdAt: 1,
     });
+    const refreshed = await request(1);
+    expect(nodeOf(office.result.current.nodes, "chat-a")?.model).toBeNull();
     vi.useFakeTimers();
+    answerEach(refreshed, settingsOf(CODEX_MODEL, "codex"));
     await settle();
     expect(host.asked).toEqual([["chat-a"], ["chat-a"]]);
     expect(nodeOf(office.result.current.nodes, "chat-a")?.model).toBe(
