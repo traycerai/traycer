@@ -76,3 +76,81 @@ test("a thread's @ menu lists its parent bot in Bots", async () => {
     page.getByRole("option", { name: /^Release helper/ }),
   ).toBeVisible();
 });
+
+async function selectChat(page: Page, chatId: string): Promise<void> {
+  await page.evaluate((id) => window.__atMenuProbe?.select(id), chatId);
+  await page.evaluate(() => window.__atMenuProbe?.reset());
+  const field = page.locator(
+    `[data-bot-composer="${chatId}"] [data-composer-editor]`,
+  );
+  await expect(field).toBeVisible();
+  await field.click();
+  await page.keyboard.type("@");
+}
+
+async function openGroup(
+  page: Page,
+  group: "Threads" | "Workers",
+): Promise<void> {
+  const row = page.getByRole("option", { name: new RegExp(`^${group}\\b`) });
+  await expect(row).toBeVisible();
+  await row.click();
+}
+
+test("a thread box lists only its sibling thread and workers", async ({
+  taskChatPage: page,
+}) => {
+  await selectChat(page, THREAD);
+  await openGroup(page, "Threads");
+  await expect(page.getByRole("option")).toHaveCount(2);
+  await expect(
+    page.getByRole("option", { name: /^Release thread two Release helper/ }),
+  ).toBeVisible();
+
+  await page.getByRole("option", { name: /^Back\b/ }).click();
+  await openGroup(page, "Workers");
+  await expect(page.getByRole("option")).toHaveCount(2);
+  await expect(
+    page.getByRole("option", { name: /^Release thread one worker/ }),
+  ).toBeVisible();
+});
+
+test("a bot box lists its threads and live workers", async ({
+  taskChatPage: page,
+}) => {
+  await selectChat(page, RELEASE_BOT);
+  await openGroup(page, "Threads");
+  await expect(page.getByRole("option")).toHaveCount(3);
+  await expect(
+    page.getByRole("option", { name: /^Release thread one Release helper/ }),
+  ).toBeVisible();
+  await expect(
+    page.getByRole("option", { name: /^Release thread two Release helper/ }),
+  ).toBeVisible();
+
+  await page.getByRole("option", { name: /^Back\b/ }).click();
+  await openGroup(page, "Workers");
+  await expect(page.getByRole("option")).toHaveCount(3);
+  await expect(
+    page.getByRole("option", { name: /^Release thread one worker/ }),
+  ).toBeVisible();
+  await expect(
+    page.getByRole("option", { name: /^Release worker one/ }),
+  ).toBeVisible();
+});
+
+test("thread box root search still finds another bot's workers", async ({
+  taskChatPage: page,
+}) => {
+  await selectChat(page, THREAD);
+  await page.keyboard.type("Build w");
+  await expect(
+    page.getByRole("option", { name: /^Build worker one/ }),
+  ).toBeVisible();
+  await expect(
+    page.getByRole("option", { name: /^Build worker two/ }),
+  ).toBeVisible();
+  await expect(page.getByRole("option", { name: /^Build worker/ })).toHaveCount(
+    2,
+  );
+});

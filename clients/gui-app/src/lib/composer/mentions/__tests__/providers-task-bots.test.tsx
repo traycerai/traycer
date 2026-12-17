@@ -34,6 +34,8 @@ function context(
     currentEpicId: "epic-1",
     botEntries: [],
     threadEntries: [],
+    botThreadEntries:
+      overrides.botThreadEntries ?? overrides.threadEntries ?? [],
     unlistedChatEntries: [],
     workerEntries: [],
     terminalEntries: [],
@@ -321,16 +323,18 @@ describe("the @ menu of a real task", () => {
     readonly currentChatId: string | null;
     readonly query: string;
   }): ComposerMentionProviderContext {
-    const { bots, threads, unlisted, workers } = taskBotMentionEntries({
-      state: stateOf(input.chats, input.artifacts),
-      epicId: "epic-1",
-      epicTitle: "Auth epic",
-      currentChatId: input.currentChatId,
-    });
+    const { bots, threads, botThreads, unlisted, workers } =
+      taskBotMentionEntries({
+        state: stateOf(input.chats, input.artifacts),
+        epicId: "epic-1",
+        epicTitle: "Auth epic",
+        currentChatId: input.currentChatId,
+      });
     return context({
       query: input.query,
       botEntries: bots,
       threadEntries: threads,
+      botThreadEntries: botThreads,
       unlistedChatEntries: unlisted,
       workerEntries: workers,
     });
@@ -536,14 +540,9 @@ describe("the @ menu of a real task", () => {
         query: "fix",
       });
       const root = ids(mentionProviderRegistry.rootEntries(menu).entries);
-      const step = ids(
-        mentionProviderRegistry.entries(stepFor("workers"), menu),
-      );
       expect(root).toContain("chat:epic-1:bot-a");
       expect(root).not.toContain(`chat:epic-1:${currentChatId}`);
-      expect(step).not.toContain(`chat:epic-1:${currentChatId}`);
       expect(root).toContain("chat:epic-1:bot-b");
-      expect(step).toContain("chat:epic-1:worker-2");
     }
 
     const ownBox = taskMenuContext({
@@ -555,6 +554,92 @@ describe("the @ menu of a real task", () => {
     const ownRoot = ids(mentionProviderRegistry.rootEntries(ownBox).entries);
     expect(ownRoot).not.toContain("chat:epic-1:bot-a");
     expect(ownRoot).toContain("chat:epic-1:bot-b");
+  });
+
+  it("scopes Threads and Workers steps while root search still finds other chats", () => {
+    const chats = [
+      BOT,
+      ARCHIVED_BOT,
+      chat("thread-1", "Current thread", {
+        chatKind: "thread",
+        threadOf: "bot-a",
+        createdAt: 3,
+      }),
+      chat("thread-a2", "Another bot thread", {
+        chatKind: "thread",
+        threadOf: "bot-z",
+        createdAt: 4,
+      }),
+      chat("worker-1", "Current worker", {
+        chatKind: "agent",
+        parentId: "thread-1",
+        createdAt: 5,
+      }),
+      chat("worker-other", "Other bot worker", {
+        chatKind: "agent",
+        parentId: "bot-z",
+        createdAt: 6,
+      }),
+      chat("worker-old", "Archived worker", {
+        chatKind: "agent",
+        parentId: "bot-a",
+        archivedAt: 7,
+        createdAt: 7,
+      }),
+    ];
+    const menu = taskMenuContext({
+      chats,
+      artifacts: NO_ARTIFACTS,
+      currentChatId: "thread-1",
+      query: "",
+    });
+    expect(
+      labels(mentionProviderRegistry.entries(stepFor("threads"), menu)),
+    ).toEqual(["Back"]);
+    expect(
+      labels(mentionProviderRegistry.entries(stepFor("workers"), menu)),
+    ).toEqual(["Back", "Current worker"]);
+    for (const [query, id] of [
+      ["another bot thread", "thread-a2"],
+      ["other bot worker", "worker-other"],
+      ["archived worker", "worker-old"],
+    ] as const) {
+      const root = taskMenuContext({
+        chats,
+        artifacts: NO_ARTIFACTS,
+        currentChatId: "thread-1",
+        query,
+      });
+      expect(ids(mentionProviderRegistry.rootEntries(root).entries)).toContain(
+        `chat:epic-1:${id}`,
+      );
+    }
+  });
+
+  it("hides an empty Threads group for a bot with only its current thread", () => {
+    const chats = [
+      BOT,
+      chat("bot-b", "Other bot", { chatKind: "bot", createdAt: 2 }),
+      chat("thread-1", "Only bot-a thread", {
+        chatKind: "thread",
+        threadOf: "bot-a",
+        createdAt: 3,
+      }),
+      chat("thread-b", "Other bot thread", {
+        chatKind: "thread",
+        threadOf: "bot-b",
+        createdAt: 4,
+      }),
+    ];
+    const menu = taskMenuContext({
+      chats,
+      artifacts: NO_ARTIFACTS,
+      currentChatId: "thread-1",
+      query: "",
+    });
+    expect(
+      labels(mentionProviderRegistry.entries(ROOT_MENTION_STEP, menu)),
+    ).not.toContain("Threads");
   });
 });
 

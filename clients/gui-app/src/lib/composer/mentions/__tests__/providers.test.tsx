@@ -31,6 +31,8 @@ function context(
     currentEpicId: null,
     botEntries: [],
     threadEntries: [],
+    botThreadEntries:
+      overrides.botThreadEntries ?? overrides.threadEntries ?? [],
     unlistedChatEntries: [],
     workerEntries: [],
     terminalEntries: [],

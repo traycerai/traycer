@@ -156,12 +156,13 @@ function pickerMentionFor(
 ): MentionAttachment | null {
   const state = taskState(chats, []);
   const epicTitle = taskMentionTitleFromRawTitle(state.epic.title);
-  const { bots, threads, unlisted, workers } = taskBotMentionEntries({
-    state,
-    epicId: SCOPE.epicId,
-    epicTitle,
-    currentChatId,
-  });
+  const { bots, threads, botThreads, unlisted, workers } =
+    taskBotMentionEntries({
+      state,
+      epicId: SCOPE.epicId,
+      epicTitle,
+      currentChatId,
+    });
   const targetId = `chat:${SCOPE.epicId}:${chatId}`;
   const titleQuery = Object.hasOwn(state.chats.byId, chatId)
     ? state.chats.byId[chatId].title
@@ -175,6 +176,7 @@ function pickerMentionFor(
     currentEpicId: SCOPE.epicId,
     botEntries: bots,
     threadEntries: threads,
+    botThreadEntries: botThreads,
     unlistedChatEntries: unlisted,
     workerEntries: workers,
     terminalEntries: [],

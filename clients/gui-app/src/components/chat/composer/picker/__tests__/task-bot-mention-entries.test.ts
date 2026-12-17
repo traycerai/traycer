@@ -77,6 +77,15 @@ function workerIds(
   return entriesFor(chats, currentChatId).workers.map((entry) => entry.chatId);
 }
 
+function botThreadIds(
+  chats: ReadonlyArray<ChatProjection>,
+  currentChatId: string | null,
+): string[] {
+  return entriesFor(chats, currentChatId).botThreads.map(
+    (entry) => entry.chatId,
+  );
+}
+
 const ALPHA = chat("bot-a", "Alpha", {
   chatKind: "bot",
   createdAt: 1,
@@ -361,6 +370,88 @@ describe("taskBotMentionEntries threads", () => {
   it("does not list agents as threads", () => {
     expect(threadIds(ALL, null)).toEqual(["thread-b"]);
   });
+
+  it("scopes thread and worker rows to the bot of a thread box", () => {
+    const sibling = chat("thread-b2", "Beta newer", {
+      chatKind: "thread",
+      threadOf: "bot-b",
+      createdAt: 10,
+    });
+    const otherThread = chat("thread-a", "Alpha thread", {
+      chatKind: "thread",
+      threadOf: "bot-a",
+    });
+    const threadWorker = chat("worker-thread", "Thread worker", {
+      parentId: "thread-b",
+    });
+    const siblingWorker = chat("worker-sibling", "Sibling worker", {
+      parentId: "thread-b2",
+    });
+    const chats = [
+      BETA,
+      ALPHA,
+      THREAD_OF_BETA,
+      sibling,
+      otherThread,
+      threadWorker,
+      siblingWorker,
+    ];
+    expect(botThreadIds(chats, "thread-b")).toEqual(["thread-b2"]);
+    expect(workerIds(chats, "thread-b")).toEqual(["worker-thread"]);
+  });
+
+  it("scopes a bot box to its threads and their live nested workers", () => {
+    const sibling = chat("thread-b2", "Beta newer", {
+      chatKind: "thread",
+      threadOf: "bot-b",
+      createdAt: 10,
+    });
+    const botWorker = chat("worker-bot", "Bot worker", { parentId: "bot-b" });
+    const threadWorker = chat("worker-thread", "Thread worker", {
+      parentId: "thread-b",
+    });
+    const nested = chat("worker-nested", "Nested worker", {
+      parentId: "worker-thread",
+    });
+    const archived = chat("worker-archived", "Archived worker", {
+      parentId: "bot-b",
+      archivedAt: 12,
+    });
+    const archivedChild = chat("worker-archived-child", "Archived child", {
+      parentId: "worker-archived",
+    });
+    const otherWorker = chat("worker-alpha", "Alpha worker", {
+      parentId: "bot-a",
+    });
+    const chats = [
+      BETA,
+      ALPHA,
+      THREAD_OF_BETA,
+      sibling,
+      botWorker,
+      threadWorker,
+      nested,
+      archived,
+      archivedChild,
+      otherWorker,
+    ];
+    expect(botThreadIds(chats, "bot-b")).toEqual(["thread-b2", "thread-b"]);
+    expect(workerIds(chats, "bot-b")).toEqual([
+      "worker-bot",
+      "worker-thread",
+      "worker-nested",
+    ]);
+  });
+
+  it("keeps all task threads and workers in the lists without a box chat", () => {
+    const otherThread = chat("thread-a", "Alpha thread", {
+      chatKind: "thread",
+      threadOf: "bot-a",
+    });
+    const chats = [ALPHA, BETA, THREAD_OF_BETA, otherThread, AGENT_OF_ALPHA];
+    expect(botThreadIds(chats, null)).toEqual(["thread-a", "thread-b"]);
+    expect(workerIds(chats, null)).toEqual(["agent-a"]);
+  });
 });
 
 describe("taskBotMentionEntries unlisted chats and workers", () => {
@@ -401,12 +492,12 @@ describe("taskBotMentionEntries unlisted chats and workers", () => {
     expect(workerIds(chats, null)).toEqual(["agent-a"]);
   });
 
-  it("keeps an archived parent searchable and out of Workers", () => {
+  it("leaves the box's own chat out and omits workers without a live owning bot", () => {
     const ownWorker = chat("agent-z", "Zeta helper", { parentId: "bot-z" });
     const chats = [ARCHIVED_BOT, ownWorker, AGENT_OF_ALPHA, ALPHA];
     expect(unlistedIds(chats, null)).toEqual(["bot-z", "agent-z", "agent-a"]);
     expect(unlistedIds(chats, "agent-z")).toEqual(["bot-z", "agent-a"]);
-    expect(workerIds(chats, "agent-z")).toEqual(["agent-a"]);
+    expect(workerIds(chats, "agent-z")).toEqual([]);
   });
 
   it("skips a chat id the task holds no row for", () => {

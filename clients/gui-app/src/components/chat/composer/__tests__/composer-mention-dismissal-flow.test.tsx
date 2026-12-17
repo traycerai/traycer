@@ -373,6 +373,7 @@ describe("mention selection", () => {
         currentEpicId: null,
         botEntries: [],
         threadEntries: [],
+        botThreadEntries: [],
         unlistedChatEntries: [],
         workerEntries: [],
         terminalEntries: [],
