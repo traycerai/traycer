@@ -29,9 +29,20 @@ const projectScope = lazySchema(() =>
 
 // In Unicode mode the surrogate range matches only unpaired code units.
 // Reject line breaks before a draft is trimmed, including at either edge.
-const singleLine = lazySchema(() =>
-  z.string().refine((name) => !/[\r\n\u2028\u2029\ud800-\udfff]/u.test(name)),
-);
+function isSingleLineMentionName(name: string): boolean {
+  return !/[\r\n\u2028\u2029\ud800-\udfff]/u.test(name);
+}
+
+function isAssignedMentionName(name: string): boolean {
+  return (
+    isSingleLineMentionName(name) &&
+    name.length > 0 &&
+    name.length <= 500 &&
+    name === normalizeConnectorMentionName(name)
+  );
+}
+
+const singleLine = lazySchema(() => z.string().refine(isSingleLineMentionName));
 
 /** An assignment is evidence. Never repair it while reading or comparing it. */
 export const connectorAssignedMentionNameSchema = lazySchema(() =>
@@ -126,9 +137,7 @@ export const connectorMentionCopyNameSchema = lazySchema(() =>
       return (
         (name.workspaceLabel !== undefined) === grouped &&
         (name.followsDisplayName !== undefined) === grouped &&
-        (!grouped ||
-          connectorAssignedMentionNameSchema.safeParse(name.mentionName)
-            .success)
+        (!grouped || isAssignedMentionName(name.mentionName))
       );
     }),
 );
