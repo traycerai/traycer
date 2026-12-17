@@ -102,6 +102,15 @@ vi.mock("@/components/epic-canvas/panels/epic-usage-entry-point", async () => {
   const { Dialog, DialogContent, DialogTitle } =
     await import("@/components/ui/dialog");
   return {
+    TaskDashboardAction: (props: { readonly onSelect: () => void }) => (
+      <DropdownMenuItem
+        data-testid="task-dashboard-menu-item"
+        onSelect={props.onSelect}
+      >
+        Dashboard
+      </DropdownMenuItem>
+    ),
+    TaskDashboardMenuDialog: () => <div data-testid="dashboard-dialog" />,
     EpicUsageMenuItem: (props: { readonly onSelect: () => void }) => (
       <DropdownMenuItem
         data-testid="epic-usage-menu-item"
@@ -159,6 +168,7 @@ const MENU_PARTS = [
   "epic-write-commands-menu-item",
   "epic-durability-export-menu-item",
   "front-item",
+  "task-dashboard-menu-item",
   "epic-usage-menu-item",
   "epic-sweep-menu-item",
   "soundtrack-menu-items",
@@ -235,13 +245,14 @@ afterEach(() => {
 });
 
 describe("the task menu in the desktop column's header", () => {
-  it("offers the status line, then Usage and Clean up worktrees, then the music, and none of the removed entries", async () => {
+  it("offers the status line, then Dashboard, Usage and Clean up worktrees, then the music, and none of the removed entries", async () => {
     renderMenu(false);
     const menu = await openMenu();
 
     expect(menuOrder(menu)).toEqual([
       "epic-connection-status",
       "separator",
+      "task-dashboard-menu-item",
       "epic-usage-menu-item",
       "epic-sweep-menu-item",
       "soundtrack-menu-items",
@@ -269,6 +280,7 @@ describe("the task menu in the desktop column's header", () => {
       "epic-write-commands-menu-item",
       "epic-durability-export-menu-item",
       "separator",
+      "task-dashboard-menu-item",
       "epic-usage-menu-item",
       "epic-sweep-menu-item",
       "soundtrack-menu-items",
@@ -532,7 +544,7 @@ describe("the dot on the menu's button", () => {
 });
 
 describe("the phone drawer's menu", () => {
-  it("keeps its entries: the status line, the chat in front's item, then Usage, Clean up worktrees and the music", async () => {
+  it("keeps its entries: the status line, the chat in front's item, then Dashboard, Usage, Clean up worktrees and the music", async () => {
     state.commands = [{ id: "write-1" }];
     state.paused = true;
     renderMenu(true);
@@ -544,6 +556,7 @@ describe("the phone drawer's menu", () => {
       "epic-durability-export-menu-item",
       "front-item",
       "separator",
+      "task-dashboard-menu-item",
       "epic-usage-menu-item",
       "epic-sweep-menu-item",
       "soundtrack-menu-items",

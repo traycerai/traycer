@@ -23,6 +23,8 @@ import {
   EpicSweepMenuItem,
 } from "@/components/epic-canvas/panels/epic-sweep-action";
 import {
+  TaskDashboardAction,
+  TaskDashboardMenuDialog,
   EpicUsageMenuDialog,
   EpicUsageMenuItem,
 } from "@/components/epic-canvas/panels/epic-usage-entry-point";
@@ -416,7 +418,7 @@ function TaskPanelHeader(props: {
 const DRAWER_HEAD_BUTTON_CLASS = "size-8.5";
 
 /** A dialog the More menu opens, which outlives the menu closing. */
-type TaskPanelDialog = "usage" | "sweep" | "write-commands";
+type TaskPanelDialog = "dashboard" | "usage" | "sweep" | "write-commands";
 
 /**
  * The task's menu, in the phone's drawer, at the top of the desktop column
@@ -424,7 +426,7 @@ type TaskPanelDialog = "usage" | "sweep" | "write-commands";
  * menu board's order: how its changes are syncing, first and read rather than
  * pressed, with outstanding changes and the paused export under it while
  * either applies; then, in the phone's drawer, the Detailed view of the chat
- * behind it; then Usage, the office and worktree cleanup; then the music. A
+ * behind it; then Dashboard, Usage, the office and worktree cleanup; then the music. A
  * status that wants a person to look marks the button
  * ({@link useMenuMark}).
  */
@@ -541,6 +543,12 @@ function TaskPanelMoreMenuBody(props: {
           {snapshotLoaded ? (
             <>
               <DropdownMenuSeparator />
+              <TaskDashboardAction
+                surface="menu"
+                onSelect={() => {
+                  chosenDialog.current = "dashboard";
+                }}
+              />
               <EpicUsageMenuItem
                 onSelect={() => {
                   chosenDialog.current = "usage";
@@ -564,6 +572,13 @@ function TaskPanelMoreMenuBody(props: {
       </span>
       {snapshotLoaded ? (
         <>
+          {dialog === "dashboard" ? (
+            <TaskDashboardMenuDialog
+              epicId={epicId}
+              open
+              onOpenChange={closeDialog}
+            />
+          ) : null}
           <EpicUsageMenuDialog
             epicId={epicId}
             open={dialog === "usage"}

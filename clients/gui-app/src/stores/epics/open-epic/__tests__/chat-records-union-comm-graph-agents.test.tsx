@@ -35,6 +35,7 @@ import { hostRpcRegistry, type HostRpcRegistry } from "@/lib/host";
 import { createHostQueryInvalidator } from "@/lib/host/query-invalidator";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import { useCommGraphAgents } from "@/components/epic-canvas/comm-graph/use-comm-graph-agents";
+import { hostQueryKeys } from "@/lib/query-keys";
 import { createAppQueryClient } from "@/lib/query-client";
 import { EpicSessionContext } from "@/lib/registries/epic-session-registry";
 import { chatListRow } from "@/lib/registries/test-support/record-list-rows";
@@ -132,6 +133,7 @@ const queryClient = createAppQueryClient();
 
 afterEach(() => {
   cleanup();
+  vi.useRealTimers();
   queryClient.clear();
   bindingMock.current = null;
   resetNegotiatedManifests();
@@ -141,7 +143,9 @@ afterEach(() => {
 });
 
 /** A host that answers no run settings for any chat, as one does for a chat it will not serve. */
-function bindHostAnsweringNoSettings(): HostClient<HostRpcRegistry> {
+function bindHostAnsweringNoSettings(
+  shouldFail: () => boolean,
+): HostClient<HostRpcRegistry> {
   const spine = new HostClient<HostRpcRegistry>({
     registry: hostRpcRegistry,
     invalidator: createHostQueryInvalidator(queryClient),
@@ -151,9 +155,15 @@ function bindHostAnsweringNoSettings(): HostClient<HostRpcRegistry> {
       registry: hostRpcRegistry,
       requestId: () => "req-1",
       handlers: {
-        "epic.getChatRunSettingsBatch": (params) => ({
-          entries: params.chatIds.map((chatId) => ({ chatId, settings: null })),
-        }),
+        "epic.getChatRunSettingsBatch": (params) => {
+          if (shouldFail()) throw new Error("host unavailable");
+          return {
+            entries: params.chatIds.map((chatId) => ({
+              chatId,
+              settings: null,
+            })),
+          };
+        },
       },
     }),
   });
@@ -259,9 +269,10 @@ describe("useCommGraphAgents over an older host's document", () => {
     expect(node?.model).toBe("opus");
   });
 
-  it("shows no model once the chat's host answers no settings for it, though the document carries some", async () => {
+  it("keeps an authoritative null instead of a document model after a refresh fails", async () => {
     session = sessionWithDocChat();
-    bindHostAnsweringNoSettings();
+    let fail = false;
+    bindHostAnsweringNoSettings(() => fail);
     const { result } = renderAgents(session, true);
     expect(
       result.current.nodes.find((entry) => entry.id === CHAT_ID)?.model,
@@ -275,5 +286,24 @@ describe("useCommGraphAgents over an older host's document", () => {
     expect(
       result.current.nodes.find((entry) => entry.id === CHAT_ID)?.harnessId,
     ).toBe("claude");
+
+    vi.useFakeTimers();
+    fail = true;
+    const queryKey = hostQueryKeys.methodScope(
+      HOST,
+      "epic.getChatRunSettingsBatch",
+    );
+    await act(async () => {
+      await queryClient.invalidateQueries({ queryKey });
+      await vi.advanceTimersByTimeAsync(1);
+    });
+    const [query] = queryClient.getQueryCache().findAll({ queryKey });
+    expect([query.state.status, query.state.fetchStatus]).toEqual([
+      "error",
+      "idle",
+    ]);
+    expect(
+      result.current.nodes.find((entry) => entry.id === CHAT_ID)?.model,
+    ).toBeNull();
   });
 });

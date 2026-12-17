@@ -522,6 +522,7 @@ describe("a pending chat row across an in-place session swap", () => {
       beginPendingChatCreation(EPIC_ID, pending(CHAT_A));
       await outgoing.flush();
       const shownBefore = outgoing.store.getState().chats;
+      expect(shownBefore.byId[CHAT_A].runSettingsSummary).toBe("claude");
       expect(shownBefore.byId[CHAT_A].listedHarnessId).toBeUndefined();
       const createdAt = chatCreatedAt(outgoing, CHAT_A);
 
@@ -532,17 +533,19 @@ describe("a pending chat row across an in-place session swap", () => {
             originHostId: OLD_HOST,
             createdAt,
             updatedAt: createdAt,
-            runSettingsSummary: "codex",
+            runSettingsSummary: "claude",
           },
         ],
         null,
       );
       await outgoing.flush();
 
-      expect(outgoing.store.getState().chats).not.toBe(shownBefore);
-      expect(outgoing.store.getState().chats.byId[CHAT_A].listedHarnessId).toBe(
-        "codex",
-      );
+      const shownAfter = outgoing.store.getState().chats;
+      expect(shownAfter).not.toBe(shownBefore);
+      expect(shownAfter.byId[CHAT_A]).toMatchObject({
+        runSettingsSummary: "claude",
+        listedHarnessId: "claude",
+      });
       expect(outgoing.store.getState().recordStandIns.pendingChatIds).toEqual(
         [],
       );

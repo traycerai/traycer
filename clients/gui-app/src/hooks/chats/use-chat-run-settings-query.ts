@@ -4,11 +4,14 @@ import {
   useLayoutEffect,
   useMemo,
   useRef,
+  useState,
 } from "react";
 import {
+  hashKey,
   useQueries,
   useQueryClient,
   type QueryClient,
+  type QueryKey,
   type UseQueryResult,
 } from "@tanstack/react-query";
 import type { HostClient } from "@traycer-clients/shared/host-client/host-client";
@@ -35,6 +38,7 @@ import { useReactiveHostsReadiness } from "@/hooks/host/use-reactive-host-readin
 import { useCloudChatViewerId } from "@/hooks/chats/use-cloud-chat-queries";
 import { hostQueryKeys } from "@/lib/query-keys";
 import { useRequesterHostId } from "@/hooks/host/use-requester-host-id";
+import { useRequestContextUserId } from "@/hooks/host/use-request-context-user-id";
 import { isUnservedMethodCode } from "@traycer-clients/shared/host-client/host-rpc-routing";
 
 type GetChatRunSettingsResponse = ResponseOfMethod<
@@ -150,6 +154,7 @@ export function useChatRunSettingsBatch(args: {
   readonly enabled: boolean;
 }): ReadonlyArray<ChatRunSettingsBatchRead> {
   const viewerUserId = useCloudChatViewerId();
+  const requestUserId = useRequestContextUserId(args.client);
   const hostId = useRequesterHostId(args.client);
   const batchSupported = useHostMethodSupport(
     hostId,
@@ -191,8 +196,16 @@ export function useChatRunSettingsBatch(args: {
     client: args.client,
     requests: batchRequests,
     options: {
-      enabled: canQuery && useBatch,
+      enabled: canQuery && useBatch && requestUserId === viewerUserId,
       ...RUN_SETTINGS_QUERY_OPTIONS,
+      retry: (failureCount, error) =>
+        args.client?.getRequestContextUserId() === viewerUserId &&
+        RUN_SETTINGS_QUERY_OPTIONS.retry(failureCount, error),
+    },
+    preflight: () => {
+      if (args.client?.getRequestContextUserId() !== viewerUserId) {
+        throw hostClientUnavailableError(BATCH_METHOD);
+      }
     },
     combine: combineBatchSettings,
   });
@@ -248,6 +261,20 @@ export type ChatRunSettingsByHost = ReadonlyMap<
 
 const BATCH_METHOD = "epic.getChatRunSettingsBatch";
 
+interface ChatRunSettingsChunk {
+  readonly hostIndex: number;
+  readonly hostId: string;
+  readonly chats: ReadonlyArray<ListedChatRead>;
+  readonly params: HostRequestSpec<
+    HostRpcRegistry,
+    typeof BATCH_METHOD
+  >["params"];
+  readonly queryKey: QueryKey;
+  readonly hash: string;
+}
+
+const NO_CHAT_RUN_SETTINGS_CHUNKS: ReadonlyArray<ChatRunSettingsChunk> = [];
+
 /**
  * Persisted run-settings tuples for chats on several hosts, each asked of the
  * chat's own host with `epic.getChatRunSettingsBatch`.
@@ -257,8 +284,8 @@ const BATCH_METHOD = "epic.getChatRunSettingsBatch";
  *   than that is asked in several. A caller that appends new chats at the
  *   end moves only the last chunk's key when one arrives.
  * - **Freshness.** A chunk is re-asked whenever one of its chats is seen
- *   listed on another harness, including one it ran before: the answer the
- *   chunk holds is for the tuple the chat ran then.
+ *   listed on another harness or the chunk reattaches. An unobserved return
+ *   to the same harness does not establish that its model stayed the same.
  * - **Admission.** The shared host admission (`hostQueryOptions` over each
  *   host's reactive readiness), so a host enables when its directory row can
  *   be dialled and disables when it leaves. A host whose handshake has not
@@ -272,8 +299,8 @@ const BATCH_METHOD = "epic.getChatRunSettingsBatch";
  * - **Cost.** No retries, and no queries at all while `enabled` is off.
  *
  * A chat has an entry once its chunk has answered. A harness change discards
- * that answer until the chunk succeeds again. The key includes the viewer
- * and shares the method scope of {@link useChatRunSettingsBatch}, so
+ * that answer until the chunk succeeds again. The Office-only cache identity
+ * includes the viewer. It shares the method scope of {@link useChatRunSettingsBatch}, so
  * {@link invalidateChatRunSettings} refreshes these after a settings write.
  * The caller keeps `hosts` stable: its identity decides the request set.
  */
@@ -294,26 +321,47 @@ export function useChatRunSettingsBatchByHost(args: {
   );
   const readiness = useReactiveHostsReadiness(clients);
   const batchVersions = useHostNegotiatedMethodVersions(hostIds, BATCH_METHOD);
-  const chunks = useMemo(
+  const officeIdentity = useMemo(
+    () => ["office", viewerUserId],
+    [viewerUserId],
+  );
+  const chunks = useMemo<ReadonlyArray<ChatRunSettingsChunk>>(
     () =>
       hosts.flatMap((host, hostIndex) =>
         chunksOf(host.chats, GET_CHAT_RUN_SETTINGS_BATCH_MAX_IDS).map(
-          (chats) => ({
-            hostIndex,
-            hostId: host.hostId,
-            chats,
-            params: { epicId, chatIds: chats.map((chat) => chat.chatId) },
-          }),
+          (chats) => {
+            const params = {
+              epicId,
+              chatIds: chats.map((chat) => chat.chatId),
+            };
+            const queryKey = [
+              ...hostQueryKeys.method<HostRpcRegistry, typeof BATCH_METHOD>(
+                host.hostId,
+                BATCH_METHOD,
+                params,
+              ),
+              officeIdentity,
+            ];
+            return {
+              hostIndex,
+              hostId: host.hostId,
+              chats,
+              params,
+              queryKey,
+              hash: hashKey(queryKey),
+            };
+          },
         ),
       ),
-    [epicId, hosts],
+    [epicId, hosts, officeIdentity],
   );
-  useReaskOnHarnessChange(queryClient, epicId, chunks);
+  const activeChunks = enabled ? chunks : NO_CHAT_RUN_SETTINGS_CHUNKS;
+  const observations = useChunkObservations(queryClient, chunks, enabled);
   useReaskWhenCredentialsMatch(
     queryClient,
-    hostIds,
+    activeChunks,
     clients,
-    enabled ? viewerUserId : null,
+    viewerUserId,
   );
   const combine = useCallback(
     (
@@ -326,148 +374,181 @@ export function useChatRunSettingsBatchByHost(args: {
         Map<string, GetChatRunSettingsResponse["settings"]>
       >();
       results.forEach((result, index) => {
-        if (!result.isSuccess) return;
-        const { hostId } = chunks[index];
+        const chunk = activeChunks[index];
+        const data = result.data;
+        if (
+          data === undefined ||
+          data === observations.get(chunk.hash)?.previousData
+        ) {
+          return;
+        }
+        const { hostId } = chunk;
         const byChatId =
           byHost.get(hostId) ??
           new Map<string, GetChatRunSettingsResponse["settings"]>();
-        for (const entry of result.data.entries) {
+        for (const entry of data.entries) {
           byChatId.set(entry.chatId, entry.settings);
         }
         byHost.set(hostId, byChatId);
       });
       return byHost;
     },
-    [chunks],
+    [activeChunks, observations],
   );
-  const queries = enabled
-    ? chunks.map((chunk) => {
-        const client = clients[chunk.hostIndex];
-        const hostReadiness = readiness[chunk.hostIndex];
-        const request: HostRequestSpec<HostRpcRegistry, typeof BATCH_METHOD> = {
-          method: BATCH_METHOD,
-          params: chunk.params,
-        };
-        return hostQueryOptions<
-          HostRpcRegistry,
-          typeof BATCH_METHOD,
-          GetChatRunSettingsBatchResponse
-        >(
-          {
-            client,
-            requests: [request],
-            cacheKeyIdentity: viewerUserId,
-            options: {
-              ...RUN_SETTINGS_QUERY_OPTIONS,
-              retry: false,
-              enabled:
-                viewerUserId.length > 0 &&
-                hostReadiness.requestContextUserId === viewerUserId &&
-                batchVersions.get(chunk.hostId) !== false,
-            },
-            mapResponse: ({ response }) => response,
-            preflight: () => {
-              if (client?.getRequestContextUserId() !== viewerUserId) {
-                throw hostClientUnavailableError(BATCH_METHOD);
-              }
-            },
-          },
-          request,
-          { readiness: hostReadiness, servedByCloud },
-          queryClient,
-        );
-      })
-    : [];
+  const queries = activeChunks.map((chunk) => {
+    const client = clients[chunk.hostIndex];
+    const hostReadiness = readiness[chunk.hostIndex];
+    const request: HostRequestSpec<HostRpcRegistry, typeof BATCH_METHOD> = {
+      method: BATCH_METHOD,
+      params: chunk.params,
+      cacheKeyIdentity: officeIdentity,
+    };
+    return hostQueryOptions<
+      HostRpcRegistry,
+      typeof BATCH_METHOD,
+      GetChatRunSettingsBatchResponse
+    >(
+      {
+        client,
+        requests: [request],
+        cacheKeyIdentity: undefined,
+        options: {
+          ...RUN_SETTINGS_QUERY_OPTIONS,
+          retry: false,
+          enabled:
+            viewerUserId.length > 0 &&
+            hostReadiness.requestContextUserId === viewerUserId &&
+            batchVersions.get(chunk.hostId) !== false,
+        },
+        mapResponse: ({ response }) => response,
+        preflight: () => {
+          if (client?.getRequestContextUserId() !== viewerUserId) {
+            throw hostClientUnavailableError(BATCH_METHOD);
+          }
+        },
+      },
+      request,
+      { readiness: hostReadiness, servedByCloud },
+      queryClient,
+    );
+  });
   return useQueries({ queries, combine });
 }
 
 /**
- * Re-asks a host's failed chunks when its credentials become the viewer's
- * again: a dispatch-time refusal leaves its chunk failed, and a switch away
- * and back can land before any render that would flip the chunk's `enabled`.
+ * A credential round trip may cancel a cold chunk before its enabled flag
+ * changes, or finish before a refused dispatch settles. Restart only this
+ * observer's invalidated or unsettled chunks once the viewer returns.
  */
 function useReaskWhenCredentialsMatch(
   queryClient: QueryClient,
-  hostIds: ReadonlyArray<string>,
+  chunks: ReadonlyArray<ChatRunSettingsChunk>,
   clients: ReadonlyArray<HostClient<HostRpcRegistry> | null>,
-  viewerUserId: string | null,
+  viewerUserId: string,
 ): void {
   useEffect(() => {
-    if (viewerUserId === null) return;
+    if (chunks.length === 0 || viewerUserId.length === 0) return;
     const offs = clients.map((client, index) =>
-      client === null
-        ? null
-        : client.onChange((event) => {
-            if (
-              event.reason !== "auth-changed" ||
-              client.getRequestContextUserId() !== viewerUserId
-            ) {
-              return;
-            }
-            void queryClient.invalidateQueries({
-              queryKey: hostQueryKeys.methodScope(hostIds[index], BATCH_METHOD),
-              predicate: (query) => query.state.status === "error",
-            });
-          }),
+      client?.onChange((event) => {
+        if (
+          event.reason !== "auth-changed" ||
+          client.getRequestContextUserId() !== viewerUserId
+        ) {
+          return;
+        }
+        for (const chunk of chunks) {
+          if (chunk.hostIndex !== index) continue;
+          void queryClient.resetQueries({
+            queryKey: chunk.queryKey,
+            exact: true,
+            predicate: ({ state }) =>
+              state.isInvalidated ||
+              state.status !== "success" ||
+              state.fetchStatus !== "idle",
+          });
+        }
+      }),
     );
     return () => {
       for (const off of offs) off?.();
     };
-  }, [clients, hostIds, queryClient, viewerUserId]);
+  }, [chunks, clients, queryClient, viewerUserId]);
+}
+
+interface ChunkObservation {
+  readonly chunk: ChatRunSettingsChunk;
+  readonly previousData: GetChatRunSettingsBatchResponse | undefined;
+  readonly reset: boolean;
+}
+
+interface ChunkObservations {
+  readonly chunks: ReadonlyArray<ChatRunSettingsChunk>;
+  readonly enabled: boolean;
+  readonly byHash: ReadonlyMap<string, ChunkObservation>;
 }
 
 /**
- * Re-asks a chunk once any of its chats is listed on a harness other than the
- * one it was last seen with. Runs whether or not models are read, so a chunk
- * read before a switch is stale when the reads resume.
+ * The query key tracks membership, not harness history. A new attachment must
+ * re-read even when the cached tuple and listed harness agree. Keep the
+ * superseded answer out of the join before the layout reset notifies observers.
  */
-function useReaskOnHarnessChange(
+function useChunkObservations(
   queryClient: QueryClient,
-  epicId: string,
-  chunks: ReadonlyArray<{
-    readonly hostId: string;
-    readonly chats: ReadonlyArray<ListedChatRead>;
-  }>,
-): void {
-  const seenHarness = useRef<ReadonlyMap<string, string | null>>(new Map());
-  useLayoutEffect(() => {
-    const seen = seenHarness.current;
-    const next = new Map<string, string | null>();
-    const changedByHost = new Map<string, Set<string>>();
+  chunks: ReadonlyArray<ChatRunSettingsChunk>,
+  enabled: boolean,
+): ReadonlyMap<string, ChunkObservation> {
+  const [held, setHeld] = useState<ChunkObservations>({
+    chunks: NO_CHAT_RUN_SETTINGS_CHUNKS,
+    enabled: false,
+    byHash: new Map(),
+  });
+  let current = held;
+  if (held.chunks !== chunks || held.enabled !== enabled) {
+    const byHash = new Map<string, ChunkObservation>();
     for (const chunk of chunks) {
-      for (const chat of chunk.chats) {
-        const key = JSON.stringify([epicId, chunk.hostId, chat.chatId]);
-        next.set(key, chat.listedHarnessId);
-        if (seen.has(key) && seen.get(key) !== chat.listedHarnessId) {
-          const changed = changedByHost.get(chunk.hostId) ?? new Set<string>();
-          changed.add(chat.chatId);
-          changedByHost.set(chunk.hostId, changed);
-        }
+      const previous = held.byHash.get(chunk.hash);
+      const attach = enabled && (!held.enabled || previous === undefined);
+      const harnessChanged =
+        previous !== undefined &&
+        chunk.chats.some(
+          (chat, index) =>
+            chat.listedHarnessId !==
+            previous.chunk.chats[index].listedHarnessId,
+        );
+      if (previous !== undefined && !attach && !harnessChanged) {
+        byHash.set(chunk.hash, previous);
+        continue;
       }
-    }
-    seenHarness.current = next;
-    for (const [hostId, changed] of changedByHost) {
-      const scope = hostQueryKeys.methodScope(hostId, BATCH_METHOD);
-      // Drop the tuple and cancel its fetch. An inactive chunk can become
-      // current again when the set of listed chats changes.
-      void queryClient.resetQueries({
-        queryKey: [...scope, { epicId }],
-        predicate: ({ queryKey }) => {
-          const params = queryKey[scope.length];
-          return (
-            typeof params === "object" &&
-            params !== null &&
-            "chatIds" in params &&
-            Array.isArray(params.chatIds) &&
-            params.chatIds.some(
-              (chatId: unknown) =>
-                typeof chatId === "string" && changed.has(chatId),
+      const cached =
+        attach || harnessChanged
+          ? queryClient.getQueryState<GetChatRunSettingsBatchResponse>(
+              chunk.queryKey,
             )
-          );
-        },
+          : undefined;
+      byHash.set(chunk.hash, {
+        chunk,
+        previousData: cached?.data,
+        reset: cached !== undefined,
       });
     }
-  }, [chunks, epicId, queryClient]);
+    current = { chunks, enabled, byHash };
+    setHeld(current);
+  }
+  const { byHash } = current;
+  const committed = useRef<ReadonlyMap<string, ChunkObservation>>(new Map());
+  useLayoutEffect(() => {
+    const previous = committed.current;
+    committed.current = byHash;
+    for (const [hash, observation] of byHash) {
+      if (observation.reset && previous.get(hash) !== observation) {
+        void queryClient.resetQueries({
+          queryKey: observation.chunk.queryKey,
+          exact: true,
+        });
+      }
+    }
+  }, [byHash, queryClient]);
+  return byHash;
 }
 
 type BatchSettingsByChatId = {

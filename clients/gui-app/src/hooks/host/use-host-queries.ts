@@ -51,7 +51,13 @@ export interface HostRequestSpec<
    * `cacheKeyIdentity`, for a request whose entry must not be shared with an
    * earlier one of the same params.
    */
-  readonly cacheKeyIdentity?: string;
+  readonly cacheKeyIdentity?: string | ReadonlyArray<string>;
+  /** Operation identity outside method scope, still cancelled by host scope. */
+  readonly operationScope?: ReadonlyArray<string>;
+  /** Local scheduling identity for an allowlisted operation-scoped read. */
+  readonly copyReadRetryId?: string;
+  /** Guards the transport's dispatch and any resend after query preflight. */
+  readonly dispatchSignal?: AbortSignal;
 }
 
 export interface UseHostQueriesOptions<
@@ -318,12 +324,22 @@ export function hostQueryOptions<
     baseOptions;
 
   const identity = request.cacheKeyIdentity ?? args.cacheKeyIdentity;
+  const methodKey =
+    request.operationScope === undefined
+      ? queryKeys.hostMethod<Registry, Method>(
+          readiness.hostId,
+          request.method,
+          request.params,
+        )
+      : [
+          ...queryKeys.hostScope(readiness.hostId),
+          "operation",
+          ...request.operationScope,
+          request.method,
+          request.params,
+        ];
   const queryKey: QueryKey = [
-    ...queryKeys.hostMethod<Registry, Method>(
-      readiness.hostId,
-      request.method,
-      request.params,
-    ),
+    ...methodKey,
     ...(identity === undefined ? [] : [identity]),
   ];
   // Boundary-wrapped like `useHostQueryWithResponseMap`'s request:
@@ -347,15 +363,23 @@ export function hostQueryOptions<
       const requirement = args.requiredHostMethodVersion?.(request) ?? null;
       const responseTimeoutMs = args.responseTimeoutMs;
       let response: ResponseOfMethod<Registry, Method>;
-      if (responseTimeoutMs !== undefined) {
+      if (
+        responseTimeoutMs !== undefined ||
+        request.copyReadRetryId !== undefined ||
+        request.dispatchSignal !== undefined
+      ) {
         response = await client.requestWithOptions(
           request.method,
           request.params,
           {
-            responseTimeoutMs,
+            responseTimeoutMs: responseTimeoutMs ?? null,
             idempotencyKey: null,
             requiredHostMethodVersion: requirement,
             signal,
+            copyReadRetryId: request.copyReadRetryId,
+            ...(request.dispatchSignal === undefined
+              ? {}
+              : { dispatchSignal: request.dispatchSignal }),
           },
         );
       } else if (requirement === null) {

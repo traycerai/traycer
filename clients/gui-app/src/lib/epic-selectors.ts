@@ -38,7 +38,6 @@ import {
   useAuthStore,
 } from "@/stores/auth/auth-store";
 import type { PermissionRole } from "@traycer/protocol/host/epic/unary-schemas";
-import type { GuiHarnessId } from "@traycer/protocol/persistence/epic/schemas";
 import type { ChatRecordRemovalReason } from "@traycer/protocol/host/epic/chat-records";
 import type { WorktreeBindingOwnerKind } from "@traycer/protocol/host/worktree-schemas";
 import type { SnapshotMetaEpic } from "@traycer/protocol/host/epic/snapshot-meta";
@@ -2950,19 +2949,6 @@ export function useEpicNodeUpdatedAt(nodeId: string): number {
       return s.chats.byId[nodeId].updatedAt;
     }
     return 0;
-  });
-}
-
-/**
- * A GUI chat row's persisted harness id, selected as a primitive so unrelated
- * chat projection churn cannot re-render the sidebar icon. New chats normally
- * persist settings at creation; legacy or optimistic records can still have
- * no settings, in which case the caller keeps the generic chat glyph.
- */
-export function useEpicChatHarnessId(nodeId: string): GuiHarnessId | null {
-  return useEpicStore((s) => {
-    if (!Object.hasOwn(s.chats.byId, nodeId)) return null;
-    return s.chats.byId[nodeId].settings?.harnessId ?? null;
   });
 }
 
