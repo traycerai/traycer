@@ -41,7 +41,7 @@ const graph = vi.hoisted(() => ({
   messages: [] as Array<ReadonlyArray<ChatMessage>>,
   instanceIds: [] as Array<string>,
   visible: [] as Array<boolean>,
-  historyComplete: true,
+  history: "complete" as "loading" | "complete" | "unavailable",
   closeCalls: [] as Array<string>,
 }));
 
@@ -51,7 +51,7 @@ vi.mock("@/components/epic-canvas/comm-graph/use-comm-graph-agents", () => ({
 vi.mock("@/components/epic-canvas/comm-graph/use-comm-graph-snapshot", () => ({
   useCommGraphComposition: () => ({
     snapshot: { events: graph.events },
-    historyComplete: graph.historyComplete,
+    history: graph.history,
   }),
 }));
 vi.mock(
@@ -256,7 +256,7 @@ afterEach(() => {
   graph.messages = [];
   graph.instanceIds = [];
   graph.visible = [];
-  graph.historyComplete = true;
+  graph.history = "complete";
   graph.closeCalls = [];
   useAgentConversationFocus.setState({ targets: {} });
 });
@@ -532,13 +532,13 @@ describe("agent conversation landing and tile context", () => {
   });
 
   it("keeps a missing side in loading state until the snapshot is loaded", () => {
-    graph.historyComplete = false;
+    graph.history = "loading";
     mount({
       ...baseOptions(TILE),
       chats: [BASE_CHATS[0]],
       snapshotLoaded: false,
     });
-    expect(screen.getByText("Loading earlier messages…")).toBeTruthy();
+    expect(screen.getByText("Loading this task's messages…")).toBeTruthy();
     expect(
       screen.queryByText(
         "A bot or thread in this conversation is no longer in the task.",

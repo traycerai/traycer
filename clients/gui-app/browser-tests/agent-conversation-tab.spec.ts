@@ -20,7 +20,7 @@ test.describe("read-only agent conversation tab", () => {
     page,
   }) => {
     await page.goto(`${fixture("agent-conversation-tab")}?loading`);
-    await expect(page.getByText("Loading earlier messages…")).toBeVisible();
+    await expect(page.getByText("Loading this task's messages…")).toBeVisible();
     await expect(page.getByText(/error|failed/i)).toHaveCount(0);
   });
 

@@ -234,7 +234,7 @@ export function AgentConversationTabFixture(): ReactNode {
                     active
                     visible
                     conversation={CONVERSATION}
-                    historyComplete={!PARAMS.has("loading")}
+                    history={PARAMS.has("loading") ? "loading" : "complete"}
                     landing={LANDING}
                   />
                 )}
