@@ -57,16 +57,16 @@ const KIND_FILTERS: readonly {
 ];
 
 /**
- * A kind with nothing in it, before anything is typed: there is no search or
- * filter to clear, so the list says so rather than "No matches".
+ * A kind with nothing in it, before anything is typed: "Clear search and
+ * filters" could only undo the kind just chosen, so the list says there are
+ * none yet instead of "No matches". Environments always holds the person's
+ * own, so it is never empty.
  */
-const NOTHING_OF_KIND_YET: Readonly<
-  Record<Exclude<SkillPlacesKind, "all">, string>
-> = {
-  environments: "No environments yet.",
-  tasks: "No tasks yet.",
-  bots: "No bots yet.",
-};
+const NOTHING_OF_KIND_YET: Readonly<Partial<Record<SkillPlacesKind, string>>> =
+  {
+    tasks: "No tasks yet.",
+    bots: "No bots yet.",
+  };
 
 /**
  * What the Skills page shows skills for, and the picker that changes it: one
@@ -259,10 +259,12 @@ function PlaceList(props: {
     return <Loading />;
   }
   const rows = places.data.pages.flatMap((page) => page.rows);
-  if (rows.length === 0 && props.query === "" && props.kind !== "all")
+  const nothingYet =
+    props.query === "" ? NOTHING_OF_KIND_YET[props.kind] : undefined;
+  if (rows.length === 0 && nothingYet !== undefined)
     return (
       <p role="status" className="py-4 text-center text-muted-foreground">
-        {NOTHING_OF_KIND_YET[props.kind]}
+        {nothingYet}
       </p>
     );
   if (rows.length === 0)
