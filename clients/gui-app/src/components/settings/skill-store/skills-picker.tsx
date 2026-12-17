@@ -57,6 +57,18 @@ const KIND_FILTERS: readonly {
 ];
 
 /**
+ * A kind with nothing in it, before anything is typed: there is no search or
+ * filter to clear, so the list says so rather than "No matches".
+ */
+const NOTHING_OF_KIND_YET: Readonly<
+  Record<Exclude<SkillPlacesKind, "all">, string>
+> = {
+  environments: "No environments yet.",
+  tasks: "No tasks yet.",
+  bots: "No bots yet.",
+};
+
+/**
  * What the Skills page shows skills for, and the picker that changes it: one
  * search, run on the server, across the environments the person belongs to
  * and the tasks and bots they can open.
@@ -214,6 +226,8 @@ function SkillsPickerPanel({
       </div>
       <PlaceList
         places={places}
+        query={query}
+        kind={kind}
         pick={pick}
         onPick={onPick}
         onClear={() => {
@@ -230,6 +244,9 @@ function SkillsPickerPanel({
 
 function PlaceList(props: {
   readonly places: UseInfiniteQueryResult<SkillPlacesPages>;
+  /** The search the list was asked for, after its debounce. */
+  readonly query: string;
+  readonly kind: SkillPlacesKind;
   readonly pick: SkillsPick;
   readonly onPick: (pick: SkillsPick) => void;
   readonly onClear: () => void;
@@ -242,6 +259,12 @@ function PlaceList(props: {
     return <Loading />;
   }
   const rows = places.data.pages.flatMap((page) => page.rows);
+  if (rows.length === 0 && props.query === "" && props.kind !== "all")
+    return (
+      <p role="status" className="py-4 text-center text-muted-foreground">
+        {NOTHING_OF_KIND_YET[props.kind]}
+      </p>
+    );
   if (rows.length === 0)
     return (
       <div className="flex flex-col items-center gap-2.5 py-4">
