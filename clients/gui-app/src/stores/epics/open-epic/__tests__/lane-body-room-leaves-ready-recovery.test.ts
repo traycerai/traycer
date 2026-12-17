@@ -172,7 +172,7 @@ interface RecoveryRig {
   reconnectRecords(): Promise<void>;
   openRecordsTransport(): Promise<void>;
   refuseRecords(recordsSupport: "supported" | "unsupported"): Promise<void>;
-  closeStatusProbe(): Promise<void>;
+  denyStatusProbeAuthentication(): Promise<void>;
   deliverStatus(): Promise<void>;
   /** The records lane's fresh lead frame at the current authority. */
   deliverRecords(basis: EpicStateSnapshotFrame["basis"]): Promise<void>;
@@ -814,7 +814,7 @@ function createRecoveryRig(input: {
       );
       await settle();
     },
-    async closeStatusProbe(): Promise<void> {
+    async denyStatusProbeAuthentication(): Promise<void> {
       const probe = liveStatus();
       recordsSupport = "supported";
       probe.onHandshake?.(() => true);
@@ -825,8 +825,8 @@ function createRecoveryRig(input: {
           kind: "fatalError",
           signInVerdict: null,
           details: {
-            code: "ROOM_UNINITIALIZED",
-            reason: "No room seed written",
+            code: "UNAUTHORIZED",
+            reason: "The host rejected the sign-in",
             incompatibleMethods: null,
             upgradeGuidance: null,
           },
@@ -1059,7 +1059,7 @@ describe("a body whose room leaves ready while a lease is still held", () => {
     }
   });
 
-  it("keeps unacknowledged text and the exit guard when a refusal probe reports a room error", async () => {
+  it("keeps unacknowledged text and the exit guard when a refusal probe reports terminal authentication failure", async () => {
     const rig = rigUnderTest();
     const { handle } = rig;
     const registry = __getOpenEpicRegistryForTests();
@@ -1075,12 +1075,11 @@ describe("a body whose room leaves ready while a lease is still held", () => {
       );
       handle.requestFreshSnapshot();
       await handle.flush();
-      await rig.closeStatusProbe();
+      await rig.denyStatusProbeAuthentication();
       expect(handle.store.getState()).toMatchObject({
         snapshotFetchError: {
-          code: "ROOM_UNINITIALIZED",
-          message:
-            "This task cannot be opened because its collaboration room was never initialized.",
+          code: "UNAUTHORIZED",
+          message: "The host rejected the sign-in",
         },
         accessLost: false,
         isDirty: true,
