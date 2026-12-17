@@ -8,6 +8,7 @@ import {
   LIST_CHAT_RECORDS_MAX_IDS,
   LIST_CHAT_RECORDS_PAGE_MAX_BYTES,
   LIST_CHAT_RECORDS_PAGE_MAX_ROWS,
+  rowsAnswerPartitionsIds,
 } from "@traycer/protocol/host/epic/chat-records";
 import { LIST_CLOUD_CHATS_ARCHIVED_FILTER_MINOR } from "@traycer/protocol/host/epic/cloud-chat";
 import { CHAT_SEARCH_MAX_QUERY_CHARS } from "@traycer/protocol/host/chat-search/schemas";
@@ -393,6 +394,130 @@ describe("epic.listChatRecords select reply invariants", () => {
     expect(accepts({ kind: "rows", chats: [row], absent: [row.chatId] })).toBe(
       false,
     );
+  });
+
+  describe("notChat", () => {
+    it("is optional, and parses back as sent when present", () => {
+      const omitted = { kind: "rows", chats: [row], absent: ["chat-9"] };
+      const named = { ...omitted, notChat: ["agent-1"] };
+      expect(responseSchema.parse(omitted)).toEqual(omitted);
+      expect(responseSchema.parse(named)).toEqual(named);
+    });
+
+    it("names an id once, and never one in chats or absent", () => {
+      expect(
+        accepts({
+          kind: "rows",
+          chats: [],
+          absent: [],
+          notChat: ["agent-1", "agent-1"],
+        }),
+      ).toBe(false);
+      expect(
+        accepts({
+          kind: "rows",
+          chats: [row],
+          absent: [],
+          notChat: [row.chatId],
+        }),
+      ).toBe(false);
+      expect(
+        accepts({
+          kind: "rows",
+          chats: [],
+          absent: ["chat-9"],
+          notChat: ["chat-9"],
+        }),
+      ).toBe(false);
+    });
+
+    it("treats ids differing only in case as different ids", () => {
+      expect(
+        accepts({
+          kind: "rows",
+          chats: [{ ...row, chatId: "chat-a" }],
+          absent: ["Chat-A"],
+          notChat: ["CHAT-A"],
+        }),
+      ).toBe(true);
+    });
+
+    it("counts toward the ids a rows answer may name", () => {
+      const rows = (chats: number, absent: number, notChat: number) =>
+        accepts({
+          kind: "rows",
+          chats: rowsNamed(chats),
+          absent: idsNamed(absent).map((id) => `absent-${id}`),
+          notChat: idsNamed(notChat).map((id) => `agent-${id}`),
+        });
+      expect(rows(20, 20, 10)).toBe(true);
+      expect(rows(20, 20, 11)).toBe(false);
+      expect(rows(0, 0, LIST_CHAT_RECORDS_MAX_IDS)).toBe(true);
+      expect(rows(0, 0, LIST_CHAT_RECORDS_MAX_IDS + 1)).toBe(false);
+    });
+  });
+});
+
+describe("a rows answer against the ids it was asked for", () => {
+  const answer = (response: Record<string, unknown>) => {
+    const parsed = responseSchema.parse(response);
+    if (parsed.kind !== "rows") throw new Error("not a rows answer");
+    return parsed;
+  };
+  const asked = ["chat-0", "chat-1", "agent-2"];
+
+  it("accepts each asked id exactly once across chats, absent and notChat", () => {
+    expect(
+      rowsAnswerPartitionsIds(
+        asked,
+        answer({
+          kind: "rows",
+          chats: rowsNamed(1),
+          absent: ["chat-1"],
+          notChat: ["agent-2"],
+        }),
+      ),
+    ).toBe(true);
+    expect(
+      rowsAnswerPartitionsIds(
+        ["chat-0", "chat-1"],
+        answer({ kind: "rows", chats: rowsNamed(1), absent: ["chat-1"] }),
+      ),
+    ).toBe(true);
+  });
+
+  it("refuses an answer that leaves out an asked id or names another", () => {
+    expect(
+      rowsAnswerPartitionsIds(
+        asked,
+        answer({ kind: "rows", chats: rowsNamed(1), absent: ["chat-1"] }),
+      ),
+    ).toBe(false);
+    expect(
+      rowsAnswerPartitionsIds(
+        asked,
+        answer({
+          kind: "rows",
+          chats: rowsNamed(1),
+          absent: ["chat-1"],
+          notChat: ["agent-3"],
+        }),
+      ),
+    ).toBe(false);
+  });
+
+  it("refuses an id answered under another spelling", () => {
+    expect(
+      rowsAnswerPartitionsIds(
+        asked,
+        answer({
+          kind: "rows",
+          chats: rowsNamed(1),
+          absent: ["Chat-1"],
+          notChat: ["agent-2"],
+        }),
+      ),
+    ).toBe(false);
   });
 });
 
