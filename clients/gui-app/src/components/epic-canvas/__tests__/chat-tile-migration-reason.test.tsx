@@ -25,7 +25,7 @@ import {
   UPDATING_NOTICE,
   UNKNOWN_NOTICE,
   UNCHECKED_NOTICE,
-  NAMED,
+  namedUnchecked,
   waitForOpenConversation,
   liveHandle,
   publishKindlessRecord,
@@ -66,7 +66,7 @@ describe("a chat with a reason while the task's chats are updated", () => {
     expect(screen.getByRole("button", { name: "Send" })).not.toBeNull();
   });
 
-  it("offers Try again and Report on a chat that could not be checked, and Try again asks the task's host", async () => {
+  async function renderUncheckedWithRetry(): Promise<() => void> {
     useDesktopDialogStore.setState({ reportIssueAvailable: true });
     renderChatTile();
     await waitForOpenConversation();
@@ -81,8 +81,29 @@ describe("a chat with a reason while the task's chats are updated", () => {
       handle.store.setState({ retryChatMigration: retry });
     });
     publishKindlessRecord();
+    return retry;
+  }
 
-    setResult({ uncheckedChatIds: NAMED });
+  it.each(["team", "no-evidence"] as const)(
+    "offers Report only on a chat the host could not check for the reason %s",
+    async (reason) => {
+      const retry = await renderUncheckedWithRetry();
+
+      setResult({ uncheckedChatIds: namedUnchecked(reason) });
+
+      expect(screen.getByText(UNCHECKED_NOTICE)).not.toBeNull();
+      expect(
+        screen.getByRole("button", { name: "Report issue" }),
+      ).not.toBeNull();
+      expect(screen.queryByRole("button", { name: "Try again" })).toBeNull();
+      expect(retry).not.toHaveBeenCalled();
+    },
+  );
+
+  it("offers Try again and Report on an unreachable chat, and Try again asks the task's host", async () => {
+    const retry = await renderUncheckedWithRetry();
+
+    setResult({ uncheckedChatIds: namedUnchecked("unreachable") });
 
     expect(screen.getByText(UNCHECKED_NOTICE)).not.toBeNull();
     expect(screen.getByRole("button", { name: "Report issue" })).not.toBeNull();
