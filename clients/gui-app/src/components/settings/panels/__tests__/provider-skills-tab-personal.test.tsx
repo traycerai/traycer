@@ -5,6 +5,10 @@ import type {
 import type { ProviderCliState } from "@traycer/protocol/host/provider-schemas";
 import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import {
+  ConfigurationSourceContext,
+  type ConfigurationSource,
+} from "@/components/settings/environment/configuration-source";
 import type { AntigravityAccountTabContext } from "@/components/settings/panels/antigravity-account-selection";
 import { ProviderPluginsTab } from "@/components/settings/panels/provider-plugins-tab";
 import { ProviderSkillsTab } from "@/components/settings/panels/provider-skills-tab";
@@ -155,24 +159,52 @@ const THIS_COMPUTER: EnvironmentPick = {
   hostId: "host-1",
   hostName: "Mac",
 };
+const VIEWER_SOURCE: ConfigurationSource = {
+  kind: "pool",
+  configuration: "team",
+  environmentId: "env-team",
+  roomId: "room-team",
+  providerHandle: null,
+  effectiveRole: "viewer",
+};
+const PERSONAL_OWNER_SOURCE: ConfigurationSource = {
+  kind: "pool",
+  configuration: "personal",
+  environmentId: "env-personal",
+  roomId: "room-personal",
+  providerHandle: null,
+  effectiveRole: "owner",
+};
+const HOST_SOURCE: ConfigurationSource = { kind: "host" };
 
 const EMPTY_STATE_LINE = /can.t add them/;
 const NO_FOLDER_LINE =
   "Choose a project folder above to manage project-scoped skills on this host.";
 
-function showTabAs(pick: EnvironmentPick): void {
+function showTabAs(pick: EnvironmentPick, source: ConfigurationSource): void {
   useSettingsEnvironmentPickStore.setState({ pick });
-  render(<ProviderSkillsTab state={skillsState()} />);
+  render(
+    <ConfigurationSourceContext.Provider value={source}>
+      <ProviderSkillsTab state={skillsState()} />
+    </ConfigurationSourceContext.Provider>,
+  );
 }
 
 /** A provider that reads skills but offers no way to add one. */
-function showReadOnlyProviderTabAs(pick: EnvironmentPick): void {
+function showReadOnlyProviderTabAs(
+  pick: EnvironmentPick,
+  source: ConfigurationSource,
+): void {
   const state = skillsState();
   if (state.nativeCapabilities.skills === null) throw new Error("no skills");
   state.nativeCapabilities.skills.actionScopes.create = [];
   state.nativeCapabilities.skills.actionScopes.import = [];
   useSettingsEnvironmentPickStore.setState({ pick });
-  render(<ProviderSkillsTab state={state} />);
+  render(
+    <ConfigurationSourceContext.Provider value={source}>
+      <ProviderSkillsTab state={state} />
+    </ConfigurationSourceContext.Provider>,
+  );
 }
 
 function openOwnSkill(): void {
@@ -190,9 +222,9 @@ afterEach(() => {
   useSettingsEnvironmentPickStore.setState({ pick: null });
 });
 
-describe("the provider Skills tab under Personal", () => {
+describe("the provider Skills tab for a viewer", () => {
   it("lists the skills and opens one", () => {
-    showTabAs(PERSONAL);
+    showTabAs(PERSONAL, VIEWER_SOURCE);
 
     openOwnSkill();
 
@@ -200,13 +232,13 @@ describe("the provider Skills tab under Personal", () => {
   });
 
   it("offers no Add skill, though the provider can create and import", () => {
-    showTabAs(PERSONAL);
+    showTabAs(PERSONAL, VIEWER_SOURCE);
 
     expect(screen.queryByRole("button", { name: /Add skill/ })).toBeNull();
   });
 
   it("offers no Edit, Update from source or Remove in a skill's dialog", () => {
-    showTabAs(PERSONAL);
+    showTabAs(PERSONAL, VIEWER_SOURCE);
 
     openOwnSkill();
 
@@ -220,7 +252,7 @@ describe("the provider Skills tab under Personal", () => {
 
   it("says nothing about adding skills when the list is empty", () => {
     fixtures.skills = [];
-    showReadOnlyProviderTabAs(PERSONAL);
+    showReadOnlyProviderTabAs(PERSONAL, VIEWER_SOURCE);
 
     expect(
       screen.getByText("Skills give agents instructions for a kind of task."),
@@ -230,7 +262,7 @@ describe("the provider Skills tab under Personal", () => {
 
   it("shows the list alone, with no read-only notice, for an Antigravity account whose skills are read-only", () => {
     fixtures.readOnly = true;
-    showTabAs(PERSONAL);
+    showTabAs(PERSONAL, VIEWER_SOURCE);
 
     expect(
       screen.queryByTestId("antigravity-server-skills-read-only-notice"),
@@ -242,37 +274,43 @@ describe("the provider Skills tab under Personal", () => {
 
   it("says nothing about managing project skills when the Project scope has no folder", () => {
     fixtures.projectWithNoFolder = true;
-    showTabAs(PERSONAL);
+    showTabAs(PERSONAL, VIEWER_SOURCE);
 
     expect(screen.getByText("Select a folder")).toBeTruthy();
     expect(screen.queryByText(NO_FOLDER_LINE)).toBeNull();
   });
 });
 
-describe("the provider Skills tab on a computer's own row", () => {
-  it("offers Add skill, and Edit, Update from source and Remove in a skill's dialog", () => {
-    showTabAs(THIS_COMPUTER);
+describe("the provider Skills tab for an editable computer or environment", () => {
+  it.each([
+    ["Personal", PERSONAL, PERSONAL_OWNER_SOURCE],
+    ["a computer's own row", THIS_COMPUTER, HOST_SOURCE],
+  ])(
+    "offers Add skill, and Edit, Update from source and Remove in a skill's dialog under %s",
+    (_label, pick, source) => {
+      showTabAs(pick, source);
 
-    expect(screen.getByRole("button", { name: /Add skill/ })).toBeTruthy();
-    openOwnSkill();
+      expect(screen.getByRole("button", { name: /Add skill/ })).toBeTruthy();
+      openOwnSkill();
 
-    expect(screen.getByRole("button", { name: "Edit" })).toBeTruthy();
-    expect(
-      screen.getByRole("button", { name: "Update from source" }),
-    ).toBeTruthy();
-    expect(screen.getByRole("button", { name: "Remove" })).toBeTruthy();
-  });
+      expect(screen.getByRole("button", { name: "Edit" })).toBeTruthy();
+      expect(
+        screen.getByRole("button", { name: "Update from source" }),
+      ).toBeTruthy();
+      expect(screen.getByRole("button", { name: "Remove" })).toBeTruthy();
+    },
+  );
 
   it("draws the line about adding skills when the list is empty and the provider cannot add", () => {
     fixtures.skills = [];
-    showReadOnlyProviderTabAs(THIS_COMPUTER);
+    showReadOnlyProviderTabAs(THIS_COMPUTER, HOST_SOURCE);
 
     expect(screen.getByText(EMPTY_STATE_LINE)).toBeTruthy();
   });
 
   it("draws the read-only notice for an Antigravity account whose skills are read-only", () => {
     fixtures.readOnly = true;
-    showTabAs(THIS_COMPUTER);
+    showTabAs(THIS_COMPUTER, HOST_SOURCE);
 
     expect(
       screen.getByTestId("antigravity-server-skills-read-only-notice"),
@@ -281,7 +319,7 @@ describe("the provider Skills tab on a computer's own row", () => {
 
   it("asks for a project folder when the Project scope has none", () => {
     fixtures.projectWithNoFolder = true;
-    showTabAs(THIS_COMPUTER);
+    showTabAs(THIS_COMPUTER, HOST_SOURCE);
 
     expect(screen.getByText(NO_FOLDER_LINE)).toBeTruthy();
   });
@@ -357,17 +395,22 @@ const ACCOUNT_BAR_STATES = [
 
 function showAntigravityTabAs(
   pick: EnvironmentPick,
+  source: ConfigurationSource,
   context: AntigravityAccountTabContext,
 ): void {
   useSettingsEnvironmentPickStore.setState({ pick });
-  render(<ProviderSkillsTab state={context.state} accountContext={context} />);
+  render(
+    <ConfigurationSourceContext.Provider value={source}>
+      <ProviderSkillsTab state={context.state} accountContext={context} />
+    </ConfigurationSourceContext.Provider>,
+  );
 }
 
-describe("the Antigravity account bar on the Skills tab under Personal", () => {
+describe("the Antigravity account bar on the Skills tab for a viewer", () => {
   it.each(ACCOUNT_BAR_STATES)(
     "words $name as a list, with no Terminal note",
     ({ context, listing, managing }) => {
-      showAntigravityTabAs(PERSONAL, context);
+      showAntigravityTabAs(PERSONAL, VIEWER_SOURCE, context);
 
       if (listing !== null) expect(screen.getByText(listing)).toBeTruthy();
       if (managing !== null) expect(screen.queryByText(managing)).toBeNull();
@@ -376,11 +419,11 @@ describe("the Antigravity account bar on the Skills tab under Personal", () => {
   );
 });
 
-describe("the Antigravity account bar on the Skills tab of a computer's own row", () => {
+describe("the Antigravity account bar on the Skills tab of an editable computer", () => {
   it.each(ACCOUNT_BAR_STATES)(
     "words $name as managing, with the Terminal note where it applies",
     ({ context, managing, terminalNote }) => {
-      showAntigravityTabAs(THIS_COMPUTER, context);
+      showAntigravityTabAs(THIS_COMPUTER, HOST_SOURCE, context);
 
       if (managing !== null) expect(screen.getByText(managing)).toBeTruthy();
       expect(screen.queryByTestId(TERMINAL_NOTICE_ID) !== null).toBe(

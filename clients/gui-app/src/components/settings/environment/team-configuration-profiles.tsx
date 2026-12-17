@@ -26,6 +26,7 @@ import type { EnvironmentAccountDropdown } from "./environment-local-sign-ins";
 import {
   useCanEditConfiguration,
   useConfigurationSource,
+  type ConfigurationSource,
 } from "./configuration-source";
 
 const NO_REMOVED_PROFILES: readonly RemovedProviderProfile[] = [];
@@ -74,7 +75,7 @@ export function ConfigurationProfiles(props: {
     invalidateMethods: [],
   });
   const [pickedKey, setPickedKey] = useState<string | null>(
-    props.focusProfileKey ?? null,
+    props.focusProfileKey,
   );
   const [editOpen, setEditOpen] = useState(false);
   const [editSession, setEditSession] = useState(0);
@@ -155,7 +156,8 @@ export function ConfigurationProfiles(props: {
         usagePresentation={null}
         eligibilityControls={{
           pending: () => setEnabledPut.isPending,
-          disabledReason: () => (canEdit ? null : "You have view-only access."),
+          disabledReason: () =>
+            profileEnablementDisabledReason(canEdit, source),
           onSetEnabled: setEnabled,
         }}
         admissionByProfileId={null}
@@ -211,6 +213,17 @@ export function ConfigurationProfiles(props: {
       ) : null}
     </section>
   );
+}
+
+function profileEnablementDisabledReason(
+  canEdit: boolean,
+  source: ConfigurationSource,
+): string | null {
+  if (canEdit) return null;
+  if (source.kind === "pool" && source.transportReadOnly) {
+    return "Switch to a Personal computer to change this.";
+  }
+  return "You have view-only access.";
 }
 
 /**

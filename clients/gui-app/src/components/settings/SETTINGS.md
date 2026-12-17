@@ -926,10 +926,15 @@ and the computer's part of CLI & Args) are dimmed and inert until it is turned
 on; the environment's pack setting in CLI & Args stays live. Otherwise a subtitle
 reads **key** when a live key is set, and with no profiles or linked plan
 **local sign-in** or **not signed in** from the computers' answers.
-Admins and editors change the selected computer's own sections; the computer
-refuses a person once it no longer serves that team.
-Viewers can navigate sections and inspect profiles, including disabled ones.
-They cannot change settings, toggle profiles or start sign-ins. The Account
+Admins and editors change the selected computer's own sections (including
+Skills, Plugins, Permissions, Model Providers and CLI & Args); the computer
+refuses a person once it no longer serves that team. Antigravity's Plugins and
+Skills tabs carry the selected computer's account picker so they list and act
+on the chosen account.
+Viewers can navigate every section, inspect profiles (including disabled ones),
+open skill details, search and filter lists without changing anything.
+Write controls stay disabled or hidden, and off-provider hints omit "Turn it on"
+when the person cannot enable the provider. The Account
 tab shows key status without an editable field for team viewers. Sign-ins run
 on the person's session, so a computer that serves the window read-only does
 not withhold them.
@@ -1114,12 +1119,10 @@ under "On <host> only · not shared", what the provider holds on the viewing
 host by itself, at global scope and in each project and worktree this client
 opened there (`on-host-only-entries.tsx`), each with where it lives and "Add to
 <name>". A refused Add shows the host's own words beside the button, here and
-on a Local row; only a failed send toasts. On a team, and on Personal read from
-the cloud, a provider has no Skills tab: the configuration's skills are on its
-Skills page. On Personal read through the window's computer that runs it, a
-provider's Skills tab is that computer's own list, as on a Local row, where the
-provider's tabs are the computer's own, whole. The page's words live in
-`mcp-skills-copy.ts`.
+on a Local row; only a failed send toasts. A provider's Skills tab shows the
+selected computer's own skills (editable by owners, admins and editors;
+read-only for viewers), while shared environment skills live on the
+configuration's Skills page. The page's words live in `mcp-skills-copy.ts`.
 
 On a Local row's host tabs, a Personal entry the host passes on only Remove and an MCP server's tool
 switches. The MCP server switch is held off with "Change this in Settings ▸ Personal."

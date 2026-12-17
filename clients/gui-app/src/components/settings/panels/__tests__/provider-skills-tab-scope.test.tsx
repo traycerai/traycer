@@ -506,31 +506,21 @@ describe("<ProviderSkillsTab /> global-only caption", () => {
   });
 
   it.each([
-    [
-      "Personal",
-      cloud("personal", "env-personal"),
-      "Which of Personal's skills Codex uses, on every computer and sandbox running Personal.",
-    ],
-    [
-      "a team",
-      cloud("team", "env-a"),
-      "Which of Acme's skills Codex uses, on every host running Acme.",
-    ],
-    [
-      "the host",
-      { kind: "host" } satisfies ConfigurationSource,
-      "Applies to every folder on this host.",
-    ],
+    ["Personal", cloud("personal", "env-personal")],
+    ["a team", cloud("team", "env-a")],
+    ["the host", { kind: "host" } satisfies ConfigurationSource],
   ])(
-    "names where a global skill applies under %s",
-    (_name, source, caption) => {
+    "describes the selected host's global skills under %s",
+    (_name, source) => {
       render(
         <ConfigurationSourceContext.Provider value={source}>
           <ProviderSkillsTab state={skillsState()} />
         </ConfigurationSourceContext.Provider>,
       );
 
-      expect(screen.getByText(caption)).toBeDefined();
+      expect(
+        screen.getByText("Applies to every folder on this host."),
+      ).toBeDefined();
     },
   );
 });

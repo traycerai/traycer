@@ -71,6 +71,7 @@ import {
 import { ProviderListSearchEmptyState } from "./provider-list-search";
 import { ProviderModelProviderConnectDialog } from "./provider-model-provider-connect-dialog";
 import { useRequesterHostId } from "@/hooks/host/use-requester-host-id";
+import { useCanEditConfiguration } from "@/components/settings/environment/configuration-source";
 import { HostReadFailure } from "@/components/settings/host-scope/host-scope-gate";
 import type { HostRpcError } from "@traycer-clients/shared/host-transport/host-messenger";
 
@@ -239,6 +240,31 @@ function isConnectable(
     capabilities.actions.includes("connect") ||
     capabilities.actions.includes("oauth")
   );
+}
+
+function modelProviderActionRights(
+  capabilities: ProviderModelProvidersCapabilities,
+  canEdit: boolean,
+): {
+  readonly canDisconnect: boolean;
+  readonly connectable: boolean;
+  readonly canCreateCustom: boolean;
+  readonly canUpdateCustom: boolean;
+} {
+  if (!canEdit) {
+    return {
+      canDisconnect: false,
+      connectable: false,
+      canCreateCustom: false,
+      canUpdateCustom: false,
+    };
+  }
+  return {
+    canDisconnect: capabilities.actions.includes("disconnect"),
+    connectable: isConnectable(capabilities),
+    canCreateCustom: capabilities.actions.includes("createCustom"),
+    canUpdateCustom: capabilities.actions.includes("updateCustom"),
+  };
 }
 
 /**
@@ -530,6 +556,7 @@ export function ProviderModelProvidersTab(props: {
   readonly hiddenModelProviders: readonly string[] | undefined;
 }): ReactNode {
   const { providerId, providerLabel, capabilities, packPreparing } = props;
+  const canEdit = useCanEditConfiguration();
   // Subscribed for the re-render; the id itself comes off the BOUND client,
   // because Settings can target a non-active host - the same rule
   // `useProviderNativeScope` follows, and for the same reason: an attempt filed
@@ -588,15 +615,12 @@ export function ProviderModelProvidersTab(props: {
 
   useResumedConnectTarget({
     entries: pendingAuthEntries,
-    resumed: autoAdoptAttempt,
+    resumed: canEdit ? autoAdoptAttempt : null,
     connectTargetId,
     onAdopt: setConnectTargetId,
   });
 
-  const connectTarget =
-    connectTargetId === null
-      ? null
-      : (entries.find((entry) => entry.id === connectTargetId) ?? null);
+  const connectTarget = entryById(entries, connectTargetId);
 
   const resumedForTarget = attemptForTarget({
     entries: pendingAuthEntries,
@@ -635,9 +659,8 @@ export function ProviderModelProvidersTab(props: {
     );
   }, [auth, configWrite, disconnectTarget, providerId]);
 
-  const canDisconnect = capabilities.actions.includes("disconnect");
-  const connectable = isConnectable(capabilities);
-  const canCreateCustom = capabilities.actions.includes("createCustom");
+  const { canDisconnect, connectable, canCreateCustom, canUpdateCustom } =
+    modelProviderActionRights(capabilities, canEdit);
   // Memoized on the catalog, so the open form re-locks when a refetch actually
   // changes what is declared and never on an unrelated render.
   const openFormId = openCustomFormId(customForm.state);
@@ -669,6 +692,7 @@ export function ProviderModelProvidersTab(props: {
         the same sign-ins.
         <PickerVisibilitySentence
           supported={visibility.supported}
+          canEdit={canEdit}
           providerLabel={providerLabel}
         />
       </p>
@@ -698,6 +722,7 @@ export function ProviderModelProvidersTab(props: {
           ) : null
         }
         visibility={visibility}
+        canEdit={canEdit}
         listPending={listQuery.isPending}
         // A refetch AFTER a mutation is not instant and cannot be made so: the
         // host rotates its managed server on every write, so the next list pays
@@ -736,7 +761,7 @@ export function ProviderModelProvidersTab(props: {
         onAddCustom={() => {
           customForm.open(null);
         }}
-        canUpdateCustom={capabilities.actions.includes("updateCustom")}
+        canUpdateCustom={canUpdateCustom}
         onEditCustom={customForm.open}
         onReenableCustom={customForm.reenable}
         connectable={connectable}
@@ -799,11 +824,10 @@ export function ProviderModelProvidersTab(props: {
           if (!open) setDisconnectTarget(null);
         }}
         title="Disconnect provider"
-        description={
-          disconnectTarget === null
-            ? ""
-            : disconnectDescription(disconnectTarget, providerLabel)
-        }
+        description={modelProviderDisconnectText(
+          disconnectTarget,
+          providerLabel,
+        )}
         cascadeSummary={null}
         actionLabel="Disconnect"
         isPending={disconnectPending}
@@ -817,6 +841,7 @@ type ModelProvidersBodyProps = {
   /** The search and filter row, or null while there is nothing to search. */
   readonly controls: ReactNode;
   readonly visibility: ModelProviderVisibility;
+  readonly canEdit: boolean;
   readonly listPending: boolean;
   /** A refetch is in flight over data already on screen. */
   readonly refreshing: boolean;
@@ -1044,7 +1069,9 @@ function ModelProviderCards(props: ModelProvidersBodyProps): ReactNode {
           {connected.map((entry) =>
             renderRow(
               entry,
-              withSwitch ? rowVisibility(props.visibility, entry.id) : null,
+              withSwitch
+                ? rowVisibility(props.visibility, entry.id, props.canEdit)
+                : null,
             ),
           )}
         </ModelProviderSection>
@@ -1065,14 +1092,31 @@ function ModelProviderCards(props: ModelProvidersBodyProps): ReactNode {
 function rowVisibility(
   visibility: ModelProviderVisibility,
   modelProviderId: string,
+  canEdit: boolean,
 ): ModelProviderRowVisibility {
   return {
     shown: visibility.isShown(modelProviderId),
-    settling: visibility.isSettling(modelProviderId),
+    settling: visibility.isSettling(modelProviderId) || !canEdit,
     onShownChange: (shown) => {
+      if (!canEdit) return;
       visibility.setShown(modelProviderId, shown);
     },
   };
+}
+
+function entryById(
+  entries: readonly ModelProviderEntry[],
+  id: string | null,
+): ModelProviderEntry | null {
+  if (id === null) return null;
+  return entries.find((entry) => entry.id === id) ?? null;
+}
+
+function modelProviderDisconnectText(
+  target: ModelProviderEntry | null,
+  providerLabel: string,
+): string {
+  return target === null ? "" : disconnectDescription(target, providerLabel);
 }
 
 /**
@@ -1081,9 +1125,10 @@ function rowVisibility(
  */
 function PickerVisibilitySentence(props: {
   readonly supported: boolean;
+  readonly canEdit: boolean;
   readonly providerLabel: string;
 }): ReactNode {
-  if (!props.supported) return null;
+  if (!props.supported || !props.canEdit) return null;
   return ` Turn a provider off to hide its models in Traycer; it stays connected in ${props.providerLabel}.`;
 }
 

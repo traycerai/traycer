@@ -145,9 +145,15 @@ export function ComputerProviderSection({
           {/* Keyed by provider: the group holds a local echo of the user's
               flip while the host's read-back is in flight, and that echo
               belongs to one provider. */}
-          <ProviderNativeSubagentsGroup key={state.providerId} state={state} />
+          <ProviderNativeSubagentsGroup
+            key={`subagents:${state.providerId}`}
+            state={state}
+          />
           {/* Keyed by provider for the same reason. */}
-          <ProviderNativeMemoryGroup key={state.providerId} state={state} />
+          <ProviderNativeMemoryGroup
+            key={`memory:${state.providerId}`}
+            state={state}
+          />
           <ClaudeArtifactsGroup providerId={state.providerId} hostId={hostId} />
           {state.providerId === "claude-code" && hostId !== null ? (
             <ClaudeAgentLaunchGroup key={hostId} hostId={hostId} />

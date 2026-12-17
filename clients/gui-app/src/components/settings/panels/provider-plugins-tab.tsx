@@ -35,6 +35,7 @@ import {
   type McpScopeTarget,
 } from "./provider-mcp-scope-picker";
 import { useProviderNativeScope } from "./use-provider-native-scope";
+import { useCanEditConfiguration } from "@/components/settings/environment/configuration-source";
 import { HostReadFailure } from "@/components/settings/host-scope/host-scope-gate";
 import type { HostRpcError } from "@traycer-clients/shared/host-transport/host-messenger";
 import { isProviderNativeRpcError } from "@/hooks/providers/native-response-map";
@@ -217,6 +218,7 @@ function ProviderPluginsTabBody({
   readonly caps: ProviderPluginsCapabilities;
   readonly accountContext: AntigravityAccountTabContext | null;
 }): ReactNode {
+  const canEdit = useCanEditConfiguration();
   const accountSelection = antigravityAccountSelectionFor(accountContext);
   const requiresAccount = providerId === "antigravity";
   const activeAccount = accountSelection?.account ?? null;
@@ -236,7 +238,9 @@ function ProviderPluginsTabBody({
     listEnabled,
     workspacesLoading,
   } = scopeState;
-  const { isReadOnly, canAdd } = pluginCapabilityFlags(caps, effectiveScope);
+  const capabilityFlags = pluginCapabilityFlags(caps, effectiveScope);
+  const isReadOnly = !canEdit || capabilityFlags.isReadOnly;
+  const canAdd = canEdit && capabilityFlags.canAdd;
 
   const listQuery = useProvidersPluginsList({
     providerId,
@@ -303,6 +307,7 @@ function ProviderPluginsTabBody({
 
   const runMutation = useCallback(
     (mutation: ProvidersPluginsMutateAction, trackId: string | null): void => {
+      if (!canEdit) return;
       setLocalError(null);
       if (trackId !== null) markPending(trackId, true);
       mutate.mutate(
@@ -333,6 +338,7 @@ function ProviderPluginsTabBody({
     },
     [
       activeAccount,
+      canEdit,
       effectiveScope,
       listWorkspaceRoot,
       markPending,
@@ -351,7 +357,7 @@ function ProviderPluginsTabBody({
           context={accountContext}
           selection={accountSelection}
           surfaceLabel="plugins"
-          listOnly={false}
+          listOnly={!canEdit}
         />
       ) : null}
       {/*

@@ -237,17 +237,27 @@ function railButtonClass(selected: boolean): string {
   );
 }
 
+function providerOffHintText(
+  name: string,
+  namesKey: boolean,
+  canEnable: boolean,
+): string {
+  if (!canEnable) return `${name} is off on this computer.`;
+  return namesKey
+    ? `${name} is off. Turn it on to add a key or change its settings.`
+    : `${name} is off. Turn it on to change its settings.`;
+}
+
 /** The reason a dimmed, inert pane gives: the provider is off. */
 export function ProviderOffHint(props: {
   readonly providerId: ProviderId;
   readonly namesKey: boolean;
+  readonly canEnable: boolean;
 }): ReactNode {
   const name = PROVIDER_DISPLAY_NAMES[props.providerId];
   return (
     <p className="px-0 pb-2 text-ui-xs text-muted-foreground">
-      {props.namesKey
-        ? `${name} is off. Turn it on to add a key or change its settings.`
-        : `${name} is off. Turn it on to change its settings.`}
+      {providerOffHintText(name, props.namesKey, props.canEnable)}
     </p>
   );
 }
@@ -283,6 +293,8 @@ export function ProviderSections(props: {
   readonly inertTabs: readonly ProviderTabKey[];
   /** Whether turning the provider on is also what lets a key be added. */
   readonly offHintNamesKey: boolean;
+  /** Whether the person can turn the provider on here. */
+  readonly canEnable: boolean;
   readonly renderSection: (tab: ProviderTabKey) => ReactNode;
 }): ReactNode {
   const { providerId, tabs, activeTab, onActiveTabChange } = props;
@@ -321,6 +333,7 @@ export function ProviderSections(props: {
             <ProviderOffHint
               providerId={providerId}
               namesKey={props.offHintNamesKey}
+              canEnable={props.canEnable}
             />
           ) : null}
           {isMobile ? (

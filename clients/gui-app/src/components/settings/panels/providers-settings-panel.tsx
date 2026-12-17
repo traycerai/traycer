@@ -23,11 +23,6 @@ import {
   stripAntigravityNativeCapabilitiesForPreV1016,
   type ProviderCliState,
 } from "@traycer/protocol/host/provider-schemas";
-import {
-  ANTIGRAVITY_NATIVE_LIST_REQUIRED_HOST_VERSION,
-  ANTIGRAVITY_NATIVE_MUTATE_REQUIRED_HOST_VERSION,
-} from "@traycer/protocol/host";
-import { negotiatedVersionMeetsRequirement } from "@traycer/protocol/host-transport/remote/rpc-types";
 import { guardHostDispatch } from "@traycer/protocol/host-transport/dispatch-lifetime";
 import { RetryableTransportError } from "@traycer-clients/shared/host-transport/host-messenger";
 import type {
@@ -66,7 +61,6 @@ import {
 import { useProvidersSettingsFileStatus } from "@/hooks/providers/use-providers-settings-file-status-query";
 import {
   useHostMethodSchemaVersion,
-  useHostMethodSupport,
   useHostSupportsMethod,
 } from "@/hooks/host/use-host-supports-method";
 import { catalogLineKnowsAutoMode } from "@/components/home/data/landing-options";
@@ -120,7 +114,10 @@ import { ProviderAuthBadge, ProviderAuthLine } from "./provider-auth-display";
 import { TraycerSubscriptionSection } from "./traycer-subscription-section";
 import { ProviderRateLimitForProvider } from "./provider-rate-limit-section";
 import { ProviderMcpTab } from "./provider-mcp-tab";
-import type { AntigravityAccountTabContext } from "./antigravity-account-selection";
+import {
+  useAntigravityAccountTabsAllowed,
+  type AntigravityAccountTabContext,
+} from "./antigravity-account-selection";
 import { resolveRateLimitFetchEligibility } from "@/lib/rate-limit-providers";
 import {
   AddProviderProfileDialog,
@@ -895,35 +892,6 @@ function listKeptForSignIn(
 }
 
 const NO_UNREADABLE_PROVIDER_IDS: readonly string[] = [];
-
-function useAntigravityAccountTabsAllowed(hostId: string | null): boolean {
-  const listVersion = useHostMethodSchemaVersion(hostId, "providers.list");
-  const mutateVersion = useHostMethodSchemaVersion(
-    hostId,
-    "providers.nativeMutate",
-  );
-  const mutateSupport = useHostMethodSupport(hostId, "providers.nativeMutate");
-  if (mutateSupport === false) return false;
-  if (
-    listVersion !== null &&
-    !negotiatedVersionMeetsRequirement(
-      listVersion,
-      ANTIGRAVITY_NATIVE_LIST_REQUIRED_HOST_VERSION,
-    )
-  ) {
-    return false;
-  }
-  if (
-    mutateVersion !== null &&
-    !negotiatedVersionMeetsRequirement(
-      mutateVersion,
-      ANTIGRAVITY_NATIVE_MUTATE_REQUIRED_HOST_VERSION,
-    )
-  ) {
-    return false;
-  }
-  return true;
-}
 
 /**
  * Which of the two settings-file resets the scoped host offers, and the status
@@ -1732,6 +1700,7 @@ function ProviderDetail({
         onActiveTabChange={onActiveTabChange}
         inertTabs={detailPaneInert ? tabs.filter((tab) => tab !== "usage") : []}
         offHintNamesKey
+        canEnable
         renderSection={(tab) => (
           <ProviderTabBody
             tab={tab}

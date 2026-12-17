@@ -2,6 +2,10 @@ import "./team-provider-profiles-test-support";
 import { cleanup, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import {
+  ANTIGRAVITY_NATIVE_LIST_REQUIRED_HOST_VERSION,
+  ANTIGRAVITY_NATIVE_MUTATE_REQUIRED_HOST_VERSION,
+} from "@traycer/protocol/host";
 import type {
   ProviderCliState,
   ProviderManagedVersions,
@@ -33,7 +37,9 @@ import {
   cursorProviderListRow,
   handlers,
   pack,
+  profile,
   railPieces,
+  teamProviderProfile,
 } from "./team-providers-test-support";
 
 const PACK_METHODS = {
@@ -61,6 +67,32 @@ function managedVersions(): ProviderManagedVersions {
   };
 }
 
+const GLOBAL_SKILL_CAPS = {
+  actionScopes: {
+    list: ["global" as const],
+    add: [],
+    create: ["global" as const],
+    import: ["global" as const],
+    remove: ["global" as const],
+    inspect: ["global" as const],
+    edit: ["global" as const],
+    update: ["global" as const],
+  },
+};
+
+const GLOBAL_PLUGIN_CAPS = {
+  addModes: ["cli-source" as const],
+  marketplaceBrowse: false,
+  actionScopes: {
+    list: ["global" as const],
+    add: ["global" as const],
+    remove: ["global" as const],
+    setEnabled: ["global" as const],
+  },
+  traycerSessionToolsNotice: false,
+  openChatsApplyNextMessage: false,
+};
+
 /** Claude as a computer reports it with a pack, and every section on offer. */
 function claudeWithPack(enabled: boolean): ProviderCliState {
   return {
@@ -68,9 +100,49 @@ function claudeWithPack(enabled: boolean): ProviderCliState {
     enabled,
     packId: "claude-pack",
     managedVersions: managedVersions(),
+    candidates: [
+      {
+        kind: "bundled",
+        path: "/opt/traycer/claude",
+        available: true,
+        version: "1.2.0",
+        versionPending: false,
+      },
+      {
+        kind: "custom",
+        path: "/usr/local/bin/claude",
+        available: true,
+        version: "1.1.0",
+        versionPending: false,
+      },
+    ],
     nativeCapabilities: {
       ...providerState("claude-code", null).nativeCapabilities,
       supportedTabs: ["general", "env", "usage", "mcp", "plugins", "skills"],
+      plugins: GLOBAL_PLUGIN_CAPS,
+      skills: GLOBAL_SKILL_CAPS,
+    },
+  };
+}
+
+function antigravityWithAccount(): ProviderCliState {
+  return {
+    ...providerState("antigravity", null),
+    enabled: true,
+    profiles: [
+      teamProviderProfile({
+        profileId: "ag-prof-1",
+        label: "Work Google",
+        authStatus: "authenticated",
+        personNotice: null,
+        apiKeyConfigured: false,
+      }),
+    ],
+    nativeCapabilities: {
+      ...providerState("antigravity", null).nativeCapabilities,
+      supportedTabs: ["general", "env", "usage", "mcp", "plugins", "skills"],
+      plugins: GLOBAL_PLUGIN_CAPS,
+      skills: GLOBAL_SKILL_CAPS,
     },
   };
 }
@@ -96,36 +168,88 @@ async function admit(): Promise<void> {
   admitCurrentUserToTeamWindow();
 }
 
-async function mountEnvironment(
+async function mountEnvironmentWith(
   providers: readonly ProviderCliState[],
   role: TeamPageRole,
+  extraHandlers: Readonly<Record<string, (params: unknown) => unknown>>,
+  listVersion: { readonly major: number; readonly minor: number },
 ): Promise<TeamBoundaryPageHarness> {
   const harness = mountTeamPageThroughBoundary(
     role,
     {
       ...handlers(() => [pack("1.2.0", 3)]),
       "environment.host.list": () => ({ hosts: [reachableHost] }),
-      "providers.list": () => ({
+      "providers.list": (params: unknown) => ({
         providers: [...providers],
-        native: null,
+        native: nativeListAnswer(params),
         offersSignIns: true,
       }),
+      ...extraHandlers,
     },
     "providers",
   );
-  negotiateMethods({
-    "providers.list": { major: 10, minor: 20 },
+  const methods = {
+    "providers.list": listVersion,
+    "providers.nativeMutate":
+      ANTIGRAVITY_NATIVE_MUTATE_REQUIRED_HOST_VERSION.version,
     ...PACK_METHODS,
     ...AUTO_MODE_CATALOG,
-  });
-  negotiateMethodsOn(reachableHost.hostId, {
-    "providers.list": { major: 10, minor: 20 },
-    ...PACK_METHODS,
-    ...AUTO_MODE_CATALOG,
-  });
+  };
+  negotiateMethods(methods);
+  negotiateMethodsOn(reachableHost.hostId, methods);
   await admit();
   render(<EnvironmentProviderSource />, { wrapper: harness.Wrapper });
   return harness;
+}
+
+function nativeListAnswer(params: unknown): ProvidersListResponse["native"] {
+  if (typeof params !== "object" || params === null || !("native" in params)) {
+    return null;
+  }
+  const native = params.native;
+  if (typeof native !== "object" || native === null || !("kind" in native)) {
+    return null;
+  }
+  if (native.kind === "skills") {
+    return {
+      ok: true,
+      kind: "skills",
+      skills: [
+        {
+          name: "deploy-checks",
+          description: "Verify release readiness.",
+          path: "/Users/dev/.claude/skills/deploy-checks",
+          source: "provider",
+          origin: "owner/repo",
+        },
+      ],
+    };
+  }
+  if (native.kind === "plugins") {
+    return {
+      ok: true,
+      kind: "plugins",
+      plugins: [
+        {
+          id: "lint-plugin",
+          name: "Lint Plugin",
+          description: "Runs lint checks.",
+          version: "1.0.0",
+          enabled: true,
+          readOnly: false,
+          source: "marketplace",
+        },
+      ],
+    };
+  }
+  return null;
+}
+
+async function mountEnvironment(
+  providers: readonly ProviderCliState[],
+  role: TeamPageRole,
+): Promise<TeamBoundaryPageHarness> {
+  return mountEnvironmentWith(providers, role, {}, { major: 10, minor: 20 });
 }
 
 function activePane(): HTMLElement {
@@ -230,6 +354,173 @@ describe("an environment's Providers page shows the viewed computer's state", ()
       }
       expect(screen.queryByText(/is off\. Turn it on/)).toBeNull();
       expect(railPieces("Claude Code").subtitle).not.toBe("off");
+    });
+
+    it("omits 'Turn it on' from the off hint for a viewer", async () => {
+      await mountEnvironment([claudeWithPack(false)], "viewer");
+
+      await openTab("Skills");
+      expect(
+        screen.getByText("Claude Code is off on this computer."),
+      ).toBeTruthy();
+      expect(screen.queryByText(/Turn it on/)).toBeNull();
+
+      await openTab("CLI & Args");
+      expect(
+        screen.getByText("Claude Code is off on this computer."),
+      ).toBeTruthy();
+      expect(screen.queryByText(/Turn it on/)).toBeNull();
+    });
+  });
+
+  describe("viewer inspection and editor authoring on computer sections", () => {
+    const NATIVE_HANDLERS = {
+      "workspace.readFile": () => ({
+        content: "---\nname: deploy-checks\n---\n\n# Deploy\n",
+        truncated: false,
+        error: null,
+      }),
+    };
+
+    it("lets a team viewer open skill details, search plugins, and inspect CLI paths without inert or write controls", async () => {
+      await mountEnvironmentWith(
+        [claudeWithPack(true)],
+        "viewer",
+        NATIVE_HANDLERS,
+        { major: 10, minor: 20 },
+      );
+
+      const cliPane = await openTab("CLI & Args");
+      expect(cliPane.hasAttribute("inert")).toBe(false);
+      expect(cliPane.querySelector("fieldset")?.hasAttribute("inert")).toBe(
+        false,
+      );
+      const radios = screen.getAllByRole("radio");
+      expect(radios.length).toBeGreaterThan(0);
+      for (const radio of radios) {
+        expect(radio.hasAttribute("disabled")).toBe(true);
+      }
+      expect(
+        screen.queryByRole("button", { name: /Add custom path/i }),
+      ).toBeNull();
+      expect(
+        screen.queryByRole("button", { name: "Remove custom path" }),
+      ).toBeNull();
+
+      const skillsPane = await openTab("Skills");
+      expect(skillsPane.hasAttribute("inert")).toBe(false);
+      expect(screen.queryByRole("button", { name: /Add skill/ })).toBeNull();
+      const skillSearch = await screen.findByRole("textbox", {
+        name: "Search skills",
+      });
+      await userEvent.type(skillSearch, "deploy");
+      await userEvent.click(
+        await screen.findByRole("button", { name: /^Open deploy-checks/ }),
+      );
+      expect(await screen.findByRole("dialog")).toBeTruthy();
+      expect(screen.queryByRole("button", { name: "Edit" })).toBeNull();
+      expect(screen.queryByRole("button", { name: "Remove" })).toBeNull();
+      await userEvent.keyboard("{Escape}");
+
+      const pluginsPane = await openTab("Plugins");
+      expect(pluginsPane.hasAttribute("inert")).toBe(false);
+      expect(await screen.findByText("Lint Plugin")).toBeTruthy();
+      expect(
+        screen.queryByRole("button", { name: /Add from source/i }),
+      ).toBeNull();
+      expect(screen.queryByRole("switch", { name: /Lint Plugin/i })).toBeNull();
+      expect(
+        screen.queryByRole("button", { name: /Remove Lint Plugin/i }),
+      ).toBeNull();
+      const pluginSearch = screen.getByRole("textbox", {
+        name: "Search plugins",
+      });
+      await userEvent.type(pluginSearch, "Lint");
+      expect(pluginSearch).toHaveProperty("value", "Lint");
+    });
+
+    it("lets a team editor add skills and describes the selected host's skills", async () => {
+      await mountEnvironmentWith(
+        [claudeWithPack(true)],
+        "editor",
+        NATIVE_HANDLERS,
+        { major: 10, minor: 20 },
+      );
+
+      await openTab("Skills");
+
+      expect(
+        await screen.findByRole("button", { name: /Add skill/ }),
+      ).toBeTruthy();
+      expect(
+        screen.getByText("Applies to every folder on this host."),
+      ).toBeTruthy();
+      expect(screen.queryByText(/on every host running/)).toBeNull();
+    });
+
+    it("passes the viewed computer's Antigravity account context to Plugins and Skills", async () => {
+      const harness = await mountEnvironmentWith(
+        [antigravityWithAccount()],
+        "editor",
+        NATIVE_HANDLERS,
+        ANTIGRAVITY_NATIVE_LIST_REQUIRED_HOST_VERSION.version,
+      );
+
+      await userEvent.click(
+        await screen.findByRole("button", { name: /^Antigravity/ }),
+      );
+      await openTab("Plugins");
+      expect(
+        await screen.findByTestId("antigravity-account-scope-bar"),
+      ).toBeTruthy();
+      expect(await screen.findByText("Lint Plugin")).toBeTruthy();
+
+      await openTab("Skills");
+      expect(
+        await screen.findByTestId("antigravity-account-scope-bar"),
+      ).toBeTruthy();
+      expect(
+        await screen.findByRole("button", { name: /^Open deploy-checks/ }),
+      ).toBeTruthy();
+
+      const nativeKinds = harness
+        .paramsOf("providers.list")
+        .map((params) =>
+          typeof params === "object" && params !== null && "native" in params
+            ? params.native
+            : null,
+        )
+        .filter((native) => native !== null);
+      expect(nativeKinds).toEqual(
+        expect.arrayContaining([
+          expect.objectContaining({
+            providerId: "antigravity",
+            kind: "plugins",
+            account: { kind: "managed", profileId: "ag-prof-1" },
+          }),
+          expect.objectContaining({
+            providerId: "antigravity",
+            kind: "skills",
+            account: { kind: "managed", profileId: "ag-prof-1" },
+          }),
+        ]),
+      );
+    });
+
+    it("hides Antigravity's Plugins and Skills tabs when the viewed computer is below v10.16", async () => {
+      await mountEnvironmentWith(
+        [antigravityWithAccount()],
+        "editor",
+        NATIVE_HANDLERS,
+        { major: 10, minor: 15 },
+      );
+
+      await userEvent.click(
+        await screen.findByRole("button", { name: /^Antigravity/ }),
+      );
+      await screen.findByRole("tab", { name: "Profiles" });
+      expect(screen.queryByRole("tab", { name: "Plugins" })).toBeNull();
+      expect(screen.queryByRole("tab", { name: "Skills" })).toBeNull();
     });
   });
 });
@@ -368,5 +659,38 @@ describe("a local sign-in on an environment's Providers page", () => {
     expect(
       screen.queryByRole("button", { name: "Sign in on Mac mini" }),
     ).toBeNull();
+  });
+
+  it("blames the team computer rather than view-only access when Personal is served read-only", async () => {
+    const harness = mountVerifiedTeamProvidersPage(
+      { ...personalPool(), effectiveRole: "owner", transportReadOnly: true },
+      {
+        ...handlers(() => [profile(true, 1)]),
+        "environment.host.list": () => ({ hosts: [reachableHost] }),
+        "providers.list": () => ({
+          providers: [claudeWithPack(true)],
+          native: null,
+          offersSignIns: true,
+        }),
+      },
+      { "providers.list": { major: 10, minor: 20 } },
+    );
+    negotiateMethodsOn(reachableHost.hostId, {
+      "providers.list": { major: 10, minor: 20 },
+    });
+    await admit();
+    render(<EnvironmentProviderSource />, { wrapper: harness.Wrapper });
+
+    const toggle = await screen.findByRole("switch", {
+      name: "Allow agents to use Work",
+    });
+    expect(toggle.getAttribute("aria-disabled")).toBe("true");
+    await userEvent.hover(toggle);
+    expect(
+      await screen.findByRole("tooltip", {
+        name: /Switch to a Personal computer to change this\./,
+      }),
+    ).toBeTruthy();
+    expect(screen.queryByText(/You have view-only access\./)).toBeNull();
   });
 });

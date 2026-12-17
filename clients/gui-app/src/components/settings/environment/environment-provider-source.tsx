@@ -16,9 +16,16 @@ import {
 import { CloudProviderApiKeySection } from "./cloud-provider-api-key-section";
 import {
   PROVIDER_DISPLAY_NAMES,
+  stripAntigravityNativeCapabilitiesForPreV1016,
+  type ProviderCliState,
   type ProviderId,
   type ProviderProfile,
 } from "@traycer/protocol/host/provider-schemas";
+import { removedProfilesForProvider } from "@/components/providers/provider-profile-model";
+import {
+  useAntigravityAccountTabsAllowed,
+  type AntigravityAccountTabContext,
+} from "../panels/antigravity-account-selection";
 import { AMBIENT_PROFILE_ID_SENTINEL } from "@traycer/protocol/host/agent/shared";
 import type {
   EnvironmentOs,
@@ -460,6 +467,7 @@ export function EnvironmentProviderSource(): ReactNode {
                   onActiveTabChange={setPreferredTab}
                   inertTabs={offComputerTabs(viewingComputer, providerId, tabs)}
                   offHintNamesKey={false}
+                  canEnable={canEdit}
                   renderSection={renderSection}
                 />
               </ProvidersLayout>
@@ -638,10 +646,12 @@ function useComputerSections(input: {
     onOutcome,
   } = input;
   const report = computerProviderState(viewingComputer, providerId);
-  const live =
-    viewingComputer?.offline === false && !viewingComputer.query.isError
-      ? report
-      : undefined;
+  const live = useNormalizedLiveProviderState(viewingComputer, report);
+  const antigravityAccountContext = useAntigravityAccountContext(
+    viewingComputer,
+    providerId,
+    live,
+  );
   const packId = report?.packId ?? null;
   const pack =
     items.find((item) => item.kind === "pack_policy" && item.key === packId) ??
@@ -690,12 +700,16 @@ function useComputerSections(input: {
             {/* CLI & Args also holds the environment's pack setting, which
                 stays live; only the computer's part dims while it is off. */}
             {tab === "general" && !live.enabled ? (
-              <ProviderOffHint providerId={providerId} namesKey={false} />
+              <ProviderOffHint
+                providerId={providerId}
+                namesKey={false}
+                canEnable={canEdit}
+              />
             ) : null}
             <fieldset
-              key={`${viewingComputer.hostId}:${canEdit}`}
-              disabled={!canEdit || !live.enabled}
-              inert={!canEdit || !live.enabled}
+              key={viewingComputer.hostId}
+              disabled={!live.enabled}
+              inert={!live.enabled}
               className={cn(
                 "min-w-0",
                 !live.enabled && "pointer-events-none opacity-50",
@@ -706,7 +720,7 @@ function useComputerSections(input: {
                 state={live}
                 providers={viewingComputer.list.providers}
                 hostId={viewingComputer.hostId}
-                accountContext={null}
+                accountContext={antigravityAccountContext}
                 packVersionMenu={false}
               />
             </fieldset>
@@ -773,6 +787,78 @@ const ENVIRONMENT_TABS: ReadonlySet<ProviderTabKey> = new Set([
 /** A tab that shows the viewed computer's own settings, not the environment's. */
 function isComputerTab(tab: ProviderTabKey): boolean {
   return !ENVIRONMENT_TABS.has(tab);
+}
+
+/** Match the host panel's Antigravity capability gate and terminal-profile de-duping. */
+function useNormalizedLiveProviderState(
+  viewingComputer: EnvironmentProviderComputer | null,
+  report: ProviderCliState | undefined,
+): ProviderCliState | undefined {
+  const antigravityAccountTabsAllowed = useAntigravityAccountTabsAllowed(
+    viewingComputer?.hostId ?? null,
+  );
+  if (
+    viewingComputer?.offline !== false ||
+    viewingComputer.query.isError ||
+    report === undefined
+  ) {
+    return undefined;
+  }
+  const gated = antigravityAccountTabsAllowed
+    ? report
+    : stripAntigravityNativeCapabilitiesForPreV1016(report);
+  if (
+    !gated.profiles.some(
+      (profile) =>
+        profile.kind === "managed" &&
+        "terminalOnThisComputer" in profile &&
+        profile.terminalOnThisComputer === true,
+    )
+  ) {
+    return gated;
+  }
+  return {
+    ...gated,
+    profiles: gated.profiles.filter((profile) => profile.kind !== "ambient"),
+  };
+}
+
+function useAntigravityAccountContext(
+  viewingComputer: EnvironmentProviderComputer | null,
+  providerId: ProviderId,
+  live: ProviderCliState | undefined,
+): AntigravityAccountTabContext | null {
+  const [selection, setSelection] = useState<{
+    readonly hostId: string;
+    readonly profileId: string | null;
+  } | null>(null);
+  if (
+    live === undefined ||
+    providerId !== "antigravity" ||
+    viewingComputer?.list === undefined
+  ) {
+    return null;
+  }
+  const hostId = viewingComputer.hostId;
+  return {
+    state: live,
+    removedProfiles: removedProfilesForProvider(
+      viewingComputer.list,
+      providerId,
+    ),
+    selectedProfileId:
+      selection !== null && selection.hostId === hostId
+        ? selection.profileId
+        : null,
+    onSelectedProfileIdChange: (profileId) =>
+      setSelection({ hostId, profileId }),
+    onAddProfile: null,
+    canAddProfile: false,
+    addProfileDisabledReason: null,
+    profileEnablementAvailable: false,
+    profileEnablementPending: () => false,
+    onSetProfileEnabled: () => undefined,
+  };
 }
 
 /** Environment-backed sections remain available while every computer is offline. */

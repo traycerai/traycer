@@ -44,6 +44,7 @@ import {
   ARIA_DISABLED_TRIGGER_CLASS,
   resolveDisabledPresentation,
 } from "@/lib/disabled-presentation";
+import { useCanEditConfiguration } from "@/components/settings/environment/configuration-source";
 import { ProviderPackVersionManagerPanel } from "./provider-pack-version-manager-panel";
 import {
   ANTIGRAVITY_CLI_MIN_VERSION,
@@ -631,6 +632,7 @@ export function ProviderCliCandidatesSection({
   // it now renders a reason rather than hiding, and would confidently tell a
   // perfectly capable host it is too old for the moments before its handshake
   // lands.
+  const canEdit = useCanEditConfiguration();
   const supportsVersionManager = useProviderPackVersionManagerSupport(hostId);
   const {
     antigravityCliActive,
@@ -641,7 +643,7 @@ export function ProviderCliCandidatesSection({
     state,
     useAntigravityCliPickerSupport(hostId),
   );
-  const effectiveAdding = adding && customPathSupported;
+  const effectiveAdding = canEdit && adding && customPathSupported;
   const setSelectionMovesChats = providersSetSelectionMovesChats(
     useHostMethodSchemaVersion(hostId, "providers.setSelection"),
   );
@@ -662,13 +664,13 @@ export function ProviderCliCandidatesSection({
   });
 
   const onSelect = (selection: ProviderSelection): void => {
-    if (setSelection.isPending) return;
+    if (!canEdit || setSelection.isPending) return;
     if (selection.kind === "custom" && !customPathSupported) return;
     setSelection.mutate({ providerId, selection });
   };
 
   const onSaveCustom = (): void => {
-    if (!customPathSupported) return;
+    if (!canEdit || !customPathSupported) return;
     const trimmed = draftPath.trim();
     if (trimmed.length === 0 || addCustom.isPending) return;
     addCustom.mutate(
@@ -751,11 +753,18 @@ export function ProviderCliCandidatesSection({
           radioName,
           selection: cliConfig.selected,
           managedPick,
-          busy: setSelection.isPending || removeCustom.isPending,
+          canEdit,
+          busy: !canEdit || setSelection.isPending || removeCustom.isPending,
           onSelect,
-          onRetryPack: () => ensurePack.mutate(retryPackRequest),
+          onRetryPack: () => {
+            if (!canEdit) return;
+            ensurePack.mutate(retryPackRequest);
+          },
           retryingPack: ensurePack.isPending,
-          onRemove: (path) => removeCustom.mutate({ providerId, path }),
+          onRemove: (path) => {
+            if (!canEdit) return;
+            removeCustom.mutate({ providerId, path });
+          },
           // The Version cell IS the control. It carries the reason too, so an
           // unavailable pack still has somewhere to say why.
           versionMenu: versionManagerData,
@@ -780,7 +789,7 @@ export function ProviderCliCandidatesSection({
         </p>
       )}
       <AddCustomPathButton
-        hidden={effectiveAdding}
+        hidden={effectiveAdding || !canEdit}
         heldReason={customPathHeldReason}
         onClick={() => setAdding(true)}
       />
@@ -801,6 +810,7 @@ type CandidateTableProps = {
   readonly radioName: string;
   readonly selection: ProviderSelection;
   readonly managedPick: ManagedPickMode;
+  readonly canEdit: boolean;
   readonly busy: boolean;
   readonly onSelect: (selection: ProviderSelection) => void;
   readonly onRetryPack: () => void;
@@ -900,6 +910,7 @@ function CandidateTable({
   radioName,
   selection,
   managedPick,
+  canEdit,
   busy,
   onSelect,
   onRetryPack,
@@ -964,6 +975,7 @@ function CandidateTable({
                 )
               : isManagedLineSelected(selection, row.line)
           }
+          canEdit={canEdit}
           busy={busy}
           onSelect={onSelect}
           onRetryPack={onRetryPack}
@@ -1002,6 +1014,7 @@ function CandidateTable({
                   )
                 : isSelected(selection, candidate)
             }
+            canEdit={canEdit}
             busy={busy}
             onSelect={onSelect}
             onRetryPack={onRetryPack}
@@ -1155,6 +1168,7 @@ function CandidateRow({
   selection,
   selected,
   checked,
+  canEdit,
   busy,
   onSelect,
   onRetryPack,
@@ -1186,6 +1200,7 @@ function CandidateRow({
   readonly selected: boolean;
   /** Whether this row's radio is checked. */
   readonly checked: boolean;
+  readonly canEdit: boolean;
   readonly busy: boolean;
   readonly onSelect: (selection: ProviderSelection) => void;
   readonly onRetryPack: () => void;
@@ -1242,6 +1257,7 @@ function CandidateRow({
       />
       <CandidateRowActions
         candidate={candidate}
+        canEdit={canEdit}
         busy={busy}
         onRemove={onRemove}
         versionMenu={versionMenu}
@@ -1249,6 +1265,7 @@ function CandidateRow({
       />
       <RowStatusLine
         status={presentation.status}
+        canEdit={canEdit}
         onRetry={onRetryPack}
         retrying={retryingPack}
       />
@@ -1567,18 +1584,21 @@ function VersionMenuTrigger({
  */
 function CandidateRowActions({
   candidate,
+  canEdit,
   busy,
   onRemove,
   versionMenu,
   versionMenuHostId,
 }: {
   readonly candidate: ProviderCliCandidate;
+  readonly canEdit: boolean;
   readonly busy: boolean;
   readonly onRemove: (path: string) => void;
   readonly versionMenu: VersionManagerPanelData | null;
   readonly versionMenuHostId: string | null;
 }): ReactNode {
   if (candidate.kind === "custom") {
+    if (!canEdit) return <span className="flex items-center justify-center" />;
     return (
       <span className="flex items-center justify-center">
         <button
@@ -1808,10 +1828,12 @@ function bundledPathLabel(
  */
 function RowStatusLine({
   status,
+  canEdit,
   onRetry,
   retrying,
 }: {
   readonly status: RowStatus | null;
+  readonly canEdit: boolean;
   readonly onRetry: () => void;
   readonly retrying: boolean;
 }): ReactNode {
@@ -1883,7 +1905,7 @@ function RowStatusLine({
           decides whether a retry is worth attempting - four of the eight
           reasons are terminal and say so. There is room for it here. */}
       <span className="min-w-0">{status.text}</span>
-      {status.kind === "install-failed" && status.retryable ? (
+      {canEdit && status.kind === "install-failed" && status.retryable ? (
         <button
           type="button"
           disabled={retrying}

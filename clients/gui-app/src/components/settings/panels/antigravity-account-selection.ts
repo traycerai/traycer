@@ -1,8 +1,17 @@
+import {
+  ANTIGRAVITY_NATIVE_LIST_REQUIRED_HOST_VERSION,
+  ANTIGRAVITY_NATIVE_MUTATE_REQUIRED_HOST_VERSION,
+} from "@traycer/protocol/host";
+import { negotiatedVersionMeetsRequirement } from "@traycer/protocol/host-transport/remote/rpc-types";
 import type { ProviderNativeAccountSelector } from "@traycer/protocol/host/provider-native-schemas";
 import type {
   ProviderCliState,
   ProviderProfile,
 } from "@traycer/protocol/host/provider-schemas";
+import {
+  useHostMethodSchemaVersion,
+  useHostMethodSupport,
+} from "@/hooks/host/use-host-supports-method";
 import {
   resolveProfilePin,
   type ProfilePinResolution,
@@ -120,4 +129,35 @@ export function antigravityAccountKey(
   return account.kind === "terminal"
     ? "terminal"
     : `managed:${account.profileId}`;
+}
+
+export function useAntigravityAccountTabsAllowed(
+  hostId: string | null,
+): boolean {
+  const listVersion = useHostMethodSchemaVersion(hostId, "providers.list");
+  const mutateVersion = useHostMethodSchemaVersion(
+    hostId,
+    "providers.nativeMutate",
+  );
+  const mutateSupport = useHostMethodSupport(hostId, "providers.nativeMutate");
+  if (mutateSupport === false) return false;
+  if (
+    listVersion !== null &&
+    !negotiatedVersionMeetsRequirement(
+      listVersion,
+      ANTIGRAVITY_NATIVE_LIST_REQUIRED_HOST_VERSION,
+    )
+  ) {
+    return false;
+  }
+  if (
+    mutateVersion !== null &&
+    !negotiatedVersionMeetsRequirement(
+      mutateVersion,
+      ANTIGRAVITY_NATIVE_MUTATE_REQUIRED_HOST_VERSION,
+    )
+  ) {
+    return false;
+  }
+  return true;
 }
