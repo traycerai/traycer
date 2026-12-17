@@ -25,7 +25,9 @@ import {
   epicCreateChatUpgradeV14ToV15,
   epicCreateChatV16,
   epicCreateChatV17,
+  epicCreateChatV18,
   epicCreateChatUpgradeV16ToV17,
+  epicCreateChatUpgradeV17ToV18,
   epicCreateChatUpgradeV15ToV16,
   epicUpdateChatRunSettingsV12,
   epicUpdateChatRunSettingsV13,
@@ -10138,7 +10140,7 @@ const HOST_RPC_REGISTRY_BASE_MIDDLE_DEFINITION = {
   "epic.createChat": {
     degrade: { kind: "unsupported" },
     1: {
-      latestMinor: 7,
+      latestMinor: 8,
       versions: {
         0: {
           contract: epicCreateChatV10,
@@ -10193,6 +10195,12 @@ const HOST_RPC_REGISTRY_BASE_MIDDLE_DEFINITION = {
           upgradeFromPreviousVersion: epicCreateChatUpgradeV16ToV17,
           // The host throws on a mismatched opening below this minor.
           responseGrowthProjectionGated: true,
+        },
+        // First Send: inherit unmasked settings. `resolution` is a new key,
+        // stripped on projection to older minors, not growth of an old value.
+        8: {
+          contract: epicCreateChatV18,
+          upgradeFromPreviousVersion: epicCreateChatUpgradeV17ToV18,
         },
       },
       downgradePathsFromLatest: {},
