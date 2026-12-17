@@ -49,7 +49,7 @@ import { wheelDeltaToPixels } from "@/lib/wheel-delta-to-pixels";
 import { isTextHistoryShortcut } from "@traycer-clients/shared/keybindings/text-history-shortcut";
 import { isMac } from "@/lib/keybindings/platform";
 import { endNativeComposition } from "@/lib/native-composition";
-import { isMobileApp } from "@/lib/mobile-app";
+import { getMobileAppPlatform, isMobileApp } from "@/lib/mobile-app";
 import { isCoarsePointer } from "@/hooks/ui/use-coarse-pointer";
 import { toast } from "sonner";
 import {
@@ -148,6 +148,83 @@ const PLAIN_INPUT_TYPES: ReadonlySet<string> = new Set([
   "password",
   "number",
 ]);
+
+/** What a phone keyboard starts its input with; `null` leaves its default. */
+interface KeyboardHints {
+  readonly autocapitalize: string | null;
+  readonly autocorrect: boolean | null;
+  readonly spellcheck: boolean | null;
+}
+
+/** Keys relayed with no field to follow are neither capitalized nor corrected. */
+const KEY_INPUT_HINTS: KeyboardHints = {
+  autocapitalize: "none",
+  autocorrect: false,
+  spellcheck: false,
+};
+
+const keyboardHintsOf = (input: ScreencastTextControl): string =>
+  JSON.stringify(
+    ["autocapitalize", "autocorrect", "spellcheck"].map((name) =>
+      input.getAttribute(name),
+    ),
+  );
+
+/**
+ * Writes the hints a phone keyboard starts its input with. Answers whether
+ * they changed under a keyboard already typing into `input`.
+ */
+function writeKeyboardHints(
+  input: ScreencastTextControl,
+  hints: KeyboardHints,
+): boolean {
+  const before = keyboardHintsOf(input);
+  if (hints.autocapitalize === null) input.removeAttribute("autocapitalize");
+  else input.setAttribute("autocapitalize", hints.autocapitalize);
+  if (hints.autocorrect === null) input.removeAttribute("autocorrect");
+  else input.setAttribute("autocorrect", hints.autocorrect ? "on" : "off");
+  if (hints.spellcheck === null) input.removeAttribute("spellcheck");
+  else input.spellcheck = hints.spellcheck;
+  return (
+    input.ownerDocument.activeElement === input &&
+    keyboardHintsOf(input) !== before
+  );
+}
+
+/**
+ * The input modes the browser knows, in any case. Any other value, or none,
+ * is the default mode.
+ */
+const INPUT_MODES: ReadonlySet<string> = new Set([
+  "none",
+  "text",
+  "decimal",
+  "numeric",
+  "tel",
+  "search",
+  "email",
+  "url",
+]);
+
+/** Whether `inputmode` reads as plain text: the default mode or "text". */
+function isPlainTextMode(mode: string | null): boolean {
+  const parsed = mode?.toLowerCase() ?? "";
+  return parsed === "text" || !INPUT_MODES.has(parsed);
+}
+
+/**
+ * Android reads the hints only when its keyboard input starts, and starts it
+ * again in place, keyboard up, when the input mode changes. Plain text has
+ * two modes it takes alike, the default and "text": writing the other one
+ * restarts the input with the hints as they are now. A proxy in any other
+ * mode is left as it is, and keeps the hints it started with.
+ */
+function restartKeyboardInput(input: ScreencastTextControl): void {
+  const mode = input.getAttribute("inputmode");
+  if (!isPlainTextMode(mode)) return;
+  if (mode?.toLowerCase() === "text") input.removeAttribute("inputmode");
+  else input.setAttribute("inputmode", "text");
+}
 
 /** Keys that change another key's meaning and type nothing by themselves. */
 const MODIFIER_KEYS: ReadonlySet<string> = new Set([
@@ -2831,21 +2908,25 @@ export function createScreencastController(options: {
       (["email", "numeric", "tel", "url", "search"].includes(fallbackMode)
         ? fallbackMode
         : "text");
-    input.setAttribute("inputmode", mode);
     if (frame.enterKeyHint === null) input.removeAttribute("enterkeyhint");
     else input.setAttribute("enterkeyhint", frame.enterKeyHint);
     // The page's own hints, on every field; the reader turns them off for a
     // field that may hold a secret.
     const plain = PLAIN_INPUT_TYPES.has(frame.inputType);
-    const autocapitalize = frame.autocapitalize ?? (plain ? "none" : null);
-    const autocorrect = frame.autocorrect ?? (plain ? false : null);
-    const spellcheck = frame.spellcheck ?? (plain ? false : null);
-    if (autocapitalize === null) input.removeAttribute("autocapitalize");
-    else input.setAttribute("autocapitalize", autocapitalize);
-    if (autocorrect === null) input.removeAttribute("autocorrect");
-    else input.setAttribute("autocorrect", autocorrect ? "on" : "off");
-    if (spellcheck === null) input.removeAttribute("spellcheck");
-    else input.spellcheck = spellcheck;
+    const hintsMoved = writeKeyboardHints(input, {
+      autocapitalize: frame.autocapitalize ?? (plain ? "none" : null),
+      autocorrect: frame.autocorrect ?? (plain ? false : null),
+      spellcheck: frame.spellcheck ?? (plain ? false : null),
+    });
+    // On Android a plain-text field keeps the plain-text mode its keyboard
+    // started with, unless the hints moved under it.
+    if (
+      getMobileAppPlatform() !== "android" ||
+      !isPlainTextMode(mode) ||
+      !isPlainTextMode(input.getAttribute("inputmode"))
+    )
+      input.setAttribute("inputmode", mode);
+    else if (hintsMoved) restartKeyboardInput(input);
   };
 
   const fieldTargetChanged = (frame: TextField): boolean =>
@@ -3124,9 +3205,11 @@ export function createScreencastController(options: {
     cancelFieldSelection();
     const input = keyInput();
     if (input !== null && isCoarsePointer()) {
-      input.setAttribute("autocapitalize", "none");
-      input.setAttribute("autocorrect", "off");
-      input.spellcheck = false;
+      if (
+        writeKeyboardHints(input, KEY_INPUT_HINTS) &&
+        getMobileAppPlatform() === "android"
+      )
+        restartKeyboardInput(input);
       if (!hadComposition && !composing) {
         input.value = KEY_INPUT_SENTINEL;
         input.setSelectionRange(1, 1);
