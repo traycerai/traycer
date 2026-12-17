@@ -2,11 +2,6 @@ import { holdChatNotificationPresence } from "@/lib/notifications/notification-p
 import { CourierTouchLayer } from "@/components/courier/courier-touch-actions";
 import { QuoteArea } from "@/components/chat/quote/quote-area";
 import { useStableValue } from "@/hooks/ui/use-stable-value";
-import {
-  sameUsedReplyNextSteps,
-  usedReplyNextSteps,
-  UsedReplyNextStepsContext,
-} from "@/components/chat/segments/used-reply-next-steps";
 import { courierGreetingEndRowId } from "@/lib/bots-in-tasks/bot-greeting-row";
 import { withholdPersonReactionRows } from "@/components/chat/chat-special-segment";
 import {
@@ -2022,19 +2017,11 @@ export function ChatMessages(props: ChatMessagesProps) {
   // commit structurally cannot (nothing here ever runs for a view that
   // never rendered).
   const [a2aOpenStore] = useState(() => getOrCreateA2AOpenStore(identity));
-  // Once per transcript render, and kept by identity while no step's state
-  // moves, so a streamed flush re-renders no step.
-  const usedNextSteps = useStableValue(
-    useMemo(() => usedReplyNextSteps(props.messages), [props.messages]),
-    sameUsedReplyNextSteps,
-  );
   return (
     <A2AOpenStoreProvider store={a2aOpenStore}>
       <ChatFindForceStoreProvider tileInstanceId={props.instanceId}>
         <ChatTranscriptProvider value={transcriptIdentity}>
-          <UsedReplyNextStepsContext value={usedNextSteps}>
-            <ChatMessagesInner {...props} identity={identity} />
-          </UsedReplyNextStepsContext>
+          <ChatMessagesInner {...props} identity={identity} />
         </ChatTranscriptProvider>
       </ChatFindForceStoreProvider>
     </A2AOpenStoreProvider>

@@ -15,7 +15,7 @@ export const chatSyncSchemaSurfaceBaseline = {
             },
             "minor": {
               "type": "number",
-              "const": 25
+              "const": 26
             }
           },
           "required": [
@@ -540,7 +540,7 @@ export const chatSyncSchemaSurfaceBaseline = {
             },
             "minor": {
               "type": "number",
-              "const": 25
+              "const": 26
             }
           },
           "required": [
@@ -1003,7 +1003,8 @@ export const chatSyncSchemaSurfaceBaseline = {
                               "worktree.missing",
                               "request.opened",
                               "request.settled",
-                              "request.pass.closed"
+                              "request.pass.closed",
+                              "nextSteps.changed"
                             ]
                           },
                           "timestamp": {
@@ -1428,7 +1429,7 @@ export const chatSyncSchemaSurfaceBaseline = {
             },
             "minor": {
               "type": "number",
-              "const": 25
+              "const": 26
             }
           },
           "required": [
@@ -1503,7 +1504,7 @@ export const chatSyncSchemaSurfaceBaseline = {
             },
             "minor": {
               "type": "number",
-              "const": 25
+              "const": 26
             }
           },
           "required": [
@@ -8953,7 +8954,8 @@ export const chatSyncSchemaSurfaceBaseline = {
                           "worktree.missing",
                           "request.opened",
                           "request.settled",
-                          "request.pass.closed"
+                          "request.pass.closed",
+                          "nextSteps.changed"
                         ]
                       },
                       "timestamp": {

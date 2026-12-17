@@ -1,4 +1,8 @@
 import {
+  CHAT_SUBSCRIBE_LIVE_NEXT_STEPS_MINOR,
+  chatSubscribeSupportsLiveNextSteps,
+} from "./chat-next-steps";
+import {
   CHAT_SUBSCRIBE_EXTERNAL_MESSAGE_MINOR,
   CHAT_SUBSCRIBE_CONNECTOR_PROPOSAL_MINOR,
   CHAT_SUBSCRIBE_REPLY_NEXT_STEPS_MINOR,
@@ -2092,6 +2096,15 @@ export function projectChatClientFrameForVersion(
   frame: ChatSubscribeClientFrame,
   negotiated: SchemaVersion | null,
 ): ProjectedChatSubscribeClientFrame {
+  if (
+    (frame.kind === "dismissNextSteps" ||
+      (frame.kind === "send" && frame.nextStep !== undefined)) &&
+    !chatSubscribeSupportsLiveNextSteps(negotiated)
+  ) {
+    throw new Error(
+      `Next step actions require chat.subscribe@1.${CHAT_SUBSCRIBE_LIVE_NEXT_STEPS_MINOR} or newer`,
+    );
+  }
   let projected = projectChatClientFrameBeforeUltracode(frame, negotiated);
   // A null choice is "unchanged" and leaves a lower line's bytes as they were;
   // a real choice cannot be carried there, and dropping it would run the

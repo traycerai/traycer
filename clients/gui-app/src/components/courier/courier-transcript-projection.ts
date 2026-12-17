@@ -302,9 +302,6 @@ function projectToolSegment(
                 ...(segment.externalReply === undefined
                   ? {}
                   : { externalReply: segment.externalReply }),
-                ...(segment.nextSteps === undefined
-                  ? {}
-                  : { nextSteps: segment.nextSteps }),
               },
               segment.startedAt,
             ),

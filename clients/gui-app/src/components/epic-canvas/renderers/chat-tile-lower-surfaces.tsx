@@ -1,3 +1,5 @@
+import type { LiveNextStepActions } from "@/components/chat/chat-next-steps";
+import { useNextStepsDock } from "@/components/chat/use-next-steps-dock";
 import { dropStartupKeysFor } from "@/lib/composer/startup-keys";
 import type { RestoredChatDraft } from "@/lib/composer/restored-chat-draft";
 import { PoolComposerActions } from "@/components/composer/pool-composer-actions";
@@ -216,6 +218,7 @@ import { chatNoun } from "@/lib/display-title";
 type ComposerSlotBottomSpacing = "normal" | "none";
 
 export interface ChatLowerInteractionSurfacesProps {
+  readonly liveNextStepActions?: LiveNextStepActions;
   readonly pullRequests?: readonly OwnerPrItem[] | null;
   readonly epicId: string;
   readonly viewTabId: string;
@@ -784,6 +787,11 @@ const ChatLowerInteractionSurfacesBody = memo(
     });
     // What the open requests' reader, where they are answered, hands the line.
     const requestsShown = useOpenRequestsShown();
+    const nextSteps = useNextStepsDock(
+      props.epicId,
+      props.chatId,
+      props.subagentView === null ? props.liveNextStepActions : undefined,
+    );
     const courierWorkingAnnouncer = useCourierWorkingAnnouncer({
       snapshotLoaded:
         props.runtime.snapshotLoaded || props.runtime.opening === true,
@@ -848,6 +856,7 @@ const ChatLowerInteractionSurfacesBody = memo(
       chips: chrome.strip.chips.length,
       courier: courierWorkingLine,
       requests: requestsShown === null ? null : requestsShown.line,
+      nextSteps: nextSteps.line,
     });
     const approvalVisible = approvalSurfaceVisible(
       props.runtime.snapshotLoaded,
@@ -961,6 +970,7 @@ const ChatLowerInteractionSurfacesBody = memo(
                 <ComposerFocusLayoutContext value={focusLayout}>
                   <ChatDockRowLeadContext value={dockLine.lead}>
                     <ChatLowerDock
+                      nextStepsLine={nextSteps.line}
                       pullRequests={props.pullRequests ?? []}
                       snapshotLoaded={props.runtime.snapshotLoaded}
                       epicId={props.epicId}
@@ -1019,6 +1029,7 @@ const ChatLowerInteractionSurfacesBody = memo(
               <DocklessLine
                 courier={courierWorkingLine}
                 requests={requestsShown}
+                nextStepsChip={nextSteps.sheet}
               />
             )}
             {courierWorkingAnnouncer}
@@ -1159,6 +1170,7 @@ function drawnDockLine(input: {
   readonly courier: CourierLine | null;
   /** The open requests' segment and list, or `null` with none shown. */
   readonly requests: ChatDockRequestsLine | null;
+  readonly nextSteps: ChatDockRequestsLine | null;
 }): DrawnDockLine {
   if (!input.dockShown) {
     return {
@@ -1171,11 +1183,13 @@ function drawnDockLine(input: {
   const pill =
     input.chips > 0 ||
     input.requests !== null ||
+    input.nextSteps !== null ||
     (lead !== null && lead.workerSections.length > 0);
   const frameFilled =
     input.belowDock === "connected" ||
     (lead !== null && lead.list !== null) ||
-    (input.requests !== null && input.requests.list !== null);
+    (input.requests !== null && input.requests.list !== null) ||
+    (input.nextSteps !== null && input.nextSteps.list !== null);
   const drawn = pill || lead !== null;
   return {
     lead,
@@ -1775,9 +1789,11 @@ function ChildRequestStackSlot(props: {
 function DocklessLine(props: {
   readonly courier: CourierLine | null;
   readonly requests: OpenRequestsShown | null;
+  readonly nextStepsChip: ReactNode;
 }): ReactNode {
-  const { courier, requests } = props;
-  if (courier === null && requests === null) return null;
+  const { courier, requests, nextStepsChip } = props;
+  if (courier === null && requests === null && nextStepsChip === null)
+    return null;
   return (
     <ComposerSlotShell topSpacing="normal" bottomSpacing="none">
       <div className="flex flex-wrap items-center justify-end gap-x-1.5 gap-y-2 pb-2">
@@ -1789,6 +1805,7 @@ function DocklessLine(props: {
         {requests === null ? null : (
           <OpenRequestsSheetChip entries={requests.entries} />
         )}
+        {nextStepsChip}
       </div>
     </ComposerSlotShell>
   );

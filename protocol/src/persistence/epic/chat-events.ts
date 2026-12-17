@@ -19,7 +19,7 @@ import { lazySchema } from "@traycer/protocol/framework/lazy-schema";
 // The literal list is the enum's source (and `KNOWN_CHAT_EVENT_TYPES`'s), not
 // read back from it: reading `.options` at module scope builds the schema at
 // import.
-export const CHAT_EVENT_TYPES = [
+const CHAT_EVENT_TYPES_PRE_NEXT_STEPS = [
   "send.accepted",
   "send.failed",
   "queue.added",
@@ -66,6 +66,11 @@ export const CHAT_EVENT_TYPES = [
   "request.pass.closed",
 ] as const;
 
+export const CHAT_EVENT_TYPES = [
+  ...CHAT_EVENT_TYPES_PRE_NEXT_STEPS,
+  "nextSteps.changed",
+] as const;
+
 export const chatEventTypeSchema = lazySchema(() => z.enum(CHAT_EVENT_TYPES));
 export type ChatEventType = z.infer<typeof chatEventTypeSchema>;
 
@@ -103,6 +108,11 @@ export const chatEventSchema = lazySchema(() =>
   }),
 );
 export type ChatEvent = z.infer<typeof chatEventSchema>;
+
+/** The event vocabulary served through `chat.subscribe@1.60`. */
+export const chatEventSchemaPreNextSteps = lazySchema(() =>
+  chatEventSchema.extend({ type: z.enum(CHAT_EVENT_TYPES_PRE_NEXT_STEPS) }),
+);
 
 /**
  * The event `chat.subscribe@1.44` through `@1.52` serve: no `request.*` types.

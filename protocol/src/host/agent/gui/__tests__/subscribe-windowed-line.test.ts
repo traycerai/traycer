@@ -365,6 +365,8 @@ describe("chatSubscribeWindowedServerFrameSchema's frame kinds", () => {
     "requestOpened",
     "requestChanged",
     "requestClosed",
+    // `1.62`: the chat's live set of next steps.
+    "nextStepsChanged",
   ].sort();
 
   it("admits exactly this literal list of server frame kinds", () => {

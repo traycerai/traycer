@@ -1,3 +1,4 @@
+import { CHAT_SUBSCRIBE_LIVE_NEXT_STEPS_MINOR } from "./agent/gui/chat-next-steps";
 import {
   CHAT_SUBSCRIBE_EXTERNAL_MESSAGE_MINOR,
   CHAT_SUBSCRIBE_CONNECTOR_PROPOSAL_MINOR,
@@ -61,6 +62,7 @@ import {
   chatSubscribeV159,
   chatSubscribeV160,
   chatSubscribeV161,
+  chatSubscribeV162,
 } from "./agent/gui/subscribe";
 import type { RequiredHostMethodVersion } from "../host-transport/remote/rpc-types";
 import { chatPrestartRuntimeV10 } from "./agent/gui/prestart-runtime";
@@ -17438,7 +17440,7 @@ const HOST_STREAM_RPC_REGISTRY_DEFINITION = {
   ...HOST_STREAM_RPC_REGISTRY_OTHER_DEFINITION,
   "chat.subscribe": {
     1: {
-      latestMinor: CHAT_SUBSCRIBE_SKILL_CHANGE_MINOR,
+      latestMinor: CHAT_SUBSCRIBE_LIVE_NEXT_STEPS_MINOR,
       versions: {
         0: {
           contract: chatSubscribeV10,
@@ -17709,6 +17711,7 @@ const HOST_STREAM_RPC_REGISTRY_DEFINITION = {
         [CHAT_SUBSCRIBE_SKILL_CHANGE_MINOR]: {
           contract: chatSubscribeV161,
         },
+        [CHAT_SUBSCRIBE_LIVE_NEXT_STEPS_MINOR]: { contract: chatSubscribeV162 },
       },
     },
   },

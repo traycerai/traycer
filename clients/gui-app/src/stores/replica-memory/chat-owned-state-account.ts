@@ -167,6 +167,8 @@ export const CHAT_STATE_FIELD_ACCOUNTING = {
   pendingFileEditApprovals: "charged by chatWholeSetSliceBytes",
   pendingInterviews: "charged by chatWholeSetSliceBytes",
   pendingRequests: "charged by chatWholeSetSliceBytes",
+  liveNextSteps: "charged by chatWholeSetSliceBytes",
+  nextStepOutcomes: "charged by chatWholeSetSliceBytes",
   accumulatedFileChanges: true,
   transcriptWindow: "charged by the transcript window budget",
   transcriptDerived: true,

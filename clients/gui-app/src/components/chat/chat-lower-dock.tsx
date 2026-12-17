@@ -129,6 +129,7 @@ const DOCK_TOP_PADDING: Readonly<Record<ChatPinnedStackTopSpacing, string>> = {
 };
 
 export interface ChatLowerDockProps {
+  readonly nextStepsLine?: ChatDockRequestsLine | null;
   readonly snapshotLoaded: boolean;
   readonly epicId: string;
   /** The chat this dock belongs to - the strip's managed-command join key. */
@@ -241,8 +242,8 @@ export function ChatLowerDock(props: ChatLowerDockProps) {
   const requests = shownRequests === null ? null : shownRequests.line;
   // The sections ahead of the dock's own: the requests first, since they are
   // what waits on the person, then a bot's chat's workers.
-  const lineSections = dockLineSections(requests, lead);
-  const lineList = dockLineList(requests, lead);
+  const lineSections = dockLineSections(requests, props.nextStepsLine, lead);
+  const lineList = dockLineList(requests, props.nextStepsLine, lead);
   const courierSkin = useCourierSkin();
   const phone = useIsMobileViewport();
   // State rather than a ref: the phone's line reads the dock's box to tell a
@@ -575,22 +576,25 @@ function dockListOpenMark(
  */
 function dockLineList(
   requests: ChatDockRequestsLine | null,
+  nextSteps: ChatDockRequestsLine | null | undefined,
   lead: ChatDockRowLead | null,
 ): ReactNode {
-  if (requests !== null && requests.list !== null) return requests.list;
-  return lead === null ? null : lead.list;
+  return requests?.list ?? nextSteps?.list ?? lead?.list ?? null;
 }
 
-/**
- * The line's sections ahead of the dock's own: the open requests, then a bot's
- * chat's worker lists; none when there are neither.
- */
+/** The requests and next steps precede the worker lists on the chip row. */
 function dockLineSections(
   requests: ChatDockRequestsLine | null,
+  nextSteps: ChatDockRequestsLine | null | undefined,
   lead: ChatDockRowLead | null,
 ): ReadonlyArray<ChatDockLineSection> {
-  const workers = lead === null ? [] : lead.workerSections;
-  return requests === null ? workers : [requests.section, ...workers];
+  return [
+    ...(requests === null ? [] : [requests.section]),
+    ...(nextSteps === null || nextSteps === undefined
+      ? []
+      : [nextSteps.section]),
+    ...(lead?.workerSections ?? []),
+  ];
 }
 
 /** Whether the dock draws its pill: any section's segment. */

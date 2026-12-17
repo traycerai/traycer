@@ -98,6 +98,9 @@ touch none of them, and CI finds each one separately.
 Grep the tree for `ServerFrameSchemaV<old>` and `latestMinor).toBe(`, and run
 those three suites before calling the bump done.
 
+`chat.subscribe@1.62` adds live next steps beside the composer. Selection
+and dismissal require that line. `1.61` continues to carry skill changes.
+
 One trap is on the other side of the wire. A floor that means "the minor where
 feature X arrived" must be a literal. Written as `registry.latestMinor` it is
 right on the day it is written and wrong the day the next minor opens: it slides

@@ -132,6 +132,12 @@ export interface ChatStreamCallbacks {
       { readonly kind: "interviewErrored" }
     >,
   ) => void;
+  readonly onNextStepsChanged?: (
+    frame: Extract<
+      OpenChatSubscribeWindowedServerFrame,
+      { kind: "nextStepsChanged" }
+    >,
+  ) => void;
   /** A request an agent raised opened, changed, or reached the agent. */
   readonly onRequestFrame: (
     frame: Extract<
@@ -901,6 +907,10 @@ export class ChatStreamClient {
       }
       case "thinkingTokens": {
         this.callbacks.onThinkingTokens(frame);
+        return;
+      }
+      case "nextStepsChanged": {
+        this.callbacks.onNextStepsChanged?.(frame);
         return;
       }
       case "requestOpened":
