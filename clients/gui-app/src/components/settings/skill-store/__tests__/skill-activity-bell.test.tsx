@@ -250,8 +250,7 @@ describe("the bell's Changed without approval line", () => {
     });
     const group = screen.getByTestId("changed-without-approval-group");
     expect(within(group).getByText("Changed without approval")).toBeTruthy();
-    expect(within(group).getAllByTestId("skill-change-line")).toHaveLength(1);
-    expect(line).toBeTruthy();
+    expect(within(group).getAllByTestId("skill-change-line")).toEqual([line]);
     expect(screen.getByRole("button", { name: /1 needs you/ })).toBeTruthy();
     expect(document.querySelector("[data-sonner-toast]")).toBeNull();
 
@@ -279,8 +278,11 @@ describe("the bell's Changed without approval line", () => {
     ).toBe(true);
     // With nothing else in the feed, the panel says the person is caught up.
     // The group is hidden once it has no line, as Needs you is.
-    expect(await screen.findByTestId("notifications-empty")).toBeTruthy();
-    expect(screen.getByText("You're all caught up")).toBeTruthy();
+    expect(
+      within(await screen.findByTestId("notifications-empty")).getByText(
+        "You're all caught up",
+      ),
+    ).toBeTruthy();
     expect(screen.queryByTestId("changed-without-approval-group")).toBeNull();
     expect(screen.queryByText("Changed without approval")).toBeNull();
     expect(screen.queryByRole("button", { name: /needs you/ })).toBeNull();
