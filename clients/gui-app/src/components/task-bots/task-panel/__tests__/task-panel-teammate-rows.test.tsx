@@ -299,7 +299,6 @@ function renderTabIn(
           >
             <TeammateTaskBotsContext
               value={teammateTaskBots(teammates, {
-                statesKinds: true,
                 artifactIds: [],
               })}
             >
@@ -341,7 +340,7 @@ function renderThreadSurfaces(
           value={__getOpenEpicRegistryForTests().peek(EPIC_ID)}
         >
           <TeammateTaskBotsContext
-            value={teammateTaskBots([], { statesKinds: true, artifactIds: [] })}
+            value={teammateTaskBots([], { artifactIds: [] })}
           >
             <ThreadSurfaces chatIds={chatIds} ownerUserIds={ownerUserIds} />
           </TeammateTaskBotsContext>

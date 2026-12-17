@@ -9,7 +9,7 @@ import {
 } from "@traycer-clients/shared/host-client/__tests__/routing-entry-fixtures";
 import { createAuthenticatedUserFixture } from "@traycer-clients/shared/test-fixtures/authenticated-user";
 import { createRequestContextFixture } from "@traycer-clients/shared/test-fixtures/request-context";
-import type { ListCloudChatsResponse } from "@traycer/protocol/host/epic/cloud-chat";
+import type { ListCloudChatsResponseV13 } from "@traycer/protocol/host/epic/cloud-chat-kind";
 import type { EnvironmentListResponseV11 } from "@traycer/protocol/host/environment/contracts";
 import type { HostRpcRegistry } from "@traycer/protocol/host/index";
 import { useAuthStore } from "@/stores/auth/auth-store";
@@ -33,7 +33,7 @@ export const originSignInTestState = {
 };
 
 export const cloudChatListTestState: {
-  data: ListCloudChatsResponse | undefined;
+  data: ListCloudChatsResponseV13 | undefined;
   requestCount: number;
 } = { data: undefined, requestCount: 0 };
 
