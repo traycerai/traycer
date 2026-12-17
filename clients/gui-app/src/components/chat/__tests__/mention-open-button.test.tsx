@@ -375,6 +375,7 @@ function applyListedChats(
         title: "A teammate's chat",
         publicId: null,
         pendingMove: row.pendingMove,
+        runSettingsSummary: null,
       })),
       null,
       true,

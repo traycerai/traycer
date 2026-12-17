@@ -6,7 +6,6 @@ import { useEpicRenameChat } from "@/hooks/epic/use-epic-chat-mutations";
 import { useEpicRenameArtifact } from "@/hooks/epic/use-epic-node-mutations";
 import { resolveChatWriteRoute } from "@/hooks/epic/use-chat-write-route";
 import { readHostCannotTakeWrite } from "@/hooks/host/use-host-cannot-take-write";
-import { getEpicSessionHandleHostId } from "@/lib/registries/epic-session-registry";
 import type { EpicCanvasTileRef } from "@/stores/epics/canvas/types";
 import type { OpenEpicState } from "@/stores/epics/open-epic/store";
 import { settleDetachedEpicMutation } from "@/lib/artifacts/detached-epic-mutation";
@@ -180,7 +179,6 @@ export function useRenameCanvasTabCommit(
             chatsById: epicHandle.store.getState().chats.byId,
             isChatRow: true,
             nodeId: id,
-            sessionHostId: getEpicSessionHandleHostId(epicHandle),
           }) === "unavailable") ||
         readHostCannotTakeWrite(tab.hostId, readLocalHostIdSnapshot)
       ) {

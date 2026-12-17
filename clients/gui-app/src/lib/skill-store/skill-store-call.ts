@@ -9,6 +9,7 @@ import {
   type AuthService,
 } from "@/lib/auth/auth-service";
 import {
+  skillSeenSchema,
   skillStaleSchema,
   skillWrittenSchema,
   type SkillWritten,
@@ -142,7 +143,7 @@ function answerAs<T>(answer: SkillStoreAnswer, schema: z.ZodType<T>): T {
 /** A read's answer as `schema` holds it. Anything else fails, and the page says it could not read. */
 export async function readSkillStore<T>(
   caller: SkillStoreCaller,
-  route: Exclude<SkillsRoute, "write" | "places">,
+  route: Exclude<SkillsRoute, "write" | "places" | "seen">,
   fields: object,
   schema: z.ZodType<T>,
 ): Promise<T> {
@@ -177,6 +178,24 @@ export async function readSkillPlaces(
     cursor,
   });
   return answerAs(answer, skillPlacesAnswerSchema);
+}
+
+/**
+ * Moves the person's seen moment in the caller's environment to `upTo`, an
+ * activity answer's `readAt`. The store never moves it back, so a late or
+ * repeated call changes nothing.
+ */
+export async function writeSkillsSeen(
+  caller: SkillStoreCaller,
+  upTo: number,
+): Promise<void> {
+  const answer = await callSkillStore(
+    caller.auth,
+    caller.userId,
+    "seen",
+    requestInEnvironment(caller, { upTo }),
+  );
+  answerAs(answer, skillSeenSchema);
 }
 
 export type SkillStoreWriteAnswer =

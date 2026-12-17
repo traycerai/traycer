@@ -29,6 +29,8 @@ export function OpenFullDiffControl(props: {
   readonly beforeHash: string | null;
   readonly afterHash: string | null;
   readonly title: string | null;
+  /** What the diff is of, for its name among several; `null` on its own. */
+  readonly subject: string | null;
 }) {
   const opener = useChatSnapshotDiffOpener();
   const handlers = useMemo<DiffRowClickHandlers | null>(
@@ -54,7 +56,11 @@ export function OpenFullDiffControl(props: {
       <span
         role="button"
         tabIndex={0}
-        aria-label="Open full diff"
+        aria-label={
+          props.subject === null
+            ? "Open full diff"
+            : `Open full diff: ${props.subject}`
+        }
         onClick={(event) => {
           event.stopPropagation();
           handlers.onClick();
@@ -74,6 +80,7 @@ export function OpenFullDiffControl(props: {
           // A solid surface so the button reads clearly over diff rows. `--muted`
           // is the distinct neutral (unlike `--popover`/`--card`, which equal
           // `--background` in most themes and so blend into the diff base rows).
+          // muted-fill-ok: a border-border and a shadow delimit the button whatever its fill
           "cursor-pointer rounded-md border border-border bg-muted text-muted-foreground shadow-md",
           "transition-colors hover:bg-accent hover:text-foreground",
           "focus-visible:ring-1 focus-visible:ring-ring focus-visible:outline-none",

@@ -225,6 +225,8 @@ export type CoordinatedTabActivationTarget =
       readonly systemKind: "history" | "settings";
       readonly name: string;
       readonly lastPath: string;
+      /** The person moved the modal into this tab ("Open as a tab"). */
+      readonly openedAsTab?: true;
     }
   /**
    * The fixed Home tab. It owns no strip item, so activating it is purely a
@@ -1182,6 +1184,11 @@ export class TabCommandCoordinator {
       kind: target.systemKind,
       id: target.systemKind,
     };
+    // A tab the person opened from its modal stays one: activating it again
+    // must not turn it back into the phone's page.
+    const openedAsTab =
+      target.openedAsTab === true ||
+      layout.systemTabs[target.systemKind]?.openedAsTab === true;
     const withSystem = {
       ...layout,
       systemTabs: {
@@ -1191,6 +1198,7 @@ export class TabCommandCoordinator {
           kind: target.systemKind,
           name: target.name,
           lastPath: target.lastPath,
+          ...(openedAsTab ? { openedAsTab: true as const } : {}),
         },
       },
     };

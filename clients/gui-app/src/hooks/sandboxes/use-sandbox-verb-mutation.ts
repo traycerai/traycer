@@ -12,8 +12,10 @@ import {
 } from "@tanstack/react-query";
 import type { HostSandboxState } from "@traycer/protocol/host/host-status";
 import {
+  SANDBOX_ANSWER_ONCE_RECORDED_KEY,
   SANDBOX_REFUSAL_CODE_NOT_FOUND,
   type SandboxLifecycleVerb,
+  type SandboxLifecycleVerbRequest,
   type SandboxSummary,
   type SandboxListResponse,
 } from "@traycer/protocol/host/sandbox-control";
@@ -34,6 +36,7 @@ import {
   sandboxQueryKeys,
 } from "@/lib/query-keys";
 import { useRunnerHost } from "@/providers/use-runner-host";
+import { recordSandboxRowAnswer } from "@/hooks/sandboxes/use-sandbox-list-query";
 import { useAccountFencedMutation } from "@/hooks/sandboxes/use-account-fenced-mutation";
 import { SandboxOperationError } from "@/hooks/sandboxes/sandbox-failure-copy";
 import {
@@ -55,6 +58,12 @@ export type SandboxVerbOutcome =
   | { readonly kind: "moving" }
   | { readonly kind: "observed" }
   | { readonly kind: "gone" };
+
+/** A press asks the server to answer once it has recorded the transition. */
+const PRESS_REQUEST: SandboxLifecycleVerbRequest = {
+  gesture: null,
+  [SANDBOX_ANSWER_ONCE_RECORDED_KEY]: true,
+};
 
 interface SandboxVerbContext {
   readonly directory: HostDirectoryService | null;
@@ -110,17 +119,27 @@ export function useSandboxVerb(
             throw new Error("Sign in to change this sandbox.");
           }
           const { auth } = binding;
+          const startedFor = signedInUserId();
           const result =
             verb === "start" || verb === "resume"
               ? await directWake(queryClient, auth, target, verb)
               : await auth.runSandboxVerb(
                   sandboxId,
                   verb,
-                  null,
+                  PRESS_REQUEST,
                   SANDBOX_VERB_FETCH_TIMEOUT_MS,
                 );
           if (result === null) return { kind: "observed" };
           if (result.kind === "ok") {
+            // The server's own row, from the answer to this press, never a
+            // guess. It belongs to the account that pressed.
+            if (result.sandbox !== undefined)
+              await recordSandboxRowAnswer(
+                queryClient,
+                sandboxQueryKeys.list(auth, startedFor),
+                result.sandbox,
+                () => signedInUserId() === startedFor,
+              );
             return result.settled
               ? { kind: "settled", state: result.state }
               : { kind: "moving" };
@@ -171,7 +190,12 @@ async function directWake(
   if (initial?.state === "starting" || initial?.state === "resuming")
     return null;
   if (initial?.capacityWaitSupported !== true || !auth.supportsCapacityWait())
-    return auth.runSandboxVerb(id, verb, null, SANDBOX_VERB_FETCH_TIMEOUT_MS);
+    return auth.runSandboxVerb(
+      id,
+      verb,
+      PRESS_REQUEST,
+      SANDBOX_VERB_FETCH_TIMEOUT_MS,
+    );
   const request = requestSandboxWake({
     auth,
     row: initial,
@@ -179,6 +203,7 @@ async function directWake(
     gesture: null,
     timeoutMs: SANDBOX_VERB_FETCH_TIMEOUT_MS,
     waitForCapacity: true,
+    answerOnceRecorded: true,
   });
   const chosen = auth.chosenSignIn();
   const current = (): boolean => auth.signInCurrent(chosen);

@@ -1,0 +1,134 @@
+import type { ReactNode } from "react";
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { cleanup, render } from "@testing-library/react";
+import { afterEach, describe, expect, it } from "vitest";
+import { TabItemIcon } from "@/components/epic-canvas/canvas/tab-strip";
+import {
+  chatProjection,
+  coolAllEpics,
+  warmEpic,
+} from "@/components/layout/tabs/side-strip/__tests__/warm-epic-fixture";
+import {
+  __getOpenEpicRegistryForTests,
+  EpicSessionContext,
+} from "@/lib/registries/epic-session-registry";
+import { makeAgentConversationTileRef } from "@/stores/epics/canvas/tile-schema/agent-conversation-tile";
+import { makeBlankTileRef } from "@/stores/epics/canvas/tile-schema/blank-tile";
+import { makeBrowserSessionTileRef } from "@/stores/epics/canvas/tile-schema/browser-tile";
+import { makeCommGraphTileRef } from "@/stores/epics/canvas/tile-schema/comm-graph-tile";
+import { makeDeletedArtifactsTileRef } from "@/stores/epics/canvas/tile-schema/deleted-artifacts-tile";
+import { makeManagedCommandOutputTileRef } from "@/stores/epics/canvas/tile-schema/managed-command-output-tile";
+import { makePublishedChatTileRef } from "@/stores/epics/canvas/tile-schema/published-chat-tile";
+import { makeSimulatorTileRef } from "@/stores/epics/canvas/tile-schema/simulator-tile";
+import { makePrDetailTile } from "@/lib/pr/pr-detail-tile";
+import { makePrDiffTile } from "@/lib/pr/pr-diff-tile";
+import { makeGitBundleDiffTile } from "@/lib/git/git-diff-tile";
+import { makeSnapshotCumulativeDiffTile } from "@/lib/chat/snapshot-diff-tile";
+import type { EpicNodeRef } from "@/stores/epics/canvas/types";
+import type { TileKindId } from "@/stores/epics/canvas/tile-kinds";
+import type { TileKindToRefMap } from "@/stores/epics/canvas/tile-kind-types";
+
+type NonNodeTileKind = Exclude<TileKindId, EpicNodeRef["type"]>;
+type NonNodeTileRefs = { readonly [K in NonNodeTileKind]: TileKindToRefMap[K] };
+
+const EPIC_ID = "agent-conversation-icon";
+
+afterEach(() => {
+  cleanup();
+  coolAllEpics();
+});
+
+describe("agent conversation tile icon", () => {
+  it("renders a fixed icon for every non-Epic-node tile kind", () => {
+    warmEpic(EPIC_ID, [chatProjection("launch", { chatKind: "bot" })]);
+    const handle = __getOpenEpicRegistryForTests().peek(EPIC_ID);
+    if (handle === null) throw new Error("task missing");
+    const tabs: NonNodeTileRefs = {
+      blank: makeBlankTileRef(),
+      "browser-session": makeBrowserSessionTileRef({
+        hostId: "host-a",
+        sessionId: "session",
+        tabId: "tab",
+      }),
+      "git-diff": makeGitBundleDiffTile({
+        hostId: "host-a",
+        runningDir: "/work/repo",
+        bundleGroup: "changes",
+        repositoryContext: null,
+      }),
+      "snapshot-diff": makeSnapshotCumulativeDiffTile({
+        hostId: "host-a",
+        chatId: "launch",
+        filePath: "src/index.ts",
+      }),
+      "managed-command-output": makeManagedCommandOutputTileRef({
+        commandId: "command",
+        hostId: "host-a",
+      }),
+      "comm-graph": makeCommGraphTileRef(EPIC_ID),
+      "deleted-artifacts": makeDeletedArtifactsTileRef(EPIC_ID, "host-a"),
+      "published-chat": makePublishedChatTileRef({
+        taskId: EPIC_ID,
+        chatId: "launch",
+        ownerUserId: "viewer",
+        ownerHostId: "host-a",
+        name: "Published chat",
+        hostId: "host-a",
+      }),
+      "agent-conversation": makeAgentConversationTileRef({
+        epicId: EPIC_ID,
+        fromChatId: "launch",
+        toChatId: "changelog",
+        name: "Launch ⇄ Changelog",
+      }),
+      "pr-detail": makePrDetailTile({
+        hostId: "host-a",
+        githubHost: "github.com",
+        owner: "traycerai",
+        repo: "traycer",
+        prNumber: 1,
+        name: "Pull request",
+      }),
+      "pr-diff": makePrDiffTile({
+        hostId: "host-a",
+        githubHost: "github.com",
+        owner: "traycerai",
+        repo: "traycer",
+        prNumber: 1,
+      }),
+      simulator: makeSimulatorTileRef({
+        hostId: "host-a",
+        simulatorId: "simulator",
+        platform: "ios",
+        name: "Simulator",
+        instanceKey: null,
+      }),
+    };
+    const queryClient = new QueryClient({
+      defaultOptions: { queries: { retry: false } },
+    });
+    function Providers(props: { readonly children: ReactNode }): ReactNode {
+      return (
+        <QueryClientProvider client={queryClient}>
+          <EpicSessionContext value={handle}>
+            {props.children}
+          </EpicSessionContext>
+        </QueryClientProvider>
+      );
+    }
+
+    for (const tab of Object.values(tabs)) {
+      const { container, unmount } = render(
+        <TabItemIcon
+          epicId={EPIC_ID}
+          tab={tab}
+          titleGenerationPending={false}
+          browserPresentation={null}
+        />,
+        { wrapper: Providers },
+      );
+      expect(container.firstElementChild, tab.type).not.toBeNull();
+      unmount();
+    }
+  });
+});

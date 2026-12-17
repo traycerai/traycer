@@ -17,6 +17,7 @@ import {
   keyWords,
   openAllOnPool,
   sendFirstBatch,
+  setTaskLanes,
 } from "@/lib/registries/test-support/epic-session-wait-rig-more";
 
 let visibility: DocumentVisibilityState = "visible";
@@ -53,7 +54,7 @@ describe("the pause on the pool's sending, while the document hides and the page
     });
     await rig.computerSeeds(computer, artifactId);
     await rig.poolAnswers(artifactId);
-    return { rig, artifactId, word };
+    return { rig, artifactId, word, computer };
   }
 
   /** One key typed now, and how many updates the pool is sent for it. */
@@ -112,6 +113,57 @@ describe("the pause on the pool's sending, while the document hides and the page
       expect(rig.servingHostId()).toBe(POOL_HOST_ID);
     },
   );
+
+  it("releases a paused pool editor immediately when the returning computer refuses its task lane", async () => {
+    const { rig, artifactId, word, computer } =
+      await openPausedReturn("computer-refusal");
+    expect(await keyAndCountSent(rig, artifactId, word)).toBe(0);
+
+    const status = computer.session.status;
+    if (status === null) throw new Error("expected the computer status lane");
+    act(() => {
+      status.onConnectionStatus(
+        "closed",
+        {
+          kind: "fatalError",
+          signInVerdict: null,
+          details: {
+            code: "INCOMPATIBLE",
+            reason: "The computer cannot serve the task status lane",
+            incompatibleMethods: null,
+            upgradeGuidance: null,
+          },
+        },
+        null,
+        null,
+      );
+    });
+    await rig.flush();
+    expect(rig.presentation()).toMatchObject({
+      kind: "ready",
+      targetHostId: POOL_HOST_ID,
+    });
+    expect(rig.servingHostId()).toBe(POOL_HOST_ID);
+    expect(rig.poolTakes(artifactId)).toBe(1);
+    await rig.poolAnswers(artifactId);
+    await expectSendsAndSaves(rig, artifactId, word);
+    expect(rig.spy.sessions).toHaveLength(3);
+  });
+
+  it("releases a paused pool editor as soon as the computer loses its task proofs", async () => {
+    const { rig, artifactId, word, computer } = await openPausedReturn(
+      "computer-proofs-lost",
+    );
+    expect(await keyAndCountSent(rig, artifactId, word)).toBe(0);
+
+    setTaskLanes(rig, computer.index, "reconnecting");
+    await rig.flush();
+    expect(rig.poolTakes(artifactId)).toBe(1);
+    await rig.poolAnswers(artifactId);
+    await expectSendsAndSaves(rig, artifactId, word);
+    expect(rig.registry.peek(rig.epicId)).toBe(rig.poolHandle);
+    expect(rig.spy.sessions).toHaveLength(3);
+  });
 
   it("the pool's sending is not paused for a return that begins while the document is hidden, and is when it is shown again", async () => {
     setVisibility("hidden");

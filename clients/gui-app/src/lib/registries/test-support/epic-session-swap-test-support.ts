@@ -5,10 +5,12 @@
  */
 import { __getOpenEpicRegistryForTests } from "@/lib/registries/epic-session-registry";
 import {
-  deliverTestLegacyEpicSnapshot,
-  type ControlledTestEpicStream,
-} from "@/lib/registries/test-support/epic-session-controller-test-support";
-import type { EpicStreamClientFactory } from "@/stores/epics/open-epic/runtime/legacy-epic-stream-adapter";
+  answeringWorkspaceContext,
+  createLaneSessionDriver,
+  emptyWorkspaceContext,
+  laneTask,
+  type LaneSessionDriver,
+} from "@/stores/epics/open-epic/test-support/lane-session-fixture";
 import {
   openStoreForTestAtHost,
   openStoreForTestWithQueuedBridge,
@@ -38,12 +40,12 @@ export function openLoadedEpicSessionOf(
   hostId: string,
   userId: string | null,
 ): OpenedStoreForTest {
-  const streams: ControlledTestEpicStream[] = [];
+  const lanes = loadedSessionLanes(epicId);
   const handle = openStoreForTestAtHost(
-    loadedSessionOptions(epicId, streams, userId),
+    loadedSessionOptions(epicId, lanes, userId),
     hostId,
   );
-  deliverFirstSnapshot(epicId, streams);
+  serveEmptyTask(lanes);
   return handle;
 }
 
@@ -54,46 +56,48 @@ export function openLoadedEpicSessionOf(
 export async function openLoadedQueuedEpicSession(
   epicId: string,
 ): Promise<OpenedStoreForTest> {
-  const streams: ControlledTestEpicStream[] = [];
+  const lanes = loadedSessionLanes(epicId);
   const handle = openStoreForTestWithQueuedBridge(
-    loadedSessionOptions(epicId, streams, null),
+    loadedSessionOptions(epicId, lanes, null),
   );
-  deliverFirstSnapshot(epicId, streams);
+  serveEmptyTask(lanes);
   await handle.flush();
   return handle;
 }
 
+/** Untitled, as a task with no title edit reads. */
+const LOADED_TASK_TITLE = "";
+
+function loadedSessionLanes(epicId: string): LaneSessionDriver {
+  return createLaneSessionDriver({
+    onLanesOpened: null,
+    // An editor's context naming no task summary, as a fresh task's has none.
+    unaries: answeringWorkspaceContext({
+      ...emptyWorkspaceContext({
+        epicId,
+        title: LOADED_TASK_TITLE,
+        permissionRole: "editor",
+      }),
+      epicLight: null,
+    }),
+  });
+}
+
 function loadedSessionOptions(
   epicId: string,
-  streams: ControlledTestEpicStream[],
+  lanes: LaneSessionDriver,
   userId: string | null,
 ): OpenStoreForTestOptions {
-  const streamClientFactory: EpicStreamClientFactory = (_id, callbacks) => {
-    streams.push({ callbacks, closeCount: 0 });
-    return {
-      applyUpdate: () => undefined,
-      awareness: () => undefined,
-      applyArtifactRoomUpdate: () => undefined,
-      artifactRoomAwareness: () => undefined,
-      retryMigration: () => undefined,
-      close: () => undefined,
-    };
-  };
   return {
     epicId,
     userId,
-    factories: { streamClientFactory, laneSelection: null },
+    factories: lanes.factories,
     writeCommand: null,
   };
 }
 
-function deliverFirstSnapshot(
-  epicId: string,
-  streams: readonly ControlledTestEpicStream[],
-): void {
-  const stream = streams.at(0);
-  if (stream === undefined) throw new Error("stream factory not invoked");
-  deliverTestLegacyEpicSnapshot(stream, `room-${epicId}`);
+function serveEmptyTask(lanes: LaneSessionDriver): void {
+  lanes.serve(laneTask({ title: LOADED_TASK_TITLE, permissionRole: "editor" }));
 }
 
 export function mountEpicSession(handle: OpenedStoreForTest): void {
@@ -131,7 +135,6 @@ function swapDisposition(
   return {
     hostStamp: outgoing.hostId,
     ownerIdentityKey: "owner-1",
-    editsTransferredToReplacement: false,
   };
 }
 

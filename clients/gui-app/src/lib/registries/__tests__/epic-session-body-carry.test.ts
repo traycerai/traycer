@@ -10,7 +10,6 @@ import type {
   EpicStatusSnapshotFrame,
   EpicStatusStreamCallbacks,
 } from "@traycer-clients/shared/host-transport/epic-status-stream-client";
-import type { EpicStreamCallbacks } from "@traycer-clients/shared/host-transport/epic-stream-client";
 import { artifactSubscribeServerFrameSchemaV10 } from "@traycer/protocol/host/epic/artifact-subscribe";
 import { epicStateSubscribeServerFrameSchemaV11 } from "@traycer/protocol/host/epic/state-subscribe";
 import { epicStatusSubscribeServerFrameSchemaV12 } from "@traycer/protocol/host/epic/status-subscribe";
@@ -28,6 +27,7 @@ import {
 import type { EpicLaneSelectionSources } from "@/stores/epics/open-epic/runtime/epic-replica-runtime";
 import type { ArtifactBodyReplaySource } from "@/stores/epics/open-epic/runtime/artifact-room-tier";
 import { absentLaneUnaries } from "@/stores/epics/open-epic/test-support/absent-lane-unaries";
+import { silentLaneFactories } from "@/stores/epics/open-epic/test-support/lane-session-fixture";
 import { assertTestFixture } from "@/lib/registries/test-support/epic-session-pool-test-support";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import * as Y from "yjs";
@@ -125,17 +125,7 @@ function createHandle(
   const base = openStoreForTest({
     epicId: EPIC_ID,
     userId: USER_ID,
-    factories: {
-      streamClientFactory: () => ({
-        applyUpdate: () => undefined,
-        awareness: () => undefined,
-        applyArtifactRoomUpdate: () => undefined,
-        artifactRoomAwareness: () => undefined,
-        retryMigration: () => undefined,
-        close: () => undefined,
-      }),
-      laneSelection: null,
-    },
+    factories: silentLaneFactories(),
     writeCommand: null,
   });
   const handle: OpenedStoreForTest = {
@@ -250,9 +240,6 @@ function createCarrySuccessorRig(hostId: string): CarrySuccessorRig {
       epicId: EPIC_ID,
       userId: USER_ID,
       factories: {
-        streamClientFactory: () => {
-          throw new Error("the legacy stream must not open on the lane arm");
-        },
         laneSelection,
       },
       writeCommand: null,
@@ -319,50 +306,6 @@ function createCarrySuccessorRig(hostId: string): CarrySuccessorRig {
   };
 }
 
-interface LegacyParkingRig {
-  readonly handle: OpenedStoreForTest;
-  readonly roomWrites: Uint8Array[];
-  open(): Promise<void>;
-}
-
-function createLegacyParkingRig(): LegacyParkingRig {
-  let callbacks: EpicStreamCallbacks | null = null;
-  const roomWrites: Uint8Array[] = [];
-  const handle = openStoreForTest({
-    epicId: EPIC_ID,
-    userId: USER_ID,
-    factories: {
-      streamClientFactory: (_epicId, nextCallbacks) => {
-        callbacks = nextCallbacks;
-        return {
-          applyUpdate: () => undefined,
-          awareness: () => undefined,
-          applyArtifactRoomUpdate: (_roomId, update) => {
-            roomWrites.push(update.slice());
-          },
-          artifactRoomAwareness: () => undefined,
-          retryMigration: () => undefined,
-          close: () => undefined,
-        };
-      },
-      laneSelection: null,
-    },
-    writeCommand: null,
-  });
-  openedHandles.push(handle);
-
-  return {
-    handle,
-    roomWrites,
-    async open(): Promise<void> {
-      if (callbacks === null) throw new Error("no legacy stream client");
-      callbacks.onConnectionStatus("open", null, false, null);
-      await handle.flush();
-      await handle.flush();
-    },
-  };
-}
-
 describe("registry body carry discovery", () => {
   it("keeps registry ownership while another same-artifact source remains unplaced", async () => {
     const registry = new OpenEpicSessionRegistry({ maxLive: 5 });
@@ -399,7 +342,6 @@ describe("registry body carry discovery", () => {
     const identity = {
       hostStamp: "host-a",
       ownerIdentityKey: "owner-a",
-      editsTransferredToReplacement: false,
       keepsBodyCarrySource: true as const,
     };
     registry.acquireMounted(EPIC_ID, () => firstSource);
@@ -446,7 +388,6 @@ describe("registry body carry discovery", () => {
       registry.replaceMounted(EPIC_ID, successor.handle, next, {
         hostStamp: "host-b",
         ownerIdentityKey: "owner-b",
-        editsTransferredToReplacement: true,
       }),
     ).toBe(true);
     expect(registry.bodyCarrySources(EPIC_ID)).toEqual([secondSource]);
@@ -488,7 +429,6 @@ describe("registry body carry discovery", () => {
     const identity = {
       hostStamp: "host-a",
       ownerIdentityKey: "owner-a",
-      editsTransferredToReplacement: false,
       keepsBodyCarrySource: true as const,
     };
     registry.acquireMounted(EPIC_ID, () => firstSource);
@@ -564,7 +504,7 @@ describe("registry body carry discovery", () => {
     authorityDoc.destroy();
   });
 
-  it("parks retained carry on the legacy arm, then places and ACKs it on the pool lane", async () => {
+  it("parks retained carry during an unresolved status probe, then places it on the pool lane", async () => {
     const registry = new OpenEpicSessionRegistry({ maxLive: 5 });
     registries.push(registry);
     const source = createHandle("host-a", {
@@ -573,8 +513,8 @@ describe("registry body carry discovery", () => {
         {
           artifactId: ARTIFACT_ID,
           source: replaySource(
-            "guid-legacy-parking-source",
-            "legacy parking retained edit",
+            "guid-unresolved-probe-source",
+            "edit retained through unresolved probe",
             501,
             false,
           ),
@@ -587,18 +527,37 @@ describe("registry body carry discovery", () => {
     expect(registry.bodyCarrySources(EPIC_ID)).toEqual([]);
     expect(registry.bodyProgressForTests(EPIC_ID, ARTIFACT_ID)).toBeNull();
 
-    const legacy = createLegacyParkingRig();
-    await legacy.open();
-    expect(legacy.handle.store.getState().installedArm).toBe("legacy");
+    const silent = silentLaneFactories().laneSelection;
+    let coldBodyOpens = 0;
+    const holding = openStoreForTestAtHost(
+      {
+        epicId: EPIC_ID,
+        userId: USER_ID,
+        factories: {
+          laneSelection: {
+            ...silent,
+            support: () => "unknown",
+            artifactStreamClientFactory: (options) => {
+              coldBodyOpens += 1;
+              return silent.artifactStreamClientFactory(options);
+            },
+          },
+        },
+        writeCommand: null,
+      },
+      "host-unresolved",
+    );
+    openedHandles.push(holding);
+    await holding.flush();
+    expect(holding.store.getState().installedArm).toBeNull();
     expect(
-      registry.replaceMounted(EPIC_ID, source, legacy.handle, {
+      registry.replaceMounted(EPIC_ID, source, holding, {
         hostStamp: "host-a",
         ownerIdentityKey: "owner-a",
-        editsTransferredToReplacement: false,
         keepsBodyCarrySource: true,
       }),
     ).toBe(true);
-    expect(registry.peek(EPIC_ID)).toBe(legacy.handle);
+    expect(registry.peek(EPIC_ID)).toBe(holding);
     expect(registry.bodyCarrySources(EPIC_ID)).toEqual([source]);
     await waitFor(() =>
       expect(registry.bodyProgressForTests(EPIC_ID, ARTIFACT_ID)).toMatchObject(
@@ -610,22 +569,21 @@ describe("registry body carry discovery", () => {
         },
       ),
     );
-    expect(legacy.handle.getBodyTarget?.(ARTIFACT_ID) ?? null).toBeNull();
-    expect(legacy.roomWrites).toEqual([]);
+    expect(holding.getBodyTarget?.(ARTIFACT_ID) ?? null).toBeNull();
+    expect(coldBodyOpens).toBe(0);
 
     const successor = createCarrySuccessorRig(POOL_HOST_ID);
     expect(successor.handle.hostId).toBe(POOL_HOST_ID);
     expect(
-      registry.replaceMounted(EPIC_ID, legacy.handle, successor.handle, {
-        hostStamp: "legacy",
-        ownerIdentityKey: "legacy-owner",
-        editsTransferredToReplacement: true,
+      registry.replaceMounted(EPIC_ID, holding, successor.handle, {
+        hostStamp: "host-unresolved",
+        ownerIdentityKey: "unresolved-owner",
       }),
     ).toBe(true);
     expect(registry.peek(EPIC_ID)).toBe(successor.handle);
     expect(registry.bodyCarrySources(EPIC_ID)).toEqual([source]);
     expect(successor.subscribeCount()).toBe(0);
-    expect(legacy.roomWrites).toEqual([]);
+    expect(coldBodyOpens).toBe(0);
     // The lane arm can reserve demand before its transport becomes ready.
     expect(registry.bodyProgressForTests(EPIC_ID, ARTIFACT_ID)).toMatchObject({
       hasDemand: true,
@@ -640,7 +598,7 @@ describe("registry body carry discovery", () => {
       ),
     );
     expect(successor.subscribeCount()).toBe(1);
-    expect(legacy.roomWrites).toEqual([]);
+    expect(coldBodyOpens).toBe(0);
 
     const authorityDoc = bodyDoc("published words", 901);
     await successor.seed(authorityDoc);
@@ -655,7 +613,7 @@ describe("registry body carry discovery", () => {
       placedDoc
         .getXmlFragment(artifactBodyFragmentName(ARTIFACT_ID))
         .toJSON()
-        .match(/legacy parking retained edit/g),
+        .match(/edit retained through unresolved probe/g),
     ).toHaveLength(1);
     placedDoc.destroy();
     expect(registry.bodyCarrySources(EPIC_ID)).toEqual([source]);
@@ -672,9 +630,9 @@ describe("registry body carry discovery", () => {
       authorityDoc
         .getXmlFragment(artifactBodyFragmentName(ARTIFACT_ID))
         .toJSON()
-        .match(/legacy parking retained edit/g),
+        .match(/edit retained through unresolved probe/g),
     ).toHaveLength(1);
-    expect(legacy.roomWrites).toEqual([]);
+    expect(coldBodyOpens).toBe(0);
     authorityDoc.destroy();
   });
 });

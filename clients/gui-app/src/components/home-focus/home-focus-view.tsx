@@ -1003,7 +1003,7 @@ function HomeFocusEmptyState(): ReactNode {
           variant="link"
           size="sm"
           onClick={() => {
-            startNewTask({ replace: false, environmentId: null });
+            startNewTask({ replace: false });
           }}
           data-testid="home-focus-empty-new-task"
         >

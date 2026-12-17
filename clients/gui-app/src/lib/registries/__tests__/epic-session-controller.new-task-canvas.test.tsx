@@ -3,7 +3,7 @@
  * unconsumed, as when the first chat's tile was closed before the message
  * went. Once the task's records are in, its canvas is drawn from them alone:
  * the task's own empty canvas, not nothing and not a skeleton held by the
- * mark. Real controller, registry and session; only the stream edge is
+ * mark. Real controller, registry and session; only the lane edge is
  * controlled.
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -22,12 +22,12 @@ import {
 } from "@/lib/registries/epic-runtime-worker-factory-slot";
 import {
   defaultTestEpicSessionEnvironment,
-  deliverTestLegacyEpicSnapshot,
+  serveTestLaneEpicTask,
   installTestEpicSessionEnvironment,
-  installTestLegacyEpicStreamFactory,
+  installTestLaneEpicSessions,
   openTestEpicTab,
-  type ControlledTestEpicStream,
 } from "@/lib/registries/test-support/epic-session-controller-test-support";
+import type { LaneSessionDriver } from "@/stores/epics/open-epic/test-support/lane-session-fixture";
 import { mountTestSelectionAuthority } from "@/lib/host/test-support/selection-authority-fixture";
 import { resetFakeDurableStreamTransports } from "@/lib/host/test-support/fake-durable-stream-transport";
 import { __resetEpicParkingForTests } from "@/lib/epics/epic-parking";
@@ -168,8 +168,8 @@ describe("the canvas of a just-sent task whose first chat has no tile", () => {
       readyComputers: ["host-a"],
       pool: "disabled",
     });
-    const streams: ControlledTestEpicStream[] = [];
-    installTestLegacyEpicStreamFactory(streams);
+    const sessions: LaneSessionDriver[] = [];
+    installTestLaneEpicSessions(sessions);
     openTestEpicTab(TAB_ID, EPIC_ID, "Synthetic task");
     getEpicSessionController().attachSurface(EPIC_ID, TAB_ID);
     await waitFor(() =>
@@ -184,9 +184,9 @@ describe("the canvas of a just-sent task whose first chat has no tile", () => {
     expect(screen.queryByTestId("canvas-skeleton")).toBeNull();
     expect(screen.queryByTestId("pane-opener")).toBeNull();
 
-    await waitFor(() => expect(streams).toHaveLength(1));
+    await waitFor(() => expect(sessions).toHaveLength(1));
     act(() => {
-      deliverTestLegacyEpicSnapshot(streams[0], "room-new-task-canvas");
+      serveTestLaneEpicTask(sessions[0]);
     });
 
     await waitFor(() =>

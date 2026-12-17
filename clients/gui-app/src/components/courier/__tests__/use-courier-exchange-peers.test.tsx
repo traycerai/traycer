@@ -19,13 +19,17 @@ import {
   EpicSessionContext,
   handleHostIds,
 } from "@/lib/registries/epic-session-registry";
+import { EMPTY_CHAT_RECORD_REFS } from "@/stores/epics/open-epic/chat-record-refs";
+import type { ChatRecordRefs } from "@/stores/epics/open-epic/chat-record-refs";
 
 let teammateBots: ReadonlyArray<TeammateTaskBot> = [];
+let chatRecordRefs: ChatRecordRefs = EMPTY_CHAT_RECORD_REFS;
 
 afterEach(() => {
   cleanup();
   coolAllEpics();
   teammateBots = [];
+  chatRecordRefs = EMPTY_CHAT_RECORD_REFS;
 });
 const TASK = "exchange-peer-hook-task";
 const BOT = "own-bot";
@@ -81,6 +85,7 @@ function setup(
   ]);
   const handle = __getOpenEpicRegistryForTests().peek(TASK);
   if (handle === null) throw new Error("task missing");
+  handle.store.setState({ chatRecordRefs });
   handleHostIds.set(handle, "host-a");
   const scope = {
     taskId: TASK,
@@ -121,6 +126,74 @@ describe("useCourierExchangePeers", () => {
     expect(peers.get(BOT)).toBe(BOT);
     expect(peers.get("own-thread-sibling")).toBe("own-thread-sibling");
     expect(peers.has(THREAD)).toBe(false);
+  });
+
+  it("omits a bot id recorded under a different owner", () => {
+    const shared = chatProjection("shared-bot", {
+      chatKind: "bot",
+      title: "Local copy",
+      userId: "me",
+    });
+    const sharedThread = chatProjection("shared-thread", {
+      chatKind: "thread",
+      threadOf: "shared-bot",
+      title: "Shared bot thread",
+      userId: "me",
+    });
+    chatRecordRefs = {
+      byKey: {
+        foreign: {
+          chatId: "shared-bot",
+          ownerUserId: "other",
+          hostId: "host-b",
+          title: "Other owner's bot",
+          publicId: null,
+          pendingMove: false,
+          listedHarnessId: null,
+          runSettingsSummary: null,
+          deltaSeq: null,
+        },
+      },
+      removedAt: {},
+      seq: 0,
+      viewerGeneration: 0,
+    };
+    const ambiguous = setup(BOT, BOT, [shared, sharedThread]);
+    expect(ambiguous.has("shared-bot")).toBe(false);
+    expect(ambiguous.has("shared-thread")).toBe(false);
+  });
+
+  it("keeps a bot id recorded under my owner", () => {
+    const shared = chatProjection("shared-bot", {
+      chatKind: "bot",
+      title: "Local copy",
+      userId: "me",
+    });
+    const sharedThread = chatProjection("shared-thread", {
+      chatKind: "thread",
+      threadOf: "shared-bot",
+      title: "Shared bot thread",
+      userId: "me",
+    });
+    chatRecordRefs = {
+      ...EMPTY_CHAT_RECORD_REFS,
+      byKey: {
+        local: {
+          chatId: "shared-bot",
+          ownerUserId: "me",
+          hostId: "host-a",
+          title: "Local copy",
+          publicId: null,
+          pendingMove: false,
+          listedHarnessId: null,
+          runSettingsSummary: null,
+          deltaSeq: null,
+        },
+      },
+    };
+    const local = setup(BOT, BOT, [shared, sharedThread]);
+    expect(local.get("shared-bot")).toBe("shared-bot");
+    expect(local.get("shared-thread")).toBe("shared-bot");
   });
 
   it("does not name a local worker that shares an id with a teammate bot", () => {

@@ -36,6 +36,7 @@ function cardTimeUnder(segment: MessageSegment): string | null {
       unseen: null,
       greetedAt: null,
       group: false,
+      authors: null,
       viewerUserId: null,
       ownerUserId: null,
     }).cardRunTime.get("turn") ?? null
@@ -106,6 +107,7 @@ const CONTEXT: CourierMarksContext = {
   unseen: null,
   greetedAt: START,
   group: false,
+  authors: null,
   viewerUserId: null,
   ownerUserId: null,
 };

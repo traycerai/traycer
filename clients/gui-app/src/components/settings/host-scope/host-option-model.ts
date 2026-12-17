@@ -7,6 +7,7 @@ import {
   isSandboxAsleep,
   sandboxCapacityWait,
 } from "@traycer-clients/shared/host-client/sandbox-control";
+import type { SandboxSummary } from "@traycer/protocol/host/sandbox-control";
 import { isRemoteHostDirectoryEntry } from "@traycer-clients/shared/host-client/remote-fetcher";
 import {
   formatPlatform,
@@ -104,13 +105,17 @@ export const AVAILABLE_HOST_ROW_SURFACE_STATE: HostRowSurfaceState = {
  * explanation, or explained but still clickable — which is exactly why the
  * surface state is an argument here and not a second `&&` at each container.
  */
+/** A host that is gone: removed from the registry or answered `destroyed`. */
+function isHostEnded(host: HostScopeOption): boolean {
+  return host.health.state === "removed" || host.sandbox?.state === "destroyed";
+}
+
 export function isHostOptionSelectable(
   host: HostScopeOption,
   intent: HostPickIntent,
   surfaceState: HostRowSurfaceState,
 ): boolean {
-  if (surfaceState.kind !== "available" || host.health.state === "removed")
-    return false;
+  if (surfaceState.kind !== "available" || isHostEnded(host)) return false;
   if (intent === "view") return true;
   if (host.sandbox !== null && host.sandbox.frozen) return false;
   return host.connectable || isSleepingSandboxPick(host);
@@ -475,9 +480,20 @@ export function hostOptionKindLabel(host: HostScopeOption): string {
  * Frozen is a condition shown beside the lifecycle, never in its place.
  */
 export function sandboxStateWord(sandbox: HostScopeSandbox): string {
-  if (sandbox.summary !== null && sandboxCapacityWait(sandbox.summary) !== null)
-    return WAITING_FOR_CAPACITY;
+  if (sandboxWaitingForCapacity(sandbox) !== null) return WAITING_FOR_CAPACITY;
   return hostSandboxStateWord(sandbox.state);
+}
+
+/**
+ * The summary of a sandbox waiting for capacity, only while the list row is
+ * the lifecycle's source: once the registry speaks for it, the row is older.
+ */
+export function sandboxWaitingForCapacity(
+  sandbox: HostScopeSandbox,
+): SandboxSummary | null {
+  const { summary } = sandbox;
+  if (summary === null || sandbox.lifecycleFromRegistry === true) return null;
+  return sandboxCapacityWait(summary) === null ? null : summary;
 }
 
 /**
@@ -515,8 +531,7 @@ export function hostOptionPickerGroup(
   host: HostScopeOption,
   listsAgentSandboxes: boolean,
 ): HostPickerGroup {
-  if (host.health.state === "removed" || host.entry?.kind === "pool")
-    return "hidden";
+  if (isHostEnded(host) || host.entry?.kind === "pool") return "hidden";
   if (host.sandbox === null) {
     return hostOptionTeamOwner(host) === null ? "personal" : "team-computer";
   }
@@ -607,7 +622,7 @@ export function groupHostOptions(
       target.computers.push(host);
     else if (group === "sandbox") target.sandboxes.push(host);
     else if (group === "agent-sandbox") target.agentSandboxes.push(host);
-    else if (host.hostId === keepHostId && host.health.state !== "removed")
+    else if (host.hostId === keepHostId && !isHostEnded(host))
       target.sandboxes.push(host);
   }
   return {

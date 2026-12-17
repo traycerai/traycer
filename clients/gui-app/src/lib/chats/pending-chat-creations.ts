@@ -16,6 +16,7 @@ import {
   noteChatCreatedHere,
 } from "@/lib/bots-in-tasks/created-here";
 import { getOpenEpicRegistry } from "@/lib/registries/epic-session-registry";
+import { useAuthStore } from "@/stores/auth/auth-store";
 import type { PendingChatCreation } from "@/stores/epics/open-epic/pending-chat-creations";
 
 export type { PendingChatCreation };
@@ -34,7 +35,28 @@ export function beginPendingChatCreation(
   noteChatCreatedHere(pending.chatId);
   const handle = getOpenEpicRegistry().get(epicId);
   if (handle === null) return;
-  handle.store.getState().beginPendingChatCreation(pending);
+  const { chats } = handle.store.getState();
+  const botChatId = pending.thread?.botChatId;
+  const bot =
+    botChatId !== undefined && Object.hasOwn(chats.byId, botChatId)
+      ? chats.byId[botChatId]
+      : undefined;
+  // A team host can list an environment's bot as owned by the viewer. That
+  // answer applies to the current viewer and the computer serving the bot.
+  const viewerUserId = useAuthStore.getState().contextMetadata?.userId ?? null;
+  const harnessId =
+    pending.harnessId ??
+    (viewerUserId !== null &&
+    viewerUserId === pending.ownerUserId &&
+    bot?.hostId === pending.hostId &&
+    bot.ownedByViewer
+      ? bot.runSettingsSummary
+      : undefined);
+  handle.store
+    .getState()
+    .beginPendingChatCreation(
+      harnessId === undefined ? pending : { ...pending, harnessId },
+    );
 }
 
 /**

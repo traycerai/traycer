@@ -166,9 +166,6 @@ function createLaneRig(epicId: string): LaneRig {
     epicId,
     userId: null,
     factories: {
-      streamClientFactory: () => {
-        throw new Error("the legacy stream must not open on the lane arm");
-      },
       laneSelection,
     },
     writeCommand: null,

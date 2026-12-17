@@ -174,7 +174,11 @@ describe("useCommGraphJump", () => {
     const epicId = "epic-1";
     const chatId = "b";
     hostDirectory.entries.set("host-a", localHost("dialable"));
-    const session = newEmptyEpicSessionForUser(epicId, "host-a", "user-1");
+    const session = newEmptyEpicSessionForUser(
+      epicId,
+      "host-a",
+      "user-1",
+    ).handle;
     const pendingRow: ChatRecordSummaryV17 = {
       chatId,
       ownerUserId: "user-1",

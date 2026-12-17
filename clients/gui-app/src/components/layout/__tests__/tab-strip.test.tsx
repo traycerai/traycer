@@ -2,7 +2,6 @@ import { useEffect, type ReactNode } from "react";
 import { registerNewTaskTarget } from "@/components/task-bots/new-conversation-actions";
 import type { TaskPinnedState } from "@/hooks/epic/use-epic-task-pinned-states-query";
 import type { StripTabItemInput } from "@/components/layout/tabs/use-strip-tab-item";
-import { INERT_ROOT_STATE_PORT } from "@/stores/epics/open-epic/test-support/root-state-port-fixture";
 import {
   SheetJoinBridge,
   SheetJoinScope,
@@ -635,7 +634,6 @@ function buildHeaderEpicHandle(
     wakeTransport: () => undefined,
     isClean: () => true,
     hotArtifactRoomIdsForTests: () => [],
-    ...INERT_ROOT_STATE_PORT,
   };
 }
 
@@ -745,26 +743,10 @@ function seedPhaseMigrationHeaderTabs(): void {
   });
 }
 
-/** Where a new task starts, as the app shell's `NewTaskActionHost` publishes it. */
+/** The navigation a new task opens with, as the app shell's `NewTaskActionHost` publishes it. */
 function NewTaskTarget(): null {
   const navigate = useNavigate();
-  useEffect(
-    () =>
-      registerNewTaskTarget({
-        spec: {
-          environment: {
-            id: "personal",
-            bucket: "personal",
-            ownerId: null,
-            hostId: null,
-          },
-        },
-        environments: [],
-        navigate,
-        answered: true,
-      }),
-    [navigate],
-  );
+  useEffect(() => registerNewTaskTarget({ navigate }), [navigate]);
   return null;
 }
 
@@ -2374,7 +2356,7 @@ describe("<TabStrip />", () => {
     expect(newTabButton.className).toContain("shrink-0");
   });
 
-  it("opens a new task from the trailing button, a draft marked as one under where the task list starts it", async () => {
+  it("opens a new task from the trailing button, a draft marked as one", async () => {
     openEpicFixture(EPIC_A);
     const router = buildRouter("/epics/e-a/e-a");
     render(<RouterProvider router={router} />);
@@ -2387,9 +2369,7 @@ describe("<TabStrip />", () => {
     await waitFor(() => {
       expect(
         useLandingDraftStore.getState().drafts.map((draft) => draft.intro),
-      ).toMatchObject([
-        { kind: "task", environment: { id: "personal", bucket: "personal" } },
-      ]);
+      ).toMatchObject([{ kind: "task" }]);
     });
   });
 

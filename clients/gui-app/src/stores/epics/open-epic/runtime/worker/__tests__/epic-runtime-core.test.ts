@@ -58,10 +58,6 @@ function createPorts(): EpicRuntimeCorePorts & {
       adoptReplacement: () => false,
     },
     chatCreations: { read: () => [] },
-    root: {
-      encode: () => Promise.resolve(new Uint8Array()),
-      apply: () => Promise.resolve(false),
-    },
     bodies: {
       materialize: ({ artifactId }) =>
         Promise.resolve({

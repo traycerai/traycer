@@ -48,7 +48,6 @@ import type { SkillsMutateData } from "@/hooks/providers/native-response-map";
 import { useProvidersSkillsList } from "@/hooks/providers/use-providers-skills-list-query";
 import { useProvidersSkillsMutate } from "@/hooks/providers/use-providers-skills-mutate-mutation";
 import { reportableErrorToast } from "@/lib/reportable-error-toast";
-import { useEnvironmentPick } from "@/stores/settings/settings-environment-pick-store";
 import { SETTINGS_ROW_STACK } from "@/components/settings/settings-row-layout";
 import { cn } from "@/lib/utils";
 import { fileContentRevision } from "@/lib/workspace/file-content-revision";
@@ -92,7 +91,6 @@ import {
   useConfigurationSource,
   useCanEditConfiguration,
 } from "@/components/settings/environment/configuration-source";
-import { useConfigurationName } from "@/components/settings/environment/team-pick-label";
 import { HostReadFailure } from "@/components/settings/host-scope/host-scope-gate";
 import { AntigravityAccountScopeBar } from "./antigravity-account-scope-bar";
 import {
@@ -151,15 +149,9 @@ function ProviderSkillsTabBody({
   const activeAccount = accountSelection?.account ?? null;
   const accountReady = !requiresAccount || activeAccount !== null;
   const source = useConfigurationSource();
-  const canEditConfiguration = useCanEditConfiguration();
-  // On Personal the tab only lists the computer's skills: it offers no write
-  // and draws no line about one. A computer's own row keeps every write.
-  const listOnly = useEnvironmentPick().kind === "personal";
-  const canEdit = canEditConfiguration && !listOnly;
-  const team = source.kind === "pool";
-  const scopeState = useProviderNativeScope(
-    team ? ["global"] : caps.actionScopes.list,
-  );
+  const canEdit = useCanEditConfiguration();
+  const listOnly = !canEdit;
+  const scopeState = useProviderNativeScope(caps.actionScopes.list);
   const {
     targets,
     workspaceRoot,
@@ -266,7 +258,6 @@ function ProviderSkillsTabBody({
     caps,
     scope: effectiveScope,
     canEdit: canEdit && accountReady && accountWritable,
-    team,
     needsWorkspace: projectNeedsWorkspace,
   });
   const canEditHere = allowed.edit;
@@ -329,12 +320,14 @@ function ProviderSkillsTabBody({
   // Kept in a layout effect, so it is committed before any later event or
   // continuation reads it.
   const liveWrites = useRef({
+    canEdit,
     canAuthor: canAuthorHere,
     accountWritable,
     accountReadOnly,
   });
   useLayoutEffect(() => {
     liveWrites.current = {
+      canEdit,
       canAuthor: canAuthorHere,
       accountWritable,
       accountReadOnly,
@@ -344,6 +337,7 @@ function ProviderSkillsTabBody({
     // must not reach it.
     return () => {
       liveWrites.current = {
+        canEdit: false,
         canAuthor: false,
         accountWritable: false,
         accountReadOnly: false,
@@ -361,7 +355,7 @@ function ProviderSkillsTabBody({
    */
   function accountWriteRefusal(fallback: string): string | null {
     const live = liveWrites.current;
-    if (live.accountWritable) return null;
+    if (live.canEdit && live.accountWritable) return null;
     return live.accountReadOnly
       ? ANTIGRAVITY_SERVER_SKILLS_READ_ONLY_NOTICE
       : fallback;
@@ -564,10 +558,9 @@ function ProviderSkillsTabBody({
             skill={openSkill}
             sourceLabel={skillSourceLabel(openSkill.source, providerLabel)}
             removal={
-              // On Personal, which offers no Remove at all, a shared folder's
+              // For a viewer, who gets no Remove at all, a shared folder's
               // skill falls through: the ordinary check hides its footer line.
-              openSkillReadOnly &&
-              (environment.hostRunsEnvironments === null || !listOnly)
+              !listOnly && openSkillReadOnly
                 ? {
                     kind: "blocked",
                     reason:
@@ -670,14 +663,7 @@ function ProviderSkillsTabBody({
       >
         {globalOnly ? (
           <p className="text-ui-xs text-muted-foreground">
-            {source.kind === "pool" ? (
-              <CloudSkillsScopeCaption
-                configuration={source.configuration}
-                providerLabel={providerLabel}
-              />
-            ) : (
-              "Applies to every folder on this host."
-            )}
+            Applies to every folder on this host.
           </p>
         ) : (
           <McpScopePicker
@@ -688,7 +674,7 @@ function ProviderSkillsTabBody({
             loading={workspacesLoading}
             browsePending={browsePending}
             locationLabel="Skills location"
-            onBrowse={handleBrowse}
+            onBrowse={canEdit ? handleBrowse : null}
             onSelectGlobal={() => {
               setScope("global");
             }}
@@ -747,17 +733,6 @@ function ProviderSkillsTabBody({
       {renderDialogs()}
     </div>
   );
-}
-
-/** Where a cloud configuration's global skill applies. */
-function CloudSkillsScopeCaption(props: {
-  readonly configuration: "personal" | "team";
-  readonly providerLabel: string;
-}): ReactNode {
-  const name = useConfigurationName();
-  return props.configuration === "personal"
-    ? `Which of Personal's skills ${props.providerLabel} uses, on every computer and sandbox running Personal.`
-    : `Which of ${name}'s skills ${props.providerLabel} uses, on every host running ${name}.`;
 }
 
 function skillAfterUpdate(
@@ -1381,7 +1356,6 @@ function skillWrites(args: {
   readonly caps: ProviderSkillsCapabilities;
   readonly scope: ProviderNativeScope;
   readonly canEdit: boolean;
-  readonly team: boolean;
   readonly needsWorkspace: boolean;
 }): {
   readonly edit: boolean;
@@ -1389,15 +1363,11 @@ function skillWrites(args: {
   readonly author: boolean;
   readonly removeScopes: readonly ProviderNativeScope[];
 } {
-  const { caps, scope, canEdit, team, needsWorkspace } = args;
+  const { caps, scope, canEdit, needsWorkspace } = args;
   return {
     edit: canEdit && skillActionAdvertised(caps.actionScopes.edit, scope),
     update: canEdit && skillActionAdvertised(caps.actionScopes.update, scope),
-    author:
-      canEdit &&
-      !team &&
-      skillAuthoring(caps, scope).canAuthor &&
-      !needsWorkspace,
+    author: canEdit && skillAuthoring(caps, scope).canAuthor && !needsWorkspace,
     removeScopes: canEdit ? caps.actionScopes.remove : [],
   };
 }

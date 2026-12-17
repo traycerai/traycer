@@ -117,6 +117,24 @@ export type TabActivationIntent =
        * never one the mirror holds (`CoordinatedTabActivationTarget`).
        */
       readonly forMarker?: true;
+    }
+  | {
+      /**
+       * "Open Settings as a tab": the Settings tab on `section`, marked as the
+       * person's (`openedAsTab`) by the activation that opens it, so the
+       * navigation keeps it rather than showing the modal, and the page it
+       * was opened from stays behind it for Back.
+       */
+      readonly kind: "promote-settings";
+      readonly section: SettingsSectionId;
+    }
+  | {
+      /**
+       * "Open History as a tab": the History tab, marked as the person's
+       * (`openedAsTab`) by the activation that opens it, as
+       * `promote-settings` does for Settings.
+       */
+      readonly kind: "promote-history";
     };
 
 const DEFAULT_EPIC_FOCUS: EpicRouteFocus = {
@@ -305,6 +323,19 @@ export function homeTabIntent(): Extract<
   { kind: "home" }
 > {
   return { kind: "home" };
+}
+
+export function promoteSettingsTabIntent(
+  section: SettingsSectionId,
+): Extract<TabActivationIntent, { kind: "promote-settings" }> {
+  return { kind: "promote-settings", section };
+}
+
+export function promoteHistoryTabIntent(): Extract<
+  TabActivationIntent,
+  { kind: "promote-history" }
+> {
+  return { kind: "promote-history" };
 }
 
 export function settingsTabIntent(

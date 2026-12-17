@@ -216,9 +216,8 @@ async function assertStripHits(page: Page, desktop: boolean): Promise<void> {
     const strayArrows = ${String(desktop)} ? 0 : strip.querySelectorAll('[data-testid^="history-nav-"]').length;
     const named = [
       ...arrows,
-      ["environments", q('[data-testid="task-list-environment-switcher"]')],
       ["history", q('[data-testid="history-button"]')],
-      ["section +", q('[data-testid="header-tab-strip-scroll"] [data-task-list-section] button[aria-label^="New "]')],
+      ["tasks +", q('[data-testid="task-list-new-task"]')],
       ["collapse", q('[data-testid="side-tab-strip-collapse"]')],
       // An ordinary task row's tab element, and apart from it a split pair's
       // member, which the list still draws as the strip's own row.

@@ -54,7 +54,6 @@ function skillWith(
       description: null,
       places: [{ kind: "environment" }],
       changedAt: TEN_MINUTES_AGO,
-      usedInstead: null,
     },
     waiting,
     ...fields,
@@ -424,7 +423,6 @@ describe("deciding", () => {
             description: null,
             places: [{ kind: "environment" }],
             changedAt: Date.now(),
-            usedInstead: null,
           },
         }),
       ];
@@ -636,7 +634,6 @@ describe("deciding", () => {
           description: null,
           places: [{ kind: "environment" }],
           changedAt: Date.now(),
-          usedInstead: null,
         },
       }),
     ];
@@ -844,7 +841,7 @@ describe("a change filed by Traycer on a built-in", () => {
     mountSkillsPage(shell, "team", "admin");
     const user = userEvent.setup();
     const strip = await screen.findByRole("region", { name: "Needs approval" });
-    within(strip).getByText(/^Traycer · /);
+    expect(strip.textContent).toMatch(/Traycer\s·\s/);
 
     await user.click(within(strip).getByRole("button", { name: "Review" }));
 

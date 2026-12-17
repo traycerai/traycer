@@ -180,11 +180,20 @@ export function useRulesEdit(): RulesEditHandle {
 
 /**
  * Marks a hand-over: the phone's Settings page is about to go so the modal can
- * open on a widened window with the same edit. Called while the page is still
- * mounted.
+ * open on a widened window with the same edit, or the modal is about to go so
+ * the tab the person asked for ("Open as a tab") can open with it. Called
+ * while the surface that is leaving is still mounted.
  */
 export function beginRulesEditHandoff(): void {
   useRulesEditStore.setState({ handoffPending: true });
+}
+
+/**
+ * Ends a hand-over whose tab was refused: the modal stays open with the edit,
+ * so its later close is a close again.
+ */
+export function cancelRulesEditHandoff(): void {
+  useRulesEditStore.setState({ handoffPending: false });
 }
 
 /**

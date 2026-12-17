@@ -183,7 +183,10 @@ function workerRowsSelector(
     });
     const harnessIds = new Map<string, string>();
     for (const chat of chats) {
-      const harnessId = byId[chat.id].settings?.harnessId;
+      // The record row's summary is the synced, current answer; a document
+      // entry's settings are a frozen copy, read only where no row states one.
+      const row = byId[chat.id];
+      const harnessId = row.runSettingsSummary ?? row.settings?.harnessId;
       if (harnessId !== undefined) harnessIds.set(chat.id, harnessId);
     }
     const next: WorkerRows =

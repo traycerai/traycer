@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it } from "vitest";
 import { __getOpenEpicRegistryForTests } from "@/lib/registries/epic-session-registry";
-import { type EpicStreamClientFactory } from "@/stores/epics/open-epic/store";
+import { silentLaneFactories } from "../test-support/lane-session-fixture";
 import { openStoreForTest } from "@/stores/epics/open-epic/test-support/open-store-for-test";
 
 /**
@@ -23,35 +23,14 @@ import { openStoreForTest } from "@/stores/epics/open-epic/test-support/open-sto
  * because agreement alone is satisfied by both sides saying "no" - which is
  * also what an empty registry says, and what a broken projection would say.
  */
-const noopStreamClientFactory: EpicStreamClientFactory = () => ({
-  applyUpdate: () => undefined,
-  awareness: () => undefined,
-  applyArtifactRoomUpdate: () => undefined,
-  artifactRoomAwareness: () => undefined,
-  retryMigration: () => undefined,
-  close: () => undefined,
-});
-
 function makeHandle(epicId: string, title: string) {
   const handle = openStoreForTest({
     epicId: epicId,
     userId: null,
-    // The factories go to the COMPOSITION now: the store stopped
-    // constructing a runtime, so a `streamClientFactory` has nowhere
-    // else to go.
-    factories: {
-      streamClientFactory: noopStreamClientFactory,
-      laneSelection: null,
-    },
+    factories: silentLaneFactories(),
     writeCommand: null,
   });
-  handle.doc.getMap("epic").set("title", title);
-  // Normalised to CLEAN on purpose. Seeding the title is a `Y.Doc` mutation,
-  // so a freshly built handle arrives dirty with an unsynced update queued -
-  // which silently made the "clean live session" arm below assert against a
-  // dirty one. Every arm now states its own dirtiness explicitly rather than
-  // inheriting a side effect of the setup.
-  handle.store.setState({ isDirty: false, unsyncedQueueSize: 0 });
+  handle.store.setState((state) => ({ epic: { ...state.epic, title } }));
   return handle;
 }
 
@@ -113,7 +92,6 @@ describe("hasUnsyncedEdits agrees with getUnsyncedEdits", () => {
       {
         hostStamp: "host-a",
         ownerIdentityKey: "key-a",
-        editsTransferredToReplacement: false,
       },
     );
     expect(registry.retainedCountForTests("epic-retained")).toBe(1);
@@ -139,7 +117,6 @@ describe("hasUnsyncedEdits agrees with getUnsyncedEdits", () => {
     registry.replaceMounted("epic-both", outgoing, incoming, {
       hostStamp: "host-a",
       ownerIdentityKey: "key-a",
-      editsTransferredToReplacement: false,
     });
     incoming.store.setState({ isDirty: true, unsyncedQueueSize: 1 });
 
@@ -173,7 +150,6 @@ describe("hasUnsyncedEdits agrees with getUnsyncedEdits", () => {
       {
         hostStamp: "host-a",
         ownerIdentityKey: "key-a",
-        editsTransferredToReplacement: false,
       },
     );
     registry.release("epic-orphaned", "keep", null);
@@ -224,7 +200,6 @@ describe("getUnsyncedEdits memo key", () => {
       {
         hostStamp: "host-a",
         ownerIdentityKey: "key-a",
-        editsTransferredToReplacement: false,
       },
     );
     // Premise: the re-point really did retain the outgoing handle.

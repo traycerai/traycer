@@ -1,9 +1,10 @@
-import {
-  courierExchangeOf,
-  isExchangeOnly,
-  leadingExchangeCount,
-} from "@/components/courier/courier-bot-exchanges";
+import { courierExchangeOf } from "@/components/courier/courier-bot-exchanges";
 import { CourierBotExchangeLine } from "@/components/courier/courier-bot-exchange-line";
+import { CourierLine } from "@/components/courier/courier-line";
+import {
+  isLinesOnly,
+  leadingLineCount,
+} from "@/components/courier/courier-lines";
 import { SandboxSetupTranscriptContext } from "@/components/sandbox-setup/sandbox-setup-transcript-context";
 import { OldHistoryFoldRow } from "@/components/courier/old-history-fold-row";
 import { SandboxSetupSwitchRows } from "@/components/sandbox-setup/sandbox-setup-transcript";
@@ -1428,9 +1429,12 @@ function CourierTimelineRow({
   // they belong to no bubble. A turn of nothing but lines is only them.
   const leading =
     message.role === "assistant" && (part === null || part.index === 0)
-      ? message.segments.slice(0, leadingExchangeCount(message.segments))
+      ? message.segments.slice(0, leadingLineCount(message.segments))
       : [];
-  const linesOnly = isExchangeOnly(message.segments);
+  // Messages bots or threads sent this chat: a line naming them, with no
+  // face, bubble or actions.
+  const received = message.role === "user" ? courierExchangeOf(message) : null;
+  const linesOnly = received !== null || isLinesOnly(message.segments);
   return (
     <div
       data-message-id={message.id}
@@ -1452,12 +1456,12 @@ function CourierTimelineRow({
           {day}
         </span>
       )}
-      {leading.map((segment) => {
-        const exchange = courierExchangeOf(segment);
-        return exchange === null ? null : (
-          <CourierBotExchangeLine key={segment.id} exchange={exchange} />
-        );
-      })}
+      {leading.map((segment) => (
+        <CourierLine key={segment.id} item={segment} />
+      ))}
+      {received === null ? null : (
+        <CourierBotExchangeLine exchange={received} />
+      )}
       {marks.unreadFrom === rowKey ? <CourierNewDivider /> : null}
       {linesOnly ? null : (
         <CourierRowAuthor rowKey={rowKey} message={message} marks={marks}>

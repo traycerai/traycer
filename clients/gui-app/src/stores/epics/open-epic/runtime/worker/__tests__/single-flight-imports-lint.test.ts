@@ -124,7 +124,7 @@ describe("the worker never dials", () => {
   it("forbids at least one dialling symbol per method the proxy carries", () => {
     // Ties the list to the ruling rather than leaving it a loose inventory: the
     // worker subscribes exactly the closed union's methods and opens exactly
-    // zero sockets to do it. A fifth method arriving is a moment to re-read
+    // zero sockets to do it. A new method arriving is a moment to re-read
     // this list, not to extend it silently.
     expect(FORBIDDEN_SYMBOLS.length).toBeGreaterThan(
       EPIC_WORKER_STREAM_METHOD_LIST.length,
@@ -133,7 +133,6 @@ describe("the worker never dials", () => {
       "artifact.subscribe",
       "epic.state.subscribe",
       "epic.status.subscribe",
-      "epic.subscribe",
     ]);
   });
 });

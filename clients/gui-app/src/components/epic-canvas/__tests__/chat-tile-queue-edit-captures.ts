@@ -8,6 +8,17 @@ import type {
   ChatComposerSubmitInput,
 } from "@/components/chat/composer/chat-composer";
 import type { CreateChatMutationInput } from "@/hooks/epic/use-epic-chat-mutations";
+import type { HostClient } from "@traycer-clients/shared/host-client/host-client";
+import type { IHostDirectoryService } from "@traycer-clients/shared/host-client/host-runtime";
+import type { HostRpcRegistry } from "@traycer/protocol/host/index";
+
+export const liveCloneFixture: {
+  current: {
+    readonly hostId: string;
+    readonly spine: HostClient<HostRpcRegistry>;
+    readonly directory: IHostDirectoryService;
+  } | null;
+} = { current: null };
 
 export const selectorCapture: { editSessionId: string | null } = {
   editSessionId: null,

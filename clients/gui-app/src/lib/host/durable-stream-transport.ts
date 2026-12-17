@@ -29,6 +29,8 @@ export interface DurableStreamTransport {
 
 /** A durable session transport whose owner can attribute its final close. */
 export interface AttributableDurableStreamTransport extends DurableStreamTransport {
+  /** A dialable local endpoint or its reported version changed. */
+  readonly subscribeHostRedial?: (listener: () => void) => () => void;
   /**
    * Same teardown, with a caller-authored diagnostic reason.
    *
@@ -39,6 +41,14 @@ export interface AttributableDurableStreamTransport extends DurableStreamTranspo
    * attribution.
    */
   readonly closeWithReason: (reason: string) => void;
+}
+
+interface DurableEndpointSource {
+  readonly endpoint: HostEndpointProvider;
+  /** The version the bound host's row reports now, or null with no row. */
+  readonly hostVersion: () => string | null;
+  /** Listen to directory changes, including ones that do not affect this host. */
+  readonly subscribeEndpointChange: (onChange: () => void) => () => void;
 }
 
 /**
@@ -72,53 +82,45 @@ export interface AttributableDurableStreamTransport extends DurableStreamTranspo
  * listeners. Callers that build a typed stream client (chat/terminal/epic) on
  * top must likewise `close()` this transport if THAT construction throws.
  */
-export function openDurableStreamTransport(params: {
-  readonly target: HostDirectoryEntry;
-  /** The signed-in user this transport is built for (S1 cache key). */
-  readonly userId: string;
-  readonly endpoint: HostEndpointProvider;
-  /** The version the bound host's row reports now; null with no row. */
-  readonly hostVersion: () => string | null;
-  readonly bearer: BearerSourceProvider;
-  readonly auth: StreamAuthRevalidator;
-  readonly runnerHost: IRunnerHost;
-  /**
-   * Subscribes to same-user bearer rotations. The durable transport forwards the
-   * event to its owned stream client so open host connections rotate credentials
-   * in place via `credentialUpdate`.
-   */
-  readonly subscribeBearerRotation: (onRotation: () => void) => () => void;
-  /**
-   * Subscribes to in-place CLOUD-VERDICT changes on the live request context.
-   *
-   * Separate from `subscribeBearerRotation` because the events are separate:
-   * a demotion rotates and withdraws at once, but the promotion back asserts a
-   * verdict on a bearer that never moved, so a transport wired only to rotation
-   * would stay refused by the host until something unrelated forced a redial.
-   */
-  readonly subscribeCloudVerdictChange: (onChange: () => void) => () => void;
-  /**
-   * Subscribes to host-directory changes for the bound host, returning a
-   * disposer. The callback fires on ANY directory change; this module filters it
-   * down to a genuine dialable-endpoint move, or another host version, before
-   * re-dialing.
-   */
-  readonly subscribeEndpointChange: (onChange: () => void) => () => void;
-  /**
-   * Called (cooldown-coalesced by this module) when this transport's own
-   * heartbeat evidences ITS host recovering - a session re-open after a drop,
-   * or a pong after a stall-length gap - with the kind of that edge. The
-   * factory routes it to `HostClient.notifyHostAvailabilityRecovered(hostId,
-   * kind)` so that host's stranded unary queries refetch. This must live
-   * here, not on the app-wide stream: tabs bind a `hostId` for life, so a
-   * tab can heartbeat a host that is not the effective one, and only its own
-   * transport ever observes that host's recovery. No host argument, because
-   * the host is fixed at open time - see {@link NamedHostRecoveryTarget}.
-   */
-  readonly notifyRecoveredForNamedHost: (
-    kind: AvailabilityRecoveryKind,
-  ) => void;
-}): AttributableDurableStreamTransport {
+export function openDurableStreamTransport(
+  params: DurableEndpointSource & {
+    readonly target: HostDirectoryEntry;
+    /** The signed-in user this transport is built for (S1 cache key). */
+    readonly userId: string;
+    readonly bearer: BearerSourceProvider;
+    readonly auth: StreamAuthRevalidator;
+    readonly runnerHost: IRunnerHost;
+    /**
+     * Subscribes to same-user bearer rotations. The durable transport forwards the
+     * event to its owned stream client so open host connections rotate credentials
+     * in place via `credentialUpdate`.
+     */
+    readonly subscribeBearerRotation: (onRotation: () => void) => () => void;
+    /**
+     * Subscribes to in-place CLOUD-VERDICT changes on the live request context.
+     *
+     * Separate from `subscribeBearerRotation` because the events are separate:
+     * a demotion rotates and withdraws at once, but the promotion back asserts a
+     * verdict on a bearer that never moved, so a transport wired only to rotation
+     * would stay refused by the host until something unrelated forced a redial.
+     */
+    readonly subscribeCloudVerdictChange: (onChange: () => void) => () => void;
+    /**
+     * Called (cooldown-coalesced by this module) when this transport's own
+     * heartbeat evidences ITS host recovering - a session re-open after a drop,
+     * or a pong after a stall-length gap - with the kind of that edge. The
+     * factory routes it to `HostClient.notifyHostAvailabilityRecovered(hostId,
+     * kind)` so that host's stranded unary queries refetch. This must live
+     * here, not on the app-wide stream: tabs bind a `hostId` for life, so a
+     * tab can heartbeat a host that is not the effective one, and only its own
+     * transport ever observes that host's recovery. No host argument, because
+     * the host is fixed at open time - see {@link NamedHostRecoveryTarget}.
+     */
+    readonly notifyRecoveredForNamedHost: (
+      kind: AvailabilityRecoveryKind,
+    ) => void;
+  },
+): AttributableDurableStreamTransport {
   const wsStreamClient = buildHostStreamClient({
     target: params.target,
     endpoint: params.endpoint,
@@ -150,6 +152,7 @@ export function openDurableStreamTransport(params: {
     hasEndpoint: params.endpoint() !== null,
   });
   const disposers: Array<() => void> = [];
+  const redialListeners = new Set<() => void>();
   try {
     disposers.push(
       params.subscribeBearerRotation(() => {
@@ -165,12 +168,9 @@ export function openDurableStreamTransport(params: {
       subscribeStreamWakeReconnect(wsStreamClient, params.runnerHost),
     );
     disposers.push(
-      subscribeEndpointRedial(
-        wsStreamClient,
-        params.endpoint,
-        params.hostVersion,
-        params.subscribeEndpointChange,
-      ),
+      subscribeEndpointRedial(wsStreamClient, params, () => {
+        for (const listener of redialListeners) listener();
+      }),
     );
     disposers.push(
       wireAvailabilityRecovery({
@@ -194,6 +194,7 @@ export function openDurableStreamTransport(params: {
     // Dispose wake + endpoint-change wiring BEFORE the socket, so neither can
     // fire `reconnectAll` on a socket that is being torn down.
     disposers.forEach((dispose) => dispose());
+    redialListeners.clear();
     wsStreamClient.close(reason);
   };
   return {
@@ -202,6 +203,16 @@ export function openDurableStreamTransport(params: {
       closeWithReason("durable-transport-closed");
     },
     closeWithReason,
+    ...(params.target.kind === "local"
+      ? {
+          subscribeHostRedial: (listener: () => void) => {
+            redialListeners.add(listener);
+            return () => {
+              redialListeners.delete(listener);
+            };
+          },
+        }
+      : {}),
   };
 }
 
@@ -225,9 +236,8 @@ export function openDurableStreamTransport(params: {
  */
 function subscribeEndpointRedial(
   client: IHostStreamClient<HostStreamRpcRegistry>,
-  endpoint: HostEndpointProvider,
-  hostVersion: () => string | null,
-  subscribeEndpointChange: (onChange: () => void) => () => void,
+  { endpoint, hostVersion, subscribeEndpointChange }: DurableEndpointSource,
+  notifyRedial: () => void,
 ): () => void {
   let lastWebsocketUrl = endpoint()?.websocketUrl ?? null;
   let lastVersion = hostVersion();
@@ -237,8 +247,10 @@ function subscribeEndpointRedial(
     const versionChanged = nextVersion !== lastVersion;
     lastVersion = nextVersion;
     if (nextWebsocketUrl === lastWebsocketUrl) {
-      if (versionChanged)
+      if (versionChanged) {
         client.noteHostMayHaveRestarted?.("host-version-change");
+        if (nextWebsocketUrl !== null && nextVersion !== null) notifyRedial();
+      }
       return;
     }
     lastWebsocketUrl = nextWebsocketUrl;
@@ -251,6 +263,7 @@ function subscribeEndpointRedial(
         probeFirst: false,
         wakeProbe: null,
       });
+      notifyRedial();
     }
   });
 }

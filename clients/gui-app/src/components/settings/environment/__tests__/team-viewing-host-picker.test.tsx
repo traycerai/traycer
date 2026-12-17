@@ -6,7 +6,11 @@ import { TeamViewingHostPicker } from "@/components/settings/environment/team-vi
 // The viewing-host hook is the boundary: what it answers is what the picker
 // draws.
 const scope = vi.hoisted(() => ({
-  hosts: [] as Array<{ hostId: string; hostLabel: string | null }>,
+  hosts: [] as Array<{
+    hostId: string;
+    hostLabel: string | null;
+    hostPlatform?: string | null;
+  }>,
   viewing: null as { hostId: string; hostLabel: string | null } | null,
   selectable: new Set<string>(),
   pending: false,
@@ -80,6 +84,31 @@ describe("<TeamViewingHostPicker />", () => {
 
     expect(screen.getByText("as reported by Studio")).toBeTruthy();
     expect(screen.getByRole("combobox").textContent).toBe("Use another host");
+  });
+
+  it("refreshes the team's host list, not the app's hosts, from the open picker", async () => {
+    scope.hosts = [STUDIO, LAPTOP].map((host) => ({
+      ...host,
+      hostPlatform: "darwin-arm64",
+    }));
+    scope.viewing = STUDIO;
+    scope.selectable = new Set(["host-a", "host-b"]);
+    scope.refetch.mockResolvedValue(undefined);
+    render(
+      <TeamViewingHostPicker
+        open
+        onOpenChange={vi.fn()}
+        configurationName="Acme"
+      />,
+    );
+
+    fireEvent.click(
+      await screen.findByRole("button", { name: "Refresh hosts" }),
+    );
+
+    expect(scope.refetch).toHaveBeenCalledExactlyOnceWith({
+      cancelRefetch: false,
+    });
   });
 
   it("is just the viewed host's name when it is the only eligible host", () => {

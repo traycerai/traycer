@@ -158,7 +158,7 @@ export function TeamSyncedProviderProfiles(props: {
     setLogin({ profile, switchSourceProfileId, targetHostId });
   };
   const setEnabled = (profileId: string | null, enabled: boolean): void => {
-    if (put.isPending || profileId === null) return;
+    if (!canEdit || put.isPending || profileId === null) return;
     put.mutate({ environmentId: source.environmentId, profileId, enabled });
   };
   return (
@@ -378,7 +378,8 @@ function TeamSelectedProviderProfile(props: {
         usagePresentation={null}
         eligibilityControls={{
           pending: () => props.pending,
-          disabledReason: () => null,
+          disabledReason: () =>
+            props.canEdit ? null : "You have view-only access.",
           onSetEnabled: props.onSetEnabled,
         }}
         admissionByProfileId={null}

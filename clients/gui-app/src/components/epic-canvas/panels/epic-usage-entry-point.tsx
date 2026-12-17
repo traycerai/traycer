@@ -1,3 +1,5 @@
+import { TaskDashboardDialog } from "@/components/factory-dashboard/task-dashboard-dialog";
+import { useHostSupportsMethod } from "@/hooks/host/use-host-supports-method";
 import {
   useEffect,
   useLayoutEffect,
@@ -5,7 +7,7 @@ import {
   useState,
   type ReactNode,
 } from "react";
-import { LineChart } from "lucide-react";
+import { LayoutDashboard, LineChart } from "lucide-react";
 import type { HostClient } from "@traycer-clients/shared/host-client/host-client";
 import type { HostRpcRegistry } from "@/lib/host";
 import { Button } from "@/components/ui/button";
@@ -235,4 +237,52 @@ function useEpicUsageTarget(): EpicUsageTarget | null {
   const client = useHostClientForHostId(hostId);
   const supported = useUsageSummarySupported(hostId);
   return hostId === null || !supported ? null : { client };
+}
+
+export function TaskDashboardAction(props: {
+  readonly surface: "menu" | "card";
+  readonly onSelect: () => void;
+}): ReactNode {
+  const hostId = useEpicSessionHostId();
+  const supported = useHostSupportsMethod(hostId, "host.factory.metrics");
+  if (hostId === null || !supported) return null;
+  if (props.surface === "menu")
+    return (
+      <DropdownMenuItem
+        data-testid="task-dashboard-menu-item"
+        onSelect={props.onSelect}
+      >
+        <LayoutDashboard />
+        Dashboard
+      </DropdownMenuItem>
+    );
+  return (
+    <Button
+      type="button"
+      variant="muted"
+      size="xs"
+      aria-haspopup="dialog"
+      data-testid="task-dashboard-labelled-button"
+      onClick={props.onSelect}
+    >
+      <LayoutDashboard data-icon="inline-start" />
+      Dashboard
+    </Button>
+  );
+}
+
+export function TaskDashboardMenuDialog(props: {
+  readonly epicId: string;
+  readonly open: boolean;
+  readonly onOpenChange: (open: boolean) => void;
+}): ReactNode {
+  const hostId = useEpicSessionHostId();
+  const client = useHostClientForHostId(hostId);
+  const supported = useHostSupportsMethod(hostId, "host.factory.metrics");
+  if (hostId === null || !supported) return null;
+  return (
+    <StatusRowChromeBoundary label="task dashboard">
+      <TaskDashboardDialog key={hostId} client={client} {...props} />
+    </StatusRowChromeBoundary>
+  );
 }

@@ -243,8 +243,10 @@ export function railPieces(name: string): {
   title: string;
   subtitle: string | null;
 } {
-  const spans = [...railButton(name).querySelectorAll(":scope > span")];
-  const title = (spans[0]?.textContent ?? "").replace(/\s+/g, " ").trim();
+  const spans = [
+    ...railButton(name).querySelectorAll<HTMLElement>(":scope > span"),
+  ];
+  const title = accessibleName(spans[0]);
   const subtitle =
     spans.length < 2
       ? null

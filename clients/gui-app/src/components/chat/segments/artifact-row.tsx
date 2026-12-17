@@ -1,5 +1,7 @@
 import { useCallback, useMemo, useState, type ReactNode } from "react";
-import { PanelsTopLeft } from "lucide-react";
+import { PanelsTopLeft, TextQuote } from "lucide-react";
+import { useArtifactExpansion } from "@/components/artifacts/artifact-expanded-context";
+import { appendArtifactQuoteToDraft } from "@/components/chat/quote/append-artifact-quote-to-draft";
 import { ArtifactExpansion } from "@/components/artifacts/artifact-expansion";
 import type { ToolCallArtifactStamp } from "@traycer/protocol/persistence/epic/content-blocks";
 import type { HtmlArtifactVersionSelection } from "@traycer/protocol/host/epic/html-artifact-versions";
@@ -443,9 +445,9 @@ function CardPage(props: {
           onStatus={props.onStatus}
           toolbarControls={
             <>
-              <CardVersionPicker
-                epicId={scope.epicId}
-                artifactId={stamp.artifactId}
+              <CardVersionActions
+                scope={scope}
+                stamp={stamp}
                 artifact={props.artifact}
                 shown={selected}
                 onPick={props.onPick}
@@ -485,22 +487,72 @@ function CardPage(props: {
   );
 }
 
-/** The tile's version picker, over the version this card holds. */
-function CardVersionPicker(props: {
-  readonly epicId: string;
-  readonly artifactId: string;
+function CardVersionActions(props: {
+  readonly scope: ChatAttachmentScopeValue;
+  readonly stamp: ToolCallArtifactStamp;
   readonly artifact: ArtifactProjection | null;
   readonly shown: HtmlArtifactVersionSelection | null;
   readonly onPick: (version: HtmlArtifactVersionSelection | null) => void;
 }) {
+  const { scope, stamp } = props;
+  const expansion = useArtifactExpansion();
+  const coarsePointer = useCoarsePointer();
   const version = useHtmlArtifactVersion({
-    epicId: props.epicId,
-    artifactId: props.artifactId,
+    epicId: scope.epicId,
+    artifactId: stamp.artifactId,
     artifact: props.artifact,
     pinned: props.shown,
     onSelect: props.onPick,
   });
-  return <HtmlArtifactVersionPicker version={version} />;
+  function quoteInChat(): void {
+    // The mention opens the live artifact. Keep the revision being discussed
+    // in the quote even after the artifact changes.
+    const { selectedVersion, selectedVersionNumber, currentVersionNumber } =
+      version;
+    const versionNumber =
+      selectedVersion === null ? currentVersionNumber : selectedVersionNumber;
+    const title = props.artifact?.title ?? stamp.title;
+    let text = title;
+    if (versionNumber !== null) {
+      text = `${title} (v${versionNumber})`;
+    } else if (selectedVersion !== null) {
+      const captured = new Date(selectedVersion.manifest.capturedAt);
+      text = `${title} (${captured.toLocaleString()})`;
+    }
+    if (expansion?.expanded) expansion.collapse();
+    appendArtifactQuoteToDraft(
+      { epicId: scope.epicId, chatId: scope.chatId },
+      {
+        epicId: scope.epicId,
+        artifactId: stamp.artifactId,
+        artifactKind: "html",
+        artifactTitle: title,
+        artifactStatus: null,
+        blocks: [{ type: "paragraph", content: [{ type: "text", text }] }],
+      },
+    );
+  }
+  return (
+    <>
+      <HtmlArtifactVersionPicker version={version} />
+      <TooltipWrapper
+        label="Quote in chat"
+        side="top"
+        sideOffset={undefined}
+        align={undefined}
+      >
+        <Button
+          type="button"
+          variant="ghost"
+          size={coarsePointer ? "icon-touch" : "icon-sm"}
+          aria-label="Quote in chat"
+          onClick={quoteInChat}
+        >
+          <TextQuote className="size-4" />
+        </Button>
+      </TooltipWrapper>
+    </>
+  );
 }
 
 function InlineArtifactActions(props: {

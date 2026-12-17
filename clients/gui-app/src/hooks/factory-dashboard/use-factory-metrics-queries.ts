@@ -13,8 +13,7 @@ import { USAGE_SUMMARY_RESPONSE_TIMEOUT_MS } from "@/lib/usage-analytics/usage-s
 
 /**
  * `host.factory.metrics`, one request per batch of a dashboard's queries
- * (`planFactoryMetrics`). Enabled only while the dialog is open, like the
- * usage read beside it.
+ * (`planFactoryMetrics`). Enabled only while Dashboard is open.
  */
 export function useFactoryMetricsQueries(input: {
   readonly client: HostClient<HostRpcRegistry> | null;

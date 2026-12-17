@@ -59,7 +59,7 @@ export function decodeBase64(base64: string): Uint8Array {
   return bytes;
 }
 
-/** Bytes -> base64. Used by test fixtures that build wire responses. */
+/** Bytes -> base64. */
 export function encodeBase64(bytes: Uint8Array): string {
   let binary = "";
   for (const byte of bytes) binary += String.fromCharCode(byte);

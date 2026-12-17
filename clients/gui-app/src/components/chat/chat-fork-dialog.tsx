@@ -14,11 +14,11 @@ import {
   useState,
   type RefObject,
 } from "react";
+import { toast } from "sonner";
 import { useStore } from "zustand";
 import { useProfilePinRemoved } from "@/hooks/providers/use-profile-pin-removed";
 import { v4 as uuidv4 } from "uuid";
 import type { ChatRunSettings } from "@traycer/protocol/host/agent/gui/subscribe";
-import type { CreateChatForkSourceV11 } from "@traycer/protocol/host/epic/unary-schemas";
 import { AgentSpinningDots } from "@/components/ui/agent-spinning-dots";
 import { Button } from "@/components/ui/button";
 import {
@@ -76,6 +76,11 @@ import { useHostClient } from "@/lib/host";
 import { buildChatRunSettings } from "@/lib/composer/chat-run-settings";
 import { fallbackSeedSource } from "@/lib/composer/composer-seed-source";
 import { openCreatedChatWhenProjectedWithNavigation } from "@/lib/commands/actions/new-chat";
+import { chatForkSource } from "@/lib/chats/chat-fork-source";
+import {
+  openForkedThread,
+  sideConversationOf,
+} from "@/lib/bots-in-tasks/start-thread";
 import {
   pendingForkChatStagingKey,
   applyWorktreeStagingWrite,
@@ -1142,6 +1147,15 @@ function ChatForkDialogBody(props: ChatForkDialogProps) {
     });
     const submittedBy = useAuthStore.getState().profile?.userId ?? null;
     const createForkChat = (): void => {
+      // A fork of the viewer's bot, or of a thread of it, on the bot's own
+      // host is a thread of that bot. Such a fork attaches no team: that host
+      // is the source's.
+      const side = sideConversationOf(epicId, target.sourceChatId, hostId);
+      if (side.kind === "refused") {
+        toast.error(side.message);
+        return;
+      }
+      const thread = side.kind === "thread" ? side.botChatId : null;
       const decision = transitionPendingSend(
         { kind: "fork", phase: "staged", blocker: "none" },
         "handoff",
@@ -1161,7 +1175,7 @@ function ChatForkDialogBody(props: ChatForkDialogProps) {
           // The host the user picked in THIS dialog, which is the machine the
           // fork is created on and the one the forked chat is bound to for life.
           hostId,
-          parentId: target.parentId,
+          parentId: thread ?? target.parentId,
           title: trimmedTitle,
           chatId,
           settings,
@@ -1169,6 +1183,15 @@ function ChatForkDialogBody(props: ChatForkDialogProps) {
           worktreeIntent,
           initialMessage: null,
           forkSource: chatForkSource(target, sourceOwnerUserId),
+          ...(thread === null
+            ? {}
+            : {
+                thread: {
+                  botChatId: thread,
+                  anchorMessageId: null,
+                  anchorAt: null,
+                },
+              }),
         },
         {
           onSuccess: (result) => {
@@ -1185,6 +1208,17 @@ function ChatForkDialogBody(props: ChatForkDialogProps) {
                 { epicId, chatId: result.chatId },
               );
             applyWorktreeStagingWrite(lifetime, () => clearForkWorkspaces());
+            if (thread !== null) {
+              openForkedThread({
+                taskId: epicId,
+                chatId: result.chatId,
+                hostId,
+                ownerUserId: submittedBy,
+                name: trimmedTitle,
+              });
+              onOpenChange(false);
+              return;
+            }
             const cancel = openCreatedChatWhenProjectedWithNavigation({
               intent: {
                 epicId,
@@ -1694,31 +1728,6 @@ function canSubmitFork(input: {
 /** The fork dialog's staging surface: one per tab, as the dialog is. */
 function chatForkSurfaceKey(epicId: string, tabId: string): string {
   return `chat-fork:${epicId}:${tabId}`;
-}
-
-/**
- * What the fork carries from its source. Both shapes carry the rendered
- * source owner so a destination with no local chat record can verify the
- * cloud publication's owner.
- */
-function chatForkSource(
-  target: ChatForkDialogTarget,
-  sourceOwnerUserId: string | null,
-): CreateChatForkSourceV11 {
-  return target.assistantMessageId === null
-    ? {
-        boundary: "latest",
-        sourceChatId: target.sourceChatId,
-        sourceOwnerUserId,
-      }
-    : {
-        boundary: "assistantMessage",
-        sourceChatId: target.sourceChatId,
-        assistantMessageId: target.assistantMessageId,
-        interviewBlockId: target.interviewBlockId,
-        carriedInterviews: target.carriedInterviews,
-        sourceOwnerUserId,
-      };
 }
 
 function forkModeTitlePrefix(mode: ChatForkMode): string {

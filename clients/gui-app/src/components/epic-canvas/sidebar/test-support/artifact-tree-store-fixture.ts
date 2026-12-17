@@ -1,15 +1,15 @@
-/**
- * A real open-task store seeded with artifact records, for the suites and the
- * browser fixture that mount the production `ArtifactTreePanelBody`.
- *
- * The store, the projector and the panel are the real ones; only the stream is
- * a stub that hands the store one snapshot. A record is a Y.Map entry, so
- * `parentId` and `relativePath` reach the tree exactly as the host writes them.
- */
-import * as Y from "yjs";
-import type { EpicStreamCallbacks } from "@traycer-clients/shared/host-transport/epic-stream-client";
-import type { SnapshotMetaEpic } from "@traycer/protocol/host/epic/snapshot-meta";
-import type { EpicStreamClientFactory } from "@/stores/epics/open-epic/store";
+/** Feeds the production artifact tree with records from a real lane session. */
+import {
+  epicArtifactRecordSchema,
+  type EpicArtifactRecord,
+} from "@traycer/protocol/host/epic/state-subscribe";
+import { absentLaneUnaries } from "@/stores/epics/open-epic/test-support/absent-lane-unaries";
+import {
+  createLaneSessionDriver,
+  laneTask,
+  NO_LANE_STATE_CHANGES,
+  type LaneSessionDriver,
+} from "@/stores/epics/open-epic/test-support/lane-session-fixture";
 import {
   openStoreForTest,
   type OpenedStoreForTest,
@@ -28,64 +28,38 @@ export interface SeededArtifact {
   readonly updatedAt: number;
 }
 
-function snapshotMeta(epicId: string): SnapshotMetaEpic {
-  return {
-    schemaVersion: "1.0",
-    epicLight: {
-      id: epicId,
-      title: "Artifact tree",
-      initialUserPrompt: "",
-      ticketCount: 0,
-      specCount: 0,
-      storyCount: 0,
-      reviewCount: 0,
-      status: "open",
-      createdAt: 0,
-      updatedAt: 0,
-      createdBy: "user",
-      version: "1",
-    },
-    permissionRole: "editor",
-    repos: [],
-    workspaces: [],
-    repoMapping: [],
-    workspaceFolders: [],
-    unresolvedRepos: [],
-    hostStateVectorBase64: "AA==",
-  };
-}
+const seededSessions = new WeakMap<
+  OpenedStoreForTest,
+  { readonly lanes: LaneSessionDriver; revision: number }
+>();
 
-function artifactEntry(artifact: SeededArtifact): Y.Map<unknown> {
-  const entry = new Y.Map<unknown>();
-  entry.set("id", artifact.id);
-  entry.set("kind", artifact.kind);
-  entry.set("title", artifact.title);
-  entry.set("parentId", artifact.parentId);
-  entry.set("createdAt", 1);
-  entry.set("updatedAt", artifact.updatedAt);
-  if (artifact.relativePath !== null) {
-    entry.set("relativePath", artifact.relativePath);
-  }
+function artifactRecord(
+  artifact: SeededArtifact,
+  revision: number,
+): EpicArtifactRecord {
+  const base = {
+    ...artifact,
+    folderName: artifact.relativePath?.split("/").at(-1) ?? artifact.id,
+    relativePath: artifact.relativePath ?? undefined,
+    createdAt: 1,
+    createdManually: false,
+    revision,
+  };
   if (artifact.kind === "file") {
-    entry.set("layout", "file");
-    entry.set("object", {
-      sha256: "a".repeat(64),
-      byteLength: 12,
-      mediaType: "text/plain",
-      status: "published",
+    return epicArtifactRecordSchema.parse({
+      ...base,
+      layout: "file",
+      object: {
+        sha256: "a".repeat(64),
+        byteLength: 12,
+        mediaType: "text/plain",
+        status: "published",
+      },
     });
   }
-  return entry;
-}
-
-function seedUpdate(artifacts: readonly SeededArtifact[]): Uint8Array {
-  const donor = new Y.Doc();
-  const epic = donor.getMap<unknown>("epic");
-  const map = new Y.Map<unknown>();
-  epic.set("artifacts", map);
-  for (const artifact of artifacts)
-    map.set(artifact.id, artifactEntry(artifact));
-  return Y.encodeStateAsUpdate(donor);
+  return epicArtifactRecordSchema.parse(
+    artifact.kind === "ticket" ? { ...base, assignee: "", status: 0 } : base,
+  );
 }
 
 /** A record at the top of the tree, or under `parentId`. */
@@ -130,59 +104,47 @@ export function openSeededArtifactStore(
   artifacts: readonly SeededArtifact[],
   writeCommand: OpenStoreForTestOptions["writeCommand"],
 ): OpenedStoreForTest {
-  const captured: { value: EpicStreamCallbacks | null } = { value: null };
-  const factory: EpicStreamClientFactory = (_id, callbacks) => {
-    captured.value = callbacks;
-    return {
-      applyUpdate: () => undefined,
-      awareness: () => undefined,
-      applyArtifactRoomUpdate: () => undefined,
-      artifactRoomAwareness: () => undefined,
-      retryMigration: () => undefined,
-      close: () => undefined,
-    };
-  };
+  const lanes = createLaneSessionDriver({
+    unaries: absentLaneUnaries(),
+    onLanesOpened: null,
+  });
   const handle = openStoreForTest({
     epicId,
     userId: null,
-    factories: { streamClientFactory: factory, laneSelection: null },
+    factories: lanes.factories,
     writeCommand,
   });
-  if (captured.value === null) throw new Error("factory not invoked");
-  captured.value.onSnapshot(snapshotMeta(epicId), seedUpdate(artifacts));
+  lanes.serve(
+    laneTask({
+      title: "Artifact tree",
+      artifactRecords: artifacts.map((artifact) => artifactRecord(artifact, 0)),
+    }),
+  );
+  seededSessions.set(handle, { lanes, revision: 0 });
   return handle;
 }
 
-/**
- * A write that only moves `updatedAt`, as the host stamps it on a body edit:
- * the record is replaced whole, because a top-level set on the artifacts map is
- * what reaches the projection.
- */
+/** A metadata update emitted when the host stamps a body edit. */
 export function stampSeededArtifact(
   handle: OpenedStoreForTest,
   artifact: SeededArtifact,
   updatedAt: number,
 ): void {
-  const artifacts = handle.doc.getMap<unknown>("epic").get("artifacts");
-  if (!(artifacts instanceof Y.Map)) {
-    throw new Error("the seeded doc has no artifacts map");
-  }
-  handle.doc.transact(() => {
-    artifacts.set(artifact.id, artifactEntry({ ...artifact, updatedAt }));
-  });
+  addSeededArtifacts(handle, [{ ...artifact, updatedAt }]);
 }
 
-/** Adds records to the open store, as other writers' creates arrive. */
+/** Publish created or updated rows through the records lane. */
 export function addSeededArtifacts(
   handle: OpenedStoreForTest,
   added: readonly SeededArtifact[],
 ): void {
-  const artifacts = handle.doc.getMap<unknown>("epic").get("artifacts");
-  if (!(artifacts instanceof Y.Map)) {
-    throw new Error("the seeded doc has no artifacts map");
-  }
-  handle.doc.transact(() => {
-    for (const artifact of added)
-      artifacts.set(artifact.id, artifactEntry(artifact));
+  const session = seededSessions.get(handle);
+  if (session === undefined) throw new Error("expected a seeded session");
+  session.revision += 1;
+  session.lanes.deliverStateDelta({
+    ...NO_LANE_STATE_CHANGES,
+    artifactUpserts: added.map((artifact) =>
+      artifactRecord(artifact, session.revision),
+    ),
   });
 }
