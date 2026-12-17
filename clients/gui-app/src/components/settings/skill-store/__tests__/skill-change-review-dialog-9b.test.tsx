@@ -318,6 +318,7 @@ describe("Traycer's update review", () => {
             replaced: ["traycer-v1"],
             result: { version: resultVersion },
             reason,
+            frozen: null,
           },
         ]);
       });
@@ -407,6 +408,7 @@ describe("Traycer's update review", () => {
       replaced: ["agent-v1"],
       result: { version: "app-v0" },
       reason: "Declined",
+      frozen: null,
     });
 
     await waitFor(() => {
@@ -565,6 +567,7 @@ describe("Traycer's update review", () => {
             replaced: ["agent-v1", "traycer-v1"],
             result: { version: resultVersion },
             reason,
+            frozen: null,
           },
         ]);
       });
