@@ -181,10 +181,7 @@ export interface EpicRuntimeCorePortSource {
     artifactId: string,
     need: ArtifactPublishedSeqDemand | null,
   ): void;
-  renameArtifact(artifactId: string, nextTitle: string): boolean;
-  deleteArtifact(artifactId: string): boolean;
   /** MAY THROW for an illegal move - the caller turns that into an error result. */
-  reparentArtifact(artifactId: string, newParentId: string | null): boolean;
   beginRenameMutation(nodeId: string, nextTitle: string): string | null;
   beginEpicTitleMutation(nextTitle: string): string | null;
   beginReparentMutation(
@@ -236,8 +233,6 @@ export interface EpicRuntimeCorePortSource {
   retryChatMigration(): void;
   retryWriteCommand(commandId: string): void;
   discardWriteCommand(commandId: string): void;
-  encodeRootState(): Promise<Uint8Array>;
-  applyRootUpdate(update: Uint8Array, asLocalEdit: boolean): Promise<boolean>;
   detachTransport(): void;
   dispose(): void;
 }
@@ -1026,33 +1021,6 @@ export function buildEpicRuntimeCorePorts(
        */
       apply: (mutation) => {
         switch (mutation.kind) {
-          case "rename-artifact":
-            return {
-              kind: "rename-artifact",
-              value: {
-                changed: source.renameArtifact(
-                  mutation.request.artifactId,
-                  mutation.request.title,
-                ),
-              },
-            };
-          case "delete-artifact":
-            return {
-              kind: "delete-artifact",
-              value: {
-                changed: source.deleteArtifact(mutation.request.artifactId),
-              },
-            };
-          case "reparent-artifact":
-            return {
-              kind: "reparent-artifact",
-              value: {
-                changed: source.reparentArtifact(
-                  mutation.request.artifactId,
-                  mutation.request.newParentId,
-                ),
-              },
-            };
           case "begin-rename":
             return {
               kind: "begin-rename",
@@ -1150,11 +1118,6 @@ export function buildEpicRuntimeCorePorts(
     },
     chatCreations: {
       read: () => source.readPendingChatCreations(),
-    },
-    root: {
-      encode: () => source.encodeRootState(),
-      apply: (update, asLocalEdit) =>
-        source.applyRootUpdate(update, asLocalEdit),
     },
     // The core's documented shutdown order, mapped onto the runtime's two
     // teardown members: the core stops serving, then the transport closes,

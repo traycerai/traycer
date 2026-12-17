@@ -1716,12 +1716,11 @@ function SidebarBulkDeleteController(props: {
         chatsById,
         isChatRow: true,
         nodeId: id,
-        sessionHostId,
       });
       return route === "unavailable" ? [record.name] : [];
     });
     return describeBlockedChatWrites(blockedTitles);
-  }, [chatsById, pendingDeleteIds, recordById, sessionHostId, tree]);
+  }, [chatsById, pendingDeleteIds, recordById, tree]);
   const blockedDeleteReason = botBlockedReason ?? routeBlockedReason;
 
   const confirmedArtifacts = useEpicStore((state) =>

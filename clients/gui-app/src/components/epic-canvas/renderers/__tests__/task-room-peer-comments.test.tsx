@@ -927,7 +927,6 @@ describe("a framed create settling after a session handover", () => {
         registry.replaceMounted(EPIC_ID, outgoing, incoming, {
           hostStamp: null,
           ownerIdentityKey: null,
-          editsTransferredToReplacement: false,
           poolRecovery: true,
         }),
       ).toBe(true);
@@ -1042,7 +1041,6 @@ describe("a framed create settling after a session handover", () => {
         registry.replaceMounted(EPIC_ID, outgoing, incoming, {
           hostStamp: null,
           ownerIdentityKey: null,
-          editsTransferredToReplacement: false,
           poolRecovery: true,
         }),
       ).toBe(true);
@@ -1184,7 +1182,6 @@ describe("a framed create settling after a session handover", () => {
         registry.replaceMounted(EPIC_ID, outgoing, incoming, {
           hostStamp: null,
           ownerIdentityKey: null,
-          editsTransferredToReplacement: false,
           poolRecovery: true,
         }),
       ).toBe(true);

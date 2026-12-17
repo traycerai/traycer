@@ -112,7 +112,6 @@ import {
   getEpicRuntimeWorkerFactoryOverride,
 } from "@/lib/registries/epic-runtime-worker-factory-slot";
 import type { RuntimeWorkerLike } from "@/stores/epics/open-epic/runtime/worker/spawn-epic-runtime-worker";
-import type { EpicStreamClientFactory } from "@/stores/epics/open-epic/runtime/legacy-epic-stream-adapter";
 import { HostClient } from "@traycer-clients/shared/host-client/host-client";
 import { MockHostMessenger } from "@traycer-clients/shared/host-client/mock/mock-host-messenger";
 import type { MockHandlerMap } from "@traycer-clients/shared/host-client/mock/mock-host-messenger";
@@ -4130,39 +4129,10 @@ function renameOnLane(lanes: LaneSessionDriver, title: string): void {
   });
 }
 
-/**
- * Seed a LOCAL root edit without reaching for a `Y.Doc` directly on the
- * handle - it lives on the worker thread, so `applyRootUpdate` is the surface
- * production itself writes through. Mirrors
- * `epic-session-provider.test.tsx`'s helper of the same name.
- */
-async function seedLocalRootEdit(
-  handle: OpenEpicStoreHandle,
-  key: string,
-  value: string,
-): Promise<void> {
-  const donor = new Y.Doc();
-  donor.getMap("epic").set(key, value);
-  await handle.applyRootUpdate(Y.encodeStateAsUpdate(donor), true);
-  donor.destroy();
-}
-
 function installPoolStatusLaneFactory(
   onStatusCallbacks: (callbacks: EpicStatusStreamCallbacks) => void,
   onStateCallbacks: (callbacks: EpicStateStreamCallbacks) => void,
-  legacyOpenEpicIds: string[],
 ): void {
-  const streamClientFactory: EpicStreamClientFactory = (epicId) => {
-    legacyOpenEpicIds.push(epicId);
-    return {
-      applyUpdate: () => undefined,
-      awareness: () => undefined,
-      applyArtifactRoomUpdate: () => undefined,
-      artifactRoomAwareness: () => undefined,
-      retryMigration: () => undefined,
-      close: () => undefined,
-    };
-  };
   const stateStreamClientFactory: EpicStateStreamClientFactory = (
     _epicId,
     callbacks,
@@ -4191,7 +4161,6 @@ function installPoolStatusLaneFactory(
     unaries: absentLaneUnaries(),
   };
   const factories: EpicRuntimeStreamFactories = {
-    streamClientFactory,
     laneSelection,
   };
   __setEpicRuntimeWorkerFactoryForTests(() =>
@@ -4505,14 +4474,12 @@ describe("EpicSessionController: session lifecycle with no surface mounted", () 
     const statusCapture: { callbacks: EpicStatusStreamCallbacks | null } = {
       callbacks: null,
     };
-    const legacyOpenEpicIds: string[] = [];
     const revalidateAuth = vi.fn();
     installPoolStatusLaneFactory(
       (callbacks) => {
         statusCapture.callbacks = callbacks;
       },
       () => undefined,
-      legacyOpenEpicIds,
     );
     installTestEpicSessionEnvironment({
       ...defaultTestEpicSessionEnvironment(),
@@ -4534,13 +4501,57 @@ describe("EpicSessionController: session lifecycle with no surface mounted", () 
     });
 
     expect(revalidateAuth).toHaveBeenCalledTimes(1);
-    expect(legacyOpenEpicIds).toEqual([]);
+  });
+
+  it("keeps the displayed task when a replacement computer refuses the required task lane", async () => {
+    const epicId = "epic-computer-lane-refused";
+    const tabId = "tab-computer-lane-refused";
+    const controller = getEpicSessionController();
+    const registry = __getOpenEpicRegistryForTests();
+    const streams: LaneSessionDriver[] = [];
+    installTestLaneEpicSessions(streams);
+    openTestEpicTab(tabId, epicId, "");
+    controller.attachSurface(epicId, tabId);
+    await waitFor(() => expect(streams).toHaveLength(1));
+    act(() => serveTestLaneEpicTask(streams[0]));
+    const displayed = registry.peek(epicId);
+    assertTestFixture(displayed, "expected the displayed computer task");
+
+    setTestEffectiveHost("host-b", true);
+    await waitFor(() => expect(streams).toHaveLength(2));
+    act(() => {
+      streams[1].statusCallbacks().onConnectionStatus(
+        "closed",
+        {
+          kind: "fatalError",
+          details: {
+            code: "INCOMPATIBLE",
+            reason: "The computer cannot serve the task status lane",
+            incompatibleMethods: null,
+            upgradeGuidance: null,
+          },
+          signInVerdict: null,
+        },
+        null,
+        null,
+      );
+    });
+
+    await waitFor(() =>
+      expect(
+        controller.readTabSnapshot(epicId, tabId).presentation,
+      ).toMatchObject({
+        kind: "failed",
+        targetHostId: "host-b",
+      }),
+    );
+    expect(registry.peek(epicId)).toBe(displayed);
+    expect(controller.readTabSnapshot(epicId, tabId).handle).toBe(displayed);
   });
 
   it("keeps the computer task published until a complete pool status and task snapshot, then follows a returning computer", async () => {
     const controller = getEpicSessionController();
     const registry = __getOpenEpicRegistryForTests();
-    const legacyOpenEpicIds: string[] = [];
     const computerStreams: LaneSessionDriver[] = [];
     installTestLaneEpicSessions(computerStreams);
     openTestEpicTab("tab-pool-repoint", "epic-pool-repoint", "");
@@ -4565,7 +4576,6 @@ describe("EpicSessionController: session lifecycle with no surface mounted", () 
       (callbacks) => {
         poolCallbacks.state = callbacks;
       },
-      legacyOpenEpicIds,
     );
     setTestEffectiveHost(POOL_HOST_ID, true);
     await waitFor(() => {
@@ -4603,7 +4613,6 @@ describe("EpicSessionController: session lifecycle with no surface mounted", () 
       controller.readTabSnapshot("epic-pool-repoint", "tab-pool-repoint")
         .handle,
     ).toBe(poolHandle);
-    expect(legacyOpenEpicIds).toEqual([]);
 
     const returningComputerLanes: LaneSessionDriver[] = [];
     installTestLaneEpicSessions(returningComputerLanes);
@@ -4620,7 +4629,6 @@ describe("EpicSessionController: session lifecycle with no surface mounted", () 
       controller.readTabSnapshot("epic-pool-repoint", "tab-pool-repoint")
         .sessionHostId,
     ).toBe("host-b");
-    expect(legacyOpenEpicIds).toEqual([]);
   });
 
   it.each([
@@ -5354,7 +5362,6 @@ describe("EpicSessionController: session lifecycle with no surface mounted", () 
       ),
     );
     expect(publications).toEqual([registry.peek(epicId)]);
-    expect(spy.legacyOpenEpicIds).toEqual([]);
     expect(registry.retainedCountForTests(epicId)).toBe(1);
     expect(registry.hasUnsyncedEdits(epicId)).toBe(true);
     expect(fragment.toJSON()).toBe("computer body with unsynced edit");
@@ -5754,7 +5761,6 @@ describe("EpicSessionController: session lifecycle with no surface mounted", () 
         ).toBe("ready");
         expect(registry.retainedCountForTests(EPIC_ID)).toBe(0);
       }
-      expect(spy.legacyOpenEpicIds).toEqual([]);
     },
   );
 
@@ -5835,7 +5841,6 @@ describe("EpicSessionController: session lifecycle with no surface mounted", () 
         controller.readTabSnapshot(EPIC_ID, TAB_ID).presentation.kind,
       ).toBe("ready");
       expect(spy.sessions).toHaveLength(1);
-      expect(spy.legacyOpenEpicIds).toEqual([]);
     },
   );
 
@@ -6399,7 +6404,7 @@ describe("EpicSessionController: session lifecycle with no surface mounted", () 
     expect(endpoint.sockets).toHaveLength(2);
   });
 
-  it("fails a pool task when a required lane is refused without opening the legacy stream", async () => {
+  it("fails a pool task when a required lane is refused", async () => {
     const EPIC_ID = "epic-pool-required-lane-refused";
     const TAB_ID = "tab-pool-required-lane-refused";
     const endpoint = new FakePoolEndpoint(
@@ -6557,7 +6562,6 @@ describe("EpicSessionController: session lifecycle with no surface mounted", () 
           (session) => !session.statusClosed && !session.stateClosed,
         ),
       ).toEqual([candidate]);
-      expect(spy.legacyOpenEpicIds).toEqual([]);
     },
   );
 
@@ -8383,7 +8387,6 @@ describe("EpicSessionController: session lifecycle with no surface mounted", () 
     expect(controller.readTabSnapshot(EPIC_ID, TAB_ID).handle).toBe(handle);
     expect(registry.retainedCountForTests(EPIC_ID)).toBe(0);
     expect(spy.sessions).toHaveLength(1);
-    expect(spy.legacyOpenEpicIds).toEqual([]);
   });
 
   it("keeps a loaded original-host task ready when its computer lease dies and the app serves elsewhere", async () => {
@@ -8635,7 +8638,6 @@ describe("EpicSessionController: session lifecycle with no surface mounted", () 
         expect(handle.store.getState().accessLost).toBe(true),
       );
       expect(handle.store.getState().permissionRole).toBeNull();
-      expect(spy.legacyOpenEpicIds).toEqual([]);
     },
   );
 
@@ -11555,7 +11557,6 @@ describe("EpicSessionController: session lifecycle with no surface mounted", () 
       | "same-head"
       | "second-pool-fold"
       | "first-pool-unpublished",
-    rootEditAtRestart: boolean,
     atRestart: {
       readonly finishedWrite: boolean;
       readonly typed: string | null;
@@ -11678,20 +11679,6 @@ describe("EpicSessionController: session lifecycle with no surface mounted", () 
         await first.worker.flush();
       });
       expect(rig.registry.hasUnsyncedEdits(rig.epicId)).toBe(true);
-    }
-
-    // The guard's shape: the first pool's store holds a local root edit it
-    // has not covered when it is replaced.
-    if (rootEditAtRestart) {
-      act(() => {
-        firstSession.status.onConnectionStatus("connecting", null, null, null);
-        firstSession.state.onConnectionStatus("connecting", null, null, null);
-      });
-      await seedLocalRootEdit(first.handle, `${name}-key`, "local");
-      await act(async () => {
-        await first.worker.flush();
-      });
-      expect(first.handle.store.getState().isDirty).toBe(true);
     }
 
     // Both pools are replaced: the first announces a new authority, and the
@@ -11818,7 +11805,6 @@ describe("EpicSessionController: session lifecycle with no surface mounted", () 
         await showDocumentThroughPoolRestart(
           `show-only-pool-restart-${head}`,
           head,
-          false,
           { finishedWrite: false, typed: null },
         );
       await waitFor(() => {
@@ -11865,7 +11851,6 @@ describe("EpicSessionController: session lifecycle with no surface mounted", () 
       } = await showDocumentThroughPoolRestart(
         `pool-restart-typed-${finishedWrite ? "finished" : "control"}`,
         "same-head",
-        false,
         { finishedWrite, typed: "tw01" },
       );
       expect(rig.registry.bodyCarrySources(rig.epicId)).toContain(first.handle);
@@ -11906,31 +11891,6 @@ describe("EpicSessionController: session lifecycle with no surface mounted", () 
     },
   );
 
-  // A local root edit the first pool never covered is real unsynced work, so
-  // its handle stays kept while the window shows every word.
-  it("keeps the first pool's handle when both pools are replaced over an uncovered root edit", async () => {
-    const { rig, first, secondHandle, shownWords } =
-      await showDocumentThroughPoolRestart(
-        "show-only-pool-restart-root-edit",
-        "same-head",
-        true,
-        { finishedWrite: false, typed: null },
-      );
-    const shownOnSecond = () =>
-      secondHandle.store.getState().getArtifactFragment(rig.artifactId);
-    await waitFor(() => {
-      const shown = shownOnSecond();
-      assertTestFixture(shown, "expected the replacement pool's body");
-      expect(artifactParagraphTexts(shown)).toEqual([
-        ...shownWords,
-        "tq01",
-        "tq02",
-      ]);
-    });
-    expect(rig.registry.bodyCarrySources(rig.epicId)).toEqual([first.handle]);
-    expect(rig.registry.hasUnsyncedEdits(rig.epicId)).toBe(true);
-  });
-
   // The first pool showed this window the other window's word and never
   // published it, and both pools are replaced. The new pool serves a head
   // without the word. This window owes nothing, so it shows the document the
@@ -11941,7 +11901,6 @@ describe("EpicSessionController: session lifecycle with no surface mounted", () 
       await showDocumentThroughPoolRestart(
         "show-only-pool-restart-unpublished",
         "first-pool-unpublished",
-        false,
         { finishedWrite: false, typed: null },
       );
     await waitFor(() => {

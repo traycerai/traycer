@@ -85,7 +85,6 @@ describe("useHeaderTabForRef: live session-host subscription", () => {
       getOpenEpicRegistry().replaceMounted(epicId, handleA, handleB, {
         hostStamp: "host-a",
         ownerIdentityKey: null,
-        editsTransferredToReplacement: false,
       });
     });
     expect(readEpicHost(result.current)).toBe("host-b");

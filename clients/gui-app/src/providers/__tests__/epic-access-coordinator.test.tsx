@@ -147,7 +147,6 @@ function replaceSession(
     registry.replaceMounted(epicId, outgoing, successor, {
       hostStamp: TEST_HOST_ID,
       ownerIdentityKey: "owner-1",
-      editsTransferredToReplacement: false,
     });
   });
   expect(registry.peek(epicId)).toBe(successor);
@@ -3014,7 +3013,6 @@ describe("EpicAccessCoordinator", () => {
           registry.replaceMounted("epic-1", predecessor, successor, {
             hostStamp: TEST_HOST_ID,
             ownerIdentityKey: "owner-1",
-            editsTransferredToReplacement: false,
           }),
         ).toBe(true);
         handle = successor;

@@ -17,14 +17,8 @@
  * registry stays real.
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import * as Y from "yjs";
-import type { EpicStreamCallbacks } from "@traycer-clients/shared/host-transport/epic-stream-client";
-import type { SnapshotMetaEpic } from "@traycer/protocol/host/epic/snapshot-meta";
 import { commitSidebarReparentDrop } from "@/components/epic-canvas/dnd/root-dnd-commits";
 import { __getOpenEpicRegistryForTests } from "@/lib/registries/epic-session-registry";
-import { getArtifactEntry } from "@/stores/epics/open-epic/projection-helpers";
-import { createArtifactInDocForTests } from "@/stores/epics/open-epic/__tests__/projection-helpers-test-shims";
-import { type EpicStreamClientFactory } from "@/stores/epics/open-epic/store";
 import {
   answeringWorkspaceContext,
   createLaneSessionDriver,
@@ -53,65 +47,6 @@ vi.mock("@/lib/registries/epic-session-registry", async (importOriginal) => {
       seam.hasClient ? { request: seam.request } : null,
   };
 });
-
-function encodeBase64(bytes: Uint8Array): string {
-  return btoa(String.fromCharCode(...bytes));
-}
-
-function makeLegacyMeta(): SnapshotMetaEpic {
-  return {
-    schemaVersion: "1.0",
-    epicLight: {
-      id: "epic-1",
-      title: "Epic test",
-      initialUserPrompt: "",
-      ticketCount: 0,
-      specCount: 0,
-      storyCount: 0,
-      reviewCount: 0,
-      status: "open",
-      createdAt: 0,
-      updatedAt: 0,
-      createdBy: "u",
-      version: "1",
-    },
-    permissionRole: "editor",
-    repos: [],
-    workspaces: [],
-    repoMapping: [],
-    workspaceFolders: [],
-    unresolvedRepos: [],
-    hostStateVectorBase64: encodeBase64(Y.encodeStateVector(new Y.Doc())),
-  };
-}
-
-/** A session on the `@1` arm, over an empty root document. */
-function newLegacySession(): OpenedStoreForTest {
-  const captured: { value: EpicStreamCallbacks | null } = { value: null };
-  const factory: EpicStreamClientFactory = (_id, callbacks) => {
-    captured.value = callbacks;
-    return {
-      applyUpdate: () => undefined,
-      awareness: () => undefined,
-      applyArtifactRoomUpdate: () => undefined,
-      artifactRoomAwareness: () => undefined,
-      retryMigration: () => undefined,
-      close: () => undefined,
-    };
-  };
-  const handle = openStoreForTest({
-    epicId: "epic-1",
-    userId: null,
-    factories: { streamClientFactory: factory, laneSelection: null },
-    writeCommand: null,
-  });
-  if (captured.value === null) throw new Error("factory not invoked");
-  captured.value.onSnapshot(
-    makeLegacyMeta(),
-    Y.encodeStateAsUpdate(new Y.Doc()),
-  );
-  return handle;
-}
 
 const PARENT_ID = "artifact-parent";
 const CHILD_ID = "artifact-child";
@@ -214,43 +149,5 @@ describe("commitSidebarReparentDrop persists an artifact reparent on a live sess
     expect(settled.state).toBe("rejected");
     await handle.flush();
     expect(handle.store.getState().tree.nodeById[child].parentId).toBeNull();
-  });
-
-  // Kept on the `@1` arm until it is removed: while that arm ships, "the drop
-  // does not write the document" is a claim about the document.
-  it("moves the projected parent optimistically and leaves the doc to the queue", () => {
-    const handle = newLegacySession();
-    const parent = createArtifactInDocForTests(handle.doc, "spec", null);
-    const child = createArtifactInDocForTests(handle.doc, "spec", null);
-    __getOpenEpicRegistryForTests().acquireMounted("epic-1", () => handle);
-
-    const childBefore = getArtifactEntry(handle.doc, child);
-    if (childBefore === null) throw new Error("seeded child missing from doc");
-    expect(childBefore.get("parentId")).toBeNull();
-
-    commitSidebarReparentDrop({
-      epicId: "epic-1",
-      sourceNodeId: child,
-      newParentId: parent,
-      panelId: "artifacts",
-      viewTabId: "tab-1",
-    });
-
-    expect(handle.store.getState().tree.nodeById[child].parentId).toBe(parent);
-    const queued = handle.store.getState().writeCommands;
-    expect(queued).toHaveLength(1);
-    expect(queued[0].intent).toEqual({
-      kind: "reparent-artifact",
-      artifactId: child,
-      parentId: parent,
-    });
-
-    // The doc is NOT written locally. The queue is the only writer; a direct
-    // Y write beside it would apply the move twice.
-    const childAfter = getArtifactEntry(handle.doc, child);
-    if (childAfter === null)
-      throw new Error("child missing from doc after drop");
-    expect(childAfter.get("parentId")).toBeNull();
-    expect(seam.request).not.toHaveBeenCalled();
   });
 });

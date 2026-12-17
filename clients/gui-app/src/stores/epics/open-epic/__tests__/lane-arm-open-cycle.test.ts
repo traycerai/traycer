@@ -249,11 +249,6 @@ function openLaneRig(options: LaneRigOptions): LaneRig {
     epicId: EPIC_ID,
     userId: null,
     factories: {
-      streamClientFactory: () => {
-        throw new Error(
-          "the legacy stream must not open: this suite is the LANE arm",
-        );
-      },
       laneSelection,
     },
     // Recording rather than dispatching, exactly as the legacy delivery suite

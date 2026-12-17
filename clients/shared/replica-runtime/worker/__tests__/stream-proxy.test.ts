@@ -118,14 +118,11 @@ function connect() {
 }
 
 describe("the closed method union", () => {
-  it("names exactly the four methods the epic's wrappers subscribe", () => {
-    // BY NAME, not counted: `toHaveLength(4)` would survive a member being
-    // swapped for a different method, and which four is the whole ruling.
+  it("names exactly the three methods the epic's wrappers subscribe", () => {
     expect([...EPIC_WORKER_STREAM_METHOD_LIST].sort()).toEqual([
       "artifact.subscribe",
       "epic.state.subscribe",
       "epic.status.subscribe",
-      "epic.subscribe",
     ]);
   });
 
@@ -136,7 +133,7 @@ describe("the closed method union", () => {
     // the registry - emits latest-line params while main still parses with the
     // old schema: a strict schema rejects the open, a loose one strips the new
     // field, and NEITHER is a compile error, because `ParamsOf`'s union still
-    // contains the old output. `epic.subscribe` is already at @1.3.
+    // contains the old output.
     //
     // Identity (`toBe`), not shape: two schemas for adjacent minors can have
     // identical shapes, which is exactly when the drift is most invisible.
@@ -201,7 +198,7 @@ describe("the bridge vocabulary and its version", () => {
     // 26 allows the renderer to repeat an unanswered held-body prepare.
     // 27 returns only captured bodies and their completeness in a carry
     // manifest. 28 sends the chat migration's Try again.
-    expect(RUNTIME_BRIDGE_PROTOCOL_VERSION).toBe(28);
+    expect(RUNTIME_BRIDGE_PROTOCOL_VERSION).toBe(29);
     expect(MAIN_TO_WORKER_EVENT_KINDS).toEqual([
       "bootstrap",
       "current-user",
@@ -257,8 +254,6 @@ describe("the bridge vocabulary and its version", () => {
       "command/enqueue",
       "command/adopt-replacement",
       "chat-creations/read",
-      "root/encode",
-      "root/apply",
       "attachment/await",
       "attachment/cancel",
     ]);
@@ -627,12 +622,15 @@ describe("stream proxy — versions", () => {
 
     worker.deliverManifest({
       methodVersions: [
-        { method: "epic.subscribe", version: { major: 1, minor: 1 } },
+        { method: "epic.status.subscribe", version: { major: 1, minor: 1 } },
       ],
-      methodSupport: [{ method: "epic.subscribe", support: "supported" }],
-      docArm: null,
+      methodSupport: [
+        { method: "epic.status.subscribe", support: "supported" },
+      ],
     });
-    expect(worker.client.getMethodSchemaVersion("epic.subscribe")).toEqual({
+    expect(
+      worker.client.getMethodSchemaVersion("epic.status.subscribe"),
+    ).toEqual({
       major: 1,
       minor: 1,
     });
@@ -642,12 +640,15 @@ describe("stream proxy — versions", () => {
     // version would gate an additive minor-line feature on the wrong answer.
     worker.deliverManifest({
       methodVersions: [
-        { method: "epic.subscribe", version: { major: 1, minor: 3 } },
+        { method: "epic.status.subscribe", version: { major: 1, minor: 3 } },
       ],
-      methodSupport: [{ method: "epic.subscribe", support: "supported" }],
-      docArm: null,
+      methodSupport: [
+        { method: "epic.status.subscribe", support: "supported" },
+      ],
     });
-    expect(worker.client.getMethodSchemaVersion("epic.subscribe")).toEqual({
+    expect(
+      worker.client.getMethodSchemaVersion("epic.status.subscribe"),
+    ).toEqual({
       major: 1,
       minor: 3,
     });

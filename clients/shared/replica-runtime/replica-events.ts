@@ -14,7 +14,7 @@
  */
 import type { BarrierRef, LaneCursor } from "./lane-cursor";
 import type { SeedTrust } from "./freshness";
-import type { EpicCloudSyncDurability } from "@traycer-clients/shared/host-transport/epic-stream-client";
+import type { EpicCloudSyncDurability } from "@traycer-clients/shared/epic/epic-status";
 import type { ArtifactSeedCoverage } from "@traycer/protocol/host/epic/artifact-subscribe";
 import type {
   EpicChatMigrationChat,

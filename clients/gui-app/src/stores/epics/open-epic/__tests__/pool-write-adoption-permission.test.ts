@@ -87,7 +87,6 @@ it("checks the successor's new grant before the second carried write sends", asy
       registry.replaceMounted(TASK_ID, outgoing.handle, successor.handle, {
         hostStamp: null,
         ownerIdentityKey: null,
-        editsTransferredToReplacement: false,
         poolRecovery: true,
       }),
     ).toBe(true);

@@ -35,7 +35,6 @@
  */
 import type { SchemaVersion } from "@traycer/protocol/framework/versioned-stream-rpc";
 import type { HostStreamRpcRegistry } from "@traycer/protocol/host/registry";
-import { epicSubscribeV13 } from "@traycer/protocol/host/epic/contracts";
 import { epicStateSubscribeV14 } from "@traycer/protocol/host/epic/state-subscribe";
 import { epicStatusSubscribeV10 } from "@traycer/protocol/host/epic/status-subscribe";
 import { artifactSubscribeV10 } from "@traycer/protocol/host/epic/artifact-subscribe";
@@ -49,14 +48,14 @@ import type { FatalErrorDetails } from "@traycer/protocol/framework/ws-protocol"
 import type { ParamsOf } from "@traycer-clients/shared/host-transport/ws-stream-client";
 
 /**
- * The methods this proxy serves - the four the epic runtime's wrappers open,
+ * The methods this proxy serves - the three the epic runtime's wrappers open,
  * and no others.
  *
  * A CLOSED union is what makes the proxy writable without a single assertion.
  * A general `IStreamClient` proxy would have to turn a wire `method: string`
  * back into `keyof Registry & string` and `params: unknown` into
  * `ParamsOf<Registry, Method>`, and there is no cast-free construction for that
- * over a versioned registry. Over four known members there is: one table entry
+ * over a versioned registry. Over three known members there is: one table entry
  * per method, each checked against that method's own schema.
  *
  * `satisfies` rather than a type annotation, and the difference is the whole
@@ -66,9 +65,6 @@ import type { ParamsOf } from "@traycer-clients/shared/host-transport/ws-stream-
  * against.
  */
 export const EPIC_WORKER_STREAM_METHODS = {
-  /** The legacy `@1` arm. */
-  "epic.subscribe": true,
-  /** The three lanes. */
   "epic.state.subscribe": true,
   "epic.status.subscribe": true,
   "artifact.subscribe": true,
@@ -103,8 +99,7 @@ export const EPIC_WORKER_STREAM_METHOD_LIST: readonly EpicWorkerStreamMethod[] =
  * emits latest-line params while this table still parses with the old schema -
  * a strict schema rejects the open, a loose one silently strips the new field,
  * and NEITHER is a compile error, because `ParamsOf`'s union still contains the
- * old output. `epic.subscribe` is already at `@1.3` with four installed
- * versions, so this is a live hazard, not a hypothetical. The identity pin in
+ * old output. The identity pin in
  * the proxy's suite compares each entry against the registry's highest
  * line/version and reddens when one is added.
  */
@@ -113,7 +108,6 @@ export const OPEN_PARAMS_PARSERS: {
     value: unknown,
   ) => ParamsOf<HostStreamRpcRegistry, M>;
 } = {
-  "epic.subscribe": (value) => epicSubscribeV13.openRequestSchema.parse(value),
   "epic.state.subscribe": (value) =>
     epicStateSubscribeV14.openRequestSchema.parse(value),
   "epic.status.subscribe": (value) =>
@@ -128,7 +122,6 @@ export const OPEN_PARAMS_SCHEMA_SOURCES: {
     readonly openRequestSchema: unknown;
   };
 } = {
-  "epic.subscribe": epicSubscribeV13,
   "epic.state.subscribe": epicStateSubscribeV14,
   "epic.status.subscribe": epicStatusSubscribeV10,
   "artifact.subscribe": artifactSubscribeV10,
@@ -245,24 +238,7 @@ export interface StreamProxySessionVersion {
   readonly version: SchemaVersion | null;
 }
 
-/**
- * The client-wide per-METHOD versions and support verdicts, plus the doc arm.
- *
- * One event rather than three, because all three are read off the SAME
- * negotiated manifest and all three change together on the same edge - a
- * reconnect that reaches a new host incarnation. Splitting them would let a
- * worker observe a support verdict from one negotiation beside a doc arm from
- * another, which is the skew the single manifest exists to prevent.
- *
- * Re-pushed on the existing `subscribeMethodSupport` hook
- * (`ws-stream-client.ts:544`, notified at `:997`) and ordered before the status
- * transition that follows, for the same reason the per-session version is.
- *
- * This is what supersedes the earlier "`getDocArm` moves with the record planes"
- * ruling. That rested on the transport moving, so the negotiated manifest would
- * be worker-resident. It stays on main, so the manifest stays on main - and the
- * "two deciders" objection no longer applies, because there is one decider.
- */
+/** The worker's snapshot of the main thread's negotiated stream capabilities. */
 export interface StreamProxyManifest {
   /** Per method in the closed union, plus the answer for anything else. */
   readonly methodVersions: ReadonlyArray<{
@@ -273,11 +249,6 @@ export interface StreamProxyManifest {
     readonly method: string;
     readonly support: "unknown" | "supported" | "unsupported";
   }>;
-  /**
-   * `readEpicDocRecordArms(...)` as main computes it. A snapshot, not a
-   * predicate: the predicate's input is main-thread state now.
-   */
-  readonly docArm: unknown;
 }
 
 /**

@@ -192,9 +192,7 @@ import {
   reportEpicParkRefused,
   subscribeEpicParking,
 } from "@/lib/epics/epic-parking";
-import { shouldMergeEpicRoomSwap } from "@/lib/epics/epic-room-swap";
 import { servesOnlyTheRoom } from "@/stores/epics/open-epic/runtime/judge-successor-body";
-import { armCarriesRootWrites } from "@/stores/epics/open-epic/runtime/epic-adapter-selection";
 import { ESTABLISHING_DEADLINE_MS } from "@/lib/host/bounded-load-budgets";
 import {
   createSessionRebuildBackoff,
@@ -3164,7 +3162,7 @@ function createEpicSessionController(): EpicSessionController {
           candidateRevoked()
         ) {
           installPhase = null;
-          completeReplacement(current, false, null);
+          completeReplacement(current, null);
         }
         return;
       }
@@ -3182,7 +3180,7 @@ function createEpicSessionController(): EpicSessionController {
       beginReturnHandoff();
       settled = true;
       if (targetHostId !== POOL_HOST_ID && candidateRevoked())
-        completeReplacement(current, false, null);
+        completeReplacement(current, null);
       else transferOutgoingBeforeReplacement();
     };
 
@@ -3196,28 +3194,18 @@ function createEpicSessionController(): EpicSessionController {
     }
 
     function transferOutgoingBeforeReplacement(): void {
-      installPhase = "reading";
-      const transfer =
-        current !== null && shouldTransferRoot(current)
-          ? transferLegacyRoot(current.handle)
-          : null;
-      const creations =
-        current !== null &&
-        current.handle.store.getState().holdsPendingChatCreations
-          ? readPendingChatCreations(current.handle)
-          : null;
-      if (transfer === null && creations === null) {
-        installPhase = null;
-        completeReplacement(current, false, null);
+      if (
+        current === null ||
+        !current.handle.store.getState().holdsPendingChatCreations
+      ) {
+        completeReplacement(current, null);
         return;
       }
-      void Promise.all([
-        transfer ?? Promise.resolve(false),
-        creations ?? Promise.resolve(null),
-      ]).then(([transferred, read]) => {
+      installPhase = "reading";
+      void readPendingChatCreations(current.handle).then((read) => {
         if (installPhase !== "reading") return;
         installPhase = null;
-        completeReplacement(current, transferred, read);
+        completeReplacement(current, read);
       });
     }
 
@@ -3258,17 +3246,6 @@ function createEpicSessionController(): EpicSessionController {
         if (minor !== undefined && servesOnlyTheRoom(minor)) return true;
       }
       return false;
-    }
-
-    function canLeaveForLegacy(): boolean {
-      const source = current?.handle;
-      return (
-        source?.mountedBodyIds?.().length === 0 &&
-        !source.store.getState().isDirty &&
-        source.hasAcknowledgedBodyCarry?.() === false &&
-        registry.heldArtifactBodies(epicId).length === 0 &&
-        registry.bodyCarrySources(epicId).length === 0
-      );
     }
 
     function candidateRevoked(): boolean {
@@ -3361,10 +3338,15 @@ function createEpicSessionController(): EpicSessionController {
         return false;
       }
       if (replaceLostPoolWinner()) return false;
-      if (targetHostId !== POOL_HOST_ID && !restartingComputer)
+      if (targetHostId !== POOL_HOST_ID && !restartingComputer) {
+        if (
+          returnWait === null &&
+          state.snapshotFetchError?.code === "INCOMPATIBLE"
+        ) {
+          failPending(false);
+          return false;
+        }
         return state.snapshotLoaded;
-      if (restartingComputer && state.installedArm === "legacy") {
-        return state.snapshotLoaded && canLeaveForLegacy();
       }
       if (
         state.poolTaskStatus === "replace" &&
@@ -3402,43 +3384,6 @@ function createEpicSessionController(): EpicSessionController {
       return true;
     }
 
-    function shouldTransferRoot(outgoing: MountedSessionState): boolean {
-      return (
-        outgoing.hostId !== POOL_HOST_ID &&
-        targetHostId !== POOL_HOST_ID &&
-        shouldMergeEpicRoomSwap(
-          { roomId: outgoing.handle.store.getState().snapshotMeta?.roomId },
-          { roomId: nextHandle.store.getState().snapshotMeta?.roomId },
-        ) &&
-        destinationCarriesRootWrites()
-      );
-    }
-
-    function destinationCarriesRootWrites(): boolean {
-      return armCarriesRootWrites(nextHandle.store.getState().installedArm);
-    }
-
-    async function transferLegacyRoot(
-      outgoing: OpenEpicStoreHandle,
-    ): Promise<boolean> {
-      // The candidate's ARM decides whether a root apply is a transfer at
-      // all, RE-READ ACROSS EVERY AWAIT: a lane probe can resolve mid-flight,
-      // and on the lane arm a root apply lands in a document whose outbound
-      // path drops it. The flag is a data-loss guard, so the unknown answer
-      // is the conservative one.
-      try {
-        const update = await outgoing.encodeRootState();
-        return (
-          destinationCarriesRootWrites() &&
-          (await nextHandle.applyRootUpdate(update, true)) &&
-          destinationCarriesRootWrites()
-        );
-      } catch {
-        // The edits still live only in the outgoing handle.
-        return false;
-      }
-    }
-
     /**
      * The outgoing session's pending chat creations, read from its worker so
      * the successor can carry them. Asked for only while the outgoing session
@@ -3463,7 +3408,6 @@ function createEpicSessionController(): EpicSessionController {
 
     function completeReplacement(
       outgoing: MountedSessionState | null,
-      editsTransferredToReplacement: boolean,
       pendingChatCreations: PendingChatCreationsRead | null,
     ): void {
       const hostId = targetHostId;
@@ -3476,12 +3420,7 @@ function createEpicSessionController(): EpicSessionController {
       }
       if (
         deferUntilHandoffEnds(
-          () =>
-            completeReplacement(
-              outgoing,
-              editsTransferredToReplacement,
-              pendingChatCreations,
-            ),
+          () => completeReplacement(outgoing, pendingChatCreations),
           true,
         )
       )
@@ -3503,11 +3442,7 @@ function createEpicSessionController(): EpicSessionController {
       let installed: boolean;
       installPhase = "installing";
       try {
-        installed = installCandidate(
-          outgoing,
-          editsTransferredToReplacement,
-          pendingChatCreations,
-        );
+        installed = installCandidate(outgoing, pendingChatCreations);
       } finally {
         installPhase = null;
       }
@@ -3561,7 +3496,6 @@ function createEpicSessionController(): EpicSessionController {
 
     function installCandidate(
       outgoing: MountedSessionState | null,
-      editsTransferredToReplacement: boolean,
       pendingChatCreations: PendingChatCreationsRead | null,
     ): boolean {
       const carry = reserveEpicSessionBodyCarry(
@@ -3586,7 +3520,6 @@ function createEpicSessionController(): EpicSessionController {
         {
           hostStamp: getEpicSessionHandleHostId(outgoing.handle),
           ownerIdentityKey: outgoing.ownerIdentityKey,
-          editsTransferredToReplacement,
           ...(carry?.keepsOutgoing ? { keepsBodyCarrySource: true } : {}),
           ...(carry === null ? {} : { heldBodies: carry.heldBodies }),
           ...(args.replacingHost === POOL_HOST_ID

@@ -1,3 +1,4 @@
+import type { EpicArtifactRecord } from "@traycer/protocol/host/epic/state-subscribe";
 /**
  * A body whose room leaves `ready` while a tile still holds it, and comes
  * back.
@@ -82,6 +83,7 @@ import type { EpicLaneSelectionSources } from "@/stores/epics/open-epic/runtime/
 import { encodeDocStateVectorBase64 } from "@/stores/epics/open-epic/runtime/dirty-watermark";
 import { artifactBodyFragmentName } from "@traycer/protocol/persistence/epic/artifacts";
 import { __getOpenEpicRegistryForTests } from "@/lib/registries/epic-session-registry";
+import { laneArtifactRecord } from "../test-support/lane-session-fixture";
 import { absentLaneUnaries } from "../test-support/absent-lane-unaries";
 
 const ARTIFACT = "art-1";
@@ -112,6 +114,7 @@ function statusSnapshot(authorityEpoch: string): EpicStatusSnapshotFrame {
 function stateSnapshot(
   authorityEpoch: string,
   basis: EpicStateSnapshotFrame["basis"],
+  artifacts: EpicArtifactRecord[],
 ): EpicStateSnapshotFrame {
   const parsed = epicStateSubscribeServerFrameSchemaV11.parse({
     kind: "snapshot",
@@ -120,7 +123,7 @@ function stateSnapshot(
     basis,
     position: 1,
     reconciledWithCloud: true,
-    artifactRecords: [],
+    artifactRecords: artifacts,
     deletedArtifacts: [],
     commentThreads: [],
     epicMeta: {
@@ -456,7 +459,10 @@ function writeIndexFor(rig: RecoveryRig, docGuid: string): number {
   return index;
 }
 
-function createRecoveryRig(): RecoveryRig {
+function createRecoveryRig(input: {
+  readonly role: EpicStatusSnapshotFrame["permissionRole"];
+  readonly artifactRecords: EpicArtifactRecord[];
+}): RecoveryRig {
   let statusCallbacks: EpicStatusStreamCallbacks | null = null;
   let stateCallbacks: EpicStateStreamCallbacks | null = null;
   let bodyCallbacks: ArtifactStreamCallbacks | null = null;
@@ -506,9 +512,6 @@ function createRecoveryRig(): RecoveryRig {
     epicId: `epic-room-leaves-ready-recovery-${++nextRecoveryEpicId}`,
     userId: "synthetic-user",
     factories: {
-      streamClientFactory: () => {
-        throw new Error("the legacy stream must not open on the lane arm");
-      },
       laneSelection,
     },
     writeCommand: null,
@@ -704,8 +707,13 @@ function createRecoveryRig(): RecoveryRig {
     async announceEpoch(): Promise<void> {
       liveStatus().onConnectionStatus("open", null, null, null);
       liveState().onConnectionStatus("open", null, null, null);
-      liveStatus().onSnapshot(statusSnapshot(EPOCH), true);
-      liveState().onSnapshot(stateSnapshot(EPOCH, "cold"));
+      liveStatus().onSnapshot(
+        { ...statusSnapshot(EPOCH), permissionRole: input.role },
+        true,
+      );
+      liveState().onSnapshot(
+        stateSnapshot(EPOCH, "cold", input.artifactRecords),
+      );
       await settle();
     },
     async mountTile(): Promise<TileLeases> {
@@ -776,7 +784,9 @@ function createRecoveryRig(): RecoveryRig {
       liveStatus().onConnectionStatus("open", null, null, null);
       liveState().onConnectionStatus("open", null, null, null);
       liveStatus().onSnapshot(statusSnapshot(authorityEpoch), true);
-      liveState().onSnapshot(stateSnapshot(authorityEpoch, basis));
+      liveState().onSnapshot(
+        stateSnapshot(authorityEpoch, basis, input.artifactRecords),
+      );
       await settle();
     },
     async reconnectRecords(): Promise<void> {
@@ -785,7 +795,10 @@ function createRecoveryRig(): RecoveryRig {
       await settle();
     },
     async deliverRecords(): Promise<void> {
-      liveState().onSnapshot(stateSnapshot(EPOCH, "cold"));
+      liveState().onConnectionStatus("open", null, null, null);
+      liveState().onSnapshot(
+        stateSnapshot(EPOCH, "cold", input.artifactRecords),
+      );
       await settle();
     },
     async recoverBodyTransport(): Promise<void> {
@@ -845,7 +858,10 @@ function createRecoveryRig(): RecoveryRig {
       );
       // A changed security epoch resets every record, so a regrant lands only
       // with fresh records; a restated revocation leaves none to send.
-      if (role !== null) liveState().onSnapshot(stateSnapshot(EPOCH, "cold"));
+      if (role !== null)
+        liveState().onSnapshot(
+          stateSnapshot(EPOCH, "cold", input.artifactRecords),
+        );
       await settle();
     },
     bodyUpdateRequests: () => bodyUpdateRequests,
@@ -945,10 +961,81 @@ describe("a body whose room leaves ready while a lease is still held", () => {
   });
 
   function rigUnderTest(): RecoveryRig {
-    const rig = createRecoveryRig();
+    const rig = createRecoveryRig({ role: "editor", artifactRecords: [] });
     opened.push(rig.handle);
     return rig;
   }
+
+  it.each(["unsent", "applied without acknowledgment"] as const)(
+    "rejoins records and body after an owner-to-editor security reset with a %s edit",
+    async (delivery) => {
+      const rig = createRecoveryRig({
+        role: "owner",
+        artifactRecords: [
+          laneArtifactRecord({
+            id: ARTIFACT,
+            kind: "spec",
+            title: "Spec",
+            parentId: null,
+            revision: 0,
+          }),
+        ],
+      });
+      const { handle } = rig;
+      opened.push(handle);
+      const registry = __getOpenEpicRegistryForTests();
+      await rig.announceEpoch();
+      const tile = await rig.mountTile();
+      const unobserve = handle.observeMountedBody?.(ARTIFACT);
+      const authority = await rig.seed("saved");
+      try {
+        expect(handle.store.getState().permissionRole).toBe("owner");
+        const oldAck = rig.captureBodyAcknowledger();
+        if (delivery === "unsent") await rig.holdBodyTransport();
+        await editBody(rig, " before reset");
+        const oldWriteCount = delivery === "unsent" ? 0 : 1;
+        expect(rig.writes()).toHaveLength(oldWriteCount);
+        if (delivery !== "unsent") {
+          applyFirstWriteWithoutAcknowledging(rig, authority);
+          expect(bodyText(authority)).toContain("before reset");
+        }
+        expect(registry.hasUnsyncedEdits(handle.epicId)).toBe(true);
+
+        await rig.changePermission("editor", 2);
+        expect(handle.store.getState().permissionRole).toBeNull();
+        await oldAck(authority);
+        expect(rig.writes()).toHaveLength(oldWriteCount);
+        await rig.deliverRecords();
+        await rig.recoverBodyTransport();
+        await rig.reseedFresh(authority);
+
+        const rejoined = handle.store.getState();
+        expect(rejoined.permissionRole).toBe("editor");
+        expect(rejoined.accessLost).toBe(false);
+        expect(rejoined.displayedWriterByArtifactId[ARTIFACT]).toBe("writable");
+        expect(rejoined.getArtifactBodyAvailability(ARTIFACT)).toBe("ready");
+        expect(rejoined.getArtifactFragment(ARTIFACT)?.toJSON()).toContain(
+          "saved before reset",
+        );
+        if (delivery === "unsent") {
+          expect(bodyText(authority)).not.toContain("before reset");
+          expect(registry.hasUnsyncedEdits(handle.epicId)).toBe(true);
+        }
+
+        await editBody(rig, " after rejoin");
+        await oldAck(authority);
+        expect(handle.store.getState().isDirty).toBe(true);
+        expect(registry.hasUnsyncedEdits(handle.epicId)).toBe(true);
+        expect(
+          handle.store.getState().getArtifactFragment(ARTIFACT)?.toJSON(),
+        ).toContain("after rejoin");
+      } finally {
+        unobserve?.();
+        tile.release();
+        authority.destroy();
+      }
+    },
+  );
 
   it("keeps the same editor body across an outage and saves its late typing on acknowledgement", async () => {
     const rig = rigUnderTest();
@@ -1012,6 +1099,24 @@ describe("a body whose room leaves ready while a lease is still held", () => {
     await rig.seed("hello");
     await rig.dropRoom();
     const donor = await rig.seed("recovered");
+
+    const beforeLedger = rig.handle.store.getState();
+    const seeded = beforeLedger.getArtifactFragment(ARTIFACT);
+    expect(seeded?.toJSON()).toContain("recovered");
+    const beforeLedgerWrite = Y.encodeStateVector(donor);
+    donor.getMap("commandLedger").set("committed-command", {
+      outcome: { kind: "done" },
+      atMs: 1000,
+    });
+    await rig.deliverRemoteEdit(donor, beforeLedgerWrite);
+
+    const afterLedger = rig.handle.store.getState();
+    expect(afterLedger.artifacts).toBe(beforeLedger.artifacts);
+    expect(afterLedger.tree).toBe(beforeLedger.tree);
+    expect(afterLedger.epic).toBe(beforeLedger.epic);
+    expect(afterLedger.getArtifactFragment(ARTIFACT)?.toJSON()).toBe(
+      seeded?.toJSON(),
+    );
 
     const beforeEdit = Y.encodeStateVector(donor);
     const paragraph = donor

@@ -665,20 +665,6 @@ async function serve(
           transfer: reply.transfer,
         };
       }
-      case "root/encode": {
-        const reply = await handlers["root/encode"](call.request);
-        return {
-          result: { outcome: "ok", value: reply.value },
-          transfer: reply.transfer,
-        };
-      }
-      case "root/apply": {
-        const reply = await handlers["root/apply"](call.request);
-        return {
-          result: { outcome: "ok", value: reply.value },
-          transfer: reply.transfer,
-        };
-      }
       case "command/adopt-replacement": {
         const reply = await handlers["command/adopt-replacement"](call.request);
         return {

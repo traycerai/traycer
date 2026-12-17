@@ -44,6 +44,7 @@ import type {
 } from "@traycer-clients/shared/epic-lanes";
 import { createArtifactLaneAdapter } from "@traycer-clients/shared/epic-lanes";
 import type { ArtifactPublishedSeqDemand } from "@traycer-clients/shared/replica-runtime/worker/bridge-protocol";
+import type { FatalErrorDetails } from "@traycer/protocol/framework/ws-protocol";
 import type { ArtifactSubscribeSeedOffer } from "@traycer/protocol/host/epic/artifact-subscribe";
 import type { EpicRoomEvent } from "./epic-runtime-events";
 import { isMethodIncompatibleClose } from "@traycer-clients/shared/host-transport/i-stream-session";
@@ -90,7 +91,7 @@ export interface EpicArtifactBodyLanesSources {
    *
    * Called once per refusing lane; the arm coalesces across tiles.
    */
-  readonly onLaneUnsupported: () => void;
+  readonly onLaneUnsupported: (reason: FatalErrorDetails) => void;
 }
 
 export interface EpicArtifactBodyLanes {
@@ -478,8 +479,12 @@ export function createEpicArtifactBodyLanes(
           }
         }
         if (lane.transport === "open") statePublishedSeqNeed(artifactId, lane);
-        if (isMethodIncompatibleClose(status.closeReason)) {
-          onLaneUnsupported();
+        const reason = status.closeReason;
+        if (
+          reason?.kind === "fatalError" &&
+          isMethodIncompatibleClose(reason)
+        ) {
+          onLaneUnsupported(reason.details);
         }
       },
       requestReplacement: onReplacementRequested,

@@ -7,7 +7,7 @@ import {
   type Query,
   type QueryClient,
 } from "@tanstack/react-query";
-import type { EpicDeletedAttribution } from "@traycer-clients/shared/host-transport/epic-stream-client";
+import type { EpicDeletedAttribution } from "@traycer-clients/shared/epic/epic-status";
 import {
   cloudEpicTasksQueryKeyMatchesScope,
   recheckTaskContextAnswers,

@@ -1,75 +1,18 @@
 import { replaceEqualDeep } from "@tanstack/react-query";
-import { grantedRole } from "@traycer/protocol/common/permission-role";
 import type { ConfirmedChatMutation } from "@traycer-clients/shared/replica-runtime/worker/bridge-protocol";
-/**
- * The record plane: the root replica, the projector that reads it, the record
- * tables that union over it, and the local divergence the sync pill reports.
- *
- * Class `"records"` even though the `@1` line delivers it as CRDT bytes. What
- * the projector builds out of this doc is the artifact index, the chat
- * rows and the epic header - server-arbitrated rows,
- * every one - and the doc is the transport for them on this line, not the
- * application state model. That distinction is what lets the same replica be
- * fed by `epic.state.subscribe` later without the projection layer noticing,
- * and what lets the root doc move off-thread (nothing binds it but the
- * projector).
- *
- * Composed from pieces that each moved here unchanged: the host-coverage doc,
- * the unsynced root queue, the two record tables, the metadata overlay's
- * retained state, and the dirty-watermark arithmetic. This file is the seam
- * that used to be a 3,600-line function body: it owns the ORDER those pieces
- * run in, which is the part that was previously recorded only in comments.
- */
 import * as Y from "yjs";
-import {
-  Awareness,
-  applyAwarenessUpdate,
-  encodeAwarenessUpdate,
-} from "y-protocols/awareness";
+import { Awareness } from "y-protocols/awareness";
 import type { CompatibleChatRecordSummary } from "@traycer/protocol/host/epic/chat-records";
 import type { RecordListRecencyPatch } from "@traycer/protocol/host/epic/record-list-revision";
 import type { ChatRecordDelta } from "@traycer-clients/shared/host-transport/chat-records-stream-client";
+import type { EarlyMetaEpic } from "@traycer/protocol/host/epic/snapshot-meta";
 import type {
-  EarlyMetaEpic,
-  SnapshotMetaEpic,
-} from "@traycer/protocol/host/epic/snapshot-meta";
-import type { EpicSubscribeClientSeedOffer } from "@traycer/protocol/host/epic/subscribe";
-import type {
-  ClassFreshness,
   CommandIdFactory,
   CommandRecord,
   ProjectionSink,
-  Replica,
-  ReplicaApplyOutcome,
-  ReplicaResetCause,
   RuntimeEnvironment,
 } from "@traycer-clients/shared/replica-runtime";
-import {
-  ARTIFACT_HEAD_FIELD,
-  ARTIFACT_FILE_OBJECT_FIELD,
-  buildDeletedEpicArtifact,
-  epicArtifactSchema,
-} from "@traycer/protocol/persistence/epic/artifacts";
-import { createTypedMap } from "@traycer/protocol/utils/yjs-utils";
-import { resolveReparentNode } from "@/lib/reparent-rules";
-import {
-  evaluateProjectedReparent,
-  projectedReparentRejectionError,
-} from "@/lib/reparent-projection-rules";
-import {
-  getArtifactEntry,
-  getArtifactsMap,
-  getChatEntry,
-  getChatsMap,
-  getDeletedArtifactsMap,
-  getEpicMap,
-  readArtifactKind,
-  readMaybeBoolean,
-  readMaybeNullableString,
-  readMaybeNumber,
-  readMaybeString,
-} from "../projection-helpers";
-import type { EpicDocRecordArms } from "../projection-helpers";
+import { evaluateProjectedReparent } from "@/lib/reparent-projection-rules";
 import type {
   PendingChatCreation,
   PendingChatCreationCloudRow,
@@ -80,7 +23,6 @@ import {
   applyPendingOverlayToEpicHeader,
 } from "../pending-metadata-overlay";
 import { createEpicProjector, type EpicProjector } from "./epic-projector";
-import type { EpicRootEvent, EpicOutboundRequest } from "./epic-runtime-events";
 import type { EpicRecordsProjection } from "./epic-runtime-projection";
 import { projectedSlicesView } from "./projection-delivery";
 import {
@@ -88,8 +30,6 @@ import {
   writeFieldKey,
   type OccupiedWriteFields,
 } from "../write-field-key";
-import { createHostCoverage, type HostCoverage } from "./host-coverage";
-import { createUnsyncedRootQueue } from "./unsynced-root-queue";
 import {
   EMPTY_LANE_STATE_SLICES,
   laneRawProjectionSources,
@@ -110,17 +50,8 @@ import {
   type MetadataMutationSource,
   type MetadataOverlayStore,
 } from "./metadata-overlay-store";
-import {
-  type DivergenceState,
-  encodeDocStateVectorBase64,
-  decodeBase64,
-  isNonTrivialYUpdate,
-  knownCleanDirtyState,
-  resolveDirtyState,
-} from "./dirty-watermark";
 import type { EpicSessionFacts } from "./session-facts";
 import { isWritablePermissionRole } from "./session-facts";
-import { deriveClassFreshness } from "./plane-freshness";
 import type { EpicWriteCommandIntent } from "./epic-write-command";
 import {
   applyStructuralAdoptionOverlay,
@@ -135,20 +66,8 @@ import {
   type StructuralWriteIntent,
 } from "./epic-write-adoption-baseline";
 
-export const EPIC_RECORDS_PLANE_ID = "epic-records";
-
-const STREAM_ORIGIN = "stream";
-/**
- * Origin tag for renderer-local Y.Doc mutations. Exported for test seeding
- * helpers that must route through the local-update path exactly like a real
- * user mutation.
- */
-export const LOCAL_ORIGIN = "local";
-
 export interface EpicRecordsReplicaSources {
   readonly epicId: string;
-  readonly onRootDocChanged?: (updateBytes: number) => void;
-  readonly onRootDocReplaced?: () => void;
   readonly onRetainedRowsChanged?: (size: RetainedValueSize) => void;
   readonly onRetainedOverlayChanged?: (size: RetainedValueSize) => void;
   /**
@@ -173,19 +92,6 @@ export interface EpicRecordsReplicaSources {
    */
   readonly getCurrentUserId: () => string | null;
   /**
-   * Whether the doc is still a chat record SOURCE.
-   *
-   * INJECTED rather than derived here, and a getter rather than a value, for
-   * the two reasons `getCurrentUserId` is: the answer is settled by what the
-   * host negotiated for `epic.listChatRecords` and that
-   * arrives on its own schedule, and reading the negotiated-manifest registry
-   * from inside `runtime/` would put ambient main-thread module state on the
-   * wrong side of the worker boundary. The composition root reads it; this
-   * plane only asks. See `EpicDocRecordArms`.
-   */
-  readonly getDocArm: () => EpicDocRecordArms;
-  readonly send: (request: EpicOutboundRequest) => void;
-  /**
    * Whether any artifact room holds unsent or unacknowledged local state.
    *
    * The renderer-local `isDirty` this plane publishes is root divergence OR any
@@ -203,10 +109,12 @@ export interface EpicRecordsReplicaSources {
   ) => void;
 }
 
-export interface EpicRecordsReplica extends Replica<
-  EpicRootEvent,
-  EpicRecordsProjection
-> {
+export interface EpicRecordsReplica {
+  readonly sink: ProjectionSink<EpicRecordsProjection>;
+  project(): void;
+  dispose(): void;
+  discardUnsyncedEdits(clearRoomState: () => void): void;
+  clearLocalWritePaths(): void;
   readonly doc: Y.Doc;
   readonly awareness: Awareness;
   readonly overlay: MetadataOverlayStore;
@@ -227,45 +135,7 @@ export interface EpicRecordsReplica extends Replica<
   ): boolean;
   stampDependentWriteAdoption(input: DependentWriteAdoptionInput): boolean;
 
-  // ── Snapshot sequencing (the runtime orders these against the other planes)
-  /**
-   * Apply the snapshot bytes and everything that must happen BEFORE the role is
-   * adopted: merge into the replica and into host coverage, ship the reconcile
-   * if the snapshot's own role permits it, and drop the unsynced queue those
-   * bytes just subsumed. Returns the divergence the landing settles on, read
-   * before the queue clear exactly as the closure read it.
-   */
-  ingestSnapshot(meta: SnapshotMetaEpic, update: Uint8Array): DivergenceState;
-  /** Re-project and publish everything a landed snapshot settles here. */
-  publishSnapshotLanded(
-    meta: SnapshotMetaEpic,
-    divergence: DivergenceState,
-  ): void;
-  /** The metadata-only frame's records half. */
   applyEarlyMeta(meta: EarlyMetaEpic): void;
-
-  // ── Local writes ────────────────────────────────────────────────────────
-  applyLocalUpdate(updateBytes: Uint8Array): void;
-  sendAwareness(awarenessBytes: Uint8Array): void;
-  /**
-   * Drop the local dirty signal and every offline-buffered byte.
-   *
-   * Takes the room-plane clear as a callback rather than running before or
-   * after it, because the divergence this publishes is root OR rooms: the rooms
-   * have to be cleared between the queue drop and the recompute, exactly where
-   * the closure had them.
-   */
-  discardUnsyncedEdits(clearRoomState: () => void): void;
-  /** Drain the root queue once the transport and the role allow it. */
-  flushPendingRootUpdates(): void;
-  /** Re-send this client's own awareness state after a (re)connect. */
-  emitCurrentAwareness(): void;
-  /**
-   * Fail-closed teardown of every local root write path, for the one event
-   * that reaches it: access revoked entirely. Coverage goes with the queue -
-   * a client with no role cannot claim the host holds anything for it.
-   */
-  clearLocalWritePaths(): void;
 
   // ── Divergence ──────────────────────────────────────────────────────────
   /**
@@ -285,10 +155,6 @@ export interface EpicRecordsReplica extends Replica<
    * unconditional keeps the notification count where it was.
    */
   publishDivergence(): void;
-  /** Discard only the unsynced root queue and publish its new size. */
-  clearUnsyncedQueue(): void;
-  /** Rebuild host coverage empty, so no further seed offer is made. */
-  resetCoverage(): void;
   /** What a fresh subscription cycle settles on this plane. */
   publishFreshCycle(): void;
 
@@ -298,9 +164,6 @@ export interface EpicRecordsReplica extends Replica<
    * consumer attached to it.
    */
   replaceReplica(): void;
-  /** The reattach offer, read live at every wire subscribe. */
-  readSeedOffer(): EpicSubscribeClientSeedOffer | null;
-
   // ── Record tables ───────────────────────────────────────────────────────
   applyChatRecords(
     records: readonly CompatibleChatRecordSummary[],
@@ -352,8 +215,6 @@ export interface EpicRecordsReplica extends Replica<
   republishRecordsForCurrentUser(): void;
 
   // ── Doc reads and writes ────────────────────────────────────────────────
-  readArtifactRoomId(artifactId: string): string | null;
-  readArtifactTitle(artifactId: string): string | null;
   hasAttachmentBytes(hash: string): boolean;
   /** Every hash this replica currently holds bytes for. */
   heldAttachmentHashes(): readonly string[];
@@ -361,10 +222,6 @@ export interface EpicRecordsReplica extends Replica<
     hash: string,
     signal: AbortSignal,
   ): Promise<Uint8Array | null>;
-  renameArtifact(artifactId: string, nextTitle: string): boolean;
-  deleteArtifact(artifactId: string): boolean;
-  reparentArtifact(artifactId: string, newParentId: string | null): boolean;
-  setEpicTitle(nextTitle: string): boolean;
 
   // ── Overlay stamping (reads the published projection) ────────────────────
   beginRenameMutation(nodeId: string, nextTitle: string): string | null;
@@ -378,18 +235,6 @@ export interface EpicRecordsReplica extends Replica<
 
   /** Settle in-flight attachment reads and drop the projector. */
   detach(): void;
-  /**
-   * Bind the LANE head instead of the root `Y.Doc`, and feed it.
-   *
-   * The doc, host coverage, the unsynced queue and the attachment map all still
-   * exist on this arm and are simply never fed - `epic.state.subscribe@1.0`
-   * carries typed rows and no bytes. That is deliberate dead weight for one
-   * landing rather than a second replica: everything ABOVE the raw populations
-   * - the two record tables, the optimistic overlay, the projector's identity
-   * reconcile, the change gates - is identical on both arms, and duplicating it
-   * is how the two heads would start disagreeing about what a chat is. Phase 5
-   * retires the doc with the legacy adapter.
-   */
   attachLaneHead(): void;
   /**
    * The records lane's populations, as its replica last recomputed them.
@@ -397,16 +242,8 @@ export interface EpicRecordsReplica extends Replica<
    * that changed nothing has already been gated before it reaches here.
    */
   applyLaneState(slices: EpicLaneStateSlices): void;
-  /**
-   * The lane arm's lead state snapshot landed - see the implementation. The
-   * `@1` counterpart is {@link EpicRecordsReplica.publishSnapshotLanded}, and
-   * both reach one publish site.
-   */
   publishLaneSnapshotLoaded(): void;
-  /** Publish the first projection. Called once the sink's consumer is live. */
-  start(): void;
   /** Logical count of root updates the transport has not carried yet. */
-  unsyncedQueueSize(): number;
 }
 
 interface DependentWriteAdoptionInput {
@@ -425,8 +262,6 @@ export function createEpicRecordsReplica(
     session,
     sink,
     getCurrentUserId,
-    getDocArm,
-    send,
     divergentRoomIds,
     isDisposed,
     commandIdFactory,
@@ -442,21 +277,6 @@ export function createEpicRecordsReplica(
    * write is how a projection gets built from half-updated state.
    */
   let laneSlices: EpicLaneStateSlices = EMPTY_LANE_STATE_SLICES;
-  /**
-   * Which head the projector is bound to, so a replica replacement can rebind
-   * the SAME one. `replaceReplica` used to end with `projector.attach(doc)`
-   * unconditionally, which on the lane arm silently swapped the lane head for
-   * the brand-new, forever-empty root doc: every later `applyLaneState`
-   * re-projected from that doc, and a tab that went through one authority
-   * replacement showed zero artifacts for the rest of its life (staging,
-   * 2026-09-04: a host restart minted a new replica identity for one epic;
-   * the tab's next lead was `authorityEpochChanged`, the rows landed in the
-   * lane replica, and the projection never read them).
-   */
-  let attachedHead: "doc" | "lane" | null = null;
-  const coverage: HostCoverage = createHostCoverage();
-  const unsynced = createUnsyncedRootQueue();
-  let observedAtMs: number | null = null;
 
   // In-flight `readAttachmentBytes` waits. Held here (not per call) so a replica
   // swap can re-point each one at the live doc's attachments map instead of
@@ -548,42 +368,26 @@ export function createEpicRecordsReplica(
     return standIns;
   }
 
-  /**
-   * The renderer-local divergence the UI reads: root doc against host coverage,
-   * OR any artifact room against its own host state vector.
-   */
-  function resolvePublicDirtyState(
-    dirtyWatermarkStateVectorBase64: string | null,
-    latestHostStateVectorBase64: string | null,
-  ): DivergenceState & Pick<EpicRecordsProjection, "locallyDivergentRoomIds"> {
-    const rootDirtyState = resolveDirtyState(
-      dirtyWatermarkStateVectorBase64,
-      latestHostStateVectorBase64,
-    );
+  function readBodyDivergence(): Pick<
+    EpicRecordsProjection,
+    "locallyDivergentRoomIds" | "isDirty"
+  > {
     const ids = divergentRoomIds();
     const previous = sink.read().locallyDivergentRoomIds;
     return {
-      ...rootDirtyState,
       locallyDivergentRoomIds: replaceEqualDeep(previous, ids),
-      isDirty: rootDirtyState.isDirty || ids?.length !== 0,
+      isDirty: ids?.length !== 0,
     };
   }
 
   function refreshDivergence(): void {
     const state = sink.read();
-    const next = resolvePublicDirtyState(
-      state.dirtyWatermarkStateVectorBase64,
-      state.latestHostStateVectorBase64,
-    );
+    const next = readBodyDivergence();
     if (
       state.isDirty === next.isDirty &&
-      state.locallyDivergentRoomIds === next.locallyDivergentRoomIds &&
-      state.dirtyWatermarkStateVectorBase64 ===
-        next.dirtyWatermarkStateVectorBase64 &&
-      state.latestHostStateVectorBase64 === next.latestHostStateVectorBase64
-    ) {
+      state.locallyDivergentRoomIds === next.locallyDivergentRoomIds
+    )
       return;
-    }
     publish(next);
   }
 
@@ -612,9 +416,7 @@ export function createEpicRecordsReplica(
   });
 
   const projector: EpicProjector = createEpicProjector({
-    getCurrentUserId,
     getChatRecords: () => chatTable.current(),
-    getDocArm,
     getPendingOverlay: () => overlay.overlay(),
     hasHeldWrite: () => overlay.hasHeldWrite(),
     onDeadMutations: (outcomes, state) => overlay.collectDead(outcomes, state),
@@ -823,29 +625,6 @@ export function createEpicRecordsReplica(
 
   // ── Replica lifecycle ─────────────────────────────────────────────────────
 
-  const handleDocUpdate = (updateBytes: Uint8Array, origin: unknown): void => {
-    sources.onRootDocChanged?.(updateBytes.byteLength);
-    if (origin === STREAM_ORIGIN) return;
-    publish({
-      isDirty: true,
-      dirtyWatermarkStateVectorBase64: encodeDocStateVectorBase64(doc),
-      localRootEditRevision: sink.read().localRootEditRevision + 1,
-    });
-    applyLocalUpdate(updateBytes);
-  };
-
-  const handleAwarenessUpdate = (
-    changes: { added: number[]; updated: number[]; removed: number[] },
-    origin: unknown,
-  ): void => {
-    if (origin === "remote") return;
-    const touched = changes.added
-      .concat(changes.updated)
-      .concat(changes.removed);
-    if (touched.length === 0) return;
-    sendAwareness(encodeAwarenessUpdate(awareness, touched));
-  };
-
   function publishLaneCommentThreads(): void {
     const { commentThreads } = laneSlices;
     if (sink.read().commentThreads !== commentThreads) {
@@ -865,8 +644,6 @@ export function createEpicRecordsReplica(
   }
 
   function bindCurrentReplica(): void {
-    doc.on("update", handleDocUpdate);
-    awareness.on("update", handleAwarenessUpdate);
     // Re-point pending attachment reads at the freshly-bound doc so a wait
     // started before a snapshot rebind still observes the live map.
     for (const waiter of attachmentReadWaiters) bindAttachmentWaiter(waiter);
@@ -880,154 +657,21 @@ export function createEpicRecordsReplica(
     replicaDoc: Y.Doc,
     replicaAwareness: Awareness,
   ): void {
-    replicaAwareness.off("update", handleAwarenessUpdate);
-    replicaDoc.off("update", handleDocUpdate);
     replicaAwareness.destroy();
     replicaDoc.destroy();
   }
 
   bindCurrentReplica();
 
-  // ── Local writes ──────────────────────────────────────────────────────────
-
-  function applyLocalUpdate(updateBytes: Uint8Array): void {
-    if (isDisposed()) return;
-    // A doc update has already happened. Retain it locally across a
-    // lane interruption, but never admit a new command on that basis.
-    const localOnly = attachedHead === "lane" && !session.isWritableRole();
-    const role = localOnly ? session.permissionRole() : session.writeGateRole();
-    if (!isWritablePermissionRole(role)) return;
-    // Gate on the renderer↔host transport, NOT the combined visible status.
-    // When the host's cloud link drops the pill shows "reconnecting" but the
-    // LOCAL transport stays open, and edits must keep flowing to the host: it
-    // durably persists them (SQLite pending-update store) while offline and
-    // replays them on restart. Queuing here instead strands them in memory and
-    // loses them on restart - the pending-update-replay regression this guards.
-    if (!localOnly && session.transportStatus() === "open") {
-      send({ kind: "root-update", update: updateBytes });
-      return;
-    }
-    unsynced.push(updateBytes);
-    publish({ unsyncedQueueSize: unsynced.size() });
-  }
-
-  function sendAwareness(awarenessBytes: Uint8Array): void {
-    if (isDisposed()) return;
-    if (session.transportStatus() !== "open") return;
-    send({ kind: "root-awareness", frame: awarenessBytes });
-  }
-
-  function emitCurrentAwareness(): void {
-    if (awareness.getLocalState() === null) return;
-    send({
-      kind: "root-awareness",
-      frame: encodeAwarenessUpdate(awareness, [doc.clientID]),
-    });
-  }
-
-  function flushPendingRootUpdates(): void {
-    if (unsynced.isEmpty()) return;
-    if (!isWritablePermissionRole(session.writeGateRole())) {
-      unsynced.clear();
-      publish({ unsyncedQueueSize: 0 });
-      return;
-    }
-    const pending = unsynced.take();
-    publish({ unsyncedQueueSize: 0 });
-    for (const updateBytes of pending) {
-      send({ kind: "root-update", update: updateBytes });
-    }
-  }
-
   // ── Snapshot ──────────────────────────────────────────────────────────────
 
-  function ingestSnapshot(
-    meta: SnapshotMetaEpic,
-    update: Uint8Array,
-  ): DivergenceState {
-    projector.ingest(() => {
-      // The replica merges either way: a delta and a full snapshot are both
-      // just updates to apply here, and `doc` is never rebuilt on this path. It
-      // is host COVERAGE that has a rebuild-vs-merge decision, and it is the one
-      // that would lose state if a delta reached the rebuild arm.
-      Y.applyUpdate(doc, update, STREAM_ORIGIN);
-      coverage.applyRootSeed(meta, update);
-    });
-    const reconcileUpdate = Y.encodeStateAsUpdate(
-      doc,
-      decodeBase64(meta.hostStateVectorBase64),
-    );
-    const divergence = resolvePublicDirtyState(
-      sink.read().dirtyWatermarkStateVectorBase64,
-      meta.hostStateVectorBase64,
-    );
-    // Only a writable role may push the reconcile delta back. A client the
-    // host could not attribute a role to carries no legitimate offline edits,
-    // and the delta vs `hostStateVectorBase64` can be non-trivial purely
-    // because the host re-encoded its snapshot and state vector at different
-    // instants on an actively-syncing room. Sending it unattributed hits the
-    // host's guarded `applyCollabUpdate`, which refuses the mutate AND evicts
-    // the warm slot - tearing the room down mid-open. Mirror the same gate as
-    // `applyLocalUpdate`.
-    if (
-      isNonTrivialYUpdate(reconcileUpdate) &&
-      isWritablePermissionRole(grantedRole(meta.permissionRole))
-    ) {
-      send({ kind: "root-update", update: reconcileUpdate });
-    }
-    unsynced.clear();
-    return divergence;
-  }
-
-  /**
-   * The ONE place `snapshotLoaded` becomes true, on either arm.
-   *
-   * Both arms land a lead snapshot and both must leave the UI's skeletons; what
-   * differs is only what ELSE each knows at that moment, which is why the
-   * difference is a parameter rather than a second function. Two publish sites
-   * that must agree about the same flag is the drift shape this epic has
-   * already paid for more than once - and it is how the lane arm shipped
-   * without ever setting this at all.
-   *
-   * `snapshotLoaded` is written LAST so the caller's patch cannot displace it:
-   * a caller passing this is landing a snapshot by definition.
-   */
-  function publishSnapshotLoaded(
-    alsoPublish: Partial<EpicRecordsProjection>,
-  ): void {
+  function publishLaneSnapshotLoaded(): void {
+    // An empty snapshot may leave the record slices unchanged, but it still
+    // settles the initial load.
     sink.transact(() => {
       projector.projectFull();
-      publish({ ...alsoPublish, snapshotLoaded: true });
+      publish({ snapshotLoaded: true });
     });
-  }
-
-  function publishSnapshotLanded(
-    meta: SnapshotMetaEpic,
-    divergence: DivergenceState,
-  ): void {
-    publishSnapshotLoaded({
-      snapshotMeta: meta,
-      ...divergence,
-      unsyncedQueueSize: 0,
-    });
-  }
-
-  /**
-   * The lane arm's lead state snapshot.
-   *
-   * Carries no meta and no divergence, and that is a statement rather than a
-   * gap: the lane's workspace context arrives on its own unary, and the
-   * unsynced-queue divergence is a `@1` root-doc concept with no lane
-   * counterpart. What it shares with `@1` is the only thing that gates the UI.
-   *
-   * Fired on the lead snapshot itself rather than off the slices, because
-   * `onStateSlices` publishes only when the populations MOVED - and an epic
-   * with no artifacts has a perfectly good lead snapshot that moves nothing.
-   * Gating the loaded flag on movement would leave exactly the emptiest
-   * sessions behind their skeletons forever.
-   */
-  function publishLaneSnapshotLoaded(): void {
-    publishSnapshotLoaded({});
   }
 
   function applyEarlyMeta(meta: EarlyMetaEpic): void {
@@ -1044,249 +688,12 @@ export function createEpicRecordsReplica(
     });
   }
 
-  // ── Doc mutations ─────────────────────────────────────────────────────────
-
-  function canWriteDoc(): boolean {
-    if (isDisposed()) return false;
-    return isWritablePermissionRole(session.writeGateRole());
-  }
-
-  function renameArtifact(artifactId: string, nextTitle: string): boolean {
-    const trimmed = nextTitle.trim();
-    if (trimmed.length === 0) return false;
-    if (!canWriteDoc()) return false;
-    let mutated = false;
-    doc.transact(() => {
-      const artifact = getArtifactEntry(doc, artifactId);
-      if (artifact !== null) {
-        if (artifact.get("title") === trimmed) return;
-        artifact.set("title", trimmed);
-        artifact.set("updatedAt", environment.clock.now());
-        mutated = true;
-        return;
-      }
-      const chat = getChatEntry(doc, artifactId);
-      if (chat !== null) {
-        if (chat.get("title") === trimmed) return;
-        chat.set("title", trimmed);
-        chat.set("updatedAt", environment.clock.now());
-        mutated = true;
-      }
-    }, LOCAL_ORIGIN);
-    return mutated;
-  }
-
-  function pickParentId(
-    results: ReadonlyArray<{
-      readonly removed: boolean;
-      readonly parentId: string | null;
-    }>,
-  ): string | null {
-    for (const r of results) {
-      if (r.removed) return r.parentId;
-    }
-    return null;
-  }
-
-  function deleteFromMap(
-    map: Y.Map<unknown> | null,
-    id: string,
-  ): { readonly removed: boolean; readonly parentId: string | null } {
-    if (map === null) return { removed: false, parentId: null };
-    const entry = map.get(id);
-    if (!(entry instanceof Y.Map)) return { removed: false, parentId: null };
-    const pid = (entry as Y.Map<unknown>).get("parentId");
-    map.delete(id);
-    return { removed: true, parentId: typeof pid === "string" ? pid : null };
-  }
-
-  // A cancelled entry's tombstone records it as complete: an older host
-  // refuses a tombstone whose status it does not know.
-  function readTicketStatus(entry: Y.Map<unknown>): 0 | 1 | 2 {
-    const value = entry.get("status");
-    if (value === 1) return 1;
-    if (value === 2 || value === 3) return 2;
-    return 0;
-  }
-
-  // Record a `deletedArtifacts` tombstone for an artifact we're about to remove
-  // optimistically. The host's `epic.deleteArtifact` RPC usually runs AFTER this
-  // optimistic delete has already synced in and removed the live entry - taking
-  // its `kind` with it - so without the tombstone the host can no longer drive
-  // cloud-delete sync and the spec/ticket/review row orphans in the cloud DB.
-  // Mirrors the tombstone the host writes in EpicArtifactStorage.delete();
-  // recovered there by id. No-op for ids that aren't artifacts (chats).
-  function writeDeletedArtifactTombstone(
-    artifactsMap: Y.Map<unknown>,
-    artifactId: string,
-  ): void {
-    const entry = artifactsMap.get(artifactId);
-    if (!(entry instanceof Y.Map)) return;
-    const kind = readArtifactKind(entry);
-    if (kind === null) return;
-    // SEEDED rather than skipped when absent: an epic whose doc has never
-    // carried a tombstone has no `deletedArtifacts` container, and returning
-    // here dropped the tombstone for the very first delete in that epic - the
-    // one case the cloud-delete sync above cannot recover from.
-    let deletedArtifactsMap = getDeletedArtifactsMap(doc);
-    if (deletedArtifactsMap === null) {
-      deletedArtifactsMap = new Y.Map<unknown>();
-      getEpicMap(doc).set("deletedArtifacts", deletedArtifactsMap);
-    }
-    // The FULL metadata record, not the four-field summary this used to write:
-    // the version-history UI revives from a tombstone, so anything omitted here
-    // is lost on restore rather than merely absent from the list.
-    const relativePath: unknown = entry.get("relativePath");
-    const base = {
-      id: artifactId,
-      layout:
-        kind === "file" || entry.get("layout") === "file"
-          ? ("file" as const)
-          : ("folder" as const),
-      relativePath,
-      folderName: readMaybeString(entry, "folderName"),
-      title: readMaybeString(entry, "title"),
-      artifactRoomId: readMaybeString(entry, "artifactRoomId"),
-      createdAt: readMaybeNumber(entry, "createdAt"),
-      updatedAt: readMaybeNumber(entry, "updatedAt"),
-      createdManually: readMaybeBoolean(entry, "createdManually"),
-      parentId: readMaybeNullableString(entry, "parentId"),
-    };
-    const rawHead: unknown = entry.get(ARTIFACT_HEAD_FIELD);
-    const rawObject: unknown = entry.get(ARTIFACT_FILE_OBJECT_FIELD);
-    const head: unknown = rawHead instanceof Y.Map ? rawHead.toJSON() : rawHead;
-    const object: unknown =
-      rawObject instanceof Y.Map ? rawObject.toJSON() : rawObject;
-    const artifact = epicArtifactSchema.parse({
-      ...base,
-      kind,
-      head,
-      object,
-      ...(kind === "ticket" || kind === "story"
-        ? {
-            status: readTicketStatus(entry),
-            assignee: readMaybeString(entry, "assignee"),
-          }
-        : {}),
-    });
-    const tombstone = buildDeletedEpicArtifact(
-      artifact,
-      new Date(environment.clock.now()).toISOString(),
-    );
-    deletedArtifactsMap.set(artifactId, createTypedMap(tombstone));
-  }
-
-  function deleteArtifact(artifactId: string): boolean {
-    if (!canWriteDoc()) return false;
-    let mutated = false;
-    doc.transact(() => {
-      const artifactsMap = getArtifactsMap(doc);
-      const chatsMap = getChatsMap(doc);
-      // Capture the tombstone before the removal below takes the entry's `kind`
-      // with it, so the host can still cloud-delete the row.
-      if (artifactsMap !== null) {
-        writeDeletedArtifactTombstone(artifactsMap, artifactId);
-      }
-      const fromArtifacts = deleteFromMap(artifactsMap, artifactId);
-      const fromChats = fromArtifacts.removed
-        ? { removed: false, parentId: null }
-        : deleteFromMap(chatsMap, artifactId);
-      const removed = fromArtifacts.removed || fromChats.removed;
-      if (!removed) return;
-      mutated = true;
-      const targetParentId = pickParentId([fromArtifacts, fromChats]);
-      // Re-parent direct children onto the deleted node's parent so the subtree
-      // doesn't get orphaned.
-      const reparent = (map: Y.Map<unknown>): void => {
-        for (const [, entry] of map.entries()) {
-          if (!(entry instanceof Y.Map)) continue;
-          const child = entry as Y.Map<unknown>;
-          if (child.get("parentId") !== artifactId) continue;
-          child.set("parentId", targetParentId);
-        }
-      };
-      // Artifact descendants must keep their parent links during the optimistic
-      // window. If the host receives this local removal before the
-      // `epic.deleteArtifact` RPC runs, subtree deletion still discovers
-      // descendants by scanning `parentId`.
-      if (!fromArtifacts.removed && artifactsMap !== null) {
-        reparent(artifactsMap);
-      }
-      if (chatsMap !== null) reparent(chatsMap);
-    }, LOCAL_ORIGIN);
-    return mutated;
-  }
-
-  function reparentArtifact(
-    artifactId: string,
-    newParentId: string | null,
-  ): boolean {
-    if (!canWriteDoc()) return false;
-    // VALIDATE AGAINST THE PROJECTION, WRITE TO THE DOC. The two are no longer
-    // the same surface and have not been since chats-off-YJS: a registry-backed
-    // chat has NO doc entry, so the doc evaluator answers
-    // `missing-node` for a row the user is plainly dragging. That is not a
-    // hypothetical - it rejected every drop onto a record-backed parent, and the
-    // rejection THREW, which is how one ordinary drag came to wedge the whole
-    // DnD session (4.3a).
-    //
-    // The projected tree is the union the sidebar renders, so it is the only
-    // surface that can judge a drop for every node the user can grab. Cycle
-    // detection improves for free: the walk now crosses the doc and record arms,
-    // which the doc-only walk could not see.
-    //
-    // Read before the transaction, deliberately. The tree is projector output,
-    // and the projector runs on the doc observer - reading it INSIDE
-    // `doc.transact` would still return the pre-write projection, but only by
-    // accident of when observers fire. Reading it here says what we mean, and
-    // nothing can mutate between these two synchronous statements.
-    const tree = sink.read().tree;
-    const evaluation = evaluateProjectedReparent(tree, artifactId, newParentId);
-    if (!evaluation.ok) {
-      if (evaluation.reason === "same-parent") return false; // no-op
-      throw projectedReparentRejectionError(
-        tree,
-        evaluation.reason,
-        artifactId,
-        newParentId,
-      );
-    }
-    // The projection said yes; now find something to write to. A node with no
-    // doc entry is registry-backed, and its parent pointer lives on the host
-    // record - `epic.reparentChat` owns that move, and the caller routes it
-    // there instead. Returning false rather than throwing is the honest answer:
-    // nothing is wrong, there is simply no local write to make.
-    const target = resolveReparentNode(doc, artifactId);
-    if (target === null) return false;
-    let mutated = false;
-    doc.transact(() => {
-      target.entry.set("parentId", newParentId);
-      target.entry.set("updatedAt", environment.clock.now());
-      mutated = true;
-    }, LOCAL_ORIGIN);
-    return mutated;
-  }
-
-  function setEpicTitle(nextTitle: string): boolean {
-    if (isDisposed()) return false;
-    const trimmed = nextTitle.trim();
-    if (trimmed.length === 0) return false;
-    let mutated = false;
-    doc.transact(() => {
-      const epic = getEpicMap(doc);
-      if (epic.get("title") === trimmed) return;
-      epic.set("title", trimmed);
-      mutated = true;
-    }, LOCAL_ORIGIN);
-    return mutated;
-  }
-
   /**
    * The pool's records lane owns the pre-overlay metadata. Keep its last
    * authoritative rows available to capture a gesture during reconnect.
    */
   function readAdoptionRawState(): EpicWriteAdoptionRawState | null {
-    if (isDisposed() || attachedHead !== "lane") return null;
+    if (isDisposed()) return null;
     if (laneSlices.epicHeader === EMPTY_LANE_STATE_SLICES.epicHeader)
       return null;
     return {
@@ -1754,8 +1161,6 @@ export function createEpicRecordsReplica(
   // ── Assembly ──────────────────────────────────────────────────────────────
 
   const replica: EpicRecordsReplica = {
-    planeId: EPIC_RECORDS_PLANE_ID,
-    dataClass: "records",
     sink,
     overlay,
     captureWriteAdoptionBaseline,
@@ -1770,61 +1175,8 @@ export function createEpicRecordsReplica(
       return awareness;
     },
 
-    apply(event: EpicRootEvent): ReplicaApplyOutcome {
-      if (isDisposed()) return { kind: "ignored", reason: "disposed" };
-      observedAtMs = environment.clock.now();
-      switch (event.kind) {
-        case "root-snapshot": {
-          // The cross-plane sequencing (role adoption, control's snapshot
-          // fields, the lost-role room teardown) belongs to the runtime;
-          // this arm is what the seam's `apply` can honestly do alone.
-          const divergence = ingestSnapshot(event.meta, event.update);
-          publishSnapshotLanded(event.meta, divergence);
-          break;
-        }
-        case "root-update": {
-          Y.applyUpdate(doc, event.update, STREAM_ORIGIN);
-          coverage.applyUpdate(event.update);
-          // Skip the expensive state-vector encode on the steady-stream
-          // clean-to-clean case: with no dirty watermark, the coverage check is
-          // trivially satisfied and `latestHostStateVectorBase64` would only be
-          // consulted after the next local edit, at which point this path
-          // recomputes it.
-          if (sink.read().dirtyWatermarkStateVectorBase64 === null) break;
-          const latestHostStateVectorBase64 = coverage.stateVectorBase64();
-          publish(
-            resolvePublicDirtyState(
-              sink.read().dirtyWatermarkStateVectorBase64,
-              latestHostStateVectorBase64,
-            ),
-          );
-          break;
-        }
-        case "root-awareness":
-          applyAwarenessUpdate(awareness, event.frame, "remote");
-          break;
-      }
-      // The `@1` root lane carries a Yjs state vector, not a lane position.
-      return { kind: "applied", cursor: null };
-    },
-
     project(): void {
       projector.projectFull();
-    },
-
-    watermark: () => null,
-
-    freshness(): ClassFreshness {
-      return deriveClassFreshness({
-        planeId: EPIC_RECORDS_PLANE_ID,
-        dataClass: "records",
-        session,
-        observedAtMs,
-      });
-    },
-
-    reset(_cause: ReplicaResetCause): void {
-      replica.replaceReplica();
     },
 
     dispose(): void {
@@ -1841,72 +1193,35 @@ export function createEpicRecordsReplica(
       publishOccupiedWriteFields();
       projector.detach();
       destroyReplica(doc, awareness);
-      coverage.destroy();
     },
 
-    ingestSnapshot,
-    publishSnapshotLanded,
     publishLaneSnapshotLoaded,
     applyEarlyMeta,
-    applyLocalUpdate,
-    sendAwareness,
-    flushPendingRootUpdates,
-    emitCurrentAwareness,
     refreshDivergence,
-
-    publishDivergence(): void {
-      const state = sink.read();
-      publish(
-        resolvePublicDirtyState(
-          state.dirtyWatermarkStateVectorBase64,
-          state.latestHostStateVectorBase64,
-        ),
-      );
-    },
-
-    clearUnsyncedQueue(): void {
-      unsynced.clear();
-    },
-
-    resetCoverage(): void {
-      coverage.replace(null);
-    },
 
     publishFreshCycle(): void {
       publish({
         snapshotLoaded: false,
         unsyncedQueueSize: 0,
-        ...knownCleanDirtyState(),
+        isDirty: false,
         locallyDivergentRoomIds: [],
       });
     },
 
-    discardUnsyncedEdits(clearRoomState: () => void): void {
-      if (unsynced.isEmpty() && !sink.read().isDirty) return;
-      unsynced.clear();
+    publishDivergence(): void {
+      publish(readBodyDivergence());
+    },
+
+    discardUnsyncedEdits(clearRoomState): void {
+      if (!sink.read().isDirty) return;
       clearRoomState();
-      publish({
-        unsyncedQueueSize: 0,
-        ...resolvePublicDirtyState(
-          null,
-          sink.read().latestHostStateVectorBase64,
-        ),
-      });
+      publish(readBodyDivergence());
     },
 
     clearLocalWritePaths(): void {
       overlay.interruptWriteSend();
       overlay.invalidateDeleteAssociations();
-      unsynced.clear();
-      // Access revoked. A client with no role cannot claim the host holds
-      // anything for it, so coverage goes and divergence is asserted clean
-      // rather than recomputed against a doc nothing will reconcile.
-      coverage.replace(null);
-      publish({
-        unsyncedQueueSize: 0,
-        ...knownCleanDirtyState(),
-        locallyDivergentRoomIds: [],
-      });
+      publish({ isDirty: false, locallyDivergentRoomIds: [] });
     },
 
     replaceReplica(): void {
@@ -1914,6 +1229,7 @@ export function createEpicRecordsReplica(
       const localAwarenessState = awareness.getLocalState();
       const previousDoc = doc;
       const previousAwareness = awareness;
+      const wasAttached = projector.isAttached();
       projector.detach();
       doc = new Y.Doc();
       awareness = new Awareness(doc);
@@ -1922,22 +1238,11 @@ export function createEpicRecordsReplica(
         awareness.setLocalState(localAwarenessState);
       }
       destroyReplica(previousDoc, previousAwareness);
-      sources.onRootDocReplaced?.();
-      if (attachedHead === "lane") {
-        // The lane populations are part of what is being replaced: the arm's
-        // own reset republishes them empty a step later, but this replica must
-        // not depend on that ordering to stop serving the old rows.
-        laneSlices = EMPTY_LANE_STATE_SLICES;
-        attachLaneSources();
-        return;
-      }
-      projector.attach(doc, projectorSink);
+      laneSlices = EMPTY_LANE_STATE_SLICES;
+      if (wasAttached) attachLaneSources();
     },
 
-    readSeedOffer: () => coverage.readSeedOffer(),
-
     attachLaneHead(): void {
-      attachedHead = "lane";
       attachLaneSources();
     },
 
@@ -2059,27 +1364,6 @@ export function createEpicRecordsReplica(
       }
     },
 
-    readArtifactRoomId(artifactId): string | null {
-      const entry = getArtifactEntry(doc, artifactId);
-      if (entry === null) return null;
-      const v = entry.get("artifactRoomId");
-      return typeof v === "string" && v.length > 0 ? v : null;
-    },
-
-    readArtifactTitle(artifactId): string | null {
-      const artifact = getArtifactEntry(doc, artifactId);
-      if (artifact !== null) {
-        const title = artifact.get("title");
-        if (typeof title === "string") return title;
-      }
-      const chat = getChatEntry(doc, artifactId);
-      if (chat !== null) {
-        const title = chat.get("title");
-        if (typeof title === "string") return title;
-      }
-      return null;
-    },
-
     hasAttachmentBytes: (hash) =>
       doc.getMap("attachments").get(hash) instanceof Uint8Array,
 
@@ -2116,10 +1400,6 @@ export function createEpicRecordsReplica(
       });
     },
 
-    renameArtifact,
-    deleteArtifact,
-    reparentArtifact,
-    setEpicTitle,
     beginRenameMutation,
     beginEpicTitleMutation,
     beginReparentMutation,
@@ -2131,20 +1411,6 @@ export function createEpicRecordsReplica(
       publishOccupiedWriteFields();
       projector.detach();
     },
-
-    start(): void {
-      // Wired last so the initial full projection runs after the consumer is
-      // fully constructed - otherwise the publication from `attach` would race
-      // with the persist middleware's hydration write.
-      attachedHead = "doc";
-      laneSlices = EMPTY_LANE_STATE_SLICES;
-      sink.transact(() => {
-        publishLaneCommentThreads();
-        projector.attach(doc, projectorSink);
-      });
-    },
-
-    unsyncedQueueSize: () => unsynced.size(),
   };
 
   return replica;

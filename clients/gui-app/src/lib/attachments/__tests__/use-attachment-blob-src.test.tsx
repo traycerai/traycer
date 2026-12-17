@@ -9,7 +9,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import {
   resetArtifactAttachmentHostSupport,
-  resetEpicImageFetcherArmAbort,
+  resetEpicImageFetcherIdentity,
   useAttachmentBlobSrc,
   useEpicAttachmentBytesPresence,
   type AttachmentBlobSrcState,
@@ -131,7 +131,7 @@ describe("useAttachmentBlobSrc - an image the host is still downloading", () => 
     cleanup();
     useAuthStore.getState().setSignedOut();
     imageBlobCache.clear();
-    resetEpicImageFetcherArmAbort();
+    resetEpicImageFetcherIdentity();
     vi.useRealTimers();
     if (originalCreate === undefined) {
       Reflect.deleteProperty(URL, "createObjectURL");

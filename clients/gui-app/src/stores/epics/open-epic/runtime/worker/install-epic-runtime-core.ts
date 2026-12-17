@@ -14,7 +14,6 @@
  * during the handshake - which for a session constructed before the auth
  * profile hydrates is "nobody is signed in", forever.
  */
-import type { EpicDocRecordArms } from "../../projection-helpers";
 import { createBatchingDelivery } from "../projection-delivery";
 import {
   readWriteCommandIntent,
@@ -34,19 +33,7 @@ import type { EpicRuntimeWorkerHost } from "./epic-runtime-worker-host";
 import type { EpicReplicaRuntime } from "../epic-replica-runtime";
 
 /**
- * The doc arm to use before the first manifest push.
- *
- * The DOC stays on, matching `readEpicDocRecordArms`' own unknown answer: a
- * host whose capabilities are not yet known must not have its records hidden,
- * because the failure of guessing wrong in this direction is an epic that
- * renders empty.
- */
-const DOC_ARM_BEFORE_MANIFEST: EpicDocRecordArms = {
-  chats: true,
-};
-
-/**
- * Builds the four typed stream clients over the worker's proxied client.
+ * Builds the three typed stream clients over the worker's proxied client.
  *
  * Production's builder, named so it can be PASSED rather than assumed - see
  * {@link installEpicRuntimeCore}'s second parameter.
@@ -176,11 +163,6 @@ export function epicRuntimeCorePortSourceOf(
     },
     setArtifactPublishedSeqDemand: (artifactId, need) =>
       runtime.setArtifactPublishedSeqDemand(artifactId, need),
-    renameArtifact: (artifactId, nextTitle) =>
-      runtime.renameArtifact(artifactId, nextTitle),
-    deleteArtifact: (artifactId) => runtime.deleteArtifact(artifactId),
-    reparentArtifact: (artifactId, newParentId) =>
-      runtime.reparentArtifact(artifactId, newParentId),
     beginRenameMutation: (nodeId, nextTitle) =>
       runtime.beginRenameMutation(nodeId, nextTitle),
     beginEpicTitleMutation: (nextTitle) =>
@@ -228,9 +210,6 @@ export function epicRuntimeCorePortSourceOf(
     retryChatMigration: () => runtime.retryChatMigration(),
     retryWriteCommand: (commandId) => runtime.retryWriteCommand(commandId),
     discardWriteCommand: (commandId) => runtime.discardWriteCommand(commandId),
-    encodeRootState: () => runtime.encodeRootState(),
-    applyRootUpdate: (update, asLocalEdit) =>
-      runtime.applyRootUpdate(update, asLocalEdit),
     detachTransport: () => {
       runtime.detachTransport();
     },
@@ -274,7 +253,6 @@ export function installEpicRuntimeCore(
         host.publishProjection(patch);
       }),
       getCurrentUserId: () => host.currentUserId(),
-      getDocArm: () => readDocArm(host.streams.manifest()?.docArm),
       // No auth error route from here. `onAuthError` exists so a MAIN-side
       // surface can re-drive sign-in, and the worker has no such surface; a
       // callback that emitted a log line instead would look like handling.
@@ -356,27 +334,4 @@ export function installEpicRuntimeCore(
    * the same as production reaching across a thread boundary.
    */
   return () => composed;
-}
-
-/**
- * The manifest's doc arm, narrowed.
- *
- * It crosses as `unknown` because the predicate's input is main-thread state
- * and the snapshot's shape belongs to `projection-helpers`. Built as a literal
- * so a field added to {@link EpicDocRecordArms} fails to compile here.
- */
-function readDocArm(value: unknown): EpicDocRecordArms {
-  if (typeof value !== "object" || value === null) {
-    return DOC_ARM_BEFORE_MANIFEST;
-  }
-  return {
-    chats: readArm(value, "chats"),
-  };
-}
-
-function readArm(value: object, key: string): boolean {
-  const read: unknown = Reflect.get(value, key);
-  // Anything that is not an explicit `false` keeps the doc on, for the same
-  // reason the pre-manifest default does.
-  return read !== false;
 }

@@ -1,3 +1,4 @@
+import { useChatRunSettings } from "@/hooks/chats/use-chat-run-settings-query";
 import type { ReactNode } from "react";
 import { QueryClientProvider } from "@tanstack/react-query";
 import { act, cleanup, renderHook, waitFor } from "@testing-library/react";
@@ -160,7 +161,8 @@ function installComputers(deferCatalog: boolean): {
       handlers: {
         "epic.getChatRunSettings": () => {
           sourceReads += 1;
-          return { settings: null };
+          if (!sourceOnline) throw new Error("source is offline");
+          return { settings: STALE_SETTINGS };
         },
       },
     }),
@@ -249,8 +251,23 @@ afterEach(() => {
 
 describe("a clone whose effective computer moves between the fork attempt and the retry", () => {
   it("sends the retry to the computer Clone was pressed for, through the real create mutation, and is not refused before it is sent", async () => {
+    const { created, retryReachedTarget, sourceReads } =
+      installComputers(false);
+    const reader = renderHook(
+      () =>
+        useChatRunSettings({
+          client:
+            mocks.spine.current?.createRequesterForHostId(SOURCE_HOST) ?? null,
+          epicId: EPIC_ID,
+          chatId: CHAT_ID,
+          enabled: true,
+        }),
+      { wrapper: Wrapper },
+    );
+    await waitFor(() =>
+      expect(reader.result.current.data?.settings).toEqual(STALE_SETTINGS),
+    );
     sourceOnline = false;
-    const { created, retryReachedTarget } = installComputers(false);
     const rendered = renderHook(
       () =>
         useChatCloneOnHostSwitch({
@@ -258,7 +275,6 @@ describe("a clone whose effective computer moves between the fork attempt and th
           tabId: "tab-1",
           chatId: CHAT_ID,
           sourceHostId: SOURCE_HOST,
-          documentSettings: STALE_SETTINGS,
           sourceTitle: "",
           sourceOwnerUserId: "user-1",
         }),
@@ -272,6 +288,7 @@ describe("a clone whose effective computer moves between the fork attempt and th
     mocks.effectiveHostId.current = MOVED_TO_HOST;
     rendered.rerender();
     await retryReachedTarget;
+    expect(sourceReads()).toBe(1);
 
     expect(created).toEqual([
       { hostId: TARGET_HOST, forked: true, settings: null },
@@ -293,7 +310,6 @@ describe("a clone whose effective computer moves between the fork attempt and th
           tabId: "tab-1",
           chatId: CHAT_ID,
           sourceHostId: SOURCE_HOST,
-          documentSettings: STALE_SETTINGS,
           sourceTitle: "",
           sourceOwnerUserId: "user-1",
         }),
@@ -316,7 +332,6 @@ describe("a clone whose effective computer moves between the fork attempt and th
           tabId: "tab-1",
           chatId: CHAT_ID,
           sourceHostId: SOURCE_HOST,
-          documentSettings: STALE_SETTINGS,
           sourceTitle: "",
           sourceOwnerUserId: "user-1",
         }),

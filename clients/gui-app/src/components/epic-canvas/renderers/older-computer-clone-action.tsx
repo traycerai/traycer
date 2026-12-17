@@ -36,7 +36,6 @@ export function OlderComputerCloneAction(props: {
     tabId: props.chat.tabId,
     chatId: props.chat.chatId,
     sourceHostId: props.sourceHostId,
-    documentSettings: record?.settings ?? null,
     listedSourceOwnerUserId: sourceOwnerUserId,
     sourceTitle: record?.title ?? "",
     sourceChatKind,
