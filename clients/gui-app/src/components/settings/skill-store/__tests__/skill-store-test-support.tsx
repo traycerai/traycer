@@ -1,3 +1,4 @@
+import type { ReactNode } from "react";
 import { Toaster, toast } from "sonner";
 import {
   cleanup,
@@ -145,8 +146,16 @@ export type HistoryVersion = {
   readonly reason: string;
   readonly at: number;
   readonly shared: boolean;
+  /** It removes the skill; absent from a server that predates the field. */
+  readonly gone?: boolean;
   readonly settled:
-    | { readonly took: "request"; readonly by: Author; readonly reason: string }
+    | {
+        readonly took: "request";
+        /** The waiting change it took, which that change's chat card names; absent from a server that predates the field. */
+        readonly request?: string | null;
+        readonly by: Author;
+        readonly reason: string;
+      }
     | { readonly took: "nothing" }
     | null;
   /** For a change that waited: how the settling that ended its wait decided it. Absent from a server that predates the field. */
@@ -821,6 +830,34 @@ export function mountSkillsPageInApp(
     <harness.Wrapper>
       <RunnerHostProvider runnerHost={harness.runnerHost}>
         <BellReader />
+        <SkillsSettingsPage />
+        <Toaster />
+      </RunnerHostProvider>
+    </harness.Wrapper>,
+  );
+  return { shell, harness };
+}
+
+/**
+ * Mounts the Skills page as {@link mountSkillsPageInApp} does, with `chat`
+ * drawn beside it: what a chat's skill card opens lands on the page.
+ */
+export function mountSkillsPageBesideChat(
+  shell: SkillStoreShell,
+  teamRole: "owner" | "admin" | "editor" | "viewer",
+  chat: ReactNode,
+): MountedSkillsPage {
+  const harness = mountTeamPage(poolSource(teamRole), {
+    "environment.list": () => environmentListFor(teamRole),
+  });
+  signInAsPerson(harness, shell);
+  listEnvironmentsAnswer(harness);
+  attendTheWindow();
+  render(
+    <harness.Wrapper>
+      <RunnerHostProvider runnerHost={harness.runnerHost}>
+        <BellReader />
+        {chat}
         <SkillsSettingsPage />
         <Toaster />
       </RunnerHostProvider>
