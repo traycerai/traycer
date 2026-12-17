@@ -362,7 +362,7 @@ for (const { name, shot, use } of VIEWPORTS) {
       });
     });
 
-    test("with times hidden only a waiting row draws Waiting in its own room, and the bar still shows", async ({
+    test("with times hidden only a waiting row draws the waiting bar in its own room, and the bar still shows", async ({
       page,
     }) => {
       for (const state of STATES) {
@@ -378,9 +378,11 @@ for (const { name, shot, use } of VIEWPORTS) {
           await expect(bubble.getByTestId("courier-bubble-stamp")).toHaveCount(
             1,
           );
-          await expect(bubble.getByTestId("courier-waiting")).toHaveText(
-            "Waiting",
-          );
+          await expect(
+            bubble
+              .getByTestId("courier-waiting")
+              .getByTestId("courier-waiting-bar"),
+          ).toBeVisible();
           await expect(
             bubble.locator("[data-courier-stamp-frame]"),
           ).toHaveCount(1);
