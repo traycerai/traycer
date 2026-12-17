@@ -49,10 +49,15 @@ interface Move {
    * registered for the task and user, with no tile showing it on the handle.
    */
   readonly viewed: boolean;
+  /**
+   * Further views of the body mounted on the computer, in order, after the
+   * rig's own spec tile; that tile closes once they are mounted.
+   */
+  readonly laterViews: readonly string[];
 }
 
 async function movesToPool(name: string, move: Move) {
-  const { poolKind, laneKind, answers, viewed } = move;
+  const { poolKind, laneKind, answers, viewed, laterViews } = move;
   const epicId = `epic-${name}`;
   const lane = new FakeEpicIndexLane({ autoConnect: answers, mode: "sync" });
   lane.upsert([entryOf(`spec-${name}`, { kind: laneKind })]);
@@ -84,9 +89,13 @@ async function movesToPool(name: string, move: Move) {
   const seed = rig.saveSourceSeed(91);
   rig.sameComputerAway();
   if (answers) act(() => lane.session.drop());
-  if (viewed) {
+  if (viewed && laterViews.length === 0) {
     rig.typeWithoutSending(edits.append(0, "held"));
   } else {
+    for (const kind of laterViews) {
+      const stop = source.observeMountedBody?.(rig.artifactId, kind);
+      if (stop !== undefined) onTestFinished(stop);
+    }
     const editor = registerRecordingBodyEditorHandoff(
       source,
       rig.artifactId,
@@ -129,6 +138,7 @@ describe("a body held from a handle that reads the index lane", () => {
       laneKind: "spec",
       answers: true,
       viewed: true,
+      laterViews: [],
     });
 
     const held = moved.registry.heldArtifactBody(
@@ -150,6 +160,7 @@ describe("a body held from a handle that reads the index lane", () => {
         laneKind: "spec",
         answers: true,
         viewed: true,
+        laterViews: [],
       });
 
       await moved.pool.deliverSeed();
@@ -171,6 +182,7 @@ describe("a body held from a handle that reads the index lane", () => {
       laneKind: "ticket",
       answers: true,
       viewed: true,
+      laterViews: [],
     });
 
     const held = moved.registry.heldArtifactBody(
@@ -188,6 +200,7 @@ describe("a body held from a handle that reads the index lane", () => {
         laneKind: "spec",
         answers: false,
         viewed: true,
+        laterViews: [],
       });
 
       const held = moved.registry.heldArtifactBody(
@@ -209,6 +222,7 @@ describe("a body held from a handle that reads the index lane", () => {
           laneKind: "spec",
           answers: false,
           viewed: true,
+          laterViews: [],
         });
 
         await moved.pool.deliverSeed();
@@ -232,6 +246,7 @@ describe("a body held from a handle that reads the index lane", () => {
         laneKind: "spec",
         answers: true,
         viewed: false,
+        laterViews: [],
       });
       const held = moved.registry.heldArtifactBody(
         moved.epicId,
@@ -250,6 +265,7 @@ describe("a body held from a handle that reads the index lane", () => {
         laneKind: "spec",
         answers: false,
         viewed: false,
+        laterViews: [],
       });
 
       const held = moved.registry.heldArtifactBody(
@@ -267,6 +283,59 @@ describe("a body held from a handle that reads the index lane", () => {
           moved.rig.artifactId
         ],
       ).not.toBe("writable");
+    });
+  });
+
+  describe("with no writer granted and several views of the body mounted", () => {
+    it("carries the kind of the latest view still mounted, and is adopted onto a successor serving that kind", async () => {
+      const moved = await movesToPool("source-record-latest-view", {
+        poolKind: "spec",
+        laneKind: "spec",
+        answers: false,
+        viewed: true,
+        laterViews: ["ticket", "spec"],
+      });
+
+      const held = moved.registry.heldArtifactBody(
+        moved.epicId,
+        moved.rig.artifactId,
+      );
+      await moved.pool.deliverSeed();
+      await moved.rig.send();
+      await moved.rig.drive();
+
+      expect(held?.sourceRecord).toEqual({ state: "live", kind: "spec" });
+      expect(moved.pool.writes()).toBe(1);
+    });
+
+    it("leaves the other views' kinds alone when one view's stop is called twice", async () => {
+      const moved = await movesToPool("source-record-double-stop", {
+        poolKind: "spec",
+        laneKind: "spec",
+        answers: false,
+        viewed: true,
+        laterViews: [],
+      });
+      const source = moved.registry.heldArtifactBody(
+        moved.epicId,
+        moved.rig.artifactId,
+      )?.source;
+      if (source === undefined) throw new Error("no body is held");
+      const stopTicket = source.observeMountedBody?.(
+        moved.rig.artifactId,
+        "ticket",
+      );
+      const stopSpec = source.observeMountedBody?.(
+        moved.rig.artifactId,
+        "spec",
+      );
+      const kindShown = () =>
+        source.confirmedArtifactRecord?.(moved.rig.artifactId);
+
+      stopSpec?.();
+      stopSpec?.();
+      expect(kindShown()).toEqual({ state: "live", kind: "ticket" });
+      stopTicket?.();
     });
   });
 });

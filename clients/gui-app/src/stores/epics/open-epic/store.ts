@@ -331,6 +331,11 @@ export interface HeldDisplayedWriter {
   readonly sourceRecord: ArtifactRecord | null;
 }
 
+/** One mounted view of an artifact's body, and the kind it renders it as. */
+interface ShownBodyView {
+  readonly kind: string;
+}
+
 export interface OpenEpicStoreOptions {
   readonly epicId: string;
   /** Read synchronously when projecting a room frame for this displayed handle. */
@@ -3073,8 +3078,12 @@ export function createOpenEpicStore(
   const takeoverWatchOwners = new Map<string, object>();
 
   const viewedBodies = new Map<string, number>();
-  /** The kinds each viewed body is shown as, one per viewer, latest last. */
-  const shownBodyKinds = new Map<string, string[]>();
+  /**
+   * Each viewer of a body and the kind it shows the body as, latest mounted
+   * last. A viewer is removed by its own identity, so closing one view never
+   * changes what a later view of the same body shows.
+   */
+  const shownBodyViews = new Map<string, readonly ShownBodyView[]>();
   const viewedBodyListeners = new Set<() => void>();
   const bodySendingPauses = new Set<object>();
   let bodySendingStopped = false;
@@ -3157,9 +3166,10 @@ export function createOpenEpicStore(
   function observeMountedBody(artifactId: string, kind: string): () => void {
     // A viewed body's writer waits for its record, so the record is held.
     const releaseRecord = holdArtifactRecord(artifactId);
-    shownBodyKinds.set(artifactId, [
-      ...(shownBodyKinds.get(artifactId) ?? []),
-      kind,
+    const view: ShownBodyView = { kind };
+    shownBodyViews.set(artifactId, [
+      ...(shownBodyViews.get(artifactId) ?? []),
+      view,
     ]);
     const viewers = viewedBodies.get(artifactId) ?? 0;
     viewedBodies.set(artifactId, viewers + 1);
@@ -3176,16 +3186,13 @@ export function createOpenEpicStore(
       }
       notifyViewedBodies();
     }
-    let shown = true;
     return () => {
       releaseRecord();
-      if (shown) {
-        shown = false;
-        const kinds = [...(shownBodyKinds.get(artifactId) ?? [])];
-        kinds.splice(kinds.lastIndexOf(kind), 1);
-        if (kinds.length > 0) shownBodyKinds.set(artifactId, kinds);
-        else shownBodyKinds.delete(artifactId);
-      }
+      const views = (shownBodyViews.get(artifactId) ?? []).filter(
+        (shown) => shown !== view,
+      );
+      if (views.length > 0) shownBodyViews.set(artifactId, views);
+      else shownBodyViews.delete(artifactId);
       const count = viewedBodies.get(artifactId) ?? 0;
       if (count > 1) {
         viewedBodies.set(artifactId, count - 1);
@@ -7405,8 +7412,8 @@ export function createOpenEpicStore(
       if (pinned === null) return null;
       const grant = grantedRecords.get(artifactId);
       if (grant?.state === "live") return grant;
-      const shown = shownBodyKinds.get(artifactId)?.at(-1);
-      if (shown !== undefined) return { state: "live", kind: shown };
+      const shown = shownBodyViews.get(artifactId)?.at(-1);
+      if (shown !== undefined) return { state: "live", kind: shown.kind };
       return grant ?? pinned;
     },
     setExternalDisplayedWriterLoss: (artifactId, lost) => {
