@@ -1,21 +1,27 @@
 import { useCallback, useEffect, useRef, useState } from "react";
+import { useQueryClient } from "@tanstack/react-query";
 import { toast } from "sonner";
-import type { ChatRunSettings } from "@traycer/protocol/host/agent/gui/subscribe";
-import { useHostBinding } from "@/lib/host";
+import type { HostClient } from "@traycer-clients/shared/host-client/host-client";
+import type { IHostDirectoryService } from "@traycer-clients/shared/host-client/host-runtime";
+import { useHostBinding, type HostRpcRegistry } from "@/lib/host";
 import { useEffectiveHostId } from "@/hooks/host/use-effective-host-id";
 import { useHostClientForHostId } from "@/hooks/host/use-host-client-for-host-id";
+import { buildDialableHostClient } from "@/hooks/host/use-host-client-for";
+import { readHostMethodSupport } from "@/hooks/host/use-host-supports-method";
 import {
   readPoolComputerUnavailable,
   usePoolComputerUnavailable,
 } from "@/hooks/host/use-pool-computer-unavailable";
 import { useEpicCreateChatForHostClient } from "@/hooks/epic/use-epic-chat-mutations";
 import { useEpicNestedFocusNavigation } from "@/hooks/epic/use-epic-nested-focus-navigation";
+import { useCloudChatViewerId } from "@/hooks/chats/use-cloud-chat-queries";
 import { cloneChatOnHostSwitch } from "@/lib/commands/actions/clone-chat-on-host-switch";
-import type { ClonedChatProfileRecoveryRequired } from "@/lib/commands/actions/resolve-cloned-chat-settings";
-import type { HostClient } from "@traycer-clients/shared/host-client/host-client";
-import type { HostRpcRegistry } from "@/lib/host";
-import { useSystemTabModalActions } from "@/stores/tabs/use-system-tab-modal";
-import { carryViewedHostIntoSettingsScope } from "@/components/settings/host-scope/carry-viewed-host-into-settings";
+import {
+  askSourceComputerForRunSettings,
+  cachedRunSettings,
+  openSessionRunSettings,
+  type CloneSourceChat,
+} from "@/components/epic-canvas/renderers/clone-retry-settings";
 import { findPermissionLabel } from "@/components/home/data/landing-options";
 import { harnessLabel } from "@/components/settings/panels/fallback/fallback-harness-label";
 import {
@@ -26,7 +32,6 @@ import {
   useHostReachability,
 } from "@/hooks/agent/use-host-reachability";
 import { UNKNOWN_HOST_PLACEHOLDER } from "@/lib/host/constants";
-import { redialHostForRetry } from "@/lib/host/session-connectivity";
 import { useChatTitleKind } from "@/lib/bots-in-tasks/use-chat-title-kind";
 import { chatNoun } from "@/lib/display-title";
 
@@ -42,7 +47,13 @@ export interface UseChatCloneOnHostSwitchArgs {
   readonly tabId: string;
   readonly chatId: string;
   readonly sourceHostId: string;
-  readonly sourceSettings: ChatRunSettings | null;
+  /**
+   * Whether to ask the chat's own computer for its run settings at the click,
+   * for a settings-only retry, when no open session of the chat holds them.
+   * Only for a surface offered while that computer answers; anywhere else it
+   * is down or does not hold the chat, and the read only costs the budget.
+   */
+  readonly askSourceComputer: boolean;
   /** The source chat's RAW stored title, or `""` when this banner has no
    *  record to read one from - a dead tile whose record was retracted is
    *  exactly that case. Empty leaves the clone's name to the host's
@@ -51,16 +62,6 @@ export interface UseChatCloneOnHostSwitchArgs {
   readonly sourceTitle: string;
   /** The owner this banner was showing, or `null` when it does not know. */
   readonly sourceOwnerUserId: string | null;
-}
-
-interface CloneProfileRecoveryOffer {
-  readonly resolution: ClonedChatProfileRecoveryRequired;
-  readonly client: HostClient<HostRpcRegistry>;
-  readonly targetHostLabel: string;
-  readonly chooseProfile: (profileId: string | null) => void;
-  readonly retry: () => void;
-  readonly cancel: () => void;
-  readonly openProviderSettings: () => void;
 }
 
 /**
@@ -75,7 +76,6 @@ export interface ChatCloneOnHostSwitch {
   readonly cloning: boolean;
   readonly unavailableOnPool: boolean;
   readonly readUnavailableOnPool: () => boolean;
-  readonly profileRecovery: CloneProfileRecoveryOffer | null;
 }
 
 export function useChatCloneOnHostSwitch(
@@ -84,8 +84,9 @@ export function useChatCloneOnHostSwitch(
   const binding = useHostBinding();
   const noun = chatNoun(useChatTitleKind(args.chatId));
   // Resolved at RENDER, not in the click handler: `cloneChatOnHostSwitch`
-  // awaits settings resolution before it creates, and the app-wide selection
-  // can move inside that window. Reading the target here and binding the
+  // can create twice - the fork attempt, then, after reading settings, the
+  // settings-only retry - and the app-wide selection can move inside that
+  // window. Reading the target here and binding the
   // mutation to THAT host up front means the clone lands where the button was
   // pressed for, or refuses - it can never be re-pointed mid-flight. (A
   // mutation pinned to the app-wide active host instead would reject the
@@ -97,11 +98,10 @@ export function useChatCloneOnHostSwitch(
   const unavailableOnPool = usePoolComputerUnavailable(cloneTargetHostId);
   const createChat = useEpicCreateChatForHostClient(cloneTargetClient);
   const navigateNestedFocus = useEpicNestedFocusNavigation();
-  const { openSettings } = useSystemTabModalActions();
+  const queryClient = useQueryClient();
+  const viewerUserId = useCloudChatViewerId();
   const cancelRef = useRef<(() => void) | null>(null);
   const [cloning, setCloning] = useState(false);
-  const [profileRecovery, setProfileRecovery] =
-    useState<CloneProfileRecoveryOffer | null>(null);
 
   useEffect(() => {
     const cancelHandle = cancelRef;
@@ -135,7 +135,6 @@ export function useChatCloneOnHostSwitch(
       toast("That host can't be reached right now - try again in a moment.");
       return;
     }
-    const targetClient = cloneTargetClient;
     const targetHostId = cloneTargetHostId;
     let targetHostLabel = UNNAMED_HOST_LABEL;
     try {
@@ -147,95 +146,92 @@ export function useChatCloneOnHostSwitch(
       // "the host" when a directory implementation cannot serve its name: the
       // id is true, but it names nothing a person can act on.
     }
-    const runAttempt = (
-      explicitTargetProfileId: {
-        readonly profileId: string | null;
-      } | null,
-    ): void => {
-      if (cancelRef.current !== null) cancelRef.current();
-      setProfileRecovery(null);
-      setCloning(true);
-      cancelRef.current = cloneChatOnHostSwitch({
-        epicId: args.epicId,
-        tabId: args.tabId,
-        sourceChatId: args.chatId,
-        sourceOwnerUserId: args.sourceOwnerUserId,
-        sourceHostId: args.sourceHostId,
-        sourceTitle: args.sourceTitle,
-        targetHostId,
-        directory: binding.directory,
-        sourceSettings: args.sourceSettings,
-        globalClient: binding.hostClient,
-        explicitTargetProfileId,
-        onProfileFallbackToAmbient: () => {
-          toast(
-            "Continuing with the local sign-in. Your profile isn't available on this computer.",
-          );
-        },
-        onPermissionModeUnsupported: (resolution) => {
-          setCloning(false);
-          // Named modes, not a generic failure: the user picked Auto and the
-          // target cannot run it OR its fallback, so the honest message says
-          // which host and what was tried rather than leaving them to guess.
-          //
-          // Named in the PICKER's words, though: the raw enum is a token the
-          // user has never been shown. `harnessLabel` does the same for the
-          // vendor, and falls back to the id for a harness this surface cannot
-          // spell.
-          const attempted = resolution.attemptedModes.map(findPermissionLabel);
-          toast(
-            `${hostLabelAtSentenceStart(targetHostLabel)} can't run this ${noun}'s permission mode - ${attempted.join(" or ")} ${attempted.length === 1 ? "isn't" : "aren't"} available for ${harnessLabel(resolution.harnessId)} there.`,
-          );
-        },
-        onProfileSelectionRequired: (resolution) => {
-          setCloning(false);
-          setProfileRecovery({
-            resolution,
-            client: targetClient,
-            targetHostLabel,
-            chooseProfile: (profileId) => runAttempt({ profileId }),
-            retry: () => {
-              redialHostForRetry(targetHostId);
-              runAttempt(null);
-            },
-            cancel: () => {
-              cancelRef.current?.();
-              cancelRef.current = null;
-              setProfileRecovery(null);
-              setCloning(false);
-            },
-            openProviderSettings: () => {
-              carryViewedHostIntoSettingsScope(targetHostId);
-              openSettings({
-                section: "providers",
-                resetToGeneral: false,
-                tab: null,
-                draft: null,
-                hostId: null,
-              });
-            },
-          });
-        },
-        onHistoryUnavailable: (reason) => {
-          toast(
-            reason === "no-checkpoint"
-              ? `This ${noun} hasn't replied yet, so its history can't be carried - continuing with settings only.`
-              : `This device can't send this ${noun}'s history to that host version - continuing with settings only.`,
-          );
-        },
-        onCloneFailed: () => {
-          setCloning(false);
-        },
-        navigateNestedFocus,
-        createChat: (request, callbacks) => {
-          createChat.mutate(request, {
-            onSuccess: callbacks.onSuccess,
-            onError: callbacks.onError,
-          });
-        },
-      });
+    if (cancelRef.current !== null) cancelRef.current();
+    setCloning(true);
+    const source: CloneSourceChat = {
+      epicId: args.epicId,
+      chatId: args.chatId,
+      sourceHostId: args.sourceHostId,
     };
-    runAttempt(null);
+    // Asked NOW, beside the fork attempt rather than after it, so a retry
+    // finds the answer already in or at most the rest of the budget away.
+    const sourceRead = new AbortController();
+    const sourceClient =
+      args.askSourceComputer &&
+      openSessionRunSettings(source) === null &&
+      readHostMethodSupport(args.sourceHostId, "epic.getChatRunSettings") ===
+        true
+        ? dialableClientOrNull(
+            binding.directory,
+            binding.hostClient,
+            args.sourceHostId,
+          )
+        : null;
+    const sourceAnswer =
+      sourceClient === null
+        ? Promise.resolve(null)
+        : askSourceComputerForRunSettings(
+            sourceClient,
+            source,
+            sourceRead.signal,
+          );
+    const cancelClone = cloneChatOnHostSwitch({
+      epicId: args.epicId,
+      tabId: args.tabId,
+      sourceChatId: args.chatId,
+      sourceOwnerUserId: args.sourceOwnerUserId,
+      sourceHostId: args.sourceHostId,
+      sourceTitle: args.sourceTitle,
+      targetHostId,
+      directory: binding.directory,
+      // The open session first: it is the tuple the chat runs on now. Then
+      // the computer's own answer, then whatever this window last heard.
+      readRetrySettings: async () =>
+        openSessionRunSettings(source) ??
+        (await sourceAnswer) ??
+        cachedRunSettings(queryClient, source, viewerUserId),
+      globalClient: binding.hostClient,
+      onProfileFallbackToAmbient: () => {
+        toast(
+          "Continuing with the local sign-in. Your profile isn't available on this computer.",
+        );
+      },
+      onPermissionModeUnsupported: (resolution) => {
+        setCloning(false);
+        // Named modes, not a generic failure: the honest message says which
+        // host and what was tried rather than leaving them to guess.
+        //
+        // Named in the PICKER's words, though: the raw enum is a token the
+        // user has never been shown. `harnessLabel` does the same for the
+        // vendor, and falls back to the id for a harness this surface cannot
+        // spell.
+        const attempted = resolution.attemptedModes.map(findPermissionLabel);
+        toast(
+          `${hostLabelAtSentenceStart(targetHostLabel)} can't run this ${noun}'s permission mode - ${attempted.join(" or ")} ${attempted.length === 1 ? "isn't" : "aren't"} available for ${harnessLabel(resolution.harnessId)} there.`,
+        );
+      },
+      onHistoryUnavailable: (reason) => {
+        toast(
+          reason === "no-checkpoint"
+            ? `This ${noun} hasn't replied yet, so its history can't be carried - continuing with settings only.`
+            : `This device can't send this ${noun}'s history to that host version - continuing with settings only.`,
+        );
+      },
+      onCloneFailed: () => {
+        setCloning(false);
+      },
+      navigateNestedFocus,
+      createChat: (request, callbacks) => {
+        createChat.mutate(request, {
+          onSuccess: callbacks.onSuccess,
+          onError: callbacks.onError,
+        });
+      },
+    });
+    cancelRef.current = () => {
+      sourceRead.abort();
+      cancelClone();
+    };
   }, [
     binding,
     noun,
@@ -243,7 +239,8 @@ export function useChatCloneOnHostSwitch(
     cloneTargetHostId,
     createChat,
     navigateNestedFocus,
-    openSettings,
+    queryClient,
+    viewerUserId,
     args.epicId,
     args.tabId,
     args.chatId,
@@ -252,7 +249,7 @@ export function useChatCloneOnHostSwitch(
     // sends the `null` this closed over on the first pass.
     args.sourceOwnerUserId,
     args.sourceHostId,
-    args.sourceSettings,
+    args.askSourceComputer,
     args.sourceTitle,
   ]);
 
@@ -261,7 +258,6 @@ export function useChatCloneOnHostSwitch(
     cloning,
     unavailableOnPool,
     readUnavailableOnPool: () => readPoolComputerUnavailable(cloneTargetHostId),
-    profileRecovery,
   };
 }
 
@@ -276,4 +272,19 @@ export function useChatCloneTargetLabel(): string | null {
     targetHostId ?? UNKNOWN_HOST_PLACEHOLDER,
   );
   return targetHostId === null ? null : resolvedHostLabel(reachability);
+}
+
+/** A throwaway client for `hostId`, or `null` when the directory cannot
+ *  address it. */
+function dialableClientOrNull(
+  directory: IHostDirectoryService,
+  globalClient: HostClient<HostRpcRegistry>,
+  hostId: string,
+): HostClient<HostRpcRegistry> | null {
+  try {
+    const entry = directory.findById(hostId);
+    return entry === null ? null : buildDialableHostClient(globalClient, entry);
+  } catch {
+    return null;
+  }
 }

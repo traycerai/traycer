@@ -1,5 +1,4 @@
 import type { ReactNode } from "react";
-import { CloneProfileRecovery } from "@/components/epic-canvas/renderers/clone-profile-recovery";
 import { useChatCloneOnHostSwitch } from "@/components/epic-canvas/renderers/use-chat-clone-on-host-switch";
 import { Button } from "@/components/ui/button";
 import { useChatById } from "@/lib/epic-selectors";
@@ -28,36 +27,25 @@ export function OlderComputerCloneAction(props: {
     tabId: props.chat.tabId,
     chatId: props.chat.chatId,
     sourceHostId: props.sourceHostId,
-    sourceSettings: record?.settings ?? null,
+    // Offered while that computer answers, so it can still say what the chat
+    // runs on when this window's open session has not heard.
+    askSourceComputer: true,
     sourceTitle: record?.title ?? "",
     sourceOwnerUserId: record?.userId ?? null,
   });
   if ((record?.chatKind ?? null) !== null) return null;
   return (
-    <>
-      <Button
-        type="button"
-        variant="outline"
-        size="xs"
-        disabled={offer.cloning || offer.unavailableOnPool}
-        onClick={() => {
-          if (!offer.readUnavailableOnPool()) offer.clone();
-        }}
-        data-testid="chat-older-computer-clone"
-      >
-        Clone
-      </Button>
-      {offer.profileRecovery === null ? null : (
-        <CloneProfileRecovery
-          client={offer.profileRecovery.client}
-          resolution={offer.profileRecovery.resolution}
-          targetHostLabel={offer.profileRecovery.targetHostLabel}
-          onChooseProfile={offer.profileRecovery.chooseProfile}
-          onRetry={offer.profileRecovery.retry}
-          onCancel={offer.profileRecovery.cancel}
-          onOpenProviderSettings={offer.profileRecovery.openProviderSettings}
-        />
-      )}
-    </>
+    <Button
+      type="button"
+      variant="outline"
+      size="xs"
+      disabled={offer.cloning || offer.unavailableOnPool}
+      onClick={() => {
+        if (!offer.readUnavailableOnPool()) offer.clone();
+      }}
+      data-testid="chat-older-computer-clone"
+    >
+      Clone
+    </Button>
   );
 }

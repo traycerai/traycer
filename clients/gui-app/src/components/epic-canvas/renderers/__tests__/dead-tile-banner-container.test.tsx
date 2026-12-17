@@ -12,6 +12,10 @@ import {
 import { act, cleanup, render, screen, waitFor } from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import * as Y from "yjs";
+import type { ChatRunSettings } from "@traycer/protocol/host/agent/gui/subscribe";
+import { HostRpcError } from "@traycer-clients/shared/host-transport/host-messenger";
+import { chatListRow } from "@/lib/registries/test-support/record-list-rows";
+import type { CloneChatOnHostSwitchArgs } from "@/lib/commands/actions/clone-chat-on-host-switch";
 import type { SandboxSummary } from "@traycer/protocol/host/sandbox-control";
 import type { HostDirectoryEntry } from "@traycer-clients/shared/host-client/host-directory";
 import { TestRouterProvider } from "@/__tests__/with-test-router";
@@ -136,7 +140,7 @@ const cloneTargetState = vi.hoisted(() => ({
     getActiveHostId: () => string;
   } | null,
   hasBinding: false,
-  cloneAttempt: vi.fn(),
+  cloneAttempt: vi.fn<(args: CloneChatOnHostSwitchArgs) => void>(),
   continueRequest: vi.fn<(method: string, params: unknown) => void>(),
   continueResponse: {
     kind: "accepted",
@@ -265,8 +269,8 @@ vi.mock("@/hooks/host/use-host-directory-list-query", () => {
 });
 
 vi.mock("@/lib/commands/actions/clone-chat-on-host-switch", () => ({
-  cloneChatOnHostSwitch: (...args: unknown[]) => {
-    cloneTargetState.cloneAttempt(...args);
+  cloneChatOnHostSwitch: (args: CloneChatOnHostSwitchArgs) => {
+    cloneTargetState.cloneAttempt(args);
     return () => undefined;
   },
 }));
@@ -360,7 +364,10 @@ const COLLABORATOR_USER_ID = "collaborator-user";
 
 /** A doc chat record carrying `userId` - the local tier the container's
  *  owner lookup consults before any cloud row. */
-function seedChatOwnedBy(ownerUserId: string): (doc: Y.Doc) => void {
+function seedChatOwnedBy(
+  ownerUserId: string,
+  docSettings: ChatRunSettings | null,
+): (doc: Y.Doc) => void {
   return (doc) => {
     const epic = doc.getMap("epic");
     const chats = new Y.Map<unknown>();
@@ -372,6 +379,9 @@ function seedChatOwnedBy(ownerUserId: string): (doc: Y.Doc) => void {
     chat.set("updatedAt", 0);
     chat.set("userId", ownerUserId);
     chat.set("messages", new Y.Array<unknown>());
+    // A pre-pivot document entry: the host persisted settings as a nested map.
+    if (docSettings !== null)
+      chat.set("settings", new Y.Map(Object.entries(docSettings)));
     chats.set(CHAT_ID, chat);
     epic.set("title", "Ownership epic");
     epic.set("artifacts", new Y.Map<unknown>());
@@ -439,6 +449,7 @@ function renderContainer(input: {
   readonly showsPublishedCopy: boolean;
   readonly reason: ChatDeadTileBannerReason;
   readonly session?: OpenedStoreForTest;
+  readonly docSettings?: ChatRunSettings;
 }) {
   if (!hasActiveTestSelectionAuthority()) {
     mountTestSelectionAuthority({
@@ -462,7 +473,10 @@ function renderContainer(input: {
       );
     } else {
       activeHarness = createEpicSessionTestHarness(epicId);
-      activeHarness.install(seedChatOwnedBy(input.ownerUserId), "editor");
+      activeHarness.install(
+        seedChatOwnedBy(input.ownerUserId, input.docSettings ?? null),
+        "editor",
+      );
     }
   }
   const queryClient = new QueryClient({
@@ -1254,4 +1268,136 @@ describe("ChatDeadTileBannerContainer - answered-host reasons", () => {
       expect(screen.getByRole("button", { name: "Clone" })).toBeTruthy();
     },
   );
+});
+
+describe("ChatDeadTileBannerContainer - the clone's run settings", () => {
+  const DOC_SETTINGS: ChatRunSettings = {
+    ultracode: false,
+    harnessId: "codex",
+    model: "gpt-doc",
+    permissionMode: "full_access",
+    reasoningEffort: null,
+    serviceTier: null,
+    agentMode: "regular",
+    profileId: null,
+  };
+
+  function forkRefusal(): HostRpcError {
+    return new HostRpcError({
+      code: "E_FORK_CHECKPOINT_UNAVAILABLE",
+      message: "no assistant checkpoint yet",
+      requestId: "req-dead-tile",
+      method: "epic.createChat",
+      fatalDetails: null,
+    });
+  }
+
+  /** Press Clone, then replay the args the tile handed the clone flow through
+   *  the REAL `cloneChatOnHostSwitch`, against a target that refuses the
+   *  history fork. Resolves with every request that flow sent. */
+  async function cloneAndReplay(docSettings: ChatRunSettings | null) {
+    mountTestSelectionAuthority({
+      hosts: [WINDOW_COMPUTER],
+      readyComputers: [WINDOW_COMPUTER.hostId],
+    });
+    cloneTargetState.client = MOCK_HOST_CLIENT;
+    cloneTargetState.hasBinding = true;
+    const user = userEvent.setup();
+    const epicId = `epic-banner-container-${++epicSeq}`;
+    renderContainer({
+      epicId,
+      ownerUserId: VIEWER_USER_ID,
+      providedOwnerUserId: undefined,
+      showsPublishedCopy: false,
+      reason: "chat-not-visible",
+      ...(docSettings === null ? {} : { docSettings }),
+    });
+    await settleEpicSession();
+    const handle = __getOpenEpicRegistryForTests().get(epicId);
+    if (handle === null) throw new Error("expected live epic handle");
+    if (docSettings === null) {
+      // A registry row a host can send (revision >= 1), listing the chat's
+      // harness. With a pre-pivot document entry seeded, the entry itself is
+      // the chat's only row.
+      act(() => {
+        handle.store.getState().applyChatRecords(
+          [
+            {
+              ...chatListRow(CHAT_ID, "Owned chat", 1),
+              ownerUserId: VIEWER_USER_ID,
+              originHostId: "owner-host-1",
+            },
+          ],
+          null,
+        );
+      });
+    }
+
+    await user.click(await screen.findByRole("button", { name: "Clone" }));
+    expect(cloneTargetState.cloneAttempt).toHaveBeenCalledTimes(1);
+    const args = cloneTargetState.cloneAttempt.mock.calls[0][0];
+    const actual = await vi.importActual<
+      typeof import("@/lib/commands/actions/clone-chat-on-host-switch")
+    >("@/lib/commands/actions/clone-chat-on-host-switch");
+    const requests: Array<{
+      readonly forkSource: unknown;
+      readonly settings: ChatRunSettings | null;
+    }> = [];
+    let resolveRetry: () => void = () => undefined;
+    const retried = new Promise<void>((resolve) => {
+      resolveRetry = resolve;
+    });
+    actual.cloneChatOnHostSwitch({
+      ...args,
+      createChat: (request, callbacks) => {
+        requests.push({
+          forkSource: request.forkSource ?? null,
+          settings: request.settings ?? null,
+        });
+        if (request.forkSource !== null && request.forkSource !== undefined) {
+          callbacks.onError(forkRefusal());
+          return;
+        }
+        resolveRetry();
+      },
+    });
+    await retried;
+    return { requests, handle };
+  }
+
+  it("sends the latest-checkpoint fork with no settings, and the retry names none either, though the listed chat names a harness", async () => {
+    const { requests, handle } = await cloneAndReplay(null);
+
+    expect(handle.store.getState().chats.byId[CHAT_ID].settings).toBeNull();
+    expect(requests).toEqual([
+      {
+        forkSource: {
+          boundary: "latest",
+          sourceChatId: CHAT_ID,
+          sourceOwnerUserId: VIEWER_USER_ID,
+        },
+        settings: null,
+      },
+      { forkSource: null, settings: null },
+    ]);
+  });
+
+  it("never asks the chat's computer for its settings: it is offered when that computer cannot answer", async () => {
+    await cloneAndReplay(null);
+
+    expect(
+      cloneTargetState.continueRequest.mock.calls.map(([method]) => method),
+    ).not.toContain("epic.getChatRunSettings");
+  });
+
+  it("no longer sends the tuple a pre-pivot document entry still holds", async () => {
+    const { requests, handle } = await cloneAndReplay(DOC_SETTINGS);
+
+    // The entry is still read into the projection...
+    expect(handle.store.getState().chats.byId[CHAT_ID].settings).toEqual(
+      DOC_SETTINGS,
+    );
+    // ...and nothing carries it to the target.
+    expect(requests.map((request) => request.settings)).toEqual([null, null]);
+  });
 });
