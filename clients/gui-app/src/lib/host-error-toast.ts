@@ -43,6 +43,7 @@ import { HOST_UNKNOWN_OUTCOME_NOTICE } from "@/lib/host/host-write-outcome";
 export { HOST_UNKNOWN_OUTCOME_NOTICE } from "@/lib/host/host-write-outcome";
 export { toastHostUnknownOutcome } from "@/lib/host/host-write-notice";
 import { REMOVED_PROFILE_PIN_TEXT } from "@/components/providers/profile-sync-copy";
+import { TASK_UPDATING_MESSAGE } from "@/lib/chats/task-updating-copy";
 import {
   ConfigurationNotReadError,
   SettingsSaveSignInEndedError,
@@ -874,6 +875,8 @@ function hostErrorToastMessage(error: HostRpcError, fallback: string) {
   }
   // The computer's text carries the profile id; the pin's words replace it.
   if (error.code === "removed-by-person") return REMOVED_PROFILE_PIN_TEXT;
+  // A create refused while the task's chat file is still in its old format.
+  if (error.code === "TASK_UPDATING") return TASK_UPDATING_MESSAGE;
   // The host refused an account its environment holds, in its own words.
   if (error.code === "environment-managed") return error.message;
   // A save whose computer left the environment its page read: nothing was saved.

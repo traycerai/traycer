@@ -214,7 +214,7 @@ async function bootApp(): Promise<App> {
             outcome: "done",
             reason: null,
             kindlessAreUpdating: false,
-            exemptChatIds: [],
+            chatCreateReadiness: "ready",
             uncheckedChatIds: [
               { ownerUserId: OWNER_ID, chatId: BOT_ID, reason: "no-evidence" },
             ],

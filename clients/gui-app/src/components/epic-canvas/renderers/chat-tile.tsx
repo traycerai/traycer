@@ -3923,8 +3923,7 @@ function useChatTileSessionViewModel(
   const qualifiedKind = useChatTitleKindForProjection(qualifiedRecord);
   const chatKind = sourceOwnerUserId === null ? unqualifiedKind : qualifiedKind;
   // A chat whose STATED kind is agent takes no person's message, from anyone
-  // (its record's kind, or the kind its exempt entry names, never its position
-  // under a bot). It switches in place when the record is labelled. A chat of
+  // and switches in place when the record is labelled. A chat of
   // the same id on another host is not this chat.
   const laneHostId = useEpicSessionHostId();
   // What the chat's own host says of a person's write, on its stream: it wins

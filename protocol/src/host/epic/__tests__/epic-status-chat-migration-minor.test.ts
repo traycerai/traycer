@@ -26,7 +26,7 @@ const RESULT = {
   outcome: "could-not-finish",
   reason: "label-write-failed",
   kindlessAreUpdating: false,
-  exemptChatIds: [],
+  chatCreateReadiness: "ready",
   uncheckedChatIds: [
     { ownerUserId: "user-1", chatId: "chat-1", reason: "no-evidence" },
   ],
@@ -82,9 +82,7 @@ describe("epic.status.subscribe@1.3", () => {
         runId: 3,
         outcome: "updating",
         kindlessAreUpdating: true,
-        exemptChatIds: [
-          { ownerUserId: "user-1", chatId: "chat-3", kind: "agent" },
-        ],
+        chatCreateReadiness: "file-converting",
       },
     ],
   ])("parses %s", (_label, frame) => {
@@ -138,66 +136,48 @@ describe("epic.status.subscribe@1.3", () => {
     ).toBe(false);
   });
 
-  describe("an exempt chat's kind", () => {
-    const parsedExempt = (entry: object) =>
-      epicStatusSubscribeServerFrameSchemaV13.parse({
-        ...RESULT,
-        exemptChatIds: [entry],
-      });
-
-    it.each(["agent", "bot"] as const)("keeps the stated kind %s", (kind) => {
+  it.each(["ready", "file-converting", "unknown"] as const)(
+    "keeps the stated chatCreateReadiness %s",
+    (chatCreateReadiness) => {
       expect(
-        parsedExempt({ ownerUserId: "user-1", chatId: "chat-3", kind }),
-      ).toHaveProperty("exemptChatIds", [
-        { ownerUserId: "user-1", chatId: "chat-3", kind },
-      ]);
-    });
-
-    it("reads an entry with no kind, or a null one, as not stated", () => {
-      const entry = { ownerUserId: "user-1", chatId: "chat-3" };
-      for (const sent of [entry, { ...entry, kind: null }]) {
-        const parsed = parsedExempt(sent);
-        expect(parsed.kind).toBe("chatMigrationResult");
-        if (parsed.kind !== "chatMigrationResult") continue;
-        expect(parsed.exemptChatIds).toHaveLength(1);
-        expect(parsed.exemptChatIds[0]).toMatchObject(entry);
-        expect(parsed.exemptChatIds[0].kind ?? null).toBeNull();
-      }
-    });
-
-    it("refuses a kind off the list", () => {
-      expect(
-        epicStatusSubscribeServerFrameSchemaV13.safeParse({
+        epicStatusSubscribeServerFrameSchemaV13.parse({
           ...RESULT,
-          exemptChatIds: [
-            { ownerUserId: "user-1", chatId: "chat-3", kind: "person" },
-          ],
-        }).success,
-      ).toBe(false);
-    });
+          chatCreateReadiness,
+        }),
+      ).toHaveProperty("chatCreateReadiness", chatCreateReadiness);
+    },
+  );
 
-    it("states no kind on the other two lists, whose entries stay plain except the unchecked reason", () => {
-      const parsed = epicStatusSubscribeServerFrameSchemaV13.parse({
-        ...RESULT,
-        uncheckedChatIds: [
-          {
-            ownerUserId: "user-1",
-            chatId: "chat-1",
-            kind: "agent",
-            reason: "team",
-          },
-        ],
-        setAsideChatIds: [
-          { ownerUserId: "user-1", chatId: "chat-2", kind: "bot" },
-        ],
-      });
-      expect(parsed).toHaveProperty("uncheckedChatIds", [
-        { ownerUserId: "user-1", chatId: "chat-1", reason: "team" },
-      ]);
-      expect(parsed).toHaveProperty("setAsideChatIds", [
-        { ownerUserId: "user-1", chatId: "chat-2" },
-      ]);
+  it("states no kind on the two lists, whose entries stay plain except the unchecked reason", () => {
+    const parsed = epicStatusSubscribeServerFrameSchemaV13.parse({
+      ...RESULT,
+      uncheckedChatIds: [
+        {
+          ownerUserId: "user-1",
+          chatId: "chat-1",
+          kind: "agent",
+          reason: "team",
+        },
+      ],
+      setAsideChatIds: [
+        { ownerUserId: "user-1", chatId: "chat-2", kind: "bot" },
+      ],
     });
+    expect(parsed).toHaveProperty("uncheckedChatIds", [
+      { ownerUserId: "user-1", chatId: "chat-1", reason: "team" },
+    ]);
+    expect(parsed).toHaveProperty("setAsideChatIds", [
+      { ownerUserId: "user-1", chatId: "chat-2" },
+    ]);
+  });
+
+  it("refuses a result that states no chatCreateReadiness, or one off the list", () => {
+    const { chatCreateReadiness: _readiness, ...without } = RESULT;
+    for (const frame of [without, { ...RESULT, chatCreateReadiness: "held" }]) {
+      expect(
+        epicStatusSubscribeServerFrameSchemaV13.safeParse(frame).success,
+      ).toBe(false);
+    }
   });
 
   it("reads a snapshot with no generation as a host with no migration state", () => {

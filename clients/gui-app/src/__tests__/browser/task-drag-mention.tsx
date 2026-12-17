@@ -449,7 +449,7 @@ function setThreadSetAside(setAside: boolean): void {
             outcome: "done",
             reason: null,
             kindlessAreUpdating: false,
-            exemptChatIds: [],
+            chatCreateReadiness: "ready",
             uncheckedChatIds: [],
             setAsideChatIds: [
               { ownerUserId: OWNER_ID, chatId: "task-drag-thread" },
