@@ -27,6 +27,7 @@ import type { StagedSandboxRunDeps } from "@/lib/sandboxes/staged-sandbox-run";
 import type { StagedSandboxTarget } from "@/stores/composer/staged-sandbox-store";
 import { sandboxSummaryFixture } from "@/hooks/sandboxes/__tests__/sandbox-fixtures";
 import { createFakeRunnerHost } from "../../../../__tests__/create-fake-runner-host";
+import { environmentStatusResponseSchemaV11 } from "@traycer/protocol/host/environment-schemas";
 
 export const NEW_HOST_ID = "host-new";
 /** The window's composer key the run reads at its handoff. */
@@ -43,6 +44,20 @@ export const SHAPE = {
   destroyAfterRestingMinutes: 4_320,
 } as const;
 
+export const LEGACY_READY_SETTINGS = environmentStatusResponseSchemaV11.parse({
+  principal: { kind: "personal" },
+  reachability: "connected",
+  bindingGeneration: 1,
+  desiredRevision: 1,
+  receivedRevision: 1,
+  appliedRevision: 1,
+  receiptAgeMs: 0,
+  remoteAccess: "on",
+  pendingUploads: [],
+  setup: { stage: "done", state: "done" },
+  items: [],
+});
+
 export const PERSONAL_NEW: StagedSandboxTarget = {
   kind: "new",
   configuration: { kind: "personal" },
@@ -55,6 +70,9 @@ export function row(overrides: Partial<SandboxSummary>): SandboxSummary {
   return sandboxSummaryFixture({
     id: SANDBOX_ID,
     hostId: NEW_HOST_ID,
+    ...(overrides.guestConfigured === true && overrides.phase === undefined
+      ? { phase: "ready" }
+      : {}),
     ...overrides,
   });
 }
@@ -99,7 +117,9 @@ export function scriptFor(overrides: Partial<Script>): Script {
   return {
     createSandbox: () => created,
     teamEnvironment: { kind: "ok", environmentId: "env-acme" },
-    lists: [listOf(row({ state: "awake", guestConfigured: true }))],
+    lists: [
+      listOf(row({ state: "awake", guestConfigured: true, phase: "ready" })),
+    ],
     entries: [DIALABLE],
     verbs: [{ kind: "ok", settled: true, state: "stopped" }],
     ...overrides,
@@ -237,8 +257,7 @@ export function harness(
     }),
     userId: null,
     wake,
-    // An older host has no environment.status: the baseline fixtures keep their old reading.
-    readSettings: () => Promise.resolve("unsupported"),
+    readSettings: () => Promise.resolve(LEGACY_READY_SETTINGS),
     windowSurfaceKey: () => WINDOW_SURFACE_KEY,
     now: () => clock.now,
     sleep: (ms) => {

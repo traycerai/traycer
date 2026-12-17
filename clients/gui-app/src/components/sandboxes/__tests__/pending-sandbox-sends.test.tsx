@@ -1250,6 +1250,8 @@ describe("a send waiting for the requested agent on its sandbox", () => {
       id: SANDBOX_ID,
       hostId: SANDBOX_HOST,
       state: "awake",
+      guestConfigured: true,
+      phase: "ready",
     });
     mocks.listSandboxes.mockResolvedValue(listAnswers([awake]));
     answerSandboxRows([{ ...awake, state: "suspended" }], Date.now() + 120_000);
@@ -1405,9 +1407,9 @@ describe("a send waiting for the requested agent on its sandbox", () => {
       hostId: SANDBOX_HOST,
       state: "awake",
       guestConfigured: true,
+      phase: "ready",
     });
-    mocks.listReadAt = Date.now() + 60_000;
-    mocks.sandboxes = [ready];
+    answerSandboxRows([ready], Date.now() + 60_000);
     mocks.listSandboxes.mockResolvedValue(listAnswers([ready]));
     mount();
 
@@ -1610,6 +1612,7 @@ describe("a send that survives a reload", () => {
           hostId: SANDBOX_HOST,
           state: "awake",
           guestConfigured: true,
+          phase: "ready",
         }),
       ]),
     );
@@ -1679,6 +1682,7 @@ describe("a send that survives a reload", () => {
           hostId: SANDBOX_HOST,
           state: "awake",
           guestConfigured: true,
+          phase: "ready",
         }),
       ]),
     );
@@ -2217,6 +2221,8 @@ describe("a send at its handoff whose sandbox is gone", () => {
         id: SANDBOX_ID,
         hostId: SANDBOX_HOST,
         state: "awake",
+        guestConfigured: true,
+        phase: "ready",
       }),
     ];
     mount();
@@ -2407,6 +2413,8 @@ describe("a send whose task may not exist yet", () => {
         id: SANDBOX_ID,
         hostId: SANDBOX_HOST,
         state: "awake",
+        guestConfigured: true,
+        phase: "ready",
       });
       mocks.listSandboxes.mockResolvedValue(listAnswers([row]));
       mocks.listReadSentAt = fresh + 2;
@@ -2755,6 +2763,8 @@ describe("a send whose sandbox rests while it waits for the agent", () => {
       id: SANDBOX_ID,
       hostId: SANDBOX_HOST,
       state,
+      guestConfigured: state === "awake" ? true : null,
+      phase: state === "awake" ? "ready" : null,
       environmentId: PERSONAL_ENVIRONMENT_ID,
     });
   }
@@ -2987,8 +2997,7 @@ describe("a send whose sandbox rests while it waits for the agent", () => {
 
   it("does not wake a sandbox that is awake", async () => {
     seed({ ...SEEDED, phase: "handoff", created: true });
-    mocks.listReadAt = FRESH;
-    mocks.sandboxes = [rowIn("awake")];
+    answerSandboxRows([rowIn("awake")], FRESH);
     answerHost(SANDBOX_HOST, CODEX_DOWNLOADING);
     mount();
     await act(async () => {
@@ -3046,6 +3055,8 @@ describe("a message for an existing chat whose sandbox rests", () => {
       id: SANDBOX_ID,
       hostId: SANDBOX_HOST,
       state,
+      guestConfigured: state === "awake" ? true : null,
+      phase: state === "awake" ? "ready" : null,
       environmentId: PERSONAL_ENVIRONMENT_ID,
     });
   }
@@ -3242,8 +3253,7 @@ describe("a message for an existing chat whose sandbox rests", () => {
         created: true,
       });
       mocks.wake.mockResolvedValue({ kind: "awake" });
-      mocks.listReadAt = FRESH;
-      mocks.sandboxes = [rowIn("awake")];
+      answerSandboxRows([rowIn("awake")], FRESH);
       mocks.listSandboxes.mockResolvedValue(listAnswers([rowIn("awake")]));
       answerHost(SANDBOX_HOST, answers);
     }
@@ -3571,8 +3581,7 @@ describe("a message for an existing chat whose sandbox rests", () => {
         created: true,
       });
       mocks.wake.mockResolvedValue({ kind: "awake" });
-      mocks.listReadAt = FRESH;
-      mocks.sandboxes = [rowIn("awake")];
+      answerSandboxRows([rowIn("awake")], FRESH);
       mocks.listSandboxes.mockResolvedValue(listAnswers([rowIn("awake")]));
       answerHost(SANDBOX_HOST, CODEX_READY);
     }
@@ -3601,8 +3610,7 @@ describe("a message for an existing chat whose sandbox rests", () => {
         created: true,
       });
       mocks.wake.mockResolvedValue({ kind: "awake" });
-      mocks.listReadAt = FRESH;
-      mocks.sandboxes = [rowIn("awake")];
+      answerSandboxRows([rowIn("awake")], FRESH);
       mocks.listSandboxes.mockResolvedValue(listAnswers([rowIn("awake")]));
       answerHost(SANDBOX_HOST, foldedProfileAnswers(true));
       session.openAsOwner();
@@ -3943,8 +3951,7 @@ describe("a message for an existing chat whose sandbox rests", () => {
         created: true,
       });
       mocks.wake.mockResolvedValue({ kind: "awake" });
-      mocks.listReadAt = FRESH;
-      mocks.sandboxes = [rowIn("awake")];
+      answerSandboxRows([rowIn("awake")], FRESH);
       mocks.listSandboxes.mockResolvedValue(listAnswers([rowIn("awake")]));
       // Managed 1 is installed; the line a new chat would start on, Managed 2,
       // failed to set up. The chat itself is recorded on line 1.
@@ -4630,6 +4637,97 @@ describe("a send whose message carries images, delivered on its sandbox", () => 
     expect(imageNodes(content)[0].attrs?.hash).toBe(hash);
   });
 
+  it("does not claim a message when settings become stale during attachment preparation, and Cancel returns its text", () =>
+    heldAttachment("settings"));
+
+  it("does not claim a message with the previous wake’s true guest while the new phase is not ready, and Cancel returns its text", () =>
+    heldAttachment("wake"));
+
+  it("returns the message on Cancel when the guest never reports configuration", () =>
+    heldAttachment("guest"));
+  it("returns the message on Cancel when the guest never reports a phase", () =>
+    heldAttachment("phase"));
+
+  async function heldAttachment(
+    change: "settings" | "wake" | "guest" | "phase",
+  ) {
+    const hash = await putAndEnd(
+      landingImageStore.startImageWrite(),
+      IMAGE_BYTES,
+    );
+    const content = withImage(hash);
+    const started = Promise.withResolvers<void>();
+    const held = Promise.withResolvers<Uint8Array<ArrayBuffer> | undefined>();
+    const read = vi.spyOn(landingImageStore, "getImageBytes");
+    read.mockImplementationOnce(() => {
+      started.resolve();
+      return held.promise;
+    });
+    const restoreLocks = installImmediateExclusiveLocks();
+    onTestFinished(() => {
+      held.resolve(undefined);
+      read.mockRestore();
+      restoreLocks();
+    });
+    seed({
+      ...SEEDED,
+      elapsedSeconds: 90,
+      send: { content, dispatch: null },
+    });
+    recordNegotiatedHostManifest(SANDBOX_HOST, {
+      "epic.createChat": { major: 1, minor: 2 },
+    });
+    answerHost(SANDBOX_HOST, CODEX_READY);
+    mount();
+
+    await started.promise;
+    expect(
+      usePendingSandboxSendStore.getState().sends[SEND_ID]?.dispatch,
+    ).toBeNull();
+
+    if (change === "settings") {
+      mocks.settingsReady = false;
+      mocks.settingsStatus = {
+        principal: { kind: "personal" },
+        items: [{ kind: "variable", status: "pending" }],
+      };
+      notifyAnswerListeners();
+    } else {
+      const [awake] = mocks.sandboxes;
+      expect(awake).toMatchObject({ phase: "ready", guestConfigured: true });
+      const next = { ...awake, lastTransitionAt: Date.now() };
+      if (change === "guest") next.guestConfigured = null;
+      else next.phase = change === "phase" ? null : "proxy-reachable";
+      answerSandboxRows([next], Date.now() + 60_000);
+    }
+    const cancel = await screen.findByRole("button", {
+      name: /Cancel/i,
+    });
+    await waitFor(() => expect(cancel).not.toHaveProperty("disabled", true));
+
+    await act(async () => {
+      held.resolve(IMAGE_BYTES);
+      await held.promise;
+    });
+    await untilLanded(() => mocks.wire.includes(`drafts.putBlob:${hash}`));
+    await settleAsyncWork();
+    expect(
+      usePendingSandboxSendStore.getState().sends[SEND_ID]?.dispatch,
+    ).toBeNull();
+    expect(createChatCalls()).toEqual([]);
+
+    fireEvent.click(cancel);
+    await waitFor(() => {
+      expect(usePendingSandboxSendStore.getState().sends).toEqual({});
+    });
+    const returned =
+      useNewConversationModalStore.getState().draftPatchesByEpicId["epic-1"]
+        ?.content;
+    expect(returned).toEqual(content);
+    if (!returned) throw new Error("the message was not returned");
+    expect(composerDisplayPlainText(returned)).toBe("see this");
+  }
+
   it("resumes an owner image upload after A to B to A during the held image read", async () => {
     const hash = await putAndEnd(
       landingImageStore.startImageWrite(),
@@ -5069,9 +5167,9 @@ describe("a terminal request handed to a staged sandbox", () => {
       hostId: SANDBOX_HOST,
       state: "awake",
       guestConfigured: true,
+      phase: "ready",
     });
-    mocks.listReadAt = Date.now() + 60_000;
-    mocks.sandboxes = [ready];
+    answerSandboxRows([ready], Date.now() + 60_000);
     mocks.listSandboxes.mockResolvedValue(listAnswers([ready]));
 
     mount();
@@ -5114,9 +5212,9 @@ describe("a terminal request handed to a staged sandbox", () => {
       hostId: SANDBOX_HOST,
       state: "awake",
       guestConfigured: true,
+      phase: "ready",
     });
-    mocks.listReadAt = Date.now() + 60_000;
-    mocks.sandboxes = [ready];
+    answerSandboxRows([ready], Date.now() + 60_000);
     mocks.listSandboxes.mockResolvedValue(listAnswers([ready]));
 
     mount();

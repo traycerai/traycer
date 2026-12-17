@@ -111,7 +111,13 @@ function guestReads(hostId: string) {
             Promise.resolve({
               kind: "ok" as const,
               response: {
-                sandboxes: [sandboxSummaryFixture({ hostId, guestConfigured })],
+                sandboxes: [
+                  sandboxSummaryFixture({
+                    hostId,
+                    guestConfigured,
+                    phase: "ready",
+                  }),
+                ],
               },
             }),
         },
@@ -157,7 +163,9 @@ it.each(["superseded", "cancelled", "cancelled older", "removed"] as const)(
             kind: "ok" as const,
             response: {
               sandboxes:
-                mode === "removed" ? [] : [{ ...row, guestConfigured: true }],
+                mode === "removed"
+                  ? []
+                  : [{ ...row, guestConfigured: true, phase: "ready" }],
             },
           };
         },
@@ -165,14 +173,20 @@ it.each(["superseded", "cancelled", "cancelled older", "removed"] as const)(
       null,
       true,
     );
-    if (mode === "cancelled") await read(false);
+    const before = mode === "cancelled" ? await read(false) : null;
     const old = oldClient.fetchQuery(options).catch(() => null);
     if (mode !== "superseded")
       await oldClient.cancelQueries({ queryKey: options.queryKey });
-    if (mode !== "cancelled") await read(false);
+    const current = before ?? (await read(false));
+    const admitted = useSetupAfter.getState().get(hostId);
+    const failure = current?.sandboxes[0];
+    if (!failure) throw new Error("Expected a reported guest failure");
+    expect(admitted?.report).toEqual(failure);
     pending.resolve();
     await old;
     await Promise.resolve();
+    expect(useSetupAfter.getState().get(hostId)).toBe(admitted);
+    expect(admitted?.stamp).toBeUndefined();
     const data = await read(null);
     const view = renderHook(() =>
       useSandboxSetupHeld(data?.sandboxes[0], { data, isError: false }, null),

@@ -7,7 +7,10 @@ import {
 import { stagedSandboxCreateRequest } from "@traycer-clients/shared/sandboxes/staged-sandbox-request";
 import { stagedSandboxName } from "@/lib/sandboxes/staged-sandbox-name";
 import { stageProviderForShape } from "@/lib/sandboxes/sandbox-stage-model";
-import { sandboxReadinessContext } from "@/lib/sandboxes/sandbox-readiness";
+import {
+  sandboxReadinessContext,
+  sandboxSettingsReadiness,
+} from "@/lib/sandboxes/sandbox-readiness";
 import {
   MutationObserver as QueryMutationObserver,
   type QueryClient,
@@ -65,11 +68,6 @@ import {
   settledForStartingAccount,
   signedInUserId,
 } from "@/lib/sandboxes/sandbox-account-fence";
-import {
-  sandboxSettingsFailed,
-  sandboxSettingsReady,
-  sandboxSettingsSteps,
-} from "@traycer/protocol/host/sandbox-settings";
 import type { EnvironmentStatusResponseV11 } from "@traycer/protocol/host/environment-schemas";
 import {
   landingDraftIdOfOwnSurfaceKey,
@@ -222,7 +220,7 @@ export function stagedRunActive(surfaceKey: string): boolean {
 
 /**
  * Creates or wakes the staged sandbox and waits until it is awake, its
- * settings applied (`guestConfigured !== false`) and its host connected.
+ * guest ready, settings applied and its host connected.
  * Then it pins the surface and moves the stage to `handoff`: a pending send's
  * task driver delivers it, or a composer-owned action resubmits there.
  *
@@ -1184,29 +1182,25 @@ async function settleSettings(
   const { surfaceKey, clientRequestId, started, deps } = input;
   const after = setup.setupFor(started.hostId);
   const proof = after?.proof;
-  if (proof === null) return "waiting";
+  if (!after?.stamp || after.report?.id !== started.sandboxId) return "waiting";
   const settings = await deps.readSettings(started.hostId);
   if (!stillCurrent(surfaceKey, clientRequestId)) return "finished";
   if (settings === null) return "waiting";
-  if (setup.setupFor(started.hostId) !== after) return "waiting";
-  if (settings !== "unsupported" && sandboxSettingsFailed(settings.items)) {
-    const failure: StagedSandboxFailure = {
-      kind: "settings",
-      code: "SBX-0520",
-      steps: sandboxSettingsSteps(settings.items),
-    };
-    proof?.add(failure);
-    fail(surfaceKey, failure);
-    return "finished";
-  }
-  if (
-    settings !== "unsupported" &&
-    (settings.principal === null ||
-      settings.receivedRevision === null ||
-      settings.sandboxSettingsOperationId === null ||
-      !sandboxSettingsReady(settings.items))
-  )
-    return "waiting";
+  if (setup.setupFor(started.hostId)?.stamp !== after.stamp) return "waiting";
+  if (settings !== "unsupported") {
+    const { ready, failure } = sandboxSettingsReadiness(settings);
+    if (failure !== null) {
+      const problem: StagedSandboxFailure = {
+        kind: "settings",
+        code: "SBX-0520",
+        steps: failure,
+      };
+      proof?.add(problem);
+      fail(surfaceKey, problem);
+      return "finished";
+    }
+    if (!ready) return "waiting";
+  } else return "waiting";
   report(surfaceKey, "delivering", deps.now());
   handOff(surfaceKey, started.hostId, deps.windowSurfaceKey(), input.lifetime);
   return "finished";
@@ -1267,8 +1261,7 @@ function listIsCurrent(
 ): boolean {
   if (row) {
     if (row.hostId !== started.hostId) return false;
-    const guard = setup.setupFor(row.hostId);
-    return !setup.needsSetup(row) || !guard || guard.proof?.has(row) === true;
+    return !setup.needsSetup(row) || setup.admitted(row);
   }
   if (started.missingRowAfter === null) return true;
   const sequence = sandboxListReadSequence(response);

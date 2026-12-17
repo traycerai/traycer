@@ -1,4 +1,6 @@
+import { setupFor } from "./use-sandbox-setup-held";
 import { useId, useState } from "react";
+import { useQueryClient } from "@tanstack/react-query";
 import type { SandboxSummary } from "@traycer/protocol/host/sandbox-control";
 import type { HostClient } from "@traycer-clients/shared/host-client/host-client";
 import { useHostCapabilityProbe } from "@/hooks/host/use-host-capability-probe";
@@ -7,12 +9,14 @@ import { useHostDirectoryEntry } from "@/hooks/host/use-host-directory-entry";
 import { useHostMethodSupport } from "@/hooks/host/use-host-supports-method";
 import { useHostQuery } from "@/hooks/host/use-host-query";
 import type { HostRpcRegistry } from "@/lib/host";
-import { sandboxSettingsReady } from "@traycer/protocol/host/sandbox-settings";
+import { sandboxSettingsEvidence } from "@traycer/protocol/host/sandbox-settings";
+import { sandboxSettingsReadiness } from "@/lib/sandboxes/sandbox-readiness";
 
 /** A wake or connection change needs its own receipt; background polls keep that receipt valid. */
 export function useSandboxSettingsStatus(sandbox: SandboxSummary | null) {
   const hostId = sandbox?.hostId ?? null;
   const client = useHostClientForHostId(hostId);
+  const cache = useQueryClient().getQueryCache();
   const episode = useSettingsEpisode(sandbox, client);
   const supported = useHostMethodSupport(hostId, "environment.status");
   const capability = useHostCapabilityProbe({
@@ -33,15 +37,21 @@ export function useSandboxSettingsStatus(sandbox: SandboxSummary | null) {
     },
   });
   const legacyReady = supported === false && capability.data !== undefined;
-  const ready =
-    legacyReady ||
-    (supported === true &&
-      query.data !== undefined &&
-      query.data.sandboxSettingsOperationId !== null &&
-      query.data.principal !== null &&
-      query.data.receivedRevision !== null &&
-      sandboxSettingsReady(query.data.items));
-  return { ...query, ready };
+  const readiness =
+    supported === true && query.data !== undefined
+      ? sandboxSettingsReadiness(query.data)
+      : { ready: legacyReady, failure: null };
+  const failure =
+    sandbox?.guestConfigured === false
+      ? sandboxSettingsEvidence(query.data?.items ?? [], false)
+      : readiness.failure;
+  // A receipt can change in the cache before React renders the next poll.
+  function readyNow(): boolean {
+    if (supported !== true) return legacyReady;
+    const current = cache.get<typeof query.data>(query.entryHash)?.state.data;
+    return current !== undefined && sandboxSettingsReadiness(current).ready;
+  }
+  return { ...query, ready: readiness.ready, failure, readyNow };
 }
 
 /** Cache identity fences both a prior mount's evidence and requests from an earlier wake. */
@@ -55,6 +65,7 @@ function useSettingsEpisode(
     sandbox?.hostId,
     awake,
     sandbox?.lastTransitionAt,
+    setupFor(sandbox?.hostId ?? "")?.stamp,
     host?.websocketUrl,
     host?.version,
     host?.transportDialability,

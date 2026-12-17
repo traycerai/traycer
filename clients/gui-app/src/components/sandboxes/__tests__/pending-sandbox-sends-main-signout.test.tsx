@@ -330,6 +330,8 @@ describe("pending sandbox sends across registered account sign-out", () => {
           id: fixture.SANDBOX_ID,
           hostId: fixture.SANDBOX_HOST,
           state: "awake",
+          guestConfigured: true,
+          phase: "ready",
         });
         const sandboxReadAt = Date.now() + 120_000;
         fixture.answerSandboxRows([sandbox], sandboxReadAt);

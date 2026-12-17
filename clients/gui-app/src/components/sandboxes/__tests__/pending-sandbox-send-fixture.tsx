@@ -11,6 +11,11 @@ import type { NestedFocusProvenance } from "@/lib/epic-nested-focus-navigation";
 import type { AuthenticatedUser } from "@traycer/protocol/auth";
 import type { TaskHostRow } from "@traycer/protocol/host/task-host-summary";
 import type { DraftsPutBlobResponseV12 } from "@traycer/protocol/host/drafts/schemas";
+import {
+  sandboxSettingsEvidence,
+  sandboxSettingsFailed,
+  sandboxSettingsReady,
+} from "@traycer/protocol/host/sandbox-settings";
 import { useSyncExternalStore } from "react";
 import { installLegendListTestClock } from "@/components/chat/__tests__/legend-list-test-environment";
 import { TabHostContext } from "@/components/epic-canvas/hooks/use-tab-host-id";
@@ -18,7 +23,6 @@ import { useComposerDraftStore } from "@/stores/composer/composer-draft-store";
 import type { ChatSessionStoreHandle } from "@/stores/chats/chat-session-store";
 
 import type { ReactNode } from "react";
-import { HostRpcError } from "@traycer-clients/shared/host-transport/host-messenger";
 import type { JsonContent } from "@traycer/protocol/common/registry";
 import type {
   SandboxSetupBuildLogPage,
@@ -77,6 +81,11 @@ import {
   type SandboxBillingEnvironmentAnswer,
 } from "@/hooks/sandboxes/__tests__/sandbox-billing-runtime-fixture";
 import { sandboxSummaryFixture } from "@/hooks/sandboxes/__tests__/sandbox-fixtures";
+import {
+  nextListRead,
+  recordSetupRead,
+  useSetupAfter,
+} from "@/hooks/sandboxes/use-sandbox-setup-held";
 import {
   MESSAGE_CONTENT,
   PICKED_SETTINGS,
@@ -316,6 +325,20 @@ const START_PAGE_PIN_HOST = "start-page-pin-host";
 export const SANDBOX_ID = "sbx-1";
 export const PERSONAL_ENVIRONMENT_ID = "env-personal";
 
+export const READY_SETTINGS_STATUS = {
+  principal: { kind: "personal" },
+  reachability: "connected",
+  bindingGeneration: 1,
+  desiredRevision: 1,
+  receivedRevision: 1,
+  appliedRevision: 1,
+  receiptAgeMs: 0,
+  remoteAccess: "on",
+  pendingUploads: [],
+  setup: { stage: "done", state: "done" },
+  items: [],
+} as const;
+
 export const SEND_ID = "send-1";
 
 export const SURFACE = pendingSendSurfaceKey(SEND_ID);
@@ -389,6 +412,7 @@ const mocks = vi.hoisted(() => ({
   legacySupported: false,
   legacyMutate: vi.fn(),
   settingsStatus: undefined as
+    | typeof READY_SETTINGS_STATUS
     | {
         readonly principal: { readonly kind: "personal" };
         readonly items: readonly {
@@ -397,6 +421,7 @@ const mocks = vi.hoisted(() => ({
         }[];
       }
     | undefined,
+  settingsReady: true,
   /** The held answer of the next sandbox verb; `null` settles it at rest. */
   verbAnswer: null as Promise<SandboxVerbOutcome> | null,
   /** The verb mutation's reactive state, as `useMutation` reports it. */
@@ -602,21 +627,24 @@ vi.mock("@/hooks/host/use-host-client-for-host-id", () => ({
   },
 }));
 
-// The staged run reads the sandbox host's environment.status; an older build
-// answers it with the typed unsupported-method error (a network failure would hold).
+// Successful staged runs receive an applied settings receipt from the host.
 vi.mock("@/lib/host/binding-host-client", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@/lib/host/binding-host-client")>()),
   resolveNamedHostClient: () => ({
     request: () =>
-      Promise.reject(
-        new HostRpcError({
-          code: "E_HOST_UNSUPPORTED",
-          message: "Unsupported.",
-          requestId: "request-1",
-          method: "environment.status",
-          fatalDetails: null,
-        }),
-      ),
+      Promise.resolve({
+        principal: { kind: "personal" },
+        reachability: "connected",
+        bindingGeneration: 1,
+        desiredRevision: 1,
+        receivedRevision: 1,
+        appliedRevision: 1,
+        receiptAgeMs: 0,
+        remoteAccess: "on",
+        pendingUploads: [],
+        setup: { stage: "done", state: "done" },
+        items: [],
+      }),
   }),
 }));
 
@@ -1088,10 +1116,24 @@ vi.mock("@/lib/links/open-link", () => ({
 // The isolated fixtures read the host's settings as ready; a settings hold is
 // exercised by its own test, not by every send.
 vi.mock("@/hooks/sandboxes/use-sandbox-settings-status", () => ({
-  useSandboxSettingsStatus: () => ({
+  useSandboxSettingsStatus: (row: SandboxSummary | null) => ({
     // A failed item keeps the host's settings unready, as the real read does.
-    ready: mocks.settingsStatus === undefined,
+    ready:
+      mocks.settingsReady &&
+      sandboxSettingsReady(mocks.settingsStatus?.items ?? []),
+    readyNow: () =>
+      mocks.settingsReady &&
+      mocks.settingsStatus !== undefined &&
+      sandboxSettingsReady(mocks.settingsStatus.items),
     data: mocks.settingsStatus,
+    failure:
+      row?.guestConfigured === false ||
+      sandboxSettingsFailed(mocks.settingsStatus?.items ?? [])
+        ? sandboxSettingsEvidence(
+            mocks.settingsStatus?.items ?? [],
+            row?.guestConfigured ?? null,
+          )
+        : null,
   }),
 }));
 
@@ -1183,6 +1225,8 @@ export function answerSandboxRows(
 ): void {
   mocks.sandboxes = sandboxes;
   mocks.listReadAt = readAt;
+  // setupAnswer was already admitted by the actual list query.
+  if (mocks.setupAnswer === null) recordSetupRead(sandboxes, nextListRead());
   notifyAnswerListeners();
 }
 
@@ -1713,7 +1757,9 @@ beforeEach(() => {
   mocks.retrySupported = true;
   mocks.legacySupported = false;
   mocks.legacyMutate.mockReset();
-  mocks.settingsStatus = undefined;
+  mocks.settingsStatus = READY_SETTINGS_STATUS;
+  mocks.settingsReady = true;
+  useSetupAfter.setState(new Map(), true);
   mocks.verbState = { isPending: false, error: null };
   mocks.listSandboxes.mockReset();
   mocks.findById.mockReset();
@@ -1731,9 +1777,12 @@ beforeEach(() => {
       id: SANDBOX_ID,
       hostId: SANDBOX_HOST,
       state: "awake",
+      guestConfigured: true,
+      phase: "ready",
       environmentId: PERSONAL_ENVIRONMENT_ID,
     }),
   ];
+  recordSetupRead(mocks.sandboxes, nextListRead());
   mocks.sandboxCatalogue = null;
   mocks.listReadAt = Date.now() + 60_000;
   mocks.listReadSentAt = null;
@@ -1767,9 +1816,7 @@ beforeEach(() => {
     Promise.reject(new Error("Unexpected sandbox lifecycle request")),
   );
   resetNegotiatedManifests();
-  // The sandbox's host is a known older build: it serves forks and has no
-  // environment.status, which the staged run reads as an unsupported method (an
-  // unrecorded manifest would hold the send).
+  // The sandbox's host has a current, applied settings receipt.
   recordNegotiatedHostManifest(SANDBOX_HOST, {
     "epic.createChat": { major: 1, minor: 2 },
   });

@@ -6,28 +6,31 @@ let sequence = 0;
 export const nextListRead = () => ++sequence;
 export const sandboxListReadBoundary = () => sequence;
 
-// A null proof marks an outage. A negative boundary records a failure before any outage.
-type Guard = { since: number; proof: WeakSet<object> | null; failed?: string };
+// A null proof marks an outage. A negative boundary precedes any outage.
+type Guard = {
+  since: number;
+  proof: WeakSet<object> | null;
+  report?: SandboxSummary;
+  stamp?: number;
+};
 export const useSetupAfter = create(() => new Map<string, Guard>());
 
-/** Only the current list can retire outages. A missing report cannot clear a failure. */
+/** Only the latest admitted list can supply a guest report for this wake. */
 export function recordSetupRead(rows: readonly SandboxSummary[], seq: number) {
   const next = new Map(useSetupAfter.getState());
   for (const [host, guard] of next) {
-    const listed = rows.some((r) => r.hostId === host || r.id === guard.failed);
+    const listed = rows.some((r) => r.hostId === host);
     if (!listed && seq > guard.since) next.delete(host);
   }
   for (const row of rows) {
-    const { hostId, id, guestConfigured } = row;
+    const { hostId, guestConfigured } = row;
     const old = next.get(hostId);
-    if (!old && guestConfigured !== false) continue;
     const guard: Guard = old ?? { since: -1, proof: new WeakSet() };
-    if (guestConfigured === false) next.set(hostId, { ...guard, failed: id });
     if (seq <= guard.since || !guard.proof) continue;
-    if (guestConfigured === null && guard.failed === id) continue;
-    if (guestConfigured === true && guard.failed === id)
-      next.set(hostId, { since: guard.since, proof: guard.proof });
-    guard.proof.add(row);
+    const ready = needsSetup(row) && guestConfigured && row.phase === "ready";
+    if (ready && admitted(row)) continue;
+    const report = ready || guestConfigured === false ? row : undefined;
+    next.set(hostId, { ...guard, report, stamp: ready ? seq : undefined });
   }
   useSetupAfter.setState(next, true);
 }
@@ -35,6 +38,11 @@ export function recordSetupRead(rows: readonly SandboxSummary[], seq: number) {
 export const setupFor = (host: string) => useSetupAfter.getState().get(host);
 export const needsSetup = (row: SandboxSummary) =>
   row.state === "awake" && !row.frozen;
+
+const key = (r: SandboxSummary | undefined) =>
+  r && JSON.stringify([r.id, r.lastTransitionAt, r.guestConfigured, r.phase]);
+export const admitted = (r: SandboxSummary) =>
+  key(setupFor(r.hostId)?.report) === key(r);
 
 export function useSandboxSetupHeld(
   row: SandboxSummary | null | undefined,
@@ -45,7 +53,7 @@ export function useSandboxSetupHeld(
     state.get(stage?.createdHostId ?? row?.hostId ?? ""),
   );
   if (!guard) return null;
-  const held = list?.isError || !row || !guard.proof?.has(row);
+  const held = list?.isError || !row || !admitted(row);
   if (!stage) return held ? "held" : null;
   if (stage.failure?.kind !== "settings" || guard.proof?.has(stage.failure))
     return null;

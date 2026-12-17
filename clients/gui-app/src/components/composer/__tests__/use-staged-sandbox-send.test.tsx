@@ -2258,11 +2258,28 @@ function TabComposer(props: {
   return <>{send.line}</>;
 }
 
+function answerAppliedSettings() {
+  mocks.environmentStatus.mockResolvedValue({
+    principal: { kind: "personal" },
+    reachability: "connected",
+    bindingGeneration: 1,
+    desiredRevision: 1,
+    receivedRevision: 1,
+    appliedRevision: 1,
+    receiptAgeMs: 0,
+    remoteAccess: "on",
+    pendingUploads: [],
+    setup: null,
+    items: [],
+  });
+}
+
 async function recoverSavedSetup(intent: "draft" | "send" | "terminal") {
   const actual = await vi.importActual<
     typeof import("@/lib/sandboxes/staged-sandbox-run")
   >("@/lib/sandboxes/staged-sandbox-run");
   mocks.runStagedSandbox.mockImplementation(actual.runStagedSandbox);
+  answerAppliedSettings();
   stageCreated("applying", { kind: "settings", code: "SBX-0520" });
   useStagedSandboxStore.getState().report(SURFACE, {
     ownerId: "tab-a",
@@ -2289,6 +2306,7 @@ async function recoverSavedSetup(intent: "draft" | "send" | "terminal") {
     id: "sbx-1",
     hostId: NEW_HOST,
     guestConfigured: true,
+    phase: "ready",
   });
   const online = sandboxHostEntry(NEW_HOST, null);
   mocks.sandboxes = [{ ...row, guestConfigured: false }];
@@ -2459,7 +2477,12 @@ describe("useStagedSandboxSend after the start page draft that sent is closed", 
       typeof import("@/lib/sandboxes/staged-sandbox-run")
     >("@/lib/sandboxes/staged-sandbox-run");
     mocks.runStagedSandbox.mockImplementation(actual.runStagedSandbox);
-    const sandbox = sandboxSummaryFixture({ id: "sbx-1", hostId: NEW_HOST });
+    answerAppliedSettings();
+    const sandbox = sandboxSummaryFixture({
+      id: "sbx-1",
+      hostId: NEW_HOST,
+      phase: "ready",
+    });
     mocks.createSandbox
       .mockRejectedValueOnce(new Error("bridge refused"))
       .mockResolvedValue({

@@ -232,15 +232,14 @@ export function observeSandboxSetup(
   const next = new Map(setup.useSetupAfter.getState());
   const since = setup.sandboxListReadBoundary();
   for (const host of dead)
-    if (!hasReadyRemoteSession(host))
-      next.set(host, { ...next.get(host), since, proof: null });
+    if (!hasReadyRemoteSession(host)) next.set(host, { since, proof: null });
   for (const entry of entries) {
     if (!isRemoteHostDirectoryEntry(entry) || !entry.sandbox) continue;
     const { hostId } = entry;
     const old = next.get(hostId);
     const ready = hasReadyRemoteSession(hostId);
     if (!ready && (dead.has(hostId) || hostUnavailability(entry) === "offline"))
-      next.set(hostId, { ...old, since, proof: null });
+      next.set(hostId, { since, proof: null });
     else if (
       old?.proof === null &&
       (ready || entry.transportDialability === "dialable")
