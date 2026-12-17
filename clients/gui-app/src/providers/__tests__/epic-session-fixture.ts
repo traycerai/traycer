@@ -14,8 +14,14 @@ import type {
   StreamMethodSupport,
 } from "@traycer-clients/shared/host-transport/ws-stream-client";
 import type { StreamParamsProvider } from "@traycer-clients/shared/host-transport/i-stream-client";
-import { epicStateSubscribeServerFrameSchemaV11 } from "@traycer/protocol/host/epic/state-subscribe";
-import { epicStatusSubscribeServerFrameSchemaV11 } from "@traycer/protocol/host/epic/status-subscribe";
+import {
+  epicStateSubscribeServerFrameSchemaV11,
+  epicStateSubscribeV11,
+} from "@traycer/protocol/host/epic/state-subscribe";
+import {
+  epicStatusSubscribeServerFrameSchemaV11,
+  epicStatusSubscribeV11,
+} from "@traycer/protocol/host/epic/status-subscribe";
 import { fakeDurableStreamTransports } from "@/lib/host/test-support/fake-durable-stream-transport";
 
 export type EpicSessionFixtureArm = "legacy" | "lanes";
@@ -170,6 +176,14 @@ export function createEpicSessionFixture(
   const opener = (hostId: string) => {
     const transport = previousOpener(hostId);
     const recording = createRecordingStreamClient();
+    recording.setMethodVersion(
+      epicStateSubscribeV11.method,
+      epicStateSubscribeV11.schemaVersion,
+    );
+    recording.setMethodVersion(
+      epicStatusSubscribeV11.method,
+      epicStatusSubscribeV11.schemaVersion,
+    );
     const capture = (open: () => IStreamSession): IStreamSession => {
       const previousCount = recording.opened().length;
       const session = open();
@@ -251,6 +265,8 @@ export function createEpicSessionFixture(
       if (status === undefined || state === undefined) {
         throw new Error("expected state and status streams");
       }
+      status.setNegotiatedVersion(epicStatusSubscribeV11.schemaVersion);
+      state.setNegotiatedVersion(epicStateSubscribeV11.schemaVersion);
       status.emitStatus("open", null);
       state.emitStatus("open", null);
     },
