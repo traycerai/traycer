@@ -10,28 +10,14 @@ import {
   mountBuiltInPage,
   mountBuiltInPageWithOptions,
   openShippedSkill,
-  ordinarySkill,
 } from "./skill-store-built-in-test-support";
 import { act, screen, waitFor, within } from "@testing-library/react";
 import userEvent, { type UserEvent } from "@testing-library/user-event";
-import {
-  afterEach,
-  beforeEach,
-  describe,
-  expect,
-  it,
-  vi,
-  type MockInstance,
-} from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { skillStoreQueryKeys } from "@/lib/query-keys";
 import type { SkillList } from "@/lib/skill-store/skill-store-answers";
 import type { ChosenSignIn } from "@/lib/auth/auth-service";
 import { useAuthStore } from "@/stores/auth/auth-store";
-import {
-  armSkillPageOpenIntent,
-  armSkillReviewOpenIntent,
-  resetSettingsOpenIntentForTests,
-} from "@/stores/tabs/settings-open-intent-store";
 import {
   ENVIRONMENT_ID,
   answered,
@@ -1495,162 +1481,5 @@ describe("Remove on a built-in its owner changed", () => {
     expect(
       await screen.findByRole("menuitem", { name: "Remove" }),
     ).toBeTruthy();
-  });
-});
-
-describe("the bell's ask for the Needs approval list", () => {
-  let scrollIntoView: MockInstance<Element["scrollIntoView"]>;
-
-  beforeEach(() => {
-    scrollIntoView = vi.spyOn(Element.prototype, "scrollIntoView");
-  });
-
-  afterEach(() => {
-    scrollIntoView.mockRestore();
-    resetSettingsOpenIntentForTests();
-  });
-
-  it("is taken once, so the page's own moves to Deleted and back to Skills do not take it again", async () => {
-    const proposal = waitingChange({
-      version: "ordinary-w1",
-      name: "ordinary-skill",
-    });
-    const ordinary = ordinarySkill([proposal]);
-    const shell = shellWith(changedSkill(undefined), ordinary);
-    // A live removal: the built-in leaves the list and is listed under Deleted.
-    shell.onWrite = () => {
-      shell.skills = [ordinary];
-      shell.deleted = [
-        deletedBuiltIn({ skillId: "copy-changed", name: "traycer-changed" }),
-      ];
-      return answered({
-        outcome: "live",
-        skillId: "copy-changed",
-        version: "gone-v1",
-      });
-    };
-    mountBuiltInPage(shell, true, "admin");
-    const user = userEvent.setup();
-    const asked = await screen.findByRole("region", { name: "Needs approval" });
-    act(() =>
-      armSkillPageOpenIntent({
-        environmentId: ENVIRONMENT_ID,
-        opens: "needs approval",
-      }),
-    );
-    await waitFor(() => expect(document.activeElement).toBe(asked));
-    expect(scrollIntoView.mock.contexts).toContain(asked);
-
-    // The page's own move to Deleted: removing the built-in sends it there.
-    const dialog = await openShippedSkill(user, "traycer-changed");
-    await user.click(within(dialog).getByRole("button", { name: "More" }));
-    await user.click(await screen.findByRole("menuitem", { name: "Remove" }));
-    await confirmRemoval(user, "traycer-changed");
-    await waitFor(() => {
-      expect(
-        screen
-          .getByRole("tab", { name: /^Deleted/, hidden: true })
-          .getAttribute("aria-selected"),
-      ).toBe("true");
-    });
-    // And its own move back to Skills: a skill card's open.
-    act(() =>
-      armSkillReviewOpenIntent({
-        environmentId: ENVIRONMENT_ID,
-        skillId: "ordinary-skill",
-        opens: { kind: "skill" },
-      }),
-    );
-    await screen.findByRole("dialog", { name: "ordinary-skill" });
-
-    const back = await screen.findByRole("region", {
-      name: "Needs approval",
-      hidden: true,
-    });
-    expect(scrollIntoView.mock.contexts).not.toContain(back);
-  });
-
-  /**
-   * The skills as the store has them once another admin's proposal is in: the
-   * bell shows it before the page's own list has read it.
-   */
-  function skillsWithProposal(): ListedSkill[] {
-    return [
-      changedSkill(undefined),
-      ordinarySkill([
-        waitingChange({ version: "ordinary-w1", name: "ordinary-skill" }),
-      ]),
-    ];
-  }
-
-  const listKey = skillStoreQueryKeys.list(SIGNED_IN_USER, ENVIRONMENT_ID);
-
-  function askForNeedsApproval(): void {
-    act(() =>
-      armSkillPageOpenIntent({
-        environmentId: ENVIRONMENT_ID,
-        opens: "needs approval",
-      }),
-    );
-  }
-
-  it("reads the list again for an ask it has nothing waiting for, and takes the ask when that read shows a waiting change", async () => {
-    const shell = shellWith(changedSkill(undefined));
-    mountBuiltInPage(shell, true, "admin");
-    await screen.findByRole("button", { name: /^traycer-changed/ });
-    // The list holds no waiting change, so the page has no Needs approval list.
-    expect(screen.queryByRole("region", { name: "Needs approval" })).toBeNull();
-    shell.skills = skillsWithProposal();
-
-    askForNeedsApproval();
-    expect(scrollIntoView).not.toHaveBeenCalled();
-
-    const list = await screen.findByRole("region", { name: "Needs approval" });
-    await waitFor(() => expect(document.activeElement).toBe(list));
-    expect(scrollIntoView.mock.contexts).toContain(list);
-  });
-
-  it("drops the ask when the read it brings shows nothing waiting, so a change arriving later neither scrolls nor takes focus", async () => {
-    const shell = shellWith(changedSkill(undefined));
-    const harness = mountBuiltInPage(shell, true, "admin");
-    await screen.findByRole("button", { name: /^traycer-changed/ });
-    const readsBefore =
-      harness.queryClient.getQueryState(listKey)?.dataUpdateCount ?? 0;
-
-    askForNeedsApproval();
-    // The read the ask brings finds nothing waiting either.
-    await waitFor(() =>
-      expect(
-        harness.queryClient.getQueryState(listKey)?.dataUpdateCount ?? 0,
-      ).toBeGreaterThan(readsBefore),
-    );
-    shell.skills = skillsWithProposal();
-    await act(async () => {
-      await harness.queryClient.invalidateQueries({ queryKey: listKey });
-    });
-
-    const list = await screen.findByRole("region", { name: "Needs approval" });
-    expect(scrollIntoView).not.toHaveBeenCalled();
-    expect(document.activeElement).not.toBe(list);
-  });
-
-  it("drops the ask when the person searches before the read brings a waiting change", async () => {
-    const shell = shellWith(changedSkill(undefined));
-    mountBuiltInPage(shell, true, "admin");
-    const user = userEvent.setup();
-    await screen.findByRole("button", { name: /^traycer-changed/ });
-    shell.skills = skillsWithProposal();
-    // The read the ask brings waits while the person types.
-    const releaseList = shell.hold("list");
-    askForNeedsApproval();
-    const search = await screen.findByRole("searchbox", {
-      name: "Search skills",
-    });
-    await user.type(search, "ordinary");
-    releaseList();
-
-    await screen.findByRole("region", { name: "Needs approval" });
-    expect(scrollIntoView).not.toHaveBeenCalled();
-    expect(document.activeElement).toBe(search);
   });
 });

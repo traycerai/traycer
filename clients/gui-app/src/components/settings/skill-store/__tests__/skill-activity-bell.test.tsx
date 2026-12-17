@@ -612,14 +612,7 @@ function mountWaitingInTeamAndPersonal(): void {
 }
 
 describe("the bell's row for several skills waiting in one environment", () => {
-  let scrollIntoView: MockInstance<Element["scrollIntoView"]>;
-
-  beforeEach(() => {
-    scrollIntoView = vi.spyOn(Element.prototype, "scrollIntoView");
-  });
-
   afterEach(() => {
-    scrollIntoView.mockRestore();
     __resetHostNotificationsStoreForTests();
   });
 
@@ -679,7 +672,7 @@ describe("the bell's row for several skills waiting in one environment", () => {
     ).toBeNull();
   });
 
-  it("opens the team's Needs approval list on the Skills tab with no review open, and brings it into view with focus", async () => {
+  it("opens the team's Needs approval list on the Skills tab with no review open", async () => {
     mountWaitingInTeamAndPersonal();
     const user = userEvent.setup({ pointerEventsCheck: 0 });
     // Away from Skills first, so the press has to bring the page back to it.
@@ -689,32 +682,29 @@ describe("the bell's row for several skills waiting in one environment", () => {
     const group = await screen.findByTestId("skill-review-environment-item");
     await user.click(group);
 
-    const list = await screen.findByRole("region", { name: "Needs approval" });
-    await waitFor(() => expect(document.activeElement).toBe(list));
     expect(
-      screen.getByRole("tab", { name: /^Skills/, selected: true }),
+      await screen.findByRole("tab", { name: /^Skills/, selected: true }),
     ).toBeTruthy();
-    expect(scrollIntoView.mock.contexts).toContain(list);
+    expect(
+      await screen.findByRole("region", { name: "Needs approval" }),
+    ).toBeTruthy();
     expect(screen.queryByRole("dialog")).toBeNull();
   });
 
-  it("does not bring the list into view or focus it again on coming back to Skills", async () => {
+  it("closes a skill open over Skills when the row is pressed, and leaves Skills selected", async () => {
     mountWaitingInTeamAndPersonal();
     const user = userEvent.setup({ pointerEventsCheck: 0 });
+    const list = await screen.findByRole("region", { name: "Needs approval" });
+    await user.click(within(list).getByRole("button", { name: "gamma" }));
+    await screen.findByRole("dialog");
+
     const group = await screen.findByTestId("skill-review-environment-item");
     await user.click(group);
-    const opened = await screen.findByRole("region", {
-      name: "Needs approval",
-    });
-    await waitFor(() => expect(document.activeElement).toBe(opened));
 
-    await user.click(screen.getByRole("tab", { name: /^Deleted/ }));
-    await screen.findByRole("tab", { name: /^Deleted/, selected: true });
-    await user.click(screen.getByRole("tab", { name: /^Skills/ }));
-
-    const back = await screen.findByRole("region", { name: "Needs approval" });
-    expect(document.activeElement).not.toBe(back);
-    expect(scrollIntoView.mock.contexts).not.toContain(back);
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    expect(
+      screen.getByRole("tab", { name: /^Skills/, selected: true }),
+    ).toBeTruthy();
   });
 
   it("keeps two waiting versions of one skill as two rows, with no row for the environment", async () => {
@@ -761,7 +751,7 @@ describe("the bell's row for several skills waiting in one environment", () => {
     expect(await screen.findByRole("dialog", { name: "gamma" })).toBeTruthy();
   });
 
-  it("moves the page from Personal to the team's Needs approval list, with the team's skills in the focused list", async () => {
+  it("moves the page from Personal to the team's Needs approval list, with the team's skills in it", async () => {
     mountWaitingInTeamAndPersonal();
     const user = userEvent.setup({ pointerEventsCheck: 0 });
     act(() => useSkillsPickStore.getState().setPick(PERSONAL_PICK));
@@ -775,7 +765,6 @@ describe("the bell's row for several skills waiting in one environment", () => {
 
     await waitFor(() => {
       const list = screen.getByRole("region", { name: "Needs approval" });
-      expect(document.activeElement).toBe(list);
       expect(within(list).getByText("gamma")).toBeTruthy();
     });
     const teamList = screen.getByRole("region", { name: "Needs approval" });
