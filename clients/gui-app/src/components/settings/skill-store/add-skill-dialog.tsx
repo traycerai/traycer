@@ -385,19 +385,15 @@ function chosenFolder(files: FileList | null): Given | null {
   return {
     name,
     entry: Promise.all(
-      kept.map(
-        async ({ file, segments }): Promise<SkillFolderFile> => ({
-          path: segments.slice(1).join("/"),
-          bytes: new Uint8Array(await file.arrayBuffer()),
-        }),
-      ),
-    ).then(
-      (folderFiles): DroppedEntry => ({
-        kind: "folder",
-        name,
-        files: folderFiles,
-      }),
-    ),
+      kept.map(async ({ file, segments }): Promise<SkillFolderFile> => ({
+        path: segments.slice(1).join("/"),
+        bytes: new Uint8Array(await file.arrayBuffer()),
+      })),
+    ).then((folderFiles): DroppedEntry => ({
+      kind: "folder",
+      name,
+      files: folderFiles,
+    })),
   };
 }
 

@@ -443,7 +443,8 @@ describe("Add skill dialog", () => {
 
   it("adds a chosen folder as a dropped one: its files from the folder, leaving out dot files", async () => {
     const shell = new SkillStoreShell();
-    shell.onWrite = () => answered({ outcome: "live", skillId: "skill-folder" });
+    shell.onWrite = () =>
+      answered({ outcome: "live", skillId: "skill-folder" });
     mountSkillsPage(shell, "team", "admin");
     const user = userEvent.setup();
 
