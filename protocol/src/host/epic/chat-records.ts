@@ -2034,31 +2034,6 @@ function refineRowsReply(
   });
 }
 
-/**
- * Whether a `rows` answer accounts for exactly the ids its `ids` select
- * named: each one once, in `chats`, `absent` or `notChat`, spelled exactly as
- * requested, and no other id. The schema cannot check this, since it does not
- * see the request, so a caller checks it before using the answer, and treats
- * an answer that fails it as a failed read.
- */
-export function rowsAnswerPartitionsIds(
-  ids: readonly string[],
-  response: Extract<ListChatRecordsResponseV113, { kind: "rows" }>,
-): boolean {
-  const named = [
-    ...response.chats.map((row) => row.chatId),
-    ...response.absent,
-    ...(response.notChat ?? []),
-  ];
-  const requested = new Set(ids);
-  return (
-    requested.size === ids.length &&
-    named.length === ids.length &&
-    new Set(named).size === named.length &&
-    named.every((id) => requested.has(id))
-  );
-}
-
 function refineSelectReply(
   response: ListChatRecordsReplyV113,
   context: z.RefinementCtx,
@@ -2138,14 +2113,15 @@ const listChatRecordsResponseV113ArmsSchema = lazySchema(() =>
  *   row. `next` continues it, and is `null` on the last page.
  * - `rows` (for `ids`): each requested id once, as its winner's row in
  *   `chats`, in `absent` or in `notChat`, so the three together name at most
- *   {@link LIST_CHAT_RECORDS_MAX_IDS} ids ({@link rowsAnswerPartitionsIds}).
+ *   {@link LIST_CHAT_RECORDS_MAX_IDS} ids ({@link rowsAnswerForIds}).
  *   `absent` means no visible winner for that id in a complete, successful,
- *   authorized answer; a server that cannot give such an answer fails the
- *   request. It is never proof of deletion. `notChat` names an id whose
- *   visible winner the server knows, and the viewer may see, but cannot
- *   answer as a chat row, such as a terminal agent; omitted, it is empty. An
- *   id goes there only on that positive knowledge, never for a winner it
- *   could not read.
+ *   authorized answer. It is never proof of deletion. `notChat` means a
+ *   complete, authorized read established that the id's visible winner is
+ *   not a chat, such as a terminal agent, and has no chat row to answer with;
+ *   omitted, it is empty. A chat whose row cannot be read is not `notChat`.
+ *   Where an address hint, incomplete evidence, an unreadable or invalid row,
+ *   or a failed authorization keeps a server from placing an id in one of
+ *   the three, it fails the request.
  */
 export const listChatRecordsResponseV113Schema = lazySchema(() =>
   listChatRecordsResponseV113ArmsSchema.superRefine(refineSelectReply),
@@ -2153,3 +2129,32 @@ export const listChatRecordsResponseV113Schema = lazySchema(() =>
 export type ListChatRecordsResponseV113 = z.infer<
   typeof listChatRecordsResponseV113Schema
 >;
+
+/**
+ * The `rows` answer to an `ids` select, as a caller may use it: `value`
+ * parsed against the `@1.13` response schema, a `rows` answer, and one that
+ * accounts for exactly the ids the request named: each once, in `chats`,
+ * `absent` or `notChat`, spelled exactly as requested, in any order, and no
+ * other id. `null` otherwise, which the caller treats as a failed read. The
+ * schema alone cannot check the partition, since it does not see the request.
+ */
+export function rowsAnswerForIds(
+  ids: readonly string[],
+  value: unknown,
+): Extract<ListChatRecordsResponseV113, { kind: "rows" }> | null {
+  const parsed = listChatRecordsResponseV113Schema.safeParse(value);
+  if (!parsed.success || parsed.data.kind !== "rows") return null;
+  const response = parsed.data;
+  const named = [
+    ...response.chats.map((row) => row.chatId),
+    ...response.absent,
+    ...(response.notChat ?? []),
+  ];
+  const requested = new Set(ids);
+  return requested.size === ids.length &&
+    named.length === ids.length &&
+    new Set(named).size === named.length &&
+    named.every((id) => requested.has(id))
+    ? response
+    : null;
+}

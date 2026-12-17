@@ -8,7 +8,7 @@ import {
   LIST_CHAT_RECORDS_MAX_IDS,
   LIST_CHAT_RECORDS_PAGE_MAX_BYTES,
   LIST_CHAT_RECORDS_PAGE_MAX_ROWS,
-  rowsAnswerPartitionsIds,
+  rowsAnswerForIds,
 } from "@traycer/protocol/host/epic/chat-records";
 import { LIST_CLOUD_CHATS_ARCHIVED_FILTER_MINOR } from "@traycer/protocol/host/epic/cloud-chat";
 import { CHAT_SEARCH_MAX_QUERY_CHARS } from "@traycer/protocol/host/chat-search/schemas";
@@ -397,10 +397,13 @@ describe("epic.listChatRecords select reply invariants", () => {
   });
 
   describe("notChat", () => {
-    it("is optional, and parses back as sent when present", () => {
-      const omitted = { kind: "rows", chats: [row], absent: ["chat-9"] };
-      const named = { ...omitted, notChat: ["agent-1"] };
-      expect(responseSchema.parse(omitted)).toEqual(omitted);
+    it("parses back as sent when present", () => {
+      const named = {
+        kind: "rows",
+        chats: [row],
+        absent: ["chat-9"],
+        notChat: ["agent-1"],
+      };
       expect(responseSchema.parse(named)).toEqual(named);
     });
 
@@ -459,65 +462,83 @@ describe("epic.listChatRecords select reply invariants", () => {
 });
 
 describe("a rows answer against the ids it was asked for", () => {
-  const answer = (response: Record<string, unknown>) => {
-    const parsed = responseSchema.parse(response);
-    if (parsed.kind !== "rows") throw new Error("not a rows answer");
-    return parsed;
-  };
   const asked = ["chat-0", "chat-1", "agent-2"];
 
   it("accepts each asked id exactly once across chats, absent and notChat", () => {
-    expect(
-      rowsAnswerPartitionsIds(
-        asked,
-        answer({
-          kind: "rows",
-          chats: rowsNamed(1),
-          absent: ["chat-1"],
-          notChat: ["agent-2"],
-        }),
-      ),
-    ).toBe(true);
-    expect(
-      rowsAnswerPartitionsIds(
-        ["chat-0", "chat-1"],
-        answer({ kind: "rows", chats: rowsNamed(1), absent: ["chat-1"] }),
-      ),
-    ).toBe(true);
+    const answer = {
+      kind: "rows",
+      chats: rowsNamed(1),
+      absent: ["chat-1"],
+      notChat: ["agent-2"],
+    };
+    expect(rowsAnswerForIds(asked, answer)).toEqual(answer);
+    const withoutNotChat = {
+      kind: "rows",
+      chats: rowsNamed(1),
+      absent: ["chat-1"],
+    };
+    expect(rowsAnswerForIds(["chat-0", "chat-1"], withoutNotChat)).toEqual(
+      withoutNotChat,
+    );
+  });
+
+  it("accepts the ids in any order, each under its own spelling", () => {
+    const answer = {
+      kind: "rows",
+      chats: [{ ...row, chatId: "Chat-A" }],
+      absent: ["chat-a"],
+      notChat: ["CHAT-A"],
+    };
+    expect(rowsAnswerForIds(["CHAT-A", "chat-a", "Chat-A"], answer)).toEqual(
+      answer,
+    );
   });
 
   it("refuses an answer that leaves out an asked id or names another", () => {
     expect(
-      rowsAnswerPartitionsIds(
-        asked,
-        answer({ kind: "rows", chats: rowsNamed(1), absent: ["chat-1"] }),
-      ),
-    ).toBe(false);
+      rowsAnswerForIds(asked, {
+        kind: "rows",
+        chats: rowsNamed(1),
+        absent: ["chat-1"],
+      }),
+    ).toBeNull();
     expect(
-      rowsAnswerPartitionsIds(
-        asked,
-        answer({
-          kind: "rows",
-          chats: rowsNamed(1),
-          absent: ["chat-1"],
-          notChat: ["agent-3"],
-        }),
-      ),
-    ).toBe(false);
+      rowsAnswerForIds(asked, {
+        kind: "rows",
+        chats: rowsNamed(1),
+        absent: ["chat-1"],
+        notChat: ["agent-3"],
+      }),
+    ).toBeNull();
   });
 
   it("refuses an id answered under another spelling", () => {
     expect(
-      rowsAnswerPartitionsIds(
-        asked,
-        answer({
-          kind: "rows",
-          chats: rowsNamed(1),
-          absent: ["Chat-1"],
-          notChat: ["agent-2"],
-        }),
-      ),
-    ).toBe(false);
+      rowsAnswerForIds(asked, {
+        kind: "rows",
+        chats: rowsNamed(1),
+        absent: ["Chat-1"],
+        notChat: ["agent-2"],
+      }),
+    ).toBeNull();
+  });
+
+  it("refuses a reply the response schema does not accept, or another arm", () => {
+    expect(
+      rowsAnswerForIds(["chat-1"], {
+        kind: "rows",
+        chats: [],
+        absent: ["chat-1"],
+        notChat: null,
+      }),
+    ).toBeNull();
+    expect(
+      rowsAnswerForIds([row.chatId], {
+        kind: "page",
+        chats: [row],
+        next: null,
+      }),
+    ).toBeNull();
   });
 });
 
