@@ -259,6 +259,8 @@ export const hostState: {
   /** The chat's shells. */
   shells: ReadonlyArray<ManagedCommand>;
   boundFolder: BoundFolder;
+  /** Whether the chat runs with no folder by choice: its binding has no entries. */
+  folderless: boolean;
   /**
    * Message ids of queued prompts the host has begun: the snapshot's
    * transcript holds each, while its queue can still list the row.
@@ -270,6 +272,7 @@ export const hostState: {
   turnRunning: true,
   shells: [],
   boundFolder: LOCAL_FOLDER,
+  folderless: false,
   begunQueuedMessageIds: [],
   queuePaused: false,
 };
@@ -365,22 +368,27 @@ export function emitChatSnapshot(
       pendingInterviews: [],
       pendingRequests: [],
       worktreeBinding: {
-        entries: [
-          {
-            workspacePath: PROJECT_PATH,
-            ...hostState.boundFolder,
-            repoIdentifier: null,
-            branch: "main",
-            isPrimary: true,
-            isImported: false,
-            setupState: "not_required",
-            setupTerminalSessionId: null,
-            setupExitCode: null,
-            setupFailedAt: null,
-            createdAt: 1,
-            ownedSubmodules: [],
-          },
-        ],
+        ...(hostState.folderless
+          ? { workspaceMode: "folderless" as const }
+          : {}),
+        entries: hostState.folderless
+          ? []
+          : [
+              {
+                workspacePath: PROJECT_PATH,
+                ...hostState.boundFolder,
+                repoIdentifier: null,
+                branch: "main",
+                isPrimary: true,
+                isImported: false,
+                setupState: "not_required",
+                setupTerminalSessionId: null,
+                setupExitCode: null,
+                setupFailedAt: null,
+                createdAt: 1,
+                ownedSubmodules: [],
+              },
+            ],
       },
       missingWorktreePaths: [],
       pendingFileEditApprovals: [],
@@ -519,6 +527,7 @@ export function resetQueueEditTileTest(): void {
   createChatCapture.calls.length = 0;
   createChatMutationTestState.mutateAsync = null;
   hostState.boundFolder = LOCAL_FOLDER;
+  hostState.folderless = false;
   hostState.shells = [];
   hostState.begunQueuedMessageIds = [];
   hostState.queuePaused = false;

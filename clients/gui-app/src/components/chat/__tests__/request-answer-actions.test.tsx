@@ -165,6 +165,7 @@ describe("question answer bubble actions", () => {
       SCOPE.taskId,
       SCOPE.botChatId,
       { messageId: "request-answer:q1", at: NOW + 10, text: "US dollars" },
+      null,
     );
   });
 

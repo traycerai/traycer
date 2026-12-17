@@ -555,6 +555,6 @@ window.__migrationComposer = {
   sent: () => [...sentFrames],
   askQuestion,
   labelAgent: () => listChat("agent", 2),
-  startThread: () => createBotThread(EPIC_ID, CHAT_ID, null),
+  startThread: () => createBotThread(EPIC_ID, CHAT_ID, null, null),
   setDarkTheme: () => useSettingsStore.getState().setTheme("dark"),
 };
