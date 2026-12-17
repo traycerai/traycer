@@ -56,7 +56,7 @@ function populated(session: ArtifactIndexSession): Promise<void> {
 function openSessionHolding(epicId: string): ArtifactIndexSession {
   const lane = new FakeEpicIndexLane({ autoConnect: true, mode: "sync" });
   lane.upsert(rootEntries(ROOT_ROWS));
-  const session = openArtifactIndexSession(epicId, lane);
+  const session = openArtifactIndexSession(epicId, lane, null);
   session.holdLevel(ROOT_LEVEL).setWindow({ start: 0, end: ROOT_ROWS });
   for (const id of PINNED) session.acquirePin(id, "row");
   return session;

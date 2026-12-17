@@ -12,7 +12,9 @@
  *   levels held exceed the lane's aggregate budgets, the ones shown least
  *   recently stop being covered and keep their rows as a stale cache. Rows
  *   neither covered nor drawn are a cache of at most
- *   {@link CACHED_INDEX_ROWS} rows (`boundIndexCache`).
+ *   {@link CACHED_INDEX_ROWS} rows (`boundIndexCache`), fewer once the
+ *   memory plane the task is charged to is over its limit
+ *   ({@link ArtifactIndexSession.shedCache}).
  * - **Pins** ({@link ArtifactIndexSession.acquirePin}): an id at a grade, while
  *   a component is mounted. Reference-counted; the wire holds each id once at
  *   the grade that covers every holder. Past the pin budget, holders wait:
@@ -73,10 +75,16 @@ import {
   type ArtifactIndexState,
   type ArtifactPinAnswer,
   type IndexCacheProtection,
+  type IndexCacheTarget,
   type IndexLevelCoverage,
   type IndexRangeRead,
   type IndexSpan,
 } from "./artifact-index-store";
+import {
+  createIndexMemorySizer,
+  type ArtifactIndexMemory,
+  type IndexMemoryMeasure,
+} from "./artifact-index-memory";
 import { artifactPinView, type ArtifactPinView } from "./use-artifact-pin";
 
 /** Rows in one page of a level: the unit a window is covered in. */
@@ -170,6 +178,23 @@ export interface ArtifactIndexSession {
   ): Promise<IndexLocateOutcome>;
   /** Send the coverage gathered since the last flush now. */
   flush(): void;
+  /**
+   * What the store holds in memory, with the released answers kept to draw a
+   * re-pinned id at once.
+   */
+  memory(): ArtifactIndexMemory;
+  /**
+   * Calls `listener` whenever {@link memory} may answer otherwise: the store
+   * moved, or what the cache bound protects did.
+   */
+  subscribeMemory(listener: () => void): () => void;
+  /**
+   * Give back about `bytes` of cache for memory pressure, and say how much
+   * went: the ranges no covered range and no reader's window overlaps, then
+   * released answers. Covered and drawn rows and pins stay, and the lane is
+   * asked for nothing.
+   */
+  shedCache(bytes: number): number;
   dispose(): void;
 }
 
@@ -271,6 +296,13 @@ export function createArtifactIndexSession(
   /** The grade each id is held at on the wire. */
   const wirePins = new Map<string, EpicIndexPinGrade>();
   const recentAnswers = new Map<string, ArtifactPinAnswer>();
+  const sizer = createIndexMemorySizer();
+  const rowBound: IndexCacheTarget = {
+    maxCachedRows: CACHED_INDEX_ROWS,
+    shedBytes: 0,
+    rangeBytes: (range) => sizer.rangeBytes(range),
+  };
+  const memoryListeners = new Set<() => void>();
   const locates = new Map<
     string,
     {
@@ -372,20 +404,59 @@ export function createArtifactIndexSession(
     return spans;
   }
 
-  /** A hold, a window or a coverage changed: what the bound protects moved. */
+  /**
+   * A hold, a window or a coverage changed: what the bound protects moved,
+   * and with it what of the store is cache, whether or not the store does.
+   */
   function protectionChanged(): void {
     protection = null;
     cachedRows = null;
+    memoryMayHaveChanged();
+  }
+
+  function memoryMayHaveChanged(): void {
+    for (const listener of [...memoryListeners]) listener();
   }
 
   function boundCache(state: ArtifactIndexState): ArtifactIndexState {
-    const bounded = boundIndexCache(
-      state,
-      cacheProtection(),
-      CACHED_INDEX_ROWS,
-    );
+    return trimCache(state, rowBound);
+  }
+
+  /** The store's one trim, to `target`. */
+  function trimCache(
+    state: ArtifactIndexState,
+    target: IndexCacheTarget,
+  ): ArtifactIndexState {
+    const bounded = boundIndexCache(state, cacheProtection(), target);
     cachedRows = bounded.cachedRows;
     return bounded.state;
+  }
+
+  function measureMemory(): IndexMemoryMeasure {
+    return sizer.measure(store.getState(), recentAnswers, cacheProtection());
+  }
+
+  /**
+   * Give back about `bytes` of cache: rows first, by the store's own trim
+   * counting each range it evicts at its measured size, then released
+   * answers, oldest first, once no cached row is left. Nothing a reader
+   * holds goes, and nothing here asks the lane for anything.
+   */
+  function shedCache(bytes: number): number {
+    if (bytes <= 0) return 0;
+    const before = measureMemory();
+    if (before.cacheRows > 0) {
+      update((state) => trimCache(state, { ...rowBound, shedBytes: bytes }));
+    }
+    const after = measureMemory();
+    let freed = before.heapBytes - after.heapBytes;
+    if (after.cacheRows > 0) return freed;
+    for (const [artifactId, answer] of recentAnswers) {
+      if (freed >= bytes) break;
+      freed += sizer.releasedAnswerBytes(store.getState(), artifactId, answer);
+      recentAnswers.delete(artifactId);
+    }
+    return freed;
   }
 
   /**
@@ -901,6 +972,7 @@ export function createArtifactIndexSession(
     if (cachedRows === null) update(boundCache);
   }
 
+  store.subscribe(memoryMayHaveChanged);
   adapter.attach({ emit: handleEvent });
 
   return {
@@ -931,6 +1003,14 @@ export function createArtifactIndexSession(
     },
 
     flush,
+    memory: measureMemory,
+    subscribeMemory(listener) {
+      memoryListeners.add(listener);
+      return () => {
+        memoryListeners.delete(listener);
+      };
+    },
+    shedCache,
 
     dispose() {
       if (disposed) return;

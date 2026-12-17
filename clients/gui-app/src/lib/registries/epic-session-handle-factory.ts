@@ -30,6 +30,7 @@ import type { AttributableDurableStreamTransport } from "@/lib/host/durable-stre
 import type { HostRpcRegistry } from "@traycer/protocol/host/index";
 import {
   getEpicRuntimeWorkerFactory,
+  handleArtifactIndexAccounts,
   handleHostIds,
   handleStreamClients,
   trackEpicSessionHandleLiveness,
@@ -622,6 +623,9 @@ export function createEpicSessionHandle(
     // neither re-runs this factory. Removed by `closeSessionTransport`.
     handleStreamClients.set(handle, wsStreamClient);
     streamStampedHandle = handle;
+    // The book this runtime charges, for the artifact index store the
+    // controller opens beside the handle.
+    handleArtifactIndexAccounts.set(handle, accounting.artifactIndex);
     // The same cell the fatal relay above writes, so a death that happened
     // before this line is already recorded on the handle the moment it exists.
     trackEpicSessionHandleLiveness(handle, liveness);

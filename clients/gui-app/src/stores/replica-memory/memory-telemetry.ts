@@ -33,6 +33,8 @@ export interface ReplicaMemoryTelemetry {
    * through the index lane, whose projections hold no artifacts.
    */
   readonly artifactIndexRows: number;
+  /** The heap estimate those stores are charged on the epic-replicas plane. */
+  readonly estimatedArtifactIndexHeapBytes: number;
   readonly evictionEffectiveness: {
     readonly evictionsRequested: number;
     readonly bytesReclaimed: number;
@@ -90,6 +92,8 @@ export function collectReplicaMemoryTelemetry(
       runtime.chatWindows.estimatedOwnedStateHeapBytes(),
     projectionRowCounts: runtime.epicReplicas.projectionRowCounts(),
     artifactIndexRows: runtime.artifactIndexes.rowCount(),
+    estimatedArtifactIndexHeapBytes:
+      runtime.epicReplicas.estimatedArtifactIndexHeapBytes(),
     evictionEffectiveness: {
       evictionsRequested,
       bytesReclaimed,

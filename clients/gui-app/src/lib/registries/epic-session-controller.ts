@@ -171,6 +171,7 @@ import {
   attributeEpicSessionTransportClose,
   getEpicSessionHandleHostId,
   getOpenEpicRegistry,
+  handleArtifactIndexAccounts,
   handleHostClients,
   handleHostIds,
   handleStreamClients,
@@ -876,6 +877,7 @@ function createEpicSessionController(): EpicSessionController {
         next.session = openArtifactIndexSession(
           entry.epicId,
           source.streamClientFor(client),
+          handleArtifactIndexAccounts.get(held) ?? null,
         );
       }
       return true;

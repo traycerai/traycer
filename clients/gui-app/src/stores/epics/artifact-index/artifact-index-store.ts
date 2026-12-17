@@ -487,7 +487,8 @@ export interface BoundedIndexState {
   readonly cachedRows: number;
 }
 
-function isRangeProtected(
+/** Whether the cache bound keeps `range` whatever the count: it overlaps `spans`. */
+export function isIndexRangeProtected(
   range: HeldIndexRange,
   spans: readonly IndexSpan[] | undefined,
 ): boolean {
@@ -506,7 +507,7 @@ export function indexLevelCachedRows(
 ): number {
   let rows = 0;
   for (const range of level?.ranges ?? []) {
-    if (!isRangeProtected(range, spans)) rows += range.rows.length;
+    if (!isIndexRangeProtected(range, spans)) rows += range.rows.length;
   }
   return rows;
 }
@@ -535,13 +536,27 @@ function holdsEmptyCache(
     const spans = protection.get(canonicalKey);
     if (spans === undefined && level.ranges.length === 0) return true;
     return level.ranges.some(
-      (range) => range.rows.length === 0 && !isRangeProtected(range, spans),
+      (range) =>
+        range.rows.length === 0 && !isIndexRangeProtected(range, spans),
     );
   });
 }
 
+/** How far {@link boundIndexCache} trims the store's cache. */
+export interface IndexCacheTarget {
+  /** The most rows of cache the store keeps. */
+  readonly maxCachedRows: number;
+  /**
+   * Bytes of cache to free beyond that, for memory pressure, each evicted
+   * range counted at `rangeBytes`; 0 for none.
+   */
+  readonly shedBytes: number;
+  readonly rangeBytes: (range: HeldIndexRange) => number;
+}
+
 /**
- * Bound the rows the store holds as a cache to `maxCachedRows`.
+ * Bound the rows the store holds as a cache to `target.maxCachedRows`, and
+ * free `target.shedBytes` of cache beyond it.
  *
  * Rows in a range that overlaps a protected span are never evicted here;
  * every other row is cache. Past the bound, the ranges of the level used
@@ -553,22 +568,24 @@ function holdsEmptyCache(
 export function boundIndexCache(
   state: ArtifactIndexState,
   protection: IndexCacheProtection,
-  maxCachedRows: number,
+  target: IndexCacheTarget,
 ): BoundedIndexState {
   let cachedRows = 0;
   for (const [canonicalKey, level] of Object.entries(state.levels)) {
     cachedRows += indexLevelCachedRows(level, protection.get(canonicalKey));
   }
-  const overBound = cachedRows > maxCachedRows;
+  let bytesToShed = target.shedBytes;
+  const overBound = cachedRows > target.maxCachedRows || bytesToShed > 0;
   if (!overBound && !holdsEmptyCache(state, protection)) {
     return { state, cachedRows };
   }
   const evicted = new Set<HeldIndexRange>();
   if (overBound) {
     for (const range of evictionOrder(state, protection)) {
-      if (cachedRows <= maxCachedRows) break;
+      if (cachedRows <= target.maxCachedRows && bytesToShed <= 0) break;
       evicted.add(range);
       cachedRows -= range.rows.length;
+      if (bytesToShed > 0) bytesToShed -= target.rangeBytes(range);
     }
   }
   const levels = Object.entries(state.levels).flatMap(
@@ -577,7 +594,7 @@ export function boundIndexCache(
       const ranges = level.ranges.filter(
         (range) =>
           !evicted.has(range) &&
-          (range.rows.length > 0 || isRangeProtected(range, spans)),
+          (range.rows.length > 0 || isIndexRangeProtected(range, spans)),
       );
       if (ranges.length === 0 && spans === undefined) return [];
       return [
@@ -605,7 +622,8 @@ function evictionOrder(
       const recency = cacheRecency(level, spans);
       return level.ranges
         .filter(
-          (range) => range.rows.length > 0 && !isRangeProtected(range, spans),
+          (range) =>
+            range.rows.length > 0 && !isIndexRangeProtected(range, spans),
         )
         .map((range) => ({ range, recency }));
     })

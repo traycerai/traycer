@@ -28,6 +28,7 @@ import {
   type ArtifactIndexSession,
 } from "@/stores/epics/artifact-index/artifact-index-session";
 import { indexHeldRowCount } from "@/stores/epics/artifact-index/artifact-index-store";
+import type { ArtifactIndexAccount } from "@/stores/epics/open-epic/runtime/process-backed-accounting-port";
 import { createRendererRuntimeEnvironment } from "@/stores/epics/open-epic/runtime/runtime-environment";
 import { ensureProcessMemoryRuntime } from "@/stores/replica-memory/process-memory-accountant";
 
@@ -74,11 +75,13 @@ export const SESSION_ARTIFACT_INDEX_LANE: ArtifactIndexLaneSource = {
 
 /**
  * An index session for `epicId` on `streamClient`, its rows counted in the
- * process's memory telemetry until it is disposed.
+ * process's memory telemetry and its bytes charged to `account` (the task's
+ * book), until it is disposed. A session with no account is not charged.
  */
 export function openArtifactIndexSession(
   epicId: string,
   streamClient: IStreamClient<HostStreamRpcRegistry>,
+  account: ArtifactIndexAccount | null,
 ): ArtifactIndexSession {
   const session = createArtifactIndexSession({
     epicId,
@@ -94,11 +97,39 @@ export function openArtifactIndexSession(
   const stopCounting = ensureProcessMemoryRuntime(
     createRendererRuntimeEnvironment(),
   ).artifactIndexes.attach(() => indexHeldRowCount(session.store.getState()));
+  const stopCharging =
+    account === null ? () => undefined : chargeToBook(session, account);
   return {
     ...session,
     dispose: () => {
+      stopCharging();
       stopCounting();
       session.dispose();
     },
+  };
+}
+
+/**
+ * Charge what `session` holds to its task's book: once now, and once after
+ * each run of changes to it, as the coverage flush batches them.
+ */
+function chargeToBook(
+  session: ArtifactIndexSession,
+  account: ArtifactIndexAccount,
+): () => void {
+  const charge = account.charge(session);
+  let scheduled = false;
+  const unsubscribe = session.subscribeMemory(() => {
+    if (scheduled) return;
+    scheduled = true;
+    queueMicrotask(() => {
+      scheduled = false;
+      charge.settle();
+    });
+  });
+  charge.settle();
+  return () => {
+    unsubscribe();
+    charge.release();
   };
 }
