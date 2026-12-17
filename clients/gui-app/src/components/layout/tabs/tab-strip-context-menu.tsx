@@ -745,7 +745,7 @@ export function HomeTabContextMenu(props: {
 }
 
 /**
- * `epic.getTaskContexts@1.1` cannot express a list row's preservation marker.
+ * `epic.getTaskContexts` cannot express a list row's preservation marker.
  * Its `staleTime: Infinity` cache can therefore still report the deleted
  * cloud task as pinnable. A live epic session has the host's durable pause
  * reason, which is the authoritative open-tab signal for this exception.

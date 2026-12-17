@@ -11,17 +11,9 @@ import {
   epicCreateChatUpgradeV13ToV14,
   epicCreateChatV13,
   epicCreateChatV14,
-  epicGetChatRunSettingsBatchDowngradeV22ToV10,
-  epicGetChatRunSettingsBatchV21,
-  epicGetChatRunSettingsDowngradeV42ToV10,
-  epicGetChatRunSettingsDowngradeV42ToV20,
-  epicGetChatRunSettingsDowngradeV42ToV30,
-  epicGetChatRunSettingsUpgradeV40ToV41,
-  epicGetChatRunSettingsV40,
-  epicGetChatRunSettingsV41,
-  epicUpdateChatRunSettingsUpgradeV11ToV12,
-  epicUpdateChatRunSettingsV11,
-  epicUpdateChatRunSettingsV12,
+  epicGetChatRunSettingsBatchV22,
+  epicGetChatRunSettingsV42,
+  epicUpdateChatRunSettingsV13,
 } from "@traycer/protocol/host/epic/contracts";
 import {
   createChatInitialMessageSchemaV14,
@@ -41,10 +33,8 @@ import {
 
 /**
  * `chat.subscribe@1.41` (with `epic.createChat`/`epic.create` 1.4,
- * `epic.updateChatRunSettings` 1.2, `epic.getChatRunSettings` 4.1 and its batch
- * 2.1) carries the per-chat Ultracode request. Every older line is frozen
- * without it: it parses, projects and downgrades to `false`/absent, and no
- * frame, request or response below 1.41 carries the key.
+ * `epic.updateChatRunSettings` 1.3, `epic.getChatRunSettings` 4.2 and its batch
+ * 2.2) carries the per-chat Ultracode request.
  */
 
 const line = hostStreamRpcRegistry["chat.subscribe"][1];
@@ -391,25 +381,11 @@ describe("P5: server frames are projected below 1.41", () => {
   });
 });
 
-describe("P2: epic.updateChatRunSettings upgrades materialize false", () => {
-  it("1.1's strict tuple becomes 1.2's with the request false", () => {
-    const request = epicUpdateChatRunSettingsV11.requestSchema.parse({
-      epicId: "epic-1",
-      chatId: "chat-1",
-      settings: STRICT_SETTINGS,
-    });
-    const upgraded =
-      epicUpdateChatRunSettingsUpgradeV11ToV12.upgradeRequest(request);
-    expect(ultracodeOf(upgraded.settings)).toBe(false);
-    expect(
-      epicUpdateChatRunSettingsV12.requestSchema.safeParse(upgraded).success,
-    ).toBe(true);
-  });
-
-  it("1.2 carries true and refuses a tuple that omits the key", () => {
+describe("P2: epic.updateChatRunSettings@1.3 carries the key", () => {
+  it("1.3 carries true and refuses a tuple that omits the key", () => {
     expect(
       ultracodeOf(
-        epicUpdateChatRunSettingsV12.requestSchema.parse({
+        epicUpdateChatRunSettingsV13.requestSchema.parse({
           epicId: "epic-1",
           chatId: "chat-1",
           settings: { ...STRICT_SETTINGS, ultracode: true },
@@ -417,7 +393,7 @@ describe("P2: epic.updateChatRunSettings upgrades materialize false", () => {
       ),
     ).toBe(true);
     expect(
-      epicUpdateChatRunSettingsV12.requestSchema.safeParse({
+      epicUpdateChatRunSettingsV13.requestSchema.safeParse({
         epicId: "epic-1",
         chatId: "chat-1",
         settings: STRICT_SETTINGS,
@@ -429,44 +405,16 @@ describe("P2: epic.updateChatRunSettings upgrades materialize false", () => {
 describe("P8: reads of a chat's settings", () => {
   const stored = { ...BASE_SETTINGS, ultracode: true };
 
-  it("upgrades a 4.0 answer to 4.1 with the request false", () => {
-    const answer = epicGetChatRunSettingsV40.responseSchema.parse({
-      settings: BASE_SETTINGS,
+  it("reads stored true on epic.getChatRunSettings@4.2 and Batch@2.2", () => {
+    const single = epicGetChatRunSettingsV42.responseSchema.parse({
+      settings: stored,
     });
-    expect(
-      ultracodeOf(
-        epicGetChatRunSettingsUpgradeV40ToV41.upgradeResponse(answer).settings,
-      ),
-    ).toBe(false);
-  });
+    expect(ultracodeOf(single.settings)).toBe(true);
 
-  it.each([
-    ["3.0", epicGetChatRunSettingsDowngradeV42ToV30],
-    ["2.0", epicGetChatRunSettingsDowngradeV42ToV20],
-    ["1.0", epicGetChatRunSettingsDowngradeV42ToV10],
-  ] as const)(
-    "downgrades a 4.1 answer to %s without the key",
-    (_label, downgrade) => {
-      const answer = epicGetChatRunSettingsV41.responseSchema.parse({
-        settings: stored,
-      });
-      const result = downgrade.downgradeResponse(answer);
-      expect(result.ok).toBe(true);
-      if (!result.ok) return;
-      expect(hasUltracode(result.value.settings)).toBe(false);
-    },
-  );
-
-  it("drops the key from every entry of a batch answer downgraded to 1.0", () => {
-    const answer = epicGetChatRunSettingsBatchV21.responseSchema.parse({
+    const batch = epicGetChatRunSettingsBatchV22.responseSchema.parse({
       entries: [{ chatId: "chat-1", settings: stored }],
     });
-    const result =
-      epicGetChatRunSettingsBatchDowngradeV22ToV10.downgradeResponse(answer);
-    expect(result.ok).toBe(true);
-    if (!result.ok) return;
-    expect(result.value.entries).toHaveLength(1);
-    expect(hasUltracode(result.value.entries[0]?.settings)).toBe(false);
+    expect(ultracodeOf(batch.entries[0]?.settings)).toBe(true);
   });
 });
 

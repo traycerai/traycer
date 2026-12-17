@@ -120,6 +120,7 @@ export function taskOrBotOf(pick: SkillsPick): TaskOrBotPlace | null {
         chatId: pick.chatId,
         taskId: pick.taskId,
         name: pick.name,
+        appearance: pick.appearance,
       };
   }
 }

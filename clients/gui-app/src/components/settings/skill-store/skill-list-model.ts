@@ -633,6 +633,9 @@ function insideGroupOf(pick: SkillsPick, place: TaskOrBotPlace): Placed {
             taskId: place.taskId,
             chatId: place.chatId,
             name: place.name,
+            appearance: place.appearance,
+            // Only a task's own list knows the name of the task its bots are in.
+            taskName: pick.kind === "task" ? pick.name : null,
             environment: pick.environment,
           },
     rank: 1,

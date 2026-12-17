@@ -4,6 +4,9 @@ import { Bot, ChevronRight, Lock, Search } from "lucide-react";
 import { skillsReadFailed } from "@/components/settings/environment/mcp-skills-copy";
 import { TeamReadFailed } from "@/components/settings/environment/team-read-failed";
 import { UnreadCountBadge } from "@/components/notifications/unread-count-badge";
+import { BotMascot } from "@/components/task-bots/bot-mascot";
+import { ResolvedTaskChatMarkIcon } from "@/components/task-bots/task-chat-mark-icon";
+import type { ResolvedTaskChatMark } from "@/components/task-bots/use-task-chat-mark";
 import { MutedAgentSpinner } from "@/components/ui/agent-spinning-dots";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -266,6 +269,13 @@ function SubGroupRows(props: {
             size="inline-xs"
             onClick={() => props.onPick(picks)}
           >
+            {picks.kind === "bot" ? (
+              <BotMascot
+                chatId={picks.chatId}
+                appearance={picks.appearance}
+                size={14}
+              />
+            ) : null}
             {group.heading}
             <ChevronRight data-icon="inline-end" aria-hidden />
           </Button>
@@ -505,7 +515,11 @@ export function ChangedBy(props: {
     <TooltipWrapper label={said} side="top" sideOffset={undefined} align="end">
       <span className="flex min-w-0 items-center text-ui-xs whitespace-nowrap text-muted-foreground">
         <span aria-hidden className="flex min-w-0 items-center">
-          <AuthorName author={props.by} words={authorName(props.by)} />
+          <AuthorName
+            author={props.by}
+            words={authorName(props.by)}
+            chatMark={props.event === "Last changed"}
+          />
           <span className="shrink-0 tabular-nums">&nbsp;·&nbsp;{age}</span>
         </span>
         <span className="sr-only">{said}</span>
@@ -516,20 +530,50 @@ export function ChangedBy(props: {
 
 /**
  * Words led by an author's name, with the bot mark before them when an agent,
- * a bot or its worker, made it. A long one is cut at its end.
+ * a bot or its worker, made it; a long one is cut at its end. `chatMark`: a
+ * skill's last change draws instead the mark the app gives that agent's chat
+ * where it names a task's chats (`authorChatMark`), keeping the bot mark for
+ * an agent that has none.
  */
 function AuthorName(props: {
   readonly author: Author;
   readonly words: string;
+  readonly chatMark: boolean;
 }): ReactNode {
+  const agentMark = authorIsAgent(props.author) ? (
+    <Bot className="size-3 shrink-0" aria-hidden />
+  ) : null;
   return (
     <span className="flex min-w-0 items-center gap-0.5">
-      {authorIsAgent(props.author) ? (
-        <Bot className="size-3 shrink-0" aria-hidden />
-      ) : null}
+      {props.chatMark ? (
+        <ResolvedTaskChatMarkIcon
+          mark={authorChatMark(props.author)}
+          className="size-3"
+          fallback={agentMark}
+          mascotSize={12}
+        />
+      ) : (
+        agentMark
+      )}
       <span className="min-w-0 truncate">{props.words}</span>
     </span>
   );
+}
+
+/**
+ * The mark the app gives the chat of the agent that made it: its bot's sprite
+ * in the bot's saved look, a thread's mark, or a worker's mark. Null for a
+ * person and Traycer, an agent whose computer did not say what it is, and a
+ * bot this person cannot open, whose look they are not told, or whose chat a
+ * server from before it was sent leaves out.
+ */
+function authorChatMark(author: Author): ResolvedTaskChatMark | null {
+  const { agent, bot } = author;
+  if (agent?.kind === "worker") return { kind: "agent" };
+  if (agent?.kind === "agent") return null;
+  if (agent !== null && agent.botChatId !== null) return { kind: "thread" };
+  if (bot === null || bot.chatId === null || bot.name === null) return null;
+  return { kind: "bot", chatId: bot.chatId, appearance: bot.appearance };
 }
 
 /**
@@ -613,7 +657,11 @@ function WaitingLineRow(props: {
           {/* Never cut to nothing: the bot mark or an ellipsis stays between
               the two separators. */}
           <span className="flex min-w-4 overflow-hidden">
-            <AuthorName author={props.change.by} words={words.from} />
+            <AuthorName
+              author={props.change.by}
+              words={words.from}
+              chatMark={false}
+            />
           </span>
           <span className="shrink-0 tabular-nums">&nbsp;·&nbsp;{age}</span>
         </span>

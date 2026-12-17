@@ -416,23 +416,23 @@ function recordPoolMenuManifests(
   includeLocalSelection: boolean,
 ): void {
   recordNegotiatedHostManifest(POOL_HOST_ID, {
-    "epic.listTasks": { major: 1, minor: 6 },
+    "epic.listTasks": { major: 1, minor: 11 },
     "epic.setPinned": { major: 1, minor: 1 },
   });
   for (const hostId of remoteHostIds) {
     const manifest = {
-      "epic.getTaskContexts": { major: 1, minor: 4 },
+      "epic.getTaskContexts": { major: 1, minor: 5 },
       "epic.setPinned": { major: 1, minor: 1 },
       ...(hostId === teamSandboxEntry.hostId
         ? {}
-        : { "epic.listTasks": { major: 1, minor: 6 } }),
+        : { "epic.listTasks": { major: 1, minor: 11 } }),
     };
     recordNegotiatedHostManifest(hostId, manifest);
   }
   if (includeLocalSelection) {
     recordNegotiatedHostManifest(localEntry.hostId, {
-      "epic.getTaskContexts": { major: 1, minor: 4 },
-      "epic.listTasks": { major: 1, minor: 6 },
+      "epic.getTaskContexts": { major: 1, minor: 5 },
+      "epic.listTasks": { major: 1, minor: 11 },
       "epic.setPinned": { major: 1, minor: 1 },
     });
   }

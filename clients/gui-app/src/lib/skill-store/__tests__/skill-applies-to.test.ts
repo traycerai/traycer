@@ -19,6 +19,7 @@ const RELEASE_BOT: TaskOrBotPlace = {
   taskId: "task-release",
   chatId: "chat-release",
   name: "Release bot",
+  appearance: null,
 };
 
 const REVIEW_BOT: TaskOrBotPlace = {
@@ -26,6 +27,7 @@ const REVIEW_BOT: TaskOrBotPlace = {
   taskId: "task-review",
   chatId: "chat-review",
   name: "Review bot",
+  appearance: null,
 };
 
 const ROADMAP_TASK: TaskOrBotPlace = {
@@ -39,6 +41,7 @@ const HIDDEN_BOT: TaskOrBotPlace = {
   taskId: "task-secret",
   chatId: "chat-secret",
   name: null,
+  appearance: null,
 };
 
 const ENVIRONMENT: AppliesTo = { kind: "environment" };
@@ -255,6 +258,8 @@ describe("wire shapes, reason and pick defaults", () => {
         taskId: "task-release",
         chatId: "chat-release",
         name: "Release bot",
+        appearance: null,
+        taskName: null,
         environment: env,
       }),
     ).toEqual({ kind: "only", places: [RELEASE_BOT] });
