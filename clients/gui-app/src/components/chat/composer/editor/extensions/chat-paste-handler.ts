@@ -495,7 +495,7 @@ function plainSlashContent(node: JsonContent): JsonContent | null {
  * any other node.
  */
 function ownChatMentionText(
-  type: string,
+  type: string | undefined,
   attrs: Record<string, unknown> | undefined,
   ownChatId: string | null,
 ): string | null {
