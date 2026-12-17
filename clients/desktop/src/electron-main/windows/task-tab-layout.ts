@@ -25,6 +25,31 @@ function closedTaskRoute(
   }
 }
 
+function sideTaskTabId(side: unknown, ids: ReadonlySet<string>): string | null {
+  if (!isRecord(side) || side.kind !== "tab") return null;
+  const id = taskTabId(side.ref);
+  return id !== null && ids.has(id) ? id : null;
+}
+
+function epicTabItem(id: string): JsonValue {
+  return { kind: "tab", id: `tab:epic:${id}`, ref: { kind: "epic", id } };
+}
+
+function appendedItem(
+  item: JsonValue,
+  ids: ReadonlySet<string>,
+): JsonValue | null {
+  if (!isRecord(item)) return null;
+  if (item.kind === "tab")
+    return sideTaskTabId(item, ids) === null ? null : item;
+  if (item.kind !== "split") return null;
+  const left = sideTaskTabId(item.left, ids);
+  const right = sideTaskTabId(item.right, ids);
+  if (left !== null && right !== null) return item;
+  const added = left ?? right;
+  return added === null ? null : epicTabItem(added);
+}
+
 /** `into`'s strip with `from`'s items for the tabs in `ids` added at its end. */
 export function appendTaskTabItems(
   into: JsonValue | null,
@@ -32,11 +57,11 @@ export function appendTaskTabItems(
   ids: ReadonlySet<string>,
 ): JsonValue | null {
   if (!isRecord(into) || !Array.isArray(into.items)) return into;
-  const items = isRecord(from) && Array.isArray(from.items) ? from.items : [];
-  const held = items.filter((item) => {
-    const id =
-      isRecord(item) && item.kind === "tab" ? taskTabId(item.ref) : null;
-    return id !== null && ids.has(id);
+  const items: readonly JsonValue[] =
+    isRecord(from) && Array.isArray(from.items) ? from.items : [];
+  const held = items.flatMap((item) => {
+    const kept = appendedItem(item, ids);
+    return kept === null ? [] : [kept];
   });
   return { ...into, items: [...into.items, ...held] };
 }

@@ -914,15 +914,62 @@ function writeDraftEntry(name: string, value: string): void {
   window.localStorage.removeItem(deviceOnlyDraftsKey(name));
 }
 
+function remainingSharedEntry(
+  sharedState: Record<string, unknown>,
+  left: readonly unknown[],
+): string {
+  const leftIds = new Set(left.map(rowId));
+  const keepId = (key: string): unknown => {
+    const id = rowId({ id: sharedState[key] });
+    return id !== null && leftIds.has(id) ? sharedState[key] : null;
+  };
+  return JSON.stringify({
+    version: CURRENT_PERSIST_VERSION,
+    state: {
+      ...sharedState,
+      drafts: left,
+      omittedDrafts: [],
+      activeDraftId: keepId("activeDraftId"),
+      resumeDraftId: keepId("resumeDraftId"),
+    },
+  });
+}
+
+function restoreStorageSlot(key: string, raw: string | null): void {
+  try {
+    if (raw === null) window.localStorage.removeItem(key);
+    else window.localStorage.setItem(key, raw);
+  } catch {
+    // Best-effort rollback under full storage; throw the primary error below.
+  }
+}
+
+function rollbackOwnBucket(name: string, own: string | null): void {
+  try {
+    if (own !== null) {
+      writeDraftEntry(name, own);
+    } else {
+      window.localStorage.removeItem(name);
+      window.localStorage.removeItem(deviceOnlyDraftsKey(name));
+    }
+  } catch {
+    // Best-effort rollback under full storage; throw the primary error below.
+  }
+}
+
 // Every account shared one entry before entries were per account. Its rows
 // with this account's mark or none land here by id before they leave it, so a
 // pass repeated or cut short between the writes makes no second copy.
 function adoptSharedLandingDrafts(name: string): void {
   const shared = LANDING_DRAFT_PERSIST_KEY;
-  const sharedEntry = readDraftEntry(shared);
+  const sharedDeviceKey = deviceOnlyDraftsKey(shared);
+  const rawShared = window.localStorage.getItem(shared);
+  const rawSharedDevice = window.localStorage.getItem(sharedDeviceKey);
+  const sharedEntry = joinDeviceOnlyDrafts(rawShared, rawSharedDevice);
   if (sharedEntry === null) return;
   const rows = entryRows(sharedEntry);
-  const sharedOmitted = entryState(sharedEntry).omittedDrafts;
+  const sharedState = entryState(sharedEntry);
+  const sharedOmitted = sharedState.omittedDrafts;
   if (
     rows.length === 0 &&
     (!Array.isArray(sharedOmitted) || sharedOmitted.length === 0)
@@ -936,15 +983,26 @@ function adoptSharedLandingDrafts(name: string): void {
   const fresh = taken.filter((row) => !held.has(rowId(row)));
   const view = withSharedView(own, sharedEntry, new Set(taken.map(rowId)));
   const merged = joinDeviceOnlyDrafts(view.value, JSON.stringify(fresh));
-  if ((fresh.length > 0 || view.carried) && merged !== null)
+  let wroteOwn = false;
+  if ((fresh.length > 0 || view.carried) && merged !== null) {
     writeDraftEntry(name, merged);
+    wroteOwn = true;
+  }
   const takenRows = new Set(taken);
   const left = rows.filter((row) => !takenRows.has(row));
-  const rest = joinDeviceOnlyDrafts(null, JSON.stringify(left));
-  if (left.length > 0 && rest !== null)
-    window.localStorage.setItem(shared, rest);
-  else window.localStorage.removeItem(shared);
-  window.localStorage.removeItem(deviceOnlyDraftsKey(shared));
+  try {
+    if (left.length > 0) {
+      writeDraftEntry(shared, remainingSharedEntry(sharedState, left));
+    } else {
+      window.localStorage.removeItem(shared);
+      window.localStorage.removeItem(sharedDeviceKey);
+    }
+  } catch (error) {
+    if (wroteOwn) rollbackOwnBucket(name, own);
+    restoreStorageSlot(sharedDeviceKey, rawSharedDevice);
+    restoreStorageSlot(shared, rawShared);
+    throw error;
+  }
 }
 
 const landingDraftStorage: StateStorage = {
@@ -3277,12 +3335,22 @@ draftRuntimeRegistry.configure({
   },
 });
 
+// A full storage cannot save an account's last edits at a switch. They stay
+// in this tab under that account, out of the store, until it signs in again,
+// while still rooting any referenced landing image hashes against image GC.
+const unsavedByAccount = new Map<string, Partial<LandingDraftStoreState>>();
+
 // Same reasoning as the registry wiring above: `landing-image-budget.ts`
 // intentionally has no import back into this persisted source (it would
 // close a store → gc → budget → store cycle), so it reads drafts through
 // this registration instead.
 registerLandingDraftRootSource({
-  drafts: () => useLandingDraftStore.getState().drafts,
+  drafts: () => [
+    ...useLandingDraftStore.getState().drafts,
+    ...Array.from(unsavedByAccount.values()).flatMap(
+      (view) => view.drafts ?? [],
+    ),
+  ],
 });
 /**
  * Render-stable projection of the active draft for the landing-page shell
@@ -3593,10 +3661,6 @@ function restoreAccountBucket(next: string): void {
     void useLandingDraftStore.persist.rehydrate();
 }
 
-// A full storage cannot save an account's last edits at a switch. They stay
-// in this tab under that account, out of the store, until it signs in again.
-const unsavedByAccount = new Map<string, Partial<LandingDraftStoreState>>();
-
 function landingDraftView(): Partial<LandingDraftStoreState> {
   const { drafts, omittedDrafts, activeDraftId, resumeDraftId } =
     useLandingDraftStore.getState();
@@ -3639,6 +3703,8 @@ export function resetLandingDraftsForTests(): void {
 /** Retire the runtimes before they can project content from before the Clear. */
 function emptyForClear(revision: number): void {
   landingClearFence = revision;
+  failedWriteOwner = null;
+  unsavedByAccount.clear();
   appliedLandingRecoveries.clear();
   // Their runtimes go first, so none writes back what it held.
   draftRuntimeRegistry.clearAll();

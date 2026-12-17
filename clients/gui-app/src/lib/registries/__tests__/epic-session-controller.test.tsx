@@ -269,6 +269,7 @@ import {
 import type {
   DesktopOwnershipClaimResult,
   DesktopOwnershipEntry,
+  DesktopOwnershipReleaseResult,
   DesktopPerWindowStatePatch,
   DesktopWindowsBridge,
 } from "@/lib/windows/types";
@@ -18308,6 +18309,138 @@ describe("EpicSessionController: session lifecycle with no surface mounted", () 
       expect(calls.releases).toEqual([TAB_ID, TAB_ID]);
     } finally {
       clearDesktopTabsPersistence();
+    }
+  });
+
+  it("retries a refused release immediately when a newer admission is already applied, and stops if that admission also refuses", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    const EPIC_ID = "epic-stale-admission-release";
+    const TAB_ID = "tab-stale-admission-release";
+    const controller = getEpicSessionController();
+    let currentAdmission = 1;
+    const calls: TestDesktopBridgeCalls = {
+      claims: [],
+      releases: [],
+      focusRequests: [],
+    };
+    const bridge = createTestDesktopBridge(calls, () =>
+      Promise.resolve({ ok: true }),
+    );
+    const sentWith: Array<number | undefined> = [];
+    setDesktopEpicOwnershipBridge({
+      ...bridge,
+      ownership: {
+        ...bridge.ownership,
+        release: (tabId, admission) => {
+          sentWith.push(admission);
+          return bridge.ownership
+            .release(tabId, admission)
+            .then(() => ({ released: false }));
+        },
+      },
+    });
+    setOwnershipAdmission(() => currentAdmission);
+    applyLandingAdmission(1);
+    resetAuth("signed-in", "stale-admission@example.com");
+    setTestEffectiveHost(null, false);
+    openTestEpicTab(TAB_ID, EPIC_ID, "Named restored tab");
+    try {
+      controller.claimRestoredTab(EPIC_ID, TAB_ID);
+      await waitFor(() => {
+        expect(
+          controller.readTabSnapshot(EPIC_ID, TAB_ID).desktopOwnershipClaimed,
+        ).toBe(true);
+      });
+
+      currentAdmission = 2;
+      applyLandingAdmission(2);
+      closeTestEpicTab(TAB_ID);
+
+      await waitFor(() => {
+        expect(sentWith).toEqual([1, 2]);
+      });
+      await vi.advanceTimersByTimeAsync(0);
+      expect(sentWith).toEqual([1, 2]);
+    } finally {
+      vi.useRealTimers();
+      clearDesktopTabsPersistence();
+      __resetEpicSessionControllerForTests();
+    }
+  });
+
+  it("skips the immediate retry of a refused release when the tab was claimed again before refusal", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    const EPIC_ID = "epic-held-again-release";
+    const TAB_ID = "tab-held-again-release";
+    const controller = getEpicSessionController();
+    let currentAdmission = 1;
+    const calls: TestDesktopBridgeCalls = {
+      claims: [],
+      releases: [],
+      focusRequests: [],
+    };
+    const bridge = createTestDesktopBridge(calls, () =>
+      Promise.resolve({ ok: true }),
+    );
+    const sentWith: Array<number | undefined> = [];
+    let resolveFirstRelease:
+      | ((result: DesktopOwnershipReleaseResult) => void)
+      | undefined;
+    setDesktopEpicOwnershipBridge({
+      ...bridge,
+      ownership: {
+        ...bridge.ownership,
+        release: (tabId, admission) => {
+          sentWith.push(admission);
+          if (sentWith.length === 1) {
+            return new Promise<DesktopOwnershipReleaseResult>((resolve) => {
+              resolveFirstRelease = resolve;
+            });
+          }
+          return bridge.ownership
+            .release(tabId, admission)
+            .then(() => ({ released: true }));
+        },
+      },
+    });
+    setOwnershipAdmission(() => currentAdmission);
+    applyLandingAdmission(1);
+    resetAuth("signed-in", "held-again@example.com");
+    setTestEffectiveHost(null, false);
+    openTestEpicTab(TAB_ID, EPIC_ID, "Named restored tab");
+    try {
+      controller.claimRestoredTab(EPIC_ID, TAB_ID);
+      await waitFor(() => {
+        expect(
+          controller.readTabSnapshot(EPIC_ID, TAB_ID).desktopOwnershipClaimed,
+        ).toBe(true);
+      });
+
+      currentAdmission = 2;
+      applyLandingAdmission(2);
+      closeTestEpicTab(TAB_ID);
+      await waitFor(() => {
+        expect(sentWith).toEqual([1]);
+      });
+
+      openTestEpicTab(TAB_ID, EPIC_ID, "Named restored tab");
+      controller.claimRestoredTab(EPIC_ID, TAB_ID);
+      await waitFor(() => {
+        expect(
+          controller.readTabSnapshot(EPIC_ID, TAB_ID).desktopOwnershipClaimed,
+        ).toBe(true);
+      });
+
+      if (resolveFirstRelease === undefined) {
+        throw new Error("expected first release to be pending");
+      }
+      resolveFirstRelease({ released: false });
+      await vi.advanceTimersByTimeAsync(0);
+      expect(sentWith).toEqual([1]);
+    } finally {
+      vi.useRealTimers();
+      clearDesktopTabsPersistence();
+      __resetEpicSessionControllerForTests();
     }
   });
 

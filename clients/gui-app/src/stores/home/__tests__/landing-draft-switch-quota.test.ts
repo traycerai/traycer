@@ -1,10 +1,9 @@
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import type { JsonContent } from "@traycer/protocol/common/registry";
 import { landingDraftKey } from "@/lib/persist";
+import { landingLiveImageRootHashes } from "@/lib/composer/landing-image-budget";
 import { typed } from "@/lib/drafts/__tests__/draft-listing-test-support";
-import {
-  captureUnhandledRejections,
-  drainRejections,
-} from "@/lib/drafts/__tests__/unhandled-rejections";
+import { captureUnhandledRejections } from "@/lib/drafts/__tests__/unhandled-rejections";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import {
   setDraftLocalDeleteListener,
@@ -14,6 +13,7 @@ import {
 import { draftRuntimeRegistry } from "@/stores/home/draft-runtime-registry";
 import {
   LANDING_DRAFT_PERSIST_KEY,
+  resetLandingDraftsForTests,
   useLandingDraftStore,
 } from "@/stores/home/landing-draft-store";
 import {
@@ -38,12 +38,18 @@ function bindOwner(userId: string | null): void {
 
 function resetStores(): void {
   bindOwner(null);
-  useLandingDraftStore.setState(useLandingDraftStore.getInitialState(), true);
+  resetLandingDraftsForTests();
   window.localStorage.clear();
   draftRuntimeRegistry.resetForTesting();
 }
 
+async function flushRejections(): Promise<void> {
+  await vi.advanceTimersByTimeAsync(0);
+  await vi.advanceTimersByTimeAsync(0);
+}
+
 beforeEach(() => {
+  vi.useFakeTimers();
   resetStores();
   setDraftLocalEditListener(() => undefined);
   setDraftLocalFlushListener(() => undefined);
@@ -52,6 +58,7 @@ beforeEach(() => {
 
 afterEach(() => {
   vi.restoreAllMocks();
+  vi.useRealTimers();
   setDraftLocalEditListener(null);
   setDraftLocalFlushListener(null);
   setDraftLocalDeleteListener(null);
@@ -76,7 +83,7 @@ function draftContent(id: string) {
     ?.content;
 }
 
-it("brings back an edit that storage refused when its account is signed in again", async () => {
+it("brings back an edit that storage refused when its account is signed in again", () => {
   bindOwner(OWNER_A);
   const store = useLandingDraftStore.getState();
   store.createDraftWithId("quota-row", null);
@@ -92,9 +99,7 @@ it("brings back an edit that storage refused when its account is signed in again
   vi.restoreAllMocks();
   bindOwner(OWNER_A);
 
-  await vi.waitFor(() =>
-    expect(draftContent("quota-row")).toEqual(typed("edit storage refused")),
-  );
+  expect(draftContent("quota-row")).toEqual(typed("edit storage refused"));
   expect(savedLandingDraftIds(landingDraftKey(OWNER_A))).toEqual(["quota-row"]);
 });
 
@@ -123,7 +128,7 @@ it("keeps edits in memory without throwing or rejecting when returning while sto
     expect(draftContent("quota-still-full-row")).toEqual(
       typed("edit storage refused"),
     );
-    await drainRejections();
+    await flushRejections();
     expect(unhandled.seen).toEqual([]);
 
     bindOwner(ownerB);
@@ -132,7 +137,7 @@ it("keeps edits in memory without throwing or rejecting when returning while sto
     expect(draftContent("quota-still-full-row")).toEqual(
       typed("edit storage refused"),
     );
-    await drainRejections();
+    await flushRejections();
     expect(unhandled.seen).toEqual([]);
 
     vi.restoreAllMocks();
@@ -172,7 +177,7 @@ it("keeps A's edits across a rapid synchronous A -> B -> A -> C -> A switch", as
     vi.restoreAllMocks();
     bindOwner(ownerA);
     bindOwner(ownerC);
-    await drainRejections();
+    await flushRejections();
     bindOwner(ownerA);
 
     expect(draftContent("quota-rapid-row")).toEqual(
@@ -252,4 +257,38 @@ it("keeps both a pre-update shared draft and an edit typed while full across swi
     "draft-old-edit",
   ]);
   expect(window.localStorage.getItem(LANDING_DRAFT_PERSIST_KEY)).toBeNull();
+});
+
+it("keeps image attachment hashes rooted in landingLiveImageRootHashes while held in unsavedByAccount after a quota-refused switch", () => {
+  const ownerA = "quota-image-owner-a";
+  const ownerB = "quota-image-owner-b";
+  const imageHash = "cd".repeat(32);
+  const imageContent: JsonContent = {
+    type: "doc",
+    content: [
+      {
+        type: "imageAttachment",
+        attrs: { id: "img-1", hash: imageHash, byHashEligible: true },
+      },
+    ],
+  };
+
+  bindOwner(ownerA);
+  failStorageWritesFor(ownerA);
+  const store = useLandingDraftStore.getState();
+  expect(() => store.createDraftWithId("quota-image-row", null)).toThrow();
+  expect(() =>
+    store.setDraftContent("quota-image-row", imageContent, null),
+  ).toThrow();
+  expect(landingLiveImageRootHashes().has(imageHash)).toBe(true);
+
+  bindOwner(ownerB);
+  expect(useLandingDraftStore.getState().drafts).toEqual([]);
+  expect(landingLiveImageRootHashes().has(imageHash)).toBe(true);
+
+  vi.restoreAllMocks();
+  bindOwner(ownerA);
+  expect(landingLiveImageRootHashes().has(imageHash)).toBe(true);
+  store.deleteDraft("quota-image-row");
+  expect(landingLiveImageRootHashes().has(imageHash)).toBe(false);
 });

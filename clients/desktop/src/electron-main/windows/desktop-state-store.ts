@@ -3360,13 +3360,17 @@ function showsTasks(tasks: TaskWindow | undefined): boolean {
 
 /**
  * A window's own tasks with the held ones it lacks added after them, the
- * person's selection kept; the held ones alone when it has no task tab.
+ * person's selection kept; the held ones alone when it has no task or strip tab.
  */
 function withHeldTabs(
   own: TaskWindow,
   held: TaskWindow | undefined,
 ): TaskWindow {
-  if (held === undefined || own.epicTabs.length === 0) return held ?? own;
+  if (
+    held === undefined ||
+    (own.epicTabs.length === 0 && !stripShowsTabs(own.tabStripLayout))
+  )
+    return held ?? own;
   const ids = new Set(own.epicTabs.map(({ id }) => id));
   const added = held.epicTabs.filter(({ id }) => !ids.has(id));
   return {

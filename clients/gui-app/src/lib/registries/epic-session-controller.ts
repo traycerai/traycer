@@ -1407,8 +1407,12 @@ function createEpicSessionController(): EpicSessionController {
     void releaseDesktopEpicOwnership(tabId, admission).then((result) => {
       if (result === undefined || result.released) return;
       refusedReleases.add(tabId);
+      const latest = currentOwnershipAdmission();
       // Refused after an admission was already applied: no later one comes.
-      if (issuedRoute !== desktopRestoredRouteRevision())
+      if (
+        issuedRoute !== desktopRestoredRouteRevision() ||
+        (latest !== undefined && latest !== admission)
+      )
         resendRefusedReleases();
     });
   }
@@ -4058,6 +4062,7 @@ function createEpicSessionController(): EpicSessionController {
       }
       entries.clear();
       surfaces.clear();
+      refusedReleases.clear();
       registry.owedWrites.clear();
       pendingReconcile.clear();
       reconcileAllPending = false;

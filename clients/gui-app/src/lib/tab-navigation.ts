@@ -80,7 +80,11 @@ import {
 } from "@/stores/tabs/system-tab-modal-bridge";
 import { useHistorySearchStore } from "@/stores/home/history-search-store";
 import { parseHistorySearch } from "@/lib/history-search";
-import { historyStamp, isStaleHistory } from "@/lib/history-search-admission";
+import {
+  historyStamp,
+  isStaleHistory,
+  type HistoryStamp,
+} from "@/lib/history-search-admission";
 import { parseHistoryScope } from "@/lib/history-scope";
 import { armHistoryModalScope } from "@/lib/history-scope-handoff";
 import { useSettingsSectionStore } from "@/stores/tabs/settings-section-store";
@@ -187,6 +191,7 @@ interface PendingNavigation {
   readonly expectedRef: TabRef | null;
   readonly intent: TabNavigationIntent | null;
   readonly routeOptions: NavigateOptions;
+  readonly historyOriginStamp: HistoryStamp | null;
   readonly activation: CoordinatedTabActivation | null;
   readonly preparedSwap: PreparedDraftSwap | null;
   readonly preparedPair: PreparedPairRestore | null;
@@ -587,15 +592,27 @@ function currentBackingMatches(destination: TabNavigationDestination): boolean {
   return ref !== null && tabRefKey(ref) === destination.refKey;
 }
 
+function originHistoryStamp(
+  intent: TabNavigationIntent | null,
+  routeOptions: NavigateOptions,
+): HistoryStamp | null {
+  return intent?.kind === "history" || routeOptions.to === "/epics"
+    ? historyStamp()
+    : null;
+}
+
 function applyEnvelope(
   options: NavigateOptions,
   envelope: TabNavigationEnvelope,
+  originStamp: HistoryStamp | null,
 ): NavigateOptions {
+  const stamp =
+    options.to === "/epics" ? (originStamp ?? historyStamp()) : undefined;
   return {
     ...options,
     state: (previous) => ({
       ...previous,
-      ...(options.to === "/epics" ? historyStamp() : {}),
+      ...(stamp ?? {}),
       [HISTORY_ENVELOPE_KEY]: envelope,
     }),
   };
@@ -879,6 +896,7 @@ export class TabNavigationController {
       expectedRef: focusedRef,
       intent: canonical,
       routeOptions,
+      historyOriginStamp: originHistoryStamp(canonical, routeOptions),
       activation: null,
       preparedSwap: null,
       preparedPair: {
@@ -1191,6 +1209,7 @@ export class TabNavigationController {
       expectedRef: activation.ref,
       intent,
       routeOptions,
+      historyOriginStamp: originHistoryStamp(intent, routeOptions),
       activation,
       preparedSwap: null,
       preparedPair: null,
@@ -1405,6 +1424,7 @@ export class TabNavigationController {
       expectedRef: ref,
       intent,
       routeOptions,
+      historyOriginStamp: originHistoryStamp(intent, routeOptions),
       activation: null,
       preparedSwap: swap,
       preparedPair: null,
@@ -1422,7 +1442,13 @@ export class TabNavigationController {
   ): void {
     this.pending.set(pending.envelope.token, pending);
     try {
-      void navigate(applyEnvelope(pending.routeOptions, pending.envelope)).then(
+      void navigate(
+        applyEnvelope(
+          pending.routeOptions,
+          pending.envelope,
+          pending.historyOriginStamp,
+        ),
+      ).then(
         () => this.settle(pending.envelope.token, navigate),
         () => this.cancelUserNavigation(pending.envelope.token, navigate),
       );
@@ -1529,7 +1555,10 @@ export class TabNavigationController {
     if (ref === null) return;
     const intent =
       intentForRef(ref, location.pathname, location.search) ?? pending.intent;
-    if (intent !== null) this.rememberRoute(ref, intent, location.search);
+    if (intent !== null)
+      this.rememberRoute(ref, intent, location.search, {
+        state: pending.historyOriginStamp ?? location.state,
+      });
     if (ref.kind === "history" || ref.kind === "settings") {
       useTabsStore
         .getState()
@@ -1707,6 +1736,7 @@ export class TabNavigationController {
       expectedRef: navigation.ref,
       intent: navigation.intent,
       routeOptions,
+      historyOriginStamp: originHistoryStamp(navigation.intent, routeOptions),
       activation: null,
       preparedSwap: null,
       preparedPair: null,
@@ -1718,7 +1748,9 @@ export class TabNavigationController {
     this.pending.set(envelope.token, pending);
     if (kind === "repair-replace") this.repairCount += 1;
     try {
-      void navigate(applyEnvelope(routeOptions, envelope)).then(
+      void navigate(
+        applyEnvelope(routeOptions, envelope, pending.historyOriginStamp),
+      ).then(
         () => this.settle(envelope.token, navigate),
         () => this.handleCorrectionFailure(pending, navigate),
       );
@@ -1792,7 +1824,10 @@ export class TabNavigationController {
     const ref = routed.ref;
     if (preserveStartupFocus && activeEmptyFocusKeepsBackingRef(ref)) {
       const intent = intentForRef(ref, location.pathname, location.search);
-      if (intent !== null) this.rememberRoute(ref, intent, location.search);
+      if (intent !== null)
+        this.rememberRoute(ref, intent, location.search, {
+          state: location.state,
+        });
       return;
     }
     this.resolveExternalRoutedRef(location, routed, navigate);
@@ -1841,7 +1876,9 @@ export class TabNavigationController {
       this.issueLandingCorrection(location, navigate);
       return;
     }
-    this.rememberRoute(HOME_TAB_REF, homeTabIntent(), location.search);
+    this.rememberRoute(HOME_TAB_REF, homeTabIntent(), location.search, {
+      state: location.state,
+    });
   }
 
   /**
@@ -1915,7 +1952,10 @@ export class TabNavigationController {
       // backs this route, and re-focusing it there is a real move.
       if (refsEqual(focusedRefOfLayout(currentLayout()), ref)) {
         const intent = intentForRef(ref, location.pathname, location.search);
-        if (intent !== null) this.rememberRoute(ref, intent, location.search);
+        if (intent !== null)
+          this.rememberRoute(ref, intent, location.search, {
+            state: location.state,
+          });
         return;
       }
       const activation = this.activateExternalTarget({ kind: "ref", ref });
@@ -1924,7 +1964,10 @@ export class TabNavigationController {
         return;
       }
       const intent = intentForRef(ref, location.pathname, location.search);
-      if (intent !== null) this.rememberRoute(ref, intent, location.search);
+      if (intent !== null)
+        this.rememberRoute(ref, intent, location.search, {
+          state: location.state,
+        });
       return;
     }
     if (routed.epicId === null) {
@@ -1954,7 +1997,9 @@ export class TabNavigationController {
       },
     });
     if (activation.ref.id === ref.id) {
-      this.rememberRoute(activation.ref, intent, location.search);
+      this.rememberRoute(activation.ref, intent, location.search, {
+        state: location.state,
+      });
       return;
     }
     this.issueCorrection(navigate, {
@@ -1992,7 +2037,10 @@ export class TabNavigationController {
     }
     const activation = this.activateExternalTarget({ kind: "ref", ref });
     if (activation === null) this.issueLandingCorrection(location, navigate);
-    else this.rememberRoute(ref, draftTabIntent(draftId), location.search);
+    else
+      this.rememberRoute(ref, draftTabIntent(draftId), location.search, {
+        state: location.state,
+      });
   }
 
   /**
@@ -2126,7 +2174,9 @@ export class TabNavigationController {
       this.issueLandingCorrection(location, navigate);
       return;
     }
-    this.rememberRoute(ref, systemIntent, location.search);
+    this.rememberRoute(ref, systemIntent, location.search, {
+      state: location.state,
+    });
     useTabsStore.getState().rememberSystemTabPath(kind, location.pathname);
   }
 
@@ -2167,7 +2217,9 @@ export class TabNavigationController {
     if (isHomeTabEnabled()) {
       if (this.activateExternalTarget({ kind: "home" }) === null) return;
       const intent = homeTabIntent();
-      this.rememberRoute(HOME_TAB_REF, intent, location.search);
+      this.rememberRoute(HOME_TAB_REF, intent, location.search, {
+        state: location.state,
+      });
       this.issueCorrection(navigate, {
         navigation: {
           destination: destinationForRef(HOME_TAB_REF),
@@ -2293,7 +2345,9 @@ export class TabNavigationController {
     }
     const intent = intentForRef(routed.ref, location.pathname, location.search);
     if (intent !== null)
-      this.rememberRoute(routed.ref, intent, location.search);
+      this.rememberRoute(routed.ref, intent, location.search, {
+        state: location.state,
+      });
   }
 
   /**
@@ -2304,12 +2358,19 @@ export class TabNavigationController {
     ref: TabRef,
     intent: TabNavigationIntent,
     committedSearch: Readonly<Record<string, unknown>> | undefined,
+    historyLocation: { readonly state: unknown } | undefined,
   ): void {
+    if (
+      intent.kind === "history" &&
+      isStaleHistory(historyLocation, undefined)
+    ) {
+      this.latestRouteByRef.delete(tabRefKey(ref));
+      return;
+    }
     // A system modal open over the tab is not part of its route: a later
     // return to the tab must not reopen it.
     const search = committedSearch && withOverlayCleared(committedSearch);
-    const history =
-      intent.kind === "history" ? { state: historyStamp() } : undefined;
+    const history = intent.kind === "history" ? historyLocation : undefined;
     this.latestRouteByRef.set(tabRefKey(ref), {
       intent,
       get committedSearch() {

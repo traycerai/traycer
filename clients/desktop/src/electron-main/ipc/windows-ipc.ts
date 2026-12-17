@@ -370,6 +370,7 @@ async function openEpicInNewWindow(
         bridge.windowRegistry.getRecordById(failed) === null &&
         bridge.ownership.getOwner(movedTabId) === null
       ) {
+        bridge.perWindowState.clear(failed);
         restoreSource();
         if (currentOwner === sourceWindowId && current())
           bridge.ownership.claim(movedTabId, epicId, sourceWindowId);

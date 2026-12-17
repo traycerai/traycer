@@ -2207,6 +2207,273 @@ describe("saved account task tabs while the import index is unread", () => {
     next.stop();
     await next.store.flush();
   });
+
+  it("preserves a held split of two newly added task tabs with its ratio and focusedSide when merging into a window's own strip", async () => {
+    const t1 = { id: "t1", epicId: "epic-1", name: "One" };
+    const t2 = { id: "t2", epicId: "epic-2", name: "Two" };
+    const ownTab = { id: "own-tab", epicId: "epic-own", name: "Own" };
+    const canvas1: JsonValue = { tiles: ["tile-1"] };
+    const canvas2: JsonValue = { tiles: ["tile-2"] };
+    const ownCanvas: JsonValue = { tiles: ["tile-own"] };
+    const splitItem: JsonValue = {
+      kind: "split",
+      id: "split-t1-t2",
+      left: { kind: "tab", ref: { kind: "epic", id: t1.id } },
+      right: { kind: "tab", ref: { kind: "epic", id: t2.id } },
+      ratio: 0.35,
+      focusedSide: "right",
+    };
+    await seedAccountWindows({
+      "window-a": {
+        ...emptyWindow,
+        epicTabs: [t1, t2],
+        activeTabId: t1.id,
+        canvasByTabId: { [t1.id]: canvas1, [t2.id]: canvas2 },
+        tabStripLayout: {
+          version: 2,
+          items: [splitItem],
+          activeItemId: "split-t1-t2",
+        },
+        activeRoute: `/epics/${t1.epicId}/${t1.id}`,
+      },
+    });
+
+    const held = await openWithUnreadIndex();
+    await afterBatch(
+      held.store.setWindowSnapshots(
+        {
+          "window-a": {
+            ...emptyWindow,
+            epicTabs: [ownTab],
+            activeTabId: ownTab.id,
+            canvasByTabId: { [ownTab.id]: ownCanvas },
+            tabStripLayout: strip(ownTab.id),
+            activeRoute: `/epics/${ownTab.epicId}/${ownTab.id}`,
+          },
+        },
+        [],
+        null,
+      ),
+    );
+    await held.store.flush();
+    held.stop();
+
+    const saved = JSON.parse(await readFile(filePath, "utf8"));
+    expect(
+      saved.landingByAccount[alice].windows["window-a"].tasks.tabStripLayout
+        .items,
+    ).toEqual([stripItem(ownTab.id), splitItem]);
+
+    const next = await reopenReadable();
+    expect(next.store.getWindowSnapshots()["window-a"]).toMatchObject({
+      epicTabs: [ownTab, t1, t2],
+      activeTabId: ownTab.id,
+      canvasByTabId: {
+        [t1.id]: canvas1,
+        [t2.id]: canvas2,
+        [ownTab.id]: ownCanvas,
+      },
+      tabStripLayout: {
+        items: [stripItem(ownTab.id), splitItem],
+        activeItemId: `tab:epic:${ownTab.id}`,
+      },
+    });
+    next.stop();
+    await next.store.flush();
+  });
+
+  it("keeps the window's placement for an overlapping split tab and appends only the newly added side as a standalone tab", async () => {
+    const t1 = { id: "t1", epicId: "epic-1", name: "One" };
+    const t2 = { id: "t2", epicId: "epic-2", name: "Two" };
+    const t3 = { id: "t3", epicId: "epic-3", name: "Three" };
+    const t4 = { id: "t4", epicId: "epic-4", name: "Four" };
+    const t5 = { id: "t5", epicId: "epic-5", name: "Five" };
+    const t6 = { id: "t6", epicId: "epic-6", name: "Six" };
+    const otherTab = { id: "other-tab", epicId: "epic-other", name: "Other" };
+    const rightAddedSplit: JsonValue = {
+      kind: "split",
+      id: "split-t1-t2",
+      left: { kind: "tab", ref: { kind: "epic", id: t1.id } },
+      right: { kind: "tab", ref: { kind: "epic", id: t2.id } },
+      ratio: 0.4,
+      focusedSide: "left",
+    };
+    const leftAddedSplit: JsonValue = {
+      kind: "split",
+      id: "split-t6-t5",
+      left: { kind: "tab", ref: { kind: "epic", id: t6.id } },
+      right: { kind: "tab", ref: { kind: "epic", id: t5.id } },
+      ratio: 0.6,
+      focusedSide: "right",
+    };
+    const bothExistingSplit: JsonValue = {
+      kind: "split",
+      id: "split-t3-t4",
+      left: { kind: "tab", ref: { kind: "epic", id: t3.id } },
+      right: { kind: "tab", ref: { kind: "epic", id: t4.id } },
+      ratio: 0.5,
+      focusedSide: "left",
+    };
+    await seedAccountWindows({
+      "window-a": {
+        ...emptyWindow,
+        epicTabs: [t1, t2],
+        activeTabId: t1.id,
+        tabStripLayout: {
+          version: 2,
+          items: [rightAddedSplit],
+          activeItemId: "split-t1-t2",
+        },
+        activeRoute: `/epics/${t1.epicId}/${t1.id}`,
+      },
+      "window-b": {
+        ...emptyWindow,
+        epicTabs: [t6, t5, t3, t4],
+        activeTabId: t6.id,
+        tabStripLayout: {
+          version: 2,
+          items: [leftAddedSplit, bothExistingSplit],
+          activeItemId: "split-t6-t5",
+        },
+        activeRoute: `/epics/${t6.epicId}/${t6.id}`,
+      },
+    });
+
+    const held = await openWithUnreadIndex();
+    await afterBatch(
+      held.store.setWindowSnapshots(
+        {
+          "window-a": {
+            ...emptyWindow,
+            epicTabs: [otherTab, t1],
+            activeTabId: t1.id,
+            tabStripLayout: {
+              version: 2,
+              items: [stripItem(otherTab.id), stripItem(t1.id)],
+              activeItemId: `tab:epic:${t1.id}`,
+            },
+            activeRoute: `/epics/${t1.epicId}/${t1.id}`,
+          },
+          "window-b": {
+            ...emptyWindow,
+            epicTabs: [t5, t3, t4],
+            activeTabId: t5.id,
+            tabStripLayout: {
+              version: 2,
+              items: [stripItem(t5.id), stripItem(t3.id), stripItem(t4.id)],
+              activeItemId: `tab:epic:${t5.id}`,
+            },
+            activeRoute: `/epics/${t5.epicId}/${t5.id}`,
+          },
+        },
+        [],
+        null,
+      ),
+    );
+    await held.store.flush();
+    held.stop();
+
+    const saved = JSON.parse(await readFile(filePath, "utf8"));
+    expect(
+      saved.landingByAccount[alice].windows["window-a"].tasks.tabStripLayout
+        .items,
+    ).toEqual([stripItem(otherTab.id), stripItem(t1.id), stripItem(t2.id)]);
+    expect(
+      saved.landingByAccount[alice].windows["window-b"].tasks.tabStripLayout
+        .items,
+    ).toEqual([
+      stripItem(t5.id),
+      stripItem(t3.id),
+      stripItem(t4.id),
+      stripItem(t6.id),
+    ]);
+
+    const next = await reopenReadable();
+    expect(next.store.getWindowSnapshots()["window-a"]).toMatchObject({
+      epicTabs: [otherTab, t1, t2],
+      activeTabId: t1.id,
+      tabStripLayout: {
+        items: [stripItem(otherTab.id), stripItem(t1.id), stripItem(t2.id)],
+        activeItemId: `tab:epic:${t1.id}`,
+      },
+    });
+    expect(next.store.getWindowSnapshots()["window-b"]).toMatchObject({
+      epicTabs: [t5, t3, t4, t6],
+      activeTabId: t5.id,
+      tabStripLayout: {
+        items: [
+          stripItem(t5.id),
+          stripItem(t3.id),
+          stripItem(t4.id),
+          stripItem(t6.id),
+        ],
+        activeItemId: `tab:epic:${t5.id}`,
+      },
+    });
+    next.stop();
+    await next.store.flush();
+  });
+
+  it("keeps a window's open system tab in tabStripLayout while appending held task tabs when epicTabs is empty", async () => {
+    const oldTab = { id: "tab-old", epicId: "epic-old", name: "Old" };
+    const oldCanvas: JsonValue = { tiles: ["old-tile"] };
+    const historySystemTabs: JsonValue = {
+      history: {
+        id: "history",
+        kind: "history",
+        name: "History",
+        lastPath: null,
+      },
+      settings: null,
+    };
+    await seedAccountWindows({
+      "window-a": {
+        ...emptyWindow,
+        epicTabs: [oldTab],
+        activeTabId: oldTab.id,
+        canvasByTabId: { [oldTab.id]: oldCanvas },
+        tabStripLayout: strip(oldTab.id),
+        activeRoute: `/epics/${oldTab.epicId}/${oldTab.id}`,
+      },
+    });
+
+    const held = await openWithUnreadIndex();
+    await afterBatch(
+      held.store.setWindowSnapshots(
+        {
+          "window-a": {
+            ...emptyWindow,
+            tabStripLayout: {
+              version: 2,
+              items: [],
+              activeItemId: "system:history",
+              systemTabs: historySystemTabs,
+            },
+            activeRoute: "/epics",
+          },
+        },
+        [],
+        null,
+      ),
+    );
+    await held.store.flush();
+    held.stop();
+
+    const next = await reopenReadable();
+    expect(next.store.getWindowSnapshots()["window-a"]).toMatchObject({
+      epicTabs: [oldTab],
+      activeTabId: null,
+      activeRoute: "/epics",
+      canvasByTabId: { [oldTab.id]: oldCanvas },
+      tabStripLayout: {
+        items: [stripItem(oldTab.id)],
+        activeItemId: "system:history",
+        systemTabs: historySystemTabs,
+      },
+    });
+    next.stop();
+    await next.store.flush();
+  });
 });
 
 describe("a Clear of local data", () => {

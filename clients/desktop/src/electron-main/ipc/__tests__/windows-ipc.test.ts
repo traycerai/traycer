@@ -1474,6 +1474,132 @@ describe("account-bound epic tab moves", () => {
       await rm(directory, { recursive: true, force: true });
     }
   });
+
+  it("clears a failed destination snapshot when a native close during quit skips close-time deletion before rollback", async () => {
+    const directory = await mkdtemp(
+      join(tmpdir(), "traycer-epic-close-during-quit-load-"),
+    );
+    const windows = await registerDraftWindows(directory, true, true);
+    const moved = { id: "tab-a", epicId: "epic-a", name: "Alpha" };
+    const stayed = { id: "tab-b", epicId: "epic-b", name: "Beta" };
+    windows.registry.createFailure = new Error("destination load failed");
+    const realForceClose = windows.registry.forceCloseById.bind(
+      windows.registry,
+    );
+    vi.spyOn(windows.registry, "forceCloseById").mockImplementation(
+      async (windowId, authorizeDestroy) => {
+        windows.registry.forceCloseRequests.push(windowId);
+        if (windows.registry.getRecordById(windowId) === null) return;
+        await realForceClose(windowId, authorizeDestroy);
+      },
+    );
+    let destinationTabsAfterQuitClose:
+      | PerWindowSnapshot["epicTabs"]
+      | undefined;
+    let ownerAfterQuitClose: string | null | undefined;
+    windows.registry.duringCreate = () => {
+      // Simulate quit beginning before the native close so onWindowRegistryChange
+      // releases ownership without deleting the seeded destination snapshot.
+      windows.registry.quitting = true;
+      void windows.registry.closeById("created-1");
+      destinationTabsAfterQuitClose =
+        windows.snapshots.getWindowSnapshots()["created-1"]?.epicTabs;
+      ownerAfterQuitClose = windows.bridge.ownership.getOwner(moved.id);
+    };
+    try {
+      await loadDraftPicks(windows, 101);
+      await admittedWindowUpdate(windows, 101, {
+        epicTabs: [moved, stayed],
+        activeTabId: moved.id,
+        canvasByTabId: { [moved.id]: { layout: "split" } },
+      });
+      expect(
+        windows.bridge.ownership.claim(moved.id, moved.epicId, "window-a"),
+      ).toEqual({ ok: true });
+
+      await expect(
+        draftWindowInvoke(
+          RunnerHostInvoke.windowsRequestOpenEpicInNewWindow,
+          101,
+          moved.epicId,
+          moved.name,
+          moved.id,
+        ),
+      ).resolves.toMatchObject({
+        runnerHostFault: { code: null, name: "Error" },
+      });
+      await windows.snapshots.flush();
+
+      expect(windows.registry.forceCloseRequests).toEqual(["created-1"]);
+      expect(destinationTabsAfterQuitClose).toEqual([moved]);
+      expect(ownerAfterQuitClose).toBeNull();
+      expect(windows.perWindowState.get("window-a").epicTabs).toEqual([
+        moved,
+        stayed,
+      ]);
+      expect(windows.perWindowState.get("window-a").canvasByTabId).toEqual({
+        [moved.id]: { layout: "split" },
+      });
+      expect(windows.bridge.ownership.getOwner(moved.id)).toBe("window-a");
+      expect(windows.perWindowState.get("created-1").epicTabs).toEqual([]);
+      expect(windows.perWindowState.get("created-1").canvasByTabId).toEqual({});
+      expect(
+        windows.snapshots.getWindowSnapshots()["created-1"],
+      ).toBeUndefined();
+      expect(
+        windows.snapshots
+          .getRestorableWindowEntries()
+          .map(({ windowId }) => windowId),
+      ).toEqual(["window-a"]);
+
+      const windowsPath = join(directory, "desktop-windows.json");
+      const saved = JSON.parse(await readFile(windowsPath, "utf8"));
+      expect(Object.hasOwn(saved.windows, "created-1")).toBe(false);
+      expect(
+        Object.hasOwn(
+          saved.landingByAccount[credentialAccountHash(ACCOUNT)].windows,
+          "created-1",
+        ),
+      ).toBe(false);
+      expect(
+        saved.landingByAccount[credentialAccountHash(ACCOUNT)].windows[
+          "window-a"
+        ].tasks,
+      ).toMatchObject({
+        epicTabs: [moved, stayed],
+        canvasByTabId: { [moved.id]: { layout: "split" } },
+      });
+
+      const reopenedStore = new DesktopStateStore({
+        filePath: windowsPath,
+        logger: { warn: vi.fn(), error: vi.fn() },
+      });
+      await reopenedStore.load();
+      const reopened = await bindReopenedLandingAccount(
+        reopenedStore,
+        "window-a",
+        ACCOUNT,
+      );
+      try {
+        expect(
+          reopenedStore
+            .getRestorableWindowEntries()
+            .map(({ windowId }) => windowId),
+        ).toEqual(["window-a"]);
+        expect(reopened.state.get("window-a").epicTabs).toEqual([
+          moved,
+          stayed,
+        ]);
+        expect(reopenedStore.getWindowSnapshots()["created-1"]).toBeUndefined();
+      } finally {
+        reopened.dispose();
+        await reopenedStore.flush();
+      }
+    } finally {
+      await closeDraftWindows(windows);
+      await rm(directory, { recursive: true, force: true });
+    }
+  });
 });
 
 describe("ownership IPC window admission", () => {

@@ -20,9 +20,11 @@ import {
   type HistorySearchState,
 } from "@/lib/history-search";
 import {
+  appliedClearCount,
   captureAccountWriteLifetime,
   subscribeAccountPreferences,
   subscribeAccountPreferencesReset,
+  subscribeAppliedClear,
   accountWriteLifetimeCurrent,
 } from "@/lib/persist/preference-storage";
 import { useHistorySearchStore } from "@/stores/home/history-search-store";
@@ -102,7 +104,11 @@ export function useRouteHistorySearchState(
   const routeKey = historySearchKey(routeSearch);
 
   const [ownerAtMount] = useState(captureAccountWriteLifetime);
+  const [clearsAtMount] = useState(appliedClearCount);
   const queryOwner = useRef(ownerAtMount);
+  const clearCountRef = useRef(clearsAtMount);
+  const clearingPreClearRouteRef = useRef(false);
+  const postClearRouteKeysRef = useRef<Set<string> | null>(null);
   const pendingTimerRef = useRef<number | null>(null);
   const pendingQueryRef = useRef<string | null>(null);
   const latestDraftQueryRef = useRef<string | null>(null);
@@ -174,6 +180,8 @@ export function useRouteHistorySearchState(
       if (dispatchingOwnNavigationRef.current) {
         return;
       }
+      clearingPreClearRouteRef.current = false;
+      postClearRouteKeysRef.current = null;
       // A query typed but not yet written to the URL is still what the person
       // sees: when the navigation leaves History, keep it as the History
       // search memory, so the modal this page may be turning into (a widened
@@ -222,9 +230,14 @@ export function useRouteHistorySearchState(
   });
   useEffect(() => {
     if (historyShowsAsModal || !onHistoryRoute) return;
+    if (clearingPreClearRouteRef.current) {
+      if (!postClearRouteKeysRef.current?.has(routeKey)) return;
+      clearingPreClearRouteRef.current = false;
+      postClearRouteKeysRef.current = null;
+    }
     if (isStaleHistory(router.state.location, undefined)) return;
     useHistorySearchStore.getState().update({ ...routeSearch });
-  }, [historyShowsAsModal, onHistoryRoute, routeSearch, router]);
+  }, [historyShowsAsModal, onHistoryRoute, routeKey, routeSearch, router]);
 
   const dispatchRouteSearch = useCallback(
     (trackedQuery: string | null, action: RouteSearchAction): void => {
@@ -232,7 +245,11 @@ export function useRouteHistorySearchState(
         return;
       }
 
-      const currentSearch = parseHistorySearch(router.latestLocation.search);
+      const baseOnDefault =
+        action.kind === "clear" || clearingPreClearRouteRef.current;
+      const currentSearch = baseOnDefault
+        ? DEFAULT_HISTORY_SEARCH
+        : parseHistorySearch(router.latestLocation.search);
       const expectedState =
         action.kind === "clear"
           ? DEFAULT_HISTORY_SEARCH
@@ -242,6 +259,12 @@ export function useRouteHistorySearchState(
               ),
             );
       const expectedKey = historySearchKey(expectedState);
+      if (clearingPreClearRouteRef.current) {
+        const postClearKeys =
+          postClearRouteKeysRef.current ?? new Set<string>();
+        postClearKeys.add(expectedKey);
+        postClearRouteKeysRef.current = postClearKeys;
+      }
       const writeId = nextWriteIdRef.current + 1;
       nextWriteIdRef.current = writeId;
       const entry: InFlightSearchWrite = { id: writeId, key: expectedKey };
@@ -276,10 +299,10 @@ export function useRouteHistorySearchState(
             if (action.kind === "clear") {
               return clearHistorySearchParams(prev);
             }
-            const next = patchHistorySearch(
-              parseHistorySearch(prev),
-              action.patch,
-            );
+            const base = baseOnDefault
+              ? DEFAULT_HISTORY_SEARCH
+              : parseHistorySearch(prev);
+            const next = patchHistorySearch(base, action.patch);
             return {
               ...clearHistorySearchParams(prev),
               ...historySearchToParams(next),
@@ -292,6 +315,14 @@ export function useRouteHistorySearchState(
         inFlightWritesRef.current = inFlightWritesRef.current.filter(
           (write) => write.id !== writeId,
         );
+        if (
+          clearingPreClearRouteRef.current &&
+          inFlightWritesRef.current.length === 0 &&
+          !hasHistorySearchParams(router.state.location.search)
+        ) {
+          clearingPreClearRouteRef.current = false;
+          postClearRouteKeysRef.current = null;
+        }
         setDraft((prev) => {
           if (
             prev === null ||
@@ -319,27 +350,41 @@ export function useRouteHistorySearchState(
   );
 
   const discardStaleDraft = useCallback(() => {
-    if (accountWriteLifetimeCurrent(queryOwner.current)) return;
+    const nextClearCount = appliedClearCount();
+    const cleared = nextClearCount !== clearCountRef.current;
+    if (!cleared && accountWriteLifetimeCurrent(queryOwner.current)) return;
     const previous = queryOwner.current;
     const next = captureAccountWriteLifetime();
-    discardDraft();
     queryOwner.current = next;
-    // An in-flight navigation may already have put the departing query
-    // in the router's search, which the next filter would inherit.
-    if (
-      previous.accountId !== null &&
-      previous.accountId !== next.accountId &&
-      hasHistorySearchParams(router.latestLocation.search)
-    )
+    clearCountRef.current = nextClearCount;
+    discardDraft();
+    const switched =
+      previous.accountId !== null && previous.accountId !== next.accountId;
+    // An in-flight navigation or pre-Clear route may still hold the departing
+    // search in the router's URL, which the next filter would inherit.
+    const hasRouteParams =
+      isHistoryPath(router.latestLocation.pathname) &&
+      (hasHistorySearchParams(router.latestLocation.search) ||
+        hasHistorySearchParams(router.state.location.search));
+    if ((cleared || switched) && hasRouteParams) {
+      if (cleared) {
+        clearingPreClearRouteRef.current = true;
+        postClearRouteKeysRef.current = new Set([
+          historySearchKey(DEFAULT_HISTORY_SEARCH),
+        ]);
+      }
       dispatchRouteSearch(null, { kind: "clear" });
+    }
   }, [discardDraft, dispatchRouteSearch, router]);
 
   useLayoutEffect(() => {
     const stop = subscribeAccountPreferences(discardStaleDraft);
     const stopReset = subscribeAccountPreferencesReset(discardStaleDraft);
+    const stopClear = subscribeAppliedClear(discardStaleDraft);
     return () => {
       stop();
       stopReset();
+      stopClear();
     };
   }, [discardStaleDraft]);
 

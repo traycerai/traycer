@@ -67,6 +67,8 @@ import {
 } from "@/stores/tabs/tab-command-coordinator";
 import { useTabsStore } from "@/stores/tabs/store";
 import type { TabRef } from "@/stores/tabs/types";
+import { isStaleHistory } from "@/lib/history-search-admission";
+import { bindAccountPreferences } from "@/lib/persist/preference-storage";
 
 const HISTORY_ENVELOPE_KEY = "__traycerTabNavigation";
 
@@ -2598,5 +2600,61 @@ describe("adversarial navigation: external supersede + POP + envelope fields", (
     });
     const auth3 = getTabNavigationDiagnostics().authoritySerial;
     expect(auth3).toBeGreaterThanOrEqual(auth2);
+  });
+
+  it("pending History navigation started under A does not stamp or leak A's query to B after account switch", async () => {
+    const nav = makeDeferredNavigate();
+    bindAccountPreferences({
+      accountId: "tab-nav-origin-a",
+      legacyEmail: null,
+    });
+    try {
+      const querySearch = { historyQuery: "secret-from-a" };
+      activateTabIntent(nav.asNavigate, historyTabIntent(), {
+        search: querySearch,
+      });
+
+      bindAccountPreferences({
+        accountId: "tab-nav-origin-b",
+        legacyEmail: null,
+      });
+
+      const stateUpdater = nav.optionsAt(0).state;
+      expect(typeof stateUpdater).toBe("function");
+      if (typeof stateUpdater !== "function") {
+        throw new Error("expected navigate state updater function");
+      }
+      const committedState = stateUpdater(emptyParsedHistoryState());
+      expect(committedState).toMatchObject({
+        historySearchScope: "tab-nav-origin-a",
+      });
+      expect(isStaleHistory({ state: committedState }, undefined)).toBe(true);
+
+      tabNavigationController.setLocationReader(() => ({
+        pathname: "/epics",
+        state: committedState,
+        search: querySearch,
+      }));
+      await nav.resolve(0);
+
+      activateTabIntent(nav.asNavigate, historyTabIntent(), undefined);
+      expect(nav.lastOptions().search).toBeUndefined();
+
+      tabNavigationController.setLocationReader(() => ({
+        pathname: "/epics",
+        state: {
+          __TSR_key: "external-history-a",
+          __TSR_index: 2,
+          historySearchScope: "tab-nav-origin-a",
+        },
+        search: querySearch,
+      }));
+      tabNavigationController.synchronizeInitialLocation();
+
+      activateTabIntent(nav.asNavigate, historyTabIntent(), undefined);
+      expect(nav.lastOptions().search).toBeUndefined();
+    } finally {
+      bindAccountPreferences(null);
+    }
   });
 });

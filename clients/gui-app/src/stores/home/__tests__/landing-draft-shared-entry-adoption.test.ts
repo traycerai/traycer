@@ -428,3 +428,72 @@ it("adopts omitted drafts and clears the shared entry when drafts is empty", () 
   });
   expectSharedEntryGone();
 });
+
+it("keeps another account's remaining device-only row private and preserves its selection when partially adopting", () => {
+  seedSharedEntry([
+    { id: "for-a", text: "a text" },
+    { id: "for-b-intro", text: "b intro text", introFor: OWNER_B },
+  ]);
+  editSavedLandingState(LANDING_DRAFT_PERSIST_KEY, {
+    activeDraftId: "for-b-intro",
+    resumeDraftId: "for-b-intro",
+  });
+
+  bindOwner(OWNER_A);
+
+  expect(draftIds()).toEqual(["for-a"]);
+  expect(savedLandingState(LANDING_DRAFT_PERSIST_KEY)).toMatchObject({
+    drafts: [],
+    activeDraftId: "for-b-intro",
+    resumeDraftId: "for-b-intro",
+  });
+  expect(window.localStorage.getItem(SHARED_DEVICE_ONLY_KEY)).not.toBeNull();
+  expect(sharedIds()).toEqual(["for-b-intro"]);
+
+  bindOwner(OWNER_B);
+
+  expect(draftIds()).toEqual(["for-b-intro"]);
+  expect(rowOf("for-b-intro")?.intro?.accountId).toBe(OWNER_B);
+  expect(useLandingDraftStore.getState().activeDraftId).toBe("for-b-intro");
+  expect(useLandingDraftStore.getState().resumeDraftId).toBe("for-b-intro");
+  expect(savedLandingState(landingDraftKey(OWNER_B))).toMatchObject({
+    activeDraftId: "for-b-intro",
+    resumeDraftId: "for-b-intro",
+  });
+  expectSharedEntryGone();
+});
+
+it("rolls back the owner's adopted draft when saving the remaining shared entry throws QuotaExceededError", () => {
+  seedSharedEntry([
+    { id: "shared-plain", text: "plain text" },
+    { id: "for-b", text: "b intro text", introFor: OWNER_B },
+  ]);
+  const setItem: Storage["setItem"] = Reflect.get(Storage.prototype, "setItem");
+  vi.spyOn(Storage.prototype, "setItem").mockImplementation(function (
+    this: Storage,
+    key: string,
+    value: string,
+  ) {
+    if (key === LANDING_DRAFT_PERSIST_KEY) {
+      throw new DOMException("storage is full", "QuotaExceededError");
+    }
+    setItem.call(this, key, value);
+  });
+
+  bindOwner(OWNER_A);
+
+  expect(draftIds()).toEqual([]);
+  expect(savedIds(OWNER_A)).toEqual([]);
+  expect(sharedIds()).toEqual(["for-b", "shared-plain"]);
+
+  vi.restoreAllMocks();
+  bindOwner(OWNER_B);
+
+  expect(draftIds()).toEqual(["for-b", "shared-plain"]);
+  expect(savedIds(OWNER_B)).toEqual(["for-b", "shared-plain"]);
+  expectSharedEntryGone();
+
+  bindOwner(OWNER_A);
+  expect(draftIds()).toEqual([]);
+  expect(savedIds(OWNER_A)).toEqual([]);
+});

@@ -1,11 +1,13 @@
 import type { HistoryState } from "@tanstack/react-router";
 import { captureAccountWriteLifetime } from "@/lib/persist/preference-storage";
 
+export type HistoryStamp = HistoryState & {
+  historySearchScope: string | null;
+};
+
 // An entry is stamped with the account it was made under, so the same account
 // finds its filters again after signing out and back in within one session.
-export function historyStamp(): HistoryState & {
-  historySearchScope: string | null;
-} {
+export function historyStamp(): HistoryStamp {
   return { historySearchScope: captureAccountWriteLifetime().accountId };
 }
 
