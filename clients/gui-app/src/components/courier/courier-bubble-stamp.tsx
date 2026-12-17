@@ -265,7 +265,7 @@ function WaitingButton(props: {
           step.pending ? "cursor-default opacity-55" : "cursor-pointer",
         )}
       >
-        <span className="inline-flex rounded-full group-focus-visible/waiting:ring-2 group-focus-visible/waiting:ring-ring">
+        <span className="inline-flex rounded-full align-middle group-focus-visible/waiting:ring-2 group-focus-visible/waiting:ring-ring">
           <CourierWaitingBar />
         </span>
       </button>
