@@ -1562,14 +1562,20 @@ describe("a rename begun from a listed peer value", () => {
   });
 
   describe("under another authority", () => {
-    /** Base→A is held under the first authority; the second lists the row as Peer, and A is renamed there. */
+    interface TwoAuthorities {
+      readonly rig: Rig;
+      readonly first: string;
+    }
+
+    /** Base→A is held under the first authority; the second lists the row as `peerRow` while its pin is pending, and `second` is stamped there. */
     function renamedUnderSecond(
       first: LaneWriteIntent,
       second: LaneWriteIntent,
       peerRow: FakeIndexEntry,
-    ): Rig {
+    ): TwoAuthorities {
       const rig = openRig([entryOf(ARTIFACT, { title: "Base" })]);
-      rig.scope = { authorityEpoch: rig.authority(), cycle: 1 };
+      const firstAuthority = rig.authority();
+      rig.scope = { authorityEpoch: firstAuthority, cycle: 1 };
       rig.session.holdLevel(ROOT_LEVEL).setWindow({ start: 0, end: 10 });
       rig.pin(ARTIFACT);
       write(rig, first, "c1");
@@ -1578,34 +1584,109 @@ describe("a rename begun from a listed peer value", () => {
       rig.reopenHoldingPins([peerRow]);
       rig.scope = { authorityEpoch: rig.authority(), cycle: 1 };
       begin(rig.overlay, second).stamp("c2");
-      return rig;
+      return { rig, first: firstAuthority };
     }
 
-    it("does not retire a write drawn under the first authority", () => {
-      const rig = renamedUnderSecond(
+    it("draws only the second authority's write, keeps the first's held, and draws it again once the first is current", () => {
+      const { rig, first } = renamedUnderSecond(
         renameTo("A"),
         renameTo("A"),
         entryOf(ARTIFACT, { title: "Peer" }),
       );
 
-      expect(drawnIds(rig)).toEqual(["c1", "c2"]);
+      expect(drawnIds(rig)).toEqual(["c2"]);
+
+      rig.lane.changeAuthorityEpoch(first);
+      rig.settle();
+      rig.scope = { authorityEpoch: rig.authority(), cycle: 1 };
+      rig.settle();
+
+      expect(drawnIds(rig)).toContain("c1");
     });
 
-    it("retires nothing of another field or another artifact", () => {
-      const status = (artifactId: string): LaneWriteIntent => ({
-        kind: "update-artifact-status",
-        artifactId,
-        artifactType: "ticket",
-        status: 2,
-      });
-      const ticket = entryOf(ARTIFACT, { kind: "ticket", title: "Peer" });
-      const sameFieldElsewhere = renamedUnderSecond(
-        status(ARTIFACT),
+    it("draws a rename of the listed row from that row, then keeps it when the pin answers that row's own title", () => {
+      const { rig, first } = renamedUnderSecond(
         renameTo("A"),
+        renameTo("B"),
+        entryOf(ARTIFACT, { title: "Peer" }),
+      );
+
+      expect(drawnIds(rig)).toEqual(["c2"]);
+      expect(titleDrawn(rig, "Peer")).toBe("B");
+
+      rig.answerPins();
+
+      expect(drawnIds(rig)).toEqual(["c2"]);
+      expect(titleDrawn(rig, "Peer")).toBe("B");
+
+      // The second authority's pin answered a peer's title: the first's write was not judged by it, and the first authority lists the row as it was.
+      rig.lane.upsert([entryOf(ARTIFACT, { title: "Base" })]);
+      rig.lane.changeAuthorityEpoch(first);
+      rig.settle();
+      rig.scope = { authorityEpoch: rig.authority(), cycle: 1 };
+      rig.settle();
+      expect(drawnIds(rig)).toContain("c1");
+    });
+
+    it("keeps a write of another field held and undrawn, the same as one of the same field", () => {
+      const ticket = entryOf(ARTIFACT, { kind: "ticket", title: "Peer" });
+      const { rig, first } = renamedUnderSecond(
+        {
+          kind: "update-artifact-status",
+          artifactId: ARTIFACT,
+          artifactType: "ticket",
+          status: 2,
+        },
+        renameTo("B"),
         ticket,
       );
 
-      expect(drawnIds(sameFieldElsewhere)).toContain("c1");
+      expect(drawnIds(rig)).toEqual(["c2"]);
+
+      rig.lane.changeAuthorityEpoch(first);
+      rig.settle();
+      rig.scope = { authorityEpoch: rig.authority(), cycle: 1 };
+      rig.settle();
+
+      expect(drawnIds(rig)).toContain("c1");
+    });
+
+    it("shifts no child count for a move made under the first authority", () => {
+      const rig = openRig([
+        entryOf(ARTIFACT, { parentId: "p" }),
+        entryOf("p", {}),
+        entryOf("q", {}),
+      ]);
+      rig.scope = { authorityEpoch: rig.authority(), cycle: 1 };
+      rig.session.holdLevel(ROOT_LEVEL).setWindow({ start: 0, end: 10 });
+      for (const parent of ["p", "q"]) {
+        rig.session
+          .holdLevel({
+            position: { kind: "artifact", artifactId: parent },
+            sort: { field: "name", direction: "asc" },
+          })
+          .setWindow({ start: 0, end: 10 });
+      }
+      rig.pin(ARTIFACT);
+      write(rig, moveTo("q"), "c1");
+      expect(Object.fromEntries(rig.overlay.writes().childDeltas)).toEqual({
+        p: -1,
+        q: 1,
+      });
+
+      rig.lane.changeAuthorityEpoch("authority-2");
+      rig.settle();
+      rig.scope = { authorityEpoch: rig.authority(), cycle: 1 };
+      rig.settle();
+      // Something is drawn under the second authority, so the readers get its deltas.
+      write(
+        rig,
+        { kind: "rename-artifact", artifactId: "q", title: "Q2" },
+        "c2",
+      );
+
+      expect(drawnIds(rig)).toEqual(["c2"]);
+      expect(Object.fromEntries(rig.overlay.writes().childDeltas)).toEqual({});
     });
   });
 });
@@ -1706,6 +1787,168 @@ describe("a committed move's path veto on main, kept apart from its command and 
     rig.overlay.followCommands([gone("c1", "p")]);
 
     expect(rig.overlay.begin(throughX)).not.toBeNull();
+  });
+
+  it("lifts the veto on an answer heard after the move was dismissed, before its bound", () => {
+    const rig = opened();
+    acknowledgedMove(rig, false);
+    rig.overlay.followCommands([]);
+
+    rig.lane.upsert([entryOf("x", { parentId: "p" })]);
+    rig.settle();
+    rig.lane.upsert([entryOf("x", { parentId: "q" })]);
+    rig.settle();
+
+    expect(rig.overlay.begin(throughX)).not.toBeNull();
+  });
+
+  describe("an answer heard before the move went out, with its hold and command gone", () => {
+    const ROW_UNDER_Y = [
+      entryOf("x", { parentId: "y" }),
+      entryOf("y", {}),
+      entryOf("p", {}),
+      entryOf("q", {}),
+      entryOf("z", {}),
+    ];
+    const toY = moveX("y");
+    const throughXFromZ: LaneWriteIntent = {
+      kind: "reparent-artifact",
+      artifactId: "z",
+      parentId: "x",
+    };
+
+    /** x→p then x→y go out before x's pin changes, both are acknowledged and dismissed, and an unrelated rename of x is stamped. */
+    function dismissedBackToY(): Rig {
+      const rig = openRig(ROW_UNDER_Y);
+      rig.scope = { authorityEpoch: rig.authority(), cycle: 1 };
+      rig.session.holdLevel(ROOT_LEVEL).setWindow({ start: 0, end: 10 });
+      for (const id of ["x", "y", "p", "q", "z"]) rig.pin(id);
+      const first = begin(rig.overlay, moveX("p"));
+      first.stamp("c1");
+      sendAs(rig, "c1", moveX("p"), first);
+      const second = begin(rig.overlay, toY);
+      second.stamp("c2");
+      sendAs(rig, "c2", toY, second);
+      rig.overlay.applied("c1", 1);
+      rig.overlay.applied("c2", 1);
+      rig.overlay.followCommands([
+        committed(moveX("p"), "c1"),
+        committed(toY, "c2"),
+      ]);
+      rig.overlay.followCommands([]);
+      write(rig, renameTo("renamed"), "c3");
+      return rig;
+    }
+
+    it("is not numbered again as the move's show, so the veto stands while the pin shows another parent", () => {
+      const rig = dismissedBackToY();
+
+      rig.lane.upsert([entryOf("x", { parentId: "p" })]);
+      rig.settle();
+
+      expect(rig.overlay.begin(throughXFromZ)).toBeNull();
+    });
+
+    it("lifts the veto once the pin answers the move's parent after its mark", () => {
+      const rig = dismissedBackToY();
+      rig.lane.upsert([entryOf("x", { parentId: "p" })]);
+      rig.settle();
+      rig.lane.upsert([entryOf("x", { parentId: "y" })]);
+      rig.settle();
+      rig.lane.upsert([entryOf("x", { parentId: "q" })]);
+      rig.settle();
+
+      expect(rig.overlay.begin(throughXFromZ)).not.toBeNull();
+    });
+  });
+
+  describe("the pin a standing veto holds", () => {
+    /** x's pin is held by the move alone: no tile holds it, and its dismissal as superseded releases the move's own holds. */
+    function openedForTheMoveAlone(): Rig {
+      const rig = openRig(ROW);
+      rig.scope = { authorityEpoch: rig.authority(), cycle: 1 };
+      rig.session.holdLevel(ROOT_LEVEL).setWindow({ start: 0, end: 10 });
+      for (const id of ["p", "q", "r", "y"]) rig.pin(id);
+      return rig;
+    }
+    const unpinnedX = (rig: Rig, from: number): boolean =>
+      rig.lane.session.sentFrames
+        .slice(from)
+        .some(
+          (frame) => frame.kind === "unpin" && frame.artifactIds.includes("x"),
+        );
+
+    it("is held across the release of the move's hold, and given up once an answer shows the move", () => {
+      const rig = openedForTheMoveAlone();
+      acknowledgedMove(rig, false);
+      const from = rig.lane.session.sentFrames.length;
+
+      rig.overlay.followCommands([gone("c1", "p")]);
+      rig.settle();
+      expect(unpinnedX(rig, from)).toBe(false);
+
+      rig.lane.upsert([entryOf("x", { parentId: "p" })]);
+      rig.settle();
+      expect(unpinnedX(rig, from)).toBe(true);
+    });
+
+    const outstandingX = (rig: Rig): number =>
+      (rig.holds.acquired.get("x") ?? 0) - (rig.holds.released.get("x") ?? 0);
+
+    it("is released exactly once at its bound, with no records change or publication in between", () => {
+      const rig = openedForTheMoveAlone();
+      acknowledgedMove(rig, false);
+      rig.overlay.followCommands([gone("c1", "p")]);
+      rig.settle();
+      expect(outstandingX(rig)).toBe(1);
+
+      rig.advance(30_000);
+
+      expect(outstandingX(rig)).toBe(0);
+      expect(rig.holds.extraReleases).toBe(0);
+    });
+
+    it("is kept when an older veto of the same artifact ends at its bound, until the newer one's own", () => {
+      const rig = openedForTheMoveAlone();
+      acknowledgedMove(rig, true);
+      rig.advance(10_000);
+      // The artifact now under the id is another one, so the new move does not retire the old.
+      const second = begin(rig.overlay, moveX("r"));
+      second.stamp("c2");
+      sendAs(rig, "c2", moveX("r"), second);
+      rig.overlay.applied("c2", 1);
+      rig.overlay.followCommands([
+        committed(moveX("p"), "c1"),
+        committed(moveX("r"), "c2"),
+      ]);
+      rig.overlay.followCommands([gone("c1", "p"), gone("c2", "r")]);
+      rig.settle();
+      const from = rig.lane.session.sentFrames.length;
+
+      rig.advance(20_000);
+      rig.settle();
+      expect(unpinnedX(rig, from)).toBe(false);
+
+      rig.advance(10_000);
+      rig.settle();
+      expect(unpinnedX(rig, from)).toBe(true);
+    });
+
+    it("is given up at the bound of a veto no answer showed, with nothing else changed", () => {
+      const rig = openedForTheMoveAlone();
+      acknowledgedMove(rig, false);
+      rig.overlay.followCommands([gone("c1", "p")]);
+      rig.settle();
+      const from = rig.lane.session.sentFrames.length;
+
+      rig.advance(29_999);
+      rig.settle();
+      expect(unpinnedX(rig, from)).toBe(false);
+
+      rig.advance(1);
+      rig.settle();
+      expect(unpinnedX(rig, from)).toBe(true);
+    });
   });
 
   it("is decided by the latest committed move: a shown one lifts the earlier unshown one, dismissed or not", () => {

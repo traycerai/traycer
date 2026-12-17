@@ -10,7 +10,11 @@
  *   queue's own bound for a committed chain, since sending the queue an
  *   answer is no proof it took it. Any other outcome, or the queue no longer
  *   listing it, releases them, after what was heard last has been sent.
- *   Drawing holds pins of its own.
+ *   A committed move's veto not yet shown holds its artifact's pin, and keeps
+ *   what main heard of it and that answer's number, past its hold and its
+ *   command, so a later write naming the artifact cannot number an answer
+ *   heard before the move went out as newer than its mark. Drawing holds pins
+ *   of its own.
  * - **Order.** Main numbers each answer when it first hears it, and notes
  *   the record mode current then. A resend keeps both, across record-mode
  *   cycles too, so an answer heard before an attempt went out never reads as
@@ -257,7 +261,12 @@ export function createLaneWriteEvidence(
     CommandRecord<EpicWriteCommandIntent>
   > = new Map();
   let sent: SentEvidence | null = null;
-  const moveVetoes = createMoveVetoes(sources.scheduler);
+  // A veto ending at its bound releases the pin it held.
+  const moveVetoes = createMoveVetoes(sources.scheduler, () => {
+    flush();
+  });
+  /** The pin each standing veto not yet shown holds, by artifact. */
+  const vetoPins = new Map<string, () => void>();
   let disposed = false;
 
   /**
@@ -328,6 +337,13 @@ export function createLaneWriteEvidence(
         shown: ofAttempt?.shown === true,
       });
     }
+    // Here, ahead of the flush that may release the move's hold, and outside
+    // it: holding a pin can notify the records' listeners, which flush.
+    for (const { artifactId, shown } of moveVetoes.standing()) {
+      if (!shown && !vetoPins.has(artifactId)) {
+        vetoPins.set(artifactId, records.hold(artifactId));
+      }
+    }
   }
 
   /**
@@ -343,6 +359,27 @@ export function createLaneWriteEvidence(
         veto.shown = heardShows(veto, scope);
       }
     }
+  }
+
+  /**
+   * Releases the pin of each artifact no standing veto still waits to see
+   * shown: `true` when one was released.
+   */
+  function releaseVetoPins(): boolean {
+    const unshown = new Set(
+      moveVetoes
+        .standing()
+        .filter((veto) => !veto.shown)
+        .map((veto) => veto.artifactId),
+    );
+    let released = false;
+    for (const [artifactId, releaseOne] of [...vetoPins]) {
+      if (unshown.has(artifactId)) continue;
+      vetoPins.delete(artifactId);
+      releaseOne();
+      released = true;
+    }
+    return released;
   }
 
   /**
@@ -453,11 +490,15 @@ export function createLaneWriteEvidence(
     };
   }
 
-  /** Numbers each named artifact's answer that changed since main heard it. */
+  /**
+   * Numbers each named artifact's answer that changed since main heard it:
+   * named by a hold, or by a veto not yet shown.
+   */
   function hear(): void {
-    const named = new Set(
-      [...starting, ...holds.values()].flatMap((hold) => hold.artifactIds),
-    );
+    const named = new Set([
+      ...[...starting, ...holds.values()].flatMap((hold) => hold.artifactIds),
+      ...vetoPins.keys(),
+    ]);
     for (const artifactId of [...heard.keys()]) {
       if (!named.has(artifactId)) heard.delete(artifactId);
     }
@@ -542,7 +583,8 @@ export function createLaneWriteEvidence(
     // What was heard last reaches the queue before a release stops hearing
     // the artifact.
     send();
-    if (!releaseSettled()) return;
+    const releasedHold = releaseSettled();
+    if (!releaseVetoPins() && !releasedHold) return;
     hear();
     send();
   }
@@ -736,6 +778,8 @@ export function createLaneWriteEvidence(
       }
       starting.clear();
       for (const [commandId, hold] of [...holds]) release(commandId, hold);
+      for (const releaseOne of vetoPins.values()) releaseOne();
+      vetoPins.clear();
       moveVetoes.dispose();
       heard.clear();
       marks.clear();

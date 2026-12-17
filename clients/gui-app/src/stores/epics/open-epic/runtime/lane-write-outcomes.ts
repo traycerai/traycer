@@ -301,7 +301,8 @@ export function createLaneWriteOutcomes(
    * artifact it was made on, as main judged that same sighting.
    */
   const ownAtReply = new Map<string, number>();
-  const moveVetoes = createMoveVetoes(environment.scheduler);
+  // The queue judges a path when it is asked, so an ending veto owes nothing.
+  const moveVetoes = createMoveVetoes(environment.scheduler, null);
   const chainTimers = new Map<string, RuntimeTimer>();
   let followScheduled: RuntimeTimer | null = null;
   let disposed = false;

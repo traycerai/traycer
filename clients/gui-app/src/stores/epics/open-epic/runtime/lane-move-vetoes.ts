@@ -88,7 +88,14 @@ function speaksFor(veto: MoveVeto, identity: LaneArtifactIdentity): boolean {
   );
 }
 
-export function createMoveVetoes(scheduler: RuntimeScheduler): MoveVetoes {
+/**
+ * `expired`, where given, is called once a veto has ended at its bound, and
+ * only then: never from `take`, whatever a new veto retires.
+ */
+export function createMoveVetoes(
+  scheduler: RuntimeScheduler,
+  expired: (() => void) | null,
+): MoveVetoes {
   /** Each listed command's place in issue order. */
   const orders = new Map<string, number>();
   let issued = 0;
@@ -141,6 +148,7 @@ export function createMoveVetoes(scheduler: RuntimeScheduler): MoveVetoes {
         veto,
         timer: scheduler.schedule(MOVE_VETO_MS, () => {
           end(entry);
+          if (expired !== null) expired();
         }),
       };
       kept.set(commandId, entry);

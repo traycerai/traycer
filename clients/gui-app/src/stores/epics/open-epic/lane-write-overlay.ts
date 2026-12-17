@@ -14,8 +14,10 @@
  * from the same authority for drawing, while it is unanswered; one answered
  * first draws nothing.
  *
- * Each write is drawn only on a row of the artifact it was made on. A chain
- * (one field of one artifact) is drawn while the pin allows it:
+ * Each write is drawn only on a row of the artifact it was made on, and only
+ * while the pins answer for the authority it was made under. A chain (one
+ * field of one artifact under one authority) is judged only against that
+ * authority's pin, and drawn while the pin allows it:
  * - a peer's value or the artifact deleted drops it at once, and another
  *   artifact under its id drops the writes made on the one it replaced; the
  *   target of a write still unanswered is never a peer's value, and an id the
@@ -88,7 +90,10 @@ interface ArtifactMoves {
 
 interface LaneWrite {
   readonly intent: LaneWriteIntent;
-  /** The authority a baseline taken later must come from. */
+  /**
+   * The authority it was made under: it is drawn and judged only while the
+   * pins answer for it, and a baseline taken later must come from it.
+   */
   readonly authorityEpoch: string | null;
   /**
    * The artifact the write was made against: as its intent names it, else
@@ -254,8 +259,15 @@ function judgeValue(
   return resolved.deadReason === "superseded" && !ownUnanswered ? "peer" : null;
 }
 
-function chainKeyOf(intent: LaneWriteIntent): string {
-  return JSON.stringify([mutationKindOf(intent), intent.artifactId]);
+function chainKeyOf(
+  intent: LaneWriteIntent,
+  authorityEpoch: string | null,
+): string {
+  return JSON.stringify([
+    mutationKindOf(intent),
+    intent.artifactId,
+    authorityEpoch,
+  ]);
 }
 
 function targetOf(intent: LaneWriteIntent): PendingMetadataValue {
@@ -295,7 +307,9 @@ export function createLaneWriteOverlay(
   });
 
   function chainOf(key: string): [string, LaneWrite][] {
-    return [...held].filter(([, write]) => chainKeyOf(write.intent) === key);
+    return [...held].filter(
+      ([, write]) => chainKeyOf(write.intent, write.authorityEpoch) === key,
+    );
   }
 
   function drop(commandId: string): void {
@@ -304,9 +318,8 @@ export function createLaneWriteOverlay(
     held.delete(commandId);
     write.timer?.cancel();
     write.release();
-    if (chainOf(chainKeyOf(write.intent)).length === 0) {
-      echoed.delete(chainKeyOf(write.intent));
-    }
+    const key = chainKeyOf(write.intent, write.authorityEpoch);
+    if (chainOf(key).length === 0) echoed.delete(key);
   }
 
   function dropChain(key: string): void {
@@ -322,7 +335,7 @@ export function createLaneWriteOverlay(
     const timer = scheduler.schedule(LANDED_LANE_WRITE_TTL_MS, () => {
       if (disposed || held.get(commandId)?.timer !== timer) return;
       write.timer = null;
-      const key = chainKeyOf(write.intent);
+      const key = chainKeyOf(write.intent, write.authorityEpoch);
       const chain = chainOf(key);
       const isTail = chain.at(-1)?.[0] === commandId;
       if (
@@ -379,7 +392,9 @@ export function createLaneWriteOverlay(
       changed = true;
     }
     const keys = new Set(
-      [...held.values()].map((write) => chainKeyOf(write.intent)),
+      [...held.values()].map((write) =>
+        chainKeyOf(write.intent, write.authorityEpoch),
+      ),
     );
     for (const key of keys) {
       if (judgeChain(key)) changed = true;
@@ -402,7 +417,7 @@ export function createLaneWriteOverlay(
   }
 
   /**
-   * Drops the drawn writes of `intent`'s field, made under `authorityEpoch` on
+   * Drops the drawn writes of `intent`'s chain under `authorityEpoch`, made on
    * the baseline's artifact, that the baseline shows a peer's value for: the
    * write now made from that row takes over, judged from its own baseline.
    * Only what is drawn goes; the queue still judges every command.
@@ -412,9 +427,9 @@ export function createLaneWriteOverlay(
     baseline: LaneWriteBaseline,
     authorityEpoch: string | null,
   ): void {
-    const drawn = chainOf(chainKeyOf(intent)).flatMap(([commandId, write]) =>
+    const chain = chainOf(chainKeyOf(intent, authorityEpoch));
+    const drawn = chain.flatMap(([commandId, write]) =>
       write.mutation !== null &&
-      write.authorityEpoch === authorityEpoch &&
       write.identity !== null &&
       sameLaneIdentity(write.identity, baseline.identity)
         ? [{ commandId, mutation: write.mutation }]
@@ -430,10 +445,18 @@ export function createLaneWriteOverlay(
     for (const { commandId } of drawn) drop(commandId);
   }
 
-  /** `true` when a write of the chain was dropped. */
+  /**
+   * `true` when a write of the chain was dropped. A chain made under another
+   * authority than the pins answer for is left as it is.
+   */
   function judgeChain(key: string): boolean {
     const first = chainOf(key).at(0)?.[1];
-    if (first === undefined) return false;
+    if (
+      first === undefined ||
+      first.authorityEpoch !== records.authorityEpoch()
+    ) {
+      return false;
+    }
     const { artifactId } = first.intent;
     if (isDeleted(artifactId)) {
       dropChain(key);
@@ -476,11 +499,26 @@ export function createLaneWriteOverlay(
       : fieldOf(mutationKindOf(intent), drawnIndexArtifact(from, published));
   }
 
-  /** The drawn moves of each artifact, apart from another's under its id. */
+  /**
+   * The drawn moves of each artifact, apart from another's under its id,
+   * under the authority the pins answer for.
+   */
   function drawnMoves(): readonly ArtifactMoves[] {
     const moves = new Map<string, ArtifactMoves>();
-    for (const { intent, identity, mutation } of held.values()) {
-      if (mutation?.kind !== "reparent" || identity === null) continue;
+    const current = records.authorityEpoch();
+    for (const {
+      intent,
+      authorityEpoch,
+      identity,
+      mutation,
+    } of held.values()) {
+      if (
+        mutation?.kind !== "reparent" ||
+        identity === null ||
+        authorityEpoch !== current
+      ) {
+        continue;
+      }
       const key = JSON.stringify([
         intent.artifactId,
         identity.kind,
@@ -546,9 +584,17 @@ export function createLaneWriteOverlay(
     const overlay = new Map<string, LaneMutation>();
     const identities = new Map<string, LaneArtifactIdentity>();
     const pinnedRows = new Map<string, EpicIndexPinnedRow>();
+    const current = records.authorityEpoch();
     for (const [commandId, write] of held) {
-      // Drawn from its baseline on, which names its artifact.
-      if (write.mutation === null || write.identity === null) continue;
+      // Drawn from its baseline on, which names its artifact, and only under
+      // the authority it was made under.
+      if (
+        write.mutation === null ||
+        write.identity === null ||
+        write.authorityEpoch !== current
+      ) {
+        continue;
+      }
       overlay.set(commandId, write.mutation);
       identities.set(commandId, write.identity);
       if (write.intent.kind !== "reparent-artifact") continue;
@@ -602,7 +648,7 @@ export function createLaneWriteOverlay(
             release();
             return;
           }
-          echoed.delete(chainKeyOf(intent));
+          echoed.delete(chainKeyOf(intent, authorityEpoch));
           if (baseline !== null) {
             retireContradicted(intent, baseline, authorityEpoch);
           }
