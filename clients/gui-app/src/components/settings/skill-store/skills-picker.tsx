@@ -345,7 +345,7 @@ function WaitingCount(props: { readonly count: number }): ReactNode {
 }
 
 /** The icons the task list gives Personal and a team, and the app's task and bot icons. */
-function PickIcon(props: { readonly pick: SkillsPick }): ReactNode {
+export function PickIcon(props: { readonly pick: SkillsPick }): ReactNode {
   const className = "size-4 shrink-0 text-muted-foreground";
   if (props.pick.kind === "task")
     return <Layers aria-hidden className={className} />;
@@ -358,7 +358,7 @@ function PickIcon(props: { readonly pick: SkillsPick }): ReactNode {
   );
 }
 
-function Loading(): ReactNode {
+export function Loading(): ReactNode {
   return (
     <p
       role="status"
@@ -370,7 +370,7 @@ function Loading(): ReactNode {
   );
 }
 
-function LoadFailed(props: { readonly onRetry: () => void }): ReactNode {
+export function LoadFailed(props: { readonly onRetry: () => void }): ReactNode {
   return (
     <div className="px-2 py-2">
       <TeamReadFailed message="Couldn't load." onRetry={props.onRetry} />

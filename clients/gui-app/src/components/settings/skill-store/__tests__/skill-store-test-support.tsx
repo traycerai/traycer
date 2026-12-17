@@ -29,6 +29,7 @@ import {
   type SkillsPick,
 } from "@/lib/skill-store/skills-pick";
 import { useSkillReviewRequestsStore } from "@/stores/notifications/skill-review-requests-store";
+import { useJustAddedSkillStore } from "@/stores/settings/just-added-skill-store";
 import { useSettingsEnvironmentPickStore } from "@/stores/settings/settings-environment-pick-store";
 import { useSkillsPickStore } from "@/stores/settings/skills-pick-store";
 import { RunnerHostProvider } from "@/providers/runner-host-provider";
@@ -36,21 +37,28 @@ import { BellReader } from "./bell-reader";
 import { stopHoldingDrawing } from "./diff-drawing-gate";
 import { useAuthStore } from "@/stores/auth/auth-store";
 
+/**
+ * The agent whose tool call made a version, as the server names it for the
+ * person. Each name is null where the person cannot open that chat or task.
+ */
+export type SavedByAgent = {
+  readonly taskId: string;
+  readonly chatId: string;
+  readonly kind: "bot" | "worker" | "agent";
+  readonly botChatId: string | null;
+  readonly blockId: string;
+  readonly name: string | null;
+  readonly botName: string | null;
+  readonly taskName: string | null;
+};
+
 /** The answers of `contract.md`, as the server sends them. */
 export type Author = {
   readonly person: string | null;
   readonly bot: { readonly name: string | null } | null;
   readonly traycer?: boolean;
-  /** The agent whose tool call made it; a server that predates agents leaves it out. */
-  readonly agent?: {
-    readonly taskId: string;
-    readonly chatId: string;
-    readonly kind: "bot" | "worker" | "agent";
-    readonly blockId: string;
-    readonly name: string | null;
-    readonly botName: string | null;
-    readonly taskName: string | null;
-  } | null;
+  /** Absent from a server that predates agents being recorded, read as null. */
+  readonly agent?: SavedByAgent | null;
 };
 
 export type Owner = {
@@ -166,16 +174,6 @@ export type VersionAnswer = {
   readonly gone: boolean;
   readonly places: readonly Place[];
   readonly files: readonly { readonly path: string; readonly sha256: string }[];
-  /** Absent when the server offers no widening. An empty list offers none either. */
-  readonly wider?: readonly (
-    | {
-        readonly kind: "factory";
-        readonly taskId: string;
-        readonly name: string;
-      }
-    | { readonly kind: "environment" }
-    | { readonly kind: "all_users" }
-  )[];
 };
 
 export const ENVIRONMENT_ID = "env-a";
@@ -264,6 +262,34 @@ export function byPerson(person: string): Author {
 export function byBot(name: string | null): Author {
   return { person: null, bot: { name }, traycer: false };
 }
+
+/**
+ * A worker's save, named for a person who may open its chat: a worker called
+ * `name` under the bot Scribe. Override only what a case is about; a null
+ * `name` is a chat the person cannot open.
+ */
+export function byAgent(fields: Partial<SavedByAgent>): Author {
+  const agent: SavedByAgent = {
+    taskId: "task-1",
+    chatId: "chat-worker",
+    kind: "worker",
+    botChatId: "chat-scribe",
+    blockId: "block-1",
+    name: "Reword steps",
+    botName: "Scribe",
+    taskName: "Release notes",
+    ...fields,
+  };
+  return {
+    person: null,
+    bot: agent.botChatId === null ? null : { name: agent.botName },
+    traycer: false,
+    agent,
+  };
+}
+
+/** Traycer's own text of a built-in. */
+export const BY_TRAYCER: Author = { person: null, bot: null, traycer: true };
 
 /** A skill with a copy in use here; override only what a case is about. */
 export function listedSkill(
@@ -483,6 +509,11 @@ export class SkillStoreShell {
       const kindFilter = PLACE_KIND_OF_FILTER.get(String(body.kind));
       if (kindFilter !== undefined && kindFilter !== row.kind) return false;
       if (
+        typeof body.environmentId === "string" &&
+        row.environment.environmentId !== body.environmentId
+      )
+        return false;
+      if (
         body.taskId !== null &&
         (row.kind === "environment" || row.taskId !== body.taskId)
       )
@@ -676,8 +707,8 @@ export function mountSkillsPageWithHandlers(
     throw new Error("The skills page mount is a pool environment.");
   }
   const harness = mountTeamPage(source, {
-    ...handlers,
     "environment.list": () => environmentListFor(role),
+    ...handlers,
   });
   shell.environmentId = source.environmentId;
   useSkillsPickStore.setState({
@@ -903,6 +934,7 @@ export function unmountSkillsPage(): void {
   toast.dismiss();
   cleanup();
   resetTeamPageHarness();
+  useJustAddedSkillStore.setState({ skillId: null });
   useSettingsEnvironmentPickStore.setState({ pick: null });
   useSkillsPickStore.setState({ pick: null });
   useSkillReviewRequestsStore.setState({ userId: null, requests: [] });
@@ -964,4 +996,30 @@ export function placesInTwoEnvironments(): PlaceRow[] {
     botRow("task-roadmap", "chat-scribe", "Scribe", ACME_PLACE),
     taskRow("task-journal", "Journal", PERSONAL_PLACE),
   ];
+}
+
+/**
+ * The opened skill's "Self-evolving | Frozen" control: a group of two
+ * buttons, the pressed one being the skill's state.
+ */
+export function lockOf(dialog: HTMLElement): {
+  readonly selfEvolving: HTMLElement;
+  readonly frozen: HTMLElement;
+} {
+  const group = within(dialog).getByRole("group", {
+    name: "Agents' changes",
+  });
+  return {
+    selfEvolving: within(group).getByRole("button", { name: "Self-evolving" }),
+    frozen: within(group).getByRole("button", { name: "Frozen" }),
+  };
+}
+
+/** Which word of the opened skill's lock is pressed. */
+export function lockState(dialog: HTMLElement): "self-evolving" | "frozen" {
+  const { selfEvolving, frozen } = lockOf(dialog);
+  if (frozen.getAttribute("aria-pressed") === "true") return "frozen";
+  if (selfEvolving.getAttribute("aria-pressed") === "true")
+    return "self-evolving";
+  throw new Error("neither word of the lock is pressed");
 }

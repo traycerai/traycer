@@ -42,8 +42,12 @@ import { isRecord } from "@/lib/editor/prosemirror-json";
  *
  * `structural-first` runs a structural commit in that microtask, before the
  * reader's scroll, so an anchored pass compensates the size change ahead of
- * the deferred frame. `__lateResize` is a row resized in the frame callback
- * of an `after-deferred-frame` release, once the reader has scrolled.
+ * the deferred frame. `layout-pass-first` runs the list's own plain layout
+ * pass there instead, the one its render-range settle timer runs, and then
+ * the reader's scroll as `none` does; `layout-pass-queued-report` runs the
+ * same pass and then releases as `queued-zero-report` does. `__lateResize` is
+ * a row resized in the frame callback of an `after-deferred-frame` release,
+ * once the reader has scrolled.
  * `__scrollLocks` is the anchor lock, and whether the deferred size pass
  * still waits, sampled at every scroll event's delivery, in the capture phase,
  * before the list has taken the report; `__sizeLog` is every size change the
@@ -73,6 +77,8 @@ type Release =
   | "two-reports"
   | "own-write-first"
   | "queued-zero-report"
+  | "layout-pass-first"
+  | "layout-pass-queued-report"
   | "structural-first";
 
 interface ArmPlan {
@@ -121,6 +127,17 @@ declare global {
     /** Sets one row's height on its element, with no React commit. */
     __resizeRow?: (index: number, height: number) => void;
     __measureRowNow?: (index: number, height: number) => void;
+    __endMeasuredFrameInHeader?: () => Promise<{
+      waiting: ListView | null;
+      afterReport: ListView | null;
+      afterFrame: ListView | null;
+      cached: boolean;
+    }>;
+    __handoffAfterInnerShift?: () => {
+      waiting: ListView | null;
+      afterReport: ListView | null;
+      adjustment: number;
+    };
     __listAdjustLanding?: () => number | null;
     __firstVisibleIndex?: () => number | null;
     __scrollToOffset?: (offset: number) => void;
@@ -246,6 +263,7 @@ const searchParams = new URLSearchParams(window.location.search);
  *  `drawDistance` (400 and 500 by default). */
 const SCROLLER_HEIGHT = Number(searchParams.get("height") ?? "400");
 const DRAW_DISTANCE = Number(searchParams.get("draw") ?? "500");
+const HEADER = Number(searchParams.get("header") ?? "0");
 // A placeholder and its loaded content can have the same height while their
 // elements differ; their text reflows when the view width changes.
 const WRAP_HYDRATION = searchParams.has("wrapHydration");
@@ -420,6 +438,35 @@ function scrollAfterOwnReport(node: HTMLElement, delta: number): void {
   window.__released = true;
 }
 
+/** Queues a browser scroll report whose final offset is unchanged, and
+ *  delivers the reader's movement after the list has taken that report. */
+function queueZeroReport(node: HTMLElement, armed: ArmPlan): void {
+  node.addEventListener(
+    "scroll",
+    (event) => {
+      window.__zeroReportTrusted = event.isTrusted;
+      node.scrollTop -= armed.readerDelta;
+      node.dispatchEvent(new Event("scroll"));
+      window.__released = true;
+    },
+    { once: true },
+  );
+  node.scrollTop += 1;
+  node.scrollTop -= 1;
+}
+
+/** The list's own layout pass between the measure and the reader's report:
+ *  what its render-range settle timer runs, a recalculation with no
+ *  arguments, which anchors nothing. */
+function runPlainLayoutPass(node: HTMLElement): void {
+  const state = listState(node);
+  const run = state?.triggerCalculateItemsInView;
+  if (state === null || typeof run !== "function") {
+    throw new Error("missing layout recalculation");
+  }
+  Reflect.apply(run, state, []);
+}
+
 /** The releases that scroll the reader themselves, later than the measure's
  *  microtask. Whether `armed` is one of them. */
 function runLateRelease(node: HTMLElement, armed: ArmPlan): boolean {
@@ -434,20 +481,11 @@ function runLateRelease(node: HTMLElement, armed: ArmPlan): boolean {
       scrollAfterOwnReport(node, armed.readerDelta);
       return true;
     case "queued-zero-report":
-      // Queue a browser scroll report whose final offset is unchanged. Deliver
-      // the reader's movement after the list has taken that report.
-      node.addEventListener(
-        "scroll",
-        (event) => {
-          window.__zeroReportTrusted = event.isTrusted;
-          node.scrollTop -= armed.readerDelta;
-          node.dispatchEvent(new Event("scroll"));
-          window.__released = true;
-        },
-        { once: true },
-      );
-      node.scrollTop += 1;
-      node.scrollTop -= 1;
+      queueZeroReport(node, armed);
+      return true;
+    case "layout-pass-queued-report":
+      runPlainLayoutPass(node);
+      queueZeroReport(node, armed);
       return true;
     default:
       return false;
@@ -529,6 +567,9 @@ export function Harness() {
       switch (armed.release) {
         case "structural-first":
           appendRow();
+          break;
+        case "layout-pass-first":
+          runPlainLayoutPass(node);
           break;
         case "content-commit":
           // Registered after the list's own scroll listener, so the commit
@@ -730,6 +771,84 @@ export function Harness() {
         width: row.getBoundingClientRect().width,
       });
     };
+    window.__endMeasuredFrameInHeader = async () => {
+      const node = scrollerNode();
+      const state = node === null ? null : listState(node);
+      const measure = window.__measureRowNow;
+      if (node === null || state === null || measure === undefined) {
+        throw new Error("missing measurement fixture");
+      }
+      appendRow();
+      node.dispatchEvent(new Event("scroll"));
+      measure(0, 580);
+      const waiting = readListView();
+      runPlainLayoutPass(node);
+      node.scrollTop = 0;
+      node.dispatchEvent(new Event("scroll"));
+      const afterReport = readListView();
+      const visible = state.idsInView;
+      const hasRange = isRecord(state.scrollForNextCalculateItemsInView);
+      await new Promise<void>((resolve) =>
+        requestAnimationFrame(() => resolve()),
+      );
+      return {
+        waiting,
+        afterReport,
+        afterFrame: readListView(),
+        cached:
+          hasRange &&
+          !state.dataChangeNeedsScrollUpdate &&
+          visible === state.idsInView,
+      };
+    };
+    window.__handoffAfterInnerShift = () => {
+      const node = scrollerNode();
+      const state = node === null ? null : listState(node);
+      const measure = window.__measureRowNow;
+      const move = window.__applyOrdinarySizeDelta;
+      const gap = document.querySelector<HTMLElement>(
+        '[data-row="row-0"] [data-block="gap"]',
+      );
+      if (
+        node === null ||
+        state === null ||
+        measure === undefined ||
+        move === undefined ||
+        gap === null ||
+        !Array.isArray(state.positions)
+      ) {
+        throw new Error("missing second handoff fixture");
+      }
+      const position: unknown = state.positions[1];
+      if (typeof position !== "number")
+        throw new Error("missing successor row");
+      // Data preparation would clear a stale size record before the fresh
+      // handoff could see it. Take a lock and defer a different row's measure,
+      // then use the list's own write to return without releasing that lock.
+      state.mvcpAnchorLock = {
+        id: "row-1",
+        position,
+        expiresAt: Date.now() + 300,
+        quietPasses: 0,
+      };
+      measure(1, 140);
+      move(350 - node.scrollTop);
+      node.dispatchEvent(new Event("scroll"));
+      const waiting = readListView();
+      const anchor = state.edgeAnchor;
+      if (!isRecord(anchor) || anchor.key !== "row-0") {
+        throw new Error("missing reading edge for the second handoff");
+      }
+      gap.style.height = "100px";
+      const target = node.scrollTop + 20;
+      node.scrollTop = target;
+      node.dispatchEvent(new Event("scroll"));
+      return {
+        waiting,
+        afterReport: readListView(),
+        adjustment: node.scrollTop - target,
+      };
+    };
     window.__applyOrdinarySizeDelta = (delta) => {
       const node = scrollerNode();
       const state = node === null ? null : listState(node);
@@ -829,6 +948,9 @@ export function Harness() {
       getItemType={(item) => item.kind}
       estimatedItemSize={100}
       drawDistance={DRAW_DISTANCE}
+      ListHeaderComponent={
+        HEADER > 0 ? <div style={{ height: HEADER }} /> : null
+      }
       maintainVisibleContentPosition={
         structural ? MVCP_WITH_DATA : MVCP_SIZE_ONLY
       }

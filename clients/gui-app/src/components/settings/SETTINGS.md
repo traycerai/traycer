@@ -3902,7 +3902,7 @@ window`, recorded in the type as `coverage.browsersAreMountedOnly` -
       the only reason a skill directory under `~/.agents/skills` can be read at
       all. Hardening it to accept known roots only would break this surface;
       `SKILL.md` would then need its own read verb.
-    - `stripSkillFrontmatter` removes the leading `---` block before rendering
+    - `parseSkillMarkdown` renders only the body after the leading `---` block
       (the header already shows those two fields, and a renderer with no
       frontmatter plugin prints them as a `<hr>`-delimited paragraph). It is
       deliberately narrow - only a block at byte 0 with a closing fence - so a

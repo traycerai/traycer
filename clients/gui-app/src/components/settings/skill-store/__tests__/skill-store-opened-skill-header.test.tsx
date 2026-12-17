@@ -1,0 +1,171 @@
+import "../../../../../__tests__/test-browser-apis";
+import { screen, within } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import {
+  SkillStoreShell,
+  byBot,
+  findListRow,
+  historyVersion,
+  listedSkill,
+  mountSkillsPage,
+  unmountSkillsPage,
+  waitingChange,
+  type ListedSkill,
+  type SkillDerivation,
+} from "./skill-store-test-support";
+
+vi.mock("@/components/diff/diff-content-primitive", async () => {
+  const { DiffStandIn, DiffFrameStandIn } = await import("./diff-stand-in");
+  return {
+    DiffContentFrame: DiffFrameStandIn,
+    DiffContentPrimitive: DiffStandIn,
+  };
+});
+
+afterEach(unmountSkillsPage);
+
+function skill(name: string, fields: Partial<ListedSkill>): ListedSkill {
+  return listedSkill({
+    skillId: name,
+    shared: `${name}-v1`,
+    inUse: {
+      version: `${name}-v1`,
+      name,
+      description: `What ${name} does.`,
+      places: [{ kind: "environment" }],
+      changedAt: Date.now() - 600_000,
+    },
+    ...fields,
+  });
+}
+
+function shellOf(...skills: ListedSkill[]): SkillStoreShell {
+  const shell = new SkillStoreShell();
+  shell.skills = skills;
+  for (const each of skills) {
+    shell.addVersion(
+      `${each.skillId}-v1`,
+      { "SKILL.md": `# ${each.skillId}\n` },
+      { name: each.skillId },
+    );
+    shell.histories.set(each.skillId, [
+      historyVersion({ version: `${each.skillId}-v1`, reason: "Saved" }),
+    ]);
+  }
+  return shell;
+}
+
+describe("the marks beside an opened skill's name", () => {
+  const derivedFromBase: SkillDerivation = {
+    kind: "skill",
+    skillId: "base-skill",
+    version: "base-skill-v1",
+    name: "base-skill",
+  };
+
+  it("shows Derived from the source on a copy, with its tooltip, and opens the source skill when it is clicked", async () => {
+    const shell = shellOf(skill("the-copy", {}), skill("base-skill", {}));
+    shell.derivations.set("the-copy", derivedFromBase);
+    mountSkillsPage(shell, "team", "admin");
+    const user = userEvent.setup();
+    await user.click(await findListRow("the-copy"));
+    const copy = await screen.findByRole("dialog", { name: "the-copy" });
+
+    const pill = await within(copy).findByRole("button", {
+      name: "Derived from base-skill",
+    });
+    await user.hover(pill);
+    expect(
+      await screen.findByText("Started as a copy of this skill."),
+    ).toBeTruthy();
+    await user.click(pill);
+
+    const source = await screen.findByRole("dialog", { name: "base-skill" });
+    expect(within(source).getByText("What base-skill does.")).toBeTruthy();
+    expect(screen.queryByRole("dialog", { name: "the-copy" })).toBeNull();
+  });
+
+  it("reads the same where the source cannot be opened, but is not a link", async () => {
+    const shell = shellOf(skill("the-copy", {}));
+    shell.derivations.set("the-copy", derivedFromBase);
+    mountSkillsPage(shell, "team", "admin");
+    const user = userEvent.setup();
+    await user.click(await findListRow("the-copy"));
+    const copy = await screen.findByRole("dialog", { name: "the-copy" });
+
+    expect(
+      await within(copy).findByText("Derived from base-skill"),
+    ).toBeTruthy();
+    expect(
+      within(copy).queryByRole("button", { name: "Derived from base-skill" }),
+    ).toBeNull();
+  });
+
+  it("shows no mark on a skill that is not a copy and is not a built-in", async () => {
+    mountSkillsPage(shellOf(skill("plain", {})), "team", "admin");
+    const user = userEvent.setup();
+    await user.click(await findListRow("plain"));
+    const dialog = await screen.findByRole("dialog", { name: "plain" });
+    await within(dialog).findByRole("tab", { name: "History" });
+
+    expect(within(dialog).queryByText(/^Derived from/)).toBeNull();
+    expect(within(dialog).queryByText("Built-in")).toBeNull();
+    expect(within(dialog).queryByText("Customized")).toBeNull();
+  });
+});
+
+describe("the line under an opened skill's description when a change waits", () => {
+  function withWaitingChange(reviewer: boolean): SkillStoreShell {
+    const shell = shellOf(
+      skill("notes", {
+        reviewer,
+        frozen: true,
+        waiting: [
+          waitingChange({
+            version: "w1",
+            name: "notes",
+            by: byBot("Scribe"),
+          }),
+        ],
+      }),
+    );
+    shell.addVersion("w1", { "SKILL.md": "# proposed\n" }, { name: "notes" });
+    return shell;
+  }
+
+  it.each([
+    { reviewer: true, role: "admin", button: "Review", decides: true },
+    { reviewer: false, role: "editor", button: "View", decides: false },
+  ] as const)(
+    "names who wants the change, and ends in $button for a person whose reviewer flag is $reviewer, opening the change with or without Decline and Accept",
+    async ({ reviewer, role, button, decides }) => {
+      mountSkillsPage(withWaitingChange(reviewer), "team", role);
+      const user = userEvent.setup();
+      await user.click(await findListRow("notes"));
+      const dialog = await screen.findByRole("dialog", { name: "notes" });
+
+      expect(
+        within(dialog).getByText("Scribe wants to change this."),
+      ).toBeTruthy();
+      expect(
+        within(dialog).queryByRole("button", {
+          name: button === "Review" ? "View" : "Review",
+        }),
+      ).toBeNull();
+      await user.click(within(dialog).getByRole("button", { name: button }));
+
+      const review = await screen.findByText(/Change from Scribe/);
+      const reviewDialog = review.closest('[role="dialog"]');
+      if (!(reviewDialog instanceof HTMLElement))
+        throw new Error("the change did not open in a dialog");
+      expect(
+        within(reviewDialog).queryByRole("button", { name: "Accept" }) !== null,
+      ).toBe(decides);
+      expect(
+        within(reviewDialog).queryByRole("button", { name: "Decline" }) !==
+          null,
+      ).toBe(decides);
+    },
+  );
+});
