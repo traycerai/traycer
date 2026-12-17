@@ -1,5 +1,5 @@
 import { act, render, screen, waitFor, within } from "@testing-library/react";
-import userEvent from "@testing-library/user-event";
+import userEvent, { type UserEvent } from "@testing-library/user-event";
 import { useQueries } from "@tanstack/react-query";
 import type { ReactNode } from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -1368,7 +1368,7 @@ describe("a card opens the change it stands for on the Skills page", () => {
   }
 
   async function openFromCard(
-    user: ReturnType<typeof userEvent.setup>,
+    user: UserEvent,
     label: string,
   ): Promise<HTMLElement> {
     // The page has opened on Personal, as it does before any pick: a card
