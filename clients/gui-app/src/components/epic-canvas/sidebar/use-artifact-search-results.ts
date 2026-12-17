@@ -4,22 +4,18 @@
  *
  * Kept apart from any one search UI because the subtleties here are not about
  * presentation and must not be re-derived per surface: which host is asked,
- * how the filters compose into the request, when a previous result may still
+ * when a previous result may still
  * be shown, and how an unsupported host is told apart from a failure. A second
  * surface reimplementing this would agree with the first only until one of
  * them was edited.
  */
-import { useMemo, useState } from "react";
+import { useState } from "react";
 import type {
   SearchArtifactHit,
   SearchArtifactsResponse,
 } from "@traycer/protocol/host/epic/unary-schemas";
 import { useEpicSessionHostClient } from "@/hooks/epic/use-epic-session-host-client";
 import { useEpicSessionHostId } from "@/hooks/epic/use-epic-session-host-id";
-import {
-  artifactStatusesMatching,
-  useArtifactFilter,
-} from "@/stores/epics/left-panel-store";
 import { useEpicSearchArtifacts } from "@/hooks/epic/use-epic-search-artifacts-query";
 import { redialHostForRetry } from "@/lib/host/session-connectivity";
 import { isUnservedMethodCode } from "@traycer-clients/shared/host-client/host-rpc-routing";
@@ -60,46 +56,20 @@ export function useArtifactSearchResults(args: {
   // them incapable of disagreeing.
   const client = useEpicSessionHostClient();
   const activeHostId = useEpicSessionHostId();
-  const filter = useArtifactFilter(epicId);
 
   const searchActive = debouncedQuery.trim().length > 0;
-
-  // Compose the kind/status filters into the host request. Empty axes stay
-  // `null`.
-  const kinds = filter.kinds.length > 0 ? filter.kinds : null;
-  const statuses = useMemo(
-    () =>
-      filter.statuses.length > 0
-        ? artifactStatusesMatching(filter.statuses)
-        : null,
-    [filter.statuses],
-  );
 
   const query = useEpicSearchArtifacts({
     client,
     epicId,
     query: debouncedQuery,
-    kinds,
-    statuses,
     subtreePath: null,
     enabled: searchActive,
   });
 
-  // A response must never render for a scope it wasn't fetched in. The query key
-  // already isolates late async responses per scope; this signature additionally
-  // gates the same-scope retention below so a prior Epic / host / filter result
-  // can't linger on-screen after the scope changes (only the query string
-  // changing keeps the retained results).
-  // `JSON.stringify`, not a delimiter join: the parts are ids and free-form
-  // filter values, and any separator they could themselves contain lets two
-  // different scopes produce one signature - which is exactly the collision
-  // this guard exists to prevent.
-  const scopeSignature = JSON.stringify([
-    epicId,
-    activeHostId ?? "",
-    filter.kinds,
-    statuses === null ? [] : statuses,
-  ]);
+  // The fetch key isolates late responses. The retention key also drops a
+  // previous result when the task or host changes.
+  const scopeSignature = JSON.stringify([epicId, activeHostId]);
 
   // `useEpicSearchArtifacts` intentionally omits `keepPreviousData`, so
   // `query.data` is only ever the current key's result. Retain the last

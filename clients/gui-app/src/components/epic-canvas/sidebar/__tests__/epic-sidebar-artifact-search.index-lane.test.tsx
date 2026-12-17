@@ -30,22 +30,17 @@ import {
   resetIndexLaneTask,
 } from "@/hooks/epic/__tests__/index-lane-task";
 import { getEpicSessionController } from "@/lib/registries/epic-session-controller";
-import { useLeftPanelStore } from "@/stores/epics/left-panel-store";
 import { usePanelHeaderSearchStore } from "@/stores/epics/panel-header-search-store";
 import type { TileOpenIntent } from "@/lib/canvas/tile-open/intent";
 import { ArtifactSearchBox } from "../epic-sidebar-artifact-search";
 
 const state = vi.hoisted(() => ({
   response: null as SearchArtifactsResponse | null,
-  statuses: null as readonly number[] | null,
   intents: [] as TileOpenIntent[],
 }));
 
 vi.mock("@/hooks/epic/use-epic-search-artifacts-query", () => ({
-  useEpicSearchArtifacts: (args: {
-    readonly statuses: readonly number[] | null;
-  }) => {
-    state.statuses = args.statuses;
+  useEpicSearchArtifacts: () => {
     return {
       computerNeeded: false,
       isSuccess: true,
@@ -172,25 +167,22 @@ beforeEach(() => {
   resetIndexLaneTask();
   state.intents.length = 0;
   state.response = null;
-  state.statuses = null;
   usePanelHeaderSearchStore.setState({
     openBySurfaceKey: {},
     queryBySurfaceKey: {},
     slotBySurfaceKey: {},
   });
-  useLeftPanelStore.setState({ artifactFilterByEpicId: {} });
 });
 afterEach(() => {
   cleanup();
   disposeIndexLaneTask();
 });
 
-describe("artifact search under a Status filter through the index lane", () => {
-  it("renders the hits, passes the Status filter to the search query, and holds no pin for the hits", async () => {
+describe("artifact search through the index lane", () => {
+  it("renders hits without holding pins for them", async () => {
     const lane = await attachedLane();
     lane.upsert([entryOf("fresh", {}), entryOf("seen", {})]);
     respondWith(["fresh", "seen"]);
-    useLeftPanelStore.getState().toggleArtifactStatus(TASK_EPIC_ID, 1);
 
     renderSearch();
     await waitFor(() =>
@@ -200,7 +192,6 @@ describe("artifact search under a Status filter through the index lane", () => {
       ]),
     );
 
-    expect(state.statuses).toEqual([1]);
     expect(lane.session.sentOfKind("pin")).toEqual([]);
   });
 });

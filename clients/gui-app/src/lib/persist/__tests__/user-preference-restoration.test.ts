@@ -196,60 +196,28 @@ describe("desktop preference restoration", () => {
     ).toEqual([]);
   });
 
-  it("merges artifact kind and status filters first set in separate windows", async () => {
+  it("restores the artifact sort and resets it without clearing another task's sorting", async () => {
     const main = await createMain();
     await openWindow(main, "window-1");
     const first = await import("@/stores/epics/left-panel-store");
-    await openWindow(main, "window-2");
-    const second = await import("@/stores/epics/left-panel-store");
-    first.useLeftPanelStore.getState().toggleArtifactKind("epic-a", "ticket");
-    expect(
-      second.useLeftPanelStore.getState().artifactFilterByEpicId["epic-a"],
-    ).toBeUndefined();
-    second.useLeftPanelStore.getState().toggleArtifactStatus("epic-a", 1);
+    first.useLeftPanelStore.getState().setArtifactSortField("epic-a", "name");
+    first.useLeftPanelStore.getState().setArtifactSortField("epic-b", "name");
     await main.flush();
 
     await openWindow(main, "fresh");
     const fresh = await import("@/stores/epics/left-panel-store");
-    expect(
-      fresh.useLeftPanelStore.getState().artifactFilterByEpicId["epic-a"],
-    ).toMatchObject({ kinds: ["ticket"], statuses: [1] });
-  });
-
-  it("merges artifact statuses, then resets the filter and sort", async () => {
-    const main = await createMain();
-    await openWindow(main, "window-1");
-    const first = await import("@/stores/epics/left-panel-store");
-    await openWindow(main, "window-2");
-    const second = await import("@/stores/epics/left-panel-store");
-    first.useLeftPanelStore.getState().toggleArtifactStatus("epic-a", 1);
-    first.useLeftPanelStore.getState().toggleArtifactSortDirection("epic-a");
-    expect(
-      second.useLeftPanelStore.getState().artifactFilterByEpicId["epic-a"],
-    ).toBeUndefined();
-    second.useLeftPanelStore.getState().toggleArtifactStatus("epic-a", 2);
-    await main.flush();
-    await openWindow(main, "fresh");
-    const fresh = await import("@/stores/epics/left-panel-store");
-    expect(
-      new Set(
-        fresh.useLeftPanelStore.getState().artifactFilterByEpicId["epic-a"]
-          .statuses,
-      ),
-    ).toEqual(new Set([1, 2]));
     expect(
       fresh.useLeftPanelStore.getState().artifactSortByEpicId["epic-a"],
-    ).toBeDefined();
+    ).toEqual({ field: "name", direction: "desc" });
+
     fresh.useLeftPanelStore.getState().resetArtifactView("epic-a");
     await main.flush();
+
     await openWindow(main, "fresh-again");
     const reopened = await import("@/stores/epics/left-panel-store");
-    expect(
-      reopened.useLeftPanelStore.getState().artifactFilterByEpicId["epic-a"],
-    ).toBeUndefined();
-    expect(
-      reopened.useLeftPanelStore.getState().artifactSortByEpicId["epic-a"],
-    ).toBeUndefined();
+    expect(reopened.useLeftPanelStore.getState().artifactSortByEpicId).toEqual({
+      "epic-b": { field: "name", direction: "desc" },
+    });
   });
 
   it("keeps a repo selection and tree layout made independently on a new task", async () => {

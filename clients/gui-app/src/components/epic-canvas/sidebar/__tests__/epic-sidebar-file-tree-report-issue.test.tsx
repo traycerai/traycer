@@ -59,8 +59,8 @@ vi.mock("@/components/epic-canvas/add-node-options", () => ({
   ARTIFACT_PANEL_EXCLUDED_TYPES: [],
 }));
 
-vi.mock("@/components/epic-canvas/sidebar/epic-sidebar-filter-menu", () => ({
-  ArtifactFilterMenu: () => null,
+vi.mock("@/components/epic-canvas/sidebar/epic-sidebar-sort-menu", () => ({
+  ArtifactSortMenu: () => null,
 }));
 
 vi.mock("@/components/epic-canvas/sidebar/epic-terminal-sidebar", () => ({
@@ -285,11 +285,9 @@ vi.mock("@/lib/layout/rail-view", () => ({
 }));
 vi.mock("@/stores/epics/left-panel-store", () => ({
   DEFAULT_LEFT_PANEL_ID: "bots",
-  isArtifactFilterActive: () => false,
   isChatFilterActive: () => false,
   useAcknowledgedRootCreatePending: () => null,
   useActiveLeftPanelId: () => "file-tree",
-  useArtifactFilter: () => ({ statuses: [], kinds: [], read: "all" }),
   useArtifactSort: () => ({ field: "updated", direction: "desc" }),
   useChatFilter: () => ({ origin: "all", ownership: "all" }),
   useChatSort: () => ({ field: "updated", direction: "desc" }),

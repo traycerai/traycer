@@ -1,46 +1,23 @@
-/**
- * The option sets and label text behind the Agents / Artifacts view menus.
- *
- * Everything here is data or a pure string builder, kept apart from the menu
- * components so the sidebar's nested desktop menu and the mobile switcher's
- * flat one offer the same choices in the same order and describe the resulting
- * view with the same words. A surface that reworded a summary - or listed its
- * facet values in a different order - would be describing a different view than
- * the one the shared store actually holds.
- */
-import type { EpicArtifactKind } from "@traycer/protocol/common/registry";
 import {
   SORT_DIRECTION,
   SORT_FIELD_LABELS,
   type SortMode,
 } from "@/lib/epic-sort";
 import {
-  ARTIFACT_STATUS,
   CHAT_ARCHIVE_VISIBILITY,
   CHAT_OWNERSHIP,
   isSortModeActive,
-  type ArtifactStatusFilter,
   type ChatArchiveVisibility,
   type ChatOwnershipFilter,
 } from "@/stores/epics/left-panel-store";
 
 /** The facets an Agents view menu can offer. */
 export type ChatViewDetail = "ordering" | "show" | "ownership";
-/** The facets an Artifacts view menu can offer. */
-export type ArtifactViewDetail = "ordering" | "status" | "type";
 
 export const CHAT_DETAIL_LABELS: Readonly<Record<ChatViewDetail, string>> = {
   ordering: "Ordering",
   show: "Show",
   ownership: "Ownership",
-};
-
-export const ARTIFACT_DETAIL_LABELS: Readonly<
-  Record<ArtifactViewDetail, string>
-> = {
-  ordering: "Ordering",
-  status: "Status",
-  type: "Type",
 };
 
 export const CHAT_OWNERSHIP_OPTIONS: ReadonlyArray<{
@@ -74,34 +51,6 @@ export function archiveVisibilityLabel(
   );
 }
 
-export const ARTIFACT_STATUS_OPTIONS: ReadonlyArray<ArtifactStatusFilter> = [
-  ARTIFACT_STATUS.Todo,
-  ARTIFACT_STATUS.InProgress,
-  ARTIFACT_STATUS.Done,
-];
-
-export const ARTIFACT_KIND_OPTIONS: ReadonlyArray<EpicArtifactKind> = [
-  "spec",
-  "ticket",
-  "story",
-  "review",
-  "html",
-  "canvas",
-  "file",
-];
-
-/**
- * Summary for a multi-select facet: the single choice when there is one, a
- * count once there are several. Spelling out three or four labels would push
- * the summary past the width a menu row can show, and a truncated list reads as
- * if the hidden entries were not selected.
- */
-export function selectedSummary(labels: readonly string[]): string {
-  if (labels.length === 0) return "All";
-  if (labels.length === 1) return labels[0];
-  return `${labels.length} selected`;
-}
-
 /** One-line "how is this list ordered" summary: field plus a direction arrow. */
 export function sortSummary(sort: SortMode): string {
   return `${SORT_FIELD_LABELS[sort.field]} ${
@@ -109,43 +58,10 @@ export function sortSummary(sort: SortMode): string {
   }`;
 }
 
-/**
- * Accessible name for the view-menu trigger. The count badge is `aria-hidden`
- * decoration, and the ordering and visibility have no badge at all, so
- * everything the view is currently doing has to be said here - otherwise a
- * screen reader hears "Filter agents" no matter how narrowed, reordered, or
- * reversed the list is.
- *
- * Each detail names its VALUE, never just that it changed: a direction the
- * label omits leaves ascending and descending indistinguishable, and a bare
- * "visibility changed" tells the user something is hidden without saying what,
- * which is the one thing they would act on. `visibilityLabel` is `null` for a
- * panel showing its default visibility, and for a surface with no visibility
- * control at all.
- */
-export function viewTriggerLabel(args: {
-  readonly base: string;
-  readonly filterCount: number;
-  readonly sort: SortMode;
-  readonly visibilityLabel: string | null;
-}): string {
-  const details: string[] = [];
-  if (args.filterCount > 0) {
-    details.push(
-      `${args.filterCount} ${args.filterCount === 1 ? "filter" : "filters"} active`,
-    );
-  }
-  if (isSortModeActive(args.sort)) {
-    const direction =
-      args.sort.direction === SORT_DIRECTION.Asc ? "ascending" : "descending";
-    details.push(
-      `ordered by ${SORT_FIELD_LABELS[args.sort.field]} ${direction}`,
-    );
-  }
-  if (args.visibilityLabel !== null) {
-    details.push(`showing ${args.visibilityLabel.toLowerCase()}`);
-  }
-  return details.length === 0
-    ? args.base
-    : `${args.base}, ${details.join(", ")}`;
+/** Announces the field and direction when the artifact sort changes. */
+export function artifactSortTriggerLabel(sort: SortMode): string {
+  if (!isSortModeActive(sort)) return "Sort artifacts";
+  const direction =
+    sort.direction === SORT_DIRECTION.Asc ? "ascending" : "descending";
+  return `Sort artifacts, ordered by ${SORT_FIELD_LABELS[sort.field]} ${direction}`;
 }

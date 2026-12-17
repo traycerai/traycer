@@ -31,16 +31,10 @@ interface EpicNodeRefStub {
   readonly type: string;
 }
 
-interface ArtifactFilterStub {
-  statuses: ReadonlyArray<number>;
-  kinds: ReadonlyArray<string>;
-}
-
 interface Harness {
   result: QueryResultStub | null;
   lastArgs: UseEpicSearchArtifactsArgs | null;
   hostId: string | null;
-  artifactFilter: ArtifactFilterStub;
   epicNodeRef: EpicNodeRefStub | null;
   openMock: Mock;
   /**
@@ -54,7 +48,6 @@ const harness = vi.hoisted<Harness>(() => ({
   result: null,
   lastArgs: null,
   hostId: "host-1",
-  artifactFilter: { statuses: [], kinds: [] },
   epicNodeRef: null,
   openMock: vi.fn(),
   artifactIds: [],
@@ -111,10 +104,6 @@ vi.mock("@/hooks/use-epic-store", () => ({
         allIds: harness.artifactIds,
       },
     }),
-}));
-vi.mock("@/stores/epics/left-panel-store", async (importOriginal) => ({
-  ...(await importOriginal<Record<string, unknown>>()),
-  useArtifactFilter: () => harness.artifactFilter,
 }));
 import {
   ArtifactPanelSearchShell,
@@ -326,7 +315,6 @@ beforeEach(() => {
   harness.result = loadingResult();
   harness.lastArgs = null;
   harness.hostId = "host-1";
-  harness.artifactFilter = { statuses: [], kinds: [] };
   harness.epicNodeRef = null;
   harness.openMock = vi.fn();
   harness.artifactIds = [];
@@ -413,57 +401,6 @@ describe("ArtifactSearchBox", () => {
     expect(screen.getByRole("status").textContent).toContain(
       "2 artifact results",
     );
-  });
-
-  it("composes the sidebar kind/status filters into the host request", () => {
-    harness.artifactFilter = { statuses: [1], kinds: ["ticket"] };
-    harness.result = loadingResult();
-    renderBox({
-      tabId: DEFAULT_TAB_ID,
-      searchQuery: "auth",
-      debouncedQuery: "auth",
-      epicId: "epic-1",
-    });
-    expect(harness.lastArgs?.kinds).toEqual(["ticket"]);
-    expect(harness.lastArgs?.statuses).toEqual([1]);
-    expect(harness.lastArgs?.subtreePath).toBeNull();
-  });
-
-  it("asks for cancelled artifacts with Done, keeping that array while the filter is unchanged", () => {
-    harness.artifactFilter = { statuses: [2], kinds: [] };
-    harness.result = loadingResult();
-    const view = renderBox({
-      tabId: DEFAULT_TAB_ID,
-      searchQuery: "auth",
-      debouncedQuery: "auth",
-      epicId: "epic-1",
-    });
-    const asked = harness.lastArgs?.statuses;
-    expect(asked).toEqual([2, 3]);
-
-    view.rerender(
-      <BoxHarness
-        epicId="epic-1"
-        tabId={DEFAULT_TAB_ID}
-        searchQuery="auth flow"
-        debouncedQuery="auth flow"
-      />,
-    );
-
-    expect(harness.lastArgs?.query).toBe("auth flow");
-    expect(harness.lastArgs?.statuses).toBe(asked);
-  });
-
-  it("passes null filter axes when no sidebar filter is set", () => {
-    harness.result = loadingResult();
-    renderBox({
-      tabId: DEFAULT_TAB_ID,
-      searchQuery: "auth",
-      debouncedQuery: "auth",
-      epicId: "epic-1",
-    });
-    expect(harness.lastArgs?.kinds).toBeNull();
-    expect(harness.lastArgs?.statuses).toBeNull();
   });
 
   it("moves the active option with arrow keys and opens it on Enter", () => {

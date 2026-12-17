@@ -516,7 +516,7 @@ for (const width of [360, 390] as const) {
 
     for (const name of [
       "More artifact actions",
-      "Filter artifacts",
+      "Sort artifacts",
       "Add artifact",
     ] as const) {
       test(`the ${name} menu lies inside the screen`, async ({ page }) => {

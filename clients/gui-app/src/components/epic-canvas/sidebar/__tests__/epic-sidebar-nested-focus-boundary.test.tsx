@@ -95,7 +95,6 @@ interface TestState {
   canvasByTabId: Record<string, EpicCanvasState | undefined>;
   createdArtifactId: string;
   activeArtifactId: string | null;
-  artifactFilterKinds: ReadonlyArray<string>;
   expandedIds: ReadonlySet<string>;
   tree: {
     readonly rootIds: readonly string[];
@@ -140,7 +139,6 @@ const testState = vi.hoisted<TestState>(() => ({
   canvasByTabId: {},
   createdArtifactId: "new-spec-1",
   activeArtifactId: null,
-  artifactFilterKinds: [],
   expandedIds: new Set<string>(),
   tree: {
     rootIds: [],
@@ -228,10 +226,10 @@ vi.mock("@/components/epic-canvas/add-node-options", () => ({
   ARTIFACT_PANEL_EXCLUDED_TYPES: [],
 }));
 
-vi.mock("@/components/epic-canvas/sidebar/epic-sidebar-filter-menu", () => ({
-  ArtifactFilterMenu: (props: { readonly disabled: boolean }) => (
+vi.mock("@/components/epic-canvas/sidebar/epic-sidebar-sort-menu", () => ({
+  ArtifactSortMenu: (props: { readonly disabled: boolean }) => (
     <button type="button" disabled={props.disabled}>
-      Artifact filter
+      Sort artifacts
     </button>
   ),
 }));
@@ -563,15 +561,9 @@ vi.mock("@/lib/layout/rail-view", () => ({
 }));
 vi.mock("@/stores/epics/left-panel-store", () => ({
   DEFAULT_LEFT_PANEL_ID: "artifacts",
-  isArtifactFilterActive: () => testState.artifactFilterKinds.length > 0,
   isChatFilterActive: () => false,
   useAcknowledgedRootCreatePending: () => null,
   useActiveLeftPanelId: () => "artifacts",
-  useArtifactFilter: () => ({
-    statuses: [],
-    kinds: testState.artifactFilterKinds,
-    read: "all",
-  }),
   useArtifactSort: () => ({ field: "updated", direction: "desc" }),
   useChatFilter: () => ({ origin: "all", ownership: "all" }),
   useChatSort: () => ({ field: "updated", direction: "desc" }),
@@ -769,7 +761,6 @@ describe("sidebar navigation boundary (back/forward regression fixes)", () => {
     cleanup();
     vi.clearAllMocks();
     testState.activeArtifactId = null;
-    testState.artifactFilterKinds = [];
     testState.expandedIds = new Set<string>();
     testState.tree = { rootIds: [], childrenByParent: {}, nodeById: {} };
     testState.records = [];
