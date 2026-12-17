@@ -127,7 +127,11 @@ import { stopRowDrag, useTaskPanelChatDrag } from "./use-task-panel-chat-drag";
 import { BotStateMarks } from "./bot-state-marks";
 import { TeammateBotRow } from "./task-panel-teammate-rows";
 import { BotsListFilter } from "./task-panel-bots-filter";
-import { useArchivedTaskBots, useChatInFrontOnCanvas } from "./use-task-bots";
+import {
+  useArchivedTaskBots,
+  useChatInActivePane,
+  useChatInFrontOnCanvas,
+} from "./use-task-bots";
 import {
   taskChatIdentity,
   type ChatIdentity,
@@ -931,23 +935,26 @@ function TaskBotFlatRow(props: {
       thread !== null && threadUnread({ byChatId: state.byChatId }, thread),
   );
   const threadInFront = useChatInFrontOnCanvas(props.threads);
+  // Of a bot and its threads, only the row the person selected is lit: the
+  // one in the active pane, else the threads in front over their bot. The
+  // bot counts only while its row would be lit, in front of the bots pane.
+  const selected = useChatInActivePane(
+    front
+      ? [taskChatIdentity(bot.chat, props.sessionHostId), ...props.threads]
+      : props.threads,
+  );
   const revealed = useTaskPanelDrawerClose() !== null;
-  const grouped = props.threads.length > 0 && (front || threadInFront);
-  const filled: boolean = front && !grouped;
+  const botLit: boolean =
+    front && (selected === null ? !threadInFront : selected === bot.chat.id);
   if (thread === null) {
     return (
-      <div
-        className={cn(
-          grouped && "rounded-t-lg bg-foreground/6",
-          props.last && !props.hasArchived && "mb-px",
-        )}
-      >
+      <div className={cn(props.last && !props.hasArchived && "mb-px")}>
         <TaskBotRow
           epicId={props.epicId}
           tabId={props.tabId}
           sessionHostId={props.sessionHostId}
           bot={bot}
-          filled={filled}
+          filled={botLit}
           startsThreads={botStartsThreads(bot.chat.hostId, props.sessionHostId)}
           revealed={revealed}
         />
@@ -955,13 +962,7 @@ function TaskBotFlatRow(props: {
     );
   }
   return (
-    <div
-      className={cn(
-        grouped && "bg-foreground/6",
-        grouped && props.last && "rounded-b-lg",
-        props.last && !props.hasArchived && "mb-px",
-      )}
-    >
+    <div className={cn(props.last && !props.hasArchived && "mb-px")}>
       <div
         className={cn(
           "ms-5.5 me-1.5 flex flex-col",
@@ -977,6 +978,7 @@ function TaskBotFlatRow(props: {
           thread={thread}
           unread={unread}
           first={props.first}
+          outranked={selected !== null && selected !== thread.chat.id}
         />
       </div>
     </div>
@@ -1004,7 +1006,7 @@ function TaskBotRow(props: {
   readonly tabId: string;
   readonly sessionHostId: string;
   readonly bot: TaskBotSummary;
-  /** Whether the row draws the in-front fill itself, outside a filled block. */
+  /** Whether the row is the selected one, lit as a selected thread row is. */
   readonly filled: boolean;
   readonly startsThreads: boolean;
   readonly revealed: boolean;
@@ -1235,6 +1237,8 @@ function TaskThreadRow(props: {
   readonly thread: TaskThreadSummary;
   readonly unread: boolean;
   readonly first: boolean;
+  /** Whether another row of its bot is the selected one, so it is not lit. */
+  readonly outranked: boolean;
 }): ReactNode {
   const { thread } = props;
   const title = useThreadDisplayTitle({
@@ -1329,7 +1333,7 @@ function TaskThreadRow(props: {
           "hover:bg-foreground/6 focus-visible:ring-3 focus-visible:ring-ring/50",
           SIDEBAR_REVEAL_HIGHLIGHT_CLASS,
           props.unread ? "font-semibold text-foreground" : "text-foreground/75",
-          inFront && "bg-foreground/6",
+          inFront && !props.outranked && "bg-foreground/6",
           cursorClass,
           isDragging && "opacity-60",
         )}
