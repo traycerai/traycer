@@ -391,14 +391,12 @@ function OpenedBuiltIn(props: {
       reviewer={props.list.reviewer}
       historyAt={openedAt ?? null}
       storeStatus={props.storeStatus}
-      overriddenBy={
-        skill === null
-          ? (props.list.skills.find(
-              (entry) =>
-                entry.builtIn !== null &&
-                builtInIdOf(entry.builtIn) === builtInId,
-            ) ?? null)
-          : null
+      overridden={
+        skill === null &&
+        props.list.skills.some(
+          (entry) =>
+            entry.builtIn !== null && builtInIdOf(entry.builtIn) === builtInId,
+        )
       }
       client={listing.client}
       onClose={() => onSelectionChange(null)}

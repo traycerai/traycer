@@ -46,11 +46,11 @@ type BuiltInFollowingDialogProps = {
   readonly historyAt: string | null;
   readonly storeStatus: SkillListsStatus;
   /**
-   * The owner's changed copy of this built-in on some tasks or bots, when
-   * Traycer's own is opened beside it: changing the built-in here means
-   * changing that copy, which has its own row, so this shows the text only.
+   * Traycer's own is opened beside the owner's changed copy of it on some
+   * tasks or bots: changing the built-in here means changing that copy, which
+   * has its own row, so this shows the text only.
    */
-  readonly overriddenBy: ListedSkill | null;
+  readonly overridden: boolean;
   readonly client: HostClient<HostRpcRegistry> | null;
   readonly onClose: () => void;
   readonly onRemoved: () => void;
@@ -107,7 +107,7 @@ export function BuiltInFollowingDialog(
           skill={props.skill}
           reviewer={props.reviewer}
           storeStatus={props.storeStatus}
-          canRead={canRead && props.overriddenBy === null}
+          canRead={canRead && !props.overridden}
           read={reread}
         />
       }
@@ -161,7 +161,7 @@ function offersActions(
     readonly waitingCount: number;
   },
 ): boolean {
-  if (props.overriddenBy !== null || props.storeStatus === "failed") {
+  if (props.overridden || props.storeStatus === "failed") {
     return false;
   }
   return state.canRead || !state.frozen || state.waitingCount > 0;
