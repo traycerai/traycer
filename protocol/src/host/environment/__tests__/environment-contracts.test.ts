@@ -79,6 +79,7 @@ import {
 } from "@traycer/protocol/host/environment/contracts";
 import {
   environmentMoveAcceptV10,
+  environmentMoveExecuteV10,
   environmentMoveItemChoiceKey,
   environmentMovePlanUpgradeV10ToV11,
   environmentMovePlanUpgradeV11ToV12,
@@ -94,6 +95,7 @@ import {
   environmentMoveStopV10,
 } from "@traycer/protocol/host/environment/move-contracts";
 import { ENVIRONMENT_REDESIGN_RPC_METHODS } from "@traycer/protocol/host/environment/redesign-rpc-methods";
+import { hostEffectiveSettingsReadV10 } from "@traycer/protocol/host/environment/effective-settings-contracts";
 
 const PERSONAL = {
   environmentId: "env_01J0000000000000000000001",
@@ -346,7 +348,7 @@ describe("environment.host.read / .bind / .list protocol contracts", () => {
     }
     expect(hostRpcRegistry["environment.host.read"][1].latestMinor).toBe(1);
     expect(hostRpcRegistry["environment.host.bind"][1].latestMinor).toBe(1);
-    expect(hostRpcRegistry["environment.host.list"][1].latestMinor).toBe(2);
+    expect(hostRpcRegistry["environment.host.list"][1].latestMinor).toBe(3);
     expect(hostRpcRegistry["environment.members"][1].latestMinor).toBe(2);
   });
 });
@@ -1478,6 +1480,78 @@ const REDESIGN_WIRE_CASES: readonly RedesignWireCase[] = [
     badRequest: { environmentId: "" },
     response: { outcome: "recorded" },
     badResponse: { outcome: "dismissed" },
+  },
+  {
+    method: "host.effectiveSettings.read",
+    contract: hostEffectiveSettingsReadV10,
+    request: {},
+    badRequest: "read",
+    response: {
+      hostId: "host-1",
+      hostOs: "macos",
+      bindingKind: "local",
+      environmentId: null,
+      sharingGeneration: 0,
+      environmentRevision: null,
+      overrideRevision: null,
+      snapshotHash: "a".repeat(64),
+      declarative: {
+        providerEnabled: { claude: true },
+        cliSelections: {},
+        providerOptions: {},
+        autoJudge: {},
+        variables: {},
+        providerEnvOverrides: {},
+        shell: null,
+        mcpServers: [],
+        skills: [],
+        modelProviders: [],
+      },
+      telemetry: {
+        detectedVersions: {},
+        accountLabels: {},
+        probedAt: null,
+      },
+    },
+    badResponse: {
+      hostId: "host-1",
+      hostOs: "macos",
+      bindingKind: "local",
+      environmentId: null,
+      sharingGeneration: 0,
+      environmentRevision: null,
+      overrideRevision: null,
+      snapshotHash: "not-a-sha256",
+    },
+  },
+  {
+    method: "environment.move.execute",
+    contract: environmentMoveExecuteV10,
+    request: {
+      planId: "plan-1",
+      planHash: "a".repeat(64),
+      acceptanceId: MOVE_ACCEPTANCE_ID,
+      direction: "local_to_personal",
+      targetEnvironmentId: PERSONAL.environmentId,
+      targetTeamId: null,
+      expectedSourceSnapshotHash: "b".repeat(64),
+      expectedSharingGeneration: 0,
+    },
+    badRequest: {
+      planId: "",
+      planHash: "a".repeat(64),
+      acceptanceId: MOVE_ACCEPTANCE_ID,
+      direction: "unknown_route",
+    },
+    response: {
+      outcome: "completed",
+      newEnvironmentId: PERSONAL.environmentId,
+      newSharingGeneration: 1,
+    },
+    badResponse: {
+      outcome: "succeeded",
+      newEnvironmentId: PERSONAL.environmentId,
+    },
   },
 ];
 

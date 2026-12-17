@@ -540,6 +540,7 @@ export const HOST_METHOD_POLL_TABLE = {
   // conversation through the feed the first page resumes.
   "host.communicationGraph.readPairPage": { ...LATEST_SCHEDULING, poll: null },
   "host.doctor": { ...LATEST_SCHEDULING, poll: null },
+  "host.effectiveSettings.read": { ...LATEST_SCHEDULING, poll: null },
   "host.update.check": {
     ...LATEST_SCHEDULING,
     poll: defineConditionPolicy("host.update.check", {
@@ -2560,6 +2561,11 @@ export const HOST_METHOD_POLL_TABLE = {
   "environment.builtInSkills.list": { ...LATEST_SCHEDULING, poll: null },
   "environment.builtInSkills.read": { ...LATEST_SCHEDULING, poll: null },
   "environment.move.accept": {
+    mode: "fifo",
+    joinResponseTimeoutMs: null,
+    poll: null,
+  },
+  "environment.move.execute": {
     mode: "fifo",
     joinResponseTimeoutMs: null,
     poll: null,
