@@ -90,7 +90,8 @@ export function AddSkillDialog(props: {
             skill={drop}
             environment={environment}
             appliesTo={appliesTo}
-            taken={!add.isPending && names.has(drop.name)}
+            namesRead={names !== null}
+            taken={!add.isPending && names !== null && names.has(drop.name)}
             pending={add.isPending}
             onAppliesTo={setAppliesTo}
             onReplace={() => {
@@ -123,14 +124,20 @@ export function AddSkillDialog(props: {
 
 /**
  * Every name the environment's skills go by, as the page lists them: each
- * listed skill's, and each built-in's the app on its computer ships.
+ * listed skill's, and each built-in's the app on its computer ships. Null
+ * until the environment's own list is read: the store does not refuse a name
+ * already in use, so Add waits for it. A built-in's name needs no wait, as the
+ * store keeps names starting `traycer-` for the built-ins.
  */
-function useEnvironmentSkillNames(environmentId: string): ReadonlySet<string> {
+function useEnvironmentSkillNames(
+  environmentId: string,
+): ReadonlySet<string> | null {
   const list = useSkillListQuery(environmentId);
   const scope = useTeamViewingHost();
   const shipped = useShippedSkillsQuery(environmentId, scope.client);
+  if (list.data === undefined || list.data === null) return null;
   return new Set([
-    ...(list.data?.skills.map(skillName) ?? []),
+    ...list.data.skills.map(skillName),
     ...(shipped.data?.outcome === "listed"
       ? shipped.data.skills.map((skill) => skill.name)
       : []),
@@ -213,6 +220,8 @@ function ReadSkillForm(props: {
   readonly environment: SkillsPickEnvironment;
   readonly appliesTo: AppliesTo;
   /** The environment already has a skill of this name. */
+  /** The environment's skill names are read, so whether the name is taken is known. */
+  readonly namesRead: boolean;
   readonly taken: boolean;
   readonly pending: boolean;
   readonly onAppliesTo: (appliesTo: AppliesTo) => void;
@@ -298,7 +307,7 @@ function ReadSkillForm(props: {
         <Button
           type="button"
           size="default-touch"
-          disabled={props.taken || props.pending}
+          disabled={!props.namesRead || props.taken || props.pending}
           onClick={props.onAdd}
         >
           {props.pending ? <MutedAgentSpinner /> : null}
