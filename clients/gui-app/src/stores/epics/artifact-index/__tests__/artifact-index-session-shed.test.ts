@@ -20,6 +20,7 @@ import {
   canonicalIndexLevelKey,
   indexHeldRowCount,
   indexLevelOf,
+  indexLevelRowAt,
   indexPinOf,
 } from "../artifact-index-store";
 
@@ -42,8 +43,12 @@ interface Rig {
 const openedSessions: ArtifactIndexSession[] = [];
 
 function openRig(): Rig {
+  return openRigOf(ROWS);
+}
+
+function openRigOf(rows: number): Rig {
   const lane = new FakeEpicIndexLane({ autoConnect: true, mode: "sync" });
-  lane.upsert(rootEntries(ROWS));
+  lane.upsert(rootEntries(rows));
   const tasks: (() => void)[] = [];
   const session = createArtifactIndexSession({
     epicId: "epic-shed",
@@ -99,6 +104,32 @@ function releasePinsOf(rig: Rig, ids: readonly string[]): void {
   rig.settle();
 }
 
+const FAR_ROWS = 700;
+const FAR_WINDOW = { start: 600, end: 620 };
+
+/**
+ * The root level's first page read, then its window moved far away: the page
+ * is no longer covered, and its rows at `anchors` are the only ones a reader
+ * still places things under.
+ */
+function pageLeftAnchored(rig: Rig, anchors: number[]): void {
+  const hold = rig.session.holdLevel(ROOT_LEVEL);
+  hold.setAnchors(anchors);
+  hold.setWindow({ start: 0, end: 20 });
+  rig.settle();
+  hold.setWindow(FAR_WINDOW);
+  rig.session.flush();
+  rig.settle();
+}
+
+function rowHeld(rig: Rig, offset: number): boolean {
+  const level = indexLevelOf(
+    rig.session.store.getState(),
+    canonicalIndexLevelKey(ROOT_LEVEL),
+  );
+  return level !== null && indexLevelRowAt(level, offset) !== null;
+}
+
 afterEach(() => {
   for (const session of openedSessions.splice(0)) session.dispose();
 });
@@ -122,6 +153,22 @@ describe("shedCache", () => {
 
     rig.session.shedCache(NOTHING_MORE_THAN_ENOUGH);
 
+    const repin = rig.session.acquirePin("a00001", "row");
+    expect(drawnAnswer(rig, "a00001")).toBeNull();
+    repin();
+  });
+
+  it("reaches the released answers once the rows left uncovered are only a reader's anchors", () => {
+    const rig = openRigOf(FAR_ROWS);
+    pageLeftAnchored(rig, [5]);
+    releasePinsOf(rig, ["a00001", "a00002"]);
+    expect(rowHeld(rig, 50)).toBe(true);
+
+    rig.session.shedCache(NOTHING_MORE_THAN_ENOUGH);
+
+    expect(rowHeld(rig, 50)).toBe(false);
+    expect(rowHeld(rig, 5)).toBe(true);
+    expect(rig.session.memory().cacheBytes).toBe(0);
     const repin = rig.session.acquirePin("a00001", "row");
     expect(drawnAnswer(rig, "a00001")).toBeNull();
     repin();

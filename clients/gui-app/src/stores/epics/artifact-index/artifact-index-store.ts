@@ -501,7 +501,7 @@ export interface BoundedIndexState {
 }
 
 /** Whether the cache bound keeps `range` whole: it overlaps a protected span. */
-export function isIndexRangeProtected(
+function isIndexRangeProtected(
   range: HeldIndexRange,
   protection: IndexLevelProtection | undefined,
 ): boolean {

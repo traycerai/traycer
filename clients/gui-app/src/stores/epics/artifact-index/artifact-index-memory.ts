@@ -15,7 +15,8 @@ import {
 } from "@/stores/replica-memory/retained-value-size";
 import {
   indexPinOf,
-  isIndexRangeProtected,
+  indexRangeCachedRows,
+  indexRangeEvictedBytes,
   type ArtifactIndexState,
   type ArtifactPinAnswer,
   type HeldIndexRange,
@@ -29,7 +30,8 @@ export interface ArtifactIndexMemory {
   readonly heapBytes: number;
   /**
    * Of it, what the budget may take back: the ranges no covered range and no
-   * reader's window overlaps, and the released answers no pin holds.
+   * reader's window overlaps, but for the rows readers anchor, and the
+   * released answers no pin holds.
    */
   readonly cacheBytes: number;
   /** Of it, the pins. */
@@ -217,12 +219,12 @@ export function createIndexMemorySizer(): IndexMemorySizer {
       let cacheRows = 0;
       let cacheRowBytes = 0;
       for (const [canonicalKey, level] of Object.entries(state.levels)) {
-        const spans = protection.get(canonicalKey);
+        const kept = protection.get(canonicalKey);
         for (const range of level.ranges) {
-          if (range.rows.length === 0) continue;
-          if (isIndexRangeProtected(range, spans)) continue;
-          cacheRows += range.rows.length;
-          cacheRowBytes += rangeBytes(range);
+          const rows = indexRangeCachedRows(range, kept);
+          if (rows === 0) continue;
+          cacheRows += rows;
+          cacheRowBytes += indexRangeEvictedBytes(range, kept, rangeBytes);
         }
       }
       return {
