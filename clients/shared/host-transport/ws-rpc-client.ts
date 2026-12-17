@@ -1,4 +1,5 @@
 import { mintLocalSessionGrant } from "./create-local-open-auth";
+import { responseTimeoutMessage } from "./transport-config";
 import {
   guardHostDispatch,
   hostDispatchIsCurrent,
@@ -3440,9 +3441,7 @@ function openSession(options: SessionOptions): Session {
 
   const responseTimedOut = (timeoutMs: number): void => {
     if (failure !== null || ambiguousResponseTimeout !== null) return;
-    const timeout = transientFailure(
-      `WebSocket frame timed out after ${timeoutMs}ms`,
-    );
+    const timeout = transientFailure(responseTimeoutMessage(timeoutMs));
     const grace = attestationGraceFor(timeoutMs);
     if (grace === null || frameResolver === null) {
       failAll(timeout);
