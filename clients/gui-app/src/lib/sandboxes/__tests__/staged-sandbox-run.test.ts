@@ -3143,7 +3143,7 @@ describe("runStagedSandbox for a pending send that holds a durable Stop", () => 
       return read();
     });
 
-    await run(false, deps);
+    await run(false, { ...deps, userId: "user-1" });
 
     expect(auth.listReads).toBeGreaterThanOrEqual(3);
     // The accepted create is on the record before the first read, and the
@@ -3220,7 +3220,7 @@ describe("runStagedSandbox for a pending send that holds a durable Stop", () => 
       return read();
     });
 
-    await run(false, deps);
+    await run(false, { ...deps, userId: "user-1" });
 
     // Handing off on the first read would leave a claim that can never use absence.
     expect(auth.listReads).toBeGreaterThanOrEqual(3);
@@ -3268,7 +3268,7 @@ describe("runStagedSandbox for a pending send that holds a durable Stop", () => 
       true,
     );
 
-    await run(false, deps);
+    await run(false, { ...deps, userId: "user-1" });
 
     expect(wake).toHaveBeenCalledTimes(1);
     expect(stageOf().phase).toBe("handoff");
