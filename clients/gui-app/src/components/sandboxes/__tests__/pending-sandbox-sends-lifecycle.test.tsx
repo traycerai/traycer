@@ -2841,6 +2841,24 @@ describe("a durable dispatch claim and its sandbox's lifecycle", () => {
     },
   );
 
+  it("shows Applying settings while a claimed message waits for a pending receipt", async () => {
+    await seedClaim("chat", "sending", SANDBOX_ID);
+    mocks.settingsStatus = {
+      principal: { kind: "personal" },
+      items: [{ kind: "variable", status: "pending" }],
+    };
+    answerSandboxRows([rowIn("awake")], FRESH);
+    answerHost(SANDBOX_HOST, CODEX_READY);
+    mount();
+
+    await waitFor(() => {
+      expect(
+        screen.getByTestId("pending-sandbox-dispatch").textContent,
+      ).toContain("Applying settings…");
+    });
+    expect(createChatCalls()).toEqual([]);
+  });
+
   it("offers Retry only once the stored claim reads uncertain, so a click is never lost to a view that runs ahead", async () => {
     await seedClaim("chat", "sending", SANDBOX_ID);
     answerSandboxRows([rowIn("suspended")], FRESH);

@@ -2,11 +2,54 @@ import type {
   SandboxCatalogue,
   SandboxCatalogueReadinessRequest,
 } from "@traycer/protocol/host/sandbox-control";
+import type { EnvironmentStatusResponseV11 } from "@traycer/protocol/host/environment-schemas";
+import {
+  sandboxSettingsEvidence,
+  sandboxSettingsFailed,
+  sandboxSettingsReady,
+  sandboxSettingsSteps,
+  type SandboxSettingsSteps,
+} from "@traycer/protocol/host/sandbox-settings";
 import {
   stageProviderForShape,
   stageQuotedSize,
   type StageSize,
 } from "@/lib/sandboxes/sandbox-stage-model";
+
+/** Item successes can outlive the revision that produced them. Older hosts omit the operation. */
+export function sandboxSettingsReadiness(
+  status: EnvironmentStatusResponseV11,
+): {
+  readonly ready: boolean;
+  readonly failure: SandboxSettingsSteps | null;
+} {
+  if (sandboxSettingsFailed(status.items))
+    return { ready: false, failure: sandboxSettingsSteps(status.items) };
+  if (status.sandboxSettingsOperationId !== undefined) {
+    const applyState =
+      status.setup?.stage === "applying" ? status.setup.state : null;
+    if (applyState === "failed")
+      return {
+        ready: false,
+        failure: sandboxSettingsEvidence([], false),
+      };
+    if (
+      status.sandboxSettingsOperationId === null ||
+      status.bindingGeneration === null ||
+      status.desiredRevision !== status.receivedRevision ||
+      status.appliedRevision !== status.receivedRevision ||
+      (applyState !== null && applyState !== "done")
+    )
+      return { ready: false, failure: null };
+  }
+  return {
+    ready:
+      status.principal !== null &&
+      status.receivedRevision !== null &&
+      sandboxSettingsReady(status.items),
+    failure: null,
+  };
+}
 
 /** Cache and transport identity include only the dimensions the catalogue reads. */
 export function sandboxReadinessContext(

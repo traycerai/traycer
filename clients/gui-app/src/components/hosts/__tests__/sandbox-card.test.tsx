@@ -479,6 +479,10 @@ describe("per state", () => {
       "start:provider-timeout",
       "The last start didn't finish (SBX-0508). Start tries again.",
     ],
+    [
+      "start:firecracker-node-template-mismatch",
+      "The sandbox image failed verification. The sandbox was stopped.",
+    ],
   ])("shows the stopped row's explanation for %s", (failureCode, expected) => {
     renderCard(sandboxOf("stopped", false, { failureCode }));
 

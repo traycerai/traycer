@@ -2606,6 +2606,9 @@ function ComputerNewConversationModalBody(
                   : {}),
               },
               content,
+              ...(browserAnnotations.length > 0
+                ? { restoreContent: captured }
+                : {}),
               ...(delivery === null ? {} : { draftDeliveries: [delivery] }),
               text: composerDisplayPlainText(content),
               settings,
