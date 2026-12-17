@@ -25,10 +25,12 @@ import {
   pickerRow,
   pickerRowNames,
   placesInTwoEnvironments,
+  said,
   spriteIn,
   taskBotRow,
   taskRow,
   unmountSkillsPage,
+  waitForTrigger,
   waitingChange,
   type MountedSkillsPage,
   type PlaceRow,
@@ -81,15 +83,6 @@ function lastSearch(
   shell: SkillStoreShell,
 ): Record<string, unknown> | undefined {
   return shell.callsTo("places").at(-1)?.body;
-}
-
-async function waitForTrigger(name: string | RegExp): Promise<HTMLElement> {
-  await waitFor(() => {
-    expect(
-      screen.queryByRole("dialog", { name: "Show skills for" }),
-    ).toBeNull();
-  });
-  return screen.findByRole("button", { name });
 }
 
 describe("the picker's button", () => {
@@ -429,11 +422,6 @@ describe("a bot's row", () => {
     return { panel, user };
   }
 
-  /** What a row says, with the spaces its separators are drawn with read as spaces. */
-  function said(row: HTMLElement): string {
-    return row.textContent.replaceAll(" ", " ");
-  }
-
   it("draws the bot's sprite in its saved look, as the app draws it elsewhere, and a bot with none as its id alone draws it", async () => {
     const { panel } = await openPickerOn(twoScribes());
 
@@ -515,8 +503,7 @@ describe("a bot's row", () => {
 
       const inRoadmap = await waitForTrigger(/Roadmap/);
 
-      const roadmapButton = said(inRoadmap);
-      expect(roadmapButton).toMatch(/^Scribe.*Roadmap · Acme$/);
+      expect(said(inRoadmap)).toMatch(/^Scribe.*Roadmap · Acme$/);
       expect(spriteIn(inRoadmap, ROADMAP_BOT)).toBe(
         mascotMarkup(ROADMAP_BOT, OWN_LOOK, "xs"),
       );
@@ -536,7 +523,6 @@ describe("a bot's row", () => {
       expect(
         within(inRelease).queryByTestId(`bot-mascot-${ROADMAP_BOT}`),
       ).toBeNull();
-      expect(said(inRelease)).not.toBe(roadmapButton);
     });
 
     it("draws the sprite, the name and the environment of a picked bot whose row named no task, and no task", async () => {

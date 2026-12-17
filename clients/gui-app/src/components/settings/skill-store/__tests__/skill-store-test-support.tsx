@@ -28,6 +28,7 @@ import { SkillsSettingsPage } from "@/components/settings/skill-store/skills-set
 import { SkillsSidebarCount } from "@/components/settings/skill-store/skills-sidebar-count";
 import {
   environmentPick,
+  type SkillPlacesKind,
   type SkillsPick,
 } from "@/lib/skill-store/skills-pick";
 import { useSkillChangeLinesStore } from "@/stores/notifications/skill-change-lines-store";
@@ -580,6 +581,21 @@ export class SkillStoreShell {
     };
   }
 
+  private readonly heldPlaces = new Map<string, Promise<void>>();
+
+  /**
+   * Holds every search for one `kind` of row unanswered until the returned
+   * function is called, while the searches for the other kinds are answered.
+   */
+  holdPlaces(kind: SkillPlacesKind): () => void {
+    const released = Promise.withResolvers<void>();
+    this.heldPlaces.set(kind, released.promise);
+    return () => {
+      this.heldPlaces.delete(kind);
+      released.resolve();
+    };
+  }
+
   request = async (
     route: SkillsRoute,
     body: object,
@@ -599,6 +615,7 @@ export class SkillStoreShell {
     }
     this.calls.push({ route, body: fields });
     await this.held.get(route);
+    if (route === "places") await this.heldPlaces.get(String(fields.kind));
     const failing = this.failing.get(route);
     if (failing !== undefined) return failing;
     const answer = this.answerTo(route, fields);
@@ -1138,9 +1155,29 @@ export async function openPicker(
   return screen.findByRole("dialog", { name: "Show skills for" });
 }
 
+/**
+ * The picker's button once its panel has closed: a pick closes the panel, and
+ * until it has the panel's rows answer to the same names the button does.
+ */
+export async function waitForTrigger(
+  name: string | RegExp,
+): Promise<HTMLElement> {
+  await waitFor(() => {
+    expect(
+      screen.queryByRole("dialog", { name: "Show skills for" }),
+    ).toBeNull();
+  });
+  return screen.findByRole("button", { name });
+}
+
 /** A row of the open picker, by the name it starts with. */
 export function pickerRow(panel: HTMLElement, name: string): HTMLElement {
   return within(panel).getByRole("button", { name: new RegExp(`^${name}`) });
+}
+
+/** What a button or row says, with the spaces its separators are drawn with read as spaces. */
+export function said(element: HTMLElement): string {
+  return element.textContent.replaceAll("\u00a0", " ");
 }
 
 /**
