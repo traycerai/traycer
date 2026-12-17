@@ -977,6 +977,7 @@ export function LowerDockRowFixture(): ReactElement {
           workers={rowWorkers[rowShownList]}
           stopTargets={[]}
           self={BOT_AGENT}
+          surface="dock"
         />
       ),
   };

@@ -23,6 +23,15 @@ vi.mock("@/components/chat/agent-stop-button", () => ({
   AgentStopButton: () => null,
 }));
 
+// The rows' model names are read from their hosts; this file is about the
+// state words.
+vi.mock("@/components/courier/worker-models", async (importOriginal) => ({
+  ...(await importOriginal<
+    typeof import("@/components/courier/worker-models")
+  >()),
+  WorkerModelsReader: () => null,
+}));
+
 const EPIC_ID = "worker-row-state-words-epic";
 const CHAT_ID = "worker-row-state-words-bot";
 const HOST_ID = "test-local-host";
