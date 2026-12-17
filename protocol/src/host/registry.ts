@@ -1501,6 +1501,7 @@ import {
   epicCommunicationGraphSubscribeV11,
   hostCommunicationGraphCloudFeedSubscribeV10,
   hostCommunicationGraphCloudFeedSubscribeV11,
+  hostCommunicationGraphReadPairPageV10,
 } from "@traycer/protocol/host/epic/communication-graph";
 import {
   hostInventorySubscribeV10,
@@ -11184,6 +11185,22 @@ const HOST_RPC_REGISTRY_BASE_TAIL_DEFINITION = {
       versions: {
         0: {
           contract: epicListTaskHostsV10,
+          upgradeFromPreviousVersion: null,
+        },
+      },
+      downgradePathsFromLatest: {},
+    },
+    degrade: { kind: "unsupported" },
+  },
+  // One page of the messages two sides of a task sent each other, read from
+  // cloud history. Optional (non-floor): a host or pool without it answers
+  // `unsupported`, and the conversation view reads the whole feed as before.
+  "host.communicationGraph.readPairPage": {
+    1: {
+      latestMinor: 0,
+      versions: {
+        0: {
+          contract: hostCommunicationGraphReadPairPageV10,
           upgradeFromPreviousVersion: null,
         },
       },

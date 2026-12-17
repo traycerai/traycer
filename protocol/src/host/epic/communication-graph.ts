@@ -95,6 +95,7 @@
  * released floor (`released-floor.ts`), which is fail-closed on the name set.
  */
 import { z } from "zod";
+import { defineRpcContract } from "@traycer/protocol/framework/index";
 import { defineStreamRpcContract } from "@traycer/protocol/framework/versioned-stream-rpc";
 import { lazySchema } from "@traycer/protocol/framework/lazy-schema";
 
@@ -741,3 +742,74 @@ export const hostCommunicationGraphCloudFeedSubscribeV11 =
     clientFrameSchema:
       hostCommunicationGraphCloudFeedSubscribeClientFrameSchemaV10,
   });
+
+/**
+ * # `host.communicationGraph.readPairPage@1.0` - one page of a pair's messages
+ *
+ * The messages two sides of a task sent each other, newest first by the
+ * cloud's `(ingestVersion, eventId)`, one bounded page at a time: what a view
+ * of one conversation shows at once, instead of waiting for the task's whole
+ * feed. A side is the chats that stand for one participant (a bot with its
+ * listed threads); a message from either side to the other is in the pair,
+ * matched byte for byte. Only `a2a_message` events are returned.
+ *
+ * Read from cloud history, like `host.communicationGraph.subscribe`: a
+ * computer relays the read on the caller's credential, and the pool answers
+ * it itself. The first page (`before: null`) also returns `resumeCursor`,
+ * the `sinceCursor` to open `host.communicationGraph.subscribe` at so that the
+ * feed delivers exactly the events ingested after the page was read. A later
+ * page's `resumeCursor` is null and never moves a live cursor.
+ *
+ * OPTIONAL (`degrade: unsupported`), and a supported peer may still answer
+ * `unavailable` when the cloud cannot serve the read: its pair index is not
+ * deployed yet (`index-missing`), the cloud predates the read
+ * (`server-unsupported`), or the sides name more pairs than one read serves
+ * (`too-many-pairs`). Every one of those means "read the feed as before".
+ */
+export const hostCommunicationGraphPairPageRequestSchemaV10 = lazySchema(() =>
+  z.object({
+    epicId: z.string().min(1),
+    sides: z.object({
+      a: z.array(z.string().min(1).max(191)).min(1).max(32),
+      b: z.array(z.string().min(1).max(191)).min(1).max(32),
+    }),
+    /** Exclusive: the page holds events strictly older than this key. */
+    before: hostCommunicationGraphCloudFeedCursorSchema.nullable(),
+    maxRows: z.number().int().min(1).max(200),
+    /** At least 1 KiB, so an empty page always fits; one larger message is
+     * still returned alone. */
+    maxBytes: z
+      .number()
+      .int()
+      .min(1024)
+      .max(1024 * 1024),
+  }),
+);
+
+export const hostCommunicationGraphPairPageResponseSchemaV10 = lazySchema(() =>
+  z.discriminatedUnion("result", [
+    z.object({
+      result: z.literal("page"),
+      /** Oldest first within the page. */
+      events: z.array(hostCommunicationGraphCloudFeedEventSchema),
+      /** The next older page's `before`, null once the pair's first message
+       * is in this page. */
+      before: hostCommunicationGraphCloudFeedCursorSchema.nullable(),
+      /** On a `before: null` read only: where the live feed resumes. Null
+       * when the feed has no events yet (open it from the start), and on
+       * every later page. */
+      resumeCursor: hostCommunicationGraphCloudFeedCursorSchema.nullable(),
+    }),
+    z.object({
+      result: z.literal("unavailable"),
+      reason: z.enum(["index-missing", "server-unsupported", "too-many-pairs"]),
+    }),
+  ]),
+);
+
+export const hostCommunicationGraphReadPairPageV10 = defineRpcContract({
+  method: "host.communicationGraph.readPairPage",
+  schemaVersion: { major: 1, minor: 0 } as const,
+  requestSchema: hostCommunicationGraphPairPageRequestSchemaV10,
+  responseSchema: hostCommunicationGraphPairPageResponseSchemaV10,
+});
