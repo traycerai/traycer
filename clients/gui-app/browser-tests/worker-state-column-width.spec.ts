@@ -20,9 +20,9 @@ declare global {
 }
 
 // The state column of the Workers list keeps one width while the list is
-// open: one row's state turning into a long line (an older host's raw
-// command, a long file name) moves no row's state, and is cut inside the
-// column. Read from layout boxes against the worker-list-alignment fixture,
+// open: changing a worker's host activity to a command or file label leaves
+// the short state unchanged and moves no row's state. Read from layout boxes
+// against the worker-list-alignment fixture,
 // its six short working workers (`stops=all`).
 
 const ROW = '[data-testid="courier-worker-row"]';
@@ -32,6 +32,7 @@ const LONG_FILE = "Editing some-very-long-file-name-for-the-worker-list.tsx";
 async function open(page: Page, root: number): Promise<void> {
   const query = new URLSearchParams({
     list: "working",
+    theme: "dark",
     root: String(root),
     stops: "all",
   });
@@ -68,29 +69,7 @@ function readStates(page: Page): Promise<ReadonlyArray<StateReading>> {
   );
 }
 
-/** Whether the first row's state words are cut, and on how many lines. */
-function readFirstLabel(
-  page: Page,
-): Promise<{ readonly cut: boolean; readonly lines: number }> {
-  return page
-    .locator(ROW)
-    .first()
-    .locator("small")
-    .evaluate((small) => {
-      const range = document.createRange();
-      range.selectNodeContents(small);
-      const clip = small.getBoundingClientRect();
-      const tops = Array.from(range.getClientRects())
-        .filter((rect) => rect.bottom > clip.top && rect.top < clip.bottom)
-        .map((rect) => Math.round(rect.y));
-      return {
-        cut: small.scrollWidth > small.clientWidth,
-        lines: new Set(tops).size,
-      };
-    });
-}
-
-/** Sets the first worker's host line and waits for the row to show `shown`. */
+/** Sets the first worker's host line and waits for its displayed state. */
 async function setFirstDoing(
   page: Page,
   line: string | null,
@@ -146,7 +125,7 @@ for (const touch of [false, true] as const) {
     }) => {
       await open(page, 15);
       const before = await readStates(page);
-      await setFirstDoing(page, LONG_COMMAND, LONG_COMMAND);
+      await setFirstDoing(page, LONG_COMMAND, "Working");
       const during = await readStates(page);
       await setFirstDoing(page, null, "Working");
       const after = await readStates(page);
@@ -165,25 +144,29 @@ for (const touch of [false, true] as const) {
 test.describe("desktop 1280, state words", () => {
   test.use({ viewport: { width: 1280, height: 800 }, deviceScaleFactor: 1 });
 
-  test("a long file label is cut on one line and its tooltip holds it whole", async ({
-    page,
-  }) => {
+  test("a long host label shows Working with no tooltip", async ({ page }) => {
     await open(page, 15);
-    await setFirstDoing(page, LONG_FILE, LONG_FILE);
-    expect(await readFirstLabel(page)).toEqual({ cut: true, lines: 1 });
-    await page.locator(ROW).first().locator("small").hover();
-    await expect(page.getByRole("tooltip")).toHaveText(LONG_FILE);
+    const row = page.locator(ROW).first();
+    const state = row.locator("small");
+    await page.evaluate((line) => {
+      window.__setWorkerDoing("wla-s0", line);
+    }, LONG_FILE);
+    await nextFrames(page, 4);
+    await state.hover();
+    await row.getByRole("button").first().hover();
+    await expect(page.getByRole("tooltip")).toContainText("Open this worker");
+    await page.keyboard.press("Escape");
+    await expect(page.getByRole("tooltip")).toHaveCount(0);
+    await state.hover();
+    // Give the delayed tooltip trigger time to open before asserting absence.
+    await page.waitForTimeout(700);
+    await expect(page.getByRole("tooltip")).toHaveCount(0);
+    await expect(state).toHaveText("Working");
+    const listText = await page
+      .locator('[data-worker-list="working"]')
+      .textContent();
+    expect(listText).not.toContain(LONG_FILE);
   });
-
-  for (const root of [15, 20] as const) {
-    test(`"Running a command" is whole on one line at root ${String(root)}`, async ({
-      page,
-    }) => {
-      await open(page, root);
-      await setFirstDoing(page, "Running a command", "Running a command");
-      expect(await readFirstLabel(page)).toEqual({ cut: false, lines: 1 });
-    });
-  }
 });
 
 test.describe("touch with classic scrollbars", () => {
@@ -194,7 +177,7 @@ test.describe("touch with classic scrollbars", () => {
     deviceScaleFactor: 1,
   });
 
-  test("a wrapped state keeps every row in place when the list gains a scrollbar", async ({
+  test("a list scrollbar keeps every row state in place as the viewport shrinks", async ({
     page,
   }) => {
     await open(page, 15);
@@ -206,45 +189,43 @@ test.describe("touch with classic scrollbars", () => {
     const beforeScroll = await listScroll(page);
     expect(
       beforeScroll.scrollHeight,
-      `list scrollHeight ${String(beforeScroll.scrollHeight)}, clientHeight ${String(beforeScroll.clientHeight)} before the line changes`,
+      `list scrollHeight ${String(beforeScroll.scrollHeight)}, clientHeight ${String(beforeScroll.clientHeight)} before shrinking the viewport`,
     ).toBeLessThanOrEqual(beforeScroll.clientHeight);
     const before = await readStates(page);
-    await setFirstDoing(page, LONG_COMMAND, LONG_COMMAND);
-    const duringScroll = await listScroll(page);
+    let duringScroll = beforeScroll;
+    let overflowing = false;
+    for (let height = 824; height >= 300; height -= 20) {
+      await page.setViewportSize({ width: 1280, height });
+      await nextFrames(page, 4);
+      duringScroll = await listScroll(page);
+      if (duringScroll.scrollHeight > duringScroll.clientHeight) {
+        overflowing = true;
+        break;
+      }
+    }
     expect(
-      duringScroll.scrollHeight,
-      `list scrollHeight ${String(duringScroll.scrollHeight)}, clientHeight ${String(duringScroll.clientHeight)} during the line change`,
-    ).toBeGreaterThan(duringScroll.clientHeight);
-    expect(await readFirstLabel(page)).toMatchObject({ lines: 2 });
+      overflowing,
+      `list scrollHeight ${String(duringScroll.scrollHeight)}, clientHeight ${String(duringScroll.clientHeight)} after shrinking the viewport`,
+    ).toBe(true);
     const during = await readStates(page);
     expectStableStates(before, during);
   });
 });
 
-test.describe("fine pointer with classic scrollbars", () => {
-  test.use({
-    viewport: { width: 1280, height: 844 },
-    deviceScaleFactor: 1,
-  });
-
-  test("a long state stays on one line without changing the list scroll range", async ({
+const screenshotPath = process.env["WORKER_STATE_SHOT_PATH"];
+if (process.env["WORKER_STATE_SHOT"] === "1" && screenshotPath !== undefined) {
+  test("owner picture: working list, dark, desktop, long host command", async ({
     page,
   }) => {
+    await page.setViewportSize({ width: 1280, height: 800 });
     await open(page, 15);
-    expect(
-      await page.evaluate(() => matchMedia("(pointer: fine)").matches),
-      "the browser exposes a fine primary pointer",
-    ).toBe(true);
-    const beforeScroll = await listScroll(page);
-    const before = await readStates(page);
-    await setFirstDoing(page, LONG_COMMAND, LONG_COMMAND);
-    const duringScroll = await listScroll(page);
-    expect(
-      duringScroll.scrollHeight,
-      `list scrollHeight ${String(duringScroll.scrollHeight)} during the line change, was ${String(beforeScroll.scrollHeight)}`,
-    ).toBe(beforeScroll.scrollHeight);
-    expect(await readFirstLabel(page)).toMatchObject({ lines: 1 });
-    const during = await readStates(page);
-    expectStableStates(before, during);
+    await setFirstDoing(page, LONG_COMMAND, "Working");
+    await expect(page.locator(ROW).first().locator("small")).toHaveText(
+      "Working",
+    );
+    await page.screenshot({
+      path: screenshotPath,
+      animations: "disabled",
+    });
   });
-});
+}

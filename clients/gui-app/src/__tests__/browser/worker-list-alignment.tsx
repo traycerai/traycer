@@ -33,8 +33,8 @@ import "@/components/layout/shell/mobile-shell-touch-targets.css";
  *
  * The real `CourierWorkingLine` over a working list of six workers (Claude,
  * Codex, a harness this app does not draw, and none) and a failed list of
- * four, with titles from two letters to exactly 120, and states from a short
- * line the host reports to one of about 150 characters, and waiting.
+ * four, with titles from two letters to exactly 120, and state words that
+ * stay "Working", "Waiting" or "Failed" regardless of host activity.
  *
  * - `list`: `working` or `failed`, the list that starts open;
  * - `theme`: `light` or `dark`;
@@ -45,8 +45,7 @@ import "@/components/layout/shell/mobile-shell-touch-targets.css";
  * - `stops=all`: the working list is six workers that ALL have a Stop, each
  *   with a short one-line title and a short one-line state;
  * - `rows=11`: the working list is eleven workers whose titles run 20, 60 and
- *   120 characters in turn and whose states cycle through "Working" (no line
- *   from the host), "Running in the background" and a 60-character line;
+ *   120 characters in turn, with different host activity seeded in the store;
  * - `doing`: the bot's own step (a `CourierBotDoing`); `waiting=1` ends its
  *   turn so the line says it waits on its workers.
  *

@@ -5,8 +5,8 @@ import { fixture, nextFrames } from "./support/fixtures.ts";
 // The worker lists above a bot's message box (the working list and the failed
 // list) as columns every row shares, and the muted working line beside the
 // chips. The fixture seeds six working workers (Claude, Codex, an unknown
-// harness and none; titles from three characters to exactly 120; a short
-// doing line, one of about 150 characters, and waiting) and four failed ones.
+// harness and none; titles from three characters to exactly 120; Working,
+// Waiting and host activity that worker rows do not show) and four failed ones.
 // Layout is read from boundingBox and computed style, never from a picture;
 // the shots test only saves pictures.
 
@@ -97,8 +97,8 @@ interface RowReading {
   readonly state: Rect;
   /** Where the typing dots of a worker in a turn start; `null` for the rest. */
   readonly dotsX: number | null;
-  /** The state wording (the host's line, "Working", "Waiting", "Failed"). */
-  readonly doing: TextReading;
+  /** The worker's short state wording: "Working", "Waiting" or "Failed". */
+  readonly stateText: TextReading;
 }
 
 /**
@@ -184,7 +184,7 @@ function readRows(page: Page): Promise<ReadonlyArray<RowReading>> {
         row.getAttribute("data-worker-state") === "working"
           ? stateCell.firstElementChild
           : null;
-      const doing = textOf(small);
+      const stateText = textOf(small);
       return {
         row: rect(row),
         icon: icon === null ? null : rect(icon),
@@ -192,7 +192,7 @@ function readRows(page: Page): Promise<ReadonlyArray<RowReading>> {
         title: textOf(button),
         state: rect(stateCell),
         dotsX: dots === null ? null : dots.getBoundingClientRect().left,
-        doing,
+        stateText,
       };
     });
   }, ROWS);
@@ -250,16 +250,16 @@ for (const root of ROOTS) {
               `row height against 2rem at root ${String(root)}`,
             ).toBeCloseTo(2 * root, 0);
             expect(
-              spread(rows.map((r) => r.doing.x)),
-              `state words x, waiting rows included: ${rows.map((r) => String(r.doing.x)).join(", ")}`,
+              spread(rows.map((r) => r.stateText.x)),
+              `state words x, waiting rows included: ${rows.map((r) => String(r.stateText.x)).join(", ")}`,
             ).toBeLessThanOrEqual(0.5);
           }
 
           // 2. The state's words (a Range over the text) start at one x on
           // every row, within 1px, and so do the dots of the working rows.
           expect(
-            spread(rows.map((r) => r.doing.x)),
-            `state words x ${rows.map((r) => String(r.doing.x)).join(", ")}`,
+            spread(rows.map((r) => r.stateText.x)),
+            `state words x ${rows.map((r) => String(r.stateText.x)).join(", ")}`,
           ).toBeLessThanOrEqual(1);
           const dots = rows.flatMap((r) => (r.dotsX === null ? [] : [r.dotsX]));
           expect(dots.length).toBe(list === "working" ? 4 : 0);
@@ -387,20 +387,23 @@ for (const root of ROOTS) {
         });
 
         if (list === "working") {
-          test("a 150-character doing line is one cut line and leaves the title room", async ({
+          test("host activity does not replace Working or change the shared columns", async ({
             page,
           }) => {
             await open(page, { list, tile: size.tile, root });
             const rows = await readRows(page);
             const long = rows.find((r) => r.title.text === "Fix");
-            if (long === undefined) {
-              throw new Error("the long doing line is not drawn");
-            }
-            // 4. One line, cut.
-            expect(long.doing.lines).toBe(1);
-            expect(long.doing.scrollWidth).toBeGreaterThan(
-              long.doing.clientWidth,
-            );
+            if (long === undefined)
+              throw new Error("the worker row is not drawn");
+            expect(long.stateText.text).toBe("Working");
+            expect(rows.map((row) => row.stateText.text)).toEqual([
+              "Working",
+              "Working",
+              "Working",
+              "Working",
+              "Waiting",
+              "Waiting",
+            ]);
             // Where the row is wide the title column keeps 40% of it. On a phone
             // or in a narrow tile the icon, the gaps and Stop take much of the
             // 60% the state leaves, so there the rule is the product's own: the
@@ -481,7 +484,7 @@ test.describe("working list on a phone, touch", () => {
     deviceScaleFactor: 1,
   });
 
-  test("states share an x, titles and states take at most two lines, a wrapped doing line starts level with its title", async ({
+  test("states share an x, titles take at most two lines, and each state stays one line", async ({
     page,
   }) => {
     await open(page, { list: "working" });
@@ -490,23 +493,10 @@ test.describe("working list on a phone, touch", () => {
     ).toBe(true);
     const rows = await readRows(page);
 
-    expect(spread(rows.map((r) => r.doing.x))).toBeLessThanOrEqual(1);
+    expect(spread(rows.map((r) => r.stateText.x))).toBeLessThanOrEqual(1);
     for (const r of rows) {
       expect(r.title.lines, `${r.title.text} lines`).toBeLessThanOrEqual(2);
-      expect(r.doing.lines, `${r.doing.text} lines`).toBeLessThanOrEqual(2);
-    }
-
-    const wrapped = rows.filter((r) => r.doing.lines > 1);
-    expect(wrapped.length, "a doing line wraps on touch").toBeGreaterThan(0);
-    for (const r of wrapped) {
-      const firstLine = r.doing.midY;
-      const title = r.title.midY;
-      expect(Math.abs(firstLine - title)).toBeLessThanOrEqual(2);
-      if (r.icon !== null) {
-        expect(
-          Math.abs(r.icon.y + r.icon.height / 2 - title),
-        ).toBeLessThanOrEqual(2);
-      }
+      expect(r.stateText.lines, `${r.stateText.text} lines`).toBe(1);
     }
   });
 
@@ -533,7 +523,7 @@ test.describe("working list on a phone, touch", () => {
         const centres = {
           icon: r.icon.y + r.icon.height / 2,
           title: r.title.midY,
-          state: r.doing.midY,
+          state: r.stateText.midY,
           stop: stopBox.y + stopBox.height / 2,
         };
         expect(
@@ -557,7 +547,7 @@ test.describe("working list on a phone, touch", () => {
     });
   }
 
-  test("eleven rows of mixed titles and states stay apart, level, inside the panel and scrollable", async ({
+  test("eleven rows of mixed titles stay apart, level, inside the panel and scrollable", async ({
     page,
   }) => {
     await open(page, { list: "working", rows: 11 });
@@ -583,8 +573,8 @@ test.describe("working list on a phone, touch", () => {
     for (const [i, one] of rows.entries()) {
       for (const [j, other] of rows.entries()) {
         if (j <= i) continue;
-        for (const a of [...one.title.boxes, ...one.doing.boxes]) {
-          for (const b of [...other.title.boxes, ...other.doing.boxes]) {
+        for (const a of [...one.title.boxes, ...one.stateText.boxes]) {
+          for (const b of [...other.title.boxes, ...other.stateText.boxes]) {
             expect(
               overlaps(a, b),
               `text of row ${String(i)} and row ${String(j)} overlap`,
@@ -598,9 +588,7 @@ test.describe("working list on a phone, touch", () => {
       expect(r.title.lines, `title ${String(index)} lines`).toBeLessThanOrEqual(
         2,
       );
-      expect(r.doing.lines, `state ${String(index)} lines`).toBeLessThanOrEqual(
-        2,
-      );
+      expect(r.stateText.lines, `state ${String(index)} lines`).toBe(1);
       if (r.icon === null) throw new Error(`row ${String(index)}: no icon`);
       const icon = r.icon.y + r.icon.height / 2;
       expect(
@@ -608,7 +596,7 @@ test.describe("working list on a phone, touch", () => {
         `row ${String(index)} title against icon`,
       ).toBeLessThanOrEqual(2);
       expect(
-        Math.abs(r.doing.midY - icon),
+        Math.abs(r.stateText.midY - icon),
         `row ${String(index)} state against icon`,
       ).toBeLessThanOrEqual(2);
     }
@@ -617,8 +605,8 @@ test.describe("working list on a phone, touch", () => {
       `state right edges ${rows.map((r) => String(r.state.right)).join(", ")}`,
     ).toBeLessThanOrEqual(1);
     expect(
-      spread(rows.map((r) => r.doing.x)),
-      `state words x ${rows.map((r) => String(r.doing.x)).join(", ")}`,
+      spread(rows.map((r) => r.stateText.x)),
+      `state words x ${rows.map((r) => String(r.stateText.x)).join(", ")}`,
     ).toBeLessThanOrEqual(1);
 
     // The panel stays on the page and above whatever stands under it: here
