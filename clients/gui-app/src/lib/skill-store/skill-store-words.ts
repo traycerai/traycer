@@ -83,44 +83,6 @@ export interface PlaceWords {
   readonly tooltip: string;
 }
 
-/**
- * One place in the page's words. `personal`: the page is open for a person's
- * own environment, where a team's skill arrives only as `all_users` and
- * carries the team's name.
- */
-export function placeWords(
-  place: SkillPlace,
-  owner: SkillOwner,
-  personal: boolean,
-): PlaceWords {
-  switch (place.kind) {
-    case "all_users": {
-      if (!personal)
-        return {
-          text: "Everywhere",
-          tooltip: "Also on each member's own computers.",
-        };
-      return {
-        text: owner.name ?? "A team",
-        tooltip: `From ${owner.name ?? "a team"}. Also on each member's own computers.`,
-      };
-    }
-    case "all_environments":
-    case "environment":
-      return personal
-        ? { text: "Personal", tooltip: "Every agent on your own computers." }
-        : { text: "Team", tooltip: "Every agent on the team's computers." };
-    case "factory":
-      return place.name === null
-        ? { text: "A task", tooltip: "Used only in a task." }
-        : { text: place.name, tooltip: `Used only in the task ${place.name}.` };
-    case "bot":
-      return place.name === null
-        ? { text: "A bot", tooltip: "Used only by a bot." }
-        : { text: place.name, tooltip: `Used only by ${place.name}.` };
-  }
-}
-
 /** The name of the environment a skill belongs to: Personal, or its team's. */
 export function ownerEnvironmentName(owner: SkillOwner): string {
   return owner.kind === "user" ? "Personal" : (owner.name ?? "a team");

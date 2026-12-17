@@ -92,6 +92,7 @@ import {
 import { isRenderableSubAgentBlock } from "@/lib/chat/subagent-blocks";
 import { isDrainingQueueItem } from "@/lib/chat/draining-queue-item";
 import { isSkillChangeToolName } from "@/lib/chat/skill-change-tools";
+import { skillCallDisplayInput } from "@/lib/chat/skill-tool-call";
 import { groupArtifactFolderChanges } from "@/lib/chat/artifact-folder-bundles";
 import {
   isTransientLiveAssistantMessageId,
@@ -5969,8 +5970,10 @@ function toolCallSegment(
   return {
     kind: "tool",
     toolName: block.toolName,
-    inputSummary: block.inputSummary,
-    inputDetail: block.inputDetail,
+    ...skillCallDisplayInput(block.toolName, {
+      inputSummary: block.inputSummary,
+      inputDetail: block.inputDetail,
+    }),
     taskTodoItems: block.taskTodoItems,
     error: block.error,
     agentMessageSend: absentAsNull(block.agentMessageSend),

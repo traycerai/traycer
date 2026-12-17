@@ -2,7 +2,7 @@ import { renderHook, act } from "@testing-library/react";
 import { describe, expect, it, onTestFinished, vi } from "vitest";
 import { useLandingReturnedSandbox } from "@/hooks/sandboxes/use-returned-sandbox-stage";
 import { installFakeWebLocks } from "@/lib/persist/test-support/fake-web-locks";
-import { persistKey, STORE_KEYS } from "@/lib/persist/keys";
+import { landingDraftKey } from "@/lib/persist/keys";
 import { runStagedSandbox } from "@/lib/sandboxes/staged-sandbox-run";
 import {
   readStagedSandbox,
@@ -62,7 +62,7 @@ describe("a terminal create key that must outlive other writers", () => {
         activeDraftId: previousDrafts.activeDraftId,
       });
     });
-    const draftsKey = persistKey(STORE_KEYS.landingDraft);
+    const draftsKey = landingDraftKey("user-a");
     // What window B holds when window A presses.
     const storage = useLandingDraftStore.persist.getOptions().storage;
     if (!storage) throw new Error("the draft store has no storage");

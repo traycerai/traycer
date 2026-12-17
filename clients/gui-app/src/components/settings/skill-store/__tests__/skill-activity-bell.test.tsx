@@ -257,7 +257,11 @@ describe("the bell's Changed without approval line", () => {
     const group = screen.getByTestId("changed-without-approval-group");
     expect(within(group).getByText("Changed without approval")).toBeTruthy();
     expect(within(group).getAllByTestId("skill-change-line")).toEqual([line]);
-    expect(screen.getByRole("button", { name: /1 needs you/ })).toBeTruthy();
+    expect(
+      screen.getByRole("button", {
+        name: "Notifications, 1 changed without approval, status unavailable",
+      }),
+    ).toBeTruthy();
     expect(document.querySelector("[data-sonner-toast]")).toBeNull();
 
     await user.click(line);
@@ -291,7 +295,12 @@ describe("the bell's Changed without approval line", () => {
     ).toBeTruthy();
     expect(screen.queryByTestId("changed-without-approval-group")).toBeNull();
     expect(screen.queryByText("Changed without approval")).toBeNull();
-    expect(screen.queryByRole("button", { name: /needs you/ })).toBeNull();
+    // Still on the page, and named without the notice.
+    expect(
+      screen.getByRole("button", {
+        name: "Notifications, status unavailable",
+      }),
+    ).toBeTruthy();
   });
 
   it("counts two skills as one line, and leaves out a change that does not count", async () => {
@@ -347,8 +356,12 @@ describe("the bell's Changed without approval line", () => {
     expect(
       screen.queryByRole("button", { name: /updated migrations/ }),
     ).toBeNull();
-    expect(screen.getByRole("button", { name: /1 needs you/ })).toBeTruthy();
-    expect(screen.queryByRole("button", { name: /2 need you/ })).toBeNull();
+    // Two skills are one line, so the bell says 1, not 2.
+    expect(
+      screen.getByRole("button", {
+        name: "Notifications, 1 changed without approval, status unavailable",
+      }),
+    ).toBeTruthy();
   });
 
   it("names a creation, a removal, a restore, and where a skill applies, one line each", async () => {
@@ -438,7 +451,11 @@ describe("the bell's Changed without approval line", () => {
         name: "Integration head changed where deploys applies",
       }),
     ).toBeTruthy();
-    expect(screen.getByRole("button", { name: /4 need you/ })).toBeTruthy();
+    expect(
+      screen.getByRole("button", {
+        name: "Notifications, 4 changed without approval, status unavailable",
+      }),
+    ).toBeTruthy();
     expect(document.querySelector("[data-sonner-toast]")).toBeNull();
   });
 

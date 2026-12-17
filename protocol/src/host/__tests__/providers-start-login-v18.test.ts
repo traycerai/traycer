@@ -2,10 +2,10 @@ import { describe, expect, it } from "vitest";
 import { upgradeRequestToVersion } from "@traycer/protocol/framework/index";
 import { hostRpcRegistry } from "@traycer/protocol/host/registry";
 import {
-  ANTIGRAVITY_LOGIN_METHODS,
   antigravityLoginMethodSchema,
   PROVIDERS_ANTIGRAVITY_LOGIN_METHOD_MIN_VERSION,
   PROVIDERS_ANTIGRAVITY_LOGIN_METHOD_START_MINOR,
+  providerProfileProjectionSchema,
   providersStartLoginRequestSchemaV18,
 } from "@traycer/protocol/host/provider-schemas";
 import { prepareRequestPayload } from "@traycer/protocol/host-transport/remote/rpc-codec";
@@ -30,19 +30,9 @@ describe("providers.startLogin@1.8 antigravityMethod contract", () => {
       major: 1,
       minor: 8,
     });
-    expect(ANTIGRAVITY_LOGIN_METHODS).toEqual([
-      "oauth-personal",
-      "oauth-business",
-      "agent-platform",
-    ]);
   });
 
-  it.each([
-    "oauth-personal",
-    "oauth-business",
-    "agent-platform",
-    null,
-  ] as const)(
+  it.each(["oauth-personal", "agent-platform", null] as const)(
     "accepts antigravityMethod=%j on providers.startLogin@1.8",
     (antigravityMethod) => {
       const candidate = { ...baseRequest, antigravityMethod };
@@ -77,24 +67,27 @@ describe("providers.startLogin@1.8 antigravityMethod contract", () => {
     ).toEqual(baseRequest);
   });
 
-  it.each(["gemini-api-key", "oauth-enterprise", "unknown", 123] as const)(
-    "rejects unknown antigravityMethod=%j",
-    (invalidMethod) => {
-      expect(() => antigravityLoginMethodSchema.parse(invalidMethod)).toThrow();
-      expect(() =>
-        providersStartLoginRequestSchemaV18.parse({
-          ...baseRequest,
-          antigravityMethod: invalidMethod,
-        }),
-      ).toThrow();
-      expect(() =>
-        startRegistry[1].versions[8].contract.requestSchema.parse({
-          ...baseRequest,
-          antigravityMethod: invalidMethod,
-        }),
-      ).toThrow();
-    },
-  );
+  it.each([
+    "gemini-api-key",
+    "oauth-business",
+    "oauth-enterprise",
+    "unknown",
+    123,
+  ] as const)("rejects unknown antigravityMethod=%j", (invalidMethod) => {
+    expect(() => antigravityLoginMethodSchema.parse(invalidMethod)).toThrow();
+    expect(() =>
+      providersStartLoginRequestSchemaV18.parse({
+        ...baseRequest,
+        antigravityMethod: invalidMethod,
+      }),
+    ).toThrow();
+    expect(() =>
+      startRegistry[1].versions[8].contract.requestSchema.parse({
+        ...baseRequest,
+        antigravityMethod: invalidMethod,
+      }),
+    ).toThrow();
+  });
 
   it("upgrades providers.startLogin@1.7 requests to 1.8 with antigravityMethod: null", () => {
     const parsedV17 =
@@ -109,5 +102,37 @@ describe("providers.startLogin@1.8 antigravityMethod contract", () => {
       ...baseRequest,
       antigravityMethod: null,
     });
+  });
+});
+
+describe("providers.list profile antigravityAuthMethod", () => {
+  const profile = {
+    profileId: "profile-antigravity-1",
+    enabled: true,
+    kind: "managed",
+    authType: "oauth",
+    label: "Antigravity",
+    auth: {
+      status: "authenticated",
+      badgeText: null,
+      label: null,
+      detail: null,
+    },
+    identity: { email: null, tier: null, accountUuid: null },
+    usageUpdatedAt: null,
+    rateLimitStatus: "unknown",
+    rateLimitLimitedScopes: null,
+    duplicateOfProfileId: null,
+    accentColor: null,
+    ambientDriftNotice: null,
+  } as const;
+
+  it("drops a retired oauth-business method from an older host and keeps the row readable", () => {
+    expect(
+      providerProfileProjectionSchema.parse({
+        ...profile,
+        antigravityAuthMethod: "oauth-business",
+      }),
+    ).toEqual({ ...profile, antigravityAuthMethod: undefined });
   });
 });

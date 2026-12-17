@@ -181,8 +181,15 @@ function SkillCardFrame(props: {
         )
       }
       drag={null}
-      operation={change.operation}
-      operationLabel={skillOperationVerb(change.operation)}
+      // A declined change never took effect, so it shows no badge.
+      badge={
+        props.declined
+          ? null
+          : {
+              operation: change.operation,
+              label: skillOperationVerb(change.operation),
+            }
+      }
     />
   );
 }

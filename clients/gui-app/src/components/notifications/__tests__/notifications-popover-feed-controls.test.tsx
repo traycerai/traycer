@@ -65,6 +65,7 @@ import type {
 import { ALL_NOTIFICATION_CATEGORIES } from "@/lib/notifications/notification-category";
 import { useNotificationCenterGeometry } from "@/hooks/notifications/use-notification-center-geometry";
 import { Analytics, AnalyticsEvent } from "@/lib/analytics";
+import { waitingSkillRequest } from "./skill-bell-fixtures";
 
 const reconnectEngine = createHostReconnectEngine();
 
@@ -1511,7 +1512,7 @@ describe("NotificationsPopover feed controls (T05)", () => {
       });
       useSkillReviewRequestsStore.setState({
         userId: "user-a",
-        requests: [waitingNotesRequest()],
+        requests: [waitingSkillRequest("notes", "Notes")],
       });
       renderPopover();
       await screen.findByTestId("notification-entry");
@@ -2322,7 +2323,7 @@ describe("NotificationsPopover feed controls (T05)", () => {
 
     it.each([
       {
-        request: waitingNotesRequest(),
+        request: waitingSkillRequest("notes", "Notes"),
         skillsPick: {
           kind: "environment",
           environment: {
@@ -2335,7 +2336,7 @@ describe("NotificationsPopover feed controls (T05)", () => {
       },
       {
         request: {
-          ...waitingNotesRequest(),
+          ...waitingSkillRequest("notes", "Notes"),
           configurationId: PERSONAL_CONFIGURATION_ID,
           environmentId: "env-personal",
           environmentName: "Personal",
@@ -2373,57 +2374,16 @@ describe("NotificationsPopover feed controls (T05)", () => {
   });
 });
 
-/** A change on Notes waiting for the signed-in reviewer: the bell's skill request. */
-function waitingNotesRequest(): SkillReviewRequest {
-  const change = {
-    version: "w1",
-    environment: { kind: "team" as const, name: "Acme", environmentId: null },
-    gone: false,
-    name: "Notes",
-    by: { person: null, bot: { name: "Scribe" }, traycer: false, agent: null },
-    reason: "",
-    at: 1_000,
-    places: [],
-  };
+/** `waitingSkillRequest` for `skillId`, asked at `at`. */
+function waitingRequestOf(
+  skillId: string,
+  at: number,
+): SkillReviewRequest {
+  const request = waitingSkillRequest(skillId, skillId);
+  const change = { ...request.change, at };
   return {
-    configurationId: "env-team",
-    environmentId: "env-team",
-    environmentName: "Acme",
-    skill: {
-      skillId: "notes",
-      owner: { kind: "team", name: "Acme", environmentId: null },
-      frozen: false,
-      reviewer: true,
-      builtIn: null,
-      followsBuiltIn: null,
-      usedInstead: null,
-      shared: "v1",
-      inUse: {
-        version: "v1",
-        name: "Notes",
-        description: null,
-        places: [{ kind: "environment" }],
-        changedAt: 1_000,
-        by: null,
-      },
-      waiting: [change],
-    },
-    change,
-  };
-}
-
-/** `waitingNotesRequest` for another skill in the same environment, asked at `at`. */
-function waitingRequestOf(skillId: string, at: number): SkillReviewRequest {
-  const notes = waitingNotesRequest();
-  const change = {
-    ...notes.change,
-    version: `${skillId}-w`,
-    name: skillId,
-    at,
-  };
-  return {
-    ...notes,
-    skill: { ...notes.skill, skillId, waiting: [change] },
+    ...request,
+    skill: { ...request.skill, waiting: [change] },
     change,
   };
 }
