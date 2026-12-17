@@ -54,7 +54,7 @@ export function AgentConversationTile(props: {
     paneId,
     node.instanceId,
   );
-  const { hostIds } = useCommGraphAgents();
+  const { hostIds } = useCommGraphAgents(false);
   const tabHostId = useEpicSessionHostId();
   const { snapshot, historyComplete } = useCommGraphComposition(
     node.epicId,
