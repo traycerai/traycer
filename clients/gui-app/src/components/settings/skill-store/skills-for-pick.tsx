@@ -2,10 +2,12 @@ import {
   useEffect,
   useEffectEvent,
   useLayoutEffect,
+  useRef,
   useState,
   useSyncExternalStore,
   type Dispatch,
   type ReactNode,
+  type RefObject,
   type SetStateAction,
 } from "react";
 import { useQueryClient } from "@tanstack/react-query";
@@ -26,8 +28,10 @@ import {
   acknowledgeSettingsOpenIntent,
   skillReviewStillAsked,
   useSkillReviewAsked,
+  type SkillPageOpen,
   type SkillReviewIntent,
 } from "@/stores/tabs/settings-open-intent-store";
+import { PANEL_PANE_SELECTOR } from "@/components/settings/use-settings-anchor-reveal";
 import { ActivityTab, ActivityTabDot } from "./activity-tab";
 import { ReviewHistoryEntry } from "./review-history-entry";
 import { DeletedSkillsTab } from "./deleted-skills-tab";
@@ -144,6 +148,7 @@ export function SkillsForPick(props: {
     clearReview();
     setOpen(null);
   });
+  const page = useNeedsApprovalFromTop(pageOpen);
   useReviewWithoutComputer({
     noComputer: listing.noComputer,
     deletedRefused,
@@ -158,6 +163,7 @@ export function SkillsForPick(props: {
   return (
     <>
       <Tabs
+        ref={page}
         value={tab}
         onValueChange={(value) => {
           setTab(value);
@@ -440,6 +446,25 @@ function sourceRow(
   return inUse === undefined
     ? null
     : { skill: inUse, opens: { kind: "skill", skillId: inUse.skillId } };
+}
+
+/**
+ * Each press of the bell's row for several skills waiting brings the Settings
+ * pane back to its top, where Needs approval leads the Skills tab: Settings
+ * open as a tab may have been left scrolled down that tab. The returned ref
+ * goes on the page, so the pane found is the one around it.
+ */
+function useNeedsApprovalFromTop(
+  pageOpen: SkillPageOpen | null,
+): RefObject<HTMLDivElement | null> {
+  const page = useRef<HTMLDivElement>(null);
+  const askedId = pageOpen?.opens === "needs approval" ? pageOpen.id : null;
+  useEffect(() => {
+    if (askedId === null) return;
+    const pane = page.current?.closest(PANEL_PANE_SELECTOR);
+    if (pane !== null && pane !== undefined) pane.scrollTop = 0;
+  }, [askedId]);
+  return page;
 }
 
 /**
