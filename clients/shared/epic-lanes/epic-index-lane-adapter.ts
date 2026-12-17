@@ -152,6 +152,7 @@ export type EpicIndexLaneEvent =
       readonly key: EpicIndexLevelKey;
       readonly revision: EpicIndexRevision;
       readonly total: number;
+      readonly folders: number;
       readonly range: EpicIndexRange;
       readonly rows: readonly EpicIndexLevelRow[];
     }
@@ -168,6 +169,7 @@ export type EpicIndexLaneEvent =
       readonly key: EpicIndexLevelKey;
       readonly revision: EpicIndexRevision;
       readonly total: number;
+      readonly folders: number;
     }
   | {
       /** The server no longer covers this level; the consumer may cover it again. */
@@ -594,6 +596,7 @@ export function createEpicIndexLaneAdapter(
           key: level.key,
           revision: frame.revision,
           total: frame.total,
+          folders: frame.folders,
           range,
           rows:
             frame.rows.length > range.count
@@ -627,6 +630,7 @@ export function createEpicIndexLaneAdapter(
             key: level.key,
             revision: changed.revision,
             total: changed.total,
+            folders: changed.folders,
           });
         }
         return;

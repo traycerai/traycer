@@ -1,3 +1,4 @@
+import { readSidebarIndexDrop } from "./sidebar-index-reparent";
 /**
  * Drop resolution + commit logic for the single root DndContext. Every
  * function here is called from the root provider's drag handlers and reads
@@ -712,23 +713,26 @@ export function commitSidebarReparentDrop(
 ): void {
   const handle = getOpenEpicRegistry().peek(input.epicId);
   if (handle === null) return;
-  const state = handle.store.getState();
+  const indexed = readSidebarIndexDrop({
+    epicId: input.epicId,
+    tabId: input.viewTabId,
+    panelId: input.panelId,
+    sourceId: input.sourceNodeId,
+    nextParent: input.newParentId,
+  });
+  if (indexed?.valid === false) return;
+  // The write queue still admits reparent commands against the projection.
   const evaluation = canReparentProjected(
-    state.tree,
+    handle.store.getState().tree,
     input.sourceNodeId,
     input.newParentId,
   );
   if (!evaluation.ok || evaluation.node.family !== "artifact") return;
-  // A root (un-nest) drop is family-agnostic at the tree level, so the
-  // evaluation alone permits it. Mirror the preview's panel-family gate here
-  // too so a cross-panel empty-space drop is a silent no-op (matching the
-  // no-highlight preview), not an un-nest into the wrong panel.
   if (
     input.newParentId === null &&
     evaluation.node.family !== PANEL_NODE_FAMILY[input.panelId]
-  ) {
+  )
     return;
-  }
   // Artifacts, whose pointer lives in the doc, move through the write-command
   // queue. A rejection is logged, never toasted: an invalid drop is a silent
   // cancel by this file's own rule, and two reads of one tree disagreeing is

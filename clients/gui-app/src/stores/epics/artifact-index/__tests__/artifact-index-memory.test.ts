@@ -224,6 +224,7 @@ describe("the index memory sizer", () => {
         count,
         revision,
         total: 1_000,
+        folders: 0,
         rows: rowsAt(start, count),
         readAt: 1,
       });

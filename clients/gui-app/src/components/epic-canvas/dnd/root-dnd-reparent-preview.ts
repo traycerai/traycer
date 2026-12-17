@@ -1,3 +1,7 @@
+import {
+  readSidebarIndexDrop,
+  type SidebarIndexDrop,
+} from "./sidebar-index-reparent";
 /**
  * Sidebar-reparent preview + spring-load for a `sidebar-node` drag. Split out
  * of `root-dnd-provider.tsx` so the provider stays a thin lifecycle dispatcher
@@ -221,10 +225,17 @@ export function updateSidebarReparentPreview(
   }
   const newParentId =
     target.kind === "sidebar-reparent-row" ? target.nodeId : null;
-  const handle = getOpenEpicRegistry().peek(source.epicId);
-  const tree = handle === null ? null : handle.store.getState().tree;
+  const indexed = readSidebarIndexDrop({
+    epicId: source.epicId,
+    tabId: source.viewTabId,
+    panelId: target.panelId,
+    sourceId: source.nodeId,
+    nextParent: newParentId,
+  });
+  const tree = getOpenEpicRegistry().peek(source.epicId)?.store.getState().tree;
   if (
-    tree === null ||
+    indexed?.valid === false ||
+    tree === undefined ||
     !isSidebarReparentValid(tree, source.nodeId, target, newParentId)
   ) {
     clearSidebarReparentPreview(refs);
@@ -247,9 +258,27 @@ export function updateSidebarReparentPreview(
     panelId: target.panelId,
     viewTabId: target.viewTabId,
   };
+  springLoadReparentTarget(target, indexed, refs.springLoad);
+}
+
+function springLoadReparentTarget(
+  target: SidebarReparentTarget,
+  indexed: SidebarIndexDrop | null,
+  springLoad: RefObject<SpringLoadEntry | null>,
+): void {
   if (target.kind === "sidebar-reparent-row") {
-    armSpringLoadForRow(target, refs.springLoad);
+    if (indexed === null) armSpringLoadForRow(target, springLoad);
+    else if (indexed.targetHasChildren) {
+      armSpringLoad(
+        target.nodeId,
+        target.panelId,
+        target.viewTabId,
+        springLoad,
+      );
+    } else {
+      clearSpringLoad(springLoad);
+    }
   } else {
-    clearSpringLoad(refs.springLoad);
+    clearSpringLoad(springLoad);
   }
 }

@@ -1,0 +1,161 @@
+import { act, renderHook, waitFor } from "@testing-library/react";
+import { afterEach, expect, it } from "vitest";
+import {
+  EPIC_INDEX_MAX_LEVELS,
+  type EpicIndexPosition,
+} from "@traycer/protocol/host/epic/index-subscribe";
+import { FakeEpicIndexLane } from "@traycer-clients/shared/epic-lanes/__testing__/fake-epic-index-lane";
+import {
+  entryOf,
+  indexStreamClientFactory,
+  SORT_BY_NAME,
+} from "@traycer-clients/shared/epic-lanes/__testing__/epic-index-fixtures";
+import { createArtifactIndexSession } from "@/stores/epics/artifact-index/artifact-index-session";
+import {
+  layoutArtifactIndexTree,
+  artifactIndexTreeRowAt,
+} from "@/stores/epics/artifact-index/artifact-index-tree";
+import {
+  requestSidebarNodeReveal,
+  useSidebarNodeRevealStore,
+} from "@/stores/epics/sidebar-node-reveal-store";
+import { useLeftPanelStore } from "@/stores/epics/left-panel-store";
+import {
+  completeArtifactIndexReveal,
+  revealOffsetStatus,
+  useArtifactIndexReveal,
+} from "../use-artifact-index-reveal";
+
+const EPIC = "reveal-races";
+const TAB = "reveal-races-tab";
+
+afterEach(() => {
+  useSidebarNodeRevealStore.setState({
+    requestsByViewTabId: {},
+    visibleByViewTabId: {},
+  });
+  useLeftPanelStore.setState(useLeftPanelStore.getInitialState(), true);
+});
+
+it("does not reuse a retired reveal when a new request has the same nonce", async () => {
+  const lane = new FakeEpicIndexLane({ autoConnect: true, mode: "sync" });
+  lane.upsert([entryOf("first", {}), entryOf("second", {})]);
+  const session = createArtifactIndexSession({
+    epicId: EPIC,
+    streamClientFactory: indexStreamClientFactory(lane),
+    schedule: (task) => {
+      queueMicrotask(task);
+    },
+    now: () => 0,
+  });
+  useLeftPanelStore.getState().setActivePanelId(TAB, "artifacts");
+  const expand = (_position: EpicIndexPosition): void => {};
+  const hook = renderHook(() =>
+    useArtifactIndexReveal(session, SORT_BY_NAME, TAB, expand),
+  );
+  try {
+    act(() => {
+      requestSidebarNodeReveal(TAB, "first");
+    });
+    await waitFor(() =>
+      expect(hook.result.current.reveal?.request.nodeId).toBe("first"),
+    );
+    const previous = hook.result.current.reveal;
+    if (previous === null) throw new Error("first reveal did not settle");
+    expect(previous.request.nonce).toBe(1);
+    lane.mode = "queued";
+    act(() => {
+      useSidebarNodeRevealStore.setState({
+        requestsByViewTabId: {},
+        visibleByViewTabId: {},
+      });
+      requestSidebarNodeReveal(TAB, "second");
+    });
+    expect(
+      useSidebarNodeRevealStore.getState().requestsByViewTabId[TAB]?.nonce,
+    ).toBe(1);
+    expect(hook.result.current.reveal).toBeNull();
+    act(() => {
+      completeArtifactIndexReveal(TAB, previous.request);
+    });
+    expect(
+      useSidebarNodeRevealStore.getState().requestsByViewTabId[TAB]?.nodeId,
+    ).toBe("second");
+    lane.mode = "sync";
+    act(() => {
+      lane.flush();
+    });
+    await waitFor(() =>
+      expect(hook.result.current.reveal?.request.nodeId).toBe("second"),
+    );
+  } finally {
+    hook.unmount();
+    session.dispose();
+  }
+});
+
+it("completes a 65-step reveal within the 64-level coverage limit", async () => {
+  const lane = new FakeEpicIndexLane({ autoConnect: true, mode: "sync" });
+  lane.upsert(
+    Array.from({ length: 65 }, (_, index) =>
+      entryOf(`node-${String(index)}`, {
+        parentId: index === 0 ? null : `node-${String(index - 1)}`,
+      }),
+    ),
+  );
+  const session = createArtifactIndexSession({
+    epicId: EPIC,
+    streamClientFactory: indexStreamClientFactory(lane),
+    schedule: (task) => {
+      queueMicrotask(task);
+    },
+    now: () => 0,
+  });
+  useLeftPanelStore.getState().setActivePanelId(TAB, "artifacts");
+  const expanded = new Set<string>();
+  const expand = (position: EpicIndexPosition): void => {
+    if (position.kind === "artifact") expanded.add(position.artifactId);
+  };
+  const hook = renderHook(() =>
+    useArtifactIndexReveal(session, SORT_BY_NAME, TAB, expand),
+  );
+  try {
+    act(() => {
+      requestSidebarNodeReveal(TAB, "node-64");
+    });
+    await waitFor(
+      () => {
+        const reveal = hook.result.current.reveal;
+        expect(reveal?.request.nodeId).toBe("node-64");
+        if (reveal === null) throw new Error("leaf reveal has not settled");
+        expect(reveal.steps).toHaveLength(65);
+        expect(revealOffsetStatus(reveal)).toBe("ready");
+      },
+      { timeout: 5000 },
+    );
+    const watches = lane.session.sentOfKind("watch");
+    expect(watches.length).toBeGreaterThan(0);
+    expect(
+      Math.max(...watches.map((frame) => frame.levels.length)),
+    ).toBeLessThanOrEqual(EPIC_INDEX_MAX_LEVELS);
+    const layout = layoutArtifactIndexTree(session.store.getState().levels, {
+      sort: SORT_BY_NAME,
+      expanded,
+    });
+    expect(layout.root.flatSize).toBe(65);
+    const leaf = artifactIndexTreeRowAt(layout, 64);
+    expect(leaf?.kind === "artifact" && leaf.row.artifact.id).toBe("node-64");
+    expect(leaf?.kind === "artifact" && leaf.current).toBe(true);
+    const reveal = hook.result.current.reveal;
+    if (reveal === null) throw new Error("leaf reveal has not settled");
+    act(() => {
+      completeArtifactIndexReveal(TAB, reveal.request);
+    });
+    expect(
+      useSidebarNodeRevealStore.getState().requestsByViewTabId[TAB],
+    ).toBeUndefined();
+  } finally {
+    hook.unmount();
+    session.dispose();
+  }
+});

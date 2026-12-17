@@ -1,4 +1,13 @@
 import { useEffect, type ReactNode } from "react";
+import type { EpicIndexLevelKey } from "@traycer/protocol/host/epic/index-subscribe";
+import { FakeEpicIndexLane } from "@traycer-clients/shared/epic-lanes/__testing__/fake-epic-index-lane";
+import {
+  entryOf,
+  indexStreamClientFactory,
+  rootEntries,
+} from "@traycer-clients/shared/epic-lanes/__testing__/epic-index-fixtures";
+import { createArtifactIndexSession } from "@/stores/epics/artifact-index/artifact-index-session";
+import { ArtifactIndexSessionContext } from "@/stores/epics/artifact-index/artifact-index-session-context";
 import { QueryClient } from "@tanstack/react-query";
 import { useSettingsStore } from "@/stores/settings/settings-store";
 import { TabHostContext } from "@/components/epic-canvas/hooks/use-tab-host-id";
@@ -60,6 +69,9 @@ import "@/index.css";
  */
 interface ArtifactTreeProbe {
   readonly ready: true;
+  readonly indexWatches: () => IndexWatch[];
+  readonly indexPins: () => number;
+  readonly reconnect: () => void;
   readonly sourceId: string;
   readonly targetId: string;
   /** An artifact nested under another, near the top of the list. */
@@ -173,7 +185,44 @@ function seedArtifacts(files: number): SeededArtifact[] {
   return artifacts;
 }
 
-const ARTIFACTS = seedArtifacts(countParam("files", DEFAULT_FILE_COUNT));
+const INDEX = new URLSearchParams(window.location.search).has("index");
+const ARTIFACTS = INDEX
+  ? []
+  : seedArtifacts(countParam("files", DEFAULT_FILE_COUNT));
+const lane = new FakeEpicIndexLane({ autoConnect: true, mode: "sync" });
+if (INDEX)
+  lane.upsert([
+    ...rootEntries(24_000),
+    entryOf("folder-file", { kind: "file", relativePath: "docs/file.txt" }),
+    entryOf("child", { parentId: "a00000", title: "Nested child" }),
+  ]);
+const indexSession = INDEX
+  ? createArtifactIndexSession({
+      epicId: EPIC_ID,
+      streamClientFactory: indexStreamClientFactory(lane),
+      schedule: (task) => {
+        queueMicrotask(task);
+      },
+      now: () => performance.now(),
+    })
+  : null;
+interface IndexWatch {
+  readonly levels: {
+    readonly key: EpicIndexLevelKey;
+    readonly ranges: readonly {
+      readonly start: number;
+      readonly count: number;
+    }[];
+  }[];
+}
+function indexWatches(): IndexWatch[] {
+  return lane.session.sentOfKind("watch").map((frame) => ({
+    levels: frame.levels.map((level) => ({
+      key: level.key,
+      ranges: level.ranges,
+    })),
+  }));
+}
 
 /** The folder keys the panel keeps in the sidebar's expansion store. */
 function folderKeys(): ReadonlyArray<string> {
@@ -225,6 +274,9 @@ export function Toolbar(): ReactNode {
   useEffect(() => {
     window.__artifactTreeProbe = {
       ready: true,
+      indexWatches,
+      indexPins: () => lane.session.sentOfKind("pin").length,
+      reconnect: () => lane.session.requestReconnect(),
       sourceId: SOURCE_ID,
       targetId: TARGET_ID,
       nestedSourceId: NESTED_SOURCE_ID,
@@ -283,27 +335,29 @@ export function Page(): ReactNode {
       runnerHost={runnerHost}
       messengerFactory={messengerFactory}
     >
-      <EpicSessionContext value={SESSION}>
-        <EpicSessionHostClientContext value={SESSION_HOST_CLIENT}>
-          <EpicViewTabContext value={VIEW_TAB_ID}>
-            <TabHostContext value={HOST_ID}>
-              <RootDndProvider>
-                <div className="flex h-safe-dvh w-full flex-col bg-canvas text-canvas-foreground">
-                  <Toolbar />
-                  <div className="flex min-h-0 flex-1">
-                    <EpicSidebarColumn
-                      epicId={EPIC_ID}
-                      tabId={VIEW_TAB_ID}
-                      side="left"
-                    />
-                    <main className="min-w-0 flex-1" />
+      <ArtifactIndexSessionContext value={indexSession}>
+        <EpicSessionContext value={SESSION}>
+          <EpicSessionHostClientContext value={SESSION_HOST_CLIENT}>
+            <EpicViewTabContext value={VIEW_TAB_ID}>
+              <TabHostContext value={HOST_ID}>
+                <RootDndProvider>
+                  <div className="flex h-safe-dvh w-full flex-col bg-canvas text-canvas-foreground">
+                    <Toolbar />
+                    <div className="flex min-h-0 flex-1">
+                      <EpicSidebarColumn
+                        epicId={EPIC_ID}
+                        tabId={VIEW_TAB_ID}
+                        side="left"
+                      />
+                      <main className="min-w-0 flex-1" />
+                    </div>
                   </div>
-                </div>
-              </RootDndProvider>
-            </TabHostContext>
-          </EpicViewTabContext>
-        </EpicSessionHostClientContext>
-      </EpicSessionContext>
+                </RootDndProvider>
+              </TabHostContext>
+            </EpicViewTabContext>
+          </EpicSessionHostClientContext>
+        </EpicSessionContext>
+      </ArtifactIndexSessionContext>
     </FixtureProviders>
   );
 }

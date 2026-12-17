@@ -19,6 +19,23 @@ declare global {
   interface Window {
     __artifactTreeProbe?: {
       readonly ready: true;
+      readonly indexWatches: () => {
+        readonly levels: readonly {
+          readonly key: {
+            readonly position: { readonly kind: string };
+            readonly sort: {
+              readonly field: string;
+              readonly direction: string;
+            };
+          };
+          readonly ranges: readonly {
+            readonly start: number;
+            readonly count: number;
+          }[];
+        }[];
+      }[];
+      readonly indexPins: () => number;
+      readonly reconnect: () => void;
       readonly sourceId: string;
       readonly targetId: string;
       readonly nestedSourceId: string;
@@ -583,4 +600,121 @@ test("at the largest UI font size a reveal of a far row lands on it", async ({
   expect(targetBox.y + targetBox.height).toBeLessThanOrEqual(
     view.y + view.height,
   );
+});
+
+test("the lane-backed desktop panel keeps its DOM and range holds bounded while scrolling 24,000 artifacts", async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 1000, height: 900 });
+  await page.goto(`${fixture("artifact-tree-windowing")}?index`);
+  await page.waitForFunction(() => window.__artifactTreeProbe?.ready === true);
+  const scroller = region(page);
+  await expect(page.getByTestId("epic-sidebar-item-a00000")).toBeVisible();
+  const box = await boxOf(scroller);
+  await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
+  await wheelsDelivered(page, [{ deltaX: 0, deltaY: 900 }], 0);
+  await expect
+    .poll(() => scroller.evaluate((node) => node.scrollTop))
+    .toBeGreaterThan(0);
+  await scroller.evaluate((node) => {
+    node.scrollTop = node.scrollHeight * 0.75;
+  });
+  await expect
+    .poll(() =>
+      page.evaluate(() => {
+        const frames = window.__artifactTreeProbe?.indexWatches() ?? [];
+        return (
+          frames
+            .at(-1)
+            ?.levels.flatMap((level) => level.ranges)
+            .some((range) => range.start > 10_000) ?? false
+        );
+      }),
+    )
+    .toBe(true);
+  await expect
+    .poll(() => scroller.locator('[data-testid^="epic-sidebar-item-"]').count())
+    .toBeGreaterThan(0);
+  expect(await scroller.locator('[role="treeitem"]').count()).toBeLessThan(70);
+  const holds = await page.evaluate(() => {
+    const frames = window.__artifactTreeProbe?.indexWatches() ?? [];
+    return frames.at(-1)?.levels.flatMap((level) => level.ranges) ?? [];
+  });
+  expect(holds.reduce((total, range) => total + range.count, 0)).toBeLessThan(
+    1000,
+  );
+  const watchCount = await page.evaluate(
+    () => window.__artifactTreeProbe?.indexWatches().length ?? 0,
+  );
+  await page.evaluate(() => window.__artifactTreeProbe?.reconnect());
+  await expect
+    .poll(() =>
+      page.evaluate((before) => {
+        const frames = window.__artifactTreeProbe?.indexWatches() ?? [];
+        return (
+          frames.length > before &&
+          (frames
+            .at(-1)
+            ?.levels.flatMap((level) => level.ranges)
+            .some((range) => range.start > 10_000) ??
+            false)
+        );
+      }, watchCount),
+    )
+    .toBe(true);
+  await expect
+    .poll(() => scroller.locator('[data-testid^="epic-sidebar-item-"]').count())
+    .toBeGreaterThan(0);
+});
+
+test("the lane-backed panel expands, sorts, reveals and selects without fetching every row", async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 1200, height: 900 });
+  await page.goto(`${fixture("artifact-tree-windowing")}?index`);
+  await expect(page.getByTestId("epic-sidebar-item-a00000")).toBeVisible();
+  const folder = page.getByTestId("epic-sidebar-folder-docs");
+  await folder.click();
+  await expect(page.getByTestId("epic-sidebar-item-folder-file")).toBeVisible();
+  await folder.click();
+  await expect(page.getByTestId("epic-sidebar-item-folder-file")).toHaveCount(
+    0,
+  );
+  await page.getByRole("button", { name: /Sort artifacts/ }).click();
+  await page.getByRole("menuitem", { name: /Ordering/ }).click();
+  await page.getByRole("menuitemradio", { name: "Name" }).click();
+  await page.keyboard.press("Escape");
+  await expect
+    .poll(() =>
+      page.evaluate(() => {
+        const frames = window.__artifactTreeProbe?.indexWatches() ?? [];
+        return (
+          frames
+            .at(-1)
+            ?.levels.some(
+              (level) =>
+                level.key.position.kind === "root" &&
+                level.key.sort.field === "name",
+            ) ?? false
+        );
+      }),
+    )
+    .toBe(true);
+  await page.evaluate(() => window.__artifactTreeProbe?.reveal("a18000"));
+  await expect(page.getByTestId("epic-sidebar-item-a18000")).toBeVisible();
+  await page.getByTestId("epic-sidebar-more-artifacts").click();
+  await page.getByRole("menuitem", { name: "Select artifacts" }).click();
+  const before = await page.evaluate(() => ({
+    watches: window.__artifactTreeProbe?.indexWatches().length,
+    pins: window.__artifactTreeProbe?.indexPins(),
+  }));
+  await page.getByRole("button", { name: "Select all", exact: true }).click();
+  await expect(
+    page.getByTestId("epic-sidebar-artifact-selection-count"),
+  ).toHaveText("24000 selected");
+  const after = await page.evaluate(() => ({
+    watches: window.__artifactTreeProbe?.indexWatches().length,
+    pins: window.__artifactTreeProbe?.indexPins(),
+  }));
+  expect(after).toEqual(before);
 });

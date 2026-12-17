@@ -1,3 +1,8 @@
+import { epicIndexSelectionPositionKey } from "@traycer/protocol/host/epic/index-questions";
+import type {
+  ArtifactSelectionLayout,
+  ArtifactSelectionLevel,
+} from "./artifact-index-selection";
 /**
  * A reader's tree over the index lane's levels, flattened into one list of
  * rows a windowed list can draw: the root level's offsets in order, with each
@@ -49,43 +54,95 @@ interface LevelSpan {
   readonly end: number;
 }
 
+interface DrawnLoadedRow {
+  readonly offset: number;
+  readonly at: IndexLevelRowAt;
+}
+
 /** A held level as the tree draws it. */
 interface DrawnIndexLevel {
   /** The level's total as drawn, `null` until the lane states one. */
   readonly total: number | null;
+  readonly folders: number | null;
+  readonly reportedTotal: number | null;
+  readonly confirmed: boolean;
   /** The row drawn at a drawn offset, `null` where nothing loaded is drawn. */
   rowAt(offset: number): IndexLevelRowAt | null;
   /** The loaded rows drawn, ascending by drawn offset. */
-  loadedRows(): readonly {
-    readonly offset: number;
-    readonly at: IndexLevelRowAt;
-  }[];
+  loadedRows(): readonly DrawnLoadedRow[];
   /** The level's own offsets a drawn window needs covered. */
   levelWindow(drawn: LevelSpan): LevelSpan | null;
   /** Where the lane's offset is drawn, `null` where that row is not drawn. */
   drawnOffset(levelOffset: number): number | null;
 }
 
-/**
- * A held level as the tree draws it: today exactly as held. This device's
- * writes in flight are drawn here and nowhere else, by the write overlay that
- * takes this function's place (a condition of switching the sidebar to the
- * index lane).
- */
-function drawnIndexLevel(level: IndexLevel): DrawnIndexLevel {
+/** Remove only loaded rows named by an in-flight delete. All watches use
+ * wire offsets, so the rest of a large level stays sparse. */
+function drawnIndexLevel(
+  level: IndexLevel,
+  deleted: ReadonlySet<string> | undefined,
+): DrawnIndexLevel {
+  const removed = new Set<number>();
+  const pendingDelete = (row: EpicIndexLevelRow): boolean =>
+    row.row === "artifact" && deleted?.has(row.artifact.id) === true;
+  if (deleted !== undefined && deleted.size > 0) {
+    for (const range of level.ranges) {
+      if (!isHeldRangeCurrent(level, range)) continue;
+      range.rows.forEach((row, index) => {
+        const offset = range.start + index;
+        if (
+          pendingDelete(row) &&
+          (level.total === null || offset < level.total)
+        ) {
+          removed.add(offset);
+        }
+      });
+    }
+  }
+
+  const wireOffset = (drawn: number): number => {
+    let offset = drawn;
+    for (const cut of removed) {
+      if (cut > offset) break;
+      offset += 1;
+    }
+    return offset;
+  };
+  const drawnOffset = (wire: number): number | null => {
+    if (removed.has(wire)) return null;
+    let offset = wire;
+    for (const cut of removed) {
+      if (cut >= wire) break;
+      offset -= 1;
+    }
+    return offset;
+  };
+  let loaded: readonly DrawnLoadedRow[] | null = null;
   return {
-    total: level.total,
-    rowAt: (offset) => indexLevelRowAt(level, offset),
-    loadedRows: () =>
-      level.ranges.flatMap((range) => {
+    total: level.total === null ? null : level.total - removed.size,
+    reportedTotal: level.total,
+    confirmed: level.revision !== null,
+    folders: level.folders,
+    rowAt: (offset) => {
+      const at = indexLevelRowAt(level, wireOffset(offset));
+      return at !== null && pendingDelete(at.row) ? null : at;
+    },
+    loadedRows: () => {
+      loaded ??= level.ranges.flatMap((range) => {
         const current = isHeldRangeCurrent(level, range);
-        return range.rows.map((row, index) => ({
-          offset: range.start + index,
-          at: { row, current },
-        }));
-      }),
-    levelWindow: (drawn) => drawn,
-    drawnOffset: (levelOffset) => levelOffset,
+        return range.rows.flatMap((row, index) => {
+          if (pendingDelete(row)) return [];
+          const offset = drawnOffset(range.start + index);
+          return offset === null ? [] : [{ offset, at: { row, current } }];
+        });
+      });
+      return loaded;
+    },
+    levelWindow: ({ start, end }) => ({
+      start: wireOffset(start),
+      end: wireOffset(end - 1) + 1,
+    }),
+    drawnOffset,
   };
 }
 
@@ -103,6 +160,9 @@ export interface ArtifactIndexTreeView {
   readonly sort: EpicIndexSort;
   /** Artifact ids and {@link artifactIndexFolderKey} keys drawn expanded. */
   readonly expanded: ReadonlySet<string>;
+  readonly pendingCreates?: ReadonlyMap<string | null, string>;
+  readonly acknowledgedCreates?: ReadonlyMap<string | null, string>;
+  readonly deleted?: ReadonlySet<string>;
 }
 
 interface TreeRowPlace {
@@ -143,7 +203,8 @@ export type ArtifactIndexTreeRow =
         /** The folder's own position, the level it opens. */
         readonly position: EpicIndexPosition;
       })
-  | (TreeRowPlace & { readonly kind: "loading" });
+  | (TreeRowPlace & { readonly kind: "loading" })
+  | (TreeRowPlace & { readonly kind: "pending"; readonly name: string });
 
 /** An expanded, loaded row of a level and the level it opens. */
 interface TreeAnchor {
@@ -162,6 +223,7 @@ interface TreeLevel {
   readonly depth: number;
   /** Offsets in the level: its total, or, before the lane states one, the parent row's count. */
   readonly size: number;
+  readonly pending: string | null;
   /** Ascending by offset. */
   readonly anchors: readonly TreeAnchor[];
   /** The level's rows and every spliced level's, laid out. */
@@ -172,6 +234,13 @@ interface TreeLevel {
 interface LaidOutLevel {
   readonly level: TreeLevel;
   readonly start: number;
+  readonly selectionChain: readonly string[];
+}
+
+interface LoadedRowPlace {
+  readonly level: string;
+  readonly offset: number;
+  readonly current: boolean;
 }
 
 /** The laid-out tree. */
@@ -181,6 +250,12 @@ export interface ArtifactIndexTreeLayout {
   readonly rootTotal: number | null;
   /** Every laid-out level, by canonical key. Each is laid out once. */
   readonly levels: ReadonlyMap<string, LaidOutLevel>;
+  readonly emptyPositions: ReadonlySet<string>;
+  readonly loadedByKey: ReadonlyMap<string, LoadedRowPlace>;
+  readonly currentArtifacts: ReadonlyMap<
+    string,
+    { readonly level: string; readonly offset: number }
+  >;
 }
 
 const FOLDER_KEY_PREFIX = "artifact-index-folder:";
@@ -261,7 +336,7 @@ function layoutSource(
       const cached = drawn.get(canonicalKey);
       if (cached !== undefined) return cached;
       const held = heldLevelOf(levels, canonicalKey);
-      const level = held === null ? null : drawnIndexLevel(held);
+      const level = held === null ? null : drawnIndexLevel(held, view.deleted);
       drawn.set(canonicalKey, level);
       return level;
     },
@@ -284,6 +359,18 @@ function opensLevel(
   child: DrawnIndexLevel | null,
 ): boolean {
   return levelSize(child, row.childCount) > 0 || row.childCount > 0;
+}
+
+function pendingName(
+  view: ArtifactIndexTreeView,
+  position: EpicIndexPosition,
+): string | null {
+  if (position.kind === "folder") return null;
+  return (
+    view.pendingCreates?.get(
+      position.kind === "root" ? null : position.artifactId,
+    ) ?? null
+  );
 }
 
 /** A drawn row the view expands, and the level it opens. */
@@ -347,7 +434,11 @@ function placements(source: LayoutSource): ReadonlyMap<string, Placement> {
       if (!view.expanded.has(opened.key)) continue;
       const child = levelKeyAt(opened.position, view);
       const childCanonicalKey = canonicalIndexLevelKey(child);
-      if (!opensLevel(at.row, source.drawnLevel(childCanonicalKey))) continue;
+      if (
+        !opensLevel(at.row, source.drawnLevel(childCanonicalKey)) &&
+        pendingName(view, opened.position) === null
+      )
+        continue;
       enqueue(queue, {
         level: canonicalKey,
         offset,
@@ -387,6 +478,24 @@ function layoutLevel(
   const canonicalKey = canonicalIndexLevelKey(key);
   const drawn = source.drawnLevel(canonicalKey);
   const size = levelSize(drawn, rowCount);
+  const parent =
+    key.position.kind === "artifact" ? key.position.artifactId : null;
+  const created =
+    key.position.kind === "folder"
+      ? undefined
+      : source.view.acknowledgedCreates?.get(parent);
+  const createDrawn =
+    created !== undefined &&
+    drawn
+      ?.loadedRows()
+      .some(
+        ({ at, offset }) =>
+          at.current &&
+          offset < size &&
+          at.row.row === "artifact" &&
+          at.row.artifact.id === created,
+      ) === true;
+  const pending = createDrawn ? null : pendingName(source.view, key.position);
   const anchors: TreeAnchor[] = [];
   let spliced = 0;
   for (const { offset, at } of drawn?.loadedRows() ?? []) {
@@ -408,8 +517,9 @@ function layoutLevel(
     drawn,
     depth,
     size,
+    pending,
     anchors,
-    flatSize: size + spliced,
+    flatSize: size + spliced + (pending === null ? 0 : 1),
   };
 }
 
@@ -417,11 +527,95 @@ function indexLevels(
   level: TreeLevel,
   start: number,
   into: Map<string, LaidOutLevel>,
+  parentChain: readonly string[],
 ): void {
-  into.set(level.canonicalKey, { level, start });
+  const selectionChain = [
+    ...parentChain,
+    epicIndexSelectionPositionKey(level.key.position),
+  ];
+  into.set(level.canonicalKey, { level, start, selectionChain });
   for (const anchor of level.anchors) {
-    indexLevels(anchor.child, start + anchor.flatOffset + 1, into);
+    indexLevels(
+      anchor.child,
+      start + anchor.flatOffset + 1,
+      into,
+      selectionChain,
+    );
   }
+}
+
+function currentEmptyLevels(
+  levels: HeldLevels,
+  sort: EpicIndexSort,
+): Set<string> {
+  const emptyPositions = new Set<string>();
+  for (const held of Object.values(levels)) {
+    if (
+      held.revision !== null &&
+      held.total === 0 &&
+      held.key.sort.field === sort.field &&
+      held.key.sort.direction === sort.direction
+    ) {
+      emptyPositions.add(epicIndexSelectionPositionKey(held.key.position));
+    }
+  }
+  return emptyPositions;
+}
+
+function rememberLoadedRow(
+  loadedByKey: Map<string, LoadedRowPlace>,
+  key: string,
+  place: LoadedRowPlace,
+): void {
+  const primary = loadedByKey.get(key);
+  if (primary !== undefined && (primary.current || !place.current)) {
+    loadedByKey.set(duplicateRowKey(key, place), place);
+    return;
+  }
+  if (primary !== undefined)
+    loadedByKey.set(duplicateRowKey(key, primary), primary);
+  loadedByKey.set(key, place);
+}
+
+function indexLoadedRows(
+  levels: HeldLevels,
+  source: LayoutSource,
+  laidOut: ReadonlyMap<string, LaidOutLevel>,
+) {
+  const currentArtifacts = new Map<string, { level: string; offset: number }>();
+  const loadedByKey = new Map<string, LoadedRowPlace>();
+  const emptyPositions = currentEmptyLevels(levels, source.view.sort);
+  for (const { level } of laidOut.values()) {
+    const drawn = level.drawn;
+    if (drawn === null) continue;
+    for (const { offset, at } of drawn.loadedRows()) {
+      if (offset >= level.size) break;
+      const opened = openedBy(at.row, level.key.position);
+      const wire = drawn.levelWindow({ start: offset, end: offset + 1 });
+      if (wire === null) continue;
+      const place = {
+        level: level.canonicalKey,
+        offset: wire.start,
+        current: at.current,
+      };
+      const key = rowKey([at.row.row, opened.key]);
+      rememberLoadedRow(loadedByKey, key, place);
+      if (!at.current) continue;
+      if (at.row.childCount === 0) {
+        const position = opened.position;
+        const child = source.drawnLevel(
+          canonicalIndexLevelKey({ position, sort: source.view.sort }),
+        );
+        if (child === null || !child.confirmed || child.reportedTotal === 0) {
+          emptyPositions.add(epicIndexSelectionPositionKey(position));
+        }
+      }
+      if (at.row.row !== "artifact" || currentArtifacts.has(at.row.artifact.id))
+        continue;
+      currentArtifacts.set(at.row.artifact.id, place);
+    }
+  }
+  return { emptyPositions, loadedByKey, currentArtifacts };
 }
 
 /** Lay out a reader's tree from the store's levels, starting at the task root. */
@@ -435,8 +629,52 @@ export function layoutArtifactIndexTree(
     { key: levelKeyAt({ kind: "root" }, view), depth: 0, rowCount: 0 },
   );
   const laidOut = new Map<string, LaidOutLevel>();
-  indexLevels(root, 0, laidOut);
-  return { root, rootTotal: root.drawn?.total ?? null, levels: laidOut };
+  indexLevels(root, 0, laidOut, []);
+  return {
+    root,
+    rootTotal: root.drawn?.reportedTotal ?? null,
+    levels: laidOut,
+    ...indexLoadedRows(levels, source, laidOut),
+  };
+}
+
+/** Selection reads level totals and held rows only, regardless of flattened size. */
+export function artifactIndexTreeSelectionLayout(
+  layout: ArtifactIndexTreeLayout,
+): ArtifactSelectionLayout {
+  const levels = new Map<string, ArtifactSelectionLevel>();
+  const rows = new Map<string, readonly string[]>();
+  for (const { level, selectionChain } of layout.levels.values()) {
+    const drawn = level.drawn;
+    const artifactCount =
+      drawn === null || drawn.reportedTotal === null || drawn.folders === null
+        ? null
+        : drawn.reportedTotal - drawn.folders;
+    let currentArtifacts = 0;
+    let currentRows = 0;
+    for (const { offset, at } of drawn?.loadedRows() ?? []) {
+      if (!at.current || offset >= level.size) continue;
+      currentRows += 1;
+      if (at.row.row !== "artifact") continue;
+      currentArtifacts += 1;
+      if (!rows.has(at.row.artifact.id))
+        rows.set(at.row.artifact.id, selectionChain);
+    }
+    levels.set(epicIndexSelectionPositionKey(level.key.position), {
+      position: level.key.position,
+      chain: selectionChain,
+      artifactCount,
+      complete: drawn?.confirmed === true && currentArtifacts === artifactCount,
+      allRowsCurrent:
+        drawn?.confirmed === true && currentRows === drawn.reportedTotal,
+    });
+  }
+  return {
+    levels,
+    rows,
+    emptyPositions: layout.emptyPositions,
+    retainMissing: layout.rootTotal === null,
+  };
 }
 
 /** The level and offset at a laid-out row's index, `null` past the end. */
@@ -498,18 +736,34 @@ export function artifactIndexTreeRowAt(
   const place = artifactIndexTreePlaceAt(layout, index);
   if (place === null) return null;
   const { level, offset } = place;
-  const at = level.drawn === null ? null : level.drawn.rowAt(offset);
+  const drawn = level.drawn;
+  const at = drawn?.rowAt(offset) ?? null;
+  const wire = drawn?.levelWindow({ start: offset, end: offset + 1 });
   const where = { depth: level.depth, level: level.canonicalKey, offset };
+  if (offset === level.size && level.pending !== null) {
+    return {
+      kind: "pending",
+      key: rowKey([where.level, "pending"]),
+      name: level.pending,
+      ...where,
+    };
+  }
   if (at === null) {
     return { kind: "loading", key: rowKey([where.level, offset]), ...where };
   }
   const opened = openedBy(at.row, level.key.position);
+  const primaryKey = rowKey([at.row.row, opened.key]);
+  const primary = layout.loadedByKey.get(primaryKey);
+  const wireOffset = wire?.start ?? offset;
+  const key =
+    primary?.level === level.canonicalKey && primary.offset === wireOffset
+      ? primaryKey
+      : duplicateRowKey(primaryKey, {
+          level: level.canonicalKey,
+          offset: wireOffset,
+        });
   const opening = {
-    key: rowKey(
-      at.current
-        ? [where.level, opened.key]
-        : [where.level, opened.key, offset],
-    ),
+    key,
     ...where,
     current: at.current,
     expansionKey: opened.key,
@@ -526,11 +780,14 @@ export function artifactIndexTreeRowAt(
   };
 }
 
-/**
- * A drawn row's key from its level and what names it there: its expansion
- * key, its offset as well when read at an older revision, or its offset alone
- * while it loads. Each part is its own JSON value, so no two keys collide.
- */
+/** The primary copy keeps its key as its range becomes stale or moves. */
+function duplicateRowKey(
+  primary: string,
+  place: Pick<LoadedRowPlace, "level" | "offset">,
+): string {
+  return rowKey([primary, place.level, place.offset]);
+}
+
 function rowKey(parts: readonly (string | number)[]): string {
   return `artifact-index-row:${JSON.stringify(parts)}`;
 }
@@ -576,6 +833,7 @@ export function artifactIndexTreeLevelWindows(
   for (let index = Math.max(0, start); index < last; index += 1) {
     const place = artifactIndexTreePlaceAt(layout, index);
     if (place === null) break;
+    if (place.offset === place.level.size) continue;
     const window = windows.get(place.level.canonicalKey);
     if (window === undefined) {
       windows.set(place.level.canonicalKey, {

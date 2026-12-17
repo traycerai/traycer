@@ -1,3 +1,4 @@
+import type { ArtifactFileViewer } from "@/lib/files/artifact-file-viewer";
 /**
  * Artifact tree body for the sidebar. Renders specs, tickets, stories, and
  * their child artifacts with full tree navigation and management.
@@ -507,7 +508,7 @@ function renderArtifactTreeRow(
           setSize={row.setSize}
           gapAbove={row.gapAbove}
           expanded={row.expanded}
-          memberIds={row.memberIds}
+          count={row.memberIds.length}
           onToggleExpanded={context.onToggleExpanded}
         />
       );
@@ -868,7 +869,7 @@ interface ArtifactFolderRowProps {
   readonly setSize: number;
   readonly gapAbove: boolean;
   readonly expanded: boolean;
-  readonly memberIds: readonly string[];
+  readonly count: number;
   readonly onToggleExpanded: (id: string, expanded: boolean) => void;
 }
 
@@ -878,7 +879,7 @@ interface ArtifactFolderRowProps {
  * checkbox, and a drop on it moves nothing (it opens, so a drag can reach the
  * rows inside).
  */
-const ArtifactFolderRow = memo(function ArtifactFolderRow(
+export const ArtifactFolderRow = memo(function ArtifactFolderRow(
   props: ArtifactFolderRowProps,
 ) {
   const { epicId, tabId, folderKey, expanded, onToggleExpanded, depth } = props;
@@ -907,7 +908,7 @@ const ArtifactFolderRow = memo(function ArtifactFolderRow(
     },
     [toggle],
   );
-  const count = props.memberIds.length;
+  const count = props.count;
   const FolderIcon = expanded ? FolderOpen : Folder;
   return (
     <div
@@ -961,7 +962,7 @@ const ArtifactFolderRow = memo(function ArtifactFolderRow(
   );
 });
 
-function PendingCreateRow(props: {
+export function PendingCreateRow(props: {
   readonly depth: number;
   readonly gapAbove: boolean;
   readonly name: string;
@@ -1006,22 +1007,56 @@ interface ArtifactNodeProps {
   readonly pendingChildName: string | null;
   readonly canEdit: boolean;
   readonly canMutate: boolean;
+  readonly renameAvailable?: boolean;
   readonly isDisconnected: boolean;
   readonly selectionMode: boolean;
   readonly isSelected: boolean;
   readonly onToggleSelection: (id: string) => void;
   readonly onToggleExpanded: (id: string, expanded: boolean) => void;
   readonly onEnsureExpanded: (id: string) => void;
+  readonly onChildCreated?: (parentId: string, artifactId: string) => void;
   readonly onPendingChildChange: (
     parentId: string,
     name: string | null,
   ) => void;
 }
 
+interface ArtifactSidebarRowFacts {
+  readonly title: string;
+  readonly kind: EpicNodeKind;
+  readonly status: number | null;
+  readonly fileLayout: boolean;
+  readonly fileViewer: ArtifactFileViewer | null;
+}
+
+const ArtifactNode = memo(function ArtifactNode(props: ArtifactNodeProps) {
+  const node = useArtifactRowNode(props.nodeId);
+  const status = useEpicArtifactStatus(props.nodeId);
+  const fileLayout = useEpicStore(
+    (state) => state.artifacts.byId[props.nodeId]?.layout === "file",
+  );
+  const fileViewer = useEpicFileArtifactViewer(props.nodeId);
+  if (node === null) return null;
+  return (
+    <ArtifactSidebarRow
+      {...props}
+      facts={{
+        title: node.title,
+        kind: node.type,
+        status,
+        fileLayout,
+        fileViewer,
+      }}
+    />
+  );
+});
+
 // Tree node renders many independent artifact states (kind / selection /
 // expand / drag / status); branches are independent, not reducible nesting.
 // eslint-disable-next-line complexity
-const ArtifactNode = memo(function ArtifactNode(props: ArtifactNodeProps) {
+export const ArtifactSidebarRow = memo(function ArtifactSidebarRow(
+  props: ArtifactNodeProps & { readonly facts: ArtifactSidebarRowFacts },
+) {
   const {
     epicId,
     tabId,
@@ -1041,9 +1076,9 @@ const ArtifactNode = memo(function ArtifactNode(props: ArtifactNodeProps) {
     onToggleSelection,
     onToggleExpanded,
     onEnsureExpanded,
+    onChildCreated,
     onPendingChildChange,
   } = props;
-  const node = useArtifactRowNode(nodeId);
   const { openTile } = useEpicTileNavigation();
   const epicHandle = useOpenEpicHandle();
   const surface = useArtifactTreeSurface();
@@ -1051,25 +1086,13 @@ const ArtifactNode = memo(function ArtifactNode(props: ArtifactNodeProps) {
   const createArtifact = useEpicCreateArtifact();
 
   const pendingProjectedOpenCancelRef = useRef<(() => void) | null>(null);
-  // Read only what this node needs from the tree projection, NOT the full
-  // `useEpicArtifactRecords()` array: that array gets a new identity whenever
-  // ANY record changes (e.g. the active chat streaming a token), which used to
-  // re-render every memoized node. `status` is a per-id scalar.
-  //
-  // This used to read the whole `tree` slice, on the premise - stated here in
-  // as many words - that "the tree index is stable while streaming". True of
-  // chat tokens, which never touch an artifact node. It was falsified silently
-  // by body writes: the host stamps the artifact's `updatedAt` per write batch
-  // and `TreeNode` carries that field, so the slice re-minted ~4 times a second
-  // and every row re-rendered with it. The optimization outlived its premise.
-  //
-  // `memo` on this component is not a defence and never was - it blocks a
-  // re-render pushed down by a parent, not one this component's own
-  // subscription triggers. So the reads below subscribe to their ANSWERS.
-  const statusValue = useEpicArtifactStatus(nodeId);
-  const isFileLayout = useEpicStore(
-    (state) => state.artifacts.byId[nodeId]?.layout === "file",
-  );
+  const {
+    kind: artifactType,
+    title: nodeName,
+    status: statusValue,
+    fileLayout: isFileLayout,
+    fileViewer,
+  } = props.facts;
 
   // The row is held mounted while its child create is pending, so it leaves
   // only when it leaves the tree; the create's row goes with it.
@@ -1082,8 +1105,6 @@ const ArtifactNode = memo(function ArtifactNode(props: ArtifactNodeProps) {
     };
   }, [nodeId, onPendingChildChange]);
 
-  const artifactType = node?.type ?? "spec";
-  const nodeName = node?.title ?? "";
   const {
     isRenaming,
     renameValue,
@@ -1112,7 +1133,6 @@ const ArtifactNode = memo(function ArtifactNode(props: ArtifactNodeProps) {
   // re-rendered the whole tree on every selection).
   const isActive = useIsActiveEpicArtifact(tabId, nodeId);
 
-  const fileViewer = useEpicFileArtifactViewer(nodeId);
   const Icon =
     fileViewer === null
       ? EPIC_NODE_ICONS[artifactType]
@@ -1154,6 +1174,7 @@ const ArtifactNode = memo(function ArtifactNode(props: ArtifactNodeProps) {
           onBeforeOpen,
           onOpened: () => {
             pendingProjectedOpenCancelRef.current = null;
+            if (onChildCreated !== undefined) return;
             startTransition(() => {
               onPendingChildChange(nodeId, null);
             });
@@ -1167,7 +1188,15 @@ const ArtifactNode = memo(function ArtifactNode(props: ArtifactNodeProps) {
           onCleanup: null,
         });
     },
-    [activeHostId, epicHandle, nodeId, onPendingChildChange, openTile, tabId],
+    [
+      activeHostId,
+      epicHandle,
+      nodeId,
+      onChildCreated,
+      onPendingChildChange,
+      openTile,
+      tabId,
+    ],
   );
 
   const clearPendingChildCreate = useCallback(() => {
@@ -1258,6 +1287,7 @@ const ArtifactNode = memo(function ArtifactNode(props: ArtifactNodeProps) {
         },
         {
           onSuccess: (result) => {
+            onChildCreated?.(nodeId, result.artifactId);
             openProjectedChildInTab(result.artifactId, (node) => {
               // Only a markdown tile mounts the editor that consumes the mark.
               if (isMarkdownArtifactKind(type))
@@ -1278,6 +1308,7 @@ const ArtifactNode = memo(function ArtifactNode(props: ArtifactNodeProps) {
       epicId,
       nodeId,
       onEnsureExpanded,
+      onChildCreated,
       onPendingChildChange,
       openProjectedChildInTab,
     ],
@@ -1294,8 +1325,6 @@ const ArtifactNode = memo(function ArtifactNode(props: ArtifactNodeProps) {
   useOverlayAnchorHold(
     isRenaming || confirmDeleteOpen || deletePending || addChildIsPending,
   );
-
-  if (node === null) return null;
 
   const showStatusDot = computeArtifactNodeStatusDot(artifactType, statusValue);
 
@@ -1325,7 +1354,7 @@ const ArtifactNode = memo(function ArtifactNode(props: ArtifactNodeProps) {
       isActive={isActive}
       canEdit={canEdit}
       canMutate={canMutate}
-      renameBusy={renameBusy}
+      renameBusy={renameBusy || props.renameAvailable === false}
       isDisconnected={isDisconnected}
       showAdd={showAdd}
       openableType={openableType}
@@ -1345,7 +1374,9 @@ const ArtifactNode = memo(function ArtifactNode(props: ArtifactNodeProps) {
       showStatusDot={showStatusDot}
       addChildIsPending={addChildIsPending}
       onAddChild={performAddChild}
-      onStartRename={startRename}
+      onStartRename={
+        props.renameAvailable === false ? noopRowAction : startRename
+      }
       onPerformDelete={performDelete}
       confirmDeleteOpen={confirmDeleteOpen}
       renderDeleteDialog={renderDeleteDialog}

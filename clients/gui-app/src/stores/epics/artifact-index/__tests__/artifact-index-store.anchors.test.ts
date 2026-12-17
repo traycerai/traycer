@@ -9,7 +9,9 @@ import {
 } from "@traycer-clients/shared/epic-lanes/__testing__/epic-index-fixtures";
 import {
   INITIAL_ARTIFACT_INDEX_STATE,
+  applyIndexLevelChanged,
   applyIndexRange,
+  applyIndexRangeUnchanged,
   boundIndexCache,
   canonicalIndexLevelKey,
   ensureIndexLevel,
@@ -21,6 +23,44 @@ import {
 } from "../artifact-index-store";
 
 const KEY = canonicalIndexLevelKey(ROOT_LEVEL);
+
+it("restores the total and folder count of the exact whole range confirmed at an older revision", () => {
+  const initial = ensureIndexLevel(INITIAL_ARTIFACT_INDEX_STATE, ROOT_LEVEL, 0);
+  const first = applyIndexRange(initial, KEY, {
+    start: 0,
+    count: 2,
+    revision: "r1",
+    total: 2,
+    folders: 1,
+    rows: [
+      { row: "folder", path: "docs", name: "docs", childCount: 1 },
+      rows(0, 1)[0],
+    ],
+    readAt: 1,
+  });
+  const newer = applyIndexLevelChanged(first, KEY, "r2", {
+    total: 4,
+    folders: 0,
+  });
+  expect(indexLevelOf(newer, KEY)).toMatchObject({
+    revision: "r2",
+    total: 4,
+    folders: 0,
+  });
+
+  const confirmed = applyIndexRangeUnchanged(newer, KEY, {
+    start: 0,
+    count: 2,
+    revision: "r1",
+    readAt: 2,
+  });
+
+  expect(indexLevelOf(confirmed, KEY)).toMatchObject({
+    revision: "r1",
+    total: 2,
+    folders: 1,
+  });
+});
 
 function rows(start: number, count: number): EpicIndexLevelRow[] {
   return Array.from({ length: count }, (_, index) => ({
@@ -42,6 +82,7 @@ function read(
     count,
     revision: "r1",
     total: 1_000,
+    folders: 0,
     rows: rows(start, count),
     readAt,
   });
@@ -160,6 +201,7 @@ describe("applyIndexRange: a read narrower than a held range", () => {
       count,
       revision,
       total: 1_000,
+      folders: 0,
       rows: rows(start, count),
       readAt: 5,
     });
@@ -254,6 +296,7 @@ describe("heldRangeRevision: only rows read whole", () => {
       count: 100,
       revision: "r1",
       total: 1_000,
+      folders: 0,
       rows: rows(0, 100),
       readAt: 2,
     });

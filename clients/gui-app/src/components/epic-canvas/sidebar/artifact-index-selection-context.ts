@@ -1,0 +1,57 @@
+import { createContext, useContext } from "react";
+import type { EpicIndexSelection } from "@traycer/protocol/host/epic/index-questions";
+import type {
+  EpicIndexPosition,
+  EpicIndexSort,
+} from "@traycer/protocol/host/epic/index-subscribe";
+import type { ArtifactIndexSession } from "@/stores/epics/artifact-index/artifact-index-session";
+import type { ArtifactIndexTree } from "@/stores/epics/artifact-index/use-artifact-index-tree";
+import type {
+  ArtifactIndexSelectionAction,
+  ArtifactIndexSelectionState,
+  OnlySelectedArtifact,
+} from "@/stores/epics/artifact-index/artifact-index-selection";
+
+interface LaneSelection {
+  readonly selection: EpicIndexSelection;
+  readonly selectedCount: number;
+  readonly onlySelected: OnlySelectedArtifact | null;
+  readonly cancelSelection: () => void;
+}
+
+export interface SidebarIndexTree {
+  readonly session: ArtifactIndexSession;
+  readonly sort: EpicIndexSort;
+  readonly tree: ArtifactIndexTree;
+  readonly state: ArtifactIndexSelectionState;
+  readonly allSelected: boolean;
+  readonly dispatch: (action: ArtifactIndexSelectionAction) => void;
+  readonly expand: (position: EpicIndexPosition) => void;
+  readonly collapse: (position: EpicIndexPosition) => void;
+  readonly collapseAll: () => void;
+  readonly pendingCreates: ReadonlyMap<string | null, string>;
+  readonly onPendingChildChange: (
+    parentId: string,
+    name: string | null,
+  ) => void;
+  readonly onChildCreated: (parentId: string, artifactId: string) => void;
+  readonly optimisticWrites: ReadonlyMap<string, ArtifactRowWrite>;
+}
+
+export interface ArtifactRowWrite {
+  readonly title?: string;
+  readonly status?: number;
+}
+
+export const SelectionContext = createContext<LaneSelection | null>(null);
+export const SidebarIndexTreeContext = createContext<SidebarIndexTree | null>(
+  null,
+);
+
+export function useArtifactIndexSelection(): LaneSelection | null {
+  return useContext(SelectionContext);
+}
+
+export function useSidebarArtifactIndexTree(): SidebarIndexTree | null {
+  return useContext(SidebarIndexTreeContext);
+}
