@@ -32,7 +32,10 @@ import {
 } from "../runtime/epic-replica-runtime";
 import type { EpicStreamClientFactory } from "../runtime/legacy-epic-stream-adapter";
 import type { EpicRuntimeProjection } from "../runtime/epic-runtime-projection";
-import type { EpicWriteCommandIntent } from "../runtime/epic-write-command";
+import type {
+  EpicWriteCommandIntent,
+  EpicWriteCommandSent,
+} from "../runtime/epic-write-command";
 import { createRendererRuntimeEnvironment } from "../runtime/runtime-environment";
 import { createRecordingAccountingPort } from "../runtime/__tests__/accounting-port-fixture";
 import { createBatchingDelivery } from "../runtime/projection-delivery";
@@ -123,7 +126,7 @@ function buildSwapRig(): SwapRig {
     writeCommandSender: {
       currentHostId: () => null,
       send: (_commandId: string, _intent: EpicWriteCommandIntent) =>
-        Promise.reject<{ readonly hostId: string }>(
+        Promise.reject<EpicWriteCommandSent>(
           new Error("write command sender not exercised in this suite"),
         ),
     },

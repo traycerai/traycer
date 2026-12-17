@@ -9,7 +9,10 @@ import type {
   CommandDeliveryState,
   CommandState,
 } from "@traycer-clients/shared/replica-runtime/command-overlay";
-import type { LanePinEvidence } from "@traycer-clients/shared/replica-runtime/worker/bridge-protocol";
+import type {
+  LanePinEvidence,
+  LaneReplySighting,
+} from "@traycer-clients/shared/replica-runtime/worker/bridge-protocol";
 import type { FakeIndexEntry } from "@traycer-clients/shared/epic-lanes/__testing__/fake-epic-index-lane";
 import {
   ROOT_LEVEL,
@@ -733,6 +736,38 @@ describe("the child counts a move in flight shifts", () => {
     expect(deltas(rig)).toEqual({ q: -1, r: 1 });
   });
 
+  describe("while the pin has no answer and a current level lists the artifact", () => {
+    /** The move p→q is acknowledged, then the lane reopens listing the artifact under `parentId`. */
+    function listedUnder(parentId: string): Rig {
+      const rig = opened();
+      rig.session
+        .holdLevel({
+          position: { kind: "artifact", artifactId: "r" },
+          sort: { field: "name", direction: "asc" },
+        })
+        .setWindow({ start: 0, end: 10 });
+      rig.pin(ARTIFACT);
+      write(rig, moveTo("q"), "c1");
+      rig.overlay.applied("c1", 1);
+      rig.overlay.followCommands([committed(moveTo("q"), "c1")]);
+      rig.reopenHoldingPins([entryOf(ARTIFACT, { parentId })]);
+      expect(rig.port.pinnedRow(ARTIFACT)).toBeNull();
+      return rig;
+    }
+
+    it("counts nothing for a move once the listed row shows a peer's parent", () => {
+      const rig = listedUnder("r");
+
+      expect(deltas(rig)).toEqual({});
+    });
+
+    it("shifts from the parent the listed row shows when it is the move's baseline", () => {
+      const rig = listedUnder("p");
+
+      expect(deltas(rig)).toEqual({ p: -1, q: 1 });
+    });
+  });
+
   it("moves none once the pin shows the move, though no level lists it yet", () => {
     const rig = opened();
     rig.pin(ARTIFACT);
@@ -1454,6 +1489,152 @@ describe("a display begun with an inherited identity", () => {
   });
 });
 
+describe("the no-op check against what readers draw", () => {
+  it("refuses a rename to the title a listed row draws, and admits one to the value a held write still names, once a peer's title is listed", () => {
+    const rig = openRig([entryOf(ARTIFACT, { title: "Base" })]);
+    rig.scope = { authorityEpoch: rig.authority(), cycle: 1 };
+    rig.session.holdLevel(ROOT_LEVEL).setWindow({ start: 0, end: 10 });
+    rig.pin(ARTIFACT);
+    write(rig, renameTo("A"), "c1");
+    rig.overlay.applied("c1", 1);
+    rig.overlay.followCommands([committed(renameTo("A"), "c1")]);
+    rig.reopenHoldingPins([entryOf(ARTIFACT, { title: "Peer" })]);
+    expect(rig.port.pinnedRow(ARTIFACT)).toBeNull();
+    expect(rig.port.listedArtifact(ARTIFACT)?.title).toBe("Peer");
+
+    expect(rig.overlay.begin(renameTo("Peer"))).toBeNull();
+    expect(rig.overlay.begin(renameTo("A"))).not.toBeNull();
+  });
+});
+
+describe("a replacement that overlaps the dispatch of a move", () => {
+  const ROW = [entryOf("x", {}), entryOf("p", {}), entryOf("y", {})];
+  const toP: LaneWriteIntent = {
+    kind: "reparent-artifact",
+    artifactId: "x",
+    parentId: "p",
+  };
+  const throughX: LaneWriteIntent = {
+    kind: "reparent-artifact",
+    artifactId: "y",
+    parentId: "x",
+  };
+  const REPLACEMENT = [entryOf("x", { createdAt: 2 })];
+
+  /**
+   * x→p goes out and is acknowledged; the pin of x goes pending while a
+   * current range lists the replacement at the root, before the host applied
+   * the attempt, after it, or not at all: whether a move of y through x may
+   * begin.
+   */
+  function beginsThroughX(
+    pendingAt: "before the reply" | "after the reply",
+    appliedReported: boolean,
+  ): boolean {
+    const rig = openRig(ROW);
+    rig.scope = { authorityEpoch: rig.authority(), cycle: 1 };
+    rig.session.holdLevel(ROOT_LEVEL).setWindow({ start: 0, end: 10 });
+    for (const id of ["x", "p", "y"]) rig.pin(id);
+    const first = begin(rig.overlay, toP);
+    first.stamp("c1");
+    sendAs(rig, "c1", toP, first);
+    if (pendingAt === "before the reply") rig.reopenHoldingPins(REPLACEMENT);
+    if (appliedReported) rig.overlay.applied("c1", 1);
+    rig.overlay.followCommands([committed(toP, "c1")]);
+    if (pendingAt === "after the reply") rig.reopenHoldingPins(REPLACEMENT);
+    rig.settle();
+    expect(rig.port.pinnedRow("x")).toBeNull();
+    expect(rig.port.listedArtifact("x")?.createdAt).toBe(2);
+    return rig.overlay.begin(throughX) !== null;
+  }
+
+  it("keeps the veto of the move when the pin was pending as the host applied it, since the request may have landed on the replacement", () => {
+    expect(beginsThroughX("before the reply", true)).toBe(false);
+  });
+
+  it("lets a move through the replacement begin when the pin goes pending only after the reply", () => {
+    expect(beginsThroughX("after the reply", true)).toBe(true);
+  });
+
+  it("vetoes when the reply is never reported as applied, though the pin showed the artifact", () => {
+    expect(beginsThroughX("after the reply", false)).toBe(false);
+  });
+
+  /** What main saw as the reply came back is what it judges by, whatever the pin does next. */
+  describe("the sighting the reply carries", () => {
+    function acknowledged(
+      hook: (rig: Rig) => void,
+      attempt: number,
+    ): { readonly rig: Rig; readonly sighting: LaneReplySighting | null } {
+      const rig = openRig(ROW);
+      rig.scope = { authorityEpoch: rig.authority(), cycle: 1 };
+      rig.session.holdLevel(ROOT_LEVEL).setWindow({ start: 0, end: 10 });
+      for (const id of ["x", "p", "y"]) rig.pin(id);
+      const first = begin(rig.overlay, toP);
+      first.stamp("c1");
+      sendAs(rig, "c1", toP, first);
+      hook(rig);
+      const sighting = rig.overlay.applied("c1", attempt);
+      rig.overlay.followCommands([committed(toP, "c1")]);
+      rig.reopenHoldingPins(REPLACEMENT);
+      return { rig, sighting };
+    }
+
+    it("is what the artifact's pin showed as the reply came back, under the current record mode", () => {
+      const { sighting } = acknowledged(() => undefined, 1);
+
+      expect(sighting).toMatchObject({
+        attempt: 1,
+        heardUnder: { cycle: 1 },
+        answer: { state: "live", identity: { kind: "spec", createdAt: 1 } },
+      });
+    });
+
+    it("is none for an attempt main did not mark, and the move is then never exempted", () => {
+      const { rig, sighting } = acknowledged(() => undefined, 2);
+
+      expect(sighting).toBeNull();
+      expect(rig.overlay.begin(throughX)).toBeNull();
+    });
+
+    it.each([
+      [
+        "the pin went pending",
+        (rig: Rig) => {
+          rig.reopenHoldingPins(REPLACEMENT);
+        },
+      ],
+      [
+        "no record mode was current",
+        (rig: Rig) => {
+          rig.scope = null;
+        },
+      ],
+      [
+        "the artifact was deleted",
+        (rig: Rig) => {
+          rig.lane.remove([markerOf("x")]);
+          rig.settle();
+        },
+      ],
+      [
+        "the pin already showed another artifact",
+        (rig: Rig) => {
+          rig.lane.upsert(REPLACEMENT);
+          rig.settle();
+        },
+      ],
+    ])(
+      "never exempts the move when, as the reply came back, %s",
+      (_label, hook) => {
+        const { rig } = acknowledged(hook, 1);
+
+        expect(rig.overlay.begin(throughX)).toBeNull();
+      },
+    );
+  });
+});
+
 describe("a replacement under the id of an artifact with a write in flight", () => {
   const drawnOn = (rig: Rig, createdAt: number): string =>
     drawnIndexArtifact(
@@ -1610,6 +1791,7 @@ describe("an earlier committed move on another incarnation of the id", () => {
     const first = begin(rig.overlay, toP);
     first.stamp("c1");
     sendAs(rig, "c1", toP, first);
+    if (committedMove) rig.overlay.applied("c1", 1);
     rig.overlay.followCommands([
       committedMove
         ? committed(toP, "c1")

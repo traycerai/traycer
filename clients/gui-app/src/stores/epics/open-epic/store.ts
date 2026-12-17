@@ -1,4 +1,7 @@
-import type { WriteCommandOutcome } from "@traycer-clients/shared/replica-runtime/worker/bridge-protocol";
+import type {
+  LaneReplySighting,
+  WriteCommandOutcome,
+} from "@traycer-clients/shared/replica-runtime/worker/bridge-protocol";
 import { HELD_BODY_RESTORE_HOLD_MS } from "./held-body-restore-hold";
 import {
   retireListedNewTaskBots,
@@ -945,6 +948,14 @@ export interface OpenEpicState {
     attempt: number,
     intent: EpicWriteCommandIntent,
   ) => CommandResolution | null;
+  /**
+   * The host applied an attempt `dispatchLaneWrite` let go: main's sighting
+   * of a lane write's artifact for its reply to carry, `null` for any other.
+   */
+  laneWriteApplied: (
+    commandId: string,
+    attempt: number,
+  ) => LaneReplySighting | null;
   writeCommandSend: (commandId: string) => Promise<WriteCommandOutcome> | null;
   waitForWriteCommand: (
     commandId: string,
@@ -6560,6 +6571,8 @@ export function createOpenEpicStore(
               ? null
               : { kind: "abandoned" };
           },
+          laneWriteApplied: (commandId, attempt) =>
+            laneWrites?.applied(commandId, attempt) ?? null,
           writeCommandSend: (commandId) =>
             commandWaiters.get(commandId)?.send ?? null,
           followReplacementWrites: (settlements) => {

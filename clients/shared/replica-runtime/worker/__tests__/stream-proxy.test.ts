@@ -27,6 +27,7 @@ import { connect } from "../test-support/stream-proxy-rig";
 import type { FatalErrorDetails } from "@traycer/protocol/framework/ws-protocol";
 import {
   CALL_RESPONSE_PARSERS,
+  MAIN_CALL_RESPONSE_PARSERS,
   isWorkerToMainFrame,
   MAIN_CALL_KINDS,
   RUNTIME_WORKER_CALL_KINDS,
@@ -367,6 +368,93 @@ describe("the worker->main calls", () => {
     await expect(pending).rejects.toThrow("The main thread answered");
     worker.dispose();
     void pair;
+  });
+
+  describe("the ok reply to a write command", () => {
+    const parse = MAIN_CALL_RESPONSE_PARSERS["main/write-command"];
+    const sighting = {
+      attempt: 2,
+      heardUnder: { authorityEpoch: "epoch-1", cycle: 3 },
+      answer: {
+        state: "live",
+        identity: { kind: "spec", createdAt: 7 },
+        title: "Title",
+        status: null,
+        parentId: "p",
+      },
+    };
+
+    it("takes a null sighting and a well-formed one, as it was sent", () => {
+      expect(parse({ ok: true, hostId: "host-1", lane: null })).toEqual({
+        ok: true,
+        hostId: "host-1",
+        lane: null,
+      });
+      expect(parse({ ok: true, hostId: "host-1", lane: sighting })).toEqual({
+        ok: true,
+        hostId: "host-1",
+        lane: sighting,
+      });
+      expect(
+        parse({
+          ok: true,
+          hostId: "host-1",
+          lane: { ...sighting, heardUnder: null, answer: { state: "deleted" } },
+        }),
+      ).toEqual({
+        ok: true,
+        hostId: "host-1",
+        lane: { ...sighting, heardUnder: null, answer: { state: "deleted" } },
+      });
+    });
+
+    it.each([
+      ["no lane", { ok: true, hostId: "host-1" }],
+      [
+        "a lane that is not a sighting",
+        { ok: true, hostId: "host-1", lane: 1 },
+      ],
+      [
+        "a sighting with no attempt",
+        {
+          ok: true,
+          hostId: "host-1",
+          lane: { ...sighting, attempt: undefined },
+        },
+      ],
+      [
+        "an answer in a state the lane does not have",
+        {
+          ok: true,
+          hostId: "host-1",
+          lane: { ...sighting, answer: { state: "pending" } },
+        },
+      ],
+      [
+        "a record mode whose cycle is not a number",
+        {
+          ok: true,
+          hostId: "host-1",
+          lane: {
+            ...sighting,
+            heardUnder: { authorityEpoch: "epoch-1", cycle: "3" },
+          },
+        },
+      ],
+      [
+        "a live answer with no identity",
+        {
+          ok: true,
+          hostId: "host-1",
+          lane: {
+            ...sighting,
+            answer: { ...sighting.answer, identity: undefined },
+          },
+        },
+      ],
+    ])("refuses a reply with %s", (_label, reply) => {
+      expect(parse(reply)).toBeNull();
+    });
   });
 
   it("takes a chat migration Try again answer in the contract's shape, and refuses one outside it", async () => {

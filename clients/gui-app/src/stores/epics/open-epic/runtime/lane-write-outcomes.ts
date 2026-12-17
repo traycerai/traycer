@@ -53,7 +53,9 @@
  * refused admission where an earlier move from this device of a link's
  * artifact puts it elsewhere: any still pending, since its request names only
  * the id, or the latest committed one still judged that no answer has shown
- * or passed, made on the artifact the link names or on none known. Main
+ * or passed. A committed one made on another artifact than the link names
+ * counts unless main's sighting at the reply showed its own artifact: a
+ * replacement seen while its request was out may be what it moved. Main
  * checks once more as the request goes out. What was heard of an artifact is
  * forgotten when a write naming it is admitted, since nothing was heard of it
  * while no write named it, and until main's answer arrives nothing decides.
@@ -70,9 +72,11 @@ import type {
   LaneDispatchMark,
   LanePinEvidence,
   LanePinObservation,
+  LaneReplySighting,
 } from "@traycer-clients/shared/replica-runtime/worker/bridge-protocol";
 import {
   sameLaneIdentity,
+  sightingShowsOwnArtifact,
   UNCONFIRMED_WRITE_EXPIRY,
   type EpicWriteCommandIntent,
   type LaneChainLink,
@@ -124,6 +128,14 @@ export interface LaneWriteOutcomes {
   admit(command: CommandRecord<EpicWriteCommandIntent>): boolean;
   /** The command's current attempt went to main. */
   sent(command: CommandRecord<EpicWriteCommandIntent>): void;
+  /**
+   * The host applied the command's current attempt, and main's pin showed
+   * `sighting` then: taken before the queue commits it.
+   */
+  applied(
+    command: CommandRecord<EpicWriteCommandIntent>,
+    sighting: LaneReplySighting | null,
+  ): void;
   /** The record mode may have changed: the one left is noted at once. */
   followRecordMode(): void;
   dispose(): void;
@@ -289,6 +301,11 @@ export function createLaneWriteOutcomes(
    * becomes of that later write.
    */
   const passed = new Set<string>();
+  /**
+   * The attempt of each write whose reply main's sighting showed on the
+   * artifact it was made on, as main judged that same sighting.
+   */
+  const ownAtReply = new Map<string, number>();
   const chainTimers = new Map<string, RuntimeTimer>();
   let followScheduled: RuntimeTimer | null = null;
   let disposed = false;
@@ -516,10 +533,11 @@ export function createLaneWriteOutcomes(
   /**
    * Whether an earlier move from this device on the same authority, still
    * judged, puts `link`'s artifact under another parent: the latest committed
-   * one made on that artifact, or on none known, whose attempt no answer has
-   * shown or passed and whose chain is not past its bound, or any still
-   * pending, whichever artifact holds the id when its request lands. A
-   * pending move cannot undo a committed one until it commits too.
+   * one whose attempt no answer has shown or passed and whose chain is not
+   * past its bound, or any still pending, whichever artifact holds the id
+   * when its request lands. A committed one made on another artifact than
+   * the link's counts unless main's sighting at its reply showed its own.
+   * A pending move cannot undo a committed one until it commits too.
    */
   function earlierMovesConflict(
     command: AdmittedCommand,
@@ -542,7 +560,8 @@ export function createLaneWriteOutcomes(
       } else if (
         earlier.state === "committed" &&
         !finished.has(earlier.commandId) &&
-        madeOn(earlier, link.identity)
+        (madeOn(earlier, link.identity) ||
+          ownAtReply.get(earlier.commandId) !== earlier.attempts)
       ) {
         // A move the rows have shown, or passed, is no longer ahead of them.
         committed =
@@ -754,10 +773,11 @@ export function createLaneWriteOutcomes(
         expiries.delete(commandId);
       }
     }
-    for (const commandId of [...finished, ...passed]) {
+    for (const commandId of [...finished, ...passed, ...ownAtReply.keys()]) {
       if (!listed.has(commandId)) {
         finished.delete(commandId);
         passed.delete(commandId);
+        ownAtReply.delete(commandId);
       }
     }
   }
@@ -845,6 +865,17 @@ export function createLaneWriteOutcomes(
     sent(command) {
       if (isAdmitted(command)) {
         sentAttempts.set(command.commandId, command.attempts);
+      }
+    },
+    applied(command, sighting) {
+      if (!isAdmitted(command)) return;
+      if (
+        sighting?.attempt === command.attempts &&
+        sightingShowsOwnArtifact(sighting, command.intent.lane)
+      ) {
+        ownAtReply.set(command.commandId, command.attempts);
+      } else {
+        ownAtReply.delete(command.commandId);
       }
     },
     followRecordMode() {

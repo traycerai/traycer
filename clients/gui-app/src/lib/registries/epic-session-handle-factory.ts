@@ -405,7 +405,10 @@ export function createEpicSessionHandle(
           commandId,
           narrowed,
         );
-        return { ok: true, ...sent };
+        const lane = created.store
+          .getState()
+          .laneWriteApplied(commandId, attempt);
+        return { ok: true, ...sent, lane };
       } catch (cause: unknown) {
         return {
           ok: false,

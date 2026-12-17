@@ -199,9 +199,10 @@ import type { ChatRecordDelta } from "../../host-transport/chat-records-stream-c
  * Main chooses by wire major and reports each state declaration to the worker.
  *
  * Version 30 adds `observe-lane-pins`, the index lane's pin answers for this
- * device's lane writes and main's dispatch marks, and the attempt on
- * `main/write-command`. An older worker throws on the unknown command, which
- * is fatal for the runtime.
+ * device's lane writes and main's dispatch marks, the attempt on
+ * `main/write-command`, and on its reply what main's pin showed of a lane
+ * write's artifact. An older worker throws on the unknown command, which is
+ * fatal for the runtime.
  */
 export const RUNTIME_BRIDGE_PROTOCOL_VERSION = 30;
 
@@ -674,6 +675,21 @@ export interface LanePinObservation {
     | { readonly state: "unknownId" }
     /** No current answer: waiting, or its coverage was lost. */
     | { readonly state: "unanswered" };
+}
+
+/**
+ * What main's pin showed of a lane write's artifact as the host's reply to
+ * one attempt came back: what the client saw then, not which artifact the
+ * host changed, since the request names only the id. Main's own checks read
+ * this same sighting, so main and the queue judge the attempt alike.
+ */
+export interface LaneReplySighting {
+  /** The attempt the reply answers. */
+  readonly attempt: number;
+  /** The record mode current then, `null` where none was. */
+  readonly heardUnder: LanePinObservation["heardUnder"];
+  /** The artifact's row pin as main held it then. */
+  readonly answer: LanePinObservation["answer"];
 }
 
 export interface LanePinEvidence {
@@ -1776,6 +1792,8 @@ export type WriteCommandOutcome =
       readonly ok: true;
       readonly hostId: string;
       readonly deleted?: boolean;
+      /** For a lane write main marked, `null` for any other. */
+      readonly lane: LaneReplySighting | null;
     }
   | { readonly ok: false; readonly failure: CommandSendFailure };
 
@@ -1836,10 +1854,14 @@ export const MAIN_CALL_RESPONSE_PARSERS: {
   "main/write-command": (value) => {
     if (!isRecord(value)) return null;
     if (value.ok === true) {
-      return typeof value.hostId === "string"
+      const lane =
+        value.lane === null ? null : parseLaneReplySighting(value.lane);
+      return typeof value.hostId === "string" &&
+        (value.lane === null || lane !== null)
         ? {
             ok: true,
             hostId: value.hostId,
+            lane,
             ...(typeof value.deleted === "boolean"
               ? { deleted: value.deleted }
               : {}),
@@ -1881,6 +1903,65 @@ export const MAIN_CALL_RESPONSE_PARSERS: {
       : null;
   },
 };
+
+function parseLaneReplySighting(value: unknown): LaneReplySighting | null {
+  if (!isRecord(value) || typeof value.attempt !== "number") return null;
+  const heardUnder = parseRecordScope(value.heardUnder);
+  const answer = parseLanePinAnswer(value.answer);
+  return heardUnder === undefined || answer === null
+    ? null
+    : { attempt: value.attempt, heardUnder, answer };
+}
+
+/** A record mode's scope, `null` for none, `undefined` where malformed. */
+function parseRecordScope(
+  value: unknown,
+): LanePinObservation["heardUnder"] | undefined {
+  if (value === null) return null;
+  return isRecord(value) &&
+    typeof value.authorityEpoch === "string" &&
+    typeof value.cycle === "number"
+    ? { authorityEpoch: value.authorityEpoch, cycle: value.cycle }
+    : undefined;
+}
+
+function parseLanePinAnswer(
+  value: unknown,
+): LanePinObservation["answer"] | null {
+  if (!isRecord(value)) return null;
+  switch (value.state) {
+    case "deleted":
+      return { state: "deleted" };
+    case "unknownId":
+      return { state: "unknownId" };
+    case "unanswered":
+      return { state: "unanswered" };
+    case "live":
+      return parseLiveLaneAnswer(value);
+    default:
+      return null;
+  }
+}
+
+function parseLiveLaneAnswer(
+  value: Record<string, unknown>,
+): LanePinObservation["answer"] | null {
+  const { identity, title, status, parentId } = value;
+  return isRecord(identity) &&
+    typeof identity.kind === "string" &&
+    typeof identity.createdAt === "number" &&
+    typeof title === "string" &&
+    (status === null || typeof status === "number") &&
+    (parentId === null || typeof parentId === "string")
+    ? {
+        state: "live",
+        identity: { kind: identity.kind, createdAt: identity.createdAt },
+        title,
+        status,
+        parentId,
+      }
+    : null;
+}
 
 /**
  * Narrows the classifier's verdict without asserting.

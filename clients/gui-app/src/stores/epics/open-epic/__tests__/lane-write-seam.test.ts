@@ -10,6 +10,7 @@
 import "@vitest/web-worker";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
+  ROOT_LEVEL,
   entryOf,
   markerOf,
 } from "@traycer-clients/shared/epic-lanes/__testing__/epic-index-fixtures";
@@ -313,5 +314,36 @@ describe("an echo main sends again at a record-mode handoff", () => {
     expect(seam.commandOf(status).state).toBe("pending");
     expect(seam.commandOf(renamed).state).toBe("committed");
     expect(seam.refused).toEqual([]);
+  });
+});
+
+describe("a replacement that overlaps the host applying a move", () => {
+  const MOVE_B_UNDER_A: EpicWriteCommandIntent = {
+    kind: "reparent-artifact",
+    artifactId: "b",
+    parentId: "a",
+  };
+
+  /** `a`→`p` is out; the pin of `a` goes pending and the root lists another `a`. */
+  async function replacedAround(
+    replaceBefore: boolean,
+  ): Promise<string | null> {
+    const seam = await open();
+    seam.records.session.holdLevel(ROOT_LEVEL).setWindow({ start: 0, end: 10 });
+    seam.records.settle();
+    const move = await enqueue(seam, MOVE_A_UNDER_P);
+    await sentCount(seam, 1);
+    const replacement = [entryOf("a", { createdAt: 2 })];
+    if (replaceBefore) seam.records.reopenHoldingPins(replacement);
+    seam.requests.at(0)?.answer(COMMITTED_AT_SEAM);
+    await reached(seam, move, { state: "committed" });
+    if (!replaceBefore) seam.records.reopenHoldingPins(replacement);
+    await seam.worker.settle();
+    return seam.handle.store.getState().enqueueWriteCommand(MOVE_B_UNDER_A);
+  }
+
+  it("refuses a move through the replacement when the pin was pending as the host applied the first, and admits it when the pin went pending after the reply", async () => {
+    expect(await replacedAround(true)).toBeNull();
+    expect(await replacedAround(false)).not.toBeNull();
   });
 });

@@ -286,8 +286,9 @@ function openStoreOver(
         };
       }
       const sent = await options.writeCommand(commandId, narrowed);
-      if ("hostId" in sent) return { ok: true, ...sent };
-      return { ok: false, failure: sent };
+      if (!("hostId" in sent)) return { ok: false, failure: sent };
+      const lane = handle.store.getState().laneWriteApplied(commandId, attempt);
+      return { ok: true, ...sent, lane };
     },
     // UNREACHABLE in this harness, and answered rather than defaulted so it
     // stays that way. `main/lane-unary` is issued only by the factories

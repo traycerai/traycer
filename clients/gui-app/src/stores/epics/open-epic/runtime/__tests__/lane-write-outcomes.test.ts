@@ -10,6 +10,7 @@ import {
 import type {
   LaneDispatchMark,
   LanePinObservation,
+  LaneReplySighting,
 } from "@traycer-clients/shared/replica-runtime/worker/bridge-protocol";
 import {
   EpicWriteCommandTransportUnavailableError,
@@ -72,6 +73,13 @@ interface Harness {
   /** Fails the next send of the command before its request is handed out. */
   refuseBeforeDispatch(commandId: string): void;
   commit(commandId: string): Promise<void>;
+  /** Main's sighting of the pin as the host's reply to the attempt came back. */
+  applied(commandId: string, sighting: LaneReplySighting | null): void;
+  /** The host applied the attempt, main saw `sighting`, and the reply is acknowledged. */
+  commitSeeing(
+    commandId: string,
+    sighting: LaneReplySighting | null,
+  ): Promise<void>;
   loseOutcome(commandId: string): Promise<void>;
   /** The attempt fails after its request went out, and waits to be retried. */
   failAfterSend(commandId: string): Promise<void>;
@@ -249,6 +257,15 @@ function makeHarness(): Harness {
     return found;
   }
 
+  async function commitReply(commandId: string): Promise<void> {
+    gateOf(commandId).resolve({
+      kind: "committed",
+      hostId: hosts.get(commandId) ?? "none",
+      entityVersion: null,
+    });
+    await nextMacrotask();
+  }
+
   function gateOf(commandId: string): Deferred {
     const gate = gates.get(commandId);
     if (gate === undefined) throw new Error(`${commandId} is not sending`);
@@ -264,13 +281,13 @@ function makeHarness(): Harness {
     refuseBeforeDispatch: (commandId) => {
       refusals.add(commandId);
     },
-    commit: async (commandId) => {
-      gateOf(commandId).resolve({
-        kind: "committed",
-        hostId: hosts.get(commandId) ?? "none",
-        entityVersion: null,
-      });
-      await nextMacrotask();
+    commit: (commandId) => commitReply(commandId),
+    applied: (commandId, sighting) => {
+      created.applied(command(commandId), sighting);
+    },
+    commitSeeing: (commandId, sighting) => {
+      created.applied(command(commandId), sighting);
+      return commitReply(commandId);
     },
     loseOutcome: async (commandId) => {
       gateOf(commandId).reject(new UnknownOutcomeError());
@@ -2200,29 +2217,127 @@ describe("createLaneWriteOutcomes", () => {
         ],
       },
     });
+    /** The pin of x as main showed it as the reply came back: the artifact the move was made on. */
+    const OWN: LaneReplySighting["answer"] = {
+      state: "live",
+      identity: IDENTITY,
+      title: "same",
+      status: null,
+      parentId: "o",
+    };
+    const sighting = (
+      answer: LaneReplySighting["answer"],
+      heardUnder: LaneReplySighting["heardUnder"],
+      attempt: number,
+    ): LaneReplySighting => ({ attempt, heardUnder, answer });
+    const CURRENT = { authorityEpoch: EPOCH, cycle: 1 };
 
-    async function afterMove(commit: boolean) {
+    /** x→p is sent and acknowledged with main's `seen`; `null` is a reply carrying none. */
+    async function movedSeeing(seen: LaneReplySighting | null) {
       const h = makeHarness();
-      const toP = h.enqueueReparent("x", "p", baselineAt(null), ancestor("p"));
+      const toP = h.enqueueReparent("x", "p", baselineAt("o"), ancestor("p"));
       await h.settle();
-      if (commit) {
-        await h.commit(toP.commandId);
-        await h.settle();
-      }
-      return h;
+      await h.commitSeeing(toP.commandId, seen);
+      await h.settle();
+      return { h, toP };
     }
 
-    it("does not veto a path through the replacement, though it would the artifact it was made on", async () => {
-      const h = await afterMove(true);
+    it("does not veto a path through the replacement when main saw the artifact the move was made on at the reply, though it would that artifact", async () => {
+      const { h } = await movedSeeing(sighting(OWN, CURRENT, 1));
 
       expect(h.tryEnqueue(throughX(REPLACEMENT))).not.toBeNull();
       expect(h.tryEnqueue(throughX(IDENTITY))).toBeNull();
     });
 
     it("still vetoes a path through the replacement while the move is pending, since its request names only the id", async () => {
-      const h = await afterMove(false);
+      const h = makeHarness();
+      h.enqueueReparent("x", "p", baselineAt("o"), ancestor("p"));
+      await h.settle();
 
       expect(h.tryEnqueue(throughX(REPLACEMENT))).toBeNull();
+    });
+
+    it("keeps the veto until the bound when main's pin was pending at the reply, since the request may have landed on the replacement", async () => {
+      const { h } = await movedSeeing(
+        sighting({ state: "unanswered" }, CURRENT, 1),
+      );
+
+      expect(h.tryEnqueue(throughX(REPLACEMENT))).toBeNull();
+      await h.advance(SETTLE_MS + 1);
+      expect(h.tryEnqueue(throughX(REPLACEMENT))).not.toBeNull();
+    });
+
+    it.each([
+      ["a reply carrying no sighting", null],
+      ["a sighting of another attempt", sighting(OWN, CURRENT, 2)],
+      ["a sighting taken under no record mode", sighting(OWN, null, 1)],
+      [
+        "a sighting taken under another authority",
+        sighting(OWN, { authorityEpoch: "epoch-2", cycle: 1 }, 1),
+      ],
+      ["a deleted answer", sighting({ state: "deleted" }, CURRENT, 1)],
+      ["an unknown id", sighting({ state: "unknownId" }, CURRENT, 1)],
+      [
+        "another artifact's live answer",
+        sighting({ ...OWN, identity: REPLACEMENT }, CURRENT, 1),
+      ],
+    ] as const)("never exempts the move on %s", async (_label, seen) => {
+      const { h } = await movedSeeing(seen);
+
+      expect(h.tryEnqueue(throughX(REPLACEMENT))).toBeNull();
+    });
+
+    describe("a pin change between main's sighting and the reply's delivery", () => {
+      it("is judged by the sighting: a pin that went pending after it still exempts", async () => {
+        const h = makeHarness();
+        const toP = h.enqueueReparent("x", "p", baselineAt("o"), ancestor("p"));
+        await h.settle();
+        h.observe([parentedUnder("x", "o")]);
+        h.applied(toP.commandId, sighting(OWN, CURRENT, 1));
+        h.observe([answered("x", { state: "unanswered" })]);
+        await h.commit(toP.commandId);
+        await h.settle();
+
+        expect(h.tryEnqueue(throughX(REPLACEMENT))).not.toBeNull();
+      });
+
+      it("is judged by the sighting: a pin that is live again after it still vetoes", async () => {
+        const h = makeHarness();
+        const toP = h.enqueueReparent("x", "p", baselineAt("o"), ancestor("p"));
+        await h.settle();
+        h.observe([answered("x", { state: "unanswered" })]);
+        h.applied(toP.commandId, sighting({ state: "unanswered" }, CURRENT, 1));
+        h.observe([parentedUnder("x", "o")]);
+        await h.commit(toP.commandId);
+        await h.settle();
+
+        expect(h.tryEnqueue(throughX(REPLACEMENT))).toBeNull();
+      });
+
+      it("is not touched by an admission naming x in between, which forgets what the worker heard of it", async () => {
+        const h = makeHarness();
+        const toP = h.enqueueReparent("x", "p", baselineAt("o"), ancestor("p"));
+        await h.settle();
+        h.applied(toP.commandId, sighting(OWN, CURRENT, 1));
+        expect(
+          h.tryEnqueue({
+            kind: "rename-artifact",
+            artifactId: "x",
+            title: "later",
+            lane: {
+              pair: "state2Index1",
+              authorityEpoch: EPOCH,
+              baseline: baselineAt("same"),
+              identity: IDENTITY,
+              destinationChain: null,
+            },
+          }),
+        ).not.toBeNull();
+        await h.commit(toP.commandId);
+        await h.settle();
+
+        expect(h.tryEnqueue(throughX(REPLACEMENT))).not.toBeNull();
+      });
     });
   });
 

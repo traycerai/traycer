@@ -68,6 +68,7 @@ export interface LaneSeam {
 export const COMMITTED_AT_SEAM: WriteCommandOutcome = {
   ok: true,
   hostId: SEAM_HOST,
+  lane: null,
 };
 
 export async function openLaneSeam(
@@ -106,8 +107,26 @@ export async function openLaneSeam(
             failure: { kind: "rejected", resolution: refusal },
           });
         }
-        return new Promise<WriteCommandOutcome>((answer) => {
-          requests.push({ commandId, attempt, intent, answer });
+        return new Promise<WriteCommandOutcome>((resolve) => {
+          requests.push({
+            commandId,
+            attempt,
+            intent,
+            // The host applied the attempt before its reply goes back.
+            answer: (outcome) => {
+              // As the factory does, main's sighting rides the ok reply.
+              resolve(
+                outcome.ok
+                  ? {
+                      ...outcome,
+                      lane: store.store
+                        .getState()
+                        .laneWriteApplied(commandId, attempt),
+                    }
+                  : outcome,
+              );
+            },
+          });
         });
       },
     },

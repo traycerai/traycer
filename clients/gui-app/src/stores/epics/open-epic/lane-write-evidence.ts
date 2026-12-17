@@ -26,11 +26,14 @@
  *   rows: a live pin, else a current listed row, for each link. A link is not
  *   taken where an earlier move from this device on the same authority puts
  *   its artifact elsewhere, since the rows may not show that move yet: the
- *   latest committed one still holding evidence, made on the artifact the row
- *   shows or on none known, unless an answer heard after its last attempt
- *   went out has shown its parent or a later committed move's, or any not yet
- *   answered, whichever artifact holds the id when its request lands. A move
- *   not yet answered cannot undo one already committed.
+ *   latest committed one still holding evidence, unless an answer heard
+ *   after its last attempt went out has shown its parent or a later committed
+ *   move's, or any not yet answered, whichever artifact holds the id when its
+ *   request lands. A committed one made on another artifact than the row
+ *   shows counts unless main's sighting as the host's reply came back showed
+ *   its own artifact live. That sighting rides the reply, so the queue judges
+ *   the move on it too. A move not yet answered cannot undo one already
+ *   committed.
  * - **The last check.** A move goes out only while current raw rows still
  *   show every link of its path: a live pin that matches, or, while the pin
  *   has no answer, a current listed row that matches. A write whose artifact
@@ -55,10 +58,12 @@ import type {
   LaneDispatchMark,
   LanePinEvidence,
   LanePinObservation,
+  LaneReplySighting,
 } from "@traycer-clients/shared/replica-runtime/worker/bridge-protocol";
 import type { ArtifactRecordPort } from "./artifact-record";
 import {
   sameLaneIdentity,
+  sightingShowsOwnArtifact,
   type EpicWriteCommandIntent,
   type LaneChainLink,
   type LaneWriteAdmission,
@@ -177,6 +182,12 @@ interface MarkedWrite {
    * on, before the queue's answer names the write's hold too.
    */
   shown: boolean;
+  /**
+   * Main's sighting as the host's reply to this attempt came back showed the
+   * artifact the write was made on (`sightingShowsOwnArtifact`), as the
+   * queue judges the same sighting.
+   */
+  ownAtReply: boolean;
 }
 
 /** A write on its way to the queue, before the queue names it. */
@@ -215,6 +226,12 @@ interface LaneWriteEvidence {
     intent: LaneWriteIntent,
     lane: LaneWriteAdmission,
   ): boolean;
+  /**
+   * The host applied `attempt` of a lane write: what main's pin shows of its
+   * artifact now, for the reply to carry to the queue. `null` for an attempt
+   * main did not mark.
+   */
+  applied(commandId: string, attempt: number): LaneReplySighting | null;
   /** Hears the pins again and sends what the queue has not been sent. */
   flush(): void;
   dispose(): void;
@@ -251,9 +268,11 @@ export function createLaneWriteEvidence(
   /**
    * Whether an earlier move from this device on the current authority puts
    * `row`'s artifact under another parent than the row shows: the latest
-   * committed one still holding evidence that the rows have not shown, made
-   * on that artifact or on none known, or any not yet answered, stamped or
-   * still on its way to the queue, since its request names only the id.
+   * committed one still holding evidence that the rows have not shown, or any
+   * not yet answered, stamped or still on its way to the queue, since its
+   * request names only the id. A committed one made on another artifact than
+   * the row's counts unless its own artifact was the answer last sent as its
+   * host applied it.
    */
   function earlierMovesConflict(row: EpicIndexArtifact): boolean {
     const { parentId } = row;
@@ -272,7 +291,8 @@ export function createLaneWriteEvidence(
       if (commandsById.get(commandId)?.state === "committed") {
         if (
           hold.identity !== null &&
-          !sameLaneIdentity(hold.identity, identity)
+          !sameLaneIdentity(hold.identity, identity) &&
+          marks.get(commandId)?.ownAtReply === true
         ) {
           continue;
         }
@@ -666,9 +686,24 @@ export function createLaneWriteEvidence(
         intent,
         lane,
         shown: false,
+        ownAtReply: false,
       });
       send();
       return true;
+    },
+    applied(commandId, attempt) {
+      const marked = marks.get(commandId);
+      if (disposed || marked?.mark.attempt !== attempt) return null;
+      const sighting: LaneReplySighting = {
+        attempt,
+        heardUnder: sources.scope(),
+        answer:
+          records.authorityEpoch() === marked.lane.authorityEpoch
+            ? answerOf(marked.intent.artifactId)
+            : { state: "unanswered" },
+      };
+      marked.ownAtReply = sightingShowsOwnArtifact(sighting, marked.lane);
+      return sighting;
     },
     flush,
     dispose() {

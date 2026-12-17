@@ -176,6 +176,7 @@ export async function openRecordsWorker(options: {
         Promise.resolve({
           ok: true,
           hostId: options.hostId ?? "worker-records-host",
+          lane: null,
         }),
       projection: null,
     },

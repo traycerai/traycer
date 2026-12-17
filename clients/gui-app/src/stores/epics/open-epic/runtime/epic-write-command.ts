@@ -2,7 +2,10 @@ import type {
   CommandResolution,
   CommandSendFailure,
 } from "@traycer-clients/shared/replica-runtime";
-import type { LaneArtifactIdentity } from "@traycer-clients/shared/replica-runtime/worker/bridge-protocol";
+import type {
+  LaneArtifactIdentity,
+  LaneReplySighting,
+} from "@traycer-clients/shared/replica-runtime/worker/bridge-protocol";
 
 /**
  * First re-drive delay for a host that refused a write because its idempotency
@@ -108,6 +111,25 @@ export interface LaneWriteAdmission {
    * unless current rows still show every link.
    */
   readonly destinationChain: readonly LaneChainLink[] | null;
+}
+
+/**
+ * Whether main's pin showed the write's own artifact live, under the
+ * write's authority and a current record mode, as the host's reply came back.
+ * Only then does a replacement seen later read as coming after the request
+ * landed; a missing or mismatched sighting never does.
+ */
+export function sightingShowsOwnArtifact(
+  sighting: LaneReplySighting,
+  lane: LaneWriteAdmission,
+): boolean {
+  const { heardUnder, answer } = sighting;
+  return (
+    lane.identity !== null &&
+    heardUnder?.authorityEpoch === lane.authorityEpoch &&
+    answer.state === "live" &&
+    sameLaneIdentity(answer.identity, lane.identity)
+  );
 }
 
 export type EpicWriteCommandIntent =
@@ -403,6 +425,11 @@ export interface EpicWriteCommandSendReceipt {
   readonly deleted?: boolean;
 }
 
+/** The host's receipt for a send, with main's sighting for a lane write. */
+export interface EpicWriteCommandSent extends EpicWriteCommandSendReceipt {
+  readonly lane: LaneReplySighting | null;
+}
+
 export interface EpicWriteCommandSender {
   currentHostId(): string | null;
   /** `attempt` is the queue's attempt this send is. */
@@ -410,7 +437,7 @@ export interface EpicWriteCommandSender {
     commandId: string,
     intent: EpicWriteCommandIntent,
     attempt: number,
-  ): Promise<EpicWriteCommandSendReceipt>;
+  ): Promise<EpicWriteCommandSent>;
 }
 
 export class EpicWriteCommandTransportUnavailableError extends Error {

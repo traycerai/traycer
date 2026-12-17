@@ -139,6 +139,7 @@ async function redeclare(rig: RecordsWorker): Promise<void> {
 const COMMITTED: WriteCommandOutcome = {
   ok: true,
   hostId: "worker-records-host",
+  lane: null,
 };
 
 describe("a lane write in the real runtime", () => {

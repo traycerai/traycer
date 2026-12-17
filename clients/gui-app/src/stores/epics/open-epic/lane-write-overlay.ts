@@ -39,8 +39,10 @@ import type {
 import type {
   LaneArtifactIdentity,
   LanePinEvidence,
+  LaneReplySighting,
 } from "@traycer-clients/shared/replica-runtime/worker/bridge-protocol";
 import {
+  drawnIndexArtifact,
   NO_INDEX_WRITES,
   type IndexWrites,
 } from "@/stores/epics/artifact-index/index-write-overlay";
@@ -75,6 +77,12 @@ import {
 const LANDED_LANE_WRITE_TTL_MS = 30_000;
 
 type LaneMutation = PendingRename | PendingArtifactStatus | PendingReparent;
+
+/** One artifact's drawn moves, in stamp order. */
+interface ArtifactMoves {
+  readonly identity: LaneArtifactIdentity;
+  readonly mutations: PendingReparent[];
+}
 
 interface LaneWrite {
   readonly intent: LaneWriteIntent;
@@ -125,6 +133,8 @@ export interface LaneWriteOverlay {
     intent: LaneWriteIntent,
     lane: LaneWriteAdmission,
   ): boolean;
+  /** See `LaneWriteEvidence.applied`. */
+  applied(commandId: string, attempt: number): LaneReplySighting | null;
   /** What readers draw; the same reference while nothing drawn changes. */
   writes(): IndexWrites;
   /** The record mode moved: evidence is sent again under the new one. */
@@ -216,6 +226,30 @@ function laneMutation(
           }
         : null;
   }
+}
+
+/**
+ * What `value`, as a row shows it, is to the writes of one chain: a peer's
+ * (off every anchor, and no unanswered write's own target, since the host can
+ * apply a write before its answer arrives), their echo, or neither.
+ */
+function judgeValue(
+  mutations: readonly LaneMutation[],
+  kind: LaneMutation["kind"],
+  nodeId: string,
+  value: PendingMetadataValue,
+): "peer" | "echo" | null {
+  const resolved = resolvePendingField(
+    new Map(mutations.map((mutation) => [mutation.requestId, mutation])),
+    kind,
+    nodeId,
+    value,
+  );
+  if (resolved.deadReason === "echo") return "echo";
+  const ownUnanswered = mutations.some(
+    (mutation) => !mutation.landed && mutationTarget(mutation) === value,
+  );
+  return resolved.deadReason === "superseded" && !ownUnanswered ? "peer" : null;
 }
 
 function chainKeyOf(intent: LaneWriteIntent): string {
@@ -384,73 +418,36 @@ export function createLaneWriteOverlay(
       write.mutation === null ? [] : [write.mutation],
     );
     if (mutations.length === 0) return replaced;
-    const resolved = resolvePendingField(
-      new Map(mutations.map((mutation) => [mutation.requestId, mutation])),
-      kind,
-      artifactId,
-      value,
-    );
-    // The host can apply a write before its answer arrives.
-    const ownUnanswered = mutations.some(
-      (mutation) => !mutation.landed && mutationTarget(mutation) === value,
-    );
+    const verdict = judgeValue(mutations, kind, artifactId, value);
     const settledEcho = echoed.get(key);
     const answered = mutations.every((mutation) => mutation.landed);
     if (
-      (resolved.deadReason === "superseded" && !ownUnanswered) ||
+      verdict === "peer" ||
       (answered && settledEcho !== undefined && settledEcho !== value)
     ) {
       dropChain(key);
       return true;
     }
-    if (resolved.deadReason === "echo") echoed.set(key, value);
+    if (verdict === "echo") echoed.set(key, value);
     return replaced;
   }
 
   /**
-   * The field as drawn now on `from`, the raw row the write begins on: the
-   * last write of the chain made on that row's artifact, else the row.
+   * The field as readers draw it on `from`, the raw row the write begins on,
+   * with the writes published to them.
    */
   function drawnValue(
     intent: LaneWriteIntent,
     from: EpicIndexArtifact | null,
   ): PendingMetadataValue | undefined {
-    const identity = from === null ? null : identityOf(from);
-    const last = chainOf(chainKeyOf(intent))
-      .flatMap(([, write]) =>
-        write.mutation === null ||
-        (identity !== null &&
-          write.identity !== null &&
-          !sameLaneIdentity(write.identity, identity))
-          ? []
-          : [write.mutation],
-      )
-      .at(-1);
-    if (last !== undefined) return mutationTarget(last);
-    return from === null ? undefined : fieldOf(mutationKindOf(intent), from);
+    return from === null
+      ? undefined
+      : fieldOf(mutationKindOf(intent), drawnIndexArtifact(from, published));
   }
 
-  /**
-   * How far each parent's `childCount` moves for the moves no source shows
-   * yet, answered or not, of each artifact the id still holds: from the
-   * parent the pin shows, or its first move's baseline while the pin is
-   * silent, to its last move's target, until the pin or a current level shows
-   * that artifact there. Once the pin, or while it is silent a current level,
-   * shows another artifact under the id, the moves made on the one it
-   * replaced count nowhere.
-   */
-  function childDeltas(): Map<string, number> {
-    const deltas = new Map<string, number>();
-    const add = (id: string | null, by: number): void => {
-      if (id !== null) deltas.set(id, (deltas.get(id) ?? 0) + by);
-    };
-    const moves = new Map<
-      string,
-      {
-        readonly identity: LaneArtifactIdentity;
-        readonly mutations: PendingReparent[];
-      }
-    >();
+  /** The drawn moves of each artifact, apart from another's under its id. */
+  function drawnMoves(): readonly ArtifactMoves[] {
+    const moves = new Map<string, ArtifactMoves>();
     for (const { intent, identity, mutation } of held.values()) {
       if (mutation?.kind !== "reparent" || identity === null) continue;
       const key = JSON.stringify([
@@ -462,17 +459,37 @@ export function createLaneWriteOverlay(
       group.mutations.push(mutation);
       moves.set(key, group);
     }
-    for (const { identity, mutations } of moves.values()) {
+    return [...moves.values()];
+  }
+
+  /**
+   * How far each parent's `childCount` moves for the moves no source shows
+   * yet, answered or not, of each artifact the id still holds: from the
+   * parent its row shows (the pin's, else while the pin is silent a current
+   * level's, else its first move's baseline) to its last move's target, until
+   * the pin or a current level shows that artifact there. Once that row shows
+   * another artifact under the id, the moves made on the one it replaced
+   * count nowhere, and once it shows a peer's parent, as readers then draw
+   * it, neither do its own.
+   */
+  function childDeltas(): Map<string, number> {
+    const deltas = new Map<string, number>();
+    const add = (id: string | null, by: number): void => {
+      if (id !== null) deltas.set(id, (deltas.get(id) ?? 0) + by);
+    };
+    for (const { identity, mutations } of drawnMoves()) {
       const first = mutations.at(0);
       const last = mutations.at(-1);
       if (first === undefined || last === undefined) continue;
-      const pinned = records.pinnedRow(first.nodeId);
-      const holder = pinned?.artifact ?? records.listedArtifact(first.nodeId);
+      const holder =
+        records.pinnedRow(first.nodeId)?.artifact ??
+        records.listedArtifact(first.nodeId);
       if (holder !== null && !sameLaneIdentity(identityOf(holder), identity)) {
         continue;
       }
-      const shown = pinned === null ? first.baseline : pinned.artifact.parentId;
+      const shown = holder === null ? first.baseline : holder.parentId;
       if (
+        judgeValue(mutations, "reparent", first.nodeId, shown) === "peer" ||
         shown === last.parentId ||
         records.listedUnder(first.nodeId, last.parentId, identity)
       ) {
@@ -627,6 +644,7 @@ export function createLaneWriteOverlay(
     },
     dispatch: (commandId, attempt, intent, lane) =>
       evidence.dispatch(commandId, attempt, intent, lane),
+    applied: (commandId, attempt) => evidence.applied(commandId, attempt),
     writes: () => published,
     recordModeChanged: () => evidence.flush(),
     dispose() {

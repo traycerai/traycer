@@ -1118,6 +1118,8 @@ export function createEpicReplicaRuntime(
         command.intent,
         command.attempts,
       );
+      // Before the queue publishes the commit this returns.
+      laneOutcomes.applied(command, result.lane);
       finishDeleteSend(command, result.deleted === true);
       const predecessor = predecessorSends.get(command.commandId);
       if (predecessor !== undefined && predecessor !== null) {
