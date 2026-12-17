@@ -231,6 +231,44 @@ describe("Add skill dialog", () => {
     ).toBe(true);
   });
 
+  it("keeps Add disabled and shows no Already here until the environment's skill list is read, then enables Add for a free name", async () => {
+    const shell = new SkillStoreShell();
+    const releaseList = shell.hold("list");
+    mountSkillsPage(shell, "team", "admin");
+    const user = userEvent.setup();
+
+    const dialog = await openAddDialog(user);
+    dropFiles(dialog, [
+      makeFile(
+        "SKILL.md",
+        encoder.encode(skillMarkdown("deploy-notes", "Checklist.")),
+      ),
+    ]);
+    await within(dialog).findByText("deploy-notes");
+
+    expect(
+      within(dialog)
+        .getByRole("button", { name: "Add" })
+        .hasAttribute("disabled"),
+    ).toBe(true);
+    expect(
+      within(dialog).queryByText("Already here. Rename it in the file."),
+    ).toBeNull();
+
+    releaseList();
+
+    await waitFor(() => {
+      expect(
+        within(dialog)
+          .getByRole("button", { name: "Add" })
+          .hasAttribute("disabled"),
+      ).toBe(false);
+    });
+    expect(
+      within(dialog).queryByText("Already here. Rename it in the file."),
+    ).toBeNull();
+  });
+
   it("creates the skill on live, says Added, closes, marks the new skill id for its tint, and does not flash Already here while pending", async () => {
     const shell = new SkillStoreShell();
     const md = skillMarkdown("deploy-notes", "Checklist before shipping.");
