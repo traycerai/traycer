@@ -12,8 +12,14 @@ import {
   setDraftLocalFlushListener,
 } from "@/lib/drafts/draft-local-edits";
 import { draftRuntimeRegistry } from "@/stores/home/draft-runtime-registry";
-import { useLandingDraftStore } from "@/stores/home/landing-draft-store";
-import { savedLandingDraftIds } from "./shared-landing-entry.fixture";
+import {
+  LANDING_DRAFT_PERSIST_KEY,
+  useLandingDraftStore,
+} from "@/stores/home/landing-draft-store";
+import {
+  moveOwnerEntryToSharedEntry,
+  savedLandingDraftIds,
+} from "./shared-landing-entry.fixture";
 
 const OWNER_A = "quota-owner-a";
 const OWNER_B = "quota-owner-b";
@@ -179,4 +185,71 @@ it("keeps A's edits across a rapid synchronous A -> B -> A -> C -> A switch", as
   } finally {
     unhandled.stop();
   }
+});
+
+function seedSharedDraft(id: string, text: string): void {
+  const seeder = `quota-seed-${id}`;
+  bindOwner(seeder);
+  const store = useLandingDraftStore.getState();
+  store.createDraftWithId(id, null);
+  store.setDraftContent(id, typed(text), null);
+  moveOwnerEntryToSharedEntry(seeder, LANDING_DRAFT_PERSIST_KEY);
+  bindOwner(null);
+}
+
+function failAllStorageWrites(): void {
+  vi.spyOn(Storage.prototype, "setItem").mockImplementation(() => {
+    throw new DOMException("storage is full", "QuotaExceededError");
+  });
+}
+
+it("keeps a pre-update shared draft across a quota-full sign-in and zero-edit switch", () => {
+  const ownerA = "quota-adopt-zero-a";
+  const ownerB = "quota-adopt-zero-b";
+  seedSharedDraft("draft-old-zero", "pre-update draft");
+
+  failAllStorageWrites();
+  bindOwner(ownerA);
+  expect(window.localStorage.getItem(LANDING_DRAFT_PERSIST_KEY)).not.toBeNull();
+
+  bindOwner(ownerB);
+  expect(useLandingDraftStore.getState().drafts).toEqual([]);
+
+  vi.restoreAllMocks();
+  bindOwner(ownerA);
+
+  expect(draftContent("draft-old-zero")).toEqual(typed("pre-update draft"));
+  expect(savedLandingDraftIds(landingDraftKey(ownerA))).toEqual([
+    "draft-old-zero",
+  ]);
+  expect(window.localStorage.getItem(LANDING_DRAFT_PERSIST_KEY)).toBeNull();
+});
+
+it("keeps both a pre-update shared draft and an edit typed while full across switch and recovery", () => {
+  const ownerA = "quota-adopt-edit-a";
+  const ownerB = "quota-adopt-edit-b";
+  seedSharedDraft("draft-old-edit", "pre-update draft");
+
+  failAllStorageWrites();
+  bindOwner(ownerA);
+  const store = useLandingDraftStore.getState();
+  expect(() => store.createDraftWithId("draft-new-edit", null)).toThrow();
+  expect(() =>
+    store.setDraftContent("draft-new-edit", typed("typed while full"), null),
+  ).toThrow();
+  expect(window.localStorage.getItem(LANDING_DRAFT_PERSIST_KEY)).not.toBeNull();
+
+  bindOwner(ownerB);
+  expect(useLandingDraftStore.getState().drafts).toEqual([]);
+
+  vi.restoreAllMocks();
+  bindOwner(ownerA);
+
+  expect(draftContent("draft-old-edit")).toEqual(typed("pre-update draft"));
+  expect(draftContent("draft-new-edit")).toEqual(typed("typed while full"));
+  expect(savedLandingDraftIds(landingDraftKey(ownerA)).sort()).toEqual([
+    "draft-new-edit",
+    "draft-old-edit",
+  ]);
+  expect(window.localStorage.getItem(LANDING_DRAFT_PERSIST_KEY)).toBeNull();
 });

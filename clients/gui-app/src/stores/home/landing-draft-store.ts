@@ -903,6 +903,17 @@ function rowAccount(row: unknown): unknown {
   return intro ?? returned ?? null;
 }
 
+function writeDraftEntry(name: string, value: string): void {
+  const { shared, deviceOnly } = splitDeviceOnlyDrafts(value);
+  if (deviceOnly !== null) {
+    window.localStorage.setItem(deviceOnlyDraftsKey(name), deviceOnly);
+    window.localStorage.setItem(name, shared);
+    return;
+  }
+  window.localStorage.setItem(name, shared);
+  window.localStorage.removeItem(deviceOnlyDraftsKey(name));
+}
+
 // Every account shared one entry before entries were per account. Its rows
 // with this account's mark or none land here by id before they leave it, so a
 // pass repeated or cut short between the writes makes no second copy.
@@ -926,7 +937,7 @@ function adoptSharedLandingDrafts(name: string): void {
   const view = withSharedView(own, sharedEntry, new Set(taken.map(rowId)));
   const merged = joinDeviceOnlyDrafts(view.value, JSON.stringify(fresh));
   if ((fresh.length > 0 || view.carried) && merged !== null)
-    landingDraftStorage.setItem(name, merged);
+    writeDraftEntry(name, merged);
   const takenRows = new Set(taken);
   const left = rows.filter((row) => !takenRows.has(row));
   const rest = joinDeviceOnlyDrafts(null, JSON.stringify(left));
@@ -961,15 +972,8 @@ const landingDraftStorage: StateStorage = {
   // landing deletes the row next.
   setItem: (name, value) => {
     if (!ownsBrowserBucket(name)) return;
-    const { shared, deviceOnly } = splitDeviceOnlyDrafts(value);
     try {
-      if (deviceOnly !== null) {
-        window.localStorage.setItem(deviceOnlyDraftsKey(name), deviceOnly);
-        window.localStorage.setItem(name, shared);
-      } else {
-        window.localStorage.setItem(name, shared);
-        window.localStorage.removeItem(deviceOnlyDraftsKey(name));
-      }
+      writeDraftEntry(name, value);
       if (failedWriteOwner === browserOwner) failedWriteOwner = null;
     } catch (error) {
       failedWriteOwner = browserOwner;
@@ -3558,21 +3562,36 @@ useAuthStore.subscribe((auth) => {
   resetLandingDraftsForAccountChange();
   browserOwner = next;
   useLandingDraftStore.persist.setOptions({ name: landingDraftKey(next) });
-  if (next !== null) {
-    void useLandingDraftStore.persist.rehydrate();
-    const kept = unsavedByAccount.get(next);
-    if (kept !== undefined && browserOwner === next) {
-      unsavedByAccount.delete(next);
-      try {
-        useLandingDraftStore.setState(kept);
-      } catch (error) {
-        appLogger.warn("[landing-draft] kept edits could not be saved", {
-          error: describeLogError(error),
-        });
-      }
-    }
-  }
+  if (next !== null) restoreAccountBucket(next);
 });
+
+function hasSharedLandingEntry(): boolean {
+  return (
+    window.localStorage.getItem(LANDING_DRAFT_PERSIST_KEY) !== null ||
+    window.localStorage.getItem(
+      deviceOnlyDraftsKey(LANDING_DRAFT_PERSIST_KEY),
+    ) !== null
+  );
+}
+
+function restoreAccountBucket(next: string): void {
+  const kept = unsavedByAccount.get(next);
+  if (kept === undefined) {
+    void useLandingDraftStore.persist.rehydrate();
+    return;
+  }
+  unsavedByAccount.delete(next);
+  try {
+    useLandingDraftStore.setState(kept);
+  } catch (error) {
+    appLogger.warn("[landing-draft] kept edits could not be saved", {
+      error: describeLogError(error),
+    });
+    return;
+  }
+  if (browserOwner === next && hasSharedLandingEntry())
+    void useLandingDraftStore.persist.rehydrate();
+}
 
 // A full storage cannot save an account's last edits at a switch. They stay
 // in this tab under that account, out of the store, until it signs in again.
