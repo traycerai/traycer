@@ -123,12 +123,17 @@ function resolveActiveHarnessContext(
       return { ...EMPTY_ACTIVE_HARNESS_CONTEXT, chatId: artifactRef.id };
     }
     const chat = state.chats.byId[artifactRef.id];
+    const harnessId = chat.listedHarnessId ?? null;
     if (chat.settings === null) {
-      return { ...EMPTY_ACTIVE_HARNESS_CONTEXT, chatId: artifactRef.id };
+      return {
+        ...EMPTY_ACTIVE_HARNESS_CONTEXT,
+        chatId: artifactRef.id,
+        harnessId,
+      };
     }
     return {
       chatId: artifactRef.id,
-      harnessId: chat.settings.harnessId,
+      harnessId,
       model: chat.settings.model,
       profileId: chat.settings.profileId,
     };

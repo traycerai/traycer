@@ -18,7 +18,10 @@
  */
 import type { EpicArtifactKind } from "@traycer/protocol/common/registry";
 import type { ChatAppearance } from "@traycer/protocol/host/epic/chat-appearance";
-import type { ChatRunSettings } from "@traycer/protocol/persistence/epic/schemas";
+import type {
+  ChatRunSettings,
+  GuiHarnessId,
+} from "@traycer/protocol/persistence/epic/schemas";
 import type { CommentThreadWire } from "@traycer/protocol/host/epic/unary-schemas";
 import type {
   ChatKind,
@@ -167,6 +170,17 @@ export interface ChatProjection {
   readonly docResident: boolean | null;
   /** Persisted run settings (harness/model/permission). `null` until set. */
   readonly settings: ChatRunSettings | null;
+  /**
+   * The harness the chat's host lists it on: the record row's
+   * `runSettingsSummary`, or a document entry's settings harness. Not
+   * `settings.harnessId`, which only a document entry carries.
+   *
+   * As fresh as the row that carried it. A foreign row repeats what the
+   * owning host last published, so it stays stale while that host is offline;
+   * a document entry is frozen. Absent when the row names no harness or one
+   * this build does not know, and on a pending creation.
+   */
+  readonly listedHarnessId?: GuiHarnessId | undefined;
   /**
    * Host-backed archive flag (`epic.setChatArchived`). `null` = active. The
    * sidebar applies the selected archive visibility to this timestamp. Records

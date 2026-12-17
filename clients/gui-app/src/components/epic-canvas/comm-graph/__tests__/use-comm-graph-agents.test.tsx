@@ -38,11 +38,13 @@ vi.mock("@/hooks/host/use-host-client-for-host-id", () => ({
 
 import { cleanup, renderHook, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { QueryClientProvider } from "@tanstack/react-query";
 import type { ReactNode } from "react";
 import * as Y from "yjs";
 import { useCommGraphAgents } from "@/components/epic-canvas/comm-graph/use-comm-graph-agents";
 import { TestEpicSessionWrapper } from "@/components/epic-canvas/__tests__/test-epic-session";
 import { createEpicSessionTestHarness } from "@/components/epic-canvas/__tests__/test-epic-session-harness";
+import { createAppQueryClient } from "@/lib/query-client";
 
 const EPIC_ID = "epic-comm-graph-agents";
 const SETTLED_CHAT_ID = "chat-settled";
@@ -91,13 +93,18 @@ function seedDoc(doc: Y.Doc): void {
 
 function wrapper(props: { readonly children: ReactNode }) {
   return (
-    <TestEpicSessionWrapper epicId={EPIC_ID}>
-      {props.children}
-    </TestEpicSessionWrapper>
+    <QueryClientProvider client={queryClient}>
+      <TestEpicSessionWrapper epicId={EPIC_ID}>
+        {props.children}
+      </TestEpicSessionWrapper>
+    </QueryClientProvider>
   );
 }
 
+let queryClient = createAppQueryClient();
+
 beforeEach(() => {
+  queryClient = createAppQueryClient();
   harness.install(seedDoc, "owner");
 });
 

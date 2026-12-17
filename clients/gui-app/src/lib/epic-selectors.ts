@@ -2954,15 +2954,15 @@ export function useEpicNodeUpdatedAt(nodeId: string): number {
 }
 
 /**
- * A GUI chat row's persisted harness id, selected as a primitive so unrelated
- * chat projection churn cannot re-render the sidebar icon. New chats normally
- * persist settings at creation; legacy or optimistic records can still have
- * no settings, in which case the caller keeps the generic chat glyph.
+ * The harness a chat's host lists it on, selected as a primitive so unrelated
+ * chat projection churn cannot re-render the icon. `null` for a chat with no
+ * settings yet, a harness this build does not know, and a creation whose
+ * record has not arrived; the caller then keeps its generic glyph.
  */
 export function useEpicChatHarnessId(nodeId: string): GuiHarnessId | null {
   return useEpicStore((s) => {
     if (!Object.hasOwn(s.chats.byId, nodeId)) return null;
-    return s.chats.byId[nodeId].settings?.harnessId ?? null;
+    return s.chats.byId[nodeId].listedHarnessId ?? null;
   });
 }
 

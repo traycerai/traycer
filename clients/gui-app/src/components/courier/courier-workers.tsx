@@ -183,7 +183,7 @@ function workerRowsSelector(
     });
     const harnessIds = new Map<string, string>();
     for (const chat of chats) {
-      const harnessId = byId[chat.id].settings?.harnessId;
+      const harnessId = byId[chat.id].listedHarnessId;
       if (harnessId !== undefined) harnessIds.set(chat.id, harnessId);
     }
     const next: WorkerRows =

@@ -1,15 +1,27 @@
-import { useMemo } from "react";
-import type { QueryClient, UseQueryResult } from "@tanstack/react-query";
+import { useCallback, useMemo } from "react";
+import {
+  queryOptions,
+  useQueries,
+  type QueryClient,
+  type UseQueryResult,
+} from "@tanstack/react-query";
 import type { HostClient } from "@traycer-clients/shared/host-client/host-client";
 import type {
   HostRpcError,
   ResponseOfMethod,
 } from "@traycer-clients/shared/host-transport/host-messenger";
 import { GET_CHAT_RUN_SETTINGS_BATCH_MAX_IDS } from "@traycer/protocol/host/epic/chat-records";
-import type { HostRpcRegistry } from "@/lib/host";
-import { useHostQuery } from "@/hooks/host/use-host-query";
+import { useHostBinding, type HostRpcRegistry } from "@/lib/host";
+import { resolveNamedHostClient } from "@/lib/host/binding-host-client";
+import { stampHostRpcMethod } from "@/lib/host-rpc-policy/host-method-policy-table";
+import { withHostQueryErrorBoundary } from "@/lib/query/host-query-error-boundary";
+import {
+  hostClientUnavailableError,
+  useHostQuery,
+} from "@/hooks/host/use-host-query";
 import { useHostQueries } from "@/hooks/host/use-host-queries";
 import { useHostMethodSupport } from "@/hooks/host/use-host-supports-method";
+import { useHostNegotiatedMethodVersions } from "@/hooks/host/use-host-negotiated-method-version";
 import { useCloudChatViewerId } from "@/hooks/chats/use-cloud-chat-queries";
 import { hostQueryKeys } from "@/lib/query-keys";
 import { useRequesterHostId } from "@/hooks/host/use-requester-host-id";
@@ -204,6 +216,126 @@ export function useChatRunSettingsBatch(args: {
       isError: result.isError,
     }));
   }, [args.chatIds, batchResults, singleResults, useBatch]);
+}
+
+/** One host's chats, for {@link useChatRunSettingsBatchByHost}. */
+export interface HostChatIds {
+  readonly hostId: string;
+  readonly chatIds: ReadonlyArray<string>;
+}
+
+/** Answered tuples by host id, then chat id. */
+export type ChatRunSettingsByHost = ReadonlyMap<
+  string,
+  ReadonlyMap<string, GetChatRunSettingsResponse["settings"]>
+>;
+
+/**
+ * Persisted run-settings tuples for chats on several hosts, each asked of the
+ * chat's own host with `epic.getChatRunSettingsBatch`: one request per
+ * {@link GET_CHAT_RUN_SETTINGS_BATCH_MAX_IDS} ids, so a host holding more
+ * chats than that is asked in several chunks and every chat is asked.
+ *
+ * A chat has an entry once its chunk has answered. It has none while the
+ * chunk is in flight or failed, and none when its host has not finished a
+ * handshake or does not serve the batch: there is no fallback to one read
+ * per chat, so a host without the batch costs no burst of singles.
+ *
+ * The cache entries are the ones {@link useChatRunSettingsBatch} reads, viewer
+ * in the key, so {@link invalidateChatRunSettings} refreshes them after a
+ * settings write. The caller keeps `hosts` stable: its identity decides the
+ * request set.
+ */
+export function useChatRunSettingsBatchByHost(args: {
+  readonly epicId: string;
+  readonly hosts: ReadonlyArray<HostChatIds>;
+  readonly enabled: boolean;
+}): ChatRunSettingsByHost {
+  const { epicId, hosts, enabled } = args;
+  const viewerUserId = useCloudChatViewerId();
+  const binding = useHostBinding();
+  // Resolved per call, so a cached entry never pins a client; the host id in
+  // the key names the machine.
+  const resolveClient = useCallback(
+    (hostId: string) => resolveNamedHostClient(binding, hostId),
+    [binding],
+  );
+  const hostIds = useMemo(() => hosts.map((host) => host.hostId), [hosts]);
+  const batchVersions = useHostNegotiatedMethodVersions(
+    hostIds,
+    "epic.getChatRunSettingsBatch",
+  );
+  const requests = useMemo(
+    () =>
+      hosts.flatMap((host) => {
+        const version = batchVersions.get(host.hostId) ?? null;
+        if (version === null || version === false) return [];
+        return chunkChatIds(
+          host.chatIds,
+          GET_CHAT_RUN_SETTINGS_BATCH_MAX_IDS,
+        ).map((chatIds) => ({
+          hostId: host.hostId,
+          params: { epicId, chatIds: [...chatIds] },
+        }));
+      }),
+    [batchVersions, epicId, hosts],
+  );
+  const combine = useCallback(
+    (
+      results: ReadonlyArray<
+        UseQueryResult<GetChatRunSettingsBatchResponse, HostRpcError>
+      >,
+    ): ChatRunSettingsByHost => {
+      const byHost = new Map<
+        string,
+        Map<string, GetChatRunSettingsResponse["settings"]>
+      >();
+      results.forEach((result, index) => {
+        if (result.data === undefined) return;
+        const { hostId } = requests[index];
+        const byChatId =
+          byHost.get(hostId) ??
+          new Map<string, GetChatRunSettingsResponse["settings"]>();
+        for (const entry of result.data.entries) {
+          byChatId.set(entry.chatId, entry.settings);
+        }
+        byHost.set(hostId, byChatId);
+      });
+      return byHost;
+    },
+    [requests],
+  );
+  return useQueries({
+    queries: requests.map((request) =>
+      queryOptions<GetChatRunSettingsBatchResponse, HostRpcError>({
+        queryKey: [
+          ...hostQueryKeys.method<
+            HostRpcRegistry,
+            "epic.getChatRunSettingsBatch"
+          >(request.hostId, "epic.getChatRunSettingsBatch", request.params),
+          viewerUserId,
+        ],
+        enabled: enabled && viewerUserId.length > 0,
+        ...RUN_SETTINGS_QUERY_OPTIONS,
+        meta: stampHostRpcMethod(undefined, "epic.getChatRunSettingsBatch"),
+        queryFn: ({ signal }) =>
+          withHostQueryErrorBoundary("epic.getChatRunSettingsBatch", () => {
+            const client = resolveClient(request.hostId);
+            if (client === null) {
+              return Promise.reject<GetChatRunSettingsBatchResponse>(
+                hostClientUnavailableError("epic.getChatRunSettingsBatch"),
+              );
+            }
+            return client.requestWithSignal(
+              "epic.getChatRunSettingsBatch",
+              request.params,
+              signal,
+            );
+          }),
+      }),
+    ),
+    combine,
+  });
 }
 
 type BatchSettingsByChatId = {
