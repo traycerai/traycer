@@ -466,14 +466,57 @@ describe("HostChoiceList", () => {
             row("box").querySelector("[data-host-wake]") ??
             row("box").querySelector('[data-slot="host-choice-cue"]')
           )?.textContent ?? null;
+        const word =
+          row("box").querySelector('[data-slot="host-choice-state"]')
+            ?.textContent ?? null;
         unmount();
-        return text;
+        return [text, word].filter(Boolean).join("|");
       };
       expect(cue(idle)).toBe(immediate ? "Wake" : "Stays asleep");
-      expect(cue(pressed)).toBe("Resuming");
+      // A wake row keeps its terms for the pick gesture; the word sits beside it.
+      expect(cue(pressed)).toBe(immediate ? "Wake|Resuming" : "Resuming");
       expect(pressed.consequence).toBe(consequence);
     },
   );
+
+  it("still asks for a second choice on overflowing wake terms while a Resume press is open", () => {
+    const sleeping = hostScopeOptionFixture({
+      hostId: "box",
+      name: "Sleeping box",
+      kind: "sandbox",
+      isLocalMachine: false,
+      connectable: false,
+      item: sandboxHostListItemFixture("box", "suspended", false),
+      sandbox: {
+        state: "suspended",
+        frozen: false,
+        summary: sandboxSummaryFixture({
+          id: "box",
+          hostId: "box",
+          state: "suspended",
+        }),
+        ownerKind: "user",
+        teamOwned: false,
+      },
+    });
+    const pressed = hostChoice(
+      withSandboxDisplayState(sleeping, "suspended", "resume"),
+      {
+        inTask: false,
+        disabled: false,
+        immediate: true,
+        consequence: "Wakes on selection",
+        mode: "wake",
+      },
+    );
+    const { onChoose } = renderList([pressed], null, null, null);
+    markWakeOverflow("box");
+    fireEvent.click(row("box"));
+    expect(onChoose).not.toHaveBeenCalled();
+    expect(row("box").getAttribute("data-reviewing")).toBe("true");
+    fireEvent.click(row("box"));
+    expect(onChoose).toHaveBeenCalledWith("box");
+  });
 
   it("requires a second choice for overflowing paid wake terms, resets switched review, and invalidates changed terms", () => {
     const first = choice({

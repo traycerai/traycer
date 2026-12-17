@@ -100,16 +100,18 @@ export function refreshSandboxPressLists(
   );
   if (activePresses.length === 0) return;
 
-  // A press is held until each observed list reports a result that began after
-  // the settle. A cancel, a revert, a replaced read or a pause leaves the cache
-  // on its pre-press rows, so none of them is an ending.
+  // A list that has data and an active observer holds the press until it
+  // reports any new result (a success or an error) after the settle. A cancel,
+  // a revert, a replaced read or a pause leaves the cache on its pre-press
+  // rows, so none of them is an ending. A list with no data draws no row to
+  // label, so it is not watched.
   const cache = client.getQueryCache();
   const pending = new Map<
     string,
     {
       readonly queryKey: readonly unknown[];
-      readonly dataUpdatedAt: number;
-      readonly errorUpdatedAt: number;
+      readonly dataUpdateCount: number;
+      readonly errorUpdateCount: number;
     }
   >();
   if (scope.auth !== null) {
@@ -119,11 +121,11 @@ export function refreshSandboxPressLists(
     ];
     for (const queryKey of keys) {
       const query = cache.find({ queryKey, exact: true, type: "active" });
-      if (query === undefined) continue;
+      if (query === undefined || query.state.data === undefined) continue;
       pending.set(query.queryHash, {
         queryKey,
-        dataUpdatedAt: query.state.dataUpdatedAt,
-        errorUpdatedAt: query.state.errorUpdatedAt,
+        dataUpdateCount: query.state.dataUpdateCount,
+        errorUpdateCount: query.state.errorUpdateCount,
       });
     }
   }
@@ -144,9 +146,10 @@ export function refreshSandboxPressLists(
     const watched = pending.get(query.queryHash);
     if (watched === undefined) return;
     const { state } = query;
+    // A cancel without revert counts as an error dispatch, but it is no answer.
     const landed =
-      state.dataUpdatedAt !== watched.dataUpdatedAt ||
-      (state.errorUpdatedAt !== watched.errorUpdatedAt &&
+      state.dataUpdateCount !== watched.dataUpdateCount ||
+      (state.errorUpdateCount !== watched.errorUpdateCount &&
         !(state.error instanceof CancelledError));
     const lostObserver =
       (type === "observerRemoved" || type === "observerOptionsUpdated") &&

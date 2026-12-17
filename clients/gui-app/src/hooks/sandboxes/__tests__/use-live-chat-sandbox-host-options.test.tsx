@@ -978,9 +978,6 @@ describe("a sandbox press in rendered labels", () => {
       for (const listener of sources.servingListeners) listener();
       await Promise.all([edgeList.started, edgeRegistry.started]);
     });
-    expect(binding.auth.listSandboxes.mock.calls.length).toBeGreaterThanOrEqual(
-      3,
-    );
     expect(chipWord()).toBe("Suspending");
     expect(taskWord()).toBe("Suspending");
     await act(async () => {

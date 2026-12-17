@@ -143,33 +143,35 @@ function displayedDetail(
 function renderedChoiceStatus(choice: HostChoice, cue: string | null) {
   const { info, detail } = choice;
   const wake = choice.wakeLabel ?? null;
-  if (info === undefined) return { cue, detail, wake };
+  if (info === undefined) return { cue, detail, wake, word: null };
   const { host, surfaceState } = info;
   const status = hostOptionStatusWord(host, surfaceState);
   const display = hostOptionDisplayedStatusWord(host, surfaceState);
   if (status === null || display === null || display === status)
-    return { cue, detail, wake };
+    return { cue, detail, wake, word: null };
   const nextDetail = displayedDetail(info, detail, status, display);
   const compactStatus = status.charAt(0).toUpperCase() + status.slice(1);
-  if (offersWakeWhileWaking(surfaceState, display, wake, cue))
-    // A server-reported wake in flight shows its word, not the offer to wake.
-    return {
-      cue: display.charAt(0).toUpperCase() + display.slice(1),
-      detail: nextDetail,
-      wake: null,
-    };
+  if (offersWakeWhileWaking(surfaceState, display, wake, cue)) {
+    // A wake in flight shows its word. A row that carries wake terms keeps
+    // them, and the element a pick measures, so the pick gesture is unchanged.
+    const word = display.charAt(0).toUpperCase() + display.slice(1);
+    return wake === null
+      ? { cue: word, detail: nextDetail, wake, word: null }
+      : { cue, detail: nextDetail, wake, word };
+  }
   if (
     surfaceState.kind === "refused" ||
     status === HOST_SANDBOX_STATE_WORDS.awake ||
     cue === null
   )
-    return { cue, detail: nextDetail, wake };
+    return { cue, detail: nextDetail, wake, word: null };
   const hasStatus =
     cue === compactStatus || cue.endsWith(` · ${compactStatus}`);
   return {
     cue: hasStatus ? cue.slice(0, -compactStatus.length) + display : cue,
     detail: nextDetail,
     wake,
+    word: null,
   };
 }
 
@@ -196,6 +198,15 @@ function HostChoiceCue(props: {
     .join(" · ");
   return (
     <>
+      {rendered.word === null ? null : (
+        <span
+          data-slot="host-choice-state"
+          aria-hidden={detail ? true : undefined}
+          className="shrink-0 text-ui-xs whitespace-nowrap text-muted-foreground"
+        >
+          {rendered.word}
+        </span>
+      )}
       {cue ? (
         <span
           data-slot="host-choice-cue"
