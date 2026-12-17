@@ -1,4 +1,4 @@
-import { useCallback, useMemo, useSyncExternalStore } from "react";
+import { useCallback, useSyncExternalStore } from "react";
 import type { HostRequester } from "@traycer-clients/shared/host-client/host-client";
 import type { HostDirectoryEntry } from "@traycer-clients/shared/host-client/host-directory";
 import { subscribeAnyHostRowChanged } from "@traycer-clients/shared/host-client/host-connection-registry";
@@ -50,51 +50,6 @@ export function useReactiveHostReadiness<Registry extends VersionedRpcRegistry>(
     useSyncExternalStore(subscribe, getSnapshot, () =>
       readHostReadinessSnapshot(null),
     ),
-  );
-}
-
-const LIST_SEPARATOR = "\u0001";
-const NO_READINESS: ReadonlyArray<ReactiveHostReadiness> = [];
-
-/**
- * {@link useReactiveHostReadiness} for a list of clients, on the same one
- * subscription, for a surface that reads from several hosts at once. Answers
- * one entry per client, in order; keep `clients` stable.
- */
-export function useReactiveHostsReadiness<
-  Registry extends VersionedRpcRegistry,
->(
-  clients: ReadonlyArray<HostRequester<Registry> | null>,
-): ReadonlyArray<ReactiveHostReadiness> {
-  const subscribe = useCallback((callback: () => void) => {
-    return subscribeAnyHostRowChanged(callback);
-  }, []);
-  const getSnapshot = useCallback(
-    () =>
-      clients
-        .map((client) => readHostReadinessSnapshot(client))
-        .join(LIST_SEPARATOR),
-    [clients],
-  );
-  const getServerSnapshot = useCallback(
-    () =>
-      clients.map(() => readHostReadinessSnapshot(null)).join(LIST_SEPARATOR),
-    [clients],
-  );
-  const snapshot = useSyncExternalStore(
-    subscribe,
-    getSnapshot,
-    getServerSnapshot,
-  );
-  const count = clients.length;
-  return useMemo(
-    () =>
-      count === 0
-        ? NO_READINESS
-        : snapshot
-            .split(LIST_SEPARATOR)
-            .map((part) => parseHostReadinessSnapshot(part)),
-    [count, snapshot],
   );
 }
 

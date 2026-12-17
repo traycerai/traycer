@@ -3,14 +3,8 @@
  * carries a chat's run settings in the epic document. The listed row's harness
  * decides which of the two a node believes.
  */
-vi.mock("@/lib/host", async (importOriginal) => ({
-  ...(await importOriginal<typeof import("@/lib/host")>()),
-  useHostBinding: () => null,
-}));
-
 import { act, cleanup, renderHook } from "@testing-library/react";
-import { QueryClientProvider } from "@tanstack/react-query";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it } from "vitest";
 import type { ReactNode } from "react";
 import * as Y from "yjs";
 import type { SnapshotMetaEpic } from "@traycer/protocol/host/epic/snapshot-meta";
@@ -18,7 +12,6 @@ import type { ChatRunSettings } from "@traycer/protocol/persistence/epic/foundat
 import { createTypedMap } from "@traycer/protocol/utils/yjs-utils";
 import type { EpicStreamCallbacks } from "@traycer-clients/shared/host-transport/epic-stream-client";
 import { useCommGraphAgents } from "@/components/epic-canvas/comm-graph/use-comm-graph-agents";
-import { createAppQueryClient } from "@/lib/query-client";
 import { EpicSessionContext } from "@/lib/registries/epic-session-registry";
 import { chatListRow } from "@/lib/registries/test-support/record-list-rows";
 import { type EpicStreamClientFactory } from "@/stores/epics/open-epic/store";
@@ -118,13 +111,10 @@ afterEach(() => {
 });
 
 function renderAgents(handle: OpenedStoreForTest) {
-  const queryClient = createAppQueryClient();
   const wrapper = (props: { readonly children: ReactNode }) => (
-    <QueryClientProvider client={queryClient}>
-      <EpicSessionContext value={handle}>{props.children}</EpicSessionContext>
-    </QueryClientProvider>
+    <EpicSessionContext value={handle}>{props.children}</EpicSessionContext>
   );
-  return renderHook(() => useCommGraphAgents(false), { wrapper });
+  return renderHook(() => useCommGraphAgents(), { wrapper });
 }
 
 describe("useCommGraphAgents over an older host's document", () => {

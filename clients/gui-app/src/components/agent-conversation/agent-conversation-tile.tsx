@@ -42,8 +42,7 @@ export function AgentConversationTile(props: {
   readonly isActive: boolean;
 }): ReactNode {
   const { node, isActive } = props;
-  // Only the hosts: a conversation draws no model, so it asks no host for one.
-  const { hostIds } = useCommGraphAgents(false);
+  const { hostIds } = useCommGraphAgents();
   const tabHostId = useEpicSessionHostId();
   const { snapshot, historyComplete } = useCommGraphComposition(
     node.epicId,
