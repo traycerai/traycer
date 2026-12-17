@@ -29,6 +29,7 @@ import { chatDescriptionSchema } from "@traycer/protocol/host/epic/chat-descript
 import { chatKindSchema } from "@traycer/protocol/host/bot/schemas";
 import { CHAT_SEARCH_MAX_QUERY_CHARS } from "@traycer/protocol/host/chat-search/schemas";
 import { BULK_QOS_BODY_THRESHOLD_BYTES } from "@traycer/protocol/host-transport/chunking";
+import { utf8ByteLength } from "@traycer/protocol/utils/text/utf8";
 
 const textFrameFields = {
   hasBinaryPayload: lazySchema(() => z.literal(false)),
@@ -1727,11 +1728,13 @@ export const LIST_CHAT_RECORDS_MAX_IDS = GET_CHAT_RUN_SETTINGS_BATCH_MAX_IDS;
 export const LIST_CHAT_RECORDS_PAGE_MAX_ROWS = 1000;
 
 /**
- * The encoded body one `page` stays within:
- * {@link BULK_QOS_BODY_THRESHOLD_BYTES}, so a page never rides bulk-class
- * frames and never holds up the interactive traffic behind it. A server ends a
- * page early, with `next`, before a row would cross it; only a page of one row
- * may exceed it.
+ * The most a `page` reply (its rows and `next`) may encode to as UTF-8 JSON:
+ * the transport's bulk threshold, {@link BULK_QOS_BODY_THRESHOLD_BYTES}, so a
+ * page is about as large as a body the transport sends without bulk flow
+ * control. The response frame around the reply adds its request id, method
+ * and version. A server ends a page early, with `next`, before a row would
+ * cross the bound. A page of one row may exceed it, because a row larger than
+ * the bound could otherwise never be served.
  */
 export const LIST_CHAT_RECORDS_PAGE_MAX_BYTES = BULK_QOS_BODY_THRESHOLD_BYTES;
 
@@ -1740,14 +1743,17 @@ export const LIST_CHAT_RECORDS_PAGE_MAX_BYTES = BULK_QOS_BODY_THRESHOLD_BYTES;
  * first rule that applies decides, on every serving peer as in the app:
  *
  * 1. a stated `chatKind`: `bot`, `thread` or `agent`;
- * 2. a stated `threadOf`: `thread`;
+ * 2. a stated `threadOf`: `thread`, whatever the parent;
  * 3. no parent: `bot`;
  * 4. a parent among the task's artifacts, live or deleted: `artifact-chat`;
  * 5. a parent that is a chat or terminal agent of the task the viewer is
  *    shown: `agent`.
  *
- * A row none of these place (no stated kind, and a parent the viewer is not
- * shown) has no role: only `roles: null` matches it.
+ * A row no rule places (no stated kind, no `threadOf`, and a parent that is
+ * neither an artifact nor a chat or terminal agent the viewer is shown) has
+ * no role: only `roles: null` matches it. These are the cases in
+ * `host/epic/__fixtures__/task-chat-role-cases.ts`, which every reader of a
+ * role tests against; its `unresolved-bot` case is the row with no role.
  */
 export const taskChatRoleSchema = lazySchema(() =>
   z.enum(["bot", "thread", "agent", "artifact-chat"]),
@@ -1761,15 +1767,17 @@ export type TaskChatRole = z.infer<typeof taskChatRoleSchema>;
  * ## Its own namespace
  *
  * It parses neither as a whole read's `knownRevision` (it has no `epoch`) nor
- * the reverse (a whole stamp has no `scope`), and a server compares it only
- * within its scope. A whole read must never answer `unchanged` to a client
- * that holds only the unarchived rows: that client would believe it holds
- * the archive.
+ * the reverse (a whole stamp has no `scope`), and both are strict, so an
+ * object carrying the keys of both parses as neither. A server compares a
+ * stamp only within its scope. A whole read must never answer `unchanged` to
+ * a client that holds only the unarchived rows: that client would believe it
+ * holds the archive.
  *
  * ## Against the record stream
  *
- * `host.chatRecords.subscribe` stamps each frame's `listRevision` in the whole
- * namespace, the namespace of `cutAt`. A frame is:
+ * `host.chatRecords.subscribe` stamps each `upsert` and `remove` frame with a
+ * `listRevision` in the whole namespace, the namespace of `cutAt`; a `pong`
+ * carries none and leaves the stamp as it is. Of this task's frames, one is:
  *
  * - already reflected in the answer when its epoch equals `cutAt.epoch` and
  *   its revision is at most `cutAt.revision`;
@@ -1788,10 +1796,12 @@ export type TaskChatRole = z.infer<typeof taskChatRoleSchema>;
  * current epoch and revision.
  */
 export const unarchivedRecordListStampSchema = lazySchema(() =>
-  z.object({
-    scope: z.literal("unarchived"),
-    cutAt: recordListStampSchema,
-  }),
+  z
+    .object({
+      scope: z.literal("unarchived"),
+      cutAt: recordListStampSchema.strict(),
+    })
+    .strict(),
 );
 export type UnarchivedRecordListStamp = z.infer<
   typeof unarchivedRecordListStampSchema
@@ -1800,7 +1810,8 @@ export type UnarchivedRecordListStamp = z.infer<
 /**
  * An opaque page cursor, minted by the serving peer. It holds the last row's
  * full sort key and continues only the request it came from: the same viewer,
- * task and select, and for `search` the same `text`, `roles` and `archived`.
+ * task, `hasDocReplica` and select, and for `search` the same `text`, `roles`
+ * and `archived`.
  * It has no length bound of its own, because that key holds a chat id and a
  * chat id has no length bound on this wire; the transport's message cap
  * (`MAX_MUX_MESSAGE_BYTES`, `host-transport/mux.ts`) bounds it.
@@ -1819,7 +1830,8 @@ const listChatRecordsPageLimitSchema = lazySchema(() =>
  * the `@1.12` row, and an archived row carries `archived: true`.
  *
  * - `unarchived`: every unarchived row, whole. `knownRevision` is the stamp
- *   of the caller's last `unarchived` answer, sent back verbatim, or `null`.
+ *   of the caller's last `unarchived` answer, advanced by the stream frames
+ *   it applied since ({@link unarchivedRecordListStampSchema}), or `null`.
  * - `archived`: the archived rows, a page at a time from `after` (`null` for
  *   the first page). Most recently archived first (on a host
  *   `archivedAt ?? updatedAt`, on the cloud `metadata_updated_at`), then
@@ -1888,7 +1900,9 @@ export type ListChatRecordsSelect = z.infer<typeof listChatRecordsSelectSchema>;
  * The `@1.13` request: the `@1.3` request plus `select`. Without it, the
  * whole read, exactly as at `@1.12`.
  *
- * A request with `select` carries `knownRevision: null`, because the whole
+ * `knownRevision` is the whole list's stamp, strict so that an `unarchived`
+ * stamp merged into one is refused rather than stripped to a whole stamp. A
+ * request with `select` carries `knownRevision: null`, because the whole
  * list's stamp gates the whole read only. That also settles an older peer: a
  * peer below `@1.13` never sees `select` (the request is projected onto its
  * minor, which strips the key), and the stampless whole read it is left with
@@ -1898,7 +1912,10 @@ export type ListChatRecordsSelect = z.infer<typeof listChatRecordsSelectSchema>;
  */
 export const listChatRecordsRequestV113Schema = lazySchema(() =>
   listChatRecordsRequestV13Schema
-    .extend({ select: listChatRecordsSelectSchema.optional() })
+    .extend({
+      knownRevision: recordListStampSchema.strict().nullable(),
+      select: listChatRecordsSelectSchema.optional(),
+    })
     .superRefine((request, context) => {
       if (request.select !== undefined && request.knownRevision !== null) {
         context.addIssue({
@@ -1931,8 +1948,72 @@ function refineDistinctChatIds(
   });
 }
 
+type ListChatRecordsReplyV113 = z.infer<
+  typeof listChatRecordsResponseV113ArmsSchema
+>;
+
+function refinePageReply(
+  response: Extract<ListChatRecordsReplyV113, { kind: "page" }>,
+  context: z.RefinementCtx,
+): void {
+  if (response.next !== null && response.chats.length === 0) {
+    context.addIssue({
+      code: "custom",
+      path: ["next"],
+      message: "A page with rows after it carries at least one row.",
+    });
+  }
+  refineDistinctChatIds(
+    response.chats.map((row) => row.chatId),
+    "chats",
+    context,
+  );
+  if (
+    response.chats.length > 1 &&
+    utf8ByteLength(JSON.stringify(response)) > LIST_CHAT_RECORDS_PAGE_MAX_BYTES
+  ) {
+    context.addIssue({
+      code: "custom",
+      path: ["chats"],
+      message: "A page of more than one row stays within the page byte bound.",
+    });
+  }
+}
+
+function refineRowsReply(
+  response: Extract<ListChatRecordsReplyV113, { kind: "rows" }>,
+  context: z.RefinementCtx,
+): void {
+  if (
+    response.chats.length + response.absent.length >
+    LIST_CHAT_RECORDS_MAX_IDS
+  ) {
+    context.addIssue({
+      code: "custom",
+      path: ["absent"],
+      message: "A rows answer names at most as many ids as a request may.",
+    });
+  }
+  refineDistinctChatIds(
+    response.chats.map((row) => row.chatId),
+    "chats",
+    context,
+  );
+  refineDistinctChatIds(response.absent, "absent", context);
+  const answered = new Set(response.chats.map((row) => row.chatId));
+  response.absent.forEach((id, index) => {
+    if (answered.has(id)) {
+      context.addIssue({
+        code: "custom",
+        path: ["absent", index],
+        message: "An id with a row in `chats` is not `absent`.",
+      });
+    }
+  });
+}
+
 function refineSelectReply(
-  response: z.infer<typeof listChatRecordsResponseV113ArmsSchema>,
+  response: ListChatRecordsReplyV113,
   context: z.RefinementCtx,
 ): void {
   switch (response.kind) {
@@ -1948,38 +2029,11 @@ function refineSelectReply(
       });
       return;
     case "page":
-      if (response.next !== null && response.chats.length === 0) {
-        context.addIssue({
-          code: "custom",
-          path: ["next"],
-          message: "A page with rows after it carries at least one row.",
-        });
-      }
-      refineDistinctChatIds(
-        response.chats.map((row) => row.chatId),
-        "chats",
-        context,
-      );
+      refinePageReply(response, context);
       return;
-    case "rows": {
-      refineDistinctChatIds(
-        response.chats.map((row) => row.chatId),
-        "chats",
-        context,
-      );
-      refineDistinctChatIds(response.absent, "absent", context);
-      const answered = new Set(response.chats.map((row) => row.chatId));
-      response.absent.forEach((id, index) => {
-        if (answered.has(id)) {
-          context.addIssue({
-            code: "custom",
-            path: ["absent", index],
-            message: "An id with a row in `chats` is not `absent`.",
-          });
-        }
-      });
+    case "rows":
+      refineRowsReply(response, context);
       return;
-    }
     default:
       return;
   }
@@ -1987,18 +2041,7 @@ function refineSelectReply(
 
 const listChatRecordsResponseV113ArmsSchema = lazySchema(() =>
   z.discriminatedUnion("kind", [
-    z.object({
-      kind: z.literal("snapshot"),
-      listStamp: recordListStampSchema.nullable(),
-      chats: z.array(chatRecordSummaryV112Schema),
-      publicationRedirectRevision: z.string().nullable(),
-    }),
-    z.object({
-      kind: z.literal("unchanged"),
-      listStamp: recordListStampSchema,
-      touched: z.array(recordListRecencyPatchSchema),
-      publicationRedirectRevision: z.string().nullable(),
-    }),
+    ...listChatRecordsResponseV112Schema.options,
     z.object({
       kind: z.literal("unarchivedSnapshot"),
       listStamp: unarchivedRecordListStampSchema.nullable(),
@@ -2029,8 +2072,8 @@ const listChatRecordsResponseV113ArmsSchema = lazySchema(() =>
 );
 
 /**
- * The `@1.13` response: the `@1.12` arms answer the whole read, and each
- * select has its own.
+ * The `@1.13` response: the `@1.12` arms themselves answer the whole read,
+ * and each select has its own.
  *
  * - `unarchivedSnapshot`: every unarchived row, under its stamp
  *   ({@link unarchivedRecordListStampSchema}), `null` from a server with no
@@ -2043,7 +2086,8 @@ const listChatRecordsResponseV113ArmsSchema = lazySchema(() =>
  *   {@link LIST_CHAT_RECORDS_PAGE_MAX_BYTES}. `next` continues it, and is
  *   `null` on the last page.
  * - `rows` (for `ids`): each requested id once, either as its winner's row in
- *   `chats` or in `absent`. `absent` means no visible winner for that id in a
+ *   `chats` or in `absent`, so the two together name at most
+ *   {@link LIST_CHAT_RECORDS_MAX_IDS} ids. `absent` means no visible winner for that id in a
  *   complete, successful, authorized answer; a server that cannot give such an
  *   answer fails the request. It is never proof of deletion.
  */

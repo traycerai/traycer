@@ -1,9 +1,13 @@
 import { describe, expect, it } from "vitest";
 import {
+  chatRecordRowFixture,
+  recordListStampFixture,
+} from "@traycer/protocol/host/epic/__fixtures__/chat-record-rows";
+import {
   CHAT_RECORD_SELECT_LIST_MINOR,
   LIST_CHAT_RECORDS_MAX_IDS,
+  LIST_CHAT_RECORDS_PAGE_MAX_BYTES,
   LIST_CHAT_RECORDS_PAGE_MAX_ROWS,
-  taskChatRoleSchema,
 } from "@traycer/protocol/host/epic/chat-records";
 import { LIST_CLOUD_CHATS_ARCHIVED_FILTER_MINOR } from "@traycer/protocol/host/epic/cloud-chat";
 import { CHAT_SEARCH_MAX_QUERY_CHARS } from "@traycer/protocol/host/chat-search/schemas";
@@ -24,32 +28,17 @@ const belowArchivedFilterVersion =
 const requestSchema = selectVersion.contract.requestSchema;
 const responseSchema = selectVersion.contract.responseSchema;
 
-const wholeStamp = { epoch: "epoch-1", revision: 3, touchRevision: 1 };
+const wholeStamp = recordListStampFixture;
 const unarchivedStamp = { scope: "unarchived", cutAt: wholeStamp } as const;
 
-const row = {
-  chatId: "chat-1",
-  ownerUserId: "user-1",
-  originHostId: "host-1",
-  title: "Protocol layer",
-  isTitleEditedByUser: true,
-  parentChatId: null,
-  createdAt: 1_753_000_000_000,
-  updatedAt: 1_753_000_100_000,
-  archived: false,
-  archivedAt: null,
-  runSettingsSummary: "claude",
-  revision: 7,
-  visibility: "private",
-  origin: "own",
-  docResident: false,
-  evicted: false,
-  starterUserId: "user-1",
-  pendingMove: true,
-  initialPermissionMode: "full_access",
-  publicId: null,
-} as const;
-const archivedRow = { ...row, archived: true, archivedAt: 1_753_000_200_000 };
+const row = { ...chatRecordRowFixture, publicId: null };
+const archivedRow = {
+  ...row,
+  chatId: "chat-2",
+  ownerUserId: "user-2",
+  archived: true,
+  archivedAt: 1_753_000_200_000,
+};
 
 type NamedRow = Omit<typeof row, "chatId"> & { readonly chatId: string };
 
@@ -80,14 +69,6 @@ const search = {
 const archived = { kind: "archived", after: "cursor-1", limit: 20 } as const;
 
 describe("epic.listChatRecords select", () => {
-  it("is served from the select minor and not below it", () => {
-    const select = selectRequest({ kind: "unarchived", knownRevision: null });
-    expect(requestSchema.safeParse(select).success).toBe(true);
-    expect(
-      belowSelectVersion.contract.requestSchema.parse(select),
-    ).not.toHaveProperty("select");
-  });
-
   it("round-trips each select request", () => {
     for (const select of [
       { kind: "unarchived", knownRevision: unarchivedStamp },
@@ -137,7 +118,7 @@ describe("epic.listChatRecords select", () => {
       },
       { kind: "page", chats: [archivedRow], next: "cursor-2" },
       { kind: "page", chats: [], next: null },
-      { kind: "rows", chats: [row], absent: ["chat-2"] },
+      { kind: "rows", chats: [row], absent: ["chat-9"] },
     ]) {
       expect(responseSchema.parse(response)).toEqual(response);
     }
@@ -154,6 +135,18 @@ describe("epic.listChatRecords select", () => {
         ...base,
         knownRevision: unarchivedStamp,
       }).success,
+    ).toBe(false);
+  });
+
+  it("refuses an object carrying the keys of both stamps, where either stamp sits", () => {
+    const merged = { ...unarchivedStamp, ...wholeStamp };
+    expect(
+      requestSchema.safeParse({ ...base, knownRevision: merged }).success,
+    ).toBe(false);
+    expect(
+      requestSchema.safeParse(
+        selectRequest({ kind: "unarchived", knownRevision: merged }),
+      ).success,
     ).toBe(false);
   });
 
@@ -183,10 +176,33 @@ describe("epic.listChatRecords select", () => {
       expect(parsed).toEqual(request);
       expect(parsed).not.toHaveProperty("select");
       expect(
-        selectVersion.upgradeFromPreviousVersion.upgradeRequest(
-          belowSelectVersion.contract.requestSchema.parse(request),
-        ),
+        selectVersion.upgradeFromPreviousVersion.upgradeRequest(request),
       ).toEqual(request);
+    }
+  });
+
+  it("a @1.12 answer to the whole read parses unchanged under the select minor", () => {
+    for (const response of [
+      {
+        kind: "snapshot",
+        listStamp: wholeStamp,
+        chats: [row],
+        publicationRedirectRevision: null,
+      },
+      {
+        kind: "unchanged",
+        listStamp: wholeStamp,
+        touched: [],
+        publicationRedirectRevision: null,
+      },
+    ]) {
+      const previous =
+        belowSelectVersion.contract.responseSchema.parse(response);
+      expect(
+        responseSchema.parse(
+          selectVersion.upgradeFromPreviousVersion.upgradeResponse(previous),
+        ),
+      ).toEqual(response);
     }
   });
 
@@ -240,7 +256,7 @@ describe("epic.listChatRecords select bounds", () => {
   });
 
   it("names roles from the role set, at least one", () => {
-    for (const role of taskChatRoleSchema.options) {
+    for (const role of ["bot", "thread", "agent", "artifact-chat"]) {
       expect(accepts({ ...search, roles: [role] })).toBe(true);
     }
     expect(accepts({ ...search, roles: [] })).toBe(false);
@@ -263,11 +279,50 @@ describe("epic.listChatRecords select bounds", () => {
         chats: rowsNamed(chatCount),
         absent: idsNamed(absentCount).map((id) => `absent-${id}`),
       }).success;
-    expect(rows(LIST_CHAT_RECORDS_MAX_IDS, LIST_CHAT_RECORDS_MAX_IDS)).toBe(
-      true,
-    );
+    const half = LIST_CHAT_RECORDS_MAX_IDS / 2;
+    expect(rows(half, half)).toBe(true);
+    expect(rows(half + 1, half)).toBe(false);
     expect(rows(LIST_CHAT_RECORDS_MAX_IDS + 1, 0)).toBe(false);
     expect(rows(0, LIST_CHAT_RECORDS_MAX_IDS + 1)).toBe(false);
+  });
+
+  it("bounds the encoded bytes of a page of more than one row, and not of one row", () => {
+    const encode = new TextEncoder();
+    const pageWithTitles = (titles: readonly string[]) => ({
+      kind: "page",
+      chats: titles.map((title, index) => ({
+        ...row,
+        chatId: `chat-${index}`,
+        title,
+      })),
+      next: null,
+    });
+    const bytesOf = (titles: readonly string[]): number =>
+      encode.encode(
+        JSON.stringify(responseSchema.parse(pageWithTitles(titles))),
+      ).length;
+    const titlesTotalling = (bytes: number): string[] => {
+      const room = bytes - bytesOf(["", ""]);
+      return [
+        "x".repeat(Math.floor(room / 2)),
+        "x".repeat(Math.ceil(room / 2)),
+      ];
+    };
+
+    const atBound = titlesTotalling(LIST_CHAT_RECORDS_PAGE_MAX_BYTES);
+    expect(bytesOf(atBound)).toBe(LIST_CHAT_RECORDS_PAGE_MAX_BYTES);
+    expect(responseSchema.safeParse(pageWithTitles(atBound)).success).toBe(
+      true,
+    );
+    const pastBound = titlesTotalling(LIST_CHAT_RECORDS_PAGE_MAX_BYTES + 1);
+    expect(responseSchema.safeParse(pageWithTitles(pastBound)).success).toBe(
+      false,
+    );
+
+    const oneRowPastBound = ["x".repeat(LIST_CHAT_RECORDS_PAGE_MAX_BYTES + 1)];
+    expect(
+      responseSchema.safeParse(pageWithTitles(oneRowPastBound)).success,
+    ).toBe(true);
   });
 });
 

@@ -430,7 +430,7 @@ export function useEpicSyncChatRecords(
   const query = useHostQueryWithResponseMap<
     HostRpcRegistry,
     "epic.listChatRecords",
-    ChatRecordListAnswer | null,
+    ChatRecordListAnswer,
     {
       readonly seq: number;
       readonly snapshotIncompleteSeq: number;
@@ -489,10 +489,14 @@ export function useEpicSyncChatRecords(
     },
     mapResponse: ({ response, requestContext }) => {
       // This read sends no `select`, so only the whole list's arms answer it.
-      // Any other arm maps to `null`, which the applying effect takes as an
-      // answer to apply nothing from.
+      // Any other arm is a malformed answer: the read fails as one does, so
+      // nothing in it is applied and the rows held stay, and the stamp goes
+      // so the next read asks for the whole list.
       if (response.kind !== "snapshot" && response.kind !== "unchanged") {
-        return null;
+        stamp.hold(null, null, null);
+        throw new Error(
+          `epic.listChatRecords answered a whole read with "${response.kind}".`,
+        );
       }
       nextRecordAnswerSequence += 1;
       const context = requestContext ?? null;
@@ -631,15 +635,7 @@ export function useEpicSyncChatRecords(
       }
       return;
     }
-    if (answer === null) {
-      // A success with no answer is an arm no whole read can receive (see
-      // `mapResponse`): the rows held stay, the list is not marked answered,
-      // and the stamp goes so the next read asks for the whole list.
-      if (!recordListUnsupported) {
-        stamp.hold(null, null, null);
-        return;
-      }
-    } else {
+    if (answer !== null) {
       store
         .getState()
         .recordChatPublicationRedirectRevision(

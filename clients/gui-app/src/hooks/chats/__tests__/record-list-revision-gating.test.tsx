@@ -4582,7 +4582,7 @@ describe("an answer no whole read can receive", () => {
     archivedAt: 3,
   });
 
-  it("applies nothing, keeps the held rows, and drops the held stamp", async () => {
+  it("fails the read, keeps the held rows, and retries without the held stamp", async () => {
     fixture.chatHandler.impl = () => ({
       kind: "snapshot",
       publicationRedirectRevision: null,
@@ -4601,22 +4601,19 @@ describe("an answer no whole read can receive", () => {
       chats: [archivedRow],
       next: null,
     });
-    await quietWindowAfter(
-      () => {
-        repollChatRecords(fixture.queryClient);
-      },
-      () => {
-        expect(chatCalls(fixture.messenger)).toHaveLength(2);
-      },
-    );
-    expect(chatCalls(fixture.messenger)[1]?.knownRevision).toEqual(heldStamp);
-    expect(fixture.handle.store.getState().chats.allIds).toEqual(["chat-a"]);
-
     repollChatRecords(fixture.queryClient);
     await waitForRecordEvent(() => {
-      expect(chatCalls(fixture.messenger)).toHaveLength(3);
+      expect(chatCalls(fixture.messenger)).toHaveLength(4);
+      expect(fixture.handle.store.getState().chatRecordListFailed).toBe(true);
     });
-    expect(chatCalls(fixture.messenger)[2]?.knownRevision).toBeNull();
+
+    const knownRevisions = chatCalls(fixture.messenger).map(
+      (call) => call.knownRevision,
+    );
+    expect(knownRevisions).toEqual([null, heldStamp, null, null]);
+    const state = fixture.handle.store.getState();
+    expect(state.chats.allIds).toEqual(["chat-a"]);
+    expect(state.chatRecordListAuthoritative).toBe(true);
 
     view.unmount();
   });

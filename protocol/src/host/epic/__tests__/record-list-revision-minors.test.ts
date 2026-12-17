@@ -1,5 +1,9 @@
 import { describe, expect, it } from "vitest";
 import {
+  chatRecordRowFixture,
+  recordListStampFixture,
+} from "@traycer/protocol/host/epic/__fixtures__/chat-record-rows";
+import {
   epicListChatRecordsUpgradeV110ToV111,
   epicListChatRecordsUpgradeV111ToV112,
   epicListChatRecordsUpgradeV17ToV18,
@@ -28,28 +32,8 @@ import {
   hostStreamRpcRegistry,
 } from "@traycer/protocol/host/registry";
 
-const stamp = { epoch: "epoch-1", revision: 3, touchRevision: 1 };
-const row = {
-  chatId: "chat-1",
-  ownerUserId: "user-1",
-  originHostId: "host-1",
-  title: "Protocol layer",
-  isTitleEditedByUser: true,
-  parentChatId: null,
-  createdAt: 1_753_000_000_000,
-  updatedAt: 1_753_000_100_000,
-  archived: false,
-  archivedAt: null,
-  runSettingsSummary: "claude",
-  revision: 7,
-  visibility: "private",
-  origin: "own",
-  docResident: false,
-  evicted: false,
-  starterUserId: "user-1",
-  pendingMove: true,
-  initialPermissionMode: "full_access",
-} as const;
+const stamp = recordListStampFixture;
+const row = chatRecordRowFixture;
 
 describe("pending chat-record protocol", () => {
   it("installs list minor 7 and requires pendingMove on rows", () => {
