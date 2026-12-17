@@ -50,7 +50,6 @@ import type {
 } from "@traycer-clients/shared/host-transport/i-stream-session";
 import type { FatalErrorDetails } from "@traycer/protocol/framework/ws-protocol";
 import type { ParamsOf } from "@traycer-clients/shared/host-transport/ws-stream-client";
-import { CLIENT_SERVED_STREAM_MAJORS } from "@traycer-clients/shared/host-transport/served-stream-majors";
 
 /**
  * The methods this proxy serves - the four the epic runtime's wrappers open,
@@ -86,98 +85,24 @@ export const EPIC_WORKER_STREAM_METHOD_LIST: readonly EpicWorkerStreamMethod[] =
       Object.hasOwn(EPIC_WORKER_STREAM_METHODS, key),
   );
 
-/**
- * One installed line of a carried method, named by a contract on it whose
- * open request is that line's latest.
- */
-interface OpenParamsLine<M extends EpicWorkerStreamMethod> {
-  readonly schemaVersion: { readonly major: number };
-  readonly openRequestSchema: {
-    parse(value: unknown): ParamsOf<HostStreamRpcRegistry, M>;
-  };
-}
+type SingleMajorMethod = Exclude<
+  EpicWorkerStreamMethod,
+  "epic.state.subscribe"
+>;
 
-/**
- * The line of `method` whose open request the proxy parses: the highest of
- * `lines` whose major this client serves (`CLIENT_SERVED_STREAM_MAJORS`),
- * which is the canonical line the client advertises in its manifest. A method
- * the client does not pin serves every installed major, and, as in the
- * manifest, a pin that names none of them falls back to all of them.
- *
- * This is the advertised line, not the negotiated one. While the client serves
- * one major of a method the two agree. Once it serves several (its pin lifted
- * or widened), a host that serves only a lower one negotiates that one, and
- * opens to it need parsing at the negotiated line, which this does not do.
- */
-function servedOpenLine<M extends EpicWorkerStreamMethod>(
-  method: M,
-  lines: readonly OpenParamsLine<M>[],
-): OpenParamsLine<M> {
-  const pinned = CLIENT_SERVED_STREAM_MAJORS[method];
-  const served =
-    pinned === undefined
-      ? lines
-      : lines.filter((line) => pinned.includes(line.schemaVersion.major));
-  const candidates = served.length === 0 ? lines : served;
-  return candidates.reduce((highest, line) =>
-    line.schemaVersion.major > highest.schemaVersion.major ? line : highest,
-  );
-}
-
-/**
- * The open-request schema each method's params are narrowed with, main-side,
- * at the line this client serves.
- *
- * Names each line's contract DIRECTLY rather than indexing the registry,
- * because there is no latest-line accessor for a stream registry -
- * `versioned-stream-rpc.ts` exports only `defineStreamRpcContract`,
- * `defineVersionedStreamRpcRegistry` and `validateVersionedStreamRpcRegistry`,
- * and `getLatestContract` is typed for the separately-branded unary registry.
- * The existing down-translation reaches its line by hand WITH a cast
- * (`ws-stream-client.ts:2653`); naming the exported contract avoids both the
- * cast and a new protocol export.
- *
- * `parse()` returns that schema's `_output`. `ParamsOf<Registry, M>` is
- * `ExtractOpenRequest`, which `infer`s across every line and version and is
- * therefore a UNION of all of them - so each line's output is one member of it
- * and assigns with nothing asserted.
- *
- * THE DRIFT THIS OPENS, and why a pin guards it: these names are written by
- * hand. When a method's open request changes in a new line or minor, the
- * worker emits the new params while this table still parses with the old
- * schema - a strict schema rejects the open, a loose one silently strips the
- * new field, and NEITHER is a compile error, because `ParamsOf`'s union still
- * contains the old output. The identity pin in the proxy's suite compares each
- * entry's open schema with the one the client's manifest advertises, so it
- * reddens when that schema changes without its line here.
- */
-export const OPEN_PARAMS_SCHEMA_SOURCES: {
-  readonly [M in EpicWorkerStreamMethod]: OpenParamsLine<M>;
-} = {
-  "epic.subscribe": servedOpenLine("epic.subscribe", [epicSubscribeV13]),
-  "epic.state.subscribe": servedOpenLine("epic.state.subscribe", [
-    epicStateSubscribeV14,
-    epicStateSubscribeV20,
-  ]),
-  "epic.status.subscribe": servedOpenLine("epic.status.subscribe", [
-    epicStatusSubscribeV10,
-  ]),
-  "artifact.subscribe": servedOpenLine("artifact.subscribe", [
-    artifactSubscribeV17,
-  ]),
-};
+export const OPEN_PARAMS_SCHEMA_SOURCES = {
+  "epic.subscribe": epicSubscribeV13,
+  "epic.status.subscribe": epicStatusSubscribeV10,
+  "artifact.subscribe": artifactSubscribeV17,
+} satisfies Record<SingleMajorMethod, { readonly openRequestSchema: unknown }>;
 
 export const OPEN_PARAMS_PARSERS: {
-  readonly [M in EpicWorkerStreamMethod]: (
+  readonly [M in SingleMajorMethod]: (
     value: unknown,
   ) => ParamsOf<HostStreamRpcRegistry, M>;
 } = {
   "epic.subscribe": (value) =>
     OPEN_PARAMS_SCHEMA_SOURCES["epic.subscribe"].openRequestSchema.parse(value),
-  "epic.state.subscribe": (value) =>
-    OPEN_PARAMS_SCHEMA_SOURCES["epic.state.subscribe"].openRequestSchema.parse(
-      value,
-    ),
   "epic.status.subscribe": (value) =>
     OPEN_PARAMS_SCHEMA_SOURCES["epic.status.subscribe"].openRequestSchema.parse(
       value,
@@ -187,6 +112,32 @@ export const OPEN_PARAMS_PARSERS: {
       value,
     ),
 };
+
+/**
+ * The worker can offer a cursor before the real socket has chosen the wire
+ * major. It pushes both candidates so each subscribe can use that socket's
+ * version without a worker round trip. A plain subscribe has just one candidate.
+ */
+export function parseStateOpenParams(
+  value: unknown,
+  version: SchemaVersion | null,
+  withParamsProvider: boolean,
+): ParamsOf<HostStreamRpcRegistry, "epic.state.subscribe"> {
+  const major = version?.major;
+  if (major !== 1 && major !== 2) throw new Error("Unknown state stream major");
+  const key = major === 1 ? "state1" : "state2";
+  let params = value;
+  if (withParamsProvider) {
+    if (typeof value !== "object" || value === null || !(key in value))
+      throw new Error("State stream params are missing the negotiated major");
+    params = Object.getOwnPropertyDescriptor(value, key)?.value;
+  }
+  const schema =
+    major === 1
+      ? epicStateSubscribeV14.openRequestSchema
+      : epicStateSubscribeV20.openRequestSchema;
+  return schema.parse(params);
+}
 
 /**
  * The close a subscribe outside the union produces.

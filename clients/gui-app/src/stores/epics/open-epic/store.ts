@@ -628,6 +628,7 @@ export interface OpenEpicState {
   /** Projected adapter arm - see `EpicControlProjection`. */
   readonly installedArm: EpicAdapterArm | null;
   readonly poolTaskStatus: EpicRuntimeProjection["poolTaskStatus"];
+  readonly artifactRecordMode: EpicRuntimeProjection["artifactRecordMode"];
   readonly poolTaskUnserved: EpicRuntimeProjection["poolTaskUnserved"];
   readonly poolReplacementWriteEvidence: EpicRuntimeProjection["poolReplacementWriteEvidence"];
   readonly poolReplacementReparentFailures: readonly PoolReplacementReparentFailure[];
@@ -6208,6 +6209,7 @@ export function createOpenEpicStore(
           // Its own key now, so its own seed - see the projection's comment on
           // why it left the control slice.
           heldAttachmentHashes: INITIAL_HELD_ATTACHMENT_HASHES,
+          artifactRecordMode: null,
           // Same: its own key, so its own seed. `null` is "no arm selected
           // yet", which is what every reader already treats it as.
           installedArm: null,

@@ -25,8 +25,11 @@
  */
 import {
   epicStatusSubscribeServerFrameSchemaV13,
+  epicStatusSubscribeServerFrameSchemaV14,
+  EPIC_STATUS_ARTIFACT_PAIR_MINOR,
   EPIC_STATUS_DURABILITY_LEGS_MINOR,
   type EpicStatusSubscribeServerFrameV13,
+  type EpicStatusSubscribeServerFrameV14,
 } from "@traycer/protocol/host/epic/status-subscribe";
 import type { HostStreamRpcRegistry } from "@traycer/protocol/host/registry";
 import type {
@@ -38,10 +41,14 @@ import type { IStreamClient } from "./i-stream-client";
 
 export const EPIC_STATUS_SUBSCRIBE_METHOD = "epic.status.subscribe";
 
-type StatusServerFrame<Kind extends EpicStatusSubscribeServerFrameV13["kind"]> =
-  Extract<EpicStatusSubscribeServerFrameV13, { readonly kind: Kind }>;
+type StatusServerFrame =
+  | EpicStatusSubscribeServerFrameV13
+  | EpicStatusSubscribeServerFrameV14;
 
-export type EpicStatusSnapshotFrame = StatusServerFrame<"snapshot">;
+export type EpicStatusSnapshotFrame = Extract<
+  StatusServerFrame,
+  { readonly kind: "snapshot" }
+>;
 
 /**
  * Every non-`snapshot`, non-`pong` frame, as one union.
@@ -54,7 +61,7 @@ export type EpicStatusSnapshotFrame = StatusServerFrame<"snapshot">;
  * two is what makes a cursor-less lane lossy.
  */
 export type EpicStatusTransitionFrame = Exclude<
-  EpicStatusSubscribeServerFrameV13,
+  StatusServerFrame,
   { readonly kind: "snapshot" } | { readonly kind: "pong" }
 >;
 
@@ -82,6 +89,7 @@ export interface EpicStatusStreamCallbacks {
     peerServesDurabilityLegs: boolean,
   ) => void;
   readonly onConnectionStatus: StatusChangeHandler;
+  readonly onPairSupport?: (servesPair: boolean) => void;
 }
 
 export interface EpicStatusStreamClientOptions {
@@ -106,6 +114,8 @@ export class EpicStatusStreamClient {
     });
     this.session.onStatusChange((status, reason, retryCause, continuity) => {
       this.callbacks.onConnectionStatus(status, reason, retryCause, continuity);
+      if (status === "open" && continuity !== "continued")
+        this.callbacks.onPairSupport?.(this.peerServesArtifactPair());
     });
   }
 
@@ -122,6 +132,13 @@ export class EpicStatusStreamClient {
     return (
       negotiated.major === 1 &&
       negotiated.minor >= EPIC_STATUS_DURABILITY_LEGS_MINOR
+    );
+  }
+
+  private peerServesArtifactPair(): boolean {
+    const version = this.session.getNegotiatedSchemaVersion();
+    return (
+      version?.major === 1 && version.minor >= EPIC_STATUS_ARTIFACT_PAIR_MINOR
     );
   }
 
@@ -145,7 +162,10 @@ export class EpicStatusStreamClient {
     // `@1.3` `chatMigrationResult` would not parse at all. The superset parses
     // them all, and the negotiated minor - not the frame - is what says whether
     // an absent leg means unknown or unsupported.
-    const parsed = epicStatusSubscribeServerFrameSchemaV13.safeParse(envelope);
+    const schema = this.peerServesArtifactPair()
+      ? epicStatusSubscribeServerFrameSchemaV14
+      : epicStatusSubscribeServerFrameSchemaV13;
+    const parsed = schema.safeParse(envelope);
     if (!parsed.success) return;
     const frame = parsed.data;
     if (frame.kind === "pong") return;

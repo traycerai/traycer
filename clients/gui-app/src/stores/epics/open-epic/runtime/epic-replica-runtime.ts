@@ -91,6 +91,7 @@ import type {
   EpicRuntimeEvent,
 } from "./epic-runtime-events";
 import type {
+  ArtifactRecordMode,
   EpicControlProjection,
   EpicRecordsProjection,
   EpicRoomsProjection,
@@ -336,6 +337,7 @@ export interface EpicReplicaRuntime {
    * those are live objects, not projections, so they cannot cross a sink.
    */
   replicaGeneration(): number;
+  artifactRecordMode(): ArtifactRecordMode | null;
 
   /** Attach the projector and open the stream. Called once, after the consumer is live. */
   start(): void;
@@ -620,6 +622,9 @@ export function createEpicReplicaRuntime(
    * the method shadows the binding inside its own body.
    */
   let replicaGenerationCounter = 0;
+  let currentArtifactRecordMode: ArtifactRecordMode | null = null;
+  let hasUsedState2Records = false;
+  let legacyRecordsAuthority: string | null = null;
   /**
    * The authority TRANSITION this replica was last rebuilt for.
    *
@@ -901,6 +906,11 @@ export function createEpicReplicaRuntime(
   metadataOverlaySize = records.overlay.retainedSize();
 
   function applyControlEvent(event: EpicControlEvent): void {
+    if (
+      (event.kind === "permission-changed" && event.role === null) ||
+      event.kind === "epic-deleted"
+    )
+      publishArtifactRecordMode(null);
     control.apply(event);
     if (
       installedArm === "lanes" &&
@@ -909,6 +919,11 @@ export function createEpicReplicaRuntime(
       control.facts.isWritableRole()
     ) {
       laneArm?.bodies.reopenAfterPermissionGrant();
+      if (
+        event.kind === "permission-changed" &&
+        currentArtifactRecordMode !== null
+      )
+        drainWritePathsAfterReconnect();
     }
     if (!control.facts.hasFreshRootSnapshotForOpenCycle()) {
       records.overlay.interruptWriteSend();
@@ -976,7 +991,8 @@ export function createEpicReplicaRuntime(
           transportDetached ||
           taskFenced ||
           control.facts.transportStatus() !== "open" ||
-          !control.facts.hasFreshRootSnapshotForOpenCycle()
+          !control.facts.hasFreshRootSnapshotForOpenCycle() ||
+          !canSendWithArtifactRecords()
         ) {
           throw new EpicWriteCommandTransportUnavailableError();
         }
@@ -1392,8 +1408,74 @@ export function createEpicReplicaRuntime(
     if (!control.facts.hasFreshRootSnapshotForOpenCycle()) return;
     records.flushPendingRootUpdates();
     tier.flushAllPending();
-    commandQueue.retryPending();
+    if (canSendWithArtifactRecords()) commandQueue.retryPending();
     records.emitCurrentAwareness();
+  }
+
+  function hasCurrentArtifactRecords(): boolean {
+    if (installedArm !== "lanes" || currentArtifactRecordMode !== null)
+      return true;
+    if (laneArm?.requiresMatchedArtifactMode() === true) return false;
+    return !hasUsedState2Records || hasCurrentLegacyRecordsAfterDowngrade();
+  }
+
+  function hasCurrentLegacyRecordsAfterDowngrade(): boolean {
+    return (
+      hasUsedState2Records &&
+      laneArm?.requiresMatchedArtifactMode() !== true &&
+      legacyRecordsAuthority !== null &&
+      legacyRecordsAuthority === poolStatusAuthority
+    );
+  }
+
+  function canSendWithArtifactRecords(): boolean {
+    return (
+      hasCurrentArtifactRecords() &&
+      ((!hasUsedState2Records &&
+        laneArm?.requiresMatchedArtifactMode() !== true) ||
+        control.facts.isWritableRole())
+    );
+  }
+
+  function rereadPoolRecordsAfterResume(): void {
+    // Replaying a cursor leaves the retained view in place until its deltas
+    // land. A carried write needs a complete answer before the send gate.
+    if (!onPool || !hasCarriedWritesToSend()) return;
+    environment.scheduler.scheduleMicrotask(() => {
+      if (
+        !isDisposed() &&
+        !taskFenced &&
+        !transportDetached &&
+        poolRecordsAuthority === null &&
+        hasCarriedWritesToSend()
+      )
+        laneArm?.reopenRecordsTransport();
+    });
+  }
+
+  function publishArtifactRecordMode(
+    mode: Omit<ArtifactRecordMode, "replicaGeneration"> | null,
+  ): void {
+    const controlState = control.sink.read();
+    const next =
+      mode !== null &&
+      !taskFenced &&
+      !transportDetached &&
+      !controlState.accessLost &&
+      controlState.epicDeleted === null
+        ? { ...mode, replicaGeneration: replicaGenerationCounter }
+        : null;
+    if (next?.cycle === currentArtifactRecordMode?.cycle) return;
+    currentArtifactRecordMode = next;
+    delivery.publish({ artifactRecordMode: next });
+    if (next === null) return;
+    if (next.pair === "state2Index1") hasUsedState2Records = true;
+    noteTaskReady();
+    // A synchronous control handler may run before the status and records
+    // callbacks finish. Recheck this exact result at the drain.
+    environment.scheduler.scheduleMicrotask(() => {
+      if (currentArtifactRecordMode === next) drainWritePathsAfterReconnect();
+    });
   }
 
   // ── Adapter selection ─────────────────────────────────────────────────────
@@ -1422,22 +1504,15 @@ export function createEpicReplicaRuntime(
                 // A records-only reseed carries both the reset and the replacement rows.
                 onSnapshot: (frame) =>
                   delivery.batch(() => callbacks.onSnapshot(frame)),
+                onV2Frame: (frame) =>
+                  delivery.batch(() => {
+                    callbacks.onV2Frame?.(frame);
+                    if (frame.kind === "resumed")
+                      rereadPoolRecordsAfterResume();
+                  }),
                 onResumed: (frame) => {
                   callbacks.onResumed(frame);
-                  // A pool resume can be followed by replay deltas. If the
-                  // subscribe was already in flight when an adoption was
-                  // prepared, ask for a full records answer before sending.
-                  if (!onPool || !hasCarriedWritesToSend()) return;
-                  environment.scheduler.scheduleMicrotask(() => {
-                    if (
-                      !isDisposed() &&
-                      !taskFenced &&
-                      !transportDetached &&
-                      poolRecordsAuthority === null &&
-                      hasCarriedWritesToSend()
-                    )
-                      laneArm?.reopenRecordsTransport();
-                  });
+                  rereadPoolRecordsAfterResume();
                 },
               },
               onPool
@@ -1449,15 +1524,21 @@ export function createEpicReplicaRuntime(
               ...callbacks,
               onSnapshot: (frame, durability) => {
                 // A positive loss on the epoch-changing frame must reach the old view.
+                const roleMayBeUnanswered =
+                  "artifactPair" in frame && frame.artifactPair !== "none";
                 permissionTransition =
-                  grantedRole(frame.permissionRole) === null ||
+                  (!roleMayBeUnanswered &&
+                    grantedRole(frame.permissionRole) === null) ||
                   frame.deletion.state === "deleted";
                 try {
                   delivery.batch(() => {
                     callbacks.onSnapshot(frame, durability);
                     poolStatusAuthority = frame.authorityEpoch;
                     noteTaskReady();
-                    if (onPool && hasCarriedWritesToSend())
+                    if (
+                      (onPool && hasCarriedWritesToSend()) ||
+                      hasCurrentLegacyRecordsAfterDowngrade()
+                    )
                       drainWritePathsAfterReconnect();
                   });
                 } finally {
@@ -1480,6 +1561,14 @@ export function createEpicReplicaRuntime(
             }),
           getCurrentUserId,
           isDisposed: () => isDisposed() || taskFenced,
+          onArtifactRecordMode: publishArtifactRecordMode,
+          hasFreshStatusSnapshot: () =>
+            control.facts.hasFreshRootSnapshotForOpenCycle(),
+          needsLegacyRecordsProof: () => hasUsedState2Records,
+          onLegacyRecordsResumed: (authorityEpoch) => {
+            legacyRecordsAuthority = authorityEpoch;
+            drainWritePathsAfterReconnect();
+          },
           onStateSlices: (slices) => {
             delivery.batch(() => {
               records.applyLaneState(slices);
@@ -1496,19 +1585,30 @@ export function createEpicReplicaRuntime(
             delivery.batch(() => {
               records.publishLaneSnapshotLoaded();
               poolRecordsAuthority = authorityEpoch;
+              if (
+                hasUsedState2Records &&
+                laneArm?.requiresMatchedArtifactMode() !== true
+              )
+                legacyRecordsAuthority = authorityEpoch;
               if (onPool && poolOpenStatus === "failed") {
                 fenceTask("failed");
                 return;
               }
               noteTaskReady();
-              if (onPool && hasCarriedWritesToSend())
+              if (
+                (onPool && hasCarriedWritesToSend()) ||
+                hasCurrentLegacyRecordsAfterDowngrade()
+              )
                 drainWritePathsAfterReconnect();
             });
           },
           onControlEvent: (event) => {
             delivery.batch(() => {
-              if (onPool && event.kind === "transport-status")
-                invalidatePoolAuthority(event);
+              if (
+                (onPool || hasUsedState2Records) &&
+                event.kind === "transport-status"
+              )
+                invalidateRecordsAndStatusProof(event);
               applyControlEvent(event);
               if (event.kind !== "transport-status") return;
               if (onPool) applyPoolLaneStatus(event);
@@ -1638,16 +1738,22 @@ export function createEpicReplicaRuntime(
     if (!taskReady) fenceTask("failed");
   }
 
-  function invalidatePoolAuthority(
+  function invalidateRecordsAndStatusProof(
     event: Extract<EpicControlEvent, { kind: "transport-status" }>,
   ): void {
     if (
       event.carriesRecords &&
-      event.status === "open" &&
-      event.continuity !== "continued"
-    )
+      ((event.status === "open" && event.continuity !== "continued") ||
+        (hasUsedState2Records && event.continuity === null))
+    ) {
       poolRecordsAuthority = null;
-    if (!taskReady && event.ownsControlCycle && event.continuity === null)
+      legacyRecordsAuthority = null;
+    }
+    if (
+      (!taskReady || hasUsedState2Records) &&
+      event.ownsControlCycle &&
+      event.continuity === null
+    )
       poolStatusAuthority = null;
   }
 
@@ -1700,6 +1806,7 @@ export function createEpicReplicaRuntime(
     if (
       taskFenced ||
       taskReady ||
+      !hasCurrentArtifactRecords() ||
       !control.facts.isWritableRole() ||
       poolStatusAuthority === null ||
       poolStatusAuthority !== poolRecordsAuthority
@@ -1725,6 +1832,7 @@ export function createEpicReplicaRuntime(
       }));
     }
     delivery.batch(() => {
+      publishArtifactRecordMode(null);
       records.overlay.interruptWriteSend();
       if (outcome !== "replace") abandonUnsentAdoptions();
       // A lane may be reporting this from inside its own callback.
@@ -1847,6 +1955,7 @@ export function createEpicReplicaRuntime(
   function resetAllPlanes(cause: ReplicaResetCause): void {
     records.overlay.invalidateDeleteAssociations();
     poolRecordsAuthority = null;
+    legacyRecordsAuthority = null;
     poolStatusAuthority = null;
     if (taskReady) {
       taskReady = false;
@@ -1913,6 +2022,7 @@ export function createEpicReplicaRuntime(
    */
   function resetStateRecordsOnly(cause: ReplicaResetCause): void {
     poolRecordsAuthority = null;
+    legacyRecordsAuthority = null;
     delivery.batch(() => {
       records.clearUnsyncedQueue();
       records.replaceReplica();
@@ -2296,6 +2406,7 @@ export function createEpicReplicaRuntime(
       }
     },
     replicaGeneration: () => replicaGenerationCounter,
+    artifactRecordMode: () => currentArtifactRecordMode,
 
     start(): void {
       // Selection FIRST, then the listener. On a connection whose manifest has

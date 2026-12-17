@@ -40,8 +40,11 @@
 import {
   epicStateSubscribeServerFrameSchemaV11,
   epicStateSubscribeServerFrameSchemaV17,
+  epicStateSubscribeServerFrameSchemaV20,
+  type EpicStateLaneCursorV20,
   type EpicStateSubscribeServerFrameV11,
   type EpicStateSubscribeServerFrameV17,
+  type EpicStateSubscribeServerFrameV20,
 } from "@traycer/protocol/host/epic/state-subscribe";
 import type { EpicLaneCursor } from "@traycer/protocol/host/epic/lane-cursor";
 import type { HostStreamRpcRegistry } from "@traycer/protocol/host/registry";
@@ -53,6 +56,7 @@ import type {
 import type { IStreamClient } from "./i-stream-client";
 
 export const EPIC_STATE_SUBSCRIBE_METHOD = "epic.state.subscribe";
+export type EpicStateResume = EpicLaneCursor | EpicStateLaneCursorV20;
 
 /**
  * Decode `@1.7` cancelled statuses and older records frames. Optional
@@ -93,6 +97,9 @@ export interface EpicStateStreamCallbacks {
    * a snapshot would have to claim a `basis` that is not true.
    */
   readonly onTrustChanged: (frame: EpicStateTrustChangedFrame) => void;
+  readonly onV2Frame?: (frame: EpicStateSubscribeServerFrameV20) => void;
+  readonly onNegotiatedMajor?: (major: number | null) => void;
+  readonly onRedeclare?: () => void;
   readonly onConnectionStatus: StatusChangeHandler;
 }
 
@@ -103,8 +110,22 @@ export interface EpicStateStreamClientOptions {
    * The furthest point on this lane the client has already APPLIED, or `null`
    * for a cold open. Re-read immediately before every wire subscribe.
    */
-  readonly resumeProvider: () => EpicLaneCursor | null;
+  readonly resumeProvider: () => EpicStateResume | null;
   readonly callbacks: EpicStateStreamCallbacks;
+}
+
+/** Internal worker proxy sessions can distinguish re-declare from link status. */
+export interface EpicStateDeclarationSession extends IStreamSession {
+  onStateRedeclare(handler: () => void): void;
+}
+
+function reportsStateRedeclaration(
+  session: IStreamSession,
+): session is EpicStateDeclarationSession {
+  return (
+    "onStateRedeclare" in session &&
+    typeof session.onStateRedeclare === "function"
+  );
 }
 
 export class EpicStateStreamClient {
@@ -114,14 +135,31 @@ export class EpicStateStreamClient {
 
   constructor(options: EpicStateStreamClientOptions) {
     this.callbacks = options.callbacks;
+    const { epicId } = options;
     this.session = options.wsStreamClient.subscribeWithParamsProvider(
       EPIC_STATE_SUBSCRIBE_METHOD,
-      () => ({ epicId: options.epicId, resume: options.resumeProvider() }),
+      (version) => {
+        const resume = options.resumeProvider();
+        if (resume !== null && "major" in resume) {
+          return { epicId, resume: version?.major === 2 ? resume : null };
+        }
+        return { epicId, resume: version?.major === 1 ? resume : null };
+      },
     );
+    if (reportsStateRedeclaration(this.session)) {
+      this.session.onStateRedeclare(() => {
+        if (!this.closed) this.callbacks.onRedeclare?.();
+      });
+    }
     this.session.onServerFrame((envelope, binaryPayload) => {
       this.handleServerFrame(envelope, binaryPayload);
     });
     this.session.onStatusChange((status, reason, retryCause, continuity) => {
+      if (status === "open") {
+        this.callbacks.onNegotiatedMajor?.(
+          this.session.getNegotiatedSchemaVersion()?.major ?? null,
+        );
+      }
       this.callbacks.onConnectionStatus(status, reason, retryCause, continuity);
     });
   }
@@ -140,6 +178,13 @@ export class EpicStateStreamClient {
     if (this.closed) return;
     // Text-only by contract; see the module doc.
     if (binaryPayload !== null) return;
+    const version = this.session.getNegotiatedSchemaVersion();
+    if (version?.major === 2) {
+      const parsed = epicStateSubscribeServerFrameSchemaV20.safeParse(envelope);
+      if (parsed.success) this.callbacks.onV2Frame?.(parsed.data);
+      return;
+    }
+    if (version?.major !== 1) return;
     // `@1.7` first: it accepts a cancelled status and preserves markdown body
     // metadata and comment anchors. Trying an older schema first can reject
     // new values or silently strip metadata.

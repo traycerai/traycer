@@ -35,6 +35,7 @@ import type { EpicStateRow } from "./epic-state-rows";
  * cursor domains, and the id is what keeps them apart in one structure.
  */
 export const EPIC_STATE_LANE_ID: LaneId = "epic.state.subscribe@1";
+export const EPIC_STATE_V2_LANE_ID: LaneId = "epic.state.subscribe@2";
 
 /** The control lane's id. Cursor-less at `@1.0`; the id still addresses it. */
 export const EPIC_STATUS_LANE_ID: LaneId = "epic.status.subscribe@1";

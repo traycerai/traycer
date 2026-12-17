@@ -62,6 +62,7 @@ import {
 import type {
   EpicStateDeltaFrame,
   EpicStateResumedFrame,
+  EpicStateResume,
   EpicStateSnapshotFrame,
   EpicStateStreamCallbacks,
   EpicStateTrustChangedFrame,
@@ -69,8 +70,8 @@ import type {
 import {
   epicArtifactRecordSchema,
   type EpicArtifactRecord,
+  type EpicStateSubscribeServerFrameV20,
 } from "@traycer/protocol/host/epic/state-subscribe";
-import type { EpicLaneCursor } from "@traycer/protocol/host/epic/lane-cursor";
 import {
   ARTIFACT_TOMBSTONE_REMOVE_REASON,
   COMMENT_THREAD_REMOVE_REASON,
@@ -80,7 +81,19 @@ import {
   commentThreadRowId,
   type EpicStateRow,
 } from "./epic-state-rows";
-import { EPIC_STATE_LANE_ID, type EpicStateLaneEvent } from "./lane-events";
+import {
+  EPIC_STATE_LANE_ID,
+  EPIC_STATE_V2_LANE_ID,
+  type EpicStateLaneEvent,
+} from "./lane-events";
+
+type StateSnapshot =
+  | EpicStateSnapshotFrame
+  | Extract<EpicStateSubscribeServerFrameV20, { kind: "snapshot" }>;
+type StateDelta =
+  | EpicStateDeltaFrame
+  | Extract<EpicStateSubscribeServerFrameV20, { kind: "delta" }>;
+type StateFrameKind = "snapshot" | "resumed" | "delta" | "trustChanged";
 
 /** Normalize frozen host rows through the live schema's defaults. */
 function normalizeArtifactRecord(
@@ -111,7 +124,7 @@ export type EpicStateStreamClientFactory = (
    * including the re-declare that follows a physical reconnect - so it must
    * stay a live read, never a captured value.
    */
-  resumeProvider: () => EpicLaneCursor | null,
+  resumeProvider: () => EpicStateResume | null,
 ) => EpicStateLaneStreamClient;
 
 const EPIC_STATE_DESCRIPTOR: AdapterDescriptor = {
@@ -130,6 +143,10 @@ export interface EpicStateLaneAdapterSources {
    * application state as a side effect.
    */
   readonly readAppliedCursor: () => LaneCursor | null;
+  readonly acceptsFrame?: (cursor: LaneCursor, kind: StateFrameKind) => boolean;
+  readonly onResumeApplied?: (cursor: LaneCursor) => void;
+  readonly onNegotiatedMajor?: (major: number | null) => void;
+  readonly onRedeclare?: () => void;
   readonly isDisposed: () => boolean;
 }
 
@@ -190,8 +207,12 @@ export function createEpicStateLaneAdapter(
   }
 
   /** Stamp: a wire position becomes a client cursor by gaining its lane. */
-  function cursorAt(authorityEpoch: string, position: number): LaneCursor {
-    return { authorityEpoch, lane: EPIC_STATE_LANE_ID, position };
+  function cursorAt(
+    lane: string,
+    authorityEpoch: string,
+    position: number,
+  ): LaneCursor {
+    return { authorityEpoch, lane, position };
   }
 
   /**
@@ -210,7 +231,10 @@ export function createEpicStateLaneAdapter(
   function currentOffer(): ResumeOffer {
     const cursor = readAppliedCursor();
     if (cursor === null) return null;
-    if (cursor.lane !== EPIC_STATE_LANE_ID) {
+    if (
+      cursor.lane !== EPIC_STATE_LANE_ID &&
+      cursor.lane !== EPIC_STATE_V2_LANE_ID
+    ) {
       // A cursor for a different lane is a wiring error, and the safe answer is
       // to offer nothing: the cost is one full snapshot, where offering it
       // would ask the host to resume this lane from a position minted in
@@ -221,32 +245,34 @@ export function createEpicStateLaneAdapter(
   }
 
   /** Strip: the client cursor loses its lane on the way to the wire. */
-  function wireResume(): EpicLaneCursor | null {
+  function wireResume(): EpicStateResume | null {
     const offer = currentOffer();
     if (offer === null || offer.kind !== "cursor") return null;
-    return {
-      authorityEpoch: offer.cursor.authorityEpoch,
-      position: offer.cursor.position,
-    };
+    const { authorityEpoch, lane, position } = offer.cursor;
+    return lane === EPIC_STATE_V2_LANE_ID
+      ? { major: 2, authorityEpoch, projectedPosition: position }
+      : { authorityEpoch, position };
   }
 
   function snapshotRows(
-    frame: EpicStateSnapshotFrame,
+    frame: StateSnapshot,
   ): readonly RecordRow<EpicStateRow>[] {
     const rows: RecordRow<EpicStateRow>[] = [];
-    for (const record of frame.artifactRecords) {
-      rows.push({
-        rowId: artifactRowId(record.id),
-        revision: record.revision,
-        row: { kind: "artifact", record: normalizeArtifactRecord(record) },
-      });
-    }
-    for (const record of frame.deletedArtifacts) {
-      rows.push({
-        rowId: artifactTombstoneRowId(record.id),
-        revision: record.revision,
-        row: { kind: "artifact-tombstone", record },
-      });
+    if ("artifactRecords" in frame) {
+      for (const record of frame.artifactRecords) {
+        rows.push({
+          rowId: artifactRowId(record.id),
+          revision: record.revision,
+          row: { kind: "artifact", record: normalizeArtifactRecord(record) },
+        });
+      }
+      for (const record of frame.deletedArtifacts) {
+        rows.push({
+          rowId: artifactTombstoneRowId(record.id),
+          revision: record.revision,
+          row: { kind: "artifact-tombstone", record },
+        });
+      }
     }
     for (const record of frame.commentThreads) {
       rows.push({
@@ -267,37 +293,39 @@ export function createEpicStateLaneAdapter(
   }
 
   function deltaChanges(
-    frame: EpicStateDeltaFrame,
+    frame: StateDelta,
   ): readonly RecordChange<EpicStateRow>[] {
     const changes: RecordChange<EpicStateRow>[] = [];
-    for (const record of frame.artifactUpserts) {
-      changes.push({
-        kind: "upsert",
-        row: {
+    if ("artifactUpserts" in frame) {
+      for (const record of frame.artifactUpserts) {
+        changes.push({
+          kind: "upsert",
+          row: {
+            rowId: artifactRowId(record.id),
+            revision: record.revision,
+            row: { kind: "artifact", record: normalizeArtifactRecord(record) },
+          },
+        });
+      }
+      for (const record of frame.artifactTombstones) {
+        // Both halves of one tombstone, in one envelope: the live row goes away
+        // terminally, and the deleted-artifact affordance keeps its payload. See
+        // `epic-state-rows.ts` for why these are two key spaces.
+        changes.push({
+          kind: "remove",
           rowId: artifactRowId(record.id),
           revision: record.revision,
-          row: { kind: "artifact", record: normalizeArtifactRecord(record) },
-        },
-      });
-    }
-    for (const record of frame.artifactTombstones) {
-      // Both halves of one tombstone, in one envelope: the live row goes away
-      // terminally, and the deleted-artifact affordance keeps its payload. See
-      // `epic-state-rows.ts` for why these are two key spaces.
-      changes.push({
-        kind: "remove",
-        rowId: artifactRowId(record.id),
-        revision: record.revision,
-        reason: ARTIFACT_TOMBSTONE_REMOVE_REASON,
-      });
-      changes.push({
-        kind: "upsert",
-        row: {
-          rowId: artifactTombstoneRowId(record.id),
-          revision: record.revision,
-          row: { kind: "artifact-tombstone", record },
-        },
-      });
+          reason: ARTIFACT_TOMBSTONE_REMOVE_REASON,
+        });
+        changes.push({
+          kind: "upsert",
+          row: {
+            rowId: artifactTombstoneRowId(record.id),
+            revision: record.revision,
+            row: { kind: "artifact-tombstone", record },
+          },
+        });
+      }
     }
     for (const record of frame.commentThreadUpserts) {
       changes.push({
@@ -339,111 +367,106 @@ export function createEpicStateLaneAdapter(
       if (!accepts(generation)) return;
       host?.emit(event);
     };
+    function acceptsFrame(cursor: LaneCursor, kind: StateFrameKind): boolean {
+      return (
+        accepts(generation) && (sources.acceptsFrame?.(cursor, kind) ?? true)
+      );
+    }
+
+    function snapshot(frame: StateSnapshot, lane: string): void {
+      const watermark = cursorAt(lane, frame.authorityEpoch, frame.position);
+      if (!acceptsFrame(watermark, "snapshot")) return;
+      host?.reportResume({
+        kind: "reseeded",
+        reason:
+          frame.basis === "cold"
+            ? "no-offer"
+            : frame.basis === "resumeTooOld"
+              ? "resume-too-old"
+              : "epoch-changed",
+        watermark,
+      });
+      if (frame.basis === "resumeTooOld") {
+        host?.requestReplacement(
+          "resume-too-old",
+          resumeTooOldTransition(`${frame.authorityEpoch}/${frame.position}`),
+        );
+      } else if (frame.basis === "authorityEpochChanged") {
+        host?.requestReplacement(
+          "authority-epoch-changed",
+          authorityEpochTransition(frame.authorityEpoch),
+        );
+      }
+      emit({
+        kind: "record-snapshot",
+        watermark,
+        rows: snapshotRows(frame),
+        trust: trustOf(frame.reconciledWithCloud),
+        cause: leadDelivered ? "reseed" : "initial",
+      });
+      leadDelivered = true;
+    }
+
+    function resumed(frame: EpicStateResumedFrame, lane: string): void {
+      const from = cursorAt(lane, frame.authorityEpoch, frame.position);
+      if (!acceptsFrame(from, "resumed")) return;
+      host?.reportResume({ kind: "resumed", from });
+      publishTrust(frame);
+      if (accepts(generation)) sources.onResumeApplied?.(from);
+      leadDelivered = true;
+    }
+
+    function delta(frame: StateDelta, lane: string): void {
+      const cursor = cursorAt(lane, frame.authorityEpoch, frame.seq);
+      if (!acceptsFrame(cursor, "delta")) return;
+      emit({
+        kind: "record-transaction",
+        cursor,
+        changes: deltaChanges(frame),
+        barrier: null,
+      });
+    }
+
+    function publishTrust(
+      frame: EpicStateResumedFrame | EpicStateTrustChangedFrame,
+    ): void {
+      emit({
+        kind: "record-trust",
+        authorityEpoch: frame.authorityEpoch,
+        trust: trustOf(frame.reconciledWithCloud),
+      });
+    }
+
+    function trustChanged(
+      frame: EpicStateTrustChangedFrame,
+      lane: string,
+    ): void {
+      if (acceptsFrame(cursorAt(lane, frame.authorityEpoch, 0), "trustChanged"))
+        publishTrust(frame);
+    }
+
     return {
-      onSnapshot: (frame: EpicStateSnapshotFrame) => {
-        if (!accepts(generation)) return;
-        const watermark = cursorAt(frame.authorityEpoch, frame.position);
-        // Reported BEFORE the rows, and through `reportResume` rather than as
-        // an event, because it is a statement about the SUBSCRIPTION: a
-        // `"reseeded"` outcome has to be visible to the runtime even when the
-        // snapshot that follows is byte-identical to what the replica already
-        // held.
-        host?.reportResume({
-          kind: "reseeded",
-          reason:
-            frame.basis === "cold"
-              ? "no-offer"
-              : frame.basis === "resumeTooOld"
-                ? "resume-too-old"
-                : "epoch-changed",
-          // The snapshot's own high-water mark, carried on the frame rather
-          // than inferred from the first delta: a quiet epic may never send
-          // one, and a client that had to wait for a delta to learn its own
-          // cursor could not persist a resume point at all.
-          watermark,
-        });
-        // Only the two FAILURE bases ask for a rebuild, and they ask for
-        // different amounts of discarding - which is the whole reason the
-        // contract distinguishes them. `resumeTooOld` keeps the replica's
-        // identity, so per-artifact body state stays valid and only the row set
-        // re-seeds; `authorityEpochChanged` voids everything, bodies included.
-        // A `cold` basis asks for nothing: the client offered nothing, so
-        // there is nothing to replace, and requesting one here would be a
-        // fabricated authority-side event on the most ordinary path there is.
-        if (frame.basis === "resumeTooOld") {
-          host?.requestReplacement(
-            "resume-too-old",
-            resumeTooOldTransition(`${frame.authorityEpoch}/${frame.position}`),
-          );
-        } else if (frame.basis === "authorityEpochChanged") {
-          // The epoch this lane is now serving, which is the same string the
-          // STATUS lane folds for the same transition - so the runtime sees one
-          // occurrence reported twice rather than two.
-          host?.requestReplacement(
-            "authority-epoch-changed",
-            authorityEpochTransition(frame.authorityEpoch),
-          );
+      onSnapshot: (frame) => snapshot(frame, EPIC_STATE_LANE_ID),
+      onResumed: (frame) => resumed(frame, EPIC_STATE_LANE_ID),
+      onDelta: (frame) => delta(frame, EPIC_STATE_LANE_ID),
+      onTrustChanged: (frame) => trustChanged(frame, EPIC_STATE_LANE_ID),
+      onV2Frame: (frame) => {
+        switch (frame.kind) {
+          case "snapshot":
+            snapshot(frame, EPIC_STATE_V2_LANE_ID);
+            return;
+          case "resumed":
+            resumed(frame, EPIC_STATE_V2_LANE_ID);
+            return;
+          case "delta":
+            delta(frame, EPIC_STATE_V2_LANE_ID);
+            return;
+          case "trustChanged":
+            trustChanged(frame, EPIC_STATE_V2_LANE_ID);
+            return;
+          case "pong":
+            return;
         }
-        emit({
-          kind: "record-snapshot",
-          watermark,
-          rows: snapshotRows(frame),
-          trust: trustOf(frame.reconciledWithCloud),
-          cause: leadDelivered ? "reseed" : "initial",
-        });
-        leadDelivered = true;
-      },
-      onResumed: (frame: EpicStateResumedFrame) => {
-        if (!accepts(generation)) return;
-        // The acknowledgement exists so that "your cursor was accepted and
-        // nothing has happened since" is a STATEMENT rather than an absence.
-        // No ROWS are emitted: the consumer keeps every one it holds.
-        host?.reportResume({
-          kind: "resumed",
-          from: cursorAt(frame.authorityEpoch, frame.position),
-        });
-        // Trust IS emitted, and it is the one thing a resume cannot let the
-        // client carry over. Rows are row state and survive the gap by
-        // definition; trust describes the SERVING HOST'S replica, which may
-        // have restarted seed-only since the cursor was persisted. A client
-        // that kept its old value would resume believing it is reconciled
-        // against a host that is not - the dangerous direction of exactly the
-        // bug the trust transition exists to fix.
-        emit({
-          kind: "record-trust",
-          authorityEpoch: frame.authorityEpoch,
-          trust: trustOf(frame.reconciledWithCloud),
-        });
-        leadDelivered = true;
-      },
-      onDelta: (frame: EpicStateDeltaFrame) => {
-        if (!accepts(generation)) return;
-        // Unconditional, and safe to be so: the contract refuses a delta that
-        // carries no change at all (an empty envelope would consume a lane
-        // position for a commit that never happened), and every one of the six
-        // change fields maps to a row here - including `epicMeta`, which is a
-        // revisioned row rather than a special case.
-        emit({
-          kind: "record-transaction",
-          cursor: cursorAt(frame.authorityEpoch, frame.seq),
-          changes: deltaChanges(frame),
-          // Cross-lane atomicity is exceptional and must be NAMED. One
-          // envelope on one lane already carries every affected row together,
-          // so there is nothing here for a barrier to tie.
-          barrier: null,
-        });
-      },
-      onTrustChanged: (frame: EpicStateTrustChangedFrame) => {
-        // No rows changed, which is exactly why this frame exists: a background
-        // reconcile that finds the local replica already correct commits
-        // nothing, so there is no envelope to carry the fact and no honest
-        // `basis` for a re-snapshot. Without it a seed-served client labels its
-        // data stale for the life of the subscription.
-        emit({
-          kind: "record-trust",
-          authorityEpoch: frame.authorityEpoch,
-          trust: trustOf(frame.reconciledWithCloud),
-        });
       },
       onConnectionStatus: (status, reason, _retryCause, continuity) => {
         if (!accepts(generation)) return;
@@ -452,6 +475,12 @@ export function createEpicStateLaneAdapter(
           continuity,
           closeReason: status === "closed" ? reason : null,
         });
+      },
+      onRedeclare: () => {
+        if (accepts(generation)) sources.onRedeclare?.();
+      },
+      onNegotiatedMajor: (major) => {
+        if (accepts(generation)) sources.onNegotiatedMajor?.(major);
       },
     };
   }

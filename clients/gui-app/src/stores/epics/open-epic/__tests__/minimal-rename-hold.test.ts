@@ -303,13 +303,16 @@ function makeRig(
     resumeProvider: ConstructorParameters<
       typeof EpicStateStreamClient
     >[0]["resumeProvider"],
-  ) =>
-    new EpicStateStreamClient({
+  ) => {
+    const client = new EpicStateStreamClient({
       wsStreamClient: transport,
       epicId,
       callbacks,
       resumeProvider,
     });
+    stateSession().negotiatedSchemaVersion = { major: 1, minor: 6 };
+    return client;
+  };
   const statusStreamClientFactory = (
     epicId: string,
     callbacks: ConstructorParameters<

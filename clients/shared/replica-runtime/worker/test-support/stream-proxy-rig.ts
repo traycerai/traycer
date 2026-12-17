@@ -69,6 +69,9 @@ export function connect() {
           event.version.version,
         );
         return;
+      case "stream/state-declaration":
+        worker.deliverStateDeclaration(event.streamId);
+        return;
       case "stream/status":
         worker.deliverStatus(
           event.status.streamId,

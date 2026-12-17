@@ -78,7 +78,9 @@ export interface RecordingStreamClient {
 
 export function createRecordingStreamClient(): RecordingStreamClient {
   const sessions: RecordedSession[] = [];
-  const methodVersions = new Map<string, SchemaVersion | null>();
+  const methodVersions = new Map<string, SchemaVersion | null>([
+    ["epic.state.subscribe", { major: 1, minor: 0 }],
+  ]);
 
   function build(
     method: string,
@@ -157,10 +159,9 @@ export function createRecordingStreamClient(): RecordingStreamClient {
       method: Method,
       paramsProvider: StreamParamsProvider<HostStreamRpcRegistry, Method>,
     ): IStreamSession {
-      // `null` for the same reason `createWorkerStreamClient` passes it - this
-      // double stands in for the worker side of the proxy, where the version
-      // main negotiated is not observable.
-      const readParams = (): unknown => paramsProvider(null);
+      // A real socket supplies its negotiated version on each wire declaration.
+      const readParams = (): unknown =>
+        paramsProvider(methodVersions.get(method) ?? null);
       const built = build(method, readParams, readParams());
       sessions.push(built.recorded);
       return built.session;
