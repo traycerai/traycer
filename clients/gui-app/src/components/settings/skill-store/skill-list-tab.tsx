@@ -65,8 +65,9 @@ export function SkillListTab(props: {
   readonly onPick: (pick: SkillsPick) => void;
   readonly onOpen: (selection: OpenOverList) => void;
   readonly onOpenSkill: (skill: ListedSkill, version: string) => void;
-  /** The bell's open that asked for Needs approval, by its id; null when none did. */
+  /** The bell's open that asked for Needs approval, by its id; null when none waits to be shown. */
   readonly needsApprovalAsked: number | null;
+  readonly onNeedsApprovalShown: () => void;
 }): ReactNode {
   const { list, listing } = props;
   const readFailure = (
@@ -89,6 +90,7 @@ export function SkillListTab(props: {
           lines={listing.list.waiting}
           reviewer={list.data.reviewer}
           asked={props.needsApprovalAsked}
+          onShown={props.onNeedsApprovalShown}
           onOpenSkill={props.onOpenSkill}
           onOpenReview={(skillId, version) =>
             props.onOpen({ kind: "review", skillId, version })
@@ -531,26 +533,26 @@ function AuthorName(props: { readonly author: Author }): ReactNode {
  * The strip of changes waiting on the skills the pick lists, shown only while
  * one waits. Its reviewer reviews a change; anyone else may view it.
  *
- * The bell's row for several skills waiting asks for it by `asked`: each new
- * ask brings the strip into view and moves focus to it, also one made before
- * the list was read.
+ * The bell's row for several skills waiting asks for it by `asked`: the strip
+ * comes into view and takes focus, also for an ask made before the list was
+ * read, and `onShown` hands the ask back so it is taken once.
  */
 function NeedsApproval(props: {
   readonly lines: readonly WaitingLine[];
   readonly reviewer: boolean;
   readonly asked: number | null;
+  readonly onShown: () => void;
   readonly onOpenSkill: (skill: ListedSkill, version: string) => void;
   readonly onOpenReview: (skillId: string, version: string) => void;
 }): ReactNode {
-  const { lines, asked } = props;
+  const { lines, asked, onShown } = props;
   const section = useRef<HTMLElement>(null);
-  // Only on a new ask: a strip that comes back later, for a change made
-  // since, does not pull the page to it.
   useEffect(() => {
     if (asked === null) return;
     section.current?.scrollIntoView({ block: "start" });
     section.current?.focus({ preventScroll: true });
-  }, [asked]);
+    onShown();
+  }, [asked, onShown]);
   if (lines.length === 0) return null;
   return (
     <section
