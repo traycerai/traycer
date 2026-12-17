@@ -108,7 +108,7 @@ function chatRow(
 }
 
 /**
- * A fresh open-epic session - one "generation" - with an empty doc replica.
+ * A fresh open-epic session - one "generation" - served on the lanes with no chats.
  */
 function newSession(): OpenedStoreForTest {
   const lanes = createLaneSessionDriver({

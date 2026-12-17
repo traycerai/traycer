@@ -167,7 +167,7 @@ function cloudChat(args: {
   };
 }
 
-/** A real open-epic session with an empty doc `chats` map (the post-sweep steady state). */
+/** A real open-epic session, served on the lanes with no chats: every chat row comes from the record list. */
 function newSession(): OpenedStoreForTest {
   const lanes = createLaneSessionDriver({
     onLanesOpened: null,

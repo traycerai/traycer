@@ -128,21 +128,28 @@ function openEpic(epicId: string): OpenedStoreForTest {
     epicId,
     userId: null,
     factories: driver.factories,
-    writeCommand: null,
+    // The host never answers a write here, so every edit stays unconfirmed:
+    // the unsaved work the quit question is about.
+    writeCommand: () => new Promise(() => undefined),
   });
   driver.serve(laneTask({ title: `Epic ${epicId}` }));
   __getOpenEpicRegistryForTests().acquireMounted(epicId, () => handle);
   return handle;
 }
 
-/** The person types: a local edit to the Epic's document. */
+/**
+ * The person types: a title edit, submitted as the task's write command the way
+ * the title editors submit it, which the host has not confirmed.
+ */
 async function type(handle: OpenedStoreForTest, title: string): Promise<void> {
-  const state = handle.store.getState();
-  handle.store.setState({
-    epic: { ...state.epic, title },
-    isDirty: true,
-    unsyncedQueueSize: 1,
+  const submission = handle.store.getState().submitWriteCommand({
+    kind: "update-epic-title",
+    title,
+    updatedAt: 2,
   });
+  if (submission === "busy") throw new Error("a title write is already open");
+  if ((await submission) === null)
+    throw new Error("the title edit was refused");
   await handle.flush();
 }
 

@@ -5386,7 +5386,13 @@ describe("EpicSessionController: session lifecycle with no surface mounted", () 
     await waitFor(() => expect(computerStreams).toHaveLength(1));
     const computerStream = computerStreams.at(0);
     assertTestFixture(computerStream, "expected the loaded computer stream");
-    act(() => serveTestLaneEpicTask(computerStream));
+    // A title only this computer's records lane serves: the held handle's
+    // identity in the before-and-after comparison below.
+    act(() =>
+      computerStream.serve(
+        laneTask({ title: "Held computer task", permissionRole: "editor" }),
+      ),
+    );
     await waitFor(() => expect(registry.peek(EPIC_ID)).not.toBeNull());
     const outgoingHandle = registry.peek(EPIC_ID);
     assertTestFixture(outgoingHandle, "expected the loaded computer handle");
@@ -5399,12 +5405,14 @@ describe("EpicSessionController: session lifecycle with no surface mounted", () 
       const state = outgoingHandle.store.getState();
       return {
         permissionRole: state.permissionRole,
+        title: state.epic.title,
         cloudSyncStatus: state.cloudSyncStatus,
         connectionStatus: state.connectionStatus,
       };
     };
     const heldProjectionBefore = readHeldProjection();
     expect(heldProjectionBefore.permissionRole).toBe("editor");
+    expect(heldProjectionBefore.title).toBe("Held computer task");
     const observedViews: Array<{
       registryHandle: OpenEpicStoreHandle | null;
       controllerHandle: OpenEpicStoreHandle | null;
@@ -17774,11 +17782,6 @@ describe("EpicSessionController: session lifecycle with no surface mounted", () 
     if (stream === undefined) throw new Error("expected a stream");
     act(() => serveTestLaneEpicTask(stream));
 
-    // A SINGLE local edit: two independent, causally-unrelated `Y.Doc` donor
-    // writes to the same map key race in Yjs's own conflict resolution (which
-    // one "wins" depends on the donors' randomly-assigned client ids, not on
-    // call order), so this suite never chains two `seedLocalRootEdit` calls
-    // against the same key - see the module doc's note on placeholder titles.
     act(() => renameOnLane(stream, "A Generated Title"));
 
     await waitFor(
@@ -17804,9 +17807,6 @@ describe("EpicSessionController: session lifecycle with no surface mounted", () 
   });
 
   it("the host's own Untitled placeholder, delivered as the session's whole starting snapshot, does not end the hold or rename the tab", async () => {
-    // A snapshot IS the document's baseline - unlike a later local edit, this
-    // is the only writer the doc has seen, so there is no second independent
-    // donor to race against (see the note in the previous test).
     const EPIC_ID = "epic-metadata-hold-host-placeholder";
     const TAB_ID = "tab-metadata-hold-host-placeholder";
     const controller = getEpicSessionController();

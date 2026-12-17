@@ -1213,8 +1213,11 @@ describe("<TestEpicSessionTab />", () => {
     try {
       const seenHandles: OpenEpicStoreHandle[] = [];
       const presentations: Array<EpicSessionPresentation | null> = [];
+      let lanesOpened = 0;
       const driver = createLaneSessionDriver({
-        onLanesOpened: null,
+        onLanesOpened: () => {
+          lanesOpened += 1;
+        },
         unaries: answeringWorkspaceContext(
           emptyWorkspaceContext({
             epicId: "epic-rebuild-backoff-reset-on-health",
@@ -1263,6 +1266,7 @@ describe("<TestEpicSessionTab />", () => {
 
         // Constructing is not healthy: the ladder resets only once the
         // session has a loaded snapshot on an open transport.
+        expect(lanesOpened).toBe(1);
         act(() => {
           driver.serve(laneTask({ title: "Epic", permissionRole: "editor" }));
         });
@@ -3215,8 +3219,8 @@ describe("<TestEpicSessionTab />", () => {
     });
     expect(seenHandles[0].userId).toBe(sessionUserId);
 
-    // The role, before the write. `snapshotMeta` carries `"editor"`, which is
-    // what makes the gate above passable. Synchronous `act`: delivering a snapshot
+    // The role, before the write. The status lane's snapshot states
+    // `"editor"`, which is what makes the gate above passable. Synchronous `act`: delivering a snapshot
     // is a plain callback invocation, and an `async` wrapper with nothing to
     // await is what `require-await` rejects.
     act(() => {
