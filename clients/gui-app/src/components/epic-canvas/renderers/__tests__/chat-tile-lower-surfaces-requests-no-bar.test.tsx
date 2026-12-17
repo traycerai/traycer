@@ -1,7 +1,6 @@
 /**
  * Pins that open-request side effects (the dock's requests chip, the
- * screen-reader announcer, the child-session holders, and the fullscreen hold)
- * run only where `OpenRequestsReader` is mounted (the normal composer path, a
+ * screen-reader announcer and the child-session holders) run only where `OpenRequestsReader` is mounted (the normal composer path, a
  * pending interview, and a bot's question card while `messageInput` is true),
  * stay off everywhere else, and that `ChatLowerInteractionSurfacesBody` does
  * not re-render on unrelated notification or session updates.
@@ -402,7 +401,7 @@ afterEach(() => {
 });
 
 describe("ChatLowerInteractionSurfaces open-request side effects with the requests chip", () => {
-  it("control: on the normal composer path, shows the requests chip, announces 1 needs you, blocks fullscreen, and holds the asking child session", () => {
+  it("control: on the normal composer path, shows the requests chip, announces 1 needs you, holds the asking child session, and leaves fullscreen free", () => {
     seedRows([asking("child", EPIC)]);
     holdSession(PARENT, "host-a", [OWN_QUESTION]);
     holdSession("child", "host-b", []);
@@ -412,13 +411,12 @@ describe("ChatLowerInteractionSurfaces open-request side effects with the reques
     expect(screen.getByTestId("chat-dock-requests-chip")).toBeDefined();
     expect(statusTexts()).toContain("1 needs you");
     expect(mocks.acquired).toContainEqual(["child", "host-b", true]);
-
-    const claim = makeFullscreenClaim();
-    expect(isFullscreenBlocked()).toBe(true);
-    expect(claimFullscreen(claim)).toBe(false);
+    // The agent goes on working while these are open, so an artifact or app
+    // may still expand over them.
+    assertFullscreenNotBlocked();
   });
 
-  it("viewer: draws no chip, announces nothing, holds no child session, and does not block fullscreen", () => {
+  it("viewer: draws no chip, announces nothing, and holds no child session", () => {
     seedOwnAndChildRequests();
 
     renderSurfaces(
@@ -433,10 +431,9 @@ describe("ChatLowerInteractionSurfaces open-request side effects with the reques
     expect(screen.queryByTestId("chat-dock-requests-chip")).toBeNull();
     expect(statusTexts().some((text) => /needs? you/i.test(text))).toBe(false);
     expect(mocks.acquired).toEqual([]);
-    assertFullscreenNotBlocked();
   });
 
-  it("state line: draws no chip, announces nothing, holds no child session, and does not block fullscreen", () => {
+  it("state line: draws no chip, announces nothing, and holds no child session", () => {
     seedOwnAndChildRequests();
 
     renderSurfaces(<ChatLowerInteractionSurfaces {...surfaceProps({})} />, {
@@ -446,10 +443,9 @@ describe("ChatLowerInteractionSurfaces open-request side effects with the reques
     expect(screen.queryByTestId("chat-dock-requests-chip")).toBeNull();
     expect(statusTexts().some((text) => /needs? you/i.test(text))).toBe(false);
     expect(mocks.acquired).toEqual([]);
-    assertFullscreenNotBlocked();
   });
 
-  it("footer blocks composer: draws no chip, announces nothing, holds no child session, and does not block fullscreen", () => {
+  it("footer blocks composer: draws no chip, announces nothing, and holds no child session", () => {
     seedOwnAndChildRequests();
     mountTestSelectionAuthority({ hosts: [] }).openPool();
 
@@ -460,10 +456,9 @@ describe("ChatLowerInteractionSurfaces open-request side effects with the reques
     expect(screen.queryByTestId("chat-dock-requests-chip")).toBeNull();
     expect(statusTexts().some((text) => /needs? you/i.test(text))).toBe(false);
     expect(mocks.acquired).toEqual([]);
-    assertFullscreenNotBlocked();
   });
 
-  it("pool actions replace composer: draws no chip, announces nothing, holds no child session, and does not block fullscreen", () => {
+  it("pool actions replace composer: draws no chip, announces nothing, and holds no child session", () => {
     seedOwnAndChildRequests();
     mountTestSelectionAuthority({ hosts: [] }).openPool();
 
@@ -473,7 +468,6 @@ describe("ChatLowerInteractionSurfaces open-request side effects with the reques
     expect(screen.queryByTestId("chat-dock-requests-chip")).toBeNull();
     expect(statusTexts().some((text) => /needs? you/i.test(text))).toBe(false);
     expect(mocks.acquired).toEqual([]);
-    assertFullscreenNotBlocked();
   });
 
   it("pending interview: keeps the requests chip, announces 1 needs you, and holds the asking child session", () => {

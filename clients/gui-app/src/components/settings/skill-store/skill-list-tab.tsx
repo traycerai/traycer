@@ -1,4 +1,4 @@
-import { useEffect, useRef, type ReactNode } from "react";
+import type { ReactNode } from "react";
 import type { UseQueryResult } from "@tanstack/react-query";
 import { Bot, ChevronRight, Lock, Search } from "lucide-react";
 import { skillsReadFailed } from "@/components/settings/environment/mcp-skills-copy";
@@ -64,9 +64,6 @@ export function SkillListTab(props: {
   readonly onPick: (pick: SkillsPick) => void;
   readonly onOpen: (selection: OpenOverList) => void;
   readonly onOpenSkill: (skill: ListedSkill, version: string) => void;
-  /** The bell's open that asked for Needs approval, by its id; null when none waits to be shown. */
-  readonly needsApprovalAsked: number | null;
-  readonly onNeedsApprovalShown: () => void;
 }): ReactNode {
   const { list, listing } = props;
   const readFailure = (
@@ -88,8 +85,6 @@ export function SkillListTab(props: {
         <NeedsApproval
           lines={listing.list.waiting}
           reviewer={list.data.reviewer}
-          asked={props.needsApprovalAsked}
-          onShown={props.onNeedsApprovalShown}
           onOpenSkill={props.onOpenSkill}
           onOpenReview={(skillId, version) =>
             props.onOpen({ kind: "review", skillId, version })
@@ -533,34 +528,19 @@ function AuthorName(props: { readonly author: Author }): ReactNode {
 /**
  * The strip of changes waiting on the skills the pick lists, shown only while
  * one waits. Its reviewer reviews a change; anyone else may view it.
- *
- * The bell's row for several skills waiting asks for it by `asked`: the strip
- * comes into view and takes focus, also for an ask made before the list was
- * read, and `onShown` hands the ask back so it is taken once.
  */
 function NeedsApproval(props: {
   readonly lines: readonly WaitingLine[];
   readonly reviewer: boolean;
-  readonly asked: number | null;
-  readonly onShown: () => void;
   readonly onOpenSkill: (skill: ListedSkill, version: string) => void;
   readonly onOpenReview: (skillId: string, version: string) => void;
 }): ReactNode {
-  const { lines, asked, onShown } = props;
-  const section = useRef<HTMLElement>(null);
-  useEffect(() => {
-    if (asked === null) return;
-    section.current?.scrollIntoView({ block: "start" });
-    section.current?.focus({ preventScroll: true });
-    onShown();
-  }, [asked, onShown]);
+  const { lines } = props;
   if (lines.length === 0) return null;
   return (
     <section
-      ref={section}
-      tabIndex={-1}
       aria-label="Needs approval"
-      className="flex min-w-0 flex-col rounded-lg border border-border/60 bg-foreground/3 pb-1 outline-none"
+      className="flex min-w-0 flex-col rounded-lg border border-border/60 bg-foreground/3 pb-1"
     >
       <div className="flex items-center gap-2 px-3 pt-2 pb-1 text-ui-sm font-medium">
         Needs approval

@@ -1,12 +1,13 @@
 import {
-  useCallback,
   useEffect,
   useEffectEvent,
   useLayoutEffect,
+  useRef,
   useState,
   useSyncExternalStore,
   type Dispatch,
   type ReactNode,
+  type RefObject,
   type SetStateAction,
 } from "react";
 import { useQueryClient } from "@tanstack/react-query";
@@ -27,8 +28,10 @@ import {
   acknowledgeSettingsOpenIntent,
   skillReviewStillAsked,
   useSkillReviewAsked,
+  type SkillPageOpen,
   type SkillReviewIntent,
 } from "@/stores/tabs/settings-open-intent-store";
+import { PANEL_PANE_SELECTOR } from "@/components/settings/use-settings-anchor-reveal";
 import { ActivityTab, ActivityTabDot } from "./activity-tab";
 import { ReviewHistoryEntry } from "./review-history-entry";
 import { DeletedSkillsTab } from "./deleted-skills-tab";
@@ -116,7 +119,6 @@ export function SkillsForPick(props: {
   const [search, setSearch] = useState("");
   const [tab, setTab] = useState("skills");
   const pickKey = skillsPickKey(props.pick);
-  const needsApproval = useNeedsApprovalAsk(tab, pickKey);
   const [shownPick, setShownPick] = useState(pickKey);
   if (shownPick !== pickKey) {
     setShownPick(pickKey);
@@ -146,14 +148,15 @@ export function SkillsForPick(props: {
     setTab,
   });
   // A bell row about the environment moves to its tab as a press on the tab
-  // does: Activity for the changed-without-approval line, Skills for several
-  // skills waiting, whose Needs approval list then comes into view.
+  // does: Activity for the changed-without-approval line; Skills for several
+  // skills waiting, whose Needs approval list leads that tab, with nothing
+  // open over it.
   const pageOpen = useAskedPage(environmentId, (asked) => {
     setTab(asked.opens === "activity" ? "activity" : "skills");
-    needsApproval.ask(asked.opens === "needs approval" ? asked.id : null);
     clearReview();
     setOpen(null);
   });
+  const page = useNeedsApprovalFromTop(pageOpen);
   useReviewWithoutComputer({
     noComputer: listing.noComputer,
     deletedRefused,
@@ -168,6 +171,7 @@ export function SkillsForPick(props: {
   return (
     <>
       <Tabs
+        ref={page}
         value={tab}
         onValueChange={(value) => {
           setTab(value);
@@ -208,8 +212,6 @@ export function SkillsForPick(props: {
             onPick={props.onPick}
             onOpen={openManually}
             onOpenSkill={openSkill}
-            needsApprovalAsked={needsApproval.asked}
-            onNeedsApprovalShown={needsApproval.shown}
           />
         </TabsContent>
         <TabsContent value="deleted">
@@ -458,31 +460,22 @@ function sourceRow(
 }
 
 /**
- * The bell's ask for Needs approval, held until the list takes it (`shown`).
- * Any move off Skills or to another pick drops it first, also the page's own
- * (a removal that lands on Deleted, a skill card's open), so a later return
- * does not pull the person back to the list.
+ * Each press of the bell's row for several skills waiting brings the Settings
+ * pane back to its top, where Needs approval leads the Skills tab: Settings
+ * open as a tab may have been left scrolled down that tab. The returned ref
+ * goes on the page, so the pane found is the one around it.
  */
-function useNeedsApprovalAsk(
-  tab: string,
-  pickKey: string,
-): {
-  readonly asked: number | null;
-  readonly ask: (id: number | null) => void;
-  readonly shown: () => void;
-} {
-  const [held, setHeld] = useState<{
-    readonly id: number;
-    readonly pickKey: string;
-  } | null>(null);
-  if (held !== null && (tab !== "skills" || held.pickKey !== pickKey))
-    setHeld(null);
-  const shown = useCallback(() => setHeld(null), []);
-  return {
-    asked: held?.id ?? null,
-    ask: (id) => setHeld(id === null ? null : { id, pickKey }),
-    shown,
-  };
+function useNeedsApprovalFromTop(
+  pageOpen: SkillPageOpen | null,
+): RefObject<HTMLDivElement | null> {
+  const page = useRef<HTMLDivElement>(null);
+  const askedId = pageOpen?.opens === "needs approval" ? pageOpen.id : null;
+  useEffect(() => {
+    if (askedId === null) return;
+    const pane = page.current?.closest(PANEL_PANE_SELECTOR);
+    if (pane !== null && pane !== undefined) pane.scrollTop = 0;
+  }, [askedId]);
+  return page;
 }
 
 /**

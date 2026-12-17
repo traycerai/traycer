@@ -17,7 +17,6 @@ import {
 import {
   SkillStoreShell,
   answered,
-  diffLines,
   listedSkill,
   minutesAgo,
   mountSkillsPageForPick,
@@ -168,11 +167,50 @@ describe("the Needs approval strip", () => {
     await user.click(lines[1]);
 
     const review = await screen.findByRole("dialog");
-    expect(await within(review).findByText("Second proposal.")).toBeTruthy();
+    // A skill with no row is new, so its name opens the reading of that
+    // change: the second proposal, not a comparison with an empty Now.
+    expect(
+      within(review).getByRole("heading", { name: "brand-new" }),
+    ).toBeTruthy();
+    expect(
+      within(review).getByText("New skill from Scribe · 10m"),
+    ).toBeTruthy();
+    expect(within(review).queryByText(/^Change from/)).toBeNull();
+    expect(within(review).queryByText("Now")).toBeNull();
+    expect(within(review).queryByText("Proposed")).toBeNull();
+    expect(within(review).queryByTestId("diff-patch")).toBeNull();
+    expect(
+      await within(review).findByText("Why: Second proposal."),
+    ).toBeTruthy();
     expect(within(review).queryByText("First proposal.")).toBeNull();
-    await waitFor(() => {
-      expect(diffLines().added).toContain("second line");
-    });
+    expect(within(review).queryByText("Why: First proposal.")).toBeNull();
+    expect(await within(review).findByText("second line")).toBeTruthy();
+    expect(within(review).queryByText("first line")).toBeNull();
+    const text = review.textContent;
+    const whyAt = text.indexOf("Why: Second proposal.");
+    const appliesAt = text.indexOf("Applies to");
+    const onceAt = text.indexOf("Once accepted");
+    const bodyAt = text.indexOf("second line");
+    expect(whyAt).toBeGreaterThanOrEqual(0);
+    expect(appliesAt).toBeGreaterThan(whyAt);
+    expect(onceAt).toBeGreaterThan(appliesAt);
+    expect(bodyAt).toBeGreaterThan(onceAt);
+    expect(within(review).getByText("Applies to")).toBeTruthy();
+    expect(within(review).getByText("All of traycerai")).toBeTruthy();
+    const choice = within(review).getByRole("group", { name: "Once accepted" });
+    expect(
+      within(choice).getByRole("button", { name: "Frozen", pressed: true }),
+    ).toBeTruthy();
+    expect(
+      within(choice).getByRole("button", {
+        name: "Self-evolving",
+        pressed: false,
+      }),
+    ).toBeTruthy();
+    expect(
+      within(review).getByRole("button", { name: "Decline" }),
+    ).toBeTruthy();
+    expect(within(review).getByRole("button", { name: "Accept" })).toBeTruthy();
   });
 
   it("steps a review through only the changes a bot's strip lists, and moves on to the next of them after a decision", async () => {

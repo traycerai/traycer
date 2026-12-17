@@ -326,6 +326,7 @@ describe("Traycer's update review", () => {
             replaced: ["traycer-v1"],
             result: { version: resultVersion },
             reason,
+            frozen: null,
           },
         ]);
       });
@@ -415,6 +416,7 @@ describe("Traycer's update review", () => {
       replaced: ["agent-v1"],
       result: { version: "app-v0" },
       reason: "Declined",
+      frozen: null,
     });
 
     // The review moves on only once the list is read again, which is held
@@ -655,6 +657,7 @@ describe("Traycer's update review", () => {
             replaced: ["agent-v1", "traycer-v1"],
             result: { version: resultVersion },
             reason,
+            frozen: null,
           },
         ]);
       });
@@ -1044,7 +1047,9 @@ describe("the move line on a built-in's own copy", () => {
     const review = await reviewOfChangeFor("our current wording\n");
 
     expect(
-      await within(review).findByText("Moves it from Team to Scribe."),
+      await within(review).findByText(
+        "Moves it from All of Acme to Only Scribe.",
+      ),
     ).toBeTruthy();
   });
 });

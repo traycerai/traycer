@@ -5,7 +5,6 @@ import {
   type ChildChatRequest,
   type ChildRequestChat,
 } from "@/components/chat/use-open-chat-requests";
-import { useFullscreenBlocker } from "@/lib/sandbox/overlay-owner";
 
 /** A chat's open requests, and its child agents' open permissions. */
 export interface OpenRequests {
@@ -17,12 +16,17 @@ export interface OpenRequests {
 
 /**
  * The tile's chat's open requests and its children's, read where they are
- * answered. No MCP App stays fullscreen while any is open.
+ * answered.
+ *
+ * They hold no fullscreen blocker. The agent goes on working while one is
+ * open, and one can stay open for hours in any task the reader has visited,
+ * so it must not keep an artifact or app from expanding anywhere in the
+ * window. An approval that stops the agent does block
+ * (`chat-tile-lower-surfaces.tsx`).
  */
 export function useOpenRequests(): OpenRequests {
   const requests = useOpenChatRequests();
   const children = useChildChatRequests();
-  useFullscreenBlocker(requests.length + children.requests.length > 0);
   return {
     asking: children.asking,
     requests,

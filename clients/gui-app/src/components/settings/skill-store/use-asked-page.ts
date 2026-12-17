@@ -10,10 +10,9 @@ import {
  * place in it: `onAsked` runs once for each such open, in the render that
  * brings it, so it wins over a reset to Skills made earlier in that render.
  *
- * Returns the latest open, or null before any. Keyed on its id, the place
- * starts afresh on each press, also one made while it is already open:
- * Activity reads again from the opening period, and Needs approval comes into
- * view again.
+ * Returns the latest open, or null before any. Keyed on its id, Activity
+ * starts afresh on each press, also one made while it is already open: it
+ * reads again from the opening period.
  */
 export function useAskedPage(
   environmentId: string,
