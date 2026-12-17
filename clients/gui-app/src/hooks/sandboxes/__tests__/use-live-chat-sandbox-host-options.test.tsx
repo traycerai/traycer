@@ -13,6 +13,7 @@ import {
   notifyManager,
   QueryClient,
   QueryClientProvider,
+  onlineManager,
   QueryObserver,
 } from "@tanstack/react-query";
 import { useEffect, type ReactNode } from "react";
@@ -50,9 +51,11 @@ const sources = vi.hoisted<{
   serving: ChatServing | null;
   directory: readonly HostDirectoryEntry[];
   refusalByHostId: ReadonlyMap<string, string>;
+  servingListeners: Set<() => void>;
 }>(() => ({
   binding: null,
   serving: null,
+  servingListeners: new Set(),
   directory: [],
   refusalByHostId: new Map(),
 }));
@@ -61,9 +64,19 @@ vi.mock("@/lib/host", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@/lib/host")>()),
   useHostBinding: () => sources.binding,
 }));
-vi.mock("@/lib/chats/chat-serving-witness", () => ({
-  useChatServing: () => sources.serving,
-}));
+vi.mock("@/lib/chats/chat-serving-witness", async () => {
+  const { useSyncExternalStore } = await import("react");
+  return {
+    useChatServing: () =>
+      useSyncExternalStore(
+        (listener) => {
+          sources.servingListeners.add(listener);
+          return () => sources.servingListeners.delete(listener);
+        },
+        () => sources.serving,
+      ),
+  };
+});
 vi.mock("@/hooks/chats/use-chat-stream-sync-state", () => ({
   useChatStreamSyncState: () => ({ status: "open", hasContent: true }),
 }));
@@ -904,7 +917,14 @@ describe("a sandbox press in rendered labels", () => {
           render(tree("live"));
         }
       });
-      expect(chipWord()).toBe("Awake");
+      // A cancelled replacement is no answer: the pre-press row is still cached.
+      expect(chipWord()).toBe(ending === "cancelled" ? "Suspending" : "Awake");
+      if (ending === "cancelled") {
+        act(() => {
+          queryClient.removeQueries({ queryKey: listKey, exact: true });
+        });
+        expect(chipWord()).toBe("Awake");
+      }
       await act(async () => {
         automation.answer("automation");
         list.answer(listed("awake"));
@@ -915,6 +935,98 @@ describe("a sandbox press in rendered labels", () => {
       });
     },
   );
+
+  it("holds Suspending through the lifecycle refresh that cancels and re-reads both lists", async () => {
+    const {
+      binding,
+      fetchRegisteredHosts,
+      mount,
+      settleReads,
+      listKey,
+      registryKey,
+    } = setup();
+    fetchRegisteredHosts.mockResolvedValue(registry("awake"));
+    await mount("live");
+    const request = heldRequest<SandboxLifecycleVerbFetchResult>();
+    binding.auth.runSandboxVerb.mockImplementationOnce(request.send);
+    const { done } = await startPress(
+      () => actions().verb("suspend"),
+      request.started,
+    );
+    const settleList = heldRequest<SandboxListFetchResult>();
+    const settleRegistry = heldRequest<HostListResponse>();
+    const edgeList = heldRequest<SandboxListFetchResult>();
+    const edgeRegistry = heldRequest<HostListResponse>();
+    binding.auth.listSandboxes
+      .mockImplementationOnce(settleList.send)
+      .mockImplementationOnce(edgeList.send);
+    fetchRegisteredHosts
+      .mockImplementationOnce(settleRegistry.send)
+      .mockImplementationOnce(edgeRegistry.send);
+    await act(async () => {
+      request.answer({ kind: "ok", settled: true, state: "suspended" });
+      await done;
+      await Promise.all([settleList.started, settleRegistry.started]);
+    });
+    expect(chipWord()).toBe("Suspending");
+    sources.serving = {
+      ownerHostId: HOST,
+      state: "live",
+      catchingUp: "transfer",
+    };
+    await act(async () => {
+      for (const listener of sources.servingListeners) listener();
+      await Promise.all([edgeList.started, edgeRegistry.started]);
+    });
+    expect(binding.auth.listSandboxes.mock.calls.length).toBeGreaterThanOrEqual(
+      3,
+    );
+    expect(chipWord()).toBe("Suspending");
+    expect(taskWord()).toBe("Suspending");
+    await act(async () => {
+      edgeList.answer(listed("suspended"));
+      edgeRegistry.answer(registry("suspended"));
+      await settleReads(listKey, registryKey);
+    });
+    expect(chipWord()).toBe("Suspended");
+  });
+
+  it("holds Suspending while a read waits for the network and ends when it lands", async () => {
+    const {
+      binding,
+      fetchRegisteredHosts,
+      mount,
+      queryClient,
+      settleReads,
+      listKey,
+      registryKey,
+    } = setup();
+    fetchRegisteredHosts.mockResolvedValue(registry("awake"));
+    await mount("live");
+    const request = heldRequest<SandboxLifecycleVerbFetchResult>();
+    binding.auth.runSandboxVerb.mockImplementationOnce(request.send);
+    const { done } = await startPress(
+      () => actions().verb("suspend"),
+      request.started,
+    );
+    onlineManager.setOnline(false);
+    try {
+      await act(async () => {
+        request.answer({ kind: "ok", settled: true, state: "suspended" });
+        await done;
+      });
+      expect(queryClient.getQueryState(listKey)?.fetchStatus).toBe("paused");
+      expect(chipWord()).toBe("Suspending");
+      binding.auth.listSandboxes.mockResolvedValue(listed("suspended"));
+      fetchRegisteredHosts.mockResolvedValue(registry("suspended"));
+    } finally {
+      await act(async () => {
+        onlineManager.setOnline(true);
+        await settleReads(listKey, registryKey);
+      });
+    }
+    expect(chipWord()).toBe("Suspended");
+  });
 
   it("holds Suspending when a registry family invalidation replaces both settle reads", async () => {
     const { binding, fetchRegisteredHosts, mount, queryClient } = setup();

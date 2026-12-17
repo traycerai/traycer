@@ -1,5 +1,5 @@
 import { useMemo, useSyncExternalStore } from "react";
-import type { QueryClient } from "@tanstack/react-query";
+import { CancelledError, type QueryClient } from "@tanstack/react-query";
 import type { HostSandboxState } from "@traycer/protocol/host/host-status";
 import type { SandboxLifecycleVerb } from "@traycer/protocol/host/sandbox-control";
 import { useAuthStore } from "@/stores/auth/auth-store";
@@ -100,21 +100,31 @@ export function refreshSandboxPressLists(
   );
   if (activePresses.length === 0) return;
 
+  // A press is held until each observed list reports a result that began after
+  // the settle. A cancel, a revert, a replaced read or a pause leaves the cache
+  // on its pre-press rows, so none of them is an ending.
   const cache = client.getQueryCache();
-  const pending = new Map<string, readonly unknown[]>();
+  const pending = new Map<
+    string,
+    {
+      readonly queryKey: readonly unknown[];
+      readonly dataUpdatedAt: number;
+      readonly errorUpdatedAt: number;
+    }
+  >();
   if (scope.auth !== null) {
     const keys = [
       sandboxQueryKeys.list(scope.auth, scope.userId),
       authQueryKeys.registeredHosts(scope.auth, scope.userId),
     ];
     for (const queryKey of keys) {
-      const query = cache.find({
+      const query = cache.find({ queryKey, exact: true, type: "active" });
+      if (query === undefined) continue;
+      pending.set(query.queryHash, {
         queryKey,
-        exact: true,
-        type: "active",
-        fetchStatus: "fetching",
+        dataUpdatedAt: query.state.dataUpdatedAt,
+        errorUpdatedAt: query.state.errorUpdatedAt,
       });
-      if (query !== undefined) pending.set(query.queryHash, queryKey);
     }
   }
 
@@ -131,17 +141,21 @@ export function refreshSandboxPressLists(
     if (activePresses.every((press) => press.signal.aborted)) stop();
   };
   const unsubscribe = cache.subscribe(({ query, type }) => {
-    const queryKey = pending.get(query.queryHash);
-    if (queryKey === undefined) return;
+    const watched = pending.get(query.queryHash);
+    if (watched === undefined) return;
+    const { state } = query;
+    const landed =
+      state.dataUpdatedAt !== watched.dataUpdatedAt ||
+      (state.errorUpdatedAt !== watched.errorUpdatedAt &&
+        !(state.error instanceof CancelledError));
     const lostObserver =
       (type === "observerRemoved" || type === "observerOptionsUpdated") &&
-      cache.find({ queryKey, exact: true, type: "active" }) === undefined;
-    // A refetch can replace the transport while the query is still fetching.
-    if (
-      type === "removed" ||
-      query.state.fetchStatus !== "fetching" ||
-      lostObserver
-    ) {
+      cache.find({
+        queryKey: watched.queryKey,
+        exact: true,
+        type: "active",
+      }) === undefined;
+    if (type === "removed" || landed || lostObserver) {
       pending.delete(query.queryHash);
       if (pending.size === 0) finish();
     }

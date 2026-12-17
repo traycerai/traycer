@@ -154,6 +154,9 @@ function identityCues(
   };
 }
 
+/** A stage-mode row on a sleeping sandbox: picking it does not wake it. */
+export const STAGED_WAKE_CUE = "Stays asleep";
+
 function compactStatus(
   host: HostScopeOption,
   flags: ChoiceFlags,
@@ -170,7 +173,7 @@ function compactStatus(
     flags.consequence !== null &&
     isSleepingSandboxPick(host)
   )
-    return "Stays asleep";
+    return STAGED_WAKE_CUE;
   if (status !== null && status !== HOST_SANDBOX_STATE_WORDS.awake)
     return status.charAt(0).toUpperCase() + status.slice(1);
   if (flags.disabled) return "Unavailable";

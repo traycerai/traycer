@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { SandboxSummary } from "@traycer/protocol/host/sandbox-control";
+import { withSandboxDisplayState } from "@/hooks/sandboxes/sandbox-press-labels";
 import { sandboxSummaryFixture } from "@/hooks/sandboxes/__tests__/sandbox-fixtures";
 import {
   chatAgentSandboxCounts,
@@ -104,6 +105,18 @@ describe("chatAgentSandboxStateCounts", () => {
       { pill: { word: "Suspended", tone: "muted", dot: "ring" }, count: 1 },
       { pill: { word: "Failed", tone: "destructive", dot: "solid" }, count: 1 },
     ]);
+  });
+});
+
+describe("chatAgentSandboxStateCounts under a press", () => {
+  it("orders groups by the displayed state, not the server state", () => {
+    const [first, second] = [own({ state: "awake" }), own({ state: "awake" })];
+    expect(
+      chatAgentSandboxStateCounts([
+        withSandboxDisplayState(first, first.state, "suspend"),
+        second,
+      ]).map(({ pill }) => pill.word),
+    ).toEqual(["Awake", "Suspending"]);
   });
 });
 

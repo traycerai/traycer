@@ -26,7 +26,11 @@ import { isCoarsePointer } from "@/hooks/ui/use-coarse-pointer";
 import { listNavigationKey } from "@/lib/keybindings/list-navigation-key";
 import { cn } from "@/lib/utils";
 import { HostChoiceFilters } from "./host-choice-filters";
-import type { HostChoice, HostTypeFilter } from "./host-choice-model";
+import {
+  STAGED_WAKE_CUE,
+  type HostChoice,
+  type HostTypeFilter,
+} from "./host-choice-model";
 import { HostChoiceResults } from "./host-choice-results";
 import {
   HOST_PICKER_ACTION_ICON,
@@ -42,6 +46,7 @@ import { useHostChoiceRows } from "./use-host-choice-rows";
 import {
   hostOptionDisplayedStatusWord,
   hostOptionStatusWord,
+  type HostRowSurfaceState,
 } from "./host-option-model";
 import { HOST_SANDBOX_STATE_WORDS } from "@traycer/protocol/host/host-status";
 
@@ -104,34 +109,67 @@ function compactCue(choice: HostChoice): string | null {
   return null;
 }
 
-function renderedChoiceStatus(choice: HostChoice, cue: string | null) {
-  const { info, detail } = choice;
-  if (info === undefined) return { cue, detail };
-  const { host, surfaceState, baseDetail } = info;
-  const status = hostOptionStatusWord(host, surfaceState);
-  const display = hostOptionDisplayedStatusWord(host, surfaceState);
-  if (status === null || display === null || display === status)
-    return { cue, detail };
+function offersWakeWhileWaking(
+  surfaceState: HostRowSurfaceState,
+  display: string,
+  wake: string | null,
+  cue: string | null,
+): boolean {
+  return (
+    surfaceState.kind !== "refused" &&
+    (display === HOST_SANDBOX_STATE_WORDS.resuming ||
+      display === HOST_SANDBOX_STATE_WORDS.starting) &&
+    (wake !== null || cue === STAGED_WAKE_CUE)
+  );
+}
+
+function displayedDetail(
+  info: NonNullable<HostChoice["info"]>,
+  detail: string | null,
+  status: string,
+  display: string,
+): string | null {
+  const { surfaceState, baseDetail } = info;
   const fields = baseDetail.split(" · ");
   const index = fields.lastIndexOf(status);
   if (index !== -1) fields[index] = display;
   if (surfaceState.kind === "refused" && surfaceState.word === status)
     fields.push(surfaceState.word);
-  const nextDetail = detail?.startsWith(baseDetail)
+  return detail?.startsWith(baseDetail)
     ? fields.join(" · ") + detail.slice(baseDetail.length)
     : detail;
+}
+
+function renderedChoiceStatus(choice: HostChoice, cue: string | null) {
+  const { info, detail } = choice;
+  const wake = choice.wakeLabel ?? null;
+  if (info === undefined) return { cue, detail, wake };
+  const { host, surfaceState } = info;
+  const status = hostOptionStatusWord(host, surfaceState);
+  const display = hostOptionDisplayedStatusWord(host, surfaceState);
+  if (status === null || display === null || display === status)
+    return { cue, detail, wake };
+  const nextDetail = displayedDetail(info, detail, status, display);
   const compactStatus = status.charAt(0).toUpperCase() + status.slice(1);
+  if (offersWakeWhileWaking(surfaceState, display, wake, cue))
+    // A server-reported wake in flight shows its word, not the offer to wake.
+    return {
+      cue: display.charAt(0).toUpperCase() + display.slice(1),
+      detail: nextDetail,
+      wake: null,
+    };
   if (
     surfaceState.kind === "refused" ||
     status === HOST_SANDBOX_STATE_WORDS.awake ||
     cue === null
   )
-    return { cue, detail: nextDetail };
+    return { cue, detail: nextDetail, wake };
   const hasStatus =
     cue === compactStatus || cue.endsWith(` · ${compactStatus}`);
   return {
     cue: hasStatus ? cue.slice(0, -compactStatus.length) + display : cue,
     detail: nextDetail,
+    wake,
   };
 }
 
@@ -140,8 +178,8 @@ function HostChoiceCue(props: {
   readonly extra: string | null;
 }): ReactNode {
   const { choice, extra } = props;
-  const wake = choice.wakeLabel;
   const rendered = renderedChoiceStatus(choice, compactCue(choice));
+  const wake = rendered.wake;
   const cue = wake ?? rendered.cue;
   const detail = [
     choice.local &&
@@ -151,7 +189,7 @@ function HostChoiceCue(props: {
       ? "This computer"
       : null,
     rendered.detail,
-    choice.consequence ?? wake,
+    choice.consequence ?? choice.wakeLabel,
     extra,
   ]
     .filter(Boolean)

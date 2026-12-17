@@ -2,6 +2,7 @@ import type {
   SandboxListResponse,
   SandboxSummary,
 } from "@traycer/protocol/host/sandbox-control";
+import { sandboxDisplayState } from "@/hooks/sandboxes/sandbox-press-labels";
 import {
   sandboxStatePill,
   type SandboxStatusPill,
@@ -104,7 +105,9 @@ export function chatAgentSandboxStateCounts(
       byWord.set(pill.word, {
         pill,
         count: 1,
-        rank: STATE_ORDER.indexOf(sandbox.state),
+        rank: STATE_ORDER.indexOf(
+          sandboxDisplayState(sandbox) ?? sandbox.state,
+        ),
       });
     } else {
       seen.count += 1;

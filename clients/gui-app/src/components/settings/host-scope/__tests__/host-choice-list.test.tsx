@@ -8,6 +8,13 @@ import {
   screen,
 } from "@testing-library/react";
 import type { ReactNode } from "react";
+import { hostChoice } from "@/components/settings/host-scope/host-choice-model";
+import { hostScopeOptionFixture } from "@/components/settings/host-scope/host-scope-fixture";
+import { withSandboxDisplayState } from "@/hooks/sandboxes/sandbox-press-labels";
+import {
+  sandboxHostListItemFixture,
+  sandboxSummaryFixture,
+} from "@/hooks/sandboxes/__tests__/sandbox-fixtures";
 import { HostChoiceList } from "@/components/settings/host-scope/host-choice-list";
 import type { HostChoice } from "@/components/settings/host-scope/host-choice-model";
 import {
@@ -414,6 +421,59 @@ describe("HostChoiceList", () => {
         ?.textContent,
     ).toBe("Unavailable");
   });
+
+  it.each([
+    { mode: "stage", consequence: "Selecting won’t wake it", immediate: false },
+    { mode: "wake", consequence: "Wakes on selection", immediate: true },
+  ] as const)(
+    "shows Resuming in the $mode-mode cue while a Resume press is open on a sleeping sandbox",
+    ({ mode, consequence, immediate }) => {
+      const sleeping = hostScopeOptionFixture({
+        hostId: "box",
+        name: "Sleeping box",
+        kind: "sandbox",
+        isLocalMachine: false,
+        connectable: false,
+        item: sandboxHostListItemFixture("box", "suspended", false),
+        sandbox: {
+          state: "suspended",
+          frozen: false,
+          summary: sandboxSummaryFixture({
+            id: "box",
+            hostId: "box",
+            state: "suspended",
+          }),
+          ownerKind: "user",
+          teamOwned: false,
+        },
+      });
+      const flags = {
+        inTask: false,
+        disabled: false,
+        immediate,
+        consequence,
+        mode,
+      };
+      const idle = hostChoice(sleeping, flags);
+      const pressed = hostChoice(
+        withSandboxDisplayState(sleeping, "suspended", "resume"),
+        flags,
+      );
+      const cue = (item: HostChoice): string | null => {
+        const { unmount } = renderList([item], null, null, null);
+        const text =
+          (
+            row("box").querySelector("[data-host-wake]") ??
+            row("box").querySelector('[data-slot="host-choice-cue"]')
+          )?.textContent ?? null;
+        unmount();
+        return text;
+      };
+      expect(cue(idle)).toBe(immediate ? "Wake" : "Stays asleep");
+      expect(cue(pressed)).toBe("Resuming");
+      expect(pressed.consequence).toBe(consequence);
+    },
+  );
 
   it("requires a second choice for overflowing paid wake terms, resets switched review, and invalidates changed terms", () => {
     const first = choice({
