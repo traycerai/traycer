@@ -248,8 +248,10 @@ describe("the bell's Changed without approval line", () => {
     const line = await screen.findByRole("button", {
       name: "Integration head updated migrations",
     });
+    const group = screen.getByTestId("changed-without-approval-group");
+    expect(within(group).getByText("Changed without approval")).toBeTruthy();
+    expect(within(group).getAllByTestId("skill-change-line")).toHaveLength(1);
     expect(line).toBeTruthy();
-    expect(screen.getByText("Changed without approval")).toBeTruthy();
     expect(screen.getByRole("button", { name: /1 needs you/ })).toBeTruthy();
     expect(document.querySelector("[data-sonner-toast]")).toBeNull();
 
@@ -275,15 +277,12 @@ describe("the bell's Changed without approval line", () => {
         );
       }),
     ).toBe(true);
-    // With nothing else in the feed, the panel says the person is caught up,
-    // and still draws the group, now empty, above that.
-    expect(await screen.findByText("You're all caught up")).toBeTruthy();
-    expect(
-      within(screen.getByTestId("changed-without-approval-group")).getByText(
-        "Changed without approval",
-      ),
-    ).toBeTruthy();
-    expect(screen.getByText("Nothing new.")).toBeTruthy();
+    // With nothing else in the feed, the panel says the person is caught up.
+    // The group is hidden once it has no line, as Needs you is.
+    expect(await screen.findByTestId("notifications-empty")).toBeTruthy();
+    expect(screen.getByText("You're all caught up")).toBeTruthy();
+    expect(screen.queryByTestId("changed-without-approval-group")).toBeNull();
+    expect(screen.queryByText("Changed without approval")).toBeNull();
     expect(screen.queryByRole("button", { name: /needs you/ })).toBeNull();
   });
 
@@ -435,7 +434,7 @@ describe("the bell's Changed without approval line", () => {
     expect(document.querySelector("[data-sonner-toast]")).toBeNull();
   });
 
-  it("says Nothing new when a decision is waiting and no change counts", async () => {
+  it("shows the waiting decision under Needs you and hides Changed without approval", async () => {
     const shell = new SkillStoreShell();
     const { readAt, at } = clock();
     shell.skillsIn.set(ENVIRONMENT_ID, [
@@ -467,8 +466,8 @@ describe("the bell's Changed without approval line", () => {
     expect(screen.getByTestId("notifications-popover").textContent).toContain(
       "pending",
     );
-    expect(screen.getByText("Changed without approval")).toBeTruthy();
-    expect(screen.getByText("Nothing new.")).toBeTruthy();
+    expect(screen.queryByTestId("changed-without-approval-group")).toBeNull();
+    expect(screen.queryByText("Changed without approval")).toBeNull();
     expect(screen.queryByTestId("skill-change-line")).toBeNull();
   });
 
