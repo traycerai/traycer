@@ -503,8 +503,10 @@ describe("NotificationsBell", () => {
     expect(screen.queryByTestId("notifications-needs-you-badge")).toBeNull();
     expect(screen.queryByTestId("notifications-quiet-dot")).toBeNull();
     expect(
-      screen.getByTestId("notifications-bell").getAttribute("aria-label"),
-    ).toBe("Notifications, 150 notifications need attention");
+      screen.getByRole("button", {
+        name: "Notifications, 150 notifications need attention",
+      }),
+    ).toBeTruthy();
 
     act(() => {
       useNeedsYouTaskCountStore.setState({ count: 2 });
@@ -516,9 +518,10 @@ describe("NotificationsBell", () => {
     expect(screen.queryByTestId("notifications-attention-badge")).toBeNull();
     expect(screen.queryByTestId("notifications-quiet-dot")).toBeNull();
     expect(screen.queryByTestId("notifications-unknown-indicator")).toBeNull();
+    // The 150 failures stay out, as they do from the amber mark.
     expect(
-      screen.getByTestId("notifications-bell").getAttribute("aria-label"),
-    ).toBe("Notifications, 2 need you, 150 need attention");
+      screen.getByRole("button", { name: "Notifications, 2 need you" }),
+    ).toBeTruthy();
   });
 
   it("hides the amber Needs you mark when Needs action is switched off", () => {
@@ -608,12 +611,11 @@ describe("NotificationsBell", () => {
         badge: "6",
       },
       {
-        mix: "decisions, notices and a failure",
+        mix: "decisions and notices over a failure",
         decisions: 1,
         notices: 2,
         attention: 1,
-        label:
-          "Notifications, 1 needs you, 2 changed without approval, 1 needs attention",
+        label: "Notifications, 1 needs you, 2 changed without approval",
         badge: "3",
       },
       {

@@ -171,12 +171,11 @@ describe("MobileNotificationsButton", () => {
         badge: "6",
       },
       {
-        mix: "decisions, notices and failures",
+        mix: "decisions and notices over failures",
         decisions: 2,
         notices: 1,
         attention: 5,
-        label:
-          "Notifications, 2 need you, 1 changed without approval, 5 need attention",
+        label: "Notifications, 2 need you, 1 changed without approval",
         badge: "3",
       },
       {

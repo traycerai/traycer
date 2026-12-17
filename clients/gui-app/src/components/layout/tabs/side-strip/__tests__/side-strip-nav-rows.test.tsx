@@ -453,6 +453,21 @@ describe("SideStripNavRows", () => {
       ).toBe("Notifications, 2 need you, status unavailable");
     });
 
+    it("says an unread prompt's task once, though its task and its row are both counted", async () => {
+      renderStrip("left");
+      await screen.findByTestId("side-tab-strip");
+
+      // One approval drives the task in the amber count and its unread row in
+      // the failures' count.
+      seedApprovals(1);
+
+      const row = screen.getByRole("button", {
+        name: "Notifications, 1 needs you",
+      });
+      const pill = within(row).getByTestId("side-strip-inbox-count");
+      expect(pill.textContent).toBe("1");
+    });
+
     it("does not label an unread Needs action row when that kind is switched off", async () => {
       useSettingsStore.setState({
         notificationNotify: {
@@ -565,12 +580,11 @@ describe("SideStripNavRows", () => {
           count: "6",
         },
         {
-          mix: "decisions, notices and a failure",
+          mix: "decisions and notices over a failure",
           decisions: 1,
           notices: 2,
           attention: 1,
-          label:
-            "Notifications, 1 needs you, 2 changed without approval, 1 needs attention",
+          label: "Notifications, 1 needs you, 2 changed without approval",
           count: "3",
         },
         {
