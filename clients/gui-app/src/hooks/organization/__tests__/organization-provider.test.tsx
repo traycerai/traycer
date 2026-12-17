@@ -643,6 +643,47 @@ describe("OrganizationProvider lifecycle projection", () => {
     });
   });
 
+  it("invalidates the pinned list when an account-wide frame moves the History marker, and not on the first marker it sees", () => {
+    const subscriptions = new Map<string, (envelope: unknown) => void>();
+    state.stream.current = {
+      wsStreamClient: {
+        subscribe: (_method, request) => ({
+          onServerFrame: (listener) => {
+            subscriptions.set(request.taskIds.join(","), listener);
+          },
+          close: () => undefined,
+        }),
+      },
+    };
+    state.view = { ...emptyView(), historyInvalidation: "marker-1" };
+    state.viewFromCache = true;
+    const queryClient = new QueryClient();
+    queryClient.setQueryData(
+      organizationKeys.view("host-1", "user-1"),
+      state.view,
+    );
+    const invalidateQueries = vi.spyOn(queryClient, "invalidateQueries");
+    const pinnedScope = {
+      queryKey: hostQueryKeys.methodScope("host-1", "epic.listPinned"),
+    };
+    renderProvider(queryClient, null);
+    const pushAccountWideFrame = (marker: string): void => {
+      act(() => {
+        subscriptions.get("")?.({
+          kind: "snapshot",
+          hasBinaryPayload: false,
+          view: { ...state.view, historyInvalidation: marker },
+        });
+      });
+    };
+
+    pushAccountWideFrame("marker-1");
+    expect(invalidateQueries).not.toHaveBeenCalledWith(pinnedScope);
+
+    pushAccountWideFrame("marker-2");
+    expect(invalidateQueries).toHaveBeenCalledWith(pinnedScope);
+  });
+
   it("keeps context and task consumers quiet when only the History token moves", async () => {
     state.view = { ...viewWithUrgentTask(), historyInvalidation: "marker-1" };
     const queryClient = new QueryClient();

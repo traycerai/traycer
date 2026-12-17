@@ -89,7 +89,7 @@ function newTaskSection(
     viewerId: VIEWER,
     groupBy: "environment",
   }).environmentSections.find((section) =>
-    section.tasks.some((row) => row.id === DRAFT_ID),
+    section.rows.some((row) => row.id === DRAFT_ID),
   )?.key;
 }
 

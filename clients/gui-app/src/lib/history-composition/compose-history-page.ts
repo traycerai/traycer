@@ -276,10 +276,11 @@ function withIntersectedRole(
 
 /**
  * Recent or created order over the composed rows, exactly as the host ordered
- * its merged page: pinned first, then the sort's time key, then id. Any other
- * sort keeps the rows where the composition put them - the order is then
- * honest about the rows present and is not a global ranking, which the
- * completeness statement's `sort: "loaded-union"` says.
+ * its merged page: pinned first (keeping pin order, with local pins after
+ * cloud pins), then the sort's time key, then id. Any other sort keeps the
+ * rows where the composition put them - the order is then honest about the
+ * rows present and is not a global ranking, which the completeness
+ * statement's `sort: "loaded-union"` says.
  */
 function orderComposedRows(
   rows: readonly HistoryListedTask[],
@@ -309,6 +310,11 @@ function compareByTimeKey(
   const leftPinned = left.pinned === true;
   const rightPinned = right.pinned === true;
   if (leftPinned !== rightPinned) return leftPinned ? -1 : 1;
+  if (leftPinned && rightPinned) {
+    // Pinned rows keep the order they came in: the server's pin order,
+    // with this host's not-yet-uploaded pins after it.
+    return Number(left.home === "local") - Number(right.home === "local");
+  }
   const leftAt = timeKey(left);
   const rightAt = timeKey(right);
   if (leftAt !== rightAt) return rightAt - leftAt;

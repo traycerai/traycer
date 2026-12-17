@@ -63,6 +63,26 @@ vi.mock("@/hooks/epics/use-cloud-epic-tasks-query", () => ({
     hostId: listing.hostId,
   }),
 }));
+vi.mock("@/hooks/epic/use-epic-list-pinned-query", () => ({
+  useEpicListPinned: () => ({ data: undefined }),
+  useEpicListPinnedPeerId: () => null,
+}));
+vi.mock("@/hooks/epic/use-epic-reorder-pinned-mutation", () => ({
+  useEpicReorderPinned: () => ({ mutate: vi.fn(), isPending: false }),
+}));
+vi.mock(
+  "@/hooks/epic/use-epic-set-pinned-mutation",
+  async (importOriginal) => ({
+    ...(await importOriginal<
+      typeof import("@/hooks/epic/use-epic-set-pinned-mutation")
+    >()),
+    useEpicSetPinned: () => ({ mutate: vi.fn() }),
+  }),
+);
+vi.mock("@/lib/host", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/lib/host")>()),
+  useHostClient: () => ({ getActiveHostId: () => null }),
+}));
 vi.mock("@/stores/tabs/use-header-tabs", async (importOriginal) => {
   const actual =
     await importOriginal<typeof import("@/stores/tabs/use-header-tabs")>();

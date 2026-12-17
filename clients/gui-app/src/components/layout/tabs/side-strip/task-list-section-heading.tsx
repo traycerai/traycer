@@ -1,5 +1,12 @@
 import type { ReactNode } from "react";
-import { Monitor, Share2, User, Users, type LucideIcon } from "lucide-react";
+import {
+  Monitor,
+  Pin,
+  Share2,
+  User,
+  Users,
+  type LucideIcon,
+} from "lucide-react";
 import { SectionHeaderTitle } from "@/components/layout/section-header-title";
 import { useHostLease } from "@/hooks/host/use-host-lease";
 import { HOST_HEALTH_WORD, hostHealthOf } from "./side-strip-host-health";
@@ -15,6 +22,7 @@ const SECTION_ICON: Readonly<Record<TaskListHeadingKind, LucideIcon>> = {
   shared: Share2,
   mine: User,
   others: Users,
+  pinned: Pin,
 };
 
 /**
@@ -32,9 +40,14 @@ export function TaskListSectionHeading(props: {
 }): ReactNode {
   const { heading } = props;
   const word = useSectionHostWord(heading.hostId);
-  // One text run for a screen reader ("Personal, 5 open"): the drawn parts
+  // One text run for a screen reader ("Personal, 5 open", or "Pinned, 3"
+  // since Pinned counts rows that are not open here as well): the drawn parts
   // are separate boxes, which it would read with a gap before the comma.
-  const spoken = [heading.title, `${String(props.count)} open`, word]
+  const countWords =
+    heading.kind === "pinned"
+      ? String(props.count)
+      : `${String(props.count)} open`;
+  const spoken = [heading.title, countWords, word]
     .filter((part) => part !== null)
     .join(", ");
   return (

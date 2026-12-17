@@ -73,7 +73,7 @@ export interface SideStripItemProps {
 export interface SideStripTabPlacement {
   readonly tab: HeaderTab;
   readonly index: number;
-  readonly dnd: HeaderTabDndConfig;
+  readonly dnd: HeaderTabDndConfig | null;
   readonly isActive: boolean;
 }
 

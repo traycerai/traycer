@@ -20271,45 +20271,25 @@ describe("session-owned write-throughs", () => {
       expect(readPinReadingTitle(session)).toBe("First Title");
     });
 
-    it.each([
-      [
-        "pin reading",
-        (session: LiveWriteThroughSession): readonly unknown[] =>
-          pinReadingKey(session),
-      ],
-      [
-        "Current tasks pin tail",
-        (session: LiveWriteThroughSession): readonly unknown[] =>
-          cloudQueryKeys.currentTasksPinTail(
-            WRITE_THROUGH_CACHE_HOST_ID,
-            session.userId,
-            "cursor-1",
-          ),
-      ],
-    ])(
-      "a stale %s delivered AFTER the live title is re-patched back to it",
-      async (_name, keyFor) => {
-        const session = acquireLiveTitledSession(
-          "epic-write-through-late-derived",
-          "tab-write-through-late-derived",
-          "alice@example.com",
-        );
-        const key = keyFor(session);
+    it("a stale pin reading delivered AFTER the live title is re-patched back to it", async () => {
+      const session = acquireLiveTitledSession(
+        "epic-write-through-late-derived",
+        "tab-write-through-late-derived",
+        "alice@example.com",
+      );
+      const key = pinReadingKey(session);
 
-        session.queryClient.setQueryData<ListTasksResponse>(key, {
-          tasks: [
-            makeWriteThroughHistoryTask(session.epicId, "", session.userId),
-          ],
-          hasMore: false,
-        });
+      session.queryClient.setQueryData<ListTasksResponse>(key, {
+        tasks: [
+          makeWriteThroughHistoryTask(session.epicId, "", session.userId),
+        ],
+        hasMore: false,
+      });
 
-        await waitFor(() => {
-          expect(readHistoryTitle(session.queryClient, key)).toBe(
-            "First Title",
-          );
-        });
-      },
-    );
+      await waitFor(() => {
+        expect(readHistoryTitle(session.queryClient, key)).toBe("First Title");
+      });
+    });
   });
 
   it("a warm, suspended session keeps writing after its metadata hold ends", () => {
