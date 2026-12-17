@@ -8,6 +8,18 @@ declare global {
         readonly id: string;
         readonly type: string;
       }>;
+      readonly fullDiffRequests: () => ReadonlyArray<{
+        readonly filePath: string;
+        readonly beforeHash: string | null;
+        readonly afterHash: string | null;
+        readonly title: string | null;
+      }>;
+      readonly recordFullDiffRequest: (request: {
+        readonly filePath: string;
+        readonly beforeHash: string | null;
+        readonly afterHash: string | null;
+        readonly title: string | null;
+      }) => void;
     };
   }
 }
@@ -83,7 +95,7 @@ test.describe("Focused document line browser behavior", () => {
         await line.evaluate((node) => node.scrollWidth <= node.clientWidth),
       ).toBe(true);
 
-      const names = line.getByRole("button");
+      const names = line.getByRole("button", { name: /^Open / });
       await expect(names).toHaveCount(2);
       for (const name of await names.all()) {
         const bounds = await boxOf(name);
@@ -105,7 +117,7 @@ test.describe("Focused document line browser behavior", () => {
 
     test("stacked names keep their full touch targets", async ({ page }) => {
       const line = await open(page, "created-and-one-edited", "light");
-      const names = line.getByRole("button");
+      const names = line.getByRole("button", { name: /^Open / });
       await expect(names).toHaveCount(2);
       for (const name of await names.all()) {
         const bounds = await boxOf(name);

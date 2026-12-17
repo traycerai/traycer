@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import { makeMessage } from "@/components/chat/__tests__/chat-message-fixtures";
 import { movedAssistantTurnPartKey } from "@/stores/chats/assistant-turn-parts";
 import { markCourierDocuments } from "@/components/courier/courier-documents";
+import { courierDocumentChange } from "@/components/courier/__tests__/courier-document-test-support";
 import type { ChatMessage, MessageSegment } from "@/stores/composer/chat-store";
 
 function text(id: string): MessageSegment {
@@ -29,12 +30,15 @@ describe("moved assistant turn part keys", () => {
         },
         {
           documents: [
-            {
+            courierDocumentChange({
               artifactId: "ticket-1",
               artifactKind: "ticket",
               title: "Release notes",
               change: "edited",
-            },
+              changes: 1,
+              changedAt: 1,
+              diff: null,
+            }),
           ],
         },
       ),

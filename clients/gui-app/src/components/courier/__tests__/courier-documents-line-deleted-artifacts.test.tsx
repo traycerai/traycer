@@ -7,6 +7,7 @@ import { coolAllEpics } from "@/components/layout/tabs/side-strip/__tests__/warm
 import { EpicSessionContext } from "@/lib/registries/epic-session-registry";
 import type { CourierDocuments } from "@/components/courier/courier-documents";
 import type { OpenEpicStoreHandle } from "@/stores/epics/open-epic/store";
+import { courierDocumentChange } from "@/components/courier/__tests__/courier-document-test-support";
 
 afterEach(() => {
   cleanup();
@@ -65,7 +66,10 @@ function renderLine(
   render(
     <TabHostProvider hostId="host-1">
       <EpicSessionContext value={session}>
-        <CourierDocumentsLine documents={documents} />
+        <CourierDocumentsLine
+          lineId="deleted-record-line"
+          documents={documents}
+        />
       </EpicSessionContext>
     </TabHostProvider>,
   );
@@ -75,15 +79,19 @@ describe("Focused document names with deleted artifact records", () => {
   it("uses the deleted record's title when the change stored no title", () => {
     renderLine(sessionWithDeletedRecords(), {
       documents: [
-        {
+        courierDocumentChange({
           artifactId: "deleted",
           artifactKind: "ticket",
           title: null,
           change: "deleted",
-        },
+          changes: 1,
+          changedAt: 1,
+          diff: null,
+        }),
       ],
     });
     expect(screen.getByText("Renamed", { exact: true })).toBeTruthy();
+    expect(screen.queryByRole("button", { name: /^Open / })).toBeNull();
     expect(screen.getByText("Deleted").parentElement?.textContent).toContain(
       "Renamed",
     );
@@ -92,14 +100,19 @@ describe("Focused document names with deleted artifact records", () => {
   it("does not offer an earlier update while the artifact has a deleted record", () => {
     renderLine(sessionWithDeletedRecords(), {
       documents: [
-        {
+        courierDocumentChange({
           artifactId: "overlap",
           artifactKind: "ticket",
           title: "Earlier title",
           change: "edited",
-        },
+          changes: 1,
+          changedAt: 2,
+          diff: null,
+        }),
       ],
     });
-    expect(screen.queryAllByRole("button")).toHaveLength(0);
+    expect(
+      screen.queryByRole("button", { name: "Open Former live title" }),
+    ).toBeNull();
   });
 });
