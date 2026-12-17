@@ -74,8 +74,8 @@ export function readSkillDrop(dropped: readonly DroppedEntry[]): SkillDrop {
   const files = dropped.length === 1 ? folderFiles(dropped[0]) : null;
   const document =
     files === null || !storable(files) ? null : skillDocument(files);
-  if (files === null || document === null) return notASkill(names);
-  return { kind: "skill", label: names.join(", "), files, ...document };
+  if (document === null) return notASkill(names);
+  return { kind: "skill", label: names.join(", "), ...document };
 }
 
 function folderFiles(entry: DroppedEntry): readonly SkillFolderFile[] | null {
@@ -158,15 +158,62 @@ function foldersOf(path: string): string[] {
     .map((_, depth) => segments.slice(0, depth + 1).join("/"));
 }
 
-function skillDocument(
-  files: readonly SkillFolderFile[],
-): { readonly name: string; readonly description: string } | null {
+/**
+ * The skill's name and description, and the files to add. The server and
+ * agents' harnesses read front matter as strict YAML, which a plain value
+ * holding ": " breaks, as a description often does. Such a `name:` or
+ * `description:` line is quoted, and the skill is added with that `SKILL.md`,
+ * so what is stored reads alike everywhere; every other byte stays as given.
+ */
+function skillDocument(files: readonly SkillFolderFile[]): {
+  readonly name: string;
+  readonly description: string;
+  readonly files: readonly SkillFolderFile[];
+} | null {
   const entries = files.filter(
     (file) => file.path.split("/").at(-1) === SKILL_ENTRY_FILE,
   );
   if (entries.length !== 1 || entries[0].path !== SKILL_ENTRY_FILE) return null;
   const text = textOrNull(entries[0].bytes);
-  return text === null ? null : frontMatter(text);
+  if (text === null) return null;
+  const read = frontMatter(text);
+  if (read !== null) return { ...read, files };
+  const quoted = withPlainLinesQuoted(text);
+  const requoted = quoted === null ? null : frontMatter(quoted);
+  if (quoted === null || requoted === null) return null;
+  const bytes = new TextEncoder().encode(quoted);
+  return {
+    ...requoted,
+    files: files.map((file) =>
+      file.path === SKILL_ENTRY_FILE ? { path: file.path, bytes } : file,
+    ),
+  };
+}
+
+/**
+ * `text` with its front matter's top-level `name:` and `description:` lines
+ * quoted where their value is plain: on the same line, and not already quoted,
+ * a block, a list or a map. Null when no line changes.
+ */
+function withPlainLinesQuoted(text: string): string | null {
+  const opening = /^\uFEFF?---(?!-)[^\r\n]*\r?\n/.exec(text);
+  if (opening === null) return null;
+  const tail = text.slice(opening[0].length);
+  const closing = /^---[ \t]*\r?$/m.exec(tail);
+  if (closing === null) return null;
+  const block = tail.slice(0, closing.index);
+  const quotedBlock = block.replace(
+    /^(name|description):([^\r\n]*?)(\r?)$/gm,
+    (line: string, key: string, rest: string, carriage: string) => {
+      const value = rest.trim();
+      return value === "" || /^["'|>[{&*!]/.test(value)
+        ? line
+        : `${key}: ${JSON.stringify(value)}${carriage}`;
+    },
+  );
+  return quotedBlock === block
+    ? null
+    : `${opening[0]}${quotedBlock}${tail.slice(closing.index)}`;
 }
 
 function textOrNull(bytes: Uint8Array): string | null {
