@@ -458,7 +458,7 @@ export function chatWorkerRows(input: {
           ...input.chats
             .filter(
               (chat) =>
-                chat.threadOf === own.id &&
+                hasThreadParent(chat, own) &&
                 chat.archivedAt === null &&
                 roleOf(chat, census) === "thread",
             )

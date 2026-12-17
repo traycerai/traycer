@@ -1,6 +1,7 @@
 import {
   chatRow,
   taskPanelBotsAndThreads,
+  taskPanelChatList,
   threadParentId,
 } from "@/components/task-bots/chat-rows";
 import {
@@ -46,10 +47,10 @@ export interface TaskBotMentionEntries {
    */
   readonly unlisted: ReadonlyArray<EpicChatMentionEntry>;
   /**
-   * The Workers category's rows. In a bot's or a thread's box, the workers
-   * its lists above the box count: live ones, started by that chat (and, for
-   * a bot, by its threads). In a box with no bot, every `unlisted` chat that
-   * is neither a bot nor a thread, as the palette's Workers page reads them.
+   * The Workers category's rows. In a bot's or a thread's box, the live
+   * workers started by that chat (and, for a bot, by its threads), idle ones
+   * included. In a box with no bot, every `unlisted` chat that is neither a
+   * bot nor a thread, as the palette's Workers page reads them.
    */
   readonly workers: ReadonlyArray<EpicChatMentionEntry>;
 }
@@ -80,10 +81,7 @@ export function taskBotMentionEntries(input: {
   const { state, epicId, epicTitle, currentChatId } = input;
   if (state.chats.allIds.length === 0) return NO_TASK_BOT_MENTION_ENTRIES;
   const census = taskChatCensus(state);
-  const boxBotId =
-    currentChatId === null
-      ? null
-      : owningBotId(state.chats.byId, currentChatId, census);
+  const boxBotId = boxBotIdOf(state, currentChatId);
   const bots: EpicChatMentionEntry[] = [];
   const threads: EpicChatMentionEntry[] = [];
   const botThreads: EpicChatMentionEntry[] = [];
@@ -148,7 +146,33 @@ export function taskBotMentionEntries(input: {
   };
 }
 
-/** The workers the lists above `chatId`'s box count (`chatWorkerRows`). */
+/**
+ * The bot whose threads and workers a box's Threads and Workers list: the
+ * box's own chat for a bot the Bots list lists, the bot it lists a thread
+ * under for that thread, `null` for any other box.
+ */
+function boxBotIdOf(
+  state: TaskChatCensusState,
+  currentChatId: string | null,
+): string | null {
+  if (currentChatId === null) return null;
+  switch (taskPanelChatList(state, currentChatId)) {
+    case "bots":
+      return currentChatId;
+    case "threads": {
+      const chat = chatRow(state.chats.byId, currentChatId);
+      return chat === null ? null : threadParentId(chat);
+    }
+    default:
+      return null;
+  }
+}
+
+/**
+ * The live workers under `chatId`, gathered as the lists above its box gather
+ * them (`chatWorkerRows`): idle ones too, where those lists show only the
+ * working, waiting and failed.
+ */
 function boxWorkerChatIds(
   state: TaskChatCensusState,
   chatId: string,

@@ -300,8 +300,8 @@ export interface ComposerMentionProviderContext {
   readonly unlistedChatEntries: ReadonlyArray<EpicChatMentionEntry>;
   /**
    * The Workers category's rows: the live workers of the composer's bot or
-   * thread chat, as its lists above the box count them; where it has no bot,
-   * the `unlistedChatEntries` that are neither a bot nor a thread.
+   * thread chat, idle ones included; where it has no bot, the
+   * `unlistedChatEntries` that are neither a bot nor a thread.
    */
   readonly workerEntries: ReadonlyArray<EpicChatMentionEntry>;
   /** Every plain terminal the open Task's Terminals panel lists. */
@@ -963,7 +963,7 @@ class TaskThreadMentionProvider extends ComposerMentionProvider {
 
 /**
  * The **Workers** category: the live workers of the composer's bot or thread
- * chat (the open Task's workers where it has no bot). Root search finds every
+ * chat, idle ones included (the open Task's workers where it has no bot). Root search finds every
  * worker of the Task through this provider, and the bots and threads no
  * category lists (an archived one, a thread not yet written in), so they stay
  * mentionable by name without being called workers. No category while there
