@@ -152,7 +152,7 @@ function ExpandedViewportToolbar({
   return (
     <div
       className="@container/viewport shrink-0 border-b border-border bg-canvas"
-      data-viewport-controls
+      data-viewport-controls={controller.controlsId}
     >
       <div className="flex min-w-0 items-center gap-1.5 px-2 py-1.5 text-ui-xs">
         <span className="hidden shrink-0 text-muted-foreground @[48rem]/viewport:inline">
@@ -283,7 +283,10 @@ function ExpandedViewportToolbar({
                 <ChevronDown className="size-3" />
               </Button>
             </DropdownMenuTrigger>
-            <DropdownMenuContent data-viewport-controls className="w-max">
+            <DropdownMenuContent
+              data-viewport-controls={controller.controlsId}
+              className="w-max"
+            >
               <ViewportScaleOptions controller={controller} />
             </DropdownMenuContent>
           </DropdownMenu>
@@ -372,7 +375,7 @@ function ViewportPresetMenu({
         </Button>
       </DropdownMenuTrigger>
       <DropdownMenuContent
-        data-viewport-controls
+        data-viewport-controls={controller.controlsId}
         align="start"
         className="w-max"
       >
@@ -384,7 +387,10 @@ function ViewportPresetMenu({
         <div>
           <DropdownMenuSub>
             <DropdownMenuSubTrigger>Preview scale</DropdownMenuSubTrigger>
-            <DropdownMenuSubContent data-viewport-controls className="w-max">
+            <DropdownMenuSubContent
+              data-viewport-controls={controller.controlsId}
+              className="w-max"
+            >
               <ViewportScaleOptions controller={controller} />
             </DropdownMenuSubContent>
           </DropdownMenuSub>
