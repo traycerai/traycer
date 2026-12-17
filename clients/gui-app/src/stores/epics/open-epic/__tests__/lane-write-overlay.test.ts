@@ -1691,6 +1691,59 @@ describe("a rename begun from a listed peer value", () => {
   });
 });
 
+describe("a write waiting for its baseline under another authority's tombstone", () => {
+  /** A rename begun while no raw row shows the artifact, so it waits for its baseline. */
+  function waiting(): { readonly rig: Rig; readonly first: string } {
+    const rig = openRig([]);
+    const first = rig.authority();
+    rig.scope = { authorityEpoch: first, cycle: 1 };
+    write(rig, renameTo("A"), "c1");
+    expect(drawnIds(rig)).toEqual([]);
+    return { rig, first };
+  }
+  const drawnIds = (rig: Rig): string[] => [
+    ...rig.overlay.writes().overlay.keys(),
+  ];
+
+  it("is not dropped by the second authority's deletion of the id, and takes its baseline once its own authority lists the artifact", () => {
+    const { rig, first } = waiting();
+
+    rig.lane.changeAuthorityEpoch("authority-2");
+    rig.settle();
+    rig.lane.upsert([entryOf(ARTIFACT, { title: "base" })]);
+    rig.settle();
+    rig.lane.remove([markerOf(ARTIFACT)]);
+    rig.settle();
+    rig.pin(ARTIFACT);
+    expect(rig.port.read(ARTIFACT)?.state).toBe("deleted");
+    rig.lane.upsert([entryOf(ARTIFACT, { title: "base" })]);
+    rig.settle();
+
+    rig.lane.changeAuthorityEpoch(first);
+    rig.lane.upsert([entryOf(ARTIFACT, { title: "base" })]);
+    rig.settle();
+    rig.scope = { authorityEpoch: first, cycle: 1 };
+    rig.settle();
+
+    expect(drawnIds(rig)).toEqual(["c1"]);
+  });
+
+  it("is dropped by its own authority's deletion of the id", () => {
+    const { rig } = waiting();
+
+    rig.lane.upsert([entryOf(ARTIFACT, { title: "base" })]);
+    rig.settle();
+    rig.lane.remove([markerOf(ARTIFACT)]);
+    rig.settle();
+    rig.pin(ARTIFACT);
+    expect(rig.port.read(ARTIFACT)?.state).toBe("deleted");
+
+    rig.lane.upsert([entryOf(ARTIFACT, { title: "base" })]);
+    rig.settle();
+    expect(drawnIds(rig)).toEqual([]);
+  });
+});
+
 describe("a committed move's path veto on main, kept apart from its command and hold", () => {
   const ROW = [
     entryOf("x", {}),
@@ -1932,6 +1985,99 @@ describe("a committed move's path veto on main, kept apart from its command and 
       rig.advance(10_000);
       rig.settle();
       expect(unpinnedX(rig, from)).toBe(true);
+    });
+
+    describe("a veto no answer can show", () => {
+      const outstanding = (rig: Rig): number =>
+        (rig.holds.acquired.get("x") ?? 0) - (rig.holds.released.get("x") ?? 0);
+
+      const acquiredX = (rig: Rig): number => rig.holds.acquired.get("x") ?? 0;
+
+      /** The path through x stays refused until the bound, and no pin of x was taken for the veto, even for a moment. */
+      function expectRefusedWithoutAPin(
+        rig: Rig,
+        acquiredBefore: number,
+      ): void {
+        rig.overlay.followCommands([gone("c1", "r")]);
+        rig.settle();
+        expect(outstanding(rig)).toBe(0);
+        expect(acquiredX(rig)).toBe(acquiredBefore);
+        expect(rig.overlay.begin(throughX)).toBeNull();
+        rig.advance(29_999);
+        expect(rig.overlay.begin(throughX)).toBeNull();
+        rig.advance(1);
+        expect(rig.overlay.begin(throughX)).not.toBeNull();
+      }
+
+      it("holds no pin when its move was made with no raw row of the artifact, and is refused until its bound", () => {
+        const rig = openedForTheMoveAlone();
+        rig.lane.remove([markerOf("x")]);
+        rig.settle();
+        const start = begin(rig.overlay, moveX("r"));
+        start.stamp("c1");
+        rig.lane.upsert([entryOf("x", {})]);
+        rig.settle();
+        sendAs(rig, "c1", moveX("r"), start);
+        expect(start.identity).toBeNull();
+        rig.overlay.applied("c1", 1);
+        const acquiredBefore = acquiredX(rig);
+        rig.overlay.followCommands([committed(moveX("r"), "c1")]);
+
+        expectRefusedWithoutAPin(rig, acquiredBefore);
+      });
+
+      it("gives up the pin an older showable veto took once an answer shows it, though a newer veto of the artifact with no identity stands", () => {
+        const rig = openedForTheMoveAlone();
+        const first = begin(rig.overlay, moveX("p"));
+        first.stamp("c1");
+        sendAs(rig, "c1", moveX("p"), first);
+        rig.overlay.applied("c1", 1);
+        rig.overlay.followCommands([committed(moveX("p"), "c1")]);
+        rig.overlay.followCommands([gone("c1", "p")]);
+        rig.lane.remove([markerOf("x")]);
+        rig.settle();
+        // Begun with no raw row of x and no earlier write of its field to take an identity from, so with none: it does not retire the first.
+        const second = begin(rig.overlay, moveX("r"));
+        second.stamp("c2");
+        rig.lane.upsert([entryOf("x", {})]);
+        rig.settle();
+        sendAs(rig, "c2", moveX("r"), second);
+        expect(second.identity).toBeNull();
+        rig.overlay.applied("c2", 1);
+        rig.overlay.followCommands([
+          gone("c1", "p"),
+          committed(moveX("r"), "c2"),
+        ]);
+        rig.overlay.followCommands([gone("c1", "p"), gone("c2", "r")]);
+        rig.settle();
+        const from = rig.lane.session.sentFrames.length;
+        expect(unpinnedX(rig, from)).toBe(false);
+
+        rig.lane.upsert([entryOf("x", { parentId: "p" })]);
+        rig.settle();
+
+        expect(unpinnedX(rig, from)).toBe(true);
+        expect(outstanding(rig)).toBe(0);
+        // With its pin given up and no level listing x, nothing says where x is, so the path is refused whatever the vetoes say.
+        expect(rig.overlay.begin(throughX)).toBeNull();
+
+        // A tile pins x again: it is under p, which the second veto, still standing, denies.
+        rig.pin("x");
+        rig.advance(29_999);
+        expect(rig.overlay.begin(throughX)).toBeNull();
+        rig.advance(1);
+        expect(rig.overlay.begin(throughX)).not.toBeNull();
+      });
+
+      it("holds no pin when the move was never marked, and is refused until its bound", () => {
+        const rig = openedForTheMoveAlone();
+        const start = begin(rig.overlay, moveX("r"));
+        start.stamp("c1");
+        const acquiredBefore = acquiredX(rig);
+        rig.overlay.followCommands([committed(moveX("r"), "c1")]);
+
+        expectRefusedWithoutAPin(rig, acquiredBefore);
+      });
     });
 
     it("is given up at the bound of a veto no answer showed, with nothing else changed", () => {

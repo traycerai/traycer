@@ -10,7 +10,8 @@
  *   queue's own bound for a committed chain, since sending the queue an
  *   answer is no proof it took it. Any other outcome, or the queue no longer
  *   listing it, releases them, after what was heard last has been sent.
- *   A committed move's veto not yet shown holds its artifact's pin, and keeps
+ *   A committed move's veto that an answer may yet show (made on a known
+ *   artifact, marked, and not shown) holds its artifact's pin, and keeps
  *   what main heard of it and that answer's number, past its hold and its
  *   command, so a later write naming the artifact cannot number an answer
  *   heard before the move went out as newer than its mark. Drawing holds pins
@@ -339,11 +340,21 @@ export function createLaneWriteEvidence(
     }
     // Here, ahead of the flush that may release the move's hold, and outside
     // it: holding a pin can notify the records' listeners, which flush.
-    for (const { artifactId, shown } of moveVetoes.standing()) {
-      if (!shown && !vetoPins.has(artifactId)) {
-        vetoPins.set(artifactId, records.hold(artifactId));
+    for (const veto of moveVetoes.standing()) {
+      if (awaitsShow(veto) && !vetoPins.has(veto.artifactId)) {
+        vetoPins.set(veto.artifactId, records.hold(veto.artifactId));
       }
     }
+  }
+
+  /**
+   * Whether an answer may still show the veto's move: not yet shown, made on
+   * a known artifact, and marked. Only such a veto holds its artifact's pin.
+   */
+  function awaitsShow(veto: MoveVeto): boolean {
+    return (
+      !veto.shown && veto.identity !== null && veto.observedThrough !== null
+    );
   }
 
   /**
@@ -369,7 +380,7 @@ export function createLaneWriteEvidence(
     const unshown = new Set(
       moveVetoes
         .standing()
-        .filter((veto) => !veto.shown)
+        .filter(awaitsShow)
         .map((veto) => veto.artifactId),
     );
     let released = false;

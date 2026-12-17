@@ -365,15 +365,20 @@ export function createLaneWriteOverlay(
   function sweep(): boolean {
     let changed = false;
     for (const [commandId, write] of [...held]) {
-      if (write.mutation !== null) continue;
+      // What the pins answer for another authority says nothing of it.
+      if (
+        write.mutation !== null ||
+        records.authorityEpoch() !== write.authorityEpoch
+      ) {
+        continue;
+      }
       if (isDeleted(write.intent.artifactId)) {
         drop(commandId);
         changed = true;
         continue;
       }
       const pinned = records.pinnedRow(write.intent.artifactId);
-      if (pinned === null || records.authorityEpoch() !== write.authorityEpoch)
-        continue;
+      if (pinned === null) continue;
       // A late baseline comes only from the artifact the write was made on;
       // the chain's judgement drops it for another one.
       const identity = identityOf(pinned.artifact);
