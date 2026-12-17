@@ -13,8 +13,13 @@ import { act, cleanup, render } from "@testing-library/react";
 import { RootSurface } from "@/routes/root-route-components";
 import { releaseUnsyncedExitFence } from "@/lib/windows/unsynced-exit-fence";
 import { __getOpenEpicRegistryForTests } from "@/lib/registries/epic-session-registry";
-import type { EpicStreamClientFactory } from "@/stores/epics/open-epic/store";
 import { openStoreForTest } from "@/stores/epics/open-epic/test-support/open-store-for-test";
+import {
+  answeringWorkspaceContext,
+  createLaneSessionDriver,
+  emptyWorkspaceContext,
+  laneTask,
+} from "@/stores/epics/open-epic/test-support/lane-session-fixture";
 
 vi.mock("@tanstack/react-router", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@tanstack/react-router")>()),
@@ -39,15 +44,6 @@ vi.mock("@/components/auth/auth-landing-page", () => ({
 }));
 
 type Handler = (payload: unknown) => void;
-
-const noopStreamClientFactory: EpicStreamClientFactory = () => ({
-  applyUpdate: () => undefined,
-  awareness: () => undefined,
-  applyArtifactRoomUpdate: () => undefined,
-  artifactRoomAwareness: () => undefined,
-  retryMigration: () => undefined,
-  close: () => undefined,
-});
 
 /** The preload's `appLifecycle`, faked at its edge. */
 function installEdge() {
@@ -96,16 +92,23 @@ function installEdge() {
 }
 
 function openDirtyEpic(epicId: string): void {
+  const driver = createLaneSessionDriver({
+    onLanesOpened: null,
+    unaries: answeringWorkspaceContext(
+      emptyWorkspaceContext({
+        epicId,
+        title: "Words",
+        permissionRole: "editor",
+      }),
+    ),
+  });
   const handle = openStoreForTest({
     epicId,
     userId: null,
-    factories: {
-      streamClientFactory: noopStreamClientFactory,
-      laneSelection: null,
-    },
+    factories: driver.factories,
     writeCommand: null,
   });
-  handle.doc.getMap("epic").set("title", "Words");
+  driver.serve(laneTask({ title: "Words" }));
   handle.store.setState({ isDirty: true, unsyncedQueueSize: 2 });
   __getOpenEpicRegistryForTests().acquireMounted(epicId, () => handle);
 }

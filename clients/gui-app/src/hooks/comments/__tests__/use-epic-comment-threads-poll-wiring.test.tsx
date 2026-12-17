@@ -17,7 +17,7 @@ import { createAppQueryClient } from "@/lib/query-client";
 import { useEpicCommentThreadsForClient } from "@/hooks/comments/use-epic-comment-threads";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import { EpicSessionContext } from "@/lib/registries/epic-session-registry";
-import type { EpicStreamClientFactory } from "@/stores/epics/open-epic/store";
+import { silentLaneFactories } from "@/stores/epics/open-epic/test-support/lane-session-fixture";
 import {
   openStoreForTest,
   type OpenedStoreForTest,
@@ -27,15 +27,6 @@ const EPIC_ID = "epic-1";
 const ARTIFACT_ID = "artifact-1";
 const METHOD = "epic.listCommentThreads";
 const laneHandles: OpenedStoreForTest[] = [];
-
-const streamClientFactory: EpicStreamClientFactory = () => ({
-  applyUpdate: () => undefined,
-  awareness: () => undefined,
-  applyArtifactRoomUpdate: () => undefined,
-  artifactRoomAwareness: () => undefined,
-  retryMigration: () => undefined,
-  close: () => undefined,
-});
 
 /**
  * The comment poll's WIRE, through the public hook.
@@ -263,10 +254,7 @@ function createCommentThreadsFixture(laneHasAnswer: boolean): {
   const handle = openStoreForTest({
     epicId: EPIC_ID,
     userId: "user-1",
-    factories: {
-      streamClientFactory,
-      laneSelection: null,
-    },
+    factories: silentLaneFactories(),
     writeCommand: null,
   });
   handle.store.setState({

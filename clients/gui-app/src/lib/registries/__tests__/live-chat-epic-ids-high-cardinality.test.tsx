@@ -6,7 +6,7 @@ import {
   __getOpenEpicRegistryForTests,
   useLiveChatEpicIdsForEpics,
 } from "@/lib/registries/epic-session-registry";
-import type { EpicStreamClientFactory } from "@/stores/epics/open-epic/store";
+import { silentLaneFactories } from "@/stores/epics/open-epic/test-support/lane-session-fixture";
 import { openStoreForTest } from "@/stores/epics/open-epic/test-support/open-store-for-test";
 import { useSelectionAuthorityStore } from "@/stores/host/selection-authority-store";
 
@@ -16,15 +16,6 @@ const initialIds = Array.from(
   (_unused, index) => `chat-${String(index)}`,
 );
 const projectionWork = { chatIdsVisited: 0 };
-
-const streamClientFactory: EpicStreamClientFactory = () => ({
-  applyUpdate: () => undefined,
-  awareness: () => undefined,
-  applyArtifactRoomUpdate: () => undefined,
-  artifactRoomAwareness: () => undefined,
-  retryMigration: () => undefined,
-  close: () => undefined,
-});
 
 afterEach(() => {
   cleanup();
@@ -38,7 +29,7 @@ describe("high-cardinality live chat ownership projection", () => {
       openStoreForTest({
         epicId: EPIC_ID,
         userId: null,
-        factories: { streamClientFactory, laneSelection: null },
+        factories: silentLaneFactories(),
         writeCommand: null,
       }),
     );
