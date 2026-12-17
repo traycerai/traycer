@@ -38,7 +38,6 @@ import { useIsTextTruncated } from "@/hooks/ui/use-is-text-truncated";
 import {
   skillsPickKey,
   skillsPickName,
-  type SkillPlaceRow,
   type SkillPlacesKind,
   type SkillsPick,
 } from "@/lib/skill-store/skills-pick";
@@ -102,13 +101,7 @@ export function SkillsPicker(props: {
           variant="outline"
           className="max-w-full min-w-0 self-start"
         >
-          <PickIcon pick={props.pick} />
-          <span className="truncate">{skillsPickName(props.pick)}</span>
-          {props.pick.kind === "environment" ? null : (
-            <span className="truncate font-normal text-muted-foreground">
-              {props.pick.environment.name}
-            </span>
-          )}
+          <PickedPlace pick={props.pick} />
           <ChevronDown
             aria-hidden
             data-icon="inline-end"
@@ -300,7 +293,7 @@ function PlaceList(props: {
 }
 
 function PlaceRow(props: {
-  readonly row: SkillPlaceRow;
+  readonly row: SkillsPick;
   readonly picked: boolean;
   /** Changes waiting for the viewer to decide; only an environment has any. */
   readonly waiting: number;
@@ -343,6 +336,52 @@ function PlaceRow(props: {
 }
 
 /**
+ * What the button says of the current pick. A bot is drawn as its row draws
+ * it, with its task where that is known, so two bots of one name stay told
+ * apart once one is picked.
+ */
+function PickedPlace(props: { readonly pick: SkillsPick }): ReactNode {
+  const { pick } = props;
+  if (pick.kind === "bot")
+    return (
+      <>
+        <BotMascot chatId={pick.chatId} appearance={pick.appearance} />
+        {pick.taskName === null ? (
+          <>
+            <span className="truncate">{pick.name}</span>
+            <PickEnvironment name={pick.environment.name} />
+          </>
+        ) : (
+          <span className="flex min-w-0">
+            <BotPlaceLine
+              name={pick.name}
+              taskName={pick.taskName}
+              environmentName={pick.environment.name}
+            />
+          </span>
+        )}
+      </>
+    );
+  return (
+    <>
+      <PickIcon pick={pick} />
+      <span className="truncate">{skillsPickName(pick)}</span>
+      {pick.kind === "environment" ? null : (
+        <PickEnvironment name={pick.environment.name} />
+      )}
+    </>
+  );
+}
+
+function PickEnvironment(props: { readonly name: string }): ReactNode {
+  return (
+    <span className="truncate font-normal text-muted-foreground">
+      {props.name}
+    </span>
+  );
+}
+
+/**
  * A bot's name, then "<task> · <environment>" at the right, so two bots of one
  * name in different tasks are told apart. The environment takes its width
  * first, capped as on every row; then the name; the task's name gives way,
@@ -369,13 +408,13 @@ function BotPlaceLine(props: {
         >
           <span
             ref={ref}
-            className="truncate text-right text-ui-xs text-muted-foreground"
+            className="truncate text-right text-ui-xs font-normal text-muted-foreground"
           >
             {props.taskName}
           </span>
         </TooltipWrapper>
       </span>
-      <span className="max-w-[40%] min-w-0 truncate text-ui-xs text-muted-foreground">
+      <span className="max-w-[40%] min-w-0 truncate text-ui-xs font-normal text-muted-foreground">
         &nbsp;·&nbsp;{props.environmentName}
       </span>
     </span>

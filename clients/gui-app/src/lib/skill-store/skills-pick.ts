@@ -36,12 +36,18 @@ const taskPickSchema = z.object({
   environment: skillsPickEnvironmentSchema,
 });
 
+/**
+ * A bot, with the name of its task, which tells two bots of one name apart;
+ * null where it is not known: from a server from before it was sent, a pick
+ * stored before it was kept, or a heading that does not name the task.
+ */
 const botPickSchema = z.object({
   kind: z.literal("bot"),
   taskId: z.string().min(1),
   chatId: z.string().min(1),
   name: z.string(),
   appearance: savedBotAppearanceSchema,
+  taskName: z.string().nullable().default(null),
   environment: skillsPickEnvironmentSchema,
 });
 
@@ -52,21 +58,9 @@ export const skillsPickSchema = z.discriminatedUnion("kind", [
 ]);
 export type SkillsPick = z.infer<typeof skillsPickSchema>;
 
-/**
- * A row of the picker's search: the pick it makes, and on a bot's row the
- * name of its task, which only the row shows; null from a server from before
- * it was sent.
- */
-const skillPlaceRowSchema = z.discriminatedUnion("kind", [
-  environmentPickSchema,
-  taskPickSchema,
-  botPickSchema.extend({ taskName: z.string().nullable().default(null) }),
-]);
-export type SkillPlaceRow = z.infer<typeof skillPlaceRowSchema>;
-
 /** One page of the picker's search. `nextCursor` is null on the last page. */
 export const skillPlacesAnswerSchema = z.object({
-  rows: z.array(skillPlaceRowSchema),
+  rows: z.array(skillsPickSchema),
   nextCursor: z.string().nullable(),
 });
 export type SkillPlacesAnswer = z.infer<typeof skillPlacesAnswerSchema>;
