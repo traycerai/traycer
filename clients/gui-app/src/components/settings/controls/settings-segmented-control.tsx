@@ -65,9 +65,7 @@ export function SettingsSegmentedControl<Value extends string>(
             }}
             className={cn(
               "inline-flex items-center rounded-sm py-1 text-ui-sm transition-colors",
-              fill === true
-                ? "flex-1 basis-0 justify-center px-2"
-                : "px-3",
+              fill === true ? "flex-1 basis-0 justify-center px-2" : "px-3",
               "focus-visible:outline-none focus-visible:ring-3 focus-visible:ring-ring/50",
               active
                 ? "bg-card text-foreground shadow-sm"
