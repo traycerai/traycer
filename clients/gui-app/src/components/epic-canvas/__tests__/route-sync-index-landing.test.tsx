@@ -41,6 +41,7 @@ import {
 import { makeOpenableNodeRef } from "@/stores/epics/canvas/types";
 import { createHostQueryInvalidator } from "@/lib/host/query-invalidator";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
+import { collectPanes } from "@/stores/epics/canvas/tile-tree";
 import { useLeftPanelStore } from "@/stores/epics/left-panel-store";
 import { useCommentThreadsStore } from "@/stores/comments/comment-threads-store";
 import { resetNestedFocusNavigationIntentsForTests } from "@/lib/nested-focus-navigation-intent";
@@ -218,9 +219,8 @@ async function settle(ms: number): Promise<void> {
 /**
  * Every artifact or chat the canvas has held a tile for, in the order each
  * first appeared. What the landing opened is read from this, not from the
- * tiles left standing: the record sweep closes a tile whose record is not
- * among the task's records, and a task read through the index lane holds no
- * artifact records.
+ * tiles left standing: a person may close them, and on the index lane a
+ * landed tile stays open while its pin is live.
  */
 let opened: string[] = [];
 let stopWatchingCanvas: () => void = () => undefined;
@@ -618,10 +618,19 @@ describe("where a task read through the index lane lands", () => {
 
     /**
      * The landing unmounts and mounts again over the same open session. The
-     * record sweep has closed the landed tile by then, so the canvas is empty.
+     * landed tile stays open on the lane while its pin is live, so the person
+     * closes it here and the landing returns to an empty canvas.
      */
     async function returnAfter(view: RenderResult, ms: number): Promise<void> {
       view.rerender(null);
+      act(() => {
+        const store = useEpicCanvasStore.getState();
+        const canvas = store.canvasByTabId[TAB_ID];
+        if (canvas === undefined) return;
+        for (const pane of collectPanes(canvas.root))
+          for (const instanceId of pane.tabInstanceIds)
+            store.closeCanvasTab(TAB_ID, pane.id, instanceId);
+      });
       await settle(ms);
       stopWatchingCanvas();
       watchCanvas();

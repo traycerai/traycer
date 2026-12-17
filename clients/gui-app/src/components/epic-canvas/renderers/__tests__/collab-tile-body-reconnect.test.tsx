@@ -461,21 +461,21 @@ function stateSnapshot(): EpicStateSnapshotFrame {
     position: 0,
     reconciledWithCloud: false,
     epicMeta: { revision: 0, meta: { title: "Task", updatedAt: 1000 } },
-    artifactRecords: fixture.mountDraftPopover
-      ? [
-          {
-            kind: "spec",
-            id: "artifact-a",
-            folderName: "Synthetic",
-            title: "Synthetic",
-            createdAt: 1,
-            updatedAt: 1,
-            createdManually: false,
-            parentId: null,
-            revision: 0,
-          },
-        ]
-      : [],
+    // The task lists the artifact whose body the tile shows: with no row its
+    // writer would not come back from a read-only room.
+    artifactRecords: [
+      {
+        kind: "spec",
+        id: "artifact-a",
+        folderName: "Synthetic",
+        title: "Synthetic",
+        createdAt: 1,
+        updatedAt: 1,
+        createdManually: false,
+        parentId: null,
+        revision: 0,
+      },
+    ],
     deletedArtifacts: [],
     commentThreads: [],
   });
@@ -2814,10 +2814,10 @@ describe("CollabTileBody reconnect copy (real store, fake transport)", () => {
           handleHostClients.set(rig.handle, client);
           setReconnecting(rig, true);
           setReconnecting(rig, false);
-          for (const notify of notifications) notify();
+          for (const notify of [...notifications]) notify();
         };
         const notifyController = (): void => {
-          for (const notify of notifications) notify();
+          for (const notify of [...notifications]) notify();
         };
         const pasteImages = (files: ReadonlyArray<File>): void => {
           fireEvent.paste(screen.getByTestId("editor-content"), {
@@ -3460,10 +3460,18 @@ describe("CollabTileBody reconnect copy (real store, fake transport)", () => {
         await waitFor(() =>
           expect(imageOperations.commit).toHaveBeenCalledTimes(2),
         );
+        // The settlement's own pin follows the task's index session, and has
+        // subscribed by now; only the retry loop's wait is counted below.
+        const subscribedBeforeClose = m.subscribe.mock.calls.length;
         m.view.unmount();
         for (const finish of oldFinishes)
           finish.reject(new Error("connection lost"));
-        await waitFor(() => expect(m.subscribe).toHaveBeenCalledTimes(1));
+        await waitFor(() =>
+          expect(m.subscribe).toHaveBeenCalledTimes(subscribedBeforeClose + 1),
+        );
+        // A change with nothing to retry on wakes the wait, which keeps its
+        // one subscription.
+        m.notifyController();
         m.moveSession(m.clientB);
 
         await waitFor(() =>
@@ -3475,7 +3483,7 @@ describe("CollabTileBody reconnect copy (real store, fake transport)", () => {
         );
         expect(sessionImages(m)).toHaveLength(2);
         expect(m.holdTask).toHaveBeenCalledTimes(1);
-        expect(m.subscribe).toHaveBeenCalledTimes(1);
+        expect(m.subscribe).toHaveBeenCalledTimes(subscribedBeforeClose + 1);
       });
 
       it("does not send the image to a successor after sign-in changes", async () => {

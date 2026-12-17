@@ -185,9 +185,17 @@ import {
 import { EPIC_LANE_METHODS } from "@traycer-clients/shared/epic-lanes";
 import type { ArtifactIndexSession } from "@/stores/epics/artifact-index/artifact-index-session";
 import {
+  indexLaneOn,
   openArtifactIndexSession,
   type ArtifactIndexLaneSource,
 } from "@/lib/registries/artifact-index-seam";
+import {
+  decidedPresence,
+  lanePresence,
+  pinnedPresence,
+  projectedPresence,
+  type ReturnArtifactPresence,
+} from "./return-wait-artifact-presence";
 import { processReconnectEngine } from "@traycer-clients/shared/host-client/host-connection-reconnect-engine";
 import {
   createEpicSessionHandle,
@@ -892,6 +900,47 @@ function createEpicSessionController(): EpicSessionController {
       emit();
     });
     next.stopDeciding = stop;
+  }
+
+  /**
+   * What `handle`'s session says of the artifacts a return wait holds, read
+   * the way the seam decides that session reads them. The entry's index
+   * session answers for the handle it is attached to. Any other handle on the
+   * lane, the computer's candidate, is asked on a pin-only lane of the wait's
+   * own: the candidate opens no index session until it is published, after
+   * the move, and the wait has to know first what that computer holds. Until
+   * the seam can decide, every answer is `pending`.
+   */
+  function returnPresenceFor(
+    entry: ControllerEntry,
+    handle: OpenEpicStoreHandle,
+    onChange: () => void,
+  ): ReturnArtifactPresence {
+    const client = handleStreamClients.get(handle);
+    if (client === undefined) return projectedPresence(handle);
+    const decide = (): ReturnArtifactPresence | null => {
+      if (environment === null) return null;
+      const source = environment.artifactIndexLane;
+      const served = source === null ? false : source.serves(client);
+      if (served === null) return null;
+      if (source === null || !served) return projectedPresence(handle);
+      const attached = entry.artifactIndex;
+      if (attached?.handle !== handle) {
+        return lanePresence(
+          entry.epicId,
+          indexLaneOn(source.streamClientFor(client)),
+          onChange,
+        );
+      }
+      return attached.session === null
+        ? null
+        : pinnedPresence(attached.session, onChange);
+    };
+    return decidedPresence(
+      decide,
+      (listener) => client.subscribeMethodSupport(listener),
+      onChange,
+    );
   }
 
   // ── Write-throughs ────────────────────────────────────────────────────────
@@ -2916,6 +2965,8 @@ function createEpicSessionController(): EpicSessionController {
             observeAutomaticReturn();
           },
           poolAwayState: automatic?.poolAway,
+          presenceOf: (handle, onChange) =>
+            returnPresenceFor(entry, handle, onChange),
         })
       : null;
     const disposeRepointCandidate = (): void => {

@@ -1,5 +1,6 @@
 import type { ArtifactPublishedSeqDemand } from "@traycer-clients/shared/replica-runtime/worker/bridge-protocol";
 import type { ReturnPauseLifecycle } from "./return-pause-lifecycle";
+import type { ReturnPresenceSource } from "./return-wait-artifact-presence";
 import { appLogger } from "@/lib/logger";
 import { canReturnAtPosition } from "@/stores/epics/open-epic/runtime/judge-successor-body";
 import { isEpicSessionHandleDead } from "@/stores/epics/open-epic/session-registry";
@@ -175,6 +176,7 @@ export function createEpicSessionReturnWait({
   computerTooOld,
   onChange,
   poolAwayState,
+  presenceOf,
 }: {
   readonly lifecycle: ReturnPauseLifecycle;
   readonly outgoing: OpenEpicStoreHandle;
@@ -190,6 +192,11 @@ export function createEpicSessionReturnWait({
   readonly computerTooOld: () => boolean;
   readonly onChange: () => void;
   readonly poolAwayState: ReturnPoolAway | undefined;
+  /**
+   * What a session says of an artifact, asked of the pool's session and the
+   * computer's; closed when the wait ends.
+   */
+  readonly presenceOf: ReturnPresenceSource;
 }): EpicSessionReturnWait {
   const { epicId } = outgoing;
   const documents = new Map<string, OpenDocument>();
@@ -215,6 +222,8 @@ export function createEpicSessionReturnWait({
     });
   }
   away.notify = noteChange;
+  const poolPresence = presenceOf(outgoing, noteChange);
+  const computerPresence = presenceOf(successor, noteChange);
 
   const subscriptions = [
     lifecycle.subscribe(() => {
@@ -441,6 +450,8 @@ export function createEpicSessionReturnWait({
   function closeDocument(artifactId: string, document: OpenDocument): void {
     documents.delete(artifactId);
     missed?.behind.delete(artifactId);
+    poolPresence.forget(artifactId);
+    computerPresence.forget(artifactId);
     if (document.need !== null) {
       successor.setArtifactPublishedSeqDemand?.(artifactId, null);
     }
@@ -480,17 +491,16 @@ export function createEpicSessionReturnWait({
   /**
    * Whether the computer refused the document for good. Not when it refused an
    * artifact it has not heard of yet, such as one made on the pool a moment
-   * ago: it is asked again once its records have it.
+   * ago: it is asked again once it knows it. Never while the session that
+   * decides has not answered.
    */
   function computerRefused(artifactId: string): boolean {
-    const state = successor.store.getState();
-    const isKnown = Object.hasOwn(state.artifacts.byId, artifactId);
     // Before the lease: a session that has no row for it may open none. A
     // deletion is final with or without the computer's cloud.
-    if (!isKnown && Object.hasOwn(state.deletedArtifacts.byId, artifactId))
-      return true;
+    if (computerPresence.peek(artifactId) === "deleted") return true;
     const document = documents.get(artifactId);
     if (document === undefined || !computerUp()) return false;
+    const state = successor.store.getState();
     if (state.artifactRooms.reconnectingByArtifactId?.[artifactId] === true) {
       if (document.refusal === "asked-again") document.refusal = null;
       return false;
@@ -498,16 +508,36 @@ export function createEpicSessionReturnWait({
     if (state.artifactRooms.stateByArtifactId[artifactId] !== "unavailable")
       return false;
     if (document.refusal === "asked-again") return false;
-    if (isKnown) {
-      if (document.refusal === null) return true;
-      document.refusal = "asked-again";
-      state.retryArtifactBody(artifactId);
-      return false;
+    return refusalStands(artifactId, document);
+  }
+
+  /** Whether a refusal of a held document stands, by what each session says. */
+  function refusalStands(artifactId: string, document: OpenDocument): boolean {
+    switch (computerPresence.ask(artifactId)) {
+      case "pending":
+        return false;
+      case "deleted":
+        return true;
+      case "live":
+        if (document.refusal === null) return true;
+        document.refusal = "asked-again";
+        successor.store.getState().retryArtifactBody(artifactId);
+        return false;
+      case "unknown":
+        break;
     }
-    if (!Object.hasOwn(outgoing.store.getState().artifacts.byId, artifactId))
-      return true;
-    document.refusal = "unknown";
-    return false;
+    // The computer does not know it. While the pool has not said whether it
+    // does, the refusal is held as one of an artifact not heard of yet, so
+    // the computer's learning of it asks again.
+    switch (poolPresence.ask(artifactId)) {
+      case "pending":
+      case "live":
+        document.refusal = "unknown";
+        return false;
+      case "deleted":
+      case "unknown":
+        return true;
+    }
   }
 
   // ── Proof ─────────────────────────────────────────────────────────────────
@@ -820,6 +850,8 @@ export function createEpicSessionReturnWait({
     for (const unsubscribe of subscriptions) unsubscribe?.();
     for (const [artifactId, document] of [...documents])
       closeDocument(artifactId, document);
+    poolPresence.close();
+    computerPresence.close();
   }
 
   return {

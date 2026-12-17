@@ -3,6 +3,8 @@ import { holdChatOnItsHost } from "@/lib/chats/chat-continuing-on-host";
 import { useChatTileComposing } from "@/components/chat/composer/composer-composition";
 import { useServingPeerHostId } from "@/lib/host/serving-decision";
 import { isMarkdownArtifactKind } from "@/lib/artifacts/node-display";
+import { tabRemoval, useArtifactTabAnswer } from "./use-artifact-tab-answer";
+import { useArtifactIndexSession } from "@/stores/epics/artifact-index/artifact-index-session-context";
 import type { FatalErrorDetails } from "@traycer/protocol/framework/ws-protocol";
 import {
   isPoolHostDirectoryEntry,
@@ -2442,8 +2444,12 @@ export function ActiveTabBody(props: ActiveTabBodyProps) {
   const snapshotLoaded = useEpicSnapshotLoaded();
   const chatRecordListAuthoritative = useEpicChatRecordListAuthoritative();
   const liveArtifact = useEpicArtifact(activeTab.id);
+  // Where the task is read through the index lane, the projection holds no
+  // artifact rows, so a body hold is looked up whatever it says.
+  const pinsDecide = useArtifactIndexSession() !== null;
   const heldRecordIds = useHeldArtifactRecordIds(
-    liveArtifact === null && isMarkdownArtifactKind(activeTab.type),
+    isMarkdownArtifactKind(activeTab.type) &&
+      (pinsDecide || liveArtifact === null),
   );
   // The projection feeding `liveArtifact` is served by the EPIC SESSION's
   // host - NOT the app-wide active one, which is what this comment used to
@@ -2487,7 +2493,7 @@ export function ActiveTabBody(props: ActiveTabBodyProps) {
     qualifiedCopy,
     ownerHostLabel,
     bannerReason: substitutionBanner,
-    isRemoteDeleted,
+    isRemoteDeleted: projectedRemoteDeleted,
     catchingUp,
     probePoolCopyOwner,
     retryUpgradedOwner,
@@ -2514,6 +2520,15 @@ export function ActiveTabBody(props: ActiveTabBodyProps) {
       retractedAsDeleted: tabRetraction === "deleted",
     },
   });
+  // Where the task is read through the index lane, an artifact tab's own pin
+  // decides whether its artifact is gone; the projection decides for a chat.
+  const artifactTabAnswer = useArtifactTabAnswer(activeTab, {
+    isSelfDeleted,
+    isPendingCreate,
+    bodyHeld: heldRecordIds.has(activeTab.id),
+  });
+  const removal = tabRemoval(artifactTabAnswer, projectedRemoteDeleted);
+  const isRemoteDeleted = removal === "deleted";
   // The swap to the copy removes the live tile's message box, and a word
   // still being composed in it with it: the live tile stays until it is in.
   const liveTileComposing = useChatTileComposing(activeTab.instanceId);
@@ -2608,11 +2623,12 @@ export function ActiveTabBody(props: ActiveTabBodyProps) {
     ref: publishedFallbackRef,
   });
 
-  if (isRemoteDeleted) {
+  if (removal !== null) {
     return (
       <>
         <MobileDrawerVisibleTilePaintReporter ready />
         <DeletedArtifactBody
+          removal={removal}
           onClose={() => {
             navigateNested(
               epicId,
@@ -2761,18 +2777,27 @@ export function ActiveTabBody(props: ActiveTabBodyProps) {
 }
 
 interface DeletedArtifactBodyProps {
+  /**
+   * `deleted`: the node was deleted. `missing`: the serving computer, holding
+   * the task's whole index, knows no such artifact.
+   */
+  readonly removal: "deleted" | "missing";
   readonly onClose: () => void;
 }
 
 function DeletedArtifactBody(props: DeletedArtifactBodyProps): ReactNode {
   return (
     <div
-      data-testid="deleted-node-body"
+      data-testid={
+        props.removal === "deleted" ? "deleted-node-body" : "missing-node-body"
+      }
       className="flex h-full min-h-0 w-full items-center justify-center"
     >
       <div className="flex flex-col items-center gap-3 text-center">
         <p className="text-ui-sm text-muted-foreground">
-          This node was deleted.
+          {props.removal === "deleted"
+            ? "This node was deleted."
+            : "This artifact no longer exists."}
         </p>
         <Button
           type="button"

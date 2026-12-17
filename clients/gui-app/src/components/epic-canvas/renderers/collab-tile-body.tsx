@@ -70,6 +70,7 @@ import {
   useHeldEpicArtifactBody,
   useOpenEpicId,
 } from "@/lib/epic-selectors";
+import { useArtifactPin } from "@/stores/epics/artifact-index/use-artifact-pin";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import { useRegisterTileFindAdapter } from "@/components/epic-canvas/tile-find/tile-find-adapter-context";
 import {
@@ -634,6 +635,41 @@ function useOwnedDraftForBody(args: {
   };
 }
 
+/**
+ * Whether the artifact's record has left the body's kind, or been deleted:
+ * from its pin's current answer where the task is read through the index
+ * lane, so a pin not answered yet loses nothing; else from the projection.
+ */
+function useArtifactRecordLoss(
+  handle: OpenEpicStoreHandle,
+  artifactId: string,
+  artifactKind: EpicNodeRef["type"],
+): { readonly kindChanged: boolean; readonly artifactDeleted: boolean } {
+  const view = useArtifactPin(artifactId, "row");
+  const projectedKindChanged = useStore(handle.store, (state) => {
+    if (view !== null || !Object.hasOwn(state.artifacts.byId, artifactId)) {
+      return false;
+    }
+    return state.artifacts.byId[artifactId].kind !== artifactKind;
+  });
+  const projectedDeleted = useStore(
+    handle.store,
+    (state) =>
+      view === null && Object.hasOwn(state.deletedArtifacts.byId, artifactId),
+  );
+  if (view === null) {
+    return {
+      kindChanged: projectedKindChanged,
+      artifactDeleted: projectedDeleted,
+    };
+  }
+  return {
+    kindChanged:
+      view.state === "live" && view.row.artifact.kind !== artifactKind,
+    artifactDeleted: view.state === "deleted",
+  };
+}
+
 function useArtifactBodyPermissions(
   artifactId: string,
   artifactKind: EpicNodeRef["type"],
@@ -656,10 +692,11 @@ function useArtifactBodyPermissions(
     activeHandle.store,
     (state) => state.artifactRooms.readOnlyByArtifactId?.[artifactId] === true,
   );
-  const kindChanged = useStore(activeHandle.store, (state) => {
-    if (!Object.hasOwn(state.artifacts.byId, artifactId)) return false;
-    return state.artifacts.byId[artifactId].kind !== artifactKind;
-  });
+  const { kindChanged, artifactDeleted } = useArtifactRecordLoss(
+    activeHandle,
+    artifactId,
+    artifactKind,
+  );
   const bodyReadOnly = useStore(
     bodyHandle.store,
     (state) => state.artifactRooms.readOnlyByArtifactId?.[artifactId] === true,
@@ -671,9 +708,6 @@ function useArtifactBodyPermissions(
     const value: unknown = Reflect.get(values, artifactId);
     return value === "writable" || value === "lost" ? value : "unestablished";
   });
-  const artifactDeleted = useStore(activeHandle.store, (state) =>
-    Object.hasOwn(state.deletedArtifacts.byId, artifactId),
-  );
   const legacyLoss =
     accessLost ||
     heldAccessLost ||
