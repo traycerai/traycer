@@ -277,10 +277,8 @@ import {
 } from "@/components/courier/courier-skin-context";
 import { CourierThreadProvider } from "@/components/courier/courier-thread-provider";
 import { isTransientLiveAssistantMessageId } from "@/lib/chat/transient-live-assistant-message-id";
-import {
-  isExchangeOnly,
-  type CourierExchangePeers,
-} from "@/components/courier/courier-bot-exchanges";
+import type { CourierExchangePeers } from "@/components/courier/courier-bot-exchanges";
+import { isLinesOnly } from "@/components/courier/courier-lines";
 import { useCourierExchangePeers } from "@/components/courier/use-courier-exchange-peers";
 import {
   courierHidesUnloadedRow,
@@ -322,6 +320,8 @@ import type { ChatTitleKind } from "@/lib/bots-in-tasks/chat-title-kind";
 import { useChatTitleKind } from "@/lib/bots-in-tasks/use-chat-title-kind";
 import { chatNoun } from "@/lib/display-title";
 import { useMotionEnabled } from "@/lib/animation/use-motion-enabled";
+import { movedAssistantTurnPartKey } from "@/stores/chats/assistant-turn-parts";
+import { assistantRowTurnKey } from "@traycer/protocol/persistence/chat-transcript/row-projection";
 
 interface ChatMessagesProps {
   taskTitle: string;
@@ -467,8 +467,29 @@ interface LayoutWaiter {
  */
 type RenderedWindow = "unmeasured" | "measured" | "empty";
 
-function isExchangeOnlyTurn(message: ChatMessageModel): boolean {
-  return message.role === "assistant" && isExchangeOnly(message.segments);
+function isLinesOnlyTurn(message: ChatMessageModel): boolean {
+  return message.role === "assistant" && isLinesOnly(message.segments);
+}
+
+/**
+ * `rows` without the bot turns that told the person nothing: turns whose
+ * every row is nothing but lines. A turn is judged whole, by the turn key
+ * its rows share, so a turn the person steered keeps its last row, which
+ * carries the turn's completion, whatever that row draws.
+ */
+function replyRows(
+  rows: readonly ChatMessageModel[],
+): readonly ChatMessageModel[] {
+  const turnOf = (row: ChatMessageModel): string =>
+    assistantRowTurnKey(row.id) ?? row.id;
+  const replied = new Set(
+    rows
+      .filter((row) => row.role === "assistant" && !isLinesOnlyTurn(row))
+      .map(turnOf),
+  );
+  return rows.filter(
+    (row) => !isLinesOnlyTurn(row) || replied.has(turnOf(row)),
+  );
 }
 
 /**
@@ -7912,8 +7933,31 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
   const resolveServedOwner = useEffectEvent(
     (
       row: Exclude<TranscriptListRow, { readonly kind: "placeholder" }>,
+      anchorId: string,
     ): void => {
+      // The saved segment may now be drawn by another part of the turn (a
+      // line that came to lead it starts no part): land there, at the saved
+      // offset, as any saved row lands, in the slice or not.
+      const moved =
+        row.kind === "hydrated"
+          ? movedAssistantTurnPartKey(anchorId, row.key, row.model)
+          : null;
+      if (
+        moved !== null &&
+        restoreSavedPosition(moved, rawSavedTabState, {
+          isAborted: () => pendingHydrationRestoreAnchorIdRef.current === null,
+          onValidated: () => {
+            pendingHydrationRestoreAnchorIdRef.current = null;
+            releaseParkedRow();
+            forgetPendingHydrationRestore(identity);
+          },
+          onExhausted: () => undefined,
+        })
+      ) {
+        return;
+      }
       if (!isRowServedWhole(transcriptWindowRef.current, row.key)) return;
+      // Served whole, its body proves no part carries the saved segment.
       if (isSavedTurnPart && row.kind === "hydrated") settleMissingPart(row);
       else retireGoneAnchor(false, undefined);
     },
@@ -8063,8 +8107,7 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
       }
       const ownerRow = listRows[ownerIndex];
       if (ownerRow.kind !== "placeholder") {
-        // Served whole, its body proves no part carries the saved segment.
-        resolveServedOwner(ownerRow);
+        resolveServedOwner(ownerRow, anchorId);
         return;
       }
       // The saved index used the expanded list. Demand the owning ordinal
@@ -8484,12 +8527,13 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
   // completions. They feed both the shared region and the "New reply" latch;
   // the separate fallback observer never changes that latch. It reads the rows
   // this view draws, so a bot turn the bot view hides announces nothing.
-  // A bot turn of nothing but lines naming the chats it messaged told the
-  // person nothing: no reply to announce, mark as new, run or read aloud.
+  // A bot turn of nothing but lines naming the chats it messaged or the
+  // documents it changed told the person nothing: no reply to announce, mark
+  // as new, run or read aloud.
   const replyMessages = useMemo(
     () =>
-      renderedMessages.some(isExchangeOnlyTurn)
-        ? renderedMessages.filter((message) => !isExchangeOnlyTurn(message))
+      renderedMessages.some(isLinesOnlyTurn)
+        ? replyRows(renderedMessages)
         : renderedMessages,
     [renderedMessages],
   );

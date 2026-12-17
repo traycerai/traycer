@@ -2,8 +2,8 @@ import { QUEUE_PAUSED_AFTER_ERROR_CODE } from "@traycer/protocol/host/agent/gui/
 import { isKnownInterviewDisplayToolName } from "@traycer/protocol/host/agent/gui/interview-tools";
 import { isRoutingCancellationNotice } from "@/stores/chats/hidden-transcript-notices";
 import { segmentContainsBlockId } from "@/stores/chats/segment-block-ids";
-import { courierExchangeOf } from "@/components/courier/courier-bot-exchanges";
-import type { MessageSegment } from "@/stores/composer/chat-store";
+import { isCourierLine } from "@/components/courier/courier-lines";
+import type { ChatMessage, MessageSegment } from "@/stores/composer/chat-store";
 
 /**
  * # One long agent turn, drawn as several list items
@@ -186,9 +186,10 @@ function assistantTurnPartPlan(
       drawnBefore = true;
       continue;
     }
-    // A line naming the chats a bot messaged is drawn above its turn's first
-    // part (`CourierTimelineRow`), and so starts no part of its own.
-    if (alwaysDrawnSegment(segment) && courierExchangeOf(segment) === null) {
+    // A line naming the chats a bot messaged or the documents it changed is
+    // drawn above its turn's first part (`CourierTimelineRow`), and so starts
+    // no part of its own.
+    if (alwaysDrawnSegment(segment) && !isCourierLine(segment)) {
       drawnBefore = true;
     }
   }
@@ -244,4 +245,30 @@ export function assistantTurnPartIndexOfSegment(
     0,
     ranges.findIndex((range) => at >= range.from && at < range.to),
   );
+}
+
+/**
+ * The key of the part of `message`, whose part 0 is `ownerKey`, that now
+ * draws the segment a saved part key `savedKey` hangs off, when that is
+ * another part: a line that came to lead the turn starts no part of its own,
+ * so a part once cut after it is part of the first one now. `null` when the
+ * key names no part of this turn, the turn no longer carries the segment, or
+ * the part is unchanged.
+ */
+export function movedAssistantTurnPartKey(
+  savedKey: string,
+  ownerKey: string,
+  message: ChatMessage,
+): string | null {
+  if (message.role !== "assistant") return null;
+  if (!savedKey.startsWith(`${ownerKey}#`)) return null;
+  const segmentId = savedKey.slice(ownerKey.length + 1);
+  const { segments } = message;
+  if (!segments.some((segment) => segment.id === segmentId)) return null;
+  const key = assistantTurnPartKey(
+    ownerKey,
+    assistantTurnPartCuts(segments),
+    assistantTurnPartIndexOfSegment(segments, segmentId),
+  );
+  return key === savedKey ? null : key;
 }

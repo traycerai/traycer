@@ -6263,6 +6263,7 @@ const BLOCK_HANDLERS: {
             afterHash: block.afterHash ?? null,
           }
         : null,
+    changedAt: block.timestamp,
   }),
 };
 
