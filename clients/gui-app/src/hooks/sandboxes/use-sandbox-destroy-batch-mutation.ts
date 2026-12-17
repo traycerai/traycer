@@ -1,5 +1,8 @@
 import { refreshSandboxCostQueries } from "@/hooks/sandboxes/refresh-sandbox-cost-queries";
-import { clearSandboxPressAfter } from "@/hooks/sandboxes/sandbox-press-labels";
+import {
+  refreshSandboxPressLists,
+  type SandboxPressLifetime,
+} from "@/hooks/sandboxes/sandbox-press-labels";
 import { usePressCapturedMutation } from "@/hooks/use-press-captured-mutation";
 import { useWritePress, type WritePress } from "@/hooks/use-write-press";
 import { SettingsSaveSignInEndedError } from "@/lib/environment/settings-save-follow";
@@ -11,11 +14,7 @@ import {
 import { toastFromAuthError } from "@/lib/auth-error-toast";
 import { useHostBinding, type HostDirectoryService } from "@/lib/host";
 import { requestFleetRefresh } from "@/lib/host/fleet-refresh";
-import {
-  authQueryKeys,
-  sandboxMutationKeys,
-  sandboxQueryKeys,
-} from "@/lib/query-keys";
+import { sandboxMutationKeys, sandboxQueryKeys } from "@/lib/query-keys";
 import { useRunnerHost } from "@/providers/use-runner-host";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import { useAccountFencedMutation } from "@/hooks/sandboxes/use-account-fenced-mutation";
@@ -59,7 +58,10 @@ interface SandboxDestroyBatchContext {
   readonly userId: string | null;
 }
 
-const pressesByBatch = new WeakMap<MutationFunctionContext, Set<() => void>>();
+const pressesByBatch = new WeakMap<
+  MutationFunctionContext,
+  Set<SandboxPressLifetime>
+>();
 
 /**
  * `Destroy all idle`: destroys the enumerated rows the confirmation named,
@@ -104,7 +106,7 @@ export function useSandboxDestroyBatch(): UseMutationResult<
         throw new Error("Sign in to destroy these sandboxes.");
       }
       const batchPresses =
-        pressesByBatch.get(execution) ?? new Set<() => void>();
+        pressesByBatch.get(execution) ?? new Set<SandboxPressLifetime>();
       pressesByBatch.set(execution, batchPresses);
       const stopIfAccountChanged = (): void => {
         if (signedInUserId() !== startedBy) {
@@ -157,21 +159,19 @@ export function useSandboxDestroyBatch(): UseMutationResult<
       return results;
     },
     onSettled: (...[, , , context, execution]) => {
-      const presses = pressesByBatch.get(execution);
+      const presses = pressesByBatch.get(execution) ?? [];
       pressesByBatch.delete(execution);
-      const clear = (): void => {
-        for (const clearPress of presses ?? []) clearPress();
-      };
       if (!settledForStartingAccount(context)) {
-        clear();
+        for (const press of presses) press.clear();
         return;
       }
       void context.directory?.refresh();
       requestFleetRefresh(runnerHost);
-      const refresh = queryClient.invalidateQueries({
-        queryKey: authQueryKeys.registeredHostsAll(),
-      });
-      if (presses !== undefined) void clearSandboxPressAfter(refresh, clear);
+      refreshSandboxPressLists(
+        queryClient,
+        { auth: binding?.auth ?? null, userId: context.userId },
+        presses,
+      );
       refreshSandboxCostQueries(queryClient, sandboxQueryKeys.costsAll());
     },
     onError: (error, _variables, context) => {

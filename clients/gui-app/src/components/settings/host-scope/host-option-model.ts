@@ -210,17 +210,11 @@ export function hostOptionStatusWord(
   // which explains nothing about a row that cannot be reached: there the
   // health or the refusal word says why, and "awake" is left for the row
   // that is fine.
-  const display = sandboxDisplayState(host);
   const sandboxWord =
-    host.sandbox === null
-      ? null
-      : sandboxStateWord({
-          ...host.sandbox,
-          state: display ?? host.sandbox.state,
-        });
+    host.sandbox === null ? null : sandboxStateWord(host.sandbox);
   if (
     host.sandbox !== null &&
-    ((display ?? host.sandbox.state) !== "awake" || host.sandbox.frozen)
+    (host.sandbox.state !== "awake" || host.sandbox.frozen)
   ) {
     return sandboxWord;
   }
@@ -228,6 +222,23 @@ export function hostOptionStatusWord(
   if (statusWord !== null) return statusWord;
   if (surfaceState.kind === "refused") return surfaceState.word;
   return sandboxWord;
+}
+
+export function hostOptionDisplayedStatusWord(
+  host: HostScopeOption,
+  surfaceState: HostRowSurfaceState,
+): string | null {
+  const status = hostOptionStatusWord(host, surfaceState);
+  const display = sandboxDisplayState(host);
+  if (
+    display === undefined ||
+    status === null ||
+    host.settingUp ||
+    status === WAITING_FOR_CAPACITY ||
+    (surfaceState.kind === "refused" && status === surfaceState.word)
+  )
+    return status;
+  return hostSandboxStateWord(display);
 }
 
 /**

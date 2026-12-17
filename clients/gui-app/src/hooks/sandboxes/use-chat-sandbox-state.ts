@@ -10,7 +10,6 @@ import { useHostDirectoryEntry } from "@/hooks/host/use-host-directory-entry";
 import { useSandboxList } from "@/hooks/sandboxes/use-sandbox-list-query";
 import {
   useSandboxPress,
-  useStableSandboxRead,
   withSandboxDisplayState,
 } from "@/hooks/sandboxes/sandbox-press-labels";
 import {
@@ -43,13 +42,12 @@ export function useChatSandboxState(
   else if (sandbox === undefined) listed = unlistedHostState(task, entry);
   else
     listed = listedChatSandboxState(sandbox, configurations, entry, reachable);
-  const state = useStableSandboxRead(listed);
   const press = useSandboxPress(
-    "sandbox" in state ? state.sandbox.id : undefined,
+    "sandbox" in listed ? listed.sandbox.id : undefined,
   );
-  return "sandbox" in state
-    ? withSandboxDisplayState(state, state.sandbox.state, press)
-    : state;
+  return "sandbox" in listed
+    ? withSandboxDisplayState(listed, listed.sandbox.state, press)
+    : listed;
 }
 
 function listedChatSandboxState(

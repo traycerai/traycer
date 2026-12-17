@@ -40,7 +40,7 @@ import { HostGlyph } from "@/components/settings/host-scope/host-glyph";
 import { HostOptionRow } from "@/components/settings/host-scope/host-option-row";
 import {
   AVAILABLE_HOST_ROW_SURFACE_STATE,
-  hostOptionStatusWord,
+  hostOptionDisplayedStatusWord,
   hostOptionUpdateBadge,
   type HostPickIntent,
 } from "@/components/settings/host-scope/host-option-model";
@@ -810,7 +810,10 @@ function hostSwitcherTriggerText(
   const status =
     selected === null
       ? null
-      : hostOptionStatusWord(selected, AVAILABLE_HOST_ROW_SURFACE_STATE);
+      : hostOptionDisplayedStatusWord(
+          selected,
+          AVAILABLE_HOST_ROW_SURFACE_STATE,
+        );
   const name = selected?.name ?? null;
   const spokenStatus =
     status !== null && selected?.sandbox?.frozen

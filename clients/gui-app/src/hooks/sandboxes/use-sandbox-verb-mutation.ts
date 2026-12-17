@@ -1,6 +1,7 @@
 import {
   beginSandboxPress,
-  clearSandboxPressAfter,
+  refreshSandboxPressLists,
+  type SandboxPressLifetime,
 } from "@/hooks/sandboxes/sandbox-press-labels";
 import { refreshSandboxCostQueries } from "@/hooks/sandboxes/refresh-sandbox-cost-queries";
 import { usePressCapturedMutation } from "@/hooks/use-press-captured-mutation";
@@ -32,11 +33,7 @@ import { useAuthStore } from "@/stores/auth/auth-store";
 import { requestSandboxWake } from "@/lib/sandboxes/sandbox-wake-request";
 import { useHostBinding, type HostDirectoryService } from "@/lib/host";
 import { requestFleetRefresh } from "@/lib/host/fleet-refresh";
-import {
-  authQueryKeys,
-  sandboxMutationKeys,
-  sandboxQueryKeys,
-} from "@/lib/query-keys";
+import { sandboxMutationKeys, sandboxQueryKeys } from "@/lib/query-keys";
 import { useRunnerHost } from "@/providers/use-runner-host";
 import { useAccountFencedMutation } from "@/hooks/sandboxes/use-account-fenced-mutation";
 import { SandboxOperationError } from "@/hooks/sandboxes/sandbox-failure-copy";
@@ -61,7 +58,7 @@ export type SandboxVerbOutcome =
   | { readonly kind: "gone" };
 
 interface SandboxVerbContext {
-  readonly clearPress: (() => void) | null;
+  readonly press: SandboxPressLifetime | null;
   readonly directory: HostDirectoryService | null;
   /** The account signed in when the verb started. */
   readonly userId: string | null;
@@ -103,11 +100,24 @@ export function useSandboxVerb(
     mutationKey: sandboxMutationKeys.verb(sandboxId),
     onMutate: (verb): SandboxVerbContext => {
       const userId = signedInUserId();
+      const auth = binding?.auth;
+      const listed =
+        auth === undefined || typeof target !== "string"
+          ? undefined
+          : queryClient.getQueryData<SandboxListResponse | null>(
+              sandboxQueryKeys.list(auth, userId),
+            );
+      const hostId =
+        typeof target === "string"
+          ? (listed?.sandboxes.find((row) => row.id === target)?.hostId ?? null)
+          : target.hostId;
       return {
         directory: binding === null ? null : binding.directory,
         userId,
-        clearPress:
-          binding === null ? null : beginSandboxPress(userId, sandboxId, verb),
+        press:
+          binding === null
+            ? null
+            : beginSandboxPress(userId, { id: sandboxId, hostId }, verb),
       };
     },
     mutationFn: (verb, write) =>
@@ -144,23 +154,23 @@ export function useSandboxVerb(
           throw new SandboxOperationError(result);
         },
       ),
-    onSettled: (_data, error, _verb, context) => {
+    onSettled: (data, error, _verb, context) => {
       // Settled, not success: a `sandbox_busy` refusal puts the row back to
       // `awake` and a conflict means it moved, so the lists are stale either
       // way.
-      const clearPress = context?.clearPress;
+      const press = context?.press;
       if (!settledForStartingAccount(context)) {
-        clearPress?.();
+        press?.clear();
         return;
       }
-      if (error !== null) context.clearPress?.();
+      if (error !== null || data?.kind === "gone") press?.clear();
       void context.directory?.refresh();
       requestFleetRefresh(runnerHost);
-      const refresh = queryClient.invalidateQueries({
-        queryKey: authQueryKeys.registeredHostsAll(),
-      });
-      if (error === null && context.clearPress !== null)
-        void clearSandboxPressAfter(refresh, context.clearPress);
+      refreshSandboxPressLists(
+        queryClient,
+        { auth: binding?.auth ?? null, userId: context.userId },
+        press ? [press] : [],
+      );
       refreshSandboxCostQueries(queryClient, sandboxQueryKeys.costsAll());
     },
   });

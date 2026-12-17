@@ -37,8 +37,8 @@ import { useSandboxList } from "@/hooks/sandboxes/use-sandbox-list-query";
 import {
   labelSandboxRows,
   readSandboxPresses,
+  sandboxPressForHost,
   useSandboxPressLabels,
-  useStableSandboxRead,
   withSandboxDisplayState,
   type SandboxPresses,
 } from "@/hooks/sandboxes/sandbox-press-labels";
@@ -323,9 +323,7 @@ export function useHostOptions(): HostOptions {
   // through a failed refetch: a picker must never learn "not burst" from a
   // list that did not come back.
   const sandboxListQuery = useSandboxList();
-  const sandboxes = useStableSandboxRead(
-    sandboxListQuery.data?.sandboxes ?? null,
-  );
+  const sandboxes = sandboxListQuery.data?.sandboxes ?? null;
 
   const listedHosts = useMemo(
     () =>
@@ -457,11 +455,11 @@ function labelHostOption(
   presses: SandboxPresses,
 ): HostScopeOption {
   const sandbox = host.sandbox;
-  if (sandbox === null || sandbox.summary === null) return host;
+  if (sandbox === null) return host;
   return withSandboxDisplayState(
     host,
     sandbox.state,
-    presses.get(sandbox.summary.id)?.verb,
+    sandboxPressForHost(presses, sandbox.summary?.id, host.hostId),
   );
 }
 

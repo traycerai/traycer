@@ -1,6 +1,7 @@
 import {
   beginSandboxPress,
-  clearSandboxPressAfter,
+  refreshSandboxPressLists,
+  type SandboxPressLifetime,
 } from "@/hooks/sandboxes/sandbox-press-labels";
 import { usePressCapturedMutation } from "@/hooks/use-press-captured-mutation";
 import {
@@ -42,7 +43,7 @@ import {
 } from "@/stores/sandboxes/ended-sandbox-hosts-store";
 
 interface SandboxDestroyContext {
-  readonly clearPress: (() => void) | null;
+  readonly press: SandboxPressLifetime | null;
   readonly directory: HostDirectoryService | null;
   /** The account signed in when the destroy started. */
   readonly userId: string | null;
@@ -52,7 +53,7 @@ interface SandboxDestroyOptions {
   readonly binding: HostRuntimeBinding<HostRpcRegistry> | null;
   readonly queryClient: QueryClient;
   readonly runnerHost: IRunnerHost;
-  readonly batchPresses: Set<() => void> | null;
+  readonly batchPresses: Set<SandboxPressLifetime> | null;
 }
 
 /** A batch retry retains its idle-only constraint and confirming account. */
@@ -150,10 +151,10 @@ export function sandboxDestroyMutationOptions(
       return {
         directory: binding === null ? null : binding.directory,
         userId,
-        clearPress:
+        press:
           binding === null || userId !== signedInUserId()
             ? null
-            : beginSandboxPress(userId, sandboxId, "destroy"),
+            : beginSandboxPress(userId, sandbox, "destroy"),
       };
     },
     mutationFn: (request, write) =>
@@ -217,24 +218,25 @@ export function sandboxDestroyMutationOptions(
         },
       ),
     onSuccess: (_data, _variables, context) => {
-      const { clearPress } = context;
+      const { press } = context;
       if (batchPresses !== null) {
-        if (clearPress !== null) batchPresses.add(clearPress);
+        if (press !== null && !press.signal.aborted) batchPresses.add(press);
         return;
       }
       if (!settledForStartingAccount(context)) {
-        clearPress?.();
+        press?.clear();
         return;
       }
       void context.directory?.refresh();
       requestFleetRefresh(runnerHost);
-      const refresh = queryClient.invalidateQueries({
-        queryKey: authQueryKeys.registeredHostsAll(),
-      });
-      if (clearPress !== null) void clearSandboxPressAfter(refresh, clearPress);
+      refreshSandboxPressLists(
+        queryClient,
+        { auth: binding?.auth ?? null, userId: context.userId },
+        press === null ? [] : [press],
+      );
     },
     onError: (error, _variables, context) => {
-      context?.clearPress?.();
+      context?.press?.clear();
       if (batchPresses !== null || !settledForStartingAccount(context)) return;
       if (error instanceof SandboxDestroySkippedError) {
         void queryClient.invalidateQueries({

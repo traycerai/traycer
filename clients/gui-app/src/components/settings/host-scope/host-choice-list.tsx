@@ -39,6 +39,11 @@ import {
 } from "./host-choice-footer-card";
 import { useHostChoiceInfo } from "./use-host-choice-info";
 import { useHostChoiceRows } from "./use-host-choice-rows";
+import {
+  hostOptionDisplayedStatusWord,
+  hostOptionStatusWord,
+} from "./host-option-model";
+import { HOST_SANDBOX_STATE_WORDS } from "@traycer/protocol/host/host-status";
 
 interface HostChoiceListProps {
   readonly choices: readonly HostChoice[];
@@ -99,13 +104,39 @@ function compactCue(choice: HostChoice): string | null {
   return null;
 }
 
+function renderedChoiceStatus(choice: HostChoice, cue: string | null) {
+  const { info, detail } = choice;
+  if (info === undefined) return { cue, detail };
+  const { host, surfaceState, baseDetail } = info;
+  const status = hostOptionStatusWord(host, surfaceState);
+  const display = hostOptionDisplayedStatusWord(host, surfaceState);
+  if (status === null || display === null || display === status)
+    return { cue, detail };
+  const fields = baseDetail.split(" · ");
+  const index = fields.lastIndexOf(status);
+  if (index !== -1) fields[index] = display;
+  const nextDetail = detail?.startsWith(baseDetail)
+    ? fields.join(" · ") + detail.slice(baseDetail.length)
+    : detail;
+  const compactStatus = status.charAt(0).toUpperCase() + status.slice(1);
+  if (status === HOST_SANDBOX_STATE_WORDS.awake || cue === null)
+    return { cue, detail: nextDetail };
+  const hasStatus =
+    cue === compactStatus || cue.endsWith(` · ${compactStatus}`);
+  return {
+    cue: hasStatus ? cue.slice(0, -compactStatus.length) + display : cue,
+    detail: nextDetail,
+  };
+}
+
 function HostChoiceCue(props: {
   readonly choice: HostChoice;
   readonly extra: string | null;
 }): ReactNode {
   const { choice, extra } = props;
   const wake = choice.wakeLabel;
-  const cue = wake ?? compactCue(choice);
+  const rendered = renderedChoiceStatus(choice, compactCue(choice));
+  const cue = wake ?? rendered.cue;
   const detail = [
     choice.local &&
     choice.kind === "computer" &&
@@ -113,7 +144,7 @@ function HostChoiceCue(props: {
     choice.name !== "This computer"
       ? "This computer"
       : null,
-    choice.detail,
+    rendered.detail,
     choice.consequence ?? wake,
     extra,
   ]

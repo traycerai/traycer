@@ -3,15 +3,16 @@ import {
   cleanup,
   fireEvent,
   render,
+  renderHook,
   screen,
   within,
 } from "@testing-library/react";
 import {
   defaultScheduler,
-  MutationObserver,
   notifyManager,
   QueryClient,
   QueryClientProvider,
+  QueryObserver,
 } from "@tanstack/react-query";
 import { useEffect, type ReactNode } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -27,19 +28,27 @@ import type {
   SandboxVerbFetchResult,
 } from "@traycer-clients/shared/host-client/sandbox-control";
 import { MockRunnerHost } from "@traycer-clients/shared/host-client/mock/mock-runner-host";
+import { MINIMUM_HOST_VERSION } from "@traycer-clients/shared/host-client/minimum-host-version";
+import { hostListItemToDirectoryEntry } from "@traycer-clients/shared/host-client/remote-fetcher";
 import {
   createFakeSandboxBinding,
   refusal,
   type FakeSandboxBinding,
 } from "./sandbox-binding-fixture";
-import { sandboxSummaryFixture } from "./sandbox-fixtures";
+import {
+  sandboxHostListItemFixture,
+  sandboxSummaryFixture,
+} from "./sandbox-fixtures";
+import type { HostDirectoryEntry } from "@traycer-clients/shared/host-client/host-directory";
 
 const HOST = "sandbox-host";
 const VIEWER = "viewer";
+const onSelect = vi.fn<(hostId: string) => void>();
 const sources = vi.hoisted<{
   binding: FakeSandboxBinding | null;
   serving: ChatServing | null;
-}>(() => ({ binding: null, serving: null }));
+  directory: readonly HostDirectoryEntry[];
+}>(() => ({ binding: null, serving: null, directory: [] }));
 
 vi.mock("@/lib/host", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@/lib/host")>()),
@@ -59,7 +68,7 @@ vi.mock("@/hooks/host/use-host-directory-entry", () => ({
 }));
 vi.mock("@/hooks/host/use-host-directory-list-query", () => ({
   useHostDirectoryList: () => ({
-    data: emptyDirectory,
+    data: sources.directory,
     isError: false,
     isLoading: false,
   }),
@@ -68,7 +77,18 @@ vi.mock("@/hooks/host/use-host-client-for-host-id", () => ({
   useHostClientForHostId: () => null,
   useHostDirectoryEntryForHostId: () => null,
 }));
-const emptyDirectory: readonly [] = [];
+vi.mock(
+  "@/hooks/host/use-remote-sessions-poll-readiness",
+  async (importOriginal) => ({
+    ...(await importOriginal<
+      typeof import("@/hooks/host/use-remote-sessions-poll-readiness")
+    >()),
+    useRemoteSessionsPollReadiness: () => testSessionReady,
+  }),
+);
+function testSessionReady(hostId: string): boolean {
+  return sources.directory.some((entry) => entry.hostId === hostId);
+}
 const PERSONAL_ENVIRONMENT_ID = vi.hoisted(() => "env-personal");
 
 vi.mock(
@@ -114,6 +134,7 @@ import {
   type SandboxVerbOutcome,
 } from "@/hooks/sandboxes/use-sandbox-verb-mutation";
 import { useSandboxDestroy } from "@/hooks/sandboxes/use-sandbox-destroy-mutation";
+import { useSandboxList } from "@/hooks/sandboxes/use-sandbox-list-query";
 import {
   useSandboxDestroyBatch,
   type SandboxDestroyBatchRequest,
@@ -221,7 +242,7 @@ function PickerStatus(): ReactNode {
     <HostSwitcher
       hosts={options.hosts}
       selected={options.hosts.find((host) => host.hostId === HOST) ?? null}
-      onSelect={() => undefined}
+      onSelect={onSelect}
       action={null}
       surface="inline"
       intent="pin"
@@ -236,6 +257,9 @@ function PickerStatus(): ReactNode {
       updateViewForHost={null}
       composer={null}
       environmentLabelForHost={null}
+      readHostAtDispatch={(hostId) =>
+        options.readHosts().find((host) => host.hostId === hostId) ?? null
+      }
     />
   );
 }
@@ -342,6 +366,27 @@ function taskWord(): string | null {
   return row?.lastElementChild?.textContent ?? null;
 }
 
+function openHostSearch(): HTMLInputElement {
+  fireEvent.click(screen.getByTestId("settings-host-switcher"));
+  return screen.getByRole<HTMLInputElement>("combobox", {
+    name: "Search hosts",
+  });
+}
+
+function pickerOption(): HTMLElement {
+  return screen.getByTestId(`settings-host-switcher-option-${HOST}`);
+}
+
+function enableSandboxChoice(): void {
+  const item = sandboxHostListItemFixture(HOST, "awake", false);
+  sources.directory = [
+    hostListItemToDirectoryEntry(
+      { ...item, status: { ...item.status, appVersion: MINIMUM_HOST_VERSION } },
+      "wss://relay.example.test",
+    ),
+  ];
+}
+
 function setup() {
   useAuthStore.setState({
     status: "signed-in",
@@ -379,7 +424,7 @@ function setup() {
     directory: {
       ...fake.directory,
       getLocalEntry: () => null,
-      snapshot: () => emptyDirectory,
+      snapshot: () => sources.directory,
     },
   };
   sources.binding = binding;
@@ -437,6 +482,7 @@ function setup() {
     settleReads,
     listKey,
     registryKey,
+    runner,
   };
 }
 
@@ -453,6 +499,8 @@ afterEach(() => {
   currentTaskRows = [];
   sources.binding = null;
   sources.serving = null;
+  sources.directory = [];
+  onSelect.mockClear();
   useAuthStore.setState(useAuthStore.getInitialState(), true);
   useEndedSandboxHostsStore.setState({ byHostId: {} });
 });
@@ -547,6 +595,292 @@ describe("a live chat's host chip after another client stops its sandbox", () =>
 });
 
 describe("a sandbox press in rendered labels", () => {
+  it("still finds the server's Awake row when searching during Suspend", async () => {
+    const {
+      binding,
+      fetchRegisteredHosts,
+      mount,
+      settleReads,
+      listKey,
+      registryKey,
+    } = setup();
+    enableSandboxChoice();
+    fetchRegisteredHosts.mockResolvedValue(registry("awake"));
+    await mount("live");
+    const request = heldRequest<SandboxLifecycleVerbFetchResult>();
+    binding.auth.runSandboxVerb.mockImplementationOnce(request.send);
+    const { done } = await startPress(
+      () => actions().verb("suspend"),
+      request.started,
+    );
+    const search = openHostSearch();
+    fireEvent.change(search, { target: { value: "awake" } });
+    expect(
+      pickerOption().querySelector('[data-slot="host-choice-description"]')
+        ?.textContent,
+    ).toContain("Suspending");
+
+    await act(async () => {
+      request.answer({ kind: "ok", settled: true, state: "suspended" });
+      await done;
+      await settleReads(listKey, registryKey);
+    });
+  });
+
+  it.each(["keyboard", "pointer"] as const)(
+    "preserves the highlighted row and its %s gesture when a press is refused",
+    async (gesture) => {
+      const {
+        binding,
+        fetchRegisteredHosts,
+        mount,
+        settleReads,
+        listKey,
+        registryKey,
+      } = setup();
+      enableSandboxChoice();
+      fetchRegisteredHosts.mockResolvedValue(registry("awake"));
+      await mount("live");
+      const search = openHostSearch();
+      const row = pickerOption();
+      fireEvent.keyDown(search, { key: "ArrowDown" });
+      expect(search.getAttribute("aria-activedescendant")).toBe(row.id);
+      if (gesture === "pointer") fireEvent.pointerDown(row);
+
+      const request = heldRequest<SandboxLifecycleVerbFetchResult>();
+      binding.auth.runSandboxVerb.mockImplementationOnce(request.send);
+      const { done } = await startPress(
+        () => actions().verb("suspend"),
+        request.started,
+      );
+      expect(search.getAttribute("aria-activedescendant")).toBe(row.id);
+      const rejected = expect(done).rejects.toThrow();
+      await act(async () => {
+        request.answer(refusal(409, "sandbox_busy"));
+        await rejected;
+        await settleReads(listKey, registryKey);
+      });
+      expect(search.getAttribute("aria-activedescendant")).toBe(row.id);
+      if (gesture === "pointer") fireEvent.click(pickerOption(), { detail: 1 });
+      else fireEvent.keyDown(search, { key: "Enter" });
+      expect(onSelect).toHaveBeenCalledExactlyOnceWith(HOST);
+    },
+  );
+
+  it("leaves an empty compact cue empty while showing Stopping in the row description", async () => {
+    const {
+      binding,
+      fetchRegisteredHosts,
+      mount,
+      settleReads,
+      listKey,
+      registryKey,
+    } = setup();
+    enableSandboxChoice();
+    fetchRegisteredHosts.mockResolvedValue(registry("awake"));
+    await mount("live");
+    openHostSearch();
+    expect(pickerOption().getAttribute("aria-disabled")).not.toBe("true");
+    expect(
+      pickerOption().querySelector('[data-slot="host-choice-cue"]'),
+    ).toBeNull();
+    const request = heldRequest<SandboxLifecycleVerbFetchResult>();
+    binding.auth.runSandboxVerb.mockImplementationOnce(request.send);
+    const { done } = await startPress(
+      () => actions().verb("stop"),
+      request.started,
+    );
+    expect(
+      pickerOption().querySelector('[data-slot="host-choice-cue"]'),
+    ).toBeNull();
+    expect(
+      pickerOption().querySelector('[data-slot="host-choice-description"]')
+        ?.textContent,
+    ).toContain("Stopping");
+    await act(async () => {
+      request.answer({ kind: "ok", settled: true, state: "stopped" });
+      await done;
+      await settleReads(listKey, registryKey);
+    });
+  });
+
+  it("keeps the selected chip Destroying after the sandbox list drops the row", async () => {
+    const {
+      binding,
+      fetchRegisteredHosts,
+      mount,
+      settleReads,
+      listKey,
+      registryKey,
+    } = setup();
+    fetchRegisteredHosts.mockResolvedValue(registry("awake"));
+    await mount("live");
+    const destroy = heldRequest<SandboxVerbFetchResult>();
+    binding.auth.destroySandbox.mockImplementationOnce(destroy.send);
+    const { done } = await startPress(
+      () => actions().destroy(),
+      destroy.started,
+    );
+    const list = heldRequest<SandboxListFetchResult>();
+    const registered = heldRequest<HostListResponse>();
+    binding.auth.listSandboxes.mockImplementationOnce(list.send);
+    fetchRegisteredHosts.mockImplementationOnce(registered.send);
+    await act(async () => {
+      destroy.answer({ kind: "ok", settled: true });
+      await done;
+      await Promise.all([list.started, registered.started]);
+      list.answer({ kind: "ok", response: { sandboxes: [] } });
+      await settleReads(listKey);
+    });
+    const retained = hosts().hosts.find((host) => host.hostId === HOST);
+    expect(retained?.sandbox?.summary).toBeNull();
+    expect(chipWord()).toBe("Destroying");
+    await act(async () => {
+      registered.answer(registry("awake"));
+      await settleReads(registryKey);
+    });
+    expect(chipWord()).toBe("Awake");
+  });
+
+  it("clears Suspending as soon as the verb replies that the sandbox is gone", async () => {
+    const {
+      binding,
+      fetchRegisteredHosts,
+      mount,
+      settleReads,
+      listKey,
+      registryKey,
+    } = setup();
+    fetchRegisteredHosts.mockResolvedValue(registry("awake"));
+    await mount("live");
+    const request = heldRequest<SandboxLifecycleVerbFetchResult>();
+    binding.auth.runSandboxVerb.mockImplementationOnce(request.send);
+    const { done } = await startPress(
+      () => actions().verb("suspend"),
+      request.started,
+    );
+    expect(chipWord()).toBe("Suspending");
+    const list = heldRequest<SandboxListFetchResult>();
+    const registered = heldRequest<HostListResponse>();
+    binding.auth.listSandboxes.mockImplementationOnce(list.send);
+    fetchRegisteredHosts.mockImplementationOnce(registered.send);
+    await act(async () => {
+      request.answer(refusal(404, "sandbox_not_found"));
+      expect(await done).toEqual({ kind: "gone" });
+      await Promise.all([list.started, registered.started]);
+    });
+    expect(chipWord()).toBe("Awake");
+    await act(async () => {
+      list.answer({ kind: "ok", response: { sandboxes: [] } });
+      registered.answer({ hosts: [] });
+      await settleReads(listKey, registryKey);
+    });
+  });
+
+  it.each(["cancelled", "removed", "superseded"] as const)(
+    "releases the label when one list refresh is completed and the other is %s, while an unrelated read remains open",
+    async (ending) => {
+      const {
+        binding,
+        fetchRegisteredHosts,
+        mount,
+        queryClient,
+        settleReads,
+        listKey,
+        registryKey,
+      } = setup();
+      fetchRegisteredHosts.mockResolvedValue(registry("awake"));
+      await mount("live");
+      const automationKey = sandboxQueryKeys.automation(
+        binding.auth,
+        VIEWER,
+        null,
+      );
+      const automation = heldRequest<string>();
+      queryClient.setQueryData(automationKey, "automation");
+      const observer = new QueryObserver(queryClient, {
+        queryKey: automationKey,
+        queryFn: automation.send,
+      });
+      const unsubscribe = observer.subscribe(() => undefined);
+      const request = heldRequest<SandboxLifecycleVerbFetchResult>();
+      binding.auth.runSandboxVerb.mockImplementationOnce(request.send);
+      const { done } = await startPress(
+        () => actions().verb("suspend"),
+        request.started,
+      );
+      const list = heldRequest<SandboxListFetchResult>();
+      const registered = heldRequest<HostListResponse>();
+      binding.auth.listSandboxes.mockImplementationOnce(list.send);
+      fetchRegisteredHosts.mockImplementationOnce(registered.send);
+      await act(async () => {
+        request.answer({ kind: "ok", settled: true, state: "suspended" });
+        await done;
+        await Promise.all([
+          list.started,
+          registered.started,
+          automation.started,
+        ]);
+        registered.answer(registry("awake"));
+        await settleReads(registryKey);
+      });
+      expect(chipWord()).toBe("Suspending");
+      const replacement = heldRequest<SandboxListFetchResult>();
+      await act(async () => {
+        if (ending === "cancelled") {
+          await queryClient.cancelQueries({ queryKey: listKey, exact: true });
+        } else if (ending === "removed") {
+          queryClient.removeQueries({ queryKey: listKey, exact: true });
+        } else {
+          binding.auth.listSandboxes.mockImplementationOnce(replacement.send);
+          void queryClient.refetchQueries({ queryKey: listKey, exact: true });
+          await replacement.started;
+        }
+      });
+      expect(chipWord()).toBe("Awake");
+      await act(async () => {
+        automation.answer("automation");
+        list.answer(listed("awake"));
+        replacement.answer(listed("awake"));
+        await settleReads(automationKey, listKey);
+        unsubscribe();
+      });
+    },
+  );
+
+  it("discards the press on sign-out even if the viewer signs back in before the write settles", async () => {
+    const {
+      binding,
+      fetchRegisteredHosts,
+      mount,
+      settleReads,
+      listKey,
+      registryKey,
+    } = setup();
+    fetchRegisteredHosts.mockResolvedValue(registry("awake"));
+    await mount("live");
+    const request = heldRequest<SandboxLifecycleVerbFetchResult>();
+    binding.auth.runSandboxVerb.mockImplementationOnce(request.send);
+    const { done } = await startPress(
+      () => actions().verb("suspend"),
+      request.started,
+    );
+    expect(chipWord()).toBe("Suspending");
+    act(() => {
+      useAuthStore.setState({ status: "signed-out", contextMetadata: null });
+      useAuthStore.setState({
+        status: "signed-in",
+        contextMetadata: { userId: VIEWER, username: "Viewer" },
+      });
+    });
+    expect(chipWord()).toBe("Awake");
+    await act(async () => {
+      request.answer({ kind: "ok", settled: true, state: "suspended" });
+      await done.catch(() => undefined);
+      await settleReads(listKey, registryKey);
+    });
+  });
+
   it("shows a confirmed registry destination while the sandbox list is still at the old state", async () => {
     const {
       binding,
@@ -649,44 +983,88 @@ describe("a sandbox press in rendered labels", () => {
     },
   );
 
-  it("keeps unchanged picker, agent and task rows by identity through unrelated activity", async () => {
-    const {
-      binding,
-      fetchRegisteredHosts,
-      mount,
-      queryClient,
-      listKey,
-      registryKey,
-    } = setup();
-    fetchRegisteredHosts.mockResolvedValue(registry("awake"));
-    await mount("live");
-    const initialHosts = hosts().hosts;
-    const initialCards = currentCards;
-    const initialTaskRows = currentTaskRows;
-    const unrelated = heldRequest<void>();
-    const mutation = new MutationObserver(queryClient, {
-      mutationFn: unrelated.send,
+  it("renders like the list reader on an ordinary list update and ignores a press outside the task", async () => {
+    const { binding, queryClient, runner, listKey, settleReads } = setup();
+    const first = testRow("awake");
+    const other = { ...first, id: "other", hostId: "other-host" };
+    queryClient.setQueryData<SandboxListResponse>(listKey, {
+      sandboxes: [first, other],
     });
-    const { done } = await startPress(
-      () => mutation.mutate(),
-      unrelated.started,
+    const taskRendered = vi.fn<() => void>();
+    const listRendered = vi.fn<() => void>();
+    function TaskProbe(): ReactNode {
+      const task = useTaskSandboxRows("epic");
+      taskRendered();
+      return (
+        <output data-testid="task-render-probe">
+          {task.taskRows[0]?.state}
+        </output>
+      );
+    }
+    function ListProbe(): ReactNode {
+      const list = useSandboxList();
+      listRendered();
+      return (
+        <output>
+          {list.data?.sandboxes[0]?.state}
+          {String(list.isFetching)}
+          {String(list.isError)}
+        </output>
+      );
+    }
+    function Wrapper(props: { readonly children: ReactNode }): ReactNode {
+      return (
+        <QueryClientProvider client={queryClient}>
+          <RunnerHostContext value={runner}>{props.children}</RunnerHostContext>
+        </QueryClientProvider>
+      );
+    }
+    render(
+      <Wrapper>
+        <TaskProbe />
+        <ListProbe />
+      </Wrapper>,
     );
-    expect(hosts().hosts).toBe(initialHosts);
-    expect(currentCards).toBe(initialCards);
-    expect(currentTaskRows).toBe(initialTaskRows);
-    binding.auth.listSandboxes.mockResolvedValueOnce(listed("awake"));
-    fetchRegisteredHosts.mockResolvedValueOnce(registry("awake"));
+    const updated = heldRequest<SandboxListFetchResult>();
+    binding.auth.listSandboxes.mockImplementationOnce(updated.send);
+    const refresh = Promise.withResolvers<void>();
     await act(async () => {
-      await Promise.all([
-        queryClient.refetchQueries({ queryKey: listKey, exact: true }),
-        queryClient.refetchQueries({ queryKey: registryKey, exact: true }),
-      ]);
-      unrelated.answer();
-      await done;
+      void queryClient
+        .refetchQueries({ queryKey: listKey, exact: true })
+        .then(refresh.resolve, refresh.reject);
+      await updated.started;
     });
-    expect(hosts().hosts).toBe(initialHosts);
-    expect(currentCards).toBe(initialCards);
-    expect(currentTaskRows).toBe(initialTaskRows);
+    taskRendered.mockClear();
+    listRendered.mockClear();
+    await act(async () => {
+      updated.answer({
+        kind: "ok",
+        response: { sandboxes: [{ ...first, state: "suspended" }, other] },
+      });
+      await refresh.promise;
+    });
+    expect(screen.getByTestId("task-render-probe").textContent).toBe(
+      "suspended",
+    );
+    expect(listRendered).toHaveBeenCalledTimes(1);
+    expect(taskRendered).toHaveBeenCalledTimes(listRendered.mock.calls.length);
+    const press = heldRequest<SandboxLifecycleVerbFetchResult>();
+    binding.auth.runSandboxVerb.mockImplementationOnce(press.send);
+    const otherAction = renderHook(() => useSandboxVerb(other), {
+      wrapper: Wrapper,
+    });
+    taskRendered.mockClear();
+    const { done } = await startPress(
+      () => otherAction.result.current.mutateAsync("suspend"),
+      press.started,
+    );
+    expect(taskRendered).not.toHaveBeenCalled();
+
+    await act(async () => {
+      press.answer({ kind: "ok", settled: true, state: "suspended" });
+      await done;
+      await settleReads(listKey);
+    });
   });
 
   it("holds a Resume through out-of-order list and registry answers, including an awake list with an offline resuming registry", async () => {
@@ -876,7 +1254,7 @@ describe("a sandbox press in rendered labels", () => {
     });
   });
 
-  it("keeps the first idle target destroying while the next batch request is open", async () => {
+  it("keeps both batch cards destroying until the refresh lands", async () => {
     const {
       binding,
       fetchRegisteredHosts,
@@ -898,6 +1276,15 @@ describe("a sandbox press in rendered labels", () => {
     });
     fetchRegisteredHosts.mockResolvedValue(registry("suspended"));
     await mount("live");
+    fireEvent.click(screen.getByRole("button", { name: /Sandboxes/ }));
+    const secondCard = (): HTMLElement => {
+      const card = screen
+        .getAllByTestId("live-sandbox-card")
+        .find((row) => within(row).queryByText("second") !== null);
+      if (card === undefined) throw new Error("Second sandbox card is missing");
+      return card;
+    };
+    expect(within(secondCard()).getByText("Suspended")).toBeTruthy();
     const firstDestroy = heldRequest<SandboxVerbFetchResult>();
     const secondDestroy = heldRequest<SandboxVerbFetchResult>();
     binding.auth.destroySandbox
@@ -921,6 +1308,7 @@ describe("a sandbox press in rendered labels", () => {
     });
     expect(chipWord()).toBe("Destroying");
     expect(taskWord()).toBe("Destroying");
+    expect(within(secondCard()).getByText("Destroying")).toBeTruthy();
     const list = heldRequest<SandboxListFetchResult>();
     const registered = heldRequest<HostListResponse>();
     binding.auth.listSandboxes.mockImplementationOnce(list.send);
@@ -931,12 +1319,14 @@ describe("a sandbox press in rendered labels", () => {
       await Promise.all([list.started, registered.started]);
     });
     expect(taskWord()).toBe("Destroying");
+    expect(within(secondCard()).getByText("Destroying")).toBeTruthy();
     await act(async () => {
       list.answer({ kind: "ok", response: { sandboxes: [first, second] } });
       registered.answer(registry("suspended"));
       await settleReads(listKey, registryKey);
     });
     expect(taskWord()).toBe("Suspended");
+    expect(within(secondCard()).getByText("Suspended")).toBeTruthy();
   });
 
   it.each([
