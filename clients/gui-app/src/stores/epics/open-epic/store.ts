@@ -1722,7 +1722,11 @@ export interface OpenEpicStoreHandle {
   readonly readBodyEditorHandoffs?: (
     artifactId: string,
   ) => readonly BodyEditorHandoff[];
-  readonly observeMountedBody?: (artifactId: string) => () => void;
+  /** A tile shows the artifact's body, rendered as `kind`, until the stop. */
+  readonly observeMountedBody?: (
+    artifactId: string,
+    kind: string,
+  ) => () => void;
   readonly mountedBodyIds?: () => readonly string[];
   /** Told when a document opens or closes: `mountedBodyIds` has changed. */
   readonly onMountedBodiesChanged?: (listener: () => void) => () => void;
@@ -1730,9 +1734,10 @@ export interface OpenEpicStoreHandle {
   readonly refreshDisplayedWriterAuthority?: () => void;
   /**
    * Where this handle reads artifact records through its index lane, what its
-   * body of the artifact is: the record its writer was granted on, or with no
-   * writer, the pin's answer (`pending` if it has none). `null` where the
-   * handle reads its projection. A body held from this handle carries it.
+   * body of the artifact is. In order of evidence: the live record its writer
+   * was granted on; else the kind a tile shows the body as; else the pin's
+   * answer. `null` where the handle reads its projection. A body held from
+   * this handle carries it.
    */
   readonly confirmedArtifactRecord?: (
     artifactId: string,
@@ -1947,6 +1952,25 @@ export function createOpenEpicStore(
     return (
       held.sourceRecord ??
       projectedArtifactRecord(held.source.store.getState(), held.artifactId)
+    );
+  }
+
+  /**
+   * Whether `record` is of the kind the held bytes are. A source read
+   * through the index lane always says which kind that is, and only a live
+   * record of it matches. A projection source is read as it is now, and one
+   * holding no row matches any kind, as before.
+   */
+  function heldKindMatches(
+    held: HeldDisplayedWriter,
+    record: ArtifactRecord,
+  ): boolean {
+    if (held.sourceRecord === null)
+      return !liveKindsDiffer(heldSourceRecordOf(held), record);
+    return (
+      held.sourceRecord.state === "live" &&
+      record.state === "live" &&
+      held.sourceRecord.kind === record.kind
     );
   }
 
@@ -2661,17 +2685,19 @@ export function createOpenEpicStore(
         )
           value = "lost";
       } else if (
-        // A record not answered yet keeps the writer as it was.
-        record.state !== "pending" &&
         next.permissionRole !== null &&
-        room.stateByArtifactId[id] === "ready"
+        room.stateByArtifactId[id] === "ready" &&
+        // Only a current live answer the grant allows leaves `lost`. A record
+        // not answered yet keeps the writer as it was, and one with no row
+        // establishes a writer only where there was none.
+        (record.state === "live" ||
+          (record.state === "unknown" && before !== "lost"))
       ) {
         value = "writable";
-        // A writer established before its record held a row takes the
-        // first live answer as its grant.
+        // A live grant is never replaced; one taken before the record held a
+        // row gives way to the first live answer.
         const grant = grantedRecords.get(id);
         if (
-          before !== "writable" ||
           grant === undefined ||
           (grant.state !== "live" && record.state === "live")
         )
@@ -3047,6 +3073,8 @@ export function createOpenEpicStore(
   const takeoverWatchOwners = new Map<string, object>();
 
   const viewedBodies = new Map<string, number>();
+  /** The kinds each viewed body is shown as, one per viewer, latest last. */
+  const shownBodyKinds = new Map<string, string[]>();
   const viewedBodyListeners = new Set<() => void>();
   const bodySendingPauses = new Set<object>();
   let bodySendingStopped = false;
@@ -3126,9 +3154,13 @@ export function createOpenEpicStore(
     storeApi?.setState({ displayedWriterByArtifactId });
   }
 
-  function observeMountedBody(artifactId: string): () => void {
+  function observeMountedBody(artifactId: string, kind: string): () => void {
     // A viewed body's writer waits for its record, so the record is held.
     const releaseRecord = holdArtifactRecord(artifactId);
+    shownBodyKinds.set(artifactId, [
+      ...(shownBodyKinds.get(artifactId) ?? []),
+      kind,
+    ]);
     const viewers = viewedBodies.get(artifactId) ?? 0;
     viewedBodies.set(artifactId, viewers + 1);
     if (viewers === 0) {
@@ -3144,8 +3176,16 @@ export function createOpenEpicStore(
       }
       notifyViewedBodies();
     }
+    let shown = true;
     return () => {
       releaseRecord();
+      if (shown) {
+        shown = false;
+        const kinds = [...(shownBodyKinds.get(artifactId) ?? [])];
+        kinds.splice(kinds.lastIndexOf(kind), 1);
+        if (kinds.length > 0) shownBodyKinds.set(artifactId, kinds);
+        else shownBodyKinds.delete(artifactId);
+      }
       const count = viewedBodies.get(artifactId) ?? 0;
       if (count > 1) {
         viewedBodies.set(artifactId, count - 1);
@@ -3578,10 +3618,7 @@ export function createOpenEpicStore(
         (captures.length === 0 ||
           rooms?.readOnlyByArtifactId?.[artifactId] !== true) &&
         record.state === "live" &&
-        !liveKindsDiffer(
-          heldSourceRecordOf({ artifactId, source, sourceRecord }),
-          record,
-        ) &&
+        heldKindMatches({ artifactId, source, sourceRecord }, record) &&
         !sourceState.accessLost &&
         sourceState.epicDeleted === null &&
         getBodyWriteBinding() === binding &&
@@ -4088,10 +4125,7 @@ export function createOpenEpicStore(
               isWritablePermissionRole(current.permissionRole) &&
               record.state !== "deleted" &&
               record.state !== "pending" &&
-              !liveKindsDiffer(
-                heldSourceRecordOf({ artifactId, source, sourceRecord }),
-                record,
-              ) &&
+              heldKindMatches({ artifactId, source, sourceRecord }, record) &&
               matchingRoom(current)
             );
           }
@@ -7369,7 +7403,11 @@ export function createOpenEpicStore(
     confirmedArtifactRecord: (artifactId) => {
       const pinned = pinnedArtifactRecordOf(store.getState(), artifactId);
       if (pinned === null) return null;
-      return grantedRecords.get(artifactId) ?? pinned;
+      const grant = grantedRecords.get(artifactId);
+      if (grant?.state === "live") return grant;
+      const shown = shownBodyKinds.get(artifactId)?.at(-1);
+      if (shown !== undefined) return { state: "live", kind: shown };
+      return grant ?? pinned;
     },
     setExternalDisplayedWriterLoss: (artifactId, lost) => {
       const state = storeApi?.getState();

@@ -839,9 +839,12 @@ export interface HeldArtifactBody {
   readonly artifactId: string;
   readonly source: OpenEpicStoreHandle;
   /**
-   * What the held bytes are, from a source that reads its index lane: the
-   * record their writer was granted on, or with no writer, the source's pin
-   * answer when the body was held (`pending` if it had none). It is never
+   * What the held bytes are, from a source that reads its index lane, in
+   * order of evidence: the live record their writer was granted on; else the
+   * kind a tile showed the body as, the kind the words were typed in; else
+   * the source's pin answer. The two first can differ only for a tab opened
+   * as one kind whose artifact became another before its writer was
+   * granted; the grant is then what the words were written to. It is never
    * the artifact's current state and never authority over it: adoption
    * still needs a current live answer on the destination, of this kind. The
    * source's lane closes with the move, so nothing else says what the bytes

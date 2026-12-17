@@ -388,6 +388,60 @@ describe("a held body adopted onto a computer that reads the index lane", () => 
       await waitFor(() => expect(writerOf(scenario)).toBe("lost"));
     });
 
+    // A row the computer no longer lists, with no deletion marker, answers
+    // `unknown`: it is no evidence of the granted kind, nor of another.
+    it("stays lost through an answer with no row, and through a live answer of another kind after it, and is writable again on the granted kind", async () => {
+      const scenario = await adopted("lane-record-unknown-keeps-lost");
+      act(() =>
+        scenario.lane.upsert([
+          entryOf(scenario.artifactId, { kind: "ticket" }),
+        ]),
+      );
+      await waitFor(() => expect(writerOf(scenario)).toBe("lost"));
+      const values = writerValues(scenario);
+
+      act(() => scenario.lane.forget([scenario.artifactId]));
+
+      await waitFor(() =>
+        expect(recordOf(scenario)).toEqual({ state: "unknown" }),
+      );
+      expect(writerOf(scenario)).toBe("lost");
+      act(() =>
+        scenario.lane.upsert([
+          entryOf(scenario.artifactId, { kind: "ticket" }),
+        ]),
+      );
+      await waitFor(() =>
+        expect(recordOf(scenario)).toEqual({ state: "live", kind: "ticket" }),
+      );
+      expect(writerOf(scenario)).toBe("lost");
+      expect(values, "nothing but the granted kind restores it").not.toContain(
+        "writable",
+      );
+      act(() =>
+        scenario.lane.upsert([entryOf(scenario.artifactId, { kind: "spec" })]),
+      );
+
+      await waitFor(() => expect(writerOf(scenario)).toBe("writable"));
+    });
+
+    it("keeps the kind it was granted on through an answer with no row, so a live answer of another kind after it revokes", async () => {
+      const scenario = await adopted("lane-record-unknown-keeps-grant");
+
+      act(() => scenario.lane.forget([scenario.artifactId]));
+      await waitFor(() =>
+        expect(recordOf(scenario)).toEqual({ state: "unknown" }),
+      );
+      expect(writerOf(scenario)).toBe("writable");
+      act(() =>
+        scenario.lane.upsert([
+          entryOf(scenario.artifactId, { kind: "ticket" }),
+        ]),
+      );
+
+      await waitFor(() => expect(writerOf(scenario)).toBe("lost"));
+    });
+
     it("is revoked when the subscription ends the moment the adopted writer is installed, before anything has recorded its record, and the lane returns another kind", async () => {
       const scenario = await poolHasLeft(
         "lane-record-gap-install",

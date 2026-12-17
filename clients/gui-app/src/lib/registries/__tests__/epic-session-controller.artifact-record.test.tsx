@@ -123,7 +123,7 @@ it("neither holds a viewed body's row pin nor re-judges its writers on an index 
   const writer = () =>
     handle.store.getState().displayedWriterByArtifactId[ARTIFACT_ID];
 
-  const unmount = handle.observeMountedBody?.(ARTIFACT_ID);
+  const unmount = handle.observeMountedBody?.(ARTIFACT_ID, "spec");
   onTestFinished(() => unmount?.());
   expect(
     indexPinOf(index.store.getState(), ARTIFACT_ID),
