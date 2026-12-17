@@ -186,7 +186,9 @@ function BellSurface(): ReactNode {
         shellStyle={{}}
         onFilterMenuOpenChange={() => undefined}
       />
-      <SkillsSettingsPage />
+      <div data-settings-panel-pane="" data-testid="settings-pane">
+        <SkillsSettingsPage />
+      </div>
       <MobileNotificationsButton />
       <Toaster />
     </>
@@ -689,6 +691,36 @@ describe("the bell's row for several skills waiting in one environment", () => {
       await screen.findByRole("region", { name: "Needs approval" }),
     ).toBeTruthy();
     expect(screen.queryByRole("dialog")).toBeNull();
+  });
+
+  it("brings the Settings pane back to its top on each press of the row, also with Skills already open", async () => {
+    mountWaitingInTeamAndPersonal();
+    const user = userEvent.setup({ pointerEventsCheck: 0 });
+    const pane = await screen.findByTestId("settings-pane");
+    // jsdom's scrollTop holds no value, so give the pane one: a tab left
+    // scrolled down the Skills tab.
+    let offset = 400;
+    Object.defineProperty(pane, "scrollTop", {
+      configurable: true,
+      get: () => offset,
+      set: (value: number) => {
+        offset = value;
+      },
+    });
+    const group = await screen.findByTestId("skill-review-environment-item");
+
+    await user.click(group);
+
+    await waitFor(() => expect(pane.scrollTop).toBe(0));
+    expect(
+      screen.getByRole("tab", { name: /^Skills/, selected: true }),
+    ).toBeTruthy();
+
+    // Scrolled down again with Skills open: each press counts, not the first.
+    pane.scrollTop = 250;
+    await user.click(group);
+
+    await waitFor(() => expect(pane.scrollTop).toBe(0));
   });
 
   it("closes a skill open over Skills when the row is pressed, and leaves Skills selected", async () => {
