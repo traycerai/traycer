@@ -12,6 +12,7 @@ import {
   mountController,
   pageDialog,
   presentedAt,
+  textFocusFrame,
   typeText,
   type MountedController,
 } from "@/lib/browser-view/sessions/__tests__/screencast-controller-harness";
@@ -2262,14 +2263,14 @@ describe("remote text field mirror", () => {
       if (sendsReadiness) controller.noteTextFieldReady(false);
       controller.noteTextFocusReady(false);
       armViaGesture(mounted, 3);
-      controller.noteTextFocus({
-        kind: "textFocus",
-        hasBinaryPayload: false,
-        armEpoch: 3,
-        documentRevision: 1,
-        settledTapId: null,
-        editable: true,
-      });
+      controller.noteTextFocus(
+        textFocusFrame({
+          armEpoch: 3,
+          documentRevision: 1,
+          settledTapId: null,
+          editable: true,
+        }),
+      );
 
       expect(imeInput.value).toBe("\u200b");
       expect(imeInput.getAttribute("autocapitalize")).toBe("none");

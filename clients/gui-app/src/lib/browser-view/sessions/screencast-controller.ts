@@ -16,6 +16,7 @@ import {
   type BrowserScreencastServerFrame,
 } from "@traycer/protocol/host/browser/contracts";
 import { BROWSER_TEXT_INPUT_TYPES } from "@traycer/protocol/host/browser/cdp-dispatch";
+import type { BrowserFieldHints } from "@traycer/protocol/host/browser/field-reader";
 import {
   BROWSER_COMPOSITION_TEXT_LIMIT,
   type BrowserCompositionOperation,
@@ -161,6 +162,18 @@ const KEY_INPUT_HINTS: KeyboardHints = {
   autocapitalize: "none",
   autocorrect: false,
   spellcheck: false,
+};
+
+/**
+ * A sample naming no field has no hints of its own: a keyboard raised before
+ * the field's sample or answer lands starts as the key relay does, never with
+ * the platform's capitals.
+ */
+const NO_FIELD_HINTS: BrowserFieldHints = {
+  inputType: "",
+  inputMode: null,
+  enterKeyHint: null,
+  ...KEY_INPUT_HINTS,
 };
 
 const keyboardHintsOf = (input: ScreencastTextControl): string =>
@@ -2897,34 +2910,32 @@ export function createScreencastController(options: {
     } else mirrorValue = after;
   };
 
+  /**
+   * The one place the proxy takes a field's keyboard, whether from its
+   * sample or from the answer to the tap that focused it: both carry the
+   * same reading of the field, so the later of the two changes nothing.
+   */
   const applyFieldAttributes = (
     input: ScreencastTextControl,
-    frame: TextField,
+    field: BrowserFieldHints,
   ): void => {
     const fallbackMode =
-      frame.inputType === "number" ? "numeric" : frame.inputType;
+      field.inputType === "number" ? "numeric" : field.inputType;
     const mode =
-      frame.inputMode ??
+      field.inputMode ??
       (["email", "numeric", "tel", "url", "search"].includes(fallbackMode)
         ? fallbackMode
         : "text");
-    if (frame.enterKeyHint === null) input.removeAttribute("enterkeyhint");
-    else input.setAttribute("enterkeyhint", frame.enterKeyHint);
+    if (field.enterKeyHint === null) input.removeAttribute("enterkeyhint");
+    else input.setAttribute("enterkeyhint", field.enterKeyHint);
     // The page's own hints, on every field; the reader turns them off for a
-    // field that may hold a secret. A sample naming no field has no hints of
-    // its own: a keyboard raised before the field's sample lands starts as
-    // the key relay does, never with the platform's capitals.
-    const plain = PLAIN_INPUT_TYPES.has(frame.inputType);
-    const hintsMoved = writeKeyboardHints(
-      input,
-      frame.targetToken === null
-        ? KEY_INPUT_HINTS
-        : {
-            autocapitalize: frame.autocapitalize ?? (plain ? "none" : null),
-            autocorrect: frame.autocorrect ?? (plain ? false : null),
-            spellcheck: frame.spellcheck ?? (plain ? false : null),
-          },
-    );
+    // field that may hold a secret.
+    const plain = PLAIN_INPUT_TYPES.has(field.inputType);
+    const hintsMoved = writeKeyboardHints(input, {
+      autocapitalize: field.autocapitalize ?? (plain ? "none" : null),
+      autocorrect: field.autocorrect ?? (plain ? false : null),
+      spellcheck: field.spellcheck ?? (plain ? false : null),
+    });
     // On Android a plain-text field keeps the plain-text mode its keyboard
     // started with, unless the hints moved under it.
     if (
@@ -2991,7 +3002,10 @@ export function createScreencastController(options: {
     value: TextFieldValue,
     changed: boolean,
   ): void => {
-    applyFieldAttributes(input, frame);
+    applyFieldAttributes(
+      input,
+      frame.targetToken === null ? NO_FIELD_HINTS : frame,
+    );
     applyFieldValue(input, frame, value, changed);
   };
 
@@ -4247,14 +4261,14 @@ export function createScreencastController(options: {
 
   const settleTextFocusTap = (
     tap: PendingTextFocusTap,
-    editable: boolean | null,
+    frame: TextFocus,
   ): void => {
     pendingFocusTap = null;
-    if (editable === null) {
+    if (frame.editable === null) {
       undoGestureFocus(tap);
       return;
     }
-    if (!editable) {
+    if (!frame.editable) {
       releaseLocalTextFocus(tap.focus);
       return;
     }
@@ -4268,6 +4282,9 @@ export function createScreencastController(options: {
       !tapStillOwnsLocalFocus(tap.focus)
     )
       return;
+    // A keyboard takes its hints as it rises, and iOS keeps them while it
+    // stays up: the answer names the field's own, which may beat its sample.
+    if (frame.field !== null) applyFieldAttributes(input, frame.field);
     focusTextKeyboard(input);
   };
 
@@ -4288,7 +4305,7 @@ export function createScreencastController(options: {
     if (frame.editable !== null) textFocusEditable = frame.editable;
     const tap = pendingFocusTap;
     if (tap !== null && frame.settledTapId === tap.id)
-      settleTextFocusTap(tap, frame.editable);
+      settleTextFocusTap(tap, frame);
     enforceTextFocus();
   };
 

@@ -1,8 +1,10 @@
 import { JSDOM } from "jsdom";
 import { describe, expect, it } from "vitest";
 import {
+  BROWSER_FIELD_HINTS_SOURCE,
   BROWSER_FIELD_READER_BINDING,
   BROWSER_FIELD_READER_SOURCE,
+  browserFieldHintsSchema,
   browserFieldReaderSampleSchema,
   type BrowserFieldReaderSample,
 } from "../field-reader";
@@ -254,6 +256,52 @@ describe("injected browser field reader", () => {
     reader.stop();
     window.close();
   });
+
+  it.each([
+    {
+      name: "a plain field",
+      markup:
+        '<input id="entry" type="text" inputmode="search" enterkeyhint="go" autocapitalize="sentences" autocorrect="off" spellcheck="true">',
+      autocapitalize: "sentences",
+    },
+    {
+      name: "a field that may hold a secret",
+      markup:
+        '<input id="entry" type="text" inputmode="numeric" autocomplete="one-time-code" autocapitalize="sentences" spellcheck="true">',
+      autocapitalize: "none",
+    },
+  ])(
+    "publishes the hints the tap's hint rules give $name",
+    ({ markup, autocapitalize }) => {
+      const window = page(markup);
+      installReader(window);
+      const field = window.document.querySelector<HTMLInputElement>("#entry");
+      if (field === null) throw new Error("missing field");
+      field.focus();
+
+      const sample = read(window);
+      const tapHints = browserFieldHintsSchema.parse(
+        JSON.parse(
+          String(
+            window.eval(
+              `JSON.stringify((${BROWSER_FIELD_HINTS_SOURCE}).hintsFor(document.activeElement))`,
+            ),
+          ),
+        ),
+      );
+
+      expect(sample.autocapitalize).toBe(autocapitalize);
+      expect({
+        inputType: sample.inputType,
+        inputMode: sample.inputMode,
+        enterKeyHint: sample.enterKeyHint,
+        autocapitalize: sample.autocapitalize,
+        autocorrect: sample.autocorrect,
+        spellcheck: sample.spellcheck,
+      }).toEqual(tapHints);
+      window.close();
+    },
+  );
 
   it("observes the next unchanged owner tick without publishing a duplicate binding", async () => {
     const window = page('<input value="sample">');

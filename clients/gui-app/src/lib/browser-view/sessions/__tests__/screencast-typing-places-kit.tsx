@@ -12,6 +12,7 @@ import {
   mountController,
   presentedAt,
   type MountedController,
+  textFocusFrame,
 } from "@/lib/browser-view/sessions/__tests__/screencast-controller-harness";
 
 export type TextField = Extract<
@@ -209,14 +210,14 @@ export function mirroredPhone(): MountedController {
 export function refocusViaTap(mounted: MountedController): void {
   const { controller, sent } = mounted;
   const report = (settledTapId: number | null): void =>
-    controller.noteTextFocus({
-      kind: "textFocus",
-      hasBinaryPayload: false,
-      armEpoch: null,
-      documentRevision: 1,
-      settledTapId,
-      editable: true,
-    });
+    controller.noteTextFocus(
+      textFocusFrame({
+        armEpoch: null,
+        documentRevision: 1,
+        settledTapId,
+        editable: true,
+      }),
+    );
   report(null);
   controller.setVisible(true);
   fireTap(mounted.overlay, { clientX: 200, clientY: 300 });

@@ -10,6 +10,7 @@ import {
   pageDialog,
   presentedAt,
   type MountedController,
+  textFocusFrame,
 } from "@/lib/browser-view/sessions/__tests__/screencast-controller-harness";
 import {
   type TextField,
@@ -1899,14 +1900,14 @@ const EDGE_ACTIONS: Record<EdgeName, (mounted: MountedController) => void> = {
   },
   notEditable: ({ controller }) => {
     for (const editable of [true, false])
-      controller.noteTextFocus({
-        kind: "textFocus",
-        hasBinaryPayload: false,
-        armEpoch: null,
-        documentRevision: 1,
-        settledTapId: null,
-        editable,
-      });
+      controller.noteTextFocus(
+        textFocusFrame({
+          armEpoch: null,
+          documentRevision: 1,
+          settledTapId: null,
+          editable,
+        }),
+      );
   },
   handoff: ({ controller }) => controller.noteTextFocusReady(true),
   fieldChange: ({ controller }) => controller.noteTextField(OTHER_FIELD),
@@ -2256,14 +2257,14 @@ describe("the keyboard closing, the text-focus handoff and a key at a non-edge",
     const { controller } = mounted;
     controller.noteTextFocusReady(true);
     for (const editable of [false, true])
-      controller.noteTextFocus({
-        kind: "textFocus",
-        hasBinaryPayload: false,
-        armEpoch: null,
-        documentRevision: 1,
-        settledTapId: null,
-        editable,
-      });
+      controller.noteTextFocus(
+        textFocusFrame({
+          armEpoch: null,
+          documentRevision: 1,
+          settledTapId: null,
+          editable,
+        }),
+      );
   }
 
   it.each(["no word", "empty word"] as const)(
