@@ -150,12 +150,7 @@ function needsHostLine(state: {
     return (
       <>
         {opening}
-        <Button
-          type="button"
-          variant="link"
-          size="sm"
-          onClick={state.pickHost}
-        >
+        <Button type="button" variant="link" size="sm" onClick={state.pickHost}>
           Pick one.
         </Button>
       </>
