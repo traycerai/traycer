@@ -630,9 +630,9 @@ const NO_CARD_DRAG: ObjectCardDrag = {
 /**
  * The frame of a one-row card: an html page's or a canvas's, and a changed
  * skill's (`SkillChangeCard`). The icon, the title over its kind line, an
- * action beside the badge, and the badge, named `operationLabel`. `onOpen`
- * null: the title opens nothing. `drag` null: nothing is dragged from the
- * card (a changed skill's).
+ * action beside the badge, and the badge, named `label`. `onOpen` null: the
+ * title opens nothing. `drag` null: nothing is dragged from the card (a
+ * changed skill's). `badge` null: no badge (a change that never took effect).
  */
 export function ObjectCardFrame(props: {
   readonly tone: ObjectCardTone;
@@ -644,8 +644,10 @@ export function ObjectCardFrame(props: {
   readonly onOpen: ((event: MouseEvent<HTMLButtonElement>) => void) | null;
   readonly drag: ObjectCardDrag | null;
   readonly action: ReactNode;
-  readonly operation: ArtifactOperationAction;
-  readonly operationLabel: string;
+  readonly badge: {
+    readonly operation: ArtifactOperationAction;
+    readonly label: string;
+  } | null;
 }): ReactNode {
   const { tone, onOpen } = props;
   const drag = props.drag ?? NO_CARD_DRAG;
@@ -712,10 +714,12 @@ export function ObjectCardFrame(props: {
           </button>
         )}
         {props.action}
-        <ArtifactOperationBadge
-          operation={props.operation}
-          label={props.operationLabel}
-        />
+        {props.badge === null ? null : (
+          <ArtifactOperationBadge
+            operation={props.badge.operation}
+            label={props.badge.label}
+          />
+        )}
       </ArtifactCardHeaderRow>
     </div>
   );
@@ -866,8 +870,10 @@ function ObjectArtifactCard(props: ObjectArtifactCardProps) {
         isDragging,
       }}
       action={null}
-      operation={props.operation}
-      operationLabel={artifactOperationVerb(props.operation)}
+      badge={{
+        operation: props.operation,
+        label: artifactOperationVerb(props.operation),
+      }}
     />
   );
 }

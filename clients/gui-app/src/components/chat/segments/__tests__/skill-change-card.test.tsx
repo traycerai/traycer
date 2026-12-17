@@ -576,6 +576,39 @@ describe("the card of a skill an agent changed", () => {
     expect(screen.getAllByText(/Declined/)).toHaveLength(1);
   });
 
+  it("shows no operation badge on a declined change's card, which never took effect, while the card of an accepted one keeps it", async () => {
+    const shell = new SkillStoreShell();
+    shell.skills = [
+      listedSkill({ skillId: "accepted-skill" }),
+      listedSkill({ skillId: "declined-skill" }),
+    ];
+    shell.histories.set("accepted-skill", [
+      historyVersion({ version: "a1", decided: "accepted" }),
+    ]);
+    shell.histories.set("declined-skill", [
+      historyVersion({ version: "d1", decided: "declined" }),
+    ]);
+    const harness = mountCards(
+      shell,
+      <>
+        {card(
+          "accepted",
+          change({ skillId: "accepted-skill", version: "a1", waiting: true }),
+        )}
+        {card(
+          "declined",
+          change({ skillId: "declined-skill", version: "d1", waiting: true }),
+        )}
+      </>,
+    );
+
+    await within(region("declined")).findByText("Skill · Declined");
+    await settled(harness);
+
+    expect(within(region("declined")).queryByText("Updated")).toBeNull();
+    expect(within(region("accepted")).getByText("Updated")).toBeTruthy();
+  });
+
   it("shows a name changed in the store, not the name it was stamped with", async () => {
     const shell = new SkillStoreShell();
     shell.skills = [

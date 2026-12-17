@@ -100893,7 +100893,6 @@ export const FROZEN_CATALOG_LINE_SNAPSHOTS = {
                           "type": "string",
                           "enum": [
                             "oauth-personal",
-                            "oauth-business",
                             "agent-platform"
                           ]
                         },

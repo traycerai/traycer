@@ -174,7 +174,7 @@ export function SkillsForPick(props: {
         }}
         className="gap-4"
       >
-        <TabsList variant="line" size="wrap">
+        <TabsList variant="line" size="wrap" className="w-full">
           <TabsTrigger value="skills">
             Skills
             <TabCount count={rowCount} />

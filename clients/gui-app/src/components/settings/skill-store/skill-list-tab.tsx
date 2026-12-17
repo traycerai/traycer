@@ -2,7 +2,6 @@ import { useEffect, useRef, type ReactNode } from "react";
 import type { UseQueryResult } from "@tanstack/react-query";
 import { Bot, ChevronRight, Lock, Search } from "lucide-react";
 import { skillsReadFailed } from "@/components/settings/environment/mcp-skills-copy";
-import { TeamContentNeedsHost } from "@/components/settings/environment/team-content-needs-host";
 import { TeamReadFailed } from "@/components/settings/environment/team-read-failed";
 import { UnreadCountBadge } from "@/components/notifications/unread-count-badge";
 import { MutedAgentSpinner } from "@/components/ui/agent-spinning-dots";
@@ -292,12 +291,14 @@ function ShippedState(props: {
   return (
     <div className="border-t border-border/60 px-3 py-2.5">
       {shipped.kind === "reading" ? <MutedAgentSpinner /> : null}
+      {/* The rest of the page is read from the cloud and needs no computer;
+          only Traycer's built-ins come from one. So this says when they
+          show, and sends nobody off to start a computer for them. */}
       {shipped.kind === "needs-host" ? (
-        <TeamContentNeedsHost
-          content="skills"
-          teamName={props.environmentName}
-          onPickHost={null}
-        />
+        <p role="status" className="text-ui-sm text-muted-foreground">
+          Built-in skills show when a computer in {props.environmentName} is
+          online.
+        </p>
       ) : null}
       {shipped.kind === "failed" ? (
         <TeamReadFailed
@@ -363,7 +364,7 @@ function SkillListEntry(props: {
       onClick={props.onOpen}
       className={cn(
         justAdded && "skill-row-added",
-        "grid w-full grid-cols-[minmax(0,1fr)_auto] items-center gap-x-4 gap-y-0.5 border-t border-border/60 px-3 py-1.5 text-left text-ui-sm outline-none hover:bg-foreground/5 focus-visible:bg-foreground/5 focus-visible:ring-2 focus-visible:ring-ring/50 focus-visible:ring-inset @min-[28rem]/skills:h-10 @min-[28rem]/skills:grid-cols-[min(12rem,30%)_minmax(0,1fr)_auto_minmax(4.5rem,20%)] @min-[28rem]/skills:py-0",
+        "grid w-full grid-cols-[minmax(0,1fr)_auto] items-center gap-x-4 gap-y-0.5 border-t border-border/60 px-3 py-1.5 text-left text-ui-sm outline-none hover:bg-foreground/5 focus-visible:bg-foreground/5 focus-visible:ring-2 focus-visible:ring-ring/50 focus-visible:ring-inset @min-[28rem]/skills:h-10 @min-[28rem]/skills:grid-cols-[min(12rem,30%)_minmax(0,1fr)_auto_minmax(4.5rem,min(24%,12rem))] @min-[28rem]/skills:py-0",
       )}
     >
       <span className="col-start-1 row-start-1 flex min-w-0 items-center gap-1.5 font-medium">
