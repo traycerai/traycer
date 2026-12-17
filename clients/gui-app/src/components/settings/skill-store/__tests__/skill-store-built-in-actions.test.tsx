@@ -1569,4 +1569,37 @@ describe("the bell's ask for the Needs approval list", () => {
     });
     expect(scrollIntoView.mock.contexts).not.toContain(back);
   });
+
+  it("waits to take the ask until the list shows a waiting change, then scrolls to the list and focuses it", async () => {
+    const shell = shellWith(changedSkill(undefined));
+    const harness = mountBuiltInPage(shell, true, "admin");
+    await screen.findByRole("button", { name: /^traycer-changed/ });
+    // The list holds no waiting change, so the page has no Needs approval list.
+    expect(screen.queryByRole("region", { name: "Needs approval" })).toBeNull();
+
+    act(() =>
+      armSkillPageOpenIntent({
+        environmentId: ENVIRONMENT_ID,
+        opens: "needs approval",
+      }),
+    );
+    expect(scrollIntoView).not.toHaveBeenCalled();
+
+    // The list catches up with the bell: a change now waits.
+    shell.skills = [
+      changedSkill(undefined),
+      ordinarySkill([
+        waitingChange({ version: "ordinary-w1", name: "ordinary-skill" }),
+      ]),
+    ];
+    await act(async () => {
+      await harness.queryClient.invalidateQueries({
+        queryKey: skillStoreQueryKeys.list(SIGNED_IN_USER, ENVIRONMENT_ID),
+      });
+    });
+
+    const list = await screen.findByRole("region", { name: "Needs approval" });
+    await waitFor(() => expect(document.activeElement).toBe(list));
+    expect(scrollIntoView.mock.contexts).toContain(list);
+  });
 });
