@@ -1,5 +1,6 @@
 import "../../../../__tests__/test-browser-apis";
 import { act, cleanup, fireEvent, screen } from "@testing-library/react";
+import { DeliverableResizeObserver } from "@/__tests__/deliverable-resize-observer";
 import { renderPeekTile } from "@/components/browser-tile/__tests__/browser-peek-tile-render";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
@@ -73,8 +74,11 @@ function overlayButton(): HTMLElement {
   return screen.getByRole("button", { name: "Browser screencast controls" });
 }
 
-function imeInput(): HTMLElement {
-  return screen.getByRole("textbox", { name: "Browser IME input" });
+function imeInput(): HTMLTextAreaElement {
+  const input = screen.getByRole("textbox", { name: "Browser IME input" });
+  if (!(input instanceof HTMLTextAreaElement))
+    throw new Error("Expected the browser IME textarea");
+  return input;
 }
 
 function viewportScrollAndFrame(): {
@@ -90,8 +94,8 @@ function viewportScrollAndFrame(): {
   vi.spyOn(scroll, "getBoundingClientRect").mockReturnValue(
     new DOMRect(0, 0, 800, 400),
   );
-  vi.spyOn(frame, "getBoundingClientRect").mockReturnValue(
-    new DOMRect(0, 0, 800, 600),
+  vi.spyOn(frame, "getBoundingClientRect").mockImplementation(
+    () => new DOMRect(0, -scroll.scrollTop, 800, 600),
   );
   return { scroll };
 }
@@ -521,6 +525,8 @@ describe("BrowserPeekTile touch translation", () => {
 
   afterEach(() => {
     cleanup();
+    vi.unstubAllGlobals();
+    DeliverableResizeObserver.instances.clear();
     setMobileAppPlatform(originalPlatform);
     setNativeKeyboardSnapshot({ open: false, transitioning: false }, 0);
     vi.restoreAllMocks();
@@ -919,6 +925,69 @@ describe("BrowserPeekTile touch translation", () => {
     },
   );
 
+  it.each([
+    { sample: "before", expectedPan: 136 },
+    { sample: "after", expectedPan: 116 },
+  ])(
+    "pans as the iOS pane shrinks with the first field sample $sample the resize",
+    ({ sample, expectedPan }) => {
+      setMobileAppPlatform("ios");
+      vi.stubGlobal("ResizeObserver", DeliverableResizeObserver);
+      vi.spyOn(HTMLElement.prototype, "clientWidth", "get").mockReturnValue(
+        800,
+      );
+      vi.spyOn(HTMLElement.prototype, "clientHeight", "get").mockReturnValue(
+        600,
+      );
+      const reportViewport = vi.fn<BrowserSessionsState["reportViewport"]>();
+      const stream = renderNativeTouchTile(CURRENT_SCREENCAST_LINE, {
+        reportViewport,
+      });
+      const { scroll } = viewportScrollAndFrame();
+      let height = 600;
+      vi.spyOn(scroll, "getBoundingClientRect").mockImplementation(
+        () => new DOMRect(0, 0, 800, height),
+      );
+      act(() => {
+        stream.emit(
+          { kind: "textFieldReady", hasBinaryPayload: false, supported: true },
+          null,
+        );
+      });
+      fireEvent.pointerDown(overlayButton(), {
+        ...touchInit({ clientX: 400, clientY: 500, buttons: 1 }),
+        isPrimary: true,
+      });
+      emitArmed(stream);
+      fireEvent.pointerUp(
+        overlayButton(),
+        touchInit({ clientX: 400, clientY: 500, buttons: 0 }),
+      );
+      const field = { x: 360, y: 480, width: 120, height: 40 };
+      if (sample === "before")
+        act(() => stream.emit(browserTextFieldFrame(field, null), null));
+      reportViewport.mockClear();
+      act(() => {
+        setNativeKeyboardSnapshot({ open: true, transitioning: true }, 200);
+      });
+      act(() => DeliverableResizeObserver.deliver());
+      expect(scroll.scrollTop).toBe(0);
+      height = 400;
+      act(() => DeliverableResizeObserver.deliver());
+      act(() => {
+        setNativeKeyboardSnapshot({ open: true, transitioning: false }, 200);
+      });
+      expect(scroll.scrollTop).toBe(expectedPan);
+      if (sample === "after")
+        act(() => stream.emit(browserTextFieldFrame(field, null), null));
+      expect(field.y + field.height - scroll.scrollTop).toBeLessThanOrEqual(
+        height,
+      );
+      expect(document.activeElement).toBe(imeInput());
+      expect(reportViewport).not.toHaveBeenCalled();
+    },
+  );
+
   it.each(["android", "ios"] as const)(
     "keeps the low field visible and focused through keyboard reveal on %s",
     (platform) => {
@@ -959,10 +1028,16 @@ describe("BrowserPeekTile touch translation", () => {
       expect(document.activeElement).toBe(ime);
       const pan = scroll.scrollTop;
       expect(pan).toBeGreaterThan(0);
-      if (platform === "ios") expect(scroll.contains(ime)).toBe(true);
-      // WebView reveals the textarea after resize. Only its scroll ancestors
-      // can move to expose the proxy at their origin. iOS overlays the keyboard.
-      if (platform === "android" && scroll.contains(ime)) {
+      if (platform === "ios") {
+        ime.value = "x";
+        fireEvent(ime, insertTextEvent("x"));
+        expect(
+          stream.sentFrames.filter((frame) => frame.kind === "textEdit"),
+        ).toMatchObject([{ text: "x" }]);
+      }
+      // Only scroll ancestors move when the engine reveals the proxy at
+      // their origin, after resize on Android or on insertion on iOS.
+      if (scroll.contains(ime)) {
         scroll.scrollTop = 0;
         fireEvent.scroll(scroll);
       }

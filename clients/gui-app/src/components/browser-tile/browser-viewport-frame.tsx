@@ -1,5 +1,6 @@
 import {
   useCallback,
+  useEffectEvent,
   useLayoutEffect,
   useRef,
   useSyncExternalStore,
@@ -412,6 +413,17 @@ function useKeyboardPan({
     viewport.nativeShape,
   ]);
   useLayoutEffect(panToInput, [panToInput, width, height]);
+  // iOS announces the keyboard before the pane glides up. Its final height
+  // can be unchanged at didShow, while the picture itself never resizes.
+  const panOnResize = useEffectEvent(panToInput);
+  useLayoutEffect(() => {
+    const scroll = scrollRef.current;
+    if (!viewport.nativeShape || !nativeKeyboardHeight || scroll === null)
+      return;
+    const observer = new ResizeObserver(() => panOnResize());
+    observer.observe(scroll);
+    return () => observer.disconnect();
+  }, [nativeKeyboardHeight, scrollRef, viewport.nativeShape]);
   return {
     keyboardPanInset: viewport.nativeShape ? browserKeyboardInset : 0,
     panToInput,

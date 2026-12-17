@@ -1130,10 +1130,9 @@ function screencastKeyboardInput({
   readonly unavailable: boolean;
   readonly claimFitOn: (event: SyntheticEvent) => void;
 }): { readonly pinned: ReactNode; readonly inline: ReactNode } {
-  // After resizing for the keyboard, Android WebView may scroll the focused
-  // textarea into view. Keep it outside the picture's scrollport so that
-  // reveal cannot undo the pan to the remote field.
-  const pinKeyboard = getMobileAppPlatform() === "android";
+  // Android can reveal the textarea after resize and iOS on the first
+  // insertion. Neither reveal should scroll the picture off the remote field.
+  const pinKeyboard = getMobileAppPlatform() !== null;
   const keyInputProps = {
     ...(inputOwnerId === null
       ? {}
