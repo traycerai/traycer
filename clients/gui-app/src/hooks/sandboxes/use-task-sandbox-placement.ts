@@ -1,3 +1,4 @@
+import { serverHostSandbox } from "@/components/settings/host-scope/host-scope-model";
 import { suggestionIsEditable } from "@/components/composer/use-pool-sandbox-default";
 import { useLayoutEffect, useRef } from "react";
 import {
@@ -56,7 +57,7 @@ export function restingVerb(
 export function restingTargetFor(
   host: HostScopeOption,
 ): Extract<StagedSandboxTarget, { kind: "existing" }> | null {
-  const sandbox = host.sandbox;
+  const sandbox = serverHostSandbox(host);
   if (
     host.health.state === "removed" ||
     sandbox === null ||

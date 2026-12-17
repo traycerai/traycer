@@ -1,3 +1,4 @@
+import { serverSandboxRow } from "@/hooks/sandboxes/sandbox-optimistic-press";
 import { HostRuntimeContext, useHostBinding } from "@/lib/host";
 import { sandboxCapacityWait } from "@traycer-clients/shared/host-client/sandbox-control";
 import { SandboxCapacityWait } from "@/components/hosts/sandbox-capacity-wait";
@@ -282,8 +283,9 @@ function StoppedReceiptOwner(props: {
     });
   }, [mutate, receipt.id, receipt.userId]);
   const operation = useSandboxOperation(receipt.sandboxId);
+  const state = serverSandboxRow(row)?.state;
   const pending =
-    verb.isPending || row?.state === "starting" || row?.state === "resuming";
+    verb.isPending || state === "starting" || state === "resuming";
   const failure = useSandboxOperationFailure({
     sandboxId: receipt.sandboxId,
     name: receipt.name,
@@ -387,7 +389,8 @@ function ReturnedSendReceipt(props: {
           send.epicId === receipt.epicId),
     ) ||
     picksChanged ||
-    (!sandboxList.isError && rowOutlivedReceipt(receipt, row, readAt));
+    (!sandboxList.isError &&
+      rowOutlivedReceipt(receipt, serverSandboxRow(row), readAt));
   useEffect(() => {
     if (obsolete) dismissReceipt(receipt.id);
   }, [obsolete, receipt.id]);

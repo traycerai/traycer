@@ -1,3 +1,4 @@
+import { serverSandboxRow } from "@/hooks/sandboxes/sandbox-optimistic-press";
 import {
   applyAccountWrite,
   captureAccountWriteLifetime,
@@ -515,7 +516,8 @@ function observeStageWake(
     if (
       event.query.queryHash !== queryHash ||
       event.type !== "updated" ||
-      event.action.type !== "success"
+      event.action.type !== "success" ||
+      event.action.manual === true
     )
       return;
     const response = queryClient.getQueryData(queryKey);
@@ -527,8 +529,10 @@ function observeStageWake(
       return;
     const stage = readStagedSandbox(run.surfaceKey);
     if (stage === null || typeof stage.wakeOperationId === "string") return;
-    const row = response.sandboxes.find(
-      (item) => item.id === stage.createdSandboxId && item.hostId === hostId,
+    const row = serverSandboxRow(
+      response.sandboxes.find(
+        (item) => item.id === stage.createdSandboxId && item.hostId === hostId,
+      ),
     );
     if (
       row?.wakeOperationId !== undefined &&
@@ -936,7 +940,9 @@ function retainCreateForCleanup(
         const cached = deps.queryClient.getQueryData(
           sandboxListQueryOptions(deps.auth, deps.userId, true).queryKey,
         );
-        const row = cached?.sandboxes.find((item) => item.id === sandboxId);
+        const row = serverSandboxRow(
+          cached?.sandboxes.find((item) => item.id === sandboxId),
+        );
         if ((row?.state ?? state) !== "awake") return;
       }
       return () => stopOrphan(sandboxId, deps, orphaned, signingOut);
@@ -1221,7 +1227,9 @@ async function readRow(
   if (response === undefined || response === null) return undefined;
   if (!listIsCurrent(response, started)) return undefined;
   const { sandboxId } = started;
-  const row = response.sandboxes.find((item) => item.id === sandboxId) ?? null;
+  const row = serverSandboxRow(
+    response.sandboxes.find((item) => item.id === sandboxId) ?? null,
+  );
   const sentAt = sandboxListReadSentAt(response);
   let host: "awake" | "ended" | "resting" | "waking" = "waking";
   if (

@@ -7,16 +7,48 @@ import {
   createChatCalls,
   main,
   mocks,
+  mountWithPendingSandboxProbe,
   pendingSendSurfaceKey,
   readStagedSandbox,
   receiptRecordedFor,
   recoveryDraftIdOf,
   seedRefusedMarkedRow,
+  seedRefusedMarkedRowWithMount,
   syncCount,
+  untilBoundaryPassed,
   type MarkedRow,
 } from "./marked-pending-send-harness";
-import { describe, expect, it } from "vitest";
-import { waitFor } from "@testing-library/react";
+import { afterEach, describe, expect, it } from "vitest";
+import { act, fireEvent, screen, waitFor } from "@testing-library/react";
+import {
+  defaultScheduler,
+  notifyManager,
+  QueryClient,
+} from "@tanstack/react-query";
+import { useSandboxDestroy } from "@/hooks/sandboxes/use-sandbox-destroy-mutation";
+import { useSandboxList } from "@/hooks/sandboxes/use-sandbox-list-query";
+import { sandboxQueryKeys } from "@/lib/query-keys";
+import { refusal } from "@/hooks/sandboxes/__tests__/sandbox-binding-fixture";
+import type { SandboxVerbFetchResult } from "@traycer-clients/shared/host-client/sandbox-control";
+
+function DestroyProbe(props: { readonly failed: (error: Error) => void }) {
+  const list = useSandboxList();
+  const destroy = useSandboxDestroy({
+    id: SANDBOX_ID,
+    hostId: SANDBOX_HOST,
+    displayName: "sandbox",
+  });
+  return (
+    <>
+      <button onClick={() => void destroy.mutateAsync().catch(props.failed)}>
+        Destroy test sandbox
+      </button>
+      <output data-testid="listed-sandbox-state">
+        {list.data?.sandboxes[0]?.state}
+      </output>
+    </>
+  );
+}
 
 /** The row's sandbox as the next list read shows it. */
 function sandboxNow(state: "suspended" | "destroyed"): void {
@@ -44,6 +76,55 @@ async function givenBack(
 }
 
 describe("a marked row given back on its own, where legacy's watched return gives one back", () => {
+  afterEach(() => notifyManager.setScheduler(defaultScheduler));
+
+  it("keeps the send held when a fresh list lands during a refused Destroy", async () => {
+    notifyManager.setScheduler(queueMicrotask);
+    mocks.realSandboxList = true;
+    mocks.listSandboxes.mockImplementation(() =>
+      Promise.resolve({ kind: "ok", response: { sandboxes: mocks.sandboxes } }),
+    );
+    const sent = Promise.withResolvers<void>();
+    const answer = Promise.withResolvers<SandboxVerbFetchResult>();
+    const failed = Promise.withResolvers<Error>();
+    mocks.destroySandbox.mockImplementationOnce(() => {
+      sent.resolve();
+      return answer.promise;
+    });
+    const client = new QueryClient({
+      defaultOptions: { queries: { retry: false } },
+    });
+    const row = await seedRefusedMarkedRowWithMount(() => {
+      mountWithPendingSandboxProbe(
+        client,
+        <DestroyProbe failed={failed.resolve} />,
+      );
+    });
+
+    await act(async () => {
+      fireEvent.click(screen.getByText("Destroy test sandbox"));
+      await sent.promise;
+    });
+    await untilBoundaryPassed(row);
+    await act(() =>
+      client.refetchQueries({ queryKey: sandboxQueryKeys.listAll() }),
+    );
+    expect(screen.getByTestId("listed-sandbox-state").textContent).toBe(
+      "destroying",
+    );
+
+    await act(async () => {
+      answer.resolve(refusal(409, "sandbox_busy"));
+      await failed.promise;
+    });
+    expect(main.commits).toBe(0);
+    expect(main.raw(row.pendingKey)).not.toBe("null");
+    expect(createChatCalls()).toHaveLength(1);
+    expect(screen.getByTestId("listed-sandbox-state").textContent).toBe(
+      "awake",
+    );
+  });
+
   it("goes back on its sandbox once the sandbox rests, with the rested receipt", async () => {
     const row = await seedRefusedMarkedRow();
 

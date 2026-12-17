@@ -1,3 +1,4 @@
+import { serverChatSandboxState } from "@/lib/sandboxes/chat-sandbox-state";
 import { usePublishedChatSetAside } from "@/lib/bots-in-tasks/use-chat-powers";
 import { ChatTileSetAside } from "./chat-tile-runtime-gate";
 import {
@@ -281,10 +282,11 @@ function usePublishedChatOwner(
     node.ownerHostId,
     reachability.status === "reachable",
   );
+  const serverState = serverChatSandboxState(sandboxState);
   useOfflineOwnerRecoveryRead(
     node.ownerHostId,
     reachability,
-    sandboxState.kind === "none" || sandboxState.kind === "unreachable",
+    serverState.kind === "none" || serverState.kind === "unreachable",
   );
   const namespaceOwnership = useChatOwnerCopyFacts(
     node.ownerUserId,
@@ -350,6 +352,8 @@ function copyOwnerLabel(
       return state.name;
     case "destroyed":
       return state.ended.name;
+    case "optimistic":
+      return state.moving.sandbox.displayName;
     case "moving":
     case "failed":
     case "released":
@@ -368,7 +372,7 @@ function publishedFeedbackDraft(
   // that computer, so its controls stay in view, disabled, and say so.
   if (
     owner.lockFacts.ownedByViewer &&
-    owner.sandboxState.kind === "none" &&
+    serverChatSandboxState(owner.sandboxState).kind === "none" &&
     owner.reachability.status === "unreachable"
   ) {
     return "unavailable";

@@ -1,3 +1,4 @@
+import { serverHostSandbox } from "@/components/settings/host-scope/host-scope-model";
 import { useTaskAwaitingFirstSession } from "@/stores/epics/use-new-task-handoff";
 import type { BrowserCatalogModel } from "@/hooks/browser/use-browser-catalog-inventory";
 import type { HostScopeOption } from "@/components/settings/host-scope/host-scope-model";
@@ -104,7 +105,7 @@ function canCreateBrowserOn(
 ): boolean {
   return (
     host.health.state !== "removed" &&
-    host.sandbox?.frozen !== true &&
+    serverHostSandbox(host)?.frozen !== true &&
     (onPool ? canDialOwner(host.hostId) : !isBrowserDeviceOffline(host))
   );
 }

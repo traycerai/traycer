@@ -165,6 +165,7 @@ import { isHostScopeUsable } from "@/components/settings/host-scope/host-scope-s
 import type { HostScope } from "@/components/settings/host-scope/use-host-scope";
 import {
   isUnenrolledSandboxOption,
+  serverHostSandbox,
   type HostScopeOption,
 } from "@/components/settings/host-scope/host-scope-model";
 import type { HostIdentity } from "@traycer/protocol/host/identity/index";
@@ -1762,6 +1763,7 @@ export function HostOverviewPanel(props: {
       onCopyHostId={() => hostIdCopy.copy(host.hostId)}
     />
   );
+  const serverSandbox = serverHostSandbox(host);
   let headerActions: ReactNode = null;
   if (localDown) {
     headerActions = (
@@ -1771,11 +1773,11 @@ export function HostOverviewPanel(props: {
         onOpenDoctor={() => setDoctorOpen(true)}
       />
     );
-  } else if (host.sandbox !== null) {
+  } else if (serverSandbox !== null) {
     headerActions = (
       <SandboxHeaderActions
         hostName={displayName}
-        sandbox={host.sandbox}
+        sandbox={serverSandbox}
         onDestroyed={
           isUnenrolledSandboxOption(host) ? scope.returnToActive : null
         }
@@ -2127,11 +2129,11 @@ export function HostOverviewPanel(props: {
     />
   );
   let secretsTab: ReactNode = null;
-  if (host.sandbox !== null) {
+  if (serverSandbox !== null) {
     secretsTab = (
       <HostOverviewSecretsTab
         hostState={host.health.state}
-        sandbox={host.sandbox}
+        sandbox={serverSandbox}
       />
     );
   } else if (inventoryBinding !== null) {

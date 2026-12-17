@@ -1,3 +1,4 @@
+import { serverSandboxRow } from "@/hooks/sandboxes/sandbox-optimistic-press";
 import { queryOptions, useQuery } from "@tanstack/react-query";
 import { isMobileApp } from "@/lib/mobile-app";
 import { useHostBinding } from "@/lib/host";
@@ -338,7 +339,7 @@ function reconcileSandboxSelection(
   if (listed.hostId !== authorized.hostId) return null;
   if (listed.lastTransitionAt > authorized.lastTransitionAt) return listed;
   if (listed.lastTransitionAt < authorized.lastTransitionAt) return authorized;
-  return listed.state === authorized.state ? listed : null;
+  return serverSandboxRow(listed).state === authorized.state ? listed : null;
 }
 
 interface SelectedSandboxProps {
@@ -350,7 +351,7 @@ interface SelectedSandboxProps {
 }
 
 function SelectedSandbox(props: SelectedSandboxProps): ReactNode {
-  return props.summary.state === "awake" ? (
+  return serverSandboxRow(props.summary).state === "awake" ? (
     <AwakeSelectedSandbox {...props} />
   ) : (
     <SelectedSandboxContent {...props} binding={null} />
@@ -368,6 +369,7 @@ function SelectedSandboxContent(
   },
 ): ReactNode {
   const { summary } = props;
+  const awake = serverSandboxRow(summary).state === "awake";
   const cost = useSandboxCost(summary, true);
   let lifetimeAwake = "Unavailable";
   if (props.reportLoading) lifetimeAwake = "Loading…";
@@ -382,7 +384,7 @@ function SelectedSandboxContent(
         </p>
       </div>
       <div className="grid grid-cols-3 gap-2 text-ui-sm">
-        {summary.state === "awake" ? (
+        {awake ? (
           <SelectedGuestMetrics
             hostId={summary.hostId}
             binding={props.binding}
@@ -392,7 +394,7 @@ function SelectedSandboxContent(
         )}
         <div>
           <span className="block text-muted-foreground">Awake</span>
-          {summary.state === "awake" ? (
+          {awake ? (
             <CurrentAwakeDuration since={summary.lastTransitionAt} />
           ) : (
             "Unavailable"
@@ -400,7 +402,7 @@ function SelectedSandboxContent(
         </div>
       </div>
       {isMobileApp() ? null : <SandboxResources sandboxId={summary.id} />}
-      {summary.state === "awake" ? (
+      {awake ? (
         <SandboxProcesses
           hostId={summary.hostId}
           epicId={props.epicId}

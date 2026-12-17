@@ -1,3 +1,4 @@
+import { serverChatSandboxState } from "@/lib/sandboxes/chat-sandbox-state";
 import { useEffect, useState } from "react";
 import { useQueryClient } from "@tanstack/react-query";
 import type { AuthService } from "@/lib/auth/auth-service";
@@ -121,9 +122,15 @@ export function useLiveChatSandboxState(
     atRest,
   );
 
-  if (state.kind === "unreachable" && (atRest || reading)) {
+  const server = serverChatSandboxState(state);
+  if (server.kind === "unreachable" && (atRest || reading)) {
+    const pending = {
+      kind: "pending",
+      name: server.sandbox.displayName,
+    } as const;
     return {
-      state: { kind: "pending", name: state.sandbox.displayName },
+      state:
+        state.kind === "optimistic" ? { ...state, server: pending } : pending,
       reachable: false,
     };
   }

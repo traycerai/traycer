@@ -1,3 +1,4 @@
+import { serverHostSandbox } from "@/components/settings/host-scope/host-scope-model";
 import { isRemoteHostDirectoryEntry } from "@traycer-clients/shared/host-client/remote-fetcher";
 import { isSleepingSandboxPick } from "@/components/settings/host-scope/host-option-model";
 import type {
@@ -96,7 +97,7 @@ function compactRate(sandbox: HostScopeSandbox): string {
 }
 
 export function hostChoiceWakeLabel(host: HostScopeOption): string | null {
-  const sandbox = host.sandbox;
+  const sandbox = serverHostSandbox(host);
   if (sandbox === null || !isSleepingSandboxPick(host)) return null;
   const payer = hostChoicePayer(host, sandbox);
   return payer === null
@@ -128,7 +129,7 @@ export function hostChoiceConsequence(
   host: HostScopeOption,
   mode: HostChoiceMode,
 ): string | null {
-  const sandbox = host.sandbox;
+  const sandbox = serverHostSandbox(host);
   if (sandbox === null || !isSleepingSandboxPick(host)) return null;
   switch (mode) {
     case "view":
@@ -148,7 +149,7 @@ export function hostChoiceConsequence(
 
 /** Compare the terms offered at the gesture to the live row. Displayed prices are rounded. */
 export function hostChoiceWakeTermsKey(host: HostScopeOption): string | null {
-  const sandbox = host.sandbox;
+  const sandbox = serverHostSandbox(host);
   if (sandbox === null || !isSleepingSandboxPick(host)) return null;
   const payer = hostChoiceOwner(host);
   const summary = sandbox.summary;

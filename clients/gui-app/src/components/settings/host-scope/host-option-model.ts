@@ -11,6 +11,7 @@ import { isRemoteHostDirectoryEntry } from "@traycer-clients/shared/host-client/
 import {
   formatPlatform,
   isUnenrolledSandboxOption,
+  serverHostSandbox,
   type HostScopeOption,
   type HostScopeSandbox,
 } from "@/components/settings/host-scope/host-scope-model";
@@ -112,7 +113,7 @@ export function isHostOptionSelectable(
   if (surfaceState.kind !== "available" || host.health.state === "removed")
     return false;
   if (intent === "view") return true;
-  if (host.sandbox !== null && host.sandbox.frozen) return false;
+  if (serverHostSandbox(host)?.frozen === true) return false;
   return host.connectable || isSleepingSandboxPick(host);
 }
 
@@ -127,11 +128,12 @@ export function isHostOptionSelectable(
  * when it does. A frozen sandbox is never offered: a wake would only refuse.
  */
 export function isSleepingSandboxPick(host: HostScopeOption): boolean {
+  const sandbox = serverHostSandbox(host);
   return (
     host.health.state !== "removed" &&
-    host.sandbox !== null &&
-    !host.sandbox.frozen &&
-    isSandboxAsleep(host.sandbox.state)
+    sandbox !== null &&
+    !sandbox.frozen &&
+    isSandboxAsleep(sandbox.state)
   );
 }
 

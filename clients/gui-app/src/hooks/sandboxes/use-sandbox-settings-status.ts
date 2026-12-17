@@ -1,3 +1,4 @@
+import { serverSandboxRow } from "@/hooks/sandboxes/sandbox-optimistic-press";
 import { useId, useState } from "react";
 import type { SandboxSummary } from "@traycer/protocol/host/sandbox-control";
 import type { HostClient } from "@traycer-clients/shared/host-client/host-client";
@@ -13,7 +14,7 @@ import { sandboxSettingsReady } from "@traycer/protocol/host/sandbox-settings";
 export function useSandboxSettingsStatus(sandbox: SandboxSummary | null) {
   const hostId = sandbox?.hostId ?? null;
   const client = useHostClientForHostId(hostId);
-  const episode = useSettingsEpisode(sandbox, client);
+  const episode = useSettingsEpisode(serverSandboxRow(sandbox), client);
   const supported = useHostMethodSupport(hostId, "environment.status");
   const capability = useHostCapabilityProbe({
     client,

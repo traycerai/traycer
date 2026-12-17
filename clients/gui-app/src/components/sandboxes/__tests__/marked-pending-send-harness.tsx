@@ -998,6 +998,7 @@ export const {
   deferred,
   mocks,
   mount,
+  mountWithPendingSandboxProbe,
   mountWithoutTask,
   seed,
   waitForCreateChats,
@@ -1254,6 +1255,12 @@ export async function seedStagelessConfirmedMarked(): Promise<MarkedRow> {
 
 /** A marked claim whose create the host refused: main recorded it, and the line offers its exits. */
 export async function seedRefusedMarkedRow(): Promise<MarkedRow> {
+  return seedRefusedMarkedRowWithMount(mount);
+}
+
+export async function seedRefusedMarkedRowWithMount(
+  mountRow: () => void,
+): Promise<MarkedRow> {
   publishAccountBinding();
   const row = await seedMarkedClaim("sending", false);
   mocks.createChatRefusal = {
@@ -1262,7 +1269,7 @@ export async function seedRefusedMarkedRow(): Promise<MarkedRow> {
     remedy: "Try again after the other window closes.",
   };
   answerHost(SANDBOX_HOST, CODEX_READY);
-  mount();
+  mountRow();
   await screen.findByTestId("sandbox-refusal-line");
   await Promise.all(runs.marked);
   expect(syncCount("refuse-driver")).toBe(1);

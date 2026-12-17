@@ -6,6 +6,7 @@ import type {
   HostUpdateState,
 } from "@traycer/protocol/host/host-status";
 import type { SandboxSummary } from "@traycer/protocol/host/sandbox-control";
+import { serverSandboxRow } from "@/hooks/sandboxes/sandbox-optimistic-press";
 import {
   isRemoteHostDirectoryEntry,
   type RemoteHostSandboxFacts,
@@ -330,6 +331,25 @@ function sandboxFactsOf(
       entryFacts,
     ),
   };
+}
+
+export function serverHostSandbox(
+  host: HostScopeOption,
+): HostScopeSandbox | null {
+  const { sandbox, item, entry } = host;
+  if (sandbox === null) return null;
+  const summary = serverSandboxRow(sandbox.summary);
+  const registered = serverSandboxRow(item);
+  if (summary === sandbox.summary && registered === item) return sandbox;
+  if (isUnenrolledSandboxOption(host) && summary !== null) {
+    return {
+      ...sandbox,
+      summary,
+      state: summary.state,
+      frozen: isSandboxFrozenInEffect(summary.state, summary.frozen),
+    };
+  }
+  return sandboxFactsOf(entry, registered, summary).sandbox;
 }
 
 /**

@@ -1,3 +1,4 @@
+import { serverHostSandbox } from "@/components/settings/host-scope/host-scope-model";
 import { useId, useState, type ReactNode } from "react";
 import type { TraycerRemoved } from "@traycer-clients/shared/platform/runner-host";
 import { isRemoteHostDirectoryEntry } from "@traycer-clients/shared/host-client/remote-fetcher";
@@ -69,7 +70,7 @@ function hostRemoval(
   localBridgeAvailable: boolean,
 ): HostRemoval | null {
   if (host.isLocalMachine) return localBridgeAvailable ? "uninstall" : null;
-  const { sandbox } = host;
+  const sandbox = serverHostSandbox(host);
   if (sandbox === null) {
     return host.registered && !isTeamOwnedHost(host) ? "remove" : null;
   }

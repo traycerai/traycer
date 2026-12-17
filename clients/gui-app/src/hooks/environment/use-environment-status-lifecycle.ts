@@ -225,7 +225,8 @@ export function useEnvironmentStatusLifecycle(
     const unsubscribeCache = cache.subscribe((event) => {
       if (event.type !== "updated") return;
       if (event.query.queryHash === registryHash) {
-        if (event.action.type === "success") reconcile(false);
+        if (event.action.type === "success" && event.action.manual !== true)
+          reconcile(false);
         return;
       }
       const hostId = subjectsByHash.get(event.query.queryHash);

@@ -1,3 +1,4 @@
+import { serverSandboxRow } from "@/hooks/sandboxes/sandbox-optimistic-press";
 import { sandboxCapacityWait } from "@traycer-clients/shared/host-client/sandbox-control";
 import { useHostClientForHostId } from "@/hooks/host/use-host-client-for-host-id";
 import { useState } from "react";
@@ -41,13 +42,14 @@ interface ResumeObservationFence {
 }
 
 /** Only a Resume this client saw start waits for its first host answer. */
-export function useSandboxRowSessionReport(summary: SandboxSummary): {
+export function useSandboxRowSessionReport(listed: SandboxSummary): {
   readonly report: SandboxSessionReport;
   readonly failed: boolean;
   readonly resumePending: boolean;
 } {
-  const operation = useSandboxOperation(summary.id);
   const userId = useAuthStore((s) => s.contextMetadata?.userId ?? null);
+  const summary = serverSandboxRow(listed);
+  const operation = useSandboxOperation(summary.id);
   const [observed, setObserved] = useState<ResumeObservationFence>({
     sandboxId: summary.id,
     userId,

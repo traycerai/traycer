@@ -1,3 +1,8 @@
+import {
+  beginSandboxPress,
+  finishSandboxPress,
+  serverSandboxRow,
+} from "@/hooks/sandboxes/sandbox-optimistic-press";
 import { refreshSandboxCostQueries } from "@/hooks/sandboxes/refresh-sandbox-cost-queries";
 import { usePressCapturedMutation } from "@/hooks/use-press-captured-mutation";
 import {
@@ -57,6 +62,7 @@ export type SandboxVerbOutcome =
   | { readonly kind: "gone" };
 
 interface SandboxVerbContext {
+  readonly optimistic: symbol | null;
   readonly directory: HostDirectoryService | null;
   /** The account signed in when the verb started. */
   readonly userId: string | null;
@@ -96,10 +102,21 @@ export function useSandboxVerb(
     SandboxVerbContext
   >(press, {
     mutationKey: sandboxMutationKeys.verb(sandboxId),
-    onMutate: (): SandboxVerbContext => ({
-      directory: binding === null ? null : binding.directory,
-      userId: signedInUserId(),
-    }),
+    onMutate: async (verb): Promise<SandboxVerbContext> => {
+      const userId = signedInUserId();
+      const optimistic =
+        binding === null
+          ? null
+          : await beginSandboxPress(
+              { client: queryClient, auth: binding.auth, userId },
+              {
+                sandboxId,
+                hostId: typeof target === "string" ? null : target.hostId,
+              },
+              verb,
+            );
+      return { directory: binding?.directory ?? null, userId, optimistic };
+    },
     mutationFn: (verb, write) =>
       onWritePress(
         write,
@@ -134,7 +151,19 @@ export function useSandboxVerb(
           throw new SandboxOperationError(result);
         },
       ),
-    onSettled: (_data, _error, _verb, context) => {
+    onSettled: async (_data, error, _verb, context) => {
+      if (
+        binding !== null &&
+        context !== undefined &&
+        context.optimistic !== null
+      ) {
+        await finishSandboxPress(
+          { client: queryClient, auth: binding.auth, userId: context.userId },
+          sandboxId,
+          context.optimistic,
+          error !== null,
+        );
+      }
       // Settled, not success: a `sandbox_busy` refusal puts the row back to
       // `awake` and a conflict means it moved, so the lists are stale either
       // way.
@@ -162,11 +191,14 @@ async function directWake(
   verb: SandboxWakeVerb,
 ): Promise<SandboxLifecycleVerbFetchResult | null> {
   const id = typeof target === "string" ? target : target.id;
-  const queryKey = sandboxQueryKeys.list(auth, signedInUserId());
-  const listed = (): SandboxSummary | undefined =>
-    client
+  const userId = signedInUserId();
+  const queryKey = sandboxQueryKeys.list(auth, userId);
+  const listed = (): SandboxSummary | undefined => {
+    const row = client
       .getQueryData<SandboxListResponse | null>(queryKey)
       ?.sandboxes.find((item) => item.id === id);
+    return serverSandboxRow(row);
+  };
   const initial = listed() ?? (typeof target === "string" ? undefined : target);
   if (initial?.state === "starting" || initial?.state === "resuming")
     return null;

@@ -1,3 +1,7 @@
+import {
+  isServerSandboxRow,
+  serverSandboxRow,
+} from "@/hooks/sandboxes/sandbox-optimistic-press";
 import { useEffect, useRef } from "react";
 import {
   queryOptions,
@@ -48,7 +52,9 @@ export function useSandboxCost(
   const userId = useAuthStore((s) => s.contextMetadata?.userId ?? null);
   const enabled = auth !== null && signedIn;
   const client = useQueryClient();
-  const { id, state, frozen, lastTransitionAt } = summary;
+  const row = serverSandboxRow(summary);
+  const serverRead = isServerSandboxRow(row);
+  const { id, state, frozen, lastTransitionAt } = row;
   const previous = useRef<{
     readonly auth: AuthService;
     readonly userId: string | null;
@@ -62,6 +68,7 @@ export function useSandboxCost(
       previous.current = null;
       return;
     }
+    if (!serverRead) return;
     const prior = previous.current;
     previous.current = {
       auth,
@@ -84,7 +91,17 @@ export function useSandboxCost(
         sandboxQueryKeys.cost(auth, userId, id),
       );
     }
-  }, [auth, userId, id, state, frozen, lastTransitionAt, client, enabled]);
+  }, [
+    auth,
+    userId,
+    id,
+    state,
+    frozen,
+    lastTransitionAt,
+    client,
+    enabled,
+    serverRead,
+  ]);
   return useQuery<SandboxCost | null>(
     auth === null
       ? {

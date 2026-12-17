@@ -1,3 +1,4 @@
+import { serverSandboxRow } from "@/hooks/sandboxes/sandbox-optimistic-press";
 import type { EnvironmentCloud } from "@traycer-clients/shared/environment/environment-cloud";
 import { useSyncExternalStore, type ReactNode } from "react";
 import {
@@ -131,7 +132,7 @@ function chatCreateAllowed(
   const sandbox = queryClient
     .getQueryData<SandboxListResponse>(sandboxQueryKeys.list(auth, userId))
     ?.sandboxes.find((row) => row.hostId === hostId);
-  return sandboxStateAllowsPoolActions(sandbox?.state);
+  return sandboxStateAllowsPoolActions(serverSandboxRow(sandbox)?.state);
 }
 
 interface PlacementWatch {

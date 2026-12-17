@@ -1,3 +1,4 @@
+import { serverSandboxRow } from "@/hooks/sandboxes/sandbox-optimistic-press";
 import { stageTakingTerminal } from "@/lib/sandboxes/staged-terminal-target";
 import type { WritePress } from "@/hooks/use-write-press";
 import type { NestedFocusProvenance } from "@/lib/epic-nested-focus-navigation";
@@ -608,10 +609,11 @@ export function useSetupLineFacts(
   const stageSandboxId =
     stage?.createdSandboxId ??
     (stage?.target.kind === "existing" ? stage.target.sandboxId : null);
-  const stageRow =
+  const stageRow = serverSandboxRow(
     stageSandboxId === null
       ? undefined
-      : sandboxes?.find((candidate) => candidate.id === stageSandboxId);
+      : sandboxes?.find((candidate) => candidate.id === stageSandboxId),
+  );
   const sandboxAwake =
     stageRow === undefined ? null : stageRow.state === "awake";
   const sandboxResting =
@@ -1672,11 +1674,12 @@ function newHostRepairs(
   readonly retry: boolean;
   readonly setup: boolean;
 } {
-  const awake = row?.state === "awake";
+  const server = serverSandboxRow(row);
+  const awake = server?.state === "awake";
   return {
     awake,
     retry: awake && retrySupported,
-    setup: awake && guestRepairSupported && row.guestConfigured === false,
+    setup: awake && guestRepairSupported && server.guestConfigured === false,
   };
 }
 

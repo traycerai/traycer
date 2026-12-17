@@ -1,3 +1,4 @@
+import { serverSandboxRow } from "@/hooks/sandboxes/sandbox-optimistic-press";
 import { useEffect, type ReactNode } from "react";
 import type { HostRpcRegistry } from "@traycer/protocol/host/index";
 import {
@@ -174,7 +175,7 @@ function AuthorizedHostSection(props: {
     sandbox,
     configurations,
   );
-  const awake = sandbox.state === "awake" && !sandbox.frozen;
+  const awake = serverSandboxRow(sandbox).state === "awake" && !sandbox.frozen;
   return (
     <section className="space-y-1 px-3 py-2 text-ui-xs" aria-label={HOST_LABEL}>
       <p className="font-medium text-muted-foreground">{HOST_LABEL}</p>
@@ -322,7 +323,7 @@ function HostActions(props: {
   readonly awake: boolean;
   readonly onKeep: (sandbox: SandboxSummary) => void;
 }): ReactNode {
-  const { sandbox } = props;
+  const sandbox = serverSandboxRow(props.sandbox);
   const canOpen =
     !sandbox.frozen &&
     sandbox.state !== "destroyed" &&

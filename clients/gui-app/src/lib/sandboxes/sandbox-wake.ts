@@ -1,3 +1,4 @@
+import { serverSandboxRow } from "@/hooks/sandboxes/sandbox-optimistic-press";
 import {
   MutationObserver as QueryMutationObserver,
   type QueryClient,
@@ -248,7 +249,9 @@ async function wakeSandboxHost(
         .catch(() => undefined);
       assertStillSignedIn(origin.current);
       if (answer === undefined || answer === null) return undefined;
-      return answer.sandboxes.find((row) => row.hostId === hostId) ?? null;
+      return serverSandboxRow(
+        answer.sandboxes.find((row) => row.hostId === hostId) ?? null,
+      );
     },
     sleep,
     pollIntervalMs: WAKE_POLL_INTERVAL_MS,
@@ -626,10 +629,11 @@ export function wakeSandboxOnPickWithNotice(
   onOriginSignIn: () => boolean,
 ): Promise<SandboxWakeOutcome | null> | null {
   if (!onOriginSignIn() || !isRemoteHostDirectoryEntry(entry)) return null;
-  const state = sandboxStateOf(entry.sandbox?.state ?? null, sandbox);
+  const server = serverSandboxRow(sandbox);
+  const state = sandboxStateOf(entry.sandbox?.state ?? null, server);
   if (
     !isSandboxAsleep(state) ||
-    isSandboxFrozenInEffect(state, entry.sandbox?.frozen ?? sandbox.frozen)
+    isSandboxFrozenInEffect(state, entry.sandbox?.frozen ?? server.frozen)
   )
     return null;
   return startSandboxWakeWithNotice({

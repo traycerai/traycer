@@ -1,3 +1,4 @@
+import { serverSandboxRow } from "@/hooks/sandboxes/sandbox-optimistic-press";
 import { useCallback, useEffect, useId, useState, type ReactNode } from "react";
 import { toast } from "sonner";
 import type { SandboxSummary } from "@traycer/protocol/host/sandbox-control";
@@ -121,7 +122,7 @@ function useDialogSessions(
 ): SandboxSessionReport {
   return useSandboxSessionReport(
     sandbox.hostId,
-    open && sandbox.state === "awake",
+    open && serverSandboxRow(sandbox).state === "awake",
   ).report;
 }
 
@@ -344,8 +345,9 @@ export function SandboxDestroyDialog(
   const reason = sandboxTypedNameReason(typed, name);
   // A stopped or failed sandbox has no process left to end; one mid-destroy
   // keeps the sentence it opened with.
-  const runsNothing =
-    props.sandbox.state === "stopped" || props.sandbox.state === "failed";
+  const runsNothing = ["stopped", "failed"].includes(
+    serverSandboxRow(props.sandbox).state,
+  );
   return (
     <ConfirmDestructiveDialog
       blockedReason={reason}

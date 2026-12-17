@@ -1,3 +1,8 @@
+import {
+  sandboxListReads,
+  serverSandboxRow,
+} from "@/hooks/sandboxes/sandbox-optimistic-press";
+import type { SandboxSummary } from "@traycer/protocol/host/sandbox-control";
 import { refreshSandboxCostQueries } from "@/hooks/sandboxes/refresh-sandbox-cost-queries";
 import { useCallback, useEffect, useState, useSyncExternalStore } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
@@ -23,9 +28,8 @@ import { authQueryKeys, sandboxQueryKeys } from "@/lib/query-keys";
  * the list query hands out a new object on every refetch, and keying an
  * effect on that identity would invalidate on every liveness tick.
  */
-function burnSignature(list: SandboxListResponse | null | undefined): string {
-  if (list === null || list === undefined) return "";
-  return list.sandboxes
+function burnSignature(rows: readonly SandboxSummary[]): string {
+  return rows
     .map((s) => `${s.id}:${s.state}:${s.frozen ? "f" : "t"}`)
     .sort()
     .join("|");
@@ -80,6 +84,7 @@ function createOwnerRegistry(onEmptied: (() => void) | null): OwnerRegistry {
  * so a later mount starts from its first answer again.
  */
 let lastObservedSignature: string | null = null;
+let lastObservedRead: object | undefined;
 
 /**
  * The frozen disagreement the observer's owner last saw. A refresh is asked
@@ -91,6 +96,7 @@ let lastObservedDisagreement = "";
 
 const observerOwners = createOwnerRegistry(() => {
   lastObservedSignature = null;
+  lastObservedRead = undefined;
   lastObservedDisagreement = "";
 });
 const pollOwners = createOwnerRegistry(null);
@@ -155,7 +161,13 @@ export function useSandboxCostsObserver(): void {
   const binding = useHostBinding();
   const auth = binding === null ? null : binding.auth;
   const list = useSandboxList().data;
-  const signature = burnSignature(list);
+  const read =
+    list === null || list === undefined
+      ? undefined
+      : sandboxListReads.get(list);
+  const signature = burnSignature(
+    list?.sandboxes.map((row) => serverSandboxRow(row)) ?? [],
+  );
   const disagreement = frozenDisagreement(list, useCachedSandboxCosts());
 
   useEffect(() => {
@@ -171,20 +183,24 @@ export function useSandboxCostsObserver(): void {
   useEffect(() => {
     if (!isOwner || auth === null) return;
     const previous = lastObservedSignature;
-    lastObservedSignature = signature;
+    const newRead = read === undefined || read !== lastObservedRead;
+    if (newRead) {
+      lastObservedSignature = signature;
+      lastObservedRead = read;
+    }
     const previousDisagreement = lastObservedDisagreement;
     lastObservedDisagreement = disagreement;
     // The first answer is the queries' own first fetch, not a change; nor is
     // the first sandbox appearing, whose cost view mounts and fetches then.
     // The last one going (non-empty to empty) IS a change.
     const rowsChanged =
-      previous !== null && previous !== "" && previous !== signature;
+      newRead && previous !== null && previous !== "" && previous !== signature;
     const costsBehind =
       disagreement !== "" && disagreement !== previousDisagreement;
     if (!rowsChanged && !costsBehind) return;
     refreshSandboxCostQueries(queryClient, sandboxQueryKeys.costsAll());
     void queryClient.invalidateQueries({ queryKey: authQueryKeys.user(auth) });
-  }, [isOwner, signature, disagreement, queryClient, auth]);
+  }, [isOwner, signature, disagreement, queryClient, auth, read]);
 }
 
 /**

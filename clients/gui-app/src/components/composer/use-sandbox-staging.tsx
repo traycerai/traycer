@@ -1,3 +1,4 @@
+import { serverHostSandbox } from "@/components/settings/host-scope/host-scope-model";
 import { useCallback, useMemo, type ReactNode } from "react";
 import { create } from "zustand";
 import { confirmSandboxPick } from "@/components/composer/use-pool-sandbox-default";
@@ -402,7 +403,7 @@ export function useSandboxStaging(input: {
       needsCredits: stagedFacts !== null && stagedFacts.needsCredits,
       billingStarted: stagedSandboxBillingStarted(
         stage,
-        stagedHost === undefined ? null : stagedHost.sandbox,
+        stagedHost === undefined ? null : serverHostSandbox(stagedHost),
       ),
       shortfallMc: stageCreditShortfallMc(balance, price),
       // Waking a team's sandbox uses the team's credits whoever woke it last.
@@ -755,7 +756,7 @@ export function useSandboxStaging(input: {
 
 /** A resting row needs an identifiable payer before staging or transferring. */
 function restingStageRefusal(host: HostScopeOption): string | null {
-  const sandbox = host.sandbox;
+  const sandbox = serverHostSandbox(host);
   if (
     !sandbox ||
     !sandbox.summary ||

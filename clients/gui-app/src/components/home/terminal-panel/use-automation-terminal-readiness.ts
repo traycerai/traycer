@@ -1,4 +1,5 @@
 import { useState } from "react";
+import { serverSandboxRow } from "@/hooks/sandboxes/sandbox-optimistic-press";
 import type { SandboxSummary } from "@traycer/protocol/host/sandbox-control";
 import {
   sandboxListReadSentAt,
@@ -44,7 +45,7 @@ export function useAutomationTerminalReadinessFailed(
         rowSeen: attempt.knownSandbox || seenTerminalId === attempt.terminalId,
       },
     },
-    automationHostObservation(row),
+    automationHostObservation(serverSandboxRow(row)),
     {
       kind: "list",
       sentAt: sandboxListReadSentAt(list.data),

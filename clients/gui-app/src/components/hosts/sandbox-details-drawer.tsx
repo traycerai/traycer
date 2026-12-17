@@ -1,3 +1,4 @@
+import { serverSandboxRow } from "@/hooks/sandboxes/sandbox-optimistic-press";
 import { SandboxCapacityWait } from "@/components/hosts/sandbox-capacity-wait";
 import type { ReactNode } from "react";
 import { toast } from "sonner";
@@ -330,7 +331,7 @@ function SandboxSettingsDeliverySection(props: {
   readonly summary: SandboxSummary;
 }): ReactNode {
   const status = useSandboxSettingsStatus(props.summary).data;
-  if (props.summary.state !== "awake") return null;
+  if (serverSandboxRow(props.summary).state !== "awake") return null;
   const items = status?.items ?? [];
   const steps = sandboxSettingsStepsLine(
     sandboxSettingsEvidence(items, props.summary.guestConfigured),

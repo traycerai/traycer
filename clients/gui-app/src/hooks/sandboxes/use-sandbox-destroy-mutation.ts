@@ -1,3 +1,7 @@
+import {
+  beginSandboxPress,
+  finishSandboxPress,
+} from "@/hooks/sandboxes/sandbox-optimistic-press";
 import { usePressCapturedMutation } from "@/hooks/use-press-captured-mutation";
 import {
   failedOnPress,
@@ -38,6 +42,7 @@ import {
 } from "@/stores/sandboxes/ended-sandbox-hosts-store";
 
 interface SandboxDestroyContext {
+  readonly optimistic: symbol | null;
   readonly directory: HostDirectoryService | null;
   /** The account signed in when the destroy started. */
   readonly userId: string | null;
@@ -139,10 +144,19 @@ export function sandboxDestroyMutationOptions(
   const sandboxId = sandbox.id;
   return {
     mutationKey: sandboxMutationKeys.destroy(sandboxId),
-    onMutate: (request): SandboxDestroyContext => ({
-      directory: binding === null ? null : binding.directory,
-      userId: request === undefined ? signedInUserId() : request.startedBy,
-    }),
+    onMutate: async (request): Promise<SandboxDestroyContext> => {
+      const userId =
+        request === undefined ? signedInUserId() : request.startedBy;
+      const optimistic =
+        binding === null || userId !== signedInUserId()
+          ? null
+          : await beginSandboxPress(
+              { client: queryClient, auth: binding.auth, userId },
+              { sandboxId, hostId: sandbox.hostId },
+              "destroy",
+            );
+      return { directory: binding?.directory ?? null, userId, optimistic };
+    },
     mutationFn: (request, write) =>
       failedOnPress(
         write,
@@ -203,7 +217,15 @@ export function sandboxDestroyMutationOptions(
           throw new SandboxOperationError(result);
         },
       ),
-    onSuccess: (_data, _variables, context) => {
+    onSuccess: async (_data, _variables, context) => {
+      if (binding !== null && context.optimistic !== null) {
+        await finishSandboxPress(
+          { client: queryClient, auth: binding.auth, userId: context.userId },
+          sandboxId,
+          context.optimistic,
+          false,
+        );
+      }
       if (feedback === "batch" || !settledForStartingAccount(context)) return;
       void context.directory?.refresh();
       requestFleetRefresh(runnerHost);
@@ -211,15 +233,26 @@ export function sandboxDestroyMutationOptions(
         queryKey: authQueryKeys.registeredHostsAll(),
       });
     },
-    onError: (error, _variables, context) => {
+    onError: async (error, _variables, context) => {
+      const hadCachedState =
+        binding !== null &&
+        context?.optimistic !== undefined &&
+        context.optimistic !== null &&
+        (await finishSandboxPress(
+          { client: queryClient, auth: binding.auth, userId: context.userId },
+          sandboxId,
+          context.optimistic,
+          true,
+        ));
       if (feedback === "batch" || !settledForStartingAccount(context)) return;
-      if (error instanceof SandboxDestroySkippedError) {
+      if (hadCachedState || error instanceof SandboxDestroySkippedError) {
         void queryClient.invalidateQueries({
           queryKey: authQueryKeys.registeredHostsAll(),
         });
-        return;
       }
-      toastFromAuthError(error, "Couldn't destroy the sandbox.");
+      if (!(error instanceof SandboxDestroySkippedError)) {
+        toastFromAuthError(error, "Couldn't destroy the sandbox.");
+      }
     },
   };
 }

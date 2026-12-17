@@ -32,9 +32,36 @@ export function ChatSandboxFooter(props: {
 }): ReactNode {
   if (props.line?.place !== "footer") return null;
   const state = props.line.state;
+  if (state.kind === "optimistic") {
+    const { server } = state;
+    if (server.kind === "unreachable")
+      return (
+        <UnreachableSandboxFooter
+          state={server}
+          lifecycleText={props.line.text}
+        />
+      );
+    if (
+      server.kind === "resting" &&
+      server.configuration !== null &&
+      server.sandbox.frozen
+    )
+      return (
+        <FrozenSandboxFooter
+          state={{ ...server, configuration: server.configuration }}
+          lifecycleText={props.line.text}
+        />
+      );
+    return (
+      <p className="shrink-0 border-t border-border px-4 py-2 text-ui-sm text-muted-foreground">
+        {props.line.text}
+      </p>
+    );
+  }
   if (state.kind === "unreachable")
-    return <UnreachableSandboxFooter state={state} />;
-  if (state.sandbox.frozen) return <FrozenSandboxFooter state={state} />;
+    return <UnreachableSandboxFooter state={state} lifecycleText={null} />;
+  if (state.sandbox.frozen)
+    return <FrozenSandboxFooter state={state} lifecycleText={null} />;
   const { sandbox } = state;
   const wake =
     sandbox.state === "stopped"
@@ -58,6 +85,7 @@ export function ChatSandboxFooter(props: {
 
 function FrozenSandboxFooter(props: {
   readonly state: RestingChatSandbox;
+  readonly lifecycleText: string | null;
 }): ReactNode {
   const { sandbox, configuration } = props.state;
   const verb = useSandboxVerb(sandbox);
@@ -82,7 +110,8 @@ function FrozenSandboxFooter(props: {
   return (
     <div className="flex min-w-0 shrink-0 flex-col items-start gap-2 border-t border-border px-4 py-2 text-ui-sm text-muted-foreground">
       <p className="min-w-0 w-full wrap-anywhere font-medium">
-        {hostSandboxStateWord(sandbox.state)} · {HOST_FROZEN_WORD}
+        {props.lifecycleText ??
+          `${hostSandboxStateWord(sandbox.state)} · ${HOST_FROZEN_WORD}`}
       </p>
       <p className="min-w-0 w-full wrap-anywhere">
         {sandboxFrozenCause(pageConfiguration)}
@@ -131,6 +160,7 @@ function FrozenSandboxFooter(props: {
 
 function UnreachableSandboxFooter(props: {
   readonly state: Extract<ChatSandboxState, { readonly kind: "unreachable" }>;
+  readonly lifecycleText: string | null;
 }): ReactNode {
   const { sandbox, lastSeenAt } = props.state;
   const now = useSampledNow();
@@ -148,10 +178,8 @@ function UnreachableSandboxFooter(props: {
   return (
     <div className="flex shrink-0 flex-wrap items-center gap-2 border-t border-border px-4 py-2 text-ui-sm text-muted-foreground">
       <p className="min-w-0 flex-1">
-        {sandbox.displayName} is running, but Traycer can’t connect
-        {lastContactMinutes === null
-          ? ""
-          : ` · last contact ${lastContactMinutes} min ago`}
+        {props.lifecycleText ??
+          `${sandbox.displayName} is running, but Traycer can’t connect${lastContactMinutes === null ? "" : ` · last contact ${lastContactMinutes} min ago`}`}
       </p>
       <Button
         type="button"

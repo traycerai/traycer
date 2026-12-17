@@ -8,11 +8,28 @@ import {
 } from "@/hooks/epic/use-task-sandbox-end";
 import { useHostDirectoryEntry } from "@/hooks/host/use-host-directory-entry";
 import { useSandboxList } from "@/hooks/sandboxes/use-sandbox-list-query";
+import { serverSandboxRow } from "@/hooks/sandboxes/sandbox-optimistic-press";
 import {
   sandboxConfigurationOf,
   useSandboxConfigurations,
+  type SandboxConfigurations,
 } from "@/hooks/sandboxes/use-sandbox-configurations";
-import type { ChatSandboxState } from "@/lib/sandboxes/chat-sandbox-state";
+import type {
+  ChatSandboxState,
+  SandboxMovingState,
+} from "@/lib/sandboxes/chat-sandbox-state";
+
+function isMovingState(state: HostSandboxState): state is SandboxMovingState {
+  return (
+    state === "creating" ||
+    state === "resuming" ||
+    state === "starting" ||
+    state === "suspending" ||
+    state === "stopping" ||
+    state === "destroying" ||
+    state === "destroyed"
+  );
+}
 
 /**
  * Sandbox state precedes generic transport reachability on every chat copy:
@@ -33,6 +50,29 @@ export function useChatSandboxState(
   if (task.kind === "ended") return { kind: "destroyed", ended: task.ended };
   const sandbox = list.data?.sandboxes.find((row) => row.hostId === hostId);
   if (sandbox === undefined) return unlistedHostState(task, entry);
+  const server = serverSandboxRow(sandbox);
+  const state = listedChatSandbox(server, { configurations, reachable, entry });
+  if (server !== sandbox && isMovingState(sandbox.state))
+    return {
+      kind: "optimistic",
+      moving: { kind: "moving", sandbox, state: sandbox.state },
+      server: state,
+    };
+  return state;
+}
+
+function listedChatSandbox(
+  sandbox: SandboxSummary,
+  {
+    configurations,
+    reachable,
+    entry,
+  }: {
+    readonly configurations: SandboxConfigurations;
+    readonly reachable: boolean;
+    readonly entry: HostDirectoryEntry | null;
+  },
+): Exclude<ChatSandboxState, { readonly kind: "optimistic" }> {
   if (
     sandbox.state === "suspended" ||
     sandbox.state === "stopped" ||
@@ -62,7 +102,7 @@ export function useChatSandboxState(
 function unsettledSandboxState(
   sandbox: SandboxSummary,
   state: Exclude<HostSandboxState, "awake" | "suspended" | "stopped">,
-): ChatSandboxState {
+): Exclude<ChatSandboxState, { readonly kind: "optimistic" }> {
   switch (state) {
     case "failed":
       return { kind: "failed", sandbox };

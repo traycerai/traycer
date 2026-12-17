@@ -1,3 +1,4 @@
+import { serverSandboxRow } from "@/hooks/sandboxes/sandbox-optimistic-press";
 import { sandboxCapacityWait } from "@traycer-clients/shared/host-client/sandbox-control";
 import { SandboxSetupSettingsSection } from "@/components/sandbox-setup/sandbox-setup-settings";
 import { useOpenSandboxSetupDraft } from "@/hooks/sandbox-setup/use-open-sandbox-setup-draft";
@@ -430,7 +431,7 @@ function useSandboxListFilter(
       : rows.find((row) => sandboxSettingsRowAnchor(row.id) === revealAnchor);
   if (
     revealRow !== undefined &&
-    !sandboxRowMatches(revealRow, filter, viewerUserId)
+    !sandboxRowMatches(serverSandboxRow(revealRow), filter, viewerUserId)
   ) {
     setFilter(SANDBOX_ROW_FILTER_NONE);
   }
@@ -471,7 +472,7 @@ function SandboxListSection(props: SandboxListSectionProps): ReactNode {
   const orderedRows = useOrderedSandboxRows(configurationRows);
   const [filter, setFilter] = useSandboxListFilter(orderedRows, viewerUserId);
   const shown = orderedRows.filter((row) =>
-    sandboxRowMatches(row, filter, viewerUserId),
+    sandboxRowMatches(serverSandboxRow(row), filter, viewerUserId),
   );
   const unstartedAutomations = automationsUnstarted({
     rows: configurationRows,
@@ -1052,7 +1053,8 @@ function SandboxListRow(props: {
   const publicState = sandboxPublicState(summary);
   const state = summary.state;
   const waiting = sandboxCapacityWait(summary) !== null;
-  const awake = publicState === "awake" && !waiting;
+  const awake =
+    sandboxPublicState(serverSandboxRow(summary)) === "awake" && !waiting;
   const sessions = useSandboxRowSessionReport(summary);
   const wake = useSandboxWakeString(summary);
   const now = useSampledNow();

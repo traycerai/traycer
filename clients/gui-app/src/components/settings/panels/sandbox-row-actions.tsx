@@ -1,3 +1,4 @@
+import { serverSandboxRow } from "@/hooks/sandboxes/sandbox-optimistic-press";
 import { sandboxCapacityWait } from "@traycer-clients/shared/host-client/sandbox-control";
 import { SandboxCapacityWait } from "@/components/hosts/sandbox-capacity-wait";
 import { useState, type ReactNode } from "react";
@@ -122,10 +123,11 @@ function useRowDialog(
  * after the row says who pays.
  */
 export function SandboxRowActions(props: SandboxRowActionsProps): ReactNode {
-  if (props.summary.state === "failed" && props.summary.kind !== "automation") {
+  const summary = serverSandboxRow(props.summary);
+  if (summary.state === "failed" && summary.kind !== "automation") {
     return (
       <SandboxFailedRowActions
-        summary={props.summary}
+        summary={summary}
         configuration={props.configuration}
         credits={props.credits}
       />
@@ -134,8 +136,9 @@ export function SandboxRowActions(props: SandboxRowActionsProps): ReactNode {
   return (
     <SandboxLifecycleRowActions
       {...props}
+      summary={summary}
       settingsFailure={
-        props.settingsFailed || props.summary.guestConfigured === false
+        props.settingsFailed || summary.guestConfigured === false
       }
     />
   );

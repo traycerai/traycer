@@ -13,10 +13,11 @@ import { useAuthStore } from "@/stores/auth/auth-store";
 import { sandboxFailureMessage } from "@/hooks/sandboxes/sandbox-failure-copy";
 import { recordListedDestroys } from "@/stores/sandboxes/ended-sandbox-hosts-store";
 
-const listReadStarts = new WeakMap<
-  SandboxListResponse,
-  { readonly sentAt: number; readonly sequence: number }
->();
+import {
+  optimisticSandboxList,
+  sandboxListReads,
+} from "@/hooks/sandboxes/sandbox-optimistic-press";
+
 let listReadSequence = 0;
 
 /** The exact query answer carries its request's send time, never its arrival time. */
@@ -25,7 +26,7 @@ export function sandboxListReadSentAt(
 ): number | null {
   return data === null || data === undefined
     ? null
-    : (listReadStarts.get(data)?.sentAt ?? null);
+    : (sandboxListReads.get(data)?.sentAt ?? null);
 }
 
 /** Orders list dispatches within this window, independently of the clock. */
@@ -34,9 +35,11 @@ export function sandboxListReadBoundary(): number {
 }
 
 export function sandboxListReadSequence(
-  data: SandboxListResponse,
+  data: SandboxListResponse | null | undefined,
 ): number | null {
-  return listReadStarts.get(data)?.sequence ?? null;
+  return data === null || data === undefined
+    ? null
+    : (sandboxListReads.get(data)?.sequence ?? null);
 }
 
 export function sandboxListQueryOptions(
@@ -54,14 +57,18 @@ export function sandboxListQueryOptions(
   return queryOptions<SandboxListResponse | null>({
     queryKey: sandboxQueryKeys.list(auth, userId),
     meta: signInReadMeta(userId, null),
-    queryFn: async () => {
+    queryFn: async (context) => {
       const sentAt = Date.now();
       const sequence = ++listReadSequence;
       const result = await auth.listSandboxes();
       if (result.kind === "ok") {
-        listReadStarts.set(result.response, { sentAt, sequence });
+        sandboxListReads.set(result.response, { sentAt, sequence });
         recordListedDestroys(result.response.sandboxes);
-        return result.response;
+        return optimisticSandboxList(
+          { client: context.client, auth, userId },
+          result.response,
+          () => context.signal.aborted,
+        );
       }
       // Thrown, never `{ sandboxes: [] }`: an empty list would read as "every
       // sandbox is gone", and the pickers and host list treat a missing

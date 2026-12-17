@@ -1,3 +1,4 @@
+import { serverHostSandbox } from "@/components/settings/host-scope/host-scope-model";
 import {
   HOST_FROZEN_WORD,
   HOST_SANDBOX_STATE_WORDS,
@@ -115,7 +116,7 @@ function choiceKind(host: HostScopeOption): HostChoice["kind"] {
 function choiceAvailability(
   host: HostScopeOption,
 ): Pick<HostChoice, "offline" | "ready" | "sleeping"> {
-  const { sandbox } = host;
+  const sandbox = serverHostSandbox(host);
   const reachable =
     host.connectable &&
     !host.settingUp &&

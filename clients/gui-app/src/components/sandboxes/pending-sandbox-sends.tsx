@@ -28,6 +28,10 @@ import {
   useComposerSurfaceHostPin,
 } from "@/hooks/host/use-composer-surface-host-pin";
 import { useSurfaceHostPinWithDefault } from "@/hooks/host/use-surface-host-pin";
+import {
+  sandboxListReads,
+  serverSandboxRow,
+} from "@/hooks/sandboxes/sandbox-optimistic-press";
 import { useSandboxOperation } from "@/hooks/sandboxes/use-sandbox-operation";
 import { useStageFallbackHostLine } from "@/hooks/sandboxes/use-stage-fallback-host-line";
 import { useSandboxSettingsStatus } from "@/hooks/sandboxes/use-sandbox-settings-status";
@@ -1504,10 +1508,15 @@ function usePendingSandboxRowFacts(
     () => refetchQuery({ cancelRefetch: false }),
     [refetchQuery],
   );
+  const data = sandboxList.data;
+  const read =
+    data === undefined || data === null
+      ? data
+      : (sandboxListReads.get(data) ?? data);
   useEffect(() => {
     if (sendId !== null)
       usePendingSandboxSendStore.getState().ensureObservationBoundary(sendId);
-  }, [sendId, sandboxList.data]);
+  }, [sendId, read]);
   const send = usePendingSandboxSendStore((state) =>
     sendId === null ? null : (state.sends[sendId] ?? null),
   );
@@ -1519,7 +1528,7 @@ function usePendingSandboxRowFacts(
     rows: sandboxList.data?.sandboxes ?? null,
   });
   const row =
-    rows === null ? null : (rows.find((item) => item.id === sandboxId) ?? null);
+    serverSandboxRow(rows?.find((item) => item.id === sandboxId)) ?? null;
   const observation: PendingSandboxObservation = {
     kind: "list",
     sentAt: sandboxListReadSentAt(sandboxList.data),
@@ -4764,8 +4773,11 @@ function PendingStagedSendItem(props: {
     return <PendingSendMessage send={send} />;
   }
   const rowState =
-    sandboxList.data?.sandboxes.find((row) => row.id === stage.createdSandboxId)
-      ?.state ?? null;
+    serverSandboxRow(
+      sandboxList.data?.sandboxes.find(
+        (row) => row.id === stage.createdSandboxId,
+      ),
+    )?.state ?? null;
   const backToComposer = (
     restage: boolean,
     pick: ReturnedSandboxPick | null,

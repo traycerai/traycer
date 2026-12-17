@@ -47,6 +47,7 @@ import type { ProviderCliState } from "@traycer/protocol/host/provider-schemas";
 import type {
   SandboxCreateRequest,
   SandboxCatalogue,
+  SandboxListResponse,
   SandboxSummary,
 } from "@traycer/protocol/host/sandbox-control";
 import { createAuthenticatedUserFixture } from "@traycer-clients/shared/test-fixtures/authenticated-user";
@@ -59,6 +60,7 @@ import type { HostDirectoryEntry } from "@traycer-clients/shared/host-client/hos
 import type {
   SandboxCreateFetchResult,
   SandboxListFetchResult,
+  SandboxVerbFetchResult,
 } from "@traycer-clients/shared/host-client/sandbox-control";
 import type {
   CreateChatMutationInput,
@@ -404,6 +406,8 @@ const mocks = vi.hoisted(() => ({
     error: Error | null;
   },
   listSandboxes: vi.fn<() => Promise<SandboxListFetchResult>>(),
+  realSandboxList: false,
+  destroySandbox: vi.fn<() => Promise<SandboxVerbFetchResult>>(),
   findById: vi.fn<(hostId: string) => HostDirectoryEntry | null>(),
   /** The account's host directory, as the host chips and "Use <host>" read it. */
   directoryRows: [] as HostDirectoryEntry[],
@@ -874,6 +878,7 @@ const hostBinding = vi.hoisted(() => {
   return {
     auth: {
       ...stagedAuth,
+      destroySandbox: mocks.destroySandbox,
       chosenSignIn: (): ChosenSignIn => ({
         identityGeneration: sandboxSession.generation,
         accountGeneration: sandboxSession.generation,
@@ -1013,12 +1018,17 @@ vi.mock(
 
 // The real list query backs the staged run's own reads; the hook the ready
 // line reads is the account's rows.
-vi.mock("@/hooks/sandboxes/use-sandbox-list-query", async (importOriginal) => ({
-  ...(await importOriginal<
-    typeof import("@/hooks/sandboxes/use-sandbox-list-query")
-  >()),
-  useSandboxList: () => {
+vi.mock("@/hooks/sandboxes/use-sandbox-list-query", async (importOriginal) => {
+  const actual =
+    await importOriginal<
+      typeof import("@/hooks/sandboxes/use-sandbox-list-query")
+    >();
+  function useFixtureSandboxList(active: boolean | void) {
+    const live = actual.useSandboxList(
+      mocks.realSandboxList && active !== false,
+    );
     useAnswerVersion();
+    if (mocks.realSandboxList) return live;
     return {
       data:
         sandboxListState.pending || sandboxListState.failed
@@ -1028,10 +1038,16 @@ vi.mock("@/hooks/sandboxes/use-sandbox-list-query", async (importOriginal) => ({
       refetch: mocks.refetchSandboxes,
       isError: sandboxListState.failed,
     };
-  },
-  // The answered request's send time; an old fixture's read is sent when it arrives.
-  sandboxListReadSentAt: () => mocks.listReadSentAt ?? mocks.listReadAt,
-}));
+  }
+  return {
+    ...actual,
+    useSandboxList: useFixtureSandboxList,
+    sandboxListReadSentAt: (data: SandboxListResponse | null | undefined) =>
+      mocks.realSandboxList
+        ? actual.sandboxListReadSentAt(data)
+        : (mocks.listReadSentAt ?? mocks.listReadAt),
+  };
+});
 
 vi.mock("@/hooks/sandboxes/use-sandbox-verb-mutation", () => ({
   // A verb as the real mutation reports it: the call is recorded, the result
@@ -1329,11 +1345,19 @@ export function mount() {
   const client = new QueryClient({
     defaultOptions: { queries: { retry: false, gcTime: 0 } },
   });
+  return mountWithPendingSandboxProbe(client, null);
+}
+
+export function mountWithPendingSandboxProbe(
+  client: QueryClient,
+  probe: ReactNode,
+) {
   return render(
     <RunnerHostContext.Provider value={RUNNER_HOST}>
       <QueryClientProvider client={client}>
         <PendingSandboxSendsDriver />
         <PendingSandboxSendStrip epicId="epic-1" tabId="tab-1" />
+        {probe}
       </QueryClientProvider>
     </RunnerHostContext.Provider>,
   );
@@ -1714,6 +1738,8 @@ beforeEach(() => {
   mocks.settingsStatus = undefined;
   mocks.verbState = { isPending: false, error: null };
   mocks.listSandboxes.mockReset();
+  mocks.realSandboxList = false;
+  mocks.destroySandbox.mockReset();
   mocks.findById.mockReset();
   // The task's new-agent composer and the Start Page each pin a host the
   // directory names, so "Use <host>" says whose chip the message goes back to.

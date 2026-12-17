@@ -1,4 +1,8 @@
 import {
+  optimisticRegisteredHosts,
+  shareRegisteredHostData,
+} from "@/hooks/sandboxes/sandbox-optimistic-press";
+import {
   queryOptions,
   useQuery,
   type UseQueryResult,
@@ -52,7 +56,7 @@ function registeredHostsQueryOptions(
     // never from inside an auth transition, so the live era IS the era it is
     // asking about. Read at call time rather than closed over, so a refetch
     // after a rotation asks under the era it is actually running in.
-    queryFn: async () => {
+    queryFn: async (context) => {
       const era = auth.currentAuthEra();
       const response = await auth.fetchRegisteredHosts(era);
       if (response === null && era.identity !== null) {
@@ -67,9 +71,14 @@ function registeredHostsQueryOptions(
         // authoritative empty state the panels render.
         throw new Error("Host registry refused a still-current credential.");
       }
-      return response;
+      return optimisticRegisteredHosts(
+        { client: context.client, auth, userId },
+        response,
+        () => context.signal.aborted,
+      );
     },
     enabled,
+    structuralSharing: shareRegisteredHostData,
     refetchInterval: enabled ? pollMs : false,
     refetchOnWindowFocus: true,
   });

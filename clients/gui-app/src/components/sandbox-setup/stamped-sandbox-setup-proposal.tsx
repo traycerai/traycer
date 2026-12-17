@@ -1,3 +1,4 @@
+import { serverChatSandboxState } from "@/lib/sandboxes/chat-sandbox-state";
 import type { ToolCallSandboxSetupProposalStamp } from "@traycer/protocol/persistence/epic/content-blocks";
 import { useMaybeOpenEpicHandle } from "@/providers/use-open-epic-handle";
 import { useMaybeChatTranscript } from "@/components/chat/chat-transcript-context";
@@ -42,10 +43,12 @@ function TaskProposalTranscriptRow(
   },
 ) {
   const { nextStepActions, stamp } = props;
-  const state = useChatSandboxState(
-    props.epicId,
-    props.hostId,
-    nextStepActions?.canSend === true,
+  const state = serverChatSandboxState(
+    useChatSandboxState(
+      props.epicId,
+      props.hostId,
+      nextStepActions?.canSend === true,
+    ),
   );
   const gone =
     state.kind === "destroyed" ||

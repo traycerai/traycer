@@ -1,3 +1,4 @@
+import { serverSandboxRow } from "@/hooks/sandboxes/sandbox-optimistic-press";
 import { sandboxCapacityWait } from "@traycer-clients/shared/host-client/sandbox-control";
 import { SandboxCapacityWait } from "@/components/hosts/sandbox-capacity-wait";
 import { useContext, useState, type ReactNode } from "react";
@@ -98,7 +99,8 @@ export function LiveSandboxStatusRow(
   const frozenOffersAddCredits =
     configuration !== null &&
     sandboxFrozenOffersAddCredits(configuration, teamBillingAdmin);
-  const offer = sandboxCardOffer(summary, frozenOffersAddCredits);
+  const server = serverSandboxRow(summary);
+  const offer = sandboxCardOffer(server, frozenOffersAddCredits);
   const operation = useSandboxOperation(summary.id);
   const notice =
     props.readOnly || sandboxCapacityWait(summary) !== null
@@ -127,7 +129,7 @@ export function LiveSandboxStatusRow(
               )
       }
       usage={<SandboxCardUsage summary={summary} />}
-      actions={liveRowActions(summary, offer, props.readOnly)}
+      actions={liveRowActions(server, offer, props.readOnly)}
       notice={
         notice === null ? null : (
           <SandboxCardNotice summary={summary} operation={notice} />
@@ -163,7 +165,7 @@ function SandboxCardUsage(props: {
       : null;
   const reading = useSandboxGuestReading(
     props.summary.hostId,
-    props.summary.state === "awake",
+    serverSandboxRow(props.summary).state === "awake",
     instance,
   );
   const enabled = useSandboxReadsEnabled();

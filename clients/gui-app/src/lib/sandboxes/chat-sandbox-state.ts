@@ -36,7 +36,7 @@ export type SandboxMovingState =
  * - `pending` - a sandbox the task or the directory names, its state not
  *   known here.
  */
-export type ChatSandboxState =
+type ServerChatSandboxState =
   | { readonly kind: "none" }
   | { readonly kind: "pending"; readonly name: string }
   | {
@@ -73,6 +73,20 @@ type UnreachableChatSandbox = Extract<
   { readonly kind: "unreachable" }
 >;
 
+export type ChatSandboxState = ServerChatSandboxState | OptimisticChatSandbox;
+
+interface OptimisticChatSandbox {
+  readonly kind: "optimistic";
+  readonly moving: Extract<ServerChatSandboxState, { readonly kind: "moving" }>;
+  readonly server: ServerChatSandboxState;
+}
+
+export function serverChatSandboxState(
+  state: ChatSandboxState,
+): ServerChatSandboxState {
+  return state.kind === "optimistic" ? state.server : state;
+}
+
 /**
  * A sandbox chat's one line. `slot` takes the composer's place for every
  * role, and is the body before the transcript; `footer` sits under the chat
@@ -89,7 +103,10 @@ export type ChatSandboxLine =
   | {
       readonly place: "footer";
       readonly text: string;
-      readonly state: RestingChatSandbox | UnreachableChatSandbox;
+      readonly state:
+        | RestingChatSandbox
+        | UnreachableChatSandbox
+        | OptimisticChatSandbox;
       readonly allowsPoolActions: boolean;
     };
 
@@ -140,6 +157,18 @@ export function resolveChatSandbox(
         : slotLine(state, unknownSandboxLine(state.name));
     case "moving":
       return slotLine(state, movingSandboxLine(state));
+    case "optimistic": {
+      const server = resolveChatSandbox(state.server, viewer);
+      return {
+        composer: server.composer,
+        line: {
+          place: server.composer.kind === "line" ? "slot" : "footer",
+          text: movingSandboxLine(state.moving),
+          state,
+          allowsPoolActions: server.line?.allowsPoolActions ?? true,
+        },
+      };
+    }
     case "failed":
       return slotLine(state, sandboxFailedChatLine(state.sandbox));
     case "released":

@@ -1,3 +1,5 @@
+import { serverSandboxRow } from "@/hooks/sandboxes/sandbox-optimistic-press";
+import { sandboxListReadSequence } from "@/hooks/sandboxes/use-sandbox-list-query";
 import { useEffect, useState } from "react";
 import type { UseQueryResult } from "@tanstack/react-query";
 import { hostUnavailability } from "@traycer-clients/shared/host-client/remote-fetcher";
@@ -29,8 +31,9 @@ export function useSandboxRowUnreachable(
   const entry = useHostDirectoryEntry(summary.hostId);
   const userId = useAuthStore((s) => s.contextMetadata?.userId ?? null);
   const { refetch } = list;
+  const server = serverSandboxRow(summary);
   const unavailable =
-    summary.state === "awake" &&
+    server.state === "awake" &&
     !summary.frozen &&
     summary.guestConfigured !== false &&
     (statusFailed || entry === null || hostUnavailability(entry) === "offline");
@@ -59,20 +62,26 @@ export function useSandboxRowUnreachable(
     }
   }, [observation, refetch]);
 
+  const currentRead = sandboxListReadSequence(list.data);
+  const edgeData = observation.listAtEdge;
+  const edgeRead = sandboxListReadSequence(edgeData);
   // Each successful list read has its own response identity, even for an
   // identical answer. A failed refresh cannot validate the old awake row;
   // a later cadence read can.
   return (
     userId !== null &&
     unavailable &&
-    list.data !== observation.listAtEdge &&
-    (list.data?.sandboxes.some(
-      (row) =>
-        row.id === summary.id &&
-        row.state === "awake" &&
-        !row.frozen &&
-        row.guestConfigured !== false,
-    ) ??
+    list.data !== edgeData &&
+    (currentRead === null || currentRead !== edgeRead) &&
+    (list.data?.sandboxes.some((row) => {
+      if (row.id !== summary.id) return false;
+      const listed = serverSandboxRow(row);
+      return (
+        listed.state === "awake" &&
+        !listed.frozen &&
+        listed.guestConfigured !== false
+      );
+    }) ??
       false)
   );
 }
