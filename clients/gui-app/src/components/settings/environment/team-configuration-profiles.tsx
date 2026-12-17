@@ -7,6 +7,7 @@ import {
   type ProviderProfileAccentColor,
 } from "@traycer/protocol/host/provider-schemas";
 import type { EnvironmentConfigurationItemWriteResponse } from "@traycer/protocol/host/environment/configuration-contracts";
+import { profileStatusText } from "@traycer-clients/shared/providers/profile-status";
 import { ProfileDropdown } from "@/components/providers/profile-dropdown";
 import {
   profileAuthStatusText,
@@ -240,10 +241,15 @@ function ConfigurationProfileSummary(props: {
     liveProfile,
     accountIdentity,
   );
+  const statusText =
+    profileStatusText(liveProfile, false) ??
+    (liveProfile.auth.status === "unknown"
+      ? null
+      : profileAuthStatusText(liveProfile));
   const statusBadge =
-    liveProfile.auth.status === "unknown" ? null : (
+    statusText === null ? null : (
       <Badge variant="outline" size="xs" wrap className="shrink-0">
-        {profileAuthStatusText(liveProfile)}
+        {statusText}
       </Badge>
     );
   const planTier = liveProfile.identity?.tier ?? null;

@@ -477,6 +477,10 @@ export function EnvironmentProviderSource(): ReactNode {
   };
   return (
     <TeamProviderRecordsContext.Provider value={records}>
+      {/* Keep the viewing-host transport-error watcher mounted across initial
+          providers.list loads, non-rate-limit providers, and non-usage tabs so
+          a gone viewing host always triggers an immediate host-list refetch. */}
+      <TeamViewingHostBinding unavailable={null}>{null}</TeamViewingHostBinding>
       <ProvidersShell {...PROVIDERS_COPY} headerAction={null}>
         <div className="flex flex-col md:h-full md:min-h-0">
           <TeamProviderWriteFeedback issue={issue} />
