@@ -73,8 +73,8 @@ export function NotificationsBell() {
 
   // Amber is the sidebar's Needs you task count, with the changed-without-
   // approval lines, so that number means one thing wherever it is drawn. With
-  // neither, what still needs attention (a failure, a skill decision, an
-  // app-local transport error) keeps its red count, so none goes unshown.
+  // neither, the red count is what the feed counts as needing attention, with
+  // the skill decisions among it while the feed's state is known.
   const needsYouCount = useNotificationsNeedsYouCount();
   const changedWithoutApproval = useChangedWithoutApprovalCount();
   const mark = bellMarkOf(bellState, needsYouCount);
