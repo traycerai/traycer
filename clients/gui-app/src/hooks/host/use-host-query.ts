@@ -608,6 +608,7 @@ export function useHostQueryWithResponseMap<
           method,
           client,
           hostId: servingHostId,
+          queryClient,
           queryKey,
           signal,
         });

@@ -370,6 +370,7 @@ export function hostQueryOptions<
         method: request.method,
         client,
         hostId: readiness.hostId,
+        queryClient,
         queryKey,
         signal,
       });

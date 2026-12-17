@@ -1928,6 +1928,7 @@ function usePublishedChatFallbackRef(args: PublishedChatFallbackOptions): {
    * fail independently.
    */
   readonly fallbackRef: PublishedChatTileRef | null;
+  readonly sourceListing: CloudChatSummary | null;
   readonly qualifiedCopy: boolean;
   readonly ownerHostLabel: string | null;
   readonly bannerReason: ChatDeadTileBannerReason | null;
@@ -2052,6 +2053,7 @@ function usePublishedChatFallbackRef(args: PublishedChatFallbackOptions): {
   const poolCopySurface = poolCopySurfaceProps(poolCopy, scoped.ownerUserId);
   return {
     fallbackRef: poolCopy.identityMismatch ? null : fallbackRef,
+    sourceListing: cloudChatRecord,
     qualifiedCopy: scoped.ownerUserId !== null,
     ownerHostLabel,
     bannerReason: decision.bannerReason,
@@ -2484,6 +2486,7 @@ export function ActiveTabBody(props: ActiveTabBodyProps) {
   // each surface owns its own lifecycle instead.
   const {
     fallbackRef: copyRef,
+    sourceListing,
     qualifiedCopy,
     ownerHostLabel,
     bannerReason: substitutionBanner,
@@ -2694,6 +2697,7 @@ export function ActiveTabBody(props: ActiveTabBodyProps) {
               // ownership verdict cannot disagree with the copy rendered under
               // it, and does not depend on the container's own cloud lookup.
               sourceOwnerUserId={publishedFallbackRef.ownerUserId}
+              publishedSourceListing={sourceListing}
             />
           ) : null}
           {catchingUp !== null ? (

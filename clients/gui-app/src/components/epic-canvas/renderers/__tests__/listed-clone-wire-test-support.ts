@@ -12,6 +12,86 @@ import {
 import { guiHarnessOptionSchema } from "@traycer/protocol/host/agent/gui/unary-schemas";
 import type { CreateChatRequestV16 } from "@traycer/protocol/host/epic/unary-schemas";
 import { hostRpcSchedulingPolicy } from "@/lib/host-rpc-policy/host-method-policy-table";
+import * as Y from "yjs";
+import type { ChatRunSettings } from "@traycer/protocol/host/agent/gui/subscribe";
+import type { EpicStreamCallbacks } from "@traycer-clients/shared/host-transport/epic-stream-client";
+import type { SnapshotMetaEpic } from "@traycer/protocol/host/epic/snapshot-meta";
+import { openStoreForTest } from "@/stores/epics/open-epic/test-support/open-store-for-test";
+
+/** A pre-pivot document delivered by the host, not a projected test row. */
+export function legacyChatSession(input: {
+  readonly epicId: string;
+  readonly chatId: string;
+  readonly hostId: string;
+  readonly owner: string;
+  readonly title: string;
+  readonly settings: ChatRunSettings;
+}) {
+  const document = new Y.Doc();
+  const chat = new Y.Map<unknown>();
+  chat.set("id", input.chatId);
+  chat.set("title", input.title);
+  chat.set("parentId", null);
+  chat.set("createdAt", 0);
+  chat.set("updatedAt", 0);
+  chat.set("userId", input.owner);
+  chat.set("hostId", input.hostId);
+  chat.set("chatKind", "bot");
+  chat.set("messages", new Y.Array<unknown>());
+  chat.set("settings", new Y.Map(Object.entries(input.settings)));
+  const chats = new Y.Map<unknown>();
+  chats.set(input.chatId, chat);
+  document.getMap("epic").set("title", "Legacy task");
+  document.getMap("epic").set("artifacts", new Y.Map<unknown>());
+  document.getMap("epic").set("chats", chats);
+  const callbacks: { current: EpicStreamCallbacks | null } = { current: null };
+  const opened = openStoreForTest({
+    epicId: input.epicId,
+    userId: null,
+    writeCommand: null,
+    factories: {
+      laneSelection: null,
+      streamClientFactory: (_id, next) => {
+        callbacks.current = next;
+        return {
+          applyUpdate: () => undefined,
+          awareness: () => undefined,
+          applyArtifactRoomUpdate: () => undefined,
+          artifactRoomAwareness: () => undefined,
+          retryMigration: () => undefined,
+          close: () => undefined,
+        };
+      },
+    },
+  });
+  if (callbacks.current === null) throw new Error("expected epic stream");
+  const meta: SnapshotMetaEpic = {
+    schemaVersion: "1.0",
+    epicLight: {
+      id: input.epicId,
+      title: "Legacy task",
+      initialUserPrompt: "",
+      ticketCount: 0,
+      specCount: 0,
+      storyCount: 0,
+      reviewCount: 0,
+      status: "open",
+      createdAt: 0,
+      updatedAt: 0,
+      createdBy: input.owner,
+      version: "1",
+    },
+    permissionRole: "editor",
+    repos: [],
+    workspaces: [],
+    repoMapping: [],
+    workspaceFolders: [],
+    unresolvedRepos: [],
+    hostStateVectorBase64: "AA==",
+  };
+  callbacks.current.onSnapshot(meta, Y.encodeStateAsUpdate(document));
+  return opened;
+}
 
 /** A real target requester with the source deliberately offline. */
 export function listedCloneComputer(hostId: string, viewer: string) {
@@ -26,6 +106,7 @@ export function listedCloneComputer(hostId: string, viewer: string) {
   const directory = {
     onChange: () => ({ dispose() {} }),
     getLocalHostId: () => null,
+    getLocalEntry: () => null,
     list: () => Promise.resolve([entry]),
     findById: (id: string) => (id === hostId ? entry : null),
     refresh: () => Promise.resolve([entry]),
@@ -56,6 +137,15 @@ export function listedCloneComputer(hostId: string, viewer: string) {
           guiHarnessOptionSchema.parse({
             id: "traycer",
             label: "Traycer",
+            available: true,
+            error: null,
+            modes: ["gui"],
+            requiresApiKey: false,
+            supportedPermissionModes: ["supervised"],
+          }),
+          guiHarnessOptionSchema.parse({
+            id: "codex",
+            label: "Codex",
             available: true,
             error: null,
             modes: ["gui"],

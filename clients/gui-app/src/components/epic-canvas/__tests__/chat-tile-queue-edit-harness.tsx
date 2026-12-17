@@ -36,7 +36,10 @@ import { useComposerDraftStore } from "@/stores/composer/composer-draft-store";
 import { useComposerRunSettingsStore } from "@/stores/composer/composer-run-settings-store";
 import { useComposerHarnessMemoryStore } from "@/stores/composer/composer-harness-memory-store";
 import { useSettingsStore } from "@/stores/settings/settings-store";
-import { __getOpenEpicRegistryForTests } from "@/lib/registries/epic-session-registry";
+import {
+  __getOpenEpicRegistryForTests,
+  EpicSessionContext,
+} from "@/lib/registries/epic-session-registry";
 import {
   __getChatSessionRegistryForTests,
   __setChatStreamClientFactoryForTests,
@@ -543,6 +546,13 @@ export function renderChatTile(): { rerender: () => void } {
 export function renderChatTileForOwner(ownerUserId: string | undefined): {
   rerender: () => void;
 } {
+  return renderChatTileWithSession(ownerUserId, null);
+}
+
+export function renderChatTileWithSession(
+  ownerUserId: string | undefined,
+  session: import("@/stores/epics/open-epic/store").OpenEpicStoreHandle | null,
+): { rerender: () => void } {
   const queryClient = new QueryClient({
     defaultOptions: { queries: { retry: false, gcTime: 0 } },
   });
@@ -555,25 +565,32 @@ export function renderChatTileForOwner(ownerUserId: string | undefined): {
     hasLocalHost: undefined,
     traycerCli: undefined,
   });
+  const tile = () => (
+    <TabHostProvider hostId={CHAT_ARTIFACT.hostId}>
+      <ChatTile
+        node={
+          ownerUserId === undefined
+            ? CHAT_ARTIFACT
+            : { ...CHAT_ARTIFACT, ownerUserId }
+        }
+        viewTabId="tab-queue-edit-steer"
+        tileId="pane-queue-edit-steer"
+        isActive
+      />
+    </TabHostProvider>
+  );
   const tree = () => (
     <TestRouterProvider>
       <QueryClientProvider client={queryClient}>
         <RunnerHostProvider runnerHost={runnerHost}>
           <TooltipProvider>
-            <TestEpicSessionWrapper epicId={EPIC_ID}>
-              <TabHostProvider hostId={CHAT_ARTIFACT.hostId}>
-                <ChatTile
-                  node={
-                    ownerUserId === undefined
-                      ? CHAT_ARTIFACT
-                      : { ...CHAT_ARTIFACT, ownerUserId }
-                  }
-                  viewTabId="tab-queue-edit-steer"
-                  tileId="pane-queue-edit-steer"
-                  isActive
-                />
-              </TabHostProvider>
-            </TestEpicSessionWrapper>
+            {session === null ? (
+              <TestEpicSessionWrapper epicId={EPIC_ID}>
+                {tile()}
+              </TestEpicSessionWrapper>
+            ) : (
+              <EpicSessionContext value={session}>{tile()}</EpicSessionContext>
+            )}
           </TooltipProvider>
         </RunnerHostProvider>
       </QueryClientProvider>

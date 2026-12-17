@@ -3,6 +3,9 @@ import {
   type MutationCacheNotifyEvent,
   QueryCache,
   QueryClient,
+  type Query,
+  type InvalidateOptions,
+  type InvalidateQueryFilters,
   type QueryKey,
 } from "@tanstack/react-query";
 import {
@@ -22,6 +25,12 @@ import { lastingHostRefusal } from "@/lib/host/lasting-host-refusal";
 import { installConditionPollEpisodeCoordinator } from "@/lib/query/condition-poll-episode-coordinator";
 import { hashAppQueryKey } from "@/lib/query/query-key-hash";
 import { worktreeQuerySuccessOrderFor } from "@/lib/worktree/worktree-query-success-order";
+import {
+  isModelCatalogQuery,
+  markModelCatalogInvalidationsTracked,
+  noteModelCatalogInvalidation,
+} from "@/lib/query/model-catalog-invalidation";
+import { hostQueryKeys } from "@/lib/query-keys/host-query-keys";
 
 const SAFE_QUERY_KEY_MARKERS = new Set([
   "auth",
@@ -46,6 +55,42 @@ class AppMutationCache extends MutationCache {
   }
 }
 
+class AppQueryClient extends QueryClient {
+  override invalidateQueries<Key extends QueryKey = QueryKey>(
+    filters: InvalidateQueryFilters<Key> | undefined,
+    options: InvalidateOptions | undefined,
+  ): Promise<void> {
+    const key = filters?.queryKey ?? [];
+    if (key.length > 0 && key[0] !== "host")
+      return super.invalidateQueries(filters, options);
+    if (
+      key.length > 2 &&
+      !hostQueryKeys.matchesMethodOnAnyHost(key, "agent.gui.listModels")
+    )
+      return super.invalidateQueries(filters, options);
+
+    // TanStack visits the same filter again for active refetches and emits
+    // no state change for an already-invalidated query. Count each call once,
+    // using its own matching passes so a caller's filter is evaluated as usual.
+    const noted = new Set<Query>();
+    const matches = filters?.predicate;
+    return super.invalidateQueries(
+      {
+        ...filters,
+        predicate: (query) => {
+          if (matches !== undefined && !matches(query)) return false;
+          if (isModelCatalogQuery(query) && !noted.has(query)) {
+            noted.add(query);
+            noteModelCatalogInvalidation(query);
+          }
+          return true;
+        },
+      },
+      options,
+    );
+  }
+}
+
 /**
  * Builds a `QueryClient` with the app's production configuration. Exported
  * (rather than only the singleton below) so integration tests can run against
@@ -55,7 +100,7 @@ class AppMutationCache extends MutationCache {
  * different behavior than production.
  */
 export function createAppQueryClient(): QueryClient {
-  const client = new QueryClient({
+  const client = new AppQueryClient({
     queryCache: new QueryCache({
       onError: (error, query) => {
         appLogger.warn("[query] request failed", {
@@ -120,6 +165,7 @@ export function createAppQueryClient(): QueryClient {
       },
     },
   });
+  markModelCatalogInvalidationsTracked(client);
   worktreeQuerySuccessOrderFor(client);
   installConditionPollEpisodeCoordinator(client);
   return client;

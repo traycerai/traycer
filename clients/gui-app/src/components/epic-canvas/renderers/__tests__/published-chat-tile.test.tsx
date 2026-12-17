@@ -108,12 +108,30 @@ import {
 } from "@/stores/epics/open-epic/test-support/open-store-for-test";
 import type { ChatProjection } from "@/stores/epics/open-epic/types";
 import type { ChatSandboxState } from "@/lib/sandboxes/chat-sandbox-state";
+import type { CloudChatSummary } from "@traycer/protocol/host/epic/cloud-chat";
+import type { CloudChatTranscriptState } from "@/lib/chats/cloud-chat-transcript-state";
 import type { SandboxSummary } from "@traycer/protocol/host/sandbox-control";
 import type { TaskHostRow } from "@traycer/protocol/host/task-host-summary";
 import { sandboxSummaryFixture } from "@/hooks/sandboxes/__tests__/sandbox-fixtures";
 import { silentLaneFactories } from "@/stores/epics/open-epic/test-support/lane-session-fixture";
 
 installPublishedChatTileHooks();
+
+async function publishedListingForNode(): Promise<CloudChatSummary> {
+  const state = await readyStateWithCreator(null);
+  if (state.kind !== "ready" || state.read.chat === null)
+    throw new Error("expected a published listing");
+  return {
+    ...state.read.chat,
+    identity: {
+      taskId: NODE.taskId,
+      chatId: NODE.chatId,
+      ownerUserId: NODE.ownerUserId,
+    },
+    ownerHostId: NODE.ownerHostId,
+    runSettingsSummary: "codex",
+  };
+}
 
 describe("PublishedChatTile - doc-replica fallback", () => {
   it.each([false, true])(
@@ -530,19 +548,7 @@ describe("PublishedChatTile - dead-tile host banner", () => {
   });
 
   it("passes the ref's independent owner and matching published listing to the banner", async () => {
-    const state = await readyStateWithCreator(null);
-    if (state.kind !== "ready" || state.read.chat === null)
-      throw new Error("expected a published listing");
-    const listing = {
-      ...state.read.chat,
-      identity: {
-        taskId: NODE.taskId,
-        chatId: NODE.chatId,
-        ownerUserId: NODE.ownerUserId,
-      },
-      ownerHostId: NODE.ownerHostId,
-      runSettingsSummary: "codex",
-    };
+    const listing = await publishedListingForNode();
     mockUseCloudChatTranscript.mockReturnValue({
       kind: "refused",
       read: { chat: listing, outcome: { kind: "unpublished" } },
@@ -1894,8 +1900,8 @@ describe("PublishedChatTile - the sandbox's own state", () => {
     });
   }
 
-  function mountCopy(): void {
-    mockUseCloudChatTranscript.mockReturnValue(refusedUnpublished());
+  function mountCopy(transcript: CloudChatTranscriptState): void {
+    mockUseCloudChatTranscript.mockReturnValue(transcript);
     mockUseChatReplicaRead.mockReturnValue(replicaOk());
     render(
       <PublishedChatTile
@@ -1908,7 +1914,7 @@ describe("PublishedChatTile - the sandbox's own state", () => {
     );
   }
 
-  it("says a destroyed sandbox in one footer line with its actions, and draws no banner", () => {
+  it("passes the matched listing to the destroyed sandbox's footer actions", async () => {
     sandboxSurface.state = {
       kind: "destroyed",
       ended: {
@@ -1923,7 +1929,13 @@ describe("PublishedChatTile - the sandbox's own state", () => {
       },
     };
     signInAsOwner();
-    mountCopy();
+    mountCopy({
+      kind: "refused",
+      read: {
+        chat: await publishedListingForNode(),
+        outcome: { kind: "unpublished" },
+      },
+    });
 
     expect(screen.queryByTestId("published-chat-dead-tile-chat-1")).toBeNull();
     const footer = screen.getByTestId("chat-tile-session-view");
@@ -1933,12 +1945,14 @@ describe("PublishedChatTile - the sandbox's own state", () => {
     // Its actions ride in the same line, for the chat's own owner host.
     const actions = within(footer).getByTestId("sandbox-end-actions");
     expect(actions.getAttribute("data-source-host")).toBe("owner-host-1");
+    expect(actions.getAttribute("data-source-owner")).toBe(NODE.ownerUserId);
+    expect(actions.getAttribute("data-source-harness")).toBe("codex");
   });
 
   it("passes a resting sandbox to the session view so the composer can send, with no offline banner and no lock sentence", () => {
     sandboxSurface.state = RESTING;
     signInAsOwner();
-    mountCopy();
+    mountCopy(refusedUnpublished());
 
     const call = chatTileSessionViewCalls.at(-1);
     expect(call?.restingSandbox).toEqual(RESTING);
@@ -1953,7 +1967,7 @@ describe("PublishedChatTile - the sandbox's own state", () => {
       lastSeenAt: null,
     };
     signInAsOwner();
-    mountCopy();
+    mountCopy(refusedUnpublished());
 
     expect(screen.queryByTestId("published-chat-dead-tile-chat-1")).toBeNull();
     expect(screen.getByText(/running, but Traycer can’t connect/)).toBeTruthy();

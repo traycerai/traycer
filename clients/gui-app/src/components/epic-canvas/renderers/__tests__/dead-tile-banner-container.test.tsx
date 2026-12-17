@@ -69,7 +69,10 @@ import {
 import type { CollaboratorEntry } from "@traycer/protocol/host/epic/unary-schemas";
 import { createHostQueryInvalidator } from "@/lib/host/query-invalidator";
 import { hostRpcSchedulingPolicy } from "@/lib/host-rpc-policy/host-method-policy-table";
-import { listedCloneComputer } from "./listed-clone-wire-test-support";
+import {
+  legacyChatSession,
+  listedCloneComputer,
+} from "./listed-clone-wire-test-support";
 import { useComposerRunSettingsStore } from "@/stores/composer/composer-run-settings-store";
 import {
   bindAccountPreferences,
@@ -1146,7 +1149,7 @@ describe("ChatDeadTileBannerContainer - ownership resolution", () => {
     expect(cloneTargetState.cloneAttempt).not.toHaveBeenCalled();
     const text = screen.getByTestId("banner-under-test").textContent;
     expect(text).toContain(
-      'Continue this bot on another computer while "owner-host-1" is offline.',
+      'Continue this agent on another computer while "owner-host-1" is offline.',
     );
     expect(text).not.toContain("belongs to another collaborator");
   });
@@ -1544,16 +1547,47 @@ describe("ChatDeadTileBannerContainer - the clone's run settings", () => {
     listedWire = target;
     cloneTargetState.realClone = true;
     const epicId = `epic-banner-container-${++epicSeq}`;
-    const projected = Promise.withResolvers<OpenEpicStoreHandle["store"]>();
+    const legacy = legacyChatSession({
+      epicId,
+      chatId: CHAT_ID,
+      hostId: SOURCE_HOST_ID,
+      owner: VIEWER_USER_ID,
+      title: "Personal legacy title",
+      settings: DOC_SETTINGS,
+    });
+    onTestFinished(() => legacy.dispose());
+    const store = legacy.store;
+    await waitFor(() =>
+      expect(store.getState().chats.byId[CHAT_ID]?.settings).toEqual(
+        DOC_SETTINGS,
+      ),
+    );
+    act(() => {
+      store.getState().applyChatRecords(
+        [
+          {
+            ...chatListRow(CHAT_ID, "Personal legacy title", 0),
+            ownerUserId: VIEWER_USER_ID,
+            originHostId: SOURCE_HOST_ID,
+            origin: "own",
+            docResident: true,
+            chatKind: "bot",
+          },
+        ],
+        null,
+      );
+    });
+    await waitFor(() =>
+      expect(store.getState().chats.byId[CHAT_ID]?.chatKind).toBe("bot"),
+    );
     renderContainer({
       epicId,
       ownerUserId: VIEWER_USER_ID,
       providedOwnerUserId: COLLABORATOR_USER_ID,
       showsPublishedCopy: false,
       reason: "chat-not-visible",
-      probe: <ProjectedChatProbe onProjected={projected.resolve} />,
+      session: legacy,
     });
-    const store = await projected.promise;
     const previous = boundAccountPreferences();
     bindAccountPreferences({ accountId: VIEWER_USER_ID, legacyEmail: null });
     onTestFinished(() => bindAccountPreferences(previous));
@@ -1599,6 +1633,10 @@ describe("ChatDeadTileBannerContainer - the clone's run settings", () => {
     await target.retried;
     expect(target.requests).toHaveLength(2);
     expect(target.requests[0].settings).toBeNull();
+    expect(target.requests[0].forkSource).toMatchObject({
+      sourceOwnerUserId: COLLABORATOR_USER_ID,
+    });
+    expect(target.requests[1].title).toBe("");
     expect(target.requests[1].settings).toMatchObject({
       harnessId: "traycer",
       model: "target-model",
@@ -1659,6 +1697,9 @@ describe("ChatDeadTileBannerContainer - the clone's run settings", () => {
 
   it("retries on the frozen document tuple's harness and model, with the least permissive mode, though the fork attempt named none", async () => {
     mountCloneTarget();
+    const target = listedCloneComputer(WINDOW_COMPUTER.hostId, VIEWER_USER_ID);
+    listedWire = target;
+    cloneTargetState.realClone = true;
     const epicId = `epic-banner-container-${++epicSeq}`;
     const document = new Y.Doc();
     const chats = new Y.Map<unknown>();
@@ -1669,6 +1710,7 @@ describe("ChatDeadTileBannerContainer - the clone's run settings", () => {
     chat.set("createdAt", 0);
     chat.set("updatedAt", 0);
     chat.set("userId", VIEWER_USER_ID);
+    chat.set("hostId", SOURCE_HOST_ID);
     chat.set("messages", new Y.Array<unknown>());
     // A pre-pivot entry: the host persisted its settings as a nested map.
     chat.set("settings", new Y.Map(Object.entries(DOC_SETTINGS)));
@@ -1689,9 +1731,12 @@ describe("ChatDeadTileBannerContainer - the clone's run settings", () => {
       session: accountSwitchSession,
     });
 
-    const requests = await pressCloneAndReplay();
+    await userEvent
+      .setup()
+      .click(await screen.findByRole("button", { name: "Clone" }));
+    await target.retried;
 
-    expect(requests.map((request) => request.settings)).toEqual([
+    expect(target.requests.map((request) => request.settings)).toEqual([
       null,
       { ...DOC_SETTINGS, permissionMode: "supervised" },
     ]);

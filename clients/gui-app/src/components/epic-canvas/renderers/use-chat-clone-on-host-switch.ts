@@ -45,7 +45,7 @@ import {
   useHostReachability,
 } from "@/hooks/agent/use-host-reachability";
 import { UNKNOWN_HOST_PLACEHOLDER } from "@/lib/host/constants";
-import { useChatTitleKind } from "@/lib/bots-in-tasks/use-chat-title-kind";
+import type { ChatTitleKind } from "@/lib/bots-in-tasks/chat-title-kind";
 import { chatNoun } from "@/lib/display-title";
 import type { CloudChatSummary } from "@traycer/protocol/host/epic/cloud-chat";
 import { useCloneSourceListing } from "@/hooks/chats/use-clone-source-listing";
@@ -76,6 +76,7 @@ export interface UseChatCloneOnHostSwitchArgs {
    *  fork-seed gap-fill, which reads the title off the copy the history
    *  came from. */
   readonly sourceTitle: string;
+  readonly sourceChatKind?: ChatTitleKind;
   /** The owner this banner was showing, or `null` when it does not know. */
   readonly sourceOwnerUserId: string | null;
   /** The saved or opened owner, independent of the row being considered. */
@@ -101,7 +102,7 @@ export function useChatCloneOnHostSwitch(
   args: UseChatCloneOnHostSwitchArgs,
 ): ChatCloneOnHostSwitch {
   const binding = useHostBinding();
-  const noun = chatNoun(useChatTitleKind(args.chatId));
+  const noun = chatNoun(args.sourceChatKind ?? "chat");
   // `cloneChatOnHostSwitch` can create twice - the fork attempt, then, after
   // reading settings, the settings-only retry - and the app-wide selection can
   // move inside that window. The host a running clone was pressed for is held

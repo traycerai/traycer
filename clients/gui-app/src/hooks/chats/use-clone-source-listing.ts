@@ -2,15 +2,55 @@ import { useCallback, useSyncExternalStore } from "react";
 import type { CloudChatSummary } from "@traycer/protocol/host/epic/cloud-chat";
 import { useMaybeOpenEpicHandle } from "@/providers/use-open-epic-handle";
 import { chatRecordKey } from "@/stores/epics/open-epic/chat-record-head";
+import { useMaybeEpicStore } from "@/hooks/use-epic-store";
+import type { ChatProjection } from "@/stores/epics/open-epic/types";
 
-/** Read only a listing already admitted for this task and source identity. */
-export function useCloneSourceListing(input: {
+interface CloneSourceIdentity {
   readonly epicId: string;
   readonly chatId: string;
   readonly sourceHostId: string;
   readonly sourceOwnerUserId: string | null;
-  readonly published: CloudChatSummary | null;
-}): string | null {
+}
+
+/** The displayed projection can be a namesake of the opened source. */
+export function useCloneSourceProjection(
+  source: CloneSourceIdentity,
+): ChatProjection | null {
+  const handle = useMaybeOpenEpicHandle();
+  return useMaybeEpicStore((state) => {
+    if (handle?.epicId !== source.epicId || !source.sourceOwnerUserId)
+      return null;
+    const byId = state.chats.byId;
+    const record = Object.hasOwn(byId, source.chatId)
+      ? byId[source.chatId]
+      : null;
+    return record?.id === source.chatId &&
+      record.hostId === source.sourceHostId &&
+      record.userId === source.sourceOwnerUserId
+      ? record
+      : null;
+  }, null);
+}
+
+export function verifiedPublishedCloneSource(
+  source: CloneSourceIdentity,
+  published: CloudChatSummary | null,
+): CloudChatSummary | null {
+  return source.sourceOwnerUserId &&
+    published?.identity.taskId === source.epicId &&
+    published.identity.chatId === source.chatId &&
+    published.ownerHostId === source.sourceHostId &&
+    published.identity.ownerUserId === source.sourceOwnerUserId
+    ? published
+    : null;
+}
+
+/** Read only a listing already admitted for this task and source identity. */
+export function useCloneSourceListing(
+  input: CloneSourceIdentity & {
+    readonly published: CloudChatSummary | null;
+  },
+): string | null {
   const { epicId, chatId, sourceHostId, sourceOwnerUserId, published } = input;
   const handle = useMaybeOpenEpicHandle();
   const store = handle?.epicId === epicId ? handle.store : null;
@@ -31,11 +71,7 @@ export function useCloneSourceListing(input: {
   }, [store, key, sourceHostId]);
   const listed = useSyncExternalStore(subscribe, getSnapshot, getSnapshot);
   if (listed !== null) return listed;
-  return sourceOwnerUserId &&
-    published?.identity.taskId === epicId &&
-    published.identity.chatId === chatId &&
-    published.ownerHostId === sourceHostId &&
-    published.identity.ownerUserId === sourceOwnerUserId
-    ? published.runSettingsSummary
-    : null;
+  return (
+    verifiedPublishedCloneSource(input, published)?.runSettingsSummary ?? null
+  );
 }

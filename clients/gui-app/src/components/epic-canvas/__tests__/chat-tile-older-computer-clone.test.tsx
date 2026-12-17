@@ -27,7 +27,10 @@ import { BASE_COMPUTER_METHODS } from "@/lib/bots-in-tasks/test-support/negotiat
 import type { ChatMigrationResult } from "@/stores/epics/open-epic/runtime/chat-migration-slice";
 import { sessionRunSettings } from "./../renderers/clone-retry-settings";
 import type { UseChatCloneOnHostSwitchArgs } from "./../renderers/use-chat-clone-on-host-switch";
-import { listedCloneComputer } from "../renderers/__tests__/listed-clone-wire-test-support";
+import {
+  legacyChatSession,
+  listedCloneComputer,
+} from "../renderers/__tests__/listed-clone-wire-test-support";
 import { liveCloneFixture } from "./chat-tile-queue-edit-captures";
 import { useComposerRunSettingsStore } from "@/stores/composer/composer-run-settings-store";
 import { __getChatSessionRegistryForTests } from "@/lib/registries/chat-session-registry";
@@ -44,6 +47,7 @@ import {
   hostState,
   renderChatTile,
   renderChatTileForOwner,
+  renderChatTileWithSession,
   resetQueueEditTileTest,
 } from "./chat-tile-queue-edit-harness";
 
@@ -251,37 +255,82 @@ describe("a chat that states no kind, on a computer this app reached that runs a
       directory: target.directory,
     };
     cloneOffer.real = true;
-    await openChat({ ...OLDER_BY_HANDSHAKE, tileOwner: "team-owner" });
+    const legacy = legacyChatSession({
+      epicId: EPIC_ID,
+      chatId: CHAT_ARTIFACT.id,
+      hostId: CHAT_ARTIFACT.hostId,
+      owner: OWNER,
+      title: "Personal legacy title",
+      settings: QUEUED_SETTINGS,
+    });
+    onTestFinished(() => legacy.dispose());
+    handleHostIds.set(legacy, CHAT_ARTIFACT.hostId);
+    forgetChatCreatedHere(CHAT_ARTIFACT.id);
+    recordNegotiatedHostMethods(CHAT_ARTIFACT.hostId, BASE_COMPUTER_METHODS);
+    legacy.store.setState({
+      chatMigration: {
+        generation: null,
+        seq: null,
+        result: null,
+        lastFinished: null,
+      },
+    });
+    renderChatTileWithSession("team-owner", legacy);
+    await waitFor(() =>
+      expect(
+        legacy.store.getState().chats.byId[CHAT_ARTIFACT.id]?.settings,
+      ).toEqual(QUEUED_SETTINGS),
+    );
+    act(() => {
+      legacy.store.getState().applyChatRecords(
+        [
+          {
+            ...record("bot", CHAT_ARTIFACT.hostId),
+            title: "Personal legacy title",
+            revision: 0,
+            docResident: true,
+            origin: "own",
+          },
+        ],
+        null,
+      );
+    });
+    await waitFor(() =>
+      expect(
+        legacy.store.getState().chats.byId[CHAT_ARTIFACT.id]?.chatKind,
+      ).toBe("bot"),
+    );
+    expect(legacy.store.getState().chats.byId[CHAT_ARTIFACT.id].title).toBe(
+      "Personal legacy title",
+    );
     __getChatSessionRegistryForTests().disposeAll();
     const previous = boundAccountPreferences();
     bindAccountPreferences({ accountId: OWNER, legacyEmail: null });
     onTestFinished(() => bindAccountPreferences(previous));
     act(() => {
-      liveHandle()
-        .store.getState()
-        .applyChatRecordRefs(
-          [
-            {
-              chatId: CHAT_ARTIFACT.id,
-              ownerUserId: OWNER,
-              originHostId: CHAT_ARTIFACT.hostId,
-              title: "Personal",
-              pendingMove: false,
-              runSettingsSummary: "codex",
-            },
-            {
-              chatId: CHAT_ARTIFACT.id,
-              ownerUserId: "team-owner",
-              originHostId: CHAT_ARTIFACT.hostId,
-              title: "Team",
-              pendingMove: false,
-              runSettingsSummary: "traycer",
-            },
-          ],
-          null,
-          false,
-          OWNER,
-        );
+      legacy.store.getState().applyChatRecordRefs(
+        [
+          {
+            chatId: CHAT_ARTIFACT.id,
+            ownerUserId: OWNER,
+            originHostId: CHAT_ARTIFACT.hostId,
+            title: "Personal",
+            pendingMove: false,
+            runSettingsSummary: "codex",
+          },
+          {
+            chatId: CHAT_ARTIFACT.id,
+            ownerUserId: "team-owner",
+            originHostId: CHAT_ARTIFACT.hostId,
+            title: "Team",
+            pendingMove: false,
+            runSettingsSummary: "traycer",
+          },
+        ],
+        null,
+        false,
+        OWNER,
+      );
       useComposerRunSettingsStore.getState().setGlobalRunSettings(
         "destination-host",
         {
@@ -301,6 +350,10 @@ describe("a chat that states no kind, on a computer this app reached that runs a
     await target.retried;
     expect(target.requests).toHaveLength(2);
     expect(target.requests[0].settings).toBeNull();
+    expect(target.requests[0].forkSource).toMatchObject({
+      sourceOwnerUserId: "team-owner",
+    });
+    expect(target.requests[1].title).toBe("");
     expect(target.requests[1].settings).toMatchObject({
       harnessId: "traycer",
       model: "target-model",

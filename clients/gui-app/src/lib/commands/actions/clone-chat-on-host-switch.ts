@@ -299,12 +299,13 @@ export function cloneChatOnHostSwitch(
   const retryWithoutHistory = (reason: "no-checkpoint" | "host-too-old") => {
     // Asked of the target now, beside whatever is still being asked of the
     // source, so the retry waits on one budget in all.
+    const targetClient = dialableClientOrNull(
+      args.directory,
+      args.globalClient,
+      args.targetHostId,
+    );
     const targetReads = startCloneTargetReads({
-      client: dialableClientOrNull(
-        args.directory,
-        args.globalClient,
-        args.targetHostId,
-      ),
+      client: targetClient,
       hostId: args.targetHostId,
       readCloneHostSettings: args.readCloneHostSettings,
       cancel: abort.signal,
@@ -326,6 +327,7 @@ export function cloneChatOnHostSwitch(
                 queryClient: listedFallback.queryClient,
                 viewer: listedFallback.viewer,
                 targetHostId: args.targetHostId,
+                targetClient,
                 targetReads,
               });
         if (cancelled) return;

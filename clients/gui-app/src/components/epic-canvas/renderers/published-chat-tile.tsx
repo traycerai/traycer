@@ -395,6 +395,7 @@ function PublishedSandboxStateLine(props: {
   readonly epicId: string;
   readonly tabId: string;
   readonly owner: PublishedChatOwner;
+  readonly sourceListing: CloudChatSummary | null;
   readonly children: ReactNode;
 }): ReactNode {
   const state = props.owner.sandboxState;
@@ -408,6 +409,7 @@ function PublishedSandboxStateLine(props: {
         chatId={props.node.chatId}
         sourceHostId={props.node.ownerHostId}
         sourceOwnerUserId={props.node.ownerUserId}
+        publishedSourceListing={props.sourceListing}
         ended={state.ended}
       />
     ) : null,
@@ -803,6 +805,7 @@ function PublishedChatCopyTile(props: CopyReaderProps): ReactNode {
           epicId={props.epicId}
           tabId={props.viewTabId}
           owner={owner}
+          sourceListing={matchingCloudChat}
         >
           <PublishedFeedbackDraftContext value={publishedFeedbackDraft(owner)}>
             <ChatTileSessionView
@@ -879,6 +882,7 @@ function PublishedChatCopyTile(props: CopyReaderProps): ReactNode {
           epicId={props.epicId}
           tabId={props.viewTabId}
           owner={owner}
+          sourceListing={matchingCloudChat}
         >
           <PublishedFeedbackDraftContext value={publishedFeedbackDraft(owner)}>
             <ChatTileSessionView

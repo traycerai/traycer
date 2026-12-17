@@ -236,6 +236,7 @@ export async function resolveListedCloneSettings(input: {
   readonly queryClient: QueryClient;
   readonly viewer: ModelCatalogViewer;
   readonly targetHostId: string;
+  readonly targetClient: HostClient<HostRpcRegistry> | null;
   readonly targetReads: CloneTargetReads;
 }): Promise<ChatRunSettings | null> {
   const harnessId = knownHarnessId(input.harnessSummary);
@@ -269,6 +270,7 @@ export async function resolveListedCloneSettings(input: {
   const model = readListedCloneModel({
     queryClient,
     targetHostId,
+    targetClient: input.targetClient,
     harnessId,
     account,
     viewer,
@@ -329,17 +331,19 @@ async function eligibleListedAccount(input: {
 function readListedCloneModel(input: {
   readonly queryClient: QueryClient;
   readonly targetHostId: string;
+  readonly targetClient: HostClient<HostRpcRegistry> | null;
   readonly harnessId: GuiHarnessId;
   readonly account: CloneTargetAccount;
   readonly viewer: ModelCatalogViewer;
 }): string | null {
   const { queryClient, targetHostId, harnessId, account, viewer } = input;
-  const { profileId, profileBinding } = account;
+  const { profileId } = account;
   // A new chat uses the target's default OpenCode line and has no working
   // directory. Only this account's catalog can supply its default model.
   const cachedModels = readVerifiedModelCatalog({
     queryClient,
     hostId: targetHostId,
+    client: input.targetClient,
     viewer,
     queryKey: hostQueryKeys.method<HostRpcRegistry, "agent.gui.listModels">(
       targetHostId,
@@ -361,6 +365,20 @@ function readListedCloneModel(input: {
       null
     );
   }
+  return readQualifiedRememberedCloneModel(input);
+}
+
+function readQualifiedRememberedCloneModel(input: {
+  readonly targetHostId: string;
+  readonly harnessId: GuiHarnessId;
+  readonly account: CloneTargetAccount;
+  readonly viewer: ModelCatalogViewer;
+}): string | null {
+  const { targetHostId, harnessId, account, viewer } = input;
+  const { profileId, profileBinding } = account;
+  // Persisted Terminal selections do not identify the provider login.
+  if (profileId === null && managedProviderForHarness(harnessId) !== null)
+    return null;
   if (!viewerOwnsClonePreferences(viewer)) return null;
   const memory = useComposerRunSettingsStore.getState();
   if (!globalLastRunSettingsAreHostOwned(memory, targetHostId)) return null;
