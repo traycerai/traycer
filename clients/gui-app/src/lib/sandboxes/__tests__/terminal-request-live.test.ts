@@ -1068,3 +1068,233 @@ describe("concurrent double-click rejoins, live-hold leases, and pre-entry Cance
     },
   );
 });
+
+describe("replacement press while superseded run is in flight and cross-draft Send takeover", () => {
+  it("runs a replacement press after pick while the superseded run's Create is still in flight, and keeps its live hold when the old run finishes", async () => {
+    signIn();
+    const tools = installLocks();
+    const tab = tabSurfaceKey("new-terminal", "tab-pick-while-live-creating");
+    const answer1 = Promise.withResolvers<SandboxCreateFetchResult>();
+    const first = harness(
+      { createSandbox: () => answer1.promise },
+      true,
+      1_000_000,
+    );
+    const answer2 = Promise.withResolvers<SandboxCreateFetchResult>();
+    const second = harness(
+      { createSandbox: () => answer2.promise },
+      true,
+      1_000_000,
+    );
+    useStagedSandboxStore
+      .getState()
+      .stage(tab, { ...PERSONAL_NEW, name: "first-target" });
+    const run1 = press(tab, "task-replace", first.deps, THIS_WINDOW);
+    let run2: Promise<void> = Promise.resolve();
+    onTestFinished(async () => {
+      answer1.resolve(LOST);
+      answer2.resolve(LOST);
+      await Promise.allSettled([run1, run2]);
+      useStagedSandboxStore.getState().clear(tab);
+    });
+    await vi.waitFor(() => expect(first.auth.requests).toHaveLength(1));
+    const k1 = first.auth.requests[0].clientRequestId;
+    if (!k1) throw new Error("expected first create key");
+
+    // Pick a replacement target while Run 1's Create is still in flight.
+    await useStagedSandboxStore
+      .getState()
+      .pick(tab, { ...PERSONAL_NEW, name: "second-target" }, null);
+    await vi.waitFor(() =>
+      expect(readTerminalRequest("user-a", tab)).toBeNull(),
+    );
+    await vi.waitFor(() => expect(tools.locks.heldNames()).toEqual([]));
+
+    // Press Open terminal on Target 2: must not wedge behind Run 1 in `running`.
+    run2 = press(tab, "task-replace", second.deps, THIS_WINDOW);
+    await vi.waitFor(() => expect(second.auth.requests).toHaveLength(1), {
+      timeout: 1_000,
+    });
+    const k2 = second.auth.requests[0].clientRequestId;
+    expect(k2).toBeTruthy();
+    expect(k2).not.toBe(k1);
+    expect(readTerminalRequest("user-a", tab)?.clientRequestId).toBe(k2);
+
+    // Run 1 finishes afterward: must not clear Run 2 from `running` or drop its live lock.
+    answer1.resolve(LOST);
+    await run1;
+    expect(stagedRunActive(tab)).toBe(true);
+    expect(
+      tools.locks
+        .heldNames()
+        .some(
+          (name) =>
+            name.startsWith("traycer:terminal-live:") &&
+            name.includes("tab-pick-while-live-creating"),
+        ),
+    ).toBe(true);
+
+    const b = await openWindow();
+    const picker = renderHook(() => b.returned.useTaskTerminalRequest(tab));
+    onTestFinished(() => {
+      picker.unmount();
+    });
+    const pickMark = tools.mark();
+    await b.staged.useStagedSandboxStore
+      .getState()
+      .pick(tab, { ...PERSONAL_NEW, name: "other-window-pick" }, null);
+    await tools.settled(pickMark);
+    expect(readTerminalRequest("user-a", tab)?.clientRequestId).toBe(k2);
+  });
+
+  it.each(["handoff", "fail"] as const)(
+    "keeps Draft 1's anchor when Draft 2 takes Send during acquireRunEntry, dispatches K1, and retires Draft 1 on %s",
+    async (outcome) => {
+      signIn();
+      const tools = installLocks();
+      const draft1 = `draft-send-lock-1-${outcome}`;
+      const draft2 = `draft-send-lock-2-${outcome}`;
+      const surface = composerSurfaceKey(`send-lock-${outcome}`);
+      const drafts = useLandingDraftStore.getState();
+      drafts.createDraftWithId(draft1, null);
+      drafts.createDraftWithId(draft2, null);
+      const releaseOwner = holdHandoffOwner(
+        surface,
+        draft2,
+        ownerGoneOnUnmount,
+      );
+      const answer = Promise.withResolvers<SandboxCreateFetchResult>();
+      const { auth, deps } = harness(
+        { createSandbox: () => answer.promise },
+        true,
+        1_000_000,
+      );
+      const runs: Promise<void>[] = [];
+      onTestFinished(async () => {
+        answer.resolve(LOST);
+        await Promise.allSettled(runs);
+        releaseOwner();
+        useLandingDraftStore.setState({
+          drafts: drafts.drafts,
+          activeDraftId: drafts.activeDraftId,
+        });
+        useStagedSandboxStore.getState().clear(surface);
+      });
+
+      useLandingDraftStore.setState({ activeDraftId: draft1 });
+      useStagedSandboxStore.getState().stage(surface, PERSONAL_NEW);
+      const writeTrap = tools.pauseNext(
+        (name) => !name.startsWith("traycer:terminal-live:"),
+      );
+
+      const ask = openLandingStagedTerminal(
+        surface,
+        WINDOW_SURFACE_KEY,
+        (key, fresh, request) => {
+          runs.push(
+            runStagedSandbox(key, fresh, request, {
+              ...deps,
+              userId: "user-a",
+            }),
+          );
+        },
+      );
+      expect(ask.kind).toBe("taken");
+      await writeTrap.requested;
+
+      // Draft 2 takes Send via `report({ ownerId: draft2, sendTaken: true })` while Run 1 awaits lock.
+      useStagedSandboxStore
+        .getState()
+        .report(surface, { ownerId: draft2, sendTaken: true });
+      writeTrap.release();
+
+      await vi.waitFor(() => expect(auth.requests).toHaveLength(1), {
+        timeout: 1_000,
+      });
+      const k1 = auth.requests[0].clientRequestId;
+      expect(readTerminalRequest("user-a", draft1)?.clientRequestId).toBe(k1);
+
+      answer.resolve(
+        outcome === "handoff" ? created : refusal(502, "provider_failed"),
+      );
+      await Promise.all(runs);
+      await vi.waitFor(
+        () => expect(readTerminalRequest("user-a", draft1)).toBeNull(),
+        { timeout: 1_000 },
+      );
+      expect(readTerminalRequest("user-a", draft2)).toBeNull();
+      await vi.waitFor(() => expect(tools.locks.heldNames()).toEqual([]));
+    },
+  );
+
+  it.each(["handoff", "fail"] as const)(
+    "retires Draft 1's restored saved request when Draft 2 takes Send from staged phase and finishes with %s",
+    async (outcome) => {
+      signIn();
+      const tools = installLocks();
+      const draft1 = `draft-restored-send-1-${outcome}`;
+      const draft2 = `draft-restored-send-2-${outcome}`;
+      const surface = composerSurfaceKey(`restored-send-${outcome}`);
+      const drafts = useLandingDraftStore.getState();
+      drafts.createDraftWithId(draft1, null);
+      drafts.createDraftWithId(draft2, null);
+      const releaseOwner = holdHandoffOwner(
+        surface,
+        draft2,
+        ownerGoneOnUnmount,
+      );
+      onTestFinished(() => {
+        releaseOwner();
+        useLandingDraftStore.setState({
+          drafts: drafts.drafts,
+          activeDraftId: drafts.activeDraftId,
+        });
+        useStagedSandboxStore.getState().clear(surface);
+      });
+
+      const saved = {
+        target: { ...PERSONAL_NEW, name: `restored-d1-${outcome}` },
+        clientRequestId: `key-restored-d1-${outcome}`,
+        userId: "user-a",
+      };
+      expect(await swapTerminalRequest("user-a", draft1, null, saved)).toBe(
+        true,
+      );
+      useStagedSandboxStore.getState().stage(surface, saved.target);
+      useStagedSandboxStore.getState().report(surface, {
+        ownerId: draft1,
+        clientRequestId: saved.clientRequestId,
+        keptCreateRequestId: saved.clientRequestId,
+      });
+
+      // Draft 2 takes the staged request for Send and runs it.
+      const { auth, deps } = harness(
+        {
+          createSandbox: () =>
+            outcome === "handoff" ? created : refusal(502, "provider_failed"),
+        },
+        true,
+        1_000_000,
+      );
+      useStagedSandboxStore
+        .getState()
+        .report(surface, { ownerId: draft2, sendTaken: true });
+      await runStagedSandbox(
+        surface,
+        false,
+        { taskId: null, resume: false },
+        { ...deps, userId: "user-a" },
+      );
+
+      expect(auth.requests.map((request) => request.clientRequestId)).toEqual([
+        saved.clientRequestId,
+      ]);
+      await vi.waitFor(
+        () => expect(readTerminalRequest("user-a", draft1)).toBeNull(),
+        { timeout: 1_000 },
+      );
+      expect(readTerminalRequest("user-a", draft2)).toBeNull();
+      await vi.waitFor(() => expect(tools.locks.heldNames()).toEqual([]));
+    },
+  );
+});

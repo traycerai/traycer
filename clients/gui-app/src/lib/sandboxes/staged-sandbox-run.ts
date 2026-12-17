@@ -92,11 +92,13 @@ import {
 } from "@/stores/home/landing-draft-owner-watch";
 import {
   admitTerminalPress,
+  forgetTerminalRequestAnchor,
   handoffOwnerLive,
   holdHandoffOwner,
   onHandoffOwnerGone,
   markStagedSandboxInUse,
   preparingDraft,
+  rememberTerminalRequestAnchor,
   retireTerminalRequest,
   saveTerminalRequest,
   stagedCreateNeedsFreshKey,
@@ -405,7 +407,7 @@ function isRunCurrent(input: {
     if (
       pendingHolds.get(surfaceKey) !== runToken ||
       stagedSurfaceVersion(surfaceKey) !== version ||
-      running.has(surfaceKey) ||
+      running.get(surfaceKey) === clientRequestId ||
       !stillCurrent(surfaceKey, clientRequestId) ||
       signedInUserId() !== userId
     )
@@ -427,6 +429,11 @@ async function acquireRunEntry(input: {
   readonly version: number;
 }): Promise<boolean> {
   const { terminal, picked, clientRequestId, runToken, version } = input;
+  rememberTerminalRequestAnchor(
+    terminal.surfaceKey,
+    clientRequestId,
+    terminal.anchor,
+  );
   const current = isRunCurrent({
     terminal,
     clientRequestId,
@@ -439,9 +446,18 @@ async function acquireRunEntry(input: {
     clientRequestId,
     current,
   );
-  if (releaseLive === null) return false;
-  if (!current()) {
-    void releaseLive();
+  if (releaseLive === null || !current()) {
+    if (releaseLive !== null) void releaseLive();
+    if (
+      terminal.userId === null ||
+      readTerminalRequest(terminal.userId, terminal.anchor)?.clientRequestId !==
+        clientRequestId
+    )
+      forgetTerminalRequestAnchor(
+        terminal.surfaceKey,
+        clientRequestId,
+        terminal.anchor,
+      );
     return false;
   }
   return true;

@@ -641,6 +641,100 @@ export function isTerminalRequestRetiring(
   );
 }
 
+interface RememberedTerminalRequestAnchor {
+  readonly clientRequestId: string;
+  readonly anchor: string;
+}
+
+/**
+ * The saved-request anchor a stage's key belongs to, kept in memory so a
+ * cross-draft Send takeover (`report({ ownerId: draft2, sendTaken: true })`)
+ * or handover (`pending-send:*`) still verifies and retires the original
+ * draft's saved request.
+ */
+const terminalRequestAnchors = new Map<
+  string,
+  RememberedTerminalRequestAnchor
+>();
+
+/** Binds `surfaceKey`'s `clientRequestId` to its saved-request `anchor`. */
+export function rememberTerminalRequestAnchor(
+  surfaceKey: string,
+  clientRequestId: string,
+  anchor: string,
+): void {
+  terminalRequestAnchors.set(surfaceKey, { clientRequestId, anchor });
+}
+
+/** Forgets `surfaceKey`'s remembered anchor if it still matches `clientRequestId` and `anchor`. */
+export function forgetTerminalRequestAnchor(
+  surfaceKey: string,
+  clientRequestId: string | null,
+  anchor: string | null,
+): void {
+  const current = terminalRequestAnchors.get(surfaceKey);
+  if (current === undefined) return;
+  if (
+    (clientRequestId === null || current.clientRequestId === clientRequestId) &&
+    (anchor === null || current.anchor === anchor)
+  )
+    terminalRequestAnchors.delete(surfaceKey);
+}
+
+function activeOwnerSavedAnchor(
+  stage: StagedSandbox,
+): RememberedTerminalRequestAnchor | undefined {
+  if (stage.ownerId === null || stage.clientRequestId === null)
+    return undefined;
+  const userId = signedInUserId();
+  if (
+    userId !== null &&
+    readTerminalRequest(userId, stage.ownerId)?.clientRequestId ===
+      stage.clientRequestId &&
+    !isTerminalRequestRetiring(userId, stage.ownerId, stage.clientRequestId)
+  )
+    return {
+      clientRequestId: stage.clientRequestId,
+      anchor: stage.ownerId,
+    };
+  return undefined;
+}
+
+function rememberOwnerAnchorBeforeChange(
+  surfaceKey: string,
+  stage: StagedSandbox,
+  nextOwnerId: string | null | undefined,
+): void {
+  if (
+    nextOwnerId === undefined ||
+    stage.ownerId === null ||
+    nextOwnerId === stage.ownerId ||
+    stage.clientRequestId === null
+  )
+    return;
+  if (
+    terminalRequestAnchors.get(surfaceKey)?.clientRequestId ===
+    stage.clientRequestId
+  )
+    return;
+  const saved = activeOwnerSavedAnchor(stage);
+  if (saved !== undefined) terminalRequestAnchors.set(surfaceKey, saved);
+}
+
+function anchorForHandover(
+  fromSurfaceKey: string,
+  stage: StagedSandbox,
+): RememberedTerminalRequestAnchor | undefined {
+  if (stage.clientRequestId === null) return undefined;
+  const remembered = terminalRequestAnchors.get(fromSurfaceKey);
+  if (
+    remembered !== undefined &&
+    remembered.clientRequestId === stage.clientRequestId
+  )
+    return remembered;
+  return activeOwnerSavedAnchor(stage);
+}
+
 let surfaceVersionSeq = 0;
 let clearAllSurfaceVersion = 0;
 const surfaceVersions = new Map<string, number>();
@@ -668,6 +762,7 @@ export const useStagedSandboxStore = create<StagedSandboxStoreState>()(
         set((state) => {
           forgetStageLineage(state.bySurface[surfaceKey]);
           installedTerminalRequests.delete(surfaceKey);
+          terminalRequestAnchors.delete(surfaceKey);
           bumpSurfaceVersion(surfaceKey);
           return {
             bySurface: { ...state.bySurface, [surfaceKey]: freshStage(target) },
@@ -678,6 +773,7 @@ export const useStagedSandboxStore = create<StagedSandboxStoreState>()(
           if (state.bySurface[surfaceKey] === undefined) return state;
           forgetStageLineage(state.bySurface[surfaceKey]);
           installedTerminalRequests.delete(surfaceKey);
+          terminalRequestAnchors.delete(surfaceKey);
           bumpSurfaceVersion(surfaceKey);
           const next = { ...state.bySurface };
           delete next[surfaceKey];
@@ -763,6 +859,11 @@ export const useStagedSandboxStore = create<StagedSandboxStoreState>()(
         if (!stagedCreateKeySaved(surfaceKey, clientRequestId)) return null;
         if (creates !== undefined && clientRequestId !== stage.clientRequestId)
           delete creates.request;
+        if (
+          terminalRequestAnchors.get(surfaceKey)?.clientRequestId !==
+          clientRequestId
+        )
+          terminalRequestAnchors.delete(surfaceKey);
         return clientRequestId;
       },
       rejoin: (surfaceKey) =>
@@ -774,13 +875,16 @@ export const useStagedSandboxStore = create<StagedSandboxStoreState>()(
         })),
       report: (surfaceKey, patch) =>
         set((state) => ({
-          bySurface: withStage(state.bySurface, surfaceKey, (stage) => ({
-            ...stage,
-            ...(patch.ownerId !== undefined && patch.ownerId !== stage.ownerId
-              ? { chatLaunch: null }
-              : {}),
-            ...patch,
-          })),
+          bySurface: withStage(state.bySurface, surfaceKey, (stage) => {
+            rememberOwnerAnchorBeforeChange(surfaceKey, stage, patch.ownerId);
+            return {
+              ...stage,
+              ...(patch.ownerId !== undefined && patch.ownerId !== stage.ownerId
+                ? { chatLaunch: null }
+                : {}),
+              ...patch,
+            };
+          }),
         })),
       cancel: (surfaceKey) => {
         bumpSurfaceVersion(surfaceKey);
@@ -837,6 +941,7 @@ export const useStagedSandboxStore = create<StagedSandboxStoreState>()(
           for (const stage of Object.values(state.bySurface))
             forgetStageLineage(stage);
           installedTerminalRequests.clear();
+          terminalRequestAnchors.clear();
           surfaceVersionSeq += 1;
           clearAllSurfaceVersion = surfaceVersionSeq;
           surfaceVersions.clear();
@@ -1052,7 +1157,13 @@ export function handOverStagedSandbox(input: {
     adopted: StagedSandbox | null;
     adoptedMap: StagedSandboxStoreState["bySurface"] | null;
     lineage: StagedSandboxLineage | undefined;
-  } = { adopted: null, adoptedMap: null, lineage: undefined };
+    anchor: RememberedTerminalRequestAnchor | undefined;
+  } = {
+    adopted: null,
+    adoptedMap: null,
+    lineage: undefined,
+    anchor: undefined,
+  };
   const isCurrent = (): boolean =>
     handover.adopted !== null &&
     useStagedSandboxStore.getState().bySurface[toSurfaceKey] ===
@@ -1080,6 +1191,7 @@ export function handOverStagedSandbox(input: {
         return state;
       const next = { ...state.bySurface };
       delete next[toSurfaceKey];
+      terminalRequestAnchors.delete(toSurfaceKey);
       // Without an owner check, a write to another surface does not cost the
       // stage its way back; a newer choice on the source still keeps it out.
       if (restoreCurrent === null ? sourceEmpty : exact) {
@@ -1090,6 +1202,8 @@ export function handOverStagedSandbox(input: {
           stageLineages.set(stage, handover.lineage);
         if (launch !== null && launchToken !== undefined)
           launchTokens.set(launch, launchToken);
+        if (handover.anchor !== undefined)
+          terminalRequestAnchors.set(fromSurfaceKey, handover.anchor);
         next[fromSurfaceKey] = stage;
         result.restored = true;
       }
@@ -1111,9 +1225,13 @@ export function handOverStagedSandbox(input: {
       )
         return state;
       handover.lineage = stageLineages.get(stage);
+      handover.anchor = anchorForHandover(fromSurfaceKey, stage);
       if (launch !== null) launchToken = launchTokens.get(launch);
       forgetStageLineage(stage);
       installedTerminalRequests.delete(fromSurfaceKey);
+      terminalRequestAnchors.delete(fromSurfaceKey);
+      if (handover.anchor !== undefined)
+        terminalRequestAnchors.set(toSurfaceKey, handover.anchor);
       bumpSurfaceVersion(fromSurfaceKey);
       stageCreates.delete(stage);
       handover.adopted = {
@@ -1331,6 +1449,12 @@ export function terminalRequestRetireAnchor(
   stage: StagedSandbox,
 ): string | null {
   if (stage.target.kind !== "new") return null;
+  const remembered = terminalRequestAnchors.get(surfaceKey);
+  if (
+    remembered !== undefined &&
+    remembered.clientRequestId === stage.clientRequestId
+  )
+    return remembered.anchor;
   if (isTaskTerminalSurface(surfaceKey)) return surfaceKey;
   const startPage =
     isWindowComposerSurfaceKey(surfaceKey) ||
@@ -1433,7 +1557,10 @@ export async function saveTerminalRequest(input: {
   if (!isCurrent()) return "stale";
   if (userId === null) return "refused";
   const saved = readTerminalRequest(userId, anchor);
-  if (saved?.clientRequestId === clientRequestId) return "saved";
+  if (saved?.clientRequestId === clientRequestId) {
+    rememberTerminalRequestAnchor(surfaceKey, clientRequestId, anchor);
+    return "saved";
+  }
   if (saved !== null && saved.clientRequestId !== before.clientRequestId)
     return "conflict";
   const request = { target: before.target, clientRequestId, userId };
@@ -1447,7 +1574,10 @@ export async function saveTerminalRequest(input: {
     allow: isCurrent,
   });
   if (written) {
-    if (isCurrent()) return "saved";
+    if (isCurrent()) {
+      rememberTerminalRequestAnchor(surfaceKey, clientRequestId, anchor);
+      return "saved";
+    }
     clearInstalledTerminalRequest(surfaceKey, request);
     await releaseLive();
     void swapTerminalRequest(userId, anchor, request, null);
@@ -1474,6 +1604,7 @@ export function retireTerminalRequest(
   installedTerminalRequests.delete(surfaceKey);
   const anchor =
     stage === null ? null : terminalRequestRetireAnchor(surfaceKey, stage);
+  terminalRequestAnchors.delete(surfaceKey);
   const userId = signedInUserId();
   const saved = anchor === null ? null : readTerminalRequest(userId, anchor);
   if (
@@ -1501,6 +1632,7 @@ function cancelInstalledTerminalRequest(
   )
     return;
   installedTerminalRequests.delete(surfaceKey);
+  terminalRequestAnchors.delete(surfaceKey);
   const retiringKey = retiringTerminalRequestKey(
     installed.userId,
     installed.anchor,
