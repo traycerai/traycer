@@ -6,9 +6,11 @@
  *
  * - **Levels** ({@link ArtifactIndexSession.holdLevel}): a level key and the
  *   window of offsets the reader draws. The session turns every holder's
- *   window into a few fixed pages, so a range read for one window can be
- *   declared again, whole, for the next, and keeps the lane's budgets: at
- *   most {@link EPIC_INDEX_MAX_RANGES_PER_LEVEL} pages a level, and when the
+ *   window, and the rows it will move through while a read is answered
+ *   (`lib/windowing/read-ahead.ts`), into a few pages on one grid, so a range
+ *   read for one window can be declared again, whole, for the next, and keeps
+ *   the lane's budgets: at most {@link EPIC_INDEX_MAX_RANGES_PER_LEVEL} pages
+ *   a level, and when the
  *   levels held exceed the lane's aggregate budgets, the ones shown least
  *   recently stop being covered and keep their rows as a stale cache. Rows
  *   neither covered nor drawn are a cache of at most
@@ -35,6 +37,7 @@ import {
   EPIC_INDEX_MAX_PINS,
   EPIC_INDEX_MAX_RANGES,
   EPIC_INDEX_MAX_RANGES_PER_LEVEL,
+  EPIC_INDEX_MAX_ROWS_PER_RANGE,
   type EpicIndexFilter,
   type EpicIndexLevelKey,
   type EpicIndexLocatedAnswer,
@@ -85,18 +88,36 @@ import {
   type ArtifactIndexMemory,
   type IndexMemoryMeasure,
 } from "./artifact-index-memory";
+import {
+  readAheadPageRows,
+  readerMovement,
+  withReplyTime,
+  type ReaderPosition,
+  type ReplyTime,
+} from "@/lib/windowing/read-ahead";
 import { artifactPinView, type ArtifactPinView } from "./use-artifact-pin";
 
-/** Rows in one page of a level: the unit a window is covered in. */
-const INDEX_LEVEL_PAGE_SIZE = 100;
-/** Rows beyond a window's edges that are read ahead of a scroll. */
-const INDEX_LEVEL_OVERSCAN = 40;
+/**
+ * The page a level is read in before this connection has answered a read,
+ * carried over from the fixed pages the session read with before read-ahead
+ * was measured; not itself measured. It is also the grid: a page is always a
+ * whole number of these rows from offset 0, so a grown page still starts on a
+ * starting page's boundary.
+ */
+const STARTING_PAGE_ROWS = 100;
+/**
+ * Rows read beyond both edges of a window before this connection has answered
+ * a read, carried over the same way. From the first reply on, the lead is
+ * measured (`readerMovement`).
+ */
+const STARTING_LEAD_ROWS = 40;
 /**
  * Rows the store keeps beyond what the lane covers and readers draw: room for
- * one full coverage, the most the lane can cover at once, for what leaves the
- * screen to be drawn again without a read while it fits.
+ * one full coverage at the starting page, the most the lane can cover at once
+ * before read-ahead grows the page, for what leaves the screen to be drawn
+ * again without a read while it fits.
  */
-const CACHED_INDEX_ROWS = EPIC_INDEX_MAX_RANGES * INDEX_LEVEL_PAGE_SIZE;
+const CACHED_INDEX_ROWS = EPIC_INDEX_MAX_RANGES * STARTING_PAGE_ROWS;
 /** Released pins whose last answer is kept to draw a re-pinned id at once. */
 const RECENT_PIN_ANSWERS = 512;
 /**
@@ -198,6 +219,29 @@ export interface ArtifactIndexSession {
   dispose(): void;
 }
 
+/** One holder's window, and where it has been, for its lead. */
+interface HolderWindow {
+  readonly window: IndexLevelWindow | null;
+  /** Kept over one reply time (`readerMovement`); none while it draws nothing. */
+  readonly positions: readonly ReaderPosition[];
+}
+
+const NO_HOLDER_WINDOW: HolderWindow = { window: null, positions: [] };
+
+/** A window and the rows to read beyond each of its edges. */
+interface LeadWindow {
+  readonly window: IndexLevelWindow;
+  readonly before: number;
+  readonly after: number;
+}
+
+/** A page asked for and not answered yet, to time its reply. */
+interface AwaitedPage {
+  readonly sentAt: number;
+  /** The level was covered already: the read extends what it holds. */
+  readonly extension: boolean;
+}
+
 interface LevelHolds {
   readonly key: EpicIndexLevelKey;
   /**
@@ -205,7 +249,7 @@ interface LevelHolds {
    * next flush drops the entry: a holder that takes the level again before
    * then takes its coverage over.
    */
-  readonly windows: Map<symbol, IndexLevelWindow | null>;
+  readonly windows: Map<symbol, HolderWindow>;
   /** The handle the lane covers this level under while it is covered. */
   levelId: string | null;
   /** The pages the lane covers now, as last sent. */
@@ -239,33 +283,29 @@ function sameRanges(
 }
 
 /**
- * The pages covering the holders' windows. Fixed pages make a range's
- * identity stable across scrolls, which is what lets the lane answer a range
- * declared again `rangeUnchanged`. At most
- * {@link EPIC_INDEX_MAX_RANGES_PER_LEVEL}, nearest the windows first.
+ * The pages covering the holders' windows and their leads, `pageRows` long
+ * from offset 0. Pages on one grid make a range's identity stable across
+ * scrolls, which is what lets the lane answer a range declared again
+ * `rangeUnchanged`. At most {@link EPIC_INDEX_MAX_RANGES_PER_LEVEL}, nearest
+ * the windows first.
  */
 function planIndexLevelPages(
-  windows: readonly (IndexLevelWindow | null)[],
+  windows: readonly LeadWindow[],
   total: number | null,
+  pageRows: number,
 ): readonly EpicIndexRange[] {
   const lastPage =
     total === null
       ? Number.POSITIVE_INFINITY
-      : Math.max(0, Math.ceil(total / INDEX_LEVEL_PAGE_SIZE) - 1);
+      : Math.max(0, Math.ceil(total / pageRows) - 1);
   const pages = new Map<number, number>();
-  for (const window of windows) {
-    if (window === null || window.end <= window.start) continue;
-    const first = Math.floor(
-      Math.max(0, window.start - INDEX_LEVEL_OVERSCAN) / INDEX_LEVEL_PAGE_SIZE,
-    );
-    const last = Math.floor(
-      (window.end - 1 + INDEX_LEVEL_OVERSCAN) / INDEX_LEVEL_PAGE_SIZE,
-    );
+  for (const { window, before, after } of windows) {
+    if (window.end <= window.start) continue;
+    const first = Math.floor(Math.max(0, window.start - before) / pageRows);
+    const last = Math.floor((window.end - 1 + after) / pageRows);
     const center = (window.start + window.end) / 2;
     for (let page = first; page <= Math.min(last, lastPage); page += 1) {
-      const distance = Math.abs(
-        page * INDEX_LEVEL_PAGE_SIZE + INDEX_LEVEL_PAGE_SIZE / 2 - center,
-      );
+      const distance = Math.abs(page * pageRows + pageRows / 2 - center);
       pages.set(page, Math.min(pages.get(page) ?? distance, distance));
     }
   }
@@ -275,10 +315,7 @@ function planIndexLevelPages(
     .slice(0, EPIC_INDEX_MAX_RANGES_PER_LEVEL)
     .map(([page]) => page)
     .sort((a, b) => a - b)
-    .map((page) => ({
-      start: page * INDEX_LEVEL_PAGE_SIZE,
-      count: INDEX_LEVEL_PAGE_SIZE,
-    }));
+    .map((page) => ({ start: page * pageRows, count: pageRows }));
 }
 
 export function createArtifactIndexSession(
@@ -316,6 +353,17 @@ export function createArtifactIndexSession(
   let nextRequestId = 0;
   let flushScheduled = false;
   let disposed = false;
+  /** This connection's reply time, for read-ahead; `null` before any reply. */
+  let replyTime: ReplyTime | null = null;
+  /**
+   * The page every level is read in on this connection: the starting page
+   * until a lead needs a longer one. It grows and never shrinks within a
+   * connection, since a page of another length is another range, read again
+   * whole.
+   */
+  let pageRows = STARTING_PAGE_ROWS;
+  /** Pages asked for and not answered yet, by level, by start. */
+  const awaitedPages = new Map<string, Map<number, AwaitedPage>>();
   /** {@link cacheProtection}'s map, `null` once a hold, window or coverage changed. */
   let protection: IndexCacheProtection | null = null;
   /** Rows the store holds outside the protection, `null` until counted again. */
@@ -372,12 +420,118 @@ export function createArtifactIndexSession(
     return admitted;
   }
 
+  /**
+   * Each drawn window with the rows to read beyond its edges: the starting
+   * lead on both sides until this connection has answered a read, then the
+   * rows the holder moved through during the last reply time, on the side it
+   * moves toward.
+   */
+  function leadWindows(level: LevelHolds): readonly LeadWindow[] {
+    const at = now();
+    const leads: LeadWindow[] = [];
+    for (const { window, positions } of level.windows.values()) {
+      if (window === null) continue;
+      if (replyTime === null) {
+        leads.push({
+          window,
+          before: STARTING_LEAD_ROWS,
+          after: STARTING_LEAD_ROWS,
+        });
+        continue;
+      }
+      const lead = readerMovement(positions, at, replyTime.ms).rows;
+      leads.push({
+        window,
+        before: Math.max(0, -lead),
+        after: Math.max(0, lead),
+      });
+    }
+    return leads;
+  }
+
+  /** Grow the page to hold the longest lead any holder needs now. */
+  function growPage(): void {
+    if (replyTime === null) return;
+    for (const level of holds.values()) {
+      for (const { before, after } of leadWindows(level)) {
+        pageRows = Math.max(
+          pageRows,
+          readAheadPageRows(
+            Math.max(before, after),
+            STARTING_PAGE_ROWS,
+            EPIC_INDEX_MAX_ROWS_PER_RANGE,
+          ),
+        );
+      }
+    }
+  }
+
+  /**
+   * A level no holder draws is read for its total alone: one starting page,
+   * however far the page has grown, since there is no lead for it to hold.
+   */
   function plannedPages(
     canonicalKey: string,
     level: LevelHolds,
   ): readonly EpicIndexRange[] {
     const total = indexLevelOf(store.getState(), canonicalKey)?.total ?? null;
-    return planIndexLevelPages([...level.windows.values()], total);
+    const windows = leadWindows(level);
+    return planIndexLevelPages(
+      windows,
+      total,
+      windows.length === 0 ? STARTING_PAGE_ROWS : pageRows,
+    );
+  }
+
+  /**
+   * Time the replies to the pages a watch of `level` asks for that it did not
+   * ask for before, and stop waiting for the ones it no longer asks for. An
+   * extension when the level is covered already. A re-read of a level that
+   * moved is not timed: it says nothing about reading further.
+   */
+  function awaitPages(
+    canonicalKey: string,
+    level: LevelHolds,
+    pages: readonly EpicIndexRange[],
+  ): void {
+    if (level.dirty) {
+      awaitedPages.delete(canonicalKey);
+      return;
+    }
+    const awaited =
+      awaitedPages.get(canonicalKey) ?? new Map<number, AwaitedPage>();
+    // A page left out of the plan is never answered (the lane drops the
+    // replies to a watch this one replaces), so nothing waits for it.
+    for (const start of [...awaited.keys()]) {
+      if (!pages.some((page) => page.start === start)) awaited.delete(start);
+    }
+    const sentAt = now();
+    const extension = level.levelId !== null;
+    for (const page of pages) {
+      const asked = level.sentRanges.some(
+        (range) => range.start === page.start && range.count === page.count,
+      );
+      if (!asked) awaited.set(page.start, { sentAt, extension });
+    }
+    awaitedPages.set(canonicalKey, awaited);
+  }
+
+  /**
+   * A page answered: an awaited page read with its rows counts its reply
+   * time. One answered unchanged is not waited for any more, and counts
+   * nothing: no rows were read.
+   */
+  function answerPage(
+    canonicalKey: string,
+    start: number,
+    read: boolean,
+  ): void {
+    const awaited = awaitedPages.get(canonicalKey);
+    const page = awaited?.get(start);
+    if (awaited === undefined || page === undefined) return;
+    awaited.delete(start);
+    if (!read) return;
+    replyTime = withReplyTime(replyTime, now() - page.sentAt, page.extension);
   }
 
   /**
@@ -393,7 +547,7 @@ export function createArtifactIndexSession(
         start: range.start,
         end: range.start + range.count,
       }));
-      for (const window of level.windows.values()) {
+      for (const { window } of level.windows.values()) {
         if (window !== null && window.end > window.start) {
           levelSpans.push(window);
         }
@@ -508,6 +662,7 @@ export function createArtifactIndexSession(
   }
 
   function flushLevels(): void {
+    growPage();
     const admitted = admittedLevels();
     const unwatch: string[] = [];
     const watch: EpicIndexLevelCoverage[] = [];
@@ -521,6 +676,7 @@ export function createArtifactIndexSession(
           levelKeyById.delete(level.levelId);
           level.levelId = null;
           level.sentRanges = [];
+          awaitedPages.delete(canonicalKey);
           uncovered.push(canonicalKey);
         }
         if (level.windows.size === 0) {
@@ -537,6 +693,7 @@ export function createArtifactIndexSession(
       ) {
         continue;
       }
+      awaitPages(canonicalKey, level, pages);
       if (level.levelId === null) {
         nextLevelId += 1;
         level.levelId = `L${nextLevelId}`;
@@ -569,6 +726,7 @@ export function createArtifactIndexSession(
     // the levels uncovered rather than guess which to keep.
     for (const [index, canonicalKey] of watchedKeys.entries()) {
       levelKeyById.delete(watch[index].levelId);
+      awaitedPages.delete(canonicalKey);
       const held = holds.get(canonicalKey);
       if (held !== undefined) {
         held.levelId = null;
@@ -594,7 +752,7 @@ export function createArtifactIndexSession(
       };
       holds.set(canonicalKey, level);
     }
-    level.windows.set(token, null);
+    level.windows.set(token, NO_HOLDER_WINDOW);
     protectionChanged();
     update((state) => ensureIndexLevel(state, key, now()));
     scheduleFlush();
@@ -605,18 +763,34 @@ export function createArtifactIndexSession(
         if (released) return;
         const held = holds.get(canonicalKey);
         if (held === undefined) return;
-        const previous = held.windows.get(token) ?? null;
+        const previous = held.windows.get(token) ?? NO_HOLDER_WINDOW;
         if (
-          previous === window ||
-          (previous !== null &&
+          previous.window === window ||
+          (previous.window !== null &&
             window !== null &&
-            previous.start === window.start &&
-            previous.end === window.end)
+            previous.window.start === window.start &&
+            previous.window.end === window.end)
         ) {
           return;
         }
-        held.windows.set(token, window);
-        if (window !== null) held.shownAt = now();
+        const at = now();
+        held.windows.set(
+          token,
+          window === null
+            ? NO_HOLDER_WINDOW
+            : {
+                window,
+                positions: [
+                  ...readerMovement(
+                    previous.positions,
+                    at,
+                    replyTime === null ? null : replyTime.ms,
+                  ).kept,
+                  { at, start: window.start, end: window.end },
+                ],
+              },
+        );
+        if (window !== null) held.shownAt = at;
         protectionChanged();
         scheduleFlush();
       },
@@ -830,6 +1004,10 @@ export function createArtifactIndexSession(
     // The next subscription answers every level it declares afresh, so a
     // re-read the ended one asked for is owed by nobody.
     for (const level of holds.values()) level.dirty = false;
+    // Reply time is the connection's: the next one measures its own.
+    replyTime = null;
+    pageRows = STARTING_PAGE_ROWS;
+    awaitedPages.clear();
     update(unconfirmIndex);
   }
 
@@ -839,6 +1017,7 @@ export function createArtifactIndexSession(
     if (level?.levelId === levelId) {
       level.levelId = null;
       level.sentRanges = [];
+      awaitedPages.delete(canonicalKey);
     }
     uncoverLevels([canonicalKey], []);
     if (level === undefined) return;
@@ -866,6 +1045,7 @@ export function createArtifactIndexSession(
     switch (event.kind) {
       case "range":
         if (level !== undefined) level.refusals = 0;
+        answerPage(canonicalKey, event.range.start, true);
         applyRange(canonicalKey, {
           start: event.range.start,
           count: event.range.count,
@@ -879,6 +1059,7 @@ export function createArtifactIndexSession(
         return;
       case "range-unchanged":
         if (level !== undefined) level.refusals = 0;
+        answerPage(canonicalKey, event.range.start, false);
         update((state) =>
           applyIndexRangeUnchanged(state, canonicalKey, {
             start: event.range.start,

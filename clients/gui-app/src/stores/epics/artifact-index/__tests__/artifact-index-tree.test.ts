@@ -1,0 +1,361 @@
+/**
+ * The flattened tree over the index lane's levels, laid out from what a real
+ * session holds after reading a fake lane. Level keys are named as the layout
+ * names them: the canonical string of the key.
+ */
+import { afterEach, describe, expect, it } from "vitest";
+import type {
+  EpicIndexFolderParent,
+  EpicIndexLevelKey,
+} from "@traycer/protocol/host/epic/index-subscribe";
+import {
+  FakeEpicIndexLane,
+  type FakeIndexEntry,
+} from "@traycer-clients/shared/epic-lanes/__testing__/fake-epic-index-lane";
+import {
+  NO_FILTER,
+  ROOT_LEVEL,
+  SORT_BY_NAME,
+  entryOf,
+  indexStreamClientFactory,
+  levelKey,
+  rootEntries,
+} from "@traycer-clients/shared/epic-lanes/__testing__/epic-index-fixtures";
+import {
+  createArtifactIndexSession,
+  type ArtifactIndexSession,
+} from "../artifact-index-session";
+import { canonicalIndexLevelKey } from "../artifact-index-store";
+import {
+  artifactIndexFolderKey,
+  artifactIndexTreeIndexOf,
+  artifactIndexTreeLevelWindows,
+  artifactIndexTreeRowAt,
+  layoutArtifactIndexTree,
+  type ArtifactIndexTreeLayout,
+  type ArtifactIndexTreeRow,
+} from "../artifact-index-tree";
+
+interface Rig {
+  readonly session: ArtifactIndexSession;
+  /** Reads `key` over `start..end` and keeps it held. */
+  load(key: EpicIndexLevelKey, start: number, end: number): void;
+  /** The tree as laid out now, with `expanded` drawn open. */
+  layout(...expanded: readonly string[]): ArtifactIndexTreeLayout;
+}
+
+const openedSessions: ArtifactIndexSession[] = [];
+
+function openRig(entries: readonly FakeIndexEntry[]): Rig {
+  const lane = new FakeEpicIndexLane({ autoConnect: true, mode: "sync" });
+  lane.upsert(entries);
+  const tasks: (() => void)[] = [];
+  let clock = 0;
+  const session = createArtifactIndexSession({
+    epicId: "epic-tree",
+    streamClientFactory: indexStreamClientFactory(lane),
+    schedule: (task) => tasks.push(task),
+    now: () => {
+      clock += 1;
+      return clock;
+    },
+  });
+  openedSessions.push(session);
+  return {
+    session,
+    load: (key, start, end) => {
+      session.holdLevel(key).setWindow({ start, end });
+      for (let task = tasks.shift(); task !== undefined; task = tasks.shift()) {
+        task();
+      }
+    },
+    layout: (...expanded) =>
+      layoutArtifactIndexTree(session.store.getState(), {
+        sort: SORT_BY_NAME,
+        filter: NO_FILTER,
+        expanded: new Set(expanded),
+      }),
+  };
+}
+
+function under(artifactId: string): EpicIndexLevelKey {
+  return levelKey({ kind: "artifact", artifactId }, SORT_BY_NAME, NO_FILTER);
+}
+
+function folderLevel(
+  parent: EpicIndexFolderParent,
+  path: string,
+): EpicIndexLevelKey {
+  return levelKey({ kind: "folder", parent, path }, SORT_BY_NAME, NO_FILTER);
+}
+
+function rowsOf(layout: ArtifactIndexTreeLayout): ArtifactIndexTreeRow[] {
+  const rows: ArtifactIndexTreeRow[] = [];
+  for (let index = 0; index < layout.root.flatSize; index += 1) {
+    const row = artifactIndexTreeRowAt(layout, index);
+    if (row === null) throw new Error(`no row at ${String(index)}`);
+    rows.push(row);
+  }
+  return rows;
+}
+
+/** A row by its key and depth: `p`, `  c1`, `  loading`. */
+function outline(layout: ArtifactIndexTreeLayout): string[] {
+  return rowsOf(layout).map(
+    (row) =>
+      `${"  ".repeat(row.depth)}${row.kind === "loading" ? "loading" : row.key}`,
+  );
+}
+
+/**
+ * `docs/` and `p` at the root, `p` holding `c1`, `c2` and a file in its own
+ * `sub/` folder, and `c1` holding `g1`.
+ */
+const TREE: readonly FakeIndexEntry[] = [
+  entryOf("fa", { relativePath: "docs/a.md" }),
+  entryOf("fb", { relativePath: "docs/b.md" }),
+  entryOf("p", {}),
+  entryOf("q", {}),
+  entryOf("c1", { parentId: "p" }),
+  entryOf("c2", { parentId: "p" }),
+  entryOf("k", { parentId: "p", relativePath: "sub/k.md" }),
+  entryOf("g1", { parentId: "c1" }),
+];
+
+afterEach(() => {
+  for (const session of openedSessions.splice(0)) session.dispose();
+});
+
+describe("the layout's row count", () => {
+  it("is the root's total plus the flattened size of each expanded, loaded row's level", () => {
+    const r = openRig(TREE);
+    r.load(ROOT_LEVEL, 0, 10);
+    r.load(under("p"), 0, 10);
+    r.load(under("c1"), 0, 10);
+
+    expect(r.layout().root.flatSize).toBe(3);
+    expect(r.layout("p").root.flatSize).toBe(3 + 3);
+    expect(r.layout("p", "c1").root.flatSize).toBe(3 + 3 + 1);
+    expect(r.layout("p", "c1").rootTotal).toBe(3);
+  });
+
+  it("draws an expanded row whose row is not loaded collapsed", () => {
+    const r = openRig([
+      ...rootEntries(300),
+      entryOf("below", { parentId: "a00250" }),
+    ]);
+    r.load(ROOT_LEVEL, 0, 10);
+
+    // Only the first page is held: `a00250` is an offset with no row yet.
+    const layout = r.layout("a00250");
+
+    expect(layout.root.flatSize).toBe(300);
+    expect(layout.root.anchors).toEqual([]);
+  });
+
+  it("takes a child level's size from its parent row's childCount until the level is held", () => {
+    const r = openRig(TREE);
+    r.load(ROOT_LEVEL, 0, 10);
+
+    const before = r.layout("p");
+
+    // `p` has three children: its folder `sub` and `c1`, `c2`.
+    expect(before.root.flatSize).toBe(3 + 3);
+    expect(
+      rowsOf(before)
+        .slice(2, 5)
+        .map((row) => [row.kind, row.depth, row.offset]),
+    ).toEqual([
+      ["loading", 1, 0],
+      ["loading", 1, 1],
+      ["loading", 1, 2],
+    ]);
+
+    r.load(under("p"), 0, 10);
+    const after = r.layout("p");
+
+    expect(after.root.flatSize).toBe(before.root.flatSize);
+    expect(rowsOf(after).filter((row) => row.kind === "loading")).toEqual([]);
+  });
+
+  it("leaves a row with no children collapsed even when the view expands it", () => {
+    const r = openRig(TREE);
+    r.load(ROOT_LEVEL, 0, 10);
+
+    const layout = r.layout("q");
+
+    expect(layout.root.flatSize).toBe(3);
+    const rows = rowsOf(layout);
+    expect(rows.every((row) => row.kind === "loading" || !row.expanded)).toBe(
+      true,
+    );
+  });
+});
+
+describe("the rows of the layout", () => {
+  it("are artifact, folder and loading rows with their depth, level and offset", () => {
+    const r = openRig(TREE);
+    r.load(ROOT_LEVEL, 0, 10);
+    r.load(under("p"), 0, 2);
+
+    const rows = rowsOf(r.layout("p"));
+
+    expect(outline(r.layout("p"))).toEqual([
+      "artifact-index-folder:" + JSON.stringify(["root", "docs"]),
+      "p",
+      "  artifact-index-folder:" + JSON.stringify(["artifact", "p", "sub"]),
+      "  c1",
+      "  c2",
+      "q",
+    ]);
+    const rootCanonical = canonicalIndexLevelKey(ROOT_LEVEL);
+    const pCanonical = canonicalIndexLevelKey(under("p"));
+    expect(
+      rows.map((row) => [row.kind, row.depth, row.level, row.offset]),
+    ).toEqual([
+      ["folder", 0, rootCanonical, 0],
+      ["artifact", 0, rootCanonical, 1],
+      ["folder", 1, pCanonical, 0],
+      ["artifact", 1, pCanonical, 1],
+      ["artifact", 1, pCanonical, 2],
+      ["artifact", 0, rootCanonical, 2],
+    ]);
+  });
+
+  it("are drawn expanded only where a level is spliced in under them", () => {
+    const r = openRig(TREE);
+    r.load(ROOT_LEVEL, 0, 10);
+    r.load(under("p"), 0, 10);
+
+    const rows = rowsOf(r.layout("p", "q", "c2"));
+
+    expect(
+      rows.map((row) => [
+        row.kind === "loading" ? row.kind : row.key,
+        row.kind !== "loading" && row.expanded,
+      ]),
+    ).toEqual([
+      [artifactIndexFolderKey({ kind: "root" }, "docs"), false],
+      ["p", true],
+      [
+        artifactIndexFolderKey({ kind: "artifact", artifactId: "p" }, "sub"),
+        false,
+      ],
+      ["c1", false],
+      ["c2", false],
+      ["q", false],
+    ]);
+  });
+
+  it("name a folder row's own position, its parent taken from the level it is in", () => {
+    const r = openRig(TREE);
+    r.load(ROOT_LEVEL, 0, 10);
+    r.load(under("p"), 0, 10);
+
+    const folders = rowsOf(r.layout("p")).flatMap((row) =>
+      row.kind === "folder" ? [row.position] : [],
+    );
+
+    expect(folders).toEqual([
+      { kind: "folder", parent: { kind: "root" }, path: "docs" },
+      {
+        kind: "folder",
+        parent: { kind: "artifact", artifactId: "p" },
+        path: "sub",
+      },
+    ]);
+  });
+
+  it("nest: an expanded folder opens its files, an expanded child its own children", () => {
+    const r = openRig(TREE);
+    const docsKey = artifactIndexFolderKey({ kind: "root" }, "docs");
+    r.load(ROOT_LEVEL, 0, 10);
+    r.load(under("p"), 0, 10);
+    r.load(under("c1"), 0, 10);
+    r.load(folderLevel({ kind: "root" }, "docs"), 0, 10);
+
+    const layout = r.layout("p", "c1", docsKey);
+
+    expect(outline(layout)).toEqual([
+      docsKey,
+      "  fa",
+      "  fb",
+      "p",
+      "  " +
+        artifactIndexFolderKey({ kind: "artifact", artifactId: "p" }, "sub"),
+      "  c1",
+      "    g1",
+      "  c2",
+      "q",
+    ]);
+  });
+
+  it("are found again by their level and offset", () => {
+    const r = openRig(TREE);
+    const docsKey = artifactIndexFolderKey({ kind: "root" }, "docs");
+    r.load(ROOT_LEVEL, 0, 10);
+    r.load(under("p"), 0, 10);
+    r.load(under("c1"), 0, 10);
+
+    const layout = r.layout("p", "c1", docsKey);
+
+    for (let index = 0; index < layout.root.flatSize; index += 1) {
+      const row = artifactIndexTreeRowAt(layout, index);
+      expect(row).not.toBeNull();
+      if (row === null) continue;
+      expect(artifactIndexTreeIndexOf(layout, row.level, row.offset)).toBe(
+        index,
+      );
+    }
+    expect(artifactIndexTreeRowAt(layout, layout.root.flatSize)).toBeNull();
+    expect(
+      artifactIndexTreeIndexOf(layout, canonicalIndexLevelKey(under("zzz")), 0),
+    ).toBeNull();
+  });
+});
+
+describe("the windows of the levels laid out", () => {
+  it("give each level the first and last offsets a window of rows draws in it", () => {
+    const r = openRig(TREE);
+    r.load(ROOT_LEVEL, 0, 10);
+    r.load(under("p"), 0, 10);
+    const layout = r.layout("p");
+
+    // Rows: docs, p, sub, c1, c2, q. Indexes 2..4 are p's level.
+    const windows = artifactIndexTreeLevelWindows(layout, 1, 5);
+
+    expect(windows.get(canonicalIndexLevelKey(ROOT_LEVEL))).toEqual({
+      start: 1,
+      end: 2,
+    });
+    expect(windows.get(canonicalIndexLevelKey(under("p")))).toEqual({
+      start: 0,
+      end: 3,
+    });
+    expect(
+      artifactIndexTreeLevelWindows(layout, 5, 6).has(
+        canonicalIndexLevelKey(under("p")),
+      ),
+    ).toBe(false);
+  });
+});
+
+describe("the key of a folder row in a reader's expansion", () => {
+  it("names the owner and the path, and is not an old sidebar folder key", () => {
+    const rootDocs = artifactIndexFolderKey({ kind: "root" }, "docs");
+    const pDocs = artifactIndexFolderKey(
+      { kind: "artifact", artifactId: "p" },
+      "docs",
+    );
+
+    expect(rootDocs).not.toBe(pDocs);
+    expect(rootDocs).not.toBe(artifactIndexFolderKey({ kind: "root" }, "src"));
+    expect(rootDocs).not.toBe("artifact-folder:docs");
+    expect(pDocs).not.toBe("artifact-folder:docs");
+    expect(rootDocs.startsWith("artifact-folder:")).toBe(false);
+    // A path that spells the other owner's key does not collide with it.
+    expect(artifactIndexFolderKey({ kind: "root" }, 'p","docs')).not.toBe(
+      pDocs,
+    );
+  });
+});

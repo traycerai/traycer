@@ -365,7 +365,10 @@ export function heldRangeRevision(
 }
 
 /** Whether a held range is read at the revision the lane last confirmed. */
-function isHeldRangeCurrent(level: IndexLevel, range: HeldIndexRange): boolean {
+export function isHeldRangeCurrent(
+  level: IndexLevel,
+  range: HeldIndexRange,
+): boolean {
   return range.revision === level.revision;
 }
 
