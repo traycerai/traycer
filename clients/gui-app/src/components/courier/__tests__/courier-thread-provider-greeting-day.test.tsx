@@ -30,7 +30,6 @@ function recordFixed(mode: "fixed" | "none"): void {
     script: "bot",
     mode,
     at: TODAY,
-    opensInTabId: null,
   });
 }
 

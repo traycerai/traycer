@@ -41,6 +41,31 @@ type TileSchemaRegistry = {
 };
 
 const TILE_SCHEMAS: TileSchemaRegistry = {
+  "chat-draft": {
+    isRecordBacked: false,
+    parse(value) {
+      if (!isRecord(value) || value.type !== "chat-draft") return null;
+      const { id, instanceId, hostId, name } = value;
+      if (
+        typeof id !== "string" ||
+        !id.startsWith("chat-draft:") ||
+        typeof instanceId !== "string" ||
+        !instanceId ||
+        typeof hostId !== "string" ||
+        !hostId ||
+        typeof name !== "string"
+      )
+        return null;
+      return { type: "chat-draft", id, instanceId, hostId, name };
+    },
+    serialize: ({ type, id, instanceId, hostId, name }) => ({
+      type,
+      id,
+      instanceId,
+      hostId,
+      name,
+    }),
+  },
   chat: recordBackedArtifactTileSchema,
   spec: recordBackedArtifactTileSchema,
   ticket: recordBackedArtifactTileSchema,

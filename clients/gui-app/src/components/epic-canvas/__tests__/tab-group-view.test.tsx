@@ -4466,7 +4466,13 @@ describe("<TabGroupView /> Reveal in Sidebar", () => {
     expect(revealItem()).toBeNull();
   });
 
-  it("offers no Reveal in Sidebar for a thread nobody has written in or branched from a message", () => {
+  it.each([
+    ["a thread with an empty title", {}],
+    [
+      "an untitled thread that branched from a message",
+      { anchorMessageId: "message-1" },
+    ],
+  ])("offers Reveal in Sidebar for %s", (_name, extra) => {
     renderTabMenu(
       [
         BOT,
@@ -4474,29 +4480,9 @@ describe("<TabGroupView /> Reveal in Sidebar", () => {
           chatKind: "thread",
           threadOf: BOT.id,
           title: "",
-          userId: "user-1",
-        }),
-      ],
-      CHAT,
-    );
-
-    expect(revealItem()).toBeNull();
-    expect(
-      useSidebarNodeRevealStore.getState().requestsByViewTabId[VIEW_TAB_ID],
-    ).toBeUndefined();
-  });
-
-  it("offers Reveal in Sidebar for an untitled thread that branched from a message", () => {
-    renderTabMenu(
-      [
-        BOT,
-        chatProjection(CHAT.id, {
-          chatKind: "thread",
-          threadOf: BOT.id,
-          title: "",
-          anchorMessageId: "message-1",
           hostId: CHAT.hostId,
           userId: "user-1",
+          ...extra,
         }),
       ],
       CHAT,

@@ -15,7 +15,6 @@ import {
   settledTaskChatRole,
   type TaskChatRole,
 } from "@/lib/bots-in-tasks";
-import { threadDisplayTitle } from "@/lib/bots-in-tasks/start-thread";
 import { displayTitle } from "@/lib/display-title";
 import type { OpenEpicState } from "@/stores/epics/open-epic/store";
 import type { ChatProjection } from "@/stores/epics/open-epic/types";
@@ -134,17 +133,6 @@ export function isTaskBotOrThread(
   return list === "bots" || list === "threads";
 }
 
-/**
- * Whether someone has written in a thread, which is what the task panel lists:
- * a thread is made untitled and its first message titles it, unless it
- * branched from a message.
- */
-export function threadWritten(
-  chat: Pick<ChatProjection, "title" | "anchorMessageId">,
-): boolean {
-  return chat.title.length > 0 || (chat.anchorMessageId ?? "").length > 0;
-}
-
 /** A bot or a thread as the task panel's Bots list shows it. */
 export interface PanelBotOrThread {
   readonly chat: ChatProjection;
@@ -155,7 +143,7 @@ export interface PanelBotOrThread {
 
 /**
  * The task panel's Bots list: each bot in the order it was added, followed by
- * the threads listed under it that someone has written in, in the order the
+ * the threads listed under it, in the order the
  * panel lists them ({@link compareNewestStarted}).
  */
 export function taskPanelBotsAndThreads(
@@ -171,11 +159,7 @@ export function taskPanelBotsAndThreads(
   const threadsByBot = new Map<string, ChatProjection[]>();
   for (const chat of chats) {
     const botId = threadParentId(chat);
-    if (
-      botId === null ||
-      taskPanelChatList(state, chat.id) !== "threads" ||
-      !threadWritten(chat)
-    )
+    if (botId === null || taskPanelChatList(state, chat.id) !== "threads")
       continue;
     const threads = threadsByBot.get(botId);
     if (threads === undefined) threadsByBot.set(botId, [chat]);
@@ -197,10 +181,7 @@ export function taskPanelBotsAndThreads(
         .map((thread) => ({
           chat: thread,
           kind: "thread" as const,
-          // The panel names an untitled thread by its anchor message, which is
-          // not read here; it shows the panel's own fallback until its first
-          // message titles it.
-          title: threadDisplayTitle(thread.title, null),
+          title: displayTitle(thread.title, "thread"),
         })),
     ];
   });
@@ -236,7 +217,7 @@ export interface PanelRowRef extends ChatIdentity {
 
 /**
  * Whether a chat has a task panel row a reveal can land on: a bot, which Bots
- * lists; a thread someone has written in or that branched from a message,
+ * lists; a thread,
  * which Bots lists under its bot (every thread under All threads), unless
  * it is set aside (`threadSetAside`): its row offers Report alone and carries
  * no node a reveal finds. No panel lists a worker. The row must be the one
@@ -264,9 +245,7 @@ export function revealableTaskChat(
   const list = taskPanelChatList(state, row.id);
   if (list === "bots") return true;
   if (list !== "threads") return false;
-  return (
-    threadWritten(chat) && !threadSetAside({ id: chat.id, hostId: chat.hostId })
-  );
+  return !threadSetAside({ id: chat.id, hostId: chat.hostId });
 }
 
 /**

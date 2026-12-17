@@ -13,7 +13,6 @@ import {
   taskChatCensus,
   type TaskChatCensusState,
 } from "@/lib/bots-in-tasks/task-chat-census";
-import { threadDisplayTitle } from "@/lib/bots-in-tasks/start-thread";
 import type { EpicChatMentionEntry } from "@/lib/composer/types";
 import { displayTitle } from "@/lib/display-title";
 import type { ChatProjection } from "@/stores/epics/open-epic/types";
@@ -29,8 +28,8 @@ export interface TaskBotMentionEntries {
   readonly threads: ReadonlyArray<EpicChatMentionEntry>;
   /**
    * Every other chat the box may mention: the task's workers, and any bot or
-   * thread the two lists above leave out (an archived one, a thread not yet
-   * written in). Root search finds these by name, so no chat is offered twice
+   * thread the two lists above leave out (an archived one, for example).
+   * Root search finds these by name, so no chat is offered twice
    * and none stops being mentionable for want of a list.
    */
   readonly unlisted: ReadonlyArray<EpicChatMentionEntry>;
@@ -146,7 +145,7 @@ export function taskChatMentionEntry(input: {
     return chatMentionEntry(chat, {
       epicId,
       epicTitle,
-      label: threadDisplayTitle(chat.title, null),
+      label: displayTitle(chat.title, "thread"),
       description: displayTitle(bot.title, "bot"),
     });
   }

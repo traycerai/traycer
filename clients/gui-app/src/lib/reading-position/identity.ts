@@ -61,6 +61,7 @@ function liveIdentity(
  * refuse one.
  */
 type NonDurableTileType =
+  | "chat-draft"
   | "browser-session"
   | "terminal"
   | "managed-command-output"

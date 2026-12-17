@@ -16,19 +16,16 @@ import { getOpenEpicRegistry } from "@/lib/registries/epic-session-registry";
  * Cross Question in a bot's or a thread's chat: ask about the question in a
  * thread of the bot, routed exactly as `/side` is (`sideConversationOf`).
  *
- * In the bot's own chat the thread hangs off the question card, so a second
- * press opens the same thread (`createBotThread`'s reuse). In a thread the
+ * In the bot's own chat the draft hangs off the question card. In a thread the
  * card belongs to that thread, not to the bot's chat, so the new thread is a
  * sibling with no anchor. Either way the thread is a fork of the chat the card
  * is in, cut at the card with its questions settled, and works in that chat's
  * folders: the bot's, or a thread's own. A thread this creates opens with the
  * question quoted in its message box (questions, options and any recorded
- * answer), for the person to ask under it; nothing is sent on its own. One
- * the host cannot fork starts with none of the conversation.
+ * answer), for the person to ask under it; nothing is sent on its own.
  *
- * Answers whether it handled the press: `false` where `/side` would fork (no
- * live task, not a live bot of the viewer's, another computer, a host that
- * cannot make threads), and where the card's block is not in the transcript
+ * Answers whether it handled the press: `false` where `/side` would fork a
+ * worker, and where the card's block is not in the transcript
  * this tile holds, since a thread without the question would know nothing of
  * it: the caller's fork dialog carries the conversation instead. `true` once
  * it started or opened a thread, or said why the bot cannot take one.

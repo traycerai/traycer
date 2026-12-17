@@ -169,7 +169,6 @@ recordChatGreeting({
   script: "task",
   mode: "fixed",
   at: Date.now() - 60_000,
-  opensInTabId: null,
 });
 
 const queryClient = new QueryClient({
