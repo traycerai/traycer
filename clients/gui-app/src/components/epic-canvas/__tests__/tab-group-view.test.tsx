@@ -2330,10 +2330,24 @@ describe("<TabGroupView /> published-copy fallback for an unreachable bound host
     else auth.setUnverifiedSession(profile, metadata);
   }
 
+  function createCloneTransport() {
+    const transport = createQueuedEpicRequesterForIdentity({
+      hostId: "destination-host",
+      userId: "user-1",
+      retryPolicy: null,
+    });
+    onTestFinished(() => {
+      for (const socket of transport.sockets()) socket.drop();
+      transport.releaseIdle();
+    });
+    return transport;
+  }
+
   function renderCloneBanner(input: {
     readonly taskHostId: string;
     readonly listedTaskId: string;
     readonly headOnly: boolean;
+    readonly omitPublishedTitle?: boolean;
   }) {
     const target = listedCloneComputer("destination-host", "user-1");
     const previous = boundAccountPreferences();
@@ -2374,7 +2388,7 @@ describe("<TabGroupView /> published-copy fallback for an unreachable bound host
         ownerUserId: "user-1",
       },
       runSettingsSummary: "traycer",
-      title: "Published team title",
+      title: input.omitPublishedTitle === true ? null : "Published team title",
     };
     if (input.headOnly) {
       canvasPublishedRead = {
@@ -2473,16 +2487,8 @@ describe("<TabGroupView /> published-copy fallback for an unreachable bound host
         listedTaskId: "epic-1",
         headOnly: true,
       });
-      const queued = createQueuedEpicRequesterForIdentity({
-        hostId: "destination-host",
-        userId: "user-1",
-        retryPolicy: null,
-      });
+      const queued = createCloneTransport();
       target.useRetryTransport(queued.messenger);
-      onTestFinished(() => {
-        for (const socket of queued.sockets()) socket.drop();
-        queued.releaseIdle();
-      });
       const clone = await screen.findByRole("button", { name: "Clone" });
       fireEvent.click(clone);
       const first = await queued.nextRequest("epic.createChat");
@@ -2552,6 +2558,72 @@ describe("<TabGroupView /> published-copy fallback for an unreachable bound host
         phase === "queued" ? 2 : 1,
       );
       expect(target.requests).toHaveLength(1);
+    },
+  );
+
+  it.each([
+    "initial",
+    "initial without a published title",
+    "replacement",
+  ] as const)(
+    "blocks the %s stripped create when the source closes before dispatch",
+    async (phase) => {
+      resetNegotiatedManifests();
+      onTestFinished(resetNegotiatedManifests);
+      const target = renderCloneBanner({
+        taskHostId: "host-B",
+        listedTaskId: "epic-1",
+        headOnly: true,
+        omitPublishedTitle: phase === "initial without a published title",
+      });
+      const stripped = createCloneTransport();
+      const original = phase === "replacement" ? createCloneTransport() : null;
+      const catalog = original === null ? target.holdCatalog() : null;
+      target.useRetryTransport(original?.messenger ?? stripped.messenger);
+      fireEvent.click(await screen.findByRole("button", { name: "Clone" }));
+
+      if (catalog !== null) {
+        await catalog.asked;
+        act(() => setCloneCloudVerdict(false));
+        catalog.release();
+      }
+      let originalChatId: string | null = null;
+      if (original !== null) {
+        const attempt = await original.nextRequest("epic.createChat");
+        const result = attempt.completion.catch((error: unknown) => error);
+        const socket = await original.nextSocket();
+        await writeOpen(socket);
+        originalChatId = createChatRequestSchemaV16.parse(
+          attempt.params,
+        ).chatId;
+        target.useRetryTransport(stripped.messenger);
+        act(() => setCloneCloudVerdict(false));
+        socket.fireMessage(acceptedCreateOpenAck());
+        const unsent = await result;
+        expect(unsent).toBeInstanceOf(HostRequestAbortedError);
+        expect(mayHaveReachedHost(unsent)).toBe(false);
+        expect(socket.sentFrames.map((frame) => frame.kind)).toEqual(["open"]);
+      }
+
+      const attempt = await stripped.nextRequest("epic.createChat");
+      const request = createChatRequestSchemaV16.parse(attempt.params);
+      expect(request.settings).toBeNull();
+      expect(request.title).toBe("");
+      if (originalChatId !== null) expect(request.chatId).toBe(originalChatId);
+      const socket = await stripped.nextSocket();
+      await writeOpen(socket);
+      const outcome = Promise.race([
+        attempt.completion.catch((error: unknown) => error),
+        socket.nextSend(),
+      ]);
+      cleanup();
+      socket.fireMessage(acceptedCreateOpenAck());
+      const unsent = await outcome;
+
+      expect(unsent).toBeInstanceOf(HostRequestAbortedError);
+      expect(mayHaveReachedHost(unsent)).toBe(false);
+      expect(socket.sentFrames.map((frame) => frame.kind)).toEqual(["open"]);
+      expect(stripped.requestCompletions()).toHaveLength(1);
     },
   );
 

@@ -120,24 +120,25 @@ import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
 export type CreateChatMutationInput = CreateChatRequestV16 & {
   /** The viewer who started a clone, carried on both attempts. Client-only. */
   readonly expectedViewerUserId?: string | null;
-  readonly clonePublicationGuard?: ClonePublicationGuard;
+  /** The clone's dispatch fence. Client-only. */
+  readonly cloneDispatchGuard?: CloneDispatchGuard;
   /** Local identity for a reopened modal. Stripped before dispatch. */
   readonly modalDraft?: ModalDraftIdentity;
 };
 
-interface ClonePublicationGuard {
+interface CloneDispatchGuard {
   readonly isCurrent: () => boolean;
-  readonly withdrewBeforeDispatch: () => boolean;
+  readonly publicationWithdrew?: () => boolean;
 }
 
 export function isUnsentClonePublicationWithdrawal(
   error: HostRpcError,
-  guard: ClonePublicationGuard | undefined,
+  guard: CloneDispatchGuard | undefined,
 ): boolean {
   return (
     error instanceof HostRequestAbortedError &&
     !mayHaveReachedHost(error) &&
-    guard?.withdrewBeforeDispatch() === true
+    guard?.publicationWithdrew?.() === true
   );
 }
 
@@ -340,17 +341,16 @@ export function useEpicCreateChatForHostClient(
   CreateChatMutationContext
 > {
   return useCreateChatForClient(client, (request: CreateChatMutationInput) => {
-    const { expectedViewerUserId, clonePublicationGuard } = request;
+    const { expectedViewerUserId, cloneDispatchGuard } = request;
     return {
       request,
       issueCurrent:
-        expectedViewerUserId === undefined &&
-        clonePublicationGuard === undefined
+        expectedViewerUserId === undefined && cloneDispatchGuard === undefined
           ? null
           : (executing: HostClient<HostRpcRegistry> | null) =>
               (expectedViewerUserId === undefined ||
                 sendsAsQueueOwner(executing, expectedViewerUserId)) &&
-              (clonePublicationGuard?.isCurrent() ?? true),
+              (cloneDispatchGuard?.isCurrent() ?? true),
       expectedOwnerUserId: expectedViewerUserId,
     };
   });
@@ -431,7 +431,7 @@ function useCreateChatForClient<TVariables>(
       const {
         modalDraft: _draft,
         expectedViewerUserId: _viewer,
-        clonePublicationGuard: _publication,
+        cloneDispatchGuard: _cloneDispatchGuard,
         ...request
       } = params;
       return request;
@@ -581,7 +581,7 @@ function useCreateChatForClient<TVariables>(
         if (
           isUnsentClonePublicationWithdrawal(
             error,
-            variables.clonePublicationGuard,
+            variables.cloneDispatchGuard,
           )
         )
           return;

@@ -139,14 +139,18 @@ function sendCloneCreate(input: {
   readonly cloneStillCurrent: () => boolean;
 }): void {
   const { send, request, callbacks, published, cloneStillCurrent } = input;
+  const guardedRequest = {
+    ...request,
+    cloneDispatchGuard: { isCurrent: cloneStillCurrent },
+  };
   if (published === null) {
-    send(request, callbacks);
+    send(guardedRequest, callbacks);
     return;
   }
   const withoutPublication = () =>
     send(
       {
-        ...request,
+        ...guardedRequest,
         title: published.title ? "" : request.title,
         settings: published.settings ? null : request.settings,
       },
@@ -163,10 +167,10 @@ function sendCloneCreate(input: {
       withdrew ||= !published.isCurrent();
       return !withdrew;
     },
-    withdrewBeforeDispatch: () => withdrew,
+    publicationWithdrew: () => withdrew,
   };
   send(
-    { ...request, clonePublicationGuard: guard },
+    { ...request, cloneDispatchGuard: guard },
     {
       onSuccess: callbacks.onSuccess,
       onError: (error) => {
