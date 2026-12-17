@@ -232,6 +232,9 @@ function CopyAppliesTo(props: {
       environment={environment}
       places={skill.inUse.places}
       base={base}
+      // A built-in's copy listed with a version in use is one its owner
+      // changed; one that follows the app is listed as the built-in.
+      othersKeepTraycers={skill.builtIn !== null}
       disabled={base === null || writing || !ready}
       pending={apply.isPending}
       onApply={(appliesTo, { base, places }) => {

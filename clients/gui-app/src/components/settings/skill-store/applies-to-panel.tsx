@@ -55,8 +55,10 @@ const NEXT_PAGE_MARGIN_PX = 36;
  * a field of Add skill, named by the field's label. The caller holds whether
  * it is open. The panel starts from `appliesTo`. `appliesNow` is where the
  * skill applies now, from which the panel says who loses it; null for a
- * skill not added yet, which nobody has. `trigger` names the button, where a
- * question asked after the panel closes returns the keyboard.
+ * skill not added yet, which nobody has. `othersKeepTraycers` is true for a
+ * built-in changed by its owner: the agents a narrowing leaves out keep
+ * Traycer's own, so no line says they lose it. `trigger` names the button,
+ * where a question asked after the panel closes returns the keyboard.
  */
 export function AppliesToPopover({
   trigger,
@@ -65,6 +67,7 @@ export function AppliesToPopover({
   readonly environment: SkillsPickEnvironment;
   readonly appliesTo: AppliesTo;
   readonly appliesNow: AppliesTo | null;
+  readonly othersKeepTraycers: boolean;
   readonly place: "header" | { readonly labelledBy: string };
   readonly trigger: RefObject<HTMLButtonElement | null> | null;
   readonly open: boolean;
@@ -115,6 +118,7 @@ export function AppliesToPopover({
             environment={props.environment}
             start={props.appliesTo}
             appliesNow={props.appliesNow}
+            othersKeepTraycers={props.othersKeepTraycers}
             disabled={props.disabled}
             onCancel={() => props.onOpenChange(false)}
             onApply={props.onApply}
@@ -136,6 +140,7 @@ function AppliesToPanel(props: {
   readonly environment: SkillsPickEnvironment;
   readonly start: AppliesTo;
   readonly appliesNow: AppliesTo | null;
+  readonly othersKeepTraycers: boolean;
   readonly disabled: boolean;
   readonly onCancel: () => void;
   readonly onApply: (appliesTo: AppliesTo) => void;
@@ -147,7 +152,7 @@ function AppliesToPanel(props: {
   const [search, setSearch] = useState("");
   const query = useDebouncedValue(search.trim(), SEARCH_DEBOUNCE_MS);
   const line =
-    selection === null || props.appliesNow === null
+    selection === null || props.appliesNow === null || props.othersKeepTraycers
       ? null
       : consequenceLine(props.appliesNow, selection, environment.name);
   const onTick = (box: AppliesToBox, ticked: boolean): void =>
