@@ -362,6 +362,29 @@ describe("the search", () => {
     expect(within(panel).queryByText("No skills match.")).toBeNull();
   });
 
+  it("reads the built-ins as loading while the environment's computers are still being read, then says they need a computer once none answers", async () => {
+    const computers = Promise.withResolvers<{ readonly hosts: [] }>();
+    mountSkillsPageForPick(shellWith([]), TEAM_PICK, "admin", {
+      "environment.host.list": () => computers.promise,
+    });
+    await screen.findByRole("searchbox", { name: "Search skills" });
+
+    expect(
+      screen.queryByText("Skills need a host running traycerai."),
+    ).toBeNull();
+    expect(
+      screen
+        .getByRole("tabpanel", { name: /^Skills/ })
+        .querySelector('[aria-hidden="true"]'),
+    ).not.toBeNull();
+
+    computers.resolve({ hosts: [] });
+
+    expect(
+      await screen.findByText("Skills need a host running traycerai."),
+    ).toBeTruthy();
+  });
+
   it("keeps showing that built-ins need a computer while searching", async () => {
     mountSkillsPageForPick(shellWith([]), TEAM_PICK, "admin", {
       "environment.host.list": () => ({ hosts: [] }),
