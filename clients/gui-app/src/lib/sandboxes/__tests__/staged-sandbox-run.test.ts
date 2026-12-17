@@ -2034,6 +2034,48 @@ describe("runStagedSandbox settling", () => {
       },
     );
 
+    it.each([
+      { ask: "message", openTerminal: false },
+      { ask: "terminal", openTerminal: true },
+    ])(
+      "gives no hand-off, host pin or terminal request when the row is removed, not returned, while the settings read is out ($ask)",
+      async ({ openTerminal }) => {
+        useStagedSandboxStore.getState().stage(surfaceKey, PERSONAL_NEW);
+        useStagedSandboxStore.getState().report(surfaceKey, { openTerminal });
+        const { auth, deps } = harness(
+          {
+            lists: [
+              listOf(
+                row({ state: "awake", guestConfigured: true, phase: "ready" }),
+              ),
+              { kind: "ok" as const, response: { sandboxes: [] } },
+            ],
+          },
+          true,
+        );
+        const readSettings = vi.fn(async () => {
+          await deps.queryClient.fetchQuery({
+            ...sandboxListQueryOptions(auth, deps.userId, true),
+            staleTime: 0,
+          });
+          return LEGACY_READY_SETTINGS;
+        });
+
+        await run(false, {
+          ...deps,
+          readSettings,
+          sleep: () => deps.sleep(STAGED_CREATE_BUDGET_MS),
+        });
+
+        expect(readSettings).toHaveBeenCalledTimes(1);
+        expect(stageOf().phase).not.toBe("handoff");
+        expect(
+          useSurfaceHostSelectionStore.getState().selections[surfaceKey],
+        ).toBeUndefined();
+        expect(useLandingPanelStore.getState().terminalRequest).toBeNull();
+      },
+    );
+
     it("offline evidence waits through an unreported guest even with ready settings", async () => {
       useStagedSandboxStore.getState().stage(surfaceKey, PERSONAL_NEW);
       const { auth, deps } = harness(
