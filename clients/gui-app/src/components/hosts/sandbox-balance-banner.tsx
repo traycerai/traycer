@@ -1,4 +1,5 @@
 import type { ReactNode } from "react";
+import { listedSandboxRows } from "@/lib/sandboxes/listed-sandbox-rows";
 import { AlertTriangle } from "lucide-react";
 import {
   useSandboxBalancePoll,
@@ -24,7 +25,9 @@ import { cn } from "@/lib/utils";
  */
 export function SandboxBalanceBanner(): ReactNode {
   useSandboxCostsObserver();
-  const count = useSandboxList().data?.sandboxes.length ?? 0;
+  const data = useSandboxList().data;
+  const count =
+    data === undefined || data === null ? 0 : listedSandboxRows(data).length;
   return count === 0 ? null : <LiveSandboxBalanceBanner />;
 }
 

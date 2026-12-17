@@ -324,8 +324,18 @@ describe("<ChatSandboxFooter /> lifecycle failures", () => {
     await userEvent.click(screen.getByRole("button", { name: "Retry" }));
     await waitFor(() => expect(screen.queryByRole("alert")).toBeNull());
     expect(binding.auth.runSandboxVerb.mock.calls).toEqual([
-      ["sbx-unreachable", "stop", null, expect.any(Number)],
-      ["sbx-unreachable", "stop", null, expect.any(Number)],
+      [
+        "sbx-unreachable",
+        "stop",
+        { gesture: null, answerOnceRecorded: true },
+        expect.any(Number),
+      ],
+      [
+        "sbx-unreachable",
+        "stop",
+        { gesture: null, answerOnceRecorded: true },
+        expect.any(Number),
+      ],
     ]);
   });
 

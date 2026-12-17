@@ -653,6 +653,7 @@ describe("team destroy", () => {
         expect(mocks.binding?.auth.destroySandbox).toHaveBeenCalledWith(
           "sbx_1",
           false,
+          true,
         );
       });
     },
@@ -690,7 +691,7 @@ describe("waking a team sandbox", () => {
     expect(mocks.binding?.auth.runSandboxVerb).toHaveBeenCalledWith(
       "sbx_1",
       "resume",
-      null,
+      { gesture: null, answerOnceRecorded: true },
       SANDBOX_VERB_FETCH_TIMEOUT_MS,
     );
     await waitFor(() => {
@@ -707,7 +708,7 @@ describe("waking a team sandbox", () => {
       expect(mocks.binding?.auth.runSandboxVerb).toHaveBeenCalledWith(
         "sbx_1",
         "start",
-        null,
+        { gesture: null, answerOnceRecorded: true },
         SANDBOX_VERB_FETCH_TIMEOUT_MS,
       );
     });
@@ -722,7 +723,7 @@ describe("waking a team sandbox", () => {
       expect(mocks.binding?.auth.runSandboxVerb).toHaveBeenCalledWith(
         "sbx_1",
         "suspend",
-        null,
+        { gesture: null, answerOnceRecorded: true },
         SANDBOX_VERB_FETCH_TIMEOUT_MS,
       );
     });
