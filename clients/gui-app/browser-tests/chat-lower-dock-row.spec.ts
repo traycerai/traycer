@@ -1803,7 +1803,7 @@ test.describe("worker row mouse press guards at desktop width", () => {
     await expect(list).toBeVisible();
   });
 
-  test("does not open the covered row when clicking an open state tooltip", async ({
+  test("does not open the covered row when clicking an open title tooltip", async ({
     page,
   }) => {
     await open(page, {
@@ -1819,16 +1819,16 @@ test.describe("worker row mouse press guards at desktop width", () => {
     const workerRows = list.locator('[data-testid="courier-worker-row"]');
     await expect(workerRows).toHaveCount(3);
 
-    await workerRows.nth(2).getByText("Working").hover();
+    await workerRows.nth(2).getByRole("button").first().hover();
     const tooltip = page.locator('[data-slot="tooltip-content"]').first();
     await expect(tooltip).toBeVisible();
+    await expect(tooltip).toContainText("Open this worker");
 
     const tooltipBox = await boxOf(tooltip);
     const clickPoint = {
       x: Math.round(tooltipBox.x + tooltipBox.width / 2),
       y: Math.round(tooltipBox.y + tooltipBox.height / 2),
     };
-
     const rowBoxes = [
       await boxOf(workerRows.nth(0)),
       await boxOf(workerRows.nth(1)),
@@ -1846,7 +1846,26 @@ test.describe("worker row mouse press guards at desktop width", () => {
       `tooltip centre (${String(clickPoint.x)}, ${String(clickPoint.y)}) should cover a worker row`,
     ).toBe(true);
 
-    await page.mouse.click(clickPoint.x, clickPoint.y);
+    await workerRows.nth(0).dispatchEvent("pointerdown", {
+      button: 0,
+      clientX: clickPoint.x,
+      clientY: clickPoint.y,
+      pointerId: 1,
+      pointerType: "mouse",
+      isPrimary: true,
+    });
+    await workerRows.nth(0).dispatchEvent("pointerup", {
+      button: 0,
+      clientX: clickPoint.x,
+      clientY: clickPoint.y,
+      pointerId: 1,
+      pointerType: "mouse",
+      isPrimary: true,
+    });
+    await workerRows.nth(0).dispatchEvent("click", {
+      clientX: clickPoint.x,
+      clientY: clickPoint.y,
+    });
     await nextFrames(page, 4);
 
     expect(

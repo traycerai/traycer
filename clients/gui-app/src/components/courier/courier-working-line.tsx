@@ -46,7 +46,6 @@ import { TooltipWrapper } from "@/components/ui/tooltip-wrapper";
 import { displayTitle } from "@/lib/display-title";
 import type { AgentRow } from "@/hooks/agent/use-agent-stop-controls";
 import { cn } from "@/lib/utils";
-import { useEpicAgentActivity } from "@/stores/agent-activity-store";
 import { openTaskChat } from "@/components/task-bots/task-panel/task-panel-open";
 import { MobileTileOpenTargetContext } from "@/lib/canvas/tile-open/mobile-tile-open-target-context";
 import {
@@ -299,7 +298,6 @@ export function CourierWorkerList(props: {
   // that tab.
   const phoneLine = use(ChatDockPhoneLineContext);
   const tab = phoneLine === null ? null : phoneLine.tab;
-  const { doing } = useEpicAgentActivity(epicId);
   const listRef = useRef<HTMLDivElement | null>(null);
   useChatDockListFit(listRef, CHAT_DOCK_LIST_MAX_HEIGHT_CSS);
   useEffect(() => {
@@ -349,18 +347,16 @@ export function CourierWorkerList(props: {
       // view and scrolls on its own. One grid whose columns every row
       // shares (each row is a subgrid of it): the harness icon; the title,
       // taking what is left; the state, of a width set by the list's alone
-      // and never by what any row says, so every state starts at one x
-      // whatever the states are and a longer one is cut where the column
-      // ends; and, in the working list, Stop, whose column is there on every
-      // row so the states do not move when it shows. The outer columns are
+      // and never by what any row says, so every state starts at one x; and,
+      // in the working list, Stop, whose column is there on every row so the
+      // states do not move when it shows. The outer columns are
       // sized by their content: a row's own padding counts as a margin on its
       // first and last cells, and a fixed column would let it run into the
       // gap.
       className={cn(
-        // On touch a state may wrap to a second line and take the list past
-        // its cap; a scrollbar that takes room would then move every state, so
-        // its room is kept while there is none. A mouse's states are one line,
-        // and overlay scrollbars take no room.
+        // On touch, where a title may take two lines, a scrollbar that takes
+        // room is kept room for while the list does not scroll, so a list that
+        // comes to scroll moves no state. Overlay scrollbars take no room.
         "pointer-events-auto grid content-start gap-x-2.5 overflow-y-auto p-1.25 pointer-coarse:[scrollbar-gutter:stable]",
         CHAT_DOCK_LIST_MAX_HEIGHT_CLASS,
         list === "working"
@@ -377,7 +373,6 @@ export function CourierWorkerList(props: {
           epicId={epicId}
           worker={worker}
           list={list}
-          doing={doing.get(worker.id) ?? null}
           stopTarget={
             list === "working"
               ? (props.stopTargets.find((agent) => agent.id === worker.id) ??
@@ -488,8 +483,6 @@ function CourierWorkerRow(props: {
   readonly epicId: string;
   readonly worker: CourierWorker;
   readonly list: WorkerList;
-  /** The line its host reports for the tool it is running, if any. */
-  readonly doing: string | null;
   /**
    * The worker as this chat could always stop it, with the host its Stop goes
    * to; `null` draws no Stop.
@@ -581,7 +574,7 @@ function CourierWorkerRow(props: {
           )}
         </TooltipWrapper>
       </span>
-      <WorkerStateText worker={worker} list={list} doing={props.doing} />
+      <WorkerStateText worker={worker} list={list} />
       {list === "working" ? (
         <WorkerStopCell epicId={epicId} stopTarget={stopTarget} />
       ) : null}
@@ -781,13 +774,13 @@ const STATE_CELL = cn(
 
 /**
  * What a row says of its worker, in the state column: in the working list,
- * typing dots and the line its host reports (else "Working") while it is in a
- * turn, else "Waiting"; in the failed list, "Failed".
+ * typing dots and "Working" while it is in a turn, else "Waiting"; in the
+ * failed list, "Failed". Never the step a worker is on: only a bot's own line
+ * names that.
  */
 function WorkerStateText(props: {
   readonly worker: CourierWorker;
   readonly list: WorkerList;
-  readonly doing: string | null;
 }) {
   const state = workerState(props.worker, props.list);
   if (state === "failed") {
@@ -807,7 +800,6 @@ function WorkerStateText(props: {
       </span>
     );
   }
-  const doing = props.doing ?? "Working";
   return (
     <span className={cn(STATE_CELL, "gap-1.5 text-muted-foreground")}>
       <span className="flex h-4 shrink-0 items-center">
@@ -817,18 +809,7 @@ function WorkerStateText(props: {
           variant="typing"
         />
       </span>
-      <TooltipWrapper
-        label={doing}
-        side="top"
-        sideOffset={undefined}
-        align="start"
-      >
-        {/* Wraps to two lines on touch, where the tooltip that holds the
-            rest cannot open, then is cut. */}
-        <small className="min-w-0 flex-1 truncate text-ui-xs pointer-coarse:line-clamp-2 pointer-coarse:whitespace-normal">
-          {doing}
-        </small>
-      </TooltipWrapper>
+      <small className="min-w-0 truncate text-ui-xs">Working</small>
     </span>
   );
 }
