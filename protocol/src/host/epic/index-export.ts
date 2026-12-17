@@ -10,10 +10,10 @@
  * ## What is exported
  *
  * - `task` - every live markdown artifact in the task.
- * - `artifacts` - each selected artifact and, with `includeNested`, every
- *   markdown artifact below one. A selected artifact under another selected
- *   one lands in place under it. A non-markdown artifact is walked through but
- *   never written. Chats are not walked.
+ * - `selection` - each selected row and, with `includeNested`, every Markdown
+ *   artifact below it. A selected row appears under its selected ancestor
+ *   when it has one. The walk includes non-Markdown ancestors and writes
+ *   Markdown entries only. Chats are excluded.
  *
  * Entries come in tree order: depth first from the roots, each artifact before
  * its children, siblings by `createdAt` ascending and then id ascending,
@@ -23,6 +23,7 @@
  *
  * ## One frozen plan
  *
+ * The server resolves the selection once, at the plan's published view.
  * Membership, tree order, titles, each entry's `parentId` and each artifact's
  * identity are fixed at one published view of the index, which every frame
  * after the open names by its one `authorityEpoch`. The serving computer keeps
@@ -100,16 +101,11 @@ import {
 } from "@traycer/protocol/host/epic/lane-cursor";
 import {
   EPIC_INDEX_MAX_OPAQUE_VALUE_LENGTH,
-  EPIC_INDEX_MAX_SUMMARY_ARTIFACTS,
+  epicIndexSelectionSchema,
   epicIndexUnavailableReasonSchema,
+  refineEncodedWithinFrameTarget,
 } from "@traycer/protocol/host/epic/index-questions";
-import { refineStrictlyAscending } from "@traycer/protocol/host/epic/index-subscribe";
 
-/**
- * Artifacts one export may select: as many as one summary may, so every
- * selection the app can summarize it can export.
- */
-export const EPIC_INDEX_MAX_EXPORT_ARTIFACTS = EPIC_INDEX_MAX_SUMMARY_ARTIFACTS;
 /**
  * The credit the serving computer starts with, and the most granted and not
  * yet spent. The app reads one body at a time, and each read is at least one
@@ -134,13 +130,9 @@ const countSchema = lazySchema(() => z.number().int().nonnegative());
 export const epicIndexExportSelectionSchema = lazySchema(() =>
   z.discriminatedUnion("kind", [
     z.object({ kind: z.literal("task") }),
-    z.object({
-      kind: z.literal("artifacts"),
-      artifactIds: z
-        .array(z.string().min(1))
-        .min(1)
-        .max(EPIC_INDEX_MAX_EXPORT_ARTIFACTS)
-        .superRefine(refineStrictlyAscending),
+    z.strictObject({
+      kind: z.literal("selection"),
+      selection: epicIndexSelectionSchema,
       includeNested: z.boolean(),
     }),
   ]),
@@ -149,11 +141,19 @@ export type EpicIndexExportSelection = z.infer<
   typeof epicIndexExportSelectionSchema
 >;
 
+// The stream registry requires an object schema for the open. Reject
+// unknown fields in the envelope and selected payload before measuring it.
 export const epicIndexExportSelectionOpenRequestSchemaV10 = lazySchema(() =>
-  z.object({
-    epicId: z.string().min(1),
-    selection: epicIndexExportSelectionSchema,
-  }),
+  z
+    .strictObject({
+      epicId: z.string().min(1),
+      selection: epicIndexExportSelectionSchema,
+    })
+    .superRefine((request, ctx) => {
+      if (request.selection.kind === "selection") {
+        refineEncodedWithinFrameTarget(request, ctx);
+      }
+    }),
 );
 export type EpicIndexExportSelectionOpenRequestV10 = z.infer<
   typeof epicIndexExportSelectionOpenRequestSchemaV10

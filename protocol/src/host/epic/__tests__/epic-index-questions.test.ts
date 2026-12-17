@@ -5,8 +5,11 @@ import {
   EPIC_INDEX_MAX_PATHS_PER_REQUEST,
   EPIC_INDEX_MAX_SEARCH_HITS,
   EPIC_INDEX_MAX_OPAQUE_VALUE_LENGTH,
-  EPIC_INDEX_MAX_SUMMARY_ARTIFACTS,
+  EPIC_INDEX_MAX_SUMMARY_PAGE_ENTRIES,
+  type EpicIndexSelection,
 } from "@traycer/protocol/host/epic/index-questions";
+
+import { EPIC_INDEX_PIN_FRAME_TARGET_BYTES } from "@traycer/protocol/host/epic/index-subscribe";
 
 const METHODS = [
   "epic.index.resolvePaths",
@@ -288,16 +291,107 @@ describe("epic.index.searchTitles", () => {
 });
 
 describe("epic.index.summarizeSubtrees", () => {
-  const { requestSchema } = contractOf("epic.index.summarizeSubtrees");
+  const { requestSchema, responseSchema } = contractOf(
+    "epic.index.summarizeSubtrees",
+  );
+  const emptySelection: EpicIndexSelection = {
+    positions: [],
+    include: [],
+    exclude: [],
+  };
+  const root = { kind: "root" } as const;
+  const artifact = { kind: "artifact", artifactId: "parent" } as const;
+  const folder = { kind: "folder", path: "docs", parent: root } as const;
+  const attachedFolder = {
+    kind: "folder",
+    path: "docs",
+    parent: artifact,
+  } as const;
+  const secondRootFolder = {
+    kind: "folder",
+    path: "notes",
+    parent: root,
+  } as const;
+  const opens = (selection: EpicIndexSelection, cursor: string | null) =>
+    requestSchema.safeParse({ epicId: "e", selection, cursor }).success;
 
-  it("takes artifact ids strictly ascending, so a duplicate is rejected", () => {
-    const request = (artifactIds: readonly string[]) =>
-      requestSchema.safeParse({ epicId: "e", artifactIds }).success;
-    expect(request(["a", "b"])).toBe(true);
-    expect(request(["a", "a"])).toBe(false);
+  it("accepts canonical positions with a first-page or continuation cursor", () => {
+    const selection: EpicIndexSelection = {
+      positions: [artifact, attachedFolder, folder, secondRootFolder, root],
+      include: ["a", "b"],
+      exclude: ["c"],
+    };
+    expect(opens(selection, null)).toBe(true);
+    expect(opens(selection, "next-page")).toBe(true);
+    expect(opens(selection, "")).toBe(false);
+    expect(
+      opens(selection, "c".repeat(EPIC_INDEX_MAX_OPAQUE_VALUE_LENGTH + 1)),
+    ).toBe(false);
   });
 
-  const descendantsByKind = {
+  it("validates the order of same-kind positions and reports a duplicate on the positions list", () => {
+    expect(
+      opens({ ...emptySelection, positions: [secondRootFolder, folder] }, null),
+    ).toBe(false);
+    expect(
+      opens({ ...emptySelection, positions: [folder, attachedFolder] }, null),
+    ).toBe(false);
+    const duplicate = requestSchema.safeParse({
+      epicId: "e",
+      selection: { ...emptySelection, positions: [folder, folder] },
+      cursor: null,
+    });
+    expect(duplicate).toMatchObject({
+      success: false,
+      error: {
+        issues: [
+          expect.objectContaining({ path: ["selection", "positions", 1] }),
+        ],
+      },
+    });
+  });
+
+  it("requires strictly ascending and disjoint picks", () => {
+    expect(opens({ ...emptySelection, include: ["b", "a"] }, null)).toBe(false);
+    expect(opens({ ...emptySelection, exclude: ["a", "a"] }, null)).toBe(false);
+    expect(
+      opens({ ...emptySelection, include: ["a"], exclude: ["a"] }, null),
+    ).toBe(false);
+  });
+
+  const pickRoom = (cursor: string | null): number =>
+    EPIC_INDEX_PIN_FRAME_TARGET_BYTES -
+    JSON.stringify({
+      epicId: "e",
+      selection: { ...emptySelection, include: [""] },
+      cursor,
+    }).length;
+
+  it("accepts an exact-fit fully escaped continuation and refuses one extra byte", () => {
+    const cursor = "\0".repeat(EPIC_INDEX_MAX_OPAQUE_VALUE_LENGTH);
+    const exactFit = "a".repeat(pickRoom(cursor));
+    expect(opens({ ...emptySelection, include: [exactFit] }, cursor)).toBe(
+      true,
+    );
+    expect(
+      opens({ ...emptySelection, include: [exactFit + "a"] }, cursor),
+    ).toBe(false);
+  });
+
+  it("counts incoming unknown request fields before projection", () => {
+    const request = { epicId: "e", selection: emptySelection, cursor: null };
+    expect(
+      requestSchema.safeParse({ ...request, extra: "small" }).success,
+    ).toBe(true);
+    expect(
+      requestSchema.safeParse({
+        ...request,
+        extra: "界".repeat(Math.floor(EPIC_INDEX_PIN_FRAME_TARGET_BYTES / 3)),
+      }).success,
+    ).toBe(false);
+  });
+
+  const zeroCounts = {
     spec: 0,
     ticket: 0,
     story: 0,
@@ -306,114 +400,159 @@ describe("epic.index.summarizeSubtrees", () => {
     canvas: 0,
     file: 0,
   } as const;
-
-  interface SelectedSubtree {
-    readonly artifactId: string;
-    readonly within: string | null;
-    readonly subtreeToken: string;
-  }
-
-  const subtree = (
-    artifactId: string,
-    within: string | null,
-  ): SelectedSubtree => ({
+  const oneSpec = { ...zeroCounts, spec: 1 };
+  const subtree = (artifactId: string) => ({
     artifactId,
-    within,
-    subtreeToken: `token-${artifactId}`,
+    subtreeToken: "token",
+    selected: 1,
+  });
+  const page = {
+    kind: "answer",
+    notLive: [],
+    subtrees: [],
+    selectedByKind: zeroCounts,
+    descendantsByKind: zeroCounts,
+    nextCursor: null,
+  } as const;
+  const parses = (overrides: object) =>
+    responseSchema.safeParse({ ...page, ...overrides }).success;
+
+  it("returns an outermost subtree with its selected weight and both kind counts", () => {
+    const answer = {
+      ...page,
+      subtrees: [{ ...subtree("a"), selected: 3 }],
+      notLive: ["z"],
+      selectedByKind: { ...zeroCounts, spec: 2, ticket: 1 },
+      descendantsByKind: { ...zeroCounts, file: 1 },
+      nextCursor: "next",
+    };
+    expect(responseSchema.safeParse(answer)).toMatchObject({
+      success: true,
+      data: answer,
+    });
   });
 
-  const answer = (
-    notLive: readonly string[],
-    subtrees: readonly SelectedSubtree[],
-  ): boolean =>
-    contractOf("epic.index.summarizeSubtrees").responseSchema.safeParse({
-      kind: "answer",
-      descendantsByKind,
-      notLive,
-      subtrees,
-    }).success;
-
-  it("holds notLive to the request's artifact cap", () => {
-    const ids = (count: number) =>
-      Array.from(
-        { length: count },
-        (_, index) => `a${String(index).padStart(4, "0")}`,
-      );
-    expect(answer(ids(EPIC_INDEX_MAX_SUMMARY_ARTIFACTS), [])).toBe(true);
-    expect(answer(ids(EPIC_INDEX_MAX_SUMMARY_ARTIFACTS + 1), [])).toBe(false);
+  it("accepts an empty continuation and a cursorExpired answer", () => {
+    expect(parses({ nextCursor: "next" })).toBe(true);
+    expect(responseSchema.safeParse({ kind: "cursorExpired" }).success).toBe(
+      true,
+    );
   });
 
-  it("states each live selected artifact with its token, a nested one naming the outermost above it", () => {
-    expect(
-      answer(
-        ["z"],
-        [subtree("a", null), subtree("b", "a"), subtree("c", null)],
-      ),
-    ).toBe(true);
-  });
-
-  it("refuses an id that is both live and not live", () => {
-    expect(answer(["a"], [subtree("a", null)])).toBe(false);
-  });
-
-  it("refuses a within that names an id no subtree lists", () => {
-    expect(answer([], [subtree("b", "a")])).toBe(false);
-  });
-
-  it("refuses a within that names a subtree itself within another", () => {
-    expect(
-      answer([], [subtree("a", null), subtree("b", "a"), subtree("c", "b")]),
-    ).toBe(false);
-  });
-
-  it("refuses subtrees out of artifact id order, and a duplicated one", () => {
-    expect(answer([], [subtree("b", null), subtree("a", null)])).toBe(false);
-    expect(answer([], [subtree("a", null), subtree("a", null)])).toBe(false);
-  });
-
-  it("refuses notLive out of id order", () => {
-    expect(answer(["b", "a"], [])).toBe(false);
-  });
-
-  it("takes a subtree token of 1 to 512 characters", () => {
+  it("requires a positive selected weight and a bounded non-empty token", () => {
     const withToken = (subtreeToken: string) =>
-      answer([], [{ artifactId: "a", within: null, subtreeToken }]);
-    expect(withToken("t")).toBe(true);
+      parses({
+        subtrees: [{ ...subtree("a"), subtreeToken }],
+        selectedByKind: oneSpec,
+      });
+    expect(parses({ subtrees: [{ ...subtree("a"), selected: 0 }] })).toBe(
+      false,
+    );
+    expect(withToken("")).toBe(false);
     expect(withToken("t".repeat(EPIC_INDEX_MAX_OPAQUE_VALUE_LENGTH))).toBe(
       true,
     );
-    expect(withToken("")).toBe(false);
     expect(withToken("t".repeat(EPIC_INDEX_MAX_OPAQUE_VALUE_LENGTH + 1))).toBe(
       false,
     );
   });
 
-  it("refuses an answer that selects nothing", () => {
-    expect(answer([], [])).toBe(false);
+  it("checks agreement between subtree weights, selected counts, and descendants", () => {
+    expect(
+      parses({
+        subtrees: [{ ...subtree("a"), selected: 2 }],
+        selectedByKind: oneSpec,
+      }),
+    ).toBe(false);
+    expect(parses({ descendantsByKind: oneSpec, nextCursor: "next" })).toBe(
+      false,
+    );
   });
 
-  it("holds the ids of notLive and subtrees together to the request's cap", () => {
-    const ids = (count: number) =>
-      Array.from(
-        { length: count },
-        (_, index) => `a${String(index).padStart(4, "0")}`,
-      );
+  it("refuses unordered or duplicated ids and overlap between the lists", () => {
+    const twoSpecs = { ...zeroCounts, spec: 2 };
     expect(
-      answer(ids(EPIC_INDEX_MAX_SUMMARY_ARTIFACTS - 1), [subtree("z", null)]),
-    ).toBe(true);
+      parses({
+        subtrees: [subtree("b"), subtree("a")],
+        selectedByKind: twoSpecs,
+      }),
+    ).toBe(false);
     expect(
-      answer(ids(EPIC_INDEX_MAX_SUMMARY_ARTIFACTS), [subtree("z", null)]),
+      parses({
+        subtrees: [subtree("a"), subtree("a")],
+        selectedByKind: twoSpecs,
+      }),
+    ).toBe(false);
+    expect(parses({ notLive: ["b", "a"] })).toBe(false);
+    expect(
+      parses({
+        subtrees: [subtree("a")],
+        selectedByKind: oneSpec,
+        notLive: ["a"],
+      }),
     ).toBe(false);
   });
 
-  it("requires subtrees on an answer", () => {
+  it("holds subtrees and missing picks to one shared page entry cap", () => {
+    const notLive = Array.from(
+      { length: EPIC_INDEX_MAX_SUMMARY_PAGE_ENTRIES },
+      (_, index) => `p${String(index).padStart(5, "0")}`,
+    );
+    const answer = { subtrees: [subtree("a")], selectedByKind: oneSpec };
+    expect(parses({ ...answer, notLive: notLive.slice(1) })).toBe(true);
+    expect(parses({ ...answer, notLive })).toBe(false);
+  });
+
+  it("refuses a summary page above the UTF-8 byte target even below the entry cap", () => {
+    const id = "界".repeat(Math.floor(EPIC_INDEX_PIN_FRAME_TARGET_BYTES / 3));
+    expect(parses({ notLive: [id.slice(100)] })).toBe(true);
+    expect(parses({ notLive: [id] })).toBe(false);
+  });
+
+  it("checks incoming unknown reply fields before projection", () => {
+    expect(parses({ extra: "small" })).toBe(true);
     expect(
-      contractOf("epic.index.summarizeSubtrees").responseSchema.safeParse({
-        kind: "answer",
-        descendantsByKind,
-        notLive: [],
-      }).success,
+      parses({
+        extra: "界".repeat(Math.floor(EPIC_INDEX_PIN_FRAME_TARGET_BYTES / 3)),
+      }),
     ).toBe(false);
+  });
+
+  const oversizedEntry = {
+    kind: "unavailable",
+    reason: "entryTooLarge",
+  } as const;
+
+  it("permits a terminal refusal for a missing pick too large for an empty answer", () => {
+    const id = "a".repeat(pickRoom(null));
+    expect(opens({ ...emptySelection, include: [id] }, null)).toBe(true);
+    expect(parses({ notLive: [id] })).toBe(false);
+    expect(responseSchema.safeParse(oversizedEntry)).toMatchObject({
+      success: true,
+      data: oversizedEntry,
+    });
+  });
+
+  it("permits the same refusal for an outermost subtree too large for an empty answer", () => {
+    const id = "a".repeat(pickRoom(null));
+    expect(opens({ ...emptySelection, positions: [root] }, null)).toBe(true);
+    expect(parses({ subtrees: [subtree(id)], selectedByKind: oneSpec })).toBe(
+      false,
+    );
+    expect(responseSchema.safeParse(oversizedEntry).success).toBe(true);
+    expect(
+      responseSchema.safeParse({ ...oversizedEntry, nextCursor: "more" })
+        .success,
+    ).toBe(false);
+  });
+
+  it("keeps the terminal reason local to subtree summaries", () => {
+    for (const method of METHODS) {
+      if (method === "epic.index.summarizeSubtrees") continue;
+      expect(
+        contractOf(method).responseSchema.safeParse(oversizedEntry).success,
+      ).toBe(false);
+    }
   });
 });
 

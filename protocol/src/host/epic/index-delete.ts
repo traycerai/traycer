@@ -3,8 +3,8 @@
  * the person confirmed, or nothing.
  *
  * The app shows the counts from `epic.index.summarizeSubtrees`
- * (`index-questions.ts`) and, once the person confirms, sends the selected
- * artifact's `subtreeToken` back with the delete. The serving computer
+ * (`index-questions.ts`) and, once the person confirms, sends one delete per
+ * outermost subtree with its `subtreeToken`. The serving computer
  * compares the live subtree with the token in the same write that deletes it,
  * under that write's lock, and answers `deleted` only once that write has
  * committed. Nothing is removed before the check, and nothing is deleted

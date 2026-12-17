@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { hostStreamRpcRegistry } from "@traycer/protocol/host/index";
 import { EPIC_INDEX_EXPORT_WINDOW } from "@traycer/protocol/host/epic/index-export";
-import { EPIC_INDEX_MAX_SUMMARY_ARTIFACTS } from "@traycer/protocol/host/epic/index-questions";
+import { EPIC_INDEX_PIN_FRAME_TARGET_BYTES } from "@traycer/protocol/host/epic/index-subscribe";
 
 const line = hostStreamRpcRegistry["epic.index.exportSelection"][1].versions[0];
 const openRequest = line.contract.openRequestSchema;
@@ -10,13 +10,6 @@ const clientFrame = line.contract.clientFrameSchema;
 
 const text = { hasBinaryPayload: false, authorityEpoch: "epoch-1" } as const;
 const clientText = { hasBinaryPayload: false } as const;
-
-function ids(count: number): string[] {
-  return Array.from(
-    { length: count },
-    (_, index) => `a${String(index).padStart(4, "0")}`,
-  );
-}
 
 const entryFrame = {
   kind: "entry",
@@ -35,7 +28,7 @@ describe("epic.index.exportSelection", () => {
     ).toBe(0);
   });
 
-  it("opens on the whole task or on a selection of artifacts", () => {
+  it("opens on the whole task or on a selection of levels and picks", () => {
     expect(
       openRequest.safeParse({ epicId: "e", selection: { kind: "task" } })
         .success,
@@ -44,25 +37,71 @@ describe("epic.index.exportSelection", () => {
       openRequest.safeParse({
         epicId: "e",
         selection: {
-          kind: "artifacts",
-          artifactIds: ["a"],
+          kind: "selection",
+          selection: {
+            positions: [{ kind: "root" }],
+            include: ["a"],
+            exclude: ["b"],
+          },
           includeNested: true,
         },
       }).success,
     ).toBe(true);
   });
 
-  it("takes 1 to 500 artifact ids, strictly ascending", () => {
-    const selecting = (artifactIds: readonly string[]) =>
+  it("applies the same pick ordering and whole-request byte bound to export", () => {
+    const opens = (epicId: string, include: readonly string[]) =>
+      openRequest.safeParse({
+        epicId,
+        selection: {
+          kind: "selection",
+          selection: { positions: [], include, exclude: [] },
+          includeNested: false,
+        },
+      }).success;
+    expect(opens("e", ["a", "b"])).toBe(true);
+    expect(opens("e", ["b", "a"])).toBe(false);
+    expect(
+      opens("界".repeat(Math.floor(EPIC_INDEX_PIN_FRAME_TARGET_BYTES / 3)), [
+        "a",
+      ]),
+    ).toBe(false);
+  });
+
+  it("refuses unmodeled fields that could be stripped before sizing the export open", () => {
+    const selection = {
+      kind: "selection",
+      selection: { positions: [{ kind: "root" }], include: ["a"], exclude: [] },
+      includeNested: false,
+    };
+    const extra = "界".repeat(
+      Math.floor(EPIC_INDEX_PIN_FRAME_TARGET_BYTES / 3),
+    );
+    expect(
+      openRequest.safeParse({ epicId: "e", selection, extra }).success,
+    ).toBe(false);
+    expect(
       openRequest.safeParse({
         epicId: "e",
-        selection: { kind: "artifacts", artifactIds, includeNested: false },
-      }).success;
-    expect(selecting(ids(EPIC_INDEX_MAX_SUMMARY_ARTIFACTS))).toBe(true);
-    expect(selecting([])).toBe(false);
-    expect(selecting(ids(EPIC_INDEX_MAX_SUMMARY_ARTIFACTS + 1))).toBe(false);
-    expect(selecting(["b", "a"])).toBe(false);
-    expect(selecting(["a", "a"])).toBe(false);
+        selection: {
+          ...selection,
+          selection: {
+            ...selection.selection,
+            positions: [{ kind: "root", extra }],
+          },
+        },
+      }).success,
+    ).toBe(false);
+  });
+
+  it("does not use the summary's terminal refusal", () => {
+    expect(
+      serverFrame.safeParse({
+        kind: "unavailable",
+        hasBinaryPayload: false,
+        reason: "entryTooLarge",
+      }).success,
+    ).toBe(false);
   });
 
   it("says a plan is unavailable without an authority epoch", () => {
