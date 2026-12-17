@@ -14,13 +14,12 @@ import type { ChatMessage as ChatMessageModel } from "@/stores/composer/chat-sto
 
 /**
  * A profile id is HOST-LOCAL - it names a managed config dir on one machine -
- * so an anchor a fork/clone carried here from another host can never match
- * this host's `providers.list`, and the old "(removed)" verdict accused the
- * user of deleting a profile that is alive and well on the other machine.
+ * so an anchor carried here from another host by a move, fork, or clone cannot
+ * be judged against this host's `providers.list` and must not render a
+ * "Ran on ..." footer on every migrated user message.
  *
- * The provenance itself stays: which account a past turn ran on is useful.
- * Only the removal claim is dropped, and only for a FOREIGN anchor - a
- * same-host miss is a genuine deletion and still says "(removed)".
+ * A same-host miss recorded in `removedProfiles` is a genuine deletion and
+ * still renders "Ran on <label> (removed)".
  */
 
 vi.mock("@/lib/epic-selectors", () => ({
@@ -168,9 +167,9 @@ function renderAnchoredMessage(anchorHostId: string, removed: boolean) {
 describe("cross-host profile provenance footer", () => {
   afterEach(() => cleanup());
 
-  it("drops the removal claim for a turn that ran on another host", () => {
+  it("hides the footer for a turn that ran on another host", () => {
     renderAnchoredMessage(OTHER_HOST, false);
-    expect(screen.getByText("Ran on Work")).not.toBeNull();
+    expect(screen.queryByText("Ran on Work")).toBeNull();
     expect(screen.queryByText("Ran on Work (removed)")).toBeNull();
   });
 

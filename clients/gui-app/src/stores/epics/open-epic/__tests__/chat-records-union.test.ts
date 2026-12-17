@@ -288,6 +288,7 @@ describe("chats.byId unions the host's records with the doc projection", () => {
       docResident: false,
       pendingMove: false,
       settings: null,
+      runSettingsSummary: "claude",
       archivedAt: null,
     });
     // Tree position, which is what a store-only chat lost entirely.

@@ -66,7 +66,10 @@ import {
   createOutcomeIsDecidable,
 } from "@/lib/epics/epic-existence-poll";
 import type { LandingSendDeadline } from "@/lib/epics/held-landing-sends";
-import { reportEpicCreateRefusal } from "@/lib/epics/report-epic-create-refusal";
+import {
+  reportEpicCreateRefusal,
+  reportOpeningMismatch,
+} from "@/lib/epics/report-epic-create-refusal";
 import { hashOnlyImageHashes } from "@/lib/composer/image-atoms";
 import {
   currentDraftBlobOwnerId,
@@ -233,15 +236,8 @@ export function useEpicCreateForClient(
     },
     requiredHostMethodVersion: (variables) =>
       createFloorFor(variables.owner ?? null),
-    // The epic this request is MINTING, which makes a replay of the frame the
-    // same create rather than a second one. Only stable because hash-only
-    // content keeps the params byte-identical across that replay - an inlined
-    // create re-encodes megabytes of base64 and would fingerprint differently -
-    // so the key and the by-hash submit are one change, not two.
-    //
-    // GUI ONLY, by construction: host-agent sessions advertise
-    // `capabilities: []` and the transport strips the key there, so the
-    // create-ambiguity fix does not reach the host-to-host path.
+    // The task ID stays stable over transport retries. A create carrying an
+    // opening also compares its original content at the destination.
     idempotencyKey: (variables) => variables.epic.id,
     // The `missing-attachment-bytes` retry, and it lives HERE - inside the
     // mutation function, below every refusal arm - for a reason the arms
@@ -254,9 +250,7 @@ export function useEpicCreateForClient(
     // One re-upload and one re-dispatch, and exactly one: `resolveResponse` is
     // not re-entered for the response `redispatch` returns, so a second refusal
     // is what the arms see. The re-dispatch is under the SAME key on purpose -
-    // the host discards this refusal from its idempotency cache, and without
-    // that discard the cached refusal would replay for the whole 10-minute TTL
-    // because the retry's params are byte-identical.
+    // the host compares the opening with its durable receipt on every retry.
     //
     // NOT the `local-store-unavailable` path. That refusal's remedy is a
     // person's (rebind the store) and its Repair button starts a NEW submit
@@ -368,7 +362,14 @@ export function useEpicCreateForClient(
             mode: "chat",
             blocker: `refused:${response.refusal.kind}`,
           });
-          if (response.refusal.kind !== "missing-attachment-bytes")
+          if (response.refusal.kind === "mismatch")
+            reportOpeningMismatch(
+              response.refusal,
+              variables.chat?.initialMessage,
+              ctx.hostId,
+              client?.getActiveHostId() ?? null,
+            );
+          else if (response.refusal.kind !== "missing-attachment-bytes")
             reportEpicCreateRefusal(response.refusal, ctx.hostId);
           return;
         }

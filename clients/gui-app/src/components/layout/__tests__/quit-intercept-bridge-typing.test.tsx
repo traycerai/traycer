@@ -29,22 +29,18 @@ import {
 } from "@testing-library/react";
 import { QuitInterceptBridge } from "@/components/layout/bridges/quit-intercept-bridge";
 import { __getOpenEpicRegistryForTests } from "@/lib/registries/epic-session-registry";
-import type { EpicStreamClientFactory } from "@/stores/epics/open-epic/store";
 import {
   openStoreForTest,
   type OpenedStoreForTest,
 } from "@/stores/epics/open-epic/test-support/open-store-for-test";
+import {
+  answeringWorkspaceContext,
+  createLaneSessionDriver,
+  emptyWorkspaceContext,
+  laneTask,
+} from "@/stores/epics/open-epic/test-support/lane-session-fixture";
 
 type Handler = (payload: unknown) => void;
-
-const noopStreamClientFactory: EpicStreamClientFactory = () => ({
-  applyUpdate: () => undefined,
-  awareness: () => undefined,
-  applyArtifactRoomUpdate: () => undefined,
-  artifactRoomAwareness: () => undefined,
-  retryMigration: () => undefined,
-  close: () => undefined,
-});
 
 interface Edge {
   readonly respondToQuitRequest: Mock<(payload: unknown) => Promise<void>>;
@@ -118,22 +114,42 @@ function installEdge(): Edge {
 }
 
 function openEpic(epicId: string): OpenedStoreForTest {
+  const driver = createLaneSessionDriver({
+    onLanesOpened: null,
+    unaries: answeringWorkspaceContext(
+      emptyWorkspaceContext({
+        epicId,
+        title: `Epic ${epicId}`,
+        permissionRole: "editor",
+      }),
+    ),
+  });
   const handle = openStoreForTest({
     epicId,
     userId: null,
-    factories: {
-      streamClientFactory: noopStreamClientFactory,
-      laneSelection: null,
-    },
-    writeCommand: null,
+    factories: driver.factories,
+    // The host never answers a write here, so every edit stays unconfirmed:
+    // the unsaved work the quit question is about.
+    writeCommand: () => new Promise(() => undefined),
   });
+  driver.serve(laneTask({ title: `Epic ${epicId}` }));
   __getOpenEpicRegistryForTests().acquireMounted(epicId, () => handle);
   return handle;
 }
 
-/** The person types: a local edit to the Epic's document. */
+/**
+ * The person types: a title edit, submitted as the task's write command the way
+ * the title editors submit it, which the host has not confirmed.
+ */
 async function type(handle: OpenedStoreForTest, title: string): Promise<void> {
-  handle.doc.getMap("epic").set("title", title);
+  const submission = handle.store.getState().submitWriteCommand({
+    kind: "update-epic-title",
+    title,
+    updatedAt: 2,
+  });
+  if (submission === "busy") throw new Error("a title write is already open");
+  if ((await submission) === null)
+    throw new Error("the title edit was refused");
   await handle.flush();
 }
 

@@ -74,7 +74,7 @@ import type {
 } from "@/stores/chats/chat-session-store";
 import type { SandboxSummary } from "@traycer/protocol/host/sandbox-control";
 import type { HostSandboxState } from "@traycer/protocol/host/host-status";
-import type { CreateChatResponseV12 } from "@traycer/protocol/host/epic/unary-schemas";
+import type { CreateChatResponseV17 } from "@traycer/protocol/host/epic/unary-schemas";
 import type { GuiHarnessId } from "@traycer/protocol/host/index";
 import type { ProviderProfile } from "@traycer/protocol/host/provider-schemas";
 import {
@@ -2191,7 +2191,7 @@ async function contentForHost(
 
 type CreateChatAsync = (
   input: PendingChatMutationInput,
-) => Promise<CreateChatResponseV12>;
+) => Promise<CreateChatResponseV17>;
 
 /** Records the exact chat payload durably before any host request can begin. */
 function deliverPendingSend(input: {
@@ -3283,7 +3283,7 @@ async function createSandboxChat(
   input: CreateChatMutationInput,
   createChat: CreateChatAsync,
   issueCurrent: PendingChatMutationInput["issueCurrent"],
-): Promise<CreateChatResponseV12> {
+): Promise<CreateChatResponseV17> {
   const { initialMessage, hostId, epicId, chatId } = input;
   const accountId = send.userId;
   const drafts = send.draftDeliveries;
@@ -3477,7 +3477,7 @@ function refusePendingDispatch(
 function finishDispatchUi(
   send: PendingSandboxSend,
   dispatch: PendingSandboxSendDispatch,
-  response: CreateChatResponseV12,
+  response: CreateChatResponseV17,
   navigateNestedFocus: NavigateNestedFocus,
 ): void {
   if (send.request.kind === "chat") {

@@ -1,0 +1,426 @@
+import "../../../../../__tests__/test-browser-apis";
+import {
+  act,
+  fireEvent,
+  screen,
+  waitFor,
+  within,
+} from "@testing-library/react";
+import userEvent, { type UserEvent } from "@testing-library/user-event";
+import { zipSync } from "fflate";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { requireViewingHostClient } from "@/components/settings/environment/__tests__/team-configuration-test-support";
+import { reachableHost } from "@/components/settings/environment/__tests__/mcp-skills-test-support";
+import { environmentPick } from "@/lib/skill-store/skills-pick";
+import { useJustAddedSkillStore } from "@/stores/settings/just-added-skill-store";
+import { useSkillsPickStore } from "@/stores/settings/skills-pick-store";
+import {
+  ACME_PLACE,
+  ENVIRONMENT_ID,
+  PERSONAL_ENVIRONMENT_ID,
+  PERSONAL_PLACE,
+  SIGNED_IN_USER,
+  SkillStoreShell,
+  WHOLE_ENVIRONMENT,
+  answered,
+  botRow,
+  environmentRow,
+  findListRow,
+  findNotice,
+  listedSkill,
+  minutesAgo,
+  mountSkillsPage,
+  mountSkillsPageInApp,
+  mountSkillsPageWithHandlers,
+  unmountSkillsPage,
+} from "./skill-store-test-support";
+
+const encoder = new TextEncoder();
+const VIEWING_HOST = { ...reachableHost, hostId: "mock-remote" };
+
+vi.mock("@/hooks/host/use-host-client-for-host-id", () => ({
+  useHostClientForHostId: (hostId: string | null) =>
+    hostId === null ? null : requireViewingHostClient(),
+}));
+
+vi.mock("@/components/diff/diff-content-primitive", async () => {
+  const { DiffStandIn, DiffFrameStandIn } = await import("./diff-stand-in");
+  return {
+    DiffContentFrame: DiffFrameStandIn,
+    DiffContentPrimitive: DiffStandIn,
+  };
+});
+
+afterEach(() => {
+  unmountSkillsPage();
+});
+
+function skillMarkdown(name: string, description: string): string {
+  return `---\nname: ${name}\ndescription: ${description}\n---\nSteps.\n`;
+}
+
+function makeFile(name: string, bytes: Uint8Array): File {
+  return new File([new Uint8Array(bytes)], name);
+}
+
+function fileTransferItem(file: File) {
+  return {
+    kind: "file",
+    webkitGetAsEntry: () => null,
+    getAsFile: () => file,
+  };
+}
+
+function dropFiles(dialog: HTMLElement, files: readonly File[]): void {
+  const dropText = within(dialog).getByText(
+    "Drop a skill folder, a .zip or a SKILL.md",
+  );
+  fireEvent.drop(dropText, {
+    dataTransfer: { items: files.map(fileTransferItem) },
+  });
+}
+
+async function openAddDialog(user: UserEvent): Promise<HTMLElement> {
+  const button = await screen.findByRole("button", { name: "Add skill" });
+  await waitFor(() => {
+    expect(button.hasAttribute("disabled")).toBe(false);
+  });
+  await user.click(button);
+  return screen.findByRole("dialog", { name: "Add skill" });
+}
+
+describe("Add skill dialog", () => {
+  it("opens with the environment name and drop area, rejects bad drops, and shows a good drop with file count and Replace", async () => {
+    const shell = new SkillStoreShell();
+    mountSkillsPage(shell, "team", "admin");
+    const user = userEvent.setup();
+
+    const dialog = await openAddDialog(user);
+    expect(within(dialog).getByText("Acme")).toBeTruthy();
+    expect(
+      within(dialog).getByText("Drop a skill folder, a .zip or a SKILL.md"),
+    ).toBeTruthy();
+    expect(
+      within(dialog).getByRole("button", { name: "Choose file" }),
+    ).toBeTruthy();
+
+    dropFiles(dialog, [makeFile("notes.txt", encoder.encode("not a skill"))]);
+    expect(
+      await within(dialog).findByText(
+        "notes.txt is not a skill. It needs a SKILL.md with a name and a description.",
+      ),
+    ).toBeTruthy();
+
+    const zipBytes = zipSync({
+      "deploy-notes/SKILL.md": encoder.encode(
+        skillMarkdown("deploy-notes", "Checklist before shipping."),
+      ),
+      "deploy-notes/guide.md": encoder.encode("Extra guide.\n"),
+    });
+    dropFiles(dialog, [makeFile("deploy-notes.zip", zipBytes)]);
+
+    expect(await within(dialog).findByText("deploy-notes.zip")).toBeTruthy();
+    expect(within(dialog).getByText("· 2 files")).toBeTruthy();
+    expect(within(dialog).getByText("deploy-notes")).toBeTruthy();
+    expect(within(dialog).getByText("Checklist before shipping.")).toBeTruthy();
+    expect(
+      within(dialog).getByRole("button", { name: "Applies to All of Acme" }),
+    ).toBeTruthy();
+
+    await user.click(within(dialog).getByRole("button", { name: "Replace" }));
+    expect(
+      within(dialog).getByText("Drop a skill folder, a .zip or a SKILL.md"),
+    ).toBeTruthy();
+  });
+
+  it("starts Applies to from a bot pick and sends create with that bot", async () => {
+    const shell = new SkillStoreShell();
+    shell.places = [
+      environmentRow(ACME_PLACE),
+      botRow("task-release", "chat-release", "Release bot", ACME_PLACE),
+    ];
+    useSkillsPickStore.setState({
+      pick: {
+        kind: "bot",
+        taskId: "task-release",
+        chatId: "chat-release",
+        name: "Release bot",
+        environment: ACME_PLACE,
+      },
+    });
+    shell.onWrite = () => answered({ outcome: "live", skillId: "skill-bot-1" });
+    mountSkillsPageInApp(shell, "admin");
+    const user = userEvent.setup();
+
+    const dialog = await openAddDialog(user);
+    const md = skillMarkdown("release-check", "Verify release artifacts.");
+    dropFiles(dialog, [makeFile("SKILL.md", encoder.encode(md))]);
+
+    expect(
+      await within(dialog).findByRole("button", {
+        name: "Applies to Only Release bot",
+      }),
+    ).toBeTruthy();
+
+    await user.click(within(dialog).getByRole("button", { name: "Add" }));
+
+    expect(await findNotice("Added")).toBeTruthy();
+    expect(shell.writes()).toEqual([
+      {
+        kind: "create",
+        places: [
+          { kind: "bot", taskId: "task-release", chatId: "chat-release" },
+        ],
+        files: [{ path: "SKILL.md", content: btoa(md) }],
+        reason: "Added",
+      },
+    ]);
+  });
+
+  it("blocks adding a name the environment already uses, including a built-in", async () => {
+    const shell = new SkillStoreShell();
+    shell.skills = [listedSkill({ skillId: "existing-skill" })];
+    mountSkillsPageWithHandlers(shell, "team", "admin", {
+      "environment.host.list": () => ({ hosts: [VIEWING_HOST] }),
+      "environment.builtInSkills.list": () => ({
+        outcome: "listed",
+        release: "app-v1",
+        skills: [
+          {
+            id: "traycer-plan",
+            name: "traycer-plan",
+            description: "Built-in.",
+          },
+        ],
+      }),
+    });
+    const user = userEvent.setup();
+
+    const dialog = await openAddDialog(user);
+    dropFiles(dialog, [
+      makeFile(
+        "SKILL.md",
+        encoder.encode(skillMarkdown("existing-skill", "Duplicate ordinary.")),
+      ),
+    ]);
+
+    expect(
+      await within(dialog).findByText("Already here. Rename it in the file."),
+    ).toBeTruthy();
+    expect(
+      within(dialog)
+        .getByRole("button", { name: "Add" })
+        .hasAttribute("disabled"),
+    ).toBe(true);
+
+    await user.click(within(dialog).getByRole("button", { name: "Replace" }));
+    dropFiles(dialog, [
+      makeFile(
+        "SKILL.md",
+        encoder.encode(skillMarkdown("traycer-plan", "Duplicate built-in.")),
+      ),
+    ]);
+
+    expect(
+      await within(dialog).findByText("Already here. Rename it in the file."),
+    ).toBeTruthy();
+    expect(
+      within(dialog)
+        .getByRole("button", { name: "Add" })
+        .hasAttribute("disabled"),
+    ).toBe(true);
+  });
+
+  it("keeps Add disabled and shows no Already here until the environment's skill list is read, then enables Add for a free name", async () => {
+    const shell = new SkillStoreShell();
+    const releaseList = shell.hold("list");
+    mountSkillsPage(shell, "team", "admin");
+    const user = userEvent.setup();
+
+    const dialog = await openAddDialog(user);
+    dropFiles(dialog, [
+      makeFile(
+        "SKILL.md",
+        encoder.encode(skillMarkdown("deploy-notes", "Checklist.")),
+      ),
+    ]);
+    await within(dialog).findByText("deploy-notes");
+
+    expect(
+      within(dialog)
+        .getByRole("button", { name: "Add" })
+        .hasAttribute("disabled"),
+    ).toBe(true);
+    expect(
+      within(dialog).queryByText("Already here. Rename it in the file."),
+    ).toBeNull();
+
+    releaseList();
+
+    await waitFor(() => {
+      expect(
+        within(dialog)
+          .getByRole("button", { name: "Add" })
+          .hasAttribute("disabled"),
+      ).toBe(false);
+    });
+    expect(
+      within(dialog).queryByText("Already here. Rename it in the file."),
+    ).toBeNull();
+  });
+
+  it("creates the skill on live, says Added, closes, marks the new skill id for its tint, and does not flash Already here while pending", async () => {
+    const shell = new SkillStoreShell();
+    const md = skillMarkdown("deploy-notes", "Checklist before shipping.");
+    const deletedGate: { release: (() => void) | null } = { release: null };
+    shell.onWrite = () => {
+      shell.skills = [
+        listedSkill({
+          skillId: "new-skill-42",
+          inUse: {
+            version: "new-skill-42-v1",
+            name: "deploy-notes",
+            description: "Checklist before shipping.",
+            places: [WHOLE_ENVIRONMENT],
+            changedAt: minutesAgo(0),
+          },
+        }),
+      ];
+      // Hold deleted so the list refresh completes while Add is still pending.
+      deletedGate.release = shell.hold("deleted");
+      return answered({ outcome: "live", skillId: "new-skill-42" });
+    };
+    mountSkillsPage(shell, "team", "admin");
+    const user = userEvent.setup();
+
+    const dialog = await openAddDialog(user);
+    dropFiles(dialog, [makeFile("SKILL.md", encoder.encode(md))]);
+    await within(dialog).findByText("deploy-notes");
+
+    await user.click(within(dialog).getByRole("button", { name: "Add" }));
+
+    // Wait for the list refresh to render the new row while Add is still pending.
+    expect(await findListRow("deploy-notes")).toBeTruthy();
+    expect(
+      within(dialog).queryByText("Already here. Rename it in the file."),
+    ).toBeNull();
+
+    if (deletedGate.release === null) throw new Error("expected deleted hold");
+    deletedGate.release();
+
+    expect(await findNotice("Added")).toBeTruthy();
+    await waitFor(() => {
+      expect(screen.queryByRole("dialog", { name: "Add skill" })).toBeNull();
+    });
+    expect(useJustAddedSkillStore.getState().skillId).toBe("new-skill-42");
+    expect(
+      (await findListRow("deploy-notes")).className.includes("skill-row-added"),
+    ).toBe(true);
+    expect(shell.writes()).toEqual([
+      {
+        kind: "create",
+        places: [{ kind: "environment", environmentId: ENVIRONMENT_ID }],
+        files: [{ path: "SKILL.md", content: btoa(md) }],
+        reason: "Added",
+      },
+    ]);
+  });
+
+  it("says Sent for approval on waiting and closes", async () => {
+    const shell = new SkillStoreShell();
+    shell.onWrite = () => answered({ outcome: "waiting", skillId: "w-1" });
+    mountSkillsPage(shell, "team", "editor");
+    const user = userEvent.setup();
+
+    const dialog = await openAddDialog(user);
+    dropFiles(dialog, [
+      makeFile(
+        "SKILL.md",
+        encoder.encode(skillMarkdown("deploy-notes", "Checklist.")),
+      ),
+    ]);
+    await within(dialog).findByText("deploy-notes");
+
+    await user.click(within(dialog).getByRole("button", { name: "Add" }));
+
+    expect(await findNotice("Sent for approval")).toBeTruthy();
+    await waitFor(() => {
+      expect(screen.queryByRole("dialog", { name: "Add skill" })).toBeNull();
+    });
+  });
+
+  it("disables Replace and Cancel while Add is on its way", async () => {
+    const shell = new SkillStoreShell();
+    const releaseWrite = shell.hold("write");
+    mountSkillsPage(shell, "team", "admin");
+    const user = userEvent.setup();
+
+    const dialog = await openAddDialog(user);
+    dropFiles(dialog, [
+      makeFile(
+        "SKILL.md",
+        encoder.encode(skillMarkdown("deploy-notes", "Checklist.")),
+      ),
+    ]);
+    await within(dialog).findByText("deploy-notes");
+
+    await user.click(within(dialog).getByRole("button", { name: "Add" }));
+
+    await waitFor(() => {
+      expect(
+        within(dialog)
+          .getByRole("button", { name: "Replace" })
+          .hasAttribute("disabled"),
+      ).toBe(true);
+    });
+    expect(
+      within(dialog)
+        .getByRole("button", { name: "Cancel" })
+        .hasAttribute("disabled"),
+    ).toBe(true);
+
+    releaseWrite();
+    await waitFor(() => {
+      expect(screen.queryByRole("dialog", { name: "Add skill" })).toBeNull();
+    });
+  });
+
+  it("disables Add skill when the environment descriptor is unavailable, and closes the dialog when switching environments", async () => {
+    const missingShell = new SkillStoreShell();
+    mountSkillsPageWithHandlers(missingShell, "team", "admin", {
+      "environment.list": () => ({
+        environments: [
+          {
+            environmentId: PERSONAL_ENVIRONMENT_ID,
+            ownerKind: "user",
+            ownerId: SIGNED_IN_USER,
+            roomId: "room-personal",
+            label: PERSONAL_PLACE.name,
+            effectiveRole: "owner",
+            kind: "personal",
+            hostCount: 1,
+            providerHandle: null,
+          },
+        ],
+      }),
+    });
+
+    const addButton = await screen.findByRole("button", { name: "Add skill" });
+    expect(addButton.hasAttribute("disabled")).toBe(true);
+    unmountSkillsPage();
+
+    const shell = new SkillStoreShell();
+    useSkillsPickStore.setState({ pick: environmentPick(ACME_PLACE) });
+    mountSkillsPageInApp(shell, "admin");
+    const user = userEvent.setup();
+
+    await openAddDialog(user);
+    act(() => {
+      useSkillsPickStore.getState().setPick(environmentPick(PERSONAL_PLACE));
+    });
+
+    await waitFor(() => {
+      expect(screen.queryByRole("dialog", { name: "Add skill" })).toBeNull();
+    });
+  });
+});

@@ -5865,6 +5865,7 @@ function useChatTileSessionViewModel(
         sourceChatTitle: state.chat?.title ?? "",
         sourceOwnerUserId: state.chat?.userId ?? null,
         command: input.command,
+        browserAnnotations: input.browserAnnotations,
         content: input.content,
         settings: input.settings,
         ...(input.draftDeliveries === undefined
@@ -6270,12 +6271,6 @@ function useChatTileSessionViewModel(
             activeTurnStatus !== null ||
             composerActiveTurnStatus !== null ||
             hasTurnActivity,
-          // Distinguishes WHY the owner reads active, for the disabled-remove
-          // tooltip wording only (the disable decision itself stays on the
-          // broader `isOwnerActive` - a live background Bash/Monitor
-          // could still be reading or writing in the folder even with no
-          // foreground turn active). A drain handoff can also keep the owner
-          // active before there is an owned turn for the "stop" wording.
           hasActiveTurn: composerActiveTurnStatus !== null,
           ownerLabel: node.name,
           // While a queued message is edited the picker shows that message's

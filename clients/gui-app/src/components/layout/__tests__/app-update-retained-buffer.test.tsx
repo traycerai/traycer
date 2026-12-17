@@ -29,8 +29,8 @@ import { RunnerHostProvider } from "@/providers/runner-host-provider";
 import { __getOpenEpicRegistryForTests } from "@/lib/registries/epic-session-registry";
 import { liveHandleHasUnsyncedEdits } from "@/stores/epics/open-epic/session-registry";
 import { useDesktopDialogStore } from "@/stores/dialogs/desktop-dialog-store";
-import { type EpicStreamClientFactory } from "@/stores/epics/open-epic/store";
 import { openStoreForTest } from "@/stores/epics/open-epic/test-support/open-store-for-test";
+import { silentLaneFactories } from "@/stores/epics/open-epic/test-support/lane-session-fixture";
 import type {
   DesktopAppUpdateCheckIntent,
   DesktopAppUpdateChannelChange,
@@ -89,15 +89,6 @@ const toastMock = vi.hoisted(() => {
 vi.mock("sonner", () => ({
   toast: toastMock,
 }));
-
-const noopStreamClientFactory: EpicStreamClientFactory = () => ({
-  applyUpdate: () => undefined,
-  awareness: () => undefined,
-  applyArtifactRoomUpdate: () => undefined,
-  artifactRoomAwareness: () => undefined,
-  retryMigration: () => undefined,
-  close: () => undefined,
-});
 
 const IDLE_SNAPSHOT: DesktopAppUpdateSnapshot = {
   sequence: 0,
@@ -228,35 +219,25 @@ function seedRetainedBuffer(liveDirty: boolean): {
   const outgoing = openStoreForTest({
     epicId: EPIC_ID,
     userId: null,
-    // The factories go to the COMPOSITION now, not the store:
-    // `createOpenEpicStore` stopped constructing a runtime, so a
-    // suite that used to hand it a `streamClientFactory` has nothing
-    // to hand it. `handle.doc` still resolves because this harness
-    // builds the runtime in THIS thread.
-    factories: {
-      streamClientFactory: noopStreamClientFactory,
-      laneSelection: null,
-    },
+    factories: silentLaneFactories(),
     // Explicit: `null` means this suite never writes, so a write in
     // one that said so fails rather than resolving quietly.
     writeCommand: null,
   });
-  outgoing.doc.getMap("epic").set("title", "Rewrite the onboarding");
-  outgoing.store.setState({ isDirty: true, unsyncedQueueSize: 3 });
+  outgoing.store.setState({
+    epic: {
+      ...outgoing.store.getState().epic,
+      title: "Rewrite the onboarding",
+    },
+    isDirty: true,
+    unsyncedQueueSize: 3,
+  });
   registry.acquireMounted(EPIC_ID, () => outgoing);
 
   const incoming = openStoreForTest({
     epicId: EPIC_ID,
     userId: null,
-    // The factories go to the COMPOSITION now, not the store:
-    // `createOpenEpicStore` stopped constructing a runtime, so a
-    // suite that used to hand it a `streamClientFactory` has nothing
-    // to hand it. `handle.doc` still resolves because this harness
-    // builds the runtime in THIS thread.
-    factories: {
-      streamClientFactory: noopStreamClientFactory,
-      laneSelection: null,
-    },
+    factories: silentLaneFactories(),
     // Explicit: `null` means this suite never writes, so a write in
     // one that said so fails rather than resolving quietly.
     writeCommand: null,
@@ -577,21 +558,16 @@ describe("app update install vs a retained unsynced buffer", () => {
     const handle = openStoreForTest({
       epicId: "epic-syncable",
       userId: null,
-      // The factories go to the COMPOSITION now, not the store:
-      // `createOpenEpicStore` stopped constructing a runtime, so a
-      // suite that used to hand it a `streamClientFactory` has nothing
-      // to hand it. `handle.doc` still resolves because this harness
-      // builds the runtime in THIS thread.
-      factories: {
-        streamClientFactory: noopStreamClientFactory,
-        laneSelection: null,
-      },
+      factories: silentLaneFactories(),
       // Explicit: `null` means this suite never writes, so a write in
       // one that said so fails rather than resolving quietly.
       writeCommand: null,
     });
-    handle.doc.getMap("epic").set("title", "Syncable");
-    handle.store.setState({ isDirty: true, unsyncedQueueSize: 2 });
+    handle.store.setState({
+      epic: { ...handle.store.getState().epic, title: "Syncable" },
+      isDirty: true,
+      unsyncedQueueSize: 2,
+    });
     registry.acquireMounted("epic-syncable", () => handle);
 
     // Premise: there IS unsynced work, and none of it is unsyncable. Without

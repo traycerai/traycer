@@ -322,6 +322,31 @@ async function requestBytesOf<Variables>(
 }
 
 describe("useEpicCreateChatForHostClient viewer fence over the real transport", () => {
+  it("keeps viewer and modal draft metadata local when creating over the wire", async () => {
+    const original = queue();
+    const { send } = mount<CreateChatMutationInput>(original, [], (client) =>
+      useEpicCreateChatForHostClient(client),
+    );
+    const request = { ...createRequest(), initialMessage: null };
+    const variables: CreateChatMutationInput = {
+      ...request,
+      expectedViewerUserId: OWNER,
+      modalDraft: { draftId: "draft-1", revision: 3, userId: OWNER },
+    };
+
+    const outcome = send(variables);
+    const { socket } = await dialAndHoldFirstFrame(original, outcome);
+    const frame = await releaseFirstFrame(socket);
+    respond(socket, frame, { chatId: CHAT_ID });
+
+    expect((await outcome).kind).toBe("resolved");
+    expect(wireParams(frame)).toEqual(request);
+    expect(variables).toMatchObject({
+      expectedViewerUserId: OWNER,
+      modalDraft: { draftId: "draft-1", revision: 3, userId: OWNER },
+    });
+  });
+
   it("does not write a queued create when its original viewer's RPC credential changes", async () => {
     const cancellation = Promise.withResolvers<void>();
     let holdCancellation = false;

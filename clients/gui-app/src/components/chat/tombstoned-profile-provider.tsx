@@ -27,21 +27,19 @@ function resolveTombstonedProfileLabel(
   // whole async window before the query resolves.
   const state = providers.find((p) => p.providerId === providerId);
   if (state === undefined || state.profiles.length === 0) return null;
-  const label = anchor.labelSnapshot ?? "profile";
-  // The anchor's own `hostId` is the ORIGIN marker: a fork/clone copies
-  // non-boundary message bodies VERBATIM, so a carried anchor still names the
-  // host it was minted on rather than the host now rendering it. Every anchor
-  // variant declares `hostId` as a required string (no `.default`), so legacy
-  // anchors carry one too and this never degrades to a guess.
+  // The anchor's own `hostId` is the ORIGIN marker: a move, fork, or clone
+  // copies non-boundary message bodies VERBATIM, so a carried anchor still
+  // names the host it was minted on rather than the host now rendering it.
+  // Every anchor variant declares `hostId` as a required string (no `.default`),
+  // so legacy anchors carry one too and this never degrades to a guess.
   //
   // Checked BEFORE the local profile match, not after, so "minted elsewhere"
   // is decided structurally rather than resting on ids never colliding across
-  // machines. Behaviour-neutral today - managed ids are `randomUUID()`, and the
-  // one value identical on every host (the reserved `"ambient"` sentinel) never
-  // reaches an anchor, which spells ambient as `null` - but the ordering is
-  // what makes that a property of the code instead of a property of uuids.
+  // machines. Profile ids are host-local, so this host's list has nothing to
+  // say about a foreign anchor and renders no footer for it.
   // Do not "simplify" it back below the match.
-  if (anchor.hostId !== hostId) return { label, removedOnThisHost: false };
+  if (anchor.hostId !== hostId) return null;
+  const label = anchor.labelSnapshot ?? "profile";
   // A profile folded into a row that lists the anchor's id as an alias is the
   // same account. Only a removal this host records is called removed: an id
   // the list neither lists nor records proves nothing about the account.

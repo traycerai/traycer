@@ -651,6 +651,15 @@ export class PendingTask {
 
   refused(attempt: DraftSubmissionAttempt, kind: string): void {
     if (this.attempt !== attempt) return;
+    if (kind === "mismatch") {
+      // These IDs belong to the original. Return follow-ups without making
+      // the edited request eligible for Retry or another automatic handoff.
+      this.issued = null;
+      this.giveBack(false);
+      this.unmade = null;
+      this.hide();
+      return;
+    }
     this.madeNothing(attempt);
     if (kind === "missing-attachment-bytes")
       this.view.setState({ imageError: "Couldn’t deliver the images." });
