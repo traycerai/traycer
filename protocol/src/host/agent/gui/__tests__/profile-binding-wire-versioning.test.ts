@@ -1,10 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { z } from "zod";
-import {
-  downgradeResponseAcrossMajors,
-  upgradeRequestToVersion,
-  upgradeResponseToVersion,
-} from "@traycer/protocol/framework/index";
+import { upgradeRequestToVersion } from "@traycer/protocol/framework/index";
 import {
   hostRpcRegistry,
   hostStreamRpcRegistry,
@@ -543,12 +539,6 @@ const GET_BATCH = hostRpcRegistry["epic.getChatRunSettingsBatch"];
 
 describe.each(BINDINGS)("epic.getChatRunSettings with %s", (_name, binding) => {
   const answer = { settings: { ...STORED, profileBinding: binding } };
-  const frozenAnswer =
-    GET_SETTINGS[4].versions[1].contract.responseSchema.parse(answer);
-
-  it("@4.1 omits the binding and keeps the rest of the tuple", () => {
-    expect(frozenAnswer.settings).toEqual(STORED);
-  });
 
   it("@4.2 keeps the binding beside the rest of the tuple", () => {
     expect(
@@ -557,49 +547,12 @@ describe.each(BINDINGS)("epic.getChatRunSettings with %s", (_name, binding) => {
     ).toEqual({ ...STORED, profileBinding: binding });
   });
 
-  it("answers a missing chat the same on both lines", () => {
-    expect(
-      GET_SETTINGS[4].versions[1].contract.responseSchema.parse({
-        settings: null,
-      }),
-    ).toEqual({ settings: null });
+  it("answers a missing chat with null", () => {
     expect(
       GET_SETTINGS[4].versions[2].contract.responseSchema.parse({
         settings: null,
       }),
     ).toEqual({ settings: null });
-  });
-
-  it("upgrading a 4.1 answer to 4.2 does not invent a binding", () => {
-    const upgraded = upgradeResponseToVersion(
-      GET_SETTINGS,
-      { major: 4, minor: 1 },
-      { major: 4, minor: 2 },
-      frozenAnswer,
-    );
-    expect(upgraded.settings).toEqual(STORED);
-  });
-
-  it("downgrading the live answer to every older major leaves no binding", () => {
-    const live =
-      GET_SETTINGS[4].versions[2].contract.responseSchema.parse(answer);
-    // The answer being downgraded does carry the key, so absence is the bridge's.
-    expect(hasBinding(live)).toBe(true);
-    const downgrades = [
-      downgradeResponseAcrossMajors(GET_SETTINGS, 4, 3, live),
-      downgradeResponseAcrossMajors(GET_SETTINGS, 4, 2, live),
-      downgradeResponseAcrossMajors(GET_SETTINGS, 4, 1, live),
-    ];
-    for (const downgraded of downgrades) {
-      expect(downgraded.ok).toBe(true);
-      if (!downgraded.ok) continue;
-      expect(downgraded.value.settings).toMatchObject({
-        harnessId: "claude",
-        model: STORED.model,
-        profileId: "profile-1",
-      });
-      expect(hasBinding(downgraded.value)).toBe(false);
-    }
   });
 });
 
@@ -612,17 +565,8 @@ describe.each(BINDINGS)(
         { chatId: "chat-2", settings: null },
       ],
     };
-    const frozenAnswer =
-      GET_BATCH[2].versions[1].contract.responseSchema.parse(answer);
 
-    it("@2.1 omits the binding from the entry that has one and keeps the null", () => {
-      expect(frozenAnswer.entries).toEqual([
-        { chatId: "chat-1", settings: STORED },
-        { chatId: "chat-2", settings: null },
-      ]);
-    });
-
-    it("@2.2 keeps the binding on that entry", () => {
+    it("@2.2 keeps the binding on that entry and preserves null", () => {
       expect(
         GET_BATCH[2].versions[2].contract.responseSchema.parse(answer).entries,
       ).toEqual([
@@ -632,32 +576,6 @@ describe.each(BINDINGS)(
         },
         { chatId: "chat-2", settings: null },
       ]);
-    });
-
-    it("upgrading a 2.1 answer to 2.2 does not invent a binding", () => {
-      const upgraded = upgradeResponseToVersion(
-        GET_BATCH,
-        { major: 2, minor: 1 },
-        { major: 2, minor: 2 },
-        frozenAnswer,
-      );
-      expect(hasBinding(upgraded)).toBe(false);
-      expect(upgraded.entries).toHaveLength(2);
-    });
-
-    it("downgrading the live answer to major 1 leaves no binding", () => {
-      const live =
-        GET_BATCH[2].versions[2].contract.responseSchema.parse(answer);
-      expect(hasBinding(live)).toBe(true);
-      const downgraded = downgradeResponseAcrossMajors(GET_BATCH, 2, 1, live);
-      expect(downgraded.ok).toBe(true);
-      if (!downgraded.ok) return;
-      expect(downgraded.value.entries).toHaveLength(2);
-      expect(downgraded.value.entries[1]).toEqual({
-        chatId: "chat-2",
-        settings: null,
-      });
-      expect(hasBinding(downgraded.value)).toBe(false);
     });
   },
 );
@@ -746,11 +664,6 @@ const CREATE_CHAT_FROZEN: ReadonlyArray<readonly [string, z.ZodType]> = [
   ["1.3", CREATE_CHAT[1].versions[3].contract.requestSchema],
   ["1.4", CREATE_CHAT[1].versions[4].contract.requestSchema],
 ];
-const UPDATE_FROZEN: ReadonlyArray<readonly [string, z.ZodType]> = [
-  ["1.0", UPDATE[1].versions[0].contract.requestSchema],
-  ["1.1", UPDATE[1].versions[1].contract.requestSchema],
-  ["1.2", UPDATE[1].versions[2].contract.requestSchema],
-];
 
 describe.each(BINDINGS)("request slots with %s", (_name, binding) => {
   describe("epic.create", () => {
@@ -837,20 +750,6 @@ describe.each(BINDINGS)("request slots with %s", (_name, binding) => {
   });
 
   describe("epic.updateChatRunSettings", () => {
-    it.each(UPDATE_FROZEN)("@%s drops the binding", (_v, schema) => {
-      expect(hasBinding(parseFrame(schema, updateRequest(binding)))).toBe(
-        false,
-      );
-    });
-
-    it("@1.2 keeps the rest of the whole-tuple replace", () => {
-      expect(
-        UPDATE[1].versions[2].contract.requestSchema.parse(
-          updateRequest(binding),
-        ),
-      ).toEqual({ epicId: "epic-1", chatId: "chat-1", settings: STORED });
-    });
-
     it("@1.3 keeps the binding", () => {
       expect(
         UPDATE[1].versions[3].contract.requestSchema.parse(
@@ -861,18 +760,6 @@ describe.each(BINDINGS)("request slots with %s", (_name, binding) => {
         chatId: "chat-1",
         settings: { ...STORED, profileBinding: binding },
       });
-    });
-
-    it("upgrading a 1.2 request to 1.3 does not invent a binding", () => {
-      const upgraded = upgradeRequestToVersion(
-        UPDATE,
-        { major: 1, minor: 2 },
-        { major: 1, minor: 3 },
-        UPDATE[1].versions[2].contract.requestSchema.parse(
-          updateRequest(binding),
-        ),
-      );
-      expect(upgraded.settings).toEqual(STORED);
     });
   });
 });

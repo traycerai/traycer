@@ -529,11 +529,9 @@ export type ChatRunSettingsPreAuto = z.infer<
  * it: `harnessId` pinned to `guiHarnessIdSchemaPreCommandCode`, every other
  * field as it stood, the `.default(...)` backstops included.
  *
- * Bound by the released unary READS of a stored tuple:
- * `epic.getChatRunSettings@3.0`, `epic.getChatRunSettingsBatch@1.0` and
- * `chat.fallback.listTargets@1.0`. Each of them bound the live tuple until the
- * first harness id after 1.5.0, and each now has a newer major that carries
- * it.
+ * Bound by `chat.fallback.listTargets@1.0`, a released unary READ of a stored
+ * tuple. It bound the live tuple until the first harness id after 1.5.0, and
+ * now has a newer major that carries it.
  *
  * Hand-frozen field-for-field rather than `.extend()`ed: a later required
  * field on the live tuple must not leak onto a released line. The permission
@@ -595,20 +593,6 @@ export const chatRunSettingsStrictSchemaPreUltracode = lazySchema(() =>
 export type ChatRunSettingsStrictPreUltracode = z.infer<
   typeof chatRunSettingsStrictSchemaPreUltracode
 >;
-
-/** Released settings tuples before portable account provenance. */
-export const chatRunSettingsStrictSchemaPreProfileBinding = lazySchema(() =>
-  z.object({
-    harnessId: guiHarnessIdSchema,
-    model: z.string().min(1),
-    permissionMode: permissionModeSchema,
-    reasoningEffort: z.string().nullable(),
-    serviceTier: z.string().nullable(),
-    agentMode: agentModeSchema,
-    profileId: z.string().nullable(),
-    ultracode: z.boolean(),
-  }),
-);
 
 export const chatRunSettingsStrictSchema = lazySchema(() =>
   z.object({

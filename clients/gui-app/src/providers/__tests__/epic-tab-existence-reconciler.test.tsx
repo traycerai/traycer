@@ -87,10 +87,9 @@ type GetTaskContextsRequest = RequestOfMethod<
 type ListTasksResponse = ResponseOfMethod<HostRpcRegistry, "epic.listTasks">;
 type ListTasksRequest = RequestOfMethod<HostRpcRegistry, "epic.listTasks">;
 
-// Explicitly complete. Fixtures record method NAMES for the mock host, never
-// versions, and a page with no `completeness` marker from a host of unknown
-// line is not proof it was untruncated - an unproven page may not close any
-// tab. Cases about completeness build their own page.
+// Explicitly complete: a page with no `completeness` marker is not proof it
+// was untruncated - an unproven page may not close any tab. Cases about
+// completeness build their own page.
 const EMPTY_LIST_TASKS_RESPONSE: ListTasksResponse = {
   tasks: [],
   hasMore: false,
@@ -105,14 +104,6 @@ const EMPTY_LIST_TASKS_RESPONSE: ListTasksResponse = {
 const UNKNOWN_TASK_CONTEXTS: GetTaskContextsResponse = {
   tasks: {
     [OPEN_EPIC_ID]: { status: "unknown", reason: "transport" },
-  },
-};
-
-// A v1.0 host's nullable row is upgraded at the transport boundary before the
-// reconciler sees it. The protocol schema suite covers that upgrade itself.
-const LEGACY_TASK_CONTEXTS: GetTaskContextsResponse = {
-  tasks: {
-    [OPEN_EPIC_ID]: { status: "unknown", reason: "legacy" },
   },
 };
 
@@ -633,22 +624,14 @@ describe("EpicTabExistenceReconciler fail-closed paths", () => {
     queryClient.clear();
   });
 
-  it.each([
-    {
-      label: "an explicit unknown row",
-      response: UNKNOWN_TASK_CONTEXTS,
-    },
-    {
-      label: "a legacy host row upgraded to unknown",
-      response: LEGACY_TASK_CONTEXTS,
-    },
-  ])("closes no tabs for $label", async ({ response }) => {
+  it("closes no tabs for an explicit unknown row", async () => {
     recordNegotiatedHostMethods(localSnapshot.hostId, [
       "host.status",
       "epic.getTaskContexts",
     ]);
     const getTaskContexts = vi.fn(
-      (_params: GetTaskContextsRequest): GetTaskContextsResponse => response,
+      (_params: GetTaskContextsRequest): GetTaskContextsResponse =>
+        UNKNOWN_TASK_CONTEXTS,
     );
 
     const { queryClient } = mountReconciler({ getTaskContexts });
@@ -1018,10 +1001,9 @@ describe("EpicTabExistenceReconciler local-homed durable protection", () => {
         return { tasks };
       },
     );
-    // States its completeness explicitly: with only method NAMES recorded for
-    // this host (no versions), a page that carries no `completeness` marker
-    // is not proof it was untruncated, and an unproven page may not close
-    // any tab. Completeness is not what this case is about.
+    // States its completeness explicitly: a page that carries no `completeness`
+    // marker is not proof it was untruncated, and an unproven page may not
+    // close any tab. Completeness is not what this case is about.
     const listTasks = vi.fn((_params: ListTasksRequest): ListTasksResponse =>
       completeListTasksResponse([]),
     );
@@ -1168,9 +1150,8 @@ describe("EpicTabExistenceReconciler local-homed durable protection", () => {
   }
 
   it("closes nothing on a host that predates the local History read", async () => {
-    // Such a host answers `E_HOST_UNSUPPORTED`; the earlier allowance - a page
-    // from a pre-`@1.4` list line is exhaustive by construction - is gone with
-    // the list read it relied on.
+    // Such a host answers `E_HOST_UNSUPPORTED`; without a local-rows answer
+    // the reconciler closes nothing.
     await expectNoTabClosedWhenLocalHistoryRejects(
       unsupportedError("epic.localHistory.read"),
     );
@@ -1222,10 +1203,9 @@ describe("EpicTabExistenceReconciler local-homed durable protection", () => {
         return { tasks };
       },
     );
-    // States its completeness explicitly: with only method NAMES recorded for
-    // this host (no versions), a page that carries no `completeness` marker
-    // is not proof it was untruncated, and an unproven page may not close
-    // any tab. Completeness is not what this case is about.
+    // States its completeness explicitly: a page that carries no `completeness`
+    // marker is not proof it was untruncated, and an unproven page may not
+    // close any tab. Completeness is not what this case is about.
     const listTasks = vi.fn((_params: ListTasksRequest): ListTasksResponse =>
       completeListTasksResponse([cloudHomedListTasksRow(LOCAL_HOME_EPIC_ID)]),
     );
@@ -1261,10 +1241,9 @@ describe("EpicTabExistenceReconciler local-homed durable protection", () => {
         return { tasks };
       },
     );
-    // States its completeness explicitly: with only method NAMES recorded for
-    // this host (no versions), a page that carries no `completeness` marker
-    // is not proof it was untruncated, and an unproven page may not close
-    // any tab. Completeness is not what this case is about.
+    // States its completeness explicitly: a page that carries no `completeness`
+    // marker is not proof it was untruncated, and an unproven page may not
+    // close any tab. Completeness is not what this case is about.
     const listTasks = vi.fn((_params: ListTasksRequest): ListTasksResponse =>
       // The preserved marker is the only protection in this fixture: the
       // row is cloud-homed (no `home`), has no cloud task-context answer,

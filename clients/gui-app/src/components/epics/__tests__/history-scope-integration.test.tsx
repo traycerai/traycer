@@ -1703,7 +1703,7 @@ describe("History scope bar: badges", () => {
         },
       },
       {
-        name: "the host cannot apply the chat-host filter",
+        name: "the server cannot apply the chat-host filter",
         arrange: () => {
           testState.chatHostFilterUnsupported = true;
         },

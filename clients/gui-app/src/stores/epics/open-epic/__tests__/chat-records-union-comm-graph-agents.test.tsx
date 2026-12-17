@@ -136,7 +136,7 @@ function bindHost(
     }),
   );
   recordNegotiatedHostManifest(HOST, {
-    "epic.getChatRunSettingsBatch": { major: 1, minor: 0 },
+    "epic.getChatRunSettingsBatch": { major: 2, minor: 2 },
   });
   useAuthStore.setState({
     contextMetadata: { userId: "viewer-1", username: "viewer-1" },
