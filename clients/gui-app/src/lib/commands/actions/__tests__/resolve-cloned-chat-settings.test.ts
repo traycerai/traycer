@@ -17,6 +17,7 @@ import { guiHarnessOptionSchema } from "@traycer/protocol/host/agent/gui/unary-s
 import type { ChatRunSettings } from "@traycer/protocol/host/agent/gui/subscribe";
 import type {
   ProviderCliState,
+  ProviderLocalSignIn,
   ProviderProfile,
 } from "@traycer/protocol/host/provider-schemas";
 import type { RemovedProviderProfile } from "@/components/providers/provider-profile-model";
@@ -24,7 +25,10 @@ import {
   CLONE_SETTINGS_READ_BUDGET_MS,
   cloneReadDeadline,
 } from "../clone-settings-read";
-import { resolveClonedChatSettings } from "../resolve-cloned-chat-settings";
+import {
+  resolveClonedChatSettings,
+  startCloneTargetReads,
+} from "../resolve-cloned-chat-settings";
 
 const BASE_SETTINGS: ChatRunSettings = {
   ultracode: false,
@@ -107,6 +111,12 @@ function profile(
     ambientDriftNotice: null,
   };
 }
+
+/** One provider as `providers.list` answers it: its CLI state, and its
+ *  Terminal login where the line reports that beside the rows. */
+type ListedProviderState = ProviderCliState & {
+  readonly localSignIn?: ProviderLocalSignIn;
+};
 
 function claudeState(profiles: ProviderProfile[]): ProviderCliState {
   return {
@@ -191,7 +201,7 @@ function buildClient(
 }
 
 function buildClientWithProviderState(
-  providerState: ProviderCliState | null,
+  providerState: ListedProviderState | null,
   harnesses: ReadonlyArray<GuiHarnessOption> | null,
 ): HostClient<HostRpcRegistry> {
   return buildClientWithRemovedProfiles(providerState, harnesses, undefined);
@@ -199,7 +209,7 @@ function buildClientWithProviderState(
 
 /** The list envelope's `removedProfiles`; `undefined` is a host that sends none. */
 function buildClientWithRemovedProfiles(
-  providerState: ProviderCliState | null,
+  providerState: ListedProviderState | null,
   harnesses: ReadonlyArray<GuiHarnessOption> | null,
   removedProfiles: RemovedProviderProfile[] | undefined,
 ): HostClient<HostRpcRegistry> {
@@ -226,7 +236,15 @@ function buildClientWithRemovedProfiles(
           : {
               // A fresh array: the response type is mutable, the fixture is
               // readonly, and vitest would never have said so.
-              "agent.gui.listHarnesses": () => ({ harnesses: [...harnesses] }),
+              // An empty fixture is a catalog with a Claude row that runs every
+              // mode; a catalog without the harness is spelled by listing a
+              // different one.
+              "agent.gui.listHarnesses": () => ({
+                harnesses:
+                  harnesses.length === 0
+                    ? [harnessOption({ supportedPermissionModes: [] })]
+                    : [...harnesses],
+              }),
             }),
       },
     }),
@@ -246,8 +264,11 @@ interface ResolveInput {
   readonly sourceSettings: ChatRunSettings;
   readonly sourceClient: HostClient<HostRpcRegistry> | null;
   readonly targetClient: HostClient<HostRpcRegistry> | null;
-  /** The account the target itself remembers for the harness, `null` for none. */
-  readonly targetLastUsedProfileId: string | null;
+  /** The account the target itself remembers for the harness, `null` for none;
+   *  `{ profileId: null }` is its Terminal sign-in. */
+  readonly targetRememberedProfile: {
+    readonly profileId: string | null;
+  } | null;
 }
 
 function resolveWith(
@@ -261,12 +282,9 @@ function resolveWith(
     sourceClient: input.sourceClient,
     sourceReadDeadline,
     targetHostId: mockLocalHostEntry.hostId,
-    targetClient: input.targetClient,
-    targetRememberedProfile:
-      input.targetLastUsedProfileId === null
-        ? null
-        : { profileId: input.targetLastUsedProfileId },
-    cancel: new AbortController().signal,
+    targetReads: startCloneTargetReads(input.targetClient, NEVER_ENDS),
+    targetRememberedProfile: input.targetRememberedProfile,
+    cancel: NEVER_ENDS,
   });
 }
 
@@ -275,7 +293,7 @@ function resolve(input: ResolveInput) {
   return resolveWith(input, true, NEVER_ENDS);
 }
 
-/** A tuple from a retained session, a cached answer or a frozen document. */
+/** A tuple from a session, a cached answer or a frozen document. */
 function resolveStale(input: ResolveInput) {
   return resolveWith(input, false, NEVER_ENDS);
 }
@@ -286,6 +304,15 @@ function onTerminalSignIn(sourceSettings: ChatRunSettings) {
     status: "ready",
     settings: { ...sourceSettings, profileId: null, profileBinding: undefined },
     fallenBackToAmbient: true,
+  };
+}
+
+/** The same landing without the notice: the source's account is not known. */
+function quietlyOnTerminal(sourceSettings: ChatRunSettings) {
+  return {
+    status: "ready",
+    settings: { ...sourceSettings, profileId: null, profileBinding: undefined },
+    fallenBackToAmbient: false,
   };
 }
 
@@ -328,7 +355,7 @@ describe("resolveClonedChatSettings account", () => {
       sourceSettings,
       sourceClient: null,
       targetClient: buildClient(null, []),
-      targetLastUsedProfileId: null,
+      targetRememberedProfile: null,
     });
     expect(result).toEqual({
       status: "ready",
@@ -348,13 +375,13 @@ describe("resolveClonedChatSettings account", () => {
         ...claudeState([profile("ambient", "ambient", "OpenCode", null)]),
         providerId: "opencode",
       },
-      [],
+      [harnessOption({ id: "opencode", supportedPermissionModes: [] })],
     );
     const result = await resolve({
       sourceSettings,
       sourceClient: null,
       targetClient,
-      targetLastUsedProfileId: null,
+      targetRememberedProfile: null,
     });
     expect(result).toEqual({
       status: "ready",
@@ -390,7 +417,7 @@ describe("resolveClonedChatSettings account", () => {
         [],
       ),
       // A matched account outranks the last-used one.
-      targetLastUsedProfileId: "target-other",
+      targetRememberedProfile: { profileId: "target-other" },
     });
     expect(result).toEqual({
       status: "ready",
@@ -415,7 +442,7 @@ describe("resolveClonedChatSettings account", () => {
         [profile("ambient", "ambient", "Terminal account", "acct-9")],
         [],
       ),
-      targetLastUsedProfileId: null,
+      targetRememberedProfile: null,
     });
     expect(result).toEqual({
       status: "ready",
@@ -443,7 +470,7 @@ describe("resolveClonedChatSettings account", () => {
         ],
         [],
       ),
-      targetLastUsedProfileId: "target-other",
+      targetRememberedProfile: { profileId: "target-other" },
     });
     expect(result).toEqual({
       status: "ready",
@@ -472,7 +499,7 @@ describe("resolveClonedChatSettings account", () => {
         [profile("target-work-uuid", "managed", "Work", "acct-1")],
         [],
       ),
-      targetLastUsedProfileId: "target-work-uuid",
+      targetRememberedProfile: { profileId: "target-work-uuid" },
     });
     expect(result).toEqual({
       status: "ready",
@@ -505,7 +532,7 @@ describe("resolveClonedChatSettings account", () => {
         [],
       ),
       // Listed, but disabled: not a place to land.
-      targetLastUsedProfileId: "target-work-uuid",
+      targetRememberedProfile: { profileId: "target-work-uuid" },
     });
     expect(result).toEqual(onTerminalSignIn(sourceSettings));
   });
@@ -534,7 +561,7 @@ describe("resolveClonedChatSettings account", () => {
         ],
         [],
       ),
-      targetLastUsedProfileId: null,
+      targetRememberedProfile: null,
     });
     expect(result).toEqual({
       status: "ready",
@@ -560,7 +587,7 @@ describe("resolveClonedChatSettings account", () => {
       sourceSettings,
       sourceClient: buildClient(null, []),
       targetClient: buildClient(null, []),
-      targetLastUsedProfileId: "target-work-uuid",
+      targetRememberedProfile: { profileId: "target-work-uuid" },
     });
     expect(result).toEqual({
       status: "ready",
@@ -579,7 +606,7 @@ describe("resolveClonedChatSettings account", () => {
       sourceSettings,
       sourceClient: null,
       targetClient: null,
-      targetLastUsedProfileId: null,
+      targetRememberedProfile: null,
     });
     expect(result).toEqual({
       status: "ready",
@@ -609,7 +636,7 @@ describe("resolveClonedChatSettings account", () => {
         ],
         [],
       ),
-      targetLastUsedProfileId: "target-remembered",
+      targetRememberedProfile: { profileId: "target-remembered" },
     });
     expect(result).toMatchObject({
       settings: { profileId: "target-remembered" },
@@ -639,7 +666,7 @@ describe("resolveClonedChatSettings account", () => {
         ],
         [],
       ),
-      targetLastUsedProfileId: "target-removed",
+      targetRememberedProfile: { profileId: "target-removed" },
     });
     expect(result).toMatchObject({
       settings: { profileId: "target-first" },
@@ -679,7 +706,7 @@ describe("resolveClonedChatSettings account", () => {
         ],
         [],
       ),
-      targetLastUsedProfileId: null,
+      targetRememberedProfile: null,
     });
     // The leaked key names acct-9, which would have selected the ambient row.
     expect(result).toEqual({
@@ -693,7 +720,7 @@ describe("resolveClonedChatSettings account", () => {
     });
   });
 
-  it("falls to Terminal with the notice when a released host's source profile carries no account identity", async () => {
+  it("falls to Terminal, without a notice, when a released host's source profile carries no account identity", async () => {
     const sourceSettings = settingsFromReleasedHost("source-work-uuid");
     const result = await resolve({
       sourceSettings,
@@ -708,9 +735,9 @@ describe("resolveClonedChatSettings account", () => {
         ],
         [],
       ),
-      targetLastUsedProfileId: null,
+      targetRememberedProfile: null,
     });
-    expect(result).toEqual(onTerminalSignIn(sourceSettings));
+    expect(result).toEqual(quietlyOnTerminal(sourceSettings));
   });
 
   it("resolves a pin the source lists only as an alias of a moved account, and takes that account's key", async () => {
@@ -728,7 +755,7 @@ describe("resolveClonedChatSettings account", () => {
         ],
         [],
       ),
-      targetLastUsedProfileId: null,
+      targetRememberedProfile: null,
     });
     expect(result).toEqual({
       status: "ready",
@@ -741,7 +768,7 @@ describe("resolveClonedChatSettings account", () => {
     });
   });
 
-  it("leaves the source unidentified, so the clone falls to Terminal, when two source rows list the pin as an alias", async () => {
+  it("leaves the source unidentified, so the clone falls to Terminal without a notice, when two source rows list the pin as an alias", async () => {
     const sourceSettings = { ...BASE_SETTINGS, profileId: "F" };
     const result = await resolve({
       sourceSettings,
@@ -759,12 +786,12 @@ describe("resolveClonedChatSettings account", () => {
         ],
         [],
       ),
-      targetLastUsedProfileId: null,
+      targetRememberedProfile: null,
     });
-    expect(result).toEqual(onTerminalSignIn(sourceSettings));
+    expect(result).toEqual(quietlyOnTerminal(sourceSettings));
   });
 
-  it("leaves the source unidentified, so the clone falls to Terminal, when the pin is listed only by a removed account", async () => {
+  it("leaves the source unidentified, so the clone falls to Terminal without a notice, when the pin is listed only by a removed account", async () => {
     const sourceSettings = { ...BASE_SETTINGS, profileId: "F" };
     const result = await resolve({
       sourceSettings,
@@ -780,12 +807,12 @@ describe("resolveClonedChatSettings account", () => {
         ],
         [],
       ),
-      targetLastUsedProfileId: null,
+      targetRememberedProfile: null,
     });
-    expect(result).toEqual(onTerminalSignIn(sourceSettings));
+    expect(result).toEqual(quietlyOnTerminal(sourceSettings));
   });
 
-  it("does not live-query a source whose settings mark it unidentified", async () => {
+  it("does not live-query a source whose settings mark it unidentified, and gives no notice for the Terminal landing", async () => {
     const sourceSettings = {
       ...BASE_SETTINGS,
       profileId: "source-work-uuid",
@@ -815,10 +842,112 @@ describe("resolveClonedChatSettings account", () => {
         ],
         [],
       ),
-      targetLastUsedProfileId: null,
+      targetRememberedProfile: null,
     });
-    expect(result).toEqual(onTerminalSignIn(sourceSettings));
+    expect(result).toEqual(quietlyOnTerminal(sourceSettings));
     expect(sourceMessenger.calls).toHaveLength(0);
+  });
+
+  describe("a current providers.list with no Terminal row", () => {
+    const namedAbsentSource: ChatRunSettings = {
+      ...BASE_SETTINGS,
+      profileId: "source-work-uuid",
+      profileBinding: WORK_ACCOUNT_KEY,
+    };
+
+    function foldedTarget(
+      localSignIn: ProviderLocalSignIn | undefined,
+    ): HostClient<HostRpcRegistry> {
+      const state = {
+        ...claudeState([
+          profile("other", "managed", "Other", "acct-2"),
+          {
+            ...profile("work", "managed", "Work", "acct-3"),
+            terminalOnThisComputer: true,
+          },
+        ]),
+        ...(localSignIn === undefined ? {} : { localSignIn }),
+      };
+      return buildClientWithProviderState(state, []);
+    }
+
+    it("lands the remembered Terminal on Terminal when the login is reported beside the rows, not on the first managed account", async () => {
+      const result = await resolve({
+        sourceSettings: namedAbsentSource,
+        sourceClient: null,
+        targetClient: foldedTarget({ status: "signed-in", needsSignIn: false }),
+        targetRememberedProfile: { profileId: null },
+      });
+      expect(result).toEqual(onTerminalSignIn(namedAbsentSource));
+    });
+
+    it("lands the remembered Terminal on Terminal when the login is folded into the managed row that is the same account", async () => {
+      const result = await resolve({
+        sourceSettings: namedAbsentSource,
+        sourceClient: null,
+        targetClient: foldedTarget(undefined),
+        targetRememberedProfile: { profileId: null },
+      });
+      expect(result).toEqual(onTerminalSignIn(namedAbsentSource));
+    });
+
+    it("does not count a disabled login as Terminal: it lands on the first enabled managed account", async () => {
+      const result = await resolve({
+        sourceSettings: namedAbsentSource,
+        sourceClient: null,
+        targetClient: buildClientWithProviderState(
+          {
+            ...claudeState([profile("other", "managed", "Other", "acct-2")]),
+            localSignIn: { status: "disabled", needsSignIn: false },
+          },
+          [],
+        ),
+        targetRememberedProfile: { profileId: null },
+      });
+      expect(result).toMatchObject({
+        settings: { profileId: "other" },
+        fallenBackToAmbient: false,
+      });
+    });
+  });
+
+  describe("when the Terminal landing is reported", () => {
+    it("is not, for a harness whose accounts this window cannot model", async () => {
+      const sourceSettings: ChatRunSettings = {
+        ...BASE_SETTINGS,
+        harnessId: "traycer",
+        profileId: "source-work-uuid",
+        profileBinding: WORK_ACCOUNT_KEY,
+      };
+      const result = await resolve({
+        sourceSettings,
+        sourceClient: null,
+        targetClient: buildClient(
+          [profile("ambient", "ambient", "Terminal account", "acct-9")],
+          [harnessOption({ id: "traycer", supportedPermissionModes: [] })],
+        ),
+        targetRememberedProfile: null,
+      });
+      expect(result).toEqual(quietlyOnTerminal(sourceSettings));
+    });
+
+    it("is, when the source's account is known and the target's list does not run it", async () => {
+      const sourceSettings: ChatRunSettings = {
+        ...BASE_SETTINGS,
+        profileId: "source-work-uuid",
+        profileBinding: WORK_ACCOUNT_KEY,
+      };
+      const result = await resolve({
+        sourceSettings,
+        sourceClient: null,
+        targetClient: buildClient(
+          [profile("ambient", "ambient", "Terminal account", "acct-9")],
+          [],
+        ),
+        targetRememberedProfile: null,
+      });
+      expect(result).toEqual(onTerminalSignIn(sourceSettings));
+    });
   });
 
   describe("when the source computer never answers its account list", () => {
@@ -855,7 +984,7 @@ describe("resolveClonedChatSettings account", () => {
             [profile("target-other", "managed", "Other", "acct-2")],
             [],
           ),
-          targetLastUsedProfileId: "target-other",
+          targetRememberedProfile: { profileId: "target-other" },
         },
         true,
         cloneReadDeadline(new AbortController().signal),
@@ -904,7 +1033,7 @@ describe("resolveClonedChatSettings last-used account that moved", () => {
         [{ ...profile("R", "managed", "Other", "acct-2"), aliases: ["F"] }],
         [],
       ),
-      targetLastUsedProfileId: "F",
+      targetRememberedProfile: { profileId: "F" },
     });
     expect(result).toEqual({
       status: "ready",
@@ -936,7 +1065,7 @@ describe("resolveClonedChatSettings last-used account that moved", () => {
         ],
         [],
       ),
-      targetLastUsedProfileId: "F",
+      targetRememberedProfile: { profileId: "F" },
     });
     expect(result).toEqual(onTerminalSignIn(namedSource));
   });
@@ -978,7 +1107,7 @@ describe("resolveClonedChatSettings when the target is slow to answer", () => {
       sourceSettings,
       sourceClient: null,
       targetClient: silentTarget("agent.gui.listHarnesses"),
-      targetLastUsedProfileId: null,
+      targetRememberedProfile: null,
     }).then((result) => {
       settled = true;
       return result;
@@ -1013,7 +1142,7 @@ describe("resolveClonedChatSettings when the target is slow to answer", () => {
       sourceSettings,
       sourceClient: null,
       targetClient: silentTarget("providers.list"),
-      targetLastUsedProfileId: null,
+      targetRememberedProfile: null,
     }).then((result) => {
       settled = true;
       return result;
@@ -1061,7 +1190,7 @@ describe("resolveClonedChatSettings permission mode", () => {
         [profile("ambient", "ambient", "Terminal account", "acct-9")],
         harnesses,
       ),
-      targetLastUsedProfileId: null,
+      targetRememberedProfile: null,
     });
   }
 
@@ -1259,7 +1388,7 @@ describe("resolveClonedChatSettings permission mode", () => {
     });
   });
 
-  it("keeps the mode when the target catalog has no row for settings.harnessId at all", async () => {
+  it("sends no settings when the target's catalog answers without the tuple's harness, rather than a tuple it cannot run", async () => {
     const result = await resolveAgainst(autoSourceSettings, [
       harnessOption({
         id: "codex",
@@ -1268,7 +1397,7 @@ describe("resolveClonedChatSettings permission mode", () => {
     ]);
     expect(result).toEqual({
       status: "ready",
-      settings: autoTerminalSettings,
+      settings: null,
       fallenBackToAmbient: false,
     });
   });
@@ -1278,7 +1407,7 @@ describe("resolveClonedChatSettings permission mode", () => {
       sourceSettings: autoSourceSettings,
       sourceClient: null,
       targetClient: null,
-      targetLastUsedProfileId: null,
+      targetRememberedProfile: null,
     });
     expect(result).toEqual({
       status: "ready",
@@ -1305,7 +1434,7 @@ describe("resolveClonedChatSettings permission mode", () => {
           [profile("ambient", "ambient", "Terminal account", "acct-9")],
           harnesses,
         ),
-        targetLastUsedProfileId: null,
+        targetRememberedProfile: null,
       });
     }
 

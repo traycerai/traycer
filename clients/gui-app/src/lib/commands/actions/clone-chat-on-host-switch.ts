@@ -15,9 +15,11 @@ import {
 } from "@/lib/commands/actions/new-chat";
 import {
   resolveClonedChatSettings,
+  startCloneTargetReads,
   type ClonedChatPermissionModeUnsupported,
   type ClonedChatSettingsResolution,
   type CloneRetryTuple,
+  type CloneTargetReads,
 } from "@/lib/commands/actions/resolve-cloned-chat-settings";
 import type { NavigateNestedFocus } from "@/lib/epic-nested-focus-navigation";
 import { Analytics, AnalyticsEvent } from "@/lib/analytics";
@@ -75,10 +77,11 @@ import { readHostOwnLastProfile } from "@/stores/composer/composer-harness-memor
  *
  * The settings-only retry has no copy for the target to read, so it carries
  * {@link CloneChatOnHostSwitchArgs.readRetryTuple} instead, resolved against
- * the target by {@link resolveClonedChatSettings}. Once a tuple is known,
- * nothing later in that resolution drops it: a read that cannot answer only
- * narrows what is known. With no tuple at all the retry names no settings and
- * lands on the target's defaults.
+ * the target by {@link resolveClonedChatSettings}. Once a tuple is known, a
+ * read that cannot answer only narrows what is known; the one thing that
+ * drops it is a target catalog that answers without its harness, since a
+ * tuple the target cannot run is not sent. With no tuple the retry names no
+ * settings and lands on the target's defaults.
  */
 export interface CloneChatOnHostSwitchArgs {
   readonly epicId: string;
@@ -277,11 +280,23 @@ export function cloneChatOnHostSwitch(
   };
 
   const retryWithoutHistory = (reason: "no-checkpoint" | "host-too-old") => {
+    // Asked of the target now, beside whatever is still being asked of the
+    // source, so the retry waits on one budget in all.
+    const targetReads = startCloneTargetReads(
+      dialableClientOrNull(
+        args.directory,
+        args.globalClient,
+        args.targetHostId,
+      ),
+      abort.signal,
+    );
     void args
       .readRetryTuple()
       .catch((): CloneRetryTuple | null => null)
       .then((tuple) =>
-        tuple === null ? null : resolveRetryTuple(args, tuple, abort.signal),
+        tuple === null
+          ? null
+          : resolveRetryTuple(args, tuple, targetReads, abort.signal),
       )
       .then((resolution) => {
         if (cancelled) return;
@@ -332,17 +347,18 @@ export function cloneChatOnHostSwitch(
 
 /**
  * The retry's `tuple` as the target can run it. A directory that cannot
- * address the source or the target leaves only what is known without them;
- * the tuple itself is never dropped.
+ * address the source leaves only what is known without it; the tuple itself
+ * is never dropped.
  */
 function resolveRetryTuple(
   args: CloneChatOnHostSwitchArgs,
   tuple: CloneRetryTuple,
+  targetReads: CloneTargetReads,
   cancel: AbortSignal,
 ): Promise<ClonedChatSettingsResolution> {
   const resolve = (
     sourceClient: HostClient<HostRpcRegistry> | null,
-    targetClient: HostClient<HostRpcRegistry> | null,
+    reads: CloneTargetReads,
   ): Promise<ClonedChatSettingsResolution> =>
     resolveClonedChatSettings({
       tuple,
@@ -350,7 +366,7 @@ function resolveRetryTuple(
       sourceClient,
       sourceReadDeadline: args.sourceReadDeadline,
       targetHostId: args.targetHostId,
-      targetClient,
+      targetReads: reads,
       targetRememberedProfile: readHostOwnLastProfile(
         args.targetHostId,
         tuple.settings.harnessId,
@@ -359,8 +375,8 @@ function resolveRetryTuple(
     });
   return resolve(
     dialableClientOrNull(args.directory, args.globalClient, args.sourceHostId),
-    dialableClientOrNull(args.directory, args.globalClient, args.targetHostId),
-  ).catch(() => resolve(null, null));
+    targetReads,
+  ).catch(() => resolve(null, startCloneTargetReads(null, cancel)));
 }
 
 /** A throwaway client for `hostId`, or `null` when the directory cannot

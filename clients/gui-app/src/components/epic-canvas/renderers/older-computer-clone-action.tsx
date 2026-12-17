@@ -27,9 +27,6 @@ export function OlderComputerCloneAction(props: {
     tabId: props.chat.tabId,
     chatId: props.chat.chatId,
     sourceHostId: props.sourceHostId,
-    // Offered while that computer answers, so it can still say what the chat
-    // runs on when this window's open session has not heard.
-    askSourceComputer: true,
     documentSettings: record?.settings ?? null,
     sourceTitle: record?.title ?? "",
     sourceOwnerUserId: record?.userId ?? null,

@@ -52,13 +52,6 @@ export interface UseChatCloneOnHostSwitchArgs {
   readonly tabId: string;
   readonly chatId: string;
   readonly sourceHostId: string;
-  /**
-   * Whether to ask the chat's own computer for its run settings at the click,
-   * for a settings-only retry, when no session connected to it holds them.
-   * Only for a surface offered while that computer answers; anywhere else it
-   * is down or does not hold the chat, and the read only costs the budget.
-   */
-  readonly askSourceComputer: boolean;
   /** The tuple a pre-pivot document entry still holds for the chat, or
    *  `null`. Frozen when that entry was, so it is the last and stalest
    *  source for a settings-only retry, and never sent on the fork attempt. */
@@ -170,13 +163,11 @@ export function useChatCloneOnHostSwitch(
     const cancel = new AbortController();
     const sourceReadDeadline = cloneReadDeadline(cancel.signal);
     // Asked NOW, beside the fork attempt rather than after it, so a retry
-    // finds the answer already in or at most the rest of the budget away. A
-    // session that is no longer connected does not stand in for the answer.
+    // finds the answer already in or at most the rest of the budget away.
+    // Asked whatever else this window holds: nothing else is live.
     const sourceClient =
-      args.askSourceComputer &&
-      sessionRunSettings(source)?.live !== true &&
       readHostMethodSupport(args.sourceHostId, "epic.getChatRunSettings") ===
-        true
+      true
         ? dialableClientOrNull(
             binding.directory,
             binding.hostClient,
@@ -209,17 +200,14 @@ export function useChatCloneOnHostSwitch(
       sourceTitle: args.sourceTitle,
       targetHostId,
       directory: binding.directory,
-      // Live first: a session connected to the source now, then the source's
-      // own answer. Then the stale tiers, newest kind first: a session kept
-      // from before the computer went away, this window's cached answers,
-      // and the frozen document tuple.
+      // The source's answer to this clone's own read is the one live tuple.
+      // Then the stale tiers: a session's snapshot, this window's newest
+      // cached answer, and the frozen document tuple.
       readRetryTuple: async () => {
-        const session = sessionRunSettings(source);
-        if (session?.live === true) return session;
         const answered = await sourceAnswer;
         if (answered !== null) return { settings: answered, live: true };
         const stale =
-          session?.settings ??
+          sessionRunSettings(source) ??
           cachedRunSettings(queryClient, source, viewerUserId) ??
           documentSettings;
         return stale === null ? null : { settings: stale, live: false };
@@ -287,7 +275,6 @@ export function useChatCloneOnHostSwitch(
     // sends the `null` this closed over on the first pass.
     args.sourceOwnerUserId,
     args.sourceHostId,
-    args.askSourceComputer,
     args.documentSettings,
     args.sourceTitle,
   ]);

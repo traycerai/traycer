@@ -5,6 +5,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { HostClient } from "@traycer-clients/shared/host-client/host-client";
 import type { HostDirectoryEntry } from "@traycer-clients/shared/host-client/host-directory";
 import type { IHostDirectoryService } from "@traycer-clients/shared/host-client/host-runtime";
+import { POOL_HOST_ID } from "@traycer-clients/shared/host-client/host-directory";
 import { MINIMUM_HOST_VERSION } from "@traycer-clients/shared/host-client/minimum-host-version";
 import { MockHostMessenger } from "@traycer-clients/shared/host-client/mock/mock-host-messenger";
 import { HostRpcError } from "@traycer-clients/shared/host-transport/host-messenger";
@@ -126,6 +127,10 @@ const ANSWERED_SETTINGS: ChatRunSettings = {
   ...SETTINGS,
   model: "from-source",
 };
+const PRE_CLICK_SETTINGS: ChatRunSettings = {
+  ...SETTINGS,
+  model: "from-pre-click-read",
+};
 /** A tuple stored while the chat ran with Full access; the person may have
  *  narrowed it since. */
 const FULL_ACCESS_SETTINGS: ChatRunSettings = {
@@ -163,10 +168,11 @@ const DIRECTORY = {
 };
 
 function harnessOption(
+  id: string,
   supportedPermissionModes: GuiHarnessOption["supportedPermissionModes"],
 ): GuiHarnessOption {
   return guiHarnessOptionSchema.parse({
-    id: "claude",
+    id,
     label: "Claude Code",
     available: true,
     error: null,
@@ -189,7 +195,10 @@ const sourceComputer = {
 /** What the target computer answers for its own catalog, per test. */
 const targetComputer: {
   modes: GuiHarnessOption["supportedPermissionModes"];
-} = { modes: [] };
+  /** Whether the catalog lists the tuple's harness, another, never answers, or
+   *  cannot be read. */
+  catalog: "answers" | "other-harness" | "hangs" | "unreachable";
+} = { modes: [], catalog: "answers" };
 
 function buildSpine(): HostClient<HostRpcRegistry> {
   const messenger = new PeerMessenger();
@@ -220,9 +229,29 @@ function buildSpine(): HostClient<HostRpcRegistry> {
       registry: hostRpcRegistry,
       requestId: () => "req-target",
       handlers: {
-        "agent.gui.listHarnesses": () => ({
-          harnesses: [harnessOption(targetComputer.modes)],
-        }),
+        "agent.gui.listHarnesses": () => {
+          if (targetComputer.catalog === "hangs")
+            return new Promise<never>(() => {
+              // Never answers.
+            });
+          if (targetComputer.catalog === "unreachable")
+            throw new Error("the target cannot be read");
+          return {
+            harnesses: [
+              harnessOption(
+                targetComputer.catalog === "other-harness" ? "codex" : "claude",
+                targetComputer.modes,
+              ),
+            ],
+          };
+        },
+        "providers.list": () => {
+          if (targetComputer.catalog === "hangs")
+            return new Promise<never>(() => {
+              // Never answers.
+            });
+          throw new Error("the target lists no accounts here");
+        },
       },
     }),
   );
@@ -305,16 +334,18 @@ function scriptDeferredFork(): {
   return { requests, settled, refuseFork: () => refuse() };
 }
 
-/** An open session of the chat on its own computer, holding `settings`:
- *  connected, or retained from before the computer went away. */
+/** A session of the chat under the source computer's key, holding `settings`:
+ *  its stream connected, retained from before the computer went away, or served
+ *  by the pool from a published copy. */
 function openSession(
   settings: ChatRunSettings,
-  connection: "connected" | "retained",
+  connection: "connected" | "retained" | "pool",
 ): ChatSessionStoreHandle {
   const stream: { current: ChatStreamCallbacks | null } = { current: null };
   const handle = createChatSessionStore({
     environment: CHAT_STORE_TEST_ENVIRONMENT,
     hostId: SOURCE_HOST,
+    ...(connection === "pool" ? { servingHostId: POOL_HOST_ID } : {}),
     epicId: EPIC_ID,
     chatId: CHAT_ID,
     userId: VIEWER,
@@ -392,16 +423,12 @@ function openSession(
   return handle;
 }
 
-function hookArgs(
-  askSourceComputer: boolean,
-  documentSettings: ChatRunSettings | null,
-) {
+function hookArgs(documentSettings: ChatRunSettings | null) {
   return {
     epicId: EPIC_ID,
     tabId: "tab-1",
     chatId: CHAT_ID,
     sourceHostId: SOURCE_HOST,
-    askSourceComputer,
     documentSettings,
     sourceTitle: "",
     sourceOwnerUserId: "user-1",
@@ -419,15 +446,10 @@ function Wrapper(props: { readonly children: ReactNode }): ReactNode {
   );
 }
 
-/** Press Clone on the hook an entry point mounts: the older-computer action
- *  asks the source computer, the dead tile does not. */
-function pressClone(
-  askSourceComputer: boolean,
-  documentSettings: ChatRunSettings | null,
-) {
+/** Press Clone on the hook either entry point mounts. */
+function pressClone(documentSettings: ChatRunSettings | null) {
   const rendered = renderHook(
-    () =>
-      useChatCloneOnHostSwitch(hookArgs(askSourceComputer, documentSettings)),
+    () => useChatCloneOnHostSwitch(hookArgs(documentSettings)),
     { wrapper: Wrapper },
   );
   act(() => {
@@ -465,6 +487,7 @@ beforeEach(() => {
   });
   sourceComputer.answer = () => Promise.resolve({ settings: null });
   targetComputer.modes = [];
+  targetComputer.catalog = "answers";
   useAuthStore.setState({
     contextMetadata: { userId: VIEWER, username: VIEWER },
   });
@@ -487,7 +510,7 @@ describe("the Clone click's fork attempt", () => {
       });
     const { requests } = scriptCreateChat(null);
 
-    pressClone(true, SESSION_SETTINGS);
+    pressClone(SESSION_SETTINGS);
 
     expect(requests).toEqual([
       {
@@ -506,7 +529,7 @@ describe("the Clone click's fork attempt", () => {
       Promise.resolve({ settings: ANSWERED_SETTINGS });
     const { requests, settled, refuseFork } = scriptDeferredFork();
 
-    pressClone(true, null);
+    pressClone(null);
     await sourceComputer.reached;
     expect(requests).toHaveLength(1);
     refuseFork();
@@ -520,29 +543,12 @@ describe("the Clone click's fork attempt", () => {
 });
 
 describe("the settings-only retry's tuple", () => {
-  it("is the connected session's, and the source computer is not asked", async () => {
-    openSession(SESSION_SETTINGS, "connected");
+  it("is the source computer's live answer when it answers before the deadline, with its mode kept", async () => {
     sourceComputer.answer = () =>
       Promise.resolve({ settings: ANSWERED_SETTINGS });
     const { requests, settled } = scriptCreateChat(checkpointUnavailable());
 
-    pressClone(true, null);
-    await settled;
-
-    expect(requests.map((request) => request.settings)).toEqual([
-      null,
-      SESSION_SETTINGS,
-    ]);
-    expect(sourceComputer.asked).toBe(0);
-  });
-
-  it("is the source computer's live answer, with its mode kept, though a retained session holds an older tuple", async () => {
-    openSession(FULL_ACCESS_SETTINGS, "retained");
-    sourceComputer.answer = () =>
-      Promise.resolve({ settings: ANSWERED_SETTINGS });
-    const { requests, settled } = scriptCreateChat(checkpointUnavailable());
-
-    pressClone(true, null);
+    pressClone(null);
     await settled;
 
     expect(requests.map((request) => request.settings)).toEqual([
@@ -552,12 +558,14 @@ describe("the settings-only retry's tuple", () => {
     expect(sourceComputer.asked).toBe(1);
   });
 
-  it("is the source computer's answer when nothing else holds one, within the budget", async () => {
+  it("is the live answer, not an open session's tuple, when a reopened source stream has not yet delivered its first new snapshot", async () => {
+    // Connected, and still showing the tuple from before the computer went away.
+    openSession(FULL_ACCESS_SETTINGS, "connected");
     sourceComputer.answer = () =>
       Promise.resolve({ settings: ANSWERED_SETTINGS });
     const { requests, settled } = scriptCreateChat(checkpointUnavailable());
 
-    pressClone(true, null);
+    pressClone(null);
     await settled;
 
     expect(requests.map((request) => request.settings)).toEqual([
@@ -567,11 +575,11 @@ describe("the settings-only retry's tuple", () => {
     expect(sourceComputer.asked).toBe(1);
   });
 
-  it("is the target's defaults when the source computer fails to answer, asked once and with no wait", async () => {
+  it("is the target's defaults when the source computer fails to answer and nothing else holds a tuple, asked once with no wait", async () => {
     sourceComputer.answer = () => Promise.reject(new Error("source is gone"));
     const { requests, settled } = scriptCreateChat(checkpointUnavailable());
 
-    pressClone(true, null);
+    pressClone(null);
     await settled;
 
     expect(requests.map((request) => request.settings)).toEqual([null, null]);
@@ -587,7 +595,7 @@ describe("the settings-only retry's tuple", () => {
       });
     const first = scriptCreateChat(checkpointUnavailable());
 
-    pressClone(true, null);
+    pressClone(null);
     await vi.advanceTimersByTimeAsync(CLONE_SETTINGS_READ_BUDGET_MS - 1);
     expect(first.requests).toHaveLength(1);
     await vi.advanceTimersByTimeAsync(1);
@@ -595,8 +603,9 @@ describe("the settings-only retry's tuple", () => {
     const cached = nextAnswerCached();
     answerLate();
     await cached;
+    sourceComputer.answer = () => Promise.reject(new Error("source is gone"));
     const second = scriptCreateChat(checkpointUnavailable());
-    pressClone(false, null);
+    pressClone(null);
     await second.settled;
 
     expect(first.requests.map((request) => request.settings)).toEqual([
@@ -609,18 +618,6 @@ describe("the settings-only retry's tuple", () => {
     ]);
   });
 
-  it("does not ask the source computer from a surface offered while that computer is down", async () => {
-    sourceComputer.answer = () =>
-      Promise.resolve({ settings: ANSWERED_SETTINGS });
-    const { requests, settled } = scriptCreateChat(checkpointUnavailable());
-
-    pressClone(false, null);
-    await settled;
-
-    expect(requests.map((request) => request.settings)).toEqual([null, null]);
-    expect(sourceComputer.asked).toBe(0);
-  });
-
   it("does not ask a source computer that does not serve the method", async () => {
     resetNegotiatedManifests();
     recordNegotiatedHostMethods(SOURCE_HOST, ["epic.createChat"]);
@@ -628,11 +625,97 @@ describe("the settings-only retry's tuple", () => {
       Promise.resolve({ settings: ANSWERED_SETTINGS });
     const { requests, settled } = scriptCreateChat(checkpointUnavailable());
 
-    pressClone(true, null);
+    pressClone(null);
     await settled;
 
     expect(requests.map((request) => request.settings)).toEqual([null, null]);
     expect(sourceComputer.asked).toBe(0);
+  });
+
+  it("is the clone's own answer, sent as its own request, though a read of the same chat started before the click is still in flight", async () => {
+    let answerPreClick: () => void = () => undefined;
+    sourceComputer.answer = () =>
+      sourceComputer.asked === 1
+        ? new Promise((resolve) => {
+            answerPreClick = () => resolve({ settings: PRE_CLICK_SETTINGS });
+          })
+        : Promise.resolve({ settings: ANSWERED_SETTINGS });
+    renderHook(
+      () =>
+        useChatRunSettings({
+          client: spine.createRequester(SOURCE_ENTRY),
+          epicId: EPIC_ID,
+          chatId: CHAT_ID,
+          enabled: true,
+        }),
+      { wrapper: Wrapper },
+    );
+    await sourceComputer.reached;
+    expect(sourceComputer.asked).toBe(1);
+    const { requests, settled } = scriptCreateChat(checkpointUnavailable());
+
+    pressClone(null);
+    // The host scheduler sends one read of a slot at a time, so the clone's
+    // own request leaves once the pre-click one has answered; if the clone had
+    // joined that read instead, it would carry the pre-click answer.
+    answerPreClick();
+    await settled;
+
+    expect(sourceComputer.asked).toBe(2);
+    expect(requests.map((request) => request.settings)).toEqual([
+      null,
+      ANSWERED_SETTINGS,
+    ]);
+  });
+
+  it("goes out five seconds after the refusal, not later, when the source and the target both hang", async () => {
+    vi.useFakeTimers();
+    sourceComputer.answer = () =>
+      new Promise<never>(() => {
+        // The source computer never answers.
+      });
+    targetComputer.catalog = "hangs";
+    const { requests, settled } = scriptCreateChat(checkpointUnavailable());
+
+    // The document tuple is known at once; only the two hanging computers
+    // stand between the refusal and the retry.
+    pressClone(FULL_ACCESS_SETTINGS);
+    await vi.advanceTimersByTimeAsync(CLONE_SETTINGS_READ_BUDGET_MS - 1);
+    expect(requests).toHaveLength(1);
+    await vi.advanceTimersByTimeAsync(1);
+    await settled;
+
+    expect(requests.map((request) => request.settings)).toEqual([
+      null,
+      { ...FULL_ACCESS_SETTINGS, permissionMode: "supervised" },
+    ]);
+  });
+
+  it("is sent with no settings when the target's catalog answers without the tuple's harness", async () => {
+    targetComputer.catalog = "other-harness";
+    sourceComputer.answer = () =>
+      Promise.resolve({ settings: ANSWERED_SETTINGS });
+    const { requests, settled } = scriptCreateChat(checkpointUnavailable());
+
+    pressClone(null);
+    await settled;
+
+    expect(requests.map((request) => request.settings)).toEqual([null, null]);
+  });
+
+  it("is sent as the tuple, with its mode under the rule, when the target's catalog does not answer", async () => {
+    targetComputer.catalog = "unreachable";
+    sourceComputer.answer = () =>
+      Promise.resolve({ settings: FULL_ACCESS_SETTINGS });
+    const { requests, settled } = scriptCreateChat(checkpointUnavailable());
+
+    pressClone(null);
+    await settled;
+
+    expect(requests.map((request) => request.settings)).toEqual([
+      null,
+      FULL_ACCESS_SETTINGS,
+    ]);
   });
 
   it("is abandoned, with no retry request, when another person signed in between the click and the refusal", async () => {
@@ -640,7 +723,7 @@ describe("the settings-only retry's tuple", () => {
     openSession(SESSION_SETTINGS, "connected");
     const { requests, refuseFork } = scriptDeferredFork();
 
-    const cloning = pressClone(false, null);
+    const cloning = pressClone(null);
     act(() => {
       useAuthStore.setState({
         contextMetadata: { userId: "viewer-2", username: "viewer-2" },
@@ -682,9 +765,11 @@ describe("a stale tuple that holds Full access, with the source since tightened"
       { wrapper: Wrapper },
     );
     await cached;
+    // The source has since stopped answering.
+    sourceComputer.answer = () => Promise.reject(new Error("source is gone"));
     const { requests, settled } = scriptCreateChat(checkpointUnavailable());
 
-    pressClone(false, null);
+    pressClone(null);
     await settled;
 
     expect(requests.map((request) => request.settings)).toEqual([
@@ -697,7 +782,20 @@ describe("a stale tuple that holds Full access, with the source since tightened"
     openSession(FULL_ACCESS_SETTINGS, "retained");
     const { requests, settled } = scriptCreateChat(checkpointUnavailable());
 
-    pressClone(false, null);
+    pressClone(null);
+    await settled;
+
+    expect(requests.map((request) => request.settings)).toEqual([
+      null,
+      expectedOnAuto,
+    ]);
+  });
+
+  it("is never retried as Full access when it comes from a pool-served session under the source key, holding published settings", async () => {
+    openSession(FULL_ACCESS_SETTINGS, "pool");
+    const { requests, settled } = scriptCreateChat(checkpointUnavailable());
+
+    pressClone(null);
     await settled;
 
     expect(requests.map((request) => request.settings)).toEqual([
@@ -709,7 +807,7 @@ describe("a stale tuple that holds Full access, with the source since tightened"
   it("is never retried as Full access when it is the frozen document tuple", async () => {
     const { requests, settled } = scriptCreateChat(checkpointUnavailable());
 
-    pressClone(false, FULL_ACCESS_SETTINGS);
+    pressClone(FULL_ACCESS_SETTINGS);
     await settled;
 
     expect(requests.map((request) => request.settings)).toEqual([
@@ -721,10 +819,11 @@ describe("a stale tuple that holds Full access, with the source since tightened"
 
 describe("the settings-only retry's tuple from this window's cache", () => {
   /** Reads the chat's run settings the way a tile does, so the cache is filled
-   *  by the real consumer; resolves once the answer has settled into it. */
-  async function readRunSettingsLikeATile(): Promise<() => void> {
+   *  by the real consumer; resolves once the answer has settled into it. The
+   *  source computer then stops answering, so only the cache can supply it. */
+  async function readRunSettingsLikeATile() {
     const cached = nextAnswerCached();
-    const { unmount } = renderHook(
+    const rendered = renderHook(
       () =>
         useChatRunSettings({
           client: spine.createRequester(SOURCE_ENTRY),
@@ -735,8 +834,8 @@ describe("the settings-only retry's tuple from this window's cache", () => {
       { wrapper: Wrapper },
     );
     await cached;
-    sourceComputer.asked = 0;
-    return unmount;
+    sourceComputer.answer = () => Promise.reject(new Error("source is gone"));
+    return rendered;
   }
 
   it("is a settled answer from the chat's computer, however old", async () => {
@@ -748,14 +847,53 @@ describe("the settings-only retry's tuple from this window's cache", () => {
     await vi.advanceTimersByTimeAsync(24 * 60 * 60 * 1000);
     const { requests, settled } = scriptCreateChat(checkpointUnavailable());
 
-    pressClone(false, null);
+    pressClone(null);
     await settled;
 
     expect(requests.map((request) => request.settings)).toEqual([
       null,
       ANSWERED_SETTINGS,
     ]);
-    expect(sourceComputer.asked).toBe(0);
+  });
+
+  it("is the tuple a failed refresh left in the slot, whose status is error", async () => {
+    sourceComputer.answer = () =>
+      Promise.resolve({ settings: FULL_ACCESS_SETTINGS });
+    const reader = await readRunSettingsLikeATile();
+    const refreshFailed = new Promise<void>((resolve) => {
+      const stop = queryClient.getQueryCache().subscribe((event) => {
+        if (event.type === "updated" && event.action.type === "error") {
+          stop();
+          resolve();
+        }
+      });
+    });
+    sourceComputer.answer = () =>
+      Promise.reject(
+        new HostRpcError({
+          code: "E_HOST_UNSUPPORTED",
+          message: "the computer no longer serves this",
+          requestId: "req-refresh",
+          method: "epic.getChatRunSettings",
+          fatalDetails: null,
+        }),
+      );
+    void reader.result.current.refetch();
+    await refreshFailed;
+    const { requests, settled } = scriptCreateChat(checkpointUnavailable());
+
+    pressClone(null);
+    await settled;
+
+    const slots = queryClient
+      .getQueryCache()
+      .findAll({ queryKey: ["host", SOURCE_HOST, "epic.getChatRunSettings"] });
+    expect(slots.map((slot) => slot.state.status)).toEqual(["error"]);
+    // Still a stale tuple: Full access does not carry.
+    expect(requests.map((request) => request.settings)).toEqual([
+      null,
+      { ...FULL_ACCESS_SETTINGS, permissionMode: "supervised" },
+    ]);
   });
 
   it("is the chat's entry in a cached batch answer", async () => {
@@ -778,9 +916,10 @@ describe("the settings-only retry's tuple from this window's cache", () => {
       { wrapper: Wrapper },
     );
     await cached;
+    sourceComputer.answer = () => Promise.reject(new Error("source is gone"));
     const { requests, settled } = scriptCreateChat(checkpointUnavailable());
 
-    pressClone(false, null);
+    pressClone(null);
     await settled;
 
     expect(requests.map((request) => request.settings)).toEqual([
@@ -793,7 +932,7 @@ describe("the settings-only retry's tuple from this window's cache", () => {
     await readRunSettingsLikeATile();
     const { requests, settled } = scriptCreateChat(checkpointUnavailable());
 
-    pressClone(false, null);
+    pressClone(null);
     await settled;
 
     expect(requests.map((request) => request.settings)).toEqual([null, null]);
@@ -802,8 +941,8 @@ describe("the settings-only retry's tuple from this window's cache", () => {
   it("is not another viewer's cached answer", async () => {
     sourceComputer.answer = () =>
       Promise.resolve({ settings: ANSWERED_SETTINGS });
-    const stopReading = await readRunSettingsLikeATile();
-    stopReading();
+    const reader = await readRunSettingsLikeATile();
+    reader.unmount();
     act(() => {
       useAuthStore.setState({
         contextMetadata: { userId: "viewer-2", username: "viewer-2" },
@@ -811,7 +950,7 @@ describe("the settings-only retry's tuple from this window's cache", () => {
     });
     const { requests, settled } = scriptCreateChat(checkpointUnavailable());
 
-    pressClone(false, null);
+    pressClone(null);
     await settled;
 
     expect(requests.map((request) => request.settings)).toEqual([null, null]);

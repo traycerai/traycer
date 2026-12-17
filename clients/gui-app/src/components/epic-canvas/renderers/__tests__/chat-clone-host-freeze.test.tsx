@@ -88,7 +88,6 @@ const ARGS = {
   tabId: "tab-1",
   chatId: "chat-1",
   sourceHostId: "host-source",
-  askSourceComputer: false,
   documentSettings: null,
   sourceTitle: "",
   sourceOwnerUserId: null,

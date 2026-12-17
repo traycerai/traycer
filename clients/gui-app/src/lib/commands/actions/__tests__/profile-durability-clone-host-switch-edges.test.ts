@@ -855,7 +855,7 @@ describe("cloneChatOnHostSwitch: run settings", () => {
     });
   });
 
-  it("notifies when a CLI-less harness drops its named account on the retry", async () => {
+  it("sends no settings, and no notice, when the target's catalog answers without the tuple's harness", async () => {
     const { createChat, requests, settled } = scriptedCreateChat(
       checkpointUnavailableError(),
       null,
@@ -871,8 +871,8 @@ describe("cloneChatOnHostSwitch: run settings", () => {
     );
     await settled;
 
-    expect(onProfileFallbackToAmbient).toHaveBeenCalledTimes(1);
-    expect(requests[1].settings?.profileId).toBeNull();
+    expect(requests.map((request) => request.settings)).toEqual([null, null]);
+    expect(onProfileFallbackToAmbient).not.toHaveBeenCalled();
   });
 
   it("refuses the clone when the target runs neither the tuple's permission mode nor any below it: no history notice, no retry", async () => {

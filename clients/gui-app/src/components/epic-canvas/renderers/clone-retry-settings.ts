@@ -4,7 +4,6 @@ import type { ResponseOfMethod } from "@traycer-clients/shared/host-transport/ho
 import type { ChatRunSettings } from "@traycer/protocol/host/agent/gui/subscribe";
 import type { HostRpcRegistry } from "@/lib/host";
 import { readBeforeDeadline } from "@/lib/commands/actions/clone-settings-read";
-import type { CloneRetryTuple } from "@/lib/commands/actions/resolve-cloned-chat-settings";
 import { isRecord } from "@/lib/editor/prosemirror-json";
 import { getChatSessionRegistry } from "@/lib/registries/chat-session-registry";
 import { hostQueryKeys } from "@/lib/query-keys";
@@ -22,27 +21,23 @@ export interface CloneSourceChat {
 }
 
 /**
- * The tuple a session of the chat on its own computer holds: live while that
- * session's stream is connected, stale once it is not (a snapshot kept from
- * before the computer went away). A connected session wins over a retained
- * one.
+ * The tuple a session of the chat on its own computer holds. Always stale for
+ * a clone: an open transport can still be showing the snapshot from before the
+ * computer went away, and the registry can serve that key from a published
+ * copy.
  */
 export function sessionRunSettings(
   source: CloneSourceChat,
-): CloneRetryTuple | null {
-  let retained: CloneRetryTuple | null = null;
+): ChatRunSettings | null {
   for (const handle of getChatSessionRegistry().listHandlesForHost(
     source.epicId,
     source.sourceHostId,
   )) {
     if (handle.chatId !== source.chatId) continue;
-    const state = handle.store.getState();
-    const settings = state.chat?.settings ?? null;
-    if (settings === null) continue;
-    if (state.connectionStatus === "open") return { settings, live: true };
-    retained ??= { settings, live: false };
+    const settings = handle.store.getState().chat?.settings ?? null;
+    if (settings !== null) return settings;
   }
-  return retained;
+  return null;
 }
 
 interface CachedTuple {
@@ -53,10 +48,11 @@ interface CachedTuple {
 
 /**
  * The newest tuple the chat's computer has answered to this viewer through
- * `epic.getChatRunSettings` or its batch form, at any age: a stale tuple
- * still beats none, and the retry does not carry its permission mode. An
- * answer of `{ settings: null }` is not one - it says the computer holds no
- * tuple for this viewer.
+ * `epic.getChatRunSettings` or its batch form, at any age and whatever the
+ * slot's state: a refresh that failed keeps the tuple it had, and a stale
+ * tuple still beats none. Always stale: the retry does not carry its
+ * permission mode. An answer of `{ settings: null }` is not one - it says the
+ * computer holds no tuple for this viewer.
  */
 export function cachedRunSettings(
   queryClient: QueryClient,
@@ -78,8 +74,8 @@ export function cachedRunSettings(
 }
 
 /**
- * Settled answers of `method` on the source for this viewer and task. Both
- * reads key as `[...methodScope, params, viewer]` (`useChatRunSettings`,
+ * Answers of `method` on the source for this viewer and task, in any state.
+ * Both reads key as `[...methodScope, params, viewer]` (`useChatRunSettings`,
  * `useChatRunSettingsBatch`), so the viewer and the params sit at fixed slots.
  */
 function answeredFor(
@@ -89,13 +85,9 @@ function answeredFor(
 ) {
   return {
     queryKey: hostQueryKeys.methodScope(source.sourceHostId, method),
-    predicate: (query: {
-      readonly queryKey: QueryKey;
-      readonly state: { readonly status: string };
-    }) => {
+    predicate: (query: { readonly queryKey: QueryKey }) => {
       const params = query.queryKey[3];
       return (
-        query.state.status === "success" &&
         query.queryKey[4] === viewerUserId &&
         isRecord(params) &&
         params.epicId === source.epicId
@@ -152,11 +144,12 @@ function cachedBatchTuples(
 
 /**
  * The chat's tuple as its own computer answers it now, before the clone's
- * source deadline; `null` when it answers none, fails, or is late.
- *
- * Read through the query cache, in the slot a tile's `useChatRunSettings` read
- * of the same chat fills for the same viewer, so a late answer still lands
- * where the next clone and the tiles look. No viewer means no request.
+ * source deadline; `null` when it answers none, fails, or is late. The only
+ * LIVE tuple a clone has, because it is this clone's own request: never joined
+ * to a read already in flight, never retried. Its answer is then written into
+ * the slot a tile's `useChatRunSettings` read of the same chat uses for the
+ * same viewer, as a stale tuple for whoever reads next. No viewer means no
+ * request.
  */
 export function askSourceComputerForRunSettings(input: {
   readonly queryClient: QueryClient;
@@ -170,11 +163,11 @@ export function askSourceComputerForRunSettings(input: {
     epicId: input.source.epicId,
     chatId: input.source.chatId,
   };
-  const request = () => input.client.request("epic.getChatRunSettings", params);
-  return readBeforeDeadline(
-    input.queryClient
-      .fetchQuery({
-        queryKey: [
+  const answer = input.client
+    .request("epic.getChatRunSettings", params)
+    .then((response) => {
+      input.queryClient.setQueryData(
+        [
           ...hostQueryKeys.method<HostRpcRegistry, "epic.getChatRunSettings">(
             input.source.sourceHostId,
             "epic.getChatRunSettings",
@@ -182,14 +175,11 @@ export function askSourceComputerForRunSettings(input: {
           ),
           input.viewerUserId,
         ],
-        queryFn: request,
-        // Asked because the computer may hold a newer tuple than any cached
-        // answer; a cached one is the next tier down.
-        staleTime: 0,
-        // One ask inside one budget: a failure is dropped, not repeated.
-        retry: false,
-      })
-      .then((response) => response.settings),
-    input.deadline,
-  ).then((settings) => settings ?? null);
+        response,
+      );
+      return response.settings;
+    });
+  return readBeforeDeadline(answer, input.deadline).then(
+    (settings) => settings ?? null,
+  );
 }

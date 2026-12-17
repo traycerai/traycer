@@ -10,6 +10,7 @@ import {
   vi,
 } from "vitest";
 import { act, cleanup, render, screen, waitFor } from "@testing-library/react";
+import { useEffect, type ReactNode } from "react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import * as Y from "yjs";
 import type { ChatRunSettings } from "@traycer/protocol/host/agent/gui/subscribe";
@@ -26,7 +27,10 @@ import type { ChatDeadTileBannerReason } from "@/components/epic-canvas/renderer
 import { TestEpicSessionWrapper } from "@/components/epic-canvas/__tests__/test-epic-session";
 import type { EpicStreamCallbacks } from "@traycer-clients/shared/host-transport/epic-stream-client";
 import type { SnapshotMetaEpic } from "@traycer/protocol/host/epic/snapshot-meta";
-import type { EpicStreamClientFactory } from "@/stores/epics/open-epic/store";
+import type {
+  EpicStreamClientFactory,
+  OpenEpicStoreHandle,
+} from "@/stores/epics/open-epic/store";
 import {
   openStoreForTest,
   type OpenedStoreForTest,
@@ -41,6 +45,7 @@ import type { TaskSandboxHost } from "@/hooks/epic/use-task-sandbox-end";
 import type { SandboxConfigurations } from "@/hooks/sandboxes/use-sandbox-configurations";
 import { sandboxSummaryFixture } from "@/hooks/sandboxes/__tests__/sandbox-fixtures";
 import { useAuthStore } from "@/stores/auth/auth-store";
+import { useMaybeOpenEpicHandle } from "@/providers/use-open-epic-handle";
 import { useSelectionAuthorityStore } from "@/stores/host/selection-authority-store";
 import { HostClient } from "@traycer-clients/shared/host-client/host-client";
 import { MockHostMessenger } from "@traycer-clients/shared/host-client/mock/mock-host-messenger";
@@ -50,7 +55,6 @@ import {
   resetNegotiatedManifests,
 } from "@traycer-clients/shared/host-transport/negotiated-manifest-registry";
 import { MINIMUM_HOST_VERSION } from "@traycer-clients/shared/host-client/minimum-host-version";
-import { readHostMethodSupport } from "@/hooks/host/use-host-supports-method";
 import {
   hostRpcRegistry,
   type HostRpcRegistry,
@@ -120,6 +124,11 @@ const addressableSource = vi.hoisted(
   (): { current: HostDirectoryEntry | null } => ({ current: null }),
 );
 
+/** What the chat's computer answers `epic.getChatRunSettings` with. */
+const runSettingsAnswer = vi.hoisted(
+  (): { current: ChatRunSettings | null } => ({ current: null }),
+);
+
 const MOCK_HOST_CLIENT = {
   createRequester: (entry: HostDirectoryEntry) => ({
     ...MOCK_HOST_CLIENT,
@@ -133,6 +142,8 @@ const MOCK_HOST_CLIENT = {
   }),
   request: (method: string, params: unknown) => {
     cloneTargetState.continueRequest(method, params);
+    if (method === "epic.getChatRunSettings")
+      return Promise.resolve({ settings: runSettingsAnswer.current });
     return Promise.resolve(cloneTargetState.continueResponse);
   },
   getActiveHost: () => null,
@@ -486,6 +497,8 @@ function renderContainer(input: {
   readonly showsPublishedCopy: boolean;
   readonly reason: ChatDeadTileBannerReason;
   readonly session?: OpenedStoreForTest;
+  /** Mounted beside the container, inside the epic session. */
+  readonly probe?: ReactNode;
 }) {
   if (!hasActiveTestSelectionAuthority()) {
     mountTestSelectionAuthority({
@@ -541,6 +554,7 @@ function renderContainer(input: {
     input.session === undefined ? (
       <TestEpicSessionWrapper epicId={epicId}>
         {container}
+        {input.probe ?? null}
       </TestEpicSessionWrapper>
     ) : (
       <EpicSessionContext value={input.session}>{container}</EpicSessionContext>
@@ -1340,6 +1354,7 @@ describe("ChatDeadTileBannerContainer - the clone's run settings", () => {
 
   afterEach(() => {
     addressableSource.current = null;
+    runSettingsAnswer.current = null;
     resetNegotiatedManifests();
   });
 
@@ -1400,28 +1415,48 @@ describe("ChatDeadTileBannerContainer - the clone's run settings", () => {
     return requests;
   }
 
+  /** Reports the epic store the moment it has projected the seeded chat, on
+   *  the store's own notification. */
+  function ProjectedChatProbe(props: {
+    readonly onProjected: (store: OpenEpicStoreHandle["store"]) => void;
+  }): null {
+    const epic = useMaybeOpenEpicHandle();
+    const { onProjected } = props;
+    useEffect(() => {
+      if (epic === null) return undefined;
+      const report = (): boolean => {
+        if (!epic.store.getState().chats.allIds.includes(CHAT_ID)) return false;
+        onProjected(epic.store);
+        return true;
+      };
+      if (report()) return undefined;
+      const stop = epic.store.subscribe(() => {
+        if (report()) stop();
+      });
+      return stop;
+    }, [epic, onProjected]);
+    return null;
+  }
+
   /** The dead tile for a listed chat the viewer owns, once the epic store
    *  holds it. */
   async function renderListedChat() {
     mountCloneTarget();
     const epicId = `epic-banner-container-${++epicSeq}`;
+    const projected = Promise.withResolvers<OpenEpicStoreHandle["store"]>();
     renderContainer({
       epicId,
       ownerUserId: VIEWER_USER_ID,
       providedOwnerUserId: undefined,
       showsPublishedCopy: false,
       reason: "chat-not-visible",
+      probe: <ProjectedChatProbe onProjected={projected.resolve} />,
     });
-    const handle = await waitFor(() => {
-      const live = __getOpenEpicRegistryForTests().get(epicId);
-      if (live === null) throw new Error("expected live epic handle");
-      expect(live.store.getState().chats.byId[CHAT_ID]).toBeDefined();
-      return live;
-    });
+    const store = await projected.promise;
     // A registry row a host can send (revision >= 1), listing the chat's
     // harness.
     act(() => {
-      handle.store.getState().applyChatRecords(
+      store.getState().applyChatRecords(
         [
           {
             ...chatListRow(CHAT_ID, "Owned chat", 1),
@@ -1432,15 +1467,15 @@ describe("ChatDeadTileBannerContainer - the clone's run settings", () => {
         null,
       );
     });
-    return handle;
+    return store;
   }
 
   it("sends the latest-checkpoint fork with no settings, and the retry names none either, though the listed chat names a harness", async () => {
-    const handle = await renderListedChat();
+    const store = await renderListedChat();
 
     const requests = await pressCloneAndReplay();
 
-    expect(handle.store.getState().chats.byId[CHAT_ID].settings).toBeNull();
+    expect(store.getState().chats.byId[CHAT_ID].settings).toBeNull();
     expect(requests).toEqual([
       {
         forkSource: {
@@ -1454,7 +1489,7 @@ describe("ChatDeadTileBannerContainer - the clone's run settings", () => {
     ]);
   });
 
-  it("never asks the chat's computer for its settings, though that computer is addressable and serves them: it is offered when that computer cannot answer", async () => {
+  it("asks the chat's computer for its settings, as the older-computer entry does, and the answer is the retry's live tuple", async () => {
     addressableSource.current = {
       hostId: SOURCE_HOST_ID,
       label: "Owner",
@@ -1464,27 +1499,23 @@ describe("ChatDeadTileBannerContainer - the clone's run settings", () => {
       transportDialability: "dialable",
     };
     recordNegotiatedHostMethods(SOURCE_HOST_ID, ["epic.getChatRunSettings"]);
-    // Every other gate is open: the source is in the directory, serves the
-    // method, and a request on the window's client for it reaches the client.
-    expect(
-      readHostMethodSupport(SOURCE_HOST_ID, "epic.getChatRunSettings"),
-    ).toBe(true);
-    expect(MOCK_HOST_DIRECTORY.findById(SOURCE_HOST_ID)).not.toBeNull();
-    await MOCK_HOST_CLIENT.createRequesterForHostId(SOURCE_HOST_ID).request(
-      "epic.getChatRunSettings",
-      { epicId: "control", chatId: CHAT_ID },
-    );
-    expect(
-      cloneTargetState.continueRequest.mock.calls.map(([method]) => method),
-    ).toEqual(["epic.getChatRunSettings"]);
-    cloneTargetState.continueRequest.mockClear();
+    const answered: ChatRunSettings = {
+      ...DOC_SETTINGS,
+      model: "from-the-source",
+    };
+    runSettingsAnswer.current = answered;
     await renderListedChat();
 
-    await pressCloneAndReplay();
+    const requests = await pressCloneAndReplay();
 
     expect(
       cloneTargetState.continueRequest.mock.calls.map(([method]) => method),
-    ).not.toContain("epic.getChatRunSettings");
+    ).toContain("epic.getChatRunSettings");
+    // Live: its mode is kept, where a stale tuple's would not be.
+    expect(requests.map((request) => request.settings)).toEqual([
+      null,
+      answered,
+    ]);
   });
 
   it("retries on the frozen document tuple's harness and model, with the least permissive mode, though the fork attempt named none", async () => {

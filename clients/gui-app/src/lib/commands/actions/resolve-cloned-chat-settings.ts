@@ -6,11 +6,13 @@ import {
 } from "@traycer/protocol/host/provider-profile-inheritance";
 import type { SpendScopeKey } from "@traycer/protocol/host/provider-credential-home-schemas";
 import type { HostClient } from "@traycer-clients/shared/host-client/host-client";
+import type { ResponseOfMethod } from "@traycer-clients/shared/host-transport/host-messenger";
 import type { ChatRunSettings } from "@traycer/protocol/host/agent/gui/subscribe";
 import { AMBIENT_PROFILE_ID_SENTINEL } from "@traycer/protocol/host/agent/shared";
 import type { HostRpcRegistry } from "@traycer/protocol/host/index";
 import type {
   ProviderId,
+  ProviderLocalSignIn,
   ProviderProfile,
 } from "@traycer/protocol/host/provider-schemas";
 import { getNegotiatedHostMethodVersion } from "@traycer-clients/shared/host-transport/negotiated-manifest-registry";
@@ -38,10 +40,10 @@ import {
 /**
  * The source chat's run settings as a clone's settings-only retry found them.
  *
- * `live` when the source computer answered during this clone, or an open
- * session holds them while its stream to that computer is connected. Anything
- * else - a retained session snapshot, a cached answer of any age, a frozen
- * document tuple - may predate a change the person has made since.
+ * `live` only when they are the answer to the read this clone itself sent the
+ * source computer after the click. Everything else - an open or retained
+ * session's tuple, a cached answer of any age, a frozen document tuple - may
+ * predate a change the person has made since.
  */
 export interface CloneRetryTuple {
   readonly settings: ChatRunSettings;
@@ -50,9 +52,11 @@ export interface CloneRetryTuple {
 
 interface ResolvedClonedChatSettings {
   readonly status: "ready";
-  readonly settings: ChatRunSettings;
-  /** The source named an account and the clone runs on the target's
-   *  Terminal sign-in instead, by the target's own answer. */
+  /** `null` when the target's catalog answered without the tuple's harness:
+   *  a tuple it cannot run is not sent, and the clone takes its defaults. */
+  readonly settings: ChatRunSettings | null;
+  /** The source's account is provably not on the target and the clone runs
+   *  on the target's Terminal sign-in instead. */
   readonly fallenBackToAmbient: boolean;
 }
 
@@ -61,7 +65,7 @@ interface ResolvedClonedChatSettings {
  * ran its mode at, so there is no tuple to create with.
  *
  * A REFUSAL rather than a further clamp, and the reason is the one-way rule: a
- * clone may run with less permission than its source, never with more. When
+ * clone is never created with more permission than its source had. When
  * nothing at or below is left, the only remaining tuples would grant the clone
  * more than the person granted the chat they are cloning.
  */
@@ -76,6 +80,42 @@ export interface ClonedChatPermissionModeUnsupported {
 export type ClonedChatSettingsResolution =
   | ResolvedClonedChatSettings
   | ClonedChatPermissionModeUnsupported;
+
+type ProvidersListAnswer = ResponseOfMethod<HostRpcRegistry, "providers.list">;
+
+/**
+ * The target's harness catalog and account lists, asked together the moment
+ * the retry starts, under one deadline, so they run beside whatever is still
+ * being asked of the source. `null` for each that was not asked or did not
+ * answer.
+ */
+export interface CloneTargetReads {
+  readonly catalog: Promise<ReadonlyArray<HarnessOption> | null>;
+  readonly providers: Promise<ProvidersListAnswer | null>;
+}
+
+/** Starts {@link CloneTargetReads} on `client`, or answers nothing for a
+ *  target this window cannot address. */
+export function startCloneTargetReads(
+  client: HostClient<HostRpcRegistry> | null,
+  cancel: AbortSignal,
+): CloneTargetReads {
+  if (client === null)
+    return { catalog: Promise.resolve(null), providers: Promise.resolve(null) };
+  const deadline = cloneReadDeadline(cancel);
+  return {
+    catalog: readBeforeDeadline(
+      client
+        .request("agent.gui.listHarnesses", {})
+        .then((response) => response.harnesses),
+      deadline,
+    ),
+    providers: readBeforeDeadline(
+      client.request("providers.list", { native: null }),
+      deadline,
+    ),
+  };
+}
 
 // The wire array's ambient row keys itself by the literal "ambient" sentinel;
 // every run/session-level profileId (chat settings included) uses `null` for
@@ -93,11 +133,10 @@ interface ResolveClonedChatSettingsInput {
    *  the directory cannot address it. */
   readonly sourceClient: HostClient<HostRpcRegistry> | null;
   /** The clone's one deadline for reads from the source, started at the
-   *  click. */
+   *  click. Nothing new is asked of the source once it has ended. */
   readonly sourceReadDeadline: AbortSignal;
   readonly targetHostId: string;
-  /** `null` when the directory cannot address the target. */
-  readonly targetClient: HostClient<HostRpcRegistry> | null;
+  readonly targetReads: CloneTargetReads;
   /** The account the target itself last ran this harness on, `null` when it
    *  remembers none. */
   readonly targetRememberedProfile: RememberedProfile | null;
@@ -113,31 +152,44 @@ interface RememberedProfile {
  * for the account; only the permission mode can refuse (see
  * {@link ClonedChatPermissionModeUnsupported}).
  *
- * Harness, model and reasoning effort carry as read. The account and the
- * permission mode are each resolved against the target, from what its reads
- * answer within the clone's budget, and a read that does not answer narrows
- * the result rather than dropping the tuple.
+ * Harness, model and reasoning effort carry as read, unless the target's
+ * catalog answers without that harness: then nothing is sent and the clone
+ * takes the target's defaults. The account and the permission mode are each
+ * resolved against the target from what its reads answer within the budget,
+ * and a read that does not answer narrows the result rather than dropping
+ * the tuple.
  */
 export async function resolveClonedChatSettings(
   input: ResolveClonedChatSettingsInput,
 ): Promise<ClonedChatSettingsResolution> {
   const { settings } = input.tuple;
   const managedProvider = managedProviderOf(settings);
-  const reads = await readsForRetry(input, managedProvider);
+  const [harnesses, targetProviders, sourceList] = await Promise.all([
+    input.targetReads.catalog,
+    input.targetReads.providers,
+    sourceProviderList(input, managedProvider),
+  ]);
+  if (
+    harnesses !== null &&
+    !harnesses.some((harness) => harness.id === settings.harnessId)
+  )
+    return { status: "ready", settings: null, fallenBackToAmbient: false };
   const clamped = permissionModeForTarget({
     tuple: input.tuple,
     sourceHostId: input.sourceHostId,
     targetHostId: input.targetHostId,
     targetRow:
-      reads.harnesses?.find((harness) => harness.id === settings.harnessId) ??
-      null,
+      harnesses?.find((harness) => harness.id === settings.harnessId) ?? null,
   });
   if ("status" in clamped) return clamped;
   return accountForRetry({
     settings: clamped,
     managedProvider,
-    targetList: reads.targetList,
-    sourceList: reads.sourceList,
+    targetList:
+      targetProviders === null || managedProvider === null
+        ? null
+        : providerListOf(targetProviders, managedProvider),
+    sourceList,
     remembered: input.targetRememberedProfile,
   });
 }
@@ -154,51 +206,31 @@ function managedProviderOf(settings: ChatRunSettings): ProviderId | null {
 }
 
 /**
- * The target's catalog and account list, asked together under one deadline,
- * and the source's account list under the clone's own: the retry waits on at
- * most one budget per computer. `null` for each read that was not asked or
- * did not answer.
+ * The source's account list, which identifies the account the tuple names:
+ * through the source list's own pin rule, so a pin the source publishes only
+ * as an alias of a moved account still names that account. Not asked when the
+ * tuple carries its account's key, nor once the clone's source deadline has
+ * ended or the clone was cancelled.
  */
-async function readsForRetry(
+function sourceProviderList(
   input: ResolveClonedChatSettingsInput,
   managedProvider: ProviderId | null,
-): Promise<{
-  readonly harnesses: ReadonlyArray<HarnessOption> | null;
-  readonly targetList: ProviderList | null;
-  readonly sourceList: ProviderList | null;
-}> {
-  const targetDeadline = cloneReadDeadline(input.cancel);
-  const targetClient = input.targetClient;
-  const sourceClient = input.sourceClient;
-  const [harnesses, targetList, sourceList] = await Promise.all([
-    targetClient === null
-      ? null
-      : readBeforeDeadline(
-          targetClient
-            .request("agent.gui.listHarnesses", {})
-            .then((response) => response.harnesses),
-          targetDeadline,
-        ),
-    targetClient === null || managedProvider === null
-      ? null
-      : readBeforeDeadline(
-          readProviderList(targetClient, managedProvider),
-          targetDeadline,
-        ),
-    // Through the source list's own pin rule, so a pin the source publishes
-    // only as an alias of a moved account still names that account. Not
-    // started for a clone already cancelled.
-    sourceClient === null ||
+): Promise<ProviderList | null> {
+  const client = input.sourceClient;
+  if (
+    client === null ||
     managedProvider === null ||
     input.tuple.settings.profileBinding !== undefined ||
+    input.sourceReadDeadline.aborted ||
     input.cancel.aborted
-      ? null
-      : readBeforeDeadline(
-          readProviderList(sourceClient, managedProvider),
-          input.sourceReadDeadline,
-        ),
-  ]);
-  return { harnesses, targetList, sourceList };
+  )
+    return Promise.resolve(null);
+  return readBeforeDeadline(
+    client
+      .request("providers.list", { native: null })
+      .then((response) => providerListOf(response, managedProvider)),
+    input.sourceReadDeadline,
+  );
 }
 
 /** The retry's account on the target, by {@link accountOnTarget} once the
@@ -211,17 +243,19 @@ function accountForRetry(input: {
   readonly remembered: RememberedProfile | null;
 }): ResolvedClonedChatSettings {
   const { settings } = input;
-  if ([null, AMBIENT_PROFILE_ID_SENTINEL].includes(settings.profileId))
-    return {
-      status: "ready",
-      settings: settingsForProfile(settings, null, undefined),
-      fallenBackToAmbient: false,
-    };
-  // A harness whose accounts this window cannot model runs on the Terminal
-  // sign-in, the one account a create can name without a list.
-  if (input.managedProvider === null) return onTerminalSignIn(settings, true);
+  if (
+    [null, AMBIENT_PROFILE_ID_SENTINEL].includes(settings.profileId) ||
+    input.managedProvider === null
+  )
+    // A Terminal selection stays one, and a harness whose accounts this window
+    // cannot model runs on the Terminal sign-in, the one account a create can
+    // name without a list. With no list there is no evidence the source's
+    // account is absent, so nothing is reported.
+    return onTerminalSignIn(settings, false);
   // A list that did not answer is no evidence the source's account is absent:
-  // take the target's remembered choice as it stands, with no notice.
+  // take the target's remembered choice as it stands, with no notice. A
+  // remembered account the target has since removed is refused by the target
+  // itself, and the clone ends there.
   if (input.targetList === null)
     return {
       status: "ready",
@@ -241,12 +275,12 @@ function accountForRetry(input: {
 }
 
 /**
- * The tuple's permission mode as the TARGET will run it, measured by what
- * each computer RUNS a mode as: a host that knows `auto` runs the retired
+ * The permission mode the clone is created with, measured by what each
+ * computer RUNS a mode as: a host that knows `auto` runs the retired
  * `supervised` and `auto_accept_edits` as `auto`, a host from before `auto`
  * runs them as themselves. The level the source ran its mode at is the
- * ceiling; nothing above it is ever chosen, and a target that runs nothing at
- * or below it is a refusal, not a promotion.
+ * ceiling; the clone is never created above it, and a target that runs
+ * nothing at or below it is a refusal, not a promotion.
  *
  * - A **live** tuple keeps its mode when the target runs it at that level,
  *   else takes the nearest mode below it that the target runs.
@@ -254,10 +288,11 @@ function accountForRetry(input: {
  *   does not carry: the clone takes the least permissive mode the target runs
  *   for that harness, and the person can raise it in the clone.
  *
- * Without the target's row for the harness - a catalog read that failed or
- * ran out of budget, or a catalog that lists no such harness - nothing is
- * known about what it runs, so every mode is taken as runnable and the same
- * walk still never goes above the ceiling.
+ * Without the target's catalog - a read that failed or ran out of budget -
+ * nothing is known about what it runs, so every mode is taken as runnable and
+ * the same walk still never goes above the ceiling. (A catalog that answered
+ * without the harness never reaches here: the clone is created on the
+ * target's defaults instead.)
  */
 function permissionModeForTarget(input: {
   readonly tuple: CloneRetryTuple;
@@ -351,22 +386,42 @@ function modesAtOrBelow(mode: PermissionMode): ReadonlyArray<PermissionMode> {
 interface ProviderList {
   readonly profiles: ReadonlyArray<ProviderProfile>;
   readonly removedProfiles: readonly RemovedProviderProfile[];
+  /** The computer's Terminal login, on a line that reports it apart from the
+   *  rows; `undefined` on an older line. */
+  readonly localSignIn: ProviderLocalSignIn | undefined;
 }
 
-/** `null` when the read fails; an older computer sends no removed profiles. */
-async function readProviderList(
-  client: HostClient<HostRpcRegistry>,
+/** One provider's accounts out of a `providers.list` answer; an older computer
+ *  sends no removed profiles. */
+function providerListOf(
+  response: ProvidersListAnswer,
   providerId: ProviderId,
-): Promise<ProviderList | null> {
-  return client.request("providers.list", { native: null }).then(
-    (response) => ({
-      profiles:
-        response.providers.find(
-          (provider) => provider.providerId === providerId,
-        )?.profiles ?? [],
-      removedProfiles: removedProfilesForProvider(response, providerId),
-    }),
-    () => null,
+): ProviderList {
+  const provider = response.providers.find(
+    (entry) => entry.providerId === providerId,
+  );
+  return {
+    profiles: provider?.profiles ?? [],
+    removedProfiles: removedProfilesForProvider(response, providerId),
+    localSignIn: provider?.localSignIn,
+  };
+}
+
+/**
+ * Whether the target's Terminal sign-in can run the clone. A current list
+ * may carry no Terminal row at all: the login is either reported beside the
+ * rows (`localSignIn`) or folded into the managed row that is the same account
+ * (`terminalOnThisComputer`).
+ */
+function terminalSignInEnabled(list: ProviderList): boolean {
+  const terminalRow = list.profiles.find(
+    (profile) => profile.kind === "ambient",
+  );
+  if (terminalRow !== undefined) return terminalRow.enabled;
+  if (list.localSignIn !== undefined)
+    return list.localSignIn.status !== "disabled";
+  return list.profiles.some(
+    (profile) => profile.terminalOnThisComputer === true && profile.enabled,
   );
 }
 
@@ -374,12 +429,13 @@ async function readProviderList(
  * A managed account on the target, in the order the target itself applies to
  * a clone it copies settings for: the source's own account when the target
  * holds the same one (same spend-scope key) enabled; else the account the
- * target last ran this harness on, while it is still enabled; else its
+ * target last ran this harness on, while it can still run it; else its
  * Terminal sign-in when enabled; else its first enabled managed account; else
  * the Terminal sign-in, for the target to refuse.
  *
- * Only a landing on the Terminal sign-in is reported: the source's account is
- * provably not on the target then, and that is the one fact the notice says.
+ * A landing on the Terminal sign-in is reported only when the source's
+ * account is known by its key and the target's list does not run it: that is
+ * the one fact the notice states.
  */
 function accountOnTarget(input: {
   readonly settings: ChatRunSettings;
@@ -387,8 +443,8 @@ function accountOnTarget(input: {
   readonly sourceKey: SpendScopeKey | null;
   readonly remembered: RememberedProfile | null;
 }): ResolvedClonedChatSettings {
-  const { settings, sourceKey } = input;
-  const profiles = input.targetList.profiles;
+  const { settings, sourceKey, targetList } = input;
+  const profiles = targetList.profiles;
   const resolution = resolveInheritedProfile(
     sourceKey,
     profiles.map((profile) => ({
@@ -410,38 +466,31 @@ function accountOnTarget(input: {
         fallenBackToAmbient: false,
       };
   }
-  // Through the target list's own pin rule, as the source's pin is read: a
-  // remembered id the list now carries only as an alias of a moved account
-  // still names that account, under its current id.
-  const remembered =
-    input.remembered === null
-      ? null
-      : resolvedProfileRow(
-          profiles,
-          input.targetList.removedProfiles,
-          input.remembered.profileId,
-        );
-  const terminal = profiles.find((profile) => profile.kind === "ambient");
+  const reported = sourceKey !== null;
+  const terminalEnabled = terminalSignInEnabled(targetList);
+  const remembered = input.remembered;
+  if (remembered !== null) {
+    if (remembered.profileId === null) {
+      if (terminalEnabled) return onTerminalSignIn(settings, reported);
+    } else {
+      // Through the target list's own pin rule, as the source's pin is read:
+      // a remembered id the list now carries only as an alias of a moved
+      // account still names that account, under its current id.
+      const row = resolvedProfileRow(
+        profiles,
+        targetList.removedProfiles,
+        remembered.profileId,
+      );
+      if (row !== null && row.enabled) return onAccount(settings, row);
+    }
+  }
+  if (terminalEnabled) return onTerminalSignIn(settings, reported);
   const firstManaged = profiles.find(
     (profile) => profile.kind !== "ambient" && profile.enabled,
   );
-  const landing = [remembered, terminal, firstManaged].find(
-    (profile): profile is ProviderProfile =>
-      profile !== null && profile !== undefined && profile.enabled,
-  );
-  if (landing === undefined) return onTerminalSignIn(settings, true);
-  const landingId = normalizedProfileId(landing);
-  if (landingId === null) return onTerminalSignIn(settings, true);
-  const landingKey = spendScopeKeyOf(landing);
-  return {
-    status: "ready",
-    settings: settingsForProfile(
-      settings,
-      landingId,
-      landingKey === null ? undefined : { kind: "key", key: landingKey },
-    ),
-    fallenBackToAmbient: false,
-  };
+  return firstManaged === undefined
+    ? onTerminalSignIn(settings, reported)
+    : onAccount(settings, firstManaged);
 }
 
 /** The source account's key: the one the tuple carries, else the one the
@@ -467,6 +516,25 @@ function spendScopeKeyOf(profile: ProviderProfile): SpendScopeKey | null {
   return profile.credentialIdentity?.kind === "spend-scoped"
     ? profile.credentialIdentity.spendScopeKey
     : null;
+}
+
+/** The tuple on one of the target's rows, silently: the person's own account
+ *  there, or a Terminal row. */
+function onAccount(
+  settings: ChatRunSettings,
+  profile: ProviderProfile,
+): ResolvedClonedChatSettings {
+  const profileId = normalizedProfileId(profile);
+  const key = spendScopeKeyOf(profile);
+  return {
+    status: "ready",
+    settings: settingsForProfile(
+      settings,
+      profileId,
+      key === null ? undefined : { kind: "key", key },
+    ),
+    fallenBackToAmbient: false,
+  };
 }
 
 function onTerminalSignIn(

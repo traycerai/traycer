@@ -181,7 +181,6 @@ describe("a clone whose effective computer moves between the fork attempt and th
           tabId: "tab-1",
           chatId: CHAT_ID,
           sourceHostId: SOURCE_HOST,
-          askSourceComputer: false,
           documentSettings: null,
           sourceTitle: "",
           sourceOwnerUserId: "user-1",
