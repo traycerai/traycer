@@ -17,9 +17,9 @@ import type { OpenEpicState } from "@/stores/epics/open-epic/store";
  * {@link CourierExchangePeers} of the conversation below a bot's chat or a
  * thread, from the task's own chat records as the task panel lists them:
  * every bot and thread of the task but the conversation itself, a thread
- * only under the bot the panel lists it under. A worker, and a chat the
- * task's records do not hold (a teammate's bot among them), is none. Empty
- * elsewhere.
+ * only under the bot the panel lists it under. A worker, a chat the task's
+ * records do not hold (a teammate's bot among them), and an id another
+ * owner's chat also has are none. Empty elsewhere.
  */
 export function useCourierExchangePeers(): CourierExchangePeers {
   const scope = useCourierChatScope();
@@ -41,8 +41,11 @@ export function useCourierExchangePeers(): CourierExchangePeers {
 const ENTRY = "\u0001";
 const PAIR = "\u0000";
 
+/** What the peers are read from: the task's chats and its chat record list. */
+type PeersState = TaskChatCensusState & Pick<OpenEpicState, "chatRecordRefs">;
+
 interface PeersKeyMemo {
-  readonly state: TaskChatCensusState;
+  readonly state: PeersState;
   readonly ownChat: string;
   readonly ownBot: string;
   readonly key: string;
@@ -55,7 +58,7 @@ interface PeersKeyMemo {
 const keyByChats = new WeakMap<TaskChatCensusState["chats"], PeersKeyMemo>();
 
 function exchangePeersKey(
-  state: TaskChatCensusState,
+  state: PeersState,
   ownChat: string,
   ownBot: string,
 ): string {
@@ -66,19 +69,48 @@ function exchangePeersKey(
     memo.ownBot === ownBot &&
     memo.state.artifacts === state.artifacts &&
     memo.state.deletedArtifacts === state.deletedArtifacts &&
-    memo.state.chatMigration === state.chatMigration
+    memo.state.chatMigration === state.chatMigration &&
+    memo.state.chatRecordRefs === state.chatRecordRefs
   ) {
     return memo.key;
   }
+  const ambiguous = ambiguousChatIds(state);
   const entries: string[] = [];
   for (const chatId of state.chats.allIds) {
     if (chatId === ownChat) continue;
     const peer = exchangePeerOf(state, chatId, ownBot);
-    if (peer !== null) entries.push(`${chatId}${PAIR}${peer}`);
+    // An id another owner's chat also has could be either chat, and so
+    // could a thread of such a bot: neither is named.
+    if (peer === null || ambiguous.has(chatId) || ambiguous.has(peer)) {
+      continue;
+    }
+    entries.push(`${chatId}${PAIR}${peer}`);
   }
   const key = entries.join(ENTRY);
   keyByChats.set(state.chats, { state, ownChat, ownBot, key });
   return key;
+}
+
+/**
+ * The ids the task's chat record list holds under more than one owner, or
+ * under an owner other than the task's own record's: a fork keeps its
+ * source's id, so such an id names two chats.
+ */
+function ambiguousChatIds(state: PeersState): ReadonlySet<string> {
+  const owners = new Map<string, Set<string>>();
+  for (const ref of Object.values(state.chatRecordRefs.byKey)) {
+    const held = owners.get(ref.chatId) ?? new Set<string>();
+    held.add(ref.ownerUserId);
+    owners.set(ref.chatId, held);
+  }
+  const ambiguous = new Set<string>();
+  for (const [chatId, held] of owners) {
+    const local = chatRow(state.chats.byId, chatId)?.userId ?? null;
+    if (held.size > 1 || (local !== null && !held.has(local))) {
+      ambiguous.add(chatId);
+    }
+  }
+  return ambiguous;
 }
 
 function exchangePeersFromKey(key: string): CourierExchangePeers {

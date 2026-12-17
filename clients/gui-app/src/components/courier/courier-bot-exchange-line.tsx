@@ -10,6 +10,7 @@ import { Button } from "@/components/ui/button";
 import { useMaybeEpicStore } from "@/hooks/use-epic-store";
 import { MobileTileOpenTargetContext } from "@/lib/canvas/tile-open/mobile-tile-open-target-context";
 import { displayTitle } from "@/lib/display-title";
+import { peerSenderTitle } from "@traycer/protocol/agent/agent-sender-reservation";
 import { useChatTitleKind } from "@/lib/bots-in-tasks/use-chat-title-kind";
 import type { OpenEpicState } from "@/stores/epics/open-epic/store";
 import "@/components/layout/shell/mobile-shell-touch-targets.css";
@@ -18,7 +19,8 @@ import "@/components/layout/shell/mobile-shell-touch-targets.css";
 const NAMED_PEERS = 3;
 
 /**
- * Where a bot messaged other bots or threads, in its conversation: one quiet
+ * Where a bot messaged other bots or threads, or heard from them, in its
+ * conversation: one quiet
  * centred line, as the day between messages is, naming each by its mark and
  * name, a bot by its mascot and a thread by the thread mark: "Messaged A",
  * "A and B", "A, B and C", "A, B and 2 others". It has no time and no
@@ -28,13 +30,13 @@ const NAMED_PEERS = 3;
 export function CourierBotExchangeLine(props: {
   readonly exchange: CourierExchange;
 }): ReactNode {
-  const { peers } = props.exchange;
+  const { direction, peers } = props.exchange;
   const named =
     peers.length > NAMED_PEERS ? peers.slice(0, NAMED_PEERS - 1) : peers;
   const others = peers.length - named.length;
   return (
     <div
-      data-courier-exchange-line=""
+      data-courier-exchange-line={direction}
       // On touch each name gets a finger-sized hit area, the line's height
       // unchanged.
       data-mobile-shell-touch-scope=""
@@ -43,7 +45,9 @@ export function CourierBotExchangeLine(props: {
       className="flex w-full justify-center px-4 py-1.5 pointer-coarse:relative pointer-coarse:z-10"
     >
       <p className="m-0 flex max-w-full min-w-0 items-center justify-center gap-x-1 text-center text-ui-xs whitespace-nowrap text-muted-foreground">
-        <span className="shrink-0">Messaged</span>
+        <span className="shrink-0">
+          {direction === "sent" ? "Messaged" : "Heard from"}
+        </span>
         {named.map((peer, index) => {
           const last = index === named.length - 1;
           // A comma after every name but the last two, and "and" before the
@@ -100,11 +104,26 @@ function ExchangePeerName(props: { readonly chatId: string }): ReactNode {
         mascotSize={14}
       />
       <span className="min-w-0 truncate font-normal text-foreground/75">
-        {displayTitle(
+        {exchangePeerName(
+          chatId,
           record?.title ?? "",
           kind === "thread" ? "thread" : "bot",
         )}
       </span>
     </Button>
   );
+}
+
+/**
+ * A chat's name as the line shows it: its title, or "New bot" / "New thread"
+ * while it has none. A title that would read as Traycer's is not shown, so
+ * the chat is named by its id instead, as the Detailed view names it.
+ */
+function exchangePeerName(
+  chatId: string,
+  title: string,
+  kind: "bot" | "thread",
+): string {
+  if (title.length === 0) return displayTitle(title, kind);
+  return peerSenderTitle(title) ?? `${chatId.slice(0, 8)}…`;
 }
