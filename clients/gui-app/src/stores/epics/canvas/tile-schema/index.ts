@@ -24,6 +24,7 @@ import { managedCommandOutputTileSchema } from "./managed-command-output-tile";
 import { commGraphTileSchema } from "./comm-graph-tile";
 import { deletedArtifactsTileSchema } from "./deleted-artifacts-tile";
 import { publishedChatTileSchema } from "./published-chat-tile";
+import { agentConversationTileSchema } from "./agent-conversation-tile";
 import { prDetailTileSchema } from "./pr-detail-tile";
 import { prDiffTileSchema } from "./pr-diff-tile";
 import { simulatorTileSchema } from "./simulator-tile";
@@ -57,6 +58,7 @@ const TILE_SCHEMAS: TileSchemaRegistry = {
   "comm-graph": commGraphTileSchema,
   "deleted-artifacts": deletedArtifactsTileSchema,
   "published-chat": publishedChatTileSchema,
+  "agent-conversation": agentConversationTileSchema,
   "pr-detail": prDetailTileSchema,
   "pr-diff": prDiffTileSchema,
   simulator: simulatorTileSchema,
