@@ -165,9 +165,10 @@ export function laneStatusSnapshot(input: {
     permissionRole: input.permissionRole,
     cloudSyncStatus: "connected",
     // Stated, because this lane always speaks the durability legs: an omitted
-    // `durability` is the wire's UNKNOWN, and the sync pill refuses its green
-    // claim over that.
+    // `durability` or `localProtection` is the wire's UNKNOWN, and the sync
+    // pill and status dot read that as doubt about the task's backup.
     durability: "cloud",
+    localProtection: "armed",
     dirty: false,
     migration: null,
     deletion: input.deletion,
