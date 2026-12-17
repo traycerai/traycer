@@ -2,10 +2,8 @@ import { expect, test, type Page } from "@playwright/test";
 
 import { centreOf, fixture, nextFrames } from "./support/fixtures.ts";
 
-// Pictures of the plain "New task in …" + button and the Factory checkbox in a
-// task row's Labels submenu, in dark and light, on desktop (1280). Saved with
-// the test's output path:
-//   plus-desktop-dark.png, plus-desktop-light.png,
+// Pictures of the Factory checkbox in a task row's Labels submenu, in dark and
+// light, on desktop (1280). Saved with the test's output path:
 //   labels-factory-desktop-dark.png, labels-factory-desktop-light.png.
 
 const DESKTOP = { width: 1280, height: 800 } as const;
@@ -24,40 +22,6 @@ for (const theme of ["dark", "light"] as const) {
 
     test.describe("desktop 1280", () => {
       test.use({ viewport: DESKTOP });
-
-      test("one-section strip: hovering the switcher-row + shows the New task in Personal tooltip", async ({
-        page,
-      }, testInfo) => {
-        await page.goto(
-          `${fixture("app-column-top")}?placement=left&account=1&history=1&host=1&listing=1&ticked=personal`,
-        );
-        await page.waitForFunction(
-          () => window.__appColumnTopProbe !== undefined,
-        );
-        await page.locator("main").waitFor();
-        await page.evaluate(() => {
-          window.__appColumnTopProbe?.openTabs(3);
-        });
-        await expect(
-          page.locator("[data-task-list-section]").first(),
-        ).toBeAttached();
-        await nextFrames(page, 4);
-        await expectTheme(page, theme);
-
-        const plus = page
-          .getByTestId("task-list-switcher-row-new")
-          .getByRole("button", { name: "New task in Personal" });
-        await expect(plus).toBeVisible();
-        await plus.hover();
-        await expect(
-          page.getByRole("tooltip", { name: "New task in Personal" }),
-        ).toBeVisible();
-        await nextFrames(page, 4);
-
-        await page.screenshot({
-          path: testInfo.outputPath(`plus-desktop-${theme}.png`),
-        });
-      });
 
       test("task row context menu: Labels submenu shows the Factory checkbox", async ({
         page,

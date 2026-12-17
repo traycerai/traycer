@@ -50,10 +50,8 @@ import {
   SIDE_STRIP_MAX_WIDTH_CLASS,
   SIDE_STRIP_RAIL_WIDTH_PX,
   SIDE_STRIP_TITLE_ROW_MIN_WIDTH_CLASS,
+  SIDE_STRIP_TOP_LABEL_DELAY_MS,
 } from "./side-strip-tokens";
-
-/** How long the pointer rests on a control above the list before its label shows. */
-const TOP_BLOCK_LABEL_DELAY_MS = 700;
 
 const DRAG_REGION_CLASS = "[-webkit-app-region:drag]";
 const NO_DRAG_REGION_CLASS = "[-webkit-app-region:no-drag]";
@@ -153,7 +151,7 @@ export function SideTabStrip(props: {
                 their labels wait longer than the app's, and each waits again
                 after another has shown: a sweep along the row opens none. */}
             <TooltipProvider
-              delayDuration={TOP_BLOCK_LABEL_DELAY_MS}
+              delayDuration={SIDE_STRIP_TOP_LABEL_DELAY_MS}
               skipDelayDuration={0}
             >
               <SideStripTopBlock

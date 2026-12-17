@@ -609,7 +609,6 @@ async function makeAdmissionFixture(
     };
     unregister = registerNewTaskTarget({
       spec: TASK_SPEC,
-      environments: [],
       navigate: vi.fn(),
       answered: false,
     });
@@ -620,7 +619,6 @@ async function makeAdmissionFixture(
       unregister();
       unregister = registerNewTaskTarget({
         spec: TASK_SPEC,
-        environments: [],
         navigate: vi.fn(),
         answered: true,
       });

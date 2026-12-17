@@ -115,17 +115,15 @@ function sectionKeysOfOpenTask(
     introDrafts: [],
     activeItemId: null,
     environments,
-    tickedIds: new Set(environments.map((environment) => environment.id)),
     viewerId: USER_ID,
   });
   const model = groupTaskList({
     rows,
     environments,
     viewerId: USER_ID,
-    tickedIds: new Set(environments.map((environment) => environment.id)),
-    openTaskId: TASK_ID,
+    groupBy: "none",
   });
-  return model.sections
+  return model.environmentSections
     .filter((section) =>
       [...section.factories, ...section.tasks].some(
         (row) => row.id === TASK_ID,

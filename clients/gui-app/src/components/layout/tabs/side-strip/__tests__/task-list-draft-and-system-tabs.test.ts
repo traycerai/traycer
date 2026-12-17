@@ -68,7 +68,6 @@ function rowsWith(activeItemId: string | null) {
     localHostById: new Map(),
     introDrafts: [],
     environments,
-    tickedIds: new Set(environments.map(({ id }) => id)),
     viewerId: VIEWER,
     activeItemId,
   });
@@ -76,8 +75,7 @@ function rowsWith(activeItemId: string | null) {
     rows,
     environments,
     viewerId: VIEWER,
-    tickedIds: new Set(environments.map(({ id }) => id)),
-    openTaskId: null,
+    groupBy: "none",
   });
   return { rows, model };
 }
@@ -139,13 +137,44 @@ describe("the Tasks list beside Settings, History and the one draft tab", () => 
       localHostById: new Map(),
       introDrafts: [],
       environments,
-      tickedIds: new Set(environments.map(({ id }) => id)),
       viewerId: VIEWER,
       activeItemId: null,
     });
 
     expect(rows.map(({ id, split: isSplit }) => [id, isSplit])).toEqual([
       ["task-one", true],
+    ]);
+    expect(rows[0]?.tab).toBe(task);
+  });
+
+  it("places a draft beside a task pair as that task's row, not as a draft", () => {
+    const task = tab("epic", "task-one");
+    const split: HeaderStripItem = {
+      kind: "split",
+      id: "item-split",
+      focusedSide: "left",
+      left: { kind: "tab", tab: tab("draft", "the-draft") },
+      right: { kind: "tab", tab: task },
+    };
+    const rows = taskListTabRows({
+      stripRows: [
+        {
+          itemId: "item-split",
+          stripIndex: 0,
+          memberOffset: 0,
+        },
+      ],
+      items: [split],
+      facts: new Map(),
+      localHostById: new Map(),
+      introDrafts: [],
+      environments: taskListEnvironments([], []),
+      viewerId: VIEWER,
+      activeItemId: null,
+    });
+
+    expect(rows.map(({ id, draft }) => [id, draft])).toEqual([
+      ["task-one", false],
     ]);
     expect(rows[0]?.tab).toBe(task);
   });

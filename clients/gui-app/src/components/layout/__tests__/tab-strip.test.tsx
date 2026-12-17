@@ -759,7 +759,6 @@ function NewTaskTarget(): null {
             hostId: null,
           },
         },
-        environments: [],
         navigate,
         answered: true,
       }),
