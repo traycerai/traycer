@@ -1,6 +1,5 @@
 import { useEffect, useEffectEvent, useState, type ReactNode } from "react";
 import { ArrowRight } from "lucide-react";
-import { useConfigurationIsPersonal } from "@/components/settings/environment/configuration-source";
 import { SKILL_ENTRY_FILE } from "@/components/settings/panels/provider-skill-markdown";
 import { TeamReadFailed } from "@/components/settings/environment/team-read-failed";
 import { MutedAgentSpinner } from "@/components/ui/agent-spinning-dots";
@@ -11,7 +10,10 @@ import type {
   SkillOwner,
   SkillPlace,
 } from "@/lib/skill-store/skill-store-answers";
-import { placeWords } from "@/lib/skill-store/skill-store-words";
+import {
+  ownerEnvironmentName,
+  reachWords,
+} from "@/lib/skill-store/skill-store-words";
 import {
   NO_CHANGES,
   NO_FILE_CHANGES,
@@ -163,12 +165,11 @@ function BesidesFiles(props: {
   readonly movedAs: "sentence" | "chips";
   readonly owner: SkillOwner;
 }): ReactNode {
-  const personal = useConfigurationIsPersonal();
   const { change } = props;
   const movedChips = props.movedAs === "chips" ? change.moved : null;
   const shift = shiftLine(
     movedChips === null ? change : { ...change, moved: null },
-    (place) => placeWords(place, props.owner, personal).text,
+    ownerEnvironmentName(props.owner),
   );
   return (
     <>
@@ -340,7 +341,7 @@ function NoPreview(props: {
  */
 function shiftLine(
   change: VersionChange,
-  placeText: (place: SkillPlace) => string,
+  environment: string,
 ): string | null {
   if (change.removes) return REMOVES_SKILL;
   const sentences = [
@@ -348,8 +349,8 @@ function shiftLine(
     change.moved === null
       ? null
       : movesBetween(
-          change.moved.from.map(placeText),
-          change.moved.to.map(placeText),
+          reachWords(change.moved.from, environment).text,
+          reachWords(change.moved.to, environment).text,
         ),
   ].filter((sentence) => sentence !== null);
   return sentences.length === 0 ? null : sentences.join(" ");
