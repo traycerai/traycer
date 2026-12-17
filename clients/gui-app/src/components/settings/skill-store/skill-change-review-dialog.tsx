@@ -23,11 +23,11 @@ import {
   useSkillWriteOnItsWay,
   type SkillSettlement,
 } from "@/hooks/skill-store/use-skill-store-writes";
+import { useSkillVersionQuery } from "@/hooks/skill-store/use-skill-store-reads";
 import { useCompactRelativeTime } from "@/lib/relative-time";
 import {
   skillName,
   type ListedSkill,
-  type SkillOwner,
   type WaitingChange,
 } from "@/lib/skill-store/skill-store-answers";
 import {
@@ -49,6 +49,7 @@ import {
   type ComparedChange,
   type VersionChange,
 } from "./skill-version-change";
+import { changedSkillFiles } from "./skill-files";
 import { SkillPlaceChip } from "./skill-place-chip";
 import { SkillVersionComparison } from "./skill-version-comparison";
 
@@ -126,7 +127,11 @@ export function SkillChangeReviewDialog(props: {
             </span>
             {/* Where the request would apply, in its chip's words, so a change
                 for one bot reads apart from one for every agent. */}
-            <RequestReach change={props.change} owner={props.skill.owner} />
+            <RequestReach
+              environmentId={props.environmentId}
+              skill={props.skill}
+              change={props.change}
+            />
           </div>
           <DialogClose asChild>
             <Button
@@ -213,14 +218,56 @@ export function SkillChangeReviewDialog(props: {
 }
 
 function RequestReach(props: {
+  readonly environmentId: string;
+  readonly skill: ListedSkill;
   readonly change: WaitingChange;
-  readonly owner: SkillOwner;
 }): ReactNode {
-  const { places } = props.change;
+  const removes = useRemovesCopyInUse(
+    props.environmentId,
+    props.skill,
+    props.change,
+  );
+  if (removes === null) return null;
+  const places = removes
+    ? (props.skill.inUse?.places ?? [])
+    : props.change.places;
   const first = places.at(0);
   return first === undefined ? null : (
-    <SkillPlaceChip places={[first, ...places.slice(1)]} owner={props.owner} />
+    <SkillPlaceChip
+      places={[first, ...places.slice(1)]}
+      owner={props.skill.owner}
+    />
   );
+}
+
+/**
+ * Whether `change` takes the copy in use here away from its agents: it
+ * removes the skill, or it brings a built-in's own copy back to Traycer's
+ * text, as a delete of a change made for some agents does. Such a request
+ * reaches only the agents of that copy, since every other agent already has
+ * Traycer's own or nothing. Null while the versions to tell it by are read.
+ */
+function useRemovesCopyInUse(
+  environmentId: string,
+  skill: ListedSkill,
+  change: WaitingChange,
+): boolean | null {
+  const comparesWithTraycers = !change.gone && skill.builtIn !== null;
+  const traycers = useSkillVersionQuery(
+    environmentId,
+    skill.skillId,
+    comparesWithTraycers ? (skill.builtIn?.settled ?? null) : null,
+  );
+  const proposed = useSkillVersionQuery(
+    environmentId,
+    skill.skillId,
+    comparesWithTraycers ? change.version : null,
+  );
+  if (change.gone) return true;
+  if (!comparesWithTraycers || traycers.isError || proposed.isError)
+    return false;
+  if (traycers.data === undefined || proposed.data === undefined) return null;
+  return changedSkillFiles(traycers.data, proposed.data).length === 0;
 }
 
 function ChangeSummary(props: {
