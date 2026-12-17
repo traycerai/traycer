@@ -286,17 +286,13 @@ describe("a SKILL.md whose plain name or description YAML cannot read", () => {
   });
 
   it("keeps a leading byte-order mark in the stored file", () => {
-    const byteOrderMark = Uint8Array.of(0xef, 0xbb, 0xbf);
-    const stored = (text: string): Uint8Array =>
-      Uint8Array.of(...byteOrderMark, ...bytes(text));
-
     const result = expectSkill(
       readSkillDrop([
         {
           kind: "file",
           name: "SKILL.md",
-          bytes: stored(
-            "---\nname: deploy-steps\ndescription: Use when: shipping\n---\nBody\n",
+          bytes: bytes(
+            "\uFEFF---\nname: deploy-steps\ndescription: Use when: shipping\n---\nBody\n",
           ),
         },
       ]),
@@ -304,8 +300,8 @@ describe("a SKILL.md whose plain name or description YAML cannot read", () => {
 
     expect(result.description).toBe("Use when: shipping");
     expect(result.files[0].bytes).toEqual(
-      stored(
-        '---\nname: "deploy-steps"\ndescription: "Use when: shipping"\n---\nBody\n',
+      bytes(
+        '\uFEFF---\nname: "deploy-steps"\ndescription: "Use when: shipping"\n---\nBody\n',
       ),
     );
   });
