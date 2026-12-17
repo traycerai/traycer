@@ -165,8 +165,11 @@ const ALLOWED_COPY: ReadonlyArray<VocabularyAllowance> = [
   },
   // The Skills store uses Frozen for a skill's approval policy.
   {
-    file: "components/settings/skill-store/skill-dialog.tsx",
-    texts: ["Frozen"],
+    file: "components/settings/skill-store/skill-dialog-words.ts",
+    texts: [
+      "Frozen",
+      "Self-evolving: agents' changes apply at once. Frozen: they wait for approval.",
+    ],
   },
   {
     file: "components/settings/skill-store/skill-list-tab.tsx",

@@ -423,6 +423,7 @@ export function chatProjectionsEq(
     a.docResident === b.docResident &&
     a.pendingMove === b.pendingMove &&
     chatRunSettingsEq(a.settings, b.settings) &&
+    a.runSettingsSummary === b.runSettingsSummary &&
     chatBotFactsEq(a, b)
   );
 }
@@ -652,8 +653,9 @@ function projectChatsSlice(
  * a harness id would mean inventing a model, a permission mode and an agent
  * mode this host never said anything about, so a store-only chat reads as
  * "settings not known here" until its own `chat.subscribe` stream supplies
- * them. A chat that ALSO has a frozen doc entry keeps that entry's settings -
- * see {@link unionChatsSlice}.
+ * them. The summary itself is carried as `runSettingsSummary`, for a surface
+ * that only needs the harness. A chat that ALSO has a frozen doc entry keeps
+ * that entry's settings - see {@link unionChatsSlice}.
  *
  * ## `archivedAt` is derived from `archived`, not copied
  *
@@ -695,6 +697,7 @@ export function chatProjectionFromRecord(
     // misroute the field exists to prevent.
     docResident: record.docResident,
     settings: null,
+    runSettingsSummary: record.runSettingsSummary ?? undefined,
     archivedAt: record.archived
       ? (record.archivedAt ?? record.updatedAt)
       : null,

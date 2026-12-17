@@ -3,7 +3,10 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, cleanup, renderHook } from "@testing-library/react";
 import { afterEach, describe, expect, it } from "vitest";
 import { CourierChatScopeContext } from "@/components/courier/courier-chat-scope";
-import { useCourierExchangePeers } from "@/components/courier/use-courier-exchange-peers";
+import {
+  conversationSideOf,
+  useCourierExchangePeers,
+} from "@/components/courier/use-courier-exchange-peers";
 import {
   chatProjection,
   coolAllEpics,
@@ -64,6 +67,13 @@ describe("conversation peer ownership", () => {
         userId: "me",
         hostId: "host-a",
       }),
+      chatProjection("shared-thread", {
+        title: "Listed thread",
+        chatKind: "thread",
+        threadOf: "shared-bot",
+        userId: "me",
+        hostId: "host-a",
+      }),
     ]);
     const handle = __getOpenEpicRegistryForTests().peek(EPIC_ID);
     if (handle === null) throw new Error("task missing");
@@ -97,6 +107,9 @@ describe("conversation peer ownership", () => {
       wrapper: Providers,
     });
     expect(result.current.has("shared-bot")).toBe(false);
+    expect(
+      conversationSideOf(handle.store.getState(), "shared-bot", "own-bot"),
+    ).toEqual(["shared-bot"]);
 
     act(() => handle.store.setState({ chatRecordRefs: recordRefs(false) }));
     expect(result.current.get("shared-bot")).toBe("shared-bot");

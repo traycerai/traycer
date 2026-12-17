@@ -182,6 +182,7 @@ export function SkillChangeReviewDialog(props: {
             movedAs="sentence"
             readFailed={READ_CHANGE_FAILED}
             action={null}
+            entryFileWhole={false}
             onDrawn={() => setDrawnPair(pair)}
           />
         </div>

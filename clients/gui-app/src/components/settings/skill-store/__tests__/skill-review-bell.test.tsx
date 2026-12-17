@@ -227,7 +227,8 @@ function installSkills(harness: TeamPageHarness): void {
     // A round left running by the previous test must not count as this one.
     if (mine !== session) return { kind: "no_response" };
     if (route === "write") {
-      writes.push(operationOf(body));
+      const operation = operationOf(body);
+      writes.push(operation);
       if (holdWrites) {
         await new Promise<void>((resolve) => {
           heldWrites.push(resolve);
@@ -236,7 +237,7 @@ function installSkills(harness: TeamPageHarness): void {
       return {
         kind: "answered",
         status: 200,
-        text: JSON.stringify({ outcome: "live" }),
+        text: JSON.stringify({ outcome: "live", skillId: operation.skillId }),
       };
     }
     if (route !== "list") return { kind: "answered", status: 404, text: null };

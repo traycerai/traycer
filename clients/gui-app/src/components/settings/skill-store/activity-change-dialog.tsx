@@ -157,6 +157,7 @@ function PeriodComparison(props: {
       movedAs="chips"
       readFailed={READ_CHANGE_FAILED}
       action={null}
+      entryFileWhole={false}
       onDrawn={undefined}
     />
   );

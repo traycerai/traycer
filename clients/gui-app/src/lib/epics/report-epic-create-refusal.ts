@@ -1,7 +1,10 @@
 import type {
   EpicCreateRefusal,
-  EpicCreateRefusalV12,
+  CreateChatInitialMessageV15,
+  CreateEpicResponseV16,
 } from "@traycer/protocol/host/epic/unary-schemas";
+import { retainUnsentOpening } from "@/stores/composer/composer-draft-store";
+import { useAuthStore } from "@/stores/auth/auth-store";
 import { toast } from "sonner";
 
 import { openLocalStoreRepair } from "@/stores/local-store/local-store-repair-store";
@@ -33,7 +36,7 @@ import { openLocalStoreRepair } from "@/stores/local-store/local-store-repair-st
  * beside either mutation for that reason.
  */
 export function reportEpicCreateRefusal(
-  refusal: EpicCreateRefusalV12,
+  refusal: NonNullable<CreateEpicResponseV16["refusal"]>,
   hostId: string | null,
 ): void {
   // The Repair affordance is keyed on the KIND, not on having a host.
@@ -66,5 +69,37 @@ export function reportEpicCreateRefusal(
         openLocalStoreRepair({ hostId, refusal: localStoreRefusal });
       },
     },
+  });
+}
+
+/** The submitting surface keeps its own draft on refusal. Only an authorized
+ * destination with a free slot can also take the unsent opening. */
+export function reportOpeningMismatch(
+  refusal: Extract<
+    NonNullable<CreateEpicResponseV16["refusal"]>,
+    { kind: "mismatch" }
+  >,
+  opening: CreateChatInitialMessageV15 | null | undefined,
+  submittedHost: string | null,
+  currentHost: string | null,
+): void {
+  if (
+    opening?.sender.type !== "user" ||
+    opening.sender.userId !== useAuthStore.getState().profile?.userId
+  )
+    return;
+  const saved =
+    refusal.destination !== null &&
+    currentHost !== null &&
+    currentHost === submittedHost &&
+    retainUnsentOpening(
+      refusal.destination,
+      opening.content,
+      opening.browserAnnotations ?? [],
+    );
+  toast.error(refusal.message, {
+    description: saved
+      ? "Review the unsent draft in the original conversation."
+      : "The original conversation couldn’t take this draft. Your edit is still unsent.",
   });
 }

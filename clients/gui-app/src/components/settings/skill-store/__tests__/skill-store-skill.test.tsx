@@ -8,6 +8,7 @@ import {
   findListRow,
   historyVersion,
   listedSkill,
+  lockOf,
   minutesAgo,
   mountSkillsPage,
   searchBoxText,
@@ -21,11 +22,30 @@ const SKILL_MD = [
   "---",
   "name: notes",
   "description: Keeps the notes.",
+  "allowed-tools: Read, Grep",
   "---",
   "# Writing notes",
   "Short sentences only.",
   "",
 ].join("\n");
+
+/** The front matter exactly as `SKILL_MD` writes it, `---` lines included. */
+const SKILL_MD_FRONT_MATTER = [
+  "---",
+  "name: notes",
+  "description: Keeps the notes.",
+  "allowed-tools: Read, Grep",
+  "---",
+].join("\n");
+
+/** Long and on two lines, as a description that "gets missed" when it is cut. */
+const LONG_DESCRIPTION = [
+  "Use this when taking notes in a meeting, a review or a call, and when the notes must be shared with people who were not there.",
+  "Keep sentences short, name an owner for every action, and never rewrite what someone else said.",
+].join("\n");
+
+/** A text with line breaks as the page shows it, not with its whitespace collapsed. */
+const asWritten = { normalizer: (text: string): string => text };
 
 function shellWithFiles(
   files: Readonly<Record<string, string>>,
@@ -38,7 +58,7 @@ function shellWithFiles(
       inUse: {
         version: "v1",
         name: "notes",
-        description: "Keeps the notes.",
+        description: LONG_DESCRIPTION,
         places: [{ kind: "environment" }],
         changedAt: minutesAgo(10),
       },
@@ -93,7 +113,27 @@ describe("one skill", () => {
     expect(screen.queryByRole("dialog")).toBeNull();
   });
 
-  it("opens on its Skill tab at SKILL.md, shown as formatted text without its front matter", async () => {
+  it("shows the whole description under the name, above the tabs", async () => {
+    mountSkillsPage(shellWithFiles({ "SKILL.md": SKILL_MD }), "team", "admin");
+    const user = userEvent.setup();
+
+    await user.click(await findListRow("notes"));
+    const dialog = await screen.findByRole("dialog", { name: "notes" });
+
+    const description = within(dialog).getByText(LONG_DESCRIPTION, asWritten);
+    const name = within(dialog).getByRole("heading", { name: "notes" });
+    const tabs = within(dialog).getByRole("tab", { name: "Skill" });
+    expect(
+      name.compareDocumentPosition(description) &
+        Node.DOCUMENT_POSITION_FOLLOWING,
+    ).toBeTruthy();
+    expect(
+      description.compareDocumentPosition(tabs) &
+        Node.DOCUMENT_POSITION_FOLLOWING,
+    ).toBeTruthy();
+  });
+
+  it("opens on its Skill tab at SKILL.md, shown as its front matter between the --- lines with any other metadata, then the formatted body", async () => {
     mountSkillsPage(
       shellWithFiles({ "SKILL.md": SKILL_MD, "extra.txt": "side notes\n" }),
       "team",
@@ -113,7 +153,65 @@ describe("one skill", () => {
       await within(dialog).findByRole("heading", { name: "Writing notes" }),
     ).toBeTruthy();
     expect(within(dialog).getByText("Short sentences only.")).toBeTruthy();
-    expect(dialog.textContent).not.toContain("description: Keeps the notes.");
+    const frontMatter = within(dialog).getByText(
+      SKILL_MD_FRONT_MATTER,
+      asWritten,
+    );
+    expect(
+      frontMatter.compareDocumentPosition(
+        within(dialog).getByRole("heading", { name: "Writing notes" }),
+      ) & Node.DOCUMENT_POSITION_FOLLOWING,
+    ).toBeTruthy();
+  });
+
+  it("lists the files as a nested tree with SKILL.md first, a file inside a folder under that folder, and shows a nested file when it is chosen", async () => {
+    mountSkillsPage(
+      shellWithFiles({
+        "a-notes.txt": "side notes\n",
+        "SKILL.md": SKILL_MD,
+        "references/guide.md": "The guide.\n",
+        "references/deep/more.txt": "Deeper text\n",
+      }),
+      "team",
+      "admin",
+    );
+    const user = userEvent.setup();
+    await user.click(await findListRow("notes"));
+    const dialog = await screen.findByRole("dialog", { name: "notes" });
+
+    const [tree] = await within(dialog).findAllByRole("list");
+    expect(
+      within(tree)
+        .getAllByRole("button")
+        .map((file) => file.textContent),
+    ).toEqual(["SKILL.md", "a-notes.txt", "guide.md", "more.txt"]);
+    const references = within(tree).getByText("references").closest("li");
+    if (references === null)
+      throw new Error("no row for the references folder");
+    expect(
+      within(references)
+        .getAllByRole("button")
+        .map((file) => file.textContent),
+    ).toEqual(["guide.md", "more.txt"]);
+    const deep = within(references).getByText("deep").closest("li");
+    if (deep === null) throw new Error("no row for the deep folder");
+    expect(
+      within(deep)
+        .getAllByRole("button")
+        .map((file) => file.textContent),
+    ).toEqual(["more.txt"]);
+    expect(
+      within(tree)
+        .getByRole("button", { name: "SKILL.md" })
+        .getAttribute("aria-pressed"),
+    ).toBe("true");
+
+    await user.click(within(deep).getByRole("button", { name: "more.txt" }));
+
+    expect(await within(dialog).findByText("Deeper text")).toBeTruthy();
+    expect(
+      within(dialog).queryByRole("heading", { name: "Writing notes" }),
+    ).toBeNull();
   });
 
   it("shows another file when it is chosen", async () => {
@@ -184,7 +282,7 @@ describe("one skill", () => {
     ).toBeTruthy();
   });
 
-  it("shows a person who cannot decide the skill's files, with no Frozen switch", async () => {
+  it("shows a person who cannot decide the skill's files, and the lock as it stands but not theirs to change", async () => {
     const shell = shellWithFiles({ "SKILL.md": SKILL_MD });
     shell.skills = [{ ...shell.skills[0], reviewer: false, frozen: true }];
     mountSkillsPage(shell, "team", "viewer");
@@ -196,6 +294,9 @@ describe("one skill", () => {
     expect(
       await within(dialog).findByRole("heading", { name: "Writing notes" }),
     ).toBeTruthy();
-    expect(within(dialog).queryByRole("switch")).toBeNull();
+    const lock = lockOf(dialog);
+    expect(lock.frozen.getAttribute("aria-pressed")).toBe("true");
+    expect(lock.frozen.hasAttribute("disabled")).toBe(true);
+    expect(lock.selfEvolving.hasAttribute("disabled")).toBe(true);
   });
 });

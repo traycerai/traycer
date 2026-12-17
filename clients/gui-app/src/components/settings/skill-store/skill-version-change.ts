@@ -1,4 +1,8 @@
-import { useSkillVersionQuery } from "@/hooks/skill-store/use-skill-store-reads";
+import { SKILL_ENTRY_FILE } from "@/components/settings/panels/provider-skill-markdown";
+import {
+  useSkillVersionQuery,
+  type SkillFileRef,
+} from "@/hooks/skill-store/use-skill-store-reads";
 import type {
   SkillPlace,
   SkillVersion,
@@ -12,6 +16,12 @@ import { changedSkillFiles, type ChangedSkillFile } from "./skill-files";
 export interface VersionChange {
   /** The files that differ, by fingerprint. */
   readonly files: readonly ChangedSkillFile[];
+  /**
+   * `SKILL.md` on both sides, whether or not it changed, which History shows
+   * with every version; null when the later version removes the skill, or
+   * nothing is in use here to compare with.
+   */
+  readonly entryFile: ChangedSkillFile | null;
   readonly gone: boolean;
   /** Against a live version before it: it removes the skill. */
   readonly removes: boolean;
@@ -90,6 +100,14 @@ function changeBetween(
     live !== null && liveAfter !== null ? { from: live, to: liveAfter } : null;
   return {
     files: changedSkillFiles(before, after),
+    entryFile:
+      liveAfter === null
+        ? null
+        : {
+            path: SKILL_ENTRY_FILE,
+            before: entryFileSide(before),
+            after: entryFileSide(liveAfter),
+          },
     gone: liveAfter === null,
     removes: live !== null && liveAfter === null,
     renamedTo:
@@ -104,7 +122,15 @@ function changeBetween(
   };
 }
 
-/** The version changes where the skill applies and no file, as a widening does. */
+function entryFileSide(version: SkillVersion | null): SkillFileRef | null {
+  if (version === null || version.gone) return null;
+  const file = version.files.find((each) => each.path === SKILL_ENTRY_FILE);
+  return file === undefined
+    ? null
+    : { version: version.version, sha256: file.sha256 };
+}
+
+/** The version changes where the skill applies and no file, as "Applies to" does. */
 export function movesOnly(change: VersionChange): boolean {
   return change.moved !== null && change.files.length === 0;
 }

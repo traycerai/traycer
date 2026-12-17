@@ -19,6 +19,7 @@ import {
   installIdbWorking,
 } from "@/lib/browser-view/annotation/__tests__/browser-annotation-idb-fixtures";
 import {
+  retainUnsentOpening,
   useComposerDraftStore,
   type DraftState,
 } from "../composer-draft-store";
@@ -41,6 +42,15 @@ vi.mock("idb-keyval", async () => {
 const EMPTY_DOC: DraftState["content"] = {
   type: "doc",
   content: [{ type: "paragraph" }],
+};
+const EDITED_DOC: DraftState["content"] = {
+  type: "doc",
+  content: [
+    {
+      type: "paragraph",
+      content: [{ type: "text", text: "typed after Send" }],
+    },
+  ],
 };
 
 let urlCounter = 0;
@@ -478,6 +488,19 @@ describe("composer draft store browserAnnotations", () => {
     expect(after.resetEpoch).toBe(before.resetEpoch + 1);
     expect(after.revision).toBe(before.revision + 1);
     expect(hasLandingImageBytes(attached.hash)).toBe(true);
+  });
+
+  it("A mismatched edit is kept unsent at its destination, and never overwrites a draft already there", () => {
+    const free = epic1Chat("chat-mismatch-free");
+    const occupied = epic1Chat("chat-mismatch-occupied");
+    useComposerDraftStore.getState().setSnapshot(occupied, EDITED_DOC, null);
+    const before = draftOf("chat-mismatch-occupied");
+
+    expect(retainUnsentOpening(free, EDITED_DOC, [])).toBe(true);
+    expect(retainUnsentOpening(occupied, EMPTY_DOC, [])).toBe(false);
+
+    expect(draftOf("chat-mismatch-free").content).toEqual(EDITED_DOC);
+    expect(draftOf("chat-mismatch-occupied")).toEqual(before);
   });
 
   it("Rejected send: restoreBrowserAnnotations puts records back without duplication", async () => {
