@@ -13,10 +13,18 @@ import { hostHomeDir } from "./store/paths";
 const dsn = process.env.TRAYCER_CLI_SENTRY_DSN;
 // A sandbox's network policy would judge this client's own dial. The host
 // marks the programs it starts there, and the image marks the host home.
-const inSandbox =
-  process.env.TRAYCER_SANDBOX === "1" ||
-  existsSync(join(hostHomeDir(config.environment), "host-kind"));
-if (dsn && !inSandbox) {
+function inSandbox(): boolean {
+  if (process.env.TRAYCER_SANDBOX === "1") return true;
+  try {
+    return existsSync(join(hostHomeDir(config.environment), "host-kind"));
+  } catch {
+    // An unusable location record is `traycer data`'s to report, and this
+    // import must not throw. A sandbox image keeps the default folder, which
+    // has no record to fail on, so this is a computer.
+    return false;
+  }
+}
+if (dsn && !inSandbox()) {
   const isProd = config.environment === "production";
   const samplingRate = isProd ? 0.1 : 1.0;
 

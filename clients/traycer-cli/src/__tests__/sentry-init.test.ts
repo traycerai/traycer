@@ -1,6 +1,15 @@
 import { mkdirSync, rmSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { dirname, join } from "node:path";
+import {
+  afterAll,
+  afterEach,
+  beforeEach,
+  describe,
+  expect,
+  it,
+  vi,
+} from "vitest";
+import { dataLocationRecordPath } from "@traycer/protocol/config/data-root";
 import type { ClientSentryEvent } from "@traycer-clients/shared/platform/sentry-scrub";
 import { config } from "../config";
 import { hostHomeDir } from "../store/paths";
@@ -40,8 +49,16 @@ beforeEach(() => {
   vi.stubEnv("TRAYCER_SANDBOX", undefined);
 });
 
+afterAll(() => {
+  rmSync(osHome.dir, { recursive: true, force: true });
+});
+
 afterEach(() => {
   captured.length = 0;
+  rmSync(dirname(dataLocationRecordPath(osHome.dir)), {
+    recursive: true,
+    force: true,
+  });
   rmSync(MARKER(), { force: true });
   vi.unstubAllEnvs();
   vi.resetModules();
@@ -130,6 +147,33 @@ describe("CLI Sentry init", () => {
 
     expect(captured).toHaveLength(0);
   });
+
+  it.each([
+    {
+      name: "a record that is not valid JSON",
+      place: (record: string): void => {
+        writeFileSync(record, "{ not json");
+      },
+    },
+    {
+      name: "a folder where the record should be a file",
+      place: (record: string): void => {
+        mkdirSync(record);
+      },
+    },
+  ])(
+    "loads and starts the client on a computer whose location record is unusable: $name",
+    async ({ place }) => {
+      vi.stubEnv("TRAYCER_CLI_SENTRY_DSN", "https://public@sentry.invalid/1");
+      const record = dataLocationRecordPath(osHome.dir);
+      mkdirSync(dirname(record), { recursive: true });
+      place(record);
+
+      await expect(import("../sentry")).resolves.toBeDefined();
+
+      expect(captured).toHaveLength(1);
+    },
+  );
 
   it("starts the client once on a computer: no mark in the process and none in the host home", async () => {
     vi.stubEnv("TRAYCER_CLI_SENTRY_DSN", "https://public@sentry.invalid/1");
