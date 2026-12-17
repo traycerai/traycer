@@ -3,6 +3,7 @@ import { useId, useState } from "react";
 import { useQueryClient } from "@tanstack/react-query";
 import type { SandboxSummary } from "@traycer/protocol/host/sandbox-control";
 import type { HostClient } from "@traycer-clients/shared/host-client/host-client";
+import type { HostDirectoryEntry } from "@traycer-clients/shared/host-client/host-directory";
 import { useHostCapabilityProbe } from "@/hooks/host/use-host-capability-probe";
 import { useHostClientForHostId } from "@/hooks/host/use-host-client-for-host-id";
 import { useHostDirectoryEntry } from "@/hooks/host/use-host-directory-entry";
@@ -51,7 +52,35 @@ export function useSandboxSettingsStatus(sandbox: SandboxSummary | null) {
     const current = cache.get<typeof query.data>(query.entryHash)?.state.data;
     return current !== undefined && sandboxSettingsReadiness(current).ready;
   }
-  return { ...query, ready: readiness.ready, failure, readyNow, legacyReady };
+  return {
+    ...query,
+    ready: readiness.ready,
+    failure,
+    readyNow,
+    legacyReady,
+    episode: episode.identity,
+  };
+}
+
+/** Identity of one settings-read episode: host registration, wake start, admission stamp and account. */
+export function sandboxSettingsEpisode(
+  sandbox: SandboxSummary | null,
+  host: Pick<
+    HostDirectoryEntry,
+    "websocketUrl" | "version" | "transportDialability"
+  > | null,
+  userId: string | null | undefined,
+): string {
+  return JSON.stringify([
+    sandbox?.hostId,
+    sandbox?.state === "awake",
+    sandbox?.lastTransitionAt,
+    setupFor(sandbox?.hostId ?? "")?.stamp,
+    host?.websocketUrl,
+    host?.version,
+    host?.transportDialability,
+    userId,
+  ]);
 }
 
 /** Cache identity fences both a prior mount's evidence and requests from an earlier wake. */
@@ -61,16 +90,11 @@ function useSettingsEpisode(
 ) {
   const host = useHostDirectoryEntry(sandbox?.hostId ?? null);
   const awake = sandbox?.state === "awake";
-  const identity = JSON.stringify([
-    sandbox?.hostId,
-    awake,
-    sandbox?.lastTransitionAt,
-    setupFor(sandbox?.hostId ?? "")?.stamp,
-    host?.websocketUrl,
-    host?.version,
-    host?.transportDialability,
+  const identity = sandboxSettingsEpisode(
+    sandbox,
+    host,
     client?.getRequestContextUserId(),
-  ]);
+  );
   const mountId = useId();
   const [episode, setEpisode] = useState(() => ({ identity, generation: 0 }));
   let current = episode;
@@ -80,6 +104,7 @@ function useSettingsEpisode(
   }
   return {
     awake,
+    identity,
     cacheIdentity: ["sandbox-settings", mountId, identity, current.generation],
   };
 }

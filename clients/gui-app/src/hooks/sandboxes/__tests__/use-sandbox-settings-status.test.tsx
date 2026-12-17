@@ -25,7 +25,11 @@ import { createHostQueryInvalidator } from "@/lib/host/query-invalidator";
 const state = vi.hoisted(() => ({
   client: null as HostRequester<HostRpcRegistry> | null,
   support: true as boolean | null,
-  entry: null as { websocketUrl: string; transportDialability: string } | null,
+  entry: null as {
+    websocketUrl: string;
+    version?: string | null;
+    transportDialability: string;
+  } | null,
 }));
 
 vi.mock("@/hooks/host/use-host-client-for-host-id", () => ({
@@ -613,4 +617,37 @@ it("a captured readiness callback sees a replacement receipt without a new callb
     await view.result.current.refetch();
   });
   expect(readyNow()).toBe(false);
+});
+
+it("changes the reported settings episode when host registration fields change", async () => {
+  state.entry = {
+    websocketUrl: "ws://host-a.test",
+    version: "2.0.0",
+    transportDialability: "dialable",
+  };
+  const view = mount([() => APPLIED], [() => HOST_STATUS]);
+  await waitFor(() => expect(view.result.current.ready).toBe(true));
+  const initial = view.result.current.episode;
+
+  for (const next of [
+    {
+      websocketUrl: "ws://host-b.test",
+      version: "2.0.0",
+      transportDialability: "dialable",
+    },
+    {
+      websocketUrl: "ws://host-a.test",
+      version: "2.1.0",
+      transportDialability: "dialable",
+    },
+    {
+      websocketUrl: "ws://host-a.test",
+      version: "2.0.0",
+      transportDialability: "not-dialable",
+    },
+  ]) {
+    state.entry = next;
+    view.rerender({ transitionAt: 1 });
+    expect(view.result.current.episode).not.toBe(initial);
+  }
 });

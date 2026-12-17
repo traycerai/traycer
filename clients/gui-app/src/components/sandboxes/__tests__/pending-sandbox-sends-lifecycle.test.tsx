@@ -54,7 +54,11 @@ import {
   openTask,
 } from "./pending-sandbox-send-fixture";
 
-import { useSetupAfter } from "@/hooks/sandboxes/use-sandbox-setup-held";
+import {
+  nextListRead,
+  recordSetupRead,
+  useSetupAfter,
+} from "@/hooks/sandboxes/use-sandbox-setup-held";
 import { sandboxListQueryOptions } from "@/hooks/sandboxes/use-sandbox-list-query";
 import { HostRpcError } from "@traycer-clients/shared/host-transport/host-messenger";
 
@@ -3078,20 +3082,26 @@ describe("a durable dispatch claim and its sandbox's lifecycle", () => {
     mocks.settingsReady = false;
   }
 
+  /** Intercepts the store's live claim write and restores it on the current Zustand state. */
+  function spyClaim(afterClaim: () => void) {
+    const begin = usePendingSandboxSendStore.getState().beginDispatch;
+    const claims = vi.fn((id: string, dispatch: PendingSandboxSendDispatch) => {
+      const written = begin(id, dispatch);
+      afterClaim();
+      return written;
+    });
+    usePendingSandboxSendStore.setState({ beginDispatch: claims });
+    onTestFinished(() => {
+      usePendingSandboxSendStore.setState({ beginDispatch: begin });
+    });
+    return claims;
+  }
+
   it("sends a claimed message on its claim's confirmation while the claimed row's own settings read has not answered", async () => {
     seed(SEEDED);
     answerHost(SANDBOX_HOST, CODEX_READY);
-    const state = usePendingSandboxSendStore.getState();
-    const begin = state.beginDispatch;
     // The claim is made on ready settings; the claimed row's read never answers.
-    const claims = vi
-      .spyOn(state, "beginDispatch")
-      .mockImplementation((id, dispatch) => {
-        const written = begin(id, dispatch);
-        settingsNeverAnswer();
-        return written;
-      });
-    onTestFinished(() => claims.mockRestore());
+    const claims = spyClaim(settingsNeverAnswer);
     mount();
 
     await waitForCreateChats(1);
@@ -3103,7 +3113,84 @@ describe("a durable dispatch claim and its sandbox's lifecycle", () => {
     expect(screen.queryByText("Applying settings…")).toBeNull();
   });
 
-  it("sends a claim made in another window or before a reload once a list read shows the same start, with no settings read", async () => {
+  it("sends a retried uncertain claim on the claiming page when its episode still holds and settings have not answered", async () => {
+    seed(SEEDED);
+    answerHost(SANDBOX_HOST, CODEX_READY);
+    mocks.createChatError = new HostRpcError({
+      code: "RPC_ERROR",
+      message: "Chat create failed.",
+      requestId: "request-1",
+      method: "epic.createChat",
+      fatalDetails: null,
+    });
+    const claims = spyClaim(settingsNeverAnswer);
+    mount();
+
+    await waitFor(() => {
+      expect(
+        screen.getByTestId("pending-sandbox-dispatch-retry"),
+      ).toBeDefined();
+    });
+    expect(createChatCalls()).toHaveLength(1);
+
+    mocks.createChatError = null;
+    fireEvent.click(screen.getByTestId("pending-sandbox-dispatch-retry"));
+    await waitForCreateChats(2);
+    expect(createChatCalls()[1]?.input).toEqual(
+      claims.mock.calls[0]?.[1].input,
+    );
+  });
+
+  it.each([
+    {
+      receipt: "a live failed receipt",
+      status: {
+        principal: { kind: "personal" as const },
+        items: [{ kind: "variable", status: "failed" }],
+      },
+      expectedCopy: "Variables",
+    },
+    {
+      receipt: "a live unready receipt",
+      status: {
+        ...READY_SETTINGS_STATUS,
+        desiredRevision: 2,
+        receivedRevision: 2,
+        appliedRevision: 1,
+        items: [{ kind: "variable", status: "pending" }],
+      },
+      expectedCopy: "Applying settings…",
+    },
+  ])(
+    "holds a claiming-page claim when environment.status answers with $receipt on the same start",
+    async ({ status, expectedCopy }) => {
+      seed(SEEDED);
+      answerHost(SANDBOX_HOST, CODEX_READY);
+      const claims = spyClaim(() => {
+        mocks.settingsStatus = status;
+        mocks.settingsReady = false;
+      });
+      mount();
+
+      await waitFor(() => {
+        expect(claims).toHaveBeenCalledTimes(1);
+        expect(
+          screen.getByTestId("pending-sandbox-dispatch").textContent,
+        ).toContain(expectedCopy);
+      });
+      await settleAsyncWork();
+      expect(createChatCalls()).toEqual([]);
+
+      answerReadySettings();
+      answerSandboxRows([rowIn("awake")], FRESH + 1);
+      await waitForCreateChats(1);
+      expect(createChatCalls().map((call) => call.input)).toEqual([
+        claims.mock.calls[0]?.[1].input,
+      ]);
+    },
+  );
+
+  it("holds a claim made in another window or before a reload until fresh settings answer", async () => {
     const row = rowIn("awake");
     const input = await seedClaimRecord("chat", SANDBOX_ID, {
       status: "sending",
@@ -3118,43 +3205,50 @@ describe("a durable dispatch claim and its sandbox's lifecycle", () => {
     answerHost(SANDBOX_HOST, CODEX_READY);
     mount();
 
-    await waitForCreateChats(1);
+    await waitFor(() => {
+      expect(
+        screen.getByTestId("pending-sandbox-dispatch").textContent,
+      ).toContain("Applying settings…");
+    });
     await settleAsyncWork();
+    expect(createChatCalls()).toEqual([]);
+
+    answerReadySettings();
+    answerSandboxRows([row], FRESH + 1);
+    await waitForCreateChats(1);
     expect(createChatCalls().map((call) => call.input)).toEqual([input]);
   });
 
   it.each([
     {
-      start: "a new start after the claim",
-      claimedAt: -1,
-      stampShift: 0,
-      page: performance.timeOrigin - 1,
+      field: "websocketUrl",
+      change: { websocketUrl: "ws://sbx-host-restarted.test" },
     },
     {
-      start: "a re-admission on the claiming page",
-      claimedAt: 0,
-      stampShift: 1,
-      page: performance.timeOrigin,
+      field: "version",
+      change: { version: "2.1.0" },
+    },
+    {
+      field: "transportDialability",
+      change: { transportDialability: "not-dialable" as const },
     },
   ])(
-    "holds a claim on $start until that start's own settings answer",
-    async ({ claimedAt, stampShift, page }) => {
-      const row = rowIn("awake");
-      const stamp = useSetupAfter.getState().get(SANDBOX_HOST)?.stamp ?? 0;
-      const input = await seedClaimRecord("chat", SANDBOX_ID, {
-        status: "sending",
-        confirmedStart: {
-          lastTransitionAt: row.lastTransitionAt + claimedAt,
-          stamp: stamp + stampShift,
-          page,
-        },
-      });
-      settingsNeverAnswer();
-      answerSandboxRows([row], FRESH);
+    "holds a claiming-page claim when host $field changes on the same lastTransitionAt until fresh settings answer",
+    async ({ change }) => {
+      seed(SEEDED);
       answerHost(SANDBOX_HOST, CODEX_READY);
+      const findHost = mocks.findById.getMockImplementation();
+      const claims = spyClaim(() => {
+        settingsNeverAnswer();
+        mocks.findById.mockImplementation((hostId) => {
+          const entry = findHost?.(hostId) ?? null;
+          return entry === null ? null : { ...entry, ...change };
+        });
+      });
       mount();
 
       await waitFor(() => {
+        expect(claims).toHaveBeenCalledTimes(1);
         expect(
           screen.getByTestId("pending-sandbox-dispatch").textContent,
         ).toContain("Applying settings…");
@@ -3163,9 +3257,63 @@ describe("a durable dispatch claim and its sandbox's lifecycle", () => {
       expect(createChatCalls()).toEqual([]);
 
       answerReadySettings();
-      answerSandboxRows([row], FRESH + 1);
+      answerSandboxRows([rowIn("awake")], FRESH + 1);
       await waitForCreateChats(1);
-      expect(createChatCalls().map((call) => call.input)).toEqual([input]);
+      expect(createChatCalls().map((call) => call.input)).toEqual([
+        claims.mock.calls[0]?.[1].input,
+      ]);
+    },
+  );
+
+  it.each([
+    "a new start after the claim",
+    "a re-admission on the claiming page",
+    "an outage on the claiming page",
+  ] as const)(
+    "holds a claiming-page claim on %s until that start's own settings answer",
+    async (scenario) => {
+      const baseRow = rowIn("awake");
+      let nextRow = baseRow;
+      seed(SEEDED);
+      answerHost(SANDBOX_HOST, CODEX_READY);
+      const claims = spyClaim(() => {
+        settingsNeverAnswer();
+        if (scenario === "a new start after the claim") {
+          nextRow = {
+            ...baseRow,
+            lastTransitionAt: baseRow.lastTransitionAt + 1,
+          };
+          recordSetupRead([nextRow], nextListRead());
+          mocks.sandboxes = [nextRow];
+        } else if (scenario === "a re-admission on the claiming page") {
+          recordSetupRead([{ ...baseRow, phase: "starting" }], nextListRead());
+          recordSetupRead([baseRow], nextListRead());
+        } else {
+          observeSandboxSetup([offlineSandboxHost(SANDBOX_HOST)], new Set());
+          observeSandboxSetup(
+            [sandboxHostEntry(SANDBOX_HOST, null)],
+            new Set(),
+          );
+          recordSetupRead([baseRow], nextListRead());
+        }
+      });
+      mount();
+
+      await waitFor(() => {
+        expect(claims).toHaveBeenCalledTimes(1);
+        expect(
+          screen.getByTestId("pending-sandbox-dispatch").textContent,
+        ).toContain("Applying settings…");
+      });
+      await settleAsyncWork();
+      expect(createChatCalls()).toEqual([]);
+
+      answerReadySettings();
+      answerSandboxRows([nextRow], FRESH + 1);
+      await waitForCreateChats(1);
+      expect(createChatCalls().map((call) => call.input)).toEqual([
+        claims.mock.calls[0]?.[1].input,
+      ]);
     },
   );
 

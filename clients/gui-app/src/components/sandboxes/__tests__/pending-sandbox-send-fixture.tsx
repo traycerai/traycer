@@ -1116,30 +1116,53 @@ vi.mock("@/lib/links/open-link", () => ({
 
 // The isolated fixtures read the host's settings as ready; a settings hold is
 // exercised by its own test, not by every send.
-vi.mock("@/hooks/sandboxes/use-sandbox-settings-status", () => ({
-  useSandboxSettingsStatus: (row: SandboxSummary | null) => ({
-    // A failed item keeps the host's settings unready, as the real read does.
-    ready:
-      mocks.settingsUnsupported ||
-      (mocks.settingsReady &&
-        sandboxSettingsReady(mocks.settingsStatus?.items ?? [])),
-    readyNow: () =>
-      mocks.settingsUnsupported ||
-      (mocks.settingsReady &&
-        mocks.settingsStatus !== undefined &&
-        sandboxSettingsReady(mocks.settingsStatus.items)),
-    legacyReady: mocks.settingsUnsupported,
-    data: mocks.settingsStatus,
-    failure:
-      row?.guestConfigured === false ||
-      sandboxSettingsFailed(mocks.settingsStatus?.items ?? [])
-        ? sandboxSettingsEvidence(
-            mocks.settingsStatus?.items ?? [],
-            row?.guestConfigured ?? null,
-          )
-        : null,
-  }),
-}));
+vi.mock(
+  "@/hooks/sandboxes/use-sandbox-settings-status",
+  async (importOriginal) => {
+    const actual =
+      await importOriginal<
+        typeof import("@/hooks/sandboxes/use-sandbox-settings-status")
+      >();
+    return {
+      ...actual,
+      useSandboxSettingsStatus: (row: SandboxSummary | null) => {
+        const episode = () => {
+          const host = row === null ? null : mocks.findById(row.hostId);
+          const userId =
+            row === null || mocks.nullClientHosts.has(row.hostId)
+              ? undefined
+              : (mocks.requestContextUserId ??
+                useAuthStore.getState().contextMetadata?.userId ??
+                null);
+          return actual.sandboxSettingsEpisode(row, host, userId);
+        };
+        return {
+          // A failed item keeps the host's settings unready, as the real read does.
+          ready:
+            mocks.settingsUnsupported ||
+            (mocks.settingsReady &&
+              sandboxSettingsReady(mocks.settingsStatus?.items ?? [])),
+          readyNow: () =>
+            mocks.settingsUnsupported ||
+            (mocks.settingsReady &&
+              mocks.settingsStatus !== undefined &&
+              sandboxSettingsReady(mocks.settingsStatus.items)),
+          legacyReady: mocks.settingsUnsupported,
+          data: mocks.settingsStatus,
+          episode: episode(),
+          failure:
+            row?.guestConfigured === false ||
+            sandboxSettingsFailed(mocks.settingsStatus?.items ?? [])
+              ? sandboxSettingsEvidence(
+                  mocks.settingsStatus?.items ?? [],
+                  row?.guestConfigured ?? null,
+                )
+              : null,
+        };
+      },
+    };
+  },
+);
 
 vi.mock(
   "@/hooks/sandboxes/use-sandbox-repair-guest-configuration-mutation",
