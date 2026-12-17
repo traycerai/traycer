@@ -156,7 +156,7 @@ export function SkillDialog(props: {
       freezePending={freeze.isPending}
       canAct={skill.builtIn === null || props.storeStatus !== "failed"}
       canChange={canChange}
-      canRemove={changeable !== null}
+      canRemove={changeable !== null && !removeOnlyDropsChange(skill)}
       removalBase={target.base}
       removeDescription={removeDescription(skill)}
       files={
@@ -189,6 +189,28 @@ export function SkillDialog(props: {
         traycersVersion === null ? null : () => reset.mutate(traycersVersion)
       }
     />
+  );
+}
+
+/**
+ * Whether removing a built-in its owner changed would only drop the change:
+ * a change that leaves some of the owner's agents out overrides Traycer's
+ * text only where it applies, so the store answers Remove by putting
+ * Traycer's text back as shipped, which is what Reset does, and Remove is not
+ * offered. Only the places that apply here are listed, so a team's change
+ * counts as leaving agents out unless it applies to all its environments or
+ * all users. One narrowed to the team's only environment, or naming each of
+ * them, is removed by Reset and then Remove.
+ */
+function removeOnlyDropsChange(skill: SkillWithCopy): boolean {
+  return (
+    skill.builtIn !== null &&
+    !skill.inUse.places.some(
+      (place) =>
+        place.kind === "all_environments" ||
+        place.kind === "all_users" ||
+        (skill.owner.kind === "user" && place.kind === "environment"),
+    )
   );
 }
 
