@@ -2,6 +2,7 @@ import type {
   CommandResolution,
   CommandSendFailure,
 } from "@traycer-clients/shared/replica-runtime";
+import type { LaneArtifactIdentity } from "@traycer-clients/shared/replica-runtime/worker/bridge-protocol";
 
 /**
  * First re-drive delay for a host that refused a write because its idempotency
@@ -60,11 +61,33 @@ export function isUnconfirmedWriteExpiry(
 /** The statuses the command's own request takes, never a copy of them. */
 const requestStatusSchema = updateArtifactStatusRequestSchema.shape.status;
 
+/**
+ * The written artifact as a raw row showed it when a lane write began: its
+ * identity, and the written field's value then.
+ */
+export interface LaneWriteBaseline {
+  readonly identity: LaneArtifactIdentity;
+  readonly value: string | number | null;
+}
+
+/**
+ * What a rename, status change or move admitted on an index-lane session
+ * carries from its enqueue. Set once there and never filled in later.
+ */
+export interface LaneWriteAdmission {
+  readonly pair: "state2Index1";
+  /** The authority the session was answering for at enqueue. */
+  readonly authorityEpoch: string;
+  /** `null` where no raw row said what the field held: decides no supersession. */
+  readonly baseline: LaneWriteBaseline | null;
+}
+
 export type EpicWriteCommandIntent =
   | {
       readonly kind: "rename-artifact";
       readonly artifactId: string;
       readonly title: string;
+      readonly lane?: LaneWriteAdmission;
     }
   | {
       readonly kind: "delete-artifact";
@@ -75,12 +98,14 @@ export type EpicWriteCommandIntent =
       readonly kind: "reparent-artifact";
       readonly artifactId: string;
       readonly parentId: string | null;
+      readonly lane?: LaneWriteAdmission;
     }
   | {
       readonly kind: "update-artifact-status";
       readonly artifactId: string;
       readonly artifactType: "ticket" | "story";
       readonly status: UpdateArtifactStatusRequest["status"];
+      readonly lane?: LaneWriteAdmission;
     }
   | {
       readonly kind: "update-epic-title";
@@ -102,6 +127,41 @@ function readDeleteWriteIntent(
     : null;
 }
 
+function readLaneBaseline(value: unknown): LaneWriteBaseline | null {
+  if (typeof value !== "object" || value === null) return null;
+  const identity: unknown = Reflect.get(value, "identity");
+  if (typeof identity !== "object" || identity === null) return null;
+  const kind: unknown = Reflect.get(identity, "kind");
+  const createdAt: unknown = Reflect.get(identity, "createdAt");
+  const field: unknown = Reflect.get(value, "value");
+  if (
+    typeof kind !== "string" ||
+    typeof createdAt !== "number" ||
+    !(field === null || typeof field === "string" || typeof field === "number")
+  ) {
+    return null;
+  }
+  return { identity: { kind, createdAt }, value: field };
+}
+
+/** An intent's `lane`: absent, well formed, or `"malformed"`, which refuses it. */
+function readLaneAdmission(
+  value: object,
+): LaneWriteAdmission | "absent" | "malformed" {
+  const lane: unknown = Reflect.get(value, "lane");
+  if (lane === undefined) return "absent";
+  if (typeof lane !== "object" || lane === null) return "malformed";
+  const pair: unknown = Reflect.get(lane, "pair");
+  const authorityEpoch: unknown = Reflect.get(lane, "authorityEpoch");
+  const supplied: unknown = Reflect.get(lane, "baseline");
+  if (pair !== "state2Index1" || typeof authorityEpoch !== "string") {
+    return "malformed";
+  }
+  const baseline = supplied === null ? null : readLaneBaseline(supplied);
+  if (supplied !== null && baseline === null) return "malformed";
+  return { pair, authorityEpoch, baseline };
+}
+
 /**
  * The ARTIFACT-shaped intents: every one keyed by an `artifactId`.
  *
@@ -116,18 +176,22 @@ function readArtifactIntent(
 ): EpicWriteCommandIntent | null {
   const artifactId: unknown = Reflect.get(value, "artifactId");
   if (typeof artifactId !== "string") return null;
+  if (kind === "delete-artifact") {
+    return readDeleteWriteIntent(value, artifactId);
+  }
+  const lane = readLaneAdmission(value);
+  if (lane === "malformed") return null;
+  const admitted = lane === "absent" ? {} : { lane };
   const title: unknown = Reflect.get(value, "title");
   switch (kind) {
     case "rename-artifact":
       return typeof title === "string"
-        ? { kind: "rename-artifact", artifactId, title }
+        ? { kind: "rename-artifact", artifactId, title, ...admitted }
         : null;
-    case "delete-artifact":
-      return readDeleteWriteIntent(value, artifactId);
     case "reparent-artifact": {
       const parentId: unknown = Reflect.get(value, "parentId");
       if (parentId !== null && typeof parentId !== "string") return null;
-      return { kind: "reparent-artifact", artifactId, parentId };
+      return { kind: "reparent-artifact", artifactId, parentId, ...admitted };
     }
     case "update-artifact-status": {
       const artifactType: unknown = Reflect.get(value, "artifactType");
@@ -141,6 +205,7 @@ function readArtifactIntent(
         artifactId,
         artifactType,
         status: status.data,
+        ...admitted,
       };
     }
     default:

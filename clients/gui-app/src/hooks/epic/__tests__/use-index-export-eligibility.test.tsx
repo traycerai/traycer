@@ -36,6 +36,7 @@ import {
   artifactIndexTreeSelectionLayout,
   layoutArtifactIndexTree,
 } from "@/stores/epics/artifact-index/artifact-index-tree";
+import { NO_INDEX_WRITES } from "@/stores/epics/artifact-index/index-write-overlay";
 
 vi.mock("@/lib/host", () => ({
   useHostBinding: () => null,
@@ -126,6 +127,7 @@ async function mount(include: readonly string[]) {
         layout: layoutArtifactIndexTree(session.store.getState().levels, {
           sort: SORT_BY_NAME,
           expanded: new Set(),
+          writes: NO_INDEX_WRITES,
         }),
         sort: SORT_BY_NAME,
         enabled: true,
@@ -148,6 +150,7 @@ function selectAllRoot(
   const tree = layoutArtifactIndexTree(session.store.getState().levels, {
     sort: SORT_BY_NAME,
     expanded: new Set(),
+    writes: NO_INDEX_WRITES,
   });
   let state = createArtifactIndexSelection(EPIC_ID);
   state = artifactIndexSelectionReducer(state, { type: "enter" });
@@ -164,6 +167,7 @@ function currentIds(session: ArtifactIndexSession): string[] {
     ...layoutArtifactIndexTree(session.store.getState().levels, {
       sort: SORT_BY_NAME,
       expanded: new Set(),
+      writes: NO_INDEX_WRITES,
     }).currentArtifacts.keys(),
   ].sort();
 }
@@ -230,6 +234,7 @@ describe("useIndexExportEligibility", () => {
           layout: layoutArtifactIndexTree(session.store.getState().levels, {
             sort: SORT_BY_NAME,
             expanded: new Set(),
+            writes: NO_INDEX_WRITES,
           }),
           sort: SORT_BY_NAME,
           enabled: true,
@@ -420,6 +425,7 @@ describe("useIndexExportEligibility", () => {
           layout: layoutArtifactIndexTree(session.store.getState().levels, {
             sort: SORT_BY_NAME,
             expanded: new Set(),
+            writes: NO_INDEX_WRITES,
           }),
           sort: SORT_BY_NAME,
           enabled: true,
@@ -488,6 +494,7 @@ describe("useIndexExportEligibility", () => {
           layout: layoutArtifactIndexTree(session.store.getState().levels, {
             sort: SORT_BY_NAME,
             expanded: new Set(),
+            writes: NO_INDEX_WRITES,
           }),
           sort: SORT_BY_NAME,
           enabled: true,
@@ -552,6 +559,7 @@ describe("useIndexExportEligibility", () => {
           layout: layoutArtifactIndexTree(session.store.getState().levels, {
             sort: SORT_BY_NAME,
             expanded: new Set(),
+            writes: NO_INDEX_WRITES,
           }),
           sort: SORT_BY_NAME,
           enabled: false,

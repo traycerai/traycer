@@ -385,13 +385,15 @@ function IndexedArtifactRow(
   const disconnected = useEpicConnectionStatus() === "closed";
   const artifact = row.row.artifact;
   const id = artifact.id;
-  // The current write queue still admits rename against the artifact projection.
-  const renameAvailable = useEpicStore((state) =>
-    Object.hasOwn(state.artifacts.byId, id),
+  // The queue admits a rename on the index lane's record mode, or against
+  // the artifact's row in the projection.
+  const renameAvailable = useEpicStore(
+    (state) =>
+      state.artifactRecordMode?.pair === "state2Index1" ||
+      Object.hasOwn(state.artifacts.byId, id),
   );
   const level = index.tree.layout.levels.get(row.level);
   const position: EpicIndexPosition = { kind: "artifact", artifactId: id };
-  const optimistic = index.optimisticWrites.get(id);
   const canEdit = edit && row.current;
   const canMutate = canEdit && !disconnected;
   const childPending = index.childCreates.get(id) ?? null;
@@ -434,9 +436,9 @@ function IndexedArtifactRow(
       onPendingChildChange={index.onPendingChildChange}
       onChildCreated={index.onChildCreated}
       facts={{
-        title: optimistic?.title ?? artifact.title,
+        title: artifact.title,
         kind: artifact.kind,
-        status: optimistic?.status ?? indexArtifactStatus(artifact),
+        status: indexArtifactStatus(artifact),
         fileLayout: artifact.layout === "file",
         fileViewer: indexArtifactFileViewer(artifact, null),
       }}

@@ -228,6 +228,7 @@ export function epicRuntimeCorePortSourceOf(
     retryChatMigration: () => runtime.retryChatMigration(),
     retryWriteCommand: (commandId) => runtime.retryWriteCommand(commandId),
     discardWriteCommand: (commandId) => runtime.discardWriteCommand(commandId),
+    observeLanePins: (evidence) => runtime.observeLanePins(evidence),
     encodeRootState: () => runtime.encodeRootState(),
     applyRootUpdate: (update, asLocalEdit) =>
       runtime.applyRootUpdate(update, asLocalEdit),

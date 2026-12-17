@@ -89,6 +89,65 @@ describe("the lane-backed artifact panel", () => {
     }
   });
 
+  it.each([
+    [
+      "offers rename on a state@2 session with no projection row",
+      "state2Index1",
+      "false",
+    ],
+    [
+      "withholds rename on a session whose projection holds no row",
+      "state1",
+      "true",
+    ],
+  ])("%s", async (_label, pair, disabled) => {
+    const lane = new FakeEpicIndexLane({ autoConnect: true, mode: "sync" });
+    lane.upsert([entryOf("parent", {})]);
+    const session = createArtifactIndexSession({
+      epicId: EPIC,
+      streamClientFactory: indexStreamClientFactory(lane),
+      schedule: (task) => {
+        queueMicrotask(task);
+      },
+      now: () => 0,
+    });
+    const handle = openSeededArtifactStore(EPIC, [], null);
+    handle.projection.apply(
+      {
+        artifactRecordMode: {
+          pair: pair === "state1" ? "state1" : "state2Index1",
+          authorityEpoch: "epoch",
+          replicaGeneration: 0,
+          cycle: 1,
+        },
+      },
+      1,
+    );
+    const view = render(
+      <QueryClientProvider client={new QueryClient()}>
+        <EpicSessionContext value={handle}>
+          <ArtifactIndexSelectionProvider session={session} tabId={TAB}>
+            <ArtifactIndexTreePanelBody epicId={EPIC} tabId={TAB} />
+          </ArtifactIndexSelectionProvider>
+        </EpicSessionContext>
+      </QueryClientProvider>,
+    );
+    try {
+      fireEvent.contextMenu(
+        await screen.findByTestId("epic-sidebar-item-parent"),
+      );
+
+      const rename = await screen.findByTestId(
+        "epic-sidebar-context-rename-parent",
+      );
+      expect(rename.getAttribute("aria-disabled") ?? "false").toBe(disabled);
+    } finally {
+      view.unmount();
+      session.dispose();
+      handle.dispose();
+    }
+  });
+
   it("accepts a current folder-layout parent and rejects moving it under its descendant", async () => {
     const lane = new FakeEpicIndexLane({ autoConnect: true, mode: "sync" });
     const parent = entryOf("parent", {});

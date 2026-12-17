@@ -95,6 +95,7 @@ vi.mock("@/hooks/epics/use-cloud-epic-tasks-query", () => ({
   }),
 }));
 
+import { NO_INDEX_WRITES } from "@/stores/epics/artifact-index/index-write-overlay";
 import { DesktopDialogHost } from "@/components/layout/dialogs/desktop-dialog-host";
 import { ReportIssueDialogHost } from "@/components/layout/dialogs/report-issue-dialog-host";
 
@@ -559,6 +560,7 @@ function createDirtyEpicHandle(
     poolTaskStatus: null,
     artifactRecordMode: null,
     poolTaskUnserved: null,
+    indexWrites: NO_INDEX_WRITES,
     poolReplacementWriteEvidence: null,
     poolReplacementReparentFailures: [],
     chatIngestSeq: 0,

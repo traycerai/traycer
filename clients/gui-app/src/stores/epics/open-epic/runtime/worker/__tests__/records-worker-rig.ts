@@ -1,0 +1,290 @@
+/**
+ * A real runtime worker driven through state declarations, shared by the
+ * worker-realm suites. `openRecordsWorker` opens the worker with a recording
+ * stream client; the helpers emit the status and records frames that declare
+ * an artifact pair.
+ */
+import { expect } from "vitest";
+import type { EpicArtifactPair } from "@traycer/protocol/host/epic/artifact-pair";
+import type { WriteCommandOutcome } from "@traycer-clients/shared/replica-runtime/worker/bridge-protocol";
+import { createRecordingStreamClient } from "@traycer-clients/shared/replica-runtime/worker/test-support/recording-stream-client";
+import type {
+  RecordedSession,
+  RecordingStreamClient,
+} from "@traycer-clients/shared/replica-runtime/worker/test-support/recording-stream-client";
+import { createRecordingAccountingPort } from "../../../test-support/accounting-port-fixture";
+import type { EpicRuntimeProjection } from "../../epic-runtime-projection";
+import {
+  spawnEpicRuntimeWorker,
+  type EpicRuntimeWorkerHandle,
+} from "../spawn-epic-runtime-worker";
+
+/** A worker opened by {@link openRecordsWorker}, and what it has published. */
+export interface RecordsWorker {
+  readonly handle: EpicRuntimeWorkerHandle;
+  readonly recording: RecordingStreamClient;
+  readonly status: RecordedSession;
+  readonly latest: (method: string) => RecordedSession;
+  readonly sessions: (method: string) => RecordedSession[];
+  readonly applied: Partial<EpicRuntimeProjection>[];
+  readonly settle: () => Promise<void>;
+  readonly writes: unknown[];
+  readonly view: () => Partial<EpicRuntimeProjection>;
+}
+
+export function bootProbeWorker(): Worker {
+  return new Worker(
+    new URL("../test-support/boot-probe-worker-entry.ts", import.meta.url),
+    { type: "module" },
+  );
+}
+
+export const RECORDS = "epic.state.subscribe";
+export const STATUS = "epic.status.subscribe";
+export const EPOCH = "task-epoch";
+export const OTHER = "next-task-epoch";
+
+export function openOn(
+  session: RecordedSession,
+  major: number,
+  minor: number,
+): void {
+  session.setNegotiatedVersion({ major, minor });
+  session.emitStatus("open", null);
+}
+
+export function statusSnapshot(
+  authorityEpoch: string,
+  artifactPair: EpicArtifactPair | null,
+) {
+  return {
+    kind: "snapshot",
+    authorityEpoch,
+    artifactPair,
+    securityEpoch: 1,
+    permissionRole: "editor",
+    cloudSyncStatus: "connected",
+    durability: "cloud",
+    dirty: false,
+    migration: null,
+    deletion: { state: "none" },
+    hasBinaryPayload: false,
+  };
+}
+
+export function stateSnapshot(authorityEpoch: string, title: string) {
+  return {
+    kind: "snapshot",
+    authorityEpoch,
+    position: 4,
+    basis: "cold",
+    reconciledWithCloud: true,
+    epicMeta: { revision: 1, meta: { title, updatedAt: 1 } },
+    commentThreads: [
+      {
+        artifactId: "artifact",
+        threadId: "thread",
+        resolved: false,
+        createdAt: 1,
+        comments: [],
+        data: { createdByUserId: "user" },
+        revision: 1,
+      },
+    ],
+    hasBinaryPayload: false,
+  };
+}
+
+export function laterStateSnapshot(authorityEpoch: string, title: string) {
+  const snapshot = stateSnapshot(authorityEpoch, title);
+  return {
+    ...snapshot,
+    position: 5,
+    epicMeta: {
+      revision: 2,
+      meta: { ...snapshot.epicMeta.meta, updatedAt: 2 },
+    },
+  };
+}
+
+export const LEGACY_ROWS = {
+  artifactRecords: [
+    {
+      kind: "spec",
+      id: "artifact",
+      folderName: "artifact",
+      title: "Artifact",
+      createdAt: 1,
+      updatedAt: 1,
+      createdManually: false,
+      parentId: null,
+      layout: "folder",
+      revision: 1,
+    },
+  ],
+  deletedArtifacts: [
+    {
+      kind: "spec",
+      id: "retired",
+      title: "Retired",
+      deletedAt: "2026-01-01T00:00:00.000Z",
+      revision: 1,
+    },
+  ],
+};
+
+export async function openRecordsWorker(options: {
+  readonly major: 1 | 2;
+  readonly statusMinor: 3 | 4;
+  readonly hostId?: string;
+  readonly waitForRecordsLead?: boolean;
+  /** Answers each write the worker sends; committed to `hostId` when absent. */
+  readonly writeCommand?: (
+    commandId: string,
+    intent: unknown,
+  ) => Promise<WriteCommandOutcome>;
+}): Promise<RecordsWorker> {
+  const { major, statusMinor } = options;
+  const hostId = options.hostId ?? "worker-records-host";
+  const recording = createRecordingStreamClient();
+  const worker = bootProbeWorker();
+  const applied: Partial<EpicRuntimeProjection>[] = [];
+  const writes: unknown[] = [];
+  const faults: string[] = [];
+  let view: Partial<EpicRuntimeProjection> = {
+    artifactRecordMode: null,
+    snapshotFetchError: null,
+  };
+  recording.setMethodVersion(RECORDS, { major, minor: major === 1 ? 7 : 0 });
+  recording.setMethodVersion(STATUS, { major: 1, minor: statusMinor });
+  const handle = spawnEpicRuntimeWorker<Partial<EpicRuntimeProjection>>({
+    epicId: "worker-records-task",
+    hostId,
+    windowLabel: "records-worker-test",
+    createWorker: () => ({
+      postMessage: (message, transfers) =>
+        worker.postMessage(message, transfers),
+      addEventListener: (_kind, listener) =>
+        worker.addEventListener("message", listener),
+      removeEventListener: (_kind, listener) =>
+        worker.removeEventListener("message", listener),
+      terminate: () => worker.terminate(),
+      onWorkerFault: (listener) =>
+        worker.addEventListener("error", (error) => listener(error.message)),
+    }),
+    relay: {
+      log: () => {},
+      fatal: (message) => faults.push(message),
+    },
+    methodSupport: {
+      getMethodSupport: () => "supported",
+      subscribeMethodSupport: () => () => {},
+    },
+    streams: recording.client,
+    accounting: createRecordingAccountingPort().port,
+    body: { applyDocUpdate: () => {}, applyAwareness: () => {} },
+    laneUnary: () =>
+      Promise.resolve({ ok: false, reason: "Unavailable in fixture" }),
+    writeCommand: (commandId, intent) => {
+      writes.push(intent);
+      return (
+        options.writeCommand?.(commandId, intent) ??
+        Promise.resolve({ ok: true, hostId })
+      );
+    },
+    projection: {
+      accept: (value): Partial<EpicRuntimeProjection> | null =>
+        typeof value === "object" && value !== null ? value : null,
+      apply: (patch) => {
+        applied.push(patch);
+        view = { ...view, ...patch };
+      },
+      reject: (reason) => faults.push(reason),
+    },
+  });
+  // The port answers behind prior inbound stream frames on the same bridge.
+  const settle = async (): Promise<void> => {
+    await handle.port.call("root/encode", {}, []);
+    expect(faults).toEqual([]);
+  };
+  const sessions = (method: string) =>
+    recording.opened().filter((session) => session.method === method);
+  const latest = (method: string): RecordedSession => {
+    const found = sessions(method).at(-1);
+    if (found === undefined) throw new Error(`No ${method} session`);
+    return found;
+  };
+  try {
+    await handle.ready;
+    await settle();
+    const status = latest(STATUS);
+    openOn(status, 1, statusMinor);
+    if (options.waitForRecordsLead !== true)
+      openOn(latest(RECORDS), major, major === 1 ? 7 : 0);
+    return {
+      handle,
+      recording,
+      status,
+      latest,
+      sessions,
+      applied,
+      settle,
+      writes,
+      view: () => view,
+    };
+  } catch (error) {
+    handle.dispose();
+    throw error;
+  }
+}
+
+export function projectedPosition(authorityEpoch: string, position: number) {
+  return { major: 2, authorityEpoch, projectedPosition: position };
+}
+
+export function resumeState(
+  session: RecordedSession,
+  authorityEpoch: string,
+  position: number,
+): void {
+  session.emitFrame(
+    {
+      kind: "resumed",
+      authorityEpoch,
+      position,
+      reconciledWithCloud: true,
+      hasBinaryPayload: false,
+    },
+    null,
+  );
+}
+
+export function refuseRecords(session: RecordedSession): void {
+  session.emitStatus("closed", {
+    kind: "fatalError",
+    signInVerdict: null,
+    details: {
+      code: "PAIR_NOT_SELECTED",
+      reason: "Pair was refused",
+      retryable: false,
+      incompatibleMethods: null,
+      upgradeGuidance: null,
+    },
+  });
+}
+
+export function grantOwner(
+  status: RecordedSession,
+  securityEpoch: number,
+): void {
+  status.emitFrame(
+    {
+      kind: "permissionChanged",
+      authorityEpoch: EPOCH,
+      securityEpoch,
+      permissionRole: "owner",
+      hasBinaryPayload: false,
+    },
+    null,
+  );
+}

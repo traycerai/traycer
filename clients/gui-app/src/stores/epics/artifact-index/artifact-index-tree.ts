@@ -19,7 +19,9 @@ import type {
  * keys, so one surface can keep it per panel and another per screen.
  *
  * Every level is read through {@link drawnIndexLevel}, the one place a held
- * level becomes what the tree draws.
+ * level becomes what the tree draws, with the view's writes in flight. A
+ * layout's offsets are drawn offsets; the lane's own are mapped at the edges
+ * where the store is asked for rows.
  */
 import type {
   EpicIndexFolderParent,
@@ -30,12 +32,15 @@ import type {
 } from "@traycer/protocol/host/epic/index-subscribe";
 import {
   canonicalIndexLevelKey,
-  indexLevelRowAt,
-  isHeldRangeCurrent,
   type ArtifactIndexState,
   type IndexLevel,
-  type IndexLevelRowAt,
 } from "./artifact-index-store";
+import {
+  drawnIndexLevel,
+  type DrawnIndexLevel,
+  type IndexLevelSpan,
+  type IndexWrites,
+} from "./index-write-overlay";
 
 /** The store's levels, by canonical key: all the layout reads. */
 type HeldLevels = ArtifactIndexState["levels"];
@@ -45,50 +50,6 @@ function heldLevelOf(
   canonicalKey: string,
 ): IndexLevel | null {
   return Object.hasOwn(levels, canonicalKey) ? levels[canonicalKey] : null;
-}
-
-/** Offsets of a level, end exclusive. */
-interface LevelSpan {
-  readonly start: number;
-  readonly end: number;
-}
-
-interface DrawnLoadedRow {
-  readonly offset: number;
-  readonly at: IndexLevelRowAt;
-}
-
-/** A held level as the tree draws it. */
-interface DrawnIndexLevel {
-  /** The level's total as drawn, `null` until the lane states one. */
-  readonly total: number | null;
-  readonly folders: number | null;
-  readonly confirmed: boolean;
-  /** The row drawn at a drawn offset, `null` where nothing loaded is drawn. */
-  rowAt(offset: number): IndexLevelRowAt | null;
-  /** The loaded rows drawn, ascending by drawn offset. */
-  loadedRows(): readonly DrawnLoadedRow[];
-}
-
-/** The serving index determines row membership and the level total. */
-function drawnIndexLevel(level: IndexLevel): DrawnIndexLevel {
-  let loaded: readonly DrawnLoadedRow[] | null = null;
-  return {
-    total: level.total,
-    confirmed: level.revision !== null,
-    folders: level.folders,
-    rowAt: (offset) => indexLevelRowAt(level, offset),
-    loadedRows: () => {
-      loaded ??= level.ranges.flatMap((range) => {
-        const current = isHeldRangeCurrent(level, range);
-        return range.rows.map((row, index) => ({
-          offset: range.start + index,
-          at: { row, current },
-        }));
-      });
-      return loaded;
-    },
-  };
 }
 
 type ArtifactIndexArtifactRow = Extract<
@@ -107,6 +68,8 @@ export interface ArtifactIndexTreeView {
   readonly expanded: ReadonlySet<string>;
   readonly pendingCreates?: ReadonlyMap<string | null, string>;
   readonly acknowledgedCreates?: ReadonlyMap<string | null, string>;
+  /** This device's renames, status changes and moves in flight, drawn over the lane. */
+  readonly writes: IndexWrites;
 }
 
 interface TreeRowPlace {
@@ -280,7 +243,7 @@ function layoutSource(
       const cached = drawn.get(canonicalKey);
       if (cached !== undefined) return cached;
       const held = heldLevelOf(levels, canonicalKey);
-      const level = held === null ? null : drawnIndexLevel(held);
+      const level = held === null ? null : drawnIndexLevel(held, view.writes);
       drawn.set(canonicalKey, level);
       return level;
     },
@@ -644,25 +607,42 @@ function artifactIndexTreePlaceAt(
 }
 
 /**
- * The row index of a level's offset as the lane counts it (a `locate`
- * answer's), `null` where that level is not laid out or the row is not drawn.
+ * The row index of a laid-out level's drawn offset (a layout place's),
+ * `null` where that level is not laid out or the offset is past its end.
  */
 export function artifactIndexTreeIndexOf(
   layout: ArtifactIndexTreeLayout,
   canonicalKey: string,
-  levelOffset: number,
+  offset: number,
 ): number | null {
   const laid = layout.levels.get(canonicalKey);
   if (laid === undefined) return null;
-  if (levelOffset < 0 || levelOffset >= laid.level.size) {
+  if (offset < 0 || offset >= laid.level.size) {
     return null;
   }
-  let index = laid.start + levelOffset;
+  let index = laid.start + offset;
   for (const anchor of laid.level.anchors) {
-    if (anchor.offset >= levelOffset) break;
+    if (anchor.offset >= offset) break;
     index += anchor.child.flatSize;
   }
   return index;
+}
+
+/**
+ * The row index of a level's offset as the lane counts it (a `locate`
+ * answer's), `null` where that level is not laid out or a move draws the row
+ * elsewhere.
+ */
+export function artifactIndexTreeIndexOfLevelOffset(
+  layout: ArtifactIndexTreeLayout,
+  canonicalKey: string,
+  levelOffset: number,
+): number | null {
+  const drawn = layout.levels.get(canonicalKey)?.level.drawn ?? null;
+  const offset = drawn === null ? levelOffset : drawn.drawnOffset(levelOffset);
+  return offset === null
+    ? null
+    : artifactIndexTreeIndexOf(layout, canonicalKey, offset);
 }
 
 /** The row at a laid-out index, `null` past the end. */
@@ -730,16 +710,21 @@ function rowKey(parts: readonly (string | number)[]): string {
 /**
  * Per laid-out level, the level's own offsets of the rows other levels are
  * spliced under: what keeps those levels in the layout, so the store must
- * keep them.
+ * keep them. A row a move brings is drawn from its pin, so it names none.
  */
 export function artifactIndexTreeAnchors(
   layout: ArtifactIndexTreeLayout,
 ): ReadonlyMap<string, readonly number[]> {
   const anchors = new Map<string, readonly number[]>();
   for (const [canonicalKey, { level }] of layout.levels) {
+    const { drawn } = level;
     anchors.set(
       canonicalKey,
-      level.anchors.map((anchor) => anchor.offset),
+      level.anchors.flatMap((anchor) => {
+        const offset =
+          drawn === null ? anchor.offset : drawn.levelOffset(anchor.offset);
+        return offset === null ? [] : [offset];
+      }),
     );
   }
   return anchors;
@@ -748,28 +733,35 @@ export function artifactIndexTreeAnchors(
 /**
  * The window of its own offsets each laid-out level needs covered for a
  * window of row indexes: per level, from its first drawn row in it to its
- * last. Levels with no row in it are absent.
+ * last, as the lane counts them. Levels with no row in it, or only rows a
+ * move brings, are absent.
  */
 export function artifactIndexTreeLevelWindows(
   layout: ArtifactIndexTreeLayout,
   start: number,
   end: number,
-): ReadonlyMap<string, LevelSpan> {
-  const windows = new Map<string, { start: number; end: number }>();
+): ReadonlyMap<string, IndexLevelSpan> {
+  const drawnWindows = new Map<string, { start: number; end: number }>();
   const last = Math.min(end, layout.root.flatSize);
   for (let index = Math.max(0, start); index < last; index += 1) {
     const place = artifactIndexTreePlaceAt(layout, index);
     if (place === null) break;
     if (place.offset === place.level.size) continue;
-    const window = windows.get(place.level.canonicalKey);
+    const window = drawnWindows.get(place.level.canonicalKey);
     if (window === undefined) {
-      windows.set(place.level.canonicalKey, {
+      drawnWindows.set(place.level.canonicalKey, {
         start: place.offset,
         end: place.offset + 1,
       });
     } else {
       window.end = place.offset + 1;
     }
+  }
+  const windows = new Map<string, IndexLevelSpan>();
+  for (const [canonicalKey, window] of drawnWindows) {
+    const drawn = layout.levels.get(canonicalKey)?.level.drawn ?? null;
+    const levelWindow = drawn === null ? window : drawn.levelWindow(window);
+    if (levelWindow !== null) windows.set(canonicalKey, levelWindow);
   }
   return windows;
 }

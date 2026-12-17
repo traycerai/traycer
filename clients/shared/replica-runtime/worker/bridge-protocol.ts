@@ -197,8 +197,12 @@ import type { ChatRecordDelta } from "../../host-transport/chat-records-stream-c
  *
  * Version 29 carries both state-resume candidates in provider-form params.
  * Main chooses by wire major and reports each state declaration to the worker.
+ *
+ * Version 30 adds `observe-lane-pins`, the index lane's pin answers for this
+ * device's lane writes. An older worker throws on the unknown command, which
+ * is fatal for the runtime.
  */
-export const RUNTIME_BRIDGE_PROTOCOL_VERSION = 29;
+export const RUNTIME_BRIDGE_PROTOCOL_VERSION = 30;
 
 /**
  * The runtime facts main's books read between settlements.
@@ -629,6 +633,44 @@ export interface ArtifactPublishedSeqDemand {
   readonly minPublishedSeq: number;
 }
 
+/**
+ * What makes a live artifact the one a write was made against: a row with
+ * the same id and different identity is another artifact's.
+ */
+export interface LaneArtifactIdentity {
+  readonly kind: string;
+  readonly createdAt: number;
+}
+
+/** One artifact's row pin as the index lane answers it now. */
+export interface LanePinObservation {
+  readonly artifactId: string;
+  readonly answer:
+    | {
+        readonly state: "live";
+        readonly identity: LaneArtifactIdentity;
+        readonly title: string;
+        /** `null` for a kind that has no status. */
+        readonly status: number | null;
+        readonly parentId: string | null;
+      }
+    | { readonly state: "deleted" }
+    | { readonly state: "unknownId" }
+    /** No current answer: waiting, or its coverage was lost. */
+    | { readonly state: "unanswered" };
+}
+
+export interface LanePinEvidence {
+  /** The index lane authority the answers come from. */
+  readonly authorityEpoch: string;
+  /**
+   * The worker's artifact-record cycle the answers were heard in: answers
+   * from an earlier declaration of the same authority decide nothing.
+   */
+  readonly cycle: number;
+  readonly pins: readonly LanePinObservation[];
+}
+
 export interface RuntimeCommandMap {
   "apply-chat-records": {
     readonly records: readonly CompatibleChatRecordSummary[];
@@ -697,6 +739,13 @@ export interface RuntimeCommandMap {
   "retry-write-command": { readonly commandId: string };
   "discard-write-command": { readonly commandId: string };
   /**
+   * The row pins of the artifacts this device's index-lane writes name, as
+   * the lane answers them now: the evidence the write queue judges those
+   * writes' echo and supersession on. Raw answers only, never a drawn value,
+   * and FIFO with the enqueues, so a write's evidence follows its admission.
+   */
+  "observe-lane-pins": LanePinEvidence;
+  /**
    * End the TRANSPORT while the replica lives on - the retained-dirty /
    * window-repoint path.
    *
@@ -754,6 +803,7 @@ const RUNTIME_COMMAND_COVERAGE: {
   "artifact-published-seq-demand": true,
   "retry-write-command": true,
   "discard-write-command": true,
+  "observe-lane-pins": true,
   "detach-transport": true,
 };
 

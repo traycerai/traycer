@@ -138,6 +138,7 @@ import type { EpicIndexArtifact } from "@traycer/protocol/host/epic/index-subscr
 import { isEpicArtifactKind } from "@/lib/artifacts/node-display";
 import { useArtifactIndexSession } from "@/stores/epics/artifact-index/artifact-index-session-context";
 import { useArtifactPin } from "@/stores/epics/artifact-index/use-artifact-pin";
+import { useDrawnIndexArtifact } from "@/stores/epics/artifact-index/use-drawn-index-artifact";
 import { drawableIndexArtifact } from "@/stores/epics/artifact-index/pinned-artifact";
 
 // ─── Type re-exports ──────────────────────────────────────────────────────
@@ -1878,8 +1879,8 @@ function useTabLiveRecordTitle(
 ): string | null {
   const indexSession = useArtifactIndexSession();
   const pinsArtifact = indexSession !== null && isEpicArtifactKind(node.type);
-  const pinnedArtifact = drawableIndexArtifact(
-    useArtifactPin(pinsArtifact ? node.id : null, "row"),
+  const pinnedArtifact = useDrawnIndexArtifact(
+    drawableIndexArtifact(useArtifactPin(pinsArtifact ? node.id : null, "row")),
   );
   const projectedTitle = useEpicLiveArtifactTitle(
     matchesProjection && !pinsArtifact ? node.id : null,

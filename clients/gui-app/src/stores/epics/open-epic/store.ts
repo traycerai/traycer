@@ -273,6 +273,16 @@ import {
   type ArtifactRecord,
   type ArtifactRecordPort,
 } from "./artifact-record";
+import {
+  createLaneWriteOverlay,
+  isLaneWriteIntent,
+  type LaneWriteOverlay,
+  type LaneWriteStart,
+} from "./lane-write-overlay";
+import {
+  NO_INDEX_WRITES,
+  type IndexWrites,
+} from "@/stores/epics/artifact-index/index-write-overlay";
 import { toastIndeterminateHostWrite } from "@/lib/owner-host-write-error-toast";
 import {
   EMPTY_OCCUPIED_WRITE_FIELDS,
@@ -860,6 +870,12 @@ export interface OpenEpicState {
   readonly latestHostStateVectorBase64: string | null;
   readonly unsyncedQueueSize: number;
   readonly writeCommands: readonly CommandRecord<EpicWriteCommandIntent>[];
+  /**
+   * This device's renames, status changes and moves on a task whose artifact
+   * rows come from the index lane, for the tree and the pinned readers to
+   * draw. Display only. `NO_INDEX_WRITES` while there are none.
+   */
+  readonly indexWrites: IndexWrites;
   /** The worker's retained fields plus this renderer's admission reservations. */
   readonly occupiedWriteFields: OccupiedWriteFields;
   readonly writeSessionEnded: boolean;
@@ -2220,6 +2236,8 @@ export function createOpenEpicStore(
   let disposed = false;
   let unsubscribeAuthUserId: (() => void) | null = null;
   let unsubscribeArtifactRecords: (() => void) | null = null;
+  /** This handle's lane writes, on its record port; `null` without one. */
+  let laneWrites: LaneWriteOverlay | null = null;
   let unsubscribeInstalledArm: (() => void) | null = null;
 
   /**
@@ -2936,6 +2954,52 @@ export function createOpenEpicStore(
       );
     }
     reconcileProjectedBodyRooms(projected, current.accessLost);
+    followLaneWrites(projected);
+  }
+
+  /** Brings this device's lane writes up to a projection that has landed. */
+  function followLaneWrites(projected: Partial<StoreProjection>): void {
+    if (laneWrites === null) return;
+    if (projected.writeCommands !== undefined) {
+      laneWrites.followCommands(projected.writeCommands);
+    }
+    if (projected.artifactRecordMode !== undefined) {
+      laneWrites.recordModeChanged();
+    }
+  }
+
+  /**
+   * A rename, status change or move made while the task's artifact rows come
+   * from the index lane, on the authority its pins answer for: its intent
+   * carries that record mode and the baseline it was made on, and the lane
+   * overlay holds the artifact's pin from now. `null` for any other write,
+   * which the queue stamps on the projection.
+   */
+  function beginLaneWrite(intent: EpicWriteCommandIntent): {
+    readonly intent: EpicWriteCommandIntent;
+    readonly start: LaneWriteStart;
+  } | null {
+    const mode = storeApi?.getState().artifactRecordMode ?? null;
+    if (
+      laneWrites === null ||
+      mode?.pair !== "state2Index1" ||
+      !isLaneWriteIntent(intent) ||
+      options.artifactRecords?.authorityEpoch() !== mode.authorityEpoch
+    ) {
+      return null;
+    }
+    const start = laneWrites.begin(intent);
+    return {
+      start,
+      intent: {
+        ...intent,
+        lane: {
+          pair: "state2Index1",
+          authorityEpoch: mode.authorityEpoch,
+          baseline: start.baseline,
+        },
+      },
+    };
   }
 
   /**
@@ -6205,6 +6269,7 @@ export function createOpenEpicStore(
           },
           artifactRooms: EMPTY_ROOMS_PROJECTION.artifactRooms,
           displayedWriterByArtifactId: {},
+          indexWrites: NO_INDEX_WRITES,
           ...INITIAL_CONTROL_PROJECTION,
           // Its own key now, so its own seed - see the projection's comment on
           // why it left the control slice.
@@ -6301,17 +6366,30 @@ export function createOpenEpicStore(
            * on the way here.
            */
           enqueueWriteCommand: async (intent) => {
-            const answer = await runEpicWrite(() =>
-              callOrNullOnTeardown(() =>
-                runtime.port.call("command/enqueue", { intent }, NO_TRANSFER),
-              ),
-            );
-            // `null` is the queue's own REFUSAL, and a torn-down session is a
-            // refusal too - it minted no id and recorded nothing. Pre-flip
-            // this answered `null` for both; across the bridge the second
-            // arrives as a rejection, so it is mapped back.
-            if (answer === null) return null;
-            return answer.outcome === "enqueued" ? answer.commandId : null;
+            const lane = beginLaneWrite(intent);
+            try {
+              const answer = await runEpicWrite(() =>
+                callOrNullOnTeardown(() =>
+                  runtime.port.call(
+                    "command/enqueue",
+                    { intent: lane?.intent ?? intent },
+                    NO_TRANSFER,
+                  ),
+                ),
+              );
+              // `null` is the queue's own REFUSAL, and a torn-down session is
+              // a refusal too - it minted no id and recorded nothing. Pre-flip
+              // this answered `null` for both; across the bridge the second
+              // arrives as a rejection, so it is mapped back.
+              const commandId =
+                answer?.outcome === "enqueued" ? answer.commandId : null;
+              if (commandId === null) lane?.start.cancel();
+              else lane?.start.stamp(commandId);
+              return commandId;
+            } catch (error: unknown) {
+              lane?.start.cancel();
+              throw error;
+            }
           },
           submitWriteCommand: (intent) => {
             const key = writeFieldKeyForIntent(intent);
@@ -6807,6 +6885,8 @@ export function createOpenEpicStore(
             unsubscribeAuthUserId = null;
             unsubscribeArtifactRecords?.();
             unsubscribeArtifactRecords = null;
+            laneWrites?.dispose();
+            laneWrites = null;
             unsubscribeInstalledArm?.();
             unsubscribeInstalledArm = null;
             disposed = true;
@@ -7212,6 +7292,26 @@ export function createOpenEpicStore(
       if (!disposed && store.getState().installedArm === "lanes")
         refreshWriterAuthority();
     }) ?? null;
+  // Held for this handle's life, whatever surface draws the writes.
+  laneWrites =
+    options.artifactRecords === undefined
+      ? null
+      : createLaneWriteOverlay({
+          records: options.artifactRecords,
+          scheduler: bodyScheduler,
+          scope: () => {
+            const mode = store.getState().artifactRecordMode;
+            return mode?.pair === "state2Index1"
+              ? { authorityEpoch: mode.authorityEpoch, cycle: mode.cycle }
+              : null;
+          },
+          publish: (indexWrites) => {
+            if (!disposed) store.setState({ indexWrites });
+          },
+          observe: (evidence) => {
+            runtime.command({ kind: "observe-lane-pins", payload: evidence });
+          },
+        });
   // The arm decides where records come from and which pins are held for them.
   unsubscribeInstalledArm = store.subscribe((state, previous) => {
     if (disposed || state.installedArm === previous.installedArm) return;

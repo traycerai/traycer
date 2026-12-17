@@ -1,4 +1,7 @@
-import type { BodyOwnerCoverage } from "@traycer-clients/shared/replica-runtime/worker/bridge-protocol";
+import type {
+  BodyOwnerCoverage,
+  LanePinEvidence,
+} from "@traycer-clients/shared/replica-runtime/worker/bridge-protocol";
 import {
   SUPERSEDED_BODY_GRANT,
   type ConfirmedChatMutation,
@@ -236,6 +239,7 @@ export interface EpicRuntimeCorePortSource {
   retryChatMigration(): void;
   retryWriteCommand(commandId: string): void;
   discardWriteCommand(commandId: string): void;
+  observeLanePins(evidence: LanePinEvidence): void;
   encodeRootState(): Promise<Uint8Array>;
   applyRootUpdate(update: Uint8Array, asLocalEdit: boolean): Promise<boolean>;
   detachTransport(): void;
@@ -1359,6 +1363,9 @@ function applyArgumentCommand(
       return;
     case "discard-write-command":
       source.discardWriteCommand(command.payload.commandId);
+      return;
+    case "observe-lane-pins":
+      source.observeLanePins(command.payload);
       return;
     case "detach-transport":
       // Ends the transport while the replica lives on. The member is

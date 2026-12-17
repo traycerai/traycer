@@ -30,6 +30,7 @@ import {
   useArtifactIndexTree,
   type ArtifactIndexTree,
 } from "../use-artifact-index-tree";
+import { NO_INDEX_WRITES } from "../index-write-overlay";
 
 interface Opened {
   readonly lane: FakeEpicIndexLane;
@@ -78,12 +79,13 @@ interface Props {
 const NONE: ReadonlySet<string> = new Set();
 
 function mount(opened: Opened, expanded: ReadonlySet<string>) {
-  const view = { sort: SORT_BY_NAME };
+  const view = { sort: SORT_BY_NAME, writes: NO_INDEX_WRITES };
   const hook = renderHook(
     (props: Props) =>
       useArtifactIndexTree(props.opened?.session ?? null, {
         ...view,
         expanded: props.expanded,
+        writes: NO_INDEX_WRITES,
       }),
     { initialProps: { opened, expanded } },
   );
@@ -534,6 +536,7 @@ describe("useArtifactIndexTree: updates that do not touch the levels", () => {
         useArtifactIndexTree(props.opened?.session ?? null, {
           sort: SORT_BY_NAME,
           expanded: props.expanded,
+          writes: NO_INDEX_WRITES,
         }),
       { initialProps: { opened, expanded: NONE }, wrapper },
     );

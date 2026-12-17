@@ -161,6 +161,129 @@ describe("readWriteCommandIntent", () => {
     expect(readWriteCommandIntent(update(2))).toEqual(update(2));
     expect(readWriteCommandIntent(update(3))).toBeNull();
   });
+
+  describe("a lane admission", () => {
+    const LANE = {
+      pair: "state2Index1",
+      authorityEpoch: "epoch-1",
+      baseline: { identity: { kind: "ticket", createdAt: 100 }, value: "old" },
+    };
+    const rename = (lane: unknown) => ({
+      kind: "rename-artifact",
+      artifactId: "artifact-1",
+      title: "New",
+      lane,
+    });
+
+    it("reads back with a well-formed lane, with or without a baseline", () => {
+      expect(readWriteCommandIntent(rename(LANE))).toEqual(rename(LANE));
+      const unbased = { ...LANE, baseline: null };
+      expect(readWriteCommandIntent(rename(unbased))).toEqual(rename(unbased));
+    });
+
+    it.each([
+      ["a wrong pair", { ...LANE, pair: "state1Index1" }],
+      ["no epoch", { pair: LANE.pair, baseline: LANE.baseline }],
+      ["a lane that is not an object", "state2Index1"],
+      ["a baseline without an identity", { ...LANE, baseline: { value: "x" } }],
+      [
+        "a baseline value that is not a title, status or parent",
+        { ...LANE, baseline: { ...LANE.baseline, value: { a: 1 } } },
+      ],
+    ])("refuses the intent on %s", (_label, lane) => {
+      expect(readWriteCommandIntent(rename(lane))).toBeNull();
+    });
+
+    it("reads an intent with no lane as before, without a lane field", () => {
+      const plain = {
+        kind: "reparent-artifact",
+        artifactId: "artifact-1",
+        parentId: null,
+      };
+      const read = readWriteCommandIntent(plain);
+      expect(read).toEqual(plain);
+      expect(read).not.toHaveProperty("lane");
+    });
+
+    it("sends the host the artifact's request only, whatever lane the intent carries", async () => {
+      const messenger = new MockHostMessenger<typeof hostRpcRegistry>({
+        registry: hostRpcRegistry,
+        requestId: () => "lane-request",
+        handlers: {
+          "epic.renameArtifact": () => ({ updated: true }),
+          "epic.reparentArtifact": () => ({ updated: true }),
+          "epic.updateArtifactStatus": () => ({ updated: true }),
+        },
+      });
+      const queryClient = new QueryClient();
+      const spine = new HostClient<typeof hostRpcRegistry>({
+        registry: hostRpcRegistry,
+        invalidator: createHostQueryInvalidator(queryClient),
+        findHostById: (id) => (id === POOL_HOST_ID ? POOL_ENTRY : null),
+        messenger,
+      });
+      try {
+        spine.setRequestContext(
+          createRequestContextFixture({
+            origin: "renderer",
+            bearerToken: "token-owner",
+            identity: {
+              userId: AUTHENTICATED_USER_FIXTURE_ID,
+              username: "owner",
+              providerHandle: null,
+            },
+          }),
+        );
+        const requester = spine.createRequesterForHostId(POOL_HOST_ID);
+        const intents = [
+          readWriteCommandIntent(rename(LANE)),
+          readWriteCommandIntent({
+            kind: "reparent-artifact",
+            artifactId: "artifact-1",
+            parentId: "parent-1",
+            lane: LANE,
+          }),
+          readWriteCommandIntent({
+            kind: "update-artifact-status",
+            artifactId: "artifact-1",
+            artifactType: "ticket",
+            status: 2,
+            lane: LANE,
+          }),
+        ];
+        for (const [index, intent] of intents.entries()) {
+          if (intent === null) throw new Error("expected a readable intent");
+          await dispatchEpicWriteCommand(
+            {
+              epicId: "epic-1",
+              requester: () => requester,
+              owner: AUTHENTICATED_USER_FIXTURE_ID,
+            },
+            `command-${index}`,
+            intent,
+          );
+        }
+
+        expect(messenger.calls.map((call) => call.params)).toEqual([
+          { epicId: "epic-1", artifactId: "artifact-1", title: "New" },
+          {
+            epicId: "epic-1",
+            artifactId: "artifact-1",
+            newParentId: "parent-1",
+          },
+          {
+            epicId: "epic-1",
+            artifactId: "artifact-1",
+            artifactType: "ticket",
+            status: 2,
+          },
+        ]);
+      } finally {
+        spine.dispose();
+        queryClient.clear();
+      }
+    });
+  });
 });
 
 describe("classifyEpicWriteCommandFailure", () => {

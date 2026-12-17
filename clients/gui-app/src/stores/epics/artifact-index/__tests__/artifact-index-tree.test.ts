@@ -43,6 +43,7 @@ import {
   type ArtifactIndexTreeLayout,
   type ArtifactIndexTreeRow,
 } from "../artifact-index-tree";
+import { NO_INDEX_WRITES } from "../index-write-overlay";
 
 interface Rig {
   readonly session: ArtifactIndexSession;
@@ -81,6 +82,7 @@ function openRig(entries: readonly FakeIndexEntry[]): Rig {
       layoutArtifactIndexTree(session.store.getState().levels, {
         sort: SORT_BY_NAME,
         expanded: new Set(expanded),
+        writes: NO_INDEX_WRITES,
       }),
   };
 }
@@ -406,6 +408,7 @@ describe("the layout of a level whose total went stale", () => {
     const layout = layoutArtifactIndexTree(state.levels, {
       sort: SORT_BY_NAME,
       expanded: new Set(["p"]),
+      writes: NO_INDEX_WRITES,
     });
 
     expect(layout.levels.has(canonicalIndexLevelKey(under("p")))).toBe(true);
@@ -424,6 +427,7 @@ describe("the layout of a level whose total went stale", () => {
     const layout = layoutArtifactIndexTree(state.levels, {
       sort: SORT_BY_NAME,
       expanded: new Set(["p"]),
+      writes: NO_INDEX_WRITES,
     });
 
     expect(layout.levels.has(canonicalIndexLevelKey(under("p")))).toBe(false);
@@ -454,6 +458,7 @@ describe("the layout of an artifact two levels both list", () => {
   const VIEW = {
     sort: SORT_BY_NAME,
     expanded: new Set(["A", "B", "C"]),
+    writes: NO_INDEX_WRITES,
   };
 
   it("lays the level of the artifact out once, under the level that lists it at its latest revision", () => {
@@ -515,6 +520,7 @@ describe("the placement of an expanded artifact two levels list", () => {
   const VIEW = {
     sort: SORT_BY_NAME,
     expanded: new Set(["A", "B", "C"]),
+    writes: NO_INDEX_WRITES,
   };
 
   it("draws a moved artifact under the level that lists it within its total, and expanded, when the other level's stale page lists it past its total", () => {
@@ -615,6 +621,7 @@ describe("the keys of the rows of the layout", () => {
       layoutArtifactIndexTree(stale.levels, {
         sort: SORT_BY_NAME,
         expanded: new Set(["A", "B", "C"]),
+        writes: NO_INDEX_WRITES,
       }),
     );
 
@@ -634,6 +641,7 @@ describe("the keys of the rows of the layout", () => {
       layoutArtifactIndexTree(state.levels, {
         sort: SORT_BY_NAME,
         expanded: new Set(["A", "B"]),
+        writes: NO_INDEX_WRITES,
       }),
     );
 
@@ -667,6 +675,7 @@ describe("the keys of the rows of the layout", () => {
       layoutArtifactIndexTree(state.levels, {
         sort: SORT_BY_NAME,
         expanded: new Set(),
+        writes: NO_INDEX_WRITES,
       }),
     );
 
@@ -689,6 +698,7 @@ describe("the keys of the rows of the layout", () => {
         layoutArtifactIndexTree(state.levels, {
           sort: SORT_BY_NAME,
           expanded: new Set(),
+          writes: NO_INDEX_WRITES,
         }),
       );
     };

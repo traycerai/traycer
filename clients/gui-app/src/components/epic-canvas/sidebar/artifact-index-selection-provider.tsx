@@ -29,8 +29,6 @@ import {
   useLeftPanelStore,
 } from "@/stores/epics/left-panel-store";
 import { useEpicStore } from "@/hooks/use-epic-store";
-import type { EpicWriteCommandIntent } from "@/stores/epics/open-epic/runtime/epic-write-command";
-import type { CommandRecord } from "@traycer-clients/shared/replica-runtime";
 import {
   useEpicSidebarEffectiveExpanded,
   useEpicSidebarExpansionStore,
@@ -41,34 +39,11 @@ import { registerSidebarIndexSource } from "@/components/epic-canvas/dnd/sidebar
 import {
   SelectionContext,
   SidebarIndexTreeContext,
-  type ArtifactRowWrite,
   type SidebarIndexTree,
 } from "./artifact-index-selection-context";
 
 const NO_IMPLICIT_ROOTS: readonly string[] = [];
 const NO_IMPLICIT_ANCESTORS: ReadonlySet<string> = new Set();
-
-function artifactWriteOverlay(
-  commands: readonly CommandRecord<EpicWriteCommandIntent>[],
-) {
-  const edits = new Map<string, ArtifactRowWrite>();
-  for (const { state, intent } of commands) {
-    if (state !== "pending") continue;
-    if (intent.kind === "rename-artifact") {
-      edits.set(intent.artifactId, {
-        ...edits.get(intent.artifactId),
-        title: intent.title,
-      });
-    }
-    if (intent.kind === "update-artifact-status") {
-      edits.set(intent.artifactId, {
-        ...edits.get(intent.artifactId),
-        status: intent.status,
-      });
-    }
-  }
-  return edits;
-}
 
 function expansionKey(position: EpicIndexPosition): string | null {
   switch (position.kind) {
@@ -124,13 +99,13 @@ export function ArtifactIndexSelectionProvider(props: {
     }
     return { pendingCreates: pending, outstandingCreateCount: outstanding };
   }, [acknowledgedChildren, acknowledgedRoot, childCreates, pendingRoot]);
-  const commands = useEpicStore((state) => state.writeCommands);
-  const edits = useMemo(() => artifactWriteOverlay(commands), [commands]);
+  const writes = useEpicStore((state) => state.indexWrites);
   const tree = useArtifactIndexTree(session, {
     sort,
     expanded,
     pendingCreates,
     acknowledgedCreates,
+    writes,
   });
   useLayoutEffect(
     () => registerSidebarIndexSource(tabId, { session, layout: tree.layout }),
@@ -189,8 +164,8 @@ export function ArtifactIndexSelectionProvider(props: {
     state: createArtifactIndexSelection(session.epicId),
   }));
   const layout = useMemo(
-    () => artifactIndexTreeSelectionLayout(tree.layout),
-    [tree.layout],
+    () => artifactIndexTreeSelectionLayout(tree.servedLayout),
+    [tree.servedLayout],
   );
   const base =
     current.session === session
@@ -266,7 +241,6 @@ export function ArtifactIndexSelectionProvider(props: {
       outstandingCreateCount,
       onPendingChildChange,
       onChildCreated,
-      optimisticWrites: edits,
     }),
     [
       session,
@@ -282,7 +256,6 @@ export function ArtifactIndexSelectionProvider(props: {
       outstandingCreateCount,
       onPendingChildChange,
       onChildCreated,
-      edits,
     ],
   );
 

@@ -2,10 +2,17 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { waitFor } from "@testing-library/react";
 import { FakeEpicIndexLane } from "@traycer-clients/shared/epic-lanes/__testing__/fake-epic-index-lane";
-import { entryOf } from "@traycer-clients/shared/epic-lanes/__testing__/epic-index-fixtures";
+import {
+  ROOT_LEVEL,
+  entryOf,
+} from "@traycer-clients/shared/epic-lanes/__testing__/epic-index-fixtures";
 import type { EpicIndexArtifact } from "@traycer/protocol/host/epic/index-subscribe";
 import type { ArtifactIndexSession } from "@/stores/epics/artifact-index/artifact-index-session";
-import { indexPinOf } from "@/stores/epics/artifact-index/artifact-index-store";
+import {
+  applyIndexLevelChanged,
+  canonicalIndexLevelKey,
+  indexPinOf,
+} from "@/stores/epics/artifact-index/artifact-index-store";
 import { indexSessionOnLane } from "@/stores/epics/artifact-index/test-support/index-session-on-lane";
 import { createArtifactRecordPort } from "../artifact-record-port";
 
@@ -144,5 +151,165 @@ describe("createArtifactRecordPort", () => {
 
     await waitFor(() => expect(holds(session)).toBe(false));
     expect(world.listeners.size).toBe(0);
+  });
+
+  describe("the pinned row, the listed artifact and the authority", () => {
+    it("answers a live pin's row, and none while the pin is pending", async () => {
+      const lane = new FakeEpicIndexLane({ autoConnect: true, mode: "queued" });
+      lane.upsert([entryOf(ARTIFACT_ID, { kind: "spec" })]);
+      const session = indexSessionOnLane(EPIC_ID, lane);
+      sessions.push(session);
+      const port = createArtifactRecordPort(
+        sourcesOf({ readsThroughLane: true, session }).sources,
+      );
+
+      const release = port.hold(ARTIFACT_ID);
+      expect(port.pinnedRow(ARTIFACT_ID)).toBeNull();
+
+      await waitFor(() => {
+        lane.flush();
+        expect(port.pinnedRow(ARTIFACT_ID)?.artifact.id).toBe(ARTIFACT_ID);
+      });
+      release();
+    });
+
+    it("answers no row for a pin whose answer is only its previous one", async () => {
+      const lane = new FakeEpicIndexLane({ autoConnect: true, mode: "sync" });
+      lane.upsert([entryOf(ARTIFACT_ID, { kind: "spec" })]);
+      const session = indexSessionOnLane(EPIC_ID, lane);
+      sessions.push(session);
+      const port = createArtifactRecordPort(
+        sourcesOf({ readsThroughLane: true, session }).sources,
+      );
+      const release = port.hold(ARTIFACT_ID);
+      await waitFor(() => expect(port.pinnedRow(ARTIFACT_ID)).not.toBeNull());
+
+      lane.session.drop();
+
+      expect(port.read(ARTIFACT_ID)).toEqual({ state: "pending" });
+      expect(port.pinnedRow(ARTIFACT_ID)).toBeNull();
+      release();
+    });
+
+    it("answers a listed artifact from a current range, and none once the range is stale", async () => {
+      const lane = new FakeEpicIndexLane({ autoConnect: true, mode: "sync" });
+      lane.upsert([entryOf(ARTIFACT_ID, { kind: "spec" })]);
+      const session = indexSessionOnLane(EPIC_ID, lane);
+      sessions.push(session);
+      const port = createArtifactRecordPort(
+        sourcesOf({ readsThroughLane: true, session }).sources,
+      );
+      expect(port.listedArtifact(ARTIFACT_ID)).toBeNull();
+      const hold = session.holdLevel(ROOT_LEVEL);
+      hold.setWindow({ start: 0, end: 10 });
+      await waitFor(() =>
+        expect(port.listedArtifact(ARTIFACT_ID)?.id).toBe(ARTIFACT_ID),
+      );
+
+      session.store.setState(
+        applyIndexLevelChanged(
+          session.store.getState(),
+          canonicalIndexLevelKey(ROOT_LEVEL),
+          "r-newer",
+          { total: 1, folders: 0 },
+        ),
+      );
+
+      expect(port.listedArtifact(ARTIFACT_ID)).toBeNull();
+      hold.release();
+    });
+
+    it("says whether a current level lists the artifact under a parent", async () => {
+      const lane = new FakeEpicIndexLane({ autoConnect: true, mode: "sync" });
+      lane.upsert([entryOf("p", {}), entryOf(ARTIFACT_ID, { parentId: "p" })]);
+      const session = indexSessionOnLane(EPIC_ID, lane);
+      sessions.push(session);
+      const port = createArtifactRecordPort(
+        sourcesOf({ readsThroughLane: true, session }).sources,
+      );
+      expect(port.listedUnder(ARTIFACT_ID, "p")).toBe(false);
+      const hold = session.holdLevel({
+        position: { kind: "artifact", artifactId: "p" },
+        sort: ROOT_LEVEL.sort,
+      });
+      hold.setWindow({ start: 0, end: 10 });
+      await waitFor(() =>
+        expect(port.listedUnder(ARTIFACT_ID, "p")).toBe(true),
+      );
+
+      expect(port.listedUnder(ARTIFACT_ID, "q")).toBe(false);
+      expect(port.listedUnder(ARTIFACT_ID, null)).toBe(false);
+      hold.release();
+    });
+
+    it("does not say it of a stale range, or of a handle that reads its projection", async () => {
+      const lane = new FakeEpicIndexLane({ autoConnect: true, mode: "sync" });
+      lane.upsert([entryOf("p", {}), entryOf(ARTIFACT_ID, { parentId: "p" })]);
+      const session = indexSessionOnLane(EPIC_ID, lane);
+      sessions.push(session);
+      const port = createArtifactRecordPort(
+        sourcesOf({ readsThroughLane: true, session }).sources,
+      );
+      const projection = createArtifactRecordPort(
+        sourcesOf({ readsThroughLane: false, session }).sources,
+      );
+      const key = {
+        position: { kind: "artifact" as const, artifactId: "p" },
+        sort: ROOT_LEVEL.sort,
+      };
+      const hold = session.holdLevel(key);
+      hold.setWindow({ start: 0, end: 10 });
+      await waitFor(() =>
+        expect(port.listedUnder(ARTIFACT_ID, "p")).toBe(true),
+      );
+      expect(projection.listedUnder(ARTIFACT_ID, "p")).toBe(false);
+
+      session.store.setState(
+        applyIndexLevelChanged(
+          session.store.getState(),
+          canonicalIndexLevelKey(key),
+          "r-newer",
+          { total: 1, folders: 0 },
+        ),
+      );
+
+      expect(port.listedUnder(ARTIFACT_ID, "p")).toBe(false);
+      hold.release();
+    });
+
+    it("answers the index session's authority epoch", async () => {
+      const lane = new FakeEpicIndexLane({ autoConnect: true, mode: "sync" });
+      lane.upsert([entryOf(ARTIFACT_ID, { kind: "spec" })]);
+      const session = indexSessionOnLane(EPIC_ID, lane);
+      sessions.push(session);
+      const port = createArtifactRecordPort(
+        sourcesOf({ readsThroughLane: true, session }).sources,
+      );
+      const release = port.hold(ARTIFACT_ID);
+      await waitFor(() => expect(port.authorityEpoch()).not.toBeNull());
+
+      expect(port.authorityEpoch()).toBe(
+        session.store.getState().authorityEpoch,
+      );
+      lane.changeAuthorityEpoch("epoch-2");
+      await waitFor(() => expect(port.authorityEpoch()).toBe("epoch-2"));
+      release();
+    });
+
+    it("answers none of the three for a handle that reads its projection, or has no session yet", () => {
+      const session = laneSession("spec");
+      const projection = createArtifactRecordPort(
+        sourcesOf({ readsThroughLane: false, session }).sources,
+      );
+      const unopened = createArtifactRecordPort(
+        sourcesOf({ readsThroughLane: true, session: null }).sources,
+      );
+
+      for (const port of [projection, unopened]) {
+        expect(port.pinnedRow(ARTIFACT_ID)).toBeNull();
+        expect(port.listedArtifact(ARTIFACT_ID)).toBeNull();
+        expect(port.authorityEpoch()).toBeNull();
+      }
+    });
   });
 });
