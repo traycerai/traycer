@@ -1,4 +1,5 @@
 import {
+  useCallback,
   useEffect,
   useEffectEvent,
   useLayoutEffect,
@@ -110,11 +111,13 @@ export function SkillsForPick(props: {
   // Deleted keeps the search.
   const [search, setSearch] = useState("");
   const [tab, setTab] = useState("skills");
-  // Held only until the person moves to another tab or pick, so a later
-  // return to Skills does not pull them back to the list.
+  // The bell's ask for Needs approval, held until the list takes it. Leaving
+  // Skills or the pick before then drops it, so a later return does not pull
+  // the person back to the list.
   const [needsApprovalAsked, setNeedsApprovalAsked] = useState<number | null>(
     null,
   );
+  const needsApprovalShown = useCallback(() => setNeedsApprovalAsked(null), []);
   const pickKey = skillsPickKey(props.pick);
   const [shownPick, setShownPick] = useState(pickKey);
   if (shownPick !== pickKey) {
@@ -150,6 +153,10 @@ export function SkillsForPick(props: {
     clearReview();
     setOpen(null);
   });
+  // Any move off Skills counts, also the page's own: a removal that lands on
+  // Deleted, or a skill card's open.
+  if (tab !== "skills" && needsApprovalAsked !== null)
+    setNeedsApprovalAsked(null);
   useReviewWithoutComputer({
     noComputer: listing.noComputer,
     deletedRefused,
@@ -167,7 +174,6 @@ export function SkillsForPick(props: {
         value={tab}
         onValueChange={(value) => {
           setTab(value);
-          setNeedsApprovalAsked(null);
           if (value !== "skills") clearReview();
           setOpen(null);
         }}
@@ -206,6 +212,7 @@ export function SkillsForPick(props: {
             onOpen={openManually}
             onOpenSkill={openSkill}
             needsApprovalAsked={needsApprovalAsked}
+            onNeedsApprovalShown={needsApprovalShown}
           />
         </TabsContent>
         <TabsContent value="deleted">

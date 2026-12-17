@@ -1,5 +1,8 @@
 import { create } from "zustand";
-import type { ConfigurationId } from "@/lib/settings-environment-pages";
+import {
+  PERSONAL_CONFIGURATION_ID,
+  type ConfigurationId,
+} from "@/lib/settings-environment-pages";
 import type {
   ListedSkill,
   WaitingChange,
@@ -69,14 +72,15 @@ export type SkillReviewRow =
 /**
  * The Needs you group's rows for `requests`, newest first as they are. An
  * environment where more than one skill waits is one row, where its newest
- * request would be. A skill waiting alone keeps its own row, one for each
- * change of it.
+ * request would be, and its Review opens that environment's Needs approval
+ * list. A skill waiting alone keeps its own row, one for each change of it,
+ * and so does a request that list would not show.
  */
 export function skillReviewRows(
   requests: readonly SkillReviewRequest[],
 ): SkillReviewRow[] {
   const skillsIn = new Map<string, Set<string>>();
-  for (const request of requests) {
+  for (const request of requests.filter(listedForApproval)) {
     const skills = skillsIn.get(request.environmentId) ?? new Set<string>();
     skills.add(request.skill.skillId);
     skillsIn.set(request.environmentId, skills);
@@ -84,7 +88,9 @@ export function skillReviewRows(
   const rows: SkillReviewRow[] = [];
   const drawn = new Set<string>();
   for (const request of requests) {
-    const skills = skillsIn.get(request.environmentId)?.size ?? 1;
+    const skills = listedForApproval(request)
+      ? (skillsIn.get(request.environmentId)?.size ?? 1)
+      : 1;
     if (skills === 1) rows.push({ kind: "request", request });
     else if (!drawn.has(request.environmentId)) {
       drawn.add(request.environmentId);
@@ -92,6 +98,19 @@ export function skillReviewRows(
     }
   }
   return rows;
+}
+
+/**
+ * Whether the Needs approval list of the environment `request` was read in
+ * shows it. Personal also lists a team's skill that applies everywhere, and
+ * reads it there before the team's own list arrives, but only the team's
+ * list shows its change waiting.
+ */
+function listedForApproval(request: SkillReviewRequest): boolean {
+  return (
+    request.configurationId !== PERSONAL_CONFIGURATION_ID ||
+    request.skill.owner.kind === "user"
+  );
 }
 
 /** The id the feed's Up and Down keys reach a row by. */
