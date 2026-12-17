@@ -317,7 +317,16 @@ export interface ScreencastSessionRefs {
   /** The video plane's paint surface; null on a tile that never negotiated. */
   readonly videoRef: RefObject<HTMLVideoElement | null>;
   readonly imeInputRef: RefObject<ScreencastTextControl | null>;
+  /** Set by the tile's frame, which owns the box a phone keyboard covers. */
+  readonly keyboardPanRef: RefObject<KeyboardBandPan | null>;
 }
+
+/**
+ * Pans the tile's box by `deltaY` over the band a phone keyboard covers
+ * (positive shows more of what is below) and answers the part it could not
+ * take, which the page scrolls instead.
+ */
+export type KeyboardBandPan = (deltaY: number) => number;
 
 export interface ScreencastOverlayHandlers {
   readonly onFocus: (event: ReactFocusEvent<HTMLButtonElement>) => void;
@@ -371,7 +380,7 @@ export type ScreencastInputAccess = "all" | "navigation" | "none";
 export interface ScreencastControllerListeners {
   /** `editConflict`: typing that could not reach the page, told once. */
   readonly onTextFieldChange: (
-    field: Pick<TextField, "rect" | "caret" | "mode"> | null,
+    field: Pick<TextField, "rect" | "caret" | "mode" | "targetToken"> | null,
     editConflict: boolean,
   ) => void;
   readonly onFieldInputChange: (state: ScreencastFieldInput) => void;
@@ -2739,6 +2748,7 @@ export function createScreencastController(options: {
             rect: textField.rect,
             caret: textField.caret,
             mode: textField.mode,
+            targetToken: textField.targetToken,
           },
       conflict,
     );
@@ -5390,23 +5400,25 @@ export function createScreencastController(options: {
     const decay = Math.exp(-(now - current.startedAt) / FLING_DECAY_MS);
     const reachX = current.perMsX * FLING_DECAY_MS * (1 - decay);
     const reachY = current.perMsY * FLING_DECAY_MS * (1 - decay);
-    const frame = buildWheelFrame(
-      {
-        pointer: current.pointer,
-        // The page follows the finger, so it moves against the wheel.
-        deltaX: current.sentX - reachX,
-        deltaY: current.sentY - reachY,
-      },
-      true,
-    );
-    if (frame === null) {
-      endMomentum();
-      return;
+    // The page follows the finger, so it moves against the wheel, after the
+    // tile has panned what it can over a keyboard's band, as a drag does.
+    const deltaX = current.sentX - reachX;
+    const wheelY = current.sentY - reachY;
+    const deltaY = refs.keyboardPanRef.current?.(wheelY) ?? wheelY;
+    if (deltaX !== 0 || deltaY !== 0) {
+      const frame = buildWheelFrame(
+        { pointer: current.pointer, deltaX, deltaY },
+        true,
+      );
+      if (frame === null) {
+        endMomentum();
+        return;
+      }
+      sendWheel(frame);
     }
     current.sentAt = now;
     current.sentX = reachX;
     current.sentY = reachY;
-    sendWheel(frame);
     const speed = Math.hypot(current.perMsX, current.perMsY) * decay;
     if (speed * FLING_FRAME_MS < 1) endMomentum();
     else current.frame = requestAnimationFrame(flingTick);
@@ -5472,6 +5484,14 @@ export function createScreencastController(options: {
     deltaY: number,
   ): void => {
     if (deltaX === 0 && deltaY === 0) return;
+    // Not `-deltaY` (nor `-deltaX` below), whose negative zero a JSON frame
+    // turns into zero.
+    const wheelY = 0 - deltaY;
+    // While a keyboard covers part of the tile, the drag first pans the tile
+    // over that band, as a phone's browser pans over the page under its
+    // keyboard; only what is left scrolls the page.
+    const pageY = refs.keyboardPanRef.current?.(wheelY) ?? wheelY;
+    if (deltaX === 0 && pageY === 0) return;
     const travel: WheelTravel = {
       pointer: {
         ...touchPointerLike(event, 0),
@@ -5479,9 +5499,8 @@ export function createScreencastController(options: {
         clientX: touch.startX,
         clientY: touch.startY,
       },
-      // Not `-deltaX`, whose negative zero a JSON frame turns into zero.
       deltaX: 0 - deltaX,
-      deltaY: 0 - deltaY,
+      deltaY: pageY,
     };
     if (activeArmEpoch === null) {
       holdWheel(travel, touch.contact);

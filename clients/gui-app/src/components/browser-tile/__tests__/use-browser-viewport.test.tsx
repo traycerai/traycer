@@ -9,7 +9,12 @@ import {
   waitFor,
   within,
 } from "@testing-library/react";
-import { useLayoutEffect, useRef, type ReactElement } from "react";
+import {
+  useLayoutEffect,
+  useRef,
+  type ReactElement,
+  type RefObject,
+} from "react";
 import {
   afterEach,
   beforeEach,
@@ -26,6 +31,12 @@ import { readVirtualKeyboardInset } from "@/hooks/ui/use-virtual-keyboard-inset"
 import { BrowserViewportToolbar } from "../browser-viewport-toolbar";
 import { BrowserViewportHandles } from "../browser-viewport-handles";
 import { BrowserViewportFrame } from "../browser-viewport-frame";
+import type { KeyboardBandPan } from "@/lib/browser-view/sessions/screencast-controller";
+import {
+  armViaGesture,
+  mountController,
+  type MountedController,
+} from "@/lib/browser-view/sessions/__tests__/screencast-controller-harness";
 import {
   BrowserTileToolbar,
   BrowserTileToolbarCompact,
@@ -119,6 +130,7 @@ vi.mock("@/lib/windows/desktop-window-id", () => ({
 
 vi.mock("@/hooks/ui/use-coarse-pointer", () => ({
   useCoarsePointer: () => pointerSnapshot.coarse,
+  isCoarsePointer: () => pointerSnapshot.coarse,
 }));
 
 vi.mock(
@@ -603,13 +615,18 @@ function InteractionProbe(): ReactElement {
   );
 }
 
+interface FieldRect {
+  readonly x: number;
+  readonly y: number;
+  readonly width: number;
+  readonly height: number;
+}
+
 function NativeFrameProbe(input: {
-  readonly focusRect: {
-    readonly x: number;
-    readonly y: number;
-    readonly width: number;
-    readonly height: number;
-  } | null;
+  readonly focusRect: FieldRect | null;
+  readonly caretRect: FieldRect | null;
+  readonly focusTarget: string | null;
+  readonly keyboardPanRef: RefObject<KeyboardBandPan | null> | null;
 }): ReactElement {
   const viewport = useBrowserViewport({
     hostId: "host-1",
@@ -629,6 +646,9 @@ function NativeFrameProbe(input: {
         viewport={viewport}
         surfaceRef={null}
         focusRect={input.focusRect}
+        caretRect={input.caretRect}
+        focusTarget={input.focusTarget}
+        keyboardPanRef={input.keyboardPanRef}
       >
         <div data-testid="native-frame-content" />
       </BrowserViewportFrame>
@@ -640,6 +660,161 @@ function NativeFrameProbe(input: {
       </output>
     </div>
   );
+}
+
+const KEYBOARD_BAND_PX = 200;
+/** What the keyboard-covered box can scroll: its content past its 600 px height. */
+const BOX_ROOM_PX = 80;
+
+/**
+ * A native frame on a phone whose keyboard is up, beside a controller that
+ * shares the frame's pan, as the tile wires them. The box is 600 px tall with
+ * `room` to scroll; its frame follows the box's scroll as in a browser.
+ */
+function keyboardUpFrame(initial: {
+  readonly focusRect: FieldRect | null;
+  readonly caretRect: FieldRect | null;
+  readonly focusTarget: string | null;
+  readonly room: number;
+}): {
+  readonly scroll: HTMLDivElement;
+  readonly mounted: MountedController;
+  readonly show: (
+    focusRect: FieldRect | null,
+    caretRect: FieldRect | null,
+    focusTarget: string | null,
+  ) => void;
+} {
+  setNativeKeyboardSnapshot({ open: false, transitioning: false }, 0);
+  vi.stubGlobal("ResizeObserver", ControllableViewportResizeObserver);
+  vi.spyOn(HTMLElement.prototype, "clientWidth", "get").mockReturnValue(800);
+  vi.spyOn(HTMLElement.prototype, "clientHeight", "get").mockReturnValue(600);
+  const mounted = scrollableController();
+  const queryClient = new QueryClient();
+  const tree = (
+    focusRect: FieldRect | null,
+    caretRect: FieldRect | null,
+    focusTarget: string | null,
+  ) => (
+    <QueryClientProvider client={queryClient}>
+      <BrowserSessionsContext.Provider
+        value={sessionsState(
+          vi.fn<BrowserSessionsState["setViewport"]>(() => Promise.resolve()),
+          fixedViewportState(),
+          () => undefined,
+          true,
+        )}
+      >
+        <NativeFrameProbe
+          focusRect={focusRect}
+          caretRect={caretRect}
+          focusTarget={focusTarget}
+          keyboardPanRef={mounted.keyboardPanRef}
+        />
+      </BrowserSessionsContext.Provider>
+    </QueryClientProvider>
+  );
+  const view = render(
+    tree(initial.focusRect, initial.caretRect, initial.focusTarget),
+  );
+  const root = screen.getByTestId("native-frame-root");
+  const scroll = root.querySelector(".overflow-auto");
+  const frame = screen.getByTestId("native-frame-content").parentElement;
+  if (!(scroll instanceof HTMLDivElement) || !(frame instanceof HTMLDivElement))
+    throw new Error("expected native viewport frame elements");
+  Object.defineProperty(scroll, "scrollHeight", {
+    configurable: true,
+    value: 600 + initial.room,
+  });
+  vi.spyOn(scroll, "getBoundingClientRect").mockReturnValue(
+    new DOMRect(0, 0, 400, 400),
+  );
+  vi.spyOn(frame, "getBoundingClientRect").mockImplementation(
+    () => new DOMRect(0, -scroll.scrollTop, 390, 844),
+  );
+  return {
+    scroll,
+    mounted,
+    show: (focusRect, caretRect, focusTarget) =>
+      view.rerender(tree(focusRect, caretRect, focusTarget)),
+  };
+}
+
+/** A controller on a painted video tab, armed, whose touch scrolls reach the host as wheels. */
+function scrollableController(): MountedController {
+  const mounted = mountController({
+    readHostIsMac: () => null,
+    readNativeTouch: () => false,
+  });
+  mounted.setVideoPainting(true);
+  mounted.controller.setCaptureMode("video");
+  mounted.controller.noteViewportEpoch(4);
+  armViaGesture(mounted, 1);
+  return mounted;
+}
+
+function raiseKeyboard(): void {
+  act(() =>
+    setNativeKeyboardSnapshot(
+      { open: true, transitioning: false },
+      KEYBOARD_BAND_PX,
+    ),
+  );
+}
+
+/** A finger down at `from`, then one move to each of `stops`, then up where it ended. */
+function dragFingerThrough(
+  overlay: HTMLElement,
+  from: number,
+  stops: readonly number[],
+): void {
+  const finger = {
+    pointerId: 3,
+    pointerType: "touch",
+    isPrimary: true,
+    clientX: 200,
+    detail: 0,
+  };
+  fireEvent.pointerDown(overlay, {
+    ...finger,
+    clientY: from,
+    button: 0,
+    buttons: 1,
+  });
+  for (const clientY of stops)
+    fireEvent.pointerMove(overlay, {
+      ...finger,
+      clientY,
+      button: 0,
+      buttons: 1,
+    });
+  fireEvent.pointerUp(overlay, {
+    ...finger,
+    clientY: stops[stops.length - 1] ?? from,
+    button: 0,
+    buttons: 0,
+  });
+}
+
+function wheelDeltas(mounted: MountedController): number[] {
+  return mounted.sent.flatMap((frame) =>
+    frame.kind === "pointer" && frame.type === "wheel" ? [frame.deltaY] : [],
+  );
+}
+
+const sumOf = (values: readonly number[]): number =>
+  values.reduce((total, value) => total + value, 0);
+
+/** The box keeps whole pixels, as WebKit does: a write rounds. */
+function keepWholePixels(scroll: HTMLElement): void {
+  let top = 0;
+  Object.defineProperty(scroll, "scrollTop", {
+    configurable: true,
+    get: () => top,
+    set: (value: number) => {
+      top = Math.round(value);
+    },
+  });
 }
 
 afterEach(() => {
@@ -2330,7 +2505,12 @@ describe("useBrowserViewport", () => {
             vi.fn(),
           )}
         >
-          <NativeFrameProbe focusRect={null} />
+          <NativeFrameProbe
+            focusRect={null}
+            caretRect={null}
+            focusTarget={null}
+            keyboardPanRef={null}
+          />
         </BrowserSessionsContext.Provider>
       </QueryClientProvider>,
     );
@@ -2432,7 +2612,12 @@ describe("useBrowserViewport", () => {
             takeOverTab,
           )}
         >
-          <NativeFrameProbe focusRect={null} />
+          <NativeFrameProbe
+            focusRect={null}
+            caretRect={null}
+            focusTarget={null}
+            keyboardPanRef={null}
+          />
         </BrowserSessionsContext.Provider>
       </QueryClientProvider>,
     );
@@ -2476,7 +2661,12 @@ describe("useBrowserViewport", () => {
             ],
           }}
         >
-          <NativeFrameProbe focusRect={null} />
+          <NativeFrameProbe
+            focusRect={null}
+            caretRect={null}
+            focusTarget={null}
+            keyboardPanRef={null}
+          />
         </BrowserSessionsContext.Provider>
       </QueryClientProvider>
     );
@@ -2508,7 +2698,12 @@ describe("useBrowserViewport", () => {
             true,
           )}
         >
-          <NativeFrameProbe focusRect={null} />
+          <NativeFrameProbe
+            focusRect={null}
+            caretRect={null}
+            focusTarget={null}
+            keyboardPanRef={null}
+          />
         </BrowserSessionsContext.Provider>
       </QueryClientProvider>,
     );
@@ -2542,7 +2737,12 @@ describe("useBrowserViewport", () => {
             vi.fn(),
           )}
         >
-          <NativeFrameProbe focusRect={null} />
+          <NativeFrameProbe
+            focusRect={null}
+            caretRect={null}
+            focusTarget={null}
+            keyboardPanRef={null}
+          />
         </BrowserSessionsContext.Provider>
       </QueryClientProvider>,
     );
@@ -2590,6 +2790,9 @@ describe("useBrowserViewport", () => {
           >
             <NativeFrameProbe
               focusRect={{ x: 10, y: fieldY, width: 30, height: 50 }}
+              caretRect={null}
+              focusTarget={null}
+              keyboardPanRef={null}
             />
           </BrowserSessionsContext.Provider>
         </QueryClientProvider>,
@@ -2750,7 +2953,12 @@ describe("useBrowserViewport", () => {
             true,
           )}
         >
-          <NativeFrameProbe focusRect={focusRect} />
+          <NativeFrameProbe
+            focusRect={focusRect}
+            caretRect={null}
+            focusTarget={null}
+            keyboardPanRef={null}
+          />
         </BrowserSessionsContext.Provider>
       </QueryClientProvider>,
     );
@@ -2784,6 +2992,245 @@ describe("useBrowserViewport", () => {
     );
 
     expect(scroll.scrollTop).toBeGreaterThan(0);
+  });
+
+  it("pans the box under the keyboard first and sends only what it could not take as a wheel", () => {
+    const { scroll, mounted } = keyboardUpFrame({
+      focusRect: null,
+      caretRect: null,
+      focusTarget: null,
+      room: BOX_ROOM_PX,
+    });
+    raiseKeyboard();
+
+    dragFingerThrough(mounted.overlay, 400, [280]);
+
+    expect(scroll.scrollTop).toBe(BOX_ROOM_PX);
+    expect(wheelDeltas(mounted)).toEqual([120 - BOX_ROOM_PX]);
+  });
+
+  it("clamps the box at its top and sends the rest of a drag down to the page", () => {
+    const { scroll, mounted } = keyboardUpFrame({
+      focusRect: null,
+      caretRect: null,
+      focusTarget: null,
+      room: BOX_ROOM_PX,
+    });
+    raiseKeyboard();
+    scroll.scrollTop = 30;
+
+    dragFingerThrough(mounted.overlay, 400, [450]);
+
+    expect(scroll.scrollTop).toBe(0);
+    expect(wheelDeltas(mounted)).toEqual([-20]);
+  });
+
+  it("sends the whole drag as a wheel and leaves the box alone while no keyboard is up", () => {
+    const { scroll, mounted } = keyboardUpFrame({
+      focusRect: null,
+      caretRect: null,
+      focusTarget: null,
+      room: BOX_ROOM_PX,
+    });
+    scroll.scrollTop = 20;
+
+    dragFingerThrough(mounted.overlay, 400, [280]);
+
+    expect(scroll.scrollTop).toBe(20);
+    expect(wheelDeltas(mounted)).toEqual([120]);
+  });
+
+  it("keeps small moves in the band, though the box holds whole pixels", () => {
+    const { scroll, mounted } = keyboardUpFrame({
+      focusRect: null,
+      caretRect: null,
+      focusTarget: null,
+      room: 336,
+    });
+    keepWholePixels(scroll);
+    scroll.scrollTop = 200;
+    raiseKeyboard();
+
+    // Past the slop in one move, then twenty moves of a third of a pixel.
+    const small = Array.from(
+      { length: 20 },
+      (_, index) => 108 - (index + 1) / 3,
+    );
+    dragFingerThrough(mounted.overlay, 120, [108, ...small]);
+
+    expect(scroll.scrollTop).toBe(Math.round(200 + 12 + 20 / 3));
+    expect(wheelDeltas(mounted)).toEqual([]);
+  });
+
+  it("gives the page the exact remainder once the band is at its end", () => {
+    const { scroll, mounted } = keyboardUpFrame({
+      focusRect: null,
+      caretRect: null,
+      focusTarget: null,
+      room: BOX_ROOM_PX,
+    });
+    raiseKeyboard();
+
+    dragFingerThrough(mounted.overlay, 400, [354.5, 309, 263.5]);
+
+    expect(scroll.scrollTop).toBe(BOX_ROOM_PX);
+    expect(sumOf(wheelDeltas(mounted))).toBeCloseTo(136.5 - BOX_ROOM_PX, 6);
+  });
+
+  it("leaves the box where the drag put it when the page scrolls under the focused field", () => {
+    const field = { x: 10, y: 600, width: 30, height: 50 };
+    const { scroll, mounted, show } = keyboardUpFrame({
+      focusRect: field,
+      caretRect: null,
+      focusTarget: "field-1",
+      room: 600,
+    });
+    raiseKeyboard();
+    expect(scroll.scrollTop).toBeGreaterThan(0);
+    const panned = scroll.scrollTop;
+
+    // The drag takes the box to its top and scrolls the page up with what is
+    // left; the reader republishes the field lower on the page.
+    dragFingerThrough(mounted.overlay, 100, [100 + panned + 134]);
+    show({ ...field, y: field.y + 134 }, null, "field-1");
+
+    expect(scroll.scrollTop).toBe(0);
+    expect(wheelDeltas(mounted)).toEqual([-134]);
+  });
+
+  it("pans another field into view when it takes focus", () => {
+    const { scroll, show } = keyboardUpFrame({
+      focusRect: { x: 10, y: 100, width: 30, height: 50 },
+      caretRect: null,
+      focusTarget: "field-1",
+      room: 600,
+    });
+    raiseKeyboard();
+    expect(scroll.scrollTop).toBe(0);
+
+    show({ x: 10, y: 600, width: 30, height: 50 }, null, "field-2");
+
+    expect(scroll.scrollTop).toBeGreaterThan(0);
+  });
+
+  it("pans to the caret when it moves a whole line lower in a tall field", () => {
+    const field = { x: 10, y: 100, width: 30, height: 700 };
+    const { scroll, show } = keyboardUpFrame({
+      focusRect: field,
+      caretRect: { x: 12, y: 150, width: 2, height: 20 },
+      focusTarget: "field-1",
+      room: 600,
+    });
+    raiseKeyboard();
+    expect(scroll.scrollTop).toBe(0);
+
+    show(field, { x: 12, y: 750, width: 2, height: 20 }, "field-1");
+
+    expect(scroll.scrollTop).toBeGreaterThan(0);
+  });
+
+  it("does not pan again when the caret line wobbles by less than a pixel as the page scrolls", () => {
+    const { scroll, show } = keyboardUpFrame({
+      focusRect: { x: 10, y: 600, width: 30, height: 50 },
+      caretRect: { x: 12, y: 610, width: 2, height: 20 },
+      focusTarget: "field-1",
+      room: 600,
+    });
+    raiseKeyboard();
+    const panned = scroll.scrollTop;
+    expect(panned).toBeGreaterThan(0);
+
+    // The page scrolls under the field, 26 px in all, a step at a time. The
+    // reader places the caret and the field from one moving top, so their
+    // distance wobbles in its last bits.
+    for (let step = 1; step <= 20; step += 1) {
+      const moved = 1.3 * step;
+      show(
+        { x: 10, y: 600 + moved, width: 30, height: 50 },
+        { x: 12, y: 610 + moved + (step % 2) * 1e-9, width: 2, height: 20 },
+        "field-1",
+      );
+    }
+
+    expect(scroll.scrollTop).toBe(panned);
+  });
+
+  it("carries a flick's glide from the band into the page", () => {
+    const { scroll, mounted } = keyboardUpFrame({
+      focusRect: null,
+      caretRect: null,
+      focusTarget: null,
+      room: BOX_ROOM_PX,
+    });
+    raiseKeyboard();
+    const reference = scrollableController();
+    vi.useFakeTimers({
+      toFake: [
+        "Date",
+        "performance",
+        "requestAnimationFrame",
+        "cancelAnimationFrame",
+        "setTimeout",
+        "clearTimeout",
+      ],
+    });
+
+    const flick = (overlay: HTMLElement, onGlideTick: () => void): void => {
+      const finger = {
+        pointerId: 3,
+        pointerType: "touch",
+        isPrimary: true,
+        clientX: 200,
+        detail: 0,
+      };
+      fireEvent.pointerDown(overlay, {
+        ...finger,
+        clientY: 400,
+        button: 0,
+        buttons: 1,
+      });
+      for (let step = 1; step <= 4; step += 1) {
+        vi.advanceTimersByTime(16);
+        fireEvent.pointerMove(overlay, {
+          ...finger,
+          clientY: 400 - 10 * step,
+          button: 0,
+          buttons: 1,
+        });
+      }
+      vi.advanceTimersByTime(8);
+      fireEvent.pointerUp(overlay, {
+        ...finger,
+        clientY: 360,
+        button: 0,
+        buttons: 0,
+      });
+      for (let tick = 0; tick < 300; tick += 1) {
+        vi.advanceTimersByTime(16);
+        onGlideTick();
+      }
+    };
+    let boxAtFirstGlideWheel: number | null = null;
+    flick(mounted.overlay, () => {
+      if (boxAtFirstGlideWheel === null && wheelDeltas(mounted).length > 0)
+        boxAtFirstGlideWheel = scroll.scrollTop;
+    });
+    flick(reference.overlay, () => undefined);
+
+    // The band took its room, and the page got what the glide had left: the
+    // two together are what the glide gives a page with no keyboard.
+    expect(boxAtFirstGlideWheel).toBe(BOX_ROOM_PX);
+    expect(scroll.scrollTop).toBe(BOX_ROOM_PX);
+    expect(sumOf(wheelDeltas(reference))).toBeGreaterThan(BOX_ROOM_PX);
+    // The two glides are not tick for tick the same, so they agree
+    // to within a pixel.
+    expect(
+      Math.abs(
+        scroll.scrollTop +
+          sumOf(wheelDeltas(mounted)) -
+          sumOf(wheelDeltas(reference)),
+      ),
+    ).toBeLessThan(1);
   });
 
   it("resets a manual preview scale when an agent returns the viewport to Fit", async () => {
@@ -3163,6 +3610,8 @@ describe("useBrowserViewport tile chrome never resizes the page", () => {
             controlsDisabled={!props.native && viewport.inputDisabled}
             viewport={viewport}
             surfaceRef={surface}
+            focusTarget={null}
+            keyboardPanRef={null}
             notice={
               props.notice ? (
                 <div data-testid="notice">Continuing streamed</div>
@@ -4015,6 +4464,8 @@ describe("useBrowserViewport tile chrome never resizes the page", () => {
             controlsDisabled={false}
             viewport={viewport}
             surfaceRef={null}
+            focusTarget={null}
+            keyboardPanRef={null}
           >
             <div />
           </BrowserViewportFrame>

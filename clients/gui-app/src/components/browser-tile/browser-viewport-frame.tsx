@@ -23,6 +23,7 @@ import type {
   BrowserViewportOrigin,
   BrowserViewportPresentation,
 } from "./use-browser-viewport";
+import type { KeyboardBandPan } from "@/lib/browser-view/sessions/screencast-controller";
 
 interface PageRect {
   readonly x: number;
@@ -44,9 +45,11 @@ export function BrowserViewportFrame({
   controlsDisabled,
   notice,
   children,
+  focusTarget,
   focusRect,
   caretRect,
   keyboardInputRef,
+  keyboardPanRef,
   pinnedKeyboardInput,
   onPinchStart,
   registrationId,
@@ -57,8 +60,12 @@ export function BrowserViewportFrame({
   readonly notice?: ReactNode;
   readonly children: ReactNode;
   readonly keyboardInputRef?: RefObject<HTMLElement | null>;
+  /** Set while a phone keyboard covers part of the frame; drags pan over it. */
+  readonly keyboardPanRef: RefObject<KeyboardBandPan | null> | null;
   readonly pinnedKeyboardInput?: ReactNode;
   readonly onPinchStart?: (pointerId: number) => boolean;
+  /** The focused field; another one taking focus pans it into view. */
+  readonly focusTarget: string | null;
   readonly focusRect?: PageRect | null;
   /** The focused field's caret line, in the same page coordinates. */
   readonly caretRect?: PageRect | null;
@@ -92,9 +99,11 @@ export function BrowserViewportFrame({
   }, [scrollRef, origin, width, height]);
   const { keyboardPanInset, panToInput } = useKeyboardPan({
     viewport,
+    focusTarget,
     focusRect,
     caretRect,
     keyboardInputRef,
+    keyboardPanRef,
     frameRef,
     lastTap,
     width,
@@ -342,9 +351,11 @@ function viewportFrameGeometry(viewport: BrowserViewportPresentation): {
 
 function useKeyboardPan({
   viewport,
+  focusTarget,
   focusRect,
   caretRect,
   keyboardInputRef,
+  keyboardPanRef,
   frameRef,
   lastTap,
   width,
@@ -352,6 +363,8 @@ function useKeyboardPan({
 }: {
   readonly viewport: BrowserViewportPresentation;
   readonly keyboardInputRef: RefObject<HTMLElement | null> | undefined;
+  readonly keyboardPanRef: RefObject<KeyboardBandPan | null> | null;
+  readonly focusTarget: string | null;
   readonly focusRect: PageRect | null | undefined;
   readonly caretRect: PageRect | null | undefined;
   readonly frameRef: RefObject<HTMLDivElement | null>;
@@ -412,18 +425,69 @@ function useKeyboardPan({
     scrollRef,
     viewport.nativeShape,
   ]);
-  useLayoutEffect(panToInput, [panToInput, width, height]);
+  // A pan follows the field, never its rect alone: the reader republishes
+  // the rect every frame the page scrolls, and following it would undo a
+  // person's drag. It runs when another field takes focus, when the caret
+  // moves within the field, and when the keyboard or the picture changes
+  // size; the field taking the keyboard runs it from `onFocus`.
+  const panOnChange = useEffectEvent(panToInput);
+  // The reader places both from the same moving top, so their difference
+  // wobbles in its last bits as the page scrolls; a whole pixel tells one
+  // line from the next.
+  const caretLine =
+    caretRect && focusRect ? Math.round(caretRect.y - focusRect.y) : null;
+  useLayoutEffect(() => {
+    panOnChange();
+  }, [
+    focusTarget,
+    caretLine,
+    focusRect?.height,
+    nativeKeyboardHeight,
+    browserKeyboardInset,
+    viewport.nativeShape,
+    width,
+    height,
+  ]);
   // iOS announces the keyboard before the pane glides up. Its final height
   // can be unchanged at didShow, while the picture itself never resizes.
-  const panOnResize = useEffectEvent(panToInput);
   useLayoutEffect(() => {
     const scroll = scrollRef.current;
     if (!viewport.nativeShape || !nativeKeyboardHeight || scroll === null)
       return;
-    const observer = new ResizeObserver(() => panOnResize());
+    const observer = new ResizeObserver(() => panOnChange());
     observer.observe(scroll);
     return () => observer.disconnect();
   }, [nativeKeyboardHeight, scrollRef, viewport.nativeShape]);
+  // The page keeps its size under the keyboard, so the box overflows by the
+  // band the keyboard covers. Focus pans the field into view; a drag pans
+  // the rest of that band, as a phone's browser pans over its page.
+  const keyboardUp =
+    viewport.nativeShape &&
+    (nativeKeyboardHeight > 0 || browserKeyboardInset > 0);
+  useLayoutEffect(() => {
+    if (keyboardPanRef === null || !keyboardUp) return;
+    // An engine keeps `scrollTop` in whole or device pixels, and a phone's
+    // moves are fractions of one: the band keeps its own exact position, and
+    // takes the box's again once something else has moved it.
+    let position: number | null = null;
+    keyboardPanRef.current = (deltaY) => {
+      const scroll = scrollRef.current;
+      if (scroll === null) return deltaY;
+      if (position === null || Math.abs(scroll.scrollTop - position) >= 1)
+        position = scroll.scrollTop;
+      const before = position;
+      const end = Math.max(0, scroll.scrollHeight - scroll.clientHeight);
+      const target = before + deltaY;
+      position = Math.min(end, Math.max(0, target));
+      scroll.scrollTop = position;
+      if (position === target) return 0;
+      if (position === before) return deltaY;
+      return target - position;
+    };
+    return () => {
+      keyboardPanRef.current = null;
+    };
+  }, [keyboardPanRef, keyboardUp, scrollRef]);
   return {
     keyboardPanInset: viewport.nativeShape ? browserKeyboardInset : 0,
     panToInput,
