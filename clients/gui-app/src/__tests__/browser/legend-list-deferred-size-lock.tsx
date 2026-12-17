@@ -127,6 +127,17 @@ declare global {
     /** Sets one row's height on its element, with no React commit. */
     __resizeRow?: (index: number, height: number) => void;
     __measureRowNow?: (index: number, height: number) => void;
+    __endMeasuredFrameInHeader?: () => Promise<{
+      waiting: ListView | null;
+      afterReport: ListView | null;
+      afterFrame: ListView | null;
+      cached: boolean;
+    }>;
+    __handoffAfterInnerShift?: () => {
+      waiting: ListView | null;
+      afterReport: ListView | null;
+      adjustment: number;
+    };
     __listAdjustLanding?: () => number | null;
     __firstVisibleIndex?: () => number | null;
     __scrollToOffset?: (offset: number) => void;
@@ -252,6 +263,7 @@ const searchParams = new URLSearchParams(window.location.search);
  *  `drawDistance` (400 and 500 by default). */
 const SCROLLER_HEIGHT = Number(searchParams.get("height") ?? "400");
 const DRAW_DISTANCE = Number(searchParams.get("draw") ?? "500");
+const HEADER = Number(searchParams.get("header") ?? "0");
 // A placeholder and its loaded content can have the same height while their
 // elements differ; their text reflows when the view width changes.
 const WRAP_HYDRATION = searchParams.has("wrapHydration");
@@ -759,6 +771,84 @@ export function Harness() {
         width: row.getBoundingClientRect().width,
       });
     };
+    window.__endMeasuredFrameInHeader = async () => {
+      const node = scrollerNode();
+      const state = node === null ? null : listState(node);
+      const measure = window.__measureRowNow;
+      if (node === null || state === null || measure === undefined) {
+        throw new Error("missing measurement fixture");
+      }
+      appendRow();
+      node.dispatchEvent(new Event("scroll"));
+      measure(0, 580);
+      const waiting = readListView();
+      runPlainLayoutPass(node);
+      node.scrollTop = 0;
+      node.dispatchEvent(new Event("scroll"));
+      const afterReport = readListView();
+      const visible = state.idsInView;
+      const hasRange = isRecord(state.scrollForNextCalculateItemsInView);
+      await new Promise<void>((resolve) =>
+        requestAnimationFrame(() => resolve()),
+      );
+      return {
+        waiting,
+        afterReport,
+        afterFrame: readListView(),
+        cached:
+          hasRange &&
+          !state.dataChangeNeedsScrollUpdate &&
+          visible === state.idsInView,
+      };
+    };
+    window.__handoffAfterInnerShift = () => {
+      const node = scrollerNode();
+      const state = node === null ? null : listState(node);
+      const measure = window.__measureRowNow;
+      const move = window.__applyOrdinarySizeDelta;
+      const gap = document.querySelector<HTMLElement>(
+        '[data-row="row-0"] [data-block="gap"]',
+      );
+      if (
+        node === null ||
+        state === null ||
+        measure === undefined ||
+        move === undefined ||
+        gap === null ||
+        !Array.isArray(state.positions)
+      ) {
+        throw new Error("missing second handoff fixture");
+      }
+      const position: unknown = state.positions[1];
+      if (typeof position !== "number")
+        throw new Error("missing successor row");
+      // Data preparation would clear a stale size record before the fresh
+      // handoff could see it. Take a lock and defer a different row's measure,
+      // then use the list's own write to return without releasing that lock.
+      state.mvcpAnchorLock = {
+        id: "row-1",
+        position,
+        expiresAt: Date.now() + 300,
+        quietPasses: 0,
+      };
+      measure(1, 140);
+      move(350 - node.scrollTop);
+      node.dispatchEvent(new Event("scroll"));
+      const waiting = readListView();
+      const anchor = state.edgeAnchor;
+      if (!isRecord(anchor) || anchor.key !== "row-0") {
+        throw new Error("missing reading edge for the second handoff");
+      }
+      gap.style.height = "100px";
+      const target = node.scrollTop + 20;
+      node.scrollTop = target;
+      node.dispatchEvent(new Event("scroll"));
+      return {
+        waiting,
+        afterReport: readListView(),
+        adjustment: node.scrollTop - target,
+      };
+    };
     window.__applyOrdinarySizeDelta = (delta) => {
       const node = scrollerNode();
       const state = node === null ? null : listState(node);
@@ -858,6 +948,9 @@ export function Harness() {
       getItemType={(item) => item.kind}
       estimatedItemSize={100}
       drawDistance={DRAW_DISTANCE}
+      ListHeaderComponent={
+        HEADER > 0 ? <div style={{ height: HEADER }} /> : null
+      }
       maintainVisibleContentPosition={
         structural ? MVCP_WITH_DATA : MVCP_SIZE_ONLY
       }

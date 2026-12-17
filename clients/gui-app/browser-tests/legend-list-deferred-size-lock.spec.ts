@@ -92,6 +92,17 @@ declare global {
     __lastListLabel?: () => string | null;
     __resizeRow?: (index: number, height: number) => void;
     __measureRowNow?: (index: number, height: number) => void;
+    __endMeasuredFrameInHeader?: () => Promise<{
+      waiting: ListView | null;
+      afterReport: ListView | null;
+      afterFrame: ListView | null;
+      cached: boolean;
+    }>;
+    __handoffAfterInnerShift?: () => {
+      waiting: ListView | null;
+      afterReport: ListView | null;
+      adjustment: number;
+    };
     __listAdjustLanding?: () => number | null;
     __firstVisibleIndex?: () => number | null;
     __scrollToOffset?: (offset: number) => void;
@@ -1801,29 +1812,50 @@ test.describe("reports the lock's release reads", () => {
     expect(Math.abs(p1 - (p1Offset - 400))).toBeLessThanOrEqual(1);
   });
 
-  test("a later measure of the row after a list layout pass leaves the reader's element where it was", async ({
+  test("a fresh handoff ignores a measurement retired before a cached header return", async ({
     page,
   }) => {
-    await open(page);
-    await tallRowAtP1(page);
-    await gapGrowsUnderReader(page, -150, "layout-pass-first");
-    const before = await blockTop(page, "row-30", "p1");
-    if (before === null) throw new Error("no P1");
-    const from = await sizeLogLength(page);
+    await page.goto(
+      `${fixture("legend-list-deferred-size-lock")}?header=100&draw=1000`,
+    );
+    await expect(page.locator('[data-row="row-0"]')).toBeAttached();
+    const sizesFrom = await sizeLogLength(page);
     await page.evaluate(() => {
-      const row = document.querySelector<HTMLElement>('[data-row="row-30"]');
-      const p2 = row?.querySelector<HTMLElement>('[data-block="p2"]');
-      if (row === null || p2 === null || p2 === undefined) {
-        throw new Error("no P2");
+      const row = document.querySelector<HTMLElement>('[data-row="row-0"]');
+      if (row === null) throw new Error("no reading row");
+      for (const [name, height] of [
+        ["p2", 120],
+        ["gap", 60],
+        ["p1", 300],
+      ] as const) {
+        const block = document.createElement("div");
+        block.dataset.block = name;
+        block.style.height = `${String(height)}px`;
+        row.append(block);
       }
-      p2.style.height = "160px";
-      row.style.height = "620px";
+      row.style.height = "480px";
     });
-    await waitForRowSize(page, "row-30", 620, from);
-    await viewSettled(page);
-    const after = await blockTop(page, "row-30", "p1");
-    if (after === null) throw new Error("no P1");
-    expect(Math.abs(after - before)).toBeLessThanOrEqual(1);
+    await waitForRowSize(page, "row-0", 480, sizesFrom);
+    await writeScrollTop(page, 350);
+    await expectRowTopAt(page, "row-0", -250);
+
+    const first = await page.evaluate(() =>
+      window.__endMeasuredFrameInHeader?.(),
+    );
+    expect(first?.waiting).toEqual({
+      lock: { id: "row-1" },
+      framePending: true,
+    });
+    expect(first?.afterReport).toEqual({ lock: null, framePending: true });
+    expect(first?.afterFrame).toEqual({ lock: null, framePending: false });
+    expect(first?.cached).toBe(true);
+
+    const next = await page.evaluate(() => window.__handoffAfterInnerShift?.());
+    expect(next).toEqual({
+      waiting: { lock: { id: "row-1" }, framePending: true },
+      afterReport: { lock: null, framePending: false },
+      adjustment: 0,
+    });
   });
 
   test("a reader who scrolls further than the view from where the list's own write landed resets the lock and the deferred frame", async ({
