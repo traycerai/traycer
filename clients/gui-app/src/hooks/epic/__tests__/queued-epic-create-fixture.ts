@@ -84,11 +84,13 @@ export class CreateMutationSocket implements WebSocketLike {
 
 export interface QueuedEpicRequest {
   readonly method: string;
+  readonly params: unknown;
   readonly completion: Promise<unknown>;
 }
 
 export interface QueuedEpicRequester {
   readonly requester: HostClient<typeof hostRpcRegistry>;
+  readonly messenger: IHostMessenger<HostRpcRegistry>;
   readonly switchUser: (userId: string) => void;
   readonly nextSocket: () => Promise<CreateMutationSocket>;
   readonly sockets: () => readonly CreateMutationSocket[];
@@ -144,9 +146,10 @@ export function createQueuedEpicRequesterForIdentity(input: {
   }> = [];
   const observeRequest = (
     method: string,
+    params: unknown,
     completion: Promise<unknown>,
   ): void => {
-    const request = { method, completion };
+    const request = { method, params, completion };
     requestCompletions.push(request);
     for (const listener of requestListeners) listener(request);
     for (let index = requestWaiters.length - 1; index >= 0; index -= 1) {
@@ -164,7 +167,7 @@ export function createQueuedEpicRequesterForIdentity(input: {
       options: HostRequestOptions,
     ): Promise<ResponseOfMethod<HostRpcRegistry, Method>> => {
       const completion = messenger.request(method, params, options);
-      observeRequest(method, completion);
+      observeRequest(method, params, completion);
       return completion;
     },
     requestWithResponseTimeout: <Method extends keyof HostRpcRegistry & string>(
@@ -179,7 +182,7 @@ export function createQueuedEpicRequesterForIdentity(input: {
         responseTimeoutMs,
         options,
       );
-      observeRequest(method, completion);
+      observeRequest(method, params, completion);
       return completion;
     },
   };
@@ -212,6 +215,7 @@ export function createQueuedEpicRequesterForIdentity(input: {
   switchUser(input.userId);
   return {
     requester: spine.createRequester(entry),
+    messenger: observedMessenger,
     switchUser,
     sockets: () => allSockets,
     requestCompletions: () => requestCompletions,

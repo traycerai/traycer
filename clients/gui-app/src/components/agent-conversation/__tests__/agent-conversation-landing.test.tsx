@@ -429,6 +429,7 @@ describe("agent conversation landing and tile context", () => {
           publicId: null,
           pendingMove: false,
           listedHarnessId: null,
+          runSettingsSummary: null,
           deltaSeq: null,
         },
         foreign: {
@@ -439,6 +440,7 @@ describe("agent conversation landing and tile context", () => {
           publicId: null,
           pendingMove: false,
           listedHarnessId: null,
+          runSettingsSummary: null,
           deltaSeq: null,
         },
         foreignBot: {
@@ -449,6 +451,7 @@ describe("agent conversation landing and tile context", () => {
           publicId: null,
           pendingMove: false,
           listedHarnessId: null,
+          runSettingsSummary: null,
           deltaSeq: null,
         },
       },

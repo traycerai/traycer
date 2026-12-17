@@ -1,17 +1,36 @@
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { QueryObserver, type QueryClient } from "@tanstack/react-query";
 import { HostClient } from "@traycer-clients/shared/host-client/host-client";
+import { HostBindingAuthorityRegistry } from "@traycer-clients/shared/host-client/host-binding-authority-registry";
 import { HostRpcError } from "@traycer-clients/shared/host-transport/host-messenger";
 import { MockHostMessenger } from "@traycer-clients/shared/host-client/mock/mock-host-messenger";
+import {
+  recordNegotiatedHostManifest,
+  resetNegotiatedManifests,
+} from "@traycer-clients/shared/host-transport/negotiated-manifest-registry";
+import { agentGuiListHarnessesV91 } from "@traycer/protocol/host/agent/gui/contracts";
 import { createRequestContextFixture } from "@traycer-clients/shared/test-fixtures/request-context";
-import { AUTHENTICATED_USER_FIXTURE_ID } from "@traycer-clients/shared/test-fixtures/authenticated-user";
+import {
+  AUTHENTICATED_USER_FIXTURE_ID,
+  createAuthenticatedUserFixture,
+} from "@traycer-clients/shared/test-fixtures/authenticated-user";
 import type { IHostDirectoryService } from "@traycer-clients/shared/host-client/host-runtime";
 import type { HostDirectoryEntry } from "@traycer-clients/shared/host-client/host-directory";
+import { remoteEntry } from "@traycer-clients/shared/host-client/__tests__/routing-entry-fixtures";
+import {
+  pqKeyWire,
+  staticKeyHex,
+} from "@traycer-clients/shared/test-fixtures/pq-public-keys";
 import {
   hostRpcRegistry,
   type GuiHarnessOption,
   type HostRpcRegistry,
 } from "@traycer/protocol/host/index";
-import { guiHarnessOptionSchema } from "@traycer/protocol/host/agent/gui/unary-schemas";
+import {
+  guiHarnessOptionSchema,
+  listGuiAgentModelsResponseSchema,
+  type ListGuiAgentModelsResponse,
+} from "@traycer/protocol/host/agent/gui/unary-schemas";
 import type { ChatRunSettings } from "@traycer/protocol/host/agent/gui/subscribe";
 import type {
   ProviderCliState,
@@ -29,6 +48,18 @@ import {
   createCloneSettingsReader,
 } from "@/lib/commands/actions/clone-settings-read";
 import { createAppQueryClient } from "@/lib/query-client";
+import { hostQueryKeys } from "@/lib/query-keys";
+import { hostQueryOptions } from "@/hooks/host/use-host-queries";
+import { readHostReadiness } from "@/hooks/host/use-reactive-host-readiness";
+import { readVerifiedModelCatalog } from "@/lib/query/model-catalog-evidence";
+import { modelCatalogGeneration } from "@/lib/query/model-catalog-invalidation";
+import {
+  bindAccountPreferences,
+  boundAccountPreferences,
+} from "@/lib/persist/preference-storage";
+import { useAuthStore } from "@/stores/auth/auth-store";
+import { currentViewerGeneration } from "@/stores/auth/viewer-generation";
+import { useComposerRunSettingsStore } from "@/stores/composer/composer-run-settings-store";
 import type { CloneRetryTuple } from "@/lib/commands/actions/resolve-cloned-chat-settings";
 import { resolveCloneSourceOwnerUserId } from "@/hooks/chats/use-clone-source-owner";
 import { MINIMUM_HOST_VERSION } from "@traycer-clients/shared/host-client/minimum-host-version";
@@ -148,6 +179,13 @@ function buildClient(
   answers: {
     readonly profiles: ReadonlyArray<ProviderProfile> | null;
     readonly harnesses: ReadonlyArray<GuiHarnessOption> | null;
+    readonly readProfiles?: () => Promise<ProviderProfile[]>;
+    readonly readModels?: () =>
+      | ListGuiAgentModelsResponse
+      | Promise<ListGuiAgentModelsResponse>;
+    readonly viewerUserId?: string;
+    readonly targetEntry?: () => HostDirectoryEntry;
+    readonly authorityRegistry?: HostBindingAuthorityRegistry;
   },
 ): HostClient<HostRpcRegistry> {
   const entry = {
@@ -161,25 +199,36 @@ function buildClient(
   const { profiles, harnesses } = answers;
   const spine = new HostClient<HostRpcRegistry>({
     registry: hostRpcRegistry,
+    authorityRegistry: answers.authorityRegistry,
     invalidator: { invalidateHostScope: () => {} },
     // The clone's throwaway clients are pinned requesters of this one, and a
     // request on one is refused unless the directory still lists its host.
-    findHostById: (id) =>
-      [entry, SOURCE_ENTRY, TARGET_ENTRY].find(
-        (known) => known.hostId === id,
-      ) ?? null,
+    findHostById: (id) => {
+      if (id === TARGET_ENTRY.hostId)
+        return answers.targetEntry?.() ?? TARGET_ENTRY;
+      return (
+        [entry, SOURCE_ENTRY, TARGET_ENTRY].find(
+          (known) => known.hostId === id,
+        ) ?? null
+      );
+    },
     messenger: new MockHostMessenger<HostRpcRegistry>({
       registry: hostRpcRegistry,
       requestId: () => `req-${hostId}`,
       handlers: {
-        ...(profiles === null
+        ...(profiles === null && answers.readProfiles === undefined
           ? {}
           : {
-              "providers.list": () => ({
-                providers: [claudeState([...profiles])],
+              "providers.list": async () => ({
+                providers: [
+                  claudeState(
+                    await (answers.readProfiles?.() ?? [...(profiles ?? [])]),
+                  ),
+                ],
                 native: null,
               }),
             }),
+        "agent.gui.listModels": answers.readModels,
         ...(harnesses === null
           ? {}
           : {
@@ -188,8 +237,16 @@ function buildClient(
       },
     }),
   });
+  const user = createAuthenticatedUserFixture(undefined);
   spine.setRequestContext(
-    createRequestContextFixture({ origin: "renderer", bearerToken: "tok-1" }),
+    createRequestContextFixture({
+      origin: "renderer",
+      bearerToken: "tok-1",
+      user: {
+        ...user,
+        user: { ...user.user, id: answers.viewerUserId ?? user.user.id },
+      },
+    }),
   );
   return spine.createRequester(entry);
 }
@@ -385,7 +442,687 @@ function scriptedCreateChat(
 
 afterEach(() => {
   vi.useRealTimers();
+  resetNegotiatedManifests();
   useComposerHarnessMemoryStore.getState().resetForTests();
+});
+
+describe("cloneChatOnHostSwitch: listed harness fallback", () => {
+  const viewerUserId = AUTHENTICATED_USER_FIXTURE_ID;
+  const authBefore = useAuthStore.getState();
+  const preferencesBefore = boundAccountPreferences();
+  const targetHostId = TARGET_ENTRY.hostId;
+  let authorityRegistry: HostBindingAuthorityRegistry;
+  const terminal = profile("ambient", "ambient", "Terminal", "acct-9");
+  const managed = profile("target-other", "managed", "Other", "acct-2");
+  const rememberedManaged = {
+    ...BASE_SETTINGS,
+    model: "remembered-model",
+    profileId: "target-other",
+    profileBinding: {
+      kind: "key" as const,
+      key: {
+        providerId: "claude-code" as const,
+        accountId: "acct-2",
+        organizationId: null,
+      },
+    },
+  };
+
+  function showViewer(userId: string): void {
+    useAuthStore.setState({ contextMetadata: { userId, username: userId } });
+    bindAccountPreferences({ accountId: userId, legacyEmail: null });
+  }
+
+  beforeEach(() => {
+    authorityRegistry = new HostBindingAuthorityRegistry();
+    showViewer(viewerUserId);
+  });
+
+  afterEach(() => {
+    authorityRegistry.dispose();
+    useComposerRunSettingsStore.getState().resetForTests();
+    bindAccountPreferences(preferencesBefore);
+    useAuthStore.setState(authBefore);
+  });
+
+  function modelAnswer(models: readonly string[]): ListGuiAgentModelsResponse {
+    return listGuiAgentModelsResponseSchema.parse({
+      harnessId: "claude",
+      models: models.map((slug) => ({
+        harnessId: "claude",
+        slug,
+        label: slug,
+        description: null,
+        contextWindow: null,
+        maxOutputTokens: null,
+        defaultReasoningEffort: null,
+        supportedReasoningEfforts: [],
+        defaultServiceTier: null,
+        supportedServiceTiers: [],
+        deprecationNotice: null,
+        metadata: {},
+      })),
+    });
+  }
+
+  const targetModelParams = {
+    harnessId: "claude" as const,
+    workingDirectory: null,
+    profileId: "target-other",
+  };
+
+  function catalogQuery(input: {
+    readonly queryClient: QueryClient;
+    readonly client: HostClient<HostRpcRegistry>;
+    readonly profileId: string | null;
+    readonly workingDirectory: string | null;
+  }) {
+    const { queryClient, client, profileId, workingDirectory } = input;
+    const request = {
+      method: "agent.gui.listModels" as const,
+      params: {
+        harnessId: "claude" as const,
+        workingDirectory,
+        ...(profileId === null ? {} : { profileId }),
+      },
+    };
+    return hostQueryOptions(
+      {
+        client,
+        requests: [request],
+        cacheKeyIdentity: undefined,
+        options: { networkMode: "always", retry: false, staleTime: 0 },
+        mapResponse: ({ response }) => response,
+      },
+      request,
+      { readiness: readHostReadiness(client), servedByCloud: false },
+      queryClient,
+    );
+  }
+
+  function fetchTargetModels(
+    queryClient: QueryClient,
+    models: readonly string[],
+    profileId: string | null,
+  ) {
+    const client = buildClient(targetHostId, {
+      ...TARGET_ANSWERS,
+      authorityRegistry,
+      readModels: () => modelAnswer(models),
+    });
+    return queryClient.fetchQuery(
+      catalogQuery({ queryClient, client, workingDirectory: null, profileId }),
+    );
+  }
+
+  function rememberRun(settings: ChatRunSettings): void {
+    useComposerRunSettingsStore
+      .getState()
+      .setGlobalRunSettings(targetHostId, settings, 1);
+  }
+
+  function startListedClone(input: {
+    readonly queryClient: QueryClient;
+    readonly globalClient?: HostClient<HostRpcRegistry>;
+    readonly retryError?: HostRpcError;
+  }) {
+    const scripted = scriptedCreateChat(
+      checkpointUnavailableError(),
+      input.retryError ?? null,
+    );
+    const onDefaults = vi.fn();
+    cloneChatOnHostSwitch(
+      baseCloneArgs({
+        createChat: scripted.createChat,
+        globalClient:
+          input.globalClient ??
+          buildClient("global", { ...TARGET_ANSWERS, authorityRegistry }),
+        listedFallback: {
+          harnessSummary: "claude",
+          queryClient: input.queryClient,
+          viewer: {
+            userId: viewerUserId,
+            generation: currentViewerGeneration(),
+          },
+          onDefaults,
+        },
+      }),
+    );
+    return { ...scripted, onDefaults };
+  }
+
+  it("uses an account-qualified last-run model without a model list", async () => {
+    const settings = {
+      ...rememberedManaged,
+      reasoningEffort: "high",
+      serviceTier: "fast",
+    };
+    rememberRun(settings);
+    const { requests, settled, onDefaults } = startListedClone({
+      queryClient: createAppQueryClient(),
+    });
+    await settled;
+    expect(requests.map((request) => request.settings)).toEqual([
+      null,
+      {
+        ...settings,
+        permissionMode: "supervised",
+        reasoningEffort: null,
+        serviceTier: null,
+      },
+    ]);
+    expect(onDefaults).not.toHaveBeenCalled();
+  });
+
+  it("uses the first verified model for the selected account and the modern permission floor", async () => {
+    const queryClient = createAppQueryClient();
+    await fetchTargetModels(
+      queryClient,
+      ["cached-first", "cached-second"],
+      "target-other",
+    );
+    recordNegotiatedHostManifest(targetHostId, {
+      "agent.gui.listHarnesses": agentGuiListHarnessesV91.schemaVersion,
+    });
+    const { requests, settled, onDefaults } = startListedClone({ queryClient });
+    await settled;
+    expect(requests.map((request) => request.settings)).toEqual([
+      null,
+      { ...rememberedManaged, model: "cached-first", permissionMode: "auto" },
+    ]);
+    expect(onDefaults).not.toHaveBeenCalled();
+  });
+
+  it("ignores verified catalogs from another host, account, or directory", async () => {
+    const queryClient = createAppQueryClient();
+    const answers = {
+      ...TARGET_ANSWERS,
+      authorityRegistry,
+      readModels: () => modelAnswer(["foreign-model"]),
+    };
+    const target = buildClient(targetHostId, answers);
+    const source = buildClient(SOURCE_ENTRY.hostId, answers);
+    await queryClient.fetchQuery(
+      catalogQuery({ queryClient, client: source, ...targetModelParams }),
+    );
+    await queryClient.fetchQuery(
+      catalogQuery({
+        queryClient,
+        client: target,
+        ...targetModelParams,
+        profileId: "another-account",
+      }),
+    );
+    await queryClient.fetchQuery(
+      catalogQuery({
+        queryClient,
+        client: target,
+        ...targetModelParams,
+        workingDirectory: "/another",
+      }),
+    );
+    const { requests, settled, onDefaults } = startListedClone({ queryClient });
+    await settled;
+    expect(requests.map((request) => request.settings)).toEqual([null, null]);
+    expect(onDefaults).toHaveBeenCalledTimes(1);
+  });
+
+  it.each([
+    [
+      "another managed account",
+      [profile("new-account", "managed", "New", "acct-new")],
+    ],
+    ["Terminal", [terminal, managed]],
+  ])(
+    "does not send a remembered model from the previous account on %s",
+    async (_reason, profiles) => {
+      rememberRun(rememberedManaged);
+      useComposerHarnessMemoryStore
+        .getState()
+        .recordModelSelection(targetHostId, rememberedManaged);
+      const { requests, settled, onDefaults } = startListedClone({
+        queryClient: createAppQueryClient(),
+        globalClient: buildClient("global", { ...TARGET_ANSWERS, profiles }),
+      });
+      await settled;
+      expect(requests.map((request) => request.settings)).toEqual([null, null]);
+      expect(onDefaults).toHaveBeenCalledTimes(1);
+    },
+  );
+
+  it("uses defaults when a warm Terminal catalog belongs to a prior login", async () => {
+    const queryClient = createAppQueryClient();
+    const models = modelAnswer(["terminal-a-model"]);
+    const readModels = vi.fn(() => models);
+    let activeTerminal = profile("ambient", "ambient", "Terminal", "login-a");
+    const client = buildClient(targetHostId, {
+      ...TARGET_ANSWERS,
+      readProfiles: () => Promise.resolve([activeTerminal, managed]),
+      readModels,
+    });
+    const catalog = catalogQuery({
+      queryClient,
+      client,
+      workingDirectory: null,
+      profileId: null,
+    });
+    await queryClient.fetchQuery(catalog);
+    activeTerminal = profile("ambient", "ambient", "Terminal", "login-b");
+    expect(queryClient.getQueryState(catalog.queryKey)).toMatchObject({
+      data: models,
+      isInvalidated: false,
+    });
+
+    const clone = startListedClone({ queryClient, globalClient: client });
+    await clone.settled;
+
+    expect(clone.requests.map((request) => request.settings)).toEqual([
+      null,
+      null,
+    ]);
+    expect(clone.onDefaults).toHaveBeenCalledTimes(1);
+    expect(readModels).toHaveBeenCalledTimes(1);
+  });
+
+  it("does not try a remembered account after the destination account read times out", async () => {
+    vi.useFakeTimers();
+    rememberRun(rememberedManaged);
+    useComposerHarnessMemoryStore
+      .getState()
+      .record(targetHostId, rememberedManaged);
+    const asked = Promise.withResolvers<void>();
+    const held = Promise.withResolvers<ProviderProfile[]>();
+    const { requests, settled, onDefaults } = startListedClone({
+      queryClient: createAppQueryClient(),
+      globalClient: buildClient("global", {
+        ...TARGET_ANSWERS,
+        readProfiles: () => {
+          asked.resolve();
+          return held.promise;
+        },
+      }),
+    });
+    await asked.promise;
+    await vi.advanceTimersByTimeAsync(CLONE_SETTINGS_READ_BUDGET_MS - 1);
+    expect(requests).toHaveLength(1);
+    await vi.advanceTimersByTimeAsync(1);
+    await settled;
+    expect(requests.map((request) => request.settings)).toEqual([null, null]);
+    expect(onDefaults).toHaveBeenCalledTimes(1);
+    held.resolve([]);
+  });
+
+  it("uses defaults when no listed destination account is eligible", async () => {
+    rememberRun(TERMINAL_SETTINGS);
+    const { requests, settled, onDefaults } = startListedClone({
+      queryClient: createAppQueryClient(),
+      globalClient: buildClient("global", {
+        ...TARGET_ANSWERS,
+        profiles: [
+          { ...terminal, enabled: false },
+          { ...managed, enabled: false },
+        ],
+      }),
+    });
+    await settled;
+    expect(requests.map((request) => request.settings)).toEqual([null, null]);
+    expect(onDefaults).toHaveBeenCalledTimes(1);
+  });
+
+  it("uses defaults when an otherwise usable harness offers only Full access", async () => {
+    rememberRun(rememberedManaged);
+    const { requests, settled, onDefaults } = startListedClone({
+      queryClient: createAppQueryClient(),
+      globalClient: buildClient("global", {
+        ...TARGET_ANSWERS,
+        harnesses: [
+          harnessOption({ supportedPermissionModes: ["full_access"] }),
+        ],
+      }),
+    });
+    await settled;
+    expect(requests.map((request) => request.settings)).toEqual([null, null]);
+    expect(onDefaults).toHaveBeenCalledTimes(1);
+  });
+
+  it.each(["unproven", "invalidated", "previous viewer generation"])(
+    "ignores an exact %s model cache entry",
+    async (kind) => {
+      const queryClient = createAppQueryClient();
+      const key = hostQueryKeys.method<HostRpcRegistry, "agent.gui.listModels">(
+        targetHostId,
+        "agent.gui.listModels",
+        targetModelParams,
+      );
+      if (kind === "unproven") {
+        queryClient.setQueryData(key, modelAnswer(["unproven"]));
+      } else {
+        await fetchTargetModels(queryClient, ["held"], "target-other");
+        if (kind === "invalidated") {
+          await queryClient.invalidateQueries({
+            queryKey: key,
+            exact: true,
+            refetchType: "none",
+          });
+        } else {
+          showViewer("different-viewer");
+          showViewer(viewerUserId);
+        }
+      }
+      expect(queryClient.getQueryData(key)).toBeDefined();
+      const { requests, settled, onDefaults } = startListedClone({
+        queryClient,
+      });
+      await settled;
+      expect(requests.map((request) => request.settings)).toEqual([null, null]);
+      expect(onDefaults).toHaveBeenCalledTimes(1);
+    },
+  );
+
+  it("does not relabel old in-flight or equal model data for a new viewer", async () => {
+    const queryClient = createAppQueryClient();
+    const held = Promise.withResolvers<ListGuiAgentModelsResponse>();
+    const asked = Promise.withResolvers<void>();
+    const sameModels = modelAnswer(["same-model"]);
+    const oldClient = buildClient(targetHostId, {
+      ...TARGET_ANSWERS,
+      readModels: () => {
+        asked.resolve();
+        return held.promise;
+      },
+    });
+    const old = catalogQuery({
+      queryClient,
+      client: oldClient,
+      ...targetModelParams,
+    });
+    const pending = queryClient.fetchQuery(old);
+    await asked.promise;
+    const newUserId = "different-viewer";
+    showViewer(newUserId);
+    const viewer = { userId: newUserId, generation: currentViewerGeneration() };
+    held.resolve(sameModels);
+    await pending;
+    const oldData = queryClient.getQueryData(old.queryKey);
+    const readEvidence = (client: HostClient<HostRpcRegistry>) =>
+      readVerifiedModelCatalog({
+        queryClient,
+        queryKey: old.queryKey,
+        hostId: targetHostId,
+        client,
+        viewer,
+      });
+    expect(oldData).toEqual(sameModels);
+    expect(readEvidence(oldClient)).toBeUndefined();
+
+    const newClient = buildClient(targetHostId, {
+      ...TARGET_ANSWERS,
+      readModels: () => sameModels,
+      viewerUserId: newUserId,
+    });
+    await queryClient.fetchQuery(
+      catalogQuery({ queryClient, client: newClient, ...targetModelParams }),
+    );
+    expect(readEvidence(newClient)).toEqual(sameModels);
+    expect(readEvidence(newClient)).not.toBe(oldData);
+  });
+
+  it("does not report defaults when the retry fails", async () => {
+    const { requests, settled, onDefaults } = startListedClone({
+      queryClient: createAppQueryClient(),
+      retryError: unrelatedError("retry-failed"),
+    });
+    await settled;
+    expect(requests.map((request) => request.settings)).toEqual([null, null]);
+    expect(onDefaults).not.toHaveBeenCalled();
+  });
+
+  it.each(["cold", "invalidated"])(
+    "uses defaults after a Terminal login changes with a %s model catalog",
+    async (catalogState) => {
+      const queryClient = createAppQueryClient();
+      rememberRun({ ...TERMINAL_SETTINGS, model: "previous-terminal-model" });
+      if (catalogState === "invalidated") {
+        await fetchTargetModels(queryClient, ["previous-terminal-model"], null);
+        await queryClient.invalidateQueries({
+          queryKey: hostQueryKeys.methodScope(
+            targetHostId,
+            "agent.gui.listModels",
+          ),
+        });
+      }
+      const { requests, settled, onDefaults } = startListedClone({
+        queryClient,
+        globalClient: buildClient("global", {
+          ...TARGET_ANSWERS,
+          profiles: [terminal],
+          authorityRegistry,
+        }),
+      });
+      await settled;
+      expect(requests.map((request) => request.settings)).toEqual([null, null]);
+      expect(onDefaults).toHaveBeenCalledTimes(1);
+    },
+  );
+
+  it("rejects a model catalog after the destination peer rotates under the same host id", async () => {
+    const queryClient = createAppQueryClient();
+    let entry = TARGET_ENTRY;
+    const client = buildClient(targetHostId, {
+      ...TARGET_ANSWERS,
+      targetEntry: () => entry,
+      readModels: () => modelAnswer(["old-peer-model"]),
+    });
+    const catalog = catalogQuery({ queryClient, client, ...targetModelParams });
+    await queryClient.fetchQuery(catalog);
+    entry = { ...entry, websocketUrl: "ws://127.0.0.1:0/replacement" };
+    expect(queryClient.getQueryData(catalog.queryKey)).toBeDefined();
+    const { requests, settled, onDefaults } = startListedClone({
+      queryClient,
+      globalClient: client,
+    });
+    await settled;
+    expect(requests.map((request) => request.settings)).toEqual([null, null]);
+    expect(onDefaults).toHaveBeenCalledTimes(1);
+  });
+
+  it.each([
+    ["X25519", { publicKey: staticKeyHex("replacement-static-key") }],
+    ["post-quantum", { pqPublicKey: pqKeyWire("replacement-pq-key") }],
+  ] as const)(
+    "rejects warm and late catalogs when only the %s key rotates",
+    async (_key, replacement) => {
+      const queryClient = createAppQueryClient();
+      const requested = Promise.withResolvers<void>();
+      const held = Promise.withResolvers<ListGuiAgentModelsResponse>();
+      const warmModels = modelAnswer(["warm-old-peer-model"]);
+      const lateModels = modelAnswer(["late-old-peer-model"]);
+      const currentModels = modelAnswer(["new-peer-model"]);
+      const readModels = vi.fn<
+        () => ListGuiAgentModelsResponse | Promise<ListGuiAgentModelsResponse>
+      >(() => currentModels);
+      readModels
+        .mockImplementationOnce(() => warmModels)
+        .mockImplementationOnce(() => {
+          requested.resolve();
+          return held.promise;
+        });
+      let entry = {
+        ...remoteEntry(targetHostId, null),
+        version: MINIMUM_HOST_VERSION,
+      };
+      const client = buildClient(targetHostId, {
+        ...TARGET_ANSWERS,
+        targetEntry: () => entry,
+        readModels,
+      });
+      const catalog = catalogQuery({
+        queryClient,
+        client,
+        ...targetModelParams,
+      });
+      await queryClient.fetchQuery(catalog);
+      const initial = startListedClone({ queryClient, globalClient: client });
+      await initial.settled;
+      expect(initial.requests[1].settings?.model).toBe("warm-old-peer-model");
+
+      const pending = queryClient.fetchQuery(catalog);
+      await requested.promise;
+      entry = { ...entry, ...replacement };
+      const warmClone = startListedClone({ queryClient, globalClient: client });
+      await warmClone.settled;
+      held.resolve(lateModels);
+      await pending;
+      expect(queryClient.getQueryData(catalog.queryKey)).toEqual(lateModels);
+      const lateClone = startListedClone({ queryClient, globalClient: client });
+      await lateClone.settled;
+
+      expect([
+        warmClone.requests[1].settings,
+        lateClone.requests[1].settings,
+      ]).toEqual([null, null]);
+      expect(warmClone.onDefaults).toHaveBeenCalledTimes(1);
+      expect(lateClone.onDefaults).toHaveBeenCalledTimes(1);
+      await queryClient.fetchQuery(catalog);
+      const current = startListedClone({ queryClient, globalClient: client });
+      await current.settled;
+      expect(current.requests[1].settings?.model).toBe("new-peer-model");
+    },
+  );
+
+  it("keeps catalog proof during a refetch that the invalidation filters did not select", async () => {
+    const queryClient = createAppQueryClient();
+    const refetchStarted = Promise.withResolvers<void>();
+    const refetch = Promise.withResolvers<ListGuiAgentModelsResponse>();
+    const initial = modelAnswer(["verified-model"]);
+    const readModels = vi.fn<
+      () => ListGuiAgentModelsResponse | Promise<ListGuiAgentModelsResponse>
+    >(() => initial);
+    readModels
+      .mockImplementationOnce(() => initial)
+      .mockImplementationOnce(() => {
+        refetchStarted.resolve();
+        return refetch.promise;
+      });
+    const client = buildClient(targetHostId, { ...TARGET_ANSWERS, readModels });
+    const catalog = catalogQuery({ queryClient, client, ...targetModelParams });
+    await queryClient.fetchQuery(catalog);
+    const query = queryClient
+      .getQueryCache()
+      .find({ queryKey: catalog.queryKey, exact: true });
+    if (query === undefined) throw new Error("expected the active catalog");
+    const generation = modelCatalogGeneration(query);
+    const unsubscribe = new QueryObserver(queryClient, {
+      ...catalog,
+      staleTime: Infinity,
+    }).subscribe(() => undefined);
+    try {
+      const pending = queryClient.invalidateQueries({
+        queryKey: catalog.queryKey,
+        exact: true,
+        type: "inactive",
+        refetchType: "active",
+      });
+      await refetchStarted.promise;
+      const whileFetching = startListedClone({
+        queryClient,
+        globalClient: client,
+      });
+      await whileFetching.settled;
+
+      refetch.reject(unrelatedError("catalog-refetch"));
+      await pending;
+      expect(queryClient.getQueryState(catalog.queryKey)).toMatchObject({
+        status: "error",
+        // TanStack itself marks an errored query invalidated.
+        isInvalidated: true,
+        data: initial,
+      });
+      expect(modelCatalogGeneration(query)).toBe(generation);
+      const afterFailure = startListedClone({
+        queryClient,
+        globalClient: client,
+      });
+      await afterFailure.settled;
+
+      expect(whileFetching.requests[1].settings?.model).toBe("verified-model");
+      expect(afterFailure.requests[1].settings).toBeNull();
+    } finally {
+      unsubscribe();
+    }
+  });
+
+  it.each(["initial", "repeated"])(
+    "rejects a cold answer after an %s provider selection invalidation",
+    async (invalidation) => {
+      const queryClient = createAppQueryClient();
+      const asked = Promise.withResolvers<void>();
+      const held = Promise.withResolvers<ListGuiAgentModelsResponse>();
+      const client = buildClient(targetHostId, {
+        ...TARGET_ANSWERS,
+        readModels: () => {
+          asked.resolve();
+          return held.promise;
+        },
+      });
+      const catalog = catalogQuery({
+        queryClient,
+        client,
+        ...targetModelParams,
+      });
+      const unsubscribe = new QueryObserver(queryClient, {
+        ...catalog,
+        enabled: false,
+      }).subscribe(() => undefined);
+      try {
+        const invalidate = () =>
+          queryClient.invalidateQueries({
+            queryKey: hostQueryKeys.methodScope(
+              targetHostId,
+              "agent.gui.listModels",
+            ),
+          });
+        if (invalidation === "repeated") await invalidate();
+        const pending = queryClient.fetchQuery(catalog);
+        await asked.promise;
+        if (invalidation === "repeated") {
+          expect(
+            queryClient.getQueryState(catalog.queryKey)?.isInvalidated,
+          ).toBe(true);
+        }
+        await invalidate();
+        const models = modelAnswer(["before-selection"]);
+        held.resolve(models);
+        await pending;
+        expect(queryClient.getQueryState(catalog.queryKey)).toMatchObject({
+          isInvalidated: false,
+          data: models,
+        });
+        const { requests, settled, onDefaults } = startListedClone({
+          queryClient,
+          globalClient: client,
+        });
+        await settled;
+        expect(requests.map((request) => request.settings)).toEqual([
+          null,
+          null,
+        ]);
+        expect(onDefaults).toHaveBeenCalledTimes(1);
+
+        const staleResult = queryClient.getQueryData(catalog.queryKey);
+        await queryClient.fetchQuery(catalog);
+        const current = startListedClone({ queryClient, globalClient: client });
+        await current.settled;
+        expect(queryClient.getQueryData(catalog.queryKey)).not.toBe(
+          staleResult,
+        );
+        expect(current.requests[1].settings?.model).toBe("before-selection");
+        expect(current.onDefaults).not.toHaveBeenCalled();
+      } finally {
+        unsubscribe();
+      }
+    },
+  );
 });
 
 describe("cloneChatOnHostSwitch: run settings", () => {
@@ -940,7 +1677,8 @@ describe("cloneChatOnHostSwitch: run settings", () => {
     vi.useFakeTimers();
     const onHistoryUnavailable = vi.fn();
     const onProfileFallbackToAmbient = vi.fn();
-    let answerRead: (tuple: CloneRetryTuple) => void = () => undefined;
+    const onDefaults = vi.fn();
+    let answerRead: (tuple: CloneRetryTuple | null) => void = () => undefined;
     let readStarted: () => void = () => undefined;
     const started = new Promise<void>((resolve) => {
       readStarted = resolve;
@@ -951,22 +1689,32 @@ describe("cloneChatOnHostSwitch: run settings", () => {
         createChat,
         readRetryTuple: () => {
           readStarted();
-          return new Promise<CloneRetryTuple>((resolve) => {
+          return new Promise<CloneRetryTuple | null>((resolve) => {
             answerRead = resolve;
           });
         },
         onHistoryUnavailable,
         onProfileFallbackToAmbient,
+        listedFallback: {
+          harnessSummary: "unknown-harness",
+          queryClient: createAppQueryClient(),
+          viewer: {
+            userId: AUTHENTICATED_USER_FIXTURE_ID,
+            generation: currentViewerGeneration(),
+          },
+          onDefaults,
+        },
       }),
     );
     await started;
     cancel();
-    answerRead({ settings: NAMED_ACCOUNT_SETTINGS, live: true });
+    answerRead(null);
     await vi.advanceTimersByTimeAsync(CLONE_SETTINGS_READ_BUDGET_MS);
 
     expect(requests).toHaveLength(1);
     expect(onHistoryUnavailable).not.toHaveBeenCalled();
     expect(onProfileFallbackToAmbient).not.toHaveBeenCalled();
+    expect(onDefaults).not.toHaveBeenCalled();
   });
 });
 

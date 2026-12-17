@@ -6,10 +6,14 @@ import {
 } from "@traycer/protocol/host/provider-profile-inheritance";
 import type { SpendScopeKey } from "@traycer/protocol/host/provider-credential-home-schemas";
 import type { HostClient } from "@traycer-clients/shared/host-client/host-client";
+import type { QueryClient } from "@tanstack/react-query";
 import type { ResponseOfMethod } from "@traycer-clients/shared/host-transport/host-messenger";
 import type { ChatRunSettings } from "@traycer/protocol/host/agent/gui/subscribe";
 import { AMBIENT_PROFILE_ID_SENTINEL } from "@traycer/protocol/host/agent/shared";
-import type { HostRpcRegistry } from "@traycer/protocol/host/index";
+import type {
+  GuiHarnessId,
+  HostRpcRegistry,
+} from "@traycer/protocol/host/index";
 import type {
   ProviderId,
   ProviderLocalSignIn,
@@ -17,6 +21,24 @@ import type {
 } from "@traycer/protocol/host/provider-schemas";
 import { getNegotiatedHostMethodVersion } from "@traycer-clients/shared/host-transport/negotiated-manifest-registry";
 import { providerCliIdForHarness } from "@/lib/provider-ordering";
+import { knownHarnessId } from "@/lib/chat/sender-display";
+import { hostQueryKeys } from "@/lib/query-keys";
+import {
+  readVerifiedModelCatalog,
+  type ModelCatalogViewer,
+} from "@/lib/query/model-catalog-evidence";
+import { installedAccountPreferences } from "@/lib/persist/preference-storage";
+import {
+  globalLastRunSettingsAreHostOwned,
+  selectGlobalLastRunSettings,
+  useComposerRunSettingsStore,
+} from "@/stores/composer/composer-run-settings-store";
+import { useAuthStore } from "@/stores/auth/auth-store";
+import { currentViewerGeneration } from "@/stores/auth/viewer-generation";
+import {
+  readHostOwnLastModel,
+  readHostOwnLastProfile,
+} from "@/stores/composer/composer-harness-memory-store";
 import {
   removedProfilesForProvider,
   resolvedProfileRow,
@@ -25,6 +47,7 @@ import {
 import {
   autoModeOfferableHere,
   composerOffersPermissionMode,
+  findDefaultModel,
   type HarnessOption,
   type PermissionMode,
 } from "@/components/home/data/landing-options";
@@ -188,7 +211,12 @@ export async function resolveClonedChatSettings(
   });
   if ("status" in clamped) return clamped;
   // Terminal and harnesses without managed accounts need no account match.
-  if (managedProvider === null) return onTerminalSignIn(clamped, false);
+  if (managedProvider === null)
+    return {
+      status: "ready",
+      settings: settingsForProfile(clamped, null, undefined),
+      fallenBackToAmbient: false,
+    };
 
   const targetProviders = await input.targetReads.providers;
   return accountForRetry({
@@ -202,12 +230,177 @@ export async function resolveClonedChatSettings(
   });
 }
 
+/** A listing can name a harness. The model and account come from the target. */
+export async function resolveListedCloneSettings(input: {
+  readonly harnessSummary: string;
+  readonly queryClient: QueryClient;
+  readonly viewer: ModelCatalogViewer;
+  readonly targetHostId: string;
+  readonly targetClient: HostClient<HostRpcRegistry> | null;
+  readonly targetReads: CloneTargetReads;
+}): Promise<ChatRunSettings | null> {
+  const harnessId = knownHarnessId(input.harnessSummary);
+  if (harnessId === null) return null;
+  const { queryClient, targetHostId, targetReads, viewer } = input;
+  const harness = (await targetReads.catalog)?.find(
+    (row) => row.id === harnessId && row.available,
+  );
+  if (harness === undefined) return null;
+
+  // The listing has no grant to inherit. Only use the lowest mode this
+  // version of the target can offer for a new chat.
+  const knowsAuto = knowsAutoModeOn(targetHostId);
+  const permissionMode = runsAs("supervised", knowsAuto);
+  if (
+    !composerOffersPermissionMode(
+      harness.supportedPermissionModes,
+      permissionMode,
+      knowsAuto,
+    )
+  )
+    return null;
+
+  const account = await eligibleListedAccount({
+    targetHostId,
+    harnessId,
+    targetReads,
+    viewer,
+  });
+  if (account === null) return null;
+  const model = readListedCloneModel({
+    queryClient,
+    targetHostId,
+    targetClient: input.targetClient,
+    harnessId,
+    account,
+    viewer,
+  });
+  if (model === null) return null;
+  return {
+    harnessId,
+    model,
+    permissionMode,
+    profileId: account.profileId,
+    profileBinding: account.profileBinding,
+    reasoningEffort: null,
+    serviceTier: null,
+    agentMode: "regular",
+    ultracode: false,
+  };
+}
+
+function viewerOwnsClonePreferences(viewer: ModelCatalogViewer): boolean {
+  return (
+    installedAccountPreferences() === viewer.userId &&
+    useAuthStore.getState().contextMetadata?.userId === viewer.userId &&
+    currentViewerGeneration() === viewer.generation
+  );
+}
+
+async function eligibleListedAccount(input: {
+  readonly targetHostId: string;
+  readonly harnessId: GuiHarnessId;
+  readonly targetReads: CloneTargetReads;
+  readonly viewer: ModelCatalogViewer;
+}): Promise<CloneTargetAccount | null> {
+  const { targetHostId, harnessId, targetReads, viewer } = input;
+  const provider = managedProviderForHarness(harnessId);
+  if (provider === null)
+    return {
+      profileId: null,
+      profileBinding: undefined,
+      fallenBackToAmbient: false,
+    };
+  const profiles = await targetReads.providers;
+  if (
+    !profiles?.providers.some(
+      (row) => row.providerId === provider && row.enabled,
+    )
+  )
+    return null;
+  return accountOnTarget({
+    targetList: providerListOf(profiles, provider),
+    sourceKey: null,
+    remembered: viewerOwnsClonePreferences(viewer)
+      ? readHostOwnLastProfile(targetHostId, harnessId)
+      : null,
+    requireSignedInTerminal: true,
+  });
+}
+
+function readListedCloneModel(input: {
+  readonly queryClient: QueryClient;
+  readonly targetHostId: string;
+  readonly targetClient: HostClient<HostRpcRegistry> | null;
+  readonly harnessId: GuiHarnessId;
+  readonly account: CloneTargetAccount;
+  readonly viewer: ModelCatalogViewer;
+}): string | null {
+  const { queryClient, targetHostId, harnessId, account, viewer } = input;
+  const { profileId } = account;
+  // Neither the ambient catalog nor the last run names the Terminal login.
+  // A newer provider-list answer cannot tie either one to its current account.
+  if (profileId === null && managedProviderForHarness(harnessId) !== null)
+    return null;
+  // A new chat uses the target's default OpenCode line and has no working
+  // directory. Only this account's catalog can supply its default model.
+  const cachedModels = readVerifiedModelCatalog({
+    queryClient,
+    hostId: targetHostId,
+    client: input.targetClient,
+    viewer,
+    queryKey: hostQueryKeys.method<HostRpcRegistry, "agent.gui.listModels">(
+      targetHostId,
+      "agent.gui.listModels",
+      {
+        harnessId,
+        workingDirectory: null,
+        ...(profileId === null ? {} : { profileId }),
+      },
+    ),
+  })?.models;
+  if (cachedModels !== undefined) {
+    const remembered = viewerOwnsClonePreferences(viewer)
+      ? readHostOwnLastModel(targetHostId, harnessId)
+      : null;
+    return (
+      cachedModels.find((model) => model.slug === remembered)?.slug ??
+      findDefaultModel(cachedModels)?.slug ??
+      null
+    );
+  }
+  return readQualifiedRememberedCloneModel(input);
+}
+
+function readQualifiedRememberedCloneModel(input: {
+  readonly targetHostId: string;
+  readonly harnessId: GuiHarnessId;
+  readonly account: CloneTargetAccount;
+  readonly viewer: ModelCatalogViewer;
+}): string | null {
+  const { targetHostId, harnessId, account, viewer } = input;
+  const { profileId, profileBinding } = account;
+  if (!viewerOwnsClonePreferences(viewer)) return null;
+  const memory = useComposerRunSettingsStore.getState();
+  if (!globalLastRunSettingsAreHostOwned(memory, targetHostId)) return null;
+  const lastRun = selectGlobalLastRunSettings(memory, targetHostId);
+  return lastRun?.harnessId === harnessId &&
+    lastRun.profileId === profileId &&
+    profileBindingsEqual(lastRun.profileBinding, profileBinding)
+    ? lastRun.model || null
+    : null;
+}
+
 /** The provider whose managed accounts the tuple's named account belongs to,
  *  or `null` for a Terminal selection or a harness without managed accounts. */
 function managedProviderOf(settings: ChatRunSettings): ProviderId | null {
   if ([null, AMBIENT_PROFILE_ID_SENTINEL].includes(settings.profileId))
     return null;
-  const providerId = providerCliIdForHarness(settings.harnessId);
+  return managedProviderForHarness(settings.harnessId);
+}
+
+function managedProviderForHarness(harnessId: GuiHarnessId): ProviderId | null {
+  const providerId = providerCliIdForHarness(harnessId);
   return providerId !== null && providerSupportsManagedProfiles(providerId)
     ? providerId
     : null;
@@ -269,12 +462,22 @@ function accountForRetry(input: {
       ),
       fallenBackToAmbient: false,
     };
-  return accountOnTarget({
-    settings,
+  const sourceKey = sourceKeyOf(settings, input.sourceList);
+  const account = accountOnTarget({
     targetList: input.targetList,
-    sourceKey: sourceKeyOf(settings, input.sourceList),
+    sourceKey,
     remembered: input.remembered,
+    requireSignedInTerminal: false,
   });
+  return {
+    status: "ready",
+    settings: settingsForProfile(
+      settings,
+      account?.profileId ?? null,
+      account?.profileBinding,
+    ),
+    fallenBackToAmbient: account?.fallenBackToAmbient ?? sourceKey !== null,
+  };
 }
 
 /**
@@ -428,26 +631,38 @@ function terminalSignInEnabled(list: ProviderList): boolean {
   );
 }
 
+interface CloneTargetAccount {
+  readonly profileId: string | null;
+  readonly profileBinding: ProfileBinding | undefined;
+  readonly fallenBackToAmbient: boolean;
+}
+
 /**
  * A managed account on the target, in the order the target itself applies to
  * a clone it copies settings for: the source's own account when an enabled
  * row of the target holds the same one (same spend-scope key); else the account the
  * target last ran this harness on, while it can still run it; else its
- * Terminal sign-in when enabled; else its first enabled managed account; else
- * the Terminal sign-in, for the target to refuse.
+ * Terminal sign-in when usable; else its first enabled managed account.
  *
  * A landing on the Terminal sign-in is reported only when the source's
  * account is known by its key and the target's list does not run it: that is
  * the one fact the notice states.
  */
 function accountOnTarget(input: {
-  readonly settings: ChatRunSettings;
   readonly targetList: ProviderList;
   readonly sourceKey: SpendScopeKey | null;
   readonly remembered: RememberedProfile | null;
-}): ResolvedClonedChatSettings {
-  const { settings, sourceKey, targetList } = input;
-  const profiles = targetList.profiles;
+  readonly requireSignedInTerminal: boolean;
+}): CloneTargetAccount | null {
+  const { sourceKey, targetList } = input;
+  const profiles = input.requireSignedInTerminal
+    ? targetList.profiles.map((profile) =>
+        profile.auth.status === "authenticated" ||
+        profile.auth.status === "configured"
+          ? profile
+          : { ...profile, enabled: false },
+      )
+    : targetList.profiles;
   // Among the rows that can run it: a list can hold several homes for one
   // account, and a disabled one listed first must not hide an enabled copy.
   const resolution = resolveInheritedProfile(
@@ -461,19 +676,27 @@ function accountOnTarget(input: {
   );
   if (resolution.kind === "match" && sourceKey !== null)
     return {
-      status: "ready",
-      settings: settingsForProfile(settings, resolution.profileId, {
-        kind: "key",
-        key: sourceKey,
-      }),
+      profileId: resolution.profileId,
+      profileBinding:
+        resolution.profileId === null
+          ? undefined
+          : { kind: "key", key: sourceKey },
       fallenBackToAmbient: false,
     };
-  const reported = sourceKey !== null;
-  const terminalEnabled = terminalSignInEnabled(targetList);
+  const terminal = {
+    profileId: null,
+    profileBinding: undefined,
+    fallenBackToAmbient: sourceKey !== null,
+  };
+  const terminalEnabled =
+    terminalSignInEnabled({ ...targetList, profiles }) &&
+    (!input.requireSignedInTerminal ||
+      targetList.localSignIn === undefined ||
+      targetList.localSignIn.status === "signed-in");
   const remembered = input.remembered;
   if (remembered !== null) {
     if (remembered.profileId === null) {
-      if (terminalEnabled) return onTerminalSignIn(settings, reported);
+      if (terminalEnabled) return terminal;
     } else {
       // Through the target list's own pin rule, as the source's pin is read:
       // a remembered id the list now carries only as an alias of a moved
@@ -483,16 +706,14 @@ function accountOnTarget(input: {
         targetList.removedProfiles,
         remembered.profileId,
       );
-      if (row !== null && row.enabled) return onAccount(settings, row);
+      if (row !== null && row.enabled) return onAccount(row);
     }
   }
-  if (terminalEnabled) return onTerminalSignIn(settings, reported);
+  if (terminalEnabled) return terminal;
   const firstManaged = profiles.find(
     (profile) => profile.kind !== "ambient" && profile.enabled,
   );
-  return firstManaged === undefined
-    ? onTerminalSignIn(settings, reported)
-    : onAccount(settings, firstManaged);
+  return firstManaged === undefined ? null : onAccount(firstManaged);
 }
 
 /** The source account's key: the one the tuple carries, else the one the
@@ -522,31 +743,14 @@ function spendScopeKeyOf(profile: ProviderProfile): SpendScopeKey | null {
 
 /** The tuple on one of the target's rows, silently: the person's own account
  *  there, or a Terminal row. */
-function onAccount(
-  settings: ChatRunSettings,
-  profile: ProviderProfile,
-): ResolvedClonedChatSettings {
+function onAccount(profile: ProviderProfile): CloneTargetAccount {
   const profileId = normalizedProfileId(profile);
   const key = spendScopeKeyOf(profile);
   return {
-    status: "ready",
-    settings: settingsForProfile(
-      settings,
-      profileId,
-      key === null ? undefined : { kind: "key", key },
-    ),
+    profileId,
+    profileBinding:
+      profileId === null || key === null ? undefined : { kind: "key", key },
     fallenBackToAmbient: false,
-  };
-}
-
-function onTerminalSignIn(
-  settings: ChatRunSettings,
-  reported: boolean,
-): ResolvedClonedChatSettings {
-  return {
-    status: "ready",
-    settings: settingsForProfile(settings, null, undefined),
-    fallenBackToAmbient: reported,
   };
 }
 

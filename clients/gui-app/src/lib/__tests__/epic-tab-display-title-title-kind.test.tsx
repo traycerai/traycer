@@ -247,6 +247,7 @@ describe("useEpicTabDisplayTitle maps a saved untitled name to its kind's", () =
             publicId: null,
             pendingMove: false,
             listedHarnessId: null,
+            runSettingsSummary: null,
             deltaSeq: null,
           },
         ]),

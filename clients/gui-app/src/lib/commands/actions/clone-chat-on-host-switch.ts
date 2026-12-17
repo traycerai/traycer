@@ -1,4 +1,6 @@
 import type { IHostDirectoryService } from "@traycer-clients/shared/host-client/host-runtime";
+import type { QueryClient } from "@tanstack/react-query";
+import type { ModelCatalogViewer } from "@/lib/query/model-catalog-evidence";
 import type { HostClient } from "@traycer-clients/shared/host-client/host-client";
 import type { HostRpcError } from "@traycer-clients/shared/host-transport/host-messenger";
 import { classifyRecoverableForkFailure } from "@/lib/chats/recoverable-fork-refusal";
@@ -11,10 +13,11 @@ import {
   openCreatedChatWhenProjectedWithNavigation,
   openNewChatInActiveTile,
   type CancelFn,
-  type CreateChatCommand,
+  type CreateChatCommandCallbacks,
 } from "@/lib/commands/actions/new-chat";
 import {
   resolveClonedChatSettings,
+  resolveListedCloneSettings,
   startCloneTargetReads,
   type ClonedChatPermissionModeUnsupported,
   type ClonedChatSettingsResolution,
@@ -28,6 +31,12 @@ import type {
   CloneReadDeadline,
   ReadCloneHostSettings,
 } from "@/lib/commands/actions/clone-settings-read";
+
+export interface ClonePublishedFields {
+  readonly title: boolean;
+  readonly settings: boolean;
+  readonly isCurrent: () => boolean;
+}
 
 // `classifyRecoverableForkFailure` - which of the two client-visible ways a
 // latest-checkpoint fork request can fail this flow recovers from, if any -
@@ -84,8 +93,8 @@ import type {
  * the target by {@link resolveClonedChatSettings}. Once a tuple is known, a
  * read that cannot answer only narrows what is known; the one thing that
  * drops it is a target catalog that answers without its harness, since a
- * tuple the target cannot run is not sent. With no tuple the retry names no
- * settings and lands on the target's defaults.
+ * tuple the target cannot run is not sent. With no tuple the retry can use
+ * the listed harness and a model already known on the target.
  */
 export interface CloneChatOnHostSwitchArgs {
   readonly epicId: string;
@@ -111,15 +120,32 @@ export interface CloneChatOnHostSwitchArgs {
    *  title survives the settings-only retry, where no fork seed exists at
    *  all. */
   readonly sourceTitle: string;
+  readonly sourceTitleFromPublished?: boolean;
+  /** Stays withdrawn for this click once its cloud verdict ends. */
+  readonly publishedListingCurrent?: (() => boolean) | undefined;
   readonly targetHostId: string;
   readonly directory: IHostDirectoryService;
-  readonly createChat: CreateChatCommand;
+  readonly createChat: (
+    request: CreateChatMutationInput,
+    callbacks: CreateChatCommandCallbacks,
+    publishedFields: ClonePublishedFields | null,
+  ) => void;
   /**
    * The source chat's run settings for the settings-only retry, or `null` when
    * nothing answers. Called only when the retry fires; whatever it waits on
    * must already be bounded by {@link sourceReadDeadline}.
    */
   readonly readRetryTuple: () => Promise<CloneRetryTuple | null>;
+  /** A listing for the source owner and host, used only when no tuple answers. */
+  readonly listedFallback?:
+    | {
+        readonly harnessSummary: string;
+        readonly published?: boolean;
+        readonly queryClient: QueryClient;
+        readonly viewer: ModelCatalogViewer;
+        readonly onDefaults: () => void;
+      }
+    | undefined;
   /** The clone's one deadline for reads from the source computer, started at
    *  the click. */
   readonly sourceReadDeadline: CloneReadDeadline;
@@ -213,9 +239,20 @@ export function cloneChatOnHostSwitch(
   const openWithForkSource = (
     settings: ChatRunSettings | null,
     forkSource: CreateChatMutationInput["forkSource"] | null,
-    fallenBackToAmbient: boolean,
+    onCreated: (() => void) | undefined,
+    settingsFromPublished: boolean,
   ): void => {
     if (cancelled) return;
+    const titleFromPublished = args.sourceTitleFromPublished === true;
+    const publishedFields =
+      (titleFromPublished || settingsFromPublished) &&
+      args.publishedListingCurrent !== undefined
+        ? {
+            title: titleFromPublished,
+            settings: settingsFromPublished,
+            isCurrent: args.publishedListingCurrent,
+          }
+        : null;
     // No app-wide-selection guard any more (redesign P1.2): the clone
     // does not move the app, and `createChat` is the TARGET host's mutation,
     // which validates the client it is about to send on against the
@@ -234,15 +271,19 @@ export function cloneChatOnHostSwitch(
       source: "direct_ui",
       provenance: "user",
       createChat: (request, callbacks) => {
-        args.createChat(request, {
-          onSuccess: (response) => {
-            callbacks.onSuccess(response);
-            if (cancelled) return;
-            args.onCloneCreated();
-            if (fallenBackToAmbient) args.onProfileFallbackToAmbient();
+        args.createChat(
+          request,
+          {
+            onSuccess: (response) => {
+              callbacks.onSuccess(response);
+              if (cancelled) return;
+              args.onCloneCreated();
+              onCreated?.();
+            },
+            onError: callbacks.onError,
           },
-          onError: callbacks.onError,
-        });
+          publishedFields,
+        );
       },
       onCreateError:
         forkSource === null
@@ -287,12 +328,13 @@ export function cloneChatOnHostSwitch(
   const retryWithoutHistory = (reason: "no-checkpoint" | "host-too-old") => {
     // Asked of the target now, beside whatever is still being asked of the
     // source, so the retry waits on one budget in all.
+    const targetClient = dialableClientOrNull(
+      args.directory,
+      args.globalClient,
+      args.targetHostId,
+    );
     const targetReads = startCloneTargetReads({
-      client: dialableClientOrNull(
-        args.directory,
-        args.globalClient,
-        args.targetHostId,
-      ),
+      client: targetClient,
       hostId: args.targetHostId,
       readCloneHostSettings: args.readCloneHostSettings,
       cancel: abort.signal,
@@ -300,12 +342,15 @@ export function cloneChatOnHostSwitch(
     void args
       .readRetryTuple()
       .catch((): CloneRetryTuple | null => null)
-      .then((tuple) =>
-        tuple === null
-          ? null
-          : resolveRetryTuple(args, tuple, targetReads, abort.signal),
-      )
-      .then((resolution) => {
+      .then(async (tuple) => {
+        const listed =
+          tuple === null
+            ? await resolveRetryListing(args, targetClient, targetReads)
+            : null;
+        const resolution =
+          tuple === null
+            ? null
+            : await resolveRetryTuple(args, tuple, targetReads, abort.signal);
         if (cancelled) return;
         if (!args.signInUnchanged()) {
           args.onCloneFailed();
@@ -317,9 +362,12 @@ export function cloneChatOnHostSwitch(
         }
         args.onHistoryUnavailable(reason);
         openWithForkSource(
-          resolution?.settings ?? null,
+          resolution?.settings ?? listed?.settings ?? null,
           null,
-          resolution?.fallenBackToAmbient === true,
+          resolution?.fallenBackToAmbient === true
+            ? args.onProfileFallbackToAmbient
+            : listed?.onDefaults,
+          listed?.settingsFromPublished === true,
         );
       });
   };
@@ -338,6 +386,7 @@ export function cloneChatOnHostSwitch(
       // is worse than none, because the host would trust it.
       sourceOwnerUserId: args.sourceOwnerUserId,
     },
+    undefined,
     false,
   );
 
@@ -349,6 +398,38 @@ export function cloneChatOnHostSwitch(
       innerCancel();
       innerCancel = null;
     }
+  };
+}
+
+interface ListedCloneRetry {
+  readonly settings: ChatRunSettings | null;
+  readonly onDefaults: (() => void) | undefined;
+  readonly settingsFromPublished: boolean;
+}
+
+async function resolveRetryListing(
+  args: CloneChatOnHostSwitchArgs,
+  targetClient: HostClient<HostRpcRegistry> | null,
+  targetReads: CloneTargetReads,
+): Promise<ListedCloneRetry | null> {
+  const listing = args.listedFallback;
+  if (listing === undefined) return null;
+  const isAllowed = () =>
+    listing.published !== true || args.publishedListingCurrent?.() === true;
+  if (!isAllowed()) return null;
+  const settings = await resolveListedCloneSettings({
+    harnessSummary: listing.harnessSummary,
+    queryClient: listing.queryClient,
+    viewer: listing.viewer,
+    targetHostId: args.targetHostId,
+    targetClient,
+    targetReads,
+  });
+  if (!isAllowed()) return null;
+  return {
+    settings,
+    onDefaults: settings === null ? listing.onDefaults : undefined,
+    settingsFromPublished: settings !== null && listing.published === true,
   };
 }
 

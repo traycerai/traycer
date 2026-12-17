@@ -4,10 +4,10 @@ import { useMaybeEpicStore } from "@/hooks/use-epic-store";
 import { chatPowersNotice } from "@/lib/bots-in-tasks/chat-powers";
 import {
   chatPowersWithNoTask,
-  readChatPowers,
+  readChatPowersForAddress,
   readChatPowersFacts,
   statedKindOn,
-  useChatPowers,
+  useChatPowersForAddress,
 } from "@/lib/bots-in-tasks/use-chat-powers";
 import {
   ChatReadOnlyReasonContext,
@@ -494,6 +494,10 @@ import { useSetupTerminalListRefreshDriver } from "@/hooks/chats/use-setup-termi
 import { useSetupTerminalTabRegisterDriver } from "@/hooks/chats/use-setup-terminal-tab-register-driver";
 import { useCloneSourceOwnerUserId } from "@/hooks/chats/use-clone-source-owner";
 import {
+  useCloneSourceProjection,
+  verifiedPublishedCloneSource,
+} from "@/hooks/chats/use-clone-source-listing";
+import {
   selectOpeningHandoff,
   useInitialChatHandoffStore,
   type InitialChatHandoffScope,
@@ -642,10 +646,16 @@ import { SurfaceActivityProvider } from "@/components/home/composer/surface-acti
 import { chatTileCatalogActivity } from "./chat-tile-surface-activity";
 import { tileIntent } from "@/lib/canvas/tile-open/intent";
 import { chatNoun } from "@/lib/display-title";
-import { useChatTitleKind } from "@/lib/bots-in-tasks/use-chat-title-kind";
+import {
+  useChatTitleKind,
+  useChatTitleKindForProjection,
+} from "@/lib/bots-in-tasks/use-chat-title-kind";
 import { chatTitleKindForTask } from "@/lib/bots-in-tasks/chat-title-kind-for-task";
 import { ChatTitleKindContext } from "@/lib/bots-in-tasks/chat-title-kind-context";
-import type { ChatTitleKind } from "@/lib/bots-in-tasks/chat-title-kind";
+import {
+  statedChatTitleKind,
+  type ChatTitleKind,
+} from "@/lib/bots-in-tasks/chat-title-kind";
 import { ThreadStartTileScope } from "@/components/courier/thread-start-tile-scope";
 
 import type { UserMessageSender } from "@traycer/protocol/persistence/epic/schemas";
@@ -994,7 +1004,13 @@ function useChatTileStreamEvidence(handle: ChatSessionStoreHandle | null) {
     subscribe,
     () => handle?.store.getState().poolChatIdentityMismatch === true,
   );
-  return { snapshotLoaded, identityMismatch };
+  const snapshotOwnerUserId = useSyncExternalStore(subscribe, () => {
+    const snapshot = handle?.store.getState();
+    return snapshot?.snapshotLoaded
+      ? (snapshot.access?.ownerUserId ?? null)
+      : null;
+  });
+  return { snapshotLoaded, identityMismatch, snapshotOwnerUserId };
 }
 
 /**
@@ -1303,6 +1319,7 @@ function LiveChatTile(props: ChatTileProps) {
     eviction,
     snapshotLoaded,
     identityMismatch,
+    snapshotOwnerUserId,
   } = useChatTileTranscript(node, servingKey, evidence, {
     parked,
     composing: composition.composing,
@@ -1427,6 +1444,8 @@ function LiveChatTile(props: ChatTileProps) {
     enabled: true,
     subscribed: false,
   });
+  const liveCloneOwner =
+    titleOwner.ownerUserId ?? snapshotOwnerUserId ?? undefined;
   // The clone-offer hook runs `useEpicCreateChatForHostClient`, which
   // subscribes to
   // the host runtime. Mount it only when the banner is actually
@@ -1453,6 +1472,7 @@ function LiveChatTile(props: ChatTileProps) {
           tabId={viewTabId}
           chatId={node.id}
           sourceHostId={tabHostId}
+          sourceOwnerUserId={liveCloneOwner}
           hostLabel={hostLabel}
           reason="host-offline"
           // This mount's body is a load state or a cached live session -
@@ -1487,7 +1507,7 @@ function LiveChatTile(props: ChatTileProps) {
         tabId={viewTabId}
         chatId={node.id}
         sourceHostId={tabHostId}
-        sourceOwnerUserId={chatRecord?.userId ?? undefined}
+        sourceOwnerUserId={liveCloneOwner}
         ended={sandboxState.ended}
       />
     ) : null,
@@ -1798,6 +1818,7 @@ interface ChatDeadTileBannerContainerProps {
    * that should degrade to settings-only into an outright failure.
    */
   readonly sourceOwnerUserId?: string;
+  readonly publishedSourceListing?: CloudChatSummary | null;
 }
 
 function useDeadTileSourceOwner(props: DeadTileOfferSource): string | null {
@@ -1831,14 +1852,32 @@ function useDeadTileSourceOwner(props: DeadTileOfferSource): string | null {
 /** The chat a dead tile's offer clones or continues, and where it was. */
 type DeadTileOfferSource = Pick<
   ChatDeadTileBannerContainerProps,
-  "epicId" | "tabId" | "chatId" | "sourceHostId" | "sourceOwnerUserId"
+  | "epicId"
+  | "tabId"
+  | "chatId"
+  | "sourceHostId"
+  | "sourceOwnerUserId"
+  | "publishedSourceListing"
 >;
 
 /** The clone offer a dead tile's banner and a destroyed sandbox's line share. */
 function useDeadTileCloneOffer(props: DeadTileOfferSource) {
-  const chatRecord = useChatById(props.chatId);
+  const source = {
+    ...props,
+    sourceOwnerUserId: props.sourceOwnerUserId ?? null,
+  };
+  const chatRecord = useCloneSourceProjection(source);
+  const published = verifiedPublishedCloneSource(
+    source,
+    props.publishedSourceListing ?? null,
+  );
+  const projectedKind = useChatTitleKindForProjection(chatRecord);
+  const chatKind =
+    chatRecord === null && published !== null
+      ? statedChatTitleKind(published)
+      : projectedKind;
   const sourceOwnerUserId = useDeadTileSourceOwner(props);
-  const sourceTitle = chatRecord?.title ?? "";
+  const sourceTitle = chatRecord?.title ?? published?.title ?? "";
   // The facts the banner's copy varies on (shared-chat support). Ownership:
   // only a POSITIVE mismatch against the signed-in user flips the
   // foreign-owner copy - an unknown owner or identity stays on the own-chat
@@ -1856,14 +1895,20 @@ function useDeadTileCloneOffer(props: DeadTileOfferSource) {
     chatId: props.chatId,
     sourceHostId: props.sourceHostId,
     documentSettings: chatRecord?.settings ?? null,
+    listedSourceOwnerUserId: source.sourceOwnerUserId,
+    publishedSourceListing: published,
     // Raw stored title, `""` when this dead tile has no record left to read
     // one from - the host's fork-seed gap-fill names the clone in that case.
     sourceTitle,
+    sourceTitleFromPublished:
+      chatRecord === null && published !== null && published.title !== null,
+    sourceChatKind: chatKind,
     sourceOwnerUserId,
   });
   return {
     sourceOwnerUserId,
     sourceTitle,
+    chatKind,
     ownedByViewer,
     environmentOwned,
     offer,
@@ -1879,9 +1924,9 @@ export function ChatDeadTileBannerContainer(
     sourceTitle,
     ownedByViewer,
     environmentOwned,
+    chatKind,
     offer,
   } = useDeadTileCloneOffer(props);
-  const chatKind = useChatTitleKind(props.chatId);
   // A removed team sandbox's agent continues on another awake sandbox of its
   // team instead of being cloned; a refusal for another environment falls
   // back to the clone.
@@ -3849,7 +3894,6 @@ function useChatTileSessionViewModel(
 ) {
   const { handle, node, viewTabId, tileId, isActive, currentEpicId } = props;
   const isCopy = !props.isLiveSession;
-  const chatKind = useChatTitleKind(node.id);
   // The chat's own host, which a published copy names apart from the host
   // serving it: its row there says its kind, and its reasons are that host's.
   const viewModelHostId = useTabHostId();
@@ -3863,6 +3907,22 @@ function useChatTileSessionViewModel(
     ? node.name
     : ownerCheckedTitle;
   const chatHostId = props.ownerHostId ?? viewModelHostId;
+  const sessionOwner = useStore(
+    handle.store,
+    (s) => s.access?.ownerUserId ?? null,
+  );
+  const sourceOwnerUserId = chatTileOwnerUserId(props) ?? sessionOwner;
+  const qualifiedRecord = useCloneSourceProjection({
+    epicId: currentEpicId,
+    chatId: node.id,
+    sourceHostId: chatHostId,
+    sourceOwnerUserId,
+  });
+  const unqualifiedKind = useChatTitleKind(
+    sourceOwnerUserId === null ? node.id : null,
+  );
+  const qualifiedKind = useChatTitleKindForProjection(qualifiedRecord);
+  const chatKind = sourceOwnerUserId === null ? unqualifiedKind : qualifiedKind;
   // A chat whose STATED kind is agent takes no person's message, from anyone
   // (its record's kind, or the kind its exempt entry names, never its position
   // under a bot). It switches in place when the record is labelled. A chat of
@@ -3876,7 +3936,7 @@ function useChatTileSessionViewModel(
     (state) =>
       statedKindOn(
         state,
-        { chatId: node.id, hostId: chatHostId },
+        { chatId: node.id, hostId: chatHostId, ownerUserId: sourceOwnerUserId },
         laneHostId,
       ) === "agent",
     false,
@@ -3891,15 +3951,23 @@ function useChatTileSessionViewModel(
       (openEpic !== null &&
         statedKindOn(
           openEpic.store.getState(),
-          { chatId: node.id, hostId: chatHostId },
+          {
+            chatId: node.id,
+            hostId: chatHostId,
+            ownerUserId: sourceOwnerUserId,
+          },
           laneHostId,
         ) === "agent"),
-    [chatHostId, handle, laneHostId, node.id, openEpic],
+    [chatHostId, handle, laneHostId, node.id, openEpic, sourceOwnerUserId],
   );
   // A chat with a reason, or one its own host has not said is open, takes no
   // person's message either, read the same two ways and closed at the same
   // points. A stated kind never carries one.
-  const migrationPowers = useChatPowers(node.id, chatHostId);
+  const migrationPowers = useChatPowersForAddress({
+    chatId: node.id,
+    hostId: chatHostId,
+    ownerUserId: sourceOwnerUserId,
+  });
   const mayActOnChat = useStore(
     handle.store,
     (s) => handle.readOnlyPool !== true && s.access?.canAct === true,
@@ -3930,8 +3998,12 @@ function useChatTileSessionViewModel(
             chatHostId,
             readChatPowersFacts(node.id, chatHostId, null),
           )
-        : readChatPowers(openEpic, node.id, chatHostId),
-    [chatHostId, node.id, openEpic],
+        : readChatPowersForAddress(openEpic, {
+            chatId: node.id,
+            hostId: chatHostId,
+            ownerUserId: sourceOwnerUserId,
+          }),
+    [chatHostId, node.id, openEpic, sourceOwnerUserId],
   );
   const readOnlyReasonNow = useCallback(
     () =>
@@ -6393,6 +6465,7 @@ function useChatTileSessionViewModel(
   const lowerAccess = useMemo(
     () => ({
       ownerHostId: props.ownerHostId,
+      ownerUserId: sourceOwnerUserId,
       isCopy: isCopy || readOnlyPool,
       isViewer: accessFlags.isViewer && !canParkCreatorMessage,
       sandboxesReadOnly: accessFlags.isViewer,
@@ -6409,6 +6482,7 @@ function useChatTileSessionViewModel(
       canParkCreatorMessage,
       canAct,
       props.ownerHostId,
+      sourceOwnerUserId,
       props.readOnlyNotice,
       inputClosed,
       props.restingSandbox,

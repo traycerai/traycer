@@ -1,13 +1,15 @@
 import type { ReactNode } from "react";
 import { useChatCloneOnHostSwitch } from "@/components/epic-canvas/renderers/use-chat-clone-on-host-switch";
 import { Button } from "@/components/ui/button";
-import { useChatById } from "@/lib/epic-selectors";
+import { useCloneSourceProjection } from "@/hooks/chats/use-clone-source-listing";
+import { useChatTitleKindForProjection } from "@/lib/bots-in-tasks/use-chat-title-kind";
 
 /** The chat a notice stands for: its task, the view tab it shows in, and its id. */
 export interface NoticeChat {
   readonly epicId: string;
   readonly tabId: string;
   readonly chatId: string;
+  readonly ownerUserId?: string | null;
 }
 
 /**
@@ -21,15 +23,24 @@ export function OlderComputerCloneAction(props: {
   readonly chat: NoticeChat;
   readonly sourceHostId: string;
 }): ReactNode {
-  const record = useChatById(props.chat.chatId);
+  const sourceOwnerUserId = props.chat.ownerUserId ?? null;
+  const record = useCloneSourceProjection({
+    epicId: props.chat.epicId,
+    chatId: props.chat.chatId,
+    sourceHostId: props.sourceHostId,
+    sourceOwnerUserId,
+  });
+  const sourceChatKind = useChatTitleKindForProjection(record);
   const offer = useChatCloneOnHostSwitch({
     epicId: props.chat.epicId,
     tabId: props.chat.tabId,
     chatId: props.chat.chatId,
     sourceHostId: props.sourceHostId,
     documentSettings: record?.settings ?? null,
+    listedSourceOwnerUserId: sourceOwnerUserId,
     sourceTitle: record?.title ?? "",
-    sourceOwnerUserId: record?.userId ?? null,
+    sourceChatKind,
+    sourceOwnerUserId,
   });
   if ((record?.chatKind ?? null) !== null) return null;
   return (
