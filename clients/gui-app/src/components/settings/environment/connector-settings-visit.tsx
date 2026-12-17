@@ -14,6 +14,7 @@ import { EnvironmentMcpServersPage } from "./environment-mcp-servers";
 interface VisitProps {
   readonly intent: ConnectorSettingsIntent;
   readonly onReturn: (connected: boolean) => void;
+  readonly onConnected?: (eventsInstallKey: string | null) => void;
 }
 
 export default function ConnectorSettingsVisit(props: VisitProps): ReactNode {
@@ -108,6 +109,9 @@ function VisitEnvironment(
             catalogueId: props.intent.catalogueId,
             environmentId: entry.environmentId,
             onReturn: props.onReturn,
+            ...(props.onConnected === undefined
+              ? {}
+              : { onConnected: props.onConnected }),
           }}
         />
       </ConfigurationSourceBoundary>

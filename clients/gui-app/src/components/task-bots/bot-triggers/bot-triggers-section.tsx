@@ -1,3 +1,4 @@
+import { MessageSquare, Plus } from "lucide-react";
 import type { ConnectorProviderId } from "@traycer/protocol/environment/connector-bindings";
 import type { ConnectorBotKey } from "@traycer/protocol/environment/connector-bot-settings";
 import { BotTriggerService } from "@/components/task-bots/bot-triggers/bot-trigger-service";
@@ -12,6 +13,7 @@ import { hashAppQueryKey } from "@/lib/query/query-key-hash";
 import { botConnectorQueryKeys } from "@/lib/query-keys";
 
 export function BotTriggersSection(props: {
+  readonly onAsk?: (() => void) | null;
   readonly controller: BotTriggersController;
   readonly bot: ConnectorBotKey | null;
   readonly saveMode: "button" | "none";
@@ -33,6 +35,7 @@ export function BotTriggersSection(props: {
       data-testid="bot-triggers"
     >
       <TriggerHeading
+        onAsk={props.onAsk}
         controller={controller}
         adding={adding}
         onToggle={() => setAdding(!adding)}
@@ -149,28 +152,50 @@ function LoadFailed(props: {
 }
 
 function TriggerHeading({
+  onAsk,
   controller,
   adding,
   onToggle,
 }: {
+  readonly onAsk: (() => void) | null | undefined;
   readonly controller: BotTriggersController;
   readonly adding: boolean;
   readonly onToggle: () => void;
 }) {
   return (
     <div className="flex flex-wrap items-center justify-between gap-2">
-      <h2 className="text-ui-sm font-medium text-foreground">Event triggers</h2>
+      <h2 className="text-ui-sm font-medium text-foreground">
+        {onAsk !== undefined &&
+        controller.phase === "ready" &&
+        controller.bindings.length === 0
+          ? "No triggers"
+          : "Event triggers"}
+      </h2>
       {controller.canEdit &&
       controller.services.some((service) => service.provider !== "webhook") ? (
-        <Button
-          type="button"
-          size="sm"
-          variant="outline"
-          aria-expanded={adding}
-          onClick={onToggle}
-        >
-          {adding ? "Done" : "Add by hand"}
-        </Button>
+        <div className="flex flex-wrap gap-2">
+          {onAsk !== undefined ? (
+            <Button
+              type="button"
+              size="sm"
+              variant={controller.bindings.length === 0 ? "default" : "outline"}
+              disabled={onAsk === null || controller.saving}
+              onClick={onAsk ?? undefined}
+            >
+              <MessageSquare aria-hidden /> Ask in chat
+            </Button>
+          ) : null}
+          <Button
+            type="button"
+            size="sm"
+            variant="outline"
+            aria-expanded={adding}
+            onClick={onToggle}
+          >
+            {!adding ? <Plus aria-hidden /> : null}
+            {adding ? "Done" : "Add by hand"}
+          </Button>
+        </div>
       ) : null}
     </div>
   );

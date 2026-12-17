@@ -67,10 +67,18 @@ import { useEpicSetChatAppearance } from "@/hooks/epic/use-epic-set-chat-appeara
 import { useEpicSetChatDescription } from "@/hooks/epic/use-epic-set-chat-description-mutation";
 import { useBotDeleteOffer } from "@/hooks/epic/use-bot-delete-refusal";
 import { connectorBotKeyOf } from "@/hooks/bot-connectors/connector-bot-key";
-import { useHostSupportsMethod } from "@/hooks/host/use-host-supports-method";
+import {
+  useHostSupportsMethod,
+  useNegotiatedStreamMethodVersion,
+} from "@/hooks/host/use-host-supports-method";
+import { getNegotiatedStreamMethodVersion } from "@traycer-clients/shared/host-transport/negotiated-stream-version-registry";
+import type { SchemaVersion } from "@traycer/protocol/framework/index";
+import { CHAT_SUBSCRIBE_TRIGGER_PROPOSAL_MINOR } from "@traycer/protocol/host/agent/gui/chat-subscribe-connector-minors";
 
 import { useEpicStore } from "@/hooks/use-epic-store";
 import { useMaybeOpenEpicHandle } from "@/providers/use-open-epic-handle";
+import { taskChatRowOf } from "./task-panel/task-bots-model";
+import { openBotWithDraft } from "./task-panel/task-panel-open";
 import { botsForPane, classifiableChat } from "@/lib/bots-in-tasks";
 import { useChatRowPowers } from "@/lib/bots-in-tasks/use-chat-powers";
 import { isEditableRole } from "@/lib/epic-permissions";
@@ -121,6 +129,7 @@ export function BotSettingsDialogMount(props: {
   return (
     <BotSettingsDialog
       key={target.opening}
+      initialTab={target.initialTab ?? "profile"}
       opening={target.opening}
       epicId={props.epicId}
       viewTabId={viewTabId}
@@ -132,6 +141,7 @@ export function BotSettingsDialogMount(props: {
 }
 
 function BotSettingsDialog(props: {
+  readonly initialTab: string;
   readonly epicId: string;
   readonly viewTabId: string;
   readonly botChatId: string;
@@ -159,6 +169,7 @@ function BotSettingsDialog(props: {
   );
 }
 function BotSettingsEditor(props: {
+  readonly initialTab: string;
   readonly epicId: string;
   readonly opening: number;
   readonly viewTabId: string;
@@ -173,6 +184,7 @@ function BotSettingsEditor(props: {
     savedChatAppearance(chat.id, chat.appearance ?? null),
   );
   const formProps: BotSettingsFormProps = {
+    initialTab: chat.userId === null ? "profile" : props.initialTab,
     mascot,
     setMascot,
     sheet,
@@ -378,6 +390,7 @@ interface BotConnectorForms {
 }
 
 interface BotSettingsFormProps {
+  readonly initialTab: string;
   readonly sheet: boolean;
   readonly opener: HTMLElement | null;
   readonly anchor: BotSettingsAnchorLease;
@@ -462,6 +475,7 @@ function useEditorVisit(props: BotSettingsFormProps) {
 }
 
 function ConnectorSections(props: {
+  readonly onAsk: (() => void) | null | undefined;
   readonly tab: string;
   readonly renamed: boolean;
   readonly connectors: BotConnectorForms;
@@ -494,6 +508,7 @@ function ConnectorSections(props: {
         className="min-w-0 data-[state=inactive]:hidden"
       >
         <BotTriggersSection
+          {...(props.onAsk === undefined ? {} : { onAsk: props.onAsk })}
           controller={{
             ...triggers,
             saving: triggers.saving || props.saving,
@@ -622,6 +637,94 @@ function BotSettingsFormFooter(props: {
   );
 }
 
+function supportsTriggerCards(line: SchemaVersion | null) {
+  return (
+    line?.major === 1 && line.minor >= CHAT_SUBSCRIBE_TRIGGER_PROPOSAL_MINOR
+  );
+}
+
+interface AskDraft {
+  readonly canWriteOwn: boolean;
+  readonly saveDisabled: boolean;
+  readonly name: string;
+  readonly description: string;
+  readonly saved: boolean;
+  readonly ready: boolean;
+}
+function useAskInChat(
+  props: BotSettingsFormProps,
+  take: (kind: "ask") => (() => void) | null,
+  draft: AskDraft,
+) {
+  const { chat, epicId } = props;
+  const handle = useMaybeOpenEpicHandle();
+  const line = useNegotiatedStreamMethodVersion(props.hostId, "chat.subscribe");
+  const supported = supportsTriggerCards(line);
+  const canAsk = canAskInChat(props, {
+    ...draft,
+    ready: draft.ready && handle !== null && supported,
+  });
+  const mayAsk = useLiveFlag(canAsk);
+  function askInChat() {
+    if (
+      !mayAsk() ||
+      handle === null ||
+      useBotSettingsDialogStore.getState().target?.opening !== props.opening
+    )
+      return;
+    const state = handle.store.getState();
+    const current = chatRow(state.chats.byId, chat.id);
+    if (
+      !current?.ownedByViewer ||
+      current.pendingMove ||
+      current.archivedAt !== null
+    )
+      return;
+    const hostId = current.hostId ?? handle.hostId;
+    if (
+      hostId !== props.hostId ||
+      !supportsTriggerCards(
+        getNegotiatedStreamMethodVersion(hostId, "chat.subscribe"),
+      )
+    )
+      return;
+    if (take("ask") === null) return;
+    closeSettingsOf(epicId, chat.id, props.opening);
+    openBotWithDraft(
+      epicId,
+      taskChatRowOf(current, state.chatRecordStarters),
+      handle.hostId,
+      "Add a trigger: ",
+    );
+  }
+  if (!supported) return undefined;
+  return canAsk ? askInChat : null;
+}
+
+// A generated look and picture sync can create automatic Save steps even
+// when the person hasn't edited the profile.
+function canAskInChat(
+  { chat, mascot, connectors }: BotSettingsFormProps,
+  draft: AskDraft,
+) {
+  const { canWriteOwn, saveDisabled, name, description, saved, ready } = draft;
+  return (
+    canWriteOwn &&
+    !saveDisabled &&
+    !chat.pendingMove &&
+    ready &&
+    saved &&
+    name === chat.title &&
+    description === (chat.description ?? "") &&
+    drawsSameMascot(
+      chat.id,
+      savedChatAppearance(chat.id, chat.appearance ?? null),
+      mascot,
+    ) &&
+    connectorWritesOf(connectors).length === 0
+  );
+}
+
 function BotSettingsForm(props: BotSettingsFormProps): ReactNode {
   const { epicId, viewTabId, chat, hostId, connectors } = props;
   const appearance = chat.appearance ?? null;
@@ -638,7 +741,7 @@ function BotSettingsForm(props: BotSettingsFormProps): ReactNode {
   );
 
   const [name, setName] = useState(chat.title);
-  const [tab, setTab] = useState("profile");
+  const [tab, setTab] = useState(props.initialTab);
   const { visit, connect, sheet } = useEditorVisit(props);
   const [description, setDescription] = useState(chat.description ?? "");
   const { mascot, setMascot } = props;
@@ -647,7 +750,7 @@ function BotSettingsForm(props: BotSettingsFormProps): ReactNode {
   const setAppearance = useEpicSetChatAppearance();
   const setDescriptionOnHost = useEpicSetChatDescription();
   // Answers the fields whose write did not land; the form stays open on them.
-  const slot = useWriteSlot<"save">();
+  const slot = useWriteSlot<"save" | "ask">();
   const maySave = useLiveFlag(canEditTask);
   const maySaveOwn = useLiveFlag(canWriteOwn);
   const saveFields = useMutation<
@@ -687,6 +790,14 @@ function BotSettingsForm(props: BotSettingsFormProps): ReactNode {
   const saveDisabled = isSaveBlocked({ nameTaken, saving, connectors });
   const ownLocked = !canWriteOwn || saving;
   const unsaved = saveFields.data ?? [];
+  const onAsk = useAskInChat(props, slot.take, {
+    canWriteOwn,
+    saveDisabled,
+    name,
+    description,
+    saved: unsaved.length === 0,
+    ready: visit === null,
+  });
   const deleteOffer = useBotDeleteOffer(epicId, chat);
   const footerNoteId = useId();
   // Why Delete is off, in the form rather than on hover, so a keyboard, a
@@ -824,6 +935,7 @@ function BotSettingsForm(props: BotSettingsFormProps): ReactNode {
           </TabsContent>
           {connectors !== null ? (
             <ConnectorSections
+              onAsk={onAsk}
               tab={tab}
               name={shownName}
               renamed={shownName !== chat.title}

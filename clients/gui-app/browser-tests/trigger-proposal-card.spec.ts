@@ -1,0 +1,49 @@
+import { expect, test, type Locator } from "@playwright/test";
+import { fixture, nextFrames } from "./support/fixtures.ts";
+
+async function expectNoOverflow(card: Locator, width: number): Promise<void> {
+  const bounds = await card.evaluate((element) => ({
+    left: element.getBoundingClientRect().left,
+    right: element.getBoundingClientRect().right,
+    scrollWidth: element.scrollWidth,
+    clientWidth: element.clientWidth,
+  }));
+  expect(bounds.left).toBeGreaterThanOrEqual(0);
+  expect(bounds.right).toBeLessThanOrEqual(width);
+  expect(bounds.scrollWidth).toBeLessThanOrEqual(bounds.clientWidth);
+}
+
+for (const width of [390, 768, 1280]) {
+  test(`trigger proposal actions fit at ${String(width)}px`, async ({
+    page,
+  }) => {
+    await page.setViewportSize({ width, height: 720 });
+    await page.goto(fixture("trigger-proposal-card"));
+    const card = page.getByTestId("trigger-proposal");
+    await expect(card).toBeVisible();
+    await nextFrames(page, 2);
+
+    await expect(card).toContainText("Issue created");
+    await expect(card).toContainText("checkout-web");
+    await expect(card).toContainText("Not connected");
+    await expect(card.getByText("Level · fatal")).toBeVisible();
+    await expect(card.getByRole("button", { name: "Not now" })).toBeVisible();
+    await expect(card.getByRole("button", { name: "Connect" })).toBeVisible();
+    await expect(card.getByRole("button", { name: "Allow" })).toHaveCount(0);
+    await expect(card.getByRole("button", { name: "Manage" })).toHaveCount(0);
+    await expectNoOverflow(card, width);
+
+    await card.getByRole("button", { name: "Connect" }).click();
+    await expect(card.getByRole("button", { name: "Allow" })).toBeVisible();
+    await expect(card.getByRole("button", { name: "Not now" })).toBeVisible();
+    await expect(card.getByRole("button", { name: "Connect" })).toHaveCount(0);
+    await expect(card.getByRole("button", { name: "Manage" })).toHaveCount(0);
+    await expectNoOverflow(card, width);
+
+    await card.getByRole("button", { name: "Allow" }).click();
+    await expect(card).toContainText("Trigger added");
+    await expect(card.getByRole("button", { name: "Manage" })).toBeVisible();
+    await expect(card.getByRole("button", { name: "Not now" })).toHaveCount(0);
+    await expectNoOverflow(card, width);
+  });
+}

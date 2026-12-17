@@ -1251,8 +1251,8 @@ function settledBindingList(
 
 function refreshBindings(io: WriteIO): Promise<void> {
   return refreshBotConnectorReads(io.queryClient, {
+    // Pausing, editing or removing a rule can change a chat receipt too.
     queryKey: botConnectorQueryKeys.bindings(io.scope, io.bot),
-    exact: true,
   });
 }
 

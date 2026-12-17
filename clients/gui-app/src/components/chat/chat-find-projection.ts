@@ -842,7 +842,11 @@ function toolSegmentSearchText(segment: ToolSegment): ReadonlyArray<string> {
   // A stamped setup card paints live setup state and is `data-find-skip`.
   if (segment.sandboxSetupProposal !== undefined) return [];
   // The proposal card paints the catalogue name and is `data-find-skip`.
-  if (segment.connectorProposal !== undefined) return [];
+  if (
+    segment.connectorProposal !== undefined ||
+    segment.triggerProposal !== undefined
+  )
+    return [];
   // So does a question card (`data-find-skip`): it folds and pages its fields.
   if (segment.request !== undefined) return [];
   // The sandbox card paints live state from the app's list, never the call's
@@ -851,6 +855,17 @@ function toolSegmentSearchText(segment: ToolSegment): ReadonlyArray<string> {
   // A page row paints nothing find can reach: its document is inside a
   // sandboxed frame, and the row's own chrome is `data-find-skip`.
   if (segment.artifact !== null) return [];
+  // A skill card is found as an artifact card is: its change, kind and name.
+  if (segment.skillChange !== undefined)
+    return [
+      normalizeSearchableText(
+        [
+          artifactOperationVerb(segment.skillChange.operation),
+          "skill",
+          segment.skillChange.name,
+        ].join(" "),
+      ),
+    ];
   // The same for an app row: the app is a sandboxed document too.
   if (isMcpAppToolCall(segment)) return [];
   if (segment.agentMessageSend !== null) {

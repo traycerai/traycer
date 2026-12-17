@@ -5,6 +5,7 @@ import type {
   EnvironmentTransportRequest,
 } from "../../environment/environment-cloud";
 import type {
+  ConnectorBindingAllowRequest,
   ConnectorBindingDetails,
   ConnectorBindingStateWrite,
   ConnectorBindingWrite,
@@ -49,6 +50,36 @@ const BINDING: ConnectorBindingDetails = {
   ...BINDING_WRITE,
   paused: false,
   origin: "manual",
+};
+
+const ALLOW_WRITE: ConnectorBindingAllowRequest = {
+  ...BOT,
+  proposalRef: "proposal-block-1",
+  installKey: "S1",
+  installSnapshot: { state: "connected", installKeys: ["S1"] },
+  catalogueId: "sentry",
+  scopeKey: "project:checkout-web",
+  eventKind: "issue.created",
+  filters: { levels: ["fatal"] },
+};
+
+const ALLOW_BINDING_WRITE: ConnectorBindingWrite = {
+  id: "binding-sentry-1",
+  provider: "sentry",
+  installKey: "S1",
+  ...BOT,
+  scopeKey: ALLOW_WRITE.scopeKey,
+  triggers: [{ kind: ALLOW_WRITE.eventKind, parameters: ALLOW_WRITE.filters }],
+  createdByUserId: "user-1",
+  createdAt: STAMP,
+  updatedAt: STAMP,
+};
+
+const MANUAL_DUPLICATE: ConnectorBindingDetails = {
+  ...ALLOW_BINDING_WRITE,
+  paused: false,
+  origin: "manual",
+  originRef: null,
 };
 
 const ENABLED_CHANNEL = {
@@ -189,6 +220,102 @@ describe("botConnectorSettingsViaHttp routes", () => {
     expect(Object.fromEntries(sent[0]?.url.searchParams ?? [])).toEqual(
       BOT_QUERY,
     );
+  });
+
+  it("reads a proposal decision with proposalRef and requires matching receipt evidence", async () => {
+    const proposalRef = "proposal-block-1";
+    const answer = {
+      bindings: [MANUAL_DUPLICATE],
+      supportsPause: true,
+      proposalDecision: {
+        state: "bound",
+        bindingId: MANUAL_DUPLICATE.id,
+        createdAt: MANUAL_DUPLICATE.createdAt,
+      },
+    };
+    const valid = transportAnswering(json(200, answer));
+    const request = {
+      op: "bindings.list",
+      bot: { ...BOT, proposalRef },
+    } as const;
+
+    expect(await call(valid.transport, request)).toEqual({
+      kind: "ok",
+      answer: {
+        op: "bindings.list",
+        bindings: [MANUAL_DUPLICATE],
+        supportsPause: true,
+        proposalDecision: answer.proposalDecision,
+      },
+    });
+    expect(valid.sent[0]?.request.method).toBe("GET");
+    expect(valid.sent[0]?.url.pathname).toBe("/api/connector-bindings");
+    expect(Object.fromEntries(valid.sent[0]?.url.searchParams ?? [])).toEqual({
+      ...BOT_QUERY,
+      proposalRef,
+    });
+    expect(valid.sent[0]?.request.body).toBeNull();
+
+    const mismatched = transportAnswering(
+      json(200, {
+        ...answer,
+        proposalDecision: {
+          ...answer.proposalDecision,
+          bindingId: "another-binding",
+        },
+      }),
+    );
+    expect(await call(mismatched.transport, request)).toEqual({
+      kind: "unavailable",
+    });
+  });
+
+  it("allows through from-proposal and preserves an already-added manual binding", async () => {
+    const { transport, sent } = transportAnswering(
+      json(200, { binding: MANUAL_DUPLICATE, alreadyAdded: true }),
+    );
+
+    expect(
+      await call(transport, { op: "bindings.allow", write: ALLOW_WRITE }),
+    ).toEqual({
+      kind: "ok",
+      answer: {
+        op: "bindings.allow",
+        binding: MANUAL_DUPLICATE,
+        alreadyAdded: true,
+      },
+    });
+    expect(sent[0]?.request.method).toBe("POST");
+    expect(sent[0]?.url.pathname).toBe("/api/connector-bindings/from-proposal");
+    expect(sent[0]?.url.search).toBe("");
+    expect(sent[0]?.request.body).toEqual(ALLOW_WRITE);
+    expect(sent[0]?.request.headers["Content-Type"]).toBe("application/json");
+  });
+
+  it("refuses Allow responses whose bot or selected install disagrees with the request", async () => {
+    const responses = [
+      {
+        binding: {
+          ...MANUAL_DUPLICATE,
+          taskId: "another-task",
+        },
+        alreadyAdded: false,
+      },
+      {
+        binding: {
+          ...MANUAL_DUPLICATE,
+          installKey: "replacement-install",
+        },
+        alreadyAdded: false,
+      },
+    ];
+
+    for (const body of responses) {
+      const { transport } = transportAnswering(json(200, body));
+      expect(
+        await call(transport, { op: "bindings.allow", write: ALLOW_WRITE }),
+      ).toEqual({ kind: "unavailable" });
+    }
   });
 
   it("projects legacy binding rows to manual and hides pause when the server omits support", async () => {

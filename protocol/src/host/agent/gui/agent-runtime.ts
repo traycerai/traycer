@@ -663,13 +663,17 @@ export const toolCallCompletedEventSchemaPreSkillChange = lazySchema(() =>
     nextSteps: toolCallNextStepsSchema.optional(),
   }),
 );
-export const toolCallCompletedEventSchema = lazySchema(() =>
+export const toolCallCompletedEventSchemaPreTriggerProposal = lazySchema(() =>
   toolCallCompletedEventSchemaPreSkillChange.extend({
     // The skill change an agent made, host-stamped on a card the host writes
-    // itself. No registered `chat.subscribe` line carries it yet
-    // (`CHAT_SUBSCRIBE_SKILL_CHANGE_MINOR`). Optional for the same reason as
+    // itself (`chat.subscribe@1.61`). Optional for the same reason as
     // `quotedPersonMessage`.
     skillChange: toolCallSkillChangeSchema.optional(),
+  }),
+);
+
+export const toolCallCompletedEventSchema = lazySchema(() =>
+  toolCallCompletedEventSchemaPreTriggerProposal.extend({
     triggerProposal: triggerProposalStampSchema.optional(),
   }),
 );

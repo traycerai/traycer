@@ -43,6 +43,7 @@ export interface BotSettingsTarget {
   readonly taskId: string;
   readonly botChatId: string;
   readonly view: BotSettingsView;
+  readonly initialTab?: "triggers";
   /** The control that opened the settings, which closing returns focus to. */
   readonly opener: HTMLElement | null;
   readonly anchor: BotSettingsAnchorLease;
@@ -72,11 +73,28 @@ export function openBotSettings(
   openBotView({ taskId, botChatId, view: "settings", opener, releaseAnchor });
 }
 
+export function openBotTriggers(
+  taskId: string,
+  botChatId: string,
+  opener: HTMLElement,
+): void {
+  if (useBotSettingsDialogStore.getState().target !== null) return;
+  openBotView({
+    taskId,
+    botChatId,
+    view: "settings",
+    initialTab: "triggers",
+    opener,
+    releaseAnchor: null,
+  });
+}
+
 /** An opening of the bot's settings, or of one of their confirms alone. */
 interface BotViewRequest {
   readonly taskId: string;
   readonly botChatId: string;
   readonly view: BotSettingsView;
+  readonly initialTab?: "triggers";
   /** The control that opened it, which closing returns focus to. */
   readonly opener: HTMLElement | null;
   /** Called once the opening has closed and given focus back. */
@@ -100,6 +118,9 @@ function openBotView(request: BotViewRequest): void {
       taskId,
       botChatId,
       view,
+      ...(request.initialTab === undefined
+        ? {}
+        : { initialTab: request.initialTab }),
       opener,
       anchor: anchorLease(releaseAnchor),
       opening: nextSettingsOpening,
