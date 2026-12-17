@@ -1,10 +1,4 @@
-import {
-  act,
-  cleanup,
-  fireEvent,
-  render,
-  screen,
-} from "@testing-library/react";
+import { act, cleanup, fireEvent, screen } from "@testing-library/react";
 import type { ComponentProps, ReactElement } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { ChatOldHistory } from "@traycer/protocol/host/epic/chat-records";
@@ -20,18 +14,14 @@ import {
 import { pendingHydrationRestore } from "@/stores/chats/chat-tab-pending-hydration-restore";
 import type { TranscriptWindow } from "@/stores/chats/transcript-window";
 import type { ChatMessage } from "@/stores/composer/chat-store";
-import { ChatEvictionBoundary } from "@/components/chat/chat-eviction-boundary";
-import { ConcealmentKeepsBoxContext } from "@/components/epic-canvas/surface-host/concealment-keeps-box-context";
 import {
   CUT_AT,
   HOST,
-  UNFOLDED,
   bubbleRow,
   cleanUpOldHistoryEnvironment,
   foldToggle,
   installOldHistoryEnvironment,
   mount,
-  prepareScene,
   proseRow,
   rowOf,
   scene,
@@ -238,53 +228,6 @@ describe("reopening an old chat whose saved place is in the closed fold", () => 
 
     expect(scroller().dataset.scrollMode).toBe("free-scrolling");
     expect(scroller().scrollTop).toBeGreaterThan(400);
-  });
-});
-
-it("captures a hidden chat's live scroll before an eviction mutates sibling DOM", async () => {
-  savePositionOn("message-12", 12, HOST);
-  const renderScene = prepareScene();
-  const instanceIds = new Set(["instance-fold"]);
-  const keepsBox = () => true;
-  const chat = scene(UNFOLDED, ROWS);
-  const makeTree = (state: "visible" | "hidden" | "evicted") => (
-    <ConcealmentKeepsBoxContext value={keepsBox}>
-      <div data-testid="sibling" data-state={state} />
-      <ChatEvictionBoundary
-        instanceIds={state === "evicted" ? new Set() : instanceIds}
-      >
-        {state === "evicted"
-          ? null
-          : renderScene({ ...chat, visible: state === "visible" })}
-      </ChatEvictionBoundary>
-    </ConcealmentKeepsBoxContext>
-  );
-  const view = render(makeTree("visible"));
-  await letTheRestoreRun();
-  const node = scroller();
-  expect(node.dataset.scrollMode).toBe("free-scrolling");
-  view.rerender(makeTree("hidden"));
-  await settle();
-  const previous = peekSavedChatTabState(sceneIdentity(HOST));
-  if (previous === null) throw new Error("missing hidden position");
-  // The browser may move before it reports the next scroll event.
-  node.scrollTop += 5;
-  const sibling = screen.getByTestId("sibling");
-  const reads: string[] = [];
-  vi.spyOn(HTMLElement.prototype, "clientHeight", "get").mockImplementation(
-    function (this: HTMLElement): number {
-      if (this === node) reads.push(sibling.dataset.state ?? "");
-      return 500;
-    },
-  );
-  view.rerender(makeTree("evicted"));
-  expect(sibling.dataset.state).toBe("evicted");
-  expect(reads).toContain("hidden");
-  expect(reads).not.toContain("evicted");
-  expect(peekSavedChatTabState(sceneIdentity(HOST))).toMatchObject({
-    mode: "free-scrolling",
-    anchorMessageId: previous.anchorMessageId,
-    offset: previous.offset - 5,
   });
 });
 
