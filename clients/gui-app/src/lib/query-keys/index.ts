@@ -129,6 +129,7 @@ export {
   sandboxQueryKeys,
 } from "@/lib/query-keys/sandbox-query-keys";
 export {
+  isSkillActivityOf,
   isSkillListOf,
   skillStoreMutationKeys,
   skillStoreQueryKeys,
