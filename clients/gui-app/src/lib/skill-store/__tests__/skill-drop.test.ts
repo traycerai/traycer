@@ -172,7 +172,10 @@ describe("a SKILL.md whose plain name or description YAML cannot read", () => {
 
     expect(result.name).toBe("deploy-steps");
     expect(result.description).toBe("Use when: shipping a release");
-    expect(filePaths(result.files)).toEqual(["SKILL.md", "references/guide.md"]);
+    expect(filePaths(result.files)).toEqual([
+      "SKILL.md",
+      "references/guide.md",
+    ]);
     const stored = result.files[0].bytes;
     expect(decoder.decode(stored)).toBe(
       '---\nname: "deploy-steps"\ndescription: "Use when: shipping a release"\nlicense: MIT\n---\nNote: keep this line as is.\n',
