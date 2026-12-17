@@ -44,6 +44,12 @@ import {
   recordPendingSandboxStageCreated,
   markPendingSandboxStageRowSeen,
 } from "@/lib/sandboxes/pending-stage-authority";
+import {
+  holdTerminalRequestLive,
+  readTerminalRequest,
+  releaseTerminalRequestLive,
+} from "@/lib/sandboxes/pending-stage-storage";
+import { couldntStartLine } from "@/lib/sandboxes/sandbox-strings";
 import { sandboxCreateFailureMessage } from "@/hooks/sandboxes/sandbox-failure-copy";
 import { SandboxCreateError } from "@/hooks/sandboxes/use-sandbox-create-mutation";
 import {
@@ -70,6 +76,7 @@ import {
 import type { EnvironmentStatusResponseV11 } from "@traycer/protocol/host/environment-schemas";
 import {
   landingDraftIdOfOwnSurfaceKey,
+  isTaskTerminalSurface,
   stagedSandboxPinSurfaceKey,
   isWindowComposerSurfaceKey,
   surfaceHostKey,
@@ -82,12 +89,22 @@ import {
   watchLandingDraftOpen,
 } from "@/stores/home/landing-draft-owner-watch";
 import {
+  admitTerminalPress,
+  forgetTerminalRequestAnchor,
   handoffOwnerLive,
   holdHandoffOwner,
   onHandoffOwnerGone,
   markStagedSandboxInUse,
   preparingDraft,
+  rememberTerminalRequestAnchor,
+  retireTerminalRequest,
+  saveTerminalRequest,
+  stagedCreateNeedsFreshKey,
+  stagedSurfaceVersion,
+  terminalRequestAnchor,
+  terminalRequestRetireAnchor,
   trackStagedCreate,
+  type TerminalPress,
   stagedSandboxMoveInFlight,
   readStagedSandbox,
   useStagedSandboxStore,
@@ -212,9 +229,28 @@ function sandboxSessionCurrent(
   );
 }
 
-/** Whether a run in this window is driving the surface's stage. */
+interface ActiveRejoin {
+  readonly token: object;
+  readonly key: string;
+  readonly version: number;
+  readonly anchor: string | null;
+  promise: Promise<void>;
+}
+
+/** In-flight rejoins per surface; a matching double-click shares the same wait. */
+const activeRejoins = new Map<string, ActiveRejoin>();
+
+/** Presses awaiting `holdTerminalRequest` before entering `running`. */
+const pendingHolds = new Map<string, object>();
+
+function clearPendingHold(surfaceKey: string, runToken: object): void {
+  if (pendingHolds.get(surfaceKey) === runToken)
+    pendingHolds.delete(surfaceKey);
+}
+
+/** Whether a run in this window is driving or entering the surface's stage. */
 export function stagedRunActive(surfaceKey: string): boolean {
-  return running.has(surfaceKey);
+  return running.has(surfaceKey) || pendingHolds.has(surfaceKey);
 }
 
 /**
@@ -235,19 +271,18 @@ export async function runStagedSandbox(
   request: StagedRunRequest,
   deps: StagedSandboxRunDeps,
 ): Promise<void> {
-  const stage = readStagedSandbox(surfaceKey);
+  const picked = readStagedSandbox(surfaceKey);
   if (
-    stage === null ||
-    stage.phase === "handoff" ||
+    picked === null ||
+    picked.phase === "handoff" ||
     stagedSandboxMoveInFlight(surfaceKey) ||
     !pendingSandboxStageRunAllowed(surfaceKey)
   )
     return;
-  // A wake failure still names a usable sandbox, even when the original
-  // pick was New. No retry of that wake may replace the sandbox or its key.
-  const retryingWake =
-    stage.failure?.kind === "failed" && stage.failure.code === "wake";
-  const freshCreate = fresh && !retryingWake;
+  const press = prepareStagedPress(surfaceKey, picked, fresh, request.taskId);
+  if (press === null) return;
+  const { stage, terminal } = press;
+  const freshCreate = press.fresh;
   if (
     !freshCreate &&
     stage.clientRequestId !== null &&
@@ -257,9 +292,9 @@ export async function runStagedSandbox(
     // send after Cancel takes it up again (it is current once more), rather
     // than a second run racing it on the same key. Its step and times stay
     // as that run left them.
-    if (stage.phase !== "creating") {
-      useStagedSandboxStore.getState().rejoin(surfaceKey);
-    }
+    await rejoinStagedRun(surfaceKey, stage, terminal, () =>
+      runStagedSandbox(surfaceKey, false, request, deps),
+    );
     return;
   }
   const session: SandboxSession = {
@@ -271,20 +306,308 @@ export async function runStagedSandbox(
     .getState()
     .begin(surfaceKey, freshCreate, deps.now(), request.resume);
   if (clientRequestId === null) return;
-  running.set(surfaceKey, clientRequestId);
+  activeRejoins.delete(surfaceKey);
+  const version = stagedSurfaceVersion(surfaceKey);
+  const runToken = {};
+  pendingHolds.set(surfaceKey, runToken);
   if (landingDraftIdOfOwnSurfaceKey(surfaceKey) !== null)
     ownStageDeps.set(surfaceKey, { deps, ...session });
+  let enteredRun = false;
   try {
+    if (
+      terminal !== null &&
+      !(await acquireRunEntry({
+        terminal,
+        picked,
+        clientRequestId,
+        runToken,
+        version,
+      }))
+    )
+      return;
+    clearPendingHold(surfaceKey, runToken);
+    enteredRun = true;
+    running.set(surfaceKey, clientRequestId);
     await drivePreparedRun(
-      { surfaceKey, clientRequestId, session, ...request },
+      { surfaceKey, clientRequestId, session, terminal, ...request },
       stage,
       freshCreate,
       deps,
     );
   } finally {
-    if (running.get(surfaceKey) === clientRequestId) running.delete(surfaceKey);
+    clearPendingHold(surfaceKey, runToken);
+    if (enteredRun) {
+      if (running.get(surfaceKey) === clientRequestId)
+        running.delete(surfaceKey);
+      void releaseTerminalRequestLive(surfaceKey, clientRequestId);
+    }
     releaseOrphanedOwnStage(surfaceKey);
   }
+}
+
+/**
+ * What a press runs: the stage, whether it takes a fresh key, and the saved
+ * terminal request it runs under. A terminal on a draft or a task tab is
+ * opened again after a restart with this run's key, so its press takes up
+ * or checks that request first; `null` when the press was declined.
+ */
+function prepareStagedPress(
+  surfaceKey: string,
+  picked: StagedSandbox,
+  fresh: boolean,
+  taskId: string | null,
+): {
+  readonly stage: StagedSandbox;
+  readonly fresh: boolean;
+  readonly terminal: TerminalPress | null;
+} | null {
+  const anchor = terminalRequestAnchor(surfaceKey, picked);
+  // A task tab's picker sends its terminal with the task; a draft's goes
+  // before any task exists. A run without them keeps no saved request: main's
+  // picker and mobile dialog tests drive a tab's run with no task and no Web
+  // Locks, and their expectations hold.
+  const ownRun = isTaskTerminalSurface(surfaceKey)
+    ? taskId !== null && picked.sendTaken
+    : taskId === null;
+  const terminal =
+    anchor === null || !ownRun
+      ? null
+      : { surfaceKey, anchor, userId: signedInUserId() };
+  const admission =
+    terminal === null ? "admitted" : admitTerminalPress(terminal, picked);
+  if (terminal !== null && admission === "declined") {
+    declineTerminalPress(terminal, picked.clientRequestId, picked, false);
+    return null;
+  }
+  const stage = readStagedSandbox(surfaceKey);
+  if (stage === null) return null;
+  // A wake failure still names a usable sandbox, even when the original
+  // pick was New. No retry of that wake may replace the sandbox or its key.
+  const retryingWake =
+    stage.failure?.kind === "failed" && stage.failure.code === "wake";
+  return {
+    stage,
+    terminal,
+    fresh: fresh && !retryingWake && admission !== "adopted",
+  };
+}
+
+/** Whether a pre-entry press is still the current press on its surface and anchor. */
+function isRunCurrent(input: {
+  readonly terminal: TerminalPress;
+  readonly clientRequestId: string;
+  readonly runToken: object;
+  readonly version: number;
+}): () => boolean {
+  const { terminal, clientRequestId, runToken, version } = input;
+  const { surfaceKey, userId, anchor } = terminal;
+  return () => {
+    if (
+      pendingHolds.get(surfaceKey) !== runToken ||
+      stagedSurfaceVersion(surfaceKey) !== version ||
+      running.get(surfaceKey) === clientRequestId ||
+      !stillCurrent(surfaceKey, clientRequestId) ||
+      signedInUserId() !== userId
+    )
+      return false;
+    const currentStage = readStagedSandbox(surfaceKey);
+    return (
+      currentStage !== null &&
+      terminalRequestRetireAnchor(surfaceKey, currentStage) === anchor
+    );
+  };
+}
+
+/** Acquires the live hold and saved request for a fresh press before it enters `running`. */
+async function acquireRunEntry(input: {
+  readonly terminal: TerminalPress;
+  readonly picked: StagedSandbox;
+  readonly clientRequestId: string;
+  readonly runToken: object;
+  readonly version: number;
+}): Promise<boolean> {
+  const { terminal, picked, clientRequestId, runToken, version } = input;
+  rememberTerminalRequestAnchor(
+    terminal.surfaceKey,
+    clientRequestId,
+    terminal.anchor,
+  );
+  const current = isRunCurrent({
+    terminal,
+    clientRequestId,
+    runToken,
+    version,
+  });
+  const releaseLive = await holdTerminalRequest(
+    terminal,
+    picked,
+    clientRequestId,
+    current,
+  );
+  if (releaseLive === null || !current()) {
+    if (releaseLive !== null) void releaseLive();
+    if (
+      terminal.userId === null ||
+      readTerminalRequest(terminal.userId, terminal.anchor)?.clientRequestId !==
+        clientRequestId
+    )
+      forgetTerminalRequestAnchor(
+        terminal.surfaceKey,
+        clientRequestId,
+        terminal.anchor,
+      );
+    return false;
+  }
+  return true;
+}
+
+/**
+ * A repeat takes up the run still driving the stage's key after a Cancel.
+ * A matching double-click shares the active wait; if the cancelled run ended
+ * while this press took up its saved request, the press runs again (`again`)
+ * on the same key.
+ */
+function rejoinStagedRun(
+  surfaceKey: string,
+  stage: StagedSandbox,
+  terminal: TerminalPress | null,
+  again: () => Promise<void>,
+): Promise<void> {
+  const joined = stage.clientRequestId;
+  if (stage.phase === "creating" || joined === null) return Promise.resolve();
+  const version = stagedSurfaceVersion(surfaceKey);
+  const anchor = terminal?.anchor ?? null;
+  const active = activeRejoins.get(surfaceKey);
+  if (
+    active !== undefined &&
+    active.key === joined &&
+    active.version === version &&
+    active.anchor === anchor
+  )
+    return active.promise;
+  const token = {};
+  const entry: ActiveRejoin = {
+    token,
+    key: joined,
+    version,
+    anchor,
+    promise: Promise.resolve(),
+  };
+  activeRejoins.set(surfaceKey, entry);
+  entry.promise = driveRejoinStagedRun({
+    surfaceKey,
+    stage,
+    terminal,
+    joined,
+    version,
+    token,
+    again,
+  });
+  return entry.promise;
+}
+
+async function driveRejoinStagedRun(input: {
+  readonly surfaceKey: string;
+  readonly stage: StagedSandbox;
+  readonly terminal: TerminalPress | null;
+  readonly joined: string;
+  readonly version: number;
+  readonly token: object;
+  readonly again: () => Promise<void>;
+}): Promise<void> {
+  const { surfaceKey, stage, terminal, joined, version, token, again } = input;
+  const isCurrent = (): boolean => {
+    if (
+      activeRejoins.get(surfaceKey)?.token !== token ||
+      stagedSurfaceVersion(surfaceKey) !== version ||
+      (terminal !== null && signedInUserId() !== terminal.userId)
+    )
+      return false;
+    const currentStage = readStagedSandbox(surfaceKey);
+    return (
+      currentStage !== null &&
+      currentStage.phase === "staged" &&
+      currentStage.clientRequestId === joined &&
+      (terminal === null ||
+        terminalRequestAnchor(surfaceKey, currentStage) === terminal.anchor)
+    );
+  };
+  let releaseLive: (() => Promise<void>) | null = null;
+  try {
+    if (terminal !== null) {
+      releaseLive = await holdTerminalRequest(
+        terminal,
+        stage,
+        joined,
+        isCurrent,
+      );
+      if (releaseLive === null) return;
+    }
+    if (!isCurrent()) {
+      void releaseLive?.();
+      return;
+    }
+    if (running.get(surfaceKey) === joined) {
+      useStagedSandboxStore.getState().rejoin(surfaceKey);
+      return;
+    }
+    if (activeRejoins.get(surfaceKey)?.token === token)
+      activeRejoins.delete(surfaceKey);
+    await again();
+    if (running.get(surfaceKey) !== joined) void releaseLive?.();
+  } finally {
+    if (activeRejoins.get(surfaceKey)?.token === token)
+      activeRejoins.delete(surfaceKey);
+  }
+}
+
+/**
+ * The run holds its saved terminal request, live and saved, or the press is
+ * declined (unless it became stale while waiting).
+ */
+async function holdTerminalRequest(
+  terminal: TerminalPress,
+  before: StagedSandbox,
+  clientRequestId: string,
+  isCurrent: () => boolean,
+): Promise<(() => Promise<void>) | null> {
+  const { surfaceKey, userId, anchor } = terminal;
+  if (!isCurrent()) return null;
+  const releaseLive =
+    userId === null
+      ? null
+      : await holdTerminalRequestLive({
+          surfaceKey,
+          userId,
+          anchor,
+          owner: clientRequestId,
+          isCurrent,
+        });
+  if (!isCurrent()) {
+    void releaseLive?.();
+    return null;
+  }
+  if (releaseLive === null) {
+    declineTerminalPress(terminal, clientRequestId, before, false);
+    return null;
+  }
+  const outcome = await saveTerminalRequest({
+    press: terminal,
+    before,
+    clientRequestId,
+    isCurrent,
+    releaseLive,
+  });
+  if (outcome === "saved") return releaseLive;
+  void releaseLive();
+  if (outcome !== "stale" && isCurrent())
+    declineTerminalPress(
+      terminal,
+      clientRequestId,
+      before,
+      outcome === "unproven",
+    );
+  return null;
 }
 
 /** The preflight and the accepted run share one resolved environment and attempt budget. */
@@ -681,6 +1004,63 @@ function report(
 
 function fail(surfaceKey: string, failure: StagedSandboxFailure): void {
   useStagedSandboxStore.getState().report(surfaceKey, { failure });
+  // A create refused, or a new sandbox that failed, spent its saved terminal
+  // request: the next press saves a new one.
+  const stage = readStagedSandbox(surfaceKey);
+  if (stage !== null && stagedCreateNeedsFreshKey(stage))
+    retireTerminalRequest(surfaceKey, stage);
+}
+
+/**
+ * A terminal run that could not hold its saved request creates nothing. Its
+ * press ends with the key the stage had before it and says it couldn't
+ * start; pressing Open terminal again asks again.
+ */
+function declineTerminalPress(
+  terminal: TerminalPress,
+  clientRequestId: string | null,
+  before: StagedSandbox,
+  unproven: boolean,
+): void {
+  const { surfaceKey } = terminal;
+  if (readStagedSandbox(surfaceKey)?.clientRequestId !== clientRequestId)
+    return;
+  useStagedSandboxStore.getState().report(surfaceKey, {
+    phase: "staged",
+    clientRequestId: unproven ? clientRequestId : before.clientRequestId,
+    failure: {
+      kind: "refused",
+      message: couldntStartLine(before.target.name),
+      freshCreateKey: unproven || stagedCreateNeedsFreshKey(before),
+    },
+  });
+}
+
+/**
+ * Just before a create goes out: the saved terminal request is still this
+ * run's. If another request took its place, the press is declined.
+ */
+function terminalRequestHeldAtDispatch(run: StagedRun): boolean {
+  const { terminal, surfaceKey, clientRequestId } = run;
+  if (terminal === null) return true;
+  const stage = readStagedSandbox(surfaceKey);
+  const anchor =
+    stage === null
+      ? terminal.anchor
+      : (terminalRequestRetireAnchor(surfaceKey, stage) ?? terminal.anchor);
+  if (
+    readTerminalRequest(terminal.userId, anchor)?.clientRequestId ===
+    clientRequestId
+  )
+    return true;
+  if (stage !== null)
+    declineTerminalPress(
+      { ...terminal, anchor },
+      clientRequestId,
+      stage,
+      false,
+    );
+  return false;
 }
 
 /** What the surface's send adds to the create. */
@@ -700,6 +1080,8 @@ interface StagedRun extends StagedRunRequest {
   readonly clientRequestId: string;
   readonly session: SandboxSession;
   readonly environmentId: string | null;
+  /** The saved terminal request the run holds, or `null` when it keeps none. */
+  readonly terminal: TerminalPress | null;
 }
 
 /** Reuses a created sandbox and retries its wake before considering a create. */
@@ -853,7 +1235,8 @@ function createSandbox(
       mutationFn: async () => {
         if (
           !stillCurrent(run.surfaceKey, run.clientRequestId) ||
-          !sandboxSessionCurrent(run.session, auth)
+          !sandboxSessionCurrent(run.session, auth) ||
+          !terminalRequestHeldAtDispatch(run)
         ) {
           return {
             kind: "network-error",
@@ -956,7 +1339,7 @@ function isComposerPickSurface(surfaceKey: string): boolean {
     isWindowComposerSurfaceKey(surfaceKey) ||
     landingDraftIdOfOwnSurfaceKey(surfaceKey) !== null ||
     surfaceKey.startsWith(surfaceHostKey("new-conversation", "")) ||
-    surfaceKey.startsWith(surfaceHostKey("new-terminal", ""))
+    isTaskTerminalSurface(surfaceKey)
   );
 }
 
@@ -1334,6 +1717,7 @@ function handOff(
   }
   const pinKey = stagedSandboxPinSurfaceKey(surfaceKey, windowSurfaceKey);
   markStagedSandboxInUse(surfaceKey, hostId);
+  retireTerminalRequest(surfaceKey, readStagedSandbox(surfaceKey));
   applyAccountWrite(lifetime, () => {
     useSurfaceHostSelectionStore.getState().setSelection(pinKey, hostId);
   });

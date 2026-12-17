@@ -1,7 +1,6 @@
 /**
  * What the task panel reads of a teammate's bots (`useTeammateTaskBots`): the
- * task's cloud chat list, once it has answered with rows whose computer stated
- * what they are, and nothing before that or without it.
+ * task's cloud chat list, once it has answered.
  *
  * The list itself is the app's shared query, answered here by a double; its
  * own suites cover the request, the cache and the retries.
@@ -15,12 +14,7 @@ import type {
   HostRpcError,
   ResponseOfMethod,
 } from "@traycer-clients/shared/host-transport/host-messenger";
-import type { ConnectionManifest } from "@traycer/protocol/framework/ws-protocol";
 import type { HostRpcRegistry } from "@traycer/protocol/host/index";
-import {
-  recordNegotiatedHostManifest,
-  resetNegotiatedManifests,
-} from "@traycer-clients/shared/host-transport/negotiated-manifest-registry";
 import type { UseCloudChatListArgs } from "@/hooks/chats/use-cloud-chat-queries";
 import {
   chatProjection,
@@ -28,14 +22,8 @@ import {
   warmEpic,
 } from "@/components/layout/tabs/side-strip/__tests__/warm-epic-fixture";
 import {
-  BASE_COMPUTER_METHODS,
-  BRANCH_COMPUTER_METHODS,
-  manifestOf,
-} from "@/lib/bots-in-tasks/test-support/negotiated-methods";
-import {
   __getOpenEpicRegistryForTests,
   EpicSessionContext,
-  handleHostIds,
 } from "@/lib/registries/epic-session-registry";
 import { useTeammateTaskBots } from "../use-teammate-task-bots";
 
@@ -45,12 +33,7 @@ type CloudChatListResult = UseQueryResult<
 >;
 
 /** Only what the hook reads of the query. */
-type CloudChatListDouble = Pick<
-  CloudChatListResult,
-  "data" | "isError" | "dataUpdatedAt" | "isFetching"
-> & {
-  readonly refetch: (options: { readonly cancelRefetch: boolean }) => void;
-};
+type CloudChatListDouble = Pick<CloudChatListResult, "data" | "isError">;
 
 const cloudChatList = vi.hoisted(() =>
   vi.fn<(args: UseCloudChatListArgs) => CloudChatListDouble>(),
@@ -60,59 +43,24 @@ vi.mock("@/hooks/chats/use-cloud-chat-queries", () => ({
   useCloudChatList: cloudChatList,
 }));
 
-/** The clock the suite holds still: the moment the computer's manifest is first read. */
-const NOW = 1_000_000;
-
-const refetch = vi.fn<(options: { readonly cancelRefetch: boolean }) => void>();
-
-/**
- * Only what the hook reads of the query: its data, whether it failed, and
- * when the rows were fetched.
- */
-function listAnswersAt(
-  answer: Pick<CloudChatListResult, "data" | "isError">,
-  fetchedAt: number,
-): void {
-  cloudChatList.mockReturnValue({
-    ...answer,
-    dataUpdatedAt: fetchedAt,
-    isFetching: false,
-    refetch,
-  });
-}
-
-/** The rows were fetched after the manifest was read: they state their kinds. */
 function listAnswers(
   answer: Pick<CloudChatListResult, "data" | "isError">,
 ): void {
-  listAnswersAt(answer, NOW + 1);
+  cloudChatList.mockReturnValue(answer);
 }
 
 const EPIC_ID = "task-1";
-const HOST = "host-a";
-/** A computer whose cloud chat list states each chat's kind (1.3 and up). */
-const STATES_KINDS = manifestOf(BRANCH_COMPUTER_METHODS, {
-  "epic.listCloudChats": { major: 1, minor: 3 },
-});
-const NOT_STATING_KINDS = manifestOf(BASE_COMPUTER_METHODS, {
-  "epic.listCloudChats": { major: 1, minor: 2 },
-});
 
-/** The open task's session, on a computer that negotiated `manifest`. */
-function openTask(
-  manifest: ConnectionManifest,
-  artifactIds: ReadonlyArray<string>,
-): void {
+/** The open task's session, with the snapshot's artifact ids staged. */
+function openTask(artifactIds: ReadonlyArray<string>): void {
   warmEpic(EPIC_ID, [chatProjection("local-chat", {})]);
   const handle = __getOpenEpicRegistryForTests().peek(EPIC_ID);
   if (handle === null) throw new Error(`${EPIC_ID} is not warm`);
-  handleHostIds.set(handle, HOST);
   act(() => {
     handle.store.setState((state) => ({
       artifacts: { ...state.artifacts, allIds: artifactIds },
       snapshotLoaded: true,
     }));
-    recordNegotiatedHostManifest(HOST, manifest);
   });
 }
 
@@ -154,16 +102,12 @@ function chat(
 }
 
 beforeEach(() => {
-  vi.spyOn(Date, "now").mockReturnValue(NOW);
-  openTask(STATES_KINDS, []);
+  openTask([]);
 });
 
 afterEach(() => {
   cleanup();
   coolAllEpics();
-  // The computer is forgotten, so the next test reads it for the first time.
-  resetNegotiatedManifests();
-  vi.mocked(Date.now).mockRestore();
   vi.resetAllMocks();
 });
 
@@ -184,20 +128,7 @@ describe("useTeammateTaskBots", () => {
     expect(result.current).toEqual([]);
   });
 
-  it("lists nothing from an older host's rows, which state no kind", () => {
-    coolAllEpics();
-    openTask(NOT_STATING_KINDS, []);
-    listAnswers({
-      data: { chats: [chat("bot-a", {}), chat("bot-b", {})] },
-      isError: false,
-    });
-
-    const { result } = renderBots("task-1");
-
-    expect(result.current).toEqual([]);
-  });
-
-  it("lists a top-level row its computer has not labelled, as a bot marked unlabelled, from a host that states kinds", () => {
+  it("lists a top-level row its computer has not labelled, as a bot marked unlabelled", () => {
     listAnswers({
       data: {
         chats: [chat("top", {}), chat("child", { parentChatId: "top" })],
@@ -247,7 +178,7 @@ describe("useTeammateTaskBots", () => {
 
   it("lists a row under an artifact that is in neither the live nor the deleted artifacts as a bot", () => {
     coolAllEpics();
-    openTask(STATES_KINDS, ["artifact-other"]);
+    openTask(["artifact-other"]);
     listAnswers({
       data: {
         chats: [chat("under-purged", { parentChatId: "artifact-gone" })],
@@ -262,19 +193,9 @@ describe("useTeammateTaskBots", () => {
     ]);
   });
 
-  it("lists nothing by position from rows fetched before the computer's manifest was read, and fetches the list again", () => {
-    listAnswersAt({ data: { chats: [chat("top", {})] }, isError: false }, NOW);
-
-    const { result } = renderBots("task-1");
-
-    expect(result.current).toEqual([]);
-    expect(refetch).toHaveBeenCalledTimes(1);
-    expect(refetch).toHaveBeenCalledWith({ cancelRefetch: false });
-  });
-
   it("keeps an unlabelled row whose parent is one of the task's artifacts out of the list", () => {
     coolAllEpics();
-    openTask(STATES_KINDS, ["artifact-1"]);
+    openTask(["artifact-1"]);
     listAnswers({
       data: {
         chats: [

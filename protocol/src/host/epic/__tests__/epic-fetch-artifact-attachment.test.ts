@@ -9,46 +9,36 @@ import { RELEASED_FLOOR_METHOD_NAMES } from "@traycer/protocol/host/released-flo
 import { releasedMethodNames } from "@traycer/protocol/host/__tests__/__fixtures__/released-method-names";
 import { assetMediaTypeSchema } from "@traycer/protocol/host/asset-stream-schemas";
 import { imageSha256HexSchema } from "@traycer/protocol/persistence/epic/images";
-import {
-  epicFetchArtifactAttachmentUpgradeV10ToV11,
-  epicFetchArtifactAttachmentV10,
-  epicFetchArtifactAttachmentV11,
-} from "@traycer/protocol/host/epic/contracts";
+import { epicFetchArtifactAttachmentV11 } from "@traycer/protocol/host/epic/contracts";
 import {
   fetchArtifactAttachmentFoundSchema,
   fetchArtifactAttachmentRequestSchema,
   fetchArtifactAttachmentResponseSchema,
-  projectEpicFetchArtifactAttachmentResponseToV10,
 } from "@traycer/protocol/host/epic/artifact-attachment";
 
 const METHOD = "epic.fetchArtifactAttachment";
 const HASH = "ab".repeat(32);
 
 describe("epic.fetchArtifactAttachment is optional, not floor", () => {
-  it("is registered at 1.1, growing from 1.0, with an unsupported degrade", () => {
-    expect(epicFetchArtifactAttachmentV10.method).toBe(METHOD);
-    expect(epicFetchArtifactAttachmentV10.schemaVersion).toEqual({
+  it("is registered at 1.1 only, with an unsupported degrade", () => {
+    expect(epicFetchArtifactAttachmentV11.method).toBe(METHOD);
+    expect(epicFetchArtifactAttachmentV11.schemaVersion).toEqual({
       major: 1,
-      minor: 0,
+      minor: 1,
     });
     expect(Object.hasOwn(hostRpcRegistry, METHOD)).toBe(true);
     expect(hostRpcRegistry[METHOD].degrade).toEqual({ kind: "unsupported" });
     expect(hostRpcRegistry[METHOD][1].latestMinor).toBe(1);
-    expect(hostRpcRegistry[METHOD][1].versions[0]?.contract).toBe(
-      epicFetchArtifactAttachmentV10,
-    );
+    expect(Object.keys(hostRpcRegistry[METHOD][1].versions)).toEqual(["1"]);
     expect(hostRpcRegistry[METHOD][1].versions[1]?.contract).toBe(
       epicFetchArtifactAttachmentV11,
     );
     expect(
       hostRpcRegistry[METHOD][1].versions[1]?.upgradeFromPreviousVersion,
-    ).toBe(epicFetchArtifactAttachmentUpgradeV10ToV11);
-    expect(
-      hostRpcRegistry[METHOD][1].versions[1]?.responseGrowthProjectionGated,
-    ).toBe(true);
+    ).toBeNull();
   });
 
-  it("passes registry validation with the 1.1 response growth", () => {
+  it("passes registry validation", () => {
     expect(() =>
       validateVersionedRpcRegistry({
         "epic.fetchArtifactAttachment":
@@ -261,27 +251,5 @@ describe("the downloading answer", () => {
         ...progress,
       }).success,
     ).toBe(false);
-  });
-
-  it("is rejected by the frozen 1.0 response schema", () => {
-    expect(
-      epicFetchArtifactAttachmentV10.responseSchema.safeParse(downloading)
-        .success,
-    ).toBe(false);
-  });
-
-  it("is served to a 1.0 caller as exactly missing", () => {
-    expect(
-      projectEpicFetchArtifactAttachmentResponseToV10(downloading),
-    ).toStrictEqual({ ok: false, reason: "missing" });
-  });
-
-  it.each([
-    { ok: true as const, bytesBase64: "AA==", mediaType: "image/png" as const },
-    { ok: false as const, reason: "missing" as const },
-  ])("leaves a 1.0-shaped answer (ok: $ok) as it was", (answer) => {
-    expect(
-      projectEpicFetchArtifactAttachmentResponseToV10({ ...answer }),
-    ).toStrictEqual(answer);
   });
 });

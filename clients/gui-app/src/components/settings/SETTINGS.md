@@ -948,7 +948,12 @@ server id and tool toggles; declarations and Add are absent. Provider Details
 uses the persisted kind and key. Personal rows offer it only when applied-item
 metadata proves the address.
 
-The profile picker lists environment profiles first, with the names of the
+The profile picker and the selected profile's config, actions and embedded rate
+limits share one **Profiles** card (matching the host panel), scoped only to
+the chosen profile. The provider header holds the viewing-host selector
+(`as reported by <host> · Use another host`) rather than a separate Rate limits
+box, and **Profiles & Limits** omits the next-run executable line (which lives
+on **CLI & Args**). The picker lists environment profiles first, with the names of the
 computers that use each account as their local sign-in. Other local sign-ins
 appear below. A confirmed signed-out computer shows **Sign in on <computer>**
 when it has no enabled profile covering it. The action starts browser or

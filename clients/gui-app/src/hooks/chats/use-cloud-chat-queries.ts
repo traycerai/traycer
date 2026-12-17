@@ -26,7 +26,7 @@ import {
   filterDeletedCloudChats,
   useCloudChatDeletions,
 } from "@/lib/chats/cloud-chat-deletions";
-import type { ListCloudChatsResponse } from "@traycer/protocol/host/epic/cloud-chat";
+import type { ListCloudChatsResponseV13 } from "@traycer/protocol/host/epic/cloud-chat-kind";
 import type { CloudChatIdentity } from "@traycer/protocol/host/epic/cloud-chat";
 import type { HostRpcRegistry } from "@traycer/protocol/host/index";
 import { useHostQuery } from "@/hooks/host/use-host-query";
@@ -154,7 +154,7 @@ export function useCloudChatList(
   const deletions = useCloudChatDeletions();
   const armChats = useEnvironmentArmChats(args.enabled ? args.taskId : "");
   const select = useCallback(
-    (data: ListCloudChatsResponse): ListCloudChatsResponse => {
+    (data: ListCloudChatsResponseV13): ListCloudChatsResponseV13 => {
       const united = uniteTaskChats(data.chats, armChats);
       const chats = filterDeletedCloudChats(united, deletions);
       return chats === data.chats ? data : { ...data, chats: [...chats] };
@@ -207,7 +207,7 @@ export function useCloudChatList(
       return viewerList;
     }
     const withArm: QueryObserverRefetchErrorResult<
-      ListCloudChatsResponse,
+      ListCloudChatsResponseV13,
       HostRpcError
     > = {
       ...viewerList,

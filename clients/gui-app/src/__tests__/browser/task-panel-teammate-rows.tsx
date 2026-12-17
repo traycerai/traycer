@@ -143,7 +143,6 @@ const CLOUD_ROWS: ReadonlyArray<CloudChatSummaryV13> = [
   }),
 ];
 const TEAMMATES = teammateTaskBots(CLOUD_ROWS, {
-  statesKinds: true,
   artifactIds: [],
 });
 
