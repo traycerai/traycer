@@ -20,6 +20,7 @@ import { admittedHostKeyIdentity } from "@traycer-clients/shared/host-client/hos
 import { useDurableStreamTransportFactory } from "@/lib/host/use-durable-stream-transport";
 import {
   EMPTY_COMM_GRAPH_SNAPSHOT,
+  type CommGraphHostStatus,
   type CommGraphSnapshot,
 } from "@/lib/comm-graph/comm-graph-events";
 import { createCommGraphCloudSubscriptionOpener } from "@/lib/comm-graph/comm-graph-cloud-stream-opener";
@@ -62,11 +63,26 @@ export function useCommGraphSnapshot(
 }
 
 /**
- * The task's graph as `useCommGraphSnapshot` reads it, and whether every
- * source's history is in: the viewer feed's initial history and each team
- * environment arm's. The graph's own readiness is the viewer feed's alone, so
- * an arm that never answers cannot hold it; a reader that must not draw from
- * part of the history waits on `historyComplete`.
+ * Where the task's history stands for a reader that must not draw from part
+ * of it: `unavailable` while the viewer feed cannot deliver (no cloud
+ * verdict, no host to relay it, or its relay down), whatever it already
+ * holds; otherwise `complete` once the viewer feed's initial history and each
+ * team environment arm's are in, `loading` before.
+ */
+export type CommGraphHistoryState = "loading" | "complete" | "unavailable";
+
+/** Relay statuses under which the feed delivers nothing until it recovers. */
+const UNDELIVERABLE_STATUSES: ReadonlySet<CommGraphHostStatus> = new Set([
+  "reconnecting",
+  "unreachable",
+  "failed",
+  "unsupported",
+]);
+
+/**
+ * The task's graph as `useCommGraphSnapshot` reads it, and where its history
+ * stands (`CommGraphHistoryState`). The graph's own readiness is the viewer
+ * feed's alone, so an arm that never answers cannot hold it.
  */
 export function useCommGraphComposition(
   epicId: string,
@@ -74,7 +90,7 @@ export function useCommGraphComposition(
   tabHostId: string | null,
 ): {
   readonly snapshot: CommGraphSnapshot;
-  readonly historyComplete: boolean;
+  readonly history: CommGraphHistoryState;
 } {
   const hostDirectory = useHostDirectoryList();
   // Stable for this component's lifetime, and reads every host dependency live
@@ -262,6 +278,11 @@ export function useCommGraphComposition(
     () => cloudManager.getSnapshot(),
     () => EMPTY_COMM_GRAPH_SNAPSHOT,
   );
+  const relayStatus = useSyncExternalStore(
+    (listener) => cloudManager.subscribe(listener),
+    () => cloudManager.getPublishedRelayStatus(),
+    (): CommGraphHostStatus => "connecting",
+  );
   useEffect(() => {
     // Old persisted local cursors may still exist after upgrading. Reconcile
     // them only after the cloud relay has accounted for its initial history;
@@ -282,11 +303,25 @@ export function useCommGraphComposition(
     () => withEnvironmentArmGraphEvents(cloudSnapshot, arm.events),
     [arm.events, cloudSnapshot],
   );
-  const historyComplete = snapshot.initialHistoryCaughtUp && arm.historySettled;
-  return useMemo(
-    () => ({ snapshot, historyComplete }),
-    [historyComplete, snapshot],
+  // A directory still loading has not yet said which hosts can relay.
+  const noRelay = hostDirectory.data !== undefined && relayHostIds.length === 0;
+  const history = commGraphHistoryState(
+    snapshot.initialHistoryCaughtUp && arm.historySettled,
+    !cloudAuthorized || noRelay || UNDELIVERABLE_STATUSES.has(relayStatus),
   );
+  return useMemo(() => ({ snapshot, history }), [history, snapshot]);
+}
+
+/**
+ * A feed that cannot deliver says so even over history it already holds: its
+ * rows stay, but nothing new reaches them until it recovers.
+ */
+function commGraphHistoryState(
+  caughtUp: boolean,
+  undeliverable: boolean,
+): CommGraphHistoryState {
+  if (undeliverable) return "unavailable";
+  return caughtUp ? "complete" : "loading";
 }
 
 /**
