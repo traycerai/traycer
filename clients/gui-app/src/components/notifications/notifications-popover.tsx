@@ -741,14 +741,6 @@ export function NotificationsPopover(
   const isEmpty = fullOccurrenceOrder.length === 0;
   const skillItemCount = skillRequests.length + skillChangeLines.length;
   const nothingToShow = isEmpty && skillItemCount === 0;
-  // Drawn among the sections, and above whatever says the feed is empty: the
-  // group shows whether or not anything else does.
-  const skillChangesGroup = (
-    <ChangedWithoutApprovalGroup
-      lines={skillChangeLines}
-      onOpen={handleOpenSkillChanges}
-    />
-  );
   const isRecentFilteredEmpty =
     !isEmpty && recentIds.length === 0 && isFiltered;
 
@@ -847,7 +839,6 @@ export function NotificationsPopover(
           <NotificationsFeedContent
             isEmpty={nothingToShow}
             presentation={feedStatus}
-            skillChanges={skillChangesGroup}
           >
             <NotificationsFeedSections
               needsYou={
@@ -858,7 +849,12 @@ export function NotificationsPopover(
                   onReview={handleReview}
                 />
               }
-              skillChanges={skillChangesGroup}
+              skillChanges={
+                <ChangedWithoutApprovalGroup
+                  lines={skillChangeLines}
+                  onOpen={handleOpenSkillChanges}
+                />
+              }
               attentionLabel={chrome.attentionLabel}
               attentionIds={attentionIds}
               recentIds={recentIds}
@@ -1256,33 +1252,20 @@ function NotificationFeedStatusBanner(props: {
   return <NotificationFeedStatus presentation={props.presentation} compact />;
 }
 
-/**
- * The feed's sections, or with nothing in them, the Changed without approval
- * group above the full-height status or the caught-up view.
- */
 function NotificationsFeedContent(props: {
   readonly isEmpty: boolean;
   readonly presentation: NotificationFeedStatusPresentation | null;
-  readonly skillChanges: ReactNode;
   readonly children: ReactNode;
 }): ReactNode {
   if (!props.isEmpty) return props.children;
-  return (
-    <div className="flex h-full min-h-0 flex-col">
-      {props.skillChanges}
-      {props.presentation === null ? (
-        <CaughtUp />
-      ) : (
-        <NotificationFeedStatus
-          presentation={props.presentation}
-          compact={false}
-        />
-      )}
-    </div>
-  );
-}
-
-function CaughtUp(): ReactNode {
+  if (props.presentation !== null) {
+    return (
+      <NotificationFeedStatus
+        presentation={props.presentation}
+        compact={false}
+      />
+    );
+  }
   return (
     <div
       className="flex h-full min-h-0 flex-1 flex-col items-center justify-center gap-2 px-4 py-8 text-center text-muted-foreground"
@@ -1437,21 +1420,19 @@ function NeedsYouGroup(props: {
 /**
  * Skills that changed without anyone's approval since the person last
  * looked, one line per environment, apart from what needs their decision.
+ * Hidden while there is none, as Needs you is.
  */
 function ChangedWithoutApprovalGroup(props: {
   readonly lines: readonly SkillChangeLine[];
   readonly onOpen: (line: SkillChangeLine) => void;
 }): ReactNode {
-  // The one decision on the empty group: drawn, saying so. `return null`
-  // here hides it while empty, as Needs you is hidden.
-  if (props.lines.length === 0)
-    return (
-      <ChangedWithoutApprovalSection>
-        <p className="py-1 text-ui-xs text-muted-foreground">Nothing new.</p>
-      </ChangedWithoutApprovalSection>
-    );
+  if (props.lines.length === 0) return null;
   return (
-    <ChangedWithoutApprovalSection>
+    <section
+      data-testid="changed-without-approval-group"
+      className="flex flex-col px-4 pt-3"
+    >
+      <SectionLabel>Changed without approval</SectionLabel>
       <div className="-mx-2 flex flex-col">
         {props.lines.map((line) => (
           <SkillChangeLineItem
@@ -1461,20 +1442,6 @@ function ChangedWithoutApprovalGroup(props: {
           />
         ))}
       </div>
-    </ChangedWithoutApprovalSection>
-  );
-}
-
-function ChangedWithoutApprovalSection(props: {
-  readonly children: ReactNode;
-}): ReactNode {
-  return (
-    <section
-      data-testid="changed-without-approval-group"
-      className="flex flex-col px-4 pt-3"
-    >
-      <SectionLabel>Changed without approval</SectionLabel>
-      {props.children}
     </section>
   );
 }
