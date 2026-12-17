@@ -962,19 +962,22 @@ const RESTORE_ATTEMPTS = 3;
  */
 export function restoreComposerDraft(
   address: ChatDraftAddress,
-  write: () => void,
+  write: () => void | boolean,
   claim: ChatDraftRestoreClaim | null,
 ): ComposerDraftRestore {
   const key = writableChatDraftKey(address);
   if (key === null) return "refused";
   if (!desktopLandingSends()) {
-    write();
-    return "restored";
+    return write() === false ? "refused" : "restored";
   }
   let expected = observedDraftSlot(key);
   for (let attempt = 0; attempt < RESTORE_ATTEMPTS; attempt += 1) {
     const before = useComposerDraftStore.getState().drafts[key];
-    projectRoutedStore(COMPOSER_DRAFTS_KEY, write);
+    const result = { refused: false };
+    projectRoutedStore(COMPOSER_DRAFTS_KEY, () => {
+      result.refused = write() === false;
+    });
+    if (result.refused) return "refused";
     const written = ensureDraft(useComposerDraftStore.getState().drafts, key);
     const { returnedDraftDeliveries: _debts, ...row } =
       persistedDraftRow(written);
@@ -1307,6 +1310,34 @@ export function readComposerDraftSnapshot(
   return ensureDraft(
     useComposerDraftStore.getState().drafts,
     chatDraftKey(address),
+  );
+}
+
+/** A mismatch is an edit, never a queued send. Leave an occupied slot alone,
+ * including a sibling window's intervening write on a desktop restore. */
+export function retainUnsentOpening(
+  destination: ChatDraftAddress,
+  content: JsonContent,
+  annotations: readonly BrowserAnnotationRecord[],
+): boolean {
+  return (
+    restoreComposerDraft(
+      destination,
+      () => {
+        const prior = readComposerDraftSnapshot(destination);
+        if (
+          prior.draftId !== null ||
+          prior.browserAnnotations.length > 0 ||
+          !isEmptyLandingDraftContent(prior.content)
+        )
+          return false;
+        const store = useComposerDraftStore.getState();
+        store.replaceDraft(destination, content, null);
+        store.restoreBrowserAnnotations(destination, annotations);
+        return true;
+      },
+      null,
+    ) === "restored"
   );
 }
 

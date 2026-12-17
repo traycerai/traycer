@@ -84,6 +84,7 @@ export type AnalyticsBlocker =
    * (a rebind the person performs, versus a re-upload the client performs).
    */
   | "refused:missing-attachment-bytes"
+  | "refused:mismatch"
   | "unknown";
 
 export type AnalyticsCommand =

@@ -50,15 +50,21 @@ import { SkillDialog } from "./skill-dialog";
 import { SkillChangeReviewDialog } from "./skill-change-review-dialog";
 import { useSkillWriteOnItsWay } from "@/hooks/skill-store/use-skill-store-writes";
 import { sayChangedWhileLooking } from "@/lib/skill-store/skill-store-words";
-import { skillsPickKey, type SkillsPick } from "@/lib/skill-store/skills-pick";
+import {
+  skillsPickKey,
+  type SkillsPick,
+  type SkillsPickEnvironment,
+} from "@/lib/skill-store/skills-pick";
 import type {
   DeletedSkill,
   ListedSkill,
+  SkillDerivation,
   SkillList,
 } from "@/lib/skill-store/skill-store-answers";
 import {
   listedRows,
   skillListsForActions,
+  type ListRow,
   type SkillListsStatus,
 } from "./skill-list-model";
 
@@ -109,6 +115,7 @@ export function SkillsForPick(props: {
     shown,
     openSkill,
     openManually,
+    openListed,
     clearReview,
     writing,
   } = usePageSelection({
@@ -186,7 +193,7 @@ export function SkillsForPick(props: {
       />
       {list.data === undefined || list.data === null ? null : (
         <OpenedBuiltIn
-          environmentId={environmentId}
+          environment={props.pick.environment}
           list={list.data}
           listing={listing}
           open={open}
@@ -219,6 +226,18 @@ export function SkillsForPick(props: {
               version: change.version,
             })
           }
+          openSource={(source) => {
+            const row = sourceRow(
+              list.data?.skills ?? [],
+              listing.list === undefined ? [] : listedRows(listing.list.groups),
+              source,
+            );
+            if (row === null) return null;
+            return () => {
+              if (row.skill === null) openManually(row.opens);
+              else openListed(row.skill);
+            };
+          }}
         />
       ) : null}
       {shown?.kind === "review" ? (
@@ -241,7 +260,7 @@ export function SkillsForPick(props: {
  * the copy that supplies it changes, and closes when its row goes.
  */
 function OpenedBuiltIn(props: {
-  readonly environmentId: string;
+  readonly environment: SkillsPickEnvironment;
   readonly list: SkillList;
   readonly listing: PickListing;
   readonly open: OpenOverList | null;
@@ -260,8 +279,11 @@ function OpenedBuiltIn(props: {
   const openName = props.open?.kind === "built-in" ? props.open.name : null;
   const chosen = rows?.find((row) => row.name === openName);
   const followingRow = rows?.find((row) => row.name === followingName);
+  // Until a computer first answers, a built-in that follows the app has no
+  // row yet, so one asked for by name waits for it rather than closing.
+  const shippedReading = listing.shipped.kind === "reading";
   useLayoutEffect(() => {
-    if (rows === undefined) return;
+    if (rows === undefined || shippedReading) return;
     if (openName !== null && chosen === undefined) onSelectionChange(null);
     else if (followingName !== null) {
       if (followingRow !== undefined)
@@ -271,6 +293,7 @@ function OpenedBuiltIn(props: {
     }
   }, [
     rows,
+    shippedReading,
     chosen,
     openName,
     onSelectionChange,
@@ -283,9 +306,11 @@ function OpenedBuiltIn(props: {
   return (
     <BuiltInFollowingDialog
       key={chosen.builtIn.id}
-      environmentId={props.environmentId}
+      environment={props.environment}
       builtInId={chosen.builtIn.id}
       name={chosen.name}
+      places={chosen.places}
+      description={chosen.descriptionLine}
       skill={skill}
       reviewer={props.list.reviewer}
       storeStatus={props.storeStatus}
@@ -302,6 +327,35 @@ function OpenedBuiltIn(props: {
       }}
     />
   );
+}
+
+/**
+ * A copy's source as this pick lists it: its row, or a skill in use here that
+ * the pick leaves out. Null where it has no row: removed here (even with its
+ * restore waiting), not in use, not shipped by the computer viewed, or not
+ * read yet. Clicking it opens what its row opens.
+ */
+function sourceRow(
+  skills: readonly ListedSkill[],
+  rows: readonly ListRow[],
+  source: SkillDerivation,
+): Pick<ListRow, "skill" | "opens"> | null {
+  if (source.kind === "built_in")
+    return (
+      rows.find(
+        (row) =>
+          row.builtIn !== null &&
+          (row.skill?.builtIn?.name ?? row.name) === source.name,
+      ) ?? null
+    );
+  const row = rows.find((entry) => entry.skill?.skillId === source.skillId);
+  if (row !== undefined) return row;
+  const inUse = skills.find(
+    (skill) => skill.skillId === source.skillId && skill.inUse !== null,
+  );
+  return inUse === undefined
+    ? null
+    : { skill: inUse, opens: { kind: "skill", skillId: inUse.skillId } };
 }
 
 /**
@@ -361,6 +415,8 @@ function usePageSelection(input: {
   readonly shown: ShownOverList | null;
   readonly openSkill: (skill: ListedSkill, version: string) => void;
   readonly openManually: (selection: OpenOverList) => void;
+  /** Opens a listed skill as its row would, clearing any review asked for. */
+  readonly openListed: (skill: ListedSkill) => void;
   readonly clearReview: () => void;
   readonly writing: boolean;
 } {
@@ -436,6 +492,10 @@ function usePageSelection(input: {
     shown,
     openSkill,
     openManually,
+    openListed: (skill) => {
+      clearReview();
+      showSkill(skill);
+    },
     clearReview,
     writing,
   };

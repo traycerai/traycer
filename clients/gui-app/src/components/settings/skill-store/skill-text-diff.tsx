@@ -1,4 +1,5 @@
 import type { ReactNode } from "react";
+import { formatPatch, structuredPatch, type StructuredPatchHunk } from "diff";
 import {
   DiffContentFrame,
   DiffContentPrimitive,
@@ -17,16 +18,20 @@ export function SkillTextDiff(props: {
   readonly before: string;
   readonly after: string;
   readonly headings: DiffHeadings;
+  /** Every line of both texts, not only the changed ones and a few around them. */
+  readonly whole: boolean;
   /** Names this pair of texts, so a rendered diff is reused only for the same pair. */
   readonly cacheScope: string;
   readonly onDrawn: (() => void) | undefined;
 }): ReactNode {
-  const patch = buildSnapshotUnifiedPatch({
-    filePath: props.path,
-    beforeContent: props.before,
-    afterContent: props.after,
-    ignoreWhitespace: false,
-  });
+  const patch = props.whole
+    ? wholeFilePatch(props.path, props.before, props.after)
+    : buildSnapshotUnifiedPatch({
+        filePath: props.path,
+        beforeContent: props.before,
+        afterContent: props.after,
+        ignoreWhitespace: false,
+      });
   return (
     <div className="min-w-0 overflow-hidden rounded-md border border-border/60">
       {/* The split view draws its two columns at equal widths, so two equal
@@ -59,4 +64,42 @@ export function SkillTextDiff(props: {
       </DiffContentFrame>
     </div>
   );
+}
+
+/**
+ * Both texts as one hunk holding every line, the changed ones marked. Two
+ * equal texts give no hunk, so theirs is every line unchanged.
+ */
+function wholeFilePatch(path: string, before: string, after: string): string {
+  const patch = structuredPatch(
+    `a/${path}`,
+    `b/${path}`,
+    before,
+    after,
+    "",
+    "",
+    { context: Number.POSITIVE_INFINITY },
+  );
+  const unchanged = patch.hunks.length === 0 && before !== "";
+  return formatPatch({
+    ...patch,
+    isGit: true,
+    hunks: unchanged ? [unchangedHunk(before)] : patch.hunks,
+  });
+}
+
+function unchangedHunk(text: string): StructuredPatchHunk {
+  const lines = text.split("\n");
+  const endsWithNewline = lines.at(-1) === "";
+  if (endsWithNewline) lines.pop();
+  return {
+    oldStart: 1,
+    oldLines: lines.length,
+    newStart: 1,
+    newLines: lines.length,
+    lines: [
+      ...lines.map((line) => ` ${line}`),
+      ...(endsWithNewline ? [] : ["\\ No newline at end of file"]),
+    ],
+  };
 }

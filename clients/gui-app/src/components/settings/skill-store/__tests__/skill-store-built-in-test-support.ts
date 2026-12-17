@@ -356,6 +356,17 @@ export async function openShippedSkill(
   return screen.findByRole("dialog", { name });
 }
 
+/** Answers the one question every Remove asks, with its button. */
+export async function confirmRemoval(
+  user: UserEvent,
+  name: string,
+): Promise<void> {
+  const question = await screen.findByRole("dialog", {
+    name: `Remove ${name}?`,
+  });
+  await user.click(within(question).getByRole("button", { name: "Remove" }));
+}
+
 export async function openPendingBuiltIn(
   user: UserEvent,
   name: string,

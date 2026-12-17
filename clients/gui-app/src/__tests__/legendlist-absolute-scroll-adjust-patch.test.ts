@@ -848,6 +848,7 @@ interface LayoutState {
   lastScrollDelta: number;
   scrollLength: number;
   positionsStaleFrom: number | undefined;
+  scheduledWork: Pick<FrameScheduler, "frameData">;
   remeasuredKeys?: Map<
     string,
     { extent: number; cross?: number; reflow?: ReflowBatch }
@@ -871,6 +872,7 @@ function layoutList(positionsStaleFrom: number | undefined) {
     lastScrollDelta: 0,
     scrollLength: 0,
     positionsStaleFrom,
+    scheduledWork: { frameData: () => undefined },
   };
   return { ctx: { state, positionListeners: new Set() }, state };
 }
@@ -1007,6 +1009,65 @@ function lockList(): { ctx: { state: LockState }; state: LockState } {
 function moduleVar(source: string, name: string): string {
   const match = new RegExp(`\\nvar ${name} = [^;\\n]+;`).exec(source);
   return match === null ? "" : match[0];
+}
+
+interface FrameScheduler {
+  frame: (callback: () => void, key: string, data: object) => void;
+  frameData: (key: string) => object | undefined;
+  cancel: (key: string) => void;
+  has: (key: string) => boolean;
+}
+
+function loadFrameScheduler(source: string) {
+  const start = source.indexOf("var ScheduledWork = class {");
+  const end = source.indexOf("\n};", start);
+  if (start < 0 || end < 0) throw new Error("missing ScheduledWork");
+  const frames = new Map<number, () => void>();
+  let id = 0;
+  const build: unknown = runInNewContext(
+    `${source.slice(start, end + 3)} new ScheduledWork();`,
+    {
+      requestAnimationFrame: (callback: () => void) => {
+        id += 1;
+        frames.set(id, callback);
+        return id;
+      },
+      cancelAnimationFrame: (handle: number) => frames.delete(handle),
+    },
+  );
+  if (!isRecord(build)) throw new Error("missing scheduler instance");
+  const { frame, frameData, cancel, has } = build;
+  if (
+    typeof frame !== "function" ||
+    typeof frameData !== "function" ||
+    typeof cancel !== "function" ||
+    typeof has !== "function"
+  ) {
+    throw new Error("incomplete ScheduledWork instance");
+  }
+  const scheduler: FrameScheduler = {
+    frame: (callback, key, data) => {
+      Reflect.apply(frame, build, [callback, key, data]);
+    },
+    frameData: (key) => {
+      const data: unknown = Reflect.apply(frameData, build, [key]);
+      return isRecord(data) ? data : undefined;
+    },
+    cancel: (key) => {
+      Reflect.apply(cancel, build, [key]);
+    },
+    has: (key) => Reflect.apply(has, build, [key]) === true,
+  };
+  return {
+    scheduler,
+    dispatch: () => {
+      const next = frames.entries().next().value;
+      if (next === undefined) throw new Error("missing scheduled frame");
+      const [handle, callback] = next;
+      frames.delete(handle);
+      callback();
+    },
+  };
 }
 
 function sliceFunction(source: string, name: string): string {
@@ -1202,6 +1263,7 @@ function loadLockFunctions(
     "findPositionIndexAtOrBeforeOffset",
     "getId",
     "getDeferredSizePassBaseline",
+    "hasRetiredEdgeMeasurement",
     "releaseAnchorLockForReaderScroll",
   ];
   const body = names.map((name) => sliceFunction(source, name)).join("\n");
@@ -1424,6 +1486,7 @@ function loadScrollRuntime(source: string): {
     "peek$",
     "set$",
     "onScroll",
+    "hasRetiredEdgeMeasurement",
     "shouldDeferPublicOnScroll",
     "cloneScrollEvent",
     "releaseDeferredPublicOnScroll",
@@ -1586,6 +1649,7 @@ function releaseConnectedReader(
     "findEdgeElement",
     "findEdgeChild",
     "isEdgeAnchorUnderReader",
+    "hasRetiredEdgeMeasurement",
     "releaseAnchorLockForReaderScroll",
   ]
     .map((name) => sliceFunction(source, name))
@@ -1713,7 +1777,7 @@ function tallRowScenario(source: string, mode: string): unknown {
     function assert(value, message) { if (!value) throw new Error(message || "fixture invariant"); }
     assert.equal = (actual, expected, message) => { if (actual !== expected) throw new Error(message || "unexpected fixture value"); };
 const functions = [
-  'onScroll', 'updateScroll', 'clearEdgeAnchorRetake', 'recordEdgeAnchor', 'isEdgeAnchorAtEdge',
+  'onScroll', 'updateScroll', 'hasRetiredEdgeMeasurement', 'clearEdgeAnchorRetake', 'recordEdgeAnchor', 'isEdgeAnchorAtEdge',
   'requestEdgeAnchorRetake', 'scheduleEdgeAnchorRetake', 'invalidateEdgeAnchorRetake', 'setPaddingTop',
   'readMeasuredListCross', 'releaseAnchorLockForReaderScroll', 'getDeferredSizePassBaseline',
   'runOrScheduleMVCPRecalculate', 'flushItemSizeUpdates', 'hasActiveMVCPAnchorLock', 'isInMVCPActiveMode',
@@ -1770,7 +1834,7 @@ function loadRuntime(source) {
           ctx.duringLayout = undefined;
           duringLayout();
         }
-        const pass = options?.doMVCP ? runtime.prepareMVCP(ctx, false, undefined, options.deferredReplaced) : undefined;
+        const pass = options?.doMVCP ? runtime.prepareMVCP(ctx, false, undefined, options.deferredReplaced, options.handoffEdgeMeasured) : undefined;
         fold(runtime, ctx, options);
         pass?.();
       },
@@ -1786,6 +1850,7 @@ function loadRuntime(source) {
       shouldQueueNativeMVCPAdjust: () => false,
       scheduleFullDrawDistancePrewarm: () => {},
       ReactDOM: { flushSync: (run) => run() },
+      flushSync: (run) => run(),
       Platform: { OS: 'web' },
       IS_DEV: false,
       CROSS_WIDTH_CHANGE_PX: Number(tolerance),
@@ -1799,9 +1864,9 @@ function loadRuntime(source) {
   return runtime;
 }
 
-function freshContext(runtime) {
+function freshContext(runtime, source) {
   const data = ['before', 'edge', 'next', 'after'];
-  const work = new Map();
+  const { scheduler, dispatch } = loadFrameScheduler(source);
   const values = new Map([
     ['numColumns', 1], ['readyToRender', true], ['stylePaddingTop', 0],
     ['headerSize', 0], ['alignItemsAtEndPadding', 0], ['scrollAdjustPending', 0],
@@ -1815,12 +1880,7 @@ function freshContext(runtime) {
     values, scroller, contentHeight: 4450, layouts: [], adjustments: [], publicReports: [],
     commandChecks: 0, thresholdChecks: 0, resumes: 0, adaptiveReports: 0, commandWrites: [],
     positionListeners: new Map(),
-    runFrame(key) {
-      const callback = work.get(key);
-      assert(callback, key);
-      work.delete(key);
-      callback();
-    },
+    runFrame: dispatch,
   };
   const state = ctx.state = {
     props: {
@@ -1834,11 +1894,7 @@ function freshContext(runtime) {
     sizes: new Map(), sizesKnown: new Map([['before', 700], ['edge', 650], ['next', 100], ['after', 3000]]),
     measuredItemTypeByKey: new Map(), averagedSizeByKey: new Map(), averageSizes: {},
     itemFirstMeasuredInBatch: new Set(), itemTypeChangedInBatch: new Set(),
-    scheduledWork: {
-      has: (key) => work.has(key),
-      cancel: (key) => work.delete(key),
-      frame: (callback, key) => work.set(key, callback),
-    },
+    scheduledWork: scheduler,
     mvcpAnchorLock: { id: 'next', position: 1350, quietPasses: 0, expiresAt: Infinity },
     idsInView: ['edge', 'next'],
     didContainersLayout: true,
@@ -1865,6 +1921,7 @@ function freshContext(runtime) {
   // The viewport and the connected edge elements are modeled. The installed
   // functions choose their element and own all scroll/anchor transitions.
   let growth = 0;
+  let innerShift = 0;
   let beforeGrowth = 0;
   const makeNode = (name, range, key = 'edge') => ({
     name, isConnected: true, hasAttribute: () => false, ownerDocument: {
@@ -1880,9 +1937,9 @@ function freshContext(runtime) {
     },
   });
   let split = false;
-  const prefix = makeNode('prefix', () => [0, 20 + growth - (split ? 60 : 0)]);
+  const prefix = makeNode('prefix', () => [0, 20 + growth + innerShift - (split ? 60 : 0)]);
   const middle = makeNode('middle', () => [20 + growth - 60, 20 + growth]);
-  const reading = makeNode('reading', () => [20 + growth, 140 + growth]);
+  const reading = makeNode('reading', () => [20 + growth + innerShift, 140 + growth + innerShift]);
   const row = makeNode('edge', () => [0, 650 + growth]);
   let replacement;
   prefix.nextElementSibling = reading;
@@ -1895,6 +1952,7 @@ function freshContext(runtime) {
   beforeRow.contains = (node) => node === beforeBody || node === beforeRow;
   state.containerItemKeys.set('before', 0);
   ctx.viewRefs.set(0, { current: beforeRow });
+  ctx.shiftReading = () => { innerShift = 35; };
   ctx.splitPrefix = () => {
     split = true;
     prefix.nextElementSibling = middle;
@@ -1953,11 +2011,68 @@ function snapshot(ctx) {
   };
 }
 
-function review(runtime, mode) {
-  const ctx = freshContext(runtime);
+function review(runtime, source, mode) {
+  const ctx = freshContext(runtime, source);
   const state = ctx.state;
   const insets = { top: 0, right: 0, bottom: 0, left: 0 };
   state.nativeContentInset = insets;
+  if (mode.startsWith('evidence-')) {
+    const key = 'mvcpRecalculate';
+    ctx.grow(40);
+    fold(runtime, ctx);
+    const frame = state.scheduledWork.frameData(key);
+    const lock = state.mvcpAnchorLock;
+    assert(frame && lock && !state.remeasuredKeys?.has('edge'), 'measure folded while frame waits');
+    const refreshLock = () => runtime.updateAnchorLock(state, {
+      dataChanged: true, anchorId: 'next', anchorPosition: state.positions[2],
+      now: Date.now(), positionDiff: 0,
+    });
+    if (mode === 'evidence-structural') {
+      // Preparation consumes the batch before applying any scroll adjustment.
+      const pass = runtime.prepareMVCP(ctx, true);
+      assert(pass && state.mvcpAnchorLock === lock && !ctx.adjustments.length);
+    } else if (mode === 'evidence-recapture') {
+      runtime.recordEdgeAnchor(ctx);
+    } else if (mode === 'evidence-refresh' || mode === 'evidence-fresh' ||
+               mode === 'evidence-replacement') {
+      const effects = mode === 'evidence-replacement' ? [] : undefined;
+      if (effects) {
+        runtime.prepareMVCP(ctx, true, effects);
+        state.scheduledWork.frame(() => {}, key, {});
+        assert(state.scheduledWork.frameData(key) !== frame);
+      } else {
+        refreshLock();
+        assert(state.mvcpAnchorLock !== lock && state.scheduledWork.frameData(key) === frame);
+      }
+      if (mode !== 'evidence-refresh') {
+        ctx.grow(55);
+        fold(runtime, ctx);
+      }
+      if (effects) effects[0]();
+    } else {
+      if (mode === 'evidence-dispatch') {
+        ctx.runFrame();
+      } else {
+        ctx.report(1300);
+        assert(state.userScrollAnchorReset);
+      }
+      assert(!state.scheduledWork.has(key));
+      state.mvcpAnchorLock = undefined;
+      ctx.report(800);
+      if (state.userScrollAnchorReset) runtime.runOrScheduleMVCPRecalculate(ctx);
+      refreshLock();
+    }
+    if (mode !== 'evidence-fresh' && mode !== 'evidence-replacement') ctx.shiftReading();
+    const start = ctx.adjustments.length;
+    const layouts = ctx.layouts.length;
+    ctx.grow(10, 'next');
+    assert(state.scheduledWork.has(key) && !state.remeasuredKeys?.has('edge'));
+    ctx.report(825);
+    return {
+      handoff: ctx.layouts.slice(layouts).some((pass) => pass.handoff && pass.follows),
+      adjustments: ctx.adjustments.slice(start),
+    };
+  }
   if (mode === 'padding-off-edge') {
     state.mvcpAnchorLock.id = 'edge';
     state.mvcpAnchorLock.position = 700;
@@ -1966,7 +2081,7 @@ function review(runtime, mode) {
     assert.equal(ctx.viewRefs.get(1).current.getBoundingClientRect().top, 50);
     ctx.report(800, insets);
     const afterReport = snapshot(ctx);
-    ctx.runFrame('mvcpRecalculate');
+    ctx.runFrame();
     runtime.updateAnchorLock(state, { dataChanged: true, anchorId: 'edge', anchorPosition: 700, now: Date.now(), positionDiff: 0 });
     ctx.grow(15, 'before');
     ctx.report(805, insets);
@@ -2014,7 +2129,7 @@ function review(runtime, mode) {
       ctx.report(800);
       inside = { ...snapshot(ctx), waits, runningMVCP: !!state.mvcpDeferredSizePassRunning, runningReader: !!state.readerAnchorDeferredPass };
     };
-    ctx.runFrame('mvcpRecalculate');
+    ctx.runFrame();
     return { inside, after: snapshot(ctx), adjustments: ctx.adjustments, layouts: ctx.layouts };
   }
   assert(state.scheduledWork.has('mvcpRecalculate'));
@@ -2023,7 +2138,7 @@ function review(runtime, mode) {
   const afterReport = snapshot(ctx);
   if (mode === 'two-sizes') ctx.report(825);
   if (mode === 'landing-next-size' || mode === 'detached-next-size') {
-    if (mode === 'detached-next-size') ctx.runFrame('mvcpRecalculate');
+    if (mode === 'detached-next-size') ctx.runFrame();
     runtime.updateAnchorLock(state, { dataChanged: true, anchorId: 'next', anchorPosition: state.positions[2], now: Date.now(), positionDiff: 0 });
     ctx.maxLanding = undefined;
     ctx.grow(115);
@@ -2031,9 +2146,9 @@ function review(runtime, mode) {
   }
   return { beforeReport, afterReport, after: snapshot(ctx), adjustments: ctx.adjustments, layouts: ctx.layouts };
 }
-    return review(loadRuntime(source), mode);
+    return review(loadRuntime(source), source, mode);
   })`,
-    { runInNewContext },
+    { runInNewContext, loadFrameScheduler },
   );
   if (typeof factory !== "function")
     throw new Error("missing tall-row runtime");
@@ -2966,6 +3081,7 @@ recheckReaderAnchor(ctx);`,
         scroller.getBoundingClientRect = () =>
           DOMRect.fromRect({ y: 100, height: 400, width: 900 });
         const state = {
+          scheduledWork: { frameData: () => undefined },
           idsInView: ["next"],
           positions: [0, 200],
           props: {
@@ -3067,6 +3183,7 @@ recheckReaderAnchor(ctx);`,
         scroller.getBoundingClientRect = () =>
           DOMRect.fromRect({ y: 100, height: 400, width: 600 });
         const state = {
+          scheduledWork: { frameData: () => undefined },
           idsInView: ["next"],
           positions,
           props: {
@@ -3163,6 +3280,48 @@ recheckReaderAnchor(ctx);`,
         expect(adjustments).toEqual([adjustment]);
       },
     );
+
+    it(`${file} holds the reading row through two verified widths in one deferred frame`, () => {
+      const source = readFileSync(join(packageDir, file), "utf8");
+      const { apply, update, prepare, adjustments, state, ctx } =
+        widthReflowFixture(source);
+      const { scheduler, dispatch } = loadFrameScheduler(source);
+      const row = ctx.viewRefs.get(1)?.current;
+      if (!row) throw new Error("missing reading row");
+      const scroller = document.createElement("div");
+      scroller.scrollTop = 780;
+      scroller.getBoundingClientRect = () =>
+        DOMRect.fromRect({ y: 0, height: 400 });
+      row.getBoundingClientRect = () =>
+        DOMRect.fromRect({
+          y: state.positions[7] - scroller.scrollTop,
+          height: state.sizesKnown.get("r7") ?? 0,
+        });
+      Object.assign(state, {
+        scheduledWork: scheduler,
+        scroll: 780,
+        refScroller: { current: { getScrollableNode: () => scroller } },
+      });
+      state.positions[6] = 600;
+      const layout = () => update(ctx, { startIndex: 7, scrollVelocity: 0 });
+      apply(ctx, "r7", 240, 900);
+      scheduler.frame(
+        () => {
+          const pass = prepare(ctx);
+          if (pass === undefined)
+            throw new Error("missing deferred compensation");
+          layout();
+          pass();
+        },
+        "mvcpRecalculate",
+        {},
+      );
+      layout();
+      apply(ctx, "r7", 230, 600);
+      dispatch();
+      expect(state.positions.slice(7, 9)).toEqual([700, 930]);
+      expect(adjustments).toEqual([]);
+    });
 
     it.each([
       { beforeLayout: true, lastWidth: 899.625, adjustment: -100 },
@@ -3317,7 +3476,11 @@ recheckReaderAnchor(ctx);`,
       Object.assign(state, {
         useInstalledLockResolver: true,
         mvcpDeferredSizePassRunning: false,
-        scheduledWork: { has: () => false, cancel: () => undefined },
+        scheduledWork: {
+          has: () => false,
+          cancel: () => undefined,
+          frameData: () => undefined,
+        },
       });
       const pass = prepare(ctx);
       expect(pass).toBeDefined();
@@ -3347,7 +3510,11 @@ recheckReaderAnchor(ctx);`,
         });
         Object.assign(state, {
           useInstalledLockResolver: true,
-          scheduledWork: { has: () => false, cancel: () => undefined },
+          scheduledWork: {
+            has: () => false,
+            cancel: () => undefined,
+            frameData: () => undefined,
+          },
         });
         if (scenario === "suspended prior") apply(ctx, "r7", 380, undefined);
         apply(ctx, "r7", 240, 900);
@@ -3409,7 +3576,11 @@ recheckReaderAnchor(ctx);`,
         Object.assign(lock, { expiresAt: 1100, quietPasses: 0 });
         Object.assign(state, {
           useInstalledLockResolver: true,
-          scheduledWork: { has: () => false, cancel: () => undefined },
+          scheduledWork: {
+            has: () => false,
+            cancel: () => undefined,
+            frameData: () => undefined,
+          },
         });
         if (suspend) apply(ctx, "r7", 380, undefined);
         if (verified) apply(ctx, "r7", 380, 900);
@@ -3463,6 +3634,7 @@ recheckReaderAnchor(ctx);`,
           mvcpDeferredReplaced: undefined,
           mvcpDeferredFirstMeasured: undefined,
           scheduledWork: {
+            frameData: () => undefined,
             has: () => framePending,
             cancel: () => {
               framePending = false;
@@ -4456,7 +4628,7 @@ recheckReaderAnchor(ctx);`,
       document.body.append(row);
       Object.assign(state, {
         otherAxisSize: 900,
-        scheduledWork: { cancel: () => undefined },
+        scheduledWork: { cancel: () => undefined, frameData: () => undefined },
       });
       try {
         loadRetakeScheduler(source, () => 0).record(ctx);
@@ -4499,7 +4671,7 @@ recheckReaderAnchor(ctx);`,
       document.body.append(row);
       Object.assign(state, {
         otherAxisSize: 900,
-        scheduledWork: { cancel: () => undefined },
+        scheduledWork: { cancel: () => undefined, frameData: () => undefined },
       });
       try {
         loadRetakeScheduler(source, () => 0).record(ctx);
@@ -4564,6 +4736,7 @@ recheckReaderAnchor(ctx);`,
         const state = {
           edgeAnchor: edge,
           mvcpAnchorLock: lock,
+          scheduledWork: { frameData: () => undefined },
           remeasuredKeys: new Map([["r7", {}]]),
           sizes: new Map(),
           sizesKnown: new Map(),
@@ -4730,7 +4903,10 @@ recheckReaderAnchor(ctx);`,
           measuredItemTypeByKey: new Map(),
           averagedSizeByKey: new Map(),
           averageSizes: {},
-          scheduledWork: { cancel: () => undefined },
+          scheduledWork: {
+            cancel: () => undefined,
+            frameData: () => undefined,
+          },
         });
         if (mode === "column") loadRetakeScheduler(source, () => 0).reset(ctx);
         else clearListCaches(source, ctx, mode);
@@ -4814,6 +4990,7 @@ recheckReaderAnchor(ctx);`,
       scroller.getBoundingClientRect = () =>
         DOMRect.fromRect({ y: 0, height: 400, width: 900 });
       const state = {
+        scheduledWork: { frameData: () => undefined },
         idsInView: ["next"],
         positions: [600, 840],
         props: {
@@ -4955,6 +5132,7 @@ recheckReaderAnchor(ctx);`,
         scrollReportIsClamp: false,
         scroll: 200,
         scheduledWork: {
+          frameData: () => undefined,
           has: (key: string) =>
             (key === "mvcpRecalculate" && pendingSizeFrame) ||
             frames.has(key) ||
@@ -5172,6 +5350,26 @@ recheckReaderAnchor(ctx);`,
           mode,
         );
         expect(result).toMatchObject(expected);
+      },
+    );
+
+    it.each([
+      { end: "dispatch", adjustments: [] },
+      { end: "jump", adjustments: [] },
+      { end: "structural", adjustments: [] },
+      { end: "recapture", adjustments: [] },
+      { end: "refresh", adjustments: [] },
+      { end: "fresh", adjustments: [55] },
+      { end: "replacement", adjustments: [55] },
+    ])(
+      `${file} uses only current measured edge evidence at handoff after $end`,
+      ({ end, adjustments }) => {
+        expect(
+          tallRowScenario(
+            readFileSync(join(packageDir, file), "utf8"),
+            `evidence-${end}`,
+          ),
+        ).toEqual({ handoff: true, adjustments });
       },
     );
 
@@ -6063,7 +6261,11 @@ recheckReaderAnchor(ctx);`,
 
       const deferredReplaced = state.mvcpDeferredReplaced;
       const held = release(ctx, 1000, 50);
-      expect(onPass).toHaveBeenCalledWith({ doMVCP: true, deferredReplaced });
+      expect(onPass).toHaveBeenCalledWith({
+        doMVCP: true,
+        deferredReplaced,
+        handoffEdgeMeasured: false,
+      });
 
       // The row under the view's top is held where it stands, so the hold
       // writes nothing.

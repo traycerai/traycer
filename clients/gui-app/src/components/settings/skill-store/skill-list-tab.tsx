@@ -416,7 +416,7 @@ function SkillListEntry(props: {
         )}
         {/* A built-in says only where it reaches less or more than all of its environment. */}
         {row.builtIn !== null && reachesWholeEnvironment(row.places) ? null : (
-          <SkillPlaceChip places={row.places} owner={row.owner} control="row" />
+          <SkillPlaceChip places={row.places} owner={row.owner} />
         )}
       </span>
       <span className="col-start-2 row-start-1 flex min-w-0 justify-end @min-[28rem]/skills:col-start-4">
