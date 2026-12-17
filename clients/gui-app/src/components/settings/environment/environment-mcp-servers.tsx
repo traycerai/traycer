@@ -1,3 +1,11 @@
+import type { ConnectorUsageResponse } from "@traycer/protocol/environment/connector-bindings";
+import { useConnectorUsageQuery } from "@/hooks/bot-connectors/use-connector-usage-query";
+import {
+  ConnectorCatalogueList,
+  ConnectorCatalogueRow,
+  ConnectorUsage,
+} from "./connector-catalogue-row";
+import { connectorCatalogueName } from "@traycer/protocol/environment/connector-catalogue";
 import { useConfigurationKey } from "@/components/settings/environment/use-configuration-key";
 import {
   useCallback,
@@ -222,7 +230,16 @@ function directConnectFailureLine(error: unknown): string {
 const UNCHANGED_CREDENTIAL = { kind: "unchanged" } as const;
 type ConnectorNextStep = "github" | DirectStartProvider;
 
-export function EnvironmentMcpServersPage(): ReactNode {
+interface ConnectorVisit {
+  readonly catalogueId: string;
+  readonly environmentId: string;
+  readonly onReturn: (connected: boolean) => void;
+  readonly onConnected?: (eventsInstallKey: string | null) => void;
+}
+
+export function EnvironmentMcpServersPage(props: {
+  readonly visit?: ConnectorVisit;
+}): ReactNode {
   const configurationKey = useConfigurationKey();
   const source = useConfigurationSource();
   const services = useConnectorServices(
@@ -232,6 +249,7 @@ export function EnvironmentMcpServersPage(): ReactNode {
     <EnvironmentMcpServers
       key={`${configurationKey}:${services.viewKey}`}
       services={services}
+      visit={props.visit}
     />
   );
 }
@@ -527,11 +545,10 @@ function ListedConnectorButtons(props: {
 }
 
 function ListedConnectorRow(props: {
+  readonly usage: ConnectorUsageResponse | undefined;
   readonly server: ConfigurationConnectorServer;
   readonly combined: RenderedConnectorRows;
-  /** Every server the list read holds, not the searched subset on screen. */
-  readonly listed: readonly ConfigurationConnectorServer[];
-  readonly combinedUnavailable: boolean;
+  readonly model: ListedConnectorModel;
   readonly connectingServerId: string | null;
   readonly canEdit: boolean;
   readonly pool: boolean;
@@ -545,12 +562,7 @@ function ListedConnectorRow(props: {
   readonly onClearCredential: (server: ConfigurationConnectorServer) => void;
   readonly onIssue: (issue: ConfigurationWriteIssue) => void;
 }): ReactNode {
-  const model = listedConnectorModel(
-    props.server,
-    props.combined.rows,
-    props.combinedUnavailable,
-    props.listed,
-  );
+  const { model } = props;
   const held = model.uncertain || props.actionsHeld;
   const service = model.service;
   const fence: GuardedConnectorFence | null =
@@ -565,36 +577,41 @@ function ListedConnectorRow(props: {
         };
   const listedCanEdit = props.canEdit && !model.uncertain;
   return (
-    <li>
-      <ListedConnectorStatus
-        uncertain={model.uncertain}
-        connected={model.connected}
-        connecting={props.connectingServerId === props.server.serverId}
-      />
-      <ListedConnectorButtons
-        server={props.server}
-        service={model.service}
-        owned={model.owned}
-        connected={model.connected}
-        canEdit={props.canEdit}
-        pool={props.pool}
-        held={held}
-        onPress={() => props.onPress(props.server, model)}
-        onClearCredential={() => props.onClearCredential(props.server)}
-      />
-      <McpServerRow
-        server={props.server}
-        displayName={connectorDisplayName(props.server)}
-        providers={props.providers}
-        canEdit={listedCanEdit}
-        canToggle={
-          !model.uncertain &&
-          canToggleConnector(props.server, props.actionPending)
-        }
-        fence={fence}
-        onIssue={props.onIssue}
-      />
-    </li>
+    <McpServerRow
+      statusBadge={
+        <ListedConnectorStatus
+          uncertain={model.uncertain}
+          connected={model.connected}
+          connecting={props.connectingServerId === props.server.serverId}
+        />
+      }
+      actions={
+        <>
+          <ConnectorUsage usage={props.usage} service={model.service} />
+          <ListedConnectorButtons
+            server={props.server}
+            service={model.service}
+            owned={model.owned}
+            connected={model.connected}
+            canEdit={props.canEdit}
+            pool={props.pool}
+            held={held}
+            onPress={() => props.onPress(props.server, model)}
+            onClearCredential={() => props.onClearCredential(props.server)}
+          />
+        </>
+      }
+      server={props.server}
+      displayName={connectorDisplayName(props.server)}
+      providers={props.providers}
+      canEdit={listedCanEdit}
+      canToggle={
+        !model.uncertain &&
+        canToggleConnector(props.server, props.actionPending)
+      }
+      fence={fence}
+      onIssue={props.onIssue}
+    />
   );
 }
 
@@ -791,7 +808,9 @@ function useSignedInAttemptRefresh(
 
 function EnvironmentMcpServers({
   services,
+  visit,
 }: {
+  readonly visit: ConnectorVisit | undefined;
   readonly services: ConnectorServicesResult;
 }): ReactNode {
   const [pendingAttempt, setPendingAttempt] = useState<{
@@ -867,6 +886,9 @@ function EnvironmentMcpServers({
   const mutateDirect = direct.mutate;
   const [awaitingInstall, setAwaitingInstall] = useState<string | null>(null);
   const environmentId = source.kind === "pool" ? source.environmentId : null;
+  const usage = useConnectorUsageQuery(
+    visit === undefined && services.isSuccess ? environmentId : null,
+  );
   const startNextStep = useCallback(
     (
       step: ConnectorNextStep,
@@ -1071,12 +1093,13 @@ function EnvironmentMcpServers({
       queryError: query.isError,
       name,
       refusal: connectRefusal,
-      stopControl:
-        query.isError && livePending !== null ? (
-          <Button type="button" variant="ghost" onClick={stopWaiting}>
-            Stop waiting
-          </Button>
-        ) : null,
+      stopControl: (
+        <WaitingControl
+          failed={query.isError}
+          waiting={livePending !== null}
+          stop={stopWaiting}
+        />
+      ),
       onRetryQuery: () => void query.refetch(),
       environmentId,
       viewAllowed: serviceViewAllowed(),
@@ -1097,18 +1120,24 @@ function EnvironmentMcpServers({
   };
   const matches = (text: string): boolean =>
     text.toLowerCase().includes(search.trim().toLowerCase());
-  const servers = query.data
-    .filter(
-      (server) =>
-        matches(server.name) ||
-        matches(connectorDisplayName(server)) ||
-        (server.url !== null && matches(server.url)),
-    )
-    .toSorted(
-      (a, b) => Number(connectorConfigured(b)) - Number(connectorConfigured(a)),
-    );
+  const servers = query.data.filter(
+    (server) =>
+      matches(server.name) ||
+      matches(
+        combined.rows.find((row) => row.tools?.serverId === server.serverId)
+          ?.events?.installs[0]?.vendorAccountLabel ?? "",
+      ) ||
+      matches(connectorDisplayName(server)) ||
+      (server.url !== null && matches(server.url)),
+  );
   const available = CONNECTOR_CATALOGUE.filter(
-    (entry) => matches(entry.name) || matches(entry.category),
+    (entry) =>
+      matches(entry.name) ||
+      matches(entry.category) ||
+      matches(
+        combined.rows.find((row) => row.catalogueId === entry.id)?.events
+          ?.installs[0]?.vendorAccountLabel ?? "",
+      ),
   ).filter((entry) => {
     const service = combined.rows.find((row) => row.catalogueId === entry.id);
     if (environmentId !== null) {
@@ -1411,15 +1440,63 @@ function EnvironmentMcpServers({
       null,
     );
   };
+  const writeDialogs = (
+    <ConnectorWriteDialogs
+      adding={adding}
+      onCloseAdding={() => setAdding(false)}
+      fallback={dialogs.fallback}
+      combined={combined}
+      listed={query.data}
+      onCloseFallback={() => {
+        setFallback(null);
+        setConnectRefusal(null);
+      }}
+      editingToken={dialogs.editing}
+      onIssue={setIssue}
+      onCloseEditing={() => {
+        setEditingToken(null);
+        setConnectRefusal(null);
+      }}
+    />
+  );
+  const connectFeedback = inlineConnectFeedback(
+    connectRefusal,
+    action.isPending,
+    direct.isPending,
+    dialogs.hasNotice,
+  );
+  if (visit !== undefined) {
+    return (
+      <McpPage>
+        {connectFeedback}
+        <ConfigurationWriteFeedback issue={issue} />
+        {servicesNotice}
+        <VisitTarget
+          visit={visit}
+          name={name}
+          environmentId={environmentId}
+          services={services}
+          rows={combined.rows}
+          listed={query.data}
+          canEdit={canEdit}
+          pending={actionsHeld}
+          waiting={awaitingInstall !== null}
+          onRetry={() => {
+            void query.refetch();
+            void refetchConnectorServices();
+          }}
+          pageCurrent={pageCurrent}
+          runService={runService}
+          pressListedConnector={pressListedConnector}
+        />
+        {writeDialogs}
+      </McpPage>
+    );
+  }
   return (
     <McpPage>
       <section className="flex flex-col gap-3" aria-label="Connectors">
-        {inlineConnectFeedback(
-          connectRefusal,
-          action.isPending,
-          direct.isPending,
-          dialogs.hasNotice,
-        )}
+        {connectFeedback}
         <ConfigurationWriteFeedback issue={issue} />
         {servicesNotice}
         <ConnectedServersHeading
@@ -1431,192 +1508,173 @@ function EnvironmentMcpServers({
             Stop waiting
           </Button>
         ) : null}
-        <Input
-          aria-label="Search connectors"
-          placeholder="Search connectors"
-          value={search}
-          onChange={(event) => setSearch(event.target.value)}
-        />
         <EmptyConnectorHostLine
           empty={query.data.length === 0}
           providers={providers}
         />
-        {servers.length > 0 ? (
-          <ul className="flex flex-col gap-2">
-            {servers.map((server) => (
-              <ListedConnectorRow
-                key={server.serverId}
-                server={server}
-                combined={combined}
-                listed={query.data}
-                combinedUnavailable={combinedUnavailable}
-                connectingServerId={connecting?.serverId ?? null}
-                canEdit={canEdit}
-                pool={source.kind === "pool"}
-                actionPending={toolsPending}
-                actionsHeld={actionsHeld}
-                providers={providers}
-                onPress={pressListedConnector}
-                onClearCredential={clearListedCredential}
-                onIssue={setIssue}
-              />
-            ))}
-          </ul>
-        ) : null}
-        <ul className="flex flex-col gap-2">
-          {available.map((entry) => {
-            const service = combined.rows.find(
-              (row) => row.catalogueId === entry.id,
-            );
-            const ownedService =
-              service !== undefined &&
-              ownedCatalogueId(service.catalogueId) !== null
-                ? service
-                : undefined;
-            const connected =
-              ownedService !== undefined &&
-              connectorServiceConnected(ownedService);
-            return (
-              <li
-                key={entry.id}
-                className="flex items-center justify-between gap-3 rounded-lg border border-border/60 p-3"
-              >
-                <span className="flex min-w-0 items-center gap-3">
-                  <ConnectorMark name={entry.name} catalogueId={entry.id} />
-                  <span>{entry.name}</span>
-                </span>
-                {connected ? <span role="status">Connected</span> : null}
-                {canEdit && source.kind === "pool" ? (
-                  <Button
-                    type="button"
-                    size="sm"
-                    disabled={
-                      actionsHeld ||
-                      serviceActionUnavailable(ownedService, undefined) ||
-                      query.data.some(
-                        (server) =>
-                          catalogueEntry(server.url)?.id === entry.id &&
-                          toolsReadsDisagree({
-                            url: server.url,
-                            combined: combined.rows,
-                            listed: query.data,
-                          }),
-                      )
-                    }
-                    onClick={() => {
-                      const name = availableConnectorName(
-                        entry.id,
-                        query.data.map((server) => server.name),
-                      );
-                      if (entry.id === "square") {
-                        setFallback({ entry, name, notice: null });
-                        return;
-                      }
-                      if (service !== undefined) {
-                        runService(service, entry);
-                        return;
-                      }
-                      run(
-                        {
-                          kind: "create",
-                          environmentId: source.environmentId,
-                          entry,
-                          name,
-                          fence: null,
-                          current: pageCurrent,
-                        },
-                        null,
-                      );
-                    }}
-                  >
-                    {availableActionLabel(entry, connected)}
-                  </Button>
-                ) : null}
-              </li>
-            );
-          })}
-        </ul>
-        <ServiceOnlyRows
-          rows={combined.rows}
-          environmentId={environmentId}
+        <ConnectorCatalogueList
           search={search}
-          canEdit={canEdit}
-          inPool={source.kind === "pool"}
-          pending={actionsHeld}
-          onPress={(service) => runService(service, undefined)}
+          onSearch={setSearch}
+          rows={[
+            ...servers.map((server) => {
+              const model = listedConnectorModel(
+                server,
+                combined.rows,
+                combinedUnavailable,
+                query.data,
+              );
+              return {
+                key: "server:" + server.serverId,
+                connected:
+                  !model.uncertain &&
+                  (model.owned ? model.connected : connectorConfigured(server)),
+                content: (
+                  <ListedConnectorRow
+                    usage={usage}
+                    server={server}
+                    combined={combined}
+                    model={model}
+                    connectingServerId={connecting?.serverId ?? null}
+                    canEdit={canEdit}
+                    pool={source.kind === "pool"}
+                    actionPending={toolsPending}
+                    actionsHeld={actionsHeld}
+                    providers={providers}
+                    onPress={pressListedConnector}
+                    onClearCredential={clearListedCredential}
+                    onIssue={setIssue}
+                  />
+                ),
+              };
+            }),
+            ...available.map((entry) => {
+              const service = combined.rows.find(
+                (row) => row.catalogueId === entry.id,
+              );
+              const ownedService =
+                service !== undefined &&
+                ownedCatalogueId(service.catalogueId) !== null
+                  ? service
+                  : undefined;
+              const connected =
+                ownedService !== undefined &&
+                connectorServiceConnected(ownedService);
+              return {
+                key: entry.id,
+                connected,
+                content: (
+                  <ConnectorCatalogueRow
+                    name={entry.name}
+                    catalogueId={entry.id}
+                    connected={connected}
+                    service={service}
+                    usage={usage}
+                    actions={
+                      canEdit && source.kind === "pool" ? (
+                        <Button
+                          type="button"
+                          size="sm"
+                          disabled={
+                            actionsHeld ||
+                            serviceActionUnavailable(ownedService, undefined) ||
+                            query.data.some(
+                              (server) =>
+                                catalogueEntry(server.url)?.id === entry.id &&
+                                toolsReadsDisagree({
+                                  url: server.url,
+                                  combined: combined.rows,
+                                  listed: query.data,
+                                }),
+                            )
+                          }
+                          onClick={() => {
+                            const name = availableConnectorName(
+                              entry.id,
+                              query.data.map((server) => server.name),
+                            );
+                            if (entry.id === "square") {
+                              setFallback({ entry, name, notice: null });
+                              return;
+                            }
+                            if (service !== undefined) {
+                              runService(service, entry);
+                              return;
+                            }
+                            run(
+                              {
+                                kind: "create",
+                                environmentId: source.environmentId,
+                                entry,
+                                name,
+                                fence: null,
+                                current: pageCurrent,
+                              },
+                              null,
+                            );
+                          }}
+                        >
+                          {availableActionLabel(entry, connected)}
+                        </Button>
+                      ) : null
+                    }
+                  />
+                ),
+              };
+            }),
+            ...CONNECTOR_SERVICE_ONLY_CATALOGUE.flatMap((entry) => {
+              if (
+                entry.connectScope !== "environment" ||
+                environmentId === null
+              )
+                return [];
+              const service = combined.rows.find(
+                (row) => row.catalogueId === entry.id,
+              );
+              if (
+                !service?.events ||
+                !(
+                  matches(entry.name) ||
+                  matches(service.events.installs[0]?.vendorAccountLabel ?? "")
+                )
+              )
+                return [];
+              const connected = connectorServiceConnected(service);
+              return [
+                {
+                  key: entry.id,
+                  connected,
+                  content: (
+                    <ConnectorCatalogueRow
+                      name={entry.name}
+                      catalogueId={entry.id}
+                      connected={connected}
+                      service={service}
+                      usage={usage}
+                      actions={
+                        canEdit && source.kind === "pool" ? (
+                          <Button
+                            type="button"
+                            size="sm"
+                            disabled={
+                              actionsHeld ||
+                              unifiedConnectStep(service).kind === "unavailable"
+                            }
+                            onClick={() => runService(service, undefined)}
+                          >
+                            {connected ? "Disconnect" : "Connect"}
+                          </Button>
+                        ) : null
+                      }
+                    />
+                  ),
+                },
+              ];
+            }),
+          ]}
         />
-        <ConnectorWriteDialogs
-          adding={adding}
-          onCloseAdding={() => setAdding(false)}
-          fallback={dialogs.fallback}
-          combined={combined}
-          listed={query.data}
-          onCloseFallback={() => {
-            setFallback(null);
-            setConnectRefusal(null);
-          }}
-          editingToken={dialogs.editing}
-          onIssue={setIssue}
-          onCloseEditing={() => {
-            setEditingToken(null);
-            setConnectRefusal(null);
-          }}
-        />
+        {writeDialogs}
       </section>
     </McpPage>
-  );
-}
-
-function ServiceOnlyRows(props: {
-  readonly rows: readonly EnvironmentConnectorSummary[];
-  readonly environmentId: string | null;
-  readonly search: string;
-  readonly canEdit: boolean;
-  readonly inPool: boolean;
-  readonly pending: boolean;
-  readonly onPress: (service: EnvironmentConnectorSummary) => void;
-}): ReactNode {
-  if (props.environmentId === null) return null;
-  const entries = CONNECTOR_SERVICE_ONLY_CATALOGUE.filter(
-    (entry) =>
-      entry.connectScope === "environment" &&
-      entry.name.toLowerCase().includes(props.search.trim().toLowerCase()) &&
-      props.rows.some(
-        (row) => row.catalogueId === entry.id && row.events !== null,
-      ),
-  );
-  if (entries.length === 0) return null;
-  return (
-    <ul className="flex flex-col gap-2">
-      {entries.map((entry) => {
-        const service = props.rows.find((row) => row.catalogueId === entry.id);
-        if (service === undefined) return null;
-        const connected = connectorServiceConnected(service);
-        const step = unifiedConnectStep(service);
-        return (
-          <li
-            key={entry.id}
-            className="flex items-center justify-between gap-3 rounded-lg border border-border/60 p-3"
-          >
-            <span className="flex min-w-0 items-center gap-3">
-              <ConnectorMark name={entry.name} catalogueId={entry.id} />
-              <span>{entry.name}</span>
-            </span>
-            {connected ? <span role="status">Connected</span> : null}
-            {props.canEdit && props.inPool ? (
-              <Button
-                type="button"
-                size="sm"
-                disabled={props.pending || step.kind === "unavailable"}
-                onClick={() => props.onPress(service)}
-              >
-                {connected ? "Disconnect" : "Connect"}
-              </Button>
-            ) : null}
-          </li>
-        );
-      })}
-    </ul>
   );
 }
 
@@ -1824,6 +1882,8 @@ function switchIssue(
 }
 
 function McpServerRow(props: {
+  readonly statusBadge: ReactNode;
+  readonly actions: ReactNode;
   readonly server: EnvironmentMcpServer;
   readonly displayName: string;
   readonly providers: readonly ProviderId[];
@@ -1857,10 +1917,10 @@ function McpServerRow(props: {
       : collapsedServerStatus(server, using, props.providers.length);
   return (
     <div className="rounded-lg border border-border/60">
-      <div className="flex items-center justify-between gap-3 p-3">
+      <div className="flex min-w-0 flex-wrap items-center gap-2 p-3">
         <button
           type="button"
-          className="flex min-w-0 flex-1 items-center gap-3 text-left"
+          className="flex min-w-0 grow items-center gap-3 text-left"
           aria-expanded={open}
           onClick={() => {
             setDetail(null);
@@ -1872,9 +1932,13 @@ function McpServerRow(props: {
             <span className="block truncate text-ui-sm font-medium">
               {props.displayName}
             </span>
-            <ServerStatus enabled={enabled} line={status} />
+            <span className="flex min-w-0 items-center gap-1 text-ui-xs text-muted-foreground">
+              {props.statusBadge}
+              <ServerStatus enabled={enabled} line={status} />
+            </span>
           </span>
         </button>
+        {props.actions}
         <div className="flex shrink-0 items-center gap-2">
           {props.canEdit ? (
             <Switch
@@ -2807,4 +2871,229 @@ function togglesFromDraft(
     }
   }
   return toggles;
+}
+
+/** A cached connected row from before the visit cannot complete a Connect. */
+function useVisitReady(
+  services: ConnectorServicesResult,
+  matches: boolean,
+): boolean {
+  const [arrival] = useState(() => ({
+    sequence: services.answer?.sequence,
+    refresh:
+      services.answer !== null && !services.isFetching
+        ? services.refetch
+        : null,
+  }));
+  useEffect(() => {
+    void arrival.refresh?.();
+  }, [arrival]);
+  return (
+    matches &&
+    services.isSuccess &&
+    !services.isFetching &&
+    services.answer !== null &&
+    services.answer.sequence !== arrival.sequence &&
+    services.isViewAllowed()
+  );
+}
+
+function VisitTarget(props: {
+  readonly visit: ConnectorVisit;
+  readonly name: string;
+  readonly environmentId: string | null;
+  readonly services: ConnectorServicesResult;
+  readonly rows: readonly EnvironmentConnectorSummary[];
+  readonly listed: readonly ConfigurationConnectorServer[];
+  readonly canEdit: boolean;
+  readonly pending: boolean;
+  readonly waiting: boolean;
+  readonly onRetry: () => void;
+  readonly pageCurrent: () => boolean;
+  readonly runService: (
+    service: EnvironmentConnectorSummary,
+    entry: ConnectorCatalogueEntry | undefined,
+  ) => void;
+  readonly pressListedConnector: (
+    server: ConfigurationConnectorServer,
+    model: ListedConnectorModel,
+  ) => void;
+}): ReactNode {
+  const { visit, services, rows, listed } = props;
+  const ready = useVisitReady(
+    services,
+    props.environmentId === visit.environmentId,
+  );
+  const service = rows.find((item) => item.catalogueId === visit.catalogueId);
+  const server = listed.find(
+    (item) => item.serverId === service?.tools?.serverId,
+  );
+  const entry = CONNECTOR_CATALOGUE.find(
+    (item) => item.id === visit.catalogueId,
+  );
+  const unavailable =
+    service === undefined ||
+    serviceActionUnavailable(service, server) ||
+    listed.some(
+      (item) =>
+        catalogueEntry(item.url)?.id === visit.catalogueId &&
+        toolsReadsDisagree({ url: item.url, combined: rows, listed }),
+    ) ||
+    (server !== undefined &&
+      catalogueEntry(server.url)?.id !== visit.catalogueId);
+  return (
+    <ConnectorVisitStep
+      visit={visit}
+      name={props.name}
+      service={service}
+      ready={ready}
+      disabled={!props.canEdit || unavailable}
+      pending={props.pending}
+      waiting={props.waiting}
+      onRetry={props.onRetry}
+      onPress={() => {
+        if (
+          service === undefined ||
+          !props.pageCurrent() ||
+          unifiedConnectStep(service).kind === "done"
+        )
+          return;
+        if (server === undefined) props.runService(service, entry);
+        else {
+          const model = listedConnectorModel(server, rows, false, listed);
+          if (model.service === service)
+            props.pressListedConnector(server, model);
+        }
+      }}
+    />
+  );
+}
+
+function connectedEventsKey(
+  service: EnvironmentConnectorSummary | undefined,
+): string | null {
+  const key = service?.actionSnapshot.install?.installKey;
+  const events = service?.events;
+  if (events?.status !== "connected" || key === undefined) return null;
+  return events.installs.some(
+    (row) => row.id === key && row.status === "connected",
+  )
+    ? key
+    : null;
+}
+
+/** A focused Connect visit must never run the row's Disconnect action. */
+function ConnectorVisitStep(props: {
+  readonly visit: ConnectorVisit;
+  readonly name: string;
+  readonly service: EnvironmentConnectorSummary | undefined;
+  readonly ready: boolean;
+  readonly disabled: boolean;
+  readonly pending: boolean;
+  readonly waiting: boolean;
+  readonly onPress: () => void;
+  readonly onRetry: () => void;
+}): ReactNode {
+  const { visit, ready, service, pending } = props;
+  const key = connectedEventsKey(service);
+  const completion = useRef({ visit, key });
+  useLayoutEffect(() => {
+    completion.current = { visit, key };
+  }, [visit, key]);
+  const queries = useQueryClient();
+  const label = connectorCatalogueName(visit.catalogueId) ?? visit.catalogueId;
+  const complete =
+    ready && service !== undefined && connectorServiceConnected(service);
+  const button = useRef<HTMLButtonElement>(null);
+  const held = useRef(false);
+  useLayoutEffect(() => {
+    if (!pending) held.current = false;
+  });
+  useEffect(() => {
+    if (complete) {
+      // The chat visit pins the first install before refreshing. A second
+      // service read may restart this effect with a different account.
+      const completed = completion.current;
+      if (completed.visit.onConnected !== undefined) {
+        completed.visit.onConnected(completed.key);
+        return;
+      }
+      let current = true;
+      void invalidateBotConnectorSettings(queries).then(() => {
+        if (current) completion.current.visit.onReturn(true);
+      });
+      return () => {
+        current = false;
+      };
+    }
+    if (!ready) return;
+    button.current?.focus();
+  }, [complete, ready, queries]);
+  return (
+    <div className="flex min-w-0 flex-col gap-3 rounded-lg border border-ring/50 bg-foreground/5 p-3">
+      <div className="flex items-center gap-3">
+        <ConnectorMark name={label} catalogueId={visit.catalogueId} />
+        <div className="min-w-0">
+          <div className="truncate font-medium">{label}</div>
+          <div className="truncate text-ui-xs text-muted-foreground">
+            {props.name}
+          </div>
+        </div>
+      </div>
+      {props.waiting ? <span role="status">Waiting for {label}</span> : null}
+      {ready && service === undefined ? (
+        <span role="status">Unavailable</span>
+      ) : null}
+      <div className="flex flex-wrap justify-end gap-2">
+        <Button
+          type="button"
+          size="sm"
+          variant="ghost"
+          onClick={() => visit.onReturn(false)}
+        >
+          Cancel
+        </Button>
+        {props.waiting || !ready || service === undefined ? (
+          <Button
+            type="button"
+            size="sm"
+            variant="outline"
+            disabled={pending}
+            onClick={props.onRetry}
+          >
+            Refresh
+          </Button>
+        ) : null}
+        <Button
+          type="button"
+          size="sm"
+          ref={button}
+          disabled={!ready || props.disabled || pending || complete}
+          onClick={() => {
+            if (held.current) return;
+            held.current = true;
+            props.onPress();
+          }}
+        >
+          Continue in browser{pending ? <MutedAgentSpinner /> : null}
+        </Button>
+      </div>
+    </div>
+  );
+}
+
+function WaitingControl({
+  failed,
+  waiting,
+  stop,
+}: {
+  readonly failed: boolean;
+  readonly waiting: boolean;
+  readonly stop: () => void;
+}): ReactNode {
+  return failed && waiting ? (
+    <Button type="button" variant="ghost" onClick={stop}>
+      Stop waiting
+    </Button>
+  ) : null;
 }

@@ -107,7 +107,103 @@ function exposeDisconnectedGithubService(harness: TeamPageHarness): void {
   }));
 }
 
+function slackConnectorService(connected: boolean) {
+  return {
+    catalogueId: "slack",
+    tools: null,
+    events: connected
+      ? {
+          status: "connected",
+          installs: [
+            {
+              id: "11111111-1111-4111-8111-111111111111",
+              environmentId: "env-a",
+              provider: "slack",
+              vendorAccountId: null,
+              vendorAccountLabel: null,
+              botAddress: null,
+              status: "connected",
+              statusReason: null,
+            },
+          ],
+        }
+      : { status: "disconnected", installs: [] },
+    actionSnapshot: connected
+      ? {
+          tools: null,
+          install: {
+            installKey: "11111111-1111-4111-8111-111111111111",
+            ownershipGeneration: "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
+            credentialRevision: 1,
+          },
+        }
+      : EMPTY_ACTION_SNAPSHOT,
+  };
+}
+
 describe("Unified catalogue service rows", () => {
+  it("targets Slack in a Connect visit and lets the person cancel without a write", async () => {
+    negotiateMethods(ALL_METHODS);
+    const harness = mountSignedInTeamPage(
+      poolSource("editor"),
+      handlers({ servers: () => [], hostServers: [] }),
+    );
+    harness.cloudResponses.set(`GET ${CONNECTOR_SERVICES_PATH}`, () => {
+      return {
+        status: 200,
+        text: JSON.stringify({ connectors: [slackConnectorService(false)] }),
+      };
+    });
+
+    const onReturn = vi.fn<(connected: boolean) => void>();
+    const fetchStart = harness.cloudRequests.length;
+    render(
+      <EnvironmentMcpServersPage
+        visit={{ environmentId: "env-a", catalogueId: "slack", onReturn }}
+      />,
+      { wrapper: harness.Wrapper },
+    );
+
+    expect(await screen.findByText("Slack", { exact: true })).toBeTruthy();
+    await userEvent.click(
+      await screen.findByRole("button", { name: "Cancel" }),
+    );
+    expect(onReturn).toHaveBeenCalledExactlyOnceWith(false);
+    expect(authnWritesSince(harness, fetchStart)).toEqual([]);
+  });
+
+  it("returns true only after a fresh Slack-connected response", async () => {
+    negotiateMethods(ALL_METHODS);
+    const harness = mountSignedInTeamPage(
+      poolSource("editor"),
+      handlers({ servers: () => [], hostServers: [] }),
+    );
+    let connected = false;
+    harness.cloudResponses.set(`GET ${CONNECTOR_SERVICES_PATH}`, () => {
+      return {
+        status: 200,
+        text: JSON.stringify({
+          connectors: [slackConnectorService(connected)],
+        }),
+      };
+    });
+    const onReturn = vi.fn<(connected: boolean) => void>();
+    render(
+      <EnvironmentMcpServersPage
+        visit={{ environmentId: "env-a", catalogueId: "slack", onReturn }}
+      />,
+      { wrapper: harness.Wrapper },
+    );
+    expect(await screen.findByText("Slack", { exact: true })).toBeTruthy();
+    connected = true;
+    await act(async () => {
+      await harness.queryClient.invalidateQueries({
+        queryKey: ["environment", "connector-services"],
+      });
+    });
+    await waitFor(() => expect(onReturn).toHaveBeenCalledExactlyOnceWith(true));
+  });
+
   it.each([
     {
       toolsStatus: "connected" as const,
@@ -2104,6 +2200,122 @@ describe("one press creates then connects", () => {
       install: null,
     };
   }
+
+  it("connects first-time Linear from the visit when tools has no server id yet", async () => {
+    negotiateMethods(ALL_METHODS);
+    openConnectorAuthorization.mockResolvedValue(undefined);
+    const entry = CONNECTOR_CATALOGUE.find(
+      (candidate) => candidate.id === "linear",
+    );
+    if (entry === undefined)
+      throw new Error("Linear is missing from the catalogue.");
+    const declaration = declaredServer({
+      serverId: SELECTED_TOOLS_SERVER_ID,
+      name: entry.id,
+      url: entry.url,
+      item: null,
+      credential: {
+        kind: "oauth",
+        secretId: null,
+        secretName: null,
+        owned: false,
+      },
+    });
+    let created = false;
+    const harness = mountSignedInTeamPage(
+      poolSource("editor"),
+      handlers({ servers: () => [], hostServers: [] }),
+    );
+    const base = "/api/v3/environments/env-a";
+    harness.cloudResponses.set(`GET ${CONNECTOR_SERVICES_PATH}`, () => ({
+      status: 200,
+      text: JSON.stringify({
+        connectors: [
+          {
+            catalogueId: "linear",
+            tools: {
+              status: "disconnected",
+              serverId: created ? SELECTED_TOOLS_SERVER_ID : null,
+            },
+            events: null,
+            actionSnapshot: created
+              ? freshSnapshot(SELECTED_TOOLS_SERVER_ID)
+              : EMPTY_ACTION_SNAPSHOT,
+          },
+        ],
+      }),
+    }));
+    harness.cloudResponses.set(`GET ${base}/mcp-servers`, () => ({
+      status: 200,
+      text: JSON.stringify({
+        servers: created
+          ? [oauthAuthnServer(declaration, "DISCONNECTED", false)]
+          : [],
+      }),
+    }));
+    harness.cloudResponses.set(`POST ${base}/mcp-servers`, () => {
+      created = true;
+      return {
+        status: 201,
+        text: JSON.stringify({
+          server: oauthAuthnServer(declaration, "DISCONNECTED", false),
+        }),
+      };
+    });
+    harness.cloudResponses.set(
+      `POST ${base}/mcp-servers/${SELECTED_TOOLS_SERVER_ID}/connect`,
+      () => ({
+        status: 200,
+        text: JSON.stringify({
+          server: oauthAuthnServer(declaration, "CONNECTING", false),
+          authorizationUrl: "https://linear.app/oauth/authorize",
+        }),
+      }),
+    );
+    render(
+      <EnvironmentMcpServersPage
+        visit={{
+          environmentId: "env-a",
+          catalogueId: "linear",
+          onReturn: () => undefined,
+        }}
+      />,
+      { wrapper: harness.Wrapper },
+    );
+    expect(await screen.findByRole("button", { name: "Cancel" })).toBeTruthy();
+    const continueInBrowser = await screen.findByRole("button", {
+      name: "Continue in browser",
+    });
+    if (!(continueInBrowser instanceof HTMLButtonElement)) {
+      throw new Error("Continue in browser is not a button");
+    }
+    await waitFor(() => expect(continueInBrowser.disabled).toBe(false));
+    await userEvent.click(continueInBrowser);
+
+    await waitFor(() => {
+      expect(
+        harness.cloudRequests.some(
+          (request) =>
+            request.method === "POST" &&
+            new URL(request.url).pathname ===
+              `${base}/mcp-servers/${SELECTED_TOOLS_SERVER_ID}/connect`,
+        ),
+      ).toBe(true);
+    });
+    expect(
+      harness.cloudRequests
+        .filter((request) => request.method === "POST")
+        .map((request) => new URL(request.url).pathname),
+    ).toEqual([
+      `${base}/mcp-servers`,
+      `${base}/mcp-servers/${SELECTED_TOOLS_SERVER_ID}/connect`,
+    ]);
+    expect(openConnectorAuthorization).toHaveBeenCalledWith(
+      "https://linear.app/oauth/authorize",
+      "auth",
+      null,
+    );
+  });
 
   async function pressGithubConnect(input: {
     readonly createStatus: 201 | 401 | 409;

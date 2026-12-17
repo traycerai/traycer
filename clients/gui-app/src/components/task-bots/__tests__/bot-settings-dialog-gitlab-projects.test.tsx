@@ -12,7 +12,7 @@ import {
   chooseScope,
 } from "./bot-settings-dialog-trigger-support";
 import { fireEvent, screen, waitFor, within } from "@testing-library/react";
-import { userEvent } from "@testing-library/user-event";
+import { userEvent, type UserEvent } from "@testing-library/user-event";
 import { describe, expect, it, vi } from "vitest";
 import type { BotConnectorSettingsFailure } from "@traycer-clients/shared/host-client/bot-connector-settings";
 import type { ConnectorTriggerDescriptor } from "@traycer/protocol/environment/connector-trigger-descriptors";
@@ -68,6 +68,14 @@ const ISSUED_WEBHOOK = {
   key: "w".repeat(43),
 };
 
+async function openHandAuthoredTriggers(
+  user: UserEvent,
+  dialog: HTMLElement,
+): Promise<void> {
+  await user.click(within(dialog).getByRole("tab", { name: "Triggers" }));
+  await user.click(within(dialog).getByRole("button", { name: "Add by hand" }));
+}
+
 describe("bot settings dialog GitLab project selection and recovery", () => {
   it("only suggests Save when the whole dialog can submit Slack and GitLab changes", async () => {
     dialogState.secondBot = true;
@@ -86,18 +94,20 @@ describe("bot settings dialog GitLab project selection and recovery", () => {
     const channels = await within(dialog).findByRole("region", {
       name: "Channels",
     });
-    const handle = await within(channels).findByRole("textbox", {
+    await user.click(within(channels).getByRole("button", { name: "Slack" }));
+    const slack = await screen.findByRole("dialog", { name: "Slack" });
+    await user.click(
+      within(slack).getByRole("button", { name: "Edit handle" }),
+    );
+    const handle = await within(slack).findByRole("textbox", {
       name: "Handle",
     });
     await user.clear(handle);
     await user.type(handle, "night-watch");
-    expect(
-      within(dialog).getByText(
-        "Select Save to apply your changes to Channels.",
-      ),
-    ).not.toBeNull();
+    expect(saveButton().disabled).toBe(false);
     expect(saveButton().disabled).toBe(false);
 
+    await openHandAuthoredTriggers(user, dialog);
     const card = await within(dialog).findByTestId(
       "bot-trigger-service-gitlab",
     );
@@ -122,11 +132,6 @@ describe("bot settings dialog GitLab project selection and recovery", () => {
     ).toBeNull();
     expect(scope.textContent).toBe("Choose a project");
     expect(saveButton().disabled).toBe(false);
-    expect(
-      within(dialog).getByText(
-        "Select Save to apply your changes to Channels.",
-      ),
-    ).not.toBeNull();
     expect(handle).toHaveProperty("value", "night-watch");
     expect(opsOf(server, "bindings.create")).toHaveLength(0);
 
@@ -142,29 +147,44 @@ describe("bot settings dialog GitLab project selection and recovery", () => {
     expect(
       within(card).queryByText("Choose a project or clear this draft."),
     ).toBeNull();
-    expect(
-      within(dialog).getByText("Select Save to apply your trigger changes."),
-    ).not.toBeNull();
     expect(saveButton().disabled).toBe(false);
 
-    await user.clear(handle);
-    await user.type(handle, "invalid handle");
-    expect(handle.getAttribute("aria-invalid")).toBe("true");
+    await user.click(within(dialog).getByRole("tab", { name: "Channels" }));
+    const channelsAfter = await within(dialog).findByRole("region", {
+      name: "Channels",
+    });
+    await user.click(
+      within(channelsAfter).getByRole("button", { name: "Slack" }),
+    );
+    const slackAfter = await screen.findByRole("dialog", { name: "Slack" });
+    await user.click(
+      within(slackAfter).getByRole("button", { name: "Edit handle" }),
+    );
+    const editedHandle = await within(slackAfter).findByRole("textbox", {
+      name: "Handle",
+    });
+    await user.clear(editedHandle);
+    await user.type(editedHandle, "invalid handle");
+    expect(editedHandle.getAttribute("aria-invalid")).toBe("true");
     expect(saveButton().disabled).toBe(true);
     expect(
       within(dialog).queryByText("Select Save to apply your trigger changes."),
     ).toBeNull();
 
-    await user.clear(handle);
-    await user.type(handle, "night-watch-v2");
-    expect(handle.getAttribute("aria-invalid")).toBe("false");
+    await user.clear(editedHandle);
+    await user.type(editedHandle, "night-watch-v2");
+    expect(editedHandle.getAttribute("aria-invalid")).toBe("false");
+    await user.click(
+      within(slackAfter).getByRole("button", { name: "Close Slack" }),
+    );
+    await user.click(within(dialog).getByRole("tab", { name: "Profile" }));
     const name = within(dialog).getByRole("textbox", { name: "Name" });
     fireEvent.change(name, { target: { value: "Other Bot" } });
     expect(saveButton().disabled).toBe(true);
     expect(within(dialog).queryByText(/^Select Save/)).toBeNull();
     fireEvent.change(name, { target: { value: "Triage Bot" } });
     expect(saveButton().disabled).toBe(false);
-    expect(within(dialog).getAllByText(/^Select Save/)).toHaveLength(2);
+    expect(within(dialog).queryByText(/^Select Save/)).toBeNull();
     await user.click(saveButton());
     await waitFor(() =>
       expect(opsOf(server, "channels.update")).toHaveLength(1),
@@ -207,6 +227,7 @@ describe("bot settings dialog GitLab project selection and recovery", () => {
     const user = userEvent.setup();
     openDialog(server, OWNER_ID, false);
 
+    await openHandAuthoredTriggers(user, await screen.findByRole("dialog"));
     const card = within(await screen.findByRole("group", { name: "GitLab" }));
     const other = within(await screen.findByRole("group", { name: "Sentry" }));
     await other.findByRole("button", { name: "Retry" });
@@ -260,6 +281,7 @@ describe("bot settings dialog GitLab project selection and recovery", () => {
     });
     const user = userEvent.setup();
     openDialog(server, OWNER_ID, false);
+    await openHandAuthoredTriggers(user, await screen.findByRole("dialog"));
     const card = within(await screen.findByRole("group", { name: "GitLab" }));
     await card.findByText("No projects available. Check your access.");
     expect(card.queryByRole("button", { name: "Retry" })).toBeNull();
@@ -279,6 +301,7 @@ describe("bot settings dialog GitLab project selection and recovery", () => {
     });
     const user = userEvent.setup();
     openDialog(server, OWNER_ID, false);
+    await openHandAuthoredTriggers(user, await screen.findByRole("dialog"));
     const card = within(await screen.findByRole("group", { name: "GitLab" }));
     const more = await card.findByRole("button", { name: "More" });
     expect(card.queryByText(/No projects available/)).toBeNull();
@@ -346,6 +369,7 @@ describe("bot settings dialog GitLab project selection and recovery", () => {
       openDialog(server, OWNER_ID, false);
 
       const dialog = await screen.findByRole("dialog");
+      await openHandAuthoredTriggers(user, dialog);
       const gitlab = within(
         await within(dialog).findByRole("group", { name: "GitLab" }),
       );

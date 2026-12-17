@@ -41,6 +41,50 @@ const triggerParameters = lazySchema(() =>
     ),
 );
 
+const proposalField = lazySchema(() =>
+  z
+    .string()
+    .regex(/^[^\r\n\u2028\u2029]+$/u)
+    .trim()
+    .min(1),
+);
+
+/** A single proposed rule. A disconnected scope can still be named by slug. */
+export const triggerProposalRuleSchema = lazySchema(() =>
+  z.strictObject({
+    catalogueId: proposalField.max(128),
+    scopeKey: proposalField.max(255).refine((key) => {
+      const separator = key.indexOf(":");
+      return (
+        separator !== 0 &&
+        (separator < 0 || key.slice(separator + 1).trim() !== "")
+      );
+    }, "Malformed scope key"),
+    eventKind: proposalField.max(255),
+    filters: z
+      .record(
+        identifier,
+        z.union([
+          z.string().max(2_048),
+          z.number().finite(),
+          z.boolean(),
+          z.array(z.string().max(2_048)).max(64),
+        ]),
+      )
+      .refine(
+        (value) => triggerParameters.safeParse(value).success,
+        "Too many or oversized filters",
+      ),
+  }),
+);
+
+export const triggerProposalInputSchema = lazySchema(() =>
+  triggerProposalRuleSchema.extend({
+    scopeLabel: proposalField.max(255),
+    reason: proposalField.max(300),
+  }),
+);
+
 export const connectorBindingSchema = lazySchema(() =>
   z.strictObject({
     id: identifier,
@@ -73,6 +117,15 @@ export const CONNECTOR_TRIGGER_PARAMETER_TYPES = [
   "string-list",
 ] as const;
 
+/** The default for addressed comments is independent of ordinary trigger scopes. */
+export const connectorMentionScopeSchema = lazySchema(() =>
+  z.strictObject({
+    key: z.literal("all"),
+    label: z.string().min(1).max(255),
+    narrowKind: z.enum(["repo", "project", "team"]),
+  }),
+);
+
 export const connectorBindingDefinitionSchema = lazySchema(() =>
   z.strictObject({
     triggers: z
@@ -96,8 +149,49 @@ export const connectorBindingDefinitionSchema = lazySchema(() =>
       )
       .max(64),
     scopeKinds: z.array(identifier).max(64),
+    mentionScope: connectorMentionScopeSchema.optional(),
   }),
 );
 export type ConnectorBindingSchema = z.infer<
   typeof connectorBindingDefinitionSchema
+>;
+
+/** GET /api/connector-bindings/usage. A missing install has no known count. */
+const usageInstall = lazySchema(() => {
+  const identity = {
+    provider: connectorProviderIdSchema.exclude(["telegram", "webhook"]),
+    installKey: identifier,
+    // A new account can reuse the same direct install key. Managed GitHub
+    // accounts and older replies do not carry an ownership generation.
+    ownershipGeneration: identifier.optional(),
+  };
+  const bot = connectorBindingSchema
+    .pick({ taskId: true, botOwnerKey: true, botChatId: true })
+    .extend({ title: z.string().min(1).max(1_000) });
+  return z.discriminatedUnion("complete", [
+    z
+      .strictObject({
+        ...identity,
+        complete: z.literal(true),
+        bots: z.array(bot).max(1_000),
+        total: z.number().int().nonnegative(),
+      })
+      .refine((row) => row.total === row.bots.length),
+    z.strictObject({
+      ...identity,
+      complete: z.literal(false),
+      bots: z.tuple([]),
+      total: z.null(),
+    }),
+  ]);
+});
+
+export const connectorUsageResponseSchema = lazySchema(() =>
+  z.strictObject({
+    environmentId: identifier,
+    installs: z.array(usageInstall),
+  }),
+);
+export type ConnectorUsageResponse = z.infer<
+  typeof connectorUsageResponseSchema
 >;
