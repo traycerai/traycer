@@ -1,5 +1,12 @@
 import "./team-provider-profiles-test-support";
-import { act, cleanup, render, screen, waitFor } from "@testing-library/react";
+import {
+  act,
+  cleanup,
+  render,
+  screen,
+  waitFor,
+  within,
+} from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { useProvidersFocusStore } from "@/stores/settings/providers-focus-store";
@@ -22,6 +29,7 @@ import {
   personalPoolSource,
   teamAwaitLoginSignInRequestAnswer,
   teamLoginStartedAnswer,
+  teamProfileRecord,
   teamProfileRecordHttpBoundary,
   teamProfileRecordsBody,
   type TeamBoundaryPageHarness,
@@ -40,6 +48,7 @@ import {
   pack,
   profile,
   railPieces,
+  teamProfile,
   teamProviderProfile,
 } from "./team-providers-test-support";
 
@@ -195,6 +204,7 @@ async function mountEnvironmentWith(
       ANTIGRAVITY_NATIVE_MUTATE_REQUIRED_HOST_VERSION.version,
     ...PACK_METHODS,
     ...AUTO_MODE_CATALOG,
+    "host.getRateLimitUsage": { major: 6, minor: 1 },
   };
   negotiateMethods(methods);
   negotiateMethodsOn(reachableHost.hostId, methods);
@@ -780,5 +790,231 @@ describe("a local sign-in on an environment's Providers page", () => {
       }),
     ).toBeTruthy();
     expect(screen.queryByText(/You have view-only access\./)).toBeNull();
+  });
+});
+
+describe("Profiles & Limits scopes config and rate limits to the selected profile", () => {
+  function claudeRateLimitAnswer(usedPercent: number) {
+    return {
+      totalTokens: 0,
+      remainingTokens: 0,
+      providerRateLimits: {
+        provider: "claude-code" as const,
+        available: true as const,
+        subscriptionType: "max",
+        fiveHour: null,
+        sevenDay: {
+          usedPercent,
+          resetsAt: null,
+          durationMinutes: 10_080,
+        },
+        sevenDayOpus: null,
+        sevenDaySonnet: null,
+        modelScoped: [],
+        extraUsage: null,
+      },
+    };
+  }
+
+  it("shows only the selected Personal profile's plan and rate limits and switches them when picking another profile", async () => {
+    const personal3 = {
+      ...teamProviderProfile({
+        profileId: "prof-3",
+        label: "Personal 3",
+        authStatus: "authenticated",
+        personNotice: null,
+        apiKeyConfigured: false,
+      }),
+      identity: {
+        email: "three@example.com",
+        tier: "Max",
+        accountUuid: null,
+      },
+    };
+    const personal1 = {
+      ...teamProviderProfile({
+        profileId: "prof-1",
+        label: "Personal 1",
+        authStatus: "authenticated",
+        personNotice: null,
+        apiKeyConfigured: false,
+      }),
+      identity: {
+        email: "one@example.com",
+        tier: "Pro",
+        accountUuid: null,
+      },
+    };
+    const harness = mountVerifiedTeamProvidersPage(
+      personalPool(),
+      {
+        ...handlers(() => [
+          teamProfile({
+            key: "claude:prof-3",
+            name: "Personal 3",
+            revision: 1,
+            enabled: true,
+            accountIdentity: null,
+          }),
+          teamProfile({
+            key: "claude:prof-1",
+            name: "Personal 1",
+            revision: 2,
+            enabled: true,
+            accountIdentity: null,
+          }),
+        ]),
+        "environment.host.list": () => ({
+          hosts: [{ ...reachableHost, hostLabel: "Pro" }],
+        }),
+        "providers.list": () => ({
+          providers: [
+            {
+              ...claudeWithPack(true),
+              profiles: [personal3, personal1],
+              nextRunBinary: {
+                kind: "path" as const,
+                path: "/opt/traycer/claude",
+                version: "2.1.332",
+              },
+            },
+          ],
+          native: null,
+          offersSignIns: true,
+        }),
+        "host.getRateLimitUsage": (params: {
+          readonly profileId?: string | null;
+        }) => claudeRateLimitAnswer(params.profileId === "prof-1" ? 23 : 79),
+      },
+      {
+        "providers.list": { major: 10, minor: 20 },
+        "host.getRateLimitUsage": { major: 6, minor: 1 },
+      },
+    );
+    negotiateMethodsOn(reachableHost.hostId, {
+      "providers.list": { major: 10, minor: 20 },
+      "host.getRateLimitUsage": { major: 6, minor: 1 },
+    });
+    await admit();
+    render(<EnvironmentProviderSource />, { wrapper: harness.Wrapper });
+
+    const panel = await screen.findByRole("tabpanel");
+    expect(await within(panel).findByText("Max")).toBeTruthy();
+    expect(await within(panel).findByText(/79% used/)).toBeTruthy();
+    expect(within(panel).queryByText(/23% used/)).toBeNull();
+    expect(within(panel).queryByText("Pro")).toBeNull();
+    expect(within(panel).queryByText(/Pro uses:/)).toBeNull();
+    expect(within(panel).getAllByText("Rate limits")).toHaveLength(1);
+
+    await userEvent.click(
+      within(panel).getByRole("button", {
+        name: "Reveal email for Personal 3",
+      }),
+    );
+    expect(within(panel).getByText("three@example.com")).toBeTruthy();
+
+    await userEvent.click(
+      within(panel).getByRole("button", {
+        name: "Claude Code profile: Personal 3",
+      }),
+    );
+    await userEvent.click(
+      await screen.findByRole("menuitem", { name: /Personal 1/ }),
+    );
+
+    expect(await within(panel).findByText("Pro")).toBeTruthy();
+    expect(await within(panel).findByText(/23% used/)).toBeTruthy();
+    expect(within(panel).queryByText(/79% used/)).toBeNull();
+    expect(within(panel).queryByText("Max")).toBeNull();
+    expect(within(panel).queryByText("one@example.com")).toBeNull();
+    expect(
+      within(panel).getByRole("button", {
+        name: "Reveal email for Personal 1",
+      }),
+    ).toBeTruthy();
+    expect(within(panel).getAllByText("Rate limits")).toHaveLength(1);
+  });
+
+  it("lets a team viewer switch profiles to inspect each profile's rate limits read-only", async () => {
+    teamProfileRecordHttpBoundary.list = {
+      status: 200,
+      body: teamProfileRecordsBody([
+        teamProfileRecord({
+          profileId: "team-a",
+          harnessId: "claude",
+          name: "Team Alpha",
+          readerLabel: "live",
+          kind: "oauth_code",
+        }),
+        teamProfileRecord({
+          profileId: "team-b",
+          harnessId: "claude",
+          name: "Team Beta",
+          readerLabel: "live",
+          kind: "oauth_code",
+        }),
+      ]),
+    };
+    await mountEnvironmentWith(
+      [
+        {
+          ...claudeWithPack(true),
+          profiles: [
+            teamProviderProfile({
+              profileId: "team-a",
+              label: "Team Alpha",
+              authStatus: "authenticated",
+              personNotice: null,
+              apiKeyConfigured: false,
+            }),
+            teamProviderProfile({
+              profileId: "team-b",
+              label: "Team Beta",
+              authStatus: "authenticated",
+              personNotice: null,
+              apiKeyConfigured: false,
+            }),
+          ],
+        },
+      ],
+      "viewer",
+      {
+        "host.getRateLimitUsage": (params: unknown) => {
+          const profileId =
+            typeof params === "object" &&
+            params !== null &&
+            "profileId" in params &&
+            typeof params.profileId === "string"
+              ? params.profileId
+              : null;
+          return claudeRateLimitAnswer(profileId === "team-b" ? 41 : 88);
+        },
+      },
+      { major: 10, minor: 20 },
+    );
+
+    const panel = await screen.findByRole("tabpanel");
+    expect(await within(panel).findByText(/88% used/)).toBeTruthy();
+    expect(within(panel).queryByText(/41% used/)).toBeNull();
+    expect(
+      within(panel).queryByRole("button", { name: "Add a profile" }),
+    ).toBeNull();
+    expect(within(panel).queryByRole("button", { name: "Manage" })).toBeNull();
+    expect(
+      within(panel).queryByRole("button", { name: "Sign in again" }),
+    ).toBeNull();
+
+    await userEvent.click(
+      within(panel).getByRole("button", {
+        name: "Claude Code profile: Team Alpha",
+      }),
+    );
+    await userEvent.click(
+      await screen.findByRole("menuitem", { name: /Team Beta/ }),
+    );
+
+    expect(await within(panel).findByText(/41% used/)).toBeTruthy();
+    expect(within(panel).queryByText(/88% used/)).toBeNull();
+    expect(within(panel).getAllByText("Rate limits")).toHaveLength(1);
   });
 });

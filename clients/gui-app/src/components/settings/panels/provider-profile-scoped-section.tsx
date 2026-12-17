@@ -679,7 +679,7 @@ function profileReadsSignedOut(
 }
 
 /** Keeps the address redacted until this profile's reveal control is used. */
-function ProfileIdentity({
+export function ProfileIdentity({
   profile,
 }: {
   readonly profile: ProviderProfile;
