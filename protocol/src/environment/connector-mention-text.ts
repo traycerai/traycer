@@ -9,24 +9,28 @@ export function startsConnectorMention(text: string): boolean {
   );
 }
 
-/** The address typed at the start of a comment, using the bot's current title. */
-export function connectorMentionPrefix(botName: string): string | null {
-  const name = botName.trim().replace(/[ \t]+/g, " ");
+export function normalizeConnectorMentionName(mentionName: string): string {
+  return mentionName.trim().replace(/[ \t]+/g, " ");
+}
+
+/** The address typed at the start of a comment, using the workspace mention name. */
+export function connectorMentionPrefix(mentionName: string): string | null {
+  const name = normalizeConnectorMentionName(mentionName);
   if (!name || /[\r\n\u2028\u2029]/u.test(name)) return null;
   return `${ACCOUNT} ${name}`;
 }
 
-export function connectorMentionText(botName: string): string | null {
-  const prefix = connectorMentionPrefix(botName);
+export function connectorMentionText(mentionName: string): string | null {
+  const prefix = connectorMentionPrefix(mentionName);
   return prefix === null ? null : `${prefix}, …`;
 }
 
 /** Only spaces and tabs may separate words within the address. */
 export function matchesConnectorMention(
   text: string,
-  botName: string,
+  mentionName: string,
 ): boolean {
-  const prefix = connectorMentionPrefix(botName);
+  const prefix = connectorMentionPrefix(mentionName);
   if (prefix === null) return false;
   const literal = prefix
     .replace(/[.*+?^${}()|[\]\\]/g, "\\$&")
