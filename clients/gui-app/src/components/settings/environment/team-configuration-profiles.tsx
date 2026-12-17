@@ -7,13 +7,20 @@ import {
   type ProviderProfileAccentColor,
 } from "@traycer/protocol/host/provider-schemas";
 import type { EnvironmentConfigurationItemWriteResponse } from "@traycer/protocol/host/environment/configuration-contracts";
+import { profileStatusText } from "@traycer-clients/shared/providers/profile-status";
 import { ProfileDropdown } from "@/components/providers/profile-dropdown";
 import {
+  profileAuthStatusText,
   profileDisplayLabel,
   resolveProfilePin,
   type RemovedProviderProfile,
 } from "@/components/providers/provider-profile-model";
+import {
+  ProfileIdentity,
+  ProfilePlanBadge,
+} from "@/components/settings/panels/provider-profile-scoped-section";
 import { ProfileSummaryActions } from "@/components/settings/panels/profile-summary-actions";
+import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { ProfileEditDialogPresentation } from "@/components/settings/panels/profile-edit-dialog-presentation";
 import { configurationProfileValueSchema } from "@/hooks/environment/team/configuration-item-values";
@@ -61,6 +68,8 @@ export function ConfigurationProfiles(props: {
   readonly accounts: EnvironmentAccountDropdown;
   readonly focusProfileKey: string | null;
   readonly onProfileSignIn: ((profileKey: string | null) => void) | undefined;
+  readonly matchedHostProfile: (rowKey: string) => ProviderProfile | null;
+  readonly renderProfileLimits: (rowKey: string) => ReactNode;
   readonly onOutcome: (
     result: EnvironmentConfigurationItemWriteResponse,
   ) => void;
@@ -83,13 +92,13 @@ export function ConfigurationProfiles(props: {
   const startProfileSignIn = props.onProfileSignIn;
   const addProfile =
     startProfileSignIn === undefined ? null : () => startProfileSignIn(null);
-  const addProfileButton =
+  const renderAddProfileButton = (className: string): ReactNode =>
     addProfile === null ? null : (
       <Button
         type="button"
         size="sm"
         variant="outline"
-        className="self-start"
+        className={className}
         onClick={addProfile}
       >
         Add a profile
@@ -98,12 +107,13 @@ export function ConfigurationProfiles(props: {
   if (selected === null)
     return (
       <>
-        {addProfileButton}
+        {renderAddProfileButton("self-start")}
         {props.accounts.standaloneLocalSignIns}
       </>
     );
   const profiles = props.profiles.map(pickerProfile);
   const value = configurationProfileValueSchema.parse(selected.value);
+  const liveProfile = props.matchedHostProfile(selected.key);
   const setEnabled = (profileId: string | null, enabled: boolean): void => {
     if (!canEdit || source.kind !== "pool" || setEnabledPut.isPending) return;
     const item = props.profiles.find(
@@ -135,10 +145,10 @@ export function ConfigurationProfiles(props: {
     );
   };
   return (
-    <section className="flex min-w-0 flex-col gap-2">
+    <section className="flex min-w-0 flex-col gap-3 rounded-lg border border-border/60 p-3">
       <div className="flex flex-wrap items-center justify-between gap-2">
-        <h2 className="text-ui-sm font-medium">Profiles</h2>
-        {addProfileButton}
+        <h2 className="text-ui-sm font-medium text-foreground">Profiles</h2>
+        {renderAddProfileButton("shrink-0")}
       </div>
       <ProfileDropdown
         unresolvedTriggerProfile={null}
@@ -184,23 +194,23 @@ export function ConfigurationProfiles(props: {
         managementHeldReason={null}
         manageHint="Change the profile name and accent color, or remove this profile."
       >
-        {value.accountIdentity === null ? null : (
-          <p className="min-w-0 flex-auto whitespace-normal break-words text-ui-xs text-muted-foreground">
-            {value.accountIdentity}
-          </p>
+        <ConfigurationProfileSummary
+          accountIdentity={value.accountIdentity}
+          liveProfile={liveProfile}
+        />
+        {props.onProfileSignIn === undefined ? null : (
+          <Button
+            type="button"
+            size="xs"
+            variant="outline"
+            className="shrink-0"
+            onClick={() => props.onProfileSignIn?.(selected.key)}
+          >
+            Sign in again
+          </Button>
         )}
       </ProfileSummaryActions>
-      {props.onProfileSignIn === undefined ? null : (
-        <Button
-          type="button"
-          size="sm"
-          variant="outline"
-          className="self-start"
-          onClick={() => props.onProfileSignIn?.(selected.key)}
-        >
-          Sign in again
-        </Button>
-      )}
+      {props.renderProfileLimits(selected.key)}
       {canEdit ? (
         <ConfigurationProfileEditor
           key={`${selected.key}:${editSession}`}
@@ -212,6 +222,65 @@ export function ConfigurationProfiles(props: {
         />
       ) : null}
     </section>
+  );
+}
+
+function ConfigurationProfileSummary(props: {
+  readonly accountIdentity: string | null;
+  readonly liveProfile: ProviderProfile | null;
+}): ReactNode {
+  const { accountIdentity, liveProfile } = props;
+  if (liveProfile === null) {
+    return accountIdentity === null ? null : (
+      <p className="min-w-0 flex-auto whitespace-normal break-words text-ui-xs text-muted-foreground">
+        {accountIdentity}
+      </p>
+    );
+  }
+  const identityNode = renderConfigurationIdentity(
+    liveProfile,
+    accountIdentity,
+  );
+  const statusText =
+    profileStatusText(liveProfile, false) ??
+    (liveProfile.auth.status === "unknown"
+      ? null
+      : profileAuthStatusText(liveProfile));
+  const statusBadge =
+    statusText === null ? null : (
+      <Badge variant="outline" size="xs" wrap className="shrink-0">
+        {statusText}
+      </Badge>
+    );
+  const planTier = liveProfile.identity?.tier ?? null;
+  const hasPlan = planTier !== null && planTier.length > 0;
+  if (identityNode === null && statusBadge === null && !hasPlan) {
+    return null;
+  }
+  return (
+    <div className="flex min-w-0 flex-auto flex-wrap items-center gap-x-2 gap-y-1 text-ui-xs text-muted-foreground">
+      {identityNode}
+      {statusBadge}
+      <ProfilePlanBadge tier={planTier} />
+    </div>
+  );
+}
+
+function renderConfigurationIdentity(
+  liveProfile: ProviderProfile,
+  accountIdentity: string | null,
+): ReactNode {
+  const email = liveProfile.identity?.email ?? null;
+  if (email !== null) {
+    return (
+      <ProfileIdentity key={liveProfile.profileId} profile={liveProfile} />
+    );
+  }
+  if (accountIdentity === null) return null;
+  return (
+    <span className="min-w-0 flex-auto whitespace-normal break-words">
+      {accountIdentity}
+    </span>
   );
 }
 

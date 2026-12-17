@@ -21,7 +21,6 @@ import {
 } from "@traycer-clients/shared/host-transport/negotiated-manifest-registry";
 import { invalidateEnvironmentReads } from "@/hooks/environment/use-environment-cloud";
 import { EnvironmentPolicy } from "@/components/settings/environment/team-permissions";
-import { TeamProviderKeys } from "@/components/settings/environment/team-provider-keys";
 import { SecretsSettingsPanel } from "@/components/settings/panels/secrets-settings-panel";
 import { SecretsPage } from "@/components/settings/secrets/secrets-page";
 import { useSettingsEnvironmentPickStore } from "@/stores/settings/settings-environment-pick-store";
@@ -81,18 +80,13 @@ afterEach(() => {
   useSettingsEnvironmentPickStore.setState({ pick: null });
 });
 
-function namedSecret(
-  id: string,
-  name: string,
-  kind: "api_key" | "provider",
-  revoked: boolean,
-): EnvironmentSecretV12 {
+function secret(name: string, revoked: boolean): EnvironmentSecretV12 {
   return {
     ...RETIRED_SECRET_ROW_FIELDS,
     providerVariables: [...RETIRED_PROVIDER_VARIABLES],
-    secretId: id,
+    secretId: `sec-${name}`,
     name,
-    kind,
+    kind: "api_key",
     protocol: "https",
     destinations: ["api.example.com"],
     currentVersionId: "ver-1",
@@ -100,10 +94,6 @@ function namedSecret(
     updatedAt: 1,
     variables: [],
   };
-}
-
-function secret(name: string, revoked: boolean): EnvironmentSecretV12 {
-  return namedSecret(`sec-${name}`, name, "api_key", revoked);
 }
 
 function removedSecret(id: string, name: string) {
@@ -323,285 +313,6 @@ describe("SecretsPage on a team", () => {
         (entry) => entry.method === "environment.secrets.list",
       ),
     ).toBe(false);
-  });
-});
-
-describe("TeamProviderKeys", () => {
-  it("lists every provider-kind key once for a provider that has no key name", async () => {
-    useSettingsEnvironmentPickStore.setState({
-      pick: { kind: "team", environmentId: "env-a" },
-    });
-    const harness = mountTeamPage(poolSource("editor"), {
-      "environment.secrets.list": () => ({
-        secrets: [
-          namedSecret("sec-cursor", "CURSOR_API_KEY", "provider", false),
-        ],
-        removed: [],
-      }),
-      "environment.list": () => environments,
-    });
-    const { unmount } = render(<TeamProviderKeys providerId="claude-code" />, {
-      wrapper: harness.Wrapper,
-    });
-
-    const claude = await screen.findByRole("region", { name: "Key" });
-    expect(within(claude).getByRole("heading", { name: "Key" })).toBeTruthy();
-    const claudeRows = await within(claude).findAllByTestId("secret-row");
-    expect(claudeRows).toHaveLength(1);
-    expect(claudeRows[0].getAttribute("data-secret-name")).toBe(
-      "CURSOR_API_KEY",
-    );
-    unmount();
-
-    render(<TeamProviderKeys providerId="codex" />, {
-      wrapper: harness.Wrapper,
-    });
-    const codex = await screen.findByRole("region", { name: "Key" });
-    const codexRows = await within(codex).findAllByTestId("secret-row");
-    expect(codexRows).toHaveLength(1);
-    expect(codexRows[0].getAttribute("data-secret-name")).toBe(
-      "CURSOR_API_KEY",
-    );
-  });
-
-  it("does not list a provider key that is in the removed response", async () => {
-    useSettingsEnvironmentPickStore.setState({
-      pick: { kind: "team", environmentId: "env-a" },
-    });
-    const harness = mountTeamPage(poolSource("editor"), {
-      "environment.secrets.list": () => ({
-        secrets: [
-          namedSecret("sec-live", "CURSOR_API_KEY", "provider", false),
-          namedSecret("sec-other-kind", "CURSOR_API_KEY", "api_key", false),
-          namedSecret("sec-router", "OPENROUTER_API_KEY", "provider", false),
-          namedSecret("sec-openai", "OPENAI_API_KEY", "api_key", false),
-        ],
-        removed: [removedSecret("sec-revoked", "CURSOR_API_KEY")],
-      }),
-      "environment.list": () => environments,
-    });
-    render(<TeamProviderKeys providerId="cursor" />, {
-      wrapper: harness.Wrapper,
-    });
-
-    const key = await screen.findByRole("region", { name: "Key" });
-    expect(within(key).getByRole("heading", { name: "Key" })).toBeTruthy();
-    const rows = await within(key).findAllByTestId("secret-row");
-    expect(rows.map((row) => row.getAttribute("data-secret-name"))).toEqual([
-      "CURSOR_API_KEY",
-      "OPENROUTER_API_KEY",
-    ]);
-    expect(key.textContent).not.toContain("Revoked");
-    for (const live of rows) {
-      expect(
-        within(live).getByRole("button", { name: "Replace" }),
-      ).toBeTruthy();
-      expect(within(live).getByRole("button", { name: "Remove" })).toBeTruthy();
-    }
-    expect(key.textContent).not.toContain("OPENAI_API_KEY");
-  });
-
-  it("shows a viewer live key names and withholds Replace and Remove", async () => {
-    useSettingsEnvironmentPickStore.setState({
-      pick: { kind: "team", environmentId: "env-a" },
-    });
-    const harness = mountTeamPage(poolSource("viewer"), {
-      "environment.secrets.list": () => ({
-        secrets: [
-          namedSecret("sec-live", "HF_TOKEN", "provider", false),
-          namedSecret("sec-other", "CURSOR_API_KEY", "provider", false),
-        ],
-        removed: [],
-      }),
-      "environment.list": () => environments,
-    });
-    render(<TeamProviderKeys providerId="huggingface" />, {
-      wrapper: harness.Wrapper,
-    });
-
-    const key = await screen.findByRole("region", { name: "Key" });
-    const items = await within(key).findAllByRole("listitem");
-    expect(items).toHaveLength(2);
-    expect(within(items[0]).getByText("HF_TOKEN")).toBeTruthy();
-    expect(within(items[0]).getByText("Set")).toBeTruthy();
-    expect(within(items[1]).getByText("CURSOR_API_KEY")).toBeTruthy();
-    expect(within(items[1]).getByText("Set")).toBeTruthy();
-    expect(within(key).queryByRole("button", { name: "Replace" })).toBeNull();
-    expect(within(key).queryByRole("button", { name: "Remove" })).toBeNull();
-    expect(within(key).queryByRole("button", { name: "Add a key" })).toBeNull();
-  });
-
-  it("opens an editor's Add a key straight on the provider key form, without the kind picker", async () => {
-    useSettingsEnvironmentPickStore.setState({
-      pick: { kind: "team", environmentId: "env-a" },
-    });
-    const harness = mountTeamPage(poolSource("editor"), {
-      "environment.secrets.list": () => ({ secrets: [], removed: [] }),
-      "environment.list": () => environments,
-    });
-    render(<TeamProviderKeys providerId="cursor" />, {
-      wrapper: harness.Wrapper,
-    });
-
-    await userEvent.click(
-      await screen.findByRole("button", { name: "Add a key" }),
-    );
-
-    const dialog = await screen.findByTestId("add-secret-dialog");
-    const name = within(dialog).getByTestId("secret-form-name");
-    const value = within(dialog).getByTestId("secret-form-value");
-    if (!(name instanceof HTMLInputElement)) {
-      throw new Error("secret name field missing");
-    }
-    if (!(value instanceof HTMLInputElement)) {
-      throw new Error("secret value field missing");
-    }
-    expect(name.value).toBe("CURSOR_API_KEY");
-    expect(value.value).toBe("");
-    expect(screen.queryByTestId("secret-kind-picker")).toBeNull();
-    expect(screen.queryByTestId("secret-provider-keys-line")).toBeNull();
-  });
-
-  it("keeps Add a key hidden until the secrets read has data", async () => {
-    useSettingsEnvironmentPickStore.setState({
-      pick: { kind: "team", environmentId: "env-a" },
-    });
-    const answer = Promise.withResolvers<void>();
-    const harness = mountTeamPage(poolSource("editor"), {
-      "environment.secrets.list": async () => {
-        await answer.promise;
-        return { secrets: [], removed: [] };
-      },
-      "environment.list": () => environments,
-    });
-    render(<TeamProviderKeys providerId="amp" />, { wrapper: harness.Wrapper });
-
-    expect(await screen.findByRole("heading", { name: "Key" })).toBeTruthy();
-    expect(screen.queryByRole("button", { name: "Add a key" })).toBeNull();
-    answer.resolve();
-    expect(
-      await screen.findByRole("button", { name: "Add a key" }),
-    ).toBeTruthy();
-  });
-
-  it("reads a provider key without a computer's version in the way", async () => {
-    useSettingsEnvironmentPickStore.setState({
-      pick: { kind: "team", environmentId: "env-a" },
-    });
-    const harness = mountTeamPageNegotiating(
-      poolSource("editor"),
-      {
-        "environment.secrets.list": () => ({
-          secrets: [
-            namedSecret("sec-droid", "DROID_API_KEY", "provider", false),
-          ],
-          removed: [],
-        }),
-        "environment.list": () => environments,
-      },
-      { "environment.secrets.list": { major: 1, minor: 0 } },
-    );
-    render(<TeamProviderKeys providerId="droid" />, {
-      wrapper: harness.Wrapper,
-    });
-
-    const key = await screen.findByRole("region", { name: "Key" });
-    expect(await within(key).findByTestId("secret-row")).toBeTruthy();
-    expect(within(key).getByText("DROID_API_KEY")).toBeTruthy();
-    expect(
-      within(key).queryByText("These keys need an updated host."),
-    ).toBeNull();
-    expect(harness.paramsOf("environment.secrets.list")).toEqual([
-      { environmentId: "env-a" },
-    ]);
-    expect(
-      harness.messenger.calls.some(
-        (entry) => entry.method === "environment.secrets.list",
-      ),
-    ).toBe(false);
-  });
-
-  // "No secrets." is a claim about the configuration, and a read that failed
-  // supports no claim about it. Worse, the page says on the same screen that
-  // the keys could not be read, so the two lines would contradict each other.
-  it("says nothing to a viewer about a list it could not read", async () => {
-    useSettingsEnvironmentPickStore.setState({
-      pick: { kind: "team", environmentId: "env-a" },
-    });
-    const harness = mountTeamPage(poolSource("viewer"), {
-      "environment.secrets.list": () => {
-        throw new Error("down");
-      },
-      "environment.list": () => environments,
-    });
-    render(<TeamProviderKeys providerId="kiro" />, {
-      wrapper: harness.Wrapper,
-    });
-
-    const key = await screen.findByRole("region", { name: "Key" });
-    expect(await within(key).findByText(/Couldn't read .*keys\./)).toBeTruthy();
-    expect(within(key).queryByTestId("secrets-none")).toBeNull();
-  });
-
-  // And it says nothing before the answer, either: an empty list and an
-  // unanswered read look the same from here, and only one of them means there
-  // are none.
-  it("says nothing to a viewer until the read answers, then says there are none", async () => {
-    useSettingsEnvironmentPickStore.setState({
-      pick: { kind: "team", environmentId: "env-a" },
-    });
-    const answer = Promise.withResolvers<void>();
-    const harness = mountTeamPage(poolSource("viewer"), {
-      "environment.secrets.list": async () => {
-        await answer.promise;
-        return { secrets: [], removed: [] };
-      },
-      "environment.list": () => environments,
-    });
-    render(<TeamProviderKeys providerId="openrouter" />, {
-      wrapper: harness.Wrapper,
-    });
-
-    const key = await screen.findByRole("region", { name: "Key" });
-    expect(within(key).getByRole("heading", { name: "Key" })).toBeTruthy();
-    expect(within(key).queryByTestId("secrets-none")).toBeNull();
-
-    answer.resolve();
-
-    expect(await screen.findByTestId("secrets-none")).toBeTruthy();
-  });
-
-  // The state the other two do not cover: a read that fails AFTER one
-  // succeeded. TanStack keeps the data it already has and sets the error, so a
-  // guard on "is there data" still shows the last list — "No secrets." among
-  // them — next to the line saying the keys could not be read. What the viewer
-  // is shown has to follow the LATEST settled read, not the newest data.
-  it("withdraws the list from a viewer when a re-read fails", async () => {
-    useSettingsEnvironmentPickStore.setState({
-      pick: { kind: "team", environmentId: "env-a" },
-    });
-    const failing = { current: false };
-    const harness = mountTeamPage(poolSource("viewer"), {
-      "environment.secrets.list": () => {
-        if (failing.current) throw new Error("down");
-        return { secrets: [], removed: [] };
-      },
-      "environment.list": () => environments,
-    });
-    render(<TeamProviderKeys providerId="openrouter" />, {
-      wrapper: harness.Wrapper,
-    });
-
-    const key = await screen.findByRole("region", { name: "Key" });
-    expect(await within(key).findByTestId("secrets-none")).toBeTruthy();
-
-    failing.current = true;
-    await harness.queryClient.invalidateQueries({
-      predicate: (query) => query.queryKey.includes("environment.secrets.list"),
-    });
-
-    expect(await within(key).findByText(/Couldn't read .*keys\./)).toBeTruthy();
-    expect(within(key).queryByTestId("secrets-none")).toBeNull();
   });
 });
 

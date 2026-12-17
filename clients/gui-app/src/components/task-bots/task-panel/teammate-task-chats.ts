@@ -75,8 +75,6 @@ function compareIds(left: string, right: string): number {
 export function teammateTaskBots(
   rows: ReadonlyArray<CloudChatSummaryV13>,
   task: {
-    /** Whether the list states kinds (`cloudChatRowsStateKinds`). */
-    readonly statesKinds: boolean;
     /** The task's artifacts, deleted ones included; `null` until known. */
     readonly artifactIds: ReadonlyArray<string> | null;
   },
