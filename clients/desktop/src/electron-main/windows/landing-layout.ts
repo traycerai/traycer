@@ -65,6 +65,19 @@ function draft(value: JsonValue | undefined): JsonObject | null {
   return ref?.kind === "draft" && typeof ref.id === "string" ? ref : null;
 }
 
+/** A saved strip shows a tab: any strip item, or History or Settings open. */
+export function stripShowsTabs(value: JsonValue | null | undefined): boolean {
+  const layout = object(value ?? null);
+  const system = object(layout?.systemTabs);
+  return (
+    [layout?.items, layout?.stripOrder].some(
+      (list) => Array.isArray(list) && list.length > 0,
+    ) ||
+    system?.history != null ||
+    system?.settings != null
+  );
+}
+
 /** Drop split geometry if its other draft was removed by Clear. */
 export function retainLandingPlacements(
   placements: readonly JsonValue[],

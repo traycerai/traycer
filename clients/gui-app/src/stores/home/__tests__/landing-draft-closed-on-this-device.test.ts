@@ -2,6 +2,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { JsonContent } from "@traycer/protocol/common/registry";
 import type { DraftDocument } from "@traycer/protocol/host";
 import { withDraftTestRequestMethods } from "@/lib/drafts/__tests__/draft-test-request-methods";
+import { landingDraftKey } from "@/lib/persist";
+import { useAuthStore } from "@/stores/auth/auth-store";
 import {
   landingDocument,
   listDraftsOnHost,
@@ -34,13 +36,14 @@ import {
   emptyLandingDraftWorkspaceSnapshot,
   freshLandingMirrorState,
   isOpenLandingDraft,
-  LANDING_DRAFT_PERSIST_KEY,
   useLandingDraftStore,
   type LandingDraftTab,
 } from "@/stores/home/landing-draft-store";
 
 const HOST_A = "host-this-device";
 const HOST_B = "host-other-device";
+const TEST_OWNER = "closed-draft-test-owner";
+const LANDING_DRAFT_PERSIST_KEY = landingDraftKey(TEST_OWNER);
 const A_HASH = "a".repeat(64);
 const B_HASH = "b".repeat(64);
 
@@ -191,6 +194,11 @@ function resetStores(): void {
 
 beforeEach(() => {
   resetStores();
+  useAuthStore.setState({
+    status: "signed-in",
+    profile: { userId: TEST_OWNER, userName: TEST_OWNER, email: "" },
+    contextMetadata: { userId: TEST_OWNER, username: TEST_OWNER },
+  });
   mirrorCalls.edits.length = 0;
   mirrorCalls.flushes.length = 0;
   mirrorCalls.deletes.length = 0;
@@ -203,6 +211,11 @@ afterEach(() => {
   setDraftLocalEditListener(null);
   setDraftLocalFlushListener(null);
   setDraftLocalDeleteListener(null);
+  useAuthStore.setState({
+    status: "signed-out",
+    profile: null,
+    contextMetadata: null,
+  });
   resetStores();
 });
 

@@ -464,18 +464,21 @@ export const useTileFindStore = create<TileFindState>((set, get) => ({
     });
   },
 
-  resetForTests: () => {
-    adapterSubscriptions.forEach((subscription) => subscription.unsubscribe());
-    adapterSubscriptions.clear();
-    pendingSearchFlushes.clear();
-    // The durable chat-key cache lives outside this store, so
-    // resetting store state alone leaves a prior test's find session
-    // behind for any later test reusing the same (epicId, contentId) -
-    // seeding a phantom search into a fresh registration.
-    durableTileFindUiCache.clearForTests();
-    set(INITIAL_TILE_FIND_STATE);
-  },
+  resetForTests: resetFind,
 }));
+
+/** Run before removing outgoing tiles so the close sweep can't save their text. */
+export function resetFind(): void {
+  adapterSubscriptions.forEach((subscription) => subscription.unsubscribe());
+  adapterSubscriptions.clear();
+  pendingSearchFlushes.clear();
+  durableTileFindUiCache.clear();
+  // A late unmount must not unregister a new adapter with the same tile id.
+  useTileFindStore.setState((state) => ({
+    ...INITIAL_TILE_FIND_STATE,
+    nextRegistrationId: state.nextRegistrationId,
+  }));
+}
 
 // Run a tile's registered pending-search flush, if any. Returns true when a
 // debounced search was flushed (so the caller skips the advance).

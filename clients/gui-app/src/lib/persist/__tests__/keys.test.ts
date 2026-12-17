@@ -16,7 +16,9 @@ import {
   interviewDraftKey,
   surfaceHostSelectionKey,
   interviewDraftKeyPrefix,
+  historySearchKey,
   landingTerminalsKey,
+  landingDraftKey,
   openEpicKey,
   persistKey,
   readingPositionKeyPrefix,
@@ -82,7 +84,7 @@ describe("persist key builders — output-preserving against current source", ()
     expect(persistKey("left-panel")).toBe("traycer-gui-app:left-panel");
     // Source: src/stores/file-tree/file-tree-store.ts
     expect(persistKey("file-tree")).toBe("traycer-gui-app:file-tree");
-    // Source: src/stores/home/history-search-store.ts
+    // Base leaf; the store routes through `historySearchKey` below.
     expect(persistKey("history-search")).toBe("traycer-gui-app:history-search");
     // Source: src/stores/home/landing-draft-store.ts (leaf `draft`, NOT
     // `landing-draft`).
@@ -296,6 +298,17 @@ describe("persist key builders — output-preserving against current source", ()
     expect(scopeBucket(null)).toBe("anon");
     expect(scopeBucket("")).toBe("anon");
     expect(scopeBucket("a@b.com")).toBe("a@b.com");
+  });
+
+  it("scopes history search and landing drafts to an account", () => {
+    expect(historySearchKey("synthetic-user")).toBe(
+      "traycer-gui-app:history-search:synthetic-user",
+    );
+    expect(historySearchKey(null)).toBe("traycer-gui-app:history-search:anon");
+    expect(landingDraftKey("synthetic-user")).toBe(
+      "traycer-gui-app:draft:account:synthetic-user",
+    );
+    expect(landingDraftKey(null)).toBe("traycer-gui-app:draft:account:anon");
   });
 
   it("keeps open-epic segment order bucket-then-epicId", () => {

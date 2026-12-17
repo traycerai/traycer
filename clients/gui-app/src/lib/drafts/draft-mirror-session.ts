@@ -687,18 +687,20 @@ export class DraftMirrorSession {
       ) {
         return;
       }
+      // Even the no-gains path yields before the absence sweep.
+      if (this.isSupersededBoot(generation, bootOwner)) return;
       // Absence from live rows is a mirror drop, not a content delete.
       // Tombstone ids and live subscribe frames received during bootstrap are
       // in `listedIds` so they are not also dropped.
-      for (const draftId of this.held.keys()) {
-        listedIds.add(draftId);
-      }
+      this.held.forEach((_, draftId) => listedIds.add(draftId));
       this.sink.dropAbsentFromList(this.hostId, listedIds);
       if (this.streamSession === null) this.openSubscribe();
       const signal = draftMirrorWriteSignal();
       await this.retryPendingDeletes(signal);
+      if (this.isSupersededBoot(generation, bootOwner)) return;
       await this.upsertDirty(null, signal);
     } catch (error: unknown) {
+      if (this.isSupersededBoot(generation, bootOwner)) return;
       if (isDraftsCapabilityMissing(error)) {
         this.markUnsupported();
         return;
@@ -890,6 +892,7 @@ export class DraftMirrorSession {
     const wanted = draftIds === null ? null : new Set(draftIds);
     // Adopt lazily on the first debounced sync, not on mount.
     await this.sink.adoptUnadoptedLandingDrafts(this.hostId, wanted);
+    if (!this.isCurrentWrite(signal)) return;
     const writes = await this.sink.collectDirtyWrites(this.hostId);
     for (const entry of writes) {
       if (wanted !== null && !wanted.has(entry.write.draftId)) continue;
@@ -1028,7 +1031,7 @@ export class DraftMirrorSession {
       const outcome = pending.retract
         ? await this.retractOnHostOutcome(pending.draftId)
         : await this.deleteOnHostOutcome(pending.draftId, null);
-      if (outcome !== "failed") {
+      if (outcome !== "failed" && this.isCurrentWrite(signal)) {
         this.sink.settleDelete(this.hostId, pending.draftId, outcome);
       }
     }

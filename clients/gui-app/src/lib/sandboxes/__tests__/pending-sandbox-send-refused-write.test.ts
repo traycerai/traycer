@@ -17,10 +17,8 @@ import {
   useStagedSandboxStore,
   type StagedSandboxTarget,
 } from "@/stores/composer/staged-sandbox-store";
-import {
-  LANDING_DRAFT_PERSIST_KEY,
-  useLandingDraftStore,
-} from "@/stores/home/landing-draft-store";
+import { useLandingDraftStore } from "@/stores/home/landing-draft-store";
+import { browserLandingDraftKey } from "@/stores/home/__tests__/browser-draft-storage.fixture";
 import {
   pendingSendSurfaceKey,
   usePendingSandboxSendStore,
@@ -52,10 +50,11 @@ const originalLocks = Object.getOwnPropertyDescriptor(navigator, "locks");
 /** The landing drafts' snapshot does not fit; every other key does. */
 function refuseLandingDraftWrites(): () => void {
   const write = localStorage.setItem.bind(localStorage);
+  const draftStorageKey = browserLandingDraftKey();
   const refuse = vi
     .spyOn(Storage.prototype, "setItem")
     .mockImplementation((name, value) => {
-      if (name === LANDING_DRAFT_PERSIST_KEY)
+      if (name === draftStorageKey)
         throw new DOMException("No room", "QuotaExceededError");
       write(name, value);
     });

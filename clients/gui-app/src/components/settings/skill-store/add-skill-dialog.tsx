@@ -280,6 +280,7 @@ function ReadSkillForm(props: {
               environment={props.environment}
               appliesTo={props.appliesTo}
               appliesNow={null}
+              othersKeepTraycers={false}
               place={{ labelledBy: appliesToLabel }}
               trigger={null}
               open={choosing}
