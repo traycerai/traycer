@@ -3,10 +3,6 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { act, cleanup, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import * as Y from "yjs";
-import type { EpicStreamCallbacks } from "@traycer-clients/shared/host-transport/epic-stream-client";
-import type { PermissionRole } from "@traycer/protocol/host/epic/unary-schemas";
-import type { SnapshotMetaEpic } from "@traycer/protocol/host/epic/snapshot-meta";
 import { HostClient } from "@traycer-clients/shared/host-client/host-client";
 import { mockLocalHostEntry } from "@traycer-clients/shared/host-client/mock/mock-host-directory";
 import { MockHostMessenger } from "@traycer-clients/shared/host-client/mock/mock-host-messenger";
@@ -47,6 +43,13 @@ import {
 } from "@/lib/registries/epic-runtime-worker-factory-slot";
 import { useMaybeOpenEpicHandle } from "@/providers/use-open-epic-handle";
 import { createInProcessEpicRuntimeWorker } from "@/stores/epics/open-epic/test-support/in-process-epic-runtime-worker";
+import {
+  answeringWorkspaceContext,
+  createLaneSessionDriver,
+  emptyWorkspaceContext,
+  laneTask,
+  type LaneSessionDriver,
+} from "@/stores/epics/open-epic/test-support/lane-session-fixture";
 import type { RuntimeWorkerLike } from "@/stores/epics/open-epic/runtime/worker/spawn-epic-runtime-worker";
 
 /**
@@ -250,96 +253,53 @@ vi.mock("@/hooks/epic/use-epic-title-mutation", () => ({
   }),
 }));
 
-interface ControlledStream {
-  readonly callbacks: EpicStreamCallbacks;
-  closeCount: number;
-}
-
-function buildMeta(
-  title: string,
-  permissionRole: PermissionRole | null,
-): SnapshotMetaEpic {
-  return {
-    schemaVersion: "1.0",
-    epicLight:
-      permissionRole === null
-        ? null
-        : {
-            id: EPIC_ID,
-            title,
-            initialUserPrompt: "",
-            ticketCount: 0,
-            specCount: 0,
-            storyCount: 0,
-            reviewCount: 0,
-            status: "open",
-            createdAt: 0,
-            updatedAt: 0,
-            createdBy: "u",
-            version: "1",
-          },
-    permissionRole,
-    repos: [
-      {
-        task: null,
-        repoIdentifier: { owner: "traycer", repo: "cached-repo" },
-        createdAt: 0,
-        createdBy: "u",
-      },
-    ],
-    workspaces: [],
-    repoMapping: [],
-    workspaceFolders: [],
-    unresolvedRepos: [],
-    hostStateVectorBase64: "AA==",
-  };
-}
-
-function buildSnapshot(title: string): Uint8Array {
-  const donor = new Y.Doc();
-  const epic = donor.getMap("epic");
-  epic.set("title", title);
-  epic.set("artifacts", new Y.Map<unknown>());
-  epic.set("chats", new Y.Map<unknown>());
-  return Y.encodeStateAsUpdate(donor);
-}
-
 /** The jsdom setup file's coreless worker, put back in `afterEach`. */
 let previousWorkerFactory: (() => RuntimeWorkerLike) | null = null;
 
-/**
- * The suite's stream, one seam over.
- *
- * The factory body is unchanged. What changed is where it is installed: a
- * stream factory built on MAIN cannot cross `postMessage` to a runtime that
- * lives in the worker, so it is supplied to the worker's own composition -
- * a FRESH one per spawn, since one helper instance owns one bridge pair.
- */
-function installControlledFactory(): {
-  readonly streams: () => ReadonlyArray<ControlledStream>;
-} {
-  const streams: ControlledStream[] = [];
+interface ControlledSession {
+  readonly lanes: LaneSessionDriver;
+  /** How many runtimes the provider has spawned for the task. */
+  readonly spawns: () => number;
+}
+
+/** Installs a worker whose lanes the test serves; a worker per spawn. */
+function installControlledFactory(): ControlledSession {
+  let spawns = 0;
   previousWorkerFactory = getEpicRuntimeWorkerFactoryOverride();
-  __setEpicRuntimeWorkerFactoryForTests(() =>
-    createInProcessEpicRuntimeWorker({
-      streamClientFactory: (_epicId, callbacks) => {
-        const stream: ControlledStream = { callbacks, closeCount: 0 };
-        streams.push(stream);
-        return {
-          applyUpdate: () => undefined,
-          awareness: () => undefined,
-          applyArtifactRoomUpdate: () => undefined,
-          artifactRoomAwareness: () => undefined,
-          retryMigration: () => undefined,
-          close: () => {
-            stream.closeCount += 1;
-          },
-        };
-      },
-      laneSelection: null,
-    }).createWorker(),
-  );
-  return { streams: () => streams };
+  const lanes = createLaneSessionDriver({
+    unaries: answeringWorkspaceContext({
+      ...emptyWorkspaceContext({
+        epicId: EPIC_ID,
+        title: "Live Epic",
+        permissionRole: "editor",
+      }),
+      repos: [
+        {
+          task: null,
+          repoIdentifier: { owner: "traycer", repo: "cached-repo" },
+          createdAt: 0,
+          createdBy: "u",
+        },
+      ],
+    }),
+    onLanesOpened: null,
+  });
+  __setEpicRuntimeWorkerFactoryForTests(() => {
+    spawns += 1;
+    return createInProcessEpicRuntimeWorker(lanes.factories).createWorker();
+  });
+  return { lanes, spawns: () => spawns };
+}
+
+/** Serves the live task once the session has opened both lanes. */
+async function serveLiveEpic(controlled: ControlledSession): Promise<void> {
+  await waitFor(() => {
+    controlled.lanes.statusCallbacks();
+    controlled.lanes.stateCallbacks();
+  });
+  act(() => {
+    controlled.lanes.serve(laneTask({ title: "Live Epic" }));
+  });
 }
 
 /** The menu's Usage item and dialog, beside a mark of whether the task's session is live. */
@@ -565,15 +525,7 @@ describe("<EpicUsageRequestDialog /> and <EpicUsageMenuItem /> - real host RPC r
 
     renderEntryPoint(queryClient);
 
-    controlled
-      .streams()[0]
-      .callbacks.onConnectionStatus("open", null, true, null);
-    controlled
-      .streams()[0]
-      .callbacks.onSnapshot(
-        buildMeta("Live Epic", "editor"),
-        buildSnapshot("Live Epic"),
-      );
+    await serveLiveEpic(controlled);
 
     const entryPoint = await screen.findByTestId("epic-usage-menu-item");
     expect(entryPoint.textContent).toBe("Usage");
@@ -614,15 +566,7 @@ describe("<EpicUsageRequestDialog /> and <EpicUsageMenuItem /> - real host RPC r
 
     const view = renderEntryPoint(queryClient);
 
-    controlled
-      .streams()[0]
-      .callbacks.onConnectionStatus("open", null, true, null);
-    controlled
-      .streams()[0]
-      .callbacks.onSnapshot(
-        buildMeta("Live Epic", "editor"),
-        buildSnapshot("Live Epic"),
-      );
+    await serveLiveEpic(controlled);
 
     // Premise: the entry point is up on the session's own host before anything
     // moves. Without this the assertion after the flip proves nothing - an
@@ -635,7 +579,7 @@ describe("<EpicUsageRequestDialog /> and <EpicUsageMenuItem /> - real host RPC r
     // The replacement really was started and really has not settled - a
     // re-point that never began would leave this passing for the wrong reason.
     await waitFor(() => {
-      expect(controlled.streams().length).toBeGreaterThan(1);
+      expect(controlled.spawns()).toBeGreaterThan(1);
     });
 
     expect(screen.queryByTestId("epic-usage-menu-item")).not.toBeNull();
@@ -653,15 +597,7 @@ describe("<EpicUsageRequestDialog /> and <EpicUsageMenuItem /> - real host RPC r
 
     renderEntryPoint(queryClient);
 
-    controlled
-      .streams()[0]
-      .callbacks.onConnectionStatus("open", null, true, null);
-    controlled
-      .streams()[0]
-      .callbacks.onSnapshot(
-        buildMeta("Live Epic", "editor"),
-        buildSnapshot("Live Epic"),
-      );
+    await serveLiveEpic(controlled);
 
     await waitFor(() => {
       expect(screen.getByTestId("session-ready").dataset.ready).toBe("true");
@@ -684,15 +620,7 @@ describe("<EpicUsageRequestDialog /> and <EpicUsageMenuItem /> - real host RPC r
     });
     const user = userEvent.setup();
     renderEntryPoint(queryClient);
-    controlled
-      .streams()[0]
-      .callbacks.onConnectionStatus("open", null, true, null);
-    controlled
-      .streams()[0]
-      .callbacks.onSnapshot(
-        buildMeta("Live Epic", "editor"),
-        buildSnapshot("Live Epic"),
-      );
+    await serveLiveEpic(controlled);
     const trigger = await screen.findByTestId("epic-usage-menu-item");
     act(() => openSandboxUsage("other-epic", "other-sandbox", "Other sandbox"));
     const foreignRequest = useSandboxUsageNavigation.getState().request;
@@ -718,15 +646,7 @@ describe("<EpicUsageRequestDialog /> and <EpicUsageMenuItem /> - real host RPC r
 
     renderEntryPoint(queryClient);
 
-    controlled
-      .streams()[0]
-      .callbacks.onConnectionStatus("open", null, true, null);
-    controlled
-      .streams()[0]
-      .callbacks.onSnapshot(
-        buildMeta("Live Epic", "editor"),
-        buildSnapshot("Live Epic"),
-      );
+    await serveLiveEpic(controlled);
 
     const entryPoint = await screen.findByTestId("epic-usage-menu-item");
     expect(usageSummaryCallCount.current).toBe(0);

@@ -11,7 +11,6 @@ import {
 } from "vitest";
 import { act, cleanup, render, screen, waitFor } from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import * as Y from "yjs";
 import type { SandboxSummary } from "@traycer/protocol/host/sandbox-control";
 import type { HostDirectoryEntry } from "@traycer-clients/shared/host-client/host-directory";
 import { TestRouterProvider } from "@/__tests__/with-test-router";
@@ -20,9 +19,6 @@ import { MockRunnerHost } from "@traycer-clients/shared/host-client/mock/mock-ru
 import { ChatDeadTileBannerContainer } from "@/components/epic-canvas/renderers/chat-tile";
 import type { ChatDeadTileBannerReason } from "@/components/epic-canvas/renderers/dead-tile-banner";
 import { TestEpicSessionWrapper } from "@/components/epic-canvas/__tests__/test-epic-session";
-import type { EpicStreamCallbacks } from "@traycer-clients/shared/host-transport/epic-stream-client";
-import type { SnapshotMetaEpic } from "@traycer/protocol/host/epic/snapshot-meta";
-import type { EpicStreamClientFactory } from "@/stores/epics/open-epic/store";
 import {
   openStoreForTest,
   type OpenedStoreForTest,
@@ -32,7 +28,13 @@ import {
   type EpicHarnessSeed,
   type TestEpicHarness,
 } from "@/components/epic-canvas/__tests__/test-epic-session-harness";
-import { listedChatRecord } from "@/stores/epics/open-epic/test-support/lane-session-fixture";
+import {
+  answeringWorkspaceContext,
+  createLaneSessionDriver,
+  emptyWorkspaceContext,
+  laneTask,
+  listedChatRecord,
+} from "@/stores/epics/open-epic/test-support/lane-session-fixture";
 import type { TaskSandboxHost } from "@/hooks/epic/use-task-sandbox-end";
 import type { SandboxConfigurations } from "@/hooks/sandboxes/use-sandbox-configurations";
 import { sandboxSummaryFixture } from "@/hooks/sandboxes/__tests__/sandbox-fixtures";
@@ -879,55 +881,24 @@ describe("ChatDeadTileBannerContainer - ownership resolution", () => {
       },
       contextMetadata: { userId: VIEWER_USER_ID, username: "Viewer" },
     });
-    const capturedCallbacks: { value: EpicStreamCallbacks | null } = {
-      value: null,
-    };
-    const streamClientFactory: EpicStreamClientFactory = (_id, value) => {
-      capturedCallbacks.value = value;
-      return {
-        applyUpdate: () => undefined,
-        awareness: () => undefined,
-        applyArtifactRoomUpdate: () => undefined,
-        artifactRoomAwareness: () => undefined,
-        retryMigration: () => undefined,
-        close: () => undefined,
-      };
-    };
+    const lanes = createLaneSessionDriver({
+      unaries: answeringWorkspaceContext(
+        emptyWorkspaceContext({
+          epicId,
+          title: "Ownership epic",
+          permissionRole: "editor",
+        }),
+      ),
+      onLanesOpened: null,
+    });
     accountSwitchSession = openStoreForTest({
       epicId,
       userId: null,
-      factories: { streamClientFactory, laneSelection: null },
+      factories: lanes.factories,
       writeCommand: null,
     });
-    if (capturedCallbacks.value === null)
-      throw new Error("expected the epic stream client");
-    const snapshotMeta: SnapshotMetaEpic = {
-      schemaVersion: "1.0",
-      epicLight: {
-        id: epicId,
-        title: "Ownership epic",
-        initialUserPrompt: "",
-        ticketCount: 0,
-        specCount: 0,
-        storyCount: 0,
-        reviewCount: 0,
-        status: "open",
-        createdAt: 0,
-        updatedAt: 0,
-        createdBy: "viewer-user",
-        version: "1",
-      },
-      permissionRole: "editor",
-      repos: [],
-      workspaces: [],
-      repoMapping: [],
-      workspaceFolders: [],
-      unresolvedRepos: [],
-      hostStateVectorBase64: "AA==",
-    };
-    capturedCallbacks.value.onSnapshot(
-      snapshotMeta,
-      Y.encodeStateAsUpdate(new Y.Doc()),
+    lanes.serve(
+      laneTask({ title: "Ownership epic", permissionRole: "editor" }),
     );
     const creatorRow: ChatRecordSummaryV17 = {
       chatId: CHAT_ID,
