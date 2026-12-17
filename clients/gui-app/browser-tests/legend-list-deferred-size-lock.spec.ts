@@ -23,6 +23,8 @@ type Release =
   | "two-reports"
   | "own-write-first"
   | "queued-zero-report"
+  | "layout-pass-first"
+  | "layout-pass-queued-report"
   | "structural-first";
 
 interface ArmPlan {
@@ -1556,7 +1558,12 @@ test.describe("reports the lock's release reads", () => {
   async function gapGrowsUnderReader(
     page: Page,
     readerDelta: number,
-    release: "none" | "own-write-first" | "queued-zero-report",
+    release:
+      | "none"
+      | "own-write-first"
+      | "queued-zero-report"
+      | "layout-pass-first"
+      | "layout-pass-queued-report",
   ): Promise<void> {
     const samplesFrom = await sampleCount(page);
     await page.evaluate(
@@ -1767,6 +1774,56 @@ test.describe("reports the lock's release reads", () => {
     const p1 = await blockTop(page, "row-30", "p1");
     if (p1 === null) throw new Error("no P1");
     expect(Math.abs(p1 - (p1Offset - 400))).toBeLessThanOrEqual(1);
+  });
+
+  test("a list layout pass between the measure and the reader's scroll keeps the pre-resize element", async ({
+    page,
+  }) => {
+    await open(page);
+    const p1Offset = await tallRowAtP1(page);
+    await gapGrowsUnderReader(page, -150, "layout-pass-first");
+    await expectRowTopAt(page, "row-30", -500);
+    const p1 = await blockTop(page, "row-30", "p1");
+    if (p1 === null) throw new Error("no P1");
+    expect(Math.abs(p1 - (p1Offset - 400))).toBeLessThanOrEqual(1);
+  });
+
+  test("a list layout pass before a queued browser report at the same offset keeps the pre-resize element", async ({
+    page,
+  }) => {
+    await open(page);
+    const p1Offset = await tallRowAtP1(page);
+    await gapGrowsUnderReader(page, -150, "layout-pass-queued-report");
+    expect(await page.evaluate(() => window.__zeroReportTrusted)).toBe(true);
+    await expectRowTopAt(page, "row-30", -500);
+    const p1 = await blockTop(page, "row-30", "p1");
+    if (p1 === null) throw new Error("no P1");
+    expect(Math.abs(p1 - (p1Offset - 400))).toBeLessThanOrEqual(1);
+  });
+
+  test("a later measure of the row after a list layout pass leaves the reader's element where it was", async ({
+    page,
+  }) => {
+    await open(page);
+    await tallRowAtP1(page);
+    await gapGrowsUnderReader(page, -150, "layout-pass-first");
+    const before = await blockTop(page, "row-30", "p1");
+    if (before === null) throw new Error("no P1");
+    const from = await sizeLogLength(page);
+    await page.evaluate(() => {
+      const row = document.querySelector<HTMLElement>('[data-row="row-30"]');
+      const p2 = row?.querySelector<HTMLElement>('[data-block="p2"]');
+      if (row === null || p2 === null || p2 === undefined) {
+        throw new Error("no P2");
+      }
+      p2.style.height = "160px";
+      row.style.height = "620px";
+    });
+    await waitForRowSize(page, "row-30", 620, from);
+    await viewSettled(page);
+    const after = await blockTop(page, "row-30", "p1");
+    if (after === null) throw new Error("no P1");
+    expect(Math.abs(after - before)).toBeLessThanOrEqual(1);
   });
 
   test("a reader who scrolls further than the view from where the list's own write landed resets the lock and the deferred frame", async ({

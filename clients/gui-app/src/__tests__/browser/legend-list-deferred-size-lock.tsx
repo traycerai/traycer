@@ -42,8 +42,12 @@ import { isRecord } from "@/lib/editor/prosemirror-json";
  *
  * `structural-first` runs a structural commit in that microtask, before the
  * reader's scroll, so an anchored pass compensates the size change ahead of
- * the deferred frame. `__lateResize` is a row resized in the frame callback
- * of an `after-deferred-frame` release, once the reader has scrolled.
+ * the deferred frame. `layout-pass-first` runs the list's own plain layout
+ * pass there instead, the one its render-range settle timer runs, and then
+ * the reader's scroll as `none` does; `layout-pass-queued-report` runs the
+ * same pass and then releases as `queued-zero-report` does. `__lateResize` is
+ * a row resized in the frame callback of an `after-deferred-frame` release,
+ * once the reader has scrolled.
  * `__scrollLocks` is the anchor lock, and whether the deferred size pass
  * still waits, sampled at every scroll event's delivery, in the capture phase,
  * before the list has taken the report; `__sizeLog` is every size change the
@@ -73,6 +77,8 @@ type Release =
   | "two-reports"
   | "own-write-first"
   | "queued-zero-report"
+  | "layout-pass-first"
+  | "layout-pass-queued-report"
   | "structural-first";
 
 interface ArmPlan {
@@ -420,6 +426,35 @@ function scrollAfterOwnReport(node: HTMLElement, delta: number): void {
   window.__released = true;
 }
 
+/** Queues a browser scroll report whose final offset is unchanged, and
+ *  delivers the reader's movement after the list has taken that report. */
+function queueZeroReport(node: HTMLElement, armed: ArmPlan): void {
+  node.addEventListener(
+    "scroll",
+    (event) => {
+      window.__zeroReportTrusted = event.isTrusted;
+      node.scrollTop -= armed.readerDelta;
+      node.dispatchEvent(new Event("scroll"));
+      window.__released = true;
+    },
+    { once: true },
+  );
+  node.scrollTop += 1;
+  node.scrollTop -= 1;
+}
+
+/** The list's own layout pass between the measure and the reader's report:
+ *  what its render-range settle timer runs, a recalculation with no
+ *  arguments, which anchors nothing. */
+function runPlainLayoutPass(node: HTMLElement): void {
+  const state = listState(node);
+  const run = state?.triggerCalculateItemsInView;
+  if (state === null || typeof run !== "function") {
+    throw new Error("missing layout recalculation");
+  }
+  Reflect.apply(run, state, []);
+}
+
 /** The releases that scroll the reader themselves, later than the measure's
  *  microtask. Whether `armed` is one of them. */
 function runLateRelease(node: HTMLElement, armed: ArmPlan): boolean {
@@ -434,20 +469,11 @@ function runLateRelease(node: HTMLElement, armed: ArmPlan): boolean {
       scrollAfterOwnReport(node, armed.readerDelta);
       return true;
     case "queued-zero-report":
-      // Queue a browser scroll report whose final offset is unchanged. Deliver
-      // the reader's movement after the list has taken that report.
-      node.addEventListener(
-        "scroll",
-        (event) => {
-          window.__zeroReportTrusted = event.isTrusted;
-          node.scrollTop -= armed.readerDelta;
-          node.dispatchEvent(new Event("scroll"));
-          window.__released = true;
-        },
-        { once: true },
-      );
-      node.scrollTop += 1;
-      node.scrollTop -= 1;
+      queueZeroReport(node, armed);
+      return true;
+    case "layout-pass-queued-report":
+      runPlainLayoutPass(node);
+      queueZeroReport(node, armed);
       return true;
     default:
       return false;
@@ -529,6 +555,9 @@ export function Harness() {
       switch (armed.release) {
         case "structural-first":
           appendRow();
+          break;
+        case "layout-pass-first":
+          runPlainLayoutPass(node);
           break;
         case "content-commit":
           // Registered after the list's own scroll listener, so the commit
