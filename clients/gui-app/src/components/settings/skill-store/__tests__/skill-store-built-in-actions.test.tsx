@@ -1570,36 +1570,87 @@ describe("the bell's ask for the Needs approval list", () => {
     expect(scrollIntoView.mock.contexts).not.toContain(back);
   });
 
-  it("waits to take the ask until the list shows a waiting change, then scrolls to the list and focuses it", async () => {
-    const shell = shellWith(changedSkill(undefined));
-    const harness = mountBuiltInPage(shell, true, "admin");
-    await screen.findByRole("button", { name: /^traycer-changed/ });
-    // The list holds no waiting change, so the page has no Needs approval list.
-    expect(screen.queryByRole("region", { name: "Needs approval" })).toBeNull();
+  /**
+   * The skills as the store has them once another admin's proposal is in: the
+   * bell shows it before the page's own list has read it.
+   */
+  function skillsWithProposal(): ListedSkill[] {
+    return [
+      changedSkill(undefined),
+      ordinarySkill([
+        waitingChange({ version: "ordinary-w1", name: "ordinary-skill" }),
+      ]),
+    ];
+  }
 
+  const listKey = skillStoreQueryKeys.list(SIGNED_IN_USER, ENVIRONMENT_ID);
+
+  function askForNeedsApproval(): void {
     act(() =>
       armSkillPageOpenIntent({
         environmentId: ENVIRONMENT_ID,
         opens: "needs approval",
       }),
     );
-    expect(scrollIntoView).not.toHaveBeenCalled();
+  }
 
-    // The list catches up with the bell: a change now waits.
-    shell.skills = [
-      changedSkill(undefined),
-      ordinarySkill([
-        waitingChange({ version: "ordinary-w1", name: "ordinary-skill" }),
-      ]),
-    ];
-    await act(async () => {
-      await harness.queryClient.invalidateQueries({
-        queryKey: skillStoreQueryKeys.list(SIGNED_IN_USER, ENVIRONMENT_ID),
-      });
-    });
+  it("reads the list again for an ask it has nothing waiting for, and takes the ask when that read shows a waiting change", async () => {
+    const shell = shellWith(changedSkill(undefined));
+    mountBuiltInPage(shell, true, "admin");
+    await screen.findByRole("button", { name: /^traycer-changed/ });
+    // The list holds no waiting change, so the page has no Needs approval list.
+    expect(screen.queryByRole("region", { name: "Needs approval" })).toBeNull();
+    shell.skills = skillsWithProposal();
+
+    askForNeedsApproval();
+    expect(scrollIntoView).not.toHaveBeenCalled();
 
     const list = await screen.findByRole("region", { name: "Needs approval" });
     await waitFor(() => expect(document.activeElement).toBe(list));
     expect(scrollIntoView.mock.contexts).toContain(list);
+  });
+
+  it("drops the ask when the read it brings shows nothing waiting, so a change arriving later neither scrolls nor takes focus", async () => {
+    const shell = shellWith(changedSkill(undefined));
+    const harness = mountBuiltInPage(shell, true, "admin");
+    await screen.findByRole("button", { name: /^traycer-changed/ });
+    const readsBefore =
+      harness.queryClient.getQueryState(listKey)?.dataUpdateCount ?? 0;
+
+    askForNeedsApproval();
+    // The read the ask brings finds nothing waiting either.
+    await waitFor(() =>
+      expect(
+        harness.queryClient.getQueryState(listKey)?.dataUpdateCount ?? 0,
+      ).toBeGreaterThan(readsBefore),
+    );
+    shell.skills = skillsWithProposal();
+    await act(async () => {
+      await harness.queryClient.invalidateQueries({ queryKey: listKey });
+    });
+
+    const list = await screen.findByRole("region", { name: "Needs approval" });
+    expect(scrollIntoView).not.toHaveBeenCalled();
+    expect(document.activeElement).not.toBe(list);
+  });
+
+  it("drops the ask when the person searches before the read brings a waiting change", async () => {
+    const shell = shellWith(changedSkill(undefined));
+    mountBuiltInPage(shell, true, "admin");
+    const user = userEvent.setup();
+    await screen.findByRole("button", { name: /^traycer-changed/ });
+    shell.skills = skillsWithProposal();
+    // The read the ask brings waits while the person types.
+    const releaseList = shell.hold("list");
+    askForNeedsApproval();
+    const search = await screen.findByRole("searchbox", {
+      name: "Search skills",
+    });
+    await user.type(search, "ordinary");
+    releaseList();
+
+    await screen.findByRole("region", { name: "Needs approval" });
+    expect(scrollIntoView).not.toHaveBeenCalled();
+    expect(document.activeElement).toBe(search);
   });
 });
