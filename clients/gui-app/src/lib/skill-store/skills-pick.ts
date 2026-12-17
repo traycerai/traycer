@@ -57,6 +57,7 @@ export const skillsPickSchema = z.discriminatedUnion("kind", [
   botPickSchema,
 ]);
 export type SkillsPick = z.infer<typeof skillsPickSchema>;
+export type BotPick = z.infer<typeof botPickSchema>;
 
 /** One page of the picker's search. `nextCursor` is null on the last page. */
 export const skillPlacesAnswerSchema = z.object({

@@ -11,12 +11,14 @@ import { SettingsPanelShell } from "@/components/settings/settings-panel-shell";
 import { TeamReadFailed } from "@/components/settings/environment/team-read-failed";
 import { usePersonalEnvironment } from "@/hooks/environment/use-addressed-environment";
 import { useEnvironmentListQuery } from "@/hooks/environment/use-environment-list-query";
+import { useSkillPlacesQuery } from "@/hooks/skill-store/use-skill-places-query";
 import {
   environmentPickValue,
   type EnvironmentPick,
 } from "@/lib/settings-environment-pages";
 import {
   environmentPick,
+  type BotPick,
   type SkillsPick,
   type SkillsPickEnvironment,
 } from "@/lib/skill-store/skills-pick";
@@ -113,6 +115,9 @@ function PickedSkillsPage(props: { readonly pick: SkillsPick }): ReactNode {
         </div>
       }
     >
+      {props.pick.kind === "bot" ? (
+        <BotPickFollowsItsRow pick={props.pick} />
+      ) : null}
       <SkillsPicker pick={props.pick} onPick={chooseSkillsPick} />
       <CloudPageFrame
         key={environmentId}
@@ -131,6 +136,32 @@ function PickedSkillsPage(props: { readonly pick: SkillsPick }): ReactNode {
       </CloudPageFrame>
     </SkillsPageShell>
   );
+}
+
+/**
+ * A picked bot is stored as its row read when it was picked, and its look,
+ * name and task can change after that. Its row is read again from the first
+ * page of the picker's own search among its task's bots, and a row that
+ * differs becomes the pick, so the page draws the bot as the picker's row
+ * does. A bot that page doesn't hold stays as it was picked.
+ */
+function BotPickFollowsItsRow(props: { readonly pick: BotPick }): null {
+  const { pick } = props;
+  const bots = useSkillPlacesQuery({
+    query: "",
+    kind: "bots",
+    environmentId: null,
+    taskId: pick.taskId,
+  });
+  const row = bots.data?.pages
+    .flatMap((page) => page.rows)
+    .find((place) => place.kind === "bot" && place.chatId === pick.chatId);
+  // The same bot again, not a new choice: the sidebar is left where it is.
+  useEffect(() => {
+    if (row !== undefined && JSON.stringify(row) !== JSON.stringify(pick))
+      useSkillsPickStore.getState().setPick(row);
+  }, [row, pick]);
+  return null;
 }
 
 function SkillsPageShell(props: {
