@@ -35,6 +35,9 @@ export function sandboxListReadSequence(
   return listReadStarts.get(data)?.sequence ?? null;
 }
 
+// Each account's latest read: another account's read never supersedes it.
+const latestReadByUser = new Map<string | null, number>();
+
 export function sandboxListQueryOptions(
   auth: Pick<AuthService, "listSandboxes"> | null,
   userId: string | null,
@@ -50,11 +53,13 @@ export function sandboxListQueryOptions(
   return queryOptions<SandboxListResponse | null>({
     queryKey: sandboxQueryKeys.list(auth, userId),
     meta: signInReadMeta(userId, null),
-    queryFn: async ({ signal }) => {
+    // The signal is read only after the answer, so an unmount lets the read finish.
+    queryFn: async (context) => {
       const sentAt = Date.now();
       const sequence = setup.nextListRead();
+      latestReadByUser.set(userId, sequence);
       const result = await auth.listSandboxes();
-      if (signal.aborted || sequence !== setup.sandboxListReadBoundary())
+      if (context.signal.aborted || sequence !== latestReadByUser.get(userId))
         return null;
       if (result.kind === "ok") {
         listReadStarts.set(result.response, { sentAt, sequence });

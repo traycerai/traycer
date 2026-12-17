@@ -1200,7 +1200,7 @@ async function settleSettings(
       return "finished";
     }
     if (!ready) return "waiting";
-  } else return "waiting";
+  }
   report(surfaceKey, "delivering", deps.now());
   handOff(surfaceKey, started.hostId, deps.windowSurfaceKey(), input.lifetime);
   return "finished";
@@ -1224,7 +1224,10 @@ async function readRow(
   if (response === undefined || response === null) return undefined;
   const { sandboxId } = started;
   const row = response.sandboxes.find((item) => item.id === sandboxId) ?? null;
-  if (!listIsCurrent(response, started, row)) return undefined;
+  if (!listIsCurrent(response, started, row)) {
+    reportAwakeBeforeAdmission(surfaceKey, started, row, deps.now());
+    return undefined;
+  }
   const sentAt = sandboxListReadSentAt(response);
   let host: "awake" | "ended" | "resting" | "waking" = "waking";
   if (
@@ -1252,6 +1255,17 @@ async function readRow(
     "unknown"
     ? undefined
     : row;
+}
+
+/** Awake but not yet admitted: the line shows the woken sandbox; nothing hands off. */
+function reportAwakeBeforeAdmission(
+  surfaceKey: string,
+  started: StartedSandbox,
+  row: SandboxSummary | null,
+  now: number,
+): void {
+  if (row?.hostId === started.hostId && setup.needsSetup(row))
+    report(surfaceKey, "applying", now);
 }
 
 function listIsCurrent(

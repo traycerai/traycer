@@ -37,7 +37,12 @@ import {
   useStagedSandboxStore,
   type StagedSandboxTarget,
 } from "@/stores/composer/staged-sandbox-store";
-import { created } from "@/lib/sandboxes/__tests__/staged-sandbox-run-harness";
+import {
+  created,
+  listOf,
+  row,
+} from "@/lib/sandboxes/__tests__/staged-sandbox-run-harness";
+import type { SandboxListFetchResult } from "@traycer-clients/shared/host-client/sandbox-control";
 
 import {
   NEGOTIATED_VALIDATION_URL,
@@ -3108,6 +3113,65 @@ describe("AuthService", () => {
     expect(useStagedSandboxStore.getState().bySurface[surfaceKey]?.phase).toBe(
       "creating",
     );
+
+    await expect(service.signOut()).resolves.toBe(true);
+    await waitForReleaseStopSettled(
+      run.queryClient,
+      created.accepted.sandboxId,
+    );
+
+    expect(stop).toHaveBeenCalledExactlyOnceWith(
+      "outgoing-token",
+      created.accepted.sandboxId,
+      "stop",
+      null,
+      expect.any(Number),
+    );
+  });
+
+  it("still sends the sign-out Stop after another account's list read overtook this account's", async () => {
+    const { service, host } = makeService();
+    await host.tokenStore.signIn(
+      { token: "outgoing-token", refreshToken: "outgoing-refresh" },
+      { id: "user-1", email: "test@example.com", name: "Test User" },
+    );
+    await service.start();
+    vi.spyOn(host, "getSandboxCatalogue").mockResolvedValue({
+      kind: "ok",
+      catalogue: { providers: [] },
+    });
+    vi.spyOn(host, "createSandbox").mockResolvedValue(created);
+    const settingsAnswer = Promise.withResolvers<"unsupported">();
+    const stop = vi.spyOn(host, "runSandboxVerb").mockResolvedValue({
+      kind: "ok",
+      settled: false,
+      state: "stopped",
+    });
+    const surfaceKey = composerSurfaceKey("auth-sign-out-overtaken-read");
+    const run = startKnownSandboxCreate(service, host, surfaceKey, {
+      listState: "awake",
+      readSettings: () => settingsAnswer.promise,
+    });
+    onTestFinished(() => {
+      useStagedSandboxStore.getState().clear(surfaceKey);
+      run.release();
+      settingsAnswer.resolve("unsupported");
+    });
+    const own = sandboxListQueryOptions(service, "user-1", true);
+    await vi.waitFor(() => {
+      expect(
+        run.queryClient.getQueryData(own.queryKey)?.sandboxes,
+      ).toMatchObject([{ state: "awake" }]);
+    });
+    // This account's read is still out when another account's read starts and answers.
+    const held = Promise.withResolvers<SandboxListFetchResult>();
+    vi.spyOn(host, "listSandboxes").mockImplementationOnce(() => held.promise);
+    const read = run.queryClient.fetchQuery({ ...own, staleTime: 0 });
+    await run.queryClient.fetchQuery(
+      sandboxListQueryOptions(service, "user-2", true),
+    );
+    held.resolve(listOf(row({ state: "awake" })));
+    await read;
 
     await expect(service.signOut()).resolves.toBe(true);
     await waitForReleaseStopSettled(

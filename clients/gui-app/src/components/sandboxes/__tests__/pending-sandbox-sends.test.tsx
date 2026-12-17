@@ -23,6 +23,7 @@ import {
   START_TARGET,
   TEAM_TARGET,
   answerHost,
+  answerSettingsUnsupported,
   answerSandboxRows,
   notifyAnswerListeners,
   CODEX_DOWNLOADING,
@@ -356,6 +357,15 @@ describe("the empty task canvas while its first sandbox send waits", () => {
     expect(
       await screen.findByRole("combobox", { name: "Open into pane" }),
     ).toBeDefined();
+  });
+
+  it("delivers to a host that answers the settings read as unsupported, as main does", async () => {
+    seed(SEEDED);
+    answerHost(SANDBOX_HOST, CODEX_READY);
+    answerSettingsUnsupported();
+    mount();
+
+    await waitForCreateChats(1);
   });
 
   it("shows the chat after delivery", async () => {

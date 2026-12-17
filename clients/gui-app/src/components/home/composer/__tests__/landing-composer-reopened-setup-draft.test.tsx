@@ -202,6 +202,7 @@ function installSandboxApi(
               hostId: HOST_ID,
               state: latest.listedState,
               guestConfigured: latest.listedState === "awake",
+              phase: latest.listedState === "awake" ? "ready" : null,
             }),
           ];
     return Promise.resolve({ kind: "ok", response: { sandboxes } });
@@ -290,6 +291,7 @@ function createAnswer(
         hostId: HOST_ID,
         state,
         guestConfigured: state === "awake",
+        phase: state === "awake" ? "ready" : null,
       }),
     },
   };
@@ -415,6 +417,8 @@ afterEach(() => {
   vi.restoreAllMocks();
 });
 
+// The host here is an automation sandbox: its guest and phase report ready, and
+// it rejects environment.status as unsupported, so a send goes as main hands it.
 describe("a restored setup draft sent from the landing composer", () => {
   it("does not hand off after same-user re-entry while staged readiness is held", async () => {
     const attachment = await installAccount("user-a", "user-a");

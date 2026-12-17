@@ -51,7 +51,7 @@ export function useSandboxSettingsStatus(sandbox: SandboxSummary | null) {
     const current = cache.get<typeof query.data>(query.entryHash)?.state.data;
     return current !== undefined && sandboxSettingsReadiness(current).ready;
   }
-  return { ...query, ready: readiness.ready, failure, readyNow };
+  return { ...query, ready: readiness.ready, failure, readyNow, legacyReady };
 }
 
 /** Cache identity fences both a prior mount's evidence and requests from an earlier wake. */

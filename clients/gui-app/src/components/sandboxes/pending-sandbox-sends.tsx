@@ -1649,8 +1649,11 @@ function stageRestedAt(
 const readyStamp = (row: SandboxSummary | null) =>
   row && setup.setupFor(row.hostId)?.stamp;
 
-const settingsAnswered = (settings: { ready: boolean; data: unknown }) =>
-  settings.ready && !!settings.data;
+const settingsAnswered = (settings: {
+  ready: boolean;
+  data: unknown;
+  legacyReady: boolean;
+}) => settings.ready && (!!settings.data || settings.legacyReady);
 
 function useWatchedSandboxRow(
   sandboxId: string | null,

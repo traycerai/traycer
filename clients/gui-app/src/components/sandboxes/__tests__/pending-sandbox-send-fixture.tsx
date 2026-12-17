@@ -422,6 +422,7 @@ const mocks = vi.hoisted(() => ({
       }
     | undefined,
   settingsReady: true,
+  settingsUnsupported: false,
   /** The held answer of the next sandbox verb; `null` settles it at rest. */
   verbAnswer: null as Promise<SandboxVerbOutcome> | null,
   /** The verb mutation's reactive state, as `useMutation` reports it. */
@@ -1119,12 +1120,15 @@ vi.mock("@/hooks/sandboxes/use-sandbox-settings-status", () => ({
   useSandboxSettingsStatus: (row: SandboxSummary | null) => ({
     // A failed item keeps the host's settings unready, as the real read does.
     ready:
-      mocks.settingsReady &&
-      sandboxSettingsReady(mocks.settingsStatus?.items ?? []),
+      mocks.settingsUnsupported ||
+      (mocks.settingsReady &&
+        sandboxSettingsReady(mocks.settingsStatus?.items ?? [])),
     readyNow: () =>
-      mocks.settingsReady &&
-      mocks.settingsStatus !== undefined &&
-      sandboxSettingsReady(mocks.settingsStatus.items),
+      mocks.settingsUnsupported ||
+      (mocks.settingsReady &&
+        mocks.settingsStatus !== undefined &&
+        sandboxSettingsReady(mocks.settingsStatus.items)),
+    legacyReady: mocks.settingsUnsupported,
     data: mocks.settingsStatus,
     failure:
       row?.guestConfigured === false ||
@@ -1722,6 +1726,12 @@ afterEach(async () => {
 });
 
 /** For a case that imports this fixture after the hooks ran: the host's settings read ready. */
+/** A host whose settings read answers "unsupported": no receipt, the legacy readiness. */
+export function answerSettingsUnsupported(): void {
+  mocks.settingsStatus = undefined;
+  mocks.settingsUnsupported = true;
+}
+
 export function answerReadySettings(): void {
   mocks.settingsStatus = READY_SETTINGS_STATUS;
   mocks.settingsReady = true;
@@ -1765,6 +1775,7 @@ beforeEach(() => {
   mocks.legacyMutate.mockReset();
   mocks.settingsStatus = READY_SETTINGS_STATUS;
   mocks.settingsReady = true;
+  mocks.settingsUnsupported = false;
   useSetupAfter.setState(new Map(), true);
   mocks.verbState = { isPending: false, error: null };
   mocks.listSandboxes.mockReset();
