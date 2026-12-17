@@ -49,6 +49,10 @@ import {
 import { useEpicStore } from "@/hooks/use-epic-store";
 import { useMobileTaskPanelStore } from "@/stores/layout/mobile-task-panel-store";
 import { closeTaskTile } from "@/lib/bots-in-tasks/open-task-pane";
+import {
+  readChatTileSurfaceOwner,
+  useChatTileSurfaceRevision,
+} from "@/lib/chats/chat-tile-surface-owner";
 import { useSampledNow } from "@/lib/relative-time";
 import { cn } from "@/lib/utils";
 import { useThreadReadStore } from "@/stores/task-bots/thread-read-store";
@@ -144,6 +148,8 @@ function OpenTabsListBody(props: {
   // Every thread, written in or not: a thread's tile wears its state from its
   // first turn, before its title lists it in the Bots panel.
   const threads = threadsOf(summaries);
+  // Re-read each tile's shown owner when a mounted body establishes it.
+  useChatTileSurfaceRevision();
   // A bot's or a thread's chat, by tile; `null` for every other tile. A
   // tile is that chat only on the host that serves it: another host's chat
   // of the same id is another chat.
@@ -173,7 +179,7 @@ function OpenTabsListBody(props: {
             shown: {
               chatId,
               hostId: tileChatHostId(tile.ref),
-              ownerUserId: tileChatIdentity(tile.ref)?.userId ?? null,
+              ownerUserId: shownOwnerOf(epicId, tile),
             },
           },
         ];
@@ -400,6 +406,25 @@ function servedBy(
   tileHostId: string | null,
 ): boolean {
   return chatHostId === null || chatHostId === tileHostId;
+}
+
+/**
+ * Whose chat a tile shows: the owner its mounted live body has established,
+ * else the owner it names (a published copy's, or the one a live tile was
+ * opened for); `null` for a live tile that names none, the viewer's own.
+ */
+function shownOwnerOf(epicId: string, tile: MobileEpicTile): string | null {
+  const named = tileChatIdentity(tile.ref)?.userId ?? null;
+  if (tile.ref.type !== "chat") return named;
+  return (
+    readChatTileSurfaceOwner({
+      epicId,
+      chatId: tile.ref.id,
+      hostId: tile.ref.hostId,
+      instanceId: tile.instanceId,
+      ownerUserId: tile.ref.ownerUserId,
+    }) ?? named
+  );
 }
 
 /**

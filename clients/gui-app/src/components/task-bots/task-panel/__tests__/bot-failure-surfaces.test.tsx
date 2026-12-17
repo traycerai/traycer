@@ -24,6 +24,8 @@ import type {
   HostNotificationsIndicatorStateResponse,
 } from "@traycer/protocol/host/notifications/contracts";
 import { makePublishedChatTileRef } from "@/stores/epics/canvas/tile-schema/published-chat-tile";
+import { useAuthStore } from "@/stores/auth/auth-store";
+import { mountLiveSurface } from "@/lib/chats/__tests__/mounted-surface-fixtures";
 import { MobileOpenTabsMenu } from "@/components/epic-canvas/mobile/mobile-open-tabs-menu";
 import {
   chatProjection,
@@ -249,6 +251,7 @@ beforeEach(() => {
 
 afterEach(() => {
   cleanup();
+  useAuthStore.setState({ profile: null });
   coolAllEpics();
   queryClient.clear();
   useEpicCanvasStore.setState(useEpicCanvasStore.getInitialState(), true);
@@ -750,6 +753,48 @@ describe("a teammate's published copy of a chat in the phone's open-tabs menu", 
     expect(
       drawnByTestId(await openMenu(), "side-tab-failed-chip"),
     ).toHaveLength(0);
+  });
+
+  it("takes no failure from an untagged live tile whose mounted chat is a team's, and its own untagged tile does", async () => {
+    warmFailedThread(VIEWER);
+    const instanceId = "inst-untagged";
+    function openUntagged(): string {
+      const tabId = useEpicCanvasStore.getState().openEpicTab(EPIC_ID, "Task");
+      useEpicCanvasStore.getState().openTileInTab(tabId, {
+        id: THREAD_ID,
+        instanceId,
+        type: "chat",
+        name: "Why the deploy failed",
+        hostId: HOST_A,
+      });
+      return tabId;
+    }
+
+    renderMenu(openUntagged());
+    expect(
+      drawnByTestId(await openMenu(), "side-tab-failed-chip"),
+    ).toHaveLength(1);
+    cleanup();
+    resetCanvas();
+
+    // The surface proves its owner only for the viewer who mounted it.
+    useAuthStore.setState({
+      profile: { userId: VIEWER, userName: "Viewer", email: "v@example.test" },
+    });
+    const surface = mountLiveSurface({
+      epicId: EPIC_ID,
+      chatId: THREAD_ID,
+      hostId: HOST_A,
+      instanceId,
+      ownerTag: undefined,
+      shownOwnerUserId: "team-owner",
+      viewerUserId: VIEWER,
+    });
+    renderMenu(openUntagged());
+    expect(
+      drawnByTestId(await openMenu(), "side-tab-failed-chip"),
+    ).toHaveLength(0);
+    surface.unmount();
   });
 
   it("takes no failure from a thread whose owner is not known", async () => {
