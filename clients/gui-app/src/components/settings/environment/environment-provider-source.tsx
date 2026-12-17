@@ -229,7 +229,7 @@ export function EnvironmentProviderSource(): ReactNode {
     setSignInRequest,
     personalLogin,
     setPersonalLogin,
-  } = useSignInRequests(source, scope.viewingHost);
+  } = useSignInRequests(source, scope.viewingHost, computers);
   const [personalFocus, setPersonalFocus] = useState<string | null>(null);
   const [hostPickerOpen, setHostPickerOpen] = useState(false);
   const [os, setOs] = useState<EnvironmentOs>("any");
@@ -562,12 +562,15 @@ interface SignInRequests {
 function useSignInRequests(
   source: ConfigurationSource,
   viewingHost: TeamViewingHost["viewingHost"],
+  computers: readonly EnvironmentProviderComputer[],
 ): SignInRequests {
   // A sign-in runs on the person's own session, so a computer that serves this
   // window read-only (Personal on a team computer) does not withhold it.
   const canEditSignIns =
     source.kind === "pool" && mayChangeConfiguration(source.effectiveRole);
-  const servingHostId = useEffectiveHostId();
+  const appHostId = useEffectiveHostId();
+  const servingHostId =
+    computers.find((computer) => computer.hostId === appHostId)?.hostId ?? null;
   const viewingHostId = viewingHost?.hostId ?? null;
   const [signInRequest, setSignInRequest] = useState<TeamSignInRequest | null>(
     null,

@@ -535,6 +535,24 @@ describe("EnvironmentProviderSource profiles", () => {
     });
   });
 
+  it("signs a Personal profile in on the computer the page reads when the computer serving the app is not in Personal's list", async () => {
+    const harness = mountPersonalProvidersThroughBoundary(
+      personalClaudeSignInHandlers([STUDIO_HOST], {
+        "providers.startLogin": () => teamLoginStartedAnswer(),
+      }),
+    );
+    serveAppFromComputer(DESKTOP_HOST.hostId);
+
+    await renderPersonalProvidersReadingStudio(harness);
+    await signInFromAddProfile();
+
+    await waitFor(() => {
+      expect(hostIdsOf(harness, "providers.startLogin")).toEqual([
+        STUDIO_HOST.hostId,
+      ]);
+    });
+  });
+
   it("signs an existing Personal profile in again on the computer the page reads when a different computer serves the app", async () => {
     const mounted: { harness: TeamPageHarness | null } = { harness: null };
     const callingHostId = (): string | undefined =>
