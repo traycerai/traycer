@@ -8,6 +8,7 @@ import {
   screen,
 } from "@testing-library/react";
 import type { ReactNode } from "react";
+import { RefreshIconButton } from "@/components/refresh-icon-button";
 import { HostChoiceList } from "@/components/settings/host-scope/host-choice-list";
 import type { HostChoice } from "@/components/settings/host-scope/host-choice-model";
 import {
@@ -413,6 +414,36 @@ describe("HostChoiceList", () => {
       row("disabled-fallback").querySelector('[data-slot="host-choice-cue"]')
         ?.textContent,
     ).toBe("Unavailable");
+  });
+
+  it("shows a refresh button in the header only when the list is given a refresh", () => {
+    const onRefresh = vi.fn(() => Promise.resolve());
+    const rows = [choice({ hostId: "a", name: "Alpha" })];
+    const view = render(
+      <HostChoiceList
+        choices={rows}
+        selectedId={null}
+        recentIds={[]}
+        heading="Choose a host"
+        alwaysShowSearch
+        onChoose={() => undefined}
+        onDismiss={() => undefined}
+        renderRow={null}
+        footer={null}
+        refreshControl={
+          <RefreshIconButton
+            label="Refresh hosts"
+            onRefresh={onRefresh}
+            refreshing={false}
+          />
+        }
+      />,
+    );
+    fireEvent.click(screen.getByRole("button", { name: "Refresh hosts" }));
+    expect(onRefresh).toHaveBeenCalledTimes(1);
+    view.unmount();
+    renderList(rows, null, null, null);
+    expect(screen.queryByRole("button", { name: "Refresh hosts" })).toBeNull();
   });
 
   it("requires a second choice for overflowing paid wake terms, resets switched review, and invalidates changed terms", () => {

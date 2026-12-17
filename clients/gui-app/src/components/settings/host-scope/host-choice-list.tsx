@@ -53,6 +53,8 @@ interface HostChoiceListProps {
   readonly renderAction?: (choice: HostChoice) => ReactNode;
   readonly getRowDetails?: (choice: HostChoice) => string | null;
   readonly footer: ReactNode;
+  /** The list's refresh button; omitted, the header has none. */
+  readonly refreshControl?: ReactNode;
 }
 
 function DefaultHostContent({
@@ -207,8 +209,10 @@ function HostChoiceHeading(props: {
   readonly expanded: boolean;
   readonly countLabel: string;
   readonly onBack: () => void;
+  readonly refreshControl: ReactNode;
 }): ReactNode {
-  if (!props.heading && !props.expanded) return null;
+  if (!props.heading && !props.expanded && props.refreshControl === undefined)
+    return null;
   return (
     <div
       className={cn(
@@ -241,6 +245,11 @@ function HostChoiceHeading(props: {
           {props.countLabel}
         </span>
       ) : null}
+      {props.refreshControl === undefined ? null : (
+        <span className={cn("shrink-0", !props.expanded && "ms-auto")}>
+          {props.refreshControl}
+        </span>
+      )}
     </div>
   );
 }
@@ -530,6 +539,7 @@ export function HostChoiceList(props: HostChoiceListProps): ReactNode {
           expanded={expanded}
           countLabel={countLabel}
           onBack={() => resetFilters(false)}
+          refreshControl={props.refreshControl}
         />
         {showSearch ? (
           <CommandInput

@@ -1300,7 +1300,7 @@ describe("the sandbox card of a create call", () => {
         expect(auth.runSandboxVerb).toHaveBeenCalledExactlyOnceWith(
           "sbx-rest",
           verb,
-          null,
+          { gesture: null, answerOnceRecorded: true },
           expect.any(Number),
         ),
       );

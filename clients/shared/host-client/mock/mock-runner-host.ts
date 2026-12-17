@@ -1058,6 +1058,7 @@ export class MockRunnerHost implements IRunnerHost {
     gesture: SandboxVerbGesture | null,
     timeoutMs: number,
     waitForCapacity: boolean | void,
+    answerOnceRecorded: boolean | void,
   ): Promise<SandboxLifecycleVerbFetchResult> {
     return runSandboxVerbViaHttp(
       this.serverBaseUrl,
@@ -1068,6 +1069,7 @@ export class MockRunnerHost implements IRunnerHost {
       gesture,
       timeoutMs,
       waitForCapacity,
+      answerOnceRecorded,
     );
   }
 

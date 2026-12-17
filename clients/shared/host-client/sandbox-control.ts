@@ -1,5 +1,6 @@
 import type { HostSandboxState } from "@traycer/protocol/host/host-status";
 import {
+  SANDBOX_ANSWER_ONCE_RECORDED_KEY,
   SANDBOX_CAPACITY_WAIT_CANCELLED,
   SANDBOX_REFUSAL_CODE_FROZEN,
   SANDBOX_REFUSAL_CODE_INSUFFICIENT_CREDIT,
@@ -203,6 +204,8 @@ export type SandboxLifecycleVerbFetchResult =
       readonly kind: "ok";
       readonly settled: boolean;
       readonly state: HostSandboxState | null;
+      /** The validated row from the 200/202 body, absent when it did not parse. */
+      readonly sandbox?: SandboxSummary;
       readonly wakeOperationId?: string;
     }
   | SandboxControlFailure;
@@ -1068,6 +1071,7 @@ export async function runSandboxVerbViaHttp(
   gesture: SandboxVerbGesture | null,
   timeoutMs: number,
   waitForCapacity: boolean | void,
+  answerOnceRecorded: boolean | void,
 ): Promise<SandboxLifecycleVerbFetchResult> {
   return runSandboxVerbViaHttpWithSignal(
     serverBaseUrl,
@@ -1079,6 +1083,7 @@ export async function runSandboxVerbViaHttp(
     timeoutMs,
     null,
     waitForCapacity,
+    answerOnceRecorded,
   );
 }
 
@@ -1092,6 +1097,7 @@ export async function runSandboxVerbViaHttpWithSignal(
   timeoutMs: number,
   signal: AbortSignal | null,
   waitForCapacity: boolean | void,
+  answerOnceRecorded: boolean | void,
 ): Promise<SandboxLifecycleVerbFetchResult> {
   if (!SANDBOX_ID_PATTERN.test(sandboxId)) return INVALID_SANDBOX_ID;
   const raw = await call(
@@ -1102,6 +1108,9 @@ export async function runSandboxVerbViaHttpWithSignal(
         ...(gesture === null ? {} : { gesture }),
         ...(waitForCapacity === true && (verb === "start" || verb === "resume")
           ? { waitForCapacity: true }
+          : {}),
+        ...(answerOnceRecorded === true
+          ? { [SANDBOX_ANSWER_ONCE_RECORDED_KEY]: true }
           : {}),
       }),
       signal,
@@ -1124,6 +1133,7 @@ export async function runSandboxVerbViaHttpWithSignal(
     kind: "ok",
     settled: raw.status !== 202,
     state: sandbox?.state ?? null,
+    ...(sandbox === null ? {} : { sandbox }),
     ...(sandbox?.wakeOperationId === undefined
       ? {}
       : { wakeOperationId: sandbox.wakeOperationId }),

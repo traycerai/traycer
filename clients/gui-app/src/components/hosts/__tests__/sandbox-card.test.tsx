@@ -1295,7 +1295,7 @@ describe("verbs", () => {
     expect(mocks.binding?.auth.runSandboxVerb).toHaveBeenCalledWith(
       "sbx_1",
       "suspend",
-      null,
+      { gesture: null, answerOnceRecorded: true },
       SANDBOX_VERB_FETCH_TIMEOUT_MS,
     );
     expect(mocks.toastInfo).not.toHaveBeenCalled();

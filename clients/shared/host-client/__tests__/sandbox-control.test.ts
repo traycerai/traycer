@@ -161,8 +161,54 @@ describe("runSandboxVerbViaHttp", () => {
       kind: "ok",
       settled: false,
       state: "starting",
+      sandbox: expect.objectContaining({ id: wake.id, state: "starting" }),
       wakeOperationId: WAKE_OPERATION_ID,
     });
+  });
+
+  it.each(["suspend", "stop", "resume", "start"] as const)(
+    "asks %s to answer once recorded, beside the gesture and the capacity opt-in",
+    async (verb) => {
+      const fetchMock = stubFetch(async () =>
+        jsonResponse(202, { sandbox: SUMMARY }),
+      );
+      await runSandboxVerbViaHttp(
+        BASE,
+        BEARER,
+        null,
+        SUMMARY.id,
+        verb,
+        "send",
+        VERB_TIMEOUT_MS,
+        true,
+        true,
+      );
+      expect(JSON.parse(String(fetchMock.mock.calls[0]?.[1]?.body))).toEqual({
+        gesture: "send",
+        ...(verb === "start" || verb === "resume"
+          ? { waitForCapacity: true }
+          : {}),
+        answerOnceRecorded: true,
+      });
+    },
+  );
+
+  it("sends no answerOnceRecorded unless asked", async () => {
+    const fetchMock = stubFetch(async () =>
+      jsonResponse(200, { sandbox: SUMMARY }),
+    );
+    await runSandboxVerbViaHttp(
+      BASE,
+      BEARER,
+      null,
+      SUMMARY.id,
+      "suspend",
+      null,
+      VERB_TIMEOUT_MS,
+      false,
+      false,
+    );
+    expect(fetchMock.mock.calls[0]?.[1]?.body).toBe("{}");
   });
 
   it("ignores the opt-in for suspend", async () => {
@@ -278,7 +324,12 @@ describe("runSandboxVerbViaHttp", () => {
         null,
         VERB_TIMEOUT_MS,
       ),
-    ).toEqual({ kind: "ok", settled: true, state: SUMMARY.state });
+    ).toEqual({
+      kind: "ok",
+      settled: true,
+      state: SUMMARY.state,
+      sandbox: expect.objectContaining({ id: SUMMARY.id }),
+    });
   });
 
   it("a verb's 200 carries the row's state", async () => {
@@ -295,7 +346,12 @@ describe("runSandboxVerbViaHttp", () => {
         null,
         VERB_TIMEOUT_MS,
       ),
-    ).toEqual({ kind: "ok", settled: true, state: "stopped" });
+    ).toEqual({
+      kind: "ok",
+      settled: true,
+      state: "stopped",
+      sandbox: expect.objectContaining({ state: "stopped" }),
+    });
   });
 
   it("a verb's 2xx with a body that does not parse still succeeds, with no state", async () => {
@@ -325,7 +381,12 @@ describe("runSandboxVerbViaHttp", () => {
         null,
         VERB_TIMEOUT_MS,
       ),
-    ).toEqual({ kind: "ok", settled: false, state: SUMMARY.state });
+    ).toEqual({
+      kind: "ok",
+      settled: false,
+      state: SUMMARY.state,
+      sandbox: expect.objectContaining({ id: SUMMARY.id }),
+    });
   });
 
   it("reads 402 sandbox_frozen as a typed refusal carrying the code and status", async () => {
@@ -787,7 +848,11 @@ describe("runSandboxVerbViaHttp request deadline", () => {
         null,
         -5_000,
       ),
-    ).resolves.toEqual({ kind: "ok", settled: true, state: SUMMARY.state });
+    ).resolves.toMatchObject({
+      kind: "ok",
+      settled: true,
+      state: SUMMARY.state,
+    });
   });
 
   it("leaves no timer behind once the request has answered", async () => {

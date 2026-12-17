@@ -1054,6 +1054,7 @@ function registerSandboxControlPlaneIpc(bridge: RunnerIpcBridge): void {
       gesture: unknown,
       timeoutMs: unknown,
       waitForCapacity: unknown,
+      answerOnceRecorded: unknown,
     ) => {
       assertString(bearerToken, "runSandboxVerb.bearerToken");
       assertString(sandboxId, "runSandboxVerb.sandboxId");
@@ -1062,6 +1063,8 @@ function registerSandboxControlPlaneIpc(bridge: RunnerIpcBridge): void {
       const parsedGesture = parseSandboxVerbGesture(gesture);
       if (waitForCapacity !== undefined)
         assertBoolean(waitForCapacity, "runSandboxVerb.waitForCapacity");
+      if (answerOnceRecorded !== undefined)
+        assertBoolean(answerOnceRecorded, "runSandboxVerb.answerOnceRecorded");
       const args = [
         config.serverBaseUrl,
         bearerToken,
@@ -1071,10 +1074,14 @@ function registerSandboxControlPlaneIpc(bridge: RunnerIpcBridge): void {
         parsedGesture,
         timeoutMs,
       ] as const;
-      return waitForCapacity === true &&
-        (parsedVerb === "start" || parsedVerb === "resume")
-        ? runSandboxVerbViaHttp(...args, true)
-        : runSandboxVerbViaHttp(...args);
+      const wait =
+        waitForCapacity === true &&
+        (parsedVerb === "start" || parsedVerb === "resume");
+      return answerOnceRecorded === true
+        ? runSandboxVerbViaHttp(...args, wait, true)
+        : wait
+          ? runSandboxVerbViaHttp(...args, true)
+          : runSandboxVerbViaHttp(...args);
     },
   );
 

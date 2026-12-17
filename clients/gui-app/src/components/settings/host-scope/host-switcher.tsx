@@ -46,6 +46,7 @@ import {
 } from "@/components/settings/host-scope/host-option-model";
 import { HOST_SWITCHER_LIST_ATTRIBUTE } from "@/components/settings/host-scope/host-switcher-portal";
 import type { HostScopeOption } from "@/components/settings/host-scope/host-scope-model";
+import { HostPickerRefreshButton } from "./host-refresh-buttons";
 import { useRefreshHostDirectoryOnOpen } from "@/hooks/host/use-refresh-host-directory-on-open";
 import { useCoarsePointerOpenAutoFocus } from "@/hooks/ui/use-coarse-pointer-open-autofocus";
 import { preserveWhenNestedOverlay } from "@/components/home/host-workspace-selector/preserve-when-nested-overlay";
@@ -699,6 +700,7 @@ function HostSwitcherMenu(
   props: HostSwitcherProps & { readonly onDismiss: () => void },
 ): ReactNode {
   const { composer, onDismiss } = props;
+  const binding = useHostBinding();
   const selectedId = selectedDestinationId(props.selected, composer);
   const { rows, byId } = hostSwitcherChoices(props, selectedId);
   const choices = rows.map((choice) => {
@@ -781,6 +783,11 @@ function HostSwitcherMenu(
           ) : null;
         }}
         footer={hostSwitcherMenuFooter(props, unavailable)}
+        refreshControl={
+          binding === null ? undefined : (
+            <HostPickerRefreshButton className="size-7" />
+          )
+        }
       />
     </>
   );

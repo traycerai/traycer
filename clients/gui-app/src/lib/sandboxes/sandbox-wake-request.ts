@@ -1,6 +1,7 @@
-import type {
-  SandboxSummary,
-  SandboxVerbGesture,
+import {
+  SANDBOX_ANSWER_ONCE_RECORDED_KEY,
+  type SandboxSummary,
+  type SandboxVerbGesture,
 } from "@traycer/protocol/host/sandbox-control";
 import type {
   SandboxLifecycleVerbFetchResult,
@@ -25,6 +26,7 @@ export function requestSandboxWake(input: {
   readonly gesture: SandboxVerbGesture | null;
   readonly timeoutMs: number;
   readonly waitForCapacity: boolean;
+  readonly answerOnceRecorded: boolean;
 }): Promise<SandboxLifecycleVerbFetchResult> {
   const { auth, row, verb, gesture, timeoutMs, waitForCapacity } = input;
   const { id: sandboxId, wakeOperationId } = row;
@@ -33,14 +35,21 @@ export function requestSandboxWake(input: {
   if (previous?.current() && previous.previousOperationId === wakeOperationId)
     return previous.answer;
   const { isCurrent } = pressSignIn(auth);
-  const answer = waitForCapacity
-    ? auth.runSandboxVerb(
-        sandboxId,
-        verb,
-        { gesture, waitForCapacity: true },
-        timeoutMs,
-      )
-    : auth.runSandboxVerb(sandboxId, verb, gesture, timeoutMs);
+  const answer =
+    waitForCapacity || input.answerOnceRecorded
+      ? auth.runSandboxVerb(
+          sandboxId,
+          verb,
+          {
+            gesture,
+            ...(waitForCapacity ? { waitForCapacity: true } : {}),
+            ...(input.answerOnceRecorded
+              ? { [SANDBOX_ANSWER_ONCE_RECORDED_KEY]: true }
+              : {}),
+          },
+          timeoutMs,
+        )
+      : auth.runSandboxVerb(sandboxId, verb, gesture, timeoutMs);
   const request = {
     answer,
     current: isCurrent,

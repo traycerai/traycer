@@ -233,6 +233,7 @@ async function wakeSandboxHost(
         gesture: origin.gesture,
         timeoutMs,
         waitForCapacity,
+        answerOnceRecorded: false,
       });
       origin.onRequest(request);
       return request;

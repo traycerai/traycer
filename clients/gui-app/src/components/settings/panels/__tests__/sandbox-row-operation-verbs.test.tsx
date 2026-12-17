@@ -59,7 +59,7 @@ describe("sandbox row operations", () => {
       expect(binding.auth.runSandboxVerb).toHaveBeenCalledExactlyOnceWith(
         main.id,
         "start",
-        { gesture: null, waitForCapacity: true },
+        { gesture: null, waitForCapacity: true, answerOnceRecorded: true },
         expect.any(Number),
       ),
     );

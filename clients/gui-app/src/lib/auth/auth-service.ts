@@ -154,13 +154,14 @@ import type {
   EnvironmentInvitationsListResponse,
   EnvironmentInvitationsAcceptResponse,
 } from "@traycer/protocol/host/environment/contracts";
-import type {
-  SandboxAutomationOpenTarget,
-  SandboxCreateRequest,
-  SandboxLifecycleVerb,
-  SandboxPatchRequest,
-  SandboxVerbGesture,
-  SandboxLifecycleVerbRequest,
+import {
+  SANDBOX_ANSWER_ONCE_RECORDED_KEY,
+  type SandboxAutomationOpenTarget,
+  type SandboxCreateRequest,
+  type SandboxLifecycleVerb,
+  type SandboxPatchRequest,
+  type SandboxVerbGesture,
+  type SandboxLifecycleVerbRequest,
 } from "@traycer/protocol/host/sandbox-control";
 import type { AuthIdentityValidationResult } from "@traycer-clients/shared/auth/auth-validation";
 import { credentialsIdentityFromAuthenticatedUser } from "@traycer-clients/shared/auth/auth-validation";
@@ -5060,17 +5061,28 @@ export class AuthService
     const bearer = this.cloudBearer();
     if (bearer === null || this.disposed) return { kind: "unauthorized" };
     const chosen = this.chosenSignIn();
-    const { gesture, waitForCapacity } =
+    const { gesture, waitForCapacity, answerOnceRecorded } =
       typeof request === "object" && request !== null
-        ? request
-        : { gesture: request, waitForCapacity: undefined };
+        ? {
+            gesture: request.gesture,
+            waitForCapacity: request.waitForCapacity,
+            answerOnceRecorded: request[SANDBOX_ANSWER_ONCE_RECORDED_KEY],
+          }
+        : {
+            gesture: request,
+            waitForCapacity: undefined,
+            answerOnceRecorded: undefined,
+          };
     const args = [bearer, sandboxId, verb, gesture, timeoutMs] as const;
-    const result =
+    const wait =
       waitForCapacity === true &&
       (verb === "start" || verb === "resume") &&
-      this.supportsCapacityWait()
-        ? await this.runnerHost.runSandboxVerb(...args, true)
-        : await this.runnerHost.runSandboxVerb(...args);
+      this.supportsCapacityWait();
+    let result: SandboxLifecycleVerbFetchResult;
+    if (answerOnceRecorded === true)
+      result = await this.runnerHost.runSandboxVerb(...args, wait, true);
+    else if (wait) result = await this.runnerHost.runSandboxVerb(...args, true);
+    else result = await this.runnerHost.runSandboxVerb(...args);
     return this.signInCurrent(chosen) ? result : { kind: "unauthorized" };
   }
 

@@ -111,7 +111,7 @@ describe("useSandboxVerb", () => {
     expect(binding.auth.runSandboxVerb).toHaveBeenCalledExactlyOnceWith(
       "sbx_1",
       "resume",
-      { gesture: null, waitForCapacity: true },
+      { gesture: null, waitForCapacity: true, answerOnceRecorded: true },
       SANDBOX_VERB_FETCH_TIMEOUT_MS,
     );
   });
@@ -152,7 +152,7 @@ describe("useSandboxVerb", () => {
     expect(state.binding?.auth.runSandboxVerb).toHaveBeenCalledWith(
       "sbx_1",
       "suspend",
-      null,
+      { gesture: null, answerOnceRecorded: true },
       SANDBOX_VERB_FETCH_TIMEOUT_MS,
     );
     expect(outcome).toEqual({ kind: "settled", state: null });

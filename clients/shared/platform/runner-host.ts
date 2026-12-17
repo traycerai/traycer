@@ -696,6 +696,7 @@ export interface IRunnerHost extends SandboxSetupBuildCalls {
     gesture: SandboxVerbGesture | null,
     timeoutMs: number,
     waitForCapacity: boolean | void,
+    answerOnceRecorded: boolean | void,
   ): Promise<SandboxLifecycleVerbFetchResult>;
   supportsCapacityWait?(): boolean;
   cancelSandboxWake?(

@@ -1,10 +1,14 @@
 import {
   queryOptions,
   useQuery,
+  type QueryClient,
   type UseQueryOptions,
   type UseQueryResult,
 } from "@tanstack/react-query";
-import type { SandboxListResponse } from "@traycer/protocol/host/sandbox-control";
+import type {
+  SandboxListResponse,
+  SandboxSummary,
+} from "@traycer/protocol/host/sandbox-control";
 import type { AuthService } from "@/lib/auth/auth-service";
 import { useHostBinding } from "@/lib/host";
 import { signInReadMeta } from "@/lib/auth/sign-in-moves";
@@ -37,6 +41,33 @@ export function sandboxListReadSequence(
   data: SandboxListResponse,
 ): number | null {
   return listReadStarts.get(data)?.sequence ?? null;
+}
+
+/**
+ * Records the row a lifecycle verb's answer carried as the server's answer for
+ * that sandbox: it replaces the cached row, or removes it when the answer is
+ * `destroyed` (the list excludes destroyed rows). A list that has not been read
+ * is left alone, and so is a cached row the server moved on from since.
+ */
+export function recordSandboxRowAnswer(
+  client: QueryClient,
+  queryKey: readonly unknown[],
+  row: SandboxSummary,
+): void {
+  const previous = client.getQueryData<SandboxListResponse | null>(queryKey);
+  if (previous === undefined || previous === null) return;
+  const cached = previous.sandboxes.find((item) => item.id === row.id);
+  if (cached === undefined || cached.lastTransitionAt > row.lastTransitionAt)
+    return;
+  const next: SandboxListResponse = {
+    sandboxes:
+      row.state === "destroyed"
+        ? previous.sandboxes.filter((item) => item.id !== row.id)
+        : previous.sandboxes.map((item) => (item.id === row.id ? row : item)),
+  };
+  const provenance = listReadStarts.get(previous);
+  if (provenance !== undefined) listReadStarts.set(next, provenance);
+  client.setQueryData(queryKey, next);
 }
 
 export function sandboxListQueryOptions(
