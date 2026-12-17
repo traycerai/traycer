@@ -696,6 +696,45 @@ describe("the pages planned for a long jump", () => {
   });
 });
 
+describe("the pages planned for a window past a level's end", () => {
+  it("plan the page holding the rows the level has, when the window is far past a level that shrank", () => {
+    const r = openRig(rootEntries(500));
+    const hold = r.session.holdLevel(ROOT_LEVEL);
+    r.move(hold, 0, 0, 50);
+    r.answerAfter(0, 10);
+
+    // Rows 400..499 are all there are of a window that asks for 2,000 more.
+    r.move(hold, 1_000, 400, 2_400);
+
+    expect(lastRanges(r, ROOT_LEVEL)).toEqual([{ start: 400, count: 200 }]);
+  });
+});
+
+describe("a new subscription after the page grew", () => {
+  it("declares the starting 100-row plan first, and sends one watch of the level before the first reply", () => {
+    const r = openRig(indexEntries());
+    measureReplies(r, { first: 100, extensions: [] });
+    expect(rootPageRowsAfterMoving(r, 1_000)).toEqual([200]);
+    expect(lastRanges(r, DOCS).every((range) => range.count === 200)).toBe(
+      true,
+    );
+    const sent = watchCount(r);
+
+    r.at(5_000);
+    r.lane.session.drop();
+    r.lane.session.connect();
+    r.settle();
+
+    const after = r.lane.session
+      .sentOfKind("watch")
+      .slice(sent)
+      .flatMap((frame) => frame.levels)
+      .filter((level) => JSON.stringify(level.key) === JSON.stringify(DOCS));
+    expect(after).toHaveLength(1);
+    expect(after[0].ranges.every((range) => range.count === 100)).toBe(true);
+  });
+});
+
 describe("one reading of the clock per flush", () => {
   const SPEC_PLUS = ["canvas", "file", "html", "review"] as const;
 

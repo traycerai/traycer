@@ -22,6 +22,7 @@ import {
   levelKey,
   rootEntries,
 } from "@traycer-clients/shared/epic-lanes/__testing__/epic-index-fixtures";
+import { indexLevelOf, canonicalIndexLevelKey } from "../artifact-index-store";
 import {
   createArtifactIndexSession,
   type ArtifactIndexSession,
@@ -78,7 +79,7 @@ interface Props {
 const NONE: ReadonlySet<string> = new Set();
 
 function mount(opened: Opened, expanded: ReadonlySet<string>) {
-  const view = { sort: SORT_BY_NAME, filter: NO_FILTER };
+  const view = { sort: SORT_BY_NAME };
   const hook = renderHook(
     (props: Props) =>
       useArtifactIndexTree(props.opened?.session ?? null, {
@@ -173,16 +174,16 @@ describe("useArtifactIndexTree: the rows", () => {
     expect(tree.count).toBe(300 + 3);
     expect(tree.rowAt(10)).toMatchObject({
       kind: "artifact",
-      key: "a00010",
+      expansionKey: "a00010",
       depth: 0,
       expanded: true,
     });
     expect(tree.rowAt(11)).toMatchObject({
       kind: "artifact",
-      key: "x",
+      expansionKey: "x",
       depth: 1,
     });
-    expect(tree.rowAt(14)).toMatchObject({ key: "a00011", depth: 0 });
+    expect(tree.rowAt(14)).toMatchObject({ expansionKey: "a00011", depth: 0 });
     expect(tree.rowAt(303)).toBeNull();
     expect(tree.indexOf(ROOT_LEVEL, 11)).toBe(14);
     expect(tree.indexOf(under("a00010"), 1)).toBe(12);
@@ -204,7 +205,9 @@ describe("useArtifactIndexTree: the levels it holds", () => {
     expect(at).not.toBeNull();
     if (at === null) return;
     setWindow(opened, hook.result.current, at - 5, at + 5);
-    expect(hook.result.current.rowAt(at)).toMatchObject({ key: "a00150" });
+    expect(hook.result.current.rowAt(at)).toMatchObject({
+      expansionKey: "a00150",
+    });
     // `a00150` is loaded now: its level opens under it.
     setWindow(opened, hook.result.current, at - 5, at + 5);
 
@@ -315,7 +318,7 @@ describe("useArtifactIndexTree: a 24,000-row root", () => {
     });
     expect(hook.result.current.rowAt(20_010)).toMatchObject({
       kind: "artifact",
-      key: "a20010",
+      expansionKey: "a20010",
     });
     expect(hook.result.current.rowAt(100)).toMatchObject({ kind: "loading" });
   });
@@ -338,7 +341,9 @@ describe("useArtifactIndexTree: the row an expanded level hangs from", () => {
     setWindow(opened, hook.result.current, 140, 160);
     setWindow(opened, hook.result.current, 140, 160);
     expect(hook.result.current.count).toBe(13_500);
-    expect(hook.result.current.rowAt(150)).toMatchObject({ key: "a00150" });
+    expect(hook.result.current.rowAt(150)).toMatchObject({
+      expansionKey: "a00150",
+    });
 
     // Row 151 is the first child; read every page of them down to the last.
     for (let child = 0; child < 13_200; child += 100) {
@@ -348,7 +353,7 @@ describe("useArtifactIndexTree: the row an expanded level hangs from", () => {
     expect(hook.result.current.count).toBe(13_500);
     expect(hook.result.current.rowAt(150)).toMatchObject({
       kind: "artifact",
-      key: "a00150",
+      expansionKey: "a00150",
       expanded: true,
     });
     expect(unwatched(opened)).toEqual([]);
@@ -362,8 +367,68 @@ describe("useArtifactIndexTree: the row an expanded level hangs from", () => {
       kind: "artifact",
       expanded: true,
     });
-    expect(hook.result.current.rowAt(13_499)).toMatchObject({ key: "a00299" });
+    expect(hook.result.current.rowAt(13_499)).toMatchObject({
+      expansionKey: "a00299",
+    });
     expect(unwatched(opened)).toEqual([]);
+  });
+});
+
+describe("useArtifactIndexTree: one expanded row on every page", () => {
+  const PAGES = 140;
+
+  /** 14,000 root rows; the one at offset 50 of every page holds a child. */
+  function expandedEveryPage(): FakeIndexEntry[] {
+    return [
+      ...rootEntries(PAGES * 100),
+      ...Array.from({ length: PAGES }, (_, page) =>
+        entryOf(`k${String(page).padStart(3, "0")}`, {
+          parentId: `a${String(page * 100 + 50).padStart(5, "0")}`,
+        }),
+      ),
+    ];
+  }
+
+  it("keeps the 140 anchor rows and their levels through a one-row scroll of every page, holding no whole pages around them", () => {
+    const opened = openOn(expandedEveryPage());
+    const parents = Array.from(
+      { length: PAGES },
+      (_, page) => `a${String(page * 100 + 50).padStart(5, "0")}`,
+    );
+    const hook = mount(opened, new Set(parents));
+
+    for (let page = 0; page < PAGES; page += 1) {
+      // Twice: the row is loaded by the first, and its child opens by the second.
+      for (let again = 0; again < 2; again += 1) {
+        const at = hook.result.current.indexOf(ROOT_LEVEL, page * 100 + 50);
+        setWindow(opened, hook.result.current, at ?? 0, (at ?? 0) + 1);
+      }
+    }
+
+    const tree = hook.result.current;
+    expect(tree.count).toBe(PAGES * 100 + PAGES);
+    for (const [page, id] of parents.entries()) {
+      expect(
+        tree.rowAt(tree.indexOf(ROOT_LEVEL, page * 100 + 50) ?? -1),
+      ).toMatchObject({
+        expansionKey: id,
+        expanded: true,
+      });
+    }
+    const held = Object.values(opened.session.store.getState().levels).reduce(
+      (rows, level) =>
+        rows +
+        level.ranges.reduce((total, range) => total + range.rows.length, 0),
+      0,
+    );
+    // The cache bound, the pages being read (a page of the root, one row of
+    // each child level) and the anchors: not the 14,000 rows of the root.
+    expect(held).toBeLessThanOrEqual(12_800 + 400 + PAGES);
+    const root = indexLevelOf(
+      opened.session.store.getState(),
+      canonicalIndexLevelKey(ROOT_LEVEL),
+    );
+    expect(root?.ranges.length).toBeGreaterThanOrEqual(PAGES);
   });
 });
 
@@ -389,7 +454,10 @@ describe("useArtifactIndexTree: a level whose total went stale", () => {
     });
     opened.settle();
     expect(hook.result.current.count).toBe(3);
-    expect(hook.result.current.rowAt(1)).toMatchObject({ key: "p", depth: 0 });
+    expect(hook.result.current.rowAt(1)).toMatchObject({
+      expansionKey: "p",
+      depth: 0,
+    });
 
     // `c` goes back: `p` counts one child while its level still says none.
     act(() => {
@@ -401,12 +469,12 @@ describe("useArtifactIndexTree: a level whose total went stale", () => {
     expect(hook.result.current.count).toBe(3);
     expect(hook.result.current.rowAt(0)).toMatchObject({
       kind: "artifact",
-      key: "p",
+      expansionKey: "p",
       expanded: true,
     });
     expect(hook.result.current.rowAt(1)).toMatchObject({
       kind: "artifact",
-      key: "c",
+      expansionKey: "c",
       depth: 1,
     });
   });
@@ -433,7 +501,7 @@ describe("useArtifactIndexTree: a level whose total went stale", () => {
       opened.settle();
     }
 
-    expect(hook.result.current.rowAt(0)).toMatchObject({ key: "p" });
+    expect(hook.result.current.rowAt(0)).toMatchObject({ expansionKey: "p" });
     expect(rows).toBeGreaterThan(0);
     expect(unwatched(opened)).toEqual([]);
     const ids = new Set(
@@ -466,7 +534,6 @@ describe("useArtifactIndexTree: updates that do not touch the levels", () => {
       (props: Props) =>
         useArtifactIndexTree(props.opened?.session ?? null, {
           sort: SORT_BY_NAME,
-          filter: NO_FILTER,
           expanded: props.expanded,
         }),
       { initialProps: { opened, expanded: NONE }, wrapper },

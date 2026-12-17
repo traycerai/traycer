@@ -433,12 +433,20 @@ export function createEpicIndexLaneAdapter(
 
   function sendWatch(levelIds: readonly string[], redeclared: boolean): void {
     if (levelIds.length === 0 || client === null) return;
-    const generation = nextGeneration();
-    const wireLevels = levelIds.map((levelId) => {
+    const sender = client;
+    // Told before the frame goes, since an answer can arrive while it is
+    // sent. A consumer may change the lane while it is told: the frame is
+    // built afterwards, from the coverage then held, under a generation after
+    // any frame sent meanwhile, and only on the client that was to send it.
+    emit({ kind: "watch-sent", levelIds, redeclared });
+    if (client !== sender || !canSend()) return;
+    const covered = levelIds.flatMap((levelId) => {
       const level = levels.get(levelId);
-      if (level === undefined) {
-        throw new Error(`Index level ${levelId} is not covered.`);
-      }
+      return level === undefined ? [] : [{ levelId, level }];
+    });
+    if (covered.length === 0) return;
+    const generation = nextGeneration();
+    const wireLevels = covered.map(({ levelId, level }) => {
       level.generation = generation;
       return {
         levelId,
@@ -450,10 +458,11 @@ export function createEpicIndexLaneAdapter(
         })),
       };
     });
-    sentCoverage.set(generation, { names: "levels", levelIds });
-    // Told before the frame goes: an answer can arrive while it is sent.
-    emit({ kind: "watch-sent", levelIds, redeclared });
-    client.send({ kind: "watch", generation, levels: wireLevels });
+    sentCoverage.set(generation, {
+      names: "levels",
+      levelIds: covered.map(({ levelId }) => levelId),
+    });
+    sender.send({ kind: "watch", generation, levels: wireLevels });
     pruneSentCoverage();
   }
 

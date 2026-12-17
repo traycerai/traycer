@@ -81,7 +81,6 @@ function openRig(entries: readonly FakeIndexEntry[]): Rig {
     layout: (...expanded) =>
       layoutArtifactIndexTree(session.store.getState().levels, {
         sort: SORT_BY_NAME,
-        filter: NO_FILTER,
         expanded: new Set(expanded),
       }),
   };
@@ -112,7 +111,7 @@ function rowsOf(layout: ArtifactIndexTreeLayout): ArtifactIndexTreeRow[] {
 function outline(layout: ArtifactIndexTreeLayout): string[] {
   return rowsOf(layout).map(
     (row) =>
-      `${"  ".repeat(row.depth)}${row.kind === "loading" ? "loading" : row.key}`,
+      `${"  ".repeat(row.depth)}${row.kind === "loading" ? "loading" : row.expansionKey}`,
   );
 }
 
@@ -240,7 +239,7 @@ describe("the rows of the layout", () => {
 
     expect(
       rows.map((row) => [
-        row.kind === "loading" ? row.kind : row.key,
+        row.kind === "loading" ? row.kind : row.expansionKey,
         row.kind !== "loading" && row.expanded,
       ]),
     ).toEqual([
@@ -401,7 +400,6 @@ describe("the layout of a level whose total went stale", () => {
 
     const layout = layoutArtifactIndexTree(state.levels, {
       sort: SORT_BY_NAME,
-      filter: NO_FILTER,
       expanded: new Set(["p"]),
     });
 
@@ -420,7 +418,6 @@ describe("the layout of a level whose total went stale", () => {
 
     const layout = layoutArtifactIndexTree(state.levels, {
       sort: SORT_BY_NAME,
-      filter: NO_FILTER,
       expanded: new Set(["p"]),
     });
 
@@ -451,7 +448,6 @@ describe("the layout of an artifact two levels both list", () => {
 
   const VIEW = {
     sort: SORT_BY_NAME,
-    filter: NO_FILTER,
     expanded: new Set(["A", "B", "C"]),
   };
 
@@ -507,5 +503,214 @@ describe("the layout of an artifact two levels both list", () => {
     const layout = layoutArtifactIndexTree(state.levels, VIEW);
 
     expect(outline(layout)).toEqual(["A", "  C", "    c1", "B", "  C"]);
+  });
+});
+
+describe("the placement of an expanded artifact two levels list", () => {
+  const VIEW = {
+    sort: SORT_BY_NAME,
+    expanded: new Set(["A", "B", "C"]),
+  };
+
+  it("draws a moved artifact under the level that lists it within its total, and expanded, when the other level's stale page lists it past its total", () => {
+    // `C` moved from `A` to `B`. `A`'s page, stale, still lists it at offset 1,
+    // but `A` is one row long now. Then `B`'s page goes stale too.
+    let state = readLevel(INITIAL_ARTIFACT_INDEX_STATE, ROOT_LEVEL, "r1", [
+      artifactRow("A", 2),
+      artifactRow("B", 1),
+    ]);
+    state = readLevel(state, under("A"), "r1", [
+      artifactRow("X", 0),
+      artifactRow("C", 1),
+    ]);
+    state = applyIndexLevelChanged(
+      state,
+      canonicalIndexLevelKey(under("A")),
+      "r2",
+      1,
+    );
+    state = readLevel(state, under("B"), "r1", [artifactRow("C", 1)]);
+    state = applyIndexLevelChanged(
+      state,
+      canonicalIndexLevelKey(under("B")),
+      "r2",
+      1,
+    );
+    state = readLevel(state, under("C"), "r1", [artifactRow("c1", 0)]);
+
+    const layout = layoutArtifactIndexTree(state.levels, VIEW);
+
+    expect(outline(layout)).toEqual(["A", "  X", "B", "  C", "    c1"]);
+    expect(layout.levels.has(canonicalIndexLevelKey(under("C")))).toBe(true);
+    const placed = rowsOf(layout)[3];
+    expect(placed.kind === "artifact" && placed.expanded).toBe(true);
+  });
+
+  it("places each level once, under the root, when two levels list each other", () => {
+    // The root lists `A` (stale), `A` lists `B`, and `B` lists `A` (current).
+    let state = readLevel(INITIAL_ARTIFACT_INDEX_STATE, ROOT_LEVEL, "r1", [
+      artifactRow("A", 1),
+    ]);
+    state = applyIndexLevelChanged(
+      state,
+      canonicalIndexLevelKey(ROOT_LEVEL),
+      "r2",
+      1,
+    );
+    state = readLevel(state, under("A"), "r1", [artifactRow("B", 1)]);
+    state = readLevel(state, under("B"), "r1", [artifactRow("A", 1)]);
+
+    const layout = layoutArtifactIndexTree(state.levels, VIEW);
+
+    expect(outline(layout)).toEqual(["A", "  B", "    A"]);
+    const rows = rowsOf(layout);
+    expect(rows.map((row) => row.kind === "artifact" && row.expanded)).toEqual([
+      true,
+      true,
+      false,
+    ]);
+    expect(layout.levels.has(canonicalIndexLevelKey(under("A")))).toBe(true);
+    expect(layout.levels.has(canonicalIndexLevelKey(under("B")))).toBe(true);
+  });
+});
+
+describe("the keys of the rows of the layout", () => {
+  function keysOf(layout: ArtifactIndexTreeLayout): string[] {
+    return rowsOf(layout).map((row) => row.key);
+  }
+
+  it("are unique over every index when one artifact is listed by two levels", () => {
+    const state = readLevel(
+      readLevel(
+        readLevel(
+          readLevel(INITIAL_ARTIFACT_INDEX_STATE, ROOT_LEVEL, "r1", [
+            artifactRow("A", 1),
+            artifactRow("B", 1),
+          ]),
+          under("A"),
+          "r1",
+          [artifactRow("C", 1)],
+        ),
+        under("B"),
+        "r1",
+        [artifactRow("C", 1)],
+      ),
+      under("C"),
+      "r1",
+      [artifactRow("c1", 0)],
+    );
+    const stale = applyIndexLevelChanged(
+      state,
+      canonicalIndexLevelKey(under("A")),
+      "r2",
+      1,
+    );
+
+    const keys = keysOf(
+      layoutArtifactIndexTree(stale.levels, {
+        sort: SORT_BY_NAME,
+        expanded: new Set(["A", "B", "C"]),
+      }),
+    );
+
+    expect(keys).toHaveLength(5);
+    expect(new Set(keys).size).toBe(keys.length);
+  });
+
+  it("are unique when two levels both list one artifact at their latest revision", () => {
+    let state = readLevel(INITIAL_ARTIFACT_INDEX_STATE, ROOT_LEVEL, "r1", [
+      artifactRow("A", 1),
+      artifactRow("B", 1),
+    ]);
+    state = readLevel(state, under("A"), "r1", [artifactRow("C", 0)]);
+    state = readLevel(state, under("B"), "r1", [artifactRow("C", 0)]);
+
+    const keys = keysOf(
+      layoutArtifactIndexTree(state.levels, {
+        sort: SORT_BY_NAME,
+        expanded: new Set(["A", "B"]),
+      }),
+    );
+
+    expect(keys).toHaveLength(4);
+    expect(new Set(keys).size).toBe(4);
+  });
+
+  it("are unique when one level draws an artifact at two offsets, one of them stale", () => {
+    let state = ensureIndexLevel(INITIAL_ARTIFACT_INDEX_STATE, ROOT_LEVEL, 0);
+    const key = canonicalIndexLevelKey(ROOT_LEVEL);
+    state = applyIndexRange(state, key, {
+      start: 0,
+      count: 1,
+      revision: "r1",
+      total: 2,
+      rows: [artifactRow("C", 0)],
+      readAt: 1,
+    });
+    state = applyIndexRange(state, key, {
+      start: 1,
+      count: 1,
+      revision: "r2",
+      total: 2,
+      rows: [artifactRow("C", 0)],
+      readAt: 2,
+    });
+
+    const rows = rowsOf(
+      layoutArtifactIndexTree(state.levels, {
+        sort: SORT_BY_NAME,
+        expanded: new Set(),
+      }),
+    );
+
+    expect(rows.map((row) => row.kind === "artifact" && row.current)).toEqual([
+      false,
+      true,
+    ]);
+    expect(new Set(rows.map((row) => row.key)).size).toBe(2);
+  });
+
+  it("keeps the key of a current row that moves within its level", () => {
+    const at = (rows: readonly EpicIndexLevelRow[]): string[] => {
+      const state = readLevel(
+        INITIAL_ARTIFACT_INDEX_STATE,
+        ROOT_LEVEL,
+        "r1",
+        rows,
+      );
+      return keysOf(
+        layoutArtifactIndexTree(state.levels, {
+          sort: SORT_BY_NAME,
+          expanded: new Set(),
+        }),
+      );
+    };
+
+    const before = at([artifactRow("X", 0), artifactRow("C", 0)]);
+    const after = at([artifactRow("C", 0), artifactRow("X", 0)]);
+
+    expect(before[1]).toBe(after[0]);
+    expect(before[0]).not.toBe(before[1]);
+  });
+
+  it("name the artifact id or the folder key as the expansion key", () => {
+    const r = openRig(TREE);
+    r.load(ROOT_LEVEL, 0, 10);
+    r.load(under("p"), 0, 10);
+
+    const rows = rowsOf(r.layout("p"));
+
+    expect(
+      rows.map((row) =>
+        row.kind === "loading" ? "loading" : row.expansionKey,
+      ),
+    ).toEqual([
+      artifactIndexFolderKey({ kind: "root" }, "docs"),
+      "p",
+      artifactIndexFolderKey({ kind: "artifact", artifactId: "p" }, "sub"),
+      "c1",
+      "c2",
+      "q",
+    ]);
   });
 });

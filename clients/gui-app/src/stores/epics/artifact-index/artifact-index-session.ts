@@ -13,9 +13,9 @@
  *   a level, and when the
  *   levels held exceed the lane's aggregate budgets, the ones shown least
  *   recently stop being covered and keep their rows as a stale cache. Rows
- *   neither covered nor drawn are a cache of at most
- *   {@link CACHED_INDEX_ROWS} rows (`boundIndexCache`), fewer once the
- *   memory plane the task is charged to is over its limit
+ *   neither covered, drawn nor anchored ({@link IndexLevelHold.setAnchors})
+ *   are a cache of at most {@link CACHED_INDEX_ROWS} rows (`boundIndexCache`),
+ *   fewer once the memory plane the task is charged to is over its limit
  *   ({@link ArtifactIndexSession.shedCache}).
  * - **Pins** ({@link ArtifactIndexSession.acquirePin}): an id at a grade, while
  *   a component is mounted. Reference-counted; the wire holds each id once at
@@ -80,6 +80,7 @@ import {
   type IndexCacheProtection,
   type IndexCacheTarget,
   type IndexLevelCoverage,
+  type IndexLevelProtection,
   type IndexRangeRead,
   type IndexSpan,
 } from "./artifact-index-store";
@@ -149,7 +150,8 @@ export interface IndexLevelHold {
    * The offsets of the rows this reader places other levels under (an
    * expanded row whose level it splices in there). The store keeps those rows
    * while the level is held, though the lane need not cover them: losing one
-   * would take its level out of the reader's layout.
+   * would take its level out of the reader's layout. It keeps the rows alone,
+   * not the pages around them, so a reader's expansions cost a row each.
    */
   setAnchors(offsets: readonly number[]): void;
   release(): void;
@@ -328,17 +330,20 @@ function planIndexLevelPages(
   for (const { window, before, after } of windows) {
     if (window.end <= window.start) continue;
     const first = Math.floor(Math.max(0, window.start - before) / pageRows);
-    const last = Math.floor((window.end - 1 + after) / pageRows);
-    const center = (window.start + window.end) / 2;
-    // Only pages within the per-level budget of the centre's page can be
-    // among the nearest kept, so a long lead adds no more candidates.
-    const centerPage = Math.floor(center / pageRows);
-    const from = Math.max(first, centerPage - EPIC_INDEX_MAX_RANGES_PER_LEVEL);
-    const to = Math.min(
-      last,
+    const last = Math.min(
       lastPage,
-      centerPage + EPIC_INDEX_MAX_RANGES_PER_LEVEL,
+      Math.floor((window.end - 1 + after) / pageRows),
     );
+    const center = (window.start + window.end) / 2;
+    // Only pages within the per-level budget of the candidate nearest the
+    // centre can be among the nearest kept, so a long lead adds no more
+    // candidates. The centre can lie past a level that shrank.
+    const nearest = Math.min(
+      Math.max(Math.floor(center / pageRows), first),
+      last,
+    );
+    const from = Math.max(first, nearest - EPIC_INDEX_MAX_RANGES_PER_LEVEL);
+    const to = Math.min(last, nearest + EPIC_INDEX_MAX_RANGES_PER_LEVEL);
     for (let page = from; page <= to; page += 1) {
       const distance = Math.abs(page * pageRows + pageRows / 2 - center);
       pages.set(page, Math.min(pages.get(page) ?? distance, distance));
@@ -614,31 +619,32 @@ export function createArtifactIndexSession(
   }
 
   /**
-   * Per level a reader holds, the spans the cache bound never evicts: the
-   * pages the lane covers now, the windows its holders draw and the rows they
-   * anchor. Built once and kept until a hold, a window, an anchor or a
+   * Per level a reader holds, what the cache bound keeps: the pages the lane
+   * covers now and the windows its holders draw, whole, and the rows they
+   * anchor, alone. Built once and kept until a hold, a window, an anchor or a
    * coverage changes.
    */
   function cacheProtection(): IndexCacheProtection {
     if (protection !== null) return protection;
-    const spans = new Map<string, readonly IndexSpan[]>();
+    const kept = new Map<string, IndexLevelProtection>();
     for (const [canonicalKey, level] of holds) {
-      const levelSpans: IndexSpan[] = level.sentRanges.map((range) => ({
+      const spans: IndexSpan[] = level.sentRanges.map((range) => ({
         start: range.start,
         end: range.start + range.count,
       }));
-      for (const { window, anchors } of level.windows.values()) {
-        if (window !== null && window.end > window.start) {
-          levelSpans.push(window);
-        }
-        for (const offset of anchors) {
-          levelSpans.push({ start: offset, end: offset + 1 });
-        }
+      const anchors = new Set<number>();
+      for (const holder of level.windows.values()) {
+        const { window } = holder;
+        if (window !== null && window.end > window.start) spans.push(window);
+        for (const offset of holder.anchors) anchors.add(offset);
       }
-      spans.set(canonicalKey, levelSpans);
+      kept.set(canonicalKey, {
+        spans,
+        anchors: [...anchors].sort((a, b) => a - b),
+      });
     }
-    protection = spans;
-    return spans;
+    protection = kept;
+    return kept;
   }
 
   /**
@@ -706,11 +712,11 @@ export function createArtifactIndexSession(
       const next = applyIndexRange(state, canonicalKey, read);
       if (next === state) return state;
       if (cachedRows !== null && read.rows.length > 0) {
-        const spans = cacheProtection().get(canonicalKey);
+        const kept = cacheProtection().get(canonicalKey);
         const counted =
           cachedRows -
-          indexLevelCachedRows(indexLevelOf(state, canonicalKey), spans) +
-          indexLevelCachedRows(indexLevelOf(next, canonicalKey), spans);
+          indexLevelCachedRows(indexLevelOf(state, canonicalKey), kept) +
+          indexLevelCachedRows(indexLevelOf(next, canonicalKey), kept);
         if (counted <= CACHED_INDEX_ROWS) {
           cachedRows = counted;
           return next;
@@ -1107,6 +1113,9 @@ export function createArtifactIndexSession(
     pageRows = STARTING_PAGE_ROWS;
     awaitedPages.clear();
     update(unconfirmIndex);
+    // Planned now, while the lane cannot send: the coverage it declares to the
+    // next subscription is then the starting plan, not the grown one.
+    if (!disposed) flushLevels();
   }
 
   function onLevelUncovered(canonicalKey: string, levelId: string): void {

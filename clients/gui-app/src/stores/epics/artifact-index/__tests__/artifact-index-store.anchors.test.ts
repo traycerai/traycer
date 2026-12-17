@@ -1,0 +1,144 @@
+/**
+ * What the cache bound keeps of a range it evicts: the anchor rows, alone.
+ */
+import { describe, expect, it } from "vitest";
+import type { EpicIndexLevelRow } from "@traycer/protocol/host/epic/index-subscribe";
+import {
+  ROOT_LEVEL,
+  entryOf,
+} from "@traycer-clients/shared/epic-lanes/__testing__/epic-index-fixtures";
+import {
+  INITIAL_ARTIFACT_INDEX_STATE,
+  applyIndexRange,
+  boundIndexCache,
+  canonicalIndexLevelKey,
+  ensureIndexLevel,
+  indexLevelOf,
+  type ArtifactIndexState,
+  type IndexCacheProtection,
+  type IndexCacheTarget,
+} from "../artifact-index-store";
+
+const KEY = canonicalIndexLevelKey(ROOT_LEVEL);
+
+function rows(start: number, count: number): EpicIndexLevelRow[] {
+  return Array.from({ length: count }, (_, index) => ({
+    row: "artifact",
+    artifact: entryOf(`a${String(start + index).padStart(4, "0")}`, {})
+      .artifact,
+    childCount: 0,
+  }));
+}
+
+function read(
+  state: ArtifactIndexState,
+  start: number,
+  count: number,
+  readAt: number,
+): ArtifactIndexState {
+  return applyIndexRange(state, KEY, {
+    start,
+    count,
+    revision: "r1",
+    total: 1_000,
+    rows: rows(start, count),
+    readAt,
+  });
+}
+
+/** The root level holding pages 0 and 100, the second read later. */
+function twoPages(): ArtifactIndexState {
+  const state = ensureIndexLevel(INITIAL_ARTIFACT_INDEX_STATE, ROOT_LEVEL, 0);
+  return read(read(state, 0, 100, 1), 100, 100, 2);
+}
+
+function held(state: ArtifactIndexState): [number, number][] {
+  return (indexLevelOf(state, KEY)?.ranges ?? []).map((range) => [
+    range.start,
+    range.rows.length,
+  ]);
+}
+
+/** A bound of `maxCachedRows` rows of cache, with no bytes to shed. */
+function rowBound(maxCachedRows: number): IndexCacheTarget {
+  return { maxCachedRows, shedBytes: 0, rangeBytes: () => 0 };
+}
+
+function keeping(
+  spans: { start: number; end: number }[],
+  anchors: number[],
+): IndexCacheProtection {
+  return new Map([[KEY, { spans, anchors }]]);
+}
+
+describe("boundIndexCache: anchored rows", () => {
+  it("leaves of an evicted range exactly its anchor rows, as one-row ranges with its revision and read time", () => {
+    const before = twoPages();
+    const bounded = boundIndexCache(
+      before,
+      keeping([], [10, 150, 151]),
+      rowBound(0),
+    );
+
+    expect(held(bounded.state)).toEqual([
+      [10, 1],
+      [150, 1],
+      [151, 1],
+    ]);
+    const ranges = indexLevelOf(bounded.state, KEY)?.ranges ?? [];
+    expect(ranges.map((range) => [range.revision, range.readAt])).toEqual([
+      ["r1", 1],
+      ["r1", 2],
+      ["r1", 2],
+    ]);
+    expect(ranges[0].rows[0]).toBe(
+      indexLevelOf(before, KEY)?.ranges[0].rows[10],
+    );
+  });
+
+  it("does not count anchor rows as cache, so a range holding only anchors is not what the bound evicts", () => {
+    const bounded = boundIndexCache(
+      twoPages(),
+      keeping([], [10, 150]),
+      rowBound(100),
+    );
+
+    // 200 rows held, 2 anchored: 198 are cache, past 100, and the first range
+    // alone (99 of them) brings it to 99.
+    expect(bounded.cachedRows).toBe(99);
+    expect(held(bounded.state)).toEqual([
+      [10, 1],
+      [100, 100],
+    ]);
+  });
+
+  it("keeps an anchor row of a range that stays, in the range", () => {
+    const bounded = boundIndexCache(
+      twoPages(),
+      keeping([{ start: 0, end: 1 }], [10]),
+      rowBound(0),
+    );
+
+    expect(held(bounded.state)).toEqual([[0, 100]]);
+  });
+
+  it("replaces an anchor row by a later read over its page, as any overlapping range", () => {
+    const bounded = boundIndexCache(twoPages(), keeping([], [10]), rowBound(0));
+
+    const reread = read(bounded.state, 0, 100, 3);
+
+    expect(held(reread)).toEqual([[0, 100]]);
+  });
+
+  it("evicts the rows again once the level is not held", () => {
+    const anchored = boundIndexCache(
+      twoPages(),
+      keeping([], [10]),
+      rowBound(0),
+    ).state;
+
+    const released = boundIndexCache(anchored, new Map(), rowBound(0));
+
+    expect(indexLevelOf(released.state, KEY)).toBeNull();
+  });
+});

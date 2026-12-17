@@ -155,6 +155,100 @@ describe("epic index lane adapter", () => {
       ]);
     });
 
+    /** An adapter over a sync fake lane, whose consumer `onSent` hears every `watch-sent`. */
+    function withNotice(onSent: (adapter: EpicIndexLaneAdapter) => void): {
+      readonly lane: FakeEpicIndexLane;
+      readonly adapter: EpicIndexLaneAdapter;
+      readonly events: EpicIndexLaneEvent[];
+    } {
+      const lane = new FakeEpicIndexLane({ autoConnect: true, mode: "sync" });
+      lane.upsert(rootEntries(30));
+      const adapter = createEpicIndexLaneAdapter({
+        epicId: "epic-1",
+        streamClientFactory: indexStreamClientFactory(lane),
+        heldRevision: () => null,
+      });
+      const events: EpicIndexLaneEvent[] = [];
+      adapter.attach({
+        emit: (event) => {
+          events.push(event);
+          if (event.kind === "watch-sent") onSent(adapter);
+        },
+      });
+      return { lane, adapter, events };
+    }
+
+    it("sends no frame, and throws nothing, when the consumer detaches while told of a watch", () => {
+      const { lane, adapter } = withNotice((a) => {
+        a.detach();
+      });
+
+      expect(() => {
+        adapter.watch([{ levelId: "L1", key: ROOT_LEVEL, ranges: FIRST_TEN }]);
+      }).not.toThrow();
+
+      expect(lane.session.sentOfKind("watch")).toEqual([]);
+    });
+
+    it("sends a watch the consumer makes while told of one first, and the told one after it with the coverage then held, under a later generation", () => {
+      let nested = false;
+      const { lane, adapter, events } = withNotice((a) => {
+        if (nested) return;
+        nested = true;
+        a.watch([
+          { levelId: "L1", key: ROOT_LEVEL, ranges: [{ start: 0, count: 5 }] },
+          { levelId: "L2", key: OTHER_ROOT_LEVEL, ranges: FIRST_TEN },
+        ]);
+      });
+
+      adapter.watch([{ levelId: "L1", key: ROOT_LEVEL, ranges: FIRST_TEN }]);
+
+      const frames = lane.session.sentOfKind("watch");
+      expect(frames.map((frame) => frame.generation)).toEqual([1, 2]);
+      expect(
+        frames.map((frame) =>
+          frame.levels.map((level) => [level.levelId, level.ranges[0].count]),
+        ),
+      ).toEqual([
+        [
+          ["L1", 5],
+          ["L2", 10],
+        ],
+        [["L1", 5]],
+      ]);
+      // The answers to both frames are taken, the older one's first.
+      expect(
+        ranges(events).map((event) => [event.levelId, event.range.count]),
+      ).toEqual([
+        ["L1", 5],
+        ["L2", 10],
+        ["L1", 5],
+      ]);
+    });
+
+    it("leaves a level out of the frame when the consumer unwatches it while told, and sends none when none is left", () => {
+      const first = withNotice((a) => {
+        a.unwatch(["L2"]);
+      });
+      first.adapter.watch([
+        { levelId: "L1", key: ROOT_LEVEL, ranges: FIRST_TEN },
+        { levelId: "L2", key: OTHER_ROOT_LEVEL, ranges: FIRST_TEN },
+      ]);
+      expect(
+        first.lane.session
+          .sentOfKind("watch")
+          .map((frame) => frame.levels.map((level) => level.levelId)),
+      ).toEqual([["L1"]]);
+
+      const second = withNotice((a) => {
+        a.unwatch(["L1"]);
+      });
+      second.adapter.watch([
+        { levelId: "L1", key: ROOT_LEVEL, ranges: FIRST_TEN },
+      ]);
+      expect(second.lane.session.sentOfKind("watch")).toEqual([]);
+    });
+
     it("sends every level of one request in a single watch frame, and declares them in one frame on a reconnect", () => {
       const h = harness({ autoConnect: true, mode: "sync" });
       h.adapter.watch([

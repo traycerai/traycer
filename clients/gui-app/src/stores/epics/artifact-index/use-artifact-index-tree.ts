@@ -74,7 +74,7 @@ function applyLevelWindows(
 /**
  * A reader's tree over the index lane, flattened for a windowed list, holding
  * the root level and every level an expanded, loaded row opens while it is
- * mounted. `view`'s sort and filter are compared by reference: keep them
+ * mounted. `view`'s sort and expansion are compared by reference: keep them
  * stable while they do not change.
  *
  * Readers: the sidebar's artifact tree on the index lane, and the phone
@@ -84,7 +84,7 @@ export function useArtifactIndexTree(
   session: ArtifactIndexSession | null,
   view: ArtifactIndexTreeView,
 ): ArtifactIndexTree {
-  const { sort, filter, expanded } = view;
+  const { sort, expanded } = view;
   // The levels alone: a pin or a connection status that moves leaves them,
   // and the layout, as they were.
   const levels = useSyncExternalStore(
@@ -92,8 +92,8 @@ export function useArtifactIndexTree(
     session === null ? NO_LEVELS : () => session.store.getState().levels,
   );
   const layout = useMemo(
-    () => layoutArtifactIndexTree(levels, { sort, filter, expanded }),
-    [levels, sort, filter, expanded],
+    () => layoutArtifactIndexTree(levels, { sort, expanded }),
+    [levels, sort, expanded],
   );
   const holds = useRef(new Map<string, IndexLevelHold>());
   const drawnWindow = useRef<IndexLevelWindow | null>(null);
