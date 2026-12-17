@@ -1,0 +1,763 @@
+/**
+ * A switcher artifact row's menu and Delete dialog over a task read through
+ * the index lane: the row is pinned only while its menu is open, the export
+ * entries wait for the pin and the serving computer's summary, and the Delete
+ * dialog counts from the summary and sends nothing. Without a session the row
+ * keeps counting from its own tree.
+ */
+import {
+  act,
+  cleanup,
+  fireEvent,
+  render,
+  screen,
+  waitFor,
+  within,
+} from "@testing-library/react";
+import type { ReactNode } from "react";
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { entryOf } from "@traycer-clients/shared/epic-lanes/__testing__/epic-index-fixtures";
+import type { EpicIndexSummarizeSubtreesResponse } from "@traycer/protocol/host/epic/index-questions";
+import { SwitcherRowActions } from "@/components/epic-canvas/mobile/switcher-row-actions";
+import {
+  openSeededArtifactStore,
+  addSeededArtifacts,
+  seededSpec,
+  type SeededArtifact,
+} from "@/components/epic-canvas/sidebar/test-support/artifact-tree-store-fixture";
+import type { ArtifactDescendantCounts } from "@/lib/epic-tree-cascade";
+import {
+  createIndexLaneRig,
+  disposeIndexLaneRig,
+  type IndexLaneRig,
+} from "@/lib/host/test-support/index-lane-session-rig";
+import { getEpicSessionController } from "@/lib/registries/epic-session-controller";
+import { EpicSessionContext } from "@/lib/registries/epic-session-registry";
+import type { OpenedStoreForTest } from "@/stores/epics/open-epic/test-support/open-store-for-test";
+
+const mutations = vi.hoisted(() => ({
+  deletes: [] as unknown[],
+  exports: [] as unknown[],
+}));
+
+vi.mock("@/hooks/epic/use-epic-export-artifacts-mutation", () => ({
+  useEpicExportArtifacts: () => ({
+    isPending: false,
+    mutate: (input: unknown) => {
+      mutations.exports.push(input);
+    },
+  }),
+}));
+vi.mock("@/hooks/epic/use-epic-node-mutations", async (importOriginal) => {
+  const actual =
+    await importOriginal<
+      typeof import("@/hooks/epic/use-epic-node-mutations")
+    >();
+  return {
+    ...actual,
+    useEpicDeleteArtifact: () => ({
+      mutate: (input: unknown) => {
+        mutations.deletes.push(input);
+      },
+      isPending: false,
+    }),
+    useEpicRenameArtifact: () => ({ mutate: vi.fn(), isPending: false }),
+  };
+});
+vi.mock("@/hooks/epic/use-deleted-artifacts-available", () => ({
+  useDeletedArtifactsAvailable: () => false,
+}));
+vi.mock("@/hooks/epic/use-epic-session-host-id", () => ({
+  useEpicSessionHostId: () => "host-1",
+}));
+vi.mock("@/lib/host", () => ({
+  useHostBinding: () => null,
+  useAuthService: () => ({
+    revalidateCurrentContext: () => Promise.resolve({ kind: "valid" as const }),
+  }),
+}));
+vi.mock("@/hooks/host/use-host-client-for-host-id", () => ({
+  useHostClientForHostId: () => null,
+}));
+vi.mock("@/lib/host/use-durable-stream-transport", async () => {
+  const { fakeDurableStreamTransports } =
+    await import("@/lib/host/test-support/fake-durable-stream-transport");
+  return {
+    useDurableStreamTransportFactory: () =>
+      fakeDurableStreamTransports().opener,
+  };
+});
+vi.mock("@/hooks/host/use-effective-host-id", () => ({
+  useEffectiveHostId: () => "host-test",
+  useDerivedEffectiveHostId: () => "host-test",
+}));
+
+const EPIC_ID = "epic-switcher-lane";
+const TAB_ID = "tab-switcher-lane";
+const ROW = "s-row";
+
+const NONE: ArtifactDescendantCounts = {
+  spec: 0,
+  ticket: 0,
+  story: 0,
+  review: 0,
+  html: 0,
+  canvas: 0,
+  file: 0,
+};
+
+const TREE: readonly SeededArtifact[] = [
+  seededSpec(ROW, 2, null),
+  seededSpec("s-child", 1, ROW),
+];
+
+function answerOf(
+  counts: ArtifactDescendantCounts,
+): EpicIndexSummarizeSubtreesResponse {
+  return {
+    kind: "answer",
+    descendantsByKind: counts,
+    selectedByKind: { ...NONE, file: 1 },
+    notLive: [],
+    subtrees: [{ artifactId: ROW, subtreeToken: "token", selected: 1 }],
+    nextCursor: null,
+  };
+}
+
+let rig: IndexLaneRig | null = null;
+let handle: OpenedStoreForTest | null = null;
+
+function Row(): ReactNode {
+  if (handle === null) throw new Error("no store");
+  return (
+    <EpicSessionContext.Provider value={handle}>
+      <SwitcherRowActions
+        epicId={EPIC_ID}
+        tabId={TAB_ID}
+        kind="artifact"
+        nodeId={ROW}
+        name="Spec row"
+      />
+    </EpicSessionContext.Provider>
+  );
+}
+
+function renderOnLane(): void {
+  if (rig === null) throw new Error("no rig");
+  render(<Row />, { wrapper: rig.Wrapper });
+}
+
+function isDisabled(element: HTMLElement): boolean {
+  return (
+    element.getAttribute("aria-disabled") === "true" ||
+    element.hasAttribute("data-disabled")
+  );
+}
+
+function openMenu(): void {
+  fireEvent.pointerDown(screen.getByTestId(`switcher-more-${ROW}`), {
+    button: 0,
+  });
+}
+
+function pinFrames(): number {
+  return (
+    rig?.lane.sessions.reduce(
+      (frames, session) => frames + session.sentOfKind("pin").length,
+      0,
+    ) ?? 0
+  );
+}
+
+function unpinFrames(): number {
+  return (
+    rig?.lane.sessions.reduce(
+      (frames, session) => frames + session.sentOfKind("unpin").length,
+      0,
+    ) ?? 0
+  );
+}
+
+/** Another reader holds the row's pin, so the row's kind is known the moment a menu opens. */
+async function holdRowPinOutside(): Promise<void> {
+  await waitFor(() =>
+    expect(
+      getEpicSessionController().readTabSnapshot(EPIC_ID, TAB_ID)
+        .artifactIndexSession,
+    ).not.toBeNull(),
+  );
+  getEpicSessionController()
+    .readTabSnapshot(EPIC_ID, TAB_ID)
+    .artifactIndexSession?.acquirePin(ROW, "row");
+  await waitFor(() => expect(pinFrames()).toBe(1));
+}
+
+function closeMenu(): void {
+  fireEvent.keyDown(document.activeElement ?? document.body, {
+    key: "Escape",
+  });
+}
+
+function loseConfirmation(): void {
+  act(() => {
+    rig?.lane.setIndexConfirmed(false);
+  });
+}
+
+/** Observers on every summarizeSubtrees query the Query client holds. */
+function summaryObservers(queryClient: QueryClient): number {
+  return queryClient
+    .getQueryCache()
+    .findAll({
+      predicate: (query) =>
+        JSON.stringify(query.queryKey).includes("summarizeSubtrees"),
+    })
+    .reduce((count, query) => count + query.getObserversCount(), 0);
+}
+
+function summaryQueries(queryClient: QueryClient): number {
+  return queryClient.getQueryCache().findAll({
+    predicate: (query) =>
+      JSON.stringify(query.queryKey).includes("summarizeSubtrees"),
+  }).length;
+}
+
+function summaryRequests(): number {
+  return rig?.questions.requests("summarizeSubtrees").length ?? 0;
+}
+
+const EXPORT_IDS = [
+  `switcher-export-markdown-${ROW}`,
+  `switcher-export-pdf-${ROW}`,
+  `switcher-export-nested-markdown-${ROW}`,
+  `switcher-export-nested-pdf-${ROW}`,
+];
+
+beforeEach(() => {
+  mutations.deletes.length = 0;
+  mutations.exports.length = 0;
+  handle = openSeededArtifactStore(EPIC_ID, TREE, null);
+});
+
+afterEach(() => {
+  cleanup();
+  handle?.dispose();
+  handle = null;
+  if (rig !== null) disposeIndexLaneRig();
+  rig = null;
+});
+
+describe("a switcher artifact row on the index lane", () => {
+  beforeEach(() => {
+    rig = createIndexLaneRig({ epicId: EPIC_ID, tabId: TAB_ID, lane: true });
+    rig.lane.upsert([entryOf(ROW, { kind: "spec", title: "Spec row" })]);
+  });
+
+  it("is pinned only once its menu opens", async () => {
+    rig?.questions.answer("summarizeSubtrees", answerOf(NONE));
+    renderOnLane();
+    await screen.findByTestId(`switcher-more-${ROW}`);
+    expect(pinFrames()).toBe(0);
+
+    openMenu();
+
+    await waitFor(() => expect(pinFrames()).toBe(1));
+  });
+
+  it("lets the row go when its menu closes", async () => {
+    rig?.questions.answer("summarizeSubtrees", answerOf(NONE));
+    renderOnLane();
+    await screen.findByTestId(`switcher-more-${ROW}`);
+    openMenu();
+    await waitFor(() => expect(pinFrames()).toBe(1));
+
+    fireEvent.keyDown(document.activeElement ?? document.body, {
+      key: "Escape",
+    });
+
+    await waitFor(() => expect(unpinFrames()).toBe(1));
+  });
+
+  it("shows the export entries disabled while the pin waits, and enables them for a markdown pin", async () => {
+    rig?.questions.answer("summarizeSubtrees", answerOf({ ...NONE, spec: 1 }));
+    if (rig === null) throw new Error("no rig");
+    // The lane answers nothing until it is flushed.
+    renderOnLane();
+    await screen.findByTestId(`switcher-more-${ROW}`);
+    rig.lane.mode = "queued";
+
+    openMenu();
+
+    for (const id of EXPORT_IDS) {
+      expect(isDisabled(await screen.findByTestId(id))).toBe(true);
+    }
+
+    rig.lane.flush();
+
+    await waitFor(() => {
+      for (const id of EXPORT_IDS) {
+        expect(isDisabled(screen.getByTestId(id))).toBe(false);
+      }
+    });
+  });
+
+  it("removes the export entries for a pin that is a page", async () => {
+    rig?.questions.answer("summarizeSubtrees", answerOf(NONE));
+    rig?.lane.upsert([entryOf(ROW, { kind: "html", title: "Spec row" })]);
+    if (rig === null) throw new Error("no rig");
+    renderOnLane();
+    await screen.findByTestId(`switcher-more-${ROW}`);
+    rig.lane.mode = "queued";
+    openMenu();
+    await screen.findByTestId(EXPORT_IDS[0]);
+
+    rig.lane.flush();
+
+    await waitFor(() => expect(screen.queryByTestId(EXPORT_IDS[0])).toBeNull());
+    for (const id of EXPORT_IDS) {
+      expect(screen.queryByTestId(id)).toBeNull();
+    }
+    expect(screen.getByTestId(`switcher-delete-${ROW}`)).toBeTruthy();
+  });
+
+  it("counts the Delete dialog from the summary, disables Delete, and sends nothing", async () => {
+    rig?.questions.answer(
+      "summarizeSubtrees",
+      answerOf({ ...NONE, ticket: 2 }),
+    );
+    renderOnLane();
+    await screen.findByTestId(`switcher-more-${ROW}`);
+    openMenu();
+    fireEvent.click(await screen.findByTestId(`switcher-delete-${ROW}`));
+    const dialog = await screen.findByRole("dialog");
+
+    await within(dialog).findByText(/2 tickets/);
+    expect(within(dialog).queryByText(/1 spec/)).toBeNull();
+    const confirm = within(dialog).getByTestId("confirm-action");
+    expect(isDisabled(confirm) || (confirm as HTMLButtonElement).disabled).toBe(
+      true,
+    );
+    fireEvent.keyDown(dialog, { key: "Enter" });
+    fireEvent.click(confirm);
+
+    expect(mutations.deletes).toEqual([]);
+    expect(summaryRequests()).toBeGreaterThan(0);
+  });
+
+  it.each([
+    {
+      case: "an answer with a page still to come",
+      reply: { ...answerOf({ ...NONE, ticket: 2 }), nextCursor: "cursor-1" },
+    },
+    {
+      case: "an entry too large",
+      reply: { kind: "unavailable" as const, reason: "entryTooLarge" as const },
+    },
+  ])(
+    "shows no count for $case, keeps Delete disabled and asks no further page",
+    async ({ reply }) => {
+      rig?.questions.answer("summarizeSubtrees", reply);
+      renderOnLane();
+      await screen.findByTestId(`switcher-more-${ROW}`);
+      openMenu();
+      fireEvent.click(await screen.findByTestId(`switcher-delete-${ROW}`));
+      const dialog = await screen.findByRole("dialog");
+      await waitFor(() => expect(summaryRequests()).toBe(1));
+      await waitFor(() => expect(rig?.queryClient.isFetching()).toBe(0));
+
+      expect(within(dialog).queryByText(/\d+ tickets?/)).toBeNull();
+      const confirm = within(dialog).getByTestId("confirm-action");
+      expect(
+        isDisabled(confirm) || (confirm as HTMLButtonElement).disabled,
+      ).toBe(true);
+      expect(rig?.questions.requests("summarizeSubtrees")).toEqual([
+        {
+          epicId: EPIC_ID,
+          selection: { positions: [], include: [ROW], exclude: [] },
+          cursor: null,
+        },
+      ]);
+      expect(mutations.deletes).toEqual([]);
+    },
+  );
+});
+
+describe("a switcher artifact row's menu on the index lane as the answers move", () => {
+  beforeEach(() => {
+    rig = createIndexLaneRig({ epicId: EPIC_ID, tabId: TAB_ID, lane: true });
+    rig.lane.upsert([entryOf(ROW, { kind: "spec", title: "Spec row" })]);
+  });
+
+  const NESTED = EXPORT_IDS.slice(2);
+
+  it("keeps the nested entries out of the open menu after an answer without a markdown descendant, whatever the lane does next", async () => {
+    rig?.questions.answer("summarizeSubtrees", answerOf(NONE));
+    renderOnLane();
+    await screen.findByTestId(`switcher-more-${ROW}`);
+    openMenu();
+    await waitFor(() => {
+      for (const id of NESTED) expect(screen.queryByTestId(id)).toBeNull();
+    });
+    expect(screen.getByTestId(EXPORT_IDS[0])).toBeTruthy();
+
+    loseConfirmation();
+    await waitFor(() => expect(rig?.queryClient.isFetching()).toBe(0));
+
+    for (const id of NESTED) expect(screen.queryByTestId(id)).toBeNull();
+  });
+
+  it("keeps the export entries out of the open menu for a page, whatever the lane does next", async () => {
+    rig?.questions.answer("summarizeSubtrees", answerOf(NONE));
+    rig?.lane.upsert([entryOf(ROW, { kind: "html", title: "Spec row" })]);
+    renderOnLane();
+    await screen.findByTestId(`switcher-more-${ROW}`);
+    openMenu();
+    await waitFor(() => expect(screen.queryByTestId(EXPORT_IDS[0])).toBeNull());
+
+    // A new authority epoch voids the pin's answer: the row's kind is unknown again.
+    act(() => {
+      if (rig === null) throw new Error("no rig");
+      rig.lane.authorityEpoch = "epoch-2";
+      rig.lane.session.deliver({
+        kind: "standing",
+        hasBinaryPayload: false,
+        authorityEpoch: "epoch-2",
+        indexConfirmed: true,
+      });
+    });
+    await waitFor(() => expect(rig?.queryClient.isFetching()).toBe(0));
+
+    for (const id of EXPORT_IDS) expect(screen.queryByTestId(id)).toBeNull();
+  });
+
+  it("lets a present nested entry follow the live answer: enabled for a markdown descendant, disabled but present once the lane loses confirmation", async () => {
+    rig?.questions.answer("summarizeSubtrees", answerOf({ ...NONE, spec: 1 }));
+    renderOnLane();
+    await screen.findByTestId(`switcher-more-${ROW}`);
+    openMenu();
+    await waitFor(() => {
+      for (const id of NESTED) {
+        expect(isDisabled(screen.getByTestId(id))).toBe(false);
+      }
+    });
+
+    loseConfirmation();
+
+    await waitFor(() => {
+      for (const id of NESTED) {
+        expect(isDisabled(screen.getByTestId(id))).toBe(true);
+      }
+    });
+  });
+
+  it("asks again on a reopened menu, and shows the nested entries disabled until the new answer", async () => {
+    rig?.questions.answer("summarizeSubtrees", answerOf(NONE));
+    renderOnLane();
+    await screen.findByTestId(`switcher-more-${ROW}`);
+    // Another reader holds the row's pin, so its kind is known the moment a
+    // menu opens.
+    await waitFor(() =>
+      expect(
+        getEpicSessionController().readTabSnapshot(EPIC_ID, TAB_ID)
+          .artifactIndexSession,
+      ).not.toBeNull(),
+    );
+    const outside = getEpicSessionController().readTabSnapshot(
+      EPIC_ID,
+      TAB_ID,
+    ).artifactIndexSession;
+    const releaseOutside = outside?.acquirePin(ROW, "row");
+    await waitFor(() => expect(pinFrames()).toBe(1));
+    openMenu();
+    await waitFor(() => expect(screen.queryByTestId(NESTED[0])).toBeNull());
+    closeMenu();
+    await waitFor(() => expect(screen.queryByTestId(EXPORT_IDS[0])).toBeNull());
+    // The question's cached answer is gone, so the reopened menu asks again.
+    rig?.queryClient.removeQueries({
+      predicate: (query) =>
+        JSON.stringify(query.queryKey).includes("summarizeSubtrees"),
+    });
+    const held = rig?.questions.holdNext("summarizeSubtrees");
+
+    openMenu();
+
+    // The earlier answer is not this opening's: until the new one lands the
+    // entries are offered and wait.
+    expect(await screen.findByTestId(NESTED[0])).toBeTruthy();
+    expect(isDisabled(screen.getByTestId(NESTED[0]))).toBe(true);
+
+    held?.release(answerOf({ ...NONE, spec: 1 }));
+
+    await waitFor(() =>
+      expect(isDisabled(screen.getByTestId(NESTED[0]))).toBe(false),
+    );
+    releaseOutside?.();
+  });
+
+  it("decides a reopened menu from a fresh cached answer at once, with no new request", async () => {
+    rig?.questions.answer("summarizeSubtrees", answerOf(NONE));
+    renderOnLane();
+    await screen.findByTestId(`switcher-more-${ROW}`);
+    openMenu();
+    await waitFor(() => expect(screen.queryByTestId(NESTED[0])).toBeNull());
+    closeMenu();
+    await waitFor(() => expect(screen.queryByTestId(EXPORT_IDS[0])).toBeNull());
+
+    openMenu();
+
+    await screen.findByTestId(EXPORT_IDS[0]);
+    await waitFor(() => expect(screen.queryByTestId(NESTED[0])).toBeNull());
+    expect(summaryRequests()).toBe(1);
+  });
+
+  it("does not let a stale cached answer decide a reopened menu: the nested entries wait for the read that asks again", async () => {
+    rig?.questions.answer("summarizeSubtrees", answerOf(NONE));
+    renderOnLane();
+    await screen.findByTestId(`switcher-more-${ROW}`);
+    await holdRowPinOutside();
+    openMenu();
+    await waitFor(() => expect(screen.queryByTestId(NESTED[0])).toBeNull());
+    closeMenu();
+    await waitFor(() => expect(screen.queryByTestId(EXPORT_IDS[0])).toBeNull());
+    // The query is idle, so its data stays and it is only marked stale.
+    await act(async () => {
+      await rig?.queryClient.invalidateQueries({
+        predicate: (query) =>
+          JSON.stringify(query.queryKey).includes("summarizeSubtrees"),
+        refetchType: "none",
+      });
+    });
+    const held = rig?.questions.holdNext("summarizeSubtrees");
+
+    openMenu();
+
+    expect(await screen.findByTestId(NESTED[0])).toBeTruthy();
+    expect(isDisabled(screen.getByTestId(NESTED[0]))).toBe(true);
+
+    held?.release(answerOf({ ...NONE, spec: 1 }));
+
+    await waitFor(() =>
+      expect(isDisabled(screen.getByTestId(NESTED[0]))).toBe(false),
+    );
+  });
+
+  it("does not remove the nested entries when the pin's markdown answer arrives while the refreshed summary is held, under the same confirmation", async () => {
+    if (rig === null) throw new Error("no rig");
+    const laneRig = rig;
+    laneRig.questions.answer("summarizeSubtrees", answerOf(NONE));
+    renderOnLane();
+    await screen.findByTestId(`switcher-more-${ROW}`);
+    // The row's pin waits, so its kind is not known while the first answer lands.
+    laneRig.lane.mode = "queued";
+    openMenu();
+    await waitFor(() => expect(summaryRequests()).toBe(1));
+    await waitFor(() => expect(laneRig.queryClient.isFetching()).toBe(0));
+    expect(isDisabled(screen.getByTestId(NESTED[0]))).toBe(true);
+    const held = laneRig.questions.holdNext("summarizeSubtrees");
+
+    // The active summary query is refreshed and the pin answers in one update.
+    act(() => {
+      void laneRig.queryClient.invalidateQueries({
+        predicate: (query) =>
+          JSON.stringify(query.queryKey).includes("summarizeSubtrees"),
+      });
+      laneRig.lane.flush();
+    });
+
+    await waitFor(() => expect(summaryRequests()).toBe(2));
+    expect(screen.getByTestId(NESTED[0])).toBeTruthy();
+    expect(isDisabled(screen.getByTestId(NESTED[0]))).toBe(true);
+
+    held.release(answerOf({ ...NONE, spec: 1 }));
+
+    await waitFor(() =>
+      expect(isDisabled(screen.getByTestId(NESTED[0]))).toBe(false),
+    );
+  });
+
+  it("does not remove the nested entries for an answer asked under an earlier confirmation", async () => {
+    if (rig === null) throw new Error("no rig");
+    const laneRig = rig;
+    laneRig.questions.answer("summarizeSubtrees", answerOf(NONE));
+    renderOnLane();
+    await screen.findByTestId(`switcher-more-${ROW}`);
+    // The row's pin waits, so its kind is not known while the first answer lands.
+    laneRig.lane.mode = "queued";
+    openMenu();
+    await waitFor(() => expect(summaryRequests()).toBe(1));
+    await waitFor(() => expect(laneRig.queryClient.isFetching()).toBe(0));
+    expect(isDisabled(screen.getByTestId(NESTED[0]))).toBe(true);
+    const held = laneRig.questions.holdNext("summarizeSubtrees");
+
+    // A new confirmation and the pin's markdown answer arrive in one update.
+    act(() => {
+      laneRig.lane.changeAuthorityEpoch("epoch-2");
+      laneRig.lane.flush();
+    });
+
+    await waitFor(() => expect(summaryRequests()).toBe(2));
+    expect(screen.getByTestId(NESTED[0])).toBeTruthy();
+    expect(isDisabled(screen.getByTestId(NESTED[0]))).toBe(true);
+
+    held.release(answerOf({ ...NONE, spec: 1 }));
+
+    await waitFor(() =>
+      expect(isDisabled(screen.getByTestId(NESTED[0]))).toBe(false),
+    );
+  });
+
+  it("holds no summary observer once the menu is dismissed, and sends no request after", async () => {
+    rig?.questions.answer("summarizeSubtrees", answerOf({ ...NONE, spec: 1 }));
+    renderOnLane();
+    await screen.findByTestId(`switcher-more-${ROW}`);
+    openMenu();
+    await waitFor(() => expect(summaryRequests()).toBe(1));
+    expect(summaryObservers(rig?.queryClient ?? new QueryClient())).toBe(1);
+
+    closeMenu();
+    await waitFor(() => expect(screen.queryByTestId(EXPORT_IDS[0])).toBeNull());
+
+    expect(summaryObservers(rig?.queryClient ?? new QueryClient())).toBe(0);
+    act(() => {
+      rig?.lane.setIndexConfirmed(false);
+      rig?.lane.setIndexConfirmed(true);
+    });
+    await waitFor(() => expect(rig?.queryClient.isFetching()).toBe(0));
+    expect(summaryRequests()).toBe(1);
+  });
+});
+
+describe("a switcher artifact row's menu whose content outlives it while it animates out", () => {
+  beforeEach(() => {
+    rig = createIndexLaneRig({ epicId: EPIC_ID, tabId: TAB_ID, lane: true });
+    rig.lane.upsert([entryOf(ROW, { kind: "spec", title: "Spec row" })]);
+    // Radix keeps closed content mounted while a CSS exit animation runs.
+    // jsdom runs none. Presence reads the computed style it captured when
+    // the content mounted, so every element answers with a style that
+    // decides at access time: an exit animation that never ends once closed.
+    const real = window.getComputedStyle.bind(window);
+    vi.spyOn(window, "getComputedStyle").mockImplementation(
+      (element, pseudo) =>
+        new Proxy(real(element, pseudo), {
+          get(target, property) {
+            if (property === "animationName") {
+              return element.getAttribute("data-state") === "closed"
+                ? "menu-exit"
+                : "none";
+            }
+            const value: unknown = Reflect.get(target, property, target);
+            return typeof value === "function"
+              ? (...args: unknown[]): unknown =>
+                  Reflect.apply(value, target, args)
+              : value;
+          },
+        }),
+    );
+  });
+
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
+  it("lets the row go and asks nothing more while its closed content is still in the document, and keeps the entries' look", async () => {
+    rig?.questions.answer("summarizeSubtrees", answerOf({ ...NONE, spec: 1 }));
+    renderOnLane();
+    await screen.findByTestId(`switcher-more-${ROW}`);
+    openMenu();
+    await waitFor(() =>
+      expect(isDisabled(screen.getByTestId(EXPORT_IDS[2]))).toBe(false),
+    );
+    expect(pinFrames()).toBe(1);
+    expect(summaryRequests()).toBe(1);
+
+    closeMenu();
+    await waitFor(() =>
+      expect(
+        document.querySelector('[role="menu"][data-state="closed"]'),
+      ).not.toBeNull(),
+    );
+    // Still in the document, and still drawn as it was.
+    expect(screen.getByTestId(EXPORT_IDS[2])).toBeTruthy();
+    expect(isDisabled(screen.getByTestId(EXPORT_IDS[2]))).toBe(false);
+    await waitFor(() => expect(unpinFrames()).toBe(1));
+
+    act(() => {
+      rig?.lane.setIndexConfirmed(false);
+      rig?.lane.setIndexConfirmed(true);
+    });
+    await waitFor(() => expect(rig?.queryClient.isFetching()).toBe(0));
+
+    expect(summaryRequests()).toBe(1);
+    expect(screen.getByTestId(EXPORT_IDS[2])).toBeTruthy();
+    expect(isDisabled(screen.getByTestId(EXPORT_IDS[2]))).toBe(false);
+  });
+});
+
+describe("a switcher artifact row without an index session", () => {
+  it("counts the Delete dialog from its own tree and deletes when confirmed", async () => {
+    render(
+      <QueryClientProvider client={new QueryClient()}>
+        <Row />
+      </QueryClientProvider>,
+    );
+    openMenu();
+    fireEvent.click(await screen.findByTestId(`switcher-delete-${ROW}`));
+    const dialog = await screen.findByRole("dialog");
+
+    await within(dialog).findByText(/1 spec/);
+    fireEvent.click(within(dialog).getByTestId("confirm-action"));
+
+    expect(mutations.deletes).toHaveLength(1);
+  });
+
+  it("offers the export entries from its own tree, enabled", async () => {
+    render(
+      <QueryClientProvider client={new QueryClient()}>
+        <Row />
+      </QueryClientProvider>,
+    );
+    openMenu();
+
+    for (const id of EXPORT_IDS) {
+      expect(isDisabled(await screen.findByTestId(id))).toBe(false);
+    }
+  });
+
+  it("creates no summarizeSubtrees query for its menu or its dialog", async () => {
+    const queryClient = new QueryClient();
+    render(
+      <QueryClientProvider client={queryClient}>
+        <Row />
+      </QueryClientProvider>,
+    );
+    openMenu();
+    await screen.findByTestId(EXPORT_IDS[0]);
+    fireEvent.click(screen.getByTestId(`switcher-delete-${ROW}`));
+    await screen.findByRole("dialog");
+
+    expect(summaryQueries(queryClient)).toBe(0);
+  });
+
+  it("lets the nested entries follow its own tree while the menu stays open", async () => {
+    handle?.dispose();
+    handle = openSeededArtifactStore(EPIC_ID, [seededSpec(ROW, 2, null)], null);
+    render(
+      <QueryClientProvider client={new QueryClient()}>
+        <Row />
+      </QueryClientProvider>,
+    );
+    openMenu();
+    await screen.findByTestId(EXPORT_IDS[0]);
+    expect(screen.queryByTestId(EXPORT_IDS[2])).toBeNull();
+
+    act(() => {
+      if (handle === null) throw new Error("no store");
+      addSeededArtifacts(handle, [seededSpec("s-late", 1, ROW)]);
+    });
+
+    await waitFor(() =>
+      expect(isDisabled(screen.getByTestId(EXPORT_IDS[2]))).toBe(false),
+    );
+  });
+});

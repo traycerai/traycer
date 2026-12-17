@@ -163,7 +163,10 @@ import {
   useRootIds,
   type EpicTreeRecord,
 } from "@/lib/epic-selectors";
-import { describeTreeDeleteDisclosure } from "@/lib/epic-tree-cascade";
+import {
+  describeTreeDeleteDisclosure,
+  selectionDescendantCounts,
+} from "@/lib/epic-tree-cascade";
 import { useArtifactCommentTarget } from "@/hooks/epic/use-artifact-comment-target";
 import { useEpicStore, useMaybeEpicStore } from "@/hooks/use-epic-store";
 import { captureDeleteConfirmation } from "@/stores/epics/open-epic/runtime/epic-write-adoption-baseline";
@@ -1956,9 +1959,9 @@ function SidebarBulkDeleteController(props: {
   const disclosure = useMemo(() => {
     const nodeIds = pendingDeleteIds ?? [];
     return describeTreeDeleteDisclosure({
-      tree,
       kind: "artifact",
       nodeIds,
+      descendantsByKind: selectionDescendantCounts(tree, nodeIds),
       restoreAvailable,
     });
   }, [pendingDeleteIds, restoreAvailable, tree]);

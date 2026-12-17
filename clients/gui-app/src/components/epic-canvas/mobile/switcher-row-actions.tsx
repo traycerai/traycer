@@ -29,7 +29,9 @@ import { useSidebarRowDropdownMount } from "@/components/epic-canvas/sidebar/use
 import { isEditableRole } from "@/lib/epic-permissions";
 import {
   describeTreeDeleteDisclosure,
+  selectionDescendantCounts,
   selectNestedAgentsKnown,
+  type ArtifactDescendantCounts,
 } from "@/lib/epic-tree-cascade";
 import { useEpicStore } from "@/hooks/use-epic-store";
 import { captureDeleteConfirmation } from "@/stores/epics/open-epic/runtime/epic-write-adoption-baseline";
@@ -40,13 +42,25 @@ import {
   type ChatWriteRoute,
 } from "@/stores/epics/open-epic/chat-write-routing";
 import { useEpicExportArtifacts } from "@/hooks/epic/use-epic-export-artifacts-mutation";
-import { hasNestedMarkdownArtifacts } from "@/lib/artifacts/artifact-export-selection";
+import {
+  countsNestedMarkdown,
+  hasNestedMarkdownArtifacts,
+} from "@/lib/artifacts/artifact-export-selection";
+import { LaneSubtreeDescendants } from "@/components/epic-canvas/sidebar/lane-subtree-descendants";
+import { useRemovedWhileOpen } from "@/components/epic-canvas/sidebar/use-removed-while-open";
+import type { ArtifactIndexSession } from "@/stores/epics/artifact-index/artifact-index-session";
+import { useArtifactIndexSession } from "@/stores/epics/artifact-index/artifact-index-session-context";
+import {
+  useArtifactPin,
+  type ArtifactPinView,
+} from "@/stores/epics/artifact-index/use-artifact-pin";
 import { useEpicDeleteArtifact } from "@/hooks/epic/use-epic-node-mutations";
 import type { ArtifactExportFormat } from "@/lib/artifacts/artifact-export";
 import { useTerminalKillFor } from "@/hooks/terminal/use-terminal-kill-for-mutation";
 import { useDeletedArtifactsAvailable } from "@/hooks/epic/use-deleted-artifacts-available";
 import { useEpicSessionHostId } from "@/hooks/epic/use-epic-session-host-id";
 import { useEpicSessionHostClient } from "@/hooks/epic/use-epic-session-host-client";
+import { useEpicIndexSubtreeDescendants } from "@/hooks/epic/use-epic-index-subtree-descendants";
 import { useEpicNestedFocusNavigation } from "@/hooks/epic/use-epic-nested-focus-navigation";
 import {
   findOpenArtifactInTab,
@@ -88,8 +102,13 @@ interface RowMenuInput {
   readonly renameRoute: ChatWriteRoute;
   readonly deleteRoute: ChatWriteRoute;
   readonly renameBusy: boolean;
-  readonly canExport: boolean;
-  readonly canExportNested: boolean;
+  /**
+   * Whether the row takes a document export, and whether a nested one would
+   * carry more than the row: `null` while that is not known yet, when the
+   * entries are shown and not pressable, so none appears in an open menu.
+   */
+  readonly exportable: boolean | null;
+  readonly exportNested: boolean | null;
   readonly exportPending: boolean;
   readonly closePending: boolean;
   readonly onExport: (
@@ -113,12 +132,13 @@ function rowMenuEntries(
   const exportEntry = (
     format: ArtifactExportFormat,
     includeNested: boolean,
+    known: boolean,
   ): SidebarRowMenuEntry => ({
     kind: "item",
     id: includeNested ? `export-nested-${format}` : `export-${format}`,
     label: includeNested ? EXPORT_NESTED_LABELS[format] : EXPORT_LABELS[format],
     icon: <FileDown className="size-3.5" />,
-    disabled: input.exportPending,
+    disabled: input.exportPending || !known,
     disabledTooltip: null,
     variant: "default",
     testIds: includeNested
@@ -132,17 +152,21 @@ function rowMenuEntries(
         },
     onSelect: () => input.onExport(format, includeNested),
   });
+  const nestedKnown = input.exportNested !== null;
   return [
-    ...(input.canExport
-      ? [
-          exportEntry("markdown", false),
-          exportEntry("pdf", false),
-          ...(input.canExportNested
-            ? [exportEntry("markdown", true), exportEntry("pdf", true)]
-            : []),
+    ...(input.exportable === false
+      ? []
+      : [
+          exportEntry("markdown", false, input.exportable !== null),
+          exportEntry("pdf", false, input.exportable !== null),
+          ...(input.exportNested === false
+            ? []
+            : [
+                exportEntry("markdown", true, nestedKnown),
+                exportEntry("pdf", true, nestedKnown),
+              ]),
           { kind: "separator" as const, id: "after-export" },
-        ]
-      : []),
+        ]),
     {
       kind: "item",
       id: "rename",
@@ -176,6 +200,124 @@ function rowMenuEntries(
       onSelect: input.onDelete,
     },
   ];
+}
+
+/**
+ * Whether a nested export of a lane row carries more than the row: left out
+ * for a row that takes no export, and `null` until both the row's kind and
+ * the summary are known.
+ */
+function laneNestedOffer(
+  exportable: boolean | null,
+  descendants: ArtifactDescendantCounts | null,
+): boolean | null {
+  if (exportable === false) return false;
+  if (exportable === null || descendants === null) return null;
+  return countsNestedMarkdown(descendants);
+}
+
+/** Whether a row pin's answer is a Markdown artifact; `null` while it waits. */
+function pinnedMarkdown(pin: ArtifactPinView | null): boolean | null {
+  if (pin === null || pin.state === "pending") return null;
+  return pin.state === "live" && isMarkdownArtifactKind(pin.row.artifact.kind);
+}
+
+interface SwitcherRowMenuItemsProps {
+  readonly epicId: string;
+  readonly isArtifact: boolean;
+  /** Whether the menu is open: its content stays mounted while it closes. */
+  readonly open: boolean;
+  readonly input: Omit<RowMenuInput, "exportable" | "exportNested">;
+}
+
+/** The entries of a row whose export is read off the projected tree. */
+function ProjectedRowMenuItems(props: SwitcherRowMenuItemsProps) {
+  const { input, isArtifact } = props;
+  const kind = useArtifactById(isArtifact ? input.nodeId : null)?.kind;
+  const exportable = isArtifact && isMarkdownArtifactKind(kind);
+  const exportNested = useEpicStore(
+    (state: OpenEpicState) =>
+      exportable && hasNestedMarkdownArtifacts(state, input.nodeId),
+  );
+  return (
+    <SidebarDropdownMenuItems
+      entries={rowMenuEntries({ ...input, exportable, exportNested })}
+    />
+  );
+}
+
+/**
+ * The entries of an artifact row of a task read through the index lane. The
+ * open menu pins the row and asks the serving computer what the row's
+ * subtree holds, and decides from both answers as they stand in the same
+ * render, so no answer the menu has moved past removes an entry.
+ */
+function LaneArtifactMenuItems(
+  props: SwitcherRowMenuItemsProps & {
+    readonly session: ArtifactIndexSession;
+  },
+) {
+  const { input, open } = props;
+  const pin = useArtifactPin(open ? input.nodeId : null, "row");
+  const exportable = useRemovedWhileOpen(pinnedMarkdown(pin), open);
+  const descendants = useEpicIndexSubtreeDescendants({
+    session: props.session,
+    client: useEpicSessionHostClient(),
+    epicId: props.epicId,
+    artifactId: open && exportable !== false ? input.nodeId : null,
+  });
+  const exportNested = useRemovedWhileOpen(
+    laneNestedOffer(exportable, descendants),
+    open,
+  );
+  return (
+    <SidebarDropdownMenuItems
+      entries={rowMenuEntries({ ...input, exportable, exportNested })}
+    />
+  );
+}
+
+/**
+ * The row's menu entries, rendered inside its menu content: that mounts only
+ * while the menu is open or closing, so what the entries read is read for
+ * that menu alone. Only an artifact row of a task read through the index
+ * lane asks the serving computer anything, and only while the menu is open.
+ */
+function SwitcherRowMenuItems(props: SwitcherRowMenuItemsProps) {
+  const session = useArtifactIndexSession();
+  return session === null || !props.isArtifact ? (
+    <ProjectedRowMenuItems {...props} />
+  ) : (
+    <LaneArtifactMenuItems {...props} session={session} />
+  );
+}
+
+/**
+ * What the row's delete dialog says the delete also takes, on the index
+ * lane: asked of the serving computer while the dialog is open (the body
+ * mounts {@link LaneSubtreeDescendants} with `askingSession` only then, so
+ * its host query observer lives no longer) and kept to draw while it closes.
+ */
+function useLaneDeleteDescendants(
+  isArtifact: boolean,
+  dialogOpen: boolean,
+): {
+  readonly onLane: boolean;
+  readonly laneDescendants: ArtifactDescendantCounts | null;
+  readonly askingSession: ArtifactIndexSession | null;
+  readonly onLaneDescendants: (
+    descendants: ArtifactDescendantCounts | null,
+  ) => void;
+} {
+  const indexSession = useArtifactIndexSession();
+  const [laneDescendants, onLaneDescendants] =
+    useState<ArtifactDescendantCounts | null>(null);
+  return {
+    onLane: indexSession !== null,
+    laneDescendants,
+    askingSession: isArtifact && dialogOpen ? indexSession : null,
+    onLaneDescendants,
+  };
 }
 
 /**
@@ -294,18 +436,22 @@ function SwitcherRowActionsBody(
   const renameBusy = useWriteFieldBusy(epicHandle, "rename", artifactRenameId);
   const deleteArtifact = useEpicDeleteArtifact(nodeId);
   const exportArtifacts = useEpicExportArtifacts();
-  const artifact = useArtifactById(nodeId);
+  const isArtifact = kind === "artifact";
+  const { onLane, laneDescendants, askingSession, onLaneDescendants } =
+    useLaneDeleteDescendants(isArtifact, confirmOpen);
   const restoreAvailable = useDeletedArtifactsAvailable(sessionHostId);
   // The sentence the sidebar row gives for the same tree, and subscribed to
   // its ANSWER as the sidebar rows are. `useShallow` is required, not
   // decorative: the selector mints a fresh object each call.
   const deleteDisclosure = useEpicStore(
     useShallow((state: OpenEpicState) => ({
-      ...(kind === "artifact"
+      ...(isArtifact
         ? describeTreeDeleteDisclosure({
-            tree: state.tree,
             kind: "artifact",
             nodeIds: [nodeId],
+            descendantsByKind: onLane
+              ? laneDescendants
+              : selectionDescendantCounts(state.tree, [nodeId]),
             restoreAvailable,
           })
         : describeTreeDeleteDisclosure({
@@ -316,17 +462,14 @@ function SwitcherRowActionsBody(
             nestedAgentsKnown: selectNestedAgentsKnown(state),
           })),
       confirmedArtifacts:
-        confirmOpen && kind === "artifact" ? state.artifacts : null,
+        confirmOpen && isArtifact && !onLane ? state.artifacts : null,
     })),
   );
   const { confirmedArtifacts } = deleteDisclosure;
-  // Document export requires a Markdown body.
-  const canExport =
-    kind === "artifact" && isMarkdownArtifactKind(artifact?.kind);
-  const canExportNested = useEpicStore(
-    (state: OpenEpicState) =>
-      canExport && hasNestedMarkdownArtifacts(state, nodeId),
-  );
+  // The lane's delete is checked against the summary the person confirmed
+  // (`epic.index.deleteSubtree`), never sent unchecked: until the app sends
+  // it, the dialog's Delete stays disabled there.
+  const artifactDeleteBlocked = isArtifact && onLane;
   // The row's terminal lives on the host the switcher LISTS (the Epic
   // session's), so kill goes to that same client - never the ambient one.
   const killTerminal = useTerminalKillFor(
@@ -379,6 +522,8 @@ function SwitcherRowActionsBody(
   );
 
   const confirmDelete = useCallback(() => {
+    // The confirm button is disabled then; a keyboard submit is not the button.
+    if (artifactDeleteBlocked) return;
     if (kind === "chat")
       deleteChat.mutate({ epicId, chatId: nodeId, hostId: mutationHostId });
     else if (kind === "artifact")
@@ -396,6 +541,7 @@ function SwitcherRowActionsBody(
       );
     setConfirmOpen(false);
   }, [
+    artifactDeleteBlocked,
     closeOpenTile,
     confirmedArtifacts,
     deleteArtifact,
@@ -417,15 +563,13 @@ function SwitcherRowActionsBody(
   const isTerminal = kind === "terminal";
   const deletePending = deleteChat.isPending || deleteArtifact.isPending;
 
-  const entries = rowMenuEntries({
+  const menuInput: SwitcherRowMenuItemsProps["input"] = {
     nodeId,
     kind,
     canMutate,
     renameRoute,
     deleteRoute,
     renameBusy,
-    canExport,
-    canExportNested,
     exportPending: exportArtifacts.isPending,
     closePending: killTerminal.isPending,
     onExport: (format, includeNested) =>
@@ -442,14 +586,27 @@ function SwitcherRowActionsBody(
       }
     },
     onDelete: isTerminal ? closeTerminal : () => setConfirmOpen(true),
-  });
+  };
 
   return (
     <>
+      {askingSession === null ? null : (
+        <LaneSubtreeDescendants
+          session={askingSession}
+          epicId={epicId}
+          artifactId={nodeId}
+          onDescendants={onLaneDescendants}
+        />
+      )}
       <DropdownMenu open={open} onOpenChange={props.onOpenChange}>
         <DropdownMenuTrigger asChild>{trigger}</DropdownMenuTrigger>
         <DropdownMenuContent align="end" className="w-max">
-          <SidebarDropdownMenuItems entries={entries} />
+          <SwitcherRowMenuItems
+            epicId={epicId}
+            isArtifact={isArtifact}
+            open={open}
+            input={menuInput}
+          />
         </DropdownMenuContent>
       </DropdownMenu>
       <SwitcherRenameDialog
@@ -463,7 +620,7 @@ function SwitcherRowActionsBody(
       />
       {isTerminal ? null : (
         <ConfirmDestructiveDialog
-          blockedReason={null}
+          blockedReason={artifactDeleteBlocked ? "" : null}
           open={confirmOpen}
           onOpenChange={setConfirmOpen}
           title={`Delete "${name}"?`}
