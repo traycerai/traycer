@@ -7,6 +7,7 @@ import {
   render,
   screen,
   waitFor,
+  within,
 } from "@testing-library/react";
 import { useLayoutEffect, useRef, type ReactElement } from "react";
 import {
@@ -3985,6 +3986,130 @@ describe("useBrowserViewport tile chrome never resizes the page", () => {
       );
       expect(document.activeElement).toBe(width);
       expect(calls.setViewport).toHaveBeenCalledTimes(1);
+    });
+
+    function PairedTile(props: {
+      readonly tabId: string;
+      readonly instanceId: string;
+      readonly testId: string;
+    }): ReactElement {
+      const viewport = useBrowserViewport({
+        hostId: "host-1",
+        sessionId: "session-1",
+        tabId: props.tabId,
+        instanceId: props.instanceId,
+        registrationId: null,
+        visible: true,
+        disabled: false,
+        pageZoom: 1,
+        native: true,
+      });
+      return (
+        <section data-testid={props.testId}>
+          <BrowserTileToolbar
+            controller={tileController(viewport.controller)}
+            loading={false}
+            pictureInPicture={null}
+          />
+          <BrowserViewportFrame
+            controlsDisabled={false}
+            viewport={viewport}
+            surfaceRef={null}
+          >
+            <div />
+          </BrowserViewportFrame>
+        </section>
+      );
+    }
+
+    it("leaves another tile's focused size field alone when this tile's Fit answers", async () => {
+      const VIEWER_B = JSON.stringify(["window-a", "tile-b"]);
+      const stateA = fixedState(true, 1, { width: 390, height: 844 });
+      const stateB: BrowserViewportState = {
+        ...fixedState(true, 1, { width: 360, height: 640 }),
+        tabId: "tab-2",
+        fitOwnerId: VIEWER_B,
+      };
+      const setViewport = vi.fn<BrowserSessionsState["setViewport"]>(() =>
+        Promise.resolve(),
+      );
+      const fit = Promise.withResolvers<void>();
+      setViewport.mockReturnValueOnce(fit.promise);
+      const sessions: BrowserSessionsState = {
+        ...sessionsState(setViewport, stateA, vi.fn(), true),
+        viewports: { "tab-1": stateA, "tab-2": stateB },
+        items: [
+          sessionInfo({
+            sessionId: "session-1",
+            hostId: "host-1",
+            openedBy: "user",
+            tabs: [
+              tabInfo({ tabId: "tab-1", agentDriven: false }),
+              tabInfo({ tabId: "tab-2", agentDriven: false }),
+            ],
+          }),
+        ],
+      };
+      coordinatorSnapshot.value = sessions;
+      render(
+        <QueryClientProvider client={new QueryClient()}>
+          <BrowserSessionsContext.Provider value={sessions}>
+            <PaneSurfaceActivityContext.Provider
+              value={{ visible: true, focused: true }}
+            >
+              {[
+                { tabId: "tab-1", instanceId: "chrome-tile", testId: "tile-a" },
+                { tabId: "tab-2", instanceId: "tile-b", testId: "tile-b" },
+              ].map((tile) => (
+                <TileFindScope
+                  key={tile.testId}
+                  node={{ ...FIND_NODE, instanceId: `find-${tile.testId}` }}
+                  viewTabId="view-tab"
+                  tileId={tile.testId}
+                  epicId="epic-1"
+                  isActive
+                >
+                  <PairedTile {...tile} />
+                </TileFindScope>
+              ))}
+            </PaneSurfaceActivityContext.Provider>
+          </BrowserSessionsContext.Provider>
+        </QueryClientProvider>,
+      );
+      await settle();
+      const tileA = within(screen.getByTestId("tile-a"));
+      const tileB = within(screen.getByTestId("tile-b"));
+      const pressToggle = async (tile: typeof tileA): Promise<void> => {
+        const toggle = tile.getByRole("button", {
+          name: "Responsive viewport",
+        });
+        fireEvent.focus(toggle);
+        fireEvent.pointerDown(toggle, { button: 0 });
+        fireEvent.click(toggle);
+        await settle();
+      };
+
+      await pressToggle(tileA);
+      pickFromMenu("Fit to pane");
+      await settle();
+      expect(setViewport).toHaveBeenCalledExactlyOnceWith(
+        "session-1",
+        "tab-1",
+        {
+          mode: "fit",
+        },
+      );
+      await pressToggle(tileB);
+      const width = tileB.getByRole("spinbutton", { name: "Viewport width" });
+      act(() => width.focus());
+
+      fit.resolve();
+      await settle();
+
+      expect(document.activeElement).toBe(width);
+      expect(
+        tileA.queryByRole("button", { name: "Close size controls" }),
+      ).toBeNull();
     });
 
     it("does not pull focus back to the trigger after Close alone", async () => {

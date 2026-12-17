@@ -41,6 +41,7 @@ export function makeController(
     resizeScale: 1,
     setRatio: vi.fn(),
     fitOwnedHere: true,
+    controlsId: "viewport-controls-1",
     open: vi.fn(),
     close: vi.fn(),
     reset: vi.fn<BrowserViewportController["reset"]>(() => Promise.resolve()),

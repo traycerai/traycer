@@ -1,6 +1,7 @@
 import {
   useCallback,
   useEffect,
+  useId,
   useLayoutEffect,
   useRef,
   useState,
@@ -89,6 +90,11 @@ export interface BrowserViewportController {
   readonly setRatioLocked: (locked: boolean) => void;
   readonly claim: () => void;
   readonly setTrigger: (element: HTMLButtonElement | null) => void;
+  /**
+   * The value this viewport's size controls carry in `data-viewport-controls`,
+   * which tells them from another tile's when a close asks where focus is.
+   */
+  readonly controlsId: string;
 }
 
 export interface BrowserViewportPresentation {
@@ -170,6 +176,7 @@ export function useBrowserViewport(
   const areaRef = useRef<HTMLDivElement | null>(null);
   const scrollRef = useRef<HTMLDivElement | null>(null);
   const triggerRef = useRef<HTMLButtonElement | null>(null);
+  const controlsId = useId();
   const editor = useRef<{ readonly trigger: HTMLButtonElement | null } | null>(
     null,
   );
@@ -596,7 +603,7 @@ export function useBrowserViewport(
     setOpened(false);
     const opening = editor.current;
     editor.current = null;
-    if (opening && closingStrandsFocus())
+    if (opening && closingStrandsFocus(controlsId))
       (opening.trigger ?? triggerRef.current)?.focus();
   };
   const reset = async (): Promise<void> => {
@@ -724,6 +731,7 @@ export function useBrowserViewport(
       setTrigger: (element) => {
         triggerRef.current = element;
       },
+      controlsId,
     },
   };
 }
@@ -732,14 +740,15 @@ export function useBrowserViewport(
  * Whether closing the size controls leaves focus nowhere: it is inside them,
  * or already on nothing. Only then does it go back to the toggle. A press that
  * kept focus in the page's typing input leaves it there, so a phone's keyboard
- * stays up.
+ * stays up. Focus that moved into another tile's size controls while this
+ * one's Fit was pending stays there too.
  */
-function closingStrandsFocus(): boolean {
+function closingStrandsFocus(controlsId: string): boolean {
   const active = document.activeElement;
   return (
     active === null ||
     active === document.body ||
-    active.closest("[data-viewport-controls]") !== null
+    active.closest(`[data-viewport-controls="${controlsId}"]`) !== null
   );
 }
 

@@ -58,6 +58,7 @@ const VIEWPORT: BrowserViewportController = {
   resizeScale: 1,
   setRatio: noop,
   fitOwnedHere: true,
+  controlsId: "viewport-controls-1",
   open: noop,
   close: noop,
   reset: () => Promise.resolve(),
