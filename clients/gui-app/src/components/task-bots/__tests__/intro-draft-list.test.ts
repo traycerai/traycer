@@ -1,112 +1,184 @@
-import { describe, expect, it } from "vitest";
-import type { TaskListEnvironmentOption } from "@/components/layout/tabs/side-strip/task-list-grouping";
-import { hostNewTaskSpec, newTaskSpec } from "../intro-draft-list";
+import { createElement, type ReactNode } from "react";
+import { afterEach, describe, expect, it } from "vitest";
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { act, renderHook } from "@testing-library/react";
+import type { HostOwnerPrincipal } from "@traycer/protocol/host/host-status";
+import {
+  installHostConnectionRegistrySource,
+  resetHostConnectionRegistryForTest,
+} from "@traycer-clients/shared/host-client/host-connection-registry";
+import type { RemoteHostDirectoryEntry } from "@traycer-clients/shared/host-client/remote-fetcher";
+import { keylessDirectoryPq } from "@traycer-clients/shared/test-fixtures/remote-host-identity";
+import { browserTabId } from "@/lib/browser-tab-identity";
+import {
+  useStagedSandboxStore,
+  type StagedSandboxTarget,
+} from "@/stores/composer/staged-sandbox-store";
+import {
+  composerSurfaceKey,
+  useSurfaceHostSelectionStore,
+} from "@/stores/host/surface-host-selection-store";
+import { useNewTaskTeamId } from "../intro-draft-list";
 
-const PERSONAL_OPTION: TaskListEnvironmentOption = {
-  id: "personal",
-  directoryId: "env-personal",
-  ownerId: "user-1",
-  bucket: "personal",
-  label: "Personal",
-  hostId: null,
-};
+const ACME: HostOwnerPrincipal = { kind: "team", id: "org-acme", name: "acme" };
+const ME: HostOwnerPrincipal = { kind: "user", id: "user-1" };
+const SOMEONE_ELSE: HostOwnerPrincipal = { kind: "user", id: "user-2" };
 
-const TEAM_OPTION: TaskListEnvironmentOption = {
-  id: "env-acme",
-  directoryId: "env-acme",
-  ownerId: "org-acme",
-  bucket: "team",
-  label: "acme",
-  hostId: null,
-};
+function remoteHostEntry(
+  hostId: string,
+  owner: HostOwnerPrincipal,
+): RemoteHostDirectoryEntry {
+  return {
+    ...keylessDirectoryPq,
+    hostId,
+    label: `Host ${hostId}`,
+    kind: "remote",
+    websocketUrl: "wss://relay.invalid/attach",
+    version: "1.2.3",
+    transportDialability: "dialable",
+    publicKey: `${hostId}-key`,
+    relayFuseGrace: false,
+    owner,
+    sandbox: null,
+    remoteStatus: {
+      connectivity: "connectable",
+      viewerReachability: "ok",
+      clientCloud: "ok",
+      updateState: "current",
+      appVersion: "1.2.3",
+      lastSeenAt: null,
+    },
+  };
+}
 
-const COMPUTER_OPTION: TaskListEnvironmentOption = {
-  id: "local:host-a",
-  directoryId: null,
-  ownerId: null,
-  bucket: "local",
-  label: "Ada's Mac",
-  hostId: "host-a",
-};
-
-const LISTED = [PERSONAL_OPTION, TEAM_OPTION, COMPUTER_OPTION];
-
-describe("newTaskSpec: where a new task starts", () => {
-  it("starts under Personal, whatever else is listed", () => {
-    const spec = newTaskSpec(LISTED);
-
-    expect(spec.environment).toEqual({
-      id: "personal",
-      bucket: "personal",
-      ownerId: "user-1",
-      hostId: null,
-    });
+function installHostDirectory(
+  owners: Readonly<Record<string, HostOwnerPrincipal>>,
+): void {
+  const rows = new Map(
+    Object.entries(owners).map(([hostId, owner]) => [
+      hostId,
+      remoteHostEntry(hostId, owner),
+    ]),
+  );
+  installHostConnectionRegistrySource({
+    directory: {
+      findById: (id) => rows.get(id) ?? null,
+      onDirectoryChanged: () => ({ dispose: () => undefined }),
+    },
+    leases: null,
   });
+}
 
-  it("starts under Personal without an owner while no Personal is listed", () => {
-    const spec = newTaskSpec([TEAM_OPTION]);
+const SURFACE_KEY = composerSurfaceKey(browserTabId());
 
-    expect(spec.environment).toEqual({
-      id: "personal",
-      bucket: "personal",
-      ownerId: null,
-      hostId: null,
-    });
+function pinComposerToHost(hostId: string): void {
+  useSurfaceHostSelectionStore.getState().setSelection(SURFACE_KEY, hostId);
+}
+
+function sandboxOf(
+  configuration: StagedSandboxTarget["configuration"],
+): StagedSandboxTarget {
+  return {
+    kind: "new",
+    configuration,
+    shape: {
+      os: "linux",
+      cpus: 2,
+      memoryMb: 4096,
+      diskMb: null,
+      region: "us-east",
+      idleMinutes: 30,
+      destroyAfterRestingMinutes: null,
+    },
+    name: "",
+    wakeString: null,
+  };
+}
+
+function renderNewTaskTeamId() {
+  const queryClient = new QueryClient({
+    defaultOptions: { queries: { retry: false, gcTime: 0 } },
   });
+  return renderHook(() => useNewTaskTeamId(), {
+    wrapper: ({ children }: { readonly children: ReactNode }) =>
+      createElement(QueryClientProvider, { client: queryClient }, children),
+  });
+}
+
+afterEach(() => {
+  resetHostConnectionRegistryForTest();
+  useSurfaceHostSelectionStore.getState().resetForTests();
+  useStagedSandboxStore.getState().clear(SURFACE_KEY);
 });
 
-const TEAM_SECOND_OPTION: TaskListEnvironmentOption = {
-  id: "env-acme-2",
-  directoryId: "env-acme-2",
-  ownerId: "org-acme",
-  bucket: "team",
-  label: "acme staging",
-  hostId: null,
-};
+describe("useNewTaskTeamId: the team the open new task belongs to", () => {
+  it("is the team that owns the composer's computer, and Personal once the composer moves to the person's own", () => {
+    installHostDirectory({ "host-acme": ACME, "host-mine": ME });
+    pinComposerToHost("host-acme");
+    const { result } = renderNewTaskTeamId();
+    expect(result.current).toBe("org-acme");
 
-describe("hostNewTaskSpec: where the composer's computer starts a new task", () => {
-  it("starts under the owning team's first environment when it has more than one", () => {
-    const spec = hostNewTaskSpec(
-      [PERSONAL_OPTION, TEAM_OPTION, TEAM_SECOND_OPTION],
-      { kind: "team", id: "org-acme" },
-      "user-1",
-    );
-
-    expect(spec?.environment).toEqual({
-      id: "env-acme",
-      bucket: "team",
-      ownerId: "org-acme",
-      hostId: null,
+    act(() => {
+      pinComposerToHost("host-mine");
     });
+
+    expect(result.current).toBeNull();
   });
 
-  it("starts under Personal on the person's own computer", () => {
-    const spec = hostNewTaskSpec(
-      LISTED,
-      { kind: "user", id: "user-1" },
-      "user-1",
-    );
+  it.each([
+    ["a computer whose owner is not known", {}],
+    ["someone else's computer", { "host-other": SOMEONE_ELSE }],
+  ])("is Personal on %s", (_name, owners) => {
+    installHostDirectory(owners);
+    pinComposerToHost("host-other");
 
-    expect(spec?.environment.id).toBe("personal");
+    const { result } = renderNewTaskTeamId();
+
+    expect(result.current).toBeNull();
   });
 
-  it("returns null when the owning team has no listed environment", () => {
-    const spec = hostNewTaskSpec(
-      LISTED,
-      { kind: "team", id: "org-other" },
-      "user-1",
-    );
+  it("is a staged team sandbox's team on the person's own computer, and a staged personal sandbox's Personal on a team's computer", () => {
+    installHostDirectory({ "host-acme": ACME, "host-mine": ME });
+    pinComposerToHost("host-mine");
+    const { result } = renderNewTaskTeamId();
+    expect(result.current).toBeNull();
 
-    expect(spec).toBeNull();
+    act(() => {
+      useStagedSandboxStore.getState().stage(
+        SURFACE_KEY,
+        sandboxOf({
+          kind: "team",
+          teamId: "org-globex",
+          teamName: "globex",
+        }),
+      );
+    });
+    expect(result.current).toBe("org-globex");
+
+    act(() => {
+      pinComposerToHost("host-acme");
+      useStagedSandboxStore
+        .getState()
+        .stage(SURFACE_KEY, sandboxOf({ kind: "personal" }));
+    });
+    expect(result.current).toBeNull();
   });
 
-  it("returns null on someone else's computer", () => {
-    const spec = hostNewTaskSpec(
-      LISTED,
-      { kind: "user", id: "user-other" },
-      "user-1",
-    );
+  it("goes back to the computer's team once the staged sandbox has been handed off", () => {
+    installHostDirectory({ "host-acme": ACME });
+    pinComposerToHost("host-acme");
+    useStagedSandboxStore
+      .getState()
+      .stage(SURFACE_KEY, sandboxOf({ kind: "personal" }));
+    const { result } = renderNewTaskTeamId();
+    expect(result.current).toBeNull();
 
-    expect(spec).toBeNull();
+    act(() => {
+      useStagedSandboxStore
+        .getState()
+        .report(SURFACE_KEY, { phase: "handoff", step: "delivering" });
+    });
+
+    expect(result.current).toBe("org-acme");
   });
 });

@@ -47,7 +47,7 @@ import {
 } from "react";
 import type { ProviderTerminalLoginSurface } from "@/lib/providers/provider-terminal-login-surface";
 import { createStore } from "zustand/vanilla";
-import { create, useStore } from "zustand";
+import { useStore } from "zustand";
 import { useShallow } from "zustand/react/shallow";
 import type { JsonContent } from "@traycer/protocol/common/registry";
 import type { ChatRunSettings } from "@traycer/protocol/host/agent/gui/subscribe";
@@ -247,13 +247,7 @@ import { usePendingTaskFailure } from "@/stores/home/pending-task";
 import { NewTaskIdeas } from "@/components/home/new-task-ideas";
 import { useLandingOwner } from "@/hooks/home/use-landing-owner";
 import type { LandingDraftIntro } from "@/stores/home/landing-draft-intro";
-import {
-  introDraftMarker,
-  introDraftOwnerNow,
-  introDraftPinsOwner,
-  useIntroDraftOwner,
-} from "@/components/task-bots/intro-drafts";
-import { newTaskSendHold } from "@/components/task-bots/new-conversation-actions";
+import { introDraftMarker } from "@/components/task-bots/intro-drafts";
 import { useLandingReturnedSandbox } from "@/hooks/sandboxes/use-returned-sandbox-stage";
 import { useStageDraftImages } from "../hooks/use-stage-draft-images";
 import { toggleActiveModelPicker } from "@/lib/commands/active-model-picker-registry";
@@ -835,10 +829,9 @@ function ComputerLandingComposer(
   const composerFollowsEffective = placement.followsEffective;
   const hostLabelFromDirectory = placement.hostLabelFor;
   const resolvedHostId = placementTarget.resolvedHostId;
-  // Who the task belongs to, read at submit. A draft started from the task
-  // list belongs to the environment it was started under.
-  const placementOwner = useLandingOwner(resolvedHostId);
-  const owner = useIntroDraftOwner(props.draftId, placementOwner);
+  // Who the task belongs to, read at submit: whoever owns the composer's
+  // computer, so a new task follows the computer picked for it.
+  const owner = useLandingOwner(resolvedHostId);
   const hostClient = props.poolUnavailable ? null : placementTarget.client;
   const activityEnabled = useSurfaceActivity();
   const runtime = draftRuntimeRegistry.getOrHydrate(props.draftId);
@@ -1153,9 +1146,8 @@ function ComputerLandingComposer(
     unavailable: canSuggest,
     hasDraft: hasSubmittableContent,
   });
-  const sendHeld = useSendHeld(draftId);
   // An idea fills the box only while it is empty and free to edit - no send
-  // in flight or held - as the person's own edit,
+  // in flight - as the person's own edit,
   // and leaves the caret after it so they can finish the sentence. Checked
   // again on the press, so a stale row never writes into a box that changed.
   const pickIdea = useCallback(
@@ -1165,15 +1157,14 @@ function ComputerLandingComposer(
         editor === null ||
         !editor.isReady() ||
         boxHoldsAnything(editor.getJSON()) ||
-        mutationsDisabled ||
-        sendHeld
+        mutationsDisabled
       ) {
         return;
       }
       editor.insertDictatedText(text);
       editor.focusAtEnd("reveal-caret");
     },
-    [mutationsDisabled, sendHeld],
+    [mutationsDisabled],
   );
   const prestart = useLandingNewChatPrestart({
     // The id the first edit creates the draft under (`ensureBoundDraftId`).
@@ -1589,7 +1580,6 @@ function ComputerLandingComposer(
     eligible: canPrepareDraftSandbox({
       poolDefault,
       isSubmitting,
-      sendHeld,
       canMutate: !actions.ownerReadPending,
     }),
     hasDraft: hasSubmittableContent,
@@ -1858,12 +1848,6 @@ function ComputerLandingComposer(
         generation.stillCurrent() &&
         (!stagedDesktop || sourceAtPressCurrent());
 
-      const ownerForSend = () =>
-        introDraftPinsOwner(draftId)
-          ? introDraftOwnerNow(draftId, placementOwner)
-          : actions.resolveOwnerForCreate(
-              introDraftOwnerNow(draftId, placementOwner),
-            );
       const scopeRemovalRefuses = (): boolean =>
         scope !== null &&
         (removalBlocksStagedSend(scope.removal) ||
@@ -2024,8 +2008,7 @@ function ComputerLandingComposer(
       // Check the selected model and credits before creating or waking the sandbox.
       const run = async (): Promise<boolean> => {
         try {
-          // A draft opened for an environment keeps that environment's owner.
-          const ownerResolution = ownerForSend();
+          const ownerResolution = actions.resolveOwnerForCreate(owner);
           const resolvedOwner =
             ownerResolution instanceof Promise
               ? await ownerResolution
@@ -2118,7 +2101,7 @@ function ComputerLandingComposer(
       composerSurfaceKey,
       desktopShell,
       draftId,
-      placementOwner,
+      owner,
       props.poolUnavailable,
       pickerStore,
       raiseHostNotice,
@@ -2188,7 +2171,7 @@ function ComputerLandingComposer(
           editor: editorRef.current,
           slashCatalog: pickerStore.getState().knownSlashCommands,
           toolbar,
-          owner: introDraftOwnerNow(draftId, placementOwner),
+          owner,
           settled,
         });
         // Nothing was created when a refusal comes back - the draft, its content
@@ -2205,7 +2188,7 @@ function ComputerLandingComposer(
       captureSetupTaskOrigin,
       canSubmit,
       draftId,
-      placementOwner,
+      owner,
       pickerStore,
       composerSurfaceKey,
       raiseHostNotice,
@@ -2218,9 +2201,8 @@ function ComputerLandingComposer(
     ],
   );
   /**
-   * `send`, once a draft opened from the task list is admitted: checked first,
-   * on the computer and sandbox this send would use, every time its text is
-   * sent.
+   * `send`, once a new task is admitted: checked first, on the computer and
+   * sandbox this send would use, every time its text is sent.
    */
   const admitAndSend = useCallback(
     (
@@ -2507,27 +2489,6 @@ function ComputerLandingComposer(
     ): boolean | Promise<boolean> => {
       if (!current()) return false;
       const sendingDraftId = draftId ?? createdUnboundDraftIdRef.current;
-      // A new task whose environment is still provisional waits for the
-      // environment directory first, a few seconds at most, so it is created
-      // under the environment it answers. Its text stays in the box; a second
-      // send while it waits sends nothing more, and one closed meanwhile is
-      // not sent.
-      if (sendingDraftId !== null && sendHeldNow(sendingDraftId)) return false;
-      const hold = newTaskSendHold(sendingDraftId);
-      if (hold !== null && sendingDraftId !== null) {
-        setSendHeld(sendingDraftId, true);
-        return hold.then(() => {
-          setSendHeld(sendingDraftId, false);
-          // A composer gone meanwhile has no editor to send from: nothing is
-          // sent, and the draft keeps its text for the next send.
-          return composerMountedRef.current &&
-            landingDraftOpenNow(sendingDraftId) &&
-            signal?.aborted !== true &&
-            current()
-            ? admitAndSend(sendingDraftId, send, signal, current)
-            : false;
-        });
-      }
       return admitAndSend(sendingDraftId, send, signal, current);
     },
     [admitAndSend, draftId],
@@ -2777,7 +2738,6 @@ function ComputerLandingComposer(
           <NewTaskIdeas
             boxHoldsAnything={boxHoldsAnything(runtimeState.content)}
             editorBusy={mutationsDisabled}
-            sendHeld={sendHeld}
             onPick={pickIdea}
           />
         }
@@ -3058,34 +3018,6 @@ function markerField(intro: LandingDraftIntro | null): {
   readonly intro?: LandingDraftIntro;
 } {
   return intro === null ? {} : { intro };
-}
-
-/**
- * Drafts whose send is held for the environment directory: one held send per
- * draft, whichever of its composer mounts asked. Watched by the ideas row,
- * which offers nothing while a held send will take the box's text.
- */
-const useHeldSendStore = create<{ readonly ids: ReadonlySet<string> }>()(
-  () => ({ ids: new Set<string>() }),
-);
-
-function sendHeldNow(draftId: string): boolean {
-  return useHeldSendStore.getState().ids.has(draftId);
-}
-
-function setSendHeld(draftId: string, held: boolean): void {
-  useHeldSendStore.setState((state) => {
-    const ids = new Set(state.ids);
-    if (held) ids.add(draftId);
-    else ids.delete(draftId);
-    return { ids };
-  });
-}
-
-function useSendHeld(draftId: string | null): boolean {
-  return useHeldSendStore(
-    (state) => draftId !== null && state.ids.has(draftId),
-  );
 }
 
 /**

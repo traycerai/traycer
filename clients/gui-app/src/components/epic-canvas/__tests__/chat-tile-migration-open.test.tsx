@@ -20,6 +20,7 @@ import {
   renderChatTile,
   resetQueueEditTileTest,
 } from "./chat-tile-queue-edit-harness";
+import { NAMED, NAMED_UNCHECKED } from "./chat-tile-migration-reason-harness";
 
 // What a tile reads when the chat's reason is known before it mounts (a saved
 // or restored tab, or an explicit open): a set-aside chat reads nothing, and
@@ -31,7 +32,6 @@ const UNCHECKED_NOTICE =
   "We couldn't finish checking this bot. It's read-only for now.";
 const SET_ASIDE_NOTICE =
   "This bot couldn't be updated to the new version. Nothing in it was deleted. Report it so we can fix it.";
-const NAMED = [{ ownerUserId: "owner-1", chatId: CHAT_ARTIFACT.id }];
 
 const DONE: ChatMigrationResult = {
   runId: 1,
@@ -167,7 +167,7 @@ describe("a tile mounted on a chat whose reason is already known", () => {
 
   it.each([
     ["being updated", { kindlessAreUpdating: true }, UPDATING_NOTICE],
-    ["not checked", { uncheckedChatIds: NAMED }, UNCHECKED_NOTICE],
+    ["not checked", { uncheckedChatIds: NAMED_UNCHECKED }, UNCHECKED_NOTICE],
   ] as const)(
     "opens the transcript of a chat %s, with its notice in place of the message box",
     async (_name, result, notice) => {

@@ -213,10 +213,6 @@ const QUEUE: ChatLowerQueueState = {
   editChangesWorkspace: false,
   editFoldersBlocked: false,
   value: { status: "idle", items: [] },
-  resumeRequested: false,
-  keepPausedRequested: false,
-  onPause: () => null,
-  onResume: () => null,
   onEdit: () => undefined,
   onCancel: () => undefined,
   onAbortSteer: () => undefined,
@@ -225,6 +221,7 @@ const QUEUE: ChatLowerQueueState = {
   onStopAllBackgroundItems: () => null,
   onStopBackgroundSession: () => null,
   onReorder: () => undefined,
+  onLegacyResume: null,
   onSteerNow: () => undefined,
 };
 const COMPOSER: ChatLowerComposerState = {

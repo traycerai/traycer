@@ -91,7 +91,22 @@ describe("the list answer's built-in fields", () => {
     const [skill] = parsed.skills;
     expect(parsed.reviewer).toBe(false);
     expect(skill.builtIn).toBeNull();
+    expect(skill.followsBuiltIn).toBeNull();
     expect(skill.waiting[0]?.by.traycer).toBe(false);
+  });
+
+  it("keeps the built-in a copy under another name follows", () => {
+    const [skill] = skillListSchema.parse({
+      skills: [
+        wireSkill({
+          inUse: IN_USE,
+          followsBuiltIn: "built-in-id",
+        }),
+      ],
+    }).skills;
+
+    expect(skill.followsBuiltIn).toBe("built-in-id");
+    expect(skill.builtIn).toBeNull();
   });
 });
 

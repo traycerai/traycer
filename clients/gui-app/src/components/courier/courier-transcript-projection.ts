@@ -5,11 +5,23 @@ import {
 import { personReactionOfRow } from "@/lib/chat/person-reaction-rows";
 import { chatTranscriptEventRowId } from "@traycer/protocol/persistence/chat-transcript/row-projection";
 import type { RowSkeletonEntry } from "@traycer/protocol/persistence/chat-transcript/row-skeleton";
+import {
+  skeletonOrdinalByRowId,
+  type TranscriptWindow,
+} from "@/stores/chats/transcript-window";
 import type { ToolCallQuotedPersonMessage } from "@traycer/protocol/persistence/epic/content-blocks";
 import { isUncheckedCommandNotice } from "@/components/chat/segments/unchecked-command-notice";
 import { requestIdOfAnswerMessage } from "@/components/chat/segments/use-request-session";
 import { isRepeatWaitingOnRequest } from "@/lib/chat/denied-command-attempts";
 import { isBotGreetingRow } from "@/lib/bots-in-tasks/bot-greeting-row";
+import {
+  courierExchangeOf,
+  joinedExchangePeers,
+  leadingExchangeCount,
+  markCourierExchange,
+  NO_EXCHANGE_PEERS,
+  type CourierExchangePeers,
+} from "@/components/courier/courier-bot-exchanges";
 import type {
   ApprovalSegment,
   ChatMessage,
@@ -29,6 +41,11 @@ export interface CourierTranscriptInput {
    * working, not waiting on them.
    */
   readonly judgingApprovalIds: ReadonlySet<string>;
+  /**
+   * The bots and threads of the task a send to draws as a line, by the chat
+   * id a send names, to the chat the line names.
+   */
+  readonly exchangePeers: CourierExchangePeers;
 }
 
 /**
@@ -41,6 +58,15 @@ export interface CourierTranscriptInput {
  *   requests (the message Traycer delivered each answer in);
  * - each send the agent or one of its subagents addressed to the person that
  *   finished cleanly, as a text segment under the send's own segment id;
+ * - each send the agent made to a bot or a thread of the task that finished
+ *   cleanly, as a copy of its segment marked with the chat its line names
+ *   (`courierExchangeOf`) and timed by its send, with no clock of its own;
+ *   sends one after another with nothing kept between them in one turn are
+ *   one line, on the first, naming each chat once (across turns, see
+ *   {@link joinCourierLinesAcrossRows});
+ * - each message a bot or a thread of the task sent this chat, as a copy of
+ *   its row marked the same way (one after another, see
+ *   {@link joinCourierLinesAcrossRows});
  * - artifact cards and tool calls stamped with an artifact, including the
  *   stamped calls a subagent made, lifted out of its dropped card in order
  *   under their own ids, and the cards the host wrote for changed skills;
@@ -63,7 +89,7 @@ export interface CourierTranscriptInput {
  * Dropped: everything else, including plain text with no external reply stamp,
  * reasoning, subagent cards, every other tool call, a question or an approval
  * still open (the lower surface draws those), an approval still with the
- * judge, and messages other agents sent this chat. An assistant row left with
+ * judge, and messages workers and Traycer sent this chat. An assistant row left with
  * nothing is not drawn, running or not: the line above the message box says
  * the bot is working. A turn waiting on the person's answer to a question or
  * an approval is drawn as not running. A dropped row is simply absent from
@@ -79,7 +105,9 @@ export type CourierTranscriptProjection = (
 export const projectCourierTranscript: CourierTranscriptProjection = (
   input,
 ) => {
+  const { exchangePeers } = input;
   const judging = input.judgingApprovalIds;
+  const projectedRows = projectedRowsFor(exchangePeers);
   const projected: ChatMessage[] = [];
   let inGreetingTurn = false;
   for (const row of input.messages) {
@@ -87,7 +115,7 @@ export const projectCourierTranscript: CourierTranscriptProjection = (
     const decisionKey = rowDecisionKey(row, judging);
     let entry = projectedRows.get(row);
     if (entry === undefined || entry.decisionKey !== decisionKey) {
-      entry = { row: projectRow(row, { judging }), decisionKey };
+      entry = { row: projectRow(row, { judging, exchangePeers }), decisionKey };
       projectedRows.set(row, entry);
     }
     if (entry.row === null) continue;
@@ -98,6 +126,170 @@ export const projectCourierTranscript: CourierTranscriptProjection = (
 };
 
 /**
+ * `rows` (projected) with each turn that opens with lines right after a turn
+ * that ended on one, the same day, joined into that line: it names each chat
+ * once, and the turn keeps the rest, or is not drawn when nothing is left;
+ * and each message from a bot or a thread right after another, the same
+ * day, joined into the first one's line. Only rows `adjacent` says nothing
+ * unloaded stands between are joined.
+ */
+export function joinCourierLinesAcrossRows(
+  rows: ReadonlyArray<ChatMessage>,
+  adjacent: (earlier: ChatMessage, later: ChatMessage) => boolean,
+): ReadonlyArray<ChatMessage> {
+  let joinedAny = false;
+  const joinedRows: ChatMessage[] = [];
+  // The last row joined into the previous line: what the next row must
+  // follow, so a long run is checked one step at a time.
+  let lastSource: ChatMessage | null = null;
+  for (const row of rows) {
+    const previous = joinedRows.at(-1);
+    const follows = (): boolean =>
+      lastSource !== null && adjacent(lastSource, row);
+    const joined =
+      previous === undefined
+        ? null
+        : (linesJoinedAcrossRows(previous, row, follows) ??
+          receivedJoinedAcrossRows(previous, row, follows));
+    lastSource = row;
+    if (joined === null) {
+      joinedRows.push(row);
+      continue;
+    }
+    joinedAny = true;
+    joinedRows[joinedRows.length - 1] = joined.previous;
+    if (joined.rest !== null) joinedRows.push(joined.rest);
+  }
+  return joinedAny ? joinedRows : rows;
+}
+
+/**
+ * Whether no row the transcript holds but has not loaded stands between two
+ * loaded rows, by its index: two rows it does not index (a live row) are not
+ * known to be next to each other. Asked only for rows that could join, so the
+ * loaded rows are listed once, at the first question.
+ */
+export function courierRowsAdjacent(
+  messages: readonly ChatMessage[],
+  transcriptWindow: TranscriptWindow | null,
+): (earlier: ChatMessage, later: ChatMessage) => boolean {
+  if (transcriptWindow === null) return () => true;
+  let loaded: ReadonlySet<string> | null = null;
+  return (earlier, later) => {
+    const ordinals = skeletonOrdinalByRowId(transcriptWindow.skeleton);
+    const from = ordinals.get(earlier.id);
+    const to = ordinals.get(later.id);
+    if (from === undefined || to === undefined || to <= from) return false;
+    if (to === from + 1) return true;
+    loaded ??= new Set(messages.map((message) => message.id));
+    for (let ordinal = from + 1; ordinal < to; ordinal += 1) {
+      const rowId = transcriptWindow.skeleton[ordinal]?.rowId;
+      if (rowId === undefined || !loaded.has(rowId)) return false;
+    }
+    return true;
+  };
+}
+
+/**
+ * Messages bots or threads sent this chat one after another, the same day,
+ * with nothing between them: one line, on the first one's row, naming each
+ * chat once; the later row is not drawn.
+ */
+function receivedJoinedAcrossRows(
+  previous: ChatMessage,
+  row: ChatMessage,
+  follows: () => boolean,
+): { readonly previous: ChatMessage; readonly rest: null } | null {
+  const before = courierExchangeOf(previous);
+  const after = courierExchangeOf(row);
+  if (before?.direction !== "received" || after?.direction !== "received") {
+    return null;
+  }
+  if (!sameLocalDay(rowTime(previous), rowTime(row))) return null;
+  if (!follows()) return null;
+  const held = joinedRows.get(row);
+  if (held?.previous === previous && held.joined.rest === null) {
+    return { previous: held.joined.previous, rest: null };
+  }
+  // A segments array of its own, which the list compares, so the line is
+  // drawn again with the chats it now names.
+  const line = markCourierExchange(
+    { ...previous, segments: [...previous.segments] },
+    {
+      direction: "received",
+      peers: joinedExchangePeers(before.peers, after.peers),
+    },
+  );
+  joinedRows.set(row, { previous, joined: { previous: line, rest: null } });
+  return { previous: line, rest: null };
+}
+
+function rowTime(row: ChatMessage): number {
+  return row.sentAt ?? row.createdAt;
+}
+
+/** One join of {@link joinCourierLinesAcrossRows}, or `null` for none. */
+function linesJoinedAcrossRows(
+  previous: ChatMessage,
+  row: ChatMessage,
+  follows: () => boolean,
+): {
+  readonly previous: ChatMessage;
+  readonly rest: ChatMessage | null;
+} | null {
+  if (previous.role !== "assistant" || row.role !== "assistant") return null;
+  const last = previous.segments.at(-1);
+  const line = last === undefined ? null : courierExchangeOf(last);
+  const leading = leadingExchangeCount(row.segments);
+  if (last === undefined || line === null || leading === 0) return null;
+  const lineAt = courierSegmentTime(last);
+  const nextAt = courierSegmentTime(row.segments[0]);
+  if (lineAt === null || nextAt === null || !sameLocalDay(lineAt, nextAt)) {
+    return null;
+  }
+  if (!follows()) return null;
+  const held = joinedRows.get(row);
+  if (held?.previous === previous) return held.joined;
+  const peers = row.segments
+    .slice(0, leading)
+    .reduce(
+      (joined, segment) =>
+        joinedExchangePeers(joined, courierExchangeOf(segment)?.peers ?? []),
+      line.peers,
+    );
+  const joinedLine = timed(
+    markCourierExchange({ ...last }, { direction: "sent", peers }),
+    lineAt,
+  );
+  const rest = row.segments.slice(leading);
+  const joined = {
+    previous: {
+      ...previous,
+      segments: [...previous.segments.slice(0, -1), joinedLine],
+    },
+    rest: rest.length === 0 ? null : { ...row, segments: rest },
+  };
+  joinedRows.set(row, { previous, joined });
+  return joined;
+}
+
+/** Each joined turn's result, held while the turn before it is the same. */
+const joinedRows = new WeakMap<
+  ChatMessage,
+  {
+    readonly previous: ChatMessage;
+    readonly joined: {
+      readonly previous: ChatMessage;
+      readonly rest: ChatMessage | null;
+    };
+  }
+>();
+
+function sameLocalDay(a: number, b: number): boolean {
+  return new Date(a).toDateString() === new Date(b).toDateString();
+}
+
+/**
  * A kept row of a greeting turn as the bots view draws it: whole when it
  * carries something for the person; otherwise without the error or notice
  * the failed greeting ended on, keeping only a warning that a command ran
@@ -105,13 +297,18 @@ export const projectCourierTranscript: CourierTranscriptProjection = (
  */
 function greetingTurnRow(row: ChatMessage): ChatMessage | null {
   const reachesPerson = row.segments.some(
-    (segment) => segment.kind !== "error" && segment.kind !== "provider_notice",
+    (segment) =>
+      segment.kind !== "error" &&
+      segment.kind !== "provider_notice" &&
+      courierExchangeOf(segment) === null,
   );
   if (reachesPerson) return row;
+  // A line naming the chats it messaged stays, as a warning does.
   const kept = row.segments.filter(
     (segment) =>
-      segment.kind === "provider_notice" &&
-      isUncheckedCommandNotice(segment.id),
+      courierExchangeOf(segment) !== null ||
+      (segment.kind === "provider_notice" &&
+        isUncheckedCommandNotice(segment.id)),
   );
   if (kept.length === 0) return null;
   return kept.length === row.segments.length ? row : { ...row, segments: kept };
@@ -121,7 +318,9 @@ function greetingTurnRow(row: ChatMessage): ChatMessage | null {
  * Whether the bot view never draws a row, from its index entry alone, before
  * its body loads: a message another agent sent, which
  * {@link projectCourierTranscript} drops unless it is the person's answer to
- * a request. Every other row is decided by its body, and so is a new bot's
+ * a request or comes from a bot or a thread. The index does not say who sent
+ * it, so a line for a bot's or a thread's message takes no place until its
+ * body loads, and then appears. Every other row is decided by its body, and so is a new bot's
  * greeting instruction: never drawn, but the projection reads it to draw the
  * greeting turn after it, so it keeps its placeholder and loads.
  */
@@ -139,19 +338,38 @@ export function courierHidesUnloadedRow(
 /** What a row's projection reads beyond the row itself. */
 interface RowDecision {
   readonly judging: ReadonlySet<string>;
+  readonly exchangePeers: CourierExchangePeers;
 }
 
 /**
  * Rendered rows are immutable and an unchanged row keeps its identity across
- * renders. A row's projection reads that row and which of its approvals the
- * judge holds, so it is decided once per row and decision. A streamed token then re-projects only the row it changed, and
- * every other kept row keeps the identity the list compares.
+ * renders. A row's projection reads that row, which of its approvals the
+ * judge holds, and the chats its sends' lines name, so it is decided once
+ * per row, decision and set of chats: each set of chats has its cache, kept
+ * while that set is, so a reader with none (a thread's reply count) and the
+ * list never evict each other's rows. A streamed token then re-projects only
+ * the row it changed, and every other kept row keeps the identity the list
+ * compares.
  */
 interface ProjectedRowEntry {
   readonly row: ChatMessage | null;
   readonly decisionKey: string;
 }
-const projectedRows = new WeakMap<ChatMessage, ProjectedRowEntry>();
+const projectedRowsByPeers = new WeakMap<
+  CourierExchangePeers,
+  WeakMap<ChatMessage, ProjectedRowEntry>
+>();
+
+function projectedRowsFor(
+  exchangePeers: CourierExchangePeers,
+): WeakMap<ChatMessage, ProjectedRowEntry> {
+  let rows = projectedRowsByPeers.get(exchangePeers);
+  if (rows === undefined) {
+    rows = new WeakMap();
+    projectedRowsByPeers.set(exchangePeers, rows);
+  }
+  return rows;
+}
 
 function rowDecisionKey(
   row: ChatMessage,
@@ -162,6 +380,19 @@ function rowDecisionKey(
     .filter((segment) => segment.kind === "approval" && judging.has(segment.id))
     .map((segment) => segment.id);
   return held.length === 0 ? "" : JSON.stringify(held);
+}
+
+/**
+ * The agent a send to another agent went to, by the receipt's full id where
+ * it has one: the send names the id, or a prefix of it, the agent wrote.
+ * `null` for a send to the person and for any other call.
+ */
+function agentReceiverOf(segment: ToolSegment): string | null {
+  const send = segment.agentMessageSend;
+  if (send === null || send.receiverAgentId === COURIER_PERSON_RECIPIENT) {
+    return null;
+  }
+  return segment.agentMessageReceipt?.receiverAgentId ?? send.receiverAgentId;
 }
 
 /**
@@ -181,14 +412,27 @@ function projectRow(
     // A person's reaction is a mark under the bot's bubble it names, never a
     // message: no bubble, no reply count, no thread preview.
     if (personReactionOfRow(row) !== null) return null;
-    return row.agentSenderInfo === null ||
+    if (
+      row.agentSenderInfo === null ||
       requestIdOfAnswerMessage(row.id) !== null
-      ? row
-      : null;
+    ) {
+      return row;
+    }
+    // A message a bot or a thread sent this chat: a line naming it. One from
+    // a worker, or from Traycer, is not drawn.
+    const peer = decision.exchangePeers.get(row.agentSenderInfo.agentId);
+    return peer === undefined
+      ? null
+      : markCourierExchange(
+          { ...row },
+          { direction: "received", peers: [peer] },
+        );
   }
   if (row.role !== "assistant") return null;
-  const segments = row.segments.flatMap((segment) =>
-    projectSegment(segment, row),
+  const segments = joinedExchangeLines(
+    row.segments.flatMap((segment) =>
+      projectSegment(segment, row, decision.exchangePeers),
+    ),
   );
   // A turn with nothing to show is not drawn, running or not: the line above
   // the message box says the bot is working.
@@ -224,13 +468,47 @@ function waitsOnPerson(
   );
 }
 
+/**
+ * Sends to bots or threads one after another, with nothing kept between them,
+ * as one line: the first send's, naming each chat once, in order.
+ */
+function joinedExchangeLines(
+  segments: ReadonlyArray<MessageSegment>,
+): ReadonlyArray<MessageSegment> {
+  if (segments.length < 2) return segments;
+  const joined: MessageSegment[] = [];
+  let line: {
+    readonly segment: MessageSegment;
+    peers: ReadonlyArray<string>;
+  } | null = null;
+  for (const segment of segments) {
+    const exchange = courierExchangeOf(segment);
+    if (exchange === null) {
+      line = null;
+      joined.push(segment);
+    } else if (line === null) {
+      line = { segment, peers: exchange.peers };
+      joined.push(segment);
+    } else {
+      // A line is a copy this projection made, so it can be marked again.
+      line.peers = joinedExchangePeers(line.peers, exchange.peers);
+      markCourierExchange(line.segment, {
+        direction: "sent",
+        peers: line.peers,
+      });
+    }
+  }
+  return joined.length === segments.length ? segments : joined;
+}
+
 function projectSegment(
   segment: MessageSegment,
   row: ChatMessage,
+  exchangePeers: CourierExchangePeers,
 ): ReadonlyArray<MessageSegment> {
   switch (segment.kind) {
     case "tool":
-      return projectToolSegment(segment);
+      return projectToolSegment(segment, exchangePeers);
     case "artifact_operation":
       return [segment];
     case "subagent":
@@ -285,9 +563,28 @@ function projectStampedRecoveryText(
 
 function projectToolSegment(
   segment: ToolSegment,
+  exchangePeers: CourierExchangePeers,
 ): ReadonlyArray<MessageSegment> {
   // A question the agent raised for the person, open or settled: its own card.
   if (segment.request !== undefined) return [segment];
+  const receiver = agentReceiverOf(segment);
+  if (receiver !== null) {
+    // A message to a bot or a thread that went out: a line naming it. One to
+    // a worker, or one that did not go out, is not drawn.
+    // It keeps its send's time, for the day it is drawn in, and shows none.
+    const peer = exchangePeers.get(receiver);
+    return peer !== undefined && finishedCleanly(segment)
+      ? [
+          timed(
+            markCourierExchange(
+              { ...segment },
+              { direction: "sent", peers: [peer] },
+            ),
+            segment.startedAt,
+          ),
+        ]
+      : [];
+  }
   const send = segment.agentMessageSend;
   if (send?.receiverAgentId === COURIER_PERSON_RECIPIENT) {
     return finishedCleanly(segment)
@@ -389,7 +686,7 @@ function nestedKeptCalls(
     }
     if (child.kind !== "tool") return [];
     if (child.agentMessageSend?.receiverAgentId === COURIER_PERSON_RECIPIENT) {
-      const sends = projectToolSegment(child);
+      const sends = projectToolSegment(child, NO_EXCHANGE_PEERS);
       for (const send of sends) liftedSendCards.set(send, cardId);
       return sends;
     }

@@ -408,7 +408,11 @@ describe("taskRecipients", () => {
               kindlessAreUpdating: false,
               exemptChatIds: [],
               uncheckedChatIds: [
-                { chatId: "bot-unchecked", ownerUserId: "owner-1" },
+                {
+                  chatId: "bot-unchecked",
+                  ownerUserId: "owner-1",
+                  reason: "no-evidence",
+                },
               ],
               setAsideChatIds: [],
               counts: { labelled: 0, unchecked: 1, setAside: 0, waiting: 0 },

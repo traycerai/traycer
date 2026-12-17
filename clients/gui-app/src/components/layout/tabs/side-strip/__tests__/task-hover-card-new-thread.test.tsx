@@ -220,7 +220,11 @@ describe("the hover card of an open task", () => {
   it.each([
     [
       "is named unchecked",
-      { uncheckedChatIds: [{ ownerUserId: OWNER, chatId: "bot-1" }] },
+      {
+        uncheckedChatIds: [
+          { ownerUserId: OWNER, chatId: "bot-1", reason: "no-evidence" },
+        ],
+      },
     ],
     ["is being updated", { kindlessAreUpdating: true }],
   ] as const)(
@@ -261,15 +265,6 @@ describe("the hover card of an open task, under a bot with no stated kind that a
     openTaskWithKindlessBot();
 
     renderCard(OPEN_TASK);
-
-    expect(offersNewThread()).toBe(true);
-  });
-
-  it("offers New thread under a team computer's chat, which its host says it never sorts", () => {
-    openTaskWithKindlessBot();
-    renderCard(OPEN_TASK);
-
-    setResult({ sortsChats: false });
 
     expect(offersNewThread()).toBe(true);
   });
@@ -390,6 +385,11 @@ describe("the hover card's links to the task's column panels", () => {
     ).not.toBeNull();
     expect(screen.getByText("1 more bot")).not.toBeNull();
     expect(screen.getByText("Threads")).not.toBeNull();
+    expect(
+      screen
+        .getByText("Threads")
+        .parentElement?.querySelector(".lucide-thread-spool"),
+    ).not.toBeNull();
   });
 
   it("keeps every link when a stored layout hides Bots, which the rail always draws", () => {

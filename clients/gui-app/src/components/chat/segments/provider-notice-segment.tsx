@@ -1,3 +1,4 @@
+import { inlineMessageFor } from "@/stores/chats/hidden-transcript-notices";
 import {
   ChevronDown,
   ChevronRight,
@@ -19,12 +20,6 @@ import { TooltipWrapper } from "@/components/ui/tooltip-wrapper";
 
 interface ProviderNoticeSegmentProps {
   status: "streaming" | "completed" | "errored";
-  /**
-   * Which notice this is. Only `fallback_applied` reads it, and only to leave
-   * its message off the rule (see `inlineMessageFor`) - the rest of this
-   * component is kind-blind on purpose, because a harness notice and a
-   * fallback notice are the same shape of row.
-   */
   noticeKind: ProviderNoticeKind;
   /** Compact Codex status, matching the native app's transient retry row. */
   presentation?: "retry";
@@ -47,23 +42,6 @@ const TONE_TEXT_CLASS: Record<ProviderNoticeTone, string> = {
   info: "text-muted-foreground",
   warning: "text-warning-foreground",
 };
-
-/**
- * The message the collapsed rule prints after the title, or `null`.
- *
- * `fallback_applied` prints its title alone (clutter cuts, 2026-09-27): the
- * title already says what happened ("Switched to Sonnet 5 · Low on Surya
- * after a rate limit"), and the message beside it was the raw route that
- * belongs among the details under the chevron. Every other kind keeps its
- * message inline, as harness notices always have.
- */
-function inlineMessageFor(
-  noticeKind: ProviderNoticeKind,
-  message: string | null,
-): string | null {
-  if (noticeKind === "fallback_applied") return null;
-  return message === null || message.length === 0 ? null : message;
-}
 
 export function ProviderNoticeSegment(props: ProviderNoticeSegmentProps) {
   return props.presentation === "retry" ? (

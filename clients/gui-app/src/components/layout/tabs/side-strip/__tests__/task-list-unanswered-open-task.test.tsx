@@ -113,6 +113,7 @@ function sectionKeysOfOpenTask(
     facts: facts.byId,
     localHostById: facts.localHostById,
     introDrafts: [],
+    newTaskTeamId: null,
     activeItemId: null,
     environments,
     viewerId: USER_ID,

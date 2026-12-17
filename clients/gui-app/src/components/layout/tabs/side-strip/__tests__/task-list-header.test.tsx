@@ -56,10 +56,6 @@ vi.mock("@/stores/tabs/use-header-tabs", async (importOriginal) => {
 });
 vi.mock("../use-task-list-environments", () => ({
   useTaskListEnvironments: () => world.environments,
-  useTaskListEnvironmentsRead: () => ({
-    environments: world.environments,
-    answered: true,
-  }),
 }));
 vi.mock("../host-local-tasks-probe", () => ({
   HostLocalTasksProbes: () => null,
@@ -162,7 +158,7 @@ describe("the Tasks line", () => {
     expect(screen.getByTestId("task-list-count").textContent).toBe("2");
   });
 
-  it("starts a new task in Personal from its plus", async () => {
+  it("starts a new task from its plus", async () => {
     openTabs([epicTab("a")], [mine("a")], "a");
     await renderList();
 
@@ -170,7 +166,6 @@ describe("the Tasks line", () => {
 
     expect(useLandingDraftStore.getState().drafts.at(-1)?.intro).toMatchObject({
       kind: "task",
-      environment: { id: "personal", bucket: "personal" },
     });
   });
 });

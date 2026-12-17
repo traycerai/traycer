@@ -155,7 +155,10 @@ function stateEveryKind(): void {
 const HELD: Partial<ChatMigrationResult> = {
   kindlessAreUpdating: true,
   exemptChatIds: [named("exempt")],
-  uncheckedChatIds: [named("unchecked"), named("nested")],
+  uncheckedChatIds: [named("unchecked"), named("nested")].map((chat) => ({
+    ...chat,
+    reason: "no-evidence" as const,
+  })),
   setAsideChatIds: [named("set-aside")],
 };
 

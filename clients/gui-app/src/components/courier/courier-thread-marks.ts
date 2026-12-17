@@ -4,6 +4,10 @@ import { requestStampOf } from "@/components/chat/segments/request-answer-links"
 import { requestIdOfAnswerMessage } from "@/components/chat/segments/use-request-session";
 import { courierSegmentTime } from "@/components/courier/courier-transcript-projection";
 import {
+  courierExchangeOf,
+  isExchangeOnly,
+} from "@/components/courier/courier-bot-exchanges";
+import {
   courierClockLabel,
   courierDayLabel,
 } from "@/components/courier/courier-time-label";
@@ -347,11 +351,17 @@ function segmentTime(segment: MessageSegment, floor: number): number {
   return later(courierSegmentTime(segment) ?? floor, floor);
 }
 
-/** When a row's first item appears, for the day it opens. */
+/**
+ * When a row's first item appears, for the day it opens: a turn's first item
+ * that is not a line naming the chats it messaged, which is drawn under that
+ * item's day, else its first line.
+ */
 function firstItemTime(message: ChatMessage, floor: number): number {
   if (message.role !== "assistant") return rowTime(message);
   const start = later(rowTime(message), floor);
-  const first = message.segments.at(0);
+  const first =
+    message.segments.find((segment) => courierExchangeOf(segment) === null) ??
+    message.segments.at(0);
   return first === undefined ? start : segmentTime(first, start);
 }
 
@@ -366,6 +376,13 @@ function walkTurn(
   marks: MutableMarks,
 ): void {
   walk.floor = later(rowTime(message), walk.floor);
+  // A turn drawn as nothing but lines naming the chats the bot messaged
+  // stands between runs as a day does: it opens none and shows no face.
+  if (isExchangeOnly(message.segments)) {
+    closeRun(walk.run, marks);
+    walk.run = null;
+    return;
+  }
   if (walk.run === null || walk.run.side !== "bot") {
     closeRun(walk.run, marks);
     walk.run = openRun("bot", rowKey, walk.floor, message.id);
@@ -373,6 +390,8 @@ function walkTurn(
   }
   const run = walk.run;
   for (const segment of message.segments) {
+    // A line naming the chats the bot messaged has no time and ends no run.
+    if (courierExchangeOf(segment) !== null) continue;
     const at = segmentTime(segment, walk.floor);
     walk.floor = at;
     run.time = at;
@@ -490,6 +509,13 @@ export function courierThreadMarks(
 
     if (message.role === "assistant") {
       walkTurn(walk, row.key, message, marks);
+      continue;
+    }
+    // A line naming the chats that wrote to the bot stands between runs as a
+    // day does: no time, no face, no bubble.
+    if (courierExchangeOf(message) !== null) {
+      closeRun(walk.run, marks);
+      walk.run = null;
       continue;
     }
     const at = rowTime(message);

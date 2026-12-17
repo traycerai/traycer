@@ -88,7 +88,7 @@ afterEach(() => {
 });
 
 describe("a queued-prompt repair across an account change", () => {
-  it("neither resumes the queue nor raises a toast when the account changes during the re-upload", async () => {
+  it("stays silent when the account changes during the re-upload", async () => {
     const putting = Promise.withResolvers<void>();
     const answer = Promise.withResolvers<{ readonly ok: true }>();
     const host = createAccountHost({
@@ -101,7 +101,6 @@ describe("a queued-prompt repair across an account change", () => {
     const hash = await startImageWrite().put(
       new Uint8Array([137, 80, 78, 71, 13, 10, 26, 10]),
     );
-    const resumeQueue = vi.fn<() => string | null>(() => "action-1");
     const events = [preparationFailed([hash])];
     const runtimeBinding = signIn;
     if (runtimeBinding === null) throw new Error("sign-in binding is missing");
@@ -116,7 +115,6 @@ describe("a queued-prompt repair across an account change", () => {
             items: [{ queueItemId: "queue-item-1" }],
           },
           canAct: true,
-          resumeQueue,
         }),
       {
         wrapper: ({ children }: { readonly children: ReactNode }) => (
@@ -139,7 +137,6 @@ describe("a queued-prompt repair across an account change", () => {
     });
 
     expect(passes).toHaveLength(1);
-    expect(resumeQueue).not.toHaveBeenCalled();
     expect(toast.error).not.toHaveBeenCalled();
     expect(host.sent()).toEqual([
       { method: "drafts.putBlob", account: "user-a" },

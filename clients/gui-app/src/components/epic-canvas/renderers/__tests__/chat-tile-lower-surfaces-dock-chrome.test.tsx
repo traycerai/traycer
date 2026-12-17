@@ -601,10 +601,6 @@ function surfacesProps(patch: {
       editChangesWorkspace: false,
       editFoldersBlocked: false,
       value: { status: "idle", items: [...patch.queueItems] },
-      resumeRequested: false,
-      keepPausedRequested: false,
-      onPause: () => null,
-      onResume: () => null,
       onEdit: () => undefined,
       onCancel: () => undefined,
       onAbortSteer: () => undefined,
@@ -613,6 +609,7 @@ function surfacesProps(patch: {
       onStopAllBackgroundItems: () => null,
       onStopBackgroundSession: () => null,
       onReorder: () => undefined,
+      onLegacyResume: null,
       onSteerNow: () => undefined,
     },
     composer: {
@@ -1603,7 +1600,7 @@ describe("useChatDockChrome via ChatDockCompactStrip", () => {
     expect(within(queueRows).getAllByTestId("queued-message-row")).toHaveLength(
       1,
     );
-    expect(within(queueRows).getByTestId("pause-queue-button")).not.toBeNull();
+    expect(within(queueRows).queryByTestId("pause-queue-button")).toBeNull();
 
     // A real dock member's pill still renders in the strip beside the queue.
     expect(screen.getByTestId("chat-dock-chip-todo")).not.toBeNull();

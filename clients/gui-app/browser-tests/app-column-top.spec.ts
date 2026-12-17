@@ -339,6 +339,99 @@ async function hangingOutside(
   };
 }
 
+/** Six tasks in two environments by two people, so every grouping splits the list. */
+async function openMixedTaskList(page: Page): Promise<void> {
+  await open(
+    page,
+    "placement=left&account=1&viewer=1&history=1&host=1&listing=mixed",
+  );
+  await page.evaluate(() => window.__appColumnTopProbe?.openTabs(6));
+  await expect(page.getByTestId("task-list-count")).toHaveText("6");
+}
+
+// The View options menu hands focus back to its icon as it closes. After a
+// pick made with the pointer that focus shows (Chromium counts a scripted
+// focus as keyboard focus), which opened the icon's label over the list until
+// focus moved on.
+
+/** The task list header's label delay, `SIDE_STRIP_TOP_LABEL_DELAY_MS`. */
+const LABEL_OPEN_DELAY_MS = 700;
+
+/**
+ * Moves the pointer off the icon and runs the clock past the label's open
+ * delay, so a label that is going to open has. The page's clock is the one the
+ * test installed before it opened.
+ */
+async function expectNoViewOptionsLabel(
+  page: Page,
+  viewOptions: Locator,
+): Promise<void> {
+  const surface = await boxOf(page.locator("main"));
+  await page.mouse.move(
+    surface.x + surface.width / 2,
+    surface.y + surface.height / 2,
+  );
+  await page.clock.runFor(LABEL_OPEN_DELAY_MS + 300);
+
+  await expect(page.getByRole("tooltip")).toHaveCount(0);
+  await expect(viewOptions).not.toBeFocused();
+}
+
+test("choosing Environment with the mouse leaves no View options label open once the pointer moves away", async ({
+  page,
+}) => {
+  await page.clock.install();
+  await openMixedTaskList(page);
+  const viewOptions = page.getByTestId("task-list-view-options");
+
+  await viewOptions.click();
+  await page.getByRole("menuitemradio", { name: "Environment" }).click();
+  await expect(page.getByRole("menu")).toBeHidden();
+  await expect(viewOptions).toHaveAttribute("data-grouped", "true");
+
+  await expectNoViewOptionsLabel(page, viewOptions);
+});
+
+// Radix picks an item on the release of a press that began on the icon.
+test("pressing on the View options icon and releasing over Environment leaves no label open either", async ({
+  page,
+}) => {
+  await page.clock.install();
+  await openMixedTaskList(page);
+  const viewOptions = page.getByTestId("task-list-view-options");
+
+  const icon = await boxOf(viewOptions);
+  await page.mouse.move(icon.x + icon.width / 2, icon.y + icon.height / 2);
+  await page.mouse.down();
+  const environment = page.getByRole("menuitemradio", { name: "Environment" });
+  await expect(environment).toBeVisible();
+  const item = await boxOf(environment);
+  await page.mouse.move(item.x + item.width / 2, item.y + item.height / 2, {
+    steps: 8,
+  });
+  await page.mouse.up();
+  await expect(page.getByRole("menu")).toBeHidden();
+  await expect(viewOptions).toHaveAttribute("data-grouped", "true");
+
+  await expectNoViewOptionsLabel(page, viewOptions);
+});
+
+test("Escape closes the View options menu opened with the mouse and hands focus back to its icon", async ({
+  page,
+}) => {
+  await openMixedTaskList(page);
+  const viewOptions = page.getByTestId("task-list-view-options");
+  const menu = page.getByRole("menu");
+
+  await viewOptions.click();
+  // Escape goes to the menu once it holds the focus, not before.
+  await expect(menu).toBeFocused();
+  await page.keyboard.press("Escape");
+
+  await expect(menu).toBeHidden();
+  await expect(viewOptions).toBeFocused();
+});
+
 // Windows and Linux keep their in-window menu in a zoomed window narrower than
 // the phone header's breakpoint: the title band above the task list holds it,
 // and nothing in the band may run under the caption buttons. The bell, History

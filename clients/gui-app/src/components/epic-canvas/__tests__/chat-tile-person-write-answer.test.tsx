@@ -241,7 +241,7 @@ describe("a chat of another computer", () => {
 });
 
 describe("a chat of the task's own host that its host says was not checked", () => {
-  it("shows the notice with Try again where the host serves it, and Report", async () => {
+  it("shows the notice and Report with no Try again, even where the host serves it", async () => {
     await neutralLaneChat();
     const retry = vi.fn();
     act(() => {
@@ -252,7 +252,7 @@ describe("a chat of the task's own host that its host says was not checked", () 
     hostSays(null, NOT_CHECKED);
 
     expect(screen.getByText(UNCHECKED_NOTICE)).not.toBeNull();
-    expect(screen.getByTestId("chat-migration-retry")).not.toBeNull();
+    expect(screen.queryByTestId("chat-migration-retry")).toBeNull();
     expect(screen.getByRole("button", { name: "Report issue" })).not.toBeNull();
     expect(sendBox()).toBeNull();
   });

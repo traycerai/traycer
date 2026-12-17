@@ -89,8 +89,6 @@ export function useStageDraftImages(input: {
       draftId === null ||
       owner === null ||
       intro?.accountId !== owner ||
-      intro.provisional === true ||
-      intro.environment.bucket === "local" ||
       intro.hostId !== target.resolvedHostId
     )
       return;

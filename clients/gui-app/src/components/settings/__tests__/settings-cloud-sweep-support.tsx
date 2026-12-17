@@ -65,6 +65,7 @@ import { useAuthStore } from "@/stores/auth/auth-store";
 import { useSelectionAuthorityStore } from "@/stores/host/selection-authority-store";
 import { useSettingsEnvironmentPickStore } from "@/stores/settings/settings-environment-pick-store";
 import { useSettingsHostScopeStore } from "@/stores/settings/settings-host-scope-store";
+import { useSkillsPickStore } from "@/stores/settings/skills-pick-store";
 
 /**
  * Invariant of the read report: a null- or pool-bound computer-only read
@@ -730,6 +731,7 @@ export function registerSweepHarness(shell: WindowShell): void {
       pick: null,
       defaultPick: PERSONAL_PICK,
     });
+    useSkillsPickStore.setState({ pick: null });
     restorePhoneViewport();
     setMobileApp(false);
     setPhoneLayoutOnly(false);
