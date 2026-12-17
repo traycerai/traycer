@@ -4643,13 +4643,15 @@ describe("an answer no whole read can receive", () => {
       kind: "snapshot",
       publicationRedirectRevision: null,
       listStamp: heldStamp,
-      chats: [chatRow({ chatId: "chat-a" })],
+      chats: [],
     });
     const first = renderHook(useBothRecordSyncHooks, {
       wrapper: fixture.Wrapper,
     });
     await waitForRecordEvent(() => {
-      expect(fixture.handle.store.getState().chats.allIds).toEqual(["chat-a"]);
+      expect(fixture.handle.store.getState().chatRecordListAuthoritative).toBe(
+        true,
+      );
     });
     fixture.chatHandler.impl = () => ({
       kind: "page",
@@ -4672,9 +4674,13 @@ describe("an answer no whole read can receive", () => {
       expect(listQuery()).toEqual({ failures: 1, status: "success" });
     });
 
-    // A new observer releases the retry's delay, so the retry is held in the
-    // host instead: the list keeps reporting success while the late tab
-    // applies the answer cached before the `page`.
+    // The cached answer holds no row, so its replay holds nothing back and
+    // the store's incomplete-apply counter cannot stand in for the facts.
+    // The late tab's apply of it asks again under the facts as they now
+    // stand, which replaces the waiting retry; that read is held in the host,
+    // so the list keeps reporting success.
+    const incompleteBefore =
+      fixture.handle.store.getState().chatSnapshotIncompleteSeq;
     fixture.chatHandler.impl = () => new Promise<ChatListResponse>(() => {});
     const late = renderHook(useBothRecordSyncHooks, {
       wrapper: fixture.Wrapper,
@@ -4684,6 +4690,9 @@ describe("an answer no whole read can receive", () => {
     });
     await fixture.handle.flush();
     expect(listQuery().status).toBe("success");
+    expect(fixture.handle.store.getState().chatSnapshotIncompleteSeq).toBe(
+      incompleteBefore,
+    );
     expect(chatCalls(fixture.messenger)[2]?.knownRevision).toBeNull();
 
     // Alone, the late tab sends the next read, and recovery answers it.
@@ -4692,7 +4701,7 @@ describe("an answer no whole read can receive", () => {
       kind: "snapshot",
       publicationRedirectRevision: null,
       listStamp: nextStamp,
-      chats: [chatRow({ chatId: "chat-a" })],
+      chats: [],
     });
     repollChatRecords(fixture.queryClient);
     await waitForRecordEvent(() => {
