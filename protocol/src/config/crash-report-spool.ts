@@ -205,13 +205,13 @@ export async function spoolCrashReport(
     await mkdir(dir, { recursive: true, mode: 0o700 });
     const id = Math.random().toString(36).slice(2).padEnd(12, "0").slice(0, 12);
     const temporary = join(dir, `.tmp-${now}-${id}`);
-    await writeFile(temporary, record, { mode: 0o600 });
-    await rename(temporary, join(dir, recordName(now, id, 0))).catch(
-      async (error: unknown) => {
-        await removeQuietly(temporary);
-        throw error;
-      },
-    );
+    try {
+      await writeFile(temporary, record, { mode: 0o600 });
+      await rename(temporary, join(dir, recordName(now, id, 0)));
+    } catch {
+      await removeQuietly(temporary);
+      return false;
+    }
     // Prune after publication so the last writer sees every concurrent rename.
     await listSpooledCrashReports(dir, now);
     return true;
