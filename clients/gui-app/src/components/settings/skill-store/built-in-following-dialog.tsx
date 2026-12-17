@@ -113,11 +113,7 @@ export function BuiltInFollowingDialog(
       }
       pending={following.writing}
       freezePending={freezing}
-      canAct={
-        props.overriddenBy === null &&
-        props.storeStatus !== "failed" &&
-        (canRead || !frozen || waitingCount > 0)
-      }
+      canAct={offersActions(props, { canRead, frozen, waitingCount })}
       canChange={canChange}
       canRemove={canRead ? waitingCount === 0 : false}
       files={
@@ -150,6 +146,25 @@ export function BuiltInFollowingDialog(
       onReset={null}
     />
   );
+}
+
+/**
+ * Freeze and Remove are offered while the text can be read or something is
+ * left to settle, and never beside a changed copy on some tasks or bots:
+ * changing the built-in there happens on the copy's own row.
+ */
+function offersActions(
+  props: BuiltInFollowingDialogProps,
+  state: {
+    readonly canRead: boolean;
+    readonly frozen: boolean;
+    readonly waitingCount: number;
+  },
+): boolean {
+  if (props.overriddenBy !== null || props.storeStatus === "failed") {
+    return false;
+  }
+  return state.canRead || !state.frozen || state.waitingCount > 0;
 }
 
 /**
