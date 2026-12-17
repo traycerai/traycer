@@ -560,6 +560,7 @@ describe("the @ menu of a real task", () => {
     const chats = [
       BOT,
       ARCHIVED_BOT,
+      chat("bot-b", "Review bot", { chatKind: "bot", createdAt: 2 }),
       chat("thread-1", "Current thread", {
         chatKind: "thread",
         threadOf: "bot-a",
@@ -567,7 +568,7 @@ describe("the @ menu of a real task", () => {
       }),
       chat("thread-a2", "Another bot thread", {
         chatKind: "thread",
-        threadOf: "bot-z",
+        threadOf: "bot-b",
         createdAt: 4,
       }),
       chat("worker-1", "Current worker", {
@@ -577,7 +578,7 @@ describe("the @ menu of a real task", () => {
       }),
       chat("worker-other", "Other bot worker", {
         chatKind: "agent",
-        parentId: "bot-z",
+        parentId: "bot-b",
         createdAt: 6,
       }),
       chat("worker-old", "Archived worker", {

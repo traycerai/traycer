@@ -492,7 +492,7 @@ describe("taskBotMentionEntries unlisted chats and workers", () => {
     expect(workerIds(chats, null)).toEqual(["agent-a"]);
   });
 
-  it("leaves the box's own chat out and omits workers without a live owning bot", () => {
+  it("a worker's box lists no workers, and leaves its own chat out", () => {
     const ownWorker = chat("agent-z", "Zeta helper", { parentId: "bot-z" });
     const chats = [ARCHIVED_BOT, ownWorker, AGENT_OF_ALPHA, ALPHA];
     expect(unlistedIds(chats, null)).toEqual(["bot-z", "agent-z", "agent-a"]);
