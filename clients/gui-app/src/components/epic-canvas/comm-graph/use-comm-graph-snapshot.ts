@@ -80,47 +80,21 @@ const UNDELIVERABLE_STATUSES: ReadonlySet<CommGraphHostStatus> = new Set([
 ]);
 
 /**
- * The task's graph as `useCommGraphSnapshot` reads it, and where its history
- * stands (`CommGraphHistoryState`). The graph's own readiness is the viewer
- * feed's alone, so an arm that never answers cannot hold it.
+ * The hosts that can relay the task's cloud graph feed, in the order the feed
+ * tries them: the task session's host first, then every other dialable host,
+ * the pool ahead of all when the session is the pool's. Every relay serves
+ * the same cloud history, so a reader of one page of it asks the first.
  */
-export function useCommGraphComposition(
-  epicId: string,
+export function useCommGraphRelayHostIds(
   hostIds: ReadonlyArray<string>,
   tabHostId: string | null,
 ): {
-  readonly snapshot: CommGraphSnapshot;
-  readonly history: CommGraphHistoryState;
+  readonly relayHostIds: ReadonlyArray<string>;
+  /** The directory's rows, `undefined` while it is still loading. */
+  readonly directory: readonly HostDirectoryEntry[] | undefined;
+  readonly hasReadySessionFor: (hostId: string) => boolean;
 } {
   const hostDirectory = useHostDirectoryList();
-  // Stable for this component's lifetime, and reads every host dependency live
-  // on each dial - but only while this component is mounted to keep refreshing
-  // them, which is why the claim below hands it back on unmount.
-  const openTransport = useDurableStreamTransportFactory();
-
-  const cloudOpenerOverride = getCommGraphCloudSubscriptionOpenerOverride();
-  const cloudOpener = useMemo(
-    () =>
-      cloudOpenerOverride ??
-      createCommGraphCloudSubscriptionOpener(openTransport),
-    [cloudOpenerOverride, openTransport],
-  );
-
-  // This surface's claim identity, stable for its lifetime. An object rather
-  // than the opener itself: a test override hands every surface the SAME opener
-  // function, and two surfaces must still count as two claims. Held in state
-  // rather than a ref because the effect below closes over it, and a ref may
-  // not be read during render.
-  const [cloudClaim] = useState<object>(() => ({}));
-
-  // Resolving the manager is claim-free and idempotent, so it is safe here:
-  // `useSyncExternalStore` needs it during render, and a StrictMode double
-  // render must not double-claim.
-  const cloudManager = useMemo(
-    () => getCommGraphCloudSubscriptionManager(epicId),
-    [epicId],
-  );
-
   // Any signed-in host may relay the cloud feed. Origin hosts can all be
   // offline (or absent for legacy agents), but the cloud view remains
   // available through another host in the user's directory. Relay choice
@@ -168,13 +142,59 @@ export function useCommGraphComposition(
       ? [POOL_HOST_ID, ...computerHostIds]
       : computerHostIds;
   }, [hasReadySessionFor, hostDirectory.data, hostIds, tabHostId]);
+  return { relayHostIds, directory: hostDirectory.data, hasReadySessionFor };
+}
+
+/**
+ * The task's graph as `useCommGraphSnapshot` reads it, and where its history
+ * stands (`CommGraphHistoryState`). The graph's own readiness is the viewer
+ * feed's alone, so an arm that never answers cannot hold it.
+ */
+export function useCommGraphComposition(
+  epicId: string,
+  hostIds: ReadonlyArray<string>,
+  tabHostId: string | null,
+): {
+  readonly snapshot: CommGraphSnapshot;
+  readonly history: CommGraphHistoryState;
+} {
+  // Stable for this component's lifetime, and reads every host dependency live
+  // on each dial - but only while this component is mounted to keep refreshing
+  // them, which is why the claim below hands it back on unmount.
+  const openTransport = useDurableStreamTransportFactory();
+
+  const cloudOpenerOverride = getCommGraphCloudSubscriptionOpenerOverride();
+  const cloudOpener = useMemo(
+    () =>
+      cloudOpenerOverride ??
+      createCommGraphCloudSubscriptionOpener(openTransport),
+    [cloudOpenerOverride, openTransport],
+  );
+
+  // This surface's claim identity, stable for its lifetime. An object rather
+  // than the opener itself: a test override hands every surface the SAME opener
+  // function, and two surfaces must still count as two claims. Held in state
+  // rather than a ref because the effect below closes over it, and a ref may
+  // not be read during render.
+  const [cloudClaim] = useState<object>(() => ({}));
+
+  // Resolving the manager is claim-free and idempotent, so it is safe here:
+  // `useSyncExternalStore` needs it during render, and a StrictMode double
+  // render must not double-claim.
+  const cloudManager = useMemo(
+    () => getCommGraphCloudSubscriptionManager(epicId),
+    [epicId],
+  );
+
+  const { relayHostIds, directory, hasReadySessionFor } =
+    useCommGraphRelayHostIds(hostIds, tabHostId);
   // The ID set does not change when a host publishes its endpoint late or
   // upgrades in place. Keep that transport identity separately so a retained
   // cloud manager can retry a prior dial/compatibility failure for the same
   // host ID, without reopening on an equivalent directory re-emit.
   const relayReadinessKeys = useMemo(() => {
     const entriesByHostId = new Map(
-      hostDirectory.data?.map((entry) => [entry.hostId, entry]),
+      directory?.map((entry) => [entry.hostId, entry]),
     );
     return new Map(
       relayHostIds.map((hostId) => {
@@ -212,7 +232,7 @@ export function useCommGraphComposition(
         ] as const;
       }),
     );
-  }, [hasReadySessionFor, hostDirectory.data, relayHostIds]);
+  }, [directory, hasReadySessionFor, relayHostIds]);
 
   // Read through a ref so acquiring does not re-run (and re-claim) every time
   // the host set changes - the claim only needs the set that is current at the
@@ -304,7 +324,7 @@ export function useCommGraphComposition(
     [arm.events, cloudSnapshot],
   );
   // A directory still loading has not yet said which hosts can relay.
-  const noRelay = hostDirectory.data !== undefined && relayHostIds.length === 0;
+  const noRelay = directory !== undefined && relayHostIds.length === 0;
   const history = commGraphHistoryState(
     snapshot.initialHistoryCaughtUp && arm.historySettled,
     !cloudAuthorized || noRelay || UNDELIVERABLE_STATUSES.has(relayStatus),
