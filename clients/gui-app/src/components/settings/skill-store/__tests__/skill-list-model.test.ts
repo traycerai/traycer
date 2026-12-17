@@ -8,6 +8,7 @@ import {
 } from "@/lib/skill-store/skill-store-answers";
 import type { SkillsPick } from "@/lib/skill-store/skills-pick";
 import {
+  listedRows,
   listRows,
   pickList,
   waitingLinesFor,
@@ -81,15 +82,6 @@ function changedCopyOn(places: readonly Place[]): ListedSkill {
       changedAt: minutesAgo(10),
     },
   });
-}
-
-/** Every row a pick lists, whichever group holds it. */
-function allRowsOf(list: PickList) {
-  return [
-    ...list.own,
-    ...list.inside.flatMap((group) => group.rows),
-    ...list.outside.flatMap((group) => group.rows),
-  ];
 }
 
 interface NamedGroup {
@@ -306,7 +298,7 @@ describe("what a pick's list holds", () => {
   it("marks Traycer's own row not in use on the bot a changed copy covers, and on no other pick", () => {
     const skills = [changedCopyOn([RELEASE_BOT])];
     const stockOn = (pick: SkillsPick) =>
-      allRowsOf(listFor(pick, skills)).find((row) => row.skill === null);
+      listedRows(listFor(pick, skills)).find((row) => row.skill === null);
 
     expect(stockOn(RELEASE_BOT_PICK)?.notInUse?.usedInstead?.skillId).toBe(
       "copy-review",
