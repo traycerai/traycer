@@ -6,7 +6,7 @@ import {
   type UseMutationResult,
 } from "@tanstack/react-query";
 import type {
-  CreateChatRequestV17,
+  CreateChatRequestV16,
   CreateChatResponse,
   CreateChatResponseV17,
   DeleteChatRequest,
@@ -115,7 +115,16 @@ import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
  * is rejected through the mutation error channel instead of creating the chat
  * on the wrong machine.
  */
-export type CreateChatMutationInput = CreateChatRequestV17;
+export type CreateChatMutationInput = CreateChatRequestV16 & {
+  /** Local identity for a reopened modal. Stripped before dispatch. */
+  readonly modalDraft?: ModalDraftIdentity;
+};
+
+export interface ModalDraftIdentity {
+  readonly draftId: string | null;
+  readonly revision: number;
+  readonly userId: string | null;
+}
 
 /**
  * A durable sandbox dispatch's create. Only `request` is sent.
@@ -382,7 +391,8 @@ function useCreateChatForClient<TVariables>(
           fatalDetails: null,
         });
       }
-      return params;
+      const { modalDraft: _draft, ...request } = params;
+      return request;
     },
     // The `missing-attachment-bytes` retry, the twin of `epic.create`'s and in
     // the same place for the same reason: below every arm that treats a body as

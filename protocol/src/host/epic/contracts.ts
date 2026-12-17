@@ -1,7 +1,5 @@
 import {
-  createChatRequestSchemaV17,
   createChatResponseSchemaV17,
-  createEpicRequestSchemaV16,
   createEpicResponseSchemaV16,
   createChatRequestSchemaV14,
   createChatRequestSchemaV15,
@@ -2910,7 +2908,7 @@ export const epicCreateChatUpgradeV15ToV16 = defineUpgradePath<
 export const epicCreateV16 = defineRpcContract({
   method: "epic.create",
   schemaVersion: { major: 1, minor: 6 } as const,
-  requestSchema: createEpicRequestSchemaV16,
+  requestSchema: createEpicRequestSchemaV15,
   responseSchema: createEpicResponseSchemaV16,
 });
 export const epicCreateUpgradeV15ToV16 = defineUpgradePath<
@@ -2925,7 +2923,7 @@ export const epicCreateUpgradeV15ToV16 = defineUpgradePath<
 export const epicCreateChatV17 = defineRpcContract({
   method: "epic.createChat",
   schemaVersion: { major: 1, minor: 7 } as const,
-  requestSchema: createChatRequestSchemaV17,
+  requestSchema: createChatRequestSchemaV16,
   responseSchema: createChatResponseSchemaV17,
 });
 export const epicCreateChatUpgradeV16ToV17 = defineUpgradePath<

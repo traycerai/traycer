@@ -3719,31 +3719,6 @@ export const createEpicRequestSchemaV15 = lazySchema(() =>
 );
 export type CreateEpicRequestV15 = z.infer<typeof createEpicRequestSchemaV15>;
 
-// A retry compares the explicit choices even when inheritance would give
-// the same settings. Older callers have no mask.
-const openingWithOverrides = lazySchema(() =>
-  createChatInitialMessageSchemaV15.extend({
-    settingsOverrideMask: z.array(chatRunSettingsSchema.keyof()).optional(),
-  }),
-);
-export const createEpicRequestSchemaV16 = lazySchema(() =>
-  createEpicRequestSchemaV15.extend({
-    chat: createEpicChatSeedSchemaV15
-      .extend({
-        initialMessage: openingWithOverrides.nullable(),
-      })
-      .nullable()
-      .optional(),
-  }),
-);
-export const createChatRequestSchemaV17 = lazySchema(() =>
-  createChatRequestSchemaV16.extend({
-    initialMessage: openingWithOverrides.nullable().optional(),
-  }),
-);
-export type CreateEpicRequestV16 = z.infer<typeof createEpicRequestSchemaV16>;
-export type CreateChatRequestV17 = z.infer<typeof createChatRequestSchemaV17>;
-
 const createRefusal = lazySchema(() =>
   z.union([
     epicCreateRefusalSchemaV12,

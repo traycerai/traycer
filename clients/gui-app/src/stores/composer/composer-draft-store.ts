@@ -232,11 +232,6 @@ interface ComposerDraftStore {
    * routes the clear to the host mirror.
    */
   readonly clearDraft: (address: ChatDraftAddress) => void;
-  readonly clearSubmittedRevision: (
-    address: ChatDraftAddress,
-    draftId: string | null,
-    revision: number,
-  ) => boolean;
   /**
    * The fork rule for a chat draft another host owns (its row here is a
    * replica): re-mint the draft id and drop ownership while KEEPING the
@@ -640,13 +635,6 @@ export const useComposerDraftStore = create<ComposerDraftStore>()(
             },
           };
         });
-      },
-      clearSubmittedRevision: (address, draftId, revision) => {
-        const current = readComposerDraftSnapshot(address);
-        if (current.draftId !== draftId || current.revision !== revision)
-          return false;
-        get().clearDraft(address);
-        return true;
       },
       clearDraft: (address) => {
         const key = writableChatDraftKey(address);

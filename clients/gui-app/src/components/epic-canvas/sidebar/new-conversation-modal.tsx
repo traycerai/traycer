@@ -51,12 +51,11 @@ import {
   type RefObject,
 } from "react";
 import { createPortal } from "react-dom";
+import { type QueryClient, useQueryClient } from "@tanstack/react-query";
 import {
-  type Mutation,
-  type QueryClient,
-  useQueryClient,
-} from "@tanstack/react-query";
-import { useIsMutatingOf } from "@/hooks/use-mutation-state-of";
+  useMutationStateOf,
+  selectMutationVariables,
+} from "@/hooks/use-mutation-state-of";
 import {
   mintNewEpicTerminalTile,
   type TerminalLaunchTarget,
@@ -145,7 +144,10 @@ import {
   useWorkspaceMentionRoots,
 } from "@/hooks/composer/use-workspace-mention-roots";
 import { useRunnerHost } from "@/providers/use-runner-host";
-import { useEpicCreateChatForHostClient } from "@/hooks/epic/use-epic-chat-mutations";
+import {
+  useEpicCreateChatForHostClient,
+  type ModalDraftIdentity,
+} from "@/hooks/epic/use-epic-chat-mutations";
 import {
   pressedSignInCurrent,
   isAttachEnvironmentUnsupported,
@@ -618,22 +620,58 @@ function modalInitialMessage(
   };
 }
 
-/** Whether a create in this epic carries one of the draft's capture cards. */
-function createCarriesCapture(
-  mutation: Mutation,
+function modalDraftIdentity(
+  userId: string | null,
+  draft: NewConversationModalDraftPatch | undefined,
+) {
+  return {
+    userId,
+    draftId: draft?.draftId ?? null,
+    revision: draft?.revision ?? 0,
+  };
+}
+
+/** A remount loses the mutation observer, but the submitted revision and
+ * any capture still being sent remain in the mutation cache. */
+function createCarriesDraft(
+  variables: unknown,
   epicId: string,
+  identity: ModalDraftIdentity,
   capture: readonly BrowserAnnotationRecord[],
 ): boolean {
-  const variables = mutation.state.variables;
   if (
     typeof variables !== "object" ||
     variables === null ||
     !("epicId" in variables) ||
     variables.epicId !== epicId ||
-    !("initialMessage" in variables)
+    !("modalDraft" in variables)
   )
     return false;
-  const message = variables.initialMessage;
+  const submitted = variables.modalDraft;
+  if (
+    typeof submitted !== "object" ||
+    submitted === null ||
+    !("userId" in submitted) ||
+    submitted.userId !== identity.userId
+  )
+    return false;
+  if (
+    "draftId" in submitted &&
+    submitted.draftId === identity.draftId &&
+    "revision" in submitted &&
+    submitted.revision === identity.revision
+  )
+    return true;
+  return (
+    "initialMessage" in variables &&
+    sharesCapture(variables.initialMessage, capture)
+  );
+}
+
+function sharesCapture(
+  message: unknown,
+  capture: readonly BrowserAnnotationRecord[],
+): boolean {
   if (
     typeof message !== "object" ||
     message === null ||
@@ -1600,19 +1638,22 @@ function ComputerNewConversationModalBody(
   // Creates bind to the SUBMIT client: host-frozen for the resolved host, so a
   // derivation move between two awaits cannot re-point later RPCs. Reads above stay on the mutable read client on purpose.
   const createChat = useEpicCreateChatForHostClient(submitTarget.client);
-  // Send closes the modal and keeps a captured draft until its create answers;
-  // a reopened modal waits on that create instead of sending the capture again.
   const draftCapture = useNewConversationAnnotations(epicId);
-  const carriesDraftCapture = useCallback(
-    (mutation: Mutation) =>
-      createCarriesCapture(mutation, epicId, draftCapture),
-    [epicId, draftCapture],
+  const draftOwner = useAuthStore((state) => state.profile?.userId ?? null);
+  const pendingCreates = useMutationStateOf(
+    { mutationKey: epicMutationKeys.createChat(), status: "pending" },
+    selectMutationVariables,
   );
-  const captureCreatePending =
-    useIsMutatingOf({
-      mutationKey: epicMutationKeys.createChat(),
-      predicate: carriesDraftCapture,
-    }) > 0;
+  const draftCreatePending = useNewConversationModalStore((state) =>
+    pendingCreates.some((variables) =>
+      createCarriesDraft(
+        variables,
+        epicId,
+        modalDraftIdentity(draftOwner, state.draftPatchesByEpicId[epicId]),
+        draftCapture,
+      ),
+    ),
+  );
   // Only for the deferred create's seed-hold release closure - this surface has
   // no query of its own. Captured here rather than inside the submit so the
   // closure the marker holds outlives this modal, which closes synchronously on
@@ -1624,7 +1665,7 @@ function ComputerNewConversationModalBody(
     placementHostId: resolvedHostId,
     sessionClient: sessionHostClient,
     placementClient: submitTarget.client,
-    otherCreatePending: createChat.isPending || captureCreatePending,
+    otherCreatePending: createChat.isPending || draftCreatePending,
   });
   const resolvedWorkspace = useResolvedWorkspaceFolders(
     draftWorkspace,
@@ -2223,6 +2264,25 @@ function ComputerNewConversationModalBody(
       const now = Date.now();
       const profile = useAuthStore.getState().profile;
       const userId = profile?.userId ?? null;
+      // Two presses can reach this point before the mutation observer renders.
+      if (
+        queryClient.isMutating({
+          mutationKey: epicMutationKeys.createChat(),
+          predicate: (mutation) =>
+            createCarriesDraft(
+              mutation.state.variables,
+              epicId,
+              modalDraftIdentity(
+                userId,
+                useNewConversationModalStore.getState().draftPatchesByEpicId[
+                  epicId
+                ],
+              ),
+              browserAnnotations,
+            ),
+        }) > 0
+      )
+        return;
       const worktreeIntent = worktreeIntentForSubmit();
       const workspaceMode = deriveWorkspaceMode(
         draftWorkspaceFolderCount,
@@ -2334,6 +2394,7 @@ function ComputerNewConversationModalBody(
         // actions.ts`), and for the same reason: a surface that closes itself on
         // submit cannot own its own completion through the observer.
         const created = createChat.mutateAsync({
+          modalDraft: modalDraftIdentity(userId, submittedDraft),
           epicId,
           hostId: activeHostId,
           parentId,
