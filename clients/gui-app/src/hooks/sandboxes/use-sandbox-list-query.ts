@@ -45,9 +45,11 @@ export function sandboxListReadSequence(
 
 /**
  * Records the row a lifecycle verb's answer carried as the server's answer for
- * that sandbox: it replaces the cached row, or removes it when the answer is
- * `destroyed` (the list excludes destroyed rows). A list that has not been read
- * is left alone, and so is a cached row the server moved on from since.
+ * that sandbox, `destroyed` included: the row stays until the next list read
+ * replaces the list, and that read does not contain it. A list that has not
+ * been read is left alone, and so is a cached row the server moved on from
+ * since. The list's read time is kept as it was, so this write neither marks
+ * the list freshly read nor outranks a read that failed after it.
  */
 export function recordSandboxRowAnswer(
   client: QueryClient,
@@ -55,19 +57,20 @@ export function recordSandboxRowAnswer(
   row: SandboxSummary,
 ): void {
   const previous = client.getQueryData<SandboxListResponse | null>(queryKey);
-  if (previous === undefined || previous === null) return;
+  const state = client.getQueryState(queryKey);
+  if (previous === undefined || previous === null || state === undefined)
+    return;
   const cached = previous.sandboxes.find((item) => item.id === row.id);
   if (cached === undefined || cached.lastTransitionAt > row.lastTransitionAt)
     return;
   const next: SandboxListResponse = {
-    sandboxes:
-      row.state === "destroyed"
-        ? previous.sandboxes.filter((item) => item.id !== row.id)
-        : previous.sandboxes.map((item) => (item.id === row.id ? row : item)),
+    sandboxes: previous.sandboxes.map((item) =>
+      item.id === row.id ? row : item,
+    ),
   };
   const provenance = listReadStarts.get(previous);
   if (provenance !== undefined) listReadStarts.set(next, provenance);
-  client.setQueryData(queryKey, next);
+  client.setQueryData(queryKey, next, { updatedAt: state.dataUpdatedAt });
 }
 
 export function sandboxListQueryOptions(

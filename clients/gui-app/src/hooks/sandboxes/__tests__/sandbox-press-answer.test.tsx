@@ -6,9 +6,11 @@ import {
   screen,
   within,
 } from "@testing-library/react";
+import { listedSandboxRows } from "@/lib/sandboxes/listed-sandbox-rows";
 import {
   defaultScheduler,
   notifyManager,
+  queryOptions,
   QueryClient,
   QueryClientProvider,
 } from "@tanstack/react-query";
@@ -674,7 +676,7 @@ describe("a destroy the server answers with its row", () => {
     },
   );
 
-  it("takes the row out of the list on a destroyed answer", async () => {
+  it("shows the destroyed row at once on a destroyed answer, never the old state", async () => {
     const harness = setup();
     harness.fetchRegisteredHosts.mockResolvedValue(registry("awake"));
     await harness.mount("live");
@@ -692,10 +694,14 @@ describe("a destroy the server answers with its row", () => {
       await done;
       await Promise.all([held.list.started, held.registered.started]);
     });
+    // The list read that follows does not hold the row; until it answers the
+    // server's own `destroyed` stands, and the registry's awake does not.
     expect(
-      harness.queryClient.getQueryData<SandboxListResponse>(harness.listKey)
-        ?.sandboxes,
-    ).toEqual([]);
+      harness.queryClient
+        .getQueryData<SandboxListResponse>(harness.listKey)
+        ?.sandboxes.map((row) => row.state),
+    ).toEqual(["destroyed"]);
+    expect(chipWord()).toBe("Destroyed");
   });
 });
 
@@ -729,14 +735,49 @@ describe("recordSandboxRowAnswer", () => {
     ]);
   });
 
-  it("removes the row on a destroyed answer, as a list read omits it", () => {
+  it("keeps a destroyed answer's row until the next list read, and the surfaces that count rows skip it", () => {
     const client = new QueryClient();
     const first = testRow("awake");
     client.setQueryData<SandboxListResponse>(key, { sandboxes: [first] });
     recordSandboxRowAnswer(client, key, { ...first, state: "destroyed" });
-    expect(client.getQueryData<SandboxListResponse>(key)?.sandboxes).toEqual(
-      [],
+    const list = client.getQueryData<SandboxListResponse>(key);
+    expect(list?.sandboxes.map((row) => row.state)).toEqual(["destroyed"]);
+    expect(list === undefined ? null : listedSandboxRows(list)).toEqual([]);
+  });
+
+  it("leaves the list's read status as it was, so a failed read still outranks the rows it kept", async () => {
+    const client = new QueryClient();
+    const first = testRow("awake");
+    const second = { ...first, id: "sbx_2", hostId: "other-host" };
+    client.setQueryData<SandboxListResponse>(
+      key,
+      { sandboxes: [first, second] },
+      { updatedAt: Date.now() - 60_000 },
     );
+    await client
+      .fetchQuery(
+        queryOptions({
+          queryKey: key,
+          queryFn: (): Promise<SandboxListResponse> =>
+            Promise.reject(new Error("list read failed")),
+          retry: false,
+          staleTime: 0,
+        }),
+      )
+      .catch(() => undefined);
+    const before = client.getQueryState(key);
+    expect(before?.errorUpdatedAt).toBeGreaterThan(before?.dataUpdatedAt ?? 0);
+
+    recordSandboxRowAnswer(client, key, { ...first, state: "suspending" });
+
+    const after = client.getQueryState(key);
+    expect(after?.dataUpdatedAt).toBe(before?.dataUpdatedAt);
+    expect(after?.errorUpdatedAt).toBe(before?.errorUpdatedAt);
+    expect(
+      client
+        .getQueryData<SandboxListResponse>(key)
+        ?.sandboxes.map((row) => row.state),
+    ).toEqual(["suspending", "awake"]);
   });
 
   it("leaves a list that was not read, a row it lacks and a newer cached row alone", () => {

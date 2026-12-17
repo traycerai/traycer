@@ -10,6 +10,7 @@ import { useState, type ReactNode } from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { AuthEra } from "@traycer-clients/shared/auth/request-context-provider";
 import type { HostListResponse } from "@traycer/protocol/host/host-status";
+import { HostPickerRefreshControl } from "@/components/settings/host-scope/host-refresh-buttons";
 import { HostChoiceList } from "@/components/settings/host-scope/host-choice-list";
 import type { HostChoice } from "@/components/settings/host-scope/host-choice-model";
 import {
@@ -101,6 +102,7 @@ function Harness(props: {
             onDismiss={() => setOpen(false)}
             renderRow={null}
             footer={null}
+            refreshControl={<HostPickerRefreshControl />}
           />
         </PickerPopoverContent>
       </PickerPopover>
@@ -172,9 +174,47 @@ describe("the host picker's refresh button", () => {
     ).toHaveLength(1);
   });
 
-  it("draws nothing, not an empty wrapper, without a host runtime", () => {
+  it("sits with Close at the header's end, apart from the heading and the search field", () => {
+    bindHostRuntime();
+    openPicker(vi.fn());
+    const refresh = screen.getByRole("button", { name: "Refresh hosts" });
+    const close = screen.getByRole("button", { name: "Close picker" });
+    const heading = screen.getByRole("heading", { name: "Choose a host" });
+    const search = screen.getByRole("combobox", { name: "Search hosts" });
+    const controls = refresh.closest('[data-slot="host-choice-end-controls"]');
+    expect(controls?.contains(close)).toBe(true);
+    expect(controls?.contains(heading)).toBe(false);
+    expect(controls?.contains(search)).toBe(false);
+  });
+
+  it.each([true, false])(
+    "has a row of its own in a headerless picker, apart from the search field and the rows (search %s)",
+    (alwaysShowSearch) => {
+      bindHostRuntime();
+      render(
+        <Harness
+          onChoose={vi.fn()}
+          heading=""
+          alwaysShowSearch={alwaysShowSearch}
+        />,
+      );
+      act(() => {
+        fireEvent.click(screen.getByRole("button", { name: "Open picker" }));
+      });
+      const refresh = screen.getByRole("button", { name: "Refresh hosts" });
+      const slot = refresh.closest('[data-slot="host-choice-refresh"]');
+      expect(slot).not.toBeNull();
+      for (const other of [
+        ...screen.queryAllByRole("combobox"),
+        ...screen.getAllByRole("option"),
+      ]) {
+        expect(slot?.contains(other)).toBe(false);
+      }
+    },
+  );
+
+  it("draws no refresh button without a host runtime", () => {
     openPicker(vi.fn());
     expect(screen.queryByRole("button", { name: "Refresh hosts" })).toBeNull();
-    expect(document.querySelector("span.shrink-0.ms-auto")).toBeNull();
   });
 });

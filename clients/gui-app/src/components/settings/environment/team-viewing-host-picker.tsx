@@ -1,4 +1,5 @@
 import type { ReactNode } from "react";
+import { HostChoiceRefreshButton } from "@/components/settings/host-scope/host-refresh-buttons";
 import { HostChoiceList } from "@/components/settings/host-scope/host-choice-list";
 import type { HostChoice } from "@/components/settings/host-scope/host-choice-model";
 import { useHostChoiceRecents } from "@/components/settings/host-scope/host-choice-recents";
@@ -139,6 +140,14 @@ function TeamViewingChoices(props: {
         recordAccepted(hostId);
         onDismiss();
       }}
+      refreshControl={
+        <HostChoiceRefreshButton
+          onRefresh={() =>
+            scope.hosts.refetch({ cancelRefetch: false }).then(() => undefined)
+          }
+          refreshing={scope.hosts.isFetching}
+        />
+      }
       onDismiss={onDismiss}
       renderRow={null}
       footer={null}

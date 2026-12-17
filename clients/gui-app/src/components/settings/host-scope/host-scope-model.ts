@@ -221,7 +221,9 @@ export function buildHostScopeOptions(
   });
   const listed = new Set(hostIds);
   const unenrolled = (input.sandboxes ?? [])
-    .filter((summary) => !listed.has(summary.hostId))
+    .filter(
+      (summary) => !listed.has(summary.hostId) && summary.state !== "destroyed",
+    )
     .map((summary) => unenrolledSandboxOption(summary, input));
   return [...options, ...unenrolled].sort(compareHostOptions);
 }

@@ -1,5 +1,5 @@
-import { useEffect } from "react";
-import { useQueryClient } from "@tanstack/react-query";
+import { useContext, useEffect } from "react";
+import { QueryClientContext } from "@tanstack/react-query";
 import { useHostBinding } from "@/lib/host";
 import { sandboxQueryKeys } from "@/lib/query-keys";
 import { useAuthStore } from "@/stores/auth/auth-store";
@@ -11,7 +11,8 @@ import { useAuthStore } from "@/stores/auth/auth-store";
  */
 export function useRefreshHostDirectoryOnOpen(open: boolean): void {
   const binding = useHostBinding();
-  const queryClient = useQueryClient();
+  // A surface drawn outside a query client has no list to read.
+  const queryClient = useContext(QueryClientContext);
   const userId = useAuthStore((state) => state.contextMetadata?.userId ?? null);
   const directory = binding === null ? null : binding.directory;
   const auth = binding === null ? null : binding.auth;
@@ -20,6 +21,7 @@ export function useRefreshHostDirectoryOnOpen(open: boolean): void {
       return;
     }
     void directory.refresh();
+    if (queryClient === undefined) return;
     void queryClient.refetchQueries(
       { queryKey: sandboxQueryKeys.list(auth, userId), exact: true },
       { cancelRefetch: false },

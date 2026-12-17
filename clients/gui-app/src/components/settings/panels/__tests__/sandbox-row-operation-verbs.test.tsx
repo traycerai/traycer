@@ -707,8 +707,8 @@ describe("sandbox row operations", () => {
       expect(within(row).queryByRole("alert")).toBeNull();
       if (testCase.verb === "destroy") {
         expect(binding.auth.destroySandbox.mock.calls).toEqual([
-          ["sbx-build", false],
-          ["sbx-build", false],
+          ["sbx-build", false, true],
+          ["sbx-build", false, true],
         ]);
       } else {
         expect(

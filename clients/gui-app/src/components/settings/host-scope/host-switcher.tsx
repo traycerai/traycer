@@ -1,4 +1,5 @@
 import { sandboxCapacityWait } from "@traycer-clients/shared/host-client/sandbox-control";
+import { HostPickerRefreshControl } from "@/components/settings/host-scope/host-refresh-buttons";
 import { SandboxCapacityWait } from "@/components/hosts/sandbox-capacity-wait";
 import { AgentSpinningDots } from "@/components/ui/agent-spinning-dots";
 import { Badge } from "@/components/ui/badge";
@@ -761,6 +762,7 @@ function HostSwitcherMenu(
         heading={props.consequence?.heading ?? "Choose a host"}
         alwaysShowSearch={composer !== null || props.intent !== "view"}
         onChoose={choose}
+        refreshControl={<HostPickerRefreshControl />}
         onDismiss={onDismiss}
         getRowDetails={(choice) => composerRowFacts(composer, choice)}
         renderRow={(choice) => {

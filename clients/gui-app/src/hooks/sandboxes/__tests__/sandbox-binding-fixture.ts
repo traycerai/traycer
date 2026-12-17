@@ -35,6 +35,7 @@ type OpenSandboxAutomation = (
 type DestroySandbox = (
   sandboxId: string,
   onlyIfIdle: boolean,
+  answerOnceRecorded: boolean | void,
 ) => Promise<SandboxVerbFetchResult>;
 type PatchSandbox = (
   sandboxId: string,

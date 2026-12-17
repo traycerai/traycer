@@ -6,19 +6,40 @@ import {
   useSandboxListRefresh,
 } from "@/hooks/host/use-host-status-refresh";
 
-/** Re-reads what a host picker shows. */
-export function HostPickerRefreshButton(props: {
-  readonly className: string | undefined;
+/**
+ * The refresh button of a host picker, the size of its Close button. The
+ * caller says what it re-reads: it must be what the picker shows.
+ */
+export function HostChoiceRefreshButton(props: {
+  readonly onRefresh: () => Promise<void>;
+  readonly refreshing: boolean;
 }): ReactNode {
-  const refresh = useHostPickerRefresh();
-  return refresh === undefined ? null : (
+  return (
     <RefreshIconButton
       label="Refresh hosts"
-      className={props.className}
+      className="size-6"
+      onRefresh={props.onRefresh}
+      refreshing={props.refreshing}
+    />
+  );
+}
+
+function HostPickerRefresh(): ReactNode {
+  const refresh = useHostPickerRefresh();
+  return refresh === undefined ? null : (
+    <HostChoiceRefreshButton
       onRefresh={refresh.onRefresh}
       refreshing={refresh.refreshing}
     />
   );
+}
+
+/**
+ * For a picker that lists the app's hosts: re-reads the directory, the
+ * registered hosts and the sandbox list. Nothing without a host runtime.
+ */
+export function HostPickerRefreshControl(): ReactNode {
+  return useHostBinding() === null ? null : <HostPickerRefresh />;
 }
 
 /** Re-reads the sandbox list the Sandboxes page shows. */
@@ -30,14 +51,5 @@ export function SandboxListRefreshButton(): ReactNode {
       onRefresh={refresh.onRefresh}
       refreshing={refresh.refreshing}
     />
-  );
-}
-
-/** The refresh button every host picker carries; nothing without a host runtime. */
-export function HostPickerRefreshSlot(props: {
-  readonly className: string;
-}): ReactNode {
-  return useHostBinding() === null ? null : (
-    <HostPickerRefreshButton className={props.className} />
   );
 }

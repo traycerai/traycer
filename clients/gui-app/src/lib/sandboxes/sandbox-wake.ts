@@ -427,17 +427,13 @@ function pickerWakeCheck(
     const item =
       registry?.hosts.find((host) => host.hostId === pick.hostId) ?? null;
     const entry = binding.directory.findById(pick.hostId);
-    const directorySandbox =
-      entry !== null && isRemoteHostDirectoryEntry(entry)
-        ? entry.sandbox
-        : null;
     const currentTerms = hostChoiceWakeTermsKey({
       ...pick,
       item,
       entry,
       sandbox: {
         state: row.state,
-        frozen: item?.sandboxFrozen ?? directorySandbox?.frozen ?? false,
+        frozen: row.frozen,
         summary: row,
         // The summary identifies a team's creator but carries no owner principal.
         teamOwned: row.createdBy !== null,
