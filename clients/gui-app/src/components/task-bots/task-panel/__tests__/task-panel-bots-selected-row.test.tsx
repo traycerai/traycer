@@ -12,7 +12,6 @@ import {
   botRow,
   botsListState,
   cleanupBotsListAfterEach,
-  EPIC_ID,
   HOST,
   mountBotsList,
   resetBotsListBeforeEach,
