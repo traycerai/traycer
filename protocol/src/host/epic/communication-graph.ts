@@ -760,21 +760,58 @@ export const hostCommunicationGraphCloudFeedSubscribeV11 =
  * feed delivers exactly the events ingested after the page was read. A later
  * page's `resumeCursor` is null and never moves a live cursor.
  *
+ * The bounds are the cloud's own (`POST /api/communication-graph/pair`), so a
+ * request this contract accepts is one the cloud accepts: an id the cloud
+ * would refuse is refused here, before it can become a failed read instead
+ * of a fallback.
+ *
  * OPTIONAL (`degrade: unsupported`), and a supported peer may still answer
- * `unavailable` when the cloud cannot serve the read: its pair index is not
- * deployed yet (`index-missing`), the cloud predates the read
- * (`server-unsupported`), or the sides name more pairs than one read serves
- * (`too-many-pairs`). Every one of those means "read the feed as before".
+ * `unavailable` when the cloud cannot serve the read. Every reason means
+ * "read the feed as before":
+ *
+ * - `index-missing`: the cloud's pair index is not deployed yet.
+ * - `too-many-pairs`: the sides name more directed pairs than one read serves.
+ * - `server-unsupported`: the cloud predates the read. A peer answers it for
+ *   exactly two cloud replies: the read's own `unavailable/upgrade-required`
+ *   (the cloud does not speak the wire version the peer sent) and the
+ *   enveloped 404 `ROUTE_NOT_FOUND` of a cloud without the route. Any other
+ *   404, a denial, and a transient failure stay errors.
  */
+
+/**
+ * A pair read's cursor: the cloud's `(ingestVersion, eventId)` with the
+ * cloud's own event id rule, a lowercase UUIDv7 (the cloud's resume key at a
+ * head, `ffffffff-ffff-7fff-bfff-ffffffffffff`, is one).
+ */
+const hostCommunicationGraphPairCursorSchemaV10 = lazySchema(() =>
+  z.object({
+    ingestVersion: z.number().int().nonnegative().max(Number.MAX_SAFE_INTEGER),
+    eventId: z
+      .string()
+      .uuidv7()
+      .refine(
+        (value) => value === value.toLowerCase(),
+        "eventId must be a lowercase UUIDv7",
+      ),
+  }),
+);
+
+/** One message of a pair: a cloud-feed event that is always `a2a_message`. */
+const hostCommunicationGraphPairEventSchemaV10 = lazySchema(() =>
+  hostCommunicationGraphCloudFeedEventSchema.extend({
+    kind: z.literal("a2a_message"),
+  }),
+);
+
 export const hostCommunicationGraphPairPageRequestSchemaV10 = lazySchema(() =>
   z.object({
-    epicId: z.string().min(1),
+    epicId: z.string().min(1).max(191),
     sides: z.object({
       a: z.array(z.string().min(1).max(191)).min(1).max(32),
       b: z.array(z.string().min(1).max(191)).min(1).max(32),
     }),
     /** Exclusive: the page holds events strictly older than this key. */
-    before: hostCommunicationGraphCloudFeedCursorSchema.nullable(),
+    before: hostCommunicationGraphPairCursorSchemaV10.nullable(),
     maxRows: z.number().int().min(1).max(200),
     /** At least 1 KiB, so an empty page always fits; one larger message is
      * still returned alone. */
@@ -790,15 +827,15 @@ export const hostCommunicationGraphPairPageResponseSchemaV10 = lazySchema(() =>
   z.discriminatedUnion("result", [
     z.object({
       result: z.literal("page"),
-      /** Oldest first within the page. */
-      events: z.array(hostCommunicationGraphCloudFeedEventSchema),
+      /** Oldest first within the page; at most the request's `maxRows`. */
+      events: z.array(hostCommunicationGraphPairEventSchemaV10).max(200),
       /** The next older page's `before`, null once the pair's first message
        * is in this page. */
-      before: hostCommunicationGraphCloudFeedCursorSchema.nullable(),
+      before: hostCommunicationGraphPairCursorSchemaV10.nullable(),
       /** On a `before: null` read only: where the live feed resumes. Null
        * when the feed has no events yet (open it from the start), and on
        * every later page. */
-      resumeCursor: hostCommunicationGraphCloudFeedCursorSchema.nullable(),
+      resumeCursor: hostCommunicationGraphPairCursorSchemaV10.nullable(),
     }),
     z.object({
       result: z.literal("unavailable"),
