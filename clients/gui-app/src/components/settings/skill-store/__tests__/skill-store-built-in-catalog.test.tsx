@@ -27,6 +27,7 @@ import {
 } from "@traycer-clients/shared/host-client/mock/mock-host-directory";
 import { skillStoreQueryKeys } from "@/lib/query-keys";
 import { environmentCloudQuery } from "@/hooks/environment/use-environment-cloud";
+import { RELEASE_BOT } from "./skill-list-world";
 import {
   SkillStoreShell,
   ENVIRONMENT_ID,
@@ -35,10 +36,13 @@ import {
   findListRow,
   historyVersion,
   listedSkill,
+  lockOf,
   minutesAgo,
   SIGNED_IN_USER,
   waitingChange,
   whenQueryState,
+  type ListedSkill,
+  type Place,
 } from "./skill-store-test-support";
 
 describe("built-ins on the Skills tab", () => {
@@ -1129,5 +1133,195 @@ describe("an opened built-in", () => {
     expect(
       within(review).getByRole("button", { name: "Take Traycer's" }),
     ).toBeTruthy();
+  });
+});
+
+describe("an opened built-in beside a team's changed copy", () => {
+  /** The team's changed copy of traycer-changed, in use on `places`. */
+  function changedCopyOn(places: readonly Place[]): ListedSkill {
+    return changedSkill({
+      inUse: {
+        version: "copy-v2",
+        name: "traycer-changed",
+        description: "Changed copy description.",
+        places,
+        changedAt: minutesAgo(20),
+      },
+    });
+  }
+
+  /** Both rows named traycer-changed: the copy's, under its bot, and Traycer's own. */
+  async function copyAndOwnRows(): Promise<{
+    readonly copyRow: HTMLElement;
+    readonly ownRow: HTMLElement;
+  }> {
+    await waitFor(() =>
+      expect(
+        screen.getAllByRole("button", { name: /^traycer-changed/ }),
+      ).toHaveLength(2),
+    );
+    const rows = screen.getAllByRole("button", { name: /^traycer-changed/ });
+    const copyRow = rows.find((row) =>
+      row.textContent.includes("Only Release bot"),
+    );
+    const ownRow = rows.find((row) => row !== copyRow);
+    if (copyRow === undefined || ownRow === undefined)
+      throw new Error("expected the copy's row and Traycer's own");
+    return { copyRow, ownRow };
+  }
+
+  it("opens Traycer's own from its row with the shipped text, and offers no Freeze, Remove or Applies to there", async () => {
+    mountBuiltInPage(shellWith(changedCopyOn([RELEASE_BOT])), true, "admin");
+    const user = userEvent.setup();
+    await user.click((await copyAndOwnRows()).ownRow);
+    const dialog = await screen.findByRole("dialog", {
+      name: "traycer-changed",
+    });
+
+    expect(within(dialog).getByText("Built-in")).toBeTruthy();
+    expect(within(dialog).queryByText("Customized")).toBeNull();
+    await user.click(
+      await within(dialog).findByRole("button", { name: "guide.txt" }),
+    );
+    expect(
+      await within(dialog).findByText(
+        "Detailed built-in guide for traycer-changed.",
+      ),
+    ).toBeTruthy();
+    expect(within(dialog).queryByText("Changed copy.")).toBeNull();
+    expect(lockOf(dialog).frozen.hasAttribute("disabled")).toBe(true);
+    // Read before the menu opens: its modal layer hides the dialog from role
+    // queries, and a missing button would then read as a disabled one.
+    expect(
+      within(dialog)
+        .getByRole("button", { name: /^Applies to/ })
+        .hasAttribute("disabled"),
+    ).toBe(true);
+    await user.click(within(dialog).getByRole("button", { name: "More" }));
+    expect(
+      (await screen.findByRole("menuitem", { name: "Remove" })).getAttribute(
+        "aria-disabled",
+      ),
+    ).toBe("true");
+  });
+
+  it("opens the copy as a skill from its row under its bot, with the team's text and its controls", async () => {
+    mountBuiltInPage(shellWith(changedCopyOn([RELEASE_BOT])), true, "admin");
+    const user = userEvent.setup();
+    await user.click((await copyAndOwnRows()).copyRow);
+    const dialog = await screen.findByRole("dialog", {
+      name: "traycer-changed",
+    });
+
+    expect(await within(dialog).findByText("Changed copy.")).toBeTruthy();
+    expect(within(dialog).getByText("Customized")).toBeTruthy();
+    expect(lockOf(dialog).frozen.hasAttribute("disabled")).toBe(false);
+    expect(
+      within(dialog).getByRole("button", { name: /^Applies to/ }),
+    ).toBeTruthy();
+  });
+
+  it("opens Traycer's own from a derived skill's mark, not the copy that covers one bot", async () => {
+    const shell = shellWith(changedCopyOn([RELEASE_BOT]), ordinarySkill([]));
+    shell.derivations.set("ordinary-skill", {
+      kind: "built_in",
+      name: "traycer-changed",
+      release: RELEASE,
+    });
+    mountBuiltInPage(shell, true, "admin");
+    const user = userEvent.setup();
+    await user.click(await findListRow("ordinary-skill"));
+    const derived = await screen.findByRole("dialog", {
+      name: "ordinary-skill",
+    });
+
+    await user.click(
+      await within(derived).findByRole("button", {
+        name: "Derived from traycer-changed",
+      }),
+    );
+
+    const source = await screen.findByRole("dialog", {
+      name: "traycer-changed",
+    });
+    expect(within(source).getByText("Built-in")).toBeTruthy();
+    expect(within(source).queryByText("Customized")).toBeNull();
+    expect(lockOf(source).frozen.hasAttribute("disabled")).toBe(true);
+  });
+
+  /**
+   * traycer-new is open as the app's own and active: read, Frozen and Applies
+   * to enabled. Then the list gains a changed copy of it on `places`.
+   */
+  async function openActiveOwnThenGainCopyOn(
+    places: readonly Place[],
+  ): Promise<void> {
+    const shell = shellWith();
+    const harness = mountBuiltInPage(shell, true, "admin");
+    const user = userEvent.setup();
+    const own = await openShippedSkill(user, "traycer-new");
+    await waitFor(() =>
+      expect(lockOf(own).frozen.hasAttribute("disabled")).toBe(false),
+    );
+    expect(
+      within(own)
+        .getByRole("button", { name: /^Applies to/ })
+        .hasAttribute("disabled"),
+    ).toBe(false);
+    expect(within(own).queryByText("Customized")).toBeNull();
+
+    shell.skills = [
+      changedSkill({
+        skillId: "copy-new",
+        builtIn: { name: "traycer-new", settled: "settled-v1" },
+        inUse: {
+          version: "copy-v2",
+          name: "traycer-new",
+          description: "Changed copy description.",
+          places,
+          changedAt: minutesAgo(20),
+        },
+      }),
+    ];
+    await act(async () => {
+      await harness.queryClient.invalidateQueries({
+        queryKey: skillStoreQueryKeys.list(SIGNED_IN_USER, ENVIRONMENT_ID),
+      });
+    });
+  }
+
+  const openTraycerNew = () =>
+    within(screen.getByRole("dialog", { name: "traycer-new" }));
+
+  it("moves an open built-in to a changed copy that covers the whole environment, with Applies to still on", async () => {
+    await openActiveOwnThenGainCopyOn([{ kind: "environment" }]);
+
+    await waitFor(() =>
+      expect(openTraycerNew().getByText("Customized")).toBeTruthy(),
+    );
+    expect(
+      openTraycerNew()
+        .getByRole("button", { name: /^Applies to/ })
+        .hasAttribute("disabled"),
+    ).toBe(false);
+  });
+
+  it("turns an open built-in read-only, staying on Traycer's own, when the changed copy covers only one bot", async () => {
+    await openActiveOwnThenGainCopyOn([RELEASE_BOT]);
+
+    await waitFor(() =>
+      expect(
+        lockOf(
+          screen.getByRole("dialog", { name: "traycer-new" }),
+        ).frozen.hasAttribute("disabled"),
+      ).toBe(true),
+    );
+    expect(
+      openTraycerNew()
+        .getByRole("button", { name: /^Applies to/ })
+        .hasAttribute("disabled"),
+    ).toBe(true);
+    expect(openTraycerNew().queryByText("Customized")).toBeNull();
+    expect(openTraycerNew().getByText("Built-in")).toBeTruthy();
   });
 });
