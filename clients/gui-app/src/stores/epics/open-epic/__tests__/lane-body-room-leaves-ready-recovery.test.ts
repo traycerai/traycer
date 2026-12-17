@@ -830,6 +830,9 @@ function createRecoveryRig(): RecoveryRig {
         { ...statusSnapshot(EPOCH), permissionRole: role, securityEpoch },
         true,
       );
+      // A changed security epoch resets every record, so a regrant lands only
+      // with fresh records; a restated revocation leaves none to send.
+      if (role !== null) liveState().onSnapshot(stateSnapshot(EPOCH, "cold"));
       await settle();
     },
     bodyUpdateRequests: () => bodyUpdateRequests,
