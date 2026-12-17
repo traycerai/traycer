@@ -27,6 +27,7 @@ declare global {
       readonly setOwnText: (text: string) => void;
       readonly setComposerInset: (px: number) => void;
       readonly hasThreadTab: () => boolean;
+      readonly hasThreadDraftTab: () => boolean;
     };
   }
 }

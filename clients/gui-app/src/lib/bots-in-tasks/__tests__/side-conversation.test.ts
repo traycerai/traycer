@@ -2,6 +2,7 @@ import "./start-thread-stubs";
 import { describe, expect, it } from "vitest";
 import {
   BOT_ID,
+  TASK_ID,
   THREAD_ID,
   chatRow,
   boot,
@@ -226,6 +227,73 @@ describe("sideConversationOf", () => {
     expect(app.sideConversationOf(BOT_ID, OTHER_HOST_ID)).toEqual({
       kind: "refused",
       message: "Start the thread from your bot on its own computer.",
+    });
+  });
+});
+
+describe("forkDestinationOf", () => {
+  it("routes a same-host fork of the viewer's live bot or thread to a thread, while cross-host, teammate, archived, older-host and unknown forks stay plain forks", async () => {
+    const app = await boot();
+    const { forkDestinationOf } =
+      await import("@/lib/bots-in-tasks/start-thread");
+    app.putRows([
+      (hostId) => chatRow(BOT_ID, {}, hostId),
+      (hostId) =>
+        chatRow(
+          THREAD_ID,
+          { chatKind: "thread", threadOf: BOT_ID, parentChatId: BOT_ID },
+          hostId,
+        ),
+      (hostId) =>
+        chatRow(
+          "teammate-bot",
+          { ownerUserId: "teammate", origin: "foreign" },
+          hostId,
+        ),
+      (hostId) =>
+        chatRow("archived-bot", { archived: true, archivedAt: 3 }, hostId),
+    ]);
+
+    expect(forkDestinationOf(TASK_ID, BOT_ID, app.taskHostId)).toEqual({
+      kind: "thread",
+      botChatId: BOT_ID,
+    });
+    expect(forkDestinationOf(TASK_ID, THREAD_ID, app.taskHostId)).toEqual({
+      kind: "thread",
+      botChatId: BOT_ID,
+    });
+    expect(forkDestinationOf(TASK_ID, BOT_ID, OTHER_HOST_ID)).toEqual({
+      kind: "fork",
+    });
+    expect(forkDestinationOf(TASK_ID, "teammate-bot", app.taskHostId)).toEqual({
+      kind: "fork",
+    });
+    expect(forkDestinationOf(TASK_ID, "archived-bot", app.taskHostId)).toEqual({
+      kind: "fork",
+    });
+    expect(forkDestinationOf("no-such-task", BOT_ID, app.taskHostId)).toEqual({
+      kind: "fork",
+    });
+    expect(forkDestinationOf(TASK_ID, "unknown", app.taskHostId)).toEqual({
+      kind: "fork",
+    });
+
+    app.negotiateCreateChat(app.taskHostId, 5);
+    expect(forkDestinationOf(TASK_ID, BOT_ID, app.taskHostId)).toEqual({
+      kind: "fork",
+    });
+  });
+
+  it("refuses a same-host fork when the viewer's bot is read-only", async () => {
+    const app = await boot();
+    const { forkDestinationOf } =
+      await import("@/lib/bots-in-tasks/start-thread");
+    app.putRows([(hostId) => chatRow(BOT_ID, { chatKind: undefined }, hostId)]);
+    app.nameBotUnchecked();
+
+    expect(forkDestinationOf(TASK_ID, BOT_ID, app.taskHostId)).toEqual({
+      kind: "refused",
+      message: "We couldn't finish checking this bot. It's read-only for now.",
     });
   });
 });
