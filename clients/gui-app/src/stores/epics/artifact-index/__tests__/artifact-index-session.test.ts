@@ -1,8 +1,10 @@
 import { afterEach, describe, expect, it } from "vitest";
 import {
   EPIC_INDEX_MAX_LEVELS,
+  EPIC_INDEX_MAX_RANGES,
   EPIC_INDEX_MAX_PINS,
   type EpicIndexFilter,
+  type EpicIndexSort,
   type EpicIndexLevelKey,
 } from "@traycer/protocol/host/epic/index-subscribe";
 import {
@@ -982,29 +984,377 @@ describe("artifact index session: coverage", () => {
   });
 
   describe("cached levels", () => {
-    it("drops the rows of the oldest held but uncovered levels past the cache budget, and keeps their entries", () => {
-      const count = 230;
-      const keys = artifactLevelKeys(count);
-      const r = openRig(
-        keys.flatMap((_, index) => [
-          entryOf(`q${index}`, {}),
-          entryOf(`c${index}`, { parentId: `q${index}` }),
-        ]),
+    /** The bound on cached rows: `CACHED_INDEX_ROWS`, a full coverage of `EPIC_INDEX_MAX_RANGES` pages of 100 rows. */
+    const CACHE_BOUND = EPIC_INDEX_MAX_RANGES * 100;
+    const OTHER_KINDS = [
+      "canvas",
+      "file",
+      "html",
+      "review",
+      "story",
+      "ticket",
+    ] as const;
+    const SORTS: readonly EpicIndexSort[] = (
+      ["name", "updated", "created"] as const
+    ).flatMap((field) => [
+      { field, direction: "asc" as const },
+      { field, direction: "desc" as const },
+    ]);
+
+    /** `count` distinct levels of the task root, each reading every `spec` child: they differ by sort and kinds filter alone. */
+    function heavyLevelKeys(count: number): EpicIndexLevelKey[] {
+      const keys: EpicIndexLevelKey[] = [];
+      for (let subset = 0; subset < 2 ** OTHER_KINDS.length; subset += 1) {
+        const kinds: EpicIndexFilter["kinds"] = [
+          "spec",
+          ...OTHER_KINDS.filter((_, index) => (subset >> index) % 2 === 1),
+        ];
+        kinds.sort();
+        for (const sort of SORTS) {
+          keys.push(levelKey({ kind: "root" }, sort, { statuses: [], kinds }));
+        }
+      }
+      return keys.slice(0, count);
+    }
+
+    /** One `spec` child per row of a 400-row level. */
+    const FOUR_PAGES = { start: 0, end: 400 };
+    function fourHundredChildren(): FakeIndexEntry[] {
+      return Array.from({ length: 400 }, (_, index) =>
+        entryOf(`h${String(index).padStart(3, "0")}`, {}),
       );
+    }
+
+    function rowsHeld(r: Rig, exceptKey: EpicIndexLevelKey | null): number {
+      const except =
+        exceptKey === null ? null : canonicalIndexLevelKey(exceptKey);
+      return Object.entries(r.session.store.getState().levels)
+        .filter(([canonicalKey]) => canonicalKey !== except)
+        .reduce(
+          (total, [, level]) =>
+            total +
+            level.ranges.reduce((rows, range) => rows + range.rows.length, 0),
+          0,
+        );
+    }
+
+    it("a held level's window pages survive the bound while the level is uncovered", () => {
+      // More levels than the lane covers at once, each holding four full pages
+      // that its reader's window draws: 92,000 rows, far past the bound.
+      const keys = heavyLevelKeys(230);
+      const r = openRig(fourHundredChildren());
       for (const key of keys) {
-        r.session.holdLevel(key).setWindow(PAGE);
+        r.session.holdLevel(key).setWindow(FOUR_PAGES);
         r.settle();
       }
 
-      const rowsOf = keys.map(
-        (key) => levelOfKey(r, key)?.ranges.length ?? null,
+      const covered = keys.filter(
+        (key) => levelOfKey(r, key)?.coverage.state === "covered",
       );
 
-      expect(rowsOf.slice(0, 6)).toEqual([0, 0, 0, 0, 0, 0]);
-      expect(rowsOf.slice(6).every((held) => held === 1)).toBe(true);
-      expect(levelOfKey(r, keys[count - 1])?.coverage).toEqual({
-        state: "covered",
+      expect(covered).toHaveLength(EPIC_INDEX_MAX_RANGES / 4);
+      expect(covered).toContain(keys[keys.length - 1]);
+      for (const key of keys) {
+        expect(levelOfKey(r, key)?.ranges).toHaveLength(4);
+      }
+    });
+
+    it("never holds more cached rows than the bound, however many levels are read", () => {
+      const keys = heavyLevelKeys(3 * EPIC_INDEX_MAX_LEVELS);
+      const r = openRig(fourHundredChildren());
+      for (const key of keys) {
+        const hold = r.session.holdLevel(key);
+        hold.setWindow(FOUR_PAGES);
+        r.settle();
+        // The level a reader holds is protected whole; the rest is cache.
+        expect(rowsHeld(r, key)).toBeLessThanOrEqual(CACHE_BOUND);
+
+        hold.release();
+        r.settle();
+        expect(rowsHeld(r, null)).toBeLessThanOrEqual(CACHE_BOUND);
+      }
+
+      // Nothing is held now: the bound held by evicting whole levels, and kept
+      // the rest as cache.
+      expect(rowsHeld(r, null)).toBeGreaterThan(0);
+      expect(
+        Object.keys(r.session.store.getState().levels).length,
+      ).toBeLessThan(keys.length);
+    });
+
+    it("trims the pages a moved window leaves behind once the flush has run", () => {
+      const keys = heavyLevelKeys(CACHE_BOUND / 400 + 1);
+      const [moved] = keys.slice(-1);
+      const r = openRig(fourHundredChildren());
+      for (const key of keys.slice(0, -1)) {
+        const hold = r.session.holdLevel(key);
+        hold.setWindow(FOUR_PAGES);
+        r.settle();
+        hold.release();
+        r.settle();
+      }
+      const hold = r.session.holdLevel(moved);
+      hold.setWindow(FOUR_PAGES);
+      r.settle();
+      expect(rowsHeld(r, null)).toBe(CACHE_BOUND + 400);
+
+      // The window now draws two pages, so the other two become cache.
+      hold.setWindow({ start: 0, end: 100 });
+      r.settle();
+
+      // The two pages the window still draws are protected beyond the bound.
+      expect(rowsHeld(r, null)).toBeLessThanOrEqual(CACHE_BOUND + 200);
+      expect(levelOfKey(r, moved)?.ranges).toHaveLength(4);
+    });
+
+    it("a holder with no window protects only what the lane covers", () => {
+      // 230 levels each read a page while newest, then the lane covers fewer:
+      // the rest keep what they read only as cache.
+      const keys = heavyLevelKeys(230);
+      const r = openRig(fourHundredChildren());
+      for (const key of keys) {
+        r.session.holdLevel(key).setWindow(null);
+        r.settle();
+      }
+
+      const uncovered = Object.values(r.session.store.getState().levels).filter(
+        (level) => level.coverage.state !== "covered",
+      );
+      const outsideCovered = uncovered.reduce(
+        (total, level) =>
+          total +
+          level.ranges.reduce((rows, range) => rows + range.rows.length, 0),
+        0,
+      );
+
+      expect(outsideCovered).toBeLessThanOrEqual(CACHE_BOUND);
+      // Each uncovered level had read a page of 100 rows, far more than the bound.
+      expect(uncovered.length * 100).toBeGreaterThan(CACHE_BOUND);
+      expect(outsideCovered).toBeLessThan(uncovered.length * 100);
+    });
+
+    it("rows a holder draws stay even when the wire plan leaves them out", () => {
+      const keys = heavyLevelKeys(231);
+      const [drawn] = keys;
+      const r = openRig(
+        Array.from({ length: 500 }, (_, index) =>
+          entryOf(`h${String(index).padStart(3, "0")}`, {}),
+        ),
+      );
+      const first = r.session.holdLevel(drawn);
+      first.setWindow({ start: 0, end: 100 });
+      r.settle();
+      // Two holders draw [0, 400) and [400, 500): the four pages the wire
+      // plan takes are 1 to 4, and page 0 is left out of it.
+      first.setWindow({ start: 0, end: 400 });
+      r.session.holdLevel(drawn).setWindow({ start: 400, end: 500 });
+      r.settle();
+      // Read after page 0, 230 other held levels fill the cache past the bound.
+      for (const key of keys.slice(1)) {
+        r.session.holdLevel(key).setWindow(null);
+        r.settle();
+      }
+
+      expect(
+        levelOfKey(r, drawn)?.ranges.some((range) => range.start === 0),
+      ).toBe(true);
+    });
+
+    it("levels with no rows do not pile up", () => {
+      const keys = artifactLevelKeys(320);
+      const r = openRig([]);
+      for (const key of keys) {
+        const hold = r.session.holdLevel(key);
+        hold.setWindow(PAGE);
+        r.settle();
+        hold.release();
+        r.settle();
+      }
+
+      expect(Object.keys(r.session.store.getState().levels)).toEqual([]);
+    });
+
+    it("a new authority epoch drops the levels it leaves empty, in the same update", () => {
+      const keys = heavyLevelKeys(CACHE_BOUND / 400);
+      const r = openRig(fourHundredChildren());
+      for (const key of keys) {
+        const hold = r.session.holdLevel(key);
+        hold.setWindow(FOUR_PAGES);
+        r.settle();
+        hold.release();
+        r.settle();
+      }
+      expect(Object.keys(r.session.store.getState().levels)).toHaveLength(
+        keys.length,
+      );
+
+      // No flush runs after the `standing`.
+      voidEpoch(r);
+
+      expect(Object.keys(r.session.store.getState().levels)).toEqual([]);
+    });
+
+    it("a level just released is kept over levels released before it", () => {
+      const keys = heavyLevelKeys(CACHE_BOUND / 400 + 1);
+      const [longHeld, ...others] = keys;
+      const r = openRig(fourHundredChildren());
+      const hold = r.session.holdLevel(longHeld);
+      hold.setWindow(FOUR_PAGES);
+      r.settle();
+      // Read and released after the long hold read its pages.
+      for (const key of others) {
+        const other = r.session.holdLevel(key);
+        other.setWindow(FOUR_PAGES);
+        r.settle();
+        other.release();
+        r.settle();
+      }
+      expect(rowsHeld(r, null)).toBe(CACHE_BOUND + 400);
+
+      hold.release();
+      r.settle();
+
+      expect(levelOfKey(r, longHeld)?.ranges).toHaveLength(4);
+      expect(levelOfKey(r, others[0])).toBeNull();
+      expect(levelOfKey(r, others[1])?.ranges).toHaveLength(4);
+    });
+
+    it("shrinking a covered window trims before the lane's answers to the new watch are published", () => {
+      const keys = heavyLevelKeys(CACHE_BOUND / 400 + 1);
+      const [held] = keys.slice(-1);
+      const r = openRig(fourHundredChildren());
+      for (const key of keys.slice(0, -1)) {
+        const hold = r.session.holdLevel(key);
+        hold.setWindow(FOUR_PAGES);
+        r.settle();
+        hold.release();
+        r.settle();
+      }
+      const hold = r.session.holdLevel(held);
+      hold.setWindow(FOUR_PAGES);
+      r.settle();
+      expect(rowsHeld(r, null)).toBe(CACHE_BOUND + 400);
+      const answeredBefore =
+        r.lane.session.deliveredOfKind("rangeUnchanged").length;
+      // After the shrink the level's two pages are covered, so 200 rows are
+      // protected and every other row is cache.
+      const protectedRows = 200;
+      const cached: number[] = [];
+      const unsubscribe = r.session.store.subscribe(() => {
+        cached.push(rowsHeld(r, null) - protectedRows);
       });
+
+      hold.setWindow({ start: 0, end: 100 });
+      r.settle();
+      unsubscribe();
+
+      // The lane answered the new watch during the flush.
+      expect(
+        r.lane.session.deliveredOfKind("rangeUnchanged").length,
+      ).toBeGreaterThan(answeredBefore);
+      expect(cached.length).toBeGreaterThan(0);
+      expect(cached.every((rows) => rows <= CACHE_BOUND)).toBe(true);
+    });
+
+    it("a window move followed by a new hold publishes no state over the bound", () => {
+      const keys = heavyLevelKeys(CACHE_BOUND / 400 + 2);
+      const fillers = keys.slice(0, CACHE_BOUND / 400);
+      const drawn = keys[CACHE_BOUND / 400];
+      const other = keys[CACHE_BOUND / 400 + 1];
+      const r = openRig(
+        Array.from({ length: 500 }, (_, index) =>
+          entryOf(`h${String(index).padStart(3, "0")}`, {}),
+        ),
+      );
+      for (const key of fillers) {
+        const hold = r.session.holdLevel(key);
+        hold.setWindow(FOUR_PAGES);
+        r.settle();
+        hold.release();
+        r.settle();
+      }
+      // Page 0 is read, then two windows leave it out of the wire's four pages
+      // while the first still draws it.
+      const first = r.session.holdLevel(drawn);
+      first.setWindow({ start: 0, end: 100 });
+      r.settle();
+      first.setWindow({ start: 0, end: 400 });
+      r.session.holdLevel(drawn).setWindow({ start: 400, end: 500 });
+      r.settle();
+
+      // The rows no window draws and the wire does not cover: the fillers' and
+      // the drawn level's page 0 once the first window stops drawing it.
+      const cachedRows = (): number => {
+        const rowsOf = (key: EpicIndexLevelKey, startsAt: number | null) =>
+          (levelOfKey(r, key)?.ranges ?? [])
+            .filter((range) => startsAt === null || range.start === startsAt)
+            .reduce((rows, range) => rows + range.rows.length, 0);
+        return (
+          fillers.reduce((total, key) => total + rowsOf(key, null), 0) +
+          rowsOf(drawn, 0)
+        );
+      };
+      const published: number[] = [];
+      const unsubscribe = r.session.store.subscribe(() => {
+        published.push(cachedRows());
+      });
+
+      // Page 0 becomes cache with the wire unchanged, and a new hold publishes
+      // before the scheduled flush.
+      first.setWindow({ start: 100, end: 400 });
+      r.session.holdLevel(other);
+      r.settle();
+      unsubscribe();
+
+      expect(published.length).toBeGreaterThan(0);
+      expect(published.every((rows) => rows <= CACHE_BOUND)).toBe(true);
+    });
+
+    it("uncovering a level trims the cache in the same update", () => {
+      const keys = heavyLevelKeys(CACHE_BOUND / 400 + 1);
+      const [last] = keys.slice(-1);
+      const r = openRig(fourHundredChildren());
+      // 32 levels read and released fill the cache to the bound exactly.
+      for (const key of keys.slice(0, -1)) {
+        const hold = r.session.holdLevel(key);
+        hold.setWindow(FOUR_PAGES);
+        r.settle();
+        hold.release();
+        r.settle();
+      }
+      expect(rowsHeld(r, null)).toBe(CACHE_BOUND);
+      // One more, held and covered: protected, so beyond the bound legitimately.
+      const hold = r.session.holdLevel(last);
+      hold.setWindow(FOUR_PAGES);
+      r.settle();
+      expect(rowsHeld(r, null)).toBe(CACHE_BOUND + 400);
+      // Released but not yet flushed, so the lane's refusal is what uncovers it.
+      hold.release();
+      const watches = r.lane.session.sentOfKind("watch");
+      const seen: number[] = [];
+      const unsubscribe = r.session.store.subscribe(() => {
+        seen.push(rowsHeld(r, null));
+      });
+
+      r.lane.session.deliver({
+        kind: "refused",
+        hasBinaryPayload: false,
+        authorityEpoch: r.lane.authorityEpoch,
+        refusal: {
+          target: "coverage",
+          frame: "watch",
+          generation: watches[watches.length - 1].generation,
+        },
+        reason: { reason: "budget", budget: "levels" },
+      });
+      unsubscribe();
+
+      expect(seen.length).toBeGreaterThan(0);
+      expect(seen.every((rows) => rows <= CACHE_BOUND)).toBe(true);
+      // The ranges read least recently went: the first level read is gone and
+      // the last one, whose rows were just unprotected, is kept.
+      expect(levelOfKey(r, keys[0])).toBeNull();
+      expect(levelOfKey(r, last)?.ranges).toHaveLength(4);
     });
   });
 
