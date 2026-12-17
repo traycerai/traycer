@@ -197,11 +197,9 @@ receive the frozen event without the key through the negotiated-minor projection
 
 `epic.listCloudChats` 1.3 adds optional `chatKind` and `threadOf` to a listed
 row, copied from the cloud row the owning host wrote them to. No record changes:
-the host reads both from the server's row and stores nothing. A host below 1.3
-sends neither key, and a caller reads their absence as "not stated", never as a
-kind. The 1.2 row is unchanged. 1.3 is unreleased; if `main` reaches its own
-1.3 first, this line is renumbered above main's at the merge
-(`LIST_CLOUD_CHATS_KIND_MINOR`).
+the host reads both from the server's row and stores nothing. A caller reads
+their absence as "not stated", never as a kind. The line starts at 1.3: every
+peer that passes the compatibility epoch speaks it.
 
 ## Frozen epic-schema guard
 

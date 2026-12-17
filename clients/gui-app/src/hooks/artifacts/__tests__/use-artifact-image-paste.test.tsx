@@ -291,26 +291,21 @@ const TILE_HOST_ID = "tile-host";
  * What `epic.fetchArtifactAttachment` answers for the session's server, and
  * the version it negotiated for that method.
  */
-function serveAttachment(
-  answer: Record<string, unknown> | Error,
-  version: { major: number; minor: number } | null,
-): void {
+function serveAttachment(answer: Record<string, unknown> | Error): void {
   const hostId = sessionHost.activeHostId ?? TILE_HOST_ID;
   sessionHost.activeHostId = hostId;
-  recordNegotiatedHostManifest(
-    hostId,
-    version === null ? {} : { "epic.fetchArtifactAttachment": version },
-  );
+  recordNegotiatedHostManifest(hostId, {
+    "epic.fetchArtifactAttachment": { major: 1, minor: 1 },
+  });
   if (answer instanceof Error) sessionHost.request.mockRejectedValue(answer);
   else sessionHost.request.mockResolvedValue(answer);
 }
 
 const ATTACHMENT_MISSING = { ok: false, reason: "missing" } as const;
-const NEGOTIATED_1_1 = { major: 1, minor: 1 } as const;
 
 beforeEach(() => {
   // A server at 1.1 that holds no bytes for the hash: a refusal removes.
-  serveAttachment(ATTACHMENT_MISSING, NEGOTIATED_1_1);
+  serveAttachment(ATTACHMENT_MISSING);
   prepareBytes.mockClear();
   commit.mockResolvedValue(
     artifactImageFinishResponseFixtures.commit.committed,
@@ -1262,7 +1257,7 @@ describe("useArtifactImagePaste", () => {
   it("removes only the new copy when both Finish and the attachment read are forbidden", async () => {
     const editor = editorWithEarlierCopy();
     const [earlier] = fragmentImageElements(editorFragment(editor));
-    serveAttachment(imageRefusal(), NEGOTIATED_1_1);
+    serveAttachment(imageRefusal());
     const { answer } = pasteWithHeldCommit(editor);
     await waitFor(() => expect(commit).toHaveBeenCalledTimes(1));
     expect(countImages(editor)).toBe(2);
@@ -1300,21 +1295,15 @@ describe("useArtifactImagePaste", () => {
   });
 
   it.each([
-    [
-      "found",
-      { ok: true, bytesBase64: "AQID", mediaType: "image/png" },
-      NEGOTIATED_1_1,
-    ],
+    ["found", { ok: true, bytesBase64: "AQID", mediaType: "image/png" }],
     [
       "downloading",
       { ok: false, reason: "downloading", receivedBytes: 1, totalBytes: 2 },
-      NEGOTIATED_1_1,
     ],
-    ["missing at 1.0", ATTACHMENT_MISSING, { major: 1, minor: 0 }],
   ] as const)(
     "a refused first commit removes nothing from the collaborative body when the attachment read answers %s, and shows today's message once",
-    async (_name, attachment, version) => {
-      serveAttachment(attachment, version);
+    async (_name, attachment) => {
+      serveAttachment(attachment);
       const editor = editorWithEarlierCopy();
       const { answer } = pasteWithHeldCommit(editor);
       await waitFor(() => expect(commit).toHaveBeenCalledTimes(1));
@@ -1336,7 +1325,7 @@ describe("useArtifactImagePaste", () => {
   ] as const)(
     "with no collaborative body a refused first commit removes every image node at its src only when the attachment is %s",
     async (_name, attachment, remaining) => {
-      serveAttachment(attachment, NEGOTIATED_1_1);
+      serveAttachment(attachment);
       const editor = new Editor({
         extensions: [StarterKit, ArtifactImageNode],
         content: "<p></p>",

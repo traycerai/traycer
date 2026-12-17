@@ -5,10 +5,8 @@ import {
   useAuthStore,
   authorizesCloudCapability,
 } from "@/stores/auth/auth-store";
-import type {
-  CloudChatSummary,
-  ListCloudChatsResponse,
-} from "@traycer/protocol/host/epic/cloud-chat";
+import type { CloudChatSummary } from "@traycer/protocol/host/epic/cloud-chat";
+import type { ListCloudChatsResponseV13 } from "@traycer/protocol/host/epic/cloud-chat-kind";
 import type { HostRpcRegistry } from "@/lib/host";
 import { useHostQueryWithResponseMap } from "@/hooks/host/use-host-query";
 import { useCloudChatViewerId } from "@/hooks/chats/use-cloud-chat-queries";
@@ -30,7 +28,7 @@ const EMPTY_CLOUD_DRAFTS: ReadonlyArray<CloudChatSummary> = [];
  * fence: a background refetch that starts while stale data is showing
  * leaves the old data's fence untouched until its own response lands.
  */
-interface CloudDraftsDirectoryData extends ListCloudChatsResponse {
+interface CloudDraftsDirectoryData extends ListCloudChatsResponseV13 {
   readonly fenceSeq: number;
 }
 

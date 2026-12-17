@@ -182,24 +182,18 @@ import {
   listCloudChatPayloadsRequestSchema,
   listCloudChatPayloadsResponseSchema,
   listCloudChatsRequestSchema,
-  listCloudChatsResponseSchema,
-  listCloudChatsResponseV10Schema,
   readCloudChatPartRequestSchema,
   readCloudChatPartResponseSchema,
   readCloudChatPayloadRequestSchema,
   readCloudChatPayloadResponseSchema,
   resolveCloudChatHeadRequestSchema,
   resolveCloudChatHeadResponseSchema,
-  resolveCloudChatHeadResponseV10Schema,
   setChatSharingDefaultRequestSchema,
   setChatSharingDefaultResponseSchema,
   setCloudChatVisibilityRequestSchema,
   setCloudChatVisibilityResponseSchema,
 } from "@traycer/protocol/host/epic/cloud-chat";
-import {
-  LIST_CLOUD_CHATS_KIND_MINOR,
-  listCloudChatsResponseV13Schema,
-} from "@traycer/protocol/host/epic/cloud-chat-kind";
+import { listCloudChatsResponseV13Schema } from "@traycer/protocol/host/epic/cloud-chat-kind";
 import {
   listChatPublicationTargetsRequestSchema,
   listChatPublicationTargetsResponseSchema,
@@ -288,7 +282,6 @@ import {
 import {
   fetchArtifactAttachmentRequestSchema,
   fetchArtifactAttachmentResponseSchema,
-  fetchArtifactAttachmentResponseSchemaV10,
 } from "@traycer/protocol/host/epic/artifact-attachment";
 import {
   attachEnvironmentRequestSchema,
@@ -1860,109 +1853,20 @@ export const epicSearchArtifactsUpgradeV10ToV11 = defineUpgradePath<
 // length and digest, assembling in head order, presenting - happens in the
 // client, on bytes the host moved without reading. See `cloud-chat.ts`.
 
-export const epicListCloudChatsV10 = defineRpcContract({
-  method: "epic.listCloudChats",
-  schemaVersion: { major: 1, minor: 0 } as const,
-  requestSchema: listCloudChatsRequestSchema,
-  responseSchema: listCloudChatsResponseV10Schema,
-});
-
-export const epicListCloudChatsV11 = defineRpcContract({
-  method: "epic.listCloudChats",
-  schemaVersion: { major: 1, minor: 1 } as const,
-  requestSchema: listCloudChatsRequestSchema,
-  responseSchema: listCloudChatsResponseSchema,
-});
-
-// The viewer can re-evaluate creator-scoped ownership after an account change.
-export const epicListCloudChatsV12 = defineRpcContract({
-  method: "epic.listCloudChats",
-  schemaVersion: { major: 1, minor: 2 } as const,
-  requestSchema: listCloudChatsRequestSchema,
-  responseSchema: listCloudChatsResponseSchema,
-});
-
-export const epicListCloudChatsUpgradeV11ToV12 = defineUpgradePath<
-  typeof epicListCloudChatsV11,
-  typeof epicListCloudChatsV12
->({
-  from: epicListCloudChatsV11.schemaVersion,
-  to: epicListCloudChatsV12.schemaVersion,
-  upgradeRequest: (request) => request,
-  upgradeResponse: (response) => response,
-});
-
 // Each row states what the chat is (`chatKind`, `threadOf`), so the task panel
-// can list a teammate's bots and threads by kind. Unreleased: see the renumber
-// note at `LIST_CLOUD_CHATS_KIND_MINOR`.
+// can list a teammate's bots and threads by kind.
 export const epicListCloudChatsV13 = defineRpcContract({
   method: "epic.listCloudChats",
-  schemaVersion: { major: 1, minor: LIST_CLOUD_CHATS_KIND_MINOR } as const,
+  schemaVersion: { major: 1, minor: 3 } as const,
   requestSchema: listCloudChatsRequestSchema,
   responseSchema: listCloudChatsResponseV13Schema,
 });
 
-/** A 1.2 row is a 1.3 row that states no kind. */
-export const epicListCloudChatsUpgradeV12ToV13 = defineUpgradePath<
-  typeof epicListCloudChatsV12,
-  typeof epicListCloudChatsV13
->({
-  from: epicListCloudChatsV12.schemaVersion,
-  to: epicListCloudChatsV13.schemaVersion,
-  upgradeRequest: (request) => request,
-  upgradeResponse: (response) => response,
-});
-
-export const epicListCloudChatsUpgradeV10ToV11 = defineUpgradePath<
-  typeof epicListCloudChatsV10,
-  typeof epicListCloudChatsV11
->({
-  from: epicListCloudChatsV10.schemaVersion,
-  to: epicListCloudChatsV11.schemaVersion,
-  upgradeRequest: (request) => request,
-  upgradeResponse: (response) => response,
-});
-
-export const epicResolveCloudChatHeadV10 = defineRpcContract({
-  method: "epic.resolveCloudChatHead",
-  schemaVersion: { major: 1, minor: 0 } as const,
-  requestSchema: resolveCloudChatHeadRequestSchema,
-  responseSchema: resolveCloudChatHeadResponseV10Schema,
-});
-
-export const epicResolveCloudChatHeadV11 = defineRpcContract({
-  method: "epic.resolveCloudChatHead",
-  schemaVersion: { major: 1, minor: 1 } as const,
-  requestSchema: resolveCloudChatHeadRequestSchema,
-  responseSchema: resolveCloudChatHeadResponseSchema,
-});
-
-// The viewer can re-evaluate creator-scoped ownership after an account change.
 export const epicResolveCloudChatHeadV12 = defineRpcContract({
   method: "epic.resolveCloudChatHead",
   schemaVersion: { major: 1, minor: 2 } as const,
   requestSchema: resolveCloudChatHeadRequestSchema,
   responseSchema: resolveCloudChatHeadResponseSchema,
-});
-
-export const epicResolveCloudChatHeadUpgradeV11ToV12 = defineUpgradePath<
-  typeof epicResolveCloudChatHeadV11,
-  typeof epicResolveCloudChatHeadV12
->({
-  from: epicResolveCloudChatHeadV11.schemaVersion,
-  to: epicResolveCloudChatHeadV12.schemaVersion,
-  upgradeRequest: (request) => request,
-  upgradeResponse: (response) => response,
-});
-
-export const epicResolveCloudChatHeadUpgradeV10ToV11 = defineUpgradePath<
-  typeof epicResolveCloudChatHeadV10,
-  typeof epicResolveCloudChatHeadV11
->({
-  from: epicResolveCloudChatHeadV10.schemaVersion,
-  to: epicResolveCloudChatHeadV11.schemaVersion,
-  upgradeRequest: (request) => request,
-  upgradeResponse: (response) => response,
 });
 
 // The title a reference to a chat is drawn with, read by task and chat id.
@@ -2001,28 +1905,11 @@ export const epicReadCloudChatPayloadV10 = defineRpcContract({
 // reads plus these two freeze together at the next release. Request keys
 // use `taskId` (cloud-chat convention), not `epicId`.
 
-export const epicSetCloudChatVisibilityV10 = defineRpcContract({
-  method: "epic.setCloudChatVisibility",
-  schemaVersion: { major: 1, minor: 0 } as const,
-  requestSchema: setCloudChatVisibilityRequestSchema,
-  responseSchema: setCloudChatVisibilityResponseSchema,
-});
-
-// Same shape as 1.0; the client handles creator ownership on viewer changes.
 export const epicSetCloudChatVisibilityV11 = defineRpcContract({
   method: "epic.setCloudChatVisibility",
   schemaVersion: { major: 1, minor: 1 } as const,
   requestSchema: setCloudChatVisibilityRequestSchema,
   responseSchema: setCloudChatVisibilityResponseSchema,
-});
-export const epicSetCloudChatVisibilityUpgradeV10ToV11 = defineUpgradePath<
-  typeof epicSetCloudChatVisibilityV10,
-  typeof epicSetCloudChatVisibilityV11
->({
-  from: epicSetCloudChatVisibilityV10.schemaVersion,
-  to: epicSetCloudChatVisibilityV11.schemaVersion,
-  upgradeRequest: (request) => request,
-  upgradeResponse: (response) => response,
 });
 
 export const epicSetChatSharingDefaultV10 = defineRpcContract({
@@ -2459,31 +2346,15 @@ export const epicReadChatAttachmentUpgradeV10ToV11 = defineUpgradePath<
 // Artifact attachment bytes remain canonical in the root document during the
 // @2 rollout, but no longer travel on `epic.subscribe`. The artifact id is the
 // authorization subject; the hash is only a content address.
-export const epicFetchArtifactAttachmentV10 = defineRpcContract({
-  method: "epic.fetchArtifactAttachment",
-  schemaVersion: { major: 1, minor: 0 } as const,
-  requestSchema: fetchArtifactAttachmentRequestSchema,
-  responseSchema: fetchArtifactAttachmentResponseSchemaV10,
-});
-
-// 1.1 adds the `downloading` answer for bytes the host is still fetching. The
-// request is unchanged.
+// Artifact attachment bytes remain canonical in the root document during the
+// @2 rollout, but no longer travel on `epic.subscribe`. The artifact id is the
+// authorization subject; the hash is only a content address. A `downloading`
+// answer is bytes the host is still fetching.
 export const epicFetchArtifactAttachmentV11 = defineRpcContract({
   method: "epic.fetchArtifactAttachment",
   schemaVersion: { major: 1, minor: 1 } as const,
   requestSchema: fetchArtifactAttachmentRequestSchema,
   responseSchema: fetchArtifactAttachmentResponseSchema,
-});
-
-// A 1.0 host never answers `downloading`, so its answer is already a 1.1 one.
-export const epicFetchArtifactAttachmentUpgradeV10ToV11 = defineUpgradePath<
-  typeof epicFetchArtifactAttachmentV10,
-  typeof epicFetchArtifactAttachmentV11
->({
-  from: epicFetchArtifactAttachmentV10.schemaVersion,
-  to: epicFetchArtifactAttachmentV11.schemaVersion,
-  upgradeRequest: (request) => request,
-  upgradeResponse: (response) => response,
 });
 
 // The per-chat run-settings tuple the row above deliberately does not carry.

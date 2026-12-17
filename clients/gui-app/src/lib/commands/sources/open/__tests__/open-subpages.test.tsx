@@ -481,17 +481,6 @@ vi.mock("@/hooks/epics/use-epic-collaborators-query", () => ({
     data: { flatRows: collaboratorsMock.current },
   }),
 }));
-// Whether the cloud list states each row's kind; off, an unlabelled row has
-// no role and stays an unclassified chat.
-vi.mock(
-  "@/lib/bots-in-tasks/unlabelled-cloud-chat",
-  async (importOriginal) => ({
-    ...(await importOriginal<
-      typeof import("@/lib/bots-in-tasks/unlabelled-cloud-chat")
-    >()),
-    useCloudChatRowsStateKinds: () => false,
-  }),
-);
 const activityMock = vi.hoisted<{
   current: {
     working: ReadonlySet<string>;
@@ -575,6 +564,7 @@ function cloudChat(args: {
   readonly title: string | null;
   readonly publishedAt: number | null;
   readonly creatorUserId?: string | null;
+  readonly parentChatId?: string | null;
   readonly chatKind?: ChatKind;
   readonly threadOf?: string;
   readonly createdAt?: number;
@@ -590,7 +580,7 @@ function cloudChat(args: {
     visibility: "task",
     title: args.title,
     isTitleEditedByUser: false,
-    parentChatId: null,
+    parentChatId: args.parentChatId ?? null,
     isArchived: false,
     runSettingsSummary: null,
     metadataUpdatedAt: 1,
@@ -2083,12 +2073,13 @@ describe("Workers opener sub-page", () => {
     expect(lastTileOpen().ref.name.length).toBeGreaterThan(0);
   });
 
-  it("keeps cloud rows with no stated kind in Workers as legacy chats, and a stated worker as a worker", () => {
+  it("keeps unlabelled cloud rows under an artifact in Workers as legacy chats, and a stated worker as a worker", () => {
     cloudChatsMock.current = [
       cloudChat({
         chatId: "unlabelled",
         ownerUserId: "collaborator-1",
         ownerHostId: "default-host",
+        parentChatId: "s1",
         title: null,
         publishedAt: 1,
       }),
@@ -2164,6 +2155,7 @@ describe("Workers opener sub-page", () => {
         chatId: "remote-unstated",
         ownerUserId: "user-test",
         ownerHostId: "default-host",
+        parentChatId: "s1",
         title: null,
         publishedAt: 8,
       }),
@@ -2213,6 +2205,7 @@ describe("Workers opener sub-page", () => {
         ownerUserId: "user-test",
         ownerHostId: "chat-host",
         title: null,
+        chatKind: "agent",
         publishedAt: 10,
       }),
       // Folds into local `c1` by chatId: not a second row.
@@ -2228,6 +2221,7 @@ describe("Workers opener sub-page", () => {
         ownerUserId: "collaborator-2",
         ownerHostId: "default-host",
         title: "Tied b",
+        chatKind: "agent",
         publishedAt: 20,
       }),
       cloudChat({
@@ -2235,6 +2229,7 @@ describe("Workers opener sub-page", () => {
         ownerUserId: "collaborator-1",
         ownerHostId: "default-host",
         title: "Remote chat",
+        chatKind: "agent",
         publishedAt: 20,
       }),
     ];
@@ -2251,7 +2246,7 @@ describe("Workers opener sub-page", () => {
       idsOf(renderItems(useBotsOpenerItems)).filter((id) => id.endsWith(":c1")),
     ).toEqual(["open:chats:c1"]);
     const olderItem = itemOf(items, older);
-    expect(olderItem.label).toBe("Untitled chat");
+    expect(olderItem.label).toBe("Untitled worker");
     expect(olderItem.hostBadge).toBe("Other Mac");
     expect(olderItem.agentTreeRow).toMatchObject({
       nodeId: "cloud:user-test:older-remote",
@@ -2307,6 +2302,7 @@ describe("Workers opener sub-page", () => {
         creatorUserId: "user-test",
         ownerHostId: owner.hostId,
         title: "Creator chat",
+        chatKind: "agent",
         publishedAt: 10,
       }),
     ];
@@ -2337,6 +2333,7 @@ describe("Workers opener sub-page", () => {
         ownerUserId: "collaborator-1",
         ownerHostId: "gone-host",
         title: "Gone chat",
+        chatKind: "agent",
         publishedAt: 5,
       }),
     ];
