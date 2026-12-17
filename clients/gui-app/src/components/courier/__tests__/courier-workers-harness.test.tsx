@@ -78,13 +78,13 @@ function seed(workers: ReadonlyArray<ChatProjection>): void {
 function WorkerProbe(): ReactNode {
   const lists = useCourierWorkerLists();
   return (
-    <output data-testid="workers">
-      {JSON.stringify(
-        Object.fromEntries(
-          lists.working.map(({ id, harnessId }) => [id, harnessId]),
-        ),
-      )}
-    </output>
+    <ul>
+      {lists.working.map(({ id, harnessId }) => (
+        <li key={id} data-worker={id}>
+          {harnessId}
+        </li>
+      ))}
+    </ul>
   );
 }
 
@@ -104,7 +104,14 @@ function readWorkers(): Record<string, string | null> {
       </EpicSessionContext>
     </NotificationIndicatorsContext.Provider>,
   );
-  return JSON.parse(screen.getByTestId("workers").textContent ?? "{}");
+  return Object.fromEntries(
+    screen
+      .getAllByRole("listitem")
+      .map((item) => [
+        item.dataset.worker ?? "",
+        item.textContent === "" ? null : item.textContent,
+      ]),
+  );
 }
 
 afterEach(() => {
