@@ -69,6 +69,11 @@ test("a bot's own box does not list itself by name", async ({
   await field.click();
   await page.keyboard.type("@Release h");
   await expect(
+    page.getByRole("option", {
+      name: /^Release thread one Release helper/,
+    }),
+  ).toBeVisible();
+  await expect(
     page.getByRole("option", { name: /^Release helper/ }),
   ).toHaveCount(0);
 });
