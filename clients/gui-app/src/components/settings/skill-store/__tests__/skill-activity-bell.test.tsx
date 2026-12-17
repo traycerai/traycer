@@ -253,7 +253,7 @@ describe("the bell's Changed without approval line", () => {
     expect(within(group).getAllByTestId("skill-change-line")).toEqual([line]);
     expect(
       screen.getByRole("button", {
-        name: "Notifications, 1 changed without approval",
+        name: "Notifications, 1 changed without approval, status unavailable",
       }),
     ).toBeTruthy();
     expect(document.querySelector("[data-sonner-toast]")).toBeNull();
@@ -352,7 +352,7 @@ describe("the bell's Changed without approval line", () => {
     // Two skills are one line, so the bell says 1, not 2.
     expect(
       screen.getByRole("button", {
-        name: "Notifications, 1 changed without approval",
+        name: "Notifications, 1 changed without approval, status unavailable",
       }),
     ).toBeTruthy();
   });
@@ -446,7 +446,7 @@ describe("the bell's Changed without approval line", () => {
     ).toBeTruthy();
     expect(
       screen.getByRole("button", {
-        name: "Notifications, 4 changed without approval",
+        name: "Notifications, 4 changed without approval, status unavailable",
       }),
     ).toBeTruthy();
     expect(document.querySelector("[data-sonner-toast]")).toBeNull();

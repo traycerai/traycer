@@ -23,7 +23,14 @@ vi.mock("@/stores/notifications/merged-notifications", async () => {
 
 vi.mock("@/lib/analytics", () => ({
   AnalyticsEvent: { NotificationCenterOpened: "NotificationCenterOpened" },
-  Analytics: { getInstance: () => ({ track: () => undefined }) },
+  // `identify` and `reset` are what the auth store calls on signing in and out.
+  Analytics: {
+    getInstance: () => ({
+      track: () => undefined,
+      identify: () => true,
+      reset: () => undefined,
+    }),
+  },
   analyticsCountBucket: () => "none",
 }));
 
