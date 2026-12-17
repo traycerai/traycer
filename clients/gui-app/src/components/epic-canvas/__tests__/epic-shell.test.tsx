@@ -248,6 +248,11 @@ function revokeAccess(controlled: LaneSessionDriver): void {
     throw new Error("expected a permission change");
   }
   act(() => controlled.statusCallbacks().onTransition(frame, true));
+  // The explicit revocation, not only the security reset that clears the role:
+  // the session reports its access lost.
+  expect(
+    __getOpenEpicRegistryForTests().peek(EPIC_ID)?.store.getState().accessLost,
+  ).toBe(true);
 }
 
 function renderShell(queryClient: QueryClient) {

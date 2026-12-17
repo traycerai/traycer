@@ -17,6 +17,11 @@
  */
 import { act, renderHook, waitFor } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import * as Y from "yjs";
+import type { EpicStreamCallbacks } from "@traycer-clients/shared/host-transport/epic-stream-client";
+import type { SnapshotMetaEpic } from "@traycer/protocol/host/epic/snapshot-meta";
+import { createArtifactInDocForTests } from "@/stores/epics/open-epic/__tests__/projection-helpers-test-shims";
+import type { EpicStreamClientFactory } from "@/stores/epics/open-epic/store";
 import {
   answeringWorkspaceContext,
   createLaneSessionDriver,
@@ -208,6 +213,77 @@ function buildCommandRequester(): HostRequester<HostRpcRegistry> {
   return spine.createRequester(entry);
 }
 
+function encodeBase64(bytes: Uint8Array): string {
+  return btoa(String.fromCharCode(...bytes));
+}
+
+function makeLegacyMeta(): SnapshotMetaEpic {
+  return {
+    schemaVersion: "1.0",
+    epicLight: {
+      id: EPIC_ID,
+      title: "Epic test",
+      initialUserPrompt: "",
+      ticketCount: 0,
+      specCount: 0,
+      storyCount: 0,
+      reviewCount: 0,
+      status: "open",
+      createdAt: 0,
+      updatedAt: 0,
+      createdBy: "u",
+      version: "1",
+    },
+    permissionRole: "editor",
+    repos: [],
+    workspaces: [],
+    repoMapping: [],
+    workspaceFolders: [],
+    unresolvedRepos: [],
+    hostStateVectorBase64: encodeBase64(Y.encodeStateVector(new Y.Doc())),
+  };
+}
+
+/** A session on the `@1` arm, over an empty root document. */
+function newLegacySession(): OpenedStoreForTest {
+  const captured: { value: EpicStreamCallbacks | null } = { value: null };
+  const factory: EpicStreamClientFactory = (_id, callbacks) => {
+    captured.value = callbacks;
+    return {
+      applyUpdate: () => undefined,
+      awareness: () => undefined,
+      applyArtifactRoomUpdate: () => undefined,
+      artifactRoomAwareness: () => undefined,
+      retryMigration: () => undefined,
+      close: () => undefined,
+    };
+  };
+  const handle = openStoreForTest({
+    epicId: EPIC_ID,
+    userId: null,
+    factories: { streamClientFactory: factory, laneSelection: null },
+    writeCommand: (commandId, intent) =>
+      dispatchEpicWriteCommand(
+        {
+          epicId: EPIC_ID,
+          requester: () => buildCommandRequester(),
+          owner: AUTHENTICATED_USER_FIXTURE_ID,
+        },
+        commandId,
+        intent,
+      ),
+  });
+  if (captured.value === null) throw new Error("factory not invoked");
+  // Open before the snapshot: opening after it would clear the root
+  // snapshot's freshness for this open cycle, and writes would stall.
+  captured.value.onConnectionStatus("open", null, false, null);
+  captured.value.onSnapshot(
+    makeLegacyMeta(),
+    Y.encodeStateAsUpdate(new Y.Doc()),
+  );
+  return handle;
+}
+
 function newSession(): OpenedStoreForTest {
   const driver = createLaneSessionDriver({
     onLanesOpened: null,
@@ -301,6 +377,54 @@ describe("useSwitcherRename", () => {
 
     // A "landed" retire is NOT a deletion (item 8 of the contract): the
     // entry survives until the records lane echoes the ack, so the row keeps
+    // showing the optimistic value here. If the hook wired success to
+    // `retirePendingMutation(id, "failed")` instead of `"landed"` by
+    // mistake, this would immediately revert to "New spec" and fail.
+    expect(handle.store.getState().artifacts.byId[id].title).toBe(
+      "Trimmed title",
+    );
+    unmount();
+  });
+
+  // Kept on the `@1` arm until it is removed: while that arm ships, "the rename
+  // writes nothing to the document" is a claim about the document.
+  it("on the @1 arm, stamps a trimmed optimistic rename and writes nothing to the root document", async () => {
+    const handle = newLegacySession();
+    mocks.handle.current = handle;
+    const id = createArtifactInDocForTests(handle.doc, "spec", null);
+    const { result, unmount } = renderHook(() =>
+      useSwitcherRename(EPIC_ID, HOST_ID),
+    );
+
+    act(() => {
+      result.current("artifact", id, "  Trimmed title  ");
+    });
+
+    // The hook's own trim, same as `beginRenameMutation`'s.
+    expect(mocks.artifactCalls).toEqual([
+      { artifactId: id, title: "Trimmed title" },
+    ]);
+    // Optimistic value is visible BEFORE the RPC has settled.
+    expect(handle.store.getState().artifacts.byId[id].title).toBe(
+      "Trimmed title",
+    );
+    // No doc write at any point: the row's authoritative Y.Doc entry is
+    // untouched, only the in-memory overlay changed.
+    const rawArtifactsMap = handle.doc.getMap("epic").get("artifacts");
+    if (!(rawArtifactsMap instanceof Y.Map)) throw new Error("expected map");
+    const artifactsMap: Y.Map<unknown> = rawArtifactsMap;
+    const rawEntry = artifactsMap.get(id);
+    if (!(rawEntry instanceof Y.Map)) throw new Error("expected entry");
+    const entry: Y.Map<unknown> = rawEntry;
+    expect(entry.get("title")).toBe("New spec");
+
+    await act(async () => {
+      mocks.pendingSettles[0]?.();
+      await flushMicrotasks();
+    });
+
+    // A "landed" retire is NOT a deletion (item 8 of the contract): the
+    // entry survives until the host echoes the ack, so the row keeps
     // showing the optimistic value here. If the hook wired success to
     // `retirePendingMutation(id, "failed")` instead of `"landed"` by
     // mistake, this would immediately revert to "New spec" and fail.

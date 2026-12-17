@@ -195,7 +195,16 @@ function registerPendingHandoffCreatedAt(createdAt: number): void {
   });
 }
 
-function listChat(chatId: string): void {
+/**
+ * The host lists a chat it created: a registry row at revision 1, with the
+ * kind the create gave it and, for a thread, the bot it belongs to.
+ */
+function listChat(
+  chatId: string,
+  identity:
+    | { readonly chatKind: "bot" }
+    | { readonly chatKind: "thread"; readonly threadOf: string },
+): void {
   const handle = __getOpenEpicRegistryForTests().peek(EPIC_ID);
   if (handle === null) throw new Error("expected the task's session");
   listChatRecords(handle, [
@@ -203,15 +212,31 @@ function listChat(chatId: string): void {
       ...listedChatRecord({
         chatId,
         title: "New chat",
-        parentChatId: null,
+        parentChatId: identity.chatKind === "thread" ? identity.threadOf : null,
         ownerUserId: USER_ID,
         originHostId: HOST_ID,
-        docResident: true,
+        docResident: false,
       }),
       createdAt: 2,
       updatedAt: 2,
+      ...identity,
     },
   ]);
+}
+
+/** The records answer arrives; the status answer, with the role, has not yet. */
+function deliverRecordsLead(lanes: LaneSessionDriver): void {
+  lanes.stateCallbacks().onSnapshot(
+    laneStateSnapshot({
+      authorityEpoch: "epoch-1",
+      basis: "cold",
+      position: 0,
+      title: "New Epic",
+      artifactRecords: [],
+      deletedArtifacts: [],
+      commentThreads: [],
+    }),
+  );
 }
 
 function serveTask(
@@ -221,8 +246,8 @@ function serveTask(
   lanes.serve(laneTask({ title: "New Epic", permissionRole }));
 }
 
-/** The snapshots arrive; the connection is not yet open. */
-function deliverSnapshotsOnly(
+/** The status and records snapshots, after the lanes have opened. */
+function deliverLeadSnapshots(
   lanes: LaneSessionDriver,
   permissionRole: LanePermissionRole,
 ): void {
@@ -465,7 +490,7 @@ describe("initial chat handoff route coordinator", () => {
 
     act(() => {
       serveTask(lanes, "owner");
-      listChat(CHAT_ID);
+      listChat(CHAT_ID, { chatKind: "bot" });
     });
 
     await waitFor(() => {
@@ -561,12 +586,26 @@ describe("initial chat handoff route coordinator", () => {
     );
     const lanes = openedLanes();
 
+    // Live and loaded, the chat listed, the role still pending: the lanes are
+    // open and the records answer has landed, the status answer has not.
     act(() => {
-      serveTask(lanes, null);
-      listChat(CHAT_ID);
+      openConnection(lanes);
+      deliverRecordsLead(lanes);
+      listChat(CHAT_ID, { chatKind: "bot" });
     });
-
-    await Promise.resolve();
+    await waitFor(() => {
+      const state = __getOpenEpicRegistryForTests()
+        .peek(EPIC_ID)
+        ?.store.getState();
+      expect(state?.chats.byId[CHAT_ID]).toBeDefined();
+      expect(state?.snapshotLoaded).toBe(true);
+      expect(state?.connectionStatus).toBe("open");
+    });
+    expect(
+      __getOpenEpicRegistryForTests().peek(EPIC_ID)?.store.getState()
+        .permissionRole,
+    ).toBeNull();
+    await act(async () => {});
     expect(handoffStatus()).toBe("pending");
     queryClient.clear();
   });
@@ -584,7 +623,7 @@ describe("initial chat handoff route coordinator", () => {
 
     act(() => {
       serveTask(lanes, "viewer");
-      listChat(CHAT_ID);
+      listChat(CHAT_ID, { chatKind: "bot" });
     });
 
     await waitFor(() => {
@@ -631,7 +670,7 @@ describe("initial chat handoff route coordinator", () => {
     // tile.
     act(() => {
       serveTask(lanes, "owner");
-      listChat(CHAT_ID);
+      listChat(CHAT_ID, { chatKind: "bot" });
     });
 
     await waitFor(() => {
@@ -739,9 +778,9 @@ describe("initial chat handoff route coordinator", () => {
     // timer callback is a macrotask, React's effect cleanup lands on commit.
     // The scope-keyed `markFailed` would then kill the replacement's fresh,
     // still-pending handoff. To pin that interleaving deterministically the
-    // epic mounts under REAL timers with the connection still closed (the
-    // deadline effect gates on `epicReady`, so nothing is armed yet), then the
-    // open transition arms the already-expired deadline under FAKE timers, and
+    // epic mounts under REAL timers with its lanes open but nothing served
+    // (the deadline effect gates on `epicReady`, so nothing is armed yet), then
+    // serving the task arms the already-expired deadline under FAKE timers, and
     // the replacement lands and the original deadline fires inside one act
     // block - before any effect cleanup can run.
     registerPendingHandoffCreatedAt(Date.now() - 120_000);
@@ -754,12 +793,12 @@ describe("initial chat handoff route coordinator", () => {
     );
     const lanes = openedLanes();
 
-    // Snapshot only - the connection stays closed so `epicReady` holds the
-    // deadline back while the session gate settles on real timers. The
+    // The lanes open with nothing served yet - no role, so `epicReady` holds
+    // the deadline back while the session settles on real timers. The
     // eager-open of the canvas tab has no readiness gate, so it doubles as the
     // "coordinator is mounted and its effects ran" signal.
     act(() => {
-      deliverSnapshotsOnly(lanes, "owner");
+      openConnection(lanes);
     });
     await waitFor(() => {
       expect(canvasChatTabs().filter((tab) => tab.id === CHAT_ID)).toHaveLength(
@@ -768,13 +807,14 @@ describe("initial chat handoff route coordinator", () => {
     });
     expect(handoffStatus()).toBe("pending");
 
-    // Arm the expired deadline under fake timers: the open transition re-runs
-    // the deadline effect, which sees an already-passed deadline and arms a
-    // 0ms timer this test now controls.
+    // Arm the expired deadline under fake timers: serving the task re-runs the
+    // deadline effect, which sees an already-passed deadline and arms a 0ms
+    // timer this test now controls - the only timer the serve arms.
     vi.useFakeTimers();
     act(() => {
-      openConnection(lanes);
+      deliverLeadSnapshots(lanes, "owner");
     });
+    expect(vi.getTimerCount()).toBe(1);
 
     act(() => {
       useInitialChatHandoffStore.getState().register({
@@ -1010,7 +1050,7 @@ describe("initial chat handoff route coordinator", () => {
 
     // The thread arrives in the task: it is not opened again anywhere.
     act(() => {
-      listChat(threadId);
+      listChat(threadId, { chatKind: "thread", threadOf: "bot-1" });
     });
     await waitFor(() => {
       expect(handoffStatus()).toBe("waitingChat");

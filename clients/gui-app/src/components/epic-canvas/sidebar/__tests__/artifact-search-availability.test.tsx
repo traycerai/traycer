@@ -16,12 +16,12 @@
 import { cleanup, render, screen } from "@testing-library/react";
 import { act } from "react";
 import { afterEach, describe, expect, it } from "vitest";
-import { epicStatusSubscribeServerFrameSchemaV13 } from "@traycer/protocol/host/epic/status-subscribe";
 import {
   answeringWorkspaceContext,
   createLaneSessionDriver,
   emptyWorkspaceContext,
   laneArtifactRecord,
+  laneStateSnapshot,
   laneTask,
   NO_LANE_STATE_CHANGES,
   type LanePermissionRole,
@@ -83,6 +83,31 @@ async function openStore(
   await act(async () => {
     await handle.flush();
   });
+  return { handle, lanes };
+}
+
+/**
+ * An editor's task whose lanes are open but not yet answered; the caller
+ * delivers what the host sends.
+ */
+function openUnansweredStore(): OpenedSession {
+  const lanes = createLaneSessionDriver({
+    onLanesOpened: null,
+    unaries: answeringWorkspaceContext(
+      emptyWorkspaceContext({
+        epicId: EPIC_ID,
+        title: "Epic",
+        permissionRole: "editor",
+      }),
+    ),
+  });
+  const handle = openStoreForTest({
+    epicId: EPIC_ID,
+    userId: null,
+    factories: lanes.factories,
+    writeCommand: null,
+  });
+  opened = handle;
   return { handle, lanes };
 }
 
@@ -195,27 +220,51 @@ describe("useArtifactSearchAvailable against a real Epic store", () => {
 
     // A device with no writable role never runs epic file sync, so the search
     // RPC's disk mirror never materializes; the gate hides search rather than
-    // offering a permanently "still syncing" dead end.
-    const revoked = epicStatusSubscribeServerFrameSchemaV13.parse({
-      kind: "permissionChanged",
-      hasBinaryPayload: false,
-      authorityEpoch: "epoch-1",
-      securityEpoch: 2,
-      permissionRole: null,
-    });
-    if (revoked.kind !== "permissionChanged") {
-      throw new Error("expected a permission change");
-    }
+    // offering a permanently "still syncing" dead end. The status lane reopens
+    // with nothing to resume: the role waits for its next answer while the
+    // records lane, and its rows, stay as they were.
     await act(async () => {
-      session.lanes.statusCallbacks().onTransition(revoked, true);
+      session.lanes
+        .statusCallbacks()
+        .onConnectionStatus("open", null, null, null);
       await session.handle.flush();
     });
+    const state = session.handle.store.getState();
+    expect(state.artifacts.allIds).toEqual(["art-1"]);
+    expect(state.permissionRole).toBeNull();
 
     expect(availability()).toBe("no");
   });
 
   it("answers no while the role is not yet known", async () => {
-    renderProbe(await openStore(null, ["art-1"]));
+    // The records answer has landed, with an artifact; the status answer, with
+    // the role, has not.
+    const session = openUnansweredStore();
+    await act(async () => {
+      session.lanes
+        .statusCallbacks()
+        .onConnectionStatus("open", null, null, null);
+      session.lanes
+        .stateCallbacks()
+        .onConnectionStatus("open", null, null, null);
+      session.lanes.stateCallbacks().onSnapshot(
+        laneStateSnapshot({
+          authorityEpoch: "epoch-1",
+          basis: "cold",
+          position: 0,
+          title: "Epic",
+          artifactRecords: [specRecord("art-1", 1)],
+          deletedArtifacts: [],
+          commentThreads: [],
+        }),
+      );
+      await session.handle.flush();
+    });
+    const state = session.handle.store.getState();
+    expect(state.artifacts.allIds).toEqual(["art-1"]);
+    expect(state.permissionRole).toBeNull();
+
+    renderProbe(session);
     expect(availability()).toBe("no");
   });
 });
