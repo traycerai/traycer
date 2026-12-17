@@ -23,6 +23,7 @@ import {
 } from "@/stores/resources/resources-window-suspension";
 import type { SandboxSummary } from "@traycer/protocol/host/sandbox-control";
 import { sandboxRowStateWord } from "@traycer/protocol/host/host-status";
+import { sandboxDisplayState } from "@/hooks/sandboxes/sandbox-press-labels";
 import type { TaskHostRow } from "@traycer/protocol/host/task-host-summary";
 import { Button } from "@/components/ui/button";
 import { AgentSpinningDots } from "@/components/ui/agent-spinning-dots";
@@ -124,7 +125,10 @@ function SandboxUsageDetailContent(
             >
               <span className="min-w-0 truncate">{row.displayName}</span>
               <span className="ml-auto shrink-0 text-muted-foreground">
-                {sandboxRowStateWord(row)}
+                {sandboxRowStateWord({
+                  ...row,
+                  state: sandboxDisplayState(row) ?? row.state,
+                })}
               </span>
             </Button>
           ))}

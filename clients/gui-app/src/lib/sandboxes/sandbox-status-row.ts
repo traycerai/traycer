@@ -1,3 +1,4 @@
+import { sandboxDisplayState } from "@/hooks/sandboxes/sandbox-press-labels";
 import { sandboxCapacityWait } from "@traycer-clients/shared/host-client/sandbox-control";
 import {
   HOST_FROZEN_WORD,
@@ -137,9 +138,13 @@ export function sandboxStatePill(
 ): SandboxStatusPill {
   if (sandboxCapacityWait(summary) !== null)
     return { word: WAITING_FOR_CAPACITY, tone: "info", dot: "pulse" };
+  const state = sandboxDisplayState(summary) ?? summary.state;
   return summary.updating
     ? { word: sandboxRowStateWord(summary), tone: "info", dot: "pulse" }
-    : { word: sandboxRowStateWord(summary), ...STATE_LOOK[summary.state] };
+    : {
+        word: sandboxRowStateWord({ ...summary, state }),
+        ...STATE_LOOK[state],
+      };
 }
 
 /**

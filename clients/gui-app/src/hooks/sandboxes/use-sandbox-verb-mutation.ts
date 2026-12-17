@@ -1,3 +1,7 @@
+import {
+  beginSandboxPress,
+  clearSandboxPressAfter,
+} from "@/hooks/sandboxes/sandbox-press-labels";
 import { refreshSandboxCostQueries } from "@/hooks/sandboxes/refresh-sandbox-cost-queries";
 import { usePressCapturedMutation } from "@/hooks/use-press-captured-mutation";
 import {
@@ -57,6 +61,7 @@ export type SandboxVerbOutcome =
   | { readonly kind: "gone" };
 
 interface SandboxVerbContext {
+  readonly clearPress: (() => void) | null;
   readonly directory: HostDirectoryService | null;
   /** The account signed in when the verb started. */
   readonly userId: string | null;
@@ -96,10 +101,15 @@ export function useSandboxVerb(
     SandboxVerbContext
   >(press, {
     mutationKey: sandboxMutationKeys.verb(sandboxId),
-    onMutate: (): SandboxVerbContext => ({
-      directory: binding === null ? null : binding.directory,
-      userId: signedInUserId(),
-    }),
+    onMutate: (verb): SandboxVerbContext => {
+      const userId = signedInUserId();
+      return {
+        directory: binding === null ? null : binding.directory,
+        userId,
+        clearPress:
+          binding === null ? null : beginSandboxPress(userId, sandboxId, verb),
+      };
+    },
     mutationFn: (verb, write) =>
       onWritePress(
         write,
@@ -134,16 +144,23 @@ export function useSandboxVerb(
           throw new SandboxOperationError(result);
         },
       ),
-    onSettled: (_data, _error, _verb, context) => {
+    onSettled: (_data, error, _verb, context) => {
       // Settled, not success: a `sandbox_busy` refusal puts the row back to
       // `awake` and a conflict means it moved, so the lists are stale either
       // way.
-      if (!settledForStartingAccount(context)) return;
+      const clearPress = context?.clearPress;
+      if (!settledForStartingAccount(context)) {
+        clearPress?.();
+        return;
+      }
+      if (error !== null) context.clearPress?.();
       void context.directory?.refresh();
       requestFleetRefresh(runnerHost);
-      void queryClient.invalidateQueries({
+      const refresh = queryClient.invalidateQueries({
         queryKey: authQueryKeys.registeredHostsAll(),
       });
+      if (error === null && context.clearPress !== null)
+        void clearSandboxPressAfter(refresh, context.clearPress);
       refreshSandboxCostQueries(queryClient, sandboxQueryKeys.costsAll());
     },
   });

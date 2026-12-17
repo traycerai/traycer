@@ -12,6 +12,7 @@ import {
   sandboxReleasedChatLine,
 } from "@/lib/sandboxes/sandbox-row-lines";
 import { taskSandboxEndLine } from "@/lib/sandboxes/task-sandbox-end";
+import { sandboxDisplayState } from "@/hooks/sandboxes/sandbox-press-labels";
 
 /** A sandbox between states, or destroyed before the task records its end. */
 export type SandboxMovingState =
@@ -130,6 +131,23 @@ export function resolveChatSandbox(
   state: ChatSandboxState,
   viewer: ChatSandboxViewer,
 ): ChatSandboxView {
+  const view = chatSandboxView(state, viewer);
+  const display = sandboxDisplayState(state);
+  if (display === undefined || view.line === null || !("sandbox" in state))
+    return view;
+  return {
+    ...view,
+    line: {
+      ...view.line,
+      text: pendingSandboxLine(state.sandbox.displayName, display),
+    },
+  };
+}
+
+function chatSandboxView(
+  state: ChatSandboxState,
+  viewer: ChatSandboxViewer,
+): ChatSandboxView {
   switch (state.kind) {
     case "none":
       return ORDINARY;
@@ -234,5 +252,9 @@ function movingSandboxLine(
 ): string {
   if (sandboxCapacityWait(state.sandbox) !== null)
     return `${state.sandbox.displayName} · ${WAITING_FOR_CAPACITY}`;
-  return `${hostSandboxStateWord(state.state)} ${state.sandbox.displayName} · pending`;
+  return pendingSandboxLine(state.sandbox.displayName, state.state);
+}
+
+function pendingSandboxLine(name: string, state: SandboxMovingState): string {
+  return `${hostSandboxStateWord(state)} ${name} · pending`;
 }

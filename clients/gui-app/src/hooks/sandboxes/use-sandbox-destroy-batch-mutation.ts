@@ -1,8 +1,13 @@
 import { refreshSandboxCostQueries } from "@/hooks/sandboxes/refresh-sandbox-cost-queries";
+import { clearSandboxPressAfter } from "@/hooks/sandboxes/sandbox-press-labels";
 import { usePressCapturedMutation } from "@/hooks/use-press-captured-mutation";
 import { useWritePress, type WritePress } from "@/hooks/use-write-press";
 import { SettingsSaveSignInEndedError } from "@/lib/environment/settings-save-follow";
-import { useQueryClient, type UseMutationResult } from "@tanstack/react-query";
+import {
+  useQueryClient,
+  type MutationFunctionContext,
+  type UseMutationResult,
+} from "@tanstack/react-query";
 import { toastFromAuthError } from "@/lib/auth-error-toast";
 import { useHostBinding, type HostDirectoryService } from "@/lib/host";
 import { requestFleetRefresh } from "@/lib/host/fleet-refresh";
@@ -54,6 +59,8 @@ interface SandboxDestroyBatchContext {
   readonly userId: string | null;
 }
 
+const pressesByBatch = new WeakMap<MutationFunctionContext, Set<() => void>>();
+
 /**
  * `Destroy all idle`: destroys the enumerated rows the confirmation named,
  * one by one, and never more. Each target is re-read at execution: a row
@@ -91,10 +98,14 @@ export function useSandboxDestroyBatch(): UseMutationResult<
     mutationFn: async (
       { targets, startedBy },
       write,
+      execution,
     ): Promise<readonly SandboxBatchResult[]> => {
       if (binding === null) {
         throw new Error("Sign in to destroy these sandboxes.");
       }
+      const batchPresses =
+        pressesByBatch.get(execution) ?? new Set<() => void>();
+      pressesByBatch.set(execution, batchPresses);
       const stopIfAccountChanged = (): void => {
         if (signedInUserId() !== startedBy) {
           throw new Error("The account changed, so the batch stopped.");
@@ -109,7 +120,7 @@ export function useSandboxDestroyBatch(): UseMutationResult<
             hostId: target.hostId,
             displayName: target.name,
           },
-          { binding, queryClient, runnerHost, feedback: "batch" },
+          { binding, queryClient, runnerHost, batchPresses },
         );
         const mutation = queryClient.getMutationCache().build(queryClient, {
           ...row,
@@ -145,13 +156,22 @@ export function useSandboxDestroyBatch(): UseMutationResult<
       }
       return results;
     },
-    onSettled: (_data, _error, _variables, context) => {
-      if (!settledForStartingAccount(context)) return;
+    onSettled: (...[, , , context, execution]) => {
+      const presses = pressesByBatch.get(execution);
+      pressesByBatch.delete(execution);
+      const clear = (): void => {
+        for (const clearPress of presses ?? []) clearPress();
+      };
+      if (!settledForStartingAccount(context)) {
+        clear();
+        return;
+      }
       void context.directory?.refresh();
       requestFleetRefresh(runnerHost);
-      void queryClient.invalidateQueries({
+      const refresh = queryClient.invalidateQueries({
         queryKey: authQueryKeys.registeredHostsAll(),
       });
+      if (presses !== undefined) void clearSandboxPressAfter(refresh, clear);
       refreshSandboxCostQueries(queryClient, sandboxQueryKeys.costsAll());
     },
     onError: (error, _variables, context) => {

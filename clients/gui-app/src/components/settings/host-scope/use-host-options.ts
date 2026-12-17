@@ -34,6 +34,14 @@ import {
   sandboxSummariesUnread,
 } from "@/components/settings/host-scope/host-scope-status";
 import { useSandboxList } from "@/hooks/sandboxes/use-sandbox-list-query";
+import {
+  labelSandboxRows,
+  readSandboxPresses,
+  useSandboxPressLabels,
+  useStableSandboxRead,
+  withSandboxDisplayState,
+  type SandboxPresses,
+} from "@/hooks/sandboxes/sandbox-press-labels";
 import { authQueryKeys, sandboxQueryKeys } from "@/lib/query-keys";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import { useSelectionAuthorityStore } from "@/stores/host/selection-authority-store";
@@ -315,9 +323,11 @@ export function useHostOptions(): HostOptions {
   // through a failed refetch: a picker must never learn "not burst" from a
   // list that did not come back.
   const sandboxListQuery = useSandboxList();
-  const sandboxes = sandboxListQuery.data?.sandboxes ?? null;
+  const sandboxes = useStableSandboxRead(
+    sandboxListQuery.data?.sandboxes ?? null,
+  );
 
-  const hosts = useMemo(
+  const listedHosts = useMemo(
     () =>
       buildHostScopeOptions({
         directory: directory ?? [],
@@ -350,6 +360,7 @@ export function useHostOptions(): HostOptions {
       nowMs,
     ],
   );
+  const hosts = useSandboxPressLabels(listedHosts, labelHostOption);
 
   // `data !== undefined` rather than `!isLoading`, because a background refetch
   // of an already-resolved list must not re-open the "still loading" window and
@@ -394,7 +405,7 @@ export function useHostOptions(): HostOptions {
           : queryClient.getQueryData<HostInstalledRecord | null>(
               runnerQueryKeys.hostInstalledRecord(management),
             );
-      return buildHostScopeOptions({
+      const listed = buildHostScopeOptions({
         directory,
         registry: registry?.hosts ?? [],
         localHostId:
@@ -415,6 +426,11 @@ export function useHostOptions(): HostOptions {
         sandboxes: sandboxes?.sandboxes ?? null,
         nowMs,
       });
+      return labelSandboxRows(
+        listed,
+        readSandboxPresses(userId),
+        labelHostOption,
+      );
     },
     isLoading:
       directoryQuery.isLoading || registryQuery.isLoading || sandboxesPending,
@@ -434,6 +450,19 @@ export function useHostOptions(): HostOptions {
       provisioningLaneKind,
     ),
   };
+}
+
+function labelHostOption(
+  host: HostScopeOption,
+  presses: SandboxPresses,
+): HostScopeOption {
+  const sandbox = host.sandbox;
+  if (sandbox === null || sandbox.summary === null) return host;
+  return withSandboxDisplayState(
+    host,
+    sandbox.state,
+    presses.get(sandbox.summary.id)?.verb,
+  );
 }
 
 function localHostReading(

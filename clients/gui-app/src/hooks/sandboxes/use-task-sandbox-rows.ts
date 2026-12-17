@@ -1,3 +1,9 @@
+import { useMemo } from "react";
+import {
+  labelSandboxSummary,
+  useSandboxPressLabels,
+  useStableSandboxRead,
+} from "@/hooks/sandboxes/sandbox-press-labels";
 import {
   useSandboxList,
   useSandboxReadsEnabled,
@@ -25,27 +31,29 @@ export function useTaskSandboxRows(epicId: string): TaskSandboxRows {
   const hosts = useTaskHostsView(epicId);
   const enabled = useSandboxReadsEnabled();
   const userId = useAuthStore((state) => state.contextMetadata?.userId ?? null);
-  const rows =
+  const rows = useStableSandboxRead(
     !enabled || userId === null || list.isError
       ? []
-      : (list.data?.sandboxes ?? []);
-  const hostIds = new Set(
-    hosts.kind === "hosts"
-      ? hosts.hosts
-          .filter((host) => host.sandboxEnd === null)
-          .map((host) => host.hostId)
-      : [],
+      : (list.data?.sandboxes ?? []),
   );
-  const seen = new Set<string>();
-  const taskRows = rows.filter((row) => {
-    if (!hostIds.has(row.hostId) || seen.has(row.id)) return false;
-    seen.add(row.id);
-    return true;
-  });
+  const taskRows = useMemo(() => {
+    if (hosts.kind !== "hosts") return [];
+    const hostIds = new Set(
+      hosts.hosts
+        .filter((host) => host.sandboxEnd === null)
+        .map((host) => host.hostId),
+    );
+    const seen = new Set<string>();
+    return rows.filter((row) => {
+      if (!hostIds.has(row.hostId) || seen.has(row.id)) return false;
+      seen.add(row.id);
+      return true;
+    });
+  }, [hosts, rows]);
   return {
     hosts,
     rows,
-    taskRows,
+    taskRows: useSandboxPressLabels(taskRows, labelSandboxSummary),
     listResolved:
       !list.isFetching &&
       !list.isError &&

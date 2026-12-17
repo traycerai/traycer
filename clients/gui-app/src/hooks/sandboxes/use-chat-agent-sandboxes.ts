@@ -5,6 +5,10 @@ import type {
   SandboxSummary,
 } from "@traycer/protocol/host/sandbox-control";
 import { useSandboxListSelection } from "@/hooks/sandboxes/use-sandbox-list-query";
+import {
+  labelSandboxSummary,
+  useSandboxPressLabels,
+} from "@/hooks/sandboxes/sandbox-press-labels";
 import { useIsMutatingOf } from "@/hooks/use-mutation-state-of";
 import {
   isDocumentVisible,
@@ -54,7 +58,10 @@ export function useChatAgentSandboxes(
       (isTurnRunning || chatAgentSandboxCounts(rows).moving > 0 || pending);
     return shouldPoll ? 5_000 : false;
   });
-  return data ?? chatAgentSandboxes(undefined, epicId, chatId);
+  return useSandboxPressLabels(
+    data ?? chatAgentSandboxes(undefined, epicId, chatId),
+    labelSandboxSummary,
+  );
 }
 
 /**

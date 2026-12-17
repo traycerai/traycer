@@ -22,6 +22,7 @@ import {
 } from "./host-choice-consequence";
 import type { HostChoice } from "./host-choice-model";
 import { sandboxWordYieldsToHealth } from "./host-option-model";
+import { sandboxDisplayState } from "@/hooks/sandboxes/sandbox-press-labels";
 import {
   formatArchitecture,
   formatHostVersion,
@@ -122,7 +123,7 @@ function sandboxFacts(
   const { summary } = sandbox;
   const status = summary?.updating
     ? HOST_SANDBOX_UPDATING_WORD
-    : hostSandboxStateWord(sandbox.state);
+    : hostSandboxStateWord(sandboxDisplayState(host) ?? sandbox.state);
   const facts: Fact[] = [
     ["Status", sandbox.frozen ? `${status} · ${HOST_FROZEN_WORD}` : status],
     ["Connection", sandboxWordYieldsToHealth(host) ? host.health.label : null],

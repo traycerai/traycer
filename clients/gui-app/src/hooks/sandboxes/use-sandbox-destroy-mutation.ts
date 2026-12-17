@@ -1,3 +1,7 @@
+import {
+  beginSandboxPress,
+  clearSandboxPressAfter,
+} from "@/hooks/sandboxes/sandbox-press-labels";
 import { usePressCapturedMutation } from "@/hooks/use-press-captured-mutation";
 import {
   failedOnPress,
@@ -38,6 +42,7 @@ import {
 } from "@/stores/sandboxes/ended-sandbox-hosts-store";
 
 interface SandboxDestroyContext {
+  readonly clearPress: (() => void) | null;
   readonly directory: HostDirectoryService | null;
   /** The account signed in when the destroy started. */
   readonly userId: string | null;
@@ -47,7 +52,7 @@ interface SandboxDestroyOptions {
   readonly binding: HostRuntimeBinding<HostRpcRegistry> | null;
   readonly queryClient: QueryClient;
   readonly runnerHost: IRunnerHost;
-  readonly feedback: "toast" | "batch";
+  readonly batchPresses: Set<() => void> | null;
 }
 
 /** A batch retry retains its idle-only constraint and confirming account. */
@@ -109,7 +114,7 @@ export function useSandboxDestroy(
       binding,
       queryClient,
       runnerHost,
-      feedback: "toast",
+      batchPresses: null,
     }),
   );
   return useAccountFencedMutation(mutation);
@@ -120,7 +125,7 @@ const DESTROY_METHOD = "sandboxes.destroy";
 /** Shared per-row state; the batch owns its feedback and refreshes together. */
 export function sandboxDestroyMutationOptions(
   sandbox: Pick<SandboxSummary, "id" | "hostId" | "displayName">,
-  { binding, queryClient, runnerHost, feedback }: SandboxDestroyOptions,
+  { binding, queryClient, runnerHost, batchPresses }: SandboxDestroyOptions,
 ): Omit<
   UseMutationOptions<
     boolean,
@@ -139,10 +144,18 @@ export function sandboxDestroyMutationOptions(
   const sandboxId = sandbox.id;
   return {
     mutationKey: sandboxMutationKeys.destroy(sandboxId),
-    onMutate: (request): SandboxDestroyContext => ({
-      directory: binding === null ? null : binding.directory,
-      userId: request === undefined ? signedInUserId() : request.startedBy,
-    }),
+    onMutate: (request): SandboxDestroyContext => {
+      const userId =
+        request === undefined ? signedInUserId() : request.startedBy;
+      return {
+        directory: binding === null ? null : binding.directory,
+        userId,
+        clearPress:
+          binding === null || userId !== signedInUserId()
+            ? null
+            : beginSandboxPress(userId, sandboxId, "destroy"),
+      };
+    },
     mutationFn: (request, write) =>
       failedOnPress(
         write,
@@ -204,15 +217,25 @@ export function sandboxDestroyMutationOptions(
         },
       ),
     onSuccess: (_data, _variables, context) => {
-      if (feedback === "batch" || !settledForStartingAccount(context)) return;
+      const { clearPress } = context;
+      if (batchPresses !== null) {
+        if (clearPress !== null) batchPresses.add(clearPress);
+        return;
+      }
+      if (!settledForStartingAccount(context)) {
+        clearPress?.();
+        return;
+      }
       void context.directory?.refresh();
       requestFleetRefresh(runnerHost);
-      void queryClient.invalidateQueries({
+      const refresh = queryClient.invalidateQueries({
         queryKey: authQueryKeys.registeredHostsAll(),
       });
+      if (clearPress !== null) void clearSandboxPressAfter(refresh, clearPress);
     },
     onError: (error, _variables, context) => {
-      if (feedback === "batch" || !settledForStartingAccount(context)) return;
+      context?.clearPress?.();
+      if (batchPresses !== null || !settledForStartingAccount(context)) return;
       if (error instanceof SandboxDestroySkippedError) {
         void queryClient.invalidateQueries({
           queryKey: authQueryKeys.registeredHostsAll(),

@@ -9,8 +9,14 @@ import {
 import { useHostDirectoryEntry } from "@/hooks/host/use-host-directory-entry";
 import { useSandboxList } from "@/hooks/sandboxes/use-sandbox-list-query";
 import {
+  useSandboxPress,
+  useStableSandboxRead,
+  withSandboxDisplayState,
+} from "@/hooks/sandboxes/sandbox-press-labels";
+import {
   sandboxConfigurationOf,
   useSandboxConfigurations,
+  type SandboxConfigurations,
 } from "@/hooks/sandboxes/use-sandbox-configurations";
 import type { ChatSandboxState } from "@/lib/sandboxes/chat-sandbox-state";
 
@@ -29,10 +35,29 @@ export function useChatSandboxState(
   const list = useSandboxList();
   const configurations = useSandboxConfigurations();
   const entry = useHostDirectoryEntry(hostId);
-  if (hostId === null) return { kind: "none" };
-  if (task.kind === "ended") return { kind: "destroyed", ended: task.ended };
   const sandbox = list.data?.sandboxes.find((row) => row.hostId === hostId);
-  if (sandbox === undefined) return unlistedHostState(task, entry);
+  let listed: ChatSandboxState;
+  if (hostId === null) listed = { kind: "none" };
+  else if (task.kind === "ended")
+    listed = { kind: "destroyed", ended: task.ended };
+  else if (sandbox === undefined) listed = unlistedHostState(task, entry);
+  else
+    listed = listedChatSandboxState(sandbox, configurations, entry, reachable);
+  const state = useStableSandboxRead(listed);
+  const press = useSandboxPress(
+    "sandbox" in state ? state.sandbox.id : undefined,
+  );
+  return "sandbox" in state
+    ? withSandboxDisplayState(state, state.sandbox.state, press)
+    : state;
+}
+
+function listedChatSandboxState(
+  sandbox: SandboxSummary,
+  configurations: SandboxConfigurations,
+  entry: HostDirectoryEntry | null,
+  reachable: boolean,
+): ChatSandboxState {
   if (
     sandbox.state === "suspended" ||
     sandbox.state === "stopped" ||

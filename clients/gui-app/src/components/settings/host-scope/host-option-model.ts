@@ -1,4 +1,5 @@
 import type { HostHealthState } from "@/components/settings/host-scope/host-health";
+import { sandboxDisplayState } from "@/hooks/sandboxes/sandbox-press-labels";
 import {
   HOST_KIND_WORDS,
   hostSandboxStateWord,
@@ -209,11 +210,17 @@ export function hostOptionStatusWord(
   // which explains nothing about a row that cannot be reached: there the
   // health or the refusal word says why, and "awake" is left for the row
   // that is fine.
+  const display = sandboxDisplayState(host);
   const sandboxWord =
-    host.sandbox === null ? null : sandboxStateWord(host.sandbox);
+    host.sandbox === null
+      ? null
+      : sandboxStateWord({
+          ...host.sandbox,
+          state: display ?? host.sandbox.state,
+        });
   if (
     host.sandbox !== null &&
-    (host.sandbox.state !== "awake" || host.sandbox.frozen)
+    ((display ?? host.sandbox.state) !== "awake" || host.sandbox.frozen)
   ) {
     return sandboxWord;
   }
