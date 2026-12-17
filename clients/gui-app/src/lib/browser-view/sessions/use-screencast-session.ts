@@ -45,6 +45,7 @@ import { onWakeReconnect } from "@/lib/host/wake-reconnect";
 import { useRunnerHostOrNull } from "@/providers/use-runner-host";
 import {
   createScreencastController,
+  type KeyboardBandPan,
   type ScreencastController,
   type ScreencastDialog,
   type ScreencastFieldInput,
@@ -146,6 +147,8 @@ export interface ScreencastSession {
   readonly textFieldRect?: TextFieldRect | null;
   /** The focused field's caret line, when the page can place it. */
   readonly textFieldCaret: TextFieldRect | null;
+  /** The focused field, which changes only when focus moves to another one. */
+  readonly textFieldTarget: string | null;
   /** Typing the stream has not carried yet, shown where the field status is. */
   readonly fieldDraft: string | null;
   readonly refs: ScreencastSessionRefs;
@@ -394,7 +397,7 @@ export function useScreencastSession(
   const [fieldEditConflict, setFieldEditConflict] = useState(false);
   const [textField, setTextField] = useState<Pick<
     Extract<BrowserScreencastServerFrame, { kind: "textField" }>,
-    "rect" | "caret" | "mode"
+    "rect" | "caret" | "mode" | "targetToken"
   > | null>(null);
   const [fieldInput, setFieldInput] = useState<ScreencastFieldInput>({
     draft: null,
@@ -485,6 +488,7 @@ export function useScreencastSession(
   const imageRef = useRef<HTMLImageElement | null>(null);
   const videoRef = useRef<HTMLVideoElement | null>(null);
   const imeInputRef = useRef<HTMLTextAreaElement | null>(null);
+  const keyboardPanRef = useRef<KeyboardBandPan | null>(null);
   /**
    * The painted JPEG frame, as a latest-value ref: a new one lands ~25x/s
    * while the plane runs, and keying the visibility listener on the state
@@ -546,6 +550,7 @@ export function useScreencastSession(
       imageRef,
       videoRef,
       imeInputRef,
+      keyboardPanRef,
     }),
     [],
   );
@@ -1532,16 +1537,21 @@ function sameFrameSize(
 function textFieldPresentation(
   field: Pick<
     Extract<BrowserScreencastServerFrame, { kind: "textField" }>,
-    "rect" | "caret"
+    "rect" | "caret" | "targetToken"
   > | null,
   input: ScreencastFieldInput,
 ): Pick<
   ScreencastSession,
-  "textFieldRect" | "textFieldCaret" | "fieldDraft" | "canPasteToField"
+  | "textFieldRect"
+  | "textFieldCaret"
+  | "textFieldTarget"
+  | "fieldDraft"
+  | "canPasteToField"
 > {
   return {
     textFieldRect: field?.rect ?? null,
     textFieldCaret: field?.caret ?? null,
+    textFieldTarget: field?.targetToken ?? null,
     fieldDraft: input.draft,
     canPasteToField: input.canPaste,
   };
@@ -1563,16 +1573,17 @@ function sameRect(
 function sameTextFieldRect(
   left: Pick<
     Extract<BrowserScreencastServerFrame, { kind: "textField" }>,
-    "rect" | "caret" | "mode"
+    "rect" | "caret" | "mode" | "targetToken"
   > | null,
   right: Pick<
     Extract<BrowserScreencastServerFrame, { kind: "textField" }>,
-    "rect" | "caret" | "mode"
+    "rect" | "caret" | "mode" | "targetToken"
   > | null,
 ): boolean {
   if (left === null || right === null) return left === right;
   return (
     left.mode === right.mode &&
+    left.targetToken === right.targetToken &&
     sameRect(left.rect, right.rect) &&
     sameRect(left.caret, right.caret)
   );

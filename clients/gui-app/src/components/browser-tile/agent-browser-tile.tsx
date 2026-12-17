@@ -795,6 +795,8 @@ export function ElectronTabSurface(props: ElectronTabSurfaceProps) {
         viewport={viewport}
         controlsDisabled={false}
         surfaceRef={surfaceRef}
+        keyboardPanRef={null}
+        focusTarget={null}
         registrationId={registrationId}
       >
         <ElectronTabSurfaceBaseLayer
