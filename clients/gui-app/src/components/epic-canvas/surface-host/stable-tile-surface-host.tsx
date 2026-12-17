@@ -65,13 +65,11 @@ import {
 } from "@/components/epic-tabs/pane-visibility-context";
 import { PaneActivationFocusIntentContext } from "@/components/epic-canvas/pane-activation";
 import { RestoredChatComposerOwner } from "@/components/chat/composer/restored-chat-composer";
-import { evictedSurfaceMountKey } from "@/stores/tabs/evicted-surface-hold";
 import {
   SelectedRestoredChatDraftContext,
   type BoundRestoredChatDraft,
 } from "@/lib/composer/restored-chat-draft";
 import {
-  getTileSurfaceMemberIncarnations,
   getTileSurfaceMembership,
   subscribeTileSurfaceMembership,
 } from "@/components/epic-canvas/surface-host/tile-surface-membership";
@@ -170,11 +168,6 @@ export function StableTileSurfaceHost(
     getTileSurfaceMembership,
     getTileSurfaceMembership,
   );
-  const memberIncarnations = useSyncExternalStore(
-    subscribeTileSurfaceMembership,
-    getTileSurfaceMemberIncarnations,
-    getTileSurfaceMemberIncarnations,
-  );
   const restoredTile = useRestoredWindowChat()?.tile;
   // A pending draft can outlive a parked or repointing hosted body. After
   // settlement the record follows normal membership, keeping its order if
@@ -254,7 +247,7 @@ export function StableTileSurfaceHost(
       />
       {Array.from(recordInstanceIds, (instanceId) => (
         <TileSurfaceRecord
-          key={evictedSurfaceMountKey(instanceId, memberIncarnations)}
+          key={instanceId}
           instanceId={instanceId}
           renderBody={props.renderRecordBody}
           restored={

@@ -44,6 +44,22 @@ import {
   getTileSurfaceMembership,
   resetTileSurfaceMembershipForTesting,
 } from "@/components/epic-canvas/surface-host/tile-surface-membership";
+import { retractTileSurfacePresentation } from "@/components/epic-canvas/surface-host/tile-surface-environment-registry";
+import { WindowsBridgeContext } from "@/providers/windows-bridge-context";
+import {
+  SelectedRestoredChatDraftContext,
+  type BoundRestoredChatDraft,
+} from "@/lib/composer/restored-chat-draft";
+import {
+  PendingTask,
+  clearTaskReservations,
+  taskReservationsSnapshot,
+} from "@/stores/home/pending-task";
+import {
+  SENDING_HOST_ID,
+  sendingAttempt,
+  sendingBeginInput,
+} from "@/stores/home/__tests__/sending-draft-fixture";
 import { buildSyntheticTileSurfaceEnvironment } from "@/components/epic-canvas/surface-host/__tests__/synthetic-tile-surface-fixture";
 import {
   actPastEvictionFrameAndTask,
@@ -255,6 +271,11 @@ vi.mock("@/components/home/composer/landing-composer", () => ({
   },
 }));
 
+// The restored draft's editor: a native field makes its remounts observable.
+vi.mock("@/components/chat/composer/chat-composer", () => ({
+  ChatComposer: () => <textarea aria-label="Restored editor" />,
+}));
+
 const PANE_ID = "p1";
 const PARKING_OFF_MS = 5 * 60 * 1000;
 
@@ -269,8 +290,8 @@ const SECOND_OLDEST = VISITED[1];
 
 const chatOf = (ref: TabRef): string => `chat-${ref.id}`;
 
-/** The text an evicted chat's composer holds, kept per hosted chat. */
-const chatComposerTexts = new Map<string, string>();
+/** What the oldest tab's hosted chat holds in its editor when it is evicted. */
+const OLDEST_CHAT_TEXT = "the oldest chat's unsent text";
 
 function HostedChatBody(props: {
   readonly environment: ReadyTileSurfaceEnvironment;
@@ -279,10 +300,7 @@ function HostedChatBody(props: {
   return (
     <textarea
       aria-label={`Chat draft ${instanceId}`}
-      defaultValue={chatComposerTexts.get(instanceId) ?? ""}
-      onChange={(event) => {
-        chatComposerTexts.set(instanceId, event.target.value);
-      }}
+      defaultValue={instanceId === chatOf(OLDEST) ? OLDEST_CHAT_TEXT : ""}
     />
   );
 }
@@ -321,10 +339,25 @@ function EpicChatPublisher(props: { readonly viewTabId: string }): ReactNode {
     topLevelFocused,
     topLevelVisible,
   ]);
+  const instanceId = base.identity.instanceId;
+  const anchor = base.services.geometryAnchorElement;
+  // As `TileSurfaceSlot` does, the surface lowers its claim when it unmounts.
+  useLayoutEffect(() => {
+    return () => {
+      retractTileSurfacePresentation(instanceId, anchor);
+    };
+  }, [anchor, instanceId]);
   return null;
 }
 
+/** Activates `ref` as navigation does: through the tab command coordinator. */
 function activate(ref: TabRef): void {
+  const activation = tabCommandCoordinator.activateTab({ kind: "ref", ref });
+  if (activation === null) throw new Error(`could not activate ${ref.id}`);
+}
+
+/** Writes the strip's selection straight into the store, as `activate` once did. */
+function selectInStore(ref: TabRef): void {
   useTabsStore.setState((state) => ({
     ...state,
     items: state.stripOrder.map((candidate) => ({
@@ -394,7 +427,7 @@ function resetEverything(): void {
   __resetEpicParkingForTests();
   __getOpenEpicRegistryForTests().disposeAll();
   __resetAgentActivityStoreForTests();
-  chatComposerTexts.clear();
+  clearTaskReservations();
 }
 
 /**
@@ -402,7 +435,29 @@ function resetEverything(): void {
  * recently used) and e5 never visited. `parkAfterMs` is how long a hidden epic
  * waits before it parks. Time does not move while this runs.
  */
-function openWindow(parkAfterMs: number): void {
+interface WindowOptions {
+  /** The window restores chat R (the oldest tab's chat) as a pending draft. */
+  readonly restoreOldestChat: boolean;
+}
+
+const PLAIN_WINDOW: WindowOptions = { restoreOldestChat: false };
+
+/** The restore of the oldest tab's chat, pending until its editor settles. */
+const RESTORED_TILE = {
+  epicId: OLDEST.id,
+  chatId: chatOf(OLDEST),
+  viewTabId: OLDEST.id,
+  tileInstanceId: chatOf(OLDEST),
+};
+const RESTORED_BINDING: BoundRestoredChatDraft = {
+  tile: RESTORED_TILE,
+  hostId: TEST_HOST_ID,
+  canRetain: () => true,
+  mayConfirm: () => true,
+  mayEdit: () => true,
+};
+
+function openWindow(parkAfterMs: number, options: WindowOptions): void {
   parkTestState.afterMs = parkAfterMs;
   const refs = [...VISITED, UNVISITED];
   for (const ref of refs) {
@@ -445,11 +500,27 @@ function openWindow(parkAfterMs: number): void {
     })),
     activeItemId: `tab:${OLDEST.kind}:${OLDEST.id}`,
   }));
-  chatComposerTexts.set(chatOf(OLDEST), "the oldest chat's unsent text");
-  render(
+  const host = (
     <PrimaryFocusCoordinatorProvider>
       <TopLevelTabHost />
-    </PrimaryFocusCoordinatorProvider>,
+    </PrimaryFocusCoordinatorProvider>
+  );
+  render(
+    options.restoreOldestChat ? (
+      <WindowsBridgeContext
+        value={{
+          bridge: null,
+          hasHydrated: true,
+          restoredChat: { tile: RESTORED_TILE, localHostId: TEST_HOST_ID },
+        }}
+      >
+        <SelectedRestoredChatDraftContext value={RESTORED_BINDING}>
+          {host}
+        </SelectedRestoredChatDraftContext>
+      </WindowsBridgeContext>
+    ) : (
+      host
+    ),
   );
   for (const ref of VISITED.slice(1)) {
     act(() => activate(ref));
@@ -529,7 +600,7 @@ describe("opening a sixth tab evicts the least recently used one", () => {
   });
 
   it("does not run the evicted tab's teardown inside the press, and runs it after the next frame", async () => {
-    openWindow(PARKING_OFF_MS);
+    openWindow(PARKING_OFF_MS, PLAIN_WINDOW);
     const surface = surfaceOf(OLDEST);
     const record = hostedRecordOf(OLDEST);
     const environment = getTileSurfaceEnvironment(chatOf(OLDEST));
@@ -564,7 +635,7 @@ describe("opening a sixth tab evicts the least recently used one", () => {
     }
 
     it("mounts the evicted tab fresh when it is activated again", async () => {
-      openWindow(PARKING_OFF_MS);
+      openWindow(PARKING_OFF_MS, PLAIN_WINDOW);
       const surface = surfaceOf(OLDEST);
       const body = bodyOf(OLDEST);
       const record = hostedRecordOf(OLDEST);
@@ -593,8 +664,104 @@ describe("opening a sixth tab evicts the least recently used one", () => {
       expect(hostedRecordOf(OLDEST)).not.toBeNull();
     });
 
+    it("mounts the evicted tab fresh when it is activated while the coordinator's ledger is suppressed", async () => {
+      openWindow(PARKING_OFF_MS, PLAIN_WINDOW);
+      const surface = surfaceOf(OLDEST);
+      const body = bodyOf(OLDEST);
+      const record = hostedRecordOf(OLDEST);
+      const environment = getTileSurfaceEnvironment(chatOf(OLDEST));
+      await pressNewTask();
+
+      // The store changes under a transaction in flight, so membership is
+      // frozen at its last settled answer until the transaction ends.
+      whenEventHappens(() => {
+        act(() => {
+          tabCommandCoordinator.createSourceRefAtStripIndex(0, () => {
+            selectInStore(OLDEST);
+            expect(tabCommandCoordinator.getLedger().suppressionDepth).toBe(1);
+            return null;
+          });
+        });
+      });
+
+      const freshSurface = surfaceOf(OLDEST);
+      expect(freshSurface).not.toBeNull();
+      expect(freshSurface).not.toBe(surface);
+      expect(freshSurface?.dataset.visible).toBe("true");
+      expect(bodyOf(OLDEST)).not.toBe(body);
+      expect(hostedRecordOf(OLDEST)).not.toBeNull();
+      expect(hostedRecordOf(OLDEST)).not.toBe(record);
+      expect(getTileSurfaceEnvironment(chatOf(OLDEST))).not.toBe(environment);
+      expect(getTileSurfaceMembership().has(chatOf(OLDEST))).toBe(true);
+
+      actPastEvictionFrameAndTask();
+
+      expect(surfaceOf(OLDEST)).toBe(freshSurface);
+      expect(hostedRecordOf(OLDEST)).not.toBeNull();
+    });
+
+    describe("a window restoring the evicted tab's chat as a pending draft", () => {
+      function restoredEditor(): HTMLElement {
+        return screen.getByRole("textbox", {
+          name: "Restored editor",
+          hidden: true,
+        });
+      }
+
+      it("keeps the restored chat's record and editor through eviction and re-activation", async () => {
+        openWindow(PARKING_OFF_MS, { restoreOldestChat: true });
+        const record = hostedRecordOf(OLDEST);
+        const editor = restoredEditor();
+        expect(record).not.toBeNull();
+        const expectSameRestore = (): void => {
+          expect(hostedRecordOf(OLDEST)).toBe(record);
+          expect(restoredEditor()).toBe(editor);
+          expect(editor.isConnected).toBe(true);
+        };
+
+        await pressNewTask();
+        expectSameRestore();
+
+        whenEventHappens(() => pressActivate(OLDEST));
+        expectSameRestore();
+
+        actPastEvictionFrameAndTask();
+        expectSameRestore();
+      });
+
+      it("keeps the restored chat's record and editor through eviction, a park and being shown again", async () => {
+        // The epic parks ahead of the next frame, or behind the frame and task.
+        openWindow(elapsed ? 40 : 5, { restoreOldestChat: true });
+        const record = hostedRecordOf(OLDEST);
+        const editor = restoredEditor();
+        const expectSameRestore = (): void => {
+          expect(hostedRecordOf(OLDEST)).toBe(record);
+          expect(restoredEditor()).toBe(editor);
+          expect(editor.isConnected).toBe(true);
+        };
+        await pressNewTask();
+        expectSameRestore();
+
+        whenEventHappens(() => {
+          act(() => {
+            vi.advanceTimersByTime(elapsed ? 23 : 5);
+          });
+        });
+        expectSameRestore();
+
+        actPastEvictionFrameAndTask();
+        expectSameRestore();
+
+        pressActivate(OLDEST);
+        expectSameRestore();
+
+        actPastEvictionFrameAndTask();
+        expectSameRestore();
+      });
+    });
+
     it("drops the first evicted tab at once when a second eviction follows", async () => {
-      openWindow(PARKING_OFF_MS);
+      openWindow(PARKING_OFF_MS, PLAIN_WINDOW);
       await pressNewTask();
 
       whenEventHappens(() => pressActivate(UNVISITED));
@@ -613,7 +780,7 @@ describe("opening a sixth tab evicts the least recently used one", () => {
     it("drops the evicted tab's chat at once when its epic parks", async () => {
       // The epic parks 5 ms after it was hidden, ahead of the next frame, or
       // 40 ms after it, behind the frame and the task.
-      openWindow(elapsed ? 40 : 5);
+      openWindow(elapsed ? 40 : 5, PLAIN_WINDOW);
       await pressNewTask();
 
       whenEventHappens(() => {
@@ -632,7 +799,7 @@ describe("opening a sixth tab evicts the least recently used one", () => {
     });
 
     it("unmounts the evicted tab at once when it is closed", async () => {
-      openWindow(PARKING_OFF_MS);
+      openWindow(PARKING_OFF_MS, PLAIN_WINDOW);
       await pressNewTask();
 
       whenEventHappens(() => {
@@ -647,14 +814,14 @@ describe("opening a sixth tab evicts the least recently used one", () => {
       expect(surfaceOf(newDraftRef())?.dataset.visible).toBe("true");
     });
 
-    it("unmounts the evicted tab at once when the page is going away", async () => {
-      openWindow(PARKING_OFF_MS);
+    it("unmounts the evicted tab at once when the page is going away, outside any act", async () => {
+      openWindow(PARKING_OFF_MS, PLAIN_WINDOW);
       await pressNewTask();
 
       whenEventHappens(() => {
-        act(() => {
-          window.dispatchEvent(new Event("pagehide"));
-        });
+        // The browser dispatches this with no batch around it: the unmount
+        // has to be committed when the event returns.
+        window.dispatchEvent(new Event("pagehide"));
       });
 
       expectEvicted(OLDEST);
@@ -665,9 +832,148 @@ describe("opening a sixth tab evicts the least recently used one", () => {
     });
   });
 
+  describe.each(TIMINGS)(
+    "a draft whose Send is pending, the event comes $name",
+    ({ elapsed }) => {
+      const SENT: TabRef = { kind: "draft", id: "draft-sent" };
+      const SENT_CONTENT = textDocument("hello");
+
+      /** Draft `SENT` first, then e1..e4, with e5 unvisited; returns its task. */
+      function openWindowWithSentDraft(): {
+        readonly task: TabRef;
+        readonly pending: PendingTask;
+      } {
+        const epics = [...VISITED.slice(1), UNVISITED];
+        for (const ref of epics) {
+          useEpicCanvasStore
+            .getState()
+            .openEpicTabWithId(ref.id, ref.id, `Epic ${ref.id}`);
+        }
+        useLandingDraftStore.getState().createDraftWithId(SENT.id, null);
+        const pending = new PendingTask(SENT.id, () => undefined);
+        expect(pending.begin(sendingBeginInput(SENT_CONTENT))).toBe(true);
+        const reservation = taskReservationsSnapshot().get(SENT.id);
+        if (reservation === undefined) throw new Error("no reservation");
+        const task: TabRef = { kind: "epic", id: reservation.tabId };
+        const withChats = [...epics, task];
+        useEpicCanvasStore.setState((state) => ({
+          ...state,
+          canvasByTabId: {
+            ...state.canvasByTabId,
+            ...Object.fromEntries(
+              withChats.map((ref) => [
+                ref.id,
+                {
+                  root: pane(PANE_ID, [chatOf(ref)]),
+                  activePaneId: PANE_ID,
+                  tilesByInstanceId: {
+                    [chatOf(ref)]: {
+                      id: chatOf(ref),
+                      instanceId: chatOf(ref),
+                      type: "chat" as const,
+                      name: `Chat ${ref.id}`,
+                      hostId: TEST_HOST_ID,
+                    },
+                  },
+                  sizesByGroupId: {},
+                },
+              ]),
+            ),
+          },
+        }));
+        const strip = [SENT, ...epics];
+        useTabsStore.setState((state) => ({
+          ...state,
+          stripOrder: strip,
+          items: strip.map((ref) => ({
+            kind: "tab" as const,
+            id: `tab:${ref.kind}:${ref.id}`,
+            ref,
+          })),
+          activeItemId: `tab:${SENT.kind}:${SENT.id}`,
+        }));
+        render(
+          <PrimaryFocusCoordinatorProvider>
+            <TopLevelTabHost />
+          </PrimaryFocusCoordinatorProvider>,
+        );
+        for (const ref of VISITED.slice(1)) act(() => activate(ref));
+        return { task, pending };
+      }
+
+      function whenEventHappens(event: () => void): void {
+        if (elapsed) actPastEvictionFrameAndTask();
+        event();
+      }
+
+      it("mounts the task's surface and hosted chat fresh when the draft is activated again, and keeps its node across the answer", () => {
+        const { task, pending } = openWindowWithSentDraft();
+        const surface = surfaceOf(task);
+        const body = bodyOf(task);
+        const record = hostedRecordOf(task);
+        expect(surface).not.toBeNull();
+        expect(record).not.toBeNull();
+        expect(surfaceOf(SENT)).not.toBeNull();
+
+        // The sixth tab evicts the draft, which is the least recently used.
+        pressActivate(UNVISITED);
+        whenEventHappens(() => pressActivate(SENT));
+
+        const freshSurface = surfaceOf(task);
+        expect(freshSurface?.dataset.visible).toBe("true");
+        expect(freshSurface).not.toBe(surface);
+        expect(bodyOf(task)).not.toBe(body);
+        expect(hostedRecordOf(task)).not.toBeNull();
+        expect(hostedRecordOf(task)).not.toBe(record);
+        expect(surface?.isConnected).toBe(false);
+        expect(record?.isConnected).toBe(false);
+
+        actPastEvictionFrameAndTask();
+        expect(surfaceOf(task)).toBe(freshSurface);
+        const freshBody = bodyOf(task);
+        const freshRecord = hostedRecordOf(task);
+
+        // The create is answered: the strip swaps the draft for its task.
+        const attempt = sendingAttempt(SENT.id, SENT_CONTENT);
+        pending.attach(attempt, SENDING_HOST_ID);
+        const landed = pending.landed(attempt);
+        const reservation = taskReservationsSnapshot().get(SENT.id);
+        let consumption: "pre" | "consumed" = "pre";
+        act(() => {
+          const result = tabCommandCoordinator.replaceDraftWithEpicGuarded({
+            command: {
+              draftId: SENT.id,
+              epicId: reservation?.epicId ?? task.id,
+              epicTabId: task.id,
+              epicName: undefined,
+            },
+            reservedTab: landed?.tab ?? null,
+            current: () => true,
+            postConsumeCurrent: () => true,
+            consume: () => {
+              useLandingDraftStore.getState().deleteDraft(SENT.id);
+              consumption = "consumed";
+              return "consumed";
+            },
+            consumptionState: () => consumption,
+            publishTaskMetadata: () => undefined,
+          });
+          expect(result.kind).toBe("replaced");
+          pending.settleLanded();
+        });
+
+        expect(useTabsStore.getState().stripOrder).not.toContainEqual(SENT);
+        expect(surfaceOf(task)).toBe(freshSurface);
+        expect(bodyOf(task)).toBe(freshBody);
+        expect(hostedRecordOf(task)).toBe(freshRecord);
+        expect(surfaceOf(SENT)).toBeNull();
+      });
+    },
+  );
+
   describe("the document is hidden", () => {
     it("unmounts the evicted tab in the press itself when the press happens while hidden", async () => {
-      openWindow(PARKING_OFF_MS);
+      openWindow(PARKING_OFF_MS, PLAIN_WINDOW);
 
       act(() => setDocumentVisibility("hidden"));
       await pressNewTask();
@@ -679,7 +985,7 @@ describe("opening a sixth tab evicts the least recently used one", () => {
     it.each(TIMINGS)(
       "unmounts the evicted tab at once when the document hides $name",
       async ({ elapsed }) => {
-        openWindow(PARKING_OFF_MS);
+        openWindow(PARKING_OFF_MS, PLAIN_WINDOW);
         await pressNewTask();
         if (elapsed) actPastEvictionFrameAndTask();
 
@@ -696,7 +1002,7 @@ describe("opening a sixth tab evicts the least recently used one", () => {
 
   describe("the new task takes the keys", () => {
     it("lands focus in the new task's composer in the press, and keeps it after the deferred task", async () => {
-      openWindow(PARKING_OFF_MS);
+      openWindow(PARKING_OFF_MS, PLAIN_WINDOW);
 
       await pressNewTask();
 
@@ -711,26 +1017,31 @@ describe("opening a sixth tab evicts the least recently used one", () => {
     });
 
     it("writes letters typed right after the press into the new task's draft and not into the evicted chat's", async () => {
-      openWindow(PARKING_OFF_MS);
+      openWindow(PARKING_OFF_MS, PLAIN_WINDOW);
       const evictedField = screen.getByRole("textbox", {
         name: `Chat draft ${chatOf(OLDEST)}`,
         hidden: true,
       });
       expect((evictedField as HTMLTextAreaElement).value).toBe(
-        "the oldest chat's unsent text",
+        OLDEST_CHAT_TEXT,
       );
 
       await pressNewTask();
+      const composer = screen.getByRole("textbox", {
+        name: `Composer ${newDraftId()}`,
+      });
       typeIntoFocusedField("hello");
+
+      expect(document.activeElement).toBe(composer);
+      expect(draftText(newDraftId())).toBe("hello");
+      expect((evictedField as HTMLTextAreaElement).value).toBe(
+        OLDEST_CHAT_TEXT,
+      );
+
       actPastEvictionFrameAndTask();
 
       expect(draftText(newDraftId())).toBe("hello");
-      expect(chatComposerTexts.get(chatOf(OLDEST))).toBe(
-        "the oldest chat's unsent text",
-      );
-      expect(
-        screen.getByRole("textbox", { name: `Composer ${newDraftId()}` }),
-      ).toBe(document.activeElement);
+      expect(document.activeElement).toBe(composer);
     });
   });
 });

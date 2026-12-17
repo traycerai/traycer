@@ -41,9 +41,12 @@ import { draftTabIntent, navigateToTabIntent } from "@/lib/tab-navigation";
 import { resumableLandingDraftId } from "@/stores/home/landing-draft-store";
 import { tabCommandCoordinator } from "@/stores/tabs/tab-command-coordinator";
 import {
-  evictedSurfaceMountKey,
+  acknowledgeEvictedSurfacesLeft,
   getEvictedSurfaceHold,
+  registerEvictedSurfaceRenderer,
+  releaseEvictedSurfaces,
   subscribeEvictedSurfaceHold,
+  type EvictedSurfaceHold,
 } from "@/stores/tabs/evicted-surface-hold";
 import { subscribeTabStructuralLocks } from "@/stores/tabs/tab-structural-lock";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
@@ -177,8 +180,21 @@ export function TopLevelTabHost() {
   const mountedRefKeys = useMountedSurfaceKeys(
     availableRefKeys,
     activeRefKeys,
-    evictionHold.held,
+    evictionHold,
   );
+  useLayoutEffect(() => registerEvictedSurfaceRenderer(), []);
+  // A tab retained again while its unmount was held leaves in this commit and
+  // mounts fresh in the next one.
+  useLayoutEffect(() => {
+    const leftHeld = Array.from(evictionHold.held).filter(
+      (key) => availableRefKeys.includes(key) && !mountedRefKeys.includes(key),
+    );
+    if (leftHeld.length > 0) releaseEvictedSurfaces(leftHeld);
+    const left = Array.from(evictionHold.releasing).filter(
+      (key) => !mountedRefKeys.includes(key),
+    );
+    if (left.length > 0) acknowledgeEvictedSurfacesLeft(left);
+  }, [availableRefKeys, evictionHold, mountedRefKeys]);
   const homeMount = useMemo<MountedTopLevelSurface>(
     () => ({
       tab: homeHeaderTab(),
@@ -260,10 +276,7 @@ export function TopLevelTabHost() {
       ) : null}
       {mounts.map((mount) => (
         <TopLevelSurfaceMount
-          key={evictedSurfaceMountKey(
-            tabRefKey(mount.tab),
-            evictionHold.incarnations,
-          )}
+          key={tabRefKey(mount.tab)}
           mount={mount}
           activateSurface={activateSurface}
           surfaceFocusIntents={surfaceFocusIntents}
@@ -582,7 +595,7 @@ function useHomeTabDisabledFallback(
 function useMountedSurfaceKeys(
   availableRefKeys: ReadonlyArray<string>,
   activeRefKeys: ReadonlyArray<string>,
-  heldRefKeys: ReadonlySet<string>,
+  evictionHold: EvictedSurfaceHold,
 ): ReadonlyArray<string> {
   const activeSignature = activeRefKeys.join("\u001f");
   const [seenActiveSignature, setSeenActiveSignature] =
@@ -603,21 +616,25 @@ function useMountedSurfaceKeys(
   // A tab the cap has just evicted stays mounted, hidden as it already was,
   // while its unmount is held (`stores/tabs/evicted-surface-hold.ts`). Only a
   // surface that is mounted now can be kept: a hold never mounts one. The
-  // previous answer is adjusted during render, as `recency` is above.
+  // previous answer is adjusted during render, as `recency` is above. A tab
+  // retained again while held - releasing, or still held where membership has
+  // not recomputed - is left out until a commit without it, so it then mounts
+  // fresh.
   const [mountedBefore, setMountedBefore] =
     useState<ReadonlyArray<string>>(retained);
+  const { held, releasing } = evictionHold;
   const mounted = useMemo(() => {
     const kept = availableRefKeys.filter(
       (key) =>
-        heldRefKeys.has(key) &&
-        !retained.includes(key) &&
-        mountedBefore.includes(key),
+        held.has(key) && !retained.includes(key) && mountedBefore.includes(key),
     );
-    if (kept.length === 0) return retained;
+    const leaving = (key: string): boolean =>
+      releasing.has(key) || (held.has(key) && retained.includes(key));
+    if (kept.length === 0 && !retained.some(leaving)) return retained;
     return availableRefKeys.filter(
-      (key) => retained.includes(key) || kept.includes(key),
+      (key) => (retained.includes(key) || kept.includes(key)) && !leaving(key),
     );
-  }, [availableRefKeys, heldRefKeys, mountedBefore, retained]);
+  }, [availableRefKeys, held, mountedBefore, releasing, retained]);
   if (
     mounted.length !== mountedBefore.length ||
     mounted.some((key, index) => mountedBefore[index] !== key)

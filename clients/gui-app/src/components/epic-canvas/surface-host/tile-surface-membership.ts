@@ -50,8 +50,9 @@
  *
  * Membership is recomputed and diffed on every notification from
  * `useEpicCanvasStore`, `useTabsStore`, `tabCommandCoordinator`,
- * `remote-deleted-chat-registry.ts` and the Send reservations
- * (`pending-task.ts`) - deriving from observed state at each
+ * `remote-deleted-chat-registry.ts`, the Send reservations
+ * (`pending-task.ts`), epic parking and the eviction hold
+ * (`evicted-surface-hold.ts`) - deriving from observed state at each
  * checkpoint rather than trusting any one store's change to imply the others
  * are consistent (the same observation-over-claim lesson the identity
  * machinery learned the hard way).
@@ -96,10 +97,10 @@ import {
   taskReservationsSnapshot,
 } from "@/stores/home/pending-task";
 import {
-  forgetEvictedSurfaceIncarnations,
   getEvictedSurfaceHold,
   holdEvictedSurfaces,
   releaseEvictedSurfaces,
+  remountEvictedSurfaces,
   resetEvictedSurfaceHoldForTesting,
   subscribeEvictedSurfaceHold,
 } from "@/stores/tabs/evicted-surface-hold";
@@ -218,7 +219,6 @@ let topLevelRecency: ReadonlyArray<string> = [];
 // tab it has just evicted. `null` before the first.
 let previousRetainedRefKeys: ReadonlySet<string> | null = null;
 let currentMembership: ReadonlySet<string> = new Set();
-let currentIncarnations: ReadonlyMap<string, number> = new Map();
 let recomputing = false;
 let recomputeRequested = false;
 const listeners = new Set<SurfaceMembershipListener>();
@@ -227,17 +227,6 @@ function setsEqual(a: ReadonlySet<string>, b: ReadonlySet<string>): boolean {
   if (a.size !== b.size) return false;
   for (const value of a) {
     if (!b.has(value)) return false;
-  }
-  return true;
-}
-
-function incarnationsEqual(
-  a: ReadonlyMap<string, number>,
-  b: ReadonlyMap<string, number>,
-): boolean {
-  if (a.size !== b.size) return false;
-  for (const [key, value] of a) {
-    if (b.get(key) !== value) return false;
   }
   return true;
 }
@@ -280,12 +269,13 @@ function takeRecomputeRequest(): boolean {
 }
 
 /**
- * The eviction hold (`stores/tabs/evicted-surface-hold.ts`): a tab
- * the cap has just evicted stays a member, exactly as it was, until the first
- * frame after the eviction is committed. Anything that would observe it first
- * completes its unmount here, in the same recompute: its tab closing, its epic
- * parking, the tab being retained again (which advances its incarnation, so its
- * records mount fresh), or a later eviction.
+ * The eviction hold (`stores/tabs/evicted-surface-hold.ts`): a tab the cap has
+ * just evicted stays a member, exactly as it was, until the first frame after
+ * the eviction is committed. Anything that would observe it first completes
+ * its unmount here, in the same recompute: its tab closing, its epic parking,
+ * a later eviction, or the tab being retained again - then its records leave
+ * membership until the tab host has committed without them, and come back
+ * fresh.
  */
 function recomputeMembershipNow(): void {
   const canvasState = useEpicCanvasStore.getState();
@@ -300,38 +290,40 @@ function recomputeMembershipNow(): void {
     Array.from(getEvictedSurfaceHold().held).filter(
       (key) => !available.has(key) || isParkedEpicTab(key, canvasState),
     ),
-    false,
   );
   const retainedAgain = Array.from(getEvictedSurfaceHold().held).filter((key) =>
     retained.has(key),
   );
   if (retainedAgain.length > 0) {
-    // An evicted tab that is retained again mounts fresh, after its records
-    // have left membership - the order an already-unmounted tab would see.
-    releaseEvictedSurfaces(retainedAgain, true);
-    const unmounted = new Set(retainedAgain);
+    remountEvictedSurfaces(retainedAgain);
+    // Their records leave membership first, as an already-evicted tab's had.
+    const left = new Set(retainedAgain);
     publishMembership(
       membershipFor(
         canvasState,
-        withHeld(Array.from(retained).filter((key) => !unmounted.has(key))),
+        Array.from(eligibleRefKeys(retained)).filter((key) => !left.has(key)),
       ),
     );
   }
   if (previousRetained !== null) {
-    const evicted = Array.from(previousRetained).filter(
-      (key) =>
-        !retained.has(key) &&
-        available.has(key) &&
-        !isParkedEpicTab(key, canvasState),
+    holdEvictedSurfaces(
+      Array.from(previousRetained).filter(
+        (key) =>
+          !retained.has(key) &&
+          available.has(key) &&
+          !isParkedEpicTab(key, canvasState),
+      ),
     );
-    holdEvictedSurfaces(evicted);
   }
-  forgetEvictedSurfaceIncarnations(available);
-  publishMembership(membershipFor(canvasState, withHeld(retained)));
+  publishMembership(membershipFor(canvasState, eligibleRefKeys(retained)));
 }
 
-function withHeld(retainedRefKeys: Iterable<string>): Set<string> {
-  return new Set([...retainedRefKeys, ...getEvictedSurfaceHold().held]);
+/** The cap's retained tabs, plus the held ones, less those releasing. */
+function eligibleRefKeys(retainedRefKeys: ReadonlySet<string>): Set<string> {
+  const { held, releasing } = getEvictedSurfaceHold();
+  return new Set(
+    [...retainedRefKeys, ...held].filter((key) => !releasing.has(key)),
+  );
 }
 
 function isParkedEpicTab(
@@ -348,11 +340,9 @@ function isParkedEpicTab(
 
 function membershipFor(
   canvasState: EpicCanvasStore,
-  retainedRefKeys: Set<string>,
-): {
-  readonly members: ReadonlySet<string>;
-  readonly incarnations: ReadonlyMap<string, number>;
-} {
+  eligible: Iterable<string>,
+): ReadonlySet<string> {
+  const retainedRefKeys = new Set(eligible);
   // From its Send until its create is answered, a draft's slot shows the task
   // it opens: the draft's retention keeps that task's tab, exactly the one
   // its Send reserved. Once answered, the tab is in the strip itself.
@@ -372,12 +362,9 @@ function membershipFor(
       canvasState.mobileSecondaryTileByTabId,
     ),
   ];
-  const { incarnations: tabIncarnations } = getEvictedSurfaceHold();
   const members = new Set<string>();
-  const incarnations = new Map<string, number>();
   for (const [instanceId, tabId] of instanceIdToTabId) {
-    const refKey = tabRefKey({ kind: "epic", id: tabId });
-    if (!retainedRefKeys.has(refKey)) continue;
+    if (!retainedRefKeys.has(tabRefKey({ kind: "epic", id: tabId }))) continue;
     // Layer 4: renderer parking (plan C, decision C1). A hosted body is
     // mounted by `StableTileSurfaceHost`, which lives ABOVE every
     // `EpicSessionProvider` - so unlike an inline tile it does not unmount
@@ -394,42 +381,19 @@ function membershipFor(
     const epicId = canvasState.tabsById[tabId]?.epicId;
     if (epicId !== undefined && isEpicParked(epicId)) continue;
     members.add(instanceId);
-    const incarnation = tabIncarnations.get(refKey) ?? 0;
-    if (incarnation !== 0) incarnations.set(instanceId, incarnation);
   }
-  return { members, incarnations };
+  return members;
 }
 
-function publishMembership(next: {
-  readonly members: ReadonlySet<string>;
-  readonly incarnations: ReadonlyMap<string, number>;
-}): void {
-  if (
-    setsEqual(next.members, currentMembership) &&
-    incarnationsEqual(next.incarnations, currentIncarnations)
-  )
-    return;
-  currentMembership = next.members;
-  currentIncarnations = next.incarnations;
+function publishMembership(next: ReadonlySet<string>): void {
+  if (setsEqual(next, currentMembership)) return;
+  currentMembership = next;
   listeners.forEach((listener) => listener());
 }
 
 /** The chat `instanceId`s a stable tile surface host should keep mounted. */
 export function getTileSurfaceMembership(): ReadonlySet<string> {
   return currentMembership;
-}
-
-/**
- * Each member's incarnation, for the members whose tab was retained again
- * while its eviction was held (absent means 0). Its record's key carries it,
- * so such a record mounts fresh rather than reusing the held one. Changes
- * notify the same listeners as membership.
- */
-export function getTileSurfaceMemberIncarnations(): ReadonlyMap<
-  string,
-  number
-> {
-  return currentIncarnations;
 }
 
 export function subscribeTileSurfaceMembership(
@@ -444,7 +408,6 @@ export function resetTileSurfaceMembershipForTesting(): void {
   topLevelRecency = [];
   previousRetainedRefKeys = null;
   currentMembership = new Set();
-  currentIncarnations = new Map();
   recomputeMembership();
 }
 
