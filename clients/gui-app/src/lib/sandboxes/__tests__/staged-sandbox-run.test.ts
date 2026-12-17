@@ -1,3 +1,4 @@
+import { observeSandboxSetup } from "@/lib/host/return-watch";
 import { createElement, type ReactElement } from "react";
 import { act, cleanup, render, screen } from "@testing-library/react";
 import { QueryClientProvider, QueryObserver } from "@tanstack/react-query";
@@ -111,10 +112,7 @@ import {
   type Script,
   WINDOW_SURFACE_KEY,
 } from "./staged-sandbox-run-harness";
-import {
-  observeSandboxSetup,
-  useSetupAfter,
-} from "@/hooks/sandboxes/use-sandbox-setup-held";
+import { useSetupAfter } from "@/hooks/sandboxes/use-sandbox-setup-held";
 import {
   offlineSandboxHost,
   sandboxHostEntry,
@@ -1652,6 +1650,22 @@ describe("runStagedSandbox settling", () => {
     },
   );
 
+  it("keeps a legacy guest with no prior failure compatible after reconnect", async () => {
+    useStagedSandboxStore.getState().stage(surfaceKey, PERSONAL_NEW);
+    const { auth, deps } = harness(
+      {
+        lists: [listOf(row({ state: "awake", guestConfigured: null }))],
+        entries: [DIALABLE],
+      },
+      true,
+    );
+    observeSandboxSetup([offline], new Set());
+    observeSandboxSetup([sandboxHostEntry(NEW_HOST_ID, null)], new Set());
+    await run(false, deps);
+    expect(auth.listReads).toBe(1);
+    expect(stageOf().phase).toBe("handoff");
+  });
+
   it("does not accept a replacement host's guest answer", async () => {
     useStagedSandboxStore.getState().stage(surfaceKey, PERSONAL_NEW);
     const { deps } = harness(
@@ -1782,6 +1796,32 @@ describe("runStagedSandbox settling", () => {
       const { deps } = harness({}, true);
       await run(false, { ...deps, readSettings: answer });
     };
+
+    it("offline evidence waits through an unreported guest even with ready settings", async () => {
+      useStagedSandboxStore.getState().stage(surfaceKey, PERSONAL_NEW);
+      const { auth, deps } = harness(
+        {
+          lists: [false, null, true].map((guestConfigured) =>
+            listOf(row({ state: "awake", guestConfigured })),
+          ),
+          entries: [DIALABLE],
+        },
+        true,
+      );
+      observeSandboxSetup([offline], new Set());
+      const readSettings = vi.fn(() => Promise.resolve(statusOf(5, [])));
+      await run(false, {
+        ...deps,
+        readSettings,
+        sleep: async (ms) => {
+          observeSandboxSetup([sandboxHostEntry(NEW_HOST_ID, null)], new Set());
+          await deps.sleep(ms);
+        },
+      });
+      expect(auth.listReads, "unreported guest released send").toBe(3);
+      expect(readSettings).toHaveBeenCalledTimes(1);
+      expect(stageOf().phase).toBe("handoff");
+    });
 
     it("fails with the failed step named, never a raw item key, when an MCP server did not apply", async () => {
       await settleWith(() =>

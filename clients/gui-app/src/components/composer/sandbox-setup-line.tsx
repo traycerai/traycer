@@ -322,11 +322,7 @@ function HeldSetupLine(props: Parameters<typeof SandboxSetupLine>[0]) {
       {props.facts.setupHeld === "recovered" &&
       props.withdrawalAllowed === undefined &&
       !preparingDraft(stage) ? (
-        <LineButton
-          label={RETRY}
-          testId="sandbox-setup-retry"
-          onClick={actions.onRetry}
-        />
+        <FailedRetryButton gone={false} resuming actions={actions} />
       ) : null}
       <SettingsFailureButtons stage={stage} actions={actions} held />
     </div>

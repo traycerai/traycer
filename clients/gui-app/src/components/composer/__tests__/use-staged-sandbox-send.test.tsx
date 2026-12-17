@@ -1,3 +1,4 @@
+import { observeSandboxSetup } from "@/lib/host/return-watch";
 import { HostRuntimeContext } from "@/lib/host/runtime";
 import {
   createRealSignInBinding,
@@ -56,10 +57,7 @@ import {
   type SandboxSummary,
   type SandboxVerbGesture,
 } from "@traycer/protocol/host/sandbox-control";
-import {
-  observeSandboxSetup,
-  useSetupAfter,
-} from "@/hooks/sandboxes/use-sandbox-setup-held";
+import { useSetupAfter } from "@/hooks/sandboxes/use-sandbox-setup-held";
 import { sandboxListQueryOptions } from "@/hooks/sandboxes/use-sandbox-list-query";
 import {
   offlineSandboxHost,
@@ -2269,6 +2267,7 @@ async function recoverSavedSetup(intent: "draft" | "send" | "terminal") {
   useStagedSandboxStore.getState().report(SURFACE, {
     ownerId: "tab-a",
     draftStart: true,
+    createAttempt: { budgetMs: 60_000, startedAt: Date.now() - 120_000 },
     sendTaken: intent === "send",
     openTerminal: intent === "terminal",
   });
@@ -2317,7 +2316,7 @@ async function recoverSavedSetup(intent: "draft" | "send" | "terminal") {
       {
         listSandboxes: () => Promise.resolve({ kind: "ok" as const, response }),
       },
-      "viewer",
+      useAuthStore.getState().contextMetadata?.userId ?? null,
       true,
     ),
   );
@@ -2327,7 +2326,7 @@ async function recoverSavedSetup(intent: "draft" | "send" | "terminal") {
   return { prepare, submit, original };
 }
 
-it("resumes only draft preparation once on the same owner and sandbox without submitting", async () => {
+it("offline evidence resumes only draft preparation once after the create deadline without submitting", async () => {
   const { prepare, submit } = await recoverSavedSetup("draft");
   await waitFor(() =>
     expect(

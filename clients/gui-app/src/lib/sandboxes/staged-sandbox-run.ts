@@ -1,8 +1,4 @@
-import {
-  useSetupAfter,
-  setupReadHeld,
-  needsSetup,
-} from "@/hooks/sandboxes/use-sandbox-setup-held";
+import * as setup from "@/hooks/sandboxes/use-sandbox-setup-held";
 import {
   applyAccountWrite,
   captureAccountWriteLifetime,
@@ -323,6 +319,8 @@ async function drivePreparedRun(
   );
   if (started === null) return;
   let budgetFrom = prepared.startedAt;
+  if (run.resume && preparingDraft(stage) && stage.failure?.kind === "settings")
+    budgetFrom = deps.now();
   if (
     stage.target.kind === "new" &&
     stage.failure?.kind === "failed" &&
@@ -1184,22 +1182,20 @@ async function settleSettings(
   input: SandboxSettlement,
 ): Promise<"waiting" | "finished"> {
   const { surfaceKey, clientRequestId, started, deps } = input;
-  const after = useSetupAfter.getState().get(started.hostId);
-  if (after?.sequence === Infinity) return "waiting";
+  const after = setup.setupFor(started.hostId);
+  const proof = after?.proof;
+  if (proof === null) return "waiting";
   const settings = await deps.readSettings(started.hostId);
   if (!stillCurrent(surfaceKey, clientRequestId)) return "finished";
-  if (
-    settings === null ||
-    useSetupAfter.getState().get(started.hostId) !== after
-  )
-    return "waiting";
+  if (settings === null) return "waiting";
+  if (setup.setupFor(started.hostId) !== after) return "waiting";
   if (settings !== "unsupported" && sandboxSettingsFailed(settings.items)) {
     const failure: StagedSandboxFailure = {
       kind: "settings",
       code: "SBX-0520",
       steps: sandboxSettingsSteps(settings.items),
     };
-    after?.confirmed.add(failure);
+    proof?.add(failure);
     fail(surfaceKey, failure);
     return "finished";
   }
@@ -1269,16 +1265,14 @@ function listIsCurrent(
   started: StartedSandbox,
   row: SandboxSummary | null,
 ): boolean {
-  const sequence = sandboxListReadSequence(response) ?? 0;
-  if (row === null)
-    return (
-      started.missingRowAfter === null || sequence > started.missingRowAfter
-    );
-  if (row.hostId !== started.hostId) return false;
-  return (
-    !needsSetup(row) ||
-    !setupReadHeld(useSetupAfter.getState().get(row.hostId), response, row)
-  );
+  if (row) {
+    if (row.hostId !== started.hostId) return false;
+    const guard = setup.setupFor(row.hostId);
+    return !setup.needsSetup(row) || !guard || guard.proof?.has(row) === true;
+  }
+  if (started.missingRowAfter === null) return true;
+  const sequence = sandboxListReadSequence(response);
+  return sequence !== null && sequence > started.missingRowAfter;
 }
 
 type SettleVerdict =

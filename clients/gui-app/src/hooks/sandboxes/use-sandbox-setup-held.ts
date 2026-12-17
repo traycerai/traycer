@@ -1,92 +1,59 @@
 import type { StagedSandbox } from "@/stores/composer/staged-sandbox-store";
-import type { UseQueryResult } from "@tanstack/react-query";
-import type {
-  SandboxListResponse,
-  SandboxSummary,
-} from "@traycer/protocol/host/sandbox-control";
+import type { SandboxSummary } from "@traycer/protocol/host/sandbox-control";
 import { create } from "zustand";
-import type { HostDirectoryEntry } from "@traycer-clients/shared/host-client/host-directory";
-import {
-  hostUnavailability,
-  isRemoteHostDirectoryEntry,
-} from "@traycer-clients/shared/host-client/remote-fetcher";
-import { hasReadyRemoteSession } from "@traycer-clients/shared/host-transport/remote/index";
 
-export const listReadStarts = new WeakMap<
-  SandboxListResponse,
-  { readonly sentAt: number; readonly sequence: number }
->();
 let sequence = 0;
-export const beginSandboxListRead = () => ++sequence;
+export const nextListRead = () => ++sequence;
 export const sandboxListReadBoundary = () => sequence;
 
-// The window's return watch outlives every consumer of the same list.
-type Boundary = {
-  readonly sequence: number;
-  readonly confirmed: WeakSet<object>;
-};
-export const useSetupAfter = create<ReadonlyMap<string, Boundary>>(
-  () => new Map(),
-);
+// A null proof marks an outage. A negative boundary records a failure before any outage.
+type Guard = { since: number; proof: WeakSet<object> | null; failed?: string };
+export const useSetupAfter = create(() => new Map<string, Guard>());
 
-const OFFLINE: Boundary = { sequence: Infinity, confirmed: new WeakSet() };
-
-/** Only current sandbox hosts survive a directory update. A session overrides stale registry or lease evidence. */
-export function observeSandboxSetup(
-  entries: readonly HostDirectoryEntry[],
-  dead: ReadonlySet<string>,
-): void {
-  const current = useSetupAfter.getState();
-  const next = new Map<string, Boundary>();
-  for (const entry of entries) {
-    if (!isRemoteHostDirectoryEntry(entry) || !entry.sandbox) continue;
-    const { hostId } = entry;
-    const old = current.get(hostId);
-    if (
-      !hasReadyRemoteSession(hostId) &&
-      (dead.has(hostId) ||
-        hostUnavailability(entry) === "offline" ||
-        (old === OFFLINE && entry.transportDialability !== "dialable"))
-    )
-      next.set(hostId, OFFLINE);
-    else if (old === OFFLINE)
-      next.set(hostId, { sequence, confirmed: new WeakSet() });
-    else if (old) next.set(hostId, old);
+/** Only the current list can retire outages. A missing report cannot clear a failure. */
+export function recordSetupRead(rows: readonly SandboxSummary[], seq: number) {
+  const next = new Map(useSetupAfter.getState());
+  for (const [host, guard] of next) {
+    const listed = rows.some((r) => r.hostId === host || r.id === guard.failed);
+    if (!listed && seq > guard.since) next.delete(host);
+  }
+  for (const row of rows) {
+    const { hostId, id, guestConfigured } = row;
+    const old = next.get(hostId);
+    if (!old && guestConfigured !== false) continue;
+    const guard: Guard = old ?? { since: -1, proof: new WeakSet() };
+    if (guestConfigured === false) next.set(hostId, { ...guard, failed: id });
+    if (seq <= guard.since || !guard.proof) continue;
+    if (guestConfigured === null && guard.failed === id) continue;
+    if (guestConfigured === true && guard.failed === id)
+      next.set(hostId, { since: guard.since, proof: guard.proof });
+    guard.proof.add(row);
   }
   useSetupAfter.setState(next, true);
 }
 
-export function needsSetup(row: SandboxSummary | null) {
-  return row?.state === "awake" && !row.frozen;
-}
+export const setupFor = (host: string) => useSetupAfter.getState().get(host);
+export const needsSetup = (row: SandboxSummary) =>
+  row.state === "awake" && !row.frozen;
 
-export function setupReadHeld(
-  after: Boundary | undefined,
-  data: SandboxListResponse | null | undefined,
-  row: SandboxSummary | null | undefined,
-) {
-  if (row && !data?.sandboxes.includes(row)) return true;
-  return (
-    after !== undefined &&
-    (!data || (listReadStarts.get(data)?.sequence ?? 0) <= after.sequence)
-  );
-}
-
-/** Only a successful read started after reconnect can confirm setup. */
 export function useSandboxSetupHeld(
   row: SandboxSummary | null | undefined,
-  list: Pick<UseQueryResult<SandboxListResponse | null>, "data" | "isError">,
+  list: { isError: boolean; data?: object | null } | null,
   stage: StagedSandbox | null,
 ): "held" | "recovered" | null {
-  const after = useSetupAfter((state) =>
+  const guard = useSetupAfter((state) =>
     state.get(stage?.createdHostId ?? row?.hostId ?? ""),
   );
-  if (!after) return null;
-  const held = list.isError || setupReadHeld(after, list.data, row);
-  if (stage === null) return held ? "held" : null;
-  if (stage.failure?.kind !== "settings" || after.confirmed.has(stage.failure))
+  if (!guard) return null;
+  const held = list?.isError || !row || !guard.proof?.has(row);
+  if (!stage) return held ? "held" : null;
+  if (stage.failure?.kind !== "settings" || guard.proof?.has(stage.failure))
     return null;
-  if (held || !row || row.hostId !== stage.createdHostId || !needsSetup(row))
-    return "held";
-  return row.guestConfigured === false ? null : "recovered";
+  if (held || row.hostId !== stage.createdHostId) return "held";
+  return recovery(row, guard);
+}
+
+function recovery(row: SandboxSummary, guard: Guard) {
+  if (!needsSetup(row) || row.guestConfigured === null) return "held";
+  return row.guestConfigured && guard.since >= 0 ? "recovered" : null;
 }

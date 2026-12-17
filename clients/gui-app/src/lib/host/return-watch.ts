@@ -1,7 +1,5 @@
-import {
-  observeSandboxSetup,
-  useSetupAfter,
-} from "@/hooks/sandboxes/use-sandbox-setup-held";
+import * as setup from "@/hooks/sandboxes/use-sandbox-setup-held";
+import type { HostDirectoryEntry } from "@traycer-clients/shared/host-client/host-directory";
 import type { VersionedRpcRegistry } from "@traycer/protocol/framework/index";
 import type { HostStreamRpcRegistry } from "@traycer/protocol/host/registry";
 import type { StreamAuthRevalidator } from "@traycer-clients/shared/auth/bearer-revalidator";
@@ -163,7 +161,7 @@ export function mountReturnWatch<Registry extends VersionedRpcRegistry>(
     const context = disposed ? null : options.requestContextProvider.current();
     if (owner !== context?.identity.userId) {
       owner = context?.identity.userId;
-      useSetupAfter.setState(new Map(), true);
+      setup.useSetupAfter.setState(new Map(), true);
     }
     const wanted =
       context === null
@@ -224,4 +222,30 @@ export function mountReturnWatch<Registry extends VersionedRpcRegistry>(
       update(false);
     },
   };
+}
+
+/** Directory omission cannot clear a known outage. Only a new list can retire it. */
+export function observeSandboxSetup(
+  entries: readonly HostDirectoryEntry[],
+  dead: ReadonlySet<string>,
+) {
+  const next = new Map(setup.useSetupAfter.getState());
+  const since = setup.sandboxListReadBoundary();
+  for (const host of dead)
+    if (next.has(host) && !hasReadyRemoteSession(host))
+      next.set(host, { ...next.get(host), since, proof: null });
+  for (const entry of entries) {
+    if (!isRemoteHostDirectoryEntry(entry) || !entry.sandbox) continue;
+    const { hostId } = entry;
+    const old = next.get(hostId);
+    const ready = hasReadyRemoteSession(hostId);
+    if (!ready && (dead.has(hostId) || hostUnavailability(entry) === "offline"))
+      next.set(hostId, { ...old, since, proof: null });
+    else if (
+      old?.proof === null &&
+      (ready || entry.transportDialability === "dialable")
+    )
+      next.set(hostId, { ...old, since, proof: new WeakSet() });
+  }
+  setup.useSetupAfter.setState(next, true);
 }

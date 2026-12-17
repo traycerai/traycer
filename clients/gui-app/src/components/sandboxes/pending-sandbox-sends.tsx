@@ -1,7 +1,4 @@
-import {
-  needsSetup,
-  useSandboxSetupHeld,
-} from "@/hooks/sandboxes/use-sandbox-setup-held";
+import * as setup from "@/hooks/sandboxes/use-sandbox-setup-held";
 import { logLandingSendStop } from "@/lib/sandboxes/landing-send-log";
 import {
   claimMarkedPendingDispatch,
@@ -38,6 +35,7 @@ import { useSandboxSettingsStatus } from "@/hooks/sandboxes/use-sandbox-settings
 import {
   sandboxSettingsFailureLine,
   sandboxSettingsFailed,
+  sandboxSettingsSteps,
   sandboxSettingsEvidence,
   sandboxSettingsStepsLine,
 } from "@traycer/protocol/host/sandbox-settings";
@@ -1545,8 +1543,8 @@ function usePendingSandboxRowFacts(
         mountedAt,
       });
   }, [sendId, sandboxId, row, identityMatches, sandboxList.data, mountedAt]);
-  const held = useSandboxSetupHeld(row, sandboxList, null);
-  const known = identityMatches && !(held && needsSetup(row));
+  const held = setup.useSandboxSetupHeld(row, sandboxList, null);
+  const known = identityMatches && !(row && held && setup.needsSetup(row));
   return {
     ...pendingSandboxRowProjection(send, row, observation, known),
     refetch,
@@ -1647,6 +1645,20 @@ function useWatchedSandboxRow(
   );
   const settings = useSandboxSettingsStatus(row.row);
   const rowState = row.row?.state ?? null;
+  useEffect(() => {
+    const items = settings.isError ? undefined : settings.data?.items;
+    if (!row.ready || !items || !sandboxSettingsFailed(items)) return;
+    if (
+      stage?.failure?.kind !== "settings" ||
+      readStagedSandbox(surfaceKey) !== stage
+    )
+      return;
+    const proof = setup.setupFor(stage.createdHostId ?? "")?.proof;
+    if (!row.row || !proof?.has(row.row) || proof.has(stage.failure)) return;
+    const failure = { ...stage.failure, steps: sandboxSettingsSteps(items) };
+    proof.add(failure);
+    useStagedSandboxStore.getState().report(surfaceKey, { failure });
+  }, [settings.data, settings.isError, row.ready, row.row, stage, surfaceKey]);
   const environment = sandboxEnvironment(row, {
     ...UNKNOWN_PENDING_SEND_FACTS,
     settingsReady: settings.ready,

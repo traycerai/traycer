@@ -1,4 +1,3 @@
-import { useSandboxSetupHeld } from "@/hooks/sandboxes/use-sandbox-setup-held";
 import { sandboxCapacityWait } from "@traycer-clients/shared/host-client/sandbox-control";
 import { SandboxSetupSettingsSection } from "@/components/sandbox-setup/sandbox-setup-settings";
 import { useOpenSandboxSetupDraft } from "@/hooks/sandbox-setup/use-open-sandbox-setup-draft";
@@ -1039,18 +1038,6 @@ function rowClock(input: SandboxClockInput): string | null {
   return sandboxClockLine(input);
 }
 
-function useRowSetup(
-  row: SandboxSummary,
-  list: UseQueryResult<SandboxListResponse | null>,
-) {
-  const held = useSandboxSetupHeld(row, list, null);
-  const settings = useSandboxSettingsStatus(held ? null : row);
-  return {
-    summary: held ? { ...row, guestConfigured: null } : row,
-    settingsItems: held ? [] : (settings.data?.items ?? []),
-  };
-}
-
 function SandboxListRow(props: {
   readonly summary: SandboxSummary;
   readonly list: UseQueryResult<SandboxListResponse | null>;
@@ -1058,8 +1045,9 @@ function SandboxListRow(props: {
   readonly cost: SandboxCost | null;
   readonly viewerUserId: string | null;
 }): ReactNode {
-  const { configuration, viewerUserId } = props;
-  const { summary, settingsItems } = useRowSetup(props.summary, props.list);
+  const { summary, configuration, viewerUserId } = props;
+  const settings = useSandboxSettingsStatus(summary);
+  const settingsItems = settings.data?.items ?? [];
   const settingsFailed = sandboxSettingsFailed(settingsItems);
   const publicState = sandboxPublicState(summary);
   const state = summary.state;

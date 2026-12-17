@@ -1,3 +1,4 @@
+import * as setup from "./use-sandbox-setup-held";
 import {
   queryOptions,
   useQuery,
@@ -13,7 +14,10 @@ import { useAuthStore } from "@/stores/auth/auth-store";
 import { sandboxFailureMessage } from "@/hooks/sandboxes/sandbox-failure-copy";
 import { recordListedDestroys } from "@/stores/sandboxes/ended-sandbox-hosts-store";
 
-import { beginSandboxListRead, listReadStarts } from "./use-sandbox-setup-held";
+const listReadStarts = new WeakMap<
+  SandboxListResponse,
+  { readonly sentAt: number; readonly sequence: number }
+>();
 export { sandboxListReadBoundary } from "./use-sandbox-setup-held";
 
 /** The exact query answer carries its request's send time, never its arrival time. */
@@ -48,10 +52,13 @@ export function sandboxListQueryOptions(
     meta: signInReadMeta(userId, null),
     queryFn: async () => {
       const sentAt = Date.now();
-      const sequence = beginSandboxListRead();
+      const sequence = setup.nextListRead();
       const result = await auth.listSandboxes();
       if (result.kind === "ok") {
         listReadStarts.set(result.response, { sentAt, sequence });
+        const owner = useAuthStore.getState().contextMetadata?.userId ?? null;
+        if (userId === owner)
+          setup.recordSetupRead(result.response.sandboxes, sequence);
         recordListedDestroys(result.response.sandboxes);
         return result.response;
       }
