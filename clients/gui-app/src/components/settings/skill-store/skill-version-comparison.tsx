@@ -339,10 +339,7 @@ function NoPreview(props: {
  * places. Null when it does neither, or when there is no live version before
  * it to compare with.
  */
-function shiftLine(
-  change: VersionChange,
-  environment: string,
-): string | null {
+function shiftLine(change: VersionChange, environment: string): string | null {
   if (change.removes) return REMOVES_SKILL;
   const sentences = [
     change.renamedTo === null ? null : renamesTo(change.renamedTo),
