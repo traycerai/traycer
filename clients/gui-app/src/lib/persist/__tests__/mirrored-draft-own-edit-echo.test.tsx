@@ -272,6 +272,49 @@ it("a sibling's write of the same text, which main stamps with the sibling's edi
   siblingProjections.release();
 });
 
+it("after a sibling's same-text re-stamp is counted once, this window's keystrokes in another chat wake no restore driver", async () => {
+  const { main, ledger } = await newMain();
+  harness.alignRendererLaunchTime(ledger.clock);
+  const first = await openRenderer(main, ledger, "w-base");
+  typeInto(first, "base");
+  await main.flush();
+  const siblingProjections = holdComposerProjections(main, "w2");
+  const w1 = await openWindow(main, ledger, "w1");
+  const w2 = await openWindow(main, ledger, "w2");
+  siblingProjections.hold();
+  const tile = await w1.mountTile();
+  await w1.act(async () => {
+    typeInto(w1.renderer, "same text");
+    await main.flush();
+  });
+  const held =
+    w1.renderer.composer.useComposerDraftStore.getState().drafts[KEY];
+  const beforeRestamp = tile.renders();
+  await w1.act(async () => {
+    typeInto(w2.renderer, "same text");
+    await main.flush();
+  });
+  expect(tile.renders()).toBeGreaterThan(beforeRestamp);
+  const counted = tile.renders();
+
+  const elsewhere = { epicId: address.epicId, chatId: "other-chat" };
+  for (const text of ["o", "ot", "oth"]) {
+    await w1.act(async () => {
+      w1.renderer.composer.useComposerDraftStore
+        .getState()
+        .setSnapshot(elsewhere, composerDoc(text), caretAfter(text));
+      w1.renderer.composer.recordComposerAuthoredEdit(elsewhere);
+      await main.flush();
+    });
+  }
+
+  expect(tile.renders()).toBe(counted);
+  expect(
+    w1.renderer.composer.useComposerDraftStore.getState().drafts[KEY],
+  ).toBe(held);
+  siblingProjections.release();
+});
+
 function acks(renderer: Renderer): number {
   return renderer.session.sent.filter(
     (frame) => frame.kind === "messageDeliveryRestored",

@@ -477,10 +477,11 @@ interface ReadRow {
 }
 
 /**
- * On the desktop, each saved row the last read decoded, by key, with the
- * draft it was read as. Reading a row depends on nothing but its saved
- * string and its key, so a row still saved as the same string, which this
- * window still holds as that draft, is the draft a new read would give.
+ * On the desktop, each saved row the last read decoded or kept as held, by
+ * key, with the draft it was read as. Reading a row depends on nothing but
+ * its saved string, its key and the draft this window holds, so a row still
+ * saved as the same string, which this window still holds as that draft, is
+ * the draft a new read would give, and tells nothing new.
  */
 let readRows = new Map<string, ReadRow>();
 
@@ -493,11 +494,8 @@ function rememberReadRows(
   if (draftHome.kind !== "desktop" || !hasDraftMap(persistedState)) return;
   const next = new Map<string, ReadRow>();
   for (const [key, raw] of Object.entries(persistedState.drafts)) {
-    const draft = decoded[key];
-    const read = readRows.get(key);
+    const draft = decoded[key] ?? held[key];
     if (draft !== undefined) next.set(key, { raw, draft });
-    else if (read !== undefined && held[key] === read.draft)
-      next.set(key, read);
   }
   readRows = next;
 }
@@ -1225,7 +1223,8 @@ function persistedDraftRow(draft: DraftState): DraftState {
  *
  * `restamped`: a row is kept whose saved copy main stamped with an edit
  * other than the one this window holds, so main's slot moved on although
- * the row reads the same.
+ * the row reads the same. Counted once: the next read of the same string
+ * finds it in `readRows`.
  */
 function rowsServedAsHeld(
   persistedState: unknown,
