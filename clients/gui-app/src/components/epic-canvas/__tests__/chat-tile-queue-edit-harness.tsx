@@ -260,6 +260,7 @@ export const hostState: {
   shells: ReadonlyArray<ManagedCommand>;
   boundFolder: BoundFolder;
   sessionSettings: ChatRunSettings | null;
+  sessionOwnerUserId: string;
   /** Whether the chat runs with no folder by choice: its binding has no entries. */
   folderless: boolean;
   /**
@@ -274,6 +275,7 @@ export const hostState: {
   shells: [],
   boundFolder: LOCAL_FOLDER,
   sessionSettings: QUEUED_SETTINGS,
+  sessionOwnerUserId: "owner-1",
   folderless: false,
   begunQueuedMessageIds: [],
   queuePaused: false,
@@ -342,7 +344,7 @@ export function emitChatSnapshot(
       },
       access: {
         role: access,
-        ownerUserId: "owner-1",
+        ownerUserId: hostState.sessionOwnerUserId,
         canAct: access === "owner",
       },
       queue: {
@@ -530,6 +532,7 @@ export function resetQueueEditTileTest(): void {
   createChatMutationTestState.mutateAsync = null;
   hostState.boundFolder = LOCAL_FOLDER;
   hostState.sessionSettings = QUEUED_SETTINGS;
+  hostState.sessionOwnerUserId = "owner-1";
   hostState.folderless = false;
   hostState.shells = [];
   hostState.begunQueuedMessageIds = [];

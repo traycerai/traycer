@@ -8,7 +8,13 @@ import {
   onTestFinished,
   vi,
 } from "vitest";
-import { act, fireEvent, screen, waitFor } from "@testing-library/react";
+import {
+  act,
+  fireEvent,
+  screen,
+  waitFor,
+  within,
+} from "@testing-library/react";
 import type {
   ChatKind,
   ChatRecordSummaryV17,
@@ -67,6 +73,7 @@ const UNCHECKED_NOTICE =
 const AGENT_NOTICE =
   "Workers take their work from their bot. Message the bot instead.";
 const OWNER = "owner-1";
+const COLLABORATOR = "collaborator-1";
 /** The task's own computer when a case puts the chat on another. */
 const TASK_HOST = "host-task";
 
@@ -117,6 +124,7 @@ vi.mock(
 
 const liveSandbox = vi.hoisted(() => ({
   state: null as ChatSandboxState | null,
+  offline: false,
 }));
 
 vi.mock(
@@ -141,6 +149,20 @@ vi.mock(
   },
 );
 
+vi.mock("@/hooks/agent/use-host-reachability", async (importActual) => {
+  const actual =
+    await importActual<typeof import("@/hooks/agent/use-host-reachability")>();
+  return {
+    ...actual,
+    useHostReachability: (hostId: string) => {
+      const real = actual.useHostReachability(hostId);
+      return liveSandbox.offline && hostId === CHAT_ARTIFACT.hostId
+        ? { status: "unreachable", hostLabel: "Source computer" }
+        : real;
+    },
+  };
+});
+
 const DONE: ChatMigrationResult = {
   runId: 1,
   quiet: false,
@@ -164,6 +186,7 @@ beforeEach(() => {
   cloneOffer.readUnavailableOnPool = false;
   cloneOffer.real = false;
   liveSandbox.state = null;
+  liveSandbox.offline = false;
   liveCloneFixture.current = null;
 });
 afterEach(() => {
@@ -275,11 +298,39 @@ const OLDER_BY_DIRECTORY: Setup = {
 };
 
 it.each([
-  ["snapshot owner", undefined, OWNER, "traycer"],
-  ["explicit owner", "other-owner", "other-owner", null],
+  [
+    "destroyed sandbox, snapshot owner",
+    false,
+    { tag: undefined, expected: OWNER },
+    "traycer",
+  ],
+  [
+    "destroyed sandbox, explicit owner",
+    false,
+    { tag: "other-owner", expected: "other-owner" },
+    null,
+  ],
+  [
+    "offline restored tile, snapshot owner",
+    true,
+    { tag: undefined, expected: COLLABORATOR },
+    "traycer",
+  ],
+  [
+    "offline restored tile, explicit owner",
+    true,
+    { tag: "other-owner", expected: "other-owner" },
+    null,
+  ],
+  [
+    "offline restored tile, owned by viewer",
+    true,
+    { tag: undefined, expected: OWNER },
+    null,
+  ],
 ] as const)(
-  "continues a destroyed sandbox from the %s through the real create retry",
-  async (_scenario, taggedOwner, expectedOwner, harnessId) => {
+  "uses the admitted or explicit owner for a %s",
+  async (_scenario, offline, owner, harnessId) => {
     const target = listedCloneComputer("destination-host", OWNER);
     liveCloneFixture.current = {
       hostId: "destination-host",
@@ -288,19 +339,25 @@ it.each([
     };
     cloneOffer.real = true;
     hostState.sessionSettings = null;
-    liveSandbox.state = {
-      kind: "destroyed",
-      ended: {
-        name: "Source sandbox",
-        end: {
-          state: "destroyed",
-          destroyedAt: 1,
-          actor: "you",
-          cause: "verb",
-          idleMinutes: null,
-        },
-      },
-    };
+    const snapshotOwner =
+      offline && owner.expected !== OWNER ? COLLABORATOR : OWNER;
+    hostState.sessionOwnerUserId = snapshotOwner;
+    if (snapshotOwner !== OWNER) chatHarness.install("viewer", []);
+    liveSandbox.state = offline
+      ? null
+      : {
+          kind: "destroyed",
+          ended: {
+            name: "Source sandbox",
+            end: {
+              state: "destroyed",
+              destroyedAt: 1,
+              actor: "you",
+              cause: "verb",
+              idleMinutes: null,
+            },
+          },
+        };
     const previous = boundAccountPreferences();
     bindAccountPreferences({ accountId: OWNER, legacyEmail: null });
     onTestFinished(() => bindAccountPreferences(previous));
@@ -315,7 +372,7 @@ it.each([
       },
       Date.now(),
     );
-    renderChatTileForOwner(taggedOwner);
+    const { rerender } = renderChatTileForOwner(owner.tag);
     const registry = __getChatSessionRegistryForTests();
     await waitFor(() => {
       const source = registry
@@ -323,7 +380,7 @@ it.each([
         .find((handle) => handle.chatId === CHAT_ARTIFACT.id);
       expect(source?.store.getState()).toMatchObject({
         snapshotLoaded: true,
-        access: { ownerUserId: OWNER },
+        access: { ownerUserId: snapshotOwner },
         chat: { settings: null },
       });
     });
@@ -334,7 +391,7 @@ it.each([
           [
             {
               chatId: CHAT_ARTIFACT.id,
-              ownerUserId: OWNER,
+              ownerUserId: snapshotOwner,
               originHostId: CHAT_ARTIFACT.hostId,
               title: "Source sandbox chat",
               runSettingsSummary: "traycer",
@@ -347,13 +404,32 @@ it.each([
         );
     });
 
-    fireEvent.click(
-      await screen.findByRole("button", { name: "Continue on another host" }),
-    );
+    if (offline) {
+      liveSandbox.offline = true;
+      rerender();
+    }
+    if (offline) {
+      const banner = within(
+        await screen.findByTestId(`chat-dead-tile-${CHAT_ARTIFACT.id}`),
+      );
+      if (snapshotOwner === OWNER) {
+        fireEvent.click(banner.getByRole("button", { name: "Change host" }));
+        expect(
+          await screen.findByRole("dialog", { name: "Change host" }),
+        ).toBeTruthy();
+        expect(target.requests).toEqual([]);
+        return;
+      }
+      fireEvent.click(banner.getByRole("button", { name: "Clone" }));
+    } else {
+      fireEvent.click(
+        await screen.findByRole("button", { name: "Continue on another host" }),
+      );
+    }
     await target.retried;
 
     expect(target.requests[0].forkSource?.sourceOwnerUserId).toBe(
-      expectedOwner,
+      owner.expected,
     );
     expect(target.requests[1].settings?.harnessId ?? null).toBe(harnessId);
   },

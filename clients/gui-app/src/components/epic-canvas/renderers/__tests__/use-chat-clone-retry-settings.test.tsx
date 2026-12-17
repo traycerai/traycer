@@ -817,6 +817,7 @@ describe("a source listing on the clone click", () => {
   ])(
     "uses a published listing only for the source identity: %s",
     async (_case, row, matches) => {
+      useAuthStore.setState({ status: "signed-in" });
       const { requests, settled } = scriptCreateChat(checkpointUnavailable());
       pressListedClone({
         listing: { ...listing, runSettingsSummary: undefined },

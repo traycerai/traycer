@@ -1418,6 +1418,8 @@ function LiveChatTile(props: ChatTileProps) {
     enabled: true,
     subscribed: false,
   });
+  const liveCloneOwner =
+    titleOwner.ownerUserId ?? snapshotOwnerUserId ?? undefined;
   // The clone-offer hook runs `useEpicCreateChatForHostClient`, which
   // subscribes to
   // the host runtime. Mount it only when the banner is actually
@@ -1444,7 +1446,7 @@ function LiveChatTile(props: ChatTileProps) {
           tabId={viewTabId}
           chatId={node.id}
           sourceHostId={tabHostId}
-          sourceOwnerUserId={titleOwner.ownerUserId ?? undefined}
+          sourceOwnerUserId={liveCloneOwner}
           hostLabel={hostLabel}
           reason="host-offline"
           // This mount's body is a load state or a cached live session -
@@ -1479,9 +1481,7 @@ function LiveChatTile(props: ChatTileProps) {
         tabId={viewTabId}
         chatId={node.id}
         sourceHostId={tabHostId}
-        sourceOwnerUserId={
-          titleOwner.ownerUserId ?? snapshotOwnerUserId ?? undefined
-        }
+        sourceOwnerUserId={liveCloneOwner}
         ended={sandboxState.ended}
       />
     ) : null,
@@ -1864,6 +1864,8 @@ function useDeadTileCloneOffer(props: DeadTileOfferSource) {
     // Raw stored title, `""` when this dead tile has no record left to read
     // one from - the host's fork-seed gap-fill names the clone in that case.
     sourceTitle,
+    sourceTitleFromPublished:
+      chatRecord === null && published !== null && published.title !== null,
     sourceChatKind: chatKind,
     sourceOwnerUserId,
   });

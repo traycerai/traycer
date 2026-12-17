@@ -25,6 +25,7 @@ import {
   HostMethodVersionUnsatisfiedError,
   HostRequestAbortedError,
   HostRpcError,
+  mayHaveReachedHost,
   toHostRpcError,
 } from "@traycer-clients/shared/host-transport/host-messenger";
 import { useHostMutation } from "@/hooks/host/use-host-query";
@@ -118,9 +119,26 @@ import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
 export type CreateChatMutationInput = CreateChatRequestV16 & {
   /** The viewer who started a clone, carried on both attempts. Client-only. */
   readonly expectedViewerUserId?: string | null;
+  readonly clonePublicationGuard?: ClonePublicationGuard;
   /** Local identity for a reopened modal. Stripped before dispatch. */
   readonly modalDraft?: ModalDraftIdentity;
 };
+
+interface ClonePublicationGuard {
+  readonly isCurrent: () => boolean;
+  readonly withdrewBeforeDispatch: () => boolean;
+}
+
+export function isUnsentClonePublicationWithdrawal(
+  error: HostRpcError,
+  guard: ClonePublicationGuard | undefined,
+): boolean {
+  return (
+    error instanceof HostRequestAbortedError &&
+    !mayHaveReachedHost(error) &&
+    guard?.withdrewBeforeDispatch() === true
+  );
+}
 
 export interface ModalDraftIdentity {
   readonly draftId: string | null;
@@ -321,14 +339,17 @@ export function useEpicCreateChatForHostClient(
   CreateChatMutationContext
 > {
   return useCreateChatForClient(client, (request: CreateChatMutationInput) => {
-    const { expectedViewerUserId } = request;
+    const { expectedViewerUserId, clonePublicationGuard } = request;
     return {
       request,
       issueCurrent:
-        expectedViewerUserId === undefined
+        expectedViewerUserId === undefined &&
+        clonePublicationGuard === undefined
           ? null
           : (executing: HostClient<HostRpcRegistry> | null) =>
-              sendsAsQueueOwner(executing, expectedViewerUserId),
+              (expectedViewerUserId === undefined ||
+                sendsAsQueueOwner(executing, expectedViewerUserId)) &&
+              (clonePublicationGuard?.isCurrent() ?? true),
       expectedOwnerUserId: expectedViewerUserId,
     };
   });
@@ -409,6 +430,7 @@ function useCreateChatForClient<TVariables>(
       const {
         modalDraft: _draft,
         expectedViewerUserId: _viewer,
+        clonePublicationGuard: _publication,
         ...request
       } = params;
       return request;
@@ -553,6 +575,13 @@ function useCreateChatForClient<TVariables>(
         // rejection that can have armed a timer is a lifecycle throw inside the
         // `onSuccess` above, AFTER the arm, and this clear cancels it.
         clearEpicCreateSeedPending(variables.epicId, variables.chatId);
+        if (
+          isUnsentClonePublicationWithdrawal(
+            error,
+            variables.clonePublicationGuard,
+          )
+        )
+          return;
         if (
           expectedOwnerUserId !== undefined &&
           error instanceof HostMethodVersionUnsatisfiedError

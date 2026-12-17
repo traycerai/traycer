@@ -1,3 +1,5 @@
+import type { IHostMessenger } from "@traycer-clients/shared/host-transport/host-messenger";
+import { isRecord } from "@/lib/editor/prosemirror-json";
 import { HostClient } from "@traycer-clients/shared/host-client/host-client";
 import type { HostDirectoryEntry } from "@traycer-clients/shared/host-client/host-directory";
 import { MINIMUM_HOST_VERSION } from "@traycer-clients/shared/host-client/minimum-host-version";
@@ -115,7 +117,9 @@ export function listedCloneComputer(hostId: string, viewer: string) {
   };
   const requests: CreateChatRequestV16[] = [];
   const retried = Promise.withResolvers<void>();
-  const messenger = new MockHostMessenger<HostRpcRegistry>({
+  let retryTransport: IHostMessenger<HostRpcRegistry> | null = null;
+  let holdCatalog: (() => Promise<void>) | null = null;
+  const mock = new MockHostMessenger<HostRpcRegistry>({
     registry: hostRpcRegistry,
     requestId: () => "listed-clone",
     handlers: {
@@ -132,30 +136,50 @@ export function listedCloneComputer(hostId: string, viewer: string) {
         retried.resolve();
         return { chatId: "listed-clone" };
       },
-      "agent.gui.listHarnesses": () => ({
-        harnesses: [
-          guiHarnessOptionSchema.parse({
-            id: "traycer",
-            label: "Traycer",
-            available: true,
-            error: null,
-            modes: ["gui"],
-            requiresApiKey: false,
-            supportedPermissionModes: ["supervised"],
-          }),
-          guiHarnessOptionSchema.parse({
-            id: "codex",
-            label: "Codex",
-            available: true,
-            error: null,
-            modes: ["gui"],
-            requiresApiKey: false,
-            supportedPermissionModes: ["supervised"],
-          }),
-        ],
-      }),
+      "agent.gui.listHarnesses": async () => {
+        await holdCatalog?.();
+        return {
+          harnesses: [
+            guiHarnessOptionSchema.parse({
+              id: "traycer",
+              label: "Traycer",
+              available: true,
+              error: null,
+              modes: ["gui"],
+              requiresApiKey: false,
+              supportedPermissionModes: ["supervised"],
+            }),
+            guiHarnessOptionSchema.parse({
+              id: "codex",
+              label: "Codex",
+              available: true,
+              error: null,
+              modes: ["gui"],
+              requiresApiKey: false,
+              supportedPermissionModes: ["supervised"],
+            }),
+          ],
+        };
+      },
     },
   });
+  const transportFor = (method: string, params: unknown) =>
+    method === "epic.createChat" &&
+    isRecord(params) &&
+    (params.forkSource === null || params.forkSource === undefined)
+      ? (retryTransport ?? mock)
+      : mock;
+  const messenger: IHostMessenger<HostRpcRegistry> = {
+    request: (method, params, options) =>
+      transportFor(method, params).request(method, params, options),
+    requestWithResponseTimeout: (method, params, timeout, options) =>
+      transportFor(method, params).requestWithResponseTimeout(
+        method,
+        params,
+        timeout,
+        options,
+      ),
+  };
   const spine = new HostClient<HostRpcRegistry>({
     registry: hostRpcRegistry,
     messenger,
@@ -176,6 +200,18 @@ export function listedCloneComputer(hostId: string, viewer: string) {
     directory,
     requester: spine.createRequester(entry),
     requests,
+    useRetryTransport: (transport: IHostMessenger<HostRpcRegistry>) => {
+      retryTransport = transport;
+    },
+    holdCatalog: () => {
+      const asked = Promise.withResolvers<void>();
+      const held = Promise.withResolvers<void>();
+      holdCatalog = () => {
+        asked.resolve();
+        return held.promise;
+      };
+      return { asked: asked.promise, release: () => held.resolve() };
+    },
     retried: retried.promise,
   };
 }

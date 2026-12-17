@@ -1,3 +1,13 @@
+import { createChatRequestSchemaV16 } from "@traycer/protocol/host/epic/unary-schemas";
+import {
+  acceptedCreateOpenAck,
+  createQueuedEpicRequesterForIdentity,
+  writeOpen,
+} from "@/hooks/epic/__tests__/queued-epic-create-fixture";
+import {
+  HostRequestAbortedError,
+  mayHaveReachedHost,
+} from "@traycer-clients/shared/host-transport/host-messenger";
 import type { CloudChatTranscriptState } from "@/hooks/chats/use-cloud-chat-transcript";
 import { TabHostContext } from "@/components/epic-canvas/hooks/use-tab-host-id";
 import {
@@ -2312,6 +2322,89 @@ describe("<TabGroupView /> published-copy fallback for an unreachable bound host
 
   const PUBLISHED_COPY_TILE_ID = "published-chat:epic-1:user-1:chat-1";
 
+  function setCloneCloudVerdict(authorized: boolean) {
+    const profile = { userId: "user-1", userName: "U", email: "u@example.com" };
+    const metadata = { userId: "user-1", username: "U" };
+    const auth = useAuthStore.getState();
+    if (authorized) auth.setSignedIn(profile, metadata, []);
+    else auth.setUnverifiedSession(profile, metadata);
+  }
+
+  function renderCloneBanner(input: {
+    readonly taskHostId: string;
+    readonly listedTaskId: string;
+    readonly headOnly: boolean;
+  }) {
+    const target = listedCloneComputer("destination-host", "user-1");
+    const previous = boundAccountPreferences();
+    canvasCloneWire = { ...target, hostId: "destination-host" };
+    onTestFinished(() => {
+      canvasCloneWire = null;
+      canvasPublishedRead = null;
+      testState.sessionHostClient = null;
+      testState.retainedCloudRows = null;
+      testState.otherCloudRows.length = 0;
+      testState.tileSessionAddresses.delete(CHAT.instanceId);
+      testState.ownerPoolState = null;
+      target.spine.dispose();
+      bindAccountPreferences(previous);
+    });
+    setCloneCloudVerdict(true);
+    bindAccountPreferences({ accountId: "user-1", legacyEmail: null });
+    useComposerRunSettingsStore.getState().setGlobalRunSettings(
+      "destination-host",
+      {
+        harnessId: "traycer",
+        model: "target-model",
+        permissionMode: "supervised",
+        profileId: null,
+        profileBinding: undefined,
+        reasoningEffort: null,
+        serviceTier: null,
+        agentMode: "regular",
+        ultracode: false,
+      },
+      Date.now(),
+    );
+    const listed = {
+      ...cloudRow(CHAT.id, "user-1", CHAT.hostId, true),
+      identity: {
+        taskId: input.listedTaskId,
+        chatId: CHAT.id,
+        ownerUserId: "user-1",
+      },
+      runSettingsSummary: "traycer",
+      title: "Published team title",
+    };
+    if (input.headOnly) {
+      canvasPublishedRead = {
+        kind: "refused",
+        read: {
+          chat: listed,
+          outcome: {
+            kind: "corrupt",
+            reason: "part-missing",
+            message: "The transcript part is missing.",
+            diagnostic: "missing test part",
+          },
+        },
+      };
+    } else {
+      testState.retainedCloudRows = [listed];
+      testState.otherCloudRows.push(listed);
+    }
+    testState.missingArtifactIds.add(CHAT.id);
+    testState.tileSessionAddresses.set(CHAT.instanceId, CHAT.id);
+    testState.ownerPoolState = "ready";
+    testState.fatalCloseCodeByChatId.set(CHAT.id, "CHAT_NOT_VISIBLE");
+    testState.sessionHostId = input.taskHostId;
+    testState.sessionHostClient = target.requester;
+    const openedChat = { ...CHAT, ownerUserId: "user-1" };
+    seedCanvas([openedChat], CHAT.instanceId);
+    render(groupView([openedChat], CHAT.instanceId, true));
+    return target;
+  }
+
   it.each([
     ["same-host retained list", CHAT.hostId, "epic-1", false],
     ["cross-host retained list", "host-B", "epic-1", false],
@@ -2326,79 +2419,7 @@ describe("<TabGroupView /> published-copy fallback for an unreachable bound host
   ] as const)(
     "clones through the substituted banner with %s",
     async (_scenario, taskHostId, listedTaskId, headOnly) => {
-      const target = listedCloneComputer("destination-host", "user-1");
-      const previous = boundAccountPreferences();
-      canvasCloneWire = { ...target, hostId: "destination-host" };
-      onTestFinished(() => {
-        canvasCloneWire = null;
-        canvasPublishedRead = null;
-        testState.sessionHostClient = null;
-        testState.retainedCloudRows = null;
-        testState.otherCloudRows.length = 0;
-        testState.tileSessionAddresses.delete(CHAT.instanceId);
-        testState.ownerPoolState = null;
-        target.spine.dispose();
-        bindAccountPreferences(previous);
-      });
-      useAuthStore
-        .getState()
-        .setSignedIn(
-          { userId: "user-1", userName: "U", email: "u@example.com" },
-          { userId: "user-1", username: "U" },
-          [],
-        );
-      bindAccountPreferences({ accountId: "user-1", legacyEmail: null });
-      useComposerRunSettingsStore.getState().setGlobalRunSettings(
-        "destination-host",
-        {
-          harnessId: "traycer",
-          model: "target-model",
-          permissionMode: "supervised",
-          profileId: null,
-          profileBinding: undefined,
-          reasoningEffort: null,
-          serviceTier: null,
-          agentMode: "regular",
-          ultracode: false,
-        },
-        Date.now(),
-      );
-      const listed = {
-        ...cloudRow(CHAT.id, "user-1", CHAT.hostId, true),
-        identity: {
-          taskId: listedTaskId,
-          chatId: CHAT.id,
-          ownerUserId: "user-1",
-        },
-        runSettingsSummary: "traycer",
-        title: "Published team title",
-      };
-      if (headOnly) {
-        canvasPublishedRead = {
-          kind: "refused",
-          read: {
-            chat: listed,
-            outcome: {
-              kind: "corrupt",
-              reason: "part-missing",
-              message: "The transcript part is missing.",
-              diagnostic: "missing test part",
-            },
-          },
-        };
-      } else {
-        testState.retainedCloudRows = [listed];
-        testState.otherCloudRows.push(listed);
-      }
-      testState.missingArtifactIds.add(CHAT.id);
-      testState.tileSessionAddresses.set(CHAT.instanceId, CHAT.id);
-      testState.ownerPoolState = "ready";
-      testState.fatalCloseCodeByChatId.set(CHAT.id, "CHAT_NOT_VISIBLE");
-      testState.sessionHostId = taskHostId;
-      testState.sessionHostClient = target.requester;
-      const openedChat = { ...CHAT, ownerUserId: "user-1" };
-      seedCanvas([openedChat], CHAT.instanceId);
-      render(groupView([openedChat], CHAT.instanceId, true));
+      const target = renderCloneBanner({ taskHostId, listedTaskId, headOnly });
       fireEvent.click(await screen.findByRole("button", { name: "Clone" }));
       await target.retried;
       expect(target.requests).toHaveLength(2);
@@ -2413,6 +2434,112 @@ describe("<TabGroupView /> published-copy fallback for an unreachable bound host
         expect(target.requests[1].settings).toBeNull();
         expect(target.requests[1].title).not.toContain("Published team title");
       }
+    },
+  );
+
+  it.each([false, true])(
+    "drops a cloud-only listing withdrawn while the target catalog is held, with reauthorization %s",
+    async (reauthorized) => {
+      const target = renderCloneBanner({
+        taskHostId: "host-B",
+        listedTaskId: "epic-1",
+        headOnly: true,
+      });
+      const catalog = target.holdCatalog();
+      onTestFinished(catalog.release);
+      fireEvent.click(await screen.findByRole("button", { name: "Clone" }));
+      await catalog.asked;
+      expect(target.requests).toHaveLength(1);
+      act(() => {
+        setCloneCloudVerdict(false);
+        if (reauthorized) setCloneCloudVerdict(true);
+      });
+      catalog.release();
+      await target.retried;
+
+      expect(target.requests).toHaveLength(2);
+      expect(target.requests[0].forkSource?.sourceOwnerUserId).toBe("user-1");
+      expect(target.requests[1]).toMatchObject({ settings: null, title: "" });
+    },
+  );
+
+  it.each(["queued", "committed"] as const)(
+    "withdraws a cloud listing with a %s settings-only create",
+    async (phase) => {
+      resetNegotiatedManifests();
+      onTestFinished(resetNegotiatedManifests);
+      const target = renderCloneBanner({
+        taskHostId: "host-B",
+        listedTaskId: "epic-1",
+        headOnly: true,
+      });
+      const queued = createQueuedEpicRequesterForIdentity({
+        hostId: "destination-host",
+        userId: "user-1",
+        retryPolicy: null,
+      });
+      target.useRetryTransport(queued.messenger);
+      onTestFinished(() => {
+        for (const socket of queued.sockets()) socket.drop();
+        queued.releaseIdle();
+      });
+      const clone = await screen.findByRole("button", { name: "Clone" });
+      fireEvent.click(clone);
+      const first = await queued.nextRequest("epic.createChat");
+      const firstOutcome = first.completion.catch((error: unknown) => error);
+      const socket = await queued.nextSocket();
+      await writeOpen(socket);
+      expect(
+        socket.sentFrames.filter((frame) => frame.kind === "request"),
+      ).toEqual([]);
+      const written = socket.nextSend();
+      if (phase === "queued") act(() => setCloneCloudVerdict(false));
+      socket.fireMessage(acceptedCreateOpenAck());
+      const frame = await written;
+      if (frame.kind !== "request")
+        throw new Error("expected a settings-only create frame");
+      expect(frame.method).toBe("epic.createChat");
+      const { hostId, chatId, settings, title, forkSource } =
+        createChatRequestSchemaV16.parse(frame.params);
+      expect(hostId).toBe("destination-host");
+      expect(forkSource ?? null).toBeNull();
+
+      if (phase === "queued") {
+        expect(settings).toBeNull();
+        expect(title).toBe("");
+        const unsent = await firstOutcome;
+        expect(unsent).toBeInstanceOf(HostRequestAbortedError);
+        expect(mayHaveReachedHost(unsent)).toBe(false);
+        const firstRequest = createChatRequestSchemaV16.parse(first.params);
+        expect(firstRequest.chatId).toBe(chatId);
+        expect(firstRequest.settings?.harnessId).toBe("traycer");
+        socket.fireMessage({
+          kind: "response",
+          requestId: frame.requestId,
+          method: frame.method,
+          schemaVersion: frame.schemaVersion,
+          result: { chatId },
+          error: null,
+        });
+      } else {
+        expect(settings?.harnessId).toBe("traycer");
+        expect(title).toContain("Published team title");
+        act(() => setCloneCloudVerdict(false));
+        socket.drop();
+        expect(mayHaveReachedHost(await firstOutcome)).toBe(true);
+      }
+
+      await waitFor(() => expect(clone).toHaveProperty("disabled", false));
+      expect(
+        queued
+          .sockets()
+          .flatMap((item) => item.sentFrames)
+          .filter((sent) => sent.kind === "request"),
+      ).toEqual([frame]);
+      expect(queued.requestCompletions()).toHaveLength(
+        phase === "queued" ? 2 : 1,
+      );
+      expect(target.requests).toHaveLength(1);
     },
   );
 

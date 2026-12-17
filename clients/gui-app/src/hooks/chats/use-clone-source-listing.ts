@@ -69,7 +69,7 @@ export function useCloneSourceListing(
   input: CloneSourceIdentity & {
     readonly published: CloudChatSummary | null;
   },
-): string | null {
+): { readonly harnessSummary: string; readonly published: boolean } | null {
   const { epicId, chatId, sourceHostId, sourceOwnerUserId, published } = input;
   const handle = useMaybeOpenEpicHandle();
   const store = handle?.epicId === epicId ? handle.store : null;
@@ -89,8 +89,12 @@ export function useCloneSourceListing(
       : null;
   }, [store, key, sourceHostId]);
   const listed = useSyncExternalStore(subscribe, getSnapshot, getSnapshot);
-  if (listed !== null) return listed;
-  return (
-    verifiedPublishedCloneSource(input, published)?.runSettingsSummary ?? null
-  );
+  if (listed !== null) return { harnessSummary: listed, published: false };
+  const publishedHarness = verifiedPublishedCloneSource(
+    input,
+    published,
+  )?.runSettingsSummary;
+  return publishedHarness
+    ? { harnessSummary: publishedHarness, published: true }
+    : null;
 }
