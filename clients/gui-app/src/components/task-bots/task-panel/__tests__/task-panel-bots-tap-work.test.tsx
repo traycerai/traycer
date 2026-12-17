@@ -381,18 +381,11 @@ describe("the Bots panel of a 3,594-record task", () => {
       if (row === undefined) throw new Error(`${botId} is not drawn`);
       return within(row).getByRole("button", { name: /^Live bot/ });
     };
-    /**
-     * A bot with threads draws its in-front fill on the wrapper around the
-     * row's right-click menu host.
-     */
+    /** A bot row carries its own in-front fill. */
     const filledBots = (): string[] =>
       screen
         .getAllByTestId("task-panel-bot-row")
-        .filter((row) =>
-          row
-            .closest('[data-testid^="task-panel-bot-menu-host-"]')
-            ?.parentElement?.classList.contains("bg-foreground/6"),
-        )
+        .filter((row) => row.classList.contains("bg-foreground/6"))
         .map((row) => row.dataset.chatId ?? "");
     const click = (botId: string): void => {
       fireEvent.click(nameOf(botId));

@@ -45,6 +45,7 @@ vi.mock("@/hooks/host/use-remote-sessions-poll-readiness", () => ({
 }));
 vi.mock("@/hooks/environment/use-environment-arms", () => ({
   useEnvironmentArmGraphEvents: () => ({ events: [], historySettled: true }),
+  useEnvironmentArmChats: () => [],
 }));
 vi.mock("@/components/epic-canvas/comm-graph/use-comm-graph-agents", () => ({
   useCommGraphAgents: () => ({
@@ -213,7 +214,12 @@ describe("agent conversation shared graph subscription", () => {
     render(
       <QueryClientProvider client={queryClient}>
         <EpicSessionContext value={handle}>
-          <AgentConversationTile node={conversation} isActive />
+          <AgentConversationTile
+            node={conversation}
+            viewTabId="conversation-view-tab"
+            paneId="conversation-pane"
+            isActive
+          />
           <CommGraphTile
             node={{ ...graph, view: { ...graph.view, mode: "graph" } }}
             viewTabId="graph"

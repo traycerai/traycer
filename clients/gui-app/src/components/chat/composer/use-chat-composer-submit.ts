@@ -14,6 +14,7 @@ import type {
 } from "@traycer/protocol/host/agent/gui/subscribe";
 
 import { useChatStore } from "@/stores/composer/chat-store";
+import { sameNullableChatRunSettings } from "@/stores/home/landing-draft-store";
 import { readComposerDraftSnapshot } from "@/stores/composer/composer-draft-store";
 import { toast } from "sonner";
 
@@ -243,6 +244,7 @@ interface UseChatComposerSubmitArgs {
 export interface ChatComposerSideChatInput {
   /** Which of the two names was typed; it picks the side chat's title prefix. */
   readonly command: SideChatCommandName;
+  readonly browserAnnotations?: readonly BrowserAnnotationRecord[];
   /** The prompt with the command token stripped; may be empty (bare `/btw`). */
   readonly content: JsonContent;
   readonly settings: ChatRunSettings;
@@ -485,28 +487,34 @@ export function useChatComposerSubmit(
     (
       submit: (input: ChatComposerSideChatInput) => boolean | Promise<boolean>,
       input: ChatComposerSideChatInput,
+      press: WritePress,
     ): void => {
       // While a create is out the question stays in the box; a second submit
       // of it is refused by `submit` itself, which outlives this composer.
+      const submitted = readComposerDraftSnapshot(storedDraft);
+      const editor = editorRef.current;
       const accepted = submit(input);
-      // A desktop draft is held by its delivery, which retires it once the
-      // side chat is made and returns it when the create fails.
+      // Main holds desktop drafts through delivery and compares their identities.
       if (accepted === false || input.draftDeliveries !== undefined) return;
-      if (accepted === true) {
-        clearAcceptedDraft(false);
-        return;
-      }
-      // Cleared only while the draft is still the question that was asked: an
-      // edit made while the create was out is newer, and stays.
-      const askedRevision = readComposerDraftSnapshot(storedDraft).revision;
-      void accepted.then((created) => {
-        if (!created) return;
-        if (readComposerDraftSnapshot(storedDraft).revision !== askedRevision)
-          return;
-        clearAcceptedDraft(false);
-      });
+      const clear = (created: boolean) => {
+        const current = readComposerDraftSnapshot(storedDraft);
+        if (
+          created &&
+          !writePressEnded(press) &&
+          editor === editorRef.current &&
+          current.draftId === submitted.draftId &&
+          current.revision === submitted.revision &&
+          sameNullableChatRunSettings(
+            input.settings,
+            buildChatRunSettings(toolbarStore.getState()),
+          )
+        )
+          clearAcceptedDraft(false);
+      };
+      if (accepted === true) clear(true);
+      else void accepted.then(clear);
     },
-    [clearAcceptedDraft, storedDraft],
+    [clearAcceptedDraft, editorRef, storedDraft, toolbarStore],
   );
 
   const finalizeSend = useCallback(
@@ -821,12 +829,17 @@ export function useChatComposerSubmit(
               );
               return;
             }
-            submitSideChat(onSideChat, {
-              command: sideChat.command,
-              content: sideChat.rest,
-              settings,
-              ...custody,
-            });
+            submitSideChat(
+              onSideChat,
+              {
+                command: sideChat.command,
+                browserAnnotations: liveAnnotationRecords,
+                content: sideChat.rest,
+                settings,
+                ...custody,
+              },
+              press,
+            );
             return;
           }
         }
@@ -1117,7 +1130,7 @@ export function useChatComposerSubmit(
               ) {
                 // Bounded to ONE: typing through both passes sends nothing and
                 // clears nothing, leaving the draft intact to send again.
-                if (submitReentryAttempt.current === 0) {
+                if (!sideChatPreflight && submitReentryAttempt.current === 0) {
                   submitReentryRequested.current = true;
                 }
                 return;

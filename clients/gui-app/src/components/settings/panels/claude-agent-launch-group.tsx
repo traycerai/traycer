@@ -5,6 +5,7 @@ import { SettingsRow } from "@/components/settings/settings-row";
 import { PROVIDERS } from "@/components/settings/panels/providers-settings.definitions";
 import { MutedAgentSpinner } from "@/components/ui/agent-spinning-dots";
 import { Switch } from "@/components/ui/switch";
+import { useCanEditConfiguration } from "@/components/settings/environment/configuration-source";
 import { useHostQuery } from "@/hooks/host/use-host-query";
 import { useHostScopedMutationForClient } from "@/hooks/host/use-host-scoped-mutation";
 import { useHostMethodSupport } from "@/hooks/host/use-host-supports-method";
@@ -25,6 +26,7 @@ export function ClaudeAgentLaunchGroup(props: {
 }
 
 function ClaudeAgentLaunchRows(props: { readonly hostId: string }): ReactNode {
+  const canEdit = useCanEditConfiguration();
   const client = useHostClient();
   const queryClient = useQueryClient();
   const query = useHostQuery<HostRpcRegistry, typeof READ>({
@@ -83,13 +85,14 @@ function ClaudeAgentLaunchRows(props: { readonly hostId: string }): ReactNode {
                 ) : null}
                 <Switch
                   checked={preferences.nativeMemory}
-                  disabled={settling}
+                  disabled={settling || !canEdit}
                   aria-label={
                     PROVIDERS.definitions.claudeAgentLaunchNativeMemory.label
                   }
-                  onCheckedChange={(value) =>
-                    save.mutate({ preference: "nativeMemory", value })
-                  }
+                  onCheckedChange={(value) => {
+                    if (!canEdit) return;
+                    save.mutate({ preference: "nativeMemory", value });
+                  }}
                 />
               </div>
             }
@@ -104,11 +107,12 @@ function ClaudeAgentLaunchRows(props: { readonly hostId: string }): ReactNode {
                 ) : null}
                 <Switch
                   checked={preferences.leanSkills}
-                  disabled={settling}
+                  disabled={settling || !canEdit}
                   aria-label="Use a shorter skill list"
-                  onCheckedChange={(value) =>
-                    save.mutate({ preference: "leanSkills", value })
-                  }
+                  onCheckedChange={(value) => {
+                    if (!canEdit) return;
+                    save.mutate({ preference: "leanSkills", value });
+                  }}
                 />
               </div>
             }

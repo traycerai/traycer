@@ -2,7 +2,10 @@ import type { ReactNode } from "react";
 import { QueryClient } from "@tanstack/react-query";
 import type { EarlyMetaEpic } from "@traycer/protocol/host/epic/snapshot-meta";
 import { agentConversation } from "@/components/agent-conversation/agent-conversation-rows";
-import { AgentConversationView } from "@/components/agent-conversation/agent-conversation-tile";
+import {
+  AgentConversationTile,
+  AgentConversationView,
+} from "@/components/agent-conversation/agent-conversation-tile";
 import { TabHostContext } from "@/components/epic-canvas/hooks/use-tab-host-id";
 import { EpicViewTabContext } from "@/components/epic-canvas/view-tab-context";
 import { TileMinimapScope } from "@/components/epic-canvas/tile-minimap/tile-minimap-scope";
@@ -30,7 +33,8 @@ import "@/components/layout/shell/mobile-shell-touch-targets.css";
  * `AgentConversationView` over messages two bots of an open task sent each
  * other, as the task's communication log holds them, yesterday and today, one
  * with a code block and one from a thread of the other bot. `?theme=light` or
- * `dark`; `?loading` while the log's history is still arriving.
+ * `dark`; `?loading` while the log's history is still arriving; `?gone` the
+ * real tile after the second bot was deleted.
  */
 
 const EPIC_ID = "agent-conversation-epic";
@@ -164,6 +168,9 @@ SESSION.store.setState({
     allIds: CHATS.map((chat) => chat.id),
     byId: Object.fromEntries(CHATS.map((chat) => [chat.id, chat])),
   },
+  snapshotLoaded: PARAMS.has("gone"),
+  // `?gone`: the second bot was deleted while the task knew it.
+  chatRetractions: PARAMS.has("gone") ? { [CHANGELOG_ID]: "deleted" } : {},
 });
 
 useSettingsStore
@@ -213,15 +220,24 @@ export function AgentConversationTabFixture(): ReactNode {
           <TabHostContext value={HOST_ID}>
             <div className="flex h-safe-dvh w-full flex-col">
               <TileMinimapScope tileInstanceId={NODE.instanceId}>
-                <AgentConversationView
-                  node={NODE}
-                  tileId={NODE.instanceId}
-                  active
-                  visible
-                  conversation={CONVERSATION}
-                  historyComplete={!PARAMS.has("loading")}
-                  landing={LANDING}
-                />
+                {PARAMS.has("gone") ? (
+                  <AgentConversationTile
+                    node={NODE}
+                    viewTabId={VIEW_TAB_ID}
+                    paneId="conversation-pane"
+                    isActive
+                  />
+                ) : (
+                  <AgentConversationView
+                    node={NODE}
+                    tileId={NODE.instanceId}
+                    active
+                    visible
+                    conversation={CONVERSATION}
+                    history={PARAMS.has("loading") ? "loading" : "complete"}
+                    landing={LANDING}
+                  />
+                )}
               </TileMinimapScope>
             </div>
           </TabHostContext>

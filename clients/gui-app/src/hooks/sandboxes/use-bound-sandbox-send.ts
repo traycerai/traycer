@@ -65,6 +65,9 @@ export function useBoundSandboxSend(input: {
             deliveryPolicy: submission.deliveryPolicy,
           },
           content: submission.content,
+          ...(submission.restore.browserAnnotations.length > 0
+            ? { restoreContent: submission.restore.content }
+            : {}),
           ...(submission.restore.draftDeliveries === undefined
             ? {}
             : { draftDeliveries: submission.restore.draftDeliveries }),

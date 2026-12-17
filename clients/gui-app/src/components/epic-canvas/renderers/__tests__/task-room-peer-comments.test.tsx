@@ -52,10 +52,8 @@ import {
 import { useAnchoredDraftStore } from "@/stores/comments/anchored-draft-store";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import { openStoreForTest } from "@/stores/epics/open-epic/test-support/open-store-for-test";
-import type {
-  EpicStreamClientFactory,
-  OpenEpicStoreHandle,
-} from "@/stores/epics/open-epic/store";
+import type { OpenEpicStoreHandle } from "@/stores/epics/open-epic/store";
+import { silentLaneFactories } from "@/stores/epics/open-epic/test-support/lane-session-fixture";
 import { ThreadAnchor } from "@/editor-core/extensions/thread-anchor";
 import {
   composerEditors,
@@ -86,15 +84,6 @@ const fixture = vi.hoisted(() => ({
   awareness: null as Awareness | null,
   editorElement: null as HTMLElement | null,
 }));
-
-const noopEpicStreamClientFactory: EpicStreamClientFactory = () => ({
-  applyUpdate: () => undefined,
-  awareness: () => undefined,
-  applyArtifactRoomUpdate: () => undefined,
-  artifactRoomAwareness: () => undefined,
-  retryMigration: () => undefined,
-  close: () => undefined,
-});
 
 vi.mock("../use-collab-tile-editor", () => ({
   useCollabTileEditor: () => fixture.editor,
@@ -486,13 +475,9 @@ describe("task-room comment peer after a handover", () => {
     const handle = openStoreForTest({
       epicId: EPIC_ID,
       userId: "peer-test-user",
-      factories: {
-        streamClientFactory: noopEpicStreamClientFactory,
-        laneSelection: null,
-      },
+      factories: silentLaneFactories(),
       writeCommand: null,
     });
-    handle.store.setState({ installedArm: "lanes" });
     handleHostIds.set(handle, "computer-peer");
     if (fixture.doc === null) throw new Error("body document missing");
     useCommentThreadsStore
@@ -668,13 +653,9 @@ describe("framed comments use the published peer", () => {
     const handle = openStoreForTest({
       epicId: EPIC_ID,
       userId: "peer-test-user",
-      factories: {
-        streamClientFactory: noopEpicStreamClientFactory,
-        laneSelection: null,
-      },
+      factories: silentLaneFactories(),
       writeCommand: null,
     });
-    handle.store.setState({ installedArm: "lanes" });
     handleHostIds.set(handle, POOL_HOST_ID);
     const onClient = vi.fn();
     useAnchoredDraftStore.getState().setDraft(EPIC_ID, {
@@ -746,13 +727,9 @@ describe("a framed create settling after a session handover", () => {
     const handle = openStoreForTest({
       epicId: EPIC_ID,
       userId: "peer-test-user",
-      factories: {
-        streamClientFactory: noopEpicStreamClientFactory,
-        laneSelection: null,
-      },
+      factories: silentLaneFactories(),
       writeCommand: null,
     });
-    handle.store.setState({ installedArm: "lanes" });
     handleHostIds.set(handle, hostId);
     handleHostClients.set(handle, client);
     return handle;
@@ -950,7 +927,6 @@ describe("a framed create settling after a session handover", () => {
         registry.replaceMounted(EPIC_ID, outgoing, incoming, {
           hostStamp: null,
           ownerIdentityKey: null,
-          editsTransferredToReplacement: false,
           poolRecovery: true,
         }),
       ).toBe(true);
@@ -1065,7 +1041,6 @@ describe("a framed create settling after a session handover", () => {
         registry.replaceMounted(EPIC_ID, outgoing, incoming, {
           hostStamp: null,
           ownerIdentityKey: null,
-          editsTransferredToReplacement: false,
           poolRecovery: true,
         }),
       ).toBe(true);
@@ -1207,7 +1182,6 @@ describe("a framed create settling after a session handover", () => {
         registry.replaceMounted(EPIC_ID, outgoing, incoming, {
           hostStamp: null,
           ownerIdentityKey: null,
-          editsTransferredToReplacement: false,
           poolRecovery: true,
         }),
       ).toBe(true);

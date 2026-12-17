@@ -1,0 +1,348 @@
+import { queryOptions, useQuery, useQueryClient } from "@tanstack/react-query";
+import { useState } from "react";
+import type { ConnectorBotKey } from "@traycer/protocol/environment/connector-bot-settings";
+import {
+  connectorMentionProviderSchema,
+  type ConnectorMentionChoice,
+} from "@traycer/protocol/environment/connector-mentions";
+import type { ConnectorTriggerDescriptors } from "@traycer/protocol/environment/connector-trigger-descriptors";
+import { useLiveFlag } from "@/components/settings/environment/configuration-source";
+import {
+  botConnectorReadsOf,
+  refreshBotConnectorReads,
+  retryBotConnectorRead,
+  sendBotConnectorRead,
+  useBotConnectorViewer,
+} from "@/hooks/bot-connectors/bot-connector-settings-read";
+import { useBotTriggerDescriptorsQuery } from "@/hooks/bot-connectors/use-bot-trigger-descriptors-query";
+import { signInReadMeta } from "@/lib/auth/sign-in-moves";
+import { hashAppQueryKey } from "@/lib/query/query-key-hash";
+import { botConnectorQueryKeys } from "@/lib/query-keys";
+import {
+  mentionServices,
+  mentionWrite,
+  sameChoice,
+  type MentionDraft,
+  type MentionProvider,
+  type MentionScope,
+  type MentionService,
+} from "./mention-model";
+import type { BotSettingsFieldWrite } from "./use-bot-channels-form";
+import { useMentionNames, type MentionNames } from "./use-mention-names";
+
+interface Draft {
+  readonly stamp: string;
+  readonly open: string | null;
+  readonly labels: ReadonlyMap<string, string>;
+  readonly changes: ReadonlyMap<MentionProvider, MentionDraft>;
+}
+
+export interface BotMentionsForm {
+  readonly services: readonly MentionService[];
+  readonly installed: readonly MentionService[];
+  readonly active: MentionService | null;
+  readonly names: MentionNames;
+  readonly failed: boolean;
+  readonly pending: boolean;
+  readonly unavailable: boolean;
+  readonly saveBlocked: boolean;
+  readonly writes: readonly BotSettingsFieldWrite[];
+  readonly retry: () => void;
+  readonly discard: () => void;
+  readonly refreshNames: () => Promise<void>;
+  readonly connected: (provider: MentionProvider) => void;
+  readonly leave: (next: () => void) => void;
+  readonly show: (service: MentionService) => void;
+  readonly choose: (
+    service: MentionService,
+    state: MentionDraft["state"],
+    scopes: MentionDraft["scopes"],
+  ) => void;
+}
+
+function empty(stamp: string): Draft {
+  return { stamp, changes: new Map(), labels: new Map(), open: null };
+}
+
+function useMentionReads(bot: ConnectorBotKey) {
+  const viewer = useBotConnectorViewer();
+  const client = useQueryClient();
+  const descriptors = useBotTriggerDescriptorsQuery(bot, true);
+  const descriptorKey = botConnectorQueryKeys.descriptors(viewer, bot);
+  const queryKey = botConnectorQueryKeys.mentions(viewer, bot);
+  const stamp = hashAppQueryKey(queryKey);
+  const supported =
+    descriptors.data?.providers.some(
+      (row) =>
+        row.bindingSchema.mentionScope !== undefined &&
+        connectorMentionProviderSchema.safeParse(row.provider).success,
+    ) === true;
+  const mentions = useQuery(
+    queryOptions({
+      queryKey,
+      meta: signInReadMeta(viewer.userId, null),
+      enabled: viewer.ready && supported,
+      retry: retryBotConnectorRead,
+      queryFn: async () =>
+        (await sendBotConnectorRead(viewer, { op: "mentions.list", bot }))
+          .mentions,
+    }),
+  );
+  const rows =
+    descriptors.isSuccess && supported && mentions.isSuccess
+      ? mentionServices(descriptors.data.providers, mentions.data)
+      : [];
+  const failed =
+    descriptors.isError || (supported && mentions.isError) || rows === null;
+  const pending =
+    descriptors.isFetching ||
+    (supported && (mentions.isPending || mentions.isFetching));
+  return {
+    viewer,
+    client,
+    descriptorKey,
+    queryKey,
+    stamp,
+    failed,
+    pending,
+    live: rows ?? [],
+  };
+}
+
+function labelKey(service: MentionService, scope: MentionScope) {
+  return JSON.stringify([
+    service.provider,
+    service.optionsKind,
+    scope.installKey,
+    scope.scopeKey,
+  ]);
+}
+
+function useMentionDraft(stamp: string, live: readonly MentionService[]) {
+  const [held, setHeld] = useState(() => empty(stamp));
+  const draft = held.stamp === stamp ? held : empty(stamp);
+  const update = (change: (current: Draft) => Draft) =>
+    setHeld((current) => (current.stamp === stamp ? change(current) : current));
+  const valid = (change: MentionDraft) =>
+    live.some((row) => row.identity === change.identity);
+  const services = live.map((row) => {
+    if (!row.choice) return row;
+    const pending = draft.changes.get(row.provider);
+    const change = pending?.identity === row.identity ? pending : row.choice;
+    return {
+      ...row,
+      choice: {
+        ...row.choice,
+        state: change.state,
+        scopes: change.scopes.map((scope) => ({
+          ...scope,
+          label: draft.labels.get(labelKey(row, scope)),
+        })),
+      },
+    };
+  });
+  const installed = services.filter(
+    (row) => row.choice && row.choice.state !== "removed",
+  );
+  const active = installed.find((row) => row.identity === draft.open) ?? null;
+  if (draft !== held || (draft.open !== null && active === null))
+    setHeld({ ...draft, open: null });
+  return { draft, update, valid, services, installed, active };
+}
+
+export function useBotMentions(
+  bot: ConnectorBotKey,
+  canEdit: boolean,
+): BotMentionsForm {
+  const {
+    viewer,
+    client,
+    descriptorKey,
+    queryKey,
+    stamp,
+    failed,
+    pending,
+    live,
+  } = useMentionReads(bot);
+  const editable = canEdit && viewer.ready && !failed && !pending;
+  const ready = useLiveFlag(editable);
+  const { draft, update, valid, services, installed, active } = useMentionDraft(
+    stamp,
+    live,
+  );
+
+  // Re-read both cache entries at the point of use. Save may have awaited
+  // other writes, including writes that invalidate all connector reads.
+  function currentRows() {
+    for (const key of [descriptorKey, queryKey]) {
+      const state = client.getQueryState(key);
+      if (
+        state?.status !== "success" ||
+        state.isInvalidated ||
+        state.fetchStatus !== "idle"
+      )
+        return [];
+    }
+    const current =
+      client.getQueryData<ConnectorTriggerDescriptors>(descriptorKey);
+    const choices =
+      client.getQueryData<readonly ConnectorMentionChoice[]>(queryKey);
+    return current && choices
+      ? (mentionServices(current.providers, choices) ?? [])
+      : [];
+  }
+  const mayEdit = (identity: string) =>
+    ready() && currentRows().some((row) => row.identity === identity);
+  const names = useMentionNames({
+    bot,
+    viewer,
+    stamp,
+    services: installed,
+    ready,
+    currentRows,
+  });
+  // A conflict outlives a failed list refresh. Only the same installation
+  // and still-covered workspace target can restore the editable surface.
+  const restore = names.editingService?.identity;
+  if (restore && restore !== draft.open) {
+    update((current) => ({ ...current, open: restore }));
+  }
+  const unavailable =
+    names.unavailable ||
+    [...draft.changes.values()].some((change) => !valid(change));
+  const refreshNames = () => refreshBotConnectorReads(client, { queryKey });
+  const refresh = () =>
+    refreshBotConnectorReads(client, botConnectorReadsOf(viewer, bot));
+
+  function leave(next: () => void) {
+    const finish = () => {
+      update((current) => ({ ...current, open: null }));
+      next();
+    };
+    if (names.lostTarget || (!names.editing && !names.pending)) finish();
+    else
+      void names.accept().then((ok) => {
+        if (ok) finish();
+      });
+  }
+  function choose(
+    service: MentionService,
+    state: MentionDraft["state"],
+    scopes: MentionDraft["scopes"],
+  ) {
+    const { provider, identity } = service;
+    const original = live.find((item) => item.identity === identity)?.choice;
+    // All and Remove replace the provider's whole choice. Their install
+    // witnesses connectivity only and never selects a workspace name.
+    const installKey = service.installs
+      .map((item) => item.installKey)
+      .sort()[0];
+    if (!original || !installKey || !mayEdit(identity)) return;
+    const change = { identity, state, scopes, installKey };
+    if (state === "removed") names.discardProvider(provider);
+    update((current) => {
+      const changes = new Map(current.changes);
+      const labels = new Map(current.labels);
+      for (const scope of scopes)
+        if (scope.label) labels.set(labelKey(service, scope), scope.label);
+      if (sameChoice(original, change)) changes.delete(provider);
+      else changes.set(provider, change);
+      return {
+        ...current,
+        changes,
+        labels,
+        open: state === "removed" ? null : identity,
+      };
+    });
+  }
+
+  const writes: BotSettingsFieldWrite[] = [];
+  if (names.dirty)
+    writes.push({
+      phase: "mention-name",
+      field: "Mention name",
+      write: names.save,
+    });
+  if (draft.changes.size > 0)
+    writes.push({
+      phase: "mentions",
+      field: "Code and issues",
+      activatesDestination: [...draft.changes.values()].some(
+        (item) => item.state !== "removed",
+      ),
+      write: async () => {
+        const saved = await Promise.all(
+          [...draft.changes].map(async ([provider, change]) => {
+            const write = mentionWrite(bot, provider, change);
+            if (!write || !mayEdit(change.identity)) {
+              return false;
+            }
+            try {
+              await sendBotConnectorRead(viewer, {
+                op: "mentions.update",
+                write,
+              });
+              update((current) => {
+                const changes = new Map(current.changes);
+                if (changes.get(provider) === change) changes.delete(provider);
+                return { ...current, changes };
+              });
+              return true;
+            } catch {
+              return false;
+            }
+          }),
+        );
+        await refreshBotConnectorReads(client, {
+          queryKey: botConnectorQueryKeys.bindings(viewer, bot),
+        });
+        return saved.every(Boolean);
+      },
+    });
+  return {
+    services,
+    installed,
+    active,
+    names,
+    failed,
+    pending,
+    unavailable,
+    writes,
+    saveBlocked:
+      names.pending ||
+      names.lostTarget ||
+      (writes.length > 0 &&
+        (!editable ||
+          unavailable ||
+          [...draft.changes].some(
+            ([provider, item]) => !mentionWrite(bot, provider, item),
+          ))),
+    retry: () => void refresh(),
+    refreshNames,
+    discard: () => {
+      names.discardUnavailable();
+      update((current) => ({
+        ...current,
+        changes: new Map(
+          [...current.changes].filter(([, item]) => valid(item)),
+        ),
+      }));
+    },
+    connected: (provider) => {
+      void refresh().then(() => {
+        const service = currentRows().find(
+          (row) =>
+            row.provider === provider &&
+            row.choice &&
+            row.choice.state !== "removed",
+        );
+        if (service)
+          update((current) => ({ ...current, open: service.identity }));
+      });
+    },
+    leave,
+    choose,
+    show: (service) =>
+      update((current) => ({ ...current, open: service.identity })),
+  };
+}

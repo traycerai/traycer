@@ -179,8 +179,10 @@ export function SkillChangeReviewDialog(props: {
             skill={props.skill}
             compared={versions}
             headings={headings}
+            movedAs="sentence"
             readFailed={READ_CHANGE_FAILED}
             action={null}
+            entryFileWhole={false}
             onDrawn={() => setDrawnPair(pair)}
           />
         </div>

@@ -5,7 +5,7 @@ import {
   KEY,
   STORED,
   dialogState,
-  openDialog,
+  openDialogAtTab,
   saveButton,
   setupDialogChannelsHooks,
 } from "./bot-settings-dialog-channels-support";
@@ -27,6 +27,7 @@ import { userEvent, type UserEvent } from "@testing-library/user-event";
 import { describe, expect, it } from "vitest";
 import type { ConnectorBindingWrite } from "@traycer/protocol/environment/connector-bot-settings";
 import {
+  buttonOf,
   createServer,
   DISABLED_SLACK,
   ENABLED_SLACK,
@@ -42,6 +43,7 @@ async function fillNewGithubTrigger(
   user: UserEvent,
   card: HTMLElement,
 ): Promise<void> {
+  await user.click(screen.getByRole("button", { name: "Add by hand" }));
   const g1 = within(card);
   await chooseScope(
     user,
@@ -60,6 +62,31 @@ async function refreshBindings(): Promise<void> {
       queryKey: ["bot-connector-settings", "bindings"],
     });
   });
+}
+
+async function openStoredTriggerRows(dialog: HTMLElement, user: UserEvent) {
+  const triggers = within(dialog).getByRole("region", { name: "Triggers" });
+  const edits = within(triggers).queryAllByRole("button", { name: "Edit" });
+  for (const edit of edits) await user.click(edit);
+  return triggers;
+}
+
+async function editGithubInstall(
+  dialog: HTMLElement,
+  user: UserEvent,
+  account: string,
+): Promise<void> {
+  const group = await within(dialog).findByRole("group", {
+    name: `GitHub (${account})`,
+  });
+  const edit = await within(group).findByRole("button", { name: "Edit" });
+  await waitFor(() => expect(buttonOf(edit).disabled).toBe(false));
+  await user.click(edit);
+}
+
+async function openTab(dialog: HTMLElement, user: UserEvent, name: string) {
+  await user.click(within(dialog).getByRole("tab", { name }));
+  return within(dialog).findByRole("region", { name });
 }
 
 describe("bot settings dialog stored trigger edits and removals", () => {
@@ -82,9 +109,10 @@ describe("bot settings dialog stored trigger edits and removals", () => {
       ],
     });
     const user = userEvent.setup();
-    openDialog(server, OWNER_ID, false);
+    openDialogAtTab(server, OWNER_ID, false, "triggers");
 
     const dialog = await screen.findByRole("dialog");
+    await openStoredTriggerRows(dialog, user);
     const event = await within(dialog).findByTestId(
       "bot-trigger-kind-sentry-binding-issue.resolved",
     );
@@ -120,14 +148,17 @@ describe("bot settings dialog stored trigger edits and removals", () => {
       options: [{ key: "repo:1", label: "Repo One" }],
     });
     const user = userEvent.setup();
-    openDialog(server, OWNER_ID, false);
+    openDialogAtTab(server, OWNER_ID, false, "triggers");
 
     const dialog = await screen.findByRole("dialog");
+    await openStoredTriggerRows(dialog, user);
     await user.click(
       await within(dialog).findByTestId("bot-trigger-remove-g1"),
     );
+    await user.click(within(dialog).getByRole("tab", { name: "Profile" }));
     const name = within(dialog).getByRole("textbox", { name: "Name" });
     fireEvent.change(name, { target: { value: "Release Bot" } });
+    await openTab(dialog, user, "Triggers");
 
     server.state.bindings = [G2_ROW];
     await refreshBindings();
@@ -172,9 +203,10 @@ describe("bot settings dialog stored trigger edits and removals", () => {
       options: [{ key: "repo:1", label: "Repo One" }],
     });
     const user = userEvent.setup();
-    openDialog(server, OWNER_ID, false);
+    openDialogAtTab(server, OWNER_ID, false, "triggers");
 
     const dialog = await screen.findByRole("dialog");
+    await openStoredTriggerRows(dialog, user);
     await user.click(
       await within(dialog).findByTestId("bot-trigger-remove-g1"),
     );
@@ -261,8 +293,9 @@ describe("bot settings dialog stored trigger edits and removals", () => {
         options: [{ key: "repo:1", label: "Repo One" }],
       });
       const user = userEvent.setup();
-      openDialog(server, OWNER_ID, false);
+      openDialogAtTab(server, OWNER_ID, false, "triggers");
       const dialog = await screen.findByRole("dialog");
+      await openStoredTriggerRows(dialog, user);
       const g1 = nth(
         await within(dialog).findAllByTestId("bot-trigger-service-github"),
         0,
@@ -308,7 +341,10 @@ describe("bot settings dialog stored trigger edits and removals", () => {
 
       server.state.listedInstall = null;
       await refreshBindings();
-      await within(dialog).findByDisplayValue("g2-release");
+      await editGithubInstall(dialog, user, "octo-org");
+      expect(triggerInput("bot-trigger-param-g2-push-branch").value).toBe(
+        "g2-release",
+      );
       await user.click(saveButton());
       await waitFor(() => {
         expect(useBotSettingsDialogStore.getState().target).toBeNull();
@@ -336,8 +372,9 @@ describe("bot settings dialog stored trigger edits and removals", () => {
         options: [{ key: "repo:1", label: "Repo One" }],
       });
       const user = userEvent.setup();
-      openDialog(server, OWNER_ID, false);
+      openDialogAtTab(server, OWNER_ID, false, "triggers");
       const dialog = await screen.findByRole("dialog");
+      await openStoredTriggerRows(dialog, user);
       const g1 = nth(
         await within(dialog).findAllByTestId("bot-trigger-service-github"),
         0,
@@ -392,7 +429,8 @@ describe("bot settings dialog stored trigger edits and removals", () => {
       }
       server.state.bindingsFailure = null;
       await user.click(within(triggers).getByRole("button", { name: "Retry" }));
-      await within(dialog).findByDisplayValue("g2-release");
+      await openStoredTriggerRows(dialog, user);
+      await screen.findByDisplayValue("g2-release");
       await within(dialog).findByDisplayValue("g1-followup");
       if (updating) await within(dialog).findByDisplayValue("g1-newer");
       await waitFor(() => expect(saveButton().disabled).toBe(false));
@@ -412,50 +450,54 @@ describe("bot settings dialog stored trigger edits and removals", () => {
   );
 
   it.each(["unavailable", "invalidated"] as const)(
-    "keeps G2 pending when a Slack removal lands on an %s binding list",
+    "keeps G2 pending after a Slack removal and an %s binding-list refresh",
     async (read) => {
-      const removalGate = deferred();
       const g1UpdateGate = deferred();
-      const slackUpdateGate = deferred();
-      const slackRow = { ...STORED, id: "b2", scopeKey: "channel:C2" };
       const server = createServer({
         channels: [ENABLED_SLACK],
-        bindings: [STORED, slackRow, G1_ROW, G2_ROW],
+        bindings: [STORED, G1_ROW, G2_ROW],
         descriptors: [GITHUB_DESCRIPTOR],
-        removeGate: removalGate.promise,
-        bindingUpdateGate: g1UpdateGate.promise,
       });
       const user = userEvent.setup();
-      openDialog(server, OWNER_ID, false);
+      openDialogAtTab(server, OWNER_ID, false, "channels");
       const dialog = await screen.findByRole("dialog");
       const channels = await within(dialog).findByRole("region", {
         name: "Channels",
       });
-      const triggers = await within(dialog).findByRole("region", {
+      await user.click(within(channels).getByRole("button", { name: "Slack" }));
+      const slack = await screen.findByRole("dialog", { name: "Slack" });
+      const generalRule = await within(slack).findByRole("button", {
+        name: /Starts on for #general:/,
+      });
+      await user.click(generalRule);
+      await user.click(
+        within(slack).getByRole("button", { name: "Remove #general" }),
+      );
+      await user.click(screen.getByRole("button", { name: "Close Slack" }));
+      await user.click(saveButton());
+      await waitFor(() => {
+        expect(useBotSettingsDialogStore.getState().target).toBeNull();
+      });
+      const removal = { query: { bindingId: STORED.id } };
+      expect(opsOf(server, "bindings.remove")).toMatchObject([removal]);
+
+      openDialogAtTab(server, OWNER_ID, false, "triggers");
+      const triggerDialog = await screen.findByRole("dialog");
+      const triggers = await within(triggerDialog).findByRole("region", {
         name: "Triggers",
       });
-      await within(channels).findByText("random");
-      await user.click(
-        nth(
-          within(channels).getAllByRole("checkbox", { name: "Every message" }),
-          1,
-        ),
-      );
-      await user.click(
-        nth(within(channels).getAllByRole("button", { name: "Remove" }), 0),
-      );
+      await openStoredTriggerRows(triggerDialog, user);
       fireEvent.change(triggerInput("bot-trigger-param-g1-push-branch"), {
         target: { value: "g1-release" },
       });
       fireEvent.change(triggerInput("bot-trigger-param-g2-push-branch"), {
         target: { value: "g2-release" },
       });
+      server.state.bindingUpdateGate = g1UpdateGate.promise;
       await user.click(saveButton());
-      const removal = { query: { bindingId: STORED.id } };
-      await waitFor(() => {
-        expect(opsOf(server, "bindings.remove")).toMatchObject([removal]);
-        expect(opsOf(server, "bindings.update")).toMatchObject([g1Update]);
-      });
+      await waitFor(() =>
+        expect(opsOf(server, "bindings.update")).toMatchObject([g1Update]),
+      );
 
       const queryKey = ["bot-connector-settings", "bindings"];
       if (read === "unavailable") {
@@ -471,46 +513,17 @@ describe("bot settings dialog stored trigger edits and removals", () => {
         });
       }
 
-      // Hold the next Slack answer so its final refresh cannot repair the
-      // shared list before G1 settles and Triggers considers sending G2.
-      server.state.bindingUpdateGate = slackUpdateGate.promise;
-      removalGate.resolve();
-      const firstUpdates = [
-        g1Update,
-        {
-          binding: {
-            id: slackRow.id,
-            triggers: [...slackRow.triggers, { kind: "every_message" }],
-          },
-        },
-      ];
-      await waitFor(() => {
-        expect(opsOf(server, "bindings.update")).toMatchObject(firstUpdates);
-      });
+      const firstUpdates = [g1Update];
+      g1UpdateGate.resolve();
       server.state.bindingUpdateGate = null;
       const reads = opsOf(server, "bindings.list").length;
-      g1UpdateGate.resolve();
       await waitFor(() => {
         expect(opsOf(server, "bindings.list").length).toBeGreaterThan(reads);
         expect(dialogState.queryClient.isFetching({ queryKey })).toBe(0);
       });
       expect(opsOf(server, "bindings.update")).toMatchObject(firstUpdates);
 
-      // Another writer turned Every message off after Slack committed.
-      // A retained edit would overwrite that choice on the next Save.
-      server.state.bindings = server.state.bindings.map((row) =>
-        row.id === slackRow.id
-          ? { ...slackRow, updatedAt: "2026-12-12T11:00:00.000Z" }
-          : row,
-      );
-      const beforeSlack = opsOf(server, "bindings.list").length;
-      slackUpdateGate.resolve();
-      await waitFor(() => {
-        expect(opsOf(server, "bindings.list").length).toBeGreaterThan(
-          beforeSlack,
-        );
-        expect(dialogState.queryClient.isMutating()).toBe(0);
-      });
+      await waitFor(() => expect(dialogState.queryClient.isMutating()).toBe(0));
       expect(useBotSettingsDialogStore.getState().target).not.toBeNull();
       if (read === "unavailable") {
         expect(saveButton().disabled).toBe(true);
@@ -519,11 +532,8 @@ describe("bot settings dialog stored trigger edits and removals", () => {
           within(triggers).getByRole("button", { name: "Retry" }),
         );
       }
-      await within(dialog).findByDisplayValue("g2-release");
-      await within(channels).findByRole("checkbox", {
-        name: "Every message",
-        checked: false,
-      });
+      await openStoredTriggerRows(triggerDialog, user);
+      await within(triggerDialog).findByDisplayValue("g2-release");
       await waitFor(() => expect(saveButton().disabled).toBe(false));
       expect(opsOf(server, "bindings.update")).toMatchObject(firstUpdates);
       await user.click(saveButton());

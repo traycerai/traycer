@@ -34,6 +34,9 @@ const EPIC_ID = "agent-conversation-read-only";
 const HOST_ID = "conversation-host";
 const LEAD = "launch";
 const CHANGELOG = "changelog";
+const CHANGELOG_THREAD = "changelog-thread";
+const TODAY = new Date().setHours(10, 0, 0, 0);
+const YESTERDAY = TODAY - 24 * 60 * 60_000;
 const TILE = makeAgentConversationTileRef({
   epicId: EPIC_ID,
   fromChatId: LEAD,
@@ -42,12 +45,19 @@ const TILE = makeAgentConversationTileRef({
 });
 const scrollFactory = vi.fn();
 
-function event(id: number, from: string, to: string, text: string) {
+function event(input: {
+  readonly id: number;
+  readonly from: string;
+  readonly to: string;
+  readonly text: string;
+  readonly timestamp: number;
+}) {
+  const { id, from, to, text, timestamp } = input;
   return {
     hostId: HOST_ID,
     id,
     kind: "a2a_message" as const,
-    timestamp: id * 1_000,
+    timestamp,
     senderAgentId: from,
     receiverAgentId: to,
     responseId: null,
@@ -95,7 +105,7 @@ const handle = openFixtureSession({
 handleHostIds.set(handle, HOST_ID);
 handle.store.setState({
   chats: {
-    allIds: [LEAD, CHANGELOG],
+    allIds: [LEAD, CHANGELOG, CHANGELOG_THREAD],
     byId: {
       [LEAD]: chatProjection(LEAD, {
         title: "Launch lead",
@@ -106,6 +116,12 @@ handle.store.setState({
         title: "Changelog bot",
         chatKind: "bot",
         updatedAt: 21,
+      }),
+      [CHANGELOG_THREAD]: chatProjection(CHANGELOG_THREAD, {
+        title: "Feed history",
+        chatKind: "thread",
+        threadOf: CHANGELOG,
+        updatedAt: 22,
       }),
     },
   },
@@ -144,7 +160,7 @@ function restoredTile(): typeof TILE {
 }
 
 function renderView(
-  historyComplete: boolean,
+  history: "loading" | "complete" | "unavailable",
   active: boolean,
   visible: boolean,
 ) {
@@ -171,13 +187,51 @@ function renderView(
                   visible={visible}
                   conversation={agentConversation(
                     [
-                      event(1, LEAD, CHANGELOG, "Earlier"),
-                      event(2, CHANGELOG, LEAD, "Reply"),
+                      event({
+                        id: 1,
+                        from: LEAD,
+                        to: CHANGELOG,
+                        text: "Please collect every change merged since the last release, grouped by package, and leave out the ones that only touch tests.",
+                        timestamp: YESTERDAY + 12 * 60 * 60_000,
+                      }),
+                      event({
+                        id: 2,
+                        from: CHANGELOG,
+                        to: LEAD,
+                        text: "Done. Twelve changes across three packages; two only touch tests.",
+                        timestamp: YESTERDAY + 12 * 60 * 60_000 + 4 * 60_000,
+                      }),
+                      event({
+                        id: 3,
+                        from: LEAD,
+                        to: CHANGELOG,
+                        text: [
+                          "Mark these entries as breaking:",
+                          "",
+                          "```",
+                          "api 2.0.0",
+                          "cli 1.4.0",
+                          "```",
+                          "",
+                          "Keep the others as they are.",
+                        ].join("\n"),
+                        timestamp: TODAY,
+                      }),
+                      event({
+                        id: 4,
+                        from: CHANGELOG_THREAD,
+                        to: LEAD,
+                        text: "Marked. The notes say what changes for each.",
+                        timestamp: TODAY + 3 * 60_000,
+                      }),
                     ],
-                    { a: new Set([LEAD]), b: new Set([CHANGELOG]) },
+                    {
+                      a: new Set([LEAD]),
+                      b: new Set([CHANGELOG, CHANGELOG_THREAD]),
+                    },
                     null,
                   )}
-                  historyComplete={historyComplete}
+                  history={history}
                   landing={{
                     request: null,
                     settled: vi.fn(),
@@ -208,10 +262,32 @@ beforeEach(() => {
 describe("AgentConversationView read-only transcript", () => {
   it("renders without opening chat sessions or changing thread read state", async () => {
     useThreadReadStore.setState(threadReads);
-    renderView(true, true, true);
+    renderView("complete", true, true);
     await settleLegendList();
-    expect(screen.getByText("Earlier")).toBeTruthy();
-    expect(screen.getByText("Reply")).toBeTruthy();
+    const tile = screen.getByTestId("agent-conversation-tile");
+    expect(tile.textContent).toContain("Launch lead");
+    expect(tile.textContent).toContain("Changelog bot");
+    const bubbles = Array.from(
+      tile.querySelectorAll<HTMLElement>("[data-courier-bubble]"),
+    );
+    expect(bubbles).toHaveLength(4);
+    expect(bubbles[0].textContent).toContain("Please collect every change");
+    expect(bubbles[1].textContent).toContain("Done. Twelve changes");
+    expect(bubbles[2].textContent).toContain("Mark these entries as breaking");
+    expect(bubbles[3].textContent).toContain("Marked. The notes");
+    const rowForBubble = (index: number): HTMLElement => {
+      const row = bubbles[index].closest<HTMLElement>("[data-row-key]");
+      if (row === null) throw new Error("bubble is missing its transcript row");
+      return row;
+    };
+    expect(rowForBubble(0).textContent).toContain("Launch lead");
+    expect(rowForBubble(1).textContent).toContain("Changelog bot");
+    expect(rowForBubble(2).textContent).toContain("Launch lead");
+    expect(rowForBubble(3).textContent).toContain(
+      "Changelog bot · Feed history",
+    );
+    expect(tile.textContent).toContain("Yesterday");
+    expect(tile.textContent).toContain("Today");
     const scroller = document.querySelector(
       '[data-testid="chat-messages-scroll"]',
     );
@@ -224,13 +300,13 @@ describe("AgentConversationView read-only transcript", () => {
   });
 
   it("shows an incomplete history loading state without an error", () => {
-    renderView(false, true, true);
-    expect(screen.getByText("Loading earlier messages…")).toBeTruthy();
+    renderView("loading", true, true);
+    expect(screen.getByText("Loading this task's messages…")).toBeTruthy();
     expect(screen.queryByText(/error|failed/i)).toBeNull();
   });
 
   it("keeps hidden transcript content inactive and lets Page Down reach the body", async () => {
-    renderView(true, false, false);
+    renderView("complete", false, false);
     await settleLegendList();
     expect(document.querySelector('[data-active="false"]')).not.toBeNull();
     const pageDown = new KeyboardEvent("keydown", {

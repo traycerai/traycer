@@ -12,7 +12,7 @@ import {
   type BotConnectorSignIn,
 } from "@/hooks/bot-connectors/bot-connector-settings-client";
 import { usePressCapturedMutation } from "@/hooks/use-press-captured-mutation";
-import { useOpenLink } from "@/lib/links/open-link";
+
 import { botConnectorMutationKeys } from "@/lib/query-keys";
 
 interface PressedClaim {
@@ -24,17 +24,18 @@ interface PressedClaim {
 
 /**
  * Telegram's Connect: asks the server for the link that has Telegram make
- * this bot its own Telegram bot, and opens it; the person confirms in
+ * this bot its own Telegram bot, and shows it; the person confirms in
  * Telegram. The press runs under the sign-in and bot it was pressed for.
  * Nothing here holds or shows a token; `onOpened` starts the channels
  * read's wait for Telegram to read connected.
  */
 export function useTelegramClaimMutation(
   bot: ConnectorBotKey,
-  onOpened: () => void,
+  onOpened: (url: string, startedAt: number) => void,
+  mayClaim: () => boolean,
 ): UseMutationResult<void, Error, void> {
   const viewer = useBotConnectorViewer();
-  const openLink = useOpenLink();
+
   const lifetime = useRef<object | null>(null);
   useLayoutEffect(() => {
     const active = {};
@@ -55,6 +56,9 @@ export function useTelegramClaimMutation(
     {
       mutationKey: botConnectorMutationKeys.claimTelegram(),
       mutationFn: async (_variables, pressed) => {
+        if (!mayClaim() || lifetime.current !== pressed.lifetime)
+          throw new BotConnectorSettingsError({ kind: "unauthorized" });
+        const startedAt = Date.now();
         const { url } = await sendBotConnectorCall(
           pressed.client,
           { op: "channels.claim", bot: pressed.bot },
@@ -65,12 +69,7 @@ export function useTelegramClaimMutation(
           liveSignIn(pressed.client, pressed.origin) === null
         )
           return;
-        await openLink(url, "auth", null);
-        if (
-          lifetime.current === pressed.lifetime &&
-          liveSignIn(pressed.client, pressed.origin) !== null
-        )
-          onOpened();
+        onOpened(url, startedAt);
       },
     },
   );

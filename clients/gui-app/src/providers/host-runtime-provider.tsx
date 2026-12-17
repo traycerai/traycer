@@ -380,15 +380,17 @@ export function createHostRuntime<Registry extends VersionedRpcRegistry>(
               },
               // A frozen sandbox's refused attach grant ends its session on
               // `SANDBOX_FROZEN`. The frozen tile frame and picker row read
-              // the host list, so re-read it (the directory and the picker's
-              // registry query) instead of leaving the host looking awake.
+              // the host list, so re-read it (the directory, the picker's
+              // registry query and the sandbox list, which sits under the same
+              // prefix) instead of leaving the host looking awake.
               onRemoteSessionTerminal: (_hostId, fatal) => {
                 refreshHostListOnSandboxFrozen(fatal, {
                   refreshDirectory: () => directory.refresh(),
                   invalidateRegisteredHosts: () =>
-                    queryClient.invalidateQueries({
-                      queryKey: authQueryKeys.registeredHostsAll(),
-                    }),
+                    queryClient.invalidateQueries(
+                      { queryKey: authQueryKeys.registeredHostsAll() },
+                      { cancelRefetch: false },
+                    ),
                 });
               },
             })).messenger;

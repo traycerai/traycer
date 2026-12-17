@@ -91,7 +91,7 @@ function stampFrame(container: HTMLElement): HTMLElement {
 
 function expectPlainWaiting(): void {
   const waiting = screen.getByTestId("courier-waiting");
-  expect(waiting.textContent).toBe("Waiting");
+  expect(within(waiting).getByTestId("courier-waiting-bar")).not.toBeNull();
   expect(waiting.getAttribute("aria-hidden")).toBe("true");
   expect(screen.queryByRole("button", { name: /^Waiting/ })).toBeNull();
   expect(screen.queryByTestId("courier-waiting-send")).toBeNull();
@@ -101,7 +101,7 @@ function expectWaitingButton(name: string): HTMLElement {
   const button = screen.getByRole("button", { name });
   expect(button.getAttribute("data-testid")).toBe("courier-waiting-send");
   expect(button.getAttribute("aria-hidden")).toBeNull();
-  expect(button.textContent).toBe("Waiting");
+  expect(within(button).getByTestId("courier-waiting-bar")).not.toBeNull();
   expect(screen.queryByTestId("courier-waiting")).toBeNull();
   return button;
 }
@@ -220,7 +220,7 @@ describe("<UserMessageBody /> Waiting stamp in Focus view", () => {
     const button = within(stamp).getByRole("button", {
       name: "Waiting. Send now",
     });
-    expect(button.textContent).toBe("Waiting");
+    expect(within(button).getByTestId("courier-waiting-bar")).not.toBeNull();
     expect(stamp.querySelector("time")).toBeNull();
 
     await user.hover(button);

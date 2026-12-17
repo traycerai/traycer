@@ -1213,17 +1213,15 @@ describe("per-account task drafts (phone / localStorage path)", () => {
   });
 
   it("refuses drafts-claim-ownerless via applyDevicePreferenceOperation with CLAIM_TAKEN when another owner holds the claim", () => {
-    const parsedClaimed: unknown = JSON.parse(
-      JSON.stringify({
-        version: 1,
-        state: {
-          ownerlessClaim: ACCT_A,
-          drafts: {
-            [stampedKey(ACCT_A, CHAT_KEY)]: rawComposerRow("a-1", "A claimed"),
-          },
+    const parsedClaimed: unknown = structuredClone({
+      version: 1,
+      state: {
+        ownerlessClaim: ACCT_A,
+        drafts: {
+          [stampedKey(ACCT_A, CHAT_KEY)]: rawComposerRow("a-1", "A claimed"),
         },
-      }),
-    );
+      },
+    });
     if (!isFieldRecord(parsedClaimed)) {
       throw new Error("expected PreferenceFieldRecord");
     }

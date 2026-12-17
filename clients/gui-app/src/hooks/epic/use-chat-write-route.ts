@@ -2,7 +2,7 @@
  * {@link routeChatWrite} at the UI's call sites.
  *
  * The predicate answers about ONE chat row. This module is the seam that finds
- * the row and the host fact for it, so the affordances that dispatch
+ * the row for it, so the affordances that dispatch
  * `epic.renameChat` / `epic.setChatArchived` / `epic.deleteChat` all ask the
  * same question in the same order and cannot drift into four gates.
  *
@@ -19,20 +19,12 @@
  *
  * The row is read through the epic store, so the `null` -> stated transition
  * (the delta plane's base row arrives carrying no home, then the poll answers)
- * re-enables the affordance on the next publication - no remount, no refetch.
- *
- * The HOST fact is not reactive: `readEpicDocRecordArms` reads the ambient
- * negotiated-manifest registry, which is module state rather than a store. A
- * host that upgrades in place therefore takes effect on the next store
- * publication rather than instantly. That is acceptable here because
- * the transition it matters for - a host GAINING a record plane - moves rows
- * from enabled to disabled, and the epic re-projects when it happens.
+ * re-enables the affordance on the next publication.
  */
 import { useReactiveLocalHostId } from "@/hooks/host/use-reactive-local-host-id";
 import { useCallback, useSyncExternalStore } from "react";
 import { useMaybeOpenEpicHandle } from "@/providers/use-open-epic-handle";
 import { useEpicSessionHostId } from "@/hooks/epic/use-epic-session-host-id";
-import { readEpicDocRecordArms } from "@/stores/epics/open-epic/doc-record-arms";
 import {
   routeChatWrite,
   type ChatWriteRoute,
@@ -69,17 +61,15 @@ export function resolveChatWriteRoute(args: {
   readonly chatsById: Readonly<Record<string, ChatProjection>>;
   readonly isChatRow: boolean;
   readonly nodeId: string;
-  readonly sessionHostId: string | null;
 }): ChatWriteRoute {
   if (!args.isChatRow) return "registry-rpc";
-  return routeChatWrite({
+  return routeChatWrite(
     // `noUncheckedIndexedAccess` is off, so the index read needs the explicit
     // own-key check to distinguish a missing row from a present one.
-    chat: Object.hasOwn(args.chatsById, args.nodeId)
+    Object.hasOwn(args.chatsById, args.nodeId)
       ? args.chatsById[args.nodeId]
       : undefined,
-    docArm: readEpicDocRecordArms(args.sessionHostId),
-  });
+  );
 }
 
 /** How many blocking rows a bulk refusal names before it summarises. */
@@ -125,13 +115,6 @@ const EMPTY_CHATS_BY_ID: Readonly<Record<string, ChatProjection>> =
  * most of all - are mounted in contexts that do not always carry an epic
  * session, and a status gate is the last thing that should be able to take a
  * surface down.
- *
- * Ungating in that case is not a hole. The three mutations are epic-scoped
- * (`epicId` is a required parameter), so with no session there is nothing to
- * dispatch and nothing to misroute; and the host leg agrees by construction -
- * no session means no `sessionHostId`, and `readEpicDocRecordArms(null)`
- * answers "the doc is still a record source", which is the same
- * fact-one-satisfied `"registry-rpc"` a floor-era host gets.
  */
 function useChatsById(): Readonly<Record<string, ChatProjection>> {
   const handle = useMaybeOpenEpicHandle();

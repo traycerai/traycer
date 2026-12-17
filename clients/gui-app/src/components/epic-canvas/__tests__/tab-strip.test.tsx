@@ -35,7 +35,6 @@ import {
   within,
 } from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import * as Y from "yjs";
 import { afterEach, describe, expect, it, vi, type Mock } from "vitest";
 import { TabStrip } from "@/components/epic-canvas/canvas/tab-strip";
 import { EpicSessionContext } from "@/lib/registries/epic-session-registry";
@@ -49,12 +48,14 @@ import type {
   EpicNodeRef,
   SplitDirection,
 } from "@/stores/epics/canvas/types";
-import type { EpicStreamCallbacks } from "@traycer-clients/shared/host-transport/epic-stream-client";
-import type {
-  EpicStreamClientFactory,
-  OpenEpicStoreHandle,
-} from "@/stores/epics/open-epic/store";
-import type { SnapshotMetaEpic } from "@traycer/protocol/host/epic/snapshot-meta";
+import type { OpenEpicStoreHandle } from "@/stores/epics/open-epic/store";
+import {
+  answeringWorkspaceContext,
+  createLaneSessionDriver,
+  emptyWorkspaceContext,
+  laneArtifactRecord,
+  laneTask,
+} from "@/stores/epics/open-epic/test-support/lane-session-fixture";
 import {
   openStoreForTest,
   type OpenedStoreForTest,
@@ -540,72 +541,46 @@ const occupiedArtifactTabs = [
 const openedTestSessions: OpenedStoreForTest[] = [];
 
 async function openOccupiedArtifactTabSession(): Promise<OpenedStoreForTest> {
-  const captured: { value: EpicStreamCallbacks | null } = { value: null };
-  const streamClientFactory: EpicStreamClientFactory = (_epicId, callbacks) => {
-    captured.value = callbacks;
-    return {
-      applyUpdate: () => undefined,
-      awareness: () => undefined,
-      applyArtifactRoomUpdate: () => undefined,
-      artifactRoomAwareness: () => undefined,
-      retryMigration: () => undefined,
-      close: () => undefined,
-    };
-  };
+  const lanes = createLaneSessionDriver({
+    onLanesOpened: null,
+    unaries: answeringWorkspaceContext(
+      emptyWorkspaceContext({
+        epicId: "epic-1",
+        title: "Tab strip fixture",
+        permissionRole: "owner",
+      }),
+    ),
+  });
   const handle = openStoreForTest({
     epicId: "epic-1",
     userId: null,
-    factories: { streamClientFactory, laneSelection: null },
+    factories: lanes.factories,
     writeCommand: () =>
       new Promise<{ readonly hostId: string }>(() => undefined),
   });
-  if (captured.value === null) throw new Error("stream factory not invoked");
-
-  const seed = new Y.Doc();
-  const epic = seed.getMap<unknown>("epic");
-  const artifacts = new Y.Map<unknown>();
-  for (const tab of occupiedArtifactTabs) {
-    const entry = new Y.Map<unknown>();
-    entry.set("id", tab.id);
-    entry.set("kind", tab.type);
-    entry.set("title", tab.name);
-    entry.set("parentId", null);
-    entry.set("createdAt", 1);
-    entry.set("updatedAt", 2);
-    artifacts.set(tab.id, entry);
-  }
-  epic.set("title", "Tab strip fixture");
-  epic.set("artifacts", artifacts);
-  epic.set("chats", new Y.Map<unknown>());
-  const meta: SnapshotMetaEpic = {
-    schemaVersion: "1.0",
-    epicLight: {
-      id: "epic-1",
+  lanes.serve(
+    laneTask({
       title: "Tab strip fixture",
-      initialUserPrompt: "",
-      ticketCount: 0,
-      specCount: 1,
-      storyCount: 0,
-      reviewCount: 0,
-      status: "open",
-      createdAt: 0,
-      updatedAt: 0,
-      createdBy: "fixture",
-      version: "1",
-    },
-    permissionRole: "owner",
-    repos: [],
-    workspaces: [],
-    repoMapping: [],
-    workspaceFolders: [],
-    unresolvedRepos: [],
-    hostStateVectorBase64: btoa(
-      String.fromCharCode(...Y.encodeStateVector(seed)),
-    ),
-  };
-  captured.value.onConnectionStatus("open", null, true, null);
-  captured.value.onSnapshot(meta, Y.encodeStateAsUpdate(seed));
-  seed.destroy();
+      permissionRole: "owner",
+      artifactRecords: [
+        laneArtifactRecord({
+          id: occupiedArtifactTabs[0].id,
+          kind: "spec",
+          title: occupiedArtifactTabs[0].name,
+          parentId: null,
+          revision: 1,
+        }),
+        laneArtifactRecord({
+          id: occupiedArtifactTabs[1].id,
+          kind: "ticket",
+          title: occupiedArtifactTabs[1].name,
+          parentId: null,
+          revision: 1,
+          status: 0,
+        }),
+      ],
+    }),
+  );
 
   const submission = handle.store.getState().submitWriteCommand({
     kind: "rename-artifact",
@@ -771,6 +746,7 @@ describe("<TabStrip />", () => {
             originHostId: node.hostId,
             title,
             pendingMove: false,
+            runSettingsSummary: null,
           },
         ],
         null,

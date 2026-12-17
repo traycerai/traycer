@@ -5,6 +5,7 @@ import {
   type RenderHookResult,
 } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { useAuthStore } from "@/stores/auth/auth-store";
 import type { JsonContent } from "@traycer/protocol/common/registry";
 import type { ChatMessageDeliveryV142 } from "@traycer/protocol/host/agent/gui/message-delivery";
 import type { ChatSubscribeClientFrame } from "@traycer/protocol/host/agent/gui/subscribe";
@@ -244,6 +245,15 @@ function firstSentFrame(
 let handles: ChatSessionStoreHandle[] = [];
 
 beforeEach(() => {
+  useAuthStore.setState({
+    status: "signed-in",
+    contextMetadata: { userId: "user-1", username: "user-1" },
+    profile: {
+      userId: "user-1",
+      userName: "user-1",
+      email: "user-1@example.test",
+    },
+  });
   useComposerDraftStore.setState({
     drafts: {},
     pendingSubmittedDraftDeletes: {},
@@ -254,6 +264,11 @@ beforeEach(() => {
 
 afterEach(() => {
   cleanup();
+  useAuthStore.setState({
+    status: "signed-out",
+    contextMetadata: null,
+    profile: null,
+  });
   for (const handle of handles) handle.dispose();
   handles = [];
   useComposerDraftStore.setState({

@@ -26,10 +26,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, cleanup, render } from "@testing-library/react";
-import * as Y from "yjs";
 import type { ReactNode } from "react";
-import type { SnapshotMetaEpic } from "@traycer/protocol/host/epic/snapshot-meta";
-import type { EpicStreamCallbacks } from "@traycer-clients/shared/host-transport/epic-stream-client";
 import { HostClient } from "@traycer-clients/shared/host-client/host-client";
 import { mockLocalHostEntry } from "@traycer-clients/shared/host-client/mock/mock-host-directory";
 import { MockHostMessenger } from "@traycer-clients/shared/host-client/mock/mock-host-messenger";
@@ -62,11 +59,13 @@ import {
   __setAgentActivityPlaneAnsweringForTests,
 } from "@/stores/agent-activity-store";
 import { openStoreForTest } from "@/stores/epics/open-epic/test-support/open-store-for-test";
-import { INERT_ROOT_STATE_PORT } from "@/stores/epics/open-epic/test-support/root-state-port-fixture";
-import type {
-  EpicStreamClientFactory,
-  OpenEpicStoreHandle,
-} from "@/stores/epics/open-epic/store";
+import {
+  answeringWorkspaceContext,
+  createLaneSessionDriver,
+  emptyWorkspaceContext,
+  laneTask,
+} from "@/stores/epics/open-epic/test-support/lane-session-fixture";
+import type { OpenEpicStoreHandle } from "@/stores/epics/open-epic/store";
 import { createChatSessionStore } from "@/stores/chats/chat-session-store";
 import { IMMEDIATE_STREAM_FLUSH_COORDINATOR } from "@/stores/chats/stream-flush-coordinator";
 import { CHAT_STORE_TEST_ENVIRONMENT } from "@/stores/chats/test-support/chat-store-test-environment";
@@ -182,37 +181,6 @@ function createRecordChannelFixture(): RecordChannelFixture {
   };
 }
 
-function encodeBase64(bytes: Uint8Array): string {
-  return btoa(String.fromCharCode(...bytes));
-}
-
-function makeMeta(): SnapshotMetaEpic {
-  return {
-    schemaVersion: "1.0",
-    epicLight: {
-      id: EPIC_ID,
-      title: "Record poll parking",
-      initialUserPrompt: "",
-      ticketCount: 0,
-      specCount: 0,
-      storyCount: 0,
-      reviewCount: 0,
-      status: "open",
-      createdAt: 0,
-      updatedAt: 0,
-      createdBy: VIEWER_ID,
-      version: "1",
-    },
-    permissionRole: "editor",
-    repos: [],
-    workspaces: [],
-    repoMapping: [],
-    workspaceFolders: [],
-    unresolvedRepos: [],
-    hostStateVectorBase64: encodeBase64(Y.encodeStateVector(new Y.Doc())),
-  };
-}
-
 interface ParkableSession {
   readonly handle: OpenEpicStoreHandle;
   readonly disposed: boolean;
@@ -223,28 +191,23 @@ interface ParkableSession {
  * state, wrapped so the test can see the park DISPOSE it.
  */
 function buildParkableSession(): ParkableSession {
-  const captured: { value: EpicStreamCallbacks | null } = { value: null };
-  const factory: EpicStreamClientFactory = (_id, callbacks) => {
-    captured.value = callbacks;
-    return {
-      applyUpdate: () => undefined,
-      awareness: () => undefined,
-      applyArtifactRoomUpdate: () => undefined,
-      artifactRoomAwareness: () => undefined,
-      retryMigration: () => undefined,
-      close: () => undefined,
-    };
-  };
+  const lanes = createLaneSessionDriver({
+    unaries: answeringWorkspaceContext(
+      emptyWorkspaceContext({
+        epicId: EPIC_ID,
+        title: "Epic",
+        permissionRole: "editor",
+      }),
+    ),
+    onLanesOpened: null,
+  });
   const base = openStoreForTest({
     epicId: EPIC_ID,
     userId: VIEWER_ID,
-    factories: { streamClientFactory: factory, laneSelection: null },
+    factories: lanes.factories,
     writeCommand: null,
   });
-  if (captured.value === null) throw new Error("stream factory not invoked");
-  const seed = new Y.Doc();
-  seed.getMap("epic").set("chats", new Y.Map<unknown>());
-  captured.value.onSnapshot(makeMeta(), Y.encodeStateAsUpdate(seed));
+  lanes.serve(laneTask({ title: "Epic" }));
 
   let disposed = false;
   const realDispose = base.dispose.bind(base);
@@ -265,7 +228,6 @@ function buildParkableSession(): ParkableSession {
         realDispose();
       },
       hotArtifactRoomIdsForTests: () => [],
-      ...INERT_ROOT_STATE_PORT,
     },
     get disposed() {
       return disposed;

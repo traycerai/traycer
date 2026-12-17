@@ -1773,6 +1773,15 @@ describe("new-conversation modal shares the composer's placement semantics", () 
   });
 
   it("rehydrates text and workspace under the pool and keeps both on computer return", async () => {
+    useAuthStore.setState({
+      status: "signed-in",
+      contextMetadata: { userId: "user-1", username: "user-1" },
+      profile: {
+        userId: "user-1",
+        userName: "user-1",
+        email: "user-1@example.test",
+      },
+    });
     const folder: WorkspaceFolderInfo = {
       path: "/repo",
       name: "repo",
@@ -1809,6 +1818,17 @@ describe("new-conversation modal shares the composer's placement semantics", () 
     useNewConversationModalStore.setState({ draftPatchesByEpicId: {} });
     window.localStorage.setItem(NEW_CHAT_DRAFT_STORAGE_KEY, persistedBytes);
     vi.resetModules();
+    const { useAuthStore: freshAuthStore } =
+      await import("@/stores/auth/auth-store");
+    freshAuthStore.setState({
+      status: "signed-in",
+      contextMetadata: { userId: "user-1", username: "user-1" },
+      profile: {
+        userId: "user-1",
+        userName: "user-1",
+        email: "user-1@example.test",
+      },
+    });
     const freshNewChatStoreModule =
       await import("@/stores/epics/new-conversation-modal-store");
     expect(freshNewChatStoreModule.useNewConversationModalStore).not.toBe(
@@ -2127,6 +2147,7 @@ describe("new-conversation modal shares the composer's placement semantics", () 
       status: "signed-in",
       contextMetadata: { userId: "fake-user", username: "fake-user" },
     });
+    useNewConversationModalStore.getState().setContent("epic-1", DIRTY_CONTENT);
     const authority = prepareRealPoolPlacement({
       hosts: [],
       sessionHostId: POOL_HOST_ID,

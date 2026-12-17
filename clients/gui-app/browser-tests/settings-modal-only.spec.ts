@@ -8,9 +8,9 @@ declare global {
   }
 }
 
-// On a window wider than a phone, Settings and History are only modals: their
-// title bars have Close and no "Open as a tab" button. The phone keeps the
-// full-screen Settings page, a list of sections at /settings. The surfaces are the real ones (see
+// On a window wider than a phone, both Settings and History have promotion
+// buttons. The phone keeps the full-screen Settings page, a list of sections
+// at /settings. The surfaces are the real ones (see
 // `src/__tests__/browser/settings-modal-only.tsx`); each test saves its
 // screenshot before it asserts.
 
@@ -33,7 +33,7 @@ test.describe("desktop window", () => {
   test.use({ viewport: { width: 1280, height: 800 }, deviceScaleFactor: 1 });
 
   for (const theme of ["dark", "light"] as const) {
-    test(`Settings title bar has Close and no tab button (${theme})`, async ({
+    test(`Settings title bar has Close and an Open as tab button (${theme})`, async ({
       page,
     }) => {
       await open(page, `kind=settings&section=general&theme=${theme}`);
@@ -49,12 +49,12 @@ test.describe("desktop window", () => {
       ).toBeVisible();
       await expect(
         page.getByTestId("system-tab-modal-promote-settings"),
-      ).toHaveCount(0);
+      ).toBeVisible();
     });
   }
 
   for (const theme of ["dark", "light"] as const) {
-    test(`History title bar has Close and no tab button (${theme})`, async ({
+    test(`History title bar has Close and an Open as tab button (${theme})`, async ({
       page,
     }) => {
       await open(page, `kind=history&theme=${theme}`);
@@ -70,7 +70,7 @@ test.describe("desktop window", () => {
       ).toBeVisible();
       await expect(
         page.getByTestId("system-tab-modal-promote-history"),
-      ).toHaveCount(0);
+      ).toBeVisible();
     });
   }
 

@@ -22,6 +22,7 @@ import {
 } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { useAuthStore } from "@/stores/auth/auth-store";
 import { type ReactElement, type ReactNode } from "react";
 import type { JsonContent } from "@traycer/protocol/common/registry";
 import type { DraftDocument } from "@traycer/protocol/host";
@@ -436,7 +437,25 @@ describe("a new task's Start a factory idea (real editor)", () => {
 });
 
 describe("mounted landing editor host body updates", () => {
-  afterEach(() => resetDraftMirrorCoordinatorForTests());
+  beforeEach(() => {
+    useAuthStore.setState({
+      status: "signed-in",
+      contextMetadata: { userId: "user-1", username: "user-1" },
+      profile: {
+        userId: "user-1",
+        userName: "user-1",
+        email: "user-1@example.test",
+      },
+    });
+  });
+  afterEach(() => {
+    resetDraftMirrorCoordinatorForTests();
+    useAuthStore.setState({
+      status: "signed-out",
+      contextMetadata: null,
+      profile: null,
+    });
+  });
 
   it("projects the accepted host null selection on the first pool return", async () => {
     resetDraftMirrorCoordinatorForTests();

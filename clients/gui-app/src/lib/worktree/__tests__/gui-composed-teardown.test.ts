@@ -21,7 +21,6 @@ describe("runGuiComposedTeardown", () => {
         },
       ],
       stopShell,
-      stopTurn: vi.fn(),
       isCancelled: () => false,
     });
     expect(failures).toEqual([]);
@@ -48,7 +47,6 @@ describe("runGuiComposedTeardown", () => {
         },
       ],
       stopShell,
-      stopTurn: vi.fn(),
       isCancelled: () => false,
     });
     expect(failures).toEqual([
@@ -63,18 +61,20 @@ describe("runGuiComposedTeardown", () => {
     ).toBe("shell still running");
   });
 
-  it("awaits a chat-turn stop", async () => {
-    const stopTurn = vi.fn(() => Promise.resolve());
+  it("refuses a turn stop during folder removal", async () => {
     const failures = await runGuiComposedTeardown({
       stopTargets: [
         { kind: "chat-turn", holderKey: "chat:c1:chat-turn:working" },
       ],
       stopShell: vi.fn(),
-      stopTurn,
       isCancelled: () => false,
     });
-    expect(failures).toEqual([]);
-    expect(stopTurn).toHaveBeenCalledTimes(1);
+    expect(failures).toEqual([
+      {
+        holderKey: "chat:c1:chat-turn:working",
+        message: "Folder removal cannot stop a running turn.",
+      },
+    ]);
   });
 
   it("stops further targets once cancelled", async () => {
@@ -97,7 +97,6 @@ describe("runGuiComposedTeardown", () => {
         },
       ],
       stopShell,
-      stopTurn: vi.fn(),
       isCancelled: () => cancelled,
     });
     expect(failures).toEqual([]);

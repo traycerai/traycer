@@ -17,6 +17,7 @@ import {
 } from "@/hooks/epics/use-epic-collaborators-query";
 import { useEpicSendQueuedInvites } from "@/hooks/epic/use-epic-send-queued-invites-mutation";
 import { Analytics, AnalyticsEvent } from "@/lib/analytics";
+import { taskSharesOnlyWithTeam } from "@/lib/chats/chat-sharing-ux";
 import { useEpicSessionHostClient } from "@/hooks/epic/use-epic-session-host-client";
 import type { InviteCardProps } from "./invite-card";
 import type { TeamsAccessProps, PeopleWithAccessProps } from "./access-lists";
@@ -114,6 +115,7 @@ export interface SharingRefreshProps {
 
 export interface SharingPanelController {
   readonly canInvitePeople: boolean;
+  readonly showAgentSharing: boolean;
   readonly showTeams: boolean;
   readonly inviteCardProps: InviteCardProps;
   readonly peopleHint: string;
@@ -138,10 +140,11 @@ export function useEpicSharingPanelController(
   const cloudAuthorized = useAuthStore((state) =>
     authorizesCloudCapability(state.status),
   );
-  const { isOwner, canInvitePeople } = buildSharingCapabilities({
-    currentRole,
-    cloudAuthorized,
-  });
+  const { isOwner, canInvitePeople: roleAllowsInvites } =
+    buildSharingCapabilities({
+      currentRole,
+      cloudAuthorized,
+    });
   const shareableTeams = useEpicShareableTeams();
 
   // The Epic SESSION's client, and the mutations below moved with it: the
@@ -182,11 +185,14 @@ export function useEpicSharingPanelController(
   );
 
   const collaborators = collaboratorsQuery.data;
+  const teamOnly = taskSharesOnlyWithTeam(collaborators);
+  const canInvitePeople = roleAllowsInvites && !teamOnly;
+  const canShareWithTeam = isOwner && !teamOnly;
   const directUsers = collaborators?.directUsers ?? EMPTY_DIRECT_USERS;
   const { ownerTeam, teamRows, sharedTeamCount } = useTeamAccessRows(
     collaborators,
     shareableTeams,
-    isOwner,
+    canShareWithTeam,
   );
   const isLoading = computeIsLoading(collaboratorsQuery);
   const loadState = buildSharingAccessLoadState(
@@ -295,7 +301,7 @@ export function useEpicSharingPanelController(
   };
 
   const handleShareTeam = (team: TeamRow) => {
-    if (!isOwner) return;
+    if (!canShareWithTeam) return;
     if (!readCloudAuthorizedNow()) return;
     if (team.kind !== "unshared") return;
     dispatch({
@@ -383,6 +389,7 @@ export function useEpicSharingPanelController(
 
   return {
     canInvitePeople,
+    showAgentSharing: !teamOnly,
     // `loadState === "unauthorized"` belongs here beside the other two
     // non-`ready` states, or the section that carries the "can't be checked"
     // message is hidden by the very condition that produces it: `teamRows` is
@@ -526,7 +533,7 @@ function sharingPanelReducer(
 function useTeamAccessRows(
   collaborators: EpicCollaboratorsView | undefined,
   shareableTeams: ReadonlyArray<EpicShareableTeam>,
-  isOwner: boolean,
+  includeUnsharedTeams: boolean,
 ): {
   readonly ownerTeam: OwnerTeamRow | null;
   readonly teamRows: ReadonlyArray<TeamRow>;
@@ -543,10 +550,10 @@ function useTeamAccessRows(
       buildTeamRows(
         teams,
         shareableTeams,
-        isOwner,
+        includeUnsharedTeams,
         ownerTeamView?.teamId ?? null,
       ),
-    [isOwner, ownerTeamView, teams, shareableTeams],
+    [includeUnsharedTeams, ownerTeamView, teams, shareableTeams],
   );
   return { ownerTeam, teamRows, sharedTeamCount: teams.length };
 }

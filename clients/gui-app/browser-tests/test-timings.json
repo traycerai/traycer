@@ -116,7 +116,6 @@
   "browser-tests/courier-view-eye-shots.spec.ts": 52.5,
   "browser-tests/courier-waiting-send.spec.ts": 28.8,
   "browser-tests/courier-working-line-open.spec.ts": 8,
-  "browser-tests/courier-working-line.spec.ts": 8.8,
   "browser-tests/delete-to-line-end.spec.ts": 3.7,
   "browser-tests/diff-edit.spec.ts": 10.2,
   "browser-tests/docx-preview.spec.ts": 9.5,

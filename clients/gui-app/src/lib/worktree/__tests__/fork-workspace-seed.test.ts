@@ -8,6 +8,7 @@ import {
   buildAbForkWorkspaceSeed,
   buildForkWorkspaceSeed,
   buildForkWorkspaceSeedFromWorkspaceFolders,
+  threadForkWorktreeIntent,
   visibleWorktreeIntent,
 } from "@/lib/worktree/fork-workspace-seed";
 
@@ -96,6 +97,15 @@ describe("visibleWorktreeIntent", () => {
       "/repo-a",
       "/repo-c",
     ]);
+  });
+});
+
+describe("threadForkWorktreeIntent", () => {
+  // A folderless chat's `{ entries: [] }` is proven through `/btw` and Cross
+  // Question; an empty binding not marked folderless is not folderless.
+  it("is null for a chat with no binding or an empty one, so the thread takes its bot's folders", () => {
+    expect(threadForkWorktreeIntent(null, null)).toBeNull();
+    expect(threadForkWorktreeIntent({ entries: [] }, null)).toBeNull();
   });
 });
 

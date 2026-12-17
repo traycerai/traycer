@@ -193,6 +193,11 @@ export function providerSupportsManagedProfiles(
   );
 }
 
+export const PROVIDERS_COPY = {
+  title: "Providers",
+  description: "Sign-ins, keys and tools for each coding agent.",
+};
+
 /**
  * Which page the provider rail and tabs are drawn for. Providers keeps every
  * tab the provider has. A host-read MCP servers page (an older pick that

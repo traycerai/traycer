@@ -14,7 +14,6 @@ import {
   screen,
   waitFor,
 } from "@testing-library/react";
-import * as Y from "yjs";
 import {
   afterEach,
   beforeAll,
@@ -57,7 +56,13 @@ import {
   openStoreForTest,
   type OpenedStoreForTest,
 } from "@/stores/epics/open-epic/test-support/open-store-for-test";
-import type { ArtifactProjection } from "@/stores/epics/open-epic/types";
+import {
+  answeringWorkspaceContext,
+  createLaneSessionDriver,
+  emptyWorkspaceContext,
+  laneTask,
+} from "@/stores/epics/open-epic/test-support/lane-session-fixture";
+import { epicArtifactRecordSchema } from "@traycer/protocol/host/epic/state-subscribe";
 import { createAppQueryClient } from "@/lib/query-client";
 import {
   createTwoPeerHostClient,
@@ -201,34 +206,6 @@ let queryClient: QueryClient;
 let peers: TwoPeerHostClient;
 const sessions: OpenedStoreForTest[] = [];
 
-function writeArtifact(
-  session: OpenedStoreForTest,
-  fields: Partial<ArtifactProjection> & Pick<ArtifactProjection, "id">,
-): void {
-  const { doc } = session;
-  act(() => {
-    doc.transact(() => {
-      const root = doc.getMap<unknown>("epic");
-      const known = root.get("artifacts");
-      const artifacts: Y.Map<unknown> =
-        known instanceof Y.Map ? known : new Y.Map();
-      if (artifacts !== known) root.set("artifacts", artifacts);
-      const entry = new Y.Map<unknown>();
-      artifacts.set(fields.id, entry);
-      const written = {
-        title: "Untitled",
-        parentId: null,
-        artifactRoomId: null,
-        createdAt: 0,
-        updatedAt: 0,
-        createdManually: false,
-        ...fields,
-      };
-      for (const [key, value] of Object.entries(written)) entry.set(key, value);
-    });
-  });
-}
-
 const FILE_ARTIFACT = {
   id: "file-1",
   kind: "file",
@@ -261,25 +238,39 @@ const HTML_ARTIFACT = {
 
 /** The task's one open session: the replica every handle below reads. */
 async function openTaskSession(): Promise<OpenedStoreForTest> {
+  const driver = createLaneSessionDriver({
+    unaries: answeringWorkspaceContext(
+      emptyWorkspaceContext({
+        epicId: EPIC_ID,
+        title: "Task",
+        permissionRole: "editor",
+      }),
+    ),
+    onLanesOpened: null,
+  });
   const session = openStoreForTest({
     epicId: EPIC_ID,
     userId: null,
-    factories: {
-      streamClientFactory: () => ({
-        applyUpdate: () => undefined,
-        awareness: () => undefined,
-        applyArtifactRoomUpdate: () => undefined,
-        artifactRoomAwareness: () => undefined,
-        retryMigration: () => undefined,
-        close: () => undefined,
-      }),
-      laneSelection: null,
-    },
+    factories: driver.factories,
     writeCommand: null,
   });
   sessions.push(session);
-  writeArtifact(session, FILE_ARTIFACT);
-  writeArtifact(session, HTML_ARTIFACT);
+  driver.serve(
+    laneTask({
+      title: "Task",
+      artifactRecords: [FILE_ARTIFACT, HTML_ARTIFACT].map((fields) =>
+        epicArtifactRecordSchema.parse({
+          title: "Untitled",
+          parentId: null,
+          createdAt: 0,
+          updatedAt: 0,
+          createdManually: false,
+          revision: 1,
+          ...fields,
+        }),
+      ),
+    }),
+  );
   await act(async () => {
     await session.flush();
   });

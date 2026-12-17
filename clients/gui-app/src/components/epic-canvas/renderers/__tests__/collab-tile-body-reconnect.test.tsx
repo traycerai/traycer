@@ -618,9 +618,6 @@ function createBodyRig(
     epicId: EPIC_ID,
     userId,
     factories: {
-      streamClientFactory: () => {
-        throw new Error("the legacy stream must not open on the lane arm");
-      },
       laneSelection,
     },
     writeCommand: null,
@@ -4129,7 +4126,7 @@ describe("CollabTileBody reconnect copy (real store, fake transport)", () => {
     expect(rig.outboundWrites).toHaveLength(0);
   });
 
-  it("does not change a retained outgoing queue when a repointed handle accepts a marked same-guid seed", async () => {
+  it("preserves pending outgoing body edits when a repointed handle accepts a marked same-guid seed", async () => {
     const sharedSeeds = new Map<string, HostBodySeed>();
     const outgoing = createBodyRig(sharedSeeds, null);
     const incoming = createBodyRig(sharedSeeds, null);
@@ -4151,26 +4148,23 @@ describe("CollabTileBody reconnect copy (real store, fake transport)", () => {
     outgoingBody.insert(outgoingBody.length, [retainedParagraph]);
     await settleLeaseAttach(outgoing.handle);
     expect(outgoing.outboundWrites.length).toBeGreaterThan(0);
+    expect(outgoing.handle.mountedBodyOwesUnacknowledgedWork?.(NODE_A.id)).toBe(
+      true,
+    );
 
     await outgoing.holdTransport();
-    outgoing.handle.doc
-      .getMap("epic")
-      .set("title", "Retained root edit while disconnected");
-    await settleLeaseAttach(outgoing.handle);
-    const retainedQueueSize =
-      outgoing.handle.store.getState().unsyncedQueueSize;
-    expect(retainedQueueSize).toBe(1);
+    expect(outgoing.handle.store.getState().isDirty).toBe(true);
     registry.acquireMounted(EPIC_ID, () => outgoing.handle);
+    expect(registry.hasUnsyncedEdits(EPIC_ID)).toBe(true);
     expect(
       registry.replaceMounted(EPIC_ID, outgoing.handle, incoming.handle, {
         hostStamp: "host-a",
         ownerIdentityKey: "owner-a",
-        editsTransferredToReplacement: false,
       }),
     ).toBe(true);
-    expect(registry.retainedQueueSizesForTests(EPIC_ID)).toEqual([
-      retainedQueueSize,
-    ]);
+    expect(registry.retainedCountForTests(EPIC_ID)).toBe(1);
+    const retainedQuitRows = registry.getUnsyncedQuitSnapshot();
+    expect(retainedQuitRows).toMatchObject([{ epicId: EPIC_ID }]);
     const outgoingWritesAtRepoint = outgoing.outboundWrites.length;
 
     await incoming.announceEpoch("editor");
@@ -4186,10 +4180,15 @@ describe("CollabTileBody reconnect copy (real store, fake transport)", () => {
         ?.getAttribute("contenteditable"),
     ).toBe("false");
     expect(incoming.outboundWrites).toHaveLength(0);
+    expect(
+      incoming.handle.store.getState().retainedUnsyncedEdits,
+    ).toMatchObject({
+      liveIsDirty: false,
+    });
+    expect(outgoing.handle.store.getState().isDirty).toBe(true);
     expect(outgoing.outboundWrites).toHaveLength(outgoingWritesAtRepoint);
-    expect(registry.retainedQueueSizesForTests(EPIC_ID)).toEqual([
-      retainedQueueSize,
-    ]);
+    expect(registry.retainedCountForTests(EPIC_ID)).toBe(1);
+    expect(registry.getUnsyncedQuitSnapshot()).toEqual(retainedQuitRows);
     const retainedBody = outgoing.handle.store
       .getState()
       .getArtifactFragment(NODE_A.id);

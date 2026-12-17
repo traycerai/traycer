@@ -10,10 +10,15 @@ import * as Y from "yjs";
 import { artifactBodyFragmentName } from "@traycer/protocol/persistence/epic/artifacts";
 import { POOL_HOST_ID } from "@traycer-clients/shared/host-client/host-directory";
 import {
+  openTaskLanes,
   useWaitRigHooks,
   type WaitRig,
 } from "@/lib/registries/test-support/epic-session-wait-rig";
-import { assertTestFixture } from "@/lib/registries/test-support/epic-session-pool-test-support";
+import {
+  assertPoolTaskLanes,
+  assertTestFixture,
+  poolStatusLaneSnapshot,
+} from "@/lib/registries/test-support/epic-session-pool-test-support";
 import {
   expectNeverReadOnly,
   expectTypedWordsOnce,
@@ -204,8 +209,23 @@ describe("a window whose connection to the pool is away when the computer is rea
         await advance(60_000);
         setTaskLanes(rig, interrupt.sessionIndex, interrupt.away);
         await rig.flush();
+        if (interrupt.sessionIndex === computer.index) await advance(15_000);
         setTaskLanes(rig, interrupt.sessionIndex, interrupt.back);
         await rig.flush();
+        if (interrupt.sessionIndex === computer.index) {
+          assertPoolTaskLanes(computer.session, "expected the computer lanes");
+          act(() => {
+            computer.session.status?.onSnapshot(
+              poolStatusLaneSnapshot(computer.epoch),
+              true,
+            );
+          });
+          await rig.flush();
+          await advance(10_000);
+          expect(rig.registry.peek(rig.epicId)).toBe(rig.poolHandle);
+          openTaskLanes(computer.session, computer.epoch, [artifactId], []);
+          await rig.flush();
+        }
       }
       await advance(leftAfterInterrupt);
       expect(rig.servingHostId(), "before the 90 s").toBe(POOL_HOST_ID);

@@ -1,6 +1,12 @@
 import type { ReactNode } from "react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { act, cleanup, render, screen } from "@testing-library/react";
+import {
+  act,
+  cleanup,
+  fireEvent,
+  render,
+  screen,
+} from "@testing-library/react";
 import { afterEach, beforeEach, vi } from "vitest";
 import type { ChatAppearance } from "@traycer/protocol/host/epic/chat-appearance";
 import type { ConnectorBindingSchema } from "@traycer/protocol/environment/connector-bindings";
@@ -113,11 +119,6 @@ vi.mock(
     useRecordWriteServingHostId: (hostId: string | null) => hostId,
   }),
 );
-vi.mock("@/hooks/ui/use-mobile-viewport", async (importOriginal) => ({
-  ...(await importOriginal<typeof import("@/hooks/ui/use-mobile-viewport")>()),
-  useIsMobileViewport: () => false,
-}));
-
 export const EPIC_ID = "task-dialog-channels";
 export const HOST_ID = "host-dialog-channels";
 export const OWNER_ID = "owner-dialog-channels";
@@ -239,6 +240,15 @@ export function openDialog(
   ownerId: string | null,
   pictureRoutes: boolean,
 ): void {
+  openDialogAtTab(server, ownerId, pictureRoutes, "channels");
+}
+
+export function openDialogAtTab(
+  server: Server,
+  ownerId: string | null,
+  pictureRoutes: boolean,
+  tab: "profile" | "channels" | "triggers",
+): void {
   warmTask(ownerId);
   act(() => {
     openBotSettings(EPIC_ID, BOT_ID, null, null);
@@ -247,6 +257,15 @@ export function openDialog(
     wrapper: (props: { readonly children: ReactNode }) =>
       withProviders(server, pictureRoutes, props.children),
   });
+  if (tab !== "profile") {
+    const label = tab === "channels" ? "Channels" : "Triggers";
+    act(() => {
+      fireEvent.mouseDown(screen.getByRole("tab", { name: label }), {
+        button: 0,
+        ctrlKey: false,
+      });
+    });
+  }
 }
 
 export function saveButton(): HTMLButtonElement {

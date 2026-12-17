@@ -1,23 +1,5 @@
-/**
- * The store-backed chat RECORD channel.
- *
- * Since the single-write pivot the epic Y.Doc is no longer where a chat's
- * existence is recorded: creation writes only the chat database, and the upgrade
- * sweep DELETES a doc entry once its chat is proven published. These tests drive
- * the session through both halves - `epic.listChatRecords` rows in through
- * `applyChatRecords`, doc entries in through the epic stream - and assert what
- * the renderer's record table is in each combination.
- *
- * The ablation each of these is written against: with the union removed
- * (`chats` = the doc projection), the first test's chat is in no slice at all -
- * no record, no tree row, nothing to rename.
- *
- * The second describe block drives the PUSH half (`applyChatRecordDelta`,
- * multi-host-chats record layer) into the SAME table, with its own ablations
- * named on each test.
- */
+/** The projected chat table receives both list answers and stream deltas. */
 import { afterEach, describe, expect, it } from "vitest";
-import * as Y from "yjs";
 import type {
   ChatOldHistory,
   ChatRecordHeadStamp,
@@ -26,72 +8,18 @@ import type {
   ChatRecordSummaryV17,
   ChatRecordSummaryStreamV16,
 } from "@traycer/protocol/host/epic/chat-records";
-import type { EpicStreamCallbacks } from "@traycer-clients/shared/host-transport/epic-stream-client";
-import type { SnapshotMetaEpic } from "@traycer/protocol/host/epic/snapshot-meta";
-import type { ChatRunSettings } from "@traycer/protocol/host/agent/gui/subscribe";
-import { createTypedMap } from "@traycer/protocol/utils/yjs-utils";
+import {
+  answeringWorkspaceContext,
+  createLaneSessionDriver,
+  emptyWorkspaceContext,
+  laneTask,
+} from "@/stores/epics/open-epic/test-support/lane-session-fixture";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import { chatRecordKey } from "@/stores/epics/open-epic/chat-record-head";
-import { type EpicStreamClientFactory } from "@/stores/epics/open-epic/store";
 import {
   openStoreForTest,
   type OpenedStoreForTest,
 } from "@/stores/epics/open-epic/test-support/open-store-for-test";
-
-function encodeBase64(bytes: Uint8Array): string {
-  return btoa(String.fromCharCode(...bytes));
-}
-
-function makeMeta(): SnapshotMetaEpic {
-  return {
-    schemaVersion: "1.0",
-    epicLight: {
-      id: "epic-test",
-      title: "Epic test",
-      initialUserPrompt: "",
-      ticketCount: 0,
-      specCount: 0,
-      storyCount: 0,
-      reviewCount: 0,
-      status: "open",
-      createdAt: 0,
-      updatedAt: 0,
-      createdBy: "u",
-      version: "1",
-    },
-    permissionRole: "editor",
-    repos: [],
-    workspaces: [],
-    repoMapping: [],
-    workspaceFolders: [],
-    unresolvedRepos: [],
-    hostStateVectorBase64: encodeBase64(Y.encodeStateVector(new Y.Doc())),
-  };
-}
-
-/** A doc chat entry, exactly as a pre-pivot build projected one. */
-function docChatEntry(args: {
-  readonly id: string;
-  readonly title: string;
-  readonly parentId: string | null;
-  readonly hostId: string | null;
-  readonly userId?: string;
-  readonly settings?: ChatRunSettings;
-}): Y.Map<unknown> {
-  const chat = new Y.Map<unknown>();
-  chat.set("id", args.id);
-  chat.set("title", args.title);
-  chat.set("parentId", args.parentId);
-  chat.set("createdAt", 1);
-  chat.set("updatedAt", 1);
-  chat.set("isTitleEditedByUser", false);
-  if (args.hostId !== null) chat.set("hostId", args.hostId);
-  if (args.userId !== undefined) chat.set("userId", args.userId);
-  if (args.settings !== undefined) {
-    chat.set("settings", createTypedMap(args.settings));
-  }
-  return chat;
-}
 
 /**
  * An `epic.listChatRecords@1.7` row. `docResident: false` by default because
@@ -124,70 +52,43 @@ function record(
   };
 }
 
-interface Session {
-  readonly handle: OpenedStoreForTest;
-  readonly callbacks: EpicStreamCallbacks;
-  /** Applies a doc mutation the way the host's replicated update would. */
-  readonly mutateDoc: (mutate: (chats: Y.Map<unknown>) => void) => void;
+/**
+ * The same row as a `host.chatRecords.subscribe` upsert carries it: the stream
+ * shape, which states neither `docResident` nor `evicted` (both are the list's).
+ */
+function streamRecord(
+  overrides: Partial<ChatRecordSummaryStreamV16>,
+): ChatRecordSummaryStreamV16 {
+  const { docResident: _docResident, evicted: _evicted, ...row } = record({});
+  return { ...row, ...overrides };
 }
 
-function newSession(seedDoc: (doc: Y.Doc) => void): Session {
-  const captured: { value: EpicStreamCallbacks | null } = { value: null };
-  const factory: EpicStreamClientFactory = (_id, callbacks) => {
-    captured.value = callbacks;
-    return {
-      applyUpdate: () => undefined,
-      awareness: () => undefined,
-      applyArtifactRoomUpdate: () => undefined,
-      artifactRoomAwareness: () => undefined,
-      retryMigration: () => undefined,
-      close: () => undefined,
-    };
-  };
+interface LaneSession {
+  readonly handle: OpenedStoreForTest;
+}
+
+/** An editor's task served empty over the lanes; its chats come from listed rows. */
+function newLaneSession(): LaneSession {
+  const lanes = createLaneSessionDriver({
+    unaries: answeringWorkspaceContext(
+      emptyWorkspaceContext({
+        epicId: "epic-test",
+        title: "",
+        permissionRole: "editor",
+      }),
+    ),
+    onLanesOpened: null,
+  });
   const handle = openStoreForTest({
     epicId: "epic-test",
     userId: null,
-    // The factories go to the COMPOSITION now, not the store:
-    // `createOpenEpicStore` stopped constructing a runtime, so a
-    // suite that used to hand it a `streamClientFactory` has nothing
-    // to hand it. `handle.doc` still resolves because this harness
-    // builds the runtime in THIS thread.
-    factories: {
-      streamClientFactory: factory,
-      laneSelection: null,
-    },
+    factories: lanes.factories,
     // Explicit: `null` means this suite never writes, so a write in
     // one that said so fails rather than resolving quietly.
     writeCommand: null,
   });
-  if (captured.value === null) throw new Error("factory not invoked");
-  const seed = new Y.Doc();
-  seedDoc(seed);
-  captured.value.onSnapshot(makeMeta(), Y.encodeStateAsUpdate(seed));
-  return {
-    handle,
-    callbacks: captured.value,
-    mutateDoc: (mutate) => {
-      const chats = handle.doc.getMap("epic").get("chats");
-      if (!(chats instanceof Y.Map)) throw new Error("no chats map");
-      mutate(chats as Y.Map<unknown>);
-    },
-  };
-}
-
-/**
- * Keyed explicitly rather than read back off each entry: a `Y.Map` that has not
- * been integrated into a doc yet answers `undefined` to `get`, so the id has to
- * travel beside it.
- */
-function seedChats(
-  entries: ReadonlyArray<readonly [string, Y.Map<unknown>]>,
-): (doc: Y.Doc) => void {
-  return (doc) => {
-    const chats = new Y.Map<unknown>();
-    for (const [id, entry] of entries) chats.set(id, entry);
-    doc.getMap("epic").set("chats", chats);
-  };
+  lanes.serve(laneTask({ title: "" }));
+  return { handle };
 }
 
 function signedInAs(userId: string): void {
@@ -207,9 +108,9 @@ afterEach(() => {
   useAuthStore.getState().setSignedOut();
 });
 
-describe("chats.byId unions the host's records with the doc projection", () => {
+describe("chats.byId projects the host's listed records", () => {
   it("gives a swept chat back its record, its tree row and its parent", () => {
-    const session = newSession(seedChats([]));
+    const session = newLaneSession();
     session.handle.store.getState().applyChatRecords(
       [
         record({ chatId: "parent", title: "Parent" }),
@@ -224,8 +125,6 @@ describe("chats.byId unions the host's records with the doc projection", () => {
     );
 
     const state = session.handle.store.getState();
-    // The doc knows about neither - that is the post-sweep steady state.
-    expect(state.docChats.allIds).toEqual([]);
     expect(state.chats.allIds.slice().sort()).toEqual(["parent", "swept"]);
     expect(state.chats.byId.swept).toEqual({
       id: "swept",
@@ -243,6 +142,9 @@ describe("chats.byId unions the host's records with the doc projection", () => {
       docResident: false,
       pendingMove: false,
       settings: null,
+      // The row's `runSettingsSummary`, which the fixture sets to "claude".
+      listedHarnessId: "claude",
+      runSettingsSummary: "claude",
       archivedAt: null,
     });
     // Tree position, which is what a store-only chat lost entirely.
@@ -252,358 +154,13 @@ describe("chats.byId unions the host's records with the doc projection", () => {
     session.handle.dispose();
   });
 
-  it("keeps a doc-only legacy chat, by the same reference, in doc-only mode", () => {
-    const session = newSession(
-      seedChats([
-        [
-          "legacy",
-          docChatEntry({
-            id: "legacy",
-            title: "Legacy chat",
-            parentId: null,
-            hostId: null,
-          }),
-        ],
-      ]),
-    );
-    const state = session.handle.store.getState();
-    expect(state.chats.allIds).toEqual(["legacy"]);
-    expect(state.chats.byId.legacy.title).toBe("Legacy chat");
-    // Legacy `null` hostId semantics survive: nothing invented a host for a
-    // record no registry answered for.
-    expect(state.chats.byId.legacy.hostId).toBeNull();
-    // Doc-only mode hands the doc slice through by reference, so nothing
-    // downstream of `chats` sees a change it has to re-render for.
-    expect(state.chats).toBe(state.docChats);
-    session.handle.dispose();
-  });
-
-  it("degrades to doc-only when the host lacks the method", () => {
-    // `E_HOST_UNSUPPORTED` means the sync hook never calls `applyChatRecords`,
-    // so this session is exactly the doc-only one.
-    const session = newSession(
-      seedChats([
-        [
-          "legacy",
-          docChatEntry({
-            id: "legacy",
-            title: "Legacy chat",
-            parentId: null,
-            hostId: "host-1",
-          }),
-        ],
-      ]),
-    );
-    const state = session.handle.store.getState();
-    expect(state.chatRecords.allIds).toEqual([]);
-    expect(state.chats.allIds).toEqual(["legacy"]);
-    expect(state.tree.rootIds).toEqual(["legacy"]);
-    session.handle.dispose();
-  });
-
-  it("does not duplicate a chat present in both, and lets the row win", () => {
-    const session = newSession(
-      seedChats([
-        [
-          "both",
-          docChatEntry({
-            id: "both",
-            title: "Frozen doc title",
-            parentId: null,
-            hostId: "host-1",
-          }),
-        ],
-      ]),
-    );
-    session.handle.store.getState().applyChatRecords(
-      [
-        record({
-          chatId: "both",
-          title: "Renamed since",
-          isTitleEditedByUser: true,
-          parentChatId: null,
-          archived: true,
-          archivedAt: 5_000,
-        }),
-      ],
-      null,
-    );
-
-    const state = session.handle.store.getState();
-    expect(state.chats.allIds).toEqual(["both"]);
-    // Every field the row carries: the doc's copy froze at whatever an earlier
-    // build last projected.
-    expect(state.chats.byId.both.title).toBe("Renamed since");
-    expect(state.chats.byId.both.isTitleEditedByUser).toBe(true);
-    expect(state.chats.byId.both.archivedAt).toBe(5_000);
-    expect(state.tree.nodeById.both.title).toBe("Renamed since");
-    session.handle.dispose();
-  });
-
-  it("publishes a doc-backed chat update when only its profile binding changes", () => {
-    signedInAs("user-a");
-    const firstSettings: ChatRunSettings = {
-      harnessId: "claude",
-      model: "sonnet-4.5",
-      permissionMode: "full_access",
-      reasoningEffort: null,
-      serviceTier: null,
-      agentMode: "regular",
-      profileId: "work",
-      ultracode: false,
-      profileBinding: {
-        kind: "key",
-        key: {
-          providerId: "claude-code",
-          accountId: "first-synthetic-key",
-          organizationId: null,
-        },
-      },
-    };
-    const nextBinding: NonNullable<ChatRunSettings["profileBinding"]> = {
-      kind: "key",
-      key: {
-        providerId: "claude-code",
-        accountId: "second-synthetic-key",
-        organizationId: null,
-      },
-    };
-    const session = newSession(
-      seedChats([
-        [
-          "bound",
-          docChatEntry({
-            id: "bound",
-            title: "Bound chat",
-            parentId: null,
-            hostId: "host-1",
-            userId: "user-a",
-            settings: firstSettings,
-          }),
-        ],
-      ]),
-    );
-    const store = session.handle.store;
-    store.getState().applyChatRecordDelta({
-      kind: "upsert",
-      epicId: "epic-test",
-      record: record({ chatId: "bound", revision: 1 }),
-    });
-    const before = store.getState().chats.byId.bound;
-    expect(before.settings?.profileBinding).toEqual(
-      firstSettings.profileBinding,
-    );
-
-    session.mutateDoc((chats) => {
-      const chat = chats.get("bound");
-      if (!(chat instanceof Y.Map)) throw new Error("no doc entry");
-      chat.set(
-        "settings",
-        createTypedMap({ ...firstSettings, profileBinding: nextBinding }),
-      );
-    });
-
-    const after = store.getState().chats.byId.bound;
-    expect(after).not.toBe(before);
-    expect(after.settings?.profileBinding).toEqual(nextBinding);
-    session.handle.dispose();
-  });
-
-  it("keeps the published chats identity across a doc patch the union masks", () => {
-    // A chat present in BOTH sources holds a fresh MERGED object in the union
-    // on every recompute (the row wins each field, the doc supplies settings),
-    // so a per-entry REFERENCE gate can never say "unchanged" for it.
-    // Ablation: gate `unionInto`'s publish on reference equality instead of
-    // `chatSlicesEq` and the doc mutation below - masked field-for-field by
-    // the row - hands every chat consumer a new `chats` identity carrying the
-    // same content.
-    const session = newSession(
-      seedChats([
-        [
-          "both",
-          docChatEntry({
-            id: "both",
-            title: "Frozen doc title",
-            parentId: null,
-            hostId: "host-1",
-          }),
-        ],
-      ]),
-    );
-    const store = session.handle.store;
-    store
-      .getState()
-      .applyChatRecords([record({ chatId: "both", title: "Row title" })], null);
-    const before = store.getState().chats;
-    expect(before.byId.both.title).toBe("Row title");
-
-    // A doc-side write to a field the row overrides anyway: the DOC slice
-    // changes, the union's content does not.
-    session.mutateDoc((chats) => {
-      const entry = chats.get("both");
-      if (!(entry instanceof Y.Map)) throw new Error("no doc entry");
-      (entry as Y.Map<unknown>).set("title", "Doc renamed underneath");
-    });
-
-    expect(store.getState().docChats.byId.both.title).toBe(
-      "Doc renamed underneath",
-    );
-    expect(store.getState().chats).toBe(before);
-    session.handle.dispose();
-  });
-
-  it("un-aliases `chats` from `docChats` the moment a record answers, even when the projected content is byte-for-byte identical", () => {
-    // The reverse of the alias-preserving test above: doc-only mode publishes
-    // `chats` AS `docChats` (same object), and `chats === docChats` is what a
-    // consumer reads as "no record layer here". If the FIRST record answer
-    // for a row projects to content structurally equal to what the doc
-    // already held, a naive splice of both sides independently would hand
-    // back the same shared `prev` object for both - `chats` would still ===
-    // `docChats` after the record layer arrived, silently lying about it.
-    const session = newSession(
-      seedChats([
-        [
-          "both",
-          (() => {
-            const chat = docChatEntry({
-              id: "both",
-              title: "Same content",
-              parentId: null,
-              hostId: "host-1",
-            });
-            // Match every field `chatProjectionFromRecord` will produce below,
-            // so the two projections compare EQUAL field-for-field.
-            chat.set("userId", "user-a");
-            chat.set("updatedAt", 2);
-            chat.set("archivedAt", null);
-            return chat;
-          })(),
-        ],
-      ]),
-    );
-    const store = session.handle.store;
-    expect(store.getState().chats).toBe(store.getState().docChats);
-    const beforeRow = store.getState().chats.byId.both;
-
-    store.getState().applyChatRecords(
-      [
-        record({
-          chatId: "both",
-          title: "Same content",
-          ownerUserId: "user-a",
-          originHostId: "host-1",
-          updatedAt: 2,
-          archived: false,
-          archivedAt: null,
-        }),
-      ],
-      null,
-    );
-
-    // Un-aliased even though nothing about the content changed.
-    expect(store.getState().chats).not.toBe(store.getState().docChats);
-    expect(store.getState().chats.byId.both.title).toBe("Same content");
-    // The row reference DOES move on this first answer, and only on it: the
-    // doc entry claims `docResident: true` (the doc is where that row lives)
-    // and the record STATES the home, so the first record answer for a chat
-    // present in both sources genuinely changes a projected field. Asserting
-    // reference identity across that transition would be asserting that a
-    // change did not happen.
-    expect(beforeRow.docResident).toBe(true);
-    expect(store.getState().chats.byId.both.docResident).toBe(false);
-    const afterFirstAnswer = store.getState().chats.byId.both;
-
-    // What this test is actually for: the churn is ONE-TIME, not per poll. A
-    // second identical answer must re-hand the same row object, or every 20s
-    // refresh would re-render every chat consumer in the epic.
-    store.getState().applyChatRecords(
-      [
-        record({
-          chatId: "both",
-          title: "Same content",
-          ownerUserId: "user-a",
-          originHostId: "host-1",
-          updatedAt: 2,
-          archived: false,
-          archivedAt: null,
-        }),
-      ],
-      null,
-    );
-    expect(store.getState().chats.byId.both).toBe(afterFirstAnswer);
-    session.handle.dispose();
-  });
-
-  it("keeps the doc entry's settings, which the registry row does not carry", () => {
-    const withSettings = docChatEntry({
-      id: "both",
-      title: "Doc",
-      parentId: null,
-      hostId: "host-1",
-    });
-    const settings = new Y.Map<unknown>();
-    settings.set("harnessId", "claude");
-    settings.set("model", "opus");
-    settings.set("permissionMode", "full_access");
-    settings.set("reasoningEffort", null);
-    settings.set("serviceTier", null);
-    settings.set("agentMode", "regular");
-    settings.set("profileId", null);
-    withSettings.set("settings", settings);
-
-    const session = newSession(seedChats([["both", withSettings]]));
-    expect(session.handle.store.getState().chats.byId.both.settings).not.toBe(
-      null,
-    );
-    session.handle.store
-      .getState()
-      .applyChatRecords([record({ chatId: "both", title: "Renamed" })], null);
-
-    const state = session.handle.store.getState();
-    expect(state.chats.byId.both.title).toBe("Renamed");
-    expect(state.chats.byId.both.settings?.model).toBe("opus");
-    session.handle.dispose();
-  });
-
-  it("survives the sweep deleting the doc entry of a chat it still holds", () => {
-    const session = newSession(
-      seedChats([
-        [
-          "swept",
-          docChatEntry({
-            id: "swept",
-            title: "Doc title",
-            parentId: null,
-            hostId: "host-1",
-          }),
-        ],
-      ]),
-    );
-    session.handle.store
-      .getState()
-      .applyChatRecords(
-        [record({ chatId: "swept", title: "Live title" })],
-        null,
-      );
-    // What `ChatDocEntrySweep` does once publication is proven.
-    session.mutateDoc((chats) => chats.delete("swept"));
-
-    const state = session.handle.store.getState();
-    expect(state.docChats.allIds).toEqual([]);
-    // The doc removal reconciles against the DOC slice; the record survives it.
-    expect(state.chats.allIds).toEqual(["swept"]);
-    expect(state.chats.byId.swept.title).toBe("Live title");
-    expect(state.tree.rootIds).toEqual(["swept"]);
-    session.handle.dispose();
-  });
-
   it("keeps another user's foreign rows out of the record table", () => {
     // A replica of a chat another user owns: the union applies the same
     // display filter the doc projection does. An `own` row is the serving
     // host's word and is admitted whatever its owner (a team host's
     // environment-owned chat), so the stranger here is a FOREIGN row.
     signedInAs("user-a");
-    const session = newSession(seedChats([]));
+    const session = newLaneSession();
     session.handle.store.getState().applyChatRecords(
       [
         record({ chatId: "mine", ownerUserId: "user-a" }),
@@ -623,7 +180,7 @@ describe("chats.byId unions the host's records with the doc projection", () => {
   });
 
   it("removes a chat the host stops serving, and is idempotent otherwise", () => {
-    const session = newSession(seedChats([]));
+    const session = newLaneSession();
     const store = session.handle.store;
     store
       .getState()
@@ -656,7 +213,7 @@ describe("chats.byId unions the host's records with the doc projection", () => {
     // `epic.listChatRecords` answer serving an OLDER revision of a row must
     // not regress it, or a healthy pending rename's overlay chain would read
     // the regression as a peer overwrite and get terminally swept.
-    const session = newSession(seedChats([]));
+    const session = newLaneSession();
     const store = session.handle.store;
     store
       .getState()
@@ -698,7 +255,7 @@ describe("chats.byId unions the host's records with the doc projection", () => {
 
 describe("applyChatRecordDelta pushes into the same table the poll fills", () => {
   it("lands a brand-new chat, tree row included, with no poll in between", () => {
-    const session = newSession(seedChats([]));
+    const session = newLaneSession();
     const store = session.handle.store;
     store.getState().applyChatRecords([record({ chatId: "existing" })], null);
 
@@ -735,7 +292,7 @@ describe("applyChatRecordDelta pushes into the same table the poll fills", () =>
     // the staleness guard would compare them anyway - and the bigger number
     // wins, whoever it belongs to.
     signedInAs("user-a");
-    const session = newSession(seedChats([]));
+    const session = newLaneSession();
     const store = session.handle.store;
     store.getState().applyChatRecordDelta({
       kind: "upsert",
@@ -779,7 +336,7 @@ describe("applyChatRecordDelta pushes into the same table the poll fills", () =>
     // and an environment-owned `own` row both stay hidden after the switch
     // until user-b's own snapshot applies.
     signedInAs("user-a");
-    const session = newSession(seedChats([]));
+    const session = newLaneSession();
     const store = session.handle.store;
     store.getState().applyChatRecords(
       [
@@ -827,7 +384,7 @@ describe("applyChatRecordDelta pushes into the same table the poll fills", () =>
   });
 
   it("takes a FOREIGN row - another host's replica - into chats.byId", () => {
-    const session = newSession(seedChats([]));
+    const session = newLaneSession();
     const store = session.handle.store;
     store.getState().applyChatRecordDelta({
       kind: "upsert",
@@ -858,7 +415,7 @@ describe("applyChatRecordDelta pushes into the same table the poll fills", () =>
     // stores a timestamp, the cloud row (which a foreign row replicates) stores
     // a boolean. Ablation: copy `archivedAt` straight through in
     // `chatProjectionFromRecord` and this row renders as an ACTIVE chat.
-    const session = newSession(seedChats([]));
+    const session = newLaneSession();
     session.handle.store.getState().applyChatRecordDelta({
       kind: "upsert",
       epicId: "epic-test",
@@ -899,7 +456,7 @@ describe("applyChatRecordDelta pushes into the same table the poll fills", () =>
     // Ablation: drop the `record.revision <= held.revision` guard and the
     // replayed frame below reinstates "Old title" - a rename that undoes itself
     // whenever the transport redelivers, reorders or duplicates a delta.
-    const session = newSession(seedChats([]));
+    const session = newLaneSession();
     const store = session.handle.store;
     store
       .getState()
@@ -934,7 +491,7 @@ describe("applyChatRecordDelta pushes into the same table the poll fills", () =>
   });
 
   it("removes the row - the sidebar's tree row goes with it - and records why", () => {
-    const session = newSession(seedChats([]));
+    const session = newLaneSession();
     const store = session.handle.store;
     store
       .getState()
@@ -966,7 +523,7 @@ describe("applyChatRecordDelta pushes into the same table the poll fills", () =>
     // record table never had the row, and the removal changes no slice at all.
     // Ablation: gate `publishChatRecords` on `chatSlicesEq` alone and the open
     // tab is never told - it keeps rendering a transcript it may no longer read.
-    const session = newSession(seedChats([]));
+    const session = newLaneSession();
     session.handle.store.getState().applyChatRecordDelta({
       kind: "remove",
       epicId: "epic-test",
@@ -983,7 +540,7 @@ describe("applyChatRecordDelta pushes into the same table the poll fills", () =>
     // Ablation: drop the retraction check from `applyChatRecords` and the
     // in-flight poll below puts the chat straight back, seconds after its tab
     // announced it was gone.
-    const session = newSession(seedChats([]));
+    const session = newLaneSession();
     const store = session.handle.store;
     store
       .getState()
@@ -1012,7 +569,7 @@ describe("applyChatRecordDelta pushes into the same table the poll fills", () =>
   });
 
   it("is idempotent on a redelivered removal", () => {
-    const session = newSession(seedChats([]));
+    const session = newLaneSession();
     const store = session.handle.store;
     store
       .getState()
@@ -1065,7 +622,7 @@ describe("pending chat creations", () => {
     // reconciles `chatRecordRows` against what the answer carries and knows
     // nothing about "just-created" - evicts it exactly like any other stale
     // entry would be.
-    const session = newSession(seedChats([]));
+    const session = newLaneSession();
     const store = session.handle.store;
     store.getState().applyChatRecords([record({ chatId: "existing" })], null);
     store.getState().beginPendingChatCreation({
@@ -1098,7 +655,7 @@ describe("pending chat creations", () => {
 
   it("is replaced, not duplicated, when its own record arrives via the poll", () => {
     signedInAs("user-a");
-    const session = newSession(seedChats([]));
+    const session = newLaneSession();
     const store = session.handle.store;
     store.getState().beginPendingChatCreation({
       chatId: "just-created",
@@ -1137,7 +694,7 @@ describe("pending chat creations", () => {
 
   it("is replaced, not duplicated, when its own record arrives via a push delta", () => {
     signedInAs("user-a");
-    const session = newSession(seedChats([]));
+    const session = newLaneSession();
     const store = session.handle.store;
     store.getState().beginPendingChatCreation({
       chatId: "just-created",
@@ -1174,7 +731,7 @@ describe("pending chat creations", () => {
     // `revision: 0`: that would make the real row's own first delta (also
     // revision 0) read as a replay of itself and be dropped, stranding the
     // stand-in permanently.
-    const session = newSession(seedChats([]));
+    const session = newLaneSession();
     const store = session.handle.store;
     store.getState().beginPendingChatCreation({
       chatId: "c",
@@ -1187,7 +744,7 @@ describe("pending chat creations", () => {
     store.getState().applyChatRecordDelta({
       kind: "upsert",
       epicId: "epic-test",
-      record: record({ chatId: "c", title: "First", revision: 0 }),
+      record: streamRecord({ chatId: "c", title: "First", revision: 0 }),
     });
     expect(store.getState().chats.byId.c.title).toBe("First");
 
@@ -1195,7 +752,7 @@ describe("pending chat creations", () => {
     store.getState().applyChatRecordDelta({
       kind: "upsert",
       epicId: "epic-test",
-      record: record({ chatId: "c", title: "Replayed", revision: 0 }),
+      record: streamRecord({ chatId: "c", title: "Replayed", revision: 0 }),
     });
     expect(store.getState().chats.byId.c.title).toBe("First");
 
@@ -1203,7 +760,7 @@ describe("pending chat creations", () => {
     store.getState().applyChatRecordDelta({
       kind: "upsert",
       epicId: "epic-test",
-      record: record({ chatId: "c", title: "Second", revision: 1 }),
+      record: streamRecord({ chatId: "c", title: "Second", revision: 1 }),
     });
     expect(store.getState().chats.byId.c.title).toBe("Second");
     session.handle.dispose();
@@ -1211,7 +768,7 @@ describe("pending chat creations", () => {
 
   it("clearPendingChatCreation drops the row and republishes; a no-op for an unknown chat", () => {
     signedInAs("user-a");
-    const session = newSession(seedChats([]));
+    const session = newLaneSession();
     const store = session.handle.store;
     store.getState().beginPendingChatCreation({
       chatId: "doomed",
@@ -1237,7 +794,7 @@ describe("pending chat creations", () => {
     signedInAs("user-a");
     // Removal is absorbing and outranks a creation this session is still
     // holding open: a pending row is the weakest claim there is.
-    const session = newSession(seedChats([]));
+    const session = newLaneSession();
     const store = session.handle.store;
     store.getState().beginPendingChatCreation({
       chatId: "doomed",
@@ -1273,7 +830,7 @@ describe("pending chat creations", () => {
     // projection-time boundary - see the "keeps another signed-in user's rows
     // out" test above for the record-row equivalent.
     signedInAs("user-a");
-    const session = newSession(seedChats([]));
+    const session = newLaneSession();
     const store = session.handle.store;
     store.getState().beginPendingChatCreation({
       chatId: "mine",
@@ -1304,7 +861,7 @@ describe("pending chat creations", () => {
     // the agent they just made disappear because a collaborator's unrelated
     // chat happened to collide.
     signedInAs("user-a");
-    const session = newSession(seedChats([]));
+    const session = newLaneSession();
     const store = session.handle.store;
     store.getState().beginPendingChatCreation({
       chatId: "c",
@@ -1363,7 +920,7 @@ describe("pending chat creations", () => {
     // path), retracts that row leaving NEITHER a record nor a stand-in. The
     // chat vanishes until another poll, which cross-host is minutes away.
     signedInAs("user-a");
-    const session = newSession(seedChats([]));
+    const session = newLaneSession();
     const store = session.handle.store;
     const served = record({ chatId: "c", title: "Served", revision: 4 });
 
@@ -1407,7 +964,7 @@ describe("pending chat creations", () => {
     // never made it, and unretirable by user-a's real record, which arrives
     // under its actual owner and so never matches the row.
     signedInAs("user-a");
-    const session = newSession(seedChats([]));
+    const session = newLaneSession();
     const store = session.handle.store;
 
     signedInAs("user-b");
@@ -1443,7 +1000,7 @@ describe("pending chat creations", () => {
     // `null` is how the CALLER reports "nobody was signed in when the request
     // left". The store no longer reads the profile itself, so this is the whole
     // of the unattributed case rather than a stand-in for an empty auth store.
-    const session = newSession(seedChats([]));
+    const session = newLaneSession();
     const store = session.handle.store;
 
     store.getState().beginPendingChatCreation({
@@ -1487,7 +1044,7 @@ describe("chatRecordHeads merges on publishedAt, independently of revision", () 
     `${ownerUserId}\u001f${chatId}`;
 
   it("keys a served head on the record identity, not the chat id alone", () => {
-    const session = newSession(seedChats([]));
+    const session = newLaneSession();
     const store = session.handle.store;
 
     store
@@ -1513,7 +1070,7 @@ describe("chatRecordHeads merges on publishedAt, independently of revision", () 
     // renamed, so the row arrives at an UNCHANGED revision. The record table
     // correctly rejects it - no metadata is newer - and the head must land
     // anyway.
-    const session = newSession(seedChats([]));
+    const session = newLaneSession();
     const store = session.handle.store;
     store
       .getState()
@@ -1545,7 +1102,7 @@ describe("chatRecordHeads merges on publishedAt, independently of revision", () 
     // Absent (an older peer's row) and `null` (a host's "no publication") are
     // both silence, not a retraction. A rename racing a publication would
     // otherwise send the tile back to an unkeyed read.
-    const session = newSession(seedChats([]));
+    const session = newLaneSession();
     const store = session.handle.store;
     store
       .getState()
@@ -1568,7 +1125,7 @@ describe("chatRecordHeads merges on publishedAt, independently of revision", () 
   });
 
   it("refuses a head that does not advance publishedAt, and keeps identity", () => {
-    const session = newSession(seedChats([]));
+    const session = newLaneSession();
     const store = session.handle.store;
     store
       .getState()
@@ -1592,7 +1149,7 @@ describe("chatRecordHeads merges on publishedAt, independently of revision", () 
   });
 
   it("drops the head on a remove, which is the only thing that retracts one", () => {
-    const session = newSession(seedChats([]));
+    const session = newLaneSession();
     const store = session.handle.store;
     store
       .getState()
@@ -1656,7 +1213,7 @@ describe("chatRecordStarters follows the served chat rows", () => {
     `${ownerUserId}\u001f${chatId}`;
 
   it("folds starter ids from both the list answer and a stream upsert", () => {
-    const session = newSession(seedChats([]));
+    const session = newLaneSession();
     const store = session.handle.store;
     store.getState().applyChatRecords(
       [
@@ -1689,7 +1246,7 @@ describe("chatRecordStarters follows the served chat rows", () => {
   });
 
   it("keeps a held starter when a later row omits it and reuses the table for the same starter", () => {
-    const session = newSession(seedChats([]));
+    const session = newLaneSession();
     const store = session.handle.store;
     const first = starterRecord({
       chatId: "chat-1",
@@ -1729,7 +1286,7 @@ describe("chatRecordStarters follows the served chat rows", () => {
   });
 
   it("drops every owner's starter for a chat when its stream removes that chat", () => {
-    const session = newSession(seedChats([]));
+    const session = newLaneSession();
     const store = session.handle.store;
     store.getState().applyChatRecords(
       [
@@ -1763,7 +1320,7 @@ describe("chatRecordStarters follows the served chat rows", () => {
 
 describe("chatRecordInitialPermissionModes follows the served chat rows", () => {
   it("sets from a mode, clears on a null row, and drops on a stream removal", () => {
-    const session = newSession(seedChats([]));
+    const session = newLaneSession();
     const store = session.handle.store;
     const chatId = "settings-less-chat";
     const ownerUserId = "owner-a";
@@ -1845,7 +1402,7 @@ describe("a chat's old-history state follows its record", () => {
   }
 
   it("reaches the chat's projection from its record", () => {
-    const session = newSession(seedChats([]));
+    const session = newLaneSession();
 
     session.handle.store
       .getState()
@@ -1861,7 +1418,7 @@ describe("a chat's old-history state follows its record", () => {
   });
 
   it("is absent from the projection when the record states nothing", () => {
-    const session = newSession(seedChats([]));
+    const session = newLaneSession();
 
     session.handle.store.getState().applyChatRecords([recordWith({})], null);
 
@@ -1872,7 +1429,7 @@ describe("a chat's old-history state follows its record", () => {
   });
 
   it("republishes the chat when its record moves from unfolded to folded", () => {
-    const session = newSession(seedChats([]));
+    const session = newLaneSession();
     const { store } = session.handle;
     store.getState().applyChatRecords(
       [
@@ -1899,7 +1456,7 @@ describe("a chat's old-history state follows its record", () => {
   });
 
   it("republishes the chat when only the folded message or its time changes", () => {
-    const session = newSession(seedChats([]));
+    const session = newLaneSession();
     const { store } = session.handle;
     store
       .getState()
@@ -1937,7 +1494,7 @@ describe("a chat's old-history state follows its record", () => {
   });
 
   it("keeps the chat's projection by reference when a later record states the same old history", () => {
-    const session = newSession(seedChats([]));
+    const session = newLaneSession();
     const { store } = session.handle;
     store
       .getState()
@@ -1967,7 +1524,7 @@ describe("a bot's description follows its record", () => {
   }
 
   it("reaches the chat's projection, and republishes it only when the text changes", () => {
-    const session = newSession(seedChats([]));
+    const session = newLaneSession();
     const { store } = session.handle;
     store
       .getState()

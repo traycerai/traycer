@@ -33,8 +33,8 @@ import "@/components/layout/shell/mobile-shell-touch-targets.css";
  *
  * The real `CourierWorkingLine` over a working list of six workers (Claude,
  * Codex, a harness this app does not draw, and none) and a failed list of
- * four, with titles from two letters to exactly 120, and states from a short
- * line the host reports to one of about 150 characters, and waiting.
+ * four, with titles from two letters to exactly 120, and state words that
+ * stay "Working", "Waiting" or "Failed" regardless of host activity.
  *
  * - `list`: `working` or `failed`, the list that starts open;
  * - `theme`: `light` or `dark`;
@@ -45,14 +45,22 @@ import "@/components/layout/shell/mobile-shell-touch-targets.css";
  * - `stops=all`: the working list is six workers that ALL have a Stop, each
  *   with a short one-line title and a short one-line state;
  * - `rows=11`: the working list is eleven workers whose titles run 20, 60 and
- *   120 characters in turn and whose states cycle through "Working" (no line
- *   from the host), "Running in the background" and a 60-character line;
+ *   120 characters in turn, with different host activity seeded in the store;
  * - `doing`: the bot's own step (a `CourierBotDoing`); `waiting=1` ends its
  *   turn so the line says it waits on its workers.
+ *
+ * `window.__setWorkerDoing(id, line)` changes the line the host reports for
+ * one worker (`null`: none) while the page is open.
  */
 const QUERY = new URLSearchParams(window.location.search);
 
-// Exactly 120 characters, wide ones, so it is cut at every width.
+declare global {
+  interface Window {
+    __setWorkerDoing(workerId: string, line: string | null): void;
+  }
+}
+
+// Exactly 120 characters, wide ones: one line, cut wherever it runs out of room.
 const LONG_TITLE =
   "MIGRATE THE BILLING SERVICE TO THE NEW LEDGER SCHEMA AND BACKFILL EVERY HISTORICAL INVOICE BEFORE MONTH-END CLOSE MMMMMM";
 const DOING_SHORT = "Reading files";
@@ -220,6 +228,24 @@ useAgentActivityStore.setState({
     ],
   ]),
 });
+
+window.__setWorkerDoing = (workerId, line) => {
+  useAgentActivityStore.setState((previous) => {
+    const host = previous.byHost.get(HOST_ID);
+    const epic = host?.byEpic.get(EPIC_ID);
+    if (host === undefined || epic === undefined) {
+      throw new Error("worker activity fixture is not seeded");
+    }
+    const doing = new Map(epic.doing);
+    if (line === null) doing.delete(workerId);
+    else doing.set(workerId, line);
+    const byEpic = new Map(host.byEpic);
+    byEpic.set(EPIC_ID, { ...epic, doing });
+    const byHost = new Map(previous.byHost);
+    byHost.set(HOST_ID, { ...host, byEpic });
+    return { ...previous, byHost };
+  });
+};
 
 // The app's default text size unless the page is given another, written to
 // the root element as the app's text-size setting does.

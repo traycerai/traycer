@@ -9,6 +9,7 @@ import { createElement, Profiler } from "react";
 import { act, render, renderHook } from "@testing-library/react";
 import { useDraftInventory } from "@/hooks/drafts/use-draft-inventory";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { useAuthStore } from "@/stores/auth/auth-store";
 import type { CloudChatSummary } from "@traycer/protocol/host/epic/cloud-chat";
 import type { DraftDocument, DraftWrite } from "@traycer/protocol/host";
 import type { DraftComposerPortable } from "@traycer/protocol/persistence/draft/schemas";
@@ -364,6 +365,15 @@ function controlledStream(): ControlledStream {
 
 describe("landing draft host-mirror bookkeeping", () => {
   beforeEach(() => {
+    useAuthStore.setState({
+      status: "signed-in",
+      contextMetadata: { userId: "user-1", username: "user-1" },
+      profile: {
+        userId: "user-1",
+        userName: "user-1",
+        email: "user-1@example.test",
+      },
+    });
     installFreshIndexedDb();
     useLandingDraftStore.setState({
       drafts: [],
@@ -387,6 +397,11 @@ describe("landing draft host-mirror bookkeeping", () => {
     useTabRecoveryHistory.setState({ entries: [], ready: true });
     resetLandingDraftRetirementsForTests();
     resetDraftMirrorCoordinatorForTests();
+    useAuthStore.setState({
+      status: "signed-out",
+      contextMetadata: null,
+      profile: null,
+    });
   });
 
   it("keeps same-line Claude intent across a frozen settings echo", async () => {

@@ -1,4 +1,4 @@
-import { Fragment, use, useCallback, type ReactNode } from "react";
+import { Fragment, use, useCallback, useState, type ReactNode } from "react";
 import { Bot, ChevronRight } from "lucide-react";
 import { useOpenAgentConversation } from "@/components/agent-conversation/use-open-agent-conversation";
 import {
@@ -11,6 +11,12 @@ import { chatRow } from "@/components/task-bots/chat-rows";
 import { TaskChatMark } from "@/components/task-bots/task-chat-mark-icon";
 import { openTaskChat } from "@/components/task-bots/task-panel/task-panel-open";
 import { Button } from "@/components/ui/button";
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuTrigger,
+} from "@/components/ui/dropdown-menu";
 import { useMaybeEpicStore } from "@/hooks/use-epic-store";
 import { MobileTileOpenTargetContext } from "@/lib/canvas/tile-open/mobile-tile-open-target-context";
 import { cn } from "@/lib/utils";
@@ -29,9 +35,9 @@ const NAMED_PEERS = 3;
  * "A and B", "A, B and C", "A, B and 2 others". It has no time and no
  * actions; a name opens that chat. The line never wraps: names shorten
  * instead, so on touch each name's taller hit area covers only that name. A
- * line naming one chat is itself a button, behind its names, opening the
- * tab of this chat's conversation with that chat at the line's message; its
- * chevron says so.
+ * line is itself a button, behind its names, opening the tab of this chat's
+ * conversation with the chat it names, at the line's message, or with
+ * several chats a menu of those conversations; its chevron says so.
  */
 export function CourierBotExchangeLine(props: {
   readonly exchange: CourierExchange;
@@ -42,16 +48,16 @@ export function CourierBotExchangeLine(props: {
   const others = peers.length - named.length;
   const scope = useCourierChatScope();
   const openConversation = useOpenAgentConversation();
-  const peer = peers.length === 1 ? peers[0] : null;
   const open =
-    scope === null || peer === null
+    scope === null
       ? null
-      : () => {
+      : (peer: string, index: number) => {
           openConversation({
             epicId: scope.taskId,
             from: scope.chatId,
             to: peer,
-            messageId,
+            // The line's message is its first chat's.
+            messageId: index === 0 ? messageId : null,
           });
         };
   return (
@@ -65,16 +71,13 @@ export function CourierBotExchangeLine(props: {
       className="flex w-full justify-center px-4 py-1.5 pointer-coarse:relative pointer-coarse:z-10"
     >
       <div className="relative flex max-w-full min-w-0">
-        {/* The whole line opens the conversation; the names, drawn above
-            it, open their own chats. */}
-        {open === null ? null : (
-          <Button
-            type="button"
-            variant="plain-link"
-            size="inline"
-            onClick={open}
-            aria-label="Read these messages"
-            className="absolute inset-0"
+        {/* The whole line opens the conversation, or with several chats a
+            menu of them; the names, drawn above it, open their own chats. */}
+        {open === null || scope === null ? null : (
+          <ExchangeLineOpener
+            ownChatId={scope.chatId}
+            peers={peers}
+            open={open}
           />
         )}
         <p
@@ -112,6 +115,82 @@ export function CourierBotExchangeLine(props: {
         </p>
       </div>
     </div>
+  );
+}
+
+/**
+ * The button a line is, behind its names: with one chat it opens that
+ * conversation; with several it offers one entry per conversation.
+ */
+function ExchangeLineOpener(props: {
+  readonly ownChatId: string;
+  readonly peers: ReadonlyArray<string>;
+  readonly open: (peer: string, index: number) => void;
+}): ReactNode {
+  const { ownChatId, peers, open } = props;
+  const [menuOpen, setMenuOpen] = useState(false);
+  const single = peers.length === 1;
+  const button = (
+    <Button
+      type="button"
+      variant="plain-link"
+      size="inline"
+      // The menu opens on a finished click, as the single line does: a touch
+      // that is cancelled or becomes a swipe opens nothing, and a click with
+      // no pointer (assistive technology) opens it too. Its keys stay the
+      // menu's own.
+      onPointerDown={
+        single
+          ? undefined
+          : (event) => {
+              event.preventDefault();
+            }
+      }
+      onClick={() => {
+        if (single) open(peers[0], 0);
+        else setMenuOpen((wasOpen) => !wasOpen);
+      }}
+      aria-label="Read these messages"
+      className="absolute inset-0"
+    />
+  );
+  if (single) return button;
+  return (
+    <DropdownMenu open={menuOpen} onOpenChange={setMenuOpen}>
+      <DropdownMenuTrigger asChild>{button}</DropdownMenuTrigger>
+      <DropdownMenuContent align="center">
+        {peers.map((peer, index) => (
+          <DropdownMenuItem
+            key={peer}
+            onSelect={() => {
+              open(peer, index);
+            }}
+          >
+            <ConversationName chatId={ownChatId} />
+            <span aria-label="and">⇄</span>
+            <ConversationName chatId={peer} />
+          </DropdownMenuItem>
+        ))}
+      </DropdownMenuContent>
+    </DropdownMenu>
+  );
+}
+
+/** One side of a conversation in the line's menu: its name. */
+function ConversationName(props: { readonly chatId: string }): ReactNode {
+  const { chatId } = props;
+  const kind = useChatTitleKind(chatId);
+  const title = useMaybeEpicStore(
+    useCallback(
+      (state: OpenEpicState) => chatRow(state.chats.byId, chatId)?.title ?? "",
+      [chatId],
+    ),
+    "",
+  );
+  return (
+    <span className="min-w-0 truncate">
+      {courierPeerName(chatId, title, kind === "thread" ? "thread" : "bot")}
+    </span>
   );
 }
 

@@ -149,7 +149,7 @@ async function seedDeviceDraftRecord(
   key: string,
   state: Record<string, unknown>,
 ): Promise<void> {
-  const value: unknown = JSON.parse(JSON.stringify({ version: 1, state }));
+  const value: unknown = structuredClone({ version: 1, state });
   if (!isFieldRecord(value)) {
     throw new Error("expected PreferenceFieldRecord");
   }

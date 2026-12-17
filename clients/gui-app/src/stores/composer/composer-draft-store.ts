@@ -22,6 +22,7 @@ import {
 } from "@/lib/persist/draft-owner";
 import {
   desktopDraftDeliverySchema,
+  parseMirroredDraftRow,
   serializeUnstampedMirroredDraft,
   type ChatDraftRestoreClaim,
   type DraftRestoreExpectation,
@@ -493,10 +494,11 @@ interface ReadRow {
 }
 
 /**
- * On the desktop, each saved row the last read decoded, by key, with the
- * draft it was read as. Reading a row depends on nothing but its saved
- * string and its key, so a row still saved as the same string, which this
- * window still holds as that draft, is the draft a new read would give.
+ * On the desktop, each saved row the last read decoded or kept as held, by
+ * key, with the draft it was read as. Reading a row depends on nothing but
+ * its saved string, its key and the draft this window holds, so a row still
+ * saved as the same string, which this window still holds as that draft, is
+ * the draft a new read would give, and tells nothing new.
  */
 let readRows = new Map<string, ReadRow>();
 
@@ -509,23 +511,35 @@ function rememberReadRows(
   if (draftHome.kind !== "desktop" || !hasDraftMap(persistedState)) return;
   const next = new Map<string, ReadRow>();
   for (const [key, raw] of Object.entries(persistedState.drafts)) {
-    const draft = decoded[key];
-    const read = readRows.get(key);
+    const draft = decoded[key] ?? held[key];
     if (draft !== undefined) next.set(key, { raw, draft });
-    else if (read !== undefined && held[key] === read.draft)
-      next.set(key, read);
   }
   readRows = next;
 }
 
 /**
  * Counts main's projections of the drafts record this window applied: never
- * a local write or its rollback. A restore main refused is asked again when
+ * a local write or its rollback, nor, while no restore main refused is
+ * outstanding, a projection that holds nothing this window did not already
+ * hold (its own edit coming back). A restore main refused is asked again when
  * this moves.
  */
 export const useComposerDraftProjection = create<{ readonly revision: number }>(
   () => ({ revision: 0 }),
 );
+
+/**
+ * The state a read of the record left exactly as it was, until that read
+ * finishes hydrating: it is not counted as a projection.
+ */
+let unchangedByRead: ComposerDraftStore | null = null;
+
+/**
+ * A restore main refused since the count last moved. Until the count moves
+ * again every read is counted, one that changes nothing included: the refusal
+ * can have waited on a write of this window's that main has applied since.
+ */
+let refusedRestoreOutstanding = false;
 
 /** `draft` as the record keeps it: a string on the desktop, a row elsewhere. */
 function savedRow(draft: DraftState): DraftState | string {
@@ -942,6 +956,7 @@ export const useComposerDraftStore = create<ComposerDraftStore>()(
       // before an `onFinishHydration` subscriber can be registered. Normalize
       // at the merge boundary so legacy revisions are safe on initial import.
       merge: (persistedState, currentState) => {
+        unchangedByRead = null;
         const owner = currentDraftOwner();
         if (owner === null) {
           return {
@@ -960,7 +975,10 @@ export const useComposerDraftStore = create<ComposerDraftStore>()(
           return currentState;
         // A row this window holds is kept before anything is decoded, so a
         // read decodes only the rows that are not this window's own.
-        const held = rowsServedAsHeld(scopedState, currentState.drafts);
+        const { kept: held, restamped } = rowsServedAsHeld(
+          scopedState,
+          currentState.drafts,
+        );
         const decoded = parsePersistedComposerDrafts(
           savedDraftRows(scopedState, held),
         );
@@ -982,6 +1000,20 @@ export const useComposerDraftStore = create<ComposerDraftStore>()(
         const { pendingSubmittedDraftDeletes, movedFences } =
           savedFences(scopedState);
         sendFenceMoves(movedFences, owner);
+        if (
+          readHoldsOnlyHeld(
+            {
+              drafts,
+              pendingSubmittedDraftDeletes,
+              restamped,
+              fencesMoved: movedFences.length > 0,
+            },
+            currentState,
+          )
+        ) {
+          unchangedByRead = currentState;
+          return currentState;
+        }
         return { ...currentState, drafts, pendingSubmittedDraftDeletes };
       },
     },
@@ -990,11 +1022,75 @@ export const useComposerDraftStore = create<ComposerDraftStore>()(
 
 // Counted once the merged record is in the store, so a reader the count
 // wakes sees the projection it counts.
-useComposerDraftStore.persist.onFinishHydration(() => {
+useComposerDraftStore.persist.onFinishHydration((state) => {
+  const unchanged = state === unchangedByRead && !refusedRestoreOutstanding;
+  unchangedByRead = null;
+  if (unchanged) return;
+  refusedRestoreOutstanding = false;
   useComposerDraftProjection.setState((projection) => ({
     revision: projection.revision + 1,
   }));
 });
+
+/**
+ * Whether a read of the record holds exactly what this window holds: every
+ * row, its place and main's stamp on it, and every fence. Such a read
+ * installs nothing and wakes no one.
+ */
+function readHoldsOnlyHeld(
+  read: Pick<ComposerDraftStore, "drafts" | "pendingSubmittedDraftDeletes"> & {
+    readonly restamped: boolean;
+    readonly fencesMoved: boolean;
+  },
+  current: ComposerDraftStore,
+): boolean {
+  return (
+    !read.restamped &&
+    !read.fencesMoved &&
+    sameRows(read.drafts, current.drafts) &&
+    sameFences(
+      read.pendingSubmittedDraftDeletes,
+      current.pendingSubmittedDraftDeletes,
+    )
+  );
+}
+
+function sameRows(
+  next: Partial<Record<string, DraftState>>,
+  current: Partial<Record<string, DraftState>>,
+): boolean {
+  const keys = Object.keys(next);
+  const currentKeys = Object.keys(current);
+  return (
+    keys.length === currentKeys.length &&
+    keys.every((key, index) => {
+      const row = next[key];
+      return (
+        key === currentKeys[index] && row !== undefined && row === current[key]
+      );
+    })
+  );
+}
+
+function sameFences(
+  next: Partial<Record<string, PendingSubmittedDraftDelete>>,
+  current: Partial<Record<string, PendingSubmittedDraftDelete>>,
+): boolean {
+  const ids = Object.keys(next);
+  return (
+    ids.length === Object.keys(current).length &&
+    ids.every((id) => {
+      const fence = next[id];
+      const held = current[id];
+      return (
+        fence !== undefined &&
+        held !== undefined &&
+        fence.hostId === held.hostId &&
+        fence.retract === held.retract
+      );
+    })
+  );
+}
 
 /**
  * A row as the record keeps it: browser annotations only (canvas evidence is
@@ -1059,19 +1155,32 @@ const RESTORE_ATTEMPTS = 3;
  */
 export function restoreComposerDraft(
   address: ChatDraftAddress,
-  write: () => void,
+  write: () => void | boolean,
+  claim: ChatDraftRestoreClaim | null,
+): ComposerDraftRestore {
+  const restored = admitComposerDraftRestore(address, write, claim);
+  if (restored === "refused") refusedRestoreOutstanding = true;
+  return restored;
+}
+
+function admitComposerDraftRestore(
+  address: ChatDraftAddress,
+  write: () => void | boolean,
   claim: ChatDraftRestoreClaim | null,
 ): ComposerDraftRestore {
   const key = writableChatDraftKey(address);
-  if (key === null) return "refused";
+  if (key === null || syncDraftOwnerFromAuth() === null) return "refused";
   if (!desktopLandingSends()) {
-    write();
-    return "restored";
+    return write() === false ? "refused" : "restored";
   }
   let expected = observedDraftSlot(key);
   for (let attempt = 0; attempt < RESTORE_ATTEMPTS; attempt += 1) {
     const before = useComposerDraftStore.getState().drafts[key];
-    projectRoutedStore(COMPOSER_DRAFTS_KEY, write);
+    const result = { refused: false };
+    projectRoutedStore(COMPOSER_DRAFTS_KEY, () => {
+      result.refused = write() === false;
+    });
+    if (result.refused) return "refused";
     const written = ensureDraft(useComposerDraftStore.getState().drafts, key);
     const { returnedDraftDeliveries: _debts, ...row } =
       persistedDraftRow(written);
@@ -1213,14 +1322,23 @@ function persistedDraftRow(draft: DraftState): DraftState {
  * pasted image still pending and the caret around it. A row whose saved copy
  * is anything else is read from the record, except one the last read
  * decoded from the same string, which is already what it reads as.
+ *
+ * `restamped`: a row is kept whose saved copy main stamped with an edit
+ * other than the one this window holds, so main's slot moved on although
+ * the row reads the same. Counted once: the next read of the same string
+ * finds it in `readRows`.
  */
 function rowsServedAsHeld(
   persistedState: unknown,
   held: Partial<Record<string, DraftState>>,
-): Partial<Record<string, DraftState>> {
+): {
+  readonly kept: Partial<Record<string, DraftState>>;
+  readonly restamped: boolean;
+} {
   const kept: Partial<Record<string, DraftState>> = {};
+  let restamped = false;
   if (draftHome.kind !== "desktop" || !hasDraftMap(persistedState)) {
-    return kept;
+    return { kept, restamped };
   }
   for (const [key, draft] of Object.entries(held)) {
     if (draft === undefined) continue;
@@ -1234,14 +1352,20 @@ function rowsServedAsHeld(
     // The same string is this window's own write; only a different one is
     // decoded, to compare it without main's admission stamp.
     const own = savedRow(draft);
-    if (
-      saved === own ||
-      serializeUnstampedMirroredDraft(saved) ===
-        serializeUnstampedMirroredDraft(own)
-    )
+    if (saved === own) {
       kept[key] = draft;
+      continue;
+    }
+    if (
+      serializeUnstampedMirroredDraft(saved) !==
+      serializeUnstampedMirroredDraft(own)
+    )
+      continue;
+    kept[key] = draft;
+    if (parseMirroredDraftRow(saved)?.draftEditId !== draft.draftEditId)
+      restamped = true;
   }
-  return kept;
+  return { kept, restamped };
 }
 
 function rowsPreservedOverStaleOwnProjection(
@@ -1406,6 +1530,34 @@ export function readComposerDraftSnapshot(
   return ensureDraft(
     useComposerDraftStore.getState().drafts,
     chatDraftKey(address),
+  );
+}
+
+/** A mismatch is an edit, never a queued send. Leave an occupied slot alone,
+ * including a sibling window's intervening write on a desktop restore. */
+export function retainUnsentOpening(
+  destination: ChatDraftAddress,
+  content: JsonContent,
+  annotations: readonly BrowserAnnotationRecord[],
+): boolean {
+  return (
+    restoreComposerDraft(
+      destination,
+      () => {
+        const prior = readComposerDraftSnapshot(destination);
+        if (
+          prior.draftId !== null ||
+          prior.browserAnnotations.length > 0 ||
+          !isEmptyLandingDraftContent(prior.content)
+        )
+          return false;
+        const store = useComposerDraftStore.getState();
+        store.replaceDraft(destination, content, null);
+        store.restoreBrowserAnnotations(destination, annotations);
+        return true;
+      },
+      null,
+    ) === "restored"
   );
 }
 
@@ -2136,6 +2288,8 @@ registerDraftOwnerParticipant(COMPOSER_RECORD_KEY, {
   resetMemory: () => {
     projectRoutedStore(COMPOSER_DRAFTS_KEY, () => {
       readRows = new Map();
+      unchangedByRead = null;
+      refusedRestoreOutstanding = false;
       useComposerDraftStore.setState({
         drafts: {},
         pendingSubmittedDraftDeletes: {},

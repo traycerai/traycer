@@ -38,7 +38,7 @@ import type { ChatRecordRemovalReason } from "@traycer/protocol/host/epic/chat-r
 import type { SnapshotMetaEpic } from "@traycer/protocol/host/epic/snapshot-meta";
 import type { FatalErrorDetails } from "@traycer/protocol/framework/ws-protocol";
 import type { StreamConnectionStatus } from "@traycer-clients/shared/host-transport/i-stream-session";
-import type { EpicDeletedAttribution } from "@traycer-clients/shared/host-transport/epic-stream-client";
+import type { EpicDeletedAttribution } from "@traycer-clients/shared/epic/epic-status";
 import type { CommandRecord } from "@traycer-clients/shared/replica-runtime";
 import type {
   ArtifactRoomsSlice,

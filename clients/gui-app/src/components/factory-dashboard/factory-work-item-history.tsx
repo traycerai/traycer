@@ -17,7 +17,7 @@ import {
   historyActorLabel,
   historyShownNote,
   historyTransitionLabel,
-} from "@/lib/factory-dashboard/factory-work-attention";
+} from "@/lib/factory-dashboard/factory-work-history";
 import { cn } from "@/lib/utils";
 
 /**

@@ -33,9 +33,12 @@ import {
   type CourierWorkingLineState,
 } from "@/components/courier/courier-bot-doing";
 import { useCourierBotDoing } from "@/components/courier/courier-skin-context";
-import type {
-  CourierWorker,
-  CourierWorkerLists,
+import {
+  NO_WORKER_MODELS,
+  workerModel,
+  type CourierWorker,
+  type CourierWorkerLists,
+  type WorkerModels,
 } from "@/components/courier/courier-worker-lists";
 import { PROVIDER_ICON_CONFIG } from "@/components/home/data/harness-icon-map";
 import { HarnessIcon } from "@/components/home/pickers/harness-icon";
@@ -46,7 +49,6 @@ import { TooltipWrapper } from "@/components/ui/tooltip-wrapper";
 import { displayTitle } from "@/lib/display-title";
 import type { AgentRow } from "@/hooks/agent/use-agent-stop-controls";
 import { cn } from "@/lib/utils";
-import { useEpicAgentActivity } from "@/stores/agent-activity-store";
 import { openTaskChat } from "@/components/task-bots/task-panel/task-panel-open";
 import { MobileTileOpenTargetContext } from "@/lib/canvas/tile-open/mobile-tile-open-target-context";
 import {
@@ -59,6 +61,7 @@ import {
   courierWorkerSections,
   workerSegmentId,
 } from "@/components/courier/courier-worker-sections";
+import { WorkerModelsReader } from "@/components/courier/worker-models";
 
 /**
  * The least time one wording of the line stays up, so a turn moving quickly
@@ -162,6 +165,7 @@ export function CourierWorkingLine(props: {
             workers={workers[shownList]}
             stopTargets={props.stopTargets}
             self={self}
+            surface="card"
           />
         </div>
       )}
@@ -292,6 +296,11 @@ export function CourierWorkerList(props: {
   readonly stopTargets: ReadonlyArray<AgentRow>;
   /** The chat's own agent, which Stop all stops together with its workers. */
   readonly self: AgentRow;
+  /**
+   * What the list is drawn on: the row's own card, or the dock's frame. Stop
+   * all's row is painted as it, so rows scrolling under it do not show.
+   */
+  readonly surface: WorkerListSurface;
 }) {
   const { epicId, chatId, list, listId } = props;
   const mobileTarget = use(MobileTileOpenTargetContext);
@@ -299,7 +308,7 @@ export function CourierWorkerList(props: {
   // that tab.
   const phoneLine = use(ChatDockPhoneLineContext);
   const tab = phoneLine === null ? null : phoneLine.tab;
-  const { doing } = useEpicAgentActivity(epicId);
+  const [models, setModels] = useState<WorkerModels>(NO_WORKER_MODELS);
   const listRef = useRef<HTMLDivElement | null>(null);
   useChatDockListFit(listRef, CHAT_DOCK_LIST_MAX_HEIGHT_CSS);
   useEffect(() => {
@@ -348,22 +357,39 @@ export function CourierWorkerList(props: {
       // long list leaves the conversation, its chip and the message box in
       // view and scrolls on its own. One grid whose columns every row
       // shares (each row is a subgrid of it): the harness icon; the title,
-      // taking what is left; the state, as wide as the widest state up to
-      // 40% of the row, so every state starts at one x; and, in the working
-      // list, Stop, whose column is there on every row so the states do not
-      // move when it shows. The outer columns are sized by their content:
-      // a row's own padding counts as a margin on its first and last cells,
-      // and a fixed column would let it run into the gap.
+      // taking what is left; the state, as wide as its widest word
+      // (`StateWords`) and never as what any row says, so every state starts
+      // at one x whatever the states are; and, in the working list, Stop,
+      // right after the state, whose column is there on every row so the
+      // states do not move when it shows. The outer columns are
+      // sized by their content: a row's own padding counts as a margin on its
+      // first and last cells, and a fixed column would let it run into the
+      // gap.
       className={cn(
-        "pointer-events-auto grid content-start gap-x-2.5 overflow-y-auto p-1.25",
+        // On touch, where a row may take a second line for its model, a
+        // scrollbar that takes room is kept room for while the list does not
+        // scroll, so a list that comes to scroll moves no state. Overlay
+        // scrollbars take no room.
+        "pointer-events-auto grid content-start gap-x-2.5 overflow-y-auto p-1.25 pointer-coarse:[scrollbar-gutter:stable]",
         CHAT_DOCK_LIST_MAX_HEIGHT_CLASS,
         list === "working"
-          ? "grid-cols-[auto_minmax(0,1fr)_fit-content(40%)_auto]"
-          : "grid-cols-[auto_minmax(0,1fr)_fit-content(40%)]",
+          ? "grid-cols-[auto_minmax(0,1fr)_auto_auto]"
+          : "grid-cols-[auto_minmax(0,1fr)_auto]",
       )}
     >
+      {/* Each list's opening is its own read. */}
+      <WorkerModelsReader
+        key={list}
+        epicId={epicId}
+        workers={props.workers}
+        onModels={setModels}
+      />
       {list === "working" ? (
-        <WorkersStopAll epicId={epicId} self={props.self} />
+        <WorkersStopAll
+          epicId={epicId}
+          self={props.self}
+          surface={props.surface}
+        />
       ) : null}
       {props.workers.map((worker) => (
         <CourierWorkerRow
@@ -371,7 +397,7 @@ export function CourierWorkerList(props: {
           epicId={epicId}
           worker={worker}
           list={list}
-          doing={doing.get(worker.id) ?? null}
+          model={workerModel(models, worker)}
           stopTarget={
             list === "working"
               ? (props.stopTargets.find((agent) => agent.id === worker.id) ??
@@ -395,14 +421,22 @@ export function CourierWorkerList(props: {
  * that row: a phone moves a tap that lands on nothing onto the nearest
  * control, so a tap on the top of the first worker's row must not find Stop
  * all within reach.
+ *
+ * Its row stays at the top while the list scrolls, painted as the list's
+ * surface, so a list scrolled part of the way never shows it cut by the top
+ * edge.
  */
 function WorkersStopAll(props: {
   readonly epicId: string;
   readonly self: AgentRow;
+  readonly surface: WorkerListSurface;
 }): ReactNode {
   return (
     <div
-      className="col-span-full flex items-center justify-end pointer-coarse:mb-3 pointer-coarse:min-h-[44px]"
+      className={cn(
+        "sticky top-0 z-10 col-span-full flex items-center justify-end pointer-coarse:min-h-[calc(44px+0.75rem)] pointer-coarse:pb-3",
+        STOP_ALL_SURFACE[props.surface],
+      )}
       data-testid="courier-workers-stop-all-row"
     >
       <AgentStopButton
@@ -417,6 +451,15 @@ function WorkersStopAll(props: {
     </div>
   );
 }
+
+export type WorkerListSurface = "card" | "dock";
+
+/** Stop all's row painted as each surface the list is drawn on. */
+const STOP_ALL_SURFACE: Readonly<Record<WorkerListSurface, string>> = {
+  card: "bg-card",
+  // The dock frame's own fill (`DOCK_FRAME_CLASS`): the canvas under a tint.
+  dock: "isolate bg-canvas before:pointer-events-none before:absolute before:inset-0 before:-z-10 before:bg-foreground/3",
+};
 
 interface HeldLine {
   /** `null` while the line has nothing to say. */
@@ -482,8 +525,8 @@ function CourierWorkerRow(props: {
   readonly epicId: string;
   readonly worker: CourierWorker;
   readonly list: WorkerList;
-  /** The line its host reports for the tool it is running, if any. */
-  readonly doing: string | null;
+  /** The model it runs, by name, once its host has said; else `null`. */
+  readonly model: string | null;
   /**
    * The worker as this chat could always stop it, with the host its Stop goes
    * to; `null` draws no Stop.
@@ -497,10 +540,10 @@ function CourierWorkerRow(props: {
   return (
     // A row of the list's shared columns. Every cell is at least the row's
     // height and centres its content in it, and the row aligns them at the
-    // top: with a mouse a row is one line of one height. On touch, where no
-    // tooltip can hold the rest, the title and the state may each take two
-    // lines; the row grows to its tallest, never over the next row, and the
-    // icon, both first lines and Stop stay level. A touch row is at least 44px
+    // top: with a mouse a row is one line of one height. On touch the title
+    // is one line with the model on a line under it, and the state may take
+    // two lines; the row grows to its tallest, never over the next row, and
+    // the icon, both first lines and Stop stay level. A touch row is at least 44px
     // and its first line sits in the middle of that, so the 44px a finger gets
     // around its title and its Stop stays inside it: a tap never reaches the
     // next row's worker.
@@ -535,7 +578,8 @@ function CourierWorkerRow(props: {
       <span
         className={cn(
           ROW_CELL,
-          "min-w-0 pointer-coarse:items-start",
+          // On touch the model takes a line of its own under the name.
+          "min-w-0 pointer-coarse:flex-col pointer-coarse:items-start",
           TOUCH_TITLE_PAD,
         )}
       >
@@ -559,7 +603,7 @@ function CourierWorkerRow(props: {
         >
           {worker.pendingMove ? (
             <span
-              className="flex max-w-full min-w-0"
+              className="flex max-w-full min-w-0 shrink-0"
               data-testid="courier-worker-pending-title"
             >
               {workerTitleButton(name, true, () => {
@@ -574,8 +618,11 @@ function CourierWorkerRow(props: {
             })
           )}
         </TooltipWrapper>
+        {/* Its model after it, in quieter text, cut and then gone before the
+            name is cut. */}
+        {props.model === null ? null : <WorkerModelText model={props.model} />}
       </span>
-      <WorkerStateText worker={worker} list={list} doing={props.doing} />
+      <WorkerStateText worker={worker} list={list} />
       {list === "working" ? (
         <WorkerStopCell epicId={epicId} stopTarget={stopTarget} />
       ) : null}
@@ -614,7 +661,7 @@ function WorkerStopCell(props: {
 }
 
 /**
- * The worker's title, opening its chat. One line (two on touch), cut with an
+ * The worker's title, opening its chat. One line, cut with an
  * ellipsis where it runs out of room; the whole name is its tooltip and what a
  * screen reader reads.
  */
@@ -628,15 +675,43 @@ function workerTitleButton(
       type="button"
       variant="ghost"
       size="inline-xs"
-      className="max-w-full min-w-0 shrink justify-start pointer-coarse:text-left"
+      className="max-w-full min-w-0 shrink-0 justify-start"
       disabled={disabled}
       onClick={onOpen}
       data-worker-open=""
     >
-      <span className="truncate pointer-coarse:line-clamp-2 pointer-coarse:whitespace-normal">
-        {name}
-      </span>
+      <span className="truncate">{name}</span>
     </Button>
+  );
+}
+
+/**
+ * The worker's model, in the state column's quiet text.
+ *
+ * With a mouse it follows the name on its line. The name does not shrink for
+ * it: it takes the room the name leaves, cut with an ellipsis, and where that
+ * room is under a few characters it is not shown at all. Its box is one line
+ * high and clips: the text wraps onto a second line there, past an empty
+ * anchor on the first, rather than show a sliver. Its gap sits inside that
+ * box, so once it is gone the name may use the whole cell. Its 1px padding
+ * matches the title button's border, so the two lines of text sit level.
+ *
+ * On touch, where the name has one line and no tooltip, it has a line of its
+ * own under the name, as wide as the cell and cut with an ellipsis, so every
+ * worker's model shows; its 1px inset matches the name's under the button's
+ * border.
+ */
+function WorkerModelText(props: { readonly model: string }): ReactNode {
+  return (
+    <span className="flex h-[calc(1rem+2px)] min-w-0 flex-wrap gap-y-2 overflow-hidden py-px pointer-coarse:h-auto pointer-coarse:max-w-full pointer-coarse:px-px pointer-coarse:py-0">
+      <span className="h-4 w-0 pointer-coarse:hidden" aria-hidden />
+      <span
+        className="ml-1.5 h-4 max-w-max min-w-10 flex-1 basis-0 truncate text-ui-xs text-muted-foreground pointer-coarse:ml-0 pointer-coarse:min-w-0 pointer-coarse:basis-auto"
+        data-testid="courier-worker-model"
+      >
+        {props.model}
+      </span>
+    </span>
   );
 }
 
@@ -775,13 +850,13 @@ const STATE_CELL = cn(
 
 /**
  * What a row says of its worker, in the state column: in the working list,
- * typing dots and the line its host reports (else "Working") while it is in a
- * turn, else "Waiting"; in the failed list, "Failed".
+ * typing dots and "Working" while it is in a turn, else "Waiting"; in the
+ * failed list, "Failed". Never the step a worker is on: only a bot's own line
+ * names that.
  */
 function WorkerStateText(props: {
   readonly worker: CourierWorker;
   readonly list: WorkerList;
-  readonly doing: string | null;
 }) {
   const state = workerState(props.worker, props.list);
   if (state === "failed") {
@@ -797,11 +872,12 @@ function WorkerStateText(props: {
         {/* Where a working row's typing dots stand, so its word lines up
             with theirs. */}
         <span className={cn(TYPING_DOTS_WIDTH, "shrink-0")} aria-hidden />
-        <small className="min-w-0 truncate text-ui-xs">Waiting</small>
+        <StateWords>
+          <small className={STATE_WORDS}>Waiting</small>
+        </StateWords>
       </span>
     );
   }
-  const doing = props.doing ?? "Working";
   return (
     <span className={cn(STATE_CELL, "gap-1.5 text-muted-foreground")}>
       <span className="flex h-4 shrink-0 items-center">
@@ -811,21 +887,30 @@ function WorkerStateText(props: {
           variant="typing"
         />
       </span>
-      <TooltipWrapper
-        label={doing}
-        side="top"
-        sideOffset={undefined}
-        align="start"
-      >
-        {/* Wraps to two lines on touch, where the tooltip that holds the
-            rest cannot open, then is cut. */}
-        <small className="min-w-0 flex-1 truncate text-ui-xs pointer-coarse:line-clamp-2 pointer-coarse:whitespace-normal">
-          {doing}
-        </small>
-      </TooltipWrapper>
+      <StateWords>
+        <small className={STATE_WORDS}>Working</small>
+      </StateWords>
     </span>
   );
 }
+
+/**
+ * The state's words, in a box as wide as the wider of the two words the
+ * working list says ("Working", "Waiting") and no wider: the shown word
+ * counts for no width (`contain: inline-size`), so the column keeps one width
+ * whichever word its rows say. The two words are drawn invisibly by the box's
+ * own pseudo-elements, so they are no text of the row.
+ */
+function StateWords(props: { readonly children: ReactNode }): ReactNode {
+  return (
+    <span className="grid min-w-0 flex-1 text-ui-xs before:invisible before:col-start-1 before:row-start-1 before:h-0 before:content-['Working'] after:invisible after:col-start-1 after:row-start-1 after:h-0 after:content-['Waiting']">
+      {props.children}
+    </span>
+  );
+}
+
+const STATE_WORDS =
+  "col-start-1 row-start-1 min-w-0 truncate text-ui-xs [contain:inline-size]";
 
 function workerState(
   worker: CourierWorker,

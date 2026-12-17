@@ -1531,6 +1531,53 @@ describe("WsStreamClient", () => {
     expect(observedCode).toBe("INCOMPATIBLE");
   });
 
+  it("publishes local status-lane support before the typed missing-method close", async () => {
+    const { factory, sockets } = makeFactory();
+    const client = makeClient({
+      factory,
+      authToken: "t",
+      pingIntervalMs: 25_000,
+      pongTimeoutMs: 50_000,
+      initialBackoffMs: 10,
+      maxBackoffMs: 1_000,
+    });
+    const method = "epic.status.subscribe";
+    const events: Array<"unsupported" | "typed close"> = [];
+    const stop = client.subscribeMethodSupport(() => {
+      if (client.getMethodSupport(method) === "unsupported") {
+        events.push("unsupported");
+      }
+    });
+    const session = client.subscribe(method, { epicId: "epic-1" });
+    session.onStatusChange((status, reason) => {
+      if (status !== "closed") return;
+      expect(reason).toMatchObject({
+        kind: "fatalError",
+        details: {
+          code: "INCOMPATIBLE",
+          incompatibleMethods: [{ method, blocking: "host-missing-method" }],
+          upgradeGuidance: {
+            clientShouldUpgrade: false,
+            hostShouldUpgrade: true,
+          },
+        },
+      });
+      events.push("typed close");
+    });
+    try {
+      const socket = await nthSocket(sockets, 0);
+      socket.fireOpen();
+      socket.fireText({
+        kind: "openAck",
+        manifest: { "chat.subscribe": { major: 1, minor: 0 } },
+      });
+      expect(events).toEqual(["unsupported", "typed close"]);
+    } finally {
+      stop();
+      client.close("status lane refusal test complete");
+    }
+  });
+
   describe("subscribeWithParamsProviderAtVersion", () => {
     const PINNED = { major: 1, minor: 49 } as const;
 

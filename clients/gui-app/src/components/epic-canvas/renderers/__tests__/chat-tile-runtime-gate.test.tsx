@@ -48,6 +48,7 @@ import {
   type ChatLoadWait,
   type ChatTilePreContentFrame,
 } from "../chat-pre-content";
+import { silentLaneFactories } from "@/stores/epics/open-epic/test-support/lane-session-fixture";
 
 vi.mock("@/hooks/host/use-host-directory-entry", () => ({
   useHostDirectoryEntry: vi.fn(),
@@ -1013,17 +1014,7 @@ describe("the chat's kind in the pre-content and set-aside sentences", () => {
     const handle = openStoreForTest({
       epicId: "epic-kinds",
       userId: null,
-      factories: {
-        streamClientFactory: () => ({
-          applyUpdate: () => undefined,
-          awareness: () => undefined,
-          applyArtifactRoomUpdate: () => undefined,
-          artifactRoomAwareness: () => undefined,
-          retryMigration: () => undefined,
-          close: () => undefined,
-        }),
-        laneSelection: null,
-      },
+      factories: silentLaneFactories(),
       writeCommand: null,
     });
     opened.push(handle);

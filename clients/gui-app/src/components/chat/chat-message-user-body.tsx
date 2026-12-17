@@ -1403,8 +1403,8 @@ const WAITING_STEP_LABEL: Readonly<Record<WaitingSendOffer["action"], string>> =
  * the message's way to the model; the content alone anywhere else. Until the
  * host has the message its content is drawn fainter there (`faded`). While
  * the host holds it and the bot has not taken it, whatever the reason, it
- * reads "Waiting" there in place of its time. One that must wait for the
- * running turn makes the word a button, named by what its question offers,
+ * shows the waiting bar there in place of its time. One that must wait for
+ * the running turn makes the bar a button, named by what its question offers,
  * where this chat can answer it now.
  */
 function UserMessageStamp(props: {
@@ -1695,11 +1695,10 @@ function tombstoneFooterIdentity(
 }
 
 /**
- * `removed` is the ONLY thing separating a genuine local deletion from a turn
- * that simply ran on another machine: profile ids are host-local, so an anchor
- * carried here by a fork/clone can never match this host's list and claiming
- * "(removed)" for it would be a false accusation about a profile that is alive
- * and well elsewhere. The provenance itself is kept either way.
+ * `removed` separates a genuine local deletion (recorded in `removedProfiles`)
+ * from a same-host profile id that is absent from `providers.list` without a
+ * removal record. Foreign-host anchors return `null` from the resolver and do
+ * not render this footer.
  */
 function UserMessageTombstonedProfileFooter({
   profileId,

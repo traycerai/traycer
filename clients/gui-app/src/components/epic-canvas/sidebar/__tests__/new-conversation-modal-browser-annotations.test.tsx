@@ -836,6 +836,7 @@ describe("new-conversation modal: browser-annotation sidecar", () => {
       "epic.createChat": { major: 1, minor: 5 },
     });
     realSignIn = await createRealSignInBinding();
+    useNewConversationModalStore.getState().setContent(EPIC_ID, DIRTY_CONTENT);
     const hash = await sha256Hex(CROP_BYTES);
     const imageContent: JsonContent = {
       type: "doc",
@@ -1123,11 +1124,68 @@ describe("new-conversation modal: browser-annotation sidecar", () => {
     },
   );
 
+  describe("an ordinary draft with no capture", () => {
+    async function submitAndRemount() {
+      recordNegotiatedHostManifest(HOST_ID, {
+        "epic.createChat": { major: 1, minor: 5 },
+      });
+      const answer = Promise.withResolvers<unknown>();
+      testState.createChat.mockReturnValueOnce(answer.promise);
+      const first = renderModal(TEXT);
+      submit();
+      await waitFor(() => expect(testState.createRequests).toHaveLength(1));
+      first.unmount();
+      renderModal(TEXT);
+      return { answer, send: screen.getByRole("button", { name: "Send" }) };
+    }
+
+    it("holds a reopened modal's Send, by button and by Enter, until the create in flight answers", async () => {
+      const { answer, send } = await submitAndRemount();
+
+      expect(send).toHaveProperty("disabled", true);
+      act(() => {
+        send.click();
+      });
+      submit();
+      expect(testState.createRequests).toHaveLength(1);
+
+      act(() => {
+        answer.reject(new Error("the host did not create it"));
+      });
+      await waitFor(() => expect(send).toHaveProperty("disabled", false));
+      expect(testState.createRequests).toHaveLength(1);
+    });
+
+    it("does not hold another signed-in person's Send", async () => {
+      const { send, answer } = await submitAndRemount();
+      expect(send).toHaveProperty("disabled", true);
+
+      act(() => {
+        useAuthStore.setState({
+          profile: {
+            userId: "someone-else",
+            userName: "Other",
+            email: "o@example.com",
+          },
+          contextMetadata: { userId: "someone-else", username: "someone-else" },
+        });
+        useNewConversationModalStore.getState().setContent(EPIC_ID, TEXT);
+      });
+
+      await waitFor(() => expect(send).toHaveProperty("disabled", false));
+      await act(async () => {
+        answer.resolve({ initialTurnStarted: false });
+        await answer.promise;
+      });
+    });
+  });
+
   it("does not create or clear A's capture when sign-in changes after preparation", async () => {
     recordNegotiatedHostManifest(HOST_ID, {
       "epic.createChat": { major: 1, minor: 5 },
     });
     realSignIn = await createRealSignInBinding();
+    useNewConversationModalStore.getState().setContent(EPIC_ID, DIRTY_CONTENT);
     const record = annotationRecord();
     setNewConversationAnnotations(EPIC_ID, "user-a", [record]);
     imageStoreMocks.sessionImageBytes.mockReturnValue(null);
@@ -1186,6 +1244,13 @@ describe("new-conversation modal: browser-annotation sidecar", () => {
 
     expect(testState.createRequests).toEqual([]);
     expect(testState.onSubmitted).not.toHaveBeenCalled();
+    expect(
+      useNewConversationModalStore.getState().draftPatchesByEpicId[EPIC_ID],
+    ).toBeUndefined();
+    await act(async () => {
+      if (realSignIn === null) throw new Error("real sign-in is missing");
+      await realSignIn.switchTo("user-a");
+    });
     const draftAfter =
       useNewConversationModalStore.getState().draftPatchesByEpicId[EPIC_ID];
     if (draftAfter === undefined)
@@ -1200,6 +1265,7 @@ describe("new-conversation modal: browser-annotation sidecar", () => {
       "epic.createChat": { major: 1, minor: 5 },
     });
     realSignIn = await createRealSignInBinding();
+    useNewConversationModalStore.getState().setContent(EPIC_ID, DIRTY_CONTENT);
     const record = annotationRecord();
     setNewConversationAnnotations(EPIC_ID, "user-a", [record]);
     imageStoreMocks.sessionImageBytes.mockReturnValue(null);

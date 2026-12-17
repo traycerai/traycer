@@ -42,7 +42,10 @@ import { BotConnectorSettingsClientContext } from "@/hooks/bot-connectors/bot-co
 import {
   closeBotSettings,
   openBotSettings,
+  openUsageBotSettings,
+  useBotSettingsDialogStore,
 } from "@/components/task-bots/bot-settings-dialog-store";
+import type { ConnectorUsageBot } from "@traycer/protocol/environment/connector-usage";
 import { EpicViewTabContext } from "@/components/epic-canvas/view-tab-context";
 import { chatProjection } from "@/components/layout/tabs/side-strip/__tests__/warm-epic-fixture";
 import { createHostQueryInvalidator } from "@/lib/host/query-invalidator";
@@ -180,6 +183,12 @@ interface Scenario {
   readonly failedArchives: ReadonlyArray<string>;
   /** What else the task's page draws beside the settings dialog. */
   readonly alongside: ReactNode;
+  readonly usageBot: ConnectorUsageBot | null;
+  readonly usageChatList: {
+    readonly snapshotLoaded: boolean;
+    readonly authoritative: boolean;
+    readonly failed: boolean;
+  } | null;
 }
 
 interface Mounted {
@@ -193,6 +202,7 @@ interface Mounted {
   /** The chat of each `epic.setChatArchived` the host received, in order. */
   readonly archives: string[];
   readonly store: OpenedStoreForTest["store"];
+  readonly viewTabId: string;
   /** Ends this task's session and publishes `writeSessionEnded`. */
   readonly endSession: () => void;
   /** Holds the host's answer to `epic.deleteChat` for `chatId`; calling the result lets it answer. */
@@ -349,6 +359,13 @@ function mountScenario(scenario: Scenario): Mounted {
   );
   const epic = newEmptyEpicSession(TASK_ID, hostId).handle;
   seedTask(epic.store, chats, scenario.notInTree);
+  if (scenario.usageChatList !== null) {
+    epic.store.setState({
+      snapshotLoaded: scenario.usageChatList.snapshotLoaded,
+      chatRecordListAuthoritative: scenario.usageChatList.authoritative,
+      chatRecordListFailed: scenario.usageChatList.failed,
+    });
+  }
   const viewTabId = useEpicCanvasStore.getState().openEpicTab(TASK_ID, "Task");
   // The bot's chat platforms: none connected, so the Channels section adds
   // no field of its own to the ones these tests hold.
@@ -361,7 +378,11 @@ function mountScenario(scenario: Scenario): Mounted {
             value={spine.createRequester(mockLocalHostEntry)}
           >
             <EpicViewTabContext value={viewTabId}>
-              <BotSettingsDialogMount epicId={TASK_ID} />
+              <UsageAwareBotSettingsMount
+                epicId={TASK_ID}
+                tabId={viewTabId}
+                enabled={scenario.usageBot !== null}
+              />
               {scenario.alongside}
             </EpicViewTabContext>
           </EpicSessionHostClientContext>
@@ -370,7 +391,15 @@ function mountScenario(scenario: Scenario): Mounted {
     </QueryClientProvider>,
   );
   act(() => {
-    openBotSettings(TASK_ID, BOT_ID, null, null);
+    if (scenario.usageBot === null) {
+      openBotSettings(TASK_ID, BOT_ID, null, null);
+    } else {
+      openUsageBotSettings(
+        scenario.usageBot,
+        "channels",
+        document.createElement("button"),
+      );
+    }
   });
   return {
     requested,
@@ -379,6 +408,7 @@ function mountScenario(scenario: Scenario): Mounted {
     deletes,
     archives,
     store: epic.store,
+    viewTabId,
     endSession: epic.dispose,
     hold: (chatId) => holdIn(held, chatId),
     holdArchive: (chatId) => holdIn(heldArchives, chatId),
@@ -389,6 +419,24 @@ function mountScenario(scenario: Scenario): Mounted {
       return request;
     },
   };
+}
+
+function UsageAwareBotSettingsMount(props: {
+  readonly enabled: boolean;
+  readonly epicId: string;
+  readonly tabId: string;
+}): ReactNode {
+  const active = useEpicCanvasStore(
+    (state) =>
+      state.activeTabId === props.tabId &&
+      state.openTabOrder.includes(props.tabId),
+  );
+  return (
+    <BotSettingsDialogMount
+      epicId={props.epicId}
+      usageActive={props.enabled ? active : undefined}
+    />
+  );
 }
 
 let viewerBefore: AuthContextMetadata | null = null;
@@ -407,6 +455,7 @@ beforeEach(() => {
 afterEach(() => {
   cleanup();
   closeBotSettings();
+  act(() => useEpicCanvasStore.getState().closeTabsForEpics([TASK_ID]));
   __setAgentActivityStateForTests({}, "local", null);
   useBotLeavingStore.setState({ leaving: {} });
   useSelectionAuthorityStore.getState().reset();
@@ -427,29 +476,39 @@ describe("a bot's settings dialog, with no Memory field", () => {
     );
   });
 
-  it("holds Name, Description, Mascot, Skills, Channels and who can message the bot, in that order, and no other field", async () => {
+  it("keeps Profile fields in order and shows Channels connection and audience controls on their tab", async () => {
     // Signed in, so the Channels section draws.
     signIn(OWNER_ID);
     onTestFinished(signOut);
+    const user = userEvent.setup();
     mountDialog({ mascotWriteLands: true });
     await screen.findByRole("dialog");
     const dialog = screen.getByRole("dialog");
-    await within(dialog).findAllByText("Not connected");
 
     // A field's heading is its label, or the caption above its controls.
-    const headings = Array.from(
+    const profileHeadings = Array.from(
       dialog.querySelectorAll('label[data-slot="label"], span[id].font-medium'),
     ).map((heading) => heading.textContent.trim());
-    expect(headings).toEqual([
+    expect(profileHeadings).toEqual([
       "Name",
       "Description",
       "Mascot",
       "Skills",
-      "Channels",
-      "Who can message",
     ]);
-    expect(within(dialog).queryByText("Runs on")).toBeNull();
     expect(within(dialog).getByLabelText("Name")).toBeTruthy();
+    expect(within(dialog).queryByText("Runs on")).toBeNull();
+
+    await user.click(within(dialog).getByRole("tab", { name: "Channels" }));
+    const channels = await within(dialog).findByRole("region", {
+      name: "Channels",
+    });
+    expect(
+      within(channels).getByRole("button", { name: "Connect Slack" }),
+    ).toBeTruthy();
+    expect(
+      within(channels).getByRole("combobox", { name: "Who can message" }),
+    ).toBeTruthy();
+    expect(within(dialog).queryByText("Runs on")).toBeNull();
   });
 
   it("enables Save at once, with no read to wait on", async () => {
@@ -506,6 +565,110 @@ describe("a bot's settings dialog, with no Memory field", () => {
     ).toBeTruthy();
     expect(screen.queryByRole("dialog")).not.toBeNull();
     expect(mounted.requested).toContain("epic.setChatAppearance");
+  });
+});
+
+describe("usage bot edit promotion", () => {
+  const usageBot: ConnectorUsageBot = {
+    taskId: TASK_ID,
+    botOwnerKey: OWNER_ID,
+    botChatId: BOT_ID,
+    title: "Release helper",
+  };
+
+  it("waits for the authoritative chat list before promoting the exact bot", async () => {
+    const mounted = mountScenario(
+      scenarioOf([botChat({})], {
+        usageBot,
+        usageChatList: {
+          snapshotLoaded: true,
+          authoritative: false,
+          failed: false,
+        },
+      }),
+    );
+
+    await waitFor(() => {
+      expect(useBotSettingsDialogStore.getState().pendingUsage?.bot).toEqual(
+        usageBot,
+      );
+    });
+    expect(useBotSettingsDialogStore.getState().target).toBeNull();
+
+    act(() => mounted.store.setState({ chatRecordListAuthoritative: true }));
+
+    await waitFor(() => {
+      expect(useBotSettingsDialogStore.getState().target).toMatchObject({
+        taskId: TASK_ID,
+        botOwnerKey: OWNER_ID,
+        botChatId: BOT_ID,
+        usageTabId: mounted.viewTabId,
+      });
+    });
+    expect(useBotSettingsDialogStore.getState().pendingUsage).toBeNull();
+    mounted.endSession();
+  });
+
+  it("clears a failed chat-list read", async () => {
+    const mounted = mountScenario(
+      scenarioOf([botChat({})], {
+        usageBot,
+        usageChatList: {
+          snapshotLoaded: true,
+          authoritative: false,
+          failed: true,
+        },
+      }),
+    );
+    await waitFor(() => {
+      expect(useBotSettingsDialogStore.getState().pendingUsage).toBeNull();
+    });
+    expect(useBotSettingsDialogStore.getState().target).toBeNull();
+    mounted.endSession();
+  });
+
+  it("clears a bot missing from an authoritative chat list", async () => {
+    const mounted = mountScenario(
+      scenarioOf([botChat({ id: SIBLING_ID, title: "Docs helper" })], {
+        usageBot,
+        usageChatList: {
+          snapshotLoaded: true,
+          authoritative: true,
+          failed: false,
+        },
+      }),
+    );
+    await waitFor(() => {
+      expect(useBotSettingsDialogStore.getState().pendingUsage).toBeNull();
+    });
+    expect(useBotSettingsDialogStore.getState().target).toBeNull();
+    mounted.endSession();
+  });
+
+  it("retires a pending usage edit when its tab leaves before the chat list loads", async () => {
+    const mounted = mountScenario(
+      scenarioOf([botChat({})], {
+        usageBot,
+        usageChatList: {
+          snapshotLoaded: false,
+          authoritative: false,
+          failed: false,
+        },
+      }),
+    );
+    await waitFor(() => {
+      expect(useBotSettingsDialogStore.getState().pendingUsage?.bot).toEqual(
+        usageBot,
+      );
+    });
+
+    act(() => useEpicCanvasStore.getState().closeTab(mounted.viewTabId));
+
+    await waitFor(() => {
+      expect(useBotSettingsDialogStore.getState().pendingUsage).toBeNull();
+    });
+    expect(useBotSettingsDialogStore.getState().target).toBeNull();
+    mounted.endSession();
   });
 });
 
@@ -687,6 +850,8 @@ function scenarioOf(
     refusedDeletes: [],
     failedArchives: [],
     alongside: null,
+    usageBot: null,
+    usageChatList: null,
     ...rest,
   };
 }

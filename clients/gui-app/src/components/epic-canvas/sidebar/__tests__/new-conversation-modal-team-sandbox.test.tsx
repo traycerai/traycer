@@ -1052,6 +1052,15 @@ beforeEach(() => {
   testState.beforeStagedSend.mockImplementation(() =>
     Promise.resolve(testState.stagedNotice),
   );
+  useAuthStore.getState().setSignedIn(
+    {
+      userId: "modal-user",
+      userName: "Modal User",
+      email: "modal-user@example.com",
+    },
+    { userId: "modal-user", username: "Modal User" },
+    [],
+  );
   useNewConversationModalStore.getState().resetForTests();
   useNewConversationModalStore.getState().setContent("epic-1", DIRTY_CONTENT);
   testState.placement.current = usablePlacement();
@@ -1514,9 +1523,11 @@ describe("new-conversation modal's send on a staged sandbox", () => {
     expect(readStagedSandbox(SANDBOX_SURFACE)).toMatchObject({
       target: TEAM_SANDBOX,
     });
-    expect(draftSurvived()).toBe(true);
+    expect(draftSurvived()).toBe(false);
     expect(testState.createChat).not.toHaveBeenCalled();
     expect(testState.onSubmitted).not.toHaveBeenCalled();
+    await signInAs(fixture, "modal-user", "modal-token-a");
+    expect(draftSurvived()).toBe(true);
   });
 
   it("does not continue or reopen the team arms when the same account signs in again while the attachment POST is out", async () => {
@@ -1666,6 +1677,49 @@ describe("new-conversation modal's send on a staged sandbox", () => {
     });
     expect(readNewConversationAnnotations("epic-1")).toEqual([]);
     expect(testState.createChat).not.toHaveBeenCalled();
+  });
+
+  it("keeps the typed command document beside the submitted chip on a staged send", async () => {
+    const rawContent: JsonContent = {
+      type: "doc",
+      content: [
+        {
+          type: "paragraph",
+          content: [{ type: "text", text: "/review this" }],
+        },
+      ],
+    };
+    testState.editorContent = rawContent;
+    const canvas: BrowserAnnotationRecord = {
+      kind: "browser-annotation",
+      annotationId: "canvas-capture",
+      source: {
+        kind: "canvas",
+        artifactId: "board-1",
+        artifactTitle: "Board",
+        boardPath: "board.html",
+        canvasPage: null,
+      },
+      capturedAt: 2,
+      comment: "Review this board",
+      counts: { elements: 0, regions: 1, strokes: 0 },
+      elements: [],
+      imageFileName: null,
+      imageHash: null,
+      droppedElementCount: 0,
+    };
+    await renderSignedInModal(null);
+    act(() => {
+      setNewConversationAnnotations("epic-1", "modal-user", [canvas]);
+      useStagedSandboxStore.getState().stage(SANDBOX_SURFACE, NEW_SANDBOX);
+    });
+    act(() => testState.bodySubmit?.());
+
+    await waitFor(() => expect(testState.onSubmitted).toHaveBeenCalledOnce());
+    const send = onlyPendingSend();
+    expect(send.restoreContent).toEqual(rawContent);
+    expect(send.content.content?.[0]?.content?.[0]?.type).toBe("slashCommand");
+    expect(send.request).toMatchObject({ browserAnnotations: [canvas] });
   });
 
   it("hands the send to this task and closes, though this host's workspace folder is unresolved", async () => {

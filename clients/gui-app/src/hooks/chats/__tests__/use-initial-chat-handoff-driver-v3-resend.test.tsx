@@ -35,6 +35,7 @@ import {
   resetDraftBlobTransportForTests,
   type DraftBlobClient,
 } from "@/lib/drafts/draft-blob-transport";
+import { stampDraftKey } from "@traycer-clients/shared/draft-entry-operations";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import { useAccountContextStore } from "@/stores/auth/account-context-store";
 import type { AccountContext } from "@traycer/protocol/common/schemas";
@@ -405,6 +406,16 @@ afterEach(() => {
   handles = [];
   useInitialChatHandoffStore.getState().resetForTests();
   resetDraftBlobTransportForTests();
+  useComposerDraftStore.setState({
+    drafts: {},
+    pendingSubmittedDraftDeletes: {},
+  });
+  window.localStorage.clear();
+  useAuthStore.setState({
+    status: "signed-out",
+    contextMetadata: null,
+    profile: null,
+  });
 });
 
 describe("follow-ups queued during task creation", () => {
@@ -1239,7 +1250,10 @@ describe("initial-chat-handoff driver: a refused opening's follow-ups and Main's
     mainHandBack.current = {
       outcome: "slot",
       returnedTo: {
-        address: { kind: "chat-composer", key: chatDraftKey(ADDRESS) },
+        address: {
+          kind: "chat-composer",
+          key: stampDraftKey(USER_ID, chatDraftKey(ADDRESS)),
+        },
         draftId: returnedId,
       },
       holdsReturn: true,

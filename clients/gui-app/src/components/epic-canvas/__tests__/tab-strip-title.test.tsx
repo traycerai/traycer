@@ -82,13 +82,10 @@ vi.mock("@/lib/host", () => ({
   }),
 }));
 
-// `EpicSessionProvider` opens its own durable transport via this factory, and
-// UNCONDITIONALLY now. The stub here used to THROW, which was safe only while
-// the `__setEpicStreamClientFactoryForTests` override made the provider
-// short-circuit before `openTransport` ran; with that branch deleted, every
-// test in this file reached the throw. The fake supplies "no socket in tests"
-// instead. This suite needs no live replica, so it keeps the jsdom setup
-// file's coreless worker and does not touch the worker seam.
+// `EpicSessionProvider` opens its own durable transport via this factory; the
+// fake supplies "no socket in tests". This suite needs no live replica, so it
+// keeps the jsdom setup file's coreless worker and does not touch the worker
+// seam.
 vi.mock("@/lib/host/use-durable-stream-transport", async () => {
   const { fakeDurableStreamTransports } =
     await import("@/lib/host/test-support/fake-durable-stream-transport");

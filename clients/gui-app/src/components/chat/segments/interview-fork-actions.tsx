@@ -13,8 +13,8 @@ interface InterviewForkActionsProps {
 
 /**
  * Cross Question and A/B Fork, shared by pending questions and resolved Q&A
- * rows. Cross Question forks, or in a bot's or a thread's chat asks in a
- * thread of the bot.
+ * rows. Cross Question forks, in a bot's or a thread's chat into a thread of
+ * the bot.
  */
 export function InterviewForkActions(props: InterviewForkActionsProps) {
   const iconOnly = props.display === "icons";

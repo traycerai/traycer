@@ -47,6 +47,7 @@ function mountWithTitles(
   );
   warmEpic(TASK, [
     chatProjection("bot-parent", { title: "Bot", chatKind: "bot" }),
+    chatProjection("own", { title: "Release bot", chatKind: "bot" }),
     ...chats,
   ]);
   const handle = __getOpenEpicRegistryForTests().peek(TASK);
@@ -109,6 +110,7 @@ describe("CourierBotExchangeLine", () => {
     vi.clearAllMocks();
     mount(["peer-1"], "sent");
     const chevron = screen.getByRole("button", { name: "Read these messages" });
+    expect(screen.queryByRole("menu")).toBeNull();
     const user = userEvent.setup();
     chevron.focus();
     await user.keyboard("{Enter}");
@@ -120,17 +122,66 @@ describe("CourierBotExchangeLine", () => {
     });
   });
 
-  it("does not open a conversation from a line with multiple peers", () => {
+  it("offers and opens each conversation from a line with multiple peers", async () => {
     mount(["peer-1", "peer-2"], "sent");
-    expect(
-      screen.queryByRole("button", { name: "Read these messages" }),
-    ).toBeNull();
-    const line = screen
-      .getByText("Messaged")
-      .closest("[data-courier-exchange-line]");
-    if (line === null) throw new Error("exchange line missing");
-    fireEvent.click(line);
-    expect(openConversation).not.toHaveBeenCalled();
+    const user = userEvent.setup();
+    const open = screen.getByRole("button", { name: "Read these messages" });
+    await user.click(open);
+    const entries = screen.getAllByRole("menuitem");
+    expect(entries).toHaveLength(2);
+    expect(entries[0].textContent.replace(/\s/g, "")).toBe("Releasebot⇄Peer1");
+    expect(entries[1].textContent.replace(/\s/g, "")).toBe("Releasebot⇄Peer2");
+    await user.click(entries[1]);
+    expect(openConversation).toHaveBeenCalledWith({
+      epicId: TASK,
+      from: "own",
+      to: "peer-2",
+      messageId: null,
+    });
+
+    await user.click(open);
+    await user.click(
+      screen.getByRole("menuitem", { name: /Release bot.*Peer 1/ }),
+    );
+    expect(openConversation).toHaveBeenLastCalledWith({
+      epicId: TASK,
+      from: "own",
+      to: "peer-1",
+      messageId: "message-1",
+    });
+  });
+
+  it("opens a multiple-peer menu only on completed pointer, click, or key activation", async () => {
+    mount(["peer-1", "peer-2"], "sent");
+    const open = screen.getByRole("button", { name: "Read these messages" });
+
+    fireEvent.pointerDown(open, {
+      button: 0,
+      pointerId: 1,
+      pointerType: "touch",
+      isPrimary: true,
+    });
+    expect(screen.queryByRole("menu")).toBeNull();
+    fireEvent.pointerCancel(open, {
+      button: 0,
+      pointerId: 1,
+      pointerType: "touch",
+      isPrimary: true,
+    });
+    expect(screen.queryByRole("menu")).toBeNull();
+
+    const user = userEvent.setup();
+    await user.click(open);
+    expect(screen.getAllByRole("menuitem")).toHaveLength(2);
+
+    await user.keyboard("{Escape}");
+    fireEvent.click(open, { detail: 0 });
+    expect(screen.getAllByRole("menuitem")).toHaveLength(2);
+
+    await user.keyboard("{Escape}");
+    open.focus();
+    await user.keyboard("{Enter}");
+    expect(screen.getAllByRole("menuitem")).toHaveLength(2);
   });
   it("reads received peers as Heard from names", () => {
     mount(["peer-1", "peer-2"], "received");

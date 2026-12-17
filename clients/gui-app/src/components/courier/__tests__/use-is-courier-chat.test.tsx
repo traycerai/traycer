@@ -33,9 +33,9 @@ import {
   releaseOpenEpicSessionIfUnused,
 } from "@/lib/registries/epic-session-registry";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
-import type { EpicStreamClientFactory } from "@/stores/epics/open-epic/store";
 import { openStoreForTest } from "@/stores/epics/open-epic/test-support/open-store-for-test";
 import type { ChatProjection } from "@/stores/epics/open-epic/types";
+import { silentLaneFactories } from "@/stores/epics/open-epic/test-support/lane-session-fixture";
 
 const EPIC_ID = "epic-courier-view";
 const HOST = "host-a";
@@ -84,15 +84,6 @@ describe("useIsCourierChat", () => {
   });
 
   describe("before the task lists the chat's record", () => {
-    const noopStreamFactory: EpicStreamClientFactory = () => ({
-      applyUpdate: () => undefined,
-      awareness: () => undefined,
-      applyArtifactRoomUpdate: () => undefined,
-      artifactRoomAwareness: () => undefined,
-      retryMigration: () => undefined,
-      close: () => undefined,
-    });
-
     function mountWithoutRecord(options: {
       readonly epicId: string;
       readonly laneHostId: string;
@@ -211,10 +202,7 @@ describe("useIsCourierChat", () => {
       const handle = openStoreForTest({
         epicId: EPIC_ID,
         userId: "owner-1",
-        factories: {
-          streamClientFactory: noopStreamFactory,
-          laneSelection: null,
-        },
+        factories: silentLaneFactories(),
         writeCommand: null,
       });
       handleHostIds.set(handle, HOST);
@@ -266,10 +254,7 @@ describe("useIsCourierChat", () => {
           openStoreForTest({
             epicId: EPIC_ID,
             userId: "owner-1",
-            factories: {
-              streamClientFactory: noopStreamFactory,
-              laneSelection: null,
-            },
+            factories: silentLaneFactories(),
             writeCommand: null,
           }),
         );
@@ -309,10 +294,7 @@ describe("useIsCourierChat", () => {
         openStoreForTest({
           epicId: EPIC_ID,
           userId: "owner-1",
-          factories: {
-            streamClientFactory: noopStreamFactory,
-            laneSelection: null,
-          },
+          factories: silentLaneFactories(),
           writeCommand: null,
         }),
       );

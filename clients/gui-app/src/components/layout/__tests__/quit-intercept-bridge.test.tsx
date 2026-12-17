@@ -1,6 +1,5 @@
 import { HELD_BODY_RESTORE_HOLD_MS } from "@/stores/epics/open-epic/held-body-restore-hold";
 import { parseEpicCanvasState } from "@/stores/epics/canvas/migrate-canvas";
-import { INERT_ROOT_STATE_PORT } from "@/stores/epics/open-epic/test-support/root-state-port-fixture";
 import {
   afterEach,
   beforeEach,
@@ -133,7 +132,6 @@ function buildHandle(epicId: string, title: string): FakeHandle {
     wakeTransport: () => undefined,
     isClean: () => !state.isDirty,
     hotArtifactRoomIdsForTests: () => [],
-    ...INERT_ROOT_STATE_PORT,
     setDirty: (isDirty, queueSize) => {
       state.isDirty = isDirty;
       state.unsyncedQueueSize = queueSize;
@@ -1019,7 +1017,6 @@ describe("QuitInterceptBridge", () => {
     const replaced = registry.replaceMounted(epicId, dirty, clean, {
       hostStamp: "host-a",
       ownerIdentityKey: "key-a",
-      editsTransferredToReplacement: false,
     });
     if (!replaced) {
       throw new Error("replaceMounted did not accept the outgoing handle");

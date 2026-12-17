@@ -1793,8 +1793,8 @@ describe("<SandboxesSettingsPanel />", () => {
       );
       await waitFor(() =>
         expect(binding.auth.destroySandbox.mock.calls).toEqual([
-          [first.id, true],
-          [second.id, true],
+          [first.id, true, true],
+          [second.id, true, true],
         ]),
       );
     });
@@ -1832,7 +1832,7 @@ describe("<SandboxesSettingsPanel />", () => {
       );
       await waitFor(() =>
         expect(binding.auth.destroySandbox.mock.calls).toEqual([
-          [kept.id, true],
+          [kept.id, true, true],
         ]),
       );
     });
@@ -1858,7 +1858,7 @@ describe("<SandboxesSettingsPanel />", () => {
       fireEvent.click(confirm);
       await waitFor(() =>
         expect(binding.auth.destroySandbox.mock.calls).toEqual([
-          [first.id, true],
+          [first.id, true, true],
         ]),
       );
     });
@@ -1878,6 +1878,7 @@ describe("<SandboxesSettingsPanel />", () => {
       await waitFor(() =>
         expect(binding.auth.destroySandbox).toHaveBeenCalledWith(
           first.id,
+          true,
           true,
         ),
       );
@@ -1906,7 +1907,7 @@ describe("<SandboxesSettingsPanel />", () => {
         "idle-changed · no longer available to destroy, left as it is",
       );
       expect(binding.auth.destroySandbox.mock.calls).toEqual([
-        [first.id, true],
+        [first.id, true, true],
       ]);
     });
 
@@ -1956,9 +1957,9 @@ describe("<SandboxesSettingsPanel />", () => {
       fireEvent.click(within(dialog).getByRole("button", { name: "Retry" }));
       await waitFor(() =>
         expect(binding.auth.destroySandbox.mock.calls).toEqual([
-          [first.id, true],
-          [second.id, true],
-          [second.id, true],
+          [first.id, true, true],
+          [second.id, true, true],
+          [second.id, true, true],
         ]),
       );
     });
@@ -1991,7 +1992,7 @@ describe("<SandboxesSettingsPanel />", () => {
           expect(dialog.textContent).toContain(`idle-a · ${message}`),
         );
         expect(binding.auth.destroySandbox.mock.calls).toEqual([
-          [first.id, true],
+          [first.id, true, true],
         ]);
         expect(
           within(dialog)
@@ -2072,7 +2073,7 @@ describe("<SandboxesSettingsPanel />", () => {
         expect(rowOf(first.id).textContent).toContain("Skipped idle-a"),
       );
       expect(binding.auth.destroySandbox.mock.calls).toEqual([
-        [first.id, true],
+        [first.id, true, true],
       ]);
     });
   });

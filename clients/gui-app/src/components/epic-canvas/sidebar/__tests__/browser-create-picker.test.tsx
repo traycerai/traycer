@@ -237,6 +237,19 @@ describe("BrowserCreatePicker", () => {
     expect(screen.getByText("New browser on")).toBeTruthy();
   });
 
+  it("offers a refresh button beside the list heading", async () => {
+    const signIn = await createRealSignInBinding();
+    try {
+      bound.binding = signIn.binding;
+      await openPicker();
+      expect(
+        screen.getByRole("button", { name: "Refresh hosts" }),
+      ).toBeTruthy();
+    } finally {
+      signIn.dispose();
+    }
+  });
+
   it("suggests this machine's host over the task's", async () => {
     state.machineHostId = "host-work";
     await openPicker();

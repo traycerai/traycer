@@ -173,22 +173,14 @@ describe("words kept on the device and restored where they were typed", () => {
     // the journal has given the registry the previous session's words.
     const { openStoreForTest } =
       await import("@/stores/epics/open-epic/test-support/open-store-for-test");
+    const { silentLaneFactories } =
+      await import("@/stores/epics/open-epic/test-support/lane-session-fixture");
     const waitForBodyInput = vi.fn(() => () => undefined);
     registry.acquireMounted(previous.epicId, (epicId) => ({
       ...openStoreForTest({
         epicId,
         userId: FIRST_ACCOUNT,
-        factories: {
-          laneSelection: null,
-          streamClientFactory: () => ({
-            applyUpdate: () => undefined,
-            awareness: () => undefined,
-            applyArtifactRoomUpdate: () => undefined,
-            artifactRoomAwareness: () => undefined,
-            retryMigration: () => undefined,
-            close: () => undefined,
-          }),
-        },
+        factories: silentLaneFactories(),
         writeCommand: null,
       }),
       waitForBodyInput,

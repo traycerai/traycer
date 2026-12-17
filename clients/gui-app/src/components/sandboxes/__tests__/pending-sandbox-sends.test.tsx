@@ -140,14 +140,18 @@ import { holdPendingSandboxSendOwnership } from "@/lib/sandboxes/pending-sandbox
 import {
   confirmPendingSandboxSendEpic,
   handPendingSandboxSend,
+  returnPendingSandboxMessage,
+  returnPendingSandboxSend,
   returnPendingSandboxSendToDraft,
   pendingSandboxRecoveryDraftId,
 } from "@/lib/sandboxes/pending-sandbox-send";
+import { appendImageAttachmentAtoms } from "@/lib/composer/image-atoms";
 import { buildChatRunSettings } from "@/lib/composer/chat-run-settings";
 import { createComposerToolbarStore } from "@/stores/composer/composer-toolbar-store";
 
 import { useAuthStore } from "@/stores/auth/auth-store";
 import { composerDisplayPlainText } from "@/lib/composer/composer-clipboard";
+import { buildSubmittedChatJSONContent } from "@/lib/composer/tiptap-json-content";
 import { HostClient } from "@traycer-clients/shared/host-client/host-client";
 import { mockLocalHostEntry } from "@traycer-clients/shared/host-client/mock/mock-host-directory";
 import { createRequestContextFixture } from "@traycer-clients/shared/test-fixtures/request-context";
@@ -3224,6 +3228,101 @@ describe("a message for an existing chat whose sandbox rests", () => {
     },
   );
 
+  it("returns an annotated bound send's editor document and cards to its chat", async () => {
+    const restoreLocks = installImmediateExclusiveLocks();
+    try {
+      const originalHash = "a".repeat(64);
+      const captureHash = "b".repeat(64);
+      const imageAtom = (
+        id: string,
+        hash: string,
+        b64content: string | null,
+      ) => ({
+        id,
+        fileName: `${id}.png`,
+        hash,
+        mimeType: "image/png",
+        size: 4,
+        b64content,
+      });
+      const pageLocation = {
+        tabId: "capture-tab",
+        sessionId: "capture-session",
+        origin: "https://example.test",
+        pageUrl: "https://example.test/details",
+        pageTitle: "Details",
+      };
+      const page: BrowserAnnotationRecord = {
+        kind: "browser-annotation",
+        annotationId: "page-capture",
+        ...pageLocation,
+        source: { kind: "browser", ...pageLocation },
+        capturedAt: 1,
+        comment: "Review this page",
+        counts: { elements: 1, regions: 0, strokes: 0 },
+        elements: [],
+        imageFileName: "crop.png",
+        imageHash: captureHash,
+        droppedElementCount: 0,
+      };
+      const rawContent = appendImageAttachmentAtoms(MESSAGE_CONTENT, [
+        imageAtom("original-image", originalHash, null),
+      ]);
+      const submittedContent = appendImageAttachmentAtoms(MESSAGE_CONTENT, [
+        imageAtom("original-image", originalHash, "AQIDBA=="),
+        imageAtom("page-crop", captureHash, "BQYHCA=="),
+      ]);
+      const target: RestingChatSandbox = {
+        kind: "resting",
+        sandbox: { ...rowIn("suspended"), guestConfigured: true },
+        configuration: { kind: "personal" },
+      };
+      const { result } = renderHook(() =>
+        useBoundSandboxSend({
+          epicId: "epic-1",
+          chatId: "existing-chat",
+          target,
+        }),
+      );
+      expect(
+        result.current({
+          content: submittedContent,
+          contentText: "fix the login bug",
+          attachments: [],
+          settings: PICKED_SETTINGS,
+          deliveryPolicy: "auto",
+          restartConfirmed: false,
+          restore: {
+            content: rawContent,
+            browserAnnotations: [page],
+          },
+        }),
+      ).toBe(true);
+
+      const sends = Object.values(usePendingSandboxSendStore.getState().sends);
+      expect(sends).toHaveLength(1);
+      const [handed] = sends;
+      expect(handed.content).toEqual(submittedContent);
+      expect(handed.restoreContent).toEqual(rawContent);
+
+      await reloadPendingSandboxStores();
+      expect(
+        usePendingSandboxSendStore.getState().sends[handed.id]?.restoreContent,
+      ).toEqual(rawContent);
+      expect(landingLiveImageRootHashes().has(originalHash)).toBe(true);
+      expect(landingLiveImageRootHashes().has(captureHash)).toBe(true);
+      await returnPendingSandboxMessage(handed.id, false, false);
+      const restored =
+        useComposerDraftStore.getState().drafts[
+          chatDraftKey(epic1Chat("existing-chat"))
+        ];
+      expect(restored?.content).toEqual(rawContent);
+      expect(restored?.browserAnnotations).toEqual([page]);
+    } finally {
+      restoreLocks();
+    }
+  });
+
   describe("refused by its woken sandbox", () => {
     const BOUND_REMEDIES = [
       "Choose a model",
@@ -4338,6 +4437,48 @@ describe("a send whose message carries images, delivered on its sandbox", () => 
     expect(landingLiveImageRootHashes().has(capture.imageHash)).toBe(true);
   });
 
+  it("returns a staged new chat's original document and canvas card", async () => {
+    onTestFinished(installImmediateExclusiveLocks());
+    const capture = await capturedMessage("png");
+    const rawContent: JsonContent = {
+      type: "doc",
+      content: [
+        {
+          type: "paragraph",
+          content: [{ type: "text", text: "/review this" }],
+        },
+      ],
+    };
+    const submittedContent = buildSubmittedChatJSONContent(rawContent, null);
+    expect(submittedContent.content?.[0]?.content?.[0]?.type).toBe(
+      "slashCommand",
+    );
+    seed({
+      ...SEEDED,
+      send: {
+        content: submittedContent,
+        restoreContent: rawContent,
+        request: {
+          kind: "chat",
+          parentId: null,
+          placement: null,
+          browserAnnotations: [capture],
+        },
+      },
+      phase: "creating",
+      created: false,
+    });
+    const ownership = holdPendingSandboxSendOwnership(SEND_ID);
+    onTestFinished(ownership.release);
+    await ownership.ready;
+    returnPendingSandboxSend(SEND_ID);
+    expect(
+      useNewConversationModalStore.getState().draftPatchesByEpicId["epic-1"]
+        ?.content,
+    ).toEqual(rawContent);
+    expect(readNewConversationAnnotations("epic-1")).toEqual([capture]);
+  });
+
   it.each(["Save in Drafts", "occupied task draft"] as const)(
     "keeps the crop, caption and source when returning through %s",
     async (destination) => {
@@ -4628,6 +4769,74 @@ describe("a send whose message carries images, delivered on its sandbox", () => 
     expect(attachmentsByHash).toBe(true);
     expect(imageNodes(content)[0].attrs?.b64content).toBeUndefined();
     expect(imageNodes(content)[0].attrs?.hash).toBe(hash);
+  });
+
+  it("does not claim a message when settings become stale during attachment preparation, and Cancel returns its text", async () => {
+    const hash = await putAndEnd(
+      landingImageStore.startImageWrite(),
+      IMAGE_BYTES,
+    );
+    const content = withImage(hash);
+    const started = Promise.withResolvers<void>();
+    const held = Promise.withResolvers<Uint8Array<ArrayBuffer> | undefined>();
+    const read = vi.spyOn(landingImageStore, "getImageBytes");
+    read.mockImplementationOnce(() => {
+      started.resolve();
+      return held.promise;
+    });
+    const restoreLocks = installImmediateExclusiveLocks();
+    onTestFinished(() => {
+      held.resolve(undefined);
+      read.mockRestore();
+      restoreLocks();
+    });
+    seed({
+      ...SEEDED,
+      elapsedSeconds: 90,
+      send: { content, dispatch: null },
+    });
+    recordNegotiatedHostManifest(SANDBOX_HOST, {
+      "epic.createChat": { major: 1, minor: 2 },
+    });
+    answerHost(SANDBOX_HOST, CODEX_READY);
+    mount();
+
+    await started.promise;
+    expect(
+      usePendingSandboxSendStore.getState().sends[SEND_ID]?.dispatch,
+    ).toBeNull();
+
+    mocks.settingsStatus = {
+      principal: { kind: "personal" },
+      items: [{ kind: "variable", status: "pending" }],
+    };
+    notifyAnswerListeners();
+    const cancel = await screen.findByRole("button", {
+      name: /Cancel/i,
+    });
+    await waitFor(() => expect(cancel).not.toHaveProperty("disabled", true));
+
+    await act(async () => {
+      held.resolve(IMAGE_BYTES);
+      await held.promise;
+    });
+    await untilLanded(() => mocks.wire.includes(`drafts.putBlob:${hash}`));
+    await settleAsyncWork();
+    expect(
+      usePendingSandboxSendStore.getState().sends[SEND_ID]?.dispatch,
+    ).toBeNull();
+    expect(createChatCalls()).toEqual([]);
+
+    fireEvent.click(cancel);
+    await waitFor(() => {
+      expect(usePendingSandboxSendStore.getState().sends).toEqual({});
+    });
+    const returned =
+      useNewConversationModalStore.getState().draftPatchesByEpicId["epic-1"]
+        ?.content;
+    expect(returned).toEqual(content);
+    if (!returned) throw new Error("the message was not returned");
+    expect(composerDisplayPlainText(returned)).toBe("see this");
   });
 
   it("resumes an owner image upload after A to B to A during the held image read", async () => {

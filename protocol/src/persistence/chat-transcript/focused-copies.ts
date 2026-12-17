@@ -166,6 +166,7 @@ export function neutralToolCallCopy(block: ToolCallBlock): ToolCallBlock {
     request: null,
     externalReply: undefined,
     connectorProposal: undefined,
+    triggerProposal: undefined,
     nextSteps: undefined,
     skillChange: undefined,
   };
