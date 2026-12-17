@@ -7,6 +7,9 @@ import {
   useStagedSandboxStore,
 } from "@/stores/composer/staged-sandbox-store";
 import { STAGED_NEW_TARGET } from "@/stores/composer/__tests__/staged-sandbox-fixtures";
+import { draftRuntimeRegistry } from "@/stores/home/draft-runtime-registry";
+import { pendingTasks } from "@/stores/home/pending-task";
+import { useAuthStore } from "@/stores/auth/auth-store";
 import { usePendingSandboxSendStore } from "@/stores/sandboxes/pending-sandbox-send-store";
 import {
   setLandingDraftDesktopProjectionBridge,
@@ -18,6 +21,10 @@ import {
   boundAccountPreferences,
 } from "@/lib/persist/preference-storage";
 import type { JsonContent } from "@traycer/protocol/common/registry";
+import {
+  createEpicResponseSchemaV16,
+  type CreateEpicResponseV16,
+} from "@traycer/protocol/host/epic/unary-schemas";
 import * as landingImageStore from "@/lib/composer/landing-image-store";
 import { installFreshIndexedDb } from "@/lib/composer/__tests__/fake-idb";
 import { HELD_LANDING_SEND_DEADLINE_MS } from "@traycer-clients/shared/landing-send-operations";
@@ -377,5 +384,181 @@ describe("a signed-out Terminal login submitted from the landing composer", () =
         settings: { harnessId: "codex" },
       }),
     );
+  });
+});
+
+describe("a web Send whose account signs out before a refusal answers", () => {
+  it("dispatches epic.create for the edited draft after the same account signs back in", async () => {
+    const desktopSends = vi
+      .spyOn(landingSendsPort, "desktopLandingSends")
+      .mockReturnValue(false);
+    onTestFinished(() => desktopSends.mockRestore());
+    const firstAnswer = Promise.withResolvers<CreateEpicResponseV16>();
+    createEpic.mockImplementationOnce(() => firstAnswer.promise);
+    createEpic.mockResolvedValueOnce(
+      createEpicResponseSchemaV16.parse({ roomInfo: null }),
+    );
+    mountComposer(null, null);
+    await prepareComposerContent();
+
+    await clickComposerSend();
+    await waitFor(() => expect(createEpic).toHaveBeenCalledTimes(1));
+
+    act(() => {
+      useAuthStore.setState({
+        status: "signed-out",
+        contextMetadata: null,
+        profile: null,
+      });
+    });
+    const task = [...pendingTasks.getState().values()].at(0);
+    if (task === undefined) throw new Error("the Send began no pending task");
+    const pressEnded = Promise.withResolvers<void>();
+    const stopWatching = task.view.subscribe((view) => {
+      if (view?.failed === true) pressEnded.resolve();
+    });
+    onTestFinished(stopWatching);
+    await act(async () => {
+      firstAnswer.resolve(
+        createEpicResponseSchemaV16.parse({
+          roomInfo: null,
+          refusal: {
+            kind: "local-store-unavailable",
+            message: "Unable to create epic.",
+            remedy: "Stop the other host and rebind.",
+          },
+        }),
+      );
+      await pressEnded.promise;
+    });
+    act(() => {
+      useAuthStore.setState({
+        status: "signed-in",
+        contextMetadata: { userId: "user-a", username: "user-a" },
+        profile: {
+          userId: "user-a",
+          userName: "user-a",
+          email: "user-a@example.com",
+        },
+      });
+    });
+    editComposerContent({
+      type: "doc",
+      content: [
+        { type: "paragraph", content: [{ type: "text", text: "hello again" }] },
+      ],
+    });
+    await waitFor(() =>
+      expect(
+        screen.getByRole<HTMLButtonElement>("button", {
+          name: "Submit landing",
+        }).disabled,
+      ).toBe(false),
+    );
+
+    await clickComposerSend();
+
+    await waitFor(() => expect(createEpic).toHaveBeenCalledTimes(2));
+    const draftId = useLandingDraftStore.getState().drafts[0]?.id ?? null;
+    await waitFor(() =>
+      expect(
+        draftRuntimeRegistry.getOrHydrate(draftId)?.store.getState()
+          .isSubmitting ?? false,
+      ).toBe(false),
+    );
+  });
+
+  it("mints fresh ids for the next identical Send after a mismatch refusal", async () => {
+    const desktopSends = vi
+      .spyOn(landingSendsPort, "desktopLandingSends")
+      .mockReturnValue(false);
+    onTestFinished(() => desktopSends.mockRestore());
+    const firstAnswer = Promise.withResolvers<CreateEpicResponseV16>();
+    createEpic.mockImplementationOnce(() => firstAnswer.promise);
+    createEpic.mockResolvedValueOnce(
+      createEpicResponseSchemaV16.parse({ roomInfo: null }),
+    );
+    mountComposer(null, null);
+    await prepareComposerContent();
+
+    await clickComposerSend();
+    await waitFor(() => expect(createEpic).toHaveBeenCalledTimes(1));
+    const firstRequest = createEpic.mock.calls[0]?.[0];
+
+    act(() => {
+      useAuthStore.setState({
+        status: "signed-out",
+        contextMetadata: null,
+        profile: null,
+      });
+    });
+    const draftId = useLandingDraftStore.getState().drafts[0]?.id ?? null;
+    const runtime = draftRuntimeRegistry.getOrHydrate(draftId);
+    if (runtime === null) throw new Error("the Send has no draft runtime");
+    const pressEnded = Promise.withResolvers<void>();
+    const stopWatching = runtime.store.subscribe((state) => {
+      if (!state.isSubmitting) pressEnded.resolve();
+    });
+    onTestFinished(stopWatching);
+    await act(async () => {
+      firstAnswer.resolve(
+        createEpicResponseSchemaV16.parse({
+          roomInfo: null,
+          refusal: {
+            kind: "mismatch",
+            message: "A different task already uses this id.",
+            remedy: "Send the draft again.",
+            destination: null,
+          },
+        }),
+      );
+      await pressEnded.promise;
+    });
+    act(() => {
+      useAuthStore.setState({
+        status: "signed-in",
+        contextMetadata: { userId: "user-a", username: "user-a" },
+        profile: {
+          userId: "user-a",
+          userName: "user-a",
+          email: "user-a@example.com",
+        },
+      });
+    });
+    await waitFor(() =>
+      expect(
+        screen.getByRole<HTMLButtonElement>("button", {
+          name: "Submit landing",
+        }).disabled,
+      ).toBe(false),
+    );
+
+    await clickComposerSend();
+
+    await waitFor(() => expect(createEpic).toHaveBeenCalledTimes(2));
+    await waitFor(() =>
+      expect(runtime.store.getState().isSubmitting).toBe(false),
+    );
+    const secondRequest = createEpic.mock.calls[1]?.[0];
+    const firstEpicId = payloadAt(firstRequest, ["epic", "id"]);
+    const secondEpicId = payloadAt(secondRequest, ["epic", "id"]);
+    const firstChatId = payloadAt(firstRequest, ["chat", "chatId"]);
+    const secondChatId = payloadAt(secondRequest, ["chat", "chatId"]);
+    const firstActionId = payloadAt(firstRequest, [
+      "chat",
+      "initialMessage",
+      "clientActionId",
+    ]);
+    const secondActionId = payloadAt(secondRequest, [
+      "chat",
+      "initialMessage",
+      "clientActionId",
+    ]);
+    expect(secondEpicId).toEqual(expect.any(String));
+    expect(secondEpicId).not.toBe(firstEpicId);
+    expect(secondChatId).toEqual(expect.any(String));
+    expect(secondChatId).not.toBe(firstChatId);
+    expect(secondActionId).toEqual(expect.any(String));
+    expect(secondActionId).not.toBe(firstActionId);
   });
 });
