@@ -72,13 +72,17 @@ import {
 import type { EnvironmentStatusResponseV11 } from "@traycer/protocol/host/environment-schemas";
 import {
   landingDraftIdOfOwnSurfaceKey,
+  isTaskTerminalSurface,
   stagedSandboxPinSurfaceKey,
   isWindowComposerSurfaceKey,
   surfaceHostKey,
   useSurfaceHostSelectionStore,
 } from "@/stores/host/surface-host-selection-store";
 import { useLandingPanelStore } from "@/stores/home/landing-panel-store";
-import { useLandingDraftStore } from "@/stores/home/landing-draft-store";
+import {
+  saveLandingTerminalCreate,
+  useLandingDraftStore,
+} from "@/stores/home/landing-draft-store";
 import {
   landingDraftOpen,
   watchLandingDraftOpen,
@@ -90,6 +94,8 @@ import {
   markStagedSandboxInUse,
   preparingDraft,
   trackStagedCreate,
+  hasTrackedStagedCreate,
+  saveTaskTerminalCreate,
   stagedSandboxMoveInFlight,
   readStagedSandbox,
   useStagedSandboxStore,
@@ -261,6 +267,12 @@ export async function runStagedSandbox(
     // as that run left them.
     if (stage.phase !== "creating") {
       useStagedSandboxStore.getState().rejoin(surfaceKey);
+      await resaveTerminalCreate(
+        surfaceKey,
+        request.taskId,
+        stage,
+        signedInUserId(),
+      );
     }
     return;
   }
@@ -715,6 +727,16 @@ async function startStagedRun(
   if (made === null) return startTarget(run, stage.target, deps);
   if (
     stage.target.kind === "new" &&
+    (stage.openTerminal || isTaskTerminalSurface(run.surfaceKey))
+  )
+    await resaveTerminalCreate(
+      run.surfaceKey,
+      run.taskId,
+      stage,
+      run.session.userId,
+    );
+  if (
+    stage.target.kind === "new" &&
     !recordPendingSandboxStageCreated(run.surfaceKey, made.sandboxId)
   )
     return null;
@@ -833,6 +855,68 @@ async function environmentIdFor(
     : undefined;
 }
 
+// A second press after Cancel can rejoin the original request or find
+// its answer already on the stage. Neither path runs create again.
+async function resaveTerminalCreate(
+  surfaceKey: string,
+  taskId: string | null,
+  stage: StagedSandbox,
+  userId: string | null,
+): Promise<void> {
+  if (
+    stage.createdSandboxId === null &&
+    !hasTrackedStagedCreate(stage) &&
+    stage.keptCreateRequestId !== stage.clientRequestId
+  )
+    return;
+  const current = readStagedSandbox(surfaceKey);
+  if (
+    current?.clientRequestId !== stage.clientRequestId ||
+    current.target !== stage.target
+  )
+    return;
+  try {
+    await saveTerminalCreate(surfaceKey, taskId, current, userId);
+  } catch {
+    // This request has already left. Its live run still owns the reply.
+  }
+}
+
+function saveTerminalCreate(
+  surfaceKey: string,
+  taskId: string | null,
+  stage: StagedSandbox | null,
+  userId: string | null,
+): boolean | Promise<boolean> {
+  if (!stage || !stage.clientRequestId || stage.phase !== "creating")
+    return false;
+  if (taskId !== null && stage.sendTaken && isTaskTerminalSurface(surfaceKey))
+    return !!userId && saveTaskTerminalCreate(surfaceKey, stage, userId);
+  if (
+    taskId !== null ||
+    !stage.openTerminal ||
+    stage.sendTaken ||
+    !stage.ownerId
+  )
+    return true;
+  if (
+    !userId ||
+    readStagedSandbox(surfaceKey) !== stage ||
+    stagedSandboxMoveInFlight(surfaceKey)
+  )
+    return false;
+  return saveLandingTerminalCreate(surfaceKey, stage.ownerId, {
+    target: stage.target,
+    clientRequestId: stage.clientRequestId,
+    userId,
+  }).then(
+    (saved) =>
+      saved &&
+      readStagedSandbox(surfaceKey) === stage &&
+      !stagedSandboxMoveInFlight(surfaceKey),
+  );
+}
+
 /**
  * The create, as the app's create mutation runs it (`useSandboxCreate`):
  * keyed, and refreshing the directory and the lists once it settles, a
@@ -847,21 +931,34 @@ function createSandbox(
   deps: StagedSandboxRunDeps,
 ): Promise<{ result: SandboxCreateFetchResult; missingRowAfter: number }> {
   const { auth, directory, queryClient } = deps;
+  const { surfaceKey, clientRequestId, session, taskId } = run;
+  const stage = readStagedSandbox(surfaceKey);
   let missingRowAfter = 0;
   const observer = new QueryMutationObserver<SandboxCreateFetchResult>(
     queryClient,
     {
       mutationKey: sandboxMutationKeys.create(deps.userId),
       mutationFn: async () => {
+        const superseded: SandboxCreateFetchResult = {
+          kind: "network-error",
+          detail: "stage superseded",
+        };
         if (
-          !stillCurrent(run.surfaceKey, run.clientRequestId) ||
-          !sandboxSessionCurrent(run.session, auth)
-        ) {
-          return {
-            kind: "network-error",
-            detail: "stage superseded",
-          };
-        }
+          !stillCurrent(surfaceKey, clientRequestId) ||
+          !sandboxSessionCurrent(session, auth)
+        )
+          return superseded;
+        const saved = saveTerminalCreate(
+          surfaceKey,
+          taskId,
+          stage,
+          session.userId,
+        );
+        if (
+          !(typeof saved === "boolean" ? saved : await saved) ||
+          !sandboxSessionCurrent(session, auth)
+        )
+          return superseded;
         let result: SandboxCreateFetchResult;
         if (
           !isComposerPickSurface(run.surfaceKey) ||
@@ -958,7 +1055,7 @@ function isComposerPickSurface(surfaceKey: string): boolean {
     isWindowComposerSurfaceKey(surfaceKey) ||
     landingDraftIdOfOwnSurfaceKey(surfaceKey) !== null ||
     surfaceKey.startsWith(surfaceHostKey("new-conversation", "")) ||
-    surfaceKey.startsWith(surfaceHostKey("new-terminal", ""))
+    isTaskTerminalSurface(surfaceKey)
   );
 }
 

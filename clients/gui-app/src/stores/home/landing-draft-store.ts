@@ -50,6 +50,8 @@ import {
   adoptDraftImageHandoff,
   draftImageHashes,
 } from "@/lib/composer/landing-image-move";
+import { jsonValuesEqual } from "@/lib/json-values-equal";
+import { getDesktopEpicOwnershipBridge } from "@/lib/windows/desktop-epic-ownership";
 import { appLogger, describeLogError } from "@/lib/logger";
 import { isMobileApp } from "@/lib/mobile-app";
 import type { DraftSelection } from "@/stores/composer/composer-draft-store";
@@ -150,6 +152,9 @@ import {
 } from "@/lib/drafts/draft-local-edits";
 import {
   useStagedSandboxStore,
+  stagedCreateNeedsFreshKey,
+  hasTrackedStagedCreate,
+  type StagedSandbox,
   type StagedSandboxTarget,
 } from "@/stores/composer/staged-sandbox-store";
 import { isWindowComposerSurfaceKey } from "@/stores/host/surface-host-selection-store";
@@ -985,6 +990,101 @@ export function flushLandingDraftProjection(): Promise<void> {
 
 export function landingDraftsUseDesktopProjection(): boolean {
   return desktopProjectionBridge !== null;
+}
+
+// A window update may succeed even when main skips an edit for a moved draft.
+async function readSavedLandingDraft(id: string): Promise<unknown> {
+  if (desktopProjectionBridge !== null) {
+    const snapshot =
+      await getDesktopEpicOwnershipBridge()?.perWindowState.get();
+    return snapshot?.landingDrafts.find((row) => row.id === id);
+  }
+  const raw = await landingDraftStorage.getItem(LANDING_DRAFT_PERSIST_KEY);
+  const stored: unknown = raw === null ? null : JSON.parse(raw);
+  if (!isRecord(stored) || !isRecord(stored.state)) return null;
+  const rows = stored.state.drafts;
+  return Array.isArray(rows)
+    ? rows.find((row: unknown) => rowId(row) === id)
+    : null;
+}
+
+/** A terminal create can outlive its reply. Save the key with the open draft first. */
+export async function saveLandingTerminalCreate(
+  surfaceKey: string,
+  id: string,
+  returned: StoredReturnedSandbox,
+): Promise<boolean> {
+  const state = useLandingDraftStore.getState();
+  const draft = state.drafts.find((row) => row.id === id);
+  if (state.activeDraftId !== id || !draft || !isOpenLandingDraft(draft))
+    return false;
+  const alreadyHeld = sameStoredReturnedSandbox(
+    draft.returnedSandbox,
+    returned,
+  );
+  function clearIfCurrent(cancelled: StagedSandbox | null): void {
+    if (cancelled) {
+      if (alreadyHeld) return;
+      // A cancellation during the save precedes the create. Once issued,
+      // the live run must keep its key so another press can rejoin it.
+      if (
+        useStagedSandboxStore.getState().bySurface[surfaceKey] === cancelled &&
+        !hasTrackedStagedCreate(cancelled) &&
+        cancelled.keptCreateRequestId !== returned.clientRequestId
+      )
+        useStagedSandboxStore
+          .getState()
+          .report(surfaceKey, { clientRequestId: null, createAttempt: null });
+    }
+    const drafts = useLandingDraftStore.getState();
+    const row = drafts.drafts.find((item) => item.id === id);
+    if (row && sameStoredReturnedSandbox(row.returnedSandbox, returned))
+      drafts.setDraftReturnedSandbox(id, null);
+  }
+  // A terminal may outlive its composer. Follow only this request until
+  // handoff, cancellation or replacement. A teardown keeps the draft's key.
+  const release = useStagedSandboxStore.subscribe((next, previous) => {
+    const stage = next.bySurface[surfaceKey];
+    const before = previous.bySurface[surfaceKey];
+    if (stage === before) return;
+    if (next.teardowns !== previous.teardowns) return release();
+    const same =
+      stage?.target === returned.target &&
+      stage.clientRequestId === returned.clientRequestId;
+    if (
+      same &&
+      stage.phase === "creating" &&
+      stage.handedOffSandboxId === null &&
+      !stagedCreateNeedsFreshKey(stage)
+    ) {
+      if (before?.failure && !stage.failure) release();
+      return;
+    }
+    release();
+    // Cancel only owns the key this press added. A returned send or a
+    // restored draft still needs its original pick and key.
+    clearIfCurrent(same && stage.phase === "staged" ? stage : null);
+  });
+  const bridge = desktopProjectionBridge;
+  if (bridge === null && alreadyHeld) {
+    // A refused local write leaves its value in memory. Retry the write.
+    useLandingDraftStore.setState((current) => current);
+  } else state.setDraftReturnedSandbox(id, returned);
+  await flushLandingDraftProjection();
+
+  const saved = await readSavedLandingDraft(id);
+  const live = useLandingDraftStore.getState();
+  const row = live.drafts.find((item) => item.id === id);
+  return (
+    bridge === desktopProjectionBridge &&
+    live.activeDraftId === id &&
+    row !== undefined &&
+    isOpenLandingDraft(row) &&
+    row.ownershipEpoch === draft.ownershipEpoch &&
+    sameStoredReturnedSandbox(row.returnedSandbox, returned) &&
+    isRecord(saved) &&
+    jsonValuesEqual(saved.returnedSandbox, returned)
+  );
 }
 
 type LandingDraftProjection = DesktopPerWindowSnapshot & {

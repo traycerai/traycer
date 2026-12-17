@@ -184,6 +184,8 @@ import { useStoppedSandboxSendReceiptStore } from "@/stores/sandboxes/stopped-sa
 import {
   composerSurfaceKey,
   newConversationSurfaceKey,
+  isTaskTerminalSurface,
+  tabSurfaceKey,
 } from "@/stores/host/surface-host-selection-store";
 
 import { persistKey, STORE_KEYS } from "@/lib/persist";
@@ -1951,6 +1953,73 @@ describe("a send that survives a reload", () => {
     expect(JSON.parse(newStorage.getItem(name) ?? "{}")).toMatchObject({
       state: { bySurface: { [pendingKey]: pending, [composerKey]: composer } },
     });
+  });
+
+  it("fences stale task-terminal progress and removal after a cancelled tab is replaced", () => {
+    const name = persistKey(STORE_KEYS.stagedSandboxSend);
+    const surfaceKey = tabSurfaceKey("new-terminal", "task-tab");
+    const first = createRecordMapStorage({
+      field: "bySurface",
+      reusable: isTaskTerminalSurface,
+    });
+    const staleWindow = createRecordMapStorage({
+      field: "bySurface",
+      reusable: isTaskTerminalSurface,
+    });
+    first.getItem(name);
+    const occupied = { phase: "creating", clientRequestId: "old-request" };
+    first.setItem(
+      name,
+      JSON.stringify({
+        state: { bySurface: { [surfaceKey]: occupied } },
+        version: 1,
+      }),
+    );
+    staleWindow.getItem(name);
+
+    first.setItem(
+      name,
+      JSON.stringify({ state: { bySurface: {} }, version: 1 }),
+    );
+
+    const freshPress = createRecordMapStorage({
+      field: "bySurface",
+      reusable: isTaskTerminalSurface,
+    });
+    expect(JSON.parse(freshPress.getItem(name) ?? "{}")).toMatchObject({
+      state: { bySurface: {} },
+    });
+    const replacement = {
+      phase: "creating",
+      clientRequestId: "replacement-request",
+    };
+    freshPress.setItem(
+      name,
+      JSON.stringify({
+        state: { bySurface: { [surfaceKey]: replacement } },
+        version: 1,
+      }),
+    );
+
+    staleWindow.setItem(
+      name,
+      JSON.stringify({
+        state: {
+          bySurface: {
+            [surfaceKey]: { ...occupied, progress: "stale" },
+          },
+        },
+        version: 1,
+      }),
+    );
+    staleWindow.setItem(
+      name,
+      JSON.stringify({ state: { bySurface: {} }, version: 1 }),
+    );
+
+    expect(localStorage.getItem(recordMapStorageKey(name, surfaceKey))).toBe(
+      JSON.stringify(replacement),
+    );
   });
 });
 

@@ -1,3 +1,4 @@
+import { isTaskTerminalSurface } from "@/stores/host/surface-host-selection-store";
 import type { StateStorage } from "zustand/middleware";
 import { v4 as uuidv4 } from "uuid";
 import {
@@ -76,7 +77,11 @@ function createPendingRetryStorage(
   const desktop = desktopUndeliveredSends();
   const storage = desktop
     ? createDesktopRecordMapStorage(field, extraWrites)
-    : createRecordMapStorage(field);
+    : createRecordMapStorage(
+        field === "bySurface"
+          ? { field, reusable: isTaskTerminalSurface }
+          : field,
+      );
   const read = (key: string): string | null =>
     desktop ? readUndeliveredSend(key) : localStorage.getItem(key);
   return {

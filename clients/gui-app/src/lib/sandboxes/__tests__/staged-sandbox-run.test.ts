@@ -1,5 +1,11 @@
 import { createElement, type ReactElement } from "react";
-import { act, cleanup, render, screen } from "@testing-library/react";
+import {
+  act,
+  cleanup,
+  render,
+  renderHook,
+  screen,
+} from "@testing-library/react";
 import { QueryClientProvider, QueryObserver } from "@tanstack/react-query";
 import { createFakeRunnerHost } from "../../../../__tests__/create-fake-runner-host";
 import { HostRuntimeProvider, hostRpcRegistry } from "@/lib/host";
@@ -47,6 +53,7 @@ import {
 import {
   composerSurfaceKey,
   landingDraftOwnSurfaceKey,
+  tabSurfaceKey,
   useSurfaceHostSelectionStore,
 } from "@/stores/host/surface-host-selection-store";
 import {
@@ -88,6 +95,8 @@ import {
   sandboxMutationKeys,
   sandboxQueryKeys,
 } from "@/lib/query-keys";
+import { openLandingStagedTerminal } from "@/components/composer/use-staged-sandbox-send";
+import { handPendingSandboxSend } from "@/lib/sandboxes/pending-sandbox-send";
 import { pendingSend } from "@/lib/sandboxes/__tests__/pending-send-fixtures";
 import { holdPendingSandboxSendOwnership } from "@/lib/sandboxes/pending-sandbox-send-ownership";
 import * as pendingStageAuthority from "@/lib/sandboxes/pending-stage-authority";
@@ -2542,6 +2551,449 @@ describe("runStagedSandbox guards", () => {
     });
   });
 });
+
+describe("terminal create keys across a restart", () => {
+  function installActiveTerminalDraft(id: string): void {
+    const previousDrafts = useLandingDraftStore.getState();
+    previousDrafts.createDraftWithId(id, null);
+    onTestFinished(() => {
+      useLandingDraftStore.setState({
+        drafts: previousDrafts.drafts,
+        activeDraftId: previousDrafts.activeDraftId,
+      });
+    });
+  }
+
+  it("reuses the active landing draft's saved key on the next explicit terminal open", async () => {
+    const draftId = "draft-terminal-retry";
+    const target = { ...PERSONAL_NEW, name: "terminal-retry" };
+    signInTerminalFixture();
+    installActiveTerminalDraft(draftId);
+    let returnedWasDurableAtCreate = false;
+    const { auth, deps } = harness(
+      {
+        createSandbox: (request) => {
+          returnedWasDurableAtCreate =
+            typeof request.clientRequestId === "string" &&
+            (localStorage
+              .getItem(persistKey(STORE_KEYS.landingDraft))
+              ?.includes(request.clientRequestId) ??
+              false);
+          return { kind: "network-error", detail: "reply lost" };
+        },
+      },
+      true,
+    );
+    const signedInDeps = { ...deps, userId: "user-a" };
+    useStagedSandboxStore.getState().stage(surfaceKey, target);
+    useStagedSandboxStore.getState().report(surfaceKey, {
+      openTerminal: true,
+      ownerId: draftId,
+    });
+
+    await runStagedSandbox(
+      surfaceKey,
+      false,
+      { taskId: null, resume: false },
+      signedInDeps,
+    );
+
+    const returned = useLandingDraftStore
+      .getState()
+      .drafts.find((draft) => draft.id === draftId)?.returnedSandbox;
+    expect(returned).toMatchObject({
+      target,
+      clientRequestId: auth.requests[0]?.clientRequestId,
+      userId: "user-a",
+    });
+    expect(returnedWasDurableAtCreate).toBe(true);
+    const firstKey = auth.requests[0]?.clientRequestId;
+    if (!firstKey) throw new Error("expected a terminal create key");
+
+    useStagedSandboxStore.getState().clearAll();
+    await useStagedSandboxStore.persist.rehydrate();
+    await useLandingDraftStore.persist.rehydrate();
+    const composer = renderHook(() =>
+      useLandingReturnedSandbox(surfaceKey, draftId, true),
+    );
+    onTestFinished(() => composer.unmount());
+    const retry = harness({}, true);
+
+    await act(async () => {
+      useStagedSandboxStore.getState().report(surfaceKey, {
+        openTerminal: true,
+        ownerId: draftId,
+      });
+      await runStagedSandbox(
+        surfaceKey,
+        false,
+        { taskId: null, resume: false },
+        { ...retry.deps, userId: "user-a" },
+      );
+    });
+
+    expect(retry.auth.requests).toHaveLength(1);
+    expect(retry.auth.requests[0]?.clientRequestId).toBe(firstKey);
+    expect(
+      useLandingDraftStore
+        .getState()
+        .drafts.find((draft) => draft.id === draftId)?.returnedSandbox,
+    ).toBeNull();
+  });
+
+  it("restores a task terminal's persisted create stage inert under its tab key", async () => {
+    const taskId = "task-terminal-retry";
+    const target = { ...PERSONAL_NEW, name: "terminal-retry" };
+    const terminalKey = tabSurfaceKey("new-terminal", "tab-terminal-retry");
+    signInTerminalFixture();
+    const first = harness(
+      {
+        createSandbox: () => ({ kind: "network-error", detail: "reply lost" }),
+      },
+      true,
+    );
+    useStagedSandboxStore.getState().stage(terminalKey, target);
+    useStagedSandboxStore.getState().report(terminalKey, { sendTaken: true });
+
+    await runStagedSandbox(
+      terminalKey,
+      false,
+      { taskId, resume: false },
+      { ...first.deps, userId: "user-a" },
+    );
+
+    const firstKey = first.auth.requests[0]?.clientRequestId;
+    if (!firstKey) throw new Error("expected a terminal create key");
+    useStagedSandboxStore.getState().clearAll();
+    await useStagedSandboxStore.persist.rehydrate();
+
+    expect(readStagedSandbox(terminalKey)).toMatchObject({
+      phase: "staged",
+      target,
+      clientRequestId: firstKey,
+      sendTaken: false,
+      startedAt: null,
+    });
+    expect(first.auth.requests).toHaveLength(1);
+
+    const replay = harness(
+      {
+        createSandbox: () => ({ kind: "network-error", detail: "reply lost" }),
+      },
+      true,
+    );
+    useStagedSandboxStore.getState().report(terminalKey, { sendTaken: true });
+    await runStagedSandbox(
+      terminalKey,
+      false,
+      { taskId, resume: false },
+      { ...replay.deps, userId: "user-a" },
+    );
+    expect(replay.auth.requests[0]?.clientRequestId).toBe(firstKey);
+
+    useAuthStore.setState({
+      status: "signed-in",
+      contextMetadata: { userId: "user-b", username: "B" },
+    });
+    expect(readStagedSandbox(terminalKey)).toBeNull();
+    useAuthStore.setState({
+      status: "signed-in",
+      contextMetadata: { userId: "user-a", username: "A" },
+    });
+    expect(readStagedSandbox(terminalKey)?.clientRequestId).toBe(firstKey);
+
+    useStagedSandboxStore.getState().cancel(terminalKey);
+    useStagedSandboxStore.getState().clearAll();
+    await useStagedSandboxStore.persist.rehydrate();
+    expect(readStagedSandbox(terminalKey)).toBeNull();
+    const replacement = { ...target, name: "terminal-replacement" };
+    await useStagedSandboxStore.getState().pick(terminalKey, replacement, null);
+    useStagedSandboxStore.getState().report(terminalKey, { sendTaken: true });
+    const next = harness(
+      { createSandbox: () => refusal(502, "provider_failed") },
+      true,
+    );
+    await runStagedSandbox(
+      terminalKey,
+      false,
+      { taskId, resume: false },
+      { ...next.deps, userId: "user-a" },
+    );
+    expect(next.auth.requests).toHaveLength(1);
+    expect(next.auth.requests[0]?.clientRequestId).not.toBe(firstKey);
+    expect(readStagedSandbox(terminalKey)?.failure).toMatchObject({
+      kind: "refused",
+    });
+  });
+
+  function openTerminal(deps: StagedSandboxRunDeps): Promise<void> {
+    let run = Promise.resolve();
+    const ask = openLandingStagedTerminal(
+      surfaceKey,
+      WINDOW_SURFACE_KEY,
+      (key, fresh, request) => {
+        run = runStagedSandbox(key, fresh, request, deps);
+      },
+    );
+    expect(ask.kind).toBe("taken");
+    return run;
+  }
+
+  it.each([
+    ["draft", "in flight"],
+    ["task", "in flight"],
+    ["draft", "accepted"],
+    ["task", "accepted"],
+  ] as const)(
+    "saves the same key when a %s terminal resumes a create after Cancel (%s)",
+    async (kind, state) => {
+      signInTerminalFixture();
+      const draftId = "terminal-rejoin";
+      const task = kind === "task";
+      const key = task
+        ? tabSurfaceKey("new-terminal", "tab-terminal-cancel")
+        : surfaceKey;
+      if (!task) installActiveTerminalDraft(draftId);
+      const response = Promise.withResolvers<SandboxCreateFetchResult>();
+      onTestFinished(() =>
+        response.resolve({ kind: "network-error", detail: "reply lost" }),
+      );
+      const { auth, deps } = harness(
+        { createSandbox: () => response.promise },
+        true,
+      );
+      const store = useStagedSandboxStore.getState();
+      store.stage(key, PERSONAL_NEW);
+      const press = (): Promise<void> => {
+        if (!task) return openTerminal(deps);
+        store.report(key, { sendTaken: true });
+        return runStagedSandbox(
+          key,
+          false,
+          { taskId: "task-terminal-cancel", resume: false },
+          deps,
+        );
+      };
+      const first = press();
+      await vi.waitFor(() => expect(auth.requests).toHaveLength(1));
+      const requestId = auth.requests[0].clientRequestId;
+      store.cancel(key);
+      if (state === "accepted") {
+        response.resolve(created);
+        await first;
+        expect(readStagedSandbox(key)?.createdSandboxId).toBe(SANDBOX_ID);
+        const held = Promise.withResolvers<SandboxListFetchResult>();
+        const list = vi
+          .spyOn(auth, "listSandboxes")
+          .mockImplementationOnce(() => held.promise);
+        const second = press();
+        try {
+          await vi.waitFor(() => expect(list).toHaveBeenCalled());
+          store.clearAll();
+        } finally {
+          held.resolve(listOf(row({ state: "awake" })));
+          await second;
+        }
+      } else {
+        await press();
+        response.resolve({ kind: "network-error", detail: "reply lost" });
+        await first;
+        store.clearAll();
+      }
+      expect(auth.requests).toHaveLength(1);
+      if (task) {
+        await useStagedSandboxStore.persist.rehydrate();
+        expect(readStagedSandbox(key)).toMatchObject({
+          clientRequestId: requestId,
+          phase: "staged",
+        });
+      } else {
+        await useLandingDraftStore.persist.rehydrate();
+        expect(
+          useLandingDraftStore
+            .getState()
+            .drafts.find((row) => row.id === draftId)?.returnedSandbox
+            ?.clientRequestId,
+        ).toBe(requestId);
+      }
+    },
+  );
+
+  it("ends task terminal recovery at handoff even when the tab stays open", async () => {
+    signInTerminalFixture();
+    const key = tabSurfaceKey("new-terminal", "tab-terminal-handoff");
+    const { deps } = harness(
+      {
+        createSandbox: () => ({ kind: "network-error", detail: "reply lost" }),
+      },
+      true,
+    );
+    const store = useStagedSandboxStore.getState();
+    store.stage(key, PERSONAL_NEW);
+    store.report(key, { sendTaken: true });
+    await runStagedSandbox(
+      key,
+      false,
+      { taskId: "task-terminal-handoff", resume: false },
+      deps,
+    );
+    store.clearAll();
+    await useStagedSandboxStore.persist.rehydrate();
+    expect(readStagedSandbox(key)?.phase).toBe("staged");
+    store.report(key, { phase: "handoff" });
+    store.clearAll();
+    await useStagedSandboxStore.persist.rehydrate();
+    expect(readStagedSandbox(key)).toBeNull();
+  });
+
+  it.each(["inherited", "new"] as const)(
+    "keeps only an inherited key on terminal Cancel, then Send uses the right key (%s)",
+    async (kind) => {
+      const draftId = "terminal-cancel-then-send";
+      const target = { ...PERSONAL_NEW, name: "cancel-then-send" };
+      signInTerminalFixture();
+      installActiveTerminalDraft(draftId);
+      if (kind === "inherited")
+        useLandingDraftStore.getState().setDraftReturnedSandbox(draftId, {
+          target,
+          clientRequestId: "returned-key",
+        });
+      else useStagedSandboxStore.getState().stage(surfaceKey, target);
+      const composer = renderHook(() =>
+        useLandingReturnedSandbox(surfaceKey, draftId, true),
+      );
+      onTestFinished(() => composer.unmount());
+      const { auth, deps } = harness(
+        {
+          createSandbox: () => ({
+            kind: "network-error",
+            detail: "reply lost",
+          }),
+        },
+        true,
+      );
+      const observed: string[] = [];
+      const read = localStorage.getItem.bind(localStorage);
+      const readSession = sessionStorage.getItem.bind(sessionStorage);
+      const storageKey = persistKey(STORE_KEYS.landingDraft);
+      // Cancel at the read-back, after the key was saved but before create.
+      const cancel = vi
+        .spyOn(Storage.prototype, "getItem")
+        .mockImplementation(function (this: Storage, key: string) {
+          if (this !== localStorage) return readSession(key);
+          const raw = read(key);
+          if (key === storageKey && observed.length === 0) {
+            const requestId = readStagedSandbox(surfaceKey)?.clientRequestId;
+            if (requestId && raw?.includes(requestId)) {
+              observed.push(requestId);
+              useStagedSandboxStore.getState().cancel(surfaceKey);
+            }
+          }
+          return raw;
+        });
+      try {
+        await act(async () => {
+          await openTerminal(deps);
+        });
+      } finally {
+        cancel.mockRestore();
+      }
+      expect(observed).toHaveLength(1);
+      expect(auth.requests).toHaveLength(0);
+      const inherited = kind === "inherited" ? "returned-key" : null;
+      expect(stageOf().clientRequestId).toBe(inherited);
+      expect(
+        useLandingDraftStore.getState().drafts.find((row) => row.id === draftId)
+          ?.returnedSandbox?.clientRequestId ?? null,
+      ).toBe(inherited);
+
+      const { epicId, request, content, text, settings } = pendingSend({});
+      const id = handPendingSandboxSend({
+        fromSurfaceKey: surfaceKey,
+        expectedStage: stageOf(),
+        epicId,
+        request,
+        content,
+        text,
+        settings,
+        epicConfirmed: true,
+        now: 1_000,
+      });
+      if (!id) throw new Error("Send did not take the staged draft");
+      const key = pendingSendSurfaceKey(id);
+      const ownership = holdPendingSandboxSendOwnership(id);
+      onTestFinished(() => {
+        ownership.release();
+        usePendingSandboxSendStore.setState({ sends: {} });
+      });
+      await ownership.ready;
+      await runStagedSandbox(
+        key,
+        false,
+        { taskId: epicId, resume: false },
+        deps,
+      );
+      expect(auth.requests).toHaveLength(1);
+      const sent = auth.requests[0].clientRequestId;
+      expect(sent).toBeTruthy();
+      if (kind === "inherited") expect(sent).toBe(observed[0]);
+      else expect(sent).not.toBe(observed[0]);
+    },
+  );
+
+  it("does not create until the landing draft's generated key is durable", async () => {
+    const draftId = "draft-terminal-save-refused";
+    const target = { ...PERSONAL_NEW, name: "terminal-save-refused" };
+    signInTerminalFixture();
+    installActiveTerminalDraft(draftId);
+    const storageKey = persistKey(STORE_KEYS.landingDraft);
+    const originalSetItem = localStorage.setItem.bind(localStorage);
+    const write = vi
+      .spyOn(Storage.prototype, "setItem")
+      .mockImplementation(function (
+        this: Storage,
+        key: string,
+        value: string,
+      ): void {
+        if (key === storageKey) throw new Error("storage refused");
+        originalSetItem.call(this, key, value);
+      });
+    onTestFinished(() => {
+      write.mockRestore();
+    });
+    const { auth, deps } = harness({}, true);
+    useStagedSandboxStore.getState().stage(surfaceKey, target);
+    useStagedSandboxStore.getState().report(surfaceKey, {
+      openTerminal: true,
+      ownerId: draftId,
+    });
+
+    await runStagedSandbox(
+      surfaceKey,
+      false,
+      { taskId: null, resume: false },
+      { ...deps, userId: "user-a" },
+    );
+    write.mockRestore();
+
+    expect(auth.requests).toEqual([]);
+  });
+});
+
+function signInTerminalFixture(): void {
+  const previous = useAuthStore.getState();
+  useAuthStore.setState({
+    status: "signed-in",
+    contextMetadata: { userId: "user-a", username: "A" },
+  });
+  onTestFinished(() =>
+    useAuthStore.setState({
+      status: previous.status,
+      profile: previous.profile,
+      contextMetadata: previous.contextMetadata,
+    }),
+  );
+}
 
 describe("runStagedSandbox for a pending send that holds a durable Stop", () => {
   let SEND = "";

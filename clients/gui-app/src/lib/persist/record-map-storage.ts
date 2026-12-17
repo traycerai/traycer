@@ -45,7 +45,11 @@ export function parseRecordMapSnapshot(
  * whole map from a stale window must not erase another window's new records.
  * Tombstones fence late writes and simultaneous legacy-snapshot migrations.
  */
-export function createRecordMapStorage(field: string): RecordMapStorage {
+export function createRecordMapStorage(
+  input: string | { field: string; reusable: (id: string) => boolean },
+): RecordMapStorage {
+  const field = typeof input === "string" ? input : input.field;
+  const reusable = typeof input === "string" ? () => false : input.reusable;
   let observed = new Map<string, string>();
   return {
     getItem: (name) => {
@@ -80,9 +84,10 @@ export function createRecordMapStorage(field: string): RecordMapStorage {
         const key = localStorage.key(index);
         if (key === null || !key.startsWith(prefix)) continue;
         const record = localStorage.getItem(key);
-        if (record === null || record === "null") continue;
+        if (record === null) continue;
         const id = decodeURIComponent(key.slice(prefix.length));
-        records[id] = JSON.parse(record);
+        if (record === "null" && !reusable(id)) continue;
+        if (record !== "null") records[id] = JSON.parse(record);
         observed.set(id, record);
       }
       return JSON.stringify({
@@ -102,16 +107,24 @@ export function createRecordMapStorage(field: string): RecordMapStorage {
         if (observed.get(id) === record) continue;
         const key = recordMapStorageKey(name, id);
         const current = localStorage.getItem(key);
-        // A cancellation in another window wins over an old in-flight write.
-        if (current === "null" || (observed.has(id) && current === null))
+        // Reusable slots may replace an observed tombstone. A stale
+        // writer that saw the previous occupant still loses.
+        if (reusable(id)) {
+          if (current !== (observed.get(id) ?? null)) continue;
+        } else if (current === "null" || (observed.has(id) && current === null))
           continue;
         localStorage.setItem(key, record);
       }
       for (const id of observed.keys()) {
         const key = recordMapStorageKey(name, id);
-        if (!next.has(id) && localStorage.getItem(key) !== null) {
-          localStorage.setItem(key, "null");
+        if (next.has(id)) continue;
+        const current = localStorage.getItem(key);
+        if (reusable(id)) {
+          if (current !== observed.get(id)) continue;
+          next.set(id, "null");
         }
+        if (current !== null && current !== "null")
+          localStorage.setItem(key, "null");
       }
       observed = next;
       localStorage.setItem(

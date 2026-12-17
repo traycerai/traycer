@@ -12,6 +12,7 @@ import {
   removeLandingDraftWorkspaceFolder,
   setLandingDraftDesktopProjectionBridge,
   setLandingDraftWorkspacePrimary,
+  saveLandingTerminalCreate,
   useLandingDraftStore,
   freshLandingMirrorState,
   type LandingDraftTab,
@@ -29,6 +30,12 @@ import * as landingImageMove from "@/lib/composer/landing-image-move";
 import type { ChatRunSettings } from "@traycer/protocol/host/agent/gui/subscribe";
 import type { JsonContent } from "@traycer/protocol/common/registry";
 import type { LandingDraftIntro } from "@/stores/home/landing-draft-intro";
+import { setDesktopEpicOwnershipBridge } from "@/lib/windows/desktop-epic-ownership";
+import { createDesktopWindowsBridgeForTests } from "@/lib/windows/test-support/desktop-windows-bridge";
+import { composerSurfaceKey } from "@/stores/host/surface-host-selection-store";
+import { useStagedSandboxStore } from "@/stores/composer/staged-sandbox-store";
+import { STAGED_NEW_TARGET } from "@/stores/composer/__tests__/staged-sandbox-fixtures";
+import type { StoredReturnedSandbox } from "@/lib/sandboxes/returned-sandbox";
 
 function textContent(text: string): JsonContent {
   if (text.length === 0) return EMPTY_LANDING_DRAFT_CONTENT;
@@ -336,6 +343,48 @@ describe("useLandingDraftStore", () => {
     resetStore();
     draftRuntimeRegistry.resetForTesting();
     resetDraftMirrorCoordinatorForTests();
+  });
+
+  it("rejects an accepted projection flush when main's per-window draft row lacks the saved key", async () => {
+    const main = projectToMainWindow();
+    const id = useLandingDraftStore.getState().createDraft(null);
+    const before = await main.saved();
+    const key = composerSurfaceKey(WINDOW_ID);
+    const ownershipBridge = createDesktopWindowsBridgeForTests(
+      { claims: [], releases: [], focusRequests: [], perWindowUpdates: [] },
+      { ok: true },
+    );
+    const read = vi
+      .spyOn(ownershipBridge.perWindowState, "get")
+      .mockResolvedValue(before);
+    useStagedSandboxStore.getState().stage(key, STAGED_NEW_TARGET);
+    const update = vi.fn(() => Promise.resolve());
+    const flush = vi.fn(() => Promise.resolve());
+    setDesktopEpicOwnershipBridge(ownershipBridge);
+    setLandingDraftDesktopProjectionBridge({
+      update,
+      flush,
+      dispose: () => undefined,
+    });
+    const returned: StoredReturnedSandbox = {
+      target: STAGED_NEW_TARGET,
+      clientRequestId: "terminal-create-key",
+      userId: "account-a",
+    };
+
+    try {
+      await expect(saveLandingTerminalCreate(key, id, returned)).resolves.toBe(
+        false,
+      );
+
+      expect(update).toHaveBeenCalled();
+      expect(flush).toHaveBeenCalledOnce();
+      expect(read).toHaveBeenCalledOnce();
+    } finally {
+      useStagedSandboxStore.getState().clear(key);
+      setDesktopEpicOwnershipBridge(null);
+      setLandingDraftDesktopProjectionBridge(null);
+    }
   });
 
   it("adds a newly released draft without replacing an existing retained draft's local view", () => {
