@@ -57,10 +57,9 @@ import {
 import { useHistoryQuery } from "@/hooks/home/use-history-query";
 import { admitsLocalPlane, useAuthStore } from "@/stores/auth/auth-store";
 import { bellAccessibleLabel, bellMarkOf } from "@/lib/notifications/bell-mark";
-import { useNotificationBellState } from "@/stores/notifications/merged-notifications";
 import {
+  useBellState,
   useChangedWithoutApprovalCount,
-  useSkillsNeedsYouCount,
 } from "@/stores/notifications/needs-you-task-count-store";
 import { useSignOutConfirmStore } from "@/stores/auth/sign-out-confirm-store";
 import { useEpicDeleteInFlightReader } from "@/hooks/epic/use-epic-batch-delete-mutation";
@@ -346,9 +345,10 @@ function MobileNavNotificationsRow(props: {
   readonly onOpen: () => void;
 }): ReactNode {
   const admitted = useAuthStore((state) => admitsLocalPlane(state.status));
-  const bellState = useNotificationBellState();
-  const needsYouCount = useSkillsNeedsYouCount();
+  const bellState = useBellState();
   const changedWithoutApproval = useChangedWithoutApprovalCount();
+  // The phone counts no tasks: its amber count is the changed lines alone.
+  const needsYouCount = changedWithoutApproval;
   const mark = bellMarkOf(bellState, needsYouCount);
   const openNotifications = useOpenMobileNotificationCenter();
   if (!admitted) return null;

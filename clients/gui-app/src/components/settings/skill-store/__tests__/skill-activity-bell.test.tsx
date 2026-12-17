@@ -1,6 +1,6 @@
 import "../../../../../__tests__/test-browser-apis";
 import { useRef, type ReactNode } from "react";
-import { render, screen, waitFor, within } from "@testing-library/react";
+import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import {
   afterEach,
@@ -31,11 +31,18 @@ import {
 } from "@/components/settings/environment/__tests__/team-configuration-test-support";
 import { SkillsSettingsPage } from "@/components/settings/skill-store/skills-settings-page";
 import { RunnerHostProvider } from "@/providers/runner-host-provider";
+import {
+  __resetHostNotificationsStoreForTests,
+  useHostNotificationsStore,
+} from "@/stores/notifications/host-notifications-store";
 import { useSkillChangeLinesStore } from "@/stores/notifications/skill-change-lines-store";
 import { useSkillsPickStore } from "@/stores/settings/skills-pick-store";
 import { useSettingsOpenIntentStore } from "@/stores/tabs/settings-open-intent-store";
 import { BellReader } from "./bell-reader";
 import {
+  EVERYWHERE,
+  PERSONAL_OWNER,
+  PERSONAL_PICK,
   TEAM_OWNER,
   TEAM_PICK,
   skillOn,
@@ -49,9 +56,12 @@ import {
   WHOLE_ENVIRONMENT,
   activityChange,
   activitySkill,
+  byBot,
   byPerson,
+  minutesAgo,
   signInAsPerson,
   unmountSkillsPage,
+  waitingChange,
   type ShellCall,
 } from "./skill-store-test-support";
 
@@ -176,7 +186,9 @@ function BellSurface(): ReactNode {
         shellStyle={{}}
         onFilterMenuOpenChange={() => undefined}
       />
-      <SkillsSettingsPage />
+      <div data-settings-panel-pane="" data-testid="settings-pane">
+        <SkillsSettingsPage />
+      </div>
       <MobileNotificationsButton />
       <Toaster />
     </>
@@ -214,6 +226,13 @@ function mountBell(
       </RunnerHostProvider>
     </harness.Wrapper>,
   );
+}
+
+/** The bell's Needs attention section, where its skill rows sit among the notifications. */
+function needsAttentionSection(): HTMLElement {
+  const section = screen.getByText("Needs attention").closest("section");
+  if (section === null) throw new Error("Needs attention has no section");
+  return section;
 }
 
 function activityList(): HTMLElement {
@@ -281,7 +300,7 @@ describe("the bell's Changed without approval line", () => {
       }),
     ).toBe(true);
     // With nothing else in the feed, the panel says the person is caught up.
-    // The group is hidden once it has no line, as Needs you is.
+    // The group is hidden once it has no line.
     expect(
       within(await screen.findByTestId("notifications-empty")).getByText(
         "You're all caught up",
@@ -453,7 +472,7 @@ describe("the bell's Changed without approval line", () => {
     expect(document.querySelector("[data-sonner-toast]")).toBeNull();
   });
 
-  it("shows the waiting decision under Needs you and hides Changed without approval", async () => {
+  it("shows the waiting decision as a row among Needs attention's and hides Changed without approval", async () => {
     const shell = new SkillStoreShell();
     const { readAt, at } = clock();
     shell.skillsIn.set(ENVIRONMENT_ID, [
@@ -480,11 +499,10 @@ describe("the bell's Changed without approval line", () => {
     );
     mountBell(shell, [PERSONAL, TRAYCERAI]);
 
-    expect(await screen.findByText(/Needs you/)).toBeTruthy();
-    // The waiting skill is also on the Skills page, so the name is read from the bell.
-    expect(screen.getByTestId("notifications-popover").textContent).toContain(
-      "pending",
-    );
+    await screen.findByTestId("skill-review-item");
+    // The waiting skill is also on the Skills page, so the name is read from the bell's section.
+    expect(within(needsAttentionSection()).getByText("pending")).toBeTruthy();
+    expect(screen.queryByTestId("needs-you-group")).toBeNull();
     expect(screen.queryByTestId("changed-without-approval-group")).toBeNull();
     expect(screen.queryByText("Changed without approval")).toBeNull();
     expect(screen.queryByTestId("skill-change-line")).toBeNull();
@@ -555,5 +573,235 @@ describe("the bell's Changed without approval line", () => {
       expect(screen.queryByRole("tab", { name: "History" })).toBeNull();
       expect(activityList().textContent).toContain("checks");
     });
+  });
+});
+
+/**
+ * Two skills waiting for the person's decision in the team, one with two
+ * versions, and one in Personal asked between them. The bell lists the
+ * requests newest first: gamma (Linter), Personal's journal, then alpha's
+ * two versions (Scribe).
+ */
+function mountWaitingInTeamAndPersonal(): void {
+  const shell = new SkillStoreShell();
+  shell.skillsIn.set(ENVIRONMENT_ID, [
+    {
+      ...skillOn(TEAM_OWNER, "alpha", [WHOLE_ENVIRONMENT]),
+      waiting: [
+        waitingChange({ version: "alpha-w1", at: minutesAgo(30) }),
+        waitingChange({ version: "alpha-w2", at: minutesAgo(25) }),
+      ],
+    },
+    {
+      ...skillOn(TEAM_OWNER, "gamma", [WHOLE_ENVIRONMENT]),
+      waiting: [
+        waitingChange({
+          version: "gamma-w",
+          at: minutesAgo(10),
+          by: byBot("Linter"),
+        }),
+      ],
+    },
+  ]);
+  shell.skillsIn.set(PERSONAL_ENVIRONMENT_ID, [
+    withWaiting(
+      skillOn(PERSONAL_OWNER, "journal", [WHOLE_ENVIRONMENT]),
+      "journal-w",
+      20,
+    ),
+  ]);
+  mountBell(shell, [PERSONAL, TRAYCERAI]);
+}
+
+describe("the bell's row for several skills waiting in one environment", () => {
+  afterEach(() => {
+    __resetHostNotificationsStoreForTests();
+  });
+
+  it("draws the team's two skills as one row named for its newest request, beside Personal's own row, among Needs attention's", async () => {
+    mountWaitingInTeamAndPersonal();
+
+    const group = await screen.findByTestId("skill-review-environment-item");
+    expect(
+      within(group).getByText("2 skills waiting for approval"),
+    ).toBeTruthy();
+    expect(
+      within(group).getByText("traycerai · latest from Linter"),
+    ).toBeTruthy();
+    // The newest change's age, not the older one's 30m.
+    expect(within(group).getByText("10m")).toBeTruthy();
+    // One Review for the row, not one for each skill.
+    expect(within(group).getByText("Review")).toBeTruthy();
+    const rows = within(needsAttentionSection()).getAllByTestId(
+      /^skill-review(-environment)?-item$/,
+    );
+    expect(rows.map((row) => row.dataset.testid)).toEqual([
+      "skill-review-environment-item",
+      "skill-review-item",
+    ]);
+    expect(within(rows[1]).getByText("journal")).toBeTruthy();
+    expect(screen.queryByTestId("needs-you-group")).toBeNull();
+  });
+
+  it("counts each skill row once in the red number, not each waiting change", async () => {
+    // A known summary: while the feed's state is unknown, skill rows leave it so.
+    useHostNotificationsStore.getState().applySnapshot({
+      attention: { entries: [], nextCursor: null },
+      recent: { entries: [], nextCursor: null },
+      summary: { unreadCount: 0, attentionCount: 0 },
+    });
+    // alpha waits twice, gamma and journal once: four changes, two rows.
+    mountWaitingInTeamAndPersonal();
+
+    const bell = await screen.findByRole("button", {
+      name: "Notifications, 2 notifications need attention",
+    });
+    expect(
+      within(bell).getByTestId("mobile-notifications-attention-badge")
+        .textContent,
+    ).toBe("2");
+  });
+
+  it("leaves the bell unknown while the feed's state is unknown, though skills wait", async () => {
+    mountWaitingInTeamAndPersonal();
+
+    await screen.findByTestId("skill-review-environment-item");
+    const bell = screen.getByRole("button", {
+      name: "Notifications, status unavailable",
+    });
+    expect(
+      within(bell).queryByTestId("mobile-notifications-attention-badge"),
+    ).toBeNull();
+  });
+
+  it("opens the team's Needs approval list on the Skills tab with no review open", async () => {
+    mountWaitingInTeamAndPersonal();
+    const user = userEvent.setup({ pointerEventsCheck: 0 });
+    // Away from Skills first, so the press has to bring the page back to it.
+    await user.click(await screen.findByRole("tab", { name: /^Activity/ }));
+    await screen.findByRole("tab", { name: /^Activity/, selected: true });
+
+    const group = await screen.findByTestId("skill-review-environment-item");
+    await user.click(group);
+
+    expect(
+      await screen.findByRole("tab", { name: /^Skills/, selected: true }),
+    ).toBeTruthy();
+    expect(
+      await screen.findByRole("region", { name: "Needs approval" }),
+    ).toBeTruthy();
+    expect(screen.queryByRole("dialog")).toBeNull();
+  });
+
+  it("brings the Settings pane back to its top on each press of the row, also with Skills already open", async () => {
+    mountWaitingInTeamAndPersonal();
+    const user = userEvent.setup({ pointerEventsCheck: 0 });
+    const pane = await screen.findByTestId("settings-pane");
+    // jsdom's scrollTop holds no value, so give the pane one: a tab left
+    // scrolled down the Skills tab.
+    let offset = 400;
+    Object.defineProperty(pane, "scrollTop", {
+      configurable: true,
+      get: () => offset,
+      set: (value: number) => {
+        offset = value;
+      },
+    });
+    const group = await screen.findByTestId("skill-review-environment-item");
+
+    await user.click(group);
+
+    await waitFor(() => expect(pane.scrollTop).toBe(0));
+    expect(
+      screen.getByRole("tab", { name: /^Skills/, selected: true }),
+    ).toBeTruthy();
+
+    // Scrolled down again with Skills open: each press counts, not the first.
+    pane.scrollTop = 250;
+    await user.click(group);
+
+    await waitFor(() => expect(pane.scrollTop).toBe(0));
+  });
+
+  it("closes a skill open over Skills when the row is pressed, and leaves Skills selected", async () => {
+    mountWaitingInTeamAndPersonal();
+    const user = userEvent.setup({ pointerEventsCheck: 0 });
+    const list = await screen.findByRole("region", { name: "Needs approval" });
+    await user.click(within(list).getByRole("button", { name: "gamma" }));
+    await screen.findByRole("dialog");
+
+    const group = await screen.findByTestId("skill-review-environment-item");
+    await user.click(group);
+
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    expect(
+      screen.getByRole("tab", { name: /^Skills/, selected: true }),
+    ).toBeTruthy();
+  });
+
+  it("keeps two waiting versions of one skill as two rows, with no row for the environment", async () => {
+    const shell = new SkillStoreShell();
+    shell.skillsIn.set(ENVIRONMENT_ID, [
+      {
+        ...skillOn(TEAM_OWNER, "notes", [WHOLE_ENVIRONMENT]),
+        waiting: [
+          waitingChange({ version: "notes-w1", at: minutesAgo(10) }),
+          waitingChange({ version: "notes-w2", at: minutesAgo(30) }),
+        ],
+      },
+    ]);
+    mountBell(shell, [PERSONAL, TRAYCERAI]);
+
+    const rows = await screen.findAllByTestId("skill-review-item");
+    expect(rows).toHaveLength(2);
+    expect(screen.queryByTestId("skill-review-environment-item")).toBeNull();
+    expect(
+      within(needsAttentionSection()).getAllByTestId("skill-review-item"),
+    ).toEqual(rows);
+  });
+
+  it("keeps two team skills that only Personal has listed as two rows, and Review opens the change itself", async () => {
+    const shell = new SkillStoreShell();
+    // Personal lists a team's skill that applies everywhere before the team's
+    // own list holds it, but only the team's Needs approval list shows it.
+    shell.skillsIn.set(PERSONAL_ENVIRONMENT_ID, [
+      withWaiting(skillOn(TEAM_OWNER, "alpha", [EVERYWHERE]), "alpha-w", 30),
+      withWaiting(skillOn(TEAM_OWNER, "gamma", [EVERYWHERE]), "gamma-w", 10),
+    ]);
+    mountBell(shell, [PERSONAL, TRAYCERAI]);
+    const user = userEvent.setup({ pointerEventsCheck: 0 });
+
+    const rows = await screen.findAllByTestId("skill-review-item");
+    expect(rows).toHaveLength(2);
+    expect(screen.queryByTestId("skill-review-environment-item")).toBeNull();
+    expect(
+      within(needsAttentionSection()).getAllByTestId("skill-review-item"),
+    ).toEqual(rows);
+
+    await user.click(screen.getByText("gamma"));
+
+    expect(await screen.findByRole("dialog", { name: "gamma" })).toBeTruthy();
+  });
+
+  it("moves the page from Personal to the team's Needs approval list, with the team's skills in it", async () => {
+    mountWaitingInTeamAndPersonal();
+    const user = userEvent.setup({ pointerEventsCheck: 0 });
+    act(() => useSkillsPickStore.getState().setPick(PERSONAL_PICK));
+    const personalList = await screen.findByRole("region", {
+      name: "Needs approval",
+    });
+    expect(within(personalList).getByText("journal")).toBeTruthy();
+
+    const group = await screen.findByTestId("skill-review-environment-item");
+    await user.click(group);
+
+    await waitFor(() => {
+      const list = screen.getByRole("region", { name: "Needs approval" });
+      expect(within(list).getByText("gamma")).toBeTruthy();
+    });
+    const teamList = screen.getByRole("region", { name: "Needs approval" });
+    // alpha waits twice, once for each version.
+    expect(within(teamList).getAllByText("alpha")).toHaveLength(2);
+    expect(within(teamList).queryByText("journal")).toBeNull();
   });
 });

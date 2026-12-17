@@ -572,57 +572,66 @@ describe("MobileNavDrawer", () => {
           mix: "decisions only",
           decisions: 1,
           notices: 0,
-          attention: 0,
-          label: "Notifications, 1 needs you",
-          count: "1",
+          failures: 0,
+          label: "Notifications, 1 notification needs attention",
+          amber: null,
+          red: "1",
+        },
+        {
+          mix: "decisions and failures",
+          decisions: 1,
+          notices: 0,
+          failures: 2,
+          label: "Notifications, 3 notifications need attention",
+          amber: null,
+          red: "3",
         },
         {
           mix: "notices only",
           decisions: 0,
           notices: 2,
-          attention: 0,
+          failures: 0,
           label: "Notifications, 2 changed without approval",
-          count: "2",
+          amber: "2",
+          red: null,
         },
         {
-          mix: "both",
-          decisions: 4,
+          mix: "decisions, notices and a failure",
+          decisions: 1,
           notices: 2,
-          attention: 0,
-          label: "Notifications, 4 need you, 2 changed without approval",
-          count: "6",
-        },
-        {
-          mix: "decisions and notices over failures",
-          decisions: 2,
-          notices: 1,
-          attention: 5,
-          label: "Notifications, 2 need you, 1 changed without approval",
-          count: "3",
+          failures: 1,
+          label: "Notifications, 2 changed without approval",
+          amber: "2",
+          red: null,
         },
         {
           mix: "none",
           decisions: 0,
           notices: 0,
-          attention: 0,
+          failures: 0,
           label: "Notifications",
-          count: null,
+          amber: null,
+          red: null,
         },
       ])(
-        "$mix: says $label and counts the sum",
-        async ({ decisions, notices, attention, label, count }) => {
+        "$mix: says $label, amber $amber and red $red",
+        async ({ decisions, notices, failures, label, amber, red }) => {
           seedSkillBell("u1", { decisions, notices });
           testState.bellState =
-            attention === 0
+            failures === 0
               ? { kind: "clear" }
-              : { kind: "attention", count: attention };
+              : { kind: "attention", count: failures };
           renderDrawer();
 
           const row = await screen.findByRole("button", { name: label });
-          const needsYouCount = within(row).queryByTestId(
+          const amberCount = within(row).queryByTestId(
             "mobile-nav-notifications-needs-you-count",
           );
-          expect(needsYouCount?.textContent ?? null).toBe(count);
+          const redCount = within(row).queryByTestId(
+            "mobile-nav-notifications-attention-count",
+          );
+          expect(amberCount?.textContent ?? null).toBe(amber);
+          expect(redCount?.textContent ?? null).toBe(red);
         },
       );
     });

@@ -9,10 +9,9 @@ import { useOpenMobileNotificationCenter } from "@/hooks/notifications/use-open-
 import { useMotionEnabled } from "@/lib/animation/use-motion-enabled";
 import { bellAccessibleLabel, bellMarkOf } from "@/lib/notifications/bell-mark";
 import { cn } from "@/lib/utils";
-import { useNotificationBellState } from "@/stores/notifications/merged-notifications";
 import {
+  useBellState,
   useChangedWithoutApprovalCount,
-  useSkillsNeedsYouCount,
 } from "@/stores/notifications/needs-you-task-count-store";
 
 /**
@@ -75,9 +74,10 @@ function MobileCountBadge(props: {
  */
 export function MobileNotificationsButton(): ReactNode {
   const handleOpen = useOpenMobileNotificationCenter();
-  const bellState = useNotificationBellState();
-  const needsYouCount = useSkillsNeedsYouCount();
+  const bellState = useBellState();
   const changedWithoutApproval = useChangedWithoutApprovalCount();
+  // The phone counts no tasks: its amber count is the changed lines alone.
+  const needsYouCount = changedWithoutApproval;
   const mark = bellMarkOf(bellState, needsYouCount);
   const motionEnabled = useMotionEnabled();
   const sizeClass = useTaskListTopButtonClass();

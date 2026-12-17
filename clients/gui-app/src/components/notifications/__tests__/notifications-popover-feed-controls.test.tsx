@@ -38,11 +38,18 @@ import {
 } from "@/stores/notifications/notifications-store";
 import { useNotificationsPopoverStore } from "@/stores/notifications/notifications-popover-store";
 import { useSkillChangeLinesStore } from "@/stores/notifications/skill-change-lines-store";
-import { useSkillReviewRequestsStore } from "@/stores/notifications/skill-review-requests-store";
+import {
+  useSkillReviewRequestsStore,
+  type SkillReviewRequest,
+} from "@/stores/notifications/skill-review-requests-store";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import { useSettingsEnvironmentPickStore } from "@/stores/settings/settings-environment-pick-store";
 import { useSkillsPickStore } from "@/stores/settings/skills-pick-store";
 import { setSystemTabModalApi } from "@/stores/tabs/system-tab-modal-bridge";
+import {
+  resetSettingsOpenIntentForTests,
+  useSettingsOpenIntentStore,
+} from "@/stores/tabs/settings-open-intent-store";
 import { PERSONAL_CONFIGURATION_ID } from "@/lib/settings-environment-pages";
 import type { NotificationsStreamCallbacks } from "@traycer-clients/shared/host-transport/notifications-stream-client";
 import {
@@ -2225,6 +2232,87 @@ describe("NotificationsPopover feed controls (T05)", () => {
       expect(visited.has("app-local:sys-read")).toBe(true);
     });
 
+    it("walks the skill rows among Attention's, in the order drawn, into Recent and back", async () => {
+      seedTraversalFeed();
+      signInUserA();
+      // The team's group is newer than the prompt in Attention (100) and
+      // Personal's row older, so the prompt sits between them.
+      useSkillReviewRequestsStore.setState({
+        userId: "user-a",
+        requests: [
+          waitingRequestOf("gamma", 150),
+          {
+            ...waitingRequestOf("journal", 50),
+            configurationId: PERSONAL_CONFIGURATION_ID,
+            environmentId: "env-personal",
+            environmentName: "Personal",
+          },
+          waitingRequestOf("alpha", 10),
+        ],
+      });
+      renderPopover();
+
+      await screen.findByText("Needs attention");
+      const shell = screen.getByTestId("notifications-popover");
+      const ids = screen
+        .getAllByTestId(
+          /^(skill-review-environment-item|skill-review-item|notification-entry)$/,
+        )
+        .map((row) => row.dataset.notificationId);
+      expect(ids).toHaveLength(6);
+      expect(ids.slice(0, 3)).toEqual([
+        "skill-review-environment:env-team",
+        "host:prompt",
+        "skill-review:journal:journal-w",
+      ]);
+
+      for (const id of ids) {
+        fireEvent.keyDown(shell, { key: "ArrowDown" });
+        expect(focusedRowId()).toBe(id);
+      }
+      for (const id of ids.slice(0, -1).reverse()) {
+        fireEvent.keyDown(shell, { key: "ArrowUp" });
+        expect(focusedRowId()).toBe(id);
+      }
+    });
+
+    it("hands focus to the heading when the focused skill row leaves, and Down then reaches Recent", async () => {
+      applyHostSnapshot({
+        entries: [hostDone("recent", 100, null)],
+        summary: { unreadCount: 1, attentionCount: 0 },
+        recentCursor: null,
+        attentionCursor: null,
+      });
+      signInUserA();
+      useSkillReviewRequestsStore.setState({
+        userId: "user-a",
+        requests: [waitingRequestOf("notes", 300)],
+      });
+      renderPopover();
+      const review = await screen.findByTestId("skill-review-item");
+      review.focus();
+      expect(document.activeElement).toBe(review);
+
+      // Another reviewer decides the change: the last row of Attention goes.
+      act(() => {
+        useSkillReviewRequestsStore.setState({
+          userId: "user-a",
+          requests: [],
+        });
+      });
+
+      await waitFor(() =>
+        expect(screen.queryByTestId("skill-review-item")).toBeNull(),
+      );
+      expect(document.activeElement).toBe(
+        screen.getByRole("heading", { name: "Notifications" }),
+      );
+      fireEvent.keyDown(screen.getByTestId("notifications-popover"), {
+        key: "ArrowDown",
+      });
+      expect(focusedRowId()).toBe("host:recent");
+    });
+
     it("leaves modified arrows to the rest of the app", async () => {
       seedTraversalFeed();
       renderPopover();
@@ -2235,6 +2323,70 @@ describe("NotificationsPopover feed controls (T05)", () => {
       expect(focusedRowId()).toBeUndefined();
       fireEvent.keyDown(shell, { key: "ArrowDown", altKey: true });
       expect(focusedRowId()).toBeUndefined();
+    });
+  });
+
+  describe("skill rows among Needs attention's", () => {
+    it("sorts a skill row as a blocking row of its time, after a newer prompt, before an older one and before every failure", async () => {
+      applyHostSnapshot({
+        entries: [
+          hostPrompt("newer-prompt", 400),
+          hostPrompt("older-prompt", 200),
+          // Newer than the skill, yet after it: a failure is not blocking.
+          hostFailure("newer-failure", 350, null),
+        ],
+        summary: { unreadCount: 3, attentionCount: 3 },
+        recentCursor: null,
+        attentionCursor: null,
+      });
+      signInUserA();
+      useSkillReviewRequestsStore.setState({
+        userId: "user-a",
+        requests: [waitingRequestOf("notes", 300)],
+      });
+      renderPopover();
+
+      const attention = sectionLabelled(
+        await screen.findByText("Needs attention"),
+      );
+      const rows = within(attention).getAllByTestId(
+        /^(skill-review-item|notification-entry)$/,
+      );
+      expect(notificationIds(rows)).toEqual([
+        "host:newer-prompt",
+        "skill-review:notes:notes-w",
+        "host:older-prompt",
+        "host:newer-failure",
+      ]);
+    });
+
+    it("holds only prompts in the drawer's Needs you group, and draws the skill rows under Updates", async () => {
+      applyHostSnapshot({
+        entries: [hostPrompt("prompt", 100)],
+        summary: { unreadCount: 1, attentionCount: 1 },
+        recentCursor: null,
+        attentionCursor: null,
+      });
+      signInUserA();
+      useSkillReviewRequestsStore.setState({
+        userId: "user-a",
+        requests: [
+          waitingRequestOf("alpha", 300),
+          waitingRequestOf("gamma", 200),
+        ],
+      });
+      renderInboxPopover();
+
+      const needsYou = await screen.findByTestId("needs-you-group");
+      expect(needsYou.textContent).toContain("Needs you · 1");
+      const prompts = within(needsYou).getAllByTestId("needs-you-item");
+      expect(notificationIds(prompts)).toEqual(["host:prompt"]);
+      expect(within(needsYou).queryByTestId(/^skill-review/)).toBeNull();
+      // The team's two skills are one row, under Updates.
+      const updates = sectionLabelled(screen.getByText("Updates"));
+      expect(
+        notificationIds(within(updates).getAllByTestId(/^skill-review/)),
+      ).toEqual(["skill-review-environment:env-team"]);
     });
   });
 
@@ -2266,6 +2418,7 @@ describe("NotificationsPopover feed controls (T05)", () => {
       setSystemTabModalApi(null);
       useSkillsPickStore.setState({ pick: null });
       useSettingsEnvironmentPickStore.setState({ pick: null });
+      resetSettingsOpenIntentForTests();
     });
 
     it.each([
@@ -2318,5 +2471,68 @@ describe("NotificationsPopover feed controls (T05)", () => {
         );
       },
     );
+
+    it("opens Settings on the team's Skills from the grouped row, with no review asked, and asks for its Needs approval list", async () => {
+      useSkillReviewRequestsStore.setState({
+        userId: "user-a",
+        requests: [
+          waitingRequestOf("alpha", 300),
+          waitingRequestOf("gamma", 200),
+        ],
+      });
+      renderPopover();
+
+      fireEvent.click(
+        await screen.findByTestId("skill-review-environment-item"),
+      );
+
+      expect(settings.openSettings).toHaveBeenCalledExactlyOnceWith(
+        expect.objectContaining({ section: "skills" }),
+      );
+      expect(useSkillsPickStore.getState().pick).toEqual({
+        kind: "environment",
+        environment: {
+          environmentId: "env-team",
+          name: "Acme",
+          personal: false,
+        },
+      });
+      expect(useSettingsEnvironmentPickStore.getState().pick).toEqual({
+        kind: "team",
+        environmentId: "env-team",
+      });
+      expect(useSettingsOpenIntentStore.getState().intent).toMatchObject({
+        section: "skills",
+        review: null,
+        page: { environmentId: "env-team", opens: "needs approval" },
+      });
+    });
   });
 });
+
+/** `waitingSkillRequest` for `skillId`, asked at `at`. */
+function waitingRequestOf(skillId: string, at: number): SkillReviewRequest {
+  const request = waitingSkillRequest(skillId, skillId);
+  const change = { ...request.change, at };
+  return {
+    ...request,
+    skill: { ...request.skill, waiting: [change] },
+    change,
+  };
+}
+
+/** The section whose label is `label`. */
+function sectionLabelled(label: HTMLElement): HTMLElement {
+  const section = label.closest("section");
+  if (section === null) throw new Error("The label has no section");
+  return section;
+}
+
+/** The person the skill stores answer for. */
+function signInUserA(): void {
+  useAuthStore.setState({
+    status: "signed-in",
+    profile: { userId: "user-a", userName: "A", email: "a@example.test" },
+    contextMetadata: { userId: "user-a", username: "a" },
+  });
+}

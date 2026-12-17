@@ -10,10 +10,10 @@ import { useNotificationCenterGeometry } from "@/hooks/notifications/use-notific
 import { useNotificationCenterOpenLifecycle } from "@/hooks/notifications/use-notification-center-open-lifecycle";
 import {
   useMergedNotificationUnreadCount,
-  useNotificationBellState,
   useNotificationCenterHostState,
   type NotificationBellState,
 } from "@/stores/notifications/merged-notifications";
+import { useBellState } from "@/stores/notifications/needs-you-task-count-store";
 import { useNotificationsPopoverStore } from "@/stores/notifications/notifications-popover-store";
 import { registerDynamicActionHandler } from "@/lib/keybindings/dispatch";
 import { chordMatchesEvent, type ChordString } from "@/lib/keybindings/chord";
@@ -71,7 +71,7 @@ export interface NotificationCenter {
 export function useNotificationCenter(): NotificationCenter {
   const open = useNotificationsPopoverStore((state) => state.open);
   const setOpen = useNotificationsPopoverStore((state) => state.setOpen);
-  const bellState = useNotificationBellState();
+  const bellState = useBellState();
   const hostState = useNotificationCenterHostState();
   const unreadCount = useMergedNotificationUnreadCount();
 
