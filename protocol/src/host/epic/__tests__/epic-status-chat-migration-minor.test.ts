@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import {
   EPIC_STATUS_ARTIFACT_SYNC_MINOR,
   EPIC_STATUS_CHAT_MIGRATION_MINOR,
+  epicStatusFrameBelowArtifactPair,
   epicStatusFrameForNegotiatedMinor,
   epicStatusSubscribeServerFrameSchemaV12,
   epicStatusSubscribeServerFrameSchemaV13,
@@ -210,6 +211,35 @@ describe("epic.status.subscribe@1.3", () => {
         EPIC_STATUS_ARTIFACT_SYNC_MINOR,
       ),
     ).toEqual(epicStatusSubscribeServerFrameSchemaV12.parse(expected));
+  });
+
+  it("projects a @1.3 server's frames directly: unchanged at @1.3, no generation and no result frame below", () => {
+    const snapshot = epicStatusSubscribeServerFrameSchemaV13.parse(SNAPSHOT);
+    const result = epicStatusSubscribeServerFrameSchemaV13.parse(RESULT);
+    const { chatMigrationGeneration: _generation, ...expected } = SNAPSHOT;
+
+    expect(
+      epicStatusFrameBelowArtifactPair(
+        snapshot,
+        EPIC_STATUS_CHAT_MIGRATION_MINOR,
+      ),
+    ).toEqual(snapshot);
+    expect(
+      epicStatusFrameBelowArtifactPair(
+        result,
+        EPIC_STATUS_CHAT_MIGRATION_MINOR,
+      ),
+    ).toEqual(result);
+
+    expect(
+      epicStatusFrameBelowArtifactPair(
+        snapshot,
+        EPIC_STATUS_ARTIFACT_SYNC_MINOR,
+      ),
+    ).toEqual(epicStatusSubscribeServerFrameSchemaV12.parse(expected));
+    expect(
+      epicStatusFrameBelowArtifactPair(result, EPIC_STATUS_ARTIFACT_SYNC_MINOR),
+    ).toBeNull();
   });
 });
 
