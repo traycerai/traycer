@@ -55,14 +55,19 @@ export function useOverlayAnchorHold(open: boolean): void {
  */
 const MENU_CLOSE_HOLD_LIMIT_MS = 1_000;
 
+/** A Radix menu's content, root or submenu, during its exit animation. */
+const CLOSING_MENU_CONTENT = '[data-radix-menu-content][data-state="closed"]';
+
 /**
  * Holds the surrounding anchor while a menu is open, and after it closes until
- * it has given focus back to its trigger. Radix returns that focus only when
- * the menu's content unmounts, after its closing animation; released at the
- * close, the anchor could leave first and take the trigger with it, dropping
- * focus to the page. Pass the returned handler as the content's
- * `onCloseAutoFocus`: the trigger is focused right after it runs, and a
- * windowed list keeps its focused row from then on.
+ * focus lands again. Radix returns focus to the trigger only when the menu's
+ * content unmounts, after its closing animation; released at the close, the
+ * anchor could leave first and take the trigger with it, dropping focus to the
+ * page. Pass the returned handler as the content's `onCloseAutoFocus`: the
+ * trigger is focused right after it runs, and a windowed list keeps its
+ * focused row from then on. Focus landing anywhere else first, as when the
+ * person moves it on before the menu has finished closing, ends the hold too:
+ * the row no longer has focus to give back.
  */
 export function useMenuAnchorHold(open: boolean): (event: Event) => void {
   const [closing, setClosing] = useState(false);
@@ -74,10 +79,25 @@ export function useMenuAnchorHold(open: boolean): (event: Event) => void {
   useOverlayAnchorHold(open || closing);
   useEffect(() => {
     if (!closing) return;
+    // Focus is already in place when `focusin` reaches the document, and a
+    // list that keeps its focused row has taken that row over. A closing
+    // menu's items stay mounted through its exit animation and can still take
+    // focus from the pointer or the keyboard; that is not focus landing.
+    const releaseOnFocus = (event: FocusEvent): void => {
+      if (
+        event.target instanceof Element &&
+        event.target.closest(CLOSING_MENU_CONTENT) !== null
+      ) {
+        return;
+      }
+      setClosing(false);
+    };
+    document.addEventListener("focusin", releaseOnFocus);
     const limit = window.setTimeout(() => {
       setClosing(false);
     }, MENU_CLOSE_HOLD_LIMIT_MS);
     return () => {
+      document.removeEventListener("focusin", releaseOnFocus);
       window.clearTimeout(limit);
     };
   }, [closing]);
