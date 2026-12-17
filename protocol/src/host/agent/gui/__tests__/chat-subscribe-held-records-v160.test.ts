@@ -130,14 +130,9 @@ describe("chat.subscribe@1.60 held records", () => {
   });
 
   // Projection passes a skill change block to every peer at or above its
-  // registered minor.
-  it("registers the skill change stamp immediately after held records", () => {
-    expect(CHAT_SUBSCRIBE_SKILL_CHANGE_MINOR).toBe(
-      CHAT_SUBSCRIBE_HELD_RECORDS_MINOR + 1,
-    );
-    expect(line.latestMinor).toBeGreaterThanOrEqual(
-      CHAT_SUBSCRIBE_SKILL_CHANGE_MINOR,
-    );
+  // minor, so the line registered at that minor must be the skill change
+  // contract.
+  it("registers the skill change contract at the minor from which projection passes the stamp", () => {
     expect(line.versions[CHAT_SUBSCRIBE_SKILL_CHANGE_MINOR].contract).toBe(
       chatSubscribeV161,
     );

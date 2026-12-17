@@ -209,6 +209,7 @@ describe("the count's words", () => {
     expect(chatMigrationRowCopy(state).text).toBe(
       "4 of 5 chats updated. 1 chat couldn't be checked.",
     );
+    expect(chatMigrationRowCopy(state).offersRetry).toBe(false);
   });
 
   it("the leftovers say the same as before when the host sends no count", () => {
@@ -267,6 +268,7 @@ describe("the row's state around a run", () => {
       kind: "leftovers",
       unchecked: 1,
       setAside: 0,
+      canRetry: false,
       progress: PROGRESS,
     };
 
@@ -467,7 +469,9 @@ describe("the row after a run ends", () => {
       runId: 1,
       outcome: "done",
       kindlessAreUpdating: false,
-      uncheckedChatIds: [{ ownerUserId: "user-1", chatId: "c-5" }],
+      uncheckedChatIds: [
+        { ownerUserId: "user-1", chatId: "c-5", reason: "no-evidence" },
+      ],
       counts: { labelled: 4, unchecked: 1, setAside: 0, waiting: 0 },
       progress: { done: 4, total: 5 },
     });
@@ -486,7 +490,9 @@ describe("the row after a run ends", () => {
       runId: 1,
       outcome: "done",
       kindlessAreUpdating: false,
-      uncheckedChatIds: [{ ownerUserId: "user-1", chatId: "c-5" }],
+      uncheckedChatIds: [
+        { ownerUserId: "user-1", chatId: "c-5", reason: "no-evidence" },
+      ],
       counts: { labelled: 4, unchecked: 1, setAside: 0, waiting: 0 },
     });
 

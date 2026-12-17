@@ -21,6 +21,7 @@ import {
   answered,
   byBot,
   diffLines,
+  findListRow,
   listedSkill,
   minutesAgo,
   mountSkillsPage,
@@ -121,7 +122,6 @@ function builtinSkill(
       description: "our current wording",
       places: [{ kind: "environment" }],
       changedAt: minutesAgo(10),
-      usedInstead: null,
     },
     waiting,
     ...fields,
@@ -163,7 +163,6 @@ function ordinaryWaitingSkill(): ListedSkill {
       description: "Another skill.",
       places: [{ kind: "environment" }],
       changedAt: minutesAgo(10),
-      usedInstead: null,
     },
     waiting: [
       waitingChange({ version: "other-waiting", name: "another-skill" }),
@@ -177,7 +176,13 @@ function mountReviewPage(shell: SkillStoreShell): TeamPageHarness {
     "environment.builtInSkills.list": () => ({
       outcome: "listed",
       release: "app-v1",
-      skills: [{ name: "traycer-review", description: "Review instructions." }],
+      skills: [
+        {
+          id: "traycer-review",
+          name: "traycer-review",
+          description: "Review instructions.",
+        },
+      ],
     }),
   }).harness;
 }
@@ -189,6 +194,40 @@ function traycerUpdate(version: string): WaitingChange {
     by: FILED_BY_TRAYCER,
     reason: "",
     at: minutesAgo(10),
+  });
+}
+
+/** A copy of traycer-review a person made under another name, which still follows Traycer's. */
+function copyUnderAnotherName(waiting: readonly WaitingChange[]): ListedSkill {
+  return builtinSkill(waiting, {
+    skillId: "review-ours",
+    builtIn: null,
+    followsBuiltIn: "traycer-review",
+    inUse: {
+      version: "ours-v1",
+      name: "review-ours",
+      description: "our current wording",
+      places: [{ kind: "environment" }],
+      changedAt: minutesAgo(10),
+    },
+  });
+}
+
+/** One personal computer that a new chat can start on. */
+function reachPersonalComputer(): void {
+  personalHost.hosts = [hostScopeOptionFixture({ hostId: "my-computer" })];
+  mountTestSelectionAuthority({
+    hosts: [
+      {
+        hostId: "my-computer",
+        kind: "local",
+        teamOwned: false,
+        route: "direct",
+      },
+    ],
+    localHostId: "my-computer",
+    readyComputers: ["my-computer"],
+    pool: "disabled",
   });
 }
 
@@ -244,7 +283,6 @@ describe("Traycer's update review", () => {
                   description: "our current wording",
                   places: [{ kind: "environment" }],
                   changedAt: minutesAgo(20),
-                  usedInstead: null,
                 },
           }),
           other,
@@ -289,15 +327,9 @@ describe("Traycer's update review", () => {
           within(strip).getByRole("button", { name: "another-skill" }),
         ).toBeTruthy();
       });
-      if (takeTraycer) {
-        await user.click(screen.getByRole("tab", { name: "Built-in" }));
-        await user.click(
-          await screen.findByRole("button", { name: /^Changed/ }),
-        );
-        expect(
-          screen.queryByRole("button", { name: /^traycer-review/ }),
-        ).toBeNull();
-      }
+      // Taking Traycer's leaves the built-in following the app, not customized.
+      const row = await findListRow("traycer-review");
+      expect(within(row).queryByText("Customized") !== null).toBe(!takeTraycer);
     },
   );
 
@@ -381,10 +413,7 @@ describe("Traycer's update review", () => {
       ).toBeNull();
       expect(within(strip).getByText("new-ordinary")).toBeTruthy();
     });
-    await user.click(screen.getByRole("tab", { name: "Built-in" }));
-    const retainedBuiltIn = await screen.findByRole("button", {
-      name: /^traycer-review/,
-    });
+    const retainedBuiltIn = await findListRow("traycer-review");
     expect(within(retainedBuiltIn).getByLabelText("Frozen")).toBeTruthy();
     await user.click(retainedBuiltIn);
     const followingDetail = await screen.findByRole("dialog", {
@@ -429,7 +458,7 @@ describe("Traycer's update review", () => {
       expect(
         screen.queryByRole("region", { name: "Needs approval" }),
       ).toBeNull();
-      expect(screen.getByText("No skills yet.")).toBeTruthy();
+      expect(screen.getByText("Nothing here yet.")).toBeTruthy();
     });
     releaseList();
   });
@@ -497,7 +526,6 @@ describe("Traycer's update review", () => {
                   : "agent-v1 wording",
               places: [{ kind: "environment" }],
               changedAt: minutesAgo(20),
-              usedInstead: null,
             },
           }),
           sibling,
@@ -546,11 +574,7 @@ describe("Traycer's update review", () => {
           within(strip).getByRole("button", { name: "another-skill" }),
         ).toBeTruthy();
       });
-      await user.click(screen.getByRole("tab", { name: "Built-in" }));
-      await user.click(await screen.findByRole("button", { name: /^Changed/ }));
-      const retained = await screen.findByRole("button", {
-        name: /^traycer-review/,
-      });
+      const retained = await findListRow("traycer-review");
       expect(retained.textContent).toContain(
         resultVersion === "ours-v1"
           ? "our current wording"
@@ -668,7 +692,6 @@ describe("Traycer's update review", () => {
           description: "Saved merged copy.",
           places: [{ kind: "environment" }],
           changedAt: minutesAgo(1),
-          usedInstead: null,
         },
       }),
       sibling,
@@ -678,11 +701,7 @@ describe("Traycer's update review", () => {
         queryKey: skillStoreQueryKeys.list(SIGNED_IN_USER, ENVIRONMENT_ID),
       });
     });
-    await user.click(screen.getByRole("tab", { name: "Built-in" }));
-    await user.click(await screen.findByRole("button", { name: /^Changed/ }));
-    const merged = await screen.findByRole("button", {
-      name: /^traycer-review/,
-    });
+    const merged = await findListRow("traycer-review");
     expect(merged.textContent).toContain("Saved merged copy.");
     const approvals = await screen.findByRole("region", {
       name: "Needs approval",
@@ -693,6 +712,100 @@ describe("Traycer's update review", () => {
     expect(
       within(approvals).getByRole("button", { name: "another-skill" }),
     ).toBeTruthy();
+  });
+
+  it("names the built-in and the copy in the request it writes for a copy made under another name", async () => {
+    reachPersonalComputer();
+    const shell = shellWith(
+      copyUnderAnotherName([
+        { ...traycerUpdate("traycer-v1"), name: "review-ours" },
+      ]),
+    );
+    mountSkillsPage(shell, "team", "admin");
+    const user = userEvent.setup();
+    const review = await openReview(user, "review-ours");
+
+    const merge = within(review).getByRole("button", {
+      name: "Merge with an agent",
+    });
+    await waitFor(() => {
+      if (merge.hasAttribute("disabled"))
+        throw new Error("Merge action is disabled");
+    });
+    await user.click(merge);
+
+    await waitFor(() => {
+      expect(useLandingDraftStore.getState().drafts).toHaveLength(1);
+    });
+    expect(useLandingDraftStore.getState().drafts[0]).toMatchObject({
+      content: {
+        type: "doc",
+        content: [
+          {
+            type: "paragraph",
+            content: [
+              {
+                type: "text",
+                text: "Traycer updated traycer-review, which review-ours was made from. Merge Traycer's update into review-ours and show me the result before you save it.",
+              },
+            ],
+          },
+        ],
+      },
+      namedHostId: "my-computer",
+    });
+    expect(shell.writes()).toEqual([]);
+  });
+
+  it("names the shared copy when the local copy has an unapproved rename", async () => {
+    reachPersonalComputer();
+    const original = copyUnderAnotherName([
+      { ...traycerUpdate("traycer-v1"), name: "review-for-payments" },
+    ]);
+    if (original.inUse === null) throw new Error("No in-use copy");
+    const shell = shellWith({
+      ...original,
+      inUse: { ...original.inUse, name: "review-for-invoices" },
+    });
+    mountSkillsPage(shell, "team", "admin");
+    const user = userEvent.setup();
+    const review = await openReview(user, "review-for-invoices");
+    const merge = within(review).getByRole("button", {
+      name: "Merge with an agent",
+    });
+    await waitFor(() => expect(merge.hasAttribute("disabled")).toBe(false));
+    await user.click(merge);
+    await waitFor(() =>
+      expect(useLandingDraftStore.getState().drafts).toHaveLength(1),
+    );
+    expect(
+      JSON.stringify(useLandingDraftStore.getState().drafts[0].content),
+    ).toContain("Merge Traycer's update into review-for-payments");
+  });
+
+  it("does not show a scope move from a stale waiting update", async () => {
+    const bot = { kind: "bot", chatId: "bot-1", name: "Review bot" } as const;
+    const skill = copyUnderAnotherName([
+      { ...traycerUpdate("traycer-v1"), name: "review-ours" },
+    ]);
+    const shell = shellWith(skill);
+    shell.addVersion(
+      "ours-v1",
+      { "SKILL.md": "our current wording\n" },
+      { name: "review-ours", places: [bot] },
+    );
+    shell.addVersion(
+      "traycer-v1",
+      { "SKILL.md": "traycer-v1 wording\n" },
+      { name: "review-ours", places: [{ kind: "environment" }] },
+    );
+    mountSkillsPage(shell, "team", "admin");
+    const review = await openReview(userEvent.setup(), "review-ours");
+    await within(review).findByText("Yours");
+    await waitFor(() =>
+      expect(diffLines().added).toEqual(["traycer-v1 wording"]),
+    );
+    expect(within(review).queryByText(/Moves it from/)).toBeNull();
   });
 
   it("omits Merge with an agent when no personal computer is available", async () => {
@@ -708,20 +821,7 @@ describe("Traycer's update review", () => {
 
   it("omits Merge with an agent in the installed mobile app when a personal computer is available", async () => {
     setMobileApp(true);
-    personalHost.hosts = [hostScopeOptionFixture({ hostId: "my-computer" })];
-    mountTestSelectionAuthority({
-      hosts: [
-        {
-          hostId: "my-computer",
-          kind: "local",
-          teamOwned: false,
-          route: "direct",
-        },
-      ],
-      localHostId: "my-computer",
-      readyComputers: ["my-computer"],
-      pool: "disabled",
-    });
+    reachPersonalComputer();
     const shell = shellWith(builtinSkill([traycerUpdate("traycer-v1")], {}));
     mountSkillsPage(shell, "team", "admin");
     const user = userEvent.setup();
@@ -749,20 +849,7 @@ describe("Traycer's update review", () => {
       }),
     });
     expect(window.matchMedia("(width < 768px)").matches).toBe(true);
-    personalHost.hosts = [hostScopeOptionFixture({ hostId: "my-computer" })];
-    mountTestSelectionAuthority({
-      hosts: [
-        {
-          hostId: "my-computer",
-          kind: "local",
-          teamOwned: false,
-          route: "direct",
-        },
-      ],
-      localHostId: "my-computer",
-      readyComputers: ["my-computer"],
-      pool: "disabled",
-    });
+    reachPersonalComputer();
     const shell = shellWith(builtinSkill([traycerUpdate("traycer-v1")], {}));
     mountSkillsPage(shell, "team", "admin");
     const user = userEvent.setup();

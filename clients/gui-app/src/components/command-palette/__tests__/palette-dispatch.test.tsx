@@ -100,7 +100,6 @@ describe("CommandPalette dispatch", () => {
     });
     expect(startNewTask).toHaveBeenCalledWith({
       replace: false,
-      environmentId: null,
     });
     expect(navigated).toEqual([]);
   });

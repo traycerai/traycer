@@ -117,6 +117,7 @@ export type {
   SandboxFetchResult,
   SandboxCostsFetchResult,
   SandboxLifecycleVerbFetchResult,
+  SandboxCancelWakeFetchResult,
   SandboxVerbFetchResult,
   SandboxVersionPolicyFetchResult,
   TraycerModelsFetchResult,

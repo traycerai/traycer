@@ -16,6 +16,8 @@ export interface SkillReviewRequest {
   readonly configurationId: ConfigurationId;
   /** The environment whose list holds it, as the Skills page reads it there. */
   readonly environmentId: string;
+  /** "Personal", or the team's name. */
+  readonly environmentName: string;
   readonly skill: ListedSkill;
   readonly change: WaitingChange;
 }

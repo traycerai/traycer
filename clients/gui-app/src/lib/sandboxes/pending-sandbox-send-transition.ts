@@ -135,6 +135,8 @@ export interface PendingSendFacts {
   readonly inFlight: boolean;
   readonly attachPending: boolean;
   readonly wakeInFlight: boolean;
+  readonly waitingForCapacity?: boolean;
+  readonly wakeCancelled?: boolean;
   readonly epicConfirmed: boolean;
   readonly stageStatus: "missing" | "staged" | "creating" | "handoff";
   /** The stage's sandbox rested on its own while its delivery waited. */
@@ -620,6 +622,18 @@ function observeStage(
   );
 }
 
+// A resting list can arrive before the wake reports cancellation. After it
+// does, only Retry can release the send, even if settings or credits recover.
+function holdForWake(
+  state: PendingSendState,
+  facts: PendingSendFacts,
+): boolean {
+  return (
+    (state.blocker === "wake" && facts.wakeCancelled === true) ||
+    (state.phase === "sending" && facts.wakeInFlight && facts.host !== "awake")
+  );
+}
+
 /** Evaluate row facts only for the original account, never a stale list's event label. */
 function observe(
   state: PendingSendState,
@@ -627,6 +641,7 @@ function observe(
 ): PendingSendTransition {
   if (facts.host === "ended") return terminalObservation(state, facts);
   if (state.phase === "unconfirmed") return result(state, [], facts);
+  if (holdForWake(state, facts)) return result(state, ["poll"], facts);
   const atRest = endedAtRest(state, facts);
   if (atRest !== null) return atRest;
   if (facts.frozen)
@@ -716,6 +731,9 @@ function reachableHost(
   state: PendingSendState,
   facts: PendingSendFacts,
 ): PendingSendTransition {
+  // A queued host has no client yet. Its absence cannot settle a claim.
+  if (facts.host === "waking" && facts.waitingForCapacity)
+    return result(state, ["poll"], facts);
   if (facts.host === "resting") {
     const blocker = state.blocker === "none" ? "host" : state.blocker;
     return result({ ...state, blocker }, ["poll"], facts);
@@ -1110,7 +1128,10 @@ function retryStage(
   if (!stageRetryAllowed(state, action, facts) || facts.inFlight)
     return result(state, [], facts);
   if (facts.host === "ended") return terminalObservation(state, facts);
-  if (facts.frozen || !facts.settingsReady) return observe(state, facts);
+  const retryCancelled =
+    action === "retry-stage" && facts.wakeCancelled && facts.host === "resting";
+  if (facts.frozen || (!facts.settingsReady && !retryCancelled))
+    return observe(state, facts);
   if (facts.stageStatus === "handoff") return retry(state, facts);
   if (facts.stageStatus === "missing") return result(state, [], facts);
   return result(

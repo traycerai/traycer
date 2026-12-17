@@ -70,26 +70,10 @@ function resetStores(): void {
   navigated.options = [];
 }
 
-/** Where a new task starts, as the app shell's `NewTaskActionHost` publishes it. */
+/** The navigation a new task opens with, as the app shell's `NewTaskActionHost` publishes it. */
 function NewTaskTarget(): null {
   const navigate = useNavigate();
-  useEffect(
-    () =>
-      registerNewTaskTarget({
-        spec: {
-          environment: {
-            id: "personal",
-            bucket: "personal",
-            ownerId: null,
-            hostId: null,
-          },
-        },
-        environments: [],
-        navigate,
-        answered: true,
-      }),
-    [navigate],
-  );
+  useEffect(() => registerNewTaskTarget({ navigate }), [navigate]);
   return null;
 }
 

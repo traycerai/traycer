@@ -1,3 +1,4 @@
+import { NO_EXCHANGE_PEERS } from "@/components/courier/courier-bot-exchanges";
 import { renderHook } from "@testing-library/react";
 import { describe, expect, it } from "vitest";
 import { QUEUE_PAUSED_AFTER_ERROR_CODE } from "@traycer/protocol/host/agent/gui/agent-runtime";
@@ -979,6 +980,7 @@ describe("focusedRowClasses oracle against rendered-messages + projectCourierTra
       unmount();
 
       const drawn = projectCourierTranscript({
+        exchangePeers: NO_EXCHANGE_PEERS,
         messages: rendered,
         judgingApprovalIds: new Set(),
       });
@@ -1322,6 +1324,7 @@ describe("focusedRowClasses oracle against rendered-messages + projectCourierTra
       useRenderedMessages(input, DISPLAY_CONTEXT),
     );
     const drawn = projectCourierTranscript({
+      exchangePeers: NO_EXCHANGE_PEERS,
       messages: result.current,
       judgingApprovalIds: new Set(),
     });
@@ -1452,6 +1455,7 @@ describe("focusedRowClasses oracle against rendered-messages + projectCourierTra
       useRenderedMessages(input, DISPLAY_CONTEXT),
     );
     const drawn = projectCourierTranscript({
+      exchangePeers: NO_EXCHANGE_PEERS,
       messages: result.current,
       judgingApprovalIds: new Set(),
     });

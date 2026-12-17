@@ -20,6 +20,7 @@ import {
   formatSandboxUtcDay,
   sandboxFailedToStart,
   sandboxFrozenClock,
+  sandboxWakeCancelled,
 } from "@/lib/sandboxes/sandbox-row-lines";
 import { teamPossessive } from "@/lib/sandboxes/sandbox-strings";
 
@@ -298,7 +299,12 @@ export function sandboxStateLine(
   // The control plane clears the code only when the row next wakes, so on a
   // stopped row it is a start (or stop) that did not complete: a rolled-back
   // start lands here, and without the reason the person retries forever.
-  if (state === "stopped" && summary !== null && summary.failureCode !== null) {
+  if (
+    state === "stopped" &&
+    summary !== null &&
+    summary.failureCode !== null &&
+    !sandboxWakeCancelled(summary)
+  ) {
     return stoppedFailureLine(summary.failureCode);
   }
   if (state === "awake" && summary?.kind === "automation") {
@@ -575,7 +581,8 @@ export function sandboxHeaderFailureLine(sandbox: {
   if (
     sandbox.state === "stopped" &&
     sandbox.summary !== null &&
-    sandbox.summary.failureCode !== null
+    sandbox.summary.failureCode !== null &&
+    !sandboxWakeCancelled(sandbox.summary)
   )
     return sandboxStateLine(sandbox.state, sandbox.summary);
   return null;

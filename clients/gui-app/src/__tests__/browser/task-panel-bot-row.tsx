@@ -43,8 +43,7 @@ import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
 import { useDesktopDialogStore } from "@/stores/dialogs/desktop-dialog-store";
 import type { ChatProjection } from "@/stores/epics/open-epic/types";
 import { chatProjection } from "@/components/layout/tabs/side-strip/__tests__/warm-epic-fixture";
-import * as Y from "yjs";
-import type { SnapshotMetaEpic } from "@traycer/protocol/host/epic/snapshot-meta";
+import type { EarlyMetaEpic } from "@traycer/protocol/host/epic/snapshot-meta";
 import { FixtureProviders } from "./chat-tree-fixture-providers";
 import {
   createFixtureMessengerFactory,
@@ -364,13 +363,8 @@ const messengerFactory = createFixtureMessengerFactory({
   },
 });
 
-function encodeBase64(bytes: Uint8Array): string {
-  return btoa(String.fromCharCode(...bytes));
-}
-
-function makeMeta(): SnapshotMetaEpic {
+function makeMeta(): EarlyMetaEpic {
   return {
-    schemaVersion: "1.0",
     epicLight: {
       id: EPIC_ID,
       title: "Task",
@@ -391,15 +385,13 @@ function makeMeta(): SnapshotMetaEpic {
     repoMapping: [],
     workspaceFolders: [],
     unresolvedRepos: [],
-    hostStateVectorBase64: encodeBase64(Y.encodeStateVector(new Y.Doc())),
   };
 }
 
 const SESSION = openFixtureSession({
   epicId: EPIC_ID,
   userId: null,
-  meta: makeMeta(),
-  seedDoc: Y.encodeStateAsUpdate(new Y.Doc()),
+  context: makeMeta(),
 });
 handleHostIds.set(SESSION, HOST_ID);
 
@@ -570,8 +562,11 @@ if (SURFACE !== null) {
         kindlessAreUpdating: false,
         exemptChatIds: [],
         uncheckedChatIds: [
-          { ownerUserId: OWNER_ID, chatId: UNCHECKED_BOT_ID },
-          { ownerUserId: OWNER_ID, chatId: UNCHECKED_THREAD_ID },
+          {
+            ownerUserId: OWNER_ID,
+            chatId: UNCHECKED_BOT_ID,
+            reason: "no-evidence",
+          },
         ],
         setAsideChatIds: [
           { ownerUserId: OWNER_ID, chatId: SET_ASIDE_BOT_ID },
@@ -1072,6 +1067,7 @@ function SurfaceBody(): ReactNode {
               servingHostId: null,
               tabId: TASK_TAB_ID,
               factoryBadge: null,
+              environmentName: null,
               close: {
                 label: "Close",
                 testId: "surface-close",

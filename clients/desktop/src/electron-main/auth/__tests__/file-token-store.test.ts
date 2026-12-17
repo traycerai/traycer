@@ -358,13 +358,11 @@ describe("FileTokenStore (real fs + lock/WAL)", () => {
     return store;
   }
 
-  it("bounds watcher install warnings until a reinstall stays healthy", async () => {
-    const { log } = await import("../../app/logger");
-    vi.mocked(log.warn).mockClear();
-    vi.mocked(log.info).mockClear();
-    let attempts = 0;
-    let canWatch = true;
-    const initialWatch = Promise.withResolvers<FSWatcher>();
+  // get() waits for recovery. The initial reserve fill independently holds
+  // the credentials lock until it has synced and closed all the pieces.
+  async function makeStoreWithFullReserve(
+    watchImpl: WatchImpl | undefined,
+  ): Promise<FileTokenStoreInstance> {
     const reserveReady = Promise.withResolvers<void>();
     const path = credentialsPath();
     diskWriteFault.afterUnlink = (removed) => {
@@ -372,28 +370,34 @@ describe("FileTokenStore (real fs + lock/WAL)", () => {
         reserveReady.resolve();
       return Promise.resolve();
     };
-    const store = createFileTokenStore({
-      environment: ENVIRONMENT,
-      authnBaseUrl: AUTHN_BASE_URL,
-      watchImpl: (directory) => {
-        attempts += 1;
-        if (canWatch) {
-          const watcher = watch(directory, () => undefined);
-          initialWatch.resolve(watcher);
-          return watcher;
-        }
-        throw Object.assign(new Error(`EACCES: watch '${directory}'`), {
-          code: "EACCES",
-        });
-      },
-    });
-    stores.push(store);
     try {
+      const store = trackStore(watchImpl);
       await store.get();
       await reserveReady.promise;
+      return store;
     } finally {
       diskWriteFault.afterUnlink = null;
     }
+  }
+
+  it("bounds watcher install warnings until a reinstall stays healthy", async () => {
+    const { log } = await import("../../app/logger");
+    vi.mocked(log.warn).mockClear();
+    vi.mocked(log.info).mockClear();
+    let attempts = 0;
+    let canWatch = true;
+    const initialWatch = Promise.withResolvers<FSWatcher>();
+    const store = await makeStoreWithFullReserve((directory) => {
+      attempts += 1;
+      if (canWatch) {
+        const watcher = watch(directory, () => undefined);
+        initialWatch.resolve(watcher);
+        return watcher;
+      }
+      throw Object.assign(new Error(`EACCES: watch '${directory}'`), {
+        code: "EACCES",
+      });
+    });
     await writeCredentialsFile(
       credentialsPath(),
       {
@@ -1010,7 +1014,7 @@ describe("FileTokenStore (real fs + lock/WAL)", () => {
     async () => {
       const [initial, staged, pending] = UNDELIVERED_SEND_STORE_NAMES;
       const token = "windowless-cli-signout";
-      const app = makeStore();
+      const app = await makeStoreWithFullReserve(undefined);
       await app.signIn({ token, refreshToken: "windowless-refresh" }, IDENTITY);
       const fixture = await registerAccountRetirement(app, token, {
         seedPicks: false,

@@ -39,6 +39,13 @@ const SET_ASIDE_NOTICE =
 const ANY_SET_ASIDE_NOTICE =
   /^This (agent|bot|thread) couldn't be updated to the new version\./;
 const NAMED = [{ ownerUserId: NODE.ownerUserId, chatId: NODE.chatId }];
+const NAMED_UNCHECKED = [
+  {
+    ownerUserId: NODE.ownerUserId,
+    chatId: NODE.chatId,
+    reason: "no-evidence" as const,
+  },
+];
 
 const DONE: ChatMigrationResult = {
   runId: 1,
@@ -141,7 +148,11 @@ describe("the published copy of a chat set aside", () => {
 
   it.each([
     ["being updated", { kindlessAreUpdating: true }, NODE.ownerHostId] as const,
-    ["not checked", { uncheckedChatIds: NAMED }, NODE.ownerHostId] as const,
+    [
+      "not checked",
+      { uncheckedChatIds: NAMED_UNCHECKED },
+      NODE.ownerHostId,
+    ] as const,
     [
       "set aside, read through a session bound to another host",
       { setAsideChatIds: NAMED },

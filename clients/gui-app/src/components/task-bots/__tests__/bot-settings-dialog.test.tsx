@@ -75,8 +75,8 @@ import type { OpenedStoreForTest } from "@/stores/epics/open-epic/test-support/o
 /**
  * The bot settings dialog, on a host that supports the run-settings methods: a
  * bot has no memory, and its model is changed below the composer, so the dialog
- * reads and writes neither. Name, Description, Mascot, the bot's Channels and
- * who can message it are what it holds.
+ * reads and writes neither. Name, Description, Mascot, Skills, the bot's
+ * Channels and who can message it are what it holds.
  */
 
 const spineRef = vi.hoisted<{ value: HostClient<HostRpcRegistry> | null }>(
@@ -357,7 +357,7 @@ function mountScenario(scenario: Scenario): Mounted {
       ? { ...withoutDescription, "epic.setChatDescription": describe }
       : withoutDescription,
   );
-  const epic = newEmptyEpicSession(TASK_ID, hostId);
+  const epic = newEmptyEpicSession(TASK_ID, hostId).handle;
   seedTask(epic.store, chats, scenario.notInTree);
   if (scenario.usageChatList !== null) {
     epic.store.setState({
@@ -489,7 +489,12 @@ describe("a bot's settings dialog, with no Memory field", () => {
     const profileHeadings = Array.from(
       dialog.querySelectorAll('label[data-slot="label"], span[id].font-medium'),
     ).map((heading) => heading.textContent.trim());
-    expect(profileHeadings).toEqual(["Name", "Description", "Mascot"]);
+    expect(profileHeadings).toEqual([
+      "Name",
+      "Description",
+      "Mascot",
+      "Skills",
+    ]);
     expect(within(dialog).getByLabelText("Name")).toBeTruthy();
     expect(within(dialog).queryByText("Runs on")).toBeNull();
 

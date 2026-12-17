@@ -214,7 +214,6 @@ describe("dispatchAction", () => {
     expect(fired).toBe(true);
     expect(vi.mocked(startNewTask)).toHaveBeenCalledWith({
       replace: false,
-      environmentId: null,
     });
     expect(calls).toHaveLength(0);
   });

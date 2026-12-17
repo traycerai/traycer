@@ -45,12 +45,25 @@ export const FILED_BY_TRAYCER = {
   traycer: true,
 } as const;
 export const SHIPPED = [
-  { name: "traycer-new", description: "The current shipped instructions." },
-  { name: "traycer-changed", description: "Shipped before it was changed." },
-  { name: "traycer-removed", description: "No longer shipped by this app." },
+  {
+    id: "traycer-new",
+    name: "traycer-new",
+    description: "The current shipped instructions.",
+  },
+  {
+    id: "traycer-changed",
+    name: "traycer-changed",
+    description: "Shipped before it was changed.",
+  },
+  {
+    id: "traycer-removed",
+    name: "traycer-removed",
+    description: "No longer shipped by this app.",
+  },
 ];
 export type BuiltInFile = { readonly path: string; readonly content: string };
 export type BuiltInCatalogEntry = {
+  readonly id?: string;
   readonly name: string;
   readonly description: string;
 };
@@ -68,6 +81,8 @@ type BuiltInMountOptions = {
   readonly failRead?: { enabled: boolean };
   readonly readBarrier?: Promise<void>;
   readonly readFiles?: (name: string) => BuiltInFile[];
+  /** The id every read answers; the name asked for when left out. */
+  readonly builtInId?: string;
 };
 
 export function builtInFiles(name: string): BuiltInFile[] {
@@ -126,7 +141,6 @@ export function changedSkill(
       description: "Changed copy description.",
       places: [{ kind: "environment" }],
       changedAt: minutesAgo(20),
-      usedInstead: null,
     },
     ...fields,
   });
@@ -143,7 +157,6 @@ export function ordinarySkill(waiting: ListedSkill["waiting"]): ListedSkill {
       description: "An ordinary skill.",
       places: [{ kind: "environment" }],
       changedAt: minutesAgo(20),
-      usedInstead: null,
     },
     waiting,
   });
@@ -257,7 +270,11 @@ export function mountBuiltInPageWithOptions(
         : {
             outcome: "listed",
             release: options.catalog?.release ?? options.release ?? RELEASE,
-            skills: [...(options.catalog?.skills ?? SHIPPED)],
+            skills: (options.catalog?.skills ?? SHIPPED).map((skill) => ({
+              id: skill.id ?? options.builtInId ?? skill.name,
+              name: skill.name,
+              description: skill.description,
+            })),
           };
     },
     "environment.builtInSkills.read": async ({ name }) => {
@@ -267,6 +284,7 @@ export function mountBuiltInPageWithOptions(
         ? { outcome: "not_found" }
         : {
             outcome: "read",
+            id: options.builtInId ?? name,
             release: options.release ?? RELEASE,
             files: (options.readFiles ?? builtInFiles)(name),
           };
@@ -325,10 +343,6 @@ export function hostQueryKey(harness: TeamPageHarness, method: string) {
   return query.queryKey;
 }
 
-export async function openBuiltIn(user: UserEvent): Promise<void> {
-  await user.click(await screen.findByRole("tab", { name: "Built-in" }));
-}
-
 export async function openShippedSkill(
   user: UserEvent,
   name: string,
@@ -342,11 +356,22 @@ export async function openShippedSkill(
   return screen.findByRole("dialog", { name });
 }
 
+/** Answers the one question every Remove asks, with its button. */
+export async function confirmRemoval(
+  user: UserEvent,
+  name: string,
+): Promise<void> {
+  const question = await screen.findByRole("dialog", {
+    name: `Remove ${name}?`,
+  });
+  await user.click(within(question).getByRole("button", { name: "Remove" }));
+}
+
 export async function openPendingBuiltIn(
   user: UserEvent,
   name: string,
 ): Promise<HTMLElement> {
-  const panel = screen.getByRole("tabpanel", { name: "Built-in" });
+  const panel = await screen.findByRole("tabpanel", { name: /^Skills/ });
   const row = await within(panel).findByRole("button", {
     name: new RegExp(`^A change is waiting\\..*${name}`),
   });

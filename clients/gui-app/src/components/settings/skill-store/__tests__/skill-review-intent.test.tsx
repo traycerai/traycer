@@ -26,6 +26,7 @@ import {
   listedSkill,
   mountSkillsPage,
   mountSkillsPageWithHandlers,
+  shippedSkillsHandlers,
   SkillStoreShell,
   unmountSkillsPage,
   waitingChange,
@@ -182,7 +183,6 @@ function skillWith(waiting: ListedSkill["waiting"]): ListedSkill {
       description: null,
       places: [{ kind: "environment" }],
       changedAt: 1_000,
-      usedInstead: null,
     },
     waiting,
   });
@@ -213,7 +213,6 @@ function draftWith(waiting: ListedSkill["waiting"]): ListedSkill {
       description: null,
       places: [{ kind: "environment" }],
       changedAt: 500,
-      usedInstead: null,
     },
     waiting,
   });
@@ -286,7 +285,7 @@ function armNotes(): void {
 
 async function openDeleted(user: UserEvent): Promise<void> {
   await user.click(screen.getByRole("tab", { name: "Deleted" }));
-  expect(await screen.findByText("Nothing deleted.")).toBeTruthy();
+  expect(await screen.findByText("Nothing removed.")).toBeTruthy();
 }
 
 afterEach(() => {
@@ -512,7 +511,6 @@ describe("a review opened from the bell onto the Skills page", () => {
         description: "Another skill.",
         places: [{ kind: "environment" }],
         changedAt: 1_000,
-        usedInstead: null,
       },
     });
     shell.skills = [skillWith([CHANGE]), otherSkill];
@@ -566,7 +564,6 @@ describe("a review opened from the bell onto the Skills page", () => {
         description: "Another skill.",
         places: [{ kind: "environment" }],
         changedAt: 1_000,
-        usedInstead: null,
       },
       waiting: [otherChange],
     });
@@ -797,11 +794,16 @@ describe("a review opened from the bell onto the Skills page", () => {
         outcome: "listed",
         release: "app-v1",
         skills: [
-          { name: "traycer-review", description: "Review instructions." },
+          {
+            id: "traycer-review",
+            name: "traycer-review",
+            description: "Review instructions.",
+          },
         ],
       }),
       "environment.builtInSkills.read": ({ name }) => ({
         outcome: "read",
+        id: name,
         release: "app-v1",
         files: [
           {
@@ -838,7 +840,7 @@ describe("a review opened from the bell onto the Skills page", () => {
     await waitFor(() => {
       expect(
         screen
-          .getByRole("tab", { name: "Built-in", hidden: true })
+          .getByRole("tab", { name: /^Skills/, hidden: true })
           .getAttribute("aria-selected"),
       ).toBe("true");
     });
@@ -850,7 +852,7 @@ describe("a review opened from the bell onto the Skills page", () => {
 
     expect(
       screen
-        .getByRole("tab", { name: "Built-in", hidden: true })
+        .getByRole("tab", { name: /^Skills/, hidden: true })
         .getAttribute("aria-selected"),
     ).toBe("true");
     expect(screen.getByRole("dialog", { name: "traycer-review" })).toBe(detail);
@@ -911,6 +913,53 @@ describe("a review opened from the bell onto the Skills page", () => {
   });
 });
 
+/** The environment's copy of the built-in traycer-review while it follows the app. */
+function followingReview(): ListedSkill {
+  return listedSkill({
+    skillId: "traycer-review",
+    builtIn: { name: "traycer-review", settled: "app-v0" },
+    shared: "app-v0",
+    inUse: null,
+    waiting: [],
+  });
+}
+
+/** A computer that ships traycer-review, whose built-in list answers once `listed` settles. */
+function reviewShippedBy(
+  listed: Promise<void>,
+): Parameters<typeof mountSkillsPageWithHandlers>[3] {
+  return {
+    "environment.host.list": () => ({ hosts: [reachableHost] }),
+    "environment.builtInSkills.list": async () => {
+      await listed;
+      return {
+        outcome: "listed",
+        release: "app-v1",
+        skills: [
+          {
+            id: "traycer-review",
+            name: "traycer-review",
+            description: "Review instructions.",
+          },
+        ],
+      };
+    },
+    "environment.builtInSkills.read": ({ name }) => ({
+      outcome: "read",
+      id: name,
+      release: "app-v1",
+      files: [
+        {
+          path: "SKILL.md",
+          content: btoa(
+            `---\nname: ${name}\ndescription: Review instructions.\n---\nShipped instructions.\n`,
+          ),
+        },
+      ],
+    }),
+  };
+}
+
 describe("a skill opened from a chat's skill card onto the Skills page", () => {
   it("opens the skill itself, with no version asked, when the confirmed list holds it though the page's list predates it", async () => {
     const shell = shellWith([]);
@@ -947,40 +996,15 @@ describe("a skill opened from a chat's skill card onto the Skills page", () => {
     expect(screen.queryByRole("dialog")).toBeNull();
   });
 
-  it("opens a built-in that follows the app, with nothing waiting, as Traycer's on the Built-in tab", async () => {
+  it("opens a built-in that follows the app, with nothing waiting, as the shipped built-in on the Skills tab", async () => {
     const shell = shellWith([]);
-    shell.skills = [
-      skillWith([]),
-      listedSkill({
-        skillId: "traycer-review",
-        builtIn: { name: "traycer-review", settled: "app-v0" },
-        shared: "app-v0",
-        inUse: null,
-        waiting: [],
-      }),
-    ];
-    mountSkillsPageWithHandlers(shell, "team", "admin", {
-      "environment.host.list": () => ({ hosts: [reachableHost] }),
-      "environment.builtInSkills.list": () => ({
-        outcome: "listed",
-        release: "app-v1",
-        skills: [
-          { name: "traycer-review", description: "Review instructions." },
-        ],
-      }),
-      "environment.builtInSkills.read": ({ name }) => ({
-        outcome: "read",
-        release: "app-v1",
-        files: [
-          {
-            path: "SKILL.md",
-            content: btoa(
-              `---\nname: ${name}\ndescription: Review instructions.\n---\nShipped instructions.\n`,
-            ),
-          },
-        ],
-      }),
-    });
+    shell.skills = [skillWith([]), followingReview()];
+    mountSkillsPageWithHandlers(
+      shell,
+      "team",
+      "admin",
+      reviewShippedBy(Promise.resolve()),
+    );
     await screen.findByRole("searchbox", { name: "Search skills" });
 
     act(() =>
@@ -994,13 +1018,48 @@ describe("a skill opened from a chat's skill card onto the Skills page", () => {
     const detail = await screen.findByRole("dialog", {
       name: "traycer-review",
     });
-    expect(await within(detail).findByText("Follows Traycer")).toBeTruthy();
+    expect(await within(detail).findByText("Built-in")).toBeTruthy();
+    expect(within(detail).queryByText("Customized")).toBeNull();
     expect(
       screen
-        .getByRole("tab", { name: "Built-in", hidden: true })
+        .getByRole("tab", { name: /^Skills/, hidden: true })
         .getAttribute("aria-selected"),
     ).toBe("true");
     expect(screen.queryByText(CHANGED)).toBeNull();
+  });
+
+  it("keeps a built-in asked for by name open until the computer's built-in list answers, then opens it as shipped", async () => {
+    const shell = shellWith([]);
+    shell.skills = [skillWith([]), followingReview()];
+    const shippedAnswer = Promise.withResolvers<void>();
+    mountSkillsPageWithHandlers(
+      shell,
+      "team",
+      "admin",
+      reviewShippedBy(shippedAnswer.promise),
+    );
+    await screen.findByRole("searchbox", { name: "Search skills" });
+    const confirmation = Promise.withResolvers<SkillListAnswer | undefined>();
+    reviewConfirmation.onConfirmation = confirmation.resolve;
+
+    act(() =>
+      armSkillReviewOpenIntent({
+        environmentId: ENVIRONMENT_ID,
+        skillId: "traycer-review",
+        version: null,
+      }),
+    );
+    await act(async () => {
+      await confirmation.promise;
+    });
+    expect(screen.queryByRole("dialog")).toBeNull();
+    act(() => shippedAnswer.resolve());
+
+    const detail = await screen.findByRole("dialog", {
+      name: "traycer-review",
+    });
+    expect(await within(detail).findByText("Built-in")).toBeTruthy();
+    expect(within(detail).queryByText("Customized")).toBeNull();
   });
 
   it("opens a removed built-in with a waiting restore as that change's comparison, the one the Needs approval strip opens, and does not say it changed", async () => {
@@ -1044,16 +1103,14 @@ describe("a skill opened from a chat's skill card onto the Skills page", () => {
       },
     ];
     // The catalog no longer ships the removed built-in, so it has no entry to open by name.
-    mountSkillsPageWithHandlers(shell, "team", "admin", {
-      "environment.host.list": () => ({ hosts: [reachableHost] }),
-      "environment.builtInSkills.list": () => ({
-        outcome: "listed",
-        release: "app-v1",
-        skills: [
-          { name: "traycer-review", description: "Review instructions." },
-        ],
-      }),
-    });
+    mountSkillsPageWithHandlers(
+      shell,
+      "team",
+      "admin",
+      shippedSkillsHandlers([
+        { name: "traycer-review", description: "Review instructions." },
+      ]),
+    );
     await screen.findByRole("region", { name: "Needs approval" });
 
     act(() =>
@@ -1077,7 +1134,7 @@ describe("a skill opened from a chat's skill card onto the Skills page", () => {
     ).toBeTruthy();
     expect(
       screen
-        .getByRole("tab", { name: "Built-in", hidden: true })
+        .getByRole("tab", { name: /^Skills/, hidden: true })
         .getAttribute("aria-selected"),
     ).toBe("true");
     expect(screen.queryByText(CHANGED)).toBeNull();

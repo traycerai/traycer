@@ -19,7 +19,7 @@ import type { ChatProjection } from "@/stores/epics/open-epic/types";
 
 // What opens a chat with no stated kind as a conversation, beyond the basic
 // split of `use-is-courier-chat.test.tsx`: only a stated kind or thread
-// origin, this window's own creation, or a team computer's keeping, never the
+// origin or this window's own creation, never the
 // chat's position, its host, or the host's migration answer.
 
 const EPIC_ID = "epic-courier-kindless";
@@ -75,10 +75,8 @@ describe("a chat with no stated kind", () => {
     expect(viewOf({ parentId: BOT, threadOf: BOT })).toBe("conversation");
   });
 
-  it("opens as a conversation when a team computer owns it on another computer, as it did before", () => {
-    expect(viewOf({ userId: "env_team", hostId: "host-b" })).toBe(
-      "conversation",
-    );
+  it("opens in the classic view when a team computer owns it on another computer", () => {
+    expect(viewOf({ userId: "env_team", hostId: "host-b" })).toBe("classic");
   });
 
   it("opens as a conversation when its row states a thread kind, on another computer too", () => {

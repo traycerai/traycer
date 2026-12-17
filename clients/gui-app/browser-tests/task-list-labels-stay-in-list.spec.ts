@@ -15,15 +15,16 @@ function taskList(page: Page): Locator {
 
 async function openPopulatedStrip(page: Page): Promise<void> {
   await page.goto(
-    `${fixture("app-column-top")}?placement=left&account=1&history=1&wco=mac&host=1&listing=1&ticked=pair`,
+    `${fixture("app-column-top")}?placement=left&account=1&history=1&wco=mac&host=1&listing=1&group=environment`,
   );
   await page.waitForFunction(() => window.__appColumnTopProbe !== undefined);
   await page.locator("main").waitFor();
   await page.evaluate(() => {
     window.__appColumnTopProbe?.openTabsAcrossSections(60, 59);
-    window.__appColumnTopProbe?.setSwitcherSelection("all");
   });
-  await expect(page.locator("[data-task-list-section]")).toHaveCount(3);
+  // Each heading carries a screen-reader-only label, which is what the list
+  // must hold inside itself. An environment holding no task draws none.
+  await expect(page.locator("[data-task-list-section]")).toHaveCount(2);
   await expect(
     page.getByRole("button", { name: "acme, 59 open" }),
   ).toBeVisible();

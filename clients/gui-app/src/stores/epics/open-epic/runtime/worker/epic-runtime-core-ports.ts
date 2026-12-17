@@ -268,6 +268,8 @@ function readPendingChatCreation(value: unknown): PendingChatCreation | null {
   if (ownerUserId !== null && typeof ownerUserId !== "string") return null;
   const thread = readPendingThread(Reflect.get(value, "thread"));
   if (thread === null) return null;
+  const harnessId: unknown = Reflect.get(value, "harnessId");
+  if (harnessId !== undefined && typeof harnessId !== "string") return null;
   return {
     chatId,
     hostId,
@@ -275,6 +277,7 @@ function readPendingChatCreation(value: unknown): PendingChatCreation | null {
     title,
     ownerUserId,
     ...(thread === undefined ? {} : { thread }),
+    ...(harnessId === undefined ? {} : { harnessId }),
   };
 }
 

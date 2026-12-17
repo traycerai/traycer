@@ -2,6 +2,7 @@ import { QUEUE_PAUSED_AFTER_ERROR_CODE } from "@traycer/protocol/host/agent/gui/
 import { isKnownInterviewDisplayToolName } from "@traycer/protocol/host/agent/gui/interview-tools";
 import { isRoutingCancellationNotice } from "@/stores/chats/hidden-transcript-notices";
 import { segmentContainsBlockId } from "@/stores/chats/segment-block-ids";
+import { courierExchangeOf } from "@/components/courier/courier-bot-exchanges";
 import type { MessageSegment } from "@/stores/composer/chat-store";
 
 /**
@@ -185,7 +186,11 @@ function assistantTurnPartPlan(
       drawnBefore = true;
       continue;
     }
-    if (alwaysDrawnSegment(segment)) drawnBefore = true;
+    // A line naming the chats a bot messaged is drawn above its turn's first
+    // part (`CourierTimelineRow`), and so starts no part of its own.
+    if (alwaysDrawnSegment(segment) && courierExchangeOf(segment) === null) {
+      drawnBefore = true;
+    }
   }
   ranges.push({ from, to: segments.length });
   const plan: AssistantTurnPartPlan = { cuts, ranges };

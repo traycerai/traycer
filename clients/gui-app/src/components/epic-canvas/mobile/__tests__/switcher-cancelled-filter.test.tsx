@@ -1,10 +1,16 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, render, screen, within } from "@testing-library/react";
 import { expect, it, vi } from "vitest";
-import * as Y from "yjs";
 import { SwitcherArtifactsList } from "@/components/epic-canvas/mobile/switcher-artifacts-list";
 import { EpicSessionContext } from "@/lib/registries/epic-session-registry";
 import { useLeftPanelStore } from "@/stores/epics/left-panel-store";
+import {
+  answeringWorkspaceContext,
+  createLaneSessionDriver,
+  emptyWorkspaceContext,
+  laneArtifactRecord,
+  laneTask,
+} from "@/stores/epics/open-epic/test-support/lane-session-fixture";
 import { openStoreForTest } from "@/stores/epics/open-epic/test-support/open-store-for-test";
 
 const EPIC_ID = "epic-switcher-cancelled";
@@ -18,47 +24,46 @@ it("shows a cancelled ticket with a muted status dot under Done and hides it und
     .spyOn(HTMLElement.prototype, "offsetHeight", "get")
     .mockReturnValue(400);
   const queryClient = new QueryClient();
+  const driver = createLaneSessionDriver({
+    onLanesOpened: null,
+    unaries: answeringWorkspaceContext(
+      emptyWorkspaceContext({
+        epicId: EPIC_ID,
+        title: "Epic",
+        permissionRole: "editor",
+      }),
+    ),
+  });
   const opened = openStoreForTest({
     epicId: EPIC_ID,
     userId: null,
-    factories: {
-      streamClientFactory: () => ({
-        applyUpdate: () => undefined,
-        awareness: () => undefined,
-        applyArtifactRoomUpdate: () => undefined,
-        artifactRoomAwareness: () => undefined,
-        retryMigration: () => undefined,
-        close: () => undefined,
-      }),
-      laneSelection: null,
-    },
+    factories: driver.factories,
     writeCommand: null,
   });
   const filters = useLeftPanelStore.getState();
   const savedFilters = filters.artifactFilterByEpicId;
-  const artifacts = new Y.Map<unknown>();
-  opened.doc.transact(() => {
-    opened.doc.getMap("epic").set("artifacts", artifacts);
-    for (const [id, title, status] of [
-      ["started", "Started ticket", 1],
-      ["done", "Done ticket", 2],
-      ["cancelled", "Cancelled ticket", 3],
-    ] as const) {
-      artifacts.set(
-        id,
-        new Y.Map<unknown>([
-          ["id", id],
-          ["kind", "ticket"],
-          ["title", title],
-          ["parentId", null],
-          ["createdAt", 0],
-          ["updatedAt", 0],
-          ["assignee", ""],
-          ["status", status],
-        ]),
-      );
-    }
-  });
+  driver.serve(
+    laneTask({
+      title: "Epic",
+      permissionRole: "editor",
+      artifactRecords: (
+        [
+          ["started", "Started ticket", 1],
+          ["done", "Done ticket", 2],
+          ["cancelled", "Cancelled ticket", 3],
+        ] as const
+      ).map(([id, title, status]) =>
+        laneArtifactRecord({
+          id,
+          kind: "ticket",
+          title,
+          parentId: null,
+          revision: 1,
+          status,
+        }),
+      ),
+    }),
+  );
   const view = render(
     <QueryClientProvider client={queryClient}>
       <EpicSessionContext.Provider value={opened}>

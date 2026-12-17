@@ -20,6 +20,7 @@ import { ReplyQuoteEditCard } from "@/components/courier/courier-reply-edit";
 import { useReplyQuoteEdit } from "@/components/courier/use-reply-quote-edit";
 import {
   COURIER_PERSON_REPLY_AUTHOR,
+  COURIER_TEAMMATE_REPLY_AUTHOR,
   courierPersonName,
   courierReplyQuoteAuthor,
   courierReplyQuoteFirstBlock,
@@ -190,6 +191,7 @@ import { useTombstonedProfileLabel } from "./use-tombstoned-profile-label";
 import { AccentDot } from "@/components/providers/accent-dot";
 import { HarnessIcon } from "@/components/home/pickers/harness-icon";
 import type { ProviderId } from "@/components/home/data/landing-options";
+import type { ReplyQuoteTarget } from "@/components/epic-canvas/renderers/chat-tile-jump-logic";
 import { reportableErrorToast } from "@/lib/reportable-error-toast";
 import { useCourierCopiedToast } from "@/components/courier/use-copy-text-entry";
 import {
@@ -209,6 +211,7 @@ import { useChatAttachmentByteReader } from "@/lib/attachments/use-chat-image-fe
 import { draftImageByteTargetForHost } from "@/lib/drafts/draft-image-byte-target";
 import { resolveDraftImageBytes } from "@/lib/drafts/resolve-draft-image-bytes";
 import { useRunnerHost } from "@/providers/use-runner-host";
+import { usePersonIdentityResolver } from "@/hooks/identity/use-person-identity";
 
 const NOOP: () => void = () => undefined;
 
@@ -324,6 +327,7 @@ export function UserMessageBody({
       <RequestAnswerBubble
         messageId={message.id}
         requestId={answeredRequestId}
+        sentAt={message.sentAt ?? message.createdAt}
       />
     );
   }
@@ -384,59 +388,226 @@ function ExternalMessageDisplayView(props: {
  * the answer in the person's words, never the words written for the agent,
  * and in a bot's conversation its time in the corner. Until the asking block
  * is loaded it names only that it answers an earlier request.
+ *
+ * In a bot's conversation an answer to a question offers what the person's
+ * own message does, minus Edit, reacting and its details: Reply, which quotes
+ * the answer, a thread started from it, and copying it. An answer to a
+ * permission or a secret request offers nothing.
  */
 function RequestAnswerBubble(props: {
   readonly messageId: string;
   readonly requestId: string;
+  readonly sentAt: number;
 }): ReactNode {
   const recorded = useRecordedRequest(props.requestId);
   const courierSkin = useCourierSkin();
+  const scoped = useCourierChatScope() !== null;
   const otherPerson = useCourierOtherPerson();
+  const columnClass = cn(
+    "flex w-full min-w-0 flex-col",
+    otherPerson ? "items-start" : "items-end",
+  );
+  const words = (
+    <RequestAnswerContent messageId={props.messageId} recorded={recorded} />
+  );
+  if (
+    courierSkin &&
+    scoped &&
+    recorded !== null &&
+    recorded.kind === "question"
+  ) {
+    return (
+      <ActionableRequestAnswer
+        columnClass={columnClass}
+        messageId={props.messageId}
+        sentAt={props.sentAt}
+        copyText={questionAnswerText(recorded)}
+      >
+        {words}
+      </ActionableRequestAnswer>
+    );
+  }
+  return (
+    <div
+      className={columnClass}
+      data-user-message-display=""
+      data-request-answer=""
+    >
+      <div className={userBubbleFrameClass(courierSkin, false)}>{words}</div>
+    </div>
+  );
+}
+
+/** The answer bubble's own content: the link up to the request, then the answer. */
+function RequestAnswerContent(props: {
+  readonly messageId: string;
+  readonly recorded: RecordedRequest | null;
+}): ReactNode {
+  const { recorded } = props;
   // In a chat more than one person writes in, an answer not yet tied to its
   // request may be anyone's.
   const group = useCourierThreadMarks()?.group === true;
   const jump = useRequestJump();
   const now = useSampledNow();
   return (
+    <UserMessageBubble>
+      <UserMessageStamp
+        messageId={props.messageId}
+        status={null}
+        waitingQueueItemId={null}
+      >
+        {recorded === null ? (
+          <p className="m-0 text-ui-xs text-muted-foreground">
+            {group
+              ? "An answer to an earlier request"
+              : "Your answer to an earlier request"}
+          </p>
+        ) : (
+          <>
+            <button
+              type="button"
+              onClick={() => jump(recorded.blockId)}
+              className="mb-1.5 flex w-full items-center gap-1.5 rounded-sm border-b border-foreground/15 pb-1.5 text-left text-ui-xs text-muted-foreground outline-none pointer-fine:hover:text-foreground focus-visible:ring-3 focus-visible:ring-ring/40"
+            >
+              <ArrowUp className="size-3 shrink-0" aria-hidden />
+              {`${ANSWER_KIND_LABEL[recorded.kind]} from ${requestDayWord(recorded.askedAt, now)}`}
+            </button>
+            <RequestAnswerWords recorded={recorded} />
+          </>
+        )}
+      </UserMessageStamp>
+    </UserMessageBubble>
+  );
+}
+
+/**
+ * A question's answer in a bot's conversation, which is drawn as the person's
+ * own bubble with its actions: the same frame, width and focus, the actions
+ * on its edge and its thread below it. Every other answer is drawn without
+ * any of this.
+ */
+function ActionableRequestAnswer(props: {
+  readonly columnClass: string;
+  readonly messageId: string;
+  readonly sentAt: number;
+  readonly copyText: string;
+  readonly children: ReactNode;
+}): ReactNode {
+  const [bubble, setBubble] = useState<HTMLDivElement | null>(null);
+  const [column, setColumn] = useState<HTMLDivElement | null>(null);
+  // Read once for the frame and its focus: off a touch screen the frame keeps
+  // the room beside it for its actions, as `useCourierBesideActions` has a
+  // person's own bubble do in a bot's conversation.
+  const touch = useCourierTouchLine();
+  const otherPerson = useCourierOtherPerson();
+  const line: AnswerCourierInput = {
+    messageId: props.messageId,
+    at: props.sentAt,
+    unstored: false,
+    steered: false,
+    copyText: props.copyText,
+    structuredContent: null,
+    onEdit: null,
+    details: false,
+    shownSentAt: props.sentAt,
+    bubble,
+    column,
+  };
+  return (
     <div
-      className={cn(
-        "flex w-full min-w-0 flex-col",
-        otherPerson ? "items-start" : "items-end",
-      )}
+      ref={setColumn}
+      className={cn(props.columnClass, "group/courier-bubble")}
       data-user-message-display=""
       data-request-answer=""
+      data-courier-bubble-group=""
     >
-      <div className={userBubbleFrameClass(courierSkin, false)}>
-        <UserMessageBubble>
-          <UserMessageStamp
-            messageId={props.messageId}
-            status={null}
-            waitingQueueItemId={null}
-          >
-            {recorded === null ? (
-              <p className="m-0 text-ui-xs text-muted-foreground">
-                {group
-                  ? "An answer to an earlier request"
-                  : "Your answer to an earlier request"}
-              </p>
-            ) : (
-              <>
-                <button
-                  type="button"
-                  onClick={() => jump(recorded.blockId)}
-                  className="mb-1.5 flex w-full items-center gap-1.5 rounded-sm border-b border-foreground/15 pb-1.5 text-left text-ui-xs text-muted-foreground outline-none pointer-fine:hover:text-foreground focus-visible:ring-3 focus-visible:ring-ring/40"
-                >
-                  <ArrowUp className="size-3 shrink-0" aria-hidden />
-                  {`${ANSWER_KIND_LABEL[recorded.kind]} from ${requestDayWord(recorded.askedAt, now)}`}
-                </button>
-                <RequestAnswerWords recorded={recorded} />
-              </>
-            )}
-          </UserMessageStamp>
-        </UserMessageBubble>
+      <div
+        ref={setBubble}
+        data-courier-bubble-box=""
+        tabIndex={courierBubbleTabIndex(touch)}
+        style={{ "--courier-strip-room": COURIER_STRIP_ROOM } as CSSProperties}
+        className={userBubbleFrameClass(true, !touch)}
+      >
+        {props.children}
+        {otherPerson ? (
+          <OtherPersonAnswerActions line={line} />
+        ) : (
+          <CourierUserMessageLine
+            place="edge"
+            {...line}
+            author={COURIER_PERSON_REPLY_AUTHOR}
+          />
+        )}
       </div>
+      {/* The thread under the bubble names no one: only a reply does. */}
+      <CourierUserMessageLine
+        place="below"
+        {...line}
+        author={COURIER_PERSON_REPLY_AUTHOR}
+      />
     </div>
   );
+}
+
+/** An answer's line, before the name a reply to it gives its author. */
+type AnswerCourierInput = Omit<UserMessageCourierInput, "place" | "author">;
+
+/**
+ * Another person's answer's actions, whose Reply names them as their row
+ * does (`CourierRowAuthor`): by their member id, or "Teammate" where the row
+ * names no one, which looks no one up.
+ */
+function OtherPersonAnswerActions(props: {
+  readonly line: AnswerCourierInput;
+}): ReactNode {
+  const memberId =
+    useCourierThreadMarks()?.otherPersonRows.get(props.line.messageId) ?? null;
+  if (memberId === null) {
+    return (
+      <CourierUserMessageLine
+        place="edge"
+        {...props.line}
+        author={COURIER_TEAMMATE_REPLY_AUTHOR}
+      />
+    );
+  }
+  return <MemberAnswerActions line={props.line} memberId={memberId} />;
+}
+
+function MemberAnswerActions(props: {
+  readonly line: AnswerCourierInput;
+  readonly memberId: string;
+}): ReactNode {
+  return (
+    <CourierUserMessageLine
+      place="edge"
+      {...props.line}
+      author={useMemberName(props.memberId)}
+    />
+  );
+}
+
+/** A member's name as their row shows it, or "Teammate" for one unnamed. */
+function useMemberName(memberId: string): string {
+  const identify = usePersonIdentityResolver();
+  return courierPersonName(identify(memberId)?.displayName ?? null, memberId);
+}
+
+/**
+ * A question's answer as the bubble shows it, which a reply quotes and a
+ * thread from it is named by: each field's answer on a line, or the verdict
+ * where the question went unanswered.
+ */
+function questionAnswerText(
+  recorded: Extract<RecordedRequest, { readonly kind: "question" }>,
+): string {
+  const { input, settlement } = recorded;
+  if (settlement.outcome !== "answered") {
+    return outcomeLook(settlement.outcome).verdict;
+  }
+  return settledAnswerLines(input, settlement)
+    .map((line) => line.answer)
+    .join("\n");
 }
 
 const ANSWER_KIND_LABEL: Record<RecordedRequest["kind"], string> = {
@@ -779,23 +950,100 @@ function UserMessageReplyQuote(props: {
     () => (quote === null ? null : replyQuoteTargetOf(quote, repliedAt)),
     [quote, repliedAt],
   );
-  const quotedAuthor = useReplyQuotePersonAuthor(
-    useChatQuoteJump(),
-    quote?.quoted?.kind === "message" ? quote.quoted.messageId : null,
-  );
+  const quotedId =
+    quote?.quoted?.kind === "message" ? quote.quoted.messageId : null;
+  const personAuthor = useReplyQuotePersonAuthor(useChatQuoteJump(), quotedId);
+  const answerer = useQuotedAnswerer(quotedId);
   if (quote === null) return null;
+  const strip: ReplyQuoteStripInput = {
+    quote,
+    target,
+    repliedByViewer: message.senderUserId === undefined,
+  };
+  if (answerer.kind === "member") {
+    return <MemberReplyQuoteStrip strip={strip} memberId={answerer.memberId} />;
+  }
+  return (
+    <ReplyQuoteStrip
+      strip={strip}
+      quotedAuthor={answerer.kind === "author" ? answerer.author : personAuthor}
+    />
+  );
+}
+
+interface ReplyQuoteStripInput {
+  readonly quote: CourierReplyQuote;
+  readonly target: ReplyQuoteTarget | null;
+  /** Whether the viewer sent the reply. */
+  readonly repliedByViewer: boolean;
+}
+
+/**
+ * A reply's quote strip, naming the quoted message's writer for this reader
+ * as `courierReplyQuoteAuthor` reads `quotedAuthor`.
+ */
+function ReplyQuoteStrip(props: {
+  readonly strip: ReplyQuoteStripInput;
+  readonly quotedAuthor: string | null | undefined;
+}): ReactNode {
+  const { quote, target, repliedByViewer } = props.strip;
   return (
     <CourierQuoteStrip
       side="person"
       author={courierReplyQuoteAuthor(
         quote,
-        quotedAuthor,
-        message.senderUserId === undefined,
+        props.quotedAuthor,
+        repliedByViewer,
       )}
       text={courierReplyQuoteFirstBlock(quote)}
       target={target}
     />
   );
+}
+
+function MemberReplyQuoteStrip(props: {
+  readonly strip: ReplyQuoteStripInput;
+  readonly memberId: string;
+}): ReactNode {
+  return (
+    <ReplyQuoteStrip
+      strip={props.strip}
+      quotedAuthor={useMemberName(props.memberId)}
+    />
+  );
+}
+
+/**
+ * Who answered the request a reply's quote leads to, as the answer's row
+ * shows it to this reader (the conversation's marks): the reader
+ * (`author: null`), a member by id, or someone the row names no one for
+ * (`author: ""`). `none` for a quote of any other message, or of an answer
+ * the rows do not hold, whose quote keeps the author it was sent with.
+ */
+type QuotedAnswerer =
+  | { readonly kind: "none" }
+  | { readonly kind: "author"; readonly author: string | null }
+  | { readonly kind: "member"; readonly memberId: string };
+
+const NO_QUOTED_ANSWERER: QuotedAnswerer = { kind: "none" };
+
+function useQuotedAnswerer(messageId: string | null): QuotedAnswerer {
+  const marks = useCourierThreadMarks();
+  if (
+    messageId === null ||
+    marks === null ||
+    requestIdOfAnswerMessage(messageId) === null ||
+    !marks.personBubbleTime.has(messageId)
+  ) {
+    return NO_QUOTED_ANSWERER;
+  }
+  if (!marks.otherPersonRows.has(messageId)) {
+    return { kind: "author", author: null };
+  }
+  const memberId = marks.otherPersonRows.get(messageId) ?? null;
+  return memberId === null
+    ? { kind: "author", author: "" }
+    : { kind: "member", memberId };
 }
 
 /**
@@ -937,6 +1185,7 @@ function UserMessageDisplayView({
     copyText,
     structuredContent: message.structuredContent,
     onEdit: courierEditAction(actions),
+    details: true,
     author: userMessageReplyAuthor(message),
     shownSentAt: userMessageShownSentAt(message),
     bubble,
@@ -1212,6 +1461,8 @@ interface UserMessageCourierInput {
   readonly structuredContent: JsonContent | null;
   /** Opens the editor in place of the bubble, or `null` for no Edit. */
   readonly onEdit: (() => void) | null;
+  /** Whether it offers Message details: not an answer Traycer delivered. */
+  readonly details: boolean;
   /** Who a reply to it names: "You" for the viewer's own, else the writer. */
   readonly author: string;
   /** The send time Message details names; differs from `at` only for an external message. */
@@ -1327,15 +1578,17 @@ function userMessageCourierLineActions(
         )
       }
       details={
-        <CourierMessageDetailsButton
-          details={{
-            sentAt: props.shownSentAt,
-            steered: props.steered,
-            sentByStartedAgent: false,
-            turn: null,
-            openInDetailedView: null,
-          }}
-        />
+        props.details ? (
+          <CourierMessageDetailsButton
+            details={{
+              sentAt: props.shownSentAt,
+              steered: props.steered,
+              sentByStartedAgent: false,
+              turn: null,
+              openInDetailedView: null,
+            }}
+          />
+        ) : null
       }
       more={more}
     />
@@ -1442,11 +1695,10 @@ function tombstoneFooterIdentity(
 }
 
 /**
- * `removed` is the ONLY thing separating a genuine local deletion from a turn
- * that simply ran on another machine: profile ids are host-local, so an anchor
- * carried here by a fork/clone can never match this host's list and claiming
- * "(removed)" for it would be a false accusation about a profile that is alive
- * and well elsewhere. The provenance itself is kept either way.
+ * `removed` separates a genuine local deletion (recorded in `removedProfiles`)
+ * from a same-host profile id that is absent from `providers.list` without a
+ * removal record. Foreign-host anchors return `null` from the resolver and do
+ * not render this footer.
  */
 function UserMessageTombstonedProfileFooter({
   profileId,

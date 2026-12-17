@@ -202,13 +202,7 @@ const rowSpies = vi.hoisted(() => ({
   openHistory: vi.fn(),
   openNotifications: vi.fn(),
   activateTabIntent: vi.fn<(navigate: unknown, intent: unknown) => void>(),
-  startNewTask:
-    vi.fn<
-      (options: {
-        readonly replace: boolean;
-        readonly environmentId: string | null;
-      }) => void
-    >(),
+  startNewTask: vi.fn<(options: { readonly replace: boolean }) => void>(),
 }));
 
 vi.mock(
@@ -566,7 +560,6 @@ describe("MobileNavDrawer", () => {
       expect(rowSpies.startNewTask).toHaveBeenCalledTimes(1);
       expect(rowSpies.startNewTask).toHaveBeenCalledWith({
         replace: false,
-        environmentId: null,
       });
       // It does not open a plain draft of its own.
       expect(rowSpies.activateTabIntent).not.toHaveBeenCalled();

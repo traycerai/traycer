@@ -1,6 +1,8 @@
 import type { UseMutationResult } from "@tanstack/react-query";
 import type { EnvironmentBuiltInSkillsReadResponse } from "@traycer/protocol/host/environment/configuration-contracts";
 import {
+  appliesToFailure,
+  appliesToWrite,
   freezeWrite,
   freezeFailure,
   removeFailure,
@@ -11,37 +13,73 @@ import {
   type SkillWriteResult,
 } from "@/hooks/skill-store/use-skill-store-writes";
 import { skillStoreMutationKeys } from "@/lib/query-keys";
+import type { AppliesTo } from "@/lib/skill-store/skill-applies-to";
 import {
+  builtInIdOf,
   skillListSchema,
   type ListedSkill,
+  type SkillInUse,
   type SkillWritten,
 } from "@/lib/skill-store/skill-store-answers";
 import { readSkillStore } from "@/lib/skill-store/skill-store-call";
 
+/**
+ * What a press asks of the built-in. Remove and Applies to change it, each on
+ * `base`, the copy's shared version when the person chose, null when it had
+ * no copy then.
+ */
 type Action =
   | { readonly kind: "freeze" | "unfreeze" }
   | {
       readonly kind: "remove";
       readonly base: string | null;
+      readonly onRemoved: (outcome: SkillWritten["outcome"]) => void;
       readonly onFailed: () => void;
+    }
+  | {
+      readonly kind: "applies-to";
+      readonly appliesTo: AppliesTo;
+      readonly base: string | null;
+      readonly places: SkillInUse["places"];
     };
 type Target = { readonly skillId: string; readonly version: string };
+
+/** Remove or a change of place: what changes the built-in itself. */
+type Change = Extract<Action, { readonly kind: "remove" | "applies-to" }>;
+
+/** The write a change makes on `target`, worded for `environment`. */
+function changeWrite(
+  change: Change,
+  target: { readonly skillId: string; readonly base: string },
+  environment: string,
+) {
+  return change.kind === "remove"
+    ? removeWrite(target)
+    : appliesToWrite(target, change.appliesTo, change.places, environment);
+}
 
 async function targetFor(
   caller: SkillWriteCaller,
   reviewer: boolean,
   read: () => Promise<EnvironmentBuiltInSkillsReadResponse | undefined>,
-  nameToRemove: string | null,
+  /** Set for a change chosen while the built-in had no copy: a copy made since makes it stale. */
+  uncopiedName: string | null,
 ): Promise<Target | null> {
   const files = await read();
   if (files?.outcome !== "read") throw new Error();
-  if (nameToRemove !== null) {
+  if (uncopiedName !== null) {
     const fresh = await readSkillStore(caller, "list", {}, skillListSchema);
-    if (fresh.skills.some((skill) => skill.builtIn?.name === nameToRemove))
+    if (
+      fresh.skills.some(
+        (skill) =>
+          skill.builtIn !== null && builtInIdOf(skill.builtIn) === files.id,
+      )
+    )
       return null;
   }
   const adopted = await caller.write({
     kind: "adopt",
+    builtInId: files.id,
     release: files.release,
     files: files.files,
   });
@@ -63,11 +101,13 @@ async function targetFor(
 }
 
 export function useBuiltInFollowingAction(input: {
-  readonly environmentId: string;
+  readonly environment: {
+    readonly environmentId: string;
+    readonly name: string;
+  };
   readonly name: string;
   readonly skill: ListedSkill | null;
   readonly reviewer: boolean;
-  readonly onRemoved: (outcome: SkillWritten["outcome"]) => void;
   readonly read: () => Promise<
     EnvironmentBuiltInSkillsReadResponse | undefined
   >;
@@ -75,29 +115,38 @@ export function useBuiltInFollowingAction(input: {
   readonly mutation: UseMutationResult<SkillWriteResult, Error, Action>;
   readonly writing: boolean;
 } {
-  const provisionalId = `built-in:${input.environmentId}:${input.name}`;
+  const { environmentId } = input.environment;
+  const provisionalId = `built-in:${environmentId}:${input.name}`;
   const skillId = input.skill?.skillId ?? provisionalId;
   const provisionalWriting = useSkillWriteOnItsWay(provisionalId);
   const skillWriting = useSkillWriteOnItsWay(skillId);
   const mutation = useSkillStoreWrite(
-    input.environmentId,
+    environmentId,
     skillId,
     skillStoreMutationKeys.write(skillId, "first-action"),
     {
-      failure: (action: Action) =>
-        action.kind === "remove"
-          ? removeFailure(input.name)
-          : freezeFailure(input.name, action.kind === "freeze"),
+      failure: (action: Action) => {
+        if (action.kind === "remove") return removeFailure(input.name);
+        if (action.kind === "applies-to") return appliesToFailure(input.name);
+        return freezeFailure(input.name, action.kind === "freeze");
+      },
       prepare: (caller, action) => {
         const skill = input.skill;
-        if (skill !== null) {
-          if (action.kind === "remove") {
-            const { base } = action;
-            if (base === null || skill.waiting.length > 0) return null;
+        if (action.kind === "remove" || action.kind === "applies-to") {
+          const change = action;
+          const environmentName = input.environment.name;
+          if (skill !== null) {
+            const { base } = change;
+            if (base === null) return null;
+            const target = { skillId: skill.skillId, base };
+            if (change.kind === "applies-to")
+              return changeWrite(change, target, environmentName);
+            // A frozen copy's waiting changes can arrive without moving the
+            // base that Delete checks.
             return readSkillStore(caller, "list", {}, skillListSchema).then(
               (list) => {
                 const current = list.skills.find(
-                  (entry) => entry.skillId === skill.skillId,
+                  (entry) => entry.skillId === target.skillId,
                 );
                 if (
                   current === undefined ||
@@ -106,29 +155,33 @@ export function useBuiltInFollowingAction(input: {
                   current.waiting.length > 0
                 )
                   return null;
-                return removeWrite({ skillId: skill.skillId, base });
+                return removeWrite(target);
               },
             );
           }
-          if (action.kind === "freeze" || skill.waiting.length > 0)
-            return freezeWrite(skill.skillId, action.kind === "freeze");
+          if (change.base !== null) return null;
+          return targetFor(caller, input.reviewer, input.read, input.name).then(
+            (target) =>
+              target === null
+                ? null
+                : changeWrite(
+                    change,
+                    { skillId: target.skillId, base: target.version },
+                    environmentName,
+                  ),
+          );
         }
-        if (action.kind === "remove" && action.base !== null) return null;
-        return targetFor(
-          caller,
-          input.reviewer,
-          input.read,
-          action.kind === "remove" ? input.name : null,
-        ).then((target) => {
-          if (target === null) return null;
-          return action.kind === "remove"
-            ? removeWrite({ skillId: target.skillId, base: target.version })
-            : freezeWrite(target.skillId, action.kind === "freeze");
-        });
+        const frozen = action.kind === "freeze";
+        if (skill !== null && (frozen || skill.waiting.length > 0))
+          return freezeWrite(skill.skillId, frozen);
+        return targetFor(caller, input.reviewer, input.read, null).then(
+          (target) =>
+            target === null ? null : freezeWrite(target.skillId, frozen),
+        );
       },
       otherSkillId: provisionalId,
-      onWritten: (action, outcome) => {
-        if (action.kind === "remove") input.onRemoved(outcome);
+      onWritten: (action, answer) => {
+        if (action.kind === "remove") action.onRemoved(answer.outcome);
       },
       onFailed: (action) => {
         if (action.kind === "remove") action.onFailed();

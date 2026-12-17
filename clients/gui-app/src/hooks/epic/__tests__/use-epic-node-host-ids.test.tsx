@@ -16,6 +16,12 @@ import { act, cleanup, renderHook } from "@testing-library/react";
 import * as Y from "yjs";
 import type { ChatRecordSummaryV17 } from "@traycer/protocol/host/epic/chat-records";
 import type { SnapshotMetaEpic } from "@traycer/protocol/host/epic/snapshot-meta";
+import {
+  answeringWorkspaceContext,
+  createLaneSessionDriver,
+  emptyWorkspaceContext,
+  laneTask,
+} from "@/stores/epics/open-epic/test-support/lane-session-fixture";
 import type { EpicStreamCallbacks } from "@traycer-clients/shared/host-transport/epic-stream-client";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import { type EpicStreamClientFactory } from "@/stores/epics/open-epic/store";
@@ -25,6 +31,8 @@ import {
 } from "@/stores/epics/open-epic/test-support/open-store-for-test";
 import { EpicSessionContext } from "@/lib/registries/epic-session-registry";
 import { useEpicNodeHostIds } from "@/hooks/epic/use-epic-node-host-ids";
+
+const EPIC_ID = "epic-node-host-ids-test";
 
 function encodeBase64(bytes: Uint8Array): string {
   return btoa(String.fromCharCode(...bytes));
@@ -60,14 +68,38 @@ function makeMeta(): SnapshotMetaEpic {
 /** One open handle per test, disposed in `afterEach` - never shared. */
 let session: OpenedStoreForTest | null = null;
 
+/** Opens a fresh lane-served session, with no chat listed. */
+function openSession(): OpenedStoreForTest {
+  const lanes = createLaneSessionDriver({
+    onLanesOpened: null,
+    unaries: answeringWorkspaceContext(
+      emptyWorkspaceContext({
+        epicId: EPIC_ID,
+        title: "Epic test",
+        permissionRole: "editor",
+      }),
+    ),
+  });
+  const handle = openStoreForTest({
+    epicId: EPIC_ID,
+    userId: null,
+    factories: lanes.factories,
+    // Explicit: `null` means this suite never writes.
+    writeCommand: null,
+  });
+  lanes.serve(laneTask({ title: "Epic test", permissionRole: "editor" }));
+  session = handle;
+  return handle;
+}
+
 /**
- * Opens a fresh session and feeds `seedDoc`'s doc through as the root
- * snapshot, the same shape `chat-records-union.test.ts`'s `newSession` uses.
- * Every case passes a seeder explicitly - `() => undefined` for the cases
- * with nothing to seed - rather than defaulting the parameter (no default
- * params per this repo's ESLint rules).
+ * Opens a session over the `epic.subscribe@1` stream and feeds `seedDoc`'s doc
+ * through as the root snapshot. Only the doc-only chat case uses it: the lane
+ * arm never feeds the doc, and a listed row always names a host.
  */
-function openSession(seedDoc: (doc: Y.Doc) => void): OpenedStoreForTest {
+function openLegacyDocSession(
+  seedDoc: (doc: Y.Doc) => void,
+): OpenedStoreForTest {
   const captured: { value: EpicStreamCallbacks | null } = { value: null };
   const factory: EpicStreamClientFactory = (_id, callbacks) => {
     captured.value = callbacks;
@@ -81,13 +113,12 @@ function openSession(seedDoc: (doc: Y.Doc) => void): OpenedStoreForTest {
     };
   };
   const handle = openStoreForTest({
-    epicId: "epic-node-host-ids-test",
+    epicId: EPIC_ID,
     userId: null,
     factories: {
       streamClientFactory: factory,
       laneSelection: null,
     },
-    // Explicit: `null` means this suite never writes.
     writeCommand: null,
   });
   if (captured.value === null) throw new Error("factory not invoked");
@@ -164,7 +195,7 @@ afterEach(() => {
 
 describe("useEpicNodeHostIds", () => {
   it("folds GUI chats to their union of hosts, deduplicated", () => {
-    const handle = openSession(() => undefined);
+    const handle = openSession();
     handle.store.getState().applyChatRecords(
       [
         chatRecord({ chatId: "c1", originHostId: "host-a" }),
@@ -182,7 +213,7 @@ describe("useEpicNodeHostIds", () => {
   });
 
   it("contributes nothing for an Epic with no chats", () => {
-    openSession(() => undefined);
+    openSession();
     const { result } = renderHook(() => useEpicNodeHostIds(), {
       wrapper: Wrapper,
     });
@@ -190,7 +221,9 @@ describe("useEpicNodeHostIds", () => {
   });
 
   it("contributes nothing for a legacy chat that predates `Chat.hostId`", () => {
-    openSession((doc) => seedLegacyDocChat(doc, "legacy", "Legacy chat"));
+    openLegacyDocSession((doc) =>
+      seedLegacyDocChat(doc, "legacy", "Legacy chat"),
+    );
     const { result } = renderHook(() => useEpicNodeHostIds(), {
       wrapper: Wrapper,
     });
@@ -198,7 +231,7 @@ describe("useEpicNodeHostIds", () => {
   });
 
   it("includes an archived chat's host", () => {
-    const handle = openSession(() => undefined);
+    const handle = openSession();
     handle.store.getState().applyChatRecords(
       [
         chatRecord({
@@ -232,7 +265,7 @@ describe("useEpicNodeHostIds", () => {
   });
 
   it("reacts to a node being added and removed, over the record push channel", () => {
-    const handle = openSession(() => undefined);
+    const handle = openSession();
     handle.store
       .getState()
       .applyChatRecords(
@@ -270,7 +303,7 @@ describe("useEpicNodeHostIds", () => {
   });
 
   it("hands back the same Set instance across an update that does not change the host union", () => {
-    const handle = openSession(() => undefined);
+    const handle = openSession();
     handle.store.getState().applyChatRecords(
       [
         chatRecord({

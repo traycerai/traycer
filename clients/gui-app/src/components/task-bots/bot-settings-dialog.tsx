@@ -40,6 +40,7 @@ import { useWriteSlot } from "@/hooks/use-write-slot";
 import { useLiveFlag } from "@/components/settings/environment/configuration-source";
 import { useBotEditorSheet } from "@/hooks/ui/use-bot-editor-sheet";
 import { BotMascot } from "@/components/task-bots/bot-mascot";
+import { BotSkillsField } from "@/components/task-bots/bot-skills-field";
 import { DeleteBotDialog } from "@/components/task-bots/delete-bot-dialog";
 import { chatRow } from "@/components/task-bots/chat-rows";
 import { MascotEditor } from "@/components/task-bots/mascot-editor";
@@ -1007,6 +1008,7 @@ function BotSettingsForm(props: BotSettingsFormProps): ReactNode {
                 disabled={ownLocked || !appearanceSupported}
                 onChange={setMascot}
               />
+              <BotSkillsField taskId={epicId} chatId={chat.id} />
             </div>
           </TabsContent>
           {connectors !== null ? (

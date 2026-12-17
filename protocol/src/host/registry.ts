@@ -16,12 +16,16 @@ import {
   epicCreateV14,
   epicCreateUpgradeV13ToV14,
   epicCreateV15,
+  epicCreateV16,
+  epicCreateUpgradeV15ToV16,
   epicCreateUpgradeV14ToV15,
   epicCreateChatV14,
   epicCreateChatUpgradeV13ToV14,
   epicCreateChatV15,
   epicCreateChatUpgradeV14ToV15,
   epicCreateChatV16,
+  epicCreateChatV17,
+  epicCreateChatUpgradeV16ToV17,
   epicCreateChatUpgradeV15ToV16,
   epicUpdateChatRunSettingsV12,
   epicUpdateChatRunSettingsV13,
@@ -714,13 +718,7 @@ import {
   managedCommandViewV10,
 } from "@traycer/protocol/host/managed-command/contracts";
 import {
-  hostAgentCreateFromRemoteSenderV10,
-  hostAgentCreateFromRemoteSenderV11,
-  hostAgentCreateFromRemoteSenderV12,
   hostAgentCreateFromRemoteSenderV13,
-  hostAgentCreateFromRemoteSenderUpgradeV10ToV11,
-  hostAgentCreateFromRemoteSenderUpgradeV11ToV12,
-  hostAgentCreateFromRemoteSenderUpgradeV12ToV13,
   hostFileCopyCancelV10,
   hostFileCopyStartV10,
   hostFileCopyStatusV10,
@@ -5925,10 +5923,10 @@ export const AGENT_FORK_SPEED_REQUIRED_HOST_VERSION: RequiredHostMethodVersion =
     version: { major: 1, minor: 1 },
   };
 
-export const HOST_AGENT_CREATE_SERVICE_TIER_REQUIRED_HOST_VERSION: RequiredHostMethodVersion =
+export const HOST_AGENT_CREATE_SENDER_TASK_REQUIRED_HOST_VERSION: RequiredHostMethodVersion =
   {
     method: "host.agent.createFromRemoteSender",
-    version: { major: 1, minor: 1 },
+    version: { major: 1, minor: 3 },
   };
 
 export const PROVIDERS_LIST_ANTIGRAVITY_CLI_REQUIRED_HOST_VERSION: RequiredHostMethodVersion =
@@ -9680,7 +9678,7 @@ const HOST_RPC_REGISTRY_BASE_MIDDLE_DEFINITION = {
   "epic.create": {
     degrade: { kind: "unsupported" },
     1: {
-      latestMinor: 5,
+      latestMinor: 6,
       versions: {
         0: {
           contract: epicCreateV10,
@@ -9718,6 +9716,12 @@ const HOST_RPC_REGISTRY_BASE_MIDDLE_DEFINITION = {
         5: {
           contract: epicCreateV15,
           upgradeFromPreviousVersion: epicCreateUpgradeV14ToV15,
+        },
+        6: {
+          contract: epicCreateV16,
+          upgradeFromPreviousVersion: epicCreateUpgradeV15ToV16,
+          // The host throws on a mismatched opening below this minor.
+          responseGrowthProjectionGated: true,
         },
       },
       downgradePathsFromLatest: {},
@@ -10134,7 +10138,7 @@ const HOST_RPC_REGISTRY_BASE_MIDDLE_DEFINITION = {
   "epic.createChat": {
     degrade: { kind: "unsupported" },
     1: {
-      latestMinor: 6,
+      latestMinor: 7,
       versions: {
         0: {
           contract: epicCreateChatV10,
@@ -10183,6 +10187,12 @@ const HOST_RPC_REGISTRY_BASE_MIDDLE_DEFINITION = {
         6: {
           contract: epicCreateChatV16,
           upgradeFromPreviousVersion: epicCreateChatUpgradeV15ToV16,
+        },
+        7: {
+          contract: epicCreateChatV17,
+          upgradeFromPreviousVersion: epicCreateChatUpgradeV16ToV17,
+          // The host throws on a mismatched opening below this minor.
+          responseGrowthProjectionGated: true,
         },
       },
       downgradePathsFromLatest: {},
@@ -12470,24 +12480,9 @@ const HOST_RPC_REGISTRY_BASE_TAIL_DEFINITION = {
     1: {
       latestMinor: 3,
       versions: {
-        0: {
-          contract: hostAgentCreateFromRemoteSenderV10,
-          upgradeFromPreviousVersion: null,
-        },
-        1: {
-          contract: hostAgentCreateFromRemoteSenderV11,
-          upgradeFromPreviousVersion:
-            hostAgentCreateFromRemoteSenderUpgradeV10ToV11,
-        },
-        2: {
-          contract: hostAgentCreateFromRemoteSenderV12,
-          upgradeFromPreviousVersion:
-            hostAgentCreateFromRemoteSenderUpgradeV11ToV12,
-        },
         3: {
           contract: hostAgentCreateFromRemoteSenderV13,
-          upgradeFromPreviousVersion:
-            hostAgentCreateFromRemoteSenderUpgradeV12ToV13,
+          upgradeFromPreviousVersion: null,
         },
       },
       downgradePathsFromLatest: {},

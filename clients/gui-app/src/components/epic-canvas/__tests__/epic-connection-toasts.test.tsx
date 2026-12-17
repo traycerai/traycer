@@ -3,7 +3,6 @@ import { act, cleanup, render, waitFor } from "@testing-library/react";
 import * as Y from "yjs";
 import type { PermissionRole } from "@traycer/protocol/host/epic/unary-schemas";
 import type { SnapshotMetaEpic } from "@traycer/protocol/host/epic/snapshot-meta";
-import { NO_CLOUD_SYNC_DURABILITY } from "@traycer-clients/shared/host-transport/epic-stream-client";
 import type { EpicStreamCallbacks } from "@traycer-clients/shared/host-transport/epic-stream-client";
 import { EpicConnectionToasts } from "@/components/epic-canvas/panels/epic-connection-toasts";
 import { TestEpicSessionTab } from "@/lib/registries/test-support/test-epic-session-tab";
@@ -14,6 +13,11 @@ import {
   getEpicRuntimeWorkerFactoryOverride,
 } from "@/lib/registries/epic-runtime-worker-factory-slot";
 import { createInProcessEpicRuntimeWorker } from "@/stores/epics/open-epic/test-support/in-process-epic-runtime-worker";
+import { installTestLaneEpicSessions } from "@/lib/registries/test-support/epic-session-controller-test-support";
+import {
+  laneTask,
+  type LaneSessionDriver,
+} from "@/stores/epics/open-epic/test-support/lane-session-fixture";
 import type { RuntimeWorkerLike } from "@/stores/epics/open-epic/runtime/worker/spawn-epic-runtime-worker";
 
 const routerState = vi.hoisted(() => ({
@@ -175,6 +179,18 @@ function installControlledFactory(): ReadonlyArray<ControlledStream> {
   return streams;
 }
 
+/** Sessions open on lanes the test serves; the session joins the list once its lanes open. */
+function installLaneSessions(): LaneSessionDriver[] {
+  const sessions: LaneSessionDriver[] = [];
+  previousWorkerFactory = getEpicRuntimeWorkerFactoryOverride();
+  installTestLaneEpicSessions(sessions);
+  return sessions;
+}
+
+function serveOwner(lanes: LaneSessionDriver): void {
+  lanes.serve(laneTask({ title: "Epic Role Toast", permissionRole: "owner" }));
+}
+
 function renderToasts() {
   return render(
     <TestEpicSessionTab epicId={EPIC_ID} tabId={EPIC_ID}>
@@ -210,11 +226,14 @@ describe("<EpicConnectionToasts />", () => {
   });
 
   it("fires a neutral info toast for owner to editor transitions", async () => {
-    const streams = installControlledFactory();
+    const sessions = installLaneSessions();
     renderToasts();
+    await waitFor(() => {
+      expect(sessions).toHaveLength(1);
+    });
 
     act(() => {
-      streams[0].callbacks.onSnapshot(buildMeta("owner"), emptySnapshot());
+      serveOwner(sessions[0]);
     });
 
     const handle = getHandle();
@@ -284,11 +303,14 @@ describe("<EpicConnectionToasts />", () => {
   });
 
   it("does not toast sustained disconnect and reconnect cycles", async () => {
-    const streams = installControlledFactory();
+    const sessions = installLaneSessions();
     renderToasts();
+    await waitFor(() => {
+      expect(sessions).toHaveLength(1);
+    });
 
     act(() => {
-      streams[0].callbacks.onSnapshot(buildMeta("owner"), emptySnapshot());
+      serveOwner(sessions[0]);
     });
 
     const handle = getHandle();
@@ -296,23 +318,15 @@ describe("<EpicConnectionToasts />", () => {
       expect(handle.store.getState().permissionRole).toBe("owner");
     });
 
-    // Establish the connection so the drop below is a genuine reconnect, not
-    // first-time bootstrap (which reads as "connecting" and fires no toast).
-    // Transport open + cloud caught up is what latches "connected once".
+    // The served task is open with its cloud caught up, so the drop below is a
+    // genuine reconnect, not first-time bootstrap (which fires no toast).
+    const status = sessions[0].statusCallbacks();
     act(() => {
-      streams[0].callbacks.onConnectionStatus("open", null, true, null);
-      streams[0].callbacks.onCloudSyncStatus(
-        "connected",
-        NO_CLOUD_SYNC_DURABILITY,
-      );
+      status.onConnectionStatus("reconnecting", null, null, null);
     });
 
     act(() => {
-      streams[0].callbacks.onConnectionStatus("reconnecting", null, true, null);
-    });
-
-    act(() => {
-      streams[0].callbacks.onConnectionStatus("open", null, true, null);
+      status.onConnectionStatus("open", null, null, null);
     });
 
     expect(sonner.warning).not.toHaveBeenCalled();

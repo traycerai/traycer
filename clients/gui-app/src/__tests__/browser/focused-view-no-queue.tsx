@@ -105,7 +105,7 @@ useSettingsStore.getState().setTheme("dark");
 
 export function FocusedViewNoQueueFixture(): ReactElement {
   const [pickerStore] = useState(() => createComposerPickerStore());
-  const [queue, setQueue] = useState<OpenChatQueueState>(
+  const [queue] = useState<OpenChatQueueState>(
     PAUSED
       ? { status: "paused", pausedReason: "stopped", items: [...PAUSED_ITEMS] }
       : { status: "running", items: [...WAITING_ITEMS] },
@@ -176,27 +176,15 @@ export function FocusedViewNoQueueFixture(): ReactElement {
                 backgroundSessionStopPending={false}
                 activeTurnStatus="running"
                 canAct
-                queueResumeRequested={false}
-                queueKeepPausedRequested={false}
                 readOnly={false}
                 editingQueueItemId={null}
                 topSpacing="normal"
                 scrollRegionMaxHeightClass="max-h-[min(24dvh,12rem)]"
-                onQueuePause={() => {
-                  setQueue((current) => ({ ...current, status: "paused" }));
-                  return null;
-                }}
-                onQueueResume={() => {
-                  setQueue((current) => ({
-                    status: "running",
-                    items: current.items,
-                  }));
-                  return null;
-                }}
                 onQueueEdit={sampleNoop}
                 onQueueCancel={sampleNoop}
                 onQueueAbortSteer={sampleNoop}
                 onQueueReorder={sampleNoop}
+                onQueueLegacyResume={null}
                 onQueueSteerNow={sampleNoop}
                 onBackgroundItemClick={sampleNoop}
                 onBackgroundItemStop={sampleNoopAction}

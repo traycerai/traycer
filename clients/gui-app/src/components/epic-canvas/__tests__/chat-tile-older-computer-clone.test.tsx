@@ -299,7 +299,11 @@ describe("a notice that is not the older-computer one", () => {
     await openChat({
       kind: null,
       onTaskComputer: true,
-      result: { uncheckedChatIds: [{ ownerUserId: OWNER, chatId: "chat-1" }] },
+      result: {
+        uncheckedChatIds: [
+          { ownerUserId: OWNER, chatId: "chat-1", reason: "no-evidence" },
+        ],
+      },
       handshakeOlder: false,
       directoryOlder: true,
     });

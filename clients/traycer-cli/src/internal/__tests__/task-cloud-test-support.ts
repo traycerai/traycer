@@ -3,7 +3,10 @@
  * credentials, or transport.
  */
 import type { TraycerTeamSubscription } from "@traycer/protocol/auth";
-import type { SandboxCatalogue } from "@traycer/protocol/host/sandbox-control";
+import type {
+  SandboxCatalogue,
+  SandboxSummary,
+} from "@traycer/protocol/host/sandbox-control";
 import type { HostListItem } from "@traycer/protocol/host/host-status";
 import type { EnvironmentCloud } from "../../../../shared/environment/environment-cloud";
 import {
@@ -161,5 +164,53 @@ export function hostRow(
     },
     updatePolicy: "manual",
     ...extra,
+  };
+}
+
+export function summary(overrides: Partial<SandboxSummary>): SandboxSummary {
+  return {
+    id: "sbx_1",
+    hostId: "host-sbx-1",
+    kind: "agent",
+    provider: "firecracker",
+    region: "us-east",
+    os: "linux",
+    cpus: 2,
+    memoryMb: 4096,
+    diskMb: 20480,
+    displayName: "build-box",
+    state: "awake",
+    frozen: false,
+    updating: false,
+    failureCode: null,
+    idleMinutes: null,
+    burst: false,
+    createdByHostId: null,
+    createdByAgentId: null,
+    createdAt: 1_791_000_000_000,
+    lastTransitionAt: 1_791_000_010_000,
+    lastActivityAt: null,
+    destroyedAt: null,
+    frozenAt: null,
+    guestConfigured: null,
+    guestConfigFailureReason: null,
+    phase: null,
+    routes: null,
+    priceMcPerHour: { awakeMc: 120, suspendedMc: 4, stoppedMc: 2 },
+    environmentId: null,
+    createdBy: null,
+    wakePayer: null,
+    keptBy: null,
+    restingSince: null,
+    destroyAfterRestingMinutes: null,
+    destroyAt: null,
+    createdByTaskId: null,
+    createdByAgentName: null,
+    createdByTaskTitle: null,
+    keptAt: null,
+    operation: null,
+    regionLabel: null,
+    withdrawalEndsAt: null,
+    ...overrides,
   };
 }

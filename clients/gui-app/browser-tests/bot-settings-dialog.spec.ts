@@ -147,6 +147,7 @@ for (const viewport of [
       await expect(dialog.getByRole("tab", { name: "Channels" })).toBeVisible();
       await expect(dialog.getByRole("tab", { name: "Triggers" })).toBeVisible();
       await expect(dialog.getByLabel("Description")).toBeVisible();
+      await expect(dialog.getByText("Skills", { exact: true })).toBeVisible();
       await expect(
         dialog.getByRole("region", { name: "Channels" }),
       ).toHaveCount(0);

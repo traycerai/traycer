@@ -347,12 +347,6 @@ function PanelTaskHeaderRow(props: {
   const rename = usePanelTaskTitleRename(props.epicId, resolvedTabName);
   const titleGenerating = useRegisteredEpicTitleGenerating(props.epicId);
   const handoff = useNewTaskHandoff(props.epicId);
-  const snapshotLoaded = useEpicSnapshotLoaded();
-  const permissionRole = useRegisteredEpicPermissionRole(props.epicId);
-  // The role can arrive after the snapshot.
-  const opening =
-    handoff !== null && (!snapshotLoaded || permissionRole === null);
-  const awaitingRenamePermission = opening && !rename.titleBusy;
   const teamId = useEpicOwningTeamId(props.epicId);
   const appearance = tabAppearance(props.tab);
   const Icon = props.tab.icon;
@@ -388,7 +382,7 @@ function PanelTaskHeaderRow(props: {
         ) : null
       }
       titleAction={
-        rename.canEdit || opening ? (
+        rename.canEdit || handoff !== null ? (
           <Button
             type="button"
             variant="ghost"
@@ -396,7 +390,6 @@ function PanelTaskHeaderRow(props: {
             aria-label="Rename task"
             data-testid="epic-sidebar-task-header-rename"
             disabled={!rename.canEdit || rename.titleBusy}
-            retainEnabledAppearance={awaitingRenamePermission}
             onClick={rename.startEditing}
           >
             <Pencil />

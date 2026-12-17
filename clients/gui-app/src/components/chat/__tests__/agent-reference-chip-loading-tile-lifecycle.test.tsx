@@ -21,10 +21,9 @@ import {
   mountHiddenTile,
   selectedTargetInstance,
   showSpec,
-  snapshotMeta,
+  servedTaskLanes,
   tile,
 } from "./agent-reference-chip-loading-tile-harness";
-import * as Y from "yjs";
 import { act, fireEvent, screen, waitFor } from "@testing-library/react";
 import { toast } from "sonner";
 import { describe, expect, it, vi } from "vitest";
@@ -95,26 +94,7 @@ describe("a chip's check after the task's session handle is replaced", () => {
     const successor = openStoreForTest({
       epicId: TASK,
       userId: OWNER,
-      factories: {
-        streamClientFactory: (epicId, callbacks) => {
-          queueMicrotask(() => {
-            callbacks.onConnectionStatus("open", null, true, null);
-            callbacks.onSnapshot(
-              snapshotMeta(epicId),
-              Y.encodeStateAsUpdate(new Y.Doc()),
-            );
-          });
-          return {
-            applyUpdate() {},
-            awareness() {},
-            applyArtifactRoomUpdate() {},
-            artifactRoomAwareness() {},
-            retryMigration() {},
-            close() {},
-          };
-        },
-        laneSelection: null,
-      },
+      factories: servedTaskLanes(() => undefined).factories,
       writeCommand: null,
     });
     handleHostIds.set(successor, HOST);

@@ -5,16 +5,17 @@ description: "Queue, reorder, edit, and steer follow-up messages while an agent 
 
 import { FeatureVideo } from "/snippets/feature-video.jsx";
 
-<FeatureVideo src="https://assets.traycer.ai/docs/videos/message-queue.mp4" label="Queue, reorder, edit, steer, delete, and pause follow-ups" />
+<FeatureVideo src="https://assets.traycer.ai/docs/videos/message-queue.mp4" label="Queue, reorder, edit, steer, and delete follow-ups" />
 
-While an agent is running, press **Enter** to queue a follow-up. Queued messages appear in the **Message Queue** above the composer. When the current turn ends, the next message is sent automatically unless the queue is paused.
+While an agent is running, press **Enter** to queue a follow-up. Queued messages appear in the **Message Queue** above the composer. Traycer sends the next message automatically as soon as the agent is ready. Stopping the current turn leaves waiting messages in the queue.
+
+If you paused messages in an older version, use **Resume queue** to send them. A new message also starts an untouched, manually paused queue in order.
 
 ## Manage Queued Messages
 
 - **Reorder:** drag a row by its grip.
 - **Edit:** click the pencil on a row. The message loads into the composer with an **Editing** pill; press **Enter** to save it back to the same place in the queue, or click **Cancel** to leave it unchanged. On a row marked **Can steer**, the pencil is **Move queued message to composer** instead: it removes the row from the queue and puts its text in the composer.
 - **Delete:** click the trash icon to remove a message from the queue.
-- **Pause and resume:** **Pause** holds the queue, and **Resume** continues sending. After you click **Resume**, **Keep paused** lets you change your mind until the queue starts again.
 
 Messages that other agents send to this agent can also appear in the queue. These messages start as one-line previews. Click the message text, or focus it and press **Enter** or **Space**, to expand or collapse it. You can reorder them, but not edit or steer them; they show **Will steer** when they are going into the running turn.
 
@@ -37,8 +38,8 @@ Turn the shortcut on or off with **Steer with ⌘+Enter** (**Steer with Ctrl+Ent
 | **Restart pending**   | The turn will end and restart with this message.                                                                          |
 | **Steering**          | The message is going into the turn now.                                                                                  |
 | **After turn**        | This coding agent can't take a message mid-turn, so it is sent when the turn ends. The reason shows under the row.       |
-| **Paused**            | The message is held until you resume the queue.                                                                          |
-| **Paused after an error** | The last turn failed, so the queue is holding this message. Resume the queue to send it; retrying or switching the failed turn doesn't send it. See [Usage limits and model routing](/agents-and-models/usage-limits-and-routing#when-a-turn-fails). |
+| **Paused**            | The message is waiting. Check its row for details.                                                                          |
+| **Paused after an error** | The last turn failed. Waiting messages continue automatically when the problem clears. See [Usage limits and model routing](/agents-and-models/usage-limits-and-routing#when-a-turn-fails). |
 
 If **Delivery not confirmed** appears beside the composer, click **Check delivery** to check with the host. This does not send the message again. While the agent is reconnecting to the host, sending is paused.
 

@@ -25,11 +25,9 @@ import {
 } from "@/hooks/comments/use-comment-thread-mutations";
 import { useEpicCommentThreadsForClient } from "@/hooks/comments/use-epic-comment-threads";
 import { useAuthStore } from "@/stores/auth/auth-store";
-import {
-  type EpicStreamClientFactory,
-  type OpenEpicStoreHandle,
-} from "@/stores/epics/open-epic/store";
+import { type OpenEpicStoreHandle } from "@/stores/epics/open-epic/store";
 import { openStoreForTest } from "@/stores/epics/open-epic/test-support/open-store-for-test";
+import { silentLaneFactories } from "@/stores/epics/open-epic/test-support/lane-session-fixture";
 
 /**
  * The comment writes re-read the cloud verdict at DISPATCH. The sidebar's
@@ -40,15 +38,6 @@ import { openStoreForTest } from "@/stores/epics/open-epic/test-support/open-sto
  * room is local-homed.
  */
 const EPIC_ID = "epic-comment-verdict";
-
-const noopEpicStreamClientFactory: EpicStreamClientFactory = () => ({
-  applyUpdate: () => undefined,
-  awareness: () => undefined,
-  applyArtifactRoomUpdate: () => undefined,
-  artifactRoomAwareness: () => undefined,
-  retryMigration: () => undefined,
-  close: () => undefined,
-});
 
 let queryClient: QueryClient;
 let epicHandle: OpenEpicStoreHandle;
@@ -93,10 +82,7 @@ beforeEach(() => {
   epicHandle = openStoreForTest({
     epicId: EPIC_ID,
     userId: "user-1",
-    factories: {
-      streamClientFactory: noopEpicStreamClientFactory,
-      laneSelection: null,
-    },
+    factories: silentLaneFactories(),
     writeCommand: null,
   });
 });

@@ -1,6 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import {
-  noopStreamClientFactory,
   signedInViewerId,
   streamedChatRecord,
 } from "@/components/chat/__tests__/agent-reference-chip-support";
@@ -18,6 +17,7 @@ import {
   type ChatRecordRefRow,
   type ChatRecordRefs,
 } from "../chat-record-refs";
+import { silentLaneFactories } from "@/stores/epics/open-epic/test-support/lane-session-fixture";
 
 function row(
   chatId: string,
@@ -300,10 +300,7 @@ describe("the open-epic store's chat references", () => {
     return openStoreForTest({
       epicId: EPIC,
       userId: null,
-      factories: {
-        streamClientFactory: noopStreamClientFactory,
-        laneSelection: null,
-      },
+      factories: silentLaneFactories(),
       writeCommand: null,
     });
   }
