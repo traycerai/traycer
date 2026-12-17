@@ -84,13 +84,16 @@ export interface EpicLaneArmSources {
   /** Publish the records lane's populations. Called only when they moved. */
   readonly onStateSlices: (slices: EpicLaneStateSlices) => void;
   /**
-   * The records lane's LEAD snapshot landed.
+   * The records lane's snapshot or accepted resume landed.
    *
    * Separate from `onStateSlices` because that one fires only when the
    * populations moved, and a lead snapshot for an epic with no artifacts moves
    * nothing while still being the authoritative answer.
    */
-  readonly onStateLeadSnapshot: (authorityEpoch: string) => void;
+  readonly onStateLeadSnapshot: (
+    authorityEpoch: string,
+    resumed: boolean,
+  ) => void;
   /** One control event, already in the `@1` replica's vocabulary. */
   readonly onControlEvent: (event: EpicControlEvent) => void;
   /**
@@ -420,14 +423,19 @@ export function createEpicLaneArm(sources: EpicLaneArmSources): EpicLaneArm {
         // it claims are loaded. A reseed lands here too and re-publishes, which
         // is harmless and honest: the answer really was replaced.
         if (event.kind === "record-snapshot")
-          onStateLeadSnapshot(event.watermark.authorityEpoch);
+          onStateLeadSnapshot(event.watermark.authorityEpoch, false);
       },
-      // The resume OUTCOME is a statement about the subscription, and the
-      // replica already learns everything it needs from the frames that follow
-      // it - a `reseeded` outcome arrives with the snapshot that replaces the
-      // rows, and a `resumed` outcome with the trust event that cannot be
-      // inherited. Nothing here needs a second copy of it.
-      reportResume: () => {},
+      // Only a guarded acknowledgement of the replica's own cursor
+      // re-establishes retained rows on a new records connection.
+      reportResume: (outcome) => {
+        if (outcome.kind !== "resumed") return;
+        const cursor = stateReplica.appliedCursor();
+        if (
+          cursor?.authorityEpoch === outcome.from.authorityEpoch &&
+          cursor.position === outcome.from.position
+        )
+          onStateLeadSnapshot(cursor.authorityEpoch, true);
+      },
       // Both lanes report transport status and the control replica owns the
       // policy that follows a close (a migration modal, a snapshot error, an
       // auth cascade) - so it is routed as a control event rather than acted on

@@ -279,7 +279,6 @@ describe("settings search", () => {
       ["Agents", "agents", "Agents"],
       ["Secrets", "secrets", "Secrets"],
       ["Connectors", "mcp-servers", "Connectors"],
-      ["Skills", "skills", "Skills"],
       ["Providers", "providers", "Providers"],
       ["Permissions", "permissions", "Permissions"],
       ["Sandboxes", "sandboxes", "Sandboxes"],
@@ -289,6 +288,17 @@ describe("settings search", () => {
     }
     expect(pageScopeFor("Credits", "credits", "Credits")).toBe("Account");
     expect(pageScopeFor("Worktrees", "worktrees", "Worktrees")).toBe("Host");
+  });
+
+  it("leads a search for skills to the Skills page under Account", () => {
+    const page = searchSettings("skills", DESKTOP).find(
+      (result) =>
+        result.entry.kind === "section" &&
+        result.entry.section === "skills" &&
+        result.entry.label === "Skills",
+    );
+
+    expect(page?.scopeLabel).toBe("Account");
   });
 
   it("finds the Members page when searching for the viewer role", () => {

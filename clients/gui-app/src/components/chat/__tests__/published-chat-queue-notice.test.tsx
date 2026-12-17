@@ -61,6 +61,8 @@ const TILE_INSTANCE_ID = "published-queue-notice-tile";
 const HOST_ID = "tab-host-published-queue-notice";
 const CHAT_ID = "chat-published-queue-notice";
 
+const VISIBLE_NOTICE =
+  "1 queued message was held because this turn ended with an error, and it was not sent.";
 const QUEUE_NOTICE_MESSAGE =
   "1 queued message was held because this turn ended with an error, and it was not sent. Resume the queue to send it.";
 
@@ -77,7 +79,7 @@ const QUEUE_NOTICE: MessageSegment = {
 const CANCELLATION_TITLE =
   "Fallback ended - no further providers will be tried for this turn";
 
-const REFUSAL_NOTICE: MessageSegment = {
+const REFUSAL_NOTICE: Extract<MessageSegment, { kind: "provider_notice" }> = {
   id: "fallback-settled:published",
   kind: "provider_notice",
   status: "completed",
@@ -207,9 +209,12 @@ describe.each([
     );
 
     renderBody(session, [QUEUE_NOTICE]);
-    expect(screen.getByText(QUEUE_NOTICE_MESSAGE)).not.toBeNull();
+    expect(screen.getByText(VISIBLE_NOTICE)).not.toBeNull();
 
     const units = findUnitsFor(session, [QUEUE_NOTICE]);
+    expect(units.some((unit) => unit.text.includes("Resume the queue"))).toBe(
+      false,
+    );
     expect(
       units.filter((unit) => unit.text.includes("queued message was held")),
     ).toHaveLength(1);
@@ -217,6 +222,40 @@ describe.each([
       chatFindSegmentUnitId(QUEUE_NOTICE.id),
     );
   });
+
+  it.each([
+    [
+      "Queued messages are paused - resume the queue to send them on the new settings.",
+      "when you changed settings",
+    ],
+    [
+      "That message ran on the settings this agent was set to when you sent it, and messages queued behind the failed turn are still paused - resume the queue to send them.",
+      "settings selected when you sent it",
+    ],
+    [
+      "Messages queued behind the failed turn are still paused - resume the queue to send them.",
+      "waiting behind the failed turn",
+    ],
+  ])(
+    "keeps the context of a historical routing notice in the transcript and find (%s)",
+    (message, context) => {
+      const session = handle();
+      const notice: MessageSegment = {
+        ...REFUSAL_NOTICE,
+        title: "Routing stopped",
+        message,
+        details: [],
+      };
+      const { container } = renderBody(session, [notice]);
+      expect(container.textContent).toContain(context);
+      expect(container.textContent).not.toContain("resume the queue");
+      const text = findUnitsFor(session, [notice])
+        .map((unit) => unit.text)
+        .join(" ");
+      expect(text).toContain(context);
+      expect(text).not.toContain("resume the queue");
+    },
+  );
 
   it("keeps the refusal notice hidden, from the body and from find (P-2 / P-2r)", () => {
     const session = handle();

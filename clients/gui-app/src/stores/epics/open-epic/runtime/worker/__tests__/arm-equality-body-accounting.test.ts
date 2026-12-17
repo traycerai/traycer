@@ -75,6 +75,7 @@ import type {
   EpicStatusStreamClientFactory,
 } from "@traycer-clients/shared/epic-lanes";
 import type { ArtifactStreamCallbacks } from "@traycer-clients/shared/host-transport/artifact-stream-client";
+import type { EpicStateStreamCallbacks } from "@traycer-clients/shared/host-transport/epic-state-stream-client";
 import type {
   EpicStatusSnapshotFrame,
   EpicStatusStreamCallbacks,
@@ -96,6 +97,7 @@ import {
   ensureProcessMemoryRuntime,
   resetProcessMemoryRuntimeForTests,
 } from "@/stores/replica-memory/process-memory-accountant";
+import { poolStateLaneSnapshot } from "@/lib/registries/test-support/epic-session-pool-test-support";
 import { createRendererRuntimeEnvironment } from "../../runtime-environment";
 import { absentLaneUnaries } from "../../../test-support/absent-lane-unaries";
 
@@ -123,7 +125,7 @@ function statusSnapshot(): EpicStatusSnapshotFrame {
 
 interface LaneRig {
   readonly handle: OpenedStoreForTest;
-  /** Deliver the status snapshot, which is what installs the lanes. */
+  /** Deliver the status snapshot and the records lead, which together install the lanes. */
   installLanes(): void;
   /** The host serves this body, once something has subscribed to it. */
   seed(): Promise<void>;
@@ -131,15 +133,17 @@ interface LaneRig {
 
 function createLaneRig(epicId: string): LaneRig {
   let statusCallbacks: EpicStatusStreamCallbacks | null = null;
+  let stateCallbacks: EpicStateStreamCallbacks | null = null;
   let bodyCallbacks: ArtifactStreamCallbacks | null = null;
 
   const statusFactory: EpicStatusStreamClientFactory = (_epicId, cbs) => {
     statusCallbacks = cbs;
     return { close: () => undefined };
   };
-  const stateFactory: EpicStateStreamClientFactory = () => ({
-    close: () => undefined,
-  });
+  const stateFactory: EpicStateStreamClientFactory = (_epicId, cbs) => {
+    stateCallbacks = cbs;
+    return { close: () => undefined };
+  };
   const artifactFactory: ArtifactStreamClientFactory = ({ callbacks }) => {
     bodyCallbacks = callbacks;
     return {
@@ -175,6 +179,10 @@ function createLaneRig(epicId: string): LaneRig {
     installLanes(): void {
       if (statusCallbacks === null) throw new Error("no status client");
       statusCallbacks.onSnapshot(statusSnapshot(), true);
+      // The status snapshot is what makes the probing session subscribe the
+      // records lane, so its callbacks exist only from here.
+      if (stateCallbacks === null) throw new Error("no state client");
+      stateCallbacks.onSnapshot(poolStateLaneSnapshot(EPOCH, "Equality epic"));
     },
     async seed(): Promise<void> {
       if (bodyCallbacks === null) {

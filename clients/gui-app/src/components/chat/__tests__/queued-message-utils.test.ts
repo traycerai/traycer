@@ -3,7 +3,7 @@ import type {
   ChatQueuedItem,
   ChatQueuedPromptItem,
 } from "@traycer/protocol/host/agent/gui/subscribe";
-import { queueItemCanPauseFromQueueHeader } from "@/components/chat/queued-message-utils";
+import { queueItemCanPauseForUser } from "@/lib/chat/queue-item-predicates";
 
 const TEST_SETTINGS = {
   ultracode: false,
@@ -26,7 +26,7 @@ const AGENT_SENDER = {
   inReplyTo: null,
 };
 
-describe("queueItemCanPauseFromQueueHeader", () => {
+describe("queueItemCanPauseForUser", () => {
   it("rejects received agent queued items", () => {
     const item = queuedItem({
       sender: AGENT_SENDER,
@@ -34,7 +34,7 @@ describe("queueItemCanPauseFromQueueHeader", () => {
       steerRequest: null,
     });
 
-    expect(queueItemCanPauseFromQueueHeader(item)).toBe(false);
+    expect(queueItemCanPauseForUser(item)).toBe(false);
   });
 
   it("rejects already paused human queued items", () => {
@@ -44,7 +44,7 @@ describe("queueItemCanPauseFromQueueHeader", () => {
       steerRequest: null,
     });
 
-    expect(queueItemCanPauseFromQueueHeader(item)).toBe(false);
+    expect(queueItemCanPauseForUser(item)).toBe(false);
   });
 
   it("rejects human queued items already steering into a turn", () => {
@@ -54,7 +54,7 @@ describe("queueItemCanPauseFromQueueHeader", () => {
       steerRequest: safePointSteerRequest(),
     });
 
-    expect(queueItemCanPauseFromQueueHeader(item)).toBe(false);
+    expect(queueItemCanPauseForUser(item)).toBe(false);
   });
 
   it("rejects human queued items already injected into a turn", () => {
@@ -64,7 +64,7 @@ describe("queueItemCanPauseFromQueueHeader", () => {
       steerRequest: null,
     });
 
-    expect(queueItemCanPauseFromQueueHeader(item)).toBe(false);
+    expect(queueItemCanPauseForUser(item)).toBe(false);
   });
 
   it("rejects steer-requested human queued items with missing steer mode", () => {
@@ -74,7 +74,7 @@ describe("queueItemCanPauseFromQueueHeader", () => {
       steerRequest: null,
     });
 
-    expect(queueItemCanPauseFromQueueHeader(item)).toBe(false);
+    expect(queueItemCanPauseForUser(item)).toBe(false);
   });
 
   it("rejects interrupt-restart steer requests", () => {
@@ -88,7 +88,7 @@ describe("queueItemCanPauseFromQueueHeader", () => {
       },
     });
 
-    expect(queueItemCanPauseFromQueueHeader(item)).toBe(false);
+    expect(queueItemCanPauseForUser(item)).toBe(false);
   });
 
   it("allows recoverable safe-point steer requests", () => {
@@ -98,7 +98,7 @@ describe("queueItemCanPauseFromQueueHeader", () => {
       steerRequest: safePointSteerRequest(),
     });
 
-    expect(queueItemCanPauseFromQueueHeader(item)).toBe(true);
+    expect(queueItemCanPauseForUser(item)).toBe(true);
   });
 
   it("allows fallback human queued items", () => {
@@ -108,7 +108,7 @@ describe("queueItemCanPauseFromQueueHeader", () => {
       steerRequest: null,
     });
 
-    expect(queueItemCanPauseFromQueueHeader(item)).toBe(true);
+    expect(queueItemCanPauseForUser(item)).toBe(true);
   });
 
   // The header's pause button holds the user's own backlog; a managed-command
@@ -128,7 +128,7 @@ describe("queueItemCanPauseFromQueueHeader", () => {
       updatedAt: 1,
     };
 
-    expect(queueItemCanPauseFromQueueHeader(item)).toBe(false);
+    expect(queueItemCanPauseForUser(item)).toBe(false);
   });
 });
 

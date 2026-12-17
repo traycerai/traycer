@@ -271,9 +271,8 @@ function expectSameRect(
 }
 
 /**
- * Every control of the loaded (last) frame is drawn exactly as there in every
- * frame, disabled, inert or in transition included, and no frame has another
- * control: only whether it takes input may differ, and only at a real gate.
+ * The same controls stay in place while opening. Only actions waiting
+ * for permission may show disabled styling.
  * One line per control, difference and stage, so a failure lists them all.
  */
 function controlProblems(drawn: readonly Frame[]): string[] {
@@ -282,8 +281,40 @@ function controlProblems(drawn: readonly Frame[]): string[] {
   );
   const looks = (control: Control): string =>
     `cursor ${control.cursor}, colour ${control.color}, background ${control.background}`;
-  // One line per control, difference and stage, so a failure lists them all.
   const problems = new Set<string>();
+  function checkAppearance(
+    frame: Frame,
+    key: string,
+    control: Control,
+    final: Control,
+  ): void {
+    // Only the live Add artifact trigger uses aria-disabled. The inert
+    // placeholder before the session opens has no hover interaction.
+    if (
+      HOST_GATES_WITHOUT_SNAPSHOT.has(key) &&
+      control.refusesInput &&
+      frame.stage !== "chat-snapshot"
+    ) {
+      if (
+        frame.sessionReady === "true" &&
+        key === "Add artifact#0" &&
+        control.cursor !== "not-allowed"
+      ) {
+        problems.add(`${frame.stage}: ${key} cursor ${control.cursor}`);
+      }
+      return;
+    }
+    if (Math.abs(control.opacity - final.opacity) > 0.02) {
+      problems.add(
+        `${frame.stage}: ${key} opacity ${String(control.opacity)} (loaded ${String(final.opacity)})`,
+      );
+    }
+    if (looks(control) !== looks(final)) {
+      problems.add(
+        `${frame.stage}: ${key} drawn as ${looks(control)} (loaded ${looks(final)})`,
+      );
+    }
+  }
   // The sweep reaches the canvas strip: the chat's tab and a strip action.
   const loadedKeys = [...loaded.keys()];
   expect(loadedKeys, "the chat's tab is in the sweep").toContain("strip/tab#0");
@@ -311,16 +342,7 @@ function controlProblems(drawn: readonly Frame[]): string[] {
         problems.add(`${frame.stage}: ${key} missing`);
         continue;
       }
-      if (Math.abs(control.opacity - final.opacity) > 0.02) {
-        problems.add(
-          `${frame.stage}: ${key} opacity ${String(control.opacity)} (loaded ${String(final.opacity)})`,
-        );
-      }
-      if (looks(control) !== looks(final)) {
-        problems.add(
-          `${frame.stage}: ${key} drawn as ${looks(control)} (loaded ${looks(final)})`,
-        );
-      }
+      checkAppearance(frame, key, control, final);
       // With a handle, a control refuses input only at a real host gate, and
       // a gate that needs the snapshot is still closed before it.
       if (

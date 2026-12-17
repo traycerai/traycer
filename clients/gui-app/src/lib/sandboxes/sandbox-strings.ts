@@ -32,6 +32,8 @@ import {
  */
 export const CONSEQUENCES_WORDING_VERSION = 4;
 
+export const WAITING_FOR_CAPACITY = "Waiting for capacity";
+
 export const WINDOWS_SANDBOX_LIMITATION =
   "Windows sandboxes have no desktop or Computer Use.";
 
@@ -138,7 +140,6 @@ export function sandboxDefiningLine(): string {
 }
 
 export const YOURS_GROUP_LABEL = "Yours";
-export const SANDBOXES_YOU_STARTED_LABEL = "Sandboxes you started";
 export const IN_THIS_TASK_LABEL = "In this task";
 export const MANAGE_SANDBOXES_IN_SETTINGS = "Manage sandboxes in Settings";
 

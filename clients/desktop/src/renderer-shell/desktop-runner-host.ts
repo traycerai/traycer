@@ -193,6 +193,7 @@ import type {
   SandboxCostsFetchResult,
   SandboxCostFetchResult,
   SandboxFetchResult,
+  SandboxCancelWakeFetchResult,
   SandboxLifecycleVerbFetchResult,
   SandboxVerbFetchResult,
   SandboxVersionPolicyFetchResult,
@@ -382,7 +383,13 @@ export interface DesktopPreloadBridge {
     verb: SandboxLifecycleVerb,
     gesture: SandboxVerbGesture | null,
     timeoutMs: number,
+    waitForCapacity: boolean | void,
   ): Promise<SandboxLifecycleVerbFetchResult>;
+  cancelSandboxWake?(
+    bearerToken: string,
+    sandboxId: string,
+    operationId: string,
+  ): Promise<SandboxCancelWakeFetchResult>;
   getSandboxAutomation(
     bearerToken: string,
     environmentId: string | null,
@@ -1609,14 +1616,27 @@ export class DesktopRunnerHost implements IRunnerHost {
     verb: SandboxLifecycleVerb,
     gesture: SandboxVerbGesture | null,
     timeoutMs: number,
+    waitForCapacity: boolean | void,
   ): Promise<SandboxLifecycleVerbFetchResult> {
-    return this.bridge.runSandboxVerb(
-      bearerToken,
-      sandboxId,
-      verb,
-      gesture,
-      timeoutMs,
-    );
+    const args = [bearerToken, sandboxId, verb, gesture, timeoutMs] as const;
+    return waitForCapacity === true && this.supportsCapacityWait()
+      ? this.bridge.runSandboxVerb(...args, true)
+      : this.bridge.runSandboxVerb(...args);
+  }
+
+  supportsCapacityWait(): boolean {
+    return typeof this.bridge.cancelSandboxWake === "function";
+  }
+
+  async cancelSandboxWake(
+    bearerToken: string,
+    sandboxId: string,
+    operationId: string,
+  ): Promise<SandboxCancelWakeFetchResult> {
+    if (typeof this.bridge.cancelSandboxWake !== "function") {
+      return { kind: "network-error", detail: "wake cancellation unavailable" };
+    }
+    return this.bridge.cancelSandboxWake(bearerToken, sandboxId, operationId);
   }
 
   getSandboxAutomation(

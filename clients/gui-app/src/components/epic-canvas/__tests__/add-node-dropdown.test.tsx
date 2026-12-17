@@ -16,6 +16,7 @@ function renderHeaderMenu(edge: "left" | "right" | null): void {
       disabledTooltip={null}
       disabledTypes={undefined}
       excludeTypes={undefined}
+      onCloseAutoFocus={undefined}
     >
       <button type="button">Add artifact</button>
     </AddNodeDropdown>

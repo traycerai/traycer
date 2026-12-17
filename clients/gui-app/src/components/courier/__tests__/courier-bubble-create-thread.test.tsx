@@ -294,7 +294,7 @@ describe("a bubble in the bot's own conversation", () => {
  * thread wears the thread's own mark, which its tab wears too; Create thread
  * draws that mark with a plus.
  */
-const THREAD_MARK = ".lucide-messages-square";
+const THREAD_MARK = ".lucide-thread-spool";
 const NEW_THREAD_MARK = ".lucide-message-square-plus";
 
 describe("a bubble's thread button", () => {

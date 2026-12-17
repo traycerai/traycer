@@ -145,12 +145,13 @@ function EntryComparison(props: {
   readonly version: string;
   readonly action: ReactNode;
 }): ReactNode {
-  const compared = useComparedChange(
-    props.environmentId,
-    props.skill.skillId,
-    props.beforeVersion,
-    props.version,
-  );
+  const compared = useComparedChange({
+    environmentId: props.environmentId,
+    skillId: props.skill.skillId,
+    beforeVersion: props.beforeVersion,
+    afterVersion: props.version,
+    keepPlaces: false,
+  });
   return (
     <SkillVersionComparison
       environmentId={props.environmentId}
