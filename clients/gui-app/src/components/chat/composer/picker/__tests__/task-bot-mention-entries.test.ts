@@ -92,10 +92,12 @@ const ARCHIVED_BOT = chat("bot-z", "Zeta", {
 });
 const AGENT_OF_ALPHA = chat("agent-a", "Alpha helper", {
   parentId: "bot-a",
+  parentKind: "chat",
   createdAt: 5,
 });
 const NESTED_AGENT = chat("agent-a2", "Nested helper", {
   parentId: "agent-a",
+  parentKind: "chat",
   createdAt: 6,
 });
 const THREAD_OF_BETA = chat("thread-b", "Beta thread", {
@@ -106,6 +108,7 @@ const THREAD_OF_BETA = chat("thread-b", "Beta thread", {
 });
 const AGENT_OF_THREAD = chat("agent-t", "Thread helper", {
   parentId: "thread-b",
+  parentKind: "chat",
   createdAt: 8,
 });
 const ALL = [
@@ -375,14 +378,23 @@ describe("taskBotMentionEntries unlisted chats and workers", () => {
       parentId: "bot-a",
       parentKind: "chat",
     });
+    // Its parent's kind not stated yet, so its role is not confirmed.
+    const untitledUnconfirmed = chat("agent-v", "", { parentId: "bot-a" });
     const { unlisted } = entriesFor(
-      [ALPHA, unwritten, archivedUntitledBot, untitledWorker],
+      [
+        ALPHA,
+        unwritten,
+        archivedUntitledBot,
+        untitledWorker,
+        untitledUnconfirmed,
+      ],
       null,
     );
     expect(unlisted.map((entry) => entry.label)).toEqual([
       "New thread",
       "New bot",
       "Untitled worker",
+      "Untitled agent",
     ]);
   });
 
@@ -403,7 +415,10 @@ describe("taskBotMentionEntries unlisted chats and workers", () => {
   });
 
   it("leaves the box's own chat and its own archived bot out of both", () => {
-    const ownWorker = chat("agent-z", "Zeta helper", { parentId: "bot-z" });
+    const ownWorker = chat("agent-z", "Zeta helper", {
+      parentId: "bot-z",
+      parentKind: "chat",
+    });
     const chats = [ARCHIVED_BOT, ownWorker, AGENT_OF_ALPHA, ALPHA];
     expect(unlistedIds(chats, null)).toEqual(["bot-z", "agent-z", "agent-a"]);
     expect(unlistedIds(chats, "agent-z")).toEqual(["agent-a"]);
@@ -450,6 +465,7 @@ describe("taskBotMentionEntries entry shape", () => {
   it("carries the parent id and marks an archived chat", () => {
     const archivedWorker = chat("agent-x", "X", {
       parentId: "bot-a",
+      parentKind: "chat",
       updatedAt: 4,
       archivedAt: 8,
     });

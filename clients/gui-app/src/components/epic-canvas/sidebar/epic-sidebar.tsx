@@ -155,7 +155,6 @@ import {
   useEpicCanvasStore,
 } from "@/stores/epics/canvas/store";
 import {
-  useChatById,
   useAncestorIds,
   useEpicArtifactRecords,
   useEpicConnectionStatus,
@@ -167,7 +166,7 @@ import {
 } from "@/lib/epic-selectors";
 import { describeTreeDeleteDisclosure } from "@/lib/epic-tree-cascade";
 import { useArtifactCommentTarget } from "@/hooks/epic/use-artifact-comment-target";
-import { useEpicStore } from "@/hooks/use-epic-store";
+import { useEpicStore, useMaybeEpicStore } from "@/hooks/use-epic-store";
 import { captureDeleteConfirmation } from "@/stores/epics/open-epic/runtime/epic-write-adoption-baseline";
 import { isEditableRole, mutationDisabledHint } from "@/lib/epic-permissions";
 import { useEpicExportArtifacts } from "@/hooks/epic/use-epic-export-artifacts-mutation";
@@ -1598,7 +1597,8 @@ function SharingPanelBody(props: LeftPanelBodyProps) {
 
 // The active tile's display title: an artifact's under its kind; a chat falls
 // back to its kind's untitled name ("New bot", "New thread", "Untitled worker")
-// when its stored title is empty.
+// when its stored title is empty. A sent task's opening slots draw this
+// before the task has a session, so every read tolerates none.
 function CommentsPanelSubtitle(props: LeftPanelSlotProps) {
   const activeArtifactRef = useActiveEpicArtifactRef(props.tabId);
   const activeId = activeArtifactRef?.id ?? null;
@@ -1606,7 +1606,14 @@ function CommentsPanelSubtitle(props: LeftPanelSlotProps) {
     activeId,
     activeArtifactRef?.type ?? null,
   );
-  const chat = useChatById(artifact === null ? activeId : null);
+  const chatId = artifact === null ? activeId : null;
+  const chat = useMaybeEpicStore(
+    (state) =>
+      chatId !== null && Object.hasOwn(state.chats.byId, chatId)
+        ? state.chats.byId[chatId]
+        : null,
+    null,
+  );
   const chatKind = useChatTitleKind(chat?.id ?? null);
   const opening = useNewTaskHandoff(props.epicId);
   let title: string | null = null;
