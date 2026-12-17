@@ -139,6 +139,24 @@ describe("cross question fork action", () => {
       "/repo",
     ]);
   });
+  it("hands the thread route a no-folder workspace for a chat that runs with no folder", () => {
+    cross.run.mockReturnValue(true);
+    const { result } = renderHook(() =>
+      useChatMessageActions({
+        ...inputFor(vi.fn()),
+        worktreeBinding: { entries: [], workspaceMode: "folderless" },
+      }),
+    );
+    act(() =>
+      result.current.forkAtAssistantMessage(
+        "m1",
+        "cross-question",
+        "b1",
+        FORK_ON_SOURCE_HOST,
+      ),
+    );
+    expect(cross.run.mock.calls[0][0].worktreeIntent).toEqual({ entries: [] });
+  });
   it("opens the cross question fork dialog when thread routing declines", () => {
     cross.run.mockReturnValue(false);
     const set = vi.fn();

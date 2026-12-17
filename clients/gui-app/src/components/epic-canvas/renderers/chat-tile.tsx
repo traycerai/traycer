@@ -274,7 +274,10 @@ import {
   sideConversationOf,
 } from "@/lib/bots-in-tasks/start-thread";
 import type { CancelFn } from "@/lib/commands/actions/new-chat";
-import { visibleWorktreeIntent } from "@/lib/worktree/fork-workspace-seed";
+import {
+  threadForkWorktreeIntent,
+  visibleWorktreeIntent,
+} from "@/lib/worktree/fork-workspace-seed";
 import { useAccountContextStore } from "@/stores/auth/account-context-store";
 import {
   useChatById,
@@ -5884,8 +5887,11 @@ function useChatTileSessionViewModel(
         // The source's visible workspace - its binding overlaid with any unsent
         // staged pick, or, while a queued message is edited, with that
         // message's own folders, since the side chat replaces it - so the fork
-        // works where the source's composer shows.
-        worktreeIntent: visibleWorktreeIntent(
+        // works where the source's composer shows. A thread also keeps a
+        // folderless source folderless rather than taking its bot's folders.
+        worktreeIntent: (side.kind === "thread"
+          ? threadForkWorktreeIntent
+          : visibleWorktreeIntent)(
           state.worktreeBinding,
           queueEditWorkspace === null
             ? readStagedWorktreeIntent(stagedKey)
@@ -5894,10 +5900,12 @@ function useChatTileSessionViewModel(
         placement: sideChatPlacementForTile(viewTabId, node.id),
         createChat: (request, callbacks) => {
           void createSideChat(request).then((result) => {
-            // Consume the captured queue edit only after the fork exists;
-            // a failed create must leave the original queued prompt intact.
+            // Consume the captured queue edit only once the side chat exists
+            // and asks a question in its place: a failed create, or a bare
+            // `/btw` that asks nothing, leaves the queued prompt intact.
             if (
               result.refusal === undefined &&
+              (request.initialMessage ?? null) !== null &&
               activeEditingQueueItemId !== null
             ) {
               chatActions.queueCancel(activeEditingQueueItemId);

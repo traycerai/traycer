@@ -11,15 +11,14 @@ import {
 } from "@/stores/composer/composer-draft-store";
 import { createChatCapture } from "./chat-tile-queue-edit-captures";
 import {
-  EPIC_ID,
   CHAT_ARTIFACT,
   chatIsClassic,
+  chatHarness,
   cleanUpQueueEditTileTest,
   editingPillQueueItemId,
   resetQueueEditTileTest,
 } from "./chat-tile-queue-edit-harness";
 import {
-  BOT_ID,
   doc,
   mountComposer,
   mountSideChatTile,
@@ -33,8 +32,6 @@ const DELIVERY = {
 const desktop = vi.hoisted(() => ({
   deliveries: [] as DesktopDraftDelivery[],
   recorded: vi.fn(),
-  startFreshThread: vi.fn(),
-  openForkedThread: vi.fn(),
 }));
 
 // The desktop's mirror hands the submit its draft's deliveries.
@@ -53,12 +50,6 @@ vi.mock("@/lib/persist/landing-sends-port", async (importActual) => ({
   recordDesktopDraftDeliveries: desktop.recorded,
 }));
 
-vi.mock("@/lib/bots-in-tasks/start-thread", async (importActual) => ({
-  ...(await importActual<typeof import("@/lib/bots-in-tasks/start-thread")>()),
-  startFreshThread: desktop.startFreshThread,
-  openForkedThread: desktop.openForkedThread,
-}));
-
 const COMMAND: JsonContent = {
   type: "slashCommand",
   attrs: { commandName: "btw" },
@@ -71,8 +62,6 @@ beforeEach(() => {
   chatIsClassic(true);
   desktop.deliveries = [];
   desktop.recorded.mockReset();
-  desktop.startFreshThread.mockReset();
-  desktop.openForkedThread.mockReset();
 });
 afterEach(() => {
   resetNegotiatedManifests();
@@ -112,22 +101,6 @@ describe("/btw whose create is out", () => {
       expect(composer.heldDraft()).toEqual(ASKED);
     },
   );
-
-  it("in a thread's chat forks that thread into a sibling of the same bot", async () => {
-    await mountSideChatTile("thread", 6, true);
-    const composer = mountComposer(ASKED);
-
-    composer.submit();
-
-    expect(createChatCapture.calls).toHaveLength(1);
-    const { request } = createChatCapture.calls[0];
-    expect(request.parentId).toBe(BOT_ID);
-    expect(request.thread?.botChatId).toBe(BOT_ID);
-    expect(request.forkSource).toMatchObject({
-      boundary: "latest",
-      sourceChatId: CHAT_ARTIFACT.id,
-    });
-  });
 
   it("clears the box once the host accepts it", async () => {
     await mountSideChatTile("bot", 6, true);
@@ -230,34 +203,59 @@ describe("/btw asked while a queued message is edited", () => {
   );
 });
 
+describe("a bare /btw asked while a queued message is edited", () => {
+  it.each([
+    ["a thread of the bot", 6],
+    ["a fork of the chat", 5],
+  ] as const)(
+    "makes %s, ends the edit and leaves the queued message queued",
+    async (_what, createChatMinor) => {
+      await mountSideChatTile("bot", createChatMinor, true);
+      fireEvent.click(
+        screen.getByRole("button", { name: "Edit queued message" }),
+      );
+      await waitFor(() => {
+        expect(editingPillQueueItemId()).toBe("queue-untouched");
+      });
+      const composer = mountComposer(doc(COMMAND));
+
+      composer.submit();
+
+      expect(createChatCapture.calls).toHaveLength(1);
+      const { request, reply } = createChatCapture.calls[0];
+      expect(request.initialMessage ?? null).toBeNull();
+      await act(async () => {
+        reply.resolve({ chatId: "side-1" });
+        await reply.promise;
+      });
+      await composer.settled();
+
+      await waitFor(() => {
+        expect(screen.queryByTestId("queue-edit-draft-pill")).toBeNull();
+      });
+      expect(
+        chatHarness.sent.some((frame) => frame.kind === "queueCancel"),
+      ).toBe(false);
+    },
+  );
+});
+
 describe("a bare /btw in a bot's chat on the desktop", () => {
-  it("forks the bot into a thread, retires the draft's delivery as any handled command does, and opens the made thread", async () => {
+  it("retires the draft's delivery as any handled command does, once the host makes the thread", async () => {
     desktop.deliveries = [DELIVERY];
     await mountSideChatTile("bot", 6, true);
     const composer = mountComposer(doc(COMMAND));
 
     composer.submit();
 
-    expect(createChatCapture.calls).toHaveLength(1);
-    const { request, reply } = createChatCapture.calls[0];
-    expect(request.initialMessage).toBeNull();
-    expect(request.thread?.botChatId).toBe(CHAT_ARTIFACT.id);
-    expect(request.forkSource).toMatchObject({
-      boundary: "latest",
-      sourceChatId: CHAT_ARTIFACT.id,
-    });
-    expect(desktop.openForkedThread).not.toHaveBeenCalled();
-
+    expect(desktop.recorded).not.toHaveBeenCalled();
     await act(async () => {
+      const { reply } = createChatCapture.calls[0];
       reply.resolve({ chatId: "thread-1" });
       await reply.promise;
     });
     await composer.settled();
 
     expect(desktop.recorded).toHaveBeenCalledWith([DELIVERY]);
-    expect(desktop.openForkedThread).toHaveBeenCalledWith(
-      expect.objectContaining({ taskId: EPIC_ID, chatId: "thread-1" }),
-    );
-    expect(desktop.startFreshThread).not.toHaveBeenCalled();
   });
 });

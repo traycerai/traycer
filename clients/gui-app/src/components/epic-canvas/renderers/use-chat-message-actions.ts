@@ -21,7 +21,7 @@ import { useTabHostId } from "@/components/epic-canvas/hooks/use-tab-host-id";
 import {
   buildAbForkWorkspaceSeed,
   buildForkWorkspaceSeed,
-  visibleWorktreeIntent,
+  threadForkWorktreeIntent,
 } from "@/lib/worktree/fork-workspace-seed";
 import {
   readStagedWorktreeIntent,
@@ -1199,7 +1199,7 @@ export function useChatMessageActions(
           messages: storedMessagesRef.current,
           assistantMessageId,
           interviewBlockId,
-          worktreeIntent: visibleWorktreeIntent(
+          worktreeIntent: threadForkWorktreeIntent(
             seedInput.binding,
             seedInput.stagedIntent,
           ),

@@ -178,7 +178,7 @@ describe("cross question thread routing", () => {
             },
           ],
         },
-        fork: { source: BOT_FORK_SOURCE, worktreeIntent: null },
+        fork: { forkSource: BOT_FORK_SOURCE, worktreeIntent: null },
       },
     );
     expect(mocks.create).not.toHaveBeenCalled();
@@ -198,7 +198,7 @@ describe("cross question thread routing", () => {
       null,
       expect.objectContaining({
         fork: {
-          source: { ...BOT_FORK_SOURCE, sourceChatId: "thread" },
+          forkSource: { ...BOT_FORK_SOURCE, sourceChatId: "thread" },
           worktreeIntent: THREAD_INTENT,
         },
       }),
@@ -212,7 +212,7 @@ describe("cross question thread routing", () => {
       "bot",
       expect.anything(),
       expect.objectContaining({
-        fork: { source: BOT_FORK_SOURCE, worktreeIntent: null },
+        fork: { forkSource: BOT_FORK_SOURCE, worktreeIntent: null },
       }),
     );
   });

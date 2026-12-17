@@ -106,7 +106,7 @@ describe("a thread's name", () => {
 
 describe("a thread forked from its bot or from a thread of it", () => {
   const BOT_FORK: ThreadFork = {
-    source: {
+    forkSource: {
       boundary: "assistantMessage",
       sourceChatId: BOT_ID,
       assistantMessageId: "assistant-1",
@@ -115,6 +115,17 @@ describe("a thread forked from its bot or from a thread of it", () => {
       sourceOwnerUserId: null,
     },
     worktreeIntent: null,
+  };
+
+  const THREAD_INTENT: WorktreeIntent = {
+    entries: [
+      {
+        kind: "local",
+        workspacePath: "/repo",
+        repoIdentifier: null,
+        isPrimary: true,
+      },
+    ],
   };
 
   it("sends the anchor and the fork source together, with no workspace of its own", async () => {
@@ -134,7 +145,7 @@ describe("a thread forked from its bot or from a thread of it", () => {
       anchorMessageId: "block-1",
       anchorAt: 1_000,
     });
-    expect(request.forkSource).toEqual(BOT_FORK.source);
+    expect(request.forkSource).toEqual(BOT_FORK.forkSource);
     expect(request.parentId).toBe(BOT_ID);
     expect(request.worktreeIntent ?? null).toBeNull();
     expect(request.workspaceMode ?? null).toBeNull();
@@ -143,20 +154,10 @@ describe("a thread forked from its bot or from a thread of it", () => {
   it("sends a sibling thread's workspace with an unanchored fork of that thread", async () => {
     const app = await boot("answer");
     app.putRows([(hostId) => chatRow(BOT_ID, {}, hostId)]);
-    const intent: WorktreeIntent = {
-      entries: [
-        {
-          kind: "local",
-          workspacePath: "/repo",
-          repoIdentifier: null,
-          isPrimary: true,
-        },
-      ],
-    };
 
     app.startForkedThread(null, {
-      source: { ...BOT_FORK.source, sourceChatId: "sibling-thread" },
-      worktreeIntent: intent,
+      forkSource: { ...BOT_FORK.forkSource, sourceChatId: "sibling-thread" },
+      worktreeIntent: THREAD_INTENT,
     });
     await settle();
 
@@ -165,26 +166,29 @@ describe("a thread forked from its bot or from a thread of it", () => {
     expect(request.forkSource).toMatchObject({
       sourceChatId: "sibling-thread",
     });
-    expect(request.worktreeIntent).toEqual(intent);
+    expect(request.worktreeIntent).toEqual(THREAD_INTENT);
     expect(request.workspaceMode).toBe("inherit");
   });
 
-  it("retries once without the fork source when the host cannot fork, still a thread and still anchored", async () => {
+  it("retries once without the fork source when the host cannot fork, still a thread, anchored, in the same folders", async () => {
     const app = await boot("fork-unavailable");
     app.putRows([(hostId) => chatRow(BOT_ID, {}, hostId)]);
 
     app.startForkedThread(
       { messageId: "block-1", text: "Enable caching?" },
-      BOT_FORK,
+      { ...BOT_FORK, worktreeIntent: THREAD_INTENT },
     );
     await settle();
 
     expect(app.createChatRequests).toHaveLength(2);
     const [first, retry] = app.createChatRequests;
-    expect(first.forkSource).toEqual(BOT_FORK.source);
+    expect(first.forkSource).toEqual(BOT_FORK.forkSource);
     expect(retry.forkSource ?? null).toBeNull();
     expect(retry.thread).toEqual(first.thread);
     expect(retry.chatId).toBe(first.chatId);
+    expect(first.worktreeIntent).toEqual(THREAD_INTENT);
+    expect(retry.worktreeIntent).toEqual(THREAD_INTENT);
+    expect(retry.workspaceMode).toBe("inherit");
   });
 
   it("sends no fork source from the bot's thread plus or a message's thread", async () => {

@@ -24,7 +24,7 @@ import { getOpenEpicRegistry } from "@/lib/registries/epic-session-registry";
  * folders: the bot's, or a thread's own. A thread this creates opens with the
  * question quoted in its message box (questions, options and any recorded
  * answer), for the person to ask under it; nothing is sent on its own. One
- * the host cannot fork starts blank in the bot's folders.
+ * the host cannot fork starts with none of the conversation.
  *
  * Answers whether it handled the press: `false` where `/side` would fork (no
  * live task, not a live bot of the viewer's, another computer, a host that
@@ -41,7 +41,7 @@ export function crossQuestionInThread(input: {
   /** The assistant row the card is in, the fork's boundary. */
   readonly assistantMessageId: string | null;
   readonly interviewBlockId: string;
-  /** The chat's visible workspace, which a thread of its own works in. */
+  /** The chat's workspace for a thread it forks (`threadForkWorktreeIntent`). */
   readonly worktreeIntent: WorktreeIntent | null;
 }): boolean {
   const block = interviewBlockIn(input.messages, input.interviewBlockId);
@@ -73,7 +73,7 @@ export function crossQuestionInThread(input: {
         }
       : null;
   const fork: ThreadFork = {
-    source: chatForkSource(
+    forkSource: chatForkSource(
       {
         sourceChatId: input.chatId,
         assistantMessageId: input.assistantMessageId,

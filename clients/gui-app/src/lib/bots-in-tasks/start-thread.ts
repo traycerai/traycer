@@ -222,10 +222,12 @@ function creationKey(
 
 /** What a thread forked from its bot or from a thread of that bot carries. */
 export interface ThreadFork {
-  readonly source: CreateChatForkSourceV11;
+  readonly forkSource: CreateChatForkSourceV11;
   /** The source thread's own workspace, or `null` for the bot's folders. */
   readonly worktreeIntent: WorktreeIntent | null;
 }
+
+const BLANK_THREAD = { forkSource: null, worktreeIntent: null } as const;
 
 /**
  * Open the thread of `botChatId` that branches from `anchor`, creating it on
@@ -343,8 +345,8 @@ function startBotThread(
       anchorAt:
         anchor === null || anchor.at === null ? null : Math.round(anchor.at),
     },
-    fork: start.fork,
     // The host gives a thread its bot's folders when it names none.
+    ...(start.fork ?? BLANK_THREAD),
     workspaceMode: null,
     failure: "Couldn't create the thread.",
     failed: () => undefined,
@@ -591,7 +593,7 @@ export function createTaskBot(taskId: string): boolean {
     title: "",
     parentId: null,
     thread: undefined,
-    fork: null,
+    ...BLANK_THREAD,
     workspaceMode: (client) => taskWorkspaceMode(client, taskId),
     failure: "Couldn't add the bot.",
     failed: () => {
@@ -675,11 +677,13 @@ function sendTaskChatCreate(input: {
   /** The bot thread to open, or `undefined` for any other chat. */
   readonly thread: CreateChatThread | undefined;
   /**
-   * The chat the thread forks and the folders it works in, or `null` for a
-   * blank thread. A fork the host refuses as `classifyRecoverableForkFailure`
-   * reads it is sent once more as a blank thread.
+   * The chat the thread forks, or `null` for a blank one. A fork the host
+   * refuses as `classifyRecoverableForkFailure` reads it is sent once more
+   * without it, in the same folders.
    */
-  readonly fork: ThreadFork | null;
+  readonly forkSource: CreateChatForkSourceV11 | null;
+  /** The folders the chat works in, or `null` to let the host decide. */
+  readonly worktreeIntent: WorktreeIntent | null;
   /** Reads how the chat takes the task's folders, or `null` to let the host decide. */
   readonly workspaceMode:
     | ((
@@ -691,7 +695,7 @@ function sendTaskChatCreate(input: {
   readonly created: (ownerUserId: string | null) => void;
 }): void {
   const { handle, key, chatId, hostId, title, parentId, thread } = input;
-  const { fork } = input;
+  const { forkSource, worktreeIntent } = input;
   const client = resolveNamedHostClient(getHostBindingSnapshot(), hostId);
   if (client === null) {
     input.failed();
@@ -705,14 +709,14 @@ function sendTaskChatCreate(input: {
     title,
     chatId,
     ...(thread === undefined ? {} : { thread }),
-    ...(fork === null ? {} : { forkSource: fork.source }),
-    ...(fork === null || fork.worktreeIntent === null
+    ...(forkSource === null ? {} : { forkSource }),
+    ...(worktreeIntent === null
       ? {}
       : {
-          worktreeIntent: fork.worktreeIntent,
+          worktreeIntent,
           workspaceMode: deriveWorkspaceMode(
-            fork.worktreeIntent.entries.length,
-            fork.worktreeIntent,
+            worktreeIntent.entries.length,
+            worktreeIntent,
           ),
         }),
   };
@@ -768,8 +772,11 @@ function sendTaskChatCreate(input: {
         return;
       }
       const hostError = toHostRpcError(error, "epic.createChat");
-      if (fork !== null && classifyRecoverableForkFailure(hostError) !== null) {
-        sendTaskChatCreate({ ...input, fork: null });
+      if (
+        forkSource !== null &&
+        classifyRecoverableForkFailure(hostError) !== null
+      ) {
+        sendTaskChatCreate({ ...input, forkSource: null });
         return;
       }
       input.failed();
