@@ -1127,6 +1127,7 @@ import {
   epicStatusSubscribeV11,
   epicStatusSubscribeV12,
   epicStatusSubscribeV13,
+  epicStatusSubscribeV14,
 } from "@traycer/protocol/host/epic/status-subscribe";
 import {
   artifactSubscribeV10,
@@ -16709,10 +16710,12 @@ const HOST_STREAM_RPC_REGISTRY_CORE_DEFINITION = {
   // (`EPIC_STATUS_DURABILITY_LEGS_MINOR`). `@1.2` adds `artifactSync` the same
   // way (`EPIC_STATUS_ARTIFACT_SYNC_MINOR`). `@1.3` adds the chat migration's
   // frame, which the host drops for older peers
-  // (`EPIC_STATUS_CHAT_MIGRATION_MINOR`).
+  // (`EPIC_STATUS_CHAT_MIGRATION_MINOR`). `@1.4` adds the snapshot's
+  // `artifactPair` and the `artifactPairSelected` frame, which the host drops
+  // for older peers (`EPIC_STATUS_ARTIFACT_PAIR_MINOR`).
   "epic.status.subscribe": {
     1: {
-      latestMinor: 3,
+      latestMinor: 4,
       versions: {
         0: {
           contract: epicStatusSubscribeV10,
@@ -16725,6 +16728,9 @@ const HOST_STREAM_RPC_REGISTRY_CORE_DEFINITION = {
         },
         3: {
           contract: epicStatusSubscribeV13,
+        },
+        4: {
+          contract: epicStatusSubscribeV14,
         },
       },
     },

@@ -1248,10 +1248,15 @@ export const epicStateSubscribeV17 = defineStreamRpcContract({
  *
  * ## Pairing with the index lane
  *
- * A client negotiates `@2` only with a peer that also serves the index lane
- * and every method beside it that `index-subscribe.ts` lists under "Pairing";
- * with any other peer it stays on `@1`, which carries the whole index. There
- * is no mixed mode.
+ * A client negotiates `@2` only with a peer that also serves the index lane,
+ * every method beside it that `index-subscribe.ts` lists under "Pairing", and
+ * `epic.status.subscribe@1.4`; with any other peer it stays on `@1`, which
+ * carries the whole index. That manifest is only the upper bound. Which major
+ * serves one task is the status lane's answer for the task: its snapshot's
+ * `artifactPair`, or the `artifactPairSelected` after it (`artifact-pair.ts`). An open that arrives before the selection is decided
+ * waits for it, and an authorized open at a major the decided selection does
+ * not name ends with `PAIR_NOT_SELECTED`. There is no mixed mode within a
+ * task.
  *
  * ## Its own cursor, contiguous
  *
