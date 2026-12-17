@@ -7829,6 +7829,7 @@ describe("<ChatTile />", () => {
         title: label,
         publicId: startsWithNoPublicId ? null : publicId,
         pendingMove: false,
+        runSettingsSummary: null,
       };
       epic.store.getState().applyChatRecordRefs([listed], null, true, viewer);
       const canvas = useEpicCanvasStore.getState();
@@ -18811,6 +18812,7 @@ describe("<ChatTile />", () => {
                 title: input.liveTitle,
                 publicId: null,
                 pendingMove: false,
+                runSettingsSummary: null,
               },
             ],
             null,

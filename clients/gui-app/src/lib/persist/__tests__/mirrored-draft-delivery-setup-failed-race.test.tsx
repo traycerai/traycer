@@ -1,6 +1,5 @@
 import { plainRestoreTarget } from "@/hooks/chats/test-support/plain-restore-target";
 import { expect, it } from "vitest";
-import type { ChatEvent } from "@traycer/protocol/persistence/epic/schemas";
 import {
   harness,
   mirroredDraft,
@@ -19,6 +18,7 @@ import {
   identity,
   publishDraftProjection,
   savedLease,
+  setupFailedEvent,
   target,
   type Renderer,
 } from "./mirrored-draft-delivery-test-support";
@@ -30,24 +30,6 @@ import {
  * prompt is in the composer exactly once and main keeps no lease for it.
  */
 const WORKTREE_CREATE_FAILED = "WORKTREE_CREATE_FAILED";
-
-function setupFailedEvent(messageId: string): ChatEvent {
-  return {
-    eventId: `setup-failed-${messageId}`,
-    type: "setup.failed",
-    timestamp: 5,
-    clientActionId: null,
-    actor: null,
-    message: null,
-    turnId: null,
-    messageId,
-    queueItemId: null,
-    approvalId: null,
-    blockId: null,
-    severity: "error",
-    metadata: { workspacePath: "/repo", setupExitCode: 2 },
-  };
-}
 
 /** The draft id main's saved record leased for the chat the send took the draft from. */
 async function leasedDraftId(main: DesktopStateTestMain): Promise<string> {

@@ -981,7 +981,7 @@ function lastFrameAndBounds(
  * what the original probe does to rule that out.
  */
 function LoadedTileGate(props: { readonly show: boolean }) {
-  const { nodes } = useCommGraphAgents();
+  const { nodes } = useCommGraphAgents(false);
   return (
     <>
       <div data-testid="loaded-agent-count">{nodes.length}</div>

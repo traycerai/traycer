@@ -67,6 +67,7 @@ import {
   EMPTY_CHATS_SLICE,
   EMPTY_PROJECTED_SLICES,
 } from "./types";
+import { knownHarnessId } from "@/lib/chat/sender-display";
 import { displayTitle } from "@/lib/display-title";
 import { DEFAULT_SORT_MODE, makeNodeComparator } from "@/lib/epic-sort";
 
@@ -284,6 +285,7 @@ export function projectChat(
   currentUserId: string | null,
 ): ChatProjection {
   const userId = readMaybeNullableString(entry, "userId");
+  const settings = coerceChatRunSettings(entry.get("settings"));
   return {
     id,
     title: readMaybeString(entry, "title"),
@@ -302,7 +304,9 @@ export function projectChat(
     // and the routing gate must see `true` rather than today's `false`, which
     // would send its rename to a writer that cannot address it.
     docResident: true,
-    settings: coerceChatRunSettings(entry.get("settings")),
+    settings,
+    // What the host's document remainder lists for this entry.
+    listedHarnessId: settings?.harnessId,
     archivedAt: readMaybeNullableNumber(entry, "archivedAt"),
     pendingMove: false,
   };
@@ -423,6 +427,7 @@ export function chatProjectionsEq(
     a.docResident === b.docResident &&
     a.pendingMove === b.pendingMove &&
     chatRunSettingsEq(a.settings, b.settings) &&
+    a.listedHarnessId === b.listedHarnessId &&
     a.runSettingsSummary === b.runSettingsSummary &&
     chatBotFactsEq(a, b)
   );
@@ -653,9 +658,9 @@ function projectChatsSlice(
  * a harness id would mean inventing a model, a permission mode and an agent
  * mode this host never said anything about, so a store-only chat reads as
  * "settings not known here" until its own `chat.subscribe` stream supplies
- * them. The summary itself is carried as `runSettingsSummary`, for a surface
- * that only needs the harness. A chat that ALSO has a frozen doc entry keeps
- * that entry's settings - see {@link unionChatsSlice}.
+ * them. A chat that ALSO has a frozen doc entry keeps that entry's settings -
+ * see {@link unionChatsSlice}. The raw summary is carried for thread
+ * inheritance. `listedHarnessId` identifies a harness recognized by this build.
  *
  * ## `archivedAt` is derived from `archived`, not copied
  *
@@ -697,6 +702,10 @@ export function chatProjectionFromRecord(
     // misroute the field exists to prevent.
     docResident: record.docResident,
     settings: null,
+    listedHarnessId:
+      record.runSettingsSummary === null
+        ? undefined
+        : (knownHarnessId(record.runSettingsSummary) ?? undefined),
     runSettingsSummary: record.runSettingsSummary ?? undefined,
     archivedAt: record.archived
       ? (record.archivedAt ?? record.updatedAt)

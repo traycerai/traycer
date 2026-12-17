@@ -3,7 +3,6 @@ import {
   getOpenEpicRegistry,
   handleHostIds,
 } from "@/lib/registries/epic-session-registry";
-import type { EpicStreamClientFactory } from "@/stores/epics/open-epic/store";
 import { openStoreForTest } from "@/stores/epics/open-epic/test-support/open-store-for-test";
 import type { ChatProjection } from "@/stores/epics/open-epic/types";
 import { __setAgentActivityStateForTests } from "@/stores/agent-activity-store";
@@ -17,6 +16,7 @@ import {
   FIXTURE_ORGANIZATION_OWNER_ID,
   seedTaskLabelColors,
 } from "./organization-seed";
+import { silentLaneFactories } from "@/stores/epics/open-epic/test-support/lane-session-fixture";
 
 /**
  * The tabs the real-Chrome side-strip fixtures open, written through the
@@ -388,15 +388,6 @@ export function seedSideStripPairOutcomes(): void {
   });
 }
 
-const noopStreamClientFactory: EpicStreamClientFactory = () => ({
-  applyUpdate: () => undefined,
-  awareness: () => undefined,
-  applyArtifactRoomUpdate: () => undefined,
-  artifactRoomAwareness: () => undefined,
-  retryMigration: () => undefined,
-  close: () => undefined,
-});
-
 /** A session for `epicId` holding `chats` (id, title), so the strip names its agents. */
 function warmEpic(
   epicId: string,
@@ -405,10 +396,7 @@ function warmEpic(
   const handle = openStoreForTest({
     epicId,
     userId: null,
-    factories: {
-      streamClientFactory: noopStreamClientFactory,
-      laneSelection: null,
-    },
+    factories: silentLaneFactories(),
     writeCommand: null,
   });
   const byId: Record<string, ChatProjection> = {};
@@ -445,10 +433,7 @@ function openEditableSession(epicId: string): void {
   const handle = openStoreForTest({
     epicId,
     userId: null,
-    factories: {
-      streamClientFactory: noopStreamClientFactory,
-      laneSelection: null,
-    },
+    factories: silentLaneFactories(),
     writeCommand: null,
   });
   handle.store.setState({

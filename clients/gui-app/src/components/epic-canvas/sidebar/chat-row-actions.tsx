@@ -41,6 +41,8 @@ import {
 import {
   decideChatSharingMenuEntry,
   shouldShowSharedWithTaskIndicator,
+  taskHasCollaborators,
+  taskSharesOnlyWithTeam,
   type ChatSharingMenuDecision,
 } from "@/lib/chats/chat-sharing-ux";
 
@@ -96,7 +98,7 @@ import { prepareAgentDelete } from "@/lib/epics/prepare-agent-delete";
 import { useCloudChatVisibilitySupport } from "@/hooks/epic/use-chat-sharing-support";
 import { useEpicSessionHostClient } from "@/hooks/epic/use-epic-session-host-client";
 import { useEpicCollaboratorsQuery } from "@/hooks/epics/use-epic-collaborators-query";
-import { taskHasCollaborators } from "@/lib/chats/chat-sharing-ux";
+
 import {
   useEpicChatIds,
   useEpicChatPublicationRedirectRevision,
@@ -148,7 +150,7 @@ const NO_CLOUD_CHATS: readonly CloudChatSummary[] = [];
  * already holds.
  */
 export function useChatSharingValue(epicId: string): SidebarChatSharingValue {
-  const visibilitySupport = useCloudChatVisibilitySupport();
+  const hostVisibilitySupport = useCloudChatVisibilitySupport();
   const sessionHostClient = useEpicSessionHostClient();
   // A cloud read waits on a verdict; while there is none the task reads as
   // solo, so the shared glyph stays hidden rather than claiming anything.
@@ -161,7 +163,10 @@ export function useChatSharingValue(epicId: string): SidebarChatSharingValue {
     poll: undefined,
     staleTime: undefined,
   });
-  const hasCollaborators = taskHasCollaborators(collaboratorsQuery.data);
+  const teamOnly = taskSharesOnlyWithTeam(collaboratorsQuery.data);
+  const visibilitySupport = teamOnly ? "hidden" : hostVisibilitySupport;
+  const hasCollaborators =
+    !teamOnly && taskHasCollaborators(collaboratorsQuery.data);
   const localChatIds = useEpicChatIds();
   const recordListStore = useMaybeOpenEpicHandle()?.store ?? null;
   const publicationRedirectRevision = useEpicChatPublicationRedirectRevision();

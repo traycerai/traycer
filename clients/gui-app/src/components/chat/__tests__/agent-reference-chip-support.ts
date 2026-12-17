@@ -322,6 +322,8 @@ export function listedRefRow(row: {
   readonly ownerUserId: string;
   readonly publicId: string | null;
   readonly title: string;
+  /** The harness the row lists; none when the row names no harness. */
+  readonly runSettingsSummary?: string | null | undefined;
 }): ChatRecordRefRow {
   return {
     chatId: row.chatId,
@@ -330,6 +332,7 @@ export function listedRefRow(row: {
     title: row.title,
     publicId: row.publicId,
     pendingMove: false,
+    runSettingsSummary: row.runSettingsSummary ?? null,
   };
 }
 

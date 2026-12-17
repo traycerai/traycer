@@ -195,6 +195,7 @@ SESSION.store.getState().applyChatRecordRefs(
     title,
     publicId,
     pendingMove: false,
+    runSettingsSummary: null,
   })),
   null,
   true,
