@@ -29,6 +29,7 @@ import {
   unmountSkillsPage,
   waitingChange,
   type ListedSkill,
+  type Place,
   type WaitingChange,
 } from "./skill-store-test-support";
 
@@ -913,5 +914,41 @@ describe("Traycer's update review", () => {
     });
     expect(merge.hasAttribute("disabled")).toBe(true);
     expect(useLandingDraftStore.getState().drafts).toEqual([]);
+  });
+});
+
+describe("the move line on a built-in's own copy", () => {
+  const bot: Place = { kind: "bot", chatId: "chat-scribe", name: "Scribe" };
+
+  /** The review of an agent's change to the built-in's own copy: it moves to the bot, and its text is `text`. */
+  async function reviewOfChangeFor(text: string): Promise<HTMLElement> {
+    const change = waitingChange({
+      version: "w1",
+      name: "traycer-review",
+      by: byBot("Scribe"),
+    });
+    const shell = shellWith(builtinSkill([change], {}));
+    shell.addVersion(
+      "w1",
+      { "SKILL.md": text },
+      { name: "traycer-review", places: [bot] },
+    );
+    mountReviewPage(shell);
+    return openReview(userEvent.setup(), "traycer-review");
+  }
+
+  it("says no move for a change that changes the text with the places, since every other agent keeps Traycer's own", async () => {
+    const review = await reviewOfChangeFor("changed wording\n");
+
+    await waitFor(() => expect(diffLines().added).toEqual(["changed wording"]));
+    expect(within(review).queryByText(/Moves it from/)).toBeNull();
+  });
+
+  it("still says it moves where the skill applies for a change of places alone", async () => {
+    const review = await reviewOfChangeFor("our current wording\n");
+
+    expect(
+      await within(review).findByText("Moves it from Team to Scribe."),
+    ).toBeTruthy();
   });
 });

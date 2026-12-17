@@ -55,6 +55,14 @@ export function useComparedChange(input: {
   readonly beforeVersion: string | null;
   readonly afterVersion: string | null;
   readonly keepPlaces: boolean;
+  /**
+   * A team's or a person's own copy of a built-in. A version of it that
+   * changes the text too moves it nowhere: a change overrides Traycer's text
+   * only where it applies, and every other agent keeps Traycer's own, so
+   * neither a change made for some agents nor its undoing takes the
+   * built-in from anyone.
+   */
+  readonly builtInCopy: boolean;
 }): ComparedChange {
   const before = useSkillVersionQuery(
     input.environmentId,
@@ -85,6 +93,7 @@ export function useComparedChange(input: {
       before.data ?? null,
       after.data ?? null,
       input.keepPlaces,
+      input.builtInCopy,
     ),
   };
 }
@@ -93,13 +102,15 @@ function changeBetween(
   before: SkillVersion | null,
   after: SkillVersion | null,
   keepPlaces: boolean,
+  builtInCopy: boolean,
 ): VersionChange {
   const live = before === null || before.gone ? null : before;
   const liveAfter = after === null || after.gone ? null : after;
   const kept =
     live !== null && liveAfter !== null ? { from: live, to: liveAfter } : null;
+  const files = changedSkillFiles(before, after);
   return {
-    files: changedSkillFiles(before, after),
+    files,
     entryFile:
       liveAfter === null
         ? null
@@ -112,14 +123,21 @@ function changeBetween(
     removes: live !== null && liveAfter === null,
     renamedTo:
       kept !== null && kept.from.name !== kept.to.name ? kept.to.name : null,
-    moved:
-      !keepPlaces &&
-      kept !== null &&
-      !samePlaces(kept.from.places, kept.to.places)
-        ? { from: kept.from.places, to: kept.to.places }
-        : null,
+    moved: placesMoved(kept, keepPlaces || (builtInCopy && files.length > 0)),
     restores: before !== null && before.gone && liveAfter !== null,
   };
+}
+
+/** Where a skill kept live applied and applies, unless its places are not compared. */
+function placesMoved(
+  kept: { readonly from: SkillVersion; readonly to: SkillVersion } | null,
+  placesIgnored: boolean,
+): VersionChange["moved"] {
+  return !placesIgnored &&
+    kept !== null &&
+    !samePlaces(kept.from.places, kept.to.places)
+    ? { from: kept.from.places, to: kept.to.places }
+    : null;
 }
 
 function entryFileSide(version: SkillVersion | null): SkillFileRef | null {

@@ -578,6 +578,66 @@ describe("what a chosen version shows", () => {
   });
 });
 
+describe("what History says of a built-in's own copy that moved", () => {
+  it("says no move for an entry that changed the text with the places, as a Reset back to Traycer's does, and still says it for places alone", async () => {
+    const shell = new SkillStoreShell();
+    const bot: Place = { kind: "bot", chatId: "chat-scribe", name: "Scribe" };
+    shell.histories.set("notes", [
+      historyVersion({ version: "v1", reason: "Traycer's version" }),
+      historyVersion({ version: "v2", reason: "Changed for Scribe" }),
+      historyVersion({ version: "v3", reason: "Reset to Traycer's version" }),
+      historyVersion({ version: "v4", reason: "Narrowed to Scribe" }),
+    ]);
+    shell.skills = [
+      skillInUse("v4", {
+        shared: "v4",
+        builtIn: { name: "notes", settled: "v1" },
+      }),
+    ];
+    shell.addVersion(
+      "v1",
+      { "SKILL.md": "Traycer's text\n" },
+      { name: "notes" },
+    );
+    shell.addVersion(
+      "v2",
+      { "SKILL.md": "our change\n" },
+      { name: "notes", places: [bot] },
+    );
+    shell.addVersion(
+      "v3",
+      { "SKILL.md": "Traycer's text\n" },
+      { name: "notes" },
+    );
+    shell.addVersion(
+      "v4",
+      { "SKILL.md": "Traycer's text\n" },
+      { name: "notes", places: [bot] },
+    );
+    mountSkillsPage(shell, "team", "admin");
+    const user = userEvent.setup();
+
+    const dialog = await openHistory(user);
+
+    await user.click(
+      await within(dialog).findByRole("button", { name: /Reset to Traycer/ }),
+    );
+    await waitFor(() => {
+      expect(diffLines()).toEqual({
+        removed: ["our change"],
+        added: ["Traycer's text"],
+      });
+    });
+    expect(within(dialog).queryByText(/Moves it from/)).toBeNull();
+    await user.click(
+      within(dialog).getByRole("button", { name: /Narrowed to Scribe/ }),
+    );
+    expect(
+      await within(dialog).findByText("Moves it from Team to Scribe."),
+    ).toBeTruthy();
+  });
+});
+
 describe("Restore this version", () => {
   it("adds a new version on top with the old content: sends the restore, says Restored, and the page shows the new version as Current", async () => {
     const shell = new SkillStoreShell();

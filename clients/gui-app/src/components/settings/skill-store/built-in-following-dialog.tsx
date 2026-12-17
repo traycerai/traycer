@@ -202,6 +202,7 @@ function FollowingAppliesTo(props: {
       environment={props.environment}
       places={props.places}
       base={props.skill?.shared ?? null}
+      othersKeepTraycers={false}
       disabled={!offered || following.writing}
       pending={apply.isPending}
       onApply={(appliesTo, opened) =>

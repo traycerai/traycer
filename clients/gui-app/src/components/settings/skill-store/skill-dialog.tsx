@@ -156,7 +156,7 @@ export function SkillDialog(props: {
       freezePending={freeze.isPending}
       canAct={skill.builtIn === null || props.storeStatus !== "failed"}
       canChange={canChange}
-      canRemove={changeable !== null}
+      canRemove={changeable !== null && !removeOnlyDropsChange(skill)}
       removalBase={target.base}
       removeDescription={removeDescription(skill)}
       files={
@@ -189,6 +189,21 @@ export function SkillDialog(props: {
         traycersVersion === null ? null : () => reset.mutate(traycersVersion)
       }
     />
+  );
+}
+
+/**
+ * Whether removing a built-in its owner changed would only drop the change:
+ * a change for some tasks and bots only overrides Traycer's text for those
+ * agents alone, so the store answers Remove by putting Traycer's text back
+ * as shipped, which is what Reset does, and Remove is not offered.
+ */
+function removeOnlyDropsChange(skill: SkillWithCopy): boolean {
+  return (
+    skill.builtIn !== null &&
+    skill.inUse.places.every(
+      (place) => place.kind === "factory" || place.kind === "bot",
+    )
   );
 }
 
@@ -232,6 +247,9 @@ function CopyAppliesTo(props: {
       environment={environment}
       places={skill.inUse.places}
       base={base}
+      // A built-in's copy listed with a version in use is one its owner
+      // changed; one that follows the app is listed as the built-in.
+      othersKeepTraycers={skill.builtIn !== null}
       disabled={base === null || writing || !ready}
       pending={apply.isPending}
       onApply={(appliesTo, { base, places }) => {
@@ -605,7 +623,8 @@ function SkillDialogMenu(props: {
   readonly onReset: (() => void) | null;
   readonly onRemove: () => void;
 }): ReactNode {
-  return props.canRemove ? (
+  if (!props.canRemove && props.onReset === null) return null;
+  return (
     <DropdownMenu>
       <DropdownMenuTrigger asChild>
         <Button type="button" variant="muted" size="icon-sm" aria-label="More">
@@ -618,16 +637,18 @@ function SkillDialogMenu(props: {
             {RESET_TO_TRAYCERS}
           </DropdownMenuItem>
         )}
-        <DropdownMenuItem
-          variant="destructive"
-          disabled={props.disabled}
-          onSelect={props.onRemove}
-        >
-          Remove
-        </DropdownMenuItem>
+        {props.canRemove ? (
+          <DropdownMenuItem
+            variant="destructive"
+            disabled={props.disabled}
+            onSelect={props.onRemove}
+          >
+            Remove
+          </DropdownMenuItem>
+        ) : null}
       </DropdownMenuContent>
     </DropdownMenu>
-  ) : null;
+  );
 }
 
 /** The change waiting on the skill, as one line under its description. */
