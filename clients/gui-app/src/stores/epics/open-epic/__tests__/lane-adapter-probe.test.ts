@@ -308,6 +308,8 @@ interface CountingStateFactory {
   readonly factory: EpicStateStreamClientFactory;
   openCount(): number;
   closeCount(): number;
+  /** The records lane's lead frame, which joins the control lane's role to the task state. */
+  deliverSnapshot(): void;
   /**
    * Resolve the records lane as method-incompatible, the way the mux does for
    * a lane behind a flag or a rolling upgrade - a fatal close carrying
@@ -339,6 +341,10 @@ function createCountingStateFactory(): CountingStateFactory {
     factory,
     openCount: () => opens,
     closeCount: () => closes,
+    deliverSnapshot(): void {
+      if (live === null) throw new Error("no state client was constructed");
+      live.onSnapshot(stateSnapshotFrameAt("epoch-1", "cold", 1));
+    },
     deliverMethodUnsupported(): void {
       if (live === null) throw new Error("no state client was constructed");
       live.onConnectionStatus(
@@ -1319,6 +1325,7 @@ it("retains a closed editor's unacknowledged worker archive when lanes become un
   markAllLaneMethodsSupported(support);
   rig.runtime.start();
   rig.status.deliverSnapshot();
+  rig.state.deliverSnapshot();
   const artifactId = "archive-review-artifact";
   const guid = "archive-review-guid";
   const release = rig.runtime.acquireArtifactBodyLease(artifactId);

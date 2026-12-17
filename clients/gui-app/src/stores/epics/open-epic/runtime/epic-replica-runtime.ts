@@ -1516,7 +1516,7 @@ export function createEpicReplicaRuntime(
                 statusAuthority = laneArm?.observedAuthorityEpoch() ?? null;
                 // A current control snapshot settles stale overlays even
                 // when the role cannot yet authorize a new action.
-                control.adoptSnapshotRole(null);
+                control.noteControlSnapshot();
                 return;
               }
               if (event.kind === "permission-changed") {
@@ -2265,13 +2265,13 @@ export function createEpicReplicaRuntime(
     if (disposed || taskFenced) return;
     delivery.batch(() => {
       records.clearUnsyncedQueue();
+      if (installedArm === "lanes") resetLaneRole(false);
       control.beginFreshCycle();
       // Close BEFORE discarding and open AFTER: the re-subscribe reads the
       // resume offer (a `@1` seed offer, or the lane's applied cursor), and an
       // offer taken before the discard would name state this client has just
       // thrown away.
       if (installedArm === "lanes") {
-        resetLaneRole(false);
         laneArm?.closeTransport();
       } else {
         adapter.closeTransport();

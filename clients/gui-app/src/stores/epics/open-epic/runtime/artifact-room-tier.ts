@@ -2221,8 +2221,7 @@ export function createArtifactRoomTier(
       origin: unknown,
     ): void => {
       if (origin === BIN_AWARENESS_REMOTE_ORIGIN) return;
-      if (!isWritablePermissionRole(session.permissionRole())) return;
-      if (session.transportStatus() !== "open") return;
+      if (!session.canSendBodyWrites()) return;
       const touched = changes.added
         .concat(changes.updated)
         .concat(changes.removed);
@@ -3398,6 +3397,7 @@ export function createArtifactRoomTier(
       scheduleCooldown(artifactRoomId);
       return;
     }
+    if (!session.canSendBodyWrites()) return;
     if (docGuidByRoom.has(artifactRoomId)) {
       flushNamedRoomUpdates(artifactRoomId, entry);
       scheduleCooldown(artifactRoomId);
