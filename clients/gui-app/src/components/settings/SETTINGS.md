@@ -921,8 +921,9 @@ the saved pack policy when the selected computer reports a pack; the
 computer's own version menu is hidden there, since a computer refuses a pack
 change its environment holds. The header does not link to Secrets.
 The rail reads **off** when the provider is off on the selected computer, and
-that computer's own sections (CLI & Args, Permissions, Plugins, Skills, Model
-Providers) are dimmed and inert until it is turned on. Otherwise a subtitle
+that computer's own sections (Permissions, Plugins, Skills, Model Providers,
+and the computer's part of CLI & Args) are dimmed and inert until it is turned
+on; the environment's pack setting in CLI & Args stays live. Otherwise a subtitle
 reads **key** when a live key is set, and with no profiles or linked plan
 **local sign-in** or **not signed in** from the computers' answers.
 Admins and editors change the selected computer's own sections; the computer

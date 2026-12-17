@@ -238,7 +238,7 @@ function railButtonClass(selected: boolean): string {
 }
 
 /** The reason a dimmed, inert pane gives: the provider is off. */
-function ProviderOffHint(props: {
+export function ProviderOffHint(props: {
   readonly providerId: ProviderId;
   readonly namesKey: boolean;
 }): ReactNode {

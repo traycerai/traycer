@@ -29,10 +29,12 @@ import type {
   EnvironmentPlan,
 } from "@traycer/protocol/host/environment/configuration-contracts";
 import {
+  ProviderOffHint,
   ProvidersShell,
   ProvidersLayout,
   ProviderSections,
 } from "../panels/providers-layout";
+import { cn } from "@/lib/utils";
 import {
   ProviderEnabledAction,
   ComputerProviderSection,
@@ -548,14 +550,18 @@ function computerRailRows<
   });
 }
 
-/** The viewed computer's own sections, inert while the provider is off there. */
+/**
+ * The viewed computer's own sections, inert while the provider is off there.
+ * CLI & Args is left out: it also holds the environment's pack setting, and
+ * dims only its computer part.
+ */
 function offComputerTabs(
   computer: EnvironmentProviderComputer | null,
   providerId: ProviderId,
   tabs: readonly ProviderTabKey[],
 ): readonly ProviderTabKey[] {
   return computerProviderState(computer, providerId)?.enabled === false
-    ? tabs.filter(isComputerTab)
+    ? tabs.filter((tab) => isComputerTab(tab) && tab !== "general")
     : [];
 }
 
@@ -681,11 +687,19 @@ function useComputerSections(input: {
         (tab !== "general" ||
           live.nativeCapabilities.supportedTabs.includes("general")) ? (
           <TeamViewingHostBinding unavailable={null}>
+            {/* CLI & Args also holds the environment's pack setting, which
+                stays live; only the computer's part dims while it is off. */}
+            {tab === "general" && !live.enabled ? (
+              <ProviderOffHint providerId={providerId} namesKey={false} />
+            ) : null}
             <fieldset
               key={`${viewingComputer.hostId}:${canEdit}`}
-              disabled={!canEdit}
-              inert={!canEdit}
-              className="min-w-0"
+              disabled={!canEdit || !live.enabled}
+              inert={!canEdit || !live.enabled}
+              className={cn(
+                "min-w-0",
+                !live.enabled && "pointer-events-none opacity-50",
+              )}
             >
               <ComputerProviderSection
                 tab={tab}

@@ -5135,6 +5135,58 @@ describe("<ProvidersSettingsPanel />", () => {
     ).toBeDefined();
   });
 
+  it("offers the pack's version menu on the computer's own CLI & Args", () => {
+    providerMocks.listResult.data = {
+      providers: [
+        {
+          ...providerState({
+            providerId: "claude-code",
+            selected: { kind: "bundled" },
+            candidates: [
+              {
+                kind: "bundled",
+                path: "/opt/traycer/bin/claude",
+                version: "1.0.0",
+                available: true,
+                versionPending: false,
+              },
+            ],
+            envOverrides: [],
+            nativeCapabilities: {
+              supportedTabs: ["general", "env"],
+              mcp: null,
+              plugins: null,
+              skills: null,
+              modelProviders: null,
+            },
+          }),
+          packId: "claude-pack",
+          managedVersions: {
+            autoDownload: true,
+            pinnedVersion: null,
+            updateAvailable: null,
+            sharedWithProviders: [],
+            totalSizeBytes: null,
+            available: [],
+          },
+        },
+      ],
+    };
+
+    render(
+      <RunnerHostContext.Provider value={createRunnerHost()}>
+        <TooltipProvider>
+          <ProvidersSettingsPanel />
+        </TooltipProvider>
+      </RunnerHostContext.Provider>,
+    );
+    selectTab("CLI & Args");
+
+    expect(
+      screen.getByRole("button", { name: "claude-pack CLI version" }),
+    ).toBeDefined();
+  });
+
   it("shows the CLI & Args tab and candidates table for cursor when a path is available", () => {
     providerMocks.listResult.data = {
       providers: [
