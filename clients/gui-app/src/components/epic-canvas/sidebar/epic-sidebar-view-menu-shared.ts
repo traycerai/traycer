@@ -58,43 +58,10 @@ export function sortSummary(sort: SortMode): string {
   }`;
 }
 
-/**
- * Accessible name for the view-menu trigger. The count badge is `aria-hidden`
- * decoration, and the ordering and visibility have no badge at all, so
- * everything the view is currently doing has to be said here - otherwise a
- * screen reader hears "Filter agents" no matter how narrowed, reordered, or
- * reversed the list is.
- *
- * Each detail names its VALUE, never just that it changed: a direction the
- * label omits leaves ascending and descending indistinguishable, and a bare
- * "visibility changed" tells the user something is hidden without saying what,
- * which is the one thing they would act on. `visibilityLabel` is `null` for a
- * panel showing its default visibility, and for a surface with no visibility
- * control at all.
- */
-export function viewTriggerLabel(args: {
-  readonly base: string;
-  readonly filterCount: number;
-  readonly sort: SortMode;
-  readonly visibilityLabel: string | null;
-}): string {
-  const details: string[] = [];
-  if (args.filterCount > 0) {
-    details.push(
-      `${args.filterCount} ${args.filterCount === 1 ? "filter" : "filters"} active`,
-    );
-  }
-  if (isSortModeActive(args.sort)) {
-    const direction =
-      args.sort.direction === SORT_DIRECTION.Asc ? "ascending" : "descending";
-    details.push(
-      `ordered by ${SORT_FIELD_LABELS[args.sort.field]} ${direction}`,
-    );
-  }
-  if (args.visibilityLabel !== null) {
-    details.push(`showing ${args.visibilityLabel.toLowerCase()}`);
-  }
-  return details.length === 0
-    ? args.base
-    : `${args.base}, ${details.join(", ")}`;
+/** Announces the field and direction when the artifact sort changes. */
+export function artifactSortTriggerLabel(sort: SortMode): string {
+  if (!isSortModeActive(sort)) return "Sort artifacts";
+  const direction =
+    sort.direction === SORT_DIRECTION.Asc ? "ascending" : "descending";
+  return `Sort artifacts, ordered by ${SORT_FIELD_LABELS[sort.field]} ${direction}`;
 }

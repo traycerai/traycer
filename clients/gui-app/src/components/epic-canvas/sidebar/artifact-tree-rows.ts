@@ -212,10 +212,7 @@ function artifactFolderKeysForPath(path: string | null): readonly string[] {
   );
 }
 
-/**
- * The key of every folder the task's root artifacts sit in, whatever a
- * filter keeps.
- */
+/** The keys of the folders containing the task's root artifacts. */
 export function artifactFolderKeysIn(
   artifacts: ArtifactsSlice,
 ): readonly string[] {
@@ -246,20 +243,14 @@ interface ArtifactRootGrouping {
   readonly folderPaths: Readonly<Record<string, string>>;
   readonly folders: readonly FolderGroup[];
   /** The key of every folder row the grouping draws. */
-  readonly folderKeys: readonly string[];
 }
 
 const NO_GROUPING: ArtifactRootGrouping = Object.freeze({
   folderPaths: NO_FOLDER_PATHS,
   folders: [],
-  folderKeys: [],
 });
 
-/**
- * Sort the panel's roots into folders. Takes the roots the panel shows (its
- * kinds, its filter), so a folder holds only what the filter keeps and a
- * folder holding nothing visible does not exist.
- */
+/** Group the panel's root artifacts into folders. */
 export function groupArtifactRootsByFolder(
   rootIds: readonly string[],
   rootFolderPaths: Readonly<Record<string, string>>,
@@ -297,7 +288,6 @@ export function groupArtifactRootsByFolder(
   return {
     folderPaths: rootFolderPaths,
     folders: topFolders,
-    folderKeys: [...byPath.values()].map((folder) => folder.key),
   };
 }
 

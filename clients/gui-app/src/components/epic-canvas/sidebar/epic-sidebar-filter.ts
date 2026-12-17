@@ -7,17 +7,14 @@ import {
 
 type PanelTreeFilter = (type: string | null | undefined) => boolean;
 
-/**
- * Union the always-expanded ancestor set with the ids an interaction reveals. Returns the ancestor set
- * unchanged (same identity) when no filter is active.
- */
+/** Open the ancestors of both the active artifact and the revealed artifact. */
 export function mergeForcedExpanded(
   ancestorIds: ReadonlySet<string>,
-  visibleIds: ReadonlySet<string> | null,
+  revealedAncestorIds: ReadonlySet<string>,
 ): ReadonlySet<string> {
-  if (visibleIds === null) return ancestorIds;
+  if (revealedAncestorIds.size === 0) return ancestorIds;
   const merged = new Set(ancestorIds);
-  for (const id of visibleIds) merged.add(id);
+  for (const id of revealedAncestorIds) merged.add(id);
   return merged;
 }
 

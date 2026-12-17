@@ -219,11 +219,19 @@ describe("switcher Artifacts browsing", () => {
     ]);
     const view = render(<SwitcherArtifactsList {...PROPS} />);
     expect(renderedArtifactNames()).toEqual(["Bravo", "Alpha"]);
+    expect(
+      screen.getByRole("button", { name: "Sort artifacts" }),
+    ).toBeDefined();
 
     useLeftPanelStore.getState().setArtifactSortField(EPIC_ID, SORT_FIELD.Name);
     useLeftPanelStore.getState().toggleArtifactSortDirection(EPIC_ID);
     view.rerender(<SwitcherArtifactsList {...PROPS} />);
     expect(renderedArtifactNames()).toEqual(["Alpha", "Bravo"]);
+    expect(
+      screen.getByRole("button", {
+        name: "Sort artifacts, ordered by Name ascending",
+      }),
+    ).toBeDefined();
   });
 });
 

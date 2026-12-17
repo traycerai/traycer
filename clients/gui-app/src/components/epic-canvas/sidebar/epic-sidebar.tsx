@@ -2128,7 +2128,7 @@ function useCollapseAllPanelAction(
       return;
     }
     // Every folder closes, as every root does, including one the active
-    // artifact, a reveal or a filter holds open.
+    // artifact or a reveal holds open.
     const folderKeys = artifactFolderKeysIn(
       epicHandle.store.getState().artifacts,
     );

@@ -24,7 +24,10 @@ import {
 } from "@/components/ui/dropdown-menu";
 import { ARTIFACT_SORT_FIELDS } from "@/lib/epic-sort";
 import { OrderingDetail } from "./epic-sidebar-view-menu-details";
-import { sortSummary, viewTriggerLabel } from "./epic-sidebar-view-menu-shared";
+import {
+  artifactSortTriggerLabel,
+  sortSummary,
+} from "./epic-sidebar-view-menu-shared";
 import {
   isSortModeActive,
   useArtifactSort,
@@ -127,12 +130,7 @@ export function ArtifactSortMenu(props: {
   );
 
   const placement = useHeaderMenuPlacement();
-  const label = viewTriggerLabel({
-    base: "Sort artifacts",
-    filterCount: 0,
-    sort,
-    visibilityLabel: null,
-  });
+  const label = artifactSortTriggerLabel(sort);
   const ordering = (
     <OrderingDetail
       fields={ARTIFACT_SORT_FIELDS}

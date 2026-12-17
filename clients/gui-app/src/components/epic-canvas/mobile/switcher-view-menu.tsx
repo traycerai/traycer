@@ -8,7 +8,7 @@ import {
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
 import { OrderingDetail } from "@/components/epic-canvas/sidebar/epic-sidebar-view-menu-details";
-import { viewTriggerLabel } from "@/components/epic-canvas/sidebar/epic-sidebar-view-menu-shared";
+import { artifactSortTriggerLabel } from "@/components/epic-canvas/sidebar/epic-sidebar-view-menu-shared";
 import { ARTIFACT_SORT_FIELDS } from "@/lib/epic-sort";
 import {
   isSortModeActive,
@@ -36,12 +36,7 @@ export function SwitcherArtifactsViewMenu(props: { readonly epicId: string }) {
           type="button"
           variant="muted"
           size="icon-sm"
-          aria-label={viewTriggerLabel({
-            base: "Sort artifacts",
-            filterCount: 0,
-            sort,
-            visibilityLabel: null,
-          })}
+          aria-label={artifactSortTriggerLabel(sort)}
           data-testid="switcher-artifacts-view-menu"
         >
           <ArrowDownWideNarrow className="size-4" />
