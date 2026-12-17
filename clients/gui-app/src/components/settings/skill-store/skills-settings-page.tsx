@@ -116,7 +116,12 @@ function PickedSkillsPage(props: { readonly pick: SkillsPick }): ReactNode {
       }
     >
       {props.pick.kind === "bot" ? (
-        <BotPickFollowsItsRow pick={props.pick} />
+        // Each pick, whoever stored it, is compared with a read made after
+        // it: a read older than the pick would put back the bot as it was.
+        <BotPickFollowsItsRow
+          key={JSON.stringify(props.pick)}
+          pick={props.pick}
+        />
       ) : null}
       <SkillsPicker pick={props.pick} onPick={chooseSkillsPick} />
       <CloudPageFrame
@@ -156,7 +161,8 @@ function BotPickFollowsItsRow(props: { readonly pick: BotPick }): null {
   const row = bots.data?.pages
     .flatMap((page) => page.rows)
     .find((place) => place.kind === "bot" && place.chatId === pick.chatId);
-  // The same bot again, not a new choice: the sidebar is left where it is.
+  // A refresh, not the person's choice: only its environment, if that
+  // changed, moves the sidebar.
   useEffect(() => {
     if (row !== undefined && JSON.stringify(row) !== JSON.stringify(pick))
       useSkillsPickStore.getState().setPick(row);
