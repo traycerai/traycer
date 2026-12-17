@@ -1,3 +1,4 @@
+import type { BrowserLinkSelection } from "@/lib/browser-view/tiles/window-focus-restore";
 import "../../../../__tests__/test-browser-apis";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { TooltipProvider } from "@/components/ui/tooltip";
@@ -77,6 +78,7 @@ const state = vi.hoisted(() => ({
         url: string,
         disposition: "foreground" | "background",
         provenance: NestedFocusProvenance,
+        select: BrowserLinkSelection,
       ) => void
     >(),
   onNativeTileFocused: vi.fn<() => void>(),
@@ -1212,10 +1214,160 @@ describe("ElectronTabSurface", () => {
           "https://popup.example/",
           "background",
           expectedProvenance,
+          null,
         );
       });
     },
   );
+
+  describe("the tile a person's foreground link opens", () => {
+    const OPENER = {
+      viewTabId: "view-1",
+      paneId: "pane-1",
+      tileInstanceId: "tile-1",
+      pageSessionId: PAGE_SESSION_ID,
+    } as const;
+
+    afterEach(() => {
+      window.dispatchEvent(new Event("pointerdown"));
+    });
+
+    async function openFromTile(open: {
+      readonly pressed: boolean;
+      readonly disposition: "foreground" | "background";
+      readonly openerHadUserGesture: boolean;
+      readonly selectAfterBlur: boolean;
+    }): Promise<void> {
+      mountGuestForTile();
+      const webview = mountedGuestWebview();
+      vi.spyOn(HTMLElement.prototype, "clientWidth", "get").mockReturnValue(
+        800,
+      );
+      vi.spyOn(HTMLElement.prototype, "clientHeight", "get").mockReturnValue(
+        600,
+      );
+      const sessions = startPageSessions(null);
+      const viewport = sessions.viewports["tab-1"];
+      if (viewport === undefined) throw new Error("expected a viewport");
+      state.sessions = {
+        ...sessions,
+        viewports: {
+          "tab-1": {
+            ...viewport,
+            applied: { width: 1280, height: 800, dpr: 1 },
+          },
+        },
+      };
+      renderTile(createRecordingBinding());
+      await waitForGuestState("presented");
+      webview.focus();
+      expect(document.activeElement).toBe(webview);
+      vi.spyOn(document, "hasFocus").mockReturnValue(false);
+      const bridge = state.bridge;
+      if (bridge === null) throw new Error("bridge missing");
+      const captured: { select: ((tileInstanceId: string) => void) | null } = {
+        select: null,
+      };
+      state.onOpenLinkInNewTile.mockImplementationOnce(
+        (_url, _disposition, _provenance, select) => {
+          if (!select) return;
+          if (open.selectAfterBlur) captured.select = select;
+          else select("tile-2");
+        },
+      );
+      if (open.pressed) act(() => bridge.emitTileInteractedForTile(OPENER));
+      act(() => {
+        bridge.emitOpenTileRequest({
+          ...OPENER,
+          url: "https://popup.example/",
+          disposition: open.disposition,
+          openerHadUserGesture: open.openerHadUserGesture,
+        });
+      });
+      expect(state.onOpenLinkInNewTile).toHaveBeenCalledOnce();
+      if (open.selectAfterBlur) {
+        webview.blur();
+        captured.select?.("tile-2");
+      }
+      state.viewportReports.length = 0;
+    }
+
+    const PERSON = {
+      pressed: true,
+      disposition: "foreground",
+      openerHadUserGesture: true,
+      selectAfterBlur: false,
+    } as const;
+
+    it.each([
+      {
+        label: "claims its measured Fit on first mount",
+        open: PERSON,
+        mounted: "tile-2",
+        claims: 1,
+      },
+      {
+        label: "is not given the claim when another tile mounts",
+        open: PERSON,
+        mounted: "tile-3",
+        claims: 0,
+      },
+      {
+        label: "still claims when a wheel has paced the interaction report",
+        open: { ...PERSON, pressed: false },
+        mounted: "tile-2",
+        claims: 1,
+      },
+      {
+        label:
+          "is not given the claim by an automatic foreground open after a press",
+        open: { ...PERSON, openerHadUserGesture: false },
+        mounted: "tile-2",
+        claims: 0,
+      },
+      {
+        label: "is not given the claim by a background open",
+        open: { ...PERSON, disposition: "background" },
+        mounted: "tile-2",
+        claims: 0,
+      },
+      {
+        label:
+          "is not given the claim once the guest has let go of the keyboard",
+        open: { ...PERSON, selectAfterBlur: true },
+        mounted: "tile-2",
+        claims: 0,
+      },
+    ] as const)(
+      "the selected tile $label",
+      async ({ open, mounted, claims }) => {
+        await openFromTile(open);
+
+        const mount = () =>
+          renderWithQueryClient(
+            surfaceElement(
+              { ...NODE, instanceId: mounted },
+              createRecordingBinding(),
+            ),
+          );
+        const first = mount();
+        expect(
+          state.viewportReports
+            .filter((input) => input.claim)
+            .map(({ geometry }) => ({
+              width: geometry.width,
+              height: geometry.height,
+            })),
+        ).toEqual(
+          Array.from({ length: claims }, () => ({ width: 800, height: 600 })),
+        );
+        first.unmount();
+        state.viewportReports.length = 0;
+        mount();
+        expect(state.viewportReports.some((input) => input.claim)).toBe(false);
+      },
+    );
+  });
 
   it("accepts status only for the exact host, session, and tab", async () => {
     const bridge = state.bridge;
@@ -1823,6 +1975,7 @@ describe("ElectronTabSurface browser-scoped chords", () => {
       "about:blank",
       "foreground",
       "user",
+      null,
     );
     expect(state.closeTab).not.toHaveBeenCalled();
   });
@@ -1840,6 +1993,7 @@ describe("ElectronTabSurface browser-scoped chords", () => {
       "about:blank",
       "foreground",
       "user",
+      null,
     );
   });
 

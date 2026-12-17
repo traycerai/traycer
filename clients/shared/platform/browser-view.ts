@@ -481,10 +481,8 @@ export interface BrowserViewOpenTileRequest extends BrowserViewTileKey {
    * evidence of a gesture, so a reader must treat it exactly as `false` -
    * test for `=== true` rather than falling back to a default.
    *
-   * Read WITHOUT consuming the gesture (`hadRecentGuestGesture`, not
-   * `consume()`): the native-popup path spends the same budget to decide
-   * whether a real popup may open, and spending it here would deny that
-   * popup.
+   * The tile consumes its local activation once. A native sign-in popup
+   * uses an independent gesture budget.
    */
   readonly openerHadUserGesture: boolean | undefined;
 }

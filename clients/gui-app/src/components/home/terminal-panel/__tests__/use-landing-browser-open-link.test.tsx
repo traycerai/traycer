@@ -196,6 +196,7 @@ afterEach(() => {
 
 describe("useLandingBrowserOpenLink", () => {
   it("opens the popup in the raising tab's own session and activates it", async () => {
+    const select = vi.fn();
     const deferred = deferredOpenTab();
     const { result } = renderOpener(
       sessionsState({ openTab: deferred.openTab }),
@@ -207,6 +208,7 @@ describe("useLandingBrowserOpenLink", () => {
         RAISING_TAB,
         "https://example.com/next",
         "foreground",
+        select,
       );
       await Promise.resolve();
     });
@@ -233,6 +235,7 @@ describe("useLandingBrowserOpenLink", () => {
     expect(useLandingPanelStore.getState().activeInstanceId).toBe(
       popup.instanceId,
     );
+    expect(select).toHaveBeenCalledExactlyOnceWith(popup.instanceId);
   });
 
   it("sends nothing for a popup queued behind another one whose sign-in ended", async () => {
@@ -249,11 +252,13 @@ describe("useLandingBrowserOpenLink", () => {
           RAISING_TAB,
           "https://example.com/one",
           "background",
+          null,
         );
         result.current.open(
           RAISING_TAB,
           "https://example.com/two",
           "background",
+          null,
         );
         await Promise.resolve();
       });
@@ -293,6 +298,7 @@ describe("useLandingBrowserOpenLink", () => {
         RAISING_TAB,
         "https://example.com/next",
         "background",
+        null,
       );
       await Promise.resolve();
     });
@@ -343,6 +349,7 @@ describe("useLandingBrowserOpenLink", () => {
         RAISING_TAB,
         "https://example.com/next",
         "background",
+        null,
       );
       await Promise.resolve();
     });
@@ -386,6 +393,7 @@ describe("useLandingBrowserOpenLink", () => {
         RAISING_TAB,
         "https://example.com/next",
         "background",
+        null,
       );
       await Promise.resolve();
     });
@@ -425,6 +433,7 @@ describe("useLandingBrowserOpenLink", () => {
   // was answering was pulled onto a popup they had already navigated away
   // from - the very race `fulfillPlaceholder` refuses for the direct open.
   it("does not pull the reader off the row they switched to while a foreground popup was in flight", async () => {
+    const select = vi.fn();
     const deferred = deferredOpenTab();
     const { result } = renderOpener(
       sessionsState({ openTab: deferred.openTab }),
@@ -447,6 +456,7 @@ describe("useLandingBrowserOpenLink", () => {
         RAISING_TAB,
         "https://example.com/next",
         "foreground",
+        select,
       );
       await Promise.resolve();
     });
@@ -477,6 +487,7 @@ describe("useLandingBrowserOpenLink", () => {
     expect(useLandingPanelStore.getState().activeInstanceId).toBe(
       "other-instance",
     );
+    expect(select).not.toHaveBeenCalled();
   });
 
   // A chooser the reader opened is a LATER choice than the popup, exactly as
@@ -494,6 +505,7 @@ describe("useLandingBrowserOpenLink", () => {
         RAISING_TAB,
         "https://example.com/next",
         "foreground",
+        null,
       );
       await Promise.resolve();
     });
@@ -554,6 +566,7 @@ describe("useLandingBrowserOpenLink", () => {
         RAISING_TAB,
         "https://example.com/next",
         "foreground",
+        null,
       );
       await Promise.resolve();
     });
@@ -627,6 +640,7 @@ describe("useLandingBrowserOpenLink", () => {
         RAISING_TAB,
         "https://example.com/next",
         "foreground",
+        null,
       );
       await Promise.resolve();
     });
@@ -687,8 +701,18 @@ describe("useLandingBrowserOpenLink", () => {
 
     // Both raised by the page before the reader does anything.
     await act(async () => {
-      result.current.open(RAISING_TAB, "https://example.com/a", "foreground");
-      result.current.open(RAISING_TAB, "https://example.com/b", "foreground");
+      result.current.open(
+        RAISING_TAB,
+        "https://example.com/a",
+        "foreground",
+        null,
+      );
+      result.current.open(
+        RAISING_TAB,
+        "https://example.com/b",
+        "foreground",
+        null,
+      );
       await Promise.resolve();
     });
     await waitFor(() => {
@@ -753,6 +777,7 @@ describe("useLandingBrowserOpenLink", () => {
         RAISING_TAB,
         "https://example.com/next",
         "foreground",
+        null,
       );
       await Promise.resolve();
     });
@@ -815,6 +840,7 @@ describe("useLandingBrowserOpenLink", () => {
         RAISING_TAB,
         "https://example.com/next",
         "foreground",
+        null,
       );
       await Promise.resolve();
     });
@@ -867,8 +893,18 @@ describe("useLandingBrowserOpenLink", () => {
     useLandingPanelStore.getState().addTab(RAISING_TAB);
 
     await act(async () => {
-      result.current.open(RAISING_TAB, "https://example.com/a", "foreground");
-      result.current.open(RAISING_TAB, "https://example.com/b", "foreground");
+      result.current.open(
+        RAISING_TAB,
+        "https://example.com/a",
+        "foreground",
+        null,
+      );
+      result.current.open(
+        RAISING_TAB,
+        "https://example.com/b",
+        "foreground",
+        null,
+      );
       await Promise.resolve();
     });
 
@@ -925,6 +961,7 @@ describe("useLandingBrowserOpenLink", () => {
           RAISING_TAB,
           `https://example.com/${ask}`,
           "background",
+          null,
         );
       }
       await Promise.resolve();
@@ -975,8 +1012,18 @@ describe("useLandingBrowserOpenLink", () => {
     });
 
     await act(async () => {
-      result.current.open(RAISING_TAB, "https://example.com/a", "foreground");
-      result.current.open(secondTab, "https://example.com/b", "foreground");
+      result.current.open(
+        RAISING_TAB,
+        "https://example.com/a",
+        "foreground",
+        null,
+      );
+      result.current.open(
+        secondTab,
+        "https://example.com/b",
+        "foreground",
+        null,
+      );
       await Promise.resolve();
     });
 
@@ -1018,9 +1065,15 @@ describe("useLandingBrowserOpenLink", () => {
           RAISING_TAB,
           `https://example.com/${ask}`,
           "background",
+          null,
         );
       }
-      result.current.open(secondTab, "https://example.com/b", "foreground");
+      result.current.open(
+        secondTab,
+        "https://example.com/b",
+        "foreground",
+        null,
+      );
       await Promise.resolve();
     });
 
@@ -1082,6 +1135,7 @@ describe("useLandingBrowserOpenLink", () => {
         RAISING_TAB,
         "https://example.com/a",
         "foreground",
+        null,
       );
       await Promise.resolve();
     });
@@ -1134,6 +1188,7 @@ describe("useLandingBrowserOpenLink", () => {
         RAISING_TAB,
         "https://example.com/next",
         "foreground",
+        null,
       );
       await Promise.resolve();
     });
@@ -1156,6 +1211,7 @@ describe("useLandingBrowserOpenLink", () => {
         RAISING_TAB,
         "https://example.com/next",
         "foreground",
+        null,
       );
       await Promise.resolve();
     });

@@ -90,6 +90,10 @@ export function LandingBrowserLinkOpener(props: {
             foreground: pending.disposition === "foreground",
             selectionRevision: pending.selectionRevision,
           });
+          if (
+            useLandingPanelStore.getState().activeInstanceId === tab.instanceId
+          )
+            pending.select?.(tab.instanceId);
           return tab;
         },
       ),

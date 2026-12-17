@@ -7,6 +7,8 @@ import {
   FRAME_METADATA,
   armViaGesture,
   fireTap,
+  firePointerDown,
+  firePointerUp,
   mountController,
   pageDialog,
   presentedAt,
@@ -2606,71 +2608,87 @@ describe("remote text field mirror", () => {
     expect(reachedHost).toBe(1);
   });
 
-  it("keeps afterPressReachesHost waiting for a translated tap queued behind held typing, until it is sent and acknowledged", () => {
-    const { controller, imeInput, overlay, sent } = readyMirroredField();
-    controller.notePresentedFrame(presentedAt(7));
-    controller.noteTextField(
-      field({ text: "", selectionStart: 0, selectionEnd: 0, sampleSeq: 1 }),
-    );
-    // The first key's read is in flight; the next edit is held behind it.
-    fireEvent.keyDown(imeInput, { key: "x", code: "KeyX" });
-    const beforeInput = new InputEvent("beforeinput", {
-      bubbles: true,
-      cancelable: true,
-      inputType: "insertText",
-      data: "x",
-    });
-    fireEvent(imeInput, beforeInput);
-    controller.handleBeforeInput(beforeInput);
-    imeInput.value = "x";
-    imeInput.setSelectionRange(1, 1);
-    fireEvent(imeInput, insert("x", "insertText"));
-    fireEvent.keyUp(imeInput, { key: "x", code: "KeyX" });
-    imeInput.value = "xy";
-    imeInput.setSelectionRange(2, 2);
-    fireEvent(imeInput, insert("y", "insertText"));
-    expect(sent.filter((frame) => frame.kind === "textEdit")).toEqual([]);
-    // Nothing the host was sent is still unanswered, so only the queued tap
-    // can keep a press outstanding.
-    const ackSent = (): void =>
-      controller.noteInputAck(
-        1,
-        Math.max(
-          ...sent.flatMap((frame) =>
-            "seq" in frame && typeof frame.seq === "number" ? [frame.seq] : [],
-          ),
-        ),
+  it.each(["translated tap", "mouse press"] as const)(
+    "keeps afterPressReachesHost waiting for a %s queued behind held typing, until it is sent and acknowledged",
+    (press) => {
+      const { controller, imeInput, overlay, sent } = readyMirroredField();
+      controller.notePresentedFrame(presentedAt(7));
+      controller.noteTextField(
+        field({ text: "", selectionStart: 0, selectionEnd: 0, sampleSeq: 1 }),
       );
-    ackSent();
+      // The first key's read is in flight; the next edit is held behind it.
+      fireEvent.keyDown(imeInput, { key: "x", code: "KeyX" });
+      const beforeInput = new InputEvent("beforeinput", {
+        bubbles: true,
+        cancelable: true,
+        inputType: "insertText",
+        data: "x",
+      });
+      fireEvent(imeInput, beforeInput);
+      controller.handleBeforeInput(beforeInput);
+      imeInput.value = "x";
+      imeInput.setSelectionRange(1, 1);
+      fireEvent(imeInput, insert("x", "insertText"));
+      fireEvent.keyUp(imeInput, { key: "x", code: "KeyX" });
+      imeInput.value = "xy";
+      imeInput.setSelectionRange(2, 2);
+      fireEvent(imeInput, insert("y", "insertText"));
+      expect(sent.filter((frame) => frame.kind === "textEdit")).toEqual([]);
+      // Nothing the host was sent is still unanswered, so only the queued tap
+      // can keep a press outstanding.
+      const ackSent = (): void =>
+        controller.noteInputAck(
+          1,
+          Math.max(
+            ...sent.flatMap((frame) =>
+              "seq" in frame && typeof frame.seq === "number"
+                ? [frame.seq]
+                : [],
+            ),
+          ),
+        );
+      ackSent();
 
-    fireTap(overlay, { clientX: 200, clientY: 300 });
-    let reachedHost = 0;
-    controller.afterPressReachesHost(() => {
-      reachedHost += 1;
-    });
+      const point = { clientX: 200, clientY: 300 };
+      if (press === "translated tap") {
+        fireTap(overlay, point);
+      } else {
+        firePointerDown(overlay, point);
+        firePointerUp(overlay, point);
+      }
+      let reachedHost = 0;
+      controller.afterPressReachesHost(() => {
+        reachedHost += 1;
+      });
 
-    expect(sent.filter((frame) => frame.kind === "pointer")).toEqual([]);
-    expect(reachedHost).toBe(0);
+      expect(sent.filter((frame) => frame.kind === "pointer")).toEqual([]);
+      expect(reachedHost).toBe(0);
 
-    controller.noteTextField(
-      field({
-        text: "x",
-        selectionStart: 1,
-        selectionEnd: 1,
-        appliedSeq: 1,
-        sampleSeq: 2,
-      }),
-    );
+      controller.noteTextField(
+        field({
+          text: "x",
+          selectionStart: 1,
+          selectionEnd: 1,
+          appliedSeq: 1,
+          sampleSeq: 2,
+        }),
+      );
 
-    expect(
-      sent.flatMap((frame) => (frame.kind === "pointer" ? [frame.type] : [])),
-    ).toEqual(["down", "up"]);
-    expect(reachedHost).toBe(0);
-    ackSent();
-    expect(reachedHost).toBe(1);
-    ackSent();
-    expect(reachedHost).toBe(1);
-  });
+      expect(
+        sent.flatMap((frame) =>
+          frame.kind === "pointer" &&
+          (frame.type === "down" || frame.type === "up")
+            ? [frame.type]
+            : [],
+        ),
+      ).toEqual(["down", "up"]);
+      expect(reachedHost).toBe(0);
+      ackSent();
+      expect(reachedHost).toBe(1);
+      ackSent();
+      expect(reachedHost).toBe(1);
+    },
+  );
 
   it("keeps afterPressReachesHost waiting through a grant that precedes the replacement picture, and wakes it once when the stale held tap is discarded", () => {
     coarsePointer();

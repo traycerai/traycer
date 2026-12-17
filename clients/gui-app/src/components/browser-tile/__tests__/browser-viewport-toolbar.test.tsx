@@ -257,6 +257,38 @@ describe("BrowserViewportToolbar", () => {
     expect(resize).toHaveBeenCalledWith(844, 390, null);
   });
 
+  it("keeps focus where it was when a size button is pressed, and still rotates", () => {
+    const resize = vi.fn<BrowserViewportController["resize"]>(() =>
+      Promise.resolve(),
+    );
+    render(
+      <>
+        <textarea aria-label="Typing input" />
+        <BrowserViewportToolbar controller={makeController({ resize })} />
+      </>,
+    );
+    const typing = screen.getByLabelText<HTMLTextAreaElement>("Typing input");
+    typing.focus();
+    const rotate = screen.getByRole("button", { name: "Rotate viewport" });
+
+    expect(
+      fireEvent.pointerDown(rotate, {
+        pointerType: "touch",
+        isPrimary: true,
+        cancelable: true,
+      }),
+    ).toBe(true);
+    // jsdom moves no focus on a mouse-down, so the platform's default (the
+    // focused field blurs unless the mouse-down is cancelled) is applied here.
+    if (fireEvent.mouseDown(rotate)) typing.blur();
+    fireEvent.pointerUp(rotate);
+    fireEvent.mouseUp(rotate);
+    fireEvent.click(rotate);
+
+    expect(document.activeElement).toBe(typing);
+    expect(resize).toHaveBeenCalledWith(844, 390, null);
+  });
+
   it("ignores a superseded resize result", async () => {
     const rejectors: Array<(error: Error) => void> = [];
     const resize = vi.fn<BrowserViewportController["resize"]>(

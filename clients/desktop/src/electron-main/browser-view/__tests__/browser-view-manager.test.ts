@@ -7198,6 +7198,131 @@ describe("BrowserViewManager in-page window.open (Decision #22)", () => {
     readonly openTileRequests: readonly BrowserViewOpenTileRequest[];
   }
 
+  function beginLinkPress(
+    harness: Harness,
+    view: FakeWebContents,
+    injected: boolean,
+  ): void {
+    vi.spyOn(harness.manager.agentFocus, "takePress").mockReturnValueOnce({
+      injected,
+      person: !injected,
+    });
+    view.emit(
+      "before-mouse-event",
+      { preventDefault: () => undefined },
+      { type: "mouseDown", x: 1, y: 2, button: "left" },
+    );
+    view.emit("input-event", {}, { type: "mouseDown" });
+  }
+
+  function releaseLinkPress(view: FakeWebContents): void {
+    view.emit(
+      "before-mouse-event",
+      { preventDefault: () => undefined },
+      { type: "mouseUp", x: 1, y: 2, button: "left" },
+    );
+  }
+
+  it("keeps a long click through a viewport write but cannot spend it on both down and up", async () => {
+    const harness = createHarness();
+    const { view, capability } = await attachNativeTab(
+      harness,
+      "window-1",
+      BASE_KEY,
+      "https://opener.example/",
+    );
+    const handler = view.windowOpenHandler;
+    if (handler === null) throw new Error("expected a window-open handler");
+    const link = {
+      url: "https://target.example/",
+      frameName: "_blank",
+      features: "",
+      disposition: "foreground-tab",
+    };
+    const time = vi.spyOn(performance, "now").mockReturnValue(100);
+    try {
+      beginLinkPress(harness, view, false);
+      time.mockReturnValue(1300);
+      releaseLinkPress(view);
+      handler(link);
+      beginLinkPress(harness, view, false);
+      handler(link);
+      releaseLinkPress(view);
+      handler(link);
+      beginLinkPress(harness, view, false);
+      releaseLinkPress(view);
+      const geometry = { width: 320, height: 180, dpr: 1 };
+      const viewport: BrowserViewElectronViewport = {
+        ...capability,
+        connectionId: "connection-1",
+        revision: 1,
+        intent: { mode: "fixed", width: 320, height: 180 },
+        geometry,
+        touch: false,
+        remoteHolder: false,
+      };
+      const read = vi
+        .spyOn(view, "executeJavaScript")
+        .mockResolvedValue(geometry);
+      await harness.manager.applyElectronTabViewport(viewport);
+      handler(link);
+
+      const started = Promise.withResolvers<void>();
+      const readback = Promise.withResolvers<unknown>();
+      read.mockImplementationOnce(() => {
+        started.resolve();
+        return readback.promise;
+      });
+      const resizing = harness.manager.applyElectronTabViewport({
+        ...viewport,
+        revision: 2,
+      });
+      await started.promise;
+      beginLinkPress(harness, view, false);
+      readback.resolve(geometry);
+      await resizing;
+      releaseLinkPress(view);
+      handler(link);
+      expect(
+        harness.openTileRequests.map((request) => request.openerHadUserGesture),
+      ).toEqual([true, true, false, true, true]);
+    } finally {
+      time.mockRestore();
+    }
+  });
+
+  it("attributes a link after a wheel once, and never gives an injected press a previous click", async () => {
+    const harness = createHarness();
+    const { view } = await attachNativeTab(
+      harness,
+      "window-1",
+      BASE_KEY,
+      "https://opener.example/",
+    );
+    const handler = view.windowOpenHandler;
+    if (handler === null) throw new Error("expected a window-open handler");
+    const link = {
+      url: "https://target.example/",
+      frameName: "_blank",
+      features: "",
+      disposition: "foreground-tab",
+    };
+    view.emit("input-event", {}, { type: "mouseWheel", modifiers: [] });
+    handler(link);
+    beginLinkPress(harness, view, false);
+    releaseLinkPress(view);
+    handler(link);
+    handler(link);
+    beginLinkPress(harness, view, false);
+    releaseLinkPress(view);
+    beginLinkPress(harness, view, true);
+    releaseLinkPress(view);
+    handler(link);
+    expect(
+      harness.openTileRequests.map((request) => request.openerHadUserGesture),
+    ).toEqual([false, true, false, false]);
+  });
+
   async function openWindow(
     disposition: string,
     url: string,
@@ -7212,9 +7337,8 @@ describe("BrowserViewManager in-page window.open (Decision #22)", () => {
     );
     const handler = view.windowOpenHandler;
     if (handler === null) throw new Error("expected a window-open handler");
-    // A real popup allow needs a recent user gesture on the opener; tile and
-    // scheme denials return before the gate, so this is inert for them.
-    view.emit("input-event", {}, { type: "mouseDown" });
+    beginLinkPress(harness, view, false);
+    releaseLinkPress(view);
     const result = handler({
       url,
       frameName: features.length > 0 ? "popup" : "_blank",

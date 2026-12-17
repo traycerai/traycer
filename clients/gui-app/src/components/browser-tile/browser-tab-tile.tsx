@@ -1,3 +1,4 @@
+import type { BrowserLinkSelection } from "@/lib/browser-view/tiles/window-focus-restore";
 import type { NestedFocusProvenance } from "@/lib/epic-nested-focus-navigation";
 import type {
   BrowserReopenTabHere,
@@ -97,6 +98,7 @@ export interface BrowserTabTileProps {
         url: string,
         disposition: "foreground" | "background",
         provenance: NestedFocusProvenance,
+        select: BrowserLinkSelection,
       ) => void)
     | null;
   /**

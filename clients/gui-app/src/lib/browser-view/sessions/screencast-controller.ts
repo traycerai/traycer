@@ -936,7 +936,8 @@ interface PressPointer {
 interface PendingKey {
   readonly identity: string;
   readonly down: ForwardedKeyDown;
-  readonly char: ScreencastKeyboardInput;
+  /** `null` for Enter, whose keydown types its line break on the page. */
+  readonly char: ScreencastKeyboardInput | null;
   /** The stamp its frames carry. */
   readonly stamp: TypedStamp;
 }
@@ -1172,12 +1173,13 @@ export function createScreencastController(options: {
   /** Read only through `focusMayHaveMoved`. */
   let focusWindow: FocusWindow | null = null;
   /**
-   * A printable key's frames, held from its keydown until the rest of its
-   * keystroke says what it did. A keyboard that is not yet composing can
-   * start a composition with this very key (iOS WebKit marks neither
-   * `isComposing` nor `keyCode` 229 on it), and a key that became part of a
-   * composition must not also reach the page as a typed key. Its `input` of
-   * `insertText` of its own character says it typed; `compositionstart`, or a
+   * A printable key's frames, or a multiline field's Enter, held from its
+   * keydown until the rest of its keystroke says what it did. A keyboard that
+   * is not yet composing can start a composition with this very key (iOS
+   * WebKit marks neither `isComposing` nor `keyCode` 229 on it), and a key
+   * that became part of a composition must not also reach the page as a typed
+   * key. Its `input` of `insertText` of its own character, or of a line break
+   * for Enter, says it typed; `compositionstart`, or a
    * `beforeinput` or `input` of `insertCompositionText`, says it composed; a
    * keyup before either says it typed nothing here, which is still a key the
    * page should see. Only its own keystroke in this field decides it, while
@@ -1887,7 +1889,8 @@ export function createScreencastController(options: {
   /**
    * The held presses whose own read `named` takes. A press is its character,
    * whose read follows it, and the last down of that key before it; another
-   * press of the same key is not one of them.
+   * press of the same key is not one of them. Enter has no character: its
+   * read follows its down.
    */
   const heldPresses = (
     named: (seq: number) => boolean,
@@ -1898,12 +1901,16 @@ export function createScreencastController(options: {
       if (
         action.kind !== "input" ||
         action.input.kind !== "key" ||
-        action.input.frame.type !== "char" ||
         read?.kind !== "edit" ||
         !named(read.seq)
       )
         continue;
-      const { identity } = action.input;
+      const { identity, frame } = action.input;
+      if (frame.type === "rawKeyDown" && frame.key === "Enter") {
+        kept.add(action);
+        continue;
+      }
+      if (frame.type !== "char") continue;
       const down = heldFieldActions
         .slice(0, index)
         .findLast(
@@ -3186,7 +3193,10 @@ export function createScreencastController(options: {
     (activeArmEpoch === null && desiredArmEpoch !== null) ||
     (activeArmEpoch !== null &&
       pendingInput.some(
-        (entry) => entry.kind === "touch" || entry.kind === "tap",
+        (entry) =>
+          entry.kind === "touch" ||
+          entry.kind === "tap" ||
+          entry.kind === "pointer",
       )) ||
     lastMuxInputSeq !== null;
 
@@ -5572,27 +5582,37 @@ export function createScreencastController(options: {
     return changedShift.length === 1 ? changedShift[0][0] : exact;
   };
 
+  /**
+   * Naming no field, a mirrored field shows what it held. The key goes as
+   * itself when nothing made before it waits; behind what does, its text
+   * waits there. Enter has no text to hold and goes as a key.
+   */
+  const flushKeyNamingNoField = (key: PendingKey): void => {
+    const input = keyInput();
+    if (input !== null) restoreMirrorControl(input);
+    if (key.char === null) {
+      forwardKeyDown(key.identity, key.down);
+      return;
+    }
+    if (activeArmEpoch === null || inputIsHeld()) {
+      holdTextForGrant(key.down.key, key.stamp);
+      return;
+    }
+    forwardedKeyDowns.set(key.identity, key.down);
+    sendUnheld({
+      kind: "key",
+      identity: key.identity,
+      frame: key.down.frame,
+    });
+    sendUnheld({ kind: "key", identity: key.identity, frame: key.char });
+  };
+
   const flushPendingKey = (): void => {
     const key = pendingKey;
     setPendingKey(null);
     if (key === null) return;
-    // Naming no field, a mirrored field shows what it held. The key goes as
-    // itself when nothing made before it waits; behind what does, its text
-    // waits there.
     if (typingNamesNoField()) {
-      const input = keyInput();
-      if (input !== null) restoreMirrorControl(input);
-      if (activeArmEpoch === null || inputIsHeld()) {
-        holdTextForGrant(key.down.key, key.stamp);
-        return;
-      }
-      forwardedKeyDowns.set(key.identity, key.down);
-      sendUnheld({
-        kind: "key",
-        identity: key.identity,
-        frame: key.down.frame,
-      });
-      sendUnheld({ kind: "key", identity: key.identity, frame: key.char });
+      flushKeyNamingNoField(key);
       return;
     }
     if (
@@ -5603,7 +5623,8 @@ export function createScreencastController(options: {
     )
       heldFieldActions.push({ kind: "wait", seq: lastSentEditSeq });
     forwardKeyDown(key.identity, key.down);
-    sendInput({ kind: "key", identity: key.identity, frame: key.char });
+    if (key.char !== null)
+      sendInput({ kind: "key", identity: key.identity, frame: key.char });
     const input = keyInput();
     const before = beforeMirrorInput ?? mirrorValue;
     if (isMirroring() && input !== null && before !== null) {
@@ -5735,6 +5756,20 @@ export function createScreencastController(options: {
     return true;
   };
 
+  /**
+   * A multiline field's Enter also types its line break in this field, so the
+   * keyboard knows a new line starts. With Alt, Ctrl or Cmd it types nothing
+   * on the page, and is cancelled here too.
+   */
+  const typesLineBreak = (
+    event: ReactKeyboardEvent<ScreencastTextControl>,
+  ): boolean =>
+    event.key === "Enter" &&
+    textField?.multiline === true &&
+    !event.altKey &&
+    !event.ctrlKey &&
+    !event.metaKey;
+
   const handlePhysicalFieldKey = (
     event: ReactKeyboardEvent<ScreencastTextControl>,
   ): boolean => {
@@ -5774,6 +5809,10 @@ export function createScreencastController(options: {
           autoRepeat: event.repeat,
         },
       });
+      return true;
+    }
+    if (typesLineBreak(event)) {
+      setPendingKey({ identity, down, stamp, char: null });
       return true;
     }
     event.preventDefault();
@@ -5874,8 +5913,11 @@ export function createScreencastController(options: {
       source === "outside"
         ? keyReleaseIdentity(code, event.key)
         : heldKeyIdentity(code, event, source === "ime");
-    if (source === "ime" && pendingKey?.identity === identity)
+    if (source === "ime" && pendingKey?.identity === identity) {
       flushPendingKey();
+      // Its flush can queue an Enter for the grant (`flushKeyNamingNoField`).
+      if (pendingInput.length > 0 && holdKeyUp(event)) return true;
+    }
     const held = forwardedKeyDowns.get(identity);
     if (held === undefined) return false;
     forwardedKeyDowns.delete(identity);
@@ -6111,11 +6153,13 @@ export function createScreencastController(options: {
     if (refusedWordInput(native)) return true;
     if (!isMirroring()) return false;
     if (pendingKey !== null && native instanceof InputEvent) {
-      if (
-        !native.isComposing &&
-        native.inputType === "insertText" &&
-        native.data === pendingKey.down.key
-      ) {
+      const typedItself =
+        pendingKey.char === null
+          ? native.inputType === "insertLineBreak" ||
+            native.inputType === "insertParagraph"
+          : native.inputType === "insertText" &&
+            native.data === pendingKey.down.key;
+      if (!native.isComposing && typedItself) {
         flushPendingKey();
         beforeMirrorInput = null;
         mirrorValue = readMirrorControl(event.currentTarget);
