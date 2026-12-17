@@ -678,7 +678,12 @@ async function pushResolvedChat(
     // A pushed row is a registry row, never the document remainder.
     docResident: false,
   });
-  const record = chatRecordSummaryStreamV111Schema.parse(streamFields);
+  // The session is served by HOST_A: a chat of another computer reaches it
+  // through that inbox as a foreign row.
+  const record = chatRecordSummaryStreamV111Schema.parse({
+    ...streamFields,
+    origin: hostId === HOST_A ? "own" : "foreign",
+  });
   await act(async () => {
     handle.store
       .getState()
@@ -1130,11 +1135,33 @@ describe("CommGraphTile", () => {
       `comm-graph-node-notice-${LEGACY_CHAT_ID}`,
     );
     expect(notice.textContent).toBe("Host unknown");
-    // No subscription: an unresolved host is not a host to dial.
+    // No subscription: an unresolved host is not a host to dial. Conclusive
+    // once the render has settled: the snapshot hook's effects hand the host
+    // set to the subscription managers, which call the opener synchronously,
+    // and no timer stands between a host set and its dial.
     expect(openRequests).toEqual([]);
   });
 
+  it("keeps a row pushed while the record list is held when the list answers", async () => {
+    harness.teardown();
+    harness.install(SEED, "owner");
+    const release = harness.holdRecordList();
+    await renderTile();
+    await pushResolvedChat(CHAT_ID, "Pushed while held", HOST_B);
+
+    await act(async () => {
+      release();
+      await Promise.resolve();
+    });
+
+    await waitFor(() => {
+      expect(screen.getByText("Pushed while held")).toBeDefined();
+    });
+    expect(screen.queryByText("Orchestrator")).toBeNull();
+  });
+
   it("opens the relay for the resolved host while a carried chat stays captioned 'Host unknown'", async () => {
+    harness.teardown();
     harness.install(EMPTY_SEED, "owner");
     harness.holdRecordList();
     await renderTile();

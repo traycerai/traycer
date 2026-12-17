@@ -246,6 +246,12 @@ describe("a tile mounted on a chat whose reason is already known", () => {
     expect(liveHandle().store.getState().chats.byId[CHAT_ARTIFACT.id]).toBe(
       undefined,
     );
+    // The transcript opens first, on the chat session the account's list
+    // gives it, before the lane says anything about the chat.
+    await transcriptShown();
+    expect(liveHandle().store.getState().chats.byId[CHAT_ARTIFACT.id]).toBe(
+      undefined,
+    );
     // The lane's exemption, as the host announces it once the chat is made.
     act(() => {
       liveHandle().store.setState({
@@ -256,7 +262,6 @@ describe("a tile mounted on a chat whose reason is already known", () => {
       });
     });
 
-    await transcriptShown();
     await waitFor(() => {
       expect(screen.getByRole("button", { name: "Send" })).not.toBeNull();
     });
