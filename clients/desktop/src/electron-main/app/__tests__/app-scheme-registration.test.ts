@@ -45,7 +45,7 @@ const sandboxScheme: CustomScheme = {
 describe("registerAppScheme", () => {
   it.each([
     ["staging", { ...appPrivileges, codeCache: true }],
-    ["production", appPrivileges],
+    ["production", { ...appPrivileges, codeCache: true }],
     ["dev", appPrivileges],
   ] as const)(
     "registers the expected schemes for %s",
