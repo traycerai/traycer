@@ -1,0 +1,778 @@
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import {
+  cleanup,
+  fireEvent,
+  render,
+  screen,
+  waitFor,
+} from "@testing-library/react";
+import { userEvent } from "@testing-library/user-event";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import type {
+  BotConnectorSettingsRequest,
+  BotConnectorSettingsResult,
+} from "@traycer-clients/shared/host-client/bot-connector-settings";
+import type {
+  ConnectorBotKey,
+  ConnectorBindingDetails,
+  ConnectorProposalDecision,
+} from "@traycer/protocol/environment/connector-bot-settings";
+import { connectorProviderIdSchema } from "@traycer/protocol/environment/connector-bindings";
+import type {
+  ConnectorTriggerDescriptor,
+  ConnectorTriggerDescriptors,
+} from "@traycer/protocol/environment/connector-trigger-descriptors";
+import type { TriggerProposalStamp } from "@traycer/protocol/persistence/epic/connector-proposal";
+import { ChatStatusReadOnlyContext } from "@/components/chat/chat-status-capabilities";
+import { TriggerProposalLive } from "@/components/chat/segments/trigger-proposal-live";
+import { TriggerProposalProvider } from "@/components/chat/segments/trigger-proposal-provider";
+import {
+  useBotSettingsDialogStore,
+  closeBotSettings,
+} from "@/components/task-bots/bot-settings-dialog-store";
+import type {
+  BotConnectorSettingsClient,
+  BotConnectorSignIn,
+} from "@/hooks/bot-connectors/bot-connector-settings-client";
+import type { ConnectorSettingsIntent } from "@/stores/tabs/settings-open-intent-store";
+
+const state = vi.hoisted(() => ({
+  installKeys: [] as string[],
+  returnedInstallKey: null as string | null,
+  connectedCallback: null as ((installKey: string | null) => void) | null,
+  descriptorReads: 0,
+  invalidationGate: null as Promise<void> | null,
+  invalidationCalls: 0,
+  invalidationSettled: 0,
+  descriptorProvider: "sentry" as "sentry" | "github",
+  descriptorFailure: false,
+  listFailure: false,
+  decision: { state: "unseen" } as ConnectorProposalDecision | undefined,
+  binding: null as ConnectorBindingDetails | null,
+  alreadyAdded: false,
+  allowAnswerLost: false,
+  allowFailure: false,
+  dismissed: false,
+  requests: [] as unknown[],
+  allowWrites: [] as unknown[],
+  dismissRequests: [] as unknown[],
+  viewer: null as {
+    readonly client: BotConnectorSettingsClient;
+    readonly userId: string;
+    readonly signIn: BotConnectorSignIn;
+    readonly ready: boolean;
+  } | null,
+  hostClient: { clientId: "host-client" },
+}));
+
+vi.mock(
+  "@/hooks/bot-connectors/bot-connector-settings-read",
+  async (importOriginal) => ({
+    ...(await importOriginal<
+      typeof import("@/hooks/bot-connectors/bot-connector-settings-read")
+    >()),
+    useBotConnectorViewer: () => state.viewer,
+  }),
+);
+vi.mock("@/hooks/host/use-host-client-for-host-id", () => ({
+  useHostClientForHostId: () => state.hostClient,
+}));
+vi.mock("@/hooks/environment/use-host-own-environment", () => ({
+  useHostOwnEnvironment: () => ({
+    environmentId: "environment-1",
+    resolved: true,
+    failed: false,
+    local: false,
+    retry: vi.fn(),
+  }),
+}));
+vi.mock("@/hooks/host/use-host-supports-method", () => ({
+  useHostSupportsMethod: () => true,
+}));
+vi.mock("@/hooks/host/use-host-query", () => ({
+  useHostMutation: () => ({
+    isPending: false,
+    isError: false,
+    data: state.dismissed
+      ? { kind: "proposal", proposal: { dismissed: true } }
+      : undefined,
+    mutateAsync: (request: unknown) => {
+      state.dismissRequests.push(request);
+      state.dismissed = true;
+      return Promise.resolve({
+        kind: "proposal",
+        proposal: { dismissed: true },
+      });
+    },
+  }),
+}));
+vi.mock(
+  "@/hooks/environment/use-direct-connector-action",
+  async (importOriginal) => {
+    const original =
+      await importOriginal<
+        typeof import("@/hooks/environment/use-direct-connector-action")
+      >();
+    return {
+      ...original,
+      invalidateBotConnectorSettings: async (
+        ...args: Parameters<typeof original.invalidateBotConnectorSettings>
+      ) => {
+        state.invalidationCalls += 1;
+        if (state.invalidationGate !== null) await state.invalidationGate;
+        else await original.invalidateBotConnectorSettings(...args);
+        state.invalidationSettled += 1;
+      },
+    };
+  },
+);
+vi.mock("@/components/settings/environment/connector-settings-visit", () => ({
+  default: (props: {
+    readonly intent: ConnectorSettingsIntent;
+    readonly onReturn: (connected: boolean) => void;
+    readonly onConnected?: (eventsInstallKey: string | null) => void;
+  }) => (
+    <div
+      data-testid="connector-settings-visit"
+      data-catalogue={props.intent.catalogueId}
+      data-return-chat={
+        props.intent.returnTo.kind === "chat"
+          ? props.intent.returnTo.chatId
+          : ""
+      }
+    >
+      <button
+        type="button"
+        onClick={() => {
+          state.connectedCallback = props.onConnected ?? null;
+          props.onConnected?.(state.returnedInstallKey);
+        }}
+      >
+        Finish connection
+      </button>
+      <button type="button" onClick={() => props.onReturn(false)}>
+        Back
+      </button>
+    </div>
+  ),
+}));
+
+const BOT: ConnectorBotKey = {
+  taskId: "task-1",
+  botOwnerKey: "owner-1",
+  botChatId: "bot-chat-1",
+};
+const HOST_ID = "host-1";
+const BLOCK_ID = "proposal-block-1";
+const SIGN_IN: BotConnectorSignIn = {
+  identity: "user-1",
+  session: 1,
+  credential: 1,
+};
+const PROPOSAL: TriggerProposalStamp = {
+  catalogueId: "sentry",
+  scopeKey: "project:checkout-web",
+  scopeLabel: "checkout-web",
+  eventKind: "issue.created",
+  filters: { levels: ["fatal"] },
+  reason: "Find fatal checkout errors.",
+  installSnapshot: { state: "disconnected" },
+  dismissed: false,
+};
+const EVENT: ConnectorTriggerDescriptor["bindingSchema"]["triggers"][number] = {
+  kind: "issue.created",
+  label: "Issue created",
+  sender: "system",
+  requiresExistingConversation: false,
+  addressesBot: false,
+  parameters: [{ key: "levels", type: "string-list", required: false }],
+};
+
+const GITHUB_EVENT: ConnectorTriggerDescriptor["bindingSchema"]["triggers"][number] =
+  {
+    kind: "issue_opened",
+    label: "Issue opened",
+    sender: "system",
+    requiresExistingConversation: false,
+    addressesBot: false,
+    parameters: [],
+  };
+
+const GITHUB_PROPOSAL: TriggerProposalStamp = {
+  catalogueId: "github",
+  scopeKey: "repo:traycerai/traycer",
+  scopeLabel: "traycerai/traycer",
+  eventKind: "issue_opened",
+  filters: {},
+  reason: "Watch issues in this repository.",
+  installSnapshot: { state: "disconnected" },
+  dismissed: false,
+};
+
+function descriptors(
+  installKeys: readonly string[],
+  provider: "sentry" | "github",
+): ConnectorTriggerDescriptors {
+  const entry: Pick<ConnectorTriggerDescriptor, "provider" | "bindingSchema"> =
+    provider === "sentry"
+      ? {
+          provider: "sentry" as const,
+          bindingSchema: { scopeKinds: ["project"], triggers: [EVENT] },
+        }
+      : {
+          provider: "github" as const,
+          bindingSchema: { scopeKinds: ["repo"], triggers: [GITHUB_EVENT] },
+        };
+  return {
+    providers: [
+      {
+        ...entry,
+        installs: installKeys.map((installKey) => ({
+          installKey,
+          accountDisplayName: `Account ${installKey}`,
+        })),
+      },
+    ],
+  };
+}
+
+function bindingFor(
+  installKey: string,
+  paused: boolean,
+  origin: "chat" | "manual",
+  originRef: string | null,
+): ConnectorBindingDetails {
+  return {
+    id: "binding-1",
+    taskId: BOT.taskId,
+    botOwnerKey: BOT.botOwnerKey,
+    botChatId: BOT.botChatId,
+    provider: state.descriptorProvider,
+    installKey,
+    scopeKey: PROPOSAL.scopeKey,
+    triggers: [{ kind: PROPOSAL.eventKind, parameters: PROPOSAL.filters }],
+    createdByUserId: "user-1",
+    createdAt: "2026-12-17T10:00:00.000Z",
+    updatedAt: "2026-12-17T10:00:00.000Z",
+    paused,
+    origin,
+    originRef,
+  };
+}
+
+function answer(
+  request: BotConnectorSettingsRequest,
+): BotConnectorSettingsResult {
+  state.requests.push(request);
+  switch (request.op) {
+    case "bindings.list":
+      if (state.listFailure) return { kind: "unavailable" };
+      return {
+        kind: "ok",
+        answer: {
+          op: "bindings.list",
+          bindings: state.binding === null ? [] : [state.binding],
+          supportsPause: true,
+          ...(state.decision === undefined
+            ? {}
+            : { proposalDecision: state.decision }),
+        },
+      };
+    case "descriptors.list":
+      if (state.descriptorFailure) return { kind: "not_found" };
+      return {
+        kind: "ok",
+        answer: {
+          op: "descriptors.list",
+          descriptors: descriptors(state.installKeys, state.descriptorProvider),
+        },
+      };
+    case "bindings.allow": {
+      state.allowWrites.push(request.write);
+      if (state.allowFailure) return { kind: "not_found" };
+      const binding = bindingFor(
+        request.write.installKey,
+        false,
+        state.alreadyAdded ? "manual" : "chat",
+        state.alreadyAdded ? null : BLOCK_ID,
+      );
+      const added: ConnectorBindingDetails = {
+        ...binding,
+        provider: connectorProviderIdSchema.parse(request.write.catalogueId),
+        scopeKey: request.write.scopeKey,
+        triggers: [
+          { kind: request.write.eventKind, parameters: request.write.filters },
+        ],
+      };
+      state.binding = added;
+      state.decision = {
+        state: "bound",
+        bindingId: added.id,
+        createdAt: added.createdAt,
+      };
+      if (state.allowAnswerLost) return { kind: "unavailable" };
+      return {
+        kind: "ok",
+        answer: {
+          op: "bindings.allow",
+          binding: added,
+          alreadyAdded: state.alreadyAdded,
+        },
+      };
+    }
+    default:
+      return { kind: "unavailable" };
+  }
+}
+
+function mount(
+  proposal: TriggerProposalStamp,
+  options: { readonly canEdit: boolean; readonly readOnly: boolean },
+) {
+  return mountForBlock(proposal, options, BLOCK_ID);
+}
+
+function mountForBlock(
+  proposal: TriggerProposalStamp,
+  options: { readonly canEdit: boolean; readonly readOnly: boolean },
+  blockId: string,
+) {
+  const client = new QueryClient({
+    defaultOptions: { queries: { retry: false }, mutations: { retry: false } },
+  });
+  const tree = (
+    <QueryClientProvider client={client}>
+      <ChatStatusReadOnlyContext value={options.readOnly}>
+        <TriggerProposalProvider
+          bot={BOT}
+          hostId={HOST_ID}
+          canEdit={options.canEdit}
+        >
+          <TriggerProposalLive blockId={blockId} proposal={proposal} />
+        </TriggerProposalProvider>
+      </ChatStatusReadOnlyContext>
+    </QueryClientProvider>
+  );
+  return render(tree);
+}
+
+beforeEach(() => {
+  state.installKeys = [];
+  state.returnedInstallKey = "sentry-install-1";
+  state.connectedCallback = null;
+  state.descriptorReads = 0;
+  state.invalidationGate = null;
+  state.invalidationCalls = 0;
+  state.invalidationSettled = 0;
+  state.descriptorProvider = "sentry";
+  state.descriptorFailure = false;
+  state.listFailure = false;
+  state.decision = { state: "unseen" };
+  state.binding = null;
+  state.alreadyAdded = false;
+  state.allowAnswerLost = false;
+  state.allowFailure = false;
+  state.dismissed = false;
+  state.requests = [];
+  state.allowWrites = [];
+  state.dismissRequests = [];
+  const client: BotConnectorSettingsClient = {
+    signIn: () => SIGN_IN,
+    subscribe: () => () => undefined,
+    send: (request) => {
+      if (request.op === "descriptors.list") {
+        state.descriptorReads += 1;
+      }
+      return Promise.resolve(answer(request));
+    },
+  };
+  state.viewer = { client, userId: "user-1", signIn: SIGN_IN, ready: true };
+});
+
+afterEach(() => {
+  cleanup();
+  closeBotSettings();
+});
+
+describe("TriggerProposalLive", () => {
+  it("connects to Sentry, re-reads accounts, allows once, then opens Manage triggers", async () => {
+    const view = mount(PROPOSAL, { canEdit: true, readOnly: false });
+    await screen.findByRole("button", { name: "Connect" });
+    fireEvent.click(screen.getByRole("button", { name: "Connect" }));
+    const visit = await screen.findByTestId("connector-settings-visit");
+    expect(visit.getAttribute("data-catalogue")).toBe("sentry");
+    expect(visit.getAttribute("data-return-chat")).toBe(BOT.botChatId);
+    state.installKeys = ["sentry-install-1"];
+    fireEvent.click(screen.getByRole("button", { name: "Finish connection" }));
+
+    const allow = await screen.findByRole("button", { name: "Allow" });
+    expect(screen.getByRole("button", { name: "Not now" })).toBeTruthy();
+    fireEvent.click(allow);
+    await screen.findByText("Trigger added");
+    expect(state.allowWrites).toHaveLength(1);
+    expect(state.allowWrites[0]).toMatchObject({
+      taskId: BOT.taskId,
+      botOwnerKey: BOT.botOwnerKey,
+      botChatId: BOT.botChatId,
+      proposalRef: BLOCK_ID,
+      installKey: "sentry-install-1",
+      installSnapshot: { state: "disconnected" },
+      catalogueId: "sentry",
+      scopeKey: PROPOSAL.scopeKey,
+      eventKind: PROPOSAL.eventKind,
+      filters: PROPOSAL.filters,
+    });
+    expect(state.allowWrites[0]).not.toHaveProperty("reason");
+    expect(state.allowWrites[0]).not.toHaveProperty("scopeLabel");
+
+    const manage = screen.getByRole("button", { name: "Manage" });
+    fireEvent.click(manage);
+    const target = useBotSettingsDialogStore.getState().target;
+    expect(target?.taskId).toBe(BOT.taskId);
+    expect(target?.botChatId).toBe(BOT.botChatId);
+    expect(target?.initialTab).toBe("triggers");
+    expect(target?.opener).toBe(manage);
+    view.unmount();
+  });
+
+  it("requires a new Connect visit when A is replaced by B during descriptor refresh", async () => {
+    let releaseInvalidation = (): void => undefined;
+    state.invalidationGate = new Promise<void>((resolve) => {
+      releaseInvalidation = resolve;
+    });
+    mount(PROPOSAL, { canEdit: true, readOnly: false });
+    fireEvent.click(await screen.findByRole("button", { name: "Connect" }));
+    await screen.findByTestId("connector-settings-visit");
+
+    state.installKeys = ["install-b"];
+    state.returnedInstallKey = "install-a";
+    const readsBeforeConnect = state.descriptorReads;
+    fireEvent.click(screen.getByRole("button", { name: "Finish connection" }));
+    await waitFor(() => expect(state.invalidationCalls).toBe(1));
+    const repeatedReturn = state.connectedCallback;
+    if (repeatedReturn === null)
+      throw new Error("Settings did not retain its completion callback.");
+    repeatedReturn("install-b");
+    releaseInvalidation();
+    await waitFor(() =>
+      expect(state.descriptorReads).toBeGreaterThan(readsBeforeConnect),
+    );
+
+    await screen.findByText("Connection changed");
+    expect(screen.getByRole("button", { name: "Connect" })).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "Allow" })).toBeNull();
+    expect(state.allowWrites).toHaveLength(0);
+
+    fireEvent.click(screen.getByRole("button", { name: "Connect" }));
+    await screen.findByTestId("connector-settings-visit");
+    expect(screen.queryByRole("button", { name: "Allow" })).toBeNull();
+    state.returnedInstallKey = "install-b";
+    fireEvent.click(screen.getByRole("button", { name: "Finish connection" }));
+    const allow = await screen.findByRole("button", { name: "Allow" });
+    expect(state.allowWrites).toHaveLength(0);
+    fireEvent.click(allow);
+    await screen.findByText("Trigger added");
+    expect(state.allowWrites[0]).toMatchObject({ installKey: "install-b" });
+  });
+
+  it("requires a new proposal when a connected original install was replaced", async () => {
+    state.installKeys = ["replacement-install"];
+    state.returnedInstallKey = "replacement-install";
+    const proposal: TriggerProposalStamp = {
+      ...PROPOSAL,
+      installSnapshot: {
+        state: "connected",
+        installKeys: ["original-install"],
+      },
+    };
+    mount(proposal, { canEdit: true, readOnly: false });
+    await screen.findByText("Connection changed");
+    fireEvent.click(screen.getByRole("button", { name: "Connect" }));
+    await screen.findByTestId("connector-settings-visit");
+    fireEvent.click(screen.getByRole("button", { name: "Finish connection" }));
+
+    await screen.findByText("New proposal needed");
+    expect(screen.queryByRole("button", { name: "Allow" })).toBeNull();
+    expect(state.allowWrites).toHaveLength(0);
+  });
+
+  it("ignores a late Settings return after Back and keeps a newer visit open", async () => {
+    let releaseInvalidation = (): void => undefined;
+    state.invalidationGate = new Promise<void>((resolve) => {
+      releaseInvalidation = resolve;
+    });
+    mount(PROPOSAL, { canEdit: true, readOnly: false });
+    fireEvent.click(await screen.findByRole("button", { name: "Connect" }));
+    await screen.findByTestId("connector-settings-visit");
+    const descriptorReadsBeforeVisit = state.descriptorReads;
+    state.installKeys = ["sentry-install-1"];
+    fireEvent.click(screen.getByRole("button", { name: "Finish connection" }));
+    await waitFor(() => expect(state.invalidationCalls).toBe(1));
+
+    fireEvent.click(screen.getByRole("button", { name: "Back" }));
+    await screen.findByRole("button", { name: "Connect" });
+    fireEvent.click(screen.getByRole("button", { name: "Connect" }));
+    await screen.findByTestId("connector-settings-visit");
+
+    releaseInvalidation();
+    await waitFor(() => expect(state.invalidationSettled).toBe(1));
+    expect(screen.getByTestId("connector-settings-visit")).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "Allow" })).toBeNull();
+    expect(state.descriptorReads).toBe(descriptorReadsBeforeVisit);
+  });
+
+  it("reports read failures as unavailable without offering Allow", async () => {
+    state.listFailure = true;
+    mount(PROPOSAL, { canEdit: true, readOnly: false });
+    await screen.findByText("Unavailable");
+    expect(screen.getByRole("button", { name: "Retry" })).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "Allow" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Connect" })).toBeNull();
+  });
+
+  it("turns a failed fresh descriptor read into Unavailable", async () => {
+    state.installKeys = ["sentry-install-1"];
+    const proposal: TriggerProposalStamp = {
+      ...PROPOSAL,
+      installSnapshot: {
+        state: "connected",
+        installKeys: ["sentry-install-1"],
+      },
+    };
+    mount(proposal, { canEdit: true, readOnly: false });
+    const allow = await screen.findByRole("button", { name: "Allow" });
+    state.descriptorFailure = true;
+    fireEvent.click(allow);
+    await screen.findByText("Unavailable");
+    expect(state.allowWrites).toHaveLength(0);
+    expect(screen.queryByRole("button", { name: "Allow" })).toBeNull();
+  });
+
+  it("shows Scope unavailable only when the Allow route refuses the scope", async () => {
+    state.installKeys = ["sentry-install-1"];
+    state.allowFailure = true;
+    const proposal: TriggerProposalStamp = {
+      ...PROPOSAL,
+      installSnapshot: {
+        state: "connected",
+        installKeys: ["sentry-install-1"],
+      },
+    };
+    mount(proposal, { canEdit: true, readOnly: false });
+    fireEvent.click(await screen.findByRole("button", { name: "Allow" }));
+    await screen.findByText("Scope unavailable");
+    expect(state.allowWrites).toHaveLength(1);
+    expect(state.binding).toBeNull();
+  });
+
+  it("requires an explicit choice from the proposal's original accounts", async () => {
+    const user = userEvent.setup();
+    state.installKeys = [
+      "sentry-install-1",
+      "sentry-install-2",
+      "replacement-install",
+    ];
+    const proposal: TriggerProposalStamp = {
+      ...PROPOSAL,
+      installSnapshot: {
+        state: "connected",
+        installKeys: ["sentry-install-1", "sentry-install-2"],
+      },
+    };
+    mount(proposal, { canEdit: true, readOnly: false });
+    const allow = await screen.findByRole("button", { name: "Allow" });
+    expect(allow).toHaveProperty("disabled", true);
+    expect(state.allowWrites).toHaveLength(0);
+
+    await user.click(screen.getByRole("combobox", { name: "Account" }));
+    expect(
+      screen.queryByRole("option", { name: "Account replacement-install" }),
+    ).toBeNull();
+    await user.click(
+      await screen.findByRole("option", { name: "Account sentry-install-2" }),
+    );
+    await waitFor(() => expect(allow).toHaveProperty("disabled", false));
+    expect(state.allowWrites).toHaveLength(0);
+    await user.click(allow);
+    await screen.findByText("Trigger added");
+    expect(state.allowWrites[0]).toMatchObject({
+      installKey: "sentry-install-2",
+    });
+  });
+
+  it("requires explicit account selection for disconnected GitHub even with one offer", async () => {
+    const user = userEvent.setup();
+    state.descriptorProvider = "github";
+    mount(GITHUB_PROPOSAL, { canEdit: true, readOnly: false });
+    fireEvent.click(await screen.findByRole("button", { name: "Connect" }));
+    await screen.findByTestId("connector-settings-visit");
+
+    state.installKeys = ["github-install-1"];
+    state.returnedInstallKey = null;
+    fireEvent.click(screen.getByRole("button", { name: "Finish connection" }));
+    const allow = await screen.findByRole("button", { name: "Allow" });
+    expect(allow).toHaveProperty("disabled", true);
+    expect(state.allowWrites).toHaveLength(0);
+
+    await user.click(screen.getByRole("combobox", { name: "Account" }));
+    await user.click(
+      await screen.findByRole("option", { name: "Account github-install-1" }),
+    );
+    await waitFor(() => expect(allow).toHaveProperty("disabled", false));
+    expect(state.allowWrites).toHaveLength(0);
+    await user.click(allow);
+    await screen.findByText("Trigger added");
+    expect(state.allowWrites[0]).toMatchObject({
+      catalogueId: "github",
+      installKey: "github-install-1",
+    });
+  });
+
+  it("dismisses only after Not now and sends the block-bound RPC", async () => {
+    state.installKeys = ["sentry-install-1"];
+    const proposal: TriggerProposalStamp = {
+      ...PROPOSAL,
+      installSnapshot: {
+        state: "connected",
+        installKeys: ["sentry-install-1"],
+      },
+    };
+    mount(proposal, { canEdit: true, readOnly: false });
+    const dismiss = await screen.findByRole("button", { name: "Not now" });
+    expect(state.dismissRequests).toHaveLength(0);
+    fireEvent.click(dismiss);
+    await waitFor(() =>
+      expect(screen.queryByTestId("trigger-proposal")).toBeNull(),
+    );
+    expect(state.dismissRequests).toEqual([
+      {
+        epicId: BOT.taskId,
+        chatId: BOT.botChatId,
+        blockId: BLOCK_ID,
+        action: "dismiss",
+      },
+    ]);
+  });
+
+  it("shows Already added for a manual duplicate with no proposal origin", async () => {
+    state.installKeys = ["sentry-install-1"];
+    state.alreadyAdded = true;
+    const proposal: TriggerProposalStamp = {
+      ...PROPOSAL,
+      installSnapshot: {
+        state: "connected",
+        installKeys: ["sentry-install-1"],
+      },
+    };
+    mount(proposal, { canEdit: true, readOnly: false });
+    fireEvent.click(await screen.findByRole("button", { name: "Allow" }));
+    await screen.findByText("Already added");
+    expect(state.binding?.origin).toBe("manual");
+    expect(state.binding?.originRef).toBeNull();
+  });
+
+  it("reopens a lost manual Allow as Already added", async () => {
+    state.installKeys = ["sentry-install-1"];
+    state.alreadyAdded = true;
+    state.allowAnswerLost = true;
+    const proposal: TriggerProposalStamp = {
+      ...PROPOSAL,
+      installSnapshot: {
+        state: "connected",
+        installKeys: ["sentry-install-1"],
+      },
+    };
+    mount(proposal, { canEdit: true, readOnly: false });
+    fireEvent.click(await screen.findByRole("button", { name: "Allow" }));
+    await screen.findByText("Already added");
+    expect(state.binding?.origin).toBe("manual");
+    expect(state.binding?.originRef).toBeNull();
+    expect(state.allowWrites).toHaveLength(1);
+
+    cleanup();
+    mount(proposal, { canEdit: true, readOnly: false });
+    await screen.findByText("Already added");
+    expect(screen.queryByRole("button", { name: "Allow" })).toBeNull();
+    expect(state.allowWrites).toHaveLength(1);
+  });
+
+  it("uses durable binding originRef without treating another proposal as its own, and keeps Paused first", async () => {
+    state.installKeys = ["sentry-install-1"];
+    const proposal: TriggerProposalStamp = {
+      ...PROPOSAL,
+      installSnapshot: {
+        state: "connected",
+        installKeys: ["sentry-install-1"],
+      },
+    };
+    state.binding = bindingFor(
+      "sentry-install-1",
+      false,
+      "chat",
+      "older-proposal-block",
+    );
+    state.decision = {
+      state: "bound",
+      bindingId: state.binding.id,
+      createdAt: state.binding.createdAt,
+    };
+    mountForBlock(
+      proposal,
+      { canEdit: true, readOnly: false },
+      "new-proposal-block",
+    );
+    await screen.findByText("Already added");
+
+    cleanup();
+    state.binding = bindingFor(
+      "sentry-install-1",
+      true,
+      "chat",
+      "older-proposal-block",
+    );
+    mountForBlock(
+      proposal,
+      { canEdit: true, readOnly: false },
+      "another-proposal-block",
+    );
+    await screen.findByText("Paused");
+    expect(screen.getByRole("button", { name: "Manage" })).toBeTruthy();
+  });
+
+  it("keeps a missing decision, removed proposal or mismatched bound receipt actionless", async () => {
+    const cases: ReadonlyArray<{
+      readonly decision: ConnectorProposalDecision | undefined;
+      readonly status: string;
+    }> = [
+      { decision: undefined, status: "Unavailable" },
+      { decision: { state: "removed" }, status: "Removed" },
+      { decision: { state: "disconnected" }, status: "Disconnected" },
+      {
+        decision: {
+          state: "bound",
+          bindingId: "another-binding",
+          createdAt: "2026-12-17T10:00:00.000Z",
+        },
+        status: "Unavailable",
+      },
+    ];
+    for (const entry of cases) {
+      cleanup();
+      state.decision = entry.decision;
+      state.binding = null;
+      mount(PROPOSAL, { canEdit: true, readOnly: false });
+      await screen.findByText(entry.status);
+      expect(screen.queryByRole("button", { name: "Allow" })).toBeNull();
+      expect(screen.queryByRole("button", { name: "Connect" })).toBeNull();
+      expect(screen.queryByRole("button", { name: "Manage" })).toBeNull();
+    }
+  });
+
+  it("renders a read-only proposal without settings reads or actions", async () => {
+    mount(PROPOSAL, { canEdit: false, readOnly: false });
+    await screen.findByText("Issue created");
+    expect(screen.queryByRole("button", { name: "Allow" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Connect" })).toBeNull();
+    expect(state.requests).toHaveLength(0);
+  });
+});

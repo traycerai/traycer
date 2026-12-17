@@ -91,6 +91,7 @@ import {
 } from "@/lib/composer/tiptap-json-content";
 import { isRenderableSubAgentBlock } from "@/lib/chat/subagent-blocks";
 import { isDrainingQueueItem } from "@/lib/chat/draining-queue-item";
+import { isSkillChangeToolName } from "@/lib/chat/skill-change-tools";
 import { groupArtifactFolderChanges } from "@/lib/chat/artifact-folder-bundles";
 import {
   isTransientLiveAssistantMessageId,
@@ -452,11 +453,13 @@ function toolCallBlockContentVersion(
   const receipt = absentAsNull(block.agentMessageReceipt);
   const proposal = block.sandboxSetupProposal;
   const connectorProposal = block.connectorProposal;
+  const triggerProposal = block.triggerProposal;
   if (
     delivery === null &&
     receipt === null &&
     proposal === undefined &&
-    connectorProposal === undefined
+    connectorProposal === undefined &&
+    triggerProposal === undefined
   ) {
     return 0;
   }
@@ -470,6 +473,9 @@ function toolCallBlockContentVersion(
   }
   if (connectorProposal !== undefined) {
     hash = hashStringField(hash, JSON.stringify(connectorProposal));
+  }
+  if (triggerProposal !== undefined) {
+    hash = hashStringField(hash, JSON.stringify(triggerProposal));
   }
   return hash;
 }
@@ -5956,6 +5962,65 @@ function toolCallSandboxField(
   return sandbox === null ? {} : { sandbox };
 }
 
+/** A call's segment, with every stamp its block carries. */
+function toolCallSegment(
+  block: Extract<OpenContentBlock, { type: "tool_call" }>,
+): Omit<ToolSegment, "id"> {
+  return {
+    kind: "tool",
+    toolName: block.toolName,
+    inputSummary: block.inputSummary,
+    inputDetail: block.inputDetail,
+    taskTodoItems: block.taskTodoItems,
+    error: block.error,
+    agentMessageSend: absentAsNull(block.agentMessageSend),
+    ...(block.externalReply === undefined
+      ? {}
+      : { externalReply: block.externalReply }),
+    managedCommand: block.managedCommand,
+    agentMessageReceipt: absentAsNull(block.agentMessageReceipt),
+    agentMessageDelivery: absentAsNull(block.agentMessageDelivery),
+    botSendReceipt: botSendReceiptOf(block.botSendReceipt),
+    status: block.status,
+    isStreaming: block.status === "streaming",
+    endState: segmentEndState(block.status),
+    stopped: block.stopped,
+    progress: block.progress,
+    backgroundOutput: block.backgroundOutput,
+    backgroundTask: block.backgroundTask,
+    startedAt: block.startedAt ?? block.timestamp,
+    durationMs: backgroundToolDurationMs(block),
+    parentId: block.parentBlockId ?? null,
+    imageResults: block.imageResults,
+    artifact: toolCallArtifactStamp(block),
+    mcpApp: toolCallMcpAppStamp(block),
+    feedbackDraft: toolCallFeedbackDraftStamp(block),
+    ...toolCallRequestField(block),
+    ...(block.sandboxSetupProposal === undefined
+      ? {}
+      : { sandboxSetupProposal: block.sandboxSetupProposal }),
+    ...(block.connectorProposal === undefined
+      ? {}
+      : { connectorProposal: block.connectorProposal }),
+    ...(block.triggerProposal === undefined
+      ? {}
+      : { triggerProposal: block.triggerProposal }),
+    ...toolCallSandboxField(block),
+    ...(block.quotedPersonMessage === undefined
+      ? {}
+      : { quotedPersonMessage: block.quotedPersonMessage }),
+    ...(block.nextSteps === undefined || block.nextSteps.length === 0
+      ? {}
+      : { nextSteps: block.nextSteps }),
+    ...(block.personReaction === undefined
+      ? {}
+      : { personReaction: block.personReaction }),
+    ...(block.skillChange === undefined
+      ? {}
+      : { skillChange: block.skillChange }),
+  };
+}
+
 const BLOCK_HANDLERS: {
   [K in OpenContentBlock["type"]]: (
     block: Extract<OpenContentBlock, { type: K }>,
@@ -6017,53 +6082,17 @@ const BLOCK_HANDLERS: {
           ),
           ...parentIdField(block.parentBlockId),
         },
-  tool_call: (block) => ({
-    kind: "tool",
-    toolName: block.toolName,
-    inputSummary: block.inputSummary,
-    inputDetail: block.inputDetail,
-    taskTodoItems: block.taskTodoItems,
-    error: block.error,
-    agentMessageSend: absentAsNull(block.agentMessageSend),
-    ...(block.externalReply === undefined
-      ? {}
-      : { externalReply: block.externalReply }),
-    managedCommand: block.managedCommand,
-    agentMessageReceipt: absentAsNull(block.agentMessageReceipt),
-    agentMessageDelivery: absentAsNull(block.agentMessageDelivery),
-    botSendReceipt: botSendReceiptOf(block.botSendReceipt),
-    status: block.status,
-    isStreaming: block.status === "streaming",
-    endState: segmentEndState(block.status),
-    stopped: block.stopped,
-    progress: block.progress,
-    backgroundOutput: block.backgroundOutput,
-    backgroundTask: block.backgroundTask,
-    startedAt: block.startedAt ?? block.timestamp,
-    durationMs: backgroundToolDurationMs(block),
-    parentId: block.parentBlockId ?? null,
-    imageResults: block.imageResults,
-    artifact: toolCallArtifactStamp(block),
-    mcpApp: toolCallMcpAppStamp(block),
-    feedbackDraft: toolCallFeedbackDraftStamp(block),
-    ...toolCallRequestField(block),
-    ...(block.sandboxSetupProposal === undefined
-      ? {}
-      : { sandboxSetupProposal: block.sandboxSetupProposal }),
-    ...(block.connectorProposal === undefined
-      ? {}
-      : { connectorProposal: block.connectorProposal }),
-    ...toolCallSandboxField(block),
-    ...(block.quotedPersonMessage === undefined
-      ? {}
-      : { quotedPersonMessage: block.quotedPersonMessage }),
-    ...(block.nextSteps === undefined || block.nextSteps.length === 0
-      ? {}
-      : { nextSteps: block.nextSteps }),
-    ...(block.personReaction === undefined
-      ? {}
-      : { personReaction: block.personReaction }),
-  }),
+  tool_call: (block) =>
+    (block.skillChange === undefined &&
+      isSkillChangeToolName(block.toolName)) ||
+    // The host stamps a separate card. Never render the agent's arguments
+    // as a second proposal alongside it.
+    (block.triggerProposal === undefined &&
+      /^(?:mcp__traycer_a2a__|traycer_a2a(?:__|[/._]))?traycer_propose_trigger$/.test(
+        block.toolName,
+      ))
+      ? null
+      : toolCallSegment(block),
   file_change: (block) => ({
     kind: "file_change",
     filePath: block.filePath,

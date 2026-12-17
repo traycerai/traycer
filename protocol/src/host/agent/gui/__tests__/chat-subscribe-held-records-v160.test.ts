@@ -3,6 +3,7 @@ import { hostStreamRpcRegistry } from "@traycer/protocol/host/registry";
 import {
   chatSubscribeV159,
   chatSubscribeV160,
+  chatSubscribeV161,
   chatSubscribeWindowedServerFrameSchema,
   openChatSubscribeWindowedServerFrameSchema,
 } from "@traycer/protocol/host/agent/gui/subscribe";
@@ -118,20 +119,28 @@ function rangeFrame(
 describe("chat.subscribe@1.60 held records", () => {
   const line = hostStreamRpcRegistry["chat.subscribe"][1];
 
-  it("is the line after next steps and the latest one", () => {
+  it("is the line after next steps, below the head", () => {
     expect(CHAT_SUBSCRIBE_HELD_RECORDS_MINOR).toBe(
       CHAT_SUBSCRIBE_REPLY_NEXT_STEPS_MINOR + 1,
     );
-    expect(line.latestMinor).toBe(CHAT_SUBSCRIBE_HELD_RECORDS_MINOR);
+    expect(line.latestMinor).toBeGreaterThan(CHAT_SUBSCRIBE_HELD_RECORDS_MINOR);
     expect(line.versions[59].contract).toBe(chatSubscribeV159);
     expect(line.versions[60].contract).toBe(chatSubscribeV160);
     expect(chatSubscribeV160.schemaVersion).toEqual({ major: 1, minor: 60 });
   });
 
   // Projection passes a skill change block to every peer at or above its
-  // minor, so whatever opens the next line must be the skill change card.
-  it("keeps the next minor for the skill change stamp, which no line carries yet", () => {
-    expect(CHAT_SUBSCRIBE_SKILL_CHANGE_MINOR).toBe(line.latestMinor + 1);
+  // registered minor.
+  it("registers the skill change stamp immediately after held records", () => {
+    expect(CHAT_SUBSCRIBE_SKILL_CHANGE_MINOR).toBe(
+      CHAT_SUBSCRIBE_HELD_RECORDS_MINOR + 1,
+    );
+    expect(line.latestMinor).toBeGreaterThanOrEqual(
+      CHAT_SUBSCRIBE_SKILL_CHANGE_MINOR,
+    );
+    expect(line.versions[CHAT_SUBSCRIBE_SKILL_CHANGE_MINOR].contract).toBe(
+      chatSubscribeV161,
+    );
   });
 
   it("lets a client declare held records only on 1.60 or later", () => {

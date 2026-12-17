@@ -2,6 +2,8 @@ import {
   CHAT_SUBSCRIBE_EXTERNAL_MESSAGE_MINOR,
   CHAT_SUBSCRIBE_CONNECTOR_PROPOSAL_MINOR,
   CHAT_SUBSCRIBE_REPLY_NEXT_STEPS_MINOR,
+  CHAT_SUBSCRIBE_SKILL_CHANGE_MINOR,
+  CHAT_SUBSCRIBE_TRIGGER_PROPOSAL_MINOR,
 } from "./chat-subscribe-connector-minors";
 import { CHAT_SUBSCRIBE_HELD_RECORDS_MINOR } from "./chat-subscribe-held-records";
 import {
@@ -144,6 +146,7 @@ import {
   openRuntimeEventSchemaPreConnectorProposal,
   openRuntimeEventSchemaPreNextSteps,
   openRuntimeEventSchemaPreSkillChange,
+  openRuntimeEventSchemaPreTriggerProposal,
   openRuntimeEventSchemaPreSandboxSetupProposal,
   openRuntimeEventSchemaPreSandbox,
   openRuntimeEventSchemaPreNotApplied,
@@ -204,6 +207,7 @@ import {
   openChatRangeResponseSchemaPreHeldRecords,
   openChatRangeResponseSchemaPreNextSteps,
   openChatRangeResponseSchemaPreSkillChange,
+  openChatRangeResponseSchemaPreTriggerProposal,
   openChatRangeResponseSchemaPreRemoteShell,
   openChatRangeResponseSchemaPreQuotedPerson,
   openChatRangeResponseSchemaPreRequest,
@@ -228,6 +232,7 @@ import {
   openChatTranscriptWindowSchemaPreConnectorProposal,
   openChatTranscriptWindowSchemaPreNextSteps,
   openChatTranscriptWindowSchemaPreSkillChange,
+  openChatTranscriptWindowSchemaPreTriggerProposal,
   openChatTranscriptWindowSchemaPreRemoteShell,
   openChatTranscriptWindowSchemaPreQuotedPerson,
   openChatTranscriptWindowSchemaPreRequest,
@@ -9965,6 +9970,50 @@ const openChatSubscribeWindowedServerFrameSchemaV160 = lazySchema(() =>
   ]),
 );
 
+/** The open server frame `chat.subscribe@1.61` ships: 1.60's frames with a skill change on the tool block. */
+const openChatSubscribeWindowedServerFrameSchemaV161 = lazySchema(() =>
+  z.discriminatedUnion("kind", [
+    ...composeOpenChatWindowedServerFrameSchema({
+      snapshot: openChatWindowedSnapshotSchema.extend({
+        ...accountWaitFieldsV146,
+        tail: openChatTranscriptWindowSchemaPreTriggerProposal,
+        ...pendingRequestsFields,
+      }),
+      turnState: chatSubscribeTurnStateChangedServerFrameSchemaV155,
+      range: openChatRangeResponseSchemaPreTriggerProposal,
+      runtimeEvent: openRuntimeEventSchemaPreTriggerProposal,
+      managedCommandsChanged:
+        chatSubscribeManagedCommandsChangedServerFrameSchemaV151,
+      common: chatSubscribeCommonServerFrameSchemasOpenHarnessV155,
+      skeletonChunk: chatSubscribeSkeletonChunkServerFrameSchemaV153,
+      indexChanged: chatSubscribeIndexChangedServerFrameSchemaV153,
+    }).options,
+    chatSubscribePersonWriteChangedServerFrameSchema,
+  ]),
+);
+
+/** A host-stamped trigger proposal on rows and live completions. */
+const openChatSubscribeWindowedServerFrameSchemaV162 = lazySchema(() =>
+  z.discriminatedUnion("kind", [
+    ...composeOpenChatWindowedServerFrameSchema({
+      snapshot: openChatWindowedSnapshotSchema.extend({
+        ...accountWaitFieldsV146,
+        tail: openChatTranscriptWindowSchema,
+        ...pendingRequestsFields,
+      }),
+      turnState: chatSubscribeTurnStateChangedServerFrameSchemaV155,
+      range: openChatRangeResponseSchema,
+      runtimeEvent: openRuntimeEventSchema,
+      managedCommandsChanged:
+        chatSubscribeManagedCommandsChangedServerFrameSchemaV151,
+      common: chatSubscribeCommonServerFrameSchemasOpenHarnessV155,
+      skeletonChunk: chatSubscribeSkeletonChunkServerFrameSchemaV153,
+      indexChanged: chatSubscribeIndexChangedServerFrameSchemaV153,
+    }).options,
+    chatSubscribePersonWriteChangedServerFrameSchema,
+  ]),
+);
+
 export const openChatSubscribeWindowedServerFrameSchema = lazySchema(() =>
   z.discriminatedUnion("kind", [
     ...composeOpenChatWindowedServerFrameSchema({
@@ -10572,6 +10621,39 @@ export const chatSubscribeV160 = defineStreamRpcContract({
   openRequestSchema: chatSubscribeV159.openRequestSchema,
   serverFrameSchema: openChatSubscribeWindowedServerFrameSchemaV160,
   clientFrameSchema: chatSubscribeWindowedClientFrameSchema,
+});
+
+/**
+ * 1.61: `skillChange`, the change an agent made to a skill, on the tool block
+ * of the card the host writes for it: on rows in snapshots, tails and ranges
+ * and on `tool_call.completed`. Optional and reader-only. The open request and
+ * the client frames are 1.60's.
+ *
+ * `1.60` and every older line bind the frozen tool block and completed event
+ * and are sent no such card: the host drops the completion and projection
+ * drops the block from rows (`CHAT_SUBSCRIBE_SKILL_CHANGE_MINOR`). A client
+ * reading an older host simply never sees one.
+ */
+export const chatSubscribeV161 = defineStreamRpcContract({
+  method: "chat.subscribe",
+  schemaVersion: {
+    major: 1,
+    minor: CHAT_SUBSCRIBE_SKILL_CHANGE_MINOR,
+  } as const,
+  openRequestSchema: chatSubscribeV160.openRequestSchema,
+  serverFrameSchema: openChatSubscribeWindowedServerFrameSchemaV161,
+  clientFrameSchema: chatSubscribeV160.clientFrameSchema,
+});
+
+export const chatSubscribeV162 = defineStreamRpcContract({
+  method: "chat.subscribe",
+  schemaVersion: {
+    major: 1,
+    minor: CHAT_SUBSCRIBE_TRIGGER_PROPOSAL_MINOR,
+  } as const,
+  openRequestSchema: chatSubscribeV161.openRequestSchema,
+  serverFrameSchema: openChatSubscribeWindowedServerFrameSchemaV162,
+  clientFrameSchema: chatSubscribeV161.clientFrameSchema,
 });
 
 // The closed live common frames: the 1.54 action set and the request frames.

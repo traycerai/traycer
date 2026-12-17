@@ -19,6 +19,10 @@ import {
   botTelegramClaimAnswerReaderSchema,
   connectorBindingDetailsAnswerReaderSchema,
   connectorBindingDetailsListResponseReaderSchema,
+  connectorBindingListQuerySchema,
+  connectorBindingAllowRequestSchema,
+  connectorBindingAllowResponseReaderSchema,
+  type ConnectorProposalDecision,
   connectorBindingOptionsQuerySchema,
   connectorBindingOptionsResponseReaderSchema,
   connectorBindingRemoveQuerySchema,
@@ -109,7 +113,11 @@ export const botConnectorSettingsRequestSchema = z.discriminatedUnion("op", [
   }),
   z.strictObject({
     op: z.literal("bindings.list"),
-    bot: connectorBotKeySchema,
+    bot: connectorBindingListQuerySchema,
+  }),
+  z.strictObject({
+    op: z.literal("bindings.allow"),
+    write: connectorBindingAllowRequestSchema,
   }),
   z.strictObject({
     op: z.literal("bindings.create"),
@@ -210,6 +218,12 @@ export type BotConnectorSettingsAnswer =
       readonly op: "bindings.list";
       readonly bindings: ReadonlyArray<ConnectorBindingDetails>;
       readonly supportsPause: boolean;
+      readonly proposalDecision?: ConnectorProposalDecision;
+    }
+  | {
+      readonly op: "bindings.allow";
+      readonly binding: ConnectorBindingDetails;
+      readonly alreadyAdded: boolean;
     }
   | {
       readonly op: "bindings.create";
@@ -346,8 +360,22 @@ function routeOf(request: BotConnectorSettingsRequest): RouteCall {
         root: "connector-bindings",
         method: "GET",
         path: "",
-        query: botQuery(request.bot),
+        query:
+          request.bot.proposalRef === undefined
+            ? botQuery(request.bot)
+            : {
+                ...botQuery(request.bot),
+                proposalRef: request.bot.proposalRef,
+              },
         body: null,
+      };
+    case "bindings.allow":
+      return {
+        root: "connector-bindings",
+        method: "POST",
+        path: "from-proposal",
+        query: null,
+        body: request.write,
       };
     case "bindings.create":
       return {
@@ -559,6 +587,14 @@ function answerOf(
       return parsed.data.bindings.every((binding) =>
         sameBot(binding, request.bot),
       )
+        ? { op: request.op, ...parsed.data }
+        : null;
+    }
+    case "bindings.allow": {
+      const parsed = connectorBindingAllowResponseReaderSchema.safeParse(body);
+      return parsed.success &&
+        sameBot(parsed.data.binding, request.write) &&
+        parsed.data.binding.installKey === request.write.installKey
         ? { op: request.op, ...parsed.data }
         : null;
     }

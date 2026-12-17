@@ -41,6 +41,19 @@ function botParts(bot: ConnectorBotKey): readonly string[] {
  * answer that lands after the session moved stays under the old key.
  */
 export const botConnectorQueryKeys = {
+  proposal: (
+    scope: BotConnectorReadScope,
+    bot: ConnectorBotKey,
+    blockId: string,
+  ) =>
+    [
+      "bot-connector-settings",
+      "bindings",
+      ...scopeParts(scope),
+      ...botParts(bot),
+      "proposal",
+      blockId,
+    ] as const,
   bindings: (
     scope: BotConnectorReadScope,
     bot: ConnectorBotKey,
@@ -165,6 +178,15 @@ function channelWrites(scope: BotConnectorReadScope, bot: ConnectorBotKey) {
 }
 
 export const botConnectorMutationKeys = {
+  proposal: (
+    scope: BotConnectorReadScope,
+    bot: ConnectorBotKey,
+    blockId: string,
+  ) =>
+    [
+      "bot-connector-settings.proposal",
+      hashAppQueryKey(botConnectorQueryKeys.proposal(scope, bot, blockId)),
+    ] as const,
   updateChannel: channelWrites,
   editMentionName: () => ["bot-connector-settings.editMentionName"] as const,
   checkMentionName: () => ["bot-connector-settings.checkMentionName"] as const,

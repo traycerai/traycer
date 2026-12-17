@@ -157,6 +157,7 @@ function startCard(): ReactNode {
       mcpApp={null}
       feedbackDraft={null}
       sandbox={null}
+      skillChange={null}
       variant="card"
       headerFindUnitId={null}
     />
@@ -199,6 +200,7 @@ function restartCard(): ReactNode {
       mcpApp={null}
       feedbackDraft={null}
       sandbox={null}
+      skillChange={null}
       variant="card"
       headerFindUnitId={null}
     />

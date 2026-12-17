@@ -146,6 +146,7 @@ interface ConnectorVisit {
   readonly catalogueId: string;
   readonly environmentId: string;
   readonly onReturn: (connected: boolean) => void;
+  readonly onConnected?: (eventsInstallKey: string | null) => void;
 }
 
 export function EnvironmentMcpServersPage(props: {
@@ -2775,6 +2776,19 @@ function VisitTarget(props: {
   );
 }
 
+function connectedEventsKey(
+  service: EnvironmentConnectorSummary | undefined,
+): string | null {
+  const key = service?.actionSnapshot.install?.installKey;
+  const events = service?.events;
+  if (events?.status !== "connected" || key === undefined) return null;
+  return events.installs.some(
+    (row) => row.id === key && row.status === "connected",
+  )
+    ? key
+    : null;
+}
+
 /** A focused Connect visit must never run the row's Disconnect action. */
 function ConnectorVisitStep(props: {
   readonly visit: ConnectorVisit;
@@ -2788,10 +2802,11 @@ function ConnectorVisitStep(props: {
   readonly onRetry: () => void;
 }): ReactNode {
   const { visit, ready, service, pending } = props;
-  const onReturn = useRef(visit.onReturn);
+  const key = connectedEventsKey(service);
+  const completion = useRef({ visit, key });
   useLayoutEffect(() => {
-    onReturn.current = visit.onReturn;
-  }, [visit.onReturn]);
+    completion.current = { visit, key };
+  }, [visit, key]);
   const queries = useQueryClient();
   const label = connectorCatalogueName(visit.catalogueId) ?? visit.catalogueId;
   const complete =
@@ -2803,9 +2818,16 @@ function ConnectorVisitStep(props: {
   });
   useEffect(() => {
     if (complete) {
+      // The chat visit pins the first install before refreshing. A second
+      // service read may restart this effect with a different account.
+      const completed = completion.current;
+      if (completed.visit.onConnected !== undefined) {
+        completed.visit.onConnected(completed.key);
+        return;
+      }
       let current = true;
       void invalidateBotConnectorSettings(queries).then(() => {
-        if (current) onReturn.current(true);
+        if (current) completion.current.visit.onReturn(true);
       });
       return () => {
         current = false;

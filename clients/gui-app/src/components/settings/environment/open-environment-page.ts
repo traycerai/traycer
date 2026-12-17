@@ -34,3 +34,14 @@ export function openSkillReview(
   openEnvironmentPage({ configurationId, pageId: "skills" });
   armSkillReviewOpenIntent(review);
 }
+
+/**
+ * Opens a configuration's Skills page with a skill open over it, as a click
+ * on the skill's row does: from anywhere, as {@link openSkillReview} does.
+ */
+export function openSkill(
+  configurationId: ConfigurationId,
+  skill: { readonly environmentId: string; readonly skillId: string },
+): void {
+  openSkillReview(configurationId, { ...skill, version: null });
+}
