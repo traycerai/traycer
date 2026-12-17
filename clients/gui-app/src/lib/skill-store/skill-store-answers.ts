@@ -211,8 +211,12 @@ export const skillListSchema = z.object({
    * leaves it out.
    */
   reviewer: z.boolean().default(false),
-  /** A new skill here starts Frozen and waits for an admin; false is Self-evolving. */
-  newSkillsFrozen: z.boolean(),
+  /**
+   * A new skill here starts Frozen and waits for an admin; false is
+   * Self-evolving. A server from before the setting leaves it out, and new
+   * skills there start as Self-evolving ones do.
+   */
+  newSkillsFrozen: z.boolean().default(false),
   skills: z.array(listedSkillSchema),
 });
 export type SkillList = z.infer<typeof skillListSchema>;

@@ -358,7 +358,6 @@ function NewSkillReview(props: {
               <SkillPlaceChip
                 places={[places[0], ...places.slice(1)]}
                 owner={props.skill.owner}
-                control="header"
               />
             </span>
           )}
