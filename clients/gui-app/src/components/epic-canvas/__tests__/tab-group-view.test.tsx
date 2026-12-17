@@ -2271,16 +2271,23 @@ describe("<TabGroupView /> published-copy fallback for an unreachable bound host
 
   const PUBLISHED_COPY_TILE_ID = "published-chat:epic-1:user-1:chat-1";
 
-  it.each([true, false])(
-    "clones through the substituted banner when the published task match is %s",
-    async (matchingTask) => {
+  it.each([
+    ["same host", CHAT.hostId, "epic-1"],
+    ["cross host", "host-B", "epic-1"],
+    ["cross host with a mismatched task", "host-B", "other-epic"],
+  ] as const)(
+    "clones through the substituted banner with a retained listing: %s",
+    async (_scenario, taskHostId, listedTaskId) => {
       const target = listedCloneComputer("destination-host", "user-1");
       const previous = boundAccountPreferences();
       canvasCloneWire = { ...target, hostId: "destination-host" };
       onTestFinished(() => {
         canvasCloneWire = null;
         testState.sessionHostClient = null;
+        testState.retainedCloudRows = null;
         testState.otherCloudRows.length = 0;
+        testState.tileSessionAddresses.delete(CHAT.instanceId);
+        testState.ownerPoolState = null;
         target.spine.dispose();
         bindAccountPreferences(previous);
       });
@@ -2307,27 +2314,32 @@ describe("<TabGroupView /> published-copy fallback for an unreachable bound host
         },
         Date.now(),
       );
-      testState.otherCloudRows.push({
+      const listed = {
         ...cloudRow(CHAT.id, "user-1", CHAT.hostId, true),
         identity: {
-          taskId: matchingTask ? "epic-1" : "other-epic",
+          taskId: listedTaskId,
           chatId: CHAT.id,
           ownerUserId: "user-1",
         },
         runSettingsSummary: "traycer",
         title: "Published team title",
-      });
+      };
+      testState.retainedCloudRows = [listed];
+      testState.otherCloudRows.push(listed);
       testState.missingArtifactIds.add(CHAT.id);
+      testState.tileSessionAddresses.set(CHAT.instanceId, CHAT.id);
+      testState.ownerPoolState = "ready";
       testState.fatalCloseCodeByChatId.set(CHAT.id, "CHAT_NOT_VISIBLE");
-      testState.sessionHostId = CHAT.hostId;
+      testState.sessionHostId = taskHostId;
       testState.sessionHostClient = target.requester;
-      seedCanvas([CHAT], CHAT.instanceId);
-      render(groupView([CHAT], CHAT.instanceId, true));
+      const openedChat = { ...CHAT, ownerUserId: "user-1" };
+      seedCanvas([openedChat], CHAT.instanceId);
+      render(groupView([openedChat], CHAT.instanceId, true));
       fireEvent.click(await screen.findByRole("button", { name: "Clone" }));
       await target.retried;
       expect(target.requests).toHaveLength(2);
       expect(target.requests[0].settings).toBeNull();
-      if (matchingTask) {
+      if (listedTaskId === "epic-1") {
         expect(target.requests[1].settings).toMatchObject({
           harnessId: "traycer",
           model: "target-model",

@@ -16,6 +16,11 @@ import {
 } from "@traycer-clients/shared/test-fixtures/authenticated-user";
 import type { IHostDirectoryService } from "@traycer-clients/shared/host-client/host-runtime";
 import type { HostDirectoryEntry } from "@traycer-clients/shared/host-client/host-directory";
+import { remoteEntry } from "@traycer-clients/shared/host-client/__tests__/routing-entry-fixtures";
+import {
+  pqKeyWire,
+  staticKeyHex,
+} from "@traycer-clients/shared/test-fixtures/pq-public-keys";
 import {
   hostRpcRegistry,
   type GuiHarnessOption,
@@ -684,24 +689,38 @@ describe("cloneChatOnHostSwitch: listed harness fallback", () => {
     },
   );
 
-  it("prefers eligible Terminal to an enabled managed account when no profile is remembered", async () => {
-    const settings = { ...TERMINAL_SETTINGS, model: "terminal-model" };
+  it("uses defaults when a warm Terminal catalog belongs to a prior login", async () => {
     const queryClient = createAppQueryClient();
-    await fetchTargetModels(queryClient, ["terminal-model"], null);
-    const { requests, settled, onDefaults } = startListedClone({
-      queryClient,
-      globalClient: buildClient("global", {
-        ...TARGET_ANSWERS,
-        authorityRegistry,
-        profiles: [terminal, managed],
-      }),
+    const models = modelAnswer(["terminal-a-model"]);
+    const readModels = vi.fn(() => models);
+    let activeTerminal = profile("ambient", "ambient", "Terminal", "login-a");
+    const client = buildClient(targetHostId, {
+      ...TARGET_ANSWERS,
+      readProfiles: () => Promise.resolve([activeTerminal, managed]),
+      readModels,
     });
-    await settled;
-    expect(requests.map((request) => request.settings)).toEqual([
+    const catalog = catalogQuery({
+      queryClient,
+      client,
+      workingDirectory: null,
+      profileId: null,
+    });
+    await queryClient.fetchQuery(catalog);
+    activeTerminal = profile("ambient", "ambient", "Terminal", "login-b");
+    expect(queryClient.getQueryState(catalog.queryKey)).toMatchObject({
+      data: models,
+      isInvalidated: false,
+    });
+
+    const clone = startListedClone({ queryClient, globalClient: client });
+    await clone.settled;
+
+    expect(clone.requests.map((request) => request.settings)).toEqual([
       null,
-      { ...settings, permissionMode: "supervised" },
+      null,
     ]);
-    expect(onDefaults).not.toHaveBeenCalled();
+    expect(clone.onDefaults).toHaveBeenCalledTimes(1);
+    expect(readModels).toHaveBeenCalledTimes(1);
   });
 
   it("does not try a remembered account after the destination account read times out", async () => {
@@ -905,6 +924,70 @@ describe("cloneChatOnHostSwitch: listed harness fallback", () => {
     expect(requests.map((request) => request.settings)).toEqual([null, null]);
     expect(onDefaults).toHaveBeenCalledTimes(1);
   });
+
+  it.each([
+    ["X25519", { publicKey: staticKeyHex("replacement-static-key") }],
+    ["post-quantum", { pqPublicKey: pqKeyWire("replacement-pq-key") }],
+  ] as const)(
+    "rejects warm and late catalogs when only the %s key rotates",
+    async (_key, replacement) => {
+      const queryClient = createAppQueryClient();
+      const requested = Promise.withResolvers<void>();
+      const held = Promise.withResolvers<ListGuiAgentModelsResponse>();
+      const warmModels = modelAnswer(["warm-old-peer-model"]);
+      const lateModels = modelAnswer(["late-old-peer-model"]);
+      const currentModels = modelAnswer(["new-peer-model"]);
+      const readModels = vi.fn<
+        () => ListGuiAgentModelsResponse | Promise<ListGuiAgentModelsResponse>
+      >(() => currentModels);
+      readModels
+        .mockImplementationOnce(() => warmModels)
+        .mockImplementationOnce(() => {
+          requested.resolve();
+          return held.promise;
+        });
+      let entry = {
+        ...remoteEntry(targetHostId, null),
+        version: MINIMUM_HOST_VERSION,
+      };
+      const client = buildClient(targetHostId, {
+        ...TARGET_ANSWERS,
+        targetEntry: () => entry,
+        readModels,
+      });
+      const catalog = catalogQuery({
+        queryClient,
+        client,
+        ...targetModelParams,
+      });
+      await queryClient.fetchQuery(catalog);
+      const initial = startListedClone({ queryClient, globalClient: client });
+      await initial.settled;
+      expect(initial.requests[1].settings?.model).toBe("warm-old-peer-model");
+
+      const pending = queryClient.fetchQuery(catalog);
+      await requested.promise;
+      entry = { ...entry, ...replacement };
+      const warmClone = startListedClone({ queryClient, globalClient: client });
+      await warmClone.settled;
+      held.resolve(lateModels);
+      await pending;
+      expect(queryClient.getQueryData(catalog.queryKey)).toEqual(lateModels);
+      const lateClone = startListedClone({ queryClient, globalClient: client });
+      await lateClone.settled;
+
+      expect([
+        warmClone.requests[1].settings,
+        lateClone.requests[1].settings,
+      ]).toEqual([null, null]);
+      expect(warmClone.onDefaults).toHaveBeenCalledTimes(1);
+      expect(lateClone.onDefaults).toHaveBeenCalledTimes(1);
+      await queryClient.fetchQuery(catalog);
+      const current = startListedClone({ queryClient, globalClient: client });
+      await current.settled;
+      expect(current.requests[1].settings?.model).toBe("new-peer-model");
+    },
+  );
 
   it.each(["initial", "repeated"])(
     "rejects a cold answer after an %s provider selection invalidation",

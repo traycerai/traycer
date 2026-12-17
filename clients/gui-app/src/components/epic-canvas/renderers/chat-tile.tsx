@@ -1468,7 +1468,7 @@ function LiveChatTile(props: ChatTileProps) {
         tabId={viewTabId}
         chatId={node.id}
         sourceHostId={tabHostId}
-        sourceOwnerUserId={chatRecord?.userId ?? undefined}
+        sourceOwnerUserId={titleOwner.ownerUserId ?? undefined}
         ended={sandboxState.ended}
       />
     ) : null,

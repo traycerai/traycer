@@ -1,9 +1,14 @@
 import { useCallback, useSyncExternalStore } from "react";
+import { useShallow } from "zustand/react/shallow";
 import type { CloudChatSummary } from "@traycer/protocol/host/epic/cloud-chat";
 import { useMaybeOpenEpicHandle } from "@/providers/use-open-epic-handle";
 import { chatRecordKey } from "@/stores/epics/open-epic/chat-record-head";
 import { useMaybeEpicStore } from "@/hooks/use-epic-store";
-import type { ChatProjection } from "@/stores/epics/open-epic/types";
+import { getEpicSessionHandleHostId } from "@/lib/registries/epic-session-registry";
+import type {
+  ChatProjection,
+  ChatsSlice,
+} from "@/stores/epics/open-epic/types";
 
 interface CloneSourceIdentity {
   readonly epicId: string;
@@ -12,24 +17,41 @@ interface CloneSourceIdentity {
   readonly sourceOwnerUserId: string | null;
 }
 
+function ownedSourceRow(
+  chats: ChatsSlice,
+  source: CloneSourceIdentity,
+): ChatProjection | null {
+  if (!Object.hasOwn(chats.byId, source.chatId)) return null;
+  const row = chats.byId[source.chatId];
+  return row.id === source.chatId && row.userId === source.sourceOwnerUserId
+    ? row
+    : null;
+}
+
 /** The displayed projection can be a namesake of the opened source. */
 export function useCloneSourceProjection(
   source: CloneSourceIdentity,
 ): ChatProjection | null {
   const handle = useMaybeOpenEpicHandle();
-  return useMaybeEpicStore((state) => {
-    if (handle?.epicId !== source.epicId || !source.sourceOwnerUserId)
-      return null;
-    const byId = state.chats.byId;
-    const record = Object.hasOwn(byId, source.chatId)
-      ? byId[source.chatId]
-      : null;
-    return record?.id === source.chatId &&
-      record.hostId === source.sourceHostId &&
-      record.userId === source.sourceOwnerUserId
-      ? record
-      : null;
-  }, null);
+  return useMaybeEpicStore(
+    useShallow((state) => {
+      if (handle?.epicId !== source.epicId || !source.sourceOwnerUserId)
+        return null;
+      const record = ownedSourceRow(state.chats, source);
+      if (record === null) return null;
+
+      // The union can carry settings from a separate doc entry under this id.
+      // Qualify the entry itself. A hostless one belongs to its serving replica.
+      const doc = ownedSourceRow(state.docChats, source);
+      const documentHostId = doc?.hostId ?? getEpicSessionHandleHostId(handle);
+      const sourceDoc = documentHostId === source.sourceHostId ? doc : null;
+      if (record.hostId === null) return sourceDoc;
+      if (record.hostId !== source.sourceHostId) return null;
+      const settings = sourceDoc?.settings ?? null;
+      return record.settings === settings ? record : { ...record, settings };
+    }),
+    null,
+  );
 }
 
 export function verifiedPublishedCloneSource(

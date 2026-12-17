@@ -82,6 +82,7 @@ import {
   __getOpenEpicRegistryForTests,
   EpicSessionContext,
   EpicSessionHostClientContext,
+  handleHostIds,
 } from "@/lib/registries/epic-session-registry";
 import type { EnvironmentListResponse } from "@traycer/protocol/host/environment/contracts";
 import type { ChatRecordSummaryV17 } from "@traycer/protocol/host/epic/chat-records";
@@ -1695,50 +1696,58 @@ describe("ChatDeadTileBannerContainer - the clone's run settings", () => {
     ]);
   });
 
-  it("retries on the frozen document tuple's harness and model, with the least permissive mode, though the fork attempt named none", async () => {
-    mountCloneTarget();
-    const target = listedCloneComputer(WINDOW_COMPUTER.hostId, VIEWER_USER_ID);
-    listedWire = target;
-    cloneTargetState.realClone = true;
-    const epicId = `epic-banner-container-${++epicSeq}`;
-    const document = new Y.Doc();
-    const chats = new Y.Map<unknown>();
-    const chat = new Y.Map<unknown>();
-    chat.set("id", CHAT_ID);
-    chat.set("title", "Owned chat");
-    chat.set("parentId", null);
-    chat.set("createdAt", 0);
-    chat.set("updatedAt", 0);
-    chat.set("userId", VIEWER_USER_ID);
-    chat.set("hostId", SOURCE_HOST_ID);
-    chat.set("messages", new Y.Array<unknown>());
-    // A pre-pivot entry: the host persisted its settings as a nested map.
-    chat.set("settings", new Y.Map(Object.entries(DOC_SETTINGS)));
-    chats.set(CHAT_ID, chat);
-    document.getMap("epic").set("title", "Ownership epic");
-    document.getMap("epic").set("artifacts", new Y.Map<unknown>());
-    document.getMap("epic").set("chats", chats);
-    accountSwitchSession = openStoreWithDocument(epicId, document);
-    expect(
-      accountSwitchSession.store.getState().chats.byId[CHAT_ID].settings,
-    ).toEqual(DOC_SETTINGS);
-    renderContainer({
-      epicId,
-      ownerUserId: VIEWER_USER_ID,
-      providedOwnerUserId: VIEWER_USER_ID,
-      showsPublishedCopy: false,
-      reason: "chat-not-visible",
-      session: accountSwitchSession,
-    });
+  it.each([SOURCE_HOST_ID, "another-task-host"])(
+    "only uses a hostless frozen tuple when its document is served on the source host (%s)",
+    async (servingHostId) => {
+      mountCloneTarget();
+      const target = listedCloneComputer(
+        WINDOW_COMPUTER.hostId,
+        VIEWER_USER_ID,
+      );
+      listedWire = target;
+      cloneTargetState.realClone = true;
+      const epicId = `epic-banner-container-${++epicSeq}`;
+      const document = new Y.Doc();
+      const chats = new Y.Map<unknown>();
+      const chat = new Y.Map<unknown>();
+      chat.set("id", CHAT_ID);
+      chat.set("title", "Owned chat");
+      chat.set("parentId", null);
+      chat.set("createdAt", 0);
+      chat.set("updatedAt", 0);
+      chat.set("userId", VIEWER_USER_ID);
+      chat.set("messages", new Y.Array<unknown>());
+      // A pre-pivot entry: the host persisted its settings as a nested map.
+      chat.set("settings", new Y.Map(Object.entries(DOC_SETTINGS)));
+      chats.set(CHAT_ID, chat);
+      document.getMap("epic").set("title", "Ownership epic");
+      document.getMap("epic").set("artifacts", new Y.Map<unknown>());
+      document.getMap("epic").set("chats", chats);
+      accountSwitchSession = openStoreWithDocument(epicId, document);
+      handleHostIds.set(accountSwitchSession, servingHostId);
+      expect(
+        accountSwitchSession.store.getState().chats.byId[CHAT_ID],
+      ).toMatchObject({ hostId: null, settings: DOC_SETTINGS });
+      renderContainer({
+        epicId,
+        ownerUserId: VIEWER_USER_ID,
+        providedOwnerUserId: VIEWER_USER_ID,
+        showsPublishedCopy: false,
+        reason: "chat-not-visible",
+        session: accountSwitchSession,
+      });
 
-    await userEvent
-      .setup()
-      .click(await screen.findByRole("button", { name: "Clone" }));
-    await target.retried;
+      await userEvent
+        .setup()
+        .click(await screen.findByRole("button", { name: "Clone" }));
+      await target.retried;
 
-    expect(target.requests.map((request) => request.settings)).toEqual([
-      null,
-      { ...DOC_SETTINGS, permissionMode: "supervised" },
-    ]);
-  });
+      expect(target.requests.map((request) => request.settings)).toEqual([
+        null,
+        servingHostId === SOURCE_HOST_ID
+          ? { ...DOC_SETTINGS, permissionMode: "supervised" }
+          : null,
+      ]);
+    },
+  );
 });

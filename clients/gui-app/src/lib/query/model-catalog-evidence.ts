@@ -8,6 +8,9 @@ import {
   HostClient,
   type HostRequester,
 } from "@traycer-clients/shared/host-client/host-client";
+import { admittedHostKeyIdentity } from "@traycer-clients/shared/host-client/host-key-pin";
+import type { HostDirectoryEntry } from "@traycer-clients/shared/host-client/host-directory";
+import { isRemoteHostDirectoryEntry } from "@traycer-clients/shared/host-client/remote-fetcher";
 import type { HostRpcRegistry } from "@traycer/protocol/host/index";
 import type { ListGuiAgentModelsResponse } from "@traycer/protocol/host/agent/gui/unary-schemas";
 import { useAuthStore } from "@/stores/auth/auth-store";
@@ -24,9 +27,14 @@ export interface ModelCatalogViewer {
 
 interface ModelCatalogEvidence extends ModelCatalogViewer {
   readonly hostId: string;
-  readonly peer: AbortSignal;
+  readonly peer: ModelCatalogPeer;
   readonly query: Query;
   readonly catalogGeneration: number;
+}
+
+interface ModelCatalogPeer {
+  readonly binding: AbortSignal;
+  readonly keyIdentity: string | null;
 }
 
 const evidenceByResult = new WeakMap<object, ModelCatalogEvidence>();
@@ -49,21 +57,43 @@ function modelCatalogQuery(
   return queryClient.getQueryCache().get(queryHash);
 }
 
-/** listModels is a target-host method, whose routed requester holds the binding. */
+function remoteKeyIdentity(entry: HostDirectoryEntry): string | null {
+  return isRemoteHostDirectoryEntry(entry)
+    ? admittedHostKeyIdentity(entry.hostId, entry.publicKey, entry.pqPublicKey)
+    : null;
+}
+
+/** The transport binding alone survives rotations at an unchanged relay URL. */
 function modelCatalogPeer(
   client: Pick<HostRequester<HostRpcRegistry>, "getActiveHost"> | null,
   hostId: string,
-): AbortSignal | null {
+): ModelCatalogPeer | null {
   if (!(client instanceof HostClient)) return null;
   const entry = client.getActiveHost();
   if (entry?.hostId !== hostId) return null;
+  const current = client.resolveHostById(hostId);
+  if (current === null) return null;
+  const keyIdentity = remoteKeyIdentity(entry);
+  if (entry.kind === "remote" && keyIdentity === null) return null;
+  if (current !== entry && remoteKeyIdentity(current) !== keyIdentity)
+    return null;
   try {
-    return client
-      .getAuthorityRegistry()
-      .capture(entry, client.resolveHostById(hostId)).abortSignal;
+    const binding = client.getAuthorityRegistry().capture(entry, current);
+    return { binding: binding.abortSignal, keyIdentity };
   } catch {
     return null;
   }
+}
+
+function samePeer(
+  held: ModelCatalogPeer,
+  current: ModelCatalogPeer | null,
+): boolean {
+  return (
+    current !== null &&
+    held.binding === current.binding &&
+    held.keyIdentity === current.keyIdentity
+  );
 }
 
 /** Capture before dispatch. HostClient joins only jobs under the same request authority. */
@@ -100,10 +130,10 @@ export function beginModelCatalogRead(input: {
   const catalogGeneration = modelCatalogGeneration(query);
   const stillCurrent = () =>
     !signal.aborted &&
-    !peer.aborted &&
+    !peer.binding.aborted &&
     useAuthStore.getState().contextMetadata?.userId === userId &&
     currentViewerGeneration() === generation &&
-    modelCatalogPeer(client, hostId) === peer &&
+    samePeer(peer, modelCatalogPeer(client, hostId)) &&
     modelCatalogGeneration(query) === catalogGeneration &&
     client.getRequestContext() === context &&
     client.getRequestContextUserId() === userId;
@@ -135,7 +165,7 @@ function sameEvidence(
     held.userId === answered.userId &&
     held.generation === answered.generation &&
     held.hostId === answered.hostId &&
-    held.peer === answered.peer &&
+    samePeer(held.peer, answered.peer) &&
     held.query === answered.query &&
     held.catalogGeneration === answered.catalogGeneration
   );
@@ -168,11 +198,11 @@ export function readVerifiedModelCatalog(input: {
   const state = queryClient.getQueryState<ListGuiAgentModelsResponse>(queryKey);
   if (state?.status !== "success" || state.isInvalidated) return undefined;
   const evidence = evidenceOf(state.data);
-  if (evidence === undefined || evidence.peer.aborted) return undefined;
+  if (evidence === undefined || evidence.peer.binding.aborted) return undefined;
   return evidence.userId === viewer.userId &&
     evidence.generation === viewer.generation &&
     evidence.hostId === hostId &&
-    evidence.peer === modelCatalogPeer(client, hostId) &&
+    samePeer(evidence.peer, modelCatalogPeer(client, hostId)) &&
     evidence.query === modelCatalogQuery(queryClient, queryKey) &&
     evidence.catalogGeneration === modelCatalogGeneration(evidence.query) &&
     currentViewerGeneration() === viewer.generation &&

@@ -57,6 +57,7 @@ import { useEpicSessionHostClient } from "@/hooks/epic/use-epic-session-host-cli
 import { useHostReachability } from "@/hooks/agent/use-host-reachability";
 import { UNKNOWN_HOST_PLACEHOLDER } from "@/lib/host/constants";
 import { makePublishedChatTileRef } from "@/stores/epics/canvas/tile-schema/published-chat-tile";
+import { verifiedPublishedCloneSource } from "@/hooks/chats/use-clone-source-listing";
 import {
   ChatDeadTileBannerContainer,
   SubstitutedCatchingUpBanner,
@@ -1919,6 +1920,26 @@ type PublishedChatFallbackOptions = {
   >;
 };
 
+function publishedBannerSourceListing(input: {
+  readonly ref: PublishedChatTileRef | null;
+  readonly reason: ChatDeadTileBannerReason | null;
+  readonly cloudAuthorized: boolean;
+  readonly data: { readonly chats: readonly CloudChatSummary[] } | undefined;
+}): CloudChatSummary | null {
+  const { ref, reason, cloudAuthorized, data } = input;
+  if (ref === null || reason === null || !cloudAuthorized) return null;
+  // The cross-host observer is disabled but may already hold the viewer's list.
+  const source = {
+    epicId: ref.taskId,
+    chatId: ref.chatId,
+    sourceHostId: ref.ownerHostId,
+    sourceOwnerUserId: ref.ownerUserId,
+  };
+  return (
+    data?.chats.find((row) => verifiedPublishedCloneSource(source, row)) ?? null
+  );
+}
+
 function usePublishedChatFallbackRef(args: PublishedChatFallbackOptions): {
   /**
    * Narrowed to the published-chat shape (the only ref this hook ever
@@ -2053,7 +2074,12 @@ function usePublishedChatFallbackRef(args: PublishedChatFallbackOptions): {
   const poolCopySurface = poolCopySurfaceProps(poolCopy, scoped.ownerUserId);
   return {
     fallbackRef: poolCopy.identityMismatch ? null : fallbackRef,
-    sourceListing: cloudChatRecord,
+    sourceListing: publishedBannerSourceListing({
+      ref: fallbackRef,
+      reason: decision.bannerReason,
+      cloudAuthorized: cloudChatsCloudAuthorized,
+      data: cloudChats.data,
+    }),
     qualifiedCopy: scoped.ownerUserId !== null,
     ownerHostLabel,
     bannerReason: decision.bannerReason,

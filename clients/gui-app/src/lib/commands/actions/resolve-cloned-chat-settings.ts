@@ -338,6 +338,10 @@ function readListedCloneModel(input: {
 }): string | null {
   const { queryClient, targetHostId, harnessId, account, viewer } = input;
   const { profileId } = account;
+  // Neither the ambient catalog nor the last run names the Terminal login.
+  // A newer provider-list answer cannot tie either one to its current account.
+  if (profileId === null && managedProviderForHarness(harnessId) !== null)
+    return null;
   // A new chat uses the target's default OpenCode line and has no working
   // directory. Only this account's catalog can supply its default model.
   const cachedModels = readVerifiedModelCatalog({
@@ -376,9 +380,6 @@ function readQualifiedRememberedCloneModel(input: {
 }): string | null {
   const { targetHostId, harnessId, account, viewer } = input;
   const { profileId, profileBinding } = account;
-  // Persisted Terminal selections do not identify the provider login.
-  if (profileId === null && managedProviderForHarness(harnessId) !== null)
-    return null;
   if (!viewerOwnsClonePreferences(viewer)) return null;
   const memory = useComposerRunSettingsStore.getState();
   if (!globalLastRunSettingsAreHostOwned(memory, targetHostId)) return null;
