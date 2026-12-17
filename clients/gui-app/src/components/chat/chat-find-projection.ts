@@ -42,7 +42,10 @@ import {
 } from "@/stores/chats/assistant-turn-parts";
 import { parseTraycerNextStepsMarkdown } from "@/markdown/traycer-next-steps";
 import { composerDisplayPlainText } from "@/lib/composer/composer-clipboard";
-import { artifactOperationVerb } from "@/lib/chat/artifact-operation-verb";
+import {
+  artifactOperationVerb,
+  skillOperationVerb,
+} from "@/lib/chat/artifact-operation-verb";
 import { segmentStepLabel } from "@/lib/chat/todo-status-tones";
 import {
   PLAN_PREVIEW_STEP_LIMIT,
@@ -865,7 +868,7 @@ function toolSegmentSearchText(segment: ToolSegment): ReadonlyArray<string> {
     return [
       normalizeSearchableText(
         [
-          artifactOperationVerb(segment.skillChange.operation),
+          skillOperationVerb(segment.skillChange.operation),
           "skill",
           segment.skillChange.name,
         ].join(" "),

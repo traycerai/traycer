@@ -32,7 +32,7 @@ import {
 } from "./skill-files-tab";
 import { useBuiltInFollowingAction } from "./use-built-in-following-action";
 
-export function BuiltInFollowingDialog(props: {
+type BuiltInFollowingDialogProps = {
   readonly environment: SkillsPickEnvironment;
   readonly builtInId: string;
   readonly name: string;
@@ -42,12 +42,18 @@ export function BuiltInFollowingDialog(props: {
   readonly description: string;
   readonly skill: ListedSkill | null;
   readonly reviewer: boolean;
+  /** The version a chat's card asked for: the dialog opens on History with it chosen. */
+  readonly historyAt: string | null;
   readonly storeStatus: SkillListsStatus;
   readonly client: HostClient<HostRpcRegistry> | null;
   readonly onClose: () => void;
   readonly onRemoved: () => void;
   readonly onReview: (change: WaitingChange) => void;
-}): ReactNode {
+};
+
+export function BuiltInFollowingDialog(
+  props: BuiltInFollowingDialogProps,
+): ReactNode {
   const { environmentId } = props.environment;
   const read = useHostQuery({
     client: props.client,
@@ -116,12 +122,8 @@ export function BuiltInFollowingDialog(props: {
           retry={() => void read.refetch()}
         />
       }
-      history={followingHistory(
-        environmentId,
-        props.skill,
-        canChange,
-        props.onClose,
-      )}
+      history={followingHistory(props, canChange)}
+      opensOnHistory={props.historyAt !== null}
       onClose={props.onClose}
       onReview={props.onReview}
       onFreeze={(frozen) =>
@@ -188,17 +190,17 @@ function FollowingAppliesTo(props: {
 }
 
 function followingHistory(
-  environmentId: string,
-  skill: ListedSkill | null,
+  props: BuiltInFollowingDialogProps,
   canRestore: boolean,
-  onClose: () => void,
 ): ReactNode | null {
+  const { skill } = props;
   return skill === null || skill.shared === null ? null : (
     <SkillHistoryTab
-      environmentId={environmentId}
+      environmentId={props.environment.environmentId}
       skill={skill}
       canRestore={canRestore}
-      onClose={onClose}
+      openedAt={props.historyAt}
+      onClose={props.onClose}
     />
   );
 }

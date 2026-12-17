@@ -42,7 +42,7 @@ export interface SettingsOpenIntent {
    * happened ({@link settingsOpenIntentHostId}, {@link useSkillReviewAsked}).
    */
   readonly act: number;
-  /** A skill the Skills page opens, or a waiting change's review on it ({@link armSkillReviewOpenIntent}). */
+  /** A skill the Skills page opens: itself, its History at a version, or a waiting change's review ({@link armSkillReviewOpenIntent}). */
   readonly review: SkillReviewAsked | null;
   /** An environment whose Skills page opens on Activity ({@link armSkillActivityOpenIntent}). */
   readonly activity: SkillActivityAsked | null;
@@ -54,14 +54,23 @@ export interface SkillActivityAsked {
 }
 
 /**
+ * What the Skills page opens on a skill: the skill itself, the review of its
+ * waiting change `version`, or its History with the entry for `version`
+ * chosen, the version itself or the waiting change it accepted.
+ */
+export type SkillOpened =
+  | { readonly kind: "skill" }
+  | { readonly kind: "review"; readonly version: string }
+  | { readonly kind: "history"; readonly version: string };
+
+/**
  * What the bell's Review or a chat's skill card asks the Skills page of
- * `environmentId` to open: the review of the waiting change `version`, or,
- * when `version` is null, the skill itself.
+ * `environmentId` to open on the skill `skillId`.
  */
 export interface SkillReviewAsked {
   readonly environmentId: string;
   readonly skillId: string;
-  readonly version: string | null;
+  readonly opens: SkillOpened;
 }
 
 interface SettingsOpenIntentState {
