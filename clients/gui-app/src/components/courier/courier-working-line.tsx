@@ -33,9 +33,12 @@ import {
   type CourierWorkingLineState,
 } from "@/components/courier/courier-bot-doing";
 import { useCourierBotDoing } from "@/components/courier/courier-skin-context";
-import type {
-  CourierWorker,
-  CourierWorkerLists,
+import {
+  NO_WORKER_MODELS,
+  workerModel,
+  type CourierWorker,
+  type CourierWorkerLists,
+  type WorkerModels,
 } from "@/components/courier/courier-worker-lists";
 import { PROVIDER_ICON_CONFIG } from "@/components/home/data/harness-icon-map";
 import { HarnessIcon } from "@/components/home/pickers/harness-icon";
@@ -58,6 +61,7 @@ import {
   courierWorkerSections,
   workerSegmentId,
 } from "@/components/courier/courier-worker-sections";
+import { WorkerModelsReader } from "@/components/courier/worker-models";
 
 /**
  * The least time one wording of the line stays up, so a turn moving quickly
@@ -298,6 +302,7 @@ export function CourierWorkerList(props: {
   // that tab.
   const phoneLine = use(ChatDockPhoneLineContext);
   const tab = phoneLine === null ? null : phoneLine.tab;
+  const [models, setModels] = useState<WorkerModels>(NO_WORKER_MODELS);
   const listRef = useRef<HTMLDivElement | null>(null);
   useChatDockListFit(listRef, CHAT_DOCK_LIST_MAX_HEIGHT_CSS);
   useEffect(() => {
@@ -364,6 +369,13 @@ export function CourierWorkerList(props: {
           : "grid-cols-[auto_minmax(0,1fr)_min(40%,9rem)]",
       )}
     >
+      {/* Each list's opening is its own read. */}
+      <WorkerModelsReader
+        key={list}
+        epicId={epicId}
+        workers={props.workers}
+        onModels={setModels}
+      />
       {list === "working" ? (
         <WorkersStopAll epicId={epicId} self={props.self} />
       ) : null}
@@ -373,6 +385,7 @@ export function CourierWorkerList(props: {
           epicId={epicId}
           worker={worker}
           list={list}
+          model={workerModel(models, worker)}
           stopTarget={
             list === "working"
               ? (props.stopTargets.find((agent) => agent.id === worker.id) ??
@@ -483,6 +496,8 @@ function CourierWorkerRow(props: {
   readonly epicId: string;
   readonly worker: CourierWorker;
   readonly list: WorkerList;
+  /** The model it runs, by name, once its host has said; else `null`. */
+  readonly model: string | null;
   /**
    * The worker as this chat could always stop it, with the host its Stop goes
    * to; `null` draws no Stop.
@@ -558,7 +573,7 @@ function CourierWorkerRow(props: {
         >
           {worker.pendingMove ? (
             <span
-              className="flex max-w-full min-w-0"
+              className="flex max-w-full min-w-0 shrink-0"
               data-testid="courier-worker-pending-title"
             >
               {workerTitleButton(name, true, () => {
@@ -573,6 +588,9 @@ function CourierWorkerRow(props: {
             })
           )}
         </TooltipWrapper>
+        {/* Its model after it, in quieter text, cut and then gone before the
+            name is cut. */}
+        {props.model === null ? null : <WorkerModelText model={props.model} />}
       </span>
       <WorkerStateText worker={worker} list={list} />
       {list === "working" ? (
@@ -627,7 +645,7 @@ function workerTitleButton(
       type="button"
       variant="ghost"
       size="inline-xs"
-      className="max-w-full min-w-0 shrink justify-start pointer-coarse:text-left"
+      className="max-w-full min-w-0 shrink-0 justify-start pointer-coarse:text-left"
       disabled={disabled}
       onClick={onOpen}
       data-worker-open=""
@@ -636,6 +654,30 @@ function workerTitleButton(
         {name}
       </span>
     </Button>
+  );
+}
+
+/**
+ * The worker's model after its name, in the state column's quiet text. The
+ * name does not shrink for it: it takes the room the name leaves, cut with an
+ * ellipsis, and where that room is under a few characters it is not shown at
+ * all. Its box is one line high and clips: the text wraps onto a second line
+ * there, past an empty anchor on the first, rather than show a sliver. Its
+ * gap sits inside that box, so once it is gone the name may use the whole
+ * cell. Its 1px padding matches the title button's border, so the two lines
+ * of text sit level.
+ */
+function WorkerModelText(props: { readonly model: string }): ReactNode {
+  return (
+    <span className="flex h-[calc(1rem+2px)] min-w-0 flex-wrap gap-y-2 overflow-hidden py-px">
+      <span className="h-4 w-0" aria-hidden />
+      <span
+        className="ml-1.5 h-4 max-w-max min-w-10 flex-1 basis-0 truncate text-ui-xs text-muted-foreground"
+        data-testid="courier-worker-model"
+      >
+        {props.model}
+      </span>
+    </span>
   );
 }
 

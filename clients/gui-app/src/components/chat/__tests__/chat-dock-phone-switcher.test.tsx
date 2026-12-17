@@ -56,6 +56,13 @@ import {
 import { useWorkerListOpen } from "@/stores/task-bots/working-agents-open-store";
 
 const viewport = vi.hoisted(() => ({ mobile: true }));
+vi.mock("@/components/courier/worker-models", async (importOriginal) => ({
+  ...(await importOriginal<
+    typeof import("@/components/courier/worker-models")
+  >()),
+  WorkerModelsReader: () => null,
+}));
+
 vi.mock("@/hooks/ui/use-mobile-viewport", () => ({
   useIsMobileViewport: () => viewport.mobile,
 }));
