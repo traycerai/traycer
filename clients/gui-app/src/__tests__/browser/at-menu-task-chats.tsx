@@ -200,7 +200,7 @@ function mentionIds(chatId: string): string[] {
   return ids;
 }
 
-function Page(): ReactNode {
+export function Page(): ReactNode {
   const [chatId, setChatId] = useState(
     new URLSearchParams(window.location.search).get("chat") ?? DEFAULT_CHAT_ID,
   );

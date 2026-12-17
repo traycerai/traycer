@@ -3,6 +3,7 @@ import { chatProjection } from "@/components/chat/__tests__/agent-reference-chip
 import { mentionAttachmentFromSuggestion } from "@/lib/composer/mentions/attachments";
 import { mentionAttrsFromAttachment } from "@/lib/composer/tiptap-json-content";
 import { jsonContentToMarkdown } from "@traycer/protocol/common/json-content-serializer";
+import type { JsonContent } from "@traycer/protocol/common/registry";
 import { EMPTY_CHAT_MIGRATION_SLICE } from "@/stores/epics/open-epic/runtime/chat-migration-slice";
 import { EMPTY_PROJECTED_SLICES } from "@/stores/epics/open-epic/types";
 import type { ChatProjection } from "@/stores/epics/open-epic/types";
@@ -518,7 +519,7 @@ describe("taskChatMentionEntry", () => {
     const attachment = mentionAttachmentFromSuggestion(entry);
     if (attachment === null)
       throw new Error("bot suggestion should form a mention");
-    const content = {
+    const content: JsonContent = {
       type: "doc",
       content: [
         {
@@ -528,7 +529,7 @@ describe("taskChatMentionEntry", () => {
           ],
         },
       ],
-    } as const;
+    };
     expect(
       jsonContentToMarkdown(content, {
         mentionFormat: "llm",

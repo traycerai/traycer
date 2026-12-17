@@ -1,9 +1,10 @@
-import { expect, test as base, type Page } from "@playwright/test";
+import { expect, test, type Page } from "@playwright/test";
 import { fixture } from "./support/fixtures.ts";
+import { layoutEditorUse, sharedPage } from "./support/layout-editor/pages.ts";
 
 const RELEASE_BOT = "release-helper";
 const THREAD = "release-thread-one";
-const DESKTOP = { width: 1280, height: 900 };
+test.use(layoutEditorUse());
 
 declare global {
   interface Window {
@@ -16,32 +17,14 @@ declare global {
   }
 }
 
-type Fixtures = { readonly taskChatPage: Page };
-
-const test = base.extend<Fixtures, Fixtures>({
-  taskChatPage: [
-    async ({ browser }, use) => {
-      const context = await browser.newContext({
-        viewport: DESKTOP,
-        deviceScaleFactor: 1,
-        colorScheme: "dark",
-      });
-      const page = await context.newPage();
-      await page.goto(`${fixture("at-menu-task-chats")}?chat=${THREAD}`);
-      await page.waitForFunction(() => window.__atMenuProbe?.ready === true);
-      await expect(page.locator("[data-composer-editor]")).toBeVisible();
-      await use(page);
-      await context.close();
-    },
-    { scope: "worker" },
-  ],
+const getPage = sharedPage({
+  path: `${fixture("at-menu-task-chats")}?chat=${THREAD}`,
+  ready: "window.__atMenuProbe?.ready === true",
+  errorsGlobal: null,
 });
 
-test.describe.configure({ mode: "default" });
-
-test("a thread finds its parent bot by name and inserts its chat mention", async ({
-  taskChatPage: page,
-}) => {
+test("a thread finds its parent bot by name and inserts its chat mention", async () => {
+  const page = getPage();
   const field = page.locator("[data-composer-editor]");
   await field.click();
   await page.keyboard.type("@Release h");
@@ -54,9 +37,8 @@ test("a thread finds its parent bot by name and inserts its chat mention", async
     .toEqual([RELEASE_BOT]);
 });
 
-test("a bot's own box does not list itself by name", async ({
-  taskChatPage: page,
-}) => {
+test("a bot's own box does not list itself by name", async () => {
+  const page = getPage();
   await page.evaluate(
     (chatId) => window.__atMenuProbe?.select(chatId),
     RELEASE_BOT,
@@ -78,9 +60,8 @@ test("a bot's own box does not list itself by name", async ({
   ).toHaveCount(0);
 });
 
-test("a thread's @ menu lists its parent bot in Bots", async ({
-  taskChatPage: page,
-}) => {
+test("a thread's @ menu lists its parent bot in Bots", async () => {
+  const page = getPage();
   await page.evaluate((chatId) => window.__atMenuProbe?.select(chatId), THREAD);
   await page.evaluate(() => window.__atMenuProbe?.reset());
   const field = page.locator(
