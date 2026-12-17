@@ -113,7 +113,7 @@ describe("sent chip clipboard twins", () => {
 
     expect(inlineSummary(editor.getJSON())).toEqual([
       { type: "text", text: "start ", marks: [] },
-      { type: "text", text: "@Release helper", marks: ["bold"] },
+      { type: "text", text: "Release helper", marks: ["bold"] },
       { type: "text", text: " between ", marks: [] },
       {
         type: "mention",
@@ -138,7 +138,7 @@ describe("sent chip clipboard twins", () => {
 
     expect(inlineSummary(editor.getJSON())).toEqual([
       { type: "text", text: "start ", marks: [] },
-      { type: "text", text: "@Release helper", marks: ["bold"] },
+      { type: "text", text: "Release helper", marks: ["bold"] },
       { type: "text", text: " between ", marks: [] },
       {
         type: "mention",
@@ -172,6 +172,103 @@ describe("sent chip clipboard twins", () => {
         label: "Build runner",
       },
       { type: "text", text: " end", marks: [] },
+    ]);
+  });
+
+  it("converts a legacy chat chip identified only by id to its name", () => {
+    const attrs = mentionAttrs(OWN_CHAT_ID, "Release helper");
+    delete attrs.chatId;
+    attrs.id = OWN_CHAT_ID;
+    const content: JsonContent = {
+      type: "doc",
+      content: [{ type: "paragraph", content: [{ type: "mention", attrs }] }],
+    };
+    const editor = makeEditor(makePickerStoreWithOwnChat(OWN_CHAT_ID));
+
+    fireEvent.paste(editor.view.dom, {
+      clipboardData: clipboardData({
+        [COMPOSER_CLIPBOARD_MIME]: composerClipboardPayload(content),
+        "text/plain": "@Release helper",
+      }),
+    });
+
+    expect(inlineSummary(editor.getJSON())).toEqual([
+      { type: "text", text: "Release helper", marks: [] },
+    ]);
+  });
+
+  it("converts a legacy terminal-agent chip for the current chat to its name", () => {
+    const content: JsonContent = {
+      type: "doc",
+      content: [
+        {
+          type: "paragraph",
+          content: [
+            {
+              type: "mention",
+              attrs: {
+                contextType: "terminal-agent",
+                epicId: "epic-1",
+                id: OWN_CHAT_ID,
+                terminalAgentId: OWN_CHAT_ID,
+                label: "Release helper",
+              },
+            },
+          ],
+        },
+      ],
+    };
+    const editor = makeEditor(makePickerStoreWithOwnChat(OWN_CHAT_ID));
+
+    fireEvent.paste(editor.view.dom, {
+      clipboardData: clipboardData({
+        [COMPOSER_CLIPBOARD_MIME]: composerClipboardPayload(content),
+        "text/plain": "@Release helper",
+      }),
+    });
+
+    expect(inlineSummary(editor.getJSON())).toEqual([
+      { type: "text", text: "Release helper", marks: [] },
+    ]);
+  });
+
+  it("converts a self chat chip parsed from pasted Markdown to its name", () => {
+    const editor = makeEditor(makePickerStoreWithOwnChat(OWN_CHAT_ID));
+    fireEvent.paste(editor.view.dom, {
+      clipboardData: clipboardData({
+        "text/plain": `[@ contextType="chat" chatId="${OWN_CHAT_ID}" epicId="epic-1" id="${OWN_CHAT_ID}" label="Release helper"]`,
+      }),
+    });
+
+    expect(inlineSummary(editor.getJSON())).toEqual([
+      { type: "text", text: "Release helper", marks: [] },
+    ]);
+  });
+
+  it("converts a self chat chip inserted by a drop transaction to its name", () => {
+    const editor = makeEditor(makePickerStoreWithOwnChat(OWN_CHAT_ID));
+    const chip = editor.schema.nodeFromJSON({
+      type: "mention",
+      attrs: mentionAttrs(OWN_CHAT_ID, "Release helper"),
+    });
+
+    editor.view.dispatch(
+      editor.state.tr.replaceSelectionWith(chip).setMeta("uiEvent", "drop"),
+    );
+
+    expect(inlineSummary(editor.getJSON())).toEqual([
+      { type: "text", text: "Release helper", marks: [] },
+    ]);
+  });
+
+  it("keeps a plain at-name line as text when pasted", () => {
+    const editor = makeEditor(makePickerStoreWithOwnChat(OWN_CHAT_ID));
+    fireEvent.paste(editor.view.dom, {
+      clipboardData: clipboardData({ "text/plain": "@Release helper" }),
+    });
+
+    expect(inlineSummary(editor.getJSON())).toEqual([
+      { type: "text", text: "@Release helper", marks: [] },
     ]);
   });
 });

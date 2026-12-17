@@ -11,6 +11,7 @@ declare global {
     __atMenuProbe?: {
       readonly ready: boolean;
       mentions(): string[];
+      draft(): { mentions: string[]; text: string };
       select(chatId: string): void;
       reset(): void;
     };
@@ -112,8 +113,51 @@ test("pasting a bot chip into its own box keeps the label as text", async () => 
   await botField.click();
   await page.keyboard.press("Control+V");
 
+  await expect(botField).toContainText("Release helper");
+  const draft = await page.evaluate(() => window.__atMenuProbe?.draft());
+  expect(draft?.mentions).toEqual([]);
+  expect(draft?.text).toContain("Release helper");
+});
+
+test("pasting a thread chip into its own box and pressing Enter keeps its label as text", async () => {
+  const page = getPage();
+  await page.context().grantPermissions(["clipboard-read", "clipboard-write"]);
+  await page.evaluate(
+    (chatId) => window.__atMenuProbe?.select(chatId),
+    RELEASE_BOT,
+  );
+  await page.evaluate(() => window.__atMenuProbe?.reset());
+  await page.keyboard.press("Escape");
+
+  const botField = page.locator(
+    `[data-bot-composer="${RELEASE_BOT}"] [data-composer-editor]`,
+  );
+  await expect(botField).toBeVisible();
+  await botField.click();
+  await page.keyboard.type("@Release thread o");
+  await expect(
+    page.getByRole("option", { name: /^Release thread one Release/ }),
+  ).toBeVisible();
+  await page.keyboard.press("Enter");
   await expect
     .poll(() => page.evaluate(() => window.__atMenuProbe?.mentions()))
-    .toEqual([]);
-  await expect(botField).toContainText("@Release helper");
+    .toEqual([THREAD]);
+  await page.keyboard.press("Control+A");
+  await page.keyboard.press("Control+C");
+
+  await page.evaluate((chatId) => window.__atMenuProbe?.select(chatId), THREAD);
+  await page.evaluate(() => window.__atMenuProbe?.reset());
+  await page.keyboard.press("Escape");
+  const threadField = page.locator(
+    `[data-bot-composer="${THREAD}"] [data-composer-editor]`,
+  );
+  await expect(threadField).toBeVisible();
+  await threadField.click();
+  await page.keyboard.press("Control+V");
+  await page.keyboard.press("Enter");
+
+  await expect(threadField).toContainText("Release thread one");
+  const draft = await page.evaluate(() => window.__atMenuProbe?.draft());
+  expect(draft?.mentions).toEqual([]);
+  expect(draft?.text).toContain("Release thread one");
 });

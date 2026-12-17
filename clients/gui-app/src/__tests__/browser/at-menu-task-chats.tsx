@@ -60,6 +60,7 @@ const SETTINGS: ChatRunSettings = {
 interface AtMenuProbe {
   readonly ready: true;
   mentions(): string[];
+  draft(): { mentions: string[]; text: string };
   select(chatId: string): void;
   reset(): void;
 }
@@ -188,16 +189,20 @@ const VIEW_TAB_ID = useEpicCanvasStore.getState().openEpicTab(EPIC_ID, "Task");
 useTabsStore.getState().ensurePresent({ kind: "epic", id: VIEW_TAB_ID });
 useSettingsStore.getState().setTheme("dark");
 
-function mentionIds(chatId: string): string[] {
+function draftSnapshot(chatId: string): { mentions: string[]; text: string } {
   const ids: string[] = [];
+  const text: string[] = [];
   const visit = (node: JsonContent): void => {
     if (node.type === "mention" && typeof node.attrs?.chatId === "string") {
       ids.push(node.attrs.chatId);
     }
+    if (node.type === "text" && typeof node.text === "string") {
+      text.push(node.text);
+    }
     for (const child of node.content ?? []) visit(child);
   };
   visit(readComposerDraftSnapshot({ epicId: EPIC_ID, chatId }).content);
-  return ids;
+  return { mentions: ids, text: text.join("") };
 }
 
 export function Page(): ReactNode {
@@ -207,7 +212,8 @@ export function Page(): ReactNode {
   useEffect(() => {
     window.__atMenuProbe = {
       ready: true,
-      mentions: () => mentionIds(chatId),
+      mentions: () => draftSnapshot(chatId).mentions,
+      draft: () => draftSnapshot(chatId),
       select: setChatId,
       reset: () => {
         useComposerDraftStore
