@@ -33,6 +33,7 @@ import {
 import {
   feedItemIds,
   type NotificationFeedItem,
+  type TimedFeedRow,
 } from "@/lib/notifications/notification-feed-window-model";
 import { NeedsYouItem } from "@/components/notifications/needs-you-item";
 import { SkillChangeLineItem } from "@/components/notifications/skill-change-line-item";
@@ -501,23 +502,11 @@ export function NotificationsPopover(
   const { openSettings } = useSystemTabModalActions();
   const unreadOnly = useNotificationsPopoverStore((state) => state.unreadOnly);
   const categories = useNotificationsPopoverStore((state) => state.categories);
-  // Skills changed by other people's bots are collaboration news. A line is
-  // always unread, so of the filters only the category can hide it.
-  const shownChangeLines = categories.has("collaboration")
-    ? skillChangeLines
-    : NO_CHANGE_LINES;
-  const changeLineTimes = useMemo(
-    () =>
-      shownChangeLines.map((line) => ({
-        feedId: skillChangeFeedId(line),
-        at: line.at,
-      })),
-    [shownChangeLines],
-  );
+  const changeLines = useChangeLinesInFeed(skillChangeLines, categories);
   const relocatedIds = useRelocatedNotificationIds(attentionIds, recentIds);
   const recentItems = useRecentFeedItems(
     recentIds,
-    changeLineTimes,
+    changeLines.times,
     relocatedIds,
   );
   const setUnreadOnly = useNotificationsPopoverStore(
@@ -689,14 +678,6 @@ export function NotificationsPopover(
     [actions],
   );
 
-  const { mutate: markSkillChangesSeen } = useSkillSeenMutation();
-  // Up to the newest change the line counts, not to now: a change that
-  // arrives meanwhile was never shown, so it stays unread.
-  const markChangeLineRead = useCallback(
-    (line: SkillChangeLine) =>
-      markSkillChangesSeen({ environmentId: line.environmentId, upTo: line.at }),
-    [markSkillChangesSeen],
-  );
   const notificationsMarkAllDisabled = isMarkAllReadDisabled({
     unreadCount,
     loadedHostAttentionCount,
@@ -715,13 +696,12 @@ export function NotificationsPopover(
       });
       actions.markAllAsRead();
     }
-    for (const line of skillChangeLines) markChangeLineRead(line);
+    changeLines.markAllRead();
   }, [
     actions,
+    changeLines,
     hostState.isPartial,
-    markChangeLineRead,
     notificationsMarkAllDisabled,
-    skillChangeLines,
     unreadCount,
   ]);
 
@@ -743,19 +723,13 @@ export function NotificationsPopover(
     hasRendererLocalRows,
   });
 
-  const handleConfirmClearAll = useCallback(() => {
+  const handleConfirmClearAll = (): void => {
     if (clearAllConfirmOpen) {
       if (!notificationsClearAllDisabled) actions.clearAll();
-      for (const line of skillChangeLines) markChangeLineRead(line);
+      changeLines.markAllRead();
     }
     setClearAllConfirmation(null);
-  }, [
-    actions,
-    clearAllConfirmOpen,
-    markChangeLineRead,
-    notificationsClearAllDisabled,
-    skillChangeLines,
-  ]);
+  };
 
   const handleClearAllConfirmOpenChange = useCallback((open: boolean) => {
     if (!open) setClearAllConfirmation(null);
@@ -830,7 +804,7 @@ export function NotificationsPopover(
 
   const drawChangeLine = useCallback(
     (feedId: string): ReactNode => {
-      const line = shownChangeLines.find(
+      const line = changeLines.shown.find(
         (candidate) => skillChangeFeedId(candidate) === feedId,
       );
       if (line === undefined) return null;
@@ -838,11 +812,11 @@ export function NotificationsPopover(
         <SkillChangeLineItem
           line={line}
           onOpen={handleOpenSkillChanges}
-          onMarkRead={markChangeLineRead}
+          onMarkRead={changeLines.markRead}
         />
       );
     },
-    [shownChangeLines, handleOpenSkillChanges, markChangeLineRead],
+    [changeLines, handleOpenSkillChanges],
   );
 
   // Alerts, not the host's Notifications page: what a person reaches for from
@@ -864,9 +838,7 @@ export function NotificationsPopover(
   const skillItemCount = skillRequests.length + skillChangeLines.length;
   const nothingToShow = isEmpty && skillItemCount === 0;
   const isRecentFilteredEmpty =
-    (!isEmpty || skillChangeLines.length > 0) &&
-    recentItems.length === 0 &&
-    isFiltered;
+    !nothingToShow && recentItems.length === 0 && isFiltered;
 
   // The LOCAL partition paginates in both modes: mixed mode keeps the host feed
   // open and `canLoadMoreHost` / `canLoadMoreUnreadRecent` report its remaining
@@ -911,13 +883,15 @@ export function NotificationsPopover(
           onFilterMenuOpenChange={onFilterMenuOpenChange}
           onFilterPointerDownOutside={handleFilterPointerDownOutside}
           onMarkAllRead={handleMarkAllRead}
-          isMarkAllReadDisabled={
-            notificationsMarkAllDisabled && skillChangeLines.length === 0
-          }
+          isMarkAllReadDisabled={headerActionDisabled(
+            notificationsMarkAllDisabled,
+            skillChangeLines,
+          )}
           showClearAll={feedMode === "cloud" || feedMode === "local"}
-          isClearAllDisabled={
-            notificationsClearAllDisabled && skillChangeLines.length === 0
-          }
+          isClearAllDisabled={headerActionDisabled(
+            notificationsClearAllDisabled,
+            skillChangeLines,
+          )}
           onClearAll={handleClearAll}
           onOpenSettings={handleOpenSettings}
           subtitle={notificationsSubtitle(feedMode, {
@@ -1473,6 +1447,55 @@ function useRelocatedNotificationIds(
 const NO_NEEDS_YOU_ITEMS: ReadonlyArray<NeedsYouItemData> = [];
 
 const NO_CHANGE_LINES: readonly SkillChangeLine[] = [];
+
+interface ChangeLinesInFeed {
+  /** The lines Recent activity shows under the current filter. */
+  readonly shown: readonly SkillChangeLine[];
+  /** Where each shown line sorts among Recent activity's rows. */
+  readonly times: readonly TimedFeedRow[];
+  readonly markRead: (line: SkillChangeLine) => void;
+  /** Mark all read and Clear read every line, as they act on every notification whatever the filter. */
+  readonly markAllRead: () => void;
+}
+
+/**
+ * The changed-without-approval lines as the feed shows and reads them.
+ * Reading a line moves the person's seen moment there up to the newest change
+ * it counts, not to now: a change that arrives meanwhile was never shown, so
+ * it stays unread.
+ */
+function useChangeLinesInFeed(
+  lines: readonly SkillChangeLine[],
+  categories: ReadonlySet<NotificationCategory>,
+): ChangeLinesInFeed {
+  const { mutate: markSeen } = useSkillSeenMutation();
+  // Skills changed by other people's bots are collaboration news. A line is
+  // always unread, so of the filters only the category can hide it.
+  const shown = categories.has("collaboration") ? lines : NO_CHANGE_LINES;
+  return useMemo(() => {
+    const markRead = (line: SkillChangeLine): void =>
+      markSeen({ environmentId: line.environmentId, upTo: line.at });
+    return {
+      shown,
+      times: shown.map((line) => ({
+        feedId: skillChangeFeedId(line),
+        at: line.at,
+      })),
+      markRead,
+      markAllRead: () => {
+        for (const line of lines) markRead(line);
+      },
+    };
+  }, [lines, markSeen, shown]);
+}
+
+/** Mark all read and Clear also read the changed-without-approval lines, so each stays live while one waits. */
+function headerActionDisabled(
+  notificationsDisabled: boolean,
+  changeLines: readonly SkillChangeLine[],
+): boolean {
+  return notificationsDisabled && changeLines.length === 0;
+}
 
 /** A section's ids without the rows the Needs you group already shows. */
 function useWithoutNeedsYouRows(

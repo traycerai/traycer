@@ -39,6 +39,12 @@ export function useRecentFeedItems(
   return useMemo(() => {
     const createdAtByFeedId = new Map<string, number>();
     for (const row of rows) createdAtByFeedId.set(row.feedId, row.createdAt);
-    return recentFeedItems(ids, others, createdAtByFeedId, now, relocatedIds);
+    return recentFeedItems({
+      ids,
+      others,
+      createdAtByFeedId,
+      now,
+      relocatedIds,
+    });
   }, [ids, now, others, relocatedIds, rows]);
 }

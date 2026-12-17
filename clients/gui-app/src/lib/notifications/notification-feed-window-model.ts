@@ -138,14 +138,15 @@ export function feedItemIds(items: readonly NotificationFeedItem[]): string[] {
  * group changes. A notification whose timestamp is missing is still emitted,
  * places nothing, and does not open or close a group.
  */
-export function recentFeedItems(
-  ids: readonly string[],
-  others: readonly TimedFeedRow[],
-  createdAtByFeedId: ReadonlyMap<string, number>,
-  now: number,
-  relocatedIds: ReadonlySet<string>,
-): readonly NotificationFeedItem[] {
-  const waiting = others.toSorted((a, b) => b.at - a.at);
+export function recentFeedItems(input: {
+  readonly ids: readonly string[];
+  readonly others: readonly TimedFeedRow[];
+  readonly createdAtByFeedId: ReadonlyMap<string, number>;
+  readonly now: number;
+  readonly relocatedIds: ReadonlySet<string>;
+}): readonly NotificationFeedItem[] {
+  const { ids, createdAtByFeedId, now, relocatedIds } = input;
+  const waiting = input.others.toSorted((a, b) => b.at - a.at);
   const items: NotificationFeedItem[] = [];
   let previousGroup: NotificationTemporalGroup | null = null;
   const place = (
