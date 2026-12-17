@@ -337,17 +337,20 @@ function NoPreview(props: {
 /**
  * What a version does besides its files: a removal, or a new name or new
  * places. Null when it does neither, or when there is no live version before
- * it to compare with.
+ * it to compare with. A move with a side holding no place the person may see
+ * here goes unsaid, as its chips leave that side out.
  */
 function shiftLine(change: VersionChange, environment: string): string | null {
   if (change.removes) return REMOVES_SKILL;
+  const from = change.moved === null ? null : nonEmptyPlaces(change.moved.from);
+  const to = change.moved === null ? null : nonEmptyPlaces(change.moved.to);
   const sentences = [
     change.renamedTo === null ? null : renamesTo(change.renamedTo),
-    change.moved === null
+    from === null || to === null
       ? null
       : movesBetween(
-          reachWords(change.moved.from, environment).text,
-          reachWords(change.moved.to, environment).text,
+          reachWords(from, environment).text,
+          reachWords(to, environment).text,
         ),
   ].filter((sentence) => sentence !== null);
   return sentences.length === 0 ? null : sentences.join(" ");

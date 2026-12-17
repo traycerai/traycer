@@ -415,6 +415,23 @@ describe("what a chosen version shows", () => {
     ).toBeTruthy();
   });
 
+  it("leaves the move sentence out when a member's read-back has no place on one side", async () => {
+    const shell = twoVersions();
+    shell.addVersion("v1", { "SKILL.md": "text\n" }, { places: [] });
+    shell.addVersion(
+      "v2",
+      { "SKILL.md": "text\n" },
+      { places: [{ kind: "all_users" }] },
+    );
+    mountSkillsPage(shell, "team", "editor");
+    const user = userEvent.setup();
+
+    const dialog = await openHistory(user);
+
+    expect(await within(dialog).findByText("No file changes.")).toBeTruthy();
+    expect(within(dialog).queryByText(/Moves it/)).toBeNull();
+  });
+
   it("shows the first version as everything added, and a later one against the one before it, listing only the files that changed", async () => {
     const shell = twoVersions();
     shell.addVersion(

@@ -1,6 +1,7 @@
 import { toast } from "sonner";
 import type {
   Author,
+  SkillInUse,
   SkillOwner,
   SkillPlace,
   WaitingChange,
@@ -94,7 +95,7 @@ export function ownerEnvironmentName(owner: SkillOwner): string {
  * name and "+N" for the rest, which the tooltip names.
  */
 export function reachWords(
-  places: readonly SkillPlace[],
+  places: SkillInUse["places"],
   environment: string,
 ): PlaceWords {
   if (places.some((place) => place.kind === "all_users"))
@@ -119,9 +120,7 @@ export function reachWords(
 }
 
 /** The skill reaches every agent of its own environment and no further: its chip reads "All of …". */
-export function reachesWholeEnvironment(
-  places: readonly SkillPlace[],
-): boolean {
+export function reachesWholeEnvironment(places: SkillInUse["places"]): boolean {
   return (
     !places.some((place) => place.kind === "all_users") &&
     places.some(
