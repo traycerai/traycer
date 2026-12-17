@@ -20963,66 +20963,112 @@ describe("EpicSessionController: automatic return from the pool to a computer", 
     });
   }
 
-  it("keeps the existing session and stops automatic retries when a same-computer rebuild refuses", async () => {
-    vi.useFakeTimers({ shouldAdvanceTime: true });
-    const epicId = "epic-restart-incompatible-lanes";
-    const tabId = "tab-restart-incompatible-lanes";
-    const controller = getEpicSessionController();
-    const rig = await openCleanMountedComputerBodyRig({
-      epicId,
-      tabId,
-      artifactId: "restart-incompatible-body",
-      sourceEpoch: "restart-source",
-      sourceGuid: "restart-source-body",
-      sourceClientId: 997,
-      threadId: "restart-source-thread",
-    });
-    const { spy, registry, sourceHandle } = rig;
-    const outgoing = spy.sessions.at(0);
-    assertPoolTaskLanes(outgoing, "expected the outgoing computer lanes");
+  it.each(["idle", "running"] as const)(
+    "keeps the existing session and stops retries when the same-computer rebuild refuses during migration %s",
+    async (migration) => {
+      vi.useFakeTimers({ shouldAdvanceTime: true });
+      const epicId = "epic-restart-incompatible-lanes";
+      const tabId = "tab-restart-incompatible-lanes";
+      const controller = getEpicSessionController();
+      const rig = await openCleanMountedComputerBodyRig({
+        epicId,
+        tabId,
+        artifactId: "restart-incompatible-body",
+        sourceEpoch: "restart-source",
+        sourceGuid: "restart-source-body",
+        sourceClientId: 997,
+        threadId: "restart-source-thread",
+      });
+      const { spy, registry, sourceHandle } = rig;
+      const outgoing = spy.sessions.at(0);
+      assertPoolTaskLanes(outgoing, "expected the outgoing computer lanes");
 
-    act(() =>
-      appendArtifactParagraph(rig.sourceFragment, "unacknowledged edit"),
-    );
-    expect(registry.hasUnsyncedEdits(epicId)).toBe(true);
+      act(() =>
+        appendArtifactParagraph(rig.sourceFragment, "unacknowledged edit"),
+      );
+      expect(registry.hasUnsyncedEdits(epicId)).toBe(true);
 
-    const candidateReady = spy.waitForSession(1);
-    act(() =>
-      outgoing.status.onSnapshot(statusLaneSnapshot("restart-new"), true),
-    );
-    const candidate = await candidateReady;
-    assertPoolTaskLanes(candidate, "expected the restart candidate");
-    act(() => refuseComputerTaskLane(candidate.status));
+      const candidateReady = spy.waitForSession(1);
+      act(() =>
+        outgoing.status.onSnapshot(statusLaneSnapshot("restart-new"), true),
+      );
+      const candidate = await candidateReady;
+      assertPoolTaskLanes(candidate, "expected the restart candidate");
+      if (migration === "running") {
+        act(() => {
+          candidate.status.onConnectionStatus("open", null, null, null);
+          candidate.status.onSnapshot(
+            {
+              ...statusLaneSnapshot("restart-new"),
+              migration: { state: "running", progress: null },
+            },
+            true,
+          );
+        });
+      }
+      act(() => refuseComputerTaskLane(candidate.status));
 
-    await act(async () => {
-      await vi.advanceTimersByTimeAsync(ESTABLISHING_DEADLINE_MS + 15_000);
-    });
-    expect(spy.sessions).toHaveLength(2);
-    expect(registry.peek(epicId)).toBe(sourceHandle);
-    expect(sourceHandle.mountedBodyIds?.()).toContain(rig.artifactId);
-    expect(registry.hasUnsyncedEdits(epicId)).toBe(true);
-    expect(
-      sourceHandle.store
-        .getState()
-        .getArtifactFragment(rig.artifactId)
-        ?.toJSON(),
-    ).toContain("unacknowledged edit");
-    expect(
-      controller.readTabSnapshot(epicId, tabId).presentation,
-    ).toMatchObject({
-      kind: "failed",
-      targetHostId: "host-a",
-    });
-  });
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(ESTABLISHING_DEADLINE_MS + 15_000);
+      });
+      expect(spy.sessions).toHaveLength(2);
+      expect(registry.peek(epicId)).toBe(sourceHandle);
+      expect(sourceHandle.mountedBodyIds?.()).toContain(rig.artifactId);
+      expect(registry.hasUnsyncedEdits(epicId)).toBe(true);
+      expect(
+        sourceHandle.store
+          .getState()
+          .getArtifactFragment(rig.artifactId)
+          ?.toJSON(),
+      ).toContain("unacknowledged edit");
+      expect(
+        controller.readTabSnapshot(epicId, tabId).presentation,
+      ).toMatchObject({
+        kind: "failed",
+        targetHostId: "host-a",
+      });
+    },
+  );
 
   it("keeps the serving pool and stops automatic retries when its computer refuses", async () => {
     vi.useFakeTimers({ shouldAdvanceTime: true });
     const epicId = "epic-return-incompatible-lanes";
     const tabId = "tab-return-incompatible-lanes";
-    const { controller, registry, spy, poolHandle } = await openPoolServedTask(
-      epicId,
-      tabId,
+    const { controller, registry, spy, poolHandle, poolSession } =
+      await openPoolServedTask(epicId, tabId);
+    const artifactId = "return-refusal-pool-body";
+    const epoch = "return-pool-epoch";
+    const guid = "return-refusal-pool-guid";
+    assertPoolTaskLanes(poolSession, "expected the serving pool lanes");
+    act(() =>
+      poolSession.state.onSnapshot(
+        poolStateSnapshotWithArtifact({
+          authorityEpoch: epoch,
+          title: "Pool task",
+          artifactId,
+          artifactKind: undefined,
+          includeParent: undefined,
+        }),
+      ),
     );
+    const poolBody = spy.waitForBodyLane(1, artifactId, undefined);
+    const release = poolHandle.store
+      .getState()
+      .acquireArtifactBodyLease(artifactId);
+    onTestFinished(release);
+    const lane = await poolBody;
+    const doc = paragraphBodyDoc(artifactId, "Pool draft", 999);
+    onTestFinished(() => doc.destroy());
+    act(() => deliverArtifactDoc(lane, epoch, guid, doc));
+    await waitFor(() =>
+      expect(
+        poolHandle.store.getState().getArtifactBodyAvailability(artifactId),
+      ).toBe("ready"),
+    );
+    const stopMount = poolHandle.observeMountedBody?.(artifactId);
+    assertTestFixture(stopMount, "expected the mounted pool body");
+    onTestFinished(stopMount);
+
     installLocalAutomaticReturnTarget("host-a");
     const candidateReady = spy.waitForSession(2);
     setTestEffectiveHost("host-a", true);
@@ -21039,9 +21085,95 @@ describe("EpicSessionController: automatic return from the pool to a computer", 
     expect(
       controller.readTabSnapshot(epicId, tabId).presentation,
     ).toMatchObject({
-      kind: "failed",
-      targetHostId: "host-a",
+      kind: "ready",
+      targetHostId: POOL_HOST_ID,
     });
+    const fragment = poolHandle.store
+      .getState()
+      .getArtifactFragment(artifactId);
+    assertTestFixture(fragment, "expected the live pool editor");
+    const updateArrived = spy.waitForBodyUpdates(1, artifactId, 1);
+    act(() => appendArtifactParagraph(fragment, "typed after refusal"));
+    await updateArrived;
+    const update = lane.updates[0];
+    Y.applyUpdate(doc, update.update);
+    expect(
+      doc.getXmlFragment(artifactBodyFragmentName(artifactId)).toJSON(),
+    ).toContain("typed after refusal");
+  });
+
+  it("waits for fresh joined leads and the current pending-chat read after a restart refusal", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    const held = await prepareRestartWithHeldChatRead(
+      "epic-restart-refusal-during-pending-chat-read",
+      0,
+    );
+    const { candidate, candidateHandle, epicId, original, registry, spy } =
+      held;
+    const oldStatus = candidate.status;
+    const oldRecords = candidate.state;
+    const read = original.store.getState().readPendingChatCreations;
+    const currentRead = Promise.withResolvers<void>();
+    const releaseCurrentRead = Promise.withResolvers<void>();
+    let readCount = 0;
+    original.store.setState({
+      readPendingChatCreations: async () => {
+        readCount += 1;
+        currentRead.resolve();
+        const result = await read();
+        await releaseCurrentRead.promise;
+        return result;
+      },
+    });
+    onTestFinished(() => releaseCurrentRead.resolve());
+
+    act(() => refuseComputerTaskLane(oldStatus));
+    const candidateWorker = spy.workers.at(1);
+    assertTestFixture(candidateWorker, "expected the candidate worker");
+    await act(async () => {
+      candidateHandle.requestFreshSnapshot();
+      await candidateWorker.flush();
+    });
+    expect(candidate.status).not.toBe(oldStatus);
+    expect(candidate.state).not.toBe(oldRecords);
+    act(() => {
+      candidate.status.onConnectionStatus("open", null, null, null);
+      candidate.state.onConnectionStatus("open", null, null, null);
+    });
+    expect(candidateHandle.store.getState()).toMatchObject({
+      hostTransportStatus: "open",
+      snapshotLoaded: true,
+      permissionRole: null,
+    });
+    expect(readCount).toBe(0);
+    expect(registry.peek(epicId)).toBe(original);
+
+    act(() =>
+      candidate.status.onSnapshot(
+        statusLaneSnapshot("restart-next-epoch"),
+        true,
+      ),
+    );
+    expect(readCount).toBe(0);
+    deliverTaskSnapshot(candidate, "restart-next-epoch", "Restart task");
+    await currentRead.promise;
+    expect(readCount).toBe(1);
+
+    await act(async () => {
+      held.releaseRead();
+      await held.outgoingWorker.flush();
+    });
+    expect(registry.peek(epicId)).toBe(original);
+
+    const installed = waitForRegistryState(
+      registry,
+      () => registry.peek(epicId) === candidateHandle,
+    );
+    await act(async () => {
+      releaseCurrentRead.resolve();
+      await installed;
+    });
+    expect(registry.peek(epicId)).toBe(candidateHandle);
   });
 
   it("does not strand a same-computer restart when its ready candidate reconnects during the pending-chat read", async () => {
@@ -21297,6 +21429,14 @@ describe("EpicSessionController: automatic return from the pool to a computer", 
       candidate.status.onConnectionStatus("open", null, null, null);
     });
     expect(candidateHandle.store.getState().hostTransportStatus).toBe("open");
+    expect(candidateHandle.store.getState().permissionRole).toBeNull();
+    expect(registry.peek(epicId)).toBe(original);
+    act(() =>
+      candidate.status.onSnapshot(
+        statusLaneSnapshot("restart-next-epoch"),
+        true,
+      ),
+    );
     await act(async () => {
       releaseRead();
       await held.outgoingWorker.flush();

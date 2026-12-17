@@ -2778,29 +2778,38 @@ function createEpicSessionController(): EpicSessionController {
       return;
     }
     const nextHandle = candidate;
-    const returnWait = isPoolReturn(current, targetHostId)
-      ? createEpicSessionReturnWait({
-          lifecycle: returnPauseLifecycle,
-          outgoing: current.handle,
-          successor: nextHandle,
-          needsCloud: automaticPoolReturn,
-          poolServes: staysOnPool,
-          computerTooOld: leavesChainBodyBehind,
-          onChange: () => {
-            commitReplacement();
-            observeAutomaticReturn();
-          },
-          poolAwayState: automatic?.poolAway,
-        })
-      : null;
+    function startReturnWait() {
+      if (!isPoolReturn(current, targetHostId)) return null;
+      return createEpicSessionReturnWait({
+        lifecycle: returnPauseLifecycle,
+        outgoing: current.handle,
+        successor: nextHandle,
+        needsCloud: automaticPoolReturn,
+        poolServes: staysOnPool,
+        computerTooOld: leavesChainBodyBehind,
+        onChange: () => {
+          commitReplacement();
+          observeAutomaticReturn();
+        },
+        poolAwayState: automatic?.poolAway,
+      });
+    }
+
+    let returnWait = startReturnWait();
+    function endReturnWait(): void {
+      const wait = returnWait;
+      returnWait = null;
+      wait?.end();
+    }
     const disposeRepointCandidate = (): void => {
-      returnWait?.end();
+      endReturnWait();
       attributeEpicSessionTransportClose(nextHandle, "repoint");
       nextHandle.dispose();
     };
     let settled = false;
     let deadlineMissed = false;
     let installPhase: "reading" | "installing" | null = null;
+    let pendingChatRead: symbol | null = null;
     let lostReturn = false;
     // An attempt that is still running, whether or not a session is displayed:
     // a first open has none.
@@ -3163,6 +3172,7 @@ function createEpicSessionController(): EpicSessionController {
       if (run.cancelled) return;
       if (replaceUnreadyLivePoolWinner()) return;
       if (installPhase === "reading" && computerRefusedLanes()) {
+        pendingChatRead = null;
         installPhase = null;
         settled = false;
       }
@@ -3172,6 +3182,7 @@ function createEpicSessionController(): EpicSessionController {
           targetHostId !== POOL_HOST_ID &&
           candidateRevoked()
         ) {
+          pendingChatRead = null;
           installPhase = null;
           completeReplacement(current, null);
         }
@@ -3196,9 +3207,12 @@ function createEpicSessionController(): EpicSessionController {
     };
 
     function computerRefusedLanes(): boolean {
+      const state = nextHandle.store.getState();
       return (
         targetHostId !== POOL_HOST_ID &&
-        nextHandle.store.getState().snapshotFetchError?.code === "INCOMPATIBLE"
+        !state.accessLost &&
+        state.epicDeleted === null &&
+        state.snapshotFetchError?.code === "INCOMPATIBLE"
       );
     }
 
@@ -3206,9 +3220,11 @@ function createEpicSessionController(): EpicSessionController {
       // The failed candidate can hear fresh capability evidence on its own
       // transport. Keep the serving session and pause retries on this verdict.
       if (computerRefusedLanes()) {
-        present(entry, "failed", targetHostId);
+        endReturnWait();
+        if (!presentOnPool()) present(entry, "failed", targetHostId);
         return false;
       }
+      returnWait ??= startReturnWait();
       if (lostComputer()) {
         beginReturnAgain("lost");
         return false;
@@ -3226,8 +3242,11 @@ function createEpicSessionController(): EpicSessionController {
         return;
       }
       installPhase = "reading";
+      const readToken = Symbol();
+      pendingChatRead = readToken;
       void readPendingChatCreations(current.handle).then((read) => {
-        if (installPhase !== "reading") return;
+        if (pendingChatRead !== readToken) return;
+        pendingChatRead = null;
         installPhase = null;
         completeReplacement(current, read);
       });
@@ -3383,7 +3402,9 @@ function createEpicSessionController(): EpicSessionController {
       return (
         state.snapshotLoaded &&
         state.poolTaskStatus === "status-ready" &&
-        (!restartingComputer || state.hostTransportStatus === "open")
+        (!restartingComputer ||
+          (state.hostTransportStatus === "open" &&
+            state.permissionRole !== null))
       );
     }
 
@@ -3705,6 +3726,7 @@ function createEpicSessionController(): EpicSessionController {
       if (handoffWaitOwnsCandidate || installPhase === "reading")
         settled = false;
       handoffWaitOwnsCandidate = false;
+      pendingChatRead = null;
       installPhase = null;
       disposePending();
       finishReturnLog("cancelled");

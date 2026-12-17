@@ -4,6 +4,7 @@ import {
   identityFromAuthenticatedUser,
 } from "@traycer/protocol/auth/request-context";
 import { mockLocalHostEntry } from "../../host-client/mock/mock-host-directory";
+import type { HostDirectoryEntry } from "../../host-client/host-directory";
 import { createAuthenticatedUserFixture } from "../../test-fixtures/authenticated-user";
 import type {
   WebSocketCloseEvent,
@@ -79,6 +80,16 @@ export function makeStubSocketFactory(): {
 export function makeStubSocketStreamClient(
   factory: IStreamWebSocketFactory,
 ): WsStreamClient<typeof hostStreamRpcRegistry> {
+  return makeStubSocketStreamClientAtEndpoint(
+    factory,
+    () => mockLocalHostEntry,
+  );
+}
+
+export function makeStubSocketStreamClientAtEndpoint(
+  factory: IStreamWebSocketFactory,
+  endpoint: () => HostDirectoryEntry,
+): WsStreamClient<typeof hostStreamRpcRegistry> {
   const user = createAuthenticatedUserFixture(undefined);
   const context = createRequestContext({
     identity: identityFromAuthenticatedUser(user),
@@ -92,7 +103,7 @@ export function makeStubSocketStreamClient(
   return new WsStreamClient({
     clientIdentity: TEST_CLIENT_IDENTITY,
     registry: hostStreamRpcRegistry,
-    endpoint: () => mockLocalHostEntry,
+    endpoint,
     hostId: mockLocalHostEntry.hostId,
     bearer: () => context.credentials,
     userId: context.identity.userId,

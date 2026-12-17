@@ -1338,6 +1338,7 @@ export function createEpicReplicaRuntime(
   let installedArm: EpicAdapterArm | null = null;
   let laneRefused = false;
   let awaitingFreshLaneSupport = false;
+  let stopRefusalProbe: (() => void) | null = null;
   let unsubscribeLaneSupport: (() => void) | null = null;
 
   function settlePoolOpenDenial(): void {
@@ -1706,13 +1707,41 @@ export function createEpicReplicaRuntime(
     );
   }
 
+  function probeRefusedLanes(): void {
+    if (stopRefusalProbe !== null) return;
+    let closeProbe: (() => void) | null = null;
+    const stop = (): void => {
+      if (stopRefusalProbe !== stop) return;
+      stopRefusalProbe = null;
+      closeProbe?.();
+    };
+    stopRefusalProbe = stop;
+    // A local client with no subscriptions has nothing to redial. Open a
+    // status stream solely to learn the endpoint's current capability. The
+    // first handshake or backoff ends the probe, and the existing refusal
+    // holds until the manifest confirms all the required lanes.
+    const probe = laneSelection.statusStreamClientFactory(epicId, {
+      onSnapshot: () => {},
+      onTransition: () => {},
+      onConnectionStatus: (status) => {
+        if (status !== "connecting")
+          environment.scheduler.scheduleMicrotask(stop);
+      },
+    });
+    if (stopRefusalProbe === stop) closeProbe = () => probe.close();
+    else probe.close();
+  }
+
   function recoverRefusedLanes(allSupported: boolean): void {
+    awaitingFreshLaneSupport = false;
     laneArm.detach("superseded");
     laneRefused = false;
-    awaitingFreshLaneSupport = false;
     control.beginFreshCycle(true);
     if (allSupported) installLanes();
     else laneArm.probe();
+    // Keep the newly negotiated transport evidence in place through attach.
+    // Closing the probe can synchronously notify the support listener again.
+    stopRefusalProbe?.();
   }
 
   function applySelection(): void {
@@ -1804,10 +1833,13 @@ export function createEpicReplicaRuntime(
    * offer naming state this client has just thrown away.
    */
   function requestFreshSnapshot(): void {
-    if (disposed || taskFenced) return;
+    if (disposed || taskFenced || transportDetached) return;
     if (laneRefused) {
+      if (stopRefusalProbe !== null) return;
       if (refusedLaneMethod() === undefined) {
         recoverRefusedLanes(hostServesEpicLanes(laneSelection.support));
+      } else {
+        probeRefusedLanes();
       }
       return;
     }
@@ -1836,6 +1868,7 @@ export function createEpicReplicaRuntime(
   function detachTransport(): void {
     if (disposed || transportDetached) return;
     transportDetached = true;
+    stopRefusalProbe?.();
     tier.cancelCarryWaiters(undefined);
     rooms.cancelTakeoverSeedReads();
     // Fence incoming frames and end subscriptions while keeping the local
@@ -1879,7 +1912,7 @@ export function createEpicReplicaRuntime(
     requestFreshSnapshot,
 
     retryMigration(): void {
-      if (disposed) return;
+      if (disposed || taskFenced || transportDetached) return;
       // Nothing to retry until at least one migration has surfaced on this
       // session. Modal-only paths gate the button on `migration.status ===
       // "error"`, but this guard keeps the contract honest if a stray call
@@ -1896,10 +1929,15 @@ export function createEpicReplicaRuntime(
       // snaps the slice back to running. Re-apply the optimistic running flip
       // AFTER the reopen so the modal doesn't briefly flash to idle (which
       // would unmount it) before the host's first progress frame.
-      const reopen = control.facts.transportStatus() !== "open";
-      if (reopen) requestFreshSnapshot();
+      if (control.facts.transportStatus() !== "open") {
+        requestFreshSnapshot();
+        // The old modal keeps Retry while the probe is still refused. A
+        // successful reopen clears the old error before host progress arrives.
+        if (!laneRefused && control.migrationStatus() === "idle")
+          control.markMigrationRetrying();
+        return;
+      }
       const retryToken = control.markMigrationRetrying();
-      if (reopen) return;
       if (installedArm !== "lanes") {
         control.markMigrationRetryRefused(retryToken);
         return;
@@ -2300,6 +2338,7 @@ export function createEpicReplicaRuntime(
     dispose(): void {
       if (disposed) return;
       disposed = true;
+      stopRefusalProbe?.();
       // Transport first, replica second - the closure's order. Nothing may be
       // decoded into a doc that is about to be destroyed, and while the guards
       // above would already refuse it, "already refused" is a weaker property

@@ -64,18 +64,6 @@ function isFatalClose(
   return status === "closed" && reason !== null && reason.kind === "fatalError";
 }
 
-function isFatalMigrationClose(
-  status: StreamConnectionStatus,
-  reason: StreamCloseReason | null,
-  migrationStatus: EpicMigrationStatus,
-): boolean {
-  return (
-    isFatalClose(status, reason) &&
-    reason.details.code !== "UNAUTHORIZED" &&
-    migrationStatus === "running"
-  );
-}
-
 function isUnavailableFatal(details: FatalErrorDetails): boolean {
   return isUnavailableEpicCode(details.code);
 }
@@ -122,12 +110,10 @@ export interface EpicControlEffects {
    */
   clearLocalWritePaths(): void;
   /**
-   * A cloud-status frame landed: drain both write paths and re-emit root
-   * awareness, but only once the transport is open AND this cycle has its root
-   * snapshot.
+   * A cloud-status frame landed: drain writes after the transport opens
+   * and the current cycle has its snapshot.
    */
   drainWritePathsAfterReconnect(): void;
-  /** The blended status reached `open`: re-emit this client's awareness state. */
 }
 
 export interface EpicControlReplicaSources {
@@ -181,6 +167,9 @@ export interface EpicControlReplica extends Replica<
    * to `connecting` on the promise that the reopened sessions report `open`
    * again. A reset that keeps its sockets must use
    * {@link beginAuthorityReplacementCycle} instead.
+   *
+   * Retaining admission keeps local edits while status and records rejoin.
+   * The new cycle still needs both proofs before any writes can leave.
    */
   beginFreshCycle(retainAdmittedRole: boolean): void;
   /**
@@ -374,13 +363,12 @@ export function createEpicControlReplica(
   let hasFreshRootSnapshotForOpenCycle = false;
   let observedAtMs: number | null = null;
 
-  function syncCurrentConnectionStatus(): StreamConnectionStatus {
+  function syncCurrentConnectionStatus(): void {
     currentStatus = deriveConnectionStatus(
       transportStatus,
       cloudSyncStatus,
       hasConnectedOnce,
     );
-    return currentStatus;
   }
 
   /**
@@ -597,7 +585,7 @@ export function createEpicControlReplica(
       event,
       previousTransportStatus,
     );
-    const nextStatus = syncCurrentConnectionStatus();
+    syncCurrentConnectionStatus();
     if (ownsControlCycle && continuity === null) {
       hasFreshRootSnapshotForOpenCycle = false;
     }
@@ -606,25 +594,23 @@ export function createEpicControlReplica(
       ...connectionStateSlice(),
       ...(ownsControlCycle ? chatMigrationAcrossSocketStatus(event) : null),
     });
-    // Convert a fatal close into the modal's error state, but only when a
-    // migration had actually started - a fatal close before any
-    // `migrationStarted` is a normal connection error owned by
-    // `snapshotFetchError`, not the migration modal. UNAUTHORIZED also bypasses
-    // the modal so the auth/unavailable handlers below can still recover the
-    // session; leaving the user pinned on a migration-error modal after a token
-    // expiry would block re-auth entirely.
-    if (isFatalMigrationClose(status, reason, sink.read().migration.status)) {
-      // Convert the fatal close into the modal's error state and return -
-      // letting control fall through would ALSO populate `snapshotFetchError`
-      // from the same fatalError, surfacing two redundant failure UIs
-      // (migration modal AND the snapshot empty-state) for one underlying
-      // cause. The migration modal's Retry/Close already covers recovery;
-      // Close routes the user away cleanly.
-      publish({ migration: ERROR_MIGRATION_SLICE });
-      return;
-    }
     if (isFatalClose(status, reason)) {
       const { details } = reason;
+      // Let auth expiry reach the revalidation path even during migration.
+      if (
+        details.code !== "UNAUTHORIZED" &&
+        sink.read().migration.status === "running"
+      ) {
+        // The controller still needs the terminal lane verdict when the modal
+        // owns its presentation.
+        publish({
+          migration: ERROR_MIGRATION_SLICE,
+          ...(details.code === "INCOMPATIBLE"
+            ? { snapshotFetchError: snapshotFetchErrorFrom(details) }
+            : null),
+        });
+        return;
+      }
       if (isUnavailableFatal(details)) {
         publish({ snapshotFetchError: snapshotFetchErrorFrom(details) });
         return;
@@ -649,7 +635,6 @@ export function createEpicControlReplica(
     if (status === "open" && continuity === "continued") {
       effects.drainWritePathsAfterReconnect();
     }
-    if (nextStatus !== "open" || continuity === "continued") return;
   }
 
   function applyCloudSyncStatus(

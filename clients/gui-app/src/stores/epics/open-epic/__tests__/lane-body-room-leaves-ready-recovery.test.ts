@@ -170,6 +170,7 @@ interface RecoveryRig {
   ): Promise<void>;
   /** Only the records lane drops and reopens; no lead frame follows. */
   reconnectRecords(): Promise<void>;
+  openRecordsTransport(): Promise<void>;
   refuseRecords(): Promise<void>;
   deliverStatus(): Promise<void>;
   /** The records lane's fresh lead frame at the current authority. */
@@ -817,6 +818,10 @@ function createRecoveryRig(input: {
       );
       await settle();
     },
+    async openRecordsTransport(): Promise<void> {
+      liveState().onConnectionStatus("open", null, null, null);
+      await settle();
+    },
     async reconnectRecords(): Promise<void> {
       liveState().onConnectionStatus("reconnecting", null, null, null);
       liveState().onConnectionStatus("open", null, null, null);
@@ -1062,9 +1067,13 @@ describe("a body whose room leaves ready while a lease is still held", () => {
       handle.requestFreshSnapshot();
       await handle.flush();
       await rig.deliverStatus();
+      await rig.openRecordsTransport();
       await rig.recoverBodyTransport();
       await rig.reseed(authority, DOC_GUID, EPOCH);
-      expect(handle.store.getState().permissionRole).toBeNull();
+      expect(handle.store.getState()).toMatchObject({
+        hostTransportStatus: "open",
+        permissionRole: null,
+      });
       expect(
         handle.store.getState().getArtifactFragment(ARTIFACT)?.toJSON(),
       ).toContain("saved pending");
@@ -1077,11 +1086,15 @@ describe("a body whose room leaves ready while a lease is still held", () => {
       expect(rig.writes()).toHaveLength(2);
       expect(handle.store.getState().isDirty).toBe(true);
       expect(registry.hasUnsyncedEdits(handle.epicId)).toBe(true);
+      const replay = rig.writes()[1];
+      Y.applyUpdate(authority, replay.update);
+      expect(bodyText(authority)).toContain("saved pending");
       await oldAck(authority);
+      expect(handle.store.getState().isDirty).toBe(true);
       expect(registry.hasUnsyncedEdits(handle.epicId)).toBe(true);
 
-      await rig.applyAndAcknowledgeWrite(1, DOC_GUID, authority, EPOCH);
-      expect(bodyText(authority)).toContain("saved pending");
+      const currentAck = rig.captureBodyAcknowledger();
+      await currentAck(authority);
       expect(handle.store.getState().isDirty).toBe(false);
       expect(registry.hasUnsyncedEdits(handle.epicId)).toBe(false);
     } finally {

@@ -1,14 +1,27 @@
-import { describe, expect, it, onTestFinished } from "vitest";
+import { describe, expect, it, onTestFinished, vi } from "vitest";
 import type { StreamCloseReason } from "@traycer-clients/shared/host-transport/i-stream-session";
 import { EPIC_LANE_METHODS } from "@traycer-clients/shared/epic-lanes";
 import {
   createLaneSessionDriver,
   LIVE_TASK,
   laneStatusSnapshot,
+  laneStateSnapshot,
   laneTask,
 } from "../test-support/lane-session-fixture";
 import { absentLaneUnaries } from "../test-support/absent-lane-unaries";
-import { openStoreForTest } from "../test-support/open-store-for-test";
+import {
+  openStoreForTest,
+  openStoreForTestAtHost,
+} from "../test-support/open-store-for-test";
+import {
+  completeHandshake,
+  makeStubSocketFactory,
+  makeStubSocketStreamClientAtEndpoint,
+  type StubStreamWebSocket,
+} from "@traycer-clients/shared/host-transport/__testing__/stub-stream-socket";
+import { mockLocalHostEntry } from "@traycer-clients/shared/host-client/mock/mock-host-directory";
+import { resetStreamMethodSupportMemo } from "@traycer-clients/shared/host-transport/stream-method-support-registry";
+import { buildProxiedStreamFactories } from "../runtime/worker/epic-runtime-composition";
 
 const INCOMPATIBLE_STATUS_CLOSE: StreamCloseReason = {
   kind: "fatalError",
@@ -46,6 +59,187 @@ function openTask(
 }
 
 describe("required Epic lane refusal", () => {
+  it("keeps migration Retry available while the known refusal still applies", async () => {
+    let missingArtifact = false;
+    const { handle, lanes } = openTask((name) =>
+      missingArtifact && name === "artifact.subscribe"
+        ? "unsupported"
+        : "supported",
+    );
+    const task = laneTask({ permissionRole: "editor" });
+    lanes.serve(task);
+    const status = lanes.statusCallbacks();
+    status.onSnapshot(
+      {
+        ...laneStatusSnapshot({
+          authorityEpoch: task.authorityEpoch,
+          permissionRole: task.permissionRole,
+          deletion: LIVE_TASK,
+          chatMigrationGeneration: null,
+        }),
+        migration: { state: "running", progress: null },
+      },
+      true,
+    );
+    await handle.flush();
+    expect(handle.store.getState().migration.status).toBe("running");
+
+    missingArtifact = true;
+    status.onConnectionStatus("closed", INCOMPATIBLE_STATUS_CLOSE, null, null);
+    await handle.flush();
+    expect(handle.store.getState().migration.status).toBe("error");
+
+    handle.store.getState().retryMigration();
+    await handle.flush();
+    expect(handle.store.getState().migration.status).toBe("error");
+    const probe = lanes.statusCallbacks();
+    expect(probe).not.toBe(status);
+    probe.onConnectionStatus("open", null, null, null);
+    await handle.flush();
+    expect(handle.store.getState().migration.status).toBe("error");
+    expect(handle.store.getState().snapshotFetchError?.code).toBe(
+      "INCOMPATIBLE",
+    );
+  });
+
+  it.each(["new endpoint", "same endpoint after upgrade"] as const)(
+    "finds restored lane support on manual Retry with no live sockets (%s)",
+    async (mode) => {
+      vi.useFakeTimers();
+      resetStreamMethodSupportMemo();
+      onTestFinished(() => {
+        resetStreamMethodSupportMemo();
+        vi.useRealTimers();
+      });
+      const { factory, sockets } = makeStubSocketFactory();
+      const urls: string[] = [];
+      let endpoint = { ...mockLocalHostEntry, version: "1.0.0" };
+      const client = makeStubSocketStreamClientAtEndpoint(
+        {
+          create(url, priority) {
+            urls.push(url);
+            return factory.create(url, priority);
+          },
+        },
+        () => endpoint,
+      );
+      onTestFinished(() => client.close("task refusal test finished"));
+      const factories = buildProxiedStreamFactories({
+        streams: client,
+        support: (method) => {
+          switch (method) {
+            case "epic.state.subscribe":
+            case "epic.status.subscribe":
+            case "artifact.subscribe":
+              return client.getMethodSupport(method);
+            default:
+              return "unknown";
+          }
+        },
+        subscribeSupport: (listener) => client.subscribeMethodSupport(listener),
+        unaries: absentLaneUnaries(),
+      });
+      const handle = openStoreForTestAtHost(
+        {
+          epicId: "epic-local-required-lane-refusal",
+          userId: "owner",
+          factories,
+          writeCommand: null,
+        },
+        endpoint.hostId,
+      );
+      onTestFinished(() => handle.dispose());
+
+      const oldHandshake = (socket: StubStreamWebSocket) => {
+        socket.fireOpen();
+        socket.fireText({
+          kind: "openAck",
+          manifest: {
+            "epic.status.subscribe": { major: 1, minor: 3 },
+            "epic.state.subscribe": { major: 1, minor: 1 },
+          },
+        });
+      };
+      await vi.advanceTimersByTimeAsync(0);
+      expect(sockets).toHaveLength(1);
+      oldHandshake(sockets[0]);
+      await vi.advanceTimersByTimeAsync(1);
+      const refusal = handle.store.getState().snapshotFetchError;
+      expect(refusal?.code).toBe("INCOMPATIBLE");
+
+      handle.requestFreshSnapshot();
+      handle.requestFreshSnapshot();
+      await vi.advanceTimersByTimeAsync(0);
+      expect(sockets).toHaveLength(2);
+      expect(handle.store.getState().snapshotFetchError).toBe(refusal);
+      oldHandshake(sockets[1]);
+      await vi.advanceTimersByTimeAsync(1);
+      await vi.advanceTimersByTimeAsync(10_000);
+      expect(sockets).toHaveLength(2);
+      expect(handle.store.getState().snapshotFetchError).toBe(refusal);
+
+      endpoint = {
+        ...endpoint,
+        version: "1.4.0",
+        websocketUrl:
+          mode === "new endpoint"
+            ? "ws://127.0.0.1:4321"
+            : endpoint.websocketUrl,
+      };
+      client.reconnectAll("host-endpoint-change", {
+        probeFirst: false,
+        wakeProbe: null,
+      });
+      await vi.advanceTimersByTimeAsync(0);
+      expect(sockets).toHaveLength(2);
+      expect(client.getMethodSupport("artifact.subscribe")).toBe("unsupported");
+
+      handle.requestFreshSnapshot();
+      await vi.advanceTimersByTimeAsync(0);
+      expect(sockets).toHaveLength(3);
+      expect(urls[2] === urls[0]).toBe(mode === "same endpoint after upgrade");
+      expect(handle.store.getState().snapshotFetchError).toBe(refusal);
+      completeHandshake(sockets[2]);
+      await vi.advanceTimersByTimeAsync(1);
+      await vi.advanceTimersByTimeAsync(0);
+      expect(client.getMethodSupport("artifact.subscribe")).toBe("supported");
+      expect(sockets).toHaveLength(5);
+      expect(handle.store.getState().permissionRole).toBeNull();
+
+      const task = laneTask({
+        title: "Upgraded task",
+        permissionRole: "editor",
+      });
+      completeHandshake(sockets[3]);
+      completeHandshake(sockets[4]);
+      sockets[3].fireText(
+        laneStatusSnapshot({
+          authorityEpoch: task.authorityEpoch,
+          permissionRole: task.permissionRole,
+          deletion: LIVE_TASK,
+          chatMigrationGeneration: null,
+        }),
+      );
+      sockets[4].fireText(
+        laneStateSnapshot({
+          authorityEpoch: task.authorityEpoch,
+          basis: "cold",
+          position: 1,
+          title: task.title,
+          artifactRecords: [],
+          deletedArtifacts: [],
+          commentThreads: [],
+        }),
+      );
+      await vi.advanceTimersByTimeAsync(1);
+      expect(handle.store.getState()).toMatchObject({
+        snapshotLoaded: true,
+        snapshotFetchError: null,
+        permissionRole: "editor",
+      });
+    },
+  );
+
   it("shows the status probe's incompatibility and retries with only lane subscriptions", async () => {
     const { handle, lanes } = openTask(() => "unknown");
     const firstStatus = lanes.statusCallbacks();
@@ -111,13 +305,13 @@ describe("required Epic lane refusal", () => {
         code: "INCOMPATIBLE",
         message: `Incompatible methods: ${method}`,
       });
+      expect(() => lanes.statusCallbacks()).toThrow(
+        "the status lane has not opened",
+      );
       handle.requestFreshSnapshot();
       await handle.flush();
       expect(handle.store.getState().snapshotFetchError).toBe(refusal);
       expect(handle.store.getState().snapshotLoaded).toBe(false);
-      expect(() => lanes.statusCallbacks()).toThrow(
-        "the status lane has not opened",
-      );
       expect(() => lanes.stateCallbacks()).toThrow(
         "the records lane has not opened",
       );

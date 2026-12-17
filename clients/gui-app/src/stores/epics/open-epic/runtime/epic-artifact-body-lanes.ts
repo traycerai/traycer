@@ -81,15 +81,9 @@ export interface EpicArtifactBodyLanesSources {
     transition: ReplicaTransitionToken,
   ) => void;
   /**
-   * The host refuses `artifact.subscribe` outright.
-   *
-   * Not a per-body state and not a retry: it says the installed arm cannot
-   * render bodies at all, which is the one thing `@1` can always do. The
-   * consumer's answer is to fall back to legacy, so this is reported to the
-   * ARM rather than folded into an availability value - a body greying out
-   * would leave the epic on an arm that can never show a body again.
-   *
-   * Called once per refusing lane; the arm coalesces across tiles.
+   * A method refusal applies to the entire task. The runtime closes the
+   * lanes and publishes a typed incompatibility instead of leaving a single
+   * body unavailable.
    */
   readonly onLaneUnsupported: (reason: FatalErrorDetails) => void;
 }
