@@ -263,7 +263,10 @@ function buildRig(): Rig {
       currentHostId: () => "probe-refusal-test-host",
       send: (_commandId: string, _intent: EpicWriteCommandIntent) => {
         sentCommands += 1;
-        return Promise.resolve({ hostId: "probe-refusal-test-host" });
+        return Promise.resolve({
+          hostId: "probe-refusal-test-host",
+          lane: null,
+        });
       },
     },
     laneSelection,

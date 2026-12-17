@@ -7,6 +7,7 @@ import {
 } from "@/lib/epic-selectors";
 import type { ArtifactFileViewer } from "@/lib/files/artifact-file-viewer";
 import { useArtifactIndexSession } from "@/stores/epics/artifact-index/artifact-index-session-context";
+import { useDrawnIndexArtifact } from "@/stores/epics/artifact-index/use-drawn-index-artifact";
 import {
   artifactPinView,
   useHeldIndexPin,
@@ -82,6 +83,10 @@ export function useArtifactCardFacts(
   const projected = useArtifactById(legacyId);
   const projectedTombstone = useEpicDeletedArtifact(legacyId);
   const projectedViewer = useEpicFileArtifactViewer(legacyId);
+  const view = artifactPinView(pin, "row");
+  const shown = useDrawnIndexArtifact(
+    indexSession === null ? null : drawableIndexArtifact(view),
+  );
   if (indexSession === null) {
     return {
       live: projected,
@@ -91,13 +96,12 @@ export function useArtifactCardFacts(
       absenceIsDeletion: true,
     };
   }
-  const view = artifactPinView(pin, "row");
   // While the pin waits, the last answer this device heard draws it.
   const answer = view.state === "pending" ? view.previous : view;
   const marker = answer?.state === "deleted" ? answer.marker : null;
   return {
     live: cardArtifact(liveIndexArtifact(view)),
-    shown: cardArtifact(drawableIndexArtifact(view)),
+    shown: cardArtifact(shown),
     tombstone:
       marker === null
         ? null

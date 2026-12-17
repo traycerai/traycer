@@ -40,7 +40,9 @@ function readHeldTitle(
       return null;
     known = indexLevelRowAt(level, level.folders);
   } else {
-    const place = index.tree.layout.currentArtifacts.get(target.artifactId);
+    const place = index.tree.servedLayout.currentArtifacts.get(
+      target.artifactId,
+    );
     if (place === undefined) return null;
     const level = indexLevelOf(state, place.level);
     if (level === null) return null;

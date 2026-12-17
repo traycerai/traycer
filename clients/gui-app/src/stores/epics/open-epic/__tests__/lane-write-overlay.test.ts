@@ -1,0 +1,2639 @@
+/**
+ * Main's overlay of this device's lane writes, over a real record port on a
+ * real index session reading a fake lane: the pin it holds, the baseline it
+ * takes, when a chain is drawn and dropped, and the evidence it forwards.
+ */
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import type { CommandRecord } from "@traycer-clients/shared/replica-runtime";
+import type {
+  CommandDeliveryState,
+  CommandState,
+} from "@traycer-clients/shared/replica-runtime/command-overlay";
+import type {
+  LanePinEvidence,
+  LaneReplySighting,
+} from "@traycer-clients/shared/replica-runtime/worker/bridge-protocol";
+import type { FakeIndexEntry } from "@traycer-clients/shared/epic-lanes/__testing__/fake-epic-index-lane";
+import {
+  ROOT_LEVEL,
+  entryOf,
+  markerOf,
+} from "@traycer-clients/shared/epic-lanes/__testing__/epic-index-fixtures";
+import { indexPinOf } from "@/stores/epics/artifact-index/artifact-index-store";
+import {
+  drawnIndexArtifact,
+  type IndexWrites,
+} from "@/stores/epics/artifact-index/index-write-overlay";
+import {
+  createLaneWriteOverlay,
+  type LaneWriteOverlay,
+  type LaneWriteStart,
+} from "../lane-write-overlay";
+import type {
+  EpicWriteCommandIntent,
+  LaneChainLink,
+  LaneWriteBaseline,
+  LaneWriteIntent,
+} from "../runtime/epic-write-command";
+import type { ArtifactRecordPort } from "../artifact-record";
+import { openLaneRecords, type LaneRecords } from "./lane-write-rig";
+
+const ARTIFACT = "doc-1";
+const TTL_MS = 30_000;
+
+const records: LaneRecords[] = [];
+const overlays: LaneWriteOverlay[] = [];
+
+/** The pins the overlay held and let go, by artifact. */
+interface HoldLog {
+  readonly acquired: Map<string, number>;
+  readonly released: Map<string, number>;
+  /** Releases of a hold that was already released. */
+  extraReleases: number;
+}
+
+function countHolds(port: ArtifactRecordPort): {
+  readonly port: ArtifactRecordPort;
+  readonly log: HoldLog;
+} {
+  const log: HoldLog = {
+    acquired: new Map(),
+    released: new Map(),
+    extraReleases: 0,
+  };
+  return {
+    log,
+    port: {
+      ...port,
+      hold: (artifactId) => {
+        log.acquired.set(artifactId, (log.acquired.get(artifactId) ?? 0) + 1);
+        const release = port.hold(artifactId);
+        let done = false;
+        return () => {
+          if (done) {
+            log.extraReleases += 1;
+            return;
+          }
+          done = true;
+          log.released.set(artifactId, (log.released.get(artifactId) ?? 0) + 1);
+          release();
+        };
+      },
+    },
+  };
+}
+
+interface Rig extends LaneRecords {
+  readonly holds: HoldLog;
+  readonly overlay: LaneWriteOverlay;
+  readonly published: IndexWrites[];
+  readonly evidence: LanePinEvidence[];
+  scope: { authorityEpoch: string; cycle: number } | null;
+}
+
+function openRig(entries: readonly FakeIndexEntry[]): Rig {
+  const base = openLaneRecords(entries);
+  records.push(base);
+  const published: IndexWrites[] = [];
+  const evidence: LanePinEvidence[] = [];
+  const counted = countHolds(base.port);
+  const rig: Rig = {
+    ...base,
+    holds: counted.log,
+    published,
+    evidence,
+    scope: null,
+    overlay: createLaneWriteOverlay({
+      records: counted.port,
+      scheduler: base.scheduler,
+      publish: (writes) => published.push(writes),
+      scope: () => rig.scope,
+      observe: (batch) => evidence.push(batch),
+    }),
+  };
+  overlays.push(rig.overlay);
+  return rig;
+}
+
+afterEach(() => {
+  for (const overlay of overlays.splice(0)) overlay.dispose();
+  for (const lane of records.splice(0)) lane.dispose();
+});
+
+function renameTo(title: string): LaneWriteIntent {
+  return { kind: "rename-artifact", artifactId: ARTIFACT, title };
+}
+
+function moveTo(parentId: string | null): LaneWriteIntent {
+  return { kind: "reparent-artifact", artifactId: ARTIFACT, parentId };
+}
+
+function command(
+  commandId: string,
+  intent: EpicWriteCommandIntent,
+  state: CommandState,
+  delivery: CommandDeliveryState,
+): CommandRecord<EpicWriteCommandIntent> {
+  return {
+    commandId,
+    intent,
+    state,
+    delivery,
+    issuedAtMs: 0,
+    attempts: 1,
+    expectedEntityVersion: null,
+    resolution: null,
+  };
+}
+
+/** The writes' first mutation of a kind, as the readers get it. */
+function drawnTitle(rig: Rig, title: string): string {
+  const artifact = entryOf(ARTIFACT, { title }).artifact;
+  return drawnIndexArtifact(artifact, rig.overlay.writes()).title;
+}
+
+/** The write's start, which a case that is not about a refusal expects. */
+function begin(
+  overlay: LaneWriteOverlay,
+  intent: LaneWriteIntent,
+): LaneWriteStart {
+  const start = overlay.begin(intent);
+  if (start === null) throw new Error("the overlay refused the write");
+  return start;
+}
+
+/** `begin` then `stamp`, as the queue admits a write. */
+function write(rig: Rig, intent: LaneWriteIntent, commandId: string) {
+  const start = begin(rig.overlay, intent);
+  start.stamp(commandId);
+  rig.settle();
+  return start;
+}
+
+function pinned(rig: Rig, artifactId: string): boolean {
+  return indexPinOf(rig.session.store.getState(), artifactId) !== null;
+}
+
+function committed(
+  intent: LaneWriteIntent,
+  commandId: string,
+): CommandRecord<EpicWriteCommandIntent> {
+  return command(commandId, intent, "committed", "settled");
+}
+
+describe("begin", () => {
+  let rig: Rig;
+  beforeEach(() => {
+    rig = openRig([entryOf(ARTIFACT, { title: "base" })]);
+  });
+
+  it("holds the artifact's pin at once, before the write is stamped, and releases it on cancel", () => {
+    const start = begin(rig.overlay, renameTo("new"));
+
+    expect(pinned(rig, ARTIFACT)).toBe(true);
+    start.cancel();
+    rig.settle();
+    expect(pinned(rig, ARTIFACT)).toBe(false);
+  });
+
+  it("takes its baseline from the pin's live answer", () => {
+    rig.pin(ARTIFACT);
+
+    const start = begin(rig.overlay, renameTo("new"));
+
+    expect(start.baseline).toEqual({
+      identity: { kind: "spec", createdAt: 1 },
+      value: "base",
+    });
+    start.cancel();
+  });
+
+  it("takes it from a current listed row when the pin has no answer", () => {
+    rig.session.holdLevel(ROOT_LEVEL).setWindow({ start: 0, end: 10 });
+    rig.settle();
+
+    const start = begin(rig.overlay, renameTo("new"));
+
+    expect(start.baseline).toEqual({
+      identity: { kind: "spec", createdAt: 1 },
+      value: "base",
+    });
+    start.cancel();
+  });
+
+  it("has no baseline where neither says", () => {
+    const start = begin(rig.overlay, renameTo("new"));
+
+    expect(start.baseline).toBeNull();
+    start.cancel();
+  });
+});
+
+describe("a write begun with no baseline", () => {
+  it("takes the pin's first live answer from the same authority, while the write is unanswered, and draws", () => {
+    const rig = openRig([entryOf(ARTIFACT, { title: "base" })]);
+    write(rig, renameTo("new"), "c1");
+
+    expect(rig.overlay.writes().overlay.get("c1")).toMatchObject({
+      kind: "rename",
+      baseline: "base",
+      title: "new",
+      landed: false,
+    });
+    expect(drawnTitle(rig, "base")).toBe("new");
+  });
+
+  it("draws nothing when the command commits before any answer, and releases its pin once the committed window ends", () => {
+    const rig = openRig([entryOf(ARTIFACT, { title: "base" })]);
+    const start = begin(rig.overlay, renameTo("new"));
+    start.stamp("c1");
+
+    rig.overlay.followCommands([committed(renameTo("new"), "c1")]);
+    rig.settle();
+
+    expect(rig.overlay.writes().overlay.size).toBe(0);
+    expect(pinned(rig, ARTIFACT)).toBe(true);
+    rig.advance(TTL_MS);
+    rig.settle();
+    expect(pinned(rig, ARTIFACT)).toBe(false);
+  });
+
+  it("does not take a first answer from another authority", () => {
+    const rig = openRig([entryOf(ARTIFACT, { title: "base" })]);
+    const start = begin(rig.overlay, renameTo("new"));
+    start.stamp("c1");
+    rig.lane.changeAuthorityEpoch("another-authority");
+    rig.settle();
+
+    expect(rig.overlay.writes().overlay.size).toBe(0);
+  });
+
+  it("draws as answered, and expires after the bound, when the command's outcome is unknown", () => {
+    const rig = openRig([entryOf(ARTIFACT, { title: "base" })]);
+    const start = begin(rig.overlay, renameTo("new"));
+    start.stamp("c1");
+    rig.overlay.followCommands([
+      command("c1", renameTo("new"), "pending", "unknown-outcome"),
+    ]);
+
+    rig.settle();
+
+    expect(rig.overlay.writes().overlay.get("c1")).toMatchObject({
+      landed: true,
+    });
+    rig.advance(TTL_MS - 1);
+    expect(rig.overlay.writes().overlay.size).toBe(1);
+    rig.advance(1);
+    expect(rig.overlay.writes().overlay.size).toBe(0);
+  });
+});
+
+describe("a chain after the commit", () => {
+  function acked(): Rig {
+    const rig = openRig([entryOf(ARTIFACT, { title: "base" })]);
+    rig.pin(ARTIFACT);
+    write(rig, renameTo("new"), "c1");
+    rig.overlay.followCommands([committed(renameTo("new"), "c1")]);
+    return rig;
+  }
+
+  it("keeps the acked value drawn on a stale source when the pin echoes first, and drops the chain when the pin moves off the echo", () => {
+    const rig = acked();
+
+    rig.lane.upsert([entryOf(ARTIFACT, { title: "new" })]);
+    rig.settle();
+    expect(drawnTitle(rig, "base")).toBe("new");
+
+    rig.lane.upsert([entryOf(ARTIFACT, { title: "base" })]);
+    rig.settle();
+    expect(rig.overlay.writes().overlay.size).toBe(0);
+    expect(drawnTitle(rig, "base")).toBe("base");
+  });
+
+  it("keeps it when the level echoes first, then drops it when the pin echoes and moves off", () => {
+    const rig = acked();
+
+    // A level row already at the value, with the pin still at the baseline.
+    expect(drawnTitle(rig, "new")).toBe("new");
+    expect(rig.overlay.writes().overlay.size).toBe(1);
+    rig.lane.upsert([entryOf(ARTIFACT, { title: "new" })]);
+    rig.settle();
+    rig.lane.upsert([entryOf(ARTIFACT, { title: "peer" })]);
+    rig.settle();
+
+    expect(rig.overlay.writes().overlay.size).toBe(0);
+  });
+
+  it("keeps the newest intent drawn when acks settle out of order", () => {
+    const rig = openRig([entryOf(ARTIFACT, { title: "base" })]);
+    rig.pin(ARTIFACT);
+    write(rig, renameTo("b"), "cb");
+    write(rig, renameTo("c"), "cc");
+
+    rig.overlay.followCommands([
+      committed(renameTo("c"), "cc"),
+      command("cb", renameTo("b"), "pending", "sending"),
+    ]);
+    expect(drawnTitle(rig, "base")).toBe("c");
+
+    rig.overlay.followCommands([committed(renameTo("b"), "cb")]);
+    expect(drawnTitle(rig, "base")).toBe("c");
+  });
+});
+
+describe("a peer's write", () => {
+  it("drops the chain when the pin shows a third value", () => {
+    const rig = openRig([entryOf(ARTIFACT, { title: "base" })]);
+    rig.pin(ARTIFACT);
+    write(rig, renameTo("new"), "c1");
+
+    rig.lane.upsert([entryOf(ARTIFACT, { title: "peer" })]);
+    rig.settle();
+
+    expect(rig.overlay.writes().overlay.size).toBe(0);
+    expect(drawnTitle(rig, "peer")).toBe("peer");
+  });
+
+  it("keeps the chain when the pin shows our own unanswered target, applied before the ack", () => {
+    const rig = openRig([entryOf(ARTIFACT, { title: "base" })]);
+    rig.pin(ARTIFACT);
+    write(rig, renameTo("new"), "c1");
+
+    rig.lane.upsert([entryOf(ARTIFACT, { title: "new" })]);
+    rig.settle();
+
+    expect(rig.overlay.writes().overlay.size).toBe(1);
+  });
+});
+
+describe("a command the queue refuses", () => {
+  it.each<readonly [string, CommandState]>([
+    ["rejected", "rejected"],
+    ["abandoned", "abandoned"],
+    ["superseded", "superseded"],
+  ])(
+    "drops a %s write and releases its pin, and a later committed record does not bring it back",
+    (_name, state) => {
+      const rig = openRig([entryOf(ARTIFACT, { title: "base" })]);
+      rig.pin(ARTIFACT);
+      const intent = renameTo("new");
+      write(rig, intent, "c1");
+      expect(rig.overlay.writes().overlay.size).toBe(1);
+
+      rig.overlay.followCommands([command("c1", intent, state, "settled")]);
+      rig.overlay.followCommands([committed(intent, "c1")]);
+      rig.settle();
+
+      expect(rig.overlay.writes().overlay.size).toBe(0);
+    },
+  );
+
+  it("releases the dropped write's own pin hold", () => {
+    const rig = openRig([entryOf(ARTIFACT, { title: "base" })]);
+    write(rig, renameTo("new"), "c1");
+    expect(pinned(rig, ARTIFACT)).toBe(true);
+
+    rig.overlay.followCommands([
+      command("c1", renameTo("new"), "rejected", "settled"),
+    ]);
+    rig.settle();
+
+    expect(pinned(rig, ARTIFACT)).toBe(false);
+  });
+});
+
+describe("the bound on an answered write", () => {
+  function acked(rig: Rig, intent: LaneWriteIntent, commandId: string): void {
+    write(rig, intent, commandId);
+    rig.overlay.followCommands([committed(intent, commandId)]);
+  }
+
+  it("drops an all-answered chain together, after the bound from its last-stamped write", () => {
+    const rig = openRig([entryOf(ARTIFACT, { title: "base" })]);
+    rig.pin(ARTIFACT);
+    acked(rig, renameTo("b"), "cb");
+    acked(rig, renameTo("c"), "cc");
+
+    rig.advance(TTL_MS - 1);
+    expect(rig.overlay.writes().overlay.size).toBe(2);
+    rig.advance(1);
+
+    expect(rig.overlay.writes().overlay.size).toBe(0);
+  });
+
+  it("does not expire an answered chain tail while an earlier write is unanswered", () => {
+    const rig = openRig([entryOf(ARTIFACT, { title: "base" })]);
+    rig.pin(ARTIFACT);
+    write(rig, renameTo("b"), "cb");
+    acked(rig, renameTo("c"), "cc");
+
+    rig.advance(TTL_MS * 4);
+
+    expect(rig.overlay.writes().overlay.size).toBe(2);
+  });
+
+  it("does not expire an answered interior write while a later one is unanswered", () => {
+    const rig = openRig([entryOf(ARTIFACT, { title: "base" })]);
+    rig.pin(ARTIFACT);
+    acked(rig, renameTo("b"), "cb");
+    write(rig, renameTo("c"), "cc");
+
+    rig.advance(TTL_MS * 4);
+
+    expect(rig.overlay.writes().overlay.size).toBe(2);
+  });
+
+  it("makes a retried write unanswered again, and cancels its bound", () => {
+    const rig = openRig([entryOf(ARTIFACT, { title: "base" })]);
+    rig.pin(ARTIFACT);
+    const intent = renameTo("new");
+    write(rig, intent, "c1");
+    rig.overlay.followCommands([
+      command("c1", intent, "pending", "unknown-outcome"),
+    ]);
+    expect(rig.overlay.writes().overlay.get("c1")).toMatchObject({
+      landed: true,
+    });
+
+    rig.overlay.followCommands([command("c1", intent, "pending", "queued")]);
+    rig.advance(TTL_MS * 4);
+
+    expect(rig.overlay.writes().overlay.get("c1")).toMatchObject({
+      landed: false,
+    });
+  });
+});
+
+describe("the artifact's state", () => {
+  it("drops a chain when the artifact is deleted", () => {
+    const rig = openRig([entryOf(ARTIFACT, { title: "base" })]);
+    rig.pin(ARTIFACT);
+    write(rig, renameTo("new"), "c1");
+
+    rig.lane.remove([markerOf(ARTIFACT)]);
+    rig.settle();
+
+    expect(rig.overlay.writes().overlay.size).toBe(0);
+  });
+
+  it("keeps a chain where the lane does not know the id", () => {
+    const rig = openRig([entryOf(ARTIFACT, { title: "base" })]);
+    rig.pin(ARTIFACT);
+    write(rig, renameTo("new"), "c1");
+
+    rig.lane.forget([ARTIFACT]);
+    rig.settle();
+
+    expect(rig.overlay.writes().overlay.size).toBe(1);
+  });
+
+  it.each([
+    ["another kind", { kind: "ticket" as const }],
+    ["another creation time", { createdAt: 99 }],
+  ])(
+    "drops a chain when another artifact is under the id: %s",
+    (_name, fields) => {
+      const rig = openRig([entryOf(ARTIFACT, { title: "base" })]);
+      rig.pin(ARTIFACT);
+      write(rig, renameTo("new"), "c1");
+
+      rig.lane.upsert([entryOf(ARTIFACT, { title: "base", ...fields })]);
+      rig.settle();
+
+      expect(rig.overlay.writes().overlay.size).toBe(0);
+    },
+  );
+});
+
+describe("the moved artifact's pinned row", () => {
+  it("is republished when only the pinned row changes", () => {
+    const rig = openRig([
+      entryOf(ARTIFACT, { title: "base" }),
+      entryOf("q", {}),
+    ]);
+    rig.pin(ARTIFACT);
+    rig.pin("q");
+    write(rig, moveTo("q"), "c1");
+    const before = rig.overlay.writes().pinnedRows.get(ARTIFACT);
+
+    rig.lane.upsert([entryOf(ARTIFACT, { title: "renamed by a peer" })]);
+    rig.settle();
+
+    const after = rig.overlay.writes().pinnedRows.get(ARTIFACT);
+    expect(before?.artifact.title).toBe("base");
+    expect(after?.artifact.title).toBe("renamed by a peer");
+    expect(rig.overlay.writes().overlay.size).toBe(1);
+  });
+});
+
+describe("the evidence the overlay forwards", () => {
+  function scoped(rig: Rig, cycle: number): void {
+    rig.scope = { authorityEpoch: rig.authority(), cycle };
+  }
+
+  it("sends nothing without a scope, and every answer as unanswered, under the same number, while the pins answer for another authority", () => {
+    const rig = openRig([entryOf(ARTIFACT, { title: "base" })]);
+    rig.pin(ARTIFACT);
+    write(rig, renameTo("new"), "c1");
+    expect(rig.evidence).toEqual([]);
+
+    scoped(rig, 1);
+    rig.overlay.recordModeChanged();
+    const live = rig.evidence.at(-1)?.pins[0];
+    rig.scope = { authorityEpoch: "not-the-lanes", cycle: 2 };
+    rig.overlay.recordModeChanged();
+
+    expect(live).toMatchObject({ answer: { state: "live" }, heardUnder: null });
+    expect(rig.evidence.at(-1)).toEqual({
+      authorityEpoch: "not-the-lanes",
+      cycle: 2,
+      pins: [
+        {
+          artifactId: ARTIFACT,
+          seq: live?.seq,
+          heardUnder: null,
+          answer: { state: "unanswered" },
+        },
+      ],
+      dispatches: [],
+    });
+  });
+
+  it("sends a live answer with its identity and number, and a drawn value never", () => {
+    const rig = openRig([entryOf(ARTIFACT, { title: "base" })]);
+    rig.pin(ARTIFACT);
+    scoped(rig, 1);
+
+    write(rig, renameTo("new"), "c1");
+
+    expect(rig.evidence).toEqual([
+      {
+        authorityEpoch: rig.authority(),
+        cycle: 1,
+        pins: [
+          {
+            artifactId: ARTIFACT,
+            seq: 1,
+            heardUnder: { authorityEpoch: rig.authority(), cycle: 1 },
+            answer: {
+              state: "live",
+              identity: { kind: "spec", createdAt: 1 },
+              title: "base",
+              status: null,
+              parentId: null,
+            },
+          },
+        ],
+        dispatches: [],
+      },
+    ]);
+  });
+
+  it("sends only the answers that changed, and an artifact's answer again when a new write on it is stamped", () => {
+    const rig = openRig([entryOf(ARTIFACT, { title: "base" })]);
+    rig.pin(ARTIFACT);
+    scoped(rig, 1);
+    write(rig, renameTo("one"), "c1");
+    expect(rig.evidence).toHaveLength(1);
+
+    rig.settle();
+    // The row changes, and none of what the answer says.
+    rig.lane.upsert([
+      {
+        ...entryOf(ARTIFACT, { title: "base" }),
+        artifact: {
+          ...entryOf(ARTIFACT, { title: "base" }).artifact,
+          updatedAt: 9,
+        },
+      },
+    ]);
+    rig.settle();
+    expect(rig.evidence).toHaveLength(1);
+
+    write(rig, renameTo("two"), "c2");
+    expect(rig.evidence).toHaveLength(2);
+  });
+
+  it("sends everything again when the record mode moves to a new cycle", () => {
+    const rig = openRig([entryOf(ARTIFACT, { title: "base" })]);
+    rig.pin(ARTIFACT);
+    scoped(rig, 1);
+    write(rig, renameTo("new"), "c1");
+    expect(rig.evidence).toHaveLength(1);
+
+    scoped(rig, 2);
+    rig.overlay.recordModeChanged();
+
+    expect(rig.evidence).toHaveLength(2);
+    expect(rig.evidence[1].cycle).toBe(2);
+    expect(rig.evidence[1].pins[0].seq).toBe(rig.evidence[0].pins[0].seq);
+  });
+
+  it.each(["deleted", "unknownId"] as const)(
+    "tells %s from an answer not given yet",
+    (name) => {
+      const rig = openRig([entryOf(ARTIFACT, { title: "base" })]);
+      rig.pin(ARTIFACT);
+      scoped(rig, 1);
+      write(rig, renameTo("new"), "c1");
+      rig.evidence.length = 0;
+
+      if (name === "deleted") rig.lane.remove([markerOf(ARTIFACT)]);
+      else rig.lane.forget([ARTIFACT]);
+      rig.settle();
+
+      expect(rig.evidence.at(-1)?.pins).toMatchObject([
+        { artifactId: ARTIFACT, answer: { state: name } },
+      ]);
+    },
+  );
+
+  it("sends `unanswered` for a pin with no current answer", () => {
+    const rig = openRig([entryOf(ARTIFACT, { title: "base" })]);
+    rig.pin(ARTIFACT);
+    scoped(rig, 1);
+    write(rig, renameTo("new"), "c1");
+    rig.evidence.length = 0;
+
+    rig.lane.session.drop();
+    rig.settle();
+
+    expect(rig.evidence.at(-1)?.pins).toMatchObject([
+      { artifactId: ARTIFACT, answer: { state: "unanswered" } },
+    ]);
+  });
+});
+
+describe("the child counts a move in flight shifts", () => {
+  const ENTRIES = [
+    entryOf("p", {}),
+    entryOf("q", {}),
+    entryOf("r", {}),
+    entryOf(ARTIFACT, { parentId: "p" }),
+  ];
+
+  function opened(): Rig {
+    const rig = openRig(ENTRIES);
+    rig.session.holdLevel(ROOT_LEVEL).setWindow({ start: 0, end: 10 });
+    for (const parent of ["p", "q"]) {
+      rig.session
+        .holdLevel({
+          position: { kind: "artifact", artifactId: parent },
+          sort: { field: "name", direction: "asc" },
+        })
+        .setWindow({ start: 0, end: 10 });
+    }
+    rig.settle();
+    return rig;
+  }
+
+  const deltas = (rig: Rig) =>
+    Object.fromEntries(rig.overlay.writes().childDeltas);
+
+  it("moves by -1 and +1 on the two parents while the pin shows the old parent", () => {
+    const rig = opened();
+    rig.pin(ARTIFACT);
+
+    write(rig, moveTo("q"), "c1");
+
+    expect(deltas(rig)).toEqual({ p: -1, q: 1 });
+  });
+
+  it("moves them while the pin has not answered", () => {
+    const rig = opened();
+
+    const start = begin(rig.overlay, moveTo("q"));
+    start.stamp("c1");
+
+    expect(deltas(rig)).toEqual({ p: -1, q: 1 });
+  });
+
+  it("keeps the shift once the move is answered, until the pin leaves the old parent", () => {
+    const rig = opened();
+    rig.pin(ARTIFACT);
+    write(rig, moveTo("q"), "c1");
+
+    rig.overlay.followCommands([committed(moveTo("q"), "c1")]);
+    expect(deltas(rig)).toEqual({ p: -1, q: 1 });
+
+    // A peer moves it on, to a third parent: the old parent no longer holds it.
+    rig.lane.upsert([entryOf(ARTIFACT, { parentId: "r" })]);
+    rig.settleAllButFirst();
+    rig.advance(0);
+
+    expect(deltas(rig)).toEqual({});
+  });
+
+  it("counts the moves of the artifact a current level lists under the id, and none of the one it replaced, while the pin has no answer", () => {
+    const rig = opened();
+    rig.pin(ARTIFACT);
+    write(rig, moveTo("q"), "c1");
+    expect(deltas(rig)).toEqual({ p: -1, q: 1 });
+
+    rig.reopenHoldingPins([entryOf(ARTIFACT, { parentId: "q", createdAt: 2 })]);
+    begin(rig.overlay, moveTo("r")).stamp("c2");
+
+    expect(deltas(rig)).toEqual({ q: -1, r: 1 });
+  });
+
+  describe("while the pin has no answer and a current level lists the artifact", () => {
+    /** The move p→q is acknowledged, then the lane reopens listing the artifact under `parentId`. */
+    function listedUnder(parentId: string): Rig {
+      const rig = opened();
+      rig.session
+        .holdLevel({
+          position: { kind: "artifact", artifactId: "r" },
+          sort: { field: "name", direction: "asc" },
+        })
+        .setWindow({ start: 0, end: 10 });
+      rig.pin(ARTIFACT);
+      write(rig, moveTo("q"), "c1");
+      rig.overlay.applied("c1", 1);
+      rig.overlay.followCommands([committed(moveTo("q"), "c1")]);
+      rig.reopenHoldingPins([entryOf(ARTIFACT, { parentId })]);
+      expect(rig.port.pinnedRow(ARTIFACT)).toBeNull();
+      return rig;
+    }
+
+    it("counts nothing for a move once the listed row shows a peer's parent", () => {
+      const rig = listedUnder("r");
+
+      expect(deltas(rig)).toEqual({});
+    });
+
+    it("shifts from the parent the listed row shows when it is the move's baseline", () => {
+      const rig = listedUnder("p");
+
+      expect(deltas(rig)).toEqual({ p: -1, q: 1 });
+    });
+  });
+
+  it("moves none once the pin shows the move, though no level lists it yet", () => {
+    const rig = opened();
+    rig.pin(ARTIFACT);
+    write(rig, moveTo("q"), "c1");
+
+    rig.lane.upsert([entryOf(ARTIFACT, { parentId: "q" })]);
+    rig.settleAllButFirst();
+    rig.advance(0);
+
+    expect(deltas(rig)).toEqual({});
+  });
+
+  it("shifts a second move from the parent the pin shows to its target, until the pin or a level shows it there", () => {
+    const rig = opened();
+    rig.pin(ARTIFACT);
+    rig.pin("r");
+    write(rig, moveTo("q"), "c1");
+    rig.lane.upsert([entryOf(ARTIFACT, { parentId: "q" })]);
+    rig.settleAllButFirst();
+    rig.advance(0);
+
+    write(rig, moveTo("r"), "c2");
+
+    expect(deltas(rig)).toEqual({ q: -1, r: 1 });
+    rig.lane.upsert([entryOf(ARTIFACT, { parentId: "r" })]);
+    rig.settleAllButFirst();
+    rig.advance(0);
+    expect(deltas(rig)).toEqual({});
+  });
+
+  /** An overlay whose pin has no answer, over rows a test says a level lists. */
+  function withSilentPin(initiallyListed: boolean) {
+    const row = entryOf(ARTIFACT, { parentId: "p" }).artifact;
+    const destination = entryOf("q", {}).artifact;
+    let listed = initiallyListed;
+    const listeners = new Set<() => void>();
+    const overlay = createLaneWriteOverlay({
+      records: {
+        read: () => ({ state: "live", kind: "spec" }),
+        pinnedRow: () => null,
+        listedArtifact: (id) => (id === "q" ? destination : row),
+        listedUnder: () => listed,
+        authorityEpoch: () => "authority",
+        hold: () => () => undefined,
+        subscribe: (listener) => {
+          listeners.add(listener);
+          return () => listeners.delete(listener);
+        },
+      },
+      scheduler: {
+        schedule: () => ({ cancel: () => undefined }),
+        scheduleMicrotask: (run) => run(),
+      },
+      publish: () => undefined,
+      scope: () => null,
+      observe: () => undefined,
+    });
+    overlays.push(overlay);
+    return {
+      overlay,
+      list: () => {
+        listed = true;
+        for (const listener of listeners) listener();
+      },
+      deltas: () => Object.fromEntries(overlay.writes().childDeltas),
+    };
+  }
+
+  it.each([
+    ["no current level lists it under the new parent", false, { p: -1, q: 1 }],
+    ["a current level lists it under the new parent", true, {}],
+  ] as const)(
+    "with the pin silent, shifts by the counts when %s",
+    (_name, listed, expected) => {
+      const silent = withSilentPin(listed);
+
+      begin(silent.overlay, moveTo("q")).stamp("c1");
+
+      expect(silent.deltas()).toEqual(expected);
+    },
+  );
+
+  it("republishes when only the counts' shift changes, as a level comes to list the move", () => {
+    const silent = withSilentPin(false);
+    begin(silent.overlay, moveTo("q")).stamp("c1");
+    expect(silent.deltas()).toEqual({ p: -1, q: 1 });
+
+    silent.list();
+
+    expect(silent.deltas()).toEqual({});
+    expect(silent.overlay.writes().overlay.size).toBe(1);
+  });
+
+  it("keeps the shift of a committed move until a level lists it", () => {
+    const silent = withSilentPin(false);
+    begin(silent.overlay, moveTo("q")).stamp("c1");
+
+    silent.overlay.followCommands([committed(moveTo("q"), "c1")]);
+    expect(silent.deltas()).toEqual({ p: -1, q: 1 });
+
+    silent.list();
+    expect(silent.deltas()).toEqual({});
+  });
+});
+
+describe("the pins a write holds for evidence", () => {
+  function twoWrites(): Rig {
+    const rig = openRig([entryOf(ARTIFACT, { title: "base" })]);
+    rig.scope = { authorityEpoch: rig.authority(), cycle: 1 };
+    rig.pin(ARTIFACT);
+    write(rig, renameTo("one"), "c1");
+    write(rig, renameTo("two"), "c2");
+    return rig;
+  }
+
+  it("keeps a committed write's hold for 30 s, echo or not, and a pending write's until it settles", () => {
+    const rig = twoWrites();
+    const before = rig.holds.released.get(ARTIFACT) ?? 0;
+
+    // The first write commits and stays in the queue's history; the second
+    // is still pending.
+    rig.overlay.followCommands([
+      committed(renameTo("one"), "c1"),
+      command("c2", renameTo("two"), "pending", "sending"),
+    ]);
+    rig.settle();
+    expect(rig.holds.released.get(ARTIFACT) ?? 0).toBe(before);
+
+    // The pin shows the first write's value: its hold stays.
+    rig.lane.upsert([entryOf(ARTIFACT, { title: "one" })]);
+    rig.settle();
+    expect(rig.holds.released.get(ARTIFACT) ?? 0).toBe(before);
+    rig.evidence.length = 0;
+    rig.lane.upsert([entryOf(ARTIFACT, { title: "peer" })]);
+    rig.settle();
+    expect(rig.evidence).toHaveLength(1);
+
+    rig.overlay.followCommands([
+      committed(renameTo("one"), "c1"),
+      committed(renameTo("two"), "c2"),
+    ]);
+    rig.lane.upsert([entryOf(ARTIFACT, { title: "two" })]);
+    rig.settle();
+    expect(rig.holds.released).not.toEqual(rig.holds.acquired);
+    rig.advance(TTL_MS);
+    rig.settle();
+    expect(rig.holds.released).toEqual(rig.holds.acquired);
+    rig.evidence.length = 0;
+    rig.lane.upsert([entryOf(ARTIFACT, { title: "peer again" })]);
+    rig.settle();
+    expect(rig.evidence).toEqual([]);
+  });
+
+  it("releases each hold once, whatever the order of a late stamp, cancel, settlement or disposal", () => {
+    const rig = openRig([entryOf(ARTIFACT, { title: "base" })]);
+    const stamped = begin(rig.overlay, renameTo("one"));
+    stamped.stamp("c1");
+    const cancelled = begin(rig.overlay, renameTo("two"));
+    cancelled.cancel();
+    const acquired = new Map(rig.holds.acquired);
+
+    rig.overlay.followCommands([committed(renameTo("one"), "c1")]);
+    rig.overlay.followCommands([]);
+    stamped.stamp("c1");
+    cancelled.stamp("c2");
+    cancelled.cancel();
+    rig.overlay.dispose();
+    stamped.stamp("c1");
+    stamped.cancel();
+    rig.overlay.followCommands([committed(renameTo("one"), "c1")]);
+
+    expect(rig.holds.extraReleases).toBe(0);
+    expect(rig.holds.acquired).toEqual(acquired);
+    expect(rig.holds.released).toEqual(acquired);
+  });
+
+  it("keeps its holds across a same-epoch re-open, which only sends the answers again", () => {
+    const rig = twoWrites();
+    const acquired = new Map(rig.holds.acquired);
+    const released = new Map(rig.holds.released);
+
+    rig.scope = { authorityEpoch: rig.authority(), cycle: 2 };
+    rig.overlay.recordModeChanged();
+
+    expect(rig.holds.acquired).toEqual(acquired);
+    expect(rig.holds.released).toEqual(released);
+    expect(rig.evidence.at(-1)?.cycle).toBe(2);
+  });
+});
+
+describe("the evidence a committed write keeps", () => {
+  function committedOnce(): Rig {
+    const rig = openRig([entryOf(ARTIFACT, { title: "base" })]);
+    rig.scope = { authorityEpoch: rig.authority(), cycle: 1 };
+    rig.pin(ARTIFACT);
+    write(rig, renameTo("new"), "c1");
+    rig.overlay.followCommands([committed(renameTo("new"), "c1")]);
+    rig.settle();
+    return rig;
+  }
+
+  /** Whether a peer's answer reaches the worker now. */
+  function forwardsPeer(rig: Rig, title: string): boolean {
+    rig.evidence.length = 0;
+    rig.lane.upsert([entryOf(ARTIFACT, { title })]);
+    rig.settle();
+    return rig.evidence.length > 0;
+  }
+
+  it("still forwards a peer's answer within 30 s of the ACK, and ends at 30 s, releasing every hold once", () => {
+    const rig = committedOnce();
+
+    expect(forwardsPeer(rig, "peer")).toBe(true);
+    rig.advance(TTL_MS - 1);
+    expect(forwardsPeer(rig, "peer again")).toBe(true);
+
+    rig.advance(1);
+    rig.settle();
+    expect(rig.holds.released).toEqual(rig.holds.acquired);
+    expect(forwardsPeer(rig, "later peer")).toBe(false);
+    expect(rig.holds.extraReleases).toBe(0);
+  });
+
+  it("keeps hearing the artifact past the echo, and ends at 30 s releasing every hold once", () => {
+    const rig = committedOnce();
+
+    rig.lane.upsert([entryOf(ARTIFACT, { title: "new" })]);
+    rig.settle();
+    expect(forwardsPeer(rig, "peer")).toBe(true);
+    expect(rig.holds.released).not.toEqual(rig.holds.acquired);
+
+    rig.advance(TTL_MS);
+    rig.settle();
+    expect(rig.holds.released).toEqual(rig.holds.acquired);
+    expect(rig.holds.extraReleases).toBe(0);
+    expect(forwardsPeer(rig, "later peer")).toBe(false);
+  });
+
+  it("sends the first answer that shows the written value, then keeps hearing", () => {
+    const rig = committedOnce();
+    rig.evidence.length = 0;
+
+    rig.lane.upsert([entryOf(ARTIFACT, { title: "new" })]);
+    rig.settle();
+
+    expect(
+      rig.evidence.flatMap((batch) => batch.pins).map((pin) => pin.answer),
+    ).toContainEqual(expect.objectContaining({ state: "live", title: "new" }));
+    expect(forwardsPeer(rig, "peer")).toBe(true);
+  });
+
+  it("sends nothing heard while it had no scope, and after the gap only the current answer, as heard then", () => {
+    const rig = committedOnce();
+    rig.scope = null;
+    rig.overlay.recordModeChanged();
+    rig.evidence.length = 0;
+    rig.lane.upsert([entryOf(ARTIFACT, { title: "new" })]);
+    rig.settle();
+    rig.lane.upsert([entryOf(ARTIFACT, { title: "peer" })]);
+    rig.settle();
+    expect(rig.evidence).toHaveLength(0);
+
+    rig.scope = { authorityEpoch: rig.authority(), cycle: 2 };
+    rig.overlay.recordModeChanged();
+
+    expect(rig.evidence).toHaveLength(1);
+    expect(rig.evidence[0]?.cycle).toBe(2);
+    expect(rig.evidence[0]?.pins).toMatchObject([
+      { answer: { state: "live", title: "peer" }, heardUnder: null },
+    ]);
+  });
+
+  it.each([
+    [
+      "another artifact under the same id",
+      (rig: Rig) =>
+        rig.lane.upsert([entryOf(ARTIFACT, { title: "new", createdAt: 9 })]),
+    ],
+    [
+      "another authority",
+      (rig: Rig) => {
+        rig.lane.changeAuthorityEpoch("another-authority");
+        rig.lane.upsert([entryOf(ARTIFACT, { title: "new" })]);
+      },
+    ],
+  ])("is not ended by the written value on %s", (_label, change) => {
+    const rig = committedOnce();
+
+    change(rig);
+    rig.settle();
+
+    expect(forwardsPeer(rig, "peer")).toBe(true);
+    rig.advance(TTL_MS);
+    rig.settle();
+    expect(rig.holds.released).toEqual(rig.holds.acquired);
+    expect(forwardsPeer(rig, "later peer")).toBe(false);
+  });
+
+  it("ends a hold begun with no raw row of the artifact only at 30 s, whatever the pin shows", () => {
+    const rig = openRig([entryOf(ARTIFACT, { title: "base" })]);
+    rig.scope = { authorityEpoch: rig.authority(), cycle: 1 };
+    write(rig, renameTo("new"), "c1");
+    rig.overlay.followCommands([committed(renameTo("new"), "c1")]);
+    rig.settle();
+
+    rig.lane.upsert([entryOf(ARTIFACT, { title: "new" })]);
+    rig.settle();
+
+    expect(forwardsPeer(rig, "peer")).toBe(true);
+    rig.advance(TTL_MS);
+    rig.settle();
+    expect(rig.holds.released).toEqual(rig.holds.acquired);
+    expect(forwardsPeer(rig, "later peer")).toBe(false);
+  });
+
+  it.each(["rejected", "abandoned", "superseded"] as const)(
+    "ends at once when the write ends %s",
+    (state) => {
+      const rig = openRig([entryOf(ARTIFACT, { title: "base" })]);
+      rig.scope = { authorityEpoch: rig.authority(), cycle: 1 };
+      rig.pin(ARTIFACT);
+      write(rig, renameTo("new"), "c1");
+      rig.overlay.followCommands([
+        command("c1", renameTo("new"), "pending", "sending"),
+      ]);
+
+      rig.overlay.followCommands([
+        command("c1", renameTo("new"), state, "settled"),
+      ]);
+      rig.settle();
+
+      expect(forwardsPeer(rig, "peer")).toBe(false);
+      expect(rig.holds.released).toEqual(rig.holds.acquired);
+    },
+  );
+
+  it("ends at once when the queue stops listing a write it listed", () => {
+    const rig = openRig([entryOf(ARTIFACT, { title: "base" })]);
+    rig.scope = { authorityEpoch: rig.authority(), cycle: 1 };
+    rig.pin(ARTIFACT);
+    write(rig, renameTo("new"), "c1");
+    rig.overlay.followCommands([
+      command("c1", renameTo("new"), "pending", "sending"),
+    ]);
+
+    rig.overlay.followCommands([]);
+    rig.settle();
+
+    expect(forwardsPeer(rig, "peer")).toBe(false);
+    expect(rig.holds.released).toEqual(rig.holds.acquired);
+  });
+});
+
+describe("a move whose path an earlier move from this device changes", () => {
+  const ROW = [entryOf("a", {}), entryOf("b", {})];
+
+  function movedUnder(artifactId: string, parentId: string): LaneWriteIntent {
+    return { kind: "reparent-artifact", artifactId, parentId };
+  }
+
+  it("refuses to begin through the path while the earlier move is not shown, and begins again once the pin shows it", () => {
+    const rig = openRig(ROW);
+    rig.scope = { authorityEpoch: rig.authority(), cycle: 1 };
+    for (const id of ["a", "b"]) rig.pin(id);
+    begin(rig.overlay, movedUnder("a", "b")).cancel();
+
+    write(rig, movedUnder("b", "a"), "c1");
+    rig.overlay.followCommands([committed(movedUnder("b", "a"), "c1")]);
+    rig.settle();
+
+    expect(rig.overlay.begin(movedUnder("a", "b"))).toBeNull();
+  });
+
+  it("refuses to begin through the path while the earlier move has not been stamped, with an independent write begun in between", () => {
+    const rig = openRig([...ROW, entryOf("c", {})]);
+    rig.scope = { authorityEpoch: rig.authority(), cycle: 1 };
+    for (const id of ["a", "b", "c"]) rig.pin(id);
+
+    const first = begin(rig.overlay, movedUnder("b", "a"));
+    const blocker = begin(rig.overlay, {
+      kind: "rename-artifact",
+      artifactId: "c",
+      title: "blocker",
+    });
+
+    expect(rig.overlay.begin(movedUnder("a", "b"))).toBeNull();
+    first.cancel();
+    blocker.cancel();
+  });
+
+  it("is not refused by a move made under another authority", () => {
+    const rig = openRig(ROW);
+    rig.scope = { authorityEpoch: rig.authority(), cycle: 1 };
+    for (const id of ["a", "b"]) rig.pin(id);
+    write(rig, movedUnder("b", "a"), "c1");
+
+    rig.lane.changeAuthorityEpoch("another-authority");
+    rig.scope = { authorityEpoch: rig.authority(), cycle: 1 };
+    rig.settle();
+    for (const id of ["a", "b"]) rig.pin(id);
+
+    expect(rig.overlay.begin(movedUnder("a", "b"))).not.toBeNull();
+  });
+
+  it("judges a path against the latest committed earlier move of a link's artifact, when the pin jumps straight to the last target", () => {
+    const rig = openRig([
+      entryOf("x", {}),
+      entryOf("p", {}),
+      entryOf("q", {}),
+      entryOf("z", {}),
+    ]);
+    rig.scope = { authorityEpoch: rig.authority(), cycle: 1 };
+    for (const id of ["x", "p", "q", "z"]) rig.pin(id);
+    write(rig, movedUnder("x", "p"), "c1");
+    write(rig, movedUnder("x", "q"), "c2");
+    rig.overlay.followCommands([
+      committed(movedUnder("x", "p"), "c1"),
+      committed(movedUnder("x", "q"), "c2"),
+    ]);
+    rig.lane.upsert([entryOf("x", { parentId: "q" })]);
+    rig.settle();
+
+    expect(rig.overlay.begin(movedUnder("z", "x"))).not.toBeNull();
+  });
+
+  it("refuses a path through a committed move while a pending corrective move to the row's parent waits", () => {
+    const rig = openRig(ROW);
+    rig.scope = { authorityEpoch: rig.authority(), cycle: 1 };
+    for (const id of ["a", "b"]) rig.pin(id);
+    const toRoot: LaneWriteIntent = {
+      kind: "reparent-artifact",
+      artifactId: "b",
+      parentId: null,
+    };
+    write(rig, movedUnder("b", "a"), "c1");
+    write(rig, toRoot, "c2");
+    rig.overlay.followCommands([
+      committed(movedUnder("b", "a"), "c1"),
+      command("c2", toRoot, "pending", "sending"),
+    ]);
+
+    // `b`'s row still shows the root, which the pending move names.
+    expect(rig.overlay.begin(movedUnder("a", "b"))).toBeNull();
+  });
+
+  it("refuses a path through a link whose artifact any pending earlier move puts elsewhere", () => {
+    const rig = openRig([
+      entryOf("x", {}),
+      entryOf("p", {}),
+      entryOf("q", {}),
+      entryOf("z", {}),
+    ]);
+    rig.scope = { authorityEpoch: rig.authority(), cycle: 1 };
+    for (const id of ["x", "p", "q", "z"]) rig.pin(id);
+    write(rig, movedUnder("x", "p"), "c1");
+    write(rig, movedUnder("x", "q"), "c2");
+    rig.lane.upsert([entryOf("x", { parentId: "q" })]);
+    rig.settle();
+
+    expect(rig.overlay.begin(movedUnder("z", "x"))).toBeNull();
+  });
+});
+
+describe("an answer that shows a committed move", () => {
+  const ROW = [
+    entryOf("x", {}),
+    entryOf("p", {}),
+    entryOf("q", {}),
+    entryOf("z", {}),
+  ];
+  const toP: LaneWriteIntent = {
+    kind: "reparent-artifact",
+    artifactId: "x",
+    parentId: "p",
+  };
+
+  /**
+   * ACK x→p with the pin showing `p` after the attempt went out, then a peer
+   * moves x to q: whether a move through x under q may begin.
+   */
+  function beginsThroughX(
+    scopeFromStart: boolean,
+    peerPlacedItBeforeDispatch: boolean,
+  ): boolean {
+    const rig = openRig(ROW);
+    const scope = { authorityEpoch: rig.authority(), cycle: 1 };
+    if (scopeFromStart) rig.scope = scope;
+    for (const id of ["x", "p", "q", "z"]) rig.pin(id);
+    const start = begin(rig.overlay, toP);
+    start.stamp("c1");
+    if (peerPlacedItBeforeDispatch) {
+      rig.lane.upsert([entryOf("x", { parentId: "p" })]);
+      rig.settle();
+    }
+    expect(
+      rig.overlay.dispatch("c1", 1, toP, {
+        pair: "state2Index1",
+        authorityEpoch: rig.authority(),
+        baseline: start.baseline,
+        identity: start.identity,
+        destinationChain: start.destinationChain,
+      }),
+    ).toBe(true);
+    if (!peerPlacedItBeforeDispatch) {
+      rig.lane.upsert([entryOf("x", { parentId: "p" })]);
+      rig.settle();
+    }
+    if (!scopeFromStart) {
+      // The scope resumes under a new cycle, with the answer cached.
+      rig.scope = { ...scope, cycle: 2 };
+      rig.overlay.recordModeChanged();
+    }
+    rig.overlay.followCommands([committed(toP, "c1")]);
+    rig.lane.upsert([entryOf("x", { parentId: "q" })]);
+    rig.settle();
+    return (
+      rig.overlay.begin({
+        kind: "reparent-artifact",
+        artifactId: "z",
+        parentId: "x",
+      }) !== null
+    );
+  }
+
+  it("lets a later peer move of the artifact stand, when the answer was heard under the mode main holds", () => {
+    expect(beginsThroughX(true, false)).toBe(true);
+  });
+
+  it("does not count an answer first heard while main had no scope, though it is sent again unchanged under the new cycle", () => {
+    expect(beginsThroughX(false, false)).toBe(false);
+  });
+
+  it("does not count an answer showing the target that was heard before the attempt went out", () => {
+    expect(beginsThroughX(true, true)).toBe(false);
+  });
+});
+
+/** Main lets the attempt go, as the queue's send guard asks; `true` once it may. */
+function dispatchAs(
+  rig: Rig,
+  commandId: string,
+  intent: LaneWriteIntent,
+  start: LaneWriteStart,
+): boolean {
+  return rig.overlay.dispatch(commandId, 1, intent, {
+    pair: "state2Index1",
+    authorityEpoch: rig.authority(),
+    baseline: start.baseline,
+    identity: start.identity,
+    destinationChain: start.destinationChain,
+  });
+}
+
+function sendAs(
+  rig: Rig,
+  commandId: string,
+  intent: LaneWriteIntent,
+  start: LaneWriteStart,
+): void {
+  expect(dispatchAs(rig, commandId, intent, start)).toBe(true);
+}
+
+describe("a write begun with no raw row of its artifact", () => {
+  const ROW = [
+    entryOf("x", {}),
+    entryOf("p", {}),
+    entryOf("q", {}),
+    entryOf("r", {}),
+    entryOf("z", {}),
+  ];
+  const toP: LaneWriteIntent = {
+    kind: "reparent-artifact",
+    artifactId: "x",
+    parentId: "p",
+  };
+  const toR: LaneWriteIntent = {
+    kind: "reparent-artifact",
+    artifactId: "x",
+    parentId: "r",
+  };
+
+  /**
+   * Whether a move through x under q may begin, after x was deleted and put
+   * back under r by a move begun while no raw row showed it, and a peer then
+   * moved it to q.
+   */
+  function afterPeerMove(earlierMove: boolean): {
+    readonly allowed: boolean;
+    readonly identity: LaneWriteStart["identity"];
+  } {
+    const rig = openRig(ROW);
+    rig.scope = { authorityEpoch: rig.authority(), cycle: 1 };
+    for (const id of ["x", "p", "q", "r", "z"]) rig.pin(id);
+    const commands = [committed(toR, "c2")];
+    if (earlierMove) {
+      const first = begin(rig.overlay, toP);
+      first.stamp("c1");
+      sendAs(rig, "c1", toP, first);
+      rig.lane.upsert([entryOf("x", { parentId: "p" })]);
+      rig.settle();
+      commands.unshift(committed(toP, "c1"));
+    }
+    rig.lane.remove([markerOf("x")]);
+    rig.settle();
+    const second = begin(rig.overlay, toR);
+    second.stamp("c2");
+    rig.lane.upsert([entryOf("x", {})]);
+    rig.settle();
+    sendAs(rig, "c2", toR, second);
+    rig.lane.upsert([entryOf("x", { parentId: "r" })]);
+    rig.settle();
+    rig.overlay.followCommands(commands);
+    rig.lane.upsert([entryOf("x", { parentId: "q" })]);
+    rig.settle();
+    return {
+      allowed:
+        rig.overlay.begin({
+          kind: "reparent-artifact",
+          artifactId: "z",
+          parentId: "x",
+        }) !== null,
+      identity: second.identity,
+    };
+  }
+
+  it("inherits the identity of the earlier write of the same field, so the answer that shows it releases the path veto", () => {
+    const { allowed, identity } = afterPeerMove(true);
+
+    expect(identity).toEqual({ kind: "spec", createdAt: 1 });
+    expect(allowed).toBe(true);
+  });
+
+  it("keeps the veto while there is no earlier write to inherit an identity from", () => {
+    const { allowed, identity } = afterPeerMove(false);
+
+    expect(identity).toBeNull();
+    expect(allowed).toBe(false);
+  });
+
+  /** x→p committed with nothing showing it, then x→r begun with no raw row, and where it goes out. */
+  function secondMove(replacement: boolean): boolean {
+    const rig = openRig(ROW);
+    rig.scope = { authorityEpoch: rig.authority(), cycle: 1 };
+    for (const id of ["x", "p", "q", "r", "z"]) rig.pin(id);
+    const first = begin(rig.overlay, toP);
+    first.stamp("c1");
+    sendAs(rig, "c1", toP, first);
+    rig.overlay.followCommands([committed(toP, "c1")]);
+    rig.lane.remove([markerOf("x")]);
+    rig.settle();
+    const second = begin(rig.overlay, toR);
+    second.stamp("c2");
+    rig.lane.upsert([entryOf("x", replacement ? { createdAt: 2 } : {})]);
+    rig.settle();
+    return dispatchAs(rig, "c2", toR, second);
+  }
+
+  it("lets the attempt go while the pin returns with the artifact it inherited", () => {
+    expect(secondMove(false)).toBe(true);
+  });
+
+  it("refuses the attempt when the pin shows another artifact under the id before it goes out, though no baseline named one", () => {
+    expect(secondMove(true)).toBe(false);
+  });
+});
+
+describe("a display begun with an inherited identity", () => {
+  /** The title the row draws once the session reopens with the artifact `createdAt` names. */
+  function drawnAfterReopen(createdAt: number): {
+    readonly title: string;
+    readonly identity: LaneWriteStart["identity"];
+    readonly baseline: LaneWriteStart["baseline"];
+  } {
+    const rig = openRig([entryOf(ARTIFACT, { title: "base" })]);
+    rig.pin(ARTIFACT);
+    rig.scope = { authorityEpoch: rig.authority(), cycle: 1 };
+    const first = write(rig, renameTo("one"), "c1");
+    rig.lane.upsert([entryOf(ARTIFACT, { title: "one" })]);
+    rig.settle();
+    rig.overlay.followCommands([committed(renameTo("one"), "c1")]);
+    // A peer's title ends the display of the first write, while its evidence
+    // hold stays.
+    rig.lane.upsert([entryOf(ARTIFACT, { title: "peer" })]);
+    rig.settle();
+    expect(rig.overlay.writes().overlay.size).toBe(0);
+    expect(first.identity).not.toBeNull();
+
+    rig.lane.session.drop();
+    rig.settle();
+    const second = begin(rig.overlay, renameTo("two"));
+    second.stamp("c2");
+    rig.settle();
+    rig.lane.upsert([entryOf(ARTIFACT, { title: "base", createdAt })]);
+    rig.lane.session.connect();
+    rig.settle();
+    rig.overlay.followCommands([
+      committed(renameTo("one"), "c1"),
+      command("c2", renameTo("two"), "pending", "queued"),
+    ]);
+    rig.settle();
+    const artifact = entryOf(ARTIFACT, { title: "base", createdAt }).artifact;
+    return {
+      title: drawnIndexArtifact(artifact, rig.overlay.writes()).title,
+      identity: second.identity,
+      baseline: second.baseline,
+    };
+  }
+
+  it("takes the first live pin of the artifact it inherited as its baseline, and draws the edit", () => {
+    const drawn = drawnAfterReopen(1);
+
+    expect(drawn.baseline).toBeNull();
+    expect(drawn.identity).toEqual({ kind: "spec", createdAt: 1 });
+    expect(drawn.title).toBe("two");
+  });
+
+  it("does not draw the edit on a replacement under the same id", () => {
+    expect(drawnAfterReopen(2).title).toBe("base");
+  });
+});
+
+describe("the no-op check against what readers draw", () => {
+  it("refuses a rename to the title a listed row draws, and admits one to the value a held write still names, once a peer's title is listed", () => {
+    const rig = openRig([entryOf(ARTIFACT, { title: "Base" })]);
+    rig.scope = { authorityEpoch: rig.authority(), cycle: 1 };
+    rig.session.holdLevel(ROOT_LEVEL).setWindow({ start: 0, end: 10 });
+    rig.pin(ARTIFACT);
+    write(rig, renameTo("A"), "c1");
+    rig.overlay.applied("c1", 1);
+    rig.overlay.followCommands([committed(renameTo("A"), "c1")]);
+    rig.reopenHoldingPins([entryOf(ARTIFACT, { title: "Peer" })]);
+    expect(rig.port.pinnedRow(ARTIFACT)).toBeNull();
+    expect(rig.port.listedArtifact(ARTIFACT)?.title).toBe("Peer");
+
+    expect(rig.overlay.begin(renameTo("Peer"))).toBeNull();
+    expect(rig.overlay.begin(renameTo("A"))).not.toBeNull();
+  });
+});
+
+describe("a rename begun from a listed peer value", () => {
+  /** Base→A is held; the lane then reopens listing the artifact titled `listed`. */
+  function listedAs(listed: string): Rig {
+    const rig = openRig([entryOf(ARTIFACT, { title: "Base" })]);
+    rig.scope = { authorityEpoch: rig.authority(), cycle: 1 };
+    rig.session.holdLevel(ROOT_LEVEL).setWindow({ start: 0, end: 10 });
+    rig.pin(ARTIFACT);
+    write(rig, renameTo("A"), "c1");
+    rig.overlay.applied("c1", 1);
+    rig.overlay.followCommands([committed(renameTo("A"), "c1")]);
+    rig.reopenHoldingPins([entryOf(ARTIFACT, { title: listed })]);
+    expect(rig.port.pinnedRow(ARTIFACT)).toBeNull();
+    return rig;
+  }
+
+  const drawnIds = (rig: Rig): string[] => [
+    ...rig.overlay.writes().overlay.keys(),
+  ];
+  const titleDrawn = (rig: Rig, title: string): string =>
+    drawnIndexArtifact(
+      entryOf(ARTIFACT, { title }).artifact,
+      rig.overlay.writes(),
+    ).title;
+
+  it("retires the drawn write the peer's value contradicts, and draws the new one from its own baseline, through the stamp and the returning pin", () => {
+    const rig = listedAs("Peer");
+
+    begin(rig.overlay, renameTo("A")).stamp("c2");
+    expect(drawnIds(rig)).toEqual(["c2"]);
+    expect(titleDrawn(rig, "Peer")).toBe("A");
+
+    rig.answerPins();
+
+    expect(drawnIds(rig)).toEqual(["c2"]);
+    expect(titleDrawn(rig, "Peer")).toBe("A");
+  });
+
+  it("keeps the earlier write when the listed row shows its own value", () => {
+    const rig = listedAs("A");
+
+    begin(rig.overlay, renameTo("B")).stamp("c2");
+
+    expect(drawnIds(rig)).toEqual(["c1", "c2"]);
+  });
+
+  it("does not retire a write made on another artifact under the id", () => {
+    const rig = listedAs("Peer");
+    rig.reopenHoldingPins([entryOf(ARTIFACT, { title: "Peer", createdAt: 2 })]);
+
+    begin(rig.overlay, renameTo("A")).stamp("c2");
+
+    expect(drawnIds(rig)).toEqual(["c1", "c2"]);
+  });
+
+  describe("under another authority", () => {
+    interface TwoAuthorities {
+      readonly rig: Rig;
+      readonly first: string;
+    }
+
+    /** Base→A is held under the first authority; the second lists the row as `peerRow` while its pin is pending, and `second` is stamped there. */
+    function renamedUnderSecond(
+      first: LaneWriteIntent,
+      second: LaneWriteIntent,
+      peerRow: FakeIndexEntry,
+    ): TwoAuthorities {
+      const rig = openRig([entryOf(ARTIFACT, { title: "Base" })]);
+      const firstAuthority = rig.authority();
+      rig.scope = { authorityEpoch: firstAuthority, cycle: 1 };
+      rig.session.holdLevel(ROOT_LEVEL).setWindow({ start: 0, end: 10 });
+      rig.pin(ARTIFACT);
+      write(rig, first, "c1");
+      rig.lane.changeAuthorityEpoch("authority-2");
+      rig.settle();
+      rig.reopenHoldingPins([peerRow]);
+      rig.scope = { authorityEpoch: rig.authority(), cycle: 1 };
+      begin(rig.overlay, second).stamp("c2");
+      return { rig, first: firstAuthority };
+    }
+
+    it("draws only the second authority's write, keeps the first's held, and draws it again once the first is current", () => {
+      const { rig, first } = renamedUnderSecond(
+        renameTo("A"),
+        renameTo("A"),
+        entryOf(ARTIFACT, { title: "Peer" }),
+      );
+
+      expect(drawnIds(rig)).toEqual(["c2"]);
+
+      rig.lane.changeAuthorityEpoch(first);
+      rig.settle();
+      rig.scope = { authorityEpoch: rig.authority(), cycle: 1 };
+      rig.settle();
+
+      expect(drawnIds(rig)).toContain("c1");
+    });
+
+    it("draws a rename of the listed row from that row, then keeps it when the pin answers that row's own title", () => {
+      const { rig, first } = renamedUnderSecond(
+        renameTo("A"),
+        renameTo("B"),
+        entryOf(ARTIFACT, { title: "Peer" }),
+      );
+
+      expect(drawnIds(rig)).toEqual(["c2"]);
+      expect(titleDrawn(rig, "Peer")).toBe("B");
+
+      rig.answerPins();
+
+      expect(drawnIds(rig)).toEqual(["c2"]);
+      expect(titleDrawn(rig, "Peer")).toBe("B");
+
+      // The second authority's pin answered a peer's title: the first's write was not judged by it, and the first authority lists the row as it was.
+      rig.lane.upsert([entryOf(ARTIFACT, { title: "Base" })]);
+      rig.lane.changeAuthorityEpoch(first);
+      rig.settle();
+      rig.scope = { authorityEpoch: rig.authority(), cycle: 1 };
+      rig.settle();
+      expect(drawnIds(rig)).toContain("c1");
+    });
+
+    it("keeps a write of another field held and undrawn, the same as one of the same field", () => {
+      const ticket = entryOf(ARTIFACT, { kind: "ticket", title: "Peer" });
+      const { rig, first } = renamedUnderSecond(
+        {
+          kind: "update-artifact-status",
+          artifactId: ARTIFACT,
+          artifactType: "ticket",
+          status: 2,
+        },
+        renameTo("B"),
+        ticket,
+      );
+
+      expect(drawnIds(rig)).toEqual(["c2"]);
+
+      rig.lane.changeAuthorityEpoch(first);
+      rig.settle();
+      rig.scope = { authorityEpoch: rig.authority(), cycle: 1 };
+      rig.settle();
+
+      expect(drawnIds(rig)).toContain("c1");
+    });
+
+    it("shifts no child count for a move made under the first authority", () => {
+      const rig = openRig([
+        entryOf(ARTIFACT, { parentId: "p" }),
+        entryOf("p", {}),
+        entryOf("q", {}),
+      ]);
+      rig.scope = { authorityEpoch: rig.authority(), cycle: 1 };
+      rig.session.holdLevel(ROOT_LEVEL).setWindow({ start: 0, end: 10 });
+      for (const parent of ["p", "q"]) {
+        rig.session
+          .holdLevel({
+            position: { kind: "artifact", artifactId: parent },
+            sort: { field: "name", direction: "asc" },
+          })
+          .setWindow({ start: 0, end: 10 });
+      }
+      rig.pin(ARTIFACT);
+      write(rig, moveTo("q"), "c1");
+      expect(Object.fromEntries(rig.overlay.writes().childDeltas)).toEqual({
+        p: -1,
+        q: 1,
+      });
+
+      rig.lane.changeAuthorityEpoch("authority-2");
+      rig.settle();
+      rig.scope = { authorityEpoch: rig.authority(), cycle: 1 };
+      rig.settle();
+      // Something is drawn under the second authority, so the readers get its deltas.
+      write(
+        rig,
+        { kind: "rename-artifact", artifactId: "q", title: "Q2" },
+        "c2",
+      );
+
+      expect(drawnIds(rig)).toEqual(["c2"]);
+      expect(Object.fromEntries(rig.overlay.writes().childDeltas)).toEqual({});
+    });
+  });
+});
+
+describe("a write waiting for its baseline under another authority's tombstone", () => {
+  /** A rename begun while no raw row shows the artifact, so it waits for its baseline. */
+  function waiting(): { readonly rig: Rig; readonly first: string } {
+    const rig = openRig([]);
+    const first = rig.authority();
+    rig.scope = { authorityEpoch: first, cycle: 1 };
+    write(rig, renameTo("A"), "c1");
+    expect(drawnIds(rig)).toEqual([]);
+    return { rig, first };
+  }
+  const drawnIds = (rig: Rig): string[] => [
+    ...rig.overlay.writes().overlay.keys(),
+  ];
+
+  it("is not dropped by the second authority's deletion of the id, and takes its baseline once its own authority lists the artifact", () => {
+    const { rig, first } = waiting();
+
+    rig.lane.changeAuthorityEpoch("authority-2");
+    rig.settle();
+    rig.lane.upsert([entryOf(ARTIFACT, { title: "base" })]);
+    rig.settle();
+    rig.lane.remove([markerOf(ARTIFACT)]);
+    rig.settle();
+    rig.pin(ARTIFACT);
+    expect(rig.port.read(ARTIFACT)?.state).toBe("deleted");
+    rig.lane.upsert([entryOf(ARTIFACT, { title: "base" })]);
+    rig.settle();
+
+    rig.lane.changeAuthorityEpoch(first);
+    rig.lane.upsert([entryOf(ARTIFACT, { title: "base" })]);
+    rig.settle();
+    rig.scope = { authorityEpoch: first, cycle: 1 };
+    rig.settle();
+
+    expect(drawnIds(rig)).toEqual(["c1"]);
+  });
+
+  it("is dropped by its own authority's deletion of the id", () => {
+    const { rig } = waiting();
+
+    rig.lane.upsert([entryOf(ARTIFACT, { title: "base" })]);
+    rig.settle();
+    rig.lane.remove([markerOf(ARTIFACT)]);
+    rig.settle();
+    rig.pin(ARTIFACT);
+    expect(rig.port.read(ARTIFACT)?.state).toBe("deleted");
+
+    rig.lane.upsert([entryOf(ARTIFACT, { title: "base" })]);
+    rig.settle();
+    expect(drawnIds(rig)).toEqual([]);
+  });
+});
+
+describe("a committed move's path veto on main, kept apart from its command and hold", () => {
+  const ROW = [
+    entryOf("x", {}),
+    entryOf("p", {}),
+    entryOf("q", {}),
+    entryOf("r", {}),
+    entryOf("y", {}),
+  ];
+  const moveX = (parentId: string): LaneWriteIntent => ({
+    kind: "reparent-artifact",
+    artifactId: "x",
+    parentId,
+  });
+  const throughX: LaneWriteIntent = {
+    kind: "reparent-artifact",
+    artifactId: "y",
+    parentId: "x",
+  };
+  const gone = (
+    id: string,
+    parentId: string,
+  ): CommandRecord<EpicWriteCommandIntent> =>
+    command(id, moveX(parentId), "superseded", "settled");
+
+  function opened(): Rig {
+    const rig = openRig(ROW);
+    rig.scope = { authorityEpoch: rig.authority(), cycle: 1 };
+    rig.session.holdLevel(ROOT_LEVEL).setWindow({ start: 0, end: 10 });
+    for (const id of ["x", "p", "q", "r", "y"]) rig.pin(id);
+    return rig;
+  }
+
+  /** x→p goes out and is acknowledged, with the pin showing `seen` at the reply. */
+  function acknowledgedMove(rig: Rig, replaced: boolean): void {
+    const first = begin(rig.overlay, moveX("p"));
+    first.stamp("c1");
+    sendAs(rig, "c1", moveX("p"), first);
+    if (replaced) {
+      rig.lane.remove([markerOf("x")]);
+      rig.settle();
+      rig.lane.upsert([entryOf("x", { createdAt: 2 })]);
+      rig.settle();
+    }
+    rig.overlay.applied("c1", 1);
+    rig.overlay.followCommands([committed(moveX("p"), "c1")]);
+  }
+
+  it("stands after the queue supersedes the move on a replacement, until 30 s from its commit", () => {
+    const rig = opened();
+    acknowledgedMove(rig, true);
+    rig.overlay.followCommands([gone("c1", "p")]);
+
+    expect(rig.overlay.begin(throughX)).toBeNull();
+    rig.advance(29_999);
+    expect(rig.overlay.begin(throughX)).toBeNull();
+    rig.advance(1);
+    expect(rig.overlay.begin(throughX)).not.toBeNull();
+  });
+
+  it("stands after the queue no longer lists the move, until its bound", () => {
+    const rig = opened();
+    acknowledgedMove(rig, true);
+    rig.overlay.followCommands([]);
+
+    expect(rig.overlay.begin(throughX)).toBeNull();
+    rig.advance(30_000);
+    expect(rig.overlay.begin(throughX)).not.toBeNull();
+  });
+
+  it("is not taken again when its command stays listed past the bound and the queue publishes later", () => {
+    const rig = opened();
+    acknowledgedMove(rig, false);
+    rig.advance(30_001);
+    expect(rig.overlay.begin(throughX)).not.toBeNull();
+
+    // Cannot kill "end forgets while listed": main takes vetoes only from holds, and the committed hold ends at this same bound.
+    rig.overlay.followCommands([committed(moveX("p"), "c1")]);
+
+    expect(rig.overlay.begin(throughX)).not.toBeNull();
+  });
+
+  it("is not lifted by a peer's parent, but by an answer that shows the move's own, which stays shown after the command is superseded", () => {
+    const rig = opened();
+    acknowledgedMove(rig, false);
+    rig.lane.upsert([entryOf("x", { parentId: "q" })]);
+    rig.settle();
+    expect(rig.overlay.begin(throughX)).toBeNull();
+
+    rig.lane.upsert([entryOf("x", { parentId: "p" })]);
+    rig.settle();
+    rig.lane.upsert([entryOf("x", { parentId: "q" })]);
+    rig.settle();
+    expect(rig.overlay.begin(throughX)).not.toBeNull();
+    rig.overlay.followCommands([gone("c1", "p")]);
+
+    expect(rig.overlay.begin(throughX)).not.toBeNull();
+  });
+
+  it("lifts the veto on an answer heard after the move was dismissed, before its bound", () => {
+    const rig = opened();
+    acknowledgedMove(rig, false);
+    rig.overlay.followCommands([]);
+
+    rig.lane.upsert([entryOf("x", { parentId: "p" })]);
+    rig.settle();
+    rig.lane.upsert([entryOf("x", { parentId: "q" })]);
+    rig.settle();
+
+    expect(rig.overlay.begin(throughX)).not.toBeNull();
+  });
+
+  describe("an answer heard before the move went out, with its hold and command gone", () => {
+    const ROW_UNDER_Y = [
+      entryOf("x", { parentId: "y" }),
+      entryOf("y", {}),
+      entryOf("p", {}),
+      entryOf("q", {}),
+      entryOf("z", {}),
+    ];
+    const toY = moveX("y");
+    const throughXFromZ: LaneWriteIntent = {
+      kind: "reparent-artifact",
+      artifactId: "z",
+      parentId: "x",
+    };
+
+    /** x→p then x→y go out before x's pin changes, both are acknowledged and dismissed, and an unrelated rename of x is stamped. */
+    function dismissedBackToY(): Rig {
+      const rig = openRig(ROW_UNDER_Y);
+      rig.scope = { authorityEpoch: rig.authority(), cycle: 1 };
+      rig.session.holdLevel(ROOT_LEVEL).setWindow({ start: 0, end: 10 });
+      for (const id of ["x", "y", "p", "q", "z"]) rig.pin(id);
+      const first = begin(rig.overlay, moveX("p"));
+      first.stamp("c1");
+      sendAs(rig, "c1", moveX("p"), first);
+      const second = begin(rig.overlay, toY);
+      second.stamp("c2");
+      sendAs(rig, "c2", toY, second);
+      rig.overlay.applied("c1", 1);
+      rig.overlay.applied("c2", 1);
+      rig.overlay.followCommands([
+        committed(moveX("p"), "c1"),
+        committed(toY, "c2"),
+      ]);
+      rig.overlay.followCommands([]);
+      write(rig, renameTo("renamed"), "c3");
+      return rig;
+    }
+
+    it("is not numbered again as the move's show, so the veto stands while the pin shows another parent", () => {
+      const rig = dismissedBackToY();
+
+      rig.lane.upsert([entryOf("x", { parentId: "p" })]);
+      rig.settle();
+
+      expect(rig.overlay.begin(throughXFromZ)).toBeNull();
+    });
+
+    it("lifts the veto once the pin answers the move's parent after its mark", () => {
+      const rig = dismissedBackToY();
+      rig.lane.upsert([entryOf("x", { parentId: "p" })]);
+      rig.settle();
+      rig.lane.upsert([entryOf("x", { parentId: "y" })]);
+      rig.settle();
+      rig.lane.upsert([entryOf("x", { parentId: "q" })]);
+      rig.settle();
+
+      expect(rig.overlay.begin(throughXFromZ)).not.toBeNull();
+    });
+  });
+
+  describe("the pin a standing veto holds", () => {
+    /** x's pin is held by the move alone: no tile holds it, and its dismissal as superseded releases the move's own holds. */
+    function openedForTheMoveAlone(): Rig {
+      const rig = openRig(ROW);
+      rig.scope = { authorityEpoch: rig.authority(), cycle: 1 };
+      rig.session.holdLevel(ROOT_LEVEL).setWindow({ start: 0, end: 10 });
+      for (const id of ["p", "q", "r", "y"]) rig.pin(id);
+      return rig;
+    }
+    const unpinnedX = (rig: Rig, from: number): boolean =>
+      rig.lane.session.sentFrames
+        .slice(from)
+        .some(
+          (frame) => frame.kind === "unpin" && frame.artifactIds.includes("x"),
+        );
+
+    it("is held across the release of the move's hold, and given up once an answer shows the move", () => {
+      const rig = openedForTheMoveAlone();
+      acknowledgedMove(rig, false);
+      const from = rig.lane.session.sentFrames.length;
+
+      rig.overlay.followCommands([gone("c1", "p")]);
+      rig.settle();
+      expect(unpinnedX(rig, from)).toBe(false);
+
+      rig.lane.upsert([entryOf("x", { parentId: "p" })]);
+      rig.settle();
+      expect(unpinnedX(rig, from)).toBe(true);
+    });
+
+    const outstandingX = (rig: Rig): number =>
+      (rig.holds.acquired.get("x") ?? 0) - (rig.holds.released.get("x") ?? 0);
+
+    it("is released exactly once at its bound, with no records change or publication in between", () => {
+      const rig = openedForTheMoveAlone();
+      acknowledgedMove(rig, false);
+      rig.overlay.followCommands([gone("c1", "p")]);
+      rig.settle();
+      expect(outstandingX(rig)).toBe(1);
+
+      rig.advance(30_000);
+
+      expect(outstandingX(rig)).toBe(0);
+      expect(rig.holds.extraReleases).toBe(0);
+    });
+
+    it("is kept when an older veto of the same artifact ends at its bound, until the newer one's own", () => {
+      const rig = openedForTheMoveAlone();
+      acknowledgedMove(rig, true);
+      rig.advance(10_000);
+      // The artifact now under the id is another one, so the new move does not retire the old.
+      const second = begin(rig.overlay, moveX("r"));
+      second.stamp("c2");
+      sendAs(rig, "c2", moveX("r"), second);
+      rig.overlay.applied("c2", 1);
+      rig.overlay.followCommands([
+        committed(moveX("p"), "c1"),
+        committed(moveX("r"), "c2"),
+      ]);
+      rig.overlay.followCommands([gone("c1", "p"), gone("c2", "r")]);
+      rig.settle();
+      const from = rig.lane.session.sentFrames.length;
+
+      rig.advance(20_000);
+      rig.settle();
+      expect(unpinnedX(rig, from)).toBe(false);
+
+      rig.advance(10_000);
+      rig.settle();
+      expect(unpinnedX(rig, from)).toBe(true);
+    });
+
+    describe("a veto no answer can show", () => {
+      const outstanding = (rig: Rig): number =>
+        (rig.holds.acquired.get("x") ?? 0) - (rig.holds.released.get("x") ?? 0);
+
+      const acquiredX = (rig: Rig): number => rig.holds.acquired.get("x") ?? 0;
+
+      /** The path through x stays refused until the bound, and no pin of x was taken for the veto, even for a moment. */
+      function expectRefusedWithoutAPin(
+        rig: Rig,
+        acquiredBefore: number,
+      ): void {
+        rig.overlay.followCommands([gone("c1", "r")]);
+        rig.settle();
+        expect(outstanding(rig)).toBe(0);
+        expect(acquiredX(rig)).toBe(acquiredBefore);
+        expect(rig.overlay.begin(throughX)).toBeNull();
+        rig.advance(29_999);
+        expect(rig.overlay.begin(throughX)).toBeNull();
+        rig.advance(1);
+        expect(rig.overlay.begin(throughX)).not.toBeNull();
+      }
+
+      it("holds no pin when its move was made with no raw row of the artifact, and is refused until its bound", () => {
+        const rig = openedForTheMoveAlone();
+        rig.lane.remove([markerOf("x")]);
+        rig.settle();
+        const start = begin(rig.overlay, moveX("r"));
+        start.stamp("c1");
+        rig.lane.upsert([entryOf("x", {})]);
+        rig.settle();
+        sendAs(rig, "c1", moveX("r"), start);
+        expect(start.identity).toBeNull();
+        rig.overlay.applied("c1", 1);
+        const acquiredBefore = acquiredX(rig);
+        rig.overlay.followCommands([committed(moveX("r"), "c1")]);
+
+        expectRefusedWithoutAPin(rig, acquiredBefore);
+      });
+
+      it("gives up the pin an older showable veto took once an answer shows it, though a newer veto of the artifact with no identity stands", () => {
+        const rig = openedForTheMoveAlone();
+        const first = begin(rig.overlay, moveX("p"));
+        first.stamp("c1");
+        sendAs(rig, "c1", moveX("p"), first);
+        rig.overlay.applied("c1", 1);
+        rig.overlay.followCommands([committed(moveX("p"), "c1")]);
+        rig.overlay.followCommands([gone("c1", "p")]);
+        rig.lane.remove([markerOf("x")]);
+        rig.settle();
+        // Begun with no raw row of x and no earlier write of its field to take an identity from, so with none: it does not retire the first.
+        const second = begin(rig.overlay, moveX("r"));
+        second.stamp("c2");
+        rig.lane.upsert([entryOf("x", {})]);
+        rig.settle();
+        sendAs(rig, "c2", moveX("r"), second);
+        expect(second.identity).toBeNull();
+        rig.overlay.applied("c2", 1);
+        rig.overlay.followCommands([
+          gone("c1", "p"),
+          committed(moveX("r"), "c2"),
+        ]);
+        rig.overlay.followCommands([gone("c1", "p"), gone("c2", "r")]);
+        rig.settle();
+        const from = rig.lane.session.sentFrames.length;
+        expect(unpinnedX(rig, from)).toBe(false);
+
+        rig.lane.upsert([entryOf("x", { parentId: "p" })]);
+        rig.settle();
+
+        expect(unpinnedX(rig, from)).toBe(true);
+        expect(outstanding(rig)).toBe(0);
+        // With its pin given up and no level listing x, nothing says where x is, so the path is refused whatever the vetoes say.
+        expect(rig.overlay.begin(throughX)).toBeNull();
+
+        // A tile pins x again: it is under p, which the second veto, still standing, denies.
+        rig.pin("x");
+        rig.advance(29_999);
+        expect(rig.overlay.begin(throughX)).toBeNull();
+        rig.advance(1);
+        expect(rig.overlay.begin(throughX)).not.toBeNull();
+      });
+
+      it("holds no pin when the move was never marked, and is refused until its bound", () => {
+        const rig = openedForTheMoveAlone();
+        const start = begin(rig.overlay, moveX("r"));
+        start.stamp("c1");
+        const acquiredBefore = acquiredX(rig);
+        rig.overlay.followCommands([committed(moveX("r"), "c1")]);
+
+        expectRefusedWithoutAPin(rig, acquiredBefore);
+      });
+    });
+
+    it("is given up at the bound of a veto no answer showed, with nothing else changed", () => {
+      const rig = openedForTheMoveAlone();
+      acknowledgedMove(rig, false);
+      rig.overlay.followCommands([gone("c1", "p")]);
+      rig.settle();
+      const from = rig.lane.session.sentFrames.length;
+
+      rig.advance(29_999);
+      rig.settle();
+      expect(unpinnedX(rig, from)).toBe(false);
+
+      rig.advance(1);
+      rig.settle();
+      expect(unpinnedX(rig, from)).toBe(true);
+    });
+  });
+
+  it("is decided by the latest committed move: a shown one lifts the earlier unshown one, dismissed or not", () => {
+    for (const dismiss of [false, true]) {
+      const rig = opened();
+      const first = begin(rig.overlay, moveX("p"));
+      first.stamp("c1");
+      sendAs(rig, "c1", moveX("p"), first);
+      rig.overlay.applied("c1", 1);
+      rig.overlay.followCommands([committed(moveX("p"), "c1")]);
+      const second = begin(rig.overlay, moveX("r"));
+      second.stamp("c2");
+      sendAs(rig, "c2", moveX("r"), second);
+      rig.lane.upsert([entryOf("x", { parentId: "r" })]);
+      rig.settle();
+      rig.overlay.applied("c2", 1);
+      rig.overlay.followCommands([
+        committed(moveX("p"), "c1"),
+        { ...committed(moveX("r"), "c2"), issuedAtMs: 1 },
+      ]);
+      if (dismiss) {
+        rig.overlay.followCommands([committed(moveX("p"), "c1")]);
+      }
+
+      expect(rig.overlay.begin(throughX)).not.toBeNull();
+      rig.advance(30_001);
+      expect(rig.overlay.begin(throughX)).not.toBeNull();
+    }
+  });
+});
+
+describe("a replacement that overlaps the dispatch of a move", () => {
+  const ROW = [entryOf("x", {}), entryOf("p", {}), entryOf("y", {})];
+  const toP: LaneWriteIntent = {
+    kind: "reparent-artifact",
+    artifactId: "x",
+    parentId: "p",
+  };
+  const throughX: LaneWriteIntent = {
+    kind: "reparent-artifact",
+    artifactId: "y",
+    parentId: "x",
+  };
+  const REPLACEMENT = [entryOf("x", { createdAt: 2 })];
+
+  /**
+   * x→p goes out and is acknowledged; the pin of x goes pending while a
+   * current range lists the replacement at the root, before the host applied
+   * the attempt, after it, or not at all: whether a move of y through x may
+   * begin.
+   */
+  function beginsThroughX(
+    pendingAt: "before the reply" | "after the reply",
+    appliedReported: boolean,
+  ): boolean {
+    const rig = openRig(ROW);
+    rig.scope = { authorityEpoch: rig.authority(), cycle: 1 };
+    rig.session.holdLevel(ROOT_LEVEL).setWindow({ start: 0, end: 10 });
+    for (const id of ["x", "p", "y"]) rig.pin(id);
+    const first = begin(rig.overlay, toP);
+    first.stamp("c1");
+    sendAs(rig, "c1", toP, first);
+    if (pendingAt === "before the reply") rig.reopenHoldingPins(REPLACEMENT);
+    if (appliedReported) rig.overlay.applied("c1", 1);
+    rig.overlay.followCommands([committed(toP, "c1")]);
+    if (pendingAt === "after the reply") rig.reopenHoldingPins(REPLACEMENT);
+    rig.settle();
+    expect(rig.port.pinnedRow("x")).toBeNull();
+    expect(rig.port.listedArtifact("x")?.createdAt).toBe(2);
+    return rig.overlay.begin(throughX) !== null;
+  }
+
+  it("keeps the veto of the move when the pin was pending as the host applied it, since the request may have landed on the replacement", () => {
+    expect(beginsThroughX("before the reply", true)).toBe(false);
+  });
+
+  it("lets a move through the replacement begin when the pin goes pending only after the reply", () => {
+    expect(beginsThroughX("after the reply", true)).toBe(true);
+  });
+
+  it("vetoes when the reply is never reported as applied, though the pin showed the artifact", () => {
+    expect(beginsThroughX("after the reply", false)).toBe(false);
+  });
+
+  /** What main saw as the reply came back is what it judges by, whatever the pin does next. */
+  describe("the sighting the reply carries", () => {
+    function acknowledged(
+      hook: (rig: Rig) => void,
+      attempt: number,
+    ): { readonly rig: Rig; readonly sighting: LaneReplySighting | null } {
+      const rig = openRig(ROW);
+      rig.scope = { authorityEpoch: rig.authority(), cycle: 1 };
+      rig.session.holdLevel(ROOT_LEVEL).setWindow({ start: 0, end: 10 });
+      for (const id of ["x", "p", "y"]) rig.pin(id);
+      const first = begin(rig.overlay, toP);
+      first.stamp("c1");
+      sendAs(rig, "c1", toP, first);
+      hook(rig);
+      const sighting = rig.overlay.applied("c1", attempt);
+      rig.overlay.followCommands([committed(toP, "c1")]);
+      rig.reopenHoldingPins(REPLACEMENT);
+      return { rig, sighting };
+    }
+
+    it("is what the artifact's pin showed as the reply came back, under the current record mode", () => {
+      const { sighting } = acknowledged(() => undefined, 1);
+
+      expect(sighting).toMatchObject({
+        attempt: 1,
+        heardUnder: { cycle: 1 },
+        answer: { state: "live", identity: { kind: "spec", createdAt: 1 } },
+      });
+    });
+
+    it("is none for an attempt main did not mark, and the move is then never exempted", () => {
+      const { rig, sighting } = acknowledged(() => undefined, 2);
+
+      expect(sighting).toBeNull();
+      expect(rig.overlay.begin(throughX)).toBeNull();
+    });
+
+    it.each([
+      [
+        "the pin went pending",
+        (rig: Rig) => {
+          rig.reopenHoldingPins(REPLACEMENT);
+        },
+      ],
+      [
+        "no record mode was current",
+        (rig: Rig) => {
+          rig.scope = null;
+        },
+      ],
+      [
+        "the artifact was deleted",
+        (rig: Rig) => {
+          rig.lane.remove([markerOf("x")]);
+          rig.settle();
+        },
+      ],
+      [
+        "the pin already showed another artifact",
+        (rig: Rig) => {
+          rig.lane.upsert(REPLACEMENT);
+          rig.settle();
+        },
+      ],
+    ])(
+      "never exempts the move when, as the reply came back, %s",
+      (_label, hook) => {
+        const { rig } = acknowledged(hook, 1);
+
+        expect(rig.overlay.begin(throughX)).toBeNull();
+      },
+    );
+  });
+});
+
+describe("a replacement under the id of an artifact with a write in flight", () => {
+  const drawnOn = (rig: Rig, createdAt: number): string =>
+    drawnIndexArtifact(
+      entryOf(ARTIFACT, { title: "base", createdAt }).artifact,
+      rig.overlay.writes(),
+    ).title;
+
+  /**
+   * A rename of the first artifact is in flight when the lane reopens with
+   * the replacement under its id: the root's range lists it while the pin has
+   * no answer. `second` renames the row that range lists, `null` for none.
+   */
+  function reopened(first: string, second: string | null): Rig {
+    const rig = openRig([entryOf(ARTIFACT, { title: "base" })]);
+    rig.scope = { authorityEpoch: rig.authority(), cycle: 1 };
+    rig.session.holdLevel(ROOT_LEVEL).setWindow({ start: 0, end: 10 });
+    rig.pin(ARTIFACT);
+    write(rig, renameTo(first), "c1");
+    rig.reopenHoldingPins([entryOf(ARTIFACT, { title: "base", createdAt: 2 })]);
+    expect(rig.port.pinnedRow(ARTIFACT)).toBeNull();
+    expect(rig.port.listedArtifact(ARTIFACT)?.createdAt).toBe(2);
+    if (second !== null) begin(rig.overlay, renameTo(second)).stamp("c2");
+    return rig;
+  }
+
+  it("draws a pending write on its own artifact's row only, while the pin has no answer", () => {
+    const rig = reopened("A", null);
+
+    expect(drawnOn(rig, 1)).toBe("A");
+    expect(drawnOn(rig, 2)).toBe("base");
+  });
+
+  it("drops the first artifact's write on the replacement's first pin, and keeps the write made on the replacement", () => {
+    const rig = reopened("A", "B");
+    expect(drawnOn(rig, 2)).toBe("B");
+
+    rig.answerPins();
+
+    expect(drawnOn(rig, 2)).toBe("B");
+    expect(drawnOn(rig, 1)).toBe("base");
+  });
+
+  it("drops the write made on the replacement when the first pin shows the first artifact, and keeps the first artifact's own", () => {
+    const rig = reopened("A", "B");
+    rig.lane.upsert([entryOf(ARTIFACT, { title: "base", createdAt: 1 })]);
+
+    rig.answerPins();
+
+    expect(drawnOn(rig, 1)).toBe("A");
+    expect(drawnOn(rig, 2)).toBe("base");
+  });
+
+  it("does not refuse a rename of the replacement to the value the first artifact's write is drawing", () => {
+    const rig = reopened("B", null);
+
+    expect(rig.overlay.begin(renameTo("B"))).not.toBeNull();
+  });
+});
+
+describe("the veto of a path through a moved artifact, after a later move was shown", () => {
+  const ROW = [
+    entryOf("x", {}),
+    entryOf("p", {}),
+    entryOf("q", {}),
+    entryOf("r", {}),
+    entryOf("z", {}),
+  ];
+  const moveX = (parentId: string): LaneWriteIntent => ({
+    kind: "reparent-artifact",
+    artifactId: "x",
+    parentId,
+  });
+  const throughX: LaneWriteIntent = {
+    kind: "reparent-artifact",
+    artifactId: "z",
+    parentId: "x",
+  };
+
+  /**
+   * x→p is acknowledged and never shown, x→r is shown and acknowledged, and
+   * a peer puts x under q: whether a move through x under q may begin, after
+   * the queue dismisses x→r or not, and whether x→r's show and the peer's
+   * move came before the queue named its hold.
+   */
+  function beginsThroughX(
+    dismissSecond: boolean,
+    showBeforeStamp: boolean,
+  ): boolean {
+    const rig = openRig(ROW);
+    rig.scope = { authorityEpoch: rig.authority(), cycle: 1 };
+    for (const id of ["x", "p", "q", "r", "z"]) rig.pin(id);
+    const first = begin(rig.overlay, moveX("p"));
+    first.stamp("c1");
+    sendAs(rig, "c1", moveX("p"), first);
+    const second = begin(rig.overlay, moveX("r"));
+    if (!showBeforeStamp) second.stamp("c2");
+    sendAs(rig, "c2", moveX("r"), second);
+    rig.lane.upsert([entryOf("x", { parentId: "r" })]);
+    rig.settle();
+    rig.lane.upsert([entryOf("x", { parentId: "q" })]);
+    rig.settle();
+    if (showBeforeStamp) second.stamp("c2");
+    rig.overlay.followCommands([
+      committed(moveX("p"), "c1"),
+      committed(moveX("r"), "c2"),
+    ]);
+    rig.settle();
+    if (dismissSecond) {
+      rig.overlay.followCommands([committed(moveX("p"), "c1")]);
+      rig.settle();
+    }
+    return rig.overlay.begin(throughX) !== null;
+  }
+
+  it.each([
+    ["while the shown move is listed", false, false],
+    ["after the queue dismisses the shown move", true, false],
+    [
+      "when the show and the peer's move came before the queue named the hold",
+      false,
+      true,
+    ],
+  ] as const)("lets the path begin %s", (_label, dismissSecond, early) => {
+    expect(beginsThroughX(dismissSecond, early)).toBe(true);
+  });
+});
+
+describe("an earlier committed move on another incarnation of the id", () => {
+  const ROW = [
+    entryOf("x", {}),
+    entryOf("p", {}),
+    entryOf("q", {}),
+    entryOf("y", {}),
+  ];
+  const toP: LaneWriteIntent = {
+    kind: "reparent-artifact",
+    artifactId: "x",
+    parentId: "p",
+  };
+  const throughX: LaneWriteIntent = {
+    kind: "reparent-artifact",
+    artifactId: "y",
+    parentId: "x",
+  };
+
+  /**
+   * x→p is held with nothing showing it, and x then stands under q as
+   * `createdAt`'s artifact: whether a move of y through x may begin.
+   */
+  function beginsThroughXUnderQ(createdAt: number, committedMove: boolean) {
+    const rig = openRig(ROW);
+    rig.scope = { authorityEpoch: rig.authority(), cycle: 1 };
+    for (const id of ["x", "p", "q", "y"]) rig.pin(id);
+    const first = begin(rig.overlay, toP);
+    first.stamp("c1");
+    sendAs(rig, "c1", toP, first);
+    if (committedMove) rig.overlay.applied("c1", 1);
+    rig.overlay.followCommands([
+      committedMove
+        ? committed(toP, "c1")
+        : command("c1", toP, "pending", "sending"),
+    ]);
+    rig.lane.remove([markerOf("x")]);
+    rig.settle();
+    rig.lane.upsert([entryOf("x", { parentId: "q", createdAt })]);
+    rig.settle();
+    return rig.overlay.begin(throughX) !== null;
+  }
+
+  it("does not veto a path through the replacement, though it still vetoes the artifact it was made on", () => {
+    expect(beginsThroughXUnderQ(2, true)).toBe(true);
+    expect(beginsThroughXUnderQ(1, true)).toBe(false);
+  });
+
+  it("still vetoes a path through the replacement while the move is pending, since its request names only the id", () => {
+    expect(beginsThroughXUnderQ(2, false)).toBe(false);
+  });
+});
+
+describe("the last check before a request goes out", () => {
+  const PATH = [
+    entryOf("r", {}),
+    entryOf("p", { parentId: "r" }),
+    entryOf(ARTIFACT, {}),
+  ];
+
+  /** A move into `p`, under `r`, queued and stamped, and the lane its intent carries. */
+  function queuedMove(): {
+    readonly rig: Rig;
+    readonly lane: {
+      readonly pair: "state2Index1";
+      readonly authorityEpoch: string;
+      readonly baseline: LaneWriteBaseline | null;
+      readonly identity: LaneWriteStart["identity"];
+      readonly destinationChain: readonly LaneChainLink[] | null;
+    };
+  } {
+    const rig = openRig(PATH);
+    rig.scope = { authorityEpoch: rig.authority(), cycle: 1 };
+    for (const id of [ARTIFACT, "p", "r"]) rig.pin(id);
+    const start = begin(rig.overlay, moveTo("p"));
+    start.stamp("c1");
+    rig.settle();
+    return {
+      rig,
+      lane: {
+        pair: "state2Index1",
+        authorityEpoch: rig.authority(),
+        baseline: start.baseline,
+        identity: start.identity,
+        destinationChain: start.destinationChain,
+      },
+    };
+  }
+
+  it("shows a move's whole destination path in its intent", () => {
+    const { lane } = queuedMove();
+
+    expect(lane.destinationChain).toEqual([
+      {
+        artifactId: "p",
+        identity: { kind: "spec", createdAt: 1 },
+        parentId: "r",
+      },
+      {
+        artifactId: "r",
+        identity: { kind: "spec", createdAt: 1 },
+        parentId: null,
+      },
+    ]);
+  });
+
+  it("marks the attempt it lets go with the newest answer it had heard", () => {
+    const { rig, lane } = queuedMove();
+
+    expect(rig.overlay.dispatch("c1", 1, moveTo("p"), lane)).toBe(true);
+
+    const evidence = rig.evidence.at(-1);
+    const newest = Math.max(
+      ...rig.evidence.flatMap((batch) => batch.pins.map((pin) => pin.seq)),
+    );
+    expect(evidence?.dispatches).toEqual([
+      { commandId: "c1", attempt: 1, observedThrough: newest },
+    ]);
+  });
+
+  it.each([
+    ["an ancestor is deleted", (rig: Rig) => rig.lane.remove([markerOf("p")])],
+    [
+      "an ancestor has another parent",
+      (rig: Rig) => rig.lane.upsert([entryOf("p", { parentId: "elsewhere" })]),
+    ],
+    [
+      "an ancestor is another artifact",
+      (rig: Rig) =>
+        rig.lane.upsert([entryOf("p", { parentId: "r", createdAt: 9 })]),
+    ],
+    [
+      "the moved artifact is deleted",
+      (rig: Rig) => rig.lane.remove([markerOf(ARTIFACT)]),
+    ],
+    [
+      "the moved artifact is another artifact",
+      (rig: Rig) => rig.lane.upsert([entryOf(ARTIFACT, { createdAt: 9 })]),
+    ],
+    [
+      "the pins answer for another authority",
+      (rig: Rig) => rig.lane.changeAuthorityEpoch("another-authority"),
+    ],
+  ])("refuses the attempt, and marks nothing, when %s", (_label, change) => {
+    const { rig, lane } = queuedMove();
+    expect(rig.overlay.dispatch("c1", 1, moveTo("p"), lane)).toBe(true);
+    change(rig);
+    rig.settle();
+
+    expect(rig.overlay.dispatch("c1", 2, moveTo("p"), lane)).toBe(false);
+
+    // A resend under a new cycle carries the first attempt's mark only.
+    rig.scope = { authorityEpoch: rig.scope?.authorityEpoch ?? "", cycle: 2 };
+    rig.overlay.recordModeChanged();
+    expect(rig.evidence.at(-1)?.dispatches.map((mark) => mark.attempt)).toEqual(
+      [1],
+    );
+  });
+
+  it("refuses an ancestor that lost its coverage with no listed row to show it, and lets one go that a listed row still shows", () => {
+    const p = entryOf("p", { parentId: "r" }).artifact;
+    const moved = entryOf(ARTIFACT, {}).artifact;
+    const attempt = (listed: boolean) => {
+      const overlay = createLaneWriteOverlay({
+        records: {
+          read: () => ({ state: "live", kind: "spec" }),
+          pinnedRow: () => null,
+          listedArtifact: (id) => {
+            if (id === "p") return listed ? p : null;
+            return id === ARTIFACT ? moved : null;
+          },
+          listedUnder: () => false,
+          authorityEpoch: () => "authority",
+          hold: () => () => undefined,
+          subscribe: () => () => undefined,
+        },
+        scheduler: {
+          schedule: () => ({ cancel: () => undefined }),
+          scheduleMicrotask: (run) => run(),
+        },
+        publish: () => undefined,
+        scope: () => null,
+        observe: () => undefined,
+      });
+      overlays.push(overlay);
+      return overlay.dispatch("c1", 1, moveTo("p"), {
+        pair: "state2Index1",
+        authorityEpoch: "authority",
+        baseline: null,
+        identity: null,
+        destinationChain: [
+          {
+            artifactId: "p",
+            identity: { kind: "spec", createdAt: 1 },
+            parentId: "r",
+          },
+        ],
+      });
+    };
+
+    expect(attempt(false)).toBe(false);
+    expect(attempt(true)).toBe(true);
+  });
+});
+
+describe("a write the overlay refuses", () => {
+  const ENTRIES = [
+    entryOf(ARTIFACT, { title: "base" }),
+    entryOf("kid", { parentId: ARTIFACT }),
+    entryOf("q", {}),
+  ];
+
+  function shown(): Rig {
+    const rig = openRig(ENTRIES);
+    for (const id of [ARTIFACT, "kid", "q"]) rig.pin(id);
+    return rig;
+  }
+
+  it.each([
+    ["a rename to the title already shown", renameTo("base")],
+    ["a move into its own subtree", moveTo("kid")],
+    ["a move to an artifact no raw row shows", moveTo("ghost")],
+  ])("refuses %s, and holds no pin for it", (_label, intent) => {
+    const rig = shown();
+    const acquired = new Map(rig.holds.acquired);
+
+    expect(rig.overlay.begin(intent)).toBeNull();
+
+    expect(rig.holds.acquired).toEqual(acquired);
+  });
+
+  it("refuses a rename to the value another write of the artifact already draws", () => {
+    const rig = shown();
+    write(rig, renameTo("one"), "c1");
+
+    expect(rig.overlay.begin(renameTo("one"))).toBeNull();
+  });
+
+  it("starts a move to the root with an empty path, and a move under a shown artifact", () => {
+    const rig = shown();
+
+    expect(
+      rig.overlay.begin({
+        kind: "reparent-artifact",
+        artifactId: "kid",
+        parentId: null,
+      })?.destinationChain,
+    ).toEqual([]);
+    expect(rig.overlay.begin(moveTo("q"))?.destinationChain).toEqual([
+      {
+        artifactId: "q",
+        identity: { kind: "spec", createdAt: 1 },
+        parentId: null,
+      },
+    ]);
+  });
+});

@@ -1,3 +1,8 @@
+import type {
+  EpicIndexArtifact,
+  EpicIndexPinnedRow,
+} from "@traycer/protocol/host/epic/index-subscribe";
+import type { LaneArtifactIdentity } from "@traycer-clients/shared/replica-runtime/worker/bridge-protocol";
 import type { OpenEpicState } from "./store";
 
 /**
@@ -26,9 +31,31 @@ export interface ArtifactRecordPort {
    * server sends artifact rows and its projection holds the record.
    */
   readonly read: (artifactId: string) => ArtifactRecord | null;
+  /**
+   * The artifact's row as its pin answers it live now, `null` while it has
+   * no live answer or the handle reads its projection.
+   */
+  readonly pinnedRow: (artifactId: string) => EpicIndexPinnedRow | null;
+  /**
+   * The artifact as a current range of a held level lists it, `null` where
+   * none does or the handle reads its projection.
+   */
+  readonly listedArtifact: (artifactId: string) => EpicIndexArtifact | null;
+  /**
+   * Whether a current range of a held level lists the artifact `identity`
+   * names, not another under its id, under this parent; `false` where the
+   * handle reads its projection.
+   */
+  readonly listedUnder: (
+    artifactId: string,
+    parentId: string | null,
+    identity: LaneArtifactIdentity,
+  ) => boolean;
+  /** The authority the handle's index lane answers for, `null` before it states one. */
+  readonly authorityEpoch: () => string | null;
   /** Keeps the artifact's record answered until the release. */
   readonly hold: (artifactId: string) => () => void;
-  /** Calls `listener` whenever `read` may answer differently. */
+  /** Calls `listener` whenever any of the reads above may answer differently. */
   readonly subscribe: (listener: () => void) => () => void;
 }
 

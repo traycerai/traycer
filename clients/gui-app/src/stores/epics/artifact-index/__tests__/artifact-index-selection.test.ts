@@ -333,4 +333,120 @@ describe("artifact index selection", () => {
       ),
     ).toBe(0);
   });
+
+  describe("a level the selection keeps while the layout does not lay it out", () => {
+    const mid: EpicIndexPosition = { kind: "artifact", artifactId: "mid" };
+    const leaf: EpicIndexPosition = { kind: "artifact", artifactId: "leaf" };
+    const MID_KEY = epicIndexSelectionPositionKey(mid);
+    const LEAF_KEY = epicIndexSelectionPositionKey(leaf);
+
+    function level(
+      position: EpicIndexPosition,
+      chain: readonly string[],
+    ): ArtifactSelectionLevel {
+      return {
+        position,
+        chain,
+        artifactCount: 3,
+        complete: false,
+        allRowsCurrent: false,
+      };
+    }
+
+    /** All three levels selected, then the leaf evicted from the layout. */
+    function evicted(laidOut: readonly ArtifactSelectionLevel[]) {
+      const all = [
+        rootLevel(5),
+        level(mid, [ROOT_KEY, MID_KEY]),
+        level(leaf, [ROOT_KEY, MID_KEY, LEAF_KEY]),
+      ];
+      const selected = reduce(
+        reduce(createArtifactIndexSelection(EPIC), inLayout(all, new Map())),
+        { type: "selectAll" },
+      );
+      return reduce(selected, inLayout(laidOut, new Map()));
+    }
+
+    it("keeps a missing level while the nearest level laid out above it has its ancestry, however many levels between are gone", () => {
+      const oneGone = evicted([rootLevel(5), level(mid, [ROOT_KEY, MID_KEY])]);
+      const twoGone = evicted([rootLevel(5)]);
+
+      expect([...oneGone.positions.keys()]).toContain(LEAF_KEY);
+      expect([...twoGone.positions.keys()]).toEqual(
+        expect.arrayContaining([MID_KEY, LEAF_KEY]),
+      );
+      expect(twoGone.selection.positions).toContainEqual(leaf);
+    });
+
+    it("drops a missing level, and a pick made in it, when the nearest level laid out above it has other ancestry", () => {
+      const all = [
+        rootLevel(5),
+        level(mid, [ROOT_KEY, MID_KEY]),
+        level(leaf, [ROOT_KEY, MID_KEY, LEAF_KEY]),
+      ];
+      const picked = reduce(
+        reduce(createArtifactIndexSelection(EPIC), inLayout(all, new Map())),
+        { type: "toggle", id: "row", chain: all[2].chain },
+      );
+      const reparented = reduce(
+        picked,
+        inLayout(
+          [rootLevel(5), level(mid, [ROOT_KEY, "other", MID_KEY])],
+          new Map(),
+        ),
+      );
+
+      expect(picked.picks.has("row")).toBe(true);
+      expect(reparented.positions.has(LEAF_KEY)).toBe(false);
+      expect(reparented.picks.has("row")).toBe(false);
+      expect(reparented.selection.include).toEqual([]);
+    });
+
+    it("submits the kept levels and the excluded row after two ancestors are evicted", () => {
+      const all = [
+        rootLevel(5),
+        level(mid, [ROOT_KEY, MID_KEY]),
+        level(leaf, [ROOT_KEY, MID_KEY, LEAF_KEY]),
+      ];
+      const selected = reduce(
+        reduce(createArtifactIndexSelection(EPIC), inLayout(all, new Map())),
+        { type: "selectAll" },
+      );
+      const bare = reduce(selected, inLayout([rootLevel(5)], new Map()));
+      const toggled = reduce(bare, {
+        type: "toggle",
+        id: "row",
+        chain: all[2].chain,
+      });
+
+      expect(toggled.selection.include).toEqual([]);
+      expect(toggled.selection.exclude).toEqual(["row"]);
+      expect(toggled.selection.positions).toContainEqual(leaf);
+    });
+
+    it("takes a toggle in a kept level, and excludes the row from it", () => {
+      const state = evicted([rootLevel(5), level(mid, [ROOT_KEY, MID_KEY])]);
+
+      const toggled = reduce(state, {
+        type: "toggle",
+        id: "row",
+        chain: [ROOT_KEY, MID_KEY, LEAF_KEY],
+      });
+
+      expect(toggled.selection.exclude).toEqual(["row"]);
+      expect(toggled.selection.positions).toContainEqual(leaf);
+    });
+
+    it("refuses a toggle in a level neither laid out nor kept", () => {
+      const state = evicted([rootLevel(5), level(mid, [ROOT_KEY, MID_KEY])]);
+
+      expect(
+        reduce(state, {
+          type: "toggle",
+          id: "row",
+          chain: [ROOT_KEY, "unknown"],
+        }),
+      ).toBe(state);
+    });
+  });
 });

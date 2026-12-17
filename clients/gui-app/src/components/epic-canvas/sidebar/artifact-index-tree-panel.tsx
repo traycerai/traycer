@@ -8,7 +8,10 @@ import {
   type CSSProperties,
   type RefObject,
 } from "react";
-import type { EpicIndexPosition } from "@traycer/protocol/host/epic/index-subscribe";
+import type {
+  EpicIndexPinnedRow,
+  EpicIndexPosition,
+} from "@traycer/protocol/host/epic/index-subscribe";
 import {
   OverlayAnchorHoldContext,
   registerOverlayAnchor,
@@ -23,7 +26,10 @@ import {
   indexArtifactFileViewer,
   indexArtifactStatus,
 } from "@/stores/epics/artifact-index/pinned-artifact";
+import { epicIndexSelectionPositionKey } from "@traycer/protocol/host/epic/index-questions";
 import { isArtifactIndexRowSelected } from "@/stores/epics/artifact-index/artifact-index-selection";
+import { canonicalIndexLevelKey } from "@/stores/epics/artifact-index/artifact-index-store";
+import { pinnedPosition } from "@/stores/epics/artifact-index/index-write-overlay";
 import {
   artifactIndexTreeIndexOf,
   type ArtifactIndexTreeRow,
@@ -375,6 +381,43 @@ function IndexedRow(props: IndexedRowProps) {
   );
 }
 
+/**
+ * The selection chain a row is shown and toggled through: the level the lane
+ * serves it in, which is what a bulk action reads, not where a move in
+ * flight draws it. In order:
+ * - the level a current range lists it in;
+ * - for a row a move in flight names, the level its pin lists it in, laid
+ *   out, else as the selection keeps it while it is not, which it does only
+ *   while the nearest level laid out above it has the same ancestry, so the
+ *   row shows what a bulk action sends;
+ * - for any other row, the level it is drawn in;
+ * - the chain of a pick the selection keeps for it.
+ */
+function rowSelectionChain(
+  index: SidebarIndexTree,
+  artifactId: string,
+  drawnLevel: string,
+  pinned: EpicIndexPinnedRow | null,
+): readonly string[] | null {
+  const served = index.tree.servedLayout;
+  const position = pinned === null ? null : pinnedPosition(pinned);
+  const level =
+    served.currentArtifacts.get(artifactId)?.level ??
+    (position === null
+      ? drawnLevel
+      : canonicalIndexLevelKey({ position, sort: index.sort }));
+  const kept =
+    position === null
+      ? undefined
+      : index.state.positions.get(epicIndexSelectionPositionKey(position));
+  return (
+    served.levels.get(level)?.selectionChain ??
+    kept?.chain ??
+    index.state.picks.get(artifactId)?.chain ??
+    null
+  );
+}
+
 function IndexedArtifactRow(
   props: IndexedRowProps & {
     readonly row: Extract<ArtifactIndexTreeRow, { kind: "artifact" }>;
@@ -385,21 +428,27 @@ function IndexedArtifactRow(
   const disconnected = useEpicConnectionStatus() === "closed";
   const artifact = row.row.artifact;
   const id = artifact.id;
-  // The current write queue still admits rename against the artifact projection.
-  const renameAvailable = useEpicStore((state) =>
-    Object.hasOwn(state.artifacts.byId, id),
+  // The queue admits a rename on the index lane's record mode, or against
+  // the artifact's row in the projection.
+  const renameAvailable = useEpicStore(
+    (state) =>
+      state.artifactRecordMode?.pair === "state2Index1" ||
+      Object.hasOwn(state.artifacts.byId, id),
+  );
+  const pinned = useEpicStore(
+    (state) => state.indexWrites.pinnedRows.get(id) ?? null,
   );
   const level = index.tree.layout.levels.get(row.level);
   const position: EpicIndexPosition = { kind: "artifact", artifactId: id };
-  const optimistic = index.optimisticWrites.get(id);
   const canEdit = edit && row.current;
   const canMutate = canEdit && !disconnected;
   const childPending = index.childCreates.get(id) ?? null;
   if (level === undefined) return null;
-  const positionKey = level.selectionChain.at(-1);
+  const selectionChain = rowSelectionChain(index, id, row.level, pinned);
+  const positionKey = selectionChain?.at(-1);
   const toggleSelection = (): void => {
-    if (canMutate)
-      index.dispatch({ type: "toggle", id, chain: level.selectionChain });
+    if (canMutate && selectionChain !== null)
+      index.dispatch({ type: "toggle", id, chain: selectionChain });
   };
   const toggleExpanded = (): void => {
     if (row.expanded) index.collapse(position);
@@ -434,9 +483,9 @@ function IndexedArtifactRow(
       onPendingChildChange={index.onPendingChildChange}
       onChildCreated={index.onChildCreated}
       facts={{
-        title: optimistic?.title ?? artifact.title,
+        title: artifact.title,
         kind: artifact.kind,
-        status: optimistic?.status ?? indexArtifactStatus(artifact),
+        status: indexArtifactStatus(artifact),
         fileLayout: artifact.layout === "file",
         fileViewer: indexArtifactFileViewer(artifact, null),
       }}

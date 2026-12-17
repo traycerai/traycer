@@ -37,12 +37,6 @@ export interface SidebarIndexTree {
     name: string | null,
   ) => void;
   readonly onChildCreated: (parentId: string, artifactId: string) => void;
-  readonly optimisticWrites: ReadonlyMap<string, ArtifactRowWrite>;
-}
-
-export interface ArtifactRowWrite {
-  readonly title?: string;
-  readonly status?: number;
 }
 
 export const SelectionContext = createContext<LaneSelection | null>(null);

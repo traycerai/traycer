@@ -367,6 +367,7 @@ export function createEpicSessionHandle(
     const sendWriteCommand = async (
       commandId: string,
       intent: unknown,
+      attempt: number,
     ): Promise<WriteCommandOutcome> => {
       const narrowed = readWriteCommandIntent(intent);
       if (narrowed === null) {
@@ -389,13 +390,25 @@ export function createEpicSessionHandle(
         if (hostId === POOL_HOST_ID && transportClosed) {
           throw new EpicWriteCommandTransportUnavailableError();
         }
+        const refusal = created.store
+          .getState()
+          .dispatchLaneWrite(commandId, attempt, narrowed);
+        if (refusal !== null) {
+          return {
+            ok: false,
+            failure: { kind: "rejected", resolution: refusal },
+          };
+        }
         // The dispatch sends only as `userId`, the account that queued it.
         const sent = await dispatchEpicWriteCommand(
           { epicId, requester: requesterForHandleHost, owner: userId },
           commandId,
           narrowed,
         );
-        return { ok: true, ...sent };
+        const lane = created.store
+          .getState()
+          .laneWriteApplied(commandId, attempt);
+        return { ok: true, ...sent, lane };
       } catch (cause: unknown) {
         return {
           ok: false,
@@ -451,8 +464,8 @@ export function createEpicSessionHandle(
       // Classified HERE, on main: an `Error` does not survive structured
       // clone. Keep the send with its waiter until the worker projects the
       // result or a pool replacement claims it.
-      writeCommand: (commandId, intent) => {
-        const send = sendWriteCommand(commandId, intent);
+      writeCommand: (commandId, intent, attempt) => {
+        const send = sendWriteCommand(commandId, intent, attempt);
         created.store.getState().retainWriteCommandSend(commandId, send);
         return send;
       },

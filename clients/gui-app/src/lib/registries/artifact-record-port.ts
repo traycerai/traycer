@@ -1,4 +1,9 @@
+import type { EpicIndexArtifact } from "@traycer/protocol/host/epic/index-subscribe";
 import type { ArtifactIndexSession } from "@/stores/epics/artifact-index/artifact-index-session";
+import {
+  isHeldRangeCurrent,
+  type ArtifactIndexState,
+} from "@/stores/epics/artifact-index/artifact-index-store";
 import { readArtifactPin } from "@/stores/epics/artifact-index/use-artifact-pin";
 import {
   PENDING_ARTIFACT_RECORD,
@@ -26,11 +31,11 @@ interface BoundSession {
 }
 
 /**
- * One handle's artifact records from its index lane's row pins. A handle
- * that does not read through the lane answers `null`, and its store reads
- * the projection. One that does answers `pending` until its index session
- * opens and the pin answers. Held pins follow the handle's index session
- * when it opens or is replaced.
+ * One handle's artifact records, pinned rows and listed rows from its index
+ * lane. A handle that does not read through the lane answers `null`, and its
+ * store reads the projection. One that does answers `pending` until its index
+ * session opens and the pin answers. Held pins follow the handle's index
+ * session when it opens or is replaced.
  */
 export function createArtifactRecordPort(
   sources: ArtifactRecordSources,
@@ -94,6 +99,11 @@ export function createArtifactRecordPort(
     }
   }
 
+  /** The index session the handle reads through now, `null` if none. */
+  function laneSession(): ArtifactIndexSession | null {
+    return sources.readsThroughLane() === true ? sources.session() : null;
+  }
+
   return {
     read(artifactId) {
       const throughLane = sources.readsThroughLane();
@@ -102,6 +112,32 @@ export function createArtifactRecordPort(
       if (session === null) return PENDING_ARTIFACT_RECORD;
       return recordOf(session, artifactId);
     },
+    pinnedRow(artifactId) {
+      const session = laneSession();
+      if (session === null) return null;
+      const view = readArtifactPin(session, artifactId, "row");
+      return view.state === "live" ? view.row : null;
+    },
+    listedArtifact(artifactId) {
+      const session = laneSession();
+      return session === null
+        ? null
+        : (listedArtifactsOf(session.store.getState(), artifactId)[0] ?? null);
+    },
+    listedUnder(artifactId, parentId, identity) {
+      const session = laneSession();
+      return (
+        session !== null &&
+        listedArtifactsOf(session.store.getState(), artifactId).some(
+          (artifact) =>
+            artifact.parentId === parentId &&
+            artifact.kind === identity.kind &&
+            artifact.createdAt === identity.createdAt,
+        )
+      );
+    },
+    authorityEpoch: () =>
+      laneSession()?.store.getState().authorityEpoch ?? null,
     hold(artifactId) {
       holds.set(artifactId, (holds.get(artifactId) ?? 0) + 1);
       settleWatching();
@@ -135,6 +171,25 @@ export function createArtifactRecordPort(
       };
     },
   };
+}
+
+/** Every row current ranges of held levels list for the artifact. */
+function listedArtifactsOf(
+  state: ArtifactIndexState,
+  artifactId: string,
+): EpicIndexArtifact[] {
+  const listed: EpicIndexArtifact[] = [];
+  for (const level of Object.values(state.levels)) {
+    for (const range of level.ranges) {
+      if (!isHeldRangeCurrent(level, range)) continue;
+      for (const row of range.rows) {
+        if (row.row === "artifact" && row.artifact.id === artifactId) {
+          listed.push(row.artifact);
+        }
+      }
+    }
+  }
+  return listed;
 }
 
 function recordOf(

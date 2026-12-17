@@ -27,12 +27,24 @@ import { describe, expect, it } from "vitest";
 import { RUNTIME_BRIDGE_PROTOCOL_VERSION } from "@traycer-clients/shared/replica-runtime/worker/bridge-protocol";
 
 import { POOL_HOST_ID } from "@traycer-clients/shared/host-client/host-directory";
-import type { EpicArtifactPair } from "@traycer/protocol/host/epic/artifact-pair";
-import { createRecordingStreamClient } from "@traycer-clients/shared/replica-runtime/worker/test-support/recording-stream-client";
 import type { RecordedSession } from "@traycer-clients/shared/replica-runtime/worker/test-support/recording-stream-client";
-import { createRecordingAccountingPort } from "../../../test-support/accounting-port-fixture";
-import type { EpicRuntimeProjection } from "../../epic-runtime-projection";
-import { spawnEpicRuntimeWorker } from "../spawn-epic-runtime-worker";
+import {
+  bootProbeWorker,
+  RECORDS,
+  STATUS,
+  EPOCH,
+  OTHER,
+  openOn,
+  statusSnapshot,
+  stateSnapshot,
+  laterStateSnapshot,
+  LEGACY_ROWS,
+  openRecordsWorker,
+  projectedPosition,
+  resumeState,
+  refuseRecords,
+  grantOwner,
+} from "./records-worker-rig";
 
 const BOOT_TIMEOUT_MS = 10_000;
 
@@ -97,13 +109,6 @@ function describeFrame(frame: WorkerFrame): string {
   if (frame.event.kind !== "fatal") return frame.event.kind;
   const message: unknown = Reflect.get(frame.event, "message");
   return `fatal(${typeof message === "string" ? message : "?"})`;
-}
-
-function bootProbeWorker(): Worker {
-  return new Worker(
-    new URL("../test-support/boot-probe-worker-entry.ts", import.meta.url),
-    { type: "module" },
-  );
 }
 
 function bootstrapFrame(protocolVersion: number): unknown {
@@ -197,240 +202,6 @@ describe("the runtime worker host in a worker realm", () => {
   });
 });
 
-const RECORDS = "epic.state.subscribe";
-const STATUS = "epic.status.subscribe";
-const EPOCH = "task-epoch";
-const OTHER = "next-task-epoch";
-
-function openOn(session: RecordedSession, major: number, minor: number): void {
-  session.setNegotiatedVersion({ major, minor });
-  session.emitStatus("open", null);
-}
-
-function statusSnapshot(
-  authorityEpoch: string,
-  artifactPair: EpicArtifactPair | null,
-) {
-  return {
-    kind: "snapshot",
-    authorityEpoch,
-    artifactPair,
-    securityEpoch: 1,
-    permissionRole: "editor",
-    cloudSyncStatus: "connected",
-    durability: "cloud",
-    dirty: false,
-    migration: null,
-    deletion: { state: "none" },
-    hasBinaryPayload: false,
-  };
-}
-
-function stateSnapshot(authorityEpoch: string, title: string) {
-  return {
-    kind: "snapshot",
-    authorityEpoch,
-    position: 4,
-    basis: "cold",
-    reconciledWithCloud: true,
-    epicMeta: { revision: 1, meta: { title, updatedAt: 1 } },
-    commentThreads: [
-      {
-        artifactId: "artifact",
-        threadId: "thread",
-        resolved: false,
-        createdAt: 1,
-        comments: [],
-        data: { createdByUserId: "user" },
-        revision: 1,
-      },
-    ],
-    hasBinaryPayload: false,
-  };
-}
-
-function laterStateSnapshot(authorityEpoch: string, title: string) {
-  const snapshot = stateSnapshot(authorityEpoch, title);
-  return {
-    ...snapshot,
-    position: 5,
-    epicMeta: {
-      revision: 2,
-      meta: { ...snapshot.epicMeta.meta, updatedAt: 2 },
-    },
-  };
-}
-
-const LEGACY_ROWS = {
-  artifactRecords: [
-    {
-      kind: "spec",
-      id: "artifact",
-      folderName: "artifact",
-      title: "Artifact",
-      createdAt: 1,
-      updatedAt: 1,
-      createdManually: false,
-      parentId: null,
-      layout: "folder",
-      revision: 1,
-    },
-  ],
-  deletedArtifacts: [
-    {
-      kind: "spec",
-      id: "retired",
-      title: "Retired",
-      deletedAt: "2026-01-01T00:00:00.000Z",
-      revision: 1,
-    },
-  ],
-};
-
-async function openRecordsWorker(options: {
-  readonly major: 1 | 2;
-  readonly statusMinor: 3 | 4;
-  readonly hostId?: string;
-  readonly waitForRecordsLead?: boolean;
-}) {
-  const { major, statusMinor } = options;
-  const hostId = options.hostId ?? "worker-records-host";
-  const recording = createRecordingStreamClient();
-  const worker = bootProbeWorker();
-  const applied: Partial<EpicRuntimeProjection>[] = [];
-  const writes: unknown[] = [];
-  const faults: string[] = [];
-  let view: Partial<EpicRuntimeProjection> = {
-    artifactRecordMode: null,
-    snapshotFetchError: null,
-  };
-  recording.setMethodVersion(RECORDS, { major, minor: major === 1 ? 7 : 0 });
-  recording.setMethodVersion(STATUS, { major: 1, minor: statusMinor });
-  const handle = spawnEpicRuntimeWorker<Partial<EpicRuntimeProjection>>({
-    epicId: "worker-records-task",
-    hostId,
-    windowLabel: "records-worker-test",
-    createWorker: () => ({
-      postMessage: (message, transfers) =>
-        worker.postMessage(message, transfers),
-      addEventListener: (_kind, listener) =>
-        worker.addEventListener("message", listener),
-      removeEventListener: (_kind, listener) =>
-        worker.removeEventListener("message", listener),
-      terminate: () => worker.terminate(),
-      onWorkerFault: (listener) =>
-        worker.addEventListener("error", (error) => listener(error.message)),
-    }),
-    relay: {
-      log: () => {},
-      fatal: (message) => faults.push(message),
-    },
-    methodSupport: {
-      getMethodSupport: () => "supported",
-      subscribeMethodSupport: () => () => {},
-    },
-    streams: recording.client,
-    accounting: createRecordingAccountingPort().port,
-    body: { applyDocUpdate: () => {}, applyAwareness: () => {} },
-    laneUnary: () =>
-      Promise.resolve({ ok: false, reason: "Unavailable in fixture" }),
-    writeCommand: (_id, intent) => {
-      writes.push(intent);
-      return Promise.resolve({ ok: true, hostId });
-    },
-    projection: {
-      accept: (value): Partial<EpicRuntimeProjection> | null =>
-        typeof value === "object" && value !== null ? value : null,
-      apply: (patch) => {
-        applied.push(patch);
-        view = { ...view, ...patch };
-      },
-      reject: (reason) => faults.push(reason),
-    },
-  });
-  // The port answers behind prior inbound stream frames on the same bridge.
-  const settle = async (): Promise<void> => {
-    await handle.port.call("root/encode", {}, []);
-    expect(faults).toEqual([]);
-  };
-  const sessions = (method: string) =>
-    recording.opened().filter((session) => session.method === method);
-  const latest = (method: string): RecordedSession => {
-    const found = sessions(method).at(-1);
-    if (found === undefined) throw new Error(`No ${method} session`);
-    return found;
-  };
-  try {
-    await handle.ready;
-    await settle();
-    const status = latest(STATUS);
-    openOn(status, 1, statusMinor);
-    if (options.waitForRecordsLead !== true)
-      openOn(latest(RECORDS), major, major === 1 ? 7 : 0);
-    return {
-      handle,
-      recording,
-      status,
-      latest,
-      sessions,
-      applied,
-      settle,
-      writes,
-      view: () => view,
-    };
-  } catch (error) {
-    handle.dispose();
-    throw error;
-  }
-}
-
-function projectedPosition(authorityEpoch: string, position: number) {
-  return { major: 2, authorityEpoch, projectedPosition: position };
-}
-
-function resumeState(
-  session: RecordedSession,
-  authorityEpoch: string,
-  position: number,
-): void {
-  session.emitFrame(
-    {
-      kind: "resumed",
-      authorityEpoch,
-      position,
-      reconciledWithCloud: true,
-      hasBinaryPayload: false,
-    },
-    null,
-  );
-}
-
-function refuseRecords(session: RecordedSession): void {
-  session.emitStatus("closed", {
-    kind: "fatalError",
-    signInVerdict: null,
-    details: {
-      code: "PAIR_NOT_SELECTED",
-      reason: "Pair was refused",
-      retryable: false,
-      incompatibleMethods: null,
-      upgradeGuidance: null,
-    },
-  });
-}
-
-function grantOwner(status: RecordedSession, securityEpoch: number): void {
-  status.emitFrame(
-    {
-      kind: "permissionChanged",
-      authorityEpoch: EPOCH,
-      securityEpoch,
-      permissionRole: "owner",
-      hasBinaryPayload: false,
-    },
-    null,
-  );
-}
 describe("artifact record modes in the worker", () => {
   it("applies an exact-epoch state@2 lead only after a task selection", async () => {
     const rig = await openRecordsWorker({ major: 2, statusMinor: 4 });

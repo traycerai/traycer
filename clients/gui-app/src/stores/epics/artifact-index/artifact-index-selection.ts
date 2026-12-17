@@ -188,15 +188,23 @@ function withSelection(
   return { ...state, positions, picks, selection };
 }
 
+/**
+ * Whether a level the layout no longer lays out may come back, so the
+ * selection keeps it: the nearest level laid out above it still has the
+ * ancestry the level was selected under, and may yet list it again.
+ */
 function missingLevelCanReturn(
   layout: ArtifactSelectionLayout,
   chain: readonly string[],
 ): boolean {
   if (chain.some((key) => layout.emptyPositions.has(key))) return false;
   for (let index = chain.length - 2; index >= 0; index -= 1) {
-    const parent = layout.levels.get(chain[index]);
-    if (parent !== undefined)
-      return !parent.allRowsCurrent || layout.retainMissing;
+    const ancestor = layout.levels.get(chain[index]);
+    if (ancestor !== undefined)
+      return (
+        sameKeys(ancestor.chain, chain.slice(0, index + 1)) &&
+        (!ancestor.allRowsCurrent || layout.retainMissing)
+      );
   }
   return layout.retainMissing;
 }
@@ -240,7 +248,14 @@ function togglePick(
   chain: readonly string[],
 ): ArtifactIndexSelectionState {
   const key = levelKeyOf(chain);
-  if (key === undefined || !state.layout.levels.has(key)) return state;
+  // A selected level the selection keeps while it is not laid out still
+  // takes picks.
+  if (
+    key === undefined ||
+    (!state.layout.levels.has(key) && !state.positions.has(key))
+  ) {
+    return state;
+  }
   const picks = new Map(state.picks);
   const levelSelected = state.positions.has(key);
   const selected = !isArtifactIndexRowSelected(state, id, key);

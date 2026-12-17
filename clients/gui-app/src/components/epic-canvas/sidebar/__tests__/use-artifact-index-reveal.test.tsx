@@ -25,6 +25,7 @@ import {
   revealOffsetStatus,
   useArtifactIndexReveal,
 } from "../use-artifact-index-reveal";
+import { NO_INDEX_WRITES } from "@/stores/epics/artifact-index/index-write-overlay";
 
 const EPIC = "reveal-races";
 const TAB = "reveal-races-tab";
@@ -141,6 +142,7 @@ it("completes a 65-step reveal within the 64-level coverage limit", async () => 
     const layout = layoutArtifactIndexTree(session.store.getState().levels, {
       sort: SORT_BY_NAME,
       expanded,
+      writes: NO_INDEX_WRITES,
     });
     expect(layout.root.flatSize).toBe(65);
     const leaf = artifactIndexTreeRowAt(layout, 64);

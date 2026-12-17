@@ -56,7 +56,10 @@ import {
 } from "../runtime/epic-replica-runtime";
 import type { EpicStreamClientFactory } from "../runtime/legacy-epic-stream-adapter";
 import type { EpicMethodSupportReader } from "../runtime/epic-adapter-selection";
-import type { EpicWriteCommandIntent } from "../runtime/epic-write-command";
+import type {
+  EpicWriteCommandIntent,
+  EpicWriteCommandSent,
+} from "../runtime/epic-write-command";
 import { createRendererRuntimeEnvironment } from "../runtime/runtime-environment";
 import { createRecordingAccountingPort } from "../runtime/__tests__/accounting-port-fixture";
 import { createBatchingDelivery } from "../runtime/projection-delivery";
@@ -500,7 +503,7 @@ function buildRuntimeRig(mode: SupportMode, userId: string | null): RuntimeRig {
     writeCommandSender: {
       currentHostId: () => null,
       send: (_commandId: string, _intent: EpicWriteCommandIntent) =>
-        Promise.reject<{ readonly hostId: string }>(
+        Promise.reject<EpicWriteCommandSent>(
           new Error("write command sender not exercised in this suite"),
         ),
     },
@@ -1119,7 +1122,7 @@ function buildCoalescingRig(): {
       currentHostId: () => "coalescing-test-host",
       send: (_commandId: string, _intent: EpicWriteCommandIntent) => {
         sentCommands += 1;
-        return Promise.resolve({ hostId: "coalescing-test-host" });
+        return Promise.resolve({ hostId: "coalescing-test-host", lane: null });
       },
     },
     laneSelection,

@@ -96,6 +96,7 @@ function createSource(
     discardWriteCommand: () => {},
     enqueueWriteCommand: () => null,
     adoptReplacementWrites: () => false,
+    observeLanePins: () => {},
     readWriteCommandIntent: () => null,
     encodeRootState: () => Promise.resolve(new Uint8Array()),
     applyRootUpdate: () => Promise.resolve(false),

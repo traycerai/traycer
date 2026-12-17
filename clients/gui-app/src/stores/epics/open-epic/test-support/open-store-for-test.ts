@@ -242,7 +242,7 @@ function openStoreOver(
   const worker = spawnEpicRuntimeWorker<Partial<EpicRuntimeProjection>>({
     createWorker: () => inProcessWorker.createWorker(),
     relay: { log: () => {}, fatal: () => {} },
-    writeCommand: async (commandId, intent) => {
+    writeCommand: async (commandId, intent, attempt) => {
       if (options.writeCommand === null) {
         return {
           ok: false,
@@ -274,9 +274,21 @@ function openStoreOver(
           },
         };
       }
+      // Production's last check, so a lane write's attempt is marked or
+      // refused here exactly as `epic-session-handle-factory.ts` does.
+      const refusal = handle.store
+        .getState()
+        .dispatchLaneWrite(commandId, attempt, narrowed);
+      if (refusal !== null) {
+        return {
+          ok: false,
+          failure: { kind: "rejected", resolution: refusal },
+        };
+      }
       const sent = await options.writeCommand(commandId, narrowed);
-      if ("hostId" in sent) return { ok: true, ...sent };
-      return { ok: false, failure: sent };
+      if (!("hostId" in sent)) return { ok: false, failure: sent };
+      const lane = handle.store.getState().laneWriteApplied(commandId, attempt);
+      return { ok: true, ...sent, lane };
     },
     // UNREACHABLE in this harness, and answered rather than defaulted so it
     // stays that way. `main/lane-unary` is issued only by the factories

@@ -190,7 +190,7 @@ export function mutationTarget(
   }
 }
 
-interface ResolvedPendingChain {
+export interface ResolvedPendingChain {
   readonly value: PendingMetadataValue;
   readonly changed: boolean;
   /**
@@ -332,6 +332,21 @@ function chainFor(
     chain.push(mutation);
   }
   return chain;
+}
+
+/**
+ * What one field of `nodeId` shows under `overlay`, judged against the value
+ * one source holds for it: the chain rule of {@link resolvePendingChain}. A
+ * reader holding the field in several sources (a pin, a level row) judges
+ * each on its own.
+ */
+export function resolvePendingField(
+  overlay: PendingMetadataOverlay,
+  kind: Exclude<PendingMetadataMutation["kind"], "epic-title">,
+  nodeId: string,
+  authoritative: PendingMetadataValue,
+): ResolvedPendingChain {
+  return resolvePendingChain(authoritative, chainFor(overlay, kind, nodeId));
 }
 
 /** Node ids carrying at least one RETAINED mutation of the given kind -

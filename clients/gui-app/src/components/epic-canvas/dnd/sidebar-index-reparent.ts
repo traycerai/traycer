@@ -1,9 +1,5 @@
 import type { EpicIndexLevelRow } from "@traycer/protocol/host/epic/index-subscribe";
 import type { ArtifactIndexSession } from "@/stores/epics/artifact-index/artifact-index-session";
-import {
-  indexLevelOf,
-  indexLevelRowAt,
-} from "@/stores/epics/artifact-index/artifact-index-store";
 import type { ArtifactIndexTreeLayout } from "@/stores/epics/artifact-index/artifact-index-tree";
 import type { RootCreatePanelId } from "@/stores/epics/left-panel-store";
 
@@ -26,15 +22,15 @@ export function registerSidebarIndexSource(
   };
 }
 
+/** The row as drawn, so a move in flight counts where it puts the row. */
 function currentRow(
   source: SidebarIndexSource,
   id: string,
 ): IndexedArtifactRow | null {
   const place = source.layout.currentArtifacts.get(id);
   if (place === undefined) return null;
-  const level = indexLevelOf(source.session.store.getState(), place.level);
-  if (level === null) return null;
-  const at = indexLevelRowAt(level, place.offset);
+  const drawn = source.layout.levels.get(place.level)?.level.drawn ?? null;
+  const at = drawn?.rowAt(place.offset) ?? null;
   if (!at?.current || at.row.row !== "artifact" || at.row.artifact.id !== id)
     return null;
   return at.row;

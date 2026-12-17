@@ -31,7 +31,7 @@ export function IndexedBulkExportActions({
     session,
     selection: state,
     sort,
-    layout: tree.layout,
+    layout: tree.servedLayout,
     enabled,
   });
   const placement = useColumnOverlayPlacement("row");

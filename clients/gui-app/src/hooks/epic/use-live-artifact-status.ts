@@ -1,6 +1,7 @@
 import { useEpicArtifact } from "@/lib/epic-selectors";
 import { useArtifactIndexSession } from "@/stores/epics/artifact-index/artifact-index-session-context";
 import { useArtifactPin } from "@/stores/epics/artifact-index/use-artifact-pin";
+import { useDrawnIndexArtifact } from "@/stores/epics/artifact-index/use-drawn-index-artifact";
 import {
   drawableIndexArtifact,
   indexArtifactStatus,
@@ -13,8 +14,10 @@ import {
  */
 export function useLiveArtifactStatus(artifactId: string): number | null {
   const indexSession = useArtifactIndexSession();
-  const pinned = drawableIndexArtifact(
-    useArtifactPin(indexSession === null ? null : artifactId, "row"),
+  const pinned = useDrawnIndexArtifact(
+    drawableIndexArtifact(
+      useArtifactPin(indexSession === null ? null : artifactId, "row"),
+    ),
   );
   const projected = useEpicArtifact(indexSession === null ? artifactId : null);
   if (indexSession !== null) {

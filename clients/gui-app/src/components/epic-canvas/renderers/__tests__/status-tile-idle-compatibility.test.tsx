@@ -21,6 +21,7 @@ const mocks = vi.hoisted(() => ({
 }));
 
 vi.mock("@/providers/use-open-epic-handle", () => ({
+  useMaybeOpenEpicHandle: () => mocks.handle.current,
   useOpenEpicHandle: () => {
     if (mocks.handle.current === null)
       throw new Error("missing session handle");
