@@ -3,6 +3,10 @@
 // nothing here throws, logs or answers with any part of the server's body.
 import { z } from "zod";
 import {
+  connectorUsageResponseSchema,
+  type ConnectorUsageResponse,
+} from "@traycer/protocol/environment/connector-bindings";
+import {
   connectorBotAudienceQuerySchema,
   connectorBotAudienceResponseReaderSchema,
   connectorBotAudienceWriteSchema,
@@ -188,6 +192,10 @@ export const botConnectorSettingsRequestSchema = z.discriminatedUnion("op", [
     write: connectorBotPictureWriteSchema,
   }),
   z.strictObject({
+    op: z.literal("usage.list"),
+    environmentId: z.string().min(1),
+  }),
+  z.strictObject({
     op: z.literal("descriptors.list"),
     bot: connectorBotKeySchema,
   }),
@@ -280,6 +288,10 @@ export type BotConnectorSettingsAnswer =
   | {
       readonly op: "picture.update";
       readonly picture: ConnectorBotPictureResponse;
+    }
+  | {
+      readonly op: "usage.list";
+      readonly usage: ConnectorUsageResponse;
     }
   | {
       readonly op: "descriptors.list";
@@ -511,6 +523,14 @@ function routeOf(request: BotConnectorSettingsRequest): RouteCall {
         query: null,
         body: request.write,
       };
+    case "usage.list":
+      return {
+        root: "connector-bindings",
+        method: "GET",
+        path: "usage",
+        query: { environmentId: request.environmentId },
+        body: null,
+      };
     case "descriptors.list":
       return {
         root: "connector-bindings",
@@ -693,6 +713,13 @@ function answerOf(
       const parsed = connectorBotPictureResponseReaderSchema.safeParse(body);
       return parsed.success && parsed.data.pictureId === request.write.pictureId
         ? { op: request.op, picture: parsed.data }
+        : null;
+    }
+    case "usage.list": {
+      const parsed = connectorUsageResponseSchema.safeParse(body);
+      return parsed.success &&
+        parsed.data.environmentId === request.environmentId
+        ? { op: request.op, usage: parsed.data }
         : null;
     }
     case "descriptors.list": {

@@ -1,0 +1,219 @@
+import { useState, type ReactNode } from "react";
+import { useNavigate, useRouter } from "@tanstack/react-router";
+import { ChevronDown, ChevronUp } from "lucide-react";
+import type { ConnectorUsageResponse } from "@traycer/protocol/environment/connector-bindings";
+import { connectorCatalogueProvider } from "@traycer/protocol/environment/connector-catalogue";
+import type { EnvironmentConnectorSummary } from "@traycer/protocol/environment/connector-installs";
+import { connectorMentionProviderSchema } from "@traycer/protocol/environment/connector-mentions";
+import {
+  connectorUsageBots,
+  usageBotKey,
+  type ConnectorUsageBot,
+} from "@traycer/protocol/environment/connector-usage";
+import { Button } from "@/components/ui/button";
+import { Input } from "@/components/ui/input";
+import { BotMascot } from "@/components/task-bots/bot-mascot";
+import {
+  settleUsageBotSettings,
+  openUsageBotSettings,
+  useBotSettingsDialogStore,
+} from "@/components/task-bots/bot-settings-dialog-store";
+import { closeSystemOverlay } from "@/lib/settings-navigation";
+import { activateTabIntent, openEpicTabIntent } from "@/lib/tab-navigation";
+import { ConnectorMark } from "./connector-mark";
+
+export function ConnectorCatalogueList(props: {
+  readonly search: string;
+  readonly onSearch: (value: string) => void;
+  readonly rows: readonly {
+    key: string;
+    connected: boolean;
+    content: ReactNode;
+  }[];
+}): ReactNode {
+  const groups = [
+    { label: "Connected", rows: props.rows.filter((row) => row.connected) },
+    { label: "Available", rows: props.rows.filter((row) => !row.connected) },
+  ];
+  return (
+    <>
+      <Input
+        type="search"
+        aria-label="Search connectors"
+        placeholder="Search connectors"
+        value={props.search}
+        onChange={(event) => props.onSearch(event.target.value)}
+      />
+      {props.rows.length === 0 && props.search.trim() !== "" ? (
+        <p className="text-ui-sm text-muted-foreground">No matches</p>
+      ) : null}
+      <ul className="flex min-w-0 flex-col gap-2">
+        {groups.flatMap(({ label, rows }) => {
+          if (rows.length === 0) return [];
+          // Group changes keep the same keyed row mounted, including its
+          // unsaved endpoint and tool edits.
+          return [
+            <li key={"heading:" + label} role="presentation" className="pt-2">
+              <h3 className="flex items-center gap-2 text-ui-sm font-medium">
+                {label}{" "}
+                <span className="text-muted-foreground">{rows.length}</span>
+              </h3>
+            </li>,
+            ...rows.map((row) => <li key={row.key}>{row.content}</li>),
+          ];
+        })}
+      </ul>
+    </>
+  );
+}
+
+interface UsageProps {
+  readonly service: EnvironmentConnectorSummary | undefined;
+  readonly usage: ConnectorUsageResponse | undefined;
+}
+
+export function ConnectorCatalogueRow(
+  props: UsageProps & {
+    readonly name: string;
+    readonly catalogueId: string;
+    readonly connected: boolean;
+    readonly actions: ReactNode;
+  },
+): ReactNode {
+  return (
+    <div className="flex min-w-0 flex-wrap items-center gap-2 rounded-lg border border-border/60 p-3">
+      <span className="flex min-w-0 grow items-center gap-3">
+        <ConnectorMark name={props.name} catalogueId={props.catalogueId} />
+        <span className="truncate text-ui-sm font-medium">{props.name}</span>
+      </span>
+      {props.connected ? (
+        <span role="status" className="sr-only">
+          Connected
+        </span>
+      ) : null}
+      <ConnectorUsage service={props.service} usage={props.usage} />
+      {props.actions}
+    </div>
+  );
+}
+
+export function ConnectorUsage({ service, usage }: UsageProps): ReactNode {
+  if (service?.events?.status !== "connected") return null;
+  const account = service.events.installs[0]?.vendorAccountLabel;
+  const bots = connectorUsageBots(service, usage);
+  return (
+    <>
+      {account ? (
+        <span className="max-w-full truncate text-ui-sm text-muted-foreground">
+          {account}
+        </span>
+      ) : null}
+      {bots !== null && bots.length > 0 ? (
+        <UsageDisclosure bots={bots} catalogueId={service.catalogueId} />
+      ) : (
+        <span className="text-ui-sm text-muted-foreground">
+          {bots === null ? "Unknown" : "0 bots"}
+        </span>
+      )}
+    </>
+  );
+}
+
+function UsageDisclosure(props: {
+  readonly bots: readonly ConnectorUsageBot[];
+  readonly catalogueId: string;
+}): ReactNode {
+  const [expanded, setExpanded] = useState(false);
+  const { bots } = props;
+  const Chevron = expanded ? ChevronUp : ChevronDown;
+  return (
+    <>
+      <Button
+        type="button"
+        size="sm"
+        variant="ghost"
+        aria-expanded={expanded}
+        onClick={() => setExpanded((current) => !current)}
+      >
+        <span aria-hidden="true" className="flex items-center gap-0.5">
+          {bots.slice(0, 3).map((bot) => (
+            <BotMascot
+              key={usageBotKey(bot)}
+              chatId={bot.botChatId}
+              appearance={null}
+            />
+          ))}
+        </span>
+        {bots.length === 1 ? "1 bot" : bots.length + " bots"}
+        <Chevron className="size-3.5" aria-hidden="true" />
+      </Button>
+      {expanded ? <UsageBotList {...props} /> : null}
+    </>
+  );
+}
+
+function UsageBotList(props: {
+  readonly bots: readonly ConnectorUsageBot[];
+  readonly catalogueId: string;
+}): ReactNode {
+  const navigate = useNavigate();
+  const router = useRouter();
+  const busy = useBotSettingsDialogStore((state) => state.target !== null);
+  const provider = connectorCatalogueProvider(props.catalogueId);
+  const channels =
+    provider === "slack" ||
+    provider === "discord" ||
+    provider === "teams" ||
+    connectorMentionProviderSchema.safeParse(provider).success;
+  function edit(bot: ConnectorUsageBot, opener: HTMLElement): void {
+    if (!openUsageBotSettings(bot, channels ? "channels" : "triggers", opener))
+      return;
+    const pending = useBotSettingsDialogStore.getState().pendingUsage;
+    if (!pending) return;
+    const cancel = () => settleUsageBotSettings(pending, null);
+    closeSystemOverlay();
+    activateTabIntent(
+      async (options) => {
+        try {
+          await navigate(options);
+          const match = router.state.matches.at(-1);
+          if (
+            match?.routeId !== "/epics/$epicId/$tabId" ||
+            match.params.epicId !== bot.taskId ||
+            match.status !== "success"
+          )
+            cancel();
+        } catch (error) {
+          cancel();
+          throw error;
+        }
+      },
+      openEpicTabIntent({ epicId: bot.taskId, focus: undefined }),
+      { onRejected: cancel },
+    );
+  }
+  return (
+    <ul className="order-last min-w-0 basis-full divide-y border-t">
+      {props.bots.map((bot) => (
+        <li
+          key={usageBotKey(bot)}
+          className="flex min-w-0 items-center gap-2 py-2"
+        >
+          <BotMascot chatId={bot.botChatId} appearance={null} size="sm" />
+          <span className="min-w-0 flex-1 truncate text-ui-sm">
+            {bot.title}
+          </span>
+          <Button
+            type="button"
+            size="sm"
+            variant="outline"
+            disabled={busy}
+            onClick={(event) => edit(bot, event.currentTarget)}
+          >
+            Edit bot
+          </Button>
+        </li>
+      ))}
+    </ul>
+  );
+}

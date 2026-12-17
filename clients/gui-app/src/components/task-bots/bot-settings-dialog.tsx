@@ -1,9 +1,11 @@
 import {
   lazy,
   Suspense,
+  use,
   useCallback,
   useEffect,
   useId,
+  useLayoutEffect,
   useMemo,
   useRef,
   useState,
@@ -43,6 +45,8 @@ import { chatRow } from "@/components/task-bots/chat-rows";
 import { MascotEditor } from "@/components/task-bots/mascot-editor";
 import {
   closeBotSettings,
+  settleUsageBotSettings,
+  type PendingUsage,
   useBotSettingsDialogStore,
   type BotSettingsAnchorLease,
 } from "@/components/task-bots/bot-settings-dialog-store";
@@ -75,7 +79,8 @@ import { getNegotiatedStreamMethodVersion } from "@traycer-clients/shared/host-t
 import type { SchemaVersion } from "@traycer/protocol/framework/index";
 import { CHAT_SUBSCRIBE_TRIGGER_PROPOSAL_MINOR } from "@traycer/protocol/host/agent/gui/chat-subscribe-connector-minors";
 
-import { useEpicStore } from "@/hooks/use-epic-store";
+import { useEpicStore, useMaybeEpicStore } from "@/hooks/use-epic-store";
+import { EpicSessionPresentationContext } from "@/lib/registries/epic-session-registry";
 import { useMaybeOpenEpicHandle } from "@/providers/use-open-epic-handle";
 import { taskChatRowOf } from "./task-panel/task-bots-model";
 import { openBotWithDraft } from "./task-panel/task-panel-open";
@@ -94,19 +99,76 @@ import {
 import type { ChatProjection } from "@/stores/epics/open-epic/types";
 import { taskChatCensus } from "@/lib/bots-in-tasks/task-chat-census";
 
+/** Missing chats are conclusive only after the session has projected its
+ * first list. A failed re-point may still be establishing a successor. */
+function PendingUsageEditor({
+  request,
+  tabId,
+}: {
+  readonly request: PendingUsage;
+  readonly tabId: string;
+}): ReactNode {
+  const presentation = use(EpicSessionPresentationContext);
+  // Mounted only once the destination is focused. Retire the request on
+  // departure, allowing Strict Mode's immediate effect replay to reclaim it.
+  const active = useRef(false);
+  useLayoutEffect(() => {
+    active.current = true;
+    return () => {
+      active.current = false;
+      queueMicrotask(() => {
+        if (!active.current) settleUsageBotSettings(request, null);
+      });
+    };
+  }, [request]);
+  const { bot } = request;
+  const status = useMaybeEpicStore((state) => {
+    if (state.chatRecordListFailed) return "failed";
+    if (!state.snapshotLoaded || !state.chatRecordListAuthoritative)
+      return "pending";
+    const chat = chatRow(state.chats.byId, bot.botChatId);
+    return chat !== null &&
+      chat.userId === bot.botOwnerKey &&
+      chat.archivedAt === null
+      ? "ready"
+      : "failed";
+  }, "pending");
+  useEffect(() => {
+    if (presentation?.kind === "establishing") return;
+    if (presentation?.kind === "failed") {
+      if (!presentation.successorPending && !presentation.retryAtCapacity)
+        settleUsageBotSettings(request, null);
+      return;
+    }
+    if (status !== "pending")
+      settleUsageBotSettings(request, status === "ready" ? tabId : null);
+  }, [request, tabId, status, presentation]);
+  return null;
+}
+
 /**
  * The bot settings dialog for the task this surface shows. Mounted once per
  * task surface; it draws while `openBotSettings` names a bot of this task, or
  * Archive bot's or Delete bot's confirm alone while `openBotConfirm` does.
  */
 export function BotSettingsDialogMount(props: {
+  readonly usageActive?: boolean;
   readonly epicId: string;
 }): ReactNode {
   const target = useBotSettingsDialogStore((state) => state.target);
+  const pendingUsage = useBotSettingsDialogStore((state) => state.pendingUsage);
   const viewTabId = useEpicViewTabId();
   const handle = useMaybeOpenEpicHandle();
   if (
+    props.usageActive &&
+    viewTabId !== null &&
+    pendingUsage?.bot.taskId === props.epicId
+  ) {
+    return <PendingUsageEditor request={pendingUsage} tabId={viewTabId} />;
+  }
+  if (
     target === null ||
+    (target.usageTabId !== undefined && target.usageTabId !== viewTabId) ||
     target.taskId !== props.epicId ||
     viewTabId === null ||
     handle === null
@@ -129,6 +191,7 @@ export function BotSettingsDialogMount(props: {
   return (
     <BotSettingsDialog
       key={target.opening}
+      botOwnerKey={target.botOwnerKey}
       initialTab={target.initialTab ?? "profile"}
       opening={target.opening}
       epicId={props.epicId}
@@ -141,6 +204,7 @@ export function BotSettingsDialogMount(props: {
 }
 
 function BotSettingsDialog(props: {
+  readonly botOwnerKey: string | undefined;
   readonly initialTab: string;
   readonly epicId: string;
   readonly viewTabId: string;
@@ -155,7 +219,19 @@ function BotSettingsDialog(props: {
   const chat = useEpicStore((state) =>
     chatRow(state.chats.byId, props.botChatId),
   );
-  if (chat === null) return null;
+  const unavailable = useEpicStore(
+    (state) =>
+      state.chatRecordListFailed ||
+      (state.snapshotLoaded && state.chatRecordListAuthoritative),
+  );
+  const unavailableBot =
+    props.botOwnerKey !== undefined &&
+    (chat === null ? unavailable : props.botOwnerKey !== chat.userId);
+  const { epicId, botChatId, opening } = props;
+  useEffect(() => {
+    if (unavailableBot) closeSettingsOf(epicId, botChatId, opening);
+  }, [unavailableBot, epicId, botChatId, opening]);
+  if (chat === null || unavailableBot) return null;
   const hostId = chat.hostId ?? sessionHostId;
   if (hostId === null) return null;
   return (

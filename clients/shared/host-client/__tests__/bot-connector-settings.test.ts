@@ -11,6 +11,7 @@ import type {
   ConnectorBindingWrite,
 } from "@traycer/protocol/environment/connector-bot-settings";
 import type { ConnectorMentionUpdate } from "@traycer/protocol/environment/connector-mentions";
+import type { ConnectorUsageResponse } from "@traycer/protocol/environment/connector-bindings";
 import {
   botConnectorSettingsViaHttp,
   type BotConnectorSettingsRequest,
@@ -121,6 +122,39 @@ async function call(
 }
 
 describe("botConnectorSettingsViaHttp routes", () => {
+  it("reads environment usage through the connector-bindings usage route", async () => {
+    const usage: ConnectorUsageResponse = {
+      environmentId: "env_01J0000000000000000000000A",
+      installs: [
+        {
+          provider: "slack",
+          installKey: "T1",
+          complete: true,
+          total: 1,
+          bots: [{ ...BOT, title: "Build bot" }],
+        },
+      ],
+    };
+    const { transport, sent } = transportAnswering(json(200, usage));
+
+    expect(
+      await call(transport, {
+        op: "usage.list",
+        environmentId: usage.environmentId,
+      }),
+    ).toEqual({
+      kind: "ok",
+      answer: { op: "usage.list", usage },
+    });
+    expect(sent).toHaveLength(1);
+    expect(sent[0]?.request.method).toBe("GET");
+    expect(sent[0]?.url.pathname).toBe("/api/connector-bindings/usage");
+    expect(Object.fromEntries(sent[0]?.url.searchParams ?? [])).toEqual({
+      environmentId: usage.environmentId,
+    });
+    expect(sent[0]?.request.body).toBeNull();
+  });
+
   it("lists channel options with the cursor only when one is given", async () => {
     const page = {
       options: [{ key: "channel:C1", label: "general" }],
