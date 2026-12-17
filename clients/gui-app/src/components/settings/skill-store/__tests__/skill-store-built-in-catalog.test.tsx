@@ -239,6 +239,38 @@ describe("built-ins on the Skills tab", () => {
     expect(await within(detail).findByText("Changed copy.")).toBeTruthy();
   });
 
+  it("opens a following built-in's waiting change from its row when there is no computer to read Traycer's text from", async () => {
+    const shell = shellWith(
+      listedSkill({
+        skillId: "copy-new",
+        builtIn: { name: "traycer-new", settled: "marker-v1" },
+        shared: "marker-v1",
+        frozen: true,
+        inUse: null,
+        waiting: [
+          waitingChange({
+            version: "change-v1",
+            name: "traycer-new",
+            by: byBot("Scribe"),
+          }),
+        ],
+      }),
+    );
+    mountBuiltInPageWithOptions(shell, true, "admin", { hosts: [] });
+    const user = userEvent.setup();
+    const panel = await screen.findByRole("tabpanel", { name: /^Skills/ });
+
+    await user.click(
+      await within(panel).findByRole("button", {
+        name: /^A change is waiting\..*traycer-new/,
+      }),
+    );
+
+    const review = await screen.findByRole("dialog", { name: "traycer-new" });
+    expect(within(review).getByText(/Change from Scribe/)).toBeTruthy();
+    expect(within(review).queryByText("Follows Traycer")).toBeNull();
+  });
+
   it("keeps a customized built-in's detail open after its viewing host disappears", async () => {
     const hosts = [VIEWING_HOST];
     const shell = shellWith(changedSkill(undefined));

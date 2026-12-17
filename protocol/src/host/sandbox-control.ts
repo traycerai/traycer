@@ -181,7 +181,20 @@ export interface SandboxRateLimit {
 }
 
 export interface SandboxSummary {
-  /** Whole start/resume attempt; absent from older servers. */
+  /**
+   * At rest, a compatible client may opt in on Start or Resume. While
+   * starting or resuming, only the opted-in operation carries this flag.
+   */
+  readonly capacityWaitSupported?: true;
+  /** The active Start or Resume, retained on the row it lands. */
+  readonly wakeOperationId?: string;
+  /** Present only while this operation is queued and can still be cancelled. */
+  readonly capacityWait?: {
+    readonly operationId: string;
+    /** Database time when the wait began, in epoch milliseconds. */
+    readonly since: number;
+  };
+  /** Start/resume budget outside a confirmed wait. Absent from older servers. */
   readonly wakeBudgetMs?: number;
   /** The sandbox id: the path segment of every `/api/sandboxes/:id` verb. */
   readonly id: string;
@@ -208,7 +221,7 @@ export interface SandboxSummary {
    */
   readonly updating: boolean;
   readonly frozen: boolean;
-  /** The vendor's or the lifecycle's code on a `failed` row, else `null`. */
+  /** Vendor or lifecycle failure, including a cancelled wake at rest, else `null`. */
   readonly failureCode: string | null;
   readonly rateLimit?: SandboxRateLimit;
   /** `null` = the default idle period (10 minutes). */
@@ -510,6 +523,12 @@ export const sandboxSummarySchema: z.ZodType<SandboxSummary> = lazySchema(() =>
   z.object({
     id: z.string().min(1),
     hostId: z.string().min(1),
+    capacityWaitSupported: z.literal(true).optional().catch(undefined),
+    wakeOperationId: z.uuid().optional().catch(undefined),
+    capacityWait: z
+      .object({ operationId: z.uuid(), since: z.number().int().nonnegative() })
+      .optional()
+      .catch(undefined),
     wakeBudgetMs: z.number().positive().optional(),
     kind: sandboxKindSchema,
     provider: z.string(),
@@ -1239,7 +1258,29 @@ export type SandboxLifecycleVerb = "suspend" | "resume" | "stop" | "start";
  */
 export interface SandboxLifecycleVerbRequest {
   readonly gesture: SandboxVerbGesture | null;
+  /** Start and Resume only, when both ends support observation and cancellation. */
+  readonly waitForCapacity?: true;
 }
+
+/** A cancelled wake carries this marker in both `failureCode` and the operation's
+ * `outcomeDetail`, so even readers without operation history see a rollback. */
+export const SANDBOX_CAPACITY_WAIT_CANCELLED = "capacity-wait-cancelled";
+
+/** `POST /api/sandboxes/:id/cancel-wake` always targets one particular wake. */
+export interface SandboxCancelWakeRequest {
+  readonly operationId: string;
+}
+
+export const sandboxCancelWakeRequestSchema: z.ZodType<SandboxCancelWakeRequest> =
+  lazySchema(() => z.object({ operationId: z.uuid() }));
+
+/** An exact replay succeeds too. A claim or a replacement returns a conflict. */
+export interface SandboxCancelWakeResponse {
+  readonly outcome: "cancelled";
+}
+
+export const sandboxCancelWakeResponseSchema: z.ZodType<SandboxCancelWakeResponse> =
+  lazySchema(() => z.object({ outcome: z.literal("cancelled") }));
 
 // -----------------------------------------------------------------------------
 // Cost view

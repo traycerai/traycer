@@ -1146,6 +1146,10 @@ export interface DesktopWindowsBridge {
     update(
       patch: DesktopPerWindowStatePatch,
     ): Promise<DesktopPerWindowStateUpdateAcknowledgement | void>;
+    project?(
+      patch: DesktopPerWindowStatePatch,
+    ): Promise<DesktopPerWindowStateUpdateAcknowledgement | void>;
+    requestWrite?(): Promise<void>;
     // Optional + capability-probed: a desktop shell built before the per-window
     // `clear` RPC was added has no `clear`. Keeping it optional lets the wipe
     // site probe `typeof clear === "function"` and degrade gracefully without

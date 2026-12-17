@@ -25,7 +25,7 @@ import "@/index.css";
  * `window.__growLastRow()` streams text into the last one,
  * `window.__growRowAboveView()` streams text into the rendered row nearest
  * above the view (the list moves `scrollTop` to hold the view),
- * `window.__geometry()` reads the scroll node, `window.__readingRow()` the
+ * `window.__geometry()` reads the scroll node, `window.__readingRow(null)` the
  * row under its top edge, `body[data-following]`
  * mirrors the latch's follow intent, and `body[data-swallow-touchmove]`
  * withholds `touchmove` from the list, as iOS WebKit does once its native pan
@@ -177,15 +177,22 @@ export function Harness() {
       },
       // The row under the scroller's top edge, by geometry: the list recycles
       // its containers, so document order is not screen order.
-      __readingRow: () => {
+      // A subpixel shift can expose the previous row. After streaming,
+      // measure the original row against the same edge.
+      __readingRow: (id: string | null) => {
         const node = listRef.current?.getScrollableNode();
         if (!node) return null;
         const edge = node.getBoundingClientRect().top;
         let reading: { id: string; top: number } | null = null;
         for (const row of node.querySelectorAll<HTMLElement>("[data-row]")) {
           const box = row.getBoundingClientRect();
-          if (box.height === 0 || box.bottom <= edge) continue;
+          if (box.height === 0) continue;
           const top = box.top - edge;
+          if (id !== null) {
+            if (row.dataset.row === id) return { id: row.dataset.row, top };
+            continue;
+          }
+          if (box.bottom <= edge) continue;
           if (reading === null || top < reading.top) {
             reading = { id: row.dataset.row ?? "", top };
           }

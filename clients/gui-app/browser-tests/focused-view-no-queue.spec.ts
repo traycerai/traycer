@@ -5,7 +5,7 @@ import { fixture, nextFrames } from "./support/fixtures.ts";
 // A bot's focused chat draws no Message queue block for shell output waiting
 // on an open question: the question card sits over the message box with
 // nothing between it and the conversation. The Detailed view keeps the whole
-// queue, and a paused queue keeps its rows so Resume stays reachable.
+// queue, and a paused queue keeps its rows so the hold remains visible.
 //
 // Drives `src/__tests__/browser/focused-view-no-queue.html`: the queue goes
 // through the real `splitWaitingPersonSends` into the real `ChatLowerDock`
@@ -58,7 +58,7 @@ test("the Detailed view lists each waiting shell output as a Steer row with a ca
   }
 });
 
-test("a paused queue keeps its shell output row and Resume in the focused view", async ({
+test("a paused queue keeps its shell output row in the focused view without manual playback controls", async ({
   page,
 }) => {
   await open(page, "?view=focused&paused=1");
@@ -67,5 +67,9 @@ test("a paused queue keeps its shell output row and Resume in the focused view",
   const rows = page.getByTestId("queued-message-row");
   await expect(rows).toHaveCount(1);
   await expect(rows.first().getByText("Shell output")).toBeVisible();
-  await expect(page.getByRole("button", { name: /Resume/ })).toBeVisible();
+  await expect(
+    page.getByRole("button", {
+      name: /^(Pause|Resume(?: queue)?|Keep paused)$/,
+    }),
+  ).toHaveCount(0);
 });

@@ -3,6 +3,7 @@ import { hostStreamRpcRegistry } from "@traycer/protocol/host/registry";
 import {
   chatSubscribeV159,
   chatSubscribeV160,
+  chatSubscribeV161,
   chatSubscribeWindowedServerFrameSchema,
   openChatSubscribeWindowedServerFrameSchema,
 } from "@traycer/protocol/host/agent/gui/subscribe";
@@ -129,9 +130,12 @@ describe("chat.subscribe@1.60 held records", () => {
   });
 
   // Projection passes a skill change block to every peer at or above its
-  // minor, so whatever opens the next line must be the skill change card.
-  it("keeps the next minor for the skill change stamp, which no line carries yet", () => {
-    expect(CHAT_SUBSCRIBE_SKILL_CHANGE_MINOR).toBe(line.latestMinor + 1);
+  // minor, so the line registered at that minor must be the skill change
+  // contract.
+  it("registers the skill change contract at the minor from which projection passes the stamp", () => {
+    expect(line.versions[CHAT_SUBSCRIBE_SKILL_CHANGE_MINOR].contract).toBe(
+      chatSubscribeV161,
+    );
   });
 
   it("lets a client declare held records only on 1.60 or later", () => {

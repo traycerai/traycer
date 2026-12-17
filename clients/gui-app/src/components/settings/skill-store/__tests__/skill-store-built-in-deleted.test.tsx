@@ -1081,7 +1081,7 @@ describe("built-ins on the Skills tab", () => {
     expect(shell.writes()).toEqual([]);
   });
 
-  it("keeps the live built-in row on Skills and says the failed Deleted refresh on Deleted, withholding stale Restore", async () => {
+  it("keeps the live built-in row on Skills, says the failed Deleted refresh there and on Deleted with Retry, and withholds stale Restore", async () => {
     const shell = shellWith();
     const removed = deletedBuiltIn({
       skillId: "copy-changed",
@@ -1130,7 +1130,10 @@ describe("built-ins on the Skills tab", () => {
         name: /traycer-changed.*Changed copy description\./,
       }),
     ).toBeTruthy();
-    expect(screen.queryByText("Couldn't read Acme's skills.")).toBeNull();
+    expect(
+      await screen.findByText("Couldn't read Acme's skills."),
+    ).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Retry" })).toBeTruthy();
     await user.click(await screen.findByRole("tab", { name: /^Deleted/ }));
     expect(
       await screen.findByText("Couldn't read Acme's skills."),

@@ -26,6 +26,7 @@ import {
   RELEASE_BOT,
   RELEASE_BOT_PICK,
   RELEASE_TASK,
+  RELEASE_TASK_ID,
   RELEASE_TASK_PICK,
   SHIPPED,
   TEAM_ENVIRONMENT,
@@ -185,6 +186,76 @@ describe("what a pick's list holds", () => {
     });
     expect(picksBy(list.outside)["From traycerai"]).toEqual(TEAM_PICK);
   });
+
+  /** Two skills that share a name, so the nearer one can take it. */
+  const styleGuide = (id: string, places: readonly Place[]) =>
+    skillWithCopy(TEAM_OWNER, id, { name: "style-guide", places });
+  const nearerOnABot = [
+    styleGuide("style-guide-env", [WHOLE_ENVIRONMENT]),
+    styleGuide("style-guide-bot", [RELEASE_BOT]),
+  ];
+  const OPS_BOT_PICK: SkillsPick = {
+    kind: "bot",
+    taskId: RELEASE_TASK_ID,
+    chatId: "chat-ops",
+    name: "Ops bot",
+    environment: TEAM_ENVIRONMENT,
+  };
+
+  it("marks an environment-wide skill not in use on a bot when that bot has its own same-name skill", () => {
+    const list = listFor(RELEASE_BOT_PICK, nearerOnABot);
+    const botsOwn = list.own.find((row) => row.name === "style-guide");
+    const fromOutside = list.outside
+      .flatMap((group) => group.rows)
+      .find((row) => row.name === "style-guide");
+
+    expect(botsOwn?.skill?.skillId).toBe("style-guide-bot");
+    expect(botsOwn?.notInUse).toBeNull();
+    expect(fromOutside?.notInUse).toEqual({ usedInstead: botsOwn?.skill });
+  });
+
+  it("leaves the environment-wide skill in use on another bot, which does not list the first bot's copy", () => {
+    const list = listFor(OPS_BOT_PICK, nearerOnABot);
+    const listed = [
+      ...list.own,
+      ...list.inside.flatMap((group) => group.rows),
+      ...list.outside.flatMap((group) => group.rows),
+    ].filter((row) => row.name === "style-guide");
+
+    expect(listed.map((row) => row.skill?.skillId)).toEqual([
+      "style-guide-env",
+    ]);
+    expect(listed[0]?.notInUse).toBeNull();
+  });
+
+  it("leaves both same-name skills unmarked on the environment's own pick", () => {
+    const list = listFor(TEAM_PICK, nearerOnABot);
+    const listed = [
+      ...list.own,
+      ...list.inside.flatMap((group) => group.rows),
+      ...list.outside.flatMap((group) => group.rows),
+    ].filter((row) => row.name === "style-guide");
+
+    expect(listed.map((row) => [row.skill?.skillId, row.notInUse])).toEqual([
+      ["style-guide-env", null],
+      ["style-guide-bot", null],
+    ]);
+  });
+
+  it("marks an environment-wide skill not in use on a task when that task has its own same-name skill", () => {
+    const list = listFor(RELEASE_TASK_PICK, [
+      styleGuide("style-guide-env", [WHOLE_ENVIRONMENT]),
+      styleGuide("style-guide-task", [RELEASE_TASK]),
+    ]);
+    const tasksOwn = list.own.find((row) => row.name === "style-guide");
+    const fromOutside = list.outside
+      .flatMap((group) => group.rows)
+      .find((row) => row.name === "style-guide");
+
+    expect(tasksOwn?.skill?.skillId).toBe("style-guide-task");
+    expect(tasksOwn?.notInUse).toBeNull();
+    expect(fromOutside?.notInUse).toEqual({ usedInstead: tasksOwn?.skill });
+  });
 });
 
 describe("what pressing a sub-heading picks", () => {
@@ -290,6 +361,39 @@ describe("where Traycer's built-ins are listed", () => {
       "traycer-review": false,
       "traycer-custom": true,
       "traycer-follow": false,
+    });
+  });
+
+  it("opens a following built-in's first waiting change as its fallback review, and a plain one as its detail", () => {
+    const shipped: readonly ShippedSkill[] = [
+      { id: "traycer-follow", name: "traycer-follow", description: "Shipped." },
+      { id: "traycer-quiet", name: "traycer-quiet", description: "Shipped." },
+    ];
+    const following = withWaiting(
+      listedSkill({
+        skillId: "copy-follow",
+        owner: TEAM_OWNER,
+        builtIn: { name: "traycer-follow", settled: "s1" },
+        inUse: null,
+      }),
+      "change-v1",
+      5,
+    );
+    const rows = listRows(TEAM_ENVIRONMENT, answered([following]), shipped, []);
+
+    expect(
+      Object.fromEntries(rows.map((row) => [row.name, row.opens])),
+    ).toEqual({
+      "traycer-follow": {
+        kind: "built-in",
+        name: "traycer-follow",
+        fallbackReview: {
+          kind: "review",
+          skillId: "copy-follow",
+          version: "change-v1",
+        },
+      },
+      "traycer-quiet": { kind: "built-in", name: "traycer-quiet" },
     });
   });
 

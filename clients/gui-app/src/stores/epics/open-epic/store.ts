@@ -2496,6 +2496,17 @@ export function createOpenEpicStore(
     }
   }
 
+  // On lanes a missing lead suspends task actions. Revocation is
+  // explicit (accessLost), so pending must not retire a displayed writer.
+  function lostDisplayedRole(
+    current: OpenEpicState,
+    next: OpenEpicState,
+  ): boolean {
+    if (next.permissionRole !== null)
+      return !isWritablePermissionRole(next.permissionRole);
+    return current.installedArm !== "lanes" && current.permissionRole !== null;
+  }
+
   /** Project the displayed editor's authority with the room frame itself. */
   // eslint-disable-next-line complexity -- Each authority loss overrides the move grant.
   function displayedWriterProjection(
@@ -2514,9 +2525,7 @@ export function createOpenEpicStore(
         externalWriterLoss.has(id) ||
         next.accessLost ||
         next.epicDeleted !== null ||
-        (next.permissionRole !== null &&
-          !isWritablePermissionRole(next.permissionRole)) ||
-        (current.permissionRole !== null && patch.permissionRole === null) ||
+        lostDisplayedRole(current, next) ||
         Object.hasOwn(next.deletedArtifacts.byId, id) ||
         (Object.hasOwn(current.artifacts.byId, id) &&
           Object.hasOwn(next.artifacts.byId, id) &&
@@ -2571,10 +2580,7 @@ export function createOpenEpicStore(
         Object.hasOwn(source.store.getState().artifacts.byId, artifactId) &&
         Object.hasOwn(next.artifacts.byId, artifactId) &&
         sourceKind !== nextKind;
-      const roleLost =
-        (next.permissionRole !== null &&
-          !isWritablePermissionRole(next.permissionRole)) ||
-        (current.permissionRole !== null && patch.permissionRole === null);
+      const roleLost = lostDisplayedRole(current, next);
       if (
         next.accessLost ||
         next.epicDeleted !== null ||
@@ -3896,9 +3902,7 @@ export function createOpenEpicStore(
               source.getBodyWriteBinding?.() === sourceBinding &&
               !state.accessLost &&
               state.epicDeleted === null &&
-              !Object.hasOwn(state.deletedArtifacts.byId, artifactId) &&
-              state.permissionRole !== null &&
-              isWritablePermissionRole(state.permissionRole)
+              !Object.hasOwn(state.deletedArtifacts.byId, artifactId)
             );
           }
           function matchingRoom(current: OpenEpicState): boolean {
