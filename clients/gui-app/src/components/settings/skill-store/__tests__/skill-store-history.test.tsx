@@ -672,7 +672,9 @@ describe("what History says of a built-in's own copy that moved", () => {
       within(dialog).getByRole("button", { name: /Narrowed to Scribe/ }),
     );
     expect(
-      await within(dialog).findByText("Moves it from Team to Scribe."),
+      await within(dialog).findByText(
+        "Moves it from All of Acme to Only Scribe.",
+      ),
     ).toBeTruthy();
   });
 });
