@@ -33,6 +33,7 @@ import { openChatSearchResult } from "@/lib/chat-search/open-chat-search-result"
 import { basenameOfPath } from "@/lib/path";
 import { useRelativeTimestamp } from "@/lib/relative-time";
 import { cn } from "@/lib/utils";
+import { TooltipWrapper } from "@/components/ui/tooltip-wrapper";
 import { useSystemTabModalActions } from "@/stores/tabs/use-system-tab-modal";
 
 const REMOVED_NOTE = "Removed. The agent may ask you next time.";
@@ -474,10 +475,17 @@ function RuleAllowRow(props: {
       allowedAt={allow.allowedAt}
       conversation={
         <>
-          <span className="truncate text-ui-sm text-foreground">
-            Every conversation in{" "}
-            {allow.synced === true ? allow.repo : basenameOfPath(allow.repo)}
-          </span>
+          <TooltipWrapper
+            label={allow.synced === true ? allow.repo : null}
+            side="top"
+            sideOffset={4}
+            align="start"
+          >
+            <span className="truncate text-ui-sm text-foreground">
+              Every conversation in{" "}
+              {allow.synced === true ? allow.repo : basenameOfPath(allow.repo)}
+            </span>
+          </TooltipWrapper>
           {allow.synced === undefined ? null : (
             <div className="truncate text-ui-xs text-muted-foreground">
               {allow.synced ? "On all your computers" : "This computer only"}
