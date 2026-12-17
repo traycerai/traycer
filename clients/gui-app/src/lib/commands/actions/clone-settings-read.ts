@@ -1,3 +1,15 @@
+import type { QueryClient } from "@tanstack/react-query";
+import type { HostClient } from "@traycer-clients/shared/host-client/host-client";
+import type {
+  RequestOfMethod,
+  ResponseOfMethod,
+} from "@traycer-clients/shared/host-transport/host-messenger";
+import type { HostRpcRegistry } from "@traycer/protocol/host/index";
+import { guardHostDispatch } from "@traycer/protocol/host-transport/dispatch-lifetime";
+import { v4 as uuidv4 } from "uuid";
+import { hostQueryOptions } from "@/hooks/host/use-host-queries";
+import { readHostReadiness } from "@/hooks/host/use-reactive-host-readiness";
+
 /**
  * How long a clone's settings-only retry waits on reads for the source chat's
  * run settings, counted once per computer: one deadline from the click for
@@ -55,4 +67,90 @@ export function readBeforeDeadline<T>(
     );
     if (deadline.aborted) resolve(null);
   });
+}
+
+type CloneHostReadMethod =
+  | "epic.getChatRunSettings"
+  | "agent.gui.listHarnesses"
+  | "providers.list";
+
+interface CloneHostReadInput<Method extends CloneHostReadMethod> {
+  readonly client: HostClient<HostRpcRegistry> | null;
+  readonly hostId: string;
+  readonly method: Method;
+  readonly params: RequestOfMethod<HostRpcRegistry, Method>;
+  readonly deadline: AbortSignal;
+}
+
+export type ReadCloneHostSettings = <Method extends CloneHostReadMethod>(
+  input: CloneHostReadInput<Method>,
+) => Promise<ResponseOfMethod<HostRpcRegistry, Method> | null>;
+
+/** Each click owns its own Query entries and scheduler jobs. A clone's
+ * lifetime and credential guard must apply even if an ordinary read of the
+ * same method and params is already queued. */
+export function createCloneSettingsReader(
+  queryClient: QueryClient,
+  viewerUserId: string,
+  cancel: AbortSignal,
+): ReadCloneHostSettings {
+  const cloneId = uuidv4();
+  const operationScope = ["clone", viewerUserId, cloneId];
+  return async <Method extends CloneHostReadMethod>({
+    client,
+    hostId,
+    method,
+    params,
+    deadline,
+  }: CloneHostReadInput<Method>) => {
+    const signal = AbortSignal.any([cancel, deadline]);
+    if (client === null || signal.aborted) return null;
+    const readiness = readHostReadiness(client);
+    if (
+      !readiness.canExecute ||
+      readiness.hostId !== hostId ||
+      readiness.requestContextUserId !== viewerUserId
+    )
+      return null;
+    const isCurrent = (): boolean =>
+      !signal.aborted &&
+      client.getActiveHostId() === hostId &&
+      client.getRequestContextUserId() === viewerUserId;
+
+    const request = {
+      method,
+      params,
+      operationScope,
+      copyReadRetryId: cloneId,
+      dispatchSignal: guardHostDispatch(signal, isCurrent),
+    };
+    const options = hostQueryOptions<
+      HostRpcRegistry,
+      Method,
+      ResponseOfMethod<HostRpcRegistry, Method>
+    >(
+      {
+        client,
+        requests: [request],
+        cacheKeyIdentity: undefined,
+        options: { networkMode: "always", poll: false, gcTime: 0 },
+        preflight: () => {
+          if (!isCurrent()) throw new Error("Clone read is no longer current");
+        },
+        mapResponse: ({ response }) => response,
+      },
+      request,
+      { readiness, servedByCloud: false },
+      queryClient,
+    );
+    try {
+      const answer = await readBeforeDeadline(
+        queryClient.fetchQuery({ ...options, retry: false }),
+        signal,
+      );
+      return isCurrent() ? answer : null;
+    } finally {
+      queryClient.removeQueries({ queryKey: options.queryKey, exact: true });
+    }
+  };
 }

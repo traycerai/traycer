@@ -1,9 +1,7 @@
 import type { QueryClient, QueryKey } from "@tanstack/react-query";
-import type { HostClient } from "@traycer-clients/shared/host-client/host-client";
 import type { ResponseOfMethod } from "@traycer-clients/shared/host-transport/host-messenger";
 import type { ChatRunSettings } from "@traycer/protocol/host/agent/gui/subscribe";
 import type { HostRpcRegistry } from "@/lib/host";
-import { readBeforeDeadline } from "@/lib/commands/actions/clone-settings-read";
 import { isRecord } from "@/lib/editor/prosemirror-json";
 import { getChatSessionRegistry } from "@/lib/registries/chat-session-registry";
 import { hostQueryKeys } from "@/lib/query-keys";
@@ -140,39 +138,4 @@ function cachedBatchTuples(
         ? []
         : [{ at: state.dataUpdatedAt, settings }];
     });
-}
-
-/**
- * The chat's tuple as its own computer answers it now, before the clone's
- * source deadline; `null` when it answers none, fails, or is late. The only
- * LIVE tuple a clone has, because it is this clone's own request: never joined
- * to a read already in flight and never retried by a query layer, though the
- * transport may redial or send again after recovering a credential. The
- * deadline ends the wait for it, not a send already queued. The answer is for
- * this clone alone and is written nowhere.
- *
- * Not sent unless the client still speaks for the viewer the clone was
- * started for: a retained callback must not ask one account's question with
- * another's credential.
- */
-export function askSourceComputerForRunSettings(input: {
-  readonly client: HostClient<HostRpcRegistry>;
-  readonly source: CloneSourceChat;
-  readonly viewerUserId: string;
-  readonly deadline: AbortSignal;
-}): Promise<ChatRunSettings | null> {
-  if (
-    input.viewerUserId.length === 0 ||
-    input.client.getRequestContextUserId() !== input.viewerUserId
-  )
-    return Promise.resolve(null);
-  return readBeforeDeadline(
-    input.client
-      .request("epic.getChatRunSettings", {
-        epicId: input.source.epicId,
-        chatId: input.source.chatId,
-      })
-      .then((response) => response.settings),
-    input.deadline,
-  ).then((settings) => settings ?? null);
 }

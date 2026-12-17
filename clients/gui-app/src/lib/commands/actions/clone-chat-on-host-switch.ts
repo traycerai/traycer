@@ -24,6 +24,7 @@ import {
 import type { NavigateNestedFocus } from "@/lib/epic-nested-focus-navigation";
 import { Analytics, AnalyticsEvent } from "@/lib/analytics";
 import { readHostOwnLastProfile } from "@/stores/composer/composer-harness-memory-store";
+import type { ReadCloneHostSettings } from "@/lib/commands/actions/clone-settings-read";
 
 // `classifyRecoverableForkFailure` - which of the two client-visible ways a
 // latest-checkpoint fork request can fail this flow recovers from, if any -
@@ -119,6 +120,7 @@ export interface CloneChatOnHostSwitchArgs {
   /** The clone's one deadline for reads from the source computer, started at
    *  the click. */
   readonly sourceReadDeadline: AbortSignal;
+  readonly readCloneHostSettings: ReadCloneHostSettings;
   /** Whether the person who pressed Clone is still the one signed in. A tuple
    *  read for one person is never sent for another: the retry is abandoned. */
   readonly signInUnchanged: () => boolean;
@@ -282,14 +284,16 @@ export function cloneChatOnHostSwitch(
   const retryWithoutHistory = (reason: "no-checkpoint" | "host-too-old") => {
     // Asked of the target now, beside whatever is still being asked of the
     // source, so the retry waits on one budget in all.
-    const targetReads = startCloneTargetReads(
-      dialableClientOrNull(
+    const targetReads = startCloneTargetReads({
+      client: dialableClientOrNull(
         args.directory,
         args.globalClient,
         args.targetHostId,
       ),
-      abort.signal,
-    );
+      hostId: args.targetHostId,
+      readCloneHostSettings: args.readCloneHostSettings,
+      cancel: abort.signal,
+    });
     void args
       .readRetryTuple()
       .catch((): CloneRetryTuple | null => null)
@@ -365,6 +369,7 @@ function resolveRetryTuple(
       sourceHostId: args.sourceHostId,
       sourceClient,
       sourceReadDeadline: args.sourceReadDeadline,
+      readCloneHostSettings: args.readCloneHostSettings,
       targetHostId: args.targetHostId,
       targetReads: reads,
       targetRememberedProfile: readHostOwnLastProfile(
@@ -376,7 +381,17 @@ function resolveRetryTuple(
   return resolve(
     dialableClientOrNull(args.directory, args.globalClient, args.sourceHostId),
     targetReads,
-  ).catch(() => resolve(null, startCloneTargetReads(null, cancel)));
+  ).catch(() =>
+    resolve(
+      null,
+      startCloneTargetReads({
+        client: null,
+        hostId: args.targetHostId,
+        readCloneHostSettings: args.readCloneHostSettings,
+        cancel,
+      }),
+    ),
+  );
 }
 
 /** A throwaway client for `hostId`, or `null` when the directory cannot

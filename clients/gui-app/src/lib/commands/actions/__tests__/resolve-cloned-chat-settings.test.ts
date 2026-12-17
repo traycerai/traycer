@@ -8,6 +8,7 @@ import {
 } from "@traycer-clients/shared/host-transport/negotiated-manifest-registry";
 import { agentGuiListHarnessesV91 } from "@traycer/protocol/host/agent/gui/contracts";
 import { createRequestContextFixture } from "@traycer-clients/shared/test-fixtures/request-context";
+import { AUTHENTICATED_USER_FIXTURE_ID } from "@traycer-clients/shared/test-fixtures/authenticated-user";
 import {
   hostRpcRegistry,
   type GuiHarnessOption,
@@ -24,7 +25,9 @@ import type { RemovedProviderProfile } from "@/components/providers/provider-pro
 import {
   CLONE_SETTINGS_READ_BUDGET_MS,
   cloneReadDeadline,
+  createCloneSettingsReader,
 } from "../clone-settings-read";
+import { createAppQueryClient } from "@/lib/query-client";
 import {
   resolveClonedChatSettings,
   startCloneTargetReads,
@@ -216,8 +219,7 @@ function buildClientWithRemovedProfiles(
   const spine = new HostClient<HostRpcRegistry>({
     registry: hostRpcRegistry,
     invalidator: { invalidateHostScope: () => {} },
-    findHostById: (hostId) =>
-      hostId === mockLocalHostEntry.hostId ? mockLocalHostEntry : null,
+    findHostById: findTestHost,
     messenger: new MockHostMessenger<HostRpcRegistry>({
       registry: hostRpcRegistry,
       requestId: () => "req-1",
@@ -260,6 +262,13 @@ const NEVER_ENDS = new AbortController().signal;
 /** A source computer this window holds no manifest for unless a case records one. */
 const SOURCE_HOST_ID = "source-host";
 
+function findTestHost(hostId: string) {
+  if (hostId === mockLocalHostEntry.hostId) return mockLocalHostEntry;
+  if (hostId === SOURCE_HOST_ID)
+    return { ...mockLocalHostEntry, hostId: SOURCE_HOST_ID };
+  return null;
+}
+
 interface ResolveInput {
   readonly sourceSettings: ChatRunSettings;
   readonly sourceClient: HostClient<HostRpcRegistry> | null;
@@ -276,13 +285,25 @@ function resolveWith(
   live: boolean,
   sourceReadDeadline: AbortSignal,
 ) {
+  const readCloneHostSettings = createCloneSettingsReader(
+    createAppQueryClient(),
+    AUTHENTICATED_USER_FIXTURE_ID,
+    NEVER_ENDS,
+  );
   return resolveClonedChatSettings({
     tuple: { settings: input.sourceSettings, live },
     sourceHostId: SOURCE_HOST_ID,
-    sourceClient: input.sourceClient,
+    sourceClient:
+      input.sourceClient?.createRequesterForHostId(SOURCE_HOST_ID) ?? null,
     sourceReadDeadline,
     targetHostId: mockLocalHostEntry.hostId,
-    targetReads: startCloneTargetReads(input.targetClient, NEVER_ENDS),
+    targetReads: startCloneTargetReads({
+      client: input.targetClient,
+      hostId: mockLocalHostEntry.hostId,
+      readCloneHostSettings,
+      cancel: NEVER_ENDS,
+    }),
+    readCloneHostSettings,
     targetRememberedProfile: input.targetRememberedProfile,
     cancel: NEVER_ENDS,
   });
@@ -322,8 +343,7 @@ function clientForMessenger(
   const spine = new HostClient<HostRpcRegistry>({
     registry: hostRpcRegistry,
     invalidator: { invalidateHostScope: () => {} },
-    findHostById: (hostId) =>
-      hostId === mockLocalHostEntry.hostId ? mockLocalHostEntry : null,
+    findHostById: findTestHost,
     messenger,
   });
   spine.setRequestContext(

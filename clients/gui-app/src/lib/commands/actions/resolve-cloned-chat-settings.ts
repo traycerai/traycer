@@ -34,7 +34,7 @@ import {
 } from "@traycer/protocol/persistence/epic/foundation";
 import {
   cloneReadDeadline,
-  readBeforeDeadline,
+  type ReadCloneHostSettings,
 } from "@/lib/commands/actions/clone-settings-read";
 
 /**
@@ -96,24 +96,31 @@ export interface CloneTargetReads {
 
 /** Starts {@link CloneTargetReads} on `client`, or answers nothing for a
  *  target this window cannot address. */
-export function startCloneTargetReads(
-  client: HostClient<HostRpcRegistry> | null,
-  cancel: AbortSignal,
-): CloneTargetReads {
+export function startCloneTargetReads(input: {
+  readonly client: HostClient<HostRpcRegistry> | null;
+  readonly hostId: string;
+  readonly readCloneHostSettings: ReadCloneHostSettings;
+  readonly cancel: AbortSignal;
+}): CloneTargetReads {
+  const { client, hostId, readCloneHostSettings, cancel } = input;
   if (client === null)
     return { catalog: Promise.resolve(null), providers: Promise.resolve(null) };
   const deadline = cloneReadDeadline(cancel);
   return {
-    catalog: readBeforeDeadline(
-      client
-        .request("agent.gui.listHarnesses", {})
-        .then((response) => response.harnesses),
+    catalog: readCloneHostSettings({
+      client,
+      hostId,
+      method: "agent.gui.listHarnesses",
+      params: {},
       deadline,
-    ),
-    providers: readBeforeDeadline(
-      client.request("providers.list", { native: null }),
+    }).then((response) => response?.harnesses ?? null),
+    providers: readCloneHostSettings({
+      client,
+      hostId,
+      method: "providers.list",
+      params: { native: null },
       deadline,
-    ),
+    }),
   };
 }
 
@@ -135,6 +142,7 @@ interface ResolveClonedChatSettingsInput {
   /** The clone's one deadline for reads from the source, started at the
    *  click. Nothing new is asked of the source once it has ended. */
   readonly sourceReadDeadline: AbortSignal;
+  readonly readCloneHostSettings: ReadCloneHostSettings;
   readonly targetHostId: string;
   readonly targetReads: CloneTargetReads;
   /** The account the target itself last ran this harness on, `null` when it
@@ -224,12 +232,17 @@ function sourceProviderList(
     input.cancel.aborted
   )
     return Promise.resolve(null);
-  return readBeforeDeadline(
-    client
-      .request("providers.list", { native: null })
-      .then((response) => providerListOf(response, managedProvider)),
-    input.sourceReadDeadline,
-  );
+  return input
+    .readCloneHostSettings({
+      client,
+      hostId: input.sourceHostId,
+      method: "providers.list",
+      params: { native: null },
+      deadline: input.sourceReadDeadline,
+    })
+    .then((response) =>
+      response === null ? null : providerListOf(response, managedProvider),
+    );
 }
 
 /** The retry's account on the target, by {@link accountOnTarget} once the

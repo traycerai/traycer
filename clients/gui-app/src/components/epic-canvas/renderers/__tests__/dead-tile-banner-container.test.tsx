@@ -156,6 +156,8 @@ const MOCK_HOST_CLIENT = {
       return Promise.resolve({ settings: runSettingsAnswer.current });
     return Promise.resolve(cloneTargetState.continueResponse);
   },
+  requestWithOptions: (method: string, params: unknown) =>
+    MOCK_HOST_CLIENT.request(method, params),
   getActiveHost: () => null,
   getActiveHostId: () => "host-test",
   getRequestContextUserId: () => requestContextUser.current,

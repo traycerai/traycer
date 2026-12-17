@@ -3,6 +3,7 @@ import { HostClient } from "@traycer-clients/shared/host-client/host-client";
 import { HostRpcError } from "@traycer-clients/shared/host-transport/host-messenger";
 import { MockHostMessenger } from "@traycer-clients/shared/host-client/mock/mock-host-messenger";
 import { createRequestContextFixture } from "@traycer-clients/shared/test-fixtures/request-context";
+import { AUTHENTICATED_USER_FIXTURE_ID } from "@traycer-clients/shared/test-fixtures/authenticated-user";
 import type { IHostDirectoryService } from "@traycer-clients/shared/host-client/host-runtime";
 import type { HostDirectoryEntry } from "@traycer-clients/shared/host-client/host-directory";
 import {
@@ -23,7 +24,11 @@ import {
   cloneChatTitle,
   type CloneChatOnHostSwitchArgs,
 } from "@/lib/commands/actions/clone-chat-on-host-switch";
-import { CLONE_SETTINGS_READ_BUDGET_MS } from "@/lib/commands/actions/clone-settings-read";
+import {
+  CLONE_SETTINGS_READ_BUDGET_MS,
+  createCloneSettingsReader,
+} from "@/lib/commands/actions/clone-settings-read";
+import { createAppQueryClient } from "@/lib/query-client";
 import type { CloneRetryTuple } from "@/lib/commands/actions/resolve-cloned-chat-settings";
 import { resolveCloneSourceOwnerUserId } from "@/hooks/chats/use-clone-source-owner";
 import { MINIMUM_HOST_VERSION } from "@traycer-clients/shared/host-client/minimum-host-version";
@@ -277,6 +282,11 @@ function baseCloneArgs(
     createChat: vi.fn<CreateChatCommand>(),
     readRetryTuple: () => Promise.resolve(null),
     sourceReadDeadline: NEVER_ENDS,
+    readCloneHostSettings: createCloneSettingsReader(
+      createAppQueryClient(),
+      AUTHENTICATED_USER_FIXTURE_ID,
+      NEVER_ENDS,
+    ),
     signInUnchanged: () => true,
     globalClient: buildClient("global", TARGET_ANSWERS),
     onProfileFallbackToAmbient: vi.fn(),

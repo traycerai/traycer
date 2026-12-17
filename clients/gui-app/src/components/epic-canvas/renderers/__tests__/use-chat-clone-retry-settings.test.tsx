@@ -40,6 +40,7 @@ import type { CreateChatMutationInput } from "@/hooks/epic/use-epic-chat-mutatio
 import { CLONE_SETTINGS_READ_BUDGET_MS } from "@/lib/commands/actions/clone-settings-read";
 import type { CreateChatCommandCallbacks } from "@/lib/commands/actions/new-chat";
 import { createAppQueryClient } from "@/lib/query-client";
+import { hostRpcSchedulingPolicy } from "@/lib/host-rpc-policy/host-method-policy-table";
 import {
   disposeAllChatSessions,
   getChatSessionRegistry,
@@ -209,29 +210,29 @@ const targetComputer: {
   catalog: "answers" | "other-harness" | "hangs" | "unreachable";
 } = { modes: [], catalog: "answers" };
 
+let sourceMessenger: MockHostMessenger<HostRpcRegistry>;
+
 function buildSpine(): HostClient<HostRpcRegistry> {
   const messenger = new PeerMessenger();
-  messenger.addPeer(
-    SOURCE_HOST,
-    new MockHostMessenger<HostRpcRegistry>({
-      registry: hostRpcRegistry,
-      requestId: () => "req-source",
-      handlers: {
-        "epic.getChatRunSettings": () => {
-          sourceComputer.asked += 1;
-          sourceComputer.markReached();
-          return sourceComputer.answer();
-        },
-        "epic.getChatRunSettingsBatch": (params) =>
-          sourceComputer.answer().then((answer) => ({
-            entries: params.chatIds.map((chatId) => ({
-              chatId,
-              settings: answer.settings,
-            })),
-          })),
+  sourceMessenger = new MockHostMessenger<HostRpcRegistry>({
+    registry: hostRpcRegistry,
+    requestId: () => "req-source",
+    handlers: {
+      "epic.getChatRunSettings": () => {
+        sourceComputer.asked += 1;
+        sourceComputer.markReached();
+        return sourceComputer.answer();
       },
-    }),
-  );
+      "epic.getChatRunSettingsBatch": (params) =>
+        sourceComputer.answer().then((answer) => ({
+          entries: params.chatIds.map((chatId) => ({
+            chatId,
+            settings: answer.settings,
+          })),
+        })),
+    },
+  });
+  messenger.addPeer(SOURCE_HOST, sourceMessenger);
   messenger.addPeer(
     TARGET_HOST,
     new MockHostMessenger<HostRpcRegistry>({
@@ -266,6 +267,7 @@ function buildSpine(): HostClient<HostRpcRegistry> {
   );
   const spine = new HostClient<HostRpcRegistry>({
     registry: hostRpcRegistry,
+    schedulingPolicy: hostRpcSchedulingPolicy,
     invalidator: { invalidateHostScope: () => {} },
     findHostById: (hostId) => DIRECTORY.findById(hostId),
     messenger,
@@ -545,6 +547,91 @@ afterEach(() => {
 });
 
 describe("the Clone click's fork attempt", () => {
+  it("isolates and removes its cancelled read while ordinary active and queued reads settle", async () => {
+    const active = Promise.withResolvers<{
+      settings: ChatRunSettings | null;
+    }>();
+    const clone = Promise.withResolvers<{ settings: ChatRunSettings | null }>();
+    const tail = Promise.withResolvers<{ settings: ChatRunSettings | null }>();
+    const cloneReached = Promise.withResolvers<void>();
+    const tailReached = Promise.withResolvers<void>();
+    sourceComputer.answer = () => {
+      if (sourceComputer.asked === 1) return active.promise;
+      if (sourceComputer.asked === 2) {
+        cloneReached.resolve();
+        return clone.promise;
+      }
+      tailReached.resolve();
+      return tail.promise;
+    };
+    const cached = nextAnswerCached();
+    renderHook(
+      () =>
+        useChatRunSettings({
+          client: spine.createRequester(SOURCE_ENTRY),
+          epicId: EPIC_ID,
+          chatId: CHAT_ID,
+          enabled: true,
+        }),
+      { wrapper: Wrapper },
+    );
+    await sourceComputer.reached;
+    const ordinaryEntries = queryClient.getQueryCache().getAll();
+    const requester = spine.createRequester(SOURCE_ENTRY);
+    const queued = requester.request("epic.getChatRunSettings", {
+      epicId: EPIC_ID,
+      chatId: CHAT_ID,
+    });
+    scriptDeferredFork();
+    const cloneHook = renderHook(
+      () => useChatCloneOnHostSwitch(hookArgs(null)),
+      { wrapper: Wrapper },
+    );
+    act(() => {
+      cloneHook.result.current.clone();
+    });
+    await cloneReached.promise;
+    expect(sourceComputer.asked).toBe(2);
+    const cloneEntries = queryClient
+      .getQueryCache()
+      .getAll()
+      .filter((entry) => !ordinaryEntries.includes(entry));
+    expect(cloneEntries).toHaveLength(1);
+    expect(
+      queryClient.getQueryCache().findAll({
+        queryKey: ["host", SOURCE_HOST, "epic.getChatRunSettings"],
+      }),
+    ).toEqual(ordinaryEntries);
+    expect(sourceMessenger.calls).toHaveLength(2);
+    expect(sourceMessenger.calls[1].params).toEqual({
+      epicId: EPIC_ID,
+      chatId: CHAT_ID,
+    });
+    const removed = new Promise<void>((resolve) => {
+      const stop = queryClient.getQueryCache().subscribe((event) => {
+        if (event.type === "removed" && event.query === cloneEntries[0]) {
+          stop();
+          resolve();
+        }
+      });
+    });
+    cloneHook.unmount();
+    await removed;
+    expect(sourceMessenger.calls[0].authority.abortSignal.aborted).toBe(false);
+    expect(sourceMessenger.calls[1].authority.abortSignal.aborted).toBe(true);
+    expect(queryClient.getQueryCache().getAll()).toEqual(ordinaryEntries);
+    active.resolve({ settings: PRE_CLICK_SETTINGS });
+    await cached;
+    await tailReached.promise;
+    tail.resolve({ settings: ANSWERED_SETTINGS });
+    expect(await queued).toEqual({ settings: ANSWERED_SETTINGS });
+    expect(sourceComputer.asked).toBe(3);
+    expect(runSettingsSlots().map((slot) => slot.settings)).toEqual([
+      PRE_CLICK_SETTINGS,
+    ]);
+    clone.resolve({ settings: SESSION_SETTINGS });
+  });
+
   it("names no settings and the latest-checkpoint fork source, though a tuple is known, and is sent before the source computer has answered", () => {
     sourceComputer.answer = () =>
       new Promise<never>(() => {
@@ -720,9 +807,7 @@ describe("the settings-only retry's tuple", () => {
     const { requests, settled } = scriptCreateChat(checkpointUnavailable());
 
     pressClone(null);
-    // The host scheduler sends one read of a slot at a time, so the clone's
-    // own request leaves once the pre-click one has answered; if the clone had
-    // joined that read instead, it would carry the pre-click answer.
+    // The clone's own request must carry its answer, not the pre-click one.
     answerPreClick();
     await settled;
 

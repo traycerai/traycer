@@ -20,9 +20,11 @@ import {
   cloneChatOnHostSwitch,
   dialableClientOrNull,
 } from "@/lib/commands/actions/clone-chat-on-host-switch";
-import { cloneReadDeadline } from "@/lib/commands/actions/clone-settings-read";
 import {
-  askSourceComputerForRunSettings,
+  cloneReadDeadline,
+  createCloneSettingsReader,
+} from "@/lib/commands/actions/clone-settings-read";
+import {
   cachedRunSettings,
   sessionRunSettings,
   type CloneSourceChat,
@@ -161,6 +163,11 @@ export function useChatCloneOnHostSwitch(
     // One deadline from the click for everything asked of the source, so the
     // retry never waits on it longer than the budget whatever it asks.
     const cancel = new AbortController();
+    const readCloneHostSettings = createCloneSettingsReader(
+      queryClient,
+      viewerUserId,
+      cancel.signal,
+    );
     const sourceReadDeadline = cloneReadDeadline(cancel.signal);
     // Asked NOW, beside the fork attempt rather than after it, so a retry
     // finds the answer already in or at most the rest of the budget away.
@@ -174,15 +181,13 @@ export function useChatCloneOnHostSwitch(
             args.sourceHostId,
           )
         : null;
-    const sourceAnswer =
-      sourceClient === null
-        ? Promise.resolve(null)
-        : askSourceComputerForRunSettings({
-            client: sourceClient,
-            source,
-            viewerUserId,
-            deadline: sourceReadDeadline,
-          });
+    const sourceAnswer = readCloneHostSettings({
+      client: sourceClient,
+      hostId: source.sourceHostId,
+      method: "epic.getChatRunSettings",
+      params: { epicId: source.epicId, chatId: source.chatId },
+      deadline: sourceReadDeadline,
+    }).then((answer) => answer?.settings ?? null);
     // The clone has ended: release its target and end anything still asked
     // of the source under its deadline.
     const settle = (): void => {
@@ -212,6 +217,7 @@ export function useChatCloneOnHostSwitch(
         return stale === null ? null : { settings: stale, live: false };
       },
       sourceReadDeadline,
+      readCloneHostSettings,
       signInUnchanged: () => readCloudChatViewerId() === viewerUserId,
       globalClient: binding.hostClient,
       onProfileFallbackToAmbient: () => {
