@@ -130,7 +130,7 @@ const countSchema = lazySchema(() => z.number().int().nonnegative());
 export const epicIndexExportSelectionSchema = lazySchema(() =>
   z.discriminatedUnion("kind", [
     z.object({ kind: z.literal("task") }),
-    z.object({
+    z.strictObject({
       kind: z.literal("selection"),
       selection: epicIndexSelectionSchema,
       includeNested: z.boolean(),
@@ -141,9 +141,11 @@ export type EpicIndexExportSelection = z.infer<
   typeof epicIndexExportSelectionSchema
 >;
 
+// The stream registry requires an object schema for the open. Reject
+// unknown fields in the envelope and selected payload before measuring it.
 export const epicIndexExportSelectionOpenRequestSchemaV10 = lazySchema(() =>
   z
-    .object({
+    .strictObject({
       epicId: z.string().min(1),
       selection: epicIndexExportSelectionSchema,
     })

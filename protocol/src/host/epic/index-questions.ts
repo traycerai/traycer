@@ -22,9 +22,10 @@
  * cloud. Every response is a union with `unavailable`: the serving computer
  * cannot answer from the task's whole index held as confirmed (it holds no
  * open lane for the caller, or the index is in a first load, a reload, or
- * waiting on a source). Absence in a partial index proves nothing, so it
- * answers nothing rather than a partial answer, and says which of two cases
- * it is ({@link epicIndexUnavailableReasonSchema}).
+ * waiting on a source). Absence in a partial index proves nothing. The
+ * shared reasons describe which recovery can let the caller ask again
+ * ({@link epicIndexUnavailableReasonSchema}). A subtree summary can also
+ * refuse an entry that cannot fit in a page.
  *
  * ## Degrade story
  *
@@ -411,15 +412,13 @@ function positionOrderKey(position: EpicIndexPosition): string {
   }
 }
 
-function refineSelectionLists(
+function refineDisjointPicks(
   selection: {
-    readonly positions: readonly EpicIndexPosition[];
     readonly include: readonly string[];
     readonly exclude: readonly string[];
   },
   ctx: z.RefinementCtx,
 ): void {
-  refineStrictlyAscending(selection.positions.map(positionOrderKey), ctx);
   const excluded = new Set(selection.exclude);
   selection.include.forEach((artifactId, index) => {
     if (!excluded.has(artifactId)) return;
@@ -430,6 +429,22 @@ function refineSelectionLists(
     });
   });
 }
+
+// The selection is also used inside the export stream's object-shaped open
+// request. Reject unknown keys throughout it so its JSON size check includes
+// every supplied field without changing the lane's position parser.
+const epicIndexSelectionPositionSchema = lazySchema(() => {
+  const [root, artifact, folder] = epicIndexPositionSchema.options;
+  const strictRoot = root.strict();
+  const strictArtifact = artifact.strict();
+  return z.discriminatedUnion("kind", [
+    strictRoot,
+    strictArtifact,
+    folder.strict().extend({
+      parent: z.discriminatedUnion("kind", [strictRoot, strictArtifact]),
+    }),
+  ]);
+});
 
 /**
  * What a person selected in the artifact tree, named without its rows, so a
@@ -444,8 +459,8 @@ function refineSelectionLists(
  *   root) and that sit at that position, not in a folder below it: exactly
  *   the artifact rows the level lists. A folder row is never selected.
  * - A row that joins a selected level before it is resolved is selected, and
- *   one that leaves is not: the person confirms what the summary answers,
- *   and a delete's token refuses whatever moved after it.
+ *   one that leaves is omitted. The person confirms the returned subtrees.
+ *   A delete checks the fields, lifetimes and subtree membership its token binds.
  * - An `include` id that is not live is answered `notLive`. An `exclude` id
  *   that is not live, or is in no selected level, changes nothing. A position
  *   that no longer exists resolves to nothing; it is not an error.
@@ -455,16 +470,18 @@ function refineSelectionLists(
  * `exclude` are each in ascending id order (`index-order.ts`'s id tie, by
  * UTF-16 code unit) with no repeats, and the two share no id. A whole request
  * that carries a selection encodes to at most
- * {@link EPIC_INDEX_PIN_FRAME_TARGET_BYTES} as UTF-8 JSON
- * ({@link refineEncodedWithinFrameTarget}); each list's cap is that bound over
+ * {@link EPIC_INDEX_PIN_FRAME_TARGET_BYTES} as UTF-8 JSON. Each list's cap is that bound over
  * its shortest item, so the byte bound binds first.
  */
 export const epicIndexSelectionSchema = lazySchema(() =>
   z
-    .object({
+    .strictObject({
       positions: z
-        .array(epicIndexPositionSchema)
-        .max(EPIC_INDEX_MAX_SELECTION_POSITIONS),
+        .array(epicIndexSelectionPositionSchema)
+        .max(EPIC_INDEX_MAX_SELECTION_POSITIONS)
+        .superRefine((positions, ctx) => {
+          refineStrictlyAscending(positions.map(positionOrderKey), ctx);
+        }),
       include: z
         .array(z.string().min(1))
         .max(EPIC_INDEX_MAX_SELECTION_PICKS)
@@ -474,20 +491,31 @@ export const epicIndexSelectionSchema = lazySchema(() =>
         .max(EPIC_INDEX_MAX_SELECTION_PICKS)
         .superRefine(refineStrictlyAscending),
     })
-    .superRefine(refineSelectionLists),
+    .superRefine(refineDisjointPicks),
 );
 export type EpicIndexSelection = z.infer<typeof epicIndexSelectionSchema>;
 
 const utf8 = new TextEncoder();
 
-/** A selection request or summary page fits the frame target as UTF-8 JSON. */
+/** Bounds a selection message by its complete UTF-8 JSON encoding. */
 export function refineEncodedWithinFrameTarget(
-  value: object,
+  value: unknown,
   ctx: z.RefinementCtx,
 ): void {
+  let encoded: string | undefined;
+  try {
+    encoded = JSON.stringify(value);
+  } catch {
+    ctx.addIssue({
+      code: "custom",
+      message: "The message must encode as JSON.",
+    });
+    return;
+  }
   if (
-    utf8.encode(JSON.stringify(value)).length <=
-    EPIC_INDEX_PIN_FRAME_TARGET_BYTES
+    encoded !== undefined &&
+    encoded.length <= EPIC_INDEX_PIN_FRAME_TARGET_BYTES &&
+    utf8.encode(encoded).length <= EPIC_INDEX_PIN_FRAME_TARGET_BYTES
   ) {
     return;
   }
@@ -495,6 +523,13 @@ export function refineEncodedWithinFrameTarget(
     code: "custom",
     message: "The encoded message exceeds the frame target.",
   });
+}
+
+function withEncodedFrameTarget<Schema extends z.ZodType>(schema: Schema) {
+  return z.preprocess((value, ctx) => {
+    refineEncodedWithinFrameTarget(value, ctx);
+    return value;
+  }, schema);
 }
 
 // ─── epic.index.summarizeSubtrees ───────────────────────────────────────────
@@ -508,12 +543,19 @@ export const EPIC_INDEX_MAX_SUMMARY_PAGE_ENTRIES =
   EPIC_INDEX_PIN_FRAME_TARGET_BYTES / 32;
 
 /**
- * `cursor` is `null` for the first page, else the previous page's
- * `nextCursor`, under the same selection.
+ * `cursor` is `null` for the first page, then the previous page's
+ * `nextCursor` under the same selection. The full request is measured before
+ * parsing can drop unknown fields.
+ *
+ * To accept a gesture, the app sizes both its complete summary request and
+ * its complete selection export open request with the actual task id. The
+ * summary check reserves the largest JSON string the cursor permits: 512
+ * UTF-16 units can use six bytes each when escaped, plus the two quotes.
+ * The export check uses `includeNested: false`, the longer spelling.
  */
 export const epicIndexSummarizeSubtreesRequestSchema = lazySchema(() =>
-  z
-    .object({
+  withEncodedFrameTarget(
+    z.object({
       epicId: z.string().min(1),
       selection: epicIndexSelectionSchema,
       cursor: z
@@ -521,8 +563,8 @@ export const epicIndexSummarizeSubtreesRequestSchema = lazySchema(() =>
         .min(1)
         .max(EPIC_INDEX_MAX_OPAQUE_VALUE_LENGTH)
         .nullable(),
-    })
-    .superRefine(refineEncodedWithinFrameTarget),
+    }),
+  ),
 );
 export type EpicIndexSummarizeSubtreesRequest = z.infer<
   typeof epicIndexSummarizeSubtreesRequestSchema
@@ -586,8 +628,13 @@ const epicIndexSummarizedSubtreeSchema = lazySchema(() =>
 
 function refineSummaryPage(
   page: {
-    readonly subtrees: readonly { readonly artifactId: string }[];
+    readonly subtrees: readonly {
+      readonly artifactId: string;
+      readonly selected: number;
+    }[];
     readonly notLive: readonly string[];
+    readonly selectedByKind: Readonly<Record<string, number>>;
+    readonly descendantsByKind: Readonly<Record<string, number>>;
   },
   ctx: z.RefinementCtx,
 ): void {
@@ -599,6 +646,34 @@ function refineSummaryPage(
       code: "custom",
       path: ["subtrees"],
       message: "A page holds no more entries than its cap.",
+    });
+  }
+  const subtreeTotal = page.subtrees.reduce(
+    (sum, subtree) => sum + subtree.selected,
+    0,
+  );
+  const selectedByKindTotal = Object.values(page.selectedByKind).reduce(
+    (sum, count) => sum + count,
+    0,
+  );
+  if (
+    !Number.isSafeInteger(subtreeTotal) ||
+    subtreeTotal !== selectedByKindTotal
+  ) {
+    ctx.addIssue({
+      code: "custom",
+      path: ["selectedByKind"],
+      message: "Selected counts must agree with the subtree weights.",
+    });
+  }
+  if (
+    page.subtrees.length === 0 &&
+    Object.values(page.descendantsByKind).some((count) => count !== 0)
+  ) {
+    ctx.addIssue({
+      code: "custom",
+      path: ["descendantsByKind"],
+      message: "A page without subtrees has no descendants.",
     });
   }
   const notLive = new Set(page.notLive);
@@ -646,6 +721,17 @@ function refineSummaryPage(
  *   may be underfilled (the serving computer bounds a page's work too) or
  *   empty with a non-null cursor (a run of nested rows): the cursor records
  *   the last id walked, not the last one returned.
+ * - Ends before a required entry that would overflow the current page. The
+ *   next page starts at that entry. If the entry alone cannot fit in a
+ *   complete answer with its counts, token where applicable and actual
+ *   `nextCursor` (null on the last page), the server answers
+ *   `unavailable` (`entryTooLarge`). This applies to a subtree or a
+ *   `notLive` id. The server never advances past an unreported entry.
+ *   Work limits can shorten a page and cannot cause this refusal.
+ *
+ * An `entryTooLarge` answer ends this pass with no cursor or partial results.
+ * The app discards the pass's counts and tokens, leaves Delete disabled,
+ * and shows no counts line. It makes no automatic retry.
  *
  * `nextCursor` is `null` on the last page. It is opaque and signed: it binds
  * the canonical selection, this method, the caller, the task, the serving
@@ -653,7 +739,8 @@ function refineSummaryPage(
  * that id as `searchTitles`' cursor does (a prefix and a digest), since ids
  * have no length cap. It does not bind the index revision. The caller is
  * authorized again on every page. A cursor the serving computer can no
- * longer continue (another computer, a history change, a reload) answers
+ * longer continue (another computer, a history change, a reload, or a
+ * long-id cut whose prefix and digest no longer resolve) answers
  * `cursorExpired`, and the app starts again from the first page; one sent
  * with another selection, or that fails its check, is refused with
  * `E_INVALID_PARAMS`.
@@ -663,42 +750,48 @@ function refineSummaryPage(
  * `unavailable` (`loading`).
  */
 export const epicIndexSummarizeSubtreesResponseSchema = lazySchema(() =>
-  z.discriminatedUnion("kind", [
-    z
-      .object({
-        kind: z.literal("answer"),
-        subtrees: z
-          .array(epicIndexSummarizedSubtreeSchema)
-          .max(EPIC_INDEX_MAX_SUMMARY_PAGE_ENTRIES)
-          .superRefine((subtrees, ctx) => {
-            refineStrictlyAscending(
-              subtrees.map((subtree) => subtree.artifactId),
-              ctx,
-            );
-          }),
-        notLive: z
-          .array(z.string().min(1))
-          .max(EPIC_INDEX_MAX_SUMMARY_PAGE_ENTRIES)
-          .superRefine(refineStrictlyAscending),
-        selectedByKind: z.record(
-          epicArtifactKindSchema,
-          z.number().int().nonnegative(),
-        ),
-        descendantsByKind: z.record(
-          epicArtifactKindSchema,
-          z.number().int().nonnegative(),
-        ),
-        nextCursor: z
-          .string()
-          .min(1)
-          .max(EPIC_INDEX_MAX_OPAQUE_VALUE_LENGTH)
-          .nullable(),
-      })
-      .superRefine(refineSummaryPage)
-      .superRefine(refineEncodedWithinFrameTarget),
-    z.object({ kind: z.literal("cursorExpired") }),
-    unavailableSchema,
-  ]),
+  withEncodedFrameTarget(
+    z.discriminatedUnion("kind", [
+      z
+        .object({
+          kind: z.literal("answer"),
+          subtrees: z
+            .array(epicIndexSummarizedSubtreeSchema)
+            .max(EPIC_INDEX_MAX_SUMMARY_PAGE_ENTRIES)
+            .superRefine((subtrees, ctx) => {
+              refineStrictlyAscending(
+                subtrees.map((subtree) => subtree.artifactId),
+                ctx,
+              );
+            }),
+          notLive: z
+            .array(z.string().min(1))
+            .max(EPIC_INDEX_MAX_SUMMARY_PAGE_ENTRIES)
+            .superRefine(refineStrictlyAscending),
+          selectedByKind: z.record(
+            epicArtifactKindSchema,
+            z.number().int().nonnegative(),
+          ),
+          descendantsByKind: z.record(
+            epicArtifactKindSchema,
+            z.number().int().nonnegative(),
+          ),
+          nextCursor: z
+            .string()
+            .min(1)
+            .max(EPIC_INDEX_MAX_OPAQUE_VALUE_LENGTH)
+            .nullable(),
+        })
+        .superRefine(refineSummaryPage),
+      z.object({ kind: z.literal("cursorExpired") }),
+      unavailableSchema.strict().extend({
+        reason: z.union([
+          epicIndexUnavailableReasonSchema,
+          z.literal("entryTooLarge"),
+        ]),
+      }),
+    ]),
+  ),
 );
 export type EpicIndexSummarizeSubtreesResponse = z.infer<
   typeof epicIndexSummarizeSubtreesResponseSchema

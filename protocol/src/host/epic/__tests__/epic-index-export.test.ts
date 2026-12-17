@@ -68,6 +68,42 @@ describe("epic.index.exportSelection", () => {
     ).toBe(false);
   });
 
+  it("refuses unmodeled fields that could be stripped before sizing the export open", () => {
+    const selection = {
+      kind: "selection",
+      selection: { positions: [{ kind: "root" }], include: ["a"], exclude: [] },
+      includeNested: false,
+    };
+    const extra = "界".repeat(
+      Math.floor(EPIC_INDEX_PIN_FRAME_TARGET_BYTES / 3),
+    );
+    expect(
+      openRequest.safeParse({ epicId: "e", selection, extra }).success,
+    ).toBe(false);
+    expect(
+      openRequest.safeParse({
+        epicId: "e",
+        selection: {
+          ...selection,
+          selection: {
+            ...selection.selection,
+            positions: [{ kind: "root", extra }],
+          },
+        },
+      }).success,
+    ).toBe(false);
+  });
+
+  it("does not use the summary's terminal refusal", () => {
+    expect(
+      serverFrame.safeParse({
+        kind: "unavailable",
+        hasBinaryPayload: false,
+        reason: "entryTooLarge",
+      }).success,
+    ).toBe(false);
+  });
+
   it("says a plan is unavailable without an authority epoch", () => {
     expect(
       serverFrame.safeParse({
