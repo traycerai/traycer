@@ -84,7 +84,7 @@ export interface BotActivityParts {
 
 /**
  * A bot's activity on its row, in two parts: "Working" or "Waiting" while it
- * or anything under it works, else its resting word, "Replied" or "Idle",
+ * or a worker under it works, else its resting word, "Replied" or "Idle",
  * with when. No count: the bot's chat shows its workers.
  */
 export function botActivityParts(

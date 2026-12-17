@@ -10,6 +10,7 @@ import {
 } from "@/components/epic-canvas/mobile/mobile-tile-selection";
 import { useMobileEpicTiles } from "@/components/epic-canvas/mobile/use-mobile-epic-tiles";
 import {
+  FailedMark,
   NeedsYouDot,
   WorkingDots,
 } from "@/components/layout/tabs/side-strip/task-list-row";
@@ -22,6 +23,7 @@ import {
 import type {
   TaskBotState,
   TaskBotSummary,
+  TaskChatMarks,
   TaskChatRow,
 } from "@/components/task-bots/task-panel/task-bots-model";
 import { TaskChatIndicatorScope } from "@/components/task-bots/task-panel/task-chat-indicator-scope";
@@ -275,8 +277,8 @@ function TaskTabRow(props: {
 
 /**
  * A bot's marks as its row in the Bots panel draws them (what it is doing,
- * then Needs you and Failed), or whether a thread is working or needs the
- * person; nothing for a thread at rest.
+ * then Needs you and Failed), or a thread's: whether it needs the person,
+ * else whether it works, then Failed; nothing for a thread at rest.
  */
 function TaskTabState(props: { readonly state: TabState | null }): ReactNode {
   const byChatId = useThreadReadStore((state) => state.byChatId);
@@ -292,7 +294,21 @@ function TaskTabState(props: { readonly state: TabState | null }): ReactNode {
       />
     );
   }
-  if (state.kind === "needs-you") {
+  return (
+    <>
+      <ThreadTabActivity state={state.state} />
+      {state.state.failed ? (
+        <FailedMark glyph={false} glyphTestId="thread-tab-failed-glyph" />
+      ) : null}
+    </>
+  );
+}
+
+/** Whether a thread needs the person, else whether it works; else nothing. */
+function ThreadTabActivity(props: {
+  readonly state: TaskChatMarks;
+}): ReactNode {
+  if (props.state.needsYou !== null) {
     return (
       <StateText tone="warning">
         <NeedsYouDot />
@@ -300,6 +316,7 @@ function TaskTabState(props: { readonly state: TabState | null }): ReactNode {
       </StateText>
     );
   }
+  if (props.state.activity === "idle") return null;
   return (
     <StateText tone="muted">
       <WorkingDots />
@@ -330,8 +347,7 @@ function StateText(props: {
 }
 
 type TabState =
-  | { readonly kind: "needs-you" }
-  | { readonly kind: "working" }
+  | { readonly kind: "thread"; readonly state: TaskChatMarks }
   | {
       readonly kind: "bot";
       readonly state: TaskBotState;
@@ -339,18 +355,23 @@ type TabState =
     };
 
 /**
- * A bot's state as a tile on `hostId` shows it: Failed only for a failure
- * filed under that host, of the bot's own chat when it is served there or of
- * a thread served there, whatever the bot is doing. Read from the same
- * summary the panel reads, over every thread the bot counts, written in or
- * not. A chat whose host is not known adds no failure to a tile whose host
- * is.
+ * A bot's or a thread's state as a tile on `hostId` shows it: Failed only
+ * for a failure filed under that host, of its own chat when it is served
+ * there or of a worker under it served there, whatever it is doing. Read
+ * from the same summary the panel reads. A chat whose host is not known adds
+ * no failure to a tile whose host is.
  */
-function stateOnHost(bot: TaskBotSummary, hostId: string | null): TaskBotState {
-  if (!bot.state.failed || hostId === null) return bot.state;
-  return bot.failedHostIds.includes(hostId)
-    ? bot.state
-    : { ...bot.state, failed: false };
+function stateOnHost<State extends TaskChatMarks>(
+  row: {
+    readonly state: State;
+    readonly failedHostIds: ReadonlyArray<string>;
+  },
+  hostId: string | null,
+): State {
+  if (!row.state.failed || hostId === null) return row.state;
+  return row.failedHostIds.includes(hostId)
+    ? row.state
+    : { ...row.state, failed: false };
 }
 
 /**
@@ -382,8 +403,7 @@ function tabState(
         entry.chat.id === chatId && servedBy(entry.chat.hostId, hostId),
     );
     if (thread === undefined) continue;
-    if (thread.needsYou) return { kind: "needs-you" };
-    return thread.working ? { kind: "working" } : null;
+    return { kind: "thread", state: stateOnHost(thread, hostId) };
   }
   return null;
 }

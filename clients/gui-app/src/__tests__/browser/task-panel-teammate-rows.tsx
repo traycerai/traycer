@@ -91,6 +91,8 @@ const BOTS: ReadonlyArray<TaskBotSummary> = [
       ownFailed: false,
       activeWorkers: 0,
     },
+    groupActivity: "idle",
+    groupFailed: false,
     threads: [],
     archivedThreadIds: [OWN_ARCHIVED_THREAD_ID],
     failedHostIds: [],

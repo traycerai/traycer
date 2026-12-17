@@ -27,8 +27,8 @@ function thread(
       {},
     ),
     botId: "bot",
-    working: false,
-    needsYou: false,
+    state: { activity: "idle", needsYou: null, failed: false },
+    failedHostIds: [],
   };
 }
 

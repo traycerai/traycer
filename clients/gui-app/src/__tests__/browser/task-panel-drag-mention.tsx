@@ -143,9 +143,18 @@ function seededBots(threadArchived: boolean): ReadonlyArray<TaskBotSummary> {
     {
       chat: BOT,
       state: REST,
+      groupActivity: "idle",
+      groupFailed: false,
       threads: threadArchived
         ? []
-        : [{ chat: THREAD, botId: BOT_ID, working: false, needsYou: false }],
+        : [
+            {
+              chat: THREAD,
+              botId: BOT_ID,
+              state: REST,
+              failedHostIds: [],
+            },
+          ],
       archivedThreadIds: threadArchived ? [THREAD_ID] : [],
       failedHostIds: [],
       archivedThreads: threadArchived ? [THREAD] : [],
@@ -153,6 +162,8 @@ function seededBots(threadArchived: boolean): ReadonlyArray<TaskBotSummary> {
     {
       chat: WORKING_BOT,
       state: { ...REST, activity: "working", activeWorkers: 3 },
+      groupActivity: "working",
+      groupFailed: false,
       threads: [],
       archivedThreadIds: [],
       failedHostIds: [],

@@ -281,7 +281,7 @@ describe("a worker's failure on the hover card", () => {
     ]);
   }
 
-  it.each(["w-direct", "w-thread", "w-nested"])(
+  it.each(["w-direct", "w-nested"])(
     "says Failed on the bot for a failed worker %s, and not once it is read",
     (workerId) => {
       warmWithWorkers();
@@ -299,6 +299,27 @@ describe("a worker's failure on the hover card", () => {
       expect(drawnByTestId(row, "side-tab-failed-chip")).toHaveLength(0);
     },
   );
+
+  it("marks the bot for a worker under it that works, and leaves its thread's own state off the bot's row", () => {
+    warmWithWorkers();
+    reportActivity(["w-direct"], []);
+    renderCard(OPEN_TASK);
+    expect(onlyDrawn(cardRows()[0], "bot-activity-word").textContent).toBe(
+      "Working",
+    );
+    cleanup();
+
+    reportActivity(["thread-1", "w-thread"], []);
+    askApproval("thread-1");
+    failChats(["thread-1", "w-thread"]);
+    renderCard(OPEN_TASK);
+
+    const [row] = cardRows();
+    expect(activityWords(row)).toBe("Idle");
+    expect(drawn(row, ".working-dots")).toHaveLength(0);
+    expect(within(row).queryByTestId("bot-needs-you-label")).toBeNull();
+    expect(drawnByTestId(row, "side-tab-failed-chip")).toHaveLength(0);
+  });
 
   it("says no Failed for an archived worker's failure", () => {
     warmWithWorkers();

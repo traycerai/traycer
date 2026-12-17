@@ -159,6 +159,8 @@ const DEFAULT_BOTS: ReadonlyArray<TaskBotSummary> = [
   {
     chat: botRow(IDLE_BOT_ID, "Release helper"),
     state: REST,
+    groupActivity: "idle",
+    groupFailed: false,
     threads: [],
     archivedThreadIds: [],
     failedHostIds: [],
@@ -167,6 +169,8 @@ const DEFAULT_BOTS: ReadonlyArray<TaskBotSummary> = [
   {
     chat: botRow(WORKING_BOT_ID, "Build runner"),
     state: { ...REST, activity: "working", activeWorkers: 3 },
+    groupActivity: "working",
+    groupFailed: false,
     threads: [],
     archivedThreadIds: [],
     failedHostIds: [],
@@ -175,6 +179,8 @@ const DEFAULT_BOTS: ReadonlyArray<TaskBotSummary> = [
   {
     chat: botRow(FAILED_BOT_ID, "Deploy checker"),
     state: { ...REST, failed: true, ownFailed: true },
+    groupActivity: "idle",
+    groupFailed: true,
     threads: [],
     archivedThreadIds: [],
     failedHostIds: [],
@@ -183,12 +189,14 @@ const DEFAULT_BOTS: ReadonlyArray<TaskBotSummary> = [
   {
     chat: botRow(UNCHECKED_BOT_ID, "Report writer"),
     state: { ...REST, activity: "working", activeWorkers: 1 },
+    groupActivity: "working",
+    groupFailed: false,
     threads: [
       {
         chat: threadRow(UNCHECKED_THREAD_ID, "Old question", UNCHECKED_BOT_ID),
         botId: UNCHECKED_BOT_ID,
-        working: false,
-        needsYou: false,
+        state: REST,
+        failedHostIds: [],
       },
     ],
     archivedThreadIds: [],
@@ -198,6 +206,8 @@ const DEFAULT_BOTS: ReadonlyArray<TaskBotSummary> = [
   {
     chat: botRow(SET_ASIDE_BOT_ID, "Old helper"),
     state: REST,
+    groupActivity: "idle",
+    groupFailed: false,
     threads: [
       {
         chat: threadRow(
@@ -206,8 +216,8 @@ const DEFAULT_BOTS: ReadonlyArray<TaskBotSummary> = [
           SET_ASIDE_BOT_ID,
         ),
         botId: SET_ASIDE_BOT_ID,
-        working: false,
-        needsYou: false,
+        state: REST,
+        failedHostIds: [],
       },
     ],
     archivedThreadIds: [],
@@ -258,6 +268,8 @@ function stateBot(
   return {
     chat: botRow(id, title),
     state,
+    groupActivity: state.activity,
+    groupFailed: state.failed,
     threads: [],
     archivedThreadIds: [],
     failedHostIds: [],

@@ -517,7 +517,8 @@ function TaskCardViewBody(props: TaskCardViewProps): ReactNode {
           onClick={openPanel}
         />
       ) : null}
-      {/* A thread waiting on the person already reads Needs you on its bot's row. */}
+      {/* No thread's state shows here: the task's own row counts a thread
+          that works, needs the person or failed. */}
       {unread > 0 && botsReachable ? (
         <CardLinkRow
           icon={

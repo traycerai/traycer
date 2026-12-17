@@ -53,20 +53,29 @@ const MARK_TONE: Readonly<
 };
 
 /**
- * A bot's mascot in a canvas tab, in a fixed 16px box whose lower-right
- * corner wears the bot's mark, so the tab keeps its width with or without
- * one. Outside a desktop canvas the box holds the mascot alone.
+ * A bot's mascot or a thread's glyph in a canvas tab, in a fixed box of its
+ * own size whose lower-right corner wears the chat's mark, so the tab keeps
+ * its width with or without one. Outside a desktop canvas the box holds the
+ * mascot or the glyph alone; with no tile there is no box.
  */
 export function BotTabMascot(props: {
-  /** The live chat tile the tab shows. */
-  readonly tile: EpicArtifactRef;
+  /** The live chat tile the tab shows; `null` where no tab wears a state. */
+  readonly tile: EpicArtifactRef | null;
+  /** What the box holds: a bot's 16px mascot, or a thread's 14px glyph. */
+  readonly box: "mascot" | "thread";
   readonly children: ReactNode;
 }): ReactNode {
   const store = use(BotTabStatesContext);
+  if (props.tile === null) return props.children;
   return (
     <span
-      data-testid="bot-tab-mascot"
-      className="relative inline-flex size-4 shrink-0"
+      data-testid={
+        props.box === "mascot" ? "bot-tab-mascot" : "thread-tab-glyph"
+      }
+      className={cn(
+        "relative inline-flex shrink-0",
+        props.box === "mascot" ? "size-4" : "size-3.5",
+      )}
     >
       {props.children}
       {store === null ? null : (
@@ -91,11 +100,12 @@ function BotTabStateSlot(props: {
 }
 
 /**
- * Whether the tab draws the viewer's own live, steerable chat of the bot
- * whose row gave `state`, so its mark is never more than the tab shows:
+ * Whether the tab draws the viewer's own live, steerable chat of the bot or
+ * thread whose row gave `state`, so its mark is never more than the tab
+ * shows:
  *
  * - the tile's chat is the row's chat by owner ({@link tileOwnerIsRows});
- * - the bot's row does not say it is read-only or set aside;
+ * - the row does not say it is read-only or set aside;
  * - the session the tile selected, when one is open, is not a read-only pool
  *   copy and does not know the viewer as anything but the owner (unknown
  *   access stays neutral);
@@ -163,16 +173,16 @@ function useTabShowsOwnLiveBot(
 }
 
 /**
- * Whether the chat a bot's tab draws is the chat of the row that gave its
- * state, by owner. Where the tile's body is mounted, the owner it is shown
- * for decides: it must equal the row's owner, or, for a row that names no
- * owner, confirm the tile's own tag; while it is not yet established the tab
- * claims nothing. Where no body is mounted, a tagged tile's tag must equal
- * the row's owner, and an untagged tile, the viewer's own chat by
- * construction, shows only a row the viewer owns. Known gap: an unmounted,
- * untagged tab whose row is the viewer's personal chat, while the tab would
- * mount a team chat of the same host and id, shows the personal row's state
- * until it is mounted.
+ * Whether the chat a bot's or a thread's tab draws is the chat of the row
+ * that gave its state, by owner. Where the tile's body is mounted, the owner
+ * it is shown for decides: it must equal the row's owner, or, for a row that
+ * names no owner, confirm the tile's own tag; while it is not yet
+ * established the tab claims nothing. Where no body is mounted, a tagged
+ * tile's tag must equal the row's owner, and an untagged tile, the viewer's
+ * own chat by construction, shows only a row the viewer owns. Known gap: an
+ * unmounted, untagged tab whose row is the viewer's personal chat, while the
+ * tab would mount a team chat of the same host and id, shows the personal
+ * row's state until it is mounted.
  */
 function tileOwnerIsRows(input: {
   readonly mounted: boolean;
@@ -190,7 +200,7 @@ function tileOwnerIsRows(input: {
   return rowOwner !== null && rowOwner === input.viewer;
 }
 
-/** The mark, where the tab draws the bot's own live chat. */
+/** The mark, where the tab draws the person's own live chat of the row. */
 function BotTabStateCorner(props: {
   readonly tile: EpicArtifactRef;
   readonly state: BotTabState;

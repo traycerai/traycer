@@ -753,8 +753,8 @@ describe("a bot's Failed, read as a classic chat reads its failure", () => {
     });
   });
 
-  it("reads Failed for an unread failed turn of one of the bot's threads", () => {
-    const { stateOf } = renderTask([
+  it("reads an unread failed turn of one of the bot's threads on the thread and the bot's group, not the bot", () => {
+    const { bots, stateOf } = renderTask([
       bot(CHAT_ID, HOST_A),
       chatProjection(THREAD_ID, {
         title: "A thread",
@@ -777,8 +777,11 @@ describe("a bot's Failed, read as a classic chat reads its failure", () => {
     expect(stateOf(CHAT_ID)).toMatchObject({
       activity: "idle",
       needsYou: null,
-      failed: true,
+      failed: false,
     });
+    const [summary] = bots();
+    expect(summary.groupFailed).toBe(true);
+    expect(summary.threads.map((entry) => entry.state.failed)).toEqual([true]);
   });
 
   it("reads Working and Failed together while a newer turn runs", () => {
