@@ -136,7 +136,7 @@ describe("a configuration's host-only content on Traycer cloud with no computer"
     );
 
     expect(
-      await screen.findByText(/No computer running this team can be reached\./),
+      await screen.findByText(/No computer running Personal can be reached\./),
     ).toBeTruthy();
     expect(
       screen.queryByRole("button", { name: "Start a sandbox" }),
