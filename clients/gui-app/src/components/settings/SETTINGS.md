@@ -46,15 +46,19 @@ SettingsLayout
         └── UsageSettingsPanel
 ```
 
-On a window wider than a phone, Settings is presented ONLY as a **modal** via
+On a window wider than a phone, Settings opens as a **modal** via
 `settings-modal-content.tsx`, which maps each `SettingsSectionId` to its panel
-in a `switch`. It has no "Open as tab": a `/settings/<section>` route reached
-on a wide window (a deep link, a restored route, a window widened past the
-phone width) becomes the modal on that section over the page beneath
-(`showSettingsModal` in `lib/tab-navigation.ts`). The routes are the phone's
-Settings page. A new section must be added in BOTH places - the route file
-under `src/routes/` AND the modal `switch` - or the modal renders a blank pane
-for that section.
+in a `switch`. A `/settings/<section>` route reached on a wide window (a deep
+link, a restored route, a window widened past the phone width) becomes the
+modal on that section over the page beneath (`showSystemModal` in
+`lib/tab-navigation.ts`). The modal's "Open Settings as a tab" button moves
+it into the Settings tab, marked `openedAsTab` (`useSystemModalPromotion`):
+while that tab is open, every way into Settings selects it instead of the
+modal (`systemTabHeldAsTab`), and the strip shows it as a row above the
+task list's header, under Home, drawn like a task row (`SideSettingsTabRow`).
+The routes are that tab's and the phone's Settings page. A new section must
+be added in BOTH places - the route file under `src/routes/` AND the modal
+`switch` - or the modal renders a blank pane for that section.
 
 Five other places enumerate section ids, and four of them fail loudly when one
 is missed. `settings-modal-content.tsx`, `stores/tabs/kinds/settings.tsx`
@@ -5035,8 +5039,9 @@ window`, recorded in the type as `coverage.browsersAreMountedOnly` -
       nothing outside Settings reads it. It is keyed by the signed-in viewer
       only: the partition applies on every read, so no frame shows one account
       another's edit, and on every write.
-      - Settings is one instance per window: the modal on a wide window, the
-        Settings page on a phone, never both. No component lives as long as
+      - Settings is one instance per window: the modal on a wide window (or
+        the tab the person opened from it), the Settings page on a phone,
+        never both. No component lives as long as
         it does, which is why the edit is a store. Everything below replaces
         the page and keeps the edit and the drafts already taken:
         - leaving Permissions for another section, as Judge's own "Open
@@ -5045,6 +5050,10 @@ window`, recorded in the type as `coverage.browsersAreMountedOnly` -
           modal to non-modal, and Radix remounts the modal's content
         - widening a window past the phone width, which turns the phone's
           Settings page into the modal
+        - "Open as tab", which replaces the modal's body with the tab's. The
+          Settings overlay's `promotion.prepare` sets the handoff flag first;
+          a refused promotion clears it (`cancelRulesEditHandoff`) and the
+          modal keeps the edit
         - the strip evicting a hidden Settings page and rebuilding it
           (`durableState: reconstruct`)
       - Only an actual close resets it. `SystemTabModalHost`, always mounted,

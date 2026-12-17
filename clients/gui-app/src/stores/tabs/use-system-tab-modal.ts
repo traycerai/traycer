@@ -21,12 +21,17 @@ import {
   settingsRouteOptions,
 } from "@/stores/tabs/kinds/settings";
 import {
+  activateTabIntent,
   dropSystemTab,
+  promoteSettingsTabIntent,
   prepareSystemPageModal,
   systemModalReplacesPath,
   systemModalsShowAsModals,
+  systemTabHeldAsTab,
   tabNavigationController,
 } from "@/lib/tab-navigation";
+import { resolveSettingsTabIntent } from "@/lib/commands/actions/open-system-tab";
+import type { SystemTab } from "@/stores/tabs/types";
 import { useSettingsSearchStore } from "@/stores/settings/settings-search-store";
 import {
   noteSystemModalRequest,
@@ -116,7 +121,20 @@ export function useSystemTabModalActions(): SystemTabModalActions {
         void router.navigate({ to: "/settings" });
         return;
       }
-      // Wider than a phone, Settings is only ever the modal, over whatever
+      // Settings the person opened as a tab is one instance with the modal:
+      // opening Settings selects that tab, on the asked-for section.
+      if (systemTabHeldAsTab("settings")) {
+        activateTabIntent(
+          router.navigate,
+          resolveSettingsTabIntent({
+            subSection: opts.section,
+            resetToGeneral: opts.resetToGeneral,
+          }),
+          { search: (prev) => withOverlayCleared(prev) },
+        );
+        return;
+      }
+      // Wider than a phone, Settings is otherwise the modal, over whatever
       // the window shows. The section lives in the store (not the URL), so
       // opening resets it: an explicit section / the reset flag wins,
       // otherwise fall back to General. Section navigation afterwards never
@@ -254,6 +272,54 @@ export function useSystemTabModalController(): SystemTabModalApi {
   );
 }
 
+/**
+ * "Open as a tab" for the open modal: Settings moves into its tab on the
+ * section it shows, and the modal closes. `null` while no modal that can be a
+ * tab is open. The modal's flag comes off the entry it was opened over first,
+ * so Back returns to that page rather than to the dialog; then the tab opens
+ * through the tab navigation like any other, marked as the person's
+ * (`promoteSettingsTabIntent`). A refused navigation runs `onRejected` and
+ * opens the modal again.
+ */
+export function useSystemModalPromotion(
+  active: SystemModalActive | null,
+): ((onRejected: () => void) => void) | null {
+  const router = useRouter();
+  const section = active?.kind === "settings" ? active.section : null;
+  const promotable = active?.kind === "settings";
+  const promote = useCallback(
+    (onRejected: () => void) => {
+      const target = resolveSettingsTabIntent({
+        subSection: section,
+        resetToGeneral: false,
+      }).section;
+      void router
+        .navigate({
+          to: ".",
+          replace: true,
+          search: (prev) => withOverlayCleared(prev),
+        })
+        .then(() => {
+          activateTabIntent(router.navigate, promoteSettingsTabIntent(target), {
+            onRejected: () => {
+              onRejected();
+              void router.navigate({
+                to: ".",
+                replace: true,
+                search: (prev) => ({
+                  ...withOverlayCleared(prev),
+                  settingsOverlay: true,
+                }),
+              });
+            },
+          });
+        });
+    },
+    [router, section],
+  );
+  return promotable ? promote : null;
+}
+
 function activeFromOverlayFlags(
   settingsOverlay: boolean,
   historyOverlay: boolean,
@@ -373,12 +439,21 @@ export function useSystemPageBecomesModal(): void {
     readTabNavigationHydrated,
     readTabNavigationHydrated,
   );
-  const settingsPageHeld = useTabsStore(
-    (state) => state.systemTabs.settings !== null,
+  // A tab the person opened from the modal is not the phone's page: it stays.
+  const settingsPageHeld = useTabsStore((state) =>
+    systemPageHeld(state.systemTabs.settings),
   );
-  const historyPageHeld = useTabsStore(
-    (state) => state.systemTabs.history !== null,
+  const historyPageHeld = useTabsStore((state) =>
+    systemPageHeld(state.systemTabs.history),
   );
+  const settingsHeldAsTab = useTabsStore(
+    (state) => state.systemTabs.settings?.openedAsTab === true,
+  );
+  const historyHeldAsTab = useTabsStore(
+    (state) => state.systemTabs.history?.openedAsTab === true,
+  );
+  const onSettingsPage = isSettingsPath(pathname) && !settingsHeldAsTab;
+  const onHistoryPage = isHistoryPath(pathname) && !historyHeldAsTab;
   const appUp = useSystemModalsAvailable();
   const router = useRouter();
   const wasMobileRef = useRef(isMobile);
@@ -396,8 +471,8 @@ export function useSystemPageBecomesModal(): void {
     const widened = wasMobileRef.current && !isMobile;
     wasMobileRef.current = isMobile;
     if (isMobile || !hydrated || !appUp) return;
-    const onSettings = isSettingsPath(pathname);
-    const onHistory = isHistoryPath(pathname);
+    const onSettings = onSettingsPage;
+    const onHistory = onHistoryPage;
     if (!onSettings && settingsPageHeld) dropSystemTab("settings");
     if (!onHistory && historyPageHeld) dropSystemTab("history");
     if (!onSettings && !onHistory) return;
@@ -458,10 +533,17 @@ export function useSystemPageBecomesModal(): void {
     historyPageHeld,
     hydrated,
     isMobile,
+    onHistoryPage,
+    onSettingsPage,
     pathname,
     router,
     settingsPageHeld,
   ]);
+}
+
+/** Whether `tab` is the phone's page (or a gated startup's), not a person's tab. */
+function systemPageHeld(tab: SystemTab | null): boolean {
+  return tab !== null && tab.openedAsTab !== true;
 }
 
 /**

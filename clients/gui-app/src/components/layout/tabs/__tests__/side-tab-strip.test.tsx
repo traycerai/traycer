@@ -9,6 +9,7 @@
  * macOS title row appears only when the strip owns the title bar.
  */
 import { useEffect } from "react";
+import userEvent from "@testing-library/user-event";
 import {
   customTaskLabel,
   labelledOrganization,
@@ -665,6 +666,11 @@ function buildRouter(
     path: "/draft/$draftId",
     component: () => null,
   });
+  const settingsRoute = createRoute({
+    getParentRoute: () => rootRoute,
+    path: "/settings/$section",
+    component: () => null,
+  });
   return createRouter({
     routeTree: rootRoute.addChildren([
       indexRoute,
@@ -672,6 +678,7 @@ function buildRouter(
       epicRoute,
       elsewhereRoute,
       draftRoute,
+      settingsRoute,
     ]),
     history: history ?? createMemoryHistory({ initialEntries: [initialPath] }),
   });
@@ -752,6 +759,27 @@ function openEpicTabs(names: ReadonlyArray<string>): ReadonlyArray<TabRef> {
     systemTabs: { history: null, settings: null },
   });
   return refs;
+}
+
+function openHeldSettingsTab(): void {
+  useTabsStore.getState().openSystemTab({
+    kind: "settings",
+    name: "Settings",
+    lastPath: "/settings/general",
+  });
+  useTabsStore.setState((state) => ({
+    ...state,
+    systemTabs: {
+      ...state.systemTabs,
+      settings: {
+        id: "settings",
+        kind: "settings",
+        name: "Settings",
+        lastPath: "/settings/general",
+        openedAsTab: true,
+      },
+    },
+  }));
 }
 
 /** Writes the arrangement's `sidebarSide` alone, leaving every other field. */
@@ -1606,6 +1634,98 @@ describe("<SideTabStrip />", () => {
 
     beforeEach(() => {
       setHomeTabEnabled(true);
+    });
+
+    it("shows the held Settings row selected on its route and closes it from the strip", async () => {
+      openHeldSettingsTab();
+      await renderStrip("/settings/general", LEFT_STRIP);
+
+      const row = screen.getByTestId("tab-settings-settings");
+      expect(row.getAttribute("aria-selected")).toBe("true");
+      fireEvent.click(screen.getByTestId("tab-close-settings-settings"));
+
+      await waitFor(() => {
+        expect(screen.queryByTestId("tab-settings-settings")).toBeNull();
+        expect(useTabsStore.getState().systemTabs.settings).toBeNull();
+      });
+    });
+
+    it("closes the Settings tab by keyboard and returns focus to the task tablist", async () => {
+      openHeldSettingsTab();
+      await renderStrip("/", LEFT_STRIP);
+      const user = userEvent.setup();
+      const row = screen.getByTestId("tab-settings-settings");
+      expect(row.closest('[role="tablist"]')).not.toBeNull();
+      const close = screen.getByTestId("tab-close-settings-settings");
+      close.focus();
+      await user.keyboard("{Enter}");
+
+      await waitFor(() => {
+        expect(useTabsStore.getState().systemTabs.settings).toBeNull();
+        expect(screen.queryByTestId("tab-settings-settings")).toBeNull();
+      });
+      expect(document.activeElement).toBe(
+        screen.getByTestId("header-tab-strip-scroll"),
+      );
+    });
+
+    it("does not show a Settings row for a flag-less system tab", async () => {
+      useTabsStore.getState().openSystemTab({
+        kind: "settings",
+        name: "Settings",
+        lastPath: "/settings/general",
+      });
+      await renderStrip("/settings/general", LEFT_STRIP);
+
+      expect(screen.queryByTestId("tab-settings-settings")).toBeNull();
+    });
+
+    it.each(["layered", "activity"] as const)(
+      "keeps the fixed Settings tile outside the draggable task list in the %s rail",
+      async (view) => {
+        openEpicTabs(["Alpha", "Beta"]);
+        openHeldSettingsTab();
+        setSideStripView(view);
+        useSideTabStripStore.setState({ collapsed: true });
+        const stripOrderBefore = useTabsStore.getState().stripOrder;
+        await renderStrip("/", LEFT_STRIP);
+
+        const tiles = screen.getAllByTestId("tab-settings-settings");
+        expect(tiles).toHaveLength(1);
+        expect(tiles[0]?.getAttribute("draggable")).toBeNull();
+        expect(tiles[0]?.closest("[data-strip-item-id]")).toBeNull();
+        expect(useTabsStore.getState().stripOrder).toEqual(stripOrderBefore);
+      },
+    );
+
+    it("shows and selects the held Settings row, then closes its tab", async () => {
+      openHeldSettingsTab();
+      await renderStrip("/", LEFT_STRIP);
+
+      const row = screen.getByTestId("tab-settings-settings");
+      expect(row.getAttribute("aria-selected")).toBe("false");
+      fireEvent.click(row);
+      await waitFor(() => {
+        expect(
+          screen
+            .getByTestId("tab-settings-settings")
+            .getAttribute("aria-selected"),
+        ).toBe("true");
+      });
+      fireEvent.click(screen.getByTestId("tab-close-settings-settings"));
+      await waitFor(() => {
+        expect(screen.queryByTestId("tab-settings-settings")).toBeNull();
+        expect(useTabsStore.getState().systemTabs.settings).toBeNull();
+      });
+
+      useTabsStore.getState().openSystemTab({
+        kind: "settings",
+        name: "Settings",
+        lastPath: "/settings/general",
+      });
+      await waitFor(() => {
+        expect(screen.queryByTestId("tab-settings-settings")).toBeNull();
+      });
     });
 
     it("draws one row in the top block, under the controls and above the list, selected only while no task is in front", async () => {
