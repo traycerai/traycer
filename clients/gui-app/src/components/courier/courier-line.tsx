@@ -1,0 +1,18 @@
+import type { ReactNode } from "react";
+import { CourierBotExchangeLine } from "@/components/courier/courier-bot-exchange-line";
+import { courierExchangeOf } from "@/components/courier/courier-bot-exchanges";
+import { CourierDocumentsLine } from "@/components/courier/courier-documents-line";
+import { courierDocumentsOf } from "@/components/courier/courier-documents";
+
+/**
+ * The line a projected segment or row stands for, or `null` for one that is
+ * no line (see `isCourierLine`).
+ */
+export function CourierLine(props: { readonly item: object }): ReactNode {
+  const exchange = courierExchangeOf(props.item);
+  if (exchange !== null) return <CourierBotExchangeLine exchange={exchange} />;
+  const documents = courierDocumentsOf(props.item);
+  return documents === null ? null : (
+    <CourierDocumentsLine documents={documents} />
+  );
+}
