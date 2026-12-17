@@ -4,6 +4,7 @@ import {
   fireEvent,
   render,
   renderHook,
+  type RenderResult,
   screen,
   waitFor,
 } from "@testing-library/react";
@@ -3413,6 +3414,79 @@ describe("<TabGroupView /> published-copy fallback for a same-host chat with no 
     expect(
       container.querySelector('[data-testid="deleted-node-body"]'),
     ).toBeNull();
+  });
+
+  describe("under unarchived coverage", () => {
+    beforeEach(() => {
+      warmEpic("epic-1", []);
+    });
+
+    afterEach(() => {
+      cleanup();
+      coolAllEpics();
+    });
+
+    function renderInSession(): RenderResult {
+      return render(
+        <EpicSessionContext.Provider value={warmEpicHandle()}>
+          {groupView([CHAT], CHAT.instanceId, true)}
+        </EpicSessionContext.Provider>,
+      );
+    }
+
+    function holdAbsent(absentIds: ReadonlySet<string>): void {
+      act(() => {
+        warmEpicHandle().store.setState({
+          chatListCoverage: "unarchived",
+          absentIds,
+        });
+      });
+    }
+
+    it("keeps the live surface of a record-less chat that has no removal fact", async () => {
+      testState.missingArtifactIds.add(CHAT.id);
+      testState.sessionHostId = CHAT.hostId;
+      seedCanvas([CHAT], CHAT.instanceId);
+      holdAbsent(new Set());
+      const { container } = renderInSession();
+
+      await waitFor(() => {
+        expect(
+          container.querySelector(`[data-testid="tile-${CHAT.id}"]`),
+        ).not.toBeNull();
+      });
+      expect(
+        container.querySelector('[data-testid="deleted-node-body"]'),
+      ).toBeNull();
+    });
+
+    it("shows the deleted body for a chat the session holds as absent, and the live surface again once it is dropped", async () => {
+      testState.missingArtifactIds.add(CHAT.id);
+      testState.sessionHostId = CHAT.hostId;
+      seedCanvas([CHAT], CHAT.instanceId);
+      holdAbsent(new Set([CHAT.id]));
+      const { container } = renderInSession();
+
+      await waitFor(() => {
+        expect(
+          container.querySelector('[data-testid="deleted-node-body"]'),
+        ).not.toBeNull();
+      });
+      expect(
+        container.querySelector(`[data-testid="tile-${CHAT.id}"]`),
+      ).toBeNull();
+
+      holdAbsent(new Set());
+
+      await waitFor(() => {
+        expect(
+          container.querySelector(`[data-testid="tile-${CHAT.id}"]`),
+        ).not.toBeNull();
+      });
+      expect(
+        container.querySelector('[data-testid="deleted-node-body"]'),
+      ).toBeNull();
+    });
   });
 
   it("does not substitute when the same-host chat still HAS a local record, even if also cloud-known", async () => {

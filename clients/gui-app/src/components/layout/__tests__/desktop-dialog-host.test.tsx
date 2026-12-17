@@ -578,6 +578,10 @@ function createDirtyEpicHandle(
     chatPublicationTargetCoverage: [],
     chatRecordListAnswerSequence: 0,
     chatRetractions: {},
+    chatListCoverage: "whole",
+    absentIds: new Set(),
+    confirmedChatDeletions: [],
+    forgetAbsentChatIds: () => undefined,
     holdsPendingChatCreations: false,
     recordStandIns: EMPTY_RECORD_STAND_INS,
     // Empty is this field's TRUE value on a legacy connection - the `@1` wire

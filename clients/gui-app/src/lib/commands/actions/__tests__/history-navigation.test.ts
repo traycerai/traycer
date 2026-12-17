@@ -1527,3 +1527,80 @@ describe("goBack / goForward — preview-reopen closed sub-tabs", () => {
     expect(pane?.previewTabId).toBeNull();
   });
 });
+
+describe("back and forward over a closed chat tile and its removal facts", () => {
+  type Seeding = (handle: OpenedStoreForTest, chatId: string) => void;
+
+  /** Closes a chat tile, gives its task `seeding`, and goes back onto it. */
+  function goBackOntoClosedChat(
+    seeding: Seeding,
+    cloudList: "answered-empty" | "unanswered",
+  ): { readonly tabId: string; readonly chat: EpicNodeRef } {
+    const hostId = bindActiveHost();
+    const chat = chatRef(hostId);
+    const store = useEpicCanvasStore.getState();
+    const tabId = store.openEpicTab("e1", "Task");
+    store.openTileInTab(tabId, chat);
+    const paneId = requirePaneId(tabId);
+    store.closeCanvasTab(tabId, paneId, chat.instanceId);
+    const handle = seedLiveEpicSession("e1", [], {
+      snapshotLoaded: true,
+      chatRecordListAuthoritative: true,
+    });
+    seeding(handle, chat.id);
+    if (cloudList === "answered-empty") seedCloudChatList(hostId, []);
+    const landing = nestedHref("e1", tabId, paneId, chat.instanceId);
+    const history = seedPersistentHistory([landing, `/epics/e1/${tabId}`], 1);
+    vi.spyOn(history, "go").mockImplementation(() => {});
+
+    goBack({ history });
+
+    return { tabId, chat };
+  }
+
+  function payloadKept(tabId: string, chat: EpicNodeRef): boolean {
+    return (
+      useEpicCanvasStore.getState().closedTilePayloadsByTabId[tabId]?.[
+        chat.instanceId
+      ] !== undefined || tileByContentId(tabId, chat.id) !== undefined
+    );
+  }
+
+  it("keeps the payload of a retracted chat while the cloud list has not answered, under whole coverage", () => {
+    const { tabId, chat } = goBackOntoClosedChat((handle, chatId) => {
+      handle.store.setState({ chatRetractions: { [chatId]: "deleted" } });
+    }, "unanswered");
+
+    expect(requirePreviewTabId(tabId)).toBe(chat.instanceId);
+  });
+
+  it("keeps the payload of a record-less chat with no removal fact, under unarchived coverage", () => {
+    const { tabId, chat } = goBackOntoClosedChat((handle) => {
+      handle.store.setState({ chatListCoverage: "unarchived" });
+    }, "answered-empty");
+
+    expect(requirePreviewTabId(tabId)).toBe(chat.instanceId);
+  });
+
+  it("discards the payload of a chat the session holds as absent, under unarchived coverage", () => {
+    const { tabId, chat } = goBackOntoClosedChat((handle, chatId) => {
+      handle.store.setState({
+        chatListCoverage: "unarchived",
+        absentIds: new Set([chatId]),
+      });
+    }, "unanswered");
+
+    expect(payloadKept(tabId, chat)).toBe(false);
+  });
+
+  it("discards the payload of a retracted chat, under unarchived coverage", () => {
+    const { tabId, chat } = goBackOntoClosedChat((handle, chatId) => {
+      handle.store.setState({
+        chatListCoverage: "unarchived",
+        chatRetractions: { [chatId]: "revoked" },
+      });
+    }, "unanswered");
+
+    expect(payloadKept(tabId, chat)).toBe(false);
+  });
+});

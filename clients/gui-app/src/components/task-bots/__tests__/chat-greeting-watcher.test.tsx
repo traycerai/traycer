@@ -1,0 +1,145 @@
+import { act, cleanup, render } from "@testing-library/react";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import type { ChatRecordSummaryV17 } from "@traycer/protocol/host/epic/chat-records";
+import { ChatGreetingWatcher } from "@/components/task-bots/chat-greeting-watcher";
+import { SnapshotLoadingContext } from "@/components/epic-canvas/snapshots/snapshot-loading-context-value";
+import { EpicSessionContext } from "@/lib/registries/epic-session-registry";
+import {
+  forgetChatGreeting,
+  readChatGreeting,
+  recordChatGreeting,
+} from "@/stores/task-bots/chat-greeting-store";
+import type { OpenEpicState } from "@/stores/epics/open-epic/store";
+import {
+  openStoreForTest,
+  type OpenedStoreForTest,
+} from "@/stores/epics/open-epic/test-support/open-store-for-test";
+
+const TASK_ID = "task-greeting";
+const GRACE_MS = 10 * 60_000;
+
+function record(chatId: string): ChatRecordSummaryV17 {
+  return {
+    chatId,
+    ownerUserId: "user-a",
+    originHostId: "host-1",
+    title: chatId,
+    isTitleEditedByUser: false,
+    parentChatId: null,
+    createdAt: 1,
+    updatedAt: 2,
+    archived: false,
+    archivedAt: null,
+    runSettingsSummary: "claude",
+    revision: 1,
+    visibility: "private",
+    origin: "own",
+    docResident: false,
+    evicted: false,
+    pendingMove: false,
+  };
+}
+
+const CHAT_IDS = ["old-chat", "held-chat"];
+
+let session: OpenedStoreForTest;
+
+function greet(chatId: string): void {
+  recordChatGreeting({
+    chatId,
+    taskId: TASK_ID,
+    script: "bot",
+    mode: "fixed",
+    at: Date.now(),
+    opensInTabId: null,
+  });
+}
+
+function mountWatcher(): void {
+  render(
+    <EpicSessionContext.Provider value={session}>
+      <SnapshotLoadingContext.Provider
+        value={{ snapshotLoaded: true, snapshotFetchError: null }}
+      >
+        <ChatGreetingWatcher epicId={TASK_ID} tabId="tab-1" />
+      </SnapshotLoadingContext.Provider>
+    </EpicSessionContext.Provider>,
+  );
+}
+
+function holdFacts(patch: Partial<OpenEpicState>): void {
+  act(() => {
+    session.store.setState(patch);
+  });
+}
+
+beforeEach(() => {
+  vi.useFakeTimers({ toFake: ["Date"] });
+  session = openStoreForTest({
+    epicId: TASK_ID,
+    userId: null,
+    factories: {
+      streamClientFactory: () => ({
+        applyUpdate: () => undefined,
+        awareness: () => undefined,
+        applyArtifactRoomUpdate: () => undefined,
+        artifactRoomAwareness: () => undefined,
+        retryMigration: () => undefined,
+        close: () => undefined,
+      }),
+      laneSelection: null,
+    },
+    writeCommand: null,
+  });
+  for (const chatId of CHAT_IDS) {
+    greet(chatId);
+  }
+  vi.setSystemTime(Date.now() + GRACE_MS + 1);
+});
+
+afterEach(() => {
+  cleanup();
+  for (const chatId of CHAT_IDS) forgetChatGreeting(chatId);
+  session.dispose();
+  vi.useRealTimers();
+});
+
+describe("ChatGreetingWatcher forgetting the greeting of a removed chat", () => {
+  describe("under whole coverage", () => {
+    it("keeps the greeting of a chat the task does not hold until the chat list has answered, then forgets it", () => {
+      holdFacts({ chatRecordListAuthoritative: false });
+      mountWatcher();
+      expect(readChatGreeting("old-chat")).not.toBeNull();
+
+      holdFacts({ chatRecordListAuthoritative: true });
+
+      expect(readChatGreeting("old-chat")).toBeNull();
+    });
+
+    it("keeps the greeting of a chat the answered list holds", () => {
+      session.store.getState().applyChatRecords([record("held-chat")], null);
+      holdFacts({ chatRecordListAuthoritative: true });
+
+      mountWatcher();
+
+      expect(readChatGreeting("held-chat")).not.toBeNull();
+      expect(readChatGreeting("old-chat")).toBeNull();
+    });
+  });
+
+  describe("under unarchived coverage", () => {
+    it("keeps the greeting of a chat with no removal fact, and forgets it once the session holds the chat as absent", () => {
+      holdFacts({
+        chatListCoverage: "unarchived",
+        chatRecordListAuthoritative: true,
+      });
+      mountWatcher();
+      expect(readChatGreeting("old-chat")).not.toBeNull();
+
+      holdFacts({ absentIds: new Set(["old-chat"]) });
+
+      expect(readChatGreeting("old-chat")).toBeNull();
+      expect(readChatGreeting("held-chat")).not.toBeNull();
+    });
+  });
+});

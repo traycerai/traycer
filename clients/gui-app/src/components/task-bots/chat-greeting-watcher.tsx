@@ -1,7 +1,12 @@
 import { useEffect } from "react";
+import { useShallow } from "zustand/react/shallow";
 import { useSnapshotLoading } from "@/components/epic-canvas/snapshots/snapshot-loading-context-value";
 import { useEpicStore } from "@/hooks/use-epic-store";
 import { openAskedNewBot } from "@/lib/bots-in-tasks/start-thread";
+import {
+  chatRemovalFact,
+  selectChatRemovalFacts,
+} from "@/lib/chats/chat-removal-fact";
 import { useEpicChatRecordListAuthoritative } from "@/lib/epic-selectors";
 import {
   pruneChatGreetings,
@@ -19,8 +24,9 @@ export function ChatGreetingWatcher(props: {
 }): null {
   const { epicId, tabId } = props;
   const { snapshotLoaded } = useSnapshotLoading();
-  const chatListAuthoritative = useEpicChatRecordListAuthoritative();
+  const chatRecordListAuthoritative = useEpicChatRecordListAuthoritative();
   const chatIds = useEpicStore((state) => state.chats.allIds);
+  const chatRemovalFacts = useEpicStore(useShallow(selectChatRemovalFacts));
 
   // A bot this tab asked for whose create's answer a reload lost opens here
   // once its record arrives.
@@ -32,12 +38,22 @@ export function ChatGreetingWatcher(props: {
     }
   }, [chatIds, epicId, tabId]);
 
-  // A chat missing from the rows is gone only once the chat list has
-  // answered: until then a reload's rows can lag its snapshot.
+  // A chat is gone only on a removal fact: until the chat list has answered,
+  // a reload's rows can lag its snapshot.
   useEffect(() => {
-    if (!snapshotLoaded || !chatListAuthoritative) return;
-    pruneChatGreetings(epicId, new Set(chatIds), Date.now());
-  }, [chatIds, chatListAuthoritative, epicId, snapshotLoaded]);
+    if (!snapshotLoaded) return;
+    const removal = { ...chatRemovalFacts, chatRecordListAuthoritative };
+    pruneChatGreetings(
+      epicId,
+      (chatId) =>
+        chatRemovalFact(
+          removal,
+          { chatId, ownerUserId: null, hostId: null },
+          true,
+        ) !== null,
+      Date.now(),
+    );
+  }, [chatRemovalFacts, chatRecordListAuthoritative, epicId, snapshotLoaded]);
 
   return null;
 }

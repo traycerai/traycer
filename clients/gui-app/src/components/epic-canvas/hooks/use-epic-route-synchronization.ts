@@ -92,6 +92,11 @@ import {
   useCloudChatDeletions,
 } from "@/lib/chats/cloud-chat-deletions";
 import {
+  chatRemovalFact,
+  chatRemovalSubjectOfTile,
+  selectChatRemovalFacts,
+} from "@/lib/chats/chat-removal-fact";
+import {
   cloudRowIsViewersOwn,
   cloudRowKeepsChatTileLive,
   landingCloudChat,
@@ -174,6 +179,7 @@ import {
   uncheckedTaskChatIds,
 } from "@/lib/bots-in-tasks/task-chat-census";
 import { useStore } from "zustand";
+import { useShallow } from "zustand/react/shallow";
 
 const PRIMARY_CHAT_COMPOSER_SELECTOR =
   "[data-chat-composer] [data-composer-editor]";
@@ -1083,19 +1089,22 @@ export function useEpicRouteSynchronization(
   // Only the chat verdict is withheld, though, not the sweep. Artifacts are
   // doc-shared; an absent artifact outside a body hold can be closed without
   // consulting the cloud list. This keeps local deletion working for an
-  // unverified user. The sweep runs for an unauthorized session
-  // with chat absence marked NON-authoritative: `isTileRefRecordLive` keeps
-  // every record-less chat on that flag alone, and the cloud-known set is
-  // empty by construction. An authorized session whose list has not answered
-  // is a different ignorance and still stops the whole sweep, as before.
+  // unverified user. The sweep runs for an unauthorized session with its
+  // cloud list counted as unanswered, so under `whole` coverage
+  // `chatRemovalFact` finds no record-less chat gone, and the cloud-known set
+  // is empty by construction. An authorized session whose list has not
+  // answered is a different ignorance and still stops the whole sweep, as
+  // before.
   const cloudChatsAuthorizeSweep = cloudChatListAuthorizesRecordSweep(
     cloudChats,
     cloudChatsCloudAuthorized,
   );
   const recordSweepRuns =
     cloudChatsAuthorizeSweep || !cloudChatsCloudAuthorized;
-  const chatAbsenceAuthoritative =
-    chatRecordListAuthoritative && cloudChatsAuthorizeSweep;
+  const chatRemovalFacts = useStore(
+    handle.store,
+    useShallow(selectChatRemovalFacts),
+  );
   useEffect(() => {
     if (!snapshotLoaded) return;
     if (!recordSweepRuns) return;
@@ -1125,10 +1134,16 @@ export function useEpicRouteSynchronization(
           chatId: id,
           hostId: activeHostId,
         }) !== null);
+    const chatRemoval = { ...chatRemovalFacts, chatRecordListAuthoritative };
     const recordContext = {
       hasLiveRecord,
       isCloudKnown,
-      recordListAuthorizesChatAbsence: chatAbsenceAuthoritative,
+      isChatRemoved: (tile: EpicCanvasTileRef) =>
+        chatRemovalFact(
+          chatRemoval,
+          chatRemovalSubjectOfTile(tile),
+          cloudChatsAuthorizeSweep,
+        ) !== null,
     };
     const keepsTile = (tile: EpicCanvasTileRef) =>
       (isMarkdownArtifactKind(tile.type) && heldRecordIds.has(tile.id)) ||
@@ -1165,7 +1180,9 @@ export function useEpicRouteSynchronization(
   }, [
     snapshotLoaded,
     recordSweepRuns,
-    chatAbsenceAuthoritative,
+    chatRemovalFacts,
+    chatRecordListAuthoritative,
+    cloudChatsAuthorizeSweep,
     canvas,
     records,
     heldRecordIds,

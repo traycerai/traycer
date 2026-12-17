@@ -142,11 +142,14 @@ export function useEpicArtifactRecords(
  * source of truth for "deleted"; this predicate does not re-derive it), so
  * "still cloud-known" is sufficient here without a separate local-tombstone
  * check.
+ *
+ * A same-host chat that is neither is gone only when `isChatRemoved` says so:
+ * the caller's answer from `chatRemovalFact`, the one place that decides it.
  */
 export interface TileRefLivenessCheck {
   readonly hasLiveRecord: (id: string) => boolean;
   readonly isCloudKnown: (id: string) => boolean;
-  readonly recordListAuthorizesChatAbsence: boolean;
+  readonly isChatRemoved: (ref: EpicCanvasTileRef) => boolean;
 }
 
 /**
@@ -199,7 +202,7 @@ export function isTileRefRecordLive(
   if (hasLiveRecord(ref.id)) return true;
   if (ref.type !== "chat") return false;
   if (isCloudKnown(ref.id)) return true;
-  return !liveness.recordListAuthorizesChatAbsence;
+  return !liveness.isChatRemoved(ref);
 }
 
 export function makeSelectEpicCanvas(tabId: string | undefined) {

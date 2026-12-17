@@ -28,6 +28,10 @@ import {
   readCloudKnownChatIds,
 } from "@/lib/chats/cloud-chat-list-cache";
 import { Analytics, AnalyticsEvent } from "@/lib/analytics";
+import {
+  chatRemovalFact,
+  chatRemovalSubjectOfTile,
+} from "@/lib/chats/chat-removal-fact";
 
 /**
  * The single function every back/forward surface calls. Takes the **current**
@@ -213,22 +217,28 @@ export function preservedTileRecordIsLive(
     getAppHostClientSnapshot()?.getActiveHostId() ??
     null;
   const recordState = epicHandle?.store.getState();
-  const recordListAuthorizesChatAbsence =
-    recordState?.chatRecordListAuthoritative ?? false;
+  const cloud = cloudChatEvidence(activeHostId, epicId);
   return isTileRefRecordLive(
     preserved.node,
     pendingCreateArtifactIds,
     {
       hasLiveRecord,
-      isCloudKnown: cloudKnownPredicate(activeHostId, epicId),
-      recordListAuthorizesChatAbsence,
+      isCloudKnown: cloud.isKnown,
+      isChatRemoved: (ref) =>
+        recordState !== undefined &&
+        chatRemovalFact(
+          recordState,
+          chatRemovalSubjectOfTile(ref),
+          cloud.answered,
+        ) !== null,
     },
     activeHostId,
   );
 }
 
 /**
- * The same-host cloud-known exemption, on the one path that has no hooks.
+ * The same-host cloud-known exemption, and whether the cloud list has
+ * answered, on the one path that has no hooks.
  *
  * The route-sync reap and the tab-group-view substitution both get this from a
  * mounted `useCloudChatList`. This path cannot: it runs inside a synchronous
@@ -237,27 +247,30 @@ export function preservedTileRecordIsLive(
  * same answer, since the epic tab whose href we are landing on is by definition
  * open, and its route synchronization mounts that very query for this epic.
  *
- * `null` from the cache reader is "no answer that may be acted on", and it maps
- * to a predicate that says LIVE for every id. Absence of evidence is not
- * evidence here, and the asymmetry of the two mistakes is what decides it:
- * refusing the restore calls `discardClosedTilePayload`, which drops the
- * preserved payload permanently, while restoring a tile whose record really is
- * gone is loop-safe - route sync closes it and canonicalizes the URL, exactly as
- * documented for the remote-deletion case above. It is also the rule
- * `hasLiveRecord` already follows two lines up, where neither "no live session"
- * nor "snapshot not loaded yet" is allowed to prove a record gone.
+ * `null` from the cache reader is "no answer that may be acted on": the list
+ * has not answered, so under `whole` coverage `chatRemovalFact` proves no
+ * record-less chat gone. Absence of evidence is not evidence here, and the
+ * asymmetry of the two mistakes is what decides it: refusing the restore calls
+ * `discardClosedTilePayload`, which drops the preserved payload permanently,
+ * while restoring a tile whose record really is gone is loop-safe - route sync
+ * closes it and canonicalizes the URL, exactly as documented for the
+ * remote-deletion case above. It is also the rule `hasLiveRecord` already
+ * follows two lines up, where neither "no live session" nor "snapshot not
+ * loaded yet" is allowed to prove a record gone.
  */
-function cloudKnownPredicate(
+function cloudChatEvidence(
   activeHostId: string | null,
   epicId: string,
-): (id: string) => boolean {
+): { readonly answered: boolean; readonly isKnown: (id: string) => boolean } {
   const cloudKnownIds = readCloudKnownChatIds(queryClient, {
     hostId: activeHostId,
     viewerUserId: cloudChatViewerIdSnapshot(),
     taskId: epicId,
   });
-  if (cloudKnownIds === null) return () => true;
-  return (id: string) => cloudKnownIds.has(id);
+  return {
+    answered: cloudKnownIds !== null,
+    isKnown: (id) => cloudKnownIds?.has(id) === true,
+  };
 }
 
 /**

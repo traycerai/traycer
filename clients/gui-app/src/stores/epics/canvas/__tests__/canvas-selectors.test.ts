@@ -42,7 +42,7 @@ function liveness(
   return {
     hasLiveRecord: () => false,
     isCloudKnown: () => false,
-    recordListAuthorizesChatAbsence: true,
+    isChatRemoved: () => true,
     ...overrides,
   };
 }
@@ -97,12 +97,12 @@ describe("isTileRefRecordLive", () => {
     ).toBe(false);
   });
 
-  it("keeps a same-host CHAT live until the local record list answers", () => {
+  it("keeps a same-host CHAT live while nothing says it was removed", () => {
     expect(
       isTileRefRecordLive(
         chatTile("chat-local-unanswered", "host-a"),
         new Set(),
-        liveness({ recordListAuthorizesChatAbsence: false }),
+        liveness({ isChatRemoved: () => false }),
         "host-a",
       ),
     ).toBe(true);
