@@ -349,7 +349,6 @@ describe("Traycer's update review", () => {
       version: "agent-v1",
       name: "traycer-review",
       by: byBot("Scribe"),
-      at: minutesAgo(60),
     });
     const builtIn = builtinSkill([agentProposal], {
       shared: "app-v0",
@@ -361,11 +360,7 @@ describe("Traycer's update review", () => {
       shared: null,
       inUse: null,
       waiting: [
-        waitingChange({
-          version: "ordinary-waiting",
-          name: "new-ordinary",
-          at: minutesAgo(30),
-        }),
+        waitingChange({ version: "ordinary-waiting", name: "new-ordinary" }),
       ],
     });
     const settledBuiltIn = builtinSkill([], {
@@ -422,10 +417,12 @@ describe("Traycer's update review", () => {
       reason: "Declined",
     });
 
-    // The ordinary skill's change waits below the declined one, so the review
-    // moves on to it. Closing it brings the page back.
-    const movedOn = await screen.findByRole("dialog", { name: "new-ordinary" });
-    await user.click(within(movedOn).getByRole("button", { name: "Close" }));
+    // The review moves on only once the list is read again, which is held
+    // here, so it still shows the declined change. Closing it shows the page
+    // as the decision left it.
+    await user.click(
+      within(builtInReview).getByRole("button", { name: "Close" }),
+    );
     await waitFor(() => {
       const strip = screen.getByRole("region", { name: "Needs approval" });
       expect(

@@ -44,6 +44,7 @@ import {
   deletedSkill,
   listedSkill,
   minutesAgo,
+  waitingChange,
   type ListedSkill,
   type Place,
 } from "./skill-store-test-support";
@@ -635,6 +636,30 @@ describe("what Needs approval holds for a pick", () => {
       "style-guide:w-style:skill",
       "new-for-release-bot:new-for-release-bot-w:change",
     ]);
+  });
+
+  it("lists changes made at the same moment by skill and then version, whatever order the store sent them in", () => {
+    const sameMoment = minutesAgo(30);
+    const waitingAt = (
+      skill: ListedSkill,
+      ...versions: readonly string[]
+    ): ListedSkill => ({
+      ...skill,
+      waiting: versions.map((version) =>
+        waitingChange({ version, at: sameMoment }),
+      ),
+    });
+
+    expect(
+      linesFor(TEAM_PICK, [
+        waitingAt(skillOn(TEAM_OWNER, "beta", [WHOLE_ENVIRONMENT]), "b-w1"),
+        waitingAt(
+          skillOn(TEAM_OWNER, "alpha", [WHOLE_ENVIRONMENT]),
+          "a-w2",
+          "a-w1",
+        ),
+      ]),
+    ).toEqual(["alpha:a-w1:skill", "alpha:a-w2:skill", "beta:b-w1:skill"]);
   });
 
   it("lists a waiting restore of a removed skill, which has no row, only where it would apply", () => {
