@@ -244,7 +244,7 @@ describe("the chat migration on the lane arm", () => {
     await rig.handle.flush();
 
     expect(chatMigrationOf(rig).result?.uncheckedChatIds).toEqual([
-      { ownerUserId: "owner-1", chatId: "chat-1" },
+      { ownerUserId: "owner-1", chatId: "chat-1", reason: "no-evidence" },
     ]);
     expect(chatMigrationOf(rig).lastFinished?.counts.unchecked).toBe(1);
     rig.deliverStatusTransition(
