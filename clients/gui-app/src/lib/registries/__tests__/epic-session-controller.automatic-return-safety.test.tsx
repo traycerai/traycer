@@ -781,9 +781,11 @@ describe("automatic return safety and progress", () => {
       });
       const candidateHandle = constructedHandles.at(-1);
       assertTestFixture(candidateHandle, "expected the manual candidate");
-      const bodyLanes = await Promise.all(
-        [progressed, stalled].map((id) => rig.computerLane(candidate, id)),
-      );
+      // Each acquisition drains the worker inside React act().
+      const bodyLanes = [
+        await rig.computerLane(candidate, progressed),
+        await rig.computerLane(candidate, stalled),
+      ];
       for (const lane of bodyLanes) {
         act(() => lane.callbacks.onConnectionStatus("open", null, null, null));
       }
