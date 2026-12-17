@@ -1430,7 +1430,10 @@ function CourierTimelineRow({
     message.role === "assistant" && (part === null || part.index === 0)
       ? message.segments.slice(0, leadingExchangeCount(message.segments))
       : [];
-  const linesOnly = isExchangeOnly(message.segments);
+  // Messages bots or threads sent this chat: a line naming them, with no
+  // face, bubble or actions.
+  const received = message.role === "user" ? courierExchangeOf(message) : null;
+  const linesOnly = received !== null || isExchangeOnly(message.segments);
   return (
     <div
       data-message-id={message.id}
@@ -1458,6 +1461,9 @@ function CourierTimelineRow({
           <CourierBotExchangeLine key={segment.id} exchange={exchange} />
         );
       })}
+      {received === null ? null : (
+        <CourierBotExchangeLine exchange={received} />
+      )}
       {marks.unreadFrom === rowKey ? <CourierNewDivider /> : null}
       {linesOnly ? null : (
         <CourierRowAuthor rowKey={rowKey} message={message} marks={marks}>

@@ -9,16 +9,20 @@ export type CourierExchangePeers = ReadonlyMap<string, string>;
 
 export const NO_EXCHANGE_PEERS: CourierExchangePeers = new Map();
 
-/** The chats a line names, by id, once each, in the order messaged. */
+/**
+ * A line's messages: the ones the bot sent, or the ones it was sent, and the
+ * chats they went to or came from, by id, once each, in order.
+ */
 export interface CourierExchange {
+  readonly direction: "sent" | "received";
   readonly peers: ReadonlyArray<string>;
 }
 
 const exchanges = new WeakMap<object, CourierExchange>();
 
 /**
- * The line a projected segment draws in place of the sends it stands for, or
- * `null` for a segment that is no such send.
+ * The line a projected segment or row draws in place of the messages it
+ * stands for, or `null` for one that is no such message.
  */
 export function courierExchangeOf(item: object): CourierExchange | null {
   return exchanges.get(item) ?? null;
