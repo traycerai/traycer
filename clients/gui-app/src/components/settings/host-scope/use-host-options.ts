@@ -183,6 +183,14 @@ function mutationTakesHostDown(kind: MutationKind): boolean {
   }
 }
 
+/** The list's latest read failed after the answer its cached rows came from. */
+function sandboxListReadFailed(state: {
+  readonly errorUpdatedAt: number;
+  readonly dataUpdatedAt: number;
+}): boolean {
+  return state.errorUpdatedAt > state.dataUpdatedAt;
+}
+
 export function useHostOptions(): HostOptions {
   const binding = useHostBinding();
   const queryClient = useQueryClient();
@@ -316,6 +324,7 @@ export function useHostOptions(): HostOptions {
   // list that did not come back.
   const sandboxListQuery = useSandboxList();
   const sandboxes = sandboxListQuery.data?.sandboxes ?? null;
+  const sandboxListFailed = sandboxListReadFailed(sandboxListQuery);
 
   const hosts = useMemo(
     () =>
@@ -332,6 +341,7 @@ export function useHostOptions(): HostOptions {
         localHostSettingUp,
         localHostTerminalRunNote,
         sandboxes,
+        sandboxListFailed,
         nowMs,
       }),
     [
@@ -347,6 +357,7 @@ export function useHostOptions(): HostOptions {
       localHostSettingUp,
       localHostTerminalRunNote,
       sandboxes,
+      sandboxListFailed,
       nowMs,
     ],
   );
@@ -385,9 +396,10 @@ export function useHostOptions(): HostOptions {
       const registry = queryClient.getQueryData<typeof registryQuery.data>(
         authQueryKeys.registeredHosts(binding.auth, userId),
       );
-      const sandboxes = queryClient.getQueryData<typeof sandboxListQuery.data>(
-        sandboxQueryKeys.list(binding.auth, userId),
-      );
+      const listKey = sandboxQueryKeys.list(binding.auth, userId);
+      const sandboxes =
+        queryClient.getQueryData<typeof sandboxListQuery.data>(listKey);
+      const listState = queryClient.getQueryState(listKey);
       const installed =
         management === null
           ? undefined
@@ -413,6 +425,8 @@ export function useHostOptions(): HostOptions {
         localHostSettingUp,
         localHostTerminalRunNote,
         sandboxes: sandboxes?.sandboxes ?? null,
+        sandboxListFailed:
+          listState !== undefined && sandboxListReadFailed(listState),
         nowMs,
       });
     },

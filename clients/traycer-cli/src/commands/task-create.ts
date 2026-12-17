@@ -3,7 +3,7 @@ import { createHash, randomUUID } from "node:crypto";
 import path from "node:path";
 import { chatRunSettingsSchema } from "@traycer/protocol/persistence/epic/foundation";
 import { listHarnessModelsResponseSchema } from "@traycer/protocol/host/agent/shared";
-import { createEpicResponseSchemaV12 } from "@traycer/protocol/host/epic/unary-schemas";
+import { createEpicResponseSchemaV16 } from "@traycer/protocol/host/epic/unary-schemas";
 import type { ProviderCliState } from "@traycer/protocol/host/provider-schemas";
 import {
   AGENT_LIST_HARNESS_MODELS_TARGET_REQUIRED_HOST_VERSION,
@@ -823,21 +823,24 @@ async function sendCreate(
   try {
     const parsed = parseCanonicalHostResponse(
       "epic.create",
-      createEpicResponseSchemaV12,
+      createEpicResponseSchemaV16,
       response,
     );
     if (parsed.refusal === undefined) return { kind: "created" };
-    // Both refusal kinds are decided before the host's commit point, so
-    // nothing was seeded. The host's message and remedy name the fix.
-    return {
-      kind: "not-created",
-      error: cliError({
-        code: CLI_ERROR_CODES.HOST_BUSY,
-        message: `traycer: the host did not create the Task. ${parsed.refusal.message} ${parsed.refusal.remedy}`,
-        details: { refusal: parsed.refusal.kind },
-        exitCode: 1,
-      }),
-    };
+    const { kind, message, remedy } = parsed.refusal;
+    // A mismatch means a different request already holds these ids, so a
+    // Task may exist under them. Every other refusal is decided before the
+    // host's commit point, so nothing was seeded.
+    const mismatch = kind === "mismatch";
+    const error = cliError({
+      code: CLI_ERROR_CODES.HOST_BUSY,
+      message: `traycer: ${mismatch ? "the host holds a different request under these ids." : "the host did not create the Task."} ${message} ${remedy}`,
+      details: { refusal: kind },
+      exitCode: 1,
+    });
+    return mismatch
+      ? { kind: "unknown", error }
+      : { kind: "not-created", error };
   } catch (error) {
     // An answer this CLI cannot read came from a host that may have
     // committed the create.

@@ -14,6 +14,7 @@ import {
   createChatCapture,
   createChatMutationTestState,
   tileSlashLookups,
+  liveCloneFixture,
 } from "./chat-tile-queue-edit-captures";
 
 vi.mock(
@@ -66,7 +67,13 @@ const MOCK_HOST_DIRECTORY = {
 // an unrelated component (~55 tests across these files). Enumeration fails the
 // useful way instead: vitest names the missing export and the module.
 vi.mock("@/lib/host", () => ({
-  useHostBinding: () => null,
+  useHostBinding: () =>
+    liveCloneFixture.current === null
+      ? null
+      : {
+          hostClient: liveCloneFixture.current.spine,
+          directory: liveCloneFixture.current.directory,
+        },
   useOptionalHostClient: () => MOCK_HOST_CLIENT,
   useHostDirectory: () => MOCK_HOST_DIRECTORY,
   useAuthService: () => ({
@@ -101,7 +108,10 @@ vi.mock("@/hooks/host/use-host-client-for-host-id", async (importActual) => ({
   ...(await importActual<
     typeof import("@/hooks/host/use-host-client-for-host-id")
   >()),
-  useHostClientForHostId: () => null,
+  useHostClientForHostId: (hostId: string | null) =>
+    hostId === null || liveCloneFixture.current === null
+      ? null
+      : liveCloneFixture.current.spine.createRequesterForHostId(hostId),
 }));
 
 vi.mock("@/hooks/host/use-host-stream-client-for", async (importActual) => ({
@@ -154,8 +164,9 @@ vi.mock("@/hooks/composer/use-slash-commands", async (importActual) => {
 
 // The epic session reads the authority's effective host directly.
 vi.mock("@/hooks/host/use-effective-host-id", () => ({
-  useEffectiveHostId: () => "host-test",
-  useDerivedEffectiveHostId: () => "host-test",
+  useEffectiveHostId: () => liveCloneFixture.current?.hostId ?? "host-test",
+  useDerivedEffectiveHostId: () =>
+    liveCloneFixture.current?.hostId ?? "host-test",
 }));
 
 vi.mock("@/components/chat/composer/chat-composer", async (importActual) => {

@@ -453,11 +453,13 @@ function toolCallBlockContentVersion(
   const receipt = absentAsNull(block.agentMessageReceipt);
   const proposal = block.sandboxSetupProposal;
   const connectorProposal = block.connectorProposal;
+  const triggerProposal = block.triggerProposal;
   if (
     delivery === null &&
     receipt === null &&
     proposal === undefined &&
-    connectorProposal === undefined
+    connectorProposal === undefined &&
+    triggerProposal === undefined
   ) {
     return 0;
   }
@@ -471,6 +473,9 @@ function toolCallBlockContentVersion(
   }
   if (connectorProposal !== undefined) {
     hash = hashStringField(hash, JSON.stringify(connectorProposal));
+  }
+  if (triggerProposal !== undefined) {
+    hash = hashStringField(hash, JSON.stringify(triggerProposal));
   }
   return hash;
 }
@@ -5997,6 +6002,9 @@ function toolCallSegment(
     ...(block.connectorProposal === undefined
       ? {}
       : { connectorProposal: block.connectorProposal }),
+    ...(block.triggerProposal === undefined
+      ? {}
+      : { triggerProposal: block.triggerProposal }),
     ...toolCallSandboxField(block),
     ...(block.quotedPersonMessage === undefined
       ? {}
@@ -6075,7 +6083,14 @@ const BLOCK_HANDLERS: {
           ...parentIdField(block.parentBlockId),
         },
   tool_call: (block) =>
-    block.skillChange === undefined && isSkillChangeToolName(block.toolName)
+    (block.skillChange === undefined &&
+      isSkillChangeToolName(block.toolName)) ||
+    // The host stamps a separate card. Never render the agent's arguments
+    // as a second proposal alongside it.
+    (block.triggerProposal === undefined &&
+      /^(?:mcp__traycer_a2a__|traycer_a2a(?:__|[/._]))?traycer_propose_trigger$/.test(
+        block.toolName,
+      ))
       ? null
       : toolCallSegment(block),
   file_change: (block) => ({
@@ -6248,6 +6263,7 @@ const BLOCK_HANDLERS: {
             afterHash: block.afterHash ?? null,
           }
         : null,
+    changedAt: block.timestamp,
   }),
 };
 

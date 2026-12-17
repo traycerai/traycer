@@ -1,0 +1,514 @@
+import { use, useState } from "react";
+import { queryOptions, useQuery, useQueryClient } from "@tanstack/react-query";
+import { connectorCatalogueProvider } from "@traycer/protocol/environment/connector-catalogue";
+import type { ChatTriggerProposalRequest } from "@traycer/protocol/host/chat/trigger-proposal";
+import type { TriggerProposalStamp } from "@traycer/protocol/persistence/epic/connector-proposal";
+import { ChatStatusReadOnlyContext } from "@/components/chat/chat-status-capabilities";
+import { useLiveFlag } from "@/components/settings/environment/configuration-source";
+import { openBotTriggers } from "@/components/task-bots/bot-settings-dialog-store";
+import { Button } from "@/components/ui/button";
+import {
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
+} from "@/components/ui/select";
+import { liveSignIn } from "@/hooks/bot-connectors/bot-connector-settings-client";
+import {
+  BotConnectorSettingsError,
+  botConnectorReadsOf,
+  refreshBotConnectorReads,
+  sendBotConnectorCall,
+  sendBotConnectorRead,
+  useBotConnectorViewer,
+  type BotConnectorViewer,
+} from "@/hooks/bot-connectors/bot-connector-settings-read";
+import { useBotTriggerDescriptorsQuery } from "@/hooks/bot-connectors/use-bot-trigger-descriptors-query";
+import { useHostOwnEnvironment } from "@/hooks/environment/use-host-own-environment";
+import { useHostClientForHostId } from "@/hooks/host/use-host-client-for-host-id";
+import type { HostClient } from "@traycer-clients/shared/host-client/host-client";
+import type { HostRpcRegistry } from "@/lib/host";
+import { useHostMutation } from "@/hooks/host/use-host-query";
+import { useHostSupportsMethod } from "@/hooks/host/use-host-supports-method";
+import { useWriteSlot } from "@/hooks/use-write-slot";
+import { useIsMutatingOf } from "@/hooks/use-mutation-state-of";
+import { usePressCapturedMutation } from "@/hooks/use-press-captured-mutation";
+import { signInReadMeta } from "@/lib/auth/sign-in-moves";
+import { hashAppQueryKey } from "@/lib/query/query-key-hash";
+import {
+  botConnectorMutationKeys,
+  botConnectorQueryKeys,
+} from "@/lib/query-keys";
+import { TriggerProposalCard } from "./trigger-proposal-card";
+import {
+  triggerProposalView,
+  type ProposalView,
+} from "./trigger-proposal-policy";
+import {
+  TriggerProposalContext,
+  type TriggerProposalSession,
+} from "./trigger-proposal-context";
+
+interface CardProps {
+  readonly blockId: string;
+  readonly proposal: TriggerProposalStamp;
+}
+
+function eventTitle(kind: string) {
+  const words = kind.replace(/[._]/g, " ");
+  return words.charAt(0).toUpperCase() + words.slice(1);
+}
+
+export function TriggerProposalLive(props: CardProps) {
+  const session = use(TriggerProposalContext);
+  const readOnly = use(ChatStatusReadOnlyContext);
+  if (props.proposal.dismissed) return null;
+  if (session === null || readOnly || !session.canEdit) {
+    return (
+      <TriggerProposalCard
+        proposal={props.proposal}
+        eventLabel={eventTitle(props.proposal.eventKind)}
+        disconnected={false}
+        status={null}
+        actions={null}
+      />
+    );
+  }
+  return <ViewerCard key={session.hostId} {...props} session={session} />;
+}
+
+interface SessionProps extends CardProps {
+  readonly session: TriggerProposalSession;
+}
+
+function ViewerCard(props: SessionProps) {
+  const viewer = useBotConnectorViewer();
+  const key = botConnectorQueryKeys.proposal(
+    viewer,
+    props.session.bot,
+    props.blockId,
+  );
+  return <EditableCard key={hashAppQueryKey(key)} {...props} viewer={viewer} />;
+}
+
+interface EditableProps extends SessionProps {
+  readonly viewer: BotConnectorViewer;
+}
+
+function useConnection({ session, proposal, viewer, blockId }: EditableProps) {
+  const { hostId } = session;
+  const client = useHostClientForHostId(hostId);
+  const placement = useHostOwnEnvironment(client, hostId, viewer.ready);
+  const provider = connectorCatalogueProvider(proposal.catalogueId);
+  const environmentId =
+    placement.resolved && !placement.failed && !placement.local
+      ? placement.environmentId
+      : null;
+  const connect =
+    provider === null || environmentId === null
+      ? null
+      : { blockId, viewer, provider, environmentId };
+  const confirmed = connect === null ? null : session.confirmation(connect);
+
+  return { placement, connect, confirmed, client };
+}
+
+function useProposalRead(
+  props: EditableProps,
+  confirmed: readonly string[] | null,
+  duplicateId: string | null,
+) {
+  const {
+    session: { bot },
+    proposal,
+    viewer,
+    blockId,
+  } = props;
+  const provider = connectorCatalogueProvider(proposal.catalogueId);
+  const list = useQuery(
+    queryOptions({
+      queryKey: botConnectorQueryKeys.proposal(viewer, bot, blockId),
+      meta: signInReadMeta(viewer.userId, null),
+      queryFn: () =>
+        sendBotConnectorRead(viewer, {
+          op: "bindings.list",
+          bot: { ...bot, proposalRef: blockId },
+        }),
+      enabled: viewer.ready,
+      retry: false,
+      refetchOnMount: "always",
+    }),
+  );
+  const descriptors = useBotTriggerDescriptorsQuery(bot, viewer.ready);
+  const service = descriptors.data?.providers.find(
+    (row) => row.provider === provider,
+  );
+  const label = service?.bindingSchema.triggers.find(
+    (event) => event.kind === proposal.eventKind,
+  )?.label;
+  const view = triggerProposalView({
+    blockId,
+    proposal,
+    confirmed,
+    list: list.isError || !list.isFetchedAfterMount ? undefined : list.data,
+    descriptors:
+      descriptors.isError || descriptors.isFetching
+        ? undefined
+        : descriptors.data,
+    duplicateId,
+  });
+  const loading = list.isFetching || descriptors.isFetching;
+
+  return {
+    view,
+    loading,
+    label: label ?? eventTitle(proposal.eventKind),
+    disconnected: view.action === "connect" && service?.installs.length === 0,
+  };
+}
+
+function useProposalWrites(
+  props: EditableProps,
+  client: HostClient<HostRpcRegistry> | null,
+  confirmed: readonly string[] | null,
+) {
+  const { session, proposal, blockId, viewer } = props;
+  const { bot, hostId } = session;
+  const queries = useQueryClient();
+  const reference = { ...bot, proposalRef: blockId };
+  const mutationKey = botConnectorMutationKeys.proposal(viewer, bot, blockId);
+  const slot = useWriteSlot<"allow" | "dismiss">();
+  const busy =
+    useIsMutatingOf({ mutationKey }) > 0 ||
+    slot.holder !== null ||
+    session.connecting;
+  const dismissSupported = useHostSupportsMethod(
+    hostId,
+    "chat.triggerProposal",
+  );
+  const dismiss = useHostMutation({
+    client,
+    method: "chat.triggerProposal",
+    mapVariables: (request: ChatTriggerProposalRequest) => request,
+    options: { mutationKey },
+  });
+  const mayWrite = useLiveFlag(
+    viewer.ready && session.canEdit && !session.connecting,
+  );
+  const refresh = () =>
+    refreshBotConnectorReads(queries, botConnectorReadsOf(viewer, bot));
+  const allow = usePressCapturedMutation(
+    (installKey: string) => ({ installKey, confirmed }),
+    {
+      mutationKey,
+      retry: false,
+      mutationFn: async (_variables, pressed) => {
+        const { installKey, confirmed } = pressed;
+        if (!mayWrite()) return null;
+        const [freshList, fresh] = await Promise.all([
+          sendBotConnectorRead(viewer, { op: "bindings.list", bot: reference }),
+          sendBotConnectorRead(viewer, { op: "descriptors.list", bot }),
+        ]).catch(() => {
+          // Only a missing scope on the Allow route has that meaning.
+          // An older or unavailable read endpoint cannot decide this.
+          throw new BotConnectorSettingsError({ kind: "unavailable" });
+        });
+        const current = triggerProposalView({
+          blockId,
+          proposal,
+          list: freshList,
+          descriptors: fresh.descriptors,
+          confirmed,
+          duplicateId: null,
+        });
+        const origin = liveSignIn(viewer.client, viewer.signIn);
+        if (
+          origin === null ||
+          !mayWrite() ||
+          current.action !== "allow" ||
+          !current.accounts.some((row) => row.installKey === installKey)
+        )
+          return null;
+        const { catalogueId, scopeKey, eventKind, filters, installSnapshot } =
+          proposal;
+        return sendBotConnectorCall(
+          viewer.client,
+          {
+            op: "bindings.allow",
+            write: {
+              ...reference,
+              installKey,
+              installSnapshot,
+              catalogueId,
+              scopeKey,
+              eventKind,
+              filters,
+            },
+          },
+          origin,
+        );
+      },
+      // A lost answer may still have committed. Ask for the receipt before
+      // showing any action, including a retry.
+      onSettled: refresh,
+    },
+  );
+
+  return {
+    allow,
+    dismiss,
+    busy,
+    mayWrite,
+    refresh,
+    slot,
+    duplicate: allow.data?.alreadyAdded ? allow.data.binding.id : null,
+    scopeGone:
+      allow.error instanceof BotConnectorSettingsError &&
+      allow.error.failure.kind === "not_found",
+    dismissed:
+      dismiss.data?.kind === "proposal" && dismiss.data.proposal.dismissed,
+    dismissFailed: dismiss.isError || dismiss.data?.kind === "error",
+    canDismiss: client !== null && dismissSupported,
+    inFlight: () => queries.isMutating({ mutationKey }) > 0,
+  };
+}
+
+function proposalStatus(
+  view: ProposalView,
+  flags: {
+    readonly loading: boolean;
+    readonly dismissFailed: boolean;
+    readonly allowFailed: boolean;
+    readonly scopeGone: boolean;
+  },
+) {
+  const { loading, dismissFailed, allowFailed, scopeGone } = flags;
+  const pending = view.action === "allow" || view.action === "connect";
+  let status = view.status;
+  if (status === "Unavailable" && loading) status = "Checking…";
+  if (pending && dismissFailed) status = "Couldn’t dismiss";
+  if (view.action === "allow" && allowFailed)
+    status = scopeGone ? "Scope unavailable" : "Couldn’t add trigger";
+
+  return status;
+}
+
+function dismissible(view: ProposalView) {
+  return (
+    view.action === "allow" ||
+    view.action === "connect" ||
+    view.status === "New proposal needed"
+  );
+}
+
+function selectedAccount(view: ProposalView, selection: string) {
+  if (view.action !== "allow") return undefined;
+  return view.accounts.length === 1 && !view.requireChoice
+    ? view.accounts[0]
+    : view.accounts.find((row) => row.installKey === selection);
+}
+
+function EditableCard(props: EditableProps) {
+  const { session, proposal, blockId, viewer } = props;
+  const { bot } = session;
+  const { placement, connect, confirmed, client } = useConnection(props);
+  const {
+    allow,
+    dismiss,
+    busy,
+    mayWrite,
+    refresh,
+    slot,
+    duplicate,
+    scopeGone,
+    dismissed,
+    dismissFailed,
+    canDismiss,
+    inFlight,
+  } = useProposalWrites(props, client, confirmed);
+  const { view, loading, label, disconnected } = useProposalRead(
+    props,
+    confirmed,
+    duplicate,
+  );
+  const [selection, select] = useState("");
+  if (dismissed) return null;
+  const canPress = !busy && viewer.ready && !loading;
+  const chosen = selectedAccount(view, selection);
+  function approve() {
+    if (!canPress || !mayWrite() || !chosen || scopeGone || inFlight()) return;
+    const release = slot.take("allow");
+    if (release)
+      void allow
+        .mutateAsync(chosen.installKey)
+        .catch(() => undefined)
+        .finally(release);
+  }
+  function decline() {
+    if (!canPress || !mayWrite() || !canDismiss || inFlight()) return;
+    const release = slot.take("dismiss");
+    if (release)
+      void dismiss
+        .mutateAsync({
+          epicId: bot.taskId,
+          chatId: bot.botChatId,
+          blockId,
+          action: "dismiss",
+        })
+        .catch(() => undefined)
+        .finally(release);
+  }
+
+  const status = proposalStatus(view, {
+    loading,
+    dismissFailed,
+    allowFailed: allow.isError,
+    scopeGone,
+  });
+  const retry =
+    status === "Unavailable" || (view.action === "connect" && placement.failed);
+  const showDismiss = canDismiss && dismissible(view);
+  return (
+    <TriggerProposalCard
+      proposal={proposal}
+      eventLabel={label}
+      disconnected={disconnected}
+      status={status}
+      actions={
+        <ProposalActions
+          view={view}
+          chosen={chosen?.installKey}
+          select={select}
+          canPress={canPress}
+          manage={(opener) =>
+            openBotTriggers(bot.taskId, bot.botChatId, opener)
+          }
+          decline={showDismiss ? decline : null}
+          connect={
+            connect === null
+              ? null
+              : () => {
+                  if (!canPress || !mayWrite()) return;
+                  select("");
+                  session.connect(connect);
+                }
+          }
+          approve={scopeGone ? null : approve}
+          retry={
+            retry
+              ? () => {
+                  if (placement.failed) placement.retry();
+                  void refresh();
+                }
+              : null
+          }
+        />
+      }
+    />
+  );
+}
+
+function ProposalActions({
+  view,
+  chosen,
+  select,
+  canPress,
+  manage,
+  decline,
+  connect,
+  approve,
+  retry,
+}: {
+  readonly view: ProposalView;
+  readonly chosen: string | undefined;
+  readonly select: (key: string) => void;
+  readonly canPress: boolean;
+  readonly manage: (opener: HTMLElement) => void;
+  readonly decline: (() => void) | null;
+  readonly connect: (() => void) | null;
+  readonly approve: (() => void) | null;
+  readonly retry: (() => void) | null;
+}) {
+  const accounts = view.action === "allow" ? view.accounts : [];
+  return (
+    <>
+      {view.action === "allow" && view.requireChoice ? (
+        <Select
+          value={chosen ?? ""}
+          onValueChange={select}
+          disabled={!canPress}
+        >
+          <SelectTrigger
+            size="sm"
+            className="w-full min-w-0"
+            aria-label="Account"
+          >
+            <SelectValue placeholder="Choose account" />
+          </SelectTrigger>
+          <SelectContent>
+            {accounts.map((row) => (
+              <SelectItem key={row.installKey} value={row.installKey}>
+                {row.accountDisplayName ?? row.installKey}
+              </SelectItem>
+            ))}
+          </SelectContent>
+        </Select>
+      ) : null}
+
+      {view.action === "manage" ? (
+        <Button
+          type="button"
+          size="sm"
+          variant="outline"
+          disabled={!canPress}
+          onClick={(event) => manage(event.currentTarget)}
+        >
+          Manage
+        </Button>
+      ) : null}
+      {decline !== null ? (
+        <Button
+          type="button"
+          size="sm"
+          variant="ghost"
+          disabled={!canPress}
+          onClick={decline}
+        >
+          Not now
+        </Button>
+      ) : null}
+      {view.action === "connect" && retry === null ? (
+        <Button
+          type="button"
+          size="sm"
+          disabled={!canPress || connect === null}
+          onClick={connect ?? undefined}
+        >
+          Connect
+        </Button>
+      ) : null}
+      {view.action === "allow" && approve !== null ? (
+        <Button
+          type="button"
+          size="sm"
+          disabled={!canPress || chosen === undefined}
+          onClick={approve}
+        >
+          Allow
+        </Button>
+      ) : null}
+      {retry !== null ? (
+        <Button
+          type="button"
+          size="sm"
+          variant="outline"
+          disabled={!canPress}
+          onClick={retry}
+        >
+          Retry
+        </Button>
+      ) : null}
+    </>
+  );
+}

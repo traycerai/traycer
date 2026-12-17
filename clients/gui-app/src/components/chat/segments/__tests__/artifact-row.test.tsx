@@ -45,6 +45,11 @@ import type {
   ArtifactsSlice,
   DeletedArtifactsSlice,
 } from "@/stores/epics/open-epic/types";
+import {
+  readComposerDraftSnapshot,
+  useComposerDraftStore,
+} from "@/stores/composer/composer-draft-store";
+import { mentionAttachmentFromAttrs } from "@/lib/composer/tiptap-json-content";
 import { ArtifactRow } from "@/components/chat/segments/artifact-row";
 import type { TileOpenIntent } from "@/lib/canvas/tile-open/intent";
 
@@ -438,6 +443,7 @@ beforeEach(() => {
 
 afterEach(() => {
   cleanup();
+  useComposerDraftStore.setState({ drafts: {} });
 });
 
 function savedVersion(
@@ -1127,6 +1133,7 @@ describe("<ArtifactRow />", () => {
       expect(servedEntrySha256()).toBe(STAMP_SHA);
       expect(toolbarButtons()).toEqual([
         "HTML version history: Latest",
+        "Quote in chat",
         "Download",
         "Open in panel",
         "Expand",
@@ -1142,11 +1149,49 @@ describe("<ArtifactRow />", () => {
       expect(servedEntrySha256()).toBe(STAMP_SHA);
       expect(toolbarButtons()).toEqual([
         "HTML version history: v1 of 3",
+        "Quote in chat",
         "Download",
         "Open in panel",
         "Expand",
       ]);
       expect(commentsButton(raiseCard()).disabled).toBe(true);
+    });
+
+    it("quotes the version on screen into the same chat after the existing draft", async () => {
+      serveChangedSinceCapture();
+      const draft = {
+        type: "paragraph",
+        content: [{ type: "text", text: "I approve" }],
+      };
+      useComposerDraftStore
+        .getState()
+        .replaceDraft(SCOPE_BASE, { type: "doc", content: [draft] }, null);
+      renderTaskRow(makeArtifactReadClient(neverRespond));
+      await pickFromVersionMenu(userEvent.setup(), /Version 2/);
+      fireEvent.click(
+        within(raiseCard()).getByRole("button", { name: "Quote in chat" }),
+      );
+
+      expect(screen.queryByRole("dialog", { name: "My Artifact" })).toBeNull();
+      const blocks =
+        readComposerDraftSnapshot(SCOPE_BASE).content.content ?? [];
+      expect(blocks[0]).toEqual(draft);
+      expect(blocks[1]).toMatchObject({
+        type: "sourcedQuote",
+        attrs: {
+          sourceType: "html",
+          sourceId: ARTIFACT_ID,
+          sourceEpicId: SCOPE_BASE.epicId,
+        },
+        content: [{ content: [{ text: "My Artifact (v2)" }] }],
+      });
+      expect(
+        mentionAttachmentFromAttrs(blocks[2]?.content?.[0]?.attrs),
+      ).toMatchObject({
+        artifactId: ARTIFACT_ID,
+        artifactType: "html",
+        label: "My Artifact",
+      });
     });
 
     it("moves to the current version when the reader picks Latest, and Open in panel then follows Latest", async () => {
@@ -1240,6 +1285,7 @@ describe("<ArtifactRow />", () => {
       ).toBeTruthy();
       for (const name of [
         "HTML version history: Latest",
+        "Quote in chat",
         "Download",
         "Open in panel",
         "Comments",

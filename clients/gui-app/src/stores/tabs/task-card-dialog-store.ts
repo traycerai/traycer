@@ -1,7 +1,11 @@
 import { create } from "zustand";
 
 /** A dialog a task's hover card opens, which must outlive the card closing. */
-export type TaskCardDialog = "usage" | "sweep" | "pending-changes";
+export type TaskCardDialog =
+  | "dashboard"
+  | "usage"
+  | "sweep"
+  | "pending-changes";
 
 export interface TaskCardDialogTarget {
   readonly epicId: string;

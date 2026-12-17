@@ -7,6 +7,8 @@
  * surfaces cannot disagree about when an affordance appears or what it says.
  */
 
+import type { EpicCollaboratorsView } from "@/hooks/epics/use-epic-collaborators-query";
+
 export const UNPUBLISHED_SHARING_TOOLTIP =
   "Publishes shortly; it will follow your task sharing setting";
 
@@ -106,4 +108,16 @@ export function taskHasCollaborators(
 ): boolean {
   if (view === undefined) return false;
   return view.directUsers.length > 1 || view.teams.length > 0;
+}
+
+/** Environment attachments and team-owned tasks keep their grants within the team. */
+export function taskSharesOnlyWithTeam(
+  view: EpicCollaboratorsView | undefined,
+): boolean {
+  if (view === undefined) return false;
+  return (
+    view.ownerTeam !== null ||
+    (view.teams.some((team) => team.role === "owner") &&
+      !view.directUsers.some((person) => person.role === "owner"))
+  );
 }

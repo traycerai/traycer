@@ -482,6 +482,29 @@ describe("openSettings carries tab and draft into the settings-open-intent store
     });
   }
 
+  function openHeldSettingsTab(lastPath: string): void {
+    const activeItemId = useTabsStore.getState().activeItemId;
+    useTabsStore.getState().openSystemTab({
+      kind: "settings",
+      name: "Settings",
+      lastPath,
+    });
+    useTabsStore.setState((state) => ({
+      ...state,
+      activeItemId,
+      systemTabs: {
+        ...state.systemTabs,
+        settings: {
+          id: "settings",
+          kind: "settings",
+          name: "Settings",
+          lastPath,
+          openedAsTab: true,
+        },
+      },
+    }));
+  }
+
   const intentProbe: { current: SettingsOpenIntent | null } = { current: null };
   function IntentProbe() {
     const intent = useSettingsOpenIntent("permissions");
@@ -641,6 +664,57 @@ describe("openSettings carries tab and draft into the settings-open-intent store
     });
     expect(router.state.location.pathname).toBe("/");
     expect(useSettingsSectionStore.getState().section).toBe("permissions");
+  });
+
+  it("selects a Settings tab opened as a tab", async () => {
+    setInnerWidth(1024);
+    openHeldSettingsTab("/settings/general");
+    const router = buildIntentRouter();
+    render(<RouterProvider router={router} />);
+    await waitFor(() => expect(modalProbe.current).not.toBeNull());
+
+    act(() => {
+      modalProbe.current?.openSettings({
+        section: "permissions",
+        tab: null,
+        draft: null,
+        resetToGeneral: false,
+        hostId: null,
+      });
+    });
+
+    await waitFor(() =>
+      expect(router.state.location.pathname).toBe("/settings/permissions"),
+    );
+    expect(router.state.location.search).not.toHaveProperty("settingsOverlay");
+    expect(useTabsStore.getState().systemTabs.settings).toMatchObject({
+      openedAsTab: true,
+      lastPath: "/settings/permissions",
+    });
+  });
+
+  it("opens History over a held Settings tab without replacing its route", async () => {
+    setInnerWidth(1024);
+    openHeldSettingsTab("/settings/permissions");
+    const router = buildIntentRouter();
+    render(<RouterProvider router={router} />);
+    await waitFor(() => expect(modalProbe.current).not.toBeNull());
+    await act(async () => {
+      await router.navigate({ to: "/settings/permissions" });
+    });
+
+    act(() => modalProbe.current?.openHistory());
+
+    await waitFor(() => {
+      expect(router.state.location.search).toMatchObject({
+        historyOverlay: true,
+      });
+    });
+    expect(router.state.location.pathname).toBe("/settings/permissions");
+    expect(useTabsStore.getState().systemTabs.settings).toMatchObject({
+      openedAsTab: true,
+      lastPath: "/settings/permissions",
+    });
   });
 
   it("desktop: an open modal is not pushed a second time, and a new section still lands in the store", async () => {

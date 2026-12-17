@@ -35,6 +35,13 @@ import { expectScrollableDialogLayout } from "@/components/ui/__tests__/dialog-s
  * host identities in place of a real `<HostRuntimeProvider>`.
  */
 
+vi.mock("@/components/courier/worker-models", async (importOriginal) => ({
+  ...(await importOriginal<
+    typeof import("@/components/courier/worker-models")
+  >()),
+  WorkerModelsReader: () => null,
+}));
+
 vi.mock("@/lib/host/stream-runtime-context", async (importOriginal) => ({
   ...(await importOriginal<
     typeof import("@/lib/host/stream-runtime-context")

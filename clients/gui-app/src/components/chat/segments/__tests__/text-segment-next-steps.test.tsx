@@ -59,7 +59,6 @@ vi.mock("@/lib/epic-selectors", async (importOriginal) => {
         hostId: "host-1",
       },
     ],
-    useEpicChatHarnessId: () => null,
   };
 });
 

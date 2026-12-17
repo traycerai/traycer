@@ -1,3 +1,4 @@
+import type { ReactNode } from "react";
 import { Toaster, toast } from "sonner";
 import {
   cleanup,
@@ -28,6 +29,7 @@ import {
   environmentPick,
   type SkillsPick,
 } from "@/lib/skill-store/skills-pick";
+import { useSkillChangeLinesStore } from "@/stores/notifications/skill-change-lines-store";
 import { useSkillReviewRequestsStore } from "@/stores/notifications/skill-review-requests-store";
 import { useJustAddedSkillStore } from "@/stores/settings/just-added-skill-store";
 import { useSettingsEnvironmentPickStore } from "@/stores/settings/settings-environment-pick-store";
@@ -146,8 +148,16 @@ export type HistoryVersion = {
   readonly reason: string;
   readonly at: number;
   readonly shared: boolean;
+  /** It removes the skill; absent from a server that predates the field. */
+  readonly gone?: boolean;
   readonly settled:
-    | { readonly took: "request"; readonly by: Author; readonly reason: string }
+    | {
+        readonly took: "request";
+        /** The waiting change it took, which that change's chat card names; absent from a server that predates the field. */
+        readonly request?: string | null;
+        readonly by: Author;
+        readonly reason: string;
+      }
     | { readonly took: "nothing" }
     | null;
   /** For a change that waited: how the settling that ended its wait decided it. Absent from a server that predates the field. */
@@ -261,6 +271,76 @@ export function byPerson(person: string): Author {
 
 export function byBot(name: string | null): Author {
   return { person: null, bot: { name }, traycer: false };
+}
+
+/** One change that took effect, as `activity` sends it. */
+type ActivityChangeEntry = {
+  readonly before: string | null;
+  readonly at: number;
+  readonly change:
+    | { readonly kind: "created" | "removed" | "restored" }
+    | {
+        readonly kind: "changed";
+        readonly text: boolean;
+        readonly places: boolean;
+      };
+  readonly by: Author;
+  readonly mine: boolean;
+  readonly told: boolean;
+};
+
+/**
+ * One change that took effect, as `activity` sends it. `told` is the server's
+ * fact about the bell; a case sets it rather than re-deciding who is told.
+ */
+export function activityChange(fields: {
+  readonly at: number;
+  readonly before?: string | null;
+  readonly kind?: "created" | "removed" | "restored" | "changed";
+  readonly text?: boolean;
+  readonly places?: boolean;
+  readonly by?: Author;
+  readonly mine?: boolean;
+  readonly told?: boolean;
+}): ActivityChangeEntry {
+  const kind = fields.kind ?? "changed";
+  return {
+    before: fields.before === undefined ? "before" : fields.before,
+    at: fields.at,
+    change:
+      kind === "changed"
+        ? { kind, text: fields.text ?? true, places: fields.places ?? false }
+        : { kind },
+    by: fields.by ?? byBot("Integration head"),
+    mine: fields.mine ?? false,
+    told: fields.told ?? true,
+  };
+}
+
+/** One skill in an `activity` answer. Changes are newest first, and at least one. */
+export function activitySkill(fields: {
+  readonly skillId: string;
+  readonly name?: string;
+  readonly owner?: Owner;
+  readonly now?: string | null;
+  readonly places?: readonly Place[];
+  readonly changes: readonly [ActivityChangeEntry, ...ActivityChangeEntry[]];
+}): {
+  readonly skillId: string;
+  readonly name: string;
+  readonly owner: Owner;
+  readonly now: string | null;
+  readonly places: readonly Place[];
+  readonly changes: typeof fields.changes;
+} {
+  return {
+    skillId: fields.skillId,
+    name: fields.name ?? fields.skillId,
+    owner: fields.owner ?? { kind: "team", name: "traycerai" },
+    now: fields.now === undefined ? `${fields.skillId}-now` : fields.now,
+    places: fields.places ?? [WHOLE_ENVIRONMENT],
+    changes: fields.changes,
+  };
 }
 
 /**
@@ -431,6 +511,23 @@ export class SkillStoreShell {
   environmentId: string | null = null;
   onWrite: (operation: Record<string, unknown>) => ShellAnswer = () =>
     answered({ outcome: "live", skillId: "any", version: "any" });
+  /**
+   * What `activity` answers for one environment. The default is that nothing
+   * changed. A case replaces it to answer the period, or the read after the
+   * seen moment, that its screen needs.
+   */
+  activityAnswer: (
+    _environmentId: string,
+    _since: { readonly kind: string; readonly hours?: number },
+  ) => {
+    readonly readAt: number;
+    readonly seenUpTo: number | null;
+    readonly skills: readonly unknown[];
+  } = () => ({
+    readAt: Date.now(),
+    seenUpTo: null,
+    skills: [],
+  });
 
   private readonly held = new Map<SkillsRoute, Promise<void>>();
 
@@ -570,6 +667,18 @@ export class SkillStoreShell {
       }
       case "write":
         return this.onWrite(recordOf(body.operation));
+      case "activity": {
+        const since = recordOf(body.since);
+        const hours = since.hours;
+        return answered(
+          this.activityAnswer(String(recordOf(body.caller).environmentId), {
+            kind: String(since.kind),
+            ...(typeof hours === "number" ? { hours } : {}),
+          }),
+        );
+      }
+      case "seen":
+        return answered({ seenUpTo: Number(body.upTo) });
     }
   }
 }
@@ -826,6 +935,34 @@ export function mountSkillsPageInApp(
 }
 
 /**
+ * Mounts the Skills page as {@link mountSkillsPageInApp} does, with `chat`
+ * drawn beside it: what a chat's skill card opens lands on the page.
+ */
+export function mountSkillsPageBesideChat(
+  shell: SkillStoreShell,
+  teamRole: "owner" | "admin" | "editor" | "viewer",
+  chat: ReactNode,
+): MountedSkillsPage {
+  const harness = mountTeamPage(poolSource(teamRole), {
+    "environment.list": () => environmentListFor(teamRole),
+  });
+  signInAsPerson(harness, shell);
+  listEnvironmentsAnswer(harness);
+  attendTheWindow();
+  render(
+    <harness.Wrapper>
+      <RunnerHostProvider runnerHost={harness.runnerHost}>
+        <BellReader />
+        {chat}
+        <SkillsSettingsPage />
+        <Toaster />
+      </RunnerHostProvider>
+    </harness.Wrapper>,
+  );
+  return { shell, harness };
+}
+
+/**
  * The lines the stand-in diff renderer was handed, by side: a line a file
  * lost, a line it gained. (`@pierre/diffs` paints into a shadow root on
  * workers, which jsdom cannot read, so a test file replaces only that
@@ -938,6 +1075,7 @@ export function unmountSkillsPage(): void {
   useSettingsEnvironmentPickStore.setState({ pick: null });
   useSkillsPickStore.setState({ pick: null });
   useSkillReviewRequestsStore.setState({ userId: null, requests: [] });
+  useSkillChangeLinesStore.setState({ userId: null, lines: [] });
   windowAttended?.mockRestore();
   windowAttended = null;
 }

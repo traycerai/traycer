@@ -5,7 +5,14 @@
  */
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { createElement, type ReactNode } from "react";
-import { afterEach, beforeEach, expect, onTestFinished, vi } from "vitest";
+import {
+  afterEach,
+  beforeAll,
+  beforeEach,
+  expect,
+  onTestFinished,
+  vi,
+} from "vitest";
 import { act, cleanup, render, screen, waitFor } from "@testing-library/react";
 import { TestRouterProvider } from "@/__tests__/with-test-router";
 
@@ -28,6 +35,7 @@ import {
 import type { RuntimeWorkerLike } from "@/stores/epics/open-epic/runtime/worker/spawn-epic-runtime-worker";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
+import { preloadEpicSurface } from "@/stores/tabs/kinds/epic";
 import type { BrowserSessionsState } from "@/components/epic-canvas/renderers/browser-sessions-context";
 
 /** The jsdom setup file's coreless worker, put back in `afterEach`. */
@@ -446,6 +454,8 @@ function snapshot(callbacks: ChatStreamCallbacks, owner: string): void {
     },
   });
 }
+
+beforeAll(preloadEpicSurface);
 
 beforeEach(() => {
   __resetChatOpenExpectationsForTests();

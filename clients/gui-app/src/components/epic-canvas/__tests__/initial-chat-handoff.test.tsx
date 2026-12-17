@@ -1022,6 +1022,8 @@ describe("initial chat handoff route coordinator", () => {
             ownerUserId: USER_ID,
           });
         },
+        // Only a bare `/btw` opens its thread once it is made.
+        openCreated: () => undefined,
       },
     });
     const create = creates.at(0);

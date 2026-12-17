@@ -105,7 +105,7 @@ function DeletedSkillRow(props: {
 }
 
 /** Brings the skill back on top of its removal; the lists, read again, move it back. */
-function RestoreButton(props: {
+export function RestoreButton(props: {
   readonly environmentId: string;
   readonly skill: DeletedSkill;
   readonly version: string;

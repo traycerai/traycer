@@ -82,6 +82,7 @@ describe("the Skills page as Settings mounts it", () => {
     expect(screen.getAllByRole("tab").map((tab) => tab.textContent)).toEqual([
       "Skills1",
       "Deleted",
+      "Activity",
     ]);
     expect(
       harness.messenger.calls.filter((call) =>

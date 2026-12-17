@@ -75,7 +75,7 @@ describe("the page's tabs", () => {
     // Eleven rows: the skill on two bots is one row under each, and
     // Traycer's built-in is one more.
     await waitFor(() => {
-      expect(tabTexts()).toEqual(["Skills11", "Deleted2"]);
+      expect(tabTexts()).toEqual(["Skills11", "Deleted2", "Activity"]);
     });
     expect(
       screen.queryByRole("button", {
@@ -101,7 +101,7 @@ describe("the page's tabs", () => {
     await user.click(screen.getByRole("tab", { name: "Deleted" }));
 
     expect(await screen.findByText("Nothing removed.")).toBeTruthy();
-    expect(tabTexts()).toEqual(["Skills", "Deleted"]);
+    expect(tabTexts()).toEqual(["Skills", "Deleted", "Activity"]);
   });
 
   it("count a new skill that only waits in no tab, because it has no row", async () => {
@@ -113,7 +113,7 @@ describe("the page's tabs", () => {
     );
 
     await screen.findByRole("region", { name: "Needs approval" });
-    expect(tabTexts()).toEqual(["Skills", "Deleted"]);
+    expect(tabTexts()).toEqual(["Skills", "Deleted", "Activity"]);
   });
 });
 

@@ -172,7 +172,7 @@ function askReview(): void {
   armSkillReviewOpenIntent({
     environmentId: TEAM,
     skillId: "notes",
-    version: "w1",
+    opens: { kind: "review", version: "w1" },
   });
 }
 

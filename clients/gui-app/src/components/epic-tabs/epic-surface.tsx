@@ -135,7 +135,10 @@ export function EpicSurface(props: EpicSurfaceProps) {
                   viewTabId={props.tabId}
                   surfaceVisible={activity.visible}
                 />
-                <BotSettingsDialogMount epicId={props.epicId} />
+                <BotSettingsDialogMount
+                  epicId={props.epicId}
+                  usageActive={Boolean(activity.focused && routeMatches)}
+                />
               </SimulatorCatalogProvider>
             </BrowserSessionsProvider>
           </EpicViewTabContext.Provider>

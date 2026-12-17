@@ -38,6 +38,7 @@ vi.mock("@/hooks/host/use-host-client-for-host-id", () => ({
 
 import { cleanup, renderHook, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { QueryClientProvider } from "@tanstack/react-query";
 import type { ReactNode } from "react";
 import { useCommGraphAgents } from "@/components/epic-canvas/comm-graph/use-comm-graph-agents";
 import { TestEpicSessionWrapper } from "@/components/epic-canvas/__tests__/test-epic-session";
@@ -45,6 +46,7 @@ import {
   createEpicSessionTestHarness,
   type EpicHarnessSeed,
 } from "@/components/epic-canvas/__tests__/test-epic-session-harness";
+import { createAppQueryClient } from "@/lib/query-client";
 import { listedChatRecord } from "@/stores/epics/open-epic/test-support/lane-session-fixture";
 
 const EPIC_ID = "epic-comm-graph-agents";
@@ -79,13 +81,18 @@ const SEED: EpicHarnessSeed = {
 
 function wrapper(props: { readonly children: ReactNode }) {
   return (
-    <TestEpicSessionWrapper epicId={EPIC_ID}>
-      {props.children}
-    </TestEpicSessionWrapper>
+    <QueryClientProvider client={queryClient}>
+      <TestEpicSessionWrapper epicId={EPIC_ID}>
+        {props.children}
+      </TestEpicSessionWrapper>
+    </QueryClientProvider>
   );
 }
 
+let queryClient = createAppQueryClient();
+
 beforeEach(() => {
+  queryClient = createAppQueryClient();
   harness.install(SEED, "owner");
 });
 
@@ -101,7 +108,7 @@ afterEach(() => {
  */
 describe("useCommGraphAgents harness and model", () => {
   it("leaves both unresolved for a chat with no run settings", async () => {
-    const { result } = renderHook(() => useCommGraphAgents(), { wrapper });
+    const { result } = renderHook(() => useCommGraphAgents(false), { wrapper });
 
     await waitFor(() => {
       expect(result.current.nodes.length).toBe(2);

@@ -203,7 +203,7 @@ describe("<SandboxTileStateFrame /> wake on a team sandbox", () => {
         expect(mocks.binding?.auth.runSandboxVerb).toHaveBeenCalledWith(
           "sbx_1",
           verb,
-          null,
+          { gesture: null, answerOnceRecorded: true },
           expect.any(Number),
         );
       });
@@ -227,7 +227,7 @@ describe("<SandboxTileStateFrame /> wake on a team sandbox", () => {
       expect(mocks.binding?.auth.runSandboxVerb).toHaveBeenCalledWith(
         "sbx_1",
         "start",
-        null,
+        { gesture: null, answerOnceRecorded: true },
         expect.any(Number),
       );
     });

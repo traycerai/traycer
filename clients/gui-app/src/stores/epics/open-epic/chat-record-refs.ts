@@ -1,3 +1,5 @@
+import type { GuiHarnessId } from "@traycer/protocol/persistence/epic/schemas";
+import { knownHarnessId } from "@/lib/chat/sender-display";
 import { chatRecordKey } from "./chat-record-head";
 
 /**
@@ -25,6 +27,14 @@ export interface ChatRecordRef {
   readonly publicId: string | null | undefined;
   /** The host is still converting this chat from a terminal agent: nothing opens it yet. */
   readonly pendingMove: boolean;
+  /**
+   * The harness this owner's row lists, or `null` when it names none or one
+   * this build does not know. Read from this entry, never by the bare chat id:
+   * another owner's chat can hold the same id.
+   */
+  readonly listedHarnessId: GuiHarnessId | null;
+  /** Raw listing, including harnesses this build cannot run. */
+  readonly runSettingsSummary: string | null;
   /** The counter at the delta that wrote this entry; `null` for a snapshot's. */
   readonly deltaSeq: number | null;
 }
@@ -49,6 +59,7 @@ export interface ChatRecordRefRow {
   readonly title: string;
   readonly publicId?: string | null | undefined;
   readonly pendingMove: boolean;
+  readonly runSettingsSummary: string | null;
 }
 
 export const EMPTY_CHAT_RECORD_REFS: ChatRecordRefs = Object.freeze({
@@ -70,6 +81,11 @@ function refOf(
     title: row.title,
     publicId: publicIdStated ? row.publicId : undefined,
     pendingMove: row.pendingMove,
+    listedHarnessId:
+      row.runSettingsSummary === null
+        ? null
+        : knownHarnessId(row.runSettingsSummary),
+    runSettingsSummary: row.runSettingsSummary,
     deltaSeq,
   };
 }
@@ -82,6 +98,8 @@ function sameRef(a: ChatRecordRef, b: ChatRecordRef): boolean {
     a.title === b.title &&
     a.publicId === b.publicId &&
     a.pendingMove === b.pendingMove &&
+    a.listedHarnessId === b.listedHarnessId &&
+    a.runSettingsSummary === b.runSettingsSummary &&
     a.deltaSeq === b.deltaSeq
   );
 }

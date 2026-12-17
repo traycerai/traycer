@@ -62,16 +62,13 @@ interface QrSymbol {
 }
 
 /**
- * Encodes the panel's public code as the universal-link payload. Returns null
+ * Builds and encodes the link in one guarded step. Returns null
  * when the encoder refuses the input — the caller shows the loading tile
  * rather than a broken symbol.
  */
-function encodeQrSymbol(
-  platformBaseUrl: string,
-  code: string,
-): QrSymbol | null {
+function encodeQrSymbol(payload: () => string): QrSymbol | null {
   try {
-    const qr = QRCode.create(buildLinkLoginQrPayload(platformBaseUrl, code), {
+    const qr = QRCode.create(payload(), {
       // Level H because the centred brand mark covers live modules.
       errorCorrectionLevel: "H",
     });
@@ -141,6 +138,7 @@ function FinderEye(props: { readonly row: number; readonly col: number }) {
  */
 const QrSymbolSvg = memo(function QrSymbolSvg(props: {
   readonly symbol: QrSymbol;
+  readonly label: string;
 }) {
   const { size, bits } = props.symbol;
   const extent = size + QUIET_ZONE_MODULES * 2;
@@ -172,7 +170,7 @@ const QrSymbolSvg = memo(function QrSymbolSvg(props: {
       viewBox={`0 0 ${extent} ${extent}`}
       className="absolute inset-0 h-full w-full"
       role="img"
-      aria-label="Link mobile app QR code"
+      aria-label={props.label}
       data-testid="link-phone-qr"
       data-qr-version={props.symbol.version}
       data-qr-error-correction="H"
@@ -264,7 +262,7 @@ export function LinkPhoneQrTile(props: {
     () =>
       code === null || platformBaseUrl === null
         ? null
-        : encodeQrSymbol(platformBaseUrl, code),
+        : encodeQrSymbol(() => buildLinkLoginQrPayload(platformBaseUrl, code)),
     [code, platformBaseUrl],
   );
   if (symbol === null) {
@@ -305,7 +303,7 @@ export function LinkPhoneQrTile(props: {
         )}
         data-testid="link-phone-qr-surface"
       >
-        <QrSymbolSvg symbol={symbol} />
+        <QrSymbolSvg symbol={symbol} label="Link mobile app QR code" />
         <div className="absolute inset-0 flex items-center justify-center">
           <div
             aria-hidden="true"
@@ -319,5 +317,16 @@ export function LinkPhoneQrTile(props: {
         </div>
       </div>
     </TileFootprint>
+  );
+}
+
+/** A scannable link without the phone sign-in tile's branding or countdown. */
+export function LinkQrCode(props: {
+  readonly url: string;
+  readonly label: string;
+}): ReactElement | null {
+  const symbol = useMemo(() => encodeQrSymbol(() => props.url), [props.url]);
+  return symbol === null ? null : (
+    <QrSymbolSvg symbol={symbol} label={props.label} />
   );
 }

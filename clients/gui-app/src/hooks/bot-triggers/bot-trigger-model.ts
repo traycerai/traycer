@@ -1,5 +1,6 @@
 import {
   connectorBindingWriteSchema,
+  type ConnectorBindingDetails,
   type ConnectorBindingRead,
   type ConnectorBindingWrite,
   type ConnectorBotKey,
@@ -65,6 +66,7 @@ export type TriggerDraft = ConnectorBindingRead["triggers"][number];
 export type ExistingBindingDraft = {
   readonly bindingId: string;
   readonly baseUpdatedAt: string;
+  readonly paused: boolean;
   readonly scopeKey: string;
   readonly triggers: readonly TriggerDraft[];
   readonly removed: boolean;
@@ -92,7 +94,9 @@ export function visibleTriggerServices(
   return services.filter(
     (service) =>
       connectorProviderIdSchema.safeParse(service.provider).success &&
-      !CHANNEL_PROVIDERS.has(service.provider),
+      !CHANNEL_PROVIDERS.has(service.provider) &&
+      (service.provider === "webhook" ||
+        service.descriptor.triggers.some((def) => !def.addressesBot)),
   );
 }
 
@@ -137,12 +141,29 @@ export function installReady(service: BotTriggerServiceAdvertisement): boolean {
   return service.connected && showsStoredTriggers(service);
 }
 
+/** Pause affects the whole row, including every event on older mixed rows. */
+export function canPauseBinding(
+  service: BotTriggerServiceAdvertisement,
+  triggers: readonly TriggerDraft[],
+): boolean {
+  return (
+    service.connected &&
+    triggers.length > 0 &&
+    triggers.every((trigger) =>
+      service.descriptor.triggers.some(
+        (def) => def.kind === trigger.kind && !def.addressesBot,
+      ),
+    )
+  );
+}
+
 export function draftFromBinding(
-  binding: ConnectorBindingRead,
+  binding: ConnectorBindingDetails,
 ): ExistingBindingDraft {
   return {
     bindingId: binding.id,
     baseUpdatedAt: binding.updatedAt,
+    paused: binding.paused,
     scopeKey: binding.scopeKey,
     triggers: binding.triggers.map((trigger) => ({
       kind: trigger.kind,
@@ -167,6 +188,13 @@ export function sameTriggers(
 }
 
 export function bindingDirty(
+  draft: ExistingBindingDraft,
+  binding: ConnectorBindingDetails,
+): boolean {
+  return draft.paused !== binding.paused || contentDirty(draft, binding);
+}
+
+export function contentDirty(
   draft: ExistingBindingDraft,
   binding: ConnectorBindingRead,
 ): boolean {
@@ -219,7 +247,14 @@ export function bindingWrite(
   triggers: readonly TriggerDraft[],
 ): ConnectorBindingWrite | null {
   const parsed = connectorBindingWriteSchema.safeParse({
-    ...binding,
+    id: binding.id,
+    provider: binding.provider,
+    installKey: binding.installKey,
+    taskId: binding.taskId,
+    botOwnerKey: binding.botOwnerKey,
+    botChatId: binding.botChatId,
+    createdByUserId: binding.createdByUserId,
+    createdAt: binding.createdAt,
     scopeKey,
     triggers: triggers.map((trigger) => ({
       kind: trigger.kind,
@@ -323,6 +358,7 @@ export type BindingTouch =
   | {
       readonly removed: false;
       readonly scopeKey: string | null;
+      readonly paused: boolean | null;
       readonly kindsOff: readonly string[];
       readonly kindsOn: readonly string[];
       readonly parameters: Readonly<
@@ -340,7 +376,7 @@ export function touchAt(
 
 /** The row as shown: the read row, with the person's touches laid on it. */
 export function applyBindingTouch(
-  binding: ConnectorBindingRead,
+  binding: ConnectorBindingDetails,
   touch: BindingTouch | null,
 ): ExistingBindingDraft {
   const base = draftFromBinding(binding);
@@ -348,6 +384,7 @@ export function applyBindingTouch(
   if (touch.removed) return { ...base, removed: true };
   return {
     ...base,
+    paused: touch.paused ?? base.paused,
     scopeKey: touch.scopeKey === null ? base.scopeKey : touch.scopeKey,
     triggers: applyFieldTouch(base.triggers, touch),
     removed: false,
@@ -364,12 +401,6 @@ export function retouch(
   next: ExistingBindingDraft,
 ): BindingTouch | null {
   if (next.removed) return { removed: true };
-  if (
-    baseline.scopeKey === next.scopeKey &&
-    sameTriggers(baseline.triggers, next.triggers)
-  ) {
-    return null;
-  }
   const baseKinds = kindsOf(baseline.triggers);
   const nextKinds = kindsOf(next.triggers);
   const kindsOff: string[] = [];
@@ -390,6 +421,7 @@ export function retouch(
     if (Object.keys(touched).length > 0) parameters[kind] = touched;
   }
   if (
+    baseline.paused === next.paused &&
     kindsOff.length === 0 &&
     kindsOn.length === 0 &&
     Object.keys(parameters).length === 0 &&
@@ -399,6 +431,7 @@ export function retouch(
   }
   return {
     removed: false,
+    paused: next.paused === baseline.paused ? null : next.paused,
     scopeKey: next.scopeKey === baseline.scopeKey ? null : next.scopeKey,
     kindsOff,
     kindsOn,

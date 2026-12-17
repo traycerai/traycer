@@ -240,7 +240,8 @@ function DecidedEntry(props: {
       )}
       <span className="flex items-center gap-3 text-ui-xs text-muted-foreground">
         <A2aReviewNamed
-          text={a2aReviewShortId(context.naming, entry.reviewId)}
+          kind="review"
+          text={`Review ${a2aReviewShortId(context.naming, entry.reviewId)}`}
           id={entry.reviewId}
         />
         {retryAt === -1 ? null : (

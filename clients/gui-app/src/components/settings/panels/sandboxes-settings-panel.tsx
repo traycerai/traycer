@@ -121,6 +121,7 @@ import { useStagedSandboxStore } from "@/stores/composer/staged-sandbox-store";
 import { useSandboxShapeMemoryStore } from "@/stores/composer/sandbox-shape-memory-store";
 import { useConfigurationSandboxDefaults } from "@/hooks/sandboxes/use-sandbox-defaults";
 import { SandboxDefaultsSection } from "@/components/settings/panels/sandbox-defaults-section";
+import { SandboxListRefreshButton } from "@/components/settings/host-scope/host-refresh-buttons";
 import { useRunnerHost } from "@/providers/use-runner-host";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import { useSystemTabModalActions } from "@/stores/tabs/use-system-tab-modal";
@@ -171,6 +172,7 @@ export function SandboxesSettingsPanel(): ReactNode {
               Team usage and credits ↗
             </Button>
           ) : null}
+          <SandboxListRefreshButton />
         </div>
       }
     >

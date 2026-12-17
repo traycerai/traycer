@@ -51,12 +51,12 @@ import { RunnerHostProvider } from "@/providers/runner-host-provider";
 import { useSandboxDetailsStore } from "@/stores/sandboxes/sandbox-details-store";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import { openStoreForTest } from "@/stores/epics/open-epic/test-support/open-store-for-test";
-import type { EpicStreamClientFactory } from "@/stores/epics/open-epic/store";
 import {
   clearSandboxUsage,
   useSandboxUsageNavigation,
 } from "@/stores/sandboxes/sandbox-usage-navigation";
 import nativeStylesheet from "../../../../mobile/src/web/index.native.css?raw";
+import { silentLaneFactories } from "@/stores/epics/open-epic/test-support/lane-session-fixture";
 import "@/index.css";
 import "@/components/layout/shell/mobile-shell-touch-targets.css";
 
@@ -182,18 +182,10 @@ useAuthStore.getState().setSignedIn(
   { userId: USER.user.id, username: "Fixture" },
   [],
 );
-const noopStream: EpicStreamClientFactory = () => ({
-  applyUpdate: () => undefined,
-  awareness: () => undefined,
-  applyArtifactRoomUpdate: () => undefined,
-  artifactRoomAwareness: () => undefined,
-  retryMigration: () => undefined,
-  close: () => undefined,
-});
 const epic = openStoreForTest({
   epicId: EPIC,
   userId: USER.user.id,
-  factories: { streamClientFactory: noopStream, laneSelection: null },
+  factories: silentLaneFactories(),
   writeCommand: null,
 });
 const messengerFactory: MessengerFactory<HostRpcRegistry> = ({ registry }) =>

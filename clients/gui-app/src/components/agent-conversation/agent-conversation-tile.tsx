@@ -8,13 +8,17 @@ import { useSubagentDrillIn } from "@/components/chat/segments/subagent-open-as-
 import { CourierSkinContext } from "@/components/courier/courier-skin-context";
 import { CourierRowAuthorsContext } from "@/components/courier/courier-thread-context";
 import { useCommGraphAgents } from "@/components/epic-canvas/comm-graph/use-comm-graph-agents";
-import { useCommGraphComposition } from "@/components/epic-canvas/comm-graph/use-comm-graph-snapshot";
+import {
+  useCommGraphComposition,
+  type CommGraphHistoryState,
+} from "@/components/epic-canvas/comm-graph/use-comm-graph-snapshot";
 import { chatRow, threadParentId } from "@/components/task-bots/chat-rows";
 import { TaskChatMark } from "@/components/task-bots/task-chat-mark-icon";
 import { useEpicSessionHostId } from "@/hooks/epic/use-epic-session-host-id";
 import { useMaybeEpicStore } from "@/hooks/use-epic-store";
 import { useEpicChatRetraction } from "@/lib/epic-selectors";
 import { Button } from "@/components/ui/button";
+import { cn } from "@/lib/utils";
 import { useCloseCanvasTileWithNestedFocus } from "@/components/epic-canvas/renderers/use-close-canvas-tile-with-nested-focus";
 import { useTabBodySelected } from "@/components/epic-canvas/canvas/tab-body-selected-context";
 import { usePaneVisible } from "@/components/epic-tabs/pane-visibility-context";
@@ -54,9 +58,9 @@ export function AgentConversationTile(props: {
     paneId,
     node.instanceId,
   );
-  const { hostIds } = useCommGraphAgents();
+  const { hostIds } = useCommGraphAgents(false);
   const tabHostId = useEpicSessionHostId();
-  const { snapshot, historyComplete } = useCommGraphComposition(
+  const { snapshot, history } = useCommGraphComposition(
     node.epicId,
     hostIds,
     tabHostId,
@@ -94,7 +98,7 @@ export function AgentConversationTile(props: {
           active={active}
           visible={shown}
           conversation={conversation}
-          historyComplete={historyComplete}
+          history={history}
           landing={landing}
         />
       </div>
@@ -145,10 +149,10 @@ export function AgentConversationView(props: {
   readonly active: boolean;
   readonly visible: boolean;
   readonly conversation: AgentConversation;
-  readonly historyComplete: boolean;
+  readonly history: CommGraphHistoryState;
   readonly landing: AgentConversationLanding;
 }): ReactNode {
-  const { node, tileId, conversation, historyComplete, landing } = props;
+  const { node, tileId, conversation, history, landing } = props;
   const subagentDrillIn = useSubagentDrillIn(true);
   return (
     <div
@@ -164,16 +168,12 @@ export function AgentConversationView(props: {
           <ConversationSide chatId={node.toChatId} />
         </div>
       </div>
-      {historyComplete ? null : (
-        <p className="m-0 shrink-0 py-1 text-center text-ui-xs text-muted-foreground">
-          Loading earlier messages…
-        </p>
-      )}
-      {historyComplete && conversation.rows.length === 0 ? (
-        <p className="m-0 p-6 text-center text-ui-sm text-muted-foreground">
-          These two have not messaged each other yet.
-        </p>
-      ) : (
+      <HistoryNotice
+        history={history}
+        empty={conversation.rows.length === 0}
+        visible={props.visible}
+      />
+      {conversation.rows.length === 0 ? null : (
         <CourierSkinContext value>
           <CourierRowAuthorsContext value={conversation.authors}>
             <div
@@ -210,6 +210,47 @@ export function AgentConversationView(props: {
             </div>
           </CourierRowAuthorsContext>
         </CourierSkinContext>
+      )}
+    </div>
+  );
+}
+
+const HISTORY_NOTICE: Readonly<Record<CommGraphHistoryState, string>> = {
+  loading: "Loading this task's messages…",
+  unavailable: "Messages can't be loaded right now.",
+  complete: "No messages between them yet.",
+};
+
+/**
+ * One quiet line on where the conversation stands, or nothing once it is all
+ * in and holds a message. Never the chat's own empty state, which invites a
+ * message this tab cannot send. Its region stays mounted, taking no room
+ * when empty, so a reader waiting on a long load hears the line change; a
+ * hidden tab announces nothing.
+ */
+function HistoryNotice(props: {
+  readonly history: CommGraphHistoryState;
+  readonly empty: boolean;
+  readonly visible: boolean;
+}): ReactNode {
+  const { history, empty, visible } = props;
+  const silent = history === "complete" && !empty;
+  return (
+    <div
+      role="status"
+      aria-live={visible ? "polite" : "off"}
+      className="shrink-0"
+    >
+      {silent ? null : (
+        <p
+          data-testid="agent-conversation-notice"
+          className={cn(
+            "m-0 text-center text-muted-foreground",
+            empty ? "p-6 text-ui-sm" : "py-1 text-ui-xs",
+          )}
+        >
+          {HISTORY_NOTICE[history]}
+        </p>
       )}
     </div>
   );

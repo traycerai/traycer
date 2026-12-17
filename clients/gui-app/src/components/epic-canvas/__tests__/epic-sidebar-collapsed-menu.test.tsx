@@ -113,6 +113,8 @@ vi.mock("@/components/epic-canvas/panels/epic-durability-plane", async () => ({
 }));
 
 vi.mock("@/components/epic-canvas/panels/epic-usage-entry-point", () => ({
+  TaskDashboardAction: () => null,
+  TaskDashboardMenuDialog: () => null,
   EpicUsageMenuItem: () => null,
   EpicUsageMenuDialog: () => null,
 }));

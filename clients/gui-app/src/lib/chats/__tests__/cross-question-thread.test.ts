@@ -1,4 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
+import type { WorktreeIntent } from "@traycer/protocol/host/worktree-schemas";
 import { openAssistantMessageSchema } from "@traycer/protocol/host/agent/gui/open-harness-wire";
 
 const mocks = vi.hoisted(() => ({
@@ -103,7 +104,29 @@ const input = {
   chatId: "bot",
   hostId: "host",
   messages: [interview],
+  assistantMessageId: "m1",
   interviewBlockId: "block-1",
+  worktreeIntent: null,
+};
+
+const BOT_FORK_SOURCE = {
+  boundary: "assistantMessage",
+  sourceChatId: "bot",
+  assistantMessageId: "m1",
+  interviewBlockId: "block-1",
+  carriedInterviews: "settled",
+  sourceOwnerUserId: null,
+};
+
+const THREAD_INTENT: WorktreeIntent = {
+  entries: [
+    {
+      kind: "local",
+      workspacePath: "/repo",
+      repoIdentifier: null,
+      isPrimary: true,
+    },
+  ],
 };
 
 describe("cross question thread routing", () => {
@@ -121,7 +144,7 @@ describe("cross question thread routing", () => {
     expect(crossQuestionInThread(input)).toBe(true);
     expect(mocks.error).toHaveBeenCalledWith("Unavailable");
   });
-  it("anchors a thread in the bot chat and passes the quoted draft", () => {
+  it("anchors a thread in the bot chat, quotes the question and forks the card", () => {
     mocks.side.mockReturnValue({ kind: "thread", botChatId: "bot" });
     expect(crossQuestionInThread(input)).toBe(true);
     expect(mocks.createWithDraft).toHaveBeenCalledWith(
@@ -133,38 +156,64 @@ describe("cross question thread routing", () => {
         text: "Enable caching?\nEnable caching?",
       },
       {
-        type: "blockquote",
-        content: [
-          {
-            type: "paragraph",
-            content: [{ type: "text", text: "Staging: Enable caching?" }],
-          },
-          {
-            type: "paragraph",
-            content: [{ type: "text", text: "Answer: Yes" }],
-          },
-          { type: "paragraph" },
-          {
-            type: "paragraph",
-            content: [{ type: "text", text: "Production: Enable caching?" }],
-          },
-          {
-            type: "paragraph",
-            content: [{ type: "text", text: "Answer: No" }],
-          },
-        ],
+        draft: {
+          type: "blockquote",
+          content: [
+            {
+              type: "paragraph",
+              content: [{ type: "text", text: "Staging: Enable caching?" }],
+            },
+            {
+              type: "paragraph",
+              content: [{ type: "text", text: "Answer: Yes" }],
+            },
+            { type: "paragraph" },
+            {
+              type: "paragraph",
+              content: [{ type: "text", text: "Production: Enable caching?" }],
+            },
+            {
+              type: "paragraph",
+              content: [{ type: "text", text: "Answer: No" }],
+            },
+          ],
+        },
+        fork: { forkSource: BOT_FORK_SOURCE, worktreeIntent: null },
       },
     );
     expect(mocks.create).not.toHaveBeenCalled();
   });
-  it("starts a sibling thread when asked from an existing thread", () => {
+  it("in a thread forks that thread, unanchored, with the thread's visible workspace", () => {
     mocks.side.mockReturnValue({ kind: "thread", botChatId: "bot" });
-    expect(crossQuestionInThread({ ...input, chatId: "thread" })).toBe(true);
+    expect(
+      crossQuestionInThread({
+        ...input,
+        chatId: "thread",
+        worktreeIntent: THREAD_INTENT,
+      }),
+    ).toBe(true);
     expect(mocks.createWithDraft).toHaveBeenCalledWith(
       "task",
       "bot",
       null,
+      expect.objectContaining({
+        fork: {
+          forkSource: { ...BOT_FORK_SOURCE, sourceChatId: "thread" },
+          worktreeIntent: THREAD_INTENT,
+        },
+      }),
+    );
+  });
+  it("sends no workspace for a fork of the bot's own chat, whatever it shows", () => {
+    mocks.side.mockReturnValue({ kind: "thread", botChatId: "bot" });
+    crossQuestionInThread({ ...input, worktreeIntent: THREAD_INTENT });
+    expect(mocks.createWithDraft).toHaveBeenCalledWith(
+      "task",
+      "bot",
       expect.anything(),
+      expect.objectContaining({
+        fork: { forkSource: BOT_FORK_SOURCE, worktreeIntent: null },
+      }),
     );
   });
   it("returns false without creating a thread when the block is missing", () => {

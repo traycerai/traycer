@@ -3,10 +3,8 @@ import type { ChatRequestSettlement } from "@traycer/protocol/persistence/epic/c
 import { requestStampOf } from "@/components/chat/segments/request-answer-links";
 import { requestIdOfAnswerMessage } from "@/components/chat/segments/use-request-session";
 import { courierSegmentTime } from "@/components/courier/courier-transcript-projection";
-import {
-  courierExchangeOf,
-  isExchangeOnly,
-} from "@/components/courier/courier-bot-exchanges";
+import { courierExchangeOf } from "@/components/courier/courier-bot-exchanges";
+import { isCourierLine, isLinesOnly } from "@/components/courier/courier-lines";
 import {
   courierClockLabel,
   courierDayLabel,
@@ -370,14 +368,14 @@ function segmentTime(segment: MessageSegment, floor: number): number {
 
 /**
  * When a row's first item appears, for the day it opens: a turn's first item
- * that is not a line naming the chats it messaged, which is drawn under that
- * item's day, else its first line.
+ * that is not a line (the chats it messaged, the documents it changed), which
+ * is drawn under that item's day, else its first line.
  */
 function firstItemTime(message: ChatMessage, floor: number): number {
   if (message.role !== "assistant") return rowTime(message);
   const start = later(rowTime(message), floor);
   const first =
-    message.segments.find((segment) => courierExchangeOf(segment) === null) ??
+    message.segments.find((segment) => !isCourierLine(segment)) ??
     message.segments.at(0);
   return first === undefined ? start : segmentTime(first, start);
 }
@@ -393,9 +391,10 @@ function walkTurn(
   marks: MutableMarks,
 ): void {
   walk.floor = later(rowTime(message), walk.floor);
-  // A turn drawn as nothing but lines naming the chats the bot messaged
-  // stands between runs as a day does: it opens none and shows no face.
-  if (isExchangeOnly(message.segments)) {
+  // A turn drawn as nothing but lines naming the chats the bot messaged or
+  // the documents it changed stands between runs as a day does: it opens
+  // none and shows no face.
+  if (isLinesOnly(message.segments)) {
     closeRun(walk.run, marks);
     walk.run = null;
     return;
@@ -409,8 +408,8 @@ function walkTurn(
   }
   const run = walk.run;
   for (const segment of message.segments) {
-    // A line naming the chats the bot messaged has no time and ends no run.
-    if (courierExchangeOf(segment) !== null) continue;
+    // A line has no time and ends no run.
+    if (isCourierLine(segment)) continue;
     const at = segmentTime(segment, walk.floor);
     walk.floor = at;
     run.time = at;

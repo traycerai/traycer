@@ -57,6 +57,7 @@ function renderList(
       onDismiss={onDismiss}
       renderRow={renderRow}
       footer={footer}
+      refreshControl={null}
     />
   );
   const view = render(element(choices));
@@ -379,6 +380,7 @@ describe("HostChoiceList", () => {
           item.hostId === "paid" ? "Alpha production workspace" : null
         }
         footer={null}
+        refreshControl={null}
       />,
     );
     fireEvent.click(screen.getByRole("button", { name: "Browse all hosts" }));
@@ -1086,6 +1088,7 @@ describe("HostChoiceList", () => {
         onDismiss={vi.fn()}
         renderRow={null}
         footer={null}
+        refreshControl={null}
       />
     );
     const four = hosts.slice(0, 4);
@@ -1143,6 +1146,7 @@ describe("HostChoiceList", () => {
                 onDismiss={() => setOpen(false)}
                 renderRow={null}
                 footer={null}
+                refreshControl={null}
               />
             </PickerPopoverContent>
           </PickerPopover>
@@ -1199,6 +1203,7 @@ describe("HostChoiceList", () => {
               onDismiss={() => setOpen(false)}
               renderRow={null}
               footer={null}
+              refreshControl={null}
             />
           </PickerPopoverContent>
         </PickerPopover>

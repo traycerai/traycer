@@ -1,0 +1,450 @@
+import { useEffect, useRef, useState, type ReactNode } from "react";
+import { Check, Copy, Pencil } from "lucide-react";
+import type { ConnectorBotKey } from "@traycer/protocol/environment/connector-bot-settings";
+import {
+  connectorMentionText,
+  connectorMentionPrefix,
+} from "@traycer/protocol/environment/connector-mention-text";
+import { connectorProviderLabel } from "@traycer/protocol/environment/connector-provider-labels";
+import { Button } from "@/components/ui/button";
+import { Input } from "@/components/ui/input";
+import { useBotTriggerScopeOptions } from "@/hooks/bot-triggers/use-bot-connector-options";
+import { useBotEditorSheet } from "@/hooks/ui/use-bot-editor-sheet";
+import { useClipboardCopy } from "@/hooks/ui/use-clipboard-copy";
+import { BotEditorOverlay } from "../bot-editor-overlay";
+import { ChannelSubmenu } from "./channel-submenu";
+import {
+  sameScope,
+  type MentionService,
+  type MentionWorkspace,
+  type MentionScope,
+} from "./mention-model";
+import type { BotMentionsForm } from "./use-bot-mentions";
+
+interface ServiceProps {
+  readonly bot: ConnectorBotKey;
+  readonly form: BotMentionsForm;
+  readonly service: MentionService;
+  readonly profile: string;
+  readonly renamed: boolean;
+  readonly locked: boolean;
+}
+
+function workspaceLabel(workspace: MentionWorkspace) {
+  return workspace.workspaceLabel ?? workspace.scopeKey ?? workspace.installKey;
+}
+
+function useMentionFocus(
+  editing: boolean,
+  locked: boolean,
+  error: string | null,
+) {
+  const field = useRef<HTMLInputElement>(null);
+  useEffect(() => {
+    if (!editing || locked) return;
+    const frame = requestAnimationFrame(() => {
+      const node = field.current;
+      if (!node) return;
+      node.focus({ preventScroll: true });
+      const viewport = node.closest<HTMLElement>("[data-channel-scroll]");
+      const group = node.closest("[data-mention-workspace]");
+      if (!viewport || !group) return;
+      const box = viewport.getBoundingClientRect();
+      const line = group.getBoundingClientRect();
+      if (line.top < box.top) viewport.scrollTop += line.top - box.top;
+      else if (line.bottom > box.bottom)
+        viewport.scrollTop += line.bottom - box.bottom;
+    });
+    return () => cancelAnimationFrame(frame);
+  }, [editing, locked, error]);
+  return field;
+}
+
+function MentionLine(
+  props: ServiceProps & { readonly workspace: MentionWorkspace },
+) {
+  const { service, profile, workspace, form, locked } = props;
+  const { names } = form;
+  const edit =
+    !names.lostTarget && names.editing?.workspace.id === workspace.id
+      ? names.editing
+      : null;
+  const name = names.display(workspace, props.renamed ? profile : null);
+  const text = connectorMentionText(name);
+  const field = useMentionFocus(edit !== null, locked, edit?.error ?? null);
+
+  return (
+    <div data-mention-workspace="" className="flex min-w-0 flex-col gap-1">
+      {service.workspaces.length > 1 ? (
+        <span className="truncate text-ui-xs font-medium">
+          {workspaceLabel(workspace)}
+        </span>
+      ) : null}
+      <span className="text-ui-xs text-muted-foreground">
+        Start a comment with
+      </span>
+      {edit ? (
+        <>
+          <div className="flex min-w-0 items-center gap-1.5 text-ui-sm">
+            <span>@traycerai</span>
+            <Input
+              ref={field}
+              aria-label="Mention name"
+              aria-invalid={edit.error !== null}
+              value={edit.text}
+              disabled={locked}
+              onChange={(event) => names.change(event.target.value)}
+              onKeyDown={(event) => {
+                if (event.key === "Enter" && !event.nativeEvent.isComposing) {
+                  event.preventDefault();
+                  void names.accept();
+                }
+              }}
+            />
+          </div>
+          {edit.error ? (
+            <span role="alert" className="text-ui-xs text-destructive">
+              {edit.error}
+            </span>
+          ) : null}
+        </>
+      ) : (
+        <MentionCopy {...props} workspace={workspace} name={name} text={text} />
+      )}
+    </div>
+  );
+}
+
+function MentionCopy(
+  props: ServiceProps & {
+    readonly workspace: MentionWorkspace;
+    readonly name: string;
+    readonly text: string | null;
+  },
+) {
+  const { workspace, service, name, text, profile, locked } = props;
+  const { names } = props.form;
+  const clipboard = useClipboardCopy({
+    resetMs: 2000,
+    onSuccess: null,
+    onError: null,
+  });
+  const failed = names.failed.has(workspace.id);
+  return (
+    <div className="flex min-w-0 items-center gap-1">
+      <span className="min-w-0 flex-1 text-ui-sm font-medium wrap-anywhere">
+        {failed ? "Name unavailable" : text}
+      </span>
+      {workspace.workspaceKey && (name !== profile || failed) ? (
+        <Button
+          type="button"
+          variant="ghost"
+          size="icon-xs"
+          aria-label="Edit mention name"
+          disabled={locked}
+          onClick={() => {
+            if (names.editing)
+              void names.accept().then((ok) => {
+                if (ok) names.begin(service, workspace);
+              });
+            else names.begin(service, workspace);
+          }}
+        >
+          <Pencil aria-hidden />
+        </Button>
+      ) : null}
+      {!failed && text ? (
+        <Button
+          type="button"
+          variant="ghost"
+          size="icon-xs"
+          aria-label={clipboard.copied ? "Copied" : "Copy"}
+          onClick={() => clipboard.copy(text)}
+        >
+          {clipboard.copied ? <Check aria-hidden /> : <Copy aria-hidden />}
+        </Button>
+      ) : null}
+    </div>
+  );
+}
+
+function Place(props: {
+  readonly label: string;
+  readonly checked: boolean;
+  readonly disabled: boolean;
+  readonly select: () => void;
+}) {
+  return (
+    <Button
+      type="button"
+      variant="ghost"
+      size="sm"
+      aria-pressed={props.checked}
+      disabled={props.disabled}
+      className="w-full justify-between"
+      onClick={props.select}
+    >
+      <span className="truncate">{props.label}</span>
+      {props.checked ? <Check aria-hidden /> : null}
+    </Button>
+  );
+}
+
+function InstallPlaces(props: ServiceProps & { readonly installKey: string }) {
+  const { bot, service, form, installKey, locked } = props;
+  const { provider, choice } = service;
+  const places = useBotTriggerScopeOptions({
+    bot,
+    provider,
+    installKey,
+    scopeKind: service.optionsKind,
+    enabled: true,
+  });
+  const scopes = choice?.scopes ?? [];
+  const options = places.options.filter((option) => option.key !== "all");
+  const toggle = (scope: MentionScope, checked: boolean) => {
+    form.choose(
+      service,
+      "narrowed",
+      checked
+        ? scopes.filter((item) => !sameScope(item, scope))
+        : [...scopes, scope],
+    );
+  };
+  return (
+    <>
+      {options.map((option) => {
+        const scope = { installKey, scopeKey: option.key, label: option.label };
+        const checked = scopes.some((item) => sameScope(item, scope));
+        return (
+          <Place
+            key={option.key}
+            label={option.label}
+            checked={checked}
+            disabled={locked || (!checked && scopes.length >= 128)}
+            select={() => toggle(scope, checked)}
+          />
+        );
+      })}
+      {places.status === "loading" ? (
+        <span role="status" className="p-2 text-ui-xs">
+          Loading…
+        </span>
+      ) : null}
+      {places.retry ? (
+        <Button type="button" size="xs" variant="ghost" onClick={places.retry}>
+          Retry
+        </Button>
+      ) : null}
+      {places.hasMore ? (
+        <Button
+          type="button"
+          size="xs"
+          variant="ghost"
+          disabled={places.loadingMore}
+          onClick={() => void places.loadMore()}
+        >
+          Show more
+        </Button>
+      ) : null}
+    </>
+  );
+}
+
+function AccountPlaces(
+  props: ServiceProps & {
+    readonly install: MentionService["installs"][number];
+  },
+) {
+  const [open, setOpen] = useState(false);
+  const { install } = props;
+  return (
+    <>
+      <Button
+        type="button"
+        size="sm"
+        variant="ghost"
+        aria-expanded={open}
+        className="justify-start"
+        onClick={() => setOpen(!open)}
+      >
+        {install.accountDisplayName ?? install.installKey}
+      </Button>
+      {open ? (
+        <InstallPlaces {...props} installKey={install.installKey} />
+      ) : null}
+    </>
+  );
+}
+
+function ScopeToken(props: {
+  readonly bot: ConnectorBotKey;
+  readonly service: MentionService;
+  readonly scope: MentionScope;
+}) {
+  const { bot, scope, service } = props;
+  const { provider } = service;
+  const places = useBotTriggerScopeOptions({
+    bot,
+    provider,
+    installKey: scope.installKey,
+    scopeKind: service.optionsKind,
+    enabled: scope.label === undefined,
+  });
+  return (
+    scope.label ??
+    places.options.find((item) => item.key === scope.scopeKey)?.label ??
+    scope.scopeKey
+  );
+}
+
+export function MentionTokens(props: ServiceProps) {
+  const { service, form, profile } = props;
+  const { choice } = service;
+  const badgeClass =
+    "max-w-full truncate rounded-md bg-foreground/6 px-2 py-1 text-ui-xs text-muted-foreground";
+  return (
+    <>
+      {service.workspaces.map((workspace) => {
+        const name = form.names.display(
+          workspace,
+          props.renamed ? profile : null,
+        );
+        if (name === profile || form.names.failed.has(workspace.id))
+          return null;
+        return (
+          <span className={badgeClass} key={workspace.id}>
+            {connectorMentionPrefix(name)}
+          </span>
+        );
+      })}
+      {choice?.state === "narrowed" && choice.scopes.length === 0 ? (
+        <span className={badgeClass}>Choose where</span>
+      ) : null}
+      {choice?.state === "narrowed" ? (
+        choice.scopes.map((scope) => (
+          <span
+            className={badgeClass}
+            key={JSON.stringify([scope.installKey, scope.scopeKey])}
+          >
+            <ScopeToken service={service} bot={props.bot} scope={scope} />
+          </span>
+        ))
+      ) : (
+        <span className={badgeClass}>{service.allLabel}</span>
+      )}
+    </>
+  );
+}
+
+export function MentionPanel(
+  props: ServiceProps & {
+    readonly anchor: HTMLElement | null;
+    readonly title: ReactNode;
+  },
+) {
+  const { service, form, locked, title, anchor } = props;
+  const { provider, choice, installs, workspaces } = service;
+  const label = connectorProviderLabel(provider);
+  const phone = useBotEditorSheet();
+  const close = () => form.leave(() => {});
+  const body = (
+    <>
+      {form.names.unavailable ? (
+        <div className="flex flex-wrap items-center gap-2 text-ui-xs">
+          Mention changes unavailable
+          <Button
+            type="button"
+            variant="ghost"
+            size="xs"
+            disabled={locked}
+            onClick={form.names.discardUnavailable}
+          >
+            Discard changes
+          </Button>
+        </div>
+      ) : null}
+      {workspaces.map((workspace) => (
+        <MentionLine key={workspace.id} {...props} workspace={workspace} />
+      ))}
+      {workspaces.length === 0 ? (
+        <span className="text-ui-xs text-muted-foreground">
+          Mention name unavailable
+        </span>
+      ) : null}
+      <div className="flex min-w-0 flex-col gap-1">
+        <span className="text-ui-xs font-medium text-muted-foreground">
+          Where
+        </span>
+        <div
+          role="group"
+          aria-label="Where"
+          className="flex min-w-0 flex-col rounded-md border p-1"
+        >
+          <Place
+            label={service.allLabel}
+            checked={choice?.state === "everywhere"}
+            disabled={locked}
+            select={() => form.choose(service, "everywhere", [])}
+          />
+          {installs.map((install) =>
+            installs.length === 1 ? (
+              <InstallPlaces
+                key={install.installKey}
+                {...props}
+                installKey={install.installKey}
+              />
+            ) : (
+              <AccountPlaces
+                key={install.installKey}
+                {...props}
+                install={install}
+              />
+            ),
+          )}
+        </div>
+      </div>
+    </>
+  );
+  const footer = (
+    <Button
+      type="button"
+      variant="destructive-ghost"
+      size="sm"
+      disabled={locked}
+      onClick={() => form.leave(() => form.choose(service, "removed", []))}
+    >
+      Remove {label}
+    </Button>
+  );
+  if (phone)
+    return (
+      <BotEditorOverlay title={title} onClose={close}>
+        <div
+          data-channel-scroll=""
+          className="flex min-h-0 min-w-0 flex-col gap-3 overflow-y-auto"
+        >
+          {body}
+        </div>
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          {footer}
+          <Button type="button" size="sm" onClick={close}>
+            Done
+          </Button>
+        </div>
+      </BotEditorOverlay>
+    );
+  if (!anchor) return null;
+  return (
+    <ChannelSubmenu
+      checkingName={form.names.editing !== null}
+      anchor={anchor}
+      name={label}
+      title={title}
+      footer={footer}
+      onClose={close}
+    >
+      {body}
+    </ChannelSubmenu>
+  );
+}

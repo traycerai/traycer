@@ -43,8 +43,8 @@ import {
   usePanelHeaderSearchOpen,
   usePanelHeaderSearchStore,
 } from "@/stores/epics/panel-header-search-store";
-import type { EpicStreamClientFactory } from "@/stores/epics/open-epic/store";
 import { openStoreForTest } from "@/stores/epics/open-epic/test-support/open-store-for-test";
+import { silentLaneFactories } from "@/stores/epics/open-epic/test-support/lane-session-fixture";
 import "@/lib/theme-applier";
 import "@/index.css";
 
@@ -200,23 +200,11 @@ function RegistrySeed(props: { readonly children: ReactNode }): ReactNode {
   return binding === null || !registry.isSuccess ? null : props.children;
 }
 
-const noopStreamClientFactory: EpicStreamClientFactory = () => ({
-  applyUpdate: () => undefined,
-  awareness: () => undefined,
-  applyArtifactRoomUpdate: () => undefined,
-  artifactRoomAwareness: () => undefined,
-  retryMigration: () => undefined,
-  close: () => undefined,
-});
-
 function openSession() {
   const handle = openStoreForTest({
     epicId: EPIC_ID,
     userId: null,
-    factories: {
-      streamClientFactory: noopStreamClientFactory,
-      laneSelection: null,
-    },
+    factories: silentLaneFactories(),
     writeCommand: null,
   });
   getOpenEpicRegistry().acquire(EPIC_ID, () => handle);
