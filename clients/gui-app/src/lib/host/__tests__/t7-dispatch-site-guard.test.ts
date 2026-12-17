@@ -58,6 +58,11 @@ const censusRows: ReadonlyArray<{
         source: "src/components/epics/mobile/mobile-history-row.tsx",
         evidence: "args.onSetPinned(item.epicId, !item.isPinned)",
       },
+      {
+        name: "Home Current tasks Pin",
+        source: "src/components/home/current-tasks-section.tsx",
+        evidence: "fromPinnedList(item) ? pinnedPeerId : listPeerId,",
+      },
     ],
   },
   {
@@ -116,11 +121,17 @@ const censusRows: ReadonlyArray<{
   {
     firstId: 10,
     route: "task-session-peer",
+    exceptionReason:
+      "With a pool, a pinned tab with no live session unpins through the peer answering epic.listPinned.",
     sites: [
       {
         name: "Open-task Pin",
         source: "src/components/layout/tabs/tab-strip-controller.tsx",
         evidence: "setEpicPinned(variables,",
+        relatedEvidence: [
+          "? resolvePoolTaskPinHostId(",
+          "return pinnedPeerId !== null && addressedReading.hostId === pinnedPeerId",
+        ],
       },
     ],
   },
@@ -473,6 +484,13 @@ const censusRows: ReadonlyArray<{
         name: "Side strip closed pinned row Unpin",
         source: "src/components/layout/tabs/side-strip/task-list.tsx",
         evidence: "setEpicPinned(variables,",
+        relatedSourceEvidence: [
+          {
+            source: "src/components/layout/tabs/side-strip/pinned-task-row.tsx",
+            evidence:
+              "isLocalHome || poolConfigured ? props.answeringPeerId : null",
+          },
+        ],
       },
     ],
   },
@@ -1024,11 +1042,8 @@ describe("T7 task-write dispatch census", () => {
   });
 
   it("generates one source-checkable entry for each audited send marker", () => {
-    // 3 was the old start page's Current tasks pin, removed with that page.
     expect(dispatchSites.map((site) => site.id)).toEqual(
-      Array.from({ length: 44 }, (_, index) => index + 1).filter(
-        (id) => id !== 3,
-      ),
+      Array.from({ length: 44 }, (_, index) => index + 1),
     );
 
     for (const site of dispatchSites) {
