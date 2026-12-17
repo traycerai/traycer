@@ -630,10 +630,16 @@ function usePageSelection(input: {
   else if (goneFromLists(open, list, shown, deletedRead))
     setOpen(writing ? null : { kind: "gone" });
   else {
+    // A refusal waits for the review's own decision, which closes it then:
+    // turned back into a built-in now, it would lose that decision.
     const resolved =
       resolveChangedSelection(open, list) ??
       resolveWaitingSelection(open, list, currentDeleted) ??
-      resolveProvisionalReview(open, deletedRefused, currentDeleted);
+      resolveProvisionalReview(
+        open,
+        deletedRefused && !queue.deciding,
+        currentDeleted,
+      );
     if (resolved !== null) setOpen(resolved);
   }
   useEffect(() => {
@@ -693,6 +699,11 @@ function useReviewQueue(input: {
    * none has.
    */
   readonly afterDecision: OpenOverList | null | undefined;
+  /**
+   * The review on screen is the open one, and its own decision is on its
+   * way.
+   */
+  readonly deciding: boolean;
   readonly onDecided: (review: ReviewShown) => void;
 } {
   const lines = input.listing.list?.waiting;
@@ -713,6 +724,7 @@ function useReviewQueue(input: {
       decided === null
         ? undefined
         : reviewAfterDecision(decided, input.listsStatus, lines),
+    deciding: input.writing && reviewOf(review, input.open),
     onDecided: setDecided,
   };
 }
