@@ -22,6 +22,11 @@ import type {
   BotConnectorSettingsRequest,
   BotConnectorSettingsResult,
 } from "@traycer-clients/shared/host-client/bot-connector-settings";
+import type {
+  ConnectedBotChannel,
+  ConnectorBindingDetails,
+  SlackConnectedChannel,
+} from "@traycer/protocol/environment/connector-bot-settings";
 import { EpicViewTabContext } from "@/components/epic-canvas/view-tab-context";
 import { TaskPanelBotsTab } from "@/components/task-bots/task-panel/task-panel-bots-tab";
 import {
@@ -74,7 +79,7 @@ import "@/index.css";
  * on, so a negative claim can wait for the click to have been delivered.
  */
 
-interface BotRowProbe {
+export interface BotRowProbe {
   readonly ready: true;
   /** The chat ids of the bots open as tiles in the task's canvas. */
   readonly openedBotIds: () => ReadonlyArray<string>;
@@ -84,6 +89,8 @@ interface BotRowProbe {
   readonly settingsOpenFor: () => string | null;
   /** The accessible name of the button each click landed on, oldest first. */
   readonly clickedControls: () => ReadonlyArray<string>;
+  /** Bot connector operations sent through the fixture client. */
+  readonly connectorOperations: () => ReadonlyArray<string>;
   /** Retitles the surface's bot (`?surface`) in the open task's store, while it is drawn. */
   readonly renameSurfaceBot: (title: string) => void;
   readonly reset: () => void;
@@ -577,8 +584,57 @@ useDesktopDialogStore.setState({ reportIssueAvailable: true });
 const WITH_SETTINGS_DIALOG = new URLSearchParams(window.location.search).has(
   "settings-dialog",
 );
-
+const SETTINGS_CHANNELS = PARAMS.get("settings-channels");
+const SLACK_INSTALL_KEY = "11111111-1111-4111-8111-111111111111";
 const CONNECTOR_STAMP = "2026-12-12T08:30:00.000Z";
+const SLACK_BINDING_COUNT = SETTINGS_CHANNELS === "eight" ? 8 : 1;
+const SLACK_OPTION_COUNT = SETTINGS_CHANNELS === "eight" ? 8 : 4;
+function slackChannelLabel(index: number): string {
+  if (index === 0) return "general";
+  if (index === 1) return "incidents";
+  if (index === 2) return "release";
+  return `channel-${String(index + 1)}`;
+}
+const SLACK_CHANNEL_OPTIONS = Array.from(
+  { length: SLACK_OPTION_COUNT },
+  (_, index) => ({
+    key: `channel:C${String(index + 1)}`,
+    label: slackChannelLabel(index),
+  }),
+);
+const SLACK_CONNECTED: SlackConnectedChannel = {
+  provider: "slack",
+  state: "connected",
+  installKey: SLACK_INSTALL_KEY,
+  enabled: true,
+  handle: "release-helper",
+  groupId: "slack-team-1",
+  refusal: null,
+};
+const TEAMS_DISABLED: ConnectedBotChannel = {
+  provider: "teams",
+  state: "connected",
+  installKey: "22222222-2222-4222-8222-222222222222",
+  enabled: false,
+};
+const SLACK_BINDINGS: ConnectorBindingDetails[] = SLACK_CHANNEL_OPTIONS.map(
+  (option, index): ConnectorBindingDetails => ({
+    id: `11111111-1111-4111-8111-${String(index + 1).padStart(12, "0")}`,
+    provider: "slack",
+    installKey: SLACK_INSTALL_KEY,
+    taskId: "bot-row-epic",
+    botOwnerKey: "bot-row-owner",
+    botChatId: IDLE_BOT_ID,
+    scopeKey: option.key,
+    triggers: [{ kind: "mention", parameters: {} }],
+    createdByUserId: VIEWER_ID,
+    createdAt: CONNECTOR_STAMP,
+    updatedAt: CONNECTOR_STAMP,
+    paused: false,
+    origin: "manual",
+  }),
+).slice(0, SLACK_BINDING_COUNT);
+const connectorOperations: string[] = [];
 
 /**
  * The bot's connector settings as the server answers them for a bot whose
@@ -594,11 +650,29 @@ function connectorAnswer(
         kind: "ok",
         answer: {
           op: request.op,
-          channels: [{ provider: "slack", state: "not_connected" }],
+          channels:
+            SETTINGS_CHANNELS === null
+              ? [{ provider: "slack", state: "not_connected" }]
+              : [SLACK_CONNECTED, TEAMS_DISABLED],
         },
       };
     case "bindings.list":
-      return { kind: "ok", answer: { op: request.op, bindings: [] } };
+      return {
+        kind: "ok",
+        answer: {
+          op: request.op,
+          bindings: SETTINGS_CHANNELS === null ? [] : SLACK_BINDINGS,
+          supportsPause: true,
+        },
+      };
+    case "options.list":
+      return {
+        kind: "ok",
+        answer: {
+          op: request.op,
+          page: { options: SLACK_CHANNEL_OPTIONS, nextCursor: null },
+        },
+      };
     case "audience.get":
       return {
         kind: "ok",
@@ -646,6 +720,7 @@ class FixtureConnectorClient implements BotConnectorSettingsClient {
   send(
     request: BotConnectorSettingsRequest,
   ): Promise<BotConnectorSettingsResult> {
+    connectorOperations.push(request.op);
     return Promise.resolve(connectorAnswer(request));
   }
 }
@@ -770,6 +845,7 @@ function buildProbe(): BotRowProbe {
     settingsOpenFor: () =>
       useBotSettingsDialogStore.getState().target?.botChatId ?? null,
     clickedControls: () => [...clickedControls],
+    connectorOperations: () => [...connectorOperations],
     renameSurfaceBot: (title) => {
       SESSION.store.setState((state) => {
         if (!Object.hasOwn(state.chats.byId, SURFACE_BOT_ID)) return state;

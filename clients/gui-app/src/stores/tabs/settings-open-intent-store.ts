@@ -207,3 +207,25 @@ export function useSettingsOpenIntent(
 export function resetSettingsOpenIntentForTests(): void {
   useSettingsOpenIntentStore.setState({ intent: null, lastId: 0 });
 }
+
+/**
+ * A Connect visit belongs to its mounted caller. Opening it on top of the
+ * task keeps even a phone's unsaved fields and the chat's scroll position.
+ * Only that opening can receive its return.
+ */
+export interface ConnectorSettingsIntent {
+  readonly catalogueId: string;
+  readonly returnTo:
+    | {
+        readonly kind: "bot";
+        readonly opening: number;
+        readonly hostId: string;
+      }
+    | {
+        readonly kind: "chat";
+        readonly environmentId: string;
+        readonly taskId: string;
+        readonly chatId: string;
+        readonly hostId: string;
+      };
+}

@@ -1,3 +1,4 @@
+import { connectorCatalogueName } from "@traycer/protocol/environment/connector-catalogue";
 import { useConfigurationKey } from "@/components/settings/environment/use-configuration-key";
 import {
   useCallback,
@@ -141,7 +142,15 @@ const DISCONNECT_FAILED = "Couldn't disconnect. Try again.";
 const UNCHANGED_CREDENTIAL = { kind: "unchanged" } as const;
 type ConnectorNextStep = "github" | DirectStartProvider;
 
-export function EnvironmentMcpServersPage(): ReactNode {
+interface ConnectorVisit {
+  readonly catalogueId: string;
+  readonly environmentId: string;
+  readonly onReturn: (connected: boolean) => void;
+}
+
+export function EnvironmentMcpServersPage(props: {
+  readonly visit?: ConnectorVisit;
+}): ReactNode {
   const configurationKey = useConfigurationKey();
   const source = useConfigurationSource();
   const services = useConnectorServices(
@@ -151,6 +160,7 @@ export function EnvironmentMcpServersPage(): ReactNode {
     <EnvironmentMcpServers
       key={`${configurationKey}:${services.viewKey}`}
       services={services}
+      visit={props.visit}
     />
   );
 }
@@ -661,7 +671,9 @@ function useSignedInAttemptRefresh(
 
 function EnvironmentMcpServers({
   services,
+  visit,
 }: {
+  readonly visit: ConnectorVisit | undefined;
   readonly services: ConnectorServicesResult;
 }): ReactNode {
   const [pendingAttempt, setPendingAttempt] = useState<{
@@ -911,12 +923,13 @@ function EnvironmentMcpServers({
       queryPending: query.isPending,
       queryError: query.isError,
       name,
-      stopControl:
-        query.isError && livePending !== null ? (
-          <Button type="button" variant="ghost" onClick={stopWaiting}>
-            Stop waiting
-          </Button>
-        ) : null,
+      stopControl: (
+        <WaitingControl
+          failed={query.isError}
+          waiting={livePending !== null}
+          stop={stopWaiting}
+        />
+      ),
       onRetryQuery: () => void query.refetch(),
       environmentId,
       viewAllowed: serviceViewAllowed(),
@@ -1236,6 +1249,52 @@ function EnvironmentMcpServers({
       null,
     );
   };
+  const dialogs = (
+    <ConnectorWriteDialogs
+      adding={adding}
+      onCloseAdding={() => setAdding(false)}
+      fallback={fallback}
+      combined={combined}
+      listed={query.data}
+      combinedUnavailable={combinedUnavailable}
+      onCloseFallback={() => setFallback(null)}
+      editingToken={editingToken}
+      onIssue={setIssue}
+      onCloseEditing={() => setEditingToken(null)}
+    />
+  );
+  if (visit !== undefined) {
+    return (
+      <McpPage>
+        <ConfigurationWriteFeedback issue={issue} />
+        {servicesNotice}
+        <VisitTarget
+          visit={visit}
+          name={name}
+          environmentId={environmentId}
+          services={services}
+          rows={combined.rows}
+          listed={query.data}
+          canEdit={canEdit}
+          pending={connectorActionsHeld(
+            false,
+            action.isPending,
+            direct.isPending,
+            Boolean(livePending),
+          )}
+          waiting={awaitingInstall !== null}
+          onRetry={() => {
+            void query.refetch();
+            void refetchConnectorServices();
+          }}
+          pageCurrent={pageCurrent}
+          runService={runService}
+          pressListedConnector={pressListedConnector}
+        />
+        {dialogs}
+      </McpPage>
+    );
+  }
   return (
     <McpPage>
       <section className="flex flex-col gap-3" aria-label="Connectors">
@@ -1372,18 +1431,7 @@ function EnvironmentMcpServers({
           )}
           onPress={(service) => runService(service, undefined)}
         />
-        <ConnectorWriteDialogs
-          adding={adding}
-          onCloseAdding={() => setAdding(false)}
-          fallback={fallback}
-          combined={combined}
-          listed={query.data}
-          combinedUnavailable={combinedUnavailable}
-          onCloseFallback={() => setFallback(null)}
-          editingToken={editingToken}
-          onIssue={setIssue}
-          onCloseEditing={() => setEditingToken(null)}
-        />
+        {dialogs}
       </section>
     </McpPage>
   );
@@ -2629,4 +2677,208 @@ function togglesFromDraft(
     }
   }
   return toggles;
+}
+
+/** A cached connected row from before the visit cannot complete a Connect. */
+function useVisitReady(
+  services: ConnectorServicesResult,
+  matches: boolean,
+): boolean {
+  const [arrival] = useState(() => ({
+    sequence: services.answer?.sequence,
+    refresh:
+      services.answer !== null && !services.isFetching
+        ? services.refetch
+        : null,
+  }));
+  useEffect(() => {
+    void arrival.refresh?.();
+  }, [arrival]);
+  return (
+    matches &&
+    services.isSuccess &&
+    !services.isFetching &&
+    services.answer !== null &&
+    services.answer.sequence !== arrival.sequence &&
+    services.isViewAllowed()
+  );
+}
+
+function VisitTarget(props: {
+  readonly visit: ConnectorVisit;
+  readonly name: string;
+  readonly environmentId: string | null;
+  readonly services: ConnectorServicesResult;
+  readonly rows: readonly EnvironmentConnectorSummary[];
+  readonly listed: readonly ConfigurationConnectorServer[];
+  readonly canEdit: boolean;
+  readonly pending: boolean;
+  readonly waiting: boolean;
+  readonly onRetry: () => void;
+  readonly pageCurrent: () => boolean;
+  readonly runService: (
+    service: EnvironmentConnectorSummary,
+    entry: ConnectorCatalogueEntry | undefined,
+  ) => void;
+  readonly pressListedConnector: (
+    server: ConfigurationConnectorServer,
+    model: ListedConnectorModel,
+  ) => void;
+}): ReactNode {
+  const { visit, services, rows, listed } = props;
+  const ready = useVisitReady(
+    services,
+    props.environmentId === visit.environmentId,
+  );
+  const service = rows.find((item) => item.catalogueId === visit.catalogueId);
+  const server = listed.find(
+    (item) => item.serverId === service?.tools?.serverId,
+  );
+  const entry = CONNECTOR_CATALOGUE.find(
+    (item) => item.id === visit.catalogueId,
+  );
+  const unavailable =
+    service === undefined ||
+    serviceActionUnavailable(service, server) ||
+    listed.some(
+      (item) =>
+        catalogueEntry(item.url)?.id === visit.catalogueId &&
+        toolsReadsDisagree({ url: item.url, combined: rows, listed }),
+    ) ||
+    (server !== undefined &&
+      catalogueEntry(server.url)?.id !== visit.catalogueId);
+  return (
+    <ConnectorVisitStep
+      visit={visit}
+      name={props.name}
+      service={service}
+      ready={ready}
+      disabled={!props.canEdit || unavailable}
+      pending={props.pending}
+      waiting={props.waiting}
+      onRetry={props.onRetry}
+      onPress={() => {
+        if (
+          service === undefined ||
+          !props.pageCurrent() ||
+          unifiedConnectStep(service).kind === "done"
+        )
+          return;
+        if (server === undefined) props.runService(service, entry);
+        else {
+          const model = listedConnectorModel(server, rows, false, listed);
+          if (model.service === service)
+            props.pressListedConnector(server, model);
+        }
+      }}
+    />
+  );
+}
+
+/** A focused Connect visit must never run the row's Disconnect action. */
+function ConnectorVisitStep(props: {
+  readonly visit: ConnectorVisit;
+  readonly name: string;
+  readonly service: EnvironmentConnectorSummary | undefined;
+  readonly ready: boolean;
+  readonly disabled: boolean;
+  readonly pending: boolean;
+  readonly waiting: boolean;
+  readonly onPress: () => void;
+  readonly onRetry: () => void;
+}): ReactNode {
+  const { visit, ready, service, pending } = props;
+  const onReturn = useRef(visit.onReturn);
+  useLayoutEffect(() => {
+    onReturn.current = visit.onReturn;
+  }, [visit.onReturn]);
+  const queries = useQueryClient();
+  const label = connectorCatalogueName(visit.catalogueId) ?? visit.catalogueId;
+  const complete =
+    ready && service !== undefined && connectorServiceConnected(service);
+  const button = useRef<HTMLButtonElement>(null);
+  const held = useRef(false);
+  useLayoutEffect(() => {
+    if (!pending) held.current = false;
+  });
+  useEffect(() => {
+    if (complete) {
+      let current = true;
+      void invalidateBotConnectorSettings(queries).then(() => {
+        if (current) onReturn.current(true);
+      });
+      return () => {
+        current = false;
+      };
+    }
+    if (!ready) return;
+    button.current?.focus();
+  }, [complete, ready, queries]);
+  return (
+    <div className="flex min-w-0 flex-col gap-3 rounded-lg border border-ring/50 bg-foreground/5 p-3">
+      <div className="flex items-center gap-3">
+        <ConnectorMark name={label} catalogueId={visit.catalogueId} />
+        <div className="min-w-0">
+          <div className="truncate font-medium">{label}</div>
+          <div className="truncate text-ui-xs text-muted-foreground">
+            {props.name}
+          </div>
+        </div>
+      </div>
+      {props.waiting ? <span role="status">Waiting for {label}</span> : null}
+      {ready && service === undefined ? (
+        <span role="status">Unavailable</span>
+      ) : null}
+      <div className="flex flex-wrap justify-end gap-2">
+        <Button
+          type="button"
+          size="sm"
+          variant="ghost"
+          onClick={() => visit.onReturn(false)}
+        >
+          Cancel
+        </Button>
+        {props.waiting || !ready || service === undefined ? (
+          <Button
+            type="button"
+            size="sm"
+            variant="outline"
+            disabled={pending}
+            onClick={props.onRetry}
+          >
+            Refresh
+          </Button>
+        ) : null}
+        <Button
+          type="button"
+          size="sm"
+          ref={button}
+          disabled={!ready || props.disabled || pending || complete}
+          onClick={() => {
+            if (held.current) return;
+            held.current = true;
+            props.onPress();
+          }}
+        >
+          Continue in browser{pending ? <MutedAgentSpinner /> : null}
+        </Button>
+      </div>
+    </div>
+  );
+}
+
+function WaitingControl({
+  failed,
+  waiting,
+  stop,
+}: {
+  readonly failed: boolean;
+  readonly waiting: boolean;
+  readonly stop: () => void;
+}): ReactNode {
+  return failed && waiting ? (
+    <Button type="button" variant="ghost" onClick={stop}>
+      Stop waiting
+    </Button>
+  ) : null;
 }

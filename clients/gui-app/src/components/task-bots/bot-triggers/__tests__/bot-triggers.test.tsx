@@ -8,6 +8,7 @@ import {
   within,
 } from "@testing-library/react";
 import { userEvent } from "@testing-library/user-event";
+import { useEffect, useRef } from "react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import {
   afterEach,
@@ -25,10 +26,11 @@ import type {
 } from "@traycer-clients/shared/host-client/bot-connector-settings";
 import type { ConnectorBindingSchema } from "@traycer/protocol/environment/connector-bindings";
 import type {
-  ConnectorBindingRead,
+  ConnectorBindingDetails,
   ConnectorBindingWrite,
   ConnectorBotKey,
 } from "@traycer/protocol/environment/connector-bot-settings";
+import type { ConnectorBindingStateWrite } from "@traycer/protocol/environment/connector-bot-settings";
 import { BotTriggersSection } from "@/components/task-bots/bot-triggers/bot-triggers-section";
 import {
   BotConnectorSettingsClientContext,
@@ -37,10 +39,16 @@ import {
   type BotConnectorSignIn,
 } from "@/hooks/bot-connectors/bot-connector-settings-client";
 import type { BotTriggerServiceAdvertisement } from "@/hooks/bot-triggers/bot-trigger-model";
+import type { BotBindingsList } from "@/hooks/bot-triggers/use-bot-connector-bindings";
 import { useBotTriggers } from "@/hooks/bot-triggers/use-bot-triggers";
 import { botConnectorQueryKeys, isBotConnectorRead } from "@/lib/query-keys";
 import { hashAppQueryKey } from "@/lib/query/query-key-hash";
 import { useAuthStore } from "@/stores/auth/auth-store";
+
+vi.mock("@/hooks/epics/use-collaborator-display-name", () => ({
+  useCollaboratorDisplayName: (_taskId: string, userId: string | null) =>
+    userId === "user-1" ? "Priya Shah" : null,
+}));
 
 const BOT: ConnectorBotKey = {
   taskId: "task-1",
@@ -68,6 +76,27 @@ const PUSH_DESCRIPTOR: ConnectorBindingSchema = {
       requiresExistingConversation: false,
       addressesBot: false,
       parameters: [{ key: "branch", type: "string", required: true }],
+    },
+  ],
+};
+const PUSH_WITH_MENTION_DESCRIPTOR: ConnectorBindingSchema = {
+  scopeKinds: ["repo"],
+  triggers: [
+    {
+      kind: "push",
+      label: "Push",
+      sender: "either",
+      requiresExistingConversation: false,
+      addressesBot: false,
+      parameters: [{ key: "branch", type: "string", required: true }],
+    },
+    {
+      kind: "mention",
+      label: "Mention",
+      sender: "human",
+      requiresExistingConversation: false,
+      addressesBot: true,
+      parameters: [],
     },
   ],
 };
@@ -153,7 +182,7 @@ function stored(input: {
   readonly installKey: string;
   readonly scopeKey: string;
   readonly triggers: ConnectorBindingWrite["triggers"];
-}): ConnectorBindingWrite {
+}): ConnectorBindingDetails {
   return {
     id: input.id,
     provider: input.provider,
@@ -164,6 +193,8 @@ function stored(input: {
     createdByUserId: "user-1",
     createdAt: STAMP,
     updatedAt: STAMP,
+    paused: false,
+    origin: "manual",
   };
 }
 
@@ -228,7 +259,8 @@ interface OptionsPage {
 }
 
 interface ServerState {
-  bindings: ConnectorBindingRead[];
+  bindings: ConnectorBindingDetails[];
+  supportsPause: boolean;
   options: Array<{ key: string; label: string }>;
   laterOptions: Array<{ key: string; label: string }>;
   /** Cursor-keyed options pages ("root" for page 1); overrides options and laterOptions when set. */
@@ -242,6 +274,8 @@ interface ServerState {
   closedOnCursor: readonly string[];
   bindingsFailure: BotConnectorSettingsFailure | null;
   writeFailure: BotConnectorSettingsFailure | null;
+  bindingUpdateFailure: BotConnectorSettingsFailure | null;
+  bindingStateFailure: BotConnectorSettingsFailure | null;
   listHold: Promise<void> | null;
   removeHold: Promise<void> | null;
   /** Holds bindings.update until it settles, so a late failure can be aimed. */
@@ -393,6 +427,7 @@ function optionsListAnswer(
 function createServer(init: Partial<ServerState>): Server {
   const state: ServerState = {
     bindings: [],
+    supportsPause: true,
     options: [
       { key: "repo:1", label: "Repo One" },
       { key: "repo:2", label: "Repo Two" },
@@ -405,6 +440,8 @@ function createServer(init: Partial<ServerState>): Server {
     closedOnCursor: [],
     bindingsFailure: null,
     writeFailure: null,
+    bindingUpdateFailure: null,
+    bindingStateFailure: null,
     listHold: null,
     removeHold: null,
     writeHold: null,
@@ -427,29 +464,21 @@ function createServer(init: Partial<ServerState>): Server {
         return (
           state.bindingsFailure ?? {
             kind: "ok",
-            answer: { op: "bindings.list", bindings: [...state.bindings] },
+            answer: {
+              op: "bindings.list",
+              bindings: [...state.bindings],
+              supportsPause: state.supportsPause,
+            },
           }
         );
       case "options.list":
         return optionsListAnswer(state, request);
       case "bindings.create":
-        if (state.writeFailure !== null) return state.writeFailure;
-        state.bindings = [...state.bindings, request.binding];
-        return {
-          kind: "ok",
-          answer: { op: "bindings.create", binding: request.binding },
-        };
-      case "bindings.update": {
-        if (state.writeFailure !== null) return state.writeFailure;
-        const updated = { ...request.binding, updatedAt: LATER };
-        state.bindings = state.bindings.map((row) =>
-          row.id === updated.id ? updated : row,
-        );
-        return {
-          kind: "ok",
-          answer: { op: "bindings.update", binding: updated },
-        };
-      }
+        return answerBindingCreate(state, request.binding);
+      case "bindings.update":
+        return answerBindingUpdate(state, request.binding);
+      case "bindings.state":
+        return answerBindingState(state, request.write);
       case "bindings.remove":
         if (state.writeFailure !== null) return state.writeFailure;
         state.bindings = state.bindings.filter(
@@ -498,6 +527,59 @@ function createServer(init: Partial<ServerState>): Server {
   };
 }
 
+function answerBindingCreate(
+  state: ServerState,
+  bindingWrite: ConnectorBindingWrite,
+): BotConnectorSettingsResult {
+  if (state.writeFailure !== null) return state.writeFailure;
+  const created: ConnectorBindingDetails = {
+    ...bindingWrite,
+    paused: false,
+    origin: "manual",
+  };
+  state.bindings = [...state.bindings, created];
+  return {
+    kind: "ok",
+    answer: { op: "bindings.create", binding: created },
+  };
+}
+
+function answerBindingUpdate(
+  state: ServerState,
+  bindingWrite: ConnectorBindingWrite,
+): BotConnectorSettingsResult {
+  const failure = state.bindingUpdateFailure ?? state.writeFailure;
+  if (failure !== null) return failure;
+  const previous = state.bindings.find((row) => row.id === bindingWrite.id);
+  if (previous === undefined) return { kind: "not_found" };
+  const updated = {
+    ...bindingWrite,
+    paused: previous.paused,
+    origin: previous.origin,
+    updatedAt: LATER,
+  };
+  state.bindings = state.bindings.map((row) =>
+    row.id === updated.id ? updated : row,
+  );
+  return { kind: "ok", answer: { op: "bindings.update", binding: updated } };
+}
+
+function answerBindingState(
+  state: ServerState,
+  write: ConnectorBindingStateWrite,
+): BotConnectorSettingsResult {
+  const failure = state.bindingStateFailure ?? state.writeFailure;
+  if (failure !== null) return failure;
+  const previous = state.bindings.find((row) => row.id === write.bindingId);
+  if (previous === undefined) return { kind: "not_found" };
+  if (previous.updatedAt !== write.updatedAt) return { kind: "stale" };
+  const updated = { ...previous, paused: write.paused, updatedAt: LATER };
+  state.bindings = state.bindings.map((row) =>
+    row.id === updated.id ? updated : row,
+  );
+  return { kind: "ok", answer: { op: "bindings.state", binding: updated } };
+}
+
 function optionsForPage(
   state: Pick<ServerState, "options" | "laterOptions">,
   cursor: string | undefined,
@@ -519,11 +601,9 @@ function bindingsKey(server: Server) {
 }
 
 function cachedTriggers(queryClient: QueryClient, server: Server) {
-  const list = queryClient.getQueryData<readonly ConnectorBindingRead[]>(
-    bindingsKey(server),
-  );
+  const list = queryClient.getQueryData<BotBindingsList>(bindingsKey(server));
   if (list === undefined) throw new Error("bindings cache is empty");
-  const row = list.find((item) => item.id === "b1");
+  const row = list.bindings.find((item) => item.id === "b1");
   if (row === undefined) throw new Error("b1 is not cached");
   return row.triggers;
 }
@@ -577,7 +657,9 @@ interface MountOptions {
   readonly injected: boolean;
   readonly bot: ConnectorBotKey;
   readonly services: readonly BotTriggerServiceAdvertisement[];
-  readonly onConnectors: () => void;
+  readonly onConnectors: (provider: string) => void;
+  readonly expandAddByHand?: boolean;
+  readonly editStoredRows?: boolean;
   readonly canEdit?: boolean;
   /** When set, this client is the session instead of `server.client`. */
   readonly client?: FakeClient;
@@ -590,9 +672,11 @@ const BASE: MountOptions = {
   bot: BOT,
   services: [LINEAR],
   onConnectors: () => undefined,
+  expandAddByHand: true,
 };
 
 function Harness(props: MountOptions) {
+  const openedEditButtons = useRef(new WeakSet<HTMLButtonElement>());
   const controller = useBotTriggers({
     bot: props.bot,
     services: props.services,
@@ -600,6 +684,27 @@ function Harness(props: MountOptions) {
     newId,
     canEdit: props.canEdit ?? true,
   });
+  useEffect(() => {
+    if (controller.phase !== "ready") return;
+    if (props.editStoredRows !== false) {
+      for (const edit of screen.queryAllByRole("button", { name: "Edit" })) {
+        if (!(edit instanceof HTMLButtonElement)) continue;
+        if (edit.disabled) continue;
+        if (openedEditButtons.current.has(edit)) continue;
+        openedEditButtons.current.add(edit);
+        edit.click();
+      }
+    }
+    if (props.expandAddByHand === false) return;
+    const add = screen.queryByRole("button", { name: "Add by hand" });
+    if (add?.getAttribute("aria-expanded") === "false") add.click();
+  }, [
+    controller.bindings,
+    controller.phase,
+    controller.services,
+    props.editStoredRows,
+    props.expandAddByHand,
+  ]);
   return (
     <>
       <span data-testid="triggers-save-blocked">
@@ -771,6 +876,8 @@ function controlDisabled(element: HTMLElement): boolean {
 
 /** The service section has drawn: the bindings read answered and the scope list is in. */
 async function scopeLoaded(): Promise<HTMLElement> {
+  const add = screen.queryByRole("button", { name: "Add by hand" });
+  if (add?.getAttribute("aria-expanded") === "false") fireEvent.click(add);
   return screen.findByRole("combobox", { name: "Scope" });
 }
 
@@ -780,7 +887,9 @@ describe("Triggers section while closed", () => {
     const server = createServer({ bindings: [MAIN_ONLY] });
     mount(server, BASE);
 
-    expect(screen.getByRole("heading", { name: "Triggers" })).toBeTruthy();
+    expect(
+      screen.getByRole("heading", { name: "Event triggers" }),
+    ).toBeTruthy();
     expect(screen.queryByText("Linear")).toBeNull();
     expect(screen.queryByRole("button", { name: "Save" })).toBeNull();
     expect(server.requests).toEqual([]);
@@ -790,7 +899,9 @@ describe("Triggers section while closed", () => {
     const server = createServer({ bindings: [MAIN_ONLY] });
     mount(server, { ...BASE, injected: false });
 
-    expect(screen.getByRole("heading", { name: "Triggers" })).toBeTruthy();
+    expect(
+      screen.getByRole("heading", { name: "Event triggers" }),
+    ).toBeTruthy();
     expect(screen.queryByText("Linear")).toBeNull();
     expect(screen.queryByRole("button", { name: "Save" })).toBeNull();
     expect(server.requests).toEqual([]);
@@ -814,7 +925,9 @@ describe("Triggers section while closed", () => {
         expect(screen.queryByTestId("bot-triggers-loading")).toBeNull();
       });
 
-      expect(screen.getByRole("heading", { name: "Triggers" })).toBeTruthy();
+      expect(
+        screen.getByRole("heading", { name: "Event triggers" }),
+      ).toBeTruthy();
       expect(screen.queryByText("Couldn't load Triggers.")).toBeNull();
       expect(screen.queryByRole("button", { name: "Retry" })).toBeNull();
       expect(screen.queryByText("Linear")).toBeNull();
@@ -823,6 +936,239 @@ describe("Triggers section while closed", () => {
       expect(only(server, "options.list")).toHaveLength(0);
     },
   );
+});
+
+describe("trigger row origin and pause state", () => {
+  it("pauses before an edited trigger and spends the returned version", async () => {
+    const server = createServer({ bindings: [MAIN_ONLY] });
+    const user = userEvent.setup();
+    mount(server, {
+      ...BASE,
+      services: [{ ...LINEAR, descriptor: PUSH_WITH_MENTION_DESCRIPTOR }],
+      expandAddByHand: false,
+      editStoredRows: false,
+    });
+    const service = await screen.findByTestId("bot-trigger-service-linear");
+    await user.click(within(service).getByRole("button", { name: "Edit" }));
+    fireEvent.change(within(service).getByRole("textbox", { name: "branch" }), {
+      target: { value: "release" },
+    });
+    await user.click(
+      within(service).getByRole("switch", { name: "Pause Repo One" }),
+    );
+    expect(
+      within(service).queryByRole("checkbox", { name: "Mention" }),
+    ).toBeNull();
+    await user.click(saveButton());
+
+    await waitFor(() =>
+      expect(only(server, "bindings.update")).toHaveLength(1),
+    );
+    expect(
+      server.requests
+        .filter(
+          (request) =>
+            request.op === "bindings.state" || request.op === "bindings.update",
+        )
+        .map((request) => request.op),
+    ).toEqual(["bindings.state", "bindings.update"]);
+    expect(single(only(server, "bindings.state")).write).toMatchObject({
+      bindingId: MAIN_ONLY.id,
+      paused: true,
+      updatedAt: STAMP,
+    });
+    expect(single(only(server, "bindings.update")).binding).toMatchObject({
+      id: MAIN_ONLY.id,
+      updatedAt: LATER,
+      triggers: [{ kind: "push", parameters: { branch: "release" } }],
+    });
+  });
+
+  it("edits before resuming and never offers Mention from a paused row", async () => {
+    const paused = { ...MAIN_ONLY, paused: true };
+    const server = createServer({ bindings: [paused] });
+    const user = userEvent.setup();
+    mount(server, {
+      ...BASE,
+      services: [{ ...LINEAR, descriptor: PUSH_WITH_MENTION_DESCRIPTOR }],
+      expandAddByHand: false,
+      editStoredRows: false,
+    });
+    const service = await screen.findByTestId("bot-trigger-service-linear");
+    await user.click(within(service).getByRole("button", { name: "Edit" }));
+    expect(
+      within(service).queryByRole("checkbox", { name: "Mention" }),
+    ).toBeNull();
+    fireEvent.change(within(service).getByRole("textbox", { name: "branch" }), {
+      target: { value: "release" },
+    });
+    await user.click(
+      within(service).getByRole("switch", { name: "Resume Repo One" }),
+    );
+    expect(
+      within(service).queryByRole("checkbox", { name: "Mention" }),
+    ).toBeNull();
+    await user.click(saveButton());
+
+    await waitFor(() => expect(only(server, "bindings.state")).toHaveLength(1));
+    expect(
+      server.requests
+        .filter(
+          (request) =>
+            request.op === "bindings.state" || request.op === "bindings.update",
+        )
+        .map((request) => request.op),
+    ).toEqual(["bindings.update", "bindings.state"]);
+    expect(single(only(server, "bindings.update")).binding).toMatchObject({
+      id: MAIN_ONLY.id,
+      updatedAt: STAMP,
+      triggers: [{ kind: "push", parameters: { branch: "release" } }],
+    });
+    expect(single(only(server, "bindings.state")).write).toMatchObject({
+      bindingId: MAIN_ONLY.id,
+      paused: false,
+      updatedAt: LATER,
+    });
+  });
+
+  it("retries a failed edit after pausing without spending the pause version twice", async () => {
+    const server = createServer({
+      bindings: [MAIN_ONLY],
+      bindingUpdateFailure: { kind: "unavailable" },
+    });
+    const user = userEvent.setup();
+    mount(server, {
+      ...BASE,
+      services: [{ ...LINEAR, descriptor: PUSH_WITH_MENTION_DESCRIPTOR }],
+      expandAddByHand: false,
+      editStoredRows: false,
+    });
+    const service = await screen.findByTestId("bot-trigger-service-linear");
+    await user.click(within(service).getByRole("button", { name: "Edit" }));
+    fireEvent.change(within(service).getByRole("textbox", { name: "branch" }), {
+      target: { value: "release" },
+    });
+    await user.click(
+      within(service).getByRole("switch", { name: "Pause Repo One" }),
+    );
+    await user.click(saveButton());
+    await screen.findByText("Couldn't save Triggers. Save again to retry.");
+    expect(only(server, "bindings.state")).toHaveLength(1);
+    expect(only(server, "bindings.update")).toHaveLength(1);
+
+    server.state.bindingUpdateFailure = null;
+    await user.click(saveButton());
+    await waitFor(() =>
+      expect(only(server, "bindings.update")).toHaveLength(2),
+    );
+    expect(only(server, "bindings.state")).toHaveLength(1);
+    expect(
+      only(server, "bindings.update").map(
+        (request) => request.binding.updatedAt,
+      ),
+    ).toEqual([LATER, LATER]);
+  });
+
+  it("retries resume state after an edit without repeating saved content", async () => {
+    const server = createServer({
+      bindings: [{ ...MAIN_ONLY, paused: true }],
+      bindingStateFailure: { kind: "unavailable" },
+    });
+    const user = userEvent.setup();
+    mount(server, {
+      ...BASE,
+      services: [{ ...LINEAR, descriptor: PUSH_WITH_MENTION_DESCRIPTOR }],
+      expandAddByHand: false,
+      editStoredRows: false,
+    });
+    const service = await screen.findByTestId("bot-trigger-service-linear");
+    await user.click(within(service).getByRole("button", { name: "Edit" }));
+    fireEvent.change(within(service).getByRole("textbox", { name: "branch" }), {
+      target: { value: "release" },
+    });
+    await user.click(
+      within(service).getByRole("switch", { name: "Resume Repo One" }),
+    );
+    await user.click(saveButton());
+    await screen.findByText("Couldn't save Triggers. Save again to retry.");
+    expect(only(server, "bindings.update")).toHaveLength(1);
+    expect(only(server, "bindings.state")).toHaveLength(1);
+
+    server.state.bindingStateFailure = null;
+    await user.click(saveButton());
+    await waitFor(() => expect(only(server, "bindings.state")).toHaveLength(2));
+    expect(only(server, "bindings.update")).toHaveLength(1);
+    expect(
+      only(server, "bindings.state").map((request) => request.write.updatedAt),
+    ).toEqual([LATER, LATER]);
+  });
+
+  it("keeps Add by hand collapsed until asked and saves pause through the state route", async () => {
+    const chatRule: ConnectorBindingDetails = {
+      ...stored({
+        id: "chat-rule",
+        provider: "linear",
+        installKey: "L1",
+        scopeKey: "repo:2",
+        triggers: [{ kind: "push", parameters: { branch: "main" } }],
+      }),
+      origin: "chat",
+    };
+    const manualRule = stored({
+      id: "manual-rule",
+      provider: "linear",
+      installKey: "L1",
+      scopeKey: "repo:1",
+      triggers: [{ kind: "push", parameters: { branch: "release" } }],
+    });
+    const server = createServer({ bindings: [manualRule, chatRule] });
+    const user = userEvent.setup();
+    mount(server, { ...BASE, expandAddByHand: false });
+
+    const service = await screen.findByTestId("bot-trigger-service-linear");
+    expect(screen.queryByRole("combobox", { name: "Scope" })).toBeNull();
+    expect(within(service).getByText("By hand · Priya Shah")).not.toBeNull();
+    expect(within(service).getByText("From chat · Priya Shah")).not.toBeNull();
+    await user.click(screen.getByRole("button", { name: "Add by hand" }));
+    await screen.findByRole("combobox", { name: "Scope" });
+
+    const pause = within(service).getByRole("switch", {
+      name: "Pause Repo Two",
+    });
+    await user.click(pause);
+    expect(
+      within(service).getByRole("switch", { name: "Resume Repo Two" }),
+    ).not.toBeNull();
+    await user.click(saveButton());
+
+    await waitFor(() => {
+      expect(only(server, "bindings.state")).toHaveLength(1);
+    });
+    expect(single(only(server, "bindings.state")).write).toEqual({
+      ...BOT,
+      bindingId: "chat-rule",
+      paused: true,
+      updatedAt: STAMP,
+    });
+    expect(only(server, "bindings.update")).toEqual([]);
+    expect(within(service).getByText("Paused")).not.toBeNull();
+  });
+
+  it("hides pause controls when the server says it does not store pause", async () => {
+    const rule = stored({
+      id: "legacy-rule",
+      provider: "linear",
+      installKey: "L1",
+      scopeKey: "repo:1",
+      triggers: [{ kind: "push", parameters: { branch: "main" } }],
+    });
+    const server = createServer({ bindings: [rule], supportsPause: false });
+    mount(server, BASE);
+
+    const service = await screen.findByTestId("bot-trigger-service-linear");
+    expect(within(service).getByText("By hand · Priya Shah")).not.toBeNull();
+    expect(within(service).queryByRole("switch")).toBeNull();
+  });
 });
 
 describe("Triggers reads", () => {
@@ -850,10 +1196,11 @@ describe("Triggers reads", () => {
 
     await scopeLoaded();
 
-    expect(queryClient.getQueryData(bindingsKey(server))).toStrictEqual([
-      MULTI,
-      SLACK_ROW,
-    ]);
+    expect(queryClient.getQueryData(bindingsKey(server))).toStrictEqual({
+      op: "bindings.list",
+      bindings: [MULTI, SLACK_ROW],
+      supportsPause: true,
+    });
     expect(screen.queryByText("channel:C1")).toBeNull();
     expect(screen.queryByText("Slack")).toBeNull();
     expect(screen.getAllByRole("checkbox", { name: "Push" })).toHaveLength(2);
@@ -978,9 +1325,9 @@ describe("Triggers reads", () => {
     });
     expect(
       within(cardG1).getByRole("button", {
-        name: "Open Connectors to set up GitHub (acme-org)",
+        name: "Connect GitHub (acme-org)",
       }).textContent,
-    ).toContain("Open Connectors");
+    ).toContain("Connect");
     expect(saveButton().disabled).toBe(true);
 
     expect(
@@ -1188,7 +1535,7 @@ describe("Triggers services", () => {
 
     await user.click(
       await screen.findByRole("button", {
-        name: "Open Connectors to set up Linear",
+        name: "Connect Linear",
       }),
     );
 
@@ -1205,7 +1552,7 @@ describe("Triggers services", () => {
 
     await user.click(
       await screen.findByRole("button", {
-        name: "Open Connectors to set up Linear",
+        name: "Connect Linear",
       }),
     );
 
@@ -1231,31 +1578,39 @@ describe("Triggers services", () => {
 describe("Triggers reconnect", () => {
   it("keeps a disconnected service's triggers inactive and restores them without creating", async () => {
     const server = createServer({ bindings: [MAIN_ONLY] });
+    const user = userEvent.setup();
     const { rerender } = renderTriggers(server, {
       ...BASE,
       services: [LINEAR_DISCONNECTED],
+      editStoredRows: false,
     });
 
-    const retained = await screen.findByTestId("bot-trigger-kind-b1-push");
-    expect(isChecked(retained)).toBe(true);
-    expect(controlDisabled(retained)).toBe(true);
-    expect(branchInput().disabled).toBe(true);
-    expect(branchInput().value).toBe("main");
+    const service = await screen.findByTestId("bot-trigger-service-linear");
+    expect(within(service).getByText("Push")).not.toBeNull();
     expect(
-      screen.getByRole("button", { name: "Open Connectors to set up Linear" }),
-    ).toBeTruthy();
+      controlDisabled(within(service).getByRole("button", { name: "Edit" })),
+    ).toBe(true);
+    expect(screen.getByRole("button", { name: "Connect Linear" })).toBeTruthy();
     expect(screen.queryByRole("combobox", { name: "Scope" })).toBeNull();
     expect(saveButton().disabled).toBe(true);
     expect(only(server, "options.list")).toHaveLength(0);
     expect(only(server, "bindings.create")).toHaveLength(0);
 
-    rerender(BASE);
+    rerender({ ...BASE, editStoredRows: false });
 
-    await waitFor(() => {
-      expect(
-        controlDisabled(screen.getByTestId("bot-trigger-kind-b1-push")),
-      ).toBe(false);
+    const reconnectedService = await screen.findByTestId(
+      "bot-trigger-service-linear",
+    );
+    const editAfterReconnect = within(reconnectedService).getByRole("button", {
+      name: "Edit",
     });
+    await waitFor(() =>
+      expect(controlDisabled(editAfterReconnect)).toBe(false),
+    );
+    await user.click(editAfterReconnect);
+    const retained = await screen.findByTestId("bot-trigger-kind-b1-push");
+    expect(isChecked(retained)).toBe(true);
+    expect(controlDisabled(retained)).toBe(false);
     expect(branchInput().value).toBe("main");
     expect(controlDisabled(screen.getByTestId("bot-trigger-remove-b1"))).toBe(
       false,
@@ -1270,8 +1625,10 @@ describe("Triggers reconnect", () => {
       ...BASE,
       services: [LINEAR_DISCONNECTED],
     });
+    const service = await screen.findByTestId("bot-trigger-service-linear");
+    expect(within(service).getByText("Push")).not.toBeNull();
     expect(
-      controlDisabled(await screen.findByTestId("bot-trigger-kind-b1-push")),
+      controlDisabled(within(service).getByRole("button", { name: "Edit" })),
     ).toBe(true);
     server.state.bindings = [];
     await act(async () => {
@@ -1283,9 +1640,7 @@ describe("Triggers reconnect", () => {
     await waitFor(() => {
       expect(screen.queryByTestId("bot-trigger-kind-b1-push")).toBeNull();
     });
-    expect(
-      screen.getByRole("button", { name: "Open Connectors to set up Linear" }),
-    ).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Connect Linear" })).toBeTruthy();
     expect(
       screen.queryByText("Couldn't save Triggers. Save again to retry."),
     ).toBeNull();
@@ -1296,7 +1651,7 @@ describe("Triggers reconnect", () => {
   it.each<{
     readonly name: string;
     readonly service: BotTriggerServiceAdvertisement;
-    readonly binding: ConnectorBindingWrite;
+    readonly binding: ConnectorBindingDetails;
     readonly visible: boolean;
   }>([
     {
@@ -1332,65 +1687,129 @@ describe("Triggers reconnect", () => {
       expect(row).toBeNull();
       return;
     }
-    if (row === null) throw new Error("expected the retained binding row");
-    expect(controlDisabled(row)).toBe(true);
+    const serviceCard = screen.getByTestId(
+      `bot-trigger-service-${service.provider}`,
+    );
+    expect(within(serviceCard).getByText("Push")).not.toBeNull();
     expect(
       controlDisabled(
-        screen.getByTestId(`bot-trigger-param-${binding.id}-push-branch`),
+        within(serviceCard).getByRole("button", { name: "Edit" }),
       ),
     ).toBe(true);
   });
 
   it("refetches triggers and marks Channels stale when the service disconnects, keeping the edit", async () => {
     const server = createServer({ bindings: [MAIN_ONLY] });
-    const { queryClient, rerender } = renderTriggers(server, BASE);
+    const user = userEvent.setup();
+    const { queryClient, rerender } = renderTriggers(server, {
+      ...BASE,
+      editStoredRows: false,
+    });
     const channelsKey = botConnectorQueryKeys.channels(
       readScope(server.client),
       BOT,
     );
     queryClient.setQueryData(channelsKey, []);
+    const service = await screen.findByTestId("bot-trigger-service-linear");
+    const editBeforeDisconnect = within(service).getByRole("button", {
+      name: "Edit",
+    });
+    await waitFor(() =>
+      expect(controlDisabled(editBeforeDisconnect)).toBe(false),
+    );
+    await user.click(editBeforeDisconnect);
     await screen.findByTestId("bot-trigger-kind-b1-push");
     expect(only(server, "bindings.list")).toHaveLength(1);
     fireEvent.change(branchInput(), { target: { value: "topic" } });
 
-    rerender({ ...BASE, services: [LINEAR_DISCONNECTED] });
+    rerender({
+      ...BASE,
+      editStoredRows: false,
+      services: [LINEAR_DISCONNECTED],
+    });
 
     await waitFor(() => {
       expect(only(server, "bindings.list")).toHaveLength(2);
     });
-    expect(branchInput().value).toBe("topic");
-    expect(controlDisabled(branchInput())).toBe(true);
     expect(
-      controlDisabled(screen.getByTestId("bot-trigger-kind-b1-push")),
+      controlDisabled(
+        within(screen.getByTestId("bot-trigger-service-linear")).getByRole(
+          "button",
+          { name: "Edit" },
+        ),
+      ),
     ).toBe(true);
+    expect(screen.queryByRole("textbox", { name: "branch" })).toBeNull();
     expect(queryClient.getQueryState(channelsKey)?.isInvalidated).toBe(true);
-    expect(
-      screen.getByRole("button", { name: "Open Connectors to set up Linear" }),
-    ).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Connect Linear" })).toBeTruthy();
     expect(only(server, "bindings.create")).toHaveLength(0);
     expect(only(server, "bindings.remove")).toHaveLength(0);
+
+    rerender({ ...BASE, editStoredRows: false });
+    const reconnectedService = await screen.findByTestId(
+      "bot-trigger-service-linear",
+    );
+    const edit = within(reconnectedService).getByRole("button", {
+      name: "Edit",
+    });
+    await waitFor(() => expect(controlDisabled(edit)).toBe(false));
+    await user.click(edit);
+    expect(branchInput().value).toBe("topic");
   });
 
   it("saves a returned row after the advertisement install changes and holds the edit while disconnected", async () => {
     const server = createServer({ bindings: [MAIN_ONLY] });
     const user = userEvent.setup();
-    const { rerender } = renderTriggers(server, BASE);
+    const { rerender } = renderTriggers(server, {
+      ...BASE,
+      editStoredRows: false,
+    });
+    const service = await screen.findByTestId("bot-trigger-service-linear");
+    const edit = within(service).getByRole("button", { name: "Edit" });
+    await waitFor(() => expect(controlDisabled(edit)).toBe(false));
+    await user.click(edit);
     await screen.findByTestId("bot-trigger-kind-b1-push");
     fireEvent.change(branchInput(), { target: { value: "topic" } });
     expect(saveButton().disabled).toBe(false);
 
-    rerender({ ...BASE, services: [LINEAR_DISCONNECTED] });
+    rerender({
+      ...BASE,
+      editStoredRows: false,
+      services: [LINEAR_DISCONNECTED],
+    });
 
     await waitFor(() => {
       expect(only(server, "bindings.list")).toHaveLength(2);
     });
-    expect(branchInput().value).toBe("topic");
-    expect(controlDisabled(branchInput())).toBe(true);
     expect(saveButton().disabled).toBe(true);
     expect(only(server, "bindings.update")).toHaveLength(0);
+    expect(
+      controlDisabled(
+        within(screen.getByTestId("bot-trigger-service-linear")).getByRole(
+          "button",
+          { name: "Edit" },
+        ),
+      ),
+    ).toBe(true);
+    expect(screen.queryByRole("textbox", { name: "branch" })).toBeNull();
 
-    rerender({ ...BASE, services: [LINEAR_L2] });
+    rerender({
+      ...BASE,
+      editStoredRows: false,
+      services: [LINEAR_L2],
+    });
 
+    const reconnectedService = await screen.findByTestId(
+      "bot-trigger-service-linear",
+    );
+    const editAfterReconnect = within(reconnectedService).getByRole("button", {
+      name: "Edit",
+    });
+    await waitFor(() =>
+      expect(controlDisabled(editAfterReconnect)).toBe(false),
+    );
+    await user.click(editAfterReconnect);
+    expect(branchInput().value).toBe("topic");
     await waitFor(() => {
       expect(saveButton().disabled).toBe(false);
     });
@@ -1607,8 +2026,9 @@ describe("Triggers update", () => {
       expect(only(server, "bindings.list")).toHaveLength(2);
     });
     const update = single(only(server, "bindings.update"));
+    const { paused: _paused, origin: _origin, ...expectedWrite } = MULTI;
     expect(update.binding).toStrictEqual({
-      ...MULTI,
+      ...expectedWrite,
       updatedAt: STAMP,
       triggers: [
         { kind: "push", parameters: { branch: "release", extra: "kept" } },
@@ -1890,7 +2310,7 @@ describe("Triggers write answers", () => {
     });
     await scopeLoaded();
     fireEvent.change(branchInput(), { target: { value: "release" } });
-    const fresh: ConnectorBindingRead = {
+    const fresh: ConnectorBindingDetails = {
       ...row,
       updatedAt: LATER,
       triggers: [
@@ -1928,8 +2348,9 @@ describe("Triggers write answers", () => {
       expect(only(server, "bindings.update")).toHaveLength(2);
     });
     const second = only(server, "bindings.update")[1];
+    const { paused: _paused, origin: _origin, ...expectedWrite } = fresh;
     expect(second.binding).toStrictEqual({
-      ...fresh,
+      ...expectedWrite,
       triggers: [
         { kind: "push", parameters: { branch: "release", note: "theirs" } },
         { kind: "future_kind", parameters: { depth: 9 } },
@@ -1991,7 +2412,9 @@ describe("Triggers reads that fail", () => {
     mount(server, BASE);
 
     expect(await screen.findByText("Couldn't load Triggers.")).toBeTruthy();
-    expect(screen.getByRole("heading", { name: "Triggers" })).toBeTruthy();
+    expect(
+      screen.getByRole("heading", { name: "Event triggers" }),
+    ).toBeTruthy();
     expect(screen.getByRole("button", { name: "Retry" })).toBeTruthy();
     expect(screen.queryByText("Linear")).toBeNull();
     expect(screen.queryByRole("button", { name: "Save" })).toBeNull();
@@ -2356,15 +2779,23 @@ describe("Triggers held across sign-in, disconnect, and undo", () => {
 
   it("leaves triggers inactive when the dialog cannot edit", async () => {
     const server = createServer({ bindings: [MAIN_ONLY] });
-    mount(server, { ...BASE, canEdit: false });
+    mount(server, {
+      ...BASE,
+      canEdit: false,
+      expandAddByHand: false,
+    });
 
+    const service = await screen.findByTestId("bot-trigger-service-linear");
+    expect(within(service).getByText("Push")).not.toBeNull();
     expect(
-      controlDisabled(await screen.findByTestId("bot-trigger-kind-b1-push")),
+      controlDisabled(within(service).getByRole("button", { name: "Edit" })),
     ).toBe(true);
-    expect(branchInput().disabled).toBe(true);
-    expect(controlDisabled(screen.getByTestId("bot-trigger-remove-b1"))).toBe(
-      true,
-    );
+    expect(
+      within(service).queryByRole("textbox", { name: "branch" }),
+    ).toBeNull();
+    expect(
+      within(service).queryByRole("button", { name: "Remove" }),
+    ).toBeNull();
     expect(saveButton().disabled).toBe(true);
     expect(saveGateText()).toBe("open");
     expect(only(server, "bindings.update")).toHaveLength(0);
@@ -2754,7 +3185,11 @@ describe("Triggers page, save, and conflict races", () => {
       await waitFor(() => {
         const state = queryClient.getQueryState(bindingsKey(server));
         expect(state?.fetchStatus).toBe("idle");
-        expect(queryClient.getQueryData(bindingsKey(server))).toEqual([]);
+        expect(queryClient.getQueryData(bindingsKey(server))).toEqual({
+          op: "bindings.list",
+          bindings: [],
+          supportsPause: true,
+        });
         expect(screen.getByText(remainingLabel)).toBeTruthy();
         expect(screen.queryByTestId(branchId)).toBeNull();
       });
@@ -3238,10 +3673,11 @@ describe("Triggers webhook", () => {
           client.notify();
         }
         const scope = readScope(client);
-        queryClient.setQueryData(
-          botConnectorQueryKeys.bindings(scope, bot),
-          [],
-        );
+        queryClient.setQueryData(botConnectorQueryKeys.bindings(scope, bot), {
+          op: "bindings.list",
+          bindings: [],
+          supportsPause: true,
+        });
         queryClient.setQueryData(
           botConnectorQueryKeys.webhook(scope, bot),
           server.state.webhook,

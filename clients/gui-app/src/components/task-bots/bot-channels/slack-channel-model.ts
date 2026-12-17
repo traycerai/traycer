@@ -53,31 +53,26 @@ export type SlackHandleFieldHints = {
   readonly invalid: boolean;
   readonly formatHint: string | null;
   readonly showFormatHint: boolean;
-  readonly showConnectHint: boolean;
 };
 
 export function slackHandleFieldHints(input: {
   readonly text: string;
   readonly taken: boolean;
   readonly disabled: boolean;
-  readonly connecting: boolean;
 }): SlackHandleFieldHints {
   if (input.taken || input.disabled) {
     return {
       invalid: input.taken,
       formatHint: null,
       showFormatHint: false,
-      showConnectHint: false,
     };
   }
   const formatHint = slackHandleFormatHint(input.text);
   const valid = formatHint === null;
-  const showConnectHint = input.connecting && valid;
   return {
     invalid: !valid,
     formatHint,
     showFormatHint: formatHint !== null,
-    showConnectHint,
   };
 }
 

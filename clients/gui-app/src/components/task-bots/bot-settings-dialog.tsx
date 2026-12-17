@@ -1,4 +1,6 @@
 import {
+  lazy,
+  Suspense,
   useCallback,
   useEffect,
   useId,
@@ -17,13 +19,20 @@ import {
   HANDLE_FIELD,
   useBotChannelsForm,
   type BotChannelsForm,
+  type BotSettingsFieldWrite as FieldWrite,
 } from "@/components/task-bots/bot-channels/use-bot-channels-form";
 import { BotTriggersSection } from "@/components/task-bots/bot-triggers/bot-triggers-section";
 import {
   useBotTriggers,
   type BotTriggersController,
 } from "@/hooks/bot-triggers/use-bot-triggers";
-import { navigateToSettingsSection } from "@/lib/settings-navigation";
+import { Tabs, TabsList, TabsTrigger, TabsContent } from "@/components/ui/tabs";
+import type { ConnectorProviderId } from "@traycer/protocol/environment/connector-bindings";
+import { connectorSettingsIntent } from "@/lib/settings-navigation";
+import type { ConnectorSettingsIntent } from "@/stores/tabs/settings-open-intent-store";
+import { useWriteSlot } from "@/hooks/use-write-slot";
+import { useLiveFlag } from "@/components/settings/environment/configuration-source";
+import { useBotEditorSheet } from "@/hooks/ui/use-bot-editor-sheet";
 import { BotMascot } from "@/components/task-bots/bot-mascot";
 import { DeleteBotDialog } from "@/components/task-bots/delete-bot-dialog";
 import { chatRow } from "@/components/task-bots/chat-rows";
@@ -55,7 +64,7 @@ import { useEpicSetChatDescription } from "@/hooks/epic/use-epic-set-chat-descri
 import { useBotDeleteOffer } from "@/hooks/epic/use-bot-delete-refusal";
 import { connectorBotKeyOf } from "@/hooks/bot-connectors/connector-bot-key";
 import { useHostSupportsMethod } from "@/hooks/host/use-host-supports-method";
-import { useIsMobileViewport } from "@/hooks/ui/use-mobile-viewport";
+
 import { useEpicStore } from "@/hooks/use-epic-store";
 import { useMaybeOpenEpicHandle } from "@/providers/use-open-epic-handle";
 import { botsForPane, classifiableChat } from "@/lib/bots-in-tasks";
@@ -128,14 +137,43 @@ function BotSettingsDialog(props: {
 }): ReactNode {
   const { viewTabId } = props;
   const sessionHostId = useEpicSessionHostId();
-  const sheet = useIsMobileViewport();
+  const sheet = useBotEditorSheet();
   const chat = useEpicStore((state) =>
     chatRow(state.chats.byId, props.botChatId),
   );
   if (chat === null) return null;
   const hostId = chat.hostId ?? sessionHostId;
   if (hostId === null) return null;
+  return (
+    <BotSettingsEditor
+      {...props}
+      chat={chat}
+      hostId={hostId}
+      sheet={sheet}
+      viewTabId={viewTabId}
+    />
+  );
+}
+function BotSettingsEditor(props: {
+  readonly epicId: string;
+  readonly opening: number;
+  readonly viewTabId: string;
+  readonly chat: ChatProjection;
+  readonly hostId: string;
+  readonly opener: HTMLElement | null;
+  readonly anchor: BotSettingsAnchorLease;
+  readonly sheet: boolean;
+}): ReactNode {
+  const { chat, hostId, sheet, viewTabId } = props;
+  const [mascot, setMascot] = useState(() =>
+    savedChatAppearance(chat.id, chat.appearance ?? null),
+  );
   const formProps: BotSettingsFormProps = {
+    mascot,
+    setMascot,
+    sheet,
+    opener: props.opener,
+    anchor: props.anchor,
     epicId: props.epicId,
     opening: props.opening,
     viewTabId,
@@ -148,26 +186,13 @@ function BotSettingsDialog(props: {
   // it has no connector settings to draw.
   const bot = connectorBotKeyOf(props.epicId, chat);
   // Every host write here goes to the host that owns the chat.
-  const form =
-    bot === null ? (
-      <BotSettingsForm key={props.opening} {...formProps} />
-    ) : (
-      <BotSettingsFormWithConnectors
-        key={props.opening}
-        {...formProps}
-        bot={bot}
-      />
-    );
-  return (
-    <BotSettingsSurface
-      key={sheet ? "sheet" : "dialog"}
-      sheet={sheet}
-      opener={props.opener}
-      anchor={props.anchor}
-      form={form}
-      onClose={() => {
-        closeSettingsOf(props.epicId, props.botChatId, props.opening);
-      }}
+  return bot === null ? (
+    <BotSettingsForm key={props.opening} {...formProps} />
+  ) : (
+    <BotSettingsFormWithConnectors
+      key={props.opening}
+      {...formProps}
+      bot={bot}
     />
   );
 }
@@ -260,8 +285,10 @@ function BotSettingsSurface(props: {
   readonly onClose: () => void;
 }): ReactNode {
   const completion = useRef<(() => void) | null>(null);
+  const surface = useRef<HTMLElement | null>(null);
   const markPresented = useCallback(
     (node: HTMLElement | null): void => {
+      surface.current = node;
       if (node !== null && completion.current === null)
         completion.current = props.anchor.present();
     },
@@ -297,7 +324,12 @@ function BotSettingsSurface(props: {
         onFocusReturnComplete={completeFocusReturn}
         returnFocusTo={props.opener}
         layout="padded"
-        className="sm:max-w-130"
+        className="h-[min(30.5rem,calc(var(--spacing-safe-dvh)-var(--spacing-safe-bottom)-2rem))] grid-rows-[auto_minmax(0,1fr)_auto] overflow-visible sm:max-w-xl"
+        onPointerDownOutside={(event) => {
+          // A backdrop press dismisses just the visible submenu.
+          if (surface.current?.querySelector("[data-channel-submenu]"))
+            event.preventDefault();
+        }}
         aria-describedby={undefined}
       >
         {props.form}
@@ -315,7 +347,7 @@ interface FormBoxes {
 
 const DIALOG_FORM_BOXES: FormBoxes = {
   header: undefined,
-  fields: "flex flex-col gap-4",
+  fields: "flex min-h-0 min-w-0 flex-col gap-4 overflow-y-auto",
   footer: undefined,
 };
 
@@ -327,7 +359,7 @@ const DIALOG_FORM_BOXES: FormBoxes = {
 const SHEET_FORM_BOXES: FormBoxes = {
   header: "pe-8",
   fields: "-mx-4 flex min-h-0 flex-col gap-4 overflow-y-auto px-4",
-  footer: "flex-row items-center justify-end",
+  footer: "flex-row flex-wrap items-center justify-end",
 };
 
 /**
@@ -341,6 +373,11 @@ interface BotConnectorForms {
 }
 
 interface BotSettingsFormProps {
+  readonly sheet: boolean;
+  readonly opener: HTMLElement | null;
+  readonly anchor: BotSettingsAnchorLease;
+  readonly mascot: ChatAppearance;
+  readonly setMascot: (next: ChatAppearance) => void;
   readonly epicId: string;
   readonly opening: number;
   readonly viewTabId: string;
@@ -355,7 +392,13 @@ function connectorWritesOf(
   connectors: BotConnectorForms | null,
 ): ReadonlyArray<FieldWrite> {
   if (connectors === null) return [];
-  return [...connectors.channels.writes, ...connectors.triggers.writes];
+  return [
+    ...connectors.channels.writes,
+    ...connectors.triggers.writes.map((write) => ({
+      ...write,
+      phase: "trigger" as const,
+    })),
+  ];
 }
 
 /** The footer and the section hints share the same Save state. */
@@ -373,22 +416,93 @@ function isSaveBlocked(state: {
   );
 }
 
+const ConnectorSettingsVisit = lazy(
+  () => import("@/components/settings/environment/connector-settings-visit"),
+);
+
+interface EditorVisit {
+  readonly intent: ConnectorSettingsIntent;
+  readonly sheet: boolean;
+  readonly onReturn: (connected: boolean) => void;
+}
+
+function useEditorVisit(props: BotSettingsFormProps) {
+  const [visit, setVisit] = useState<EditorVisit | null>(null);
+  const active = useRef<ConnectorSettingsIntent | null>(null);
+  const connect = (
+    provider: ConnectorProviderId,
+    success: () => void,
+  ): void => {
+    const intent = connectorSettingsIntent(provider, {
+      kind: "bot",
+      hostId: props.hostId,
+      opening: props.opening,
+    });
+    active.current = intent;
+    setVisit({
+      intent,
+      sheet: props.sheet,
+      onReturn: (connected) => {
+        if (active.current !== intent) return;
+        active.current = null;
+        setVisit(null);
+        if (connected) success();
+      },
+    });
+  };
+  // A breakpoint change must not tear down Settings' pending handoff.
+  return { visit, connect, sheet: visit?.sheet ?? props.sheet };
+}
+
 function ConnectorSections(props: {
-  readonly connectors: BotConnectorForms | null;
+  readonly tab: string;
+  readonly connectors: BotConnectorForms;
   readonly saving: boolean;
-  readonly saveDisabled: boolean;
+  readonly name: string;
+  readonly visit: EditorVisit | null;
+  readonly connect: (
+    provider: ConnectorProviderId,
+    success: () => void,
+  ) => void;
 }): ReactNode {
-  if (props.connectors === null) return null;
   const { channels, triggers } = props.connectors;
-  const showTriggers = triggers.services.length > 0 || triggers.loadFailed;
+  const { visit, connect } = props;
+  const mentions = triggers.bindings.some((binding) =>
+    triggers.services.some(
+      (service) =>
+        service.connected &&
+        service.provider === binding.provider &&
+        service.installKey === binding.installKey &&
+        binding.triggers.some((trigger) =>
+          service.descriptor.triggers.some(
+            (def) => def.kind === trigger.kind && def.addressesBot,
+          ),
+        ),
+    ),
+  );
   return (
     <>
-      <BotChannelsSection
-        form={channels}
-        disabled={props.saving}
-        saveDisabled={props.saveDisabled}
-      />
-      {showTriggers ? (
+      <TabsContent value="channels" className="min-w-0">
+        {mentions ? (
+          <p className="mb-2 text-ui-xs text-muted-foreground wrap-anywhere">
+            Code and issues:{" "}
+            <span className="font-medium text-foreground">
+              @traycerai {props.name}, …
+            </span>
+          </p>
+        ) : null}
+        <BotChannelsSection
+          form={channels}
+          disabled={props.saving}
+          onConnect={connect}
+        />
+      </TabsContent>
+      <TabsContent
+        value="triggers"
+        hidden={props.tab !== "triggers"}
+        forceMount
+        className="min-w-0 data-[state=inactive]:hidden"
+      >
         <BotTriggersSection
           controller={{
             ...triggers,
@@ -396,11 +510,29 @@ function ConnectorSections(props: {
             canEdit: triggers.canEdit && !props.saving,
           }}
           bot={channels.bot}
-          saveMode={!props.saveDisabled && triggers.canSave ? "hint" : "none"}
-          onConnectors={() => {
-            navigateToSettingsSection("mcp-servers");
-          }}
+          saveMode="none"
+          onConnectors={(provider) =>
+            connect(provider, () => triggers.setAdding(true))
+          }
         />
+      </TabsContent>
+      {visit !== null &&
+      !props.saving &&
+      (channels.canEdit || triggers.canEdit) ? (
+        <Suspense
+          fallback={
+            <AgentSpinningDots
+              className={undefined}
+              testId={undefined}
+              variant={undefined}
+            />
+          }
+        >
+          <ConnectorSettingsVisit
+            intent={visit.intent}
+            onReturn={visit.onReturn}
+          />
+        </Suspense>
       ) : null}
     </>
   );
@@ -418,12 +550,19 @@ function BotSettingsFormWithConnectors(
 ): ReactNode {
   const { bot, ...formProps } = props;
   const canEdit = useCanWriteOwn(props.chat);
+  const supportsLook = useHostSupportsMethod(
+    props.hostId,
+    "epic.setChatAppearance",
+  );
+  const appearance = supportsLook
+    ? props.mascot
+    : (props.chat.appearance ?? null);
   const channels = useBotChannelsForm({
     bot,
     botName: props.chat.title,
     saved: {
-      appearance: props.chat.appearance ?? null,
-      look: chatMascot(props.chat.id, props.chat.appearance ?? null),
+      appearance,
+      look: chatMascot(props.chat.id, appearance),
     },
     canEdit,
   });
@@ -501,22 +640,29 @@ function BotSettingsForm(props: BotSettingsFormProps): ReactNode {
   );
 
   const [name, setName] = useState(chat.title);
+  const [tab, setTab] = useState("profile");
+  const { visit, connect, sheet } = useEditorVisit(props);
   const [description, setDescription] = useState(chat.description ?? "");
-  const [mascot, setMascot] = useState(() =>
-    savedChatAppearance(chat.id, appearance),
-  );
+  const { mascot, setMascot } = props;
 
   const renameTab = useRenameCanvasTabCommit(epicId, viewTabId);
   const setAppearance = useEpicSetChatAppearance();
   const setDescriptionOnHost = useEpicSetChatDescription();
   // Answers the fields whose write did not land; the form stays open on them.
+  const slot = useWriteSlot<"save">();
+  const maySave = useLiveFlag(canEditTask);
+  const maySaveOwn = useLiveFlag(canWriteOwn);
   const saveFields = useMutation<
     ReadonlyArray<string>,
     Error,
     ReadonlyArray<FieldWrite>
   >({
     mutationKey: epicMutationKeys.saveBotSettings(),
-    mutationFn: unsavedFields,
+    mutationFn: async (writes) => {
+      if (!maySave() || (canWriteOwn && !maySaveOwn()))
+        return writes.map((item) => item.field);
+      return unsavedFields(writes);
+    },
     onSuccess: (failed) => {
       if (failed.length === 0) closeSettingsOf(epicId, chat.id, props.opening);
     },
@@ -525,7 +671,7 @@ function BotSettingsForm(props: BotSettingsFormProps): ReactNode {
   const nameTaken = useNameTakenByOtherBot(chat, name);
   // Every field is locked while Save runs: Save sent what they held, and its
   // answer closes the form, which would drop an edit made meanwhile.
-  const saving = saveFields.isPending;
+  const saving = slot.holder !== null;
   const saveDisabled = isSaveBlocked({ nameTaken, saving, connectors });
   const ownLocked = !canWriteOwn || saving;
   const unsaved = saveFields.data ?? [];
@@ -537,9 +683,12 @@ function BotSettingsForm(props: BotSettingsFormProps): ReactNode {
     deleteOffer.refusal === null ? null : `Delete bot: ${deleteOffer.refusal}`;
 
   const save = (): void => {
+    if (saveDisabled || !canEditTask) return;
+    const release = slot.take("save");
+    if (release === null) return;
     const writes: FieldWrite[] = [];
     const trimmedName = name.trim();
-    if (canEditTask && trimmedName.length > 0 && trimmedName !== chat.title) {
+    if (trimmedName.length > 0 && trimmedName !== chat.title) {
       writes.push({
         field: NAME_FIELD,
         write: () =>
@@ -594,10 +743,13 @@ function BotSettingsForm(props: BotSettingsFormProps): ReactNode {
       });
     }
     writes.push(...connectorWritesOf(connectors));
-    saveFields.mutate(writes);
+    void saveFields
+      .mutateAsync(writes)
+      .catch(() => undefined)
+      .finally(release);
   };
 
-  return (
+  const form = (
     <>
       <DialogHeader className={props.boxes.header}>
         <DialogTitle className="flex min-w-0 items-center gap-2.5">
@@ -606,40 +758,58 @@ function BotSettingsForm(props: BotSettingsFormProps): ReactNode {
           <span className="sr-only">settings</span>
         </DialogTitle>
       </DialogHeader>
-      <div className={props.boxes.fields}>
-        <NameField
-          name={name}
-          taken={nameTaken}
-          unsaved={unsaved.includes(NAME_FIELD)}
-          disabled={!canEditTask || saving}
-          onChange={setName}
-        />
-        <DescriptionField
-          description={description}
-          disabled={ownLocked || !descriptionSupported}
-          onChange={setDescription}
-        />
-        <MascotField
-          chatId={chat.id}
-          mascot={mascot}
-          disabled={ownLocked || !appearanceSupported}
-          onChange={setMascot}
-        />
-        <ConnectorSections
-          connectors={connectors}
-          saving={saving}
-          saveDisabled={saveDisabled}
-        />
-        <UnsavedNotice
-          fields={unsaved.filter((field) => field !== NAME_FIELD)}
-          channels={connectors?.channels ?? null}
-        />
-        <BotSettingsDeleteNote
-          canEdit={canEditTask}
-          note={footerNote}
-          id={footerNoteId}
-        />
-      </div>
+      <Tabs value={tab} onValueChange={setTab} className="min-h-0 min-w-0">
+        {connectors !== null ? (
+          <TabsList variant="line" className="w-full" aria-label="Edit bot">
+            <TabsTrigger value="profile">Profile</TabsTrigger>
+            <TabsTrigger value="channels">Channels</TabsTrigger>
+            <TabsTrigger value="triggers">Triggers</TabsTrigger>
+          </TabsList>
+        ) : null}
+        <div className={props.boxes.fields}>
+          <TabsContent value="profile" className="min-w-0">
+            <div className="flex min-w-0 flex-col gap-4">
+              <NameField
+                name={name}
+                taken={nameTaken}
+                unsaved={unsaved.includes(NAME_FIELD)}
+                disabled={!canEditTask || saving}
+                onChange={setName}
+              />
+              <DescriptionField
+                description={description}
+                disabled={ownLocked || !descriptionSupported}
+                onChange={setDescription}
+              />
+              <MascotField
+                chatId={chat.id}
+                mascot={mascot}
+                disabled={ownLocked || !appearanceSupported}
+                onChange={setMascot}
+              />
+            </div>
+          </TabsContent>
+          {connectors !== null ? (
+            <ConnectorSections
+              tab={tab}
+              name={shownName}
+              connectors={connectors}
+              saving={saving}
+              visit={visit}
+              connect={connect}
+            />
+          ) : null}
+          <UnsavedNotice
+            fields={unsaved.filter((field) => field !== NAME_FIELD)}
+            channels={connectors?.channels ?? null}
+          />
+          <BotSettingsDeleteNote
+            canEdit={canEditTask}
+            note={footerNote}
+            id={footerNoteId}
+          />
+        </div>
+      </Tabs>
       <DialogFooter className={props.boxes.footer}>
         <BotSettingsFormFooter
           canEdit={canEditTask}
@@ -656,6 +826,18 @@ function BotSettingsForm(props: BotSettingsFormProps): ReactNode {
         />
       </DialogFooter>
     </>
+  );
+  return (
+    <BotSettingsSurface
+      key={sheet ? "sheet" : "dialog"}
+      sheet={sheet}
+      opener={props.opener}
+      anchor={props.anchor}
+      form={form}
+      onClose={() => {
+        closeSettingsOf(props.epicId, chat.id, props.opening);
+      }}
+    />
   );
 }
 
@@ -880,12 +1062,6 @@ function closeSettingsOf(
 const NAME_FIELD = "Name";
 const MASCOT_FIELD = "Mascot";
 
-/** One field's write on Save; answers whether the host applied it. */
-interface FieldWrite {
-  readonly field: string;
-  readonly write: () => Promise<boolean>;
-}
-
 /**
  * The Mascot field a Save sends from the form: the look, when the person may
  * write it, the host takes it and it changed, then the bot's picture.
@@ -945,17 +1121,37 @@ function mascotFieldOf(args: {
   };
 }
 
-/** Runs every write and answers the fields that did not land. */
+/** Includes dependent fields skipped when a prerequisite did not land. */
 async function unsavedFields(
   writes: ReadonlyArray<FieldWrite>,
 ): Promise<ReadonlyArray<string>> {
-  const results = await Promise.allSettled(writes.map(({ write }) => write()));
-  return writes
-    .filter((_write, index) => {
-      const result = results[index];
-      return result.status === "rejected" || !result.value;
-    })
-    .map(({ field }) => field);
+  // Trigger writes need a settled binding list. An audience failure can
+  // refresh it, and each install refreshes all the connector reads.
+  const failed = new Set<string>();
+  let allowActivation = true;
+  for (const phase of [
+    "trigger",
+    "restriction",
+    undefined,
+    "install",
+  ] as const) {
+    const fields = writes.filter((item) => item.phase === phase);
+    if (fields.length === 0) continue;
+    const skipInstall = phase === "install" && failed.has(MASCOT_FIELD);
+    const results = await Promise.allSettled(
+      fields.map((item) =>
+        skipInstall || (item.activatesDestination && !allowActivation)
+          ? Promise.resolve(false)
+          : item.write(),
+      ),
+    );
+    results.forEach((result, index) => {
+      if (result.status === "fulfilled" && result.value) return;
+      failed.add(fields[index].field);
+      if (phase === "restriction") allowActivation = false;
+    });
+  }
+  return [...failed];
 }
 
 function FieldCaption(props: { readonly children: ReactNode }): ReactNode {

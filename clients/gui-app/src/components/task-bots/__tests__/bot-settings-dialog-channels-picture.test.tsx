@@ -117,7 +117,7 @@ describe("the picture a Save of a changed look sends", () => {
     const dialog = await screen.findByRole("dialog");
     await within(dialog).findByRole("region", { name: "Channels" });
     if (server.state.bindings.length > 0) {
-      await within(dialog).findByText("general");
+      await within(dialog).findByText("#general");
     }
     await waitFor(() => {
       expect(dialogState.queryClient.isFetching()).toBe(0);
@@ -132,6 +132,7 @@ describe("the picture a Save of a changed look sends", () => {
     user: UserEvent,
     dialog: HTMLElement,
   ): Promise<void> {
+    await user.click(within(dialog).getByRole("tab", { name: "Profile" }));
     await user.click(
       within(dialog).getByRole("button", {
         name: `Mascot: ${otherSwatch().name}`,
@@ -292,7 +293,7 @@ describe("the picture a Save of a changed look sends", () => {
     openDialog(server, OWNER_ID, true);
     const user = userEvent.setup();
     const dialog = await screen.findByRole("dialog");
-    await within(dialog).findByText("general");
+    await within(dialog).findByText("#general");
     await waitFor(() => {
       expect(opsOf(server, "picture.get").length).toBeGreaterThan(0);
       expect(dialogState.queryClient.isFetching()).toBe(0);

@@ -427,28 +427,34 @@ describe("a bot's settings dialog, with no Memory field", () => {
     );
   });
 
-  it("holds Name, Description, Mascot, Channels and who can message the bot, in that order, and no other field", async () => {
+  it("keeps Profile fields in order and shows Channels connection and audience controls on their tab", async () => {
     // Signed in, so the Channels section draws.
     signIn(OWNER_ID);
     onTestFinished(signOut);
+    const user = userEvent.setup();
     mountDialog({ mascotWriteLands: true });
     await screen.findByRole("dialog");
     const dialog = screen.getByRole("dialog");
-    await within(dialog).findAllByText("Not connected");
 
     // A field's heading is its label, or the caption above its controls.
-    const headings = Array.from(
+    const profileHeadings = Array.from(
       dialog.querySelectorAll('label[data-slot="label"], span[id].font-medium'),
     ).map((heading) => heading.textContent.trim());
-    expect(headings).toEqual([
-      "Name",
-      "Description",
-      "Mascot",
-      "Channels",
-      "Who can message",
-    ]);
-    expect(within(dialog).queryByText("Runs on")).toBeNull();
+    expect(profileHeadings).toEqual(["Name", "Description", "Mascot"]);
     expect(within(dialog).getByLabelText("Name")).toBeTruthy();
+    expect(within(dialog).queryByText("Runs on")).toBeNull();
+
+    await user.click(within(dialog).getByRole("tab", { name: "Channels" }));
+    const channels = await within(dialog).findByRole("region", {
+      name: "Channels",
+    });
+    expect(
+      within(channels).getByRole("button", { name: "Connect Slack" }),
+    ).toBeTruthy();
+    expect(
+      within(channels).getByRole("combobox", { name: "Who can message" }),
+    ).toBeTruthy();
+    expect(within(dialog).queryByText("Runs on")).toBeNull();
   });
 
   it("enables Save at once, with no read to wait on", async () => {
