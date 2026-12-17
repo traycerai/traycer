@@ -241,6 +241,67 @@ describe("the review of a change", () => {
     ).toBeTruthy();
   });
 
+  describe("where the change would apply, in the header", () => {
+    /** The header beside the skill's name, where the byline and the reach chip stand. */
+    function headerOf(review: HTMLElement): HTMLElement {
+      const header = within(review).getByRole("heading", {
+        name: "notes",
+      }).parentElement;
+      if (header === null) throw new Error("the title stands in a header");
+      return header;
+    }
+
+    it.each([
+      {
+        title: "one bot",
+        places: [{ kind: "bot", chatId: "chat-scribe", name: "Scribe" }],
+        chip: "Only Scribe",
+      },
+      {
+        title: "the whole environment",
+        places: [{ kind: "environment" }],
+        chip: "All of Acme",
+      },
+    ] satisfies readonly {
+      readonly title: string;
+      readonly places: readonly Place[];
+      readonly chip: string;
+    }[])(
+      "shows a change for $title as $chip beside who asked",
+      async ({ places, chip }) => {
+        const shell = shellWaiting(
+          [waitingChange({ version: "w1", name: "notes", places })],
+          {},
+        );
+        mountSkillsPage(shell, "team", "admin");
+        const user = userEvent.setup();
+
+        const review = await openReview(user);
+
+        const header = headerOf(review);
+        expect(within(header).getByText(/^Change from Scribe/)).toBeTruthy();
+        expect(within(header).getByText(chip)).toBeTruthy();
+      },
+    );
+
+    it("shows no chip for a change that names no place", async () => {
+      const shell = shellWaiting(
+        [waitingChange({ version: "w1", name: "notes", places: [] })],
+        {},
+      );
+      mountSkillsPage(shell, "team", "admin");
+      const user = userEvent.setup();
+
+      const review = await openReview(user);
+
+      const header = headerOf(review);
+      expect(within(header).getByText(/^Change from Scribe/)).toBeTruthy();
+      expect(
+        within(header).queryByText(/^(Only |All of |Everywhere)/),
+      ).toBeNull();
+    });
+  });
+
   it("offers the same view without a decision to anyone who does not review it, with the rename line and not the decision notes", async () => {
     const shell = shellWaiting(
       [waitingChange({ version: "w1", name: "renamed" })],
