@@ -210,6 +210,7 @@ function tombstoneInProjection(): void {
 beforeEach(() => {
   resetIndexLaneTask();
   prepareBytes.mockClear();
+  session.client.request.mockClear();
   holdBody.mockReset();
   commit.mockReset();
   // A server that tells missing bytes from bytes still arriving.
@@ -436,7 +437,12 @@ describe("useArtifactImagePaste through the index lane", () => {
 
     act(() => lane.remove([markerOf(ARTIFACT_ID)]));
     // The cleanup is asking whether the picture's bytes are on the computer.
-    await waitFor(() => expect(session.client.request).toHaveBeenCalled());
+    await waitFor(() =>
+      expect(session.client.request).toHaveBeenCalledWith(
+        "epic.fetchArtifactAttachment",
+        expect.objectContaining({ hash: "hash-1" }),
+      ),
+    );
     act(() => lane.session.drop());
     await waitFor(() =>
       expect(
