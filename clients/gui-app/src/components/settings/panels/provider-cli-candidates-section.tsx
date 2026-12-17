@@ -733,12 +733,14 @@ export function ProviderCliCandidatesSection({
     candidateCount: cliConfig.candidates.length,
   });
 
+  const canAddCustomPath = canEdit && customPathSupported;
+
   return (
     <>
       <CandidateAreaContent
         area={candidateArea}
         providerId={providerId}
-        customPathSupported={customPathSupported}
+        customPathSupported={canAddCustomPath}
         macosRequirement={state.macosRequirement}
         table={{
           candidates: cliConfig.candidates,

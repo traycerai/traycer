@@ -507,6 +507,37 @@ describe("an environment's Providers page shows the viewed computer's state", ()
       );
     });
 
+    it("labels an ambient Antigravity account with the viewed computer's name", async () => {
+      const ambientAntigravity: ProviderCliState = {
+        ...antigravityWithAccount(),
+        profiles: [
+          {
+            ...teamProviderProfile({
+              profileId: "ambient",
+              label: "Terminal",
+              authStatus: "authenticated",
+              personNotice: null,
+              apiKeyConfigured: false,
+            }),
+            kind: "ambient",
+          },
+        ],
+      };
+      await mountEnvironmentWith(
+        [ambientAntigravity],
+        "editor",
+        NATIVE_HANDLERS,
+        ANTIGRAVITY_NATIVE_LIST_REQUIRED_HOST_VERSION.version,
+      );
+
+      await userEvent.click(
+        await screen.findByRole("button", { name: /^Antigravity/ }),
+      );
+      await openTab("Plugins");
+
+      expect(await screen.findByText("Local sign-in on Mac mini")).toBeTruthy();
+    });
+
     it("hides Antigravity's Plugins and Skills tabs when the viewed computer is below v10.16", async () => {
       await mountEnvironmentWith(
         [antigravityWithAccount()],

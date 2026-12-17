@@ -1205,6 +1205,7 @@ describe("<ProvidersSettingsPanel /> and Antigravity account tabs", () => {
                 profileEnablementAvailable: false,
                 profileEnablementPending: () => false,
                 onSetProfileEnabled: () => undefined,
+                computerName: null,
               }}
             />
           </TooltipProvider>
@@ -1276,6 +1277,7 @@ describe("<ProvidersSettingsPanel /> and Antigravity account tabs", () => {
                 profileEnablementAvailable: false,
                 profileEnablementPending: () => false,
                 onSetProfileEnabled: () => undefined,
+                computerName: null,
               }}
             />
           </TooltipProvider>
@@ -1495,6 +1497,7 @@ describe("<ProvidersSettingsPanel /> and Antigravity account tabs", () => {
                 profileEnablementAvailable: false,
                 profileEnablementPending: () => false,
                 onSetProfileEnabled: () => undefined,
+                computerName: null,
               }}
             />
           </TooltipProvider>
@@ -1539,6 +1542,7 @@ describe("<ProvidersSettingsPanel /> and Antigravity account tabs", () => {
       profileEnablementAvailable: false,
       profileEnablementPending: () => false,
       onSetProfileEnabled: () => undefined,
+      computerName: null,
     };
 
     render(
@@ -1761,6 +1765,7 @@ describe("<ProvidersSettingsPanel /> and Antigravity account tabs", () => {
       profileEnablementAvailable: false,
       profileEnablementPending: () => false,
       onSetProfileEnabled: () => undefined,
+      computerName: null,
     };
 
     render(
@@ -1867,6 +1872,7 @@ describe("<ProvidersSettingsPanel /> and Antigravity account tabs", () => {
         profileEnablementAvailable: false,
         profileEnablementPending: () => false,
         onSetProfileEnabled: () => undefined,
+        computerName: null,
       };
     }
 
@@ -2417,6 +2423,7 @@ describe("<ProvidersSettingsPanel /> and Antigravity account tabs", () => {
       profileEnablementAvailable: false,
       profileEnablementPending: () => false,
       onSetProfileEnabled: () => undefined,
+      computerName: null,
     };
 
     render(

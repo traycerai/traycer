@@ -558,10 +558,9 @@ function ProviderSkillsTabBody({
             skill={openSkill}
             sourceLabel={skillSourceLabel(openSkill.source, providerLabel)}
             removal={
-              // On Personal, which offers no Remove at all, a shared folder's
+              // For a viewer, who gets no Remove at all, a shared folder's
               // skill falls through: the ordinary check hides its footer line.
-              openSkillReadOnly &&
-              (environment.hostRunsEnvironments === null || !listOnly)
+              !listOnly && openSkillReadOnly
                 ? {
                     kind: "blocked",
                     reason:
@@ -675,7 +674,7 @@ function ProviderSkillsTabBody({
             loading={workspacesLoading}
             browsePending={browsePending}
             locationLabel="Skills location"
-            onBrowse={handleBrowse}
+            onBrowse={canEdit ? handleBrowse : null}
             onSelectGlobal={() => {
               setScope("global");
             }}

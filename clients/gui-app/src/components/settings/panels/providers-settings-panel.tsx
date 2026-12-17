@@ -1813,6 +1813,7 @@ function buildAntigravityAccountContext(
     profileEnablementAvailable: profileTab.profileEnablementAvailable,
     profileEnablementPending: profileTab.profileEnablementPending,
     onSetProfileEnabled: profileTab.onSetProfileEnabled,
+    computerName: null,
   };
 }
 

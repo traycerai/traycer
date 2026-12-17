@@ -68,18 +68,6 @@ const skillMocks = vi.hoisted(() => ({
   listScopes: [] as ProviderNativeScope[],
 }));
 
-// The cloud configuration's name comes from the environment list.
-vi.mock("@/hooks/environment/use-environment-list-query", () => ({
-  useEnvironmentListQuery: () => ({
-    data: {
-      environments: [
-        { environmentId: "env-a", ownerKind: "organization", label: "Acme" },
-        { environmentId: "env-personal", ownerKind: "user", label: "Me" },
-      ],
-    },
-  }),
-}));
-
 vi.mock("@/hooks/host/use-addressable-host-id", () => ({
   useAddressableHostId: () => "host-1",
 }));

@@ -157,7 +157,7 @@ function PluginsScopeToolbar(props: {
   readonly canAdd: boolean;
   readonly projectNeedsWorkspace: boolean;
   readonly isMutating: boolean;
-  readonly onBrowse: () => void;
+  readonly onBrowse: (() => void) | null;
   readonly onScopeChange: (scope: ProviderNativeScope) => void;
   readonly onWorkspaceRootChange: (path: string) => void;
   readonly onToggleAdd: () => void;
@@ -347,6 +347,7 @@ function ProviderPluginsTabBody({
     ],
   );
 
+  const removeDialogOpen = canEdit && removeTarget !== null;
   const listLoading =
     accountReady && (listQuery.isLoading || listQuery.isPending);
 
@@ -383,7 +384,7 @@ function ProviderPluginsTabBody({
         canAdd={canAddHere}
         projectNeedsWorkspace={projectNeedsWorkspace}
         isMutating={isMutating}
-        onBrowse={handleBrowse}
+        onBrowse={canEdit ? handleBrowse : null}
         onScopeChange={setScope}
         onWorkspaceRootChange={setWorkspaceRoot}
         onToggleAdd={() => {
@@ -434,7 +435,7 @@ function ProviderPluginsTabBody({
 
       <ConfirmDestructiveDialog
         blockedReason={null}
-        open={removeTarget !== null}
+        open={removeDialogOpen}
         onOpenChange={(open) => {
           if (!open) setRemoveTarget(null);
         }}

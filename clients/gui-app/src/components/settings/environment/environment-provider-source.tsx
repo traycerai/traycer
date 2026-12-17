@@ -858,6 +858,7 @@ function useAntigravityAccountContext(
     profileEnablementAvailable: false,
     profileEnablementPending: () => false,
     onSetProfileEnabled: () => undefined,
+    computerName: viewingComputer.name,
   };
 }
 

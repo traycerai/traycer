@@ -37,6 +37,8 @@ export interface AntigravityAccountTabContext {
     profileId: string | null,
     enabled: boolean,
   ) => void;
+  /** The viewed computer's display name when an environment page picks it. */
+  readonly computerName: string | null;
 }
 
 export interface AntigravityAccountSelection {

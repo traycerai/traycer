@@ -408,6 +408,7 @@ function useConfigWriteOwner(): ConfigWriteOwner {
 function useCustomProviderForm(
   providerId: ProviderId,
   configWrite: ConfigWriteOwner,
+  canEdit: boolean,
 ): {
   /** The open form, or null. `initial` is what separates edit from declare. */
   readonly state: { readonly initial: CustomProviderValues | null } | null;
@@ -447,6 +448,7 @@ function useCustomProviderForm(
 
   const send = useCallback(
     (values: CustomProviderValues, declaring: boolean) => {
+      if (!canEdit) return;
       // One config write at a time. Bare re-enable is a button on a row with no
       // form in front of it, so without this a second click - or a click on
       // another row, or a declared row's Disconnect - starts a competing write
@@ -506,7 +508,7 @@ function useCustomProviderForm(
         },
       );
     },
-    [auth, configWrite, providerId, submittedAction, submittedValues],
+    [auth, canEdit, configWrite, providerId, submittedAction, submittedValues],
   );
 
   const submit = useCallback(
@@ -587,7 +589,7 @@ export function ProviderModelProvidersTab(props: {
   });
   const auth = useProvidersModelProviderAuth(null, null);
   const configWrite = useConfigWriteOwner();
-  const customForm = useCustomProviderForm(providerId, configWrite);
+  const customForm = useCustomProviderForm(providerId, configWrite, canEdit);
   const pendingAuthEntries = useModelProviderPendingAuthStore((s) => s.entries);
 
   const result: ModelProvidersListResult | undefined = listQuery.data?.result;
@@ -629,7 +631,15 @@ export function ProviderModelProvidersTab(props: {
     target: connectTarget,
   });
 
+  const activeDialogs = activeModelProviderDialogs({
+    canEdit,
+    connectTarget,
+    customFormState: customForm.state,
+    disconnectTarget,
+  });
+
   const handleDisconnect = useCallback(() => {
+    if (!canEdit) return;
     const target = disconnectTarget;
     if (target === null) return;
     // Disconnecting a DECLARED custom row is a config write - upstream disables
@@ -657,7 +667,7 @@ export function ProviderModelProvidersTab(props: {
         },
       },
     );
-  }, [auth, configWrite, disconnectTarget, providerId]);
+  }, [auth, canEdit, configWrite, disconnectTarget, providerId]);
 
   const { canDisconnect, connectable, canCreateCustom, canUpdateCustom } =
     modelProviderActionRights(capabilities, canEdit);
@@ -779,18 +789,18 @@ export function ProviderModelProvidersTab(props: {
         onDisconnect={setDisconnectTarget}
       />
 
-      {connectTarget !== null ? (
+      {activeDialogs.connect !== null ? (
         <ProviderModelProviderConnectDialog
           // Keyed by the target so switching providers rebuilds the form state
           // rather than carrying one provider's answers into another's fields.
-          key={connectTarget.id}
+          key={activeDialogs.connect.id}
           open
           onOpenChange={(open) => {
             if (!open) setConnectTargetId(null);
           }}
           providerId={providerId}
           providerLabel={providerLabel}
-          entry={connectTarget}
+          entry={activeDialogs.connect}
           capabilities={capabilities}
           hostId={hostId}
           resumedAttempt={resumedForTarget}
@@ -800,7 +810,7 @@ export function ProviderModelProvidersTab(props: {
         />
       ) : null}
 
-      {customForm.state !== null ? (
+      {activeDialogs.custom !== null ? (
         <ProviderCustomModelProviderDialog
           open
           onOpenChange={(open) => {
@@ -809,7 +819,7 @@ export function ProviderModelProvidersTab(props: {
           providerLabel={providerLabel}
           takenIds={entries.map((entry) => entry.id)}
           disabledIds={disabledCustomIds(entries)}
-          initial={customForm.state.initial}
+          initial={activeDialogs.custom.initial}
           stored={storedKeysForOpenForm}
           isPending={customForm.isPending}
           submitError={customForm.error}
@@ -819,13 +829,13 @@ export function ProviderModelProvidersTab(props: {
 
       <ConfirmDestructiveDialog
         blockedReason={null}
-        open={disconnectTarget !== null}
+        open={activeDialogs.disconnect !== null}
         onOpenChange={(open) => {
           if (!open) setDisconnectTarget(null);
         }}
         title="Disconnect provider"
         description={modelProviderDisconnectText(
-          disconnectTarget,
+          activeDialogs.disconnect,
           providerLabel,
         )}
         cascadeSummary={null}
@@ -1101,6 +1111,28 @@ function rowVisibility(
       if (!canEdit) return;
       visibility.setShown(modelProviderId, shown);
     },
+  };
+}
+
+function activeModelProviderDialogs(args: {
+  readonly canEdit: boolean;
+  readonly connectTarget: ModelProviderEntry | null;
+  readonly customFormState: {
+    readonly initial: CustomProviderValues | null;
+  } | null;
+  readonly disconnectTarget: ModelProviderEntry | null;
+}): {
+  readonly connect: ModelProviderEntry | null;
+  readonly custom: { readonly initial: CustomProviderValues | null } | null;
+  readonly disconnect: ModelProviderEntry | null;
+} {
+  if (!args.canEdit) {
+    return { connect: null, custom: null, disconnect: null };
+  }
+  return {
+    connect: args.connectTarget,
+    custom: args.customFormState,
+    disconnect: args.disconnectTarget,
   };
 }
 
