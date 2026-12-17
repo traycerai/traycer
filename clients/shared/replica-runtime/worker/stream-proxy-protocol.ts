@@ -230,6 +230,10 @@ export interface StreamProxyStatus {
   readonly continuity: StreamContinuity;
   /** The main-thread session's `hasSentOpenRequest()` at this transition. */
   readonly openRequestSent: boolean;
+  /** Only supplied for a status stream's open transition. */
+  readonly handshakeSupport?: Readonly<
+    Partial<Record<EpicWorkerStreamMethod, boolean>>
+  >;
 }
 
 /** The per-SESSION negotiated version, replicated for a synchronous read. */

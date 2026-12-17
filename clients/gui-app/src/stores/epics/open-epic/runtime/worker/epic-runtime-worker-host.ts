@@ -721,14 +721,7 @@ export function startEpicRuntimeWorkerHost(
         return;
       }
       case "stream/status": {
-        streams.deliverStatus(
-          event.status.streamId,
-          event.status.status,
-          event.status.reason,
-          event.status.retryCause,
-          event.status.continuity,
-          event.status.openRequestSent,
-        );
+        streams.deliverStatus(event.status);
         return;
       }
       case "stream/manifest": {

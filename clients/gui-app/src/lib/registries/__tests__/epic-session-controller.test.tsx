@@ -115,6 +115,8 @@ import type { RuntimeWorkerLike } from "@/stores/epics/open-epic/runtime/worker/
 import { HostClient } from "@traycer-clients/shared/host-client/host-client";
 import { MockHostMessenger } from "@traycer-clients/shared/host-client/mock/mock-host-messenger";
 import { MockRunnerHost } from "@traycer-clients/shared/host-client/mock/mock-runner-host";
+import type { WsStreamClient } from "@traycer-clients/shared/host-transport/ws-stream-client";
+import type { HostStreamRpcRegistry } from "@traycer/protocol/host/registry";
 import {
   completeHandshake,
   makeStubSocketFactory,
@@ -21150,9 +21152,9 @@ describe("EpicSessionController: automatic return from the pool to a computer", 
     },
   );
 
-  it.each(["endpoint", "version"] as const)(
-    "automatically returns from the pool after a refused direct computer changes %s",
-    async (changed) => {
+  it.each(["transient endpoint", "typed version", "dead worker"] as const)(
+    "automatically returns from the pool after a refused direct computer recovers from %s",
+    async (scenario) => {
       vi.useFakeTimers({ shouldAdvanceTime: true });
       resetStreamMethodSupportMemo();
       onTestFinished(resetStreamMethodSupportMemo);
@@ -21167,20 +21169,11 @@ describe("EpicSessionController: automatic return from the pool to a computer", 
       const directoryListeners = new Set<() => void>();
       const { factory, sockets } = makeStubSocketFactory();
       const urls: string[] = [];
-      const client = makeStubSocketStreamClientAtEndpoint(
-        {
-          create: (url, priority) => {
-            urls.push(url);
-            return factory.create(url, priority);
-          },
-        },
-        () => endpoint,
-      );
-      const reconnectAll = vi.spyOn(client, "reconnectAll");
-      const noteHostMayHaveRestarted = vi.spyOn(
-        client,
-        "noteHostMayHaveRestarted",
-      );
+      const clients: WsStreamClient<HostStreamRpcRegistry>[] = [];
+      const reconnects: Array<{
+        readonly url: string | null;
+        readonly kind: string;
+      }> = [];
       const runnerHost = new MockRunnerHost({
         signInUrl: "https://example.com",
         authnBaseUrl: "https://example.com",
@@ -21191,6 +21184,30 @@ describe("EpicSessionController: automatic return from the pool to a computer", 
         traycerCli: undefined,
       });
       const openTransport = vi.fn(() => {
+        const client = makeStubSocketStreamClientAtEndpoint(
+          {
+            create: (url, priority) => {
+              urls.push(url);
+              return factory.create(url, priority);
+            },
+          },
+          () => endpoint,
+        );
+        clients.push(client);
+        const reconnectAll = client.reconnectAll.bind(client);
+        vi.spyOn(client, "reconnectAll").mockImplementation(
+          (reason, options) => {
+            reconnects.push({ url: endpoint.websocketUrl, kind: reason });
+            reconnectAll(reason, options);
+          },
+        );
+        const noteRestart = client.noteHostMayHaveRestarted.bind(client);
+        vi.spyOn(client, "noteHostMayHaveRestarted").mockImplementation(
+          (reason) => {
+            reconnects.push({ url: endpoint.websocketUrl, kind: reason });
+            noteRestart(reason);
+          },
+        );
         const builder = vi
           .spyOn(hostStreamBuilder, "buildHostStreamClient")
           .mockReturnValue(client);
@@ -21218,9 +21235,17 @@ describe("EpicSessionController: automatic return from the pool to a computer", 
         }
       });
       installLocalAutomaticReturnTarget(hostId, openTransport);
-      __setEpicRuntimeWorkerFactoryForTests(() =>
-        createProxiedInProcessEpicRuntimeWorker().createWorker(),
-      );
+      const faults: Array<() => void> = [];
+      __setEpicRuntimeWorkerFactoryForTests(() => {
+        const worker = createProxiedInProcessEpicRuntimeWorker().createWorker();
+        return {
+          ...worker,
+          onWorkerFault: (listener) => {
+            faults.push(() => listener("the refused computer worker died"));
+            return worker.onWorkerFault(listener);
+          },
+        };
+      });
 
       const createHandle = epicSessionHandleFactory.createEpicSessionHandle;
       const captured: OpenEpicStoreHandle[] = [];
@@ -21232,14 +21257,37 @@ describe("EpicSessionController: automatic return from the pool to a computer", 
           return handle;
         });
       onTestFinished(() => handleFactory.mockRestore());
-      onTestFinished(() => client.close("test finished"));
+      onTestFinished(() => {
+        for (const client of clients) client.close("test finished");
+      });
       act(() => setTestEffectiveHost(hostId, true));
-      await waitFor(() => expect(sockets).toHaveLength(1));
-      const candidate = captured[0];
-      assertTestFixture(candidate, "expected the returning computer");
-      const refuse = async (socket: StubStreamWebSocket): Promise<void> => {
+      const atSocketCount = (count: number) =>
+        waitFor(() => expect(sockets).toHaveLength(count));
+      const advance = (ms: number) =>
+        act(async () => vi.advanceTimersByTimeAsync(ms));
+      const notifyDirectory = (): void => {
+        for (const listener of directoryListeners) listener();
+      };
+      const expectServingPool = (): void => {
+        expect(registry.peek(epicId)).toBe(poolHandle);
+        expect(poolHandle.store.getState().permissionRole).toBe("owner");
+        expect(
+          controller.readTabSnapshot(epicId, tabId).presentation,
+        ).toMatchObject({
+          kind: "ready",
+          targetHostId: POOL_HOST_ID,
+        });
+      };
+      const refuse = async (
+        socket: StubStreamWebSocket,
+        typed: boolean,
+      ): Promise<void> => {
         const close = vi.spyOn(socket, "close");
         act(() => {
+          if (typed) {
+            completeHandshake(socket);
+            return;
+          }
           socket.fireOpen();
           socket.fireText({
             kind: "openAck",
@@ -21249,117 +21297,182 @@ describe("EpicSessionController: automatic return from the pool to a computer", 
             },
           });
         });
+        if (typed) {
+          await advance(0);
+          act(() =>
+            socket.fireText({
+              kind: "fatalError",
+              details: {
+                code: "INCOMPATIBLE",
+                reason: "This peer refused the task status subscription",
+                incompatibleMethods: null,
+                upgradeGuidance: null,
+              },
+            }),
+          );
+        }
         await waitFor(() => expect(close).toHaveBeenCalledOnce());
       };
-      await refuse(sockets[0]);
+      await atSocketCount(1);
+      const typed = scenario === "typed version";
+      const initial = captured[0];
+      assertTestFixture(initial, "expected the returning computer");
+      const receiveInitial = sockets[0].onmessage;
+      await refuse(sockets[0], typed);
+      expect(sockets).toHaveLength(typed ? 2 : 1);
+      expect(initial.store.getState().snapshotFetchError?.code).toBe(
+        "INCOMPATIBLE",
+      );
+      if (typed) {
+        expect(clients[0].getMethodSupport("epic.status.subscribe")).toBe(
+          "supported",
+        );
+        expect(clients[0].getMethodSupport("epic.state.subscribe")).toBe(
+          "supported",
+        );
+        expect(clients[0].getMethodSupport("artifact.subscribe")).toBe(
+          "supported",
+        );
+      }
+      expectServingPool();
+
+      let candidate = initial;
+      const beforeDeath = sockets.length;
+      if (scenario === "dead worker") {
+        const fail = faults[0];
+        assertTestFixture(
+          fail,
+          "expected a fault listener for the refused worker",
+        );
+        act(fail);
+        await atSocketCount(beforeDeath + 1);
+        candidate = captured[1];
+        assertTestFixture(candidate, "expected a live replacement");
+        await refuse(sockets[beforeDeath], false);
+        expect(clients[0].isClosed()).toBe(true);
+        act(() =>
+          receiveInitial?.({
+            type: "text",
+            data: JSON.stringify(statusLaneSnapshot("retired-worker-epoch")),
+          }),
+        );
+        expectServingPool();
+      }
       const refusal = candidate.store.getState().snapshotFetchError;
       expect(refusal?.code).toBe("INCOMPATIBLE");
-      expect(registry.peek(epicId)).toBe(poolHandle);
+      const transportCount = scenario === "dead worker" ? 2 : 1;
+      let socketCount = sockets.length;
+      act(notifyDirectory);
+      await advance(ESTABLISHING_DEADLINE_MS + 15_000);
+      expect(sockets).toHaveLength(socketCount);
+      expect(openTransport).toHaveBeenCalledTimes(transportCount);
+      expect(reconnects).toEqual([]);
 
-      const notifyDirectory = (): void => {
-        for (const listener of directoryListeners) listener();
+      const changeEndpoint = async (
+        value: typeof endpoint,
+      ): Promise<StubStreamWebSocket> => {
+        endpoint = value;
+        act(notifyDirectory);
+        socketCount += 1;
+        await atSocketCount(socketCount);
+        return sockets[socketCount - 1];
       };
-      await act(async () => {
-        notifyDirectory();
-        await vi.advanceTimersByTimeAsync(ESTABLISHING_DEADLINE_MS + 15_000);
-      });
-      expect(sockets).toHaveLength(1);
-      expect(openTransport).toHaveBeenCalledOnce();
-      expect(
-        controller.readTabSnapshot(epicId, tabId).presentation,
-      ).toMatchObject({
-        kind: "ready",
-        targetHostId: POOL_HOST_ID,
-      });
-
-      endpoint =
-        changed === "endpoint"
+      let probe = await changeEndpoint(
+        scenario === "transient endpoint"
           ? { ...endpoint, websocketUrl: "ws://127.0.0.1:4321/rpc" }
-          : { ...endpoint, version: "2.0.1" };
-      act(notifyDirectory);
-      if (changed === "endpoint") {
-        expect(reconnectAll).toHaveBeenCalledExactlyOnceWith(
-          "host-endpoint-change",
-          { probeFirst: false, wakeProbe: null },
-        );
-        expect(noteHostMayHaveRestarted).not.toHaveBeenCalled();
-      } else {
-        expect(noteHostMayHaveRestarted).toHaveBeenCalledExactlyOnceWith(
-          "host-version-change",
-        );
-        expect(reconnectAll).not.toHaveBeenCalled();
-      }
-      await waitFor(() => expect(sockets).toHaveLength(2));
-      expect(urls[1]).toBe(
-        changed === "endpoint" ? "ws://127.0.0.1:4321/stream" : urls[0],
+          : { ...endpoint, version: "2.0.1" },
       );
+      expect(reconnects).toEqual([
+        {
+          kind:
+            scenario === "transient endpoint"
+              ? "host-endpoint-change"
+              : "host-version-change",
+          url: endpoint.websocketUrl,
+        },
+      ]);
       expect(candidate.store.getState().snapshotFetchError).toBe(refusal);
-      const receiveRetiredProbeFrame = sockets[1].onmessage;
-      assertTestFixture(receiveRetiredProbeFrame, "expected the probe socket");
-      await refuse(sockets[1]);
-      await act(async () => {
-        notifyDirectory();
-        await vi.advanceTimersByTimeAsync(ESTABLISHING_DEADLINE_MS + 15_000);
-      });
-      expect(sockets).toHaveLength(2);
-      expect(candidate.store.getState().snapshotFetchError).toBe(refusal);
+      expectServingPool();
 
-      endpoint =
-        changed === "endpoint"
-          ? { ...endpoint, websocketUrl: "ws://127.0.0.1:4322/rpc" }
-          : { ...endpoint, version: "2.0.2" };
-      act(notifyDirectory);
-      await waitFor(() => expect(sockets).toHaveLength(3));
-      expect(urls[2]).toBe(
-        changed === "endpoint" ? "ws://127.0.0.1:4322/stream" : urls[0],
-      );
-      act(() =>
-        receiveRetiredProbeFrame({
-          type: "text",
-          data: JSON.stringify({
-            kind: "openAck",
-            manifest: {
-              "epic.status.subscribe": { major: 1, minor: 3 },
-              "epic.state.subscribe": { major: 1, minor: 1 },
-              "artifact.subscribe": { major: 1, minor: 3 },
-            },
+      if (scenario === "transient endpoint") {
+        act(() => probe.fireClose(1006, "dropped before handshake"));
+        socketCount += 1;
+        await atSocketCount(socketCount);
+        probe = sockets[socketCount - 1];
+        expect(urls.at(-1)).toBe("ws://127.0.0.1:4321/stream");
+        expect(reconnects).toHaveLength(1);
+        expectServingPool();
+      } else if (typed) {
+        await refuse(probe, true);
+        act(notifyDirectory);
+        await advance(ESTABLISHING_DEADLINE_MS + 15_000);
+        expect(sockets).toHaveLength(socketCount);
+        expect(candidate.store.getState().snapshotFetchError).toBe(refusal);
+
+        const superseded = await changeEndpoint({
+          ...endpoint,
+          version: "2.0.2",
+        });
+        const receiveRetired = superseded.onmessage;
+        assertTestFixture(
+          receiveRetired,
+          "expected the uncompleted probe callback",
+        );
+        const retiredClose = vi.spyOn(superseded, "close");
+        probe = await changeEndpoint({ ...endpoint, version: "2.0.3" });
+        expect(retiredClose).toHaveBeenCalledOnce();
+        act(() =>
+          receiveRetired({
+            type: "text",
+            data: JSON.stringify({
+              kind: "openAck",
+              manifest: {
+                "epic.status.subscribe": { major: 1, minor: 3 },
+                "epic.state.subscribe": { major: 1, minor: 1 },
+                "artifact.subscribe": { major: 1, minor: 3 },
+              },
+            }),
           }),
-        }),
-      );
-      await act(async () => vi.advanceTimersByTimeAsync(0));
-      expect(sockets).toHaveLength(3);
-      expect(candidate.store.getState().snapshotFetchError).toBe(refusal);
-      act(() => completeHandshake(sockets[2]));
-      await waitFor(() => expect(sockets).toHaveLength(5));
-      act(() => {
-        completeHandshake(sockets[3]);
-        completeHandshake(sockets[4]);
-      });
-      const status = sockets
-        .slice(3)
-        .find(
-          (socket) => subscribeFrame(socket).method === "epic.status.subscribe",
         );
-      const records = sockets
-        .slice(3)
-        .find(
-          (socket) => subscribeFrame(socket).method === "epic.state.subscribe",
-        );
-      assertTestFixture(status, "expected the fresh status lane");
-      assertTestFixture(records, "expected the fresh records lane");
-      expect(candidate.store.getState().snapshotFetchError).toBe(refusal);
-      expect(registry.peek(epicId)).toBe(poolHandle);
+        await advance(0);
+        expect(sockets).toHaveLength(socketCount);
+        expect(candidate.store.getState().snapshotFetchError).toBe(refusal);
+      }
+
       const epoch = "return-after-local-upgrade";
       const lead = statusLaneSnapshot(epoch);
+      act(() => completeHandshake(probe));
+      await advance(0);
+      expect(sockets).toHaveLength(socketCount);
+      expect(candidate.store.getState().snapshotFetchError).toBe(refusal);
+      expectServingPool();
+
+      act(() => probe.fireText(lead));
+      await atSocketCount(socketCount + 2);
+      const freshSockets = sockets.slice(socketCount);
+      act(() => {
+        for (const socket of freshSockets) completeHandshake(socket);
+      });
+      const status = freshSockets.find(
+        (socket) => subscribeFrame(socket).method === "epic.status.subscribe",
+      );
+      const records = freshSockets.find(
+        (socket) => subscribeFrame(socket).method === "epic.state.subscribe",
+      );
+      assertTestFixture(status, "expected the fresh status lane");
+      assertTestFixture(records, "expected the fresh records lane");
       act(() => status.fireText(lead));
       await waitFor(() =>
         expect(candidate.store.getState().hostTransportStatus).toBe("open"),
       );
+      act(() => candidate.requestFreshSnapshot());
+      await advance(0);
+      expect(sockets).toHaveLength(socketCount + 2);
       expect(candidate.store.getState()).toMatchObject({
         permissionRole: null,
         snapshotFetchError: refusal,
       });
-      expect(registry.peek(epicId)).toBe(poolHandle);
+      expectServingPool();
 
       act(() =>
         records.fireText(
@@ -21384,7 +21497,7 @@ describe("EpicSessionController: automatic return from the pool to a computer", 
         kind: "ready",
         targetHostId: hostId,
       });
-      expect(openTransport).toHaveBeenCalledOnce();
+      expect(openTransport).toHaveBeenCalledTimes(transportCount);
     },
   );
 

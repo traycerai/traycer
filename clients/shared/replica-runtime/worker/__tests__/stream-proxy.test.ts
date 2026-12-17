@@ -97,14 +97,7 @@ function connect() {
         );
         return;
       case "stream/status":
-        worker.deliverStatus(
-          event.status.streamId,
-          event.status.status,
-          event.status.reason,
-          event.status.retryCause,
-          event.status.continuity,
-          event.status.openRequestSent,
-        );
+        worker.deliverStatus(event.status);
         return;
       case "stream/manifest":
         worker.deliverManifest(event.manifest);

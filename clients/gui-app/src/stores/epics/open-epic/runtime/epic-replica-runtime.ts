@@ -1338,6 +1338,8 @@ export function createEpicReplicaRuntime(
   let installedArm: EpicAdapterArm | null = null;
   let laneRefused = false;
   let awaitingFreshLaneSupport = false;
+  let refusalRequiresProbeHandshake = false;
+  let rejoiningRefusedLanes = false;
   let stopRefusalProbe: (() => void) | null = null;
   let unsubscribeLaneSupport: (() => void) | null = null;
 
@@ -1377,6 +1379,7 @@ export function createEpicReplicaRuntime(
   function applyLaneTransportStatus(
     event: Extract<EpicControlEvent, { kind: "transport-status" }>,
   ): void {
+    if (event.status === "closed") rejoiningRefusedLanes = false;
     if (event.continuity === null) {
       if (event.carriesRecords) recordsAuthority = null;
       if (event.ownsControlCycle) {
@@ -1455,6 +1458,10 @@ export function createEpicReplicaRuntime(
       statusAuthority !== null && statusAuthority === recordsAuthority
         ? statusRole
         : null;
+    if (role !== null) {
+      refusalRequiresProbeHandshake = false;
+      rejoiningRefusedLanes = false;
+    }
     applyControlEvent({ kind: "control-snapshot", role });
     if (role !== null) {
       if (!taskReady && !taskFenced) {
@@ -1709,6 +1716,8 @@ export function createEpicReplicaRuntime(
 
   function probeRefusedLanes(): void {
     if (stopRefusalProbe !== null) return;
+    let handshakeSupportsLanes: boolean | null = null;
+    let probeCycle = 0;
     let closeProbe: (() => void) | null = null;
     const stop = (): void => {
       if (stopRefusalProbe !== stop) return;
@@ -1716,15 +1725,37 @@ export function createEpicReplicaRuntime(
       closeProbe?.();
     };
     stopRefusalProbe = stop;
-    // A local client with no subscriptions has nothing to redial. Open a
-    // status stream solely to learn the endpoint's current capability. The
-    // first handshake or backoff ends the probe, and the existing refusal
-    // holds until the manifest confirms all the required lanes.
+    // This subscription owns its reconnects. A new endpoint retires it, and
+    // only its current handshake and a live status reply can lift the refusal.
     const probe = laneSelection.statusStreamClientFactory(epicId, {
-      onSnapshot: () => {},
+      onHandshake: (supports) => {
+        const verdicts = EPIC_LANE_METHODS.map(supports);
+        handshakeSupportsLanes = verdicts.includes(null)
+          ? null
+          : verdicts.every((verdict) => verdict === true);
+      },
+      onSnapshot: () => {
+        const cycle = probeCycle;
+        environment.scheduler.scheduleMicrotask(() => {
+          if (stopRefusalProbe !== stop || cycle !== probeCycle) return;
+          if (handshakeSupportsLanes === true) recoverRefusedLanes(true);
+          else if (
+            handshakeSupportsLanes === null &&
+            !refusalRequiresProbeHandshake &&
+            hostServesEpicLanes(laneSelection.support)
+          )
+            recoverRefusedLanes(true);
+          else stop();
+        });
+      },
       onTransition: () => {},
       onConnectionStatus: (status) => {
-        if (status !== "connecting")
+        probeCycle += 1;
+        if (status !== "open") handshakeSupportsLanes = null;
+        if (
+          status === "closed" ||
+          (status === "open" && handshakeSupportsLanes === false)
+        )
           environment.scheduler.scheduleMicrotask(stop);
       },
     });
@@ -1736,6 +1767,7 @@ export function createEpicReplicaRuntime(
     awaitingFreshLaneSupport = false;
     laneArm.detach("superseded");
     laneRefused = false;
+    rejoiningRefusedLanes = true;
     control.beginFreshCycle(true);
     if (allSupported) installLanes();
     else laneArm.probe();
@@ -1748,6 +1780,7 @@ export function createEpicReplicaRuntime(
     if (disposed || taskFenced || transportDetached) return;
     const allSupported = hostServesEpicLanes(laneSelection.support);
     if (laneRefused) {
+      if (refusalRequiresProbeHandshake || stopRefusalProbe !== null) return;
       // A repeated advertisement from the connection that just refused a
       // lane cannot open another attempt. Wait for capability to be withdrawn
       // and then established by a fresh handshake.
@@ -1836,14 +1869,16 @@ export function createEpicReplicaRuntime(
     if (disposed || taskFenced || transportDetached) return;
     if (hostChanged) {
       if (laneRefused) {
+        refusalRequiresProbeHandshake = true;
         stopRefusalProbe?.();
         probeRefusedLanes();
       }
       return;
     }
+    if (rejoiningRefusedLanes) return;
     if (laneRefused) {
       if (stopRefusalProbe !== null) return;
-      if (refusedLaneMethod() === undefined) {
+      if (!refusalRequiresProbeHandshake && refusedLaneMethod() === undefined) {
         recoverRefusedLanes(hostServesEpicLanes(laneSelection.support));
       } else {
         probeRefusedLanes();
@@ -1919,7 +1954,8 @@ export function createEpicReplicaRuntime(
     requestFreshSnapshot,
 
     retryMigration(): void {
-      if (disposed || taskFenced || transportDetached) return;
+      if (disposed || taskFenced || transportDetached || rejoiningRefusedLanes)
+        return;
       // Nothing to retry until at least one migration has surfaced on this
       // session. Modal-only paths gate the button on `migration.status ===
       // "error"`, but this guard keeps the contract honest if a stray call

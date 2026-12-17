@@ -3210,6 +3210,7 @@ function createEpicSessionController(): EpicSessionController {
       const state = nextHandle.store.getState();
       return (
         targetHostId !== POOL_HOST_ID &&
+        !isEpicSessionHandleDead(nextHandle) &&
         !state.accessLost &&
         state.epicDeleted === null &&
         state.snapshotFetchError?.code === "INCOMPATIBLE"
@@ -3225,11 +3226,11 @@ function createEpicSessionController(): EpicSessionController {
         if (!presentOnPool()) present(entry, "failed", targetHostId);
         return false;
       }
-      returnWait ??= startReturnWait();
       if (lostComputer()) {
         beginReturnAgain("lost");
         return false;
       }
+      returnWait ??= startReturnWait();
       presentWithoutPool();
       return candidateReady() && !waitsOnPool();
     }

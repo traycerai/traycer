@@ -195,7 +195,8 @@ import type { ChatRecordDelta } from "../../host-transport/chat-records-stream-c
  * v27 worker throws on the unknown command, which is fatal for the runtime.
  *
  * Version 29 removes the root-state transfer calls and direct root mutations,
- * and scopes endpoint-change refresh requests to refused task lanes.
+ * scopes endpoint-change refresh requests to refused task lanes, and carries
+ * the status stream's own handshake evidence.
  */
 export const RUNTIME_BRIDGE_PROTOCOL_VERSION = 29;
 

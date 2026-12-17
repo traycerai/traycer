@@ -205,7 +205,21 @@ describe("required Epic lane refusal", () => {
       expect(sockets).toHaveLength(3);
       expect(urls[2] === urls[0]).toBe(mode === "same endpoint after upgrade");
       expect(handle.store.getState().snapshotFetchError).toBe(refusal);
+      const task = laneTask({
+        title: "Upgraded task",
+        permissionRole: "editor",
+      });
       completeHandshake(sockets[2]);
+      if (mode === "new endpoint") {
+        sockets[2].fireText(
+          laneStatusSnapshot({
+            authorityEpoch: task.authorityEpoch,
+            permissionRole: task.permissionRole,
+            deletion: LIVE_TASK,
+            chatMigrationGeneration: null,
+          }),
+        );
+      }
       await vi.advanceTimersByTimeAsync(1);
       await vi.advanceTimersByTimeAsync(0);
       expect(client.getMethodSupport("artifact.subscribe")).toBe("supported");
@@ -214,10 +228,6 @@ describe("required Epic lane refusal", () => {
       expect(handle.store.getState().permissionRole).toBeNull();
       expect(handle.store.getState().snapshotFetchError).toBe(refusal);
 
-      const task = laneTask({
-        title: "Upgraded task",
-        permissionRole: "editor",
-      });
       if (statusIndex === 3) completeHandshake(sockets[statusIndex]);
       const records = sockets[statusIndex + 1];
       completeHandshake(records);

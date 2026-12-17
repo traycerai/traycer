@@ -31,6 +31,7 @@ import type {
   StreamProxyWorkerEvent,
 } from "./bridge-protocol";
 import {
+  EPIC_WORKER_STREAM_METHOD_LIST,
   EPIC_WORKER_STREAM_METHODS,
   OPEN_PARAMS_PARSERS,
   parseStreamProxyFrame,
@@ -138,6 +139,15 @@ export function createStreamProxyHost(
       // version negotiated for it. Achievable because the real session sets its
       // version before transitioning and clears it on the first line of
       // `resetForReconnect` - both checked at source.
+      const handshakeSupport: Partial<Record<EpicWorkerStreamMethod, boolean>> =
+        {};
+      if (status === "open" && method === "epic.status.subscribe") {
+        for (const lane of EPIC_WORKER_STREAM_METHOD_LIST) {
+          const supported = session.getHandshakeMethodSupport?.(lane);
+          if (supported !== null && supported !== undefined)
+            handshakeSupport[lane] = supported;
+        }
+      }
       push(
         {
           kind: "stream/session-version",
@@ -158,6 +168,9 @@ export function createStreamProxyHost(
             retryCause,
             continuity,
             openRequestSent: session.hasSentOpenRequest(),
+            ...(Object.keys(handshakeSupport).length > 0
+              ? { handshakeSupport }
+              : null),
           },
         },
         NO_TRANSFER,
