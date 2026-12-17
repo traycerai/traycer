@@ -39,9 +39,11 @@ export function SkillChangeLineItem(props: {
     props.onOpen(line);
   };
   return (
+    // The feed's arrow-key stop is the row, as on a notification's row, and
+    // Enter there opens the line; the row itself is not a control.
+    // eslint-disable-next-line jsx-a11y/no-noninteractive-element-interactions
     <div
       ref={row}
-      // One row holding the line and its tick, as a notification's row does.
       role="group"
       tabIndex={-1}
       onKeyDown={onRowKeyDown}
