@@ -559,6 +559,8 @@ beforeEach(async () => {
 });
 
 afterEach(async () => {
+  // A case that times out under fake timers never reaches its own restore.
+  vi.useRealTimers();
   vi.clearAllMocks();
   vi.unstubAllGlobals();
   const home = testHome.path;
@@ -2110,8 +2112,12 @@ const COMMANDS_DIR = join(__dirname, "..", "..", "commands");
 describe("the pre-work gate's budget", () => {
   const BUDGET_MS = 300;
 
-  /** One call for `agent.list` on host `d1` within `BUDGET_MS`, settled with its error, if any. */
-  function callWithinTheBudget(): Promise<{ readonly error: unknown }> {
+  /**
+   * One call for `agent.list` on host `d1` with a `BUDGET_MS` budget, settled
+   * with its error, if any. Its request, once written, is answered with no
+   * agents.
+   */
+  function callWithTheBudget(): Promise<{ readonly error: unknown }> {
     requestMock.mockResolvedValue({ agents: [] });
     return callHostRpcAtResolvedEndpoint(
       METHOD,
@@ -2156,7 +2162,7 @@ describe("the pre-work gate's budget", () => {
       release = resolve;
     });
     if (held) readHold.current = { reached: readReached, release: released };
-    const settled = callWithinTheBudget();
+    const settled = callWithTheBudget();
     try {
       let callEnded = false;
       void settled.then(() => {
@@ -2260,7 +2266,7 @@ describe("the pre-work gate's budget", () => {
     // and the abandoned mint's verdict would ask the gate.
     vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
     try {
-      const outcome = await callWithinTheBudget();
+      const outcome = await callWithTheBudget();
 
       expect(outcome.error).toBeNull();
       expect(gateHooks.refusalEnding.calls).toBe(0);
