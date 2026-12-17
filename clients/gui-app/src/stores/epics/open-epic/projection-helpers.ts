@@ -428,6 +428,7 @@ export function chatProjectionsEq(
     a.pendingMove === b.pendingMove &&
     chatRunSettingsEq(a.settings, b.settings) &&
     a.listedHarnessId === b.listedHarnessId &&
+    a.runSettingsSummary === b.runSettingsSummary &&
     chatBotFactsEq(a, b)
   );
 }
@@ -658,8 +659,8 @@ function projectChatsSlice(
  * mode this host never said anything about, so a store-only chat reads as
  * "settings not known here" until its own `chat.subscribe` stream supplies
  * them. A chat that ALSO has a frozen doc entry keeps that entry's settings -
- * see {@link unionChatsSlice}. The harness id the row does carry rides on
- * `listedHarnessId`, read as no harness when this build does not know it.
+ * see {@link unionChatsSlice}. The raw summary is carried for thread
+ * inheritance. `listedHarnessId` identifies a harness recognized by this build.
  *
  * ## `archivedAt` is derived from `archived`, not copied
  *
@@ -705,6 +706,7 @@ export function chatProjectionFromRecord(
       record.runSettingsSummary === null
         ? undefined
         : (knownHarnessId(record.runSettingsSummary) ?? undefined),
+    runSettingsSummary: record.runSettingsSummary ?? undefined,
     archivedAt: record.archived
       ? (record.archivedAt ?? record.updatedAt)
       : null,

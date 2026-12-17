@@ -290,6 +290,7 @@ describe("chats.byId unions the host's records with the doc projection", () => {
       settings: null,
       // The row's `runSettingsSummary`, which the fixture sets to "claude".
       listedHarnessId: "claude",
+      runSettingsSummary: "claude",
       archivedAt: null,
     });
     // Tree position, which is what a store-only chat lost entirely.

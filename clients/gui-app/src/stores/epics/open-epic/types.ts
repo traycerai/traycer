@@ -182,6 +182,12 @@ export interface ChatProjection {
    */
   readonly listedHarnessId?: GuiHarnessId | undefined;
   /**
+   * The raw harness id from the record row, or the harness expected on a
+   * pending creation. A thread can inherit its bot's harness even when this
+   * build does not recognize the id. Document-only chats have no summary.
+   */
+  readonly runSettingsSummary?: string | undefined;
+  /**
    * Host-backed archive flag (`epic.setChatArchived`). `null` = active. The
    * sidebar applies the selected archive visibility to this timestamp. Records
    * written before the field existed project as `null`, so pre-archive chats

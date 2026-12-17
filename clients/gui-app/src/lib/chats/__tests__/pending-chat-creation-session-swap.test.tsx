@@ -71,6 +71,8 @@ function pending(chatId: string): PendingChatCreation {
     parentChatId: null,
     title: "",
     ownerUserId: USER_ID,
+    // The harness the create stated, which `chatListRow`'s record states too.
+    harnessId: "claude",
   };
 }
 
@@ -466,7 +468,10 @@ describe("a pending chat row across an in-place session swap", () => {
     it("drops a creation from the stand-ins when its record arrives identical to it, and carries that chat at the next swap", async () => {
       const outgoing = openLoadedEpicSessionAtHost(EPIC_ID, OLD_HOST);
       mountEpicSession(outgoing);
-      beginPendingChatCreation(EPIC_ID, pending(CHAT_A));
+      beginPendingChatCreation(EPIC_ID, {
+        ...pending(CHAT_A),
+        harnessId: undefined,
+      });
       beginPendingChatCreation(EPIC_ID, pending(CHAT_B));
       await outgoing.flush();
       expect(outgoing.store.getState().recordStandIns.pendingChatIds).toEqual([
