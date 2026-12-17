@@ -72,7 +72,9 @@ export const triggerProposalRuleSchema = lazySchema(() =>
         ]),
       )
       .refine(
-        (value) => triggerParameters.safeParse(value).success,
+        (value) =>
+          Object.keys(value).length <= 64 &&
+          new TextEncoder().encode(JSON.stringify(value)).byteLength <= 65_536,
         "Too many or oversized filters",
       ),
   }),
