@@ -142,10 +142,20 @@ const { invalidateDraftBlobConfirmations, putDraftBlobs } = vi.hoisted(() => ({
 // terms in that store's tests. Mocked at its facade leaf here so these tests
 // pin the WIRING - that the create hooks call it with the right facts on
 // success/error - without dragging in a live open-epic session.
-vi.mock("@/lib/chats/pending-chat-creations", () => ({
-  beginPendingChatCreation,
-  clearPendingChatCreation,
-}));
+vi.mock("@/lib/chats/pending-chat-creations", async (importOriginal) => {
+  const actual =
+    await importOriginal<typeof import("@/lib/chats/pending-chat-creations")>();
+  return {
+    beginPendingChatCreation: (
+      epicId: string,
+      pending: Parameters<typeof actual.beginPendingChatCreation>[1],
+    ) => {
+      beginPendingChatCreation(epicId, pending);
+      actual.beginPendingChatCreation(epicId, pending);
+    },
+    clearPendingChatCreation,
+  };
+});
 vi.mock("@/lib/drafts/draft-blob-transport", () => ({
   currentDraftBlobOwnerId: () => "user-1",
   invalidateDraftBlobConfirmations,
@@ -205,6 +215,7 @@ import {
   coolAllEpics,
   warmEpic,
 } from "@/components/layout/tabs/side-strip/__tests__/warm-epic-fixture";
+import { PRESTART_SETTINGS } from "@/lib/epics/__tests__/new-chat-prestart-fixtures";
 import { OLDER_TASK_COMPUTER_NOTICE } from "@/lib/bots-in-tasks/older-computer";
 import {
   __getOpenEpicRegistryForTests,
@@ -574,6 +585,90 @@ describe("useEpicCreateChatForHostClient", () => {
       title: "",
       ownerUserId: "user-at-submit",
     });
+  });
+
+  it("files the create settings harness on the pending row", () => {
+    warmEpic("e2", []);
+    const handle = __getOpenEpicRegistryForTests().peek("e2");
+    if (handle === null) throw new Error("expected the task's session");
+    renderHook(() => useEpicCreateChatForHostClient(null), {
+      wrapper: makeWrapper(),
+    });
+    const opts = getCapturedMutation("epic.createChat").options as {
+      onSuccess: (
+        data: CreateChatResponse,
+        params: CreateChatMutationInput,
+        ctx: { hostId: string | null; ownerUserId: string | null },
+      ) => void;
+    };
+
+    opts.onSuccess(
+      { chatId: "settings-chat" },
+      {
+        hostId: "host-test",
+        epicId: "e2",
+        chatId: "settings-chat",
+        parentId: null,
+        title: "",
+        settings: { ...PRESTART_SETTINGS, harnessId: "codex" },
+      },
+      { hostId: "host-test", ownerUserId: "user-at-submit" },
+    );
+
+    expect(beginPendingChatCreation).toHaveBeenCalledWith(
+      "e2",
+      expect.objectContaining({ chatId: "settings-chat", harnessId: "codex" }),
+    );
+    expect(
+      handle.store.getState().chats.byId["settings-chat"]?.runSettingsSummary,
+    ).toBe("codex");
+    coolAllEpics();
+  });
+
+  it("uses the opening harness ahead of the create settings", () => {
+    warmEpic("e2", []);
+    const handle = __getOpenEpicRegistryForTests().peek("e2");
+    if (handle === null) throw new Error("expected the task's session");
+    renderHook(() => useEpicCreateChatForHostClient(null), {
+      wrapper: makeWrapper(),
+    });
+    const opts = getCapturedMutation("epic.createChat").options as {
+      onSuccess: (
+        data: CreateChatResponse,
+        params: CreateChatMutationInput,
+        ctx: { hostId: string | null; ownerUserId: string | null },
+      ) => void;
+    };
+
+    opts.onSuccess(
+      { chatId: "opening-chat" },
+      {
+        hostId: "host-test",
+        epicId: "e2",
+        chatId: "opening-chat",
+        parentId: null,
+        title: "",
+        settings: { ...PRESTART_SETTINGS, harnessId: "codex" },
+        initialMessage: {
+          messageId: "message-1",
+          clientActionId: "action-1",
+          content: { type: "doc", content: [] },
+          sender: { type: "user", userId: "user-at-submit" },
+          settings: { ...PRESTART_SETTINGS, harnessId: "claude" },
+          accountContext: { type: "PERSONAL" },
+        },
+      },
+      { hostId: "host-test", ownerUserId: "user-at-submit" },
+    );
+
+    expect(beginPendingChatCreation).toHaveBeenCalledWith(
+      "e2",
+      expect.objectContaining({ chatId: "opening-chat", harnessId: "claude" }),
+    );
+    expect(
+      handle.store.getState().chats.byId["opening-chat"]?.runSettingsSummary,
+    ).toBe("claude");
+    coolAllEpics();
   });
 
   it("retains a created thread with its bot", () => {
