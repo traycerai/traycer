@@ -270,13 +270,14 @@ import {
 } from "@/lib/commands/actions/start-side-chat";
 import {
   openAskedThread,
+  openForkedThread,
   sideConversationOf,
-  startFreshThread,
 } from "@/lib/bots-in-tasks/start-thread";
-import { contentIsSubmittable } from "@/lib/composer/composer-content";
-import { recordDesktopDraftDeliveries } from "@/lib/persist/landing-sends-port";
 import type { CancelFn } from "@/lib/commands/actions/new-chat";
-import { visibleWorktreeIntent } from "@/lib/worktree/fork-workspace-seed";
+import {
+  threadForkWorktreeIntent,
+  visibleWorktreeIntent,
+} from "@/lib/worktree/fork-workspace-seed";
 import { useAccountContextStore } from "@/stores/auth/account-context-store";
 import {
   useChatById,
@@ -5810,8 +5811,8 @@ function useChatTileSessionViewModel(
     state.access?.role,
   ]);
   useEvictedSendAckRefusals(handle, evictedSend?.refuse ?? null);
-  // `/btw` / `/side`: fork this chat and ask there, or, in a bot's or a
-  // thread's chat, ask in a new thread of the bot (`sideConversationOf`). The
+  // `/btw` / `/side`: fork this chat and ask there, in a bot's or a thread's
+  // chat into a new thread of the bot (`sideConversationOf`). The
   // tile contributes what only it knows about its own chat - owner, title,
   // lineage, workspace, pane - and `startSideChat` owns the create, its
   // recovery, and the open. Deliberately not gated on `canAct`: a viewer of
@@ -5836,18 +5837,6 @@ function useChatTileSessionViewModel(
       if (side.kind === "refused") {
         toast.error(side.message);
         return false;
-      }
-      // A bare `/btw` asks nothing: it opens a fresh thread as the bot's "+"
-      // does, its own text is done with as any handled command's is (a
-      // desktop draft's delivery is retired), and a queued message being
-      // edited stays queued.
-      if (side.kind === "thread" && !contentIsSubmittable(input.content)) {
-        startFreshThread(currentEpicId, side.botChatId);
-        recordDesktopDraftDeliveries(input.draftDeliveries);
-        if (activeEditingQueueItemId !== null) {
-          dispatchUi({ type: "endQueueEdit" });
-        }
-        return true;
       }
       const stagedKey: WorktreeStagingKey = {
         surface: "owner",
@@ -5875,8 +5864,11 @@ function useChatTileSessionViewModel(
         // The source's visible workspace - its binding overlaid with any unsent
         // staged pick, or, while a queued message is edited, with that
         // message's own folders, since the side chat replaces it - so the fork
-        // works where the source's composer shows.
-        worktreeIntent: visibleWorktreeIntent(
+        // works where the source's composer shows. A thread also keeps a
+        // folderless source folderless rather than taking its bot's folders.
+        worktreeIntent: (side.kind === "thread"
+          ? threadForkWorktreeIntent
+          : visibleWorktreeIntent)(
           state.worktreeBinding,
           queueEditWorkspace === null
             ? readStagedWorktreeIntent(stagedKey)
@@ -5885,10 +5877,12 @@ function useChatTileSessionViewModel(
         placement: sideChatPlacementForTile(viewTabId, node.id),
         createChat: (request, callbacks) => {
           void createSideChat(request).then((result) => {
-            // Consume the captured queue edit only after the fork exists;
-            // a failed create must leave the original queued prompt intact.
+            // Consume the captured queue edit only once the side chat exists
+            // and asks a question in its place: a failed create, or a bare
+            // `/btw` that asks nothing, leaves the queued prompt intact.
             if (
               result.refusal === undefined &&
+              (request.initialMessage ?? null) !== null &&
               activeEditingQueueItemId !== null
             ) {
               chatActions.queueCancel(activeEditingQueueItemId);
@@ -5906,6 +5900,15 @@ function useChatTileSessionViewModel(
                     chatId,
                     hostId: activeHostId,
                     ownerUserId: profile.userId,
+                  });
+                },
+                openCreated: (chatId) => {
+                  openForkedThread({
+                    taskId: currentEpicId,
+                    chatId,
+                    hostId: activeHostId,
+                    ownerUserId: profile.userId,
+                    name: "",
                   });
                 },
               }
