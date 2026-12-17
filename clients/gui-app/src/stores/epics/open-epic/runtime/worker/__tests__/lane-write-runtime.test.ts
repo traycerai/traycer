@@ -107,7 +107,7 @@ function observe(
 ): void {
   rig.handle.command({
     kind: "observe-lane-pins",
-    payload: { authorityEpoch: EPOCH, cycle, pins, dispatches },
+    payload: { authorityEpoch: EPOCH, cycle, pins, dispatches, echoes: [] },
   });
 }
 
@@ -404,6 +404,38 @@ describe("a lane write in the real runtime", () => {
         held[0]?.answer(COMMITTED);
         await rig.settle();
         expect(held).toHaveLength(1);
+      } finally {
+        rig.handle.dispose();
+      }
+    });
+
+    it("ends a committed write's chain on a replayed echo, so a later peer value in the same message supersedes nothing", async () => {
+      const { rig, held } = await openLane("worker-records-host");
+      try {
+        const written = await enqueue(
+          rig,
+          renameIntent("artifact", "New", EPOCH),
+        );
+        held[0]?.answer(COMMITTED);
+        await vi.waitFor(() => {
+          expect(commandOf(rig, written).state).toBe("committed");
+        });
+        const echo = titled("artifact", "New");
+        if (echo.answer.state !== "live") throw new Error("a live answer");
+
+        rig.handle.command({
+          kind: "observe-lane-pins",
+          payload: {
+            authorityEpoch: EPOCH,
+            cycle: currentCycle(rig),
+            pins: [titled("artifact", "peer")],
+            dispatches: [],
+            echoes: [{ commandId: written, answer: echo.answer }],
+          },
+        });
+        await rig.settle();
+
+        expect(commandOf(rig, written).state).toBe("committed");
       } finally {
         rig.handle.dispose();
       }

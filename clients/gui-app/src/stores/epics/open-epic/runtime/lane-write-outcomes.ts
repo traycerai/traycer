@@ -31,7 +31,9 @@
  *   unknown as {@link UNCONFIRMED_WRITE_EXPIRY}, which is never success; a
  *   retry ends that bound. A chain whose writes are all committed stops being
  *   judged once the pin shows its last value, or 30 s after the last of them
- *   committed.
+ *   committed. An earlier answer main sends again as a committed write's
+ *   echo, after a new record mode, may end that write's chain and decides
+ *   nothing else.
  * A write is checked again at its send guard, so evidence already received
  * stops a stale write before its request goes out, and a move is abandoned
  * there once evidence contradicts a link of its destination path. A move is
@@ -396,42 +398,64 @@ export function createLaneWriteOutcomes(
         echoed.push(command);
       }
     });
-    // A tail on another artifact than the pin's is superseded above.
-    const tail = chain.at(-1);
-    const done =
-      tail !== undefined &&
-      judged.at(-1) !== null &&
-      targetOf(tail.intent) === value &&
-      chain.every((command) => command.state === "committed");
-    return { superseded, echoed, finished: done ? chain : [] };
+    return {
+      superseded,
+      echoed,
+      finished: endsChain(chain, seen.answer) ? chain : [],
+    };
   }
 
   /**
-   * Where the latest earlier move from this device on the same authority
-   * puts `artifactId`, while the queue still judges it: pending, or
-   * committed and not yet shown by the pin nor past its bound. `undefined`
-   * where there is none.
+   * Whether `answer` shows the value of the chain's last write, on its
+   * artifact, with every write of the chain committed.
    */
-  function latestEarlierMove(
+  function endsChain(
+    chain: readonly AdmittedCommand[],
+    answer: LiveAnswer,
+  ): boolean {
+    const tail = chain.at(-1);
+    const identity = judgedIdentities(chain).at(-1) ?? null;
+    return (
+      tail !== undefined &&
+      identity !== null &&
+      sameLaneIdentity(identity, answer.identity) &&
+      targetOf(tail.intent) === heldValue(tail.intent, answer) &&
+      chain.every((command) => command.state === "committed")
+    );
+  }
+
+  /**
+   * Whether an earlier move from this device on the same authority, still
+   * judged, puts `link`'s artifact under another parent: the latest committed
+   * one not yet shown by the pin nor past its bound, or any still pending. A
+   * pending move cannot undo a committed one until it commits too.
+   */
+  function earlierMovesConflict(
     command: AdmittedCommand,
-    artifactId: string,
-  ): string | null | undefined {
-    let parentId: string | null | undefined = undefined;
+    link: LaneChainLink,
+  ): boolean {
+    let committed: string | null | undefined = undefined;
     for (const earlier of queue.list()) {
       if (earlier.commandId === command.commandId) break;
       if (
-        isAdmitted(earlier) &&
-        earlier.intent.kind === "reparent-artifact" &&
-        earlier.intent.artifactId === artifactId &&
-        earlier.intent.lane.authorityEpoch ===
-          command.intent.lane.authorityEpoch &&
-        (earlier.state === "pending" ||
-          (earlier.state === "committed" && !finished.has(earlier.commandId)))
+        !isAdmitted(earlier) ||
+        earlier.intent.kind !== "reparent-artifact" ||
+        earlier.intent.artifactId !== link.artifactId ||
+        earlier.intent.lane.authorityEpoch !==
+          command.intent.lane.authorityEpoch
       ) {
-        parentId = earlier.intent.parentId;
+        continue;
+      }
+      if (earlier.state === "pending") {
+        if (earlier.intent.parentId !== link.parentId) return true;
+      } else if (
+        earlier.state === "committed" &&
+        !finished.has(earlier.commandId)
+      ) {
+        committed = earlier.intent.parentId;
       }
     }
-    return parentId;
+    return committed !== undefined && committed !== link.parentId;
   }
 
   /**
@@ -443,11 +467,9 @@ export function createLaneWriteOutcomes(
    */
   function conflictsWithEarlierMove(command: AdmittedCommand): boolean {
     const path = command.intent.lane.destinationChain;
-    if (path === null) return false;
-    return path.some((link) => {
-      const parentId = latestEarlierMove(command, link.artifactId);
-      return parentId !== undefined && parentId !== link.parentId;
-    });
+    return (
+      path !== null && path.some((link) => earlierMovesConflict(command, link))
+    );
   }
 
   /** Whether evidence heard contradicts a link of the move's destination path. */
@@ -608,14 +630,24 @@ export function createLaneWriteOutcomes(
         return;
       }
       refreshScope();
-      for (const { artifactId, answer, seq } of evidence.pins) {
-        heard.set(artifactId, { answer, seq });
+      // A replayed echo may end its own write's chain, and decides nothing
+      // else: only current answers judge other writes.
+      for (const { commandId, answer } of evidence.echoes) {
+        const chain = [...chains().values()].find((candidate) =>
+          candidate.some((command) => command.commandId === commandId),
+        );
+        if (chain !== undefined && endsChain(chain, answer)) {
+          for (const command of chain) finished.add(command.commandId);
+        }
       }
       for (const mark of evidence.dispatches) {
         const known = marks.get(mark.commandId);
         if (known === undefined || known.attempt <= mark.attempt) {
           marks.set(mark.commandId, mark);
         }
+      }
+      for (const { artifactId, answer, seq } of evidence.pins) {
+        heard.set(artifactId, { answer, seq });
       }
       settle([...chains().values()].map(judge));
     },

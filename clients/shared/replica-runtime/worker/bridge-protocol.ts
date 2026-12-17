@@ -675,8 +675,21 @@ export interface LanePinEvidence {
    * from an earlier declaration of the same authority decide nothing.
    */
   readonly cycle: number;
+  /** Each named artifact's current answer, where it changed. */
   readonly pins: readonly LanePinObservation[];
   readonly dispatches: readonly LaneDispatchMark[];
+  /** Earlier answers sent again as committed writes' echoes, before `pins`. */
+  readonly echoes: readonly LaneEchoReplay[];
+}
+
+/**
+ * An answer main heard earlier that showed committed lane write `commandId`'s
+ * value, on the artifact and authority it was made on, sent again under a new
+ * record mode. It may end that write's chain, and decides nothing else.
+ */
+export interface LaneEchoReplay {
+  readonly commandId: string;
+  readonly answer: Extract<LanePinObservation["answer"], { state: "live" }>;
 }
 
 /**

@@ -153,6 +153,11 @@ function listedPosition(
   return folder === "" ? parent : { kind: "folder", parent, path: folder };
 }
 
+/** The level the lane lists a pinned artifact in, as its pin answers it. */
+export function pinnedPosition(pinned: EpicIndexPinnedRow): EpicIndexPosition {
+  return listedPosition(pinned.artifact.parentId, pinned.artifact.relativePath);
+}
+
 function samePosition(a: EpicIndexPosition, b: EpicIndexPosition): boolean {
   switch (a.kind) {
     case "root":

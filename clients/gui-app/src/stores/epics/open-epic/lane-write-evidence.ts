@@ -6,10 +6,15 @@
  *
  * - **Holds.** A write holds its artifact's pin, and a move each pin on its
  *   destination path, from the moment it goes to the queue while the queue
- *   may still judge it: while it is pending, and once committed until the pin
- *   shows its value on the same artifact and authority, or 30 s pass. Any
- *   other outcome, or the queue no longer listing it, releases them, after
- *   what was heard last has been sent. Drawing holds pins of its own.
+ *   may still judge it: while it is pending, and once committed for 30 s, the
+ *   queue's own bound for a committed chain. Any other outcome, or the queue
+ *   no longer listing it, releases them, after what was heard last has been
+ *   sent. Drawing holds pins of its own.
+ * - **Echoes.** The first answer showing a committed write's value, on the
+ *   same artifact and authority, is kept with the write. Whenever answers go
+ *   again under a new record mode and that answer did not, it goes again as
+ *   the write's echo alone, ahead of the current answers: it may end that
+ *   write's chain and decides nothing else.
  * - **Order.** Main numbers each answer when it first hears it. A resend
  *   keeps the number, across record-mode cycles too, so an answer heard
  *   before an attempt went out never reads as newer than that attempt's mark.
@@ -20,10 +25,11 @@
  *   while the pins answer for another authority, every named artifact is sent
  *   as unanswered.
  * - **The path.** A move's destination path is taken when it begins from raw
- *   rows: a live pin, else a current listed row, for each link. A link whose
- *   artifact the latest earlier move from this device on the same authority,
- *   still holding evidence or not yet queued, puts elsewhere is not taken,
- *   since the rows may not show that move yet.
+ *   rows: a live pin, else a current listed row, for each link. A link is not
+ *   taken where an earlier move from this device on the same authority puts
+ *   its artifact elsewhere, since the rows may not show that move yet: the
+ *   latest committed one still holding evidence, or any not yet answered. A
+ *   move not yet answered cannot undo one already committed.
  * - **The last check.** A move goes out only while current raw rows still
  *   show every link of its path: a live pin that matches, or, while the pin
  *   has no answer, a current listed row that matches. A write whose artifact
@@ -43,6 +49,7 @@ import type {
 import type {
   LaneArtifactIdentity,
   LaneDispatchMark,
+  LaneEchoReplay,
   LanePinEvidence,
   LanePinObservation,
 } from "@traycer-clients/shared/replica-runtime/worker/bridge-protocol";
@@ -120,6 +127,8 @@ interface SentEvidence {
   readonly cycle: number;
   /** By artifact, the number and state last sent. */
   readonly pins: Map<string, string>;
+  /** By artifact, the number of every answer sent. */
+  readonly seqs: Map<string, Set<number>>;
   /** By write, the attempt last sent. */
   readonly marks: Map<string, number>;
 }
@@ -144,6 +153,8 @@ interface EvidenceHold {
   /** Armed once the write is committed: its evidence then ends. */
   timer: RuntimeTimer | null;
   expired: boolean;
+  /** The first answer that showed the committed write's value. */
+  echo: Heard | null;
 }
 
 /** A write on its way to the queue, before the queue names it. */
@@ -214,31 +225,43 @@ export function createLaneWriteEvidence(
   let disposed = false;
 
   /**
-   * Where the latest earlier move from this device on the current authority
-   * puts `artifactId`, among those holding evidence or still on their way to
-   * the queue. `undefined` where there is none.
+   * Whether an earlier move from this device on the current authority puts
+   * `artifactId` under another parent than `parentId`: the latest committed
+   * one still holding evidence, or any not yet answered, stamped or still on
+   * its way to the queue.
    */
-  function latestEarlierMove(artifactId: string): string | null | undefined {
-    const authorityEpoch = records.authorityEpoch();
-    let parentId: string | null | undefined = undefined;
+  function earlierMovesConflict(
+    artifactId: string,
+    parentId: string | null,
+  ): boolean {
+    const movesOf = (hold: EvidenceHold): string | null | undefined =>
+      hold.intent.kind === "reparent-artifact" &&
+      hold.intent.artifactId === artifactId &&
+      hold.authorityEpoch === records.authorityEpoch()
+        ? hold.intent.parentId
+        : undefined;
+    let committed: string | null | undefined = undefined;
     // Stamped in queue order, and every write still on its way is behind them.
-    for (const hold of [...holds.values(), ...starting]) {
-      if (
-        hold.intent.kind === "reparent-artifact" &&
-        hold.intent.artifactId === artifactId &&
-        hold.authorityEpoch === authorityEpoch
-      ) {
-        parentId = hold.intent.parentId;
+    for (const [commandId, hold] of holds) {
+      const target = movesOf(hold);
+      if (target === undefined) continue;
+      if (commandsById.get(commandId)?.state === "committed") {
+        committed = target;
+      } else if (target !== parentId) {
+        return true;
       }
     }
-    return parentId;
+    for (const hold of starting) {
+      const target = movesOf(hold);
+      if (target !== undefined && target !== parentId) return true;
+    }
+    return committed !== undefined && committed !== parentId;
   }
 
   /** A link's raw row for a path being taken, `null` where it cannot be. */
   function rawRowForPath(artifactId: string): EpicIndexArtifact | null {
     const row = rawRowOf(artifactId);
-    const moved = latestEarlierMove(artifactId);
-    return row === null || (moved !== undefined && moved !== row.parentId)
+    return row === null || earlierMovesConflict(artifactId, row.parentId)
       ? null
       : row;
   }
@@ -334,12 +357,13 @@ export function createLaneWriteEvidence(
       sent?.authorityEpoch !== scope.authorityEpoch ||
       sent.cycle !== scope.cycle
     ) {
-      sent = { ...scope, pins: new Map(), marks: new Map() };
+      sent = { ...scope, pins: new Map(), seqs: new Map(), marks: new Map() };
     }
+    const echoes = unsentEchoes(sent);
     const pins = unsentPins(sent);
     const dispatches = unsentMarks(sent);
-    if (pins.length > 0 || dispatches.length > 0) {
-      sources.observe({ ...scope, pins, dispatches });
+    if (pins.length > 0 || dispatches.length > 0 || echoes.length > 0) {
+      sources.observe({ ...scope, pins, dispatches, echoes });
     }
   }
 
@@ -356,9 +380,45 @@ export function createLaneWriteEvidence(
       const key = `${last.seq}:${answer.state}`;
       if (to.pins.get(artifactId) === key) continue;
       to.pins.set(artifactId, key);
+      sentSeqsOf(to, artifactId).add(last.seq);
       pins.push({ artifactId, seq: last.seq, answer });
     }
     return pins;
+  }
+
+  function sentSeqsOf(to: SentEvidence, artifactId: string): Set<number> {
+    let numbers = to.seqs.get(artifactId);
+    if (numbers === undefined) {
+      numbers = new Set();
+      to.seqs.set(artifactId, numbers);
+    }
+    return numbers;
+  }
+
+  /**
+   * The kept echoes of committed writes not sent under `to`, on its
+   * authority; marked sent. An echo that is still its artifact's current
+   * answer goes as that answer instead.
+   */
+  function unsentEchoes(to: SentEvidence): LaneEchoReplay[] {
+    const echoes: LaneEchoReplay[] = [];
+    for (const [commandId, hold] of holds) {
+      const { echo } = hold;
+      if (echo === null || echo.authorityEpoch !== to.authorityEpoch) continue;
+      const { artifactId } = hold.intent;
+      const { answer } = echo;
+      const numbers = sentSeqsOf(to, artifactId);
+      if (
+        answer.state !== "live" ||
+        numbers.has(echo.seq) ||
+        heard.get(artifactId)?.seq === echo.seq
+      ) {
+        continue;
+      }
+      numbers.add(echo.seq);
+      echoes.push({ commandId, answer });
+    }
+    return echoes;
   }
 
   function unsentMarks(to: SentEvidence): LaneDispatchMark[] {
@@ -394,7 +454,7 @@ export function createLaneWriteEvidence(
    * Whether the pin shows the committed write's value, on the artifact and
    * authority the write was made on.
    */
-  function echoes(hold: EvidenceHold): boolean {
+  function showsValue(hold: EvidenceHold): boolean {
     const last = heard.get(hold.intent.artifactId);
     if (
       last === undefined ||
@@ -421,8 +481,9 @@ export function createLaneWriteEvidence(
     if (command === undefined) return !hold.listed;
     hold.listed = true;
     if (command.state === "pending") return true;
-    if (command.state !== "committed" || hold.expired || echoes(hold)) {
-      return false;
+    if (command.state !== "committed" || hold.expired) return false;
+    if (hold.echo === null && showsValue(hold)) {
+      hold.echo = heard.get(hold.intent.artifactId) ?? null;
     }
     hold.timer ??= sources.scheduler.schedule(COMMITTED_EVIDENCE_MS, () => {
       if (disposed || holds.get(commandId) !== hold) return;
@@ -462,6 +523,7 @@ export function createLaneWriteEvidence(
         listed: false,
         timer: null,
         expired: false,
+        echo: null,
       };
       starting.add(hold);
       // Numbered now, so an attempt sent before the queue's answer arrives

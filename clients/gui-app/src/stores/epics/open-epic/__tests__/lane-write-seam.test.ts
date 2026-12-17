@@ -13,6 +13,7 @@ import {
   entryOf,
   markerOf,
 } from "@traycer-clients/shared/epic-lanes/__testing__/epic-index-fixtures";
+import type { FakeIndexEntry } from "@traycer-clients/shared/epic-lanes/__testing__/fake-epic-index-lane";
 import type { EpicWriteCommandIntent } from "../runtime/epic-write-command";
 import {
   COMMITTED_AT_SEAM,
@@ -22,6 +23,13 @@ import {
 } from "./lane-seam-rig";
 
 const opened: LaneSeam[] = [];
+
+/** The ticket `t`, renamed and with a status, as the lane lists it. */
+function ticketWith(title: string, status: 0 | 1 | 2 | 3): FakeIndexEntry {
+  const entry = entryOf("t", { kind: "ticket", title });
+  if (entry.artifact.kind !== "ticket") throw new Error("expected a ticket");
+  return { ...entry, artifact: { ...entry.artifact, status } };
+}
 
 afterEach(() => {
   for (const seam of opened.splice(0)) seam.dispose();
@@ -34,9 +42,10 @@ async function open(): Promise<LaneSeam> {
     entryOf("b", { title: "other" }),
     entryOf("p", {}),
     entryOf("q", {}),
+    ticketWith("t", 0),
   ]);
   opened.push(seam);
-  for (const id of ["a", "b", "p", "q"]) seam.records.pin(id);
+  for (const id of ["a", "b", "p", "q", "t"]) seam.records.pin(id);
   return seam;
 }
 
@@ -261,5 +270,48 @@ describe("the echo that ends a committed write's evidence", () => {
 
     expect(seam.commandOf(echoed).state).toBe("committed");
     expect(seam.commandOf(later).delivery).toBe("sending");
+  });
+});
+
+describe("an echo main sends again at a record-mode handoff", () => {
+  it("ends only its own write's chain: a queued status change on the artifact is not superseded and goes out once", async () => {
+    const seam = await open();
+    const renamed = await enqueue(seam, renameOf("t", "new"));
+    await sentCount(seam, 1);
+    seam.requests.at(0)?.answer(COMMITTED_AT_SEAM);
+    await reached(seam, renamed, { state: "committed" });
+
+    // The echo (status A) and then a peer's status B reach main only; the
+    // worker, which moved on, never hears them.
+    seam.holdEvidence();
+    seam.records.lane.upsert([ticketWith("new", 0)]);
+    seam.records.settle();
+    seam.records.lane.upsert([ticketWith("new", 1)]);
+    seam.records.settle();
+    seam.dropHeldEvidence();
+    const blocker = await enqueue(seam, renameOf("b", "blocker"));
+    await sentCount(seam, 2);
+    const status = await enqueue(seam, {
+      kind: "update-artifact-status",
+      artifactId: "t",
+      artifactType: "ticket",
+      status: 2,
+    });
+
+    // Main sends under the new scope: the old echo, then the current answer.
+    await seam.redeclare();
+    await seam.worker.settle();
+    seam.requests.at(1)?.answer(COMMITTED_AT_SEAM);
+    await reached(seam, blocker, { state: "committed" });
+    await sentCount(seam, 3);
+    await seam.worker.settle();
+
+    const statusRequests = seam.requests.filter(
+      (request) => request.commandId === status,
+    );
+    expect(statusRequests).toHaveLength(1);
+    expect(seam.commandOf(status).state).toBe("pending");
+    expect(seam.commandOf(renamed).state).toBe("committed");
+    expect(seam.refused).toEqual([]);
   });
 });

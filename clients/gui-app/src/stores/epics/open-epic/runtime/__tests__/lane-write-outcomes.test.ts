@@ -96,6 +96,8 @@ interface Harness {
   observe(pins: readonly HeardPin[]): void;
   /** Main sends every answer it holds again, under the scope's cycle, with its marks. */
   resend(): void;
+  /** Main sends an earlier answer again as a committed write's echo. */
+  replayEcho(commandId: string, artifactId: string, title: string): void;
   /** Main delivers a mark it gave earlier again, after later ones. */
   replayMark(commandId: string, attempt: number): void;
   /** Main does not mark the command's next attempt: it never handed it over. */
@@ -204,6 +206,7 @@ function makeHarness(): Harness {
       cycle: scope.current?.cycle ?? 1,
       pins,
       dispatches,
+      echoes: [],
     };
   }
 
@@ -321,6 +324,14 @@ function makeHarness(): Harness {
         dispatches: [...marks.values()],
       });
     },
+    replayEcho: (commandId, artifactId, title) => {
+      const { answer } = titled(artifactId, title);
+      if (answer.state !== "live") throw new Error("a live answer");
+      created.observe({
+        ...evidence([]),
+        echoes: [{ commandId, answer }],
+      });
+    },
     replayMark: (commandId, attempt) => {
       const mark = markLog.find(
         (entry) => entry.commandId === commandId && entry.attempt === attempt,
@@ -373,6 +384,15 @@ function titled(artifactId: string, title: string): HeardPin {
       parentId: null,
     },
   };
+}
+
+function liveTitle(
+  artifactId: string,
+  title: string,
+): Extract<LanePinObservation["answer"], { state: "live" }> {
+  const { answer } = titled(artifactId, title);
+  if (answer.state !== "live") throw new Error("a live answer");
+  return answer;
 }
 
 function parentedUnder(artifactId: string, parentId: string | null): HeardPin {
@@ -740,12 +760,14 @@ describe("createLaneWriteOutcomes", () => {
         cycle: 1,
         pins: peer,
         dispatches: [],
+        echoes: [],
       });
       h.outcomes.observe({
         authorityEpoch: EPOCH,
         cycle: 2,
         pins: peer,
         dispatches: [],
+        echoes: [],
       });
       await h.settle();
       expect(h.command(tail.commandId).state).toBe("pending");
@@ -755,6 +777,7 @@ describe("createLaneWriteOutcomes", () => {
         cycle: 1,
         pins: peer,
         dispatches: [],
+        echoes: [],
       });
       await h.settle();
       expect(h.command(tail.commandId).state).toBe("superseded");
@@ -1060,6 +1083,53 @@ describe("createLaneWriteOutcomes", () => {
     });
   });
 
+  describe("a message carrying an echo and a later answer", () => {
+    it("finishes a committed chain at a replayed echo, and the later answer in the same message supersedes nothing", async () => {
+      const h = makeHarness();
+      const written = h.enqueueRename("a", "new", baselineAt("base"));
+      await h.commit(written.commandId);
+      await h.settle();
+
+      h.outcomes.observe({
+        authorityEpoch: EPOCH,
+        cycle: 1,
+        pins: [{ ...titled("a", "peer"), seq: 99 }],
+        dispatches: [],
+        echoes: [
+          { commandId: written.commandId, answer: liveTitle("a", "new") },
+        ],
+      });
+      await h.settle();
+
+      expect(h.command(written.commandId).state).toBe("committed");
+    });
+
+    it("lets a replayed echo of another value end nothing", async () => {
+      const h = makeHarness();
+      const written = h.enqueueRename("a", "new", baselineAt("base"));
+      await h.commit(written.commandId);
+      await h.settle();
+
+      h.replayEcho(written.commandId, "a", "other");
+      h.observe([titled("a", "peer")]);
+      await h.settle();
+
+      expect(h.command(written.commandId).state).toBe("superseded");
+    });
+
+    it("supersedes a committed chain on the later answer alone", async () => {
+      const h = makeHarness();
+      const written = h.enqueueRename("a", "new", baselineAt("base"));
+      await h.commit(written.commandId);
+      await h.settle();
+
+      h.observe([titled("a", "peer")]);
+      await h.settle();
+
+      expect(h.command(written.commandId).state).toBe("superseded");
+    });
+  });
+
   describe("main's marks", () => {
     function echoRig() {
       const h = makeHarness();
@@ -1239,29 +1309,104 @@ describe("createLaneWriteOutcomes", () => {
       expect(h.sent).toEqual([`${first.commandId}#1`]);
     });
 
-    it("judges a path against the latest earlier move of a link's artifact", async () => {
+    function moveIntent(
+      artifactId: string,
+      parentId: string,
+      pathParent: string | null,
+      chain: readonly LaneChainLink[],
+    ): EpicWriteCommandIntent {
+      return {
+        kind: "reparent-artifact",
+        artifactId,
+        parentId,
+        lane: {
+          pair: "state2Index1",
+          authorityEpoch: EPOCH,
+          baseline: { identity: IDENTITY, value: pathParent },
+          destinationChain: chain,
+        },
+      };
+    }
+
+    it("judges a path against the latest committed earlier move of a link's artifact", async () => {
       const h = makeHarness();
-      h.enqueueReparent(
+      const first = h.enqueueReparent(
         "b",
         "x",
         { identity: IDENTITY, value: null },
         ancestor("x", null),
       );
-      h.enqueueReparent(
+      await h.commit(first.commandId);
+      const second = h.enqueueReparent(
         "b",
         "a",
         { identity: IDENTITY, value: null },
         ancestor("a", null),
       );
       await h.settle();
+      await h.commit(second.commandId);
+      await h.settle();
 
-      // The path names `b` under `a`, where its latest earlier move put it.
+      // The path names `b` under `a`, where its latest committed move put it.
       expect(
         h.enqueueReparent("c", "b", { identity: IDENTITY, value: null }, [
           { artifactId: "b", identity: IDENTITY, parentId: "a" },
           { artifactId: "a", identity: IDENTITY, parentId: null },
         ]),
       ).toBeTruthy();
+    });
+
+    it("refuses a path through a committed move while a pending corrective move to the row's parent waits, and sends nothing for it", async () => {
+      const h = makeHarness();
+      const committed = h.enqueueReparent(
+        "b",
+        "a",
+        { identity: IDENTITY, value: null },
+        ancestor("a", null),
+      );
+      await h.commit(committed.commandId);
+      const blocker = h.enqueueRename("z", "blocker", baselineAt("base"));
+      const corrective = h.tryEnqueue(moveIntent("b", "a", null, []));
+      await h.settle();
+
+      // `b`'s row still shows the root, which the pending move to it names.
+      expect(
+        h.tryEnqueue(moveIntent("a", "b", null, ancestor("b", null))),
+      ).toBeNull();
+      expect(corrective).not.toBeNull();
+      await h.commit(blocker.commandId);
+      await h.settle();
+      expect(h.sent).toEqual([
+        `${committed.commandId}#1`,
+        `${blocker.commandId}#1`,
+        `${corrective?.commandId}#1`,
+      ]);
+    });
+
+    it("refuses a path through a link whose artifact any pending earlier move puts elsewhere", async () => {
+      const h = makeHarness();
+      h.enqueueReparent(
+        "x",
+        "p",
+        { identity: IDENTITY, value: null },
+        ancestor("p", null),
+      );
+      h.enqueueReparent(
+        "x",
+        "q",
+        { identity: IDENTITY, value: null },
+        ancestor("q", null),
+      );
+      await h.settle();
+
+      expect(
+        h.tryEnqueue(
+          moveIntent("z", "x", null, [
+            { artifactId: "x", identity: IDENTITY, parentId: "q" },
+            { artifactId: "q", identity: IDENTITY, parentId: null },
+          ]),
+        ),
+      ).toBeNull();
     });
 
     it("sends a move whose path link the earlier move put where the path names it", async () => {

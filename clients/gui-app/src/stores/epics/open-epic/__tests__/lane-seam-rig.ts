@@ -56,6 +56,8 @@ export interface LaneSeam {
   /** Holds main's evidence back from the worker until released. */
   holdEvidence(): void;
   releaseEvidence(): void;
+  /** Main's evidence held back is lost on its way, as a worker that advanced drops it. */
+  dropHeldEvidence(): void;
   /** The worker's own record of a command. */
   commandOf(commandId: string): CommandRecord<EpicWriteCommandIntent>;
   /** A same-epoch re-declare: the worker mints a new cycle. */
@@ -157,6 +159,10 @@ export async function openLaneSeam(
     releaseEvidence: () => {
       holding.on = false;
       for (const command of held.splice(0)) worker.handle.command(command);
+    },
+    dropHeldEvidence: () => {
+      holding.on = false;
+      held.splice(0);
     },
     commandOf: (commandId) => {
       const found = (worker.view().writeCommands ?? []).find(

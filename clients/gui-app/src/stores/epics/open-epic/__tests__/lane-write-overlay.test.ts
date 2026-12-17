@@ -552,6 +552,7 @@ describe("the evidence the overlay forwards", () => {
         },
       ],
       dispatches: [],
+      echoes: [],
     });
   });
 
@@ -580,6 +581,7 @@ describe("the evidence the overlay forwards", () => {
           },
         ],
         dispatches: [],
+        echoes: [],
       },
     ]);
   });
@@ -834,7 +836,7 @@ describe("the pins a write holds for evidence", () => {
     return rig;
   }
 
-  it("keeps a committed write's hold until the pin shows its value, and a pending write's until it settles", () => {
+  it("keeps a committed write's hold for 30 s, echo or not, and a pending write's until it settles", () => {
     const rig = twoWrites();
     const before = rig.holds.released.get(ARTIFACT) ?? 0;
 
@@ -847,11 +849,10 @@ describe("the pins a write holds for evidence", () => {
     rig.settle();
     expect(rig.holds.released.get(ARTIFACT) ?? 0).toBe(before);
 
-    // The pin shows the first write's value: its hold goes, once.
+    // The pin shows the first write's value: its hold stays.
     rig.lane.upsert([entryOf(ARTIFACT, { title: "one" })]);
     rig.settle();
-    expect(rig.holds.released.get(ARTIFACT) ?? 0).toBe(before + 1);
-    expect(pinned(rig, ARTIFACT)).toBe(true);
+    expect(rig.holds.released.get(ARTIFACT) ?? 0).toBe(before);
     rig.evidence.length = 0;
     rig.lane.upsert([entryOf(ARTIFACT, { title: "peer" })]);
     rig.settle();
@@ -862,6 +863,9 @@ describe("the pins a write holds for evidence", () => {
       committed(renameTo("two"), "c2"),
     ]);
     rig.lane.upsert([entryOf(ARTIFACT, { title: "two" })]);
+    rig.settle();
+    expect(rig.holds.released).not.toEqual(rig.holds.acquired);
+    rig.advance(TTL_MS);
     rig.settle();
     expect(rig.holds.released).toEqual(rig.holds.acquired);
     rig.evidence.length = 0;
@@ -940,21 +944,22 @@ describe("the evidence a committed write keeps", () => {
     expect(rig.holds.extraReleases).toBe(0);
   });
 
-  it("ends at the echo, and the 30 s bound then releases nothing more", () => {
+  it("keeps hearing the artifact past the echo, and ends at 30 s releasing every hold once", () => {
     const rig = committedOnce();
 
     rig.lane.upsert([entryOf(ARTIFACT, { title: "new" })]);
     rig.settle();
-    expect(forwardsPeer(rig, "peer")).toBe(false);
-    expect(rig.holds.released).toEqual(rig.holds.acquired);
+    expect(forwardsPeer(rig, "peer")).toBe(true);
+    expect(rig.holds.released).not.toEqual(rig.holds.acquired);
 
     rig.advance(TTL_MS);
     rig.settle();
     expect(rig.holds.released).toEqual(rig.holds.acquired);
     expect(rig.holds.extraReleases).toBe(0);
+    expect(forwardsPeer(rig, "later peer")).toBe(false);
   });
 
-  it("sends the echo that ends the last hold before it stops hearing the artifact", () => {
+  it("sends the first answer that shows the written value, then keeps hearing", () => {
     const rig = committedOnce();
     rig.evidence.length = 0;
 
@@ -964,7 +969,72 @@ describe("the evidence a committed write keeps", () => {
     expect(
       rig.evidence.flatMap((batch) => batch.pins).map((pin) => pin.answer),
     ).toContainEqual(expect.objectContaining({ state: "live", title: "new" }));
-    expect(forwardsPeer(rig, "peer")).toBe(false);
+    expect(forwardsPeer(rig, "peer")).toBe(true);
+  });
+
+  /** The kept echoes and current answers of the artifact in a batch, by title. */
+  function titlesOf(batch: LanePinEvidence | undefined) {
+    const title = (answer: {
+      readonly state: string;
+      readonly title?: string;
+    }) => (answer.state === "live" ? answer.title : answer.state);
+    return {
+      echoes: batch?.echoes.map((echo) => [echo.commandId, title(echo.answer)]),
+      pins: batch?.pins.map((pin) => title(pin.answer)),
+    };
+  }
+
+  it("sends a kept echo ahead of the current answer when the record mode returns after a gap in which both were heard", () => {
+    const rig = committedOnce();
+    rig.scope = null;
+    rig.overlay.recordModeChanged();
+    rig.lane.upsert([entryOf(ARTIFACT, { title: "new" })]);
+    rig.settle();
+    rig.lane.upsert([entryOf(ARTIFACT, { title: "peer" })]);
+    rig.settle();
+    rig.evidence.length = 0;
+
+    rig.scope = { authorityEpoch: rig.authority(), cycle: 2 };
+    rig.overlay.recordModeChanged();
+
+    const batch = rig.evidence.at(-1);
+    expect(batch?.cycle).toBe(2);
+    expect(titlesOf(batch)).toEqual({
+      echoes: [["c1", "new"]],
+      pins: ["peer"],
+    });
+  });
+
+  it("replays an echo sent under the old cycle as the write's echo, ahead of the current answer, when the record mode moves on", () => {
+    const rig = committedOnce();
+    rig.lane.upsert([entryOf(ARTIFACT, { title: "new" })]);
+    rig.settle();
+    rig.lane.upsert([entryOf(ARTIFACT, { title: "peer" })]);
+    rig.settle();
+    rig.evidence.length = 0;
+
+    rig.scope = { authorityEpoch: rig.authority(), cycle: 2 };
+    rig.overlay.recordModeChanged();
+
+    expect(titlesOf(rig.evidence.at(-1))).toEqual({
+      echoes: [["c1", "new"]],
+      pins: ["peer"],
+    });
+  });
+
+  it("sends the echo as the current answer, not as a replay, while it is still the artifact's answer", () => {
+    const rig = committedOnce();
+    rig.lane.upsert([entryOf(ARTIFACT, { title: "new" })]);
+    rig.settle();
+    rig.evidence.length = 0;
+
+    rig.scope = { authorityEpoch: rig.authority(), cycle: 2 };
+    rig.overlay.recordModeChanged();
+
+    expect(titlesOf(rig.evidence.at(-1))).toEqual({
+      echoes: [],
+      pins: ["new"],
+    });
   });
 
   it.each([
@@ -1099,7 +1169,48 @@ describe("a move whose path an earlier move from this device changes", () => {
     expect(rig.overlay.begin(movedUnder("a", "b"))).not.toBeNull();
   });
 
-  it("judges a path against the latest earlier move of a link's artifact, when the pin jumps straight to the last target", () => {
+  it("judges a path against the latest committed earlier move of a link's artifact, when the pin jumps straight to the last target", () => {
+    const rig = openRig([
+      entryOf("x", {}),
+      entryOf("p", {}),
+      entryOf("q", {}),
+      entryOf("z", {}),
+    ]);
+    rig.scope = { authorityEpoch: rig.authority(), cycle: 1 };
+    for (const id of ["x", "p", "q", "z"]) rig.pin(id);
+    write(rig, movedUnder("x", "p"), "c1");
+    write(rig, movedUnder("x", "q"), "c2");
+    rig.overlay.followCommands([
+      committed(movedUnder("x", "p"), "c1"),
+      committed(movedUnder("x", "q"), "c2"),
+    ]);
+    rig.lane.upsert([entryOf("x", { parentId: "q" })]);
+    rig.settle();
+
+    expect(rig.overlay.begin(movedUnder("z", "x"))).not.toBeNull();
+  });
+
+  it("refuses a path through a committed move while a pending corrective move to the row's parent waits", () => {
+    const rig = openRig(ROW);
+    rig.scope = { authorityEpoch: rig.authority(), cycle: 1 };
+    for (const id of ["a", "b"]) rig.pin(id);
+    const toRoot: LaneWriteIntent = {
+      kind: "reparent-artifact",
+      artifactId: "b",
+      parentId: null,
+    };
+    write(rig, movedUnder("b", "a"), "c1");
+    write(rig, toRoot, "c2");
+    rig.overlay.followCommands([
+      committed(movedUnder("b", "a"), "c1"),
+      command("c2", toRoot, "pending", "sending"),
+    ]);
+
+    // `b`'s row still shows the root, which the pending move names.
+    expect(rig.overlay.begin(movedUnder("a", "b"))).toBeNull();
+  });
+
+  it("refuses a path through a link whose artifact any pending earlier move puts elsewhere", () => {
     const rig = openRig([
       entryOf("x", {}),
       entryOf("p", {}),
@@ -1113,7 +1224,7 @@ describe("a move whose path an earlier move from this device changes", () => {
     rig.lane.upsert([entryOf("x", { parentId: "q" })]);
     rig.settle();
 
-    expect(rig.overlay.begin(movedUnder("z", "x"))).not.toBeNull();
+    expect(rig.overlay.begin(movedUnder("z", "x"))).toBeNull();
   });
 });
 

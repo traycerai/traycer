@@ -163,14 +163,6 @@ export interface ArtifactIndexTreeLayout {
     string,
     { readonly level: string; readonly offset: number }
   >;
-  /**
-   * Where each artifact is loaded, current or not: the level a stale range
-   * last listed it in, while nothing current does.
-   */
-  readonly loadedArtifacts: ReadonlyMap<
-    string,
-    { readonly level: string; readonly offset: number }
-  >;
 }
 
 const FOLDER_KEY_PREFIX = "artifact-index-folder:";
@@ -498,7 +490,6 @@ function indexLoadedRows(
   laidOut: ReadonlyMap<string, LaidOutLevel>,
 ) {
   const currentArtifacts = new Map<string, { level: string; offset: number }>();
-  const loadedArtifacts = new Map<string, { level: string; offset: number }>();
   const loadedByKey = new Map<string, LoadedRowPlace>();
   const emptyPositions = currentEmptyLevels(levels, source.view.sort);
   for (const { level } of laidOut.values()) {
@@ -514,8 +505,6 @@ function indexLoadedRows(
       };
       const key = rowKey([at.row.row, opened.key]);
       rememberLoadedRow(loadedByKey, key, place);
-      if (at.row.row === "artifact" && !loadedArtifacts.has(at.row.artifact.id))
-        loadedArtifacts.set(at.row.artifact.id, place);
       if (!at.current) continue;
       if (at.row.childCount === 0) {
         const position = opened.position;
@@ -531,7 +520,7 @@ function indexLoadedRows(
       currentArtifacts.set(at.row.artifact.id, place);
     }
   }
-  return { emptyPositions, loadedByKey, currentArtifacts, loadedArtifacts };
+  return { emptyPositions, loadedByKey, currentArtifacts };
 }
 
 /** Lay out a reader's tree from the store's levels, starting at the task root. */

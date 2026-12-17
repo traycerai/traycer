@@ -24,6 +24,8 @@ import {
   indexArtifactStatus,
 } from "@/stores/epics/artifact-index/pinned-artifact";
 import { isArtifactIndexRowSelected } from "@/stores/epics/artifact-index/artifact-index-selection";
+import { canonicalIndexLevelKey } from "@/stores/epics/artifact-index/artifact-index-store";
+import { pinnedPosition } from "@/stores/epics/artifact-index/index-write-overlay";
 import {
   artifactIndexTreeIndexOf,
   type ArtifactIndexTreeLayout,
@@ -378,19 +380,17 @@ function IndexedRow(props: IndexedRowProps) {
 
 /**
  * The selection chain of the level the lane serves the artifact in, which is
- * what a bulk action reads, not where a move in flight draws the row. While
- * no current range lists it, the level a stale range last listed it in,
- * whose selection a bulk action still holds. `null` where none does.
+ * what a bulk action reads, not where a move in flight draws the row: the
+ * level a current range lists it in, else `servedLevel`. `null` where that
+ * level is not laid out.
  */
 function servedSelectionChain(
   served: ArtifactIndexTreeLayout,
   artifactId: string,
+  servedLevel: string,
 ): readonly string[] | null {
-  const place =
-    served.currentArtifacts.get(artifactId) ??
-    served.loadedArtifacts.get(artifactId);
-  if (place === undefined) return null;
-  return served.levels.get(place.level)?.selectionChain ?? null;
+  const level = served.currentArtifacts.get(artifactId)?.level ?? servedLevel;
+  return served.levels.get(level)?.selectionChain ?? null;
 }
 
 function IndexedArtifactRow(
@@ -410,16 +410,27 @@ function IndexedArtifactRow(
       state.artifactRecordMode?.pair === "state2Index1" ||
       Object.hasOwn(state.artifacts.byId, id),
   );
+  const pinned = useEpicStore(
+    (state) => state.indexWrites.pinnedRows.get(id) ?? null,
+  );
   const level = index.tree.layout.levels.get(row.level);
   const position: EpicIndexPosition = { kind: "artifact", artifactId: id };
   const canEdit = edit && row.current;
   const canMutate = canEdit && !disconnected;
   const childPending = index.childCreates.get(id) ?? null;
   if (level === undefined) return null;
-  // A pick the selection keeps while no current level serves the row is shown,
-  // and toggled, through the chain it was made in.
+  // While no current range lists it, a row a move in flight names is served
+  // where its pin lists it, and any other where it is drawn. A pick the
+  // selection keeps is shown, and toggled, through the chain it was made in.
+  const servedLevel =
+    pinned === null
+      ? row.level
+      : canonicalIndexLevelKey({
+          position: pinnedPosition(pinned),
+          sort: index.sort,
+        });
   const selectionChain =
-    servedSelectionChain(index.tree.servedLayout, id) ??
+    servedSelectionChain(index.tree.servedLayout, id, servedLevel) ??
     index.state.picks.get(id)?.chain ??
     null;
   const positionKey = selectionChain?.at(-1);
