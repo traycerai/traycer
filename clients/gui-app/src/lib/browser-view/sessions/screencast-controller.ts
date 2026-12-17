@@ -102,6 +102,34 @@ const MOUSE_BUTTON_BITS = {
  */
 const TOUCH_SCROLL_SLOP_PX = 8;
 
+/**
+ * A lifted swipe keeps moving the page as a phone's own scroller does. Its
+ * speed decays at UIScrollView's normal deceleration rate, 0.998 per ms.
+ */
+const FLING_DECAY_MS = -1 / Math.log(0.998);
+/** It ends once it would move the page less than a pixel per 60 Hz frame. */
+const FLING_FRAME_MS = 1000 / 60;
+/** At most one send per 60 Hz frame, with room for frame jitter. */
+const FLING_MIN_GAP_MS = 14;
+/**
+ * A lift slower than this, in CSS px per ms, ends a drag rather than a flick:
+ * a slow drag that places the page leaves it there.
+ */
+const FLING_LAUNCH_PX_PER_MS = 0.3;
+/**
+ * A finger that rested this long keeps none of its speed: its next sample,
+ * a pixel of jitter included, starts from rest, and a lift where it rested
+ * keeps no momentum.
+ */
+const FLING_STALE_MS = 50;
+/** How far back a finger's velocity looks, as a time constant. */
+const TOUCH_VELOCITY_SMOOTHING_MS = 30;
+/**
+ * Samples closer together than this are folded into the next one: over so
+ * short a step, a pixel of jitter would read as a fling.
+ */
+const TOUCH_SAMPLE_MIN_MS = 4;
+
 /** Text held while control is requested; a grant that never comes drops it. */
 const PENDING_TEXT_LIMIT = 4096;
 
@@ -704,6 +732,16 @@ function nativeContactIsPress(contact: NativeContact): boolean {
   return !contact.secondFinger && !contact.travelled && !contact.cancelled;
 }
 
+/**
+ * Whether the translated finger could still tap: one that stopped a fling
+ * never does.
+ */
+function touchMayTap(touch: ActiveTouch | null): boolean {
+  return (
+    touch !== null && !touch.stopsFling && nativeContactIsPress(touch.contact)
+  );
+}
+
 /** A gesture's first finger, which could still tap. */
 function landedContact(): NativeContact {
   return { secondFinger: false, travelled: false, cancelled: false };
@@ -775,6 +813,41 @@ interface ActiveTouch {
   readonly localFocus: LocalTouchFocus;
   lastX: number;
   lastY: number;
+  /** For the momentum its lift may keep (`startFling`). */
+  readonly velocity: TouchVelocity;
+  /** It landed on a fling, so lifting it where it landed clicks nothing. */
+  readonly stopsFling: boolean;
+}
+
+/** A finger's smoothed velocity in CSS px per ms, as of its last sample. */
+interface TouchVelocity {
+  /**
+   * Where the average starts from rest: the press, or where the finger's
+   * momentum last ended (`restartVelocity`).
+   */
+  since: number;
+  x: number;
+  y: number;
+  at: number;
+  perMsX: number;
+  perMsY: number;
+}
+
+/**
+ * A lifted swipe's momentum, scrolling from where the swipe began: waiting
+ * for its drag held for the grant to replay, then running.
+ */
+interface Fling {
+  readonly contact: NativeContact;
+  readonly pointer: PointerLike;
+  readonly perMsX: number;
+  readonly perMsY: number;
+  /** `null` until it runs. */
+  startedAt: number | null;
+  sentAt: number;
+  sentX: number;
+  sentY: number;
+  frame: number | null;
 }
 
 /**
@@ -1139,6 +1212,7 @@ export function createScreencastController(options: {
   let frameSize: ScreencastFrameSize | null = null;
   let capturedPointer: CapturedPointer | null = null;
   let activeTouch: ActiveTouch | null = null;
+  let fling: Fling | null = null;
   const nativeTouches = new Map<
     number,
     {
@@ -3188,6 +3262,7 @@ export function createScreencastController(options: {
   // never acked, and never reaches the page either.
   const pressOutstanding = (): boolean =>
     activeTouch !== null ||
+    flingOutstanding() ||
     nativeTouches.size > 0 ||
     pointerDowns.size > 0 ||
     (activeArmEpoch === null && desiredArmEpoch !== null) ||
@@ -3519,16 +3594,39 @@ export function createScreencastController(options: {
     sendInput(entry.frame);
   };
 
+  /**
+   * A held scroll, and the fling that waited for its drag: it runs once the
+   * drag has scrolled what is painting now. A part of the drag sent only to
+   * take control (unaimed, or as made for a page since navigated), or not
+   * sent, scrolled nothing to keep momentum from, and ends the swipe's. The
+   * flush settles what waited for the fling.
+   */
+  const replayHeldWheel = (
+    entry: Extract<PendingInput, { kind: "wheel" }>,
+  ): void => {
+    const wheel = mapReplayWheel(entry);
+    if (wheel !== null) sendWheel(wheel, "input-reliable");
+    const current = fling?.contact === entry.contact ? fling : null;
+    if (wheel !== null && !entry.navigated && !namesNoSurface(wheel)) {
+      if (current !== null && current.startedAt === null) runFling(current);
+      return;
+    }
+    if (current !== null) cancelFling();
+    const touch = activeTouch;
+    if (touch?.contact === entry.contact) {
+      const { velocity } = touch;
+      restartVelocity(velocity, velocity.x, velocity.y, velocity.at);
+    }
+  };
+
   const replayHeldInput = (
     entry: PendingInput,
     refused: PendingInput[],
   ): boolean => {
     switch (entry.kind) {
-      case "wheel": {
-        const wheel = mapReplayWheel(entry);
-        if (wheel !== null) sendWheel(wheel, "input-reliable");
+      case "wheel":
+        replayHeldWheel(entry);
         break;
-      }
       case "tap":
         return replayHeldTap(entry);
       case "pointer":
@@ -4030,9 +4128,7 @@ export function createScreencastController(options: {
   };
 
   const hasPendingTextFocusTap = (): boolean =>
-    pendingFocusTap !== null ||
-    focusPress !== null ||
-    (activeTouch !== null && nativeContactIsPress(activeTouch.contact));
+    pendingFocusTap !== null || focusPress !== null || touchMayTap(activeTouch);
 
   const enforceTextFocus = (): void => {
     if (
@@ -4559,6 +4655,7 @@ export function createScreencastController(options: {
 
   const requestNav = (frame: ScreencastNavInput): void => {
     if (!inputEnabled) return;
+    endMomentum();
     if (isMirroring()) departField();
     if (inputAccess === "navigation") leaveTypingBehind();
     // Only a stream that cannot carry anything yet keeps the typing ahead.
@@ -5081,10 +5178,183 @@ export function createScreencastController(options: {
       },
       lastX: event.clientX,
       lastY: event.clientY,
+      velocity: {
+        since: event.timeStamp,
+        x: event.clientX,
+        y: event.clientY,
+        at: event.timeStamp,
+        perMsX: 0,
+        perMsY: 0,
+      },
+      stopsFling: fling !== null,
     };
+    // Only once this finger is a press in flight, so Fit cannot land between.
+    cancelFling();
     // Arming on press, not on the tap that may follow, so the round trip
     // overlaps the gesture and a scroll can start delivering on the first move.
     armForGesture();
+  };
+
+  /** A finger's average starts again from rest at this point. */
+  const restartVelocity = (
+    velocity: TouchVelocity,
+    x: number,
+    y: number,
+    at: number,
+  ): void => {
+    velocity.since = at;
+    velocity.x = x;
+    velocity.y = y;
+    velocity.at = at;
+    velocity.perMsX = 0;
+    velocity.perMsY = 0;
+  };
+
+  /**
+   * Folds a finger's sample into its velocity, weighting it by the time it
+   * covers. One that comes after a rest keeps none of the speed before it.
+   */
+  const sampleVelocity = (
+    velocity: TouchVelocity,
+    x: number,
+    y: number,
+    at: number,
+  ): void => {
+    const elapsed = at - velocity.at;
+    if (elapsed < TOUCH_SAMPLE_MIN_MS) return;
+    if (elapsed > FLING_STALE_MS)
+      restartVelocity(velocity, velocity.x, velocity.y, velocity.at);
+    const weight = 1 - Math.exp(-elapsed / TOUCH_VELOCITY_SMOOTHING_MS);
+    velocity.perMsX += ((x - velocity.x) / elapsed - velocity.perMsX) * weight;
+    velocity.perMsY += ((y - velocity.y) / elapsed - velocity.perMsY) * weight;
+    velocity.x = x;
+    velocity.y = y;
+    velocity.at = at;
+  };
+
+  /** Whether a swipe's drag is still held for the grant. */
+  const holdsDragOf = (contact: NativeContact): boolean =>
+    pendingInput.some(
+      (entry) => entry.kind === "wheel" && entry.contact === contact,
+    );
+
+  /** A fling counts while it runs, or while the drag it waits for is held. */
+  const flingOutstanding = (): boolean =>
+    fling !== null && (fling.startedAt !== null || holdsDragOf(fling.contact));
+
+  /** Stops a fling; the caller settles what waited for it. */
+  const cancelFling = (): void => {
+    const frame = fling?.frame ?? null;
+    if (frame !== null) cancelAnimationFrame(frame);
+    fling = null;
+  };
+
+  /**
+   * Ends a fling, and the momentum a finger still on the glass has built, which
+   * must not carry onto the next page or layout: its average starts again from
+   * rest.
+   */
+  const endMomentum = (): void => {
+    const velocity = activeTouch?.velocity;
+    if (velocity !== undefined)
+      restartVelocity(velocity, velocity.x, velocity.y, velocity.at);
+    if (fling === null) return;
+    cancelFling();
+    settlePressWaiters();
+  };
+
+  const runFling = (current: Fling): void => {
+    current.startedAt = performance.now();
+    current.sentAt = current.startedAt;
+    current.frame = requestAnimationFrame(flingTick);
+  };
+
+  /**
+   * One step of a fling: the distance its decayed speed covered since the
+   * last send, sent as a reliable wheel. It ends when the page cannot take it,
+   * when it has no point on the frame to aim at, or when it slows below a
+   * pixel per frame.
+   */
+  const flingTick = (now: number): void => {
+    const current = fling;
+    if (current === null || current.startedAt === null) return;
+    current.frame = null;
+    if (
+      !inputEnabled ||
+      !streamOpen ||
+      inputAccess !== "all" ||
+      activeArmEpoch === null
+    ) {
+      endMomentum();
+      return;
+    }
+    if (now - current.sentAt < FLING_MIN_GAP_MS) {
+      current.frame = requestAnimationFrame(flingTick);
+      return;
+    }
+    const decay = Math.exp(-(now - current.startedAt) / FLING_DECAY_MS);
+    const reachX = current.perMsX * FLING_DECAY_MS * (1 - decay);
+    const reachY = current.perMsY * FLING_DECAY_MS * (1 - decay);
+    const frame = buildWheelFrame(
+      {
+        pointer: current.pointer,
+        // The page follows the finger, so it moves against the wheel.
+        deltaX: current.sentX - reachX,
+        deltaY: current.sentY - reachY,
+      },
+      true,
+    );
+    if (frame === null) {
+      endMomentum();
+      return;
+    }
+    current.sentAt = now;
+    current.sentX = reachX;
+    current.sentY = reachY;
+    sendWheel(frame, "input-reliable");
+    const speed = Math.hypot(current.perMsX, current.perMsY) * decay;
+    if (speed * FLING_FRAME_MS < 1) endMomentum();
+    else current.frame = requestAnimationFrame(flingTick);
+  };
+
+  /**
+   * Keeps a swipe's momentum after a lift that was still moving fast. A swipe
+   * whose drag is held for the grant flings once that drag has replayed.
+   */
+  const startFling = (
+    touch: ActiveTouch,
+    event: ReactPointerEvent<HTMLButtonElement>,
+  ): void => {
+    const { velocity } = touch;
+    // A lift where the last move was reports no motion of its own.
+    if (event.clientX !== velocity.x || event.clientY !== velocity.y)
+      sampleVelocity(velocity, event.clientX, event.clientY, event.timeStamp);
+    // The average began from rest; weigh that start back out.
+    const covered =
+      1 -
+      Math.exp(-(velocity.at - velocity.since) / TOUCH_VELOCITY_SMOOTHING_MS);
+    if (covered === 0 || event.timeStamp - velocity.at > FLING_STALE_MS) return;
+    const perMsX = velocity.perMsX / covered;
+    const perMsY = velocity.perMsY / covered;
+    if (Math.hypot(perMsX, perMsY) < FLING_LAUNCH_PX_PER_MS) return;
+    const held = activeArmEpoch === null;
+    if (held && !holdsDragOf(touch.contact)) return;
+    fling = {
+      contact: touch.contact,
+      pointer: {
+        ...touchPointerLike(event, 0),
+        clientX: touch.startX,
+        clientY: touch.startY,
+      },
+      perMsX,
+      perMsY,
+      startedAt: null,
+      sentAt: 0,
+      sentX: 0,
+      sentY: 0,
+      frame: null,
+    };
+    if (!held) runFling(fling);
   };
 
   /**
@@ -5116,6 +5386,15 @@ export function createScreencastController(options: {
       return;
     }
     const frame = liveWheelFrame(travel, true);
+    // Sent only to take control, or not at all, it scrolled nothing to keep
+    // momentum from.
+    if (frame === null || namesNoSurface(frame))
+      restartVelocity(
+        touch.velocity,
+        event.clientX,
+        event.clientY,
+        event.timeStamp,
+      );
     if (frame === null) return;
     wheelInput.flush();
     sendLiveWheel(frame);
@@ -5135,6 +5414,12 @@ export function createScreencastController(options: {
   ): void => {
     const touch = activeTouch;
     if (touch === null || touch.pointerId !== event.pointerId) return;
+    sampleVelocity(
+      touch.velocity,
+      event.clientX,
+      event.clientY,
+      event.timeStamp,
+    );
     const deltaX = event.clientX - touch.lastX;
     const deltaY = event.clientY - touch.lastY;
     if (!touch.contact.travelled) {
@@ -5226,9 +5511,11 @@ export function createScreencastController(options: {
    * nothing. A native contact gets its cancel.
    */
   const abandonTouches = (at: number): void => {
+    cancelFling();
     if (
-      [activeTouch, ...nativeTouches.values()].some(
-        (touch) => touch !== null && nativeContactIsPress(touch.contact),
+      touchMayTap(activeTouch) ||
+      [...nativeTouches.values()].some((touch) =>
+        nativeContactIsPress(touch.contact),
       )
     )
       noteLostPress();
@@ -5462,6 +5749,13 @@ export function createScreencastController(options: {
         event.clientX - touch.lastX,
         event.clientY - touch.lastY,
       );
+      startFling(touch, event);
+      return;
+    }
+    // The tap that stopped a fling only stopped it.
+    if (touch.stopsFling) {
+      logTap("fling-stop", touch.downSurface.token);
+      enforceTextFocus();
       return;
     }
     const focusIme = commitCompositionForPress();
@@ -6194,6 +6488,7 @@ export function createScreencastController(options: {
       // still owed its up, which the host holds until the dialog closes.
       activeDialog = dialog;
       if (dialog !== null) {
+        endMomentum();
         retireMirroredComposition("dialog");
         invalidateLegacyTextTarget("displaced");
       }
@@ -6207,6 +6502,8 @@ export function createScreencastController(options: {
     },
     retirePresentedFrame: retirePresentation,
     noteViewportEpoch: (epoch) => {
+      // A new layout moves what the fling was scrolling.
+      if (epoch !== viewportEpoch) endMomentum();
       viewportEpoch = epoch;
     },
     viewportEpoch: () => viewportEpoch,
@@ -6319,6 +6616,7 @@ export function createScreencastController(options: {
     setInputAccess: (access) => {
       if (inputAccess === access) return;
       inputAccess = access;
+      if (access !== "all") endMomentum();
       if (
         access !== "all" &&
         settleTyping({ kind: "retire", why: { kind: "access" } })
@@ -6530,6 +6828,7 @@ export function createScreencastController(options: {
       // heard of, whether it began since or was under way at the first report.
       const foundLoading = loading && !navLoading;
       if (navigated || foundLoading) {
+        endMomentum();
         invalidateLegacyTextTarget("navigated");
         if (
           settleTyping({
