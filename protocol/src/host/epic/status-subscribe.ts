@@ -782,7 +782,7 @@ export type EpicStatusSubscribeServerFrameV12 = z.infer<
  * The floor the host must clear before sending either.
  *
  * 1.3 is unreleased: no release tag speaks it, so its frame still grows in
- * place (an exempt entry's `kind`, unchecked reasons, `progress`). If `main` reaches its own 1.3 first, this
+ * place (`chatCreateReadiness`, unchecked reasons, `progress`). If `main` reaches its own 1.3 first, this
  * line is renumbered above main's at the merge, and this floor moves with
  * it. Once a released host speaks 1.3, a new field needs a new minor, a strip
  * below it and a `COMPATIBILITY.md` entry.
@@ -812,19 +812,10 @@ export type EpicChatMigrationUncheckedChat = z.infer<
   typeof epicChatMigrationUncheckedChatSchema
 >;
 
-/**
- * An exempt chat, with the kind it was made as: a held file stores no kind,
- * so the frame states it. `agent` is answered as an agent's chat is. Absent
- * or `null` means not stated, as a host before this field sends it.
- */
-export const epicChatMigrationExemptChatSchema = lazySchema(() =>
-  epicChatMigrationChatSchema.extend({
-    kind: z.enum(["bot", "agent"]).nullable().optional(),
-  }),
+const chatCreateReadinessSchema = lazySchema(() =>
+  z.enum(["unknown", "file-converting", "ready"]),
 );
-export type EpicChatMigrationExemptChat = z.infer<
-  typeof epicChatMigrationExemptChatSchema
->;
+export type ChatCreateReadiness = z.infer<typeof chatCreateReadinessSchema>;
 
 /**
  * Where the task's chats stand:
@@ -871,7 +862,7 @@ const epicChatMigrationCountSchema = lazySchema(() =>
  * - once when a run with labelling work starts (`outcome: "updating"`);
  * - when a run ends, or, for a run that sent `updating` and ended with no
  *   result, the state as it stands after it;
- * - when a new chat is exempted on a task whose file is held in its old format;
+ * - when a held chat file steps and `chatCreateReadiness` changes;
  * - restated right after every `snapshot`, from the current state. With no
  *   state at all it is the empty payload: `runId: 0`, `quiet: false`,
  *   `outcome: "done"`, `reason: null`, `kindlessAreUpdating: false`, empty
@@ -893,10 +884,9 @@ const epicChatMigrationCountSchema = lazySchema(() =>
  * serves, whose origin host is this lane's host. `counts` are task aggregates.
  *
  * - `kindlessAreUpdating`: every chat of this host with no kind is being
- *   updated, except `exemptChatIds`. True while the file is held in its old
- *   format, or while a run is labelling;
- * - `exemptChatIds`: chats created while the file is held, which work at once,
- *   each with the kind it was made as where the host states it;
+ *   updated while the file is held or a run is labelling;
+ * - `chatCreateReadiness`: only a verified store format allows a blocked
+ *   create to be sent again. Independent of the labelling outcome;
  * - `uncheckedChatIds`: chats without a verified label and why;
  * - `setAsideChatIds`: chats whose stored data could not be converted.
  *
@@ -918,7 +908,7 @@ const epicStatusSubscribeChatMigrationResultFrameSchemaV13 = lazySchema(() =>
     /** Set only on `could-not-finish`. */
     reason: epicChatMigrationReasonSchema.nullable(),
     kindlessAreUpdating: z.boolean(),
-    exemptChatIds: z.array(epicChatMigrationExemptChatSchema),
+    chatCreateReadiness: chatCreateReadinessSchema,
     uncheckedChatIds: z.array(epicChatMigrationUncheckedChatSchema),
     setAsideChatIds: z.array(epicChatMigrationChatSchema),
     counts: z.object({

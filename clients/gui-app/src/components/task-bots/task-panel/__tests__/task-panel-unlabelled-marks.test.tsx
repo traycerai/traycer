@@ -109,7 +109,7 @@ const DONE: ChatMigrationResult = {
   outcome: "done",
   reason: null,
   kindlessAreUpdating: false,
-  exemptChatIds: [],
+  chatCreateReadiness: "ready",
   uncheckedChatIds: [],
   setAsideChatIds: [],
   counts: { labelled: 0, unchecked: 0, setAside: 0, waiting: 0 },
@@ -390,18 +390,6 @@ describe("New thread under a bot with no stated kind that a person may write to"
 
     expect(await offersNewThread("kindless")).toBe(false);
     expect(await offersNewThread("labelled")).toBe(true);
-  });
-
-  it("is offered under a chat the lane names exempt", async () => {
-    renderBotsTab();
-
-    setResult({
-      kindlessAreUpdating: true,
-      exemptChatIds: [{ ownerUserId: OWNER, chatId: "kindless" }],
-    });
-
-    expect(marks().kindless).toBe("full");
-    expect(await offersNewThread("kindless")).toBe(true);
   });
 
   it("is offered under a chat this window made", async () => {

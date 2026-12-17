@@ -16,7 +16,7 @@ const DONE: ChatMigrationResult = {
   outcome: "done",
   reason: null,
   kindlessAreUpdating: false,
-  exemptChatIds: [],
+  chatCreateReadiness: "ready",
   uncheckedChatIds: [],
   setAsideChatIds: [],
   counts: { labelled: 4, unchecked: 0, setAside: 0, waiting: 0 },
@@ -90,7 +90,7 @@ describe("the chat migration row", () => {
     renderRow(stateOf({ outcome: "waiting-for-next-open" }), {});
 
     expect(screen.getByRole("status").textContent).toBe(
-      "Some older chats are read-only for now. They update the next time Traycer restarts on its computer.",
+      "Some older chats are read-only until the update finishes.",
     );
     expect(tryAgain()).toBeNull();
     expect(report()).toBeNull();

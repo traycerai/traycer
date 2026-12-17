@@ -211,7 +211,7 @@ export function useInitialChatHandoff(epicId: string, tabId: string): void {
         if (
           current === null ||
           current.chatId !== handoffChatId ||
-          current.updatedAt !== dispatchedAt ||
+          projectionStart(current) !== dispatchedAt ||
           current.status !== "pending"
         ) {
           return;
@@ -314,7 +314,7 @@ export function useInitialChatHandoff(epicId: string, tabId: string): void {
 // A pending handoff's last registration is at dispatch. Its creation time
 // remains the press, even when uploading the attachments took a minute.
 function projectionStart(handoff: InitialChatHandoff | null): number | null {
-  if (handoff === null || handoff.unsent === true) return null;
+  if (handoff === null || handoff.unsent !== undefined) return null;
   return handoff.updatedAt;
 }
 
