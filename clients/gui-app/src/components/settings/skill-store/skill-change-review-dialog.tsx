@@ -245,7 +245,8 @@ function RequestReach(props: {
  * removes the skill, or it brings a built-in's own copy back to Traycer's
  * text, as a delete of a change made for some agents does. Such a request
  * reaches only the agents of that copy, since every other agent already has
- * Traycer's own or nothing. Null while the versions to tell it by are read.
+ * Traycer's own or nothing. Null until the versions to tell it by are read,
+ * and when either read fails.
  */
 function useRemovesCopyInUse(
   environmentId: string,
@@ -264,8 +265,7 @@ function useRemovesCopyInUse(
     comparesWithTraycers ? change.version : null,
   );
   if (change.gone) return true;
-  if (!comparesWithTraycers || traycers.isError || proposed.isError)
-    return false;
+  if (!comparesWithTraycers) return false;
   if (traycers.data === undefined || proposed.data === undefined) return null;
   return changedSkillFiles(traycers.data, proposed.data).length === 0;
 }

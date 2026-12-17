@@ -389,7 +389,6 @@ export function SkillDialogView(props: SkillDialogViewProps): ReactNode {
             isPending={props.pending}
             blockedReason={props.canChange ? null : ""}
             onConfirm={() => {
-              setResetting(false);
               if (props.canChange) props.onReset?.();
             }}
           />
