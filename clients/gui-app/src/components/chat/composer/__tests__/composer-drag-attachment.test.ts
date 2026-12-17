@@ -901,21 +901,24 @@ describe("mentionAttachmentFromDragSource for chats, as the @-menu offers them",
     );
   });
 
-  it("refuses a bot dropped on the box of its own thread or of a worker it started, and the picker omits it too", () => {
+  it("mentions its parent bot while still refusing self-mentions", () => {
     holdTask(ALL);
-    expect(pickerMentionFor(ALL, "bot-1", "thread-1")).toBeNull();
+    for (const targetChatId of ["thread-1", "worker-1"]) {
+      const expected = pickerMentionFor(ALL, "bot-1", targetChatId);
+      expect(expected).not.toBeNull();
+      expect(
+        mentionAttachmentFromDragSource(panelRow("bot-1"), boxOf(targetChatId)),
+      ).toEqual(expected);
+      expect(
+        chatMentionRefusal(panelRow("bot-1"), boxOf(targetChatId)),
+      ).toBeNull();
+    }
+    expect(pickerMentionFor(ALL, "thread-1", "thread-1")).toBeNull();
     expect(
-      mentionAttachmentFromDragSource(panelRow("bot-1"), boxOf("thread-1")),
+      mentionAttachmentFromDragSource(panelRow("thread-1"), boxOf("thread-1")),
     ).toBeNull();
-    expect(chatMentionRefusal(panelRow("bot-1"), boxOf("thread-1"))).toBe(
-      "Can't mention Builder in its own conversation",
-    );
-    expect(pickerMentionFor(ALL, "bot-1", "worker-1")).toBeNull();
-    expect(
-      mentionAttachmentFromDragSource(panelRow("bot-1"), boxOf("worker-1")),
-    ).toBeNull();
-    expect(chatMentionRefusal(panelRow("bot-1"), boxOf("worker-1"))).toBe(
-      "Can't mention Builder in its own conversation",
+    expect(chatMentionRefusal(panelRow("thread-1"), boxOf("thread-1"))).toBe(
+      "Can't mention Fix login in its own conversation",
     );
   });
 

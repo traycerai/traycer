@@ -486,7 +486,39 @@ describe("the @ menu of a real task", () => {
     ]);
   });
 
-  it("keeps the box's own chat and its own bot out of root search and of Workers", () => {
+  it("finds a thread's parent bot by part of its name in root search", () => {
+    const chats = [
+      chat("bot-a", "Release helper", { chatKind: "bot", createdAt: 1 }),
+      chat("thread-1", "Release notes", {
+        chatKind: "thread",
+        threadOf: "bot-a",
+        createdAt: 2,
+      }),
+    ];
+    const menu = taskMenuContext({
+      chats,
+      artifacts: NO_ARTIFACTS,
+      currentChatId: "thread-1",
+      query: "Release h",
+    });
+    const found = mentionProviderRegistry
+      .rootEntries(menu)
+      .entries.find((entry) => entry.id === "chat:epic-1:bot-a");
+    expect(found?.label).toBe("Release helper");
+  });
+
+  it("lists a worker's bot in the Bots group", () => {
+    const chats = [BOT, WORKER_OF_BOT];
+    const { bots } = taskBotMentionEntries({
+      state: stateOf(chats, NO_ARTIFACTS),
+      epicId: "epic-1",
+      epicTitle: "Auth epic",
+      currentChatId: "worker-1",
+    });
+    expect(bots.map((entry) => entry.chatId)).toEqual(["bot-a"]);
+  });
+
+  it("keeps the box's own chat out while its bot remains in root search", () => {
     const chats = [
       chat("bot-a", "Fix auth bot", { chatKind: "bot", createdAt: 1 }),
       chat("bot-b", "Fix build bot", { chatKind: "bot", createdAt: 2 }),
@@ -518,9 +550,13 @@ describe("the @ menu of a real task", () => {
       const step = ids(
         mentionProviderRegistry.entries(stepFor("workers"), menu),
       );
-      expect(root).not.toContain("chat:epic-1:bot-a");
       expect(root).not.toContain(`chat:epic-1:${currentChatId}`);
       expect(step).not.toContain(`chat:epic-1:${currentChatId}`);
+      if (currentChatId === "bot-a") {
+        expect(root).not.toContain("chat:epic-1:bot-a");
+      } else {
+        expect(root).toContain("chat:epic-1:bot-a");
+      }
       expect(root).toContain("chat:epic-1:bot-b");
       expect(step).toContain("chat:epic-1:worker-2");
     }
