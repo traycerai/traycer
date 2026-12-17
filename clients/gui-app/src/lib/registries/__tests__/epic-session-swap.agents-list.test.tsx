@@ -58,6 +58,8 @@ function pending(chatId: string): PendingChatCreation {
     parentChatId: null,
     title: "",
     ownerUserId: VIEWER,
+    // The harness the create stated, which `chatListRow`'s record states too.
+    harnessId: "claude",
   };
 }
 

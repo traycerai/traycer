@@ -34,7 +34,20 @@ export function beginPendingChatCreation(
   noteChatCreatedHere(pending.chatId);
   const handle = getOpenEpicRegistry().get(epicId);
   if (handle === null) return;
-  handle.store.getState().beginPendingChatCreation(pending);
+  const { chats } = handle.store.getState();
+  // A thread the create stated no settings for runs on its bot's, so its
+  // record states the bot's harness.
+  const botChatId = pending.thread?.botChatId;
+  const harnessId =
+    pending.harnessId ??
+    (botChatId !== undefined && Object.hasOwn(chats.byId, botChatId)
+      ? chats.byId[botChatId].runSettingsSummary
+      : undefined);
+  handle.store
+    .getState()
+    .beginPendingChatCreation(
+      harnessId === undefined ? pending : { ...pending, harnessId },
+    );
 }
 
 /**
