@@ -10,8 +10,8 @@ import { skillName } from "@/lib/skill-store/skill-store-answers";
 import { authorName, requestLine } from "@/lib/skill-store/skill-store-words";
 
 /**
- * A change waiting for this person's decision, in the Needs you group: the
- * skill, who asked and when, and Review, which opens its review.
+ * A change waiting for this person's decision, among Needs attention's rows:
+ * the skill, who asked and when, and Review, which opens its review.
  */
 export function SkillReviewItem(props: {
   readonly request: SkillReviewRequest;
@@ -31,9 +31,9 @@ export function SkillReviewItem(props: {
 }
 
 /**
- * Several skills waiting for this person's decision in one environment, in
- * the Needs you group: how many, where, who asked last and when, and Review,
- * which opens that environment's Needs approval list.
+ * Several skills waiting for this person's decision in one environment, as
+ * one of Needs attention's rows: how many, where, who asked last and when,
+ * and Review, which opens that environment's Needs approval list.
  */
 export function SkillReviewEnvironmentItem(props: {
   readonly row: SkillReviewEnvironmentRow;

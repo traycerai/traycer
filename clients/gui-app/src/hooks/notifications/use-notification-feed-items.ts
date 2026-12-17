@@ -4,13 +4,20 @@ import {
   attentionFeedItems,
   recentFeedItems,
   type NotificationFeedItem,
+  type TimedFeedRow,
 } from "@/lib/notifications/notification-feed-window-model";
 import { useMergedNotificationRows } from "@/stores/notifications/merged-notifications";
 
 export function useAttentionFeedItems(
   ids: readonly string[],
+  others: readonly TimedFeedRow[],
 ): readonly NotificationFeedItem[] {
-  return useMemo(() => attentionFeedItems(ids), [ids]);
+  const rows = useMergedNotificationRows();
+  return useMemo(() => {
+    const createdAtByFeedId = new Map<string, number>();
+    for (const row of rows) createdAtByFeedId.set(row.feedId, row.createdAt);
+    return attentionFeedItems(ids, others, createdAtByFeedId);
+  }, [ids, others, rows]);
 }
 
 export function useRecentFeedItems(

@@ -113,6 +113,11 @@ function listedForApproval(request: SkillReviewRequest): boolean {
   );
 }
 
+/** When a row's change was asked for: its newest, for an environment's. */
+export function skillReviewRowAt(row: SkillReviewRow): number {
+  return row.kind === "request" ? row.request.change.at : row.latest.change.at;
+}
+
 /** The id the feed's Up and Down keys reach a row by. */
 export function skillReviewRowFeedId(row: SkillReviewRow): string {
   return row.kind === "request"
