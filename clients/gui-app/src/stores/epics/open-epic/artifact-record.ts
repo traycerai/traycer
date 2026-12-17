@@ -2,6 +2,7 @@ import type {
   EpicIndexArtifact,
   EpicIndexPinnedRow,
 } from "@traycer/protocol/host/epic/index-subscribe";
+import type { LaneArtifactIdentity } from "@traycer-clients/shared/replica-runtime/worker/bridge-protocol";
 import type { OpenEpicState } from "./store";
 
 /**
@@ -41,12 +42,14 @@ export interface ArtifactRecordPort {
    */
   readonly listedArtifact: (artifactId: string) => EpicIndexArtifact | null;
   /**
-   * Whether a current range of a held level lists the artifact under this
-   * parent; `false` where the handle reads its projection.
+   * Whether a current range of a held level lists the artifact `identity`
+   * names, not another under its id, under this parent; `false` where the
+   * handle reads its projection.
    */
   readonly listedUnder: (
     artifactId: string,
     parentId: string | null,
+    identity: LaneArtifactIdentity,
   ) => boolean;
   /** The authority the handle's index lane answers for, `null` before it states one. */
   readonly authorityEpoch: () => string | null;

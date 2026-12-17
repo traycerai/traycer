@@ -14,10 +14,12 @@
  * from the same authority for drawing, while it is unanswered; one answered
  * first draws nothing.
  *
- * A chain (one field of one artifact) is drawn while the pin allows it:
- * - a peer's value, the artifact deleted, or another artifact under its id
- *   drops it at once; the target of a write still unanswered is never a
- *   peer's value, and an id the lane does not know decides nothing;
+ * Each write is drawn only on a row of the artifact it was made on. A chain
+ * (one field of one artifact) is drawn while the pin allows it:
+ * - a peer's value or the artifact deleted drops it at once, and another
+ *   artifact under its id drops the writes made on the one it replaced; the
+ *   target of a write still unanswered is never a peer's value, and an id the
+ *   lane does not know decides nothing;
  * - the pin echoing it keeps it, so a level row the lane has not read again
  *   still draws the acknowledged value, until the pin moves off it;
  * - all answered, it is dropped at once 30 s after its last-stamped write
@@ -349,31 +351,39 @@ export function createLaneWriteOverlay(
     return changed;
   }
 
-  /** `true` when the chain was dropped. */
+  /**
+   * The chain's writes made on another artifact than the pin shows, dropped:
+   * `true` when one was.
+   */
+  function dropReplaced(key: string, pinned: EpicIndexPinnedRow): boolean {
+    const identity = identityOf(pinned.artifact);
+    const replaced = chainOf(key).filter(
+      ([, write]) =>
+        write.identity !== null && !sameLaneIdentity(write.identity, identity),
+    );
+    for (const [commandId] of replaced) drop(commandId);
+    return replaced.length > 0;
+  }
+
+  /** `true` when a write of the chain was dropped. */
   function judgeChain(key: string): boolean {
-    const chain = chainOf(key);
-    const first = chain.at(0)?.[1];
+    const first = chainOf(key).at(0)?.[1];
     if (first === undefined) return false;
     const { artifactId } = first.intent;
-    const pinned = records.pinnedRow(artifactId);
-    const replaced =
-      pinned !== null &&
-      chain.some(
-        ([, write]) =>
-          write.identity !== null &&
-          !sameLaneIdentity(write.identity, identityOf(pinned.artifact)),
-      );
-    if (isDeleted(artifactId) || replaced) {
+    if (isDeleted(artifactId)) {
       dropChain(key);
       return true;
     }
+    const pinned = records.pinnedRow(artifactId);
     if (pinned === null) return false;
+    const replaced = dropReplaced(key, pinned);
+    const chain = chainOf(key);
     const kind = mutationKindOf(first.intent);
     const value = fieldOf(kind, pinned.artifact);
     const mutations = chain.flatMap(([, write]) =>
       write.mutation === null ? [] : [write.mutation],
     );
-    if (mutations.length === 0) return false;
+    if (mutations.length === 0) return replaced;
     const resolved = resolvePendingField(
       new Map(mutations.map((mutation) => [mutation.requestId, mutation])),
       kind,
@@ -394,51 +404,77 @@ export function createLaneWriteOverlay(
       return true;
     }
     if (resolved.deadReason === "echo") echoed.set(key, value);
-    return false;
+    return replaced;
   }
 
-  /** The field as drawn now: the chain's last write, else the raw row. */
+  /**
+   * The field as drawn now on `from`, the raw row the write begins on: the
+   * last write of the chain made on that row's artifact, else the row.
+   */
   function drawnValue(
     intent: LaneWriteIntent,
+    from: EpicIndexArtifact | null,
   ): PendingMetadataValue | undefined {
+    const identity = from === null ? null : identityOf(from);
     const last = chainOf(chainKeyOf(intent))
-      .flatMap(([, write]) => (write.mutation === null ? [] : [write.mutation]))
+      .flatMap(([, write]) =>
+        write.mutation === null ||
+        (identity !== null &&
+          write.identity !== null &&
+          !sameLaneIdentity(write.identity, identity))
+          ? []
+          : [write.mutation],
+      )
       .at(-1);
     if (last !== undefined) return mutationTarget(last);
-    const from =
-      records.pinnedRow(intent.artifactId)?.artifact ??
-      records.listedArtifact(intent.artifactId);
     return from === null ? undefined : fieldOf(mutationKindOf(intent), from);
   }
 
   /**
    * How far each parent's `childCount` moves for the moves no source shows
-   * yet, answered or not: from the parent the moved artifact's pin shows, or
-   * the chain's first baseline while it is silent, to the chain's last
-   * target, until the pin or a current level shows it there.
+   * yet, answered or not, of each artifact the id still holds: from the
+   * parent the pin shows, or its first move's baseline while the pin is
+   * silent, to its last move's target, until the pin or a current level shows
+   * that artifact there. Once the pin, or while it is silent a current level,
+   * shows another artifact under the id, the moves made on the one it
+   * replaced count nowhere.
    */
   function childDeltas(): Map<string, number> {
     const deltas = new Map<string, number>();
     const add = (id: string | null, by: number): void => {
       if (id !== null) deltas.set(id, (deltas.get(id) ?? 0) + by);
     };
-    const keys = new Set(
-      [...held.values()]
-        .filter((write) => write.intent.kind === "reparent-artifact")
-        .map((write) => chainKeyOf(write.intent)),
-    );
-    for (const key of keys) {
-      const mutations = chainOf(key).flatMap(([, write]) =>
-        write.mutation?.kind === "reparent" ? [write.mutation] : [],
-      );
+    const moves = new Map<
+      string,
+      {
+        readonly identity: LaneArtifactIdentity;
+        readonly mutations: PendingReparent[];
+      }
+    >();
+    for (const { intent, identity, mutation } of held.values()) {
+      if (mutation?.kind !== "reparent" || identity === null) continue;
+      const key = JSON.stringify([
+        intent.artifactId,
+        identity.kind,
+        identity.createdAt,
+      ]);
+      const group = moves.get(key) ?? { identity, mutations: [] };
+      group.mutations.push(mutation);
+      moves.set(key, group);
+    }
+    for (const { identity, mutations } of moves.values()) {
       const first = mutations.at(0);
       const last = mutations.at(-1);
       if (first === undefined || last === undefined) continue;
       const pinned = records.pinnedRow(first.nodeId);
+      const holder = pinned?.artifact ?? records.listedArtifact(first.nodeId);
+      if (holder !== null && !sameLaneIdentity(identityOf(holder), identity)) {
+        continue;
+      }
       const shown = pinned === null ? first.baseline : pinned.artifact.parentId;
       if (
         shown === last.parentId ||
-        records.listedUnder(first.nodeId, last.parentId)
+        records.listedUnder(first.nodeId, last.parentId, identity)
       ) {
         continue;
       }
@@ -460,10 +496,13 @@ export function createLaneWriteOverlay(
   function republish(): void {
     if (disposed) return;
     const overlay = new Map<string, LaneMutation>();
+    const identities = new Map<string, LaneArtifactIdentity>();
     const pinnedRows = new Map<string, EpicIndexPinnedRow>();
     for (const [commandId, write] of held) {
-      if (write.mutation === null) continue;
+      // Drawn from its baseline on, which names its artifact.
+      if (write.mutation === null || write.identity === null) continue;
       overlay.set(commandId, write.mutation);
+      identities.set(commandId, write.identity);
       if (write.intent.kind !== "reparent-artifact") continue;
       const pinned = records.pinnedRow(write.intent.artifactId);
       if (pinned !== null) pinnedRows.set(write.intent.artifactId, pinned);
@@ -471,6 +510,7 @@ export function createLaneWriteOverlay(
     const deltas = childDeltas();
     if (
       sameEntries(overlay, published.overlay) &&
+      sameEntries(identities, published.identities) &&
       sameEntries(pinnedRows, published.pinnedRows) &&
       sameEntries(deltas, published.childDeltas)
     ) {
@@ -479,16 +519,17 @@ export function createLaneWriteOverlay(
     published =
       overlay.size === 0
         ? NO_INDEX_WRITES
-        : { overlay, pinnedRows, childDeltas: deltas };
+        : { overlay, identities, pinnedRows, childDeltas: deltas };
     sources.publish(published);
   }
 
   return {
     begin(intent) {
-      if (disposed || drawnValue(intent) === targetOf(intent)) return null;
+      if (disposed) return null;
       const from =
         records.pinnedRow(intent.artifactId)?.artifact ??
         records.listedArtifact(intent.artifactId);
+      if (drawnValue(intent, from) === targetOf(intent)) return null;
       const baseline: LaneWriteBaseline | null =
         from === null
           ? null

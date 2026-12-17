@@ -26,15 +26,19 @@
  *   rows: a live pin, else a current listed row, for each link. A link is not
  *   taken where an earlier move from this device on the same authority puts
  *   its artifact elsewhere, since the rows may not show that move yet: the
- *   latest committed one still holding evidence, unless an answer heard
- *   after its last attempt went out has shown its parent or a later
- *   committed move's, or any not yet answered. A move not yet answered
- *   cannot undo one already committed.
+ *   latest committed one still holding evidence, made on the artifact the row
+ *   shows or on none known, unless an answer heard after its last attempt
+ *   went out has shown its parent or a later committed move's, or any not yet
+ *   answered, whichever artifact holds the id when its request lands. A move
+ *   not yet answered cannot undo one already committed.
  * - **The last check.** A move goes out only while current raw rows still
  *   show every link of its path: a live pin that matches, or, while the pin
  *   has no answer, a current listed row that matches. A write whose artifact
  *   is deleted or replaced, or whose authority the pins no longer answer for,
- *   does not go out either.
+ *   does not go out either. The request names only the artifact's id, so the
+ *   host applies it to whatever artifact holds the id when it lands: one
+ *   that replaced the write's artifact after this check is renamed, restated
+ *   or moved on the host, not just drawn so.
  *
  * The server does not say who wrote a value. An answer equal to a write's
  * target, heard after the write went out, may be a peer's write of the same
@@ -246,17 +250,17 @@ export function createLaneWriteEvidence(
 
   /**
    * Whether an earlier move from this device on the current authority puts
-   * `artifactId` under another parent than `parentId`: the latest committed
-   * one still holding evidence that the rows have not shown, or any not yet
-   * answered, stamped or still on its way to the queue.
+   * `row`'s artifact under another parent than the row shows: the latest
+   * committed one still holding evidence that the rows have not shown, made
+   * on that artifact or on none known, or any not yet answered, stamped or
+   * still on its way to the queue, since its request names only the id.
    */
-  function earlierMovesConflict(
-    artifactId: string,
-    parentId: string | null,
-  ): boolean {
+  function earlierMovesConflict(row: EpicIndexArtifact): boolean {
+    const { parentId } = row;
+    const identity = identityOf(row);
     const movesOf = (hold: EvidenceHold): string | null | undefined =>
       hold.intent.kind === "reparent-artifact" &&
-      hold.intent.artifactId === artifactId &&
+      hold.intent.artifactId === row.id &&
       hold.authorityEpoch === records.authorityEpoch()
         ? hold.intent.parentId
         : undefined;
@@ -266,6 +270,12 @@ export function createLaneWriteEvidence(
       const target = movesOf(hold);
       if (target === undefined) continue;
       if (commandsById.get(commandId)?.state === "committed") {
+        if (
+          hold.identity !== null &&
+          !sameLaneIdentity(hold.identity, identity)
+        ) {
+          continue;
+        }
         // A move the rows have shown, or passed, is no longer ahead of them.
         committed = isShown(commandId) || hold.passed ? undefined : target;
       } else if (target !== parentId) {
@@ -305,9 +315,7 @@ export function createLaneWriteEvidence(
   /** A link's raw row for a path being taken, `null` where it cannot be. */
   function rawRowForPath(artifactId: string): EpicIndexArtifact | null {
     const row = rawRowOf(artifactId);
-    return row === null || earlierMovesConflict(artifactId, row.parentId)
-      ? null
-      : row;
+    return row === null || earlierMovesConflict(row) ? null : row;
   }
 
   /** The artifact as its live pin shows it, else as a current level lists it. */

@@ -28,6 +28,14 @@ export interface LaneRecords {
   settle(): void;
   /** Runs what the session scheduled, but the first task: the first pin read. */
   settleAllButFirst(): void;
+  /**
+   * The lane's subscription drops, the lane takes `entries` while it is down,
+   * and it reopens with every answer given but the pins': levels read again
+   * while each held pin has no answer, until {@link LaneRecords.answerPins}.
+   */
+  reopenHoldingPins(entries: readonly FakeIndexEntry[]): void;
+  /** Answers the pins `reopenHoldingPins` held back. */
+  answerPins(): void;
   /** Moves the clock, firing the timers due. */
   advance(ms: number): void;
   /** Holds the artifact's pin, as a tile does, and waits for its answer. */
@@ -82,6 +90,24 @@ export function openLaneRecords(
       const first = tasks.shift();
       settle();
       if (first !== undefined) tasks.unshift(first);
+    },
+    reopenHoldingPins: (entries) => {
+      lane.session.drop();
+      settle();
+      lane.upsert(entries);
+      lane.mode = "queued";
+      lane.session.connect();
+      settle();
+      for (const frame of lane.session.queued.splice(0)) {
+        if (frame.kind === "pin") lane.session.queued.push(frame);
+        else lane.answer(lane.session, frame);
+      }
+      settle();
+    },
+    answerPins: () => {
+      lane.flush();
+      lane.mode = "sync";
+      settle();
     },
     advance: (ms) => {
       const end = now + ms;

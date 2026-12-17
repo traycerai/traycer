@@ -721,6 +721,18 @@ describe("the child counts a move in flight shifts", () => {
     expect(deltas(rig)).toEqual({});
   });
 
+  it("counts the moves of the artifact a current level lists under the id, and none of the one it replaced, while the pin has no answer", () => {
+    const rig = opened();
+    rig.pin(ARTIFACT);
+    write(rig, moveTo("q"), "c1");
+    expect(deltas(rig)).toEqual({ p: -1, q: 1 });
+
+    rig.reopenHoldingPins([entryOf(ARTIFACT, { parentId: "q", createdAt: 2 })]);
+    begin(rig.overlay, moveTo("r")).stamp("c2");
+
+    expect(deltas(rig)).toEqual({ q: -1, r: 1 });
+  });
+
   it("moves none once the pin shows the move, though no level lists it yet", () => {
     const rig = opened();
     rig.pin(ARTIFACT);
@@ -1442,6 +1454,65 @@ describe("a display begun with an inherited identity", () => {
   });
 });
 
+describe("a replacement under the id of an artifact with a write in flight", () => {
+  const drawnOn = (rig: Rig, createdAt: number): string =>
+    drawnIndexArtifact(
+      entryOf(ARTIFACT, { title: "base", createdAt }).artifact,
+      rig.overlay.writes(),
+    ).title;
+
+  /**
+   * A rename of the first artifact is in flight when the lane reopens with
+   * the replacement under its id: the root's range lists it while the pin has
+   * no answer. `second` renames the row that range lists, `null` for none.
+   */
+  function reopened(first: string, second: string | null): Rig {
+    const rig = openRig([entryOf(ARTIFACT, { title: "base" })]);
+    rig.scope = { authorityEpoch: rig.authority(), cycle: 1 };
+    rig.session.holdLevel(ROOT_LEVEL).setWindow({ start: 0, end: 10 });
+    rig.pin(ARTIFACT);
+    write(rig, renameTo(first), "c1");
+    rig.reopenHoldingPins([entryOf(ARTIFACT, { title: "base", createdAt: 2 })]);
+    expect(rig.port.pinnedRow(ARTIFACT)).toBeNull();
+    expect(rig.port.listedArtifact(ARTIFACT)?.createdAt).toBe(2);
+    if (second !== null) begin(rig.overlay, renameTo(second)).stamp("c2");
+    return rig;
+  }
+
+  it("draws a pending write on its own artifact's row only, while the pin has no answer", () => {
+    const rig = reopened("A", null);
+
+    expect(drawnOn(rig, 1)).toBe("A");
+    expect(drawnOn(rig, 2)).toBe("base");
+  });
+
+  it("drops the first artifact's write on the replacement's first pin, and keeps the write made on the replacement", () => {
+    const rig = reopened("A", "B");
+    expect(drawnOn(rig, 2)).toBe("B");
+
+    rig.answerPins();
+
+    expect(drawnOn(rig, 2)).toBe("B");
+    expect(drawnOn(rig, 1)).toBe("base");
+  });
+
+  it("drops the write made on the replacement when the first pin shows the first artifact, and keeps the first artifact's own", () => {
+    const rig = reopened("A", "B");
+    rig.lane.upsert([entryOf(ARTIFACT, { title: "base", createdAt: 1 })]);
+
+    rig.answerPins();
+
+    expect(drawnOn(rig, 1)).toBe("A");
+    expect(drawnOn(rig, 2)).toBe("base");
+  });
+
+  it("does not refuse a rename of the replacement to the value the first artifact's write is drawing", () => {
+    const rig = reopened("B", null);
+
+    expect(rig.overlay.begin(renameTo("B"))).not.toBeNull();
+  });
+});
+
 describe("the veto of a path through a moved artifact, after a later move was shown", () => {
   const ROW = [
     entryOf("x", {}),
@@ -1507,6 +1578,57 @@ describe("the veto of a path through a moved artifact, after a later move was sh
     ],
   ] as const)("lets the path begin %s", (_label, dismissSecond, early) => {
     expect(beginsThroughX(dismissSecond, early)).toBe(true);
+  });
+});
+
+describe("an earlier committed move on another incarnation of the id", () => {
+  const ROW = [
+    entryOf("x", {}),
+    entryOf("p", {}),
+    entryOf("q", {}),
+    entryOf("y", {}),
+  ];
+  const toP: LaneWriteIntent = {
+    kind: "reparent-artifact",
+    artifactId: "x",
+    parentId: "p",
+  };
+  const throughX: LaneWriteIntent = {
+    kind: "reparent-artifact",
+    artifactId: "y",
+    parentId: "x",
+  };
+
+  /**
+   * x→p is held with nothing showing it, and x then stands under q as
+   * `createdAt`'s artifact: whether a move of y through x may begin.
+   */
+  function beginsThroughXUnderQ(createdAt: number, committedMove: boolean) {
+    const rig = openRig(ROW);
+    rig.scope = { authorityEpoch: rig.authority(), cycle: 1 };
+    for (const id of ["x", "p", "q", "y"]) rig.pin(id);
+    const first = begin(rig.overlay, toP);
+    first.stamp("c1");
+    sendAs(rig, "c1", toP, first);
+    rig.overlay.followCommands([
+      committedMove
+        ? committed(toP, "c1")
+        : command("c1", toP, "pending", "sending"),
+    ]);
+    rig.lane.remove([markerOf("x")]);
+    rig.settle();
+    rig.lane.upsert([entryOf("x", { parentId: "q", createdAt })]);
+    rig.settle();
+    return rig.overlay.begin(throughX) !== null;
+  }
+
+  it("does not veto a path through the replacement, though it still vetoes the artifact it was made on", () => {
+    expect(beginsThroughXUnderQ(2, true)).toBe(true);
+    expect(beginsThroughXUnderQ(1, true)).toBe(false);
+  });
+
+  it("still vetoes a path through the replacement while the move is pending, since its request names only the id", () => {
+    expect(beginsThroughXUnderQ(2, false)).toBe(false);
   });
 });
 

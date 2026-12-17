@@ -86,6 +86,15 @@ function openTask(): {
             },
           ],
         ]),
+        identities: new Map([
+          [
+            "move-m1",
+            {
+              kind: view.row.artifact.kind,
+              createdAt: view.row.artifact.createdAt,
+            },
+          ],
+        ]),
         pinnedRows: new Map([["m1", view.row]]),
         childDeltas: new Map(),
       };

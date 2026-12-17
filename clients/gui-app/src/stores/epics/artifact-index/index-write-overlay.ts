@@ -11,7 +11,9 @@
  * Each write is judged against each source on its own, by the chain rule of
  * the metadata overlay (`resolvePendingField`): a pin and a level row that
  * hold the same artifact can disagree while one of them has not been read
- * again, and each shows the write until it has.
+ * again, and each shows the write until it has. A row draws only the writes
+ * made on the artifact it shows: another artifact once under the same id
+ * draws none of them.
  */
 import { compareEpicIndexArtifacts } from "@traycer/protocol/host/epic/index-order";
 import type {
@@ -21,9 +23,12 @@ import type {
   EpicIndexPosition,
 } from "@traycer/protocol/host/epic/index-subscribe";
 import type { TicketStatus } from "@traycer/protocol/common/registry";
+import type { LaneArtifactIdentity } from "@traycer-clients/shared/replica-runtime/worker/bridge-protocol";
 import {
   EMPTY_PENDING_OVERLAY,
+  mutationNodeId,
   resolvePendingField,
+  type PendingMetadataMutation,
   type PendingMetadataOverlay,
 } from "@/stores/epics/open-epic/pending-metadata-overlay";
 import {
@@ -37,6 +42,11 @@ import {
 export interface IndexWrites {
   /** Each write's target and the value it was stamped against, in stamp order. */
   readonly overlay: PendingMetadataOverlay;
+  /**
+   * The artifact each write was made on, by write: a write is drawn only on
+   * a row of that artifact, never on another under the same id.
+   */
+  readonly identities: ReadonlyMap<string, LaneArtifactIdentity>;
   /**
    * The live pinned row of each artifact a move in flight names: what a
    * level the move brings it into draws, and whether the move shows yet.
@@ -52,6 +62,7 @@ export interface IndexWrites {
 
 export const NO_INDEX_WRITES: IndexWrites = {
   overlay: EMPTY_PENDING_OVERLAY,
+  identities: new Map(),
   pinnedRows: new Map(),
   childDeltas: new Map(),
 };
@@ -95,13 +106,37 @@ function asTicketStatus(value: unknown): TicketStatus | null {
     : null;
 }
 
+/** The writes `artifact` draws: those of its id made on it. */
+function overlayOn(
+  artifact: EpicIndexArtifact,
+  writes: IndexWrites,
+): PendingMetadataOverlay {
+  const drawsOn = ([requestId, mutation]: [
+    string,
+    PendingMetadataMutation,
+  ]): boolean => {
+    const identity = writes.identities.get(requestId);
+    return (
+      mutationNodeId(mutation) !== artifact.id ||
+      (identity !== undefined &&
+        identity.kind === artifact.kind &&
+        identity.createdAt === artifact.createdAt)
+    );
+  };
+  // Run for every drawn row: a new overlay only where a write is left out.
+  for (const entry of writes.overlay) {
+    if (!drawsOn(entry)) return new Map([...writes.overlay].filter(drawsOn));
+  }
+  return writes.overlay;
+}
+
 /** `artifact` with the title, status and parent the writes draw for it. */
 export function drawnIndexArtifact(
   artifact: EpicIndexArtifact,
   writes: IndexWrites,
 ): EpicIndexArtifact {
-  const { overlay } = writes;
-  if (overlay.size === 0) return artifact;
+  if (writes.overlay.size === 0) return artifact;
+  const overlay = overlayOn(artifact, writes);
   let drawn = artifact;
   const title = resolvePendingField(
     overlay,
@@ -276,7 +311,7 @@ function hiddenOffsets(
     range.rows.forEach((row, index) => {
       if (row.row !== "artifact") return;
       const parent = resolvePendingField(
-        writes.overlay,
+        overlayOn(row.artifact, writes),
         "reparent",
         row.artifact.id,
         row.artifact.parentId,
@@ -324,7 +359,11 @@ function insertedRows(
   for (const id of reparentedIds(writes.overlay)) {
     const pinned = writes.pinnedRows.get(id);
     if (pinned === undefined || listed.has(id)) continue;
-    const parentId = movedParent(id, pinned, writes.overlay);
+    const parentId = movedParent(
+      id,
+      pinned,
+      overlayOn(pinned.artifact, writes),
+    );
     if (parentId === undefined) continue;
     const position = listedPosition(parentId, pinned.artifact.relativePath);
     if (!samePosition(position, level.key.position)) continue;

@@ -432,6 +432,12 @@ describe("the lane-backed artifact panel", () => {
                 },
               ],
             ]),
+            identities: new Map([
+              [
+                "move-mover",
+                { kind: pin.artifact.kind, createdAt: pin.artifact.createdAt },
+              ],
+            ]),
             pinnedRows: new Map([["mover", pin]]),
             childDeltas: new Map(),
           },
@@ -531,6 +537,12 @@ describe("the lane-backed artifact panel", () => {
                 },
               ],
             ]),
+            identities: new Map([
+              [
+                "move-mover",
+                { kind: pin.artifact.kind, createdAt: pin.artifact.createdAt },
+              ],
+            ]),
             pinnedRows: new Map([["mover", pin]]),
             childDeltas: new Map(),
           },
@@ -627,6 +639,12 @@ describe("the lane-backed artifact panel", () => {
                   baseline: null,
                   landed: false,
                 },
+              ],
+            ]),
+            identities: new Map([
+              [
+                "move-mover",
+                { kind: pin.artifact.kind, createdAt: pin.artifact.createdAt },
               ],
             ]),
             pinnedRows: new Map([["mover", pin]]),
@@ -735,6 +753,12 @@ describe("the lane-backed artifact panel", () => {
                   baseline: null,
                   landed: false,
                 },
+              ],
+            ]),
+            identities: new Map([
+              [
+                "move-mover",
+                { kind: pin.artifact.kind, createdAt: pin.artifact.createdAt },
               ],
             ]),
             pinnedRows: new Map([["mover", pin]]),
@@ -852,6 +876,12 @@ describe("the lane-backed artifact panel", () => {
                 },
               ],
             ]),
+            identities: new Map([
+              [
+                "move-mover",
+                { kind: pin.artifact.kind, createdAt: pin.artifact.createdAt },
+              ],
+            ]),
             pinnedRows: new Map([["mover", pin]]),
             childDeltas: new Map(),
           },
@@ -866,15 +896,14 @@ describe("the lane-backed artifact panel", () => {
       );
       fireEvent.click(screen.getByTestId("epic-sidebar-select-mover"));
 
-      const selection = JSON.parse(
+      const selection: unknown = JSON.parse(
         screen.getByTestId("evictable-selection").textContent,
-      ) as { include: string[]; exclude: string[]; positions: unknown[] };
-      expect(selection.include).toEqual([]);
-      expect(selection.exclude).toEqual(["mover"]);
-      expect(selection.positions).toContainEqual({
-        kind: "artifact",
-        artifactId: "inner",
-      });
+      );
+      expect(selection).toMatchObject({ include: [], exclude: ["mover"] });
+      expect(selection).toHaveProperty(
+        "positions",
+        expect.arrayContaining([{ kind: "artifact", artifactId: "inner" }]),
+      );
       expect(screen.getByTestId("epic-sidebar-select-mover")).toHaveProperty(
         "checked",
         false,

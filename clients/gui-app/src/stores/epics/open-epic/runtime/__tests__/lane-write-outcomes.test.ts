@@ -2131,6 +2131,101 @@ describe("createLaneWriteOutcomes", () => {
     });
   });
 
+  describe("a move passed by a later shown one, dismissed before the queue's follow runs", () => {
+    const ancestor = (artifactId: string) =>
+      [{ artifactId, identity: IDENTITY, parentId: null }] as const;
+    const throughXUnderO: EpicWriteCommandIntent = {
+      kind: "reparent-artifact",
+      artifactId: "z",
+      parentId: "x",
+      lane: {
+        pair: "state2Index1",
+        authorityEpoch: EPOCH,
+        baseline: baselineAt(null),
+        identity: IDENTITY,
+        destinationChain: [
+          { artifactId: "x", identity: IDENTITY, parentId: "o" },
+          { artifactId: "o", identity: IDENTITY, parentId: null },
+        ],
+      },
+    };
+
+    async function dismissedAt(settleBefore: boolean) {
+      const h = makeHarness();
+      const toP = h.enqueueReparent("x", "p", baselineAt("o"), ancestor("p"));
+      const toR = h.enqueueReparent("x", "r", baselineAt("o"), ancestor("r"));
+      h.enqueueReparent("x", "o", baselineAt("o"), ancestor("o"));
+      await h.settle();
+      await h.commit(toP.commandId);
+      await h.settle();
+      h.observe([parentedUnder("x", "r")]);
+      h.observe([parentedUnder("x", "o")]);
+      await h.commit(toR.commandId);
+      if (settleBefore) await h.settle();
+      h.queue.discard(toR.commandId);
+      return h;
+    }
+
+    it("is still passed when the dismissal comes before the scheduled follow, so a path with x under o is admitted", async () => {
+      const h = await dismissedAt(false);
+
+      expect(h.tryEnqueue(throughXUnderO)).not.toBeNull();
+    });
+
+    it("is passed when the follow runs first", async () => {
+      const h = await dismissedAt(true);
+
+      expect(h.tryEnqueue(throughXUnderO)).not.toBeNull();
+    });
+  });
+
+  describe("an earlier committed move on another incarnation of the id", () => {
+    const REPLACEMENT = { kind: "ticket", createdAt: 101 } as const;
+    const ancestor = (artifactId: string) =>
+      [{ artifactId, identity: IDENTITY, parentId: null }] as const;
+    const throughX = (
+      identity: LaneChainLink["identity"],
+    ): EpicWriteCommandIntent => ({
+      kind: "reparent-artifact",
+      artifactId: "y",
+      parentId: "x",
+      lane: {
+        pair: "state2Index1",
+        authorityEpoch: EPOCH,
+        baseline: baselineAt(null),
+        identity: IDENTITY,
+        destinationChain: [
+          { artifactId: "x", identity, parentId: "q" },
+          { artifactId: "q", identity: IDENTITY, parentId: null },
+        ],
+      },
+    });
+
+    async function afterMove(commit: boolean) {
+      const h = makeHarness();
+      const toP = h.enqueueReparent("x", "p", baselineAt(null), ancestor("p"));
+      await h.settle();
+      if (commit) {
+        await h.commit(toP.commandId);
+        await h.settle();
+      }
+      return h;
+    }
+
+    it("does not veto a path through the replacement, though it would the artifact it was made on", async () => {
+      const h = await afterMove(true);
+
+      expect(h.tryEnqueue(throughX(REPLACEMENT))).not.toBeNull();
+      expect(h.tryEnqueue(throughX(IDENTITY))).toBeNull();
+    });
+
+    it("still vetoes a path through the replacement while the move is pending, since its request names only the id", async () => {
+      const h = await afterMove(false);
+
+      expect(h.tryEnqueue(throughX(REPLACEMENT))).toBeNull();
+    });
+  });
+
   describe("a move committed while no mode is current", () => {
     const path = (parentId: string | null): readonly LaneChainLink[] => [
       { artifactId: "x", identity: IDENTITY, parentId },

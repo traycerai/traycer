@@ -51,9 +51,10 @@
  * stops a stale write before its request goes out, and a move is abandoned
  * there once evidence contradicts a link of its destination path. A move is
  * refused admission where an earlier move from this device of a link's
- * artifact puts it elsewhere: any still pending, or the latest committed one
- * still judged that no answer has shown. Main checks once more as the
- * request goes out. What was heard of an artifact is
+ * artifact puts it elsewhere: any still pending, since its request names only
+ * the id, or the latest committed one still judged that no answer has shown
+ * or passed, made on the artifact the link names or on none known. Main
+ * checks once more as the request goes out. What was heard of an artifact is
  * forgotten when a write naming it is admitted, since nothing was heard of it
  * while no write named it, and until main's answer arrives nothing decides.
  */
@@ -292,6 +293,9 @@ export function createLaneWriteOutcomes(
   let followScheduled: RuntimeTimer | null = null;
   let disposed = false;
   const unsubscribe = queue.subscribe(() => {
+    // Noted as the queue publishes the commit, before a dismissal can take
+    // the later write out of the list; it settles nothing.
+    notePassed();
     // The queue publishes inside its own transitions; judging there would
     // resolve, and pump, from inside one.
     followScheduled ??= environment.scheduler.schedule(0, () => {
@@ -467,10 +471,7 @@ export function createLaneWriteOutcomes(
     ) {
       return [];
     }
-    return chain.filter((command) => {
-      const own = command.intent.lane.identity;
-      return own === null || sameLaneIdentity(own, identity);
-    });
+    return chain.filter((command) => madeOn(command, identity));
   }
 
   /**
@@ -515,9 +516,10 @@ export function createLaneWriteOutcomes(
   /**
    * Whether an earlier move from this device on the same authority, still
    * judged, puts `link`'s artifact under another parent: the latest committed
-   * one whose attempt no answer has shown and whose chain is not past its
-   * bound, or any still pending. A pending move cannot undo a committed one
-   * until it commits too.
+   * one made on that artifact, or on none known, whose attempt no answer has
+   * shown or passed and whose chain is not past its bound, or any still
+   * pending, whichever artifact holds the id when its request lands. A
+   * pending move cannot undo a committed one until it commits too.
    */
   function earlierMovesConflict(
     command: AdmittedCommand,
@@ -539,7 +541,8 @@ export function createLaneWriteOutcomes(
         if (earlier.intent.parentId !== link.parentId) return true;
       } else if (
         earlier.state === "committed" &&
-        !finished.has(earlier.commandId)
+        !finished.has(earlier.commandId) &&
+        madeOn(earlier, link.identity)
       ) {
         // A move the rows have shown, or passed, is no longer ahead of them.
         committed =
@@ -549,6 +552,15 @@ export function createLaneWriteOutcomes(
       }
     }
     return committed !== undefined && committed !== link.parentId;
+  }
+
+  /** Whether the write was made on `identity`, or on no artifact known. */
+  function madeOn(
+    command: AdmittedCommand,
+    identity: LaneArtifactIdentity,
+  ): boolean {
+    const own = command.intent.lane.identity;
+    return own === null || sameLaneIdentity(own, identity);
   }
 
   /**
@@ -629,11 +641,7 @@ export function createLaneWriteOutcomes(
           return;
         }
         for (const earlier of chain.slice(0, index)) {
-          const own = earlier.intent.lane.identity;
-          if (
-            earlier.state === "committed" &&
-            (own === null || sameLaneIdentity(own, identity))
-          ) {
+          if (earlier.state === "committed" && madeOn(earlier, identity)) {
             passed.add(earlier.commandId);
           }
         }
@@ -660,7 +668,6 @@ export function createLaneWriteOutcomes(
    * current too.
    */
   function judgeAll(): Judgement[] {
-    notePassed();
     const shownUnknown = queue
       .list()
       .filter(isAdmitted)
@@ -798,6 +805,7 @@ export function createLaneWriteOutcomes(
         }
       }
       noteShown(evidence);
+      notePassed();
       // Only answers under the current mode judge; one in transit at the
       // handoff shows an attempt and nothing more.
       if (current) {

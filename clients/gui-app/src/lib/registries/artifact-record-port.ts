@@ -124,12 +124,15 @@ export function createArtifactRecordPort(
         ? null
         : (listedArtifactsOf(session.store.getState(), artifactId)[0] ?? null);
     },
-    listedUnder(artifactId, parentId) {
+    listedUnder(artifactId, parentId, identity) {
       const session = laneSession();
       return (
         session !== null &&
         listedArtifactsOf(session.store.getState(), artifactId).some(
-          (artifact) => artifact.parentId === parentId,
+          (artifact) =>
+            artifact.parentId === parentId &&
+            artifact.kind === identity.kind &&
+            artifact.createdAt === identity.createdAt,
         )
       );
     },

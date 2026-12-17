@@ -42,11 +42,12 @@ import {
   readSidebarIndexDrop,
   registerSidebarIndexSource,
 } from "@/components/epic-canvas/dnd/sidebar-index-reparent";
-import type {
-  PendingMetadataMutation,
-  PendingRename,
-  PendingReparent,
-  PendingArtifactStatus,
+import {
+  mutationNodeId,
+  type PendingMetadataMutation,
+  type PendingRename,
+  type PendingReparent,
+  type PendingArtifactStatus,
 } from "@/stores/epics/open-epic/pending-metadata-overlay";
 
 const openedSessions: ArtifactIndexSession[] = [];
@@ -170,6 +171,10 @@ function reparent(
   };
 }
 
+/** The rows the cases draw on are specs, but for the tickets named here. */
+const TICKET_IDS: ReadonlySet<string | null> = new Set(["t1", "t2", "t3"]);
+
+/** The writes as the lane overlay publishes them: each made on the row it names. */
 function writesOf(
   mutations: readonly PendingMetadataMutation[],
   pinnedRows: ReadonlyMap<string, EpicIndexPinnedRow>,
@@ -177,6 +182,15 @@ function writesOf(
   return {
     overlay: new Map(
       mutations.map((mutation) => [mutation.requestId, mutation]),
+    ),
+    identities: new Map(
+      mutations.map((mutation) => [
+        mutation.requestId,
+        {
+          kind: TICKET_IDS.has(mutationNodeId(mutation)) ? "ticket" : "spec",
+          createdAt: 1,
+        },
+      ]),
     ),
     pinnedRows,
     childDeltas: new Map(),
@@ -467,6 +481,46 @@ describe("a move between two whole, current, loaded levels", () => {
       if (row !== null) keys.add(row.key);
     }
     expect(keys.size).toBe(layout.root.flatSize);
+  });
+});
+
+describe("a write drawn only on the artifact it was made on", () => {
+  it("draws a rename on the row of its artifact, and leaves a replacement's row under the same id as the lane serves it", () => {
+    const old = openRig([entryOf("a", { title: "base" })]);
+    old.load(ROOT_LEVEL, 0, 10);
+    const replaced = openRig([entryOf("a", { title: "base", createdAt: 2 })]);
+    replaced.load(ROOT_LEVEL, 0, 10);
+    const writes = writesOf([rename("a", "base", "A", false)], new Map());
+
+    expect(artifactAt(old.layout(writes), 0).title).toBe("A");
+    expect(artifactAt(replaced.layout(writes), 0).title).toBe("base");
+  });
+
+  it("draws a write that names no artifact on no row", () => {
+    const rig = openRig([entryOf("a", { title: "base" })]);
+    rig.load(ROOT_LEVEL, 0, 10);
+    const writes: IndexWrites = {
+      ...writesOf([rename("a", "base", "A", false)], new Map()),
+      identities: new Map(),
+    };
+
+    expect(artifactAt(rig.layout(writes), 0).title).toBe("base");
+  });
+
+  it("hides a moved row from its level, and draws it in the destination, only for the artifact it was made on", () => {
+    const outlineWith = (createdAt: number): string[] => {
+      const rig = openRig([entryOf("m1", { createdAt }), entryOf("q", {})]);
+      rig.load(ROOT_LEVEL, 0, 10);
+      rig.load(under("q"), 0, 10);
+      const writes = writesOf(
+        [reparent("m1", null, "q", false)],
+        new Map([["m1", rig.pin("m1")]]),
+      );
+      return outline(rig.layout(writes, "q"));
+    };
+
+    expect(outlineWith(1)).toEqual(["q", "  m1"]);
+    expect(outlineWith(2)).toEqual(["m1", "q"]);
   });
 });
 

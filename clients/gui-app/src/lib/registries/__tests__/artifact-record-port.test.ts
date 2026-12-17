@@ -18,6 +18,7 @@ import { createArtifactRecordPort } from "../artifact-record-port";
 
 const EPIC_ID = "epic-record-port";
 const ARTIFACT_ID = "artifact-1";
+const SPEC_IDENTITY = { kind: "spec", createdAt: 1 } as const;
 
 const sessions: ArtifactIndexSession[] = [];
 
@@ -227,18 +228,44 @@ describe("createArtifactRecordPort", () => {
       const port = createArtifactRecordPort(
         sourcesOf({ readsThroughLane: true, session }).sources,
       );
-      expect(port.listedUnder(ARTIFACT_ID, "p")).toBe(false);
+      expect(port.listedUnder(ARTIFACT_ID, "p", SPEC_IDENTITY)).toBe(false);
       const hold = session.holdLevel({
         position: { kind: "artifact", artifactId: "p" },
         sort: ROOT_LEVEL.sort,
       });
       hold.setWindow({ start: 0, end: 10 });
       await waitFor(() =>
-        expect(port.listedUnder(ARTIFACT_ID, "p")).toBe(true),
+        expect(port.listedUnder(ARTIFACT_ID, "p", SPEC_IDENTITY)).toBe(true),
       );
 
-      expect(port.listedUnder(ARTIFACT_ID, "q")).toBe(false);
-      expect(port.listedUnder(ARTIFACT_ID, null)).toBe(false);
+      expect(port.listedUnder(ARTIFACT_ID, "q", SPEC_IDENTITY)).toBe(false);
+      expect(port.listedUnder(ARTIFACT_ID, null, SPEC_IDENTITY)).toBe(false);
+      hold.release();
+    });
+
+    it("does not say it of a listed row of another artifact under the id", async () => {
+      const lane = new FakeEpicIndexLane({ autoConnect: true, mode: "sync" });
+      lane.upsert([
+        entryOf("p", {}),
+        entryOf(ARTIFACT_ID, { parentId: "p", createdAt: 2 }),
+      ]);
+      const session = indexSessionOnLane(EPIC_ID, lane);
+      sessions.push(session);
+      const port = createArtifactRecordPort(
+        sourcesOf({ readsThroughLane: true, session }).sources,
+      );
+      const hold = session.holdLevel({
+        position: { kind: "artifact", artifactId: "p" },
+        sort: ROOT_LEVEL.sort,
+      });
+      hold.setWindow({ start: 0, end: 10 });
+      await waitFor(() =>
+        expect(
+          port.listedUnder(ARTIFACT_ID, "p", { kind: "spec", createdAt: 2 }),
+        ).toBe(true),
+      );
+
+      expect(port.listedUnder(ARTIFACT_ID, "p", SPEC_IDENTITY)).toBe(false);
       hold.release();
     });
 
@@ -260,9 +287,11 @@ describe("createArtifactRecordPort", () => {
       const hold = session.holdLevel(key);
       hold.setWindow({ start: 0, end: 10 });
       await waitFor(() =>
-        expect(port.listedUnder(ARTIFACT_ID, "p")).toBe(true),
+        expect(port.listedUnder(ARTIFACT_ID, "p", SPEC_IDENTITY)).toBe(true),
       );
-      expect(projection.listedUnder(ARTIFACT_ID, "p")).toBe(false);
+      expect(projection.listedUnder(ARTIFACT_ID, "p", SPEC_IDENTITY)).toBe(
+        false,
+      );
 
       session.store.setState(
         applyIndexLevelChanged(
@@ -273,7 +302,7 @@ describe("createArtifactRecordPort", () => {
         ),
       );
 
-      expect(port.listedUnder(ARTIFACT_ID, "p")).toBe(false);
+      expect(port.listedUnder(ARTIFACT_ID, "p", SPEC_IDENTITY)).toBe(false);
       hold.release();
     });
 
