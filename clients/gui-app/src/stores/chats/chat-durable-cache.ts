@@ -20,10 +20,10 @@ export interface ChatDurableCache<T> {
   readonly deleteChat: (identity: ChatIdentity) => void;
   /** Deleted when the whole EPIC is deleted/access is lost. */
   readonly deleteEpic: (epicId: string) => void;
-  /** Test-only full reset - a registry's own `resetForTests` (where one
+  /** Clear on account change. A registry's own `resetForTests` (where one
    *  exists) must also clear its durable cache, since it lives outside the
    *  reactive store `resetForTests` would otherwise reset alone. */
-  readonly clearForTests: () => void;
+  readonly clear: () => void;
 }
 
 export function createChatDurableCache<T>(limit: number): ChatDurableCache<T> {
@@ -73,7 +73,7 @@ export function createChatDurableCache<T>(limit: number): ChatDurableCache<T> {
         if (key.startsWith(prefix)) cache.delete(key);
       }
     },
-    clearForTests: () => {
+    clear: () => {
       cache.clear();
     },
   };

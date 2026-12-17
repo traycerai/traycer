@@ -18,14 +18,15 @@ export class EpicWindowOwnership {
 
   constructor(store: DesktopStateStore | null) {
     this.store = store;
-    if (store !== null) {
-      for (const entry of store.getOwnershipEntries()) {
-        this.ownershipByTabId.set(entry.tabId, {
-          epicId: entry.epicId,
-          windowId: entry.windowId,
-        });
-      }
-    }
+    this.restoreMountedTabs();
+  }
+
+  restoreMountedTabs(): void {
+    if (this.store === null) return;
+    this.ownershipByTabId.clear();
+    for (const { tabId, epicId, windowId } of this.store.getOwnershipEntries())
+      this.ownershipByTabId.set(tabId, { epicId, windowId });
+    this.events.emit("change", this.snapshot());
   }
 
   getOwner(tabId: string): string | null {

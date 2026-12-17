@@ -149,6 +149,7 @@ function PeriodComparison(props: {
     beforeVersion: props.before,
     afterVersion: props.skill.now,
     keepPlaces: false,
+    builtInCopy: false,
   });
   return (
     <SkillVersionComparison

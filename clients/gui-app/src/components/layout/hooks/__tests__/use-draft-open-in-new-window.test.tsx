@@ -43,6 +43,7 @@ import {
   draftHasIngestingImages,
   stageDraftImageHandoff,
 } from "@/lib/composer/landing-image-move";
+import { useAuthStore } from "@/stores/auth/auth-store";
 import { useLandingDraftStore } from "@/stores/home/landing-draft-store";
 import type { LandingDraftIntro } from "@/stores/home/landing-draft-intro";
 import { draftRuntimeRegistry } from "@/stores/home/draft-runtime-registry";
@@ -559,6 +560,11 @@ describe("useDraftOpenInNewWindowFlow", () => {
 
   it("allows another move after saving the sandbox choice fails", async () => {
     const draftId = "draft-failed-sandbox-snapshot";
+    // Drafts are saved only under a signed-in account; seed after binding it.
+    useAuthStore.setState({
+      contextMetadata: { userId: "draft-move-account", username: "U" },
+    });
+    onTestFinished(() => useAuthStore.setState({ contextMetadata: null }));
     seedDraftTab(draftId);
     const windows = buildControllableDraftMoveBridge();
     const surfaceKey = composerSurfaceKey(windows.bridge.windowId);

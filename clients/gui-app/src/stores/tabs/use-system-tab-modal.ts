@@ -58,6 +58,12 @@ import {
   useHistoryModalScopeStore,
 } from "@/lib/history-scope-handoff";
 import { historySearchToParams, isHistoryPath } from "@/lib/history-search";
+import { historyStamp } from "@/lib/history-search-admission";
+import {
+  accountWriteLifetimeCurrent,
+  appliedClearCount,
+  captureAccountWriteLifetime,
+} from "@/lib/persist/preference-storage";
 import { useHistorySearchStore } from "@/stores/home/history-search-store";
 import {
   type OpenSettingsModalOpts,
@@ -180,6 +186,7 @@ export function useSystemTabModalActions(): SystemTabModalActions {
     if (!systemModalsShowAsModals()) {
       void router.navigate({
         to: "/epics",
+        state: historyStamp(),
         search: historySearchToParams(useHistorySearchStore.getState().search),
       });
       return;
@@ -307,7 +314,19 @@ export function useSystemModalPromotion(
   const promote = useCallback(
     (onRejected: () => void) => {
       if (kind === null) return;
+      const originLifetime = captureAccountWriteLifetime();
+      const originClearCount = appliedClearCount();
+      const stillCurrent = (): boolean =>
+        accountWriteLifetimeCurrent(originLifetime) &&
+        appliedClearCount() === originClearCount;
+      const abortHandoff = (): void => {
+        if (kind === "settings") abandonSettingsHandOver();
+      };
       const reopen = (): void => {
+        if (!stillCurrent()) {
+          abortHandoff();
+          return;
+        }
         onRejected();
         void router.navigate({
           to: ".",
@@ -334,6 +353,10 @@ export function useSystemModalPromotion(
           search: (prev) => withOverlayCleared(prev),
         })
         .then(() => {
+          if (!stillCurrent()) {
+            abortHandoff();
+            return;
+          }
           if (kind === "history") {
             activateTabIntent(router.navigate, promoteHistoryTabIntent(), {
               search: historyParams,

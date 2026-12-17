@@ -42,11 +42,14 @@ import {
   applyLandingDraftDesktopProjection,
   applyLandingHostDocuments,
   emptyLandingDraftWorkspaceSnapshot,
-  LANDING_DRAFT_PERSIST_KEY,
   landingDraftRememberSynced,
   setLandingDraftDesktopProjectionBridge,
   useLandingDraftStore,
 } from "@/stores/home/landing-draft-store";
+import {
+  browserLandingDraftKey,
+  installBrowserDraftOwner,
+} from "@/stores/home/__tests__/browser-draft-storage.fixture";
 import {
   editorOf,
   typeInto,
@@ -1007,6 +1010,7 @@ describe("mounted landing editor host body updates", () => {
   it("projects a failed-save batch body before the next edit", async () => {
     resetDraftMirrorCoordinatorForTests();
     bindLandingAdoptionHost("host-test");
+    installBrowserDraftOwner(crypto.randomUUID());
     const draftId = "mounted-landing-batch-storage-retry";
     const bodyA = typed("body before host update");
     const bodyB = typed("accepted host body");
@@ -1032,10 +1036,11 @@ describe("mounted landing editor host body updates", () => {
     const originalSetItem = window.localStorage.setItem.bind(
       window.localStorage,
     );
+    const draftStorageKey = browserLandingDraftKey();
     const setItemSpy = vi.spyOn(Storage.prototype, "setItem");
     let refusedWrite = false;
     setItemSpy.mockImplementation((key, value) => {
-      if (key === LANDING_DRAFT_PERSIST_KEY && !refusedWrite) {
+      if (key === draftStorageKey && !refusedWrite) {
         refusedWrite = true;
         throw storageFailure;
       }

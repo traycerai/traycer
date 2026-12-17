@@ -3011,4 +3011,100 @@ describe("DraftMirrorSession", () => {
       { draftId: "tomb-race", revision: 7 },
     ]);
   });
+
+  it("abandons gained-tombstone bootstrap work when it becomes stale during the await", async () => {
+    const gained = new Set<string>();
+    const dropped: string[][] = [];
+    let releaseGained: (response: DraftsListResponse) => void = () => undefined;
+    let markGainedRequested: () => void = () => undefined;
+    const gainedRequested = new Promise<void>((resolve) => {
+      markGainedRequested = resolve;
+    });
+    const gainedResponse = new Promise<DraftsListResponse>((resolve) => {
+      releaseGained = resolve;
+    });
+    const sink = createSink({
+      dirty: new Set(),
+      writes: [],
+      heldDraftIds: () => new Set(gained),
+      dropAbsentFromList: (_hostId, ids) => dropped.push([...ids]),
+    });
+    let listCalls = 0;
+    const session = new DraftMirrorSession({
+      hostId: HOST_ID,
+      rpc: createRpc({
+        list: () => {
+          listCalls += 1;
+          if (listCalls === 1) {
+            gained.add("clean-mirror");
+            return Promise.resolve(listResponse([], 1, []));
+          }
+          markGainedRequested();
+          return gainedResponse;
+        },
+        upsert: (write) =>
+          Promise.resolve({
+            draft: landingDocument({ draftId: write.draftId, revision: 1 }),
+          }),
+        delete: () => Promise.resolve({ deleted: true }),
+      }),
+      streamClient: createStreamHarness().client,
+      sink,
+      timing: { debounceMs: 0, maxWaitMs: 0 },
+      now: () => 0,
+    });
+
+    session.start();
+    const bootstrap = session.refresh();
+    await gainedRequested;
+    releaseGained(listResponse([], 2, []));
+    // The gained-list continuation applies first; this queued teardown then
+    // lands before bootstrap resumes from its await of that continuation.
+    queueMicrotask(() => session.close());
+    await bootstrap;
+    session.close();
+
+    expect(dropped).toEqual([]);
+  });
+
+  it("does not mark a stale rejected bootstrap unsupported or settle its pending deletes", async () => {
+    const pendingDeletes = new Set(["incoming-delete"]);
+    const sink = createSink({ dirty: new Set(), writes: [], pendingDeletes });
+    let rejectList: (error: unknown) => void = () => undefined;
+    let markListRequested: () => void = () => undefined;
+    const listRequested = new Promise<void>((resolve) => {
+      markListRequested = resolve;
+    });
+    const list = new Promise<DraftsListResponse>((_resolve, reject) => {
+      rejectList = reject;
+    });
+    const session = new DraftMirrorSession({
+      hostId: HOST_ID,
+      rpc: createRpc({
+        list: () => {
+          markListRequested();
+          return list;
+        },
+        upsert: (write) =>
+          Promise.resolve({
+            draft: landingDocument({ draftId: write.draftId, revision: 1 }),
+          }),
+        delete: () => Promise.resolve({ deleted: true }),
+      }),
+      streamClient: createStreamHarness().client,
+      sink,
+      timing: { debounceMs: 0, maxWaitMs: 0 },
+      now: () => 0,
+    });
+
+    session.start();
+    const bootstrap = session.refresh();
+    await listRequested;
+    session.close();
+    rejectList(unsupportedError("drafts.list"));
+    await bootstrap;
+
+    expect(pendingDeletes).toEqual(new Set(["incoming-delete"]));
+    expect(sink.settles).toEqual([]);
+  });
 });
