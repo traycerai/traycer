@@ -339,8 +339,8 @@ interface InboxPill {
 
 /**
  * The Notifications row's one count, as the header's bell picks its mark:
- * tasks, skill decisions and changed-without-approval lines, else what needs
- * attention, failures among it. `null` with nothing to count.
+ * tasks and changed-without-approval lines, else what needs attention, skill
+ * decisions and failures among it. `null` with nothing to count.
  */
 function inboxPillOf(input: {
   readonly needsYou: number;

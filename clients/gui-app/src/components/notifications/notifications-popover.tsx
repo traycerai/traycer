@@ -133,11 +133,11 @@ const VARIANT_CHROME: Readonly<
 
 interface NotificationsPopoverProps {
   /**
-   * `center` is the bell's notification center, whose Needs you group holds
-   * skill requests alone: its prompts stay among the rows below. `inbox` is
-   * the strip's Notifications drawer: titled "Notifications", filling the
-   * drawer's height, with the prompts in the Needs you group on top and their
-   * rows left out of the sections below.
+   * `center` is the bell's notification center, with no Needs you group: its
+   * prompts stay among the rows below. `inbox` is the strip's Notifications
+   * drawer: titled "Notifications", filling the drawer's height, with the
+   * prompts in the Needs you group on top and their rows left out of the
+   * sections below.
    */
   readonly variant: "center" | "inbox";
   readonly onNavigate: () => void;
