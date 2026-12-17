@@ -91,6 +91,16 @@ async function openSkillsPage(
   // needs: if the page stops laying out in one, this test stops saying
   // anything.
   await expect(columnOf(button)).toHaveCSS("flex-direction", "column");
+  // The dialog scales in as it opens, and boxes read mid-scale are not the
+  // ones it rests at. The phone's page has no dialog.
+  const dialog = page.locator('[data-slot="dialog-content"]');
+  if ((await dialog.count()) > 0) {
+    await dialog.evaluate((element) =>
+      Promise.all(
+        element.getAnimations().map((animation) => animation.finished),
+      ),
+    );
+  }
   await nextFrames(page, 2);
   return button;
 }
