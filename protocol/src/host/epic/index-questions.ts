@@ -6,6 +6,7 @@
  * - `epic.index.searchTitles`     - artifacts by title, optionally by kind, paged.
  * - `epic.index.summarizeSubtrees` - what deleting or exporting a selection reaches,
  *                                    with a token per subtree for the delete.
+ * - `epic.index.canExportSelection` - whether the selection contains two Markdown artifacts.
  * - `epic.index.firstOpenable`    - the first artifact of some kinds in tree order.
  *
  * The checked delete (`index-delete.ts`) and the export plan
@@ -748,7 +749,7 @@ function refineSummaryPage(
  * long-id cut whose prefix and digest no longer resolve) answers
  * `cursorExpired`, and the app starts again from the first page; one sent
  * with another selection, or that fails its check, is refused with
- * `E_INVALID_PARAMS`.
+ * `E_INVALID_ARGUMENT`.
  *
  * A token is minted only from a whole, confirmed view. While the index is
  * first loading, being restored or replaced, or without authority, a page is
@@ -800,6 +801,45 @@ export const epicIndexSummarizeSubtreesResponseSchema = lazySchema(() =>
 );
 export type EpicIndexSummarizeSubtreesResponse = z.infer<
   typeof epicIndexSummarizeSubtreesResponseSchema
+>;
+
+// ─── epic.index.canExportSelection ─────────────────────────────────────────
+
+export const epicIndexCanExportSelectionRequestSchema = lazySchema(() =>
+  withEncodedFrameTarget(
+    z.object({
+      epicId: z.string().min(1),
+      selection: epicIndexSelectionSchema,
+    }),
+  ),
+);
+export type EpicIndexCanExportSelectionRequest = z.infer<
+  typeof epicIndexCanExportSelectionRequestSchema
+>;
+
+/**
+ * Whether at least two distinct live Markdown artifacts (spec, ticket, story,
+ * review) are directly selected at one confirmed publication. Count artifact
+ * rows at the selected positions, remove excluded ids, then add included ids,
+ * counting each id once. A selected parent and a directly selected child both
+ * count. The read can stop at two.
+ *
+ * Reauthorize each call and recheck access and publication before delivery.
+ * For an authorized caller, return `notOpen` if the caller has no open index
+ * lane on this peer for the task, and `loading` if the lane has no usable
+ * confirmed answer. A confirmed negative is `answer` with `eligible: false`.
+ */
+export const epicIndexCanExportSelectionResponseSchema = lazySchema(() =>
+  z.discriminatedUnion("kind", [
+    z.object({
+      kind: z.literal("answer"),
+      eligible: z.boolean(),
+    }),
+    unavailableSchema,
+  ]),
+);
+export type EpicIndexCanExportSelectionResponse = z.infer<
+  typeof epicIndexCanExportSelectionResponseSchema
 >;
 
 // ─── epic.index.firstOpenable ───────────────────────────────────────────────

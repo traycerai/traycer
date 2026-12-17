@@ -1521,6 +1521,7 @@ export const HOST_METHOD_POLL_TABLE = {
   "epic.index.resolvePaths": { ...LATEST_SCHEDULING, poll: null },
   "epic.index.searchTitles": { ...LATEST_SCHEDULING, poll: null },
   "epic.index.summarizeSubtrees": { ...LATEST_SCHEDULING, poll: null },
+  "epic.index.canExportSelection": { ...LATEST_SCHEDULING, poll: null },
   "epic.index.firstOpenable": { ...LATEST_SCHEDULING, poll: null },
   "epic.searchArtifacts": { ...LATEST_SCHEDULING, poll: null },
   // The workspace context the decomposed lanes fetch at tab open. A read, so

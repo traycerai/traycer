@@ -12,8 +12,12 @@ import {
 } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { entryOf } from "@traycer-clients/shared/epic-lanes/__testing__/epic-index-fixtures";
-import type { EpicIndexSearchTitlesResponse } from "@traycer/protocol/host/epic/index-questions";
+import type {
+  EpicIndexCanExportSelectionRequest,
+  EpicIndexSearchTitlesResponse,
+} from "@traycer/protocol/host/epic/index-questions";
 import type { HostQueryResult } from "@/hooks/host/use-host-query";
+import { useEpicIndexQuestion } from "@/hooks/epic/use-epic-index-question";
 import { useEpicIndexSearchTitles } from "@/hooks/epic/use-epic-index-search-titles-query";
 import { useEpicSessionHostClient } from "@/hooks/epic/use-epic-session-host-client";
 import { createHostQueryInvalidator } from "@/lib/host/query-invalidator";
@@ -131,6 +135,31 @@ describe("an epic.index question's gate", () => {
     cleanup();
     disposeIndexLaneRig();
     vi.useRealTimers();
+  });
+
+  it("asks the fake lane for selection eligibility and exposes a confirmed negative", async () => {
+    const request: EpicIndexCanExportSelectionRequest = {
+      epicId: EPIC_ID,
+      selection: { positions: [{ kind: "root" }], include: [], exclude: [] },
+    };
+    const answer = { kind: "answer", eligible: false } as const;
+    rig.questions.answer("canExportSelection", answer);
+    const view = renderHook(
+      () =>
+        useEpicIndexQuestion({
+          session: useArtifactIndexSession(),
+          client: useEpicSessionHostClient(),
+          method: "epic.index.canExportSelection",
+          params: request,
+          enabled: true,
+          keepPreviousAnswer: false,
+        }),
+      { wrapper: rig.Wrapper },
+    );
+    await settle(0);
+
+    expect(rig.questions.requests("canExportSelection")).toEqual([request]);
+    expect(view.result.current.data).toEqual(answer);
   });
 
   describe.each(["notOpen", "loading"] as const)(

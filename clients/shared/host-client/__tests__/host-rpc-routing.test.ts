@@ -252,6 +252,7 @@ const EXPECTED_RETAINED_SKILL_CONFIGURATION_METHODS = [
 
 const POOL_TASK_READ_UNARY = [
   "epic.fetchArtifactAttachment",
+  "epic.index.canExportSelection",
   "epic.listChatRecords",
   "epic.listCollaborators",
   "epic.listCommentThreads",

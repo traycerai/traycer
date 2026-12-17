@@ -37,6 +37,8 @@ import {
   type EpicIndexDeleteSubtreeResponse,
 } from "@traycer/protocol/host/epic/index-delete";
 import {
+  epicIndexCanExportSelectionRequestSchema,
+  epicIndexCanExportSelectionResponseSchema,
   epicIndexFirstOpenableRequestSchema,
   epicIndexFirstOpenableResponseSchema,
   epicIndexResolvePathsRequestSchema,
@@ -45,6 +47,8 @@ import {
   epicIndexSearchTitlesResponseSchema,
   epicIndexSummarizeSubtreesRequestSchema,
   epicIndexSummarizeSubtreesResponseSchema,
+  type EpicIndexCanExportSelectionRequest,
+  type EpicIndexCanExportSelectionResponse,
   type EpicIndexFirstOpenableRequest,
   type EpicIndexFirstOpenableResponse,
   type EpicIndexResolvePathsRequest,
@@ -72,6 +76,10 @@ interface QuestionContracts {
   readonly summarizeSubtrees: {
     readonly request: EpicIndexSummarizeSubtreesRequest;
     readonly response: EpicIndexSummarizeSubtreesResponse;
+  };
+  readonly canExportSelection: {
+    readonly request: EpicIndexCanExportSelectionRequest;
+    readonly response: EpicIndexCanExportSelectionResponse;
   };
   readonly firstOpenable: {
     readonly request: EpicIndexFirstOpenableRequest;
@@ -140,6 +148,7 @@ export function createFakeEpicIndexQuestions(
     resolvePaths: [],
     searchTitles: [],
     summarizeSubtrees: [],
+    canExportSelection: [],
     firstOpenable: [],
     deleteSubtree: [],
   };
@@ -154,6 +163,7 @@ export function createFakeEpicIndexQuestions(
     resolvePaths: [],
     searchTitles: [],
     summarizeSubtrees: [],
+    canExportSelection: [],
     firstOpenable: [],
     deleteSubtree: [],
   };
@@ -219,6 +229,10 @@ export function createFakeEpicIndexQuestions(
         "epic.index.summarizeSubtrees": serve("summarizeSubtrees", {
           request: epicIndexSummarizeSubtreesRequestSchema,
           response: epicIndexSummarizeSubtreesResponseSchema,
+        }),
+        "epic.index.canExportSelection": serve("canExportSelection", {
+          request: epicIndexCanExportSelectionRequestSchema,
+          response: epicIndexCanExportSelectionResponseSchema,
         }),
         "epic.index.firstOpenable": serve("firstOpenable", {
           request: epicIndexFirstOpenableRequestSchema,

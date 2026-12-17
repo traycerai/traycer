@@ -30,7 +30,7 @@
  * - A request whose action has a terminal answer (every outcome but
  *   `pending`) gets that answer again, and nothing is done again.
  * - A request that reuses an `actionId` with another `artifactId` or
- *   `subtreeToken` is refused with `E_INVALID_PARAMS`. Nothing is done, and
+ *   `subtreeToken` is refused with `E_INVALID_ARGUMENT`. Nothing is done, and
  *   the first request's answer is not disclosed.
  * - `pending` is not terminal. The app asks again with the same request until
  *   the answer is terminal.
