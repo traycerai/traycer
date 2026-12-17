@@ -23,12 +23,12 @@ import {
 } from "@/stores/epics/left-panel-store";
 import { useSidebarRailWidthStore } from "@/stores/epics/sidebar-rail-width-store";
 import { useTabsStore } from "@/stores/tabs/store";
-import type { EpicStreamClientFactory } from "@/stores/epics/open-epic/store";
 import {
   openStoreForTest,
   type OpenedStoreForTest,
 } from "@/stores/epics/open-epic/test-support/open-store-for-test";
 import type { EpicConnectionStatus } from "@/components/epic-canvas/panels/epic-connection-pill";
+import { silentLaneFactories } from "@/stores/epics/open-epic/test-support/lane-session-fixture";
 
 const statusMock = vi.hoisted(() => {
   let current: EpicConnectionStatus = {
@@ -149,23 +149,11 @@ vi.mock("@/lib/epic-selectors", async (importOriginal) => {
 const EPIC_ID = "collapsed-menu-epic";
 const TAB_ID = "collapsed-menu-tab";
 
-const noopStreamClientFactory: EpicStreamClientFactory = () => ({
-  applyUpdate: () => undefined,
-  awareness: () => undefined,
-  applyArtifactRoomUpdate: () => undefined,
-  artifactRoomAwareness: () => undefined,
-  retryMigration: () => undefined,
-  close: () => undefined,
-});
-
 function buildSessionHandle(): OpenedStoreForTest {
   return openStoreForTest({
     epicId: EPIC_ID,
     userId: null,
-    factories: {
-      streamClientFactory: noopStreamClientFactory,
-      laneSelection: null,
-    },
+    factories: silentLaneFactories(),
     writeCommand: null,
   });
 }

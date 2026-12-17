@@ -4,11 +4,9 @@ import {
   __getOpenEpicRegistryForTests,
   useLocalHomedOpenEpicIds,
 } from "@/lib/registries/epic-session-registry";
-import {
-  type EpicStreamClientFactory,
-  type OpenEpicStoreHandle,
-} from "@/stores/epics/open-epic/store";
+import { type OpenEpicStoreHandle } from "@/stores/epics/open-epic/store";
 import { openStoreForTest } from "@/stores/epics/open-epic/test-support/open-store-for-test";
+import { silentLaneFactories } from "@/stores/epics/open-epic/test-support/lane-session-fixture";
 
 /**
  * `useLocalHomedOpenEpicIds` is the fix for gap 4 (`use-epic-task-pinned-states-query.test.ts`
@@ -18,24 +16,12 @@ import { openStoreForTest } from "@/stores/epics/open-epic/test-support/open-sto
  * epic's own live session directly instead of routing through the wrong host.
  */
 
-const noopStreamClientFactory: EpicStreamClientFactory = () => ({
-  applyUpdate: () => undefined,
-  awareness: () => undefined,
-  applyArtifactRoomUpdate: () => undefined,
-  artifactRoomAwareness: () => undefined,
-  retryMigration: () => undefined,
-  close: () => undefined,
-});
-
 function mountSession(epicId: string): OpenEpicStoreHandle {
   return __getOpenEpicRegistryForTests().acquireMounted(epicId, () =>
     openStoreForTest({
       epicId,
       userId: null,
-      factories: {
-        streamClientFactory: noopStreamClientFactory,
-        laneSelection: null,
-      },
+      factories: silentLaneFactories(),
       writeCommand: null,
     }),
   );

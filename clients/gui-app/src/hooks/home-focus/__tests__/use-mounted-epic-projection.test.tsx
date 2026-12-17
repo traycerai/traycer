@@ -2,7 +2,6 @@ import { useMemo, useState } from "react";
 import { act, cleanup, render, renderHook } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { ChatProjection } from "@/stores/epics/open-epic/types";
-import type { EpicStreamClientFactory } from "@/stores/epics/open-epic/store";
 import {
   openStoreForTest,
   type OpenedStoreForTest,
@@ -13,6 +12,7 @@ import {
   useMountedEpicProjection,
   type MountedEpicRef,
 } from "@/hooks/home-focus/use-mounted-epic-projection";
+import { silentLaneFactories } from "@/stores/epics/open-epic/test-support/lane-session-fixture";
 
 /**
  * `useMountedEpicProjection` reads the REAL open-epic registry - the shape
@@ -20,15 +20,6 @@ import {
  * it is exercised against a real in-process runtime worker via
  * `openStoreForTest`, never a mock of the hook under test.
  */
-const fakeStreamClientFactory: EpicStreamClientFactory = () => ({
-  applyUpdate: () => undefined,
-  awareness: () => undefined,
-  applyArtifactRoomUpdate: () => undefined,
-  artifactRoomAwareness: () => undefined,
-  retryMigration: () => undefined,
-  close: () => undefined,
-});
-
 function chatProjection(
   id: string,
   overrides: Partial<ChatProjection>,
@@ -57,10 +48,7 @@ function openEpic(epicId: string): OpenedStoreForTest {
   const handle = openStoreForTest({
     epicId,
     userId: null,
-    factories: {
-      streamClientFactory: fakeStreamClientFactory,
-      laneSelection: null,
-    },
+    factories: silentLaneFactories(),
     writeCommand: null,
   });
   handles.push(handle);

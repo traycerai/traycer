@@ -1,5 +1,4 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import type { EpicStreamClientFactory } from "@/stores/epics/open-epic/store";
 import { OpenEpicSessionRegistry } from "@/stores/epics/open-epic/session-registry";
 import {
   __resetAgentActivityStoreForTests,
@@ -12,15 +11,7 @@ import {
 import { createRendererRuntimeEnvironment } from "@/stores/epics/open-epic/runtime/runtime-environment";
 import { ensureProcessMemoryRuntime } from "@/stores/replica-memory/process-memory-accountant";
 import { openStoreForTest } from "@/stores/epics/open-epic/test-support/open-store-for-test";
-
-const noopStreamClientFactory: EpicStreamClientFactory = () => ({
-  applyUpdate: () => undefined,
-  awareness: () => undefined,
-  applyArtifactRoomUpdate: () => undefined,
-  artifactRoomAwareness: () => undefined,
-  retryMigration: () => undefined,
-  close: () => undefined,
-});
+import { silentLaneFactories } from "@/stores/epics/open-epic/test-support/lane-session-fixture";
 
 describe("main projection accounting during synchronous warm-session disposal", () => {
   afterEach(() => {
@@ -50,10 +41,7 @@ describe("main projection accounting during synchronous warm-session disposal", 
     const opened = openStoreForTest({
       epicId: "projection-disposal-accounting",
       userId: null,
-      factories: {
-        streamClientFactory: noopStreamClientFactory,
-        laneSelection: null,
-      },
+      factories: silentLaneFactories(),
       writeCommand: null,
     });
     try {
