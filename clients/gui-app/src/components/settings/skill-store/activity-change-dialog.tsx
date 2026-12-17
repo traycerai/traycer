@@ -104,8 +104,7 @@ export function ActivityChangeDialog(props: {
 /**
  * What View shows under its header. Nothing in use here now is a removal
  * only when the period ended with one. A skill that only stopped applying
- * here shows where it applied and its text at the start of the period, and
- * nothing when it did not apply here then either.
+ * here shows where it applied and its text at the start of the period.
  */
 function PeriodBody(props: {
   readonly environmentId: string;
@@ -114,21 +113,24 @@ function PeriodBody(props: {
 }): ReactNode {
   const { skill } = props;
   const before = skill.changes[skill.changes.length - 1].before;
-  if (skill.now !== null || endsRemoved(skill))
+  // Nothing was here at the start of the period and nothing is now, as for a
+  // skill created and removed within it: there is no side to show, and the
+  // header already says what happened.
+  if (before === null && skill.now === null) return null;
+  if (skill.now === null && !endsRemoved(skill) && before !== null)
     return (
-      <PeriodComparison
+      <LeftHere
         environmentId={props.environmentId}
         skill={skill}
-        before={before}
+        version={before}
         then={props.then}
       />
     );
-  if (before === null) return null;
   return (
-    <LeftHere
+    <PeriodComparison
       environmentId={props.environmentId}
       skill={skill}
-      version={before}
+      before={before}
       then={props.then}
     />
   );

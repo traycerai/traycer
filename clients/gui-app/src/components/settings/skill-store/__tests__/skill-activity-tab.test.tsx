@@ -411,7 +411,7 @@ describe("the Activity tab", () => {
     expect(dialog.textContent).not.toMatch(/Moves it from/);
   });
 
-  it("reads Removed for a skill created and then removed, and its name is not a link", async () => {
+  it("reads Removed for a skill created and then removed, with no name link and nothing to compare in View", async () => {
     const shell = new SkillStoreShell();
     const { readAt, at } = clock();
     answerPeriod(shell, readAt, null, [
@@ -438,7 +438,16 @@ describe("the Activity tab", () => {
     ).toBeTruthy();
     expect(screen.queryByRole("button", { name: "migrations" })).toBeNull();
     expect(screen.getByText("migrations")).toBeTruthy();
-    expect(screen.queryByRole("button", { name: "Open skill" })).toBeNull();
+
+    await user.click(screen.getByRole("button", { name: "View" }));
+    const dialog = await screen.findByRole("dialog");
+    expect(
+      within(dialog).getByText("Removed · Integration head · 2m"),
+    ).toBeTruthy();
+    expect(within(dialog).queryByText("No changes.")).toBeNull();
+    expect(
+      within(dialog).queryByRole("button", { name: "Open skill" }),
+    ).toBeNull();
   });
 
   it("does not link a removed skill that an older Skills listing still holds", async () => {
