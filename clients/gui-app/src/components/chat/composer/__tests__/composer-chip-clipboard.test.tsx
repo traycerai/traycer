@@ -73,7 +73,7 @@ describe("sent chip clipboard twins", () => {
       twin(container, "data-composer-file-attachment").outerHTML,
       "</p></li></ul>",
     ].join("");
-    const editor = makeEditor();
+    const editor = makeEditor(createComposerPickerStore());
 
     fireEvent.paste(editor.view.dom, {
       clipboardData: {
@@ -125,7 +125,7 @@ describe("sent chip clipboard twins", () => {
   });
 
   it("pastes a self chat chip as marked text from the editor's HTML", () => {
-    const source = makeEditor();
+    const source = makeEditor(createComposerPickerStore());
     source.commands.setContent(CHAT_MENTIONS);
     const html = source.getHTML();
     const editor = makeEditor(makePickerStoreWithOwnChat(OWN_CHAT_ID));
@@ -150,7 +150,7 @@ describe("sent chip clipboard twins", () => {
   });
 
   it("keeps both chat chips when there is no current chat", () => {
-    const editor = makeEditor();
+    const editor = makeEditor(createComposerPickerStore());
     fireEvent.paste(editor.view.dom, {
       clipboardData: clipboardData({
         [COMPOSER_CLIPBOARD_MIME]: composerClipboardPayload(CHAT_MENTIONS),
@@ -178,7 +178,7 @@ describe("sent chip clipboard twins", () => {
 
 describe("composerClipboardTextSerializer image numbers", () => {
   it("names a copied slice Image#2 when that image is the second in the document", () => {
-    const editor = makeEditor();
+    const editor = makeEditor(createComposerPickerStore());
     editor.commands.setContent({
       type: "doc",
       content: [
@@ -323,9 +323,7 @@ function imageNode(
   };
 }
 
-function makeEditor(
-  pickerStore: ComposerPickerStore = createComposerPickerStore(),
-): Editor {
+function makeEditor(pickerStore: ComposerPickerStore): Editor {
   const element = document.createElement("div");
   document.body.appendChild(element);
   const editor = new Editor({
