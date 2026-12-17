@@ -180,34 +180,35 @@ describe("stash-entry conversion", () => {
     // reach it.
     const deletes: string[] = [];
     let switchOnNextRead = true;
+    const client = withDraftTestRequestMethods({
+      request: (method: string, params: unknown) => {
+        if (method === "drafts.list") {
+          return Promise.resolve({
+            drafts: [],
+            tombstones: [],
+            snapshotSeq: 0,
+            scopeId: null,
+          });
+        }
+        if (method === "drafts.readBlob") {
+          // The switch lands INSIDE the read the conversion is waiting on -
+          // once, so the positive control below runs on a clean account.
+          if (switchOnNextRead) {
+            switchOnNextRead = false;
+            signedInAs("somebody-else");
+          }
+          return Promise.resolve({ found: false as const });
+        }
+        if (method === "drafts.delete") {
+          deletes.push((params as { draftId: string }).draftId);
+          return Promise.resolve({ deleted: true });
+        }
+        return Promise.reject(new Error(`unexpected ${String(method)}`));
+      },
+    }) as never;
     acquireDraftMirrorSession({
       hostId: HOST_ID,
-      client: withDraftTestRequestMethods({
-        request: (method: string, params: unknown) => {
-          if (method === "drafts.list") {
-            return Promise.resolve({
-              drafts: [],
-              tombstones: [],
-              snapshotSeq: 0,
-              scopeId: null,
-            });
-          }
-          if (method === "drafts.readBlob") {
-            // The switch lands INSIDE the read the conversion is waiting on -
-            // once, so the positive control below runs on a clean account.
-            if (switchOnNextRead) {
-              switchOnNextRead = false;
-              signedInAs("somebody-else");
-            }
-            return Promise.resolve({ found: false as const });
-          }
-          if (method === "drafts.delete") {
-            deletes.push((params as { draftId: string }).draftId);
-            return Promise.resolve({ deleted: true });
-          }
-          return Promise.reject(new Error(`unexpected ${String(method)}`));
-        },
-      }) as never,
+      client,
       streamClient: fakeDraftStreamClient(),
       timing: undefined,
     });
@@ -223,8 +224,16 @@ describe("stash-entry conversion", () => {
       null,
     );
 
-    // Positive control: back on the original account, the SAME row converts.
+    // Positive control: back on the original account, the SAME row converts
+    // through the session that account's mirror acquires on its return.
     signedInAs(OWNER);
+    acquireDraftMirrorSession({
+      hostId: HOST_ID,
+      client,
+      streamClient: fakeDraftStreamClient(),
+      timing: undefined,
+    });
+    await Promise.resolve();
     await applyIncomingDraftDocument(stashDocumentWithImage());
 
     expect(useLandingDraftStore.getState().drafts).toHaveLength(1);

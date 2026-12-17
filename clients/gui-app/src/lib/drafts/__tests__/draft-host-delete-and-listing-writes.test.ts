@@ -30,6 +30,7 @@ import {
   composerDraftRememberSynced,
   useComposerDraftStore,
 } from "@/stores/composer/composer-draft-store";
+import { useAuthStore } from "@/stores/auth/auth-store";
 import { useInterviewDraftStore } from "@/stores/composer/interview-draft-store";
 
 const landingGate = vi.hoisted(() => ({
@@ -189,6 +190,13 @@ async function syncedRow(log: HostLog) {
   return { session, stream, draftId };
 }
 
+beforeEach(() => {
+  useAuthStore.setState({
+    status: "signed-in",
+    contextMetadata: { userId: "user-1", username: "user-1" },
+  });
+});
+
 afterEach(() => {
   for (const release of parkedReads.splice(0)) release();
   resetDraftMirrorCoordinatorForTests();
@@ -196,6 +204,7 @@ afterEach(() => {
     drafts: {},
     pendingSubmittedDraftDeletes: {},
   });
+  useAuthStore.getState().setSignedOut();
   vi.restoreAllMocks();
 });
 

@@ -16,6 +16,7 @@ import {
   useTabRecoveryHistory,
 } from "@/lib/tab-recovery/history";
 import { STORE_KEYS, persistKey } from "@/lib/persist/keys";
+import { useAuthStore } from "@/stores/auth/auth-store";
 import { useComposerDraftStore } from "@/stores/composer/composer-draft-store";
 import {
   LANDING_DRAFT_PERSIST_KEY,
@@ -47,6 +48,10 @@ beforeEach(async () => {
   });
   await configureTabRecoveryHistory(null);
   await configureTabRecoveryHistory(ACCOUNT_ID);
+  useAuthStore.setState({
+    status: "signed-in",
+    contextMetadata: { userId: ACCOUNT_ID, username: ACCOUNT_ID },
+  });
   useTabRecoveryHistory.setState({ entries: [], ready: true });
 });
 
@@ -56,6 +61,7 @@ afterEach(() => {
     drafts: {},
     pendingSubmittedDraftDeletes: {},
   });
+  useAuthStore.getState().setSignedOut();
   useLandingDraftStore.setState({ drafts: [], activeDraftId: null });
   resetLandingDraftRetirementsForTests();
   vi.restoreAllMocks();

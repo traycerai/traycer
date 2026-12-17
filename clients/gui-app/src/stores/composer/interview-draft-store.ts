@@ -1,6 +1,15 @@
 import { create } from "zustand";
 import type { DraftDocument } from "@traycer/protocol/host";
 import {
+  INTERVIEW_DRAFTS_KEY as INTERVIEW_RECORD_KEY,
+  isStampedDraftKey,
+  parseStampedDraftKey,
+  recordHasUnstampedDrafts,
+  recordOwnerlessClaim,
+  stampDraftKey,
+} from "@traycer-clients/shared/draft-entry-operations";
+import { isFieldRecord } from "@traycer-clients/shared/preference-field-edits";
+import {
   appLogger,
   describeLogError,
   describeLogErrorSummary,
@@ -11,6 +20,13 @@ import {
   persistKey,
   STORE_KEYS,
 } from "@/lib/persist";
+import {
+  claimOwnerlessDraftsOnDesktop,
+  currentDraftOwner,
+  ensurePhoneComposerClaim,
+  registerDraftOwnerParticipant,
+  syncDraftOwnerFromAuth,
+} from "@/lib/persist/draft-owner";
 import { preferenceStorage } from "@/lib/persist/preference-storage";
 import {
   draftsServedByMainProcess,
@@ -224,22 +240,63 @@ const INTERVIEW_DRAFTS_KEY = persistKey(STORE_KEYS.interviewDraft);
 
 const draftsOnDesktop = draftsServedByMainProcess();
 
-/** The draft keys a store holds, and each one's serialized row. */
-function storedDraftEntries(): ReadonlyArray<readonly [string, string]> {
+function claimPhoneInterviewDrafts(storage: Storage, owner: string): void {
+  const prefix = interviewDraftKeyPrefix();
+  const unstampedKeys = storageKeys(storage).filter(
+    (key) =>
+      key.startsWith(prefix) && !isStampedDraftKey(key.slice(prefix.length)),
+  );
+  if (unstampedKeys.length === 0) return;
+  if (!ensurePhoneComposerClaim(storage, owner)) return;
+  for (const key of unstampedKeys) {
+    const target = `${prefix}${stampDraftKey(owner, key.slice(prefix.length))}`;
+    try {
+      const raw = storage.getItem(key);
+      if (raw !== null && storage.getItem(target) === null) {
+        storage.setItem(target, raw);
+      }
+      storage.removeItem(key);
+    } catch (error) {
+      appLogger.warn("[interview-draft] ownerless draft move failed", {
+        error: describeLogError(error),
+      });
+    }
+  }
+}
+
+/** The draft keys a store holds for `owner`, with owner stamps stripped. */
+function storedDraftEntries(
+  owner: string,
+): ReadonlyArray<readonly [string, string]> {
   const prefix = interviewDraftKeyPrefix();
   if (draftsOnDesktop) {
     const record = servedDraftRecord(INTERVIEW_DRAFTS_KEY);
+    if (
+      isFieldRecord(record) &&
+      recordHasUnstampedDrafts(record, INTERVIEW_RECORD_KEY)
+    ) {
+      const claim = recordOwnerlessClaim(record);
+      if (claim === null || claim === owner) {
+        claimOwnerlessDraftsOnDesktop(owner);
+      }
+    }
     const state = isRecord(record) ? record.state : null;
     const drafts = isRecord(state) ? state.drafts : null;
     if (!isRecord(drafts)) return [];
-    return Object.entries(drafts).flatMap(([suffix, raw]) =>
-      typeof raw === "string" ? [[`${prefix}${suffix}`, raw] as const] : [],
-    );
+    return Object.entries(drafts).flatMap(([suffix, raw]) => {
+      if (typeof raw !== "string") return [];
+      const parsed = parseStampedDraftKey(suffix);
+      return parsed !== null && parsed.owner === owner
+        ? [[`${prefix}${parsed.key}`, raw] as const]
+        : [];
+    });
   }
   return storageKeys(window.localStorage).flatMap((key) => {
     if (!key.startsWith(prefix)) return [];
+    const parsed = parseStampedDraftKey(key.slice(prefix.length));
+    if (parsed === null || parsed.owner !== owner) return [];
     const raw = window.localStorage.getItem(key);
-    return raw === null ? [] : [[key, raw] as const];
+    return raw === null ? [] : [[`${prefix}${parsed.key}`, raw] as const];
   });
 }
 
@@ -265,6 +322,8 @@ function parseStoredDraftJson(raw: string): ParsedStoredDraft | null {
 
 function readAllStoredDrafts(): StoredInterviewDraftsByAddress {
   if (typeof window === "undefined") return {};
+  const owner = syncDraftOwnerFromAuth();
+  if (owner === null) return {};
   // Not known yet on the desktop: read once it is (`hydrateWhenDraftRecordServed`).
   if (draftsOnDesktop && !draftRecordKnown(INTERVIEW_DRAFTS_KEY)) return {};
   // Boundary: a disabled or inaccessible store (hardened embed, revoked
@@ -273,7 +332,7 @@ function readAllStoredDrafts(): StoredInterviewDraftsByAddress {
   // storage event, so an uncaught throw here would crash the app before the
   // empty-state fallback below is ever reached.
   try {
-    return readAllStoredDraftsUnguarded();
+    return readAllStoredDraftsUnguarded(owner);
   } catch (error) {
     appLogger.warn("[interview-draft] storage access failed during hydration", {
       error: describeLogError(error),
@@ -290,10 +349,12 @@ function persistedBlockIdsForChat(
   address: ChatDraftAddress,
 ): ReadonlyArray<string> {
   if (typeof window === "undefined") return [];
+  const owner = currentDraftOwner();
+  if (owner === null) return [];
   try {
     const chatPrefix = `${interviewDraftKeyPrefix()}${chatDraftKey(address)}:`;
     const blockIds: string[] = [];
-    for (const [key] of storedDraftEntries()) {
+    for (const [key] of storedDraftEntries(owner)) {
       if (!key.startsWith(chatPrefix)) continue;
       const blockId = safeDecode(key.slice(chatPrefix.length));
       if (blockId !== null) blockIds.push(blockId);
@@ -307,15 +368,20 @@ function persistedBlockIdsForChat(
   }
 }
 
-function readAllStoredDraftsUnguarded(): StoredInterviewDraftsByAddress {
+function readAllStoredDraftsUnguarded(
+  owner: string,
+): StoredInterviewDraftsByAddress {
   // On the desktop the retired rows move in the import's fold
   // (`importLegacyLocalStorage`).
-  if (!draftsOnDesktop) adoptRetiredInterviewDrafts(window.localStorage);
+  if (!draftsOnDesktop) {
+    adoptRetiredInterviewDrafts(window.localStorage);
+    claimPhoneInterviewDrafts(window.localStorage, owner);
+  }
   const prefix = interviewDraftKeyPrefix();
   // Build in Maps (arbitrary string keys, no prototype chain), then materialize
   // via Object.fromEntries so even a `"__proto__"` id lands as an OWN property.
   const byAddress = new Map<string, Map<string, StoredInterviewDraft>>();
-  for (const [key, raw] of storedDraftEntries()) {
+  for (const [key, raw] of storedDraftEntries(owner)) {
     const segments = key.slice(prefix.length).split(":");
     if (segments.length !== 3) continue;
     const [epicSegment, chatSegment, blockSegment] = segments;
@@ -352,12 +418,17 @@ function writeStoredDraft(
   draft: StoredInterviewDraft,
 ): void {
   if (typeof window === "undefined") return;
-  const key = interviewDraftKey(address.epicId, address.chatId, blockId);
+  const owner = currentDraftOwner();
+  if (owner === null) return;
+  const stampedSuffix = stampDraftKey(
+    owner,
+    desktopEntryOf(interviewDraftKey(address.epicId, address.chatId, blockId)),
+  );
   if (draftsOnDesktop) {
     sendDraftFieldEdits(INTERVIEW_DRAFTS_KEY, [
       {
         kind: "set",
-        path: ["drafts", desktopEntryOf(key)],
+        path: ["drafts", stampedSuffix],
         value: JSON.stringify(draft),
       },
     ]);
@@ -365,7 +436,10 @@ function writeStoredDraft(
   }
   // Boundary: localStorage can throw when full or disabled in a hardened shell.
   try {
-    window.localStorage.setItem(key, JSON.stringify(draft));
+    window.localStorage.setItem(
+      `${interviewDraftKeyPrefix()}${stampedSuffix}`,
+      JSON.stringify(draft),
+    );
   } catch (error) {
     appLogger.warn("[interview-draft] persist write failed", {
       error: describeLogError(error),
@@ -375,15 +449,22 @@ function writeStoredDraft(
 
 function removeStoredDraft(address: ChatDraftAddress, blockId: string): void {
   if (typeof window === "undefined") return;
-  const key = interviewDraftKey(address.epicId, address.chatId, blockId);
+  const owner = currentDraftOwner();
+  if (owner === null) return;
+  const stampedSuffix = stampDraftKey(
+    owner,
+    desktopEntryOf(interviewDraftKey(address.epicId, address.chatId, blockId)),
+  );
   if (draftsOnDesktop) {
     sendDraftFieldEdits(INTERVIEW_DRAFTS_KEY, [
-      { kind: "delete", path: ["drafts", desktopEntryOf(key)] },
+      { kind: "delete", path: ["drafts", stampedSuffix] },
     ]);
     return;
   }
   try {
-    window.localStorage.removeItem(key);
+    window.localStorage.removeItem(
+      `${interviewDraftKeyPrefix()}${stampedSuffix}`,
+    );
   } catch (error) {
     appLogger.warn("[interview-draft] persist clear failed", {
       error: describeLogError(error),
@@ -503,6 +584,15 @@ function handleInterviewDraftStorageEvent(event: StorageEvent): void {
   rehydrateInterviewDraftsFromStorage();
 }
 
+registerDraftOwnerParticipant(INTERVIEW_RECORD_KEY, {
+  resetMemory: () => {
+    useInterviewDraftStore.setState({ draftsByAddress: {} });
+  },
+  rehydrate: () => {
+    rehydrateInterviewDraftsFromStorage();
+  },
+});
+
 if (draftsOnDesktop) {
   // Another window's write or clear, or a Clear of the app's state, reaches
   // this window through the main process, as a storage event does on the web.
@@ -540,8 +630,12 @@ export function settleInterviewDraft(
   target: LandingDraftDeleteTarget | null,
 ): void {
   if (target !== null && desktopLandingSends()) {
+    const owner = currentDraftOwner();
     const key = interviewDraftKey(address.epicId, address.chatId, blockId);
-    const raw = storedDraftEntries().find(([entry]) => entry === key)?.[1];
+    const raw =
+      owner === null
+        ? undefined
+        : storedDraftEntries(owner).find(([entry]) => entry === key)?.[1];
     const draft =
       (raw === undefined ? null : parseStoredDraftJson(raw)?.draft) ??
       readInterviewDraftSnapshot(address, blockId);
@@ -606,16 +700,34 @@ export function interviewDraftRememberSynced(
   });
 }
 
-export function applyInterviewHostDocument(document: DraftDocument): void {
-  if (document.kind !== "interview") return;
-  if (desktopLandingDraftAdmission(document.draftId) !== "allowed") return;
+export function applyInterviewHostDocument(document: DraftDocument): boolean {
+  return applyInterviewHostDocumentChecked(document, undefined);
+}
+
+export function applyInterviewHostDocumentForOwner(
+  document: DraftDocument,
+  sessionOwner: string | null,
+): boolean {
+  return applyInterviewHostDocumentChecked(document, sessionOwner);
+}
+
+function applyInterviewHostDocumentChecked(
+  document: DraftDocument,
+  sessionOwner: string | null | undefined,
+): boolean {
+  if (document.kind !== "interview") return false;
+  const owner = syncDraftOwnerFromAuth();
+  if (owner === null) return false;
+  if (sessionOwner !== undefined && owner !== sessionOwner) return false;
+  if (desktopLandingDraftAdmission(document.draftId) !== "allowed")
+    return false;
   const { epicId, chatId, blockId } = document.target;
   // A row is its interview in its chat in its task: a document that names no
   // task, or an empty one, has no row to land on. A row saved under an empty
   // task or chat would not survive the next load, which skips such keys.
-  if (epicId === null || chatId === null || blockId === null) return;
+  if (epicId === null || chatId === null || blockId === null) return false;
   const address = { epicId, chatId };
-  if (writableChatDraftKey(address) === null) return;
+  if (writableChatDraftKey(address) === null) return false;
   useInterviewDraftStore.setState((state) => {
     const current = selectInterviewDraft(
       state.draftsByAddress,
@@ -669,6 +781,7 @@ export function applyInterviewHostDocument(document: DraftDocument): void {
       ),
     };
   });
+  return true;
 }
 
 export function applyInterviewHostDelete(draftId: string): void {

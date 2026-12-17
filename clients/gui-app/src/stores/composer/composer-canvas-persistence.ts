@@ -1,5 +1,10 @@
 import type { CanvasAnnotationRecord } from "@traycer/protocol/persistence/epic/messages";
 import {
+  isStampedDraftKey,
+  parseStampedDraftKey,
+  stampDraftKey,
+} from "@traycer-clients/shared/draft-entry-operations";
+import {
   collectAnnotationImageHashes,
   parseBrowserAnnotationRecords,
   type BrowserAnnotationRecord,
@@ -14,6 +19,12 @@ import {
   retiredComposerCanvasAnnotationsKey,
   retiredComposerCanvasAnnotationsKeyPrefix,
 } from "@/lib/persist";
+import {
+  currentDraftOwner,
+  ensurePhoneComposerClaim,
+  isDraftOwnerResetting,
+  ownerScopedEntries,
+} from "@/lib/persist/draft-owner";
 import { deserializedEntries } from "@/lib/persist/serialized-entries";
 
 /** Keyed by `chatDraftKey`, like the drafts they belong to. */
@@ -59,23 +70,29 @@ export function windowCanvasAnnotationsProjection(
     >
   >,
   windowId: string,
+  owner: string,
 ): Record<string, Record<string, string>> {
-  const entries: Record<string, string> = {};
+  const entries = new Map<string, string>();
   for (const [key, draft] of Object.entries(drafts)) {
     const records =
       draft === undefined ? [] : canvasAnnotations(draft.browserAnnotations);
-    if (records.length > 0) entries[key] = JSON.stringify(records);
+    if (records.length > 0) {
+      entries.set(stampDraftKey(owner, key), JSON.stringify(records));
+    }
   }
-  return { [windowId]: entries };
+  return { [windowId]: Object.fromEntries(entries) };
 }
 
 /** One window's annotations from the desktop composer record's `canvasByWindow`. */
 export function windowCanvasAnnotationsOf(
   canvasByWindow: unknown,
   windowId: string,
+  owner: string,
 ): CanvasAnnotationsByDraft {
   if (!isRecord(canvasByWindow)) return {};
-  return canvasAnnotationsOf(deserializedEntries(canvasByWindow[windowId]));
+  return canvasAnnotationsOf(
+    deserializedEntries(ownerScopedEntries(canvasByWindow[windowId], owner)),
+  );
 }
 
 /**
@@ -143,6 +160,47 @@ function canvasAnnotationsOf(value: unknown): CanvasAnnotationsByDraft {
   );
 }
 
+function parseRawCanvasRecord(raw: string | null): Record<string, unknown> {
+  if (raw === null) return {};
+  try {
+    const parsed: unknown = JSON.parse(raw);
+    return isRecord(parsed) ? parsed : {};
+  } catch {
+    return {};
+  }
+}
+
+function claimWindowCanvasRecord(
+  storage: Storage,
+  key: string,
+  record: Record<string, unknown>,
+  owner: string,
+): Record<string, unknown> {
+  const unstamped: Array<readonly [string, unknown]> = [];
+  const next = new Map<string, unknown>();
+  for (const [rawKey, value] of Object.entries(record)) {
+    if (isStampedDraftKey(rawKey)) {
+      next.set(rawKey, value);
+    } else {
+      unstamped.push([rawKey, value]);
+    }
+  }
+  if (unstamped.length === 0) return record;
+  if (!ensurePhoneComposerClaim(window.localStorage, owner)) return record;
+  for (const [rawKey, value] of unstamped) {
+    const stamped = stampDraftKey(owner, rawKey);
+    if (!next.has(stamped)) next.set(stamped, value);
+  }
+  const claimed = Object.fromEntries(next);
+  try {
+    storage.setItem(key, JSON.stringify(claimed));
+  } catch {
+    // Storage unavailable or full: leave untouched for the next read.
+    return record;
+  }
+  return claimed;
+}
+
 /** Complete sidecars stay local to their native window, including across reload. */
 export function persistWindowCanvasAnnotations(
   drafts: Partial<
@@ -152,19 +210,28 @@ export function persistWindowCanvasAnnotations(
     >
   >,
 ): void {
+  const owner = currentDraftOwner();
+  if (owner === null || isDraftOwnerResetting()) return;
   const target = windowStorage();
   if (target === null) return;
-  const entries = Object.entries(drafts).flatMap(([key, draft]) => {
-    const records =
-      draft === undefined ? [] : canvasAnnotations(draft.browserAnnotations);
-    return records.length === 0 ? [] : [[key, records]];
-  });
   try {
-    if (entries.length === 0) target.storage.removeItem(target.key);
+    const existing = parseRawCanvasRecord(target.storage.getItem(target.key));
+    const merged = new Map<string, unknown>();
+    for (const [rawKey, value] of Object.entries(existing)) {
+      if (parseStampedDraftKey(rawKey)?.owner !== owner) {
+        merged.set(rawKey, value);
+      }
+    }
+    for (const [key, draft] of Object.entries(drafts)) {
+      const records =
+        draft === undefined ? [] : canvasAnnotations(draft.browserAnnotations);
+      if (records.length > 0) merged.set(stampDraftKey(owner, key), records);
+    }
+    if (merged.size === 0) target.storage.removeItem(target.key);
     else
       target.storage.setItem(
         target.key,
-        JSON.stringify(Object.fromEntries(entries)),
+        JSON.stringify(Object.fromEntries(merged)),
       );
   } catch {
     // Storage may be unavailable or full; the in-memory draft remains sendable.
@@ -172,10 +239,19 @@ export function persistWindowCanvasAnnotations(
 }
 
 export function readWindowCanvasAnnotations(): CanvasAnnotationsByDraft {
+  const owner = currentDraftOwner();
+  if (owner === null) return {};
   const target = windowStorage();
   if (target === null) return {};
   try {
-    return parseCanvasAnnotations(target.storage.getItem(target.key));
+    const rawRecord = parseRawCanvasRecord(target.storage.getItem(target.key));
+    const claimed = claimWindowCanvasRecord(
+      target.storage,
+      target.key,
+      rawRecord,
+      owner,
+    );
+    return canvasAnnotationsOf(ownerScopedEntries(claimed, owner));
   } catch {
     return {};
   }

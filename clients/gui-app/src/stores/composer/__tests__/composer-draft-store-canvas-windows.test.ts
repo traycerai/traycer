@@ -4,6 +4,7 @@ import {
   browserAnnotationRecordSchema,
   canvasAnnotationRecordSchema,
 } from "@traycer/protocol/persistence/epic/schemas";
+import { useAuthStore } from "@/stores/auth/auth-store";
 import { useComposerDraftStore } from "../composer-draft-store";
 import { persistedCanvasAnnotationImageHashes } from "../composer-canvas-persistence";
 import { chatDraftKey } from "@/lib/drafts/chat-draft-address";
@@ -96,10 +97,18 @@ function annotationIds(): readonly string[] {
 
 beforeEach(() => {
   window.localStorage.clear();
+  useAuthStore.setState({
+    status: "signed-in",
+    contextMetadata: {
+      userId: "user-canvas-windows",
+      username: "user-canvas-windows",
+    },
+  });
 });
 
 afterEach(() => {
   Reflect.deleteProperty(globalThis, "runnerHost");
+  useAuthStore.getState().setSignedOut();
   window.localStorage.clear();
   useComposerDraftStore.setState({
     drafts: {},

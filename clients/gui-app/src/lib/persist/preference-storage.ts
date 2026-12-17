@@ -16,7 +16,10 @@ import {
   preferenceFieldPolicy,
   type DevicePreferenceOperation,
 } from "@traycer-clients/shared/device-preference-operations";
-import { DRAFT_RECORD_KEYS } from "@traycer-clients/shared/draft-entry-operations";
+import {
+  DRAFT_RECORD_KEYS,
+  stripDraftKeyOwner,
+} from "@traycer-clients/shared/draft-entry-operations";
 import { preferenceEditOutcome } from "./apply-preference-operation";
 // Imports only leaves (the key list, key spelling and the legacy-bucket move):
 // the desktop entry loads this module, opens the snapshot and installs it
@@ -246,7 +249,7 @@ function projectedEdit(
         : null;
       if (row === null) return edit;
       const chatId = composer
-        ? chatDraftAddressFromKey(address)?.chatId
+        ? chatDraftAddressFromKey(stripDraftKeyOwner(address))?.chatId
         : undefined;
       const draftId =
         chatId === undefined

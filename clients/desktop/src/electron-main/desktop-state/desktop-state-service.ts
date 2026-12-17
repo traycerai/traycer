@@ -41,6 +41,9 @@ import {
 import { devicePreferenceOperationKey } from "@traycer-clients/shared/device-preference-operations";
 import {
   DRAFT_RECORD_KEYS,
+  parseStampedDraftKey,
+  stampDraftKey,
+  stripDraftKeyOwner,
   withMissingDraftEntries,
 } from "@traycer-clients/shared/draft-entry-operations";
 import {
@@ -4835,10 +4838,15 @@ export class DesktopStateService {
       const { draftId } = parsed;
       if (draftId === null) return [[key, raw] as const];
       const admission = retirements.retiredState(draftId);
+      const owner = parseStampedDraftKey(key)?.owner ?? null;
+      const fenced =
+        fences?.[draftId] !== undefined ||
+        (owner !== null &&
+          fences?.[stampDraftKey(owner, draftId)] !== undefined);
       if (
         admission === "live" &&
         parsed.neverTyped &&
-        fences?.[draftId] === undefined &&
+        !fenced &&
         leases?.[key] === undefined &&
         !this.draftTakeSlots.has(
           draftTakeSlotKey({ kind: "chat-composer", key }),
@@ -5145,7 +5153,7 @@ function mirroredComposerChatId(
   key: string,
 ): string | undefined {
   return unit.route.file === "composer-drafts-by-task"
-    ? chatDraftAddressFromKey(key)?.chatId
+    ? chatDraftAddressFromKey(stripDraftKeyOwner(key))?.chatId
     : undefined;
 }
 

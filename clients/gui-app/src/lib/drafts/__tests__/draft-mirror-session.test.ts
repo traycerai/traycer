@@ -249,8 +249,8 @@ function createRpc(handlers: {
 function queueThroughApply(
   applyUpsert: DraftMirrorSink["applyUpsert"],
 ): DraftListing["queueUpsert"] {
-  return async (document, stillCurrent) => {
-    const installed = applyUpsert(document, stillCurrent);
+  return async (document, stillCurrent, sessionOwner) => {
+    const installed = applyUpsert(document, stillCurrent, sessionOwner);
     await installed.then(undefined, () => undefined);
     return { installed };
   };

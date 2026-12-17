@@ -87,6 +87,7 @@ export interface DraftListing {
   queueUpsert(
     document: DraftDocument,
     stillCurrent: () => boolean,
+    sessionOwner: string | null,
   ): Promise<QueuedDraftUpsert>;
   /** Install the rows queued so far, in the order they were queued. */
   install(): void;
@@ -114,6 +115,7 @@ export interface DraftMirrorSink {
   applyUpsert(
     document: DraftDocument,
     stillCurrent: () => boolean,
+    sessionOwner: string | null,
   ): Promise<void>;
   openListing(): DraftListing;
   /** `hostId` is the host whose stream or listing delivered the tombstone. */
@@ -186,6 +188,8 @@ export interface DraftMirrorSessionOptions {
   readonly timing: Partial<DraftMirrorTiming> | undefined;
   readonly now: (() => number) | undefined;
   readonly onStopped?: () => void;
+  /** The authenticated account this session was opened for, when known. */
+  readonly sessionOwner?: string | null;
 }
 
 type PendingFlush = {
@@ -267,6 +271,7 @@ export class DraftMirrorSession {
   private closed = false;
   /** See `start()`: the account this session was established for. */
   private sessionOwner: string | null = null;
+  private readonly explicitSessionOwner: string | null | undefined;
   private capabilityMissing = false;
   /** See {@link hasStopped}. */
   private stopped = false;
@@ -295,6 +300,11 @@ export class DraftMirrorSession {
     };
     this.now = options.now ?? Date.now;
     this.onStopped = options.onStopped;
+    this.explicitSessionOwner = options.sessionOwner;
+    this.sessionOwner =
+      this.explicitSessionOwner !== undefined
+        ? this.explicitSessionOwner
+        : currentDraftBlobOwnerId();
   }
 
   start(): void {
@@ -306,7 +316,14 @@ export class DraftMirrorSession {
     // gets the answer B, and installs A's private text under B with each check
     // agreeing. A session cannot be told whose it is by its own frames; it
     // knows because it was started by someone.
-    this.sessionOwner = currentDraftBlobOwnerId();
+    this.sessionOwner =
+      this.explicitSessionOwner !== undefined
+        ? this.explicitSessionOwner
+        : currentDraftBlobOwnerId();
+    if (this.sessionOwnerChanged()) {
+      this.close();
+      return;
+    }
     void this.bootstrap();
   }
 
@@ -424,7 +441,11 @@ export class DraftMirrorSession {
         revision: response.draft.revision,
       });
       if (!this.applyIsCurrent()) return;
-      await this.sink.applyUpsert(response.draft, this.applyIsCurrent);
+      await this.sink.applyUpsert(
+        response.draft,
+        this.applyIsCurrent,
+        this.sessionOwner,
+      );
       if (!this.applyIsCurrent()) return;
       this.sink.rememberSynced(
         response.draft.draftId,
@@ -687,18 +708,20 @@ export class DraftMirrorSession {
       ) {
         return;
       }
+      // Even the no-gains path yields before the absence sweep.
+      if (this.isSupersededBoot(generation, bootOwner)) return;
       // Absence from live rows is a mirror drop, not a content delete.
       // Tombstone ids and live subscribe frames received during bootstrap are
       // in `listedIds` so they are not also dropped.
-      for (const draftId of this.held.keys()) {
-        listedIds.add(draftId);
-      }
+      this.held.forEach((_, draftId) => listedIds.add(draftId));
       this.sink.dropAbsentFromList(this.hostId, listedIds);
       if (this.streamSession === null) this.openSubscribe();
       const signal = draftMirrorWriteSignal();
       await this.retryPendingDeletes(signal);
+      if (this.isSupersededBoot(generation, bootOwner)) return;
       await this.upsertDirty(null, signal);
     } catch (error: unknown) {
+      if (this.isSupersededBoot(generation, bootOwner)) return;
       if (isDraftsCapabilityMissing(error)) {
         this.markUnsupported();
         return;
@@ -761,6 +784,7 @@ export class DraftMirrorSession {
     const frame = parsed.data;
     if (frame.kind === "pong") return;
     if (frame.kind === "scope") {
+      if (this.sessionOwnerChanged()) return;
       this.listedScopeId = frame.scopeId;
       this.sink.applyCloudScope(this.hostId, frame.scopeId);
       return;
@@ -790,7 +814,11 @@ export class DraftMirrorSession {
         kind: "row",
         revision: frame.revision,
       });
-      await this.sink.applyUpsert(frame.draft, this.applyIsCurrent);
+      await this.sink.applyUpsert(
+        frame.draft,
+        this.applyIsCurrent,
+        this.sessionOwner,
+      );
       // Re-checked on the far side of the apply's own awaits, like the
       // bootstrap's row loop: the switch can land inside the blob read.
       if (!this.applyIsCurrent()) return;
@@ -890,6 +918,7 @@ export class DraftMirrorSession {
     const wanted = draftIds === null ? null : new Set(draftIds);
     // Adopt lazily on the first debounced sync, not on mount.
     await this.sink.adoptUnadoptedLandingDrafts(this.hostId, wanted);
+    if (!this.isCurrentWrite(signal)) return;
     const writes = await this.sink.collectDirtyWrites(this.hostId);
     for (const entry of writes) {
       if (wanted !== null && !wanted.has(entry.write.draftId)) continue;
@@ -1013,7 +1042,11 @@ export class DraftMirrorSession {
   }
 
   private isCurrentWrite(signal: AbortSignal): boolean {
-    return draftMirrorWriteIsCurrent(signal) && !this.isAbandoned();
+    return (
+      draftMirrorWriteIsCurrent(signal) &&
+      !this.isAbandoned() &&
+      !this.sessionOwnerChanged()
+    );
   }
 
   private writeIsRetired(draftId: string): boolean {
@@ -1028,7 +1061,7 @@ export class DraftMirrorSession {
       const outcome = pending.retract
         ? await this.retractOnHostOutcome(pending.draftId)
         : await this.deleteOnHostOutcome(pending.draftId, null);
-      if (outcome !== "failed") {
+      if (outcome !== "failed" && this.isCurrentWrite(signal)) {
         this.sink.settleDelete(this.hostId, pending.draftId, outcome);
       }
     }
@@ -1163,6 +1196,7 @@ export class DraftMirrorSession {
         const { installed } = await listing.queueUpsert(
           document,
           this.applyIsCurrent,
+          bootOwner,
         );
         queued.push({
           document,

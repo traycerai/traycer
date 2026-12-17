@@ -1386,6 +1386,10 @@ export function useChatComposerSubmit(
           // `conflictStagedRef` is the live value, not the closed-over one -
           // `pendingConflict` here is from the render that started the read.
           if (conflictStagedRef.current !== staged) return;
+          if (writePressEnded(staged.press)) {
+            setPendingConflict(null);
+            return;
+          }
           // And the same submit intent the ordinary path re-checks: the
           // queue-edit destination may have moved, or the document been
           // replaced, across this newly added wait.

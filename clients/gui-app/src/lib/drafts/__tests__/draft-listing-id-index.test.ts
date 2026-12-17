@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   composerDocument,
   listDrafts,
@@ -11,6 +11,7 @@ import {
 } from "@/lib/drafts/landing-draft-retirement";
 import { chatDraftKey } from "@/lib/drafts/chat-draft-address";
 import { STORE_KEYS, persistKey } from "@/lib/persist/keys";
+import { useAuthStore } from "@/stores/auth/auth-store";
 import {
   composerDraftIsDirty,
   useComposerDraftStore,
@@ -24,6 +25,13 @@ function primeComposerIndex(): void {
   composerDraftIsDirty(PRIMER_ID);
 }
 
+beforeEach(() => {
+  useAuthStore.setState({
+    status: "signed-in",
+    contextMetadata: { userId: "user-1", username: "user-1" },
+  });
+});
+
 afterEach(() => {
   resetDraftMirrorCoordinatorForTests();
   useComposerDraftStore.setState({
@@ -31,6 +39,7 @@ afterEach(() => {
     pendingSubmittedDraftDeletes: {},
   });
   resetLandingDraftRetirementsForTests();
+  useAuthStore.getState().setSignedOut();
   vi.restoreAllMocks();
 });
 
