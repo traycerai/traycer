@@ -66,6 +66,10 @@ import { createHostPageViewBridge, HostPageView } from "../host-page-view";
 import { openCanvasPage } from "../canvas-page";
 import { AppBadge } from "../app-badge";
 import {
+  ClipboardText,
+  installNativeClipboardTextRead,
+} from "../clipboard-text";
+import {
   installNativeCompositionEnd,
   TextComposition,
 } from "../text-composition";
@@ -290,6 +294,9 @@ function bootstrap(): void {
     });
   }
   installNativeCompositionEnd(nativePlatform, TextComposition);
+  installNativeClipboardTextRead(
+    Capacitor.isPluginAvailable("ClipboardText") ? ClipboardText : null,
+  );
   if (nativePlatform === "android") {
     startSystemGestureInsets();
     startWindowBackgroundSync({

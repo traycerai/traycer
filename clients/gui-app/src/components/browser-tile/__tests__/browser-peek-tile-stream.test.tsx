@@ -10,6 +10,7 @@ import {
   BROWSER_DIALOG_MESSAGE_MAX_CHARS,
   type BrowserSessionInfo,
 } from "@traycer/protocol/host/browser/contracts";
+import { RESUME_MASK_MS } from "@traycer/protocol/host-transport/remote/config";
 import type { BrowserViewportState } from "@traycer/protocol/host/browser/viewport";
 import { useEffect, useState, type ReactElement } from "react";
 import { renderPeekTile } from "@/components/browser-tile/__tests__/browser-peek-tile-render";
@@ -22,6 +23,8 @@ import {
   type FakeStreamSession,
   PEEK_NODE,
   epicNestedFocusNavigationModule,
+  agentOpenedHeldHereSessions,
+  peekSessions,
   hostDirectoryEntryModule,
   liveStream as fixtureLiveStream,
   streamAuthRevalidatorModule,
@@ -31,6 +34,7 @@ import {
   BrowserPeekTile,
   type BrowserPeekNode,
 } from "@/components/browser-tile/browser-peek-tile";
+import { BrowserActionRefusal } from "@/lib/browser-view/sessions/browser-sessions-coordinator";
 import {
   browserPeekFrameKey,
   clearAllBrowserPeekFrames,
@@ -46,6 +50,8 @@ import {
   tabInfo,
 } from "@/lib/browser-view/sessions/__tests__/browser-session-test-kit";
 import { isMac } from "@/lib/keybindings/platform";
+import { setMobileApp } from "@/lib/mobile-app";
+import { setNativeKeyboardSnapshot } from "@/lib/native-keyboard";
 
 const hookState = vi.hoisted(() => ({
   streamClient: null as FakeStreamClient | null,
@@ -201,22 +207,27 @@ class ControllableResizeObserver implements ResizeObserver {
   disconnect(): void {
     this.observed.clear();
   }
-
-  emit(width: number, height: number): void {
-    const target = this.observed.values().next().value;
-    if (!(target instanceof Element)) return;
-    this.callback([resizeEntry(target, width, height)], this);
-  }
 }
 
-function resizeObserverFor(target: Element): ControllableResizeObserver {
-  const observer = controllableResizeObservers.find((candidate) =>
+/** Delivers one size to every observer of `target`; returns how many saw it. */
+function emitResize(target: Element, width: number, height: number): number {
+  Object.defineProperties(target, {
+    clientWidth: { configurable: true, value: width },
+    clientHeight: { configurable: true, value: height },
+  });
+  const observers = controllableResizeObservers.filter((candidate) =>
     candidate.observed.has(target),
   );
-  if (observer === undefined) {
-    throw new Error("expected resize observer for target");
+  for (const observer of observers) {
+    observer.callback([resizeEntry(target, width, height)], observer);
   }
-  return observer;
+  return observers.length;
+}
+
+function viewportArea(surface: HTMLElement): Element {
+  const area = surface.closest("[data-browser-viewport-area]");
+  if (area === null) throw new Error("expected the viewport area");
+  return area;
 }
 
 Object.defineProperty(globalThis, "ResizeObserver", {
@@ -249,47 +260,10 @@ function renderStreamTile(): FakeStreamSession {
   return liveStream();
 }
 
-/** Sessions inventory whose peeked tab is bound to `boundWindowId` (`null` is headless). */
-function peekSessions(boundWindowId: string | null): BrowserSessionsState {
-  return {
-    viewports: {},
-    setViewport: () => Promise.resolve(),
-    reportViewport: () => undefined,
-    hostId: PEEK_NODE.hostId,
-    lifecycle: "live",
-    inventoryReady: true,
-    canMaterializeElectron: false,
-    remoteDesktopAcceptance: null,
-    remoteDesktopPlacementPending: false,
-    reopenTabHere: null,
-    openTabOnWindow: () => Promise.reject(new Error("not used")),
-    prepareOpenTabOnWindow: () => {
-      throw new Error("not used");
-    },
-    connectionGeneration: 1,
-    items: [
-      sessionInfo({
-        sessionId: PEEK_NODE.sessionId,
-        hostId: PEEK_NODE.hostId,
-        tabs: [tabInfo({ tabId: PEEK_NODE.tabId, boundWindowId })],
-      }),
-    ],
-    errorMessage: null,
-    retry: () => undefined,
-    openTab: () => Promise.reject(new Error("unused")),
-    prepareOpenTab: () => {
-      throw new Error("unused");
-    },
-    closeTab: () => Promise.resolve(),
-    attachTab: () => Promise.resolve(),
-    moveTab: () => Promise.resolve(),
-  };
-}
-
 function agentWatchSessions(
   fitOwnerId: string | undefined,
 ): BrowserSessionsState {
-  const sessions = peekSessions(null);
+  const sessions = peekSessions(PEEK_NODE, null);
   const item = sessions.items[0];
   return {
     ...sessions,
@@ -321,7 +295,7 @@ function heldBy(
     readonly openedBy: BrowserSessionInfo["openedBy"];
     readonly agentDriven: boolean;
   },
-  actions: Pick<BrowserSessionsState, "takeOverTab" | "releaseTab">,
+  actions: Pick<BrowserSessionsState, "takeOverTab">,
 ): BrowserSessionsState {
   const sessions = agentWatchSessions(viewerId);
   const item = sessions.items[0];
@@ -344,7 +318,7 @@ function heldBy(
 function peerOwnedNonAgentSessions(
   reportViewport: BrowserSessionsState["reportViewport"],
 ): BrowserSessionsState {
-  const sessions = peekSessions(null);
+  const sessions = peekSessions(PEEK_NODE, null);
   return {
     ...sessions,
     supportsNativeBrowserShape: true,
@@ -397,7 +371,7 @@ function NativeBoundFlip(props: {
   const { bindRef } = props;
   useEffect(() => {
     bindRef.current = () => {
-      setSessions(peekSessions("native-window"));
+      setSessions(peekSessions(PEEK_NODE, "native-window"));
     };
   });
   return (
@@ -466,7 +440,9 @@ function expectBoundAfterNative(
 
 function renderBoundPeek(boundWindowId: string | null): FakeStreamSession {
   renderPeekTile(
-    <BrowserSessionsContext.Provider value={peekSessions(boundWindowId)}>
+    <BrowserSessionsContext.Provider
+      value={peekSessions(PEEK_NODE, boundWindowId)}
+    >
       <BrowserPeekTile
         scope={{ kind: "epic", epicId: "epic-1" }}
         visible={hookState.visible}
@@ -595,18 +571,18 @@ function compositionBeforeInput(): InputEvent {
   });
 }
 
-function dispatchReloadChord(target: HTMLElement): void {
+function dispatchReloadChord(target: HTMLElement): KeyboardEvent {
   const mac = isMac();
-  target.dispatchEvent(
-    new KeyboardEvent("keydown", {
-      bubbles: true,
-      cancelable: true,
-      key: "r",
-      code: "KeyR",
-      metaKey: mac,
-      ctrlKey: !mac,
-    }),
-  );
+  const chord = new KeyboardEvent("keydown", {
+    bubbles: true,
+    cancelable: true,
+    key: "r",
+    code: "KeyR",
+    metaKey: mac,
+    ctrlKey: !mac,
+  });
+  target.dispatchEvent(chord);
+  return chord;
 }
 
 /** A host `navState` frame, the same route the socket delivers. */
@@ -709,6 +685,7 @@ describe("BrowserPeekTile", () => {
   afterEach(() => {
     cleanup();
     vi.useRealTimers();
+    vi.restoreAllMocks();
     clearPeekFrameCache();
     hookState.streamClientFactory = null;
     coarsePointerSnapshot.value = false;
@@ -787,16 +764,14 @@ describe("BrowserPeekTile", () => {
     ).toEqual([]);
   });
 
-  it("takes over an agent tab deliberately and offers release only to its owner", () => {
+  it("takes over an agent tab deliberately, and shows no Release or Controlling once it is held", () => {
     vi.spyOn(HTMLElement.prototype, "clientWidth", "get").mockReturnValue(848);
     vi.spyOn(HTMLElement.prototype, "clientHeight", "get").mockReturnValue(648);
     const takeOverTab =
       vi.fn<NonNullable<BrowserSessionsState["takeOverTab"]>>();
-    const releaseTab = vi.fn<NonNullable<BrowserSessionsState["releaseTab"]>>();
     const sessions = {
       ...agentWatchSessions("another-viewer"),
       takeOverTab,
-      releaseTab,
     };
     const view = renderPeekTile(
       <BrowserSessionsContext.Provider value={sessions}>
@@ -813,114 +788,26 @@ describe("BrowserPeekTile", () => {
       viewerId,
     );
 
-    const currentViewport = sessions.viewports[PEEK_NODE.tabId];
-    if (currentViewport === undefined) {
-      throw new Error("expected current viewport fixture");
-    }
-    const owned = {
-      ...sessions,
-      viewports: {
-        ...sessions.viewports,
-        [PEEK_NODE.tabId]: {
-          ...currentViewport,
-          fitOwnerId: viewerId,
-        },
-      },
-    };
-    view.rerender(
-      <BrowserSessionsContext.Provider value={owned}>
-        {peekTileElement()}
-      </BrowserSessionsContext.Provider>,
-    );
-    fireEvent.click(screen.getByRole("button", { name: "Release control" }));
-    expect(releaseTab).toHaveBeenCalledExactlyOnceWith(
-      PEEK_NODE.sessionId,
-      PEEK_NODE.tabId,
-      viewerId,
-    );
-  });
-
-  it("keeps Release on a tab the agent opened after the agent stops acting on it", () => {
-    vi.spyOn(HTMLElement.prototype, "clientWidth", "get").mockReturnValue(848);
-    vi.spyOn(HTMLElement.prototype, "clientHeight", "get").mockReturnValue(648);
-    const takeOverTab =
-      vi.fn<NonNullable<BrowserSessionsState["takeOverTab"]>>();
-    const releaseTab = vi.fn<NonNullable<BrowserSessionsState["releaseTab"]>>();
-    const sessions = {
-      ...agentWatchSessions("another-viewer"),
-      takeOverTab,
-      releaseTab,
-    };
-    const view = renderPeekTile(
-      <BrowserSessionsContext.Provider value={sessions}>
-        {peekTileElement()}
-      </BrowserSessionsContext.Provider>,
-    );
-    fireEvent.click(screen.getByRole("button", { name: "Take over" }));
-    const viewerId = takeOverTab.mock.calls[0][2];
-
+    // The agent keeps acting on a tab this viewer now holds: no conflict,
+    // so no Take over, and nothing to release either.
     view.rerender(
       <BrowserSessionsContext.Provider
         value={heldBy(
           viewerId,
-          { openedBy: "agent", agentDriven: false },
-          {
-            takeOverTab,
-            releaseTab,
-          },
+          { openedBy: "agent", agentDriven: true },
+          { takeOverTab },
         )}
       >
         {peekTileElement()}
       </BrowserSessionsContext.Provider>,
     );
-    fireEvent.click(screen.getByRole("button", { name: "Release control" }));
-
-    expect(releaseTab).toHaveBeenCalledExactlyOnceWith(
-      PEEK_NODE.sessionId,
-      PEEK_NODE.tabId,
-      viewerId,
-    );
+    expect(screen.queryByRole("button", { name: "Take over" })).toBeNull();
+    expect(screen.queryByRole("button", { name: /^Release/ })).toBeNull();
+    expect(screen.queryByText("Controlling")).toBeNull();
+    expect(takeOverTab).toHaveBeenCalledTimes(1);
   });
 
-  it("offers no Release on a held tab the person opened", () => {
-    vi.spyOn(HTMLElement.prototype, "clientWidth", "get").mockReturnValue(848);
-    vi.spyOn(HTMLElement.prototype, "clientHeight", "get").mockReturnValue(648);
-    const takeOverTab =
-      vi.fn<NonNullable<BrowserSessionsState["takeOverTab"]>>();
-    const view = renderPeekTile(
-      <BrowserSessionsContext.Provider
-        value={{
-          ...agentWatchSessions("another-viewer"),
-          takeOverTab,
-        }}
-      >
-        {peekTileElement()}
-      </BrowserSessionsContext.Provider>,
-    );
-    fireEvent.click(screen.getByRole("button", { name: "Take over" }));
-    const viewerId = takeOverTab.mock.calls[0][2];
-
-    view.rerender(
-      <BrowserSessionsContext.Provider
-        value={heldBy(
-          viewerId,
-          { openedBy: "user", agentDriven: true },
-          {
-            takeOverTab,
-            releaseTab: () => undefined,
-          },
-        )}
-      >
-        {peekTileElement()}
-      </BrowserSessionsContext.Provider>,
-    );
-
-    expect(
-      screen.queryByRole("button", { name: "Release control" }),
-    ).toBeNull();
-  });
-
-  it("orders a pending takeover after settled touch geometry and before its claim", async () => {
+  it("takes an agent's tab at once on a phone, before any width settle, with its measured touch shape", () => {
     vi.useFakeTimers();
     coarsePointerSnapshot.value = true;
     vi.spyOn(HTMLElement.prototype, "clientWidth", "get").mockReturnValue(800);
@@ -936,185 +823,30 @@ describe("BrowserPeekTile", () => {
         events.push("takeover");
       },
     );
-    const sessions = {
-      ...agentWatchSessions("another-viewer"),
-      reportViewport,
-      takeOverTab,
-    };
-    renderPeekTile(
-      <BrowserSessionsContext.Provider value={sessions}>
-        {peekTileElement()}
-      </BrowserSessionsContext.Provider>,
-    );
-
-    fireEvent.click(screen.getByRole("button", { name: "Take over" }));
-    expect(takeOverTab).not.toHaveBeenCalled();
-    expect(reportViewport).not.toHaveBeenCalled();
-    await act(async () => {
-      await vi.advanceTimersByTimeAsync(349);
-    });
-    expect(takeOverTab).not.toHaveBeenCalled();
-    expect(reportViewport).not.toHaveBeenCalled();
-    await act(async () => {
-      await vi.advanceTimersByTimeAsync(1);
-    });
-
-    expect(events).toEqual(["shape", "takeover", "claim"]);
-    expect(takeOverTab).toHaveBeenCalledTimes(1);
-    expect(takeOverTab).toHaveBeenCalledWith(
-      PEEK_NODE.sessionId,
-      PEEK_NODE.tabId,
-      expect.any(String),
-    );
-    expect(reportViewport).toHaveBeenCalledTimes(2);
-    expect(reportViewport.mock.calls[0]?.[0]).toMatchObject({
-      geometry: { width: 752, height: 552, touch: true },
-      claim: false,
-    });
-    expect(reportViewport.mock.calls[1]?.[0]).toMatchObject({
-      geometry: { width: 752, height: 552, touch: true },
-      claim: true,
-    });
-  });
-
-  it("discards a pending takeover when the peek tile becomes hidden", async () => {
-    vi.useFakeTimers();
-    coarsePointerSnapshot.value = true;
-    vi.spyOn(HTMLElement.prototype, "clientWidth", "get").mockReturnValue(800);
-    vi.spyOn(HTMLElement.prototype, "clientHeight", "get").mockReturnValue(600);
-    const reportViewport = vi.fn<BrowserSessionsState["reportViewport"]>();
-    const takeOverTab =
-      vi.fn<NonNullable<BrowserSessionsState["takeOverTab"]>>();
-    const sessions = {
-      ...agentWatchSessions("another-viewer"),
-      reportViewport,
-      takeOverTab,
-    };
-    const view = renderPeekTile(
-      <BrowserSessionsContext.Provider value={sessions}>
-        {peekTileElement()}
-      </BrowserSessionsContext.Provider>,
-    );
-
-    fireEvent.click(screen.getByRole("button", { name: "Take over" }));
-    expect(takeOverTab).not.toHaveBeenCalled();
-    view.rerender(
-      <BrowserSessionsContext.Provider value={sessions}>
-        {peekTileElementFor(PEEK_NODE, false)}
-      </BrowserSessionsContext.Provider>,
-    );
-    await act(async () => {
-      await vi.advanceTimersByTimeAsync(350);
-    });
-
-    expect(takeOverTab).not.toHaveBeenCalled();
-    expect(reportViewport).not.toHaveBeenCalled();
-  });
-
-  it("discards a pending takeover when the peek viewer identity changes", async () => {
-    vi.useFakeTimers();
-    coarsePointerSnapshot.value = true;
-    vi.spyOn(HTMLElement.prototype, "clientWidth", "get").mockReturnValue(800);
-    vi.spyOn(HTMLElement.prototype, "clientHeight", "get").mockReturnValue(600);
-    const reportViewport = vi.fn<BrowserSessionsState["reportViewport"]>();
-    const takeOverTab =
-      vi.fn<NonNullable<BrowserSessionsState["takeOverTab"]>>();
-    const sessions = {
-      ...agentWatchSessions("another-viewer"),
-      reportViewport,
-      takeOverTab,
-    };
-    const view = renderPeekTile(
-      <BrowserSessionsContext.Provider value={sessions}>
-        {peekTileElement()}
-      </BrowserSessionsContext.Provider>,
-    );
-
-    fireEvent.click(screen.getByRole("button", { name: "Take over" }));
-    await act(async () => {
-      await vi.advanceTimersByTimeAsync(120);
-    });
-    view.rerender(
-      <BrowserSessionsContext.Provider value={sessions}>
-        {peekTileElementFor(
-          { ...PEEK_NODE, instanceId: "rebound-viewer" },
-          hookState.visible,
-        )}
-      </BrowserSessionsContext.Provider>,
-    );
-    await act(async () => {
-      await vi.advanceTimersByTimeAsync(350);
-    });
-
-    expect(takeOverTab).not.toHaveBeenCalled();
-    expect(
-      reportViewport.mock.calls.filter(([report]) => report.claim),
-    ).toEqual([]);
-  });
-
-  it("consumes a non-agent first press during settle and claims its settled touch shape", async () => {
-    vi.useFakeTimers();
-    coarsePointerSnapshot.value = true;
-    const reportViewport = vi.fn<BrowserSessionsState["reportViewport"]>();
-    vi.spyOn(HTMLElement.prototype, "clientWidth", "get").mockReturnValue(800);
-    vi.spyOn(HTMLElement.prototype, "clientHeight", "get").mockReturnValue(600);
     renderPeekTile(
       <BrowserSessionsContext.Provider
-        value={peerOwnedNonAgentSessions(reportViewport)}
+        value={{
+          ...agentWatchSessions("another-viewer"),
+          reportViewport,
+          takeOverTab,
+        }}
       >
         {peekTileElement()}
       </BrowserSessionsContext.Provider>,
     );
-    expect(reportViewport).not.toHaveBeenCalled();
-    const stream = liveStream();
-    const tile = screen.getByTestId(
-      `browser-peek-tile-${PEEK_NODE.instanceId}`,
+    events.length = 0;
+
+    fireEvent.click(screen.getByRole("button", { name: "Take over" }));
+
+    expect(events).toEqual(["takeover", "claim"]);
+    expect(takeOverTab).toHaveBeenCalledExactlyOnceWith(
+      PEEK_NODE.sessionId,
+      PEEK_NODE.tabId,
+      expect.any(String),
     );
-    const gate = tile.querySelector('div[aria-hidden="true"].touch-none');
-    if (!(gate instanceof HTMLElement)) throw new Error("expected claim gate");
-
-    fireEvent.pointerDown(gate, {
-      pointerId: 4,
-      clientX: 20,
-      clientY: 30,
-      button: 0,
-    });
-    fireEvent.pointerUp(gate, {
-      pointerId: 4,
-      clientX: 20,
-      clientY: 30,
-      button: 0,
-    });
-
-    expect(reportViewport).not.toHaveBeenCalled();
-    expect(
-      stream.sentFrames.filter(
-        (frame) =>
-          frame.kind === "pointer" ||
-          frame.kind === "keyboard" ||
-          frame.kind === "insertText",
-      ),
-    ).toEqual([]);
-
-    await act(async () => {
-      await vi.advanceTimersByTimeAsync(349);
-    });
-    expect(reportViewport).not.toHaveBeenCalled();
-    await act(async () => {
-      await vi.advanceTimersByTimeAsync(1);
-    });
-    expect(reportViewport).toHaveBeenCalledTimes(2);
-    expect(reportViewport.mock.calls[0]?.[0]).toMatchObject({
-      geometry: { width: 800, height: 600, touch: true },
-      claim: false,
-    });
-    expect(reportViewport.mock.calls[1]?.[0]).toMatchObject({
-      geometry: { width: 800, height: 600, touch: true },
-      claim: true,
-    });
-    expect(
-      reportViewport.mock.calls.filter(([report]) => report.claim),
-    ).toHaveLength(1);
+    expect(reportViewport.mock.calls.map(([report]) => report)).toMatchObject([
+      { claim: true, geometry: { width: 800, height: 600, touch: true } },
+    ]);
   });
 
   it("starts a rebound tab with its own opening loader and no prior picture", () => {
@@ -1557,21 +1289,16 @@ describe("BrowserPeekTile", () => {
     expect(
       stream.sentFrames.filter((frame) => frame.kind === "arm"),
     ).toHaveLength(0);
-    expect(screen.getByText("Controlling")).not.toBeNull();
     expect(peekTile().querySelector(".ring-primary")).not.toBeNull();
   });
 
-  it("ignores an armed ack that arrives after an explicit Release", () => {
+  it("ignores an armed ack that arrives after the host revoked the claim", () => {
     renderPeekTile(
-      <BrowserPeekTile
-        scope={{ kind: "epic", epicId: "epic-1" }}
-        visible={hookState.visible}
-        onConvertToPip={() => {}}
-        onRequestNewTab={null}
-        onRequestCloseTab={null}
-        node={PEEK_NODE}
-        completeMeans="ended"
-      />,
+      <BrowserSessionsContext.Provider
+        value={agentOpenedHeldHereSessions(PEEK_NODE)}
+      >
+        {peekTileElement()}
+      </BrowserSessionsContext.Provider>,
     );
     const stream = liveStream();
     const controls = screen.getByRole("button", {
@@ -1590,12 +1317,7 @@ describe("BrowserPeekTile", () => {
         null,
       );
     });
-    fireEvent.click(screen.getByRole("button", { name: "Release control" }));
-    expect(stream.sentFrames).toContainEqual({
-      kind: "disarm",
-      hasBinaryPayload: false,
-      armEpoch: 1,
-    });
+    emitRevoked(stream, 1, "stolen");
     act(() => {
       stream.emit(
         { kind: "armed", hasBinaryPayload: false, armEpoch: 1 },
@@ -1838,7 +1560,7 @@ describe("BrowserPeekTile", () => {
   });
 
   it("bounds a prompt draft once a headless tab becomes native", () => {
-    const bound = expectBoundAfterNative(peekSessions(null), 18);
+    const bound = expectBoundAfterNative(peekSessions(PEEK_NODE, null), 18);
     expect(bound.prompt.value.length).toBe(BROWSER_DIALOG_MESSAGE_MAX_CHARS);
     expect(bound.prompt.value).toBe(
       bound.answer.slice(0, BROWSER_DIALOG_MESSAGE_MAX_CHARS),
@@ -3137,7 +2859,7 @@ describe("BrowserPeekTile", () => {
     expect(hookState.streamClient?.subscribes).toHaveLength(1);
   });
 
-  it("coalesces tile viewport changes with a trailing 200ms debounce", async () => {
+  it("coalesces capture-only desktop resizes with the same 250ms wait as page geometry", async () => {
     vi.useFakeTimers();
     try {
       renderPeekTile(
@@ -3156,19 +2878,27 @@ describe("BrowserPeekTile", () => {
       const surface = screen.getByRole("button", {
         name: "Browser screencast controls",
       });
-      const target = surface.parentElement;
-      if (target === null) throw new Error("expected screencast viewport");
-      const observer = resizeObserverFor(target);
+      const target = viewportArea(surface);
 
-      observer.emit(320, 240);
-      observer.emit(640, 360);
-      observer.emit(720, 400);
+      act(() => {
+        expect(emitResize(target, 320, 240)).toBeGreaterThan(0);
+      });
+      expect(framesOfKind(stream, "viewport")).toMatchObject([
+        { width: 320, height: 240 },
+      ]);
+      stream.sentFrames.length = 0;
+      act(() => {
+        emitResize(target, 640, 360);
+      });
+      act(() => {
+        emitResize(target, 720, 400);
+      });
       expect(
         stream.sentFrames.filter((frame) => frame.kind === "viewport"),
       ).toEqual([]);
 
       await act(async () => {
-        await vi.advanceTimersByTimeAsync(199);
+        await vi.advanceTimersByTimeAsync(249);
       });
       expect(
         stream.sentFrames.filter((frame) => frame.kind === "viewport"),
@@ -3191,6 +2921,51 @@ describe("BrowserPeekTile", () => {
     } finally {
       vi.useRealTimers();
     }
+  });
+
+  it("keeps capture geometry when opening and closing the size controls scales the picture", async () => {
+    vi.useFakeTimers();
+    const reportViewport = vi.fn<BrowserSessionsState["reportViewport"]>();
+    const setViewport = vi.fn<BrowserSessionsState["setViewport"]>();
+    renderPeekTile(
+      <BrowserSessionsContext.Provider
+        value={{ ...peerOwnedNonAgentSessions(reportViewport), setViewport }}
+      >
+        {peekTileElement()}
+      </BrowserSessionsContext.Provider>,
+    );
+    const stream = liveStream();
+    receivePaintedJpeg(stream, 1);
+    const picture = screen.getByRole("button", {
+      name: "Browser screencast controls",
+    }).parentElement;
+    if (picture === null) throw new Error("expected the painted container");
+    act(() => {
+      emitResize(viewportArea(picture), 373, 632);
+    });
+    await act(() => vi.advanceTimersByTimeAsync(250));
+    expect(reportViewport).toHaveBeenCalled();
+    expect(framesOfKind(stream, "viewport")).toMatchObject([
+      { width: 373, height: 632 },
+    ]);
+    reportViewport.mockClear();
+    stream.sentFrames.length = 0;
+
+    fireEvent.click(
+      screen.getByRole("button", { name: "Responsive viewport" }),
+    );
+    await act(() => vi.advanceTimersByTimeAsync(250));
+    emitResize(picture, 322, 546);
+    await act(() => vi.advanceTimersByTimeAsync(250));
+
+    fireEvent.click(
+      screen.getByRole("button", { name: "Close size controls" }),
+    );
+    emitResize(picture, 373, 632);
+    await act(() => vi.advanceTimersByTimeAsync(250));
+    expect(framesOfKind(stream, "viewport")).toEqual([]);
+    expect(reportViewport).not.toHaveBeenCalled();
+    expect(setViewport).not.toHaveBeenCalled();
   });
 
   it("restates the measured viewport once a stream that was still dialing opens", async () => {
@@ -3216,11 +2991,11 @@ describe("BrowserPeekTile", () => {
       const surface = screen.getByRole("button", {
         name: "Browser screencast controls",
       });
-      const target = surface.parentElement;
-      if (target === null) throw new Error("expected screencast viewport");
-      const observer = resizeObserverFor(target);
+      const target = viewportArea(surface);
 
-      observer.emit(1272, 800);
+      act(() => {
+        expect(emitResize(target, 1272, 800)).toBeGreaterThan(0);
+      });
       await act(async () => {
         await vi.advanceTimersByTimeAsync(200);
       });
@@ -3245,6 +3020,177 @@ describe("BrowserPeekTile", () => {
       ]);
     } finally {
       vi.useRealTimers();
+    }
+  });
+
+  async function mountPhone(supportsNativeBrowserShape: boolean) {
+    let width = 390;
+    let height = 720;
+    vi.spyOn(HTMLElement.prototype, "clientWidth", "get").mockImplementation(
+      () => width,
+    );
+    vi.spyOn(HTMLElement.prototype, "clientHeight", "get").mockImplementation(
+      () => height,
+    );
+    const reportViewport = vi.fn<BrowserSessionsState["reportViewport"]>();
+    const sessions = peerOwnedNonAgentSessions(reportViewport);
+    const fit = sessions.viewports[PEEK_NODE.tabId];
+    if (!fit) throw new Error("expected a Fit viewport");
+    renderPeekTile(
+      <BrowserSessionsContext.Provider
+        value={{
+          ...sessions,
+          supportsNativeBrowserShape,
+          viewports: {
+            [PEEK_NODE.tabId]: {
+              ...fit,
+              applied: { width, height, dpr: 1 },
+              fitOwnerId: JSON.stringify([
+                browserTabId(),
+                PEEK_NODE.instanceId,
+              ]),
+              touch: true,
+            },
+          },
+        }}
+      >
+        {peekTileElement()}
+      </BrowserSessionsContext.Provider>,
+    );
+    const stream = liveStream();
+    const surface = screen.getByRole("button", {
+      name: "Browser screencast controls",
+    });
+    const area = viewportArea(surface);
+    const scroll = surface.closest(".overflow-auto");
+    if (!scroll) throw new Error("expected a viewport scroller");
+    await act(() => vi.advanceTimersByTimeAsync(350));
+    expect(framesOfKind(stream, "viewport")).toMatchObject([
+      { width: 390, height: 720 },
+    ]);
+    expect(reportViewport).toHaveBeenCalledOnce();
+    const resizePane = (nextWidth: number, nextHeight: number): void => {
+      width = nextWidth;
+      height = nextHeight;
+      act(() => {
+        expect(emitResize(area, width, height)).toBeGreaterThan(0);
+        expect(emitResize(scroll, width, height)).toBeGreaterThan(0);
+      });
+    };
+
+    return { stream, reportViewport, resizePane };
+  }
+
+  it.each(["native", "web", "web without native shape support"])(
+    "keeps capture and page geometry stable through %s keyboard show and hide",
+    async (shell) => {
+      vi.useFakeTimers();
+      coarsePointerSnapshot.value = true;
+      const native = shell === "native";
+      const keyboard = Object.assign(new EventTarget(), {
+        boundingRect: { height: 0 },
+        overlaysContent: false,
+      });
+      const original = Object.getOwnPropertyDescriptor(
+        navigator,
+        "virtualKeyboard",
+      );
+      try {
+        setMobileApp(native);
+        if (!native)
+          Object.defineProperty(navigator, "virtualKeyboard", {
+            configurable: true,
+            value: keyboard,
+          });
+        const { stream, reportViewport, resizePane } = await mountPhone(
+          shell !== "web without native shape support",
+        );
+        const resize = async (height: number): Promise<void> => {
+          resizePane(390, height);
+          await act(() => vi.advanceTimersByTimeAsync(1_000));
+        };
+        if (native) {
+          act(() =>
+            setNativeKeyboardSnapshot({ open: true, transitioning: true }, 300),
+          );
+          await resize(420);
+          act(() =>
+            setNativeKeyboardSnapshot(
+              { open: true, transitioning: false },
+              300,
+            ),
+          );
+          act(() =>
+            setNativeKeyboardSnapshot({ open: false, transitioning: false }, 0),
+          );
+        } else {
+          await resize(560);
+          keyboard.boundingRect.height = 300;
+          act(() => {
+            keyboard.dispatchEvent(new Event("geometrychange"));
+          });
+          await resize(420);
+          keyboard.boundingRect.height = 0;
+          act(() => {
+            keyboard.dispatchEvent(new Event("geometrychange"));
+          });
+        }
+        await resize(720);
+        expect(framesOfKind(stream, "viewport")).toHaveLength(1);
+        expect(reportViewport).toHaveBeenCalledOnce();
+      } finally {
+        cleanup();
+        setMobileApp(false);
+        setNativeKeyboardSnapshot({ open: false, transitioning: false }, 0);
+        if (original)
+          Object.defineProperty(navigator, "virtualKeyboard", original);
+        else Reflect.deleteProperty(navigator, "virtualKeyboard");
+      }
+    },
+  );
+
+  it("states one capture size and one page report, together, once a native rotation's keyboard height settles", async () => {
+    vi.useFakeTimers();
+    coarsePointerSnapshot.value = true;
+    try {
+      setMobileApp(true);
+      const { stream, reportViewport, resizePane } = await mountPhone(true);
+      act(() =>
+        setNativeKeyboardSnapshot({ open: true, transitioning: false }, 300),
+      );
+      resizePane(390, 420);
+      await act(() => vi.advanceTimersByTimeAsync(1_000));
+
+      // Rotation resizes the boxes before the keyboard reports its new height.
+      act(() => {
+        if ("orientation" in window.screen)
+          window.screen.orientation.dispatchEvent(new Event("change"));
+        else window.dispatchEvent(new Event("orientationchange"));
+      });
+      resizePane(720, 140);
+      await act(() => vi.advanceTimersByTimeAsync(260));
+      act(() =>
+        setNativeKeyboardSnapshot({ open: true, transitioning: false }, 250),
+      );
+      await act(() => vi.advanceTimersByTimeAsync(349));
+      expect(framesOfKind(stream, "viewport")).toHaveLength(1);
+      expect(reportViewport).toHaveBeenCalledOnce();
+
+      await act(() => vi.advanceTimersByTimeAsync(1));
+      expect(framesOfKind(stream, "viewport")).toMatchObject([
+        { width: 390, height: 720 },
+        { width: 720, height: 390 },
+      ]);
+      expect(reportViewport).toHaveBeenCalledTimes(2);
+      expect(reportViewport.mock.calls[1]?.[0].geometry).toMatchObject({
+        width: 720,
+        height: 390,
+        touch: true,
+      });
+    } finally {
+      cleanup();
+      setMobileApp(false);
+      setNativeKeyboardSnapshot({ open: false, transitioning: false }, 0);
     }
   });
 });
@@ -3311,6 +3257,7 @@ describe("BrowserPeekTile quiet stream status", () => {
 
   beforeEach(() => {
     clearPeekFrameCache();
+    streamStatusToast.mockClear();
     vi.useFakeTimers();
     client = new FakeStreamClient(true);
     hookState.streamClient = client;
@@ -3340,7 +3287,7 @@ describe("BrowserPeekTile quiet stream status", () => {
     expect(screen.queryByText("Reconnecting")).toBeNull();
   });
 
-  it("keeps a painted picture through a plane switch without a reconnect marker", () => {
+  it("keeps a painted picture through a short plane switch without a reconnect marker", () => {
     renderPeekTile(tile(true, 1));
     receiveJpeg();
     const image = screen.getByAltText("Browser screencast");
@@ -3356,130 +3303,457 @@ describe("BrowserPeekTile quiet stream status", () => {
         null,
       );
     });
-    advance(5_000);
+    advance(4_999);
     expect(screen.getByAltText("Browser screencast")).toBe(image);
+    expect(screen.queryByText("Reconnecting")).toBeNull();
+    act(() => emitJpeg(8));
+    fireEvent.load(screen.getByAltText("Browser screencast"));
+    advance(1);
     expect(screen.queryByText("Reconnecting")).toBeNull();
     expect(screen.queryByTestId("screencast-connecting")).toBeNull();
   });
 
-  it("keeps one five-second reconnect deadline as loss causes change", () => {
-    renderPeekTile(tile(true, 1));
-    receiveJpeg();
-    const image = screen.getByAltText("Browser screencast");
-    fireEvent.load(image);
-    const stream = liveStream();
-    armPeekTile(stream);
-    fireEvent.keyDown(imeInput(), { key: "Enter", code: "Enter" });
-
-    advance(2_000);
-    act(() => stream.emitContinuityStatus("reconnecting", null));
-    advance(4_999);
-    expect(screen.queryByText("Reconnecting")).toBeNull();
-    expect(screen.getByAltText("Browser screencast")).toBe(image);
-
-    advance(1);
-    expect(screen.getByText("Reconnecting")).toBeTruthy();
-    expect(screen.getByAltText("Browser screencast")).toBe(image);
-
-    act(() => emitJpeg(8));
-    const fresh = screen.getByAltText("Browser screencast");
-    fireEvent.load(fresh);
-    expect(screen.queryByText("Reconnecting")).toBeNull();
-  });
-
-  it.each([
-    "host silence",
-    "input acknowledgement stall",
-    "overlapping causes",
-  ])(
-    "keeps a held picture and becomes unavailable after 30 seconds of %s",
-    (cause) => {
-      renderPeekTile(tile(true, 1));
-      receiveJpeg();
-      const image = screen.getByAltText("Browser screencast");
-      fireEvent.load(image);
-      const stream = liveStream();
-      const sentKey = (): Record<string, unknown> => {
-        const key = framesOfKind(stream, "keyboard").at(-1);
-        if (key === undefined) throw new Error("expected keyboard input");
-        return key;
-      };
-      const startAckStall = (): void => {
-        armPeekTile(stream);
-        fireEvent.keyDown(imeInput(), { key: "Enter", code: "Enter" });
-        expect(sentKey()).toMatchObject({ type: "rawKeyDown" });
-      };
-      const probe = (): void => {
-        act(() => {
-          stream.emit(
-            {
-              kind: "rttProbe",
-              hasBinaryPayload: false,
-              probeId: 1,
-              controlPlaneRttMs: null,
-            },
-            null,
-          );
-        });
-      };
-
-      if (cause === "host silence") {
-        probe();
-        advance(15_000);
-      } else {
-        startAckStall();
-        advance(2_000);
-        if (cause === "overlapping causes") {
-          probe();
-          advance(15_000);
-        }
-      }
-
-      expect(screen.queryByText("Couldn't show this tab.")).toBeNull();
-      expect(screen.getByAltText("Browser screencast")).toBe(image);
-      advance(cause === "overlapping causes" ? 14_999 : 29_999);
-      expect(screen.queryByText("Couldn't show this tab.")).toBeNull();
-      expect(screen.getByAltText("Browser screencast")).toBe(image);
-      advance(1);
-      expect(screen.getByText("Couldn't show this tab.")).toBeTruthy();
-      expect(screen.queryByTestId("screencast-connecting")).toBeNull();
-    },
-  );
-
-  it("recovers input held by a missing acknowledgement when that ack arrives", () => {
-    renderPeekTile(tile(true, 1));
-    receiveJpeg();
-    fireEvent.load(screen.getByAltText("Browser screencast"));
-    const stream = liveStream();
-    armPeekTile(stream);
-    const input = imeInput();
-    fireEvent.keyDown(input, { key: "Enter", code: "Enter" });
-    const outstanding = framesOfKind(stream, "keyboard").at(-1);
-    if (
-      typeof outstanding?.armEpoch !== "number" ||
-      typeof outstanding.seq !== "number"
-    ) {
-      throw new Error("expected sequenced keyboard input");
-    }
-    advance(2_000);
-    fireEvent.keyDown(input, { key: "a", code: "KeyA" });
-    const sentBeforeAck = framesOfKind(stream, "keyboard").length;
+  function emitProbe(probeId: number): void {
     act(() => {
-      stream.emit(
+      liveStream().emit(
         {
-          kind: "inputAck",
+          kind: "rttProbe",
           hasBinaryPayload: false,
-          armEpoch: outstanding.armEpoch,
-          lastSeq: outstanding.seq,
+          probeId,
+          controlPlaneRttMs: null,
         },
         null,
       );
     });
-    fireEvent.keyDown(input, { key: "ArrowLeft", code: "ArrowLeft" });
-    expect(framesOfKind(stream, "keyboard").length).toBeGreaterThan(
-      sentBeforeAck,
+  }
+
+  function showPaintedPicture(): HTMLElement {
+    renderPeekTile(tile(true, 1));
+    receiveJpeg();
+    const image = screen.getByAltText("Browser screencast");
+    fireEvent.load(image);
+    return image;
+  }
+
+  it("counts five seconds from the start of an ordinary reconnect", () => {
+    const image = showPaintedPicture();
+    const stream = liveStream();
+    act(() => stream.emitStatus("reconnecting"));
+    advance(4_999);
+    expect(screen.queryByText("Reconnecting")).toBeNull();
+    expect(screen.getByAltText("Browser screencast")).toBe(image);
+    advance(1);
+    expect(screen.getAllByText("Reconnecting")).toHaveLength(1);
+
+    act(() => emitJpeg(8));
+    fireEvent.load(screen.getByAltText("Browser screencast"));
+    expect(screen.getByText("Reconnecting")).toBeTruthy();
+
+    act(() => stream.emitStatus("open"));
+    expect(screen.queryByText("Reconnecting")).toBeNull();
+  });
+
+  it("shows one marker five seconds from detach and keeps it through a full redial", () => {
+    const image = showPaintedPicture();
+    const stream = liveStream();
+    emitProbe(1);
+    // The fake relay detaches just after a probe. The stream reports the
+    // loss only at the end of the remote session's mask.
+    window.setTimeout(
+      () => stream.emitContinuityStatus("reconnecting", "held"),
+      RESUME_MASK_MS,
     );
+    advance(4_999);
+    expect(screen.queryByText("Reconnecting")).toBeNull();
+    expect(screen.getByAltText("Browser screencast")).toBe(image);
+    advance(1);
+    expect(screen.getAllByText("Reconnecting")).toHaveLength(1);
+
+    advance(3_000);
+    act(() => stream.emitStatus("reconnecting"));
+    expect(screen.getAllByText("Reconnecting")).toHaveLength(1);
+    act(() => stream.emitStatus("open"));
+    pageWithHistory();
+    emitProbe(2);
+    expect(screen.getAllByText("Reconnecting")).toHaveLength(1);
+    const surface = screen.getByRole("button", {
+      name: "Browser screencast controls",
+    });
+    expect(surface.getAttribute("aria-disabled")).toBe("true");
+    for (const name of ["Back", "Forward", "Reload"]) {
+      expect(screen.getByRole("button", { name })).toHaveProperty(
+        "disabled",
+        false,
+      );
+    }
+    expect(
+      screen.getByRole("textbox", { name: "Browser address" }),
+    ).toHaveProperty("disabled", false);
+
+    act(() => emitJpeg(8));
+    for (const probe of [3, 4, 5]) {
+      advance(10_000);
+      emitProbe(probe);
+    }
+    expect(screen.getAllByText("Reconnecting")).toHaveLength(1);
+    expect(screen.queryByRole("button", { name: "Retry" })).toBeNull();
+    fireEvent.load(screen.getByAltText("Browser screencast"));
+    expect(screen.queryByText("Reconnecting")).toBeNull();
+    expect(surface.getAttribute("aria-disabled")).not.toBe("true");
+  });
+
+  it("counts through a navigation-only reopen and replaces the marker with Retry on terminal close", () => {
+    showPaintedPicture();
+    const stream = liveStream();
+    act(() => stream.emitStatus("reconnecting"));
+    advance(3_000);
+    act(() => stream.emitStatus("open"));
+    advance(1_999);
+    expect(screen.queryByText("Reconnecting")).toBeNull();
+    advance(1);
+    expect(screen.getAllByText("Reconnecting")).toHaveLength(1);
+
+    act(() => stream.emitStatus("closed"));
+    expect(screen.getByText("Couldn't show this tab.")).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Retry" })).toBeTruthy();
+    expect(screen.queryByText("Reconnecting")).toBeNull();
+  });
+
+  it("keeps a static page through prolonged silence and recovers on the next probe", () => {
+    const image = showPaintedPicture();
+    emitProbe(1);
+    advance(15_000);
+    advance(60_000);
+    expect(screen.getByText("Reconnecting")).toBeTruthy();
+    expect(screen.getByAltText("Browser screencast")).toBe(image);
     expect(screen.queryByText("Couldn't show this tab.")).toBeNull();
+    expect(screen.queryByRole("button", { name: "Retry" })).toBeNull();
+    expect(streamStatusToast).not.toHaveBeenCalled();
+
+    emitProbe(2);
+    expect(screen.queryByText("Reconnecting")).toBeNull();
+    expect(screen.getByAltText("Browser screencast")).toBe(image);
+  });
+
+  function pageWithHistory(): FakeStreamSession {
+    const stream = liveStream();
+    act(() =>
+      stream.emit(
+        {
+          kind: "navState",
+          hasBinaryPayload: false,
+          url: "http://localhost:3000/b",
+          canGoBack: true,
+          canGoForward: true,
+          loading: false,
+        },
+        null,
+      ),
+    );
+    return stream;
+  }
+
+  it("keeps the page, address bar and Back usable while an input acknowledgement never arrives", () => {
+    const image = showPaintedPicture();
+    const stream = pageWithHistory();
+    armPeekTile(stream);
+    fireEvent.keyDown(imeInput(), { key: "Enter", code: "Enter" });
+    expect(framesOfKind(stream, "keyboard")).toMatchObject([
+      { type: "rawKeyDown", code: "Enter" },
+    ]);
+
+    advance(60_000);
+
+    expect(screen.queryByText("Reconnecting")).toBeNull();
+    expect(screen.queryByText("Couldn't show this tab.")).toBeNull();
+    expect(screen.getByAltText("Browser screencast")).toBe(image);
+    expect(imeInput()).toHaveProperty("disabled", false);
+    expect(
+      screen.getByRole("button", { name: "Browser screencast controls" }),
+    ).toHaveProperty("disabled", false);
+    expect(
+      screen.getByRole("textbox", { name: "Browser address" }),
+    ).toHaveProperty("disabled", false);
+    fireEvent.keyDown(imeInput(), { key: "ArrowLeft", code: "ArrowLeft" });
+    fireEvent.keyUp(imeInput(), { key: "ArrowLeft", code: "ArrowLeft" });
+    expect(framesOfKind(stream, "keyboard").slice(-2)).toMatchObject([
+      { type: "rawKeyDown", code: "ArrowLeft" },
+      { type: "keyUp", code: "ArrowLeft" },
+    ]);
+    fireEvent.click(screen.getByRole("button", { name: "Back" }));
+    expect(framesOfKind(stream, "goBack")).toMatchObject([{ kind: "goBack" }]);
+    expect(streamStatusToast).not.toHaveBeenCalled();
+  });
+
+  it("keeps input and the toolbar usable while a video switch waits for its first image", () => {
+    showPaintedPicture();
+    const stream = pageWithHistory();
+    armPeekTile(stream);
+    act(() =>
+      stream.emit(
+        { kind: "captureMode", hasBinaryPayload: false, mode: "video" },
+        null,
+      ),
+    );
+
+    expect(
+      screen.getByRole("button", { name: "Browser screencast controls" }),
+    ).toHaveProperty("disabled", false);
+    fireEvent.keyDown(imeInput(), { key: "ArrowLeft", code: "ArrowLeft" });
+    fireEvent.keyUp(imeInput(), { key: "ArrowLeft", code: "ArrowLeft" });
+    expect(framesOfKind(stream, "keyboard")).toMatchObject([
+      { type: "rawKeyDown", code: "ArrowLeft" },
+      { type: "keyUp", code: "ArrowLeft" },
+    ]);
+    fireEvent.click(screen.getByRole("button", { name: "Back" }));
+    expect(framesOfKind(stream, "goBack")).toMatchObject([{ kind: "goBack" }]);
+  });
+
+  it("holds page input when signaling is parked before the first picture", () => {
+    const stream = renderStreamTile();
+    armPeekTile(stream);
+    expect(screen.getByTestId("screencast-connecting")).toBeTruthy();
+    act(() => stream.emitContinuityStatus("reconnecting", "held"));
+    const press = () => {
+      fireEvent.keyDown(imeInput(), { key: "ArrowLeft", code: "ArrowLeft" });
+      fireEvent.keyUp(imeInput(), { key: "ArrowLeft", code: "ArrowLeft" });
+    };
+    press();
+    expect(framesOfKind(stream, "keyboard")).toEqual([]);
+    act(() => stream.emitContinuityStatus("open", "continued"));
+    press();
+    expect(framesOfKind(stream, "keyboard")).toMatchObject([
+      { type: "rawKeyDown", code: "ArrowLeft" },
+      { type: "keyUp", code: "ArrowLeft" },
+    ]);
+  });
+
+  it("keeps the size of a JPEG decoded during a hold when signaling quietly resumes", () => {
+    showPaintedPicture();
+    const stream = liveStream();
+    const image = screen.getByAltText("Browser screencast");
+    expect(image.style.width).toContain("133.33333333333334cqh");
+    act(() => {
+      stream.emit(
+        {
+          kind: "resized",
+          hasBinaryPayload: false,
+          frameWidth: 600,
+          frameHeight: 800,
+        },
+        null,
+      );
+      emitJpeg(8);
+      stream.emitContinuityStatus("reconnecting", "held");
+    });
+    fireEvent.load(image);
+    expect(screen.getByText("Reconnecting")).toBeTruthy();
+    expect(image.style.width).toContain("75cqh");
+    act(() => stream.emitContinuityStatus("open", "continued"));
+    expect(screen.queryByText("Reconnecting")).toBeNull();
+    expect(image.style.width).toContain("75cqh");
+  });
+
+  it("keeps input blocked while signaling is parked even after a fresh picture, until the host continues it", () => {
+    showPaintedPicture();
+    const stream = liveStream();
+    armPeekTile(stream);
+    advance(5_000);
+    act(() => stream.emitContinuityStatus("reconnecting", "held"));
+    act(() => emitJpeg(8));
+    fireEvent.load(screen.getByAltText("Browser screencast"));
+    expect(screen.getByText("Reconnecting")).toBeTruthy();
+
+    fireEvent.keyDown(imeInput(), { key: "ArrowLeft", code: "ArrowLeft" });
+    fireEvent.keyUp(imeInput(), { key: "ArrowLeft", code: "ArrowLeft" });
+    expect(framesOfKind(stream, "keyboard")).toEqual([]);
+
+    act(() => stream.emitContinuityStatus("open", "continued"));
+    expect(screen.queryByText("Reconnecting")).toBeNull();
+    fireEvent.keyDown(imeInput(), { key: "ArrowLeft", code: "ArrowLeft" });
+    fireEvent.keyUp(imeInput(), { key: "ArrowLeft", code: "ArrowLeft" });
+    expect(framesOfKind(stream, "keyboard")).toMatchObject([
+      { type: "rawKeyDown", code: "ArrowLeft" },
+      { type: "keyUp", code: "ArrowLeft" },
+    ]);
+  });
+
+  it.each([
+    { when: "during the hold", grantDuringHold: true },
+    { when: "after continuation", grantDuringHold: false },
+  ])(
+    "delivers one pending Back when the grant arrives $when, and sends nothing while parked",
+    ({ grantDuringHold }) => {
+      showPaintedPicture();
+      const stream = pageWithHistory();
+      fireEvent.click(screen.getByRole("button", { name: "Back" }));
+      expect(framesOfKind(stream, "arm")).toMatchObject([{ kind: "arm" }]);
+      expect(framesOfKind(stream, "goBack")).toEqual([]);
+
+      act(() => stream.emitContinuityStatus("reconnecting", "held"));
+      if (grantDuringHold) {
+        emitArmed(stream, 1);
+        expect(framesOfKind(stream, "goBack")).toEqual([]);
+        act(() => stream.emitContinuityStatus("open", "continued"));
+      } else {
+        act(() => stream.emitContinuityStatus("open", "continued"));
+        expect(framesOfKind(stream, "goBack")).toEqual([]);
+        emitArmed(stream, 1);
+      }
+
+      expect(framesOfKind(stream, "goBack")).toMatchObject([
+        { kind: "goBack" },
+      ]);
+    },
+  );
+
+  describe("a key pressed before the grant", () => {
+    type Step = "grant" | "hold" | "release" | "continue";
+    const STEPS: readonly Step[] = ["grant", "hold", "release", "continue"];
+    const permutations = (rest: readonly Step[]): Step[][] =>
+      rest.length === 0
+        ? [[]]
+        : rest.flatMap((step, index) =>
+            permutations([
+              ...rest.slice(0, index),
+              ...rest.slice(index + 1),
+            ]).map((tail) => [step, ...tail]),
+          );
+    const ORDERS = permutations(STEPS).filter(
+      (order) => order.indexOf("hold") < order.indexOf("continue"),
+    );
+
+    it.each(ORDERS)(
+      "sends one ArrowLeft down and up pair in the order %s, %s, %s, %s",
+      (...order) => {
+        showPaintedPicture();
+        const stream = liveStream();
+        fireEvent.keyDown(imeInput(), { key: "ArrowLeft", code: "ArrowLeft" });
+        expect(framesOfKind(stream, "keyboard")).toEqual([]);
+        expect(framesOfKind(stream, "arm")).toMatchObject([{ kind: "arm" }]);
+
+        for (const step of order) {
+          if (step === "grant") emitArmed(stream, 1);
+          else if (step === "hold") {
+            act(() => stream.emitContinuityStatus("reconnecting", "held"));
+          } else if (step === "release") {
+            fireEvent.keyUp(imeInput(), {
+              key: "ArrowLeft",
+              code: "ArrowLeft",
+            });
+          } else {
+            act(() => stream.emitContinuityStatus("open", "continued"));
+          }
+        }
+
+        expect(framesOfKind(stream, "keyboard")).toMatchObject([
+          { type: "rawKeyDown", code: "ArrowLeft" },
+          { type: "keyUp", code: "ArrowLeft" },
+        ]);
+      },
+    );
+  });
+
+  describe("typing held for the grant when the connection is held", () => {
+    it.each([
+      { order: "grant during the hold", grantDuringHold: true },
+      { order: "grant after continuation", grantDuringHold: false },
+    ])(
+      "never sends the text or Enter typed before the grant, and still sends ArrowLeft: $order",
+      ({ grantDuringHold }) => {
+        showPaintedPicture();
+        const stream = liveStream();
+        const ime = imeInput();
+        fireEvent(
+          ime,
+          new InputEvent("input", {
+            bubbles: true,
+            cancelable: true,
+            inputType: "insertText",
+            data: "x",
+          }),
+        );
+        fireEvent.keyDown(ime, { key: "Enter", code: "Enter" });
+        fireEvent.keyUp(ime, { key: "Enter", code: "Enter" });
+        fireEvent.keyDown(ime, { key: "ArrowLeft", code: "ArrowLeft" });
+        fireEvent.keyUp(ime, { key: "ArrowLeft", code: "ArrowLeft" });
+        expect(framesOfKind(stream, "arm")).toMatchObject([{ kind: "arm" }]);
+
+        act(() => stream.emitContinuityStatus("reconnecting", "held"));
+        if (grantDuringHold) {
+          emitArmed(stream, 1);
+          act(() => stream.emitContinuityStatus("open", "continued"));
+        } else {
+          act(() => stream.emitContinuityStatus("open", "continued"));
+          emitArmed(stream, 1);
+        }
+
+        expect(framesOfKind(stream, "insertText")).toEqual([]);
+        expect(
+          framesOfKind(stream, "keyboard").filter(
+            (frame) => frame.code === "Enter",
+          ),
+        ).toEqual([]);
+        expect(framesOfKind(stream, "keyboard")).toMatchObject([
+          { type: "rawKeyDown", code: "ArrowLeft" },
+          { type: "keyUp", code: "ArrowLeft" },
+        ]);
+        expect(
+          screen.getByText("The field changed. Some typing wasn’t sent."),
+        ).toBeTruthy();
+      },
+    );
+  });
+
+  it("makes the page, keyboard and toolbar unavailable during an ordinary reconnect without consuming keys, then recovers without replay", () => {
+    showPaintedPicture();
+    const stream = pageWithHistory();
+    armPeekTile(stream);
+    const ime = imeInput();
+    const surface = screen.getByRole("button", {
+      name: "Browser screencast controls",
+    });
+    ime.focus();
+    expect(document.activeElement).toBe(ime);
+
+    act(() => stream.emitStatus("reconnecting"));
+    advance(4_000);
+
+    expect(surface.getAttribute("aria-disabled")).toBe("true");
+    expect(ime.getAttribute("aria-disabled")).toBe("true");
+    expect(screen.getByRole("button", { name: "Back" })).toHaveProperty(
+      "disabled",
+      true,
+    );
+    expect(screen.getByRole("button", { name: "Forward" })).toHaveProperty(
+      "disabled",
+      true,
+    );
+    expect(
+      screen.getByRole("textbox", { name: "Browser address" }),
+    ).toHaveProperty("disabled", true);
+    expect(document.activeElement).toBe(ime);
+    expect(dispatchReloadChord(ime).defaultPrevented).toBe(false);
+    expect(
+      fireEvent.keyDown(ime, { key: "ArrowLeft", code: "ArrowLeft" }),
+    ).toBe(true);
+    fireEvent.keyUp(ime, { key: "ArrowLeft", code: "ArrowLeft" });
+    expect(screen.queryByText("Reconnecting")).toBeNull();
+
+    act(() => stream.emitStatus("open"));
+    expect(framesOfKind(stream, "arm").at(-1)).toMatchObject({ armEpoch: 2 });
+    emitArmed(stream, 2);
+    expect(screen.getByRole("button", { name: "Back" })).toHaveProperty(
+      "disabled",
+      false,
+    );
+    expect(surface.getAttribute("aria-disabled")).toBe("true");
+    receivePaintedJpeg(stream, 8);
+    expect(surface.getAttribute("aria-disabled")).not.toBe("true");
+    expect(ime.getAttribute("aria-disabled")).not.toBe("true");
+    expect(document.activeElement).toBe(ime);
+    expect(framesOfKind(stream, "reload")).toEqual([]);
+    expect(framesOfKind(stream, "keyboard")).toEqual([]);
   });
 
   it("uses the host logical viewport as the picture geometry", () => {
@@ -3575,11 +3849,145 @@ describe("BrowserPeekTile quiet stream status", () => {
       expect.objectContaining({ kind: "keyboard", type: "keyUp" }),
     ]);
 
+    expect(dispatchReloadChord(ime).defaultPrevented).toBe(false);
     const framesBeforeBlockedInput = stream.sentFrames.length;
     fireEvent.keyDown(ime, { key: "a", code: "KeyA" });
     fireEvent.keyUp(ime, { key: "a", code: "KeyA" });
     expect(stream.sentFrames).toHaveLength(framesBeforeBlockedInput);
   });
+
+  const TRANSIENT_FAILURES = [
+    "Couldn't open the tab. Try again.",
+    "Screencast CDP session did not open in time",
+    "Screencast CDP command timed out",
+  ] as const;
+  function failCapture(reason: string): void {
+    const stream = liveStream();
+    act(() => {
+      stream.emit({ kind: "failed", hasBinaryPayload: false, reason }, null);
+      stream.emitStatus("closed");
+    });
+  }
+
+  it.each(TRANSIENT_FAILURES)(
+    "resubscribes by itself after 2 seconds of %s, holding the last picture with no Retry page or toast",
+    (reason) => {
+      const image = showPaintedPicture();
+      const failed = liveStream();
+
+      failCapture(reason);
+
+      expect(screen.getByAltText("Browser screencast")).toBe(image);
+      expect(screen.queryByText("Couldn't show this tab.")).toBeNull();
+      expect(screen.queryByRole("button", { name: "Retry" })).toBeNull();
+      expect(streamStatusToast).not.toHaveBeenCalled();
+      advance(1_999);
+      expect(liveStream()).toBe(failed);
+      advance(1);
+      expect(liveStream()).not.toBe(failed);
+      expect(failed.closed).toBe(true);
+      expect(screen.getByAltText("Browser screencast")).toBe(image);
+      expect(screen.queryByText("Couldn't show this tab.")).toBeNull();
+    },
+  );
+
+  it("doubles the wait across failed replacements up to 30 seconds and starts again from 2 seconds once pixels are shown", () => {
+    showPaintedPicture();
+    const delays = [2_000, 4_000, 8_000, 16_000, 30_000, 30_000];
+    for (const [attempt, delay] of delays.entries()) {
+      const previous = liveStream();
+      failCapture(TRANSIENT_FAILURES[attempt % TRANSIENT_FAILURES.length]);
+      advance(delay - 1);
+      expect(liveStream()).toBe(previous);
+      advance(1);
+      expect(liveStream()).not.toBe(previous);
+      expect(screen.queryByText("Couldn't show this tab.")).toBeNull();
+    }
+
+    receivePaintedJpeg(liveStream(), 8);
+    const recovered = liveStream();
+    failCapture(TRANSIENT_FAILURES[0]);
+    advance(1_999);
+    expect(liveStream()).toBe(recovered);
+    advance(1);
+    expect(liveStream()).not.toBe(recovered);
+  });
+
+  it("does not resubscribe a tab that is not visible until it is shown again", () => {
+    const rendered = renderPeekTile(tile(true, 1));
+    const failed = liveStream();
+    receivePaintedJpeg(failed, 7);
+    failCapture(TRANSIENT_FAILURES[0]);
+    rendered.rerender(tile(false, 1));
+
+    advance(60_000);
+    expect(liveStream()).toBe(failed);
+    rendered.rerender(tile(true, 1));
+    advance(2_000);
+    expect(liveStream()).not.toBe(failed);
+  });
+
+  it("keeps a hidden owner document parked through a runtime revision change until it is visible", () => {
+    const visibility = vi.spyOn(document, "visibilityState", "get");
+    try {
+      const rendered = renderPeekTile(tile(true, 1));
+      const failed = liveStream();
+      receivePaintedJpeg(failed, 7);
+      failCapture(TRANSIENT_FAILURES[0]);
+      advance(1_000);
+      visibility.mockReturnValue("hidden");
+      fireEvent(document, new Event("visibilitychange"));
+      rendered.rerender(tile(true, 2));
+
+      advance(60_000);
+      expect(liveStream()).toBe(failed);
+
+      visibility.mockReturnValue("visible");
+      fireEvent(document, new Event("visibilitychange"));
+      advance(2_000);
+      expect(liveStream()).not.toBe(failed);
+    } finally {
+      visibility.mockRestore();
+    }
+  });
+
+  it.each(["document", "tile"] as const)(
+    "keeps a retry parked after a hidden tile and document change revision, until both are visible again (%s returns first)",
+    (returnsFirst) => {
+      const visibility = vi.spyOn(document, "visibilityState", "get");
+      const setDocument = (state: "hidden" | "visible"): void => {
+        visibility.mockReturnValue(state);
+        fireEvent(document, new Event("visibilitychange"));
+      };
+      try {
+        const rendered = renderPeekTile(tile(true, 1));
+        const failed = liveStream();
+        receivePaintedJpeg(failed, 7);
+        failCapture(TRANSIENT_FAILURES[0]);
+        advance(1_000);
+        setDocument("hidden");
+        rendered.rerender(tile(false, 2));
+
+        if (returnsFirst === "tile") {
+          rendered.rerender(tile(true, 2));
+        } else {
+          setDocument("visible");
+        }
+        advance(60_000);
+        expect(liveStream()).toBe(failed);
+
+        if (returnsFirst === "tile") {
+          setDocument("visible");
+        } else {
+          rendered.rerender(tile(true, 2));
+        }
+        advance(2_000);
+        expect(liveStream()).not.toBe(failed);
+      } finally {
+        visibility.mockRestore();
+      }
+    },
+  );
 
   it.each(["failed frame", "disconnected stream"] as const)(
     "%s shows Retry and only resubscribes when requested",
@@ -3624,7 +4032,7 @@ describe("BrowserPeekTile quiet stream status", () => {
     { owner: "agent-driven", failure: "failed frame" },
     { owner: "agent-driven", failure: "disconnected stream" },
   ] as const)(
-    "$owner terminal $failure removes viewport gates until Retry reacquires pixels",
+    "$owner terminal $failure removes Take over until Retry reacquires pixels",
     ({ owner, failure }) => {
       const reportViewport =
         vi.fn<NonNullable<BrowserSessionsState["reportViewport"]>>();
@@ -3651,19 +4059,15 @@ describe("BrowserPeekTile quiet stream status", () => {
           {tile(true, 1)}
         </BrowserSessionsContext.Provider>,
       );
-      const claimGate = (): Element | null =>
-        rendered.container.querySelector('div[aria-hidden="true"].touch-none');
+      const takeOverButton = (): HTMLElement | null =>
+        screen.queryByRole("button", { name: "Take over" });
 
       expect(client.subscribes).toHaveLength(1);
       receiveJpeg();
       const initialImage = screen.getByAltText("Browser screencast");
       fireEvent.load(initialImage);
       expect(screen.queryByTestId("screencast-connecting")).toBeNull();
-      if (owner === "peer-owned") {
-        expect(claimGate()).not.toBeNull();
-      } else {
-        expect(screen.getByRole("button", { name: "Take over" })).toBeTruthy();
-      }
+      expect(takeOverButton() !== null).toBe(owner === "agent-driven");
 
       const failedStream = liveStream();
       if (failure === "failed frame") {
@@ -3682,8 +4086,7 @@ describe("BrowserPeekTile quiet stream status", () => {
       }
 
       expect(screen.getByText("Couldn't show this tab.")).toBeTruthy();
-      expect(claimGate()).toBeNull();
-      expect(screen.queryByRole("button", { name: "Take over" })).toBeNull();
+      expect(takeOverButton()).toBeNull();
       reportViewport.mockClear();
       setViewport.mockClear();
       takeOverTab.mockClear();
@@ -3702,11 +4105,7 @@ describe("BrowserPeekTile quiet stream status", () => {
       const restoredImage = screen.getByAltText("Browser screencast");
       fireEvent.load(restoredImage);
       expect(screen.queryByTestId("screencast-connecting")).toBeNull();
-      if (owner === "peer-owned") {
-        expect(claimGate()).not.toBeNull();
-      } else {
-        expect(screen.getByRole("button", { name: "Take over" })).toBeTruthy();
-      }
+      expect(takeOverButton() !== null).toBe(owner === "agent-driven");
       expect(client.subscribes).toHaveLength(2);
       rendered.unmount();
     },
@@ -3755,8 +4154,8 @@ describe("BrowserPeekTile quiet stream status", () => {
     );
   });
 
-  it("waits for the crashed-tab action acknowledgement before resubscribing", async () => {
-    const sessions = peekSessions(null);
+  it("resubscribes as soon as inventory reports the crashed tab ready, without waiting for the action acknowledgement", async () => {
+    const sessions = peekSessions(PEEK_NODE, null);
     const openTab = vi.fn(() => Promise.reject(new Error("not expected")));
     const recovery = deferredVoid();
     const retryCrashedTab = vi.fn(() => recovery.promise);
@@ -3821,10 +4220,9 @@ describe("BrowserPeekTile quiet stream status", () => {
         {peekTileElement()}
       </BrowserSessionsContext.Provider>,
     );
-    expect(client.subscribes).toHaveLength(0);
-    expect(retryButton).toHaveProperty("disabled", true);
-    expect(screen.getByRole("button", { name: "Retry" })).toBe(retryButton);
-    expect(screen.getByTestId("browser-crash-retry-spinner")).toBeTruthy();
+    expect(client.subscribes).toHaveLength(1);
+    expect(screen.queryByText("Couldn't show this tab.")).toBeNull();
+    expect(screen.queryByRole("button", { name: "Retry" })).toBeNull();
     recovery.resolve();
     await act(() => recovery.promise);
     expect(screen.queryByTestId("browser-crash-retry-spinner")).toBeNull();
@@ -3832,6 +4230,95 @@ describe("BrowserPeekTile quiet stream status", () => {
     expect(openTab).not.toHaveBeenCalled();
     rendered.unmount();
   });
+  it("recovers with one tap when another viewer holds the tab's size", async () => {
+    const sessions = peekSessions(PEEK_NODE, null);
+    const retryCrashedTab = vi.fn(() => Promise.resolve());
+    const crashed = sessionInfo({
+      sessionId: PEEK_NODE.sessionId,
+      hostId: PEEK_NODE.hostId,
+      tabs: [tabInfo({ tabId: PEEK_NODE.tabId, status: "crashed" })],
+    });
+    const value: BrowserSessionsState = {
+      ...sessions,
+      retryCrashedTab,
+      supportsNativeBrowserShape: true,
+      viewports: {
+        [PEEK_NODE.tabId]: {
+          sessionId: PEEK_NODE.sessionId,
+          tabId: PEEK_NODE.tabId,
+          intent: { mode: "fit" },
+          applied: null,
+          revision: 0,
+          source: null,
+          fitOwnerId: "another-viewer",
+          touch: false,
+        },
+      },
+      items: [crashed],
+    };
+    renderPeekTile(
+      <BrowserSessionsContext.Provider value={value}>
+        {peekTileElement()}
+      </BrowserSessionsContext.Provider>,
+    );
+
+    const retryButton = screen.getByRole("button", { name: "Retry" });
+    expect(retryButton).toHaveProperty("disabled", false);
+    await act(async () => {
+      fireEvent.click(retryButton);
+      await retryCrashedTab.mock.results[0].value;
+    });
+    expect(retryCrashedTab).toHaveBeenCalledExactlyOnceWith(
+      PEEK_NODE.sessionId,
+      PEEK_NODE.tabId,
+      JSON.stringify([browserTabId(), PEEK_NODE.instanceId]),
+    );
+  });
+
+  it.each([
+    { outcome: "a transport error", refusal: false },
+    { outcome: "a host refusal", refusal: true },
+  ] as const)(
+    "re-enables Retry after $outcome and shows text only for a host refusal",
+    async ({ refusal }) => {
+      const hostSentence = "Open the window that holds this tab to continue.";
+      const timeoutText = "Browser sessions request timed out.";
+      const attempt = Promise.withResolvers<void>();
+      const value: BrowserSessionsState = {
+        ...peekSessions(PEEK_NODE, null),
+        retryCrashedTab: () => attempt.promise,
+        supportsNativeBrowserShape: true,
+        items: [
+          sessionInfo({
+            sessionId: PEEK_NODE.sessionId,
+            hostId: PEEK_NODE.hostId,
+            tabs: [tabInfo({ tabId: PEEK_NODE.tabId, status: "crashed" })],
+          }),
+        ],
+      };
+      renderPeekTile(
+        <BrowserSessionsContext.Provider value={value}>
+          {peekTileElement()}
+        </BrowserSessionsContext.Provider>,
+      );
+
+      const retryButton = screen.getByRole("button", { name: "Retry" });
+      fireEvent.click(retryButton);
+      expect(retryButton).toHaveProperty("disabled", true);
+      await act(async () => {
+        attempt.reject(
+          refusal
+            ? new BrowserActionRefusal(hostSentence)
+            : new Error(timeoutText),
+        );
+        await attempt.promise.catch(() => undefined);
+      });
+
+      expect(retryButton).toHaveProperty("disabled", false);
+      expect(screen.queryByText(timeoutText)).toBeNull();
+      expect(screen.queryByText(hostSentence) !== null).toBe(refusal);
+    },
+  );
 });
 
 /**

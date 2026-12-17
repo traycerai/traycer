@@ -867,6 +867,17 @@ describe("a press with nothing painted", () => {
     expect(inputKinds(mounted.sent)).toEqual(["pointer:down", "pointer:up"]);
   });
 
+  it("tells the person that the text after it was not sent", () => {
+    const mounted = blankTile();
+
+    firePointerPress(mounted.overlay, POINT);
+    mounted.controller.noteArmed(1);
+    typeText(mounted, "typed after the lost press");
+
+    expect(inputKinds(mounted.sent)).not.toContain("insertText");
+    expect(mounted.fieldConflicts.at(-1)).toBe(true);
+  });
+
   it("raises no keyboard for a tap", () => {
     const mounted = blankTile();
 
@@ -1494,5 +1505,69 @@ describe("ordered input before the grant", () => {
       [7, 40],
       [8, 20],
     ]);
+  });
+});
+
+/**
+ * A printable key whose input event has not come yet is undecided: its down
+ * is held until the event says what it typed.
+ */
+describe("an undecided key across the edge of navigation-only access", () => {
+  function armedDesktop(): MountedController {
+    const mounted = unarmedTile();
+    mounted.imeInput.focus();
+    armViaGesture(mounted, 1);
+    return mounted;
+  }
+
+  function told(conflicts: readonly boolean[]): number {
+    return conflicts.filter((shown, index) => shown && !conflicts[index - 1])
+      .length;
+  }
+
+  function keyFrames(sent: readonly BrowserScreencastClientFrame[]): string[] {
+    const marks: string[] = [];
+    for (const frame of sent) {
+      if (frame.kind === "keyboard") marks.push(`${frame.type} ${frame.code}`);
+    }
+    return marks;
+  }
+
+  it.each(["under navigation", "after access returns"] as const)(
+    "sends nothing for the key and tells once when access narrows, with its keyup coming %s",
+    (when) => {
+      const mounted = armedDesktop();
+      const { controller, imeInput, sent, fieldConflicts } = mounted;
+
+      fireEvent.keyDown(imeInput, { key: "k", code: "KeyK" });
+      expect(told(fieldConflicts)).toBe(0);
+      controller.setInputAccess("navigation");
+      expect(told(fieldConflicts)).toBe(1);
+      if (when === "after access returns") {
+        controller.setInputAccess("all");
+        expect(told(fieldConflicts)).toBe(1);
+      }
+      fireEvent.keyUp(imeInput, { key: "k", code: "KeyK" });
+      expect(told(fieldConflicts)).toBe(1);
+      controller.setInputAccess("all");
+
+      expect(keyFrames(sent)).toEqual([]);
+      expect(told(fieldConflicts)).toBe(1);
+    },
+  );
+
+  it("still releases a key whose down was sent before the edge", () => {
+    const mounted = armedDesktop();
+    const { controller, imeInput, sent, fieldConflicts } = mounted;
+    fireEvent.keyDown(imeInput, { key: "ArrowLeft", code: "ArrowLeft" });
+
+    controller.setInputAccess("navigation");
+    fireEvent.keyUp(imeInput, { key: "ArrowLeft", code: "ArrowLeft" });
+
+    expect(keyFrames(sent)).toEqual([
+      "rawKeyDown ArrowLeft",
+      "keyUp ArrowLeft",
+    ]);
+    expect(told(fieldConflicts)).toBe(0);
   });
 });

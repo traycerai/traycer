@@ -7,9 +7,18 @@ import {
   render,
   screen,
   waitFor,
+  within,
 } from "@testing-library/react";
-import type { ReactElement } from "react";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { useLayoutEffect, useRef, type ReactElement } from "react";
+import {
+  afterEach,
+  beforeEach,
+  describe,
+  expect,
+  it,
+  vi,
+  type Mock,
+} from "vitest";
 import type { BrowserViewportState } from "@traycer/protocol/host/browser/viewport";
 import { setMobileApp } from "@/lib/mobile-app";
 import { setNativeKeyboardSnapshot } from "@/lib/native-keyboard";
@@ -18,6 +27,17 @@ import { BrowserViewportToolbar } from "../browser-viewport-toolbar";
 import { BrowserViewportHandles } from "../browser-viewport-handles";
 import { BrowserViewportFrame } from "../browser-viewport-frame";
 import {
+  BrowserTileToolbar,
+  BrowserTileToolbarCompact,
+} from "@/components/epic-canvas/renderers/browser-tile-toolbar";
+import type {
+  TileChromeCapabilities,
+  TileController,
+} from "@/components/epic-canvas/renderers/tile-controller";
+import { TooltipProvider } from "@/components/ui/tooltip";
+import { TileFindScope } from "@/components/epic-canvas/tile-find/tile-find-scope";
+import { useTileFindStore } from "@/stores/tile-find";
+import {
   BrowserSessionsContext,
   type BrowserSessionsState,
 } from "@/components/epic-canvas/renderers/browser-sessions-context";
@@ -25,7 +45,10 @@ import {
   PaneSurfaceActivityContext,
   type PaneSurfaceActivity,
 } from "@/components/epic-tabs/pane-visibility-context";
-import { useBrowserViewport } from "../use-browser-viewport";
+import {
+  useBrowserViewport,
+  type BrowserViewportController,
+} from "../use-browser-viewport";
 import {
   sessionInfo,
   tabInfo,
@@ -42,6 +65,7 @@ const viewportResizeObservers: ControllableViewportResizeObserver[] = [];
 class ControllableViewportResizeObserver implements ResizeObserver {
   readonly callback: ResizeObserverCallback;
   private target: Element | null = null;
+  private observing = false;
 
   constructor(callback: ResizeObserverCallback) {
     this.callback = callback;
@@ -50,15 +74,18 @@ class ControllableViewportResizeObserver implements ResizeObserver {
 
   observe(target: Element): void {
     this.target = target;
+    this.observing = true;
   }
 
   unobserve(): void {}
 
-  disconnect(): void {}
+  disconnect(): void {
+    this.observing = false;
+  }
 
   trigger(): void {
     if (this.target === null) throw new Error("viewport target is not mounted");
-    this.callback([], this);
+    if (this.observing) this.callback([], this);
   }
 }
 
@@ -71,6 +98,11 @@ class TestVisualViewport extends EventTarget {
   height = 800;
   offsetTop = 0;
   scale = 1;
+}
+
+/** The window's rotation signal, for a runtime without `screen.orientation`. */
+function rotatePhone(): void {
+  window.dispatchEvent(new Event("orientationchange"));
 }
 
 function triggerLastViewportResize(): void {
@@ -176,6 +208,24 @@ function sessionsState(...args: SessionsStateArgs): BrowserSessionsState {
   };
 }
 
+/** The tab is one an agent is acting on, so another viewer's hold shows Take over. */
+function agentDrivenSessions(
+  sessions: BrowserSessionsState,
+  takeOverTab: NonNullable<BrowserSessionsState["takeOverTab"]>,
+): BrowserSessionsState {
+  return {
+    ...sessions,
+    takeOverTab,
+    items: [
+      sessionInfo({
+        sessionId: "session-1",
+        hostId: "host-1",
+        tabs: [tabInfo({ tabId: "tab-1", agentDriven: true })],
+      }),
+    ],
+  };
+}
+
 function ViewportProbe(): ReactElement {
   const presentation = useBrowserViewport({
     hostId: "host-1",
@@ -194,23 +244,6 @@ function ViewportProbe(): ReactElement {
   }
   return (
     <>
-      <button type="button" onClick={controller.open}>
-        Open viewport
-      </button>
-      <button
-        type="button"
-        onClick={() => void controller.reset().catch(() => undefined)}
-      >
-        Reset viewport
-      </button>
-      <button
-        type="button"
-        onClick={() =>
-          void controller.resize(1, 1, null).catch(() => undefined)
-        }
-      >
-        Invalid viewport
-      </button>
       <button
         type="button"
         onClick={() =>
@@ -235,9 +268,6 @@ function ViewportProbe(): ReactElement {
       >
         Resize B
       </button>
-      <output data-testid="expanded">
-        {controller.expanded ? "expanded" : "collapsed"}
-      </output>
       <output data-testid="error">{controller.error ?? ""}</output>
     </>
   );
@@ -257,6 +287,12 @@ function ToolbarProbe(): ReactElement {
   });
   return (
     <>
+      <button
+        type="button"
+        onClick={(event) => controller?.open?.(event.currentTarget)}
+      >
+        Open size controls
+      </button>
       <BrowserViewportToolbar controller={controller} />
       <output data-testid="toolbar-size">
         {controller?.size === null || controller === null
@@ -384,7 +420,10 @@ function ReadOnlyViewportProbe(): ReactElement {
   return (
     <>
       <div data-testid="measurement-area" ref={areaRef} />
-      <button type="button" onClick={controller.open}>
+      <button
+        type="button"
+        onClick={(event) => controller.open?.(event.currentTarget)}
+      >
         Open viewport
       </button>
       <button
@@ -459,6 +498,12 @@ function PreviewScaleProbe(): ReactElement {
       <div data-testid="scroll-area" ref={scrollRef}>
         <BrowserViewportToolbar controller={controller} />
         <BrowserViewportHandles controller={controller} scrollRef={scrollRef} />
+        <button
+          type="button"
+          onClick={(event) => controller.open?.(event.currentTarget)}
+        >
+          Open size controls
+        </button>
         <button type="button" onClick={() => controller.setPreviewScale(1.5)}>
           Set 150% preview scale
         </button>
@@ -538,15 +583,23 @@ function InteractionProbe(): ReactElement {
     return <output data-testid="missing">missing</output>;
   }
   return (
-    <div
-      data-testid="viewport-scroll"
-      ref={scrollRef}
-      onFocusCapture={onInteraction}
-      onPointerDownCapture={onInteraction}
-    >
-      <div data-testid="measurement-area" ref={areaRef} />
-      <BrowserViewportToolbar controller={controller} />
-    </div>
+    <>
+      <button
+        type="button"
+        onClick={(event) => controller.open?.(event.currentTarget)}
+      >
+        Open size controls
+      </button>
+      <div
+        data-testid="viewport-scroll"
+        ref={scrollRef}
+        onFocusCapture={onInteraction}
+        onPointerDownCapture={onInteraction}
+      >
+        <div data-testid="measurement-area" ref={areaRef} />
+        <BrowserViewportToolbar controller={controller} />
+      </div>
+    </>
   );
 }
 
@@ -572,6 +625,7 @@ function NativeFrameProbe(input: {
   return (
     <div data-testid="native-frame-root">
       <BrowserViewportFrame
+        controlsDisabled={false}
         viewport={viewport}
         surfaceRef={null}
         focusRect={input.focusRect}
@@ -592,6 +646,7 @@ afterEach(() => {
   cleanup();
   Reflect.deleteProperty(navigator, "virtualKeyboard");
   Reflect.deleteProperty(window, "visualViewport");
+  Reflect.deleteProperty(window.screen, "orientation");
   // The window hand-off is module state; a press ends whatever a test left.
   window.dispatchEvent(new PointerEvent("pointerdown", { bubbles: true }));
   coordinatorSnapshot.value = null;
@@ -603,6 +658,47 @@ afterEach(() => {
   vi.restoreAllMocks();
   vi.useRealTimers();
 });
+
+/** A phone or desktop pane whose size a test sets, then announces with `triggerLastViewportResize`. */
+function stubMutablePane(
+  width: number,
+  height: number,
+): {
+  width: number;
+  height: number;
+} {
+  const size = { width, height };
+  vi.stubGlobal("ResizeObserver", ControllableViewportResizeObserver);
+  vi.spyOn(HTMLElement.prototype, "clientWidth", "get").mockImplementation(
+    () => size.width,
+  );
+  vi.spyOn(HTMLElement.prototype, "clientHeight", "get").mockImplementation(
+    () => size.height,
+  );
+  return size;
+}
+
+function renderMeasured(
+  instanceId: string,
+  reportViewport: BrowserSessionsState["reportViewport"],
+  touch: boolean,
+): void {
+  render(
+    measuredViewportTree(
+      new QueryClient(),
+      sessionsState(
+        vi.fn<BrowserSessionsState["setViewport"]>(() => Promise.resolve()),
+        { ...viewportState(), touch },
+        reportViewport,
+        true,
+      ),
+      {
+        activity: { visible: true, focused: false },
+        probe: { instanceId, pageZoom: 1, registrationId: null, visible: true },
+      },
+    ),
+  );
+}
 
 describe("useBrowserViewport", () => {
   it("keeps coarse phone-web shape stable across same-width height changes", async () => {
@@ -659,8 +755,28 @@ describe("useBrowserViewport", () => {
     act(() => triggerLastViewportResize());
     expect(reportViewport).toHaveBeenCalledTimes(1);
 
+    // A split-view or pane resize changes the width without a rotation: the
+    // phone keeps the size it reported.
     width = 700;
     height = 600;
+    act(() => triggerLastViewportResize());
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(1_000);
+    });
+    expect(reportViewport).toHaveBeenCalledTimes(1);
+    width = 640;
+    height = 520;
+    act(() => triggerLastViewportResize());
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(1_000);
+    });
+    expect(reportViewport).toHaveBeenCalledTimes(1);
+
+    // A rotation reports the pane's size once it has settled, whichever of the
+    // signal and the resize arrives first.
+    width = 700;
+    height = 600;
+    rotatePhone();
     act(() => triggerLastViewportResize());
     await act(async () => {
       await vi.advanceTimersByTimeAsync(349);
@@ -670,28 +786,62 @@ describe("useBrowserViewport", () => {
       await vi.advanceTimersByTimeAsync(1);
     });
     expect(reportViewport).toHaveBeenCalledTimes(2);
-    expect(reportViewport.mock.calls[1]?.[0].geometry).toMatchObject({
-      width: 700,
-      height: 600,
-      touch: true,
+    expect(reportViewport.mock.calls[1]?.[0]).toMatchObject({
+      claim: false,
+      geometry: { width: 700, height: 600, touch: true },
     });
 
-    // Returning to a width seen before rotation uses the current pane height,
-    // not the older height previously reported for that width.
+    // Returning to a width seen before uses the pane's current height, not the
+    // height reported for that width earlier.
     width = 640;
     height = 520;
     act(() => triggerLastViewportResize());
+    rotatePhone();
     await act(async () => {
-      await vi.advanceTimersByTimeAsync(349);
-    });
-    expect(reportViewport).toHaveBeenCalledTimes(2);
-    await act(async () => {
-      await vi.advanceTimersByTimeAsync(1);
+      await vi.advanceTimersByTimeAsync(350);
     });
     expect(reportViewport).toHaveBeenCalledTimes(3);
     expect(reportViewport.mock.calls[2]?.[0].geometry).toMatchObject({
       width: 640,
       height: 520,
+      touch: true,
+    });
+  });
+
+  it("follows screen.orientation changes when the runtime has it", async () => {
+    vi.useFakeTimers();
+    pointerSnapshot.coarse = true;
+    const orientation = new EventTarget();
+    Object.defineProperty(window.screen, "orientation", {
+      configurable: true,
+      value: orientation,
+    });
+    const pane = stubMutablePane(640, 800);
+    const reportViewport = vi.fn<BrowserSessionsState["reportViewport"]>();
+    renderMeasured("screen-orientation", reportViewport, true);
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(350);
+    });
+    expect(reportViewport).toHaveBeenCalledTimes(1);
+
+    pane.width = 800;
+    pane.height = 640;
+    act(() => triggerLastViewportResize());
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(1_000);
+    });
+    expect(reportViewport).toHaveBeenCalledTimes(1);
+
+    act(() => {
+      orientation.dispatchEvent(new Event("change"));
+    });
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(350);
+    });
+    expect(reportViewport).toHaveBeenCalledTimes(2);
+    expect(reportViewport.mock.calls[1]?.[0].geometry).toMatchObject({
+      width: 800,
+      height: 640,
       touch: true,
     });
   });
@@ -746,6 +896,52 @@ describe("useBrowserViewport", () => {
       height: 520,
       touch: false,
     });
+  });
+
+  it("holds a fine-pointer report while a splitter is captured and sends the final size on release", async () => {
+    vi.useFakeTimers();
+    const pane = stubMutablePane(640, 480);
+    const reportViewport = vi.fn<BrowserSessionsState["reportViewport"]>();
+    renderMeasured("splitter-size", reportViewport, false);
+    expect(reportViewport).toHaveBeenCalledTimes(1);
+
+    const splitter = document.createElement("div");
+    splitter.setAttribute("role", "separator");
+    document.body.append(splitter);
+    act(() => {
+      splitter.dispatchEvent(
+        new PointerEvent("gotpointercapture", { bubbles: true, pointerId: 9 }),
+      );
+    });
+    pane.width = 700;
+    pane.height = 520;
+    act(() => triggerLastViewportResize());
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(250);
+    });
+    pane.width = 760;
+    pane.height = 540;
+    act(() => triggerLastViewportResize());
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(1_000);
+    });
+    expect(reportViewport).toHaveBeenCalledTimes(1);
+
+    act(() => {
+      splitter.dispatchEvent(
+        new PointerEvent("lostpointercapture", { bubbles: true, pointerId: 9 }),
+      );
+    });
+    expect(reportViewport).toHaveBeenCalledTimes(2);
+    expect(reportViewport.mock.calls[1]?.[0]).toMatchObject({
+      claim: false,
+      geometry: { width: 760, height: 540, touch: false },
+    });
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(1_000);
+    });
+    expect(reportViewport).toHaveBeenCalledTimes(2);
+    splitter.remove();
   });
 
   it("reports initial native geometry once after keyboard transition and layout settle while the keyboard remains open", async () => {
@@ -812,7 +1008,7 @@ describe("useBrowserViewport", () => {
     expect(reportViewport.mock.calls[0]?.[0].geometry.height).toBe(800);
   });
 
-  it("settles native rotation once while the keyboard stays open, including no-event and late-event changes", async () => {
+  it("reports a native rotation once while the keyboard stays open, and no keyboard or width change alone", async () => {
     vi.useFakeTimers();
     pointerSnapshot.coarse = true;
     setMobileApp(true);
@@ -866,6 +1062,11 @@ describe("useBrowserViewport", () => {
       setNativeKeyboardSnapshot({ open: true, transitioning: false }, 300),
     );
     await act(async () => {
+      await vi.advanceTimersByTimeAsync(1_000);
+    });
+    expect(reportViewport).toHaveBeenCalledTimes(1);
+    rotatePhone();
+    await act(async () => {
       await vi.advanceTimersByTimeAsync(349);
     });
     expect(reportViewport).toHaveBeenCalledTimes(1);
@@ -878,10 +1079,11 @@ describe("useBrowserViewport", () => {
       height: 800,
     });
 
-    // A stable open keyboard may rotate without another plugin event; its
-    // bounded width settle still reports once, after the pane finishes sizing.
+    // A stable open keyboard may rotate without another plugin event; the
+    // rotation still reports once, after the pane finishes sizing.
     width = 760;
     height = 520;
+    rotatePhone();
     act(() => triggerLastViewportResize());
     await act(async () => {
       await vi.advanceTimersByTimeAsync(349);
@@ -916,7 +1118,7 @@ describe("useBrowserViewport", () => {
     });
   });
 
-  it("settles a keyboard-closed native rotation once after its initial report", async () => {
+  it("reports a keyboard-closed native rotation once after its initial report", async () => {
     vi.useFakeTimers();
     pointerSnapshot.coarse = true;
     setMobileApp(true);
@@ -969,6 +1171,11 @@ describe("useBrowserViewport", () => {
     height = 800;
     act(() => triggerLastViewportResize());
     await act(async () => {
+      await vi.advanceTimersByTimeAsync(1_000);
+    });
+    expect(reportViewport).toHaveBeenCalledTimes(1);
+    rotatePhone();
+    await act(async () => {
       await vi.advanceTimersByTimeAsync(120);
     });
     expect(reportViewport).toHaveBeenCalledTimes(1);
@@ -989,7 +1196,7 @@ describe("useBrowserViewport", () => {
     });
   });
 
-  it("reports a stable web width change without waiting indefinitely for an editable field to blur", async () => {
+  it("reports a web rotation without waiting for an editable field to blur, and ignores a width change alone", async () => {
     vi.useFakeTimers();
     pointerSnapshot.coarse = true;
     let width = 640;
@@ -1036,6 +1243,11 @@ describe("useBrowserViewport", () => {
     height = 800;
     act(() => triggerLastViewportResize());
     await act(async () => {
+      await vi.advanceTimersByTimeAsync(1_000);
+    });
+    expect(reportViewport).toHaveBeenCalledTimes(1);
+    rotatePhone();
+    await act(async () => {
       await vi.advanceTimersByTimeAsync(350);
     });
     expect(reportViewport).toHaveBeenCalledTimes(2);
@@ -1056,7 +1268,7 @@ describe("useBrowserViewport", () => {
     expect(reportViewport).toHaveBeenCalledTimes(2);
   });
 
-  it("coalesces a phone web width and keyboard height stagger into its settled shape", async () => {
+  it("coalesces a phone web rotation and keyboard height stagger into its settled shape", async () => {
     vi.useFakeTimers();
     pointerSnapshot.coarse = true;
     setMobileApp(false);
@@ -1119,6 +1331,7 @@ describe("useBrowserViewport", () => {
     expect(document.activeElement).toBe(editableField);
     virtualKeyboard.boundingRect = { height: 410 };
     width = 800;
+    rotatePhone();
     act(() => triggerLastViewportResize());
     expect(reportViewport).toHaveBeenCalledTimes(1);
     await act(async () => {
@@ -1676,7 +1889,7 @@ describe("useBrowserViewport", () => {
     ).toHaveLength(0);
   });
 
-  it("drops a hidden draft and reopens with the latest agent dimensions", () => {
+  it("drops a closed draft and reopens with the latest agent dimensions", () => {
     const setViewport = vi.fn<BrowserSessionsState["setViewport"]>(() =>
       Promise.resolve(),
     );
@@ -1699,7 +1912,13 @@ describe("useBrowserViewport", () => {
       revision: 3,
     } satisfies BrowserViewportState;
     const view = render(toolbarProbeTree(queryClient, setViewport, initial));
+    const editorWidth = (): HTMLInputElement | null =>
+      screen.queryByRole<HTMLInputElement>("spinbutton", {
+        name: "Viewport width",
+      });
+    expect(editorWidth()).toBeNull();
 
+    fireEvent.click(screen.getByRole("button", { name: "Open size controls" }));
     const width = screen.getByRole<HTMLInputElement>("spinbutton", {
       name: "Viewport width",
     });
@@ -1707,85 +1926,54 @@ describe("useBrowserViewport", () => {
     fireEvent.change(width, { target: { value: "640" } });
     expect(width.value).toBe("640");
 
-    view.rerender(toolbarProbeTree(queryClient, setViewport, fitUpdate));
-    expect(
-      screen.queryByRole("spinbutton", { name: "Viewport width" }),
-    ).toBeNull();
+    fireEvent.click(
+      screen.getByRole("button", { name: "Close size controls" }),
+    );
+    expect(editorWidth()).toBeNull();
 
+    view.rerender(toolbarProbeTree(queryClient, setViewport, fitUpdate));
     view.rerender(toolbarProbeTree(queryClient, setViewport, fixedUpdate));
-    expect(
-      screen.getByRole<HTMLInputElement>("spinbutton", {
-        name: "Viewport width",
-      }).value,
-    ).toBe("412");
+    expect(editorWidth()).toBeNull();
+
+    fireEvent.click(screen.getByRole("button", { name: "Open size controls" }));
+    expect(editorWidth()?.value).toBe("412");
     expect(
       screen.getByRole<HTMLInputElement>("spinbutton", {
         name: "Viewport height",
       }).value,
     ).toBe("915");
     expect(screen.getByTestId("toolbar-size").textContent).toBe("412x915");
+    expect(setViewport).not.toHaveBeenCalled();
   });
 
-  it("waits for the viewport mutation acknowledgement before expanding", async () => {
-    const acknowledgement = Promise.withResolvers<void>();
-    const setViewport = vi.fn<BrowserSessionsState["setViewport"]>(
-      () => acknowledgement.promise,
+  it("keeps an open editor open through an agent's size changes, in both directions", () => {
+    const setViewport = vi.fn<BrowserSessionsState["setViewport"]>(() =>
+      Promise.resolve(),
     );
+    const queryClient = new QueryClient();
+    const agentFit = {
+      ...viewportState(),
+      revision: 2,
+      source: "agent",
+    } satisfies BrowserViewportState;
+    const agentFixed = {
+      ...agentFit,
+      intent: { mode: "fixed", width: 412, height: 915 },
+      applied: { width: 412, height: 915, dpr: 1 },
+      revision: 3,
+    } satisfies BrowserViewportState;
+    const view = render(
+      toolbarProbeTree(queryClient, setViewport, viewportState()),
+    );
+    fireEvent.click(screen.getByRole("button", { name: "Open size controls" }));
 
-    renderProbe(setViewport);
-    fireEvent.click(screen.getByRole("button", { name: "Open viewport" }));
-
-    await waitFor(() => {
-      expect(setViewport).toHaveBeenCalledWith("session-1", "tab-1", {
-        mode: "fit",
-      });
-    });
-    expect(screen.getByTestId("expanded").textContent).toBe("collapsed");
-
-    await act(async () => {
-      acknowledgement.resolve();
-      await acknowledgement.promise;
-    });
-    await waitFor(() => {
-      expect(screen.getByTestId("expanded").textContent).toBe("expanded");
-    });
-  });
-
-  it("does not apply a stale open after reset and exposes validation errors", async () => {
-    const openAcknowledgement = Promise.withResolvers<void>();
-    const resetAcknowledgement = Promise.withResolvers<void>();
-    let callCount = 0;
-    const setViewport = vi.fn<BrowserSessionsState["setViewport"]>(() => {
-      callCount += 1;
-      return (callCount === 1 ? openAcknowledgement : resetAcknowledgement)
-        .promise;
-    });
-
-    renderProbe(setViewport);
-    fireEvent.click(screen.getByRole("button", { name: "Open viewport" }));
-    fireEvent.click(screen.getByRole("button", { name: "Reset viewport" }));
-    await waitFor(() => {
-      expect(setViewport).toHaveBeenCalledTimes(2);
-    });
-
-    await act(async () => {
-      openAcknowledgement.resolve();
-      await openAcknowledgement.promise;
-    });
-    expect(screen.getByTestId("expanded").textContent).toBe("collapsed");
-
-    await act(async () => {
-      resetAcknowledgement.resolve();
-      await resetAcknowledgement.promise;
-    });
-    expect(screen.getByTestId("expanded").textContent).toBe("collapsed");
-    expect(setViewport).toHaveBeenCalledTimes(2);
-
-    fireEvent.click(screen.getByRole("button", { name: "Invalid viewport" }));
-    await waitFor(() => {
-      expect(screen.getByTestId("error").textContent).not.toBe("");
-    });
-    expect(setViewport).toHaveBeenCalledTimes(2);
+    for (const update of [agentFixed, agentFit]) {
+      view.rerender(toolbarProbeTree(queryClient, setViewport, update));
+      expect(
+        screen.getByRole("button", { name: "Close size controls" }),
+      ).toBeTruthy();
+    }
+    expect(setViewport).not.toHaveBeenCalled();
   });
 
   it("shows a host failure at its rollback revision and hides it after a later update", async () => {
@@ -1918,6 +2106,7 @@ describe("useBrowserViewport", () => {
     });
     expect(setViewport).not.toHaveBeenCalled();
 
+    fireEvent.click(screen.getByRole("button", { name: "Open size controls" }));
     fireEvent.click(
       screen.getByRole("button", { name: "Set 150% preview scale" }),
     );
@@ -1946,18 +2135,18 @@ describe("useBrowserViewport", () => {
     });
   });
 
-  it("keeps watch-only viewport controls local while disabling toolbar and handle mutations", () => {
+  it("leaves a fixed size's editor shut until asked, and closing it keeps Fixed and sends nothing", () => {
     const setViewport = vi.fn<BrowserSessionsState["setViewport"]>(() =>
       Promise.resolve(),
     );
-    const queryClient = new QueryClient();
+    const reportViewport = vi.fn<BrowserSessionsState["reportViewport"]>();
     render(
-      <QueryClientProvider client={queryClient}>
+      <QueryClientProvider client={new QueryClient()}>
         <BrowserSessionsContext.Provider
           value={sessionsState(
             setViewport,
             fixedViewportState(),
-            () => undefined,
+            reportViewport,
             true,
           )}
         >
@@ -1965,7 +2154,57 @@ describe("useBrowserViewport", () => {
         </BrowserSessionsContext.Provider>
       </QueryClientProvider>,
     );
+    const expanded = (): string | null =>
+      screen.getByTestId("preview-expanded").textContent;
+    expect(expanded()).toBe("collapsed");
+    expect(
+      screen.queryByRole("spinbutton", { name: "Viewport width" }),
+    ).toBeNull();
 
+    fireEvent.click(screen.getByRole("button", { name: "Open size controls" }));
+    expect(expanded()).toBe("expanded");
+    expect(
+      screen.getByRole("spinbutton", { name: "Viewport width" }),
+    ).toBeTruthy();
+    reportViewport.mockClear();
+
+    fireEvent.click(
+      screen.getByRole("button", { name: "Close size controls" }),
+    );
+
+    expect(expanded()).toBe("collapsed");
+    expect(
+      screen.queryByRole("spinbutton", { name: "Viewport width" }),
+    ).toBeNull();
+    expect(screen.getByTestId("guest-size").textContent).toBe("390x844");
+    expect(setViewport).not.toHaveBeenCalled();
+    expect(reportViewport).not.toHaveBeenCalled();
+  });
+
+  it("keeps viewport controls local while another viewer holds an agent's tab", () => {
+    const setViewport = vi.fn<BrowserSessionsState["setViewport"]>(() =>
+      Promise.resolve(),
+    );
+    const queryClient = new QueryClient();
+    render(
+      <QueryClientProvider client={queryClient}>
+        <BrowserSessionsContext.Provider
+          value={agentDrivenSessions(
+            sessionsState(
+              setViewport,
+              { ...fixedViewportState(), fitOwnerId: "another-viewer" },
+              () => undefined,
+              true,
+            ),
+            vi.fn(),
+          )}
+        >
+          <PreviewScaleProbe />
+        </BrowserSessionsContext.Provider>
+      </QueryClientProvider>,
+    );
+
+    fireEvent.click(screen.getByRole("button", { name: "Open size controls" }));
     fireEvent.click(
       screen.getByRole("button", { name: "Set 150% preview scale" }),
     );
@@ -1984,6 +2223,90 @@ describe("useBrowserViewport", () => {
     expect(setViewport).not.toHaveBeenCalled();
   });
 
+  it("applies a size picked on a person's own tab held by another viewer, and claims it", async () => {
+    const setViewport = vi.fn<BrowserSessionsState["setViewport"]>(() =>
+      Promise.resolve(),
+    );
+    const reportViewport = vi.fn<BrowserSessionsState["reportViewport"]>();
+    vi.spyOn(HTMLElement.prototype, "clientWidth", "get").mockReturnValue(800);
+    vi.spyOn(HTMLElement.prototype, "clientHeight", "get").mockReturnValue(600);
+    render(
+      <QueryClientProvider client={new QueryClient()}>
+        <BrowserSessionsContext.Provider
+          value={sessionsState(
+            setViewport,
+            { ...fixedViewportState(), fitOwnerId: "another-viewer" },
+            reportViewport,
+            true,
+          )}
+        >
+          <PreviewScaleProbe />
+        </BrowserSessionsContext.Provider>
+      </QueryClientProvider>,
+    );
+    reportViewport.mockClear();
+
+    fireEvent.click(screen.getByRole("button", { name: "Open size controls" }));
+    fireEvent.pointerDown(
+      screen.getByRole("button", { name: "Viewport dimensions" }),
+      { button: 0 },
+    );
+    const desktopPreset = screen.getByRole("menuitem", { name: /Desktop/ });
+    expect(desktopPreset.hasAttribute("data-disabled")).toBe(false);
+    fireEvent.click(desktopPreset);
+
+    await waitFor(() => {
+      expect(setViewport).toHaveBeenCalledWith(
+        "session-1",
+        "tab-1",
+        expect.objectContaining({ mode: "fixed" }),
+      );
+    });
+    await waitFor(() => {
+      expect(reportViewport).toHaveBeenCalledWith(
+        expect.objectContaining({ claim: true }),
+      );
+    });
+  });
+
+  it("drops a watcher's magnification when another viewer takes the tab at the same size", () => {
+    const setViewport = vi.fn<BrowserSessionsState["setViewport"]>(() =>
+      Promise.resolve(),
+    );
+    const queryClient = new QueryClient();
+    const heldBy = (fitOwnerId: string) =>
+      agentDrivenSessions(
+        sessionsState(
+          setViewport,
+          { ...fixedViewportState(), fitOwnerId },
+          () => undefined,
+          true,
+        ),
+        vi.fn(),
+      );
+    const tree = (fitOwnerId: string): ReactElement => (
+      <QueryClientProvider client={queryClient}>
+        <BrowserSessionsContext.Provider value={heldBy(fitOwnerId)}>
+          <PreviewScaleProbe />
+        </BrowserSessionsContext.Provider>
+      </QueryClientProvider>
+    );
+    const view = render(tree("desktop-a"));
+    fireEvent.click(screen.getByRole("button", { name: "Open size controls" }));
+    fireEvent.click(
+      screen.getByRole("button", { name: "Set 150% preview scale" }),
+    );
+    expect(screen.getByTestId("preview-scale-setting").textContent).toBe("1.5");
+
+    view.rerender(tree("desktop-a"));
+    expect(screen.getByTestId("preview-scale-setting").textContent).toBe("1.5");
+    view.rerender(tree("desktop-b"));
+    expect(screen.getByTestId("preview-scale-setting").textContent).toBe(
+      "auto",
+    );
+    expect(setViewport).not.toHaveBeenCalled();
+  });
+
   it("keeps a native pinch preview local to the tile", async () => {
     vi.useFakeTimers();
     pointerSnapshot.coarse = true;
@@ -1997,11 +2320,14 @@ describe("useBrowserViewport", () => {
     render(
       <QueryClientProvider client={new QueryClient()}>
         <BrowserSessionsContext.Provider
-          value={sessionsState(
-            setViewport,
-            fixedViewportState(),
-            reportViewport,
-            true,
+          value={agentDrivenSessions(
+            sessionsState(
+              setViewport,
+              fixedViewportState(),
+              reportViewport,
+              true,
+            ),
+            vi.fn(),
           )}
         >
           <NativeFrameProbe focusRect={null} />
@@ -2071,41 +2397,53 @@ describe("useBrowserViewport", () => {
     expect(reportViewport).not.toHaveBeenCalled();
   });
 
-  it("lets a keyboard-accessible Take over button claim the native shape", () => {
+  it("lets a keyboard-accessible Take over button take an agent's tab and claim the native shape", () => {
     const setViewport = vi.fn<BrowserSessionsState["setViewport"]>(() =>
       Promise.resolve(),
     );
-    const reportViewport = vi.fn<BrowserSessionsState["reportViewport"]>();
+    const events: string[] = [];
+    const takeOverTab = vi.fn<NonNullable<BrowserSessionsState["takeOverTab"]>>(
+      () => {
+        events.push("takeover");
+      },
+    );
+    const reportViewport = vi.fn<BrowserSessionsState["reportViewport"]>(
+      (report) => {
+        events.push(report.claim ? "claim" : "shape");
+      },
+    );
     vi.stubGlobal("ResizeObserver", ControllableViewportResizeObserver);
     vi.spyOn(HTMLElement.prototype, "clientWidth", "get").mockReturnValue(800);
     vi.spyOn(HTMLElement.prototype, "clientHeight", "get").mockReturnValue(600);
     render(
       <QueryClientProvider client={new QueryClient()}>
         <BrowserSessionsContext.Provider
-          value={sessionsState(
-            setViewport,
-            {
-              ...viewportState(),
-              applied: { width: 800, height: 600, dpr: 1 },
-            },
-            reportViewport,
-            true,
+          value={agentDrivenSessions(
+            sessionsState(
+              setViewport,
+              {
+                ...viewportState(),
+                applied: { width: 800, height: 600, dpr: 1 },
+                fitOwnerId: "another-viewer",
+              },
+              reportViewport,
+              true,
+            ),
+            takeOverTab,
           )}
         >
           <NativeFrameProbe focusRect={null} />
         </BrowserSessionsContext.Provider>
       </QueryClientProvider>,
     );
-    reportViewport.mockClear();
+    events.length = 0;
 
     const takeOver = screen.getByRole("button", { name: "Take over" });
     act(() => takeOver.focus());
     expect(document.activeElement).toBe(takeOver);
     fireEvent.click(takeOver);
 
-    expect(reportViewport).toHaveBeenCalledExactlyOnceWith(
-      expect.objectContaining({ claim: true }),
-    );
+    expect(events).toEqual(["takeover", "claim"]);
     expect(setViewport).not.toHaveBeenCalled();
   });
 
@@ -2142,84 +2480,17 @@ describe("useBrowserViewport", () => {
         </BrowserSessionsContext.Provider>
       </QueryClientProvider>
     );
-    // A required takeover blocks the page behind it; an idle tab only offers a
-    // claim that stays invisible until focused.
-    const takeOverShownAsBlocking = (): boolean =>
-      screen
-        .getByRole("button", { name: "Take over" })
-        .parentElement?.classList.contains("pointer-events-auto") === true;
-
     const view = render(tree(true));
-    expect(takeOverShownAsBlocking()).toBe(true);
+    expect(screen.getByRole("button", { name: "Take over" })).toBeTruthy();
 
     view.rerender(tree(false));
-    expect(takeOverShownAsBlocking()).toBe(false);
+    expect(screen.queryByRole("button", { name: "Take over" })).toBeNull();
 
     view.rerender(tree(true));
-    expect(takeOverShownAsBlocking()).toBe(true);
+    expect(screen.getByRole("button", { name: "Take over" })).toBeTruthy();
   });
 
-  it.each([1, 2])(
-    "does not claim the native viewport on mouse button %i",
-    (button) => {
-      const reportViewport = vi.fn<BrowserSessionsState["reportViewport"]>();
-      const takeOverTab = vi.fn();
-      const sessions = {
-        ...sessionsState(
-          vi.fn<BrowserSessionsState["setViewport"]>(() => Promise.resolve()),
-          {
-            ...viewportState(),
-            applied: { width: 800, height: 600, dpr: 1 },
-          },
-          reportViewport,
-          true,
-        ),
-        takeOverTab,
-      };
-      vi.stubGlobal("ResizeObserver", ControllableViewportResizeObserver);
-      vi.spyOn(HTMLElement.prototype, "clientWidth", "get").mockReturnValue(
-        800,
-      );
-      vi.spyOn(HTMLElement.prototype, "clientHeight", "get").mockReturnValue(
-        600,
-      );
-      render(
-        <QueryClientProvider client={new QueryClient()}>
-          <BrowserSessionsContext.Provider value={sessions}>
-            <NativeFrameProbe focusRect={null} />
-          </BrowserSessionsContext.Provider>
-        </QueryClientProvider>,
-      );
-      reportViewport.mockClear();
-      const gate = document.querySelector('div[aria-hidden="true"].touch-none');
-      if (!(gate instanceof HTMLDivElement))
-        throw new Error("expected the native viewport claim gate");
-
-      fireEvent.pointerDown(gate, {
-        pointerId: 5,
-        pointerType: "mouse",
-        button,
-        buttons: button === 1 ? 4 : 2,
-        clientX: 120,
-        clientY: 80,
-      });
-      fireEvent.pointerUp(gate, {
-        pointerId: 5,
-        pointerType: "mouse",
-        button,
-        buttons: 0,
-        clientX: 120,
-        clientY: 80,
-      });
-
-      expect(
-        reportViewport.mock.calls.filter(([input]) => input.claim),
-      ).toEqual([]);
-      expect(takeOverTab).not.toHaveBeenCalled();
-    },
-  );
-
-  it("leaves wheel handling to the browser on an inline viewport gate", () => {
+  it("puts no claim layer or Take over button over a person's own tab", () => {
     vi.stubGlobal("ResizeObserver", ControllableViewportResizeObserver);
     vi.spyOn(HTMLElement.prototype, "clientWidth", "get").mockReturnValue(800);
     vi.spyOn(HTMLElement.prototype, "clientHeight", "get").mockReturnValue(600);
@@ -2231,6 +2502,7 @@ describe("useBrowserViewport", () => {
             {
               ...viewportState(),
               applied: { width: 800, height: 600, dpr: 1 },
+              fitOwnerId: "another-viewer",
             },
             () => undefined,
             true,
@@ -2240,16 +2512,45 @@ describe("useBrowserViewport", () => {
         </BrowserSessionsContext.Provider>
       </QueryClientProvider>,
     );
-    const gate = document.querySelector('div[aria-hidden="true"].touch-none');
-    const scroll = screen
-      .getByTestId("native-frame-root")
-      .querySelector(".overflow-auto");
-    if (
-      !(gate instanceof HTMLDivElement) ||
-      !(scroll instanceof HTMLDivElement)
-    )
-      throw new Error("expected the inline viewport gate and scroller");
-    scroll.scrollTop = 23;
+
+    expect(screen.queryByRole("button", { name: "Take over" })).toBeNull();
+    expect(document.querySelector('div[aria-hidden="true"].touch-none')).toBe(
+      null,
+    );
+  });
+
+  it("leaves wheel handling to the browser over an inline Take over layer", () => {
+    vi.stubGlobal("ResizeObserver", ControllableViewportResizeObserver);
+    vi.spyOn(HTMLElement.prototype, "clientWidth", "get").mockReturnValue(800);
+    vi.spyOn(HTMLElement.prototype, "clientHeight", "get").mockReturnValue(600);
+    render(
+      <QueryClientProvider client={new QueryClient()}>
+        <BrowserSessionsContext.Provider
+          value={agentDrivenSessions(
+            sessionsState(
+              vi.fn<BrowserSessionsState["setViewport"]>(() =>
+                Promise.resolve(),
+              ),
+              {
+                ...viewportState(),
+                applied: { width: 800, height: 600, dpr: 1 },
+                fitOwnerId: "another-viewer",
+              },
+              () => undefined,
+              true,
+            ),
+            vi.fn(),
+          )}
+        >
+          <NativeFrameProbe focusRect={null} />
+        </BrowserSessionsContext.Provider>
+      </QueryClientProvider>,
+    );
+    const gate = screen.getByRole("button", {
+      name: "Take over",
+    }).parentElement;
+    if (!(gate instanceof HTMLDivElement))
+      throw new Error("expected the inline Take over layer");
     const wheel = new WheelEvent("wheel", {
       bubbles: true,
       cancelable: true,
@@ -2259,7 +2560,6 @@ describe("useBrowserViewport", () => {
     gate.dispatchEvent(wheel);
 
     expect(wheel.defaultPrevented).toBe(false);
-    expect(scroll.scrollTop).toBe(23);
   });
 
   it.each([
@@ -2323,58 +2623,42 @@ describe("useBrowserViewport", () => {
     },
   );
 
-  it("drops a pending plain claim when the tab becomes agent-driven before settle", async () => {
+  it("claims on a phone at once with its measured size, before the passive settle", () => {
     vi.useFakeTimers();
     pointerSnapshot.coarse = true;
     vi.stubGlobal("ResizeObserver", ControllableViewportResizeObserver);
     vi.spyOn(HTMLElement.prototype, "clientWidth", "get").mockReturnValue(640);
     vi.spyOn(HTMLElement.prototype, "clientHeight", "get").mockReturnValue(480);
     const reportViewport = vi.fn<BrowserSessionsState["reportViewport"]>();
-    const setViewport = vi.fn<BrowserSessionsState["setViewport"]>(() =>
-      Promise.resolve(),
-    );
-    const takeOverTab = vi.fn();
-    const queryClient = new QueryClient();
-    const sessionsFor = (agentDriven: boolean): BrowserSessionsState => ({
-      ...sessionsState(setViewport, viewportState(), reportViewport, true),
-      takeOverTab,
-      items: [
-        sessionInfo({
-          sessionId: "session-1",
-          hostId: "host-1",
-          tabs: [tabInfo({ tabId: "tab-1", agentDriven })],
-        }),
-      ],
-    });
-    const tree = (agentDriven: boolean): ReactElement =>
-      measuredViewportTree(queryClient, sessionsFor(agentDriven), {
-        activity: { visible: true, focused: false },
-        probe: {
-          instanceId: "pending-plain-claim",
-          pageZoom: 1,
-          registrationId: null,
-          visible: true,
+    render(
+      measuredViewportTree(
+        new QueryClient(),
+        sessionsState(
+          vi.fn<BrowserSessionsState["setViewport"]>(() => Promise.resolve()),
+          { ...viewportState(), fitOwnerId: "another-viewer" },
+          reportViewport,
+          true,
+        ),
+        {
+          activity: { visible: true, focused: false },
+          probe: {
+            instanceId: "immediate-claim",
+            pageZoom: 1,
+            registrationId: null,
+            visible: true,
+          },
         },
-      });
-    const view = render(tree(false));
+      ),
+    );
+    expect(reportViewport).not.toHaveBeenCalled();
 
     fireEvent.click(
       screen.getByRole("button", { name: "Claim measured viewport" }),
     );
-    view.rerender(tree(true));
-    await act(async () => {
-      await vi.advanceTimersByTimeAsync(350);
-    });
 
-    expect(reportViewport.mock.calls.map(([input]) => input.claim)).toEqual([
-      false,
+    expect(reportViewport.mock.calls.map(([report]) => report)).toMatchObject([
+      { claim: true, geometry: { width: 640, height: 480, touch: true } },
     ]);
-    expect(reportViewport.mock.calls[0]?.[0].geometry).toMatchObject({
-      width: 640,
-      height: 480,
-      touch: true,
-    });
-    expect(takeOverTab).not.toHaveBeenCalled();
   });
 
   it("settles unchanged-size touch-mode changes and ignores coarse DPR-only changes", async () => {
@@ -2521,11 +2805,10 @@ describe("useBrowserViewport", () => {
       </QueryClientProvider>,
     );
 
-    await waitFor(() => {
-      expect(screen.getByTestId("preview-expanded").textContent).toBe(
-        "expanded",
-      );
-    });
+    expect(screen.getByTestId("preview-expanded").textContent).toBe(
+      "collapsed",
+    );
+    fireEvent.click(screen.getByRole("button", { name: "Open size controls" }));
     fireEvent.click(
       screen.getByRole("button", { name: "Set 50% preview scale" }),
     );
@@ -2554,7 +2837,7 @@ describe("useBrowserViewport", () => {
 
     await waitFor(() => {
       expect(screen.getByTestId("preview-expanded").textContent).toBe(
-        "collapsed",
+        "expanded",
       );
       expect(screen.getByTestId("preview-scale-setting").textContent).toBe(
         "auto",
@@ -2601,6 +2884,7 @@ describe("useBrowserViewport", () => {
         expect.objectContaining({ claim: false }),
       );
     });
+    fireEvent.click(screen.getByRole("button", { name: "Open size controls" }));
     const scroll = screen.getByTestId("viewport-scroll");
     fireEvent.focus(scroll);
     fireEvent.pointerDown(scroll, { button: 0 });
@@ -2630,5 +2914,1224 @@ describe("useBrowserViewport", () => {
     expect(
       reportViewport.mock.calls.filter(([input]) => input.claim),
     ).toHaveLength(1);
+  });
+});
+
+describe("useBrowserViewport opening a tab on a device", () => {
+  const FIT = { width: 640, height: 480 };
+
+  function openedTree(input: {
+    readonly focused: boolean;
+    readonly reportViewport: BrowserSessionsState["reportViewport"];
+    readonly connectionGeneration: number;
+    readonly queryClient: QueryClient;
+  }): ReactElement {
+    return measuredViewportTree(
+      input.queryClient,
+      {
+        ...sessionsState(
+          vi.fn<BrowserSessionsState["setViewport"]>(() => Promise.resolve()),
+          { ...viewportState(), fitOwnerId: "another-viewer" },
+          input.reportViewport,
+          true,
+        ),
+        connectionGeneration: input.connectionGeneration,
+      },
+      {
+        activity: { visible: true, focused: input.focused },
+        probe: {
+          instanceId: "opened-here",
+          pageZoom: 1,
+          registrationId: "registration-opened-here",
+          visible: true,
+        },
+      },
+    );
+  }
+
+  beforeEach(() => {
+    stubMutablePane(FIT.width, FIT.height);
+    vi.spyOn(document, "hasFocus").mockReturnValue(true);
+  });
+
+  it.each([true, false])(
+    "fits a focused open immediately (touch %s)",
+    async (touch) => {
+      vi.useFakeTimers();
+      pointerSnapshot.coarse = touch;
+      const reportViewport = vi.fn<BrowserSessionsState["reportViewport"]>();
+      render(
+        openedTree({
+          focused: true,
+          reportViewport,
+          connectionGeneration: 1,
+          queryClient: new QueryClient(),
+        }),
+      );
+
+      expect(reportViewport.mock.calls[0]?.[0]).toMatchObject({
+        claim: true,
+        geometry: { ...FIT, touch },
+      });
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(1_000);
+      });
+      expect(reportViewport.mock.calls.slice(1)).toEqual([]);
+    },
+  );
+
+  it("measures without claiming for a background mount, a window or phone return, and a reconnect", () => {
+    const reportViewport = vi.fn<BrowserSessionsState["reportViewport"]>();
+    const queryClient = new QueryClient();
+    const tree = (focused: boolean, connectionGeneration: number) =>
+      openedTree({
+        focused,
+        reportViewport,
+        connectionGeneration,
+        queryClient,
+      });
+    const view = render(tree(false, 1));
+    expect(reportViewport.mock.calls[0]?.[0]).toMatchObject({
+      claim: false,
+      geometry: FIT,
+    });
+
+    const visibility = vi.spyOn(Document.prototype, "visibilityState", "get");
+    visibility.mockReturnValue("hidden");
+    document.dispatchEvent(new Event("visibilitychange"));
+    visibility.mockReturnValue("visible");
+    document.dispatchEvent(new Event("visibilitychange"));
+    window.dispatchEvent(new FocusEvent("focusout"));
+    window.dispatchEvent(new FocusEvent("focusin"));
+    reportViewport.mockClear();
+    view.rerender(tree(true, 1));
+    expect(reportViewport.mock.calls.filter(([r]) => r.claim)).toEqual([]);
+
+    reportViewport.mockClear();
+    view.rerender(tree(true, 2));
+    act(() => triggerLastViewportResize());
+    expect(reportViewport.mock.calls.map(([report]) => report)).toMatchObject([
+      { claim: false, geometry: FIT },
+    ]);
+  });
+});
+
+describe("useBrowserViewport tile chrome never resizes the page", () => {
+  const FULL = { width: 373, height: 632 };
+  const ROW = 38;
+  const ALERT = 20;
+  const NOTICE = 23;
+  const PADDING = 48;
+  const FIND_NODE = {
+    instanceId: "find-tile",
+    id: "tab-1",
+    type: "browser-session",
+  } as const;
+  const VIEWER = JSON.stringify(["window-a", "chrome-tile"]);
+  const LOCAL = {
+    agentDriven: false,
+    notice: false,
+    native: true,
+    focused: true,
+  };
+  const CHROME_CAPABILITIES: TileChromeCapabilities = {
+    navigate: false,
+    back: false,
+    forward: false,
+    reload: false,
+    stop: false,
+    zoom: true,
+    devtools: false,
+    find: false,
+    siteInfo: false,
+    annotate: false,
+  };
+  // jsdom has no layout: the pane keeps its full size and the scroller loses
+  // whatever chrome is mounted above it.
+  const layout: {
+    width: number;
+    height: number;
+    scroll: HTMLElement | null;
+    surface: HTMLElement | null;
+    // Track every guest layout, including intermediate commits between reports.
+    log: Array<
+      | "claim"
+      | {
+          guest: number | null;
+          guestHeight: number | null;
+          painted: number | null;
+          frame: number;
+        }
+    >;
+  } = { ...FULL, scroll: null, surface: null, log: [] };
+
+  function chromeHeight(): number {
+    const has = (selector: string): boolean =>
+      document.querySelector(selector) !== null;
+    return (
+      (has("fieldset > [data-viewport-controls]") ? ROW : 0) +
+      (has('[role="alert"]') ? ALERT : 0) +
+      (has('[data-testid="notice"]') ? NOTICE : 0)
+    );
+  }
+
+  function tileController(
+    viewport: BrowserViewportController | null,
+  ): TileController {
+    return {
+      viewport,
+      capabilities: CHROME_CAPABILITIES,
+      profile: "primary",
+      computerName: null,
+      url: "https://example.com",
+      addressValue: "https://example.com",
+      selectAddressOnFocus: false,
+      setAddressInput: () => undefined,
+      focusAddress: () => undefined,
+      canGoBack: false,
+      canGoForward: false,
+      zoomPercent: 100,
+      disabled: false,
+      zoomLocked: false,
+      annotation: null,
+      onNavigate: () => undefined,
+      onAddressChange: () => undefined,
+      onAddressFocusChange: () => undefined,
+      onAddressRevert: null,
+      onBack: () => undefined,
+      onForward: () => undefined,
+      onReload: () => undefined,
+      onStop: () => undefined,
+      onZoomOut: () => undefined,
+      onZoomIn: () => undefined,
+      onResetZoom: () => undefined,
+      onOpenDevTools: () => undefined,
+      onClearSite: () => undefined,
+    };
+  }
+
+  function ChromeTile(props: {
+    readonly native: boolean;
+    readonly notice: boolean;
+  }): ReactElement {
+    const viewport = useBrowserViewport({
+      hostId: "host-1",
+      sessionId: "session-1",
+      tabId: "tab-1",
+      instanceId: "chrome-tile",
+      registrationId: null,
+      visible: true,
+      disabled: false,
+      pageZoom: 1,
+      native: props.native,
+    });
+    const { controller, scrollRef } = viewport;
+    const surface = useRef<HTMLDivElement | null>(null);
+    useLayoutEffect(() => {
+      layout.scroll = scrollRef.current;
+      layout.surface = surface.current;
+    }, [scrollRef]);
+    const guest = viewport.guestViewport?.width ?? null;
+    const guestHeight = viewport.guestViewport?.height ?? null;
+    const painted = viewport.paintedSize?.width ?? null;
+    useLayoutEffect(() => {
+      const frame = parseFloat(surface.current?.style.width ?? "");
+      layout.log.push({ guest, guestHeight, painted, frame });
+    });
+    return (
+      <TooltipProvider>
+        <div
+          onFocusCapture={viewport.onInteraction}
+          onPointerDownCapture={viewport.onInteraction}
+        >
+          <div className="flex">
+            {props.native ? (
+              <BrowserTileToolbar
+                controller={tileController(controller)}
+                loading={false}
+                pictureInPicture={null}
+              />
+            ) : (
+              <BrowserTileToolbarCompact
+                controller={tileController(controller)}
+                loading={false}
+                openOnPhone={null}
+              />
+            )}
+          </div>
+          <BrowserViewportFrame
+            controlsDisabled={!props.native && viewport.inputDisabled}
+            viewport={viewport}
+            surfaceRef={surface}
+            notice={
+              props.notice ? (
+                <div data-testid="notice">Continuing streamed</div>
+              ) : null
+            }
+          >
+            <div data-testid="page" />
+          </BrowserViewportFrame>
+          <output data-testid="scale">
+            {controller?.previewScale ?? "none"}
+          </output>
+          <output data-testid="guest">
+            {viewport.guestViewport === null
+              ? "none"
+              : `${viewport.guestViewport.width}x${viewport.guestViewport.height}`}
+          </output>
+        </div>
+      </TooltipProvider>
+    );
+  }
+
+  interface Calls {
+    readonly setViewport: Mock<BrowserSessionsState["setViewport"]>;
+    readonly reportViewport: Mock<BrowserSessionsState["reportViewport"]>;
+    readonly takeOverTab: Mock<
+      NonNullable<BrowserSessionsState["takeOverTab"]>
+    >;
+  }
+  type Report = Parameters<BrowserSessionsState["reportViewport"]>[0];
+  type Setup = typeof LOCAL;
+
+  function fitState(holder: boolean, revision: number): BrowserViewportState {
+    return {
+      ...viewportState(),
+      applied: { ...FULL, dpr: 1 },
+      fitOwnerId: holder ? VIEWER : "another-viewer",
+      revision,
+    };
+  }
+
+  function fixedState(
+    holder: boolean,
+    revision: number,
+    size: { width: number; height: number },
+  ): BrowserViewportState {
+    return {
+      ...viewportState(),
+      intent: { mode: "fixed", ...size },
+      applied: { ...size, dpr: 1 },
+      fitOwnerId: holder ? VIEWER : "another-viewer",
+      revision,
+    };
+  }
+
+  function tree(
+    queryClient: QueryClient,
+    calls: Calls,
+    next: {
+      readonly viewport: BrowserViewportState | null;
+      readonly generation: number;
+      readonly setup: Setup;
+    },
+  ): ReactElement {
+    const { viewport, generation, setup } = next;
+    const sessions: BrowserSessionsState = {
+      ...sessionsState(
+        calls.setViewport,
+        viewport ?? viewportState(),
+        calls.reportViewport,
+        true,
+      ),
+      viewports: viewport === null ? {} : { "tab-1": viewport },
+      connectionGeneration: generation,
+      takeOverTab: calls.takeOverTab,
+      items: [
+        sessionInfo({
+          sessionId: "session-1",
+          hostId: "host-1",
+          openedBy: "user",
+          tabs: [tabInfo({ tabId: "tab-1", agentDriven: setup.agentDriven })],
+        }),
+      ],
+    };
+    coordinatorSnapshot.value = sessions;
+    return (
+      <QueryClientProvider client={queryClient}>
+        <BrowserSessionsContext.Provider value={sessions}>
+          <PaneSurfaceActivityContext.Provider
+            value={{ visible: true, focused: setup.focused }}
+          >
+            <TileFindScope
+              node={FIND_NODE}
+              viewTabId="view-tab"
+              tileId="tile-1"
+              epicId="epic-1"
+              isActive
+            >
+              <ChromeTile native={setup.native} notice={setup.notice} />
+            </TileFindScope>
+          </PaneSurfaceActivityContext.Provider>
+        </BrowserSessionsContext.Provider>
+      </QueryClientProvider>
+    );
+  }
+
+  async function settle(): Promise<void> {
+    await act(async () => {
+      for (const observer of [...viewportResizeObservers]) observer.trigger();
+      await vi.advanceTimersByTimeAsync(1_000);
+    });
+  }
+
+  async function mount(
+    viewport: BrowserViewportState | null,
+    setup: Setup,
+  ): Promise<{
+    readonly calls: Calls;
+    readonly reports: () => Report[];
+    readonly rerender: (
+      next: BrowserViewportState | null,
+      generation: number,
+      setup: Setup,
+    ) => Promise<void>;
+  }> {
+    const calls: Calls = {
+      setViewport: vi.fn<BrowserSessionsState["setViewport"]>(() =>
+        Promise.resolve(),
+      ),
+      reportViewport: vi.fn<BrowserSessionsState["reportViewport"]>(
+        (report) => {
+          if (report.claim) layout.log.push("claim");
+        },
+      ),
+      takeOverTab: vi.fn<NonNullable<BrowserSessionsState["takeOverTab"]>>(),
+    };
+    const queryClient = new QueryClient({
+      defaultOptions: { mutations: { retry: false } },
+    });
+    const view = render(
+      tree(queryClient, calls, { viewport, generation: 1, setup }),
+    );
+    await settle();
+    return {
+      calls,
+      reports: () => calls.reportViewport.mock.calls.map(([report]) => report),
+      rerender: (next, generation, nextSetup) => {
+        view.rerender(
+          tree(queryClient, calls, {
+            viewport: next,
+            generation,
+            setup: nextSetup,
+          }),
+        );
+        return settle();
+      },
+    };
+  }
+
+  const scale = (): number => Number(screen.getByTestId("scale").textContent);
+
+  /** Presses the real trigger the way a person does, then lets layout settle. */
+  async function openRow(): Promise<void> {
+    const trigger = screen.getByRole("button", { name: "Responsive viewport" });
+    fireEvent.focus(trigger);
+    fireEvent.pointerDown(trigger, { button: 0 });
+    fireEvent.click(trigger);
+    await settle();
+  }
+
+  /** Chooses an entry of the real dimensions menu. */
+  function pickFromMenu(item: RegExp | string): void {
+    act(() => {
+      fireEvent.pointerDown(
+        screen.getByRole("button", { name: "Viewport dimensions" }),
+        { button: 0 },
+      );
+    });
+    act(() => {
+      fireEvent.click(screen.getByRole("menuitem", { name: item }));
+    });
+  }
+
+  beforeEach(() => {
+    vi.useFakeTimers();
+    layout.width = FULL.width;
+    layout.height = FULL.height;
+    layout.scroll = null;
+    layout.surface = null;
+    layout.log = [];
+    vi.stubGlobal("ResizeObserver", ControllableViewportResizeObserver);
+    vi.spyOn(document, "hasFocus").mockReturnValue(false);
+    vi.spyOn(HTMLElement.prototype, "clientWidth", "get").mockImplementation(
+      () => layout.width,
+    );
+    vi.spyOn(HTMLElement.prototype, "clientHeight", "get").mockImplementation(
+      function (this: HTMLElement): number {
+        return this === layout.scroll
+          ? layout.height - chromeHeight()
+          : layout.height;
+      },
+    );
+  });
+
+  it.each([
+    { holder: true, native: true },
+    { holder: false, native: true },
+    { holder: true, native: false },
+  ])(
+    "opens the row in Fit with nothing sent and fits the same page in the smaller box ($holder holder, native $native)",
+    async ({ holder, native }) => {
+      const { calls, reports } = await mount(fitState(holder, 1), {
+        ...LOCAL,
+        native,
+      });
+      calls.reportViewport.mockClear();
+
+      await openRow();
+
+      expect(
+        screen.getByRole("button", { name: "Close size controls" }),
+      ).toBeTruthy();
+      expect(calls.setViewport).not.toHaveBeenCalled();
+      expect(reports()).toEqual([]);
+      // The box left by the row and padding; the scaled page fits inside it.
+      const box = {
+        width: FULL.width - PADDING,
+        height: FULL.height - ROW - PADDING,
+      };
+      expect(screen.getByTestId("guest").textContent).toBe("373x632");
+      const painted = layout.surface;
+      expect(painted).not.toBeNull();
+      const width = parseFloat(painted?.style.width ?? "");
+      const height = parseFloat(painted?.style.height ?? "");
+      expect(width).toBeLessThanOrEqual(box.width + 1);
+      expect(height).toBeLessThanOrEqual(box.height + 1);
+      expect(width / height).toBeCloseTo(FULL.width / FULL.height, 1);
+      expect(scale()).toBeCloseTo(height / FULL.height, 2);
+    },
+  );
+
+  it("returns focus to More after closing size controls opened there", async () => {
+    await mount(fitState(true, 1), LOCAL);
+    const toggle = screen.getByRole("button", { name: "Responsive viewport" });
+    if (!toggle.parentElement) throw new Error("Missing responsive group");
+    toggle.parentElement.style.display = "none";
+    const more = screen.getByRole("button", { name: "More browser controls" });
+    fireEvent.pointerDown(more, { button: 0 });
+    fireEvent.click(
+      screen.getByRole("menuitem", { name: "Responsive viewport" }),
+    );
+    await settle();
+    const close = screen.getByRole("button", { name: "Close size controls" });
+    act(() => close.focus());
+    fireEvent.click(close);
+    await settle();
+    expect(document.activeElement).toBe(more);
+  });
+
+  it("leaves focus in a text input outside the size controls when they close", async () => {
+    await mount(fitState(true, 1), LOCAL);
+    await openRow();
+    const typing = document.createElement("textarea");
+    document.body.append(typing);
+    try {
+      act(() => typing.focus());
+
+      fireEvent.click(
+        screen.getByRole("button", { name: "Close size controls" }),
+      );
+      await settle();
+
+      expect(document.activeElement).toBe(typing);
+    } finally {
+      typing.remove();
+    }
+  });
+
+  it("returns focus to the toggle when the size controls close with focus inside them", async () => {
+    await mount(fitState(true, 1), LOCAL);
+    await openRow();
+    const close = screen.getByRole("button", { name: "Close size controls" });
+    expect(close.closest("[data-viewport-controls]")).not.toBeNull();
+    act(() => close.focus());
+
+    fireEvent.click(close);
+    await settle();
+
+    expect(document.activeElement).toBe(
+      screen.getByRole("button", { name: "Responsive viewport" }),
+    );
+  });
+
+  it.each([true, false])(
+    "dismisses a settled Fit row locally with Close size controls at 373x632 (holder %s)",
+    async (holder) => {
+      const { calls, reports } = await mount(fitState(holder, 1), LOCAL);
+      calls.reportViewport.mockClear();
+      await openRow();
+
+      fireEvent.click(
+        screen.getByRole("button", { name: "Close size controls" }),
+      );
+      await settle();
+
+      expect(
+        screen.queryByRole("button", { name: "Close size controls" }),
+      ).toBeNull();
+      expect(document.activeElement).toBe(
+        screen.getByRole("button", { name: "Responsive viewport" }),
+      );
+      expect(scale()).toBe(1);
+      expect(calls.setViewport).not.toHaveBeenCalled();
+      expect(reports()).toEqual([]);
+    },
+  );
+
+  it.each([true, false])(
+    "sends one Fit from a fixed size with the full closed-area geometry (holder %s)",
+    async (holder) => {
+      const { calls, reports, rerender } = await mount(
+        fixedState(holder, 1, { width: 390, height: 844 }),
+        LOCAL,
+      );
+      await openRow();
+
+      pickFromMenu("Fit to pane");
+      await settle();
+
+      expect(calls.setViewport).toHaveBeenCalledTimes(1);
+      expect(calls.setViewport).toHaveBeenCalledWith("session-1", "tab-1", {
+        mode: "fit",
+      });
+      expect(reports().filter((report) => report.claim)).toHaveLength(
+        holder ? 0 : 1,
+      );
+      if (!holder)
+        expect(
+          Math.max(...calls.reportViewport.mock.invocationCallOrder),
+        ).toBeLessThan(calls.setViewport.mock.invocationCallOrder[0]);
+
+      await rerender(fitState(true, 2), 1, LOCAL);
+
+      expect(
+        screen.queryByRole("button", { name: "Close size controls" }),
+      ).toBeNull();
+      expect(calls.setViewport).toHaveBeenCalledTimes(1);
+      for (const report of reports())
+        expect(report.geometry).toMatchObject(FULL);
+      expect(reports()).toHaveLength(holder ? 1 : 2);
+    },
+  );
+
+  it.each([true, false])(
+    "emits one fixed intent for a preset and no report from the row (holder %s)",
+    async (holder) => {
+      const { calls, reports, rerender } = await mount(
+        fitState(holder, 1),
+        LOCAL,
+      );
+      calls.reportViewport.mockClear();
+      await openRow();
+
+      pickFromMenu(/iPhone SE/);
+      await settle();
+
+      expect(calls.setViewport).toHaveBeenCalledTimes(1);
+      expect(calls.setViewport).toHaveBeenCalledWith("session-1", "tab-1", {
+        mode: "fixed",
+        width: 375,
+        height: 667,
+      });
+      expect(reports().filter((report) => report.claim)).toHaveLength(
+        holder ? 0 : 1,
+      );
+
+      await rerender(
+        fixedState(true, 2, { width: 375, height: 667 }),
+        1,
+        LOCAL,
+      );
+
+      expect(calls.setViewport).toHaveBeenCalledTimes(1);
+      for (const report of reports())
+        expect(report.geometry).toMatchObject(FULL);
+      expect(reports()).toHaveLength(holder ? 0 : 1);
+    },
+  );
+
+  it.each([true, false])(
+    "reports a finished desktop resize once while the row is open (holder %s)",
+    async (holder) => {
+      const { calls, reports } = await mount(fitState(holder, 1), LOCAL);
+      await openRow();
+      calls.reportViewport.mockClear();
+
+      layout.width = 300;
+      await settle();
+
+      expect(reports()).toMatchObject([
+        { claim: false, geometry: { width: 300, height: FULL.height } },
+      ]);
+      expect(calls.setViewport).not.toHaveBeenCalled();
+    },
+  );
+
+  it("keeps the page size while row error text appears, changes and clears", async () => {
+    const { calls, reports } = await mount(fitState(true, 1), LOCAL);
+    calls.reportViewport.mockClear();
+    await openRow();
+
+    const width = screen.getByRole("spinbutton", { name: "Viewport width" });
+    fireEvent.focus(width);
+    for (const invalid of ["1", "2"]) {
+      fireEvent.change(width, { target: { value: invalid } });
+      act(() => {
+        fireEvent.keyDown(width, { key: "Enter" });
+      });
+      await settle();
+      expect(screen.getByRole("alert")).toBeTruthy();
+    }
+    fireEvent.change(width, { target: { value: "500" } });
+    await settle();
+
+    expect(screen.queryByRole("alert")).toBeNull();
+    expect(calls.setViewport).not.toHaveBeenCalled();
+    expect(reports()).toEqual([]);
+  });
+
+  it.each([true, false])(
+    "opens a fixed size's editor only on request and closes it with no page change (holder %s)",
+    async (holder) => {
+      const { calls, reports } = await mount(
+        fixedState(holder, 1, { width: 390, height: 844 }),
+        LOCAL,
+      );
+      const closed = scale();
+      calls.reportViewport.mockClear();
+      expect(
+        screen.queryByRole("button", { name: "Close size controls" }),
+      ).toBeNull();
+      expect(
+        screen.queryByRole("spinbutton", { name: "Viewport width" }),
+      ).toBeNull();
+
+      await openRow();
+      expect(
+        screen.getByRole("spinbutton", { name: "Viewport width" }),
+      ).toBeTruthy();
+
+      fireEvent.click(
+        screen.getByRole("button", { name: "Close size controls" }),
+      );
+      await settle();
+
+      expect(
+        screen.queryByRole("spinbutton", { name: "Viewport width" }),
+      ).toBeNull();
+      expect(document.activeElement).toBe(
+        screen.getByRole("button", { name: "Responsive viewport" }),
+      );
+      expect(scale()).toBe(closed);
+      expect(screen.getByTestId("guest").textContent).toBe("390x844");
+      expect(calls.setViewport).not.toHaveBeenCalled();
+      expect(reports()).toEqual([]);
+    },
+  );
+
+  it("claims the full closed-area geometry on Take over from a fixed agent tab", async () => {
+    const setup = { ...LOCAL, agentDriven: true };
+    const { calls, reports, rerender } = await mount(
+      fixedState(false, 1, { width: 390, height: 844 }),
+      setup,
+    );
+    calls.reportViewport.mockClear();
+
+    fireEvent.click(screen.getByRole("button", { name: "Take over" }));
+    await settle();
+
+    expect(calls.takeOverTab).toHaveBeenCalledWith(
+      "session-1",
+      "tab-1",
+      VIEWER,
+    );
+    expect(reports()).toMatchObject([{ claim: true, geometry: FULL }]);
+
+    await rerender(fixedState(true, 2, { width: 390, height: 844 }), 1, setup);
+
+    expect(screen.queryByRole("button", { name: "Take over" })).toBeNull();
+    expect(reports()).toHaveLength(1);
+    expect(calls.setViewport).not.toHaveBeenCalled();
+  });
+
+  it("advertises the unchanged geometry once on reconnect with the row open", async () => {
+    const { calls, reports, rerender } = await mount(fitState(true, 1), LOCAL);
+    await openRow();
+    calls.reportViewport.mockClear();
+
+    await rerender(fitState(true, 1), 2, LOCAL);
+
+    expect(reports()).toMatchObject([{ claim: false, geometry: FULL }]);
+    expect(calls.setViewport).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    {
+      name: "a fixed tab",
+      state: fixedState(true, 1, { width: 390, height: 844 }),
+      row: false,
+    },
+    { name: "an open responsive row", state: fitState(true, 1), row: true },
+  ])(
+    "leaves the page alone while Find appears and disappears over $name",
+    async ({ state, row }) => {
+      useTileFindStore.getState().resetForTests();
+      const { calls, reports } = await mount(state, LOCAL);
+      if (row) await openRow();
+      const before = reports().length;
+
+      act(() => {
+        useTileFindStore.getState().openForTile(FIND_NODE.instanceId);
+      });
+      await settle();
+      expect(screen.getByRole("button", { name: "Close find" })).toBeTruthy();
+      act(() => {
+        useTileFindStore.getState().close(FIND_NODE.instanceId);
+      });
+      await settle();
+
+      expect(screen.queryByRole("button", { name: "Close find" })).toBeNull();
+      expect(reports()[0]?.geometry).toMatchObject(FULL);
+      expect(reports()).toHaveLength(before);
+      expect(calls.setViewport).not.toHaveBeenCalled();
+    },
+  );
+
+  it.each([
+    { name: "a dismissed row in Fit", state: fitState(true, 1) },
+    {
+      name: "a fixed size",
+      state: fixedState(true, 1, { width: 390, height: 844 }),
+    },
+  ])(
+    "changes only the preview when a notice comes and goes over $name",
+    async ({ state }) => {
+      const stream = { ...LOCAL, native: false };
+      const { calls, reports, rerender } = await mount(state, stream);
+      const without = scale();
+
+      await rerender(state, 1, { ...stream, notice: true });
+      expect(screen.getByTestId("notice")).toBeTruthy();
+      expect(scale()).toBeLessThan(without);
+
+      await rerender(state, 1, stream);
+      expect(scale()).toBe(without);
+      expect(calls.setViewport).not.toHaveBeenCalled();
+      expect(reports()).toHaveLength(1);
+      expect(reports()[0]?.geometry).toMatchObject(FULL);
+    },
+  );
+
+  /** Widths this tile painted or asked its guest for in every commit after its first claim. */
+  function widthsAfterClaim(): number[] {
+    const claimed = layout.log.indexOf("claim");
+    expect(claimed).toBeGreaterThanOrEqual(0);
+    const commits = layout.log
+      .slice(claimed + 1)
+      .flatMap((entry) => (entry === "claim" ? [] : [entry]));
+    expect(commits.length).toBeGreaterThan(0);
+    return commits
+      .flatMap((entry) => [entry.guest, entry.painted, entry.frame])
+      .filter(
+        (width): width is number => width !== null && !Number.isNaN(width),
+      );
+  }
+
+  const MINE = { width: 301, height: FULL.height };
+  const staleOther = (revision: number): BrowserViewportState =>
+    fitState(false, revision);
+
+  it.each([
+    { name: "stale at mount", first: staleOther(1), then: null },
+    {
+      name: "stale after no owner",
+      first: { ...fitState(true, 1), fitOwnerId: null, applied: null },
+      then: staleOther(2),
+    },
+    { name: "stale after no state", first: null, then: staleOther(2) },
+  ])(
+    "shows only this viewer's Fit from its opening claim until confirmed, never another holder's size ($name)",
+    async ({ first, then }) => {
+      layout.width = MINE.width;
+      vi.spyOn(document, "hasFocus").mockReturnValue(true);
+      const { reports, rerender } = await mount(first, LOCAL);
+      if (then !== null) await rerender(then, 1, LOCAL);
+      expect(layout.log).not.toContainEqual(
+        expect.objectContaining({ guest: FULL.width }),
+      );
+
+      expect(reports().filter((report) => report.claim)).toMatchObject([
+        { geometry: MINE },
+      ]);
+      expect(screen.getByTestId("guest").textContent).toBe("none");
+      expect(widthsAfterClaim()).not.toContain(FULL.width);
+
+      await rerender(
+        { ...fitState(true, 3), applied: { ...MINE, dpr: 1 } },
+        1,
+        LOCAL,
+      );
+      expect(widthsAfterClaim()).not.toContain(FULL.width);
+
+      // Another viewer taking the tab afterwards is genuine and still wins.
+      await rerender(staleOther(4), 1, LOCAL);
+      expect(screen.getByTestId("guest").textContent).toBe("373x632");
+    },
+  );
+
+  it.each([
+    { name: "a background mount", setup: { ...LOCAL, focused: false } },
+    { name: "a watch-only view", setup: { ...LOCAL, agentDriven: true } },
+  ])(
+    "follows a real other holder in $name until this viewer claims",
+    async ({ setup }) => {
+      layout.width = MINE.width;
+      vi.spyOn(document, "hasFocus").mockReturnValue(true);
+      const { reports } = await mount(staleOther(1), setup);
+
+      expect(reports().filter((report) => report.claim)).toEqual([]);
+      expect(screen.getByTestId("guest").textContent).toBe("373x632");
+
+      if (setup.agentDriven)
+        fireEvent.click(screen.getByRole("button", { name: "Take over" }));
+      else fireEvent.pointerDown(screen.getByTestId("page"));
+      await settle();
+
+      expect(reports().filter((report) => report.claim)).toMatchObject([
+        { geometry: MINE },
+      ]);
+      expect(screen.getByTestId("guest").textContent).toBe("none");
+      expect(widthsAfterClaim()).not.toContain(FULL.width);
+    },
+  );
+
+  const IPHONE_SE = { mode: "fixed", width: 375, height: 667 };
+
+  it("keeps the renderer on the previous Fit through a preset claim and holder echo before any native apply", async () => {
+    layout.width = 301;
+    const previous = fitState(false, 1);
+    const { calls, reports, rerender } = await mount(previous, LOCAL);
+    const held = Promise.withResolvers<void>();
+    calls.setViewport.mockImplementation(() => held.promise);
+    await openRow();
+
+    pickFromMenu(/iPhone SE/);
+    await settle();
+    // The host publishes the holder before it applies the fixed size.
+    await rerender({ ...previous, fitOwnerId: VIEWER, revision: 2 }, 1, LOCAL);
+
+    expect(reports().filter((report) => report.claim)).toMatchObject([
+      { geometry: { width: 301 } },
+    ]);
+    expect(calls.setViewport).toHaveBeenCalledWith(
+      "session-1",
+      "tab-1",
+      IPHONE_SE,
+    );
+    const guests = layout.log
+      .slice(layout.log.indexOf("claim") + 1)
+      .flatMap((entry) => (entry === "claim" ? [] : [entry.guest]));
+    expect(guests.length).toBeGreaterThan(0);
+    for (const guest of guests) expect(guest).toBe(FULL.width);
+
+    held.resolve();
+    await rerender(fixedState(true, 3, { width: 375, height: 667 }), 1, LOCAL);
+    expect(screen.getByTestId("guest").textContent).toBe("375x667");
+  });
+
+  it("sends Fit to pane after an earlier preset whose reply is still pending", async () => {
+    const setup = { ...LOCAL, native: false };
+    const { calls, rerender } = await mount(fitState(true, 1), setup);
+    const preset = Promise.withResolvers<void>();
+    const fit = Promise.withResolvers<void>();
+    calls.setViewport
+      .mockReturnValueOnce(preset.promise)
+      .mockReturnValueOnce(fit.promise);
+    await openRow();
+    pickFromMenu(/iPhone SE/);
+    await settle();
+
+    pickFromMenu("Fit to pane");
+    await settle();
+    expect(calls.setViewport.mock.calls.map(([, , intent]) => intent)).toEqual([
+      IPHONE_SE,
+      { mode: "fit" },
+    ]);
+
+    preset.resolve();
+    await rerender(fixedState(true, 2, { width: 375, height: 667 }), 1, setup);
+    fit.resolve();
+    await rerender(fitState(true, 3), 1, setup);
+    expect(
+      screen.queryByRole("button", { name: "Viewport dimensions" }),
+    ).toBeNull();
+  });
+
+  it("keeps preview controls usable on a watch-only fixed tab and scales locally", async () => {
+    const { calls, reports } = await mount(
+      fixedState(false, 1, { width: 390, height: 844 }),
+      { ...LOCAL, agentDriven: true },
+    );
+    calls.reportViewport.mockClear();
+    await openRow();
+
+    expect(screen.getByRole("button", { name: "Take over" })).toBeTruthy();
+    for (const name of [
+      "Preview scale",
+      "Viewport dimensions",
+      "Lock aspect ratio",
+    ])
+      expect(screen.getByRole("button", { name }).matches(":disabled")).toBe(
+        false,
+      );
+    expect(
+      screen
+        .getByRole("spinbutton", { name: "Viewport width" })
+        .matches(":disabled"),
+    ).toBe(true);
+
+    act(() => {
+      fireEvent.pointerDown(
+        screen.getByRole("button", { name: "Preview scale" }),
+        {
+          button: 0,
+        },
+      );
+    });
+    act(() => {
+      fireEvent.click(screen.getByRole("menuitemradio", { name: "50%" }));
+    });
+    await settle();
+
+    expect(scale()).toBe(0.5);
+    expect(calls.setViewport).not.toHaveBeenCalled();
+    expect(reports()).toEqual([]);
+
+    fireEvent.click(
+      screen.getByRole("button", { name: "Close size controls" }),
+    );
+    await settle();
+
+    expect(
+      screen.queryByRole("spinbutton", { name: "Viewport width" }),
+    ).toBeNull();
+    expect(document.activeElement).toBe(
+      screen.getByRole("button", { name: "Responsive viewport" }),
+    );
+    expect(screen.getByRole("button", { name: "Take over" })).toBeTruthy();
+    expect(calls.setViewport).not.toHaveBeenCalled();
+    expect(reports()).toEqual([]);
+  });
+
+  describe("a Fit from a fixed size's editor that is still in flight", () => {
+    const responsive = (): HTMLElement =>
+      screen.getByRole("button", { name: "Responsive viewport" });
+    const closeButton = (): HTMLElement | null =>
+      screen.queryByRole("button", { name: "Close size controls" });
+
+    async function mountWithFitInFlight() {
+      const mounted = await mount(
+        fixedState(true, 1, { width: 390, height: 844 }),
+        LOCAL,
+      );
+      const fit = Promise.withResolvers<void>();
+      mounted.calls.setViewport.mockReturnValueOnce(fit.promise);
+      await openRow();
+      pickFromMenu("Fit to pane");
+      await settle();
+      expect(mounted.calls.setViewport).toHaveBeenCalledTimes(1);
+      expect(mounted.calls.setViewport).toHaveBeenCalledWith(
+        "session-1",
+        "tab-1",
+        { mode: "fit" },
+      );
+      return { ...mounted, fit };
+    }
+
+    it("keeps the editor open, and closes it with the Fit's own answer", async () => {
+      const { calls, rerender, fit } = await mountWithFitInFlight();
+      expect(closeButton()).not.toBeNull();
+
+      fit.resolve();
+      await rerender(fitState(true, 2), 1, LOCAL);
+
+      expect(closeButton()).toBeNull();
+      expect(
+        screen.queryByRole("spinbutton", { name: "Viewport width" }),
+      ).toBeNull();
+      expect(document.activeElement).toBe(responsive());
+      expect(calls.setViewport).toHaveBeenCalledTimes(1);
+    });
+
+    it("leaves an editor reopened from the same trigger open, with its focused field", async () => {
+      const { calls, fit } = await mountWithFitInFlight();
+
+      fireEvent.click(
+        screen.getByRole("button", { name: "Close size controls" }),
+      );
+      await settle();
+      expect(closeButton()).toBeNull();
+      await openRow();
+      const width = screen.getByRole("spinbutton", { name: "Viewport width" });
+      act(() => width.focus());
+      expect(document.activeElement).toBe(width);
+
+      fit.resolve();
+      await settle();
+
+      expect(closeButton()).not.toBeNull();
+      expect(screen.getByRole("spinbutton", { name: "Viewport width" })).toBe(
+        width,
+      );
+      expect(document.activeElement).toBe(width);
+      expect(calls.setViewport).toHaveBeenCalledTimes(1);
+    });
+
+    function PairedTile(props: {
+      readonly tabId: string;
+      readonly instanceId: string;
+      readonly testId: string;
+    }): ReactElement {
+      const viewport = useBrowserViewport({
+        hostId: "host-1",
+        sessionId: "session-1",
+        tabId: props.tabId,
+        instanceId: props.instanceId,
+        registrationId: null,
+        visible: true,
+        disabled: false,
+        pageZoom: 1,
+        native: true,
+      });
+      return (
+        <section data-testid={props.testId}>
+          <BrowserTileToolbar
+            controller={tileController(viewport.controller)}
+            loading={false}
+            pictureInPicture={null}
+          />
+          <BrowserViewportFrame
+            controlsDisabled={false}
+            viewport={viewport}
+            surfaceRef={null}
+          >
+            <div />
+          </BrowserViewportFrame>
+        </section>
+      );
+    }
+
+    it("leaves another tile's focused size field alone when this tile's Fit answers", async () => {
+      const VIEWER_B = JSON.stringify(["window-a", "tile-b"]);
+      const stateA = fixedState(true, 1, { width: 390, height: 844 });
+      const stateB: BrowserViewportState = {
+        ...fixedState(true, 1, { width: 360, height: 640 }),
+        tabId: "tab-2",
+        fitOwnerId: VIEWER_B,
+      };
+      const setViewport = vi.fn<BrowserSessionsState["setViewport"]>(() =>
+        Promise.resolve(),
+      );
+      const fit = Promise.withResolvers<void>();
+      setViewport.mockReturnValueOnce(fit.promise);
+      const sessions: BrowserSessionsState = {
+        ...sessionsState(setViewport, stateA, vi.fn(), true),
+        viewports: { "tab-1": stateA, "tab-2": stateB },
+        items: [
+          sessionInfo({
+            sessionId: "session-1",
+            hostId: "host-1",
+            openedBy: "user",
+            tabs: [
+              tabInfo({ tabId: "tab-1", agentDriven: false }),
+              tabInfo({ tabId: "tab-2", agentDriven: false }),
+            ],
+          }),
+        ],
+      };
+      coordinatorSnapshot.value = sessions;
+      render(
+        <QueryClientProvider client={new QueryClient()}>
+          <BrowserSessionsContext.Provider value={sessions}>
+            <PaneSurfaceActivityContext.Provider
+              value={{ visible: true, focused: true }}
+            >
+              {[
+                { tabId: "tab-1", instanceId: "chrome-tile", testId: "tile-a" },
+                { tabId: "tab-2", instanceId: "tile-b", testId: "tile-b" },
+              ].map((tile) => (
+                <TileFindScope
+                  key={tile.testId}
+                  node={{ ...FIND_NODE, instanceId: `find-${tile.testId}` }}
+                  viewTabId="view-tab"
+                  tileId={tile.testId}
+                  epicId="epic-1"
+                  isActive
+                >
+                  <PairedTile {...tile} />
+                </TileFindScope>
+              ))}
+            </PaneSurfaceActivityContext.Provider>
+          </BrowserSessionsContext.Provider>
+        </QueryClientProvider>,
+      );
+      await settle();
+      const tileA = within(screen.getByTestId("tile-a"));
+      const tileB = within(screen.getByTestId("tile-b"));
+      const pressToggle = async (tile: typeof tileA): Promise<void> => {
+        const toggle = tile.getByRole("button", {
+          name: "Responsive viewport",
+        });
+        fireEvent.focus(toggle);
+        fireEvent.pointerDown(toggle, { button: 0 });
+        fireEvent.click(toggle);
+        await settle();
+      };
+
+      await pressToggle(tileA);
+      pickFromMenu("Fit to pane");
+      await settle();
+      expect(setViewport).toHaveBeenCalledExactlyOnceWith(
+        "session-1",
+        "tab-1",
+        {
+          mode: "fit",
+        },
+      );
+      await pressToggle(tileB);
+      const width = tileB.getByRole("spinbutton", { name: "Viewport width" });
+      act(() => width.focus());
+
+      fit.resolve();
+      await settle();
+
+      expect(document.activeElement).toBe(width);
+      expect(
+        tileA.queryByRole("button", { name: "Close size controls" }),
+      ).toBeNull();
+    });
+
+    it("does not pull focus back to the trigger after Close alone", async () => {
+      const { calls, fit } = await mountWithFitInFlight();
+
+      fireEvent.click(
+        screen.getByRole("button", { name: "Close size controls" }),
+      );
+      await settle();
+      expect(document.activeElement).toBe(responsive());
+      const more = screen.getByRole("button", {
+        name: "More browser controls",
+      });
+      act(() => more.focus());
+      expect(document.activeElement).toBe(more);
+
+      fit.resolve();
+      await settle();
+
+      expect(document.activeElement).toBe(more);
+      expect(closeButton()).toBeNull();
+      expect(calls.setViewport).toHaveBeenCalledTimes(1);
+    });
   });
 });

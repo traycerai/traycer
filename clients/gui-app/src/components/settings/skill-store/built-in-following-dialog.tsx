@@ -45,6 +45,12 @@ type BuiltInFollowingDialogProps = {
   /** The version a chat's card asked for: the dialog opens on History with it chosen. */
   readonly historyAt: string | null;
   readonly storeStatus: SkillListsStatus;
+  /**
+   * Traycer's own is opened beside the owner's changed copy of it on some
+   * tasks or bots: changing the built-in here means changing that copy, which
+   * has its own row, so this shows the text only.
+   */
+  readonly overridden: boolean;
   readonly client: HostClient<HostRpcRegistry> | null;
   readonly onClose: () => void;
   readonly onRemoved: () => void;
@@ -101,16 +107,13 @@ export function BuiltInFollowingDialog(
           skill={props.skill}
           reviewer={props.reviewer}
           storeStatus={props.storeStatus}
-          canRead={canRead}
+          canRead={!props.overridden && canRead}
           read={reread}
         />
       }
       pending={following.writing}
       freezePending={freezing}
-      canAct={
-        props.storeStatus !== "failed" &&
-        (canRead || !frozen || waitingCount > 0)
-      }
+      canAct={offersActions(props, { canRead, frozen, waitingCount })}
       canChange={canChange}
       canRemove={canRead ? waitingCount === 0 : false}
       files={
@@ -143,6 +146,25 @@ export function BuiltInFollowingDialog(
       onReset={null}
     />
   );
+}
+
+/**
+ * Freeze and Remove are offered while the text can be read or something is
+ * left to settle, and never beside a changed copy on some tasks or bots:
+ * changing the built-in there happens on the copy's own row.
+ */
+function offersActions(
+  props: BuiltInFollowingDialogProps,
+  state: {
+    readonly canRead: boolean;
+    readonly frozen: boolean;
+    readonly waitingCount: number;
+  },
+): boolean {
+  if (props.overridden || props.storeStatus === "failed") {
+    return false;
+  }
+  return state.canRead || !state.frozen || state.waitingCount > 0;
 }
 
 /**

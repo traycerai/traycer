@@ -648,6 +648,61 @@ describe("useCloseTabFlow", () => {
     expect(useEpicCanvasStore.getState().openTabOrder).toEqual([first, third]);
   });
 
+  it("keeps a Settings split with an empty side when closing tabs below a task", () => {
+    const taskId = useEpicCanvasStore.getState().openEpicTab("epic-a", "Alpha");
+    const taskRef = { kind: "epic" as const, id: taskId };
+    useTabsStore.setState({
+      version: 2,
+      items: [{ kind: "tab", id: tabItemId(taskRef), ref: taskRef }],
+      activeItemId: tabItemId(taskRef),
+      stripOrder: [taskRef],
+      systemTabs: { history: null, settings: null },
+    });
+    useTabsStore.getState().openSystemTab({
+      kind: "settings",
+      name: "Settings",
+      lastPath: "/settings/general",
+    });
+    useTabsStore.setState((state) => ({
+      ...state,
+      systemTabs: {
+        ...state.systemTabs,
+        settings: {
+          id: "settings",
+          kind: "settings",
+          name: "Settings",
+          lastPath: "/settings/general",
+          openedAsTab: true,
+        },
+      },
+    }));
+    const settingsRef = { kind: "settings" as const, id: "settings" };
+    useTabsStore.getState().createEmptySplit({
+      ref: settingsRef,
+      splitId: "split-settings-empty",
+      populatedSide: "left",
+      focusedSide: "left",
+      leftRatio: 0.5,
+    });
+
+    const { result } = renderHook(() => useCloseTabsAfter());
+    act(() => {
+      result.current(epicHeaderTab("epic-a", taskId, "Alpha"));
+    });
+
+    expect(useTabsStore.getState().items).toContainEqual(
+      expect.objectContaining({
+        id: "split-settings-empty",
+        kind: "split",
+        left: { kind: "tab", ref: settingsRef },
+        right: { kind: "empty" },
+      }),
+    );
+    expect(useTabsStore.getState().systemTabs.settings).toMatchObject({
+      openedAsTab: true,
+    });
+  });
+
   it("records closing the other tabs as one recovery entry", () => {
     const { a, b, c, refA } = seedThreeTabs();
 

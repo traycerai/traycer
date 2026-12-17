@@ -987,8 +987,8 @@ export function createElectronTabs(options: ElectronTabsOptions): ElectronTabs {
     const command = request.command;
     const ingressGeneration = connectionGeneration;
     // Check at send time: the guest can navigate or scroll while input waits.
-    // Touch stays with its document as the view moves during a gesture; the
-    // host decides whether a moved tap ends or is cancelled.
+    // Chromium keeps each finger on its original target while the view
+    // moves. The document check applies to the entire gesture.
     const refusal = (): string | null => {
       if (
         !isCurrentConnection(ingressGeneration) ||

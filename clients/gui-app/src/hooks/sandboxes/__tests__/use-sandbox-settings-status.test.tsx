@@ -149,16 +149,22 @@ function mount(
       {props.children}
     </QueryClientProvider>
   );
+  interface Props {
+    readonly transitionAt: number;
+    readonly guestConfigured?: boolean;
+  }
+  const initialProps: Props = { transitionAt: 1 };
   const view = renderHook(
-    (props: { readonly transitionAt: number }) =>
+    ({ transitionAt, guestConfigured }: Props) =>
       useSandboxSettingsStatus(
         sandboxSummaryFixture({
           hostId: HOST_ID,
           state: "awake",
-          lastTransitionAt: props.transitionAt,
+          lastTransitionAt: transitionAt,
+          ...(guestConfigured === undefined ? {} : { guestConfigured }),
         }),
       ),
-    { wrapper: Wrapper, initialProps: { transitionAt: 1 } },
+    { wrapper: Wrapper, initialProps },
   );
   return Object.assign(view, { probes: () => probes, reads: () => reads });
 }
@@ -184,6 +190,112 @@ describe("useSandboxSettingsStatus readiness", () => {
   it("is ready once a fresh status reports every item applied", async () => {
     const view = mount([() => APPLIED], [() => HOST_STATUS]);
     expect(view.result.current.ready).toBe(false);
+
+    await waitFor(() => {
+      expect(view.result.current.ready).toBe(true);
+    });
+  });
+
+  it("holds old applied item receipts until the current revision arrives", async () => {
+    const stale = {
+      ...APPLIED,
+      sandboxSettingsOperationId: "op-1",
+      desiredRevision: 6,
+    };
+    const current = {
+      ...APPLIED,
+      sandboxSettingsOperationId: "op-1",
+      desiredRevision: 6,
+      receivedRevision: 6,
+      appliedRevision: 6,
+    };
+    const view = mount([() => stale, () => current], [() => HOST_STATUS]);
+
+    await waitFor(() => {
+      expect(view.result.current.isSuccess).toBe(true);
+    });
+    expect(view.result.current.ready).toBe(false);
+    expect(view.result.current.failure).toBeNull();
+
+    await act(async () => {
+      await view.result.current.refetch();
+    });
+    await waitFor(() => {
+      expect(view.result.current.ready).toBe(true);
+    });
+  });
+
+  it("shows the setup failure from an unconfigured row without waiting for a host reply", () => {
+    const pending = gate();
+    const view = mount([() => pending.promise], [() => HOST_STATUS]);
+    view.rerender({ transitionAt: 1, guestConfigured: false });
+    expect(view.result.current.failure).toEqual({
+      applied: [],
+      notApplied: ["Sandbox setup"],
+    });
+    pending.resolve(APPLIED);
+  });
+
+  it("reports a failed applying setup despite old applied item receipts", async () => {
+    const failedSetup = {
+      ...APPLIED,
+      sandboxSettingsOperationId: "op-1",
+      desiredRevision: 6,
+      setup: { stage: "applying", state: "failed" },
+    };
+    const view = mount([() => failedSetup], [() => HOST_STATUS]);
+
+    await waitFor(() => {
+      expect(view.result.current.isSuccess).toBe(true);
+    });
+    expect(view.result.current.ready).toBe(false);
+    expect(view.result.current.failure).toEqual({
+      applied: [],
+      notApplied: ["Sandbox setup"],
+    });
+  });
+
+  it("keeps an older host ready when its applied revision lags and the operation is omitted", async () => {
+    const view = mount(
+      [() => ({ ...APPLIED, appliedRevision: 4 })],
+      [() => HOST_STATUS],
+    );
+
+    await waitFor(() => {
+      expect(view.result.current.ready).toBe(true);
+    });
+  });
+
+  it.each([
+    ["an unknown binding generation", { bindingGeneration: null }],
+    ["an applying setup", { setup: { stage: "applying", state: "running" } }],
+    ["a stalled setup", { setup: { stage: "applying", state: "stalled" } }],
+  ])("stays held on %s", async (_name, change) => {
+    const view = mount(
+      [() => ({ ...APPLIED, sandboxSettingsOperationId: "op-1", ...change })],
+      [() => HOST_STATUS],
+    );
+
+    await waitFor(() => {
+      expect(view.result.current.isSuccess).toBe(true);
+    });
+    expect(view.result.current.ready).toBe(false);
+    expect(view.result.current.failure).toBeNull();
+  });
+
+  it("keeps current settings ready when host reachability, stoppedAt or another setup stage changes", async () => {
+    const view = mount(
+      [
+        () => ({
+          ...APPLIED,
+          sandboxSettingsOperationId: "op-1",
+          reachability: "offline",
+          stoppedAt: 1,
+          setup: { stage: "moving_settings", state: "awaiting_consent" },
+        }),
+      ],
+      [() => HOST_STATUS],
+    );
 
     await waitFor(() => {
       expect(view.result.current.ready).toBe(true);
@@ -425,4 +537,18 @@ describe("useSandboxSettingsStatus readiness", () => {
       expect(view.result.current.ready).toBe(true);
     });
   });
+});
+
+it("a captured readiness callback sees a replacement receipt without a new callback", async () => {
+  const view = mount(
+    [() => APPLIED, () => status([{ kind: "variable", status: "pending" }])],
+    [() => HOST_STATUS],
+  );
+  await waitFor(() => expect(view.result.current.ready).toBe(true));
+  const { readyNow } = view.result.current;
+  expect(readyNow()).toBe(true);
+  await act(async () => {
+    await view.result.current.refetch();
+  });
+  expect(readyNow()).toBe(false);
 });
