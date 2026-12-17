@@ -116,43 +116,10 @@ const ALLOWED: readonly Allowed[] = [
       "the owner approved the sandbox presence row on canvas Profile row · presence states (2026-11-10, task732222ed)",
   },
   {
-    file: "gui-app/src/components/layout/tabs/side-strip/task-list-grouping.ts",
-    text: "Environments: All",
+    file: "gui-app/src/components/layout/tabs/side-strip/task-list-header.tsx",
+    text: "Environment",
     closedBy:
-      "the task list groups tasks by environment; the owner ruled the switcher is named Environments (2026-11-30)",
-  },
-  {
-    file: "gui-app/src/components/layout/tabs/side-strip/task-list-grouping.ts",
-    // The scanner joins a template's literal parts with a space.
-    text: "Environments:  ",
-    closedBy:
-      "the task list groups tasks by environment; the owner ruled the switcher is named Environments (2026-11-30)",
-  },
-  {
-    file: "gui-app/src/components/layout/tabs/side-strip/task-list-grouping.ts",
-    // The scanner joins a template's literal parts with a space.
-    text: "Environments:   environments",
-    closedBy:
-      "the owner ruled the switcher draws the bare count and says it in full in its tooltip and accessible name (2026-12-14)",
-  },
-  {
-    file: "gui-app/src/components/layout/tabs/side-strip/task-list-grouping.ts",
-    text: "All environments",
-    closedBy:
-      "the owner ruled the switcher draws the bare count and says it in full in its tooltip and accessible name (2026-12-14)",
-  },
-  {
-    file: "gui-app/src/components/layout/tabs/side-strip/task-list-grouping.ts",
-    // The scanner joins a template's literal parts with a space.
-    text: "  environments",
-    closedBy:
-      "the owner ruled the switcher draws the bare count and says it in full in its tooltip and accessible name (2026-12-14)",
-  },
-  {
-    file: "gui-app/src/components/layout/tabs/side-strip/task-list-environment-switcher.tsx",
-    text: "Environments",
-    closedBy:
-      "the task list groups tasks by environment; the owner ruled the switcher is named Environments (2026-11-30)",
+      "the owner ruled the task list's Group by names this choice Environment (Sidebar UX, 2026-12-16)",
   },
   {
     file: "gui-app/src/components/settings/skill-store/skills-picker.tsx",

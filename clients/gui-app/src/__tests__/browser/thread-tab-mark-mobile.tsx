@@ -1,7 +1,6 @@
 import { useEffect, type ReactNode } from "react";
 import { QueryClient } from "@tanstack/react-query";
-import * as Y from "yjs";
-import type { SnapshotMetaEpic } from "@traycer/protocol/host/epic/snapshot-meta";
+import type { EarlyMetaEpic } from "@traycer/protocol/host/epic/snapshot-meta";
 import { MobileCurrentTileBar } from "@/components/epic-canvas/mobile/mobile-current-tile-bar";
 import { MobileFrontTabInHeader } from "@/components/epic-canvas/mobile/mobile-front-tab-header";
 import { MobileTileLabel } from "@/components/epic-canvas/mobile/mobile-tile-label";
@@ -235,13 +234,8 @@ const messengerFactory = createFixtureMessengerFactory({
   },
 });
 
-function encodeBase64(bytes: Uint8Array): string {
-  return btoa(String.fromCharCode(...bytes));
-}
-
-function makeMeta(): SnapshotMetaEpic {
+function makeMeta(): EarlyMetaEpic {
   return {
-    schemaVersion: "1.0",
     epicLight: {
       id: EPIC_ID,
       title: "Task",
@@ -262,7 +256,6 @@ function makeMeta(): SnapshotMetaEpic {
     repoMapping: [],
     workspaceFolders: [],
     unresolvedRepos: [],
-    hostStateVectorBase64: encodeBase64(Y.encodeStateVector(new Y.Doc())),
   };
 }
 
@@ -270,8 +263,7 @@ const SESSION = openFixtureSessionAtHost(
   {
     epicId: EPIC_ID,
     userId: OWNER_ID,
-    meta: makeMeta(),
-    seedDoc: Y.encodeStateAsUpdate(new Y.Doc()),
+    context: makeMeta(),
   },
   HOST_ID,
 );

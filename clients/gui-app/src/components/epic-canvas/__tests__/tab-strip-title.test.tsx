@@ -39,7 +39,6 @@ import {
 } from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import * as Y from "yjs";
 import {
   publishAgentActivity,
   resetAgentActivity,
@@ -49,7 +48,15 @@ import { __getOpenEpicRegistryForTests } from "@/lib/registries/epic-session-reg
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
 import type { SplitDirection } from "@/stores/epics/canvas/types";
 import { TestEpicSessionWrapper } from "./test-epic-session";
-import { createEpicSessionTestHarness } from "./test-epic-session-harness";
+import type { ChatRecordSummaryV17 } from "@traycer/protocol/host/epic/chat-records";
+import {
+  listChatRecords,
+  listedChatRecord,
+} from "@/stores/epics/open-epic/test-support/lane-session-fixture";
+import {
+  createEpicSessionTestHarness,
+  type EpicHarnessSeed,
+} from "./test-epic-session-harness";
 
 import { anyTooltipHasText } from "@/components/ui/__tests__/tooltip-probe";
 import type { CloudChatSummary } from "@traycer/protocol/host/epic/cloud-chat";
@@ -168,30 +175,30 @@ let queryClient: QueryClient;
 // these tests read the status a chat's tab draws.
 const BOT_CHAT_ID = "bot-1";
 
-function seedChat(
-  chats: Y.Map<unknown>,
-  id: string,
-  parentId: string | null,
-): void {
-  const chat = new Y.Map<unknown>();
-  chat.set("id", id);
-  chat.set("title", "New chat");
-  chat.set("parentId", parentId);
-  chat.set("createdAt", 0);
-  chat.set("updatedAt", 0);
-  chat.set("messages", new Y.Array<unknown>());
-  chats.set(id, chat);
-}
+const CHAT_ROWS = [
+  listedChatRecord({
+    chatId: BOT_CHAT_ID,
+    title: "New chat",
+    parentChatId: null,
+    ownerUserId: "viewer-1",
+    originHostId: TAB.hostId,
+    docResident: true,
+  }),
+  listedChatRecord({
+    chatId: CHAT_ID,
+    title: "New chat",
+    parentChatId: BOT_CHAT_ID,
+    ownerUserId: "viewer-1",
+    originHostId: TAB.hostId,
+    docResident: true,
+  }),
+];
 
-function seedDocWithChat(doc: Y.Doc): void {
-  const epic = doc.getMap("epic");
-  const chats = new Y.Map<unknown>();
-  seedChat(chats, BOT_CHAT_ID, null);
-  seedChat(chats, CHAT_ID, BOT_CHAT_ID);
-  epic.set("title", "Epic");
-  epic.set("artifacts", new Y.Map<unknown>());
-  epic.set("chats", chats);
-}
+const SEED: EpicHarnessSeed = {
+  title: "Epic",
+  artifactRecords: [],
+  chats: CHAT_ROWS,
+};
 
 function renderTabStrip(tab: typeof TAB, canRenameTabs: boolean): void {
   const onSelectTab = vi.fn<(groupId: string, tabId: string) => void>();
@@ -259,32 +266,21 @@ function markChatWorking(): void {
   ]);
 }
 
-/**
- * Edit the root replica from outside it.
- *
- * A registry handle is a PRODUCTION handle and has no `Y.Doc` - the replica is
- * on the worker thread. The root-state port is the way in: decode the current
- * state, mutate the decoded copy, and send back only the DIFF as a local edit.
- *
- * The diff matters. Applying a whole freshly-built document instead would put
- * this test's own client id on ops for types the replica already has, and Yjs
- * would merge two independently-created `chats` maps rather than editing the
- * one that exists. Encoding against the state vector taken before the mutation
- * keeps the edit on the replica's own lineage.
- */
-async function setChatArchived(archivedAt: number | null): Promise<void> {
+/** Lists the tab's chat again with `edit`. A document-resident row changes at its own revision 0. */
+function listChatRowEdit(
+  edit: Pick<
+    ChatRecordSummaryV17,
+    "title" | "archived" | "archivedAt" | "updatedAt"
+  >,
+): void {
   const handle = __getOpenEpicRegistryForTests().get(EPIC_ID);
   if (handle === null) throw new Error("expected open epic handle");
-  const scratch = new Y.Doc();
-  Y.applyUpdate(scratch, await handle.encodeRootState());
-  const before = Y.encodeStateVector(scratch);
-  const chats: unknown = scratch.getMap("epic").get("chats");
-  if (!(chats instanceof Y.Map)) throw new Error("expected chats map");
-  const chat: unknown = chats.get(CHAT_ID);
-  if (!(chat instanceof Y.Map)) throw new Error("expected chat map");
-  chat.set("archivedAt", archivedAt);
-  await handle.applyRootUpdate(Y.encodeStateAsUpdate(scratch, before), true);
-  scratch.destroy();
+  listChatRecords(
+    handle,
+    CHAT_ROWS.map((row) =>
+      row.chatId === CHAT_ID ? { ...row, ...edit } : row,
+    ),
+  );
 }
 
 describe("TabStrip title", () => {
@@ -295,7 +291,7 @@ describe("TabStrip title", () => {
         mutations: { retry: false },
       },
     });
-    harness.install(seedDocWithChat, "owner");
+    harness.install(SEED, "owner");
     fleetIndicators.chats = {};
   });
 
@@ -314,10 +310,13 @@ describe("TabStrip title", () => {
 
     expect(screen.getAllByRole("tab", { name: "New chat" })).toHaveLength(1);
 
-    const handle = __getOpenEpicRegistryForTests().get(EPIC_ID);
-    if (handle === null) throw new Error("expected open epic handle");
-    await act(async () => {
-      await handle.store.getState().renameArtifact(CHAT_ID, "Generated title");
+    act(() => {
+      listChatRowEdit({
+        title: "Generated title",
+        archived: false,
+        archivedAt: null,
+        updatedAt: 0,
+      });
     });
 
     await waitFor(() => {
@@ -347,8 +346,13 @@ describe("TabStrip title", () => {
     const title = screen.getByTestId(`tab-title-${TAB.instanceId}`);
     expect(within(title).queryByText("Archived")).toBeNull();
 
-    await act(async () => {
-      await setChatArchived(123);
+    act(() => {
+      listChatRowEdit({
+        title: "New chat",
+        archived: true,
+        archivedAt: 123,
+        updatedAt: 0,
+      });
     });
 
     await waitFor(() => {
@@ -361,8 +365,13 @@ describe("TabStrip title", () => {
     );
     expect(screen.getByTestId(`tab-item-${TAB.instanceId}`)).toBeTruthy();
 
-    await act(async () => {
-      await setChatArchived(null);
+    act(() => {
+      listChatRowEdit({
+        title: "New chat",
+        archived: false,
+        archivedAt: null,
+        updatedAt: 0,
+      });
     });
 
     await waitFor(() => {
@@ -574,29 +583,13 @@ describe("TabStrip title", () => {
       screen.getByTestId(`tab-title-generating-${TAB.instanceId}`),
     ).toBeTruthy();
 
-    const handle = __getOpenEpicRegistryForTests().get(EPIC_ID);
-    if (handle === null) throw new Error("expected open epic handle");
-    // Through the root-state port, for the reason `setChatArchived` above
-    // gives: a registry handle has no `Y.Doc`, and the diff is what keeps this
-    // edit on the replica's own lineage.
-    await act(async () => {
-      const scratch = new Y.Doc();
-      Y.applyUpdate(scratch, await handle.encodeRootState());
-      const before = Y.encodeStateVector(scratch);
-      const chats = scratch.getMap<unknown>("epic").get("chats");
-      if (!(chats instanceof Y.Map)) {
-        throw new Error("expected chats map");
-      }
-      const chat: unknown = chats.get(CHAT_ID);
-      if (!(chat instanceof Y.Map)) {
-        throw new Error("expected chat map");
-      }
-      chat.set("updatedAt", Date.now() + 1_000);
-      await handle.applyRootUpdate(
-        Y.encodeStateAsUpdate(scratch, before),
-        true,
-      );
-      scratch.destroy();
+    act(() => {
+      listChatRowEdit({
+        title: "New chat",
+        archived: false,
+        archivedAt: null,
+        updatedAt: Date.now() + 1_000,
+      });
     });
 
     await waitFor(() => {

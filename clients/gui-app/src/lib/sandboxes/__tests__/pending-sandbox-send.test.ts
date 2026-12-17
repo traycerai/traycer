@@ -830,12 +830,6 @@ describe("returnPendingSandboxSend", () => {
       signInAsPendingSendOwner();
       const intro = {
         kind: "task" as const,
-        environment: {
-          id: "personal",
-          bucket: "personal" as const,
-          ownerId: null,
-          hostId: null,
-        },
         badgeColor: null,
         openedAt: 7,
         accountId: "user-1",
@@ -873,17 +867,11 @@ describe("returnPendingSandboxSend", () => {
     }
   });
 
-  it("gives a message held as a New factory back as a New task under the same environment", async () => {
+  it("gives a message held as a New factory back as a New task", async () => {
     const originalLocks = Object.getOwnPropertyDescriptor(navigator, "locks");
     Reflect.deleteProperty(navigator, "locks");
     try {
       signInAsPendingSendOwner();
-      const environment = {
-        id: "personal",
-        bucket: "personal" as const,
-        ownerId: null,
-        hostId: null,
-      };
       useStagedSandboxStore.getState().stage(SURFACE, NEW_TARGET);
       const id = handPendingSandboxSend({
         fromSurfaceKey: SURFACE,
@@ -892,7 +880,6 @@ describe("returnPendingSandboxSend", () => {
         content: MESSAGE_CONTENT,
         intro: {
           kind: "task",
-          environment,
           badgeColor: null,
           openedAt: 7,
           accountId: "user-1",
@@ -935,7 +922,6 @@ describe("returnPendingSandboxSend", () => {
           content: MESSAGE_CONTENT,
           intro: {
             kind: "task",
-            environment,
             badgeColor: null,
             openedAt: 7,
             accountId: "user-1",

@@ -64,9 +64,9 @@ import {
   makeOpenableNodeRef,
   type EpicCanvasTileRef,
 } from "@/stores/epics/canvas/types";
-import type { EpicStreamClientFactory } from "@/stores/epics/open-epic/store";
 import type { OpenEpicStoreHandle } from "@/stores/epics/open-epic/store";
 import { openStoreForTest } from "@/stores/epics/open-epic/test-support/open-store-for-test";
+import { silentLaneFactories } from "@/stores/epics/open-epic/test-support/lane-session-fixture";
 
 /**
  * A route that names an agent by its public id (`focusAgentPublicId`) asks
@@ -196,15 +196,6 @@ const canvasHost = vi.hoisted(() => ({ id: "host-1" }));
 vi.mock("@/components/epic-canvas/hooks/use-canvas-host-id", () => ({
   useCanvasHostId: () => canvasHost.id,
 }));
-
-const noopStreamClientFactory: EpicStreamClientFactory = () => ({
-  applyUpdate: () => undefined,
-  awareness: () => undefined,
-  applyArtifactRoomUpdate: () => undefined,
-  artifactRoomAwareness: () => undefined,
-  retryMigration: () => undefined,
-  close: () => undefined,
-});
 
 function agentAnswer(overrides: { readonly taskId: string }): ReferencedAgent {
   return {
@@ -490,10 +481,7 @@ function mountWith(
   const handle = openStoreForTest({
     epicId: TASK_ID,
     userId: null,
-    factories: {
-      streamClientFactory: noopStreamClientFactory,
-      laneSelection: null,
-    },
+    factories: silentLaneFactories(),
     writeCommand: null,
   });
   prepare(handle);

@@ -15,10 +15,6 @@ import {
   registerNewTaskTarget,
   startNewTask,
 } from "@/components/task-bots/new-conversation-actions";
-import type {
-  IntroDraftEnvironment,
-  IntroDraftSpec,
-} from "@/components/task-bots/intro-drafts";
 import {
   __resetTabNavigationControllerForTesting,
   tabNavigationController,
@@ -36,15 +32,6 @@ import {
 } from "@/stores/tabs/layout";
 import { useTabsStore } from "@/stores/tabs/store";
 import type { TabRef } from "@/stores/tabs/types";
-
-const TEAM: IntroDraftEnvironment = {
-  id: "env-acme",
-  bucket: "team",
-  ownerId: "org-acme",
-  hostId: null,
-};
-
-const SPEC: IntroDraftSpec = { environment: TEAM };
 
 const dormant: UseNavigateResult<string> = vi.fn();
 
@@ -100,16 +87,9 @@ function observeDraftNew(navigate: UseNavigateResult<string>): void {
   );
 }
 
-/** Registers where a new task starts, as the app shell does. */
+/** Registers the navigation a new task opens with, as the app shell does. */
 function publishTarget(): void {
-  published.push(
-    registerNewTaskTarget({
-      spec: SPEC,
-      environments: [],
-      navigate: dormant,
-      answered: true,
-    }),
-  );
+  published.push(registerNewTaskTarget({ navigate: dormant }));
 }
 
 const published: Array<() => void> = [];
@@ -128,40 +108,23 @@ afterEach(() => {
 });
 
 describe("a window landing on /draft/new with nothing restored", () => {
-  it("opens on a draft marked as a new task under where the task list starts one", () => {
-    publishTarget();
+  it("opens on a draft marked as a new task at once, before the shell publishes its navigation", () => {
     const nav = makeNavigate();
 
     observeDraftNew(nav.navigate);
 
     const drafts = useLandingDraftStore.getState().drafts;
     expect(drafts).toHaveLength(1);
-    expect(drafts[0].intro).toMatchObject({ kind: "task", environment: TEAM });
+    expect(drafts[0].intro).toMatchObject({ kind: "task" });
     expect(nav.calls).toHaveLength(1);
     expect(nav.calls[0].params).toEqual({ draftId: drafts[0].id });
-  });
-
-  it("marks the draft once the shell publishes where a new task starts, when it had not yet", () => {
-    const nav = makeNavigate();
-
-    observeDraftNew(nav.navigate);
-
-    const [minted] = useLandingDraftStore.getState().drafts;
-    expect(minted.intro).toBeUndefined();
-
-    publishTarget();
-
-    expect(useLandingDraftStore.getState().drafts[0].intro).toMatchObject({
-      kind: "task",
-      environment: TEAM,
-    });
   });
 
   it("opens on one draft: the New task control that follows reuses it", () => {
     publishTarget();
     observeDraftNew(makeNavigate().navigate);
 
-    startNewTask({ replace: false, environmentId: null });
+    startNewTask({ replace: false });
 
     expect(useLandingDraftStore.getState().drafts).toHaveLength(1);
   });

@@ -34,6 +34,7 @@ import {
   SplitSquareHorizontal,
   SplitSquareVertical,
   Trash2,
+  ArrowLeftRight,
   X,
 } from "lucide-react";
 import { LayoutGroup, useReducedMotion, type Transition } from "motion/react";
@@ -1647,6 +1648,10 @@ function renderFixedTabIcon(
       return <Lock className="size-3.5 shrink-0 text-muted-foreground" />;
     case "deleted-artifacts":
       return <Trash2 className="size-3.5 shrink-0 text-muted-foreground" />;
+    case "agent-conversation":
+      return (
+        <ArrowLeftRight className="size-3.5 shrink-0 text-muted-foreground" />
+      );
     case "simulator":
       return <Smartphone className="size-3.5 shrink-0 text-muted-foreground" />;
     default:

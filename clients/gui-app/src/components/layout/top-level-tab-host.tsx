@@ -541,7 +541,7 @@ function useHomeTabDisabledFallback(
     // nothing one Back press away, and Back is the one gesture a user
     // reaches for when a surface changes under them.
     if (existingDraftId === null) {
-      startNewTask({ replace: true, environmentId: null });
+      startNewTask({ replace: true });
       return;
     }
     navigateToTabIntent(navigate, draftTabIntent(existingDraftId), {

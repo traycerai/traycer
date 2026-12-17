@@ -88,6 +88,69 @@ test.describe("Focused bot exchange line layout", () => {
     expect(firstBox.y).toBeLessThan(secondBox.y);
     expect(secondBox.y + secondBox.height).toBeLessThanOrEqual(bubbleBox.y);
   });
+
+  test("joins received bots into one centred line before the next bubble", async ({
+    page,
+  }) => {
+    await open(page, "received");
+    const lines = page.locator('[data-courier-exchange-line="received"]');
+    await expect(lines).toHaveCount(1);
+    const line = lines.first();
+    const text = line.locator("p");
+    await expect(text).toContainText(/Heard from.*Changelog bot.*Feed watcher/);
+    await expect(line).not.toContainText("Build checker");
+    await expect(page.locator("body")).not.toContainText("Build checker");
+    const column = line.locator("xpath=ancestor::*[@data-message-id][1]");
+    const today = page.getByText("Today", { exact: true });
+    const bubble = page.locator("[data-courier-bubble]").filter({
+      has: page.getByText("Both answers are in. Drafting the notes now."),
+    });
+    const lineBox = await boxOf(text);
+    const columnBox = await boxOf(column);
+    const todayBox = await boxOf(today);
+    const bubbleBox = await boxOf(bubble);
+
+    expect(
+      Math.abs(
+        lineBox.x + lineBox.width / 2 - (columnBox.x + columnBox.width / 2),
+      ),
+    ).toBeLessThanOrEqual(2);
+    expect(todayBox.y + todayBox.height).toBeLessThanOrEqual(lineBox.y);
+    expect(lineBox.y + lineBox.height).toBeLessThanOrEqual(bubbleBox.y);
+  });
+
+  test("joins received lines across an answer the courier list hides", async ({
+    page,
+  }) => {
+    await open(page, "hidden-answer");
+    const lines = page.locator('[data-courier-exchange-line="received"]');
+    await expect(lines).toHaveCount(1);
+    await expect(lines.first().locator("p")).toContainText(
+      /Heard from.*Changelog bot.*Feed watcher/,
+    );
+    await expect(page.getByText("Both answers arrived.")).toBeVisible();
+    await expect(page.locator("body")).not.toContainText("zebra-17");
+  });
+
+  test("shows sent and received lines for the same thread", async ({
+    page,
+  }) => {
+    await open(page, "received-thread");
+    const sent = page.locator('[data-courier-exchange-line="sent"]');
+    const received = page.locator('[data-courier-exchange-line="received"]');
+    await expect(sent).toHaveCount(1);
+    await expect(received).toHaveCount(1);
+    await expect(sent.locator("p")).toContainText("Messaged");
+    await expect(received.locator("p")).toContainText("Heard from");
+    await expect(
+      sent.getByRole("button", { name: "Changelog wording" }),
+    ).toBeVisible();
+    await expect(
+      received.getByRole("button", { name: "Changelog wording" }),
+    ).toBeVisible();
+    await expect(sent.getByTestId("thread-mark")).toBeVisible();
+    await expect(received.getByTestId("thread-mark")).toBeVisible();
+  });
 });
 
 test.describe("Focused bot exchange line on a narrow phone", () => {
@@ -177,5 +240,54 @@ test.describe("Focused bot exchange line on a narrow phone", () => {
       expect(hit).toBe(true);
     }
     await session.detach();
+  });
+
+  test("received long names stay on one line, within the viewport, and hittable", async ({
+    page,
+  }) => {
+    await page.goto(
+      `${fixture("courier-bot-exchange-line")}?case=received&long=1`,
+    );
+    const line = page.locator('[data-courier-exchange-line="received"]');
+    await expect(line).toBeVisible();
+    await page.evaluate(() => document.fonts.ready);
+    await expect
+      .poll(() => line.evaluate((node) => node.getBoundingClientRect().width))
+      .toBeGreaterThan(0);
+
+    const lineBox = await boxOf(line);
+    expect(lineBox.x).toBeGreaterThanOrEqual(0);
+    expect(lineBox.x + lineBox.width).toBeLessThanOrEqual(390);
+    expect(
+      await line.evaluate((node) => node.scrollWidth <= node.clientWidth),
+    ).toBe(true);
+    const paragraph = line.locator("p");
+    const visualLines = await paragraph.evaluate((node) => {
+      const range = document.createRange();
+      range.selectNodeContents(node);
+      const lineHeight = Number.parseFloat(getComputedStyle(node).lineHeight);
+      const tops = Array.from(range.getClientRects(), (rect) => rect.top).sort(
+        (left, right) => left - right,
+      );
+      const distinct: number[] = [];
+      for (const top of tops) {
+        if (distinct.every((known) => Math.abs(known - top) > lineHeight / 2)) {
+          distinct.push(top);
+        }
+      }
+      return distinct.length;
+    });
+    expect(visualLines).toBe(1);
+
+    for (const button of await line.getByRole("button").all()) {
+      const bounds = await boxOf(button);
+      const hit = await button.evaluate(
+        (node, point) =>
+          document.elementFromPoint(point.x, point.y)?.closest("button") ===
+          node,
+        { x: bounds.x + bounds.width / 2, y: bounds.y + bounds.height / 2 },
+      );
+      expect(hit).toBe(true);
+    }
   });
 });

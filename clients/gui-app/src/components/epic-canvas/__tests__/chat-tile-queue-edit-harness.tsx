@@ -13,7 +13,6 @@ import {
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { toast } from "sonner";
 import { TooltipProvider } from "@/components/ui/tooltip";
-import * as Y from "yjs";
 import type { WorktreeIntent } from "@traycer/protocol/host/worktree-schemas";
 import type { ManagedCommand } from "@traycer/protocol/host/managed-command/unary-schemas";
 import type { JsonContent } from "@traycer/protocol/common/registry";
@@ -48,7 +47,11 @@ import {
   installLegendListViewportMetrics,
 } from "@/components/chat/__tests__/legend-list-test-environment";
 import { TestEpicSessionWrapper } from "./test-epic-session";
-import { createEpicSessionTestHarness } from "./test-epic-session-harness";
+import {
+  createEpicSessionTestHarness,
+  type EpicHarnessSeed,
+} from "./test-epic-session-harness";
+import { listedChatRecord } from "@/stores/epics/open-epic/test-support/lane-session-fixture";
 import { resetFocusedComposerControlsForTests } from "@/lib/commands/composer-controls-registry";
 import {
   selectorCapture,
@@ -159,31 +162,27 @@ export function editingPillQueueItemId(): string | null {
 }
 
 const epicHarness = createEpicSessionTestHarness(EPIC_ID);
+
+/** Holds the task's chat record list back, for a case whose subject is the chat's record not having landed. */
+export function holdChatRecordList(): () => void {
+  return epicHarness.holdRecordList();
+}
 export const chatHarness = createChatHarness();
 
-function seedDocWithChat(doc: Y.Doc): void {
-  const epic = doc.getMap("epic");
-  const chats = new Y.Map<unknown>();
-  const chat = new Y.Map<unknown>();
-  chat.set("id", CHAT_ARTIFACT.id);
-  chat.set("title", CHAT_ARTIFACT.name);
-  chat.set("parentId", null);
-  chat.set("createdAt", 0);
-  chat.set("updatedAt", 0);
-  const messages = new Y.Array<unknown>();
-  messages.push([
-    {
-      role: "user",
-      content: "Host chat content",
-      timestamp: 1,
-    },
-  ]);
-  chat.set("messages", messages);
-  chats.set(CHAT_ARTIFACT.id, chat);
-  epic.set("title", "Epic Queue Edit Steer");
-  epic.set("artifacts", new Y.Map<unknown>());
-  epic.set("chats", chats);
-}
+const SEED: EpicHarnessSeed = {
+  title: "Epic Queue Edit Steer",
+  artifactRecords: [],
+  chats: [
+    listedChatRecord({
+      chatId: CHAT_ARTIFACT.id,
+      title: CHAT_ARTIFACT.name,
+      parentChatId: null,
+      ownerUserId: "owner-1",
+      originHostId: CHAT_ARTIFACT.hostId,
+      docResident: true,
+    }),
+  ],
+};
 
 function createChatHarness(): {
   readonly sent: ChatSubscribeClientFrame[];
@@ -524,7 +523,7 @@ export function resetQueueEditTileTest(): void {
   useWorktreeIntentStagingStore.getState().resetForTests();
   hostState.turnRunning = true;
   tileSlashLookups.length = 0;
-  epicHarness.install(seedDocWithChat, "editor");
+  epicHarness.install(SEED, "editor");
   chatHarness.install("owner", []);
 }
 

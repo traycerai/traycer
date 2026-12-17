@@ -11,13 +11,13 @@ import { chatProjection } from "@/components/chat/__tests__/agent-reference-chip
 import { TextSegment } from "@/components/chat/segments/text-segment";
 import type { EpicTileNavigation } from "@/hooks/epic/use-epic-tile-navigation";
 import { EpicSessionContext } from "@/lib/registries/epic-session-registry";
-import { type EpicStreamClientFactory } from "@/stores/epics/open-epic/store";
 import { TILE_NOT_PLACED } from "@/stores/epics/canvas/actions";
 
 import {
   openStoreForTest,
   type OpenedStoreForTest,
 } from "@/stores/epics/open-epic/test-support/open-store-for-test";
+import { silentLaneFactories } from "@/stores/epics/open-epic/test-support/lane-session-fixture";
 
 const KNOWN_AGENT_ID = "be923cf0-e487-4572-b76b-8c70cf6136dd";
 const KNOWN_ROLE_CLAIM_ID = "e901561e-f565-461f-8f45-b9bd1c3dd07d";
@@ -93,15 +93,6 @@ const COMPLETE_BLOCK = [
   "</TRAYCER_NEXT_STEPS>",
 ].join("\n");
 
-const noopStreamClientFactory: EpicStreamClientFactory = () => ({
-  applyUpdate: () => undefined,
-  awareness: () => undefined,
-  applyArtifactRoomUpdate: () => undefined,
-  artifactRoomAwareness: () => undefined,
-  retryMigration: () => undefined,
-  close: () => undefined,
-});
-
 let epicHandle: OpenedStoreForTest;
 
 function render(ui: ReactElement) {
@@ -130,15 +121,7 @@ describe("TextSegment next steps rendering", () => {
     epicHandle = openStoreForTest({
       epicId: "epic-1",
       userId: null,
-      // The factories go to the COMPOSITION now, not the store:
-      // `createOpenEpicStore` stopped constructing a runtime, so a
-      // suite that used to hand it a `streamClientFactory` has nothing
-      // to hand it. `handle.doc` still resolves because this harness
-      // builds the runtime in THIS thread.
-      factories: {
-        streamClientFactory: noopStreamClientFactory,
-        laneSelection: null,
-      },
+      factories: silentLaneFactories(),
       // Explicit: `null` means this suite never writes, so a write in
       // one that said so fails rather than resolving quietly.
       writeCommand: null,

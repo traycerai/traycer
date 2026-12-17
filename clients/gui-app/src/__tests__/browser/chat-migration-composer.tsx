@@ -335,7 +335,11 @@ const OPEN: Partial<ChatMigrationResult> = { exemptChatIds: NAMED };
 
 const REASONS: Readonly<Record<Reason, Partial<ChatMigrationResult>>> = {
   updating: { kindlessAreUpdating: true },
-  unchecked: { uncheckedChatIds: NAMED },
+  unchecked: {
+    uncheckedChatIds: [
+      { ownerUserId: OWNER_ID, chatId: CHAT_ID, reason: "unreachable" },
+    ],
+  },
   "set-aside": { setAsideChatIds: NAMED },
 };
 

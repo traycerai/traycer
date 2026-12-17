@@ -37,16 +37,7 @@ import {
   type LandingSendsBridge,
 } from "@/lib/persist/landing-sends-port";
 import { openBoundLandingWindow } from "@/components/home/__tests__/bound-landing-window.fixture";
-import {
-  markNewDraftAsNewTask,
-  registerNewTaskTarget,
-  __resetNewTaskActionsForTesting,
-} from "@/components/task-bots/new-conversation-actions";
-import * as newTaskActionsModule from "@/components/task-bots/new-conversation-actions";
-import type {
-  IntroDraftEnvironment,
-  IntroDraftSpec,
-} from "@/components/task-bots/intro-drafts";
+import { markOpenedDraftAsNewTask } from "@/components/task-bots/intro-drafts";
 import {
   flushLandingDraftProjection,
   setLandingDraftDesktopProjectionBridge,
@@ -73,13 +64,6 @@ const LOCAL_HOST_ENTRY = {
   version: "0.0.0-mock",
   transportDialability: "dialable",
 } as const;
-const LOCAL_ENVIRONMENT: IntroDraftEnvironment = {
-  id: "local-marked-task",
-  bucket: "local",
-  ownerId: null,
-  hostId: LOCAL_HOST_ID,
-};
-const TASK_SPEC: IntroDraftSpec = { environment: LOCAL_ENVIRONMENT };
 
 type FixturePhase =
   | "fixture-started"
@@ -118,11 +102,9 @@ type AwaitedEvent =
   | "composer-ready"
   | "projection-flush"
   | "initial-owner-query"
-  | "hold-start"
   | "deadline-start"
   | "write-press"
   | "owner-read"
-  | "hold-release"
   | "admission-start"
   | "signout-delete"
   | "admission-result"
@@ -160,10 +142,8 @@ interface AdmissionFixture {
   readonly signIn: RealSignInBinding;
   readonly view: RenderResult;
   readonly ownerReadStarted: Promise<void>;
-  readonly provisionalHoldStarted: Promise<{ hold: Promise<void> }>;
   readonly authOwnerAnswer: Promise<HostOwnershipResult>;
   readonly ownerAnswer: (result: HostOwnershipResult) => void;
-  readonly answerDirectory: () => void;
   readonly admissionStarted: Promise<{
     admission: Promise<LandingPlacementRefusal | null> | null;
   }>;
@@ -255,8 +235,6 @@ async function makeAdmissionFixture(
   let signIn: RealSignInBinding | null = null;
   let main: LandingSendsTestMain | null = null;
   let view: RenderResult | null = null;
-  let unregister = (): void => undefined;
-  let answerDirectory = (): void => undefined;
   let activeDeadline: LandingSendDeadline | null = null;
   let disposePromise: Promise<void> | null = null;
   let closeMain = (_keepDirectory: boolean): Promise<void> => Promise.resolve();
@@ -326,7 +304,6 @@ async function makeAdmissionFixture(
       // Only Date is mocked in the expiry control; restore it before draining.
       attempt(() => vi.useRealTimers());
       createAnswer.resolve({ refusal: { message: "cleanup" } });
-      attempt(answerDirectory);
       try {
         await finishCreate();
       } catch (error: unknown) {
@@ -336,9 +313,6 @@ async function makeAdmissionFixture(
       }
       attempt(stopRuntime);
       attempt(() => view?.unmount());
-      attempt(answerDirectory);
-      attempt(unregister);
-      attempt(__resetNewTaskActionsForTesting);
       attempt(() => signIn?.dispose());
       try {
         try {
@@ -466,9 +440,6 @@ async function makeAdmissionFixture(
     installDesktopLandingSends(recordingBridge);
 
     const ownerReadStarted = Promise.withResolvers<void>();
-    const provisionalHoldStarted = Promise.withResolvers<{
-      hold: Promise<void>;
-    }>();
     const authOwnerAnswer = Promise.withResolvers<HostOwnershipResult>();
     let ownerReads = 0;
     vi.spyOn(activeSignIn.runnerHost, "readHostOwnership").mockImplementation(
@@ -538,16 +509,6 @@ async function makeAdmissionFixture(
       },
     );
 
-    const sendHold = newTaskActionsModule.newTaskSendHold;
-    vi.spyOn(newTaskActionsModule, "newTaskSendHold").mockImplementation(
-      (draftId) => {
-        const hold = sendHold(draftId);
-        if (draftId === id && hold !== null)
-          provisionalHoldStarted.resolve({ hold });
-        return hold;
-      },
-    );
-
     const capturedWritePress = Promise.withResolvers<WritePress>();
     const useWritePress = writePressModule.useWritePress;
     vi.spyOn(writePressModule, "useWritePress").mockImplementation(() => {
@@ -607,25 +568,7 @@ async function makeAdmissionFixture(
       if (runtime.store.getState().isSubmitting)
         await drain(runtimeSettled.promise, "runtime-drain-incomplete");
     };
-    unregister = registerNewTaskTarget({
-      spec: TASK_SPEC,
-      environments: [],
-      navigate: vi.fn(),
-      answered: false,
-    });
-    let directoryAnswered = false;
-    answerDirectory = () => {
-      if (directoryAnswered) return;
-      directoryAnswered = true;
-      unregister();
-      unregister = registerNewTaskTarget({
-        spec: TASK_SPEC,
-        environments: [],
-        navigate: vi.fn(),
-        answered: true,
-      });
-    };
-    markNewDraftAsNewTask(id);
+    markOpenedDraftAsNewTask(id);
     view = mountComposerWithHostBinding(id, null, activeSignIn.binding);
     await wait("composer-ready", prepareComposerContent());
     act(() => draftRuntimeRegistry.flush(id));
@@ -643,12 +586,12 @@ async function makeAdmissionFixture(
     expect(rendererDraft).toMatchObject({
       id,
       content: TYPED,
-      intro: { kind: "task", environment: LOCAL_ENVIRONMENT },
+      intro: { kind: "task" },
     });
     expect(mainCopy.content).toBeNull();
     expect(mainCopy.deviceOnly).toMatchObject({
       content: TYPED,
-      intro: { kind: "task", environment: LOCAL_ENVIRONMENT },
+      intro: { kind: "task" },
     });
     phase("projection-saved");
     const queryClient = host.composerQueryClient;
@@ -688,10 +631,8 @@ async function makeAdmissionFixture(
       signIn: activeSignIn,
       view,
       ownerReadStarted: ownerReadStarted.promise,
-      provisionalHoldStarted: provisionalHoldStarted.promise,
       authOwnerAnswer: authOwnerAnswer.promise,
       ownerAnswer: (result) => ownerAnswer.resolve(result),
-      answerDirectory,
       admissionStarted: admissionStarted.promise,
       admissionSettled: admissionSettled.promise,
       writePress: capturedWritePress.promise,
@@ -739,11 +680,23 @@ function resetLocalOwnerQuery(fixture: AdmissionFixture): Promise<void> {
   return reset.started;
 }
 
+/**
+ * Press Send in the same task the owner read started in. The query tells its
+ * observers on a later task, so the composer has not yet drawn the read
+ * (`ownerReadPending`, which blocks Send once drawn): Send is accepted, and
+ * its admission waits on the read in flight. That window is what this file
+ * covers, so a press the composer would refuse fails here, not later as a
+ * wait that never ends.
+ */
 function press(): void {
-  fireEvent.click(screen.getByRole("button", { name: "Submit landing" }));
+  const send = screen.getByRole<HTMLButtonElement>("button", {
+    name: "Submit landing",
+  });
+  expect(send.disabled).toBe(false);
+  fireEvent.click(send);
 }
 
-describe("a marked local task admitted before Send", () => {
+describe("a new task on the person's own computer admitted before Send", () => {
   afterEach(() => {
     useAuthStore.setState({
       status: "signed-out",
@@ -755,13 +708,10 @@ describe("a marked local task admitted before Send", () => {
     setLandingDraftDesktopProjectionBridge(null);
   });
 
-  it("does not submit the original local draft after its sign-in ends during owner admission", async ({
+  it("does not submit the new task after its sign-in ends during owner admission", async ({
     signal,
   }) => {
-    const fixture = await makeAdmissionFixture(
-      "marked-local-stale-press",
-      signal,
-    );
+    const fixture = await makeAdmissionFixture("new-task-stale-press", signal);
     onTestFinished(fixture.dispose);
     const originalEra = fixture.signIn.auth.currentAuthEra();
     let signOut: Promise<boolean> | null = null;
@@ -824,11 +774,16 @@ describe("a marked local task admitted before Send", () => {
         }).disabled,
       ).toBe(false);
 
+      // The owner read is pending when Send is pressed, so the admission
+      // waits for its answer.
+      const reset = resetLocalOwnerQuery(fixture);
+      ownerReset = reset;
+      await fixture.wait("owner-read", fixture.ownerReadStarted);
+      expect(
+        queryIs(fixture.queryClient, fixture.queryKey, "pending", "fetching"),
+      ).toBe(true);
+
       press();
-      const { hold } = await fixture.wait(
-        "hold-start",
-        fixture.provisionalHoldStarted,
-      );
       const deadline = await fixture.wait("deadline-start", fixture.deadline);
       const originalWritePress = await fixture.wait(
         "write-press",
@@ -838,16 +793,6 @@ describe("a marked local task admitted before Send", () => {
       if (originalSignIn === null)
         throw new Error("the Send did not capture a signed-in write press");
       expect(originalSignIn.isCurrent()).toBe(true);
-      const reset = resetLocalOwnerQuery(fixture);
-      ownerReset = reset;
-      await fixture.wait("owner-read", fixture.ownerReadStarted);
-      expect(
-        queryIs(fixture.queryClient, fixture.queryKey, "pending", "fetching"),
-      ).toBe(true);
-      expect(mainDeliveries(fixture)).toEqual([]);
-      expect(createEpic).not.toHaveBeenCalled();
-      act(() => fixture.answerDirectory());
-      await fixture.wait("hold-release", hold);
       const { admission } = await fixture.wait(
         "admission-start",
         fixture.admissionStarted,
@@ -893,7 +838,7 @@ describe("a marked local task admitted before Send", () => {
       ).toMatchObject({
         id: fixture.id,
         content: TYPED,
-        intro: { environment: LOCAL_ENVIRONMENT },
+        intro: { kind: "task" },
       });
     } finally {
       signal.removeEventListener("abort", releaseStaleGates);
@@ -905,7 +850,7 @@ describe("a marked local task admitted before Send", () => {
     signal,
   }) => {
     const fixture = await makeAdmissionFixture(
-      "marked-local-expired-press",
+      "new-task-expired-press",
       signal,
     );
     onTestFinished(fixture.dispose);
@@ -933,20 +878,14 @@ describe("a marked local task admitted before Send", () => {
     onTestFinished(dispose);
     try {
       vi.useFakeTimers({ toFake: ["Date"] });
-      press();
-      const { hold } = await fixture.wait(
-        "hold-start",
-        fixture.provisionalHoldStarted,
-      );
-      const deadline = await fixture.wait("deadline-start", fixture.deadline);
       const reset = resetLocalOwnerQuery(fixture);
       ownerReset = reset;
       await fixture.wait("owner-read", fixture.ownerReadStarted);
       expect(
         queryIs(fixture.queryClient, fixture.queryKey, "pending", "fetching"),
       ).toBe(true);
-      act(() => fixture.answerDirectory());
-      await fixture.wait("hold-release", hold);
+      press();
+      const deadline = await fixture.wait("deadline-start", fixture.deadline);
       const { admission } = await fixture.wait(
         "admission-start",
         fixture.admissionStarted,
@@ -982,7 +921,7 @@ describe("a marked local task admitted before Send", () => {
       ).toMatchObject({
         id: fixture.id,
         content: TYPED,
-        intro: { environment: LOCAL_ENVIRONMENT },
+        intro: { kind: "task" },
       });
     } finally {
       signal.removeEventListener("abort", releaseOwnerGate);
@@ -990,11 +929,11 @@ describe("a marked local task admitted before Send", () => {
     }
   });
 
-  it("creates and consumes the same marked local draft when its owner answer and press are current", async ({
+  it("creates and consumes the same new task, as Personal, when its owner answer and press are current", async ({
     signal,
   }) => {
     const fixture = await makeAdmissionFixture(
-      "marked-local-current-press",
+      "new-task-current-press",
       signal,
     );
     onTestFinished(fixture.dispose);
@@ -1024,11 +963,13 @@ describe("a marked local task admitted before Send", () => {
     onTestFinished(dispose);
 
     try {
+      const reset = resetLocalOwnerQuery(fixture);
+      ownerReset = reset;
+      await fixture.wait("owner-read", fixture.ownerReadStarted);
+      expect(
+        queryIs(fixture.queryClient, fixture.queryKey, "pending", "fetching"),
+      ).toBe(true);
       press();
-      const { hold } = await fixture.wait(
-        "hold-start",
-        fixture.provisionalHoldStarted,
-      );
       const deadline = await fixture.wait("deadline-start", fixture.deadline);
       const originalWritePress = await fixture.wait(
         "write-press",
@@ -1038,14 +979,6 @@ describe("a marked local task admitted before Send", () => {
       if (originalSignIn === null)
         throw new Error("the Send did not capture a signed-in write press");
       expect(originalSignIn.isCurrent()).toBe(true);
-      const reset = resetLocalOwnerQuery(fixture);
-      ownerReset = reset;
-      await fixture.wait("owner-read", fixture.ownerReadStarted);
-      expect(
-        queryIs(fixture.queryClient, fixture.queryKey, "pending", "fetching"),
-      ).toBe(true);
-      act(() => fixture.answerDirectory());
-      await fixture.wait("hold-release", hold);
       const { admission } = await fixture.wait(
         "admission-start",
         fixture.admissionStarted,

@@ -1,15 +1,17 @@
 import { cleanup, render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import * as Y from "yjs";
 import { StoryTile } from "@/components/epic-canvas/renderers/story-tile";
 import { TicketTile } from "@/components/epic-canvas/renderers/ticket-tile";
 import {
   __getOpenEpicRegistryForTests,
   EpicSessionContext,
 } from "@/lib/registries/epic-session-registry";
-import { createArtifactInDocForTests } from "@/stores/epics/open-epic/__tests__/projection-helpers-test-shims";
 import { newEmptyEpicSession } from "@/stores/epics/open-epic/test-support/empty-epic-session";
+import {
+  laneArtifactRecord,
+  NO_LANE_STATE_CHANGES,
+} from "@/stores/epics/open-epic/test-support/lane-session-fixture";
 import type { OpenedStoreForTest } from "@/stores/epics/open-epic/test-support/open-store-for-test";
 
 // The tiles' body and version history need a live room and a host; the subject
@@ -37,14 +39,22 @@ afterEach(() => {
 async function sessionWithCancelled(
   type: "ticket" | "story",
 ): Promise<{ handle: OpenedStoreForTest; artifactId: string }> {
-  const handle = newEmptyEpicSession(EPIC_ID, HOST_ID);
+  const { handle, lanes } = newEmptyEpicSession(EPIC_ID, HOST_ID);
   session = handle;
-  const artifactId = createArtifactInDocForTests(handle.doc, type, null);
-  const artifacts = handle.doc.getMap("epic").get("artifacts");
-  if (!(artifacts instanceof Y.Map)) throw new Error("artifact map missing");
-  const entry: unknown = artifacts.get(artifactId);
-  if (!(entry instanceof Y.Map)) throw new Error("artifact missing");
-  entry.set("status", 3);
+  const artifactId = `cancelled-${type}`;
+  lanes.deliverStateDelta({
+    ...NO_LANE_STATE_CHANGES,
+    artifactUpserts: [
+      laneArtifactRecord({
+        id: artifactId,
+        kind: type,
+        title: "Artifact",
+        parentId: null,
+        revision: 1,
+        status: 3,
+      }),
+    ],
+  });
   await handle.flush();
   return { handle, artifactId };
 }
