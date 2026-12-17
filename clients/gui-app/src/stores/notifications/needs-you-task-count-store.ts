@@ -51,7 +51,8 @@ export function useChangedWithoutApprovalCount(): number {
  * environment's several skills or one skill's change, is one of Needs
  * attention's rows, so it adds one to the red count, as a notification there
  * does. Counted only while Needs action is switched on on this device, as
- * they always were.
+ * they always were. While the feed's own state is unknown the bell stays
+ * unknown: a count with the skills alone would read as exact.
  */
 export function useBellState(): NotificationBellState {
   const state = useNotificationBellState();
@@ -59,7 +60,7 @@ export function useBellState(): NotificationBellState {
   const requests = useSkillReviewRequests();
   const skillRows = counted ? skillReviewRows(requests).length : 0;
   return useMemo(() => {
-    if (skillRows === 0) return state;
+    if (skillRows === 0 || state.kind === "unknown") return state;
     const notifications = state.kind === "attention" ? state.count : 0;
     return { kind: "attention", count: notifications + skillRows };
   }, [state, skillRows]);

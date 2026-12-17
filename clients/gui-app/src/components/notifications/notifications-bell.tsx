@@ -71,10 +71,10 @@ export function NotificationsBell() {
   const badgeInitial = motionEnabled ? BADGE_HIDDEN : false;
   const badgeExit = motionEnabled ? BADGE_HIDDEN : undefined;
 
-  // Amber is the sidebar's Needs you task count, so that number means one
-  // thing wherever it is drawn. With no task waiting, what still needs
-  // attention (a failure, an app-local transport error) keeps its red count,
-  // so no failure goes unshown.
+  // Amber is the sidebar's Needs you task count, with the changed-without-
+  // approval lines, so that number means one thing wherever it is drawn. With
+  // neither, what still needs attention (a failure, a skill decision, an
+  // app-local transport error) keeps its red count, so none goes unshown.
   const needsYouCount = useNotificationsNeedsYouCount();
   const changedWithoutApproval = useChangedWithoutApprovalCount();
   const mark = bellMarkOf(bellState, needsYouCount);
