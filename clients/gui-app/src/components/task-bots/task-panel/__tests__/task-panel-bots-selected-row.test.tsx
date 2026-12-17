@@ -103,6 +103,8 @@ describe("selected rows in the task panel bots list", () => {
 
     expect(lit(botRow("botA"))).toBe(false);
     expect(lit(screen.getByTestId("task-panel-thread-row"))).toBe(true);
+    expectNoFilledWrapper(botRow("botA"));
+    expectNoFilledWrapper(screen.getByTestId("task-panel-thread-row"));
   });
 
   it("chooses the active pane when its bot and thread are both in front", () => {
@@ -140,9 +142,12 @@ describe("selected rows in the task panel bots list", () => {
       );
       if (otherPane === null) throw new Error("Expected another pane");
       store.openTileInTab(botsListState.tabId, chat("other-chat"));
+      expect(canvas().activePaneId).toBe(otherPane);
     });
     expect(lit(botRow("botA"))).toBe(false);
     expect(lit(screen.getByTestId("task-panel-thread-row"))).toBe(true);
+    expectNoFilledWrapper(botRow("botA"));
+    expectNoFilledWrapper(screen.getByTestId("task-panel-thread-row"));
   });
 
   it("lights the active thread among two threads and preserves another bot", () => {
