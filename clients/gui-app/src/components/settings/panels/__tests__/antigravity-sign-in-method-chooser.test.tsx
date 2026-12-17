@@ -144,7 +144,7 @@ function makeProfile(input: {
 
 const DEFAULT_ANTIGRAVITY_CLI = {
   path: "/opt/agy",
-  version: "1.5.23",
+  version: "1.5.31",
 } as const;
 
 function makeProviderState(

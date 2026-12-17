@@ -2,10 +2,10 @@ import { describe, expect, it } from "vitest";
 import { upgradeRequestToVersion } from "@traycer/protocol/framework/index";
 import { hostRpcRegistry } from "@traycer/protocol/host/registry";
 import {
-  ANTIGRAVITY_LOGIN_METHODS,
   antigravityLoginMethodSchema,
   PROVIDERS_ANTIGRAVITY_LOGIN_METHOD_MIN_VERSION,
   PROVIDERS_ANTIGRAVITY_LOGIN_METHOD_START_MINOR,
+  providerProfileProjectionSchema,
   providersStartLoginRequestSchemaV18,
 } from "@traycer/protocol/host/provider-schemas";
 import { prepareRequestPayload } from "@traycer/protocol/host-transport/remote/rpc-codec";
@@ -30,10 +30,6 @@ describe("providers.startLogin@1.8 antigravityMethod contract", () => {
       major: 1,
       minor: 8,
     });
-    expect(ANTIGRAVITY_LOGIN_METHODS).toEqual([
-      "oauth-personal",
-      "agent-platform",
-    ]);
   });
 
   it.each(["oauth-personal", "agent-platform", null] as const)(
@@ -106,5 +102,37 @@ describe("providers.startLogin@1.8 antigravityMethod contract", () => {
       ...baseRequest,
       antigravityMethod: null,
     });
+  });
+});
+
+describe("providers.list profile antigravityAuthMethod", () => {
+  const profile = {
+    profileId: "profile-antigravity-1",
+    enabled: true,
+    kind: "managed",
+    authType: "oauth",
+    label: "Antigravity",
+    auth: {
+      status: "authenticated",
+      badgeText: null,
+      label: null,
+      detail: null,
+    },
+    identity: { email: null, tier: null, accountUuid: null },
+    usageUpdatedAt: null,
+    rateLimitStatus: "unknown",
+    rateLimitLimitedScopes: null,
+    duplicateOfProfileId: null,
+    accentColor: null,
+    ambientDriftNotice: null,
+  } as const;
+
+  it("drops a retired oauth-business method from an older host and keeps the row readable", () => {
+    expect(
+      providerProfileProjectionSchema.parse({
+        ...profile,
+        antigravityAuthMethod: "oauth-business",
+      }),
+    ).toEqual({ ...profile, antigravityAuthMethod: undefined });
   });
 });
