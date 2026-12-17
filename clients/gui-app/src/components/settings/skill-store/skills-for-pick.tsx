@@ -46,6 +46,8 @@ import {
   resolveWaitingSelection,
   resolveChangedSelection,
   resolveProvisionalReview,
+  reviewAfterDecision,
+  reviewSteps,
   followingAt,
   followingName,
   type OpenOverList,
@@ -68,6 +70,7 @@ import {
   type SkillDerivation,
   type SkillList,
   type SkillOwner,
+  type WaitingChange,
 } from "@/lib/skill-store/skill-store-answers";
 import {
   listedRows,
@@ -75,6 +78,7 @@ import {
   type DeletedRow,
   type ListRow,
   type SkillListsStatus,
+  type WaitingLine,
 } from "./skill-list-model";
 
 /**
@@ -106,6 +110,7 @@ export function SkillsForPick(props: {
   useRereadSkillStoreOnFocus(environmentId);
   const deletedRefused = deletedState?.data === null;
   const listing = usePickListing(props.pick, list.data, removedHere);
+  const waitingLines = listing.list?.waiting ?? [];
   // A new pick starts on Skills with nothing searched. A trip through
   // Deleted keeps the search.
   const [search, setSearch] = useState("");
@@ -136,6 +141,7 @@ export function SkillsForPick(props: {
   } = usePageSelection({
     environmentId,
     listState,
+    waitingLines,
     deletedRows: deletedView.rows,
     deletedRefused,
     currentDeleted,
@@ -295,6 +301,8 @@ export function SkillsForPick(props: {
             environmentId={environmentId}
             skill={shown.skill}
             change={shown.change}
+            steps={reviewSteps(open, waitingLines)}
+            onStep={openManually}
             onClose={() => setOpen(null)}
           />
           <ReviewBack onClose={() => setOpen(null)} />
@@ -498,6 +506,8 @@ interface SkillListState {
 function usePageSelection(input: {
   readonly environmentId: string;
   readonly listState: SkillListState | undefined;
+  /** Needs approval's lines, in its order; a decided review moves on through them. */
+  readonly waitingLines: readonly WaitingLine[];
   readonly deletedRows: readonly DeletedRow[] | undefined;
   readonly deletedRefused: boolean;
   readonly currentDeleted: readonly DeletedSkill[] | undefined;
@@ -521,6 +531,7 @@ function usePageSelection(input: {
   const {
     environmentId,
     listState,
+    waitingLines,
     deletedRows,
     deletedRefused,
     currentDeleted,
@@ -571,10 +582,23 @@ function usePageSelection(input: {
       confirmed,
     );
   const writing = useSkillWriteOnItsWay(selectedSkillId(open));
+  // The open review's change as last read. Its own decision takes it out of
+  // the list, and the review moves on from where it stood.
+  const [lastReviewed, setLastReviewed] = useState<WaitingChange | null>(null);
+  if (
+    shown?.kind === "review" &&
+    shown.change.version !== lastReviewed?.version
+  )
+    setLastReviewed(shown.change);
   const deletedRead = currentDeleted !== undefined || deletedRefused;
   if (closedByRefusal(open, list, shown, deletedRefused)) setOpen(null);
   else if (goneFromLists(open, list, shown, deletedRead))
-    setOpen(writing ? null : { kind: "gone" });
+    // With a write on it still on its way, the person's own action took it.
+    setOpen(
+      writing
+        ? reviewAfterDecision(open, lastReviewed, waitingLines, skills)
+        : { kind: "gone" },
+    );
   else {
     const resolved =
       resolveChangedSelection(open, list) ??

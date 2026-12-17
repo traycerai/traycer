@@ -6,7 +6,11 @@ import type {
   WaitingChange,
 } from "@/lib/skill-store/skill-store-answers";
 import type { SkillReviewAsked } from "@/stores/tabs/settings-open-intent-store";
-import { standsInForAppFolder, type DeletedRow } from "./skill-list-model";
+import {
+  standsInForAppFolder,
+  type DeletedRow,
+  type WaitingLine,
+} from "./skill-list-model";
 
 /**
  * What is open over the list. Only which: the entry is looked up in the list
@@ -110,6 +114,77 @@ function skillShown(
   return skill.builtIn === null
     ? null
     : { kind: "following", name: skill.builtIn.name, historyAt };
+}
+
+/**
+ * The open review's place among the changes Needs approval lists now, and the
+ * reviews either side of it.
+ */
+export interface ReviewSteps {
+  /** Counted from 1. */
+  readonly position: number;
+  readonly count: number;
+  readonly previous: ReviewSelection | null;
+  readonly next: ReviewSelection | null;
+}
+
+/** Null while the open review is not one of the changes listed, or is the only one. */
+export function reviewSteps(
+  open: OpenOverList | null,
+  lines: readonly WaitingLine[],
+): ReviewSteps | null {
+  if (open?.kind !== "review") return null;
+  const at = lines.findIndex(
+    (line) =>
+      line.skill.skillId === open.skillId &&
+      line.change.version === open.version,
+  );
+  if (at === -1 || lines.length === 1) return null;
+  return {
+    position: at + 1,
+    count: lines.length,
+    previous: at === 0 ? null : reviewOfLine(lines.at(at - 1)),
+    next: reviewOfLine(lines.at(at + 1)),
+  };
+}
+
+/**
+ * Where a review goes once its own decision takes its change out of the list:
+ * the next change still waiting below it in Needs approval, or the first from
+ * the top when it stood last, so it closes only when none is left. The
+ * decision settled every change on its skill, so those are passed over.
+ * `decided` is the change as the review last showed it. `skills` is the list
+ * the selection reads, which Needs approval's `lines` can trail by a read.
+ */
+export function reviewAfterDecision(
+  open: OpenOverList | null,
+  decided: WaitingChange | null,
+  lines: readonly WaitingLine[],
+  skills: readonly ListedSkill[],
+): ReviewSelection | null {
+  if (open?.kind !== "review" || decided?.version !== open.version)
+    return null;
+  const stillWaiting = lines.filter(
+    (line) =>
+      line.skill.skillId !== open.skillId &&
+      shownOverList(reviewOfLine(line), skills, undefined) !== null,
+  );
+  // Needs approval lists the oldest first, so what stood below it arrived no
+  // earlier.
+  return reviewOfLine(
+    stillWaiting.find((line) => line.change.at >= decided.at) ??
+      stillWaiting.at(0),
+  );
+}
+
+function reviewOfLine(line: WaitingLine | undefined): ReviewSelection | null {
+  return line === undefined
+    ? null
+    : {
+        kind: "review",
+        skillId: line.skill.skillId,
+        version: line.change.version,
+      };
 }
 
 /** What an ask opens once the list, read again, confirms it. */

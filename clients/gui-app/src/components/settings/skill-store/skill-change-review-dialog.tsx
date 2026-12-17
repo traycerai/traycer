@@ -1,5 +1,5 @@
 import { useState, type ReactNode } from "react";
-import { XIcon } from "lucide-react";
+import { ChevronLeft, ChevronRight, XIcon } from "lucide-react";
 import { usePersonalHostScope } from "@/components/settings/host-scope/use-host-scope";
 import { useHostLeases } from "@/hooks/host/use-host-lease";
 import {
@@ -49,19 +49,126 @@ import {
   type VersionChange,
 } from "./skill-version-change";
 import { SkillVersionComparison } from "./skill-version-comparison";
+import type { OpenOverList, ReviewSteps } from "./skill-open-selection";
 
 /**
  * One waiting change against the skill's shared copy: Now on the left,
  * Proposed on the right. Its reviewer ends it with Decline or Accept; anyone
  * else sees the same change and can only close it. Close leaves it waiting.
+ * With `steps`, it steps through the changes Needs approval lists, and stays
+ * open as it moves from one to another.
  */
 export function SkillChangeReviewDialog(props: {
   readonly environmentId: string;
   readonly skill: ListedSkill;
   readonly change: WaitingChange;
+  readonly steps: ReviewSteps | null;
+  readonly onStep: (selection: OpenOverList) => void;
   readonly onClose: () => void;
 }): ReactNode {
   const age = useCompactRelativeTime(props.change.at);
+  return (
+    <Dialog
+      open
+      onOpenChange={(open) => {
+        if (!open) props.onClose();
+      }}
+    >
+      {/* As tall as the change, up to most of the window; never so short
+          that it jumps while the change is read and drawn. */}
+      <DialogContent
+        layout="banded"
+        showCloseButton={false}
+        aria-describedby={undefined}
+        className="flex max-h-[min(86dvh,calc(100dvh-2rem),calc(var(--spacing-safe-dvh)-var(--spacing-safe-bottom)))] min-h-[min(40dvh,calc(var(--spacing-safe-dvh)-var(--spacing-safe-bottom)))] w-[min(92vw,52rem,var(--safe-area-width))] flex-col overflow-hidden sm:max-w-[min(92vw,52rem,var(--safe-area-width))]"
+      >
+        <div className="flex min-w-0 shrink-0 flex-wrap items-center gap-x-2.5 gap-y-1 py-3 ps-4 pe-3">
+          <div className="flex min-w-0 flex-1 flex-wrap items-baseline gap-x-2.5 gap-y-0.5">
+            <DialogTitle className="max-w-full min-w-0 truncate">
+              {skillName(props.skill)}
+            </DialogTitle>
+            {/* A long title takes this line. The byline wraps under it whole,
+                so the age is not the part that gets cut. */}
+            <span className="max-w-full text-muted-foreground wrap-anywhere">
+              {props.change.by.traycer
+                ? "Update from Traycer"
+                : changeFrom(authorName(props.change.by))}{" "}
+              · {age}
+            </span>
+          </div>
+          {props.steps === null ? null : (
+            <ReviewStepper steps={props.steps} onStep={props.onStep} />
+          )}
+          <DialogClose asChild>
+            <Button
+              type="button"
+              variant="muted"
+              size="icon-sm"
+              aria-label="Close"
+            >
+              <XIcon />
+            </Button>
+          </DialogClose>
+        </div>
+        {/* Each change is read and drawn afresh. The header stays, so a step
+            leaves focus on the stepper. */}
+        <ReviewedChange
+          key={`${props.skill.skillId}:${props.change.version}`}
+          environmentId={props.environmentId}
+          skill={props.skill}
+          change={props.change}
+          onClose={props.onClose}
+        />
+      </DialogContent>
+    </Dialog>
+  );
+}
+
+/** "2 of 11", with the changes either side of it a press away. */
+function ReviewStepper(props: {
+  readonly steps: ReviewSteps;
+  readonly onStep: (selection: OpenOverList) => void;
+}): ReactNode {
+  const { position, count, previous, next } = props.steps;
+  return (
+    <div className="flex shrink-0 items-center gap-1 text-ui-xs text-muted-foreground tabular-nums">
+      <Button
+        type="button"
+        variant="outline"
+        size="icon-xs"
+        aria-label="Previous change"
+        disabled={previous === null}
+        onClick={() => {
+          if (previous !== null) props.onStep(previous);
+        }}
+      >
+        <ChevronLeft />
+      </Button>
+      <span>
+        {position} of {count}
+      </span>
+      <Button
+        type="button"
+        variant="outline"
+        size="icon-xs"
+        aria-label="Next change"
+        disabled={next === null}
+        onClick={() => {
+          if (next !== null) props.onStep(next);
+        }}
+      >
+        <ChevronRight />
+      </Button>
+    </div>
+  );
+}
+
+function ReviewedChange(props: {
+  readonly environmentId: string;
+  readonly skill: ListedSkill;
+  readonly change: WaitingChange;
+  readonly onClose: () => void;
+}): ReactNode {
   const [traycerChanges, setTraycerChanges] = useState(false);
   const beforeVersion = traycerChanges
     ? (props.skill.builtIn?.settled ?? null)
@@ -94,115 +201,76 @@ export function SkillChangeReviewDialog(props: {
       : { before: "Yours", after: "Traycer's" };
   }
   return (
-    <Dialog
-      open
-      onOpenChange={(open) => {
-        if (!open) props.onClose();
-      }}
-    >
-      {/* As tall as the change, up to most of the window; never so short
-          that it jumps while the change is read and drawn. */}
-      <DialogContent
-        layout="banded"
-        showCloseButton={false}
-        aria-describedby={undefined}
-        className="flex max-h-[min(86dvh,calc(100dvh-2rem),calc(var(--spacing-safe-dvh)-var(--spacing-safe-bottom)))] min-h-[min(40dvh,calc(var(--spacing-safe-dvh)-var(--spacing-safe-bottom)))] w-[min(92vw,52rem,var(--safe-area-width))] flex-col overflow-hidden sm:max-w-[min(92vw,52rem,var(--safe-area-width))]"
-      >
-        <div className="flex min-w-0 shrink-0 flex-wrap items-center gap-x-2.5 gap-y-1 py-3 ps-4 pe-3">
-          <div className="flex min-w-0 flex-1 flex-wrap items-baseline gap-x-2.5 gap-y-0.5">
-            <DialogTitle className="max-w-full min-w-0 truncate">
-              {skillName(props.skill)}
-            </DialogTitle>
-            {/* A long title takes this line. The byline wraps under it whole,
-                so the age is not the part that gets cut. */}
-            <span className="max-w-full text-muted-foreground wrap-anywhere">
-              {props.change.by.traycer
-                ? "Update from Traycer"
-                : changeFrom(authorName(props.change.by))}{" "}
-              · {age}
-            </span>
-          </div>
-          <DialogClose asChild>
+    <>
+      <div className="flex shrink-0 flex-col gap-1 px-4 pb-3">
+        <ChangeSummary
+          skill={props.skill}
+          change={props.change}
+          versions={versions}
+        />
+      </div>
+      <div className="flex min-h-0 flex-1 flex-col px-4 pb-4">
+        {props.change.by.traycer && props.skill.builtIn !== null ? (
+          <div role="group" aria-label="Compare" className="flex gap-2 pb-2">
             <Button
               type="button"
-              variant="muted"
-              size="icon-sm"
-              aria-label="Close"
+              variant="ghost"
+              size="sm"
+              aria-pressed={!traycerChanges}
+              onClick={() => {
+                if (traycerChanges) {
+                  setDrawnPair(null);
+                  setTraycerChanges(false);
+                }
+              }}
             >
-              <XIcon />
+              Against yours
             </Button>
-          </DialogClose>
-        </div>
-        <div className="flex shrink-0 flex-col gap-1 px-4 pb-3">
-          <ChangeSummary
-            skill={props.skill}
-            change={props.change}
-            versions={versions}
-          />
-        </div>
-        <div className="flex min-h-0 flex-1 flex-col px-4 pb-4">
-          {props.change.by.traycer && props.skill.builtIn !== null ? (
-            <div role="group" aria-label="Compare" className="flex gap-2 pb-2">
-              <Button
-                type="button"
-                variant="ghost"
-                size="sm"
-                aria-pressed={!traycerChanges}
-                onClick={() => {
-                  if (traycerChanges) {
-                    setDrawnPair(null);
-                    setTraycerChanges(false);
-                  }
-                }}
-              >
-                Against yours
-              </Button>
-              <Button
-                type="button"
-                variant="ghost"
-                size="sm"
-                aria-pressed={traycerChanges}
-                onClick={() => {
-                  if (!traycerChanges) {
-                    setDrawnPair(null);
-                    setTraycerChanges(true);
-                  }
-                }}
-              >
-                Traycer's changes
-              </Button>
-            </div>
-          ) : null}
-          <SkillVersionComparison
-            key={pair}
-            environmentId={props.environmentId}
-            skill={props.skill}
-            compared={versions}
-            headings={headings}
-            movedAs="sentence"
-            readFailed={READ_CHANGE_FAILED}
-            action={null}
-            entryFileWhole={false}
-            onDrawn={() => setDrawnPair(pair)}
-          />
-        </div>
-        {props.skill.reviewer ? (
-          <ReviewerFooter
-            environmentId={props.environmentId}
-            skill={props.skill}
-            change={props.change}
-            shown={shown}
-            onClose={props.onClose}
-          />
-        ) : (
-          <DialogFooter showCloseButton className="flex-row items-center">
-            <span className="min-w-0 flex-1 text-ui-xs text-muted-foreground">
-              {WAITING_FOR_AN_ADMIN}
-            </span>
-          </DialogFooter>
-        )}
-      </DialogContent>
-    </Dialog>
+            <Button
+              type="button"
+              variant="ghost"
+              size="sm"
+              aria-pressed={traycerChanges}
+              onClick={() => {
+                if (!traycerChanges) {
+                  setDrawnPair(null);
+                  setTraycerChanges(true);
+                }
+              }}
+            >
+              Traycer's changes
+            </Button>
+          </div>
+        ) : null}
+        <SkillVersionComparison
+          key={pair}
+          environmentId={props.environmentId}
+          skill={props.skill}
+          compared={versions}
+          headings={headings}
+          movedAs="sentence"
+          readFailed={READ_CHANGE_FAILED}
+          action={null}
+          entryFileWhole={false}
+          onDrawn={() => setDrawnPair(pair)}
+        />
+      </div>
+      {props.skill.reviewer ? (
+        <ReviewerFooter
+          environmentId={props.environmentId}
+          skill={props.skill}
+          change={props.change}
+          shown={shown}
+          onClose={props.onClose}
+        />
+      ) : (
+        <DialogFooter showCloseButton className="flex-row items-center">
+          <span className="min-w-0 flex-1 text-ui-xs text-muted-foreground">
+            {WAITING_FOR_AN_ADMIN}
+          </span>
+        </DialogFooter>
+      )}
+    </>
   );
 }
 
@@ -283,8 +351,10 @@ function DecisionNotes(props: {
 /**
  * Decline and Accept, once the change is on screen: nobody settles a change
  * they have not been shown, so a comparison that cannot be drawn leaves both
- * off. Either choice closes the review, and so does one that came too late;
- * while any write on the skill is on its way, neither can be pressed.
+ * off. Either choice moves the review on to the next change waiting, which
+ * the page does as the list drops this one; a choice that came too late
+ * closes it. While any write on the skill is on its way, neither can be
+ * pressed.
  */
 function ReviewerFooter(props: {
   readonly environmentId: string;
@@ -297,7 +367,11 @@ function ReviewerFooter(props: {
   const settle = useSkillSettle(props.environmentId, props.skill);
   const writing = useSkillWriteOnItsWay(props.skill.skillId);
   const choose = (settlement: SkillSettlement): void => {
-    settle.mutate(settlement, { onSuccess: props.onClose });
+    settle.mutate(settlement, {
+      onSuccess: (result) => {
+        if (result.kind === "stale") props.onClose();
+      },
+    });
   };
   const pending = settle.isPending ? settle.variables.choice : null;
   return (
