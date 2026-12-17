@@ -299,7 +299,7 @@ for (const root of ROOTS) {
           }
         });
 
-        test("the 120-character title is one cut line, named in full", async ({
+        test("the 120-character title is one line, cut where it runs out of room, named in full", async ({
           page,
         }) => {
           expect(LONG_TITLE.length).toBe(120);
@@ -316,9 +316,9 @@ for (const root of ROOTS) {
           for (const r of [long, short]) {
             expect(r.title.lines, `${r.title.text} lines`).toBe(1);
           }
-          // Cut where the room runs out. A failed row's state is one word, so
-          // on the wide page 120 characters can fit.
-          if (list === "working" || !size.wide) {
+          // Cut where the room runs out. On the wide page the state column
+          // stays narrow whatever the states say, so 120 characters can fit.
+          if (!size.wide) {
             expect(long.title.scrollWidth).toBeGreaterThan(
               long.title.clientWidth,
             );

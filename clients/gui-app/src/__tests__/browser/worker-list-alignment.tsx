@@ -49,10 +49,19 @@ import "@/components/layout/shell/mobile-shell-touch-targets.css";
  *   from the host), "Running in the background" and a 60-character line;
  * - `doing`: the bot's own step (a `CourierBotDoing`); `waiting=1` ends its
  *   turn so the line says it waits on its workers.
+ *
+ * `window.__setWorkerDoing(id, line)` changes the line the host reports for
+ * one worker (`null`: none) while the page is open.
  */
 const QUERY = new URLSearchParams(window.location.search);
 
-// Exactly 120 characters, wide ones, so it is cut at every width.
+declare global {
+  interface Window {
+    __setWorkerDoing(workerId: string, line: string | null): void;
+  }
+}
+
+// Exactly 120 characters, wide ones: one line, cut wherever it runs out of room.
 const LONG_TITLE =
   "MIGRATE THE BILLING SERVICE TO THE NEW LEDGER SCHEMA AND BACKFILL EVERY HISTORICAL INVOICE BEFORE MONTH-END CLOSE MMMMMM";
 const DOING_SHORT = "Reading files";
@@ -220,6 +229,24 @@ useAgentActivityStore.setState({
     ],
   ]),
 });
+
+window.__setWorkerDoing = (workerId, line) => {
+  useAgentActivityStore.setState((previous) => {
+    const host = previous.byHost.get(HOST_ID);
+    const epic = host?.byEpic.get(EPIC_ID);
+    if (host === undefined || epic === undefined) {
+      throw new Error("worker activity fixture is not seeded");
+    }
+    const doing = new Map(epic.doing);
+    if (line === null) doing.delete(workerId);
+    else doing.set(workerId, line);
+    const byEpic = new Map(host.byEpic);
+    byEpic.set(EPIC_ID, { ...epic, doing });
+    const byHost = new Map(previous.byHost);
+    byHost.set(HOST_ID, { ...host, byEpic });
+    return { ...previous, byHost };
+  });
+};
 
 // The app's default text size unless the page is given another, written to
 // the root element as the app's text-size setting does.
