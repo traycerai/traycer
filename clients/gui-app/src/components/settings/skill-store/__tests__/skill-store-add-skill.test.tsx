@@ -489,8 +489,7 @@ describe("Add skill dialog", () => {
 
   it("reads a file from a picker that cannot choose folders as a dropped SKILL.md", async () => {
     const shell = new SkillStoreShell();
-    shell.onWrite = () =>
-      answered({ outcome: "live", skillId: "skill-phone" });
+    shell.onWrite = () => answered({ outcome: "live", skillId: "skill-phone" });
     mountSkillsPage(shell, "team", "admin");
     const user = userEvent.setup();
 

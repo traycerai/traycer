@@ -381,7 +381,10 @@ function chosenInFolderPicker(files: FileList | null): Given[] {
   }));
   const name = chosen.at(0)?.segments[0] ?? "";
   if (name === "")
-    return chosen.map(({ file }) => ({ name: file.name, entry: fileEntry(file) }));
+    return chosen.map(({ file }) => ({
+      name: file.name,
+      entry: fileEntry(file),
+    }));
   const kept = chosen.filter(
     ({ segments }) => !segments.slice(1).some(isLeftOut),
   );
