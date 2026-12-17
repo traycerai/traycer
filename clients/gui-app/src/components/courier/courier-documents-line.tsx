@@ -1,24 +1,27 @@
-import { Fragment, type ReactNode } from "react";
-import type { EpicArtifactKind } from "@traycer/protocol/common/registry";
+import { Fragment, useId, type ReactNode } from "react";
+import { ChevronRight } from "lucide-react";
 import {
   FileArtifactIcon,
   StaticEpicNodeIcon,
 } from "@/components/epic-canvas/epic-node-tab-icon";
-import type {
-  CourierDocumentChange,
-  CourierDocuments,
+import {
+  courierDocumentDisplayInput,
+  type CourierDocumentChange,
+  type CourierDocumentDisplayInput,
+  type CourierDocuments,
 } from "@/components/courier/courier-documents";
+import { CourierDocumentsList } from "@/components/courier/courier-documents-list";
+import { useCourierDisclosure } from "@/components/courier/use-courier-disclosure";
 import { courierDocumentsRows } from "@/components/courier/courier-documents-rows";
 import { useClickNotDrag } from "@/components/chat/use-click-not-drag";
 import {
   sessionlessArtifactRowDisplay,
-  useArtifactRowDisplay,
   type ArtifactRowDisplay,
 } from "@/components/chat/segments/use-artifact-row-display";
 import { Button } from "@/components/ui/button";
 import { cn } from "@/lib/utils";
+import { useCourierDocumentDisplay } from "@/components/courier/use-courier-document-display";
 import { EpicSessionGate } from "@/providers/epic-session-gate";
-import { useEpicDeletedArtifact } from "@/lib/epic-selectors";
 import "@/components/layout/shell/mobile-shell-touch-targets.css";
 
 /**
@@ -27,14 +30,23 @@ import "@/components/layout/shell/mobile-shell-touch-targets.css";
  * of a card per change. A row per kind of change: "Created" names each new
  * document by its mark and title, which opens it; "Updated" and "Deleted"
  * name a single document and count several. A deleted document does not open.
- * Each row never wraps: titles shorten instead.
+ * Each row never wraps: titles shorten instead. The line is itself a button,
+ * behind its names, that opens the list of its documents under it and closes
+ * it again; its chevron says so.
  */
 export function CourierDocumentsLine(props: {
+  /** The line's segment id, which stays as later changes join the line. */
+  readonly lineId: string;
   readonly documents: CourierDocuments;
 }): ReactNode {
+  const [open, setOpen] = useCourierDisclosure(
+    `courier-documents:${props.lineId}`,
+  );
+  const listId = useId();
   const rows = courierDocumentsRows(props.documents.documents);
   if (rows.length === 0) return null;
   const stacked = rows.length > 1;
+  const { documents } = props.documents;
   return (
     <div
       data-courier-documents-line=""
@@ -43,39 +55,75 @@ export function CourierDocumentsLine(props: {
       data-mobile-shell-touch-scope=""
       // On touch the names' taller hit areas reach past the line into the
       // bubble drawn after it, so the line stands above that bubble there.
-      className="flex w-full justify-center px-4 py-1.5 pointer-coarse:relative pointer-coarse:z-10"
+      className="flex w-full flex-col items-center px-4 py-1.5 pointer-coarse:relative pointer-coarse:z-10"
     >
-      <div
-        className={cn(
-          "flex max-w-full min-w-0 flex-col items-center gap-1 text-center text-ui-xs text-muted-foreground",
-          // Stacked on touch, each row is a finger's height, which its names'
-          // hit areas fill, so no row's names reach into another's.
-          stacked && "pointer-coarse:gap-0",
-        )}
-      >
-        {rows.map((row) => (
-          <p
-            key={row.verb}
-            className={cn(
-              "m-0 flex max-w-full min-w-0 items-center justify-center gap-x-1 whitespace-nowrap",
-              stacked && "pointer-coarse:min-h-11",
-            )}
-          >
-            <span className="shrink-0">{row.verb}</span>
-            {"count" in row ? (
-              <span className="shrink-0">
-                {row.count} {row.noun}
-              </span>
-            ) : (
-              <DocumentNames
-                named={row.named}
-                others={row.others}
-                stacked={stacked}
-              />
-            )}
-          </p>
-        ))}
+      <div className="relative flex max-w-full min-w-0">
+        {/* The whole line opens the list; the names, drawn above it, open
+            their own documents. */}
+        <Button
+          type="button"
+          variant="plain-link"
+          size="inline"
+          aria-expanded={open}
+          aria-controls={open ? listId : undefined}
+          aria-label={
+            documents.length === 1
+              ? "Show this document"
+              : `Show these ${String(documents.length)} documents`
+          }
+          onClick={() => {
+            setOpen(!open);
+          }}
+          className="absolute inset-0"
+        />
+        <div
+          className={cn(
+            "pointer-events-none flex max-w-full min-w-0 flex-col items-center gap-1 text-center text-ui-xs text-muted-foreground",
+            // Stacked on touch, each row is a finger's height, which its
+            // names' hit areas fill, so no row's names reach into another's.
+            stacked && "pointer-coarse:gap-0",
+          )}
+        >
+          {rows.map((row, index) => (
+            <p
+              key={row.verb}
+              className={cn(
+                "m-0 flex max-w-full min-w-0 items-center justify-center gap-x-1 whitespace-nowrap",
+                stacked && "pointer-coarse:min-h-11",
+              )}
+            >
+              <span className="shrink-0">{row.verb}</span>
+              {"count" in row ? (
+                <span className="shrink-0 text-foreground/75 underline decoration-foreground/30 underline-offset-2">
+                  {row.count} {row.noun}
+                </span>
+              ) : (
+                <DocumentNames
+                  named={row.named}
+                  others={row.others}
+                  stacked={stacked}
+                />
+              )}
+              {index === rows.length - 1 ? (
+                <ChevronRight
+                  className={cn(
+                    "size-3 shrink-0 transition-transform",
+                    open && "rotate-90",
+                  )}
+                  aria-hidden
+                />
+              ) : null}
+            </p>
+          ))}
+        </div>
       </div>
+      {open ? (
+        <CourierDocumentsList
+          id={listId}
+          lineId={props.lineId}
+          documents={documents}
+        />
+      ) : null}
     </div>
   );
 }
@@ -120,13 +168,7 @@ function DocumentName(props: {
   readonly document: CourierDocumentChange;
   readonly stacked: boolean;
 }): ReactNode {
-  const { document } = props;
-  const input: DocumentNameInput = {
-    artifactId: document.artifactId,
-    artifactKind: document.artifactKind,
-    fallbackTitle: document.title,
-    operation: document.change === "deleted" ? "delete" : "edit",
-  };
+  const input = courierDocumentDisplayInput(props.document);
   return (
     <EpicSessionGate
       fallback={
@@ -141,44 +183,18 @@ function DocumentName(props: {
   );
 }
 
-/** What resolves a document's live title and its opener. */
-interface DocumentNameInput {
-  readonly artifactId: string;
-  readonly artifactKind: EpicArtifactKind;
-  readonly fallbackTitle: string | null;
-  readonly operation: "edit" | "delete";
+interface LiveDocumentNameProps {
+  readonly input: CourierDocumentDisplayInput;
+  readonly stacked: boolean;
 }
 
-function LiveDocumentName(props: {
-  readonly input: DocumentNameInput;
-  readonly stacked: boolean;
-}): ReactNode {
-  const display = useArtifactRowDisplay(props.input);
-  // A document deleted since keeps the title it was deleted with and does
-  // not open, as its card did.
-  const tombstone = useEpicDeletedArtifact(props.input.artifactId);
+function LiveDocumentName(props: LiveDocumentNameProps): ReactNode {
   return (
     <DocumentNameView
-      display={
-        tombstone === null
-          ? display
-          : {
-              ...display,
-              title:
-                nonEmpty(tombstone.title) ??
-                nonEmpty(props.input.fallbackTitle) ??
-                display.title,
-              isDeleted: true,
-              canOpen: false,
-            }
-      }
+      display={useCourierDocumentDisplay(props.input)}
       stacked={props.stacked}
     />
   );
-}
-
-function nonEmpty(value: string | null): string | null {
-  return value !== null && value.length > 0 ? value : null;
 }
 
 function DocumentNameView(props: {
@@ -218,7 +234,7 @@ function DocumentNameView(props: {
       // Stacked on touch, a name's hit area fills its own 44px row.
       data-own-hit-area={stacked ? "" : undefined}
       className={cn(
-        "relative max-w-80 min-w-0 shrink",
+        "pointer-events-auto relative max-w-80 min-w-0 shrink",
         stacked &&
           "pointer-coarse:after:absolute pointer-coarse:after:inset-x-0 pointer-coarse:after:-inset-y-3.5 pointer-coarse:after:content-['']",
       )}

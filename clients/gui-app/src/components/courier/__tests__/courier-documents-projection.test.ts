@@ -7,6 +7,7 @@ import {
 } from "@/components/chat/chat-stable-rows";
 import { courierDocumentsOf } from "@/components/courier/courier-documents";
 import { courierDocumentsRows } from "@/components/courier/courier-documents-rows";
+import { courierDocumentChange } from "./courier-document-test-support";
 import { isLinesOnly } from "@/components/courier/courier-lines";
 import {
   courierRowsAdjacent,
@@ -413,30 +414,42 @@ describe("Focused document line projection", () => {
 
   it("uses named titles and counts with the document kind", () => {
     const changes = [
-      {
+      courierDocumentChange({
         artifactId: "one",
         artifactKind: "ticket",
         title: "One",
         change: "created",
-      },
-      {
+        changes: 1,
+        changedAt: BASE + 1,
+        diff: null,
+      }),
+      courierDocumentChange({
         artifactId: "two",
         artifactKind: "ticket",
         title: "Two",
         change: "created",
-      },
-      {
+        changes: 1,
+        changedAt: BASE + 2,
+        diff: null,
+      }),
+      courierDocumentChange({
         artifactId: "three",
         artifactKind: "ticket",
         title: "Three",
         change: "created",
-      },
-      {
+        changes: 1,
+        changedAt: BASE + 3,
+        diff: null,
+      }),
+      courierDocumentChange({
         artifactId: "four",
         artifactKind: "ticket",
         title: "Four",
         change: "created",
-      },
+        changes: 1,
+        changedAt: BASE + 4,
+        diff: null,
+      }),
     ] as const;
     expect(courierDocumentsRows(changes)).toMatchObject([
       {
