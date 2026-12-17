@@ -81,6 +81,7 @@ import {
   showRemoteAttachRefusedToast,
   showTooManyFilesToast,
   type FileAttachmentUploadClient,
+  type LocalDraftFile,
   type FileAttachmentUploadTarget,
   type FileInsertion,
   type FileNodeSettle,
@@ -565,6 +566,7 @@ export interface ComposerFilePathIngestArgs {
  * resolving to paths only.
  */
 export interface ComposerFileAttachArgs {
+  readonly saveLocal?: ComposerFileRoute["saveLocal"];
   /** The composer's own host; `null` while it has none to upload to. */
   readonly target: FileAttachmentUploadTarget | null;
   readonly put: PutFileBlob;
@@ -1139,6 +1141,7 @@ export function useComposerPasteEvents<Attrs>(args: {
             return;
           try {
             const placed = await attachFileAttachment({
+              saveLocal: route.saveLocal,
               file,
               target,
               put: route.put,
@@ -1801,6 +1804,7 @@ export interface ComposerPasteEditorHandle {
  * host to upload to yet, and refuses a pick with a toast.
  */
 export interface ComposerFileRoute {
+  readonly saveLocal?: ((file: LocalDraftFile) => Promise<void>) | undefined;
   readonly target: FileAttachmentUploadTarget | null;
   readonly put: PutFileBlob;
   /**
@@ -1892,12 +1896,13 @@ export function useComposerFileAttachArgs(
   const target = fileRoute?.target ?? null;
   const put = fileRoute?.put ?? null;
   const uploadAdmission = fileRoute?.uploadAdmission;
+  const saveLocal = fileRoute?.saveLocal;
   return useMemo(
     () =>
       put === null
         ? null
-        : { target, put, settle, beginInsertion, uploadAdmission },
-    [beginInsertion, put, settle, target, uploadAdmission],
+        : { target, put, settle, beginInsertion, uploadAdmission, saveLocal },
+    [beginInsertion, put, settle, target, uploadAdmission, saveLocal],
   );
 }
 

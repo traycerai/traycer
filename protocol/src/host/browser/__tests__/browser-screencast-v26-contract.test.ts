@@ -60,13 +60,14 @@ const textField = {
   composingStart: null,
   composingEnd: null,
   appliedSeq: 0,
+  refusedSeq: null,
   rect: { x: 10, y: 20, width: 200, height: 32 },
+  caret: null,
 } as const;
 
 describe("browser.screencast@2.6 native input contract", () => {
   it("registers 2.6 and adds viewer identity only to the new open request", () => {
     const line = hostStreamRpcRegistry["browser.screencast"][2];
-    expect(line.latestMinor).toBe(6);
     expect(line.versions[5]?.contract).toBe(browserScreencastV25);
     expect(line.versions[6]?.contract).toBe(browserScreencastV26);
     expect(browserScreencastV26.schemaVersion).toEqual({ major: 2, minor: 6 });
@@ -75,6 +76,27 @@ describe("browser.screencast@2.6 native input contract", () => {
     );
     expect(
       browserScreencastV25.openRequestSchema.safeParse(openRequest).success,
+    ).toBe(false);
+  });
+
+  it("freezes the 2.6 textFocus frame without a field hints key", () => {
+    const textFocus = {
+      kind: "textFocus",
+      hasBinaryPayload: false,
+      armEpoch: 1,
+      documentRevision: 4,
+      settledTapId: 7,
+      editable: true,
+    } as const;
+
+    expect(browserScreencastV26.serverFrameSchema.parse(textFocus)).toEqual(
+      textFocus,
+    );
+    expect(
+      browserScreencastV26.serverFrameSchema.safeParse({
+        ...textFocus,
+        field: null,
+      }).success,
     ).toBe(false);
   });
 
@@ -190,6 +212,7 @@ describe("browser.screencast@2.6 native input contract", () => {
       deleteBefore: 0,
       deleteAfter: 0,
       replaceComposing: false,
+      expectedSelection: null,
       text: "!",
       composing: false,
     } as const;

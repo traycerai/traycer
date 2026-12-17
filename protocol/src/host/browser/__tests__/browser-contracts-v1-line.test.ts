@@ -7,6 +7,7 @@ import {
   browserScreencastV23,
   browserScreencastV24,
   browserScreencastV25,
+  browserScreencastV26,
   browserSessionsClientFrameSchema,
   browserSessionsOpenRequestSchema,
   browserSessionsServerFrameSchema,
@@ -100,12 +101,13 @@ describe("browser stream majors", () => {
     expect(sessions[2].versions[8]?.contract).toBe(browserSessionsV28);
     expect(screencast[1].versions[0]?.contract).toBe(browserScreencastV10);
     expect(screencast[2].versions[0]?.contract).toBe(browserScreencastV20);
-    expect(screencast[2].latestMinor).toBe(6);
+    expect(screencast[2].latestMinor).toBe(7);
     expect(screencast[2].versions[1]?.contract).toBe(browserScreencastV21);
     expect(screencast[2].versions[2]?.contract).toBe(browserScreencastV22);
     expect(screencast[2].versions[3]?.contract).toBe(browserScreencastV23);
     expect(screencast[2].versions[4]?.contract).toBe(browserScreencastV24);
     expect(screencast[2].versions[5]?.contract).toBe(browserScreencastV25);
+    expect(screencast[2].versions[6]?.contract).toBe(browserScreencastV26);
   });
 
   it("keeps text-focus frames at screencast 2.4", () => {

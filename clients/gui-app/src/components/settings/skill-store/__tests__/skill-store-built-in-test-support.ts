@@ -4,7 +4,6 @@ import type { UserEvent } from "@testing-library/user-event";
 import { afterEach, vi } from "vitest";
 import {
   requireViewingHostClient,
-  requireTeamHostClient,
   type TeamPageHarness,
 } from "@/components/settings/environment/__tests__/team-configuration-test-support";
 import { reachableHost } from "@/components/settings/environment/__tests__/mcp-skills-test-support";
@@ -103,12 +102,8 @@ export function builtInFiles(name: string): BuiltInFile[] {
 }
 
 vi.mock("@/hooks/host/use-host-client-for-host-id", () => ({
-  useHostClientForHostId: (hostId: string | null) => {
-    if (hostId === null) return null;
-    return hostId === NEW_HOST.hostId
-      ? requireTeamHostClient()
-      : requireViewingHostClient();
-  },
+  useHostClientForHostId: (hostId: string | null) =>
+    hostId === null ? null : requireViewingHostClient(),
 }));
 
 vi.mock("@/hooks/chats/use-cloud-chat-queries", async (importOriginal) => ({

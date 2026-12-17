@@ -8,6 +8,7 @@ import {
   createScreencastController,
   type ScreencastController,
   type ScreencastDialog,
+  type ScreencastFieldInput,
   type ScreencastPresentedFrame,
 } from "@/lib/browser-view/sessions/screencast-controller";
 
@@ -23,6 +24,21 @@ export const FRAME_METADATA = {
   scrollOffsetY: 0,
   timestamp: 8,
 } as const;
+
+export type TextFocusFrame = Extract<
+  BrowserScreencastServerFrame,
+  { readonly kind: "textFocus" }
+>;
+
+/** A host's answer that names no field's hints, as one from before they were sent. */
+export function textFocusFrame(
+  answer: Pick<
+    TextFocusFrame,
+    "armEpoch" | "documentRevision" | "settledTapId" | "editable"
+  >,
+): TextFocusFrame {
+  return { kind: "textFocus", hasBinaryPayload: false, field: null, ...answer };
+}
 
 /** A painted frame of the run the controller starts in (no frame received yet). */
 export function presentedAt(sequence: number): ScreencastPresentedFrame {
@@ -97,6 +113,10 @@ export interface MountedController {
   readonly engaged: number[];
   /** What the controller reported for "Composing text…", in order. */
   readonly composingReports: boolean[];
+  /** The `editConflict` of each `onTextFieldChange`, in order. */
+  readonly fieldConflicts: boolean[];
+  /** Each `onFieldInputChange`, in order. */
+  readonly fieldInputs: ScreencastFieldInput[];
   readonly overlay: HTMLElement;
   readonly image: HTMLImageElement;
   readonly video: HTMLVideoElement;
@@ -124,7 +144,6 @@ export interface MountedController {
    * or `null` (the default) for a viewer that owns no row close.
    */
   readonly setRequestCloseTab: (value: (() => void) | null) => void;
-  readonly setInputHeld: (value: boolean) => void;
 }
 
 /** `mountController`'s tunable seams. */
@@ -153,9 +172,10 @@ export function mountController(
   let hostJudgesStalePress = true;
   let requestNewTab: (() => void) | null = null;
   let requestCloseTab: (() => void) | null = null;
-  let inputHeld = false;
   const engaged: number[] = [];
   const composingReports: boolean[] = [];
+  const fieldConflicts: boolean[] = [];
+  const fieldInputs: ScreencastFieldInput[] = [];
   const captured: { current: ScreencastController | null } = { current: null };
 
   function Harness(): React.JSX.Element {
@@ -173,7 +193,6 @@ export function mountController(
       readVideoPainting: () => videoPainting,
       readHostJudgesStalePress: () => hostJudgesStalePress,
       readNativeTouch: options?.readNativeTouch,
-      readInputHeld: () => inputHeld,
       refs: {
         tileRef,
         viewportRef,
@@ -184,8 +203,12 @@ export function mountController(
       },
       sendFrame: (frame) => sent.push(frame),
       listeners: {
-        onTextFieldChange: () => {},
-        onControlEngaged: (epoch) => engaged.push(epoch),
+        onTextFieldChange: (_field, editConflict) =>
+          fieldConflicts.push(editConflict),
+        onFieldInputChange: (state) => fieldInputs.push(state),
+        onGrant: (grant) => {
+          if (grant !== "preArm") engaged.push(grant);
+        },
         onLocalArmCleared: () => {},
         onComposingChange: (composing) => composingReports.push(composing),
         onDialogSettled: () => {},
@@ -237,6 +260,8 @@ export function mountController(
     sent,
     engaged,
     composingReports,
+    fieldConflicts,
+    fieldInputs,
     overlay,
     image,
     video,
@@ -252,9 +277,6 @@ export function mountController(
     },
     setRequestCloseTab: (value) => {
       requestCloseTab = value;
-    },
-    setInputHeld: (value) => {
-      inputHeld = value;
     },
   };
 }

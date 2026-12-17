@@ -1,3 +1,4 @@
+import type { BrowserLinkSelection } from "@/lib/browser-view/tiles/window-focus-restore";
 import {
   useCallback,
   useEffect,
@@ -17,6 +18,7 @@ import {
 } from "@/hooks/use-write-press";
 import { toastSaveFailure } from "@/lib/host-error-toast";
 import type { BrowserSessionsState } from "@/lib/browser-view/sessions/browser-sessions-coordinator";
+import { openBrowserTabFromSessions } from "@/lib/browser-view/tiles/pending-browser-tab";
 import { browserSessionsRefusal } from "@traycer-clients/shared/platform/browser-view";
 import { browserMutationKeys } from "@/lib/query-keys/browser-mutation-keys";
 import { DEFAULT_BROWSER_TILE_URL } from "@/stores/epics/canvas/tile-schema/browser-tile";
@@ -249,7 +251,8 @@ export function useLandingBrowserOpenTab(args: {
             write,
             LANDING_BROWSER_OPEN_METHOD,
             LANDING_BROWSER_OPEN_FAILED,
-            () => live.openTab(null, DEFAULT_BROWSER_TILE_URL),
+            () =>
+              openBrowserTabFromSessions(live, null, DEFAULT_BROWSER_TILE_URL),
           );
           return {
             kind: "browser",
@@ -348,6 +351,7 @@ export type LandingBrowserLinkDisposition = "foreground" | "background";
 const MAX_PENDING_LINK_OPENS_PER_HOST = LANDING_BROWSER_TAB_CAP;
 
 export interface LandingBrowserLinkRequest {
+  readonly select: BrowserLinkSelection;
   readonly hostId: string;
   readonly sessionId: string;
   readonly url: string;
@@ -385,6 +389,7 @@ export interface LandingBrowserOpenLink {
     tab: LandingBrowserTabRef,
     url: string,
     disposition: LandingBrowserLinkDisposition,
+    select: BrowserLinkSelection,
   ) => void;
   /**
    * One opener per device with unanswered asks. Render it - it paints nothing,
@@ -488,6 +493,7 @@ export function useLandingBrowserOpenLink(args: {
       tab: LandingBrowserTabRef,
       url: string,
       disposition: LandingBrowserLinkDisposition,
+      select: BrowserLinkSelection,
     ): void => {
       // Both bounds decided against the SYNCHRONOUS view, and the reservation
       // taken in the same step as the decision - so a sibling `open()` in this
@@ -510,6 +516,7 @@ export function useLandingBrowserOpenLink(args: {
             sessionId: tab.sessionId,
             url,
             disposition,
+            select,
             selectionRevision,
             requestId: uuidv4(),
             hold,

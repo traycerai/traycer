@@ -44,6 +44,13 @@ describe("agent conversation tile icon", () => {
     const handle = __getOpenEpicRegistryForTests().peek(EPIC_ID);
     if (handle === null) throw new Error("task missing");
     const tabs: NonNodeTileRefs = {
+      "chat-draft": {
+        type: "chat-draft",
+        id: "chat-draft:bot",
+        instanceId: "draft",
+        name: "New bot",
+        hostId: "host-a",
+      },
       blank: makeBlankTileRef(),
       "browser-session": makeBrowserSessionTileRef({
         hostId: "host-a",

@@ -8,6 +8,7 @@ import {
   type LandingBrowserTabRef,
 } from "@/stores/home/landing-panel-store";
 import { browserSessionsRefusal } from "@traycer-clients/shared/platform/browser-view";
+import { openBrowserTabFromSessions } from "@/lib/browser-view/tiles/pending-browser-tab";
 import type { LandingBrowserSessionEntries } from "./landing-terminal-authority-fleet";
 import { failedOnPress, sendOnPress } from "@/hooks/use-write-press";
 import { toastSaveFailure } from "@/lib/host-error-toast";
@@ -63,7 +64,12 @@ export function LandingBrowserLinkOpener(props: {
             pending.press,
             LANDING_BROWSER_OPEN_METHOD,
             LANDING_BROWSER_OPEN_FAILED,
-            () => sessions.openTab(pending.sessionId, pending.url),
+            () =>
+              openBrowserTabFromSessions(
+                sessions,
+                pending.sessionId,
+                pending.url,
+              ),
           );
           const store = useLandingPanelStore.getState();
           const tab: LandingBrowserTabRef = {
@@ -86,10 +92,15 @@ export function LandingBrowserLinkOpener(props: {
           // Not read here: this runs when the ask reaches the head of its
           // device's queue, which is after any popup ahead of it has landed
           // and after anything the reader did in the meantime.
-          store.addPageOpenedTab(tab, {
+          const selected = store.addPageOpenedTab(tab, {
             foreground: pending.disposition === "foreground",
             selectionRevision: pending.selectionRevision,
           });
+          if (
+            selected !== null &&
+            useLandingPanelStore.getState().activeInstanceId === selected
+          )
+            pending.select?.(selected);
           return tab;
         },
       ),

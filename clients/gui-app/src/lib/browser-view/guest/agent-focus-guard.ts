@@ -5,6 +5,7 @@ import type {
 } from "@traycer-clients/shared/platform/browser-view";
 import {
   browserGuestRegistrationOf,
+  browserGuestScale,
   presentedGuestOf,
 } from "./persistent-browser-guest-host";
 
@@ -317,7 +318,12 @@ export function startAgentFocusGuard(bridge: BrowserViewBridge): () => void {
       if (cancel.signal.aborted) return;
     }
     brackets.set(bracketId, signal.registrationId);
-    tell({ kind: "bracketOpened", bracketId });
+    const guestScale = browserGuestScale(signal.registrationId);
+    tell({
+      kind: "bracketOpened",
+      bracketId,
+      ...(guestScale === 1 ? {} : { guestScale }),
+    });
   };
   const end = (bracketId: string): void => {
     const registrationId = brackets.get(bracketId);

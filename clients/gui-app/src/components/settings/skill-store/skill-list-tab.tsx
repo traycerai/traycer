@@ -62,7 +62,6 @@ export function SkillListTab(props: {
   readonly onRetry: () => void;
   readonly search: string;
   readonly onSearch: (search: string) => void;
-  readonly onPickHost: () => void;
   readonly onPick: (pick: SkillsPick) => void;
   readonly onOpen: (selection: OpenOverList) => void;
   readonly onOpenSkill: (skill: ListedSkill, version: string) => void;
@@ -102,7 +101,6 @@ export function SkillListTab(props: {
               pick={props.pick}
               list={listing.list.groups}
               shipped={listing.shipped}
-              onPickHost={props.onPickHost}
               onPick={props.onPick}
               onOpen={props.onOpen}
             />
@@ -117,7 +115,6 @@ export function SkillListTab(props: {
               <ShippedState
                 shipped={listing.shipped}
                 environmentName={props.pick.environment.name}
-                onPickHost={props.onPickHost}
               />
             </>
           )}
@@ -159,7 +156,6 @@ function PickGroups(props: {
   readonly pick: SkillsPick;
   readonly list: PickList;
   readonly shipped: ShippedRead;
-  readonly onPickHost: () => void;
   readonly onPick: (pick: SkillsPick) => void;
   readonly onOpen: (selection: OpenOverList) => void;
 }): ReactNode {
@@ -219,7 +215,6 @@ function PickGroups(props: {
                   <ShippedState
                     shipped={props.shipped}
                     environmentName={pick.environment.name}
-                    onPickHost={props.onPickHost}
                   />
                 ) : null
               }
@@ -286,7 +281,6 @@ function SubGroupRows(props: {
 function ShippedState(props: {
   readonly shipped: ShippedRead;
   readonly environmentName: string;
-  readonly onPickHost: () => void;
 }): ReactNode {
   const { shipped } = props;
   if (shipped.kind === "listed") return null;
@@ -297,7 +291,7 @@ function ShippedState(props: {
         <TeamContentNeedsHost
           content="skills"
           teamName={props.environmentName}
-          onPickHost={props.onPickHost}
+          onPickHost={null}
         />
       ) : null}
       {shipped.kind === "failed" ? (

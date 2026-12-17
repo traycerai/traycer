@@ -9,7 +9,11 @@
  */
 import { z } from "zod";
 import { lazySchema } from "@traycer/protocol/framework/lazy-schema";
-import { browserFieldReaderSampleSchema } from "./field-reader";
+import {
+  BROWSER_TEXT_EDIT_LIMIT,
+  browserFieldReaderSampleSchema,
+  browserTextEditSelectionSchema,
+} from "./field-reader";
 
 const browserCdpErrorSchema = lazySchema(() =>
   z
@@ -229,8 +233,9 @@ export const browserCdpTextEditOperationSchema = lazySchema(() =>
         deleteBefore: z.number().int().nonnegative(),
         deleteAfter: z.number().int().nonnegative(),
         replaceComposing: z.boolean(),
-        text: z.string().max(4096),
+        text: z.string().max(BROWSER_TEXT_EDIT_LIMIT),
         composing: z.boolean(),
+        expectedSelection: browserTextEditSelectionSchema.nullable(),
       })
       .strict(),
     z

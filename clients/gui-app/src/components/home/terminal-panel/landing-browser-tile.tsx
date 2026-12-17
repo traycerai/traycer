@@ -1,3 +1,5 @@
+import type { NestedFocusProvenance } from "@/lib/epic-nested-focus-navigation";
+import type { BrowserLinkSelection } from "@/lib/browser-view/tiles/window-focus-restore";
 import { useMemo, type ReactNode } from "react";
 import { BrowserTabTile } from "@/components/browser-tile/browser-tab-tile";
 import type {
@@ -42,6 +44,8 @@ export function LandingBrowserTile(props: {
   readonly onOpenLinkInNewTile: (
     url: string,
     disposition: "foreground" | "background",
+    provenance: NestedFocusProvenance,
+    select: BrowserLinkSelection,
   ) => void;
   /** The guest's own new-tab chord. */
   readonly onRequestNewTab: () => void;
@@ -72,6 +76,8 @@ function LandingBrowserTileSessions(props: {
   readonly onOpenLinkInNewTile: (
     url: string,
     disposition: "foreground" | "background",
+    provenance: NestedFocusProvenance,
+    select: BrowserLinkSelection,
   ) => void;
   readonly onRequestNewTab: () => void;
 }): ReactNode {
@@ -124,6 +130,8 @@ function LandingBrowserTileBody(props: {
   readonly onOpenLinkInNewTile: (
     url: string,
     disposition: "foreground" | "background",
+    provenance: NestedFocusProvenance,
+    select: BrowserLinkSelection,
   ) => void;
   readonly onRequestNewTab: () => void;
 }): ReactNode {

@@ -1,9 +1,6 @@
 import type { CloudChatSummaryV13 } from "@traycer/protocol/host/epic/cloud-chat-kind";
 import type { ChatSearchMessageMatch } from "@traycer/protocol/host/chat-search/schemas";
-import {
-  chatSearchMatcher,
-  type ChatSearchRow,
-} from "@/components/epic-canvas/sidebar/chat-search-fuzzy";
+import { chatSearchMatcher } from "@/components/epic-canvas/sidebar/chat-search-fuzzy";
 import {
   censusOf,
   classifiableChat,
@@ -90,14 +87,8 @@ const TITLE_KIND_OF_ROLE: Readonly<Record<TaskChatRole, ChatTitleKind>> = {
  */
 export interface TaskSearchIndex {
   readonly subjects: ReadonlyMap<string, TaskSearchSubject>;
-  /**
-   * The listed chats whose title matches `query`, best first, with untitled
-   * threads named by `threadTitles`.
-   */
-  readonly matchTitles: (
-    query: string,
-    threadTitles: ReadonlyMap<string, string>,
-  ) => ReadonlyArray<{
+  /** The listed chats whose title matches `query`, best first. */
+  readonly matchTitles: (query: string) => ReadonlyArray<{
     readonly key: string;
     readonly subject: TaskSearchSubject;
   }>;
@@ -105,8 +96,7 @@ export interface TaskSearchIndex {
 
 /**
  * Titles are read from what the panel lists: chats that are not archived
- * unless `showArchived`, threads someone has written in or that branched from
- * a message (by the names their rows show), and teammates' bots and threads.
+ * unless `showArchived`, and teammates' bots and threads.
  */
 export function taskSearchIndex(input: {
   readonly chats: ReadonlyArray<TaskChatRow>;
@@ -118,33 +108,13 @@ export function taskSearchIndex(input: {
   readonly showArchived: boolean;
 }): TaskSearchIndex {
   const subjects = taskSearchSubjects(input);
-  let titles: {
-    /** The untitled threads' names the candidates were read with. */
-    readonly names: string;
-    readonly candidates: ReadonlyMap<string, TaskSearchSubject>;
-    readonly match: (query: string) => ReadonlyArray<ChatSearchRow>;
-  } | null = null;
+  const candidates = titleCandidates(input, subjects);
+  const match = chatSearchMatcher(
+    [...candidates].map(([id, subject]) => ({ id, title: titleOf(subject) })),
+  );
   return {
     subjects,
-    matchTitles: (query, threadTitles) => {
-      const names = JSON.stringify([...threadTitles]);
-      if (titles === null || titles.names !== names) {
-        const candidates = titleCandidates(
-          { ...input, threadTitles },
-          subjects,
-        );
-        titles = {
-          names,
-          candidates,
-          match: chatSearchMatcher(
-            [...candidates].map(([id, subject]) => ({
-              id,
-              title: threadTitles.get(id) ?? titleOf(subject),
-            })),
-          ),
-        };
-      }
-      const { candidates, match } = titles;
+    matchTitles: (query) => {
       return match(query).flatMap((row) => {
         const subject = candidates.get(row.id);
         return subject === undefined ? [] : [{ key: row.id, subject }];
@@ -166,8 +136,6 @@ export function taskSearchResults(
   index: TaskSearchIndex,
   input: {
     readonly query: string;
-    /** The names of threads with no title that branched from a message. */
-    readonly threadTitles: ReadonlyMap<string, string>;
     /** Matches in what the bots view draws: the person's words and the bot's replies. */
     readonly ownWords: ReadonlyArray<ChatSearchMessageMatch>;
   },
@@ -176,9 +144,7 @@ export function taskSearchResults(
   // The matcher answers a blank query with every row; a blank query matches
   // no title here.
   const titleMatches =
-    input.query.trim().length === 0
-      ? []
-      : index.matchTitles(input.query, input.threadTitles);
+    input.query.trim().length === 0 ? [] : index.matchTitles(input.query);
   const hits = messageHitsByChat(input, subjects);
   const results: TaskSearchResult[] = [];
   const listed = new Set<string>();
@@ -274,7 +240,6 @@ function titleCandidates(
     readonly chats: ReadonlyArray<TaskChatRow>;
     readonly teammates: ReadonlyArray<TeammateTaskBot>;
     readonly showArchived: boolean;
-    readonly threadTitles: ReadonlyMap<string, string>;
   },
   subjects: ReadonlyMap<string, TaskSearchSubject>,
 ): ReadonlyMap<string, TaskSearchSubject> {
@@ -284,19 +249,11 @@ function titleCandidates(
     if (chat.archivedAt !== null && !input.showArchived) continue;
     const subject = subjects.get(chat.id);
     if (subject === undefined) continue;
-    if (
-      subject.kind === "thread" &&
-      chat.title.length === 0 &&
-      !input.threadTitles.has(chat.id)
-    ) {
-      continue;
-    }
     candidates.set(chat.id, subject);
   }
   for (const bot of input.teammates) {
     candidates.set(bot.key, { kind: "teammate-bot", chat: bot.chat });
     for (const thread of bot.threads) {
-      if ((thread.title ?? "").length === 0) continue;
       candidates.set(`${bot.key}:${thread.identity.chatId}`, {
         kind: "teammate-thread",
         chat: thread,

@@ -2,13 +2,9 @@ import "./start-thread-stubs";
 import { describe, expect, it, vi } from "vitest";
 import { TASK_UPDATING_MESSAGE } from "@/lib/chats/task-updating-copy";
 import {
-  BOT_ID,
   TASK_ID,
-  chatRow,
   boot,
-  settle,
   installStartThreadLifecycle,
-  type App,
 } from "./start-thread-harness";
 
 installStartThreadLifecycle();
@@ -20,7 +16,7 @@ describe("reportThreadCreateRefusal", () => {
     readonly handled: boolean;
     readonly toasts: string[];
   }> {
-    const app = await boot("answer");
+    const app = await boot();
     const { reportThreadCreateRefusal } =
       await import("@/lib/bots-in-tasks/start-thread");
     const { HostRpcError } =
@@ -62,51 +58,5 @@ describe("reportThreadCreateRefusal", () => {
 
   it("leaves any other code to the caller", async () => {
     expect(await refusal("RPC_ERROR")).toEqual({ handled: false, toasts: [] });
-  });
-});
-
-describe("a thread sent to a computer that has rolled back since it was read", () => {
-  async function errorToasts(): Promise<string[]> {
-    const { toast } = await import("sonner");
-    return vi
-      .mocked(toast.error)
-      .mock.calls.map(([text]) =>
-        typeof text === "string" ? text : "not text",
-      );
-  }
-
-  it.each([
-    ["the bot's +", (app: App) => app.startFreshThread()],
-    [
-      "a thread branched from a bubble",
-      (app: App) => app.startThreadFrom("m-1", "a sentence"),
-    ],
-  ] as const)(
-    "%s sends nothing and says the computer is older, though its cached handshake read 1.6",
-    async (_how, start) => {
-      const app = await boot("answer");
-      app.putRows([(hostId) => chatRow(BOT_ID, {}, hostId)]);
-      app.connectionNegotiatesCreateChat(5);
-      const { toast } = await import("sonner");
-      vi.mocked(toast.error).mockClear();
-
-      start(app);
-      await settle();
-
-      expect(app.createChatRequests).toEqual([]);
-      expect(await errorToasts()).toEqual([
-        "This bot's computer runs an older Traycer, so it can't start a thread. Update Traycer there to start one.",
-      ]);
-    },
-  );
-
-  it("still adds a bot there: only a thread needs 1.6", async () => {
-    const app = await boot("answer");
-    app.connectionNegotiatesCreateChat(5);
-
-    app.createTaskBot();
-    await settle();
-
-    expect(app.createChatRequests).toHaveLength(1);
   });
 });

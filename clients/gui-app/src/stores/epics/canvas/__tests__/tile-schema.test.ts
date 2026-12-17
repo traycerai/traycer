@@ -402,6 +402,38 @@ describe("parseTileRef / serializeTileRef", () => {
     expect(parseTileRef(serializeTileRef(ref))).toEqual(ref);
   });
 
+  it("round-trips a chat-draft tile as only its device-local address, never record-backed", () => {
+    const ref = {
+      type: "chat-draft" as const,
+      id: "chat-draft:abc",
+      instanceId: "inst-1",
+      hostId: HOST,
+      name: "New bot",
+    };
+
+    expect(serializeTileRef(ref)).toEqual(ref);
+    expect(parseTileRef(serializeTileRef(ref))).toEqual(ref);
+    expect(isTileRefRecordBacked(ref)).toBe(false);
+  });
+
+  it.each([
+    ["an id that is not a draft's", { id: "chat-1" }],
+    ["no instance id", { instanceId: "" }],
+    ["no host", { hostId: "" }],
+    ["no name", { name: 3 }],
+  ])("drops a chat-draft tile with %s", (_why, override) => {
+    expect(
+      parseTileRef({
+        type: "chat-draft",
+        id: "chat-draft:abc",
+        instanceId: "inst-1",
+        hostId: HOST,
+        name: "New bot",
+        ...override,
+      }),
+    ).toBeNull();
+  });
+
   it("round-trips git-diff file and bundle tiles", () => {
     const file = makeGitFileDiffTile({
       hostId: HOST,

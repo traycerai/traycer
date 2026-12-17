@@ -5,7 +5,6 @@ import type {
   ChatSearchRoleFilter,
   ChatSearchTier,
 } from "@traycer/protocol/host/chat-search/schemas";
-import { anchorTextIn } from "@/components/courier/use-thread-anchor-text";
 import { useChatSearchServesPersonView } from "@/hooks/chats/use-chat-search-host";
 import {
   useChatSearchMessageHitsIn,
@@ -19,11 +18,8 @@ import type {
 import { useEpicSessionHostClient } from "@/hooks/epic/use-epic-session-host-client";
 import { useEpicStore } from "@/hooks/use-epic-store";
 import { taskArtifactIds } from "@/lib/bots-in-tasks";
-import { threadDisplayTitle } from "@/lib/bots-in-tasks/start-thread";
 import type { HostRpcRegistry } from "@/lib/host";
-import { getChatSessionRegistry } from "@/lib/registries/chat-session-registry";
-import type { ChatsSlice } from "@/stores/epics/open-epic/types";
-import type { TaskBotSummary, TaskChatRow } from "./task-bots-model";
+import type { TaskBotSummary } from "./task-bots-model";
 import {
   taskSearchIndex,
   taskSearchResults,
@@ -116,7 +112,6 @@ export function useTaskBotsSearch(input: {
     roleFilter: conversation.roleFilter,
   });
   const chats = useOpenTaskChatRows();
-  const chatsSlice = useEpicStore((state) => state.chats);
   const artifacts = useEpicStore((state) => state.artifacts);
   const deletedArtifacts = useEpicStore((state) => state.deletedArtifacts);
   const uncheckedChatIds = useEpicStore(uncheckedTaskChatIds);
@@ -143,19 +138,13 @@ export function useTaskBotsSearch(input: {
       uncheckedChatIds,
     ],
   );
-  const anchored = useMemo(
-    () => anchoredThreads(chats, chatsSlice),
-    [chats, chatsSlice],
-  );
   const results = useMemo(
     () =>
       taskSearchResults(index, {
         query,
-        // Read as the query changes: the row itself keeps its name live.
-        threadTitles: anchoredThreadTitles(epicId, sessionHostId, anchored),
         ownWords: ownMatches,
       }),
-    [anchored, epicId, index, ownMatches, query, sessionHostId],
+    [index, ownMatches, query],
   );
   const messages = useMemo(
     () => messageSearchOf(ownWords.status),
@@ -200,61 +189,4 @@ function messageSearchOf(
         loadMoreError: status.loadMoreError,
       };
   }
-}
-
-interface AnchoredThread {
-  readonly threadId: string;
-  readonly bot: TaskChatRow | undefined;
-  readonly anchorMessageId: string;
-}
-
-/** The task's untitled threads that branched from a message, in task order. */
-function anchoredThreads(
-  chats: ReadonlyArray<TaskChatRow>,
-  slice: ChatsSlice,
-): ReadonlyArray<AnchoredThread> {
-  const threads: AnchoredThread[] = [];
-  const byId = new Map(chats.map((chat) => [chat.id, chat]));
-  for (const thread of chats) {
-    if (thread.title.length > 0 || thread.threadOf === null) continue;
-    const anchorMessageId = Object.hasOwn(slice.byId, thread.id)
-      ? (slice.byId[thread.id].anchorMessageId ?? "")
-      : "";
-    if (anchorMessageId.length === 0) continue;
-    threads.push({
-      threadId: thread.id,
-      bot: byId.get(thread.threadOf),
-      anchorMessageId,
-    });
-  }
-  return threads;
-}
-
-/**
- * The names of the task's untitled threads that branched from a message, as
- * their rows name them: from the message's text while its bot's chat is open
- * here, else the untitled thread's name.
- */
-function anchoredThreadTitles(
-  epicId: string,
-  sessionHostId: string,
-  threads: ReadonlyArray<AnchoredThread>,
-): ReadonlyMap<string, string> {
-  const titles = new Map<string, string>();
-  for (const { threadId, bot, anchorMessageId } of threads) {
-    const handle =
-      bot === undefined
-        ? null
-        : getChatSessionRegistry().peek(
-            epicId,
-            bot.id,
-            bot.hostId ?? sessionHostId,
-          );
-    const anchorText =
-      handle === null
-        ? null
-        : anchorTextIn(handle.store.getState().messages, anchorMessageId);
-    titles.set(threadId, threadDisplayTitle("", anchorText));
-  }
-  return titles;
 }

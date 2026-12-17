@@ -176,6 +176,10 @@ interface ComposerToolbarDerived {
 }
 
 export interface ComposerToolbarState extends ComposerToolbarDerived {
+  /** Only a deliberate pick, never catalog normalization or restored memory. */
+  readonly onExplicitPick?:
+    | ((values: Partial<ChatRunSettings>) => void)
+    | undefined;
   readonly onUserSettingsChange?: (settings: ChatRunSettings) => void;
   readonly seedKey: string;
   /** Destination for the carried account validation and whether it awaits a list. */
@@ -550,6 +554,7 @@ export function createComposerToolbarStore(
 
       setPermission: (next) => {
         update({ permission: next });
+        get().onExplicitPick?.({ permissionMode: next });
       },
       // No permission clamp here: the derived `permission` clamps against the
       // (possibly new) harness's supported modes in one place, for display
@@ -608,14 +613,17 @@ export function createComposerToolbarStore(
       },
       setReasoning: (next) => {
         update({ reasoning: next });
+        get().onExplicitPick?.({ reasoningEffort: next || null });
       },
       setServiceTier: (next) => {
         update({ serviceTier: next });
+        get().onExplicitPick?.({ serviceTier: next || null });
       },
       setUltracode: (next) => {
         update({
           ultracode: get().values.selection.harnessId === "claude" && next,
         });
+        get().onExplicitPick?.({ ultracode: next });
       },
 
       applySeed: (seedKey, values) => {
