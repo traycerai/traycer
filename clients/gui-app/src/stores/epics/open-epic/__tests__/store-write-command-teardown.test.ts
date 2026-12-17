@@ -15,87 +15,53 @@
  * executable and fails at the assertion rather than during module import.
  */
 import { describe, expect, it, onTestFinished } from "vitest";
-import * as Y from "yjs";
-import type { SnapshotMetaEpic } from "@traycer/protocol/host/epic/snapshot-meta";
-import type { EpicStreamCallbacks } from "@traycer-clients/shared/host-transport/epic-stream-client";
-import { type EpicStreamClientFactory } from "@/stores/epics/open-epic/store";
-import { createArtifactInDocForTests } from "@/stores/epics/open-epic/__tests__/projection-helpers-test-shims";
-import {
-  ensureMap,
-  getEpicMap,
-} from "@/stores/epics/open-epic/projection-helpers";
 import {
   openStoreForTest,
   openStoreForTestWithQueuedBridge,
   type OpenStoreForTestOptions,
   type OpenedStoreForTest,
 } from "@/stores/epics/open-epic/test-support/open-store-for-test";
+import {
+  answeringWorkspaceContext,
+  createLaneSessionDriver,
+  emptyWorkspaceContext,
+  laneArtifactRecord,
+  laneTask,
+  NO_LANE_STATE_CHANGES,
+} from "@/stores/epics/open-epic/test-support/lane-session-fixture";
 import { writeFieldKey } from "@/stores/epics/open-epic/write-field-key";
 
 const EPIC_ID = "epic-write-command-teardown";
 
-function encodeBase64(bytes: Uint8Array): string {
-  return btoa(String.fromCharCode(...bytes));
-}
-
-/** The exact shape `write-command-delivery.test.ts` uses to open the write gate. */
-function makeMeta(): SnapshotMetaEpic {
-  return {
-    schemaVersion: "1.0",
-    epicLight: {
-      id: EPIC_ID,
-      title: "Epic test",
-      initialUserPrompt: "",
-      ticketCount: 0,
-      specCount: 0,
-      storyCount: 0,
-      reviewCount: 0,
-      status: "open",
-      createdAt: 0,
-      updatedAt: 0,
-      createdBy: "u",
-      version: "1",
-    },
-    permissionRole: "editor",
-    repos: [],
-    workspaces: [],
-    repoMapping: [],
-    workspaceFolders: [],
-    unresolvedRepos: [],
-    hostStateVectorBase64: encodeBase64(Y.encodeStateVector(new Y.Doc())),
-  };
-}
-
 /**
- * Opens a store with the write gate already passed (transport open, a fresh
- * root snapshot) and one artifact seeded in the doc, and a `writeCommand`
- * that NEVER settles - so an enqueued command stays genuinely in flight, the
- * exact window `waitForWriteCommand` hangs in today.
+ * Opens a store with the write gate already passed (a served task) and one
+ * spec row on the records lane, and a `writeCommand` that NEVER settles - so
+ * an enqueued command stays genuinely in flight, the exact window
+ * `waitForWriteCommand` hangs in today.
  */
-function openRigWithNeverSettlingWrite(
+async function openRigWithNeverSettlingWrite(
   queued: boolean,
   writeCommand: OpenStoreForTestOptions["writeCommand"] | undefined,
-): {
+): Promise<{
   readonly handle: OpenedStoreForTest;
   readonly artifactId: string;
+  readonly addArtifact: (kind: "spec" | "ticket") => Promise<string>;
   readonly emitRemoteArtifactTitle: (title: string) => void;
-} {
-  const captured: { value: EpicStreamCallbacks | null } = { value: null };
-  const factory: EpicStreamClientFactory = (_id, callbacks) => {
-    captured.value = callbacks;
-    return {
-      applyUpdate: () => undefined,
-      awareness: () => undefined,
-      applyArtifactRoomUpdate: () => undefined,
-      artifactRoomAwareness: () => undefined,
-      retryMigration: () => undefined,
-      close: () => undefined,
-    };
-  };
+}> {
+  const driver = createLaneSessionDriver({
+    unaries: answeringWorkspaceContext(
+      emptyWorkspaceContext({
+        epicId: EPIC_ID,
+        title: "Epic test",
+        permissionRole: "editor",
+      }),
+    ),
+    onLanesOpened: null,
+  });
   const options = {
     epicId: EPIC_ID,
     userId: null,
-    factories: { streamClientFactory: factory, laneSelection: null },
+    factories: driver.factories,
     writeCommand:
       writeCommand ??
       (() => new Promise<{ readonly hostId: string }>(() => {})),
@@ -103,30 +69,40 @@ function openRigWithNeverSettlingWrite(
   const handle = queued
     ? openStoreForTestWithQueuedBridge(options)
     : openStoreForTest(options);
-  if (captured.value === null) throw new Error("factory not invoked");
-  // Transport open BEFORE the snapshot - see `write-command-delivery.test.ts`
-  // for why the order matters.
-  captured.value.onConnectionStatus("open", null, false, null);
-  captured.value.onSnapshot(makeMeta(), Y.encodeStateAsUpdate(new Y.Doc()));
-  const artifactId = createArtifactInDocForTests(handle.doc, "spec", null);
+  driver.serve(laneTask({ title: "Epic test", permissionRole: "editor" }));
+  const kinds = new Map<string, "spec" | "ticket">();
+  const revisions = new Map<string, number>();
+  const deliver = (id: string, title: string): void => {
+    const kind = kinds.get(id);
+    if (kind === undefined) throw new Error("unknown artifact");
+    const revision = (revisions.get(id) ?? 0) + 1;
+    revisions.set(id, revision);
+    driver.deliverStateDelta({
+      ...NO_LANE_STATE_CHANGES,
+      artifactUpserts: [
+        laneArtifactRecord(
+          kind === "ticket"
+            ? { id, kind, title, parentId: null, revision, status: 0 }
+            : { id, kind, title, parentId: null, revision },
+        ),
+      ],
+    });
+  };
+  let rowSeq = 0;
+  const addArtifact = async (kind: "spec" | "ticket"): Promise<string> => {
+    const id = `${kind}-${++rowSeq}`;
+    kinds.set(id, kind);
+    deliver(id, `New ${kind}`);
+    await handle.flush();
+    return id;
+  };
+  const artifactId = await addArtifact("spec");
   return {
     handle,
     artifactId,
+    addArtifact,
     emitRemoteArtifactTitle: (title) => {
-      const callbacks = captured.value;
-      if (callbacks === null) throw new Error("factory not invoked");
-      const stateVector = Y.encodeStateVector(handle.doc);
-      const remoteDoc = new Y.Doc();
-      Y.applyUpdate(remoteDoc, Y.encodeStateAsUpdate(handle.doc));
-      const artifact = ensureMap(getEpicMap(remoteDoc), "artifacts").get(
-        artifactId,
-      );
-      if (!(artifact instanceof Y.Map)) {
-        throw new Error("the echoed artifact was not present");
-      }
-      artifact.set("title", title);
-      callbacks.onUpdate(Y.encodeStateAsUpdate(remoteDoc, stateVector));
-      remoteDoc.destroy();
+      deliver(artifactId, title);
     },
   };
 }
@@ -191,8 +167,9 @@ function raceAgainstHang(waiter: Promise<unknown>): Promise<unknown> {
 
 describe("waitForWriteCommand settles when the session ends", () => {
   it("returns the real terminal projection when an earlier subscriber disposes the handle", async () => {
-    const { handle, artifactId } = openRigWithNeverSettlingWrite(true, () =>
-      Promise.resolve({ hostId: "test-host" }),
+    const { handle, artifactId } = await openRigWithNeverSettlingWrite(
+      true,
+      () => Promise.resolve({ hostId: "test-host" }),
     );
     let disposed = false;
     const unsubscribeDisposer: { current: (() => void) | null } = {
@@ -258,8 +235,11 @@ describe("waitForWriteCommand settles when the session ends", () => {
   });
 
   it("THE REDDENING ONE - rejects a waiter whose command was still in flight when the store was disposed", async () => {
-    const { handle } = openRigWithNeverSettlingWrite(false, undefined);
-    const artifactId = createArtifactInDocForTests(handle.doc, "ticket", null);
+    const { handle, addArtifact } = await openRigWithNeverSettlingWrite(
+      false,
+      undefined,
+    );
+    const artifactId = await addArtifact("ticket");
 
     const commandId = await handle.store.getState().enqueueWriteCommand({
       kind: "rename-artifact",
@@ -282,7 +262,7 @@ describe("waitForWriteCommand settles when the session ends", () => {
   });
 
   it("rejects a waiter created AFTER dispose() has already run", async () => {
-    const { handle, artifactId } = openRigWithNeverSettlingWrite(
+    const { handle, artifactId } = await openRigWithNeverSettlingWrite(
       false,
       undefined,
     );
@@ -305,7 +285,7 @@ describe("waitForWriteCommand settles when the session ends", () => {
   });
 
   it("rejects a waiter through detachTransport() too - the retention path detaches without disposing", async () => {
-    const { handle, artifactId } = openRigWithNeverSettlingWrite(
+    const { handle, artifactId } = await openRigWithNeverSettlingWrite(
       false,
       undefined,
     );
@@ -331,8 +311,11 @@ describe("waitForWriteCommand settles when the session ends", () => {
 
 describe("write-field admission at the real store bridge", () => {
   it("reserves synchronously across same-turn submissions and scopes the reservation to the field and item", async () => {
-    const { handle } = openRigWithNeverSettlingWrite(false, undefined);
-    const artifactId = createArtifactInDocForTests(handle.doc, "ticket", null);
+    const { handle, addArtifact } = await openRigWithNeverSettlingWrite(
+      false,
+      undefined,
+    );
+    const artifactId = await addArtifact("ticket");
     try {
       const first = handle.store.getState().submitWriteCommand({
         kind: "rename-artifact",
@@ -358,11 +341,7 @@ describe("write-field admission at the real store bridge", () => {
         status: 2,
       });
       expect(otherField).not.toBeNull();
-      const otherArtifactId = createArtifactInDocForTests(
-        handle.doc,
-        "spec",
-        null,
-      );
+      const otherArtifactId = await addArtifact("spec");
       const otherArtifact = await handle.store.getState().submitWriteCommand({
         kind: "rename-artifact",
         artifactId: otherArtifactId,
@@ -393,7 +372,7 @@ describe("write-field admission at the real store bridge", () => {
   });
 
   it("keeps the field occupied when the command projection arrives before the enqueue reply", async () => {
-    const { handle, artifactId } = openRigWithNeverSettlingWrite(
+    const { handle, artifactId } = await openRigWithNeverSettlingWrite(
       true,
       undefined,
     );
@@ -451,7 +430,7 @@ describe("write-field admission at the real store bridge", () => {
   });
 
   it("keeps a synchronous reservation until a delayed command projection arrives after the enqueue reply", async () => {
-    const { handle, artifactId } = openRigWithNeverSettlingWrite(
+    const { handle, artifactId } = await openRigWithNeverSettlingWrite(
       true,
       undefined,
     );
@@ -494,8 +473,9 @@ describe("write-field admission at the real store bridge", () => {
   });
 
   it("keeps a fast successful answer busy while its landed overlay awaits an echo", async () => {
-    const { handle, artifactId } = openRigWithNeverSettlingWrite(true, () =>
-      Promise.resolve({ hostId: "test-host" }),
+    const { handle, artifactId } = await openRigWithNeverSettlingWrite(
+      true,
+      () => Promise.resolve({ hostId: "test-host" }),
     );
     const key = writeFieldKey("rename", artifactId);
     const projections = holdProjectionDelivery(handle);
@@ -546,7 +526,7 @@ describe("write-field admission at the real store bridge", () => {
 
   it("holds the renderer reservation until the enqueue reply and fast-swept echo projection arrive", async () => {
     const { handle, artifactId, emitRemoteArtifactTitle } =
-      openRigWithNeverSettlingWrite(true, () =>
+      await openRigWithNeverSettlingWrite(true, () =>
         Promise.resolve({ hostId: "test-host" }),
       );
     const key = writeFieldKey("rename", artifactId);
@@ -620,7 +600,7 @@ describe("write-field admission at the real store bridge", () => {
   });
 
   it("retains projected pending membership on detach while releasing an unprojected local reservation", async () => {
-    const pending = openRigWithNeverSettlingWrite(false, undefined);
+    const pending = await openRigWithNeverSettlingWrite(false, undefined);
     const command = pending.handle.store.getState().enqueueWriteCommand({
       kind: "rename-artifact",
       artifactId: pending.artifactId,
@@ -639,7 +619,7 @@ describe("write-field admission at the real store bridge", () => {
     ).toBe(true);
     pending.handle.dispose();
 
-    const unprojected = openRigWithNeverSettlingWrite(true, undefined);
+    const unprojected = await openRigWithNeverSettlingWrite(true, undefined);
     const beforeProjection = unprojected.handle.store
       .getState()
       .submitWriteCommand({
@@ -665,7 +645,7 @@ describe("write-field admission at the real store bridge", () => {
     const hostAnswer: {
       resolve: ((value: { readonly hostId: string }) => void) | null;
     } = { resolve: null };
-    const landed = openRigWithNeverSettlingWrite(
+    const landed = await openRigWithNeverSettlingWrite(
       false,
       () =>
         new Promise<{ readonly hostId: string }>((resolve) => {
