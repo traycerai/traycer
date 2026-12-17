@@ -1154,9 +1154,12 @@ describe("CommGraphTile", () => {
       await Promise.resolve();
     });
 
+    // "Reviewer" is a row only the list carries, so its node shows the list
+    // was applied before the pushed row's survival is read.
     await waitFor(() => {
-      expect(screen.getByText("Pushed while held")).toBeDefined();
+      expect(screen.getByText("Reviewer")).toBeDefined();
     });
+    expect(screen.getByText("Pushed while held")).toBeDefined();
     expect(screen.queryByText("Orchestrator")).toBeNull();
   });
 

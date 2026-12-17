@@ -10,10 +10,10 @@
  * until its successor is installed, and an answer meant for one must not land
  * on the other.
  *
- * Scoped to the fixture that installed the list: a session is answered only
- * while that fixture's runtime-worker factory is the one installed, so a
- * session a case opens over its own worker (a pool task, an `@1` session) gets
- * no rows from it; the case states that session's list itself, if it has one.
+ * Scoped to the fixture that installed the list: a session is answered only if
+ * that fixture's runtime-worker factory opened it, so a session a case opens
+ * over its own worker (a pool task, an `@1` session) gets no rows from it; the
+ * case states that session's list itself, if it has one.
  *
  * The request is taken when a handle first backs the surface, as the reader
  * dispatches its list request for the session it reads: the store's ingest
