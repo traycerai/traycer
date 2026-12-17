@@ -1,11 +1,28 @@
 /**
- * Direct projector parity + identity tests. Drives the projector by
- * mutating a Y.Doc through the public store API and asserting the
- * projected slices match a reference projection of the live doc.
+ * Direct projector parity + identity tests. The lane cases drive the
+ * projector through records-lane rows and listed chats; the `@1` cases mutate a
+ * Y.Doc through the public store API and assert the projected slices match a
+ * reference projection of the live doc.
  */
 import { describe, expect, it } from "vitest";
 import * as Y from "yjs";
 import { createArtifactInDocForTests } from "./projection-helpers-test-shims";
+import {
+  answeringWorkspaceContext,
+  createLaneSessionDriver,
+  emptyWorkspaceContext,
+  laneArtifactRecord,
+  laneTask,
+  listChatRecords,
+  listedChatRecord,
+  NO_LANE_STATE_CHANGES,
+  type LaneSessionDriver,
+} from "@/stores/epics/open-epic/test-support/lane-session-fixture";
+import type {
+  EpicArtifactRecord,
+  EpicDeletedArtifactRecord,
+} from "@traycer/protocol/host/epic/state-subscribe";
+import { epicDeletedArtifactRecordSchema } from "@traycer/protocol/host/epic/state-subscribe";
 import { type EpicStreamClientFactory } from "@/stores/epics/open-epic/store";
 import {
   openStoreForTest,
@@ -55,7 +72,7 @@ function makeMeta(): SnapshotMetaEpic {
   };
 }
 
-function newSession(): {
+function newLegacySession(): {
   handle: OpenedStoreForTest;
   callbacks: EpicStreamCallbacks;
 } {
@@ -89,6 +106,81 @@ function newSession(): {
   const seed = Y.encodeStateAsUpdate(new Y.Doc());
   captured.value.onSnapshot(makeMeta(), seed);
   return { handle, callbacks: captured.value };
+}
+
+const LANE_EPIC_ID = "epic-test";
+
+interface LaneSession {
+  readonly handle: OpenedStoreForTest;
+  readonly lanes: LaneSessionDriver;
+}
+
+/** An editor's task served empty, over the records lane. */
+function newLaneSession(
+  artifactRecords: readonly EpicArtifactRecord[],
+): LaneSession {
+  const lanes = createLaneSessionDriver({
+    unaries: answeringWorkspaceContext(
+      emptyWorkspaceContext({
+        epicId: LANE_EPIC_ID,
+        title: "",
+        permissionRole: "editor",
+      }),
+    ),
+    onLanesOpened: null,
+  });
+  const handle = openStoreForTest({
+    epicId: LANE_EPIC_ID,
+    userId: null,
+    factories: lanes.factories,
+    // A write is enqueued as an optimistic overlay and delivered to the host,
+    // which accepts it; the records lane's echo is not delivered here.
+    writeCommand: () => Promise.resolve({ hostId: "host-1" }),
+  });
+  lanes.serve(laneTask({ title: "", artifactRecords }));
+  return { handle, lanes };
+}
+
+function specRow(id: string, parentId: string | null): EpicArtifactRecord {
+  return laneArtifactRecord({
+    id,
+    kind: "spec",
+    title: "New spec",
+    parentId,
+    revision: 1,
+  });
+}
+
+function ticketRow(id: string, parentId: string | null): EpicArtifactRecord {
+  return laneArtifactRecord({
+    id,
+    kind: "ticket",
+    title: "New ticket",
+    parentId,
+    revision: 1,
+    status: 0,
+  });
+}
+
+function chatRow(chatId: string, parentChatId: string | null) {
+  return listedChatRecord({
+    chatId,
+    title: "New agent",
+    parentChatId,
+    ownerUserId: "user-a",
+    originHostId: "host-1",
+    docResident: true,
+  });
+}
+
+function tombstoneRecord(id: string, title: string): EpicDeletedArtifactRecord {
+  return epicDeletedArtifactRecordSchema.parse({
+    kind: "spec",
+    id,
+    title,
+    deletedAt: "2026-06-10T00:00:00Z",
+    revision: 1,
+  });
 }
 
 function makeChatEntry(
@@ -153,7 +245,7 @@ function makeTombstone(args: {
 
 describe("epic-projector", () => {
   it("starts with empty projected slices", () => {
-    const { handle } = newSession();
+    const { handle } = newLaneSession([]);
     const state = handle.store.getState();
     expect(state.artifacts.allIds).toEqual([]);
     expect(state.chats.allIds).toEqual([]);
@@ -163,8 +255,8 @@ describe("epic-projector", () => {
   });
 
   it("a seeded artifact populates artifacts.byId, allIds and the tree", () => {
-    const { handle } = newSession();
-    const id = createArtifactInDocForTests(handle.doc, "spec", null);
+    const { handle } = newLaneSession([specRow("spec-1", null)]);
+    const id = "spec-1";
     const state = handle.store.getState();
     expect(state.artifacts.allIds).toContain(id);
     expect(state.artifacts.byId[id].kind).toBe("spec");
@@ -176,7 +268,7 @@ describe("epic-projector", () => {
   });
 
   it("projects artifactRoomId metadata without changing tree display fields", () => {
-    const { handle } = newSession();
+    const { handle } = newLegacySession();
     const id = createArtifactInDocForTests(handle.doc, "spec", null);
     const artifactBefore = handle.store.getState().artifacts.byId[id];
     const treeBefore = handle.store.getState().tree;
@@ -201,13 +293,17 @@ describe("epic-projector", () => {
   });
 
   it("rename only re-allocates the renamed slot; siblings keep ===", async () => {
-    const { handle } = newSession();
-    const a = createArtifactInDocForTests(handle.doc, "spec", null);
-    const b = createArtifactInDocForTests(handle.doc, "ticket", null);
+    const { handle } = newLaneSession([
+      specRow("a", null),
+      ticketRow("b", null),
+    ]);
+    const a = "a";
+    const b = "b";
     const beforeA = handle.store.getState().artifacts.byId[a];
     const beforeB = handle.store.getState().artifacts.byId[b];
 
-    await handle.store.getState().renameArtifact(a, "Renamed A");
+    await handle.store.getState().beginRenameMutation(a, "Renamed A");
+    await handle.flush();
 
     const afterA = handle.store.getState().artifacts.byId[a];
     const afterB = handle.store.getState().artifacts.byId[b];
@@ -218,11 +314,11 @@ describe("epic-projector", () => {
   });
 
   it("title edit does not invalidate tree rootIds when set is unchanged", async () => {
-    const { handle } = newSession();
-    const a = createArtifactInDocForTests(handle.doc, "spec", null);
+    const { handle } = newLaneSession([specRow("a", null)]);
     const treeBefore = handle.store.getState().tree;
 
-    await handle.store.getState().renameArtifact(a, "Renamed");
+    await handle.store.getState().beginRenameMutation("a", "Renamed");
+    await handle.flush();
 
     const treeAfter = handle.store.getState().tree;
     // rootIds membership unchanged → reference preserved
@@ -231,11 +327,15 @@ describe("epic-projector", () => {
   });
 
   it("structural change (parent move) updates childrenByParent buckets", async () => {
-    const { handle } = newSession();
-    const parent = createArtifactInDocForTests(handle.doc, "spec", null);
-    const child = createArtifactInDocForTests(handle.doc, "ticket", null);
+    const { handle } = newLaneSession([
+      specRow("parent", null),
+      ticketRow("child", null),
+    ]);
+    const parent = "parent";
+    const child = "child";
 
-    await handle.store.getState().reparentArtifact(child, parent);
+    await handle.store.getState().beginReparentMutation(child, parent);
+    await handle.flush();
 
     const tree = handle.store.getState().tree;
     expect(tree.rootIds).toContain(parent);
@@ -245,7 +345,7 @@ describe("epic-projector", () => {
   });
 
   it("delete preserves artifact child parent links for host cascade", async () => {
-    const { handle } = newSession();
+    const { handle } = newLegacySession();
     const root = createArtifactInDocForTests(handle.doc, "spec", null);
     const mid = createArtifactInDocForTests(handle.doc, "spec", root);
     const leaf = createArtifactInDocForTests(handle.doc, "ticket", mid);
@@ -263,7 +363,7 @@ describe("epic-projector", () => {
   });
 
   it("optimistic delete of a cancelled ticket writes its tombstone as complete", async () => {
-    const { handle } = newSession();
+    const { handle } = newLegacySession();
     const ticket = createArtifactInDocForTests(handle.doc, "ticket", null);
     const root = handle.doc.getMap("epic");
     const artifacts = root.get("artifacts");
@@ -283,7 +383,7 @@ describe("epic-projector", () => {
   });
 
   it("optimistic delete writes an enriched tombstone before removing the live key", async () => {
-    const { handle } = newSession();
+    const { handle } = newLegacySession();
     const ticket = createArtifactInDocForTests(handle.doc, "ticket", null);
 
     await handle.store.getState().deleteArtifact(ticket);
@@ -379,7 +479,7 @@ describe("epic-projector", () => {
   it.each(["html", "canvas", "file"] as const)(
     "optimistic delete of a %s artifact tombstones with its own kind, content pointer and placement, not falling through to the markdown shape",
     async (kind) => {
-      const { handle } = newSession();
+      const { handle } = newLegacySession();
       const id = `artifact-${kind}`;
       seedArtifactObjectKindEntry(handle.doc, id, kind);
 
@@ -415,9 +515,10 @@ describe("epic-projector", () => {
     },
   );
 
-  it("chat creation populates chats slice and tree as a chat node", () => {
-    const { handle } = newSession();
-    const id = createArtifactInDocForTests(handle.doc, "chat", null);
+  it("a listed chat populates chats slice and tree as a chat node", () => {
+    const { handle } = newLaneSession([]);
+    const id = "chat-1";
+    listChatRecords(handle, [chatRow(id, null)]);
     const state = handle.store.getState();
     expect(state.chats.allIds).toContain(id);
     expect(state.chats.byId[id].title).toBe("New agent");
@@ -426,11 +527,12 @@ describe("epic-projector", () => {
   });
 
   it("an epic-title mutation updates the epic.title slice only", async () => {
-    const { handle } = newSession();
+    const { handle } = newLaneSession([]);
     const before = handle.store.getState();
     const beforeArtifacts = before.artifacts;
 
     await handle.store.getState().beginEpicTitleMutation("New Title");
+    await handle.flush();
 
     const after = handle.store.getState();
     expect(after.epic.title).toBe("New Title");
@@ -440,7 +542,7 @@ describe("epic-projector", () => {
   });
 
   it("projected slices match a fresh full projection of the live Y.Doc", async () => {
-    const { handle } = newSession();
+    const { handle } = newLegacySession();
     const a = createArtifactInDocForTests(handle.doc, "spec", null);
     const b = createArtifactInDocForTests(handle.doc, "ticket", a);
     const c = createArtifactInDocForTests(handle.doc, "chat", null);
@@ -551,7 +653,7 @@ describe("epic-projector", () => {
         [],
       );
     try {
-      const { handle } = newSession();
+      const { handle } = newLegacySession();
       // A collaborator (user-b) adds a chat with a message after the snapshot.
       // newSession seeds an empty doc, so the chats container is created fresh.
       handle.doc.transact(() => {
@@ -577,7 +679,7 @@ describe("epic-projector", () => {
   });
 
   it("ignores legacy role updates without invalidating the projection", () => {
-    const { handle } = newSession();
+    const { handle } = newLegacySession();
     try {
       const before = handle.store.getState();
       handle.doc.getMap("epic").set("roleClaims", new Y.Map());
@@ -590,7 +692,7 @@ describe("epic-projector", () => {
 
   it("reprojects when auth user id hydrates after an initial fail-open projection", () => {
     useAuthStore.getState().setSignedOut();
-    const { handle } = newSession();
+    const { handle } = newLegacySession();
     try {
       handle.doc.transact(() => {
         const chats = new Y.Map<unknown>();
@@ -625,7 +727,7 @@ describe("epic-projector", () => {
         { userId: "user-a", username: "A" },
         [],
       );
-    const { handle } = newSession();
+    const { handle } = newLegacySession();
     try {
       const chats = new Y.Map<unknown>();
       const mine = makeChatEntry("mine", null, "Mine");
@@ -657,7 +759,7 @@ describe("epic-projector", () => {
         { userId: "user-a", username: "A" },
         [],
       );
-    const { handle } = newSession();
+    const { handle } = newLegacySession();
     try {
       const ghost = makeChatEntry("ghost", null, "Ghost");
       handle.doc.transact(() => {
@@ -683,7 +785,7 @@ describe("epic-projector", () => {
   });
 
   it("projects tombstones into deletedArtifacts.byId and allIds with the projection shape", () => {
-    const { handle } = newSession();
+    const { handle } = newLegacySession();
     handle.doc.transact(() => {
       const tombstones = new Y.Map<unknown>();
       tombstones.set(
@@ -727,7 +829,7 @@ describe("epic-projector", () => {
   });
 
   it("reflects a tombstone status update and removal in the slice", () => {
-    const { handle } = newSession();
+    const { handle } = newLegacySession();
     const tombstones = new Y.Map<unknown>();
     const entry = makeTombstone({
       id: "t1",
@@ -759,26 +861,16 @@ describe("epic-projector", () => {
   });
 
   it("a tombstone-only change does not rebuild the live artifact tree or byId", () => {
-    const { handle } = newSession();
-    const live = createArtifactInDocForTests(handle.doc, "spec", null);
+    const { handle, lanes } = newLaneSession([specRow("live", null)]);
+    const live = "live";
 
     const treeBefore = handle.store.getState().tree;
     const artifactsBefore = handle.store.getState().artifacts;
     const byIdBefore = artifactsBefore.byId;
 
-    handle.doc.transact(() => {
-      const tombstones = new Y.Map<unknown>();
-      tombstones.set(
-        "gone",
-        makeTombstone({
-          id: "gone",
-          kind: "ticket",
-          title: "Gone",
-          deletedAt: "2026-06-10T00:00:00Z",
-          status: 1,
-        }),
-      );
-      handle.doc.getMap("epic").set("deletedArtifacts", tombstones);
+    lanes.deliverStateDelta({
+      ...NO_LANE_STATE_CHANGES,
+      artifactTombstones: [tombstoneRecord("gone", "Gone")],
     });
 
     const after = handle.store.getState();
@@ -795,30 +887,24 @@ describe("epic-projector", () => {
   });
 
   it("preserves live artifact rename identity semantics when tombstones exist", async () => {
-    const { handle } = newSession();
-    const a = createArtifactInDocForTests(handle.doc, "spec", null);
-    const b = createArtifactInDocForTests(handle.doc, "ticket", null);
+    const { handle, lanes } = newLaneSession([
+      specRow("a", null),
+      ticketRow("b", null),
+    ]);
+    const a = "a";
+    const b = "b";
 
-    handle.doc.transact(() => {
-      const tombstones = new Y.Map<unknown>();
-      tombstones.set(
-        "old",
-        makeTombstone({
-          id: "old",
-          kind: "spec",
-          title: "Old",
-          deletedAt: "2026-06-10T00:00:00Z",
-          status: null,
-        }),
-      );
-      handle.doc.getMap("epic").set("deletedArtifacts", tombstones);
+    lanes.deliverStateDelta({
+      ...NO_LANE_STATE_CHANGES,
+      artifactTombstones: [tombstoneRecord("old", "Old")],
     });
 
     const beforeA = handle.store.getState().artifacts.byId[a];
     const beforeB = handle.store.getState().artifacts.byId[b];
     const deletedBefore = handle.store.getState().deletedArtifacts;
 
-    await handle.store.getState().renameArtifact(a, "Renamed A");
+    await handle.store.getState().beginRenameMutation(a, "Renamed A");
+    await handle.flush();
 
     const after = handle.store.getState();
     // Rename still re-allocates only A's slot; B stays ===.

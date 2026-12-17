@@ -10,7 +10,6 @@
  * retirement.
  */
 import { afterEach, describe, expect, it } from "vitest";
-import * as Y from "yjs";
 import type {
   ChatRecordOrigin,
   ChatRecordSummaryV18,
@@ -24,10 +23,13 @@ import {
   listChatRecordsResponseV18Schema,
   listChatRecordsResponseV112Schema,
 } from "@traycer/protocol/host/epic/chat-records";
-import type { EpicStreamCallbacks } from "@traycer-clients/shared/host-transport/epic-stream-client";
-import type { SnapshotMetaEpic } from "@traycer/protocol/host/epic/snapshot-meta";
 import { useAuthStore } from "@/stores/auth/auth-store";
-import { type EpicStreamClientFactory } from "@/stores/epics/open-epic/store";
+import {
+  answeringWorkspaceContext,
+  createLaneSessionDriver,
+  emptyWorkspaceContext,
+  laneTask,
+} from "@/stores/epics/open-epic/test-support/lane-session-fixture";
 import { isChatVisibleToUser } from "@/stores/epics/open-epic/projection-helpers";
 import {
   openStoreForTest,
@@ -42,37 +44,6 @@ const POOL_CHAT_ID = "same-id-echo";
 /** An `issuedAtSeq` no delta in these tests has reached. */
 const LATER_THAN_ANY_DELTA = 1_000_000;
 
-function encodeBase64(bytes: Uint8Array): string {
-  return btoa(String.fromCharCode(...bytes));
-}
-
-function makeMeta(): SnapshotMetaEpic {
-  return {
-    schemaVersion: "1.0",
-    epicLight: {
-      id: "epic-test",
-      title: "Epic test",
-      initialUserPrompt: "",
-      ticketCount: 0,
-      specCount: 0,
-      storyCount: 0,
-      reviewCount: 0,
-      status: "open",
-      createdAt: 0,
-      updatedAt: 0,
-      createdBy: "u",
-      version: "1",
-    },
-    permissionRole: "editor",
-    repos: [],
-    workspaces: [],
-    repoMapping: [],
-    workspaceFolders: [],
-    unresolvedRepos: [],
-    hostStateVectorBase64: encodeBase64(Y.encodeStateVector(new Y.Doc())),
-  };
-}
-
 function newSession(): OpenedStoreForTest {
   return openSession(openStoreForTest);
 }
@@ -84,26 +55,23 @@ function newQueuedSession(): OpenedStoreForTest {
 function openSession(
   create: (options: OpenStoreForTestOptions) => OpenedStoreForTest,
 ): OpenedStoreForTest {
-  const captured: { value: EpicStreamCallbacks | null } = { value: null };
-  const factory: EpicStreamClientFactory = (_id, callbacks) => {
-    captured.value = callbacks;
-    return {
-      applyUpdate: () => undefined,
-      awareness: () => undefined,
-      applyArtifactRoomUpdate: () => undefined,
-      artifactRoomAwareness: () => undefined,
-      retryMigration: () => undefined,
-      close: () => undefined,
-    };
-  };
+  const lanes = createLaneSessionDriver({
+    unaries: answeringWorkspaceContext(
+      emptyWorkspaceContext({
+        epicId: "epic-test",
+        title: "Epic test",
+        permissionRole: "editor",
+      }),
+    ),
+    onLanesOpened: null,
+  });
   const handle = create({
     epicId: "epic-test",
     userId: null,
-    factories: { streamClientFactory: factory, laneSelection: null },
+    factories: lanes.factories,
     writeCommand: null,
   });
-  if (captured.value === null) throw new Error("factory not invoked");
-  captured.value.onSnapshot(makeMeta(), Y.encodeStateAsUpdate(new Y.Doc()));
+  lanes.serve(laneTask({ title: "Epic test" }));
   return handle;
 }
 
