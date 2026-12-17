@@ -31,6 +31,8 @@ const EPIC_ID = "epic-render-counts";
 interface Session {
   readonly handle: OpenedStoreForTest;
   readonly lanes: LaneSessionDriver;
+  /** Each served row's current revision; a commit serves the next one. */
+  readonly revisions: Map<string, number>;
 }
 
 function newSession(): Session {
@@ -48,12 +50,12 @@ function newSession(): Session {
     epicId: EPIC_ID,
     userId: null,
     factories: lanes.factories,
-    // A rename stamps an optimistic overlay, then reaches the host, which
-    // accepts it.
-    writeCommand: () => Promise.resolve({ hostId: "host-1" }),
+    // Explicit: every edit here is the host's commit, so this suite never
+    // writes.
+    writeCommand: null,
   });
   lanes.serve(laneTask({ title: "Render Counts" }));
-  return { handle, lanes };
+  return { handle, lanes, revisions: new Map() };
 }
 
 let rowSeq = 0;
@@ -61,6 +63,7 @@ let rowSeq = 0;
 /** One more root spec on the records lane. */
 function addSpec(session: Session): string {
   const id = `spec-${++rowSeq}`;
+  session.revisions.set(id, 1);
   session.lanes.deliverStateDelta({
     ...NO_LANE_STATE_CHANGES,
     artifactUpserts: [
@@ -74,6 +77,21 @@ function addSpec(session: Session): string {
     ],
   });
   return id;
+}
+
+/**
+ * One records-lane commit serving root spec `id` again under `title`, at its
+ * next revision: the authoritative edit a host echoes.
+ */
+function renameOnLane(session: Session, id: string, title: string): void {
+  const revision = (session.revisions.get(id) ?? 0) + 1;
+  session.revisions.set(id, revision);
+  session.lanes.deliverStateDelta({
+    ...NO_LANE_STATE_CHANGES,
+    artifactUpserts: [
+      laneArtifactRecord({ id, kind: "spec", title, parentId: null, revision }),
+    ],
+  });
 }
 
 interface ProfilerSpy {
@@ -119,11 +137,9 @@ describe("epic projector render-count regressions", () => {
     expect(initial).toBeGreaterThan(0);
 
     await act(async () => {
-      await handle.store.getState().beginRenameMutation(idA, "A renamed once");
-      await handle.store.getState().beginRenameMutation(idA, "A renamed twice");
-      await handle.store
-        .getState()
-        .beginRenameMutation(idA, "A renamed thrice");
+      renameOnLane(session, idA, "A renamed once");
+      renameOnLane(session, idA, "A renamed twice");
+      renameOnLane(session, idA, "A renamed thrice");
       await handle.flush();
     });
 
@@ -155,10 +171,12 @@ describe("epic projector render-count regressions", () => {
     const initial = spy.counts.get("conn") ?? 0;
 
     await act(async () => {
-      await handle.store.getState().beginRenameMutation(idA, "Title 1");
-      await handle.store.getState().beginRenameMutation(idA, "Title 2");
+      renameOnLane(session, idA, "Title 1");
+      renameOnLane(session, idA, "Title 2");
+      await handle.flush();
     });
 
+    expect(handle.store.getState().artifacts.byId[idA].title).toBe("Title 2");
     expect(spy.counts.get("conn") ?? 0).toBe(initial);
     handle.dispose();
   });
@@ -184,9 +202,11 @@ describe("epic projector render-count regressions", () => {
     const initial = spy.counts.get("root") ?? 0;
 
     await act(async () => {
-      await handle.store.getState().beginRenameMutation(id, "Title only");
+      renameOnLane(session, id, "Title only");
+      await handle.flush();
     });
 
+    expect(handle.store.getState().artifacts.byId[id].title).toBe("Title only");
     expect(spy.counts.get("root") ?? 0).toBe(initial);
     handle.dispose();
   });

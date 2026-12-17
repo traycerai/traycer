@@ -460,7 +460,7 @@ describe("beginRenameMutation", () => {
     handle.dispose();
   });
 
-  it("returns null for a role nothing recognises - it grants no access", async () => {
+  it("returns null when the task states no access role - it grants no access", async () => {
     const session = newSession(null);
     const { handle } = session;
     const id = await session.addArtifact("spec", null);
@@ -620,7 +620,7 @@ describe("beginReparentMutation", () => {
     handle.dispose();
   });
 
-  it("returns null for a role nothing recognises - it grants no access", async () => {
+  it("returns null when the task states no access role - it grants no access", async () => {
     const session = newSession(null);
     const { handle } = session;
     const parent = await session.addArtifact("spec", null);

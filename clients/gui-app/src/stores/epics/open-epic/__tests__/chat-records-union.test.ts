@@ -130,6 +130,17 @@ function record(
   };
 }
 
+/**
+ * The same row as a `host.chatRecords.subscribe` upsert carries it: the stream
+ * shape, which states neither `docResident` nor `evicted` (both are the list's).
+ */
+function streamRecord(
+  overrides: Partial<ChatRecordSummaryStreamV16>,
+): ChatRecordSummaryStreamV16 {
+  const { docResident: _docResident, evicted: _evicted, ...row } = record({});
+  return { ...row, ...overrides };
+}
+
 interface LegacySession {
   readonly handle: OpenedStoreForTest;
   readonly callbacks: EpicStreamCallbacks;
@@ -1221,7 +1232,7 @@ describe("pending chat creations", () => {
     store.getState().applyChatRecordDelta({
       kind: "upsert",
       epicId: "epic-test",
-      record: record({ chatId: "c", title: "First", revision: 0 }),
+      record: streamRecord({ chatId: "c", title: "First", revision: 0 }),
     });
     expect(store.getState().chats.byId.c.title).toBe("First");
 
@@ -1229,7 +1240,7 @@ describe("pending chat creations", () => {
     store.getState().applyChatRecordDelta({
       kind: "upsert",
       epicId: "epic-test",
-      record: record({ chatId: "c", title: "Replayed", revision: 0 }),
+      record: streamRecord({ chatId: "c", title: "Replayed", revision: 0 }),
     });
     expect(store.getState().chats.byId.c.title).toBe("First");
 
@@ -1237,7 +1248,7 @@ describe("pending chat creations", () => {
     store.getState().applyChatRecordDelta({
       kind: "upsert",
       epicId: "epic-test",
-      record: record({ chatId: "c", title: "Second", revision: 1 }),
+      record: streamRecord({ chatId: "c", title: "Second", revision: 1 }),
     });
     expect(store.getState().chats.byId.c.title).toBe("Second");
     session.handle.dispose();

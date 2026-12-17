@@ -141,6 +141,21 @@ function newLaneSession(
   return { handle, lanes };
 }
 
+/**
+ * One records-lane commit that serves `records` again, as the host echoes an
+ * authoritative edit: each at a higher revision than the row it replaces.
+ */
+async function commitRows(
+  session: LaneSession,
+  records: readonly EpicArtifactRecord[],
+): Promise<void> {
+  session.lanes.deliverStateDelta({
+    ...NO_LANE_STATE_CHANGES,
+    artifactUpserts: records,
+  });
+  await session.handle.flush();
+}
+
 function specRow(id: string, parentId: string | null): EpicArtifactRecord {
   return laneArtifactRecord({
     id,
@@ -293,17 +308,16 @@ describe("epic-projector", () => {
   });
 
   it("rename only re-allocates the renamed slot; siblings keep ===", async () => {
-    const { handle } = newLaneSession([
-      specRow("a", null),
-      ticketRow("b", null),
-    ]);
+    const session = newLaneSession([specRow("a", null), ticketRow("b", null)]);
+    const { handle } = session;
     const a = "a";
     const b = "b";
     const beforeA = handle.store.getState().artifacts.byId[a];
     const beforeB = handle.store.getState().artifacts.byId[b];
 
-    await handle.store.getState().beginRenameMutation(a, "Renamed A");
-    await handle.flush();
+    await commitRows(session, [
+      { ...specRow(a, null), title: "Renamed A", revision: 2 },
+    ]);
 
     const afterA = handle.store.getState().artifacts.byId[a];
     const afterB = handle.store.getState().artifacts.byId[b];
@@ -314,12 +328,15 @@ describe("epic-projector", () => {
   });
 
   it("title edit does not invalidate tree rootIds when set is unchanged", async () => {
-    const { handle } = newLaneSession([specRow("a", null)]);
+    const session = newLaneSession([specRow("a", null)]);
+    const { handle } = session;
     const treeBefore = handle.store.getState().tree;
 
-    await handle.store.getState().beginRenameMutation("a", "Renamed");
-    await handle.flush();
+    await commitRows(session, [
+      { ...specRow("a", null), title: "Renamed", revision: 2 },
+    ]);
 
+    expect(handle.store.getState().artifacts.byId.a.title).toBe("Renamed");
     const treeAfter = handle.store.getState().tree;
     // rootIds membership unchanged → reference preserved
     expect(treeAfter.rootIds).toBe(treeBefore.rootIds);
@@ -327,15 +344,15 @@ describe("epic-projector", () => {
   });
 
   it("structural change (parent move) updates childrenByParent buckets", async () => {
-    const { handle } = newLaneSession([
+    const session = newLaneSession([
       specRow("parent", null),
       ticketRow("child", null),
     ]);
+    const { handle } = session;
     const parent = "parent";
     const child = "child";
 
-    await handle.store.getState().beginReparentMutation(child, parent);
-    await handle.flush();
+    await commitRows(session, [{ ...ticketRow(child, parent), revision: 2 }]);
 
     const tree = handle.store.getState().tree;
     expect(tree.rootIds).toContain(parent);
@@ -861,16 +878,26 @@ describe("epic-projector", () => {
   });
 
   it("a tombstone-only change does not rebuild the live artifact tree or byId", () => {
-    const { handle, lanes } = newLaneSession([specRow("live", null)]);
-    const live = "live";
+    const { handle } = newLegacySession();
+    const live = createArtifactInDocForTests(handle.doc, "spec", null);
 
     const treeBefore = handle.store.getState().tree;
     const artifactsBefore = handle.store.getState().artifacts;
     const byIdBefore = artifactsBefore.byId;
 
-    lanes.deliverStateDelta({
-      ...NO_LANE_STATE_CHANGES,
-      artifactTombstones: [tombstoneRecord("gone", "Gone")],
+    handle.doc.transact(() => {
+      const tombstones = new Y.Map<unknown>();
+      tombstones.set(
+        "gone",
+        makeTombstone({
+          id: "gone",
+          kind: "ticket",
+          title: "Gone",
+          deletedAt: "2026-06-10T00:00:00Z",
+          status: 1,
+        }),
+      );
+      handle.doc.getMap("epic").set("deletedArtifacts", tombstones);
     });
 
     const after = handle.store.getState();
@@ -887,10 +914,8 @@ describe("epic-projector", () => {
   });
 
   it("preserves live artifact rename identity semantics when tombstones exist", async () => {
-    const { handle, lanes } = newLaneSession([
-      specRow("a", null),
-      ticketRow("b", null),
-    ]);
+    const session = newLaneSession([specRow("a", null), ticketRow("b", null)]);
+    const { handle, lanes } = session;
     const a = "a";
     const b = "b";
 
@@ -903,8 +928,9 @@ describe("epic-projector", () => {
     const beforeB = handle.store.getState().artifacts.byId[b];
     const deletedBefore = handle.store.getState().deletedArtifacts;
 
-    await handle.store.getState().beginRenameMutation(a, "Renamed A");
-    await handle.flush();
+    await commitRows(session, [
+      { ...specRow(a, null), title: "Renamed A", revision: 2 },
+    ]);
 
     const after = handle.store.getState();
     // Rename still re-allocates only A's slot; B stays ===.
