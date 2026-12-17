@@ -1,14 +1,22 @@
 import type {
+  Author,
+  SavedByAgent,
   SkillHistory,
   SkillHistoryVersion,
 } from "@/lib/skill-store/skill-store-answers";
-import { authorName } from "@/lib/skill-store/skill-store-words";
+import { authorIsAgent, authorName } from "@/lib/skill-store/skill-store-words";
 
-/** One line of History: who made the version, why, and who approved it when an admin accepted an agent's change. */
+/**
+ * One line of History: who made the version, why, and who approved it when an
+ * admin accepted an agent's change. `chat` is the agent's chat at its save,
+ * when the person may open it.
+ */
 export type HistoryEntry = {
   readonly version: string;
   readonly beforeVersion: string | null;
   readonly who: string;
+  readonly byAgent: boolean;
+  readonly chat: SavedByAgent | null;
   readonly reason: string;
   readonly at: number;
   readonly approvedBy: string | null;
@@ -21,6 +29,7 @@ export type HistoryEntry = {
  * in use is the decline itself, which is shared, so it is never drawn. An
  * accepted change is one line naming the agent that asked and the admin who
  * approved. Current is resolved before adding the settled Traycer marker.
+ * `createdVersion` is the oldest version drawn, whatever its place on top.
  */
 export function historyEntries(
   history: SkillHistory,
@@ -29,6 +38,7 @@ export function historyEntries(
 ): {
   readonly entries: HistoryEntry[];
   readonly currentVersion: string | null;
+  readonly createdVersion: string | null;
 } {
   const versions = history.versions;
   const inUseIndex = versions.findIndex(
@@ -58,7 +68,26 @@ export function historyEntries(
   }
   entries.reverse();
   if (currentEntry !== null) entries.unshift(currentEntry);
-  return { entries, currentVersion: current?.version ?? null };
+  return {
+    entries,
+    currentVersion: current?.version ?? null,
+    createdVersion: oldestDrawn(versions, current, markerVersion),
+  };
+}
+
+/** The oldest version History draws: the copy in use, a shared one or Traycer's settled marker. */
+function oldestDrawn(
+  versions: readonly SkillHistoryVersion[],
+  current: SkillHistoryVersion | undefined,
+  markerVersion: string | null,
+): string | null {
+  const oldest = versions.find(
+    (version) =>
+      version === current ||
+      isSharedContent(version) ||
+      version.version === markerVersion,
+  );
+  return oldest?.version ?? null;
 }
 
 function isSharedContent(version: SkillHistoryVersion): boolean {
@@ -73,15 +102,31 @@ function historyEntry(
   if (version.settled?.took === "request") {
     return {
       ...base,
-      who: authorName(version.settled.by),
+      ...madeBy(version.settled.by),
       reason: version.settled.reason,
-      approvedBy: authorName(version.by),
+      // The admin who decided, even when their agent carried the decision.
+      approvedBy: version.by.person ?? "Someone",
     };
   }
   return {
     ...base,
-    who: authorName(version.by),
+    ...madeBy(version.by),
     reason: version.reason,
     approvedBy: null,
+  };
+}
+
+/**
+ * An agent's chat is offered only with its name: the name does not arrive
+ * when the person may not open that chat.
+ */
+function madeBy(
+  author: Author,
+): Pick<HistoryEntry, "who" | "byAgent" | "chat"> {
+  const agent = author.agent;
+  return {
+    who: authorName(author),
+    byAgent: authorIsAgent(author),
+    chat: agent === null || agent.name === null ? null : agent,
   };
 }

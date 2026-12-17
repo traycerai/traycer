@@ -206,6 +206,7 @@ describe("a row's author cell", () => {
       agent: {
         taskId: RELEASE_TASK_ID,
         chatId: "chat-agent",
+        botChatId: null,
         blockId: "block-1",
         ...agent,
       },

@@ -1,4 +1,8 @@
-import { useSkillVersionQuery } from "@/hooks/skill-store/use-skill-store-reads";
+import { SKILL_ENTRY_FILE } from "@/components/settings/panels/provider-skill-markdown";
+import {
+  useSkillVersionQuery,
+  type SkillFileRef,
+} from "@/hooks/skill-store/use-skill-store-reads";
 import type {
   SkillPlace,
   SkillVersion,
@@ -12,6 +16,11 @@ import { changedSkillFiles, type ChangedSkillFile } from "./skill-files";
 export interface VersionChange {
   /** The files that differ, by fingerprint. */
   readonly files: readonly ChangedSkillFile[];
+  /**
+   * `SKILL.md` on both sides, whether or not it changed, which History shows
+   * with every version; null when the later version removes the skill.
+   */
+  readonly entryFile: ChangedSkillFile | null;
   readonly gone: boolean;
   /** Against a live version before it: it removes the skill. */
   readonly removes: boolean;
@@ -82,6 +91,13 @@ function changeBetween(
   const kept = live !== null && !after.gone ? live : null;
   return {
     files: changedSkillFiles(before, after),
+    entryFile: after.gone
+      ? null
+      : {
+          path: SKILL_ENTRY_FILE,
+          before: entryFileSide(before),
+          after: entryFileSide(after),
+        },
     gone: after.gone,
     removes: live !== null && after.gone,
     renamedTo: kept !== null && kept.name !== after.name ? after.name : null,
@@ -91,6 +107,14 @@ function changeBetween(
         : null,
     restores: before !== null && before.gone && !after.gone,
   };
+}
+
+function entryFileSide(version: SkillVersion | null): SkillFileRef | null {
+  if (version === null || version.gone) return null;
+  const file = version.files.find((each) => each.path === SKILL_ENTRY_FILE);
+  return file === undefined
+    ? null
+    : { version: version.version, sha256: file.sha256 };
 }
 
 /** The version changes where the skill applies and no file, as a widening does. */

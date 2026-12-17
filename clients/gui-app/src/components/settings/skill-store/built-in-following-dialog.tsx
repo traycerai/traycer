@@ -4,7 +4,6 @@ import { decodeBase64 } from "@traycer-clients/shared/cloud-chat/bytes";
 import type { EnvironmentBuiltInSkillsReadResponse } from "@traycer/protocol/host/environment/configuration-contracts";
 import { TeamReadFailed } from "@/components/settings/environment/team-read-failed";
 import { MutedAgentSpinner } from "@/components/ui/agent-spinning-dots";
-import { TooltipWrapper } from "@/components/ui/tooltip-wrapper";
 import { useHostQuery } from "@/hooks/host/use-host-query";
 import {
   textOf,
@@ -15,7 +14,11 @@ import type {
   ListedSkill,
   WaitingChange,
 } from "@/lib/skill-store/skill-store-answers";
-import { READ_SKILL_FAILED, REMOVE_DESCRIPTION } from "./skill-dialog-words";
+import {
+  READ_SKILL_FAILED,
+  REMOVAL_WAITS,
+  REMOVE_DESCRIPTION,
+} from "./skill-dialog-words";
 import { SkillDialogView } from "./skill-dialog";
 import { SkillHistoryTab } from "./skill-history-tab";
 import type { SkillListsStatus } from "./skill-list-model";
@@ -30,6 +33,8 @@ export function BuiltInFollowingDialog(props: {
   readonly environmentId: string;
   readonly builtInId: string;
   readonly name: string;
+  /** The description the app ships it with. */
+  readonly description: string;
   readonly skill: ListedSkill | null;
   readonly reviewer: boolean;
   readonly storeStatus: SkillListsStatus;
@@ -72,22 +77,16 @@ export function BuiltInFollowingDialog(props: {
   return (
     <SkillDialogView
       name={props.name}
-      removeDescription={REMOVE_DESCRIPTION}
-      confirmRemoval={props.reviewer}
+      removeDescription={
+        !props.reviewer && frozen ? REMOVAL_WAITS : REMOVE_DESCRIPTION
+      }
       removalBase={props.skill?.shared ?? null}
       reviewer={props.reviewer}
       frozen={frozen}
       waiting={props.skill?.waiting.at(0)}
-      status={
-        <TooltipWrapper
-          label="Updates with the app."
-          side="top"
-          sideOffset={undefined}
-          align="center"
-        >
-          <span>Follows Traycer</span>
-        </TooltipWrapper>
-      }
+      description={props.description}
+      marks={{ builtIn: "as-shipped", derivedFrom: null }}
+      placeChip={null}
       pending={following.writing}
       freezePending={freezing}
       canAct={
@@ -119,7 +118,7 @@ export function BuiltInFollowingDialog(props: {
       onRemove={(base, done) =>
         action.mutate({ kind: "remove", base, onFailed: () => done(false) })
       }
-      reset={null}
+      onReset={null}
     />
   );
 }

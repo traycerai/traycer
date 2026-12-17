@@ -13,6 +13,7 @@ import {
   findListRow,
   historyVersion,
   listedSkill,
+  lockOf,
   minutesAgo,
   mountSkillsPage,
   noticeIsShown,
@@ -159,7 +160,7 @@ describe("a second press in the same turn", () => {
     await user.click(within(dialog).getByRole("button", { name: "Close" }));
     await user.click(await findListRow("other"));
     const other = await screen.findByRole("dialog");
-    await user.click(within(other).getByRole("switch", { name: "Frozen" }));
+    await user.click(lockOf(other).frozen);
 
     expect(shell.writes().map((write) => write.kind)).toEqual([
       "restore",

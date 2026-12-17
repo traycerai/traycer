@@ -297,6 +297,7 @@ const skillDerivationSchema = z.discriminatedUnion("kind", [
     release: z.string(),
   }),
 ]);
+export type SkillDerivation = z.infer<typeof skillDerivationSchema>;
 
 /** `history`: one skill's versions, oldest first. Whether it is frozen, and its shared version, come from the list. */
 export const skillHistorySchema = z.object({
