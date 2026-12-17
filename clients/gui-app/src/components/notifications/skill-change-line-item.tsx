@@ -41,6 +41,8 @@ export function SkillChangeLineItem(props: {
   return (
     <div
       ref={row}
+      // One row holding the line and its tick, as a notification's row does.
+      role="group"
       tabIndex={-1}
       onKeyDown={onRowKeyDown}
       data-testid="skill-change-line"
