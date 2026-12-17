@@ -18,7 +18,10 @@
  */
 import type { EpicArtifactKind } from "@traycer/protocol/common/registry";
 import type { ChatAppearance } from "@traycer/protocol/host/epic/chat-appearance";
-import type { ChatRunSettings } from "@traycer/protocol/persistence/epic/schemas";
+import type {
+  ChatRunSettings,
+  GuiHarnessId,
+} from "@traycer/protocol/persistence/epic/schemas";
 import type { CommentThreadWire } from "@traycer/protocol/host/epic/unary-schemas";
 import type {
   ChatKind,
@@ -168,9 +171,20 @@ export interface ChatProjection {
   /** Persisted run settings (harness/model/permission). `null` until set. */
   readonly settings: ChatRunSettings | null;
   /**
-   * The harness id the chat's record row states (`runSettingsSummary`), synced
-   * for every chat whether or not it was opened here. Absent on a row from the
-   * document or a pending stand-in, and when the record states none.
+   * The harness the chat's host lists it on: the record row's
+   * `runSettingsSummary`, or a document entry's settings harness. Not
+   * `settings.harnessId`, which only a document entry carries.
+   *
+   * As fresh as the row that carried it. A foreign row repeats what the
+   * owning host last published, so it stays stale while that host is offline;
+   * a document entry is frozen. Absent when the row names no harness or one
+   * this build does not know, and on a pending creation.
+   */
+  readonly listedHarnessId?: GuiHarnessId | undefined;
+  /**
+   * The raw harness id from the record row, or the harness expected on a
+   * pending creation. A thread can inherit its bot's harness even when this
+   * build does not recognize the id. Document-only chats have no summary.
    */
   readonly runSettingsSummary?: string | undefined;
   /**

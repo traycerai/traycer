@@ -1,3 +1,4 @@
+import type { GuiHarnessId } from "@traycer/protocol/persistence/epic/schemas";
 import type { EpicTreeRecord } from "@/lib/epic-selectors";
 
 export type AgentTreeRecord = EpicTreeRecord & {
@@ -24,6 +25,12 @@ export interface ListedChatRow {
    * still counts toward ties, but nothing opens it until the conversion ends.
    */
   readonly pendingMove: boolean;
+  /**
+   * The harness this row's own chat is listed on, or `null` when it names
+   * none or one this build does not know. Stated per row because another
+   * owner's chat can hold the same storage id.
+   */
+  readonly listedHarnessId: GuiHarnessId | null;
 }
 
 export interface LegacyAgentReference {
