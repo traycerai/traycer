@@ -623,7 +623,8 @@ function SkillDialogMenu(props: {
   readonly onReset: (() => void) | null;
   readonly onRemove: () => void;
 }): ReactNode {
-  return props.canRemove ? (
+  if (!props.canRemove && props.onReset === null) return null;
+  return (
     <DropdownMenu>
       <DropdownMenuTrigger asChild>
         <Button type="button" variant="muted" size="icon-sm" aria-label="More">
@@ -636,16 +637,18 @@ function SkillDialogMenu(props: {
             {RESET_TO_TRAYCERS}
           </DropdownMenuItem>
         )}
-        <DropdownMenuItem
-          variant="destructive"
-          disabled={props.disabled}
-          onSelect={props.onRemove}
-        >
-          Remove
-        </DropdownMenuItem>
+        {props.canRemove ? (
+          <DropdownMenuItem
+            variant="destructive"
+            disabled={props.disabled}
+            onSelect={props.onRemove}
+          >
+            Remove
+          </DropdownMenuItem>
+        ) : null}
       </DropdownMenuContent>
     </DropdownMenu>
-  ) : null;
+  );
 }
 
 /** The change waiting on the skill, as one line under its description. */
