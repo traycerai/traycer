@@ -2143,7 +2143,6 @@ function useCollapseAllPanelAction(
 }
 
 export function TreePanelActions(props: TreePanelActionsProps) {
-  const handoff = useNewTaskHandoff(props.epicId);
   const permissionRole = useEpicPermissionRole();
   const connectionStatus = useEpicConnectionStatus();
   const isDisconnected = connectionStatus === "closed";
@@ -2305,12 +2304,6 @@ export function TreePanelActions(props: TreePanelActionsProps) {
     isDisconnected,
   );
   const artifactsAddDisabled = !canMutate || addIsPending;
-  // The role can arrive after the snapshot.
-  const awaitingPermission =
-    handoff !== null &&
-    permissionRole === null &&
-    !isDisconnected &&
-    !addIsPending;
   const artifactsPresentation = resolveDisabledPresentation(
     artifactsAddDisabled,
     artifactsDisabledTooltip,
@@ -2344,8 +2337,7 @@ export function TreePanelActions(props: TreePanelActionsProps) {
         aria-label={props.addLabel}
         aria-disabled={artifactsPresentation.ariaDisabled ? true : undefined}
         data-testid={props.triggerTestId}
-        retainEnabledAppearance={awaitingPermission}
-        className={awaitingPermission ? undefined : ARIA_DISABLED_TRIGGER_CLASS}
+        className={ARIA_DISABLED_TRIGGER_CLASS}
         disabled={artifactsPresentation.nativeDisabled}
       >
         {addIsPending ? (

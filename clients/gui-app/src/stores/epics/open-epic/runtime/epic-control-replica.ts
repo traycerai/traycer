@@ -876,16 +876,16 @@ export function createEpicControlReplica(
           applyPermissionChanged(event.role);
           break;
         case "control-snapshot":
-          // The lane arm's route to the SAME adoption the `@1` arm performs
-          // inside `applyRootSnapshot`. One implementation, reached two ways:
-          // a second copy here would be a second answer to "may this session
-          // write", which is the one question this replica exists to answer
-          // once.
-          adoptSnapshotRole(event.role);
-          // A real re-grant restores access; a workspace-context response
-          // cannot. Leave the displayed role for the following permission
-          // event so its downgrade comparison still sees the previous role.
-          if (event.role !== null) publish({ accessLost: false });
+          // A missing half of the lane pair suspends actions without
+          // revoking access or discarding edits. Only permission-changed
+          // with an explicit loss may do that.
+          if (event.role === null) {
+            currentRole = null;
+            publish({ permissionRole: null });
+          } else {
+            adoptSnapshotRole(event.role);
+            publish({ permissionRole: event.role, accessLost: false });
+          }
           break;
         case "cloud-sync-status":
           applyCloudSyncStatus(event.status, event.durability);
