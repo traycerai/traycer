@@ -535,8 +535,9 @@ function AuthorName(props: { readonly author: Author }): ReactNode {
  * one waits. Its reviewer reviews a change; anyone else may view it.
  *
  * The bell's row for several skills waiting asks for it by `asked`: the strip
- * comes into view and takes focus, also for an ask made before the list was
- * read, and `onShown` hands the ask back so it is taken once.
+ * comes into view and takes focus once it shows a waiting change, also when
+ * the list it reads catches up with the bell after the ask, and `onShown`
+ * hands the ask back so it is taken once.
  */
 function NeedsApproval(props: {
   readonly lines: readonly WaitingLine[];
@@ -548,13 +549,14 @@ function NeedsApproval(props: {
 }): ReactNode {
   const { lines, asked, onShown } = props;
   const section = useRef<HTMLElement>(null);
+  const shown = lines.length > 0;
   useEffect(() => {
-    if (asked === null) return;
+    if (asked === null || !shown) return;
     section.current?.scrollIntoView({ block: "start" });
     section.current?.focus({ preventScroll: true });
     onShown();
-  }, [asked, onShown]);
-  if (lines.length === 0) return null;
+  }, [asked, shown, onShown]);
+  if (!shown) return null;
   return (
     <section
       ref={section}
