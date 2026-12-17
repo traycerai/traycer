@@ -1,3 +1,4 @@
+import { NO_EXCHANGE_PEERS } from "@/components/courier/courier-bot-exchanges";
 import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { ReactNode } from "react";
@@ -297,6 +298,7 @@ describe("which answer messages the transcript draws", () => {
       answerRow("r5", null),
     ];
     const drawn = projectCourierTranscript({
+      exchangePeers: NO_EXCHANGE_PEERS,
       messages: rows,
       judgingApprovalIds: new Set(),
     });
