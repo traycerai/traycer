@@ -36,7 +36,7 @@ vi.mock("@/hooks/host/use-host-client-for-host-id", () => ({
   useHostClientForHostId: () => null,
 }));
 
-import { cleanup, renderHook, waitFor } from "@testing-library/react";
+import { act, cleanup, renderHook, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { QueryClientProvider } from "@tanstack/react-query";
 import type { ReactNode } from "react";
@@ -45,6 +45,8 @@ import { useCommGraphAgents } from "@/components/epic-canvas/comm-graph/use-comm
 import { TestEpicSessionWrapper } from "@/components/epic-canvas/__tests__/test-epic-session";
 import { createEpicSessionTestHarness } from "@/components/epic-canvas/__tests__/test-epic-session-harness";
 import { createAppQueryClient } from "@/lib/query-client";
+import { __getOpenEpicRegistryForTests } from "@/lib/registries/epic-session-registry";
+import { chatListRow } from "@/lib/registries/test-support/record-list-rows";
 
 const EPIC_ID = "epic-comm-graph-agents";
 const SETTLED_CHAT_ID = "chat-settled";
@@ -120,7 +122,7 @@ afterEach(() => {
  */
 describe("useCommGraphAgents harness and model", () => {
   it("reads a chat's harness and model out of its run settings", async () => {
-    const { result } = renderHook(() => useCommGraphAgents(), { wrapper });
+    const { result } = renderHook(() => useCommGraphAgents(false), { wrapper });
 
     await waitFor(() => {
       expect(result.current.nodes.length).toBe(2);
@@ -133,7 +135,7 @@ describe("useCommGraphAgents harness and model", () => {
   });
 
   it("leaves both unresolved for a chat with no run settings", async () => {
-    const { result } = renderHook(() => useCommGraphAgents(), { wrapper });
+    const { result } = renderHook(() => useCommGraphAgents(false), { wrapper });
 
     await waitFor(() => {
       expect(result.current.nodes.length).toBe(2);
@@ -143,5 +145,37 @@ describe("useCommGraphAgents harness and model", () => {
     // no harness, and the floor draws no logo rather than the wrong one.
     expect(bare?.harnessId).toBeNull();
     expect(bare?.model).toBeNull();
+  });
+
+  it("leaves the document's model unknown once the chat's list row names another harness", async () => {
+    const { result } = renderHook(() => useCommGraphAgents(false), { wrapper });
+    await waitFor(() => {
+      expect(
+        result.current.nodes.find((node) => node.id === SETTLED_CHAT_ID)?.model,
+      ).toBe("opus");
+    });
+    const handle = __getOpenEpicRegistryForTests().peek(EPIC_ID);
+    if (handle === null) throw new Error("the session is not mounted");
+
+    act(() => {
+      handle.store.getState().applyChatRecords(
+        [
+          {
+            ...chatListRow(SETTLED_CHAT_ID, "Orchestrator", 1),
+            originHostId: HOST_A,
+            runSettingsSummary: "codex",
+          },
+        ],
+        null,
+      );
+    });
+
+    await waitFor(() => {
+      const settled = result.current.nodes.find(
+        (node) => node.id === SETTLED_CHAT_ID,
+      );
+      expect(settled?.harnessId).toBe("codex");
+      expect(settled?.model).toBeNull();
+    });
   });
 });

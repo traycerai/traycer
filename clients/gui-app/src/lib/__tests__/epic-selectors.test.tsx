@@ -202,7 +202,7 @@ describe("useRegisteredEpicLiveAgents", () => {
 });
 
 describe("useEpicChatHarnessId", () => {
-  it("tracks the harness a chat is listed on, and none for a chat with no settings", () => {
+  it("tracks a GUI harness and missing legacy settings", () => {
     const handle = createHandle("epic-chat-harness");
     handle.store.setState({
       chats: {
@@ -917,7 +917,6 @@ function chat(id: string, harnessId: GuiHarnessId | null): ChatProjection {
     pendingMove: false,
     archivedAt: null,
     settings,
-    listedHarnessId: harnessId ?? undefined,
   };
 }
 

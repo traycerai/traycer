@@ -15,7 +15,6 @@ import {
   CourierSkinContext,
 } from "@/components/courier/courier-skin-context";
 import { TabHostProvider } from "@/components/epic-canvas/tab-host-provider";
-import { WorkerMark } from "@/components/task-bots/worker-mark";
 import { HarnessIcon } from "@/components/home/pickers/harness-icon";
 import {
   coolAllEpics,
@@ -154,23 +153,6 @@ describe("a worker's row in the courier's working list", () => {
       handle().store.getState().applyChatRecords(listedRows("codex"), null);
     });
     const expected = harnessMark("codex");
-
-    showRows();
-
-    await waitFor(() => {
-      expect(rowMark()).toBe(expected);
-    });
-  });
-
-  it("wears the worker mark for a harness id this build does not know", async () => {
-    act(() => {
-      handle()
-        .store.getState()
-        .applyChatRecords(listedRows("future-harness"), null);
-    });
-    const worker = render(<WorkerMark className="size-4 shrink-0" />);
-    const expected = worker.container.innerHTML;
-    cleanup();
 
     showRows();
 

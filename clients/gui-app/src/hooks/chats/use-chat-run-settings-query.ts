@@ -1,11 +1,12 @@
 import { useCallback, useMemo } from "react";
 import {
-  queryOptions,
   useQueries,
+  useQueryClient,
   type QueryClient,
   type UseQueryResult,
 } from "@tanstack/react-query";
 import type { HostClient } from "@traycer-clients/shared/host-client/host-client";
+import { HostRequestControlFlowError } from "@traycer-clients/shared/host-client/host-request-coordinator";
 import type {
   HostRpcError,
   ResponseOfMethod,
@@ -13,15 +14,16 @@ import type {
 import { GET_CHAT_RUN_SETTINGS_BATCH_MAX_IDS } from "@traycer/protocol/host/epic/chat-records";
 import { useHostBinding, type HostRpcRegistry } from "@/lib/host";
 import { resolveNamedHostClient } from "@/lib/host/binding-host-client";
-import { stampHostRpcMethod } from "@/lib/host-rpc-policy/host-method-policy-table";
-import { withHostQueryErrorBoundary } from "@/lib/query/host-query-error-boundary";
+import { useServedByCloud } from "@/lib/host/serving-decision";
+import { useHostQuery } from "@/hooks/host/use-host-query";
 import {
-  hostClientUnavailableError,
-  useHostQuery,
-} from "@/hooks/host/use-host-query";
-import { useHostQueries } from "@/hooks/host/use-host-queries";
+  hostQueryOptions,
+  useHostQueries,
+  type HostRequestSpec,
+} from "@/hooks/host/use-host-queries";
 import { useHostMethodSupport } from "@/hooks/host/use-host-supports-method";
 import { useHostNegotiatedMethodVersions } from "@/hooks/host/use-host-negotiated-method-version";
+import { useReactiveHostsReadiness } from "@/hooks/host/use-reactive-host-readiness";
 import { useCloudChatViewerId } from "@/hooks/chats/use-cloud-chat-queries";
 import { hostQueryKeys } from "@/lib/query-keys";
 import { useRequesterHostId } from "@/hooks/host/use-requester-host-id";
@@ -154,7 +156,7 @@ export function useChatRunSettingsBatch(args: {
   const useSingles = batchSupported === false;
   const batchRequests = useMemo(
     () =>
-      chunkChatIds(args.chatIds, GET_CHAT_RUN_SETTINGS_BATCH_MAX_IDS).map(
+      chunksOf(args.chatIds, GET_CHAT_RUN_SETTINGS_BATCH_MAX_IDS).map(
         (chatIds) => ({
           method: "epic.getChatRunSettingsBatch" as const,
           params: { epicId: args.epicId, chatIds: [...chatIds] },
@@ -218,10 +220,16 @@ export function useChatRunSettingsBatch(args: {
   }, [args.chatIds, batchResults, singleResults, useBatch]);
 }
 
-/** One host's chats, for {@link useChatRunSettingsBatchByHost}. */
-export interface HostChatIds {
+/** A chat whose run settings are read, with the harness its row lists. */
+export interface ListedChatRead {
+  readonly chatId: string;
+  readonly listedHarnessId: string | null;
+}
+
+/** One host's chats for {@link useChatRunSettingsBatchByHost}, in asking order. */
+export interface HostChatReads {
   readonly hostId: string;
-  readonly chatIds: ReadonlyArray<string>;
+  readonly chats: ReadonlyArray<ListedChatRead>;
 }
 
 /** Answered tuples by host id, then chat id. */
@@ -230,55 +238,64 @@ export type ChatRunSettingsByHost = ReadonlyMap<
   ReadonlyMap<string, GetChatRunSettingsResponse["settings"]>
 >;
 
+const BATCH_METHOD = "epic.getChatRunSettingsBatch";
+
 /**
  * Persisted run-settings tuples for chats on several hosts, each asked of the
- * chat's own host with `epic.getChatRunSettingsBatch`: one request per
- * {@link GET_CHAT_RUN_SETTINGS_BATCH_MAX_IDS} ids, so a host holding more
- * chats than that is asked in several chunks and every chat is asked.
+ * chat's own host with `epic.getChatRunSettingsBatch`.
  *
- * A chat has an entry once its chunk has answered. It has none while the
- * chunk is in flight or failed, and none when its host has not finished a
- * handshake or does not serve the batch: there is no fallback to one read
- * per chat, so a host without the batch costs no burst of singles.
+ * - **Chunks.** One request per {@link GET_CHAT_RUN_SETTINGS_BATCH_MAX_IDS}
+ *   chats, in the order each host's `chats` give, so a host holding more
+ *   than that is asked in several. A caller that appends new chats at the
+ *   end moves only the last chunk's key when one arrives.
+ * - **Freshness.** A chunk's key carries its chats' listed harnesses, so a
+ *   harness change re-asks that chunk instead of reading its old answer.
+ * - **Admission.** The shared host admission (`hostQueryOptions` over each
+ *   host's reactive readiness), so a host enables when its directory row can
+ *   be dialled and disables when it leaves. A host whose handshake has not
+ *   happened is still asked: the request is the handshake. A host that
+ *   negotiated without the batch is not asked, and there is no fallback to
+ *   one read per chat.
+ * - **Identity.** Asked only while the host's credentials are the viewer the
+ *   key names, and checked again at dispatch: a read queued across an account
+ *   switch sends nothing.
  *
- * The cache entries are the ones {@link useChatRunSettingsBatch} reads, viewer
- * in the key, so {@link invalidateChatRunSettings} refreshes them after a
- * settings write. The caller keeps `hosts` stable: its identity decides the
- * request set.
+ * A chat has an entry once its chunk has answered, and none while the chunk
+ * is in flight or failed. Viewer in the key and the same method scope as
+ * {@link useChatRunSettingsBatch}, so {@link invalidateChatRunSettings}
+ * refreshes these after a settings write. The caller keeps `hosts` stable:
+ * its identity decides the request set.
  */
 export function useChatRunSettingsBatchByHost(args: {
   readonly epicId: string;
-  readonly hosts: ReadonlyArray<HostChatIds>;
+  readonly hosts: ReadonlyArray<HostChatReads>;
   readonly enabled: boolean;
 }): ChatRunSettingsByHost {
   const { epicId, hosts, enabled } = args;
+  const queryClient = useQueryClient();
+  const servedByCloud = useServedByCloud();
   const viewerUserId = useCloudChatViewerId();
   const binding = useHostBinding();
-  // Resolved per call, so a cached entry never pins a client; the host id in
-  // the key names the machine.
-  const resolveClient = useCallback(
-    (hostId: string) => resolveNamedHostClient(binding, hostId),
-    [binding],
-  );
   const hostIds = useMemo(() => hosts.map((host) => host.hostId), [hosts]);
-  const batchVersions = useHostNegotiatedMethodVersions(
-    hostIds,
-    "epic.getChatRunSettingsBatch",
+  const clients = useMemo(
+    () => hostIds.map((hostId) => resolveNamedHostClient(binding, hostId)),
+    [binding, hostIds],
   );
-  const requests = useMemo(
+  const readiness = useReactiveHostsReadiness(clients);
+  const batchVersions = useHostNegotiatedMethodVersions(hostIds, BATCH_METHOD);
+  const chunks = useMemo(
     () =>
-      hosts.flatMap((host) => {
-        const version = batchVersions.get(host.hostId) ?? null;
-        if (version === null || version === false) return [];
-        return chunkChatIds(
-          host.chatIds,
-          GET_CHAT_RUN_SETTINGS_BATCH_MAX_IDS,
-        ).map((chatIds) => ({
-          hostId: host.hostId,
-          params: { epicId, chatIds: [...chatIds] },
-        }));
-      }),
-    [batchVersions, epicId, hosts],
+      hosts.flatMap((host, hostIndex) =>
+        chunksOf(host.chats, GET_CHAT_RUN_SETTINGS_BATCH_MAX_IDS).map(
+          (chats) => ({
+            hostIndex,
+            hostId: host.hostId,
+            params: { epicId, chatIds: chats.map((chat) => chat.chatId) },
+            listedHarnessIds: chats.map((chat) => chat.listedHarnessId),
+          }),
+        ),
+      ),
+    [epicId, hosts],
   );
   const combine = useCallback(
     (
@@ -292,7 +309,7 @@ export function useChatRunSettingsBatchByHost(args: {
       >();
       results.forEach((result, index) => {
         if (result.data === undefined) return;
-        const { hostId } = requests[index];
+        const { hostId } = chunks[index];
         const byChatId =
           byHost.get(hostId) ??
           new Map<string, GetChatRunSettingsResponse["settings"]>();
@@ -303,39 +320,46 @@ export function useChatRunSettingsBatchByHost(args: {
       });
       return byHost;
     },
-    [requests],
+    [chunks],
   );
-  return useQueries({
-    queries: requests.map((request) =>
-      queryOptions<GetChatRunSettingsBatchResponse, HostRpcError>({
-        queryKey: [
-          ...hostQueryKeys.method<
-            HostRpcRegistry,
-            "epic.getChatRunSettingsBatch"
-          >(request.hostId, "epic.getChatRunSettingsBatch", request.params),
-          viewerUserId,
-        ],
-        enabled: enabled && viewerUserId.length > 0,
-        ...RUN_SETTINGS_QUERY_OPTIONS,
-        meta: stampHostRpcMethod(undefined, "epic.getChatRunSettingsBatch"),
-        queryFn: ({ signal }) =>
-          withHostQueryErrorBoundary("epic.getChatRunSettingsBatch", () => {
-            const client = resolveClient(request.hostId);
-            if (client === null) {
-              return Promise.reject<GetChatRunSettingsBatchResponse>(
-                hostClientUnavailableError("epic.getChatRunSettingsBatch"),
-              );
-            }
-            return client.requestWithSignal(
-              "epic.getChatRunSettingsBatch",
-              request.params,
-              signal,
-            );
-          }),
-      }),
-    ),
-    combine,
+  const queries = chunks.map((chunk) => {
+    const client = clients[chunk.hostIndex];
+    const hostReadiness = readiness[chunk.hostIndex];
+    const request: HostRequestSpec<HostRpcRegistry, typeof BATCH_METHOD> = {
+      method: BATCH_METHOD,
+      params: chunk.params,
+      cacheKeyIdentity: JSON.stringify([viewerUserId, chunk.listedHarnessIds]),
+    };
+    return hostQueryOptions<
+      HostRpcRegistry,
+      typeof BATCH_METHOD,
+      GetChatRunSettingsBatchResponse
+    >(
+      {
+        client,
+        requests: [request],
+        cacheKeyIdentity: undefined,
+        options: {
+          ...RUN_SETTINGS_QUERY_OPTIONS,
+          enabled:
+            enabled &&
+            viewerUserId.length > 0 &&
+            hostReadiness.requestContextUserId === viewerUserId &&
+            batchVersions.get(chunk.hostId) !== false,
+        },
+        mapResponse: ({ response }) => response,
+        preflight: () => {
+          if (client?.getRequestContextUserId() !== viewerUserId) {
+            throw new HostRequestControlFlowError("authority-superseded");
+          }
+        },
+      },
+      request,
+      { readiness: hostReadiness, servedByCloud },
+      queryClient,
+    );
   });
+  return useQueries({ queries, combine });
 }
 
 type BatchSettingsByChatId = {
@@ -364,15 +388,15 @@ function combineBatchSettings(
   };
 }
 
-function chunkChatIds(
-  ids: ReadonlyArray<string>,
+function chunksOf<T>(
+  items: ReadonlyArray<T>,
   maxPerChunk: number,
-): ReadonlyArray<ReadonlyArray<string>> {
-  if (ids.length === 0) return [];
+): ReadonlyArray<ReadonlyArray<T>> {
+  if (items.length === 0) return [];
   return Array.from(
-    { length: Math.ceil(ids.length / maxPerChunk) },
+    { length: Math.ceil(items.length / maxPerChunk) },
     (_unused, index) =>
-      ids.slice(index * maxPerChunk, (index + 1) * maxPerChunk),
+      items.slice(index * maxPerChunk, (index + 1) * maxPerChunk),
   );
 }
 

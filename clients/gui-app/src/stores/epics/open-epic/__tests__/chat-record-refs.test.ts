@@ -31,6 +31,7 @@ function row(
     title: `title ${chatId}`,
     publicId,
     pendingMove: false,
+    runSettingsSummary: null,
   };
 }
 

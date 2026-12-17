@@ -87,6 +87,7 @@ function drawn(
     publicId,
     projectionOwnerUserId: undefined,
     pendingMove: false,
+    listedHarnessId: null,
   };
 }
 

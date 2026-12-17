@@ -6,21 +6,22 @@
  *
  * Every value here comes from EPIC DATA, or from the host a chat's record
  * names. The model is the one value of the second kind: the chat's own host
- * answers it (`epic.getChatRunSettingsBatch`), for the viewer's own chats only.
- * Nothing here reads the app's active host: that is reactive global state, and
- * reading it would make the node's host - and therefore the subscription set,
- * its events and its cursor - change whenever the user switches hosts anywhere
- * else in the app. Legacy chats that predate `Chat.hostId` stay unattributed,
- * render as "host unknown", and have no model read.
+ * answers it (`epic.getChatRunSettingsBatch`), for the viewer's own chats
+ * only, and only while the caller draws models. Nothing here reads the app's
+ * active host: that is reactive global state, and reading it would make the
+ * node's host - and therefore the subscription set, its events and its cursor
+ * - change whenever the user switches hosts anywhere else in the app. Legacy
+ * chats that predate `Chat.hostId` stay unattributed, render as "host
+ * unknown", and have no model read.
  */
-import { useMemo } from "react";
+import { useMemo, useState } from "react";
 import type { ChatProjection } from "@/stores/epics/open-epic/types";
 import { useEpicChatRecords, useMaybeOpenEpicId } from "@/lib/epic-selectors";
 import type { CommGraphAgentNode } from "@/lib/comm-graph/comm-graph-model";
 import {
   useChatRunSettingsBatchByHost,
   type ChatRunSettingsByHost,
-  type HostChatIds,
+  type HostChatReads,
 } from "@/hooks/chats/use-chat-run-settings-query";
 import { useStableValue } from "@/hooks/ui/use-stable-value";
 
@@ -37,45 +38,65 @@ export interface CommGraphAgents {
   readonly agentIds: ReadonlySet<string>;
 }
 
+function byText(left: string, right: string): number {
+  if (left < right) return -1;
+  return left > right ? 1 : 0;
+}
+
 /**
- * The viewer's own chats, grouped by the host that holds each, hosts and ids
- * sorted: the request set for the model read.
+ * The viewer's own chats grouped by the host that holds each: hosts by id,
+ * chats by creation time then id, so a new chat joins its host's last chunk.
  */
 function viewerChatsByHost(
   chats: ReadonlyArray<ChatProjection>,
-): ReadonlyArray<HostChatIds> {
-  const byHost = new Map<string, string[]>();
+): ReadonlyArray<HostChatReads> {
+  const byHost = new Map<string, ChatProjection[]>();
   for (const chat of chats) {
     if (!chat.ownedByViewer || chat.hostId === null) continue;
-    const ids = byHost.get(chat.hostId) ?? [];
-    ids.push(chat.id);
-    byHost.set(chat.hostId, ids);
+    const held = byHost.get(chat.hostId) ?? [];
+    held.push(chat);
+    byHost.set(chat.hostId, held);
   }
-  return Array.from(byHost, ([hostId, chatIds]) => ({
+  return Array.from(byHost, ([hostId, held]) => ({
     hostId,
-    chatIds: chatIds.toSorted((left, right) => left.localeCompare(right)),
-  })).toSorted((left, right) => left.hostId.localeCompare(right.hostId));
+    chats: held
+      .toSorted(
+        (left, right) =>
+          left.createdAt - right.createdAt || byText(left.id, right.id),
+      )
+      .map((chat) => ({
+        chatId: chat.id,
+        listedHarnessId: chat.listedHarnessId ?? null,
+      })),
+  })).toSorted((left, right) => byText(left.hostId, right.hostId));
 }
 
-function sameHostChatIds(
-  left: ReadonlyArray<HostChatIds>,
-  right: ReadonlyArray<HostChatIds>,
+function sameHostChatReads(
+  left: ReadonlyArray<HostChatReads>,
+  right: ReadonlyArray<HostChatReads>,
 ): boolean {
   return (
     left.length === right.length &&
-    left.every(
-      (host, index) =>
-        host.hostId === right[index].hostId &&
-        host.chatIds.length === right[index].chatIds.length &&
-        host.chatIds.every((id, at) => id === right[index].chatIds[at]),
-    )
+    left.every((host, index) => {
+      const other = right[index];
+      return (
+        host.hostId === other.hostId &&
+        host.chats.length === other.chats.length &&
+        host.chats.every(
+          (chat, at) =>
+            chat.chatId === other.chats[at].chatId &&
+            chat.listedHarnessId === other.chats[at].listedHarnessId,
+        )
+      );
+    })
   );
 }
 
 /**
- * The model the chat's own host answered for the viewer. Before an answer,
- * the document entry's model, which only an older host's document arm
- * carries; otherwise unknown.
+ * The model the chat's own host answered for the viewer; before an answer,
+ * the document entry's, which only an older host's document arm carries. A
+ * tuple for a harness other than the one the row now lists is an answer from
+ * before a switch, so its model is unknown.
  */
 function chatModel(
   chat: ChatProjection,
@@ -83,43 +104,105 @@ function chatModel(
 ): string | null {
   const answered =
     chat.hostId === null ? undefined : runSettings.get(chat.hostId);
-  if (answered?.has(chat.id) === true) {
-    return answered.get(chat.id)?.model ?? null;
-  }
-  return chat.settings?.model ?? null;
+  const tuple =
+    answered?.has(chat.id) === true
+      ? (answered.get(chat.id) ?? null)
+      : chat.settings;
+  if (tuple === null || tuple.harnessId !== chat.listedHarnessId) return null;
+  return tuple.model;
 }
 
-export function useCommGraphAgents(): CommGraphAgents {
+/** Every field but `kind`, which has the one value `"chat"`. */
+function sameNode(
+  left: CommGraphAgentNode,
+  right: CommGraphAgentNode,
+): boolean {
+  return (
+    left.id === right.id &&
+    left.name === right.name &&
+    left.hostId === right.hostId &&
+    left.parentId === right.parentId &&
+    left.harnessId === right.harnessId &&
+    left.model === right.model &&
+    left.archived === right.archived &&
+    left.archivedAt === right.archivedAt &&
+    left.createdAt === right.createdAt
+  );
+}
+
+/**
+ * `next`, reusing the node held for each chat whose values did not change,
+ * and the held list itself when none did - so a message (`updatedAt`) or a
+ * chunk answer that moves nothing re-renders nothing downstream. The carry is
+ * `useState`, as in `useStableValue`.
+ */
+function useStableNodes(
+  next: ReadonlyArray<CommGraphAgentNode>,
+): ReadonlyArray<CommGraphAgentNode> {
+  const [held, setHeld] = useState(next);
+  if (held === next) return held;
+  const merged = mergedNodes(held, next);
+  if (merged === held) return held;
+  setHeld(merged);
+  return merged;
+}
+
+/** `next` with each unchanged node the held one; `held` itself when none moved. */
+function mergedNodes(
+  held: ReadonlyArray<CommGraphAgentNode>,
+  next: ReadonlyArray<CommGraphAgentNode>,
+): ReadonlyArray<CommGraphAgentNode> {
+  const heldById = new Map(held.map((node) => [node.id, node]));
+  const merged: CommGraphAgentNode[] = [];
+  let moved = held.length !== next.length;
+  for (const [index, node] of next.entries()) {
+    const previous = heldById.get(node.id);
+    const kept =
+      previous !== undefined && sameNode(previous, node) ? previous : node;
+    if (kept !== held[index]) moved = true;
+    merged.push(kept);
+  }
+  return moved ? merged : held;
+}
+
+/**
+ * `readsModels` is whether the caller draws models (the office). Off, no host
+ * is asked and every node's model is the document entry's or unknown.
+ */
+export function useCommGraphAgents(readsModels: boolean): CommGraphAgents {
   const chats = useEpicChatRecords();
   const epicId = useMaybeOpenEpicId();
 
-  // Kept by identity while the SET of the viewer's chats per host holds, so a
-  // title or `updatedAt` change re-derives nothing below and asks no host.
+  // Kept by identity while the request set holds - the viewer's chats per
+  // host, their order and listed harnesses - so a title or `updatedAt`
+  // change asks no host.
   const viewerChats = useStableValue(
     useMemo(() => viewerChatsByHost(chats), [chats]),
-    sameHostChatIds,
+    sameHostChatReads,
   );
   const runSettings = useChatRunSettingsBatchByHost({
     epicId: epicId ?? "",
     hosts: viewerChats,
-    enabled: epicId !== null,
+    enabled: readsModels && epicId !== null,
   });
 
-  const nodes = useMemo<ReadonlyArray<CommGraphAgentNode>>(
-    () =>
-      chats.map<CommGraphAgentNode>((chat) => ({
-        id: chat.id,
-        kind: "chat",
-        name: chat.title,
-        hostId: chat.hostId,
-        parentId: chat.parentId,
-        harnessId: chat.listedHarnessId ?? null,
-        model: chatModel(chat, runSettings),
-        archived: chat.archivedAt !== null,
-        archivedAt: chat.archivedAt,
-        createdAt: chat.createdAt,
-      })),
-    [chats, runSettings],
+  const nodes = useStableNodes(
+    useMemo<ReadonlyArray<CommGraphAgentNode>>(
+      () =>
+        chats.map<CommGraphAgentNode>((chat) => ({
+          id: chat.id,
+          kind: "chat",
+          name: chat.title,
+          hostId: chat.hostId,
+          parentId: chat.parentId,
+          harnessId: chat.listedHarnessId ?? null,
+          model: chatModel(chat, runSettings),
+          archived: chat.archivedAt !== null,
+          archivedAt: chat.archivedAt,
+          createdAt: chat.createdAt,
+        })),
+      [chats, runSettings],
+    ),
   );
 
   // Derived through a string key so the array identity is stable across
