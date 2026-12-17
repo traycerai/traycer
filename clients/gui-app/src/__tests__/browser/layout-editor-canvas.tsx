@@ -737,6 +737,7 @@ function ProbeBackdrops(): ReactNode {
           contentClassName="h-1/4 w-1/4"
           dataAttributes={{}}
           headerActions={null}
+          promote={null}
           closeTestId="probe-backdrop-close"
           onClose={() => {
             setOpenBackdrop(null);

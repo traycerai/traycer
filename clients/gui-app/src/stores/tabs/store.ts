@@ -452,7 +452,13 @@ function parseSystemTab(
   ) {
     return null;
   }
-  return { id: kind, kind, name: value.name, lastPath: value.lastPath };
+  return {
+    id: kind,
+    kind,
+    name: value.name,
+    lastPath: value.lastPath,
+    ...(value.openedAsTab === true ? { openedAsTab: true } : {}),
+  };
 }
 
 function isValidSystemTabPath(
@@ -547,7 +553,14 @@ export const useTabsStore = create<TabsStoreState>()(
           const resolvedLastPath = lastPath ?? existing?.lastPath ?? null;
           const systemTabs: SystemTabs = {
             ...state.systemTabs,
-            [kind]: { id: kind, kind, name, lastPath: resolvedLastPath },
+            [kind]: {
+              id: kind,
+              kind,
+              name,
+              lastPath: resolvedLastPath,
+              // Opening it again keeps a tab the person opened from its modal.
+              ...(existing?.openedAsTab === true ? { openedAsTab: true } : {}),
+            },
           };
           const layout = createLayoutItem(
             { ...layoutFromState(state), systemTabs },

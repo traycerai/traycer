@@ -57,6 +57,7 @@ function TitleStrip(props: {
           contentClassName="h-40 w-(--strip-width)"
           dataAttributes={{}}
           headerActions={controls}
+          promote={null}
           closeTestId="close"
           onClose={() => undefined}
           onEscapeKeyDown={() => undefined}

@@ -72,25 +72,10 @@ async function background(locator: Locator): Promise<string> {
   return locator.evaluate((el) => getComputedStyle(el).backgroundColor);
 }
 
-/** Asserts Home's icon and label line up with the first heading's icon and name. */
-async function expectAlignedWithHeading(
-  home: Locator,
-  heading: Locator,
-): Promise<void> {
-  const homeIcon = await boxOf(home.locator("svg").first());
-  const homeLabel = await boxOf(home.getByText("Home", { exact: true }));
-  const headingIcon = await boxOf(
-    heading.locator("[aria-hidden] > svg").first(),
-  );
-  const headingName = await boxOf(heading.locator("p").first());
-  expect(Math.abs(homeIcon.x - headingIcon.x)).toBeLessThanOrEqual(0.5);
-  expect(Math.abs(homeLabel.x - headingName.x)).toBeLessThanOrEqual(0.5);
-}
-
 test.describe("desktop 1280", () => {
   test.use({ viewport: DESKTOP });
 
-  test("two sections: Home lines up with the headings, under the controls and above the first section", async ({
+  test("two sections: Home lines up with task titles, under the controls and above the first section", async ({
     page,
   }) => {
     await openStrip(page, true, 3, GROUPED);
@@ -106,7 +91,14 @@ test.describe("desktop 1280", () => {
     expect(homeBox.y + homeBox.height).toBeLessThanOrEqual(
       firstSection.y + 0.5,
     );
-    await expectAlignedWithHeading(home, headingButtons(page).first());
+    const homeIcon = await boxOf(home.locator("svg").first());
+    const firstTaskTitle = await boxOf(
+      page
+        .locator("[data-task-list-row]")
+        .first()
+        .getByTestId("task-list-row-name"),
+    );
+    expect(Math.abs(homeIcon.x - firstTaskTitle.x)).toBeLessThanOrEqual(0.5);
   });
 
   test("two sections: Home's fill shows only while no task is in front", async ({

@@ -30,6 +30,13 @@ export interface SystemTab {
   readonly kind: "history" | "settings";
   readonly name: string;
   readonly lastPath: string | null;
+  /**
+   * Set when the person moved the modal into this tab ("Open as a tab"). Such
+   * a tab stays a tab on a window wider than a phone, where Settings and
+   * History otherwise show only as modals (`systemTabHeldAsTab`). Absent on
+   * the phone's page and on the page a gated startup shows.
+   */
+  readonly openedAsTab?: true;
 }
 
 export type TabIcon = ComponentType<{ className: string | undefined }>;

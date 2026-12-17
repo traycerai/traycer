@@ -1502,7 +1502,12 @@ function desktopRefJson(ref: TabRef): DesktopJsonValue {
 }
 
 function desktopSystemTabJson(tab: SystemTab | null): DesktopJsonValue {
-  return tab === null
-    ? null
-    : { id: tab.id, kind: tab.kind, name: tab.name, lastPath: tab.lastPath };
+  if (tab === null) return null;
+  const json = {
+    id: tab.id,
+    kind: tab.kind,
+    name: tab.name,
+    lastPath: tab.lastPath,
+  };
+  return tab.openedAsTab === true ? { ...json, openedAsTab: true } : json;
 }
