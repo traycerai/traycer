@@ -399,7 +399,12 @@ describe("<EpicSurface /> split isolation", () => {
   });
 
   it("keeps two live Epic bodies isolated across sessions, sidebars, canvases, hosts, and scrolling", async () => {
-    const drivers = new Map<string, LaneSessionDriver>();
+    // Every lane open, in order: a second session for the same task would show
+    // here as a third entry.
+    const opened: Array<{
+      readonly epicId: string;
+      readonly driver: LaneSessionDriver;
+    }> = [];
     // A FRESH in-process worker per spawn, which is the whole point in this
     // file: the two Epic surfaces are two sessions, and one helper instance
     // owns one bridge pair and one composition - sharing it would give both
@@ -425,7 +430,7 @@ describe("<EpicSurface /> split isolation", () => {
             ),
         },
         onLanesOpened: (epicId) => {
-          drivers.set(epicId, driver);
+          opened.push({ epicId, driver });
           openedTask(epicId);
         },
       });
@@ -435,10 +440,13 @@ describe("<EpicSurface /> split isolation", () => {
     renderTwoEpicSurfaces();
 
     await waitFor(() => {
-      expect([...drivers.keys()].sort()).toEqual([EPIC_A, EPIC_B]);
+      expect(opened.map((entry) => entry.epicId).sort()).toEqual([
+        EPIC_A,
+        EPIC_B,
+      ]);
     });
     act(() => {
-      for (const driver of drivers.values()) {
+      for (const { driver } of opened) {
         driver.serve(laneTask({ title: "" }));
       }
     });
