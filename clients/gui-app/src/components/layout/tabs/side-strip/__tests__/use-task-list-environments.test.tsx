@@ -86,10 +86,11 @@ describe("useTaskListEnvironments", () => {
     act(() => {
       useHostLocalTasksStore
         .getState()
-        .reportLocalGroupHosts("list-a", [OTHER_HOST]);
+        .reportLocalGroupHosts("list-a", [APP_HOST, OTHER_HOST]);
     });
     expect(result.current.map(({ id, label }) => [id, label])).toEqual([
       ["personal", "Personal"],
+      [`local:${APP_HOST}`, "Ada's Mac"],
       [`local:${OTHER_HOST}`, "Bo's PC"],
     ]);
 

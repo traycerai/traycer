@@ -680,8 +680,20 @@ function resetLocalOwnerQuery(fixture: AdmissionFixture): Promise<void> {
   return reset.started;
 }
 
+/**
+ * Press Send in the same task the owner read started in. The query tells its
+ * observers on a later task, so the composer has not yet drawn the read
+ * (`ownerReadPending`, which blocks Send once drawn): Send is accepted, and
+ * its admission waits on the read in flight. That window is what this file
+ * covers, so a press the composer would refuse fails here, not later as a
+ * wait that never ends.
+ */
 function press(): void {
-  fireEvent.click(screen.getByRole("button", { name: "Submit landing" }));
+  const send = screen.getByRole<HTMLButtonElement>("button", {
+    name: "Submit landing",
+  });
+  expect(send.disabled).toBe(false);
+  fireEvent.click(send);
 }
 
 describe("a new task on the person's own computer admitted before Send", () => {
