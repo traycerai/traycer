@@ -36,7 +36,7 @@ interface ResumeObservationFence {
   readonly sandboxId: string;
   readonly userId: string | null;
   /** A lifecycle change can clear the observation without rearming this ask. */
-  readonly consumedMutationAt: number | null;
+  readonly consumedMutationId: number | null;
   readonly resume: ObservedResume | null;
 }
 
@@ -51,7 +51,7 @@ export function useSandboxRowSessionReport(summary: SandboxSummary): {
   const [observed, setObserved] = useState<ResumeObservationFence>({
     sandboxId: summary.id,
     userId,
-    consumedMutationAt: null,
+    consumedMutationId: null,
     resume: null,
   });
   let fence = observeResumeFence(summary, operation, userId, observed);
@@ -92,39 +92,39 @@ function observeResumeFence(
       : {
           sandboxId: summary.id,
           userId,
-          consumedMutationAt: null,
+          consumedMutationId: null,
           resume: null,
         };
   const resume = observeResume(
     summary,
     operation,
     current.resume,
-    current.consumedMutationAt,
+    current.consumedMutationId,
   );
-  const consumedMutationAt =
+  const consumedMutationId =
     resume?.identity[1] === "mutation"
       ? resume.identity[2]
-      : current.consumedMutationAt;
+      : current.consumedMutationId;
   if (
     resume === current.resume &&
-    consumedMutationAt === current.consumedMutationAt
+    consumedMutationId === current.consumedMutationId
   )
     return current;
-  return { ...current, consumedMutationAt, resume };
+  return { ...current, consumedMutationId, resume };
 }
 
 function observeResume(
   summary: SandboxSummary,
   operation: SandboxRowOperation | null,
   observed: ObservedResume | null,
-  consumedMutationAt: number | null,
+  consumedMutationId: number | null,
 ): ObservedResume | null {
   if (summary.kind === "automation" || summary.frozen) return null;
   if (operation?.kind === "pending") {
     if (operation.verb !== "resume") return null;
-    if (consumedMutationAt !== operation.submittedAt) {
+    if (consumedMutationId !== operation.mutationId) {
       return {
-        identity: ["sandbox-wake", "mutation", operation.submittedAt],
+        identity: ["sandbox-wake", "mutation", operation.mutationId],
         operationAt: summary.operation?.at ?? null,
         awaitingOperation: true,
         hasReported: false,

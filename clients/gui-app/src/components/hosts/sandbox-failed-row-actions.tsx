@@ -21,7 +21,11 @@ import {
 } from "@/hooks/sandboxes/use-sandbox-create-mutation";
 import { useOffersAddCredits } from "@/hooks/sandboxes/use-team-billing-admin";
 import { useSandboxDestroy } from "@/hooks/sandboxes/use-sandbox-destroy-mutation";
-import { useSandboxOperation } from "@/hooks/sandboxes/use-sandbox-operation";
+import {
+  sandboxPendingVerb,
+  useSandboxOperation,
+  type SandboxRowVerb,
+} from "@/hooks/sandboxes/use-sandbox-operation";
 import {
   sandboxRowActions,
   type SandboxPageConfiguration,
@@ -100,6 +104,7 @@ export function SandboxFailedChatActions(props: {
 /** The failed-create row's safe actions, shared by Settings and the chat slot. */
 export function SandboxFailedRowActions(props: {
   readonly summary: SandboxSummary;
+  readonly retainedVerb?: SandboxRowVerb | null;
   /** `null` holds Retry back. */
   readonly configuration: SandboxPageConfiguration | null;
   readonly credits: SandboxPageConfiguration | null;
@@ -117,7 +122,7 @@ export function SandboxFailedRowActions(props: {
     frozenOffersAddCredits: false,
     settingsFailed: false,
   });
-  const pendingVerb = operation?.kind === "pending" ? operation.verb : null;
+  const pendingVerb = sandboxPendingVerb(operation, props.retainedVerb);
   const accountAndRow = useAuthStore((state) =>
     failedRowRetryScope(state.contextMetadata?.userId ?? null, summary.id),
   );

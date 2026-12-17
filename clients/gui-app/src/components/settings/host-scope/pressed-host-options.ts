@@ -19,33 +19,37 @@ export function pressedHostOptions(
       if (
         press.verb === "destroy" &&
         press.hostId !== null &&
-        sandboxListFollowsPress(list, press) &&
+        sandboxListFollowsPress(list, press.readBoundary) &&
         !list.sandboxes.some((row) => row.id === press.sandboxId)
       ) {
         removedHosts.add(press.hostId);
       }
     }
   }
-  return hosts
-    .filter((host) => !removedHosts.has(host.hostId))
+  const shown = hosts
+    .filter(
+      (host) =>
+        host.sandbox?.summary !== null || !removedHosts.has(host.hostId),
+    )
     .map((host) => {
       const sandbox = host.sandbox;
       if (sandbox === null || sandbox.summary === null) return host;
       const press = presses.get(sandbox.summary.id);
       if (press === undefined) return host;
-      // The sandbox list can confirm the press before the registry catches up.
       const summary = pressedSandboxRow(sandbox.summary, list, press);
-      if (sandbox.state === summary.state && sandbox.summary === summary) {
-        return host;
-      }
+      if (summary === sandbox.summary) return host;
       return {
         ...host,
         sandbox: {
           ...sandbox,
           state: summary.state,
-          frozen: isSandboxFrozenInEffect(summary.state, summary.frozen),
+          frozen: isSandboxFrozenInEffect(summary.state, sandbox.frozen),
           summary,
         },
       };
     });
+  return shown.length === hosts.length &&
+    shown.every((host, index) => host === hosts[index])
+    ? hosts
+    : shown;
 }

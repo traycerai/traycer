@@ -1,7 +1,24 @@
+import type {
+  SandboxLifecycleVerbFetchResult,
+  SandboxListFetchResult,
+} from "@traycer-clients/shared/host-client/sandbox-control";
 import { act, cleanup, renderHook, waitFor } from "@testing-library/react";
-import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import {
+  defaultScheduler,
+  notifyManager,
+  QueryClient,
+  QueryClientProvider,
+} from "@tanstack/react-query";
 import type { ReactNode } from "react";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import {
+  afterEach,
+  beforeEach,
+  describe,
+  expect,
+  it,
+  onTestFinished,
+  vi,
+} from "vitest";
 import type { SandboxSummary } from "@traycer/protocol/host/sandbox-control";
 import {
   createFakeSandboxBinding,
@@ -9,7 +26,10 @@ import {
 } from "@/hooks/sandboxes/__tests__/sandbox-binding-fixture";
 import { sandboxSummaryFixture } from "@/hooks/sandboxes/__tests__/sandbox-fixtures";
 import { useChatAgentSandboxes } from "@/hooks/sandboxes/use-chat-agent-sandboxes";
-import { useSandboxVerb } from "@/hooks/sandboxes/use-sandbox-verb-mutation";
+import {
+  useSandboxVerb,
+  type SandboxVerbOutcome,
+} from "@/hooks/sandboxes/use-sandbox-verb-mutation";
 import { useSandboxList } from "@/hooks/sandboxes/use-sandbox-list-query";
 import { sandboxQueryKeys } from "@/lib/query-keys";
 import { setDesktopWindowOnScreen } from "@/lib/dom/document-visibility";
@@ -70,7 +90,9 @@ function serve(own: string, other: string): void {
 }
 
 describe("useChatAgentSandboxes", () => {
-  it("reads a row this window is suspending as suspending while the suspend is unanswered", async () => {
+  it("shows the agent's sandbox suspending until the post-mutation list arrives", async () => {
+    notifyManager.setScheduler(queueMicrotask);
+    onTestFinished(() => notifyManager.setScheduler(defaultScheduler));
     const queryClient = new QueryClient({
       defaultOptions: {
         queries: { retry: false, gcTime: 0, staleTime: Infinity },
@@ -87,14 +109,12 @@ describe("useChatAgentSandboxes", () => {
       kind: "ok",
       response: { sandboxes: [row({ id: "mine", state: "awake" })] },
     });
-    let answer: () => void = () => {
-      throw new Error("the suspend has not been sent");
-    };
-    binding.auth.runSandboxVerb.mockReturnValueOnce(
-      new Promise((resolve) => {
-        answer = () => resolve({ kind: "ok", settled: true, state: null });
-      }),
-    );
+    const sent = Promise.withResolvers<void>();
+    const answer = Promise.withResolvers<SandboxLifecycleVerbFetchResult>();
+    binding.auth.runSandboxVerb.mockImplementationOnce(() => {
+      sent.resolve();
+      return answer.promise;
+    });
     // Not visible: no poll stands in for the press.
     const { result } = renderHook(
       () => ({
@@ -103,24 +123,44 @@ describe("useChatAgentSandboxes", () => {
       }),
       { wrapper },
     );
-    await waitFor(() => expect(result.current.rows[0]?.state).toBe("awake"));
+    const listKey = sandboxQueryKeys.list(binding.auth, "u1");
+    const listInFlight = () =>
+      queryClient.getQueryCache().find({ queryKey: listKey })?.promise;
+    await act(async () => {
+      await listInFlight();
+    });
+    expect(result.current.rows[0]?.state).toBe("awake");
 
-    act(() => result.current.verb.mutate("suspend"));
+    const operation = Promise.withResolvers<SandboxVerbOutcome>();
+    await act(async () => {
+      void result.current.verb
+        .mutateAsync("suspend")
+        .then(operation.resolve, operation.reject);
+      await sent.promise;
+    });
+    expect(result.current.rows[0]?.state).toBe("suspending");
 
-    await waitFor(() =>
-      expect(result.current.rows[0]?.state).toBe("suspending"),
-    );
-    binding.auth.listSandboxes.mockResolvedValue({
-      kind: "ok",
-      response: { sandboxes: [row({ id: "mine", state: "suspended" })] },
+    const refreshStarted = Promise.withResolvers<void>();
+    const refreshed = Promise.withResolvers<SandboxListFetchResult>();
+    binding.auth.listSandboxes.mockImplementationOnce(() => {
+      refreshStarted.resolve();
+      return refreshed.promise;
     });
     await act(async () => {
-      answer();
-      await waitFor(() => expect(result.current.verb.isSuccess).toBe(true));
+      answer.resolve({ kind: "ok", settled: true, state: "suspended" });
+      await operation.promise;
+      await refreshStarted.promise;
     });
-    await waitFor(() =>
-      expect(result.current.rows[0]?.state).toBe("suspended"),
-    );
+    expect(result.current.rows[0]?.state).toBe("suspending");
+
+    await act(async () => {
+      refreshed.resolve({
+        kind: "ok",
+        response: { sandboxes: [row({ id: "mine", state: "suspended" })] },
+      });
+      await listInFlight();
+    });
+    expect(result.current.rows[0]?.state).toBe("suspended");
   });
 
   it("stops polling when the desktop window goes off screen", async () => {

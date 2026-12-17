@@ -1,3 +1,4 @@
+import { isSandboxFrozenInEffect } from "@traycer-clients/shared/host-client/sandbox-control";
 import { useCallback, useMemo } from "react";
 import {
   matchMutation,
@@ -11,7 +12,6 @@ import type {
 } from "@traycer/protocol/host/sandbox-control";
 import {
   sandboxListReadBoundary,
-  sandboxListReadSentAt,
   sandboxListReadSequence,
 } from "@/hooks/sandboxes/use-sandbox-list-query";
 import type { SandboxRowVerb } from "@/hooks/sandboxes/use-sandbox-operation";
@@ -20,7 +20,6 @@ import { sandboxMutationKeys } from "@/lib/query-keys";
 import { useAuthStore } from "@/stores/auth/auth-store";
 
 export interface SandboxPressTiming {
-  readonly submittedAt: number;
   readonly readBoundary: number;
   /** The latest dispatched read when the server acknowledged the press. */
   settledReadBoundary: number | null;
@@ -28,7 +27,6 @@ export interface SandboxPressTiming {
 
 export function captureSandboxPressTiming(): SandboxPressTiming {
   return {
-    submittedAt: Date.now(),
     readBoundary: sandboxListReadBoundary(),
     settledReadBoundary: null,
   };
@@ -69,15 +67,11 @@ const pressStates: Readonly<
 /** A response arriving after a press can still belong to a read sent before it. */
 export function sandboxListFollowsPress(
   list: SandboxListResponse | null | undefined,
-  press: Pick<SandboxPressTiming, "submittedAt" | "readBoundary">,
+  boundary: number,
 ): boolean {
   if (list === null || list === undefined) return false;
-  const sentAt = sandboxListReadSentAt(list);
-  return (
-    sentAt !== null &&
-    sentAt >= press.submittedAt &&
-    (sandboxListReadSequence(list) ?? 0) > press.readBoundary
-  );
+  const sequence = sandboxListReadSequence(list);
+  return sequence !== null && sequence > boundary;
 }
 
 export function pressedSandboxRow(
@@ -86,31 +80,21 @@ export function pressedSandboxRow(
   press: SandboxPress | undefined,
 ): SandboxSummary {
   if (press === undefined) return row;
-  const [moving] = pressStates[press.verb];
+  const [moving, destination] = pressStates[press.verb];
   if (row.state === moving || row.state === "destroyed") return row;
-  if (sandboxListShowsPressDestination(row, list, press)) return row;
-  if (list !== null && list !== undefined) {
-    const sequence = sandboxListReadSequence(list);
-    if (
-      press.settledReadBoundary !== null &&
-      sequence !== null &&
-      sequence > press.settledReadBoundary
-    ) {
-      return row;
-    }
+  if (
+    (row.state === destination &&
+      sandboxListFollowsPress(list, press.readBoundary)) ||
+    (press.settledReadBoundary !== null &&
+      sandboxListFollowsPress(list, press.settledReadBoundary))
+  ) {
+    return row;
   }
-  return { ...row, state: moving };
-}
-
-export function sandboxListShowsPressDestination(
-  row: SandboxSummary,
-  list: SandboxListResponse | null | undefined,
-  press: Pick<SandboxPress, "verb" | "submittedAt" | "readBoundary">,
-): boolean {
-  return (
-    row.state === pressStates[press.verb][1] &&
-    sandboxListFollowsPress(list, press)
-  );
+  return {
+    ...row,
+    state: moving,
+    frozen: isSandboxFrozenInEffect(moving, row.frozen),
+  };
 }
 
 export function pressedSandboxRows(
@@ -119,7 +103,14 @@ export function pressedSandboxRows(
   presses: SandboxPresses,
 ): readonly SandboxSummary[] {
   if (presses.size === 0) return rows;
-  return rows.map((row) => pressedSandboxRow(row, list, presses.get(row.id)));
+  let shown: SandboxSummary[] | null = null;
+  for (const [index, row] of rows.entries()) {
+    const pressed = pressedSandboxRow(row, list, presses.get(row.id));
+    if (pressed === row) continue;
+    shown ??= [...rows];
+    shown[index] = pressed;
+  }
+  return shown ?? rows;
 }
 
 export function readSandboxPresses(client: QueryClient): SandboxPresses {
@@ -166,15 +157,12 @@ function pressContextOf(context: unknown, userId: string | null) {
     context === null ||
     !("userId" in context) ||
     context.userId !== userId ||
-    !("submittedAt" in context) ||
-    typeof context.submittedAt !== "number" ||
     !("readBoundary" in context) ||
     typeof context.readBoundary !== "number"
   ) {
     return null;
   }
   return {
-    submittedAt: context.submittedAt,
     readBoundary: context.readBoundary,
     settledReadBoundary:
       "settledReadBoundary" in context &&

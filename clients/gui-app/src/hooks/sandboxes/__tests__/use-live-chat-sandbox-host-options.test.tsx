@@ -1,6 +1,7 @@
 import {
   act,
   cleanup,
+  fireEvent,
   render,
   renderHook,
   screen,
@@ -16,7 +17,10 @@ import {
 import { useEffect, type ReactNode } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { AuthEra } from "@traycer-clients/shared/auth/request-context-provider";
-import type { HostListResponse } from "@traycer/protocol/host/host-status";
+import type {
+  HostListResponse,
+  HostSandboxState,
+} from "@traycer/protocol/host/host-status";
 import type { ChatServing } from "@traycer/protocol/host/chat-serving/index";
 import type { SandboxListFetchResult } from "@traycer-clients/shared/host-client/sandbox-control";
 import { MockRunnerHost } from "@traycer-clients/shared/host-client/mock/mock-runner-host";
@@ -86,7 +90,10 @@ import {
 } from "@/hooks/sandboxes/use-sandbox-verb-mutation";
 import { useHostOptions } from "@/components/settings/host-scope/use-host-options";
 import { HostSwitcher } from "@/components/settings/host-scope/host-switcher";
-import { NO_HOST_OPTION_REFUSALS } from "@/components/settings/host-scope/host-option-model";
+import {
+  NO_HOST_OPTION_REFUSALS,
+  type HostPickIntent,
+} from "@/components/settings/host-scope/host-option-model";
 import { ChatSandboxFooter } from "@/components/chat/chat-sandbox-footer";
 import { resolveChatSandbox } from "@/lib/sandboxes/chat-sandbox-state";
 import { RunnerHostContext } from "@/providers/runner-host-context";
@@ -103,7 +110,7 @@ import type {
   SandboxVerbFetchResult,
 } from "@traycer-clients/shared/host-client/sandbox-control";
 
-function registry(state: "awake" | "stopped" | "suspended"): HostListResponse {
+function registry(state: HostSandboxState): HostListResponse {
   return {
     hosts: [
       {
@@ -158,7 +165,7 @@ vi.mock("@/hooks/epic/use-task-hosts-view", () => ({
 }));
 
 /** Real registry/list queries, host options, picker chip, and chat footer. */
-function ChatHostStatus(): ReactNode {
+function ChatHostStatus(props: { readonly intent: HostPickIntent }): ReactNode {
   const live = useLiveChatSandboxState("epic", "chat", HOST, true);
   const view = resolveChatSandbox(live.state, {
     reachable: live.reachable,
@@ -174,7 +181,7 @@ function ChatHostStatus(): ReactNode {
         onSelect={() => undefined}
         action={null}
         surface="inline"
-        intent="pin"
+        intent={props.intent}
         consequence={null}
         refusalByHostId={NO_HOST_OPTION_REFUSALS}
         inertExceptHostId={null}
@@ -276,18 +283,19 @@ function setup() {
       </QueryClientProvider>
     );
   }
-  const tree = () => (
+  const tree = (intent: HostPickIntent) => (
     <Wrapper>
-      <ChatHostStatus />
+      <ChatHostStatus intent={intent} />
       <SettingsRowPresses summary={row} />
     </Wrapper>
   );
   const listKey = sandboxQueryKeys.list(binding.auth, VIEWER);
+  const registryKey = authQueryKeys.registeredHosts(binding.auth, VIEWER);
   const listInFlight = () =>
     queryClient.getQueryCache().find({ queryKey: listKey })?.promise;
-  async function mount() {
+  async function mount(intent: HostPickIntent) {
     const userId = useAuthStore.getState().contextMetadata?.userId ?? null;
-    const chat = render(tree());
+    const chat = render(tree(intent));
     await act(async () => {
       await Promise.all(
         [
@@ -311,6 +319,7 @@ function setup() {
     mount,
     row,
     listKey,
+    registryKey,
     listInFlight,
   };
 }
@@ -360,7 +369,7 @@ describe("a sandbox verb pressed in Settings while the chat is open", () => {
   it("keeps Destroying after the answer until the list drops the row, even with an awake registry", async () => {
     const { binding, fetchRegisteredHosts, mount, listInFlight } = setup();
     fetchRegisteredHosts.mockResolvedValue(registry("awake"));
-    await mount();
+    await mount("pin");
     expect(chipWord()).toBe("Awake");
     const reads = binding.auth.listSandboxes.mock.calls.length;
     const destroy = heldRequest<SandboxVerbFetchResult>();
@@ -410,7 +419,7 @@ describe("a sandbox verb pressed in Settings while the chat is open", () => {
           catchingUp: null,
         };
       }
-      await mount();
+      await mount("pin");
       expect(chipWord()).toBe(from === "awake" ? "Awake" : "Stopped");
       const answer = heldRequest<SandboxLifecycleVerbFetchResult>();
       binding.auth.runSandboxVerb.mockImplementationOnce(answer.send);
@@ -428,12 +437,18 @@ describe("a sandbox verb pressed in Settings while the chat is open", () => {
     },
   );
 
-  it("uses the list send order when reads on either side of a press share one timestamp", async () => {
-    vi.spyOn(Date, "now").mockReturnValue(1_000);
-    const { binding, fetchRegisteredHosts, queryClient, listKey, mount } =
-      setup();
+  it("uses dispatch order for a pre-press read with the same timestamp and a later read after the clock rolls back", async () => {
+    const clock = vi.spyOn(Date, "now").mockReturnValue(1_000);
+    const {
+      binding,
+      fetchRegisteredHosts,
+      queryClient,
+      listKey,
+      registryKey,
+      mount,
+    } = setup();
     fetchRegisteredHosts.mockResolvedValue(registry("awake"));
-    await mount();
+    await mount("pin");
     const earlier = heldRequest<SandboxListFetchResult>();
     binding.auth.listSandboxes.mockImplementationOnce(earlier.send);
     const oldRead = queryClient.refetchQueries({ queryKey: listKey });
@@ -452,9 +467,14 @@ describe("a sandbox verb pressed in Settings while the chat is open", () => {
     expect(chipWord()).toBe("Suspending");
     expect(screen.getByText("Suspending test-box · pending")).toBeTruthy();
 
+    clock.mockReturnValue(500);
     await act(async () => {
       binding.auth.listSandboxes.mockResolvedValue(listed("suspended"));
-      await queryClient.refetchQueries({ queryKey: listKey });
+      fetchRegisteredHosts.mockResolvedValue(registry("suspended"));
+      await Promise.all([
+        queryClient.refetchQueries({ queryKey: listKey }),
+        queryClient.refetchQueries({ queryKey: registryKey }),
+      ]);
     });
     expect(chipWord()).toBe("Suspended");
     expect(screen.queryByText("Suspending test-box · pending")).toBeNull();
@@ -477,7 +497,7 @@ describe("a sandbox verb pressed in Settings while the chat is open", () => {
     async ({ response }) => {
       const { binding, fetchRegisteredHosts, mount, listInFlight } = setup();
       fetchRegisteredHosts.mockResolvedValue(registry("awake"));
-      await mount();
+      await mount("pin");
       const suspend = heldRequest<SandboxLifecycleVerbFetchResult>();
       binding.auth.runSandboxVerb.mockImplementationOnce(suspend.send);
       const { done } = await startPress(
@@ -517,7 +537,7 @@ describe("a sandbox verb pressed in Settings while the chat is open", () => {
       response: { sandboxes: [first, second] },
     });
     fetchRegisteredHosts.mockResolvedValue(registry("suspended"));
-    await mount();
+    await mount("pin");
     expect(chipWord()).toBe("Suspended");
 
     const firstDestroy = heldRequest<SandboxVerbFetchResult>();
@@ -561,7 +581,7 @@ describe("a sandbox verb pressed in Settings while the chat is open", () => {
     const { binding, fetchRegisteredHosts, mount, Wrapper, listInFlight } =
       setup();
     fetchRegisteredHosts.mockResolvedValue(registry("awake"));
-    await mount();
+    await mount("pin");
     const { result } = renderHook(
       () => ({
         hosts: useHostOptions(),
@@ -584,6 +604,7 @@ describe("a sandbox verb pressed in Settings while the chat is open", () => {
     ).toBe("suspending");
     expect(result.current.task.taskRows[0]?.state).toBe("suspending");
 
+    fetchRegisteredHosts.mockResolvedValue(registry("suspended"));
     const refetch = heldRequest<SandboxListFetchResult>();
     binding.auth.listSandboxes.mockImplementationOnce(refetch.send);
     await act(async () => {
@@ -608,7 +629,7 @@ describe("a sandbox verb pressed in Settings while the chat is open", () => {
       contextMetadata: { userId: other, username: "Other" },
     });
     fetchRegisteredHosts.mockResolvedValue(registry("awake"));
-    await mount();
+    await mount("pin");
     const suspend = heldRequest<SandboxLifecycleVerbFetchResult>();
     binding.auth.runSandboxVerb.mockImplementationOnce(suspend.send);
 
@@ -634,10 +655,9 @@ describe("a sandbox verb pressed in Settings while the chat is open", () => {
   });
 
   it("uses the newer press on a row even when the older one settles last", async () => {
-    vi.spyOn(Date, "now").mockReturnValue(1_000);
-    const { binding, fetchRegisteredHosts, mount } = setup();
+    const { binding, fetchRegisteredHosts, mount, listInFlight } = setup();
     fetchRegisteredHosts.mockResolvedValue(registry("awake"));
-    await mount();
+    await mount("pin");
     const suspend = heldRequest<SandboxLifecycleVerbFetchResult>();
     const stop = heldRequest<SandboxLifecycleVerbFetchResult>();
     binding.auth.runSandboxVerb
@@ -650,23 +670,150 @@ describe("a sandbox verb pressed in Settings while the chat is open", () => {
     const second = await startPress(() => actions().verb("stop"), stop.started);
     expect(chipWord()).toBe("Stopping");
 
-    binding.auth.listSandboxes.mockResolvedValue(listed("stopped"));
+    const refetch = heldRequest<SandboxListFetchResult>();
+    binding.auth.listSandboxes.mockImplementation(refetch.send);
     await act(async () => {
       stop.answer({ kind: "ok", settled: true, state: "stopped" });
       await second.done;
+      await refetch.started;
     });
-    expect(chipWord()).toBe("Stopped");
+    expect(chipWord()).toBe("Stopping");
+    fetchRegisteredHosts.mockResolvedValue(registry("stopped"));
     await act(async () => {
       suspend.answer({ kind: "ok", settled: true, state: "suspended" });
       await first.done;
     });
+    expect(chipWord()).toBe("Stopping");
+    expect(screen.getByText("Stopping test-box · pending")).toBeTruthy();
+    await act(async () => {
+      refetch.answer(listed("stopped"));
+      await listInFlight();
+    });
     expect(chipWord()).toBe("Stopped");
+  });
+
+  it("shows the registry's new frozen state after the list confirms Suspend", async () => {
+    const {
+      binding,
+      fetchRegisteredHosts,
+      mount,
+      Wrapper,
+      queryClient,
+      registryKey,
+      listInFlight,
+    } = setup();
+    fetchRegisteredHosts.mockResolvedValue(registry("awake"));
+    await mount("pin");
+    const { result } = renderHook(() => useHostOptions(), { wrapper: Wrapper });
+    const suspend = heldRequest<SandboxLifecycleVerbFetchResult>();
+    binding.auth.runSandboxVerb.mockImplementationOnce(suspend.send);
+    const { done } = await startPress(
+      () => actions().verb("suspend"),
+      suspend.started,
+    );
+
+    fetchRegisteredHosts.mockResolvedValue(registry("suspended"));
+    binding.auth.listSandboxes.mockResolvedValue(listed("suspended"));
+    await act(async () => {
+      suspend.answer({ kind: "ok", settled: true, state: "suspended" });
+      await done;
+      await listInFlight();
+    });
+    expect(chipWord()).toBe("Suspended");
+
+    fetchRegisteredHosts.mockResolvedValue({
+      hosts: registry("awake").hosts.map((item) => ({
+        ...item,
+        sandboxFrozen: true,
+      })),
+    });
+    await act(() => queryClient.refetchQueries({ queryKey: registryKey }));
+    expect(
+      result.current.hosts.find((host) => host.hostId === HOST)?.sandbox,
+    ).toMatchObject({
+      state: "awake",
+      frozen: true,
+      summary: { state: "suspended" },
+    });
+    expect(
+      result.current.readHosts().find((host) => host.hostId === HOST)?.sandbox,
+    ).toMatchObject({ state: "awake", frozen: true });
+  });
+
+  it("keeps the Settings Browse row Resuming when the list reaches Awake ahead of the offline registry", async () => {
+    const {
+      binding,
+      fetchRegisteredHosts,
+      mount,
+      queryClient,
+      registryKey,
+      listKey,
+      listInFlight,
+    } = setup();
+    const computers = registry("awake").hosts.flatMap((host) =>
+      Array.from({ length: 4 }, (_, index) => ({
+        ...host,
+        kind: "personal" as const,
+        hostId: `computer-${index}`,
+        displayName: `Computer ${index}`,
+      })),
+    );
+    function reportRegistry(answer: HostListResponse): void {
+      fetchRegisteredHosts.mockResolvedValue({
+        hosts: [...answer.hosts, ...computers],
+      });
+    }
+    binding.auth.listSandboxes.mockResolvedValue(listed("suspended"));
+    reportRegistry(registry("suspended"));
+    await mount("view");
+    fireEvent.click(screen.getByTestId("settings-host-switcher"));
+    fireEvent.click(screen.getByRole("button", { name: "Browse all hosts" }));
+    fireEvent.change(
+      screen.getByPlaceholderText("Search computers and sandboxes"),
+      {
+        target: { value: "test-box" },
+      },
+    );
+    const browseRow = () =>
+      screen.getByTestId(`settings-host-switcher-option-${HOST}`).textContent;
+    expect(browseRow()).toContain("Suspended");
+
+    const resume = heldRequest<SandboxLifecycleVerbFetchResult>();
+    binding.auth.runSandboxVerb.mockImplementationOnce(resume.send);
+    const { done } = await startPress(
+      () => actions().verb("resume"),
+      resume.started,
+    );
+    expect(browseRow()).toContain("Resuming");
+
+    reportRegistry({
+      hosts: registry("resuming").hosts.map((item) => ({
+        ...item,
+        status: { ...item.status, connectivity: "offline" },
+      })),
+    });
+    binding.auth.listSandboxes.mockResolvedValue(listed("awake"));
+    await act(async () => {
+      await Promise.all([
+        queryClient.refetchQueries({ queryKey: registryKey }),
+        queryClient.refetchQueries({ queryKey: listKey }),
+      ]);
+    });
+    expect(browseRow()).toContain("Resuming");
+
+    reportRegistry(registry("awake"));
+    await act(async () => {
+      resume.answer({ kind: "ok", settled: true, state: "awake" });
+      await done;
+      await listInFlight();
+    });
+    expect(browseRow()).toContain("Awake");
   });
 
   it("keeps the live press selection identical when an unrelated mutation starts and settles", async () => {
     const { binding, fetchRegisteredHosts, mount, Wrapper } = setup();
     fetchRegisteredHosts.mockResolvedValue(registry("awake"));
-    await mount();
+    await mount("pin");
     const unrelated = heldRequest<string>();
     const { result } = renderHook(
       () => ({
@@ -710,7 +857,7 @@ describe("a live chat's host chip after another client stops its sandbox", () =>
   it("refreshes the cached awake registry so the real chip agrees with the stopped footer", async () => {
     const { binding, fetchRegisteredHosts, tree } = setup();
     fetchRegisteredHosts.mockResolvedValue(registry("awake"));
-    const chat = render(tree());
+    const chat = render(tree("pin"));
     await waitFor(() =>
       expect(
         screen.getByTestId("settings-host-switcher-status").textContent,
@@ -721,7 +868,7 @@ describe("a live chat's host chip after another client stops its sandbox", () =>
     fetchRegisteredHosts.mockResolvedValueOnce(registry("stopped"));
     binding.auth.listSandboxes.mockResolvedValueOnce(listed("stopped"));
     sources.serving = { ownerHostId: HOST, state: "at-rest", catchingUp: null };
-    act(() => chat.rerender(tree()));
+    act(() => chat.rerender(tree("pin")));
 
     await waitFor(() => {
       expect(
@@ -746,7 +893,7 @@ describe("a live chat's host chip after another client stops its sandbox", () =>
     fetchRegisteredHosts
       .mockReturnValueOnce(initialAnswer)
       .mockResolvedValue(registry("stopped"));
-    const chat = render(tree());
+    const chat = render(tree("pin"));
     await waitFor(() => {
       expect(fetchRegisteredHosts).toHaveBeenCalledTimes(1);
       expect(
@@ -766,7 +913,7 @@ describe("a live chat's host chip after another client stops its sandbox", () =>
 
     binding.auth.listSandboxes.mockResolvedValueOnce(listed("stopped"));
     sources.serving = { ownerHostId: HOST, state: "at-rest", catchingUp: null };
-    act(() => chat.rerender(tree()));
+    act(() => chat.rerender(tree("pin")));
     await screen.findByText(
       /test-box is stopped · your next message starts it/,
     );

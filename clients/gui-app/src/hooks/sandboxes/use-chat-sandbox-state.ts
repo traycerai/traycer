@@ -1,4 +1,3 @@
-import { isSandboxFrozenInEffect } from "@traycer-clients/shared/host-client/sandbox-control";
 import type { HostSandboxState } from "@traycer/protocol/host/host-status";
 import type { SandboxSummary } from "@traycer/protocol/host/sandbox-control";
 import type { HostDirectoryEntry } from "@traycer-clients/shared/host-client/host-directory";
@@ -42,7 +41,7 @@ export function useChatSandboxState(
   if (
     sandbox.state === "suspended" ||
     sandbox.state === "stopped" ||
-    isSandboxFrozenInEffect(sandbox.state, sandbox.frozen)
+    sandbox.frozen
   ) {
     // The state is known without the configuration; only its bill waits.
     const configuration = sandboxConfigurationOf(sandbox, configurations);

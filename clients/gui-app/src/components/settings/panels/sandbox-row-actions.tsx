@@ -36,11 +36,10 @@ import { useComposerSurfaceHostKey } from "@/hooks/host/use-composer-surface-hos
 import { useSandboxDestroy } from "@/hooks/sandboxes/use-sandbox-destroy-mutation";
 import {
   sandboxOperationShown,
+  sandboxPendingVerb,
   useSandboxOperation,
   type SandboxRowVerb,
 } from "@/hooks/sandboxes/use-sandbox-operation";
-import { useSandboxList } from "@/hooks/sandboxes/use-sandbox-list-query";
-import { sandboxListShowsPressDestination } from "@/hooks/sandboxes/use-sandbox-presses";
 import { useSandboxPatch } from "@/hooks/sandboxes/use-sandbox-patch-mutation";
 import {
   useSandboxGuestSetupRepairSupported,
@@ -83,6 +82,7 @@ const DIALOG_OF: Partial<Record<SandboxRowAction, RowDialog>> = {
 
 interface SandboxRowActionsProps {
   readonly summary: SandboxSummary;
+  readonly retainedVerb?: SandboxRowVerb | null;
   readonly configuration: SandboxPageConfiguration;
   readonly credits: SandboxPageConfiguration | null;
   readonly unreachable: boolean;
@@ -128,6 +128,7 @@ export function SandboxRowActions(props: SandboxRowActionsProps): ReactNode {
     return (
       <SandboxFailedRowActions
         summary={props.summary}
+        retainedVerb={props.retainedVerb ?? null}
         configuration={props.configuration}
         credits={props.credits}
       />
@@ -160,17 +161,6 @@ function useRowAutomationTerminal(
   });
 }
 
-function useSandboxRowPress(summary: SandboxSummary) {
-  const operation = useSandboxOperation(summary.id);
-  const list = useSandboxList(false);
-  const pending = operation?.kind === "pending";
-  const pendingVerb =
-    pending && !sandboxListShowsPressDestination(summary, list.data, operation)
-      ? operation.verb
-      : null;
-  return { operation, pending, pendingVerb };
-}
-
 function SandboxLifecycleRowActions(
   props: SandboxRowActionsProps & { readonly settingsFailure: boolean },
 ): ReactNode {
@@ -178,7 +168,8 @@ function SandboxLifecycleRowActions(
   const chooseAnother = useChooseAnotherHost();
   const verb = useSandboxVerb(summary);
   const destroy = useSandboxDestroy(summary);
-  const { operation, pending, pendingVerb } = useSandboxRowPress(summary);
+  const operation = useSandboxOperation(summary.id);
+  const pendingVerb = sandboxPendingVerb(operation, props.retainedVerb);
   const patch = useSandboxPatch(summary.id);
   const repair = useSandboxRepairGuestConfigurationOnHost(summary.hostId);
   const repairGuestSetup = useSandboxRepairGuestSetupOnHost(summary.hostId);
@@ -213,7 +204,7 @@ function SandboxLifecycleRowActions(
   const [dialog, setDialog] = useRowDialog(offered);
   const shownOperation = sandboxOperationShown(operation, offered);
   const busy =
-    pending ||
+    pendingVerb !== null ||
     patch.isPending ||
     repair.isPending ||
     repairGuestSetup.isPending ||

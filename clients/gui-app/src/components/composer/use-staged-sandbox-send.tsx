@@ -563,7 +563,7 @@ function stopOffered(
     (stage?.step === "booting" && stage.failure === null) ||
     (operation?.kind === "pending" &&
       (operation.verb === "start" || operation.verb === "resume") &&
-      !sandboxListFollowsPress(list, operation));
+      !sandboxListFollowsPress(list, operation.readBoundary));
   return row?.state === "awake" && !waking;
 }
 

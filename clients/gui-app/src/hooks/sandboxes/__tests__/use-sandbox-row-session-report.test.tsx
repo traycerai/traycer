@@ -311,7 +311,9 @@ describe("a resumed row's first host report", () => {
     );
   });
 
-  it("lets a resting lifecycle consume a still-pending Resume without rearming it", async () => {
+  it("consumes a pending Resume once and observes the next press in the same millisecond", async () => {
+    const clock = vi.spyOn(Date, "now").mockReturnValue(1_000);
+    onTestFinished(() => clock.mockRestore());
     const answer = Promise.withResolvers<unknown>();
     const nextAnswer = Promise.withResolvers<unknown>();
     const resting = sandboxSummaryFixture({

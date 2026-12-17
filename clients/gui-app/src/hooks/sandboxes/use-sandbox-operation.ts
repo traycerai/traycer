@@ -6,10 +6,7 @@ import {
   type SandboxLifecycleVerb,
 } from "@traycer/protocol/host/sandbox-control";
 import { SandboxOperationError } from "@/hooks/sandboxes/sandbox-failure-copy";
-import {
-  sandboxPressOf,
-  type SandboxPressTiming,
-} from "@/hooks/sandboxes/use-sandbox-presses";
+import { sandboxPressOf } from "@/hooks/sandboxes/use-sandbox-presses";
 import { useMutationStateOf } from "@/hooks/use-mutation-state-of";
 import {
   SandboxDestroySkippedError,
@@ -21,10 +18,12 @@ import { useAuthStore } from "@/stores/auth/auth-store";
 export type SandboxRowVerb = SandboxLifecycleVerb | "destroy";
 
 export type SandboxRowOperation =
-  | (Pick<SandboxPressTiming, "submittedAt" | "readBoundary"> & {
+  | {
       readonly kind: "pending";
       readonly verb: SandboxRowVerb;
-    })
+      readonly mutationId: number;
+      readonly readBoundary: number;
+    }
   | { readonly kind: "skipped"; readonly message: string }
   | {
       readonly kind: "failed";
@@ -82,7 +81,7 @@ export function useSandboxOperation(
     return {
       kind: "pending",
       verb: press.verb,
-      submittedAt: press.submittedAt,
+      mutationId: press.order,
       readBoundary: press.readBoundary,
     };
   }
@@ -105,6 +104,15 @@ export function useSandboxOperation(
     reference,
     destroyRequest: destroyRetryRequest(latest.variables),
   };
+}
+
+export function sandboxPendingVerb(
+  operation: SandboxRowOperation | null,
+  retainedVerb: SandboxRowVerb | null | undefined,
+): SandboxRowVerb | null {
+  return operation?.kind === "pending"
+    ? operation.verb
+    : (retainedVerb ?? null);
 }
 
 /**

@@ -1,3 +1,10 @@
+import {
+  defaultScheduler,
+  matchMutation,
+  notifyManager,
+  type MutationKey,
+  type QueryClient,
+} from "@tanstack/react-query";
 import { useSandboxDetailsStore } from "@/stores/sandboxes/sandbox-details-store";
 import {
   afterEach,
@@ -38,9 +45,10 @@ import {
 } from "@/components/settings/environment/__tests__/team-configuration-test-support";
 import userEvent from "@testing-library/user-event";
 import { frozenDestroyAt } from "@/lib/sandboxes/sandbox-balance";
-import type { ReactElement } from "react";
+import type { ComponentProps, ReactElement } from "react";
 import type {
   SandboxVerbFetchResult,
+  SandboxLifecycleVerbFetchResult,
   SandboxListFetchResult,
 } from "@traycer-clients/shared/host-client/sandbox-control";
 import type { HostDirectoryEntry } from "@traycer-clients/shared/host-client/host-directory";
@@ -412,14 +420,9 @@ vi.mock(
       >();
     return {
       ...original,
-      SandboxRowActions: (props: {
-        summary: SandboxSummary;
-        configuration: SandboxPageConfiguration;
-        credits: SandboxPageConfiguration | null;
-        unreachable: boolean;
-        frozenOffersAddCredits: boolean;
-        settingsFailed: boolean;
-      }) => {
+      SandboxRowActions: (
+        props: ComponentProps<typeof original.SandboxRowActions>,
+      ) => {
         if (mocks.realActions) return <original.SandboxRowActions {...props} />;
         const { primary } = sandboxRowActions(props);
         return (
@@ -1671,7 +1674,7 @@ describe("<SandboxesSettingsPanel />", () => {
     );
   });
 
-  describe("Destroy all idle through the Settings list query", () => {
+  describe("lifecycle presses through the Settings list query", () => {
     function mount(rows: readonly SandboxSummary[]) {
       const binding = createFakeSandboxBinding();
       // The Destroy dialog's focus and notification hooks read the local entry.
@@ -1689,6 +1692,24 @@ describe("<SandboxesSettingsPanel />", () => {
       const page = hostPage();
       renderUi(<SandboxesSettingsPanel />);
       return { binding, client: page.queryClient };
+    }
+
+    function observeCompletion(
+      client: QueryClient,
+      mutationKey: MutationKey,
+    ): Promise<void> {
+      const completion = Promise.withResolvers<void>();
+      const unsubscribe = client.getMutationCache().subscribe((event) => {
+        if (
+          event.type === "updated" &&
+          (event.action.type === "success" || event.action.type === "error") &&
+          matchMutation({ mutationKey, exact: true }, event.mutation)
+        ) {
+          completion.resolve();
+        }
+      });
+      onTestFinished(unsubscribe);
+      return completion.promise;
     }
 
     async function choose(group: string, value: string): Promise<void> {
@@ -1714,6 +1735,142 @@ describe("<SandboxesSettingsPanel />", () => {
       state: "suspended",
       kind: "automation",
     });
+
+    it("keeps the first batch target's pending controls until its Destroying badge clears", async () => {
+      notifyManager.setScheduler(queueMicrotask);
+      onTestFinished(() => notifyManager.setScheduler(defaultScheduler));
+      const { binding, client } = mount([first, second]);
+      await screen.findByText(first.displayName);
+      await choose("state", "suspended");
+      const dialog = await confirmIdle();
+
+      const firstStarted = Promise.withResolvers<void>();
+      const secondStarted = Promise.withResolvers<void>();
+      const firstAnswer = Promise.withResolvers<SandboxVerbFetchResult>();
+      const secondAnswer = Promise.withResolvers<SandboxVerbFetchResult>();
+      binding.auth.destroySandbox
+        .mockImplementationOnce(() => {
+          firstStarted.resolve();
+          return firstAnswer.promise;
+        })
+        .mockImplementationOnce(() => {
+          secondStarted.resolve();
+          return secondAnswer.promise;
+        });
+      const finished = observeCompletion(
+        client,
+        sandboxMutationKeys.destroyBatch("u1"),
+      );
+      await act(async () => {
+        fireEvent.click(
+          within(dialog).getByRole("button", { name: "Destroy 2" }),
+        );
+        await firstStarted.promise;
+      });
+      await act(async () => {
+        firstAnswer.resolve({ kind: "ok", settled: true });
+        await secondStarted.promise;
+      });
+
+      const controls = within(rowOf(first.id));
+      expect(controls.getByTestId("sandboxes-row-state").textContent).toBe(
+        "Destroying",
+      );
+      expect(controls.getByRole("status", { hidden: true }).textContent).toBe(
+        "Destroying · pending",
+      );
+      expect(controls.queryByTestId("sandbox-row-resume")).toBeNull();
+      expect(controls.queryByTestId("sandbox-row-menu")).toBeNull();
+
+      binding.auth.listSandboxes.mockResolvedValue({
+        kind: "ok",
+        response: { sandboxes: [] },
+      });
+      await act(async () => {
+        secondAnswer.resolve({ kind: "ok", settled: true });
+        await finished;
+        await client
+          .getQueryCache()
+          .find({ queryKey: sandboxQueryKeys.list(binding.auth, "u1") })
+          ?.promise;
+      });
+      expect(names()).not.toContain(first.displayName);
+    });
+
+    it.each([
+      {
+        verb: "resume",
+        from: "suspended",
+        button: "Resume",
+        pending: "Resuming · pending",
+        awakePending: null,
+      },
+      {
+        verb: "start",
+        from: "stopped",
+        button: "Start",
+        pending: "Starting · pending",
+        awakePending: "Starting · pending",
+      },
+    ] as const)(
+      "keeps the $verb controls at their pending state when the list reads Awake first",
+      async ({ verb, from, button, pending, awakePending }) => {
+        notifyManager.setScheduler(queueMicrotask);
+        onTestFinished(() => notifyManager.setScheduler(defaultScheduler));
+        const resting = row(`${verb}-early`, { state: from });
+        const { binding, client } = mount([resting]);
+        await screen.findByText(resting.displayName);
+
+        const sent = Promise.withResolvers<void>();
+        const answer = Promise.withResolvers<SandboxLifecycleVerbFetchResult>();
+        binding.auth.runSandboxVerb.mockImplementationOnce(() => {
+          sent.resolve();
+          return answer.promise;
+        });
+        const finished = observeCompletion(
+          client,
+          sandboxMutationKeys.verb(resting.id),
+        );
+        const controls = within(rowOf(resting.id));
+        await act(async () => {
+          fireEvent.click(controls.getByRole("button", { name: button }));
+          await sent.promise;
+        });
+        expect(controls.getByRole("status").textContent).toBe(pending);
+
+        binding.auth.listSandboxes.mockResolvedValue({
+          kind: "ok",
+          response: {
+            sandboxes: [{ ...resting, state: "awake", guestConfigured: false }],
+          },
+        });
+        await act(() =>
+          client.refetchQueries({ queryKey: sandboxQueryKeys.listAll() }),
+        );
+        expect(controls.getByTestId("sandboxes-row-state").textContent).toBe(
+          "Awake",
+        );
+        expect(controls.queryByRole("status")?.textContent ?? null).toBe(
+          awakePending,
+        );
+        expect(controls.queryByTestId("sandbox-row-menu")).toBeNull();
+        expect(controls.queryByRole("button", { name: "Stop" })).toBeNull();
+        expect(
+          controls.queryByRole("button", { name: "Open terminal" }),
+        ).toBeNull();
+
+        await act(async () => {
+          answer.resolve({ kind: "ok", settled: true, state: "awake" });
+          await finished;
+        });
+        expect(controls.getByTestId("sandbox-row-menu")).toBeTruthy();
+        expect(
+          controls
+            .getByRole("button", { name: "Stop" })
+            .hasAttribute("disabled"),
+        ).toBe(false);
+      },
+    );
 
     it.each(["all", "awake", "suspended", "stopped", "resuming", "failed"])(
       "offers the header action only for idle State filters: %s",

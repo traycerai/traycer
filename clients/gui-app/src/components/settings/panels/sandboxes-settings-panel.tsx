@@ -51,6 +51,7 @@ import {
   useSandboxWakeString,
 } from "@/hooks/sandboxes/use-sandbox-configurations";
 import { useSandboxCosts } from "@/hooks/sandboxes/use-sandbox-costs-query";
+import type { SandboxRowVerb } from "@/hooks/sandboxes/use-sandbox-operation";
 import { useSandboxList } from "@/hooks/sandboxes/use-sandbox-list-query";
 import {
   pressedSandboxRow,
@@ -595,20 +596,26 @@ function SandboxListSection(props: SandboxListSectionProps): ReactNode {
         </div>
       </div>
       <ul className="divide-y divide-border/60">
-        {shown.map((row) => (
-          <SandboxListRow
-            key={row.id}
-            summary={row}
-            shown={pressedSandboxRow(row, list.data, presses.get(row.id))}
-            list={list}
-            configuration={configuration}
-            cost={
-              costs.data?.sandboxes.find((cost) => cost.sandboxId === row.id) ??
-              null
-            }
-            viewerUserId={viewerUserId}
-          />
-        ))}
+        {shown.map((row) => {
+          const press = presses.get(row.id);
+          const displayed = pressedSandboxRow(row, list.data, press);
+          return (
+            <SandboxListRow
+              key={row.id}
+              summary={row}
+              shown={displayed}
+              retainedVerb={displayed === row ? null : (press?.verb ?? null)}
+              list={list}
+              configuration={configuration}
+              cost={
+                costs.data?.sandboxes.find(
+                  (cost) => cost.sandboxId === row.id,
+                ) ?? null
+              }
+              viewerUserId={viewerUserId}
+            />
+          );
+        })}
         {unstartedShown ? (
           <UnstartedAutomationsRow
             configuration={configuration}
@@ -1051,6 +1058,7 @@ function rowClock(
 function SandboxListRow(props: {
   readonly summary: SandboxSummary;
   readonly shown: SandboxSummary;
+  readonly retainedVerb: SandboxRowVerb | null;
   readonly list: UseQueryResult<SandboxListResponse | null>;
   readonly configuration: SandboxPageConfiguration;
   readonly cost: SandboxCost | null;
@@ -1167,6 +1175,7 @@ function SandboxListRow(props: {
       </div>
       <SandboxRowActions
         summary={summary}
+        retainedVerb={props.retainedVerb}
         configuration={configuration}
         credits={credits}
         unreachable={unreachable}
