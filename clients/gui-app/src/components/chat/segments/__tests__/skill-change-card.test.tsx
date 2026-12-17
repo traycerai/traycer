@@ -219,7 +219,6 @@ function inUseNamed(
     description: null,
     places: [WHOLE_ENVIRONMENT],
     changedAt: 1_000,
-    usedInstead: null,
   };
 }
 

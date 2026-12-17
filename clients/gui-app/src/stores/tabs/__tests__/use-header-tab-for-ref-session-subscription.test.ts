@@ -13,7 +13,6 @@ import {
   getOpenEpicRegistry,
   handleHostIds,
 } from "@/lib/registries/epic-session-registry";
-import { type EpicStreamClientFactory } from "@/stores/epics/open-epic/store";
 import {
   openStoreForTest,
   type OpenedStoreForTest,
@@ -30,6 +29,7 @@ import {
   useHeaderTabs,
 } from "@/stores/tabs/use-header-tabs";
 import type { HeaderTab } from "@/stores/tabs/types";
+import { silentLaneFactories } from "@/stores/epics/open-epic/test-support/lane-session-fixture";
 
 /** `hostId` only exists on the "epic" member of the `HeaderTab` union. */
 function readEpicHost(tab: HeaderTab | null): string | null {
@@ -39,23 +39,11 @@ function readEpicHost(tab: HeaderTab | null): string | null {
   return tab.hostId;
 }
 
-const noopStreamClientFactory: EpicStreamClientFactory = () => ({
-  applyUpdate: () => undefined,
-  awareness: () => undefined,
-  applyArtifactRoomUpdate: () => undefined,
-  artifactRoomAwareness: () => undefined,
-  retryMigration: () => undefined,
-  close: () => undefined,
-});
-
 function buildHandle(epicId: string): OpenedStoreForTest {
   return openStoreForTest({
     epicId,
     userId: null,
-    factories: {
-      streamClientFactory: noopStreamClientFactory,
-      laneSelection: null,
-    },
+    factories: silentLaneFactories(),
     writeCommand: null,
   });
 }

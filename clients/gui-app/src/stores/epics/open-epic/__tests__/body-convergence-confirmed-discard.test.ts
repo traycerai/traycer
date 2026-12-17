@@ -16,6 +16,7 @@ import {
   openStoreForTest,
   type OpenedStoreForTest,
 } from "@/stores/epics/open-epic/test-support/open-store-for-test";
+import { silentLaneFactories } from "@/stores/epics/open-epic/test-support/lane-session-fixture";
 
 const EPIC_ID = "epic-body-convergence-discard";
 const USER_ID = "body-convergence-user";
@@ -145,17 +146,7 @@ function makeHandle(
   const base = openStoreForTest({
     epicId: EPIC_ID,
     userId: USER_ID,
-    factories: {
-      streamClientFactory: () => ({
-        applyUpdate: () => undefined,
-        awareness: () => undefined,
-        applyArtifactRoomUpdate: () => undefined,
-        artifactRoomAwareness: () => undefined,
-        retryMigration: () => undefined,
-        close: () => undefined,
-      }),
-      laneSelection: null,
-    },
+    factories: silentLaneFactories(),
     writeCommand: null,
   });
   const observers = new Set<(event: RendererBodyCutEvent) => void>();

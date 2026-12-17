@@ -19,9 +19,6 @@ import {
 import { userEvent, type UserEvent } from "@testing-library/user-event";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { DndContext } from "@dnd-kit/core";
-import * as Y from "yjs";
-import type { EpicStreamCallbacks } from "@traycer-clients/shared/host-transport/epic-stream-client";
-import type { SnapshotMetaEpic } from "@traycer/protocol/host/epic/snapshot-meta";
 import {
   EpicSessionHostClientContext,
   EpicSessionContext,
@@ -30,7 +27,13 @@ import {
 import { ArtifactTreePanelBody } from "@/components/epic-canvas/sidebar/epic-sidebar-artifact-tree";
 import { useNewConversationModalOpenStore } from "@/stores/epics/new-conversation-modal-open-store";
 import { useSelectionAuthorityStore } from "@/stores/host/selection-authority-store";
-import { type EpicStreamClientFactory } from "@/stores/epics/open-epic/store";
+import {
+  answeringWorkspaceContext,
+  createLaneSessionDriver,
+  emptyWorkspaceContext,
+  laneArtifactRecord,
+  laneTask,
+} from "@/stores/epics/open-epic/test-support/lane-session-fixture";
 import {
   openStoreForTest,
   type OpenStoreForTestOptions,
@@ -219,102 +222,63 @@ function expectNoOverlayRoots(): void {
   expect(overlayMounted.confirmDialog).toBe(0);
 }
 
-function makeMeta(): SnapshotMetaEpic {
-  return {
-    schemaVersion: "1.0",
-    epicLight: {
-      id: EPIC_ID,
-      title: "First-use overlays",
-      initialUserPrompt: "",
-      ticketCount: 0,
-      specCount: 0,
-      storyCount: 0,
-      reviewCount: 0,
-      status: "open",
-      createdAt: 0,
-      updatedAt: 0,
-      createdBy: "user",
-      version: "1",
-    },
-    permissionRole: "editor",
-    repos: [],
-    workspaces: [],
-    repoMapping: [],
-    workspaceFolders: [],
-    unresolvedRepos: [],
-    hostStateVectorBase64: "AA==",
-  };
-}
-
-function artifactEntry(
-  id: string,
-  kind: string,
-  title: string,
-  status: number | null,
-): Y.Map<unknown> {
-  const entry = new Y.Map<unknown>();
-  entry.set("id", id);
-  entry.set("kind", kind);
-  entry.set("title", title);
-  entry.set("parentId", null);
-  entry.set("createdAt", 1);
-  entry.set("updatedAt", 1);
-  if (status !== null) entry.set("status", status);
-  return entry;
-}
-
-function seedArtifactDoc(ticketStatus: number): Uint8Array {
-  const donor = new Y.Doc();
-  const epic = donor.getMap<unknown>("epic");
-  const artifacts = new Y.Map<unknown>();
-  artifacts.set(
-    ART_A,
-    artifactEntry(ART_A, "ticket", TITLE_ART_A, ticketStatus),
-  );
-  artifacts.set(ART_B, artifactEntry(ART_B, "spec", "Beta spec", null));
-  epic.set("title", "First-use overlays");
-  epic.set("artifacts", artifacts);
-  epic.set("chats", new Y.Map<unknown>());
-  return Y.encodeStateAsUpdate(donor);
-}
-
-function openSeededStore(
-  seed: Uint8Array,
+async function openSeededStore(
+  ticketStatus: 0 | 1 | 2 | 3,
   writeCommand: OpenStoreForTestOptions["writeCommand"],
-): OpenedStoreForTest {
-  const captured: { value: EpicStreamCallbacks | null } = { value: null };
-  const factory: EpicStreamClientFactory = (_id, callbacks) => {
-    captured.value = callbacks;
-    return {
-      applyUpdate: () => undefined,
-      awareness: () => undefined,
-      applyArtifactRoomUpdate: () => undefined,
-      artifactRoomAwareness: () => undefined,
-      retryMigration: () => undefined,
-      close: () => undefined,
-    };
-  };
+): Promise<OpenedStoreForTest> {
+  const lanes = createLaneSessionDriver({
+    onLanesOpened: null,
+    unaries: answeringWorkspaceContext(
+      emptyWorkspaceContext({
+        epicId: EPIC_ID,
+        title: "First-use overlays",
+        permissionRole: "editor",
+      }),
+    ),
+  });
   const handle = openStoreForTest({
     epicId: EPIC_ID,
     userId: USER_ID,
-    factories: { streamClientFactory: factory, laneSelection: null },
+    factories: lanes.factories,
     writeCommand,
   });
-  if (captured.value === null) throw new Error("factory not invoked");
-  if (writeCommand !== null)
-    captured.value.onConnectionStatus("open", null, true, null);
-  captured.value.onSnapshot(makeMeta(), seed);
+  lanes.serve(
+    laneTask({
+      title: "First-use overlays",
+      permissionRole: "editor",
+      artifactRecords: [
+        laneArtifactRecord({
+          id: ART_A,
+          kind: "ticket",
+          title: TITLE_ART_A,
+          parentId: null,
+          revision: 1,
+          status: ticketStatus,
+        }),
+        laneArtifactRecord({
+          id: ART_B,
+          kind: "spec",
+          title: "Beta spec",
+          parentId: null,
+          revision: 1,
+        }),
+      ],
+    }),
+  );
+  await handle.flush();
   return handle;
 }
 
-function createArtifactSession(ticketStatus: number): OpenedStoreForTest {
-  return openSeededStore(seedArtifactDoc(ticketStatus), null);
+function createArtifactSession(
+  ticketStatus: 0 | 1 | 2 | 3,
+): Promise<OpenedStoreForTest> {
+  return openSeededStore(ticketStatus, null);
 }
 
 function createArtifactSessionWithWriter(
   writeCommand: OpenStoreForTestOptions["writeCommand"],
-): OpenedStoreForTest {
-  return openSeededStore(seedArtifactDoc(0), writeCommand);
+): Promise<OpenedStoreForTest> {
+  return openSeededStore(0, writeCommand);
 }
 
 function captureContextMenuPoints(): {
@@ -387,8 +351,12 @@ function firePointer(
 
 const opened: OpenedStoreForTest[] = [];
 
-function renderArtifactTree(ticketStatus: number): HTMLElement {
-  return renderArtifactTreeWithSession(createArtifactSession(ticketStatus));
+async function renderArtifactTree(
+  ticketStatus: 0 | 1 | 2 | 3,
+): Promise<HTMLElement> {
+  return renderArtifactTreeWithSession(
+    await createArtifactSession(ticketStatus),
+  );
 }
 
 function renderArtifactTreeWithSession(
@@ -436,8 +404,8 @@ afterEach(() => {
 });
 
 describe("sidebar row first-use overlays", () => {
-  it("mounts no overlay roots on a never-touched artifact row", () => {
-    renderArtifactTree(0);
+  it("mounts no overlay roots on a never-touched artifact row", async () => {
+    await renderArtifactTree(0);
     expect(screen.getByTestId(`epic-sidebar-item-${ART_A}`)).toBeTruthy();
     expect(screen.getByTestId(`epic-sidebar-item-${ART_B}`)).toBeTruthy();
     expectNoOverlayRoots();
@@ -445,7 +413,7 @@ describe("sidebar row first-use overlays", () => {
 
   it("opens the artifact more menu on the first click", async () => {
     const user = userEvent.setup();
-    renderArtifactTree(0);
+    await renderArtifactTree(0);
     expectNoOverlayRoots();
     await user.click(screen.getByTestId(`epic-sidebar-more-${ART_A}`));
     await waitFor(() => {
@@ -457,7 +425,7 @@ describe("sidebar row first-use overlays", () => {
   });
 
   it("keeps occupied artifact Rename visible-disabled while its sibling can still enter rename", async () => {
-    const handle = createArtifactSessionWithWriter(
+    const handle = await createArtifactSessionWithWriter(
       () => new Promise<{ readonly hostId: string }>(() => undefined),
     );
     const submission = handle.store.getState().submitWriteCommand({
@@ -504,7 +472,7 @@ describe("sidebar row first-use overlays", () => {
 
   it("opens the artifact add-child menu on the first click of a never-touched add button", async () => {
     const user = userEvent.setup();
-    renderArtifactTree(0);
+    await renderArtifactTree(0);
     expectNoOverlayRoots();
     await user.click(screen.getByTestId(`epic-sidebar-add-${ART_A}`));
     await waitFor(() => {
@@ -645,7 +613,7 @@ describe("sidebar row first-use overlays", () => {
       }),
     }));
     const press = async () => {
-      const handle = createArtifactSession(0);
+      const handle = await createArtifactSession(0);
       opened.push(handle);
       const view = render(
         <QueryClientProvider client={new QueryClient()}>
@@ -685,7 +653,7 @@ describe("sidebar row first-use overlays", () => {
 
   it("opens the artifact add-child menu on the first Enter of a focused add button", async () => {
     const user = userEvent.setup();
-    renderArtifactTree(0);
+    await renderArtifactTree(0);
     expectNoOverlayRoots();
     screen.getByTestId(`epic-sidebar-add-${ART_A}`).focus();
     await user.keyboard("{Enter}");
@@ -697,7 +665,7 @@ describe("sidebar row first-use overlays", () => {
 
   it("names the open add-child menu from the trigger button that is in the DOM", async () => {
     const user = userEvent.setup();
-    renderArtifactTree(0);
+    await renderArtifactTree(0);
     await user.click(screen.getByTestId(`epic-sidebar-add-${ART_A}`));
     await waitFor(() => {
       expect(screen.getByRole("menu")).toBeTruthy();
@@ -713,7 +681,7 @@ describe("sidebar row first-use overlays", () => {
 
   it("focuses the first add-menu item on the first Enter of a never-touched add button, then activates it on the next Enter", async () => {
     const user = userEvent.setup();
-    renderArtifactTree(0);
+    await renderArtifactTree(0);
     expectNoOverlayRoots();
     screen.getByTestId(`epic-sidebar-add-${ART_A}`).focus();
     await user.keyboard("{Enter}");
@@ -754,7 +722,7 @@ describe("sidebar row first-use overlays", () => {
 
   it("opens the artifact add-child menu on the first Space of a focused add button", async () => {
     const user = userEvent.setup();
-    renderArtifactTree(0);
+    await renderArtifactTree(0);
     expectNoOverlayRoots();
     screen.getByTestId(`epic-sidebar-add-${ART_A}`).focus();
     await user.keyboard(" ");
@@ -764,10 +732,11 @@ describe("sidebar row first-use overlays", () => {
     expect(overlayMounted.dropdownMenu).toBe(1);
   });
 
-  it("keeps a touch press on a never-touched artifact Add button from also arming the row's long-press context menu", () => {
+  it("keeps a touch press on a never-touched artifact Add button from also arming the row's long-press context menu", async () => {
+    const session = await createArtifactSession(0);
     vi.useFakeTimers();
     try {
-      renderArtifactTree(0);
+      renderArtifactTreeWithSession(session);
       expectNoOverlayRoots();
       const add = screen.getByTestId(`epic-sidebar-add-${ART_A}`);
       firePointer(add, "pointerdown", "touch");
@@ -788,7 +757,7 @@ describe("sidebar row first-use overlays", () => {
 
   it("opens the artifact context menu on the first right-click at that pointer", async () => {
     const user = userEvent.setup();
-    const row = renderArtifactTree(0);
+    const row = await renderArtifactTree(0);
     expectNoOverlayRoots();
     const captured = captureContextMenuPoints();
     try {
@@ -803,17 +772,18 @@ describe("sidebar row first-use overlays", () => {
   });
 
   it.each([
-    { status: 0, label: "Todo" },
-    { status: 3, label: "Cancelled" },
+    { status: 0 as const, label: "Todo" },
+    { status: 3 as const, label: "Cancelled" },
   ])(
     "shows the artifact status tooltip $label after the normal delay on a stationary first hover",
     async ({ status, label }) => {
+      const session = await createArtifactSession(status);
       vi.useFakeTimers();
       const user = userEvent.setup({
         delay: null,
         advanceTimers: vi.advanceTimersByTimeAsync,
       });
-      renderArtifactTree(status);
+      renderArtifactTreeWithSession(session);
       expectNoOverlayRoots();
       const dot = screen.getByTestId(`epic-sidebar-status-dot-${ART_A}`);
       const hovered = user.hover(dot);

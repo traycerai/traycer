@@ -69,7 +69,6 @@ import {
   getEpicSessionHandleHostId,
   handleHostIds,
 } from "@/lib/registries/epic-session-registry";
-import { type EpicStreamClientFactory } from "@/stores/epics/open-epic/store";
 import {
   openStoreForTest,
   type OpenedStoreForTest,
@@ -89,6 +88,7 @@ import { useSelectionAuthorityStore } from "@/stores/host/selection-authority-st
 import { flattenLayoutRefs } from "@/stores/tabs/layout";
 import { tabCommandCoordinator } from "@/stores/tabs/tab-command-coordinator";
 import type { TabRef } from "@/stores/tabs/types";
+import { silentLaneFactories } from "@/stores/epics/open-epic/test-support/lane-session-fixture";
 
 const { toastInfo } = vi.hoisted(() => ({ toastInfo: vi.fn() }));
 vi.mock("sonner", () => ({ toast: { info: toastInfo } }));
@@ -108,26 +108,11 @@ const TEST_SETTINGS: ChatRunSettings = {
 // HOST clearing, not host scoping itself, so any single consistent id works.
 const TEST_HOST_ID = "host-1";
 
-const fakeFactory: EpicStreamClientFactory = () => ({
-  applyUpdate: () => {},
-  awareness: () => {},
-  applyArtifactRoomUpdate: () => {},
-  artifactRoomAwareness: () => {},
-  retryMigration: () => {},
-  close: () => {},
-});
-
 function openSession(epicId: string): OpenedStoreForTest {
   return openStoreForTest({
     epicId: epicId,
     userId: null,
-    // The factories go to the COMPOSITION now: the store stopped
-    // constructing a runtime, so a `streamClientFactory` has nowhere
-    // else to go.
-    factories: {
-      streamClientFactory: fakeFactory,
-      laneSelection: null,
-    },
+    factories: silentLaneFactories(),
     writeCommand: null,
   });
 }
@@ -2888,7 +2873,7 @@ describe("EpicAccessCoordinator", () => {
   it("does not grace a replica that holds unsynced work (isDirty)", async () => {
     markEpicCreatedThisSession("epic-1", "host-x");
     const handle = registerSession("epic-1");
-    // Explicit, not incidental: a freshly built handle from `fakeFactory`
+    // Explicit, not incidental: a freshly built handle on silent lanes
     // starts clean, so this is what actually exercises the guard rather than
     // some setup side effect.
     handle.store.setState({ isDirty: true, unsyncedQueueSize: 0 });
@@ -3022,7 +3007,7 @@ describe("EpicAccessCoordinator", () => {
         const successor = openStoreForTest({
           epicId: "epic-1",
           userId: null,
-          factories: { streamClientFactory: fakeFactory, laneSelection: null },
+          factories: silentLaneFactories(),
           writeCommand: null,
         });
         expect(

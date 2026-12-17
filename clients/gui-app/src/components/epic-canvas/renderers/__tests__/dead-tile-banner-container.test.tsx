@@ -40,7 +40,13 @@ import {
   type EpicHarnessSeed,
   type TestEpicHarness,
 } from "@/components/epic-canvas/__tests__/test-epic-session-harness";
-import { listedChatRecord } from "@/stores/epics/open-epic/test-support/lane-session-fixture";
+import {
+  answeringWorkspaceContext,
+  createLaneSessionDriver,
+  emptyWorkspaceContext,
+  laneTask,
+  listedChatRecord,
+} from "@/stores/epics/open-epic/test-support/lane-session-fixture";
 import type { TaskSandboxHost } from "@/hooks/epic/use-task-sandbox-end";
 import type { SandboxConfigurations } from "@/hooks/sandboxes/use-sandbox-configurations";
 import { sandboxSummaryFixture } from "@/hooks/sandboxes/__tests__/sandbox-fixtures";
@@ -991,7 +997,25 @@ describe("ChatDeadTileBannerContainer - ownership resolution", () => {
       },
       contextMetadata: { userId: VIEWER_USER_ID, username: "Viewer" },
     });
-    accountSwitchSession = openStoreWithDocument(epicId, new Y.Doc());
+    const lanes = createLaneSessionDriver({
+      unaries: answeringWorkspaceContext(
+        emptyWorkspaceContext({
+          epicId,
+          title: "Ownership epic",
+          permissionRole: "editor",
+        }),
+      ),
+      onLanesOpened: null,
+    });
+    accountSwitchSession = openStoreForTest({
+      epicId,
+      userId: null,
+      factories: lanes.factories,
+      writeCommand: null,
+    });
+    lanes.serve(
+      laneTask({ title: "Ownership epic", permissionRole: "editor" }),
+    );
     const creatorRow: ChatRecordSummaryV17 = {
       chatId: CHAT_ID,
       ownerUserId: "team-env",

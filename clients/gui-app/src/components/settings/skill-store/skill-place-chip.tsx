@@ -1,6 +1,5 @@
 import type { ReactNode, Ref } from "react";
 import { ChevronDown } from "lucide-react";
-import { useConfigurationIsPersonal } from "@/components/settings/environment/configuration-source";
 import { Badge } from "@/components/ui/badge";
 import { DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
 import { TooltipWrapper } from "@/components/ui/tooltip-wrapper";
@@ -8,7 +7,10 @@ import type {
   SkillInUse,
   SkillOwner,
 } from "@/lib/skill-store/skill-store-answers";
-import { placeChipWords } from "@/lib/skill-store/skill-store-words";
+import {
+  ownerEnvironmentName,
+  reachWords,
+} from "@/lib/skill-store/skill-store-words";
 
 /**
  * How the chip takes focus. `row`: none, since the row is already a button
@@ -24,8 +26,7 @@ export type PlaceChipControl =
 
 /**
  * Where a skill applies, as a row and the skill's own header show it, worded
- * for the environment whose settings are open: a team's or a person's own.
- * Extra places stay in the accessible name, beside the visible "+N", and only
+ * from the skill's owner. Extra places stay in the accessible name, beside the visible "+N", and only
  * when there is more than one place. A single place's tooltip is a
  * description, not another name. Hover opens the same tooltip whichever way
  * the chip takes focus. The header's dialog sends its opening focus to the
@@ -37,8 +38,7 @@ export function SkillPlaceChip(props: {
   readonly owner: SkillOwner;
   readonly control: PlaceChipControl;
 }): ReactNode {
-  const personal = useConfigurationIsPersonal();
-  const words = placeChipWords(props.places, props.owner, personal);
+  const words = reachWords(props.places, ownerEnvironmentName(props.owner));
   const menu = typeof props.control === "object" ? props.control.menu : null;
   // The badge's `shrink-0` keeps a nowrap label at full width, so a tight
   // column shows the border and none of the words.

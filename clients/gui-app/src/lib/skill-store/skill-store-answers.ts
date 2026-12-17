@@ -7,16 +7,43 @@ import { z } from "zod";
  * milliseconds.
  */
 
+/**
+ * The agent whose tool call made something: the task and chat it works in,
+ * whether it is a bot or a bot's worker, the block in that chat where the call
+ * sits, and the names of the agent, the bot above it and the task, each null
+ * when this person cannot open it.
+ */
+const savedByAgentSchema = z.object({
+  taskId: z.string(),
+  chatId: z.string(),
+  kind: z.enum(["bot", "worker", "agent"]),
+  blockId: z.string(),
+  name: z.string().nullable().default(null),
+  botName: z.string().nullable().default(null),
+  taskName: z.string().nullable().default(null),
+});
+export type SavedByAgent = z.infer<typeof savedByAgentSchema>;
+
 /** Who asked for or made something. `bot.name` is null for a bot this person cannot open. */
 const authorSchema = z.object({
   person: z.string().nullable(),
   bot: z.object({ name: z.string().nullable() }).nullable(),
   /** Traycer's own text; `person` and `bot` are then null. A server that predates built-ins leaves it out. */
   traycer: z.boolean().default(false),
+  /**
+   * Set when an agent's tool call made it; null for a person's own change,
+   * Traycer's text, and anything saved before agents were recorded. A server
+   * that predates it leaves it out.
+   */
+  agent: savedByAgentSchema.nullable().default(null),
 });
 export type Author = z.infer<typeof authorSchema>;
 
-/** One place a skill applies. `name` is null for a task or bot this person cannot open. */
+/**
+ * One place a skill applies. `name` is null for a task or bot this person
+ * cannot open. A bot names the task it is in; a server from before that
+ * leaves it out, which reads as null.
+ */
 const placeSchema = z.discriminatedUnion("kind", [
   z.object({ kind: z.literal("all_users") }),
   z.object({ kind: z.literal("all_environments") }),
@@ -29,6 +56,7 @@ const placeSchema = z.discriminatedUnion("kind", [
   z.object({
     kind: z.literal("bot"),
     chatId: z.string(),
+    taskId: z.string().nullable().default(null),
     name: z.string().nullable(),
   }),
 ]);
@@ -53,6 +81,8 @@ export type SkillWidening = z.infer<typeof wideningSchema>;
 const ownerSchema = z.object({
   kind: z.enum(["team", "user"]),
   name: z.string().nullable(),
+  /** The owner's environment. A server from before it was sent leaves it out. */
+  environmentId: z.string().nullable().default(null),
 });
 export type SkillOwner = z.infer<typeof ownerSchema>;
 
@@ -67,6 +97,8 @@ const waitingChangeSchema = z.object({
   by: authorSchema,
   reason: z.string(),
   at: z.number(),
+  /** Where the change would apply here. A server from before it was sent leaves it out. */
+  places: z.array(placeSchema).default([]),
 });
 export type WaitingChange = z.infer<typeof waitingChangeSchema>;
 
@@ -79,10 +111,15 @@ const inUseSchema = z.object({
   places: z.tuple([placeSchema], placeSchema),
   /** When the content in use last changed; a decline does not move it. */
   changedAt: z.number(),
-  /** Set when this skill wins for no agent it reaches: the listed skill used instead. */
-  usedInstead: z.string().nullable(),
+  /** Who made that content. A server from before it was sent leaves it out. */
+  by: authorSchema.nullable().default(null),
 });
 export type SkillInUse = z.infer<typeof inUseSchema>;
+
+const inUseWireSchema = inUseSchema.extend({
+  /** Older servers sent `usedInstead` inside `inUse` instead of on the listed skill. */
+  usedInstead: z.string().nullable().optional(),
+});
 
 /**
  * Set on this environment's copy of a skill Traycer ships. A server that
@@ -95,6 +132,12 @@ const builtInSchema = z.object({
   name: z.string(),
   /** Traycer's version this copy last settled against: what Reset restores. */
   settled: z.string(),
+  /**
+   * Where the copy applies here, also while it follows the app. Empty from a
+   * server from before it was sent, where a copy applied to the whole
+   * environment.
+   */
+  places: z.array(placeSchema).default([]),
 });
 
 /** The built-in's fixed id, falling back to its name from a server before ids. */
@@ -119,6 +162,12 @@ const listedSkillFields = {
    * copies were followed leaves it out, which reads as null.
    */
   followsBuiltIn: z.string().nullable().default(null),
+  /**
+   * Set when this skill wins for no agent it reaches, a built-in that follows
+   * the app included: the listed skill used instead. A server from before it
+   * was said here leaves it out.
+   */
+  usedInstead: z.string().nullable().default(null),
 };
 
 /**
@@ -129,12 +178,26 @@ const listedSkillFields = {
  * Waiting changes are oldest first.
  */
 const listedSkillSchema = z.union([
-  z.object({
-    ...listedSkillFields,
-    builtIn: builtInSchema.nullable().default(null),
-    inUse: inUseSchema,
-    waiting: z.array(waitingChangeSchema),
-  }),
+  z
+    .object({
+      ...listedSkillFields,
+      usedInstead: z.string().nullable().optional(),
+      builtIn: builtInSchema.nullable().default(null),
+      inUse: inUseWireSchema,
+      waiting: z.array(waitingChangeSchema),
+    })
+    .transform(
+      ({
+        inUse: { usedInstead: legacyUsedInstead, ...inUse },
+        usedInstead,
+        ...rest
+      }) => ({
+        ...rest,
+        inUse,
+        usedInstead:
+          usedInstead !== undefined ? usedInstead : (legacyUsedInstead ?? null),
+      }),
+    ),
   z.object({
     ...listedSkillFields,
     builtIn: z.null().default(null),
