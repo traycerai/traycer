@@ -19,8 +19,8 @@ function inSandbox(): boolean {
     return existsSync(join(hostHomeDir(config.environment), "host-kind"));
   } catch {
     // An unusable location record is `traycer data`'s to report, and this
-    // import must not throw. A sandbox image keeps the default folder, which
-    // has no record to fail on, so this is a computer.
+    // import must not throw. Counted as a computer: a sandbox in that state
+    // is caught only by the variable above.
     return false;
   }
 }
