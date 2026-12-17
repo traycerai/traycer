@@ -24,6 +24,7 @@ import { Analytics, AnalyticsEvent } from "@/lib/analytics";
 import { StreamRuntimeContext } from "@/lib/host/stream-runtime-context";
 import { NotificationFeedModeContext } from "@/lib/notifications/notification-feed-mode-context";
 import { RunnerHostProvider } from "@/providers/runner-host-provider";
+import { useAuthStore } from "@/stores/auth/auth-store";
 import { __resetAppLocalNotificationsStoreForTests } from "@/stores/notifications/app-local-notifications-store";
 import {
   __resetHostNotificationsStoreForTests,
@@ -60,6 +61,12 @@ import {
 } from "@traycer/protocol/notifications/notification-room";
 import { NO_TRANSPORT_EVIDENCE } from "@traycer-clients/shared/host-selection/transport-evidence";
 import { TEST_CLIENT_IDENTITY } from "@traycer-clients/shared/test-fixtures/client-identity";
+import {
+  resetSkillBell,
+  seedSkillBell,
+  signInAsSkillBellUser,
+  SKILL_BELL_USER_ID,
+} from "./skill-bell-fixtures";
 
 const reconnectEngine = createHostReconnectEngine();
 
@@ -562,6 +569,68 @@ describe("NotificationsBell", () => {
     // asserts the hold always ends, so a state change can never strand a
     // stale count on the bell.
     expect(screen.queryByTestId("notifications-needs-you-badge")).toBeNull();
+  });
+
+  describe("over skill decisions and changed-without-approval notices", () => {
+    beforeEach(() => {
+      signInAsSkillBellUser();
+      // A known summary: an unknown one adds "status unavailable" to the label.
+      useHostNotificationsStore.getState().applySnapshot({
+        attention: { entries: [], nextCursor: null },
+        recent: { entries: [], nextCursor: null },
+        summary: { unreadCount: 0, attentionCount: 0 },
+      });
+    });
+
+    afterEach(() => {
+      resetSkillBell();
+      useAuthStore.getState().setSignedOut();
+    });
+
+    it.each([
+      {
+        mix: "decisions only",
+        decisions: 1,
+        notices: 0,
+        label: "Notifications, 1 needs you",
+        badge: "1",
+      },
+      {
+        mix: "notices only",
+        decisions: 0,
+        notices: 2,
+        label: "Notifications, 2 changed without approval",
+        badge: "2",
+      },
+      {
+        mix: "both",
+        decisions: 4,
+        notices: 2,
+        label: "Notifications, 4 need you, 2 changed without approval",
+        badge: "6",
+      },
+      {
+        mix: "none",
+        decisions: 0,
+        notices: 0,
+        label: "Notifications",
+        badge: null,
+      },
+    ])(
+      "$mix: says $label and badges the sum",
+      ({ decisions, notices, label, badge }) => {
+        seedSkillBell(SKILL_BELL_USER_ID, { decisions, notices });
+        mountBell(createRunnerHost(), undefined);
+
+        expect(
+          screen.getByTestId("notifications-bell").getAttribute("aria-label"),
+        ).toBe(label);
+        expect(
+          screen.queryByTestId("notifications-needs-you-badge")?.textContent ??
+            null,
+        ).toBe(badge);
+      },
+    );
   });
 
   it("prints the number up to 99 and 99+ above it, on the failures' badge", () => {

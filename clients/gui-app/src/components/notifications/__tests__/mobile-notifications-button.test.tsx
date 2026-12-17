@@ -30,7 +30,14 @@ vi.mock("@/lib/analytics", () => ({
 import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { MobileNotificationsButton } from "@/components/notifications/mobile-notifications-button";
+import { useAuthStore } from "@/stores/auth/auth-store";
 import { useNotificationsPopoverStore } from "@/stores/notifications/notifications-popover-store";
+import {
+  resetSkillBell,
+  seedSkillBell,
+  signInAsSkillBellUser,
+  SKILL_BELL_USER_ID,
+} from "./skill-bell-fixtures";
 
 describe("MobileNotificationsButton", () => {
   beforeEach(() => {
@@ -114,5 +121,59 @@ describe("MobileNotificationsButton", () => {
         "aria-label",
       ),
     ).toBe("Notifications, 1 notification needs attention");
+  });
+
+  describe("over skill decisions and changed-without-approval notices", () => {
+    beforeEach(() => {
+      signInAsSkillBellUser();
+    });
+    afterEach(() => {
+      resetSkillBell();
+      useAuthStore.getState().setSignedOut();
+    });
+
+    it.each([
+      {
+        mix: "decisions only",
+        decisions: 1,
+        notices: 0,
+        label: "Notifications, 1 needs you",
+        badge: "1",
+      },
+      {
+        mix: "notices only",
+        decisions: 0,
+        notices: 2,
+        label: "Notifications, 2 changed without approval",
+        badge: "2",
+      },
+      {
+        mix: "both",
+        decisions: 4,
+        notices: 2,
+        label: "Notifications, 4 need you, 2 changed without approval",
+        badge: "6",
+      },
+      {
+        mix: "none",
+        decisions: 0,
+        notices: 0,
+        label: "Notifications",
+        badge: null,
+      },
+    ])(
+      "$mix: says $label and badges the sum",
+      async ({ decisions, notices, label, badge }) => {
+        seedSkillBell(SKILL_BELL_USER_ID, { decisions, notices });
+        render(<MobileNotificationsButton />);
+
+        const button = await screen.findByTestId("mobile-notifications-button");
+        expect(button.getAttribute("aria-label")).toBe(label);
+        expect(
+          screen.queryByTestId("mobile-notifications-needs-you-badge")
+            ?.textContent ?? null,
+        ).toBe(badge);
+      },
+    );
   });
 });

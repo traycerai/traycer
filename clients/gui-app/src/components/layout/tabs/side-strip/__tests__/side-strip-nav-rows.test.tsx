@@ -57,6 +57,10 @@ import {
   __resetAgentActivityStoreForTests,
   __setAgentActivityStateForTests,
 } from "@/stores/agent-activity-store";
+import {
+  resetSkillBell,
+  seedSkillBell,
+} from "@/components/notifications/__tests__/skill-bell-fixtures";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
 import { useLandingDraftStore } from "@/stores/home/landing-draft-store";
@@ -528,6 +532,59 @@ describe("SideStripNavRows", () => {
       expect(
         screen.getByTestId("side-strip-inbox").getAttribute("aria-label"),
       ).toBe("Notifications");
+    });
+
+    describe("over skill decisions and changed-without-approval notices", () => {
+      afterEach(() => {
+        resetSkillBell();
+      });
+
+      it.each([
+        {
+          mix: "decisions only",
+          decisions: 1,
+          notices: 0,
+          label: "Notifications, 1 need you",
+          count: "1",
+        },
+        {
+          mix: "notices only",
+          decisions: 0,
+          notices: 2,
+          label: "Notifications, 2 changed without approval",
+          count: "2",
+        },
+        {
+          mix: "both",
+          decisions: 4,
+          notices: 2,
+          label: "Notifications, 4 need you, 2 changed without approval",
+          count: "6",
+        },
+        {
+          mix: "none",
+          decisions: 0,
+          notices: 0,
+          label: "Notifications",
+          count: null,
+        },
+      ])(
+        "$mix: says $label and counts the sum",
+        async ({ decisions, notices, label, count }) => {
+          // A known summary: an unknown one adds "status unavailable" to the label.
+          seedFeed(0, 0);
+          seedSkillBell("test-user", { decisions, notices });
+          renderStrip("left");
+          await screen.findByTestId("side-tab-strip");
+
+          expect(
+            screen.getByTestId("side-strip-inbox").getAttribute("aria-label"),
+          ).toBe(label);
+          expect(
+            screen.queryByTestId("side-strip-inbox-count")?.textContent ?? null,
+          ).toBe(count);
+        },
+      );
     });
 
     it("shows the All tasks shortcut only when a binding exists", async () => {

@@ -249,6 +249,10 @@ import { MobileNavDrawer } from "@/components/layout/shell/mobile-nav-drawer";
 import { POOL_HOST_LABEL } from "@traycer-clients/shared/host-client/host-directory";
 import { holdEpicBatchDelete } from "@/hooks/epic/__tests__/hold-epic-batch-delete";
 import {
+  resetSkillBell,
+  seedSkillBell,
+} from "@/components/notifications/__tests__/skill-bell-fixtures";
+import {
   MobileDrawerHistoryGateProvider,
   MobileDrawerVisibleTilePaintReporter,
 } from "@/components/layout/shell/mobile-drawer-history-gate";
@@ -550,6 +554,62 @@ describe("MobileNavDrawer", () => {
       });
       expect(row.textContent).toBe("Notifications");
       expect(row.querySelectorAll("[aria-hidden]:not(svg)")).toHaveLength(0);
+    });
+
+    describe("over skill decisions and changed-without-approval notices", () => {
+      beforeEach(() => {
+        useAuthStore.setState({
+          contextMetadata: { userId: "u1", username: "devansh" },
+        });
+      });
+      afterEach(() => {
+        resetSkillBell();
+        useAuthStore.setState({ contextMetadata: null });
+      });
+
+      it.each([
+        {
+          mix: "decisions only",
+          decisions: 1,
+          notices: 0,
+          label: "Notifications, 1 needs you",
+          count: "1",
+        },
+        {
+          mix: "notices only",
+          decisions: 0,
+          notices: 2,
+          label: "Notifications, 2 changed without approval",
+          count: "2",
+        },
+        {
+          mix: "both",
+          decisions: 4,
+          notices: 2,
+          label: "Notifications, 4 need you, 2 changed without approval",
+          count: "6",
+        },
+        {
+          mix: "none",
+          decisions: 0,
+          notices: 0,
+          label: "Notifications",
+          count: null,
+        },
+      ])(
+        "$mix: says $label and counts the sum",
+        async ({ decisions, notices, label, count }) => {
+          seedSkillBell("u1", { decisions, notices });
+          renderDrawer();
+
+          const row = await screen.findByTestId("mobile-nav-notifications");
+          expect(row.getAttribute("aria-label")).toBe(label);
+          expect(
+            screen.queryByTestId("mobile-nav-notifications-needs-you-count")
+              ?.textContent ?? null,
+          ).toBe(count);
+        },
+      );
     });
 
     it("starts a new task from the New task row, as every New task control does, and closes the drawer", async () => {
