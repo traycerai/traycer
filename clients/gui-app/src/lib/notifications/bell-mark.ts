@@ -52,9 +52,7 @@ export function bellAccessibleLabel(
     parts.push(`${changedWithoutApproval} changed without approval`);
   if (state.kind === "attention")
     parts.push(
-      state.count === 1
-        ? "1 needs attention"
-        : `${state.count} need attention`,
+      state.count === 1 ? "1 needs attention" : `${state.count} need attention`,
     );
   if (state.kind === "unknown") parts.push("status unavailable");
   return `Notifications, ${parts.join(", ")}`;
