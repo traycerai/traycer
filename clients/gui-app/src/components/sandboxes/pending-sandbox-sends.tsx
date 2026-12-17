@@ -1649,6 +1649,9 @@ function stageRestedAt(
 const readyStamp = (row: SandboxSummary | null) =>
   row && setup.setupFor(row.hostId)?.stamp;
 
+const settingsAnswered = (settings: { ready: boolean; data: unknown }) =>
+  settings.ready && !!settings.data;
+
 function useWatchedSandboxRow(
   sandboxId: string | null,
   surfaceKey: string,
@@ -1691,7 +1694,7 @@ function useWatchedSandboxRow(
   }, [steps, settings.isError, row.ready, row.row, stage, surfaceKey]);
   const environment = sandboxEnvironment(row, {
     ...UNKNOWN_PENDING_SEND_FACTS,
-    settingsReady: settings.ready && !!settings.data,
+    settingsReady: settingsAnswered(settings),
     clientReady: true,
     stageStatus: stage?.phase ?? "missing",
     stageCurrent: stage?.phase === "handoff",
@@ -3229,7 +3232,7 @@ function usePendingDispatchLifecycle(
   const environment = sandboxEnvironment(row, {
     ...UNKNOWN_PENDING_SEND_FACTS,
     clientReady: !clientMissing,
-    settingsReady: settings.ready && !!settings.data,
+    settingsReady: settingsAnswered(settings),
     agentReady: true,
     modelReady: true,
     wakeInFlight: false,
@@ -3653,7 +3656,7 @@ function PendingDispatchItem(props: {
   );
   const stage = useStagedSandbox(pendingSendSurfaceKey(props.id));
   if (send === null) return null;
-  const settingsReady = settings.ready && !!settings.data;
+  const settingsReady = settingsAnswered(settings);
   const { line, retryable, capacityWaitSummary } = pendingDispatchView(
     send,
     props.dispatch,
