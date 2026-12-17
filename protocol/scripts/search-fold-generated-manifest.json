@@ -1,10 +1,11 @@
 {
   "sourceSha256": "e97345da79baf2ab6a72304fe84732b5d0c4b4c6adc888679fd17a6a546ec195",
-  "dataSha256": "014a40549c027930847a59a1f8f6b4ee29e5bc39ef5f6e6b29c134e063b10130",
+  "dataSha256": "4d78b9ee95349947bdf2b733ead8da2da629ede405759d0e5bd96431abb1629d",
   "inputs": {
-    "generate-search-fold.mjs": "16211865b80a7257527e271f8d74ff88c457cd17b8a49d535e7fb78b35f07d95",
+    "generate-search-fold.mjs": "bc5fb272999b6de2776fbddabf4bdfc8fb06aec6dbba1e0e2da1d79c8393afa6",
     "search-fold-source.mjs": "6330e6464af5eba9a9f496bbc011b6e1683da0dad4974231e3e538d076cc8e06",
     "search-fold-mysql-overrides.json": "bf153a99b07f3044cb1f6a87e69f5232438c3fc2ac055057bce1c611e670ab3e",
-    "../src/common/search-fold-baseline.ts": "0c8d7b8e3de51d3c4922a04d88cc745c95f68a60cb6e1eee4ac647177863ddf7"
+    "../src/common/search-fold-baseline.ts": "0c8d7b8e3de51d3c4922a04d88cc745c95f68a60cb6e1eee4ac647177863ddf7",
+    "../src/common/search-fold-data.LICENSE": "e7a93b009565cfce55919a381437ac4db883e9da2126fa28b91d12732bc53d96"
   }
 }

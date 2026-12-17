@@ -2,6 +2,7 @@ import { sentryVitePlugin } from "@sentry/vite-plugin";
 import tailwindcss from "@tailwindcss/vite";
 import { tanstackRouter } from "@tanstack/router-plugin/vite";
 import react from "@vitejs/plugin-react";
+import { readFileSync } from "node:fs";
 import { resolve } from "path";
 import {
   defineConfig,
@@ -140,6 +141,18 @@ export default defineConfig((): UserConfig => {
       tailwindcss(),
       pdfjsAssets(),
       sandboxAssets(),
+      {
+        name: "traycer-unicode-license",
+        generateBundle() {
+          this.emitFile({
+            type: "asset",
+            fileName: "UNICODE-LICENSE.txt",
+            source: readFileSync(
+              resolve(protocolRoot, "src/common/search-fold-data.LICENSE"),
+            ),
+          });
+        },
+      },
       // Emitted JS as pure ASCII: one character above U+00FF makes the engine
       // keep a whole chunk's source as UTF-16 (see the plugin).
       asciiOnlyOutput(),

@@ -1,7 +1,7 @@
 {
   "name": "@traycer/protocol",
   "version": "0.3.0",
-  "license": "MIT",
+  "license": "MIT AND Unicode-3.0",
   "files": [
     "dist",
     "README.md",
