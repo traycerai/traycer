@@ -176,7 +176,7 @@ vi.mock("@/stores/epics/canvas/canvas-selectors", async (importOriginal) => ({
 // message so any surface wording stays under test.
 //
 // `useEpicStore` is deliberately NOT mocked: this suite now renders inside a
-// real `EpicSessionContext`, so the artifact map the list filters against is
+// real `EpicSessionContext`, so the artifact map used by search availability is
 // the genuine projection. Stubbing it here would answer a question the harness
 // already answers, and answer it differently.
 vi.mock(

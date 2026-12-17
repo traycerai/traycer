@@ -7,7 +7,7 @@ import type { ArtifactSearchResults } from "@/components/epic-canvas/sidebar/use
 
 // The artifacts list windows its rows by the scroller's measured height, which
 // jsdom reports as 0 - no rows at all. Report a tall viewport instead, so every
-// row this file narrows to is drawn; the windowing itself is covered in
+// fixture row is drawn; the windowing itself is covered in
 // `switcher-lists.test.tsx`.
 vi.mock("@tanstack/react-virtual", async (importOriginal) => {
   const actual =
@@ -30,10 +30,7 @@ vi.mock("@tanstack/react-virtual", async (importOriginal) => {
 });
 
 /**
- * The switcher's Agents and Artifacts lists narrow and order through the SAME
- * per-epic store the desktop sidebar writes, so these assertions are the parity
- * claim itself: a view set through the store - which is what the sidebar's own
- * menu does - has to change what the phone renders.
+ * The phone list uses the same sort as the sidebar.
  *
  * The view menus are driven through the store rather than by opening their
  * Radix dropdowns. The menu bodies are the sidebar's own components, covered
@@ -121,8 +118,7 @@ vi.mock("@/lib/epic-selectors", () => ({
     ),
   }),
 }));
-// The artifact filter reads the epic's authoritative artifact map, the same
-// source the sidebar filters; outside an epic session the real hook throws.
+// Search availability uses the task's artifact count.
 // The artifact search RPC needs a QueryClient this suite has no reason to
 // provide; the request logic is covered where it lives. Keep the real status
 // message so any surface wording stays under test.
@@ -198,55 +194,16 @@ beforeEach(() => {
   holder.artifacts = { allIds: [], byId: {} };
   holder.role = "owner";
   holder.search = INACTIVE_SEARCH;
-  // The store is persisted and app-wide; a view left set by one case would
-  // narrow the next one's list for reasons that case never states.
+  // Start each case from the default sort.
   useLeftPanelStore.setState({
-    chatFilterByEpicId: {},
-    artifactFilterByEpicId: {},
-    chatSortByEpicId: {},
     artifactSortByEpicId: {},
   });
 });
 
 afterEach(cleanup);
 
-describe("switcher Artifacts narrowing", () => {
-  it("narrows by status and by kind, and names the cause when empty", () => {
-    holder.records = [
-      artifactRecord("t-1", "Open ticket", "ticket", 0),
-      artifactRecord("t-2", "Done ticket", "ticket", 2),
-      artifactRecord("s-1", "A spec", "spec", null),
-    ];
-    seedArtifacts([
-      { id: "t-1", kind: "ticket", status: 0, updatedAt: 1 },
-      { id: "t-2", kind: "ticket", status: 2, updatedAt: 2 },
-      { id: "s-1", kind: "spec", status: null, updatedAt: 3 },
-    ]);
-    const view = render(<SwitcherArtifactsList {...PROPS} />);
-    expect(renderedArtifactNames()).toHaveLength(3);
-
-    useLeftPanelStore.getState().toggleArtifactStatus(EPIC_ID, 0);
-    view.rerender(<SwitcherArtifactsList {...PROPS} />);
-    // A spec carries no status, so a status constraint excludes it too.
-    expect(renderedArtifactNames()).toEqual(["Open ticket"]);
-
-    useLeftPanelStore.getState().toggleArtifactStatus(EPIC_ID, 0);
-    useLeftPanelStore.getState().toggleArtifactKind(EPIC_ID, "spec");
-    view.rerender(<SwitcherArtifactsList {...PROPS} />);
-    expect(renderedArtifactNames()).toEqual(["A spec"]);
-
-    useLeftPanelStore.getState().toggleArtifactStatus(EPIC_ID, 2);
-    view.rerender(<SwitcherArtifactsList {...PROPS} />);
-    expect(renderedArtifactNames()).toEqual([]);
-    expect(
-      screen.getByText("No matches for the current filters."),
-    ).toBeDefined();
-    expect(
-      screen.getByText("Status or Type may be hiding artifacts."),
-    ).toBeDefined();
-  });
-
-  it("keeps the plain empty state when no filter is on", () => {
+describe("switcher Artifacts browsing", () => {
+  it("shows the empty state when there are no artifacts", () => {
     render(<SwitcherArtifactsList {...PROPS} />);
     expect(screen.getByText("No artifacts yet.")).toBeDefined();
   });

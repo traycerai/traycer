@@ -34,7 +34,6 @@ import {
 } from "@/components/epic-canvas/sidebar/test-support/artifact-tree-store-fixture";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
 import { useEpicSidebarExpansionStore } from "@/stores/epics/epic-sidebar-expansion-store";
-import { useLeftPanelStore } from "@/stores/epics/left-panel-store";
 import type { OpenedStoreForTest } from "@/stores/epics/open-epic/test-support/open-store-for-test";
 
 vi.mock("@tanstack/react-virtual", async (importOriginal) =>
@@ -136,7 +135,6 @@ beforeEach(() => {
     userCollapsedByScope: {},
     collapseResetOccasionByScope: {},
   });
-  useLeftPanelStore.setState({ artifactFilterByEpicId: {} });
   useEpicCanvasStore.setState({ canvasByTabId: {} });
 });
 
@@ -245,25 +243,6 @@ describe("folder rows in the artifact tree", () => {
     expect(selection.current?.selectableIds).toEqual(["plan"]);
   });
 
-  it("shows only the folder and the file a filter matches", () => {
-    mountTree(
-      [
-        specAt("old-docs", "docs/old.md", 9),
-        seededFile("new-docs", "docs/new.txt", 8, null),
-        specAt("old-other", "other/old.md", 7),
-        seededSpec("plan", 1, null),
-      ],
-      TAB_ID,
-    );
-    expect(outline()).toEqual(["1 folder:docs", "1 folder:other", "1 plan"]);
-
-    act(() => {
-      useLeftPanelStore.getState().toggleArtifactKind(EPIC_ID, "file");
-    });
-
-    expect(outline()).toEqual(["1 folder:docs", "2 new-docs"]);
-  });
-
   it("opens the folders above the active artifact", () => {
     const tabId = useEpicCanvasStore.getState().openEpicTab(EPIC_ID, "Task");
     mountTree(
@@ -294,25 +273,6 @@ describe("folder rows in the artifact tree", () => {
   });
 
   describe("a folder the person closed", () => {
-    const DOCS_FILES = [
-      specAt("old-docs", "docs/old.md", 9),
-      seededFile("new-docs", "docs/new.txt", 8, null),
-      specAt("old-other", "other/old.md", 7),
-    ];
-
-    it("opens again for a filter whose only match is inside it", () => {
-      mountTree(DOCS_FILES, TAB_ID);
-      fireEvent.click(folderRow("docs"));
-      fireEvent.click(folderRow("docs"));
-      expect(outline()).toEqual(["1 folder:docs", "1 folder:other"]);
-
-      act(() => {
-        useLeftPanelStore.getState().toggleArtifactKind(EPIC_ID, "file");
-      });
-
-      expect(outline()).toEqual(["1 folder:docs", "2 new-docs"]);
-    });
-
     it("opens again for the artifact that becomes active inside it, and stays closed when closed again", () => {
       const tabId = useEpicCanvasStore.getState().openEpicTab(EPIC_ID, "Task");
       mountTree(
@@ -384,7 +344,7 @@ describe("folder rows in the artifact tree", () => {
       expect(outline()).toContain("2 deep");
     });
 
-    it("stays closed through a remount of the panel, for the active artifact and for a filter", () => {
+    it("stays closed through a remount while its artifact remains active", () => {
       const tabId = useEpicCanvasStore.getState().openEpicTab(EPIC_ID, "Task");
       const handle = mountTree(
         [
@@ -402,15 +362,12 @@ describe("folder rows in the artifact tree", () => {
           name: "deep.txt",
           hostId: "test-host",
         });
-        useLeftPanelStore.getState().toggleArtifactKind(EPIC_ID, "file");
       });
       expect(outline()).toEqual([
         "1 folder:docs",
-        "2 new-docs",
         "1 folder:scratch",
         "2 deep",
       ]);
-      fireEvent.click(folderRow("docs"));
       fireEvent.click(folderRow("scratch"));
       expect(outline()).toEqual(["1 folder:docs", "1 folder:scratch"]);
 

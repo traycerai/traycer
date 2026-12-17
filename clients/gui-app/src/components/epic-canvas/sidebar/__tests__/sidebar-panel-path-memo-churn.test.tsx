@@ -68,7 +68,6 @@ import type { SnapshotMetaEpic } from "@traycer/protocol/host/epic/snapshot-meta
 import { EpicSessionContext } from "@/lib/registries/epic-session-registry";
 import { useAncestorIds } from "@/lib/epic-selectors";
 import { ArtifactTreePanelBody } from "@/components/epic-canvas/sidebar/epic-sidebar-artifact-tree";
-import { useLeftPanelStore } from "@/stores/epics/left-panel-store";
 import { type EpicStreamClientFactory } from "@/stores/epics/open-epic/store";
 import {
   openStoreForTest,
@@ -208,7 +207,6 @@ describe("a memoized sidebar row, through the panel", () => {
   const opened: OpenedStoreForTest[] = [];
 
   afterEach(() => {
-    useLeftPanelStore.setState({ artifactFilterByEpicId: {} });
     for (const handle of opened.splice(0)) handle.dispose();
     cleanup();
     rowRenders.clear();
@@ -366,82 +364,69 @@ describe("a memoized sidebar row, through the panel", () => {
     });
   });
 
-  it.each([
-    ["no filter is on", false],
-    ["a kind filter is on", true],
-  ] as const)(
-    "holds even the BURSTED rows still when only `updatedAt` moves and %s",
-    (_label, filtered) => {
-      // The field's write is a BODY append: it stamps `updatedAt` and changes
-      // nothing the row displays. `renameArtifact` cannot express that - the row
-      // renders the title, so a rename must re-render it - so this drives the
-      // stimulus directly, replacing each entry with an identical one whose
-      // `updatedAt` has moved. A top-level `set` on the artifacts map is what
-      // reaches the projection in this harness.
-      //
-      // The row's render inputs are `type` and `title`, both unchanged here, and
-      // the unread marker answers with a VARIANT rather than a timestamp - so a
-      // stamp that does not flip the variant is invisible to the row. Before this
-      // fix the row read the whole `TreeNode`, which carries `updatedAt`, and so
-      // re-rendered on every stamp along with its unmemoized chrome subtree.
-      //
-      // With a filter on, the panel's visible-id set is rebuilt on every write to
-      // the task; it must hand back the same set while its members are the same.
-      if (filtered) {
-        useLeftPanelStore.getState().toggleArtifactKind(EPIC_ID, "spec");
-      }
-      const handle = createSession(FIELD_ROW_IDS);
-      opened.push(handle);
-      render(
-        <QueryClientProvider client={new QueryClient()}>
-          <EpicSessionContext.Provider value={handle}>
-            <ArtifactTreePanelBody epicId={EPIC_ID} tabId={TAB_ID} />
-          </EpicSessionContext.Provider>
-        </QueryClientProvider>,
-      );
-      const before = new Map(rowRenders);
-      expect(before.size).toBe(FIELD_ROW_IDS.length);
-      // The twelve at the head of the recency order, stamped so that they keep
-      // it: a row's place is part of what it draws, so a stamp that reordered
-      // the list would re-render the rows that moved, which is not this claim.
-      const rootsBefore = handle.store.getState().tree.rootIds;
-      const stampedIds = rootsBefore.slice(0, FIELD_BUMPED_IDS.length);
-      const titlesBefore = stampedIds.map(
-        (id) => handle.store.getState().tree.nodeById[id].title,
-      );
+  it("holds every row still when only updatedAt changes", () => {
+    // The field's write is a BODY append: it stamps `updatedAt` and changes
+    // nothing the row displays. `renameArtifact` cannot express that - the row
+    // renders the title, so a rename must re-render it - so this drives the
+    // stimulus directly, replacing each entry with an identical one whose
+    // `updatedAt` has moved. A top-level `set` on the artifacts map is what
+    // reaches the projection in this harness.
+    //
+    // The row's render inputs are `type` and `title`, both unchanged here, and
+    // the unread marker answers with a VARIANT rather than a timestamp - so a
+    // stamp that does not flip the variant is invisible to the row. Before this
+    // fix the row read the whole `TreeNode`, which carries `updatedAt`, and so
+    // re-rendered on every stamp along with its unmemoized chrome subtree.
+    //
+    const handle = createSession(FIELD_ROW_IDS);
+    opened.push(handle);
+    render(
+      <QueryClientProvider client={new QueryClient()}>
+        <EpicSessionContext.Provider value={handle}>
+          <ArtifactTreePanelBody epicId={EPIC_ID} tabId={TAB_ID} />
+        </EpicSessionContext.Provider>
+      </QueryClientProvider>,
+    );
+    const before = new Map(rowRenders);
+    expect(before.size).toBe(FIELD_ROW_IDS.length);
+    // The twelve at the head of the recency order, stamped so that they keep
+    // it: a row's place is part of what it draws, so a stamp that reordered
+    // the list would re-render the rows that moved, which is not this claim.
+    const rootsBefore = handle.store.getState().tree.rootIds;
+    const stampedIds = rootsBefore.slice(0, FIELD_BUMPED_IDS.length);
+    const titlesBefore = stampedIds.map(
+      (id) => handle.store.getState().tree.nodeById[id].title,
+    );
 
-      act(() => {
-        handle.doc.transact(() => {
-          const artifacts = artifactsMap(handle);
-          stampedIds.forEach((id, index) => {
-            const entry = artifactEntry(id);
-            entry.set("updatedAt", 100 + stampedIds.length - index);
-            artifacts.set(id, entry);
-          });
+    act(() => {
+      handle.doc.transact(() => {
+        const artifacts = artifactsMap(handle);
+        stampedIds.forEach((id, index) => {
+          const entry = artifactEntry(id);
+          entry.set("updatedAt", 100 + stampedIds.length - index);
+          artifacts.set(id, entry);
         });
       });
+    });
 
-      // Non-vacuity: the stamps really landed in the projection, and really left
-      // the titles alone. Without this the case could pass by doing nothing.
-      const nodesAfter = handle.store.getState().tree.nodeById;
-      expect(stampedIds.map((id) => nodesAfter[id].title)).toEqual(
-        titlesBefore,
-      );
-      expect(stampedIds.map((id) => nodesAfter[id].updatedAt)).toEqual(
-        stampedIds.map((_unused, index) => 100 + stampedIds.length - index),
-      );
-      expect(handle.store.getState().tree.rootIds).toEqual(rootsBefore);
+    // Non-vacuity: the stamps really landed in the projection, and really left
+    // the titles alone. Without this the case could pass by doing nothing.
+    const nodesAfter = handle.store.getState().tree.nodeById;
+    expect(stampedIds.map((id) => nodesAfter[id].title)).toEqual(titlesBefore);
+    expect(stampedIds.map((id) => nodesAfter[id].updatedAt)).toEqual(
+      stampedIds.map((_unused, index) => 100 + stampedIds.length - index),
+    );
+    expect(handle.store.getState().tree.rootIds).toEqual(rootsBefore);
 
-      // THE PIN: no row re-renders at all - not the 28 bystanders, and not the
-      // 12 whose own timestamps moved.
-      const rerendered = FIELD_ROW_IDS.filter(
-        (id) => (rowRenders.get(id) ?? 0) !== (before.get(id) ?? 0),
-      );
-      expect({ rowsThatRerendered: rerendered.length }).toEqual({
-        rowsThatRerendered: 0,
-      });
-    },
-  );
+    // THE PIN: no row re-renders at all - not the 28 bystanders, and not the
+    // 12 whose own timestamps moved.
+    const rerendered = FIELD_ROW_IDS.filter(
+      (id) => (rowRenders.get(id) ?? 0) !== (before.get(id) ?? 0),
+    );
+    expect({ rowsThatRerendered: rerendered.length }).toEqual({
+      rowsThatRerendered: 0,
+    });
+  });
 
   it("still re-renders the row whose OWN record changed", async () => {
     // The counterpart. A fix that froze the panel's props wholesale would pass

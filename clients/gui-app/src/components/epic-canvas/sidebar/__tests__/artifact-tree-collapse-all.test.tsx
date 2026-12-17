@@ -1,7 +1,3 @@
-/**
- * The artifacts header's Collapse all closes the folders an active filter
- * holds open, through the production header menu over a real store.
- */
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import {
@@ -24,6 +20,7 @@ import {
 } from "@/components/epic-canvas/sidebar/test-support/artifact-tree-store-fixture";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
 import { useEpicSidebarExpansionStore } from "@/stores/epics/epic-sidebar-expansion-store";
+import { requestSidebarNodeReveal } from "@/stores/epics/sidebar-node-reveal-store";
 import { useLeftPanelStore } from "@/stores/epics/left-panel-store";
 import type { OpenedStoreForTest } from "@/stores/epics/open-epic/test-support/open-store-for-test";
 
@@ -68,7 +65,6 @@ beforeEach(() => {
     userCollapsedByScope: {},
     collapseResetOccasionByScope: {},
   });
-  useLeftPanelStore.setState({ artifactFilterByEpicId: {} });
   useEpicCanvasStore.setState({ canvasByTabId: {} });
   tabId = useEpicCanvasStore.getState().openEpicTab(EPIC_ID, "Task");
   useLeftPanelStore.getState().setActivePanelId(tabId, "artifacts");
@@ -105,12 +101,11 @@ afterEach(() => {
 });
 
 describe("the artifacts header's Collapse all", () => {
-  it("closes the folders a filter holds open", async () => {
+  it("closes the folders a reveal opened", async () => {
     act(() => {
-      useLeftPanelStore.getState().toggleArtifactKind(EPIC_ID, "file");
+      requestSidebarNodeReveal(tabId, "fresh");
     });
-    // The filter opens every folder above its match.
-    expect(screen.queryByTestId("epic-sidebar-item-fresh")).not.toBeNull();
+    expect(await screen.findByTestId("epic-sidebar-item-fresh")).toBeDefined();
     expect(
       folderItems().map((item) => item.getAttribute("aria-expanded")),
     ).toEqual(["true", "true"]);

@@ -107,7 +107,6 @@ beforeEach(() => {
   });
   useLeftPanelStore.setState({
     artifactSortByEpicId: {},
-    artifactFilterByEpicId: {},
   });
   act(() => {
     useLeftPanelStore.getState().setArtifactSortField(EPIC_ID, SORT_FIELD.Name);
@@ -167,13 +166,13 @@ describe("a stamp that reorders a row's child list under a name sort", () => {
   });
 });
 
-describe("a stamp while a filter is on and a reveal is up", () => {
+describe("a stamp while a reveal highlight is visible", () => {
   it("does not walk the rows again", async () => {
-    // Only `unrelated` is a ticket: the filter leaves out the reveal's target.
     act(() => {
-      useLeftPanelStore.getState().toggleArtifactKind(EPIC_ID, "ticket");
+      useEpicSidebarExpansionStore
+        .getState()
+        .collapse(TAB_ID, "artifacts", "parent");
     });
-    expect(drawnIds()).toEqual(["unrelated"]);
     expect(screen.queryByRole("treeitem", { name: /^b/ })).toBeNull();
 
     act(() => {
@@ -189,13 +188,12 @@ describe("a stamp while a filter is on and a reveal is up", () => {
           .querySelector("[data-sidebar-reveal-highlighted='true']"),
       ).not.toBeNull();
     });
-    // The reveal's highlight is still up, which keeps its chain in the visible set.
+    // The reveal is still highlighted during the unrelated write.
     expect(
       useSidebarNodeRevealStore.getState().visibleByViewTabId[TAB_ID],
     ).toBeDefined();
     const walked = walks.count;
 
-    // An artifact the reveal has nothing to do with, and still matching the filter.
     act(() => {
       stampSeededArtifact(openHandle(), ARTIFACTS[3], 200);
     });

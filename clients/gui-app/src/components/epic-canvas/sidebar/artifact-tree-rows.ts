@@ -413,7 +413,6 @@ export interface ArtifactTreeRowsInput {
   readonly nodeById: Readonly<Record<string, TreeNode>>;
   readonly childrenByParent: Readonly<Record<string, readonly string[]>>;
   readonly expandedIds: ReadonlySet<string>;
-  readonly visibleIds: ReadonlySet<string> | null;
   /** The panel's sort, `null` for the default one; `sortField` is its key. */
   readonly comparator: NodeComparator | null;
   readonly sortField: SortField;
@@ -461,11 +460,7 @@ function firstShownChild(
 ): string | null {
   const shown = childIds.find((childId) => {
     const child = read(childId);
-    return (
-      child !== undefined &&
-      input.treeFilter(child.type) &&
-      (input.visibleIds === null || input.visibleIds.has(childId))
-    );
+    return child !== undefined && input.treeFilter(child.type);
   });
   return shown ?? null;
 }
@@ -550,7 +545,6 @@ export function flattenArtifactTree(
     for (const childId of childIds) read(childId);
     const shown = filterPanelChildIds(childIds, input.nodeById, {
       treeFilter: input.treeFilter,
-      visibleIds: input.visibleIds,
       comparator: input.comparator,
       clock: null,
     });
@@ -726,7 +720,6 @@ function childListsHold(
         drawn,
         filterPanelChildIds(now, input.nodeById, {
           treeFilter: input.treeFilter,
-          visibleIds: input.visibleIds,
           comparator: null,
           clock: null,
         }),
@@ -782,7 +775,6 @@ function sameSettledInputs(
     before.pendingRoots === input.pendingRoots &&
     before.grouping === input.grouping &&
     before.expandedIds === input.expandedIds &&
-    before.visibleIds === input.visibleIds &&
     before.comparator === input.comparator &&
     before.sortField === input.sortField &&
     before.folderDirection === input.folderDirection &&

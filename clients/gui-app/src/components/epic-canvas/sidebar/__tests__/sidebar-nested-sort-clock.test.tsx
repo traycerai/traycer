@@ -287,7 +287,6 @@ describe("nested sidebar rows reorder by the clock of what their owners publishe
       ): readonly string[] =>
         filterPanelChildIds(childrenByParent[PARENT_ID], nodeById, {
           treeFilter: CHATS_TREE_FILTER,
-          visibleIds: null,
           comparator,
           clock: withClock,
         });

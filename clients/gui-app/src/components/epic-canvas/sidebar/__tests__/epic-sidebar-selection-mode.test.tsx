@@ -153,7 +153,6 @@ interface TestState {
   deletedArtifactsAvailable: boolean;
   activeArtifactId: string | null;
   openTileContentIds: ReadonlySet<string>;
-  artifactFilterKinds: ReadonlyArray<string>;
   chatFilterOwnership: "all" | "mine" | "others";
   /** The tab's front panel; the reveal is served only by the panel in front. */
   activeLeftPanelId: "artifacts" | "chats";
@@ -229,7 +228,6 @@ const testState = vi.hoisted<TestState>(() => ({
   deletedArtifactsAvailable: false,
   activeArtifactId: null,
   openTileContentIds: new Set<string>(),
-  artifactFilterKinds: [],
   chatFilterOwnership: "all",
   activeLeftPanelId: "artifacts",
   expandedIds: new Set<string>(),
@@ -334,8 +332,8 @@ vi.mock("@/components/epic-canvas/add-node-options", () => ({
   ARTIFACT_PANEL_EXCLUDED_TYPES: [],
 }));
 
-vi.mock("@/components/epic-canvas/sidebar/epic-sidebar-filter-menu", () => ({
-  ArtifactFilterMenu: () => <button type="button">Artifact filter</button>,
+vi.mock("@/components/epic-canvas/sidebar/epic-sidebar-sort-menu", () => ({
+  ArtifactSortMenu: () => <button type="button">Sort artifacts</button>,
 }));
 
 vi.mock("@/components/epic-canvas/sidebar/epic-terminal-sidebar", () => ({
@@ -913,7 +911,6 @@ vi.mock("@/stores/epics/left-panel-store", async (importOriginal) => {
       Mine: "mine",
       Others: "others",
     },
-    isArtifactFilterActive: () => testState.artifactFilterKinds.length > 0,
     isChatFilterActive: () => testState.chatFilterOwnership !== "all",
     matchesChatOwnershipFilter: (
       isOwnedByViewer: boolean,
@@ -923,11 +920,6 @@ vi.mock("@/stores/epics/left-panel-store", async (importOriginal) => {
       (ownership === "mine" ? isOwnedByViewer : !isOwnedByViewer),
     useAcknowledgedRootCreatePending: () => null,
     useActiveLeftPanelId: () => testState.activeLeftPanelId,
-    useArtifactFilter: () => ({
-      statuses: [],
-      kinds: testState.artifactFilterKinds,
-      read: "all",
-    }),
     useArtifactSort: () => ({ field: "updated", direction: "desc" }),
     useChatFilter: () => ({
       ownership: testState.chatFilterOwnership,
@@ -1340,7 +1332,6 @@ describe("epic sidebar selection mode", () => {
     testState.realOpenEpicHandle = null;
     testState.activeArtifactId = null;
     testState.openTileContentIds = new Set<string>();
-    testState.artifactFilterKinds = [];
     testState.chatFilterOwnership = "all";
     testState.activeLeftPanelId = "artifacts";
     testState.expandedIds = new Set<string>();
@@ -1384,7 +1375,6 @@ describe("epic sidebar selection mode", () => {
 
   it("scrolls to and flash-highlights a requested artifact row", async () => {
     seedArtifactTree();
-    testState.artifactFilterKinds = ["review"];
     usePanelHeaderSearchStore
       .getState()
       .openSearch(TAB_ID, "artifacts", "no match");
@@ -1427,7 +1417,7 @@ describe("epic sidebar selection mode", () => {
     });
   });
 
-  it("keeps artifact header actions in stable create, more, filter order", () => {
+  it("keeps artifact header actions in stable create, more, sort order", () => {
     seedArtifactTree();
 
     render(<EpicLeftPanelHost epicId={EPIC_ID} tabId={TAB_ID} />);
@@ -1436,11 +1426,11 @@ describe("epic sidebar selection mode", () => {
     expect(section.firstElementChild?.className).toContain("@container");
     const add = screen.getByRole("button", { name: "Add artifact" });
     const more = screen.getByTestId("epic-sidebar-more-artifacts");
-    const filter = screen.getByRole("button", { name: "Artifact filter" });
+    const sort = screen.getByRole("button", { name: "Sort artifacts" });
     expect(add.compareDocumentPosition(more)).toBe(
       Node.DOCUMENT_POSITION_FOLLOWING,
     );
-    expect(more.compareDocumentPosition(filter)).toBe(
+    expect(more.compareDocumentPosition(sort)).toBe(
       Node.DOCUMENT_POSITION_FOLLOWING,
     );
     expect(more.className).not.toContain("hidden");
@@ -1467,26 +1457,6 @@ describe("epic sidebar selection mode", () => {
 
     expect(screen.getByTestId("epic-artifact-sidebar-empty")).not.toBeNull();
     expect(screen.getByText("No artifacts yet.")).not.toBeNull();
-    expect(screen.queryByText("No artifacts match the filter.")).toBeNull();
-  });
-
-  it("shows the filtered artifact empty state when no artifacts match the filter", () => {
-    seedArtifactTree();
-    testState.artifactFilterKinds = ["review"];
-
-    render(<EpicLeftPanelHost epicId={EPIC_ID} tabId={TAB_ID} />);
-
-    expect(
-      screen.getByTestId("epic-artifact-sidebar-filter-empty"),
-    ).not.toBeNull();
-    expect(
-      screen.getByText("No matches for the current filters."),
-    ).not.toBeNull();
-    expect(
-      screen.getByText("Status or Type may be hiding artifacts."),
-    ).not.toBeNull();
-    expect(screen.queryByText(/Read state/)).toBeNull();
-    expect(screen.queryByText("No artifacts yet.")).toBeNull();
   });
 
   /**

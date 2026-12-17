@@ -1,46 +1,23 @@
-/**
- * The option sets and label text behind the Agents / Artifacts view menus.
- *
- * Everything here is data or a pure string builder, kept apart from the menu
- * components so the sidebar's nested desktop menu and the mobile switcher's
- * flat one offer the same choices in the same order and describe the resulting
- * view with the same words. A surface that reworded a summary - or listed its
- * facet values in a different order - would be describing a different view than
- * the one the shared store actually holds.
- */
-import type { EpicArtifactKind } from "@traycer/protocol/common/registry";
 import {
   SORT_DIRECTION,
   SORT_FIELD_LABELS,
   type SortMode,
 } from "@/lib/epic-sort";
 import {
-  ARTIFACT_STATUS,
   CHAT_ARCHIVE_VISIBILITY,
   CHAT_OWNERSHIP,
   isSortModeActive,
-  type ArtifactStatusFilter,
   type ChatArchiveVisibility,
   type ChatOwnershipFilter,
 } from "@/stores/epics/left-panel-store";
 
 /** The facets an Agents view menu can offer. */
 export type ChatViewDetail = "ordering" | "show" | "ownership";
-/** The facets an Artifacts view menu can offer. */
-export type ArtifactViewDetail = "ordering" | "status" | "type";
 
 export const CHAT_DETAIL_LABELS: Readonly<Record<ChatViewDetail, string>> = {
   ordering: "Ordering",
   show: "Show",
   ownership: "Ownership",
-};
-
-export const ARTIFACT_DETAIL_LABELS: Readonly<
-  Record<ArtifactViewDetail, string>
-> = {
-  ordering: "Ordering",
-  status: "Status",
-  type: "Type",
 };
 
 export const CHAT_OWNERSHIP_OPTIONS: ReadonlyArray<{
@@ -72,34 +49,6 @@ export function archiveVisibilityLabel(
       (option) => option.value === visibility,
     )?.label ?? "Unarchived only"
   );
-}
-
-export const ARTIFACT_STATUS_OPTIONS: ReadonlyArray<ArtifactStatusFilter> = [
-  ARTIFACT_STATUS.Todo,
-  ARTIFACT_STATUS.InProgress,
-  ARTIFACT_STATUS.Done,
-];
-
-export const ARTIFACT_KIND_OPTIONS: ReadonlyArray<EpicArtifactKind> = [
-  "spec",
-  "ticket",
-  "story",
-  "review",
-  "html",
-  "canvas",
-  "file",
-];
-
-/**
- * Summary for a multi-select facet: the single choice when there is one, a
- * count once there are several. Spelling out three or four labels would push
- * the summary past the width a menu row can show, and a truncated list reads as
- * if the hidden entries were not selected.
- */
-export function selectedSummary(labels: readonly string[]): string {
-  if (labels.length === 0) return "All";
-  if (labels.length === 1) return labels[0];
-  return `${labels.length} selected`;
 }
 
 /** One-line "how is this list ordered" summary: field plus a direction arrow. */

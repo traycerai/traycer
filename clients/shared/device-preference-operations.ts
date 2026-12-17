@@ -1,4 +1,3 @@
-import { epicArtifactKindSchema } from "@traycer/protocol/common/registry";
 import { z } from "zod";
 import {
   COMPOSER_DRAFTS_KEY,
@@ -70,23 +69,6 @@ export const devicePreferenceOperationSchema = z.discriminatedUnion("kind", [
     id: z.string(),
     ticked: z.boolean(),
     visibleIds: z.array(z.string()).readonly(),
-  }),
-  z.strictObject({
-    kind: z.literal("artifact-filter"),
-    epicId: z.string(),
-    change: z.discriminatedUnion("field", [
-      z.strictObject({
-        field: z.literal("statuses"),
-        item: z.literal([0, 1, 2]),
-        included: z.boolean(),
-      }),
-      z.strictObject({
-        field: z.literal("kinds"),
-        item: epicArtifactKindSchema,
-        included: z.boolean(),
-      }),
-      z.strictObject({ field: z.literal("clear"), resetSort: z.boolean() }),
-    ]),
   }),
   z.strictObject({
     kind: z.literal("workspace-folders-add"),
@@ -185,8 +167,6 @@ export function devicePreferenceOperationKey(
     case "list-remove":
     case "list-clear":
       return LIST_ROUTES[operation.list];
-    case "artifact-filter":
-      return "traycer-gui-app:left-panel";
     case "environment-tick":
       return "traycer-gui-app:side-tab-strip";
     case "notification-filters-reset":
@@ -263,7 +243,6 @@ export const PREFERENCE_FIELD_POLICIES: Readonly<
     operations("foldedSectionKeys"),
   ],
   "traycer-gui-app:worktrees-settings-view": [operations("tierFilters")],
-  "traycer-gui-app:left-panel": [operations("artifactFilterByEpicId")],
   "traycer-gui-app:notifications-filter": [operations("categories")],
   // One pick each, whose fields describe each other: a field-by-field merge of
   // two windows' picks would store a value neither window chose (Personal with

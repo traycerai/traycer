@@ -87,7 +87,6 @@ beforeEach(() => {
   });
   useLeftPanelStore.setState({
     artifactSortByEpicId: {},
-    artifactFilterByEpicId: {},
   });
   handle = openSeededArtifactStore(EPIC_ID, ARTIFACTS, null);
   render(

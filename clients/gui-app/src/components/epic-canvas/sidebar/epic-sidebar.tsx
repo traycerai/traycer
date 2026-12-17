@@ -55,7 +55,7 @@ import {
   TerminalsPanelActions,
   TerminalsPanelBody,
 } from "@/components/epic-canvas/sidebar/epic-terminal-sidebar";
-import { ArtifactFilterMenu } from "@/components/epic-canvas/sidebar/epic-sidebar-filter-menu";
+import { ArtifactSortMenu } from "@/components/epic-canvas/sidebar/epic-sidebar-sort-menu";
 import { DeletedArtifactsOpenMenuItem } from "@/components/epic-canvas/deleted-artifacts/deleted-artifacts-open-menu-item";
 import { FileTreeWorkspacePicker } from "@/components/epic-canvas/sidebar/file-tree-workspace-picker";
 import { FileTreePanelBodyForWorkspace } from "@/components/epic-canvas/sidebar/epic-sidebar-file-tree";
@@ -2483,7 +2483,7 @@ function OpeningArtifactActions(props: LeftPanelHeaderSlotProps) {
           testId="epic-sidebar-more-artifacts"
         />
       </DropdownMenu>
-      <ArtifactFilterMenu epicId={props.epicId} tabId={props.tabId} />
+      <ArtifactSortMenu epicId={props.epicId} tabId={props.tabId} />
     </div>
   );
 }
@@ -2512,7 +2512,7 @@ function ArtifactsPanelActions(props: LeftPanelHeaderSlotProps) {
         searching={props.mode === "search"}
         onCollapseAll={collapseAll}
       />
-      <ArtifactFilterMenu epicId={props.epicId} tabId={props.tabId} />
+      <ArtifactSortMenu epicId={props.epicId} tabId={props.tabId} />
     </div>
   );
 }

@@ -8,7 +8,7 @@ import {
 import { SwitcherRowActions } from "@/components/epic-canvas/mobile/switcher-row-actions";
 import { SwitcherNewArtifactMenu } from "@/components/epic-canvas/mobile/switcher-create-actions";
 import { useSwitcherActivate } from "@/components/epic-canvas/mobile/use-switcher-activate";
-import { useNarrowedSwitcherRecords } from "@/components/epic-canvas/mobile/switcher-record-order";
+import { useOrderedSwitcherRecords } from "@/components/epic-canvas/mobile/switcher-record-order";
 import {
   buildSwitcherArtifactTree,
   flattenSwitcherArtifactTree,
@@ -25,16 +25,7 @@ import {
 import { useDebouncedValue } from "@/hooks/ui/use-debounced-value";
 import { AgentSpinningDots } from "@/components/ui/agent-spinning-dots";
 import { Button } from "@/components/ui/button";
-import {
-  ARTIFACT_FILTER_EMPTY_DESCRIPTION,
-  FILTERED_EMPTY_TITLE,
-  useArtifactFilterMatchIds,
-} from "@/components/epic-canvas/sidebar/epic-sidebar-panel-filters";
-import {
-  useArtifactFilter,
-  useArtifactSort,
-  type ArtifactFilter,
-} from "@/stores/epics/left-panel-store";
+import { useArtifactSort } from "@/stores/epics/left-panel-store";
 import {
   useEpicArtifactRecords,
   useEpicPermissionRole,
@@ -89,14 +80,12 @@ interface SwitcherListProps {
 export function SwitcherArtifactsList(props: SwitcherListProps) {
   const { epicId, tabId, onClose } = props;
   const records = useEpicArtifactRecords();
-  const filtered = useMemo(
+  const artifactRecords = useMemo(
     () => records.filter((record) => record.type !== "chat"),
     [records],
   );
-  const artifactFilter = useArtifactFilter(epicId);
-  const artifacts = useNarrowedSwitcherRecords(
-    filtered,
-    useArtifactFilterMatchIds(epicId),
+  const artifacts = useOrderedSwitcherRecords(
+    artifactRecords,
     useArtifactSort(epicId),
   );
   const canMutate = isEditableRole(useEpicPermissionRole());
@@ -165,8 +154,6 @@ export function SwitcherArtifactsList(props: SwitcherListProps) {
       ) : (
         <SwitcherArtifactBrowseList
           artifacts={artifacts}
-          hasAnyArtifacts={filtered.length > 0}
-          filter={artifactFilter}
           epicId={epicId}
           tabId={tabId}
           onClose={onClose}
@@ -201,10 +188,8 @@ function readRootFontSizePx(): number {
 const ARTIFACT_ROW_OVERSCAN = 12;
 
 /**
- * The category's ordinary list: every artifact surviving the facet filters, in
- * the epic's sort order, each child grouped under whichever of its ancestors
- * survived with it. Search replaces this wholesale rather than narrowing it,
- * because the host ranks its own hits and that ranking is the answer.
+ * The category lists artifacts in the task's sort order and groups each child
+ * under its parent. Search displays the host's ranked results.
  *
  * Only the rows in and around the viewport are mounted. A big task has
  * hundreds of artifacts and each row is a button, an icon and an actions
@@ -213,8 +198,6 @@ const ARTIFACT_ROW_OVERSCAN = 12;
  */
 function SwitcherArtifactBrowseList(props: {
   readonly artifacts: ReadonlyArray<EpicTreeRecord>;
-  readonly hasAnyArtifacts: boolean;
-  readonly filter: ArtifactFilter;
   readonly epicId: string;
   readonly tabId: string;
   readonly onClose: () => void;
@@ -226,9 +209,12 @@ function SwitcherArtifactBrowseList(props: {
   );
   if (rows.length === 0) {
     return (
-      <SwitcherArtifactsEmpty
-        hasAnyArtifacts={props.hasAnyArtifacts}
-        filter={props.filter}
+      <SidebarPanelEmptyState
+        icon={FileText}
+        title="No artifacts yet."
+        description={null}
+        action={null}
+        testId="epic-artifact-sidebar-empty"
       />
     );
   }
@@ -473,36 +459,6 @@ function SwitcherArtifactSearchBody(props: {
         />
       ))}
     </div>
-  );
-}
-
-/**
- * Desktop's own artifact empty states, mounted rather than restated - same
- * component, icons, wording and test ids as the sidebar's artifact panel.
- */
-function SwitcherArtifactsEmpty(props: {
-  readonly hasAnyArtifacts: boolean;
-  readonly filter: ArtifactFilter;
-}) {
-  if (!props.hasAnyArtifacts) {
-    return (
-      <SidebarPanelEmptyState
-        icon={FileText}
-        title="No artifacts yet."
-        description={null}
-        action={null}
-        testId="epic-artifact-sidebar-empty"
-      />
-    );
-  }
-  return (
-    <SidebarPanelEmptyState
-      icon={FileText}
-      title={FILTERED_EMPTY_TITLE}
-      description={ARTIFACT_FILTER_EMPTY_DESCRIPTION}
-      action={null}
-      testId="epic-artifact-sidebar-filter-empty"
-    />
   );
 }
 

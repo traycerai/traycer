@@ -53,9 +53,7 @@ import {
 import { EpicViewTabContext } from "@/components/epic-canvas/view-tab-context";
 import { LazySidebarTooltipWrapper } from "@/components/epic-canvas/sidebar/lazy-sidebar-hover";
 import {
-  isArtifactFilterActive,
   useAcknowledgedRootCreatePending,
-  useArtifactFilter,
   useArtifactSort,
   useLocalRootCreatePending,
   type RootCreatePanelId,
@@ -73,10 +71,7 @@ import {
   useEpicCanvasStore,
   useIsActiveEpicArtifact,
 } from "@/stores/epics/canvas/store";
-import {
-  useSidebarNodeRevealRequest,
-  useVisibleSidebarNodeRevealRequest,
-} from "@/stores/epics/sidebar-node-reveal-store";
+import { useSidebarNodeRevealRequest } from "@/stores/epics/sidebar-node-reveal-store";
 import { usePanelHeaderSearchStore } from "@/stores/epics/panel-header-search-store";
 import {
   isOpenableEpicNodeKind,
@@ -110,7 +105,6 @@ import {
   startTransition,
   useCallback,
   useEffect,
-  useEffectEvent,
   useLayoutEffect,
   useMemo,
   useRef,
@@ -139,12 +133,7 @@ import {
   ArtifactRowView,
 } from "./artifact-row-view";
 import { useArtifactTreeSurface } from "./artifact-tree-surface";
-import {
-  applyVisibleFilter,
-  collectWithAncestors,
-  isFilteredTreeEmpty,
-  mergeForcedExpanded,
-} from "./epic-sidebar-filter";
+import { mergeForcedExpanded } from "./epic-sidebar-filter";
 import { useMaybeSidebarBulkSelection } from "./epic-sidebar-selection";
 import {
   artifactPendingRowKey,
@@ -157,14 +146,8 @@ import {
   type ArtifactTreeRow,
   type ArtifactTreeRowsInput,
 } from "./artifact-tree-rows";
-import {
-  ARTIFACT_FILTER_EMPTY_DESCRIPTION,
-  FILTERED_EMPTY_TITLE,
-  useArtifactFilterMatchIds,
-} from "./epic-sidebar-panel-filters";
 import { useShallow } from "zustand/react/shallow";
 import { useEpicStore } from "@/hooks/use-epic-store";
-import { arrayShallowEq } from "@/stores/epics/open-epic/projection-helpers";
 import type { OpenEpicState } from "@/stores/epics/open-epic/store";
 import {
   getSidebarNodeDragId,
@@ -398,44 +381,6 @@ function usePanelRootIds(
 }
 
 /**
- * Visible-id set for an active artifact filter (status / kind): the
- * filter's matches, expanded to include ancestors so a matched ticket nested
- * under a spec stays reachable in the rendered tree. `null` when no filter is
- * active.
- *
- * The two halves are separate because only the first is about the FILTER. The
- * ancestor pass is what a tree owes its own render path - a flat surface
- * filtering the same epic wants the matches and nothing else - so the match
- * producer lives in `epic-sidebar-panel-filters` and is shared, while the
- * expansion stays here with the tree that needs it.
- */
-function useArtifactVisibleIds(epicId: string): ReadonlySet<string> | null {
-  const matchIds = useArtifactFilterMatchIds(epicId);
-  const tree = useEpicTreeIndex();
-  return useStableIdSet(
-    useMemo(
-      () =>
-        matchIds === null
-          ? null
-          : collectWithAncestors([...matchIds], tree.nodeById),
-      [matchIds, tree],
-    ),
-  );
-}
-
-function sameIdSet(
-  a: ReadonlySet<string> | null,
-  b: ReadonlySet<string> | null,
-): boolean {
-  if (a === null || b === null) return a === b;
-  if (a.size !== b.size) return false;
-  for (const id of a) {
-    if (!b.has(id)) return false;
-  }
-  return true;
-}
-
-/**
  * The pending rows as last returned, while each derivation draws the same
  * ones. They are filtered against the roots, so every reorder of the roots
  * derives them again, usually as an empty list.
@@ -454,32 +399,6 @@ function useStablePendingRoots(
   ) {
     return held;
   }
-  setHeld(next);
-  return next;
-}
-
-/**
- * The list as last returned, while each write produces the same ids in the
- * same order. A filter drops roots from the panel's list, so a write that
- * reorders only roots it hides hands back an equal list.
- */
-function useStableIdList(next: readonly string[]): readonly string[] {
-  const [held, setHeld] = useState(next);
-  if (held === next || arrayShallowEq(held, next)) return held;
-  setHeld(next);
-  return next;
-}
-
-/**
- * The set as last returned, while each write produces the same ids. The
- * filter recomputes its matches on every write to the task; its readers (the
- * panel's grouping) compare by identity.
- */
-function useStableIdSet(
-  next: ReadonlySet<string> | null,
-): ReadonlySet<string> | null {
-  const [held, setHeld] = useState(next);
-  if (held === next || sameIdSet(held, next)) return held;
   setHeld(next);
   return next;
 }
@@ -538,7 +457,6 @@ function ActiveArtifactFolderReset(props: { readonly tabId: string }) {
         ? ""
         : [activeArtifactId, ...folderKeysOfActive].join("\n");
     forgetCollapsed(tabId, "artifacts", {
-      reason: "active",
       occasion,
       nodeIds: folderKeysOfActive,
     });
@@ -651,7 +569,7 @@ export function EmptyArtifacts() {
   );
 }
 
-// Panel body composes sort/filter/expansion/selection/pending-create hooks in
+// Panel body composes sort/expansion/selection/pending-create hooks in
 // a stable order; child row complexity is isolated below.
 // eslint-disable-next-line complexity
 export function ArtifactTreePanelBody(props: ArtifactTreePanelBodyProps) {
@@ -662,38 +580,13 @@ export function ArtifactTreePanelBody(props: ArtifactTreePanelBodyProps) {
     () => (isDefaultSort(sort) ? null : makeNodeComparator(sort)),
     [sort],
   );
-  const allRootIds = usePanelRootIds(comparator);
-  const filteredVisibleIds = useArtifactVisibleIds(epicId);
+  const rootIds = usePanelRootIds(comparator);
   const tree = useEpicTreeIndex();
   const rootFolderPaths = useRootArtifactFolderPaths();
   const revealRequest = useSidebarNodeRevealRequest(tabId);
-  const visibleRevealRequest = useVisibleSidebarNodeRevealRequest(tabId);
   const ancestorIdsOfReveal = useAncestorIds(revealRequest?.nodeId ?? null);
   const folderKeysOfReveal = useArtifactFolderKeysOf(
     revealRequest?.nodeId ?? null,
-  );
-  // Held by its ids: the union with a reveal's chain is built again on every
-  // write to the task while the reveal is up.
-  const visibleIds = useStableIdSet(
-    useMemo(() => {
-      if (
-        visibleRevealRequest === null ||
-        filteredVisibleIds === null ||
-        !Object.hasOwn(tree.nodeById, visibleRevealRequest.nodeId)
-      ) {
-        return filteredVisibleIds;
-      }
-      return new Set([
-        ...filteredVisibleIds,
-        ...collectWithAncestors([visibleRevealRequest.nodeId], tree.nodeById),
-      ]);
-    }, [filteredVisibleIds, tree, visibleRevealRequest]),
-  );
-  const rootIds = useStableIdList(
-    useMemo(
-      () => applyVisibleFilter(allRootIds, visibleIds),
-      [allRootIds, visibleIds],
-    ),
   );
   const grouping = useArtifactRootGrouping(rootIds, rootFolderPaths);
   const activeArtifactId = useActiveEpicArtifactId(tabId);
@@ -722,16 +615,10 @@ export function ArtifactTreePanelBody(props: ArtifactTreePanelBodyProps) {
   const folderKeysOfActive = useArtifactFolderKeysOf(activeArtifactId);
   const forcedExpandedIds = useMemo(() => {
     const ancestors = mergeForcedExpanded(
-      mergeForcedExpanded(ancestorIdsOfActive, ancestorIdsOfReveal),
-      visibleIds,
+      ancestorIdsOfActive,
+      ancestorIdsOfReveal,
     );
-    // Folders open for the same reasons artifacts do: above the active
-    // artifact, above a reveal, and above every match while a filter is on.
-    const folderKeys = [
-      ...folderKeysOfActive,
-      ...folderKeysOfReveal,
-      ...(visibleIds === null ? [] : grouping.folderKeys),
-    ];
+    const folderKeys = [...folderKeysOfActive, ...folderKeysOfReveal];
     if (folderKeys.length === 0) return ancestors;
     return new Set([...ancestors, ...folderKeys]);
   }, [
@@ -739,8 +626,6 @@ export function ArtifactTreePanelBody(props: ArtifactTreePanelBodyProps) {
     ancestorIdsOfReveal,
     folderKeysOfActive,
     folderKeysOfReveal,
-    grouping.folderKeys,
-    visibleIds,
   ]);
   const expandedIds = useEpicSidebarEffectiveExpanded(
     tabId,
@@ -764,33 +649,6 @@ export function ArtifactTreePanelBody(props: ArtifactTreePanelBodyProps) {
     },
     [tabId, panelId, expandAction],
   );
-
-  // Folders start closed, so a folder the person closed earlier must not keep
-  // hiding what a filter shows them: when a filter is set or changed, the
-  // folders above its matches drop that collapse and open as forced. The
-  // store does this once per filter, so closing one again holds until the
-  // next change, a remount of the panel included. The active artifact's
-  // folders are opened the same way by `ArtifactFolderActivationBridge`.
-  const forgetCollapsed = useEpicSidebarExpansionStore(
-    (s) => s.forgetCollapsed,
-  );
-  const artifactFilter = useArtifactFilter(epicId);
-  const forgetFolderCollapsesAboveMatches = useEffectEvent(
-    (occasion: string) => {
-      forgetCollapsed(tabId, panelId, {
-        reason: "filter",
-        occasion,
-        nodeIds: occasion === "" ? [] : grouping.folderKeys,
-      });
-    },
-  );
-  useEffect(() => {
-    forgetFolderCollapsesAboveMatches(
-      isArtifactFilterActive(artifactFilter)
-        ? JSON.stringify(artifactFilter)
-        : "",
-    );
-  }, [artifactFilter]);
 
   // Opens the way to a revealed row. The list scrolls to it, highlights it
   // and clears the request once the row is drawn.
@@ -877,7 +735,6 @@ export function ArtifactTreePanelBody(props: ArtifactTreePanelBodyProps) {
         nodeById: tree.nodeById,
         childrenByParent: tree.childrenByParent,
         expandedIds,
-        visibleIds,
         comparator,
         sortField: sort.field,
         // Folders come first in a level, by name in either direction under
@@ -898,7 +755,6 @@ export function ArtifactTreePanelBody(props: ArtifactTreePanelBodyProps) {
         sort.field,
         tree.childrenByParent,
         tree.nodeById,
-        visibleIds,
       ],
     ),
   );
@@ -968,34 +824,13 @@ export function ArtifactTreePanelBody(props: ArtifactTreePanelBodyProps) {
       })),
     [remPx, rowContext, rows],
   );
-  const filteredTreeEmpty = isFilteredTreeEmpty({
-    visibleIds,
-    rootIds,
-    localRootPending,
-    acknowledgedRootPending,
-    preAckRootCreates,
-    visiblePendingRootCreates,
-  });
-  const showEmptyState =
-    visibleIds === null && allRootIds.length === 0 && pendingRoots.length === 0;
+  const showEmptyState = rootIds.length === 0 && pendingRoots.length === 0;
 
   let panelContent: ReactNode;
   if (showEmptyState) {
     panelContent = (
       <div className="flex h-full flex-col">
         <EmptyArtifacts />
-      </div>
-    );
-  } else if (filteredTreeEmpty) {
-    panelContent = (
-      <div className="flex h-full flex-col">
-        <SidebarPanelEmptyState
-          icon={FileText}
-          title={FILTERED_EMPTY_TITLE}
-          description={ARTIFACT_FILTER_EMPTY_DESCRIPTION}
-          action={null}
-          testId="epic-artifact-sidebar-filter-empty"
-        />
       </div>
     );
   } else {

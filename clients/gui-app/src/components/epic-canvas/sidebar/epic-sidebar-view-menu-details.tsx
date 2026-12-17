@@ -1,61 +1,23 @@
-/**
- * The view-menu bodies shared by the desktop sidebar and the mobile switcher.
- *
- * Each export here is a leaf: it renders `DropdownMenu*` items for one facet of
- * the view and takes that facet's value and setter as props, holding no state
- * and reading no view state of its own. That is the whole line between this
- * file and its callers -
- * the surrounding menu decides how the facets are REACHED (the sidebar nests
- * them behind submenus, or drills into them when a rail is too narrow for two
- * columns; the phone lists them one after another in a single scrolling menu),
- * while what each facet SAYS and DOES lives here once.
- *
- * A facet duplicated per surface is how two surfaces silently disagree about
- * the same persisted view state, so callers compose these rather than
- * re-declaring them.
- */
-import type { CSSProperties } from "react";
+import { ArrowDownWideNarrow, ArrowUpNarrowWide } from "lucide-react";
 import {
-  ArrowDownWideNarrow,
-  ArrowUpNarrowWide,
-  RotateCcw,
-} from "lucide-react";
-import type { EpicArtifactKind } from "@traycer/protocol/common/registry";
-import {
-  DropdownMenuCheckboxItem,
-  DropdownMenuItem,
   DropdownMenuLabel,
   DropdownMenuRadioGroup,
   DropdownMenuRadioItem,
   DropdownMenuSeparator,
 } from "@/components/ui/dropdown-menu";
 import {
-  EPIC_NODE_ICONS,
-  EPIC_NODE_LABELS,
-} from "@/lib/artifacts/node-display";
-import {
-  ARTIFACT_SORT_FIELDS,
-  DEFAULT_SORT_MODE,
   SORT_DIRECTION,
   SORT_FIELD_LABELS,
   type SortField,
   type SortMode,
 } from "@/lib/epic-sort";
-import { cn } from "@/lib/utils";
-import { useSettingsStore } from "@/stores/settings/settings-store";
 import {
-  isSortModeActive,
-  type ArtifactStatusFilter,
   type ChatArchiveVisibility,
   type ChatOwnershipFilter,
 } from "@/stores/epics/left-panel-store";
-import { STATUS_DOT_CLASSES, STATUS_LABELS } from "./epic-sidebar-tree-shared";
 import {
-  ARTIFACT_KIND_OPTIONS,
-  ARTIFACT_STATUS_OPTIONS,
   CHAT_ARCHIVE_VISIBILITY_OPTIONS,
   CHAT_OWNERSHIP_OPTIONS,
-  type ArtifactViewDetail,
 } from "./epic-sidebar-view-menu-shared";
 
 /**
@@ -73,12 +35,6 @@ export function OrderingDetail(props: {
   readonly onFieldChange: (field: SortField) => void;
   readonly onToggleDirection: () => void;
 }) {
-  const resetOrdering = (): void => {
-    props.onFieldChange(DEFAULT_SORT_MODE.field);
-    if (props.sort.direction !== DEFAULT_SORT_MODE.direction) {
-      props.onToggleDirection();
-    }
-  };
   return (
     <>
       <DropdownMenuLabel>Order by</DropdownMenuLabel>
@@ -126,20 +82,6 @@ export function OrderingDetail(props: {
           Ascending
         </DropdownMenuRadioItem>
       </DropdownMenuRadioGroup>
-      {isSortModeActive(props.sort) ? (
-        <>
-          <DropdownMenuSeparator />
-          <DropdownMenuItem
-            onSelect={(event) => {
-              event.preventDefault();
-              resetOrdering();
-            }}
-          >
-            <RotateCcw className="size-4" />
-            Reset ordering
-          </DropdownMenuItem>
-        </>
-      ) : null}
     </>
   );
 }
@@ -202,99 +144,4 @@ export function ChatOwnershipDetail(props: {
       ))}
     </DropdownMenuRadioGroup>
   );
-}
-
-/** One Artifacts facet, chosen by `detail`. */
-export function ArtifactDetailContent(props: {
-  readonly detail: ArtifactViewDetail;
-  readonly filterStatuses: readonly ArtifactStatusFilter[];
-  readonly filterKinds: readonly EpicArtifactKind[];
-  readonly sort: SortMode;
-  readonly toggleStatus: (status: ArtifactStatusFilter) => void;
-  readonly toggleKind: (kind: EpicArtifactKind) => void;
-  readonly setSortField: (field: SortField) => void;
-  readonly toggleSortDirection: () => void;
-}) {
-  switch (props.detail) {
-    case "ordering":
-      return (
-        <OrderingDetail
-          fields={ARTIFACT_SORT_FIELDS}
-          sort={props.sort}
-          onFieldChange={props.setSortField}
-          onToggleDirection={props.toggleSortDirection}
-        />
-      );
-    case "status":
-      return (
-        <>
-          {ARTIFACT_STATUS_OPTIONS.map((status) => (
-            <DropdownMenuCheckboxItem
-              key={status}
-              checked={props.filterStatuses.includes(status)}
-              onCheckedChange={() => props.toggleStatus(status)}
-              onSelect={(event) => event.preventDefault()}
-            >
-              <span
-                className={cn(
-                  "size-2 shrink-0 rounded-full",
-                  STATUS_DOT_CLASSES[status],
-                )}
-              />
-              {STATUS_LABELS[status]}
-            </DropdownMenuCheckboxItem>
-          ))}
-        </>
-      );
-    case "type":
-      return (
-        <ArtifactTypeDetail
-          filterKinds={props.filterKinds}
-          toggleKind={props.toggleKind}
-        />
-      );
-  }
-}
-
-/**
- * Kind checkboxes, each carrying the icon the artifact's rows carry - including
- * the user's per-type icon colour, so the menu entry and the row it filters for
- * are recognizably the same thing.
- */
-function ArtifactTypeDetail(props: {
-  readonly filterKinds: readonly EpicArtifactKind[];
-  readonly toggleKind: (kind: EpicArtifactKind) => void;
-}) {
-  const artifactIconColors = useSettingsStore(
-    (state) => state.artifactIconColors,
-  );
-  const artifactIconColorMode = useSettingsStore(
-    (state) => state.artifactIconColorMode,
-  );
-
-  return ARTIFACT_KIND_OPTIONS.map((kind) => {
-    const TypeIcon = EPIC_NODE_ICONS[kind];
-    const iconStyle =
-      artifactIconColorMode === "byType"
-        ? ({ "--swatch": artifactIconColors[kind] } as CSSProperties)
-        : undefined;
-    return (
-      <DropdownMenuCheckboxItem
-        key={kind}
-        checked={props.filterKinds.includes(kind)}
-        onCheckedChange={() => props.toggleKind(kind)}
-        onSelect={(event) => event.preventDefault()}
-      >
-        <TypeIcon
-          className={cn(
-            "size-3.5",
-            artifactIconColorMode === "byType" && "text-[var(--swatch)]",
-            artifactIconColorMode === "none" && "text-muted-foreground",
-          )}
-          style={iconStyle}
-        />
-        {EPIC_NODE_LABELS[kind]}
-      </DropdownMenuCheckboxItem>
-    );
-  });
 }
