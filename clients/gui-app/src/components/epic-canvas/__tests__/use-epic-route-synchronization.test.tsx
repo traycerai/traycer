@@ -104,6 +104,7 @@ type CanvasStoreSlice = Pick<
   | "applyNestedRouteFocus"
   | "closeCanvasTab"
   | "retireSeededOpenerPane"
+  | "retireChatTileInstances"
   | "closedTilePayloadsByTabId"
   | "pendingCreateArtifactIds"
   | "stampLegacyTaskPanesInTab"
@@ -234,6 +235,7 @@ const testState = vi.hoisted<TestState>(() => ({
     applyNestedRouteFocus: vi.fn(),
     closeCanvasTab: vi.fn(),
     retireSeededOpenerPane: vi.fn(),
+    retireChatTileInstances: vi.fn(),
     closedTilePayloadsByTabId: {},
     pendingCreateArtifactIds: new Set<string>(),
     stampLegacyTaskPanesInTab: vi.fn(),
@@ -5206,7 +5208,7 @@ describe("useEpicRouteSynchronization closing a chat tab on a removal fact", () 
         );
       });
 
-      it("closes an untagged tab once its open is confirmed after the sweep has already kept it", async () => {
+      it("closes an untagged tab once its open is confirmed after the sweep has already kept it, and keeps no Back entry for it", async () => {
         await withRealCanvas(
           "Late confirmation",
           async ({ store, tabId, mount }) => {
@@ -5258,6 +5260,12 @@ describe("useEpicRouteSynchronization closing a chat tab on a removal fact", () 
             await waitFor(() => {
               expect(tileOf(store, tabId, instanceId)).toBeUndefined();
             });
+            // Back reopens a closed tile from this payload; the control's
+            // own close keeps one, so the chat's absence is the retirement.
+            const payloads =
+              store.getState().closedTilePayloadsByTabId[tabId] ?? {};
+            expect(payloads[instanceId]).toBeUndefined();
+            expect(payloads[control.instanceId]).toBeDefined();
           },
         );
       });

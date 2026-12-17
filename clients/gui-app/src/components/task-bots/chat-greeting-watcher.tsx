@@ -1,5 +1,4 @@
 import { useEffect } from "react";
-import { useShallow } from "zustand/react/shallow";
 import { useSnapshotLoading } from "@/components/epic-canvas/snapshots/snapshot-loading-context-value";
 import { useEpicStore } from "@/hooks/use-epic-store";
 import { openAskedNewBot } from "@/lib/bots-in-tasks/start-thread";
@@ -16,24 +15,14 @@ import {
   readChatGreeting,
 } from "@/stores/task-bots/chat-greeting-store";
 
-type UnarchivedRemovalFacts = Pick<
-  OpenEpicState,
-  "chatRetractions" | "absentIds" | "confirmedChatDeletions"
-> | null;
-
 /**
- * The facts that can remove a chat the task still lists, or `null` under
- * `whole` coverage, where only the held chats and the list's answer can.
+ * The ids a read by id answered `absent`, or `null` under `whole` coverage,
+ * where only the held chats and the list's answer decide absence.
  */
-function selectUnarchivedRemovalFacts(
+function selectUnarchivedAbsentIds(
   state: OpenEpicState,
-): UnarchivedRemovalFacts {
-  if (state.chatListCoverage !== "unarchived") return null;
-  return {
-    chatRetractions: state.chatRetractions,
-    absentIds: state.absentIds,
-    confirmedChatDeletions: state.confirmedChatDeletions,
-  };
+): ReadonlySet<string> | null {
+  return state.chatListCoverage === "unarchived" ? state.absentIds : null;
 }
 
 /**
@@ -50,9 +39,7 @@ export function ChatGreetingWatcher(props: {
   const chatRecordListAuthoritative = useEpicChatRecordListAuthoritative();
   const handle = useOpenEpicHandle();
   const chatIds = useEpicStore((state) => state.chats.allIds);
-  const unarchivedRemovalFacts = useEpicStore(
-    useShallow(selectUnarchivedRemovalFacts),
-  );
+  const unarchivedAbsentIds = useEpicStore(selectUnarchivedAbsentIds);
 
   // A bot this tab asked for whose create's answer a reload lost opens here
   // once its record arrives.
@@ -68,7 +55,7 @@ export function ChatGreetingWatcher(props: {
   // has answered, a reload's rows can lag its snapshot. It names a bare chat
   // id, so a retraction or an own delete, which could be another host's chat,
   // does not remove it. The prune re-runs when the held chats, the list's
-  // answer or an `unarchived` fact changes, never on a rename.
+  // answer or the `unarchived` absent ids change, never on a rename.
   useEffect(() => {
     if (!snapshotLoaded) return;
     const state = chatRemovalStateOf(handle.store.getState());
@@ -83,7 +70,7 @@ export function ChatGreetingWatcher(props: {
     epicId,
     handle,
     snapshotLoaded,
-    unarchivedRemovalFacts,
+    unarchivedAbsentIds,
   ]);
 
   return null;

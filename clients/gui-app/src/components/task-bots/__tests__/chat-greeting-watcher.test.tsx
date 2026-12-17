@@ -214,5 +214,23 @@ describe("ChatGreetingWatcher forgetting the greeting of a removed chat", () => 
 
       expect(readChatGreeting("late-chat")).toBeNull();
     });
+
+    it("does not re-check greetings for a retraction of another chat, and does for a change to the absent ids", () => {
+      holdFacts({
+        chatListCoverage: "unarchived",
+        chatRecordListAuthoritative: true,
+        absentIds: new Set(["late-chat"]),
+      });
+      greet("late-chat");
+      mountWatcher();
+      expect(readChatGreeting("late-chat")).not.toBeNull();
+      vi.setSystemTime(Date.now() + GRACE_MS + 1);
+
+      holdFacts({ chatRetractions: { "unrelated-chat": "deleted" } });
+      expect(readChatGreeting("late-chat")).not.toBeNull();
+
+      holdFacts({ absentIds: new Set(["late-chat", "another-chat"]) });
+      expect(readChatGreeting("late-chat")).toBeNull();
+    });
   });
 });

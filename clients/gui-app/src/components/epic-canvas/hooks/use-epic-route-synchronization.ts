@@ -382,6 +382,9 @@ export function useEpicRouteSynchronization(
     (s) => s.applyNestedRouteFocus,
   );
   const closeCanvasTab = useEpicCanvasStore((s) => s.closeCanvasTab);
+  const retireChatTileInstances = useEpicCanvasStore(
+    (s) => s.retireChatTileInstances,
+  );
   const [nestedRouteRetryToken, setNestedRouteRetryToken] = useState(0);
   const pendingCreateArtifactIds = useEpicCanvasStore(
     (s) => s.pendingCreateArtifactIds,
@@ -1109,12 +1112,14 @@ export function useEpicRouteSynchronization(
     handle.store,
     useShallow(selectChatRemovalFacts),
   );
-  // Under `unarchived` coverage an open confirmed later can name the owner an
-  // own delete matches, so a change to the held opens re-runs the sweep.
+  // Under `unarchived` coverage an open confirmed later can name the owner a
+  // held own delete matches, so while one is held a change to the held opens
+  // re-runs the sweep.
   const chatOpensRevision = useSyncExternalStore(
     subscribeChatOpenExpectations,
     () =>
-      chatRemovalFacts.chatListCoverage === "unarchived"
+      chatRemovalFacts.chatListCoverage === "unarchived" &&
+      chatRemovalFacts.confirmedChatDeletions.length > 0
         ? readChatOpenExpectationsRevision()
         : 0,
   );
@@ -1193,14 +1198,22 @@ export function useEpicRouteSynchronization(
           chatRemovalOutranksPresence(tile, recordContext)) &&
         !keepsTile(tile),
     );
+    // A close on a fact that outranks presence may rest on the owner this
+    // instance's own confirmed open names, which goes with the instance. Its
+    // reopen and Back/Forward entries are retired while the proof is held.
+    const retired = new Set<string>();
     for (const pane of collectPanes(canvas.root)) {
       for (const instanceId of pane.tabInstanceIds) {
         const tab = canvas.tilesByInstanceId[instanceId];
         if (tab === undefined) continue;
         if (keepsTile(tab)) continue;
+        if (chatRemovalOutranksPresence(tab, recordContext)) {
+          retired.add(tab.instanceId);
+        }
         closeCanvasTab(tabId, pane.id, tab.instanceId);
       }
     }
+    if (retired.size > 0) retireChatTileInstances(epicId, retired);
   }, [
     snapshotLoaded,
     recordSweepRuns,
@@ -1218,6 +1231,7 @@ export function useEpicRouteSynchronization(
     epicId,
     tabId,
     closeCanvasTab,
+    retireChatTileInstances,
   ]);
 }
 
