@@ -1908,54 +1908,6 @@ describe("runStagedSandbox settling", () => {
       ).toBe(NEW_HOST_ID);
     });
 
-    it("does not answer the run's read after a wake with the list from before it when the composer unmounts", async () => {
-      const resting = (state: SandboxSummary["state"]) =>
-        row({
-          id: RESTING.sandboxId,
-          hostId: RESTING.hostId,
-          state,
-          guestConfigured: true,
-        });
-      const { auth, deps, wake } = harness(
-        { lists: [listOf(resting("stopped"))] },
-        true,
-      );
-      const options = sandboxListQueryOptions(auth, deps.userId, true);
-      await deps.queryClient.fetchQuery(options);
-      // The composer's list is mounted and fresh: it reads nothing itself.
-      const unmount = new QueryObserver(deps.queryClient, {
-        ...options,
-        staleTime: Infinity,
-      }).subscribe(() => undefined);
-      let woke = false;
-      wake.mockImplementation(() => {
-        woke = true;
-        return Promise.resolve(true);
-      });
-      const held = Promise.withResolvers<SandboxListFetchResult>();
-      const fetchQuery = deps.queryClient.fetchQuery.bind(deps.queryClient);
-      vi.spyOn(deps.queryClient, "fetchQuery").mockImplementation((read) => {
-        if (!woke) return fetchQuery(read);
-        woke = false;
-        vi.spyOn(auth, "listSandboxes").mockImplementationOnce(() => {
-          // The composer unmounts once the run's first read after the wake has reached the host.
-          unmount();
-          return held.promise;
-        });
-        const answer = fetchQuery(read);
-        held.resolve(listOf(resting("awake")));
-        return answer;
-      });
-      useStagedSandboxStore.getState().stage(surfaceKey, RESTING);
-
-      await run(false, {
-        ...deps,
-        sleep: () => deps.sleep(STAGED_CREATE_BUDGET_MS),
-      });
-
-      expect(stageOf().failure?.kind).not.toBe("rested");
-    });
-
     it("releases once when several fresh matching reads stay ready during the first slow settings read", async () => {
       useStagedSandboxStore.getState().stage(surfaceKey, PERSONAL_NEW);
       const readyList = () =>

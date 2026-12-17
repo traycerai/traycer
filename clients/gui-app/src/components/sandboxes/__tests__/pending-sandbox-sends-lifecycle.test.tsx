@@ -18,6 +18,7 @@ import {
   RESUME_TARGET,
   answerHost,
   answerSandboxRows,
+  answerReadySettings,
   READY_SETTINGS_STATUS,
   CODEX_DOWNLOADING,
   CODEX_READY,
@@ -2919,6 +2920,15 @@ describe("a durable dispatch claim and its sandbox's lifecycle", () => {
     status: PendingSandboxSendDispatch["status"],
     sandboxId: string,
   ): Promise<PendingSandboxSendDispatch["input"]> {
+    return seedClaimRecord(kind, sandboxId, { status });
+  }
+
+  /** A saved claim with the given status and, if any, the start it confirmed. */
+  async function seedClaimRecord(
+    kind: Kind,
+    sandboxId: string,
+    claim: Pick<PendingSandboxSendDispatch, "status" | "confirmedStart">,
+  ): Promise<PendingSandboxSendDispatch["input"]> {
     const input = claimInput(kind);
     usePendingSandboxSendStore.getState().add(
       pendingSend({
@@ -2929,7 +2939,7 @@ describe("a durable dispatch claim and its sandbox's lifecycle", () => {
             : { kind: "chat", parentId: null, placement: null },
         dispatch: {
           input,
-          status,
+          ...claim,
           delivery: {
             chatId: input.chatId,
             hostId: SANDBOX_HOST,
@@ -3061,6 +3071,103 @@ describe("a durable dispatch claim and its sandbox's lifecycle", () => {
     });
     expect(createChatCalls()).toEqual([]);
   });
+
+  /** From now on no settings read answers, as a fresh read that never does. */
+  function settingsNeverAnswer(): void {
+    mocks.settingsStatus = undefined;
+    mocks.settingsReady = false;
+  }
+
+  it("sends a claimed message on its claim's confirmation while the claimed row's own settings read has not answered", async () => {
+    seed(SEEDED);
+    answerHost(SANDBOX_HOST, CODEX_READY);
+    const state = usePendingSandboxSendStore.getState();
+    const begin = state.beginDispatch;
+    // The claim is made on ready settings; the claimed row's read never answers.
+    const claims = vi
+      .spyOn(state, "beginDispatch")
+      .mockImplementation((id, dispatch) => {
+        const written = begin(id, dispatch);
+        settingsNeverAnswer();
+        return written;
+      });
+    onTestFinished(() => claims.mockRestore());
+    mount();
+
+    await waitForCreateChats(1);
+    await settleAsyncWork();
+    expect(claims).toHaveBeenCalledTimes(1);
+    expect(createChatCalls().map((call) => call.input)).toEqual([
+      claims.mock.calls[0]?.[1].input,
+    ]);
+    expect(screen.queryByText("Applying settings…")).toBeNull();
+  });
+
+  it("sends a claim made in another window or before a reload once a list read shows the same start, with no settings read", async () => {
+    const row = rowIn("awake");
+    const input = await seedClaimRecord("chat", SANDBOX_ID, {
+      status: "sending",
+      confirmedStart: {
+        lastTransitionAt: row.lastTransitionAt,
+        stamp: 999,
+        page: performance.timeOrigin - 1,
+      },
+    });
+    settingsNeverAnswer();
+    answerSandboxRows([row], FRESH);
+    answerHost(SANDBOX_HOST, CODEX_READY);
+    mount();
+
+    await waitForCreateChats(1);
+    await settleAsyncWork();
+    expect(createChatCalls().map((call) => call.input)).toEqual([input]);
+  });
+
+  it.each([
+    {
+      start: "a new start after the claim",
+      claimedAt: -1,
+      stampShift: 0,
+      page: performance.timeOrigin - 1,
+    },
+    {
+      start: "a re-admission on the claiming page",
+      claimedAt: 0,
+      stampShift: 1,
+      page: performance.timeOrigin,
+    },
+  ])(
+    "holds a claim on $start until that start's own settings answer",
+    async ({ claimedAt, stampShift, page }) => {
+      const row = rowIn("awake");
+      const stamp = useSetupAfter.getState().get(SANDBOX_HOST)?.stamp ?? 0;
+      const input = await seedClaimRecord("chat", SANDBOX_ID, {
+        status: "sending",
+        confirmedStart: {
+          lastTransitionAt: row.lastTransitionAt + claimedAt,
+          stamp: stamp + stampShift,
+          page,
+        },
+      });
+      settingsNeverAnswer();
+      answerSandboxRows([row], FRESH);
+      answerHost(SANDBOX_HOST, CODEX_READY);
+      mount();
+
+      await waitFor(() => {
+        expect(
+          screen.getByTestId("pending-sandbox-dispatch").textContent,
+        ).toContain("Applying settings…");
+      });
+      await settleAsyncWork();
+      expect(createChatCalls()).toEqual([]);
+
+      answerReadySettings();
+      answerSandboxRows([row], FRESH + 1);
+      await waitForCreateChats(1);
+      expect(createChatCalls().map((call) => call.input)).toEqual([input]);
+    },
+  );
 
   it("offers Retry only once the stored claim reads uncertain, so a click is never lost to a view that runs ahead", async () => {
     await seedClaim("chat", "sending", SANDBOX_ID);

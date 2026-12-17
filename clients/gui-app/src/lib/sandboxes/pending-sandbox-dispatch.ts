@@ -387,8 +387,7 @@ async function recordLatchedMarkedOutcome(
  */
 export async function claimMarkedPendingDispatch(
   send: PendingSandboxSend,
-  input: PendingSandboxSendDispatch["input"],
-  delivery: PendingSandboxSendDispatch["delivery"],
+  claim: PendingSandboxSendDispatch,
   operationCurrent: () => boolean,
 ): Promise<"claimed" | "held" | "uncertain" | "unproved"> {
   if (dispatchesInFlight.has(send.id)) return "unproved";
@@ -407,7 +406,7 @@ export async function claimMarkedPendingDispatch(
           modelReady: true,
           stageCurrent:
             stage?.phase === "handoff" &&
-            stage.createdHostId === input.hostId &&
+            stage.createdHostId === claim.input.hostId &&
             stage.failure === null,
         },
         proof,
@@ -417,11 +416,7 @@ export async function claimMarkedPendingDispatch(
       proof.state === "unclaimed" &&
       decision.effects.includes("persist-claim")
     ) {
-      const claimed: PendingSandboxSendDispatch = structuredClone({
-        input,
-        status: "sending",
-        delivery,
-      });
+      const claimed: PendingSandboxSendDispatch = structuredClone(claim);
       result = proof.claim(
         pendingSandboxSendRecordText({
           ...send,

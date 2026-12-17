@@ -332,6 +332,7 @@ import { toast } from "sonner";
 import {
   pendingSendSurfaceKey,
   usePendingSandboxSendStore,
+  type ConfirmedSandboxStart,
   type PendingSandboxSend,
   type PendingSandboxSendDispatch,
   type PendingSandboxSendRequest,
@@ -1053,13 +1054,15 @@ function PendingSendDelivery(
     props.chatLineReady,
   );
   // Preparation can outlive the settings read, the connection or this row.
-  const liveSettings = useRef<(() => boolean) | null>(null);
+  const liveSettings = useRef<(() => ConfirmedSandboxStart | null) | null>(
+    null,
+  );
   useLayoutEffect(() => {
-    liveSettings.current = client === null ? null : sandbox.settingsCurrent;
+    liveSettings.current = client === null ? null : sandbox.confirmedStart;
     return () => {
       liveSettings.current = null;
     };
-  }, [client, sandbox.settingsCurrent]);
+  }, [client, sandbox.confirmedStart]);
   const event = sandboxObservation(stageBlocker(stage), environment);
   const plan = transitionPendingSend(
     pendingSendState(send, stageBlocker(stage)),
@@ -1090,12 +1093,11 @@ function PendingSendDelivery(
     );
     if (resolved === null || executePendingStageDecision(resolved, runner))
       return;
-    function settingsCurrent(latest: StagedSandbox): boolean {
-      return (
-        latest.clientRequestId === stage.clientRequestId &&
-        latest.createdSandboxId === stage.createdSandboxId &&
-        liveSettings.current?.() === true
-      );
+    function settingsCurrent(latest: StagedSandbox) {
+      return latest.clientRequestId === stage.clientRequestId &&
+        latest.createdSandboxId === stage.createdSandboxId
+        ? (liveSettings.current?.() ?? null)
+        : null;
     }
     executePendingReadiness({
       settingsCurrent,
@@ -1246,10 +1248,13 @@ function executePendingStageDecision(
   return false;
 }
 
+/** The start whose settings a claim may rely on, or null: no claim now. */
+type SettingsCurrent = (latest: StagedSandbox) => ConfirmedSandboxStart | null;
+
 /** Executes the query and preparation effects after the owner checked identity and mailbox. */
 function executePendingReadiness(input: {
   readonly decision: PendingSendTransition;
-  readonly settingsCurrent: (latest: StagedSandbox) => boolean;
+  readonly settingsCurrent: SettingsCurrent;
   readonly send: PendingSandboxSend;
   readonly stage: StagedSandbox;
   readonly client: HostClient<HostRpcRegistry> | null;
@@ -1293,7 +1298,7 @@ function executePendingReadiness(input: {
 /** Executes preparation against the same destination observation the kernel authorized. */
 function preparePendingReadySend(input: {
   readonly send: PendingSandboxSend;
-  readonly settingsCurrent: (latest: StagedSandbox) => boolean;
+  readonly settingsCurrent: SettingsCurrent;
   readonly stage: StagedSandbox;
   readonly client: HostClient<HostRpcRegistry> | null;
   readonly prepareFixFile: PrepareSetupFixFile;
@@ -1649,6 +1654,21 @@ function stageRestedAt(
 const readyStamp = (row: SandboxSummary | null) =>
   row && setup.setupFor(row.hostId)?.stamp;
 
+/** A claim made on its start's confirmed settings needs no second read while the row shows that start. */
+function claimedStartCurrent(
+  dispatch: PendingSandboxSendDispatch,
+  row: SandboxSummary | null,
+): boolean {
+  const start = dispatch.confirmedStart;
+  if (!start || !row || row.id !== dispatch.delivery.sandboxId) return false;
+  if (row.lastTransitionAt !== start.lastTransitionAt) return false;
+  const stamp = readyStamp(row);
+  if (!stamp || row.guestConfigured === false || !setup.admitted(row))
+    return false;
+  // The stamp counts this page's list reads: another page can't compare it.
+  return start.page !== performance.timeOrigin || stamp === start.stamp;
+}
+
 const settingsAnswered = (settings: {
   ready: boolean;
   data: unknown;
@@ -1664,7 +1684,7 @@ function useWatchedSandboxRow(
   readonly ready: boolean;
   readonly refetch: () => Promise<unknown>;
   readonly environment: PendingSendFacts;
-  readonly settingsCurrent: () => boolean;
+  readonly confirmedStart: () => ConfirmedSandboxStart | null;
   readonly rowState: HostSandboxState | null;
 } {
   const stage = readStagedSandbox(surfaceKey) ?? send?.stopStage ?? null;
@@ -1750,7 +1770,7 @@ function useWatchedSandboxRow(
     ready: row.ready,
     refetch: row.refetch,
     environment,
-    settingsCurrent: () =>
+    confirmedStart: () =>
       environment.host === "awake" &&
       !environment.frozen &&
       environment.settingsReady &&
@@ -1758,7 +1778,13 @@ function useWatchedSandboxRow(
       !!row.row &&
       setup.admitted(row.row) &&
       readyStamp(row.row) === stamp &&
-      settings.readyNow(),
+      settings.readyNow()
+        ? {
+            lastTransitionAt: row.row.lastTransitionAt,
+            stamp,
+            page: performance.timeOrigin,
+          }
+        : null,
     rowState,
   };
 }
@@ -1977,7 +2003,7 @@ function isAgentReadinessFailure(failure: StagedSandbox["failure"]): boolean {
  */
 function prepareAndDeliverSend(input: {
   readonly send: PendingSandboxSend;
-  readonly settingsCurrent: (latest: StagedSandbox) => boolean;
+  readonly settingsCurrent: SettingsCurrent;
   readonly hostId: string;
   readonly client: HostClient<HostRpcRegistry>;
   readonly prepareFixFile: PrepareSetupFixFile;
@@ -2260,7 +2286,7 @@ type CreateChatAsync = (
 
 /** Records the exact chat payload durably before any host request can begin. */
 function deliverPendingSend(input: {
-  readonly settingsCurrent: (latest: StagedSandbox) => boolean;
+  readonly settingsCurrent: SettingsCurrent;
   readonly send: PendingSandboxSend;
   readonly stage: StagedSandbox;
   readonly hostId: string;
@@ -2272,8 +2298,9 @@ function deliverPendingSend(input: {
   const { send, hostId, settings } = input;
   if (send.request.kind !== "chat" && send.request.kind !== "message") return;
   // Both the local claim and the desktop proof write synchronously from here.
-  if (!input.settingsCurrent(input.stage)) return;
-  claimPendingDispatch(send, input.stage, {
+  const confirmedStart = input.settingsCurrent(input.stage);
+  if (confirmedStart === null) return;
+  claimPendingDispatch(send, input.stage, confirmedStart, {
     epicId: send.epicId,
     hostId,
     parentId: send.request.kind === "chat" ? send.request.parentId : null,
@@ -2315,7 +2342,7 @@ function deliverPendingSend(input: {
 
 /** Fork boundary and destination are fixed in the same durable dispatch claim. */
 function deliverPendingFork(input: {
-  readonly settingsCurrent: (latest: StagedSandbox) => boolean;
+  readonly settingsCurrent: SettingsCurrent;
   readonly send: PendingSandboxSend;
   readonly request: Extract<PendingSandboxSendRequest, { kind: "fork" }>;
   readonly stage: StagedSandbox;
@@ -2347,8 +2374,9 @@ function deliverPendingFork(input: {
     );
     return;
   }
-  if (!input.settingsCurrent(stage)) return;
-  claimPendingDispatch(send, stage, {
+  const confirmedStart = input.settingsCurrent(stage);
+  if (confirmedStart === null) return;
+  claimPendingDispatch(send, stage, confirmedStart, {
     epicId: send.epicId,
     hostId,
     parentId: request.parentId,
@@ -2368,6 +2396,7 @@ function deliverPendingFork(input: {
 function claimPendingDispatch(
   send: PendingSandboxSend,
   stage: StagedSandbox,
+  confirmedStart: ConfirmedSandboxStart,
   input: PendingSandboxSendDispatch["input"],
 ): void {
   const now = Date.now();
@@ -2380,15 +2409,19 @@ function claimPendingDispatch(
       Math.round((now - (stage.startedAt ?? now)) / 1000),
     ),
   };
-  if (Object.hasOwn(send, "landingSource")) {
-    claimMarkedPendingSend(send, stage, input, delivery);
-    return;
-  }
-  const claimed = usePendingSandboxSendStore.getState().beginDispatch(send.id, {
+  const claim: PendingSandboxSendDispatch = {
     input,
     status: "sending",
     delivery,
-  });
+    confirmedStart,
+  };
+  if (Object.hasOwn(send, "landingSource")) {
+    claimMarkedPendingSend(send, stage, claim);
+    return;
+  }
+  const claimed = usePendingSandboxSendStore
+    .getState()
+    .beginDispatch(send.id, claim);
   if (!claimed) {
     const decision = transitionPendingSend(
       pendingSendState(send, stageBlocker(stage)),
@@ -2410,13 +2443,12 @@ function claimPendingDispatch(
 function claimMarkedPendingSend(
   send: PendingSandboxSend,
   stage: StagedSandbox,
-  input: PendingSandboxSendDispatch["input"],
-  delivery: PendingSandboxSendDispatch["delivery"],
+  claim: PendingSandboxSendDispatch,
 ): void {
   const latest = readPendingSandboxSend(send.id);
   const reservation = capturePendingSandboxSendReservation(send.id);
   if (latest === null || reservation === null) return;
-  void claimMarkedPendingDispatch(latest, input, delivery, reservation).then(
+  void claimMarkedPendingDispatch(latest, claim, reservation).then(
     (claimed) => {
       if (claimed !== "held") return;
       const decision = transitionPendingSend(
@@ -3235,7 +3267,8 @@ function usePendingDispatchLifecycle(
   const environment = sandboxEnvironment(row, {
     ...UNKNOWN_PENDING_SEND_FACTS,
     clientReady: !clientMissing,
-    settingsReady: settingsAnswered(settings),
+    settingsReady:
+      settingsAnswered(settings) || claimedStartCurrent(dispatch, row.row),
     agentReady: true,
     modelReady: true,
     wakeInFlight: false,
@@ -3659,7 +3692,8 @@ function PendingDispatchItem(props: {
   );
   const stage = useStagedSandbox(pendingSendSurfaceKey(props.id));
   if (send === null) return null;
-  const settingsReady = settingsAnswered(settings);
+  const settingsReady =
+    settingsAnswered(settings) || claimedStartCurrent(props.dispatch, row.row);
   const { line, retryable, capacityWaitSummary } = pendingDispatchView(
     send,
     props.dispatch,
