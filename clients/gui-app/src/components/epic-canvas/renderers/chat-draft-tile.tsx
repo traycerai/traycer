@@ -54,6 +54,7 @@ import { useWritePress, writePressEnded } from "@/hooks/use-write-press";
 import { useWriteSlot } from "@/hooks/use-write-slot";
 import { useWorktreeListBindingsForEpicForClient } from "@/hooks/worktree/use-worktree-list-bindings-for-epic-query";
 import {
+  FirstSendValidationError,
   recoverChatDraft,
   sendChatDraft,
 } from "@/lib/bots-in-tasks/first-send";
@@ -528,6 +529,7 @@ function DraftEditor({ draft, active }: { draft: ChatDraft; active: boolean }) {
         ),
         settings,
         workspaceMode,
+        flushLocalDraft: local.flush,
         dispatch: async (request, files) => {
           const current = () =>
             !writePressEnded(press) &&
@@ -568,7 +570,13 @@ function DraftEditor({ draft, active }: { draft: ChatDraft; active: boolean }) {
         if (lock) await submitDraft();
         else setProblem("This draft is already being sent.");
       })
-      .catch(() => setProblem("Couldn't confirm the send. Try again."))
+      .catch((error: unknown) =>
+        setProblem(
+          error instanceof FirstSendValidationError
+            ? error.message
+            : "Couldn't confirm the send. Try again.",
+        ),
+      )
       .finally(release);
   };
   const banner = (

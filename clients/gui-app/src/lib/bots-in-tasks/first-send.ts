@@ -35,10 +35,18 @@ import {
   stripInlineImageHashes,
 } from "@/lib/composer/image-atoms";
 
+export class FirstSendValidationError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = "FirstSendValidationError";
+  }
+}
+
 interface FirstSend {
   settings: ChatRunSettings | null;
   workspaceMode: WorktreeBindingWorkspaceMode | null;
   content?: JsonContent;
+  flushLocalDraft: (() => Promise<void> | void) | null;
   dispatch: (
     request: CreateChatRequestV18,
     files: ChatDraft["files"],
@@ -51,7 +59,7 @@ function openingSettings(
 ): Pick<CreateChatRequestV18, "settings"> {
   if (!draft.thread) {
     if (input.settings === null || input.workspaceMode === null)
-      throw new Error(
+      throw new FirstSendValidationError(
         "Check the bot's settings and task folders before sending.",
       );
     return { settings: input.settings };
@@ -61,14 +69,16 @@ function openingSettings(
   for (const key of CHAT_SETTINGS_OVERRIDE_MASK_KEYS) {
     if (!overrideMask[key]) delete picks[key];
     else if (picks[key] === undefined)
-      throw new Error("Choose the missing thread setting before sending.");
+      throw new FirstSendValidationError(
+        "Choose the missing thread setting before sending.",
+      );
   }
   if (!overrideMask.profileId) delete picks.profileBinding;
   // A reload can interrupt a provider switch before that provider's model
   // list answers. Only the selected provider can complete the masked pick.
   if (picks.model === "") {
     if (!input.settings?.model || input.settings.harnessId !== picks.harnessId)
-      throw new Error("Choose a model before sending.");
+      throw new FirstSendValidationError("Choose a model before sending.");
     picks.model = input.settings.model;
   }
   return Object.keys(picks).length > 0 ? { settings: picks } : {};
@@ -286,6 +296,7 @@ export async function sendChatDraft(
   } catch (error) {
     outcome = failure(error);
   }
+  if (input.flushLocalDraft !== null) await input.flushLocalDraft();
   const saved = await changeChatDraft(pending, (current) => {
     if (current.token !== pending.token) return current;
     return recordOutcome(current, outcome, mismatch);

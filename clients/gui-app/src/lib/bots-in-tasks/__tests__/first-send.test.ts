@@ -114,6 +114,7 @@ function sendOf(rig: Rig, draft: ChatDraft, dispatch: Dispatch) {
   return rig.send.sendChatDraft(draft, {
     settings: bot ? SETTINGS : null,
     workspaceMode: bot ? deriveWorkspaceMode(1, null) : null,
+    flushLocalDraft: null,
     dispatch,
   });
 }
@@ -359,6 +360,7 @@ describe("the first Send of a bot draft", () => {
       r.send.sendChatDraft(draft, {
         settings: null,
         workspaceMode: null,
+        flushLocalDraft: null,
         dispatch,
       }),
     ).rejects.toThrow(
@@ -401,6 +403,7 @@ describe("the first Send of a bot draft", () => {
       await r.send.sendChatDraft(draft, {
         settings: SETTINGS,
         workspaceMode: deriveWorkspaceMode(folders, null),
+        flushLocalDraft: null,
         dispatch,
       });
 
@@ -805,6 +808,36 @@ describe("an edit made while the first Send is out", () => {
 
     expect(again).not.toHaveBeenCalled();
   });
+
+  it("awaits flushLocalDraft after dispatch resolves and before recordOutcome compares revisions", async () => {
+    const r = await rig();
+    const draft = await typed(r, THREAD_TARGET, "sent words");
+    const flushing = Promise.withResolvers<void>();
+    const allowFlush = Promise.withResolvers<void>();
+
+    const sending = r.send.sendChatDraft(draft, {
+      settings: null,
+      workspaceMode: null,
+      flushLocalDraft: async () => {
+        flushing.resolve();
+        await allowFlush.promise;
+        await r.store.editChatDraft(await stored(r, draft), {
+          content: doc("sent words, then more"),
+        });
+      },
+      dispatch: created(draft),
+    });
+
+    await flushing.promise;
+    expect((await stored(r, draft)).destination).toBeNull();
+    allowFlush.resolve();
+    await sending;
+
+    const after = await stored(r, draft);
+    expect(after.destination).toBe(draft.chatId);
+    expect(after.content).toEqual(doc("sent words, then more"));
+    expect(after.issue).toMatchObject({ code: "unsent", retryable: false });
+  });
 });
 
 describe("a later edit once the sent chat is here", () => {
@@ -1157,7 +1190,7 @@ describe("a send the host answers with a mismatch", () => {
 
     const after = await stored(r, draft);
     expect(after.destination).toBeNull();
-    expect(after.issue).not.toBeNull();
+    expect(after.issue).toMatchObject({ code: "mismatch", retryable: false });
     expect(after.content).toEqual(doc("my words"));
     const { readComposerDraftSnapshot } =
       await import("@/stores/composer/composer-draft-store");

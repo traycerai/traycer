@@ -182,6 +182,7 @@ async function sentRequest(draft: ChatDraft): Promise<CreateChatRequestV18> {
   await sendChatDraft(stored, {
     settings: null,
     workspaceMode: null,
+    flushLocalDraft: null,
     dispatch,
   });
   return dispatch.mock.calls[0][0];

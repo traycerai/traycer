@@ -81,7 +81,6 @@ export function threadPreviewLine(text: string): string {
 const GRAPHEMES = new Intl.Segmenter(undefined, { granularity: "grapheme" });
 
 /** A preview line cut to a tab's width. */
-/** A preview line cut to a tab's width. */
 export function threadPreviewTitle(line: string): string {
   const trimmed = line.trim();
   if (trimmed.length <= TITLE_MAX_CHARS) return trimmed;
