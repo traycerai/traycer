@@ -5,6 +5,7 @@ import {
   useState,
   type ReactNode,
 } from "react";
+import { HostPickerRefreshControl } from "@/components/settings/host-scope/host-refresh-buttons";
 import type { HostClient } from "@traycer-clients/shared/host-client/host-client";
 import { Button } from "@/components/ui/button";
 import { HostOptionRow } from "@/components/settings/host-scope/host-option-row";
@@ -89,6 +90,7 @@ export function SweepHostList(props: SweepHostListProps): ReactNode {
             const choice = choices.find((candidate) => candidate.hostId === id);
             if (choice !== undefined && !choice.disabled) props.onPick(choice);
           }}
+          refreshControl={<HostPickerRefreshControl />}
           onDismiss={props.onDismiss}
           renderRow={(choice: HostChoice) => {
             const row = rows.get(choice.hostId);
@@ -108,7 +110,15 @@ export function SweepHostList(props: SweepHostListProps): ReactNode {
           footer={footer}
         />
       ) : (
-        <div className="p-1">{footer}</div>
+        <div className="flex flex-col gap-1 p-1">
+          <div className="flex items-center justify-between gap-2 ps-2 pe-1 pt-0.5">
+            <h3 className="min-w-0 text-ui-sm font-semibold">
+              Sweep worktrees on
+            </h3>
+            <HostPickerRefreshControl />
+          </div>
+          {footer}
+        </div>
       )}
     </div>
   );

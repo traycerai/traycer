@@ -7,7 +7,6 @@ import {
   __getOpenEpicRegistryForTests,
   EpicSessionContext,
 } from "@/lib/registries/epic-session-registry";
-import type { EpicStreamClientFactory } from "@/stores/epics/open-epic/store";
 import { openStoreForTest } from "@/stores/epics/open-epic/test-support/open-store-for-test";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
 import {
@@ -19,18 +18,10 @@ import { useTaskPanelStore } from "@/stores/task-bots/task-panel-store";
 import { chatProjection } from "@/components/layout/tabs/side-strip/__tests__/warm-epic-fixture";
 import { TaskRailBotsContext } from "../task-rail-context";
 import { TaskRailScope } from "../task-rail-scope";
+import { silentLaneFactories } from "@/stores/epics/open-epic/test-support/lane-session-fixture";
 
 const EPIC_ID = "rail-scope-epic";
 const TAB_ID = "rail-scope-tab";
-
-const noopStreamClientFactory: EpicStreamClientFactory = () => ({
-  applyUpdate: () => undefined,
-  awareness: () => undefined,
-  applyArtifactRoomUpdate: () => undefined,
-  artifactRoomAwareness: () => undefined,
-  retryMigration: () => undefined,
-  close: () => undefined,
-});
 
 const openedSessions: Array<{ readonly dispose: () => void }> = [];
 
@@ -38,10 +29,7 @@ function openSession() {
   const handle = openStoreForTest({
     epicId: EPIC_ID,
     userId: null,
-    factories: {
-      streamClientFactory: noopStreamClientFactory,
-      laneSelection: null,
-    },
+    factories: silentLaneFactories(),
     writeCommand: null,
   });
   const chats = [chatProjection("bot-1", { chatKind: "bot", createdAt: 1 })];

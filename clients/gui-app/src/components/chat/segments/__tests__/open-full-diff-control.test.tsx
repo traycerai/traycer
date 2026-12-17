@@ -16,6 +16,7 @@ function renderControl(input: {
         beforeHash="h0"
         afterHash="h1"
         title="Auth Spec"
+        subject={null}
       />
     </ChatDiffTargetContext.Provider>,
   );

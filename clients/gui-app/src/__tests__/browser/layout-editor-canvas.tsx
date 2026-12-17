@@ -127,7 +127,6 @@ import type { RailPanelId } from "@/lib/left-panel-ids";
 import type { EpicCanvasTileRef } from "@/stores/epics/canvas/types";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import { useMigrationRunStore } from "@/stores/migration/migration-run-store";
-import type { EpicStreamClientFactory } from "@/stores/epics/open-epic/store";
 import { openStoreForTest } from "@/stores/epics/open-epic/test-support/open-store-for-test";
 import type { ChatProjection, TreeNode } from "@/stores/epics/open-epic/types";
 import {
@@ -162,6 +161,7 @@ import { SettingsDensityContext } from "@/providers/settings-density-context";
 import { AppStatusBar } from "@/components/layout/status-bar/app-status-bar";
 import { NavigatorResourceHotspotChip } from "@/components/resources/resource-usage-chip";
 import { useNavigatorResourceMetrics } from "@/hooks/resources/use-navigator-resource-metrics";
+import { silentLaneFactories } from "@/stores/epics/open-epic/test-support/lane-session-fixture";
 import "@/lib/theme-applier";
 import "@/index.css";
 import "@/components/layout-editor/layout-editor.css";
@@ -737,6 +737,7 @@ function ProbeBackdrops(): ReactNode {
           contentClassName="h-1/4 w-1/4"
           dataAttributes={{}}
           headerActions={null}
+          promote={null}
           closeTestId="probe-backdrop-close"
           onClose={() => {
             setOpenBackdrop(null);
@@ -1316,15 +1317,6 @@ function chatNode(
   };
 }
 
-const noopStreamClientFactory: EpicStreamClientFactory = () => ({
-  applyUpdate: () => undefined,
-  awareness: () => undefined,
-  applyArtifactRoomUpdate: () => undefined,
-  artifactRoomAwareness: () => undefined,
-  retryMigration: () => undefined,
-  close: () => undefined,
-});
-
 /**
  * Epsilon's session: a real open-epic store with its agents in the tree, which
  * the `warm` variant also registers, so the strip's task group reads a session
@@ -1335,10 +1327,7 @@ function openEpicSurfaceSession() {
   const handle = openStoreForTest({
     epicId: EPIC_SURFACE_ID,
     userId: null,
-    factories: {
-      streamClientFactory: noopStreamClientFactory,
-      laneSelection: null,
-    },
+    factories: silentLaneFactories(),
     writeCommand: null,
   });
   const nodeById: Record<string, TreeNode> = {};

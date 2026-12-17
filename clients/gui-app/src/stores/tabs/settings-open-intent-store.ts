@@ -42,19 +42,35 @@ export interface SettingsOpenIntent {
    * happened ({@link settingsOpenIntentHostId}, {@link useSkillReviewAsked}).
    */
   readonly act: number;
-  /** A skill the Skills page opens, or a waiting change's review on it ({@link armSkillReviewOpenIntent}). */
+  /** A skill the Skills page opens: itself, its History at a version, or a waiting change's review ({@link armSkillReviewOpenIntent}). */
   readonly review: SkillReviewAsked | null;
+  /** An environment whose Skills page opens on Activity ({@link armSkillActivityOpenIntent}). */
+  readonly activity: SkillActivityAsked | null;
+}
+
+/** The bell's changed-without-approval line: the environment it is about. */
+export interface SkillActivityAsked {
+  readonly environmentId: string;
 }
 
 /**
+ * What the Skills page opens on a skill: the skill itself, the review of its
+ * waiting change `version`, or its History with the entry for `version`
+ * chosen, the version itself or the waiting change it accepted.
+ */
+export type SkillOpened =
+  | { readonly kind: "skill" }
+  | { readonly kind: "review"; readonly version: string }
+  | { readonly kind: "history"; readonly version: string };
+
+/**
  * What the bell's Review or a chat's skill card asks the Skills page of
- * `environmentId` to open: the review of the waiting change `version`, or,
- * when `version` is null, the skill itself.
+ * `environmentId` to open on the skill `skillId`.
  */
 export interface SkillReviewAsked {
   readonly environmentId: string;
   readonly skillId: string;
-  readonly version: string | null;
+  readonly opens: SkillOpened;
 }
 
 interface SettingsOpenIntentState {
@@ -90,7 +106,16 @@ export function armSettingsOpenIntent(opts: OpenSettingsModalOpts): void {
       ? 0
       : useSettingsEnvironmentPickStore.getState().startFollow();
   useSettingsOpenIntentStore.setState({
-    intent: { id, section, tab, draft, hostId, act, review: null },
+    intent: {
+      id,
+      section,
+      tab,
+      draft,
+      hostId,
+      act,
+      review: null,
+      activity: null,
+    },
     lastId: id,
   });
 }
@@ -113,9 +138,50 @@ export function armSkillReviewOpenIntent(review: SkillReviewAsked): void {
       hostId: null,
       act,
       review,
+      activity: null,
     },
     lastId: id,
   });
+}
+
+/**
+ * Records that the Skills page of `activity`'s environment opens on its
+ * Activity tab, replacing whatever an earlier open left. Armed and counted as
+ * a review is ({@link armSkillReviewOpenIntent}).
+ */
+export function armSkillActivityOpenIntent(activity: SkillActivityAsked): void {
+  const id = useSettingsOpenIntentStore.getState().lastId + 1;
+  const act = useSettingsEnvironmentPickStore.getState().startFollow();
+  useSettingsOpenIntentStore.setState({
+    intent: {
+      id,
+      section: "skills",
+      tab: null,
+      draft: null,
+      hostId: null,
+      act,
+      review: null,
+      activity,
+    },
+    lastId: id,
+  });
+}
+
+/**
+ * The id of the Activity open asked of the Skills page showing
+ * `environmentId`, while it is still the person's newest act.
+ */
+export function useSkillActivityAsked(environmentId: string): number | null {
+  const intent = useSettingsOpenIntent("skills");
+  const acts = useSettingsEnvironmentPickStore((state) => state.acts);
+  if (
+    intent === null ||
+    intent.activity === null ||
+    intent.activity.environmentId !== environmentId ||
+    intent.act !== acts
+  )
+    return null;
+  return intent.id;
 }
 
 /** A skill or review the bell or a skill card asked the Skills page to open, with the act that asked. */
@@ -151,13 +217,13 @@ export function skillReviewStillAsked(intent: SkillReviewIntent): boolean {
 }
 
 /**
- * A skill or review asked of the Skills page belongs to the Settings visit
- * that went to Skills for it. Moving that visit to another section, or on a
- * phone back to the list of sections (`null`), ends it, before a
- * configuration still being read could hand its Skills page the ask: a later
- * return to Skills opens nothing. Arriving at Skills, the ask's own move,
- * keeps it. Called by each Settings surface, which stays mounted while its
- * section changes.
+ * A skill, a review or an Activity open asked of the Skills page belongs to
+ * the Settings visit that went to Skills for it. Moving that visit to another
+ * section, or on a phone back to the list of sections (`null`), ends it,
+ * before a configuration still being read could hand its Skills page the ask:
+ * a later return to Skills opens nothing. Arriving at Skills, the ask's own
+ * move, keeps it. Called by each Settings surface, which stays mounted while
+ * its section changes.
  */
 export function useSkillReviewEndsWithSkills(
   section: SettingsSectionId | null,
@@ -166,7 +232,10 @@ export function useSkillReviewEndsWithSkills(
   useEffect(() => {
     if (previous.current === "skills" && section !== "skills") {
       const { intent } = useSettingsOpenIntentStore.getState();
-      if (intent !== null && intent.review !== null)
+      if (
+        intent !== null &&
+        (intent.review !== null || intent.activity !== null)
+      )
         acknowledgeSettingsOpenIntent(intent.id);
     }
     previous.current = section;
@@ -211,4 +280,26 @@ export function useSettingsOpenIntent(
 /** Test-only: drops any pending intent and restarts the id sequence. */
 export function resetSettingsOpenIntentForTests(): void {
   useSettingsOpenIntentStore.setState({ intent: null, lastId: 0 });
+}
+
+/**
+ * A Connect visit belongs to its mounted caller. Opening it on top of the
+ * task keeps even a phone's unsaved fields and the chat's scroll position.
+ * Only that opening can receive its return.
+ */
+export interface ConnectorSettingsIntent {
+  readonly catalogueId: string;
+  readonly returnTo:
+    | {
+        readonly kind: "bot";
+        readonly opening: number;
+        readonly hostId: string;
+      }
+    | {
+        readonly kind: "chat";
+        readonly environmentId: string;
+        readonly taskId: string;
+        readonly chatId: string;
+        readonly hostId: string;
+      };
 }

@@ -24,3 +24,11 @@ export function artifactOperationVerb(
 ): string {
   return ARTIFACT_OPERATION_VERBS[operation];
 }
+
+/**
+ * A skill card's badge: an artifact's verb, but a delete is "Removed", as
+ * the skill goes under Deleted, from where it can be restored.
+ */
+export function skillOperationVerb(operation: ArtifactOperationAction): string {
+  return operation === "delete" ? "Removed" : artifactOperationVerb(operation);
+}

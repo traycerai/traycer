@@ -74,7 +74,11 @@ describe("attachEpicSessionWriteThroughs epic.listPinned title sync", () => {
       tasks: [pinnedTask(epicId, "Untitled", "user-2")],
     });
 
-    const handle = newEmptyEpicSessionForUser(epicId, "host-session", userId);
+    const { handle } = newEmptyEpicSessionForUser(
+      epicId,
+      "host-session",
+      userId,
+    );
     handle.store.setState({
       snapshotLoaded: true,
       hostTransportStatus: "open",

@@ -49,6 +49,7 @@ it("contains Ctrl+Enter in host search and Cmd+Enter in the portalled owner filt
         onDismiss={vi.fn()}
         renderRow={null}
         footer={null}
+        refreshControl={null}
       />
     </HostChoiceSelect>,
   );

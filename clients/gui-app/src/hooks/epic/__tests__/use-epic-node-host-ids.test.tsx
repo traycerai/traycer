@@ -13,12 +13,14 @@
 import { createElement, type ReactNode } from "react";
 import { afterEach, describe, expect, it } from "vitest";
 import { act, cleanup, renderHook } from "@testing-library/react";
-import * as Y from "yjs";
 import type { ChatRecordSummaryV17 } from "@traycer/protocol/host/epic/chat-records";
-import type { SnapshotMetaEpic } from "@traycer/protocol/host/epic/snapshot-meta";
-import type { EpicStreamCallbacks } from "@traycer-clients/shared/host-transport/epic-stream-client";
+import {
+  answeringWorkspaceContext,
+  createLaneSessionDriver,
+  emptyWorkspaceContext,
+  laneTask,
+} from "@/stores/epics/open-epic/test-support/lane-session-fixture";
 import { useAuthStore } from "@/stores/auth/auth-store";
-import { type EpicStreamClientFactory } from "@/stores/epics/open-epic/store";
 import {
   openStoreForTest,
   type OpenedStoreForTest,
@@ -26,74 +28,31 @@ import {
 import { EpicSessionContext } from "@/lib/registries/epic-session-registry";
 import { useEpicNodeHostIds } from "@/hooks/epic/use-epic-node-host-ids";
 
-function encodeBase64(bytes: Uint8Array): string {
-  return btoa(String.fromCharCode(...bytes));
-}
-
-function makeMeta(): SnapshotMetaEpic {
-  return {
-    schemaVersion: "1.0",
-    epicLight: {
-      id: "epic-node-host-ids-test",
-      title: "Epic test",
-      initialUserPrompt: "",
-      ticketCount: 0,
-      specCount: 0,
-      storyCount: 0,
-      reviewCount: 0,
-      status: "open",
-      createdAt: 0,
-      updatedAt: 0,
-      createdBy: "u",
-      version: "1",
-    },
-    permissionRole: "editor",
-    repos: [],
-    workspaces: [],
-    repoMapping: [],
-    workspaceFolders: [],
-    unresolvedRepos: [],
-    hostStateVectorBase64: encodeBase64(Y.encodeStateVector(new Y.Doc())),
-  };
-}
+const EPIC_ID = "epic-node-host-ids-test";
 
 /** One open handle per test, disposed in `afterEach` - never shared. */
 let session: OpenedStoreForTest | null = null;
 
-/**
- * Opens a fresh session and feeds `seedDoc`'s doc through as the root
- * snapshot, the same shape `chat-records-union.test.ts`'s `newSession` uses.
- * Every case passes a seeder explicitly - `() => undefined` for the cases
- * with nothing to seed - rather than defaulting the parameter (no default
- * params per this repo's ESLint rules).
- */
-function openSession(seedDoc: (doc: Y.Doc) => void): OpenedStoreForTest {
-  const captured: { value: EpicStreamCallbacks | null } = { value: null };
-  const factory: EpicStreamClientFactory = (_id, callbacks) => {
-    captured.value = callbacks;
-    return {
-      applyUpdate: () => undefined,
-      awareness: () => undefined,
-      applyArtifactRoomUpdate: () => undefined,
-      artifactRoomAwareness: () => undefined,
-      retryMigration: () => undefined,
-      close: () => undefined,
-    };
-  };
+/** Opens a fresh lane-served session, with no chat listed. */
+function openSession(): OpenedStoreForTest {
+  const lanes = createLaneSessionDriver({
+    onLanesOpened: null,
+    unaries: answeringWorkspaceContext(
+      emptyWorkspaceContext({
+        epicId: EPIC_ID,
+        title: "Epic test",
+        permissionRole: "editor",
+      }),
+    ),
+  });
   const handle = openStoreForTest({
-    epicId: "epic-node-host-ids-test",
+    epicId: EPIC_ID,
     userId: null,
-    factories: {
-      streamClientFactory: factory,
-      laneSelection: null,
-    },
+    factories: lanes.factories,
     // Explicit: `null` means this suite never writes.
     writeCommand: null,
   });
-  if (captured.value === null) throw new Error("factory not invoked");
-  const seed = new Y.Doc();
-  seedDoc(seed);
-  captured.value.onSnapshot(makeMeta(), Y.encodeStateAsUpdate(seed));
+  lanes.serve(laneTask({ title: "Epic test", permissionRole: "editor" }));
   session = handle;
   return handle;
 }
@@ -132,26 +91,6 @@ function chatRecord(
   };
 }
 
-/**
- * A doc-resident chat entry with NO `hostId` key at all - what a chat that
- * predates `Chat.hostId` looks like on the wire (`docChatEntry` in
- * `chat-records-union.test.ts`, whose `chats.byId.legacy.hostId` this
- * mirrors). Never answered by a record row, so this is the only way to put
- * one in front of the hook.
- */
-function seedLegacyDocChat(doc: Y.Doc, id: string, title: string): void {
-  const chat = new Y.Map<unknown>();
-  chat.set("id", id);
-  chat.set("title", title);
-  chat.set("parentId", null);
-  chat.set("createdAt", 1);
-  chat.set("updatedAt", 1);
-  chat.set("isTitleEditedByUser", false);
-  const chats = new Y.Map<unknown>();
-  chats.set(id, chat);
-  doc.getMap("epic").set("chats", chats);
-}
-
 afterEach(() => {
   cleanup();
   session?.dispose();
@@ -164,7 +103,7 @@ afterEach(() => {
 
 describe("useEpicNodeHostIds", () => {
   it("folds GUI chats to their union of hosts, deduplicated", () => {
-    const handle = openSession(() => undefined);
+    const handle = openSession();
     handle.store.getState().applyChatRecords(
       [
         chatRecord({ chatId: "c1", originHostId: "host-a" }),
@@ -182,15 +121,7 @@ describe("useEpicNodeHostIds", () => {
   });
 
   it("contributes nothing for an Epic with no chats", () => {
-    openSession(() => undefined);
-    const { result } = renderHook(() => useEpicNodeHostIds(), {
-      wrapper: Wrapper,
-    });
-    expect(result.current.size).toBe(0);
-  });
-
-  it("contributes nothing for a legacy chat that predates `Chat.hostId`", () => {
-    openSession((doc) => seedLegacyDocChat(doc, "legacy", "Legacy chat"));
+    openSession();
     const { result } = renderHook(() => useEpicNodeHostIds(), {
       wrapper: Wrapper,
     });
@@ -198,7 +129,7 @@ describe("useEpicNodeHostIds", () => {
   });
 
   it("includes an archived chat's host", () => {
-    const handle = openSession(() => undefined);
+    const handle = openSession();
     handle.store.getState().applyChatRecords(
       [
         chatRecord({
@@ -232,7 +163,7 @@ describe("useEpicNodeHostIds", () => {
   });
 
   it("reacts to a node being added and removed, over the record push channel", () => {
-    const handle = openSession(() => undefined);
+    const handle = openSession();
     handle.store
       .getState()
       .applyChatRecords(
@@ -270,7 +201,7 @@ describe("useEpicNodeHostIds", () => {
   });
 
   it("hands back the same Set instance across an update that does not change the host union", () => {
-    const handle = openSession(() => undefined);
+    const handle = openSession();
     handle.store.getState().applyChatRecords(
       [
         chatRecord({

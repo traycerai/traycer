@@ -43,6 +43,7 @@ function OpenModal(props: {
         <SystemTabModalSurface
           active={{ kind: props.kind, section: null }}
           editingTheme={false}
+          onPromote={null}
           onClose={() => setOpen(false)}
         />
       ) : null}
@@ -135,13 +136,13 @@ describe("<SystemTabModalSurface /> Escape", () => {
 });
 
 describe("<SystemTabModalSurface /> title bar", () => {
-  // Settings is only ever the modal on a window wider than a phone.
-  it("draws no Open as tab button on Settings, and keeps Close", async () => {
+  it("offers to open Settings as a tab, and keeps Close", async () => {
     render(
       <DialogPrimitive.Root open>
         <SystemTabModalSurface
           active={{ kind: "settings", section: null }}
           editingTheme={false}
+          onPromote={() => undefined}
           onClose={() => undefined}
         />
       </DialogPrimitive.Root>,
@@ -149,26 +150,33 @@ describe("<SystemTabModalSurface /> title bar", () => {
     await waitForDismissableLayerListener();
 
     expect(
-      screen.queryByTestId("system-tab-modal-promote-settings"),
-    ).toBeNull();
-    expect(screen.queryByRole("button", { name: /as a tab/i })).toBeNull();
+      screen
+        .getByTestId("system-tab-modal-promote-settings")
+        .classList.contains("max-md:hidden"),
+    ).toBe(true);
+    screen.getByRole("button", { name: "Open Settings as a tab" });
     screen.getByTestId("system-tab-modal-close-settings");
   });
 
-  it("draws no Open as tab button on History either, and keeps Close", async () => {
+  it("offers to open History as a tab, and keeps Close", async () => {
     render(
       <DialogPrimitive.Root open>
         <SystemTabModalSurface
           active={{ kind: "history", section: null }}
           editingTheme={false}
+          onPromote={() => undefined}
           onClose={() => undefined}
         />
       </DialogPrimitive.Root>,
     );
     await waitForDismissableLayerListener();
 
-    expect(screen.queryByTestId("system-tab-modal-promote-history")).toBeNull();
-    expect(screen.queryByRole("button", { name: /as a tab/i })).toBeNull();
+    expect(
+      screen
+        .getByTestId("system-tab-modal-promote-history")
+        .classList.contains("max-md:hidden"),
+    ).toBe(true);
+    screen.getByRole("button", { name: "Open History as a tab" });
     screen.getByTestId("system-tab-modal-close-history");
   });
 });

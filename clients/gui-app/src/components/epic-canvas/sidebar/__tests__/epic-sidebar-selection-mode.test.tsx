@@ -29,7 +29,6 @@ import {
 } from "@/lib/registries/epic-session-registry";
 import { openPoolWriteAdoptionFixture } from "@/stores/epics/open-epic/test-support/pool-write-adoption-fixture";
 import type { DeleteAdoptionWitness } from "@/stores/epics/open-epic/runtime/epic-write-adoption-baseline";
-import type { ProviderId } from "@/components/home/data/landing-options";
 import type { OpenEpicStoreHandle } from "@/stores/epics/open-epic/store";
 import type { HoverCardProps } from "@/components/ui/hover-card";
 import { type ChatSessionStoreHandle } from "@/stores/chats/chat-session-store";
@@ -173,7 +172,6 @@ interface TestState {
   activityTierById: Map<string, "turn" | "background">;
   /** Subscribers of the tier mock, as the activity store's would be. */
   activityTierListeners: Set<() => void>;
-  chatHarnessIds: Readonly<Partial<Record<string, ProviderId>>>;
   permissionRole: "owner" | "editor" | null;
   connectionStatus: "open" | "closed";
   /**
@@ -246,7 +244,6 @@ const testState = vi.hoisted<TestState>(() => ({
   activeAgentIds: new Set<string>(),
   activityTierById: new Map<string, "turn" | "background">(),
   activityTierListeners: new Set<() => void>(),
-  chatHarnessIds: {},
   permissionRole: "owner",
   connectionStatus: "open",
   archiveSupport: true,
@@ -1078,8 +1075,6 @@ vi.mock("@/lib/epic-selectors", async () => {
     useEpicFileArtifactViewer: () => null,
     useEpicArtifactStatus: (artifactId: string) =>
       testState.tree.nodeById[artifactId]?.status ?? null,
-    useEpicChatHarnessId: (nodeId: string) =>
-      testState.chatHarnessIds[nodeId] ?? null,
     useEpicConnectionStatus: () => testState.connectionStatus,
     useEpicNodeArchived: (nodeId: string) =>
       testState.archivedIds.includes(nodeId),
@@ -1396,7 +1391,6 @@ describe("epic sidebar selection mode", () => {
     testState.indicatorChatsByHost = {};
     testState.activeAgentIds = new Set<string>();
     testState.activityTierById = new Map();
-    testState.chatHarnessIds = {};
     testState.permissionRole = "owner";
     testState.connectionStatus = "open";
     testState.archiveSupport = true;

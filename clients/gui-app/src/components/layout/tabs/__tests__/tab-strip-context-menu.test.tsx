@@ -29,7 +29,6 @@ import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
 import { useTabsStore } from "@/stores/tabs/store";
 import { tabItemId } from "@/stores/tabs/layout";
 import { useKeybindingStore } from "@/stores/settings/keybinding-store";
-import { type EpicStreamClientFactory } from "@/stores/epics/open-epic/store";
 import { openStoreForTest } from "@/stores/epics/open-epic/test-support/open-store-for-test";
 import type { HeaderTab } from "@/stores/tabs/types";
 import type { TaskPinnedState } from "@/hooks/epic/use-epic-task-pinned-states-query";
@@ -38,6 +37,7 @@ import * as routing from "@traycer-clients/shared/host-client/host-rpc-routing";
 import { POOL_HOST_ID } from "@traycer-clients/shared/host-client/host-directory";
 import { poolEntry } from "@traycer-clients/shared/host-client/__tests__/routing-entry-fixtures";
 import * as appServingDecision from "@/lib/host/app-serving-decision";
+import { silentLaneFactories } from "@/stores/epics/open-epic/test-support/lane-session-fixture";
 
 /**
  * `useEpicPinLocalHomeSupported` resolves a host client, which throws outside a
@@ -130,23 +130,11 @@ const DUPLICATABLE_TAB: Extract<HeaderTab, { kind: "epic" }> = {
   canDuplicate: true,
 };
 
-const noopStreamClientFactory: EpicStreamClientFactory = () => ({
-  applyUpdate: () => undefined,
-  awareness: () => undefined,
-  applyArtifactRoomUpdate: () => undefined,
-  artifactRoomAwareness: () => undefined,
-  retryMigration: () => undefined,
-  close: () => undefined,
-});
-
 function createPausedEpicHandle(epicId: string, retained: boolean) {
   const handle = openStoreForTest({
     epicId,
     userId: null,
-    factories: {
-      streamClientFactory: noopStreamClientFactory,
-      laneSelection: null,
-    },
+    factories: silentLaneFactories(),
     writeCommand: null,
   });
   handle.store.setState(

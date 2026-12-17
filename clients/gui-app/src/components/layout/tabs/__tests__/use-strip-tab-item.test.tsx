@@ -88,6 +88,7 @@ import {
   createRealSignInBinding,
   type RealSignInBinding,
 } from "@/hooks/environment/__tests__/real-sign-in-binding";
+import { silentLaneFactories } from "@/stores/epics/open-epic/test-support/lane-session-fixture";
 
 const titleRequesterState = vi.hoisted(() => ({
   client: null as HostClient<HostRpcRegistry> | null,
@@ -322,17 +323,7 @@ function registerChatWaitingOnApproval(): void {
   const epic = openStoreForTest({
     epicId: EPIC_ID,
     userId: null,
-    factories: {
-      streamClientFactory: () => ({
-        applyUpdate: () => undefined,
-        awareness: () => undefined,
-        applyArtifactRoomUpdate: () => undefined,
-        artifactRoomAwareness: () => undefined,
-        retryMigration: () => undefined,
-        close: () => undefined,
-      }),
-      laneSelection: null,
-    },
+    factories: silentLaneFactories(),
     writeCommand: null,
   });
   __getOpenEpicRegistryForTests().acquire(EPIC_ID, () => epic);

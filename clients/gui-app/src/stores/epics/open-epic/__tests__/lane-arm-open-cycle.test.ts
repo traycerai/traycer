@@ -32,7 +32,7 @@
  * because that distinction already hid this exact class of defect once; it
  * closed the hole for the arm it opened with, and the other arm reopened it.
  */
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, onTestFinished } from "vitest";
 import { epicStateSubscribeServerFrameSchemaV11 } from "@traycer/protocol/host/epic/state-subscribe";
 import { epicStatusSubscribeServerFrameSchemaV11 } from "@traycer/protocol/host/epic/status-subscribe";
 import {
@@ -249,11 +249,6 @@ function openLaneRig(options: LaneRigOptions): LaneRig {
     epicId: EPIC_ID,
     userId: null,
     factories: {
-      streamClientFactory: () => {
-        throw new Error(
-          "the legacy stream must not open: this suite is the LANE arm",
-        );
-      },
       laneSelection,
     },
     // Recording rather than dispatching, exactly as the legacy delivery suite
@@ -819,6 +814,51 @@ describe("a lane-selected session reads its workspace context", () => {
 });
 
 describe("a lane-selected session retries a failed migration", () => {
+  it("opens a new lane cycle when Retry follows a terminal migration close", async () => {
+    let retryCalls = 0;
+    const rig = openLaneRig({
+      unaries: {
+        ...absentLaneUnaries(),
+        retryMigration: () => {
+          retryCalls += 1;
+          return Promise.resolve();
+        },
+      },
+      migration: { state: "running", progress: null },
+    });
+    onTestFinished(() => rig.handle.dispose());
+    rig.openLanes();
+    await settle(rig.handle);
+    expect(rig.handle.store.getState().migration.status).toBe("running");
+    const emitRetiredRecords = rig.captureStateLane();
+
+    rig.emitStatusFatal({
+      code: "INCOMPATIBLE",
+      reason: "The host stopped during upload",
+      incompatibleMethods: null,
+      upgradeGuidance: null,
+    });
+    await settle(rig.handle);
+    expect(rig.handle.store.getState().migration.status).toBe("error");
+
+    rig.handle.store.getState().retryMigration();
+    await settle(rig.handle);
+    expect(rig.handle.store.getState().migration.status).toBe("running");
+    expect(retryCalls).toBe(0);
+    rig.openStatusLane({});
+    emitRetiredRecords();
+    await settle(rig.handle);
+    expect(rig.handle.store.getState().permissionRole).toBeNull();
+
+    rig.openStateLane();
+    await settle(rig.handle);
+    expect(rig.handle.store.getState()).toMatchObject({
+      snapshotLoaded: true,
+      permissionRole: "editor",
+      migration: { status: "running" },
+    });
+  });
+
   it("sends epic.retryMigration on the LANE unary, not the detached @1 adapter", async () => {
     let retries = 0;
     const rig = openLaneRig({

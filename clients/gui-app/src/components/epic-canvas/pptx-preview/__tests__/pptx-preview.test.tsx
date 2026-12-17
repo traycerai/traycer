@@ -7,6 +7,7 @@
  * blob URL is revoked on unmount. Comment submission runs through the real
  * composer and a fake host transport.
  */
+import { silentLaneFactories } from "@/stores/epics/open-epic/test-support/lane-session-fixture";
 import {
   afterEach,
   beforeEach,
@@ -382,17 +383,7 @@ describe("<PptxPreview />", () => {
     const session = openStoreForTest({
       epicId: scope.epicId,
       userId: "viewer",
-      factories: {
-        laneSelection: null,
-        streamClientFactory: () => ({
-          applyUpdate: () => undefined,
-          awareness: () => undefined,
-          applyArtifactRoomUpdate: () => undefined,
-          artifactRoomAwareness: () => undefined,
-          retryMigration: () => undefined,
-          close: () => undefined,
-        }),
-      },
+      factories: silentLaneFactories(),
       writeCommand: null,
     });
     mountTestSelectionAuthority({ hosts: [], pool: "ready" });

@@ -50,6 +50,23 @@ export const NO_WORKER_LISTS: CourierWorkerLists = {
 
 export const NO_WORKER_ROWS: WorkerRows = { chats: [], harnessIds: new Map() };
 
+/**
+ * Each worker's model name while its list is open, by its host, then by its
+ * chat id (`WorkerModelsReader`).
+ */
+export type WorkerModels = ReadonlyMap<string, ReadonlyMap<string, string>>;
+
+export const NO_WORKER_MODELS: WorkerModels = new Map();
+
+/** The model name the open list shows after `worker`'s name, if any. */
+export function workerModel(
+  models: WorkerModels,
+  worker: CourierWorker,
+): string | null {
+  if (worker.hostId === null) return null;
+  return models.get(worker.hostId)?.get(worker.id) ?? null;
+}
+
 /** The lists of the bot or thread chat below, provided by `CourierWorkersProvider`. */
 export const CourierWorkersContext =
   createContext<CourierWorkerLists>(NO_WORKER_LISTS);

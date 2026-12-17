@@ -629,13 +629,14 @@ describe("<SharingPanel />", () => {
     },
   );
 
-  it("keeps the owning team out of the Teams section even though it is shareable", () => {
+  it("hides invites, team sharing and the agent privacy switch on a team environment's task", () => {
     testState.collaborators = {
       directUsers: [],
       ownerTeam: OWNER_TEAM,
       teams: [],
       flatRows: [...OWNER_TEAM.members],
     };
+    testState.sharingDefaultSupported = true;
     testState.shareableTeams = [
       { teamId: "team-owner", slug: "acme-bots", avatarUrl: null },
       { teamId: "team-2", slug: "platform", avatarUrl: null },
@@ -643,10 +644,12 @@ describe("<SharingPanel />", () => {
 
     renderSharingPanel();
 
-    const teamsList = screen.getByTestId("epic-sharing-teams-list");
-    expect(teamsList.textContent).toContain("platform");
-    expect(teamsList.textContent).not.toContain("acme-bots");
-    expect(screen.getAllByTestId("team-share-button")).toHaveLength(1);
+    expect(screen.queryByTestId("invite-card")).toBeNull();
+    expect(screen.queryByTestId("team-share-button")).toBeNull();
+    expect(screen.queryByTestId("epic-sharing-my-agents-section")).toBeNull();
+    expect(
+      screen.getByTestId("epic-sharing-owner-team-row").textContent,
+    ).toContain("Acme Bots");
   });
 
   it("hides the Teams section when the owning team is the only shareable one", () => {

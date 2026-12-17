@@ -17,7 +17,6 @@ import {
   getOpenEpicRegistry,
   handleHostIds,
 } from "@/lib/registries/epic-session-registry";
-import { type EpicStreamClientFactory } from "@/stores/epics/open-epic/store";
 import {
   openStoreForTest,
   type OpenedStoreForTest,
@@ -33,6 +32,7 @@ import { queryClient } from "@/lib/query-client";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import { hostQueryKeys } from "@/lib/query-keys/host-query-keys";
 import { commitPlainTerminalDeletion } from "@/lib/terminals/plain-terminal-presentation-invalidation";
+import { silentLaneFactories } from "@/stores/epics/open-epic/test-support/lane-session-fixture";
 
 const VIEWER_USER_ID = "viewer-a";
 
@@ -148,15 +148,6 @@ function seedCloudChatList(
 
 const WINDOW_ID = "history-nav-action-test-window";
 
-const noopStreamClientFactory: EpicStreamClientFactory = () => ({
-  applyUpdate: () => undefined,
-  awareness: () => undefined,
-  applyArtifactRoomUpdate: () => undefined,
-  artifactRoomAwareness: () => undefined,
-  retryMigration: () => undefined,
-  close: () => undefined,
-});
-
 // Registers a real (no-op-transport) open-Epic session in the module-scoped
 // registry `reopenClosedTilePreview` reads via `getOpenEpicRegistry().peek`,
 // with its projected tree seeded to exactly `liveNodeIds`. Snapshot and chat
@@ -175,13 +166,7 @@ function seedLiveEpicSession(
   const handle = openStoreForTest({
     epicId: epicId,
     userId: null,
-    // The factories go to the COMPOSITION now: the store stopped
-    // constructing a runtime, so a `streamClientFactory` has nowhere
-    // else to go.
-    factories: {
-      streamClientFactory: noopStreamClientFactory,
-      laneSelection: null,
-    },
+    factories: silentLaneFactories(),
     writeCommand: null,
   });
   handle.store.setState((state) => ({

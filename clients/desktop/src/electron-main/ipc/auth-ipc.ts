@@ -974,18 +974,24 @@ function registerSandboxControlPlaneIpc(bridge: RunnerIpcBridge): void {
       bearerToken: unknown,
       sandboxId: unknown,
       onlyIfIdle: unknown,
+      answerOnceRecorded: unknown,
     ) => {
       assertString(bearerToken, "destroySandbox.bearerToken");
       assertString(sandboxId, "destroySandbox.sandboxId");
       const idle = onlyIfIdle === undefined ? false : onlyIfIdle;
       assertBoolean(idle, "destroySandbox.onlyIfIdle");
-      return destroySandboxViaHttp(
+      if (answerOnceRecorded !== undefined)
+        assertBoolean(answerOnceRecorded, "destroySandbox.answerOnceRecorded");
+      const args = [
         config.serverBaseUrl,
         bearerToken,
         await iapProxyToken(),
         sandboxId,
         idle,
-      );
+      ] as const;
+      return answerOnceRecorded === true
+        ? destroySandboxViaHttp(...args, true)
+        : destroySandboxViaHttp(...args);
     },
   );
 
@@ -1054,6 +1060,7 @@ function registerSandboxControlPlaneIpc(bridge: RunnerIpcBridge): void {
       gesture: unknown,
       timeoutMs: unknown,
       waitForCapacity: unknown,
+      answerOnceRecorded: unknown,
     ) => {
       assertString(bearerToken, "runSandboxVerb.bearerToken");
       assertString(sandboxId, "runSandboxVerb.sandboxId");
@@ -1062,6 +1069,8 @@ function registerSandboxControlPlaneIpc(bridge: RunnerIpcBridge): void {
       const parsedGesture = parseSandboxVerbGesture(gesture);
       if (waitForCapacity !== undefined)
         assertBoolean(waitForCapacity, "runSandboxVerb.waitForCapacity");
+      if (answerOnceRecorded !== undefined)
+        assertBoolean(answerOnceRecorded, "runSandboxVerb.answerOnceRecorded");
       const args = [
         config.serverBaseUrl,
         bearerToken,
@@ -1071,10 +1080,14 @@ function registerSandboxControlPlaneIpc(bridge: RunnerIpcBridge): void {
         parsedGesture,
         timeoutMs,
       ] as const;
-      return waitForCapacity === true &&
-        (parsedVerb === "start" || parsedVerb === "resume")
-        ? runSandboxVerbViaHttp(...args, true)
-        : runSandboxVerbViaHttp(...args);
+      const wait =
+        waitForCapacity === true &&
+        (parsedVerb === "start" || parsedVerb === "resume");
+      return answerOnceRecorded === true
+        ? runSandboxVerbViaHttp(...args, wait, true)
+        : wait
+          ? runSandboxVerbViaHttp(...args, true)
+          : runSandboxVerbViaHttp(...args);
     },
   );
 

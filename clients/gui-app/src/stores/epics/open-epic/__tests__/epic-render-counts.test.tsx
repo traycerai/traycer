@@ -5,86 +5,93 @@
  * artifact must NOT cause a component subscribed to a sibling artifact
  * (or to an unrelated slice such as the connection pill) to re-render.
  *
- * These tests are the safety net for the "Y update -> targeted slice
+ * These tests are the safety net for the "records-lane commit -> targeted slice
  * patch -> no cross-component churn" claim that justifies the refactor.
  */
 import { afterEach, describe, expect, it } from "vitest";
 import { Profiler, type ProfilerOnRenderCallback } from "react";
 import { act, cleanup, render } from "@testing-library/react";
-import * as Y from "yjs";
-import { createArtifactInDocForTests } from "./projection-helpers-test-shims";
-import { type EpicStreamClientFactory } from "@/stores/epics/open-epic/store";
+import {
+  answeringWorkspaceContext,
+  createLaneSessionDriver,
+  emptyWorkspaceContext,
+  laneArtifactRecord,
+  laneTask,
+  NO_LANE_STATE_CHANGES,
+  type LaneSessionDriver,
+} from "@/stores/epics/open-epic/test-support/lane-session-fixture";
 import {
   openStoreForTest,
   type OpenedStoreForTest,
 } from "@/stores/epics/open-epic/test-support/open-store-for-test";
-import type { SnapshotMetaEpic } from "@traycer/protocol/host/epic/snapshot-meta";
-import type { EpicStreamCallbacks } from "@traycer-clients/shared/host-transport/epic-stream-client";
 import { useStore } from "zustand";
 
-function encodeBase64(bytes: Uint8Array): string {
-  return btoa(String.fromCharCode(...bytes));
+const EPIC_ID = "epic-render-counts";
+
+interface Session {
+  readonly handle: OpenedStoreForTest;
+  readonly lanes: LaneSessionDriver;
+  /** Each served row's current revision; a commit serves the next one. */
+  readonly revisions: Map<string, number>;
 }
 
-function makeMeta(): SnapshotMetaEpic {
-  return {
-    schemaVersion: "1.0",
-    epicLight: {
-      id: "epic-render-counts",
-      title: "Render Counts",
-      initialUserPrompt: "",
-      ticketCount: 0,
-      specCount: 0,
-      storyCount: 0,
-      reviewCount: 0,
-      status: "open",
-      createdAt: 0,
-      updatedAt: 0,
-      createdBy: "u",
-      version: "1",
-    },
-    permissionRole: "editor",
-    repos: [],
-    workspaces: [],
-    repoMapping: [],
-    workspaceFolders: [],
-    unresolvedRepos: [],
-    hostStateVectorBase64: encodeBase64(Y.encodeStateVector(new Y.Doc())),
-  };
-}
-
-function newSession(): OpenedStoreForTest {
-  const captured: { value: EpicStreamCallbacks | null } = { value: null };
-  const factory: EpicStreamClientFactory = (_id, callbacks) => {
-    captured.value = callbacks;
-    return {
-      applyUpdate: () => undefined,
-      awareness: () => undefined,
-      applyArtifactRoomUpdate: () => undefined,
-      artifactRoomAwareness: () => undefined,
-      retryMigration: () => undefined,
-      close: () => undefined,
-    };
-  };
+function newSession(): Session {
+  const lanes = createLaneSessionDriver({
+    unaries: answeringWorkspaceContext(
+      emptyWorkspaceContext({
+        epicId: EPIC_ID,
+        title: "Render Counts",
+        permissionRole: "editor",
+      }),
+    ),
+    onLanesOpened: null,
+  });
   const handle = openStoreForTest({
-    epicId: "epic-render-counts",
+    epicId: EPIC_ID,
     userId: null,
-    // The factories go to the COMPOSITION now, not the store:
-    // `createOpenEpicStore` stopped constructing a runtime, so a
-    // suite that used to hand it a `streamClientFactory` has nothing
-    // to hand it. `handle.doc` still resolves because this harness
-    // builds the runtime in THIS thread.
-    factories: {
-      streamClientFactory: factory,
-      laneSelection: null,
-    },
-    // Explicit: `null` means this suite never writes, so a write in
-    // one that said so fails rather than resolving quietly.
+    factories: lanes.factories,
+    // Explicit: every edit here is the host's commit, so this suite never
+    // writes.
     writeCommand: null,
   });
-  if (captured.value === null) throw new Error("factory not invoked");
-  captured.value.onSnapshot(makeMeta(), Y.encodeStateAsUpdate(new Y.Doc()));
-  return handle;
+  lanes.serve(laneTask({ title: "Render Counts" }));
+  return { handle, lanes, revisions: new Map() };
+}
+
+let rowSeq = 0;
+
+/** One more root spec on the records lane. */
+function addSpec(session: Session): string {
+  const id = `spec-${++rowSeq}`;
+  session.revisions.set(id, 1);
+  session.lanes.deliverStateDelta({
+    ...NO_LANE_STATE_CHANGES,
+    artifactUpserts: [
+      laneArtifactRecord({
+        id,
+        kind: "spec",
+        title: "New spec",
+        parentId: null,
+        revision: 1,
+      }),
+    ],
+  });
+  return id;
+}
+
+/**
+ * One records-lane commit serving root spec `id` again under `title`, at its
+ * next revision: the authoritative edit a host echoes.
+ */
+function renameOnLane(session: Session, id: string, title: string): void {
+  const revision = (session.revisions.get(id) ?? 0) + 1;
+  session.revisions.set(id, revision);
+  session.lanes.deliverStateDelta({
+    ...NO_LANE_STATE_CHANGES,
+    artifactUpserts: [
+      laneArtifactRecord({ id, kind: "spec", title, parentId: null, revision }),
+    ],
+  });
 }
 
 interface ProfilerSpy {
@@ -106,9 +113,10 @@ afterEach(() => {
 
 describe("epic projector render-count regressions", () => {
   it("editing artifact A does NOT re-render a component subscribed to artifact B", async () => {
-    const handle = newSession();
-    const idA = createArtifactInDocForTests(handle.doc, "spec", null);
-    const idB = createArtifactInDocForTests(handle.doc, "spec", null);
+    const session = newSession();
+    const { handle } = session;
+    const idA = addSpec(session);
+    const idB = addSpec(session);
 
     const spy = makeSpy();
 
@@ -129,18 +137,23 @@ describe("epic projector render-count regressions", () => {
     expect(initial).toBeGreaterThan(0);
 
     await act(async () => {
-      await handle.store.getState().renameArtifact(idA, "A renamed once");
-      await handle.store.getState().renameArtifact(idA, "A renamed twice");
-      await handle.store.getState().renameArtifact(idA, "A renamed thrice");
+      renameOnLane(session, idA, "A renamed once");
+      renameOnLane(session, idA, "A renamed twice");
+      renameOnLane(session, idA, "A renamed thrice");
+      await handle.flush();
     });
 
+    expect(handle.store.getState().artifacts.byId[idA].title).toBe(
+      "A renamed thrice",
+    );
     expect(spy.counts.get("b") ?? 0).toBe(initial);
     handle.dispose();
   });
 
   it("editing artifact title does NOT re-render the connection-status subscriber", async () => {
-    const handle = newSession();
-    const idA = createArtifactInDocForTests(handle.doc, "spec", null);
+    const session = newSession();
+    const { handle } = session;
+    const idA = addSpec(session);
 
     const spy = makeSpy();
 
@@ -158,17 +171,20 @@ describe("epic projector render-count regressions", () => {
     const initial = spy.counts.get("conn") ?? 0;
 
     await act(async () => {
-      await handle.store.getState().renameArtifact(idA, "Title 1");
-      await handle.store.getState().renameArtifact(idA, "Title 2");
+      renameOnLane(session, idA, "Title 1");
+      renameOnLane(session, idA, "Title 2");
+      await handle.flush();
     });
 
+    expect(handle.store.getState().artifacts.byId[idA].title).toBe("Title 2");
     expect(spy.counts.get("conn") ?? 0).toBe(initial);
     handle.dispose();
   });
 
   it("tree slice stays referentially stable when only a title changes", async () => {
-    const handle = newSession();
-    const id = createArtifactInDocForTests(handle.doc, "spec", null);
+    const session = newSession();
+    const { handle } = session;
+    const id = addSpec(session);
 
     const spy = makeSpy();
 
@@ -186,15 +202,18 @@ describe("epic projector render-count regressions", () => {
     const initial = spy.counts.get("root") ?? 0;
 
     await act(async () => {
-      await handle.store.getState().renameArtifact(id, "Title only");
+      renameOnLane(session, id, "Title only");
+      await handle.flush();
     });
 
+    expect(handle.store.getState().artifacts.byId[id].title).toBe("Title only");
     expect(spy.counts.get("root") ?? 0).toBe(initial);
     handle.dispose();
   });
 
   it("structural change DOES re-render the rootIds subscriber", () => {
-    const handle = newSession();
+    const session = newSession();
+    const { handle } = session;
 
     const spy = makeSpy();
 
@@ -211,7 +230,7 @@ describe("epic projector render-count regressions", () => {
     const initial = spy.counts.get("root") ?? 0;
 
     act(() => {
-      createArtifactInDocForTests(handle.doc, "spec", null);
+      addSpec(session);
     });
 
     // Adding a root invalidates rootIds → at least one extra render.

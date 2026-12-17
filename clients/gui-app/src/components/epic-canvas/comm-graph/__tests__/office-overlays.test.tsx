@@ -37,6 +37,20 @@ describe("OfficeHoverSupplement", () => {
     ).toBe("Working · large model");
   });
 
+  it("names the posture alone when the model is not known", () => {
+    render(
+      <OfficeHoverSupplement
+        status="working"
+        modelTier={null}
+        whereabouts={null}
+      />,
+    );
+
+    expect(
+      screen.getByTestId("comm-graph-office-hover-supplement").textContent,
+    ).toBe("Working");
+  });
+
   it("gives every status a word rather than leaking the internal name", () => {
     for (const [status, word] of [
       ["failure", "Crashed"],

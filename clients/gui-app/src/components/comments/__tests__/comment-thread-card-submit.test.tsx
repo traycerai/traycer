@@ -42,10 +42,7 @@ import { CommentThreadCard } from "@/components/comments/comment-thread-card";
 import { toast } from "sonner";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import { useSelectionAuthorityStore } from "@/stores/host/selection-authority-store";
-import {
-  type EpicStreamClientFactory,
-  type OpenEpicStoreHandle,
-} from "@/stores/epics/open-epic/store";
+import { type OpenEpicStoreHandle } from "@/stores/epics/open-epic/store";
 import { openStoreForTest } from "@/stores/epics/open-epic/test-support/open-store-for-test";
 import {
   composerEditorAt,
@@ -55,6 +52,7 @@ import {
   typeIntoEditor,
   type Deferred,
 } from "./comment-submit-test-support";
+import { silentLaneFactories } from "@/stores/epics/open-epic/test-support/lane-session-fixture";
 
 /**
  * The sidebar's reply and edit composers go through the same single-flight
@@ -73,15 +71,6 @@ interface RecordedCall<Request, Response> {
   readonly request: Request;
   readonly answer: Deferred<Response>;
 }
-
-const noopEpicStreamClientFactory: EpicStreamClientFactory = () => ({
-  applyUpdate: () => undefined,
-  awareness: () => undefined,
-  applyArtifactRoomUpdate: () => undefined,
-  artifactRoomAwareness: () => undefined,
-  retryMigration: () => undefined,
-  close: () => undefined,
-});
 
 const expandedChanges = vi.fn<(next: boolean) => void>();
 
@@ -275,10 +264,7 @@ beforeEach(() => {
   epicHandle = openStoreForTest({
     epicId: EPIC_ID,
     userId: "user-1",
-    factories: {
-      streamClientFactory: noopEpicStreamClientFactory,
-      laneSelection: null,
-    },
+    factories: silentLaneFactories(),
     writeCommand: null,
   });
   epicHandle.store.setState({ durabilityStatus: null });

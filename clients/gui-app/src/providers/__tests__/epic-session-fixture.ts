@@ -1,5 +1,4 @@
 import * as Y from "yjs";
-import type { SnapshotMetaEpic } from "@traycer/protocol/host/epic/snapshot-meta";
 import type { HostStreamRpcRegistry } from "@traycer/protocol/host/registry";
 import { EPIC_LANE_METHODS } from "@traycer-clients/shared/epic-lanes";
 import type { EpicStateSnapshotFrame } from "@traycer-clients/shared/host-transport/epic-state-stream-client";
@@ -18,11 +17,8 @@ import { epicStateSubscribeServerFrameSchemaV11 } from "@traycer/protocol/host/e
 import { epicStatusSubscribeServerFrameSchemaV11 } from "@traycer/protocol/host/epic/status-subscribe";
 import { fakeDurableStreamTransports } from "@/lib/host/test-support/fake-durable-stream-transport";
 
-export type EpicSessionFixtureArm = "legacy" | "lanes";
-
 export interface EpicSessionFixture {
-  readonly arm: EpicSessionFixtureArm;
-  /** The host-side source from which both legacy and lane snapshots are built. */
+  /** The host-side source used to build the records snapshot. */
   readonly sourceRoot: Y.Doc;
   readonly manifest: ReadonlyArray<{
     readonly method: keyof HostStreamRpcRegistry & string;
@@ -31,7 +27,6 @@ export interface EpicSessionFixture {
   readonly supportReads: ReadonlyArray<string>;
   readonly transportSupportReads: ReadonlyArray<string>;
   readonly support: (method: string) => StreamMethodSupport;
-  readonly legacyStreams: ReadonlyArray<RecordedSession>;
   readonly stateStreams: ReadonlyArray<RecordedSession>;
   readonly statusStreams: ReadonlyArray<RecordedSession>;
   readonly artifactStreams: ReadonlyArray<RecordedSession>;
@@ -41,29 +36,12 @@ export interface EpicSessionFixture {
     readonly status: number;
     readonly artifact: number;
   };
-  openLegacyStream(index: number): void;
-  deliverLegacySnapshot(index: number, roomId: string): void;
   openLaneStreams(index: number): void;
   deliverLaneSnapshots(index: number): void;
   dispose(): void;
 }
 
 const AUTHORITY_EPOCH = "fixture-authority-epoch";
-
-function legacySnapshotMeta(roomId: string): SnapshotMetaEpic {
-  return {
-    schemaVersion: "2.0.0",
-    roomId,
-    epicLight: null,
-    permissionRole: "editor",
-    repos: [],
-    workspaces: [],
-    repoMapping: [],
-    workspaceFolders: [],
-    unresolvedRepos: [],
-    hostStateVectorBase64: "AA==",
-  };
-}
 
 /**
  * The host's state-lane boundary, represented in the fixture by the same
@@ -117,28 +95,13 @@ function statusSnapshot(): EpicStatusSnapshotFrame {
   return parsed;
 }
 
-function buildSupport(arm: EpicSessionFixtureArm): ReadonlyArray<{
-  readonly method: keyof HostStreamRpcRegistry & string;
-  readonly support: StreamMethodSupport;
-}> {
-  const methods: Array<keyof HostStreamRpcRegistry & string> = [
-    "epic.subscribe",
-    ...EPIC_LANE_METHODS,
-  ];
-  const laneSupport: StreamMethodSupport =
-    arm === "lanes" ? "supported" : "unsupported";
-  return methods.map((method) => ({
-    method,
-    support: method === "epic.subscribe" ? "supported" : laneSupport,
-  }));
-}
-
-export function createEpicSessionFixture(
-  arm: EpicSessionFixtureArm,
-): EpicSessionFixture {
+export function createEpicSessionFixture(): EpicSessionFixture {
   const sourceRoot = new Y.Doc();
   sourceRoot.getMap("epic").set("title", "Fixture Epic");
-  const manifest = buildSupport(arm);
+  const manifest = EPIC_LANE_METHODS.map((method) => ({
+    method,
+    support: "supported" as const,
+  }));
   const supportReads: string[] = [];
   const transportSupportReads: string[] = [];
   const openedSessions: RecordedSession[] = [];
@@ -209,15 +172,11 @@ export function createEpicSessionFixture(
   durableTransports.opener = opener;
 
   return {
-    arm,
     sourceRoot,
     manifest,
     supportReads,
     transportSupportReads,
     support,
-    get legacyStreams() {
-      return sessionsFor("epic.subscribe");
-    },
     get stateStreams() {
       return sessionsFor("epic.state.subscribe");
     },
@@ -228,23 +187,6 @@ export function createEpicSessionFixture(
       return sessionsFor("artifact.subscribe");
     },
     opens,
-    openLegacyStream: (index) => {
-      const stream = sessionsFor("epic.subscribe").at(index);
-      if (stream === undefined) throw new Error("expected a legacy stream");
-      stream.emitStatus("open", null);
-    },
-    deliverLegacySnapshot: (index, roomId) => {
-      const stream = sessionsFor("epic.subscribe").at(index);
-      if (stream === undefined) throw new Error("expected a legacy stream");
-      stream.emitFrame(
-        {
-          kind: "snapshot",
-          hasBinaryPayload: true,
-          meta: legacySnapshotMeta(roomId),
-        },
-        Y.encodeStateAsUpdate(sourceRoot),
-      );
-    },
     openLaneStreams: (index) => {
       const status = sessionsFor("epic.status.subscribe").at(index);
       const state = sessionsFor("epic.state.subscribe").at(index);

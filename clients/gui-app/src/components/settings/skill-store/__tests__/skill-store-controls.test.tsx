@@ -6,6 +6,7 @@ import {
   SkillStoreShell,
   historyVersion,
   listedSkill,
+  lockOf,
   findListRow,
   mountSkillsPage,
   unmountSkillsPage,
@@ -32,6 +33,7 @@ function shellWithOneSkill(options: {
   readonly waiting: boolean;
 }): SkillStoreShell {
   const shell = new SkillStoreShell();
+  shell.reviewer = options.reviewer;
   shell.skills = [
     listedSkill({
       skillId: "release-notes",
@@ -44,7 +46,6 @@ function shellWithOneSkill(options: {
         description: "Writes the release notes.",
         places: [{ kind: "environment" }],
         changedAt: Date.now() - 600_000,
-        usedInstead: null,
       },
       waiting: options.waiting
         ? [
@@ -84,7 +85,11 @@ async function chooseOlderVersion(
   await within(dialog).findByText("This version");
 }
 
-describe("a skill's Frozen switch follows its reviewer flag alone, and Remove and Restore are anyone's", () => {
+const ADMIN_LOCK_MARK =
+  "Self-evolving: agents' changes apply at once. Frozen: they wait for approval.";
+const MEMBER_LOCK_MARK = "Only admins change this.";
+
+describe("a skill's Self-evolving | Frozen lock follows its reviewer flag alone, and Remove and Restore are anyone's", () => {
   // An editor may change other settings and is still not a reviewer; a
   // viewer's seat says nothing against a skill whose reviewer flag is set.
   it.each([
@@ -105,16 +110,20 @@ describe("a skill's Frozen switch follows its reviewer flag alone, and Remove an
 
       const dialog = await openSkill(user);
 
-      expect(
-        within(dialog).queryByRole("switch", { name: "Frozen" }) !== null,
-      ).toBe(reviewer);
-      expect(within(dialog).getByRole("button", { name: "More" })).toBeTruthy();
       // A person who may not decide still sees that the skill is frozen.
+      const lock = lockOf(dialog);
+      expect(lock.frozen.getAttribute("aria-pressed")).toBe("true");
+      expect(lock.frozen.hasAttribute("disabled")).toBe(!reviewer);
+      expect(lock.selfEvolving.hasAttribute("disabled")).toBe(!reviewer);
       expect(
-        within(dialog).queryByRole("button", {
-          name: "Frozen. Agents' changes need an admin's approval.",
-        }) !== null,
+        within(dialog).queryByRole("button", { name: ADMIN_LOCK_MARK }) !==
+          null,
+      ).toBe(reviewer);
+      expect(
+        within(dialog).queryByRole("button", { name: MEMBER_LOCK_MARK }) !==
+          null,
       ).toBe(!reviewer);
+      expect(within(dialog).getByRole("button", { name: "More" })).toBeTruthy();
 
       await chooseOlderVersion(user, dialog);
       expect(
@@ -164,7 +173,7 @@ describe("a skill's Frozen switch follows its reviewer flag alone, and Remove an
     ).toBeNull();
   });
 
-  it("leaves a reviewer the Frozen switch and Review, and no menu or Restore, while a change waits", async () => {
+  it("leaves a reviewer the lock and Review, and no menu or Restore, while a change waits", async () => {
     const shell = shellWithOneSkill({
       reviewer: true,
       frozen: false,
@@ -179,7 +188,7 @@ describe("a skill's Frozen switch follows its reviewer flag alone, and Remove an
       within(dialog).getByText("Scribe wants to change this."),
     ).toBeTruthy();
     expect(within(dialog).getByRole("button", { name: "Review" })).toBeTruthy();
-    expect(within(dialog).getByRole("switch", { name: "Frozen" })).toBeTruthy();
+    expect(lockOf(dialog).frozen.hasAttribute("disabled")).toBe(false);
     expect(within(dialog).queryByRole("button", { name: "More" })).toBeNull();
     await chooseOlderVersion(user, dialog);
     expect(
@@ -224,18 +233,26 @@ describe("a waiting change on the Needs approval strip", () => {
     },
   );
 
-  it("has no mark saying who decides in a person's own environment", async () => {
+  it("gives the person Review and the admin's mark in their own environment", async () => {
     const shell = shellWithOneSkill({
       reviewer: true,
       frozen: true,
       waiting: true,
     });
+    // A change to a team's skill is the team's to decide, so Personal lists
+    // only the person's own.
+    shell.skills = shell.skills.map((skill) => ({
+      ...skill,
+      owner: { kind: "user", name: null },
+    }));
     mountSkillsPage(shell, "personal", "owner");
 
     const strip = await screen.findByRole("region", { name: "Needs approval" });
 
     expect(within(strip).getByRole("button", { name: "Review" })).toBeTruthy();
-    expect(within(strip).queryByRole("button", { name: /decide/ })).toBeNull();
+    expect(
+      within(strip).getByRole("button", { name: "Any admin can decide." }),
+    ).toBeTruthy();
   });
 });
 

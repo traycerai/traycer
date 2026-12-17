@@ -197,6 +197,41 @@ describe("desktop tabs persistence", () => {
     ]);
   });
 
+  it("writes the opened-as-tab setting into the desktop layout snapshot", async () => {
+    const updates: DesktopPerWindowStatePatch[] = [];
+    installDesktopTabsPersistence(acknowledgedBridge(updates), 0);
+    useTabsStore.getState().openSystemTab({
+      kind: "settings",
+      name: "Settings",
+      lastPath: "/settings/general",
+    });
+    useTabsStore.setState((state) => ({
+      ...state,
+      systemTabs: {
+        ...state.systemTabs,
+        settings: {
+          id: "settings",
+          kind: "settings",
+          name: "Settings",
+          lastPath: "/settings/general",
+          openedAsTab: true,
+        },
+      },
+    }));
+
+    updateDesktopTabsActiveRoute("/settings/general");
+    await flushDesktopTabsPersistence();
+
+    expect(updates[0]?.tabStripLayout).toMatchObject({
+      systemTabs: {
+        settings: {
+          openedAsTab: true,
+          lastPath: "/settings/general",
+        },
+      },
+    });
+  });
+
   it("waits for route and active layout to agree before persisting one projection", async () => {
     const tabA = useEpicCanvasStore
       .getState()

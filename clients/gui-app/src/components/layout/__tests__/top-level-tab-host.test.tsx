@@ -107,6 +107,7 @@ import {
 import { tabResolveIntent } from "@/stores/tabs/registry";
 import { resetTileSurfaceMembershipForTesting } from "@/components/epic-canvas/surface-host/tile-surface-membership";
 import { buildSyntheticTileSurfaceEnvironment } from "@/components/epic-canvas/surface-host/__tests__/synthetic-tile-surface-fixture";
+import { actPastEvictionFrameAndTask } from "@/components/epic-canvas/surface-host/__tests__/evicted-surface-hold-fixture";
 import { useSurfaceActivity } from "@/components/home/composer/surface-activity-hooks";
 import { registerComposerFocus } from "@/lib/composer/composer-focus-registry";
 import {
@@ -867,50 +868,57 @@ describe("<TopLevelTabHost />", () => {
     render(<TopLevelTabHost />);
 
     const evictedBody = await screen.findByTestId("epic-surface-body-epic-a");
-    refs.slice(1).forEach((ref) => {
-      act(() => setSingle(ref, refs));
-    });
+    vi.useFakeTimers();
+    try {
+      refs.slice(1).forEach((ref) => {
+        act(() => setSingle(ref, refs));
+      });
 
-    await waitFor(() => {
+      // The press that evicts epic-a decides it; the unmount waits for the
+      // first frame after the press and the task it posts.
+      expect(screen.getByTestId("epic-surface-body-epic-a")).toBe(evictedBody);
+      actPastEvictionFrameAndTask();
       expect(screen.queryByTestId("epic-surface-body-epic-a")).toBeNull();
-    });
 
-    act(() => setSingle(EPIC_A, refs));
+      act(() => setSingle(EPIC_A, refs));
 
-    await waitFor(() => {
       expect(screen.getByTestId("epic-surface-body-epic-a")).not.toBe(
         evictedBody,
       );
-    });
+      act(() => {
+        useTabsStore.setState((state) => ({
+          ...state,
+          items: [
+            {
+              kind: "split",
+              id: "chooser",
+              left: { kind: "tab", ref: EPIC_A },
+              right: { kind: "empty" },
+              focusedSide: "right",
+              routeBackingSide: "left",
+              leftRatio: 0.5,
+            },
+            ...refs
+              .filter((ref) => ref !== EPIC_A)
+              .map((ref) => ({
+                kind: "tab" as const,
+                id: `tab:${ref.kind}:${ref.id}`,
+                ref,
+              })),
+          ],
+          activeItemId: "chooser",
+          stripOrder: refs,
+        }));
+      });
 
-    act(() => {
-      useTabsStore.setState((state) => ({
-        ...state,
-        items: [
-          {
-            kind: "split",
-            id: "chooser",
-            left: { kind: "tab", ref: EPIC_A },
-            right: { kind: "empty" },
-            focusedSide: "right",
-            routeBackingSide: "left",
-            leftRatio: 0.5,
-          },
-          ...refs
-            .filter((ref) => ref !== EPIC_A)
-            .map((ref) => ({
-              kind: "tab" as const,
-              id: `tab:${ref.kind}:${ref.id}`,
-              ref,
-            })),
-        ],
-        activeItemId: "chooser",
-        stripOrder: refs,
-      }));
-    });
-
-    expect(screen.getByTestId("top-level-fillable-slot-right")).not.toBeNull();
-    expect(screen.getAllByTestId(/^top-level-surface-/)).toHaveLength(5);
+      expect(
+        screen.getByTestId("top-level-fillable-slot-right"),
+      ).not.toBeNull();
+      actPastEvictionFrameAndTask();
+      expect(screen.getAllByTestId(/^top-level-surface-/)).toHaveLength(5);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   // A tab locked while it is dragged over an empty split slot must stop the

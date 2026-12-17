@@ -774,6 +774,39 @@ describe("wakeSandboxOnPick picker wake terms", () => {
   });
 });
 
+describe("wakeSandboxOnPick a thawed pick", () => {
+  it("sends the verb for a sandbox the list says is thawed while the registry and directory still say frozen", async () => {
+    const binding = createFakeSandboxBinding();
+    mocks.binding = binding;
+    const baseEntry = sandboxHostEntry(HOST_ID, null);
+    const entry = {
+      ...baseEntry,
+      sandbox: {
+        state: "suspended" as const,
+        frozen: true,
+        profile: "agent" as const,
+        ownerTeamName: null,
+        ownerTeamId: null,
+      },
+    };
+    seedRegisteredHosts(
+      binding,
+      sandboxHostListItemFixture(HOST_ID, "suspended", true),
+    );
+    binding.directory.findById.mockReturnValue(entry);
+    scriptListUntilVerb(binding, "suspended");
+
+    const wake = wakeSandboxOnPickWithOutcome(
+      sandboxOptionWithEntry("suspended", false, entry),
+      "open-terminal",
+    );
+    await settleWake();
+
+    expect(await wake).toEqual({ kind: "awake" });
+    expect(binding.auth.runSandboxVerb).toHaveBeenCalledTimes(1);
+  });
+});
+
 describe("startSandboxWake", () => {
   it("resumes a suspended sandbox without comparing a picker offer", async () => {
     const binding = createFakeSandboxBinding();

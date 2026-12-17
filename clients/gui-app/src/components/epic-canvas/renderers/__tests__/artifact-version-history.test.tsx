@@ -19,7 +19,6 @@ import {
 } from "@/lib/registries/epic-session-registry";
 import { EpicViewTabContext } from "@/components/epic-canvas/view-tab-context";
 import type { OpenEpicStoreHandle } from "@/stores/epics/open-epic/store";
-import type { EpicStreamClientFactory } from "@/stores/epics/open-epic/runtime/legacy-epic-stream-adapter";
 import { openStoreForTest } from "@/stores/epics/open-epic/test-support/open-store-for-test";
 import {
   clampArtifactVersionHistoryPanelWidthPx,
@@ -282,15 +281,7 @@ vi.mock("@/components/diff/diff-content-primitive", () => ({
 }));
 
 import { ArtifactVersionHistoryEntryPoint } from "../artifact-version-history";
-
-const noopEpicStreamClientFactory: EpicStreamClientFactory = () => ({
-  applyUpdate: () => undefined,
-  awareness: () => undefined,
-  applyArtifactRoomUpdate: () => undefined,
-  artifactRoomAwareness: () => undefined,
-  retryMigration: () => undefined,
-  close: () => undefined,
-});
+import { silentLaneFactories } from "@/stores/epics/open-epic/test-support/lane-session-fixture";
 
 const HISTORY_METHODS = [
   "epic.artifactVersions.list",
@@ -391,17 +382,12 @@ describe("<ArtifactVersionHistoryEntryPoint />", () => {
     useArtifactVersionHistoryPanelStore.setState({
       panelWidthPx: DEFAULT_ARTIFACT_VERSION_HISTORY_PANEL_WIDTH_PX,
     });
-    // The store stopped constructing a runtime, so the stream factory goes to
-    // the COMPOSITION the harness spawns rather than to the store. This suite
-    // never writes through the command queue - it drives the history panel's
-    // RPCs, which are mocked above - hence `writeCommand: null`.
+    // This suite never writes through the command queue - it drives the
+    // history panel's RPCs, which are mocked above - hence `writeCommand: null`.
     epicHandle = openStoreForTest({
       epicId: "epic-a",
       userId: null,
-      factories: {
-        streamClientFactory: noopEpicStreamClientFactory,
-        laneSelection: null,
-      },
+      factories: silentLaneFactories(),
       writeCommand: null,
     });
     state.supportedMethods = new Set(HISTORY_METHODS);

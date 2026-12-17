@@ -20,6 +20,7 @@ import {
   getTileSurfaceMembership,
   resetTileSurfaceMembershipForTesting,
 } from "@/components/epic-canvas/surface-host/tile-surface-membership";
+import { actPastEvictionFrameAndTask } from "@/components/epic-canvas/surface-host/__tests__/evicted-surface-hold-fixture";
 import { resetTileSurfaceGeometryCoordinatorForTesting } from "@/components/epic-canvas/surface-host/tile-surface-geometry-coordinator";
 import {
   buildSyntheticTileSurfaceEnvironment,
@@ -90,6 +91,7 @@ beforeEach(() => {
 
 afterEach(() => {
   cleanup();
+  vi.useRealTimers();
   parking.parked = false;
   vi.restoreAllMocks();
   reportChatTileComposing(CHAT_ID, false);
@@ -175,6 +177,7 @@ function SettlementBody(props: { readonly verdict: boolean | null }) {
 it.each(["confirmed", "refused", "retired", "already mounted"] as const)(
   "releases the %s restored record on MRU eviction without admitting it again",
   (outcome) => {
+    vi.useFakeTimers();
     const tile = {
       epicId: "epic-1",
       chatId: CHAT_ID,
@@ -264,6 +267,12 @@ it.each(["confirmed", "refused", "retired", "already mounted"] as const)(
       }
     });
     expect(useEpicCanvasStore.getState().openTabOrder).toContain(VIEW_TAB_ID);
+    // The press that evicted it has committed; the record goes after the
+    // first frame and the task that follows it.
+    expect(getTileSurfaceMembership().has(CHAT_ID)).toBe(true);
+    expect(record.isConnected).toBe(true);
+    expect(screen.getByTestId(recordId)).toBe(record);
+    actPastEvictionFrameAndTask();
     expect(getTileSurfaceMembership().has(CHAT_ID)).toBe(false);
     expect(record.isConnected).toBe(false);
     expect(screen.queryByTestId(recordId)).toBeNull();

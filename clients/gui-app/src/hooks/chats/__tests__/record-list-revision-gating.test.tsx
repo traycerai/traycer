@@ -36,7 +36,6 @@ import {
   type QueryClient,
 } from "@tanstack/react-query";
 import { act, cleanup, render, renderHook } from "@testing-library/react";
-import * as Y from "yjs";
 import type {
   RecordListRecencyPatch,
   RecordListStamp,
@@ -48,14 +47,16 @@ import {
   type ChatRecordSummaryV18,
 } from "@traycer/protocol/host/epic/chat-records";
 import { epicListChatRecordsV112 } from "@traycer/protocol/host/epic/contracts";
-import type { SnapshotMetaEpic } from "@traycer/protocol/host/epic/snapshot-meta";
-import type { EpicStreamCallbacks } from "@traycer-clients/shared/host-transport/epic-stream-client";
 import {
   HostRpcError,
   type RequestOfMethod,
   type ResponseOfMethod,
 } from "@traycer-clients/shared/host-transport/host-messenger";
 import { HostClient } from "@traycer-clients/shared/host-client/host-client";
+import {
+  poolHostDirectoryEntry,
+  type HostDirectoryEntry,
+} from "@traycer-clients/shared/host-client/host-directory";
 import {
   mockLocalHostEntry,
   mockRemoteHostEntry,
@@ -78,6 +79,7 @@ import { hostRpcRegistry, type HostRpcRegistry } from "@/lib/host";
 import { createHostQueryInvalidator } from "@/lib/host/query-invalidator";
 import { hostQueryKeys } from "@/lib/query-keys/host-query-keys";
 import { queryKeys } from "@/lib/query-keys";
+import { resolveChatWriteRoute } from "@/hooks/epic/use-chat-write-route";
 import { createAppQueryClient } from "@/lib/query-client";
 import {
   EpicSessionContext,
@@ -85,12 +87,15 @@ import {
   getOpenEpicRegistry,
   handleHostIds,
 } from "@/lib/registries/epic-session-registry";
+import { type OpenEpicState } from "@/stores/epics/open-epic/store";
 import {
-  type EpicStreamClientFactory,
-  type OpenEpicState,
-} from "@/stores/epics/open-epic/store";
+  answeringWorkspaceContext,
+  createLaneSessionDriver,
+  emptyWorkspaceContext,
+  laneTask,
+} from "@/stores/epics/open-epic/test-support/lane-session-fixture";
 import {
-  openStoreForTest,
+  openStoreForTestAtHost,
   openStoreForTestWithQueuedBridge,
   type OpenedStoreForTest,
 } from "@/stores/epics/open-epic/test-support/open-store-for-test";
@@ -213,67 +218,30 @@ function chatRow(
   };
 }
 
-function encodeBase64(bytes: Uint8Array): string {
-  return btoa(String.fromCharCode(...bytes));
-}
-
-function makeMeta(): SnapshotMetaEpic {
-  return {
-    schemaVersion: "1.0",
-    epicLight: {
-      id: EPIC_ID,
-      title: "Epic revision gating",
-      initialUserPrompt: "",
-      ticketCount: 0,
-      specCount: 0,
-      storyCount: 0,
-      reviewCount: 0,
-      status: "open",
-      createdAt: 0,
-      updatedAt: 0,
-      createdBy: VIEWER_ID,
-      version: "1",
-    },
-    permissionRole: "editor",
-    repos: [],
-    workspaces: [],
-    repoMapping: [],
-    workspaceFolders: [],
-    unresolvedRepos: [],
-    hostStateVectorBase64: encodeBase64(Y.encodeStateVector(new Y.Doc())),
-  };
-}
-
-/** A fresh open-epic session, one "generation", with an empty doc replica. */
-function newSession(queuedBridge: boolean): OpenedStoreForTest {
-  const captured: { value: EpicStreamCallbacks | null } = { value: null };
-  const factory: EpicStreamClientFactory = (_id, callbacks) => {
-    captured.value = callbacks;
-    return {
-      applyUpdate: () => undefined,
-      awareness: () => undefined,
-      applyArtifactRoomUpdate: () => undefined,
-      artifactRoomAwareness: () => undefined,
-      retryMigration: () => undefined,
-      close: () => undefined,
-    };
-  };
+/** A fresh open-epic session, one "generation", served on the lanes with no chats. */
+function newSession(queuedBridge: boolean, hostId: string): OpenedStoreForTest {
+  const lanes = createLaneSessionDriver({
+    onLanesOpened: null,
+    unaries: answeringWorkspaceContext(
+      emptyWorkspaceContext({
+        epicId: EPIC_ID,
+        title: "Epic revision gating",
+        permissionRole: "editor",
+      }),
+    ),
+  });
   const options = {
     epicId: EPIC_ID,
     userId: VIEWER_ID,
-    factories: {
-      streamClientFactory: factory,
-      laneSelection: null,
-    },
+    factories: lanes.factories,
     writeCommand: null,
   };
   const handle = queuedBridge
     ? openStoreForTestWithQueuedBridge(options)
-    : openStoreForTest(options);
-  if (captured.value === null) throw new Error("stream factory not invoked");
-  const seed = new Y.Doc();
-  seed.getMap("epic").set("chats", new Y.Map<unknown>());
-  captured.value.onSnapshot(makeMeta(), Y.encodeStateAsUpdate(seed));
+    : openStoreForTestAtHost(options, hostId);
+  lanes.serve(
+    laneTask({ title: "Epic revision gating", permissionRole: "editor" }),
+  );
   return handle;
 }
 
@@ -359,7 +327,10 @@ function useBothRecordSyncHooks(): void {
   useEpicSyncChatRecords(EPIC_ID);
 }
 
-function createFixture(queuedBridge: boolean): Fixture {
+function createFixture(
+  queuedBridge: boolean,
+  host: HostDirectoryEntry,
+): Fixture {
   const chatHandler: HandlerBox<ChatListRequest, ChatListResponse> = {
     impl: () => ({
       kind: "snapshot",
@@ -417,18 +388,17 @@ function createFixture(queuedBridge: boolean): Fixture {
   const spine = new HostClient<HostRpcRegistry>({
     registry: hostRpcRegistry,
     invalidator: createHostQueryInvalidator(queryClient),
-    findHostById: (hostId) =>
-      hostId === mockLocalHostEntry.hostId ? mockLocalHostEntry : null,
+    findHostById: (hostId) => (hostId === host.hostId ? host : null),
     messenger,
   });
   spine.setRequestContext(
     createRequestContextFixture({ origin: "renderer", bearerToken: "tok-1" }),
   );
-  const client = spine.createRequester(mockLocalHostEntry);
+  const client = spine.createRequester(host);
   runtime.client = client;
-  const handle = newSession(queuedBridge);
+  const handle = newSession(queuedBridge, host.hostId);
   sessionHandle = handle;
-  recordNegotiatedHostManifest(HOST_ID, {
+  recordNegotiatedHostManifest(host.hostId, {
     "epic.listChatRecords": { major: 1, minor: 7 },
   });
   return {
@@ -607,7 +577,7 @@ beforeEach(() => {
       email: "viewer@example.com",
     },
   });
-  fixture = createFixture(false);
+  fixture = createFixture(false, mockLocalHostEntry);
 });
 
 afterEach(() => {
@@ -857,7 +827,7 @@ describe("R5 - an epic reopen starts the new generation on knownRevision: null",
     fixture.handle.store.getState().dispose();
 
     // Show: generation B, a brand-new session/store.
-    const handleB = newSession(false);
+    const handleB = newSession(false, HOST_ID);
     expect(handleB.store.getState().chatPublicationRedirectRevision).toBeNull();
     expect(
       handleB.store.getState().chatPublicationRedirectRevisionSupported,
@@ -930,7 +900,7 @@ describe("R7 - a session-handle swap under a MOUNTED hook also resets to null", 
     // the cache key changes and TanStack mounts a fresh query on its own -
     // exactly as generation B's first read in R5 needs no explicit
     // invalidation either.
-    const newHandle = newSession(false);
+    const newHandle = newSession(false, HOST_ID);
     expect(
       newHandle.store.getState().chatPublicationRedirectRevisionSupported,
     ).toBeNull();
@@ -1885,118 +1855,39 @@ describe("publication targets follow the real chat-record revision", () => {
     recordView.unmount();
   });
 
-  it("reads doc-only chats from the legacy target slot after an unsupported list answer", async () => {
-    const docChats = fixture.handle.doc.getMap("epic").get("chats");
-    if (!(docChats instanceof Y.Map)) throw new Error("expected chat map");
-    const docChat = new Y.Map<unknown>();
-    docChat.set("id", "chat-doc-only");
-    docChat.set("title", "Doc-only chat");
-    docChat.set("parentId", null);
-    docChat.set("createdAt", 1);
-    docChat.set("updatedAt", 2);
-    docChat.set("userId", VIEWER_ID);
-    fixture.handle.doc.transact(() => {
-      docChats.set("chat-doc-only", docChat);
+  it("lists a migrated document-resident chat and gates its registry writes", async () => {
+    const chatId = "chat-doc-resident";
+    fixture.chatHandler.impl = () => ({
+      kind: "snapshot",
+      publicationRedirectRevision: null,
+      listStamp: null,
+      chats: [chatRow({ chatId, revision: 0, docResident: true })],
     });
-    await fixture.handle.flush();
-    await waitForRecordEvent(() => {
-      expect(fixture.handle.store.getState().chats.allIds).toEqual([
-        "chat-doc-only",
-      ]);
+    renderHook(() => useEpicSyncChatRecords(EPIC_ID), {
+      wrapper: fixture.Wrapper,
     });
-    expect(
-      fixture.handle.store.getState().chatPublicationRedirectRevisionSupported,
-    ).toBeNull();
 
-    fixture.chatHandler.impl = () => {
-      throw new HostRpcError({
-        code: "E_HOST_UNSUPPORTED",
-        message: "This host does not implement the record list.",
-        requestId: "req-unsupported-chat-list",
-        method: "epic.listChatRecords",
-        fatalDetails: null,
+    await waitForRecordEvent(() => {
+      const state = fixture.handle.store.getState();
+      expect(state.chatRecordListAuthoritative).toBe(true);
+      expect(state.chats.byId[chatId]).toMatchObject({
+        docResident: true,
+        settings: null,
       });
-    };
-    const recordView = renderHook(() => useEpicSyncChatRecords(EPIC_ID), {
-      wrapper: fixture.Wrapper,
     });
-    const targetView = renderHook(useFixturePublicationTargets, {
-      wrapper: fixture.Wrapper,
-    });
-
-    await waitForRecordEvent(() => {
-      expect(
-        fixture.messenger.calls.filter(
-          (call) => call.method === "epic.listChatRecords",
-        ),
-      ).toHaveLength(1);
-      expect(fixture.handle.store.getState().chatRecordListAuthoritative).toBe(
-        true,
-      );
-      expect(fixture.handle.store.getState().chatRecordListFailed).toBe(false);
-      expect(
-        fixture.handle.store.getState()
-          .chatPublicationRedirectRevisionSupported,
-      ).toBe(false);
-      expect(fixture.handle.store.getState().chats.allIds).toEqual([
-        "chat-doc-only",
-      ]);
-      expect(fixture.targetRequests).toEqual([["chat-doc-only"]]);
-      expect(targetView.result.current.isFetching).toBe(false);
-    });
-
-    const legacyTargetKey = [
-      ...queryKeys.hostMethod<
-        HostRpcRegistry,
-        "epic.listChatPublicationTargets"
-      >(HOST_ID, "epic.listChatPublicationTargets", {
-        epicId: EPIC_ID,
-        chatIds: ["chat-doc-only"],
-      }),
-      VIEWER_ID,
-    ] as const;
-    expect(fixture.queryClient.getQueryData(legacyTargetKey)).toBeDefined();
-
-    const recordListQueryKey = queryKeys.hostMethodScope(
-      HOST_ID,
-      "epic.listChatRecords",
-    );
-    repollChatRecords(fixture.queryClient);
-    await waitForRecordEvent(() => {
-      expect(
-        fixture.messenger.calls.filter(
-          (call) => call.method === "epic.listChatRecords",
-        ),
-      ).toHaveLength(2);
-      expect(
-        fixture.queryClient.getQueryCache().find({
-          queryKey: recordListQueryKey,
-          exact: false,
-        })?.state.errorUpdateCount,
-      ).toBe(2);
-      expect(
-        fixture.handle.store.getState()
-          .chatPublicationRedirectRevisionSupported,
-      ).toBe(false);
-    });
-    recordView.unmount();
-    const targetDataUpdateCount =
-      fixture.queryClient.getQueryState(legacyTargetKey)?.dataUpdateCount;
-    expect(targetDataUpdateCount).toBe(1);
-    vi.useFakeTimers();
-    await act(async () => {
-      await vi.advanceTimersByTimeAsync(300_001);
-    });
-    await act(async () => {});
-    expect(fixture.targetRequests).toEqual([["chat-doc-only"]]);
+    expect(chatCalls(fixture.messenger)).toMatchObject([
+      { epicId: EPIC_ID, hasDocReplica: false },
+    ]);
     expect(
-      fixture.queryClient.getQueryState(legacyTargetKey)?.dataUpdateCount,
-    ).toBe(targetDataUpdateCount);
-    vi.useRealTimers();
-    targetView.unmount();
+      resolveChatWriteRoute({
+        chatsById: fixture.handle.store.getState().chats.byId,
+        isChatRow: true,
+        nodeId: chatId,
+      }),
+    ).toBe("unavailable");
   });
 
-  it("falls back to the legacy target slot when a later record-list refresh is unsupported", async () => {
+  it("keeps the listed rows and their redirect slot when a later list refresh is unsupported", async () => {
     fixture.chatHandler.impl = () => ({
       kind: "snapshot",
       publicationRedirectRevision: "redirect-r1",
@@ -2055,32 +1946,17 @@ describe("publication targets follow the real chat-record revision", () => {
     repollChatRecords(fixture.queryClient);
     await waitForRecordEvent(() => {
       expect(chatCalls(fixture.messenger)).toHaveLength(2);
-      expect(fixture.handle.store.getState().chatRecordListAuthoritative).toBe(
-        true,
-      );
-      expect(fixture.handle.store.getState().chatRecordListFailed).toBe(false);
-      expect(
-        fixture.handle.store.getState()
-          .chatPublicationRedirectRevisionSupported,
-      ).toBe(false);
-      expect(fixture.targetRequests).toEqual([["chat-a"], ["chat-a"]]);
+      const state = fixture.handle.store.getState();
+      expect(state.chatRecordListAuthoritative).toBe(true);
+      expect(state.chatRecordListFailed).toBe(true);
+      expect(state.chatPublicationRedirectRevisionSupported).toBe(true);
+      expect(state.chats.allIds).toEqual(["chat-a"]);
+      expect(fixture.targetRequests).toEqual([["chat-a"]]);
       expect(recordAndTargets.result.current.data?.redirected).toEqual([
-        { chatId: "chat-a", publicationChatId: "published-legacy" },
+        { chatId: "chat-a", publicationChatId: "published-stable" },
       ]);
       expect(recordAndTargets.result.current.isFetching).toBe(false);
     });
-
-    const legacyTargetKey = [
-      ...queryKeys.hostMethod<
-        HostRpcRegistry,
-        "epic.listChatPublicationTargets"
-      >(HOST_ID, "epic.listChatPublicationTargets", {
-        epicId: EPIC_ID,
-        chatIds: ["chat-a"],
-      }),
-      VIEWER_ID,
-    ] as const;
-    expect(fixture.queryClient.getQueryData(legacyTargetKey)).toBeDefined();
     expect(fixture.queryClient.getQueryData(stableTargetKey)).toBeDefined();
     recordAndTargets.unmount();
   });
@@ -2275,6 +2151,49 @@ describe("publication targets follow the real chat-record revision", () => {
     return view;
   }
 
+  it("withholds the cached pool rows after a viewer change and failed refresh", async () => {
+    const pool = poolHostDirectoryEntry("wss://pool.example.test");
+    if (pool === null) throw new Error("expected the pool requester");
+    fixture.handle.dispose();
+    fixture = createFixture(false, pool);
+    fixture.chatHandler.impl = () => ({
+      kind: "snapshot",
+      publicationRedirectRevision: null,
+      listStamp: null,
+      chats: [chatRow({ chatId: "former-pool-row", ownerUserId: VIEWER_ID })],
+    });
+    const view = renderHook(() => useEpicSyncChatRecords(EPIC_ID), {
+      wrapper: fixture.Wrapper,
+    });
+    const store = fixture.handle.store;
+    await waitForRecordEvent(() => {
+      expect(store.getState().chats.allIds).toContain("former-pool-row");
+    });
+    expect(view.result.current?.map((row) => row.identity.chatId)).toEqual([
+      "former-pool-row",
+    ]);
+
+    fixture.chatHandler.impl = () => {
+      throw new HostRpcError({
+        code: "E_HOST_UNSUPPORTED",
+        message: "The record list is unsupported.",
+        requestId: "refused-list",
+        method: "epic.listChatRecords",
+        fatalDetails: null,
+      });
+    };
+    act(() => {
+      viewChangesTo("viewer-b");
+      viewChangesTo(VIEWER_ID);
+    });
+    expect(view.result.current).toBeNull();
+    await waitForRecordEvent(() => {
+      expect(store.getState().chatRecordListFailed).toBe(true);
+    });
+    expect(store.getState().chatRecordRefs.byKey).toEqual({});
+    expect(view.result.current).toBeNull();
+  });
+
   it("asks for a snapshot, and gets the chat refs back, when the viewer changes and changes back within the stale time with the first viewer's cached answer still held", async () => {
     const store = fixture.handle.store;
     const view = await mountWithQuietPollCached();
@@ -2420,7 +2339,7 @@ describe("publication targets follow the real chat-record revision", () => {
     }
   });
 
-  it("settles the doc-only fallback, applying and holding nothing of a stale answer, when the viewer's second request is refused as unsupported while the first answer is kept", async () => {
+  it("leaves a refused list non-authoritative without applying the earlier cached answer", async () => {
     const store = fixture.handle.store;
     const asked = { count: 0 };
     fixture.chatHandler.impl = () => {
@@ -2458,7 +2377,8 @@ describe("publication targets follow the real chat-record revision", () => {
         },
         () => {
           expect(chatCalls(fixture.messenger)).toHaveLength(3);
-          expect(store.getState().chatRecordListAuthoritative).toBe(true);
+          expect(store.getState().chatRecordListAuthoritative).toBe(false);
+          expect(store.getState().chatRecordListFailed).toBe(true);
         },
       );
 
@@ -3010,7 +2930,7 @@ describe("publication targets follow the real chat-record revision", () => {
 
   it("heals on the first record poll after adoption and dispatches snapshot coverage before projection", async () => {
     fixture.handle.store.getState().dispose();
-    fixture = createFixture(true);
+    fixture = createFixture(true, mockLocalHostEntry);
     await fixture.handle.flush();
     // The active app-wide client points elsewhere, while this wrapper keeps
     // the record session bound to the host that serves the epic.
@@ -3904,7 +3824,7 @@ describe("R11 - a delta that introduces an unstated row declines the stamp", () 
   it("a store that arrives under a mounted hook with a non-zero counter costs no read over a fresh answer", async () => {
     // The store the session will arrive with, already past one unstated
     // create: its delta counter is non-zero before the late hook ever sees it.
-    const arriving = newSession(false);
+    const arriving = newSession(false, HOST_ID);
     const { docResident: _home, ...streamRow } = chatRow({
       chatId: "chat-early",
       revision: 9,
@@ -4317,9 +4237,12 @@ describe("R12 - what forces a snapshot instead of the held stamp, and what an ol
       });
       expect(chatCalls(fixture.messenger)).toHaveLength(1);
 
-      const refused = whenStore((state) => state.chatRecordListAuthoritative);
+      const refused = whenStore((state) => state.chatRecordListFailed);
       first.refuse();
       await refused;
+      expect(fixture.handle.store.getState().chatRecordListAuthoritative).toBe(
+        false,
+      );
       expect(listFetches()).toBe(1);
       await second.arrived;
       const applied = whenStore(

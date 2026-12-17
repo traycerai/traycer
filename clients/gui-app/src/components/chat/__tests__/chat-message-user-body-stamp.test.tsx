@@ -115,7 +115,7 @@ afterEach(() => {
 });
 
 describe("its time in the bubble", () => {
-  it("keeps the same stamp in the corner as a send goes from unsent to taken, showing Waiting in place of the time while the host holds it", () => {
+  it("keeps the same stamp in the corner as a send goes from unsent to taken, showing the waiting bar in place of the time while the host holds it", () => {
     const sending = {
       ...plainUserMessage("Investigate this failure."),
       statusLabel: "Sending",
@@ -139,9 +139,11 @@ describe("its time in the bubble", () => {
     expect(screen.getByTestId("courier-bubble-stamp")).toBe(stamp);
     expect(stamp.querySelector("time")).toBeNull();
     const waiting = screen.getByTestId("courier-waiting");
-    expect(waiting.textContent).toBe("Waiting");
+    expect(
+      waiting.querySelector("[data-testid=courier-waiting-bar]"),
+    ).not.toBeNull();
     expect(waiting.getAttribute("aria-hidden")).toBe("true");
-    expect(stamp.textContent).toBe("Waiting");
+    expect(stamp.textContent).toBe("");
 
     rerender(
       <Stamped
@@ -219,7 +221,9 @@ describe("its time in the bubble", () => {
     );
     expect(document.querySelector("time")).toBeNull();
     const waiting = screen.getByTestId("courier-waiting");
-    expect(waiting.textContent).toBe("Waiting");
+    expect(
+      waiting.querySelector("[data-testid=courier-waiting-bar]"),
+    ).not.toBeNull();
     expect(waiting.getAttribute("aria-hidden")).toBe("true");
     expect(
       view.container
@@ -257,7 +261,7 @@ describe("its time in the bubble", () => {
     expect(taken.least).toBe("5.75em");
   });
 
-  it("reads a waiting message's Waiting in full strength, and a send not yet acknowledged faded with its time", () => {
+  it("draws a waiting message's bar in full strength, and a send not yet acknowledged faded with its time", () => {
     const text = plainUserMessage("Investigate this failure.");
     const view = render(
       <Stamped
@@ -267,8 +271,8 @@ describe("its time in the bubble", () => {
       />,
     );
     const stamp = screen.getByTestId("courier-bubble-stamp");
-    expect(screen.getByTestId("courier-waiting").textContent).toBe("Waiting");
-    expect(stamp.textContent).toBe("Waiting");
+    expect(screen.getByTestId("courier-waiting-bar")).not.toBeNull();
+    expect(stamp.textContent).toBe("");
     expect(
       view.container.querySelector("[data-courier-stamp-body].opacity-55"),
     ).toBeNull();
@@ -289,7 +293,7 @@ describe("its time in the bubble", () => {
   });
 });
 
-describe("a message on its way: its time, a thin bar, and Waiting while the host holds it", () => {
+describe("a message on its way: its time, a thin bar, and the waiting bar while the host holds it", () => {
   const TEXT = "Investigate this failure.";
   const input = { messageId: "message-1", text: TEXT, timestamp: SENT_AT };
   const REDUCED_MOTION_QUERY = "(prefers-reduced-motion: reduce)";
@@ -385,7 +389,7 @@ describe("a message on its way: its time, a thin bar, and Waiting while the host
   });
 
   it.each(STATES)(
-    "$name: the corner shows Waiting while the host holds it, and the time otherwise",
+    "$name: the corner shows the waiting bar while the host holds it, and the time otherwise",
     ({ name, message, actions }) => {
       render(row(message, actions, {}));
 
@@ -395,11 +399,13 @@ describe("a message on its way: its time, a thin bar, and Waiting while the host
       if (name === "waiting") {
         expect(stamp.querySelector("time")).toBeNull();
         const waiting = screen.getByTestId("courier-waiting");
-        expect(waiting.textContent).toBe("Waiting");
+        expect(
+          waiting.querySelector("[data-testid=courier-waiting-bar]"),
+        ).not.toBeNull();
         expect(waiting.getAttribute("aria-hidden")).toBe("true");
         expect(screen.queryByRole("button", { name: /^Waiting/ })).toBeNull();
-        expect(stamp.textContent).toBe("Waiting");
-        expect(bubble?.textContent).toBe(`${TEXT}Waiting`);
+        expect(stamp.textContent).toBe("");
+        expect(bubble?.textContent).toBe(TEXT);
       } else {
         expect(screen.queryByTestId("courier-waiting")).toBeNull();
         expect(stamp.textContent).toBe(courierClockLabel(SENT_AT));
@@ -434,7 +440,7 @@ describe("a message on its way: its time, a thin bar, and Waiting while the host
     },
   );
 
-  it("moves from one state to the next in one mounted row: the corner and the bar keep their elements, Waiting replaces the time while held, and the bar goes once taken", () => {
+  it("moves from one state to the next in one mounted row: the corner and the bar keep their elements, the waiting bar replaces the time while held, and the bar goes once taken", () => {
     const view = render(row(STATES[0].message, null, {}));
     const stamp = screen.getByTestId("courier-bubble-stamp");
     const bar = sendingBar();
@@ -446,8 +452,8 @@ describe("a message on its way: its time, a thin bar, and Waiting while the host
     expect(screen.getByTestId("courier-bubble-stamp")).toBe(stamp);
     expect(sendingBar()).toBe(bar);
     expect(stamp.querySelector("time")).toBeNull();
-    expect(screen.getByTestId("courier-waiting").textContent).toBe("Waiting");
-    expect(stamp.textContent).toBe("Waiting");
+    expect(screen.getByTestId("courier-waiting-bar")).not.toBeNull();
+    expect(stamp.textContent).toBe("");
 
     view.rerender(row(STATES[3].message, null, {}));
     expect(screen.getByTestId("courier-bubble-stamp")).toBe(stamp);
@@ -506,7 +512,9 @@ describe("a message on its way: its time, a thin bar, and Waiting while the host
       expect(sendingBar() !== null).toBe(onItsWay);
       if (name === "waiting") {
         const waiting = screen.getByTestId("courier-waiting");
-        expect(waiting.textContent).toBe("Waiting");
+        expect(
+          waiting.querySelector("[data-testid=courier-waiting-bar]"),
+        ).not.toBeNull();
         expect(waiting.getAttribute("aria-hidden")).toBe("true");
         const frame = view.container.querySelector<HTMLElement>(
           "[data-courier-stamp-frame]",

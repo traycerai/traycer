@@ -16,11 +16,12 @@ const historySurface = lazy(() =>
 );
 
 /**
- * Module for `kind: "history"` tabs: the phone's History page. A window wider
- * than a phone shows History only as the modal and closes this tab
- * (`showSystemModal` in the tab navigation controller), so it never opens in
- * a window of its own. Singleton; no duplication. Route is always `/epics`
- * regardless of last visited sub-path.
+ * Module for `kind: "history"` tabs: the phone's History page, and the tab
+ * the person opens from the modal ("Open History as a tab", marked
+ * `openedAsTab`). A window wider than a phone otherwise shows History as the
+ * modal and closes this tab (`showSystemModal` in the tab navigation
+ * controller). It never opens in a window of its own. Singleton; no
+ * duplication. Route is always `/epics` regardless of last visited sub-path.
  */
 export const historyTabModule: TabKindModule<"history", SystemTab> = {
   kind: "history",

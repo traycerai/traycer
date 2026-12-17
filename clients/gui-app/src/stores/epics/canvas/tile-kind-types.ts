@@ -1,4 +1,5 @@
 import type {
+  AgentConversationTileRef,
   BlankTileRef,
   BrowserSessionTileRef,
   CommGraphTileRef,
@@ -42,6 +43,7 @@ export interface TileKindToRefMap {
   readonly "comm-graph": CommGraphTileRef;
   readonly "deleted-artifacts": DeletedArtifactsTileRef;
   readonly "published-chat": PublishedChatTileRef;
+  readonly "agent-conversation": AgentConversationTileRef;
   readonly "pr-detail": PrDetailTileRef;
   readonly "pr-diff": PrDiffTileRef;
   readonly simulator: SimulatorTileRef;

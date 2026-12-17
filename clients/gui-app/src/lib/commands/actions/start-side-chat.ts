@@ -1,7 +1,8 @@
 import { v4 as uuidv4 } from "uuid";
+import type { BrowserAnnotationRecord } from "@/lib/browser-view/annotation/browser-annotation-record";
 import type { JsonContent } from "@traycer/protocol/common/registry";
 import type { ChatRunSettings } from "@traycer/protocol/host/agent/gui/subscribe";
-import type { CreateChatInitialMessageV14 } from "@traycer/protocol/host/epic/unary-schemas";
+import type { CreateChatInitialMessageV15 } from "@traycer/protocol/host/epic/unary-schemas";
 import type { WorktreeIntent } from "@traycer/protocol/host/worktree-schemas";
 import type { HostRpcError } from "@traycer-clients/shared/host-transport/host-messenger";
 
@@ -73,11 +74,11 @@ import {
  * ## In a bot's chat, a thread
  *
  * Asked in a bot's or a thread's chat (`thread` set), the side conversation
- * is a new thread of that bot instead of a fork: the same create and handoff,
- * with `thread` in place of `forkSource`. A thread starts with none of the
- * bot's conversation, takes the bot's folders (so no workspace is sent), is
- * named by its host from the question, and opens in the task's side pane
- * like any other thread.
+ * is a new thread of that bot that is also the fork: the same create and
+ * handoff, with `thread` beside `forkSource`. It works in the source's
+ * folders as any fork does, is named by its host from the question, and opens
+ * in the task's side pane like any other thread. Its recovery is a thread
+ * with none of the conversation.
  */
 export interface StartSideChatArgs {
   readonly epicId: string;
@@ -97,28 +98,27 @@ export interface StartSideChatArgs {
   readonly command: SideChatCommandName;
   /** The prompt with the command stripped; empty for a bare `/btw`. */
   readonly content: JsonContent;
+  readonly browserAnnotations?: readonly BrowserAnnotationRecord[] | undefined;
   readonly settings: ChatRunSettings;
   readonly draftDeliveries?: readonly DesktopDraftDelivery[];
-  readonly accountContext: CreateChatInitialMessageV14["accountContext"];
+  readonly accountContext: CreateChatInitialMessageV15["accountContext"];
   /** The source chat's visible workspace, so the fork works in the same place. */
   readonly worktreeIntent: WorktreeIntent | null;
   readonly placement: ExplicitTilePlacement | null;
   readonly createChat: CreateChatCommand;
   /** Fired right before the settings-only retry - the side chat still opens. */
   readonly onHistoryUnavailable: (reason: RecoverableForkFailure) => void;
-  /**
-   * The bot to start a thread of instead of forking, or `null` to fork. Set
-   * only with a question: a bare `/btw` in a bot's chat is a fresh thread,
-   * which its caller opens as the bot's "+" does (`startFreshThread`).
-   */
+  /** The bot whose thread the fork is, or `null` for a fork of its own. */
   readonly thread: SideChatThread | null;
 }
 
 /** The thread a side conversation asked in a bot's or a thread's chat becomes. */
 export interface SideChatThread {
   readonly botChatId: string;
-  /** Opens the thread `chatId`'s tab, marked as being created. */
+  /** Opens the thread `chatId`'s tab as it is asked, marked as being created. */
   readonly open: (chatId: string) => void;
+  /** Opens the thread `chatId` of a bare `/btw` once the host has made it. */
+  readonly openCreated: (chatId: string) => void;
 }
 
 /** A side chat that was asked for. */
@@ -152,7 +152,7 @@ export function startSideChat(args: StartSideChatArgs): StartedSideChat | null {
           args.sourceChatTitle,
         )
       : "";
-  const worktreeIntent = thread === null ? args.worktreeIntent : null;
+  const worktreeIntent = args.worktreeIntent;
   const scope = {
     hostId: args.hostId,
     userId: args.userId,
@@ -169,6 +169,7 @@ export function startSideChat(args: StartSideChatArgs): StartedSideChat | null {
       ...scope,
       chatId,
       content: args.content,
+      browserAnnotations: args.browserAnnotations,
       accountContext: args.accountContext,
       settings: args.settings,
       worktreeIntent,
@@ -186,6 +187,7 @@ export function startSideChat(args: StartSideChatArgs): StartedSideChat | null {
       !trackDesktopChatDraftSend(draftScope, messageId, args.draftDeliveries, {
         clientActionId,
         content: args.content,
+        browserAnnotations: args.browserAnnotations,
         accountContext: args.accountContext,
         settings: args.settings,
         worktreeIntent,
@@ -198,11 +200,14 @@ export function startSideChat(args: StartSideChatArgs): StartedSideChat | null {
     // open; the handoff finds it open and leaves it there.
     if (thread !== null) thread.open(chatId);
   }
-  const initialMessage: CreateChatInitialMessageV14 | null = hasMessage
+  const initialMessage: CreateChatInitialMessageV15 | null = hasMessage
     ? {
         messageId,
         clientActionId,
         content: args.content,
+        ...(args.browserAnnotations?.length
+          ? { browserAnnotations: [...args.browserAnnotations] }
+          : {}),
         sender: { type: "user", userId: args.userId },
         settings: args.settings,
         accountContext: args.accountContext,
@@ -244,7 +249,19 @@ export function startSideChat(args: StartSideChatArgs): StartedSideChat | null {
             title,
             chatId,
             settings: args.settings,
+            // With no folders of the source's, the host gives the thread its
+            // bot's.
+            ...(worktreeIntent === null
+              ? {}
+              : {
+                  workspaceMode: deriveWorkspaceMode(
+                    worktreeIntent.entries.length,
+                    worktreeIntent,
+                  ),
+                  worktreeIntent,
+                }),
             initialMessage,
+            forkSource,
             thread: {
               botChatId: thread.botChatId,
               anchorMessageId: null,
@@ -270,12 +287,10 @@ export function startSideChat(args: StartSideChatArgs): StartedSideChat | null {
             return;
           }
           settleCreated(true);
-          if (thread === null) {
-            Analytics.getInstance().track(AnalyticsEvent.ChatForked, {
-              source: "direct_ui",
-              include_history: forkSource !== null,
-            });
-          }
+          Analytics.getInstance().track(AnalyticsEvent.ChatForked, {
+            source: "direct_ui",
+            include_history: forkSource !== null,
+          });
           if (hasMessage) {
             // The handoff owns the open and the send from here. Turn-overlap:
             // the host already started the turn from `initialMessage`, so the
@@ -291,6 +306,10 @@ export function startSideChat(args: StartSideChatArgs): StartedSideChat | null {
           }
           recordDesktopDraftDeliveries(args.draftDeliveries);
           if (cancelled) return;
+          if (thread !== null) {
+            thread.openCreated(result.chatId);
+            return;
+          }
           projectionCancel = openCreatedChatWhenProjected(
             openIntentForPlacement(args, result.chatId),
           );
@@ -326,15 +345,11 @@ export function startSideChat(args: StartSideChatArgs): StartedSideChat | null {
     );
   };
 
-  attempt(
-    thread === null
-      ? {
-          boundary: "latest",
-          sourceChatId: args.sourceChatId,
-          sourceOwnerUserId: args.sourceOwnerUserId,
-        }
-      : null,
-  );
+  attempt({
+    boundary: "latest",
+    sourceChatId: args.sourceChatId,
+    sourceOwnerUserId: args.sourceOwnerUserId,
+  });
 
   const cancel = (): void => {
     if (cancelled) return;

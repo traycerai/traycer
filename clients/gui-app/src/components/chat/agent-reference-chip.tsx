@@ -2,6 +2,7 @@ import type {
   EpicArtifactRef,
   PublishedChatTileRef,
 } from "@/stores/epics/canvas/types";
+import type { GuiHarnessId } from "@traycer/protocol/persistence/epic/schemas";
 import { POOL_HOST_ID } from "@traycer-clients/shared/host-client/host-directory";
 import { markOwnerlessReferenceTile } from "@/lib/chats/chat-open-expectations";
 import {
@@ -47,9 +48,9 @@ import { TaskChatMark } from "@/components/task-bots/task-chat-mark-icon";
 import { useEpicAgentOpenRef } from "@/hooks/epic/use-epic-agent-open-ref";
 import { useEpicTileNavigation } from "@/hooks/epic/use-epic-tile-navigation";
 import { modifiersFromMouseEvent } from "@/lib/canvas/tile-open/intent";
-import { useEpicChatHarnessId, useOpenEpicId } from "@/lib/epic-selectors";
+import { useOpenEpicId } from "@/lib/epic-selectors";
 import { useOptionalHostClient } from "@/lib/host/runtime";
-import { cn } from "@/lib/utils";
+import { REFERENCE_CHIP_BUTTON } from "@/components/ui/reference-chip-styles";
 import { onMiddleClick } from "@/lib/dom/on-middle-click";
 import { EpicSessionGate } from "@/providers/epic-session-gate";
 import { useOpenEpicHandle } from "@/providers/use-open-epic-handle";
@@ -317,6 +318,7 @@ function ListedChatReferenceButton(props: {
     <AgentReferenceButton
       agent={record}
       ownerUserId={drawn.ownerUserId}
+      harnessId={drawn.listedHarnessId}
       label={props.label}
       // The label only: neither the storage id nor the public id is shown.
       tooltip={props.label}
@@ -332,11 +334,13 @@ function ListedChatReferenceButton(props: {
 function AgentReferenceButton(props: {
   readonly agent: AgentTreeRecord;
   readonly ownerUserId: string | null;
+  /** The drawn row's own harness, never one looked up by the bare chat id. */
+  readonly harnessId: GuiHarnessId | null;
   readonly label: string;
   readonly tooltip: string;
   readonly onOpen: (event: MouseEvent<HTMLButtonElement>) => void;
 }) {
-  const harnessId = useEpicChatHarnessId(props.agent.id);
+  const { harnessId } = props;
   const fallbackIcon =
     harnessId === null ? (
       <Bot className="size-3 shrink-0" aria-hidden />
@@ -354,10 +358,7 @@ function AgentReferenceButton(props: {
         type="button"
         onClick={props.onOpen}
         onAuxClick={onMiddleClick(props.onOpen)}
-        className={cn(
-          "mx-0.25 inline-flex max-w-[min(26rem,80vw)] items-center gap-1 rounded-md border border-primary/25 bg-primary/10 px-1.5 py-0.5 align-baseline",
-          "text-ui-sm font-medium text-primary transition-colors hover:bg-primary/15 hover:text-primary focus-visible:ring-1 focus-visible:ring-ring focus-visible:outline-none",
-        )}
+        className={REFERENCE_CHIP_BUTTON}
         data-agent-reference={props.agent.id}
         // Excluded from quote selection: it's an interactive chip inside quotable
         // prose, so a drag across it must not append its label as quoted text.

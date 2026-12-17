@@ -16,7 +16,7 @@ export function teamHostDisclosureSentences(
 }
 
 export function teamHostOutsideReadersLine(teamName: string): string {
-  return `People outside ${teamName} can read agent conversations in this task.`;
+  return `People outside ${teamName} have access to this task.`;
 }
 
 /**

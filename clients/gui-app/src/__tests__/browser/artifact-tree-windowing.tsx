@@ -94,9 +94,12 @@ const DEFAULT_SPEC_COUNT = 60;
 const DEFAULT_FILE_COUNT = 2400;
 const PACKAGES = ["api", "app", "cli", "core", "docs", "infra", "sdk", "web"];
 const AREAS = ["src", "src/lib", "src/components", "test", "scripts", "config"];
-/** A drag from this row onto that one crosses most of the list. */
+/**
+ * A drag from this row onto that one leaves the rows mounted at the start and
+ * lands on one that was not mounted then: about twenty rows past them.
+ */
 const SOURCE_ID = "spec-3";
-const TARGET_ID = "spec-25";
+const TARGET_ID = "spec-12";
 const NESTED_SOURCE_ID = "spec-2-note-1";
 const INBOX_PATH = "inbox";
 const UNREAD_IDS = ["spec-7-note-1", "file-1500"];

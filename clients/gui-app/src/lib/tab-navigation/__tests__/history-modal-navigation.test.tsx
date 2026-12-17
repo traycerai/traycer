@@ -37,6 +37,7 @@ import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
 import { useHistorySearchStore } from "@/stores/home/history-search-store";
 import { tabItemId } from "@/stores/tabs/layout";
 import { useTabsStore } from "@/stores/tabs/store";
+import { openHeldHistoryTab } from "@/stores/tabs/__tests__/system-tab-test-support";
 import {
   clearModalApi,
   publishModalApi,
@@ -163,6 +164,29 @@ describe("a History intent on a wide window", () => {
     expect(router.history.canGoBack()).toBe(false);
   });
 
+  it("selects a held History tab for a History intent", async () => {
+    const epicPath = seedEpicTab();
+    openHeldHistoryTab();
+    const router = buildRouter([epicPath]);
+    render(<RouterProvider router={router} />);
+    await waitFor(() => expect(router.state.location.pathname).toBe(epicPath));
+
+    act(() => {
+      activateTabIntent(router.navigate, historyTabIntent(), undefined);
+    });
+
+    await waitFor(() => {
+      expect(router.state.location.pathname).toBe("/epics");
+      expect(useTabsStore.getState().activeItemId).toBe(
+        tabItemId({ kind: "history", id: "history" }),
+      );
+    });
+    expect(router.state.location.search).not.toHaveProperty("historyOverlay");
+    expect(useTabsStore.getState().systemTabs.history).toMatchObject({
+      openedAsTab: true,
+    });
+  });
+
   it("starts on all scopes when the modal was last left on Messages", async () => {
     armHistoryModalScope("messages");
     const epicPath = seedEpicTab();
@@ -201,6 +225,24 @@ describe("a History intent on a wide window", () => {
 });
 
 describe("an /epics location on a wide window", () => {
+  it("selects a held History tab for an external /epics location", async () => {
+    seedEpicTab();
+    openHeldHistoryTab();
+    const router = buildRouter(["/epics?historyQuery=compiler"]);
+    render(<RouterProvider router={router} />);
+
+    await waitFor(() => {
+      expect(router.state.location.pathname).toBe("/epics");
+      expect(useTabsStore.getState().activeItemId).toBe(
+        tabItemId({ kind: "history", id: "history" }),
+      );
+    });
+    expect(router.state.location.search).not.toHaveProperty("historyOverlay");
+    expect(useTabsStore.getState().systemTabs.history).toMatchObject({
+      openedAsTab: true,
+    });
+  });
+
   it("is replaced on a cold boot by the page beneath with the modal, carrying the link's search and scope", async () => {
     const epicPath = seedEpicTab();
     const router = buildRouter(["/epics?historyQuery=foo&historyScope=tasks"]);
