@@ -92,6 +92,8 @@ interface LaneWrite {
 export interface LaneWriteStart {
   /** The written field's value when the write began, for its intent. */
   readonly baseline: LaneWriteBaseline | null;
+  /** For the write's intent: see `LaneWriteAdmission.identity`. */
+  readonly identity: LaneArtifactIdentity | null;
   /** For the write's intent: see `LaneWriteAdmission.destinationChain`. */
   readonly destinationChain: readonly LaneChainLink[] | null;
   /** The queue took it as `commandId`. */
@@ -473,10 +475,6 @@ export function createLaneWriteOverlay(
   return {
     begin(intent) {
       if (disposed || drawnValue(intent) === targetOf(intent)) return null;
-      const gathered = evidence.begin(intent);
-      if (gathered === null) return null;
-      const release = records.hold(intent.artifactId);
-      const authorityEpoch = records.authorityEpoch();
       const from =
         records.pinnedRow(intent.artifactId)?.artifact ??
         records.listedArtifact(intent.artifactId);
@@ -487,9 +485,14 @@ export function createLaneWriteOverlay(
               identity: identityOf(from),
               value: fieldOf(mutationKindOf(intent), from),
             };
+      const gathered = evidence.begin(intent, baseline?.identity ?? null);
+      if (gathered === null) return null;
+      const release = records.hold(intent.artifactId);
+      const authorityEpoch = records.authorityEpoch();
       let settled = false;
       return {
         baseline,
+        identity: gathered.identity,
         destinationChain: gathered.destinationChain,
         stamp(commandId) {
           if (settled) return;

@@ -16,6 +16,7 @@ import {
   UNCONFIRMED_WRITE_EXPIRY,
   type EpicWriteCommandIntent,
   type LaneChainLink,
+  type LaneWriteAdmission,
   type LaneWriteBaseline,
 } from "../epic-write-command";
 import {
@@ -23,6 +24,8 @@ import {
   type LaneRecordScope,
   type LaneWriteOutcomes,
 } from "../lane-write-outcomes";
+
+type LaneWriteIntentIdentity = LaneWriteAdmission["identity"];
 
 const EPOCH = "epoch-1";
 const IDENTITY = { kind: "ticket", createdAt: 100 } as const;
@@ -294,6 +297,7 @@ function makeHarness(): Harness {
           pair: "state2Index1",
           authorityEpoch: EPOCH,
           baseline,
+          identity: baseline?.identity ?? null,
           destinationChain: null,
         },
       }),
@@ -306,6 +310,7 @@ function makeHarness(): Harness {
           pair: "state2Index1",
           authorityEpoch: EPOCH,
           baseline,
+          identity: baseline?.identity ?? null,
           destinationChain: chain ?? pathThrough(parentId),
         },
       }),
@@ -848,6 +853,7 @@ describe("createLaneWriteOutcomes", () => {
       pair: "state2Index1" as const,
       authorityEpoch: EPOCH,
       baseline: { identity: IDENTITY, value: 1 },
+      identity: IDENTITY,
       destinationChain: null,
     };
 
@@ -1083,6 +1089,7 @@ describe("createLaneWriteOutcomes", () => {
             pair: "state2Index1",
             authorityEpoch: EPOCH,
             baseline: baselineAt(null),
+            identity: IDENTITY,
             destinationChain: pathThrough("b"),
           },
         }),
@@ -1107,6 +1114,7 @@ describe("createLaneWriteOutcomes", () => {
         pair: "state2Index1",
         authorityEpoch: EPOCH,
         baseline: { identity: IDENTITY, value: from },
+        identity: IDENTITY,
         destinationChain: null,
       },
     };
@@ -1177,7 +1185,9 @@ describe("createLaneWriteOutcomes", () => {
       h.observe([titled("a", "peer")]);
       await h.settle();
 
-      for (const write of [first, second, third]) {
+      // The first B shows the first write's own attempt, which stays history.
+      expect(h.command(first.commandId).state).toBe("committed");
+      for (const write of [second, third]) {
         expect(h.command(write.commandId).state).toBe("superseded");
       }
     });
@@ -1613,6 +1623,7 @@ describe("createLaneWriteOutcomes", () => {
           pair: "state2Index1",
           authorityEpoch: EPOCH,
           baseline: { identity: IDENTITY, value: null },
+          identity: IDENTITY,
           destinationChain: ancestor("b", null),
         },
       };
@@ -1639,6 +1650,7 @@ describe("createLaneWriteOutcomes", () => {
           pair: "state2Index1",
           authorityEpoch: EPOCH,
           baseline: { identity: IDENTITY, value: pathParent },
+          identity: IDENTITY,
           destinationChain: chain,
         },
       };
@@ -1817,6 +1829,249 @@ describe("createLaneWriteOutcomes", () => {
       await h.settle();
 
       expect(h.sent).toContain(`${second.commandId}#1`);
+    });
+  });
+
+  describe("an attempt an answer has shown", () => {
+    it("commits on an answer in transit under the mode just left while no mode is current, and is never settled unconfirmed", async () => {
+      const h = makeHarness();
+      const written = h.enqueueRename("a", "new", baselineAt("base"));
+      await h.settle();
+      await h.loseOutcome(written.commandId);
+      await h.settle();
+      expect(h.command(written.commandId).state).toBe("pending");
+
+      h.scope.current = null;
+      h.outcomes.followRecordMode();
+      h.observeTagged(OLD_MODE, [titled("a", "new")]);
+      await h.settle();
+      expect(h.command(written.commandId).state).toBe("committed");
+
+      await h.advance(SETTLE_MS + 1);
+      expect(h.command(written.commandId).state).toBe("committed");
+    });
+
+    describe.each([
+      ["the reply arrives", "commit"],
+      ["the reply is lost", "loseOutcome"],
+    ] as const)(
+      "then a deletion while the request is out, when %s",
+      (_, end) => {
+        it("ends the rename committed and supersedes an unshown sibling of its chain", async () => {
+          const h = makeHarness();
+          const shown = h.enqueueRename("a", "t1", baselineAt("base"));
+          const sibling = h.enqueueRename("a", "t2", baselineAt("t1"));
+          await h.settle();
+          h.observe([titled("a", "t1")]);
+          h.observe([answered("a", { state: "deleted" })]);
+          await h.settle();
+          expect(h.command(shown.commandId).state).toBe("pending");
+
+          await h[end](shown.commandId);
+          await h.settle();
+
+          expect(h.command(shown.commandId).state).toBe("committed");
+          expect(h.command(sibling.commandId).state).toBe("superseded");
+        });
+      },
+    );
+
+    it("keeps a committed shown write committed on a deletion while a sibling behind it is superseded", async () => {
+      const h = makeHarness();
+      const shown = h.enqueueRename("a", "t1", baselineAt("base"));
+      const sibling = h.enqueueRename("a", "t2", baselineAt("t1"));
+      await h.settle();
+      h.observe([titled("a", "t1")]);
+      await h.commit(shown.commandId);
+      await h.settle();
+      expect(h.command(sibling.commandId).state).toBe("pending");
+
+      h.observe([answered("a", { state: "deleted" })]);
+      await h.commit(sibling.commandId);
+      await h.settle();
+
+      expect(h.command(shown.commandId).state).toBe("committed");
+      expect(h.command(sibling.commandId).state).toBe("superseded");
+    });
+
+    it("ends the lone rename committed on a deletion, whether its reply arrives or is lost", async () => {
+      for (const end of ["commit", "loseOutcome"] as const) {
+        const h = makeHarness();
+        const written = h.enqueueRename("a", "new", baselineAt("base"));
+        await h.settle();
+        h.observe([titled("a", "new")]);
+        h.observe([answered("a", { state: "deleted" })]);
+        await h[end](written.commandId);
+        await h.settle();
+
+        expect(h.command(written.commandId).state).toBe("committed");
+      }
+    });
+
+    it("closes only its own incarnation's writes: a replacement's confirmation leaves the old artifact's write superseded", async () => {
+      const replacement = { kind: "ticket", createdAt: 101 } as const;
+      const h = makeHarness();
+      const onOld = h.enqueueRename("a", "t1", baselineAt("base"));
+      await h.settle();
+      await h.commit(onOld.commandId);
+      const onNew = h.enqueueRename("a", "t2", {
+        identity: replacement,
+        value: "other",
+      });
+      await h.settle();
+      await h.commit(onNew.commandId);
+      await h.settle();
+
+      h.observe([
+        answered("a", {
+          state: "live",
+          identity: replacement,
+          title: "t2",
+          status: null,
+          parentId: null,
+        }),
+      ]);
+      await h.settle();
+
+      expect(h.command(onNew.commandId).state).toBe("committed");
+      expect(h.command(onOld.commandId)).toMatchObject({
+        state: "superseded",
+        resolution: SUPERSEDED_BY_PIN,
+      });
+    });
+  });
+
+  describe("a move begun with no raw row, in the window after the worker finished an earlier one", () => {
+    const ancestor = (artifactId: string) =>
+      [{ artifactId, identity: IDENTITY, parentId: null }] as const;
+    const toR = (
+      identity: LaneWriteIntentIdentity,
+    ): EpicWriteCommandIntent => ({
+      kind: "reparent-artifact",
+      artifactId: "x",
+      parentId: "r",
+      lane: {
+        pair: "state2Index1",
+        authorityEpoch: EPOCH,
+        baseline: null,
+        identity,
+        destinationChain: ancestor("r"),
+      },
+    });
+    const throughX: EpicWriteCommandIntent = {
+      kind: "reparent-artifact",
+      artifactId: "z",
+      parentId: "x",
+      lane: {
+        pair: "state2Index1",
+        authorityEpoch: EPOCH,
+        baseline: baselineAt(null),
+        identity: IDENTITY,
+        destinationChain: [
+          { artifactId: "x", identity: IDENTITY, parentId: "q" },
+          { artifactId: "q", identity: IDENTITY, parentId: null },
+        ],
+      },
+    };
+
+    /** x→p shown and finished, x→r sent with its reply lost, then a peer moves x to q. */
+    async function afterPeerMove(identity: LaneWriteIntentIdentity) {
+      const h = makeHarness();
+      const first = h.enqueueReparent(
+        "x",
+        "p",
+        baselineAt(null),
+        ancestor("p"),
+      );
+      await h.settle();
+      h.observe([parentedUnder("x", "p")]);
+      await h.commit(first.commandId);
+      await h.settle();
+      expect(h.command(first.commandId).state).toBe("committed");
+
+      const second = h.tryEnqueue(toR(identity));
+      if (second === null) throw new Error("the second move was refused");
+      await h.settle();
+      await h.loseOutcome(second.commandId);
+      await h.settle();
+      h.observe([parentedUnder("x", "r")]);
+      h.observe([parentedUnder("x", "q")]);
+      await h.settle();
+      return { h, second };
+    }
+
+    it("takes the inherited identity from its intent, shows the move on the answer under r, and admits a path through x under q", async () => {
+      const { h, second } = await afterPeerMove(IDENTITY);
+
+      expect(h.command(second.commandId).state).toBe("committed");
+      expect(h.tryEnqueue(throughX)).not.toBeNull();
+    });
+
+    it("has no identity to show the move by when the intent carries none, and keeps the veto until its bound", async () => {
+      const { h, second } = await afterPeerMove(null);
+
+      expect(h.command(second.commandId).state).toBe("pending");
+      expect(h.tryEnqueue(throughX)).toBeNull();
+
+      await h.advance(SETTLE_MS + 1);
+      expect(h.tryEnqueue(throughX)).not.toBeNull();
+    });
+  });
+
+  describe("a move committed while no mode is current", () => {
+    const path = (parentId: string | null): readonly LaneChainLink[] => [
+      { artifactId: "x", identity: IDENTITY, parentId },
+      { artifactId: "q", identity: IDENTITY, parentId: null },
+    ];
+    const throughX = (parentId: string | null): EpicWriteCommandIntent => ({
+      kind: "reparent-artifact",
+      artifactId: "z",
+      parentId: "x",
+      lane: {
+        pair: "state2Index1",
+        authorityEpoch: EPOCH,
+        baseline: baselineAt(null),
+        identity: IDENTITY,
+        destinationChain: path(parentId),
+      },
+    });
+
+    async function committedInTheGap() {
+      const h = makeHarness();
+      const moved = h.enqueueReparent(
+        "x",
+        "p",
+        baselineAt(null),
+        pathThrough("p"),
+      );
+      await h.settle();
+      h.scope.current = null;
+      h.outcomes.followRecordMode();
+      await h.commit(moved.commandId);
+      await h.settle();
+      return h;
+    }
+
+    it("is bounded 30 s from its commit even though no mode returns until later, and is then never held again", async () => {
+      const h = await committedInTheGap();
+
+      await h.advance(SETTLE_MS + 1);
+      h.moveTo(REOPENED);
+      await h.settle();
+
+      expect(h.tryEnqueue(throughX("q"))).not.toBeNull();
+    });
+
+    it("still ends 30 s from the commit when a mode returns before then", async () => {
+      const h = await committedInTheGap();
+
+      await h.advance(10_000);
+      h.moveTo(REOPENED);
+      await h.settle();
+      expect(h.tryEnqueue(throughX("q"))).toBeNull();
+
+      await h.advance(SETTLE_MS - 10_000);
+      expect(h.tryEnqueue(throughX("q"))).not.toBeNull();
     });
   });
 

@@ -95,6 +95,13 @@ export interface LaneWriteAdmission {
   /** `null` where no raw row said what the field held: decides no supersession. */
   readonly baseline: LaneWriteBaseline | null;
   /**
+   * The artifact the write is made on, decided once at enqueue for main and
+   * the queue alike: the baseline's, else the one the latest earlier write
+   * of the same field from this device, still held, was made on. `null`
+   * where neither: the write is then judged on a deletion alone.
+   */
+  readonly identity: LaneArtifactIdentity | null;
+  /**
    * A move's destination and each of its ancestors up to the root, as raw
    * rows showed them at enqueue, never the moved artifact; `[]` for a move to
    * the root and `null` for any other write. Each send of the move is refused
@@ -231,6 +238,7 @@ function readLaneAdmission(
   const pair: unknown = Reflect.get(lane, "pair");
   const authorityEpoch: unknown = Reflect.get(lane, "authorityEpoch");
   const supplied: unknown = Reflect.get(lane, "baseline");
+  const suppliedIdentity: unknown = Reflect.get(lane, "identity");
   const destinationChain = readDestinationChain(
     Reflect.get(lane, "destinationChain"),
   );
@@ -243,7 +251,16 @@ function readLaneAdmission(
   }
   const baseline = supplied === null ? null : readLaneBaseline(supplied);
   if (supplied !== null && baseline === null) return "malformed";
-  return { pair, authorityEpoch, baseline, destinationChain };
+  const identity =
+    suppliedIdentity === null ? null : readLaneIdentity(suppliedIdentity);
+  if (
+    (suppliedIdentity !== null && identity === null) ||
+    (baseline !== null &&
+      (identity === null || !sameLaneIdentity(identity, baseline.identity)))
+  ) {
+    return "malformed";
+  }
+  return { pair, authorityEpoch, baseline, identity, destinationChain };
 }
 
 /**

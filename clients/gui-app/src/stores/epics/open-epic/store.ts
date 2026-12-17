@@ -3014,6 +3014,7 @@ export function createOpenEpicStore(
           pair: "state2Index1",
           authorityEpoch: mode.authorityEpoch,
           baseline: start.baseline,
+          identity: start.identity,
           destinationChain: start.destinationChain,
         },
       },

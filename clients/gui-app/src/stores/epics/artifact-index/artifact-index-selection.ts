@@ -1,6 +1,5 @@
 import {
   EPIC_INDEX_MAX_OPAQUE_VALUE_LENGTH,
-  epicIndexSelectionPositionKey,
   type EpicIndexSelection,
 } from "@traycer/protocol/host/epic/index-questions";
 import {
@@ -125,26 +124,6 @@ export function isArtifactIndexRowSelected(
   return state.picks.get(id)?.selected ?? state.positions.has(positionKey);
 }
 
-/**
- * The chain of a level the selection keeps selected while the layout no
- * longer lays it out, where the layout still lays out the level above it
- * with the same ancestry. `null` otherwise.
- */
-export function retainedSelectionChain(
-  state: ArtifactIndexSelectionState,
-  position: EpicIndexPosition,
-): readonly string[] | null {
-  const retained = state.positions.get(epicIndexSelectionPositionKey(position));
-  if (retained === undefined) return null;
-  const ancestry = retained.chain.slice(0, -1);
-  const parentKey = ancestry.at(-1);
-  if (parentKey === undefined) return retained.chain;
-  const parent = state.layout.levels.get(parentKey);
-  return parent !== undefined && sameKeys(parent.chain, ancestry)
-    ? retained.chain
-    : null;
-}
-
 export function artifactIndexSelectedCount(
   state: ArtifactIndexSelectionState,
 ): number {
@@ -209,15 +188,23 @@ function withSelection(
   return { ...state, positions, picks, selection };
 }
 
+/**
+ * Whether a level the layout no longer lays out may come back, so the
+ * selection keeps it: the nearest level laid out above it still has the
+ * ancestry the level was selected under, and may yet list it again.
+ */
 function missingLevelCanReturn(
   layout: ArtifactSelectionLayout,
   chain: readonly string[],
 ): boolean {
   if (chain.some((key) => layout.emptyPositions.has(key))) return false;
   for (let index = chain.length - 2; index >= 0; index -= 1) {
-    const parent = layout.levels.get(chain[index]);
-    if (parent !== undefined)
-      return !parent.allRowsCurrent || layout.retainMissing;
+    const ancestor = layout.levels.get(chain[index]);
+    if (ancestor !== undefined)
+      return (
+        sameKeys(ancestor.chain, chain.slice(0, index + 1)) &&
+        (!ancestor.allRowsCurrent || layout.retainMissing)
+      );
   }
   return layout.retainMissing;
 }

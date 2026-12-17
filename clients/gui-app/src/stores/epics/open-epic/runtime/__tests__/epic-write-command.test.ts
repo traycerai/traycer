@@ -163,10 +163,12 @@ describe("readWriteCommandIntent", () => {
   });
 
   describe("a lane admission", () => {
+    const TICKET = { kind: "ticket", createdAt: 100 };
     const LANE = {
       pair: "state2Index1",
       authorityEpoch: "epoch-1",
-      baseline: { identity: { kind: "ticket", createdAt: 100 }, value: "old" },
+      baseline: { identity: TICKET, value: "old" },
+      identity: TICKET,
       destinationChain: null,
     };
     const IDENTITY = { kind: "spec", createdAt: 5 };
@@ -188,10 +190,16 @@ describe("readWriteCommandIntent", () => {
       lane,
     });
 
-    it("reads back with a well-formed lane, with or without a baseline", () => {
+    it("reads back with a well-formed lane, with or without a baseline, and with an inherited or no identity when there is none", () => {
       expect(readWriteCommandIntent(rename(LANE))).toEqual(rename(LANE));
-      const unbased = { ...LANE, baseline: null };
-      expect(readWriteCommandIntent(rename(unbased))).toEqual(rename(unbased));
+      for (const unbased of [
+        { ...LANE, baseline: null },
+        { ...LANE, baseline: null, identity: null },
+      ]) {
+        expect(readWriteCommandIntent(rename(unbased))).toEqual(
+          rename(unbased),
+        );
+      }
     });
 
     it.each([
@@ -204,6 +212,17 @@ describe("readWriteCommandIntent", () => {
       ],
       ["a destination chain on a rename", { ...LANE, destinationChain: [] }],
       ["a baseline without an identity", { ...LANE, baseline: { value: "x" } }],
+      ["no identity", { ...LANE, identity: undefined }],
+      [
+        "no identity beside no baseline",
+        { ...LANE, baseline: null, identity: undefined },
+      ],
+      [
+        "an identity that is not the baseline's",
+        { ...LANE, identity: IDENTITY },
+      ],
+      ["no identity beside a baseline", { ...LANE, identity: null }],
+      ["an identity that is not an identity", { ...LANE, identity: "ticket" }],
       [
         "a baseline value that is not a title, status or parent",
         { ...LANE, baseline: { ...LANE.baseline, value: { a: 1 } } },

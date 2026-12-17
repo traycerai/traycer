@@ -1220,6 +1220,7 @@ describe("an answer that shows a committed move", () => {
         pair: "state2Index1",
         authorityEpoch: rig.authority(),
         baseline: start.baseline,
+        identity: start.identity,
         destinationChain: start.destinationChain,
       }),
     ).toBe(true);
@@ -1257,6 +1258,99 @@ describe("an answer that shows a committed move", () => {
   });
 });
 
+describe("a write begun with no raw row of its artifact", () => {
+  const ROW = [
+    entryOf("x", {}),
+    entryOf("p", {}),
+    entryOf("q", {}),
+    entryOf("r", {}),
+    entryOf("z", {}),
+  ];
+  const toP: LaneWriteIntent = {
+    kind: "reparent-artifact",
+    artifactId: "x",
+    parentId: "p",
+  };
+  const toR: LaneWriteIntent = {
+    kind: "reparent-artifact",
+    artifactId: "x",
+    parentId: "r",
+  };
+
+  /**
+   * Whether a move through x under q may begin, after x was deleted and put
+   * back under r by a move begun while no raw row showed it, and a peer then
+   * moved it to q.
+   */
+  function afterPeerMove(earlierMove: boolean): {
+    readonly allowed: boolean;
+    readonly identity: LaneWriteStart["identity"];
+  } {
+    const rig = openRig(ROW);
+    rig.scope = { authorityEpoch: rig.authority(), cycle: 1 };
+    for (const id of ["x", "p", "q", "r", "z"]) rig.pin(id);
+    const sendAs = (
+      commandId: string,
+      intent: LaneWriteIntent,
+      start: LaneWriteStart,
+    ): void => {
+      expect(
+        rig.overlay.dispatch(commandId, 1, intent, {
+          pair: "state2Index1",
+          authorityEpoch: rig.authority(),
+          baseline: start.baseline,
+          identity: start.identity,
+          destinationChain: start.destinationChain,
+        }),
+      ).toBe(true);
+    };
+    const commands = [committed(toR, "c2")];
+    if (earlierMove) {
+      const first = begin(rig.overlay, toP);
+      first.stamp("c1");
+      sendAs("c1", toP, first);
+      rig.lane.upsert([entryOf("x", { parentId: "p" })]);
+      rig.settle();
+      commands.unshift(committed(toP, "c1"));
+    }
+    rig.lane.remove([markerOf("x")]);
+    rig.settle();
+    const second = begin(rig.overlay, toR);
+    second.stamp("c2");
+    rig.lane.upsert([entryOf("x", {})]);
+    rig.settle();
+    sendAs("c2", toR, second);
+    rig.lane.upsert([entryOf("x", { parentId: "r" })]);
+    rig.settle();
+    rig.overlay.followCommands(commands);
+    rig.lane.upsert([entryOf("x", { parentId: "q" })]);
+    rig.settle();
+    return {
+      allowed:
+        rig.overlay.begin({
+          kind: "reparent-artifact",
+          artifactId: "z",
+          parentId: "x",
+        }) !== null,
+      identity: second.identity,
+    };
+  }
+
+  it("inherits the identity of the earlier write of the same field, so the answer that shows it releases the path veto", () => {
+    const { allowed, identity } = afterPeerMove(true);
+
+    expect(identity).toEqual({ kind: "spec", createdAt: 1 });
+    expect(allowed).toBe(true);
+  });
+
+  it("keeps the veto while there is no earlier write to inherit an identity from", () => {
+    const { allowed, identity } = afterPeerMove(false);
+
+    expect(identity).toBeNull();
+    expect(allowed).toBe(false);
+  });
+});
+
 describe("the last check before a request goes out", () => {
   const PATH = [
     entryOf("r", {}),
@@ -1271,6 +1365,7 @@ describe("the last check before a request goes out", () => {
       readonly pair: "state2Index1";
       readonly authorityEpoch: string;
       readonly baseline: LaneWriteBaseline | null;
+      readonly identity: LaneWriteStart["identity"];
       readonly destinationChain: readonly LaneChainLink[] | null;
     };
   } {
@@ -1286,6 +1381,7 @@ describe("the last check before a request goes out", () => {
         pair: "state2Index1",
         authorityEpoch: rig.authority(),
         baseline: start.baseline,
+        identity: start.identity,
         destinationChain: start.destinationChain,
       },
     };
@@ -1391,6 +1487,7 @@ describe("the last check before a request goes out", () => {
         pair: "state2Index1",
         authorityEpoch: "authority",
         baseline: null,
+        identity: null,
         destinationChain: [
           {
             artifactId: "p",

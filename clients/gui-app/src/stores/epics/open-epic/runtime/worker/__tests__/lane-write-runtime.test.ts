@@ -56,6 +56,7 @@ function renameIntent(artifactId: string, title: string, epoch: string) {
       pair: "state2Index1",
       authorityEpoch: epoch,
       baseline: { identity: IDENTITY, value: "Artifact" },
+      identity: IDENTITY,
       destinationChain: null,
     },
   };
@@ -213,6 +214,7 @@ describe("a lane write in the real runtime", () => {
           pair: "state2Index1",
           authorityEpoch: EPOCH,
           baseline: { identity: IDENTITY, value: null },
+          identity: IDENTITY,
           destinationChain: [
             { artifactId: parentId, identity: IDENTITY, parentId: pathParent },
           ],

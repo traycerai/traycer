@@ -20,6 +20,7 @@ const LANE = {
   pair: "state2Index1",
   authorityEpoch: "lane-epoch",
   baseline: { identity: { kind: "spec", createdAt: 10 }, value: "Original" },
+  identity: { kind: "spec", createdAt: 10 },
   destinationChain: null,
 } as const;
 

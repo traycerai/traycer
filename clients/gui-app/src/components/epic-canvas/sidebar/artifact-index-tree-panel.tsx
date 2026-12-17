@@ -26,10 +26,8 @@ import {
   indexArtifactFileViewer,
   indexArtifactStatus,
 } from "@/stores/epics/artifact-index/pinned-artifact";
-import {
-  isArtifactIndexRowSelected,
-  retainedSelectionChain,
-} from "@/stores/epics/artifact-index/artifact-index-selection";
+import { epicIndexSelectionPositionKey } from "@traycer/protocol/host/epic/index-questions";
+import { isArtifactIndexRowSelected } from "@/stores/epics/artifact-index/artifact-index-selection";
 import { canonicalIndexLevelKey } from "@/stores/epics/artifact-index/artifact-index-store";
 import { pinnedPosition } from "@/stores/epics/artifact-index/index-write-overlay";
 import {
@@ -389,8 +387,9 @@ function IndexedRow(props: IndexedRowProps) {
  * flight draws it. In order:
  * - the level a current range lists it in;
  * - for a row a move in flight names, the level its pin lists it in, laid
- *   out, else kept selected by the selection with its ancestry still laid
- *   out;
+ *   out, else as the selection keeps it while it is not, which it does only
+ *   while the nearest level laid out above it has the same ancestry, so the
+ *   row shows what a bulk action sends;
  * - for any other row, the level it is drawn in;
  * - the chain of a pick the selection keeps for it.
  */
@@ -407,11 +406,13 @@ function rowSelectionChain(
     (position === null
       ? drawnLevel
       : canonicalIndexLevelKey({ position, sort: index.sort }));
+  const kept =
+    position === null
+      ? undefined
+      : index.state.positions.get(epicIndexSelectionPositionKey(position));
   return (
     served.levels.get(level)?.selectionChain ??
-    (position === null
-      ? null
-      : retainedSelectionChain(index.state, position)) ??
+    kept?.chain ??
     index.state.picks.get(artifactId)?.chain ??
     null
   );

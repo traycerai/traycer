@@ -19,21 +19,24 @@
  *   it was made on: another artifact once under the same id anchors nothing.
  *   A pin at an anchor supersedes nothing.
  * - **Superseded:** the artifact deleted, another artifact under its id, or a
- *   pin off every anchor of a write settles it unless it is being sent; a
- *   write being sent is judged again once it settles. A write with no
- *   baseline at or before it is judged on a deletion alone, and an id the
- *   lane does not know decides nothing.
+ *   pin off every anchor of a write settles it unless it is being sent or an
+ *   answer has shown its attempt; a write being sent is judged again once it
+ *   settles. A write whose intent names no artifact is judged on a deletion
+ *   alone, and an id the lane does not know decides nothing.
  * - **Echo:** an answer main first heard after it marked an attempt, under
  *   the record mode the evidence carrying it was sent under, showing that
- *   attempt's target on the artifact it was made on, shows the attempt.
- *   A shown attempt of unknown outcome commits to the host it went to,
- *   whatever is queued behind it or heard since. A missing, older or
- *   mismatched mark shows nothing, and a retried attempt is shown afresh.
+ *   attempt's target on the artifact it was made on, shows the attempt: a
+ *   record of that attempt alone. A shown attempt of unknown outcome commits
+ *   to the host it went to, under any record mode or none, whatever is
+ *   queued behind it or heard since. A missing, older or mismatched mark
+ *   shows nothing, and a retried attempt is shown afresh.
  * - **Expiry:** an unknown attempt never shown settles 30 s after it became
  *   unknown as {@link UNCONFIRMED_WRITE_EXPIRY}, which is never success; a
  *   retry ends that bound. A chain whose writes are all committed stops being
- *   judged once its last write's attempt has been shown, or 30 s after the
- *   last of them committed.
+ *   judged, from 30 s after the last of them committed, on the authority it
+ *   was admitted under whatever mode is current. Once an answer shows the
+ *   attempt of its last write, the writes made on that write's artifact stop
+ *   at once, and any on another artifact once under its id stay judged.
  * - **Handoff:** answers sent under another record mode judge nothing.
  *   Evidence main sent under the mode this side held just before its current
  *   one, arriving before any sent under the current one, was in transit at
@@ -193,20 +196,6 @@ function isAnchored(
       sameLaneIdentity(anchor.identity, identity) &&
       anchor.value === value,
   );
-}
-
-/**
- * Each write's artifact: its own baseline's, else the nearest earlier one's;
- * `null` where no baseline is at or before it.
- */
-function judgedIdentities(
-  chain: readonly AdmittedCommand[],
-): readonly (LaneArtifactIdentity | null)[] {
-  let identity: LaneArtifactIdentity | null = null;
-  return chain.map((command) => {
-    identity = command.intent.lane.baseline?.identity ?? identity;
-    return identity;
-  });
 }
 
 function chainKeyOf(command: AdmittedCommand): string {
@@ -377,20 +366,27 @@ export function createLaneWriteOutcomes(
   function judge(chain: readonly AdmittedCommand[]): Judgement {
     const first = chain.at(0);
     if (first === undefined) return NO_JUDGEMENT;
-    if (endsChain(chain)) return { ...NO_JUDGEMENT, finished: chain };
+    const ended = endedBy(chain);
+    if (ended.length > 0) {
+      const rest = judge(chain.filter((command) => !ended.includes(command)));
+      return { ...rest, finished: [...ended, ...rest.finished] };
+    }
+    const shownUnknown = chain.filter(isShownUnknown);
     const answer = refreshScope()
       ? heard.get(first.intent.artifactId)
       : undefined;
-    if (answer?.state === "deleted") {
-      return { ...NO_JUDGEMENT, superseded: chain.filter(isSettleable) };
-    }
     if (answer?.state === "live") return judgeLive(first, chain, answer);
-    return {
-      ...NO_JUDGEMENT,
-      echoed: chain.filter(
-        (command) => phaseOf(command) === "unknown" && isShown(command),
-      ),
-    };
+    // A deletion settles every write but those an answer has shown.
+    const superseded =
+      answer?.state === "deleted"
+        ? chain.filter((command) => isSettleable(command) && !isShown(command))
+        : [];
+    return { ...NO_JUDGEMENT, superseded, echoed: shownUnknown };
+  }
+
+  /** An attempt of unknown outcome that an answer has shown. */
+  function isShownUnknown(command: AdmittedCommand): boolean {
+    return phaseOf(command) === "unknown" && isShown(command);
   }
 
   /**
@@ -404,23 +400,26 @@ export function createLaneWriteOutcomes(
     answer: LiveAnswer,
   ): Judgement {
     const value = heldValue(first.intent, answer);
-    const judged = judgedIdentities(chain);
-    // A write with no baseline at or before it names no artifact, so its
-    // target anchors nothing.
-    const anchors: LaneAnchor[] = chain.flatMap((command, index) =>
+    // A write naming no artifact anchors nothing with its target.
+    const anchors: LaneAnchor[] = chain.flatMap((command) =>
       phaseOf(command) === "unsent"
         ? []
-        : [{ identity: judged[index], value: targetOf(command.intent) }],
+        : [
+            {
+              identity: command.intent.lane.identity,
+              value: targetOf(command.intent),
+            },
+          ],
     );
     const superseded: AdmittedCommand[] = [];
     const echoed: AdmittedCommand[] = [];
-    chain.forEach((command, index) => {
-      const { baseline } = command.intent.lane;
+    for (const command of chain) {
+      const { baseline, identity } = command.intent.lane;
       if (baseline !== null) anchors.push(baseline);
-      const identity = judged[index];
-      if (phaseOf(command) === "unknown" && isShown(command)) {
+      if (isShownUnknown(command)) {
         echoed.push(command);
       } else if (
+        !isShown(command) &&
         identity !== null &&
         (!sameLaneIdentity(identity, answer.identity) ||
           !isAnchored(anchors, identity, value)) &&
@@ -428,21 +427,31 @@ export function createLaneWriteOutcomes(
       ) {
         superseded.push(command);
       }
-    });
+    }
     return { superseded, echoed, finished: [] };
   }
 
   /**
-   * Whether an answer has shown the attempt of the chain's last write, with
-   * every write of the chain committed.
+   * The writes a chain's end settles once an answer has shown the attempt of
+   * its last write, with every write committed: those made on that write's
+   * artifact, and those naming none. A write on another artifact once under
+   * the same id stays judged.
    */
-  function endsChain(chain: readonly AdmittedCommand[]): boolean {
+  function endedBy(chain: readonly AdmittedCommand[]): AdmittedCommand[] {
     const tail = chain.at(-1);
-    return (
-      tail !== undefined &&
-      isShown(tail) &&
-      chain.every((command) => command.state === "committed")
-    );
+    const identity = tail?.intent.lane.identity ?? null;
+    if (
+      tail === undefined ||
+      identity === null ||
+      !isShown(tail) ||
+      chain.some((command) => command.state !== "committed")
+    ) {
+      return [];
+    }
+    return chain.filter((command) => {
+      const own = command.intent.lane.identity;
+      return own === null || sameLaneIdentity(own, identity);
+    });
   }
 
   /**
@@ -453,9 +462,8 @@ export function createLaneWriteOutcomes(
    */
   function noteShown(evidence: LanePinEvidence): void {
     for (const chain of chainsOn(evidence.authorityEpoch).values()) {
-      const judged = judgedIdentities(chain);
-      chain.forEach((command, index) => {
-        const identity = judged[index];
+      for (const command of chain) {
+        const { identity } = command.intent.lane;
         if (
           identity !== null &&
           evidence.pins.some(
@@ -466,7 +474,7 @@ export function createLaneWriteOutcomes(
         ) {
           shown.set(command.commandId, command.attempts);
         }
-      });
+      }
     }
   }
 
@@ -552,35 +560,55 @@ export function createLaneWriteOutcomes(
     );
   }
 
-  /** Settles every judgement's writes in one batch. */
+  /** Settles every judgement's writes in one batch, each write once. */
   function settle(judgements: readonly Judgement[]): void {
     const now = environment.clock.now();
-    const resolutions: {
-      commandId: string;
-      resolution: CommandResolution;
-    }[] = [];
+    const resolutions = new Map<string, CommandResolution>();
     for (const { superseded, echoed, finished: done } of judgements) {
       for (const command of done) finished.add(command.commandId);
       for (const command of echoed) {
         const hostId = sources.attemptedHost(command.commandId);
-        if (hostId === null) continue;
-        resolutions.push({
-          commandId: command.commandId,
-          resolution: { kind: "committed", hostId, entityVersion: null },
+        if (hostId === null || resolutions.has(command.commandId)) continue;
+        resolutions.set(command.commandId, {
+          kind: "committed",
+          hostId,
+          entityVersion: null,
         });
       }
       for (const command of superseded) {
-        resolutions.push({
-          commandId: command.commandId,
-          resolution: {
-            kind: "superseded",
-            observedAtMs: now,
-            via: "authoritative-projection",
-          },
+        if (resolutions.has(command.commandId)) continue;
+        resolutions.set(command.commandId, {
+          kind: "superseded",
+          observedAtMs: now,
+          via: "authoritative-projection",
         });
       }
     }
-    if (resolutions.length > 0) queue.resolveAll(resolutions);
+    if (resolutions.size > 0) {
+      queue.resolveAll(
+        [...resolutions].map(([commandId, resolution]) => ({
+          commandId,
+          resolution,
+        })),
+      );
+    }
+  }
+
+  /**
+   * Every chain under the current record mode, after the attempts an answer
+   * has shown on any authority: a shown attempt settles while no mode is
+   * current too.
+   */
+  function judgeAll(): Judgement[] {
+    const shownUnknown = queue
+      .list()
+      .filter(isAdmitted)
+      .filter((command) => !finished.has(command.commandId))
+      .filter(isShownUnknown);
+    return [
+      { ...NO_JUDGEMENT, echoed: shownUnknown },
+      ...[...chains().values()].map(judge),
+    ];
   }
 
   function armExpiry(command: AdmittedCommand): void {
@@ -617,7 +645,8 @@ export function createLaneWriteOutcomes(
     const timer = environment.scheduler.schedule(LANE_WRITE_SETTLE_MS, () => {
       chainTimers.delete(tail.commandId);
       if (disposed) return;
-      const current = chains().get(chainKeyOf(tail)) ?? [];
+      const current =
+        chainsOn(tail.intent.lane.authorityEpoch).get(chainKeyOf(tail)) ?? [];
       if (
         current.at(-1)?.commandId !== tail.commandId ||
         current.some((command) => command.state !== "committed")
@@ -677,14 +706,21 @@ export function createLaneWriteOutcomes(
     for (const artifactId of [...heard.keys()]) {
       if (!named.has(artifactId)) heard.delete(artifactId);
     }
-    const judgements: Judgement[] = [];
-    for (const chain of judged.values()) {
-      if (chain.every((command) => command.state === "committed")) {
-        armChainEnd(chain);
+    // Bounded on each chain's own authority, whatever mode is current.
+    const authorities = new Set(
+      queue
+        .list()
+        .filter(isAdmitted)
+        .map((command) => command.intent.lane.authorityEpoch),
+    );
+    for (const authorityEpoch of authorities) {
+      for (const chain of chainsOn(authorityEpoch).values()) {
+        if (chain.every((command) => command.state === "committed")) {
+          armChainEnd(chain);
+        }
       }
-      judgements.push(judge(chain));
     }
-    settle(judgements);
+    settle(judgeAll());
   }
 
   return {
@@ -713,7 +749,7 @@ export function createLaneWriteOutcomes(
           heard.set(artifactId, answer);
         }
       }
-      settle([...chains().values()].map(judge));
+      settle(judgeAll());
     },
     beforeSend(command) {
       if (!isAdmitted(command)) return null;

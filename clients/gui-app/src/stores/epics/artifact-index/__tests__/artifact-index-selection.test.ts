@@ -17,7 +17,6 @@ import {
   artifactIndexSelectionReducer as reduce,
   createArtifactIndexSelection,
   isArtifactIndexRowSelected,
-  retainedSelectionChain,
   type ArtifactSelectionLevel,
 } from "../artifact-index-selection";
 
@@ -368,33 +367,61 @@ describe("artifact index selection", () => {
       return reduce(selected, inLayout(laidOut, new Map()));
     }
 
-    it("gives its chain while the parent level is laid out with the same ancestry", () => {
-      const state = evicted([rootLevel(5), level(mid, [ROOT_KEY, MID_KEY])]);
+    it("keeps a missing level while the nearest level laid out above it has its ancestry, however many levels between are gone", () => {
+      const oneGone = evicted([rootLevel(5), level(mid, [ROOT_KEY, MID_KEY])]);
+      const twoGone = evicted([rootLevel(5)]);
 
-      expect(retainedSelectionChain(state, leaf)).toEqual([
-        ROOT_KEY,
-        MID_KEY,
-        LEAF_KEY,
-      ]);
+      expect([...oneGone.positions.keys()]).toContain(LEAF_KEY);
+      expect([...twoGone.positions.keys()]).toEqual(
+        expect.arrayContaining([MID_KEY, LEAF_KEY]),
+      );
+      expect(twoGone.selection.positions).toContainEqual(leaf);
     });
 
-    it("gives none when the parent level is laid out under other ancestry, or not at all", () => {
-      const reparented = evicted([
+    it("drops a missing level, and a pick made in it, when the nearest level laid out above it has other ancestry", () => {
+      const all = [
         rootLevel(5),
-        level(mid, [ROOT_KEY, "other", MID_KEY]),
-      ]);
-      const orphaned = evicted([rootLevel(5)]);
+        level(mid, [ROOT_KEY, MID_KEY]),
+        level(leaf, [ROOT_KEY, MID_KEY, LEAF_KEY]),
+      ];
+      const picked = reduce(
+        reduce(createArtifactIndexSelection(EPIC), inLayout(all, new Map())),
+        { type: "toggle", id: "row", chain: all[2].chain },
+      );
+      const reparented = reduce(
+        picked,
+        inLayout(
+          [rootLevel(5), level(mid, [ROOT_KEY, "other", MID_KEY])],
+          new Map(),
+        ),
+      );
 
-      expect(retainedSelectionChain(reparented, leaf)).toBeNull();
-      expect(retainedSelectionChain(orphaned, leaf)).toBeNull();
+      expect(picked.picks.has("row")).toBe(true);
+      expect(reparented.positions.has(LEAF_KEY)).toBe(false);
+      expect(reparented.picks.has("row")).toBe(false);
+      expect(reparented.selection.include).toEqual([]);
     });
 
-    it("gives none for a level the selection does not keep", () => {
-      const state = evicted([rootLevel(5), level(mid, [ROOT_KEY, MID_KEY])]);
+    it("submits the kept levels and the excluded row after two ancestors are evicted", () => {
+      const all = [
+        rootLevel(5),
+        level(mid, [ROOT_KEY, MID_KEY]),
+        level(leaf, [ROOT_KEY, MID_KEY, LEAF_KEY]),
+      ];
+      const selected = reduce(
+        reduce(createArtifactIndexSelection(EPIC), inLayout(all, new Map())),
+        { type: "selectAll" },
+      );
+      const bare = reduce(selected, inLayout([rootLevel(5)], new Map()));
+      const toggled = reduce(bare, {
+        type: "toggle",
+        id: "row",
+        chain: all[2].chain,
+      });
 
-      expect(
-        retainedSelectionChain(state, { kind: "artifact", artifactId: "x" }),
-      ).toBeNull();
+      expect(toggled.selection.include).toEqual([]);
+      expect(toggled.selection.exclude).toEqual(["row"]);
+      expect(toggled.selection.positions).toContainEqual(leaf);
     });
 
     it("takes a toggle in a kept level, and excludes the row from it", () => {

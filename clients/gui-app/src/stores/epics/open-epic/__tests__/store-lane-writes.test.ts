@@ -130,6 +130,7 @@ describe("enqueueWriteCommand on a state@2 index session", () => {
         pair: "state2Index1",
         authorityEpoch: rig.records.authority(),
         baseline: { identity: { kind: "spec", createdAt: 1 }, value: "base" },
+        identity: { kind: "spec", createdAt: 1 },
         destinationChain: null,
       },
     });

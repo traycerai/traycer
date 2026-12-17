@@ -144,7 +144,7 @@ interface EvidenceHold {
   readonly intent: LaneWriteIntent;
   /** The authority the pins answered for when the write began. */
   readonly authorityEpoch: string | null;
-  /** The written artifact as a raw row showed it then, `null` where none did. */
+  /** See `LaneWriteAdmission.identity`. */
   readonly identity: LaneArtifactIdentity | null;
   readonly artifactIds: readonly string[];
   readonly releases: readonly (() => void)[];
@@ -164,6 +164,8 @@ interface EvidenceHold {
 interface LaneEvidenceStart {
   /** For the write's intent: see `LaneWriteAdmission.destinationChain`. */
   readonly destinationChain: readonly LaneChainLink[] | null;
+  /** For the write's intent: see `LaneWriteAdmission.identity`. */
+  readonly identity: LaneArtifactIdentity | null;
   /** The queue took it as `commandId`. */
   stamp(commandId: string): void;
   /** The queue refused it. */
@@ -176,7 +178,10 @@ interface LaneWriteEvidence {
    * whose destination path current raw rows do not show up to the root, or
    * that runs through the moved artifact.
    */
-  begin(intent: LaneWriteIntent): LaneEvidenceStart | null;
+  begin(
+    intent: LaneWriteIntent,
+    baselineIdentity: LaneArtifactIdentity | null,
+  ): LaneEvidenceStart | null;
   /** Releases the pins of writes the queue has settled or no longer lists. */
   followCommands(
     commands: readonly CommandRecord<EpicWriteCommandIntent>[],
@@ -257,6 +262,29 @@ export function createLaneWriteEvidence(
       if (target !== undefined && target !== parentId) return true;
     }
     return committed !== undefined && committed !== parentId;
+  }
+
+  /**
+   * The artifact the latest earlier write of the same field on
+   * `intent.artifactId`, on the current authority and still held, was made
+   * on: the queue takes it from the write's intent, so both judge the same.
+   */
+  function inheritedIdentity(
+    intent: LaneWriteIntent,
+  ): LaneArtifactIdentity | null {
+    let identity: LaneArtifactIdentity | null = null;
+    // Stamped in queue order, and every write still on its way is behind them.
+    for (const hold of [...holds.values(), ...starting]) {
+      if (
+        hold.identity !== null &&
+        hold.intent.kind === intent.kind &&
+        hold.intent.artifactId === intent.artifactId &&
+        hold.authorityEpoch === records.authorityEpoch()
+      ) {
+        identity = hold.identity;
+      }
+    }
+    return identity;
   }
 
   /** A link's raw row for a path being taken, `null` where it cannot be. */
@@ -509,7 +537,7 @@ export function createLaneWriteEvidence(
   }
 
   return {
-    begin(intent) {
+    begin(intent, baselineIdentity) {
       if (disposed) return null;
       const destinationChain = destinationChainOf(intent);
       if (destinationChain === "unproven") return null;
@@ -517,11 +545,11 @@ export function createLaneWriteEvidence(
         intent.artifactId,
         ...(destinationChain ?? []).map((link) => link.artifactId),
       ];
-      const raw = rawRowOf(intent.artifactId);
+      const identity = baselineIdentity ?? inheritedIdentity(intent);
       const hold: EvidenceHold = {
         intent,
         authorityEpoch: records.authorityEpoch(),
-        identity: raw === null ? null : identityOf(raw),
+        identity,
         artifactIds,
         releases: artifactIds.map((artifactId) => records.hold(artifactId)),
         listed: false,
@@ -537,6 +565,7 @@ export function createLaneWriteEvidence(
       // ignored, and each pin is released once.
       return {
         destinationChain,
+        identity,
         stamp(commandId) {
           if (!starting.delete(hold)) return;
           holds.set(commandId, hold);
