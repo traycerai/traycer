@@ -195,48 +195,73 @@ afterEach(() => {
 });
 
 describe("useLandingBrowserOpenLink", () => {
-  it("opens the popup in the raising tab's own session and activates it", async () => {
-    const select = vi.fn();
-    const deferred = deferredOpenTab();
-    const { result } = renderOpener(
-      sessionsState({ openTab: deferred.openTab }),
-    );
-    useLandingPanelStore.getState().addTab(RAISING_TAB);
-
-    await act(async () => {
-      result.current.open(
-        RAISING_TAB,
-        "https://example.com/next",
-        "foreground",
-        select,
+  it.each(["new", "already adopted"] as const)(
+    "selects the %s popup in the raising tab's own session for Fit",
+    async (row) => {
+      const select = vi.fn();
+      const deferred = deferredOpenTab();
+      const { result } = renderOpener(
+        sessionsState({ openTab: deferred.openTab }),
       );
-      await Promise.resolve();
-    });
-    await waitFor(() => {
-      expect(deferred.calls).toHaveLength(1);
-    });
-    // The popup belongs to the SAME session as the tab that raised it.
-    expect(deferred.calls[0]?.sessionId).toBe(RAISING_TAB.sessionId);
+      useLandingPanelStore.getState().addTab(RAISING_TAB);
 
-    await act(async () => {
-      deferred.settle?.({
-        sessionId: "raising-session",
-        tabId: "popup-tab",
-        handoffToken: null,
+      await act(async () => {
+        result.current.open(
+          RAISING_TAB,
+          "https://example.com/next",
+          "foreground",
+          select,
+        );
+        await Promise.resolve();
       });
-      await Promise.resolve();
-    });
+      await waitFor(() => {
+        expect(deferred.calls).toHaveLength(1);
+      });
+      // The popup belongs to the SAME session as the tab that raised it.
+      expect(deferred.calls[0]?.sessionId).toBe(RAISING_TAB.sessionId);
 
-    await waitFor(() => {
+      if (row === "already adopted") {
+        // The inventory can reach the strip before the open reply.
+        const adopted: LandingBrowserTabRef = {
+          ...RAISING_TAB,
+          instanceId: "adopted-instance",
+          tabId: "popup-tab",
+        };
+        act(() => {
+          useLandingPanelStore
+            .getState()
+            .applyReconciliationSlice(
+              HOST_ID,
+              "browser",
+              [RAISING_TAB, adopted],
+              false,
+            );
+        });
+      }
+      await act(async () => {
+        deferred.settle?.({
+          sessionId: "raising-session",
+          tabId: "popup-tab",
+          handoffToken: null,
+        });
+        await Promise.resolve();
+      });
+
+      await waitFor(() => {
+        expect(select).toHaveBeenCalledExactlyOnceWith(
+          browserTabs()[1]?.instanceId,
+        );
+      });
+      const popup = browserTabs()[1];
+      expect(popup.tabId).toBe("popup-tab");
+      expect(useLandingPanelStore.getState().activeInstanceId).toBe(
+        popup.instanceId,
+      );
       expect(browserTabs()).toHaveLength(2);
-    });
-    const popup = browserTabs()[1];
-    expect(popup.tabId).toBe("popup-tab");
-    expect(useLandingPanelStore.getState().activeInstanceId).toBe(
-      popup.instanceId,
-    );
-    expect(select).toHaveBeenCalledExactlyOnceWith(popup.instanceId);
-  });
+      if (row === "already adopted")
+        expect(popup.instanceId).toBe("adopted-instance");
+    },
+  );
 
   it("sends nothing for a popup queued behind another one whose sign-in ended", async () => {
     const signIn = await createRealSignInBinding();
