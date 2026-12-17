@@ -352,14 +352,23 @@ export function useTaskListRows(input: {
   readonly stripRows: readonly StripRow[];
   readonly items: readonly HeaderStripItem[];
   readonly introDrafts: readonly IntroDraft[];
+  /** The team a new task belongs to now (`useNewTaskTeamId`), `null` for Personal. */
+  readonly newTaskTeamId: string | null;
   readonly environments: readonly TaskListEnvironmentOption[];
   readonly activeItemId: string | null;
 }): {
   readonly rows: readonly TaskListTabRow[];
   readonly facts: OpenTaskFacts;
 } {
-  const { tabs, stripRows, items, introDrafts, environments, activeItemId } =
-    input;
+  const {
+    tabs,
+    stripRows,
+    items,
+    introDrafts,
+    newTaskTeamId,
+    environments,
+    activeItemId,
+  } = input;
   const openEpicIds = useMemo(() => {
     const ids = new Set<string>();
     for (const tab of tabs) {
@@ -387,6 +396,7 @@ export function useTaskListRows(input: {
         localHostById: facts.localHostById,
         syncingTeamById: facts.syncingTeamById,
         introDrafts,
+        newTaskTeamId,
         environments,
         viewerId: facts.viewerId,
         activeItemId,
@@ -400,6 +410,7 @@ export function useTaskListRows(input: {
       facts.viewerId,
       introDrafts,
       items,
+      newTaskTeamId,
       stripRows,
     ],
   );
@@ -450,8 +461,9 @@ function useLocalGroupHosts(rows: ReadonlyArray<TaskListGroupInput>): void {
  * task's tab takes its task's row. One no read has a row for yet stands
  * under the computer it is kept on (`localHostById`, which holds a task
  * another computer serves until anything says otherwise), and under Personal
- * otherwise. A new task draft goes where it was started, and any other tab
- * (a draft from elsewhere, a layout session) under Personal.
+ * otherwise. A new task draft goes where the composer's computer belongs
+ * (`newTaskTeamId`'s environment, else Personal), and any other tab (a draft
+ * from elsewhere, a layout session) under Personal.
  */
 export function taskListTabRows(input: {
   readonly stripRows: readonly StripRow[];
@@ -461,6 +473,8 @@ export function taskListTabRows(input: {
   readonly localHostById: ReadonlyMap<string, string>;
   readonly syncingTeamById?: ReadonlyMap<string, string | null>;
   readonly introDrafts: readonly IntroDraft[];
+  /** The team a new task belongs to now, `null` for Personal. */
+  readonly newTaskTeamId: string | null;
   readonly environments: readonly TaskListEnvironmentOption[];
   readonly viewerId: string | null;
   /** The strip item in front. */
@@ -474,6 +488,15 @@ export function taskListTabRows(input: {
     input.environments.find(
       (environment) => environment.id === TASK_LIST_PERSONAL_ID,
     ) ?? null;
+  const newTaskEnvironment =
+    input.environments.find(
+      (environment) =>
+        input.newTaskTeamId !== null &&
+        environment.bucket === "team" &&
+        environment.ownerId === input.newTaskTeamId,
+    ) ??
+    personal ??
+    PERSONAL_TARGET;
   const rows: TaskListTabRow[] = [];
   for (const stripRow of input.stripRows) {
     const item = itemsById.get(stripRow.itemId);
@@ -491,6 +514,7 @@ export function taskListTabRows(input: {
       facts: input.facts,
       localHostById: input.localHostById,
       introById,
+      newTaskEnvironment,
       personal,
       viewerId: input.viewerId,
     });
@@ -555,6 +579,7 @@ function factsOf(
     readonly facts: ReadonlyMap<string, TaskListGroupInput>;
     readonly localHostById: ReadonlyMap<string, string>;
     readonly introById: ReadonlyMap<string, IntroDraft>;
+    readonly newTaskEnvironment: TaskListPlacementTarget;
     readonly personal: TaskListEnvironmentOption | null;
     readonly viewerId: string | null;
   },
@@ -591,7 +616,7 @@ function factsOf(
         id: tab.id,
         title: "New task",
         kind: intro.kind,
-        environment: intro.environment,
+        environment: sources.newTaskEnvironment,
         viewerId,
         draft: true,
       }),

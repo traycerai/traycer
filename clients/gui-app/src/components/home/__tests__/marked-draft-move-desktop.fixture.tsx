@@ -56,12 +56,6 @@ export const PICK: LandingDraftRunSelection = {
 export const INITIAL = jsonContentForPrompt("original marked draft");
 export const MARKED_INTRO = {
   kind: "task" as const,
-  environment: {
-    id: "personal",
-    bucket: "personal" as const,
-    ownerId: null,
-    hostId: null,
-  },
   badgeColor: null,
   openedAt: 7,
   accountId: ACCOUNT,

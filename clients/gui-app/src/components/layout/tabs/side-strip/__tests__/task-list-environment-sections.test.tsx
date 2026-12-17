@@ -52,10 +52,6 @@ vi.mock("@/stores/tabs/use-header-tabs", async (importOriginal) => {
 });
 vi.mock("../use-task-list-environments", () => ({
   useTaskListEnvironments: () => world.environments,
-  useTaskListEnvironmentsRead: () => ({
-    environments: world.environments,
-    answered: true,
-  }),
 }));
 vi.mock("../host-local-tasks-probe", () => ({
   HostLocalTasksProbes: () => null,

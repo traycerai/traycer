@@ -14,7 +14,10 @@ import { useShallow } from "zustand/react/shallow";
 import { useActiveHeaderTab } from "@/components/epic-canvas/dnd/dnd-store";
 import { VERTICAL_STRIP_AXIS } from "@/components/epic-canvas/dnd/strip-axis";
 import { useOpenIntroDrafts } from "@/components/task-bots/intro-drafts";
-import { useNewConversationTargets } from "@/components/task-bots/intro-draft-list";
+import {
+  useNewConversationTargets,
+  useNewTaskTeamId,
+} from "@/components/task-bots/intro-draft-list";
 import { NewConversationActionsHost } from "@/components/task-bots/new-conversation-actions-host";
 import { TaskCardDialogsHost } from "./task-card-status";
 import { HostLocalTasksProbes } from "./host-local-tasks-probe";
@@ -138,11 +141,13 @@ export function TaskList(props: {
     [controller.headerItemIds, controller.layoutItems],
   );
   const introDrafts = useOpenIntroDrafts();
+  const newTaskTeamId = useNewTaskTeamId();
   const { rows, facts } = useTaskListRows({
     tabs: controller.tabs,
     stripRows,
     items,
     introDrafts,
+    newTaskTeamId,
     environments,
     activeItemId: controller.activeItemId,
   });
