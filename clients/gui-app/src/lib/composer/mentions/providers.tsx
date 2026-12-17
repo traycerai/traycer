@@ -929,10 +929,7 @@ class TaskThreadMentionProvider extends ComposerMentionProvider {
   protected readonly description = "Task threads";
 
   rootEntry(context: ComposerMentionProviderContext): MentionMenuEntry | null {
-    if (
-      context.currentEpicId === null ||
-      context.botThreadEntries.length === 0
-    )
+    if (context.currentEpicId === null || context.botThreadEntries.length === 0)
       return null;
     return providerEntry({
       id: "provider:threads",
