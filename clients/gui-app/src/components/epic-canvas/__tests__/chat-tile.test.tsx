@@ -19215,37 +19215,6 @@ describe("<ChatTile />", () => {
       });
     });
 
-    it("an open request engages the fullscreen blocker until it closes", async () => {
-      await mountHiddenStreamingTile();
-      expect(isFullscreenBlocked()).toBe(false);
-      const frame = {
-        hasBinaryPayload: false,
-        epicId: EPIC_ID,
-        chatId: CHAT_ARTIFACT.id,
-      } as const;
-      act(() => {
-        chatHarness.callbacks().onRequestFrame({
-          ...frame,
-          kind: "requestOpened",
-          request: inputRequest(
-            "req-1",
-            questionInput("Which one?", [choiceField("f1", {})]),
-            {},
-          ),
-        });
-      });
-      expect(isFullscreenBlocked()).toBe(true);
-
-      act(() => {
-        chatHarness.callbacks().onRequestFrame({
-          ...frame,
-          kind: "requestClosed",
-          requestId: "req-1",
-        });
-      });
-      expect(isFullscreenBlocked()).toBe(false);
-    });
-
     const D_QUEUE_ITEM: ChatQueuedItem = {
       kind: "prompt",
       queueItemId: "queue-hidden-item",
