@@ -372,7 +372,7 @@ describe("opening a chat without a local record", () => {
 });
 
 describe("record-list deletion authority", () => {
-  it("treats an unsupported initial list as authoritative doc-only data without retrying", async () => {
+  it("marks an unsupported initial list failed without granting deletion authority or retrying", async () => {
     fixture.handle.store.getState().dispose();
     fixture = createFixture("E_HOST_UNSUPPORTED");
 
@@ -382,11 +382,11 @@ describe("record-list deletion authority", () => {
 
     await waitFor(() => {
       expect(fixture.listCalls.value).toBe(1);
-      expect(fixture.handle.store.getState().chatRecordListAuthoritative).toBe(
-        true,
-      );
+      expect(fixture.handle.store.getState().chatRecordListFailed).toBe(true);
     });
-    expect(fixture.handle.store.getState().chatRecordListFailed).toBe(false);
+    expect(fixture.handle.store.getState().chatRecordListAuthoritative).toBe(
+      false,
+    );
     expect(
       fixture.handle.store.getState().chatPublicationRedirectRevisionSupported,
     ).toBe(false);
@@ -398,7 +398,7 @@ describe("record-list deletion authority", () => {
     vi.useRealTimers();
   });
 
-  it("clears the failure latch when an unsupported response becomes authoritative", async () => {
+  it("keeps deletion authority withheld when a failed list becomes unsupported", async () => {
     vi.useFakeTimers();
     fixture.handle.store.getState().dispose();
     fixture = createFixture("RPC_ERROR");
@@ -427,9 +427,9 @@ describe("record-list deletion authority", () => {
     });
     expect(fixture.listCalls.value).toBe(4);
     expect(fixture.handle.store.getState().chatRecordListAuthoritative).toBe(
-      true,
+      false,
     );
-    expect(fixture.handle.store.getState().chatRecordListFailed).toBe(false);
+    expect(fixture.handle.store.getState().chatRecordListFailed).toBe(true);
     expect(
       fixture.handle.store.getState().chatPublicationRedirectRevisionSupported,
     ).toBe(false);

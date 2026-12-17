@@ -17,6 +17,7 @@ import {
   keyWords,
   openAllOnPool,
   sendFirstBatch,
+  setTaskLanes,
 } from "@/lib/registries/test-support/epic-session-wait-rig-more";
 
 let visibility: DocumentVisibilityState = "visible";
@@ -146,6 +147,21 @@ describe("the pause on the pool's sending, while the document hides and the page
     expect(rig.poolTakes(artifactId)).toBe(1);
     await rig.poolAnswers(artifactId);
     await expectSendsAndSaves(rig, artifactId, word);
+    expect(rig.spy.sessions).toHaveLength(3);
+  });
+
+  it("releases a paused pool editor as soon as the computer loses its task proofs", async () => {
+    const { rig, artifactId, word, computer } = await openPausedReturn(
+      "computer-proofs-lost",
+    );
+    expect(await keyAndCountSent(rig, artifactId, word)).toBe(0);
+
+    setTaskLanes(rig, computer.index, "reconnecting");
+    await rig.flush();
+    expect(rig.poolTakes(artifactId)).toBe(1);
+    await rig.poolAnswers(artifactId);
+    await expectSendsAndSaves(rig, artifactId, word);
+    expect(rig.registry.peek(rig.epicId)).toBe(rig.poolHandle);
     expect(rig.spy.sessions).toHaveLength(3);
   });
 

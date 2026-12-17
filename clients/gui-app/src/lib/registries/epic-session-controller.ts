@@ -2850,8 +2850,8 @@ function createEpicSessionController(): EpicSessionController {
     const returnStartedAt = Date.now();
     const returnAttempt =
       automatic === null ? 0 : automatic.watchdog.attempts() + 1;
-    let returnBlocker: ReturnWaitBlocker | "snapshot" | "handoff" = "snapshot";
-    let loggedBlocker: ReturnWaitBlocker | "snapshot" | "handoff" | null = null;
+    let returnBlocker: ReturnWaitBlocker | "handoff" = "snapshot";
+    let loggedBlocker: ReturnWaitBlocker | "handoff" | null = null;
     let returnEnded = false;
     function startReturnLog(): void {
       if (automatic === null) return;
@@ -3171,7 +3171,10 @@ function createEpicSessionController(): EpicSessionController {
     const commitReplacement = (): void => {
       if (run.cancelled) return;
       if (replaceUnreadyLivePoolWinner()) return;
-      if (installPhase === "reading" && computerRefusedLanes()) {
+      if (
+        installPhase === "reading" &&
+        (computerRefusedLanes() || returnCandidateLostProof())
+      ) {
         pendingChatRead = null;
         installPhase = null;
         settled = false;
@@ -3197,7 +3200,10 @@ function createEpicSessionController(): EpicSessionController {
         adoptWinner(mounted);
         return;
       }
-      if (!canInstallCandidate()) return;
+      if (!canInstallCandidate()) {
+        resumeDeadlineAfterRead();
+        return;
+      }
       if (deferUntilHandoffEnds(commitReplacement, false)) return;
       beginReturnHandoff();
       settled = true;
@@ -3217,6 +3223,15 @@ function createEpicSessionController(): EpicSessionController {
       );
     }
 
+    function returnCandidateLostProof(): boolean {
+      if (returnWait === null || candidateRevoked()) return false;
+      const state = nextHandle.store.getState();
+      return (
+        state.permissionRole === null ||
+        (automatic !== null && state.hostTransportStatus !== "open")
+      );
+    }
+
     function canInstallCandidate(): boolean {
       // The failed candidate can hear fresh capability evidence on its own
       // transport. Keep the serving session and pause retries on this verdict.
@@ -3232,7 +3247,11 @@ function createEpicSessionController(): EpicSessionController {
       }
       returnWait ??= startReturnWait();
       presentWithoutPool();
-      return candidateReady() && !waitsOnPool();
+      if (!candidateReady()) {
+        returnWait?.waitForCandidate();
+        return false;
+      }
+      return !waitsOnPool();
     }
 
     function transferOutgoingBeforeReplacement(): void {

@@ -22211,6 +22211,103 @@ describe("EpicSessionController: automatic return from the pool to a computer", 
     });
   });
 
+  it("leaves the pool in place while a handoff loses its computer proof during the pending-chat read", async () => {
+    const epicId = "epic-return-lost-proof-during-pending-chat-read";
+    const { registry, spy, poolHandle } = await openPoolServedTask(
+      epicId,
+      `tab-${epicId}`,
+    );
+    const addPendingChat = (chatId: string) =>
+      beginPendingChatCreation(epicId, {
+        chatId,
+        hostId: POOL_HOST_ID,
+        parentChatId: null,
+        title: "",
+        ownerUserId: "synthetic-user",
+      });
+    const firstChatId = "chat-before-proof-loss";
+    const secondChatId = "chat-after-proof-loss";
+    act(() => addPendingChat(firstChatId));
+    await waitFor(() =>
+      expect(poolHandle.store.getState().holdsPendingChatCreations).toBe(true),
+    );
+    const readPending = poolHandle.store.getState().readPendingChatCreations;
+    const outgoingWorker = spy.workers.at(1);
+    assertTestFixture(outgoingWorker, "expected the outgoing pool worker");
+    const first = Promise.withResolvers<void>();
+    const second = Promise.withResolvers<void>();
+    const seenFirst = Promise.withResolvers<void>();
+    const seenSecond = Promise.withResolvers<void>();
+    const read = vi.fn(readPending);
+    read.mockImplementationOnce(async () => {
+      const result = await readPending();
+      seenFirst.resolve();
+      await first.promise;
+      return result;
+    });
+    read.mockImplementationOnce(async () => {
+      const result = await readPending();
+      seenSecond.resolve();
+      await second.promise;
+      return result;
+    });
+    poolHandle.store.setState({ readPendingChatCreations: read });
+    onTestFinished(() => {
+      first.resolve();
+      second.resolve();
+    });
+
+    setTestEffectiveHost("host-a", true);
+    await waitFor(() => expect(spy.sessions).toHaveLength(3));
+    const candidate = spy.sessions.at(2);
+    assertPoolTaskLanes(candidate, "expected the returning computer lanes");
+    const epoch = "return-pending-read-epoch";
+    openLanes(candidate, epoch);
+    deliverTaskSnapshot(candidate, epoch, "Return task");
+    await seenFirst.promise;
+    expect(registry.peek(epicId)).toBe(poolHandle);
+    const candidateWorker = spy.workers.at(2);
+    assertTestFixture(candidateWorker, "expected the candidate worker");
+
+    act(() => {
+      candidate.status.onConnectionStatus("reconnecting", null, null, null);
+      candidate.state.onConnectionStatus("reconnecting", null, null, null);
+      poolHandle.store.getState().clearPendingChatCreation(firstChatId);
+      addPendingChat(secondChatId);
+      candidate.status.onConnectionStatus("open", null, null, null);
+      candidate.state.onConnectionStatus("open", null, null, null);
+      candidate.status.onSnapshot(statusLaneSnapshot(epoch), true);
+    });
+    expect(read).toHaveBeenCalledOnce();
+    expect(registry.peek(epicId)).toBe(poolHandle);
+    deliverTaskSnapshot(candidate, epoch, "Return task");
+    await seenSecond.promise;
+    await act(async () => {
+      first.resolve();
+      await outgoingWorker.flush();
+    });
+    expect(registry.peek(epicId)).toBe(poolHandle);
+
+    const installed = waitForRegistryState(
+      registry,
+      () => registry.peek(epicId) !== poolHandle,
+    );
+    await act(async () => {
+      second.resolve();
+      await installed;
+    });
+    const successor = registry.peek(epicId);
+    assertTestFixture(successor, "expected the installed computer");
+    expect(successor.hostId).toBe("host-a");
+    const adopted = await waitForWorkerOutcome(
+      successor.store.getState().readPendingChatCreations(),
+      candidateWorker,
+    );
+    expect(adopted?.creations).toMatchObject([
+      { pending: { chatId: secondChatId, hostId: POOL_HOST_ID } },
+    ]);
+  });
+
   it("presents failed for the pool when the pool task fails after the deadline held the return", async () => {
     vi.useFakeTimers({ shouldAdvanceTime: true });
     const EPIC_ID = "epic-return-pool-failed-after";
