@@ -656,6 +656,7 @@ describe("useEpicCreateChatForHostClient", () => {
           sender: { type: "user", userId: "user-at-submit" },
           settings: { ...PRESTART_SETTINGS, harnessId: "claude" },
           accountContext: { type: "PERSONAL" },
+          sentFromHostId: null,
         },
       },
       { hostId: "host-test", ownerUserId: "user-at-submit" },
