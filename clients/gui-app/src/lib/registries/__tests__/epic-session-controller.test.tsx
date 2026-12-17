@@ -114,6 +114,17 @@ import {
 import type { RuntimeWorkerLike } from "@/stores/epics/open-epic/runtime/worker/spawn-epic-runtime-worker";
 import { HostClient } from "@traycer-clients/shared/host-client/host-client";
 import { MockHostMessenger } from "@traycer-clients/shared/host-client/mock/mock-host-messenger";
+import { MockRunnerHost } from "@traycer-clients/shared/host-client/mock/mock-runner-host";
+import {
+  completeHandshake,
+  makeStubSocketFactory,
+  makeStubSocketStreamClientAtEndpoint,
+  subscribeFrame,
+  type StubStreamWebSocket,
+} from "@traycer-clients/shared/host-transport/__testing__/stub-stream-socket";
+import { resetStreamMethodSupportMemo } from "@traycer-clients/shared/host-transport/stream-method-support-registry";
+import * as hostStreamBuilder from "@/hooks/host/use-host-stream-client-for";
+import { openDurableStreamTransport } from "@/lib/host/durable-stream-transport";
 import type { MockHandlerMap } from "@traycer-clients/shared/host-client/mock/mock-host-messenger";
 import {
   mockLocalHostEntry,
@@ -126,7 +137,10 @@ import {
 } from "@traycer-clients/shared/host-client/host-connection-registry";
 import { mountTestSelectionAuthority } from "@/lib/host/test-support/selection-authority-fixture";
 import { createRequestContextFixture } from "@traycer-clients/shared/test-fixtures/request-context";
-import { createInProcessEpicRuntimeWorker } from "@/stores/epics/open-epic/test-support/in-process-epic-runtime-worker";
+import {
+  createInProcessEpicRuntimeWorker,
+  createProxiedInProcessEpicRuntimeWorker,
+} from "@/stores/epics/open-epic/test-support/in-process-epic-runtime-worker";
 import { absentLaneUnaries } from "@/stores/epics/open-epic/test-support/absent-lane-unaries";
 import type {
   BodyEditorBinding,
@@ -177,6 +191,7 @@ import {
   setTestEffectiveHost,
   installTestLaneEpicSessions,
   serveTestLaneEpicTask,
+  type TestEpicSessionEnvironment,
 } from "@/lib/registries/test-support/epic-session-controller-test-support";
 import {
   laneTask,
@@ -20949,15 +20964,20 @@ describe("EpicSessionController: automatic return from the pool to a computer", 
     return { controller, registry, spy, poolHandle, poolSession };
   }
 
-  function installLocalAutomaticReturnTarget(hostId: string): void {
+  function installLocalAutomaticReturnTarget(
+    hostId: string,
+    openTransport: TestEpicSessionEnvironment["openTransport"] | undefined,
+  ): void {
     const client = createTestHostClient({
       hostId,
       taskCalls: [],
       writeCalls: [],
       writeHandlers: successfulPoolWriteHandlers,
     });
+    const environment = defaultTestEpicSessionEnvironment();
     installTestEpicSessionEnvironment({
-      ...defaultTestEpicSessionEnvironment(),
+      ...environment,
+      openTransport: openTransport ?? environment.openTransport,
       resolveHostClient: (candidateHostId) =>
         candidateHostId === hostId ? client : null,
     });
@@ -21030,77 +21050,343 @@ describe("EpicSessionController: automatic return from the pool to a computer", 
     },
   );
 
-  it("keeps the serving pool and stops automatic retries when its computer refuses", async () => {
-    vi.useFakeTimers({ shouldAdvanceTime: true });
-    const epicId = "epic-return-incompatible-lanes";
-    const tabId = "tab-return-incompatible-lanes";
-    const { controller, registry, spy, poolHandle, poolSession } =
-      await openPoolServedTask(epicId, tabId);
-    const artifactId = "return-refusal-pool-body";
-    const epoch = "return-pool-epoch";
-    const guid = "return-refusal-pool-guid";
-    assertPoolTaskLanes(poolSession, "expected the serving pool lanes");
-    act(() =>
-      poolSession.state.onSnapshot(
-        poolStateSnapshotWithArtifact({
-          authorityEpoch: epoch,
-          title: "Pool task",
-          artifactId,
-          artifactKind: undefined,
-          includeParent: undefined,
-        }),
-      ),
-    );
-    const poolBody = spy.waitForBodyLane(1, artifactId, undefined);
-    const release = poolHandle.store
-      .getState()
-      .acquireArtifactBodyLease(artifactId);
-    onTestFinished(release);
-    const lane = await poolBody;
-    const doc = paragraphBodyDoc(artifactId, "Pool draft", 999);
-    onTestFinished(() => doc.destroy());
-    act(() => deliverArtifactDoc(lane, epoch, guid, doc));
-    await waitFor(() =>
+  it.each(["writable", "read-only"] as const)(
+    "keeps the serving pool and stops automatic retries when its computer refuses with a %s body",
+    async (bodyMode) => {
+      vi.useFakeTimers({ shouldAdvanceTime: true });
+      const epicId = "epic-return-incompatible-lanes";
+      const tabId = "tab-return-incompatible-lanes";
+      const { controller, registry, spy, poolHandle, poolSession } =
+        await openPoolServedTask(epicId, tabId);
+      const artifactId = "return-refusal-pool-body";
+      const epoch = "return-pool-epoch";
+      const guid = "return-refusal-pool-guid";
+      assertPoolTaskLanes(poolSession, "expected the serving pool lanes");
+      act(() =>
+        poolSession.state.onSnapshot(
+          poolStateSnapshotWithArtifact({
+            authorityEpoch: epoch,
+            title: "Pool task",
+            artifactId,
+            artifactKind: undefined,
+            includeParent: undefined,
+          }),
+        ),
+      );
+      const poolBody = spy.waitForBodyLane(1, artifactId, undefined);
+      const release = poolHandle.store
+        .getState()
+        .acquireArtifactBodyLease(artifactId);
+      onTestFinished(release);
+      const lane = await poolBody;
+      const doc = paragraphBodyDoc(artifactId, "Pool draft", 999);
+      onTestFinished(() => doc.destroy());
+      act(() => deliverArtifactDoc(lane, epoch, guid, doc));
+      await waitFor(() =>
+        expect(
+          poolHandle.store.getState().getArtifactBodyAvailability(artifactId),
+        ).toBe("ready"),
+      );
+      const stopMount = poolHandle.observeMountedBody?.(artifactId);
+      assertTestFixture(stopMount, "expected the mounted pool body");
+      onTestFinished(stopMount);
+
+      installLocalAutomaticReturnTarget("host-a", undefined);
+      const candidateReady = spy.waitForSession(2);
+      setTestEffectiveHost("host-a", true);
+      const candidate = await candidateReady;
+      assertPoolTaskLanes(candidate, "expected the returning computer");
       expect(
-        poolHandle.store.getState().getArtifactBodyAvailability(artifactId),
-      ).toBe("ready"),
-    );
-    const stopMount = poolHandle.observeMountedBody?.(artifactId);
-    assertTestFixture(stopMount, "expected the mounted pool body");
-    onTestFinished(stopMount);
+        controller.readEntryStatusForTests(epicId)?.hasPendingSuccessor,
+      ).toBe(true);
+      if (bodyMode === "read-only") {
+        act(() => deliverReadOnlyArtifactDoc(lane, epoch, guid, doc));
+        await waitFor(() =>
+          expect(
+            poolHandle.store.getState().artifactRooms.readOnlyByArtifactId?.[
+              artifactId
+            ],
+          ).toBe(true),
+        );
+        expect(
+          poolHandle.store.getState().displayedWriterByArtifactId[artifactId],
+        ).toBe("writable");
+      }
+      act(() => refuseComputerTaskLane(candidate.status));
 
-    installLocalAutomaticReturnTarget("host-a");
-    const candidateReady = spy.waitForSession(2);
-    setTestEffectiveHost("host-a", true);
-    const candidate = await candidateReady;
-    assertPoolTaskLanes(candidate, "expected the returning computer");
-    act(() => refuseComputerTaskLane(candidate.status));
+      await waitFor(() =>
+        expect(
+          controller.readEntryStatusForTests(epicId)?.hasPendingSuccessor,
+        ).toBe(false),
+      );
+      expect(
+        poolHandle.store.getState().displayedWriterByArtifactId[artifactId],
+      ).toBe(bodyMode === "read-only" ? "lost" : "writable");
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(ESTABLISHING_DEADLINE_MS + 15_000);
+      });
+      expect(spy.sessions).toHaveLength(3);
+      expect(registry.peek(epicId)).toBe(poolHandle);
+      expect(poolHandle.store.getState().permissionRole).toBe("owner");
+      expect(
+        controller.readTabSnapshot(epicId, tabId).presentation,
+      ).toMatchObject({
+        kind: "ready",
+        targetHostId: POOL_HOST_ID,
+      });
+      if (bodyMode === "read-only") return;
+      const fragment = poolHandle.store
+        .getState()
+        .getArtifactFragment(artifactId);
+      assertTestFixture(fragment, "expected the live pool editor");
+      const updateArrived = spy.waitForBodyUpdates(1, artifactId, 1);
+      act(() => appendArtifactParagraph(fragment, "typed after refusal"));
+      await updateArrived;
+      const update = lane.updates[0];
+      Y.applyUpdate(doc, update.update);
+      expect(
+        doc.getXmlFragment(artifactBodyFragmentName(artifactId)).toJSON(),
+      ).toContain("typed after refusal");
+    },
+  );
 
-    await act(async () => {
-      await vi.advanceTimersByTimeAsync(ESTABLISHING_DEADLINE_MS + 15_000);
-    });
-    expect(spy.sessions).toHaveLength(3);
-    expect(registry.peek(epicId)).toBe(poolHandle);
-    expect(poolHandle.store.getState().permissionRole).toBe("owner");
-    expect(
-      controller.readTabSnapshot(epicId, tabId).presentation,
-    ).toMatchObject({
-      kind: "ready",
-      targetHostId: POOL_HOST_ID,
-    });
-    const fragment = poolHandle.store
-      .getState()
-      .getArtifactFragment(artifactId);
-    assertTestFixture(fragment, "expected the live pool editor");
-    const updateArrived = spy.waitForBodyUpdates(1, artifactId, 1);
-    act(() => appendArtifactParagraph(fragment, "typed after refusal"));
-    await updateArrived;
-    const update = lane.updates[0];
-    Y.applyUpdate(doc, update.update);
-    expect(
-      doc.getXmlFragment(artifactBodyFragmentName(artifactId)).toJSON(),
-    ).toContain("typed after refusal");
-  });
+  it.each(["endpoint", "version"] as const)(
+    "automatically returns from the pool after a refused direct computer changes %s",
+    async (changed) => {
+      vi.useFakeTimers({ shouldAdvanceTime: true });
+      resetStreamMethodSupportMemo();
+      onTestFinished(resetStreamMethodSupportMemo);
+      const epicId = "epic-refused-direct-return";
+      const tabId = "tab-refused-direct-return";
+      const { controller, registry, poolHandle } = await openPoolServedTask(
+        epicId,
+        tabId,
+      );
+      const hostId = "host-a";
+      let endpoint = { ...mockLocalHostEntry, hostId, version: "2.0.0" };
+      const directoryListeners = new Set<() => void>();
+      const { factory, sockets } = makeStubSocketFactory();
+      const urls: string[] = [];
+      const client = makeStubSocketStreamClientAtEndpoint(
+        {
+          create: (url, priority) => {
+            urls.push(url);
+            return factory.create(url, priority);
+          },
+        },
+        () => endpoint,
+      );
+      const reconnectAll = vi.spyOn(client, "reconnectAll");
+      const noteHostMayHaveRestarted = vi.spyOn(
+        client,
+        "noteHostMayHaveRestarted",
+      );
+      const runnerHost = new MockRunnerHost({
+        signInUrl: "https://example.com",
+        authnBaseUrl: "https://example.com",
+        localHost: null,
+        hosts: [],
+        workspaceFolderPickerPaths: undefined,
+        hasLocalHost: undefined,
+        traycerCli: undefined,
+      });
+      const openTransport = vi.fn(() => {
+        const builder = vi
+          .spyOn(hostStreamBuilder, "buildHostStreamClient")
+          .mockReturnValue(client);
+        try {
+          return openDurableStreamTransport({
+            target: endpoint,
+            userId: "owner",
+            endpoint: () => endpoint,
+            hostVersion: () => endpoint.version,
+            bearer: () => null,
+            auth: { revalidateForReconnect: () => Promise.resolve("rotated") },
+            runnerHost,
+            subscribeBearerRotation: () => () => {},
+            subscribeCloudVerdictChange: () => () => {},
+            subscribeEndpointChange: (listener) => {
+              directoryListeners.add(listener);
+              return () => {
+                directoryListeners.delete(listener);
+              };
+            },
+            notifyRecoveredForNamedHost: () => {},
+          });
+        } finally {
+          builder.mockRestore();
+        }
+      });
+      installLocalAutomaticReturnTarget(hostId, openTransport);
+      __setEpicRuntimeWorkerFactoryForTests(() =>
+        createProxiedInProcessEpicRuntimeWorker().createWorker(),
+      );
+
+      const createHandle = epicSessionHandleFactory.createEpicSessionHandle;
+      const captured: OpenEpicStoreHandle[] = [];
+      const handleFactory = vi
+        .spyOn(epicSessionHandleFactory, "createEpicSessionHandle")
+        .mockImplementation((spec) => {
+          const handle = createHandle(spec);
+          captured.push(handle);
+          return handle;
+        });
+      onTestFinished(() => handleFactory.mockRestore());
+      onTestFinished(() => client.close("test finished"));
+      act(() => setTestEffectiveHost(hostId, true));
+      await waitFor(() => expect(sockets).toHaveLength(1));
+      const candidate = captured[0];
+      assertTestFixture(candidate, "expected the returning computer");
+      const refuse = async (socket: StubStreamWebSocket): Promise<void> => {
+        const close = vi.spyOn(socket, "close");
+        act(() => {
+          socket.fireOpen();
+          socket.fireText({
+            kind: "openAck",
+            manifest: {
+              "epic.status.subscribe": { major: 1, minor: 3 },
+              "epic.state.subscribe": { major: 1, minor: 1 },
+            },
+          });
+        });
+        await waitFor(() => expect(close).toHaveBeenCalledOnce());
+      };
+      await refuse(sockets[0]);
+      const refusal = candidate.store.getState().snapshotFetchError;
+      expect(refusal?.code).toBe("INCOMPATIBLE");
+      expect(registry.peek(epicId)).toBe(poolHandle);
+
+      const notifyDirectory = (): void => {
+        for (const listener of directoryListeners) listener();
+      };
+      await act(async () => {
+        notifyDirectory();
+        await vi.advanceTimersByTimeAsync(ESTABLISHING_DEADLINE_MS + 15_000);
+      });
+      expect(sockets).toHaveLength(1);
+      expect(openTransport).toHaveBeenCalledOnce();
+      expect(
+        controller.readTabSnapshot(epicId, tabId).presentation,
+      ).toMatchObject({
+        kind: "ready",
+        targetHostId: POOL_HOST_ID,
+      });
+
+      endpoint =
+        changed === "endpoint"
+          ? { ...endpoint, websocketUrl: "ws://127.0.0.1:4321/rpc" }
+          : { ...endpoint, version: "2.0.1" };
+      act(notifyDirectory);
+      if (changed === "endpoint") {
+        expect(reconnectAll).toHaveBeenCalledExactlyOnceWith(
+          "host-endpoint-change",
+          { probeFirst: false, wakeProbe: null },
+        );
+        expect(noteHostMayHaveRestarted).not.toHaveBeenCalled();
+      } else {
+        expect(noteHostMayHaveRestarted).toHaveBeenCalledExactlyOnceWith(
+          "host-version-change",
+        );
+        expect(reconnectAll).not.toHaveBeenCalled();
+      }
+      await waitFor(() => expect(sockets).toHaveLength(2));
+      expect(urls[1]).toBe(
+        changed === "endpoint" ? "ws://127.0.0.1:4321/stream" : urls[0],
+      );
+      expect(candidate.store.getState().snapshotFetchError).toBe(refusal);
+      const receiveRetiredProbeFrame = sockets[1].onmessage;
+      assertTestFixture(receiveRetiredProbeFrame, "expected the probe socket");
+      await refuse(sockets[1]);
+      await act(async () => {
+        notifyDirectory();
+        await vi.advanceTimersByTimeAsync(ESTABLISHING_DEADLINE_MS + 15_000);
+      });
+      expect(sockets).toHaveLength(2);
+      expect(candidate.store.getState().snapshotFetchError).toBe(refusal);
+
+      endpoint =
+        changed === "endpoint"
+          ? { ...endpoint, websocketUrl: "ws://127.0.0.1:4322/rpc" }
+          : { ...endpoint, version: "2.0.2" };
+      act(notifyDirectory);
+      await waitFor(() => expect(sockets).toHaveLength(3));
+      expect(urls[2]).toBe(
+        changed === "endpoint" ? "ws://127.0.0.1:4322/stream" : urls[0],
+      );
+      act(() =>
+        receiveRetiredProbeFrame({
+          type: "text",
+          data: JSON.stringify({
+            kind: "openAck",
+            manifest: {
+              "epic.status.subscribe": { major: 1, minor: 3 },
+              "epic.state.subscribe": { major: 1, minor: 1 },
+              "artifact.subscribe": { major: 1, minor: 3 },
+            },
+          }),
+        }),
+      );
+      await act(async () => vi.advanceTimersByTimeAsync(0));
+      expect(sockets).toHaveLength(3);
+      expect(candidate.store.getState().snapshotFetchError).toBe(refusal);
+      act(() => completeHandshake(sockets[2]));
+      await waitFor(() => expect(sockets).toHaveLength(5));
+      act(() => {
+        completeHandshake(sockets[3]);
+        completeHandshake(sockets[4]);
+      });
+      const status = sockets
+        .slice(3)
+        .find(
+          (socket) => subscribeFrame(socket).method === "epic.status.subscribe",
+        );
+      const records = sockets
+        .slice(3)
+        .find(
+          (socket) => subscribeFrame(socket).method === "epic.state.subscribe",
+        );
+      assertTestFixture(status, "expected the fresh status lane");
+      assertTestFixture(records, "expected the fresh records lane");
+      expect(candidate.store.getState().snapshotFetchError).toBe(refusal);
+      expect(registry.peek(epicId)).toBe(poolHandle);
+      const epoch = "return-after-local-upgrade";
+      const lead = statusLaneSnapshot(epoch);
+      act(() => status.fireText(lead));
+      await waitFor(() =>
+        expect(candidate.store.getState().hostTransportStatus).toBe("open"),
+      );
+      expect(candidate.store.getState()).toMatchObject({
+        permissionRole: null,
+        snapshotFetchError: refusal,
+      });
+      expect(registry.peek(epicId)).toBe(poolHandle);
+
+      act(() =>
+        records.fireText(
+          poolStateSnapshotWithArtifact({
+            authorityEpoch: epoch,
+            title: "Upgraded task",
+            artifactId: "upgraded-task-artifact",
+            artifactKind: undefined,
+            includeParent: undefined,
+          }),
+        ),
+      );
+      await waitFor(() => expect(registry.peek(epicId)).toBe(candidate));
+      expect(candidate.store.getState()).toMatchObject({
+        snapshotFetchError: null,
+        permissionRole: "owner",
+        epic: { title: "Upgraded task" },
+      });
+      expect(
+        controller.readTabSnapshot(epicId, tabId).presentation,
+      ).toMatchObject({
+        kind: "ready",
+        targetHostId: hostId,
+      });
+      expect(openTransport).toHaveBeenCalledOnce();
+    },
+  );
 
   it("waits for fresh joined leads and the current pending-chat read after a restart refusal", async () => {
     vi.useFakeTimers({ shouldAdvanceTime: true });
@@ -21822,7 +22108,7 @@ describe("EpicSessionController: automatic return from the pool to a computer", 
     vi.useFakeTimers();
     const EPIC_ID = "epic-return-never-inert";
     const TAB_ID = "tab-return-never-inert";
-    installLocalAutomaticReturnTarget("host-a");
+    installLocalAutomaticReturnTarget("host-a", undefined);
     const { controller, registry, spy, poolHandle } = await openPoolServedTask(
       EPIC_ID,
       TAB_ID,
@@ -22301,7 +22587,7 @@ describe("EpicSessionController: automatic return from the pool to a computer", 
 
   it("carries a word typed in the pool-served window after the deadline into the computer body exactly once", async () => {
     vi.useFakeTimers();
-    installLocalAutomaticReturnTarget("host-b");
+    installLocalAutomaticReturnTarget("host-b", undefined);
     const rig = await openDirtyComputerBodyRigSignalDriven({
       epicId: "epic-return-typed-word",
       tabId: "tab-return-typed-word",

@@ -249,7 +249,7 @@ export interface EpicReplicaRuntime {
 
   // ── Local writes ────────────────────────────────────────────────────────
   discardUnsyncedEdits(): void;
-  requestFreshSnapshot(): void;
+  requestFreshSnapshot(hostChanged: boolean): void;
   retryMigration(): void;
   /**
    * Ask the status lane's host to run the chat migration again. Pending until
@@ -1832,8 +1832,15 @@ export function createEpicReplicaRuntime(
    * cleared and must not reopen until after - otherwise the host is handed an
    * offer naming state this client has just thrown away.
    */
-  function requestFreshSnapshot(): void {
+  function requestFreshSnapshot(hostChanged: boolean): void {
     if (disposed || taskFenced || transportDetached) return;
+    if (hostChanged) {
+      if (laneRefused) {
+        stopRefusalProbe?.();
+        probeRefusedLanes();
+      }
+      return;
+    }
     if (laneRefused) {
       if (stopRefusalProbe !== null) return;
       if (refusedLaneMethod() === undefined) {
@@ -1930,7 +1937,7 @@ export function createEpicReplicaRuntime(
       // AFTER the reopen so the modal doesn't briefly flash to idle (which
       // would unmount it) before the host's first progress frame.
       if (control.facts.transportStatus() !== "open") {
-        requestFreshSnapshot();
+        requestFreshSnapshot(false);
         // The old modal keeps Retry while the probe is still refused. A
         // successful reopen clears the old error before host progress arrives.
         if (!laneRefused && control.migrationStatus() === "idle")

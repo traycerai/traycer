@@ -186,13 +186,19 @@ describe("required Epic lane refusal", () => {
             ? "ws://127.0.0.1:4321"
             : endpoint.websocketUrl,
       };
-      client.reconnectAll("host-endpoint-change", {
-        probeFirst: false,
-        wakeProbe: null,
-      });
+      if (mode === "new endpoint") {
+        client.reconnectAll("host-endpoint-change", {
+          probeFirst: false,
+          wakeProbe: null,
+        });
+      } else {
+        client.noteHostMayHaveRestarted("host-version-change");
+      }
       await vi.advanceTimersByTimeAsync(0);
       expect(sockets).toHaveLength(2);
-      expect(client.getMethodSupport("artifact.subscribe")).toBe("unsupported");
+      expect(client.getMethodSupport("artifact.subscribe")).toBe(
+        mode === "new endpoint" ? "unsupported" : "unknown",
+      );
 
       handle.requestFreshSnapshot();
       await vi.advanceTimersByTimeAsync(0);
@@ -203,16 +209,19 @@ describe("required Epic lane refusal", () => {
       await vi.advanceTimersByTimeAsync(1);
       await vi.advanceTimersByTimeAsync(0);
       expect(client.getMethodSupport("artifact.subscribe")).toBe("supported");
-      expect(sockets).toHaveLength(5);
+      const statusIndex = mode === "new endpoint" ? 3 : 2;
+      expect(sockets).toHaveLength(statusIndex + 2);
       expect(handle.store.getState().permissionRole).toBeNull();
+      expect(handle.store.getState().snapshotFetchError).toBe(refusal);
 
       const task = laneTask({
         title: "Upgraded task",
         permissionRole: "editor",
       });
-      completeHandshake(sockets[3]);
-      completeHandshake(sockets[4]);
-      sockets[3].fireText(
+      if (statusIndex === 3) completeHandshake(sockets[statusIndex]);
+      const records = sockets[statusIndex + 1];
+      completeHandshake(records);
+      sockets[statusIndex].fireText(
         laneStatusSnapshot({
           authorityEpoch: task.authorityEpoch,
           permissionRole: task.permissionRole,
@@ -220,7 +229,7 @@ describe("required Epic lane refusal", () => {
           chatMigrationGeneration: null,
         }),
       );
-      sockets[4].fireText(
+      records.fireText(
         laneStateSnapshot({
           authorityEpoch: task.authorityEpoch,
           basis: "cold",

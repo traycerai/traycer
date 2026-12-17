@@ -487,7 +487,7 @@ describe("lane adapter probe - forever-unknown support must still reach the lane
     expect(rig.artifacts.openCount()).toBe(1);
     releaseDuplicate();
 
-    rig.runtime.requestFreshSnapshot();
+    rig.runtime.requestFreshSnapshot(false);
     rig.status.deliverSnapshot();
     rig.state.deliverSnapshot();
     expect(rig.artifacts.openCount()).toBe(2);
@@ -552,7 +552,7 @@ describe("lane adapter probe - forever-unknown support must still reach the lane
     expect(rig.status.closeCount()).toBe(1);
     expect(rig.state.openCount()).toBe(0);
 
-    rig.runtime.requestFreshSnapshot();
+    rig.runtime.requestFreshSnapshot(false);
     expect(rig.status.openCount()).toBe(2);
     expect(rig.state.openCount()).toBe(0);
     rig.status.deliverSnapshot();

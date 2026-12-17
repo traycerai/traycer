@@ -228,7 +228,7 @@ export interface EpicRuntimeCorePortSource {
   republishRecordsForCurrentUser(): void;
   reprojectForViewerChange(): void;
   discardUnsyncedEdits(): void;
-  requestFreshSnapshot(): void;
+  requestFreshSnapshot(hostChanged: boolean): void;
   retryMigration(): void;
   retryChatMigration(): void;
   retryWriteCommand(commandId: string): void;
@@ -1247,7 +1247,7 @@ function applyControlCommand(
       source.reprojectForViewerChange();
       return;
     case "request-fresh-snapshot":
-      source.requestFreshSnapshot();
+      source.requestFreshSnapshot(command.payload.hostChanged === true);
       return;
     case "retry-migration":
       source.retryMigration();

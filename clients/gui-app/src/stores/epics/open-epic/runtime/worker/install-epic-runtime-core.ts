@@ -205,7 +205,8 @@ export function epicRuntimeCorePortSourceOf(
       runtime.republishRecordsForCurrentUser(),
     reprojectForViewerChange: () => runtime.reprojectForViewerChange(),
     discardUnsyncedEdits: () => runtime.discardUnsyncedEdits(),
-    requestFreshSnapshot: () => runtime.requestFreshSnapshot(),
+    requestFreshSnapshot: (hostChanged) =>
+      runtime.requestFreshSnapshot(hostChanged),
     retryMigration: () => runtime.retryMigration(),
     retryChatMigration: () => runtime.retryChatMigration(),
     retryWriteCommand: (commandId) => runtime.retryWriteCommand(commandId),

@@ -160,16 +160,16 @@ export interface EpicControlReplica extends Replica<
   /**
    * Move to a fresh subscription cycle: transport back to `connecting`, cloud
    * back to its optimistic default, the connected-once latch cleared, this
-   * cycle's durability proof and snapshot freshness reset, migration back to
-   * idle and any fetch error dropped.
+   * cycle's durability proof and snapshot freshness reset, and migration back
+   * to idle.
    *
    * Only for a cycle that REDIALS (`requestFreshSnapshot`): the legs go back
    * to `connecting` on the promise that the reopened sessions report `open`
    * again. A reset that keeps its sockets must use
    * {@link beginAuthorityReplacementCycle} instead.
    *
-   * Retaining admission keeps local edits while status and records rejoin.
-   * The new cycle still needs both proofs before any writes can leave.
+   * Retaining admission keeps local edits and the refusal visible while status
+   * and records rejoin. Both proofs are required to clear the refusal and send.
    */
   beginFreshCycle(retainAdmittedRole: boolean): void;
   /**
@@ -178,7 +178,7 @@ export interface EpicControlReplica extends Replica<
    * `migration-completed`) reached through `resetAllPlanes`.
    *
    * Resets the same per-cycle state as {@link beginFreshCycle} - durability
-   * proof, snapshot freshness, migration back to idle, fetch error dropped -
+   * proof, snapshot freshness and migration back to idle -
    * but keeps both transport legs, the aggregate, the cloud status and the
    * connected-once latch exactly as the sessions last reported them. A
    * `StreamSession` never reports `connecting` and an already-open one never
@@ -769,7 +769,14 @@ export function createEpicControlReplica(
             publish({ permissionRole: null });
           } else {
             adoptSnapshotRole(event.role);
-            publish({ permissionRole: event.role, accessLost: false });
+            const { snapshotFetchError } = sink.read();
+            publish({
+              permissionRole: event.role,
+              accessLost: false,
+              ...(snapshotFetchError?.code === "INCOMPATIBLE"
+                ? { snapshotFetchError: null }
+                : null),
+            });
           }
           break;
         case "cloud-sync-status":
@@ -931,7 +938,9 @@ export function createEpicControlReplica(
       hasFreshRootSnapshotForOpenCycle = false;
       publish({
         ...connectionStateSlice(),
-        snapshotFetchError: null,
+        snapshotFetchError: retainAdmittedRole
+          ? sink.read().snapshotFetchError
+          : null,
         // Reset eagerly for an explicit rebuild. Automatic reconnects repeat
         // this reset at their next `open` transition.
         ...cycleDurabilityState,
@@ -949,12 +958,16 @@ export function createEpicControlReplica(
       // / `cloudSyncStatus`: the sessions behind them are still open and will
       // not report again, so whatever they last reported stays the truth.
       const cycleDurabilityState = resetDurabilityProofForOpenCycle();
+      const { snapshotFetchError } = sink.read();
       hasFreshRootSnapshotForOpenCycle = false;
       publish({
         // The slice re-publishes the untouched legs alongside the cleared
         // durability proof, so the projection stays one consistent cycle.
         ...connectionStateSlice(),
-        snapshotFetchError: null,
+        snapshotFetchError:
+          snapshotFetchError?.code === "INCOMPATIBLE"
+            ? snapshotFetchError
+            : null,
         ...cycleDurabilityState,
         // The replacement snapshot the host sends next restarts the migration
         // story exactly as a re-subscribe would.

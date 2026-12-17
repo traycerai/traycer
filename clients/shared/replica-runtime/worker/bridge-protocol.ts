@@ -194,7 +194,8 @@ import type { ChatRecordDelta } from "../../host-transport/chat-records-stream-c
  * Version 28 adds `retry-chat-migration` and its `main/lane-unary` request. A
  * v27 worker throws on the unknown command, which is fatal for the runtime.
  *
- * Version 29 removes the root-state transfer calls and direct root mutations.
+ * Version 29 removes the root-state transfer calls and direct root mutations,
+ * and scopes endpoint-change refresh requests to refused task lanes.
  */
 export const RUNTIME_BRIDGE_PROTOCOL_VERSION = 29;
 
@@ -679,7 +680,7 @@ export interface RuntimeCommandMap {
     readonly previousBinding?: WriteBinding;
     readonly nextBinding?: WriteBinding;
   };
-  "request-fresh-snapshot": Record<string, never>;
+  "request-fresh-snapshot": { readonly hostChanged?: true };
   "retry-migration": Record<string, never>;
   "retry-chat-migration": Record<string, never>;
   "retry-artifact-body": {

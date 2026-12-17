@@ -3221,6 +3221,7 @@ function createEpicSessionController(): EpicSessionController {
       // transport. Keep the serving session and pause retries on this verdict.
       if (computerRefusedLanes()) {
         endReturnWait();
+        current?.handle.refreshDisplayedWriterAuthority?.();
         if (!presentOnPool()) present(entry, "failed", targetHostId);
         return false;
       }

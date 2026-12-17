@@ -104,7 +104,7 @@ export function makeStubSocketStreamClientAtEndpoint(
     clientIdentity: TEST_CLIENT_IDENTITY,
     registry: hostStreamRpcRegistry,
     endpoint,
-    hostId: mockLocalHostEntry.hostId,
+    hostId: endpoint().hostId,
     bearer: () => context.credentials,
     userId: context.identity.userId,
     auth: null,
