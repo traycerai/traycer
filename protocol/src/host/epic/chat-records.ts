@@ -27,6 +27,8 @@ import { lazySchema } from "@traycer/protocol/framework/lazy-schema";
 import { chatAppearanceSchema } from "@traycer/protocol/host/epic/chat-appearance";
 import { chatDescriptionSchema } from "@traycer/protocol/host/epic/chat-description";
 import { chatKindSchema } from "@traycer/protocol/host/bot/schemas";
+import { CHAT_SEARCH_MAX_QUERY_CHARS } from "@traycer/protocol/host/chat-search/schemas";
+import { BULK_QOS_BODY_THRESHOLD_BYTES } from "@traycer/protocol/host-transport/chunking";
 
 const textFrameFields = {
   hasBinaryPayload: lazySchema(() => z.literal(false)),
@@ -1695,4 +1697,359 @@ export const getChatRunSettingsBatchResponseSchemaV22 = lazySchema(() =>
 );
 export type GetChatRunSettingsBatchResponseV22 = z.infer<
   typeof getChatRunSettingsBatchResponseSchemaV22
+>;
+
+// ─── `epic.listChatRecords@1.13` - reading part of the list ─────────────────
+//
+// The whole read (no `select`) is unchanged: every row, under today's stamp. A
+// `select` reads part of the same set: the unarchived rows whole, the archived
+// rows a page at a time, rows by id, or a title search.
+
+/**
+ * The first `epic.listChatRecords` minor that serves `select`. A floor a
+ * caller compares the negotiated minor against, so it stays a literal.
+ */
+export const CHAT_RECORD_SELECT_LIST_MINOR = 13;
+
+/**
+ * Ids one `ids` select may name: {@link GET_CHAT_RUN_SETTINGS_BATCH_MAX_IDS},
+ * the number this method family's chat-id batches share with
+ * `epic.getTaskContexts`.
+ */
+export const LIST_CHAT_RECORDS_MAX_IDS = GET_CHAT_RUN_SETTINGS_BATCH_MAX_IDS;
+
+/**
+ * Rows one page may hold, and the largest `limit`: the cloud list's
+ * `MAX_LIST_CHATS_LIMIT` (`@traycerai/common`, which this package cannot
+ * import), restated equal so a pool passing a page through never needs two
+ * cloud requests for it.
+ */
+export const LIST_CHAT_RECORDS_PAGE_MAX_ROWS = 1000;
+
+/**
+ * The encoded body one `page` stays within:
+ * {@link BULK_QOS_BODY_THRESHOLD_BYTES}, so a page never rides bulk-class
+ * frames and never holds up the interactive traffic behind it. A server ends a
+ * page early, with `next`, before a row would cross it; only a page of one row
+ * may exceed it.
+ */
+export const LIST_CHAT_RECORDS_PAGE_MAX_BYTES = BULK_QOS_BODY_THRESHOLD_BYTES;
+
+/**
+ * A chat's role in its task, as a `search` select's `roles` names it. The
+ * first rule that applies decides, on every serving peer as in the app:
+ *
+ * 1. a stated `chatKind`: `bot`, `thread` or `agent`;
+ * 2. a stated `threadOf`: `thread`;
+ * 3. no parent: `bot`;
+ * 4. a parent among the task's artifacts, live or deleted: `artifact-chat`;
+ * 5. a parent that is a chat or terminal agent of the task the viewer is
+ *    shown: `agent`.
+ *
+ * A row none of these place (no stated kind, and a parent the viewer is not
+ * shown) has no role: only `roles: null` matches it.
+ */
+export const taskChatRoleSchema = lazySchema(() =>
+  z.enum(["bot", "thread", "agent", "artifact-chat"]),
+);
+export type TaskChatRole = z.infer<typeof taskChatRoleSchema>;
+
+/**
+ * The stamp of an `unarchived` answer: the whole list's stamp at the moment
+ * the answer was cut, tagged with its scope. It has no counter of its own.
+ *
+ * ## Its own namespace
+ *
+ * It parses neither as a whole read's `knownRevision` (it has no `epoch`) nor
+ * the reverse (a whole stamp has no `scope`), and a server compares it only
+ * within its scope. A whole read must never answer `unchanged` to a client
+ * that holds only the unarchived rows: that client would believe it holds
+ * the archive.
+ *
+ * ## Against the record stream
+ *
+ * `host.chatRecords.subscribe` stamps each frame's `listRevision` in the whole
+ * namespace, the namespace of `cutAt`. A frame is:
+ *
+ * - already reflected in the answer when its epoch equals `cutAt.epoch` and
+ *   its revision is at most `cutAt.revision`;
+ * - the next change when its epoch equals `cutAt.epoch` and its revision is
+ *   `cutAt.revision + 1`: the caller applies it and advances `cutAt.revision`
+ *   to it;
+ * - otherwise a gap, another epoch included: the caller drops the stamp and
+ *   reads again.
+ *
+ * A frame for an archived row advances `cutAt` like any other. The stream
+ * carries every row the viewer may see and the caller holds what it delivers,
+ * so the unarchived rows the caller holds are still those at the new
+ * position. No frame advances `touchRevision`.
+ *
+ * A server answers `unarchivedUnchanged` exactly when `cutAt` names its
+ * current epoch and revision.
+ */
+export const unarchivedRecordListStampSchema = lazySchema(() =>
+  z.object({
+    scope: z.literal("unarchived"),
+    cutAt: recordListStampSchema,
+  }),
+);
+export type UnarchivedRecordListStamp = z.infer<
+  typeof unarchivedRecordListStampSchema
+>;
+
+/**
+ * An opaque page cursor, minted by the serving peer. It holds the last row's
+ * full sort key and continues only the request it came from: the same viewer,
+ * task and select, and for `search` the same `text`, `roles` and `archived`.
+ * It has no length bound of its own, because that key holds a chat id and a
+ * chat id has no length bound on this wire; the transport's message cap
+ * (`MAX_MUX_MESSAGE_BYTES`, `host-transport/mux.ts`) bounds it.
+ */
+const listChatRecordsCursorSchema = lazySchema(() => z.string().min(1));
+
+const listChatRecordsPageLimitSchema = lazySchema(() =>
+  z.number().int().min(1).max(LIST_CHAT_RECORDS_PAGE_MAX_ROWS),
+);
+
+/**
+ * Which part of the task's chats a request reads.
+ *
+ * Every select reads the set the whole read lists (`hasDocReplica` decides
+ * the doc-resident rows, as there), under the identity rules below. Rows are
+ * the `@1.12` row, and an archived row carries `archived: true`.
+ *
+ * - `unarchived`: every unarchived row, whole. `knownRevision` is the stamp
+ *   of the caller's last `unarchived` answer, sent back verbatim, or `null`.
+ * - `archived`: the archived rows, a page at a time from `after` (`null` for
+ *   the first page). Most recently archived first (on a host
+ *   `archivedAt ?? updatedAt`, on the cloud `metadata_updated_at`), then
+ *   binary chat id ascending. An edit to an archived row moves it, so the
+ *   order can change while a caller pages: a caller dedupes by chat id and
+ *   restarts from the first page after any change to an archived row.
+ * - `ids`: the rows of these chat ids, each named once.
+ * - `search`: rows whose own title contains `text`, as an escaped literal
+ *   folded the way the cloud's title column compares. Nothing else matches: not
+ *   a parent's title, an owner or a kind. `roles` keeps rows of those roles
+ *   ({@link taskChatRoleSchema}), `null` every row; `archived` keeps the
+ *   unarchived (`exclude`) or the archived (`only`) rows. Titles starting with
+ *   `text` come first, then the rest; within each, the newest `createdAt`
+ *   first, then binary chat id ascending. An empty `text` matches every row in
+ *   scope, all of them in the first class.
+ *
+ * ## Identity
+ *
+ * Every serving peer, host or cloud, answers every select alike:
+ *
+ * 1. Start from the rows the asking viewer is granted, through every grant
+ *    that applies, a team environment's member path included.
+ * 2. Union the grants and dedupe exact (owner, chat) identities, before any
+ *    paging.
+ * 3. Choose each case-sensitive chat id's winner across tenants, with
+ *    point-read precedence.
+ * 4. Only then apply tenant, role, archive state, title and seek.
+ * 5. Never substitute a losing row for a winner a filter drops, and never
+ *    expose a parent the viewer is not shown through a label.
+ * 6. A bare id returns only its current visible winner.
+ */
+export const listChatRecordsSelectSchema = lazySchema(() =>
+  z.discriminatedUnion("kind", [
+    z.object({
+      kind: z.literal("unarchived"),
+      knownRevision: unarchivedRecordListStampSchema.nullable(),
+    }),
+    z.object({
+      kind: z.literal("archived"),
+      after: listChatRecordsCursorSchema.nullable(),
+      limit: listChatRecordsPageLimitSchema,
+    }),
+    z.object({
+      kind: z.literal("ids"),
+      ids: z
+        .array(z.string().min(1))
+        .min(1)
+        .max(LIST_CHAT_RECORDS_MAX_IDS)
+        .refine((ids) => new Set(ids).size === ids.length, {
+          message: "An `ids` select names each chat id once.",
+        }),
+    }),
+    z.object({
+      kind: z.literal("search"),
+      text: z.string().max(CHAT_SEARCH_MAX_QUERY_CHARS),
+      roles: z.array(taskChatRoleSchema).min(1).nullable(),
+      archived: z.enum(["exclude", "only"]),
+      after: listChatRecordsCursorSchema.nullable(),
+      limit: listChatRecordsPageLimitSchema,
+    }),
+  ]),
+);
+export type ListChatRecordsSelect = z.infer<typeof listChatRecordsSelectSchema>;
+
+/**
+ * The `@1.13` request: the `@1.3` request plus `select`. Without it, the
+ * whole read, exactly as at `@1.12`.
+ *
+ * A request with `select` carries `knownRevision: null`, because the whole
+ * list's stamp gates the whole read only. That also settles an older peer: a
+ * peer below `@1.13` never sees `select` (the request is projected onto its
+ * minor, which strips the key), and the stampless whole read it is left with
+ * is answered `snapshot`, never `unchanged`. A caller sends `select` only at
+ * {@link CHAT_RECORD_SELECT_LIST_MINOR} or above, and reads the reply's `kind`,
+ * which names the select it answers.
+ */
+export const listChatRecordsRequestV113Schema = lazySchema(() =>
+  listChatRecordsRequestV13Schema
+    .extend({ select: listChatRecordsSelectSchema.optional() })
+    .superRefine((request, context) => {
+      if (request.select !== undefined && request.knownRevision !== null) {
+        context.addIssue({
+          code: "custom",
+          path: ["knownRevision"],
+          message: "A request with `select` carries `knownRevision: null`.",
+        });
+      }
+    }),
+);
+export type ListChatRecordsRequestV113 = z.infer<
+  typeof listChatRecordsRequestV113Schema
+>;
+
+function refineDistinctChatIds(
+  ids: readonly string[],
+  path: string,
+  context: z.RefinementCtx,
+): void {
+  const seen = new Set<string>();
+  ids.forEach((id, index) => {
+    if (seen.has(id)) {
+      context.addIssue({
+        code: "custom",
+        path: [path, index],
+        message: "A chat id appears once in a page or a rows answer.",
+      });
+    }
+    seen.add(id);
+  });
+}
+
+function refineSelectReply(
+  response: z.infer<typeof listChatRecordsResponseV113ArmsSchema>,
+  context: z.RefinementCtx,
+): void {
+  switch (response.kind) {
+    case "unarchivedSnapshot":
+      response.chats.forEach((row, index) => {
+        if (row.archived) {
+          context.addIssue({
+            code: "custom",
+            path: ["chats", index, "archived"],
+            message: "An unarchived snapshot carries unarchived rows only.",
+          });
+        }
+      });
+      return;
+    case "page":
+      if (response.next !== null && response.chats.length === 0) {
+        context.addIssue({
+          code: "custom",
+          path: ["next"],
+          message: "A page with rows after it carries at least one row.",
+        });
+      }
+      refineDistinctChatIds(
+        response.chats.map((row) => row.chatId),
+        "chats",
+        context,
+      );
+      return;
+    case "rows": {
+      refineDistinctChatIds(
+        response.chats.map((row) => row.chatId),
+        "chats",
+        context,
+      );
+      refineDistinctChatIds(response.absent, "absent", context);
+      const answered = new Set(response.chats.map((row) => row.chatId));
+      response.absent.forEach((id, index) => {
+        if (answered.has(id)) {
+          context.addIssue({
+            code: "custom",
+            path: ["absent", index],
+            message: "An id with a row in `chats` is not `absent`.",
+          });
+        }
+      });
+      return;
+    }
+    default:
+      return;
+  }
+}
+
+const listChatRecordsResponseV113ArmsSchema = lazySchema(() =>
+  z.discriminatedUnion("kind", [
+    z.object({
+      kind: z.literal("snapshot"),
+      listStamp: recordListStampSchema.nullable(),
+      chats: z.array(chatRecordSummaryV112Schema),
+      publicationRedirectRevision: z.string().nullable(),
+    }),
+    z.object({
+      kind: z.literal("unchanged"),
+      listStamp: recordListStampSchema,
+      touched: z.array(recordListRecencyPatchSchema),
+      publicationRedirectRevision: z.string().nullable(),
+    }),
+    z.object({
+      kind: z.literal("unarchivedSnapshot"),
+      listStamp: unarchivedRecordListStampSchema.nullable(),
+      chats: z.array(chatRecordSummaryV112Schema),
+      publicationRedirectRevision: z.string().nullable(),
+    }),
+    z.object({
+      kind: z.literal("unarchivedUnchanged"),
+      listStamp: unarchivedRecordListStampSchema,
+      touched: z.array(recordListRecencyPatchSchema),
+      publicationRedirectRevision: z.string().nullable(),
+    }),
+    z.object({
+      kind: z.literal("page"),
+      chats: z
+        .array(chatRecordSummaryV112Schema)
+        .max(LIST_CHAT_RECORDS_PAGE_MAX_ROWS),
+      next: listChatRecordsCursorSchema.nullable(),
+    }),
+    z.object({
+      kind: z.literal("rows"),
+      chats: z
+        .array(chatRecordSummaryV112Schema)
+        .max(LIST_CHAT_RECORDS_MAX_IDS),
+      absent: z.array(z.string().min(1)).max(LIST_CHAT_RECORDS_MAX_IDS),
+    }),
+  ]),
+);
+
+/**
+ * The `@1.13` response: the `@1.12` arms answer the whole read, and each
+ * select has its own.
+ *
+ * - `unarchivedSnapshot`: every unarchived row, under its stamp
+ *   ({@link unarchivedRecordListStampSchema}), `null` from a server with no
+ *   revision to report.
+ * - `unarchivedUnchanged`: the caller's stamp still holds. `touched` is the
+ *   recency of every row a quiet write touched since `cutAt.touchRevision`,
+ *   archived ones included, since a caller may hold archived rows; a caller
+ *   drops a patch for a row it does not hold.
+ * - `page` (for `archived` and `search`): at most `limit` rows within
+ *   {@link LIST_CHAT_RECORDS_PAGE_MAX_BYTES}. `next` continues it, and is
+ *   `null` on the last page.
+ * - `rows` (for `ids`): each requested id once, either as its winner's row in
+ *   `chats` or in `absent`. `absent` means no visible winner for that id in a
+ *   complete, successful, authorized answer; a server that cannot give such an
+ *   answer fails the request. It is never proof of deletion.
+ */
+export const listChatRecordsResponseV113Schema = lazySchema(() =>
+  listChatRecordsResponseV113ArmsSchema.superRefine(refineSelectReply),
+);
+export type ListChatRecordsResponseV113 = z.infer<
+  typeof listChatRecordsResponseV113Schema
 >;

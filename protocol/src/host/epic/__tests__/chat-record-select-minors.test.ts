@@ -1,0 +1,342 @@
+import { describe, expect, it } from "vitest";
+import {
+  CHAT_RECORD_SELECT_LIST_MINOR,
+  LIST_CHAT_RECORDS_MAX_IDS,
+  LIST_CHAT_RECORDS_PAGE_MAX_ROWS,
+  taskChatRoleSchema,
+} from "@traycer/protocol/host/epic/chat-records";
+import { LIST_CLOUD_CHATS_ARCHIVED_FILTER_MINOR } from "@traycer/protocol/host/epic/cloud-chat";
+import { CHAT_SEARCH_MAX_QUERY_CHARS } from "@traycer/protocol/host/chat-search/schemas";
+import { hostRpcRegistry } from "@traycer/protocol/host/registry";
+
+const recordLine = hostRpcRegistry["epic.listChatRecords"][1];
+const selectVersion = recordLine.versions[CHAT_RECORD_SELECT_LIST_MINOR];
+const belowSelectVersion =
+  recordLine.versions[selectVersion.upgradeFromPreviousVersion.from.minor];
+const cloudLine = hostRpcRegistry["epic.listCloudChats"][1];
+const archivedFilterVersion =
+  cloudLine.versions[LIST_CLOUD_CHATS_ARCHIVED_FILTER_MINOR];
+const belowArchivedFilterVersion =
+  cloudLine.versions[
+    archivedFilterVersion.upgradeFromPreviousVersion.from.minor
+  ];
+
+const requestSchema = selectVersion.contract.requestSchema;
+const responseSchema = selectVersion.contract.responseSchema;
+
+const wholeStamp = { epoch: "epoch-1", revision: 3, touchRevision: 1 };
+const unarchivedStamp = { scope: "unarchived", cutAt: wholeStamp } as const;
+
+const row = {
+  chatId: "chat-1",
+  ownerUserId: "user-1",
+  originHostId: "host-1",
+  title: "Protocol layer",
+  isTitleEditedByUser: true,
+  parentChatId: null,
+  createdAt: 1_753_000_000_000,
+  updatedAt: 1_753_000_100_000,
+  archived: false,
+  archivedAt: null,
+  runSettingsSummary: "claude",
+  revision: 7,
+  visibility: "private",
+  origin: "own",
+  docResident: false,
+  evicted: false,
+  starterUserId: "user-1",
+  pendingMove: true,
+  initialPermissionMode: "full_access",
+  publicId: null,
+} as const;
+const archivedRow = { ...row, archived: true, archivedAt: 1_753_000_200_000 };
+
+type NamedRow = Omit<typeof row, "chatId"> & { readonly chatId: string };
+
+function rowsNamed(count: number): NamedRow[] {
+  return Array.from({ length: count }, (_, index) => ({
+    ...row,
+    chatId: `chat-${index}`,
+  }));
+}
+function idsNamed(count: number): string[] {
+  return Array.from({ length: count }, (_, index) => `chat-${index}`);
+}
+
+const base = { epicId: "epic-1", hasDocReplica: true };
+const selectRequest = (select: Record<string, unknown>) => ({
+  ...base,
+  knownRevision: null,
+  select,
+});
+const search = {
+  kind: "search",
+  text: "proto",
+  roles: ["bot", "thread"],
+  archived: "exclude",
+  after: null,
+  limit: 20,
+} as const;
+const archived = { kind: "archived", after: "cursor-1", limit: 20 } as const;
+
+describe("epic.listChatRecords select", () => {
+  it("is served from the select minor and not below it", () => {
+    const select = selectRequest({ kind: "unarchived", knownRevision: null });
+    expect(requestSchema.safeParse(select).success).toBe(true);
+    expect(
+      belowSelectVersion.contract.requestSchema.parse(select),
+    ).not.toHaveProperty("select");
+  });
+
+  it("round-trips each select request", () => {
+    for (const select of [
+      { kind: "unarchived", knownRevision: unarchivedStamp },
+      { kind: "unarchived", knownRevision: null },
+      archived,
+      { ...archived, after: null },
+      { kind: "ids", ids: ["chat-1", "chat-2"] },
+      search,
+      { ...search, roles: null, archived: "only", after: "cursor-2" },
+    ]) {
+      const request = selectRequest(select);
+      expect(requestSchema.parse(request)).toEqual(request);
+    }
+  });
+
+  it("round-trips each reply arm", () => {
+    for (const response of [
+      {
+        kind: "snapshot",
+        listStamp: wholeStamp,
+        chats: [row, archivedRow],
+        publicationRedirectRevision: null,
+      },
+      {
+        kind: "unchanged",
+        listStamp: wholeStamp,
+        touched: [],
+        publicationRedirectRevision: null,
+      },
+      {
+        kind: "unarchivedSnapshot",
+        listStamp: unarchivedStamp,
+        chats: [row],
+        publicationRedirectRevision: null,
+      },
+      {
+        kind: "unarchivedSnapshot",
+        listStamp: null,
+        chats: [],
+        publicationRedirectRevision: "redirect-1",
+      },
+      {
+        kind: "unarchivedUnchanged",
+        listStamp: unarchivedStamp,
+        touched: [],
+        publicationRedirectRevision: null,
+      },
+      { kind: "page", chats: [archivedRow], next: "cursor-2" },
+      { kind: "page", chats: [], next: null },
+      { kind: "rows", chats: [row], absent: ["chat-2"] },
+    ]) {
+      expect(responseSchema.parse(response)).toEqual(response);
+    }
+  });
+
+  it("refuses a knownRevision from the other namespace", () => {
+    expect(
+      requestSchema.safeParse(
+        selectRequest({ kind: "unarchived", knownRevision: wholeStamp }),
+      ).success,
+    ).toBe(false);
+    expect(
+      requestSchema.safeParse({
+        ...base,
+        knownRevision: unarchivedStamp,
+      }).success,
+    ).toBe(false);
+  });
+
+  it("refuses a non-null top-level knownRevision on every select", () => {
+    for (const select of [
+      { kind: "unarchived", knownRevision: null },
+      archived,
+      { kind: "ids", ids: ["chat-1"] },
+      search,
+    ]) {
+      expect(
+        requestSchema.safeParse({
+          ...base,
+          knownRevision: wholeStamp,
+          select,
+        }).success,
+      ).toBe(false);
+    }
+  });
+
+  it("accepts a request with no select as the whole read", () => {
+    for (const request of [
+      { ...base, knownRevision: null },
+      { ...base, knownRevision: wholeStamp },
+    ]) {
+      const parsed = requestSchema.parse(request);
+      expect(parsed).toEqual(request);
+      expect(parsed).not.toHaveProperty("select");
+      expect(
+        selectVersion.upgradeFromPreviousVersion.upgradeRequest(
+          belowSelectVersion.contract.requestSchema.parse(request),
+        ),
+      ).toEqual(request);
+    }
+  });
+
+  it("projects a select request onto the previous minor as a whole read with no stamp", () => {
+    expect(
+      belowSelectVersion.contract.requestSchema.parse(selectRequest(search)),
+    ).toEqual({ ...base, knownRevision: null });
+  });
+});
+
+describe("epic.listChatRecords select bounds", () => {
+  const accepts = (select: Record<string, unknown>): boolean =>
+    requestSchema.safeParse(selectRequest(select)).success;
+
+  it("bounds ids", () => {
+    expect(
+      accepts({ kind: "ids", ids: idsNamed(LIST_CHAT_RECORDS_MAX_IDS) }),
+    ).toBe(true);
+    expect(
+      accepts({ kind: "ids", ids: idsNamed(LIST_CHAT_RECORDS_MAX_IDS + 1) }),
+    ).toBe(false);
+    expect(accepts({ kind: "ids", ids: [] })).toBe(false);
+    expect(accepts({ kind: "ids", ids: ["chat-1", "chat-1"] })).toBe(false);
+  });
+
+  it("bounds search text", () => {
+    expect(
+      accepts({
+        ...search,
+        text: "x".repeat(CHAT_SEARCH_MAX_QUERY_CHARS),
+      }),
+    ).toBe(true);
+    expect(
+      accepts({
+        ...search,
+        text: "x".repeat(CHAT_SEARCH_MAX_QUERY_CHARS + 1),
+      }),
+    ).toBe(false);
+  });
+
+  it("bounds the page limit of archived and search", () => {
+    for (const select of [archived, search]) {
+      expect(
+        accepts({ ...select, limit: LIST_CHAT_RECORDS_PAGE_MAX_ROWS }),
+      ).toBe(true);
+      expect(
+        accepts({ ...select, limit: LIST_CHAT_RECORDS_PAGE_MAX_ROWS + 1 }),
+      ).toBe(false);
+      expect(accepts({ ...select, limit: 0 })).toBe(false);
+    }
+  });
+
+  it("names roles from the role set, at least one", () => {
+    for (const role of taskChatRoleSchema.options) {
+      expect(accepts({ ...search, roles: [role] })).toBe(true);
+    }
+    expect(accepts({ ...search, roles: [] })).toBe(false);
+    expect(accepts({ ...search, roles: ["owner"] })).toBe(false);
+  });
+
+  it("bounds the rows of a page and of a rows answer", () => {
+    const page = (count: number): boolean =>
+      responseSchema.safeParse({
+        kind: "page",
+        chats: rowsNamed(count),
+        next: null,
+      }).success;
+    expect(page(LIST_CHAT_RECORDS_PAGE_MAX_ROWS)).toBe(true);
+    expect(page(LIST_CHAT_RECORDS_PAGE_MAX_ROWS + 1)).toBe(false);
+
+    const rows = (chatCount: number, absentCount: number): boolean =>
+      responseSchema.safeParse({
+        kind: "rows",
+        chats: rowsNamed(chatCount),
+        absent: idsNamed(absentCount).map((id) => `absent-${id}`),
+      }).success;
+    expect(rows(LIST_CHAT_RECORDS_MAX_IDS, LIST_CHAT_RECORDS_MAX_IDS)).toBe(
+      true,
+    );
+    expect(rows(LIST_CHAT_RECORDS_MAX_IDS + 1, 0)).toBe(false);
+    expect(rows(0, LIST_CHAT_RECORDS_MAX_IDS + 1)).toBe(false);
+  });
+});
+
+describe("epic.listChatRecords select reply invariants", () => {
+  const accepts = (response: Record<string, unknown>): boolean =>
+    responseSchema.safeParse(response).success;
+
+  it("an unarchived snapshot carries no archived row", () => {
+    expect(
+      accepts({
+        kind: "unarchivedSnapshot",
+        listStamp: unarchivedStamp,
+        chats: [row, archivedRow],
+        publicationRedirectRevision: null,
+      }),
+    ).toBe(false);
+  });
+
+  it("a page with a next cursor holds a row, and the last page may be empty", () => {
+    expect(accepts({ kind: "page", chats: [], next: "cursor-1" })).toBe(false);
+    expect(accepts({ kind: "page", chats: [], next: null })).toBe(true);
+  });
+
+  it("a chat id appears once in a page or a rows answer", () => {
+    expect(accepts({ kind: "page", chats: [row, row], next: null })).toBe(
+      false,
+    );
+    expect(accepts({ kind: "rows", chats: [row, row], absent: [] })).toBe(
+      false,
+    );
+    expect(
+      accepts({ kind: "rows", chats: [], absent: ["chat-2", "chat-2"] }),
+    ).toBe(false);
+  });
+
+  it("an id is not both answered and absent", () => {
+    expect(accepts({ kind: "rows", chats: [row], absent: [row.chatId] })).toBe(
+      false,
+    );
+  });
+});
+
+describe("epic.listCloudChats archive filter", () => {
+  const request = { taskId: "task-1" };
+
+  it("accepts exclude or no key from the filter minor", () => {
+    const schema = archivedFilterVersion.contract.requestSchema;
+    expect(schema.parse(request)).toEqual(request);
+    expect(schema.parse({ ...request, archived: "exclude" })).toEqual({
+      ...request,
+      archived: "exclude",
+    });
+  });
+
+  it("refuses any other value", () => {
+    const schema = archivedFilterVersion.contract.requestSchema;
+    for (const archivedValue of ["only", "include", "", null]) {
+      expect(
+        schema.safeParse({ ...request, archived: archivedValue }).success,
+      ).toBe(false);
+    }
+  });
+
+  it("strips the key below the filter minor", () => {
+    expect(
+      belowArchivedFilterVersion.contract.requestSchema.parse({
+        ...request,
+        archived: "exclude",
+      }),
+    ).toEqual(request);
+  });
+});

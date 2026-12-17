@@ -154,6 +154,34 @@ export const listCloudChatsRequestSchema = lazySchema(() =>
 export type ListCloudChatsRequest = z.infer<typeof listCloudChatsRequestSchema>;
 
 /**
+ * The first `epic.listCloudChats` minor whose host honours `archived`. A floor
+ * a caller compares the negotiated minor against, so it stays a literal.
+ */
+export const LIST_CLOUD_CHATS_ARCHIVED_FILTER_MINOR = 4;
+
+/**
+ * The `@1.4` request: the `@1.0` request plus the archive filter.
+ *
+ * - Absent: every row the viewer may see, archived ones included, as below
+ *   `@1.4`.
+ * - `"exclude"`: no archived row. The filter applies after each chat id's
+ *   visible winner is chosen, so an archived winner is left out, never
+ *   replaced by another row with the same id.
+ *
+ * A host below `@1.4` never sees the key: the request is projected onto its
+ * minor, which strips it, and it answers every row. A caller that needs
+ * archived rows out filters them itself there.
+ */
+export const listCloudChatsRequestV14Schema = lazySchema(() =>
+  listCloudChatsRequestSchema.extend({
+    archived: z.literal("exclude").optional(),
+  }),
+);
+export type ListCloudChatsRequestV14 = z.infer<
+  typeof listCloudChatsRequestV14Schema
+>;
+
+/**
  * Every `task`-visible chat in the task plus the viewer's OWN private rows.
  *
  * ACL-filtered per caller, so two viewers on one installation have different

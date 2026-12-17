@@ -4569,3 +4569,79 @@ describe("two tabs of one task, which share the session and the list's cache ent
     );
   });
 });
+
+describe("an answer no whole read can receive", () => {
+  const heldStamp: RecordListStamp = {
+    epoch: "E",
+    revision: 4,
+    touchRevision: 2,
+  };
+  const archivedRow = chatRow({
+    chatId: "chat-z",
+    archived: true,
+    archivedAt: 3,
+  });
+
+  it("applies nothing, keeps the held rows, and drops the held stamp", async () => {
+    fixture.chatHandler.impl = () => ({
+      kind: "snapshot",
+      publicationRedirectRevision: null,
+      listStamp: heldStamp,
+      chats: [chatRow({ chatId: "chat-a" })],
+    });
+    const view = renderHook(useBothRecordSyncHooks, {
+      wrapper: fixture.Wrapper,
+    });
+    await waitForRecordEvent(() => {
+      expect(fixture.handle.store.getState().chats.allIds).toEqual(["chat-a"]);
+    });
+
+    fixture.chatHandler.impl = () => ({
+      kind: "page",
+      chats: [archivedRow],
+      next: null,
+    });
+    await quietWindowAfter(
+      () => {
+        repollChatRecords(fixture.queryClient);
+      },
+      () => {
+        expect(chatCalls(fixture.messenger)).toHaveLength(2);
+      },
+    );
+    expect(chatCalls(fixture.messenger)[1]?.knownRevision).toEqual(heldStamp);
+    expect(fixture.handle.store.getState().chats.allIds).toEqual(["chat-a"]);
+
+    repollChatRecords(fixture.queryClient);
+    await waitForRecordEvent(() => {
+      expect(chatCalls(fixture.messenger)).toHaveLength(3);
+    });
+    expect(chatCalls(fixture.messenger)[2]?.knownRevision).toBeNull();
+
+    view.unmount();
+  });
+
+  it("does not mark the list answered when it is the first answer", async () => {
+    fixture.chatHandler.impl = () => ({
+      kind: "unarchivedSnapshot",
+      publicationRedirectRevision: null,
+      listStamp: { scope: "unarchived", cutAt: heldStamp },
+      chats: [chatRow({ chatId: "chat-z" })],
+    });
+    const view = renderHook(useBothRecordSyncHooks, {
+      wrapper: fixture.Wrapper,
+    });
+    await quietWindowAfter(
+      () => undefined,
+      () => {
+        expect(chatCalls(fixture.messenger)).toHaveLength(1);
+      },
+    );
+
+    const state = fixture.handle.store.getState();
+    expect(state.chatRecordListAuthoritative).toBe(false);
+    expect(state.chats.allIds).toEqual([]);
+
+    view.unmount();
+  });
+});
