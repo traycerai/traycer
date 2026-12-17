@@ -184,8 +184,6 @@ import { useStoppedSandboxSendReceiptStore } from "@/stores/sandboxes/stopped-sa
 import {
   composerSurfaceKey,
   newConversationSurfaceKey,
-  isTaskTerminalSurface,
-  tabSurfaceKey,
 } from "@/stores/host/surface-host-selection-store";
 
 import { persistKey, STORE_KEYS } from "@/lib/persist";
@@ -1889,8 +1887,8 @@ describe("a send that survives a reload", () => {
 
   it("keeps independent pending records when stale windows each persist one", () => {
     const name = persistKey(STORE_KEYS.pendingSandboxSend);
-    const first = createRecordMapStorage("sends");
-    const second = createRecordMapStorage("sends");
+    const first = createRecordMapStorage("sends", () => true);
+    const second = createRecordMapStorage("sends", () => true);
     first.getItem(name);
     second.getItem(name);
     const p = pendingSend({ id: "send-p" });
@@ -1904,7 +1902,7 @@ describe("a send that survives a reload", () => {
       name,
       JSON.stringify({ state: { sends: { [q.id]: q } }, version: 1 }),
     );
-    const newStorage = createRecordMapStorage("sends");
+    const newStorage = createRecordMapStorage("sends", () => true);
 
     expect(localStorage.getItem(recordMapStorageKey(name, p.id))).toBe(
       JSON.stringify(p),
@@ -1919,8 +1917,8 @@ describe("a send that survives a reload", () => {
 
   it("keeps a pending stage when a stale composer window persists its own pick", () => {
     const name = persistKey(STORE_KEYS.stagedSandboxSend);
-    const first = createRecordMapStorage("bySurface");
-    const second = createRecordMapStorage("bySurface");
+    const first = createRecordMapStorage("bySurface", () => true);
+    const second = createRecordMapStorage("bySurface", () => true);
     first.getItem(name);
     second.getItem(name);
     const pendingKey = pendingSendSurfaceKey("send-p");
@@ -1942,7 +1940,7 @@ describe("a send that survives a reload", () => {
         version: 1,
       }),
     );
-    const newStorage = createRecordMapStorage("bySurface");
+    const newStorage = createRecordMapStorage("bySurface", () => true);
 
     expect(localStorage.getItem(recordMapStorageKey(name, pendingKey))).toBe(
       JSON.stringify(pending),
@@ -1953,73 +1951,6 @@ describe("a send that survives a reload", () => {
     expect(JSON.parse(newStorage.getItem(name) ?? "{}")).toMatchObject({
       state: { bySurface: { [pendingKey]: pending, [composerKey]: composer } },
     });
-  });
-
-  it("fences stale task-terminal progress and removal after a cancelled tab is replaced", () => {
-    const name = persistKey(STORE_KEYS.stagedSandboxSend);
-    const surfaceKey = tabSurfaceKey("new-terminal", "task-tab");
-    const first = createRecordMapStorage({
-      field: "bySurface",
-      reusable: isTaskTerminalSurface,
-    });
-    const staleWindow = createRecordMapStorage({
-      field: "bySurface",
-      reusable: isTaskTerminalSurface,
-    });
-    first.getItem(name);
-    const occupied = { phase: "creating", clientRequestId: "old-request" };
-    first.setItem(
-      name,
-      JSON.stringify({
-        state: { bySurface: { [surfaceKey]: occupied } },
-        version: 1,
-      }),
-    );
-    staleWindow.getItem(name);
-
-    first.setItem(
-      name,
-      JSON.stringify({ state: { bySurface: {} }, version: 1 }),
-    );
-
-    const freshPress = createRecordMapStorage({
-      field: "bySurface",
-      reusable: isTaskTerminalSurface,
-    });
-    expect(JSON.parse(freshPress.getItem(name) ?? "{}")).toMatchObject({
-      state: { bySurface: {} },
-    });
-    const replacement = {
-      phase: "creating",
-      clientRequestId: "replacement-request",
-    };
-    freshPress.setItem(
-      name,
-      JSON.stringify({
-        state: { bySurface: { [surfaceKey]: replacement } },
-        version: 1,
-      }),
-    );
-
-    staleWindow.setItem(
-      name,
-      JSON.stringify({
-        state: {
-          bySurface: {
-            [surfaceKey]: { ...occupied, progress: "stale" },
-          },
-        },
-        version: 1,
-      }),
-    );
-    staleWindow.setItem(
-      name,
-      JSON.stringify({ state: { bySurface: {} }, version: 1 }),
-    );
-
-    expect(localStorage.getItem(recordMapStorageKey(name, surfaceKey))).toBe(
-      JSON.stringify(replacement),
-    );
   });
 });
 

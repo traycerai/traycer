@@ -92,6 +92,7 @@ import {
   wakeHandoffOwner,
   markStagedSandboxInUse,
   preparingDraft,
+  retireTerminalRequest,
   stagedSandboxMoveInFlight,
   readStagedSandbox,
   stagedSandboxLineage,
@@ -493,10 +494,10 @@ export function useStagedSandboxSend(input: {
   const stop = useCallback((): void => {
     if (surfaceKey === null || stage === null) return;
     const clearCurrentStage = (): void => {
-      if (
-        readStagedSandbox(surfaceKey)?.clientRequestId === stage.clientRequestId
-      )
-        useStagedSandboxStore.getState().clear(surfaceKey);
+      const current = readStagedSandbox(surfaceKey);
+      if (current?.clientRequestId !== stage.clientRequestId) return;
+      retireTerminalRequest(surfaceKey, current);
+      useStagedSandboxStore.getState().clear(surfaceKey);
     };
     if (stage.createdSandboxId === null) clearCurrentStage();
     else verb.mutate("stop", { onSuccess: clearCurrentStage });

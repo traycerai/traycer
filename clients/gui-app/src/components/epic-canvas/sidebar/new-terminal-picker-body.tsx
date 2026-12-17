@@ -38,6 +38,7 @@ import {
   useTaskSandboxHost,
 } from "@/hooks/sandboxes/use-task-sandbox-placement";
 import { useStageFallbackHostLine } from "@/hooks/sandboxes/use-stage-fallback-host-line";
+import { useTaskTerminalRequest } from "@/hooks/sandboxes/use-returned-sandbox-stage";
 import {
   useSurfaceHostClient,
   useSurfaceHostPinWithDefault,
@@ -390,6 +391,7 @@ function useTerminalStagedLaunch(input: {
   readonly chooseAnotherHostLabel: string;
 } {
   const { onLaunch, surfaceKey } = input;
+  useTaskTerminalRequest(surfaceKey);
   const hostOptions = useHostOptions();
   const task = useSandboxStagingTask(input.epicId);
   // The picker's own action is the terminal: no `Open terminal instead`.

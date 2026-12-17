@@ -44,12 +44,14 @@ export function parseRecordMapSnapshot(
  * Persist a map by record, writing only this window's changes. Replacing a
  * whole map from a stale window must not erase another window's new records.
  * Tombstones fence late writes and simultaneous legacy-snapshot migrations.
+ * Only records `owns` names belong to the map: any other record in its
+ * namespace is written by its own owner, and the map never reads, writes or
+ * removes it.
  */
 export function createRecordMapStorage(
-  input: string | { field: string; reusable: (id: string) => boolean },
+  field: string,
+  owns: (id: string) => boolean,
 ): RecordMapStorage {
-  const field = typeof input === "string" ? input : input.field;
-  const reusable = typeof input === "string" ? () => false : input.reusable;
   let observed = new Map<string, string>();
   return {
     getItem: (name) => {
@@ -84,10 +86,9 @@ export function createRecordMapStorage(
         const key = localStorage.key(index);
         if (key === null || !key.startsWith(prefix)) continue;
         const record = localStorage.getItem(key);
-        if (record === null) continue;
         const id = decodeURIComponent(key.slice(prefix.length));
-        if (record === "null" && !reusable(id)) continue;
-        if (record !== "null") records[id] = JSON.parse(record);
+        if (record === null || record === "null" || !owns(id)) continue;
+        records[id] = JSON.parse(record);
         observed.set(id, record);
       }
       return JSON.stringify({
@@ -98,35 +99,34 @@ export function createRecordMapStorage(
     setItem: (name, value) => {
       const snapshot = parseRecordMapSnapshot(value, field);
       const next = new Map(
-        Object.entries(snapshot.records).map(([id, record]) => [
-          id,
-          JSON.stringify(record),
-        ]),
+        Object.entries(snapshot.records)
+          .filter(([id]) => owns(id))
+          .map(([id, record]) => [id, JSON.stringify(record)]),
       );
+      // What storage holds after this write. A write it dropped is not
+      // remembered as made, so the next save makes it again.
+      const held = new Map(next);
       for (const [id, record] of next) {
         if (observed.get(id) === record) continue;
         const key = recordMapStorageKey(name, id);
         const current = localStorage.getItem(key);
-        // Reusable slots may replace an observed tombstone. A stale
-        // writer that saw the previous occupant still loses.
-        if (reusable(id)) {
-          if (current !== (observed.get(id) ?? null)) continue;
-        } else if (current === "null" || (observed.has(id) && current === null))
+        // A cancellation in another window wins over an old in-flight write.
+        if (current === "null" || (observed.has(id) && current === null))
           continue;
         localStorage.setItem(key, record);
+        const stored = localStorage.getItem(key);
+        if (stored === null || stored === "null") held.delete(id);
+        else held.set(id, stored);
       }
       for (const id of observed.keys()) {
         const key = recordMapStorageKey(name, id);
-        if (next.has(id)) continue;
-        const current = localStorage.getItem(key);
-        if (reusable(id)) {
-          if (current !== observed.get(id)) continue;
-          next.set(id, "null");
-        }
-        if (current !== null && current !== "null")
+        if (!next.has(id) && localStorage.getItem(key) !== null) {
           localStorage.setItem(key, "null");
+          const stored = localStorage.getItem(key);
+          if (stored !== null && stored !== "null") held.set(id, stored);
+        }
       }
-      observed = next;
+      observed = held;
       localStorage.setItem(
         name,
         JSON.stringify({

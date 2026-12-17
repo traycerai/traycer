@@ -67,6 +67,8 @@ import { useSelectionAuthorityStore } from "@/stores/host/selection-authority-st
 import type { SandboxCatalogue } from "@traycer/protocol/host/sandbox-control";
 import { readinessCatalogue } from "@/lib/sandboxes/__tests__/sandbox-catalogue-fixture";
 import { sandboxSummaryFixture } from "@/hooks/sandboxes/__tests__/sandbox-fixtures";
+import { installFakeWebLocks } from "@/lib/persist/test-support/fake-web-locks";
+import { useAuthStore } from "@/stores/auth/auth-store";
 
 const sandboxInputs = vi.hoisted(() => ({
   catalogue: null as SandboxCatalogue | null,
@@ -496,6 +498,81 @@ describe("<NewTerminalPicker />", () => {
     );
     expect(launched.map(launchedTerminalCwd)).toEqual(["/home/sandbox"]);
     expect(readStagedSandbox(surfaceKey)).toBeNull();
+  });
+
+  it("sends the same create key when Open terminal is pressed after a restart, a replay, a Cancel and another restart", async () => {
+    const previousAuth = useAuthStore.getState();
+    useAuthStore.setState({
+      status: "signed-in",
+      contextMetadata: { userId: "user-a", username: "A" },
+    });
+    onTestFinished(() =>
+      useAuthStore.setState({
+        status: previousAuth.status,
+        profile: previousAuth.profile,
+        contextMetadata: previousAuth.contextMetadata,
+      }),
+    );
+    const locks = installFakeWebLocks();
+    onTestFinished(() => {
+      locks.releaseAll();
+      locks.restore();
+    });
+    mountTestSelectionAuthority({ hosts: [] });
+    sandboxInputs.catalogue = readinessCatalogue({
+      warm: 0,
+      coldCreateMeasuredMs: 60_000,
+    });
+    const tabId = useEpicCanvasStore.getState().openEpicTab("epic-1", "Epic");
+    const surfaceKey = tabSurfaceKey("new-terminal", tabId);
+    const press = async () => {
+      const { auth, deps } = stagedSandboxHarness(
+        {
+          createSandbox: () => ({
+            kind: "network-error",
+            detail: "reply lost",
+          }),
+        },
+        true,
+        Date.now(),
+      );
+      useStagedSandboxStore.getState().report(surfaceKey, { sendTaken: true });
+      await act(async () => {
+        await runStagedSandbox(
+          surfaceKey,
+          false,
+          { taskId: "task-1", resume: false },
+          { ...deps, userId: "user-a" },
+        );
+      });
+      return auth.requests.map((request) => request.clientRequestId);
+    };
+    // The app restarts: every stage and open menu goes, the store reloads,
+    // and the picker opens.
+    const restart = async () => {
+      cleanup();
+      usePanelHeaderMenuStore.setState({ openBySurfaceKey: {} });
+      useStagedSandboxStore.getState().clearAll();
+      await useStagedSandboxStore.persist.rehydrate();
+      renderWithClient(
+        <TooltipProvider>
+          <NewTerminalPicker epicId="epic-1" tabId={tabId} onLaunched={null} />
+        </TooltipProvider>,
+      );
+      fireEvent.click(screen.getByTestId("epic-terminals-panel-add"));
+    };
+
+    useStagedSandboxStore.getState().stage(surfaceKey, PERSONAL_NEW);
+    const [key] = await press();
+    expect(key).toBeTruthy();
+
+    await restart();
+    expect(await press()).toEqual([key]);
+    useStagedSandboxStore.getState().cancel(surfaceKey);
+    await vi.waitFor(() => expect(locks.heldNames()).toEqual([]));
+
+    await restart();
+    expect(await press()).toEqual([key]);
   });
 
   it("keeps New terminal enabled on the pool when a Personal New sandbox row can be staged", () => {

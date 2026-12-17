@@ -1,4 +1,3 @@
-import { isTaskTerminalSurface } from "@/stores/host/surface-host-selection-store";
 import type { StateStorage } from "zustand/middleware";
 import { v4 as uuidv4 } from "uuid";
 import {
@@ -9,6 +8,12 @@ import {
 import { createRecordMapStorage } from "@/lib/persist/record-map-storage";
 import { createDesktopRecordMapStorage } from "@/lib/persist/desktop-record-map-storage";
 import {
+  parseReturnedSandbox,
+  returnedSandboxToJson,
+  sameStoredReturnedSandbox,
+  type StoredReturnedSandbox,
+} from "@/lib/sandboxes/returned-sandbox";
+import {
   desktopUndeliveredSends,
   readUndeliveredSend,
   readUndeliveredSendAt,
@@ -17,6 +22,7 @@ import {
 import {
   dispatchRetryHolds,
   stageRetryHolds,
+  UNDELIVERED_SEND_TOMBSTONE,
   type UndeliveredSendStoreName,
   type UndeliveredSendWrite,
 } from "@traycer-clients/shared/undelivered-sends-operations";
@@ -38,6 +44,7 @@ export interface PendingDispatchRetryRequest {
 }
 
 const RETRY_REGISTER_PREFIX = "retry-request:";
+const TERMINAL_REQUEST_PREFIX = "terminal-request:";
 
 function record(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
@@ -72,16 +79,13 @@ function createPendingRetryStorage(
   extraWrites: (
     name: UndeliveredSendStoreName,
   ) => readonly UndeliveredSendWrite[],
+  owns: (id: string) => boolean,
 ): StateStorage<void> {
   // The desktop keeps these records in main, where each is a compare-and-set.
   const desktop = desktopUndeliveredSends();
   const storage = desktop
-    ? createDesktopRecordMapStorage(field, extraWrites)
-    : createRecordMapStorage(
-        field === "bySurface"
-          ? { field, reusable: isTaskTerminalSurface }
-          : field,
-      );
+    ? createDesktopRecordMapStorage(field, extraWrites, owns)
+    : createRecordMapStorage(field, owns);
   const read = (key: string): string | null =>
     desktop ? readUndeliveredSend(key) : localStorage.getItem(key);
   return {
@@ -146,7 +150,12 @@ function createPendingRetryStorage(
 }
 
 export function createPendingStageStorage(): StateStorage<void> {
-  return createPendingRetryStorage("bySurface", retryFor, () => []);
+  return createPendingRetryStorage(
+    "bySurface",
+    retryFor,
+    () => [],
+    (id) => !id.startsWith(TERMINAL_REQUEST_PREFIX),
+  );
 }
 
 /**
@@ -157,9 +166,12 @@ export function createPendingStageStorage(): StateStorage<void> {
 export function createPendingSendStorage(
   deliveredKept: number,
 ): StateStorage<void> {
-  return createPendingRetryStorage("sends", dispatchRetryHolds, (name) => [
-    { kind: "cap-delivered", name, keep: deliveredKept },
-  ]);
+  return createPendingRetryStorage(
+    "sends",
+    dispatchRetryHolds,
+    (name) => [{ kind: "cap-delivered", name, keep: deliveredKept }],
+    () => true,
+  );
 }
 
 /** No writer of a Retry request can replace an immutable claim or resurrect a receipt. */
@@ -287,5 +299,88 @@ function writeRetryRequest(
       : null;
   } catch {
     return null;
+  }
+}
+
+/**
+ * One account's saved terminal request on one draft or task tab (`anchor`: a
+ * draft's id, or the tab's surface key). It sits in the staged map's
+ * namespace, but the map never holds it: only these functions write it, one
+ * record at a time, against the value they read.
+ */
+function terminalRequestKey(userId: string, anchor: string): string {
+  return recordMapStorageKey(
+    persistKey(STORE_KEYS.stagedSandboxSend),
+    `${TERMINAL_REQUEST_PREFIX}${userId}:${anchor}`,
+  );
+}
+
+/** The create a repeated Open terminal on `anchor` sends again, if `userId` saved one. */
+export function readTerminalRequest(
+  userId: string | null,
+  anchor: string,
+): StoredReturnedSandbox | null {
+  if (userId === null) return null;
+  try {
+    const key = terminalRequestKey(userId, anchor);
+    const saved = parseReturnedSandbox(
+      parse(
+        desktopUndeliveredSends()
+          ? readUndeliveredSend(key)
+          : localStorage.getItem(key),
+      ),
+    );
+    return saved?.userId === userId &&
+      saved.clientRequestId !== null &&
+      saved.target.kind === "new"
+      ? saved
+      : null;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Replaces `userId`'s saved request on `anchor` with `next` (`null` removes
+ * it) only while it still holds `expected`: main's compare-and-set on the
+ * desktop, under a lock no other window holds at once on the web. Resolves
+ * whether storage now holds `next`. Without Web Locks nothing is saved.
+ */
+export async function swapTerminalRequest(
+  userId: string,
+  anchor: string,
+  expected: StoredReturnedSandbox | null,
+  next: StoredReturnedSandbox | null,
+): Promise<boolean> {
+  const key = terminalRequestKey(userId, anchor);
+  const value =
+    next === null
+      ? UNDELIVERED_SEND_TOMBSTONE
+      : JSON.stringify(returnedSandboxToJson(next));
+  const holdsExpected = (raw: string | null): boolean =>
+    sameStoredReturnedSandbox(parseReturnedSandbox(parse(raw)), expected);
+  try {
+    if (desktopUndeliveredSends()) {
+      const saved = readUndeliveredSendAt(key);
+      if (!holdsExpected(saved.value)) return false;
+      const result = writeUndeliveredSends(
+        [{ kind: "put", key, value, expected: saved.value }],
+        saved.revision,
+      );
+      return (
+        result.kind === "written" &&
+        (result.outcomes[0] === "written" || result.outcomes[0] === "unchanged")
+      );
+    }
+    const navigatorWithLocks: { readonly locks?: LockManager } = navigator;
+    const locks = navigatorWithLocks.locks;
+    if (locks === undefined) return false;
+    return await locks.request(`traycer:${key}`, () => {
+      if (!holdsExpected(localStorage.getItem(key))) return false;
+      localStorage.setItem(key, value);
+      return localStorage.getItem(key) === value;
+    });
+  } catch {
+    return false;
   }
 }
