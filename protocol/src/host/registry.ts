@@ -4937,7 +4937,7 @@ export const providersAddCustomPathDowngradeV21ToV20 = defineDowngradePath<
  * `providers.addCustomPath@2.2`: semantic minor with 2.1's request and
  * response. On a personal host and a caller satisfying
  * {@link ANTIGRAVITY_CLI_PICKER_REQUIRED_HOST_VERSIONS},
- * `providerId === "antigravity"` verifies the executable as `agy >= 1.5.23`
+ * `providerId === "antigravity"` verifies the executable as `agy >= 1.5.31`
  * (`--version` + `acp --help` `--gemini-dir`) and records it under
  * `antigravityCli.customPaths`. Callers below the floor continue to receive
  * the legacy `agy_acp_server` custom-path refusal.

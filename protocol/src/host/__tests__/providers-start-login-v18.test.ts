@@ -32,17 +32,11 @@ describe("providers.startLogin@1.8 antigravityMethod contract", () => {
     });
     expect(ANTIGRAVITY_LOGIN_METHODS).toEqual([
       "oauth-personal",
-      "oauth-business",
       "agent-platform",
     ]);
   });
 
-  it.each([
-    "oauth-personal",
-    "oauth-business",
-    "agent-platform",
-    null,
-  ] as const)(
+  it.each(["oauth-personal", "agent-platform", null] as const)(
     "accepts antigravityMethod=%j on providers.startLogin@1.8",
     (antigravityMethod) => {
       const candidate = { ...baseRequest, antigravityMethod };
@@ -77,24 +71,27 @@ describe("providers.startLogin@1.8 antigravityMethod contract", () => {
     ).toEqual(baseRequest);
   });
 
-  it.each(["gemini-api-key", "oauth-enterprise", "unknown", 123] as const)(
-    "rejects unknown antigravityMethod=%j",
-    (invalidMethod) => {
-      expect(() => antigravityLoginMethodSchema.parse(invalidMethod)).toThrow();
-      expect(() =>
-        providersStartLoginRequestSchemaV18.parse({
-          ...baseRequest,
-          antigravityMethod: invalidMethod,
-        }),
-      ).toThrow();
-      expect(() =>
-        startRegistry[1].versions[8].contract.requestSchema.parse({
-          ...baseRequest,
-          antigravityMethod: invalidMethod,
-        }),
-      ).toThrow();
-    },
-  );
+  it.each([
+    "gemini-api-key",
+    "oauth-business",
+    "oauth-enterprise",
+    "unknown",
+    123,
+  ] as const)("rejects unknown antigravityMethod=%j", (invalidMethod) => {
+    expect(() => antigravityLoginMethodSchema.parse(invalidMethod)).toThrow();
+    expect(() =>
+      providersStartLoginRequestSchemaV18.parse({
+        ...baseRequest,
+        antigravityMethod: invalidMethod,
+      }),
+    ).toThrow();
+    expect(() =>
+      startRegistry[1].versions[8].contract.requestSchema.parse({
+        ...baseRequest,
+        antigravityMethod: invalidMethod,
+      }),
+    ).toThrow();
+  });
 
   it("upgrades providers.startLogin@1.7 requests to 1.8 with antigravityMethod: null", () => {
     const parsedV17 =

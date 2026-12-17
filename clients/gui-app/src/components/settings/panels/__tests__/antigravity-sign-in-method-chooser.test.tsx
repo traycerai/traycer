@@ -292,7 +292,7 @@ describe("Antigravity sign-in method chooser & v1.8 version gate", () => {
     expect(parsed.enabled).toBe(true);
   });
 
-  it("renders all three Antigravity options when state.antigravityCli is present on providers.startLogin@1.8", () => {
+  it("renders both Antigravity options when state.antigravityCli is present on providers.startLogin@1.8", () => {
     const harness = createHarness(8);
     renderAddDialog(
       harness,
@@ -301,10 +301,8 @@ describe("Antigravity sign-in method chooser & v1.8 version gate", () => {
     );
 
     expect(screen.getByRole("radio", { name: /Google account/ })).toBeTruthy();
-    expect(
-      screen.getByRole("radio", { name: /Gemini Enterprise/ }),
-    ).toBeTruthy();
     expect(screen.getByRole("radio", { name: /Google Cloud/ })).toBeTruthy();
+    expect(screen.getAllByRole("radio")).toHaveLength(2);
   });
 
   it("hides chooser when providers.startLogin < 1.8, antigravityCli is null/omitted, for other providers, and for ambient Terminal rows", () => {
@@ -314,9 +312,7 @@ describe("Antigravity sign-in method chooser & v1.8 version gate", () => {
       makeProviderState("antigravity", [], DEFAULT_ANTIGRAVITY_CLI),
       null,
     );
-    expect(
-      screen.queryByRole("radio", { name: /Gemini Enterprise/ }),
-    ).toBeNull();
+    expect(screen.queryByRole("radio", { name: /Google Cloud/ })).toBeNull();
     cleanup();
     resetNegotiatedManifests();
 
@@ -326,9 +322,7 @@ describe("Antigravity sign-in method chooser & v1.8 version gate", () => {
       makeProviderState("antigravity", [], null),
       null,
     );
-    expect(
-      screen.queryByRole("radio", { name: /Gemini Enterprise/ }),
-    ).toBeNull();
+    expect(screen.queryByRole("radio", { name: /Google Cloud/ })).toBeNull();
     cleanup();
     resetNegotiatedManifests();
 
@@ -338,9 +332,7 @@ describe("Antigravity sign-in method chooser & v1.8 version gate", () => {
       makeProviderState("antigravity", [], undefined),
       null,
     );
-    expect(
-      screen.queryByRole("radio", { name: /Gemini Enterprise/ }),
-    ).toBeNull();
+    expect(screen.queryByRole("radio", { name: /Google Cloud/ })).toBeNull();
     cleanup();
     resetNegotiatedManifests();
 
@@ -350,9 +342,7 @@ describe("Antigravity sign-in method chooser & v1.8 version gate", () => {
       makeProviderState("claude-code", [], undefined),
       null,
     );
-    expect(
-      screen.queryByRole("radio", { name: /Gemini Enterprise/ }),
-    ).toBeNull();
+    expect(screen.queryByRole("radio", { name: /Google Cloud/ })).toBeNull();
     cleanup();
     resetNegotiatedManifests();
 
@@ -375,9 +365,7 @@ describe("Antigravity sign-in method chooser & v1.8 version gate", () => {
       ambientProfile,
       null,
     );
-    expect(
-      screen.queryByRole("radio", { name: /Gemini Enterprise/ }),
-    ).toBeNull();
+    expect(screen.queryByRole("radio", { name: /Google account/ })).toBeNull();
     expect(screen.queryByRole("radio", { name: /Google Cloud/ })).toBeNull();
   });
 
@@ -398,7 +386,7 @@ describe("Antigravity sign-in method chooser & v1.8 version gate", () => {
     expect(
       antigravityMethodForStartRequest({
         chooserSupported: false,
-        selectedMethod: "oauth-business",
+        selectedMethod: "agent-platform",
       }),
     ).toBeNull();
 
@@ -408,9 +396,7 @@ describe("Antigravity sign-in method chooser & v1.8 version gate", () => {
       makeProviderState("antigravity", [], DEFAULT_ANTIGRAVITY_CLI),
       { kind: "environment", environmentId: "env_1", profileId: null },
     );
-    expect(
-      screen.queryByRole("radio", { name: /Gemini Enterprise/ }),
-    ).toBeNull();
+    expect(screen.queryByRole("radio", { name: /Google Cloud/ })).toBeNull();
     fireEvent.click(await screen.findByRole("button", { name: "Sign in" }));
     await waitFor(() => {
       const startCall = addHarness.messenger.calls.find(
@@ -432,7 +418,7 @@ describe("Antigravity sign-in method chooser & v1.8 version gate", () => {
       label: "Team Profile",
       badgeText: null,
       status: "unauthenticated",
-      antigravityAuthMethod: "oauth-business",
+      antigravityAuthMethod: "agent-platform",
     });
     const reauthHarness = createHarness(8);
     renderReauthPanel(
@@ -441,9 +427,7 @@ describe("Antigravity sign-in method chooser & v1.8 version gate", () => {
       envProfile,
       "env_1",
     );
-    expect(
-      screen.queryByRole("radio", { name: /Gemini Enterprise/ }),
-    ).toBeNull();
+    expect(screen.queryByRole("radio", { name: /Google Cloud/ })).toBeNull();
     await waitFor(() => {
       const startCall = reauthHarness.messenger.calls.find(
         (call) => call.method === "providers.startLogin",
@@ -459,7 +443,6 @@ describe("Antigravity sign-in method chooser & v1.8 version gate", () => {
 
   it.each([
     { labelPattern: /Google account/, expectedMethod: "oauth-personal" },
-    { labelPattern: /Gemini Enterprise/, expectedMethod: "oauth-business" },
     { labelPattern: /Google Cloud/, expectedMethod: "agent-platform" },
   ] as const)(
     "dispatches providers.startLogin with explicit antigravityMethod=$expectedMethod in Add dialog",
@@ -486,34 +469,12 @@ describe("Antigravity sign-in method chooser & v1.8 version gate", () => {
     },
   );
 
-  it("preselects Enterprise/Cloud from antigravityAuthMethod (never badgeText) even when signed out, and sends explicit oauth-personal when switched back", async () => {
-    const cloudProfile = makeProfile({
-      profileId: "ag-cloud-1",
-      kind: "managed",
-      label: "Cloud Profile",
-      badgeText: null,
-      status: "unauthenticated",
-      antigravityAuthMethod: "agent-platform",
-    });
-    const harness1 = createHarness(8);
-    renderReauthPanel(
-      harness1,
-      makeProviderState("antigravity", [cloudProfile], DEFAULT_ANTIGRAVITY_CLI),
-      cloudProfile,
-      null,
-    );
-    const cloudRadio = screen.getByRole("radio", {
-      name: /Google Cloud/,
-    });
-    expect(cloudRadio.getAttribute("aria-checked")).toBe("true");
-    cleanup();
-    resetNegotiatedManifests();
-
+  it("preselects Google Cloud from antigravityAuthMethod (never badgeText) even when signed out, and sends explicit oauth-personal when switched back", async () => {
     const badgeOnlyProfile = makeProfile({
       profileId: "ag-badge-ignored",
       kind: "managed",
       label: "Personal With Old Badge",
-      badgeText: "Gemini Enterprise",
+      badgeText: "Google Cloud",
       status: "configured",
       antigravityAuthMethod: null,
     });
@@ -536,29 +497,25 @@ describe("Antigravity sign-in method chooser & v1.8 version gate", () => {
     cleanup();
     resetNegotiatedManifests();
 
-    const enterpriseProfile = makeProfile({
-      profileId: "ag-biz-1",
+    const cloudProfile = makeProfile({
+      profileId: "ag-cloud-1",
       kind: "managed",
-      label: "Enterprise Profile",
+      label: "Cloud Profile",
       badgeText: null,
       status: "unauthenticated",
-      antigravityAuthMethod: "oauth-business",
+      antigravityAuthMethod: "agent-platform",
     });
     const harness2 = createHarness(8);
     renderReauthPanel(
       harness2,
-      makeProviderState(
-        "antigravity",
-        [enterpriseProfile],
-        DEFAULT_ANTIGRAVITY_CLI,
-      ),
-      enterpriseProfile,
+      makeProviderState("antigravity", [cloudProfile], DEFAULT_ANTIGRAVITY_CLI),
+      cloudProfile,
       null,
     );
-    const enterpriseRadio = screen.getByRole("radio", {
-      name: /Gemini Enterprise/,
+    const cloudRadio = screen.getByRole("radio", {
+      name: /Google Cloud/,
     });
-    expect(enterpriseRadio.getAttribute("aria-checked")).toBe("true");
+    expect(cloudRadio.getAttribute("aria-checked")).toBe("true");
 
     fireEvent.click(screen.getByRole("radio", { name: /Google account/ }));
     fireEvent.click(await screen.findByRole("button", { name: "Sign in" }));
@@ -569,7 +526,7 @@ describe("Antigravity sign-in method chooser & v1.8 version gate", () => {
       );
       expect(startCall?.params).toMatchObject({
         providerId: "antigravity",
-        profileId: enterpriseProfile.profileId,
+        profileId: cloudProfile.profileId,
         antigravityMethod: "oauth-personal",
       });
     });
@@ -694,7 +651,7 @@ describe("Antigravity sign-in method chooser & v1.8 version gate", () => {
       createProfile: null,
       holderId: "holder-v18-required",
       target: null,
-      antigravityMethod: "oauth-business",
+      antigravityMethod: "agent-platform",
     });
     expect(mockHarness.messenger.calls[0]?.requiredHostMethodVersion).toEqual({
       method: "providers.startLogin",
@@ -738,7 +695,7 @@ describe("Antigravity sign-in method chooser & v1.8 version gate", () => {
       createProfile: null,
       holderId: "holder-gate",
       target: null,
-      antigravityMethod: "oauth-business",
+      antigravityMethod: "agent-platform",
     });
     const outcome = pending.then(
       () => null,
