@@ -267,7 +267,10 @@ describe("the agents list across an in-place session swap", () => {
     // metadata-only publication; the case below does.
     vi.spyOn(Date, "now").mockReturnValue(PENDING_AT);
     const outgoing = await mountedWithChats(COMPUTER, []);
-    beginPendingChatCreation(EPIC_ID, pending("chat-new"));
+    beginPendingChatCreation(EPIC_ID, {
+      ...pending("chat-new"),
+      harnessId: undefined,
+    });
     await waitFor(() => {
       expect(outgoing.store.getState().recordStandIns.pendingChatIds).toEqual([
         "chat-new",
@@ -284,6 +287,8 @@ describe("the agents list across an in-place session swap", () => {
           originHostId: pending("chat-new").hostId,
           createdAt: PENDING_AT,
           updatedAt: PENDING_AT,
+          // A stand-in names no harness, so an identical record names none.
+          runSettingsSummary: null,
         },
       ],
       null,

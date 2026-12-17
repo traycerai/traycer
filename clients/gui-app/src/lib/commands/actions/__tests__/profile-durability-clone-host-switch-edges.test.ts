@@ -1,44 +1,45 @@
-import { describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { HostClient } from "@traycer-clients/shared/host-client/host-client";
 import { HostRpcError } from "@traycer-clients/shared/host-transport/host-messenger";
 import { MockHostMessenger } from "@traycer-clients/shared/host-client/mock/mock-host-messenger";
 import { createRequestContextFixture } from "@traycer-clients/shared/test-fixtures/request-context";
+import { AUTHENTICATED_USER_FIXTURE_ID } from "@traycer-clients/shared/test-fixtures/authenticated-user";
 import type { IHostDirectoryService } from "@traycer-clients/shared/host-client/host-runtime";
 import type { HostDirectoryEntry } from "@traycer-clients/shared/host-client/host-directory";
 import {
   hostRpcRegistry,
+  type GuiHarnessOption,
   type HostRpcRegistry,
 } from "@traycer/protocol/host/index";
+import { guiHarnessOptionSchema } from "@traycer/protocol/host/agent/gui/unary-schemas";
 import type { ChatRunSettings } from "@traycer/protocol/host/agent/gui/subscribe";
 import type {
   ProviderCliState,
   ProviderProfile,
 } from "@traycer/protocol/host/provider-schemas";
+import type { CreateChatMutationInput } from "@/hooks/epic/use-epic-chat-mutations";
 import type { CreateChatCommand } from "@/lib/commands/actions/new-chat";
 import {
   cloneChatOnHostSwitch,
   cloneChatTitle,
   type CloneChatOnHostSwitchArgs,
 } from "@/lib/commands/actions/clone-chat-on-host-switch";
-import { resolveClonedChatSettings } from "@/lib/commands/actions/resolve-cloned-chat-settings";
+import {
+  CLONE_SETTINGS_READ_BUDGET_MS,
+  createCloneSettingsReader,
+} from "@/lib/commands/actions/clone-settings-read";
+import { createAppQueryClient } from "@/lib/query-client";
+import type { CloneRetryTuple } from "@/lib/commands/actions/resolve-cloned-chat-settings";
 import { resolveCloneSourceOwnerUserId } from "@/hooks/chats/use-clone-source-owner";
+import { MINIMUM_HOST_VERSION } from "@traycer-clients/shared/host-client/minimum-host-version";
 import { Analytics, AnalyticsEvent } from "@/lib/analytics";
+import { useComposerHarnessMemoryStore } from "@/stores/composer/composer-harness-memory-store";
 
 /**
- * Cross-host clone edges: an empty target catalog refuses the inherited
- * account instead of substituting ambient, while a target read failure stays
- * a distinct retryable catalog error.
- *
- * `resolve-cloned-chat-settings.test.ts` already adversarially covers most
- * of `resolveClonedChatSettings` in isolation (unreachable source, no
- * matching accountUuid, source-side RPC failure). This file adds the two
- * gaps that file doesn't: (1) an explicitly EMPTY target `profiles[]`
- * (mirrors the documented "flag off -> profiles: []" contract, as
- * opposed to a non-empty array that merely lacks a match), a TARGET-side (not
- * source-side) RPC failure, and (2) the orchestrating
- * `cloneChatOnHostSwitch` itself - which had ZERO existing test coverage -
- * including the "target host isn't even in the directory" case that never
- * reaches `resolveClonedChatSettings` at all.
+ * `cloneChatOnHostSwitch` end to end against the real settings resolution and
+ * the real create-request builder: what the fork attempt names, what the
+ * settings-only retry carries, and the one way the retry stops the clone (a
+ * permission mode the target cannot run). The account never does.
  */
 
 const BASE_SETTINGS: ChatRunSettings = {
@@ -128,36 +129,63 @@ function claudeState(profiles: ProviderProfile[]): ProviderCliState {
   };
 }
 
+function harnessOption(overrides: Partial<GuiHarnessOption>): GuiHarnessOption {
+  return guiHarnessOptionSchema.parse({
+    id: "claude",
+    label: "Claude Code",
+    available: true,
+    error: null,
+    modes: ["gui"],
+    requiresApiKey: false,
+    ...overrides,
+  });
+}
+
+/** What the clone's throwaway clients read: `null` is an absent handler, so
+ *  the request rejects. */
 function buildClient(
   hostId: string,
-  providersListHandler:
-    | (() =>
-        | {
-            providers: ProviderCliState[];
-            native: null;
-          }
-        | Promise<{ providers: ProviderCliState[]; native: null }>)
-    | null,
+  answers: {
+    readonly profiles: ReadonlyArray<ProviderProfile> | null;
+    readonly harnesses: ReadonlyArray<GuiHarnessOption> | null;
+  },
 ): HostClient<HostRpcRegistry> {
   const entry = {
     hostId,
     label: hostId,
     kind: "local" as const,
     websocketUrl: `ws://127.0.0.1:0/${hostId}`,
-    version: "0.0.0-mock",
+    version: MINIMUM_HOST_VERSION,
     transportDialability: "dialable" as const,
   };
+  const { profiles, harnesses } = answers;
   const spine = new HostClient<HostRpcRegistry>({
     registry: hostRpcRegistry,
     invalidator: { invalidateHostScope: () => {} },
-    findHostById: (id) => (id === entry.hostId ? entry : null),
+    // The clone's throwaway clients are pinned requesters of this one, and a
+    // request on one is refused unless the directory still lists its host.
+    findHostById: (id) =>
+      [entry, SOURCE_ENTRY, TARGET_ENTRY].find(
+        (known) => known.hostId === id,
+      ) ?? null,
     messenger: new MockHostMessenger<HostRpcRegistry>({
       registry: hostRpcRegistry,
       requestId: () => `req-${hostId}`,
-      handlers:
-        providersListHandler === null
+      handlers: {
+        ...(profiles === null
           ? {}
-          : { "providers.list": providersListHandler },
+          : {
+              "providers.list": () => ({
+                providers: [claudeState([...profiles])],
+                native: null,
+              }),
+            }),
+        ...(harnesses === null
+          ? {}
+          : {
+              "agent.gui.listHarnesses": () => ({ harnesses: [...harnesses] }),
+            }),
+      },
     }),
   });
   spine.setRequestContext(
@@ -165,60 +193,6 @@ function buildClient(
   );
   return spine.createRequester(entry);
 }
-
-describe("resolveClonedChatSettings: additional adversarial edges", () => {
-  it("requires selection when the target has no matching profile, rather than substituting ambient", async () => {
-    const sourceClient = buildClient("source-host", () => ({
-      providers: [
-        claudeState([profile("source-work-uuid", "managed", "Work", "acct-1")]),
-      ],
-      native: null,
-    }));
-    const targetClient = buildClient("target-host", () => ({
-      providers: [claudeState([])],
-      native: null,
-    }));
-
-    const result = await resolveClonedChatSettings({
-      sourceSettings: BASE_SETTINGS,
-      sourceClient,
-      targetClient,
-      explicitTargetProfileId: null,
-    });
-
-    expect(result).toEqual({
-      status: "profile-selection-required",
-      providerId: "claude-code",
-      reason: "not-on-destination",
-      matchedProfileId: null,
-      targetProfiles: [],
-    });
-  });
-
-  it("reports target catalog transport failure separately from an empty catalog", async () => {
-    const sourceClient = buildClient("source-host", () => ({
-      providers: [
-        claudeState([profile("source-work-uuid", "managed", "Work", "acct-1")]),
-      ],
-      native: null,
-    }));
-    // No handler registered on the target -> every request rejects, exactly
-    // like a transient client failure reaching the host mid-mapping.
-    const targetClient = buildClient("target-host", null);
-
-    const result = await resolveClonedChatSettings({
-      sourceSettings: BASE_SETTINGS,
-      sourceClient,
-      targetClient,
-      explicitTargetProfileId: null,
-    });
-
-    expect(result).toEqual({
-      status: "catalog-unavailable",
-      providerId: "claude-code",
-    });
-  });
-});
 
 function fakeDirectory(
   entries: readonly HostDirectoryEntry[],
@@ -233,6 +207,64 @@ function fakeDirectory(
   };
 }
 
+const SOURCE_ENTRY: HostDirectoryEntry = {
+  hostId: "source-host",
+  label: "Source",
+  kind: "local",
+  websocketUrl: "ws://127.0.0.1:0/source",
+  version: MINIMUM_HOST_VERSION,
+  transportDialability: "dialable",
+};
+
+const TARGET_ENTRY: HostDirectoryEntry = {
+  hostId: "target-host",
+  label: "Target",
+  kind: "local",
+  websocketUrl: "ws://127.0.0.1:0/target",
+  version: MINIMUM_HOST_VERSION,
+  transportDialability: "dialable",
+};
+
+const BOTH_HOSTS = fakeDirectory([SOURCE_ENTRY, TARGET_ENTRY]);
+
+/** A target that lists one account and runs every mode on `claude`. */
+const TARGET_ANSWERS = {
+  profiles: [profile("target-other", "managed", "Other", "acct-2")],
+  harnesses: [harnessOption({ id: "claude", supportedPermissionModes: [] })],
+};
+
+/** A source chat on a named account the target does not hold. */
+const NAMED_ACCOUNT_SETTINGS: ChatRunSettings = {
+  ...BASE_SETTINGS,
+  profileBinding: {
+    kind: "key",
+    key: {
+      providerId: "claude-code",
+      accountId: "acct-1",
+      organizationId: null,
+    },
+  },
+};
+
+const TERMINAL_SETTINGS: ChatRunSettings = {
+  ...BASE_SETTINGS,
+  profileId: null,
+  profileBinding: undefined,
+};
+
+/** A tuple the source computer answered during the clone. */
+function liveTuple(settings: ChatRunSettings): () => Promise<CloneRetryTuple> {
+  return () => Promise.resolve({ settings, live: true });
+}
+
+/** A tuple from a retained session, a cached answer or a frozen document. */
+function staleTuple(settings: ChatRunSettings): () => Promise<CloneRetryTuple> {
+  return () => Promise.resolve({ settings, live: false });
+}
+
+/** The clone's one source deadline, which these cases never reach. */
+const NEVER_ENDS = new AbortController().signal;
+
 function baseCloneArgs(
   overrides: Partial<CloneChatOnHostSwitchArgs>,
 ): CloneChatOnHostSwitchArgs {
@@ -246,17 +278,20 @@ function baseCloneArgs(
     sourceHostId: "source-host",
     sourceTitle: "",
     targetHostId: "target-host",
-    directory: fakeDirectory([]),
+    directory: BOTH_HOSTS,
     createChat: vi.fn<CreateChatCommand>(),
-    sourceSettings: BASE_SETTINGS,
-    globalClient: buildClient("global", () => ({
-      providers: [],
-      native: null,
-    })),
-    explicitTargetProfileId: null,
+    readRetryTuple: () => Promise.resolve(null),
+    sourceReadDeadline: { signal: NEVER_ENDS, expiresAt: Infinity },
+    readCloneHostSettings: createCloneSettingsReader(
+      createAppQueryClient(),
+      AUTHENTICATED_USER_FIXTURE_ID,
+      NEVER_ENDS,
+    ),
+    signInUnchanged: () => true,
+    globalClient: buildClient("global", TARGET_ANSWERS),
     onProfileFallbackToAmbient: vi.fn(),
-    onPermissionModeUnsupported: () => undefined,
-    onProfileSelectionRequired: vi.fn(),
+    onCloneCreated: vi.fn(),
+    onPermissionModeUnsupported: vi.fn(),
     onHistoryUnavailable: vi.fn(),
     onCloneFailed: vi.fn(),
     navigateNestedFocus: null,
@@ -264,243 +299,679 @@ function baseCloneArgs(
   };
 }
 
-describe("cloneChatOnHostSwitch: orchestration edges (previously untested)", () => {
-  it("target host missing from the directory entirely: stops for catalog recovery, never creates ambient", async () => {
-    const createChat = vi.fn<CreateChatCommand>();
-    const onProfileFallbackToAmbient = vi.fn();
-    const onProfileSelectionRequired = vi.fn();
-    const directory = fakeDirectory([
+interface SentRequest {
+  readonly forkSource: CreateChatMutationInput["forkSource"] | null;
+  readonly settings: ChatRunSettings | null;
+  readonly title: string;
+}
+
+function checkpointUnavailableError(): HostRpcError {
+  return new HostRpcError({
+    code: "E_FORK_CHECKPOINT_UNAVAILABLE",
+    message:
+      "Cannot fork chat 'source-chat-1' because it has no assistant checkpoint yet.",
+    requestId: "req-fork-1",
+    method: "epic.createChat",
+    fatalDetails: null,
+  });
+}
+
+/**
+ * The failure mode every released host produces for `boundary: "latest"`
+ * today: the transport's same-major minor-downgrade cannot represent the
+ * request against `epic.createChat@1.0` (no `assistantMessageId` to put in
+ * the older schema's required field) and refuses BEFORE a frame is sent -
+ * see `classifyHostRequestFailure`.
+ */
+function downgradeUnsupportedError(): HostRpcError {
+  return new HostRpcError({
+    code: "DOWNGRADE_UNSUPPORTED",
+    message: "epic.createChat request does not fit host version 1.0",
+    requestId: "req-fork-downgrade",
+    method: "epic.createChat",
+    fatalDetails: null,
+  });
+}
+
+function unrelatedError(requestId: string): HostRpcError {
+  return new HostRpcError({
+    code: "RPC_ERROR",
+    message: "host unreachable",
+    requestId,
+    method: "epic.createChat",
+    fatalDetails: null,
+  });
+}
+
+/**
+ * A `createChat` that answers the fork attempt with `forkOutcome` and the
+ * settings-only retry with `retryOutcome` (`null` is success), and records
+ * every request. `settled` resolves once the flow has nothing left to send:
+ * the fork answered with a success or an unrecoverable error, or the retry
+ * answered. By then every callback the answer triggers has already run.
+ */
+function scriptedCreateChat(
+  forkOutcome: HostRpcError | null,
+  retryOutcome: HostRpcError | null,
+): {
+  readonly createChat: CreateChatCommand;
+  readonly requests: SentRequest[];
+  readonly settled: Promise<void>;
+} {
+  const requests: SentRequest[] = [];
+  let finish: () => void = () => undefined;
+  const settled = new Promise<void>((resolve) => {
+    finish = resolve;
+  });
+  const createChat: CreateChatCommand = (request, callbacks) => {
+    const forkSource = request.forkSource ?? null;
+    requests.push({
+      forkSource,
+      settings: request.settings ?? null,
+      title: request.title,
+    });
+    const outcome = forkSource === null ? retryOutcome : forkOutcome;
+    if (outcome === null) callbacks.onSuccess({ chatId: "cloned-chat" });
+    else callbacks.onError(outcome);
+    const retryFollows =
+      forkSource !== null &&
+      outcome !== null &&
+      (outcome.code === "E_FORK_CHECKPOINT_UNAVAILABLE" ||
+        outcome.code === "DOWNGRADE_UNSUPPORTED");
+    if (!retryFollows) finish();
+  };
+  return { createChat, requests, settled };
+}
+
+afterEach(() => {
+  vi.useRealTimers();
+  useComposerHarnessMemoryStore.getState().resetForTests();
+});
+
+describe("cloneChatOnHostSwitch: run settings", () => {
+  it("names no settings on the fork attempt, and never reads the retry's tuple when the fork lands", async () => {
+    const { createChat, requests, settled } = scriptedCreateChat(null, null);
+    const readRetryTuple = vi.fn(liveTuple(NAMED_ACCOUNT_SETTINGS));
+    const onHistoryUnavailable = vi.fn();
+
+    cloneChatOnHostSwitch(
+      baseCloneArgs({ createChat, readRetryTuple, onHistoryUnavailable }),
+    );
+    await settled;
+
+    expect(requests).toEqual([
       {
-        hostId: "source-host",
-        label: "Source",
-        kind: "local",
-        websocketUrl: "ws://127.0.0.1:0/source",
-        version: "0.0.0-mock",
-        transportDialability: "dialable",
+        forkSource: {
+          boundary: "latest",
+          sourceChatId: "source-chat-1",
+          sourceOwnerUserId: null,
+        },
+        settings: null,
+        title: "",
       },
-      // target-host is deliberately absent - simulates it having gone
-      // unreachable / been removed from the directory between offering the
-      // clone action and the user confirming it.
     ]);
+    expect(readRetryTuple).not.toHaveBeenCalled();
+    expect(onHistoryUnavailable).not.toHaveBeenCalled();
+  });
+
+  it("does not read the retry's tuple for an unrelated failure, and only reports the failure", async () => {
+    const { createChat, requests, settled } = scriptedCreateChat(
+      unrelatedError("req-fork-2"),
+      null,
+    );
+    const readRetryTuple = vi.fn(liveTuple(NAMED_ACCOUNT_SETTINGS));
+    const onHistoryUnavailable = vi.fn();
+    const onCloneFailed = vi.fn();
 
     cloneChatOnHostSwitch(
       baseCloneArgs({
-        directory,
         createChat,
-        onProfileFallbackToAmbient,
-        onProfileSelectionRequired,
+        readRetryTuple,
+        onHistoryUnavailable,
+        onCloneFailed,
       }),
     );
+    await settled;
 
-    // Let the internal `resolveSettingsForClone().then(...)` microtask flush.
-    await Promise.resolve();
-    await Promise.resolve();
+    expect(requests).toHaveLength(1);
+    expect(readRetryTuple).not.toHaveBeenCalled();
+    expect(onHistoryUnavailable).not.toHaveBeenCalled();
+    expect(onCloneFailed).toHaveBeenCalledTimes(1);
+  });
 
+  it("carries the read tuple on the settings-only retry after a checkpoint-unavailable refusal, with a Terminal selection kept as is", async () => {
+    const { createChat, requests, settled } = scriptedCreateChat(
+      checkpointUnavailableError(),
+      null,
+    );
+    const onProfileFallbackToAmbient = vi.fn();
+    const onHistoryUnavailable = vi.fn();
+    const terminalSettings: ChatRunSettings = {
+      ...BASE_SETTINGS,
+      profileId: null,
+      profileBinding: undefined,
+    };
+
+    cloneChatOnHostSwitch(
+      baseCloneArgs({
+        createChat,
+        readRetryTuple: liveTuple(terminalSettings),
+        onProfileFallbackToAmbient,
+        onHistoryUnavailable,
+      }),
+    );
+    await settled;
+
+    expect(requests.map((request) => request.settings)).toEqual([
+      null,
+      terminalSettings,
+    ]);
+    expect(requests[1].forkSource).toBeNull();
     expect(onProfileFallbackToAmbient).not.toHaveBeenCalled();
-    expect(createChat).not.toHaveBeenCalled();
-    expect(onProfileSelectionRequired).toHaveBeenCalledWith({
-      status: "catalog-unavailable",
-      providerId: "claude-code",
-    });
+    expect(onHistoryUnavailable).toHaveBeenCalledExactlyOnceWith(
+      "no-checkpoint",
+    );
   });
 
-  it("notifies when a CLI-less harness drops an explicit profile on a missing target", async () => {
-    const createChat = vi.fn<CreateChatCommand>();
-    const onProfileFallbackToAmbient = vi.fn();
-    const directory = fakeDirectory([
-      {
-        hostId: "source-host",
-        label: "Source",
-        kind: "local",
-        websocketUrl: "ws://127.0.0.1:0/source",
-        version: "0.0.0-mock",
-        transportDialability: "dialable",
-      },
-    ]);
+  it("carries the read tuple on the retry after DOWNGRADE_UNSUPPORTED, and says the host is too old", async () => {
+    const { createChat, requests, settled } = scriptedCreateChat(
+      downgradeUnsupportedError(),
+      null,
+    );
+    const onHistoryUnavailable = vi.fn();
+    const onCloneFailed = vi.fn();
 
     cloneChatOnHostSwitch(
       baseCloneArgs({
-        directory,
         createChat,
-        sourceSettings: { ...BASE_SETTINGS, harnessId: "traycer" },
+        readRetryTuple: liveTuple(TERMINAL_SETTINGS),
+        onHistoryUnavailable,
+        onCloneFailed,
+      }),
+    );
+    await settled;
+
+    expect(requests.map((request) => request.settings)).toEqual([
+      null,
+      TERMINAL_SETTINGS,
+    ]);
+    expect(onHistoryUnavailable).toHaveBeenCalledExactlyOnceWith(
+      "host-too-old",
+    );
+    expect(onCloneFailed).not.toHaveBeenCalled();
+  });
+
+  it("retries on the target's defaults when nothing answers the read, without a notice", async () => {
+    const { createChat, requests, settled } = scriptedCreateChat(
+      checkpointUnavailableError(),
+      null,
+    );
+    const onProfileFallbackToAmbient = vi.fn();
+
+    cloneChatOnHostSwitch(
+      baseCloneArgs({
+        createChat,
+        readRetryTuple: () => Promise.resolve(null),
         onProfileFallbackToAmbient,
       }),
     );
+    await settled;
 
-    await Promise.resolve();
-    await Promise.resolve();
-
-    expect(onProfileFallbackToAmbient).toHaveBeenCalledTimes(1);
-    expect(createChat).toHaveBeenCalledTimes(1);
-    expect(createChat.mock.calls[0][0].settings?.profileId).toBeNull();
+    expect(requests.map((request) => request.settings)).toEqual([null, null]);
+    expect(onProfileFallbackToAmbient).not.toHaveBeenCalled();
   });
 
-  it("suppresses ambient fallback notice when cancellation wins during profile resolution", async () => {
-    const createChat = vi.fn<CreateChatCommand>();
-    const onProfileFallbackToAmbient = vi.fn();
-    const targetProviders = new Promise<{
-      providers: ProviderCliState[];
-      native: null;
-    }>((resolve) => {
-      setTimeout(
-        () =>
-          resolve({
-            providers: [
-              claudeState([
-                profile("ambient", "ambient", "Terminal account", "acct-9"),
-              ]),
-            ],
-            native: null,
-          }),
-        0,
-      );
-    });
-    let requestCount = 0;
-    const directory = fakeDirectory([
-      {
-        hostId: "source-host",
-        label: "Source",
-        kind: "local",
-        websocketUrl: "ws://127.0.0.1:0/source",
-        version: "0.0.0-mock",
-        transportDialability: "dialable",
+  it("still sends the retry, on the target's defaults, when the read rejects", async () => {
+    const { createChat, requests, settled } = scriptedCreateChat(
+      checkpointUnavailableError(),
+      null,
+    );
+    const onCloneFailed = vi.fn();
+
+    cloneChatOnHostSwitch(
+      baseCloneArgs({
+        createChat,
+        readRetryTuple: () => Promise.reject(new Error("read failed")),
+        onCloneFailed,
+      }),
+    );
+    await settled;
+
+    expect(requests.map((request) => request.settings)).toEqual([null, null]);
+    expect(onCloneFailed).not.toHaveBeenCalled();
+  });
+
+  it("still sends the tuple it read, with the account and mode rules applied, when the directory throws while resolving it", async () => {
+    const { createChat, requests, settled } = scriptedCreateChat(
+      checkpointUnavailableError(),
+      null,
+    );
+    const onCloneFailed = vi.fn();
+    const throwingDirectory: IHostDirectoryService = {
+      ...BOTH_HOSTS,
+      findById: () => {
+        throw new Error("directory backend gone");
       },
+    };
+    const tuple: ChatRunSettings = {
+      ...NAMED_ACCOUNT_SETTINGS,
+      model: "from-the-tuple",
+    };
+
+    cloneChatOnHostSwitch(
+      baseCloneArgs({
+        directory: throwingDirectory,
+        createChat,
+        readRetryTuple: liveTuple(tuple),
+        onCloneFailed,
+      }),
+    );
+    await settled;
+
+    expect(requests.map((request) => request.settings)).toEqual([
+      null,
+      { ...TERMINAL_SETTINGS, model: "from-the-tuple" },
+    ]);
+    expect(onCloneFailed).not.toHaveBeenCalled();
+  });
+
+  it("lands the retry on the target's Terminal sign-in, with the notice, when the target holds no such account", async () => {
+    const { createChat, requests, settled } = scriptedCreateChat(
+      checkpointUnavailableError(),
+      null,
+    );
+    const onProfileFallbackToAmbient = vi.fn();
+    const onHistoryUnavailable = vi.fn();
+    const onCloneFailed = vi.fn();
+
+    cloneChatOnHostSwitch(
+      baseCloneArgs({
+        createChat,
+        readRetryTuple: liveTuple(NAMED_ACCOUNT_SETTINGS),
+        globalClient: buildClient("global", {
+          ...TARGET_ANSWERS,
+          profiles: [],
+        }),
+        onProfileFallbackToAmbient,
+        onHistoryUnavailable,
+        onCloneFailed,
+      }),
+    );
+    await settled;
+
+    expect(requests.map((request) => request.settings)).toEqual([
+      null,
+      TERMINAL_SETTINGS,
+    ]);
+    expect(onProfileFallbackToAmbient).toHaveBeenCalledTimes(1);
+    expect(onHistoryUnavailable).toHaveBeenCalledTimes(1);
+    expect(onCloneFailed).not.toHaveBeenCalled();
+  });
+
+  it("lands the retry on the account last used for the harness on the target, without a notice, when the source's account is not there", async () => {
+    useComposerHarnessMemoryStore
+      .getState()
+      .recordProfileSelection("target-host", "claude", "target-other");
+    const { createChat, requests, settled } = scriptedCreateChat(
+      checkpointUnavailableError(),
+      null,
+    );
+    const onProfileFallbackToAmbient = vi.fn();
+
+    cloneChatOnHostSwitch(
+      baseCloneArgs({
+        createChat,
+        readRetryTuple: liveTuple(NAMED_ACCOUNT_SETTINGS),
+        onProfileFallbackToAmbient,
+      }),
+    );
+    await settled;
+
+    expect(requests.map((request) => request.settings)).toEqual([
+      null,
       {
-        hostId: "target-host",
-        label: "Target",
-        kind: "local",
-        websocketUrl: "ws://127.0.0.1:0/target",
-        version: "0.0.0-mock",
-        transportDialability: "dialable",
+        ...BASE_SETTINGS,
+        profileId: "target-other",
+        profileBinding: {
+          kind: "key",
+          key: {
+            providerId: "claude-code",
+            accountId: "acct-2",
+            organizationId: null,
+          },
+        },
       },
     ]);
-    const cancel = cloneChatOnHostSwitch(
+    expect(onProfileFallbackToAmbient).not.toHaveBeenCalled();
+  });
+
+  it("lands the retry on Terminal, silently, when the target cannot list its accounts and remembers none, and the clone is created", async () => {
+    const { createChat, requests, settled } = scriptedCreateChat(
+      checkpointUnavailableError(),
+      null,
+    );
+    const onProfileFallbackToAmbient = vi.fn();
+    const onCloneFailed = vi.fn();
+
+    cloneChatOnHostSwitch(
       baseCloneArgs({
-        directory,
         createChat,
+        readRetryTuple: liveTuple(NAMED_ACCOUNT_SETTINGS),
+        globalClient: buildClient("global", {
+          ...TARGET_ANSWERS,
+          profiles: null,
+        }),
         onProfileFallbackToAmbient,
-        globalClient: buildClient("global", () => {
-          requestCount += 1;
-          return requestCount === 1
-            ? targetProviders
-            : {
-                providers: [
-                  claudeState([
-                    profile("source-work-uuid", "managed", "Work", "acct-1"),
-                  ]),
-                ],
-                native: null,
-              };
+        onCloneFailed,
+      }),
+    );
+    await settled;
+
+    expect(requests.map((request) => request.settings)).toEqual([
+      null,
+      TERMINAL_SETTINGS,
+    ]);
+    expect(onProfileFallbackToAmbient).not.toHaveBeenCalled();
+    expect(onCloneFailed).not.toHaveBeenCalled();
+  });
+
+  it("sends the account the target itself remembers, as it stands, when the target is missing from the directory", async () => {
+    useComposerHarnessMemoryStore
+      .getState()
+      .recordProfileSelection("target-host", "claude", "target-other");
+    const { createChat, requests, settled } = scriptedCreateChat(
+      checkpointUnavailableError(),
+      null,
+    );
+    const onProfileFallbackToAmbient = vi.fn();
+
+    cloneChatOnHostSwitch(
+      baseCloneArgs({
+        directory: fakeDirectory([SOURCE_ENTRY]),
+        createChat,
+        readRetryTuple: liveTuple(NAMED_ACCOUNT_SETTINGS),
+        onProfileFallbackToAmbient,
+      }),
+    );
+    await settled;
+
+    expect(requests.map((request) => request.settings)).toEqual([
+      null,
+      {
+        ...BASE_SETTINGS,
+        profileId: "target-other",
+        profileBinding: undefined,
+      },
+    ]);
+    expect(onProfileFallbackToAmbient).not.toHaveBeenCalled();
+  });
+
+  it("does not use a legacy, unbucketed memory entry: only the target's own memory counts", async () => {
+    const memory = useComposerHarnessMemoryStore.getState();
+    useComposerHarnessMemoryStore.setState({
+      legacy: {
+        ...memory.legacy,
+        lastProfileByHarness: { claude: "target-second" },
+      },
+    });
+    const { createChat, requests, settled } = scriptedCreateChat(
+      checkpointUnavailableError(),
+      null,
+    );
+
+    cloneChatOnHostSwitch(
+      baseCloneArgs({
+        createChat,
+        readRetryTuple: liveTuple(NAMED_ACCOUNT_SETTINGS),
+        globalClient: buildClient("global", {
+          ...TARGET_ANSWERS,
+          profiles: [
+            profile("target-first", "managed", "First", "acct-2"),
+            profile("target-second", "managed", "Second", "acct-3"),
+          ],
         }),
       }),
     );
+    await settled;
 
-    cancel();
-    await new Promise<void>((resolve) => setTimeout(resolve, 0));
-    await Promise.resolve();
-
-    expect(onProfileFallbackToAmbient).not.toHaveBeenCalled();
-    expect(createChat).not.toHaveBeenCalled();
+    expect(requests[1].settings?.profileId).toBe("target-first");
   });
 
-  it("clones inherited Terminal settings without an account catalog", async () => {
-    const createChat = vi.fn<CreateChatCommand>();
-    const onProfileFallbackToAmbient = vi.fn();
-    const onProfileSelectionRequired = vi.fn();
-    const onCloneFailed = vi.fn();
-    const ambientSettings: ChatRunSettings = {
-      ...BASE_SETTINGS,
-      profileId: null,
-      profileBinding: {
-        kind: "key",
-        key: {
-          providerId: "claude-code",
-          accountId: "acct-9",
-          organizationId: null,
-        },
-      },
-    };
-    const directory = fakeDirectory([
-      {
-        hostId: "target-host",
-        label: "Target",
-        kind: "local",
-        websocketUrl: "ws://127.0.0.1:0/target",
-        version: "0.0.0-mock",
-        transportDialability: "dialable",
-      },
-    ]);
+  it("reports the Terminal landing only after the retry's create succeeded", async () => {
+    const events: string[] = [];
+    const scripted = scriptedCreateChat(checkpointUnavailableError(), null);
 
     cloneChatOnHostSwitch(
       baseCloneArgs({
-        directory,
-        createChat,
-        onProfileFallbackToAmbient,
-        onProfileSelectionRequired,
-        onCloneFailed,
-        sourceSettings: ambientSettings,
-        globalClient: buildClient("target-host", null),
+        createChat: (request, callbacks) => {
+          events.push(
+            (request.forkSource ?? null) === null
+              ? "retry-request"
+              : "fork-request",
+          );
+          scripted.createChat(request, callbacks);
+        },
+        readRetryTuple: liveTuple(NAMED_ACCOUNT_SETTINGS),
+        globalClient: buildClient("global", {
+          ...TARGET_ANSWERS,
+          profiles: [],
+        }),
+        onProfileFallbackToAmbient: () => {
+          events.push("terminal-notice");
+        },
+        onCloneCreated: () => {
+          events.push("clone-created");
+        },
       }),
     );
+    await scripted.settled;
 
-    await new Promise<void>((resolve) => setTimeout(resolve, 0));
+    expect(events).toEqual([
+      "fork-request",
+      "retry-request",
+      "clone-created",
+      "terminal-notice",
+    ]);
+  });
 
+  it("gives no Terminal notice when the retry's create fails", async () => {
+    const { createChat, settled } = scriptedCreateChat(
+      checkpointUnavailableError(),
+      unrelatedError("req-retry-fails"),
+    );
+    const onProfileFallbackToAmbient = vi.fn();
+    const onCloneCreated = vi.fn();
+    const onCloneFailed = vi.fn();
+
+    cloneChatOnHostSwitch(
+      baseCloneArgs({
+        createChat,
+        readRetryTuple: liveTuple(NAMED_ACCOUNT_SETTINGS),
+        globalClient: buildClient("global", {
+          ...TARGET_ANSWERS,
+          profiles: [],
+        }),
+        onProfileFallbackToAmbient,
+        onCloneCreated,
+        onCloneFailed,
+      }),
+    );
+    await settled;
+
+    expect(onCloneFailed).toHaveBeenCalledTimes(1);
+    expect(onCloneCreated).not.toHaveBeenCalled();
     expect(onProfileFallbackToAmbient).not.toHaveBeenCalled();
-    expect(onProfileSelectionRequired).not.toHaveBeenCalled();
-    expect(onCloneFailed).not.toHaveBeenCalled();
-    expect(createChat).toHaveBeenCalledTimes(1);
-    const [request] = createChat.mock.calls[0];
-    expect(request.settings).toEqual({
-      ...ambientSettings,
-      profileBinding: undefined,
+  });
+
+  it("abandons the retry, with no request, when another person signed in since the click", async () => {
+    const { createChat, requests } = scriptedCreateChat(
+      checkpointUnavailableError(),
+      null,
+    );
+    const onHistoryUnavailable = vi.fn();
+    let abandoned: () => void = () => undefined;
+    const abandonedClone = new Promise<void>((resolve) => {
+      abandoned = resolve;
+    });
+    const onCloneFailed = vi.fn(abandoned);
+
+    cloneChatOnHostSwitch(
+      baseCloneArgs({
+        createChat,
+        readRetryTuple: liveTuple(NAMED_ACCOUNT_SETTINGS),
+        signInUnchanged: () => false,
+        onHistoryUnavailable,
+        onCloneFailed,
+      }),
+    );
+    await abandonedClone;
+
+    expect(requests).toHaveLength(1);
+    expect(onHistoryUnavailable).not.toHaveBeenCalled();
+    expect(onCloneFailed).toHaveBeenCalledTimes(1);
+  });
+
+  it("never retries a stale tuple as Full access: it takes the least permissive mode the target runs, with the model carried", async () => {
+    const { createChat, requests, settled } = scriptedCreateChat(
+      checkpointUnavailableError(),
+      null,
+    );
+
+    cloneChatOnHostSwitch(
+      baseCloneArgs({
+        createChat,
+        readRetryTuple: staleTuple({
+          ...TERMINAL_SETTINGS,
+          model: "kept-model",
+          permissionMode: "full_access",
+        }),
+        globalClient: buildClient("global", {
+          ...TARGET_ANSWERS,
+          harnesses: [
+            harnessOption({
+              id: "claude",
+              supportedPermissionModes: ["supervised", "full_access"],
+            }),
+          ],
+        }),
+      }),
+    );
+    await settled;
+
+    expect(requests[1].settings).toEqual({
+      ...TERMINAL_SETTINGS,
+      model: "kept-model",
+      permissionMode: "supervised",
     });
   });
 
-  it("a null sourceSettings (chat that never ran) never crashes and creates the chat with host defaults", async () => {
-    const createChat = vi.fn<CreateChatCommand>();
+  it("sends no settings, and no notice, when the target's catalog answers without the tuple's harness", async () => {
+    const { createChat, requests, settled } = scriptedCreateChat(
+      checkpointUnavailableError(),
+      null,
+    );
     const onProfileFallbackToAmbient = vi.fn();
-    const directory = fakeDirectory([
-      {
-        hostId: "target-host",
-        label: "Target",
-        kind: "local",
-        websocketUrl: "ws://127.0.0.1:0/target",
-        version: "0.0.0-mock",
-        transportDialability: "dialable",
-      },
-    ]);
 
     cloneChatOnHostSwitch(
       baseCloneArgs({
-        directory,
         createChat,
+        readRetryTuple: liveTuple({ ...BASE_SETTINGS, harnessId: "traycer" }),
         onProfileFallbackToAmbient,
-        sourceSettings: null,
       }),
     );
+    await settled;
 
-    await Promise.resolve();
-    await Promise.resolve();
-
+    expect(requests.map((request) => request.settings)).toEqual([null, null]);
     expect(onProfileFallbackToAmbient).not.toHaveBeenCalled();
-    expect(createChat).toHaveBeenCalledTimes(1);
-    const [request] = createChat.mock.calls[0];
-    expect(request.settings).toBeNull();
   });
 
-  it("carries the owner the surface resolved into the outgoing request - the no-local-record, cloud-row-only clone (ticket 37)", async () => {
-    const createChat = vi.fn<CreateChatCommand>();
-    const directory = fakeDirectory([
-      {
-        hostId: "target-host",
-        label: "Target",
-        kind: "local",
-        websocketUrl: "ws://127.0.0.1:0/target",
-        version: "0.0.0-mock",
-        transportDialability: "dialable",
-      },
-    ]);
+  it("refuses the clone when the target runs neither the tuple's permission mode nor any below it: no history notice, no retry", async () => {
+    const { createChat, requests } = scriptedCreateChat(
+      checkpointUnavailableError(),
+      null,
+    );
+    const onHistoryUnavailable = vi.fn();
+    const onCloneFailed = vi.fn();
+    let refused: () => void = () => undefined;
+    const refusal = new Promise<void>((resolve) => {
+      refused = resolve;
+    });
+    const onPermissionModeUnsupported = vi.fn(refused);
 
+    cloneChatOnHostSwitch(
+      baseCloneArgs({
+        createChat,
+        readRetryTuple: liveTuple({
+          ...BASE_SETTINGS,
+          profileId: null,
+          permissionMode: "auto",
+        }),
+        globalClient: buildClient("global", {
+          ...TARGET_ANSWERS,
+          harnesses: [
+            harnessOption({
+              id: "claude",
+              supportedPermissionModes: ["full_access"],
+            }),
+          ],
+        }),
+        onPermissionModeUnsupported,
+        onHistoryUnavailable,
+        onCloneFailed,
+      }),
+    );
+    await refusal;
+
+    expect(onPermissionModeUnsupported).toHaveBeenCalledExactlyOnceWith({
+      status: "permission-mode-unsupported",
+      harnessId: "claude",
+      attemptedModes: ["auto", "auto_accept_edits", "supervised"],
+    });
+    expect(requests).toHaveLength(1);
+    expect(onHistoryUnavailable).not.toHaveBeenCalled();
+    expect(onCloneFailed).not.toHaveBeenCalled();
+  });
+
+  it("cancelling while the retry's tuple is still being read suppresses the notice and the retry", async () => {
+    const { createChat, requests } = scriptedCreateChat(
+      checkpointUnavailableError(),
+      null,
+    );
+    vi.useFakeTimers();
+    const onHistoryUnavailable = vi.fn();
+    const onProfileFallbackToAmbient = vi.fn();
+    let answerRead: (tuple: CloneRetryTuple) => void = () => undefined;
+    let readStarted: () => void = () => undefined;
+    const started = new Promise<void>((resolve) => {
+      readStarted = resolve;
+    });
+
+    const cancel = cloneChatOnHostSwitch(
+      baseCloneArgs({
+        createChat,
+        readRetryTuple: () => {
+          readStarted();
+          return new Promise<CloneRetryTuple>((resolve) => {
+            answerRead = resolve;
+          });
+        },
+        onHistoryUnavailable,
+        onProfileFallbackToAmbient,
+      }),
+    );
+    await started;
+    cancel();
+    answerRead({ settings: NAMED_ACCOUNT_SETTINGS, live: true });
+    await vi.advanceTimersByTimeAsync(CLONE_SETTINGS_READ_BUDGET_MS);
+
+    expect(requests).toHaveLength(1);
+    expect(onHistoryUnavailable).not.toHaveBeenCalled();
+    expect(onProfileFallbackToAmbient).not.toHaveBeenCalled();
+  });
+});
+
+describe("cloneChatOnHostSwitch: orchestration edges", () => {
+  it("carries the owner the surface resolved into the outgoing request - the no-local-record, cloud-row-only clone (ticket 37)", async () => {
     // What `useCloneSourceOwnerUserId` answers for a chat this device holds no
     // record of but whose cloud row it just rendered the tile from - the exact
     // case the host's cloud tier refused before this change, degrading the
@@ -532,54 +1003,39 @@ describe("cloneChatOnHostSwitch: orchestration edges (previously untested)", () 
         },
       ],
     });
+    const { createChat, requests, settled } = scriptedCreateChat(null, null);
 
     cloneChatOnHostSwitch(
-      baseCloneArgs({
-        directory,
-        createChat,
-        sourceSettings: null,
-        sourceOwnerUserId: resolvedOwner,
-      }),
+      baseCloneArgs({ createChat, sourceOwnerUserId: resolvedOwner }),
     );
+    await settled;
 
-    await Promise.resolve();
-    await Promise.resolve();
-
-    expect(createChat).toHaveBeenCalledTimes(1);
-    const [request] = createChat.mock.calls[0];
-    expect(request.forkSource).toEqual({
+    expect(requests).toHaveLength(1);
+    expect(requests[0].forkSource).toEqual({
       boundary: "latest",
       sourceChatId: "source-chat-1",
       sourceOwnerUserId: "owner-9",
     });
   });
 
-  it("the returned cancel function suppresses the deferred open even after the target resolves - no crash, no stray chat creation attempt beyond the one already dispatched", async () => {
-    const createChat = vi.fn<CreateChatCommand>();
-    const directory = fakeDirectory([
-      {
-        hostId: "target-host",
-        label: "Target",
-        kind: "local",
-        websocketUrl: "ws://127.0.0.1:0/target",
-        version: "0.0.0-mock",
-        transportDialability: "dialable",
-      },
-    ]);
+  it("clones onto the target host off a directory that carries more than one other entry", async () => {
+    const { createChat, requests, settled } = scriptedCreateChat(null, null);
+    const onCloneFailed = vi.fn();
 
-    const cancel = cloneChatOnHostSwitch(
-      baseCloneArgs({ directory, createChat, sourceSettings: null }),
+    cloneChatOnHostSwitch(
+      baseCloneArgs({
+        directory: fakeDirectory([
+          TARGET_ENTRY,
+          { ...SOURCE_ENTRY, hostId: "third-host", label: "Third" },
+        ]),
+        createChat,
+        onCloneFailed,
+      }),
     );
-    // Cancel immediately, before the async profile-resolution microtask runs.
-    cancel();
-    cancel(); // idempotent - calling twice must not throw either.
+    await settled;
 
-    await Promise.resolve();
-    await Promise.resolve();
-
-    // Cancelling before resolution suppresses the deferred
-    // `openNewChatInActiveTile` call entirely.
-    expect(createChat).not.toHaveBeenCalled();
+    expect(onCloneFailed).not.toHaveBeenCalled();
+    expect(requests).toHaveLength(1);
   });
 });
 
@@ -589,128 +1045,37 @@ describe("cloneChatOnHostSwitch: orchestration edges (previously untested)", () 
 // through - the host answers that as a typed refusal, and this flow retries
 // EXACTLY once without `forkSource` so the clone still lands.
 describe("cloneChatOnHostSwitch: history-carrying fork and its retry", () => {
-  const TARGET_DIRECTORY = fakeDirectory([
-    {
-      hostId: "target-host",
-      label: "Target",
-      kind: "local",
-      websocketUrl: "ws://127.0.0.1:0/target",
-      version: "0.0.0-mock",
-      transportDialability: "dialable",
-    },
-  ]);
-
-  function checkpointUnavailableError(): HostRpcError {
-    return new HostRpcError({
-      code: "E_FORK_CHECKPOINT_UNAVAILABLE",
-      message:
-        "Cannot fork chat 'source-chat-1' because it has no assistant checkpoint yet.",
-      requestId: "req-fork-1",
-      method: "epic.createChat",
-      fatalDetails: null,
-    });
-  }
-
-  /**
-   * The failure mode every released host produces for `boundary: "latest"`
-   * today: the transport's same-major minor-downgrade cannot represent the
-   * request against `epic.createChat@1.0` (no `assistantMessageId` to put in
-   * the older schema's required field) and refuses BEFORE a frame is sent -
-   * see `classifyHostRequestFailure`.
-   */
-  function downgradeUnsupportedError(): HostRpcError {
-    return new HostRpcError({
-      code: "DOWNGRADE_UNSUPPORTED",
-      message: "epic.createChat request does not fit host version 1.0",
-      requestId: "req-fork-downgrade",
-      method: "epic.createChat",
-      fatalDetails: null,
-    });
-  }
-
-  it("sends a latest-checkpoint forkSource on the first attempt", async () => {
-    const createChat = vi.fn<CreateChatCommand>();
-
-    cloneChatOnHostSwitch(
-      baseCloneArgs({
-        directory: TARGET_DIRECTORY,
-        createChat,
-        sourceSettings: null,
-      }),
-    );
-
-    await Promise.resolve();
-    await Promise.resolve();
-
-    expect(createChat).toHaveBeenCalledTimes(1);
-    const [request] = createChat.mock.calls[0];
-    expect(request.forkSource).toEqual({
-      boundary: "latest",
-      sourceChatId: "source-chat-1",
-      // `baseCloneArgs` is a surface that does not know the owner;
-      // the request still states that explicitly rather than omitting it.
-      sourceOwnerUserId: null,
-    });
-  });
-
   it("stamps a fork-decorated sourceTitle (prefix + target host label) as the request's title, so a clone keeps its name", async () => {
-    const createChat = vi.fn<CreateChatCommand>();
+    const { createChat, requests, settled } = scriptedCreateChat(null, null);
 
     cloneChatOnHostSwitch(
-      baseCloneArgs({
-        directory: TARGET_DIRECTORY,
-        createChat,
-        sourceSettings: null,
-        sourceTitle: "Source chat title",
-      }),
+      baseCloneArgs({ createChat, sourceTitle: "Source chat title" }),
     );
+    await settled;
 
-    await Promise.resolve();
-    await Promise.resolve();
-
-    expect(createChat).toHaveBeenCalledTimes(1);
-    const [request] = createChat.mock.calls[0];
-    expect(request.title).toBe("Fork - Source chat title (Target)");
+    expect(requests).toHaveLength(1);
+    expect(requests[0].title).toBe("Fork - Source chat title (Target)");
   });
 
   it("carries the decorated title through to the settings-only retry too, where no fork seed exists to gap-fill it", async () => {
-    // The fork BOUNDARY rather than the whole `forkSource`: it is the only
-    // part this test is about, and recording the discriminator keeps the
-    // assertion a plain value comparison (an `expect.objectContaining` here
-    // would be an `any` assignment).
-    const calls: Array<{
-      readonly boundary: string | null;
-      readonly title: string;
-    }> = [];
-    const createChat: CreateChatCommand = (request, callbacks) => {
-      const forkSource = request.forkSource ?? null;
-      calls.push({
-        boundary: forkSource === null ? null : forkSource.boundary,
-        title: request.title,
-      });
-      if (forkSource !== null) {
-        callbacks.onError(checkpointUnavailableError());
-        return;
-      }
-      callbacks.onSuccess({ chatId: "cloned-chat" });
-    };
-
-    cloneChatOnHostSwitch(
-      baseCloneArgs({
-        directory: TARGET_DIRECTORY,
-        createChat,
-        sourceSettings: null,
-        sourceTitle: "Source chat title",
-      }),
+    const { createChat, requests, settled } = scriptedCreateChat(
+      checkpointUnavailableError(),
+      null,
     );
 
-    await Promise.resolve();
-    await Promise.resolve();
-    await Promise.resolve();
+    cloneChatOnHostSwitch(
+      baseCloneArgs({ createChat, sourceTitle: "Source chat title" }),
+    );
+    await settled;
 
-    expect(calls).toEqual([
-      { boundary: "latest", title: "Fork - Source chat title (Target)" },
-      { boundary: null, title: "Fork - Source chat title (Target)" },
+    expect(
+      requests.map((request) => ({
+        forked: request.forkSource !== null,
+        title: request.title,
+      })),
+    ).toEqual([
+      { forked: true, title: "Fork - Source chat title (Target)" },
+      { forked: false, title: "Fork - Source chat title (Target)" },
     ]);
   });
 
@@ -724,34 +1089,19 @@ describe("cloneChatOnHostSwitch: history-carrying fork and its retry", () => {
   });
 
   it("retries settings-only exactly once on a checkpoint-unavailable refusal, and reports it exactly once", async () => {
-    const calls: unknown[] = [];
-    const createChat: CreateChatCommand = (request, callbacks) => {
-      calls.push(request.forkSource);
-      if (request.forkSource !== null && request.forkSource !== undefined) {
-        callbacks.onError(checkpointUnavailableError());
-        return;
-      }
-      callbacks.onSuccess({ chatId: "cloned-chat" });
-    };
+    const { createChat, requests, settled } = scriptedCreateChat(
+      checkpointUnavailableError(),
+      null,
+    );
     const onHistoryUnavailable = vi.fn();
 
-    cloneChatOnHostSwitch(
-      baseCloneArgs({
-        directory: TARGET_DIRECTORY,
-        createChat,
-        onHistoryUnavailable,
-        sourceSettings: null,
-      }),
-    );
-
-    await Promise.resolve();
-    await Promise.resolve();
-    await Promise.resolve();
+    cloneChatOnHostSwitch(baseCloneArgs({ createChat, onHistoryUnavailable }));
+    await settled;
 
     // Exactly two attempts - the fork attempt, then the settings-only
     // retry - never a third: the retry's own request carries no
     // `forkSource`, so it cannot produce this same refusal to retry on.
-    expect(calls).toEqual([
+    expect(requests.map((request) => request.forkSource)).toEqual([
       {
         boundary: "latest",
         sourceChatId: "source-chat-1",
@@ -762,171 +1112,80 @@ describe("cloneChatOnHostSwitch: history-carrying fork and its retry", () => {
     expect(onHistoryUnavailable).toHaveBeenCalledTimes(1);
   });
 
-  it("does not retry, and does not call onHistoryUnavailable, for an unrelated createChat failure - only onCloneFailed", async () => {
-    const createChat = vi.fn<CreateChatCommand>((_request, callbacks) => {
-      callbacks.onError(
-        new HostRpcError({
-          code: "RPC_ERROR",
-          message: "host unreachable",
-          requestId: "req-fork-2",
-          method: "epic.createChat",
-          fatalDetails: null,
-        }),
-      );
-    });
-    const onHistoryUnavailable = vi.fn();
-    const onCloneFailed = vi.fn();
+  it("calls onCloneFailed, after the history notice and the retry request, when the settings-only retry itself fails", async () => {
+    const events: string[] = [];
+    const scripted = scriptedCreateChat(
+      checkpointUnavailableError(),
+      unrelatedError("req-fork-retry-fails"),
+    );
 
     cloneChatOnHostSwitch(
       baseCloneArgs({
-        directory: TARGET_DIRECTORY,
-        createChat,
-        onHistoryUnavailable,
-        onCloneFailed,
-        sourceSettings: null,
+        createChat: (request, callbacks) => {
+          events.push(
+            request.forkSource === undefined || request.forkSource === null
+              ? "retry-request"
+              : "fork-request",
+          );
+          scripted.createChat(request, callbacks);
+        },
+        onHistoryUnavailable: () => {
+          events.push("history-notice");
+        },
+        onCloneFailed: () => {
+          events.push("clone-failed");
+        },
       }),
     );
+    await scripted.settled;
 
-    await Promise.resolve();
-    await Promise.resolve();
-    await Promise.resolve();
-
-    expect(createChat).toHaveBeenCalledTimes(1);
-    expect(onHistoryUnavailable).not.toHaveBeenCalled();
-    expect(onCloneFailed).toHaveBeenCalledTimes(1);
-  });
-
-  // The blocker: every released host is
-  // `epic.createChat@1.0`-only, so the FIRST attempt against a real host
-  // never even reaches the server - the client-side downgrade fails before
-  // a frame is sent. Pre-B1 behavior always landed settings-only; this must
-  // still be true post-B1.
-  it("retries settings-only exactly once when the target host cannot receive a latest-checkpoint fork (DOWNGRADE_UNSUPPORTED)", async () => {
-    const calls: unknown[] = [];
-    const createChat: CreateChatCommand = (request, callbacks) => {
-      calls.push(request.forkSource);
-      if (request.forkSource !== null && request.forkSource !== undefined) {
-        callbacks.onError(downgradeUnsupportedError());
-        return;
-      }
-      callbacks.onSuccess({ chatId: "cloned-chat" });
-    };
-    const onHistoryUnavailable = vi.fn();
-    const onCloneFailed = vi.fn();
-
-    cloneChatOnHostSwitch(
-      baseCloneArgs({
-        directory: TARGET_DIRECTORY,
-        createChat,
-        onHistoryUnavailable,
-        onCloneFailed,
-        sourceSettings: null,
-      }),
-    );
-
-    await Promise.resolve();
-    await Promise.resolve();
-    await Promise.resolve();
-
-    expect(calls).toEqual([
-      {
-        boundary: "latest",
-        sourceChatId: "source-chat-1",
-        sourceOwnerUserId: null,
-      },
-      null,
+    expect(events).toEqual([
+      "fork-request",
+      "history-notice",
+      "retry-request",
+      "clone-failed",
     ]);
-    expect(onHistoryUnavailable).toHaveBeenCalledTimes(1);
-    expect(onHistoryUnavailable).toHaveBeenCalledWith("host-too-old");
-    expect(onCloneFailed).not.toHaveBeenCalled();
-  });
-
-  it("calls onCloneFailed, not onHistoryUnavailable, when the settings-only retry itself fails", async () => {
-    const createChat: CreateChatCommand = (request, callbacks) => {
-      if (request.forkSource !== null && request.forkSource !== undefined) {
-        callbacks.onError(checkpointUnavailableError());
-        return;
-      }
-      // The retry (no forkSource) fails too, for an unrelated reason.
-      callbacks.onError(
-        new HostRpcError({
-          code: "RPC_ERROR",
-          message: "host unreachable",
-          requestId: "req-fork-retry-fails",
-          method: "epic.createChat",
-          fatalDetails: null,
-        }),
-      );
-    };
-    const onHistoryUnavailable = vi.fn();
-    const onCloneFailed = vi.fn();
-
-    cloneChatOnHostSwitch(
-      baseCloneArgs({
-        directory: TARGET_DIRECTORY,
-        createChat,
-        onHistoryUnavailable,
-        onCloneFailed,
-        sourceSettings: null,
-      }),
-    );
-
-    await Promise.resolve();
-    await Promise.resolve();
-    await Promise.resolve();
-
-    expect(onHistoryUnavailable).toHaveBeenCalledTimes(1);
-    expect(onCloneFailed).toHaveBeenCalledTimes(1);
   });
 
   it("cancelling before the checkpoint-unavailable error arrives suppresses the toast and the retry", async () => {
     const deferred: { current: (() => void) | null } = { current: null };
+    const requests: SentRequest[] = [];
     const createChat: CreateChatCommand = (request, callbacks) => {
-      if (request.forkSource !== null && request.forkSource !== undefined) {
-        // Deferred, not called synchronously - lets the test cancel BEFORE
-        // the error arrives, the exact race the guard exists for.
-        deferred.current = () =>
-          callbacks.onError(checkpointUnavailableError());
-        return;
-      }
-      callbacks.onSuccess({ chatId: "cloned-chat" });
+      requests.push({
+        forkSource: request.forkSource ?? null,
+        settings: request.settings ?? null,
+        title: request.title,
+      });
+      // Deferred, not called synchronously - lets the test cancel BEFORE
+      // the error arrives, the exact race the guard exists for.
+      deferred.current = () => callbacks.onError(checkpointUnavailableError());
     };
+    vi.useFakeTimers();
     const onHistoryUnavailable = vi.fn();
+    const onCloneFailed = vi.fn();
 
     const cancel = cloneChatOnHostSwitch(
-      baseCloneArgs({
-        directory: TARGET_DIRECTORY,
-        createChat,
-        onHistoryUnavailable,
-        sourceSettings: null,
-      }),
+      baseCloneArgs({ createChat, onHistoryUnavailable, onCloneFailed }),
     );
-
-    await Promise.resolve();
-    await Promise.resolve();
-
-    cancel();
+    // A second cancel is a no-op, not an error.
+    expect(() => {
+      cancel();
+      cancel();
+    }).not.toThrow();
     deferred.current?.();
+    await vi.advanceTimersByTimeAsync(CLONE_SETTINGS_READ_BUDGET_MS);
 
+    expect(requests).toHaveLength(1);
     expect(onHistoryUnavailable).not.toHaveBeenCalled();
+    expect(onCloneFailed).not.toHaveBeenCalled();
   });
 
   it("reports include_history: true for a fork that succeeds without a retry", async () => {
     const track = vi.spyOn(Analytics.getInstance(), "track");
-    const createChat: CreateChatCommand = (_request, callbacks) => {
-      callbacks.onSuccess({ chatId: "cloned-chat" });
-    };
+    const { createChat, settled } = scriptedCreateChat(null, null);
 
-    cloneChatOnHostSwitch(
-      baseCloneArgs({
-        directory: TARGET_DIRECTORY,
-        createChat,
-        sourceSettings: null,
-      }),
-    );
-
-    await Promise.resolve();
-    await Promise.resolve();
+    cloneChatOnHostSwitch(baseCloneArgs({ createChat }));
+    await settled;
 
     expect(track).toHaveBeenCalledWith(
       AnalyticsEvent.ChatForked,
@@ -938,116 +1197,20 @@ describe("cloneChatOnHostSwitch: history-carrying fork and its retry", () => {
   it("reports include_history: false for the settings-only retry that followed a checkpoint-unavailable refusal", async () => {
     // The flag must reflect what the REQUEST that actually succeeded sent,
     // not the flow's original intent - the retry carries no `forkSource`, so
-    // no history came along, and `include_history: true` here would be a
-    // known-false analytics value on the exact path the clone flow built.
+    // no history came along.
     const track = vi.spyOn(Analytics.getInstance(), "track");
-    const createChat: CreateChatCommand = (request, callbacks) => {
-      if (request.forkSource !== null && request.forkSource !== undefined) {
-        callbacks.onError(checkpointUnavailableError());
-        return;
-      }
-      callbacks.onSuccess({ chatId: "cloned-chat" });
-    };
-
-    cloneChatOnHostSwitch(
-      baseCloneArgs({
-        directory: TARGET_DIRECTORY,
-        createChat,
-        sourceSettings: null,
-      }),
+    const { createChat, settled } = scriptedCreateChat(
+      checkpointUnavailableError(),
+      null,
     );
 
-    await Promise.resolve();
-    await Promise.resolve();
-    await Promise.resolve();
+    cloneChatOnHostSwitch(baseCloneArgs({ createChat }));
+    await settled;
 
     expect(track).toHaveBeenCalledWith(
       AnalyticsEvent.ChatForked,
       expect.objectContaining({ include_history: false }),
     );
     track.mockRestore();
-  });
-
-  it("a settings resolution that REJECTS ends the flow through onCloneFailed, never silently", async () => {
-    // `resolveClonedChatSettings` itself never throws, so this covers the
-    // seams around it (a directory lookup, transient-client construction)
-    // rejecting - without the catch arm the flow just stopped, leaving the
-    // caller's "cloning…" state pending forever with no clone and no
-    // terminal signal.
-    const createChat = vi.fn<CreateChatCommand>();
-    const onCloneFailed = vi.fn();
-    const throwingDirectory: IHostDirectoryService = {
-      ...fakeDirectory([]),
-      findById: () => {
-        throw new Error("directory backend gone");
-      },
-    };
-
-    cloneChatOnHostSwitch(
-      baseCloneArgs({
-        directory: throwingDirectory,
-        createChat,
-        onCloneFailed,
-      }),
-    );
-
-    await Promise.resolve();
-    await Promise.resolve();
-
-    expect(createChat).not.toHaveBeenCalled();
-    expect(onCloneFailed).toHaveBeenCalledTimes(1);
-  });
-
-  it("clones onto the target host regardless of app-wide selection (redesign P1.2, D6)", async () => {
-    // Previously (`selectedHostIdAtStart` / the app-wide-selection guard,
-    // deleted): a mid-resolution move of the ACTIVE host failed the
-    // clone rather than risk landing it on the moved-to host, because the
-    // create mutation used to stamp the ambient active host at mutate time.
-    // Now the clone always creates on the TARGET host's own client
-    // (`useEpicCreateChatForHostClient`), which never reads the app-wide
-    // selection at all.
-    //
-    // This used to also simulate a mid-flight selection MOVE (a mutable
-    // `getSelected()` override flipped while `resolveSettingsForClone`'s
-    // microtask was pending) to prove that move didn't disturb the clone.
-    // P4.2 deleted `getSelected` from `IHostDirectoryService` entirely -
-    // there is no longer any selection concept on the directory for
-    // anything to move, so that half of the claim has no post-slot
-    // equivalent and is dropped. What survives, and is still worth pinning,
-    // is the plain claim the comment above states: cloning succeeds and
-    // targets correctly off a directory that carries more than one entry.
-    const createChat = vi.fn<CreateChatCommand>();
-    const onCloneFailed = vi.fn();
-    const targetEntry: HostDirectoryEntry = {
-      hostId: "target-host",
-      label: "Target",
-      kind: "local",
-      websocketUrl: "ws://127.0.0.1:0/target",
-      version: "0.0.0-mock",
-      transportDialability: "dialable",
-    };
-    const otherEntry: HostDirectoryEntry = {
-      hostId: "third-host",
-      label: "Third",
-      kind: "local",
-      websocketUrl: "ws://127.0.0.1:0/third",
-      version: "0.0.0-mock",
-      transportDialability: "dialable",
-    };
-
-    cloneChatOnHostSwitch(
-      baseCloneArgs({
-        directory: fakeDirectory([targetEntry, otherEntry]),
-        createChat,
-        onCloneFailed,
-        sourceSettings: null,
-      }),
-    );
-
-    await Promise.resolve();
-    await Promise.resolve();
-
-    expect(onCloneFailed).not.toHaveBeenCalled();
-    expect(createChat).toHaveBeenCalledTimes(1);
   });
 });

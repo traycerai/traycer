@@ -321,6 +321,69 @@ async function requestBytesOf<Variables>(
   return bytes[0] ?? "";
 }
 
+describe("useEpicCreateChatForHostClient viewer fence over the real transport", () => {
+  it("keeps viewer and modal draft metadata local when creating over the wire", async () => {
+    const original = queue();
+    const { send } = mount<CreateChatMutationInput>(original, [], (client) =>
+      useEpicCreateChatForHostClient(client),
+    );
+    const request = { ...createRequest(), initialMessage: null };
+    const variables: CreateChatMutationInput = {
+      ...request,
+      expectedViewerUserId: OWNER,
+      modalDraft: { draftId: "draft-1", revision: 3, userId: OWNER },
+    };
+
+    const outcome = send(variables);
+    const { socket } = await dialAndHoldFirstFrame(original, outcome);
+    const frame = await releaseFirstFrame(socket);
+    respond(socket, frame, { chatId: CHAT_ID });
+
+    expect((await outcome).kind).toBe("resolved");
+    expect(wireParams(frame)).toEqual(request);
+    expect(variables).toMatchObject({
+      expectedViewerUserId: OWNER,
+      modalDraft: { draftId: "draft-1", revision: 3, userId: OWNER },
+    });
+  });
+
+  it("does not write a queued create when its original viewer's RPC credential changes", async () => {
+    const cancellation = Promise.withResolvers<void>();
+    let holdCancellation = false;
+    const original = createQueuedEpicRequesterForIdentity({
+      hostId: HOST_ID,
+      userId: OWNER,
+      retryPolicy: null,
+      cancelHostScope: () =>
+        holdCancellation ? cancellation.promise : Promise.resolve(),
+    });
+    const { send } = mount<CreateChatMutationInput>(original, [], (client) =>
+      useEpicCreateChatForHostClient(client),
+    );
+    try {
+      const outcome = send({
+        ...createRequest(),
+        initialMessage: null,
+        expectedViewerUserId: OWNER,
+      });
+      const { socket } = await dialAndHoldFirstFrame(original, outcome);
+      expect(createChatFrames(original)).toEqual([]);
+
+      holdCancellation = true;
+      original.switchUser("other-user");
+      expect(original.requester.getRequestContextUserId()).toBe("other-user");
+      expect(socket.closeCalls).toEqual([]);
+      socket.fireMessage(acceptedCreateOpenAck());
+
+      expectTypedNotSent(await outcome);
+      expect(socket.closeCalls).toEqual([]);
+      expect(createChatFrames(original)).toEqual([]);
+    } finally {
+      cancellation.resolve();
+    }
+  });
+});
+
 describe("useEpicCreateChatForPendingSandbox issue fence over the real transport", () => {
   it("sends a legacy null input as the same bytes as the unfenced create", async () => {
     const reference = queue();

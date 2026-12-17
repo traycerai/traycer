@@ -2,6 +2,7 @@ import type {
   EpicArtifactRef,
   PublishedChatTileRef,
 } from "@/stores/epics/canvas/types";
+import type { GuiHarnessId } from "@traycer/protocol/persistence/epic/schemas";
 import { POOL_HOST_ID } from "@traycer-clients/shared/host-client/host-directory";
 import { markOwnerlessReferenceTile } from "@/lib/chats/chat-open-expectations";
 import {
@@ -47,7 +48,7 @@ import { TaskChatMark } from "@/components/task-bots/task-chat-mark-icon";
 import { useEpicAgentOpenRef } from "@/hooks/epic/use-epic-agent-open-ref";
 import { useEpicTileNavigation } from "@/hooks/epic/use-epic-tile-navigation";
 import { modifiersFromMouseEvent } from "@/lib/canvas/tile-open/intent";
-import { useEpicChatHarnessId, useOpenEpicId } from "@/lib/epic-selectors";
+import { useOpenEpicId } from "@/lib/epic-selectors";
 import { useOptionalHostClient } from "@/lib/host/runtime";
 import { cn } from "@/lib/utils";
 import { onMiddleClick } from "@/lib/dom/on-middle-click";
@@ -317,6 +318,7 @@ function ListedChatReferenceButton(props: {
     <AgentReferenceButton
       agent={record}
       ownerUserId={drawn.ownerUserId}
+      harnessId={drawn.listedHarnessId}
       label={props.label}
       // The label only: neither the storage id nor the public id is shown.
       tooltip={props.label}
@@ -332,11 +334,13 @@ function ListedChatReferenceButton(props: {
 function AgentReferenceButton(props: {
   readonly agent: AgentTreeRecord;
   readonly ownerUserId: string | null;
+  /** The drawn row's own harness, never one looked up by the bare chat id. */
+  readonly harnessId: GuiHarnessId | null;
   readonly label: string;
   readonly tooltip: string;
   readonly onOpen: (event: MouseEvent<HTMLButtonElement>) => void;
 }) {
-  const harnessId = useEpicChatHarnessId(props.agent.id);
+  const { harnessId } = props;
   const fallbackIcon =
     harnessId === null ? (
       <Bot className="size-3 shrink-0" aria-hidden />

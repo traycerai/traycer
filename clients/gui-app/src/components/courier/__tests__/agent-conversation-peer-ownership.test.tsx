@@ -29,6 +29,7 @@ const localRecord = {
   title: "Shared bot",
   publicId: null,
   pendingMove: false,
+  listedHarnessId: null,
   deltaSeq: null,
 };
 const foreignRecord = {

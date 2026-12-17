@@ -89,6 +89,7 @@ export interface QueuedEpicRequest {
 
 export interface QueuedEpicRequester {
   readonly requester: HostClient<typeof hostRpcRegistry>;
+  readonly switchUser: (userId: string) => void;
   readonly nextSocket: () => Promise<CreateMutationSocket>;
   readonly sockets: () => readonly CreateMutationSocket[];
   readonly requestCompletions: () => readonly QueuedEpicRequest[];
@@ -103,6 +104,7 @@ export function createQueuedEpicRequesterForIdentity(input: {
   readonly hostId: string;
   readonly userId: string | null;
   readonly retryPolicy: TransportRetryPolicy | null;
+  readonly cancelHostScope?: (hostId: string | null) => Promise<void>;
 }): QueuedEpicRequester {
   const sockets: CreateMutationSocket[] = [];
   const allSockets: CreateMutationSocket[] = [];
@@ -186,27 +188,31 @@ export function createQueuedEpicRequesterForIdentity(input: {
     registry: hostRpcRegistry,
     messenger: observedMessenger,
     schedulingPolicy: hostRpcSchedulingPolicy,
-    invalidator: { invalidateHostScope: () => undefined },
+    invalidator: {
+      invalidateHostScope: () => undefined,
+      ...(input.cancelHostScope === undefined
+        ? {}
+        : { cancelHostScope: input.cancelHostScope }),
+    },
     findHostById: (hostId) => (hostId === entry.hostId ? entry : null),
   });
-  const accountId = input.userId;
-  const user =
-    accountId === null
-      ? null
-      : (() => {
-          const base = createAuthenticatedUserFixture(undefined);
-          return { ...base, user: { ...base.user, id: accountId } };
-        })();
-  spine.setRequestContext(
-    createRequestContextFixture({
-      origin: "renderer",
-      ...(user === null ? {} : { user }),
-      bearerToken:
-        input.userId === null ? "mutation-test-token" : `token-${input.userId}`,
-    }),
-  );
+  const switchUser = (userId: string | null): void => {
+    const base = createAuthenticatedUserFixture(undefined);
+    spine.setRequestContext(
+      createRequestContextFixture({
+        origin: "renderer",
+        ...(userId === null
+          ? {}
+          : { user: { ...base, user: { ...base.user, id: userId } } }),
+        bearerToken:
+          userId === null ? "mutation-test-token" : `token-${userId}`,
+      }),
+    );
+  };
+  switchUser(input.userId);
   return {
     requester: spine.createRequester(entry),
+    switchUser,
     sockets: () => allSockets,
     requestCompletions: () => requestCompletions,
     onRequest: (listener) => {

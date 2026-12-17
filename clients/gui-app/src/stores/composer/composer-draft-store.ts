@@ -1068,7 +1068,7 @@ export function restoreComposerDraft(
 
 function admitComposerDraftRestore(
   address: ChatDraftAddress,
-  write: () => void,
+  write: () => void | boolean,
   claim: ChatDraftRestoreClaim | null,
 ): ComposerDraftRestore {
   const key = writableChatDraftKey(address);

@@ -428,6 +428,7 @@ describe("agent conversation landing and tile context", () => {
           title: "Shared bot",
           publicId: null,
           pendingMove: false,
+          listedHarnessId: null,
           deltaSeq: null,
         },
         foreign: {
@@ -437,6 +438,7 @@ describe("agent conversation landing and tile context", () => {
           title: "Other owner copy",
           publicId: null,
           pendingMove: false,
+          listedHarnessId: null,
           deltaSeq: null,
         },
         foreignBot: {
@@ -446,6 +448,7 @@ describe("agent conversation landing and tile context", () => {
           title: "Foreign bot",
           publicId: null,
           pendingMove: false,
+          listedHarnessId: null,
           deltaSeq: null,
         },
       },
