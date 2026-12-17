@@ -340,6 +340,81 @@ describe("useEpicListPinned", () => {
       pinnedIds(viewReplicaStore.read(pinnedReplicaService, address)?.page),
     ).toEqual(["fresh"]);
   });
+
+  it("ignores a numerically older version than the cached list (BigInt) while still accepting equal-version updates", async () => {
+    signInAs(VIEWER);
+    const responses: ListPinnedTasksResponse[] = [
+      {
+        version: "10",
+        tasks: [taskLight("b", null), taskLight("a", null)],
+      },
+      // Multi-digit "10" vs "9": lexicographically "9" > "10", numerically 9n < 10n.
+      {
+        version: "9",
+        tasks: [taskLight("a", null), taskLight("b", null)],
+      },
+      // Same version "10" with an added local pin or renamed task is accepted.
+      {
+        version: "10",
+        tasks: [
+          taskLight("b", null),
+          taskLight("a", null),
+          taskLight("local-pin", null),
+        ],
+      },
+    ];
+    const fixture = createFixture(() => {
+      const next = responses.shift();
+      if (next === undefined) {
+        throw new Error("unexpected extra epic.listPinned call");
+      }
+      return next;
+    });
+
+    const rendered = renderHook(() => useEpicListPinned(), {
+      wrapper: fixture.Wrapper,
+    });
+    await waitFor(() => {
+      expect(rendered.result.current.data?.version).toBe("10");
+      expect(pinnedIds(rendered.result.current.data)).toEqual(["b", "a"]);
+    });
+
+    // 1. Stale refetch returning version "9" does not overwrite cache or replica.
+    await invalidateEpicListPinned(fixture.queryClient, null);
+    await waitFor(() => {
+      expect(listPinnedCallTiers(fixture)).toHaveLength(2);
+      expect(rendered.result.current.fetchStatus).toBe("idle");
+    });
+
+    const address = pinnedReplicaAddress(VIEWER, POOL_TIER);
+    expect(rendered.result.current.data?.version).toBe("10");
+    expect(pinnedIds(rendered.result.current.data)).toEqual(["b", "a"]);
+    const savedAfterStale = viewReplicaStore.read(
+      pinnedReplicaService,
+      address,
+    );
+    expect(savedAfterStale?.page.version).toBe("10");
+    expect(pinnedIds(savedAfterStale?.page)).toEqual(["b", "a"]);
+
+    // 2. Equal-version ("10") refetch with updated tasks updates both cache and replica.
+    await invalidateEpicListPinned(fixture.queryClient, null);
+    await waitFor(() => {
+      expect(listPinnedCallTiers(fixture)).toHaveLength(3);
+      expect(pinnedIds(rendered.result.current.data)).toEqual([
+        "b",
+        "a",
+        "local-pin",
+      ]);
+    });
+
+    expect(rendered.result.current.data?.version).toBe("10");
+    const savedAfterEqual = viewReplicaStore.read(
+      pinnedReplicaService,
+      address,
+    );
+    expect(savedAfterEqual?.page.version).toBe("10");
+    expect(pinnedIds(savedAfterEqual?.page)).toEqual(["b", "a", "local-pin"]);
+  });
 });
 
 describe("invalidateEpicListPinned", () => {

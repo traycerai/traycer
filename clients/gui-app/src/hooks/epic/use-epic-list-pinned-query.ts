@@ -80,8 +80,21 @@ export function useEpicListPinned(): SingleHostQueryResult<ListPinnedTasksRespon
     params: LIST_PINNED_TASKS_REQUEST,
     cacheKeyIdentity: [viewerUserId],
     captureRequestContext: () => Date.now(),
-    mapResponse: ({ response, queryKey, requestContext, signal }) => {
+    mapResponse: ({
+      response,
+      queryClient,
+      queryKey,
+      requestContext,
+      signal,
+    }) => {
       if (signal.aborted) return response;
+      const held = queryClient.getQueryData<ListPinnedTasksResponse>(queryKey);
+      if (
+        held !== undefined &&
+        isOlderPinnedVersion(response.version, held.version)
+      ) {
+        return held;
+      }
       const answeredTier =
         typeof queryKey[1] === "string" ? queryKey[1] : servingTier;
       const answeredAccount =
@@ -117,4 +130,9 @@ export function invalidateEpicListPinned(
 
 export function isHostUnsupportedError(error: unknown): boolean {
   return error instanceof HostRpcError && error.code === "E_HOST_UNSUPPORTED";
+}
+
+function isOlderPinnedVersion(incoming: string, held: string): boolean {
+  if (!/^\d+$/.test(incoming) || !/^\d+$/.test(held)) return false;
+  return BigInt(incoming) < BigInt(held);
 }

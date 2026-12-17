@@ -18,7 +18,10 @@ import type {
   ReorderPinnedTasksRequest,
   ReorderPinnedTasksResponse,
 } from "@traycer/protocol/host/epic/unary-schemas";
-import { useEpicListPinned } from "@/hooks/epic/use-epic-list-pinned-query";
+import {
+  invalidateEpicListPinned,
+  useEpicListPinned,
+} from "@/hooks/epic/use-epic-list-pinned-query";
 import { useEpicReorderPinned } from "@/hooks/epic/use-epic-reorder-pinned-mutation";
 import {
   LIST_CLOUD_TASKS_REQUEST,
@@ -610,5 +613,95 @@ describe("useEpicReorderPinned", () => {
       expect(pinnedIds(rendered.result.current.list.data)).toEqual(["c", "d"]);
     });
     expect(toast.error).toHaveBeenCalledWith("Couldn't save the order.");
+  });
+
+  it("cancels an epic.listPinned refetch started while reorder is in flight so its stale pre-save answer cannot overwrite the saved order or replica", async () => {
+    const initial = pinnedPage("10", ["a", "b"]);
+    const fixture = createFixture(initial);
+    let listCalls = 0;
+    let notifyMidFlightRefetchStarted: () => void = () => undefined;
+    const midFlightRefetchStarted = new Promise<void>((resolve) => {
+      notifyMidFlightRefetchStarted = resolve;
+    });
+    let resolveMidFlightRefetch: (page: ListPinnedTasksResponse) => void = () =>
+      undefined;
+    fixture.setListHandler(() => {
+      listCalls += 1;
+      if (listCalls === 1) return initial;
+      notifyMidFlightRefetchStarted();
+      return new Promise<ListPinnedTasksResponse>((resolve) => {
+        resolveMidFlightRefetch = resolve;
+      });
+    });
+
+    let notifyReorderDispatched: () => void = () => undefined;
+    const reorderDispatched = new Promise<void>((resolve) => {
+      notifyReorderDispatched = resolve;
+    });
+    let resolveReorder: (value: ReorderPinnedTasksResponse) => void = () =>
+      undefined;
+    fixture.setReorderHandler(() => {
+      notifyReorderDispatched();
+      return new Promise<ReorderPinnedTasksResponse>((resolve) => {
+        resolveReorder = resolve;
+      });
+    });
+
+    const rendered = renderHook(() => usePinnedHarness(), {
+      wrapper: fixture.Wrapper,
+    });
+    await waitFor(() =>
+      expect(pinnedIds(rendered.result.current.list.data)).toEqual(["a", "b"]),
+    );
+
+    let mutationPromise: Promise<ReorderPinnedTasksResponse> | null = null;
+    act(() => {
+      mutationPromise = rendered.result.current.reorder.mutateAsync({
+        taskIds: ["b", "a"],
+        expectedVersion: "10",
+        optimisticTasks: [taskLight("b", null), taskLight("a", null)],
+      });
+    });
+    await reorderDispatched;
+
+    // A debounced historyInvalidation triggers epic.listPinned while reorder is still in flight.
+    const invalidationPromise = invalidateEpicListPinned(
+      fixture.queryClient,
+      null,
+    );
+    await midFlightRefetchStarted;
+    await waitFor(() =>
+      expect(rendered.result.current.list.fetchStatus).toBe("fetching"),
+    );
+
+    // Reorder saves at version "11"; onSuccess cancels the in-flight refetch before writing.
+    await act(async () => {
+      resolveReorder({ saved: true, version: "11" });
+      if (mutationPromise !== null) {
+        await mutationPromise;
+      }
+      await invalidationPromise;
+    });
+
+    // The in-flight refetch was cancelled before its pre-save response ever arrived.
+    expect(rendered.result.current.list.fetchStatus).toBe("idle");
+    expect(rendered.result.current.list.data?.version).toBe("11");
+    expect(pinnedIds(rendered.result.current.list.data)).toEqual(["b", "a"]);
+
+    // Even when that pre-save read resolves afterward with stale version "10", cache and replica keep "11".
+    await act(async () => {
+      resolveMidFlightRefetch(pinnedPage("10", ["a", "b"]));
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+
+    expect(rendered.result.current.list.data?.version).toBe("11");
+    expect(pinnedIds(rendered.result.current.list.data)).toEqual(["b", "a"]);
+    const saved = viewReplicaStore.read(
+      pinnedReplicaService,
+      pinnedReplicaAddress(VIEWER, POOL_TIER),
+    );
+    expect(saved?.page.version).toBe("11");
+    expect(pinnedIds(saved?.page)).toEqual(["b", "a"]);
   });
 });

@@ -138,6 +138,13 @@ export function useEpicReorderPinned() {
         if (response.saved) {
           refusalSeqRef.current += 1;
           refreshedRef.current = null;
+          // Cancel any `epic.listPinned` read started while the reorder was in
+          // flight (such as a debounced `historyInvalidation` from an earlier
+          // change) so its pre-save response cannot overwrite the saved order.
+          await queryClient.cancelQueries(
+            { queryKey: ctx.queryKey, exact: true },
+            { revert: true },
+          );
           const savedPage: ListPinnedTasksResponse = {
             version: response.version,
             tasks: [...variables.optimisticTasks],
