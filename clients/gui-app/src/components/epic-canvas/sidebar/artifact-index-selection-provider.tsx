@@ -113,12 +113,19 @@ export function ArtifactIndexSelectionProvider(props: {
       pending.set(null, acknowledgedRoot.id);
     return pending;
   }, [acknowledgedChildren, acknowledgedRoot, pendingRoot]);
-  const pendingCreates = useMemo(() => {
-    const pending = new Map<string | null, string>(childCreates);
-    const root = pendingRoot ?? acknowledgedRoot;
-    if (root !== null) pending.set(null, root.name);
-    return pending;
-  }, [acknowledgedRoot, childCreates, pendingRoot]);
+  const { pendingCreates, outstandingCreateCount } = useMemo(() => {
+    // The create reply first supplies the ID the layout can match to a range.
+    const pending = new Map<string | null, string>();
+    let outstanding = pendingRoot === null ? 0 : 1;
+    for (const [parentId, name] of childCreates) {
+      if (acknowledgedChildren.has(parentId)) pending.set(parentId, name);
+      else outstanding += 1;
+    }
+    if (acknowledgedRoot !== null && pendingRoot === null) {
+      pending.set(null, acknowledgedRoot.name);
+    }
+    return { pendingCreates: pending, outstandingCreateCount: outstanding };
+  }, [acknowledgedChildren, acknowledgedRoot, childCreates, pendingRoot]);
   const commands = useEpicStore((state) => state.writeCommands);
   const { edits, deleted } = useMemo(
     () => artifactWriteOverlay(commands),
@@ -261,6 +268,8 @@ export function ArtifactIndexSelectionProvider(props: {
       collapse,
       collapseAll,
       pendingCreates,
+      childCreates,
+      outstandingCreateCount,
       onPendingChildChange,
       onChildCreated,
       optimisticWrites: edits,
@@ -275,6 +284,8 @@ export function ArtifactIndexSelectionProvider(props: {
       collapse,
       collapseAll,
       pendingCreates,
+      childCreates,
+      outstandingCreateCount,
       onPendingChildChange,
       onChildCreated,
       edits,

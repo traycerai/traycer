@@ -104,10 +104,24 @@ export function ArtifactIndexTreePanelBody(props: {
 }) {
   const index = useSidebarArtifactIndexTree();
   if (index === null) return null;
+  const { outstandingCreateCount } = index;
   return (
-    <ArtifactPanelSearchShell epicId={props.epicId} tabId={props.tabId}>
-      <IndexTreeViewport index={index} tabId={props.tabId} />
-    </ArtifactPanelSearchShell>
+    <div className="flex min-h-0 flex-1 flex-col">
+      {outstandingCreateCount > 0 ? (
+        <div
+          role="status"
+          data-testid="epic-sidebar-create-progress"
+          className="shrink-0 px-2 py-1 text-ui-xs text-muted-foreground"
+        >
+          {outstandingCreateCount === 1
+            ? "Creating artifact…"
+            : "Creating artifacts…"}
+        </div>
+      ) : null}
+      <ArtifactPanelSearchShell epicId={props.epicId} tabId={props.tabId}>
+        <IndexTreeViewport index={index} tabId={props.tabId} />
+      </ArtifactPanelSearchShell>
+    </div>
   );
 }
 
@@ -380,7 +394,7 @@ function IndexedArtifactRow(
   const optimistic = index.optimisticWrites.get(id);
   const canEdit = edit && row.current;
   const canMutate = canEdit && !disconnected;
-  const childPending = index.pendingCreates.get(id) ?? null;
+  const childPending = index.childCreates.get(id) ?? null;
   if (level === undefined) return null;
   const positionKey = level.selectionChain.at(-1);
   const toggleSelection = (): void => {
@@ -400,7 +414,9 @@ function IndexedArtifactRow(
       posInSet={row.offset + 1}
       setSize={level.level.size}
       gapAbove={false}
-      hasChildren={row.row.childCount > 0 || childPending !== null}
+      hasChildren={
+        row.row.childCount > 0 || row.expanded || index.pendingCreates.has(id)
+      }
       expanded={row.expanded}
       pendingChildName={childPending}
       canEdit={canEdit}
