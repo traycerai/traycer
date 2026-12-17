@@ -22,9 +22,7 @@ export const SET_PINNED_LOCAL_HOME_MINOR = 1;
  * against every host on the released line.
  *
  * It stops being correct the moment a host grows the local arm, and nothing in
- * a `@1.0` response distinguishes the two - which is exactly the shape of
- * `negotiatedListTasksServesLocalFirst`, and this predicate is deliberately
- * its twin rather than a second mechanism.
+ * a `@1.0` response distinguishes the two.
  *
  * FAILS CLOSED on both non-version answers, which are different facts that
  * warrant the same answer here:

@@ -551,7 +551,7 @@ describe("<CurrentTasksSection />", () => {
     );
     // Computer negotiated epic.listTasks, NOT epic.listPinned -> pool serves epic.listPinned.
     recordNegotiatedHostManifest(mockLocalHostEntry.hostId, {
-      "epic.listTasks": { major: 1, minor: 6 },
+      "epic.listTasks": { major: 1, minor: 11 },
       "epic.setPinned": { major: 1, minor: 1 },
     });
     testState.listPeerId = mockLocalHostEntry.hostId;

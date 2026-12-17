@@ -129,7 +129,7 @@ function createHistoryRouter(owner: { current: string }) {
   let preGuardObservation: PreGuardObservation | null = null;
   let guardRedirect: unknown;
   recordNegotiatedHostManifest(hostId, {
-    "epic.listTasks": { major: 1, minor: 6 },
+    "epic.listTasks": { major: 1, minor: 11 },
   });
 
   const realBeforeLoad = EpicsIndexRoute.options.beforeLoad as (args: {

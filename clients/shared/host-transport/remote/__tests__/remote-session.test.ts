@@ -2920,7 +2920,7 @@ describe("RemoteSession pending unary dispatch provenance", () => {
     async () => {
       const relay = new FakeRelayHost();
       relay.optionalRpcManifest = {
-        "epic.listTasks": { major: 1, minor: 5 },
+        "epic.create": { major: 1, minor: 0 },
       };
       const session = await readySession(relay, null, null);
       try {
@@ -2933,7 +2933,7 @@ describe("RemoteSession pending unary dispatch provenance", () => {
             null,
             undefined,
             false,
-            { method: "epic.listTasks", version: { major: 1, minor: 6 } },
+            { method: "epic.create", version: { major: 1, minor: 1 } },
           )
           .then(
             () => null,
@@ -4334,7 +4334,7 @@ describe("RemoteSession negotiated-manifest publication", () => {
     async () => {
       const relay = new FakeRelayHost();
       relay.optionalRpcManifest = {
-        "epic.listTasks": { major: 1, minor: 5 },
+        "epic.create": { major: 1, minor: 0 },
       };
       const lease = new MutableBearerLease("token", "user-1");
       const session = buildSession(relay, lease, null);
@@ -4344,8 +4344,8 @@ describe("RemoteSession negotiated-manifest publication", () => {
 
         const error: unknown = await session
           .sendUnary("host.status", {}, null, null, null, undefined, false, {
-            method: "epic.listTasks",
-            version: { major: 1, minor: 6 },
+            method: "epic.create",
+            version: { major: 1, minor: 1 },
           })
           .then(
             () => null,
@@ -4371,7 +4371,7 @@ describe("RemoteSession negotiated-manifest publication", () => {
       // what stopped it.
       const relay = new FakeRelayHost();
       relay.optionalRpcManifest = {
-        "epic.listTasks": { major: 1, minor: 6 },
+        "epic.create": { major: 1, minor: 1 },
       };
       const lease = new MutableBearerLease("token", "user-1");
       const session = buildSession(relay, lease, null);
@@ -4381,8 +4381,8 @@ describe("RemoteSession negotiated-manifest publication", () => {
 
         const error: unknown = await session
           .sendUnary("host.status", {}, null, null, null, undefined, false, {
-            method: "epic.listTasks",
-            version: { major: 1, minor: 6 },
+            method: "epic.create",
+            version: { major: 1, minor: 1 },
           })
           .then(
             () => null,

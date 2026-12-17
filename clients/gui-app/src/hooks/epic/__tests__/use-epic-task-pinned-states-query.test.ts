@@ -379,7 +379,7 @@ describe("combineLocalPinReadings", () => {
     expect(readings.has("epic-cloud-pinned")).toBe(false);
   });
 
-  it("ignores a row with no `home` at all - a `@1.5` host answering", () => {
+  it("ignores a row with no `home` at all", () => {
     const readings = combineLocalPinReadings([
       {
         data: { tasks: [homedRow("epic-1", false, undefined)], hasMore: false },
@@ -521,7 +521,7 @@ describe("keepAnsweredOverTransientUnknown", () => {
   // `not-found-or-not-permitted` are ACCESS answers - the account lost the
   // task, or was never shown it - and keeping the earlier `found` over one of
   // these would leave a live Pin control on a task the account can no longer
-  // write. `transport`/`server`/`auth`/`unexpected-response`/`legacy` stay
+  // write. `transport`/`server`/`auth`/`unexpected-response` stay
   // transient and still keep the earlier `found`, which the first test in
   // this describe already covers for `transport`; the third case here just
   // pins that down alongside the two new ones for contrast.
