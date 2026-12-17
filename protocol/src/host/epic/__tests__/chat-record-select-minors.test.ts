@@ -8,6 +8,7 @@ import {
   LIST_CHAT_RECORDS_MAX_IDS,
   LIST_CHAT_RECORDS_PAGE_MAX_BYTES,
   LIST_CHAT_RECORDS_PAGE_MAX_ROWS,
+  rowsAnswerForIds,
 } from "@traycer/protocol/host/epic/chat-records";
 import { LIST_CLOUD_CHATS_ARCHIVED_FILTER_MINOR } from "@traycer/protocol/host/epic/cloud-chat";
 import { CHAT_SEARCH_MAX_QUERY_CHARS } from "@traycer/protocol/host/chat-search/schemas";
@@ -393,6 +394,151 @@ describe("epic.listChatRecords select reply invariants", () => {
     expect(accepts({ kind: "rows", chats: [row], absent: [row.chatId] })).toBe(
       false,
     );
+  });
+
+  describe("notChat", () => {
+    it("parses back as sent when present", () => {
+      const named = {
+        kind: "rows",
+        chats: [row],
+        absent: ["chat-9"],
+        notChat: ["agent-1"],
+      };
+      expect(responseSchema.parse(named)).toEqual(named);
+    });
+
+    it("names an id once, and never one in chats or absent", () => {
+      expect(
+        accepts({
+          kind: "rows",
+          chats: [],
+          absent: [],
+          notChat: ["agent-1", "agent-1"],
+        }),
+      ).toBe(false);
+      expect(
+        accepts({
+          kind: "rows",
+          chats: [row],
+          absent: [],
+          notChat: [row.chatId],
+        }),
+      ).toBe(false);
+      expect(
+        accepts({
+          kind: "rows",
+          chats: [],
+          absent: ["chat-9"],
+          notChat: ["chat-9"],
+        }),
+      ).toBe(false);
+    });
+
+    it("treats ids differing only in case as different ids", () => {
+      expect(
+        accepts({
+          kind: "rows",
+          chats: [{ ...row, chatId: "chat-a" }],
+          absent: ["Chat-A"],
+          notChat: ["CHAT-A"],
+        }),
+      ).toBe(true);
+    });
+
+    it("counts toward the ids a rows answer may name", () => {
+      const rows = (chats: number, absent: number, notChat: number) =>
+        accepts({
+          kind: "rows",
+          chats: rowsNamed(chats),
+          absent: idsNamed(absent).map((id) => `absent-${id}`),
+          notChat: idsNamed(notChat).map((id) => `agent-${id}`),
+        });
+      expect(rows(20, 20, 10)).toBe(true);
+      expect(rows(20, 20, 11)).toBe(false);
+      expect(rows(0, 0, LIST_CHAT_RECORDS_MAX_IDS)).toBe(true);
+      expect(rows(0, 0, LIST_CHAT_RECORDS_MAX_IDS + 1)).toBe(false);
+    });
+  });
+});
+
+describe("a rows answer against the ids it was asked for", () => {
+  const asked = ["chat-0", "chat-1", "agent-2"];
+
+  it("accepts each asked id exactly once across chats, absent and notChat", () => {
+    const answer = {
+      kind: "rows",
+      chats: rowsNamed(1),
+      absent: ["chat-1"],
+      notChat: ["agent-2"],
+    };
+    expect(rowsAnswerForIds(asked, answer)).toEqual(answer);
+    const withoutNotChat = {
+      kind: "rows",
+      chats: rowsNamed(1),
+      absent: ["chat-1"],
+    };
+    expect(rowsAnswerForIds(["chat-0", "chat-1"], withoutNotChat)).toEqual(
+      withoutNotChat,
+    );
+  });
+
+  it("accepts the ids in any order, each under its own spelling", () => {
+    const answer = {
+      kind: "rows",
+      chats: [{ ...row, chatId: "Chat-A" }],
+      absent: ["chat-a"],
+      notChat: ["CHAT-A"],
+    };
+    expect(rowsAnswerForIds(["CHAT-A", "chat-a", "Chat-A"], answer)).toEqual(
+      answer,
+    );
+  });
+
+  it("refuses an answer that leaves out an asked id or names another", () => {
+    expect(
+      rowsAnswerForIds(asked, {
+        kind: "rows",
+        chats: rowsNamed(1),
+        absent: ["chat-1"],
+      }),
+    ).toBeNull();
+    expect(
+      rowsAnswerForIds(asked, {
+        kind: "rows",
+        chats: rowsNamed(1),
+        absent: ["chat-1"],
+        notChat: ["agent-3"],
+      }),
+    ).toBeNull();
+  });
+
+  it("refuses an id answered under another spelling", () => {
+    expect(
+      rowsAnswerForIds(asked, {
+        kind: "rows",
+        chats: rowsNamed(1),
+        absent: ["Chat-1"],
+        notChat: ["agent-2"],
+      }),
+    ).toBeNull();
+  });
+
+  it("refuses a reply the response schema does not accept, or another arm", () => {
+    expect(
+      rowsAnswerForIds(["chat-1"], {
+        kind: "rows",
+        chats: [],
+        absent: ["chat-1"],
+        notChat: null,
+      }),
+    ).toBeNull();
+    expect(
+      rowsAnswerForIds([row.chatId], {
+        kind: "page",
+        chats: [row],
+        next: null,
+      }),
+    ).toBeNull();
   });
 });
 

@@ -1994,8 +1994,9 @@ function refineRowsReply(
   response: Extract<ListChatRecordsReplyV113, { kind: "rows" }>,
   context: z.RefinementCtx,
 ): void {
+  const notChat = response.notChat ?? [];
   if (
-    response.chats.length + response.absent.length >
+    response.chats.length + response.absent.length + notChat.length >
     LIST_CHAT_RECORDS_MAX_IDS
   ) {
     context.addIssue({
@@ -2010,6 +2011,7 @@ function refineRowsReply(
     context,
   );
   refineDistinctChatIds(response.absent, "absent", context);
+  refineDistinctChatIds(notChat, "notChat", context);
   const answered = new Set(response.chats.map((row) => row.chatId));
   response.absent.forEach((id, index) => {
     if (answered.has(id)) {
@@ -2017,6 +2019,16 @@ function refineRowsReply(
         code: "custom",
         path: ["absent", index],
         message: "An id with a row in `chats` is not `absent`.",
+      });
+    }
+  });
+  const absent = new Set(response.absent);
+  notChat.forEach((id, index) => {
+    if (answered.has(id) || absent.has(id)) {
+      context.addIssue({
+        code: "custom",
+        path: ["notChat", index],
+        message: "An id in `notChat` is neither in `chats` nor `absent`.",
       });
     }
   });
@@ -2077,6 +2089,10 @@ const listChatRecordsResponseV113ArmsSchema = lazySchema(() =>
         .array(chatRecordSummaryV112Schema)
         .max(LIST_CHAT_RECORDS_MAX_IDS),
       absent: z.array(z.string().min(1)).max(LIST_CHAT_RECORDS_MAX_IDS),
+      notChat: z
+        .array(z.string().min(1))
+        .max(LIST_CHAT_RECORDS_MAX_IDS)
+        .optional(),
     }),
   ]),
 );
@@ -2095,11 +2111,17 @@ const listChatRecordsResponseV113ArmsSchema = lazySchema(() =>
  * - `page` (for `archived` and `search`): at most `limit` rows, encoding to at
  *   most {@link LIST_CHAT_RECORDS_PAGE_MAX_BYTES} unless it holds a single
  *   row. `next` continues it, and is `null` on the last page.
- * - `rows` (for `ids`): each requested id once, either as its winner's row in
- *   `chats` or in `absent`, so the two together name at most
- *   {@link LIST_CHAT_RECORDS_MAX_IDS} ids. `absent` means no visible winner for that id in a
- *   complete, successful, authorized answer; a server that cannot give such an
- *   answer fails the request. It is never proof of deletion.
+ * - `rows` (for `ids`): each requested id once, as its winner's row in
+ *   `chats`, in `absent` or in `notChat`, so the three together name at most
+ *   {@link LIST_CHAT_RECORDS_MAX_IDS} ids ({@link rowsAnswerForIds}).
+ *   `absent` means no visible winner for that id in a complete, successful,
+ *   authorized answer. It is never proof of deletion. `notChat` means a
+ *   complete, authorized read established that the id's visible winner is
+ *   not a chat, such as a terminal agent, and has no chat row to answer with;
+ *   omitted, it is empty. A chat whose row cannot be read is not `notChat`.
+ *   Where an address hint, incomplete evidence, an unreadable or invalid row,
+ *   or a failed authorization keeps a server from placing an id in one of
+ *   the three, it fails the request.
  */
 export const listChatRecordsResponseV113Schema = lazySchema(() =>
   listChatRecordsResponseV113ArmsSchema.superRefine(refineSelectReply),
@@ -2107,3 +2129,32 @@ export const listChatRecordsResponseV113Schema = lazySchema(() =>
 export type ListChatRecordsResponseV113 = z.infer<
   typeof listChatRecordsResponseV113Schema
 >;
+
+/**
+ * The `rows` answer to an `ids` select, as a caller may use it: `value`
+ * parsed against the `@1.13` response schema, a `rows` answer, and one that
+ * accounts for exactly the ids the request named: each once, in `chats`,
+ * `absent` or `notChat`, spelled exactly as requested, in any order, and no
+ * other id. `null` otherwise, which the caller treats as a failed read. The
+ * schema alone cannot check the partition, since it does not see the request.
+ */
+export function rowsAnswerForIds(
+  ids: readonly string[],
+  value: unknown,
+): Extract<ListChatRecordsResponseV113, { kind: "rows" }> | null {
+  const parsed = listChatRecordsResponseV113Schema.safeParse(value);
+  if (!parsed.success || parsed.data.kind !== "rows") return null;
+  const response = parsed.data;
+  const named = [
+    ...response.chats.map((row) => row.chatId),
+    ...response.absent,
+    ...(response.notChat ?? []),
+  ];
+  const requested = new Set(ids);
+  return requested.size === ids.length &&
+    named.length === ids.length &&
+    new Set(named).size === named.length &&
+    named.every((id) => requested.has(id))
+    ? response
+    : null;
+}
