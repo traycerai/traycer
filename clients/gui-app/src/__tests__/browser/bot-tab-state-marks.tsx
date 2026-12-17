@@ -108,6 +108,10 @@ const CHATS: ReadonlyArray<ChatProjection> = [
   chat("bot-approval", "Approval bot", { chatKind: "bot" }),
   chat("bot-failed", "Failed bot", { chatKind: "bot" }),
   chat("bot-idle", "Idle bot", { chatKind: "bot" }),
+  chat("thread-failed", "Failed thread", {
+    chatKind: "thread",
+    threadOf: "bot-idle",
+  }),
 ];
 
 const TILES: ReadonlyArray<EpicCanvasTileRef> = CHATS.map((entry) => ({
@@ -206,6 +210,14 @@ botTabStates.setState(
     ],
     [
       "bot-failed",
+      {
+        mark: "failed",
+        hostId: FIXTURE_HOST_ID,
+        ownerUserId: FIXTURE_OWNER_ID,
+      },
+    ],
+    [
+      "thread-failed",
       {
         mark: "failed",
         hostId: FIXTURE_HOST_ID,

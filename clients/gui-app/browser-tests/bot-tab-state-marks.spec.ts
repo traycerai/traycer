@@ -56,7 +56,9 @@ async function moveOutsideStrip(page: Page): Promise<void> {
   await settleAnimations(page);
 }
 
-test("the five bot tabs carry the seeded state marks", async ({ page }) => {
+test("the bot tabs and the thread tab carry the seeded state marks", async ({
+  page,
+}) => {
   const strip = await visit(page, "light");
   for (const [title, mark] of [
     ["Working bot", "working"],
@@ -71,21 +73,35 @@ test("the five bot tabs carry the seeded state marks", async ({ page }) => {
   await expect(
     tab(strip, "Idle bot").getByTestId("bot-tab-state-mark"),
   ).toHaveCount(0);
+  await expect(
+    tab(strip, "Failed thread").getByTestId("bot-tab-state-mark"),
+  ).toHaveAttribute("data-mark", "failed");
 });
 
-test("the mark keeps the tab width and title offset", async ({ page }) => {
+/** Clearing `chatId`'s mark moves neither the width of its tab nor its title. */
+async function expectMarkKeepsLayout(
+  page: Page,
+  input: {
+    readonly title: string;
+    readonly chatId: string;
+    readonly mark: "reply" | "failed";
+  },
+): Promise<void> {
   const strip = await visit(page, "light");
-  const marked = tab(strip, "Reply bot");
+  const marked = tab(strip, input.title);
   await expect(marked.getByTestId("bot-tab-state-mark")).toHaveAttribute(
     "data-mark",
-    "reply",
+    input.mark,
   );
-  const title = marked.getByText("Reply bot", { exact: true }).first();
+  const title = marked.getByText(input.title, { exact: true }).first();
   const beforeTab = await marked.boundingBox();
   const beforeTitle = await title.boundingBox();
   if (beforeTab === null || beforeTitle === null)
     throw new Error("tab did not lay out");
-  await page.evaluate(() => window.__setBotTabMark("bot-reply", null));
+  await page.evaluate(
+    (chatId) => window.__setBotTabMark(chatId, null),
+    input.chatId,
+  );
   await expect(marked.getByTestId("bot-tab-state-mark")).toHaveCount(0);
   await nextFrames(page, 2);
   const afterTab = await marked.boundingBox();
@@ -96,6 +112,24 @@ test("the mark keeps the tab width and title offset", async ({ page }) => {
   expect(
     Math.abs(beforeTitle.x - beforeTab.x - (afterTitle.x - afterTab.x)),
   ).toBeLessThan(LIMIT);
+}
+
+test("the mark keeps the tab width and title offset", async ({ page }) => {
+  await expectMarkKeepsLayout(page, {
+    title: "Reply bot",
+    chatId: "bot-reply",
+    mark: "reply",
+  });
+});
+
+test("a thread tab's mark keeps the tab width and title offset", async ({
+  page,
+}) => {
+  await expectMarkKeepsLayout(page, {
+    title: "Failed thread",
+    chatId: "thread-failed",
+    mark: "failed",
+  });
 });
 
 for (const theme of ["light", "dark"] as const) {

@@ -60,6 +60,8 @@ function summary(
       pendingMove: false,
     },
     state: botState,
+    groupActivity: botState.activity,
+    groupFailed: botState.failed,
     threads: [],
     archivedThreadIds: [],
     failedHostIds: [],

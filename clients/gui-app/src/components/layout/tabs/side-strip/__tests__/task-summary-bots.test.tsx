@@ -8,14 +8,15 @@ import {
   useHostNotificationsStore,
 } from "@/stores/notifications/host-notifications-store";
 import { useThreadReadStore } from "@/stores/task-bots/thread-read-store";
-import { TaskSummaryIdleLine } from "../task-summary-bots";
+import { TaskFailedRead, TaskSummaryIdleLine } from "../task-summary-bots";
 import { chatProjection, coolAllEpics, warmEpic } from "./warm-epic-fixture";
 
 /**
  * What the selected Tasks-list row says of its task's bots: one winner, as it
  * always has, in the order needs you, working (in a turn or in the
  * background, with its workers' count), failed, then resting. The Bots panel's
- * three marks do not change it.
+ * three marks do not change it. A thread's marks and its workers' are its own
+ * row's: the line leaves them out, and the task's Failed read still counts them.
  */
 
 const TASK = "task-summary";
@@ -50,6 +51,32 @@ function warm(workers: ReadonlyArray<string>): void {
         updatedAt: 2,
       }),
     ),
+  ]);
+}
+
+/** The bot with a thread, and a worker under the thread. */
+function warmWithThread(): void {
+  warmEpic(TASK, [
+    chatProjection("bot", {
+      title: "Bot",
+      chatKind: "bot",
+      hostId: HOST,
+      updatedAt: 5,
+    }),
+    chatProjection("thread", {
+      title: "Thread",
+      chatKind: "thread",
+      threadOf: "bot",
+      hostId: HOST,
+      updatedAt: 3,
+    }),
+    chatProjection("thread-worker", {
+      title: "Thread worker",
+      chatKind: "agent",
+      parentId: "thread",
+      hostId: HOST,
+      updatedAt: 2,
+    }),
   ]);
 }
 
@@ -206,5 +233,63 @@ describe("the selected row's line for the bot that moved last", () => {
       byChatId: { bot: { lastSeenAt: 1 } },
     });
     expect(line()).toMatch(/^Replied · \S+/);
+  });
+});
+
+describe("a thread's failure on the selected row", () => {
+  it.each(["thread", "thread-worker"])(
+    "leaves the idle line at Idle for a failure of %s, and the task's Failed read says failed",
+    (failedId) => {
+      warmWithThread();
+      fail(failedId);
+
+      expect(line()).toMatch(/^Idle \u00b7 \S+/);
+      cleanup();
+
+      const { container } = render(
+        <QueryClientProvider client={new QueryClient()}>
+          <TaskFailedRead taskId={TASK} fallback={false}>
+            {(failed) => (failed ? "task failed" : "task ok")}
+          </TaskFailedRead>
+        </QueryClientProvider>,
+      );
+      expect(container.textContent).toBe("task failed");
+    },
+  );
+
+  it("leaves the task's Failed read false for a live worker of an archived thread whose failure is unread", () => {
+    warmEpic(TASK, [
+      chatProjection("bot", {
+        title: "Bot",
+        chatKind: "bot",
+        hostId: HOST,
+        updatedAt: 5,
+      }),
+      chatProjection("gone", {
+        title: "Gone",
+        chatKind: "thread",
+        threadOf: "bot",
+        hostId: HOST,
+        archivedAt: 9,
+        updatedAt: 3,
+      }),
+      chatProjection("gone-worker", {
+        title: "Gone worker",
+        chatKind: "agent",
+        parentId: "gone",
+        hostId: HOST,
+        updatedAt: 2,
+      }),
+    ]);
+    fail("gone-worker");
+
+    const { container } = render(
+      <QueryClientProvider client={new QueryClient()}>
+        <TaskFailedRead taskId={TASK} fallback={false}>
+          {(failed) => (failed ? "task failed" : "task ok")}
+        </TaskFailedRead>
+      </QueryClientProvider>,
+    );
+    expect(container.textContent).toBe("task ok");
   });
 });

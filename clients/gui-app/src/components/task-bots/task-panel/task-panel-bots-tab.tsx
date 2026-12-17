@@ -17,7 +17,10 @@ import { useMutation, type Mutation } from "@tanstack/react-query";
 import type { CloudChatSummaryV13 } from "@traycer/protocol/host/epic/cloud-chat-kind";
 import { useMutationStateOf } from "@/hooks/use-mutation-state-of";
 import { Lock, Plus } from "lucide-react";
-import { WorkingDots } from "@/components/layout/tabs/side-strip/task-list-row";
+import {
+  FailedMark,
+  WorkingDots,
+} from "@/components/layout/tabs/side-strip/task-list-row";
 import {
   rowControlSize,
   SIDEBAR_REVEAL_HIGHLIGHT_CLASS,
@@ -1343,8 +1346,11 @@ function TaskThreadRow(props: {
         )}
         {externalMark}
         <ThreadRowTitle title={title} powers={powers} shown={inDrawer} />
-        {thread.working ? <WorkingDots /> : null}
-        {thread.needsYou ? <PanelNeedsYouDot /> : null}
+        {thread.state.activity === "idle" ? null : <WorkingDots />}
+        {thread.state.needsYou === null ? null : <PanelNeedsYouDot />}
+        {thread.state.failed ? (
+          <FailedMark glyph glyphTestId="thread-failed-glyph" />
+        ) : null}
       </button>
     </ManagedThreadRow>
   );

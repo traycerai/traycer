@@ -15,9 +15,10 @@ import {
 
 /**
  * Gives the tab strips of a task's desktop canvas the marks of the task's
- * bots. One reader per canvas derives them from the bots' summaries, under
- * the indicators of the task's chats; a bot's tab selects its own mark, so
- * a change re-renders only the tabs whose mark changed.
+ * bots and threads. One reader per canvas derives them from the bots'
+ * summaries, under the indicators of the task's chats; a bot's or a thread's
+ * tab selects its own mark, so a change re-renders only the tabs whose mark
+ * changed.
  */
 export function BotTabStatesScope(props: {
   readonly epicId: string;

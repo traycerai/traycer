@@ -287,7 +287,26 @@ function sameFailures(
 
 /** The open task's bots, with their states and the threads written in. */
 export function useOpenTaskBots(epicId: string): ReadonlyArray<TaskBotSummary> {
-  const bots = useOpenTaskBotSummaries(epicId);
+  return useWrittenTaskBots(epicId, useOpenTaskBotSummaries(epicId));
+}
+
+/**
+ * {@link useOpenTaskBots} from the summaries a reader already holds
+ * ({@link useOpenTaskBotSummaries}), so one that reads both reads the task's
+ * activity, prompts and failures once.
+ */
+export function useWrittenTaskBots(
+  epicId: string,
+  summaries: ReadonlyArray<TaskBotSummary>,
+): ReadonlyArray<TaskBotSummary> {
+  const chats = useMaybeEpicStore(
+    (state) => state.chats,
+    EMPTY_PROJECTED_SLICES.chats,
+  );
+  const bots = useMemo(
+    () => sharedWrittenThreads(summaries, chats),
+    [summaries, chats],
+  );
   useMeetThreads(bots);
   const first = useFirstTaskBot(epicId);
   return useMemo(
@@ -296,29 +315,53 @@ export function useOpenTaskBots(epicId: string): ReadonlyArray<TaskBotSummary> {
   );
 }
 
+const writtenBySummaries = new WeakMap<
+  ReadonlyArray<TaskBotSummary>,
+  {
+    readonly chats: ChatsSlice;
+    readonly result: ReadonlyArray<TaskBotSummary>;
+  }
+>();
+
 /**
- * Whether anything in the open task shows an unread failure, as its bots'
- * rows read it: a bot whose own chat, a thread or a worker it lists failed
- * (`TaskBotState.failed`, the same value the bot row's Failed shows). Reads
- * without meeting the task's threads, so a row that only shows the task
- * leaves its threads unread.
+ * `summaries` with each bot's threads cut to those someone has written in,
+ * the same list for every reader of the same summaries and chats.
  */
-export function useOpenTaskFailed(epicId: string): boolean {
-  return useOpenTaskBotSummaries(epicId).some((bot) => bot.state.failed);
+function sharedWrittenThreads(
+  summaries: ReadonlyArray<TaskBotSummary>,
+  chats: ChatsSlice,
+): ReadonlyArray<TaskBotSummary> {
+  const cached = writtenBySummaries.get(summaries);
+  if (cached !== undefined && cached.chats === chats) return cached.result;
+  const writtenIds = new Set(
+    chats.allIds.filter(
+      (id) => Object.hasOwn(chats.byId, id) && threadWritten(chats.byId[id]),
+    ),
+  );
+  const result = writtenThreadsOnly(summaries, writtenIds);
+  writtenBySummaries.set(summaries, { chats, result });
+  return result;
 }
 
 /**
- * {@link useOpenTaskBots} without meeting the threads it reads, for a reader
- * that shows the bots' states without listing their threads (a bot's tab).
+ * Whether anything in the open task shows an unread failure: a bot, a thread
+ * of it or a worker under them, every thread counted, written in or not
+ * (`TaskBotSummary.groupFailed`). Reads without meeting the task's threads,
+ * so a row that only shows the task leaves its threads unread.
+ */
+export function useOpenTaskFailed(epicId: string): boolean {
+  return useOpenTaskBotSummaries(epicId).some((bot) => bot.groupFailed);
+}
+
+/**
+ * The open task's bots with every thread they have, written in or not, and
+ * without meeting them: for a reader that marks chats without listing them
+ * (a bot's or a thread's tab, the task's Failed).
  */
 export function useOpenTaskBotSummaries(
   epicId: string,
 ): ReadonlyArray<TaskBotSummary> {
   const rows = useOpenTaskChatRows();
-  const chats = useMaybeEpicStore(
-    (state) => state.chats,
-    EMPTY_PROJECTED_SLICES.chats,
-  );
   const artifacts = useMaybeEpicStore(
     (state) => state.artifacts,
     EMPTY_PROJECTED_SLICES.artifacts,
@@ -339,35 +382,25 @@ export function useOpenTaskBotSummaries(
         [
           activity,
           artifacts,
-          chats,
           deletedArtifacts,
           uncheckedChatIds,
           epicId,
           failures,
           needsYou,
         ],
-        () => {
-          const writtenIds = new Set(
-            chats.allIds.filter(
-              (id) =>
-                Object.hasOwn(chats.byId, id) && threadWritten(chats.byId[id]),
-            ),
-          );
-          const summaries = summarizeTaskBots({
+        () =>
+          summarizeTaskBots({
             chats: rows,
             artifactIds: taskArtifactIds({ artifacts, deletedArtifacts }),
             uncheckedChatIds,
             activity,
             needsYou,
             failures,
-          });
-          return writtenThreadsOnly(summaries, writtenIds);
-        },
+          }),
       ),
     [
       activity,
       artifacts,
-      chats,
       deletedArtifacts,
       uncheckedChatIds,
       epicId,

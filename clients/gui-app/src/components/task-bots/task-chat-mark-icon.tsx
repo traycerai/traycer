@@ -60,8 +60,9 @@ export function TaskChatTabIcon(props: {
    */
   readonly mascotSize?: BotMascotSize;
   /**
-   * The live chat tile whose bot wears its state on the mascot's corner
-   * ({@link BotTabMascot}), in the desktop canvas strip only; `null` for none.
+   * The live chat tile whose bot or thread wears its state on the corner of
+   * its mascot or glyph ({@link BotTabMascot}), in the desktop canvas strip
+   * only; `null` for none.
    */
   readonly botStateTile: EpicArtifactRef | null;
 }): ReactNode {
@@ -88,18 +89,21 @@ export function TaskChatTabIcon(props: {
   }
   switch (mark.kind) {
     case "thread":
-      return <ThreadMark className="size-3.5" />;
-    case "bot": {
-      const mascot = (
-        <BotMascot
-          chatId={mark.chatId}
-          appearance={mark.appearance}
-          size={props.mascotSize ?? "xs"}
-        />
+      return (
+        <BotTabMascot tile={props.botStateTile} box="thread">
+          <ThreadMark className="size-3.5" />
+        </BotTabMascot>
       );
-      if (props.botStateTile === null) return mascot;
-      return <BotTabMascot tile={props.botStateTile}>{mascot}</BotTabMascot>;
-    }
+    case "bot":
+      return (
+        <BotTabMascot tile={props.botStateTile} box="mascot">
+          <BotMascot
+            chatId={mark.chatId}
+            appearance={mark.appearance}
+            size={props.mascotSize ?? "xs"}
+          />
+        </BotTabMascot>
+      );
     case "agent":
       return props.worker;
   }

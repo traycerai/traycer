@@ -51,6 +51,8 @@ export function useFirstTaskBot(epicId: string): TaskBotSummary | null {
               ownFailed: false,
               activeWorkers: 0,
             },
+            groupActivity: "working",
+            groupFailed: false,
             threads: [],
             archivedThreadIds: [],
             failedHostIds: [],

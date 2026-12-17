@@ -4,7 +4,12 @@ import { cleanup, render, screen, within } from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act } from "@testing-library/react";
 import type { StoreApi } from "zustand/vanilla";
-import { TabItemIcon } from "@/components/epic-canvas/canvas/tab-strip";
+import {
+  TabItemIcon,
+  TabStrip,
+} from "@/components/epic-canvas/canvas/tab-strip";
+import { TooltipProvider } from "@/components/ui/tooltip";
+import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
 import { TaskChatTabIcon } from "@/components/task-bots/task-chat-mark-icon";
 import { BotTabStatesScope } from "@/components/task-bots/bot-tab-states-scope";
 import {
@@ -81,6 +86,12 @@ vi.mock("@/hooks/agent/use-host-reachability", async (importOriginal) => {
   };
 });
 
+// A tab resolves its bound host's client for renames; these tests render
+// outside a <HostRuntimeProvider>.
+vi.mock("@/hooks/host/use-host-client-for-host-id", () => ({
+  useHostClientForHostId: () => null,
+}));
+
 vi.mock("@/hooks/notifications/use-fleet-notification-indicators", () => ({
   useFleetNotificationIndicators: (input: {
     readonly scopes: ReadonlyArray<{
@@ -146,6 +157,7 @@ beforeEach(() => {
 
 afterEach(() => {
   cleanup();
+  useEpicCanvasStore.setState(useEpicCanvasStore.getInitialState(), true);
   useAuthStore.setState({ profile: null });
   disposeAllChatSessions();
   coolAllEpics();
@@ -288,6 +300,103 @@ function renderWithReader(
   );
 }
 
+const VIEW_TAB_ID = "bot-tab-state-view-tab";
+const GROUP_ID = "bot-tab-state-group";
+
+/**
+ * A task of `chats` whose real canvas tab strip draws a tab for each of
+ * `tileIds`, under the real reader the task canvas mounts around its strips.
+ */
+function renderTaskTabs(
+  chats: ReadonlyArray<ChatProjection>,
+  tileIds: ReadonlyArray<string>,
+) {
+  warmEpic(EPIC, chats);
+  const handle = __getOpenEpicRegistryForTests().peek(EPIC);
+  if (handle === null) throw new Error("task was not opened");
+  const tabs: ReadonlyArray<EpicCanvasTileRef> = tileIds.map((id) => ({
+    id,
+    instanceId: `${id}-tab`,
+    type: "chat",
+    name: "Chat title",
+    hostId: "host-a",
+  }));
+  useEpicCanvasStore.setState({
+    tabsById: {
+      [VIEW_TAB_ID]: { tabId: VIEW_TAB_ID, epicId: EPIC, name: "Task" },
+    },
+    canvasByTabId: {
+      [VIEW_TAB_ID]: {
+        activePaneId: GROUP_ID,
+        root: {
+          kind: "pane",
+          id: GROUP_ID,
+          tabInstanceIds: tabs.map((tab) => tab.instanceId),
+          activeTabId: tabs[0].instanceId,
+          previewTabId: null,
+          activationHistory: [tabs[0].instanceId],
+        },
+        tilesByInstanceId: Object.fromEntries(
+          tabs.map((tab) => [tab.instanceId, tab]),
+        ),
+        sizesByGroupId: {},
+      },
+    },
+  });
+  const queryClient = new QueryClient({
+    defaultOptions: { queries: { retry: false } },
+  });
+  return render(
+    <QueryClientProvider client={queryClient}>
+      <TooltipProvider delayDuration={0}>
+        <EpicSessionContext.Provider value={handle}>
+          <BotTabStatesScope epicId={EPIC}>
+            <TabStrip
+              epicId={EPIC}
+              tabId={VIEW_TAB_ID}
+              groupId={GROUP_ID}
+              tabs={tabs}
+              activeTabId={tabs[0].instanceId}
+              onSelectTab={() => undefined}
+              onCloseTab={() => undefined}
+              onPromotePreview={() => undefined}
+              onSplit={() => undefined}
+              onCloseGroup={() => undefined}
+              onOpenBlankTab={() => undefined}
+              canRenameTabs
+              menuHandlers={{
+                onClose: () => undefined,
+                onCloseOthers: () => undefined,
+                onCloseRight: () => undefined,
+                onCloseAll: () => undefined,
+                onSplit: () => undefined,
+                onRevealInSidebar: () => undefined,
+                onRename: () => undefined,
+              }}
+            />
+          </BotTabStatesScope>
+        </EpicSessionContext.Provider>
+      </TooltipProvider>
+    </QueryClientProvider>,
+  );
+}
+
+const BOT_CHAT = chatProjection("bot", {
+  chatKind: "bot",
+  title: "Bot",
+  userId: "viewer-a",
+});
+
+/** A thread of {@link BOT_CHAT}, written in unless `title` is empty. */
+function threadChat(id: string, title: string): ChatProjection {
+  return chatProjection(id, {
+    chatKind: "thread",
+    threadOf: "bot",
+    title,
+    userId: "viewer-a",
+  });
+}
+
 describe("bot tab state marks", () => {
   it("an idle bot tab keeps its mascot box without a mark", () => {
     renderIcon("bot", null, undefined, {
@@ -298,20 +407,30 @@ describe("bot tab state marks", () => {
     expect(screen.getByTestId("bot-tab-mascot")).not.toBeNull();
     expect(screen.queryByTestId("bot-tab-state-mark")).toBeNull();
   });
-  it.each(["thread", "agent"] as const)(
-    "does not subscribe for %s tabs",
-    (kind) => {
-      const store = createBotTabStatesStore();
-      const subscribe = vi.spyOn(store, "subscribe");
-      renderIcon(kind, null, store, {
-        scope: true,
-        archived: false,
-        published: false,
-      });
-      expect(screen.queryByTestId("bot-tab-mascot")).toBeNull();
-      expect(subscribe).not.toHaveBeenCalled();
-    },
-  );
+  it("subscribes for a thread tab, which wears its glyph box", () => {
+    const store = createBotTabStatesStore();
+    const subscribe = vi.spyOn(store, "subscribe");
+    renderIcon("thread", null, store, {
+      scope: true,
+      archived: false,
+      published: false,
+    });
+    expect(screen.getByTestId("thread-tab-glyph")).not.toBeNull();
+    expect(subscribe).toHaveBeenCalled();
+  });
+
+  it("does not subscribe for an agent tab", () => {
+    const store = createBotTabStatesStore();
+    const subscribe = vi.spyOn(store, "subscribe");
+    renderIcon("agent", null, store, {
+      scope: true,
+      archived: false,
+      published: false,
+    });
+    expect(screen.queryByTestId("thread-tab-glyph")).toBeNull();
+    expect(screen.queryByTestId("bot-tab-mascot")).toBeNull();
+    expect(subscribe).not.toHaveBeenCalled();
+  });
 
   it("a published copy of the bot keeps its mascot box without a mark", () => {
     renderIcon("bot", "working", undefined, {
@@ -758,5 +877,115 @@ describe("bot tab state marks", () => {
     await act(() => unreachableHostIds.delete("host-a"));
     view.rerender(icon());
     expect(screen.getByTestId("bot-tab-state-mark")).not.toBeNull();
+  });
+  describe("a thread's tab and its bot's tab", () => {
+    const THREAD = "thread";
+
+    function markOf(tabId: string): HTMLElement | null {
+      return within(screen.getByTestId(`tab-item-${tabId}-tab`)).queryByTestId(
+        "bot-tab-state-mark",
+      );
+    }
+
+    it("marks a thread's tab for a worker of its own that works, and not its bot's", () => {
+      __setAgentActivityStateForTests(
+        { [EPIC]: { working: ["worker"], turn: ["worker"] } },
+        "local",
+        "connected",
+      );
+      renderTaskTabs(
+        [
+          BOT_CHAT,
+          threadChat(THREAD, "Why"),
+          chatProjection("worker", {
+            chatKind: "agent",
+            parentId: THREAD,
+            userId: "viewer-a",
+          }),
+        ],
+        ["bot", THREAD],
+      );
+
+      expect(markOf("bot")).toBeNull();
+      expect(markOf(THREAD)?.getAttribute("data-mark")).toBe("working");
+    });
+
+    it.each([
+      ["Failed", "failed"],
+      ["Needs you", "reply"],
+      ["Working", "working"],
+    ] as const)(
+      "a thread's tab wears %s as a bot's tab does, over a 14px glyph box",
+      (label, mark) => {
+        if (mark === "failed") {
+          failureAnswers.byHost.set("host-a", {
+            epics: {},
+            chats: { [THREAD]: FAILED },
+            complete: true,
+          });
+        } else if (mark === "working") {
+          __setAgentActivityStateForTests(
+            { [EPIC]: { working: [THREAD], turn: [THREAD] } },
+            "local",
+            "connected",
+          );
+        } else {
+          holdChatSession({
+            epicId: EPIC,
+            chatId: THREAD,
+            connectionStatus: "open",
+            pendingApprovals: [],
+          });
+          const session = __getChatSessionRegistryForTests().peek(
+            EPIC,
+            THREAD,
+            "host-a",
+          );
+          if (session === null) throw new Error("no chat session");
+          session.store.setState({
+            pendingInterviews: [{ blockId: "question", requestedAt: 1 }],
+          });
+        }
+        renderTaskTabs([BOT_CHAT, threadChat(THREAD, "Why")], ["bot", THREAD]);
+
+        expect(markOf("bot")).toBeNull();
+        expect(markOf(THREAD)?.getAttribute("data-mark")).toBe(mark);
+        expect(
+          within(screen.getByTestId(`tab-item-${THREAD}-tab`)).getByLabelText(
+            label,
+          ),
+        ).not.toBeNull();
+        expect(screen.getByTestId("thread-tab-glyph").className).toContain(
+          "size-3.5",
+        );
+      },
+    );
+
+    it("gives a thread that only waits in the background, or rests, no mark", () => {
+      __setAgentActivityStateForTests(
+        { [EPIC]: { working: [THREAD], turn: [] } },
+        "local",
+        "connected",
+      );
+      renderTaskTabs(
+        [BOT_CHAT, threadChat(THREAD, "Why"), threadChat("resting", "Rest")],
+        [THREAD, "resting"],
+      );
+
+      expect(markOf(THREAD)).toBeNull();
+      expect(markOf("resting")).toBeNull();
+      expect(screen.getAllByTestId("thread-tab-glyph")).toHaveLength(2);
+    });
+
+    it("marks an untitled thread's tab Working in its first turn", () => {
+      __setAgentActivityStateForTests(
+        { [EPIC]: { working: [THREAD], turn: [THREAD] } },
+        "local",
+        "connected",
+      );
+      renderTaskTabs([BOT_CHAT, threadChat(THREAD, "")], [THREAD]);
+
+      expect(markOf(THREAD)?.getAttribute("data-mark")).toBe("working");
+    });
   });
 });

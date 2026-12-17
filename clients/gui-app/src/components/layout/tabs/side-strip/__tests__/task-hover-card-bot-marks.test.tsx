@@ -281,7 +281,7 @@ describe("a worker's failure on the hover card", () => {
     ]);
   }
 
-  it.each(["w-direct", "w-thread", "w-nested"])(
+  it.each(["w-direct", "w-nested"])(
     "says Failed on the bot for a failed worker %s, and not once it is read",
     (workerId) => {
       warmWithWorkers();
@@ -299,6 +299,27 @@ describe("a worker's failure on the hover card", () => {
       expect(drawnByTestId(row, "side-tab-failed-chip")).toHaveLength(0);
     },
   );
+
+  it("marks the bot for a worker under it that works, and leaves its thread's own state off the bot's row", () => {
+    warmWithWorkers();
+    reportActivity(["w-direct"], []);
+    renderCard(OPEN_TASK);
+    expect(onlyDrawn(cardRows()[0], "bot-activity-word").textContent).toBe(
+      "Working",
+    );
+    cleanup();
+
+    reportActivity(["thread-1", "w-thread"], []);
+    askApproval("thread-1");
+    failChats(["thread-1", "w-thread"]);
+    renderCard(OPEN_TASK);
+
+    const [row] = cardRows();
+    expect(activityWords(row)).toBe("Idle");
+    expect(drawn(row, ".working-dots")).toHaveLength(0);
+    expect(within(row).queryByTestId("bot-needs-you-label")).toBeNull();
+    expect(drawnByTestId(row, "side-tab-failed-chip")).toHaveLength(0);
+  });
 
   it("says no Failed for an archived worker's failure", () => {
     warmWithWorkers();
@@ -351,6 +372,39 @@ describe("the bots the hover card lists past four", () => {
     const names = cardRows().map(nameOf);
     expect(names.slice(0, 2)).toEqual(["Bot 5", "Bot 1"]);
     expect(screen.getByText("1 more bot")).toBeTruthy();
+  });
+
+  it("does not promote a fifth bot whose only state is a failed thread of its own", () => {
+    warmEpic(OPEN_TASK, [
+      ...Array.from({ length: 5 }, (_, index) =>
+        chatProjection(`bot-${String(index + 1)}`, {
+          title: `Bot ${String(index + 1)}`,
+          chatKind: "bot",
+          userId: OWNER,
+          hostId: SESSION_HOST,
+          createdAt: index + 1,
+          updatedAt: 1,
+        }),
+      ),
+      chatProjection("thread-5", {
+        title: "Thread 5",
+        chatKind: "thread",
+        threadOf: "bot-5",
+        userId: OWNER,
+        hostId: SESSION_HOST,
+        updatedAt: 1,
+      }),
+    ]);
+    reportActivity(["bot-4"], []);
+    failChats(["thread-5"]);
+    renderCard(OPEN_TASK);
+
+    expect(cardRows().map(nameOf)).toEqual([
+      "Bot 4",
+      "Bot 1",
+      "Bot 2",
+      "Bot 3",
+    ]);
   });
 
   it("keeps the order bots came in among bots of one rank, and drops the later ones", () => {
