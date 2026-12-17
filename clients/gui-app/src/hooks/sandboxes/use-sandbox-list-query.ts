@@ -75,9 +75,12 @@ export async function recordSandboxRowAnswer(
   client: QueryClient,
   queryKey: readonly unknown[],
   row: SandboxSummary,
+  isCurrentAccount: () => boolean,
 ): Promise<void> {
+  if (!isCurrentAccount()) return;
   if (sandboxRowAnswerUpdate(client, queryKey, row) === null) return;
   await client.cancelQueries({ queryKey, exact: true });
+  if (!isCurrentAccount()) return;
   const current = sandboxRowAnswerUpdate(client, queryKey, row);
   if (current === null) return;
   const next: SandboxListResponse = {

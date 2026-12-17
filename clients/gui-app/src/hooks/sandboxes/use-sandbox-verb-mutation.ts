@@ -133,11 +133,12 @@ export function useSandboxVerb(
           if (result.kind === "ok") {
             // The server's own row, from the answer to this press, never a
             // guess. It belongs to the account that pressed.
-            if (result.sandbox !== undefined && signedInUserId() === startedFor)
+            if (result.sandbox !== undefined)
               await recordSandboxRowAnswer(
                 queryClient,
                 sandboxQueryKeys.list(auth, startedFor),
                 result.sandbox,
+                () => signedInUserId() === startedFor,
               );
             return result.settled
               ? { kind: "settled", state: result.state }

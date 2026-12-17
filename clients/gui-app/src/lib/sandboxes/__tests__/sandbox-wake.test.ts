@@ -775,10 +775,20 @@ describe("wakeSandboxOnPick picker wake terms", () => {
 });
 
 describe("wakeSandboxOnPick a thawed pick", () => {
-  it("sends the verb for a sandbox the list says is thawed while the registry still says frozen", async () => {
+  it("sends the verb for a sandbox the list says is thawed while the registry and directory still say frozen", async () => {
     const binding = createFakeSandboxBinding();
     mocks.binding = binding;
-    const entry = sandboxHostEntry(HOST_ID, null);
+    const baseEntry = sandboxHostEntry(HOST_ID, null);
+    const entry = {
+      ...baseEntry,
+      sandbox: {
+        state: "suspended" as const,
+        frozen: true,
+        profile: "agent" as const,
+        ownerTeamName: null,
+        ownerTeamId: null,
+      },
+    };
     seedRegisteredHosts(
       binding,
       sandboxHostListItemFixture(HOST_ID, "suspended", true),

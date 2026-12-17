@@ -110,7 +110,15 @@ export function SweepHostList(props: SweepHostListProps): ReactNode {
           footer={footer}
         />
       ) : (
-        <div className="p-1">{footer}</div>
+        <div className="flex flex-col gap-1 p-1">
+          <div className="flex items-center justify-between gap-2 ps-2 pe-1 pt-0.5">
+            <h3 className="min-w-0 text-ui-sm font-semibold">
+              Sweep worktrees on
+            </h3>
+            <HostPickerRefreshControl />
+          </div>
+          {footer}
+        </div>
       )}
     </div>
   );

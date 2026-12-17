@@ -105,13 +105,17 @@ export const AVAILABLE_HOST_ROW_SURFACE_STATE: HostRowSurfaceState = {
  * explanation, or explained but still clickable — which is exactly why the
  * surface state is an argument here and not a second `&&` at each container.
  */
+/** A host that is gone: removed from the registry or answered `destroyed`. */
+function isHostEnded(host: HostScopeOption): boolean {
+  return host.health.state === "removed" || host.sandbox?.state === "destroyed";
+}
+
 export function isHostOptionSelectable(
   host: HostScopeOption,
   intent: HostPickIntent,
   surfaceState: HostRowSurfaceState,
 ): boolean {
-  if (surfaceState.kind !== "available" || host.health.state === "removed")
-    return false;
+  if (surfaceState.kind !== "available" || isHostEnded(host)) return false;
   if (intent === "view") return true;
   if (host.sandbox !== null && host.sandbox.frozen) return false;
   return host.connectable || isSleepingSandboxPick(host);
@@ -527,8 +531,7 @@ export function hostOptionPickerGroup(
   host: HostScopeOption,
   listsAgentSandboxes: boolean,
 ): HostPickerGroup {
-  if (host.health.state === "removed" || host.entry?.kind === "pool")
-    return "hidden";
+  if (isHostEnded(host) || host.entry?.kind === "pool") return "hidden";
   if (host.sandbox === null) {
     return hostOptionTeamOwner(host) === null ? "personal" : "team-computer";
   }
@@ -619,7 +622,7 @@ export function groupHostOptions(
       target.computers.push(host);
     else if (group === "sandbox") target.sandboxes.push(host);
     else if (group === "agent-sandbox") target.agentSandboxes.push(host);
-    else if (host.hostId === keepHostId && host.health.state !== "removed")
+    else if (host.hostId === keepHostId && !isHostEnded(host))
       target.sandboxes.push(host);
   }
   return {

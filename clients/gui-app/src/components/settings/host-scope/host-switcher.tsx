@@ -358,7 +358,8 @@ export function HostSwitcher(props: HostSwitcherProps): ReactNode {
   if (
     hosts.length === 0 &&
     props.composer === null &&
-    selected?.health.state !== "removed"
+    selected?.health.state !== "removed" &&
+    selected?.sandbox?.state !== "destroyed"
   ) {
     return (
       <HostSwitcherEmptyList
@@ -629,7 +630,8 @@ function unavailableSelection(
       ? null
       : "Staged sandbox unavailable. Choose another destination.";
   }
-  return props.selected?.health.state === "removed"
+  return props.selected?.health.state === "removed" ||
+    props.selected?.sandbox?.state === "destroyed"
     ? "Selected host unavailable. Choose another destination."
     : null;
 }

@@ -34,6 +34,7 @@ import {
   type FakeSandboxBinding,
 } from "./sandbox-binding-fixture";
 import { sandboxSummaryFixture } from "./sandbox-fixtures";
+import { sandboxHostEntry } from "@/lib/sandboxes/__tests__/sandbox-host-directory-fixture";
 
 const HOST = "sandbox-host";
 const VIEWER = "viewer";
@@ -676,8 +677,9 @@ describe("a destroy the server answers with its row", () => {
     },
   );
 
-  it("shows the destroyed row at once on a destroyed answer, never the old state", async () => {
+  it("shows the destroyed row at once on a destroyed answer, never the old state, and stops offering it in the picker", async () => {
     const harness = setup();
+    sources.directory = [sandboxHostEntry(HOST, null)];
     harness.fetchRegisteredHosts.mockResolvedValue(registry("awake"));
     await harness.mount("live");
     const held = holdSettleReads(harness);
@@ -695,13 +697,24 @@ describe("a destroy the server answers with its row", () => {
       await Promise.all([held.list.started, held.registered.started]);
     });
     // The list read that follows does not hold the row; until it answers the
-    // server's own `destroyed` stands, and the registry's awake does not.
+    // server's own `destroyed` stands, the registry's awake does not, and the
+    // picker stops offering the destroyed host even while the directory entry
+    // is still dialable.
     expect(
       harness.queryClient
         .getQueryData<SandboxListResponse>(harness.listKey)
         ?.sandboxes.map((row) => row.state),
     ).toEqual(["destroyed"]);
     expect(chipWord()).toBe("Destroyed");
+    fireEvent.click(screen.getByTestId("settings-host-switcher"));
+    expect(
+      await screen.findByText(
+        "Selected host unavailable. Choose another destination.",
+      ),
+    ).toBeTruthy();
+    expect(
+      screen.queryByTestId(`settings-host-switcher-option-${HOST}`),
+    ).toBeNull();
   });
 
   it.each(["verb", "card", "batch"] as const)(
@@ -799,6 +812,7 @@ describe("the host picker", () => {
 
 describe("recordSandboxRowAnswer", () => {
   const key = ["answer-test"] as const;
+  const stillSignedIn = () => true;
 
   it("replaces one row and keeps the list's read stamp", async () => {
     const client = new QueryClient();
@@ -808,7 +822,7 @@ describe("recordSandboxRowAnswer", () => {
       sandboxes: [first, other],
     });
     const next = { ...first, state: "suspending" as const };
-    await recordSandboxRowAnswer(client, key, next);
+    await recordSandboxRowAnswer(client, key, next, stillSignedIn);
     expect(client.getQueryData<SandboxListResponse>(key)?.sandboxes).toEqual([
       next,
       other,
@@ -819,7 +833,12 @@ describe("recordSandboxRowAnswer", () => {
     const client = new QueryClient();
     const first = testRow("awake");
     client.setQueryData<SandboxListResponse>(key, { sandboxes: [first] });
-    await recordSandboxRowAnswer(client, key, { ...first, state: "destroyed" });
+    await recordSandboxRowAnswer(
+      client,
+      key,
+      { ...first, state: "destroyed" },
+      stillSignedIn,
+    );
     const list = client.getQueryData<SandboxListResponse>(key);
     expect(list?.sandboxes.map((row) => row.state)).toEqual(["destroyed"]);
     expect(list === undefined ? null : listedSandboxRows(list)).toEqual([]);
@@ -848,10 +867,15 @@ describe("recordSandboxRowAnswer", () => {
     const before = client.getQueryState(key);
     expect(before?.errorUpdatedAt).toBeGreaterThan(before?.dataUpdatedAt ?? 0);
 
-    await recordSandboxRowAnswer(client, key, {
-      ...first,
-      state: "suspending",
-    });
+    await recordSandboxRowAnswer(
+      client,
+      key,
+      {
+        ...first,
+        state: "suspending",
+      },
+      stillSignedIn,
+    );
 
     const after = client.getQueryState(key);
     expect(after?.dataUpdatedAt).toBe(before?.dataUpdatedAt);
@@ -863,19 +887,56 @@ describe("recordSandboxRowAnswer", () => {
     ).toEqual(["suspending", "awake"]);
   });
 
+  it("writes nothing if the account changes while cancelling in-flight reads", async () => {
+    const client = new QueryClient();
+    const first = testRow("awake");
+    const before: SandboxListResponse = { sandboxes: [first] };
+    client.setQueryData<SandboxListResponse>(key, before);
+    let currentAccount = true;
+    const cancelGate = Promise.withResolvers<void>();
+    const cancelStarted = Promise.withResolvers<void>();
+    vi.spyOn(client, "cancelQueries").mockImplementationOnce(() => {
+      cancelStarted.resolve();
+      return cancelGate.promise;
+    });
+
+    const write = recordSandboxRowAnswer(
+      client,
+      key,
+      { ...first, state: "suspending" },
+      () => currentAccount,
+    );
+    await cancelStarted.promise;
+    currentAccount = false;
+    cancelGate.resolve();
+    await write;
+
+    expect(client.getQueryData(key)).toBe(before);
+  });
+
   it("leaves a list that was not read, a row it lacks and a newer cached row alone", async () => {
     const client = new QueryClient();
     const row = testRow("awake");
-    await recordSandboxRowAnswer(client, key, row);
+    await recordSandboxRowAnswer(client, key, row, stillSignedIn);
     expect(client.getQueryData(key)).toBeUndefined();
     const list = { sandboxes: [row] };
     client.setQueryData<SandboxListResponse>(key, list);
-    await recordSandboxRowAnswer(client, key, { ...row, id: "absent" });
-    await recordSandboxRowAnswer(client, key, {
-      ...row,
-      state: "suspending",
-      lastTransitionAt: row.lastTransitionAt - 1,
-    });
+    await recordSandboxRowAnswer(
+      client,
+      key,
+      { ...row, id: "absent" },
+      stillSignedIn,
+    );
+    await recordSandboxRowAnswer(
+      client,
+      key,
+      {
+        ...row,
+        state: "suspending",
+        lastTransitionAt: row.lastTransitionAt - 1,
+      },
+      stillSignedIn,
+    );
     expect(client.getQueryData(key)).toBe(list);
   });
 });
