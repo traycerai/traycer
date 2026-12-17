@@ -13,6 +13,9 @@ import { chatRow, threadParentId } from "@/components/task-bots/chat-rows";
 import { TaskChatMark } from "@/components/task-bots/task-chat-mark-icon";
 import { useEpicSessionHostId } from "@/hooks/epic/use-epic-session-host-id";
 import { useMaybeEpicStore } from "@/hooks/use-epic-store";
+import { useEpicChatRetraction } from "@/lib/epic-selectors";
+import { Button } from "@/components/ui/button";
+import { useCloseCanvasTileWithNestedFocus } from "@/components/epic-canvas/renderers/use-close-canvas-tile-with-nested-focus";
 import { useTabBodySelected } from "@/components/epic-canvas/canvas/tab-body-selected-context";
 import { usePaneVisible } from "@/components/epic-tabs/pane-visibility-context";
 import { conversationSideOf } from "@/components/courier/use-courier-exchange-peers";
@@ -38,10 +41,19 @@ const NO_IDS: ReadonlySet<string> = new Set();
  */
 export function AgentConversationTile(props: {
   readonly node: AgentConversationTileRef;
+  readonly viewTabId: string;
+  /** The pane the tab is in. */
+  readonly paneId: string;
   /** Whether the tab is the active one, which takes the keyboard. */
   readonly isActive: boolean;
 }): ReactNode {
-  const { node, isActive } = props;
+  const { node, viewTabId, paneId, isActive } = props;
+  const gone = useConversationSideGone(node.fromChatId, node.toChatId);
+  const close = useCloseCanvasTileWithNestedFocus(
+    viewTabId,
+    paneId,
+    node.instanceId,
+  );
   const { hostIds } = useCommGraphAgents();
   const tabHostId = useEpicSessionHostId();
   const { snapshot, historyComplete } = useCommGraphComposition(
@@ -63,16 +75,58 @@ export function AgentConversationTile(props: {
   const tabSelected = useTabBodySelected();
   const shown = paneVisible && tabSelected;
   const active = isActive && shown;
+  // One tree whether or not a side has gone, so the list underneath keeps its
+  // place when the notice appears: the messages stay, since the log still
+  // holds them, and a quiet line above says a side has gone, with Close.
   return (
-    <AgentConversationView
-      node={node}
-      tileId={node.instanceId}
-      active={active}
-      visible={shown}
-      conversation={conversation}
-      historyComplete={historyComplete}
-      landing={landing}
-    />
+    <div className="flex h-full min-h-0 w-full flex-col bg-canvas">
+      {gone ? (
+        <ConversationGone
+          onClose={() => {
+            close("user");
+          }}
+        />
+      ) : null}
+      <div className="flex min-h-0 flex-1 flex-col">
+        <AgentConversationView
+          node={node}
+          tileId={node.instanceId}
+          active={active}
+          visible={shown}
+          conversation={conversation}
+          historyComplete={historyComplete}
+          landing={landing}
+        />
+      </div>
+    </div>
+  );
+}
+
+/**
+ * Whether a side of the conversation is gone: its record was retracted while
+ * this app knew it, deleted or no longer shared. A chat simply missing from
+ * this device's lists is not gone; its messages still show.
+ */
+function useConversationSideGone(from: string, to: string): boolean {
+  const fromRetracted = useEpicChatRetraction(from) !== null;
+  const toRetracted = useEpicChatRetraction(to) !== null;
+  return fromRetracted || toRetracted;
+}
+
+/** One quiet line over the conversation once a side has gone, with Close. */
+function ConversationGone(props: { readonly onClose: () => void }): ReactNode {
+  return (
+    <div
+      data-testid="agent-conversation-gone"
+      className="flex shrink-0 items-center justify-center gap-2 px-4 pt-2 text-ui-xs text-muted-foreground"
+    >
+      <span>
+        A bot or thread in this conversation is no longer in the task.
+      </span>
+      <Button type="button" variant="outline" size="xs" onClick={props.onClose}>
+        Close
+      </Button>
+    </div>
   );
 }
 
