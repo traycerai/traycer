@@ -494,7 +494,8 @@ function inboxAccessibleLabel(marks: {
     marks;
   const needsYou = count - changedWithoutApproval;
   const parts = [
-    needsYou > 0 ? `${needsYou} need you` : null,
+    needsYou === 1 ? "1 needs you" : null,
+    needsYou > 1 ? `${needsYou} need you` : null,
     changedWithoutApproval > 0
       ? `${changedWithoutApproval} changed without approval`
       : null,
