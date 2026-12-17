@@ -322,17 +322,6 @@ describe("the progress window", () => {
     expect(rowState()).toBeNull();
   });
 
-  it("is not opened, and the row not changed, for a host that never sorts its chats", async () => {
-    await openTask();
-    render(task({ window: true, row: true }));
-
-    await deliver({ runId: 1, sortsChats: false });
-    await elapse(SHOW_AFTER * 3);
-
-    expect(windowOf()).toBeNull();
-    expect(rowState()).toBeNull();
-  });
-
   it("a lost binding closes the window by itself and takes the row's updating away", async () => {
     await openTask();
     render(task({ window: true, row: true }));

@@ -4338,7 +4338,13 @@ describe("<ChatTile />", () => {
               uncheckedChatIds:
                 ownerUserId === null
                   ? []
-                  : [{ chatId: CHAT_ARTIFACT.id, ownerUserId }],
+                  : [
+                      {
+                        chatId: CHAT_ARTIFACT.id,
+                        ownerUserId,
+                        reason: "no-evidence",
+                      },
+                    ],
               setAsideChatIds: [],
               counts: { labelled: 0, unchecked: 1, setAside: 0, waiting: 0 },
             },

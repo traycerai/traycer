@@ -29,7 +29,8 @@ import {
   BRANCH_COMPUTER_METHODS,
 } from "@/lib/bots-in-tasks/test-support/negotiated-methods";
 import {
-  UPDATING_NOTICE,
+  UNCHECKED_NOTICE,
+  namedUnchecked,
   UNKNOWN_NOTICE,
   AGENT_NOTICE,
   waitForOpenConversation,
@@ -51,28 +52,16 @@ beforeEach(() => {
 afterEach(cleanUpQueueEditTileTest);
 
 describe("a chat with no stated kind on the task's own team computer", () => {
-  it("stays closed while its host holds an update's state, and opens once that clears", async () => {
+  it("keeps a committed agent read-only when a team result precedes the record", async () => {
     renderChatTile();
     await waitForOpenConversation();
     publishKindlessRecord();
 
-    setResult({ sortsChats: false, kindlessAreUpdating: true });
-    expect(screen.getByText(UPDATING_NOTICE)).not.toBeNull();
+    setResult({ uncheckedChatIds: namedUnchecked("team") });
+    expect(screen.getByText(UNCHECKED_NOTICE)).not.toBeNull();
     expect(screen.queryByRole("button", { name: "Send" })).toBeNull();
 
-    setResult({ sortsChats: false });
-    expect(screen.queryByText(UPDATING_NOTICE)).toBeNull();
-    expect(screen.getByRole("button", { name: "Send" })).not.toBeNull();
-  });
-
-  it("keeps a stated agent read-only throughout", async () => {
-    renderChatTile();
-    await waitForOpenConversation();
     publishRecord("agent");
-
-    setResult({ sortsChats: false, kindlessAreUpdating: true });
-    expect(screen.getByText(AGENT_NOTICE)).not.toBeNull();
-    setResult({ sortsChats: false });
     expect(screen.getByText(AGENT_NOTICE)).not.toBeNull();
     expect(screen.queryByRole("button", { name: "Send" })).toBeNull();
   });

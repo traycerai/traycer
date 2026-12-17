@@ -555,8 +555,16 @@ if (SURFACE !== null) {
         kindlessAreUpdating: false,
         exemptChatIds: [],
         uncheckedChatIds: [
-          { ownerUserId: OWNER_ID, chatId: UNCHECKED_BOT_ID },
-          { ownerUserId: OWNER_ID, chatId: UNCHECKED_THREAD_ID },
+          {
+            ownerUserId: OWNER_ID,
+            chatId: UNCHECKED_BOT_ID,
+            reason: "no-evidence",
+          },
+          {
+            ownerUserId: OWNER_ID,
+            chatId: UNCHECKED_THREAD_ID,
+            reason: "no-evidence",
+          },
         ],
         setAsideChatIds: [
           { ownerUserId: OWNER_ID, chatId: SET_ASIDE_BOT_ID },

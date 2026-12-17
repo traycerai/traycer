@@ -199,7 +199,9 @@ describe("the chat migration on the lane arm", () => {
       result({
         seq: 1,
         outcome: "done",
-        uncheckedChatIds: [{ ownerUserId: "owner-1", chatId: "chat-1" }],
+        uncheckedChatIds: [
+          { ownerUserId: "owner-1", chatId: "chat-1", reason: "no-evidence" },
+        ],
         counts: { labelled: 1, unchecked: 1, setAside: 0, waiting: 0 },
       }),
     );
@@ -225,7 +227,9 @@ describe("the chat migration on the lane arm", () => {
       result({
         seq: 1,
         outcome: "done",
-        uncheckedChatIds: [{ ownerUserId: "owner-1", chatId: "chat-1" }],
+        uncheckedChatIds: [
+          { ownerUserId: "owner-1", chatId: "chat-1", reason: "no-evidence" },
+        ],
         counts: { labelled: 1, unchecked: 1, setAside: 0, waiting: 0 },
       }),
     );

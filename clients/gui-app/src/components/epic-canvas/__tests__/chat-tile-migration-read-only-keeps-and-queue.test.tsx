@@ -32,7 +32,7 @@ import {
 import {
   AGENT_NOTICE,
   liveHandle,
-  NAMED,
+  NAMED_UNCHECKED,
   setResult,
   UNCHECKED_NOTICE,
 } from "./chat-tile-migration-reason-harness";
@@ -179,7 +179,7 @@ describe("what a chat with a reason keeps", () => {
     act(() => {
       handle.store.setState({ retryChatMigration: retry });
     });
-    giveReason({ uncheckedChatIds: NAMED });
+    giveReason({ uncheckedChatIds: NAMED_UNCHECKED });
 
     emitPendingQuestion("Which path should we take?");
 
