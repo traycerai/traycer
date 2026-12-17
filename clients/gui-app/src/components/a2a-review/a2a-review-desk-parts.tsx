@@ -1,9 +1,21 @@
 import { useId, useState, type ReactNode } from "react";
-import { ArrowRight, ChevronRight, CircleSlash, Flag } from "lucide-react";
+import {
+  ArrowRight,
+  Bot,
+  ChevronRight,
+  CircleSlash,
+  Flag,
+  Layers,
+  ListTodo,
+  MessageSquare,
+  UserRound,
+  UsersRound,
+} from "lucide-react";
 import type { A2aReviewSummary } from "@traycer/protocol/host/a2a-review/schemas";
 import { AgentSpinningDots } from "@/components/ui/agent-spinning-dots";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
+import { REFERENCE_CHIP } from "@/components/ui/reference-chip-styles";
 import { TooltipWrapper } from "@/components/ui/tooltip-wrapper";
 import {
   a2aReviewNoteIsLong,
@@ -26,34 +38,52 @@ import {
 } from "@/lib/a2a-review/a2a-review-rows";
 import { cn } from "@/lib/utils";
 
+const IDENTITY_ICONS = {
+  user: UserRound,
+  team: UsersRound,
+  bot: Bot,
+  agent: Bot,
+  environment: Layers,
+  task: ListTodo,
+  review: MessageSquare,
+};
+
 /** Sender → bot. The arrow is drawn only; a screen reader hears "From … to …". */
 export function A2aReviewRoute(props: {
   readonly review: A2aReviewSummary;
   readonly naming: A2aReviewNaming;
 }): ReactNode {
+  const { review, naming } = props;
   return (
-    <span className="inline-flex min-w-0 flex-wrap items-center gap-x-1.5">
+    <span className="inline-flex min-w-0 max-w-full flex-wrap items-center gap-1">
       <span className="sr-only">From </span>
-      <span className="break-words">
-        {a2aReviewSenderName(props.review, props.naming)}
-      </span>
-      <ArrowRight
-        aria-hidden="true"
-        className="size-3.5 shrink-0 text-muted-foreground"
+      <A2aReviewNamed
+        kind={review.sender.principal.kind}
+        text={a2aReviewSenderName(review, naming)}
+        id={review.sender.principal.id}
       />
-      <span className="sr-only"> to </span>
-      <span className="break-words">
-        {a2aReviewBotName(props.review, props.naming)}
+      <span className="inline-flex min-w-0 max-w-full items-center gap-1">
+        <ArrowRight
+          aria-hidden="true"
+          className="size-3.5 shrink-0 text-muted-foreground"
+        />
+        <span className="sr-only"> to </span>
+        <A2aReviewNamed
+          kind="bot"
+          text={a2aReviewBotName(review, naming)}
+          id={review.target.botId}
+        />
       </span>
     </span>
   );
 }
 
-/** A name on screen, with the full id behind it in a tooltip. */
 export function A2aReviewNamed(props: {
+  readonly kind: keyof typeof IDENTITY_ICONS;
   readonly text: string;
   readonly id: string;
 }): ReactNode {
+  const Icon = IDENTITY_ICONS[props.kind];
   return (
     <TooltipWrapper
       label={props.id}
@@ -61,7 +91,10 @@ export function A2aReviewNamed(props: {
       sideOffset={undefined}
       align={undefined}
     >
-      <span>{props.text}</span>
+      <span className={cn(REFERENCE_CHIP, "min-w-0 max-w-full")}>
+        <Icon aria-hidden="true" className="size-3 shrink-0" />
+        <span className="min-w-0 wrap-anywhere">{props.text}</span>
+      </span>
     </TooltipWrapper>
   );
 }
@@ -267,42 +300,37 @@ export function A2aReviewMessageDetail(props: {
     `Environment ${a2aReviewShortId(naming, review.sender.environmentId)}`;
   return (
     <div className="flex flex-col">
-      <dl className="grid grid-cols-[max-content_minmax(0,1fr)] gap-x-4 gap-y-1 text-ui-sm">
+      <dl className="grid grid-cols-[max-content_minmax(0,1fr)] items-baseline gap-x-3 gap-y-1.5 text-ui-sm">
         <dt className="text-muted-foreground">From</dt>
-        <dd className="flex min-w-0 flex-wrap gap-x-3">
-          <span className="font-semibold">
-            <A2aReviewNamed
-              text={a2aReviewSenderName(review, naming)}
-              id={review.sender.principal.id}
-            />
-          </span>
-          <span className="text-muted-foreground">
-            <A2aReviewNamed
-              text={`Agent ${a2aReviewShortId(naming, review.sender.agentId)}`}
-              id={review.sender.agentId}
-            />
-          </span>
-          <span className="text-muted-foreground">
-            <A2aReviewNamed
-              text={environment}
-              id={review.sender.environmentId}
-            />
-          </span>
+        <dd className="flex min-w-0 flex-wrap gap-1.5">
+          <A2aReviewNamed
+            kind={review.sender.principal.kind}
+            text={a2aReviewSenderName(review, naming)}
+            id={review.sender.principal.id}
+          />
+          <A2aReviewNamed
+            kind="agent"
+            text={`Agent ${a2aReviewShortId(naming, review.sender.agentId)}`}
+            id={review.sender.agentId}
+          />
+          <A2aReviewNamed
+            kind="environment"
+            text={environment}
+            id={review.sender.environmentId}
+          />
         </dd>
         <dt className="text-muted-foreground">To</dt>
-        <dd className="flex min-w-0 flex-wrap gap-x-3">
-          <span className="font-semibold">
-            <A2aReviewNamed
-              text={a2aReviewBotName(review, naming)}
-              id={review.target.botId}
-            />
-          </span>
-          <span className="text-muted-foreground">
-            <A2aReviewNamed
-              text={`Task ${a2aReviewShortId(naming, review.target.taskId)}`}
-              id={review.target.taskId}
-            />
-          </span>
+        <dd className="flex min-w-0 flex-wrap gap-1.5">
+          <A2aReviewNamed
+            kind="bot"
+            text={a2aReviewBotName(review, naming)}
+            id={review.target.botId}
+          />
+          <A2aReviewNamed
+            kind="task"
+            text={`Task ${a2aReviewShortId(naming, review.target.taskId)}`}
+            id={review.target.taskId}
+          />
         </dd>
       </dl>
       {reason === null &&
