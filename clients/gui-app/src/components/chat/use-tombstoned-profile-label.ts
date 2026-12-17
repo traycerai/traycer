@@ -13,14 +13,14 @@ import type { ChatSessionAnchor } from "@traycer/protocol/persistence/epic/schem
  *   host's list records the profile as removed (`removedProfiles`): the
  *   profile was genuinely deleted here. History renders
  *   "Ran on <label> (removed)".
- * - `removedOnThisHost: false` - the anchor was minted somewhere else (a fork
- *   or clone carries message bodies verbatim, so a carried anchor still names
- *   its origin host), or minted here but neither listed nor recorded as
- *   removed. Profile ids are host-local: they name a managed config dir on one
- *   machine, so an id from another machine can never match here, and an id
- *   this host's list does not account for proves nothing either. The
- *   provenance is still worth keeping - which account a past turn ran on is
- *   useful - so history renders "Ran on <label>" with no removal claim.
+ * - `removedOnThisHost: false` - the anchor was minted on THIS host, but this
+ *   host's list neither lists the profile nor records it as removed. The
+ *   absence proves nothing about deletion, so history renders "Ran on <label>"
+ *   with no removal claim.
+ *
+ * Anchors minted on another host (carried here by a move, fork, or clone)
+ * return `null`: profile ids are host-local, so this host's list cannot judge
+ * them and every migrated message should not render an extra footer.
  */
 export type TombstonedProfileVerdict = {
   /** `labelSnapshot`, or a generic `"profile"` when the snapshot has none. */
@@ -70,14 +70,13 @@ export const TombstonedProfileContext =
  * owned it at mint time (`profileId` + `labelSnapshot`, never the
  * account-email field). This resolves
  * whether that profile is STILL active on the provider today, so history can
- * render "ran on <label> (removed)" for a since-tombstoned/removed profile
- * without ever mutating the anchor itself - and, for an anchor carried here
- * from ANOTHER host, renders the provenance without the removal claim (see
- * {@link TombstonedProfileVerdict}).
+ * render "Ran on <label> (removed)" for a since-tombstoned/removed profile
+ * without ever mutating the anchor itself (see {@link TombstonedProfileVerdict}).
  *
  * Returns `null` for every case with nothing to show: no anchor, no
  * `TombstonedProfileProvider` mounted (context default), the ambient login
- * (`profileId: null`), or the profile is still active.
+ * (`profileId: null`), an anchor minted on another host, or a profile that is
+ * still active.
  */
 export function useTombstonedProfileLabel(
   sessionAnchor: ChatSessionAnchor | null,
