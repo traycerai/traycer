@@ -29,7 +29,7 @@ import {
 } from "./skill-files-tab";
 import { useBuiltInFollowingAction } from "./use-built-in-following-action";
 
-export function BuiltInFollowingDialog(props: {
+type BuiltInFollowingDialogProps = {
   readonly environmentId: string;
   readonly builtInId: string;
   readonly name: string;
@@ -37,12 +37,18 @@ export function BuiltInFollowingDialog(props: {
   readonly description: string;
   readonly skill: ListedSkill | null;
   readonly reviewer: boolean;
+  /** The version a chat's card asked for: the dialog opens on History with it chosen. */
+  readonly historyAt: string | null;
   readonly storeStatus: SkillListsStatus;
   readonly client: HostClient<HostRpcRegistry> | null;
   readonly onClose: () => void;
   readonly onRemoved: () => void;
   readonly onReview: (change: WaitingChange) => void;
-}): ReactNode {
+};
+
+export function BuiltInFollowingDialog(
+  props: BuiltInFollowingDialogProps,
+): ReactNode {
   const read = useHostQuery({
     client: props.client,
     method: "environment.builtInSkills.read",
@@ -104,13 +110,8 @@ export function BuiltInFollowingDialog(props: {
           retry={() => void read.refetch()}
         />
       }
-      history={followingHistory(
-        props.environmentId,
-        props.skill,
-        canChange,
-        props.onClose,
-      )}
-      opensOn="skill"
+      history={followingHistory(props, canChange)}
+      opensOnHistory={props.historyAt !== null}
       onClose={props.onClose}
       onReview={props.onReview}
       onFreeze={(frozen) =>
@@ -125,18 +126,17 @@ export function BuiltInFollowingDialog(props: {
 }
 
 function followingHistory(
-  environmentId: string,
-  skill: ListedSkill | null,
+  props: BuiltInFollowingDialogProps,
   canRestore: boolean,
-  onClose: () => void,
 ): ReactNode | null {
+  const { skill } = props;
   return skill === null || skill.shared === null ? null : (
     <SkillHistoryTab
-      environmentId={environmentId}
+      environmentId={props.environmentId}
       skill={skill}
       canRestore={canRestore}
-      openedAt={null}
-      onClose={onClose}
+      openedAt={props.historyAt}
+      onClose={props.onClose}
     />
   );
 }

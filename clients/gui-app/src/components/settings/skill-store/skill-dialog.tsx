@@ -85,9 +85,6 @@ export type SkillMarks = {
   } | null;
 };
 
-/** The tab an opened skill shows first. */
-type SkillDialogTab = "skill" | "history";
-
 /** One in-use copy over the list. */
 export function SkillDialog(props: {
   readonly environmentId: string;
@@ -182,7 +179,7 @@ export function SkillDialog(props: {
           onClose={props.onClose}
         />
       }
-      opensOn={props.historyAt === null ? "skill" : "history"}
+      opensOnHistory={props.historyAt !== null}
       onClose={props.onClose}
       onReview={props.onReview}
       onFreeze={(frozen) => freeze.mutate(frozen)}
@@ -235,7 +232,8 @@ type SkillDialogViewProps = {
   readonly removeDescription: string;
   readonly files: ReactNode;
   readonly history: ReactNode | null;
-  readonly opensOn: SkillDialogTab;
+  /** History is shown first rather than the Skill tab, where there is one. */
+  readonly opensOnHistory: boolean;
   readonly onClose: () => void;
   readonly onReview: (change: WaitingChange) => void;
   readonly onFreeze: (frozen: boolean) => void;
@@ -291,7 +289,7 @@ export function SkillDialogView(props: SkillDialogViewProps): ReactNode {
       }
       files={props.files}
       history={props.history}
-      opensOn={props.opensOn}
+      opensOnHistory={props.opensOnHistory}
       onClose={props.onClose}
       layer={
         <ConfirmDestructiveDialog
@@ -378,7 +376,7 @@ export function RemovedSkillDialog(props: {
           restoreAction={null}
         />
       }
-      opensOn="history"
+      opensOnHistory
       onClose={props.onClose}
       layer={null}
     />
@@ -396,8 +394,8 @@ function RemovedLine(props: {
 /**
  * An opened skill: its name and marks with `controls` beside them, its
  * description, a `line` under it, and its Skill and History tabs, showing
- * `opensOn` first. `layer`: a dialog raised over it, such as Remove's
- * question.
+ * History first when `opensOnHistory`. `layer`: a dialog raised over it,
+ * such as Remove's question.
  */
 function SkillDialogFrame(props: {
   readonly name: string;
@@ -409,7 +407,7 @@ function SkillDialogFrame(props: {
   readonly line: ReactNode;
   readonly files: ReactNode;
   readonly history: ReactNode | null;
-  readonly opensOn: SkillDialogTab;
+  readonly opensOnHistory: boolean;
   readonly onClose: () => void;
   readonly layer: ReactNode;
 }): ReactNode {
@@ -460,7 +458,7 @@ function SkillDialogFrame(props: {
         <SkillDialogTabs
           files={props.files}
           history={props.history}
-          opensOn={props.opensOn}
+          opensOnHistory={props.opensOnHistory}
         />
       </DialogContent>
       {props.layer}
@@ -624,10 +622,12 @@ function SkillDialogStrip(props: {
 function SkillDialogTabs(props: {
   readonly files: ReactNode;
   readonly history: ReactNode | null;
-  readonly opensOn: SkillDialogTab;
+  readonly opensOnHistory: boolean;
 }): ReactNode {
+  const opensOn =
+    props.opensOnHistory && props.history !== null ? "history" : "skill";
   return (
-    <Tabs defaultValue={props.opensOn} className="min-h-0 flex-1 gap-0">
+    <Tabs defaultValue={opensOn} className="min-h-0 flex-1 gap-0">
       <div className="shrink-0 px-4 pt-2">
         <TabsList variant="line" className="w-full justify-start">
           <TabsTrigger value="skill" className="flex-none">

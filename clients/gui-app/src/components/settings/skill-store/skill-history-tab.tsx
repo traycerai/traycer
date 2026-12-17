@@ -323,7 +323,11 @@ function EntryComparison(props: {
       compared={compared}
       headings={HISTORY_DIFF_HEADINGS}
       readFailed={READ_SKILL_FAILED}
-      action={compared.kind === "read" ? props.action : null}
+      // A server from before History marked removals draws one as a version,
+      // and a removal is never one to go back to.
+      action={
+        compared.kind === "read" && !compared.change.gone ? props.action : null
+      }
       entryFileWhole
       onDrawn={undefined}
     />

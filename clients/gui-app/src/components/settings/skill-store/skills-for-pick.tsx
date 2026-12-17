@@ -46,6 +46,7 @@ import {
   resolveWaitingSelection,
   resolveChangedSelection,
   resolveProvisionalReview,
+  followingAt,
   followingName,
   type OpenOverList,
   type ShownOverList,
@@ -124,6 +125,7 @@ export function SkillsForPick(props: {
     openListed,
     clearReview,
     writing,
+    askCount,
   } = usePageSelection({
     environmentId,
     listState,
@@ -205,6 +207,8 @@ export function SkillsForPick(props: {
           listing={listing}
           open={open}
           followingName={followingName(shown)}
+          followingAt={followingAt(shown)}
+          askCount={askCount}
           writePending={writing}
           storeStatus={status}
           onSelectionChange={setOpen}
@@ -217,7 +221,7 @@ export function SkillsForPick(props: {
       )}
       {shown?.kind === "skill" ? (
         <SkillDialog
-          key={shown.skill.skillId}
+          key={`${shown.skill.skillId}:${askCount}`}
           environmentId={environmentId}
           skill={shown.skill}
           historyAt={shown.historyAt}
@@ -250,7 +254,7 @@ export function SkillsForPick(props: {
       ) : null}
       {shown?.kind === "removed" ? (
         <RemovedSkillDialog
-          key={shown.row.skill.skillId}
+          key={`${shown.row.skill.skillId}:${askCount}`}
           environmentId={environmentId}
           row={shown.row}
           owner={ownerOf(props.pick.environment)}
@@ -292,18 +296,29 @@ function OpenedBuiltIn(props: {
   readonly listing: PickListing;
   readonly open: OpenOverList | null;
   readonly followingName: string | null;
+  readonly followingAt: string | null;
+  /** Each ask that opens something opens its dialog afresh. */
+  readonly askCount: number;
   readonly writePending: boolean;
   readonly storeStatus: SkillListsStatus;
   readonly onSelectionChange: (selection: OpenOverList | null) => void;
   readonly onOpen: (selection: OpenOverList) => void;
   readonly onRemoved: () => void;
 }): ReactNode {
-  const { listing, followingName, writePending, onSelectionChange } = props;
+  const {
+    listing,
+    followingName,
+    followingAt,
+    writePending,
+    onSelectionChange,
+  } = props;
   const rows =
     listing.list === undefined
       ? undefined
       : listedRows(listing.list.groups).filter((row) => row.builtIn !== null);
   const openName = props.open?.kind === "built-in" ? props.open.name : null;
+  const openedAt =
+    props.open?.kind === "built-in" ? props.open.historyAt : undefined;
   const chosen = rows?.find((row) => row.name === openName);
   const followingRow = rows?.find((row) => row.name === followingName);
   // Until a computer first answers, a built-in that follows the app has no
@@ -314,7 +329,11 @@ function OpenedBuiltIn(props: {
     if (openName !== null && chosen === undefined) onSelectionChange(null);
     else if (followingName !== null) {
       if (followingRow !== undefined)
-        onSelectionChange({ kind: "built-in", name: followingName });
+        onSelectionChange({
+          kind: "built-in",
+          name: followingName,
+          historyAt: followingAt ?? undefined,
+        });
       else if (writePending) onSelectionChange(null);
       else onSelectionChange({ kind: "gone" });
     }
@@ -325,6 +344,7 @@ function OpenedBuiltIn(props: {
     openName,
     onSelectionChange,
     followingName,
+    followingAt,
     followingRow,
     writePending,
   ]);
@@ -332,13 +352,14 @@ function OpenedBuiltIn(props: {
   const { skill } = chosen;
   return (
     <BuiltInFollowingDialog
-      key={chosen.builtIn.id}
+      key={`${chosen.builtIn.id}:${props.askCount}`}
       environmentId={props.environmentId}
       builtInId={chosen.builtIn.id}
       name={chosen.name}
       description={chosen.descriptionLine}
       skill={skill}
       reviewer={props.list.reviewer}
+      historyAt={openedAt ?? null}
       storeStatus={props.storeStatus}
       client={listing.client}
       onClose={() => onSelectionChange(null)}
@@ -446,6 +467,11 @@ function usePageSelection(input: {
   readonly openListed: (skill: ListedSkill) => void;
   readonly clearReview: () => void;
   readonly writing: boolean;
+  /**
+   * How many asks have opened something here, so each opens its dialog
+   * afresh, on the asked tab and entry, though that skill's was open.
+   */
+  readonly askCount: number;
 } {
   const {
     environmentId,
@@ -456,6 +482,7 @@ function usePageSelection(input: {
     setTab,
   } = input;
   const [open, setOpen] = useState<OpenOverList | null>(null);
+  const [askCount, setAskCount] = useState(0);
   const list = listState?.data;
   // A skill asked for by itself (a chat's skill card) opens as its row opens
   // it: a built-in with nothing in use opens its newest waiting change as the
@@ -478,6 +505,7 @@ function usePageSelection(input: {
     listState,
     () => setTab("skills"),
     (asked) => {
+      setAskCount((count) => count + 1);
       if (asked.kind === "skill") showSkill(asked.skill);
       else if (asked.kind === "review")
         setOpen({
@@ -535,6 +563,7 @@ function usePageSelection(input: {
     },
     clearReview,
     writing,
+    askCount,
   };
 }
 
@@ -585,6 +614,8 @@ function useAskedReview(
 ): void {
   const confirm = useConfirmedSkillList(environmentId);
   const confirmPress = useEffectEvent(confirm);
+  const deleted = useDeletedSkillsQuery(environmentId);
+  const rereadDeleted = useEffectEvent(() => deleted.refetch());
   const stillAsked = useEffectEvent(
     (asked: SkillReviewIntent) =>
       review?.id === asked.id && skillReviewStillAsked(asked),
@@ -603,11 +634,17 @@ function useAskedReview(
   useEffect(() => {
     if (review === null) return undefined;
     let current = true;
-    void confirmPress(review.id, () => current && stillAsked(review)).then(
-      (list) => {
-        if (current) answer(review, list);
-      },
-    );
+    // History may be asked of a skill removed since, which only Deleted
+    // holds, so Deleted is read again with the list: a read from before the
+    // removal, kept by a page that stayed open, must not decide.
+    const deletedReread =
+      review.review.opens.kind === "history" ? rereadDeleted() : null;
+    void Promise.all([
+      confirmPress(review.id, () => current && stillAsked(review)),
+      deletedReread,
+    ]).then(([list]) => {
+      if (current) answer(review, list);
+    });
     return () => {
       current = false;
     };

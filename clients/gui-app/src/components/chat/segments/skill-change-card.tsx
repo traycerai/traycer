@@ -108,7 +108,8 @@ function SkillChangeCardAt(props: {
  * the settling that ended it settled on something else, plain otherwise
  * (taken as it was, made live by an unfreeze, replaced by a later change from
  * the same environment, or taken into a merge). A delete that took effect,
- * accepted or made live, reads as removed, as an immediate one does.
+ * accepted or made live, reads as removed, as an immediate one does. Until
+ * History holds the change, which of these it is is unknown.
  */
 function DecidedSkillCard(props: {
   readonly change: ToolCallSkillChange;
@@ -132,7 +133,7 @@ function DecidedSkillCard(props: {
     <SkillCardFrame
       change={change}
       home={props.home}
-      state={tookEffect ? { ...state, gone: true } : state}
+      state={{ ...state, gone: tookEffect, unknown: entry === undefined }}
       declined={entry?.decided === "declined"}
       findUnitId={props.findUnitId}
     />
@@ -198,7 +199,8 @@ function kindLine(state: SkillCardState, declined: boolean): string {
  * (a declined new skill never existed, so its card opens nothing); and any
  * other change, a removal included, in the skill's History, chosen there
  * even after later changes. Whether that skill is listed or under Deleted is
- * the Skills page's to find.
+ * the Skills page's to find. A change that waited opens nothing while where
+ * it stands is unknown: it may still wait, or have been declined.
  */
 function cardOpens(
   change: ToolCallSkillChange,
@@ -206,6 +208,7 @@ function cardOpens(
   declined: boolean,
 ): SkillOpened | null {
   if (state.waiting) return { kind: "review", version: change.version };
+  if (state.unknown) return null;
   if (declined) return state.openable ? { kind: "skill" } : null;
   return { kind: "history", version: change.version };
 }
@@ -318,6 +321,12 @@ interface SkillCardState {
   readonly waiting: boolean;
   /** It waited, and an admin has decided it. */
   readonly decided: boolean;
+  /**
+   * It waited, and where it stands is not known: the list, or once it is
+   * decided History, has not answered since the card was shown, was refused,
+   * or does not tell this person.
+   */
+  readonly unknown: boolean;
   /** The person may decide what waits on the skill. */
   readonly reviewer: boolean;
 }
@@ -328,7 +337,7 @@ interface SkillCardState {
  * change's own environment shows where it stands; so does another of theirs
  * to the skill's reviewer, whose list holds every change waiting on it.
  * Otherwise the card shows what the change did: a delete made at once
- * removed, and nothing of whether it waits.
+ * removed, and nothing of whether it waits, so one that waited is unknown.
  *
  * A skill missing from a list is not one that was deleted: it may no longer
  * apply there. Only the stamp or History reads a card as removed.
@@ -348,6 +357,7 @@ function skillCardState(
       openable: false,
       waiting: false,
       decided: change.waiting,
+      unknown: false,
       reviewer: false,
     };
   if (listed !== undefined && (home?.madeIn === true || listed.reviewer))
@@ -358,6 +368,7 @@ function skillCardState(
     openable: listed !== undefined && opensIn(listed),
     waiting: false,
     decided: false,
+    unknown: change.waiting,
     reviewer: false,
   };
 }
@@ -376,6 +387,7 @@ function seenState(
     openable: opensIn(listed),
     waiting,
     decided: change.waiting && !waiting,
+    unknown: false,
     reviewer: listed.reviewer,
   };
 }

@@ -19,6 +19,8 @@ export type OpenOverList =
       readonly kind: "built-in";
       readonly name: string;
       readonly fallbackReview?: ReviewSelection;
+      /** The version a chat's card asked History to open at. */
+      readonly historyAt?: string;
     }
   | {
       readonly kind: "built-in-waiting";
@@ -47,7 +49,11 @@ type ReviewSelection = {
 
 /** `historyAt`: the version History opens at, null where it was not asked for. */
 export type ShownOverList =
-  | { readonly kind: "following"; readonly name: string }
+  | {
+      readonly kind: "following";
+      readonly name: string;
+      readonly historyAt: string | null;
+    }
   | {
       readonly kind: "skill";
       readonly skill: SkillWithCopy;
@@ -103,7 +109,7 @@ function skillShown(
   if (skill.inUse !== null) return { kind: "skill", skill, historyAt };
   return skill.builtIn === null
     ? null
-    : { kind: "following", name: skill.builtIn.name };
+    : { kind: "following", name: skill.builtIn.name, historyAt };
 }
 
 /** What an ask opens once the list, read again, confirms it. */
@@ -162,6 +168,11 @@ export function shownFromConfirmed(
 
 export function followingName(shown: ShownOverList | null): string | null {
   return shown?.kind === "following" ? shown.name : null;
+}
+
+/** The History version a following built-in was asked for at, carried into its open state. */
+export function followingAt(shown: ShownOverList | null): string | null {
+  return shown?.kind === "following" ? shown.historyAt : null;
 }
 
 /**
