@@ -7,6 +7,7 @@ import {
 } from "@/lib/persist/draft-take-source";
 import {
   desktopDraftDeliverySchema,
+  parseMirroredDraftRow,
   serializeUnstampedMirroredDraft,
   type ChatDraftRestoreClaim,
   type DraftRestoreExpectation,
@@ -503,12 +504,19 @@ function rememberReadRows(
 
 /**
  * Counts main's projections of the drafts record this window applied: never
- * a local write or its rollback. A restore main refused is asked again when
- * this moves.
+ * a local write or its rollback, nor a projection that holds nothing this
+ * window did not already hold (its own edit coming back). A restore main
+ * refused is asked again when this moves.
  */
 export const useComposerDraftProjection = create<{ readonly revision: number }>(
   () => ({ revision: 0 }),
 );
+
+/**
+ * The state a read of the record left exactly as it was, until that read
+ * finishes hydrating: it is not counted as a projection.
+ */
+let unchangedByRead: ComposerDraftStore | null = null;
 
 /** `draft` as the record keeps it: a string on the desktop, a row elsewhere. */
 function savedRow(draft: DraftState): DraftState | string {
@@ -846,6 +854,7 @@ export const useComposerDraftStore = create<ComposerDraftStore>()(
       // before an `onFinishHydration` subscriber can be registered. Normalize
       // at the merge boundary so legacy revisions are safe on initial import.
       merge: (persistedState, currentState) => {
+        unchangedByRead = null;
         const windowAnnotations = savedWindowAnnotations(persistedState);
         if (
           !hasDraftMap(persistedState) &&
@@ -854,7 +863,10 @@ export const useComposerDraftStore = create<ComposerDraftStore>()(
           return currentState;
         // A row this window holds is kept before anything is decoded, so a
         // read decodes only the rows that are not this window's own.
-        const held = rowsServedAsHeld(persistedState, currentState.drafts);
+        const { kept: held, restamped } = rowsServedAsHeld(
+          persistedState,
+          currentState.drafts,
+        );
         const decoded = parsePersistedComposerDrafts(
           savedDraftRows(persistedState, held),
         );
@@ -885,6 +897,20 @@ export const useComposerDraftStore = create<ComposerDraftStore>()(
         const { pendingSubmittedDraftDeletes, movedFences } =
           savedFences(persistedState);
         sendFenceMoves(movedFences);
+        if (
+          readHoldsOnlyHeld(
+            {
+              drafts,
+              pendingSubmittedDraftDeletes,
+              restamped,
+              fencesMoved: movedFences.length > 0,
+            },
+            currentState,
+          )
+        ) {
+          unchangedByRead = currentState;
+          return currentState;
+        }
         return { ...currentState, drafts, pendingSubmittedDraftDeletes };
       },
     },
@@ -893,11 +919,74 @@ export const useComposerDraftStore = create<ComposerDraftStore>()(
 
 // Counted once the merged record is in the store, so a reader the count
 // wakes sees the projection it counts.
-useComposerDraftStore.persist.onFinishHydration(() => {
+useComposerDraftStore.persist.onFinishHydration((state) => {
+  const unchanged = state === unchangedByRead;
+  unchangedByRead = null;
+  if (unchanged) return;
   useComposerDraftProjection.setState((projection) => ({
     revision: projection.revision + 1,
   }));
 });
+
+/**
+ * Whether a read of the record holds exactly what this window holds: every
+ * row, its place and main's stamp on it, and every fence. Such a read
+ * installs nothing and wakes no one.
+ */
+function readHoldsOnlyHeld(
+  read: Pick<ComposerDraftStore, "drafts" | "pendingSubmittedDraftDeletes"> & {
+    readonly restamped: boolean;
+    readonly fencesMoved: boolean;
+  },
+  current: ComposerDraftStore,
+): boolean {
+  return (
+    !read.restamped &&
+    !read.fencesMoved &&
+    sameRows(read.drafts, current.drafts) &&
+    sameFences(
+      read.pendingSubmittedDraftDeletes,
+      current.pendingSubmittedDraftDeletes,
+    )
+  );
+}
+
+function sameRows(
+  next: Partial<Record<string, DraftState>>,
+  current: Partial<Record<string, DraftState>>,
+): boolean {
+  const keys = Object.keys(next);
+  const currentKeys = Object.keys(current);
+  return (
+    keys.length === currentKeys.length &&
+    keys.every((key, index) => {
+      const row = next[key];
+      return (
+        key === currentKeys[index] && row !== undefined && row === current[key]
+      );
+    })
+  );
+}
+
+function sameFences(
+  next: Partial<Record<string, PendingSubmittedDraftDelete>>,
+  current: Partial<Record<string, PendingSubmittedDraftDelete>>,
+): boolean {
+  const ids = Object.keys(next);
+  return (
+    ids.length === Object.keys(current).length &&
+    ids.every((id) => {
+      const fence = next[id];
+      const held = current[id];
+      return (
+        fence !== undefined &&
+        held !== undefined &&
+        fence.hostId === held.hostId &&
+        fence.retract === held.retract
+      );
+    })
+  );
+}
 
 /**
  * A row as the record keeps it: browser annotations only (canvas evidence is
@@ -1114,14 +1203,22 @@ function persistedDraftRow(draft: DraftState): DraftState {
  * pasted image still pending and the caret around it. A row whose saved copy
  * is anything else is read from the record, except one the last read
  * decoded from the same string, which is already what it reads as.
+ *
+ * `restamped`: a row is kept whose saved copy main stamped with an edit
+ * other than the one this window holds, so main's slot moved on although
+ * the row reads the same.
  */
 function rowsServedAsHeld(
   persistedState: unknown,
   held: Partial<Record<string, DraftState>>,
-): Partial<Record<string, DraftState>> {
+): {
+  readonly kept: Partial<Record<string, DraftState>>;
+  readonly restamped: boolean;
+} {
   const kept: Partial<Record<string, DraftState>> = {};
+  let restamped = false;
   if (draftHome.kind !== "desktop" || !hasDraftMap(persistedState)) {
-    return kept;
+    return { kept, restamped };
   }
   for (const [key, draft] of Object.entries(held)) {
     if (draft === undefined) continue;
@@ -1135,14 +1232,20 @@ function rowsServedAsHeld(
     // The same string is this window's own write; only a different one is
     // decoded, to compare it without main's admission stamp.
     const own = savedRow(draft);
-    if (
-      saved === own ||
-      serializeUnstampedMirroredDraft(saved) ===
-        serializeUnstampedMirroredDraft(own)
-    )
+    if (saved === own) {
       kept[key] = draft;
+      continue;
+    }
+    if (
+      serializeUnstampedMirroredDraft(saved) !==
+      serializeUnstampedMirroredDraft(own)
+    )
+      continue;
+    kept[key] = draft;
+    if (parseMirroredDraftRow(saved)?.draftEditId !== draft.draftEditId)
+      restamped = true;
   }
-  return kept;
+  return { kept, restamped };
 }
 
 function rowsPreservedOverStaleOwnProjection(
