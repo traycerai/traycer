@@ -84,6 +84,17 @@ function threeSkills(): {
   };
 }
 
+/** A skill nobody has shared or used, with one change waiting: its review is a new skill's. */
+function newSkillWaiting(skillId: string, minutes: number): ListedSkill {
+  return {
+    ...skillWaiting(skillId, [
+      changeOn(skillId, `${skillId}-w`, minutesAgo(minutes)),
+    ]),
+    shared: null,
+    inUse: null,
+  };
+}
+
 /** Two skills whose changes were made at the same moment. */
 function sameMoment(): {
   readonly alpha: ListedSkill;
@@ -96,7 +107,10 @@ function sameMoment(): {
   };
 }
 
-/** A store whose decision settles every change waiting on the skill, as the real one does. */
+/**
+ * A store whose decision settles every change waiting on the skill, as the
+ * real one does. A new skill it accepts is in use afterwards.
+ */
 function shellOf(...skills: ListedSkill[]): SkillStoreShell {
   const shell = new SkillStoreShell();
   shell.skills = skills;
@@ -116,9 +130,24 @@ function shellOf(...skills: ListedSkill[]): SkillStoreShell {
   }
   shell.onWrite = (operation) => {
     const skillId = String(operation.skillId);
-    shell.skills = shell.skills.map((skill) =>
-      skill.skillId === skillId ? { ...skill, waiting: [] } : skill,
-    );
+    shell.skills = shell.skills.map((skill) => {
+      if (skill.skillId !== skillId) return skill;
+      if (skill.shared !== null || skill.inUse !== null)
+        return { ...skill, waiting: [] };
+      const [accepted] = skill.waiting;
+      return {
+        ...skill,
+        waiting: [],
+        shared: accepted.version,
+        inUse: {
+          version: accepted.version,
+          name: skillId,
+          description: null,
+          places: [{ kind: "environment" }],
+          changedAt: Date.now(),
+        },
+      };
+    });
     return answered({ outcome: "live", skillId, version: `${skillId}-v1` });
   };
   return shell;
@@ -168,6 +197,22 @@ async function decide(
     return found;
   });
   await user.click(button);
+}
+
+/** The review of a new skill, once it shows its "Once accepted" choice. */
+async function newSkillReviewShowing(skillId: string): Promise<HTMLElement> {
+  const review = await screen.findByRole("dialog", { name: skillId });
+  await within(review).findByRole("group", { name: "Once accepted" });
+  return review;
+}
+
+/** Which word of a new skill's "Once accepted" choice is pressed. */
+function onceAccepted(review: HTMLElement): "frozen" | "self-evolving" {
+  const group = within(review).getByRole("group", { name: "Once accepted" });
+  const frozen = within(group).getByRole("button", { name: "Frozen" });
+  return frozen.getAttribute("aria-pressed") === "true"
+    ? "frozen"
+    : "self-evolving";
 }
 
 function stepButton(
@@ -665,5 +710,76 @@ describe("the stepper in a review's header", () => {
     await user.click(stepButton(review, "Previous change"));
     const previous = await reviewShowing("zeta", "zeta-w");
     expect(within(previous).getByText("1 of 4")).toBeTruthy();
+  });
+});
+
+describe("a review of a new skill", () => {
+  it("starts each new skill on Frozen, and Accept carries the choice made on that skill", async () => {
+    const shell = shellOf(
+      newSkillWaiting("new-a", 90),
+      newSkillWaiting("new-b", 60),
+    );
+    mountSkillsPage(shell, "team", "admin");
+    const user = userEvent.setup();
+    await openReviewAt(user, 0);
+    let review = await newSkillReviewShowing("new-a");
+    expect(onceAccepted(review)).toBe("frozen");
+    await user.click(
+      within(review).getByRole("button", { name: "Self-evolving" }),
+    );
+    expect(onceAccepted(review)).toBe("self-evolving");
+
+    await decide(user, review, "Accept");
+
+    review = await newSkillReviewShowing("new-b");
+    expect(onceAccepted(review)).toBe("frozen");
+    await decide(user, review, "Accept");
+    await waitFor(() => {
+      expect(shell.writes()).toHaveLength(2);
+    });
+    expect(shell.writes()).toEqual([
+      {
+        kind: "reconcile",
+        skillId: "new-a",
+        base: null,
+        replaced: ["new-a-w"],
+        result: { version: "new-a-w" },
+        reason: "Accepted",
+        frozen: false,
+      },
+      {
+        kind: "reconcile",
+        skillId: "new-b",
+        base: null,
+        replaced: ["new-b-w"],
+        result: { version: "new-b-w" },
+        reason: "Accepted",
+        frozen: true,
+      },
+    ]);
+  });
+
+  it("starts a new skill on Frozen again when the arrows step away from it and back, without deciding", async () => {
+    const shell = shellOf(
+      newSkillWaiting("new-a", 90),
+      newSkillWaiting("new-b", 60),
+    );
+    mountSkillsPage(shell, "team", "admin");
+    const user = userEvent.setup();
+    await openReviewAt(user, 0);
+    let review = await newSkillReviewShowing("new-a");
+    await user.click(
+      within(review).getByRole("button", { name: "Self-evolving" }),
+    );
+    expect(onceAccepted(review)).toBe("self-evolving");
+
+    await user.click(stepButton(review, "Next change"));
+    review = await newSkillReviewShowing("new-b");
+    expect(onceAccepted(review)).toBe("frozen");
+    await user.click(stepButton(review, "Previous change"));
+
+    review = await newSkillReviewShowing("new-a");
+    expect(onceAccepted(review)).toBe("frozen");
+    expect(shell.writes()).toEqual([]);
   });
 });
