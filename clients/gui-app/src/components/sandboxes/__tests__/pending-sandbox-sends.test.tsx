@@ -4771,6 +4771,74 @@ describe("a send whose message carries images, delivered on its sandbox", () => 
     expect(imageNodes(content)[0].attrs?.hash).toBe(hash);
   });
 
+  it("does not claim a message when settings become stale during attachment preparation, and Cancel returns its text", async () => {
+    const hash = await putAndEnd(
+      landingImageStore.startImageWrite(),
+      IMAGE_BYTES,
+    );
+    const content = withImage(hash);
+    const started = Promise.withResolvers<void>();
+    const held = Promise.withResolvers<Uint8Array<ArrayBuffer> | undefined>();
+    const read = vi.spyOn(landingImageStore, "getImageBytes");
+    read.mockImplementationOnce(() => {
+      started.resolve();
+      return held.promise;
+    });
+    const restoreLocks = installImmediateExclusiveLocks();
+    onTestFinished(() => {
+      held.resolve(undefined);
+      read.mockRestore();
+      restoreLocks();
+    });
+    seed({
+      ...SEEDED,
+      elapsedSeconds: 90,
+      send: { content, dispatch: null },
+    });
+    recordNegotiatedHostManifest(SANDBOX_HOST, {
+      "epic.createChat": { major: 1, minor: 2 },
+    });
+    answerHost(SANDBOX_HOST, CODEX_READY);
+    mount();
+
+    await started.promise;
+    expect(
+      usePendingSandboxSendStore.getState().sends[SEND_ID]?.dispatch,
+    ).toBeNull();
+
+    mocks.settingsStatus = {
+      principal: { kind: "personal" },
+      items: [{ kind: "variable", status: "pending" }],
+    };
+    notifyAnswerListeners();
+    const cancel = await screen.findByRole("button", {
+      name: /Cancel/i,
+    });
+    await waitFor(() => expect(cancel).not.toHaveProperty("disabled", true));
+
+    await act(async () => {
+      held.resolve(IMAGE_BYTES);
+      await held.promise;
+    });
+    await untilLanded(() => mocks.wire.includes(`drafts.putBlob:${hash}`));
+    await settleAsyncWork();
+    expect(
+      usePendingSandboxSendStore.getState().sends[SEND_ID]?.dispatch,
+    ).toBeNull();
+    expect(createChatCalls()).toEqual([]);
+
+    fireEvent.click(cancel);
+    await waitFor(() => {
+      expect(usePendingSandboxSendStore.getState().sends).toEqual({});
+    });
+    const returned =
+      useNewConversationModalStore.getState().draftPatchesByEpicId["epic-1"]
+        ?.content;
+    expect(returned).toEqual(content);
+    if (!returned) throw new Error("the message was not returned");
+    expect(composerDisplayPlainText(returned)).toBe("see this");
+  });
+
   it("resumes an owner image upload after A to B to A during the held image read", async () => {
     const hash = await putAndEnd(
       landingImageStore.startImageWrite(),
