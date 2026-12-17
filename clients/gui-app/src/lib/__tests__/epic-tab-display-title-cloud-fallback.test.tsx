@@ -22,12 +22,12 @@ import {
   EpicSessionHostClientContext,
 } from "@/lib/registries/epic-session-registry";
 import { useAuthStore } from "@/stores/auth/auth-store";
-import type { EpicStreamClientFactory } from "@/stores/epics/open-epic/store";
 import {
   openStoreForTest,
   type OpenedStoreForTest,
 } from "@/stores/epics/open-epic/test-support/open-store-for-test";
 import type { ChatProjection } from "@/stores/epics/open-epic/types";
+import { silentLaneFactories } from "@/stores/epics/open-epic/test-support/lane-session-fixture";
 
 // Neither arm is under test, and each reaches a plane this suite does not
 // stand up (the terminal authority, the managed-command store).
@@ -54,15 +54,6 @@ const VIEWER_ID = "viewer-1";
 const CLOUD_TITLE = "Skill Versioning System Design";
 const ENVIRONMENT_ID = "env-pool";
 const ARM_TITLE = "E2E Sandbox Test";
-
-const fakeStreamClientFactory: EpicStreamClientFactory = () => ({
-  applyUpdate: () => undefined,
-  awareness: () => undefined,
-  applyArtifactRoomUpdate: () => undefined,
-  artifactRoomAwareness: () => undefined,
-  retryMigration: () => undefined,
-  close: () => undefined,
-});
 
 function cloudRow(
   isOwnedByViewer: boolean,
@@ -151,10 +142,7 @@ function createFixture(rows: readonly CloudChatSummary[]): Fixture {
   const handle = openStoreForTest({
     epicId: EPIC_ID,
     userId: VIEWER_ID,
-    factories: {
-      streamClientFactory: fakeStreamClientFactory,
-      laneSelection: null,
-    },
+    factories: silentLaneFactories(),
     writeCommand: null,
   });
   const Wrapper = (props: { readonly children: ReactNode }): ReactNode => (

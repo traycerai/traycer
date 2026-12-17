@@ -14,7 +14,6 @@ import {
 import { createChatSessionStore } from "@/stores/chats/chat-session-store";
 import { IMMEDIATE_STREAM_FLUSH_COORDINATOR } from "@/stores/chats/stream-flush-coordinator";
 import { CHAT_STORE_TEST_ENVIRONMENT } from "@/stores/chats/test-support/chat-store-test-environment";
-import { type EpicStreamClientFactory } from "@/stores/epics/open-epic/store";
 import { openStoreForTest } from "@/stores/epics/open-epic/test-support/open-store-for-test";
 import {
   publishAgentActivity,
@@ -27,6 +26,7 @@ import {
   useTurnEpicIds,
   useWorkingEpicIds,
 } from "@/stores/use-working-epic-ids";
+import { silentLaneFactories } from "@/stores/epics/open-epic/test-support/lane-session-fixture";
 
 // Spy only: the real rule still runs, so the assertions below are about HOW OFTEN
 // the aggregate scan asks it, not about what it answers.
@@ -44,24 +44,12 @@ vi.mock("@/hooks/epic/use-epic-activity-status", async (importOriginal) => {
 const EPIC_ID = "epic-working";
 const AGENT_ID = "chat-1";
 
-const noopStreamClientFactory: EpicStreamClientFactory = () => ({
-  applyUpdate: () => undefined,
-  awareness: () => undefined,
-  applyArtifactRoomUpdate: () => undefined,
-  artifactRoomAwareness: () => undefined,
-  retryMigration: () => undefined,
-  close: () => undefined,
-});
-
 function registerSessionHoldingAgents(agentIds: readonly string[]) {
   const handle = __getOpenEpicRegistryForTests().acquire(EPIC_ID, () =>
     openStoreForTest({
       epicId: EPIC_ID,
       userId: null,
-      factories: {
-        streamClientFactory: noopStreamClientFactory,
-        laneSelection: null,
-      },
+      factories: silentLaneFactories(),
       writeCommand: null,
     }),
   );

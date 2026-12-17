@@ -35,6 +35,7 @@ import { openStoreForTest } from "@/stores/epics/open-epic/test-support/open-sto
 import type { OpenEpicStoreHandle } from "@/stores/epics/open-epic/store";
 import { CanvasSelectionProvider } from "../canvas-selection-provider";
 import { CanvasFrameEventsContext } from "../canvas-surface-context";
+import { silentLaneFactories } from "@/stores/epics/open-epic/test-support/lane-session-fixture";
 
 // A chat tile's HTML artifact row mounts the selection provider under a tab
 // bound to the chat's computer for life, while the task's session may be on
@@ -141,17 +142,7 @@ beforeEach(() => {
   handle = openStoreForTest({
     epicId: EPIC_ID,
     userId: "user-1",
-    factories: {
-      streamClientFactory: () => ({
-        applyUpdate: () => undefined,
-        awareness: () => undefined,
-        applyArtifactRoomUpdate: () => undefined,
-        artifactRoomAwareness: () => undefined,
-        retryMigration: () => undefined,
-        close: () => undefined,
-      }),
-      laneSelection: null,
-    },
+    factories: silentLaneFactories(),
     writeCommand: null,
   });
 });

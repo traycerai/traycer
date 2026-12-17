@@ -102,7 +102,6 @@ import { useSelectionAuthorityStore } from "@/stores/host/selection-authority-st
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
 import { collectPanes } from "@/stores/epics/canvas/tile-tree";
 import type { EpicCanvasTileRef } from "@/stores/epics/canvas/types";
-import type { EpicStreamClientFactory } from "@/stores/epics/open-epic/store";
 import {
   openStoreForTest,
   type OpenedStoreForTest,
@@ -112,6 +111,7 @@ import type { ChatSandboxState } from "@/lib/sandboxes/chat-sandbox-state";
 import type { SandboxSummary } from "@traycer/protocol/host/sandbox-control";
 import type { TaskHostRow } from "@traycer/protocol/host/task-host-summary";
 import { sandboxSummaryFixture } from "@/hooks/sandboxes/__tests__/sandbox-fixtures";
+import { silentLaneFactories } from "@/stores/epics/open-epic/test-support/lane-session-fixture";
 
 installPublishedChatTileHooks();
 
@@ -1672,14 +1672,6 @@ describe("PublishedChatTile - conversion to the live tile", () => {
     servingFor: () => null,
     endedUnservedFor: () => false,
   };
-  const noopStreamClientFactory: EpicStreamClientFactory = () => ({
-    applyUpdate: () => undefined,
-    awareness: () => undefined,
-    applyArtifactRoomUpdate: () => undefined,
-    artifactRoomAwareness: () => undefined,
-    retryMigration: () => undefined,
-    close: () => undefined,
-  });
   let session: OpenedStoreForTest;
 
   /** The epic's record for the copy's chat, persisted under `hostId`. */
@@ -1755,10 +1747,7 @@ describe("PublishedChatTile - conversion to the live tile", () => {
     session = openStoreForTest({
       epicId: EPIC_ID,
       userId: NODE.ownerUserId,
-      factories: {
-        streamClientFactory: noopStreamClientFactory,
-        laneSelection: null,
-      },
+      factories: silentLaneFactories(),
       writeCommand: null,
     });
     mockUseHostReachability.mockReturnValue(REACHABLE_OWNER);

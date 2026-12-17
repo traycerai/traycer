@@ -21,12 +21,12 @@ import type { CloudChatSummary } from "@traycer/protocol/host/epic/cloud-chat";
 import type { CloudChatSummaryV13 } from "@traycer/protocol/host/epic/cloud-chat-kind";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import { chatRecordKey } from "@/stores/epics/open-epic/chat-record-head";
-import type { EpicStreamClientFactory } from "@/stores/epics/open-epic/store";
 import {
   openStoreForTest,
   type OpenedStoreForTest,
 } from "@/stores/epics/open-epic/test-support/open-store-for-test";
 import type { ChatProjection } from "@/stores/epics/open-epic/types";
+import { silentLaneFactories } from "@/stores/epics/open-epic/test-support/lane-session-fixture";
 
 // Neither arm is under test, and each reaches a plane this suite does not
 // stand up (the terminal authority, the managed-command store).
@@ -43,15 +43,6 @@ vi.mock("@/hooks/environment/use-environment-arms", () => ({
 const EPIC_ID = "epic-tab-title-kind";
 const CHAT_ID = "chat-tab";
 const VIEWER_ID = "viewer-1";
-
-const fakeStreamClientFactory: EpicStreamClientFactory = () => ({
-  applyUpdate: () => undefined,
-  awareness: () => undefined,
-  applyArtifactRoomUpdate: () => undefined,
-  artifactRoomAwareness: () => undefined,
-  retryMigration: () => undefined,
-  close: () => undefined,
-});
 
 function projectedChat(overrides: Partial<ChatProjection>): ChatProjection {
   return {
@@ -108,10 +99,7 @@ function createFixture(cloudChats: readonly CloudChatSummary[]): Fixture {
   const handle = openStoreForTest({
     epicId: EPIC_ID,
     userId: VIEWER_ID,
-    factories: {
-      streamClientFactory: fakeStreamClientFactory,
-      laneSelection: null,
-    },
+    factories: silentLaneFactories(),
     writeCommand: null,
   });
   const Wrapper = (props: { readonly children: ReactNode }): ReactNode => (

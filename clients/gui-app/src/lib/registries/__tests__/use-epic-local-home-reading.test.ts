@@ -4,11 +4,9 @@ import {
   __getOpenEpicRegistryForTests,
   useEpicLocalHomeReading,
 } from "@/lib/registries/epic-session-registry";
-import {
-  type EpicStreamClientFactory,
-  type OpenEpicStoreHandle,
-} from "@/stores/epics/open-epic/store";
+import { type OpenEpicStoreHandle } from "@/stores/epics/open-epic/store";
 import { openStoreForTest } from "@/stores/epics/open-epic/test-support/open-store-for-test";
+import { silentLaneFactories } from "@/stores/epics/open-epic/test-support/lane-session-fixture";
 
 /**
  * `useEpicLocalHomeReading` is the three-state read the `unverified` recency
@@ -20,24 +18,12 @@ import { openStoreForTest } from "@/stores/epics/open-epic/test-support/open-sto
  * (`epic-tab-route-recency-wait.test.tsx` pins that half).
  */
 
-const noopStreamClientFactory: EpicStreamClientFactory = () => ({
-  applyUpdate: () => undefined,
-  awareness: () => undefined,
-  applyArtifactRoomUpdate: () => undefined,
-  artifactRoomAwareness: () => undefined,
-  retryMigration: () => undefined,
-  close: () => undefined,
-});
-
 function mountSession(epicId: string): OpenEpicStoreHandle {
   return __getOpenEpicRegistryForTests().acquireMounted(epicId, () =>
     openStoreForTest({
       epicId,
       userId: null,
-      factories: {
-        streamClientFactory: noopStreamClientFactory,
-        laneSelection: null,
-      },
+      factories: silentLaneFactories(),
       writeCommand: null,
     }),
   );

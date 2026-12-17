@@ -7,7 +7,6 @@ import { iconForSuggestion } from "@/lib/composer/mentions/mention-entry-display
 import type { EntityMentionAttachment } from "@/lib/composer/types";
 import { NotificationIndicatorsProvider } from "@/components/notifications/notification-indicators-provider";
 import { __getOpenEpicRegistryForTests } from "@/lib/registries/epic-session-registry";
-import { type EpicStreamClientFactory } from "@/stores/epics/open-epic/store";
 import { openStoreForTest } from "@/stores/epics/open-epic/test-support/open-store-for-test";
 import type { OpenEpicStoreHandle } from "@/stores/epics/open-epic/store";
 import type { ArtifactProjection } from "@/stores/epics/open-epic/types";
@@ -20,6 +19,7 @@ import type {
   EpicArtifactRef,
   EpicTerminalRef,
 } from "@/stores/epics/canvas/types";
+import { silentLaneFactories } from "@/stores/epics/open-epic/test-support/lane-session-fixture";
 
 const TERMINAL_NODE: EpicTerminalRef = {
   id: "terminal-1",
@@ -301,23 +301,8 @@ function registerEpicSession(epicId: string): OpenEpicStoreHandle {
     openStoreForTest({
       epicId: epicId,
       userId: null,
-      // The factories go to the COMPOSITION now: the store stopped
-      // constructing a runtime, so a `streamClientFactory` has nowhere
-      // else to go.
-      factories: {
-        streamClientFactory: fakeStreamClientFactory,
-        laneSelection: null,
-      },
+      factories: silentLaneFactories(),
       writeCommand: null,
     }),
   );
 }
-
-const fakeStreamClientFactory: EpicStreamClientFactory = () => ({
-  applyUpdate: () => undefined,
-  awareness: () => undefined,
-  applyArtifactRoomUpdate: () => undefined,
-  artifactRoomAwareness: () => undefined,
-  retryMigration: () => undefined,
-  close: () => undefined,
-});
