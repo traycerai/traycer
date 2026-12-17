@@ -290,14 +290,6 @@ describe("chats.byId unions the host's records with the doc projection", () => {
       settings: null,
       runSettingsSummary: "claude",
       archivedAt: null,
-      appearance: undefined,
-      threadOf: undefined,
-      external: undefined,
-      anchorMessageId: undefined,
-      anchorAt: undefined,
-      chatKind: undefined,
-      oldHistory: undefined,
-      description: undefined,
     });
     // Tree position, which is what a store-only chat lost entirely.
     expect(state.tree.nodeById.swept.parentId).toBe("parent");

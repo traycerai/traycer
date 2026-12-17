@@ -19,7 +19,7 @@ import {
   __getOpenEpicRegistryForTests,
   EpicSessionContext,
 } from "@/lib/registries/epic-session-registry";
-import type { ChatRunSettings } from "@traycer/protocol/host/agent/gui/subscribe";
+import { PRESTART_SETTINGS } from "@/lib/epics/__tests__/new-chat-prestart-fixtures";
 import { chatProjectionFromRecord } from "@/stores/epics/open-epic/projection-helpers";
 import { listedChatRecord } from "@/stores/epics/open-epic/test-support/lane-session-fixture";
 import type { ChatProjection } from "@/stores/epics/open-epic/types";
@@ -31,16 +31,6 @@ vi.mock("@/hooks/notifications/use-fleet-notification-indicators", () => ({
 
 const EPIC_ID = "epic-worker-harness";
 const BOT = "bot";
-const SETTINGS: ChatRunSettings = {
-  ultracode: false,
-  harnessId: "claude",
-  model: "gpt-5-codex",
-  permissionMode: "supervised",
-  reasoningEffort: null,
-  serviceTier: null,
-  agentMode: "epic",
-  profileId: null,
-};
 
 const indicators = createNotificationIndicatorsStore({ epics: {}, chats: {} });
 
@@ -140,11 +130,11 @@ describe("Focused worker harnesses", () => {
   it("prefers the record's harness over a document entry's settings", () => {
     const recordWins = {
       ...fromRecord("record-wins", BOT, "agent", "codex"),
-      settings: SETTINGS,
+      settings: PRESTART_SETTINGS,
     };
     const documentFallback = {
       ...fromRecord("document-fallback", BOT, "agent", null),
-      settings: SETTINGS,
+      settings: PRESTART_SETTINGS,
     };
     seed([recordWins, documentFallback]);
 
