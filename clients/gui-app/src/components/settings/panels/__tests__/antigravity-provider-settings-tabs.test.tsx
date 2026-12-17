@@ -1636,6 +1636,7 @@ describe("<ProvidersSettingsPanel /> and Antigravity account tabs", () => {
       await expect(
         pluginsHook.result.current.mutateAsync({
           providerId: "antigravity",
+          environmentId: null,
           scope: "global",
           workspaceRoot: null,
           account: { kind: "terminal" },

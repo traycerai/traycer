@@ -35,9 +35,15 @@ import {
   type McpScopeTarget,
 } from "./provider-mcp-scope-picker";
 import { useProviderNativeScope } from "./use-provider-native-scope";
-import { useCanEditConfiguration } from "@/components/settings/environment/configuration-source";
+import {
+  useCanEditConfiguration,
+  useConfigurationSource,
+} from "@/components/settings/environment/configuration-source";
 import { HostReadFailure } from "@/components/settings/host-scope/host-scope-gate";
-import type { HostRpcError } from "@traycer-clients/shared/host-transport/host-messenger";
+import {
+  HostMethodVersionUnsatisfiedError,
+  type HostRpcError,
+} from "@traycer-clients/shared/host-transport/host-messenger";
 import { isProviderNativeRpcError } from "@/hooks/providers/native-response-map";
 import { AntigravityAccountScopeBar } from "./antigravity-account-scope-bar";
 import {
@@ -218,6 +224,7 @@ function ProviderPluginsTabBody({
   readonly caps: ProviderPluginsCapabilities;
   readonly accountContext: AntigravityAccountTabContext | null;
 }): ReactNode {
+  const source = useConfigurationSource();
   const canEdit = useCanEditConfiguration();
   const accountSelection = antigravityAccountSelectionFor(accountContext);
   const requiresAccount = providerId === "antigravity";
@@ -313,6 +320,7 @@ function ProviderPluginsTabBody({
       mutate.mutate(
         {
           providerId,
+          environmentId: source.kind === "pool" ? source.environmentId : null,
           scope: effectiveScope,
           workspaceRoot: listWorkspaceRoot,
           account: activeAccount,
@@ -331,7 +339,11 @@ function ProviderPluginsTabBody({
           },
           onError: (err) => {
             if (trackId !== null) markPending(trackId, false);
-            setLocalError(err.message);
+            setLocalError(
+              err instanceof HostMethodVersionUnsatisfiedError
+                ? "Changing plugins needs an updated host."
+                : err.message,
+            );
           },
         },
       );
@@ -344,6 +356,7 @@ function ProviderPluginsTabBody({
       markPending,
       mutate,
       providerId,
+      source,
     ],
   );
 

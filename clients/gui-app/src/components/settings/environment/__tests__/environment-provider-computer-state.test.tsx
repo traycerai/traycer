@@ -1,7 +1,8 @@
 import "./team-provider-profiles-test-support";
-import { cleanup, render, screen, waitFor } from "@testing-library/react";
+import { act, cleanup, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { useProvidersFocusStore } from "@/stores/settings/providers-focus-store";
 import {
   ANTIGRAVITY_NATIVE_LIST_REQUIRED_HOST_VERSION,
   ANTIGRAVITY_NATIVE_MUTATE_REQUIRED_HOST_VERSION,
@@ -536,6 +537,62 @@ describe("an environment's Providers page shows the viewed computer's state", ()
       await openTab("Plugins");
 
       expect(await screen.findByText("Local sign-in on Mac mini")).toBeTruthy();
+    });
+
+    it("fences plugin mutations from a team page to the edited environment", async () => {
+      const harness = await mountEnvironmentWith(
+        [claudeWithPack(true)],
+        "editor",
+        {
+          ...NATIVE_HANDLERS,
+          "providers.nativeMutate": () => ({
+            result: { ok: true, kind: "plugins", plugins: [] },
+          }),
+        },
+        { major: 10, minor: 20 },
+      );
+
+      await openTab("Plugins");
+      await userEvent.click(
+        await screen.findByRole("switch", { name: "Disable Lint Plugin" }),
+      );
+
+      await waitFor(() => {
+        expect(harness.paramsOf("providers.nativeMutate")).toEqual([
+          expect.objectContaining({
+            providerId: "claude-code",
+            expectedEnvironmentId: "env-a",
+          }),
+        ]);
+      });
+    });
+
+    it("opens the target tab for a tab-only deep link to the already selected provider", async () => {
+      await mountEnvironment([claudeWithPack(true)], "editor");
+
+      await userEvent.click(
+        await screen.findByRole("button", { name: /^Claude Code/ }),
+      );
+      await openTab("Env");
+      expect(
+        screen.getByRole("tab", { name: "Env" }).getAttribute("data-state"),
+      ).toBe("active");
+
+      act(() => {
+        useProvidersFocusStore.setState({
+          focusHarnessId: "claude",
+          focusTab: "general",
+          startSignIn: false,
+        });
+      });
+
+      await waitFor(() => {
+        expect(
+          screen
+            .getByRole("tab", { name: "CLI & Args" })
+            .getAttribute("data-state"),
+        ).toBe("active");
+      });
     });
 
     it("hides Antigravity's Plugins and Skills tabs when the viewed computer is below v10.16", async () => {

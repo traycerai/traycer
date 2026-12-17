@@ -286,8 +286,10 @@ export function EnvironmentProviderSource(): ReactNode {
   };
   useProvidersDeepLinkSelection({
     providerId,
+    preferredTab,
     userPicked,
     selectProvider,
+    selectTab: setPreferredTab,
     scope,
     personal,
   });
@@ -521,11 +523,7 @@ function useSignInRequests(source: ConfigurationSource): SignInRequests {
     useState<PersonalProfileLoginRequest | null>(null);
   // A sign-in dialog starts its login on mount, so a request kept across a
   // lost permission would start again unpressed when the permission returns.
-  if (
-    !canEditSignIns &&
-    (personalLogin !== null ||
-      signInRequest?.profileId === AMBIENT_PROFILE_ID_SENTINEL)
-  ) {
+  if (!canEditSignIns && (personalLogin !== null || signInRequest !== null)) {
     setPersonalLogin(null);
     setSignInRequest(null);
   }
@@ -887,16 +885,29 @@ function environmentTabs(input: {
  */
 function useProvidersDeepLinkSelection(input: {
   readonly providerId: ProviderId;
+  readonly preferredTab: ProviderTabKey | null;
   readonly userPicked: boolean;
   readonly selectProvider: (providerId: ProviderId) => void;
+  readonly selectTab: (tab: ProviderTabKey) => void;
   readonly scope: TeamViewingHost;
   readonly personal: boolean;
 }): void {
   const focusHarnessId = useProvidersFocusStore((s) => s.focusHarnessId);
+  const focusTab = useProvidersFocusStore((s) => s.focusTab);
+  const startSignIn = useProvidersFocusStore((s) => s.startSignIn);
   const focused =
     focusHarnessId === null ? null : guiHarnessIdToProviderId(focusHarnessId);
   if (focused !== null && (focused !== input.providerId || !input.userPicked)) {
     input.selectProvider(focused);
+  } else if (
+    focused === input.providerId &&
+    focusTab !== null &&
+    !startSignIn
+  ) {
+    const tab = PROVIDER_TAB_ORDER.find((candidate) => candidate === focusTab);
+    if (tab !== undefined && tab !== input.preferredTab) {
+      input.selectTab(tab);
+    }
   }
   useLayoutEffect(() => {
     if (focusHarnessId === null) return;
@@ -917,7 +928,7 @@ function useProvidersDeepLinkSelection(input: {
       return;
     focus.clearFocusHarnessId();
     focus.clearFocusTab();
-  }, [focusHarnessId, input.scope, input.personal]);
+  }, [focusHarnessId, focusTab, input.scope, input.personal]);
 }
 
 /**

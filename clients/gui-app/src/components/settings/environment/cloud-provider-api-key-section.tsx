@@ -61,7 +61,7 @@ export function CloudProviderApiKeySection(props: {
     return null;
   return (
     <CloudProviderApiKeyField
-      key={`${props.scope.canEdit}:${props.scope.viewerId}:${props.scope.identityGeneration}:${props.scope.environmentId}:${props.providerId}`}
+      key={`${props.scope.viewerId}:${props.scope.identityGeneration}:${props.scope.environmentId}:${props.providerId}`}
       scope={props.scope}
       providerId={props.providerId}
       query={props.query}
@@ -77,6 +77,7 @@ function CloudProviderApiKeyField(props: {
   const source = useConfigurationSource();
   const inputId = useId();
   const [draft, setDraft] = useState("");
+  if (!props.scope.canEdit && draft !== "") setDraft("");
   const submitted = useSubmittedSecretInput<string>(
     "Couldn't save the API key.",
   );
