@@ -38,3 +38,14 @@ export function useSkillsNeedsYouCount(): number {
   const lines = useSkillChangeLines().length;
   return counted ? requests + lines : 0;
 }
+
+/**
+ * The changed-without-approval lines among those counts, which the bell
+ * counts but which need no decision from the person: its spoken label names
+ * them apart from what needs them.
+ */
+export function useChangedWithoutApprovalCount(): number {
+  const counted = useCountedNotificationSeverities().needs_action;
+  const lines = useSkillChangeLines().length;
+  return counted ? lines : 0;
+}

@@ -167,6 +167,7 @@ function SkillCardFrame(props: {
         home === null || !state.waiting || !state.reviewer ? null : (
           <Button
             type="button"
+            variant="outline"
             size="xs"
             className="shrink-0"
             onClick={() =>
@@ -181,8 +182,16 @@ function SkillCardFrame(props: {
         )
       }
       drag={null}
-      operation={change.operation}
-      operationLabel={skillOperationVerb(change.operation)}
+      // A change that is waiting or was declined has not taken effect, so it
+      // shows no badge; a waiting one's Review sits where the badge would be.
+      badge={
+        state.waiting || props.declined
+          ? null
+          : {
+              operation: change.operation,
+              label: skillOperationVerb(change.operation),
+            }
+      }
     />
   );
 }

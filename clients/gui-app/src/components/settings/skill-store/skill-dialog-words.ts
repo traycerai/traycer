@@ -142,11 +142,9 @@ export function renamesTo(name: string): string {
   return `Renames it to ${name}.`;
 }
 
-export function movesBetween(
-  from: readonly string[],
-  to: readonly string[],
-): string {
-  return `Moves it from ${from.join(", ")} to ${to.join(", ")}.`;
+/** A move of where the skill applies, in the words its chip uses: "Moves it from All of acme to Everywhere." */
+export function movesBetween(from: string, to: string): string {
+  return `Moves it from ${from} to ${to}.`;
 }
 
 /** Where a waiting change was made: a team's computers or a person's own. */
