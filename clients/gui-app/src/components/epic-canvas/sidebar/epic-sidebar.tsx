@@ -5,6 +5,8 @@ import {
 } from "./artifact-index-selection-context";
 import { ArtifactIndexSelectionProvider } from "./artifact-index-selection-provider";
 import { ArtifactIndexTreePanelBody } from "./artifact-index-tree-panel";
+import { IndexedBulkDeleteRequestContext } from "./indexed-bulk-delete-request";
+import { IndexedBulkDeleteScope } from "./indexed-bulk-delete-scope";
 import { useReactiveLocalHostId } from "@/hooks/host/use-reactive-local-host-id";
 import { ComputerNeededState } from "@/components/host/computer-needed-state";
 import { applyAccountWrite } from "@/lib/persist/preference-storage";
@@ -187,10 +189,10 @@ import { displayTitle } from "@/lib/display-title";
 import { useEpicDeleteChatInBatch } from "@/hooks/epic/use-epic-chat-mutations";
 import {
   toastFromOwnerHostBatchWriteFailuresWithUnconfirmed,
-  type OwnerHostBatchWriteCopy,
   type OwnerHostBatchWriteOutcome,
 } from "@/lib/owner-host-write-error-toast";
 import { toHostRpcError } from "@traycer-clients/shared/host-transport/host-messenger";
+import { sidebarBulkDeleteCopy } from "./sidebar-bulk-delete-copy";
 
 import { subscribeRecordWriteRouting } from "@/lib/host/owner-gone-write-routing";
 
@@ -245,6 +247,7 @@ import {
 } from "@/components/ui/dropdown-menu";
 import {
   Fragment,
+  use,
   useEffect,
   useSyncExternalStore,
   useMemo,
@@ -1208,7 +1211,9 @@ function LeftPanelSection(props: {
         session={index}
         tabId={props.tabId}
       >
-        <LeftPanelSectionContent {...props} />
+        <IndexedBulkDeleteScope tabId={props.tabId}>
+          <LeftPanelSectionContent {...props} />
+        </IndexedBulkDeleteScope>
       </ArtifactIndexSelectionProvider>
     );
   }
@@ -1985,7 +1990,7 @@ function SidebarBulkDeleteController(props: {
     const nodeIds = pendingDeleteIds ?? [];
     return describeTreeDeleteDisclosure({
       kind: "artifact",
-      nodeIds,
+      selectedCount: new Set(nodeIds).size,
       descendantsByKind: selectionDescendantCounts(tree, nodeIds),
       restoreAvailable,
     });
@@ -2017,32 +2022,6 @@ function sidebarDeleteMethod(
   kind: SidebarDeleteTargetKind,
 ): "epic.deleteArtifact" | "epic.deleteChat" {
   return kind === "artifact" ? "epic.deleteArtifact" : "epic.deleteChat";
-}
-
-/** The bulk delete's one notice, named for what the selection holds. */
-function sidebarBulkDeleteCopy(
-  targets: readonly { readonly kind: SidebarDeleteTargetKind }[],
-): OwnerHostBatchWriteCopy {
-  const hasArtifacts = targets.some((target) => target.kind === "artifact");
-  const hasAgents = targets.some((target) => target.kind !== "artifact");
-  let noun = "agents";
-  let single = "Couldn't delete agent.";
-  if (hasArtifacts && hasAgents) {
-    noun = "items";
-    single = "Couldn't delete item.";
-  } else if (hasArtifacts) {
-    noun = "artifacts";
-    single = "Couldn't delete artifact.";
-  }
-  return {
-    single,
-    partial: (applied, failed) =>
-      `Deleted ${applied} of ${applied + failed} selected ${noun}. ${failed} couldn't be deleted.`,
-    none: (attempted) =>
-      `Couldn't delete any of the ${attempted} selected ${noun}.`,
-    unconfirmed: (attempted) =>
-      `Couldn't confirm all ${attempted} selected ${noun} were deleted. Check them and delete any that weren't.`,
-  };
 }
 
 function sidebarDeleteTargetForRecord(
@@ -2644,17 +2623,19 @@ function SidebarBulkSelectionActions() {
 }
 
 function IndexedBulkSelectionActions() {
+  const requestDelete = use(IndexedBulkDeleteRequestContext);
   const selection = useArtifactIndexSelection();
   const index = useSidebarArtifactIndexTree();
   const role = useEpicPermissionRole();
   const connection = useEpicConnectionStatus();
   if (selection === null || index === null) return null;
+  const canMutate = isEditableRole(role) && connection !== "closed";
   return (
     <div className="flex items-center gap-0.5">
       <BulkSelectionHeaderControls
         selectedCount={selection.selectedCount}
         allSelected={index.allSelected}
-        canSelect={isEditableRole(role) && connection !== "closed"}
+        canSelect={canMutate}
         onToggleAll={() =>
           index.dispatch({
             type: index.allSelected ? "deselectAll" : "selectAll",
@@ -2676,9 +2657,16 @@ function IndexedBulkSelectionActions() {
         type="button"
         variant="destructive-ghost"
         size="icon-sm"
-        aria-label="Delete selected artifacts"
+        aria-label={
+          selection.selectedCount > 0
+            ? `Delete ${selection.selectedCount} selected ${artifactRowNoun(selection.selectedCount)}`
+            : "Delete selected artifacts"
+        }
         data-testid="epic-sidebar-delete-selected-artifacts"
-        disabled
+        disabled={
+          requestDelete === null || selection.selectedCount === 0 || !canMutate
+        }
+        onClick={(event) => requestDelete?.(event.currentTarget)}
       >
         <Trash2 className="size-4" />
       </Button>

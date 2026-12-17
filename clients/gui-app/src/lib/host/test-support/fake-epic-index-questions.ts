@@ -1,5 +1,5 @@
 /**
- * A host that answers the four `epic.index.*` questions, for suites whose
+ * A host that answers the `epic.index.*` questions and the checked delete, for suites whose
  * components ask them through a real host client.
  *
  *   const questions = createFakeEpicIndexQuestions(queryClient);
@@ -31,6 +31,12 @@ import { MockHostMessenger } from "@traycer-clients/shared/host-client/mock/mock
 import { createRequestContextFixture } from "@traycer-clients/shared/test-fixtures/request-context";
 import { hostRpcRegistry } from "@traycer/protocol/host/index";
 import {
+  epicIndexDeleteSubtreeRequestSchema,
+  epicIndexDeleteSubtreeResponseSchema,
+  type EpicIndexDeleteSubtreeRequest,
+  type EpicIndexDeleteSubtreeResponse,
+} from "@traycer/protocol/host/epic/index-delete";
+import {
   epicIndexFirstOpenableRequestSchema,
   epicIndexFirstOpenableResponseSchema,
   epicIndexResolvePathsRequestSchema,
@@ -49,7 +55,10 @@ import {
   type EpicIndexSummarizeSubtreesResponse,
 } from "@traycer/protocol/host/epic/index-questions";
 import type { HostRpcRegistry } from "@/lib/host";
+import { hostRpcSchedulingPolicy } from "@/lib/host-rpc-policy/host-method-policy-table";
 import { createHostQueryInvalidator } from "@/lib/host/query-invalidator";
+
+export const SECOND_HOST_ID = "host-second";
 
 interface QuestionContracts {
   readonly resolvePaths: {
@@ -68,6 +77,10 @@ interface QuestionContracts {
     readonly request: EpicIndexFirstOpenableRequest;
     readonly response: EpicIndexFirstOpenableResponse;
   };
+  readonly deleteSubtree: {
+    readonly request: EpicIndexDeleteSubtreeRequest;
+    readonly response: EpicIndexDeleteSubtreeResponse;
+  };
 }
 
 export type EpicIndexQuestionName = keyof QuestionContracts;
@@ -81,6 +94,11 @@ type Answer<Name extends EpicIndexQuestionName> =
 export interface FakeEpicIndexQuestions {
   /** Provide this as the session's host client. */
   readonly hostClient: HostClient<HostRpcRegistry>;
+  /**
+   * The requester for the fake's other computer, `SECOND_HOST_ID`: the same
+   * handlers answer it, so a test tells the hosts apart by what it asks.
+   */
+  readonly secondHostClient: HostClient<HostRpcRegistry>;
   /** What every later request of the question is answered with. */
   readonly answer: <Name extends EpicIndexQuestionName>(
     name: Name,
@@ -88,6 +106,7 @@ export interface FakeEpicIndexQuestions {
   ) => void;
   /** Every later request of the question fails with a host error. */
   readonly fail: (name: EpicIndexQuestionName, message: string) => void;
+
   /** Whether the host's directory row supplies an RPC address. */
   readonly setEndpoint: (present: boolean) => void;
   /**
@@ -122,6 +141,7 @@ export function createFakeEpicIndexQuestions(
     searchTitles: [],
     summarizeSubtrees: [],
     firstOpenable: [],
+    deleteSubtree: [],
   };
   const arrivals: unknown[] = [];
   const answers: { [Name in EpicIndexQuestionName]?: Answer<Name> } = {};
@@ -135,6 +155,7 @@ export function createFakeEpicIndexQuestions(
     searchTitles: [],
     summarizeSubtrees: [],
     firstOpenable: [],
+    deleteSubtree: [],
   };
   let requestCount = 0;
 
@@ -175,8 +196,14 @@ export function createFakeEpicIndexQuestions(
   const spine = new HostClient<HostRpcRegistry>({
     registry: hostRpcRegistry,
     invalidator: createHostQueryInvalidator(queryClient),
-    findHostById: (hostId) =>
-      hostId === mockLocalHostEntry.hostId ? hostEntry : null,
+    schedulingPolicy: hostRpcSchedulingPolicy,
+    findHostById: (hostId) => {
+      if (hostId === mockLocalHostEntry.hostId) return hostEntry;
+      if (hostId === SECOND_HOST_ID) {
+        return { ...hostEntry, hostId: SECOND_HOST_ID };
+      }
+      return null;
+    },
     messenger: new MockHostMessenger<HostRpcRegistry>({
       registry: hostRpcRegistry,
       requestId: () => `index-question-${String((requestCount += 1))}`,
@@ -197,6 +224,10 @@ export function createFakeEpicIndexQuestions(
           request: epicIndexFirstOpenableRequestSchema,
           response: epicIndexFirstOpenableResponseSchema,
         }),
+        "epic.index.deleteSubtree": serve("deleteSubtree", {
+          request: epicIndexDeleteSubtreeRequestSchema,
+          response: epicIndexDeleteSubtreeResponseSchema,
+        }),
       },
     }),
   });
@@ -206,6 +237,7 @@ export function createFakeEpicIndexQuestions(
 
   return {
     hostClient: spine.createRequesterForHostId(mockLocalHostEntry.hostId),
+    secondHostClient: spine.createRequesterForHostId(SECOND_HOST_ID),
     answer: (name, answer) => {
       failures.delete(name);
       // A generic key cannot index the mapped record for a write; the entry

@@ -2,6 +2,7 @@ import { useCallback, useEffect, useSyncExternalStore } from "react";
 import { useQueryClient, type QueryClient } from "@tanstack/react-query";
 import type { HostClient } from "@traycer-clients/shared/host-client/host-client";
 import { HostRequestControlFlowError } from "@traycer-clients/shared/host-client/host-request-coordinator";
+import { HostRpcError } from "@traycer-clients/shared/host-transport/host-messenger";
 import type {
   RequestOfMethod,
   ResponseOfMethod,
@@ -65,6 +66,19 @@ export function epicIndexConfirmationOf(
         state.indexConfirmations,
       ])
     : null;
+}
+
+export function useEpicIndexConfirmation(
+  session: ArtifactIndexSession | null,
+): string | null {
+  const readConfirmation = useCallback(
+    () => (session === null ? null : epicIndexConfirmationOf(session)),
+    [session],
+  );
+  return useSyncExternalStore(
+    session === null ? NO_SUBSCRIPTION : session.store.subscribe,
+    readConfirmation,
+  );
 }
 
 function isUnavailableAnswer(data: unknown): boolean {
@@ -162,6 +176,10 @@ export interface UseEpicIndexQuestionArgs<
    * same confirmation only: for a reader that asks again as the person types.
    */
   readonly keepPreviousAnswer: boolean;
+  /** An open selection dialog owns its cursor cache and can discard it. */
+  readonly passId?: string;
+  /** The backend and confirmation that own a selection pass's cursor. */
+  readonly passIsCurrent?: () => boolean;
 }
 
 /**
@@ -182,16 +200,10 @@ export interface UseEpicIndexQuestionArgs<
 export function useEpicIndexQuestion<Method extends EpicIndexQuestionMethod>(
   args: UseEpicIndexQuestionArgs<Method>,
 ): HostQueryResult<ResponseOfMethod<HostRpcRegistry, Method>> {
-  const { session, client, method, params } = args;
-  const readConfirmation = useCallback(
-    () => (session === null ? null : epicIndexConfirmationOf(session)),
-    [session],
-  );
-  const confirmation = useSyncExternalStore(
-    session === null ? NO_SUBSCRIPTION : session.store.subscribe,
-    readConfirmation,
-  );
-  const cacheKeyIdentity = [confirmation];
+  const { session, client, method, params, passIsCurrent } = args;
+  const confirmation = useEpicIndexConfirmation(session);
+  const cacheKeyIdentity =
+    args.passId === undefined ? [confirmation] : [args.passId, confirmation];
   const entryHash = useHostQueryEntryHash<HostRpcRegistry, Method>({
     client,
     method,
@@ -204,10 +216,12 @@ export function useEpicIndexQuestion<Method extends EpicIndexQuestionMethod>(
   // request waiting in the host client's queue.
   const admits = useCallback(
     (entry: { readonly isActive: () => boolean }): boolean =>
+      session !== null &&
       confirmation !== null &&
-      readConfirmation() === confirmation &&
+      epicIndexConfirmationOf(session) === confirmation &&
+      (passIsCurrent?.() ?? true) &&
       entry.isActive(),
-    [confirmation, readConfirmation],
+    [passIsCurrent, confirmation, session],
   );
   const dispatchIsCurrent = (): boolean => {
     const entry = queryClient.getQueryCache().get(entryHash);
@@ -224,10 +238,18 @@ export function useEpicIndexQuestion<Method extends EpicIndexQuestionMethod>(
     // The recovery ask of a cached `loading` answer is never retried: its
     // first failure stands. Waiting out a retry's delay, a host sweep may
     // cancel it back to the `unavailable` answer, dropping the failure with
-    // nothing left to ask. Every other ask keeps the client's own policy.
+    // nothing left to ask. An invalid selection cursor also ends its pass.
+    // Other failures keep the client's own retry policy.
     retry: (failureCount: number, error: Error): boolean => {
       const entry = queryClient.getQueryCache().get(entryHash);
       if (entry !== undefined && isUnavailableAnswer(entry.state.data)) {
+        return false;
+      }
+      if (
+        args.passIsCurrent !== undefined &&
+        error instanceof HostRpcError &&
+        error.code === "E_INVALID_ARGUMENT"
+      ) {
         return false;
       }
       return clientRetries(queryClient, failureCount, error);

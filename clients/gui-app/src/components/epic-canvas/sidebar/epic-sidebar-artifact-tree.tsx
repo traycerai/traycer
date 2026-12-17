@@ -1586,7 +1586,7 @@ function ArtifactNodeShell(props: ArtifactNodeShellProps) {
       </SidebarReparentRowDropWrapper>
       {renderDeleteDialog ? (
         <ArtifactRowDeleteDialog
-          epicId={epicId}
+          tabId={tabId}
           nodeId={nodeId}
           title={`Delete ${artifactType} "${nodeName}"?`}
           open={confirmDeleteOpen}

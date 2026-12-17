@@ -19,8 +19,7 @@ import type {
  * keys, so one surface can keep it per panel and another per screen.
  *
  * Every level is read through {@link drawnIndexLevel}, the one place a held
- * level becomes what the tree draws. Offsets in the layout, the rows and the
- * windows are drawn offsets; the lane's own offsets meet them only there.
+ * level becomes what the tree draws.
  */
 import type {
   EpicIndexFolderParent,
@@ -64,85 +63,31 @@ interface DrawnIndexLevel {
   /** The level's total as drawn, `null` until the lane states one. */
   readonly total: number | null;
   readonly folders: number | null;
-  readonly reportedTotal: number | null;
   readonly confirmed: boolean;
   /** The row drawn at a drawn offset, `null` where nothing loaded is drawn. */
   rowAt(offset: number): IndexLevelRowAt | null;
   /** The loaded rows drawn, ascending by drawn offset. */
   loadedRows(): readonly DrawnLoadedRow[];
-  /** The level's own offsets a drawn window needs covered. */
-  levelWindow(drawn: LevelSpan): LevelSpan | null;
-  /** Where the lane's offset is drawn, `null` where that row is not drawn. */
-  drawnOffset(levelOffset: number): number | null;
 }
 
-/** Remove only loaded rows named by an in-flight delete. All watches use
- * wire offsets, so the rest of a large level stays sparse. */
-function drawnIndexLevel(
-  level: IndexLevel,
-  deleted: ReadonlySet<string> | undefined,
-): DrawnIndexLevel {
-  const removed = new Set<number>();
-  const pendingDelete = (row: EpicIndexLevelRow): boolean =>
-    row.row === "artifact" && deleted?.has(row.artifact.id) === true;
-  if (deleted !== undefined && deleted.size > 0) {
-    for (const range of level.ranges) {
-      if (!isHeldRangeCurrent(level, range)) continue;
-      range.rows.forEach((row, index) => {
-        const offset = range.start + index;
-        if (
-          pendingDelete(row) &&
-          (level.total === null || offset < level.total)
-        ) {
-          removed.add(offset);
-        }
-      });
-    }
-  }
-
-  const wireOffset = (drawn: number): number => {
-    let offset = drawn;
-    for (const cut of removed) {
-      if (cut > offset) break;
-      offset += 1;
-    }
-    return offset;
-  };
-  const drawnOffset = (wire: number): number | null => {
-    if (removed.has(wire)) return null;
-    let offset = wire;
-    for (const cut of removed) {
-      if (cut >= wire) break;
-      offset -= 1;
-    }
-    return offset;
-  };
+/** The serving index determines row membership and the level total. */
+function drawnIndexLevel(level: IndexLevel): DrawnIndexLevel {
   let loaded: readonly DrawnLoadedRow[] | null = null;
   return {
-    total: level.total === null ? null : level.total - removed.size,
-    reportedTotal: level.total,
+    total: level.total,
     confirmed: level.revision !== null,
     folders: level.folders,
-    rowAt: (offset) => {
-      const at = indexLevelRowAt(level, wireOffset(offset));
-      return at !== null && pendingDelete(at.row) ? null : at;
-    },
+    rowAt: (offset) => indexLevelRowAt(level, offset),
     loadedRows: () => {
       loaded ??= level.ranges.flatMap((range) => {
         const current = isHeldRangeCurrent(level, range);
-        return range.rows.flatMap((row, index) => {
-          if (pendingDelete(row)) return [];
-          const offset = drawnOffset(range.start + index);
-          return offset === null ? [] : [{ offset, at: { row, current } }];
-        });
+        return range.rows.map((row, index) => ({
+          offset: range.start + index,
+          at: { row, current },
+        }));
       });
       return loaded;
     },
-    levelWindow: ({ start, end }) => ({
-      start: wireOffset(start),
-      end: wireOffset(end - 1) + 1,
-    }),
-    drawnOffset,
   };
 }
 
@@ -162,7 +107,6 @@ export interface ArtifactIndexTreeView {
   readonly expanded: ReadonlySet<string>;
   readonly pendingCreates?: ReadonlyMap<string | null, string>;
   readonly acknowledgedCreates?: ReadonlyMap<string | null, string>;
-  readonly deleted?: ReadonlySet<string>;
 }
 
 interface TreeRowPlace {
@@ -336,7 +280,7 @@ function layoutSource(
       const cached = drawn.get(canonicalKey);
       if (cached !== undefined) return cached;
       const held = heldLevelOf(levels, canonicalKey);
-      const level = held === null ? null : drawnIndexLevel(held, view.deleted);
+      const level = held === null ? null : drawnIndexLevel(held);
       drawn.set(canonicalKey, level);
       return level;
     },
@@ -591,11 +535,9 @@ function indexLoadedRows(
     for (const { offset, at } of drawn.loadedRows()) {
       if (offset >= level.size) break;
       const opened = openedBy(at.row, level.key.position);
-      const wire = drawn.levelWindow({ start: offset, end: offset + 1 });
-      if (wire === null) continue;
       const place = {
         level: level.canonicalKey,
-        offset: wire.start,
+        offset,
         current: at.current,
       };
       const key = rowKey([at.row.row, opened.key]);
@@ -606,7 +548,7 @@ function indexLoadedRows(
         const child = source.drawnLevel(
           canonicalIndexLevelKey({ position, sort: source.view.sort }),
         );
-        if (child === null || !child.confirmed || child.reportedTotal === 0) {
+        if (child === null || !child.confirmed || child.total === 0) {
           emptyPositions.add(epicIndexSelectionPositionKey(position));
         }
       }
@@ -632,7 +574,7 @@ export function layoutArtifactIndexTree(
   indexLevels(root, 0, laidOut, []);
   return {
     root,
-    rootTotal: root.drawn?.reportedTotal ?? null,
+    rootTotal: root.drawn?.total ?? null,
     levels: laidOut,
     ...indexLoadedRows(levels, source, laidOut),
   };
@@ -647,9 +589,9 @@ export function artifactIndexTreeSelectionLayout(
   for (const { level, selectionChain } of layout.levels.values()) {
     const drawn = level.drawn;
     const artifactCount =
-      drawn === null || drawn.reportedTotal === null || drawn.folders === null
+      drawn === null || drawn.total === null || drawn.folders === null
         ? null
-        : drawn.reportedTotal - drawn.folders;
+        : drawn.total - drawn.folders;
     let currentArtifacts = 0;
     let currentRows = 0;
     for (const { offset, at } of drawn?.loadedRows() ?? []) {
@@ -665,8 +607,7 @@ export function artifactIndexTreeSelectionLayout(
       chain: selectionChain,
       artifactCount,
       complete: drawn?.confirmed === true && currentArtifacts === artifactCount,
-      allRowsCurrent:
-        drawn?.confirmed === true && currentRows === drawn.reportedTotal,
+      allRowsCurrent: drawn?.confirmed === true && currentRows === drawn.total,
     });
   }
   return {
@@ -713,16 +654,12 @@ export function artifactIndexTreeIndexOf(
 ): number | null {
   const laid = layout.levels.get(canonicalKey);
   if (laid === undefined) return null;
-  const offset =
-    laid.level.drawn === null
-      ? levelOffset
-      : laid.level.drawn.drawnOffset(levelOffset);
-  if (offset === null || offset < 0 || offset >= laid.level.size) {
+  if (levelOffset < 0 || levelOffset >= laid.level.size) {
     return null;
   }
-  let index = laid.start + offset;
+  let index = laid.start + levelOffset;
   for (const anchor of laid.level.anchors) {
-    if (anchor.offset >= offset) break;
+    if (anchor.offset >= levelOffset) break;
     index += anchor.child.flatSize;
   }
   return index;
@@ -738,7 +675,6 @@ export function artifactIndexTreeRowAt(
   const { level, offset } = place;
   const drawn = level.drawn;
   const at = drawn?.rowAt(offset) ?? null;
-  const wire = drawn?.levelWindow({ start: offset, end: offset + 1 });
   const where = { depth: level.depth, level: level.canonicalKey, offset };
   if (offset === level.size && level.pending !== null) {
     return {
@@ -754,13 +690,12 @@ export function artifactIndexTreeRowAt(
   const opened = openedBy(at.row, level.key.position);
   const primaryKey = rowKey([at.row.row, opened.key]);
   const primary = layout.loadedByKey.get(primaryKey);
-  const wireOffset = wire?.start ?? offset;
   const key =
-    primary?.level === level.canonicalKey && primary.offset === wireOffset
+    primary?.level === level.canonicalKey && primary.offset === offset
       ? primaryKey
       : duplicateRowKey(primaryKey, {
           level: level.canonicalKey,
-          offset: wireOffset,
+          offset,
         });
   const opening = {
     key,
@@ -802,17 +737,9 @@ export function artifactIndexTreeAnchors(
 ): ReadonlyMap<string, readonly number[]> {
   const anchors = new Map<string, readonly number[]>();
   for (const [canonicalKey, { level }] of layout.levels) {
-    const { drawn } = level;
     anchors.set(
       canonicalKey,
-      level.anchors.flatMap((anchor) => {
-        if (drawn === null) return [anchor.offset];
-        const own = drawn.levelWindow({
-          start: anchor.offset,
-          end: anchor.offset + 1,
-        });
-        return own === null ? [] : [own.start];
-      }),
+      level.anchors.map((anchor) => anchor.offset),
     );
   }
   return anchors;
@@ -844,11 +771,5 @@ export function artifactIndexTreeLevelWindows(
       window.end = place.offset + 1;
     }
   }
-  const levelWindows = new Map<string, LevelSpan>();
-  for (const [canonicalKey, window] of windows) {
-    const drawn = layout.levels.get(canonicalKey)?.level.drawn ?? null;
-    const levelWindow = drawn === null ? window : drawn.levelWindow(window);
-    if (levelWindow !== null) levelWindows.set(canonicalKey, levelWindow);
-  }
-  return levelWindows;
+  return windows;
 }

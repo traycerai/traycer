@@ -52,10 +52,8 @@ function artifactWriteOverlay(
   commands: readonly CommandRecord<EpicWriteCommandIntent>[],
 ) {
   const edits = new Map<string, ArtifactRowWrite>();
-  const deleted = new Set<string>();
   for (const { state, intent } of commands) {
     if (state !== "pending") continue;
-    if (intent.kind === "delete-artifact") deleted.add(intent.artifactId);
     if (intent.kind === "rename-artifact") {
       edits.set(intent.artifactId, {
         ...edits.get(intent.artifactId),
@@ -69,7 +67,7 @@ function artifactWriteOverlay(
       });
     }
   }
-  return { edits, deleted };
+  return edits;
 }
 
 function expansionKey(position: EpicIndexPosition): string | null {
@@ -127,16 +125,12 @@ export function ArtifactIndexSelectionProvider(props: {
     return { pendingCreates: pending, outstandingCreateCount: outstanding };
   }, [acknowledgedChildren, acknowledgedRoot, childCreates, pendingRoot]);
   const commands = useEpicStore((state) => state.writeCommands);
-  const { edits, deleted } = useMemo(
-    () => artifactWriteOverlay(commands),
-    [commands],
-  );
+  const edits = useMemo(() => artifactWriteOverlay(commands), [commands]);
   const tree = useArtifactIndexTree(session, {
     sort,
     expanded,
     pendingCreates,
     acknowledgedCreates,
-    deleted,
   });
   useLayoutEffect(
     () => registerSidebarIndexSource(tabId, { session, layout: tree.layout }),
