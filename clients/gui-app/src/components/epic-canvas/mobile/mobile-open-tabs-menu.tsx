@@ -6,7 +6,6 @@ import { MobileTileLabel } from "@/components/epic-canvas/mobile/mobile-tile-lab
 import {
   tileChatHostId,
   tileChatId,
-  tileChatIdentity,
   type MobileEpicTile,
 } from "@/components/epic-canvas/mobile/mobile-tile-selection";
 import { useMobileEpicTiles } from "@/components/epic-canvas/mobile/use-mobile-epic-tiles";
@@ -15,6 +14,7 @@ import {
   NeedsYouDot,
   WorkingDots,
 } from "@/components/layout/tabs/side-strip/task-list-row";
+import { tileChatIdentity } from "@/components/task-bots/chat-authority";
 import { isTaskBotOrThread } from "@/components/task-bots/chat-rows";
 import { botActivityParts } from "@/components/task-bots/task-panel/task-thread-state";
 import {
@@ -32,8 +32,8 @@ import {
 import { TaskChatIndicatorScope } from "@/components/task-bots/task-panel/task-chat-indicator-scope";
 import {
   useOpenTaskBotSummaries,
-  useOpenTaskBots,
   useOpenTaskChatRows,
+  useWrittenTaskBots,
 } from "@/components/task-bots/task-panel/use-task-bots";
 import { Button } from "@/components/ui/button";
 import {
@@ -139,10 +139,11 @@ function OpenTabsListBody(props: {
 }): ReactNode {
   const { epicId, tabId } = props;
   const { tiles, currentInstanceId, selectTile } = useMobileEpicTiles(tabId);
-  const bots = useOpenTaskBots(epicId);
+  const summaries = useOpenTaskBotSummaries(epicId);
+  const bots = useWrittenTaskBots(epicId, summaries);
   // Every thread, written in or not: a thread's tile wears its state from its
   // first turn, before its title lists it in the Bots panel.
-  const threads = threadsOf(useOpenTaskBotSummaries(epicId));
+  const threads = threadsOf(summaries);
   // A bot's or a thread's chat, by tile; `null` for every other tile. A
   // tile is that chat only on the host that serves it: another host's chat
   // of the same id is another chat.
@@ -172,7 +173,7 @@ function OpenTabsListBody(props: {
             shown: {
               chatId,
               hostId: tileChatHostId(tile.ref),
-              ownerUserId: tileChatIdentity(tile.ref)?.ownerUserId ?? null,
+              ownerUserId: tileChatIdentity(tile.ref)?.userId ?? null,
             },
           },
         ];
@@ -402,20 +403,17 @@ function servedBy(
 }
 
 /**
- * Whether a task chat owned by `chatUserId` is the chat a tile shows. A
- * published copy names its owner, and a fork keeps its source's id, so a
- * copy of another person's chat is not the viewer's chat of the same id; a
- * live tile names none. An owner that is not known is not told apart.
+ * Whether a task chat owned by `chatUserId` is the chat a tile shows. A fork
+ * keeps its source's id, so a tile that names an owner (a published copy, or
+ * a live tile opened for one) shows that owner's chat alone: a chat whose
+ * owner differs, or is not known, is not it. A live tile that names none is
+ * the viewer's own.
  */
 function ownedAsShown(
   chatUserId: string | null,
   tileOwnerUserId: string | null,
 ): boolean {
-  return (
-    tileOwnerUserId === null ||
-    chatUserId === null ||
-    chatUserId === tileOwnerUserId
-  );
+  return tileOwnerUserId === null || chatUserId === tileOwnerUserId;
 }
 
 /** The state of the bot or thread a tile shows; `null` for neither. */

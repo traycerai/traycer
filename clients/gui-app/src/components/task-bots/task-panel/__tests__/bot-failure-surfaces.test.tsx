@@ -679,7 +679,7 @@ describe("a teammate's published copy of a chat in the phone's open-tabs menu", 
   const THREAD_ID = "c-shared-thread";
   const VIEWER = "viewer-user";
 
-  function warmFailedThread(): void {
+  function warmFailedThread(threadOwner: string | null): void {
     warmEpic(EPIC_ID, [
       chatProjection(BOT_ID, {
         title: "Deploy checker",
@@ -694,7 +694,7 @@ describe("a teammate's published copy of a chat in the phone's open-tabs menu", 
         chatKind: "thread",
         threadOf: BOT_ID,
         hostId: HOST_A,
-        userId: VIEWER,
+        userId: threadOwner,
         updatedAt: 2,
       }),
     ]);
@@ -719,7 +719,7 @@ describe("a teammate's published copy of a chat in the phone's open-tabs menu", 
   }
 
   it("takes no failure from the person's own chat of the same id, and their own tile does", async () => {
-    warmFailedThread();
+    warmFailedThread(VIEWER);
 
     renderMenu(openPublishedCopy("teammate-user"));
     expect(
@@ -732,6 +732,33 @@ describe("a teammate's published copy of a chat in the phone's open-tabs menu", 
     expect(
       drawnByTestId(await openMenu(), "side-tab-failed-chip"),
     ).toHaveLength(1);
+  });
+
+  it("takes no failure from a live tile opened for another owner than the chat's", async () => {
+    warmFailedThread(VIEWER);
+    const tabId = useEpicCanvasStore.getState().openEpicTab(EPIC_ID, "Task");
+    useEpicCanvasStore.getState().openTileInTab(tabId, {
+      id: THREAD_ID,
+      instanceId: "inst-owned-by-teammate",
+      type: "chat",
+      name: "Why the deploy failed",
+      hostId: HOST_A,
+      ownerUserId: "teammate-user",
+    });
+
+    renderMenu(tabId);
+    expect(
+      drawnByTestId(await openMenu(), "side-tab-failed-chip"),
+    ).toHaveLength(0);
+  });
+
+  it("takes no failure from a thread whose owner is not known", async () => {
+    warmFailedThread(null);
+
+    renderMenu(openPublishedCopy("teammate-user"));
+    expect(
+      drawnByTestId(await openMenu(), "side-tab-failed-chip"),
+    ).toHaveLength(0);
   });
 });
 

@@ -287,7 +287,18 @@ function sameFailures(
 
 /** The open task's bots, with their states and the threads written in. */
 export function useOpenTaskBots(epicId: string): ReadonlyArray<TaskBotSummary> {
-  const summaries = useOpenTaskBotSummaries(epicId);
+  return useWrittenTaskBots(epicId, useOpenTaskBotSummaries(epicId));
+}
+
+/**
+ * {@link useOpenTaskBots} from the summaries a reader already holds
+ * ({@link useOpenTaskBotSummaries}), so one that reads both reads the task's
+ * activity, prompts and failures once.
+ */
+export function useWrittenTaskBots(
+  epicId: string,
+  summaries: ReadonlyArray<TaskBotSummary>,
+): ReadonlyArray<TaskBotSummary> {
   const chats = useMaybeEpicStore(
     (state) => state.chats,
     EMPTY_PROJECTED_SLICES.chats,

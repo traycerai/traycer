@@ -256,4 +256,40 @@ describe("a thread's failure on the selected row", () => {
       expect(container.textContent).toBe("task failed");
     },
   );
+
+  it("leaves the task's Failed read false for a live worker of an archived thread whose failure is unread", () => {
+    warmEpic(TASK, [
+      chatProjection("bot", {
+        title: "Bot",
+        chatKind: "bot",
+        hostId: HOST,
+        updatedAt: 5,
+      }),
+      chatProjection("gone", {
+        title: "Gone",
+        chatKind: "thread",
+        threadOf: "bot",
+        hostId: HOST,
+        archivedAt: 9,
+        updatedAt: 3,
+      }),
+      chatProjection("gone-worker", {
+        title: "Gone worker",
+        chatKind: "agent",
+        parentId: "gone",
+        hostId: HOST,
+        updatedAt: 2,
+      }),
+    ]);
+    fail("gone-worker");
+
+    const { container } = render(
+      <QueryClientProvider client={new QueryClient()}>
+        <TaskFailedRead taskId={TASK} fallback={false}>
+          {(failed) => (failed ? "task failed" : "task ok")}
+        </TaskFailedRead>
+      </QueryClientProvider>,
+    );
+    expect(container.textContent).toBe("task ok");
+  });
 });
