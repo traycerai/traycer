@@ -186,6 +186,26 @@ it("starts a new mirror when React batches a switch away and back", async () => 
   expect(renderer.listedAccounts()).toEqual([previous, previous]);
 });
 
+it("starts a new browser mirror when React batches a switch away and back", async () => {
+  const browser = await openWindow(
+    previous,
+    savedProjection,
+    distinctListing,
+    null,
+  );
+  await afterLandingApply(() =>
+    expect(browser.transport.sessions).toHaveLength(1),
+  );
+  browser.roundTripAccount();
+  await afterLandingApply(() =>
+    expect(browser.transport.sessions.map(({ closed }) => closed)).toEqual([
+      true,
+      false,
+    ]),
+  );
+  expect(browser.listedAccounts()).toEqual([previous, previous]);
+});
+
 it("leaves browser-persisted mirror revisions in place across a switch", async () => {
   const browser = await openWindow(
     previous,

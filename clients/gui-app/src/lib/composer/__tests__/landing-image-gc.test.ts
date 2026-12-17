@@ -633,6 +633,109 @@ describe("landing-image-gc", () => {
     expect(recomputed).toBe(hash);
   });
 
+  describe("browser drafts of accounts that are not loaded", () => {
+    const ORPHAN_HASH = "e".repeat(64);
+    const OWNER_A = "gc-owner-a";
+    const OWNER_B = "gc-owner-b";
+
+    async function bindOwner(userId: string | null): Promise<void> {
+      const { useAuthStore } = await import("@/stores/auth/auth-store");
+      useAuthStore.setState(
+        userId === null
+          ? { status: "signed-out", profile: null, contextMetadata: null }
+          : {
+              status: "signed-in",
+              profile: { userId, userName: userId, email: "" },
+              contextMetadata: { userId, username: userId },
+            },
+      );
+    }
+
+    /** Bytes in the durable store only: no write holds them and no session entry roots them. */
+    async function storeDurableImage(
+      m: Modules,
+      bytes: Uint8Array<ArrayBuffer>,
+    ): Promise<string> {
+      const write = m.store.startImageWrite();
+      const hash = await write.put(bytes);
+      write.end();
+      m.store.releaseSession(hash);
+      return hash;
+    }
+
+    async function expectImageReads(
+      m: Modules,
+      hash: string,
+      bytes: Uint8Array<ArrayBuffer>,
+    ): Promise<void> {
+      const read = await m.store.getImageBytes(hash);
+      expect(read === undefined ? [] : Array.from(read)).toEqual(
+        Array.from(bytes),
+      );
+    }
+
+    function saveDraftWithImage(m: Modules, id: string, hash: string): void {
+      const store = m.draft.useLandingDraftStore.getState();
+      store.createDraftWithId(id, null);
+      store.setDraftContent(id, docWithImages(imageNode(hash, 3)), null);
+    }
+
+    it("keeps an unloaded account's image through another account's sweep, while a hash no entry names is collected", async () => {
+      const m = await loadModules({ desktop: false });
+      const bytes = bytesOf([61, 62, 63]);
+      await bindOwner(OWNER_A);
+      const hash = await storeDurableImage(m, bytes);
+      saveDraftWithImage(m, "a-image", hash);
+      await m.idb.set(ORPHAN_HASH, bytesOf([9]), m.store.imageStore());
+
+      await bindOwner(OWNER_B);
+      expect(m.draft.useLandingDraftStore.getState().drafts).toEqual([]);
+      m.gc.markLandingDraftsReady();
+      await m.gc.reconcile();
+
+      const keys = await m.store.imageHashKeys();
+      expect(keys).not.toContain(ORPHAN_HASH);
+      expect(keys).toContain(hash);
+
+      await bindOwner(OWNER_A);
+      expect(
+        m.draft.useLandingDraftStore.getState().drafts.map(({ id }) => id),
+      ).toEqual(["a-image"]);
+      await expectImageReads(m, hash, bytes);
+    });
+
+    it("keeps a shared-entry row's image until its account adopts the row, and reads it after", async () => {
+      const m = await loadModules({ desktop: false });
+      const { moveOwnerEntryToSharedEntry } =
+        await import("@/stores/home/__tests__/shared-landing-entry.fixture");
+      const bytes = bytesOf([71, 72, 73]);
+      await bindOwner("gc-seeding-owner");
+      const hash = await storeDurableImage(m, bytes);
+      saveDraftWithImage(m, "old-image", hash);
+      moveOwnerEntryToSharedEntry(
+        "gc-seeding-owner",
+        m.draft.LANDING_DRAFT_PERSIST_KEY,
+      );
+      await bindOwner(null);
+      await m.idb.set(ORPHAN_HASH, bytesOf([9]), m.store.imageStore());
+      expect(m.draft.useLandingDraftStore.getState().drafts).toEqual([]);
+
+      m.gc.markLandingDraftsReady();
+      await m.gc.reconcile();
+
+      const before = await m.store.imageHashKeys();
+      expect(before).not.toContain(ORPHAN_HASH);
+      expect(before).toContain(hash);
+
+      await bindOwner(OWNER_A);
+      expect(
+        m.draft.useLandingDraftStore.getState().drafts.map(({ id }) => id),
+      ).toEqual(["old-image"]);
+      await m.gc.reconcile();
+      await expectImageReads(m, hash, bytes);
+    });
+  });
+
   // Budget admission tests live in landing-image-budget.test.ts (canonical
   // service). GC no longer owns reserveLandingImageBudget.
 

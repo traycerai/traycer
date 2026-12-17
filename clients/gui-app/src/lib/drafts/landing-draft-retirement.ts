@@ -16,16 +16,33 @@ import type { PendingHostDelete } from "./draft-mirror-session";
 import {
   landingDraftRetirementKey,
   landingDraftRetirementPrefix,
+  readLandingRetirementAt,
   readStoredLandingDraftRetirement,
+  retirementIdsUnder,
   storedLandingDraftRetirementIds,
   type LegacyLandingDraftRetirement as LandingDraftRetirement,
 } from "@/lib/persist/legacy-landing-draft-retirements";
 
 const volatileRetirements = new Map<string, LandingDraftRetirement>();
 
+function retirementPrefix(): string {
+  if (desktopLandingSends()) return landingDraftRetirementPrefix;
+  const owner = currentDraftBlobOwnerId();
+  return (
+    landingDraftRetirementPrefix +
+    (owner === null ? "anon:" : `account:${encodeURIComponent(owner)}:`)
+  );
+}
+
+function receiptKey(draftId: string): string {
+  return retirementPrefix() + encodeURIComponent(draftId);
+}
+
 function readRetirement(draftId: string): LandingDraftRetirement | undefined {
   return (
-    volatileRetirements.get(draftId) ??
+    volatileRetirements.get(receiptKey(draftId)) ??
+    readLandingRetirementAt(receiptKey(draftId)) ??
+    // Written before receipts had an account: every account honours it.
     readStoredLandingDraftRetirement(draftId)
   );
 }
@@ -36,13 +53,13 @@ function writeRetirement(
 ): void {
   try {
     window.localStorage.setItem(
-      landingDraftRetirementKey(draftId),
+      receiptKey(draftId),
       JSON.stringify(retirement),
     );
-    volatileRetirements.delete(draftId);
+    volatileRetirements.delete(receiptKey(draftId));
   } catch (error: unknown) {
     // Storage failure must not reopen the submitted prompt in this renderer.
-    volatileRetirements.set(draftId, retirement);
+    volatileRetirements.set(receiptKey(draftId), retirement);
     appLogger.warn("[draft-retirement] could not persist deletion receipt", {
       error: describeLogError(error),
     });
@@ -52,7 +69,12 @@ function writeRetirement(
 function retiredIds(): readonly string[] {
   return [
     ...new Set([
-      ...volatileRetirements.keys(),
+      ...Array.from(volatileRetirements.keys()).flatMap((key) =>
+        key.startsWith(retirementPrefix())
+          ? [decodeURIComponent(key.slice(retirementPrefix().length))]
+          : [],
+      ),
+      ...retirementIdsUnder(retirementPrefix()),
       ...storedLandingDraftRetirementIds(),
     ]),
   ];
@@ -186,7 +208,7 @@ function scheduleLegacyRetirementMigration(): void {
         )
       ) {
         if (receipt.ownerResolved && !receipt.pendingDelete)
-          volatileRetirements.delete(id);
+          volatileRetirements.delete(receiptKey(id));
       } else retry = true;
     }
     if (retry) {
@@ -282,6 +304,7 @@ export function completeLandingDraftDelete(draftId: string): void {
 
 export function resetLandingDraftRetirementsForTests(): void {
   for (const draftId of retiredIds()) {
+    window.localStorage.removeItem(receiptKey(draftId));
     window.localStorage.removeItem(landingDraftRetirementKey(draftId));
   }
   volatileRetirements.clear();

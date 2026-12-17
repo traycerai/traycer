@@ -100,6 +100,8 @@ afterEach(() => {
 beforeEach(() => {
   __resetTabNavigationControllerForTesting();
   routerNavigation.navigate.mockClear();
+  // Drafts persist per account; the next sign-in would reload the last case's.
+  window.localStorage.clear();
   useLandingDraftStore.setState({ drafts: [], activeDraftId: null });
   personalHost.hosts = [];
   setMobileApp(false);

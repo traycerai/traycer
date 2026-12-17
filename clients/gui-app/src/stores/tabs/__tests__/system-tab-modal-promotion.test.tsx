@@ -29,8 +29,11 @@ import {
   __resetTabNavigationControllerForTesting,
   __resetTabNavigationHydrationForTesting,
   activateTabIntent,
+  promoteHistoryTabIntent,
   settingsTabIntent,
 } from "@/lib/tab-navigation";
+import { isStaleHistory } from "@/lib/history-search-admission";
+import { bindAccountPreferences } from "@/lib/persist/preference-storage";
 import { systemTabOverlaySearchSchema } from "@/lib/system-tab-overlay-search";
 import {
   DEFAULT_HISTORY_SEARCH,
@@ -40,6 +43,7 @@ import { historyScopeParamsSchema } from "@/lib/history-scope";
 import { armHistoryModalScope } from "@/lib/history-scope-handoff";
 import { useHistorySearchStore } from "@/stores/home/history-search-store";
 import { setSystemModalsAvailable } from "@/stores/tabs/system-tab-modal-bridge";
+import { useSettingsSearchStore } from "@/stores/settings/settings-search-store";
 import { useSettingsSectionStore } from "@/stores/tabs/settings-section-store";
 import { useTabsStore } from "@/stores/tabs/store";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
@@ -347,5 +351,150 @@ describe("Settings modal promotion", () => {
       handoffPending: false,
       edit: { drafts: [{ draft: { section: "allow", text: "fixture rule" } }] },
     });
+  });
+
+  it("drops an in-flight History modal promotion when the account switches before the tab opens", async () => {
+    bindAccountPreferences({ accountId: "account-a", legacyEmail: null });
+    try {
+      const task = seedTask();
+      const router = buildRouter(task.path);
+      render(<RouterProvider router={router} />);
+      fireEvent.click(await screen.findByTestId("open-history"));
+      await screen.findByRole("dialog");
+      useHistorySearchStore.setState({
+        search: {
+          ...DEFAULT_HISTORY_SEARCH,
+          query: "alice-secret",
+          repos: ["repo-a"],
+        },
+      });
+      armHistoryModalScope("tasks");
+
+      fireEvent.click(
+        screen.getByRole("button", { name: "Open History as a tab" }),
+      );
+      bindAccountPreferences({ accountId: "account-b", legacyEmail: null });
+
+      await waitFor(() =>
+        expect(router.state.location.search).not.toHaveProperty(
+          "historyOverlay",
+        ),
+      );
+      await act(async () => {
+        await router.latestLoadPromise;
+      });
+      expect(router.state.location.pathname).toBe(task.path);
+      expect(router.state.location.search).not.toHaveProperty("historyQuery");
+      expect(useTabsStore.getState().systemTabs.history).toBeNull();
+    } finally {
+      bindAccountPreferences(null);
+    }
+  });
+
+  it("stamps a promoted History tab navigation with the originating account when the account switches mid-flight", async () => {
+    bindAccountPreferences({ accountId: "account-a", legacyEmail: null });
+    try {
+      const task = seedTask();
+      const router = buildRouter(task.path);
+      render(<RouterProvider router={router} />);
+      await screen.findByTestId("task-page");
+
+      act(() => {
+        activateTabIntent(router.navigate, promoteHistoryTabIntent(), {
+          search: { historyQuery: "alice-promoted" },
+        });
+        bindAccountPreferences({ accountId: "account-b", legacyEmail: null });
+      });
+
+      await waitFor(() => {
+        expect(router.state.location.pathname).toBe("/epics");
+      });
+      expect(isStaleHistory(router.state.location, undefined)).toBe(true);
+    } finally {
+      bindAccountPreferences(null);
+    }
+  });
+
+  it("clears Settings search reveal and Rules edit handoffs when promotion aborts after an account switch before opening the tab", async () => {
+    bindAccountPreferences({ accountId: "account-a", legacyEmail: null });
+    try {
+      const task = seedTask();
+      const router = buildRouter(task.path);
+      render(<RouterProvider router={router} />);
+      fireEvent.click(await screen.findByTestId("open-settings"));
+      await screen.findByRole("dialog");
+      useSettingsSearchStore
+        .getState()
+        .requestReveal("permissions", "rules-anchor");
+      expect(readRulesEditForTests().edit.drafts).toHaveLength(1);
+
+      fireEvent.click(
+        screen.getByRole("button", { name: "Open Settings as a tab" }),
+      );
+      bindAccountPreferences({ accountId: "account-b", legacyEmail: null });
+
+      await waitFor(() =>
+        expect(router.state.location.search).not.toHaveProperty(
+          "settingsOverlay",
+        ),
+      );
+      await act(async () => {
+        await router.latestLoadPromise;
+      });
+      expect(useTabsStore.getState().systemTabs.settings).toBeNull();
+      expect(useSettingsSearchStore.getState().handoffPending).toBe(false);
+      expect(useSettingsSearchStore.getState().pendingReveal).toBeNull();
+      expect(readRulesEditForTests().handoffPending).toBe(false);
+      expect(readRulesEditForTests().edit.drafts).toEqual([]);
+    } finally {
+      useSettingsSearchStore.getState().endRevealHandoff();
+      useSettingsSearchStore.getState().clearReveal();
+      bindAccountPreferences(null);
+    }
+  });
+
+  it("clears Settings search reveal and Rules edit handoffs when a rejected promotion does not reopen after an account switch", async () => {
+    __resetTabNavigationHydrationForTesting();
+    bindAccountPreferences({ accountId: "account-a", legacyEmail: null });
+    try {
+      const task = seedTask();
+      const router = buildRouter(task.path);
+      render(<RouterProvider router={router} />);
+      fireEvent.click(await screen.findByTestId("open-settings"));
+      await screen.findByRole("dialog");
+      useSettingsSearchStore
+        .getState()
+        .requestReveal("permissions", "rules-anchor");
+      expect(readRulesEditForTests().edit.drafts).toHaveLength(1);
+
+      fireEvent.click(
+        screen.getByRole("button", { name: "Open Settings as a tab" }),
+      );
+      await waitFor(() =>
+        expect(router.state.location.search).not.toHaveProperty(
+          "settingsOverlay",
+        ),
+      );
+
+      bindAccountPreferences({ accountId: "account-b", legacyEmail: null });
+      fireEvent.click(screen.getByTestId("supersede-navigation"));
+      await act(async () => {
+        await router.latestLoadPromise;
+      });
+
+      expect(router.state.location.search).not.toHaveProperty(
+        "settingsOverlay",
+      );
+      expect(screen.queryByRole("dialog")).toBeNull();
+      expect(useTabsStore.getState().systemTabs.settings).toBeNull();
+      expect(useSettingsSearchStore.getState().handoffPending).toBe(false);
+      expect(useSettingsSearchStore.getState().pendingReveal).toBeNull();
+      expect(readRulesEditForTests().handoffPending).toBe(false);
+      expect(readRulesEditForTests().edit.drafts).toEqual([]);
+    } finally {
+      useSettingsSearchStore.getState().endRevealHandoff();
+      useSettingsSearchStore.getState().clearReveal();
+      bindAccountPreferences(null);
+    }
   });
 });

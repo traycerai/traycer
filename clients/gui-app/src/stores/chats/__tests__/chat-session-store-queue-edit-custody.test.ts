@@ -472,6 +472,8 @@ beforeEach(() => {
   useWorktreeIntentStagingStore.getState().resetForTests();
   installFreshIndexedDb();
   resetHandedOffDrafts();
+  // Drafts persist per account; the sign-in below would reload the last case's.
+  window.localStorage.clear();
   // A blob confirmation is recorded and read PER ACCOUNT, and a null owner
   // confirms nothing: without an identity the `toBe(false)` below would read
   // "signed out" rather than "the refusal retracted the memo".

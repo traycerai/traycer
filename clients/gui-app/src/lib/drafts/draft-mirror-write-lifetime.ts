@@ -17,15 +17,17 @@ let revision: number | null = null;
 const draftSignals = new Map<string, AbortSignal>();
 const parentSignals = new WeakMap<AbortSignal, AbortSignal>();
 
-subscribeDraftsClear(() => {
+export function endDraftMirrorWrites(): void {
   const before = writes;
   writes = new AbortController();
   revision = null;
   draftSignals.clear();
   before.abort();
-});
+}
 
-/** One signal for every write created under the same applied desktop Clear. */
+subscribeDraftsClear(endDraftMirrorWrites);
+
+/** One signal for every write created in this account since the last Clear. */
 export function draftMirrorWriteSignal(): AbortSignal {
   const seen = preferenceStorage.editClearRevision();
   if (revision !== seen) {

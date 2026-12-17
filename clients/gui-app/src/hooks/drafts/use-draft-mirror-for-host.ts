@@ -14,7 +14,7 @@ import { useReactiveHostReadiness } from "@/hooks/host/use-reactive-host-readine
 import { useStreamAuthRevalidator } from "@/lib/host/stream-auth-revalidator";
 import {
   holdDraftMirrorSession,
-  readDesktopDraftMirrorAccountLifetime,
+  readDraftMirrorAccountLifetime,
   readDraftMirrorRetryVersion,
   retryDraftMirrorSession,
   type AcquireDraftMirrorArgs,
@@ -34,15 +34,13 @@ export function useDraftMirrorForHost(hostId: string | null): void {
   const streamBinding = useHostStreamClientBindingFor(entry, auth);
   const accountLifetime = useSyncExternalStore(
     subscribeDraftMirrorSessions,
-    readDesktopDraftMirrorAccountLifetime,
-    () => null,
+    readDraftMirrorAccountLifetime,
+    readDraftMirrorAccountLifetime,
   );
-  const desktop = accountLifetime !== null;
-  const accountId = useAuthStore((state) =>
-    desktop ? (state.contextMetadata?.userId ?? null) : null,
+  const accountId = useAuthStore(
+    (state) => state.contextMetadata?.userId ?? null,
   );
-  const requestUserId = useRequestContextUserId(client);
-  const requestAccountId = desktop ? requestUserId : null;
+  const requestAccountId = useRequestContextUserId(client);
   const transportKey = remoteAwareOwnerIdentityKey(entry, accountId);
   const unarySupport = useHostMethodSupport(hostId, "drafts.upsert");
   const readiness = useReactiveHostReadiness(client);
@@ -72,10 +70,9 @@ export function useDraftMirrorForHost(hostId: string | null): void {
       hostId === POOL_HOST_ID ||
       client === null ||
       streamBinding === null ||
-      (desktop &&
-        (accountId === null ||
-          accountId !== requestAccountId ||
-          streamBinding.transportKey !== transportKey))
+      accountId === null ||
+      accountId !== requestAccountId ||
+      streamBinding.transportKey !== transportKey
     )
       return null;
     if (unarySupport !== true || !readiness.isReady) return null;
@@ -88,7 +85,6 @@ export function useDraftMirrorForHost(hostId: string | null): void {
   }, [
     accountId,
     client,
-    desktop,
     hostId,
     readiness.isReady,
     requestAccountId,
@@ -116,14 +112,12 @@ export function useDraftMirrorForHost(hostId: string | null): void {
 function stillOwnsMirror(
   client: HostClient<HostRpcRegistry> | null,
   accountId: string | null,
-  accountLifetime: number | null,
+  accountLifetime: number,
 ): boolean {
   return (
-    (accountLifetime === null &&
-      readDesktopDraftMirrorAccountLifetime() === null) ||
-    (accountId !== null &&
-      readDesktopDraftMirrorAccountLifetime() === accountLifetime &&
-      useAuthStore.getState().contextMetadata?.userId === accountId &&
-      client?.getRequestContextUserId() === accountId)
+    accountId !== null &&
+    readDraftMirrorAccountLifetime() === accountLifetime &&
+    useAuthStore.getState().contextMetadata?.userId === accountId &&
+    client?.getRequestContextUserId() === accountId
   );
 }

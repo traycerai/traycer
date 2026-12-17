@@ -19,6 +19,8 @@ export {
   retiredDeliveryRestoreAckKeyPrefix,
   epicCanvasKey,
   githubMentionFiltersKey,
+  historySearchKey,
+  landingDraftKey,
   lastLocalHostIdKey,
   interviewDraftKey,
   interviewDraftKeyPrefix,
