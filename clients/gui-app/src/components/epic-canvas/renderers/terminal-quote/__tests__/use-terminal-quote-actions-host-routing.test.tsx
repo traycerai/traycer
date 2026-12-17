@@ -49,6 +49,11 @@ vi.mock("@/lib/host/runtime", async (importOriginal) => ({
     }
     return globalClientRef.value;
   },
+  // Also mocked on the barrel below. `@/lib/host` and the modules it loads
+  // import each other, so a barrel-only mock reaches a module only if the
+  // barrel was the first thing it asked for - which depends on load order.
+  // Mocking where `useHostBinding` is defined reaches every importer.
+  useHostBinding: () => ({ hostClient: globalClientRef.value, hostId: null }),
 }));
 vi.mock("@/lib/host", async (importOriginal) => {
   const actual = await importOriginal<typeof import("@/lib/host")>();
