@@ -272,7 +272,7 @@ import {
   type ChatLowerInterviewState,
 } from "@/components/epic-canvas/renderers/chat-tile-lower-surfaces";
 import { ChatReadOnlyReasonContext } from "@/components/epic-canvas/renderers/chat-read-only-reason-context";
-import { CHAT_POWERS_NOTICE } from "@/lib/bots-in-tasks/chat-powers";
+import { chatPowersNotice } from "@/lib/bots-in-tasks/chat-powers";
 import { WORKSPACE_COMPOSER_READY } from "@/lib/composer/workspace-composer-availability";
 import { NO_PROVIDER_FALLBACK } from "@/components/chat/fallback/fallback-state";
 import type { ChatRestoreContextValue } from "@/components/chat/chat-restore-context-core";
@@ -409,10 +409,6 @@ function props(
       editChangesWorkspace: false,
       editFoldersBlocked: false,
       value: { status: "idle", items: [] },
-      resumeRequested: false,
-      keepPausedRequested: false,
-      onPause: () => null,
-      onResume: () => null,
       onEdit: () => undefined,
       onCancel: () => undefined,
       onAbortSteer: () => undefined,
@@ -421,6 +417,7 @@ function props(
       onStopAllBackgroundItems: () => null,
       onStopBackgroundSession: () => null,
       onReorder: () => undefined,
+      onLegacyResume: null,
       onSteerNow: () => undefined,
     },
     composer: {
@@ -795,7 +792,7 @@ describe("the composer of an evicted chat the pool serves", () => {
         <ChatLowerInteractionSurfaces {...props(owner)} />
       </ChatReadOnlyReasonContext>,
     );
-    expect(screen.queryByText(CHAT_POWERS_NOTICE.updating)).toBeNull();
+    expect(screen.queryByText(chatPowersNotice("updating", "chat"))).toBeNull();
 
     rerender(
       <ChatReadOnlyReasonContext value="updating">
@@ -805,7 +802,7 @@ describe("the composer of an evicted chat the pool serves", () => {
       </ChatReadOnlyReasonContext>,
     );
 
-    expectSaidBeforeComputer(CHAT_POWERS_NOTICE.updating);
+    expectSaidBeforeComputer(chatPowersNotice("updating", "chat"));
   });
 
   it("preserves the archived chat's state line actions on the pool", () => {

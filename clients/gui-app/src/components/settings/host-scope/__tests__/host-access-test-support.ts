@@ -49,7 +49,6 @@ export const ACCESS_METHODS: readonly string[] = [
   "environment.undo",
   "environment.setup.retry",
   "config.env.list",
-  "host.status.refresh",
   "environment.host.read",
   "providers.list",
   "providers.setProfileEnabled",
@@ -63,7 +62,6 @@ export interface AccessHostState {
   review: EnvironmentReviewEntry[];
   providers: ProviderCliState[];
   envEntries: ConfigEnvEntry[];
-  statusRefreshError: Error | null;
   binding: EnvironmentHostBinding | null;
   /** What `environment.undo` answers. */
   undoAnswer: EnvironmentWriteOutcome;
@@ -103,7 +101,6 @@ export function accessHostState(
     review: [],
     providers: [],
     envEntries: [],
-    statusRefreshError: null,
     binding: null,
     undoAnswer: { outcome: "saved", revision: 2 },
     ...overrides,
@@ -182,11 +179,6 @@ function buildAccessHostCore(
         native: null,
       }),
       "config.env.list": () => ({ entries: [...state.envEntries] }),
-      "host.status.refresh": (request) => {
-        requests.push({ method: "host.status.refresh", params: request });
-        if (state.statusRefreshError !== null) throw state.statusRefreshError;
-        return {};
-      },
       "environment.setup.retry": (request) => {
         requests.push({ method: "environment.setup.retry", params: request });
         return { attemptId: "attempt-1" };

@@ -182,6 +182,24 @@ describe("useStartSimulatorSetupAgent", () => {
     }
   });
 
+  it("starts the setup draft for its supplied host before authority publishes", () => {
+    const { result } = renderHook(() => useStartSimulatorSetupAgent(HOST));
+
+    expect(result.current.hostReachable).toBe(true);
+    act(() => result.current.start(INPUT));
+
+    const [draft] = useLandingDraftStore.getState().drafts;
+    expect(draft.namedHostId).toBe(HOST);
+    expect(draft.content).toEqual(
+      simulatorSetupPromptContent({
+        hostId: HOST,
+        hostName: "Studio Mac",
+        status: STATUS,
+      }),
+    );
+    expect(navigation.activate).toHaveBeenCalledTimes(1);
+  });
+
   it("writes nothing without a host", () => {
     attach([ready(HOST)]);
     const { result } = renderHook(() => useStartSimulatorSetupAgent(null));

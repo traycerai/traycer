@@ -58,6 +58,8 @@ function pending(chatId: string): PendingChatCreation {
     parentChatId: null,
     title: "",
     ownerUserId: VIEWER,
+    // The harness the create stated, which `chatListRow`'s record states too.
+    harnessId: "claude",
   };
 }
 
@@ -118,6 +120,39 @@ describe("the agents list across an in-place session swap", () => {
     vi.restoreAllMocks();
     __getOpenEpicRegistryForTests().disposeAll();
     useAuthStore.getState().setSignedOut();
+  });
+
+  it("uses the bot harness for a thread unless the creation states its own", async () => {
+    const session = openLoadedEpicSessionAtHost(EPIC_ID, COMPUTER);
+    session.store
+      .getState()
+      .applyChatRecords(
+        [{ ...chatListRow("bot", "Bot", 1), runSettingsSummary: "grok" }],
+        null,
+      );
+    mountEpicSession(session);
+    await waitFor(() => expect(chatIds(session)).toEqual(["bot"]));
+
+    beginPendingChatCreation(EPIC_ID, {
+      chatId: "thread-inherited",
+      hostId: COMPUTER,
+      title: "",
+      ownerUserId: VIEWER,
+      parentChatId: "bot",
+      thread: { botChatId: "bot", anchorMessageId: null, anchorAt: null },
+    });
+    beginPendingChatCreation(EPIC_ID, {
+      ...pending("thread-own"),
+      parentChatId: "bot",
+      thread: { botChatId: "bot", anchorMessageId: null, anchorAt: null },
+      harnessId: "codex",
+    });
+
+    await waitFor(() => {
+      const chats = session.store.getState().chats.byId;
+      expect(chats["thread-inherited"].runSettingsSummary).toBe("grok");
+      expect(chats["thread-own"].runSettingsSummary).toBe("codex");
+    });
   });
 
   it("keeps every chat in every frame through the swap, until the successor's own list answers", async () => {

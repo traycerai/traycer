@@ -168,6 +168,12 @@ export interface ChatProjection {
   /** Persisted run settings (harness/model/permission). `null` until set. */
   readonly settings: ChatRunSettings | null;
   /**
+   * The harness id the chat's record row states (`runSettingsSummary`), synced
+   * for every chat whether or not it was opened here. Absent on a row from the
+   * document or a pending stand-in, and when the record states none.
+   */
+  readonly runSettingsSummary?: string | undefined;
+  /**
    * Host-backed archive flag (`epic.setChatArchived`). `null` = active. The
    * sidebar applies the selected archive visibility to this timestamp. Records
    * written before the field existed project as `null`, so pre-archive chats

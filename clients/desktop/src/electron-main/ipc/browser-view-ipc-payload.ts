@@ -80,11 +80,28 @@ const electronTabControlActionSchema = z.discriminatedUnion("kind", [
 
 const annotationStartSchema: z.ZodType<BrowserAnnotationStartInput> =
   tileKeySchema.extend({ theme: annotationThemeSchema });
+const annotationTargetFields = {
+  chatId: z.string(),
+  label: z.string(),
+  lastUsed: z.boolean(),
+};
 const annotationTargetChatLabelSchema: z.ZodType<BrowserAnnotationSetTargetChatLabelInput> =
   tileKeySchema.extend({
     targets: z.preprocess(
       (value) => (Array.isArray(value) ? value : []),
-      z.array(z.object({ chatId: z.string(), label: z.string() })),
+      z.array(
+        z.discriminatedUnion("kind", [
+          z.object({
+            kind: z.literal("bot"),
+            ...annotationTargetFields,
+            mascot: z.object({
+              viewBox: z.string(),
+              layers: z.array(z.object({ fill: z.string(), path: z.string() })),
+            }),
+          }),
+          z.object({ kind: z.literal("thread"), ...annotationTargetFields }),
+        ]),
+      ),
     ),
     defaultChatId: z.string().nullable(),
   });

@@ -11,7 +11,6 @@ import {
 } from "vitest";
 import { act, cleanup, render, screen, waitFor } from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import * as Y from "yjs";
 import type { SandboxSummary } from "@traycer/protocol/host/sandbox-control";
 import type { HostDirectoryEntry } from "@traycer-clients/shared/host-client/host-directory";
 import { TestRouterProvider } from "@/__tests__/with-test-router";
@@ -20,17 +19,22 @@ import { MockRunnerHost } from "@traycer-clients/shared/host-client/mock/mock-ru
 import { ChatDeadTileBannerContainer } from "@/components/epic-canvas/renderers/chat-tile";
 import type { ChatDeadTileBannerReason } from "@/components/epic-canvas/renderers/dead-tile-banner";
 import { TestEpicSessionWrapper } from "@/components/epic-canvas/__tests__/test-epic-session";
-import type { EpicStreamCallbacks } from "@traycer-clients/shared/host-transport/epic-stream-client";
-import type { SnapshotMetaEpic } from "@traycer/protocol/host/epic/snapshot-meta";
-import type { EpicStreamClientFactory } from "@/stores/epics/open-epic/store";
 import {
   openStoreForTest,
   type OpenedStoreForTest,
 } from "@/stores/epics/open-epic/test-support/open-store-for-test";
 import {
   createEpicSessionTestHarness,
+  type EpicHarnessSeed,
   type TestEpicHarness,
 } from "@/components/epic-canvas/__tests__/test-epic-session-harness";
+import {
+  answeringWorkspaceContext,
+  createLaneSessionDriver,
+  emptyWorkspaceContext,
+  laneTask,
+  listedChatRecord,
+} from "@/stores/epics/open-epic/test-support/lane-session-fixture";
 import type { TaskSandboxHost } from "@/hooks/epic/use-task-sandbox-end";
 import type { SandboxConfigurations } from "@/hooks/sandboxes/use-sandbox-configurations";
 import { sandboxSummaryFixture } from "@/hooks/sandboxes/__tests__/sandbox-fixtures";
@@ -358,24 +362,34 @@ const CHAT_ID = "chat-owned";
 const VIEWER_USER_ID = "viewer-user";
 const COLLABORATOR_USER_ID = "collaborator-user";
 
-/** A doc chat record carrying `userId` - the local tier the container's
+/** A listed chat row carrying `ownerUserId` - the local tier the container's
  *  owner lookup consults before any cloud row. */
-function seedChatOwnedBy(ownerUserId: string): (doc: Y.Doc) => void {
-  return (doc) => {
-    const epic = doc.getMap("epic");
-    const chats = new Y.Map<unknown>();
-    const chat = new Y.Map<unknown>();
-    chat.set("id", CHAT_ID);
-    chat.set("title", "Owned chat");
-    chat.set("parentId", null);
-    chat.set("createdAt", 0);
-    chat.set("updatedAt", 0);
-    chat.set("userId", ownerUserId);
-    chat.set("messages", new Y.Array<unknown>());
-    chats.set(CHAT_ID, chat);
-    epic.set("title", "Ownership epic");
-    epic.set("artifacts", new Y.Map<unknown>());
-    epic.set("chats", chats);
+function seedChatOwnedBy(ownerUserId: string): EpicHarnessSeed {
+  return {
+    title: "Ownership epic",
+    artifactRecords: [],
+    chats: [
+      ownerUserId === VIEWER_USER_ID
+        ? listedChatRecord({
+            chatId: CHAT_ID,
+            title: "Owned chat",
+            parentChatId: null,
+            ownerUserId,
+            originHostId: "owner-host-1",
+            docResident: true,
+          })
+        : {
+            ...listedChatRecord({
+              chatId: CHAT_ID,
+              title: "Owned chat",
+              parentChatId: null,
+              ownerUserId,
+              originHostId: "owner-host-1",
+              docResident: false,
+            }),
+            origin: "foreign",
+          },
+    ],
   };
 }
 
@@ -627,7 +641,7 @@ describe("ChatDeadTileBannerContainer - clone target availability", () => {
       ownerUserId: VIEWER_USER_ID,
       providedOwnerUserId: undefined,
       showsPublishedCopy: false,
-      reason: "host-offline",
+      reason: "chat-not-visible",
     });
     await settleEpicSession();
 
@@ -649,7 +663,7 @@ describe("ChatDeadTileBannerContainer - clone target availability", () => {
       ownerUserId: VIEWER_USER_ID,
       providedOwnerUserId: undefined,
       showsPublishedCopy: false,
-      reason: "host-offline",
+      reason: "chat-not-visible",
     });
     await settleEpicSession();
 
@@ -867,55 +881,24 @@ describe("ChatDeadTileBannerContainer - ownership resolution", () => {
       },
       contextMetadata: { userId: VIEWER_USER_ID, username: "Viewer" },
     });
-    const capturedCallbacks: { value: EpicStreamCallbacks | null } = {
-      value: null,
-    };
-    const streamClientFactory: EpicStreamClientFactory = (_id, value) => {
-      capturedCallbacks.value = value;
-      return {
-        applyUpdate: () => undefined,
-        awareness: () => undefined,
-        applyArtifactRoomUpdate: () => undefined,
-        artifactRoomAwareness: () => undefined,
-        retryMigration: () => undefined,
-        close: () => undefined,
-      };
-    };
+    const lanes = createLaneSessionDriver({
+      unaries: answeringWorkspaceContext(
+        emptyWorkspaceContext({
+          epicId,
+          title: "Ownership epic",
+          permissionRole: "editor",
+        }),
+      ),
+      onLanesOpened: null,
+    });
     accountSwitchSession = openStoreForTest({
       epicId,
       userId: null,
-      factories: { streamClientFactory, laneSelection: null },
+      factories: lanes.factories,
       writeCommand: null,
     });
-    if (capturedCallbacks.value === null)
-      throw new Error("expected the epic stream client");
-    const snapshotMeta: SnapshotMetaEpic = {
-      schemaVersion: "1.0",
-      epicLight: {
-        id: epicId,
-        title: "Ownership epic",
-        initialUserPrompt: "",
-        ticketCount: 0,
-        specCount: 0,
-        storyCount: 0,
-        reviewCount: 0,
-        status: "open",
-        createdAt: 0,
-        updatedAt: 0,
-        createdBy: "viewer-user",
-        version: "1",
-      },
-      permissionRole: "editor",
-      repos: [],
-      workspaces: [],
-      repoMapping: [],
-      workspaceFolders: [],
-      unresolvedRepos: [],
-      hostStateVectorBase64: "AA==",
-    };
-    capturedCallbacks.value.onSnapshot(
-      snapshotMeta,
-      Y.encodeStateAsUpdate(new Y.Doc()),
+    lanes.serve(
+      laneTask({ title: "Ownership epic", permissionRole: "editor" }),
     );
     const creatorRow: ChatRecordSummaryV17 = {
       chatId: CHAT_ID,
@@ -1000,9 +983,17 @@ describe("ChatDeadTileBannerContainer - ownership resolution", () => {
     });
     await settleEpicSession();
 
+    expect(screen.queryByRole("button", { name: "Clone" })).toBeNull();
+    await userEvent
+      .setup()
+      .click(screen.getByRole("button", { name: "Change host" }));
+    expect(
+      await screen.findByRole("dialog", { name: "Change host" }),
+    ).toBeTruthy();
+    expect(cloneTargetState.cloneAttempt).not.toHaveBeenCalled();
     const text = screen.getByTestId("banner-under-test").textContent;
     expect(text).toContain(
-      'Clone this bot to continue while "owner-host-1" is offline; the original stays there.',
+      'Continue this bot on another computer while "owner-host-1" is offline.',
     );
     expect(text).not.toContain("belongs to another collaborator");
   });
@@ -1103,7 +1094,7 @@ describe("ChatDeadTileBannerContainer - an owner not yet told apart", () => {
     const text = screen.getByTestId("banner-under-test").textContent;
     expect(text).not.toContain("belongs to another collaborator");
     expect(text).toContain(
-      'Clone this agent to continue while "owner-host-1" is offline; the original stays there.',
+      'Continue this agent on another computer while "owner-host-1" is offline.',
     );
   });
 

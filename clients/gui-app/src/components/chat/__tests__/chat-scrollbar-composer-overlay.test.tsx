@@ -126,11 +126,10 @@ function expectEdgeLaneOuterWithCenteredPaint(
   },
 ): HTMLElement {
   const outerClass = (outer as HTMLElement).className;
-  const outerTokens = classTokens(outerClass);
   expect(outerClass).toContain("pointer-events-none");
   expect(outerClass).toContain("px-4");
-  expect(outerTokens.has("pointer-events-auto")).toBe(false);
-  expect(outerTokens.has("bg-canvas")).toBe(false);
+  expect(classTokens(outerClass).has("pointer-events-auto")).toBe(false);
+  expect(outerClass).not.toContain("bg-canvas");
   expect(hasAnyVerticalPadding(outerClass)).toBe(false);
 
   const centered = outer.querySelector(":scope > .max-w-3xl");
@@ -163,11 +162,10 @@ function expectEdgeLaneOuterWithClearColumn(
   },
 ): HTMLElement {
   const outerClass = (outer as HTMLElement).className;
-  const outerTokens = classTokens(outerClass);
   expect(outerClass).toContain("pointer-events-none");
   expect(outerClass).toContain("px-4");
-  expect(outerTokens.has("pointer-events-auto")).toBe(false);
-  expect(outerTokens.has("bg-canvas")).toBe(false);
+  expect(classTokens(outerClass).has("pointer-events-auto")).toBe(false);
+  expect(outerClass).not.toContain("bg-canvas");
   expect(hasAnyVerticalPadding(outerClass)).toBe(false);
 
   const centered = outer.querySelector(":scope > .max-w-3xl");
@@ -226,8 +224,6 @@ function renderBackgroundDock(input: {
             todo={null}
             restore={emptyRestore()}
             queue={emptyQueue()}
-            queueResumeRequested={false}
-            queueKeepPausedRequested={false}
             backgroundItems={[
               {
                 taskId: "task-1",
@@ -248,12 +244,11 @@ function renderBackgroundDock(input: {
             editingQueueItemId={null}
             topSpacing={input.topSpacing}
             scrollRegionMaxHeightClass="max-h-96"
-            onQueuePause={() => null}
-            onQueueResume={() => null}
             onQueueEdit={vi.fn()}
             onQueueCancel={vi.fn()}
             onQueueAbortSteer={vi.fn()}
             onQueueReorder={vi.fn()}
+            onQueueLegacyResume={null}
             onQueueSteerNow={vi.fn()}
             onBackgroundItemClick={() => undefined}
             onBackgroundItemStop={() => null}
@@ -444,7 +439,7 @@ describe("chat scrollbar + lower composer overlay pointer isolation", () => {
       // Main composer: outer edge-lane only (no vertical padding / bg-canvas),
       // its gutter from the same frame as the centered child's block padding.
       expect(source).toMatch(
-        /data-chat-composer=""\s+\{\.\.\.KEYBOARD_FOCUS_OWNER_PROPS\}\s+className=\{cn\("pointer-events-none", frame\.gutter\)\}/,
+        /data-chat-composer=""\s+\{\.\.\.KEYBOARD_FOCUS_OWNER_PROPS\}\s+\{\.\.\.textOnlyBox\.boxProps\}\s+className=\{cn\("pointer-events-none", frame\.gutter\)\}/,
       );
       // Centered backplate: relative, paint, pointer-free 1px seal with
       // after:content-[''] so the pseudo-element actually renders.
@@ -497,33 +492,13 @@ describe("chat scrollbar + lower composer overlay pointer isolation", () => {
       // The restored overlay gets its stacking order from the pane wrapper.
       expect(overlays).toEqual([
         new Set(overlay),
-        new Set([
-          ...overlay,
-          "z-10",
-          "has-[[data-chat-dock-overlay-list]]:z-50",
-        ]),
+        new Set([...overlay, "z-10"]),
       ]);
       expect(
         sourceOf("components/epic-canvas/renderers/chat-tile.tsx"),
       ).toMatch(
         /<ChatLowerDock\s+tile=\{startupTile\}\s+onElement=\{setLowerSurfacesElement\}\s+useRestoredDock=\{hasRestoredDock\}\s*>\s*<div className="pointer-events-none">/,
       );
-    });
-
-    it("carries only the open-list has-[] paint and pointer tokens on the dock outer box", () => {
-      const outer = renderBackgroundDock({
-        botsView: true,
-        topSpacing: "normal",
-      });
-      const tokens = classTokens(outer.className);
-      expect(tokens.has("bg-canvas")).toBe(false);
-      expect(tokens.has("pointer-events-auto")).toBe(false);
-      expect(tokens.has("has-[[data-chat-dock-overlay-list]]:bg-canvas")).toBe(
-        true,
-      );
-      expect(
-        tokens.has("has-[[data-chat-dock-overlay-list]]:pointer-events-auto"),
-      ).toBe(true);
     });
   });
 
@@ -679,10 +654,6 @@ function viewerSurfacesProps(): ChatLowerInteractionSurfacesProps {
     editChangesWorkspace: false,
     editFoldersBlocked: false,
     value: { status: "idle", items: [] },
-    resumeRequested: false,
-    keepPausedRequested: false,
-    onPause: () => null,
-    onResume: () => null,
     onEdit: () => undefined,
     onCancel: () => undefined,
     onAbortSteer: () => undefined,
@@ -691,6 +662,7 @@ function viewerSurfacesProps(): ChatLowerInteractionSurfacesProps {
     onStopAllBackgroundItems: () => null,
     onStopBackgroundSession: () => null,
     onReorder: () => undefined,
+    onLegacyResume: null,
     onSteerNow: () => undefined,
   };
   const composer: ChatLowerComposerState = {

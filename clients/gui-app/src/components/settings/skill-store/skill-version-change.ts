@@ -1,4 +1,8 @@
-import { useSkillVersionQuery } from "@/hooks/skill-store/use-skill-store-reads";
+import { SKILL_ENTRY_FILE } from "@/components/settings/panels/provider-skill-markdown";
+import {
+  useSkillVersionQuery,
+  type SkillFileRef,
+} from "@/hooks/skill-store/use-skill-store-reads";
 import type {
   SkillPlace,
   SkillVersion,
@@ -12,6 +16,11 @@ import { changedSkillFiles, type ChangedSkillFile } from "./skill-files";
 export interface VersionChange {
   /** The files that differ, by fingerprint. */
   readonly files: readonly ChangedSkillFile[];
+  /**
+   * `SKILL.md` on both sides, whether or not it changed, which History shows
+   * with every version; null when the later version removes the skill.
+   */
+  readonly entryFile: ChangedSkillFile | null;
   readonly gone: boolean;
   /** Against a live version before it: it removes the skill. */
   readonly removes: boolean;
@@ -37,14 +46,23 @@ export type ComparedChange =
  * review knows when the change is on screen. `beforeVersion` is null where
  * there is nothing before (the first version, or a new skill's empty Now).
  */
-export function useComparedChange(
-  environmentId: string,
-  skillId: string,
-  beforeVersion: string | null,
-  afterVersion: string,
-): ComparedChange {
-  const before = useSkillVersionQuery(environmentId, skillId, beforeVersion);
-  const after = useSkillVersionQuery(environmentId, skillId, afterVersion);
+export function useComparedChange(input: {
+  readonly environmentId: string;
+  readonly skillId: string;
+  readonly beforeVersion: string | null;
+  readonly afterVersion: string;
+  readonly keepPlaces: boolean;
+}): ComparedChange {
+  const before = useSkillVersionQuery(
+    input.environmentId,
+    input.skillId,
+    input.beforeVersion,
+  );
+  const after = useSkillVersionQuery(
+    input.environmentId,
+    input.skillId,
+    input.afterVersion,
+  );
   if (before.isError || after.isError)
     return {
       kind: "failed",
@@ -55,32 +73,48 @@ export function useComparedChange(
     };
   if (
     after.data === undefined ||
-    (beforeVersion !== null && before.data === undefined)
+    (input.beforeVersion !== null && before.data === undefined)
   )
     return { kind: "reading" };
   return {
     kind: "read",
-    change: changeBetween(before.data ?? null, after.data),
+    change: changeBetween(before.data ?? null, after.data, input.keepPlaces),
   };
 }
 
 function changeBetween(
   before: SkillVersion | null,
   after: SkillVersion,
+  keepPlaces: boolean,
 ): VersionChange {
   const live = before === null || before.gone ? null : before;
   const kept = live !== null && !after.gone ? live : null;
   return {
     files: changedSkillFiles(before, after),
+    entryFile: after.gone
+      ? null
+      : {
+          path: SKILL_ENTRY_FILE,
+          before: entryFileSide(before),
+          after: entryFileSide(after),
+        },
     gone: after.gone,
     removes: live !== null && after.gone,
     renamedTo: kept !== null && kept.name !== after.name ? after.name : null,
     moved:
-      kept !== null && !samePlaces(kept.places, after.places)
+      !keepPlaces && kept !== null && !samePlaces(kept.places, after.places)
         ? { from: kept.places, to: after.places }
         : null,
     restores: before !== null && before.gone && !after.gone,
   };
+}
+
+function entryFileSide(version: SkillVersion | null): SkillFileRef | null {
+  if (version === null || version.gone) return null;
+  const file = version.files.find((each) => each.path === SKILL_ENTRY_FILE);
+  return file === undefined
+    ? null
+    : { version: version.version, sha256: file.sha256 };
 }
 
 /** The version changes where the skill applies and no file, as a widening does. */

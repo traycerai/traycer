@@ -1,3 +1,4 @@
+import { NO_EXCHANGE_PEERS } from "@/components/courier/courier-bot-exchanges";
 import { renderHook } from "@testing-library/react";
 import { describe, expect, it } from "vitest";
 import type { JsonContent } from "@traycer/protocol/common/registry";
@@ -765,6 +766,7 @@ function marksFor(
   unseen: { readonly after: number; readonly upTo: number } | null,
 ): DrawnMarks {
   const projected = projectCourierTranscript({
+    exchangePeers: NO_EXCHANGE_PEERS,
     messages: renderMessages(messages),
     judgingApprovalIds: new Set(),
   });
@@ -786,6 +788,7 @@ function marksFor(
       unseen,
       greetedAt: null,
       group: false,
+      authors: null,
       viewerUserId: null,
       ownerUserId: null,
     }),

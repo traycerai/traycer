@@ -267,6 +267,12 @@ const testState = vi.hoisted<TestState>(() => ({
   sessionHandleByChatId: {},
 }));
 
+vi.mock("@tanstack/react-virtual", async (importOriginal) =>
+  (
+    await import("@/components/task-bots/task-panel/__tests__/task-panel-virtual-layout")
+  ).mockReactVirtual(importOriginal),
+);
+
 // The panel re-provides its own `StreamRuntimeContext` for the host its pin
 // resolved to. `null` is that hook's FOLLOWING answer, so the panel falls back
 // to the ambient binding this suite supplies - the client every assertion here
@@ -880,6 +886,7 @@ const STABLE_EXPANSION_ACTIONS = vi.hoisted(() => ({
   collapse: vi.fn(),
   collapseAll: vi.fn(),
   expand: vi.fn(),
+  forgetCollapsed: vi.fn(),
 }));
 
 vi.mock("@/stores/epics/epic-sidebar-expansion-store", () => ({
@@ -892,6 +899,7 @@ vi.mock("@/stores/epics/epic-sidebar-expansion-store", () => ({
             collapse: vi.fn(),
             collapseAll: vi.fn(),
             expand: vi.fn(),
+            forgetCollapsed: vi.fn(),
           },
     ),
 }));
@@ -957,7 +965,6 @@ vi.mock("@/stores/epics/left-panel-store", async (importOriginal) => {
 vi.mock("@/hooks/epic/use-chat-archive-support", () => ({
   SET_CHAT_ARCHIVED_METHOD: "epic.setChatArchived",
   useChatArchiveSupported: () => testState.archiveSupport === true,
-  useChatArchiveSupportState: () => testState.archiveSupport,
 }));
 
 vi.mock("@/hooks/epic/use-deleted-artifacts-available", () => ({
@@ -1055,14 +1062,6 @@ vi.mock("@/lib/epic-selectors", async () => {
       };
     },
     useEpicArchivedNodeIds: () => testState.archivedIds,
-    // The sidebar's archive-hidden and chat-order hooks read the tree and the
-    // archived ids through the PROVIDER-OPTIONAL selectors, so the picker can
-    // also resolve on the Start Page where there is no epic session. A
-    // whole-module mock has to answer those forms too, with the same test state
-    // as their strict twins below - a fake that disagreed would make the panel
-    // and the picker read different trees.
-    useMaybeEpicArchivedNodeIds: () => testState.archivedIds,
-    useMaybeEpicTreeIndex: () => testState.tree,
     useEpicArtifactRecords: () => testState.records,
     // Dedup input for the cloud-chat section. Empty: this suite is about the
     // LOCAL tree, and the section hides itself when the cloud list has nothing
@@ -1286,6 +1285,7 @@ vi.mock("@/stores/settings/settings-store", async (importOriginal) => {
       ticket: undefined,
     },
     tilePlacement: actual.DEFAULT_TILE_PLACEMENT_SETTINGS,
+    uiFontSize: actual.DEFAULT_UI_FONT_SIZE,
   };
   return {
     ...actual,

@@ -954,12 +954,6 @@ function observedDraftEpoch(
 
 const moveIntro = {
   kind: "factory",
-  environment: {
-    id: "personal",
-    bucket: "personal",
-    ownerId: null,
-    hostId: null,
-  },
   accountId: ACCOUNT,
   hostId: "host-a",
   openedAt: 1,
@@ -1103,6 +1097,8 @@ async function checkMoveDisposition(
   let replyDuringWrite: unknown;
   let secondClaim: unknown;
   let pickRenames = 0;
+  let followupWindowSave: Promise<void> | null = null;
+  let stopFollowup: (() => void) | null = null;
   const renameSpy = vi
     .spyOn(nodeDesktopStateFs, "rename")
     .mockImplementation(async (from, to) => {
@@ -1125,13 +1121,22 @@ async function checkMoveDisposition(
     });
   try {
     const outstanding =
-      outcome === "busy window file"
+      outcome === "busy window file settles" ||
+      outcome === "busy window file stays busy"
         ? snapshots.setWindowSnapshots({}, [], null)
+        : null;
+    stopFollowup =
+      outcome === "busy window file stays busy"
+        ? snapshots.onWindowFileSaved(() => {
+            if (followupWindowSave !== null) return;
+            followupWindowSave = snapshots.setWindowSnapshots({}, [], null);
+          })
         : null;
     const answer = await finish(completion);
     if (outstanding !== null) await outstanding;
     const initialized =
       outcome === "finish before reply" ||
+      outcome === "busy window file settles" ||
       outcome === "reload during pick write";
     const competing = outcome === "competing pick";
     if (releaseCreate !== null) {
@@ -1142,7 +1147,10 @@ async function checkMoveDisposition(
       expect(secondClaim).toBe(false);
     }
     expect(answer).toBe(
-      outcome === "move" || outcome === "rollback" || releaseCreate !== null,
+      outcome === "move" ||
+        outcome === "rollback" ||
+        outcome === "busy window file settles" ||
+        releaseCreate !== null,
     );
     expect(pickRenames).toBe(initialized || competing ? 1 : 0);
     if (initialized) expect(pickState(inherited)).toBe("match");
@@ -1163,8 +1171,10 @@ async function checkMoveDisposition(
       }),
     ).toBe(false);
   } finally {
+    stopFollowup?.();
     renameSpy.mockRestore();
     initializeSpy.mockRestore();
+    await followupWindowSave;
   }
 }
 
@@ -1209,7 +1219,8 @@ describe("openDraftInNewWindow (windowsRequestOpenDraftInNewWindow)", () => {
     "throw after acceptance",
     "no edit",
     "different draft",
-    "busy window file",
+    "busy window file settles",
+    "busy window file stays busy",
     "changed caret",
     "changed pick",
     "finish before reply",

@@ -174,7 +174,13 @@ export function useScrollRestoration(
     };
   }, [commitIfTileLive, cancelRetry]);
 
-  return { cancelRetry, commit };
+  const commitScroll = useCallback(() => {
+    commit();
+    if (!wasVisibleRef.current || retryRef.current.rafId === 0) return;
+    cancelRetry();
+    restoredRef.current = true;
+  }, [cancelRetry, commit]);
+  return { cancelRetry, commit: commitScroll };
 }
 
 /**

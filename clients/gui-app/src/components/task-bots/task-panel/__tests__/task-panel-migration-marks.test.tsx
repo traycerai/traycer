@@ -6,7 +6,14 @@
  */
 import type { ReactNode } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { act, cleanup, render, screen, within } from "@testing-library/react";
+import {
+  act,
+  cleanup,
+  fireEvent,
+  render,
+  screen,
+  within,
+} from "@testing-library/react";
 import { userEvent } from "@testing-library/user-event";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { taskPanelLayout } from "@/components/task-bots/task-panel/__tests__/task-panel-virtual-layout";
@@ -25,6 +32,7 @@ import {
   EpicSessionContext,
   handleHostIds,
 } from "@/lib/registries/epic-session-registry";
+import { useDesktopDialogStore } from "@/stores/dialogs/desktop-dialog-store";
 import type { ChatMigrationResult } from "@/stores/epics/open-epic/runtime/chat-migration-slice";
 import { TaskPanelBotsTab } from "../task-panel-bots-tab";
 import { useOpenTaskBots } from "../use-task-bots";
@@ -147,7 +155,10 @@ function stateEveryKind(): void {
 const HELD: Partial<ChatMigrationResult> = {
   kindlessAreUpdating: true,
   exemptChatIds: [named("exempt")],
-  uncheckedChatIds: [named("unchecked"), named("nested")],
+  uncheckedChatIds: [named("unchecked"), named("nested")].map((chat) => ({
+    ...chat,
+    reason: "no-evidence" as const,
+  })),
   setAsideChatIds: [named("set-aside")],
 };
 
@@ -219,6 +230,7 @@ beforeEach(() => {
 afterEach(() => {
   cleanup();
   coolAllEpics();
+  useDesktopDialogStore.setState(useDesktopDialogStore.getInitialState(), true);
 });
 
 describe("the task panel's Bots list while chats carry a reason", () => {
@@ -283,6 +295,20 @@ describe("the task panel's Bots list while chats carry a reason", () => {
 
     expect(rows().map((row) => row.dataset.chatId)).not.toContain("nested");
     expect(await offersNewThread("set-aside")).toBe(false);
+  });
+
+  it("reports a set-aside row as a bot", () => {
+    useDesktopDialogStore.setState({ reportIssueAvailable: true });
+    renderBotsTab();
+    setResult(HELD);
+
+    fireEvent.click(
+      within(rowOf("set-aside")).getByRole("button", { name: "Report issue" }),
+    );
+
+    expect(useDesktopDialogStore.getState().reportIssueContext?.title).toBe(
+      "This bot couldn't be updated",
+    );
   });
 });
 

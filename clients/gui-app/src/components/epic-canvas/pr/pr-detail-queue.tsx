@@ -4,7 +4,6 @@ import {
   Check,
   Eye,
   Info,
-  TextQuote,
   X,
   type LucideIcon,
 } from "lucide-react";
@@ -17,12 +16,13 @@ import {
   formatPrAttentionSubline,
   prAttentionRowText,
 } from "@/lib/pr/pr-attention-queue";
-import type { PrQuoteTarget } from "@/lib/pr/pr-quote";
 import {
   PR_TONE_SURFACE_CLASS,
   PR_TONE_TEXT_CLASS,
 } from "@/components/epic-canvas/pr/pr-detail-tone";
 import { PrActorAvatar } from "@/components/epic-canvas/pr/pr-detail-avatar";
+import { SendToButton } from "@/components/task-bots/send-to-button";
+import type { SendToRecipients } from "@/components/task-bots/use-send-to-recipients";
 import { TooltipWrapper } from "@/components/ui/tooltip-wrapper";
 import type { LinkClickEvent } from "@/lib/links/open-link";
 import { cn } from "@/lib/utils";
@@ -39,20 +39,27 @@ const KIND_SOURCE_LABEL = {
   "review-required": "review",
 } as const;
 
+interface PrQueueSendProps {
+  readonly epicId: string;
+  readonly recipients: SendToRecipients;
+  readonly onSendItem: (item: PrAttentionItem, chatId: string) => void;
+  readonly onSendItemToNewBot: (item: PrAttentionItem) => void;
+}
+
 /**
- * The Overview tab's hero: what needs a decision, each row routable to an agent.
+ * The Overview tab's hero: what needs a decision, each row routable to a bot.
  *
  * The calm state is a DESIGNED state, not an empty one. An attention queue that
  * renders as a blank box when a PR is green would make the most common healthy
  * outcome feel like a failure to load, so zero items produces an affirmative
  * "Nothing blocking" with the evidence that backs it.
  */
-export function PrDetailQueue(props: {
-  readonly queue: PrAttentionQueue;
-  readonly target: PrQuoteTarget | null;
-  readonly onSendItem: (item: PrAttentionItem) => void;
-  readonly onOpenDetails: (url: string, event: LinkClickEvent) => void;
-}): ReactNode {
+export function PrDetailQueue(
+  props: PrQueueSendProps & {
+    readonly queue: PrAttentionQueue;
+    readonly onOpenDetails: (url: string, event: LinkClickEvent) => void;
+  },
+): ReactNode {
   const isCalm = props.queue.items.length === 0;
   const subline = formatPrAttentionSubline(props.queue);
   return (
@@ -98,8 +105,10 @@ export function PrDetailQueue(props: {
         <PrQueueRow
           key={item.key}
           item={item}
-          target={props.target}
+          epicId={props.epicId}
+          recipients={props.recipients}
           onSendItem={props.onSendItem}
+          onSendItemToNewBot={props.onSendItemToNewBot}
           onOpenDetails={props.onOpenDetails}
         />
       ))}
@@ -180,12 +189,12 @@ function PrQueueRowMark(props: {
   );
 }
 
-function PrQueueRow(props: {
-  readonly item: PrAttentionItem;
-  readonly target: PrQuoteTarget | null;
-  readonly onSendItem: (item: PrAttentionItem) => void;
-  readonly onOpenDetails: (url: string, event: LinkClickEvent) => void;
-}): ReactNode {
+function PrQueueRow(
+  props: PrQueueSendProps & {
+    readonly item: PrAttentionItem;
+    readonly onOpenDetails: (url: string, event: LinkClickEvent) => void;
+  },
+): ReactNode {
   const { item, onOpenDetails } = props;
   const Glyph = KIND_GLYPH[item.kind];
   const tone = item.kind === "review-required" ? "pending" : "fail";
@@ -197,7 +206,11 @@ function PrQueueRow(props: {
     [item.detailsUrl, onOpenDetails],
   );
   return (
+    // Named by its headline, so a screen reader moving between the rows'
+    // Send to buttons, which all name the same recipient, knows which is which.
     <div
+      role="group"
+      aria-label={text.headline}
       className="flex min-w-0 items-center gap-3 px-3 py-2.5 transition-colors not-first:border-t not-first:border-border/30 hover:bg-foreground/[0.02]"
       data-testid="pr-detail-queue-row"
       data-kind={item.kind}
@@ -259,31 +272,25 @@ function PrQueueRow(props: {
         </div>
       </div>
 
-      <button
-        type="button"
-        onClick={() => props.onSendItem(item)}
-        disabled={props.target === null}
-        data-testid="pr-detail-queue-send"
-        aria-label={
-          props.target === null
-            ? "Choose an agent to send to first"
-            : `Send \u201c${text.headline}\u201d to ${props.target.title}`
-        }
-        // Deliberately NOT hover-revealed. Routing a finding into the agent
-        // that wrote the branch is the one thing this view does that GitHub
-        // cannot; hiding it until the pointer lands would make the whole
-        // differentiator invisible to anyone who did not think to look.
-        className={cn(
-          "inline-flex shrink-0 items-center gap-1.5 rounded-md border px-2 py-1 text-ui-xs",
-          "border-border/60 text-muted-foreground transition-colors",
-          "hover:border-primary/40 hover:bg-primary/10 hover:text-primary",
-          "focus-visible:ring-1 focus-visible:ring-ring focus-visible:outline-none",
-          "disabled:opacity-40 disabled:hover:border-border/60 disabled:hover:bg-transparent disabled:hover:text-muted-foreground",
-        )}
-      >
-        <TextQuote className="size-3 shrink-0" aria-hidden />
-        Fix in messages
-      </button>
+      {/* Deliberately NOT hover-revealed: routing a finding to a bot is the
+          one thing this view does that GitHub cannot. The cap keeps a long
+          bot name from squeezing the headline out of a narrow row. */}
+      <div className="flex min-w-0 max-w-1/2 shrink-0 justify-end">
+        <SendToButton
+          epicId={props.epicId}
+          recipients={props.recipients.recipients}
+          sendTo={props.recipients.sendTo}
+          verb="Send to"
+          onSend={(chatId) => props.onSendItem(item, chatId)}
+          onNewBot={() => props.onSendItemToNewBot(item)}
+          variant="outline"
+          disabled={false}
+          pending={false}
+          onMenuOpenChange={null}
+          onMenuClosed={null}
+          menuContainer={null}
+        />
+      </div>
     </div>
   );
 }

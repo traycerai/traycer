@@ -59,7 +59,7 @@ function chatRow(
     archived: false,
     archivedAt: null,
     runSettingsSummary: "claude",
-    revision: 1,
+    revision: 2,
     visibility: "private",
     origin: "own",
     docResident: false,
@@ -164,6 +164,8 @@ export function mountComposer(content: JsonContent) {
     useChatComposerSubmit({
       taskId: EPIC_ID,
       draftAddress: address,
+      draftStored: true,
+      textOnly: false,
       editorRef,
       pickerStore: createComposerPickerStore(),
       toolbarStore: createComposerToolbarStore({
@@ -253,7 +255,11 @@ export function nameBotUnchecked(): void {
           kindlessAreUpdating: false,
           exemptChatIds: [],
           uncheckedChatIds: [
-            { ownerUserId: OWNER_ID, chatId: CHAT_ARTIFACT.id },
+            {
+              ownerUserId: OWNER_ID,
+              chatId: CHAT_ARTIFACT.id,
+              reason: "no-evidence",
+            },
           ],
           setAsideChatIds: [],
           counts: { labelled: 0, unchecked: 1, setAside: 0, waiting: 0 },

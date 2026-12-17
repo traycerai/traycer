@@ -58,7 +58,6 @@ export * from "./cloud-recovered-stream";
 export {
   hostRpcRegistry,
   hostStreamRpcRegistry,
-  hostGetRuntimeCapabilitiesV10,
   hostGetRateLimitUsageV10,
   hostUsageSummaryV10,
   snapshotsGetLocalStorageSizeV10,
@@ -130,7 +129,7 @@ export {
   AGENT_CREATE_SERVICE_TIER_REQUIRED_HOST_VERSION,
   AGENT_CONFIGURE_SERVICE_TIER_REQUIRED_HOST_VERSION,
   AGENT_FORK_SPEED_REQUIRED_HOST_VERSION,
-  HOST_AGENT_CREATE_SERVICE_TIER_REQUIRED_HOST_VERSION,
+  HOST_AGENT_CREATE_SENDER_TASK_REQUIRED_HOST_VERSION,
   type HostRpcRegistry,
   type HostStreamRpcRegistry,
 } from "./registry";

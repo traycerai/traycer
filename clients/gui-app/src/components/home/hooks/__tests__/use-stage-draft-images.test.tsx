@@ -42,12 +42,6 @@ const CONTENT: JsonContent = {
 };
 const INTRO: LandingDraftIntro = {
   kind: "task",
-  environment: {
-    id: "personal",
-    bucket: "personal",
-    ownerId: null,
-    hostId: null,
-  },
   badgeColor: null,
   openedAt: 1,
   accountId: OWNER,
@@ -217,29 +211,12 @@ describe("background draft image staging", () => {
     expect(boundary.upload).not.toHaveBeenCalled();
   });
 
-  it("does not stage unmarked, provisional, mismatched-host or refused drafts", async () => {
+  it("does not stage unmarked, mismatched-host or refused drafts", async () => {
     const selected = target();
     const refusal = vi.fn(() => Promise.resolve({ message: "not admitted" }));
     const allow = vi.fn(() => Promise.resolve(null));
     const cases = [
       { intro: undefined, target: selected, admit: allow },
-      {
-        intro: {
-          ...INTRO,
-          environment: {
-            ...INTRO.environment,
-            bucket: "local" as const,
-            hostId: HOST,
-          },
-        },
-        target: selected,
-        admit: allow,
-      },
-      {
-        intro: { ...INTRO, provisional: true as const },
-        target: selected,
-        admit: allow,
-      },
       {
         intro: { ...INTRO, hostId: "another-host" },
         target: selected,

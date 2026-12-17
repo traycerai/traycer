@@ -705,9 +705,9 @@ no permission to send. A reader or repair never submits feedback itself.
 `chat.subscribe` 1.45 interprets both additions. Released lines through 1.44
 keep their frozen assistant and tool-block leaves; outbound projection removes
 both additions across full snapshots, tails and ranges. The previous 1.42
-feedback stamp stays available to 1.42–1.44 task-card readers. `bot.subscribe`
-contains no transcript bodies and does not change. Raw replica/history pipes
-preserve bytes and rely on the chat-sync envelope for interpretation.
+feedback stamp stays available to 1.42–1.44 task-card readers. Raw
+replica/history pipes preserve bytes and rely on the chat-sync envelope for
+interpretation.
 
 The legacy epic record is unchanged. A host producer must not write these
 fields through legacy regeneration by stripping them: it must refuse an
@@ -896,5 +896,23 @@ reader floor.
 and on `tool_call.completed`. Every line through 1.58 keeps its frozen
 tool-block and completed-event leaves, and outbound projection removes the key
 for them. No reader floor: an older chat-sync reader keeps the raw block,
+which its preserved variant re-emits verbatim. The legacy epic record is
+unchanged and never carries the key.
+
+### Skill change (chat-sync 1.25)
+
+A tool block may carry an optional `skillChange`: the change an agent made to
+a skill, with the operation, the environment whose store holds the skill, the
+skill's id and name, the version the change made, and whether the change
+waits for an admin. Only the host writes it, on a card of its own: a
+`tool_call.completed` under a block id the host mints. Its absence means the
+block is not a skill change card.
+
+`chat.subscribe` 1.61 carries it on rows in full snapshots, tails and ranges
+and on `tool_call.completed`. Every line through 1.60 keeps its frozen
+tool-block and completed-event leaves and is sent no such block at all: the
+host drops the completion and outbound projection drops the block from rows,
+since without its stamp it would draw as a second row of the agent's own call.
+No reader floor: an older chat-sync reader keeps the raw block,
 which its preserved variant re-emits verbatim. The legacy epic record is
 unchanged and never carries the key.

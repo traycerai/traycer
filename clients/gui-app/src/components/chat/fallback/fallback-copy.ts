@@ -102,20 +102,13 @@ export const NOTHING_COULD_BE_TRIED_LABEL = "Nothing could be tried";
 /**
  * The Message Queue panel's Paused pill tooltip when the host paused the queue
  * because a turn failed (`queue.pausedReason` `turn_error`).
- *
- * It says why the row is held and how to send it, and promises no
- * more (replacing the earlier "Retry or switch sends
- * it after; Resume sends it now"): a successful manual Retry or Switch leaves
- * the held rows paused - the host's own notice says "still paused - resume the
- * queue to send them" - and while one is in flight Resume is gated rather than
- * immediate.
  */
 export const QUEUE_PAUSED_AFTER_ERROR_TOOLTIP =
-  "Held because the last turn failed. Resume to send it.";
+  "Waiting for the chat to recover after the last turn failed.";
 /**
  * The pill's tooltip under a routing pause (`pausedReason` `routing`): one
  * sentence for every state that pause spans, because it promises nothing about
- * when the row runs or what Resume does.
+ * when the row runs.
  *
  * The host writes `routing` while a traversal holds the queue (a countdown, a
  * choice, a wait, a retry, a switch - and on past the frame being withdrawn
@@ -514,10 +507,10 @@ function refusalKindText(
       return null;
     case "worktree_missing":
       return hostLabel === null
-        ? `This ${noun}'s worktree no longer exists on its host. Start a new agent from this task.`
-        : `This ${noun}'s worktree no longer exists on ${hostLabel}. Start a new agent from this task.`;
+        ? `This ${noun}'s worktree no longer exists on its host. Start a new bot from this task.`
+        : `This ${noun}'s worktree no longer exists on ${hostLabel}. Start a new bot from this task.`;
     case "no_workspace":
-      return `This ${noun} has no folder to run in any more. Start a new agent from this task.`;
+      return `This ${noun} has no folder to run in any more. Start a new bot from this task.`;
     case "message_changed":
       return "The original message changed, so it can't be replayed. Send it again from the composer.";
     case "message_unreplayable":

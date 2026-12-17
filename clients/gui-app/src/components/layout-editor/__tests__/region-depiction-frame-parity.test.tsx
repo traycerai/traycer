@@ -269,18 +269,15 @@ function renderDock(withChip: boolean): void {
             backgroundSessionStopPending={false}
             activeTurnStatus={null}
             canAct={false}
-            queueResumeRequested={false}
-            queueKeepPausedRequested={false}
             readOnly
             editingQueueItemId={null}
             topSpacing="normal"
             scrollRegionMaxHeightClass="max-h-96"
-            onQueuePause={() => null}
-            onQueueResume={() => null}
             onQueueEdit={() => undefined}
             onQueueCancel={() => undefined}
             onQueueAbortSteer={() => undefined}
             onQueueReorder={() => undefined}
+            onQueueLegacyResume={null}
             onQueueSteerNow={() => undefined}
             onBackgroundItemClick={() => undefined}
             onBackgroundItemStop={() => null}

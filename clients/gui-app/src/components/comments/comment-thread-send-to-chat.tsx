@@ -1,13 +1,11 @@
 import { useState } from "react";
-import { MessageSquareShare } from "lucide-react";
 import type { CommentThreadWire } from "@traycer/protocol/host/epic/unary-schemas";
-import { useCanvasAnnotationChatTargets } from "@/components/canvas-artifact/use-canvas-annotation-chat-targets";
 import { buildQuoteBlockquote } from "@/components/chat/quote/append-quote-to-draft";
 import type { ArtifactQuote } from "@/components/chat/quote/append-artifact-quote-to-draft";
 import { useArtifactQuoteActions } from "@/components/epic-canvas/renderers/artifact-quote/use-artifact-quote-actions";
-import { ChatTargetMenu } from "@/components/epic-canvas/renderers/chat-target-menu/chat-target-menu";
 import { useEpicViewTabId } from "@/components/epic-canvas/view-tab-context";
-import { Button } from "@/components/ui/button";
+import { SendToButton } from "@/components/task-bots/send-to-button";
+import { useSendToRecipients } from "@/components/task-bots/use-send-to-recipients";
 import type { CommentArtifactKind } from "@/lib/comments/artifact-comment-kind";
 import { threadQuotedText } from "@/lib/comments/thread-quoted-text";
 import { commentDraftText } from "@/lib/comments/comment-draft-text";
@@ -33,13 +31,22 @@ export function CommentThreadSendToChat(props: ThreadQuoteProps) {
 function ThreadChatMenu(
   props: ThreadQuoteProps & { readonly viewTabId: string },
 ) {
-  const [quote, setQuote] = useState<Pick<ArtifactQuote, "blocks"> | null>(
-    null,
-  );
-  const targets = useCanvasAnnotationChatTargets(props);
+  // An artifact is on every computer serving the task, so any bot can read it.
+  const recipients = useSendToRecipients({
+    epicId: props.epicId,
+    viewTabId: props.viewTabId,
+    sourceHostId: null,
+  });
   const actions = useArtifactQuoteActions(props);
+  // A pick from the list quotes the discussion as it stood when the list
+  // opened: a reply that lands while the person chooses is not what they chose
+  // to send. The one-click part quotes it as it stands at the click.
+  const [quoteAtOpen, setQuoteAtOpen] = useState<Pick<
+    ArtifactQuote,
+    "blocks"
+  > | null>(null);
 
-  function snapshot() {
+  function quote(): Pick<ArtifactQuote, "blocks"> {
     const text = props.threads
       .map((thread) => {
         const { data, comments } = thread;
@@ -70,29 +77,31 @@ function ThreadChatMenu(
   }
 
   return (
-    <ChatTargetMenu
-      targets={targets}
-      open={quote !== null}
-      onOpenChange={(open) => setQuote(open ? snapshot() : null)}
-      onClosed={null}
-      onSelectChat={(chatId) => {
-        if (quote === null) return;
-        actions.quoteToChat(chatId, quote);
-        props.onQuoted?.();
-      }}
-      onSelectNewChat={() => {
-        if (quote === null) return;
-        actions.quoteToNewChat(quote);
-        props.onQuoted?.();
-      }}
-      trigger={
-        <Button type="button" variant="ghost" size="sm" className="mr-auto">
-          <MessageSquareShare aria-hidden="true" />
-          {props.onQuoted === null
-            ? "Send to agent"
-            : `Send ${props.threads.length} to agent`}
-        </Button>
-      }
-    />
+    <div className="mr-auto min-w-0">
+      <SendToButton
+        epicId={props.epicId}
+        recipients={recipients.recipients}
+        sendTo={recipients.sendTo}
+        verb={
+          props.onQuoted === null
+            ? "Send to"
+            : `Send ${props.threads.length} to`
+        }
+        onSend={(chatId) => {
+          actions.quoteToChat(chatId, quoteAtOpen ?? quote());
+          props.onQuoted?.();
+        }}
+        onNewBot={() => {
+          actions.quoteToNewChat(quoteAtOpen ?? quote());
+          props.onQuoted?.();
+        }}
+        variant="ghost"
+        disabled={false}
+        pending={false}
+        onMenuOpenChange={(open) => setQuoteAtOpen(open ? quote() : null)}
+        onMenuClosed={null}
+        menuContainer={null}
+      />
+    </div>
   );
 }

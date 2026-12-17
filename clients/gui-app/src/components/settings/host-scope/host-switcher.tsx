@@ -1,3 +1,5 @@
+import { sandboxCapacityWait } from "@traycer-clients/shared/host-client/sandbox-control";
+import { SandboxCapacityWait } from "@/components/hosts/sandbox-capacity-wait";
 import { AgentSpinningDots } from "@/components/ui/agent-spinning-dots";
 import { Badge } from "@/components/ui/badge";
 import {
@@ -102,7 +104,6 @@ interface HostSwitcherActionPresentation {
 
 /** Staging and transfer actions owned by the composer or new-terminal surface. */
 export interface HostSwitcherComposerMode {
-  readonly viewerUserId: string | null;
   readonly showConnectComputer: boolean;
   /** Already-permitted task hosts in task order. Null for a landing draft. */
   readonly inThisTask: readonly HostScopeOption[] | null;
@@ -768,6 +769,15 @@ function HostSwitcherMenu(
           const row = byId.get(choice.hostId);
           return row ? (
             <HostOptionRow host={row.host} choiceName={choice.name} />
+          ) : null;
+        }}
+        renderAction={(choice) => {
+          const row = byId.get(choice.hostId);
+          const summary = row?.host.sandbox?.summary;
+          return row?.surfaceState.kind !== "inert" &&
+            summary &&
+            sandboxCapacityWait(summary) !== null ? (
+            <SandboxCapacityWait summary={summary} actionOnly />
           ) : null;
         }}
         footer={hostSwitcherMenuFooter(props, unavailable)}

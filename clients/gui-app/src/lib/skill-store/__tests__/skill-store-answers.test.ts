@@ -44,7 +44,6 @@ const IN_USE = {
   description: null,
   places: [{ kind: "environment" }],
   changedAt: 1,
-  usedInstead: null,
 };
 
 function nameOfOnly(skill: Record<string, unknown>): string {
@@ -91,7 +90,51 @@ describe("the list answer's built-in fields", () => {
     const [skill] = parsed.skills;
     expect(parsed.reviewer).toBe(false);
     expect(skill.builtIn).toBeNull();
+    expect(skill.followsBuiltIn).toBeNull();
     expect(skill.waiting[0]?.by.traycer).toBe(false);
+  });
+
+  it("keeps the built-in a copy under another name follows", () => {
+    const [skill] = skillListSchema.parse({
+      skills: [
+        wireSkill({
+          inUse: IN_USE,
+          followsBuiltIn: "built-in-id",
+        }),
+      ],
+    }).skills;
+
+    expect(skill.followsBuiltIn).toBe("built-in-id");
+    expect(skill.builtIn).toBeNull();
+  });
+
+  it("normalizes an older server's inUse.usedInstead onto the listed skill and omits it from inUse", () => {
+    const [skill] = skillListSchema.parse({
+      skills: [
+        wireSkill({
+          inUse: { ...IN_USE, usedInstead: "winner-id" },
+        }),
+      ],
+    }).skills;
+
+    if (skill.inUse === null) throw new Error("expected inUse");
+    expect(skill.usedInstead).toBe("winner-id");
+    expect("usedInstead" in skill.inUse).toBe(false);
+  });
+
+  it("preserves an explicit top-level usedInstead: null even when inUse.usedInstead is set", () => {
+    const [skill] = skillListSchema.parse({
+      skills: [
+        wireSkill({
+          usedInstead: null,
+          inUse: { ...IN_USE, usedInstead: "stale-id" },
+        }),
+      ],
+    }).skills;
+
+    if (skill.inUse === null) throw new Error("expected inUse");
+    expect(skill.usedInstead).toBeNull();
+    expect("usedInstead" in skill.inUse).toBe(false);
   });
 });
 

@@ -303,7 +303,18 @@ import {
 } from "@traycer-clients/shared/replica-runtime/worker/bridge-protocol";
 import type { BridgeMessageEventLike } from "@traycer-clients/shared/replica-runtime/worker/bridge-transports";
 import type { EpicStreamClientFactory } from "@/stores/epics/open-epic/runtime/legacy-epic-stream-adapter";
-import { createEpicSessionFixture } from "./epic-session-fixture";
+import {
+  createEpicSessionFixture,
+  type EpicSessionFixture,
+} from "./epic-session-fixture";
+import {
+  answeringWorkspaceContext,
+  createLaneSessionDriver,
+  emptyWorkspaceContext,
+  laneTask,
+  silentLaneFactories,
+} from "@/stores/epics/open-epic/test-support/lane-session-fixture";
+import type { EpicRuntimeStreamFactories } from "@/stores/epics/open-epic/runtime/worker/epic-runtime-composition";
 import {
   __resetEpicParkingForTests,
   isEpicParked,
@@ -376,17 +387,14 @@ interface FatalWorkerRig {
  * rebuild from a re-presentation.
  */
 function installWorkerWithFatalOnFirstSpawn(
-  factory: EpicStreamClientFactory,
+  factories: EpicRuntimeStreamFactories,
 ): FatalWorkerRig {
   let spawns = 0;
   let deliverFatal: (() => void) | null = null;
   __setEpicRuntimeWorkerFactoryForTests(() => {
     spawns += 1;
     if (spawns > 1) {
-      return createInProcessEpicRuntimeWorker({
-        streamClientFactory: factory,
-        laneSelection: null,
-      }).createWorker();
+      return createInProcessEpicRuntimeWorker(factories).createWorker();
     }
     const listeners = new Set<(event: BridgeMessageEventLike) => void>();
     const deliver = (event: WorkerToMainEvent): void => {
@@ -468,7 +476,7 @@ function installWorkerThatThrowsOnSpawn(): { spawnCount(): number } {
  * attempt then went.
  */
 interface TogglableWorkerRig {
-  /** From now on a spawn builds a real in-process worker on the stream factory. */
+  /** From now on a spawn builds a real in-process worker on the lane factories. */
   allowConstruction(): void;
   /** From now on a spawn throws, as {@link installWorkerThatThrowsOnSpawn} does. */
   blockConstruction(): void;
@@ -484,17 +492,14 @@ interface TogglableWorkerRig {
  * real in-process worker `installStreamFactory` builds.
  */
 function installWorkerWithTogglableConstruction(
-  factory: EpicStreamClientFactory,
+  factories: EpicRuntimeStreamFactories,
 ): TogglableWorkerRig {
   let spawns = 0;
   let blocked = true;
   __setEpicRuntimeWorkerFactoryForTests(() => {
     spawns += 1;
     if (blocked) throw new Error("Worker construction blocked by CSP");
-    return createInProcessEpicRuntimeWorker({
-      streamClientFactory: factory,
-      laneSelection: null,
-    }).createWorker();
+    return createInProcessEpicRuntimeWorker(factories).createWorker();
   });
   return {
     allowConstruction: (): void => {
@@ -531,10 +536,27 @@ function installStreamFactory(factory: EpicStreamClientFactory): void {
   );
 }
 
+/** A worker over lanes that never answer: the session opens and stays unserved. */
+function installSilentLaneWorker(): void {
+  __setEpicRuntimeWorkerFactoryForTests(() =>
+    createInProcessEpicRuntimeWorker(silentLaneFactories()).createWorker(),
+  );
+}
+
 function installManifestDerivedWorker(): void {
   __setEpicRuntimeWorkerFactoryForTests(() =>
     createProxiedInProcessEpicRuntimeWorker().createWorker(),
   );
+}
+
+const laneFixtures: EpicSessionFixture[] = [];
+
+/** A session over lanes whose opens and closes the test can read back. */
+function openLaneFixture(): EpicSessionFixture {
+  const fixture = createEpicSessionFixture("lanes");
+  laneFixtures.push(fixture);
+  installManifestDerivedWorker();
+  return fixture;
 }
 
 function ImageFetcherProbe(props: {
@@ -550,6 +572,7 @@ function ImageFetcherProbe(props: {
 import { useMaybeOpenEpicHandle } from "@/providers/use-open-epic-handle";
 import { useEpicSessionHostClient } from "@/hooks/epic/use-epic-session-host-client";
 import { setDesktopEpicOwnershipBridge } from "@/lib/windows/desktop-epic-ownership";
+import { createDesktopWindowsBridgeForTests } from "@/lib/windows/test-support/desktop-windows-bridge";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import { openEpicKey } from "@/lib/persist";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
@@ -567,7 +590,6 @@ import { reconcileAuthoritativeEpicTitleInCloudTaskCaches } from "@/lib/cloud-ep
 import type {
   DesktopOwnershipClaimResult,
   DesktopPerWindowStatePatch,
-  DesktopWindowsBridge,
 } from "@/lib/windows/types";
 import type { EpicStreamCallbacks } from "@traycer-clients/shared/host-transport/epic-stream-client";
 import type { SnapshotMetaEpic } from "@traycer/protocol/host/epic/snapshot-meta";
@@ -603,14 +625,6 @@ function deliverSnapshot(stream: ControlledEpicStream, roomId: string): void {
   stream.callbacks.onConnectionStatus("open", null, false, null);
   stream.callbacks.onSnapshot(snapshotMeta(roomId), new Uint8Array([0, 0]));
 }
-
-type DesktopOwnershipClaimForTests =
-  | DesktopOwnershipClaimResult
-  | ((
-      tabId: string,
-      epicId: string,
-      ownership: Map<string, string>,
-    ) => Promise<DesktopOwnershipClaimResult>);
 
 function resetAuth(
   status: "signed-out" | "signing-in" | "signed-in",
@@ -689,90 +703,6 @@ function PresentationProbe(props: {
     onPresentation(presentation);
   }, [onPresentation, presentation]);
   return null;
-}
-
-function createDesktopWindowsBridgeForTests(
-  calls: {
-    readonly claims: string[];
-    readonly releases: string[];
-    readonly focusRequests: string[];
-    readonly perWindowUpdates: DesktopPerWindowStatePatch[];
-  },
-  claimForTests: DesktopOwnershipClaimForTests,
-): DesktopWindowsBridge {
-  const ownership = new Map<string, string>();
-  return {
-    windowId: "window-a",
-    list: () => Promise.resolve([]),
-    onChange: (_handler) => ({ dispose: () => undefined }),
-    requestNew: () => Promise.resolve(),
-    requestFocus: (windowId) => {
-      calls.focusRequests.push(windowId);
-      return Promise.resolve();
-    },
-    requestClose: () => Promise.resolve(),
-    requestOpenEpicInNewWindow: () =>
-      Promise.resolve({
-        result: "moved" as const,
-        windowId: "window-b",
-      }),
-    ownership: {
-      snapshot: () =>
-        Promise.resolve(
-          Array.from(ownership.entries()).map(([tabId, epicId]) => ({
-            tabId,
-            epicId,
-            windowId: "window-a",
-          })),
-        ),
-      claim: (tabId, epicId) => {
-        calls.claims.push(`${tabId}:${epicId}`);
-        const claim =
-          typeof claimForTests === "function"
-            ? claimForTests(tabId, epicId, ownership)
-            : Promise.resolve(claimForTests);
-        return claim.then((result) => {
-          if (result.ok) {
-            ownership.set(tabId, epicId);
-          }
-          return result;
-        });
-      },
-      release: (tabId) => {
-        ownership.delete(tabId);
-        calls.releases.push(tabId);
-        return Promise.resolve();
-      },
-      onChange: (_handler) => ({ dispose: () => undefined }),
-    },
-    perWindowState: {
-      get: () =>
-        Promise.resolve({
-          epicTabs: [],
-          activeTabId: null,
-          canvasByTabId: {},
-          landingDrafts: [],
-          activeLandingDraftId: null,
-        }),
-      update: (patch) => {
-        calls.perWindowUpdates.push(patch);
-        return Promise.resolve();
-      },
-      onChange: (_handler) => ({ dispose: () => undefined }),
-    },
-    authSession: {
-      get: () =>
-        Promise.resolve({
-          status: "signed-out" as const,
-          token: null,
-          profile: null,
-          credentialVersion: 0,
-        }),
-      set: () =>
-        Promise.resolve({ outcome: "accepted" as const, credentialVersion: 0 }),
-      onChange: (_handler) => ({ dispose: () => undefined }),
-    },
-  };
 }
 
 function resetCanvasStore(): void {
@@ -998,6 +928,7 @@ describe("<TestEpicSessionTab />", () => {
 
   afterEach(() => {
     cleanup();
+    for (const fixture of laneFixtures.splice(0)) fixture.dispose();
     __getOpenEpicRegistryForTests().disposeAll();
     // RESTORED, not nulled - see `workerFactoryBeforeTest`.
     __setEpicRuntimeWorkerFactoryForTests(workerFactoryBeforeTest);
@@ -1280,25 +1211,22 @@ describe("<TestEpicSessionTab />", () => {
   it("keeps one ladder across successive construction failures and resets it only once a session is healthy, so a later failure waits the initial delay again", async () => {
     vi.useFakeTimers();
     try {
-      const streams: ControlledEpicStream[] = [];
       const seenHandles: OpenEpicStoreHandle[] = [];
       const presentations: Array<EpicSessionPresentation | null> = [];
-      const rig = installWorkerWithTogglableConstruction(
-        (_epicId, callbacks) => {
-          const stream: ControlledEpicStream = { closeCount: 0, callbacks };
-          streams.push(stream);
-          return {
-            applyUpdate: () => undefined,
-            awareness: () => undefined,
-            applyArtifactRoomUpdate: () => undefined,
-            artifactRoomAwareness: () => undefined,
-            retryMigration: () => undefined,
-            close: () => {
-              stream.closeCount += 1;
-            },
-          };
+      let lanesOpened = 0;
+      const driver = createLaneSessionDriver({
+        onLanesOpened: () => {
+          lanesOpened += 1;
         },
-      );
+        unaries: answeringWorkspaceContext(
+          emptyWorkspaceContext({
+            epicId: "epic-rebuild-backoff-reset-on-health",
+            title: "Epic",
+            permissionRole: "editor",
+          }),
+        ),
+      });
+      const rig = installWorkerWithTogglableConstruction(driver.factories);
       // The later failure comes from a same-host key rotation, the one forced
       // rebuild that does not touch the ladder itself. A Retry, a re-point and
       // a tab close all cancel it, which resets it whether or not a healthy
@@ -1338,9 +1266,9 @@ describe("<TestEpicSessionTab />", () => {
 
         // Constructing is not healthy: the ladder resets only once the
         // session has a loaded snapshot on an open transport.
-        expect(streams).toHaveLength(1);
+        expect(lanesOpened).toBe(1);
         act(() => {
-          deliverSnapshot(streams[0], "room-a");
+          driver.serve(laneTask({ title: "Epic", permissionRole: "editor" }));
         });
         await act(() => Promise.resolve());
         const healthy = seenHandles.at(-1)?.store.getState();
@@ -1389,21 +1317,7 @@ describe("<TestEpicSessionTab />", () => {
   it("stamps handleHostClients before the render that first publishes the handle (present, not absent), and re-stamps it across a re-point", async () => {
     const EPIC_ID = "epic-host-client-stamp";
     markEpicCreatedThisSession(EPIC_ID, "host-create");
-    const streams: ControlledEpicStream[] = [];
-    installStreamFactory((_epicId, callbacks) => {
-      const stream: ControlledEpicStream = { closeCount: 0, callbacks };
-      streams.push(stream);
-      return {
-        applyUpdate: () => undefined,
-        awareness: () => undefined,
-        applyArtifactRoomUpdate: () => undefined,
-        artifactRoomAwareness: () => undefined,
-        retryMigration: () => undefined,
-        close: () => {
-          stream.closeCount += 1;
-        },
-      };
-    });
+    const lanes = openLaneFixture();
 
     const renderedHandles: Array<OpenEpicStoreHandle | null> = [];
     let stampedAtFirstHandleRender: unknown = "not-observed-yet";
@@ -1452,9 +1366,10 @@ describe("<TestEpicSessionTab />", () => {
           </TestEpicSessionTab>,
         );
       });
-      expect(streams).toHaveLength(2);
+      expect(lanes.stateStreams).toHaveLength(2);
       act(() => {
-        deliverSnapshot(streams[1], "room-a");
+        lanes.openLaneStreams(1);
+        lanes.deliverLaneSnapshots(1);
       });
       await act(() => Promise.resolve());
 
@@ -1607,14 +1522,7 @@ describe("<TestEpicSessionTab />", () => {
 
   it("shares one resolved host client with every session consumer", async () => {
     const seenClients: unknown[] = [];
-    installStreamFactory(() => ({
-      applyUpdate: () => undefined,
-      awareness: () => undefined,
-      applyArtifactRoomUpdate: () => undefined,
-      artifactRoomAwareness: () => undefined,
-      retryMigration: () => undefined,
-      close: () => undefined,
-    }));
+    installSilentLaneWorker();
 
     render(
       <TestEpicSessionTab epicId="epic-session-test" tabId="epic-session-test">
@@ -1644,22 +1552,8 @@ describe("<TestEpicSessionTab />", () => {
   });
 
   it("reacquires a fresh handle when the signed-in identity changes", async () => {
-    const streams: ControlledStream[] = [];
     const seenHandles: OpenEpicStoreHandle[] = [];
-    installStreamFactory((_epicId, _callbacks) => {
-      const stream: ControlledStream = { closeCount: 0 };
-      streams.push(stream);
-      return {
-        applyUpdate: () => undefined,
-        awareness: () => undefined,
-        applyArtifactRoomUpdate: () => undefined,
-        artifactRoomAwareness: () => undefined,
-        retryMigration: () => undefined,
-        close: () => {
-          stream.closeCount += 1;
-        },
-      };
-    });
+    const lanes = openLaneFixture();
 
     render(
       <TestEpicSessionTab epicId="epic-session-test" tabId="epic-session-test">
@@ -1694,8 +1588,8 @@ describe("<TestEpicSessionTab />", () => {
     }
 
     expect(secondHandle).not.toBe(firstHandle);
-    expect(streams).toHaveLength(2);
-    expect(streams[0].closeCount).toBe(1);
+    expect(lanes.stateStreams).toHaveLength(2);
+    expect(lanes.stateStreams[0]?.closeCount()).toBe(1);
     expect(__getOpenEpicRegistryForTests().size()).toBe(1);
   });
 
@@ -1715,22 +1609,8 @@ describe("<TestEpicSessionTab />", () => {
         contextMetadata: { userId, username: SHARED_EMAIL },
       });
     };
-    const streams: ControlledStream[] = [];
     const seenHandles: OpenEpicStoreHandle[] = [];
-    installStreamFactory((_epicId, _callbacks) => {
-      const stream: ControlledStream = { closeCount: 0 };
-      streams.push(stream);
-      return {
-        applyUpdate: () => undefined,
-        awareness: () => undefined,
-        applyArtifactRoomUpdate: () => undefined,
-        artifactRoomAwareness: () => undefined,
-        retryMigration: () => undefined,
-        close: () => {
-          stream.closeCount += 1;
-        },
-      };
-    });
+    const lanes = openLaneFixture();
     signInAs("user-alice");
 
     render(
@@ -1766,8 +1646,8 @@ describe("<TestEpicSessionTab />", () => {
       throw new Error("expected second handle");
     }
     expect(secondHandle).not.toBe(firstHandle);
-    expect(streams).toHaveLength(2);
-    expect(streams[0].closeCount).toBe(1);
+    expect(lanes.stateStreams).toHaveLength(2);
+    expect(lanes.stateStreams[0]?.closeCount()).toBe(1);
     expect(__getOpenEpicRegistryForTests().size()).toBe(1);
   });
 
@@ -1791,14 +1671,7 @@ describe("<TestEpicSessionTab />", () => {
     });
     window.localStorage.setItem(legacyKey, persistedBlob);
 
-    installStreamFactory(() => ({
-      applyUpdate: () => undefined,
-      awareness: () => undefined,
-      applyArtifactRoomUpdate: () => undefined,
-      artifactRoomAwareness: () => undefined,
-      retryMigration: () => undefined,
-      close: () => undefined,
-    }));
+    installSilentLaneWorker();
     useAuthStore.setState({
       status: "signed-in",
       profile: {
@@ -1860,14 +1733,7 @@ describe("<TestEpicSessionTab />", () => {
     window.localStorage.setItem(legacyKey, legacyBlob);
     window.localStorage.setItem(canonicalKey, canonicalBlob);
 
-    installStreamFactory(() => ({
-      applyUpdate: () => undefined,
-      awareness: () => undefined,
-      applyArtifactRoomUpdate: () => undefined,
-      artifactRoomAwareness: () => undefined,
-      retryMigration: () => undefined,
-      close: () => undefined,
-    }));
+    installSilentLaneWorker();
     useAuthStore.setState({
       status: "signed-in",
       profile: {
@@ -2162,25 +2028,11 @@ describe("<TestEpicSessionTab />", () => {
     // old race (two candidates, one adopting the other's handle, the loser
     // briefly parking in `establishing` past its own deadline) cannot occur
     // because only one candidate is ever built.
-    const streams: ControlledEpicStream[] = [];
     const handlesA: OpenEpicStoreHandle[] = [];
     const handlesB: OpenEpicStoreHandle[] = [];
     const presentationsA: Array<EpicSessionPresentation | null> = [];
     const presentationsB: Array<EpicSessionPresentation | null> = [];
-    installStreamFactory((_epicId, callbacks) => {
-      const stream: ControlledEpicStream = { closeCount: 0, callbacks };
-      streams.push(stream);
-      return {
-        applyUpdate: () => undefined,
-        awareness: () => undefined,
-        applyArtifactRoomUpdate: () => undefined,
-        artifactRoomAwareness: () => undefined,
-        retryMigration: () => undefined,
-        close: () => {
-          stream.closeCount += 1;
-        },
-      };
-    });
+    const lanes = openLaneFixture();
     const body = (): React.JSX.Element => (
       <>
         <TestEpicSessionTab epicId="epic-session-test" tabId="tab-a">
@@ -2200,9 +2052,10 @@ describe("<TestEpicSessionTab />", () => {
     });
     // One shared handle, one stream, two mounted refs.
     expect(handlesB[0]).toBe(handlesA[0]);
-    expect(streams).toHaveLength(1);
+    expect(lanes.stateStreams).toHaveLength(1);
     act(() => {
-      deliverSnapshot(streams[0], "room-a");
+      lanes.openLaneStreams(0);
+      lanes.deliverLaneSnapshots(0);
     });
 
     act(() => {
@@ -2211,10 +2064,11 @@ describe("<TestEpicSessionTab />", () => {
     });
     // Exactly ONE candidate is built for the shared entry toward host-b -
     // two streams total, never three.
-    await waitFor(() => expect(streams).toHaveLength(2));
+    await waitFor(() => expect(lanes.stateStreams).toHaveLength(2));
 
     act(() => {
-      deliverSnapshot(streams[1], "room-a");
+      lanes.openLaneStreams(1);
+      lanes.deliverLaneSnapshots(1);
     });
     await waitFor(() => {
       expect(handlesA.at(-1)).not.toBe(handlesA[0]);
@@ -2256,25 +2110,11 @@ describe("<TestEpicSessionTab />", () => {
         },
       };
     };
-    const streams: ControlledEpicStream[] = [];
     const handlesA: OpenEpicStoreHandle[] = [];
     const handlesB: OpenEpicStoreHandle[] = [];
     const presentationsA: Array<EpicSessionPresentation | null> = [];
     const presentationsB: Array<EpicSessionPresentation | null> = [];
-    installStreamFactory((_epicId, callbacks) => {
-      const stream: ControlledEpicStream = { closeCount: 0, callbacks };
-      streams.push(stream);
-      return {
-        applyUpdate: () => undefined,
-        awareness: () => undefined,
-        applyArtifactRoomUpdate: () => undefined,
-        artifactRoomAwareness: () => undefined,
-        retryMigration: () => undefined,
-        close: () => {
-          stream.closeCount += 1;
-        },
-      };
-    });
+    const lanes = openLaneFixture();
     const body = (): React.JSX.Element => (
       <>
         <TestEpicSessionTab epicId="epic-retry-sibling-adopt" tabId="tab-a">
@@ -2293,9 +2133,10 @@ describe("<TestEpicSessionTab />", () => {
       expect(handlesB).toHaveLength(1);
     });
     expect(handlesB[0]).toBe(handlesA[0]);
-    expect(streams).toHaveLength(1);
+    expect(lanes.stateStreams).toHaveLength(1);
     act(() => {
-      deliverSnapshot(streams[0], "room-a");
+      lanes.openLaneStreams(0);
+      lanes.deliverLaneSnapshots(0);
     });
 
     act(() => {
@@ -2303,10 +2144,11 @@ describe("<TestEpicSessionTab />", () => {
       view.rerender(body());
     });
     // One entry, one candidate: two streams total, never three.
-    await waitFor(() => expect(streams).toHaveLength(2));
+    await waitFor(() => expect(lanes.stateStreams).toHaveLength(2));
 
     act(() => {
-      deliverSnapshot(streams[1], "room-a");
+      lanes.openLaneStreams(1);
+      lanes.deliverLaneSnapshots(1);
     });
     await waitFor(() => {
       expect(handlesA.at(-1)).not.toBe(handlesA[0]);
@@ -2392,22 +2234,8 @@ describe("<TestEpicSessionTab />", () => {
   it("fails a re-point that never snapshots at its deadline, keeps the slow candidate trying, and returns to the original host", async () => {
     vi.useFakeTimers();
     try {
-      const streams: ControlledEpicStream[] = [];
       const presentations: Array<EpicSessionPresentation | null> = [];
-      installStreamFactory((_epicId, callbacks) => {
-        const stream: ControlledEpicStream = { closeCount: 0, callbacks };
-        streams.push(stream);
-        return {
-          applyUpdate: () => undefined,
-          awareness: () => undefined,
-          applyArtifactRoomUpdate: () => undefined,
-          artifactRoomAwareness: () => undefined,
-          retryMigration: () => undefined,
-          close: () => {
-            stream.closeCount += 1;
-          },
-        };
-      });
+      const lanes = openLaneFixture();
       const view = render(
         <TestEpicSessionTab
           epicId="epic-session-test"
@@ -2420,7 +2248,7 @@ describe("<TestEpicSessionTab />", () => {
       );
 
       await act(() => Promise.resolve());
-      expect(streams).toHaveLength(1);
+      expect(lanes.stateStreams).toHaveLength(1);
       act(() => {
         hostState.id = "host-b";
         view.rerender(
@@ -2436,7 +2264,7 @@ describe("<TestEpicSessionTab />", () => {
           </TestEpicSessionTab>,
         );
       });
-      expect(streams).toHaveLength(2);
+      expect(lanes.stateStreams).toHaveLength(2);
 
       await act(async () => {
         await vi.advanceTimersByTimeAsync(15_000);
@@ -2448,15 +2276,15 @@ describe("<TestEpicSessionTab />", () => {
       expect(failed.originalHostId).toBe("host-a");
       // Only slow, not refused: the candidate keeps trying behind the failure.
       expect(failed.successorPending).toBe(true);
-      expect(streams[0].closeCount).toBe(0);
-      expect(streams[1].closeCount).toBe(0);
+      expect(lanes.stateStreams[0]?.closeCount()).toBe(0);
+      expect(lanes.stateStreams[1]?.closeCount()).toBe(0);
 
       act(() => {
         failed.openOnOriginalHost();
       });
       expect(presentations.at(-1)?.kind).toBe("ready");
-      expect(streams[0].closeCount).toBe(0);
-      expect(streams[1].closeCount).toBe(1);
+      expect(lanes.stateStreams[0]?.closeCount()).toBe(0);
+      expect(lanes.stateStreams[1]?.closeCount()).toBe(1);
     } finally {
       vi.useRealTimers();
     }
@@ -2475,23 +2303,9 @@ describe("<TestEpicSessionTab />", () => {
     // host tore a live session down.
     vi.useFakeTimers();
     try {
-      const streams: ControlledEpicStream[] = [];
       const seenHandles: OpenEpicStoreHandle[] = [];
       const presentations: Array<EpicSessionPresentation | null> = [];
-      installStreamFactory((_epicId, callbacks) => {
-        const stream: ControlledEpicStream = { closeCount: 0, callbacks };
-        streams.push(stream);
-        return {
-          applyUpdate: () => undefined,
-          awareness: () => undefined,
-          applyArtifactRoomUpdate: () => undefined,
-          artifactRoomAwareness: () => undefined,
-          retryMigration: () => undefined,
-          close: () => {
-            stream.closeCount += 1;
-          },
-        };
-      });
+      const lanes = openLaneFixture();
       const rotateRow = installOwnerIdentityRows();
       rotateRow("host-a", "pubkey-a0");
       rotateRow("host-b", "pubkey-b0");
@@ -2509,7 +2323,7 @@ describe("<TestEpicSessionTab />", () => {
       );
       const view = render(body());
       await act(() => Promise.resolve());
-      expect(streams).toHaveLength(1);
+      expect(lanes.stateStreams).toHaveLength(1);
 
       // PIN the session to host-a while the effective host moves to host-b:
       // the re-point never snapshots, fails at the deadline, and
@@ -2533,7 +2347,7 @@ describe("<TestEpicSessionTab />", () => {
       await act(() => Promise.resolve());
       const pinnedHandle = seenHandles.at(-1);
       expect(pinnedHandle).toBeDefined();
-      const streamsWhilePinned = streams.length;
+      const streamsWhilePinned = lanes.stateStreams.length;
 
       // DIRECTION 1: the EFFECTIVE host rotates. It is not this session's
       // host, so nothing may be torn down. Under the old reading this
@@ -2543,7 +2357,7 @@ describe("<TestEpicSessionTab />", () => {
       });
       await act(() => Promise.resolve());
       expect(seenHandles.at(-1)).toBe(pinnedHandle);
-      expect(streams).toHaveLength(streamsWhilePinned);
+      expect(lanes.stateStreams).toHaveLength(streamsWhilePinned);
 
       // DIRECTION 2: the SESSION's own host rotates. Same hostId, same user -
       // only the key moved, which is exactly the re-enrollment this
@@ -2561,14 +2375,7 @@ describe("<TestEpicSessionTab />", () => {
 
   it("absorbs a churning effect dependency instead of re-presenting", async () => {
     const presentations: Array<EpicSessionPresentation | null> = [];
-    installStreamFactory(() => ({
-      applyUpdate: () => undefined,
-      awareness: () => undefined,
-      applyArtifactRoomUpdate: () => undefined,
-      artifactRoomAwareness: () => undefined,
-      retryMigration: () => undefined,
-      close: () => undefined,
-    }));
+    installSilentLaneWorker();
     // STABLE callback: `PresentationProbe` re-fires when EITHER its callback or
     // the presentation changes, so an inline arrow would record a churn of its
     // own making. A FRESH element per render, though - `rerender` with an
@@ -2696,22 +2503,8 @@ describe("<TestEpicSessionTab />", () => {
   });
 
   it("(R-1) reacquires a fresh handle on a same-host remote public-key rotation, isolated from every other field", async () => {
-    const streams: ControlledStream[] = [];
     const seenHandles: OpenEpicStoreHandle[] = [];
-    installStreamFactory((_epicId, _callbacks) => {
-      const stream: ControlledStream = { closeCount: 0 };
-      streams.push(stream);
-      return {
-        applyUpdate: () => undefined,
-        awareness: () => undefined,
-        applyArtifactRoomUpdate: () => undefined,
-        artifactRoomAwareness: () => undefined,
-        retryMigration: () => undefined,
-        close: () => {
-          stream.closeCount += 1;
-        },
-      };
-    });
+    const lanes = openLaneFixture();
 
     const hostClient = buildOwnerIdentityHostClient();
     expect(hostClient.getRequestContextUserId()).toBe(
@@ -2755,8 +2548,8 @@ describe("<TestEpicSessionTab />", () => {
         expect(seenHandles.at(-1)).not.toBe(firstHandle);
       });
 
-      expect(streams).toHaveLength(2);
-      expect(streams[0].closeCount).toBe(1);
+      expect(lanes.stateStreams).toHaveLength(2);
+      expect(lanes.stateStreams[0]?.closeCount()).toBe(1);
       expect(__getOpenEpicRegistryForTests().size()).toBe(1);
       expect(info).toHaveBeenCalledWith(
         "[epic-session] session discarded for an identity change",
@@ -2769,28 +2562,14 @@ describe("<TestEpicSessionTab />", () => {
 
   describe("a host whose row is below the minimum version", () => {
     interface FloorSession {
-      readonly streams: ControlledStream[];
+      readonly lanes: EpicSessionFixture;
       readonly publishRow: (appVersion: string | null) => void;
       readonly handle: () => OpenEpicStoreHandle | undefined;
     }
 
     async function mountSessionAtFloor(): Promise<FloorSession> {
       minimumHostVersion.value = "2.0.0";
-      const streams: ControlledStream[] = [];
-      installStreamFactory((_epicId, _callbacks) => {
-        const stream: ControlledStream = { closeCount: 0 };
-        streams.push(stream);
-        return {
-          applyUpdate: () => undefined,
-          awareness: () => undefined,
-          applyArtifactRoomUpdate: () => undefined,
-          artifactRoomAwareness: () => undefined,
-          retryMigration: () => undefined,
-          close: () => {
-            stream.closeCount += 1;
-          },
-        };
-      });
+      const lanes = openLaneFixture();
       hostBindingRef.value = { hostClient: buildOwnerIdentityHostClient() };
       hostState.id = OWNER_IDENTITY_HOST_ID;
       const emitRowChanged = installOwnerIdentityRowSource();
@@ -2821,10 +2600,10 @@ describe("<TestEpicSessionTab />", () => {
         </TestEpicSessionTab>,
       );
       await waitFor(() => {
-        expect(streams).toHaveLength(1);
+        expect(lanes.stateStreams).toHaveLength(1);
       });
       return {
-        streams,
+        lanes,
         publishRow,
         handle: () => handle,
       };
@@ -2835,7 +2614,7 @@ describe("<TestEpicSessionTab />", () => {
     });
 
     it("releases the mounted session's durable stream when its row falls below the floor", async () => {
-      const { streams, publishRow } = await mountSessionAtFloor();
+      const { lanes, publishRow } = await mountSessionAtFloor();
       const info = vi.spyOn(appLogger, "info");
       try {
         act(() => {
@@ -2843,7 +2622,7 @@ describe("<TestEpicSessionTab />", () => {
         });
 
         await waitFor(() => {
-          expect(streams[0].closeCount).toBe(1);
+          expect(lanes.stateStreams[0]?.closeCount()).toBe(1);
         });
         expect(info).toHaveBeenCalledWith(
           "[epic-session] session discarded for an identity change",
@@ -2861,11 +2640,11 @@ describe("<TestEpicSessionTab />", () => {
       await waitFor(() => {
         expect(transports).toHaveLength(2);
       });
-      expect(streams[0].closeCount).toBe(1);
+      expect(lanes.stateStreams[0]?.closeCount()).toBe(1);
     });
 
     it("keeps the stream when its row is removed", async () => {
-      const { streams, publishRow, handle } = await mountSessionAtFloor();
+      const { lanes, publishRow, handle } = await mountSessionAtFloor();
 
       act(() => {
         publishRow(null);
@@ -2874,27 +2653,13 @@ describe("<TestEpicSessionTab />", () => {
       const mounted = handle();
       if (mounted === undefined) throw new Error("expected a mounted session");
       await mounted.encodeRootState();
-      expect(streams[0].closeCount).toBe(0);
+      expect(lanes.stateStreams[0]?.closeCount()).toBe(0);
     });
   });
 
   it("defers acquisition without crashing while the active host is null, then acquires when it binds", async () => {
-    const streams: ControlledStream[] = [];
     const seenHandles: OpenEpicStoreHandle[] = [];
-    installStreamFactory((_epicId, _callbacks) => {
-      const stream: ControlledStream = { closeCount: 0 };
-      streams.push(stream);
-      return {
-        applyUpdate: () => undefined,
-        awareness: () => undefined,
-        applyArtifactRoomUpdate: () => undefined,
-        artifactRoomAwareness: () => undefined,
-        retryMigration: () => undefined,
-        close: () => {
-          stream.closeCount += 1;
-        },
-      };
-    });
+    const lanes = openLaneFixture();
 
     // The directory has not bound a default host yet: the factory would throw
     // "without an active host id" - escaping the acquire effect to the root
@@ -2915,7 +2680,8 @@ describe("<TestEpicSessionTab />", () => {
       expect(screen.getByTestId("handle-probe").dataset.ready).toBe("false");
     });
     expect(seenHandles).toEqual([]);
-    expect(streams).toHaveLength(0);
+    expect(lanes.stateStreams).toHaveLength(0);
+    expect(lanes.statusStreams).toHaveLength(0);
     expect(__getOpenEpicRegistryForTests().size()).toBe(0);
 
     // The host binds: the effect re-runs (activeHostId is a dependency) and the
@@ -2939,7 +2705,7 @@ describe("<TestEpicSessionTab />", () => {
     await waitFor(() => {
       expect(seenHandles).toHaveLength(1);
     });
-    expect(streams).toHaveLength(1);
+    expect(lanes.stateStreams).toHaveLength(1);
     expect(__getOpenEpicRegistryForTests().size()).toBe(1);
   });
 
@@ -3285,14 +3051,7 @@ describe("<TestEpicSessionTab />", () => {
       queryClient.getQueryData<ListTasksResponse>(otherHostQueryKey)?.tasks[0]
         ?.home;
     const seenHandles: OpenEpicStoreHandle[] = [];
-    installStreamFactory(() => ({
-      applyUpdate: () => undefined,
-      awareness: () => undefined,
-      applyArtifactRoomUpdate: () => undefined,
-      artifactRoomAwareness: () => undefined,
-      retryMigration: () => undefined,
-      close: () => undefined,
-    }));
+    installSilentLaneWorker();
 
     render(
       <QueryClientProvider client={queryClient}>
@@ -3435,28 +3194,13 @@ describe("<TestEpicSessionTab />", () => {
       hasMore: false,
     });
     const seenHandles: OpenEpicStoreHandle[] = [];
-    // The stream is CAPTURED, where it used to be discarded. The assertion
-    // below begins an epic-title write command, and
+    // The assertion below begins an epic-title write command, and
     // `beginEpicTitleMutationWithId` refuses one outright unless
-    // `session.writeGateRole()` is writable - a role that arrives only with a
-    // snapshot. A session that never received one has `permissionRole: null`,
-    // so the mutation returned `null`, stamped no overlay, and the title this
-    // test reads through the cache stayed "". That gate is not new; what was
-    // new is the caller. This test used to drive `setEpicTitle`, which had no
-    // permission gate, and the write-command conversion swapped it for a gated
-    // one without giving the session a role to pass the gate with.
-    const streams: ControlledEpicStream[] = [];
-    installStreamFactory((_epicId, callbacks) => {
-      streams.push({ callbacks, closeCount: 0 });
-      return {
-        applyUpdate: () => undefined,
-        awareness: () => undefined,
-        applyArtifactRoomUpdate: () => undefined,
-        artifactRoomAwareness: () => undefined,
-        retryMigration: () => undefined,
-        close: () => undefined,
-      };
-    });
+    // `session.writeGateRole()` is writable - a role that arrives only with the
+    // status snapshot. The lanes are served below so the session has one.
+    const lanes = openLaneFixture();
+    // An untitled task, as a new one is: the generated title is its first.
+    lanes.sourceRoot.getMap("epic").set("title", "");
 
     render(
       <QueryClientProvider client={queryClient}>
@@ -3478,13 +3222,15 @@ describe("<TestEpicSessionTab />", () => {
     });
     expect(seenHandles[0].userId).toBe(sessionUserId);
 
-    // The role, before the write. `snapshotMeta` carries `"editor"`, which is
-    // what makes the gate above passable. Synchronous `act`: `deliverSnapshot`
+    // The role, before the write. The status lane's snapshot states
+    // `"editor"`, which is what makes the gate above passable. Synchronous `act`: delivering a snapshot
     // is a plain callback invocation, and an `async` wrapper with nothing to
     // await is what `require-await` rejects.
     act(() => {
-      deliverSnapshot(streams[0], "room-history");
+      lanes.openLaneStreams(0);
+      lanes.deliverLaneSnapshots(0);
     });
+    expect(seenHandles[0].store.getState().epic.title).toBe("");
 
     await act(async () => {
       // `setEpicTitle` is gone: the epic title is a WRITE COMMAND now, and its
@@ -3522,18 +3268,9 @@ describe("<TestEpicSessionTab />", () => {
     // `session.writeGateRole()` is writable - a role that arrives only with a
     // snapshot. So the stream is captured rather than discarded, and a
     // snapshot is delivered before the write.
-    const streams: ControlledEpicStream[] = [];
-    installStreamFactory((_epicId, callbacks) => {
-      streams.push({ callbacks, closeCount: 0 });
-      return {
-        applyUpdate: () => undefined,
-        awareness: () => undefined,
-        applyArtifactRoomUpdate: () => undefined,
-        artifactRoomAwareness: () => undefined,
-        retryMigration: () => undefined,
-        close: () => undefined,
-      };
-    });
+    const lanes = openLaneFixture();
+    // An untitled task, as a new one is: the generated title is its first.
+    lanes.sourceRoot.getMap("epic").set("title", "");
 
     render(
       <QueryClientProvider client={queryClient}>
@@ -3558,8 +3295,10 @@ describe("<TestEpicSessionTab />", () => {
     ).toBeUndefined();
 
     act(() => {
-      deliverSnapshot(streams[0], "room-history");
+      lanes.openLaneStreams(0);
+      lanes.deliverLaneSnapshots(0);
     });
+    expect(seenHandles[0].store.getState().epic.title).toBe("");
 
     await act(async () => {
       // `setEpicTitle` is gone; the overlay stamp `beginEpicTitleMutation`
@@ -3601,18 +3340,7 @@ describe("<TestEpicSessionTab />", () => {
     };
     queryClient.setQueryData<ListTasksResponse>(tailKey, tailPage);
     const seenHandles: OpenEpicStoreHandle[] = [];
-    const streams: ControlledEpicStream[] = [];
-    installStreamFactory((_epicId, callbacks) => {
-      streams.push({ callbacks, closeCount: 0 });
-      return {
-        applyUpdate: () => undefined,
-        awareness: () => undefined,
-        applyArtifactRoomUpdate: () => undefined,
-        artifactRoomAwareness: () => undefined,
-        retryMigration: () => undefined,
-        close: () => undefined,
-      };
-    });
+    const lanes = openLaneFixture();
 
     render(
       <QueryClientProvider client={queryClient}>
@@ -3632,7 +3360,8 @@ describe("<TestEpicSessionTab />", () => {
       expect(seenHandles).toHaveLength(1);
     });
     act(() => {
-      deliverSnapshot(streams[0], "room-history");
+      lanes.openLaneStreams(0);
+      lanes.deliverLaneSnapshots(0);
     });
     // The subscriber now holds a non-empty title to write through on every
     // matching query update.
@@ -3687,7 +3416,6 @@ describe("<TestEpicSessionTab />", () => {
   });
 
   it("claims desktop epic ownership before acquiring a renderer session", async () => {
-    const streams: ControlledStream[] = [];
     const calls = {
       claims: [] as string[],
       releases: [] as string[],
@@ -3703,20 +3431,7 @@ describe("<TestEpicSessionTab />", () => {
     setDesktopEpicOwnershipBridge(
       createDesktopWindowsBridgeForTests(calls, () => claim),
     );
-    installStreamFactory((_epicId, _callbacks) => {
-      const stream: ControlledStream = { closeCount: 0 };
-      streams.push(stream);
-      return {
-        applyUpdate: () => undefined,
-        awareness: () => undefined,
-        applyArtifactRoomUpdate: () => undefined,
-        artifactRoomAwareness: () => undefined,
-        retryMigration: () => undefined,
-        close: () => {
-          stream.closeCount += 1;
-        },
-      };
-    });
+    const lanes = openLaneFixture();
 
     render(
       <TestEpicSessionTab epicId="epic-session-test" tabId="epic-session-test">
@@ -3734,7 +3449,8 @@ describe("<TestEpicSessionTab />", () => {
 
     expect(screen.getByTestId("handle-probe").dataset.ready).toBe("false");
     expect(seenHandles).toEqual([]);
-    expect(streams).toHaveLength(0);
+    expect(lanes.stateStreams).toHaveLength(0);
+    expect(lanes.statusStreams).toHaveLength(0);
 
     await act(async () => {
       resolveClaim({ ok: true });
@@ -3744,7 +3460,7 @@ describe("<TestEpicSessionTab />", () => {
     await waitFor(() => {
       expect(seenHandles).toHaveLength(1);
     });
-    expect(streams).toHaveLength(1);
+    expect(lanes.stateStreams).toHaveLength(1);
 
     act(() => {
       __getOpenEpicRegistryForTests().release(
@@ -3774,14 +3490,7 @@ describe("<TestEpicSessionTab />", () => {
     setDesktopEpicOwnershipBridge(
       createDesktopWindowsBridgeForTests(calls, { ok: true }),
     );
-    installStreamFactory((_epicId, _callbacks) => ({
-      applyUpdate: () => undefined,
-      awareness: () => undefined,
-      applyArtifactRoomUpdate: () => undefined,
-      artifactRoomAwareness: () => undefined,
-      retryMigration: () => undefined,
-      close: () => undefined,
-    }));
+    installSilentLaneWorker();
 
     const view = render(
       <TestEpicSessionTab epicId="epic-session-test" tabId="tab-cleanup">
@@ -4162,8 +3871,8 @@ describe("<TestEpicSessionTab />", () => {
         tasks: [makeHistoryTask("epic-session-test", "", cloudTasksUserId)],
         hasMore: false,
       });
-      const streams: ControlledEpicStream[] = [];
-      installControlledFactory(streams);
+      const lanes = openLaneFixture();
+      lanes.sourceRoot.getMap("epic").set("title", "");
 
       const seenHandles: OpenEpicStoreHandle[] = [];
       const view = render(
@@ -4174,7 +3883,8 @@ describe("<TestEpicSessionTab />", () => {
       await waitFor(() => expect(seenHandles).toHaveLength(1));
       const firstHandle = seenHandles[0];
       act(() => {
-        deliverSnapshot(streams[0], "room-a");
+        lanes.openLaneStreams(0);
+        lanes.deliverLaneSnapshots(0);
       });
 
       act(() => {
@@ -4185,9 +3895,10 @@ describe("<TestEpicSessionTab />", () => {
           </QueryClientProvider>,
         );
       });
-      await waitFor(() => expect(streams).toHaveLength(2));
+      await waitFor(() => expect(lanes.stateStreams).toHaveLength(2));
       act(() => {
-        deliverSnapshot(streams[1], "room-b");
+        lanes.openLaneStreams(1);
+        lanes.deliverLaneSnapshots(1);
       });
       await waitFor(() => expect(seenHandles.at(-1)).not.toBe(firstHandle));
       const secondHandle = seenHandles.at(-1);
@@ -4251,8 +3962,8 @@ describe("<TestEpicSessionTab />", () => {
         tasks: [makeHistoryTask(EPIC_ID, "", cloudTasksUserId)],
         hasMore: false,
       });
-      const streams: ControlledEpicStream[] = [];
-      installControlledFactory(streams);
+      const lanes = openLaneFixture();
+      lanes.sourceRoot.getMap("epic").set("title", "");
       const controller = getEpicSessionController();
 
       // UNNAMED before the harness opens it (which keeps an existing record),
@@ -4271,7 +3982,8 @@ describe("<TestEpicSessionTab />", () => {
       await waitFor(() => expect(seenHandles).toHaveLength(1));
       const firstHandle = seenHandles[0];
       act(() => {
-        deliverSnapshot(streams[0], "room-a");
+        lanes.openLaneStreams(0);
+        lanes.deliverLaneSnapshots(0);
       });
       expect(controller.readEntryStatusForTests(EPIC_ID)?.metadataHold).toBe(
         true,
@@ -4286,9 +3998,10 @@ describe("<TestEpicSessionTab />", () => {
           </QueryClientProvider>,
         );
       });
-      await waitFor(() => expect(streams).toHaveLength(2));
+      await waitFor(() => expect(lanes.stateStreams).toHaveLength(2));
       act(() => {
-        deliverSnapshot(streams[1], "room-b");
+        lanes.openLaneStreams(1);
+        lanes.deliverLaneSnapshots(1);
       });
       // Read off the registry, not the probe: what this test is about happens
       // after the surface is gone, so no React read is part of it.
@@ -4426,8 +4139,7 @@ describe("<TestEpicSessionTab />", () => {
     });
 
     it("adopts a warm handle bound to the target as a no-op (control arm)", async () => {
-      const streams: ControlledEpicStream[] = [];
-      installControlledFactory(streams);
+      const lanes = openLaneFixture();
       const rotateRow = installOwnerIdentityRows();
       rotateRow("host-a", "pubkey-a0");
 
@@ -4450,14 +4162,13 @@ describe("<TestEpicSessionTab />", () => {
       expect(remountHandles[0]).toBe(warmHandle);
       expect(getEpicSessionHandleHostId(warmHandle)).toBe("host-a");
       await act(() => Promise.resolve());
-      expect(streams).toHaveLength(1);
-      expect(streams[0].closeCount).toBe(0);
+      expect(lanes.stateStreams).toHaveLength(1);
+      expect(lanes.stateStreams[0]?.closeCount()).toBe(0);
       expect(__getOpenEpicRegistryForTests().size()).toBe(1);
     });
 
     it("completes an absent owner reading in place, and still rebuilds on a real rotation", async () => {
-      const streams: ControlledEpicStream[] = [];
-      installControlledFactory(streams);
+      const lanes = openLaneFixture();
       // The registry source installs with NO row published for host-a, so
       // the owner-identity reading is absent (null) at acquisition and the
       // tuple records "not yet read".
@@ -4477,8 +4188,8 @@ describe("<TestEpicSessionTab />", () => {
         rotateRow("host-a", "pubkey-a0");
       });
       await act(() => Promise.resolve());
-      expect(streams).toHaveLength(1);
-      expect(streams[0].closeCount).toBe(0);
+      expect(lanes.stateStreams).toHaveLength(1);
+      expect(lanes.stateStreams[0]?.closeCount()).toBe(0);
       // Reference identity, not just "a handle is still there": a completion
       // implemented as a rebuild produces correct-looking state, no loop and
       // no red anywhere else - while discarding the Y.Doc, which is the class
@@ -4499,14 +4210,13 @@ describe("<TestEpicSessionTab />", () => {
       await waitFor(() => {
         expect(seenHandles.at(-1)).not.toBe(firstHandle);
       });
-      expect(streams).toHaveLength(2);
-      expect(streams[0].closeCount).toBe(1);
+      expect(lanes.stateStreams).toHaveLength(2);
+      expect(lanes.stateStreams[0]?.closeCount()).toBe(1);
       expect(__getOpenEpicRegistryForTests().size()).toBe(1);
     });
 
     it("does not treat a vanished owner reading as a rotation", async () => {
-      const streams: ControlledEpicStream[] = [];
-      installControlledFactory(streams);
+      const lanes = openLaneFixture();
       const rotateRow = installOwnerIdentityRows();
       rotateRow("host-a", "pubkey-a0");
 
@@ -4524,8 +4234,8 @@ describe("<TestEpicSessionTab />", () => {
         rotateRow("host-a", null);
       });
       await act(() => Promise.resolve());
-      expect(streams).toHaveLength(1);
-      expect(streams[0].closeCount).toBe(0);
+      expect(lanes.stateStreams).toHaveLength(1);
+      expect(lanes.stateStreams[0]?.closeCount()).toBe(0);
       expect(seenHandles.at(-1)).toBe(firstHandle);
     });
   });
@@ -4536,14 +4246,7 @@ describe("<TestEpicSessionTab />", () => {
     // `beforeEach`) is deliberately a DIFFERENT host than the marker records,
     // so a pass here can only mean the marker's host won.
     markEpicCreatedThisSession(EPIC_ID, "host-create");
-    installStreamFactory(() => ({
-      applyUpdate: () => undefined,
-      awareness: () => undefined,
-      applyArtifactRoomUpdate: () => undefined,
-      artifactRoomAwareness: () => undefined,
-      retryMigration: () => undefined,
-      close: () => undefined,
-    }));
+    installSilentLaneWorker();
 
     const seenClients: unknown[] = [];
     render(
@@ -4577,21 +4280,7 @@ describe("<TestEpicSessionTab />", () => {
     // given up on the move - not that the effective host never differed from
     // the seed in the first place.
     markEpicCreatedThisSession(EPIC_ID, "host-create");
-    const streams: ControlledEpicStream[] = [];
-    installStreamFactory((_epicId, callbacks) => {
-      const stream: ControlledEpicStream = { closeCount: 0, callbacks };
-      streams.push(stream);
-      return {
-        applyUpdate: () => undefined,
-        awareness: () => undefined,
-        applyArtifactRoomUpdate: () => undefined,
-        artifactRoomAwareness: () => undefined,
-        retryMigration: () => undefined,
-        close: () => {
-          stream.closeCount += 1;
-        },
-      };
-    });
+    const lanes = openLaneFixture();
 
     const seenHandles: OpenEpicStoreHandle[] = [];
     const view = render(
@@ -4616,9 +4305,10 @@ describe("<TestEpicSessionTab />", () => {
     // Giving up the seed re-points against the NEW effective host, opening a
     // second stream - if the seed still won, `targetHostId` would still be
     // "host-create" and no re-point would start at all.
-    await waitFor(() => expect(streams).toHaveLength(2));
+    await waitFor(() => expect(lanes.stateStreams).toHaveLength(2));
     act(() => {
-      deliverSnapshot(streams[1], "room-a");
+      lanes.openLaneStreams(1);
+      lanes.deliverLaneSnapshots(1);
     });
     await waitFor(() => expect(seenHandles.at(-1)).not.toBe(firstHandle));
 
@@ -4638,21 +4328,7 @@ describe("<TestEpicSessionTab />", () => {
     hostState.attached = false;
     hostState.id = null;
     markEpicCreatedThisSession(EPIC_ID, "host-create");
-    const streams: ControlledEpicStream[] = [];
-    installStreamFactory((_epicId, callbacks) => {
-      const stream: ControlledEpicStream = { closeCount: 0, callbacks };
-      streams.push(stream);
-      return {
-        applyUpdate: () => undefined,
-        awareness: () => undefined,
-        applyArtifactRoomUpdate: () => undefined,
-        artifactRoomAwareness: () => undefined,
-        retryMigration: () => undefined,
-        close: () => {
-          stream.closeCount += 1;
-        },
-      };
-    });
+    const lanes = openLaneFixture();
 
     const seenHandles: OpenEpicStoreHandle[] = [];
     const view = render(
@@ -4686,7 +4362,7 @@ describe("<TestEpicSessionTab />", () => {
 
     // No second stream: the seed still wins, so `targetHostId` never moved
     // off "host-create".
-    expect(streams).toHaveLength(1);
+    expect(lanes.stateStreams).toHaveLength(1);
     expect(seenHandles.at(-1)).toBe(firstHandle);
     const mountedHandle = __getOpenEpicRegistryForTests().peek(EPIC_ID);
     if (mountedHandle === null) {
@@ -4707,21 +4383,7 @@ describe("<TestEpicSessionTab />", () => {
     try {
       const EPIC_ID = "epic-create-host-retry-test";
       markEpicCreatedThisSession(EPIC_ID, "host-create");
-      const streams: ControlledEpicStream[] = [];
-      installStreamFactory((_epicId, callbacks) => {
-        const stream: ControlledEpicStream = { closeCount: 0, callbacks };
-        streams.push(stream);
-        return {
-          applyUpdate: () => undefined,
-          awareness: () => undefined,
-          applyArtifactRoomUpdate: () => undefined,
-          artifactRoomAwareness: () => undefined,
-          retryMigration: () => undefined,
-          close: () => {
-            stream.closeCount += 1;
-          },
-        };
-      });
+      const lanes = openLaneFixture();
 
       const seenHandles: OpenEpicStoreHandle[] = [];
       const presentations: Array<EpicSessionPresentation | null> = [];
@@ -4739,7 +4401,7 @@ describe("<TestEpicSessionTab />", () => {
       // host, not on the effective one.
       expect(seenHandles).toHaveLength(1);
       expect(getEpicSessionHandleHostId(seenHandles[0])).toBe("host-create");
-      expect(streams).toHaveLength(1);
+      expect(lanes.stateStreams).toHaveLength(1);
       expect(presentations.at(-1)?.kind).toBe("ready");
 
       // First Retry. With the fix, this releases the seed and re-points
@@ -4751,7 +4413,7 @@ describe("<TestEpicSessionTab />", () => {
       act(() => {
         presentations.at(-1)?.retry();
       });
-      expect(streams).toHaveLength(2);
+      expect(lanes.stateStreams).toHaveLength(2);
       expect(presentations.at(-1)?.kind).toBe("establishing");
       expect(presentations.at(-1)?.targetHostId).toBe("host-a");
 
@@ -4767,7 +4429,7 @@ describe("<TestEpicSessionTab />", () => {
         throw new Error("expected a failed re-point");
       expect(failed.targetHostId).toBe("host-a");
       expect(failed.successorPending).toBe(true);
-      expect(streams[1].closeCount).toBe(0);
+      expect(lanes.stateStreams[1]?.closeCount()).toBe(0);
       // The original create-host session is untouched by the failed re-point.
       expect(seenHandles.at(-1)).toBe(seenHandles[0]);
 
@@ -4778,10 +4440,11 @@ describe("<TestEpicSessionTab />", () => {
       act(() => {
         failed.retry();
       });
-      expect(streams).toHaveLength(3);
-      expect(streams[1].closeCount).toBe(1);
+      expect(lanes.stateStreams).toHaveLength(3);
+      expect(lanes.stateStreams[1]?.closeCount()).toBe(1);
       act(() => {
-        deliverSnapshot(streams[2], "room-a");
+        lanes.openLaneStreams(2);
+        lanes.deliverLaneSnapshots(2);
       });
       await act(() => Promise.resolve());
 
@@ -4809,14 +4472,7 @@ describe("<TestEpicSessionTab />", () => {
         fake.close();
       },
     });
-    installStreamFactory(() => ({
-      applyUpdate: () => undefined,
-      awareness: () => undefined,
-      applyArtifactRoomUpdate: () => undefined,
-      artifactRoomAwareness: () => undefined,
-      retryMigration: () => undefined,
-      close: () => undefined,
-    }));
+    installSilentLaneWorker();
 
     const presentations: Array<EpicSessionPresentation | null> = [];
     render(
@@ -4869,14 +4525,7 @@ describe("<TestEpicSessionTab />", () => {
         fake.close();
       },
     });
-    installStreamFactory(() => ({
-      applyUpdate: () => undefined,
-      awareness: () => undefined,
-      applyArtifactRoomUpdate: () => undefined,
-      artifactRoomAwareness: () => undefined,
-      retryMigration: () => undefined,
-      close: () => undefined,
-    }));
+    installSilentLaneWorker();
 
     function providerBody(
       onHandle: (handle: OpenEpicStoreHandle) => void,
@@ -4953,21 +4602,7 @@ describe("<TestEpicSessionTab />", () => {
     // and presented that same dead handle as `ready`. The recovery affordance
     // could not recover from the one failure it is shown for.
     const EPIC_ID = "epic-worker-fatal-retry";
-    const streams: ControlledEpicStream[] = [];
-    const rig = installWorkerWithFatalOnFirstSpawn((_epicId, callbacks) => {
-      const stream: ControlledEpicStream = { closeCount: 0, callbacks };
-      streams.push(stream);
-      return {
-        applyUpdate: () => undefined,
-        awareness: () => undefined,
-        applyArtifactRoomUpdate: () => undefined,
-        artifactRoomAwareness: () => undefined,
-        retryMigration: () => undefined,
-        close: () => {
-          stream.closeCount += 1;
-        },
-      };
-    });
+    const rig = installWorkerWithFatalOnFirstSpawn(silentLaneFactories());
 
     const seenHandles: OpenEpicStoreHandle[] = [];
     const presentations: Array<EpicSessionPresentation | null> = [];
@@ -5020,21 +4655,7 @@ describe("<TestEpicSessionTab />", () => {
     // `acquireMounted` is the seam every path goes through: it has exactly one
     // production caller, and it is the line that hands out the handle.
     const EPIC_ID = "epic-corpse-window";
-    const streams: ControlledEpicStream[] = [];
-    const rig = installWorkerWithFatalOnFirstSpawn((_epicId, callbacks) => {
-      const stream: ControlledEpicStream = { closeCount: 0, callbacks };
-      streams.push(stream);
-      return {
-        applyUpdate: () => undefined,
-        awareness: () => undefined,
-        applyArtifactRoomUpdate: () => undefined,
-        artifactRoomAwareness: () => undefined,
-        retryMigration: () => undefined,
-        close: () => {
-          stream.closeCount += 1;
-        },
-      };
-    });
+    const rig = installWorkerWithFatalOnFirstSpawn(silentLaneFactories());
 
     const firstSurface: OpenEpicStoreHandle[] = [];
     const presentations: Array<EpicSessionPresentation | null> = [];
@@ -5197,22 +4818,8 @@ describe("<TestEpicSessionTab />", () => {
   it("parks a mounted session (dropping the handle, closing the stream) and re-acquires a genuinely NEW one on show", async () => {
     vi.useFakeTimers({ shouldAdvanceTime: true });
     const EPIC_ID = "epic-parking-reacquire";
-    const streams: ControlledStream[] = [];
     const seenHandles: OpenEpicStoreHandle[] = [];
-    installStreamFactory((_epicId, _callbacks) => {
-      const stream: ControlledStream = { closeCount: 0 };
-      streams.push(stream);
-      return {
-        applyUpdate: () => undefined,
-        awareness: () => undefined,
-        applyArtifactRoomUpdate: () => undefined,
-        artifactRoomAwareness: () => undefined,
-        retryMigration: () => undefined,
-        close: () => {
-          stream.closeCount += 1;
-        },
-      };
-    });
+    const lanes = openLaneFixture();
 
     render(
       <TestEpicSessionTab epicId={EPIC_ID} tabId={EPIC_ID}>
@@ -5225,7 +4832,7 @@ describe("<TestEpicSessionTab />", () => {
     });
     const firstHandle = seenHandles.at(-1);
     if (firstHandle === undefined) throw new Error("expected initial handle");
-    expect(streams).toHaveLength(1);
+    expect(lanes.stateStreams).toHaveLength(1);
 
     act(() => {
       useEpicCanvasStore
@@ -5242,14 +4849,16 @@ describe("<TestEpicSessionTab />", () => {
       await vi.advanceTimersByTimeAsync(PARK_HIDDEN_EPIC_AFTER_MS - 1_000);
     });
     expect(isEpicParked(EPIC_ID)).toBe(false);
-    expect(streams[0].closeCount).toBe(0);
+    expect(lanes.stateStreams[0]?.closeCount()).toBe(0);
+    expect(lanes.statusStreams[0]?.closeCount()).toBe(0);
     expect(screen.getByTestId("handle-probe").dataset.ready).toBe("true");
 
     await act(async () => {
       await vi.advanceTimersByTimeAsync(1_000);
     });
     expect(isEpicParked(EPIC_ID)).toBe(true);
-    expect(streams[0].closeCount).toBe(1);
+    expect(lanes.stateStreams[0]?.closeCount()).toBe(1);
+    expect(lanes.statusStreams[0]?.closeCount()).toBe(1);
     expect(screen.getByTestId("handle-probe").dataset.ready).toBe("false");
     expect(__getOpenEpicRegistryForTests().get(EPIC_ID)).toBeNull();
 
@@ -5261,7 +4870,7 @@ describe("<TestEpicSessionTab />", () => {
     // Re-acquisition is the provider's own acquire effect reacting to
     // `parked` flipping back - a cold open when a parked tab is shown again.
     await waitFor(() => {
-      expect(streams).toHaveLength(2);
+      expect(lanes.stateStreams).toHaveLength(2);
     });
     await waitFor(() => {
       expect(seenHandles.at(-1)).not.toBe(firstHandle);
@@ -5276,7 +4885,7 @@ describe("<TestEpicSessionTab />", () => {
     // on mismatch - so a consumer built against THIS store can only ever read
     // a fence this store minted, never the disposed one's.
     expect(secondHandle.store).not.toBe(firstHandle.store);
-    expect(streams[1].closeCount).toBe(0);
+    expect(lanes.stateStreams[1]?.closeCount()).toBe(0);
   });
 
   // The park effect's `setSession(null)` is now SYNCHRONOUS
@@ -5292,14 +4901,7 @@ describe("<TestEpicSessionTab />", () => {
   it("an unpark landing before microtasks drain never publishes the disposed handle (fixup 2, item 4)", async () => {
     vi.useFakeTimers({ shouldAdvanceTime: true });
     const EPIC_ID = "epic-parking-sync-clear";
-    installStreamFactory((_epicId, _callbacks) => ({
-      applyUpdate: () => undefined,
-      awareness: () => undefined,
-      applyArtifactRoomUpdate: () => undefined,
-      artifactRoomAwareness: () => undefined,
-      retryMigration: () => undefined,
-      close: () => undefined,
-    }));
+    installSilentLaneWorker();
 
     const renderedHandles: Array<OpenEpicStoreHandle | null> = [];
     render(
@@ -5377,14 +4979,7 @@ describe("<TestEpicSessionTab />", () => {
   it("stops comment-thread polling once the epic is parked", async () => {
     vi.useFakeTimers({ shouldAdvanceTime: true });
     const EPIC_ID = "epic-parking-comments";
-    installStreamFactory((_epicId, _callbacks) => ({
-      applyUpdate: () => undefined,
-      awareness: () => undefined,
-      applyArtifactRoomUpdate: () => undefined,
-      artifactRoomAwareness: () => undefined,
-      retryMigration: () => undefined,
-      close: () => undefined,
-    }));
+    installSilentLaneWorker();
 
     const requestCount = { value: 0 };
     const commentSpine = new HostClient<HostRpcRegistry>({

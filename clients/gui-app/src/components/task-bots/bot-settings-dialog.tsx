@@ -25,6 +25,7 @@ import {
 } from "@/hooks/bot-triggers/use-bot-triggers";
 import { navigateToSettingsSection } from "@/lib/settings-navigation";
 import { BotMascot } from "@/components/task-bots/bot-mascot";
+import { BotSkillsField } from "@/components/task-bots/bot-skills-field";
 import { DeleteBotDialog } from "@/components/task-bots/delete-bot-dialog";
 import { chatRow } from "@/components/task-bots/chat-rows";
 import { MascotEditor } from "@/components/task-bots/mascot-editor";
@@ -52,10 +53,7 @@ import { useBotArchiveSupported } from "@/hooks/epic/use-chat-archive-support";
 import { useEpicSessionHostId } from "@/hooks/epic/use-epic-session-host-id";
 import { useEpicSetChatAppearance } from "@/hooks/epic/use-epic-set-chat-appearance-mutation";
 import { useEpicSetChatDescription } from "@/hooks/epic/use-epic-set-chat-description-mutation";
-import {
-  useBotDeleteOffer,
-  useIsLastBot,
-} from "@/hooks/epic/use-bot-delete-refusal";
+import { useBotDeleteOffer } from "@/hooks/epic/use-bot-delete-refusal";
 import { connectorBotKeyOf } from "@/hooks/bot-connectors/connector-bot-key";
 import { useHostSupportsMethod } from "@/hooks/host/use-host-supports-method";
 import { useIsMobileViewport } from "@/hooks/ui/use-mobile-viewport";
@@ -66,7 +64,6 @@ import { useChatRowPowers } from "@/lib/bots-in-tasks/use-chat-powers";
 import { isEditableRole } from "@/lib/epic-permissions";
 import { useEpicPermissionRole } from "@/lib/epic-selectors";
 import { epicMutationKeys } from "@/lib/query-keys";
-import { LAST_BOT_REASON } from "@/lib/task-bots/bot-delete-guard";
 import {
   MASCOT_DEFAULT_COLORS,
   chatMascot,
@@ -202,7 +199,6 @@ function BotLeaveConfirm(props: {
   // only that host's migration says a bot is set aside.
   const hostId = chat?.hostId ?? sessionHostId;
   const powers = useChatRowPowers(botChatId, hostId);
-  const last = useIsLastBot(epicId, botChatId);
   const eligible =
     chat !== null &&
     hostId !== null &&
@@ -246,7 +242,6 @@ function BotLeaveConfirm(props: {
       epicId={epicId}
       bot={chat}
       hostId={hostId}
-      last={last}
       returnFocusTo={props.opener}
       onPresent={present}
       onFocusReturnComplete={completeFocusReturn}
@@ -443,15 +438,6 @@ function BotSettingsFormWithConnectors(
   return <BotSettingsForm {...formProps} connectors={{ channels, triggers }} />;
 }
 
-function botSettingsFooterNote(
-  last: boolean,
-  deleteRefusal: string | null,
-): string | null {
-  if (last) return LAST_BOT_REASON;
-  if (deleteRefusal !== null) return `Delete bot: ${deleteRefusal}`;
-  return null;
-}
-
 function BotSettingsDeleteNote(props: {
   readonly canEdit: boolean;
   readonly note: string | null;
@@ -472,7 +458,6 @@ function BotSettingsFormFooter(props: {
   readonly opening: number;
   readonly chat: ChatProjection;
   readonly hostId: string;
-  readonly last: boolean;
   readonly deleteRefused: boolean;
   readonly describedBy: string | undefined;
   readonly saveDisabled: boolean;
@@ -486,7 +471,6 @@ function BotSettingsFormFooter(props: {
         opening={props.opening}
         chat={props.chat}
         hostId={props.hostId}
-        last={props.last}
         deleteRefused={props.deleteRefused}
         describedBy={props.describedBy}
         saveDisabled={props.saveDisabled}
@@ -546,12 +530,12 @@ function BotSettingsForm(props: BotSettingsFormProps): ReactNode {
   const saveDisabled = isSaveBlocked({ nameTaken, saving, connectors });
   const ownLocked = !canWriteOwn || saving;
   const unsaved = saveFields.data ?? [];
-  const last = useIsLastBot(epicId, chat.id);
   const deleteOffer = useBotDeleteOffer(epicId, chat);
   const footerNoteId = useId();
-  // Why Archive or Delete is off, in the form rather than on hover, so a
-  // keyboard, a screen reader and a touch reach it too.
-  const footerNote = botSettingsFooterNote(last, deleteOffer.refusal);
+  // Why Delete is off, in the form rather than on hover, so a keyboard, a
+  // screen reader and a touch reach it too.
+  const footerNote =
+    deleteOffer.refusal === null ? null : `Delete bot: ${deleteOffer.refusal}`;
 
   const save = (): void => {
     const writes: FieldWrite[] = [];
@@ -642,6 +626,7 @@ function BotSettingsForm(props: BotSettingsFormProps): ReactNode {
           disabled={ownLocked || !appearanceSupported}
           onChange={setMascot}
         />
+        <BotSkillsField taskId={epicId} chatId={chat.id} />
         <ConnectorSections
           connectors={connectors}
           saving={saving}
@@ -665,7 +650,6 @@ function BotSettingsForm(props: BotSettingsFormProps): ReactNode {
           opening={props.opening}
           chat={chat}
           hostId={hostId}
-          last={last}
           deleteRefused={deleteOffer.refusal !== null}
           describedBy={footerNote === null ? undefined : footerNoteId}
           saveDisabled={saveDisabled}
@@ -683,15 +667,14 @@ function EditFooterActions(props: {
   readonly opening: number;
   readonly chat: ChatProjection;
   readonly hostId: string;
-  readonly last: boolean;
   readonly deleteRefused: boolean;
-  /** The note saying why Archive or Delete is off, when one is shown. */
+  /** The note saying why Delete is off, when one is shown. */
   readonly describedBy: string | undefined;
   readonly saveDisabled: boolean;
   readonly saving: boolean;
   readonly onSave: () => void;
 }): ReactNode {
-  const { epicId, chat, hostId, last, saving } = props;
+  const { epicId, chat, hostId, saving } = props;
   // Each confirm keeps the button that opened it, pressed with focus or not.
   const [archiveOpener, setArchiveOpener] = useState<HTMLElement | null>(null);
   const [deleteOpener, setDeleteOpener] = useState<HTMLElement | null>(null);
@@ -715,7 +698,6 @@ function EditFooterActions(props: {
           epicId={epicId}
           bot={chat}
           hostId={hostId}
-          last={last}
           returnFocusTo={archiveOpener}
           onFocusReturnComplete={undefined}
           onPresent={undefined}
@@ -728,8 +710,6 @@ function EditFooterActions(props: {
       <div className="mr-auto flex items-center gap-2">
         <ArchiveBotButton
           hostId={hostId}
-          last={last}
-          describedBy={props.describedBy}
           disabled={saving}
           onArchive={setArchiveOpener}
         />
@@ -1076,8 +1056,6 @@ function useNameTakenByOtherBot(bot: ChatProjection, name: string): boolean {
 
 function ArchiveBotButton(props: {
   readonly hostId: string;
-  readonly last: boolean;
-  readonly describedBy: string | undefined;
   readonly disabled: boolean;
   /** Called with the button, which the confirmation returns focus to. */
   readonly onArchive: (opener: HTMLElement) => void;
@@ -1088,8 +1066,7 @@ function ArchiveBotButton(props: {
       type="button"
       variant="destructive-ghost"
       size="sm"
-      aria-describedby={props.describedBy}
-      disabled={props.last || !supported || props.disabled}
+      disabled={!supported || props.disabled}
       onClick={(event) => props.onArchive(event.currentTarget)}
     >
       Archive bot

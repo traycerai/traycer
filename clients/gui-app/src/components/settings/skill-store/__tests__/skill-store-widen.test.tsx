@@ -32,7 +32,6 @@ const IN_USE = {
   description: "Keeps the notes.",
   places: [{ kind: "environment" as const }],
   changedAt: minutesAgo(10),
-  usedInstead: null,
 };
 
 const WIDER = [
@@ -78,15 +77,19 @@ describe("the place chip and a version's choices", () => {
     page(undefined);
     const dialog = await openNotes();
 
-    expect(within(dialog).getByText("Team")).toBeTruthy();
-    expect(within(dialog).queryByRole("button", { name: "Team" })).toBeNull();
+    expect(within(dialog).getByText("All of Acme")).toBeTruthy();
+    expect(
+      within(dialog).queryByRole("button", { name: "All of Acme" }),
+    ).toBeNull();
   });
 
   it("stays a plain chip when the version answer offers no choice", async () => {
     page([]);
     const dialog = await openNotes();
 
-    expect(within(dialog).queryByRole("button", { name: "Team" })).toBeNull();
+    expect(
+      within(dialog).queryByRole("button", { name: "All of Acme" }),
+    ).toBeNull();
   });
 
   it("lists the version's choices, task first, and asks in the words of the one picked", async () => {
@@ -94,7 +97,9 @@ describe("the place chip and a version's choices", () => {
     const user = userEvent.setup();
     const dialog = await openNotes();
 
-    await user.click(within(dialog).getByRole("button", { name: "Team" }));
+    await user.click(
+      within(dialog).getByRole("button", { name: "All of Acme" }),
+    );
     const items = await screen.findAllByRole("menuitem");
 
     expect(items.map((item) => item.textContent)).toEqual([
@@ -127,7 +132,9 @@ describe("the place chip and a version's choices", () => {
     const shell = page(WIDER);
     const user = userEvent.setup();
     const dialog = await openNotes();
-    await user.click(within(dialog).getByRole("button", { name: "Team" }));
+    await user.click(
+      within(dialog).getByRole("button", { name: "All of Acme" }),
+    );
     await user.click(
       await screen.findByRole("menuitem", { name: "Everywhere" }),
     );
@@ -186,7 +193,9 @@ describe("the place chip and a version's choices", () => {
     const shell = page(WIDER);
     const user = userEvent.setup();
     const dialog = await openNotes();
-    await user.click(within(dialog).getByRole("button", { name: "Team" }));
+    await user.click(
+      within(dialog).getByRole("button", { name: "All of Acme" }),
+    );
     await user.click(
       await screen.findByRole("menuitem", { name: "Everywhere" }),
     );
@@ -229,7 +238,9 @@ describe("the place chip and a version's choices", () => {
     ): Promise<HTMLElement> {
       const user = userEvent.setup();
       const dialog = await openNotes();
-      await user.click(within(dialog).getByRole("button", { name: "Team" }));
+      await user.click(
+        within(dialog).getByRole("button", { name: "All of Acme" }),
+      );
       const [task] = await screen.findAllByRole("menuitem");
       await user.click(task);
       const question = await screen.findByRole("dialog", {

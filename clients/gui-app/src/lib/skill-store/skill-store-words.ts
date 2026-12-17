@@ -18,22 +18,56 @@ export function sayChangedWhileLooking(): void {
   });
 }
 
-/** The frozen lock's tooltip, on a row and in a skill's header. */
-export const FROZEN_LOCK_TOOLTIP =
-  "Frozen. Agents' changes need an admin's approval.";
+/** The frozen lock's tooltip, on a row. */
+export const FROZEN_LOCK_TOOLTIP = "Frozen. Agents' changes wait for approval.";
 
-/** Beside View, where the person is not the reviewer, on a strip line, in a skill and in a review. */
+/** The ⋯ menu's item on a customized built-in, and what it says once done; the version it makes gives it as its reason. */
+export const RESET_TO_TRAYCERS = "Reset to Traycer's";
+
+/** Beside View, where the person is not the reviewer, on a strip line and in a review. */
 export const WAITING_FOR_AN_ADMIN = "Waiting for an admin";
 
 /**
- * Who asked for or made something: Traycer for its own text, else the bot's
- * name, or the person's. Neither arrives for an agent no person asked through,
- * and for a person with no display name or an erased account.
+ * Who asked for or made something: Traycer for its own text, else the agent
+ * whose call made it (its bot's, for something saved before agents were
+ * recorded), or the person. An agent's name does not arrive when the person
+ * cannot open its chat, nor a person's when they have no display name or an
+ * erased account.
  */
 export function authorName(author: Author): string {
   if (author.traycer) return "Traycer";
+  if (author.agent !== null) return author.agent.name ?? "A bot";
   if (author.bot !== null) return author.bot.name ?? "A bot";
   return author.person ?? "Someone";
+}
+
+/** An agent made it, so its name carries the bot mark. */
+export function authorIsAgent(author: Author): boolean {
+  return author.agent !== null || author.bot !== null;
+}
+
+/**
+ * Where the author works, as the line after their name says it: a bot's task,
+ * a worker's bot and task, a chat the person cannot open, or a deleted
+ * account. Null where the name says it all: a person, Traycer, or a bot
+ * saved before agents were recorded.
+ */
+export function authorWhere(author: Author): string | null {
+  const { agent } = author;
+  if (agent !== null) {
+    if (agent.name === null) return "In a chat you can't open.";
+    if (agent.kind === "worker") {
+      const worker = `${agent.botName ?? "A bot"}'s worker`;
+      return agent.taskName === null
+        ? `${worker}.`
+        : `${worker}, in ${agent.taskName}.`;
+    }
+    return agent.taskName === null ? null : `In ${agent.taskName}.`;
+  }
+  if (author.bot !== null)
+    return author.bot.name === null ? "In a chat you can't open." : null;
+  if (author.traycer || author.person !== null) return null;
+  return "A deleted account.";
 }
 
 /** The bell's line under a waiting change's skill: who asked, and for what. */
@@ -42,22 +76,6 @@ export function requestLine(change: WaitingChange): string {
   return change.gone
     ? `${who} wants to remove it`
     : `${who} wants to change it`;
-}
-
-/** How far a place reaches. A bot lives in a task, so a task reaches further than a bot. */
-const PLACE_REACH: Readonly<Record<SkillPlace["kind"], number>> = {
-  all_users: 4,
-  all_environments: 3,
-  environment: 2,
-  factory: 1,
-  bot: 0,
-};
-
-/** The place a skill is shown by: the widest that applies here. */
-export function widestPlace(places: SkillInUse["places"]): SkillPlace {
-  return places.reduce((widest, place) =>
-    PLACE_REACH[place.kind] > PLACE_REACH[widest.kind] ? place : widest,
-  );
 }
 
 export interface PlaceWords {
@@ -103,23 +121,59 @@ export function placeWords(
   }
 }
 
+/** The name of the environment a skill belongs to: Personal, or its team's. */
+export function ownerEnvironmentName(owner: SkillOwner): string {
+  return owner.kind === "user" ? "Personal" : (owner.name ?? "a team");
+}
+
 /**
- * The chip for where a skill applies: its widest place, with "+N" for the
- * others, which its tooltip names.
+ * Where a skill applies, as its chip and "Applies to" say it: the whole of
+ * `environment` (the one it belongs to), Everywhere (that team's and each
+ * member's Personal), or only the tasks and bots it is given to, the first by
+ * name and "+N" for the rest, which the tooltip names.
  */
-export function placeChipWords(
+export function reachWords(
   places: SkillInUse["places"],
-  owner: SkillOwner,
-  personal: boolean,
+  environment: string,
 ): PlaceWords {
-  const widest = widestPlace(places);
-  const words = placeWords(widest, owner, personal);
-  const others = places.filter((place) => place !== widest);
-  if (others.length === 0) return words;
+  if (places.some((place) => place.kind === "all_users"))
+    return {
+      text: "Everywhere",
+      tooltip: `Every agent in ${environment}, and in each member's Personal.`,
+    };
+  if (reachesWholeEnvironment(places))
+    return {
+      text: `All of ${environment}`,
+      tooltip: `Every agent in ${environment}.`,
+    };
+  const only = places.filter(
+    (place): place is TaskOrBotPlace =>
+      place.kind === "factory" || place.kind === "bot",
+  );
+  const first = `Only ${only[0].name ?? (only[0].kind === "bot" ? "a bot" : "a task")}`;
   return {
-    text: `${words.text} +${String(others.length)}`,
-    tooltip: others
-      .map((place) => placeWords(place, owner, personal).text)
-      .join(", "),
+    text: only.length > 1 ? `${first} +${String(only.length - 1)}` : first,
+    tooltip: only.map(usedOnlyIn).join(" "),
   };
+}
+
+/** The skill reaches every agent of its own environment and no further: its chip reads "All of …". */
+export function reachesWholeEnvironment(places: SkillInUse["places"]): boolean {
+  return (
+    !places.some((place) => place.kind === "all_users") &&
+    places.some(
+      (place) =>
+        place.kind === "environment" || place.kind === "all_environments",
+    )
+  );
+}
+
+/** A place that gives a skill to one task or one bot, not to a whole environment. */
+export type TaskOrBotPlace = Extract<SkillPlace, { kind: "factory" | "bot" }>;
+
+function usedOnlyIn(place: TaskOrBotPlace): string {
+  if (place.kind === "bot") return `Used only by ${place.name ?? "a bot"}.`;
+  return place.name === null
+    ? "Used only in a task."
+    : `Used only in the task ${place.name}.`;
 }

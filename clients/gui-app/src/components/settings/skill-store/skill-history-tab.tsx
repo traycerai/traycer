@@ -1,8 +1,11 @@
 import { useState, type ReactNode } from "react";
+import { Bot, ExternalLink } from "lucide-react";
 import { TeamReadFailed } from "@/components/settings/environment/team-read-failed";
 import { MutedAgentSpinner } from "@/components/ui/agent-spinning-dots";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
+import { TooltipWrapper } from "@/components/ui/tooltip-wrapper";
+import { useOpenSkillSaveInChat } from "@/hooks/skill-store/use-open-skill-save-in-chat";
 import { useSkillHistoryQuery } from "@/hooks/skill-store/use-skill-store-reads";
 import {
   changeableSkill,
@@ -11,15 +14,27 @@ import {
   type ChangeableSkill,
 } from "@/hooks/skill-store/use-skill-store-writes";
 import { useCompactRelativeTime } from "@/lib/relative-time";
-import { HISTORY_DIFF_HEADINGS, READ_SKILL_FAILED } from "./skill-dialog-words";
-import type { SkillWithCopy } from "@/lib/skill-store/skill-store-answers";
+import { cn } from "@/lib/utils";
+import {
+  HISTORY_DIFF_HEADINGS,
+  READ_SKILL_FAILED,
+  derivedFromLine,
+} from "./skill-dialog-words";
+import type {
+  ListedSkill,
+  SavedByAgent,
+} from "@/lib/skill-store/skill-store-answers";
 import { historyEntries, type HistoryEntry } from "./skill-history-entries";
 import { useComparedChange } from "./skill-version-change";
 import { SkillVersionComparison } from "./skill-version-comparison";
 
+const OPEN_IN_CHAT = "Open in chat";
+
 export function SkillHistoryTab(props: {
   readonly environmentId: string;
-  readonly skill: SkillWithCopy;
+  readonly skill: ListedSkill;
+  readonly canRestore: boolean;
+  readonly onClose: () => void;
 }): ReactNode {
   const history = useSkillHistoryQuery(
     props.environmentId,
@@ -46,24 +61,36 @@ export function SkillHistoryTab(props: {
       </div>
     );
   }
-  const entries = historyEntries(history.data, props.skill.inUse.version);
-  const chosenIndex = Math.max(
-    0,
-    entries.findIndex((entry) => entry.version === chosenVersion),
+  const { entries, currentVersion, createdVersion } = historyEntries(
+    history.data,
+    props.skill.inUse?.version ?? props.skill.shared ?? "",
+    props.skill.builtIn?.settled ?? null,
   );
-  const chosen = entries.at(chosenIndex);
+  const chosen =
+    entries.find((entry) => entry.version === chosenVersion) ?? entries.at(0);
+  const derivedFrom =
+    history.data.derivedFrom === null
+      ? null
+      : derivedFromLine(history.data.derivedFrom);
   const changeable = changeableSkill(props.skill);
   return (
     <div className="flex min-h-0 flex-1 flex-col sm:grid sm:grid-cols-10">
       <ol className="flex max-h-[25dvh] shrink-0 flex-col gap-0.5 overflow-y-auto border-b border-border/60 p-2 sm:col-span-3 sm:max-h-none sm:border-e sm:border-b-0">
         {entries.map((entry) => (
-          <li key={entry.version}>
+          // The open icon sits over the entry's corner, outside its button:
+          // a button may not hold another.
+          <li key={entry.version} className="relative">
             <HistoryEntryButton
               entry={entry}
-              current={entry === entries.at(0)}
+              current={entry.version === currentVersion}
+              created={entry.version === createdVersion}
+              derivedFrom={
+                entry.version === createdVersion ? derivedFrom : null
+              }
               chosen={entry === chosen}
               onChoose={() => setChosenVersion(entry.version)}
             />
+            {entry.chat === null ? null : <OpenInChat agent={entry.chat} />}
           </li>
         ))}
       </ol>
@@ -73,14 +100,20 @@ export function SkillHistoryTab(props: {
             key={chosen.version}
             environmentId={props.environmentId}
             skill={props.skill}
-            beforeVersion={entries.at(chosenIndex + 1)?.version ?? null}
+            beforeVersion={chosen.beforeVersion}
             version={chosen.version}
             action={
-              changeable === null || chosenIndex === 0 ? null : (
+              changeable === null ||
+              chosen.version === currentVersion ? null : (
                 <RestoreThisVersion
                   environmentId={props.environmentId}
                   skill={changeable}
                   version={chosen.version}
+                  available={props.canRestore}
+                  onRestored={(version) => {
+                    if (props.skill.builtIn?.settled === version)
+                      props.onClose();
+                  }}
                 />
               )
             }
@@ -94,6 +127,9 @@ export function SkillHistoryTab(props: {
 function HistoryEntryButton(props: {
   readonly entry: HistoryEntry;
   readonly current: boolean;
+  readonly created: boolean;
+  /** The oldest entry's "Derived from" line, or null. */
+  readonly derivedFrom: string | null;
   readonly chosen: boolean;
   readonly onChoose: () => void;
 }): ReactNode {
@@ -103,19 +139,38 @@ function HistoryEntryButton(props: {
       type="button"
       aria-pressed={props.chosen}
       onClick={props.onChoose}
-      className="flex w-full flex-col gap-0.5 rounded-md p-2 text-left outline-none hover:bg-foreground/5 focus-visible:ring-3 focus-visible:ring-ring/50 aria-pressed:bg-foreground/8"
+      className={cn(
+        "flex w-full flex-col gap-0.5 rounded-md p-2 text-left outline-none hover:bg-foreground/5 focus-visible:ring-3 focus-visible:ring-ring/50 aria-pressed:bg-foreground/8",
+        props.entry.chat === null ? null : "pr-8",
+      )}
     >
-      <span className="flex min-w-0 items-center gap-1.5 font-medium">
-        <span className="truncate">{props.entry.who}</span>
+      <span className="flex min-w-0 flex-wrap items-center gap-x-1.5 gap-y-0.5 font-medium">
+        <span className="flex min-w-0 items-center gap-1">
+          {props.entry.byAgent ? (
+            <Bot
+              aria-hidden
+              className="size-3 shrink-0 text-muted-foreground"
+            />
+          ) : null}
+          <span className="truncate">{props.entry.who}</span>
+          <span className="shrink-0"> · {age}</span>
+        </span>
         {props.current ? (
           <Badge variant="success" size="xs">
             Current
           </Badge>
         ) : null}
-        <span className="shrink-0 text-ui-xs font-normal text-muted-foreground">
-          {age}
-        </span>
+        {props.created ? (
+          <Badge variant="muted" size="xs">
+            Created
+          </Badge>
+        ) : null}
       </span>
+      {props.derivedFrom === null ? null : (
+        <span className="text-micro font-medium text-muted-foreground">
+          {props.derivedFrom}
+        </span>
+      )}
       <span className="text-ui-xs wrap-anywhere text-muted-foreground">
         {props.entry.reason}
       </span>
@@ -128,20 +183,45 @@ function HistoryEntryButton(props: {
   );
 }
 
-/** What the chosen entry changed against the one below it. */
+/** The agent's chat, opened at the card its save left there. */
+function OpenInChat(props: { readonly agent: SavedByAgent }): ReactNode {
+  const openInChat = useOpenSkillSaveInChat();
+  return (
+    <TooltipWrapper
+      label={OPEN_IN_CHAT}
+      side="bottom"
+      sideOffset={undefined}
+      align="end"
+    >
+      <Button
+        type="button"
+        variant="muted"
+        size="icon-xs"
+        aria-label={OPEN_IN_CHAT}
+        className="absolute top-1 right-1"
+        onClick={() => openInChat(props.agent)}
+      >
+        <ExternalLink aria-hidden className="size-3.5" />
+      </Button>
+    </TooltipWrapper>
+  );
+}
+
+/** What the chosen entry changed against its preceding shared version. */
 function EntryComparison(props: {
   readonly environmentId: string;
-  readonly skill: SkillWithCopy;
+  readonly skill: ListedSkill;
   readonly beforeVersion: string | null;
   readonly version: string;
   readonly action: ReactNode;
 }): ReactNode {
-  const compared = useComparedChange(
-    props.environmentId,
-    props.skill.skillId,
-    props.beforeVersion,
-    props.version,
-  );
+  const compared = useComparedChange({
+    environmentId: props.environmentId,
+    skillId: props.skill.skillId,
+    beforeVersion: props.beforeVersion,
+    afterVersion: props.version,
+    keepPlaces: false,
+  });
   return (
     <SkillVersionComparison
       environmentId={props.environmentId}
@@ -152,6 +232,7 @@ function EntryComparison(props: {
       action={
         compared.kind === "read" && !compared.change.gone ? props.action : null
       }
+      entryFileWhole
       onDrawn={undefined}
     />
   );
@@ -162,18 +243,23 @@ function RestoreThisVersion(props: {
   readonly environmentId: string;
   readonly skill: ChangeableSkill;
   readonly version: string;
+  readonly available: boolean;
+  readonly onRestored: (version: string) => void;
 }): ReactNode {
-  const restore = useSkillRestore(props.environmentId, props.skill);
+  const restore = useSkillRestore(props.environmentId, props.skill, (request) =>
+    props.onRestored(request.version),
+  );
   const writing = useSkillWriteOnItsWay(props.skill.skillId);
   return (
     <Button
       type="button"
       variant="outline"
       size="sm"
-      disabled={writing}
-      onClick={() =>
-        restore.mutate({ base: props.skill.base, version: props.version })
-      }
+      disabled={writing || !props.available}
+      onClick={() => {
+        if (props.available)
+          restore.mutate({ base: props.skill.base, version: props.version });
+      }}
     >
       {restore.isPending ? <MutedAgentSpinner /> : null}
       Restore this version

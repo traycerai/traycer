@@ -8,7 +8,6 @@
 import { afterEach, describe, expect, it } from "vitest";
 import { act, cleanup, render, screen } from "@testing-library/react";
 import type { ChatProjection } from "@/stores/epics/open-epic/types";
-import type { EpicStreamClientFactory } from "@/stores/epics/open-epic/store";
 import {
   openStoreForTest,
   type OpenedStoreForTest,
@@ -26,15 +25,7 @@ import {
 import { SideTabHoverCardBody } from "../side-strip/side-tab-hover-card";
 import type { SideTabLiveAgents } from "../side-strip/agent-meter";
 import { NO_LIVE_AGENTS } from "../side-strip/side-tab-live-agents";
-
-const fakeStreamClientFactory: EpicStreamClientFactory = () => ({
-  applyUpdate: () => undefined,
-  awareness: () => undefined,
-  applyArtifactRoomUpdate: () => undefined,
-  artifactRoomAwareness: () => undefined,
-  retryMigration: () => undefined,
-  close: () => undefined,
-});
+import { silentLaneFactories } from "@/stores/epics/open-epic/test-support/lane-session-fixture";
 
 function chatProjection(
   id: string,
@@ -64,10 +55,7 @@ function openEpic(epicId: string): OpenedStoreForTest {
   const handle = openStoreForTest({
     epicId,
     userId: null,
-    factories: {
-      streamClientFactory: fakeStreamClientFactory,
-      laneSelection: null,
-    },
+    factories: silentLaneFactories(),
     writeCommand: null,
   });
   handles.push(handle);

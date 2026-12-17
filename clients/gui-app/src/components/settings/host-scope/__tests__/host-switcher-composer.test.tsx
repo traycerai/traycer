@@ -10,6 +10,7 @@ import type { ReactElement } from "react";
 import type { HostOwnerPrincipal } from "@traycer/protocol/host/host-status";
 import { HostSwitcher } from "@/components/settings/host-scope/host-switcher";
 import type { HostSwitcherComposerMode } from "@/components/settings/host-scope/host-switcher";
+import { hostSwitcherChoices } from "@/components/settings/host-scope/host-switcher-choices";
 import { NO_HOST_OPTION_REFUSALS } from "@/components/settings/host-scope/host-option-model";
 import { hostScopeOptionFixture } from "@/components/settings/host-scope/host-scope-fixture";
 import type {
@@ -117,7 +118,6 @@ function composerMode(
   overrides: Partial<HostSwitcherComposerMode>,
 ): HostSwitcherComposerMode {
   return {
-    viewerUserId: VIEWER,
     showConnectComputer: false,
     inThisTask: null,
     subLinesFor: () => [],
@@ -488,5 +488,40 @@ describe("<HostSwitcher /> New sandbox action", () => {
     expect(
       screen.getByTestId("host-switcher-staged-gear").getAttribute("disabled"),
     ).not.toBeNull();
+  });
+});
+
+describe("hostSwitcherChoices in a composer", () => {
+  it("offers a team sandbox a teammate started, and never a burst sandbox", () => {
+    const teammate = sandboxHost("sbx-teammate", "awake", {
+      summary: sandboxSummaryFixture({
+        id: "sandbox-sbx-teammate",
+        hostId: "sbx-teammate",
+        createdBy: { userId: "user-ada", displayName: "Ada" },
+        keptBy: null,
+      }),
+    });
+    const burst = sandboxHost("sbx-burst", "awake", {
+      summary: sandboxSummaryFixture({
+        id: "sandbox-sbx-burst",
+        hostId: "sbx-burst",
+        burst: true,
+      }),
+    });
+
+    const { byId } = hostSwitcherChoices(
+      {
+        hosts: [LAPTOP, teammate, burst],
+        composer: composerMode({}),
+        action: null,
+        intent: "pin",
+        refusalByHostId: NO_HOST_OPTION_REFUSALS,
+        inertExceptHostId: null,
+        disabled: false,
+      },
+      null,
+    );
+
+    expect([...byId.keys()]).toEqual(["laptop", "sbx-teammate"]);
   });
 });

@@ -31,8 +31,8 @@ interface UseBrowserAnnotationSessionArgs {
   readonly status: BrowserViewStatus;
   readonly epicId: string;
   readonly browserHostId: string;
-  readonly preferredChatId: string | null;
-  readonly fallbackChatId: string | null;
+  /** The chat driving this tile's browser now, if any. */
+  readonly driverChatId: string | null;
 }
 
 /**
@@ -47,8 +47,7 @@ export function useBrowserAnnotationSession(
     epicId: args.epicId,
     tileInstanceId: tileKey.tileInstanceId,
     browserHostId: args.browserHostId,
-    preferredChatId: args.preferredChatId,
-    fallbackChatId: args.fallbackChatId,
+    driverChatId: args.driverChatId,
   });
   const [isActive, setIsActive] = useState(false);
   const [markCount, setMarkCount] = useState(0);
@@ -76,7 +75,7 @@ export function useBrowserAnnotationSession(
     if (browserView === null) return;
     const subscription = browserView.onAnnotationAttached((change) => {
       if (!isEventForTile(change, tileKey)) return;
-      // The targets this tile offers are its task's chats (`useAnnotationRoute`).
+      // The targets this tile offers are its task's recipients (`useAnnotationRoute`).
       void ingestAttachedAnnotation(epicId, change, (input) =>
         browserView.reportAnnotationAttachResult(input),
       );

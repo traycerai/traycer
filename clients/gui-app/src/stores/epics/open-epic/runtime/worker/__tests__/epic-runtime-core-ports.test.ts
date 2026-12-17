@@ -506,6 +506,7 @@ describe("commands.apply", () => {
       parentChatId: null,
       title: "",
       ownerUserId: "user-1",
+      harnessId: "codex",
     };
 
     ports.commands.apply({
@@ -514,6 +515,31 @@ describe("commands.apply", () => {
     });
 
     expect(begun).toEqual([pending]);
+  });
+
+  it("drops a pending creation whose harness id is not a string", () => {
+    const begun: unknown[] = [];
+    const ports = buildPorts(
+      createSource({
+        beginPendingChatCreation: (pending) => begun.push(pending),
+      }),
+    );
+
+    ports.commands.apply({
+      kind: "begin-pending-chat-creation",
+      payload: {
+        pending: {
+          chatId: "chat-1",
+          hostId: "host-1",
+          parentChatId: null,
+          title: "",
+          ownerUserId: "user-1",
+          harnessId: false,
+        },
+      },
+    });
+
+    expect(begun).toEqual([]);
   });
 
   it("carries each retained creation that narrows and drops the rest", () => {

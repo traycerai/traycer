@@ -5,7 +5,7 @@ import {
   recordNegotiatedHostMethods,
   resetNegotiatedManifests,
 } from "@traycer-clients/shared/host-transport/negotiated-manifest-registry";
-import { type EpicStreamClientFactory } from "@/stores/epics/open-epic/store";
+import { silentLaneFactories } from "@/stores/epics/open-epic/test-support/lane-session-fixture";
 import {
   openStoreForTest,
   type OpenedStoreForTest,
@@ -18,19 +18,9 @@ import {
 import {
   SET_CHAT_ARCHIVED_METHOD,
   useChatArchiveSupported,
-  useChatArchiveSupportState,
 } from "@/hooks/epic/use-chat-archive-support";
 
 const SESSION_HOST_ID = "epic-session-host-test";
-const noopStreamClientFactory: EpicStreamClientFactory = () => ({
-  applyUpdate: () => undefined,
-  awareness: () => undefined,
-  applyArtifactRoomUpdate: () => undefined,
-  artifactRoomAwareness: () => undefined,
-  retryMigration: () => undefined,
-  close: () => undefined,
-});
-
 let sessionHandle: OpenedStoreForTest;
 
 function SessionWrapper(props: { readonly children: ReactNode }): ReactNode {
@@ -46,15 +36,7 @@ beforeEach(() => {
   sessionHandle = openStoreForTest({
     epicId: "epic-archive-support-test",
     userId: null,
-    // The factories go to the COMPOSITION now, not the store:
-    // `createOpenEpicStore` stopped constructing a runtime, so a
-    // suite that used to hand it a `streamClientFactory` has nothing
-    // to hand it. `handle.doc` still resolves because this harness
-    // builds the runtime in THIS thread.
-    factories: {
-      streamClientFactory: noopStreamClientFactory,
-      laneSelection: null,
-    },
+    factories: silentLaneFactories(),
     // Explicit: `null` means this suite never writes, so a write in
     // one that said so fails rather than resolving quietly.
     writeCommand: null,
@@ -79,26 +61,5 @@ describe("chat archive capability routing", () => {
     });
 
     expect(result.current).toBe(true);
-  });
-
-  it("checks tri-state support against the Epic session host", () => {
-    recordNegotiatedHostMethods("unrelated-default-host", [
-      SET_CHAT_ARCHIVED_METHOD,
-    ]);
-    recordNegotiatedHostMethods(SESSION_HOST_ID, []);
-
-    const { result } = renderHook(() => useChatArchiveSupportState(), {
-      wrapper: SessionWrapper,
-    });
-
-    expect(result.current).toBe(false);
-  });
-
-  it("keeps tri-state support unknown until the session host negotiates", () => {
-    const { result } = renderHook(() => useChatArchiveSupportState(), {
-      wrapper: SessionWrapper,
-    });
-
-    expect(result.current).toBeNull();
   });
 });

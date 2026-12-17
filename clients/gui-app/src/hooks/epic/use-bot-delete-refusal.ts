@@ -2,46 +2,22 @@ import { useShallow } from "zustand/react/shallow";
 import { useEpicStore } from "@/hooks/use-epic-store";
 import {
   botDeleteBlock,
-  botDeleteBlockReason,
   botDeletePlan,
-  keepsBot,
+  NESTED_BOT_REASON,
 } from "@/lib/task-bots/bot-delete-guard";
 import type { ChatProjection } from "@/stores/epics/open-epic/types";
 import {
-  leavingBotIdsOf,
   botLeavingIn,
   useBotLeavingStore,
 } from "@/stores/task-bots/bot-leaving-store";
 
 /**
- * Why a delete of the chat `chatId` alone would take a bot the task cannot
- * lose (its last, or one with another bot under it), or `null`: the Workers
- * tree's own Delete on a row.
+ * Why a delete of the chat `chatId` alone would take a bot with another bot
+ * under it, or `null`: the Workers tree's own Delete on a row.
  */
-export function useBotRowDeleteReason(
-  taskId: string,
-  chatId: string,
-): string | null {
-  const leaving = useBotLeavingStore((state) => state.leaving);
-  return useEpicStore((state) => {
-    const block = botDeleteBlock(
-      state,
-      [chatId],
-      leavingBotIdsOf(leaving, taskId),
-    );
-    return block === null ? null : botDeleteBlockReason(block);
-  });
-}
-
-/**
- * Whether the bot is the task's last: no other bot would be left were it
- * archived or deleted, by the one rule every delete keeps ({@link keepsBot}),
- * so a bot that is being deleted or archived does not count.
- */
-export function useIsLastBot(taskId: string, botId: string): boolean {
-  const leaving = useBotLeavingStore((state) => state.leaving);
-  return useEpicStore(
-    (state) => !keepsBot(state, [botId], leavingBotIdsOf(leaving, taskId)),
+export function useBotRowDeleteReason(chatId: string): string | null {
+  return useEpicStore((state) =>
+    botDeleteBlock(state, [chatId]) === null ? null : NESTED_BOT_REASON,
   );
 }
 
@@ -68,11 +44,7 @@ export function useBotDeleteOffer(
   const offer = useEpicStore(
     useShallow((state) => {
       const plan = botDeletePlan(state, bot.id);
-      const block = botDeleteBlock(
-        state,
-        plan.ids,
-        leavingBotIdsOf(leaving, taskId),
-      );
+      const block = botDeleteBlock(state, plan.ids);
       const leavingNow = botLeavingIn(leaving, taskId, bot.id);
       let refusal: string | null = null;
       if (leavingNow !== null) {
@@ -81,7 +53,7 @@ export function useBotDeleteOffer(
             ? "It is being deleted."
             : "It is being archived.";
       } else if (block !== null) {
-        refusal = botDeleteBlockReason(block);
+        refusal = NESTED_BOT_REASON;
       } else if (!bot.ownedByViewer) {
         refusal = "Only the bot's owner can delete it.";
       } else if (plan.blocked !== null) {

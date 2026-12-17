@@ -112,6 +112,8 @@ import {
   userWith,
 } from "@/lib/sandboxes/__tests__/auth-user-fixture";
 import { notEnoughCreditsLine } from "@/lib/sandboxes/sandbox-strings";
+import { STAGED_NEW_TARGET } from "@/stores/composer/__tests__/staged-sandbox-fixtures";
+import type { StageConfiguration } from "@/lib/sandboxes/sandbox-stage-model";
 import {
   recordNegotiatedHostManifest,
   resetNegotiatedManifests,
@@ -271,9 +273,11 @@ vi.mock("@/hooks/sandboxes/use-sandbox-list-query", async (importOriginal) => {
   };
 });
 vi.mock("@/hooks/sandboxes/use-sandbox-verb-mutation", () => ({
-  useSandboxVerb: (sandboxId: string) =>
+  useSandboxVerb: (target: string | { readonly id: string }) =>
     useMutation({
-      mutationKey: sandboxMutationKeys.verb(sandboxId),
+      mutationKey: sandboxMutationKeys.verb(
+        typeof target === "string" ? target : target.id,
+      ),
       mutationFn: mocks.runVerb,
       onMutate: () => ({
         userId: useAuthStore.getState().contextMetadata?.userId ?? null,
@@ -1240,6 +1244,29 @@ describe("useStagedSandboxSend's setup line prices and names what it stages", ()
       "Last step: Resuming, reported 2:36 ago · your message waits · nothing is billed until it is awake",
     );
     expect(text).not.toContain("compute is charged while it is awake");
+  });
+
+  it("shows the confirmed capacity wait for a staged sandbox", () => {
+    stageExisting();
+    mocks.sandboxes = [
+      sandboxSummaryFixture({
+        id: "sbx-1",
+        hostId: NEW_HOST,
+        state: "resuming",
+        capacityWait: {
+          operationId: "550e8400-e29b-41d4-a716-446655440000",
+          since: Date.now() - 240_000,
+        },
+        wakeOperationId: "550e8400-e29b-41d4-a716-446655440000",
+        capacityWaitSupported: true,
+      }),
+    ];
+    mount(vi.fn());
+
+    expect(screen.getByText("Waiting for capacity")).toBeDefined();
+    expect(
+      screen.getByRole("button", { name: "Cancel and keep the draft" }),
+    ).toBeDefined();
   });
 
   it.each(["applying", "delivering"] as const)(
@@ -2954,4 +2981,137 @@ describe("auth-owned staged handoff outcomes", () => {
       }
     },
   );
+});
+
+describe("useStagedSandboxSend's preparation", () => {
+  function PrepareHarness() {
+    const send = useStagedSandboxSend({
+      surfaceKey: SURFACE,
+      terminal: { epicId: "epic-1", open: vi.fn() },
+      taskId: "epic-1",
+      ownerId: "draft-1",
+      claimsSend: false,
+      chooseAnotherHostLabel: "Use This computer",
+    });
+    useEffect(() => {
+      latestSend = send;
+    }, [send]);
+    return <>{send.line}</>;
+  }
+
+  function stageNew(configuration: StageConfiguration): void {
+    useStagedSandboxStore
+      .getState()
+      .stage(SURFACE, { ...STAGED_NEW_TARGET, configuration });
+  }
+
+  function preparation(): StagedSandboxSend["preparation"] {
+    if (latestSend === null) throw new Error("the hook did not mount");
+    return latestSend.preparation;
+  }
+
+  function mountPrepare(): void {
+    mocks.catalogue = LADDER;
+    mocks.user = userWith(
+      userSubscription({
+        totalPlanCredits: 100,
+        consumedFromPlan: 0,
+        bonusCredits: 0,
+        consumedFromBonus: 0,
+        bundleRemaining: 0,
+      }),
+      [],
+    );
+    render(
+      <QueryClientProvider client={new QueryClient()}>
+        <PrepareHarness />
+      </QueryClientProvider>,
+    );
+  }
+
+  it("runs the staged runner once with the task for a priced, funded personal sandbox", () => {
+    stageNew({ kind: "personal" });
+    mountPrepare();
+
+    const prepared = preparation();
+    if (prepared === null) throw new Error("a funded personal stage prepares");
+    act(() => prepared.run(false));
+
+    expect(mocks.runStagedSandbox).toHaveBeenCalledTimes(1);
+    expect(mocks.runStagedSandbox).toHaveBeenCalledWith(
+      SURFACE,
+      false,
+      { taskId: "epic-1", resume: false },
+      expect.any(Object),
+    );
+  });
+
+  it("offers no preparation for a team's configuration", () => {
+    stageNew({ kind: "team", teamId: "team-1", teamName: "acme" });
+    mountPrepare();
+
+    expect(preparation()).toBeNull();
+  });
+});
+
+describe("useStagedSandboxHandoff for a sandbox started from a draft", () => {
+  const submit = vi.fn(() => true);
+
+  function stageDraftHandoff(): void {
+    useStagedSandboxStore.getState().stage(SURFACE, STAGED_NEW_TARGET);
+    useStagedSandboxStore.getState().report(SURFACE, {
+      phase: "handoff",
+      createdHostId: NEW_HOST,
+      ownerId: "draft-1",
+      draftStart: true,
+      sendTaken: false,
+      openTerminal: false,
+      failure: null,
+    });
+  }
+
+  function DraftHandoff(props: {
+    readonly prepareHandoff: (hostId: string) => void | boolean;
+  }) {
+    useStagedSandboxHandoff({
+      surfaceKey: SURFACE,
+      resolvedHostId: NEW_HOST,
+      canSubmit: true,
+      submit,
+      prepareHandoff: props.prepareHandoff,
+      ownerId: "draft-1",
+      watchOwner: ownerGoneOnUnmount,
+    });
+    return null;
+  }
+
+  beforeEach(() => {
+    submit.mockClear();
+  });
+
+  it("prepares the draft for the new host and clears the stage without resubmitting", () => {
+    const prepareHandoff = vi.fn<(hostId: string) => void>();
+    stageDraftHandoff();
+    render(<DraftHandoff prepareHandoff={prepareHandoff} />);
+
+    expect(prepareHandoff).toHaveBeenCalledWith(NEW_HOST);
+    expect(submit).not.toHaveBeenCalled();
+    expect(readStagedSandbox(SURFACE)).toBeNull();
+  });
+
+  it("keeps the stage while preparing is refused, and clears it without resubmitting once an updated callback prepares", () => {
+    const refuse = vi.fn<(hostId: string) => boolean>(() => false);
+    const accept = vi.fn<(hostId: string) => boolean>(() => true);
+    stageDraftHandoff();
+    const view = render(<DraftHandoff prepareHandoff={refuse} />);
+
+    expect(refuse).toHaveBeenCalledWith(NEW_HOST);
+    expect(readStagedSandbox(SURFACE)?.phase).toBe("handoff");
+
+    view.rerender(<DraftHandoff prepareHandoff={accept} />);
+
+    expect(accept).toHaveBeenCalledWith(NEW_HOST);
+    expect(readStagedSandbox(SURFACE)).toBeNull();
+    expect(submit).not.toHaveBeenCalled();
+  });
 });

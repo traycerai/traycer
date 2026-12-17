@@ -1,12 +1,7 @@
 import { describe, expect, it } from "vitest";
 import {
-  CHAT_POWERS_NOTICE,
   chatPowers,
   chatPowersNotice,
-  SET_ASIDE_REPORT_CONTEXT,
-  UNCHECKED_REPORT_CONTEXT,
-  hasStatedOrKeptRole,
-  TEAM_COMPUTER_CHAT_POWERS,
   type ChatPowersFacts,
   type ChatPowersRecord,
 } from "@/lib/bots-in-tasks/chat-powers";
@@ -17,6 +12,9 @@ const OTHER = "host-other";
 const OWNER = "owner-1";
 const CHAT = "chat-1";
 const NAMED = [{ ownerUserId: OWNER, chatId: CHAT }];
+const NAMED_UNCHECKED = [
+  { ownerUserId: OWNER, chatId: CHAT, reason: "no-evidence" as const },
+];
 
 const DONE: ChatMigrationResult = {
   runId: 1,
@@ -94,11 +92,9 @@ describe("chatPowers", () => {
     expect(powers({ hostId: OTHER, facts: createdHere })).toBe("full");
   });
 
-  it("keeps the earlier powers of a chat an environment owns on another host, and on the lane's only as its host says", () => {
+  it("treats a kind-less chat an environment owns like any other: unknown on another host, and as the lane says on its own", () => {
     const team = { ownerUserId: "env_team" };
-    expect(powers({ record: team, hostId: OTHER })).toBe(
-      TEAM_COMPUTER_CHAT_POWERS,
-    );
+    expect(powers({ record: team, hostId: OTHER })).toBe("unknown");
     expect(powers({ record: team, result: null })).toBe("unknown");
     expect(powers({ record: team })).toBe("updating");
   });
@@ -109,7 +105,9 @@ describe("chatPowers", () => {
     });
 
     it("is as the result says: unchecked, exempt or being updated", () => {
-      expect(powers({ result: { uncheckedChatIds: NAMED } })).toBe("unchecked");
+      expect(powers({ result: { uncheckedChatIds: NAMED_UNCHECKED } })).toBe(
+        "unchecked",
+      );
       expect(powers({ result: { exemptChatIds: NAMED } })).toBe("full");
       expect(powers({ result: { kindlessAreUpdating: true } })).toBe(
         "updating",
@@ -128,14 +126,32 @@ describe("chatPowers", () => {
       ).toBe("full");
     });
 
+    it("honors the host's unchecked reason even for a chat created in this window", () => {
+      for (const reason of ["team", "no-evidence", "unreachable"] as const) {
+        expect(
+          powers({
+            result: {
+              kindlessAreUpdating: true,
+              uncheckedChatIds: [{ ownerUserId: OWNER, chatId: CHAT, reason }],
+            },
+            facts: { createdHere: true },
+          }),
+        ).toBe("unchecked");
+      }
+    });
+
+    it("is unknown, not being updated, while no run has written its host's result", () => {
+      expect(powers({ result: { runId: 0 } })).toBe("unknown");
+    });
+
     it("is named by its id when no row says its owner", () => {
       expect(
-        powers({ record: null, result: { uncheckedChatIds: NAMED } }),
+        powers({ record: null, result: { uncheckedChatIds: NAMED_UNCHECKED } }),
       ).toBe("unchecked");
       expect(
         powers({
           record: { ownerUserId: "owner-2" },
-          result: { uncheckedChatIds: NAMED },
+          result: { uncheckedChatIds: NAMED_UNCHECKED },
         }),
       ).toBe("updating");
     });
@@ -197,84 +213,6 @@ describe("a chat on a computer that runs an older Traycer", () => {
   });
 });
 
-describe("a kind-less chat of a team computer that is the task's own", () => {
-  const NEVER_SORTS = { sortsChats: false };
-
-  it("keeps its earlier powers, whoever owns it, once its host says it never sorts its chats", () => {
-    expect(powers({ result: NEVER_SORTS })).toBe(TEAM_COMPUTER_CHAT_POWERS);
-    expect(
-      powers({ record: { ownerUserId: "env_team" }, result: NEVER_SORTS }),
-    ).toBe(TEAM_COMPUTER_CHAT_POWERS);
-  });
-
-  it("stays closed while that host holds an update's state, and opens once it clears", () => {
-    expect(
-      powers({ result: { ...NEVER_SORTS, kindlessAreUpdating: true } }),
-    ).toBe("updating");
-    expect(
-      powers({ result: { ...NEVER_SORTS, outcome: "could-not-finish" } }),
-    ).toBe("unchecked");
-    expect(
-      powers({ result: { ...NEVER_SORTS, uncheckedChatIds: NAMED } }),
-    ).toBe("unchecked");
-    expect(powers({ result: { ...NEVER_SORTS, setAsideChatIds: NAMED } })).toBe(
-      "set-aside",
-    );
-    expect(powers({ result: NEVER_SORTS })).toBe(TEAM_COMPUTER_CHAT_POWERS);
-  });
-
-  it("is older while its host runs an older Traycer", () => {
-    expect(
-      powers({ result: NEVER_SORTS, facts: { laneHostRunsOlder: true } }),
-    ).toBe("older");
-  });
-
-  it("is as today when the host says it sorts its chats, or says nothing", () => {
-    expect(powers({ result: { sortsChats: true } })).toBe("updating");
-    expect(powers({})).toBe("updating");
-  });
-
-  it("is unknown, not being updated, while no run has written its host's result", () => {
-    expect(powers({ result: { runId: 0 } })).toBe("unknown");
-    expect(powers({ result: { runId: 0, sortsChats: true } })).toBe("unknown");
-  });
-});
-
-describe("hasStatedOrKeptRole", () => {
-  const ON_LANE = { onLane: true, result: DONE };
-  const ELSEWHERE = { onLane: false, result: DONE };
-
-  it("is true for a stated kind or thread origin, and false for a kind-less chat by position alone", () => {
-    expect(
-      hasStatedOrKeptRole({ ...KINDLESS, chatKind: "bot" }, false, ON_LANE),
-    ).toBe(true);
-    expect(
-      hasStatedOrKeptRole({ ...KINDLESS, threadOf: "bot-1" }, false, ON_LANE),
-    ).toBe(true);
-    expect(hasStatedOrKeptRole(KINDLESS, false, ON_LANE)).toBe(false);
-    expect(hasStatedOrKeptRole(null, false, ON_LANE)).toBe(false);
-  });
-
-  it("keeps the role of a chat this window made, and a team computer's chat as before", () => {
-    const team = { ...KINDLESS, ownerUserId: "env_team" };
-    expect(hasStatedOrKeptRole(KINDLESS, true, ON_LANE)).toBe(true);
-    expect(hasStatedOrKeptRole(team, false, ELSEWHERE)).toBe(true);
-    expect(hasStatedOrKeptRole(team, false, ON_LANE)).toBe(false);
-    expect(
-      hasStatedOrKeptRole(KINDLESS, false, {
-        onLane: true,
-        result: { ...DONE, sortsChats: false },
-      }),
-    ).toBe(true);
-    expect(
-      hasStatedOrKeptRole(KINDLESS, false, {
-        onLane: true,
-        result: { ...DONE, sortsChats: false, kindlessAreUpdating: true },
-      }),
-    ).toBe(false);
-  });
-});
-
 describe("chatPowersNotice", () => {
   it.each([
     ["unknown", "This bot is read-only until Traycer has checked it."],
@@ -309,31 +247,6 @@ describe("chatPowersNotice", () => {
     }
     expect(chatPowersNotice("updating", "thread")).toBe(
       "This thread is read-only until its update finishes.",
-    );
-  });
-
-  it("reads the table of notices as an agent, the word for a chat of unsettled kind", () => {
-    expect(CHAT_POWERS_NOTICE.unknown).toBe(
-      "This agent is read-only until Traycer has checked it.",
-    );
-    expect(CHAT_POWERS_NOTICE.unchecked).toBe(
-      "We couldn't finish checking this agent. It's read-only for now.",
-    );
-    expect(CHAT_POWERS_NOTICE.updating).toBe(
-      "This agent is read-only until its update finishes.",
-    );
-    expect(CHAT_POWERS_NOTICE["set-aside"]).toBe(
-      "This agent couldn't be updated to the new version. Nothing in it was deleted. Report it so we can fix it.",
-    );
-    expect(CHAT_POWERS_NOTICE.older).toBe(chatPowersNotice("older", "chat"));
-  });
-
-  it("titles the two reports with the agent word", () => {
-    expect(SET_ASIDE_REPORT_CONTEXT.title).toBe(
-      "This agent couldn't be updated",
-    );
-    expect(UNCHECKED_REPORT_CONTEXT.title).toBe(
-      "Couldn't finish checking this agent",
     );
   });
 });

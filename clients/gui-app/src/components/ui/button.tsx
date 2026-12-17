@@ -282,10 +282,13 @@ function Button({
   variant = "default",
   size = "default",
   asChild = false,
+  retainEnabledAppearance = false,
   ...props
 }: React.ComponentProps<"button"> &
   VariantProps<typeof buttonVariants> & {
     asChild?: boolean;
+    /** Keep a known action's normal tone while its first session is opening. */
+    retainEnabledAppearance?: boolean;
   }) {
   const Comp = asChild ? Slot.Root : "button";
 
@@ -294,7 +297,12 @@ function Button({
       data-slot="button"
       data-variant={variant}
       data-size={size}
-      className={cn(buttonVariants({ variant, size, className }))}
+      data-retain-enabled-appearance={retainEnabledAppearance || undefined}
+      className={cn(
+        buttonVariants({ variant, size, className }),
+        retainEnabledAppearance &&
+          "disabled:opacity-100 aria-disabled:opacity-100",
+      )}
       {...props}
     />
   );

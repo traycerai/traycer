@@ -1,4 +1,10 @@
-import { act, render, waitFor } from "@testing-library/react";
+import {
+  act,
+  fireEvent,
+  render,
+  screen,
+  waitFor,
+} from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { createContext, use, useSyncExternalStore } from "react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
@@ -6,6 +12,12 @@ import { QueryClientProvider } from "@tanstack/react-query";
 import { POOL_HOST_ID } from "@traycer-clients/shared/host-client/host-directory";
 import { EpicShell } from "@/components/epic-canvas/epic-shell";
 import { TabHostProvider } from "@/components/epic-canvas/tab-host-provider";
+import { isTileScrollAnchor } from "@/hooks/scroll/scroll-anchor-types";
+import {
+  readReadingPosition,
+  readingPositionIdentityForTileInstance,
+  resetReadingPositionServiceForTests,
+} from "@/lib/reading-position";
 import {
   EpicSessionContext,
   EpicSessionPresentationContext,
@@ -82,12 +94,6 @@ vi.mock("@/lib/attachments/use-artifact-attachment-scope-value", () => ({
 vi.mock("@/hooks/ui/use-mobile-viewport", () => ({
   useIsMobileViewport: () => false,
 }));
-vi.mock("@/hooks/scroll/use-native-div-scroll-restoration", () => ({
-  useNativeDivScrollRestoration: () => ({
-    scrollContainerRef: () => undefined,
-    onScroll: () => undefined,
-  }),
-}));
 vi.mock("@/lib/comments/comment-editor-registry", () => ({
   registerCommentEditor: () => () => undefined,
 }));
@@ -102,18 +108,6 @@ vi.mock("../use-artifact-doc-title-follow", () => ({
 }));
 vi.mock("../use-artifact-link-opener", () => ({
   useArtifactLinkOpener: () => ({ openLink: () => undefined }),
-}));
-vi.mock("../artifact-quote/artifact-quote-popover", () => ({
-  ArtifactQuotePopover: () => null,
-}));
-vi.mock("../artifact-quote/use-artifact-quote-surface", () => ({
-  useArtifactQuoteSurface: () => ({
-    isOpen: false,
-    snapshot: null,
-    action: null,
-    actions: { quoteToChat: () => undefined, quoteToNewChat: () => undefined },
-    dismiss: () => undefined,
-  }),
 }));
 vi.mock("@/hooks/artifacts/use-artifact-image-paste", () => ({
   useArtifactImagePaste: () => ({ supported: false, paste: {} }),
@@ -243,6 +237,7 @@ describe("focus in a collaborative document tile", () => {
   useWaitRigHooks();
 
   beforeEach(() => {
+    resetReadingPositionServiceForTests();
     projection.commentsUnavailable = false;
     projection.children = [];
     projection.viewer = false;
@@ -289,15 +284,79 @@ describe("focus in a collaborative document tile", () => {
     expectCaret();
   });
 
-  it("keeps the caret through the canvas fallback and into the next writable view", async () => {
-    const { update } = await mountTile("focus-fallback");
-    const oldEditor = placeCaret();
-    update(true);
-    expect(oldEditor.isConnected).toBe(false);
+  describe("reading position across a canvas fallback", () => {
+    async function fallBack(focus: "document" | "chat") {
+      const height = vi
+        .spyOn(Element.prototype, "clientHeight", "get")
+        .mockReturnValue(320);
+      vi.spyOn(Element.prototype, "scrollHeight", "get").mockReturnValue(1000);
+      const { update } = await mountTile("focus-fallback");
+      const chat = screen.getByLabelText<HTMLInputElement>("Chat input");
+      const oldEditor = editorRoot();
+      if (focus === "document") placeCaret();
+      else act(() => chat.focus());
+      const scroller = screen.getByTestId("focus-tile");
+      scroller.scrollTop = 160;
+      fireEvent.scroll(scroller);
+      update(true);
+      expect(oldEditor.isConnected).toBe(false);
+      return {
+        chat,
+        height,
+        resume: async () => {
+          update(false);
+          await waitFor(() => expect(editorRoot()).not.toBe(oldEditor));
+          return screen.getByTestId("focus-tile");
+        },
+      };
+    }
 
-    update(false);
-    await waitFor(() => expect(editorRoot()).not.toBe(oldEditor));
-    expectCaret();
+    it.each(["document", "chat"] as const)(
+      "keeps a newer scroll before the layout retry with focus in %s",
+      async (focus) => {
+        const { chat, height, resume } = await fallBack(focus);
+        vi.useFakeTimers({
+          toFake: ["requestAnimationFrame", "cancelAnimationFrame"],
+        });
+        height.mockReturnValue(0);
+        const replacement = await resume();
+        expect(replacement.scrollTop).toBe(0);
+        height.mockReturnValue(320);
+        replacement.scrollTop = 40;
+        fireEvent.scroll(replacement);
+        expect(
+          readReadingPosition(
+            readingPositionIdentityForTileInstance("test-tile-instance"),
+            "native",
+            isTileScrollAnchor,
+          ),
+        ).toMatchObject({ scrollTop: 40 });
+
+        act(() => {
+          vi.advanceTimersToNextFrame();
+        });
+        expect(replacement.scrollTop).toBe(40);
+        if (focus === "document") expectCaret();
+        else expect(document.activeElement).toBe(chat);
+      },
+    );
+
+    it("restores the position and caret when there is no newer scroll", async () => {
+      const { resume } = await fallBack("document");
+      const replacement = await resume();
+      expectCaret();
+      expect(replacement.scrollTop).toBe(160);
+    });
+
+    it("restores the position and keeps focus in chat after typing a space during fallback", async () => {
+      const { chat, resume } = await fallBack("document");
+      act(() => chat.focus());
+      await userEvent.keyboard(" ");
+      expect(chat.value).toBe(" ");
+      const replacement = await resume();
+      expect(document.activeElement).toBe(chat);
+      expect(replacement.scrollTop).toBe(160);
+    });
   });
 
   it("keeps the displayed document focused and editable while the server changes", async () => {

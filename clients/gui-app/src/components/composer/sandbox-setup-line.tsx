@@ -3,7 +3,11 @@ import type { GuiHarnessId } from "@traycer/protocol/host/index";
 import { sandboxCapacityFailureMessage } from "@/hooks/sandboxes/sandbox-failure-copy";
 import { useState, type ReactNode } from "react";
 import { toast } from "sonner";
-import { sandboxSupportReference } from "@traycer/protocol/host/sandbox-control";
+import {
+  sandboxSupportReference,
+  type SandboxSummary,
+} from "@traycer/protocol/host/sandbox-control";
+import { SandboxCapacityWait } from "@/components/hosts/sandbox-capacity-wait";
 import { AlertCircle, Check, ChevronDown, ChevronRight } from "lucide-react";
 import { AgentSpinningDots } from "@/components/ui/agent-spinning-dots";
 import { Button } from "@/components/ui/button";
@@ -60,6 +64,7 @@ import {
 } from "@/lib/sandboxes/sandbox-strings";
 import { cn } from "@/lib/utils";
 import {
+  preparingDraft,
   stagedSandboxProvedGone,
   stagedSandboxRested,
   type StagedSandbox,
@@ -191,6 +196,7 @@ export interface SandboxSetupLineFacts {
   readonly sandboxResting: boolean;
   /** Copy from the resting row for this send's wake refusal. */
   readonly sandboxWakeRefusalMessage: string | null;
+  readonly capacityWaitSummary?: SandboxSummary | undefined;
 }
 
 /**
@@ -231,6 +237,26 @@ export function SandboxSetupLine(props: {
               : null,
         };
   const failure = stage.failure;
+  if (props.facts.capacityWaitSummary !== undefined) {
+    return (
+      <div
+        className="flex w-full min-w-0 flex-wrap items-center gap-2 text-ui-xs"
+        data-testid="sandbox-setup-line"
+      >
+        <span>{props.name}</span>
+        <SandboxCapacityWait summary={props.facts.capacityWaitSummary} />
+        <LineButton
+          label={
+            props.withdrawalAllowed === undefined
+              ? CANCEL_AND_KEEP_THE_DRAFT
+              : CANCEL_THE_MESSAGE
+          }
+          testId="sandbox-setup-cancel"
+          onClick={actions.onCancel}
+        />
+      </div>
+    );
+  }
   if (failure !== null && isRefusal(failure)) {
     return (
       <SandboxRefusalLine
@@ -507,7 +533,7 @@ function SandboxFailureExitActions(props: {
         onClick={actions.onChooseAnotherHost}
       />
       <LineButton
-        label={CANCEL_THE_MESSAGE}
+        label={preparingDraft(props.stage) ? "Cancel" : CANCEL_THE_MESSAGE}
         testId={`${props.prefix}-cancel`}
         onClick={actions.onCancel}
       />

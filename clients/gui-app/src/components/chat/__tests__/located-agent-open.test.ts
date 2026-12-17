@@ -25,12 +25,12 @@ import {
   answerListWith,
   artifactProjection,
   listedRefRow,
-  noopStreamClientFactory,
 } from "@/components/chat/__tests__/agent-reference-chip-support";
 import type { ChatRecordRefRow } from "@/stores/epics/open-epic/chat-record-refs";
 import type { OpenEpicStoreHandle } from "@/stores/epics/open-epic/store";
 import { openStoreForTest } from "@/stores/epics/open-epic/test-support/open-store-for-test";
 import type { ChatProjection } from "@/stores/epics/open-epic/types";
+import { silentLaneFactories } from "@/stores/epics/open-epic/test-support/lane-session-fixture";
 
 const TASK = "task-1";
 const HOST = "host-1";
@@ -682,10 +682,7 @@ describe("listedAgentMatch", () => {
     const handle = openStoreForTest({
       epicId: TASK,
       userId: null,
-      factories: {
-        streamClientFactory: noopStreamClientFactory,
-        laneSelection: null,
-      },
+      factories: silentLaneFactories(),
       writeCommand: null,
     });
     opened.push(handle);

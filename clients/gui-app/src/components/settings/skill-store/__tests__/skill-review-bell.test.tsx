@@ -110,7 +110,6 @@ function proposal(
       description: null,
       places: [{ kind: "environment" }],
       changedAt: at,
-      usedInstead: null,
     },
     waiting: [waitingChange({ version, name, at, by: byBot("Scribe") })],
   }) as ListedSkill;
@@ -567,7 +566,6 @@ describe("the bell's skill requests", () => {
         description: null,
         places: [{ kind: "environment" }],
         changedAt: 2_000,
-        usedInstead: null,
       },
       waiting: [
         waitingChange({

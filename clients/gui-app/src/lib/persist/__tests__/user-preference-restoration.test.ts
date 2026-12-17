@@ -56,75 +56,35 @@ describe("desktop preference restoration", () => {
     });
   });
 
-  it("merges independent environment exclusions and section folds, including removals", async () => {
+  it("merges independent section folds, including removals, and restores the chosen grouping", async () => {
     const main = await createMain();
     await openWindow(main, "window-1");
     const first = await import("@/stores/layout/side-tab-strip-store");
     await openWindow(main, "window-2");
     const second = await import("@/stores/layout/side-tab-strip-store");
 
-    first.useSideTabStripStore
-      .getState()
-      .setEnvironmentTicked("env-a", false, ["env-a", "env-b", "env-c"]);
+    first.useSideTabStripStore.getState().setGroupBy("ownership");
     first.useSideTabStripStore.getState().setSectionFolded("section-a", true);
-    expect(
-      second.useSideTabStripStore.getState().excludedEnvironmentIds,
-    ).toEqual([]);
     expect(second.useSideTabStripStore.getState().foldedSectionKeys).toEqual(
       [],
     );
-    second.useSideTabStripStore
-      .getState()
-      .setEnvironmentTicked("env-b", false, ["env-a", "env-b", "env-c"]);
     second.useSideTabStripStore.getState().setSectionFolded("section-b", true);
     await main.flush();
 
     await openWindow(main, "fresh");
     const fresh = await import("@/stores/layout/side-tab-strip-store");
-    expect(
-      new Set(fresh.useSideTabStripStore.getState().excludedEnvironmentIds),
-    ).toEqual(new Set(["env-a", "env-b"]));
+    expect(fresh.useSideTabStripStore.getState().groupBy).toBe("ownership");
     expect(
       new Set(fresh.useSideTabStripStore.getState().foldedSectionKeys),
     ).toEqual(new Set(["section-a", "section-b"]));
-    fresh.useSideTabStripStore
-      .getState()
-      .setEnvironmentTicked("env-a", true, ["env-a", "env-b", "env-c"]);
     fresh.useSideTabStripStore.getState().setSectionFolded("section-a", false);
     await main.flush();
 
     await openWindow(main, "fresh-again");
     const reopened = await import("@/stores/layout/side-tab-strip-store");
-    expect(
-      reopened.useSideTabStripStore.getState().excludedEnvironmentIds,
-    ).toEqual(["env-b"]);
     expect(reopened.useSideTabStripStore.getState().foldedSectionKeys).toEqual([
       "section-b",
     ]);
-  });
-
-  it("keeps one visible environment when stale windows untick the last two", async () => {
-    const main = await createMain();
-    await openWindow(main, "window-1");
-    const first = await import("@/stores/layout/side-tab-strip-store");
-    await openWindow(main, "window-2");
-    const second = await import("@/stores/layout/side-tab-strip-store");
-    const visible = ["env-a", "env-b"];
-    first.useSideTabStripStore
-      .getState()
-      .setEnvironmentTicked("env-a", false, visible);
-    expect(
-      second.useSideTabStripStore.getState().excludedEnvironmentIds,
-    ).toEqual([]);
-    second.useSideTabStripStore
-      .getState()
-      .setEnvironmentTicked("env-b", false, visible);
-    await main.flush();
-    await openWindow(main, "fresh");
-    const fresh = await import("@/stores/layout/side-tab-strip-store");
-    expect(
-      fresh.useSideTabStripStore.getState().excludedEnvironmentIds,
-    ).toEqual(["env-a"]);
   });
 
   it("merges notification category changes and restores all on reset", async () => {

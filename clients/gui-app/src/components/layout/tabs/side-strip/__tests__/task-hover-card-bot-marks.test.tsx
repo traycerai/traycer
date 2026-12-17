@@ -92,6 +92,7 @@ function renderCard(taskId: string): void {
             servingHostId: null,
             tabId: "tab-1",
             factoryBadge: null,
+            environmentName: null,
             close: {
               label: "Close",
               testId: "tab-close-task-1",

@@ -94,10 +94,10 @@ function unenrolledRow(state: "failed" | "creating"): HostScopeOption {
 
 describe("hostOptionPickerGroup for a sandbox no host row stands for", () => {
   it("puts it in the host list's sandbox group, whatever its state", () => {
-    expect(hostOptionPickerGroup(unenrolledRow("failed"), true, null)).toBe(
+    expect(hostOptionPickerGroup(unenrolledRow("failed"), true)).toBe(
       "sandbox",
     );
-    expect(hostOptionPickerGroup(unenrolledRow("creating"), true, null)).toBe(
+    expect(hostOptionPickerGroup(unenrolledRow("creating"), true)).toBe(
       "sandbox",
     );
   });
@@ -105,8 +105,7 @@ describe("hostOptionPickerGroup for a sandbox no host row stands for", () => {
   it("hides it from every picker, composer included", () => {
     for (const state of ["failed", "creating"] as const) {
       const row = unenrolledRow(state);
-      expect(hostOptionPickerGroup(row, false, null)).toBe("hidden");
-      expect(hostOptionPickerGroup(row, false, { userId: "u" })).toBe("hidden");
+      expect(hostOptionPickerGroup(row, false)).toBe("hidden");
     }
   });
 
@@ -132,8 +131,8 @@ describe("hostOptionPickerGroup for a sandbox no host row stands for", () => {
         teamOwned: false,
       },
     });
-    expect(hostOptionPickerGroup(row, false, null)).toBe("hidden");
-    expect(hostOptionPickerGroup(row, true, null)).toBe("sandbox");
+    expect(hostOptionPickerGroup(row, false)).toBe("hidden");
+    expect(hostOptionPickerGroup(row, true)).toBe("sandbox");
   });
 });
 
@@ -176,9 +175,9 @@ describe("a burst sandbox no host row stands for", () => {
     const unenrolled = unenrolledBurstRow();
     const registered = registeredBurstRow();
 
-    expect(hostOptionPickerGroup(registered, true, null)).toBe("agent-sandbox");
-    expect(hostOptionPickerGroup(unenrolled, true, null)).toBe(
-      hostOptionPickerGroup(registered, true, null),
+    expect(hostOptionPickerGroup(registered, true)).toBe("agent-sandbox");
+    expect(hostOptionPickerGroup(unenrolled, true)).toBe(
+      hostOptionPickerGroup(registered, true),
     );
   });
 
@@ -186,11 +185,11 @@ describe("a burst sandbox no host row stands for", () => {
     const unenrolled = unenrolledBurstRow();
     const registered = registeredBurstRow();
 
-    const registeredGroups = groupHostOptions([registered], true, null, null);
+    const registeredGroups = groupHostOptions([registered], true, null);
     expect(registeredGroups.agentSandboxes).toEqual([registered]);
     expect(registeredGroups.sandboxes).toEqual([]);
 
-    const groups = groupHostOptions([unenrolled], true, null, null);
+    const groups = groupHostOptions([unenrolled], true, null);
     expect(groups.agentSandboxes).toEqual([unenrolled]);
     expect(groups.sandboxes).toEqual([]);
     expect(groups.teams).toEqual([]);
@@ -199,8 +198,7 @@ describe("a burst sandbox no host row stands for", () => {
 
   it("stays hidden from every picker", () => {
     const row = unenrolledBurstRow();
-    expect(hostOptionPickerGroup(row, false, null)).toBe("hidden");
-    expect(hostOptionPickerGroup(row, false, { userId: "u" })).toBe("hidden");
+    expect(hostOptionPickerGroup(row, false)).toBe("hidden");
     expect(pickableHostOptions([row], null)).toEqual([]);
   });
 });
@@ -209,7 +207,7 @@ describe("groupHostOptions for a sandbox no host row stands for", () => {
   it("lists it in the host list's top-level sandboxes and in no team group", () => {
     for (const state of ["failed", "creating"] as const) {
       const row = unenrolledRow(state);
-      const groups = groupHostOptions([row], true, null, null);
+      const groups = groupHostOptions([row], true, null);
 
       expect(groups.sandboxes).toEqual([row]);
       expect(groups.teams).toEqual([]);
@@ -220,12 +218,7 @@ describe("groupHostOptions for a sandbox no host row stands for", () => {
 
   it("drops it from a picker's groups", () => {
     for (const state of ["failed", "creating"] as const) {
-      const groups = groupHostOptions(
-        [unenrolledRow(state)],
-        false,
-        null,
-        null,
-      );
+      const groups = groupHostOptions([unenrolledRow(state)], false, null);
 
       expect(groups.sandboxes).toEqual([]);
       expect(groups.teams).toEqual([]);

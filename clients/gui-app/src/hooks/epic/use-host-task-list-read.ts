@@ -7,7 +7,10 @@ import {
 import { TASK_CONTEXT_TITLE_STALE_TIME_MS } from "@/hooks/epic/use-epic-get-task-contexts-query";
 import { useHostClientForHostId } from "@/hooks/host/use-host-client-for-host-id";
 import { useReactiveHostReadiness } from "@/hooks/host/use-reactive-host-readiness";
-import { mergedTaskContexts } from "@/lib/epics/host-task-reads";
+import {
+  mergedTaskContexts,
+  taskListRequestByAnswer,
+} from "@/lib/epics/host-task-reads";
 import { cloudVerdictPreflight } from "@/lib/host/cloud-verdict-preflight";
 import { taskListReadKey } from "@/lib/query-keys/host-query-keys";
 import {
@@ -17,13 +20,6 @@ import {
 
 const preflight = cloudVerdictPreflight("epic.getTaskContexts");
 
-/**
- * What each answer was asked about, held by the answer itself and written
- * only as it comes back: a request cancelled or failed records nothing, and
- * the answer shown stands for exactly the tasks it was asked about, an id
- * the host left undecided included.
- */
-const askedForAnswer = new WeakMap<GetTaskContextsResponse, string>();
 /**
  * What each failed request asked about, and in which round of asking, by its
  * error: the same tasks are asked again only once the next round begins, so
@@ -90,7 +86,7 @@ export function useHostTaskListRead(
             ),
           );
           const answer = mergedTaskContexts(answers);
-          askedForAnswer.set(answer, asking);
+          taskListRequestByAnswer.set(answer, asking);
           return answer;
         } catch (error) {
           if (typeof error === "object" && error !== null) {
@@ -110,9 +106,9 @@ export function useHostTaskListRead(
   // A new request whenever the open tasks differ from what the answer shown
   // was asked about, or, with none shown, whenever there are open tasks;
   // not again in the same round for the very tasks whose request just
-  // failed. An answer patched in place (a rename) has no ask recorded, so it
-  // is asked once.
-  const shownAsked = data === undefined ? undefined : askedForAnswer.get(data);
+  // failed. A title change preserves which tasks the answer covered.
+  const shownAsked =
+    data === undefined ? undefined : taskListRequestByAnswer.get(data);
   const failedAsked = error === null ? undefined : askedForFailure.get(error);
   const failedInRound = failedAsked === askingInRound;
   const needsAsk =

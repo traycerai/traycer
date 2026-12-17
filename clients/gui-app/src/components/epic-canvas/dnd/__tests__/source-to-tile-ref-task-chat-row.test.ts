@@ -13,7 +13,7 @@ import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
 import { isPublishedChatTileRef } from "@/stores/epics/canvas/types";
 import { openStoreForTest } from "@/stores/epics/open-epic/test-support/open-store-for-test";
 import type { ChatProjection } from "@/stores/epics/open-epic/types";
-import type { EpicStreamClientFactory } from "@/stores/epics/open-epic/store";
+import { silentLaneFactories } from "@/stores/epics/open-epic/test-support/lane-session-fixture";
 
 const refusal = vi.hoisted(() => ({ refuses: false }));
 
@@ -33,15 +33,6 @@ const VIEW_TAB_ID = "task-chat-view";
 const HOST_ID = "host-h";
 const OWNER_ID = "owner-u";
 const CHAT_ID = "bot-1";
-
-const noopStreamClientFactory: EpicStreamClientFactory = () => ({
-  applyUpdate: () => undefined,
-  awareness: () => undefined,
-  applyArtifactRoomUpdate: () => undefined,
-  artifactRoomAwareness: () => undefined,
-  retryMigration: () => undefined,
-  close: () => undefined,
-});
 
 function chat(title: string, chatKind: "bot" | "thread"): ChatProjection {
   return {
@@ -86,10 +77,7 @@ function openTask(): void {
   const handle = openStoreForTest({
     epicId: EPIC_ID,
     userId: OWNER_ID,
-    factories: {
-      streamClientFactory: noopStreamClientFactory,
-      laneSelection: null,
-    },
+    factories: silentLaneFactories(),
     writeCommand: null,
   });
   handleHostIds.set(handle, HOST_ID);

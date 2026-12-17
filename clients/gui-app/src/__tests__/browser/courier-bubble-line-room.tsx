@@ -1,12 +1,11 @@
 import { useCallback, useLayoutEffect, useState } from "react";
 import type { ReactNode } from "react";
 import { QueryClient } from "@tanstack/react-query";
-import * as Y from "yjs";
 import { deriveToolInputDetail } from "@traycer/protocol/host/agent/gui/tool-input-detail";
 import { mentionAttachmentFromAttrs } from "@traycer/protocol/common/composer-mention-attrs";
 import { COURIER_PERSON_RECIPIENT } from "@traycer/protocol/host/courier/constants";
 import type { ChatSessionAnchor } from "@traycer/protocol/persistence/epic/schemas";
-import type { SnapshotMetaEpic } from "@traycer/protocol/host/epic/snapshot-meta";
+import type { EarlyMetaEpic } from "@traycer/protocol/host/epic/snapshot-meta";
 import { ChatMessages } from "@/components/chat/chat-messages";
 import type { ChatMessageActions } from "@/components/chat/chat-message";
 import { makeMessageAt } from "@/components/chat/__tests__/chat-message-fixtures";
@@ -43,7 +42,6 @@ import {
 } from "@/lib/registries/epic-session-registry";
 import { recordNegotiatedHostManifest } from "@traycer-clients/shared/host-transport/negotiated-manifest-registry";
 import { readCourierReply } from "@/stores/courier/courier-reply-store";
-import { encodeBase64 } from "@/stores/epics/open-epic/runtime/dirty-watermark";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import { useSettingsStore } from "@/stores/settings/settings-store";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
@@ -597,6 +595,19 @@ function capsuleConversation(): ChatMessage[] {
 function conversation(): ChatMessage[] {
   if (SIDE_SCENE) return sideConversation();
   if (CAPSULE_SCENE) return capsuleConversation();
+  if (new URLSearchParams(window.location.search).get("scene") === "tables") {
+    const report = [
+      "| PR | Scope | Merge commit | Reviews and checks | Conflicts | Landing | Final state |",
+      "| --- | --- | --- | --- | --- | --- | --- |",
+      "| [**`traycer-internal#14045`**](https://github.com/traycerai/traycer-internal/pull/14045) | Fix `node-pty` file descriptor leaks | `f9c537e7fbc` | [Darwin census and Linux smoke passed](https://github.com/traycerai/traycer/actions) | None | Squash via `pr_land.py` | Merged |",
+      "| [**traycer-internal#14050**](https://github.com/traycerai/traycer-internal/pull/14050) | Fix host tests | `dece28fe0c6` | Host tests passed | None | Squash | Merged |",
+      "",
+      "| Check | Result |",
+      "| --- | --- |",
+      "| Lint | Passed |",
+    ].join("\n");
+    return [botRow(0, START, [bubble("report", START, report)])];
+  }
   const at = (minutes: number): number => START + minutes * MINUTE_MS;
   const later = START + 2 * DAY_MS;
   return [
@@ -721,9 +732,8 @@ function groupRows(at: number): ChatMessage[] {
   ];
 }
 
-function makeMeta(): SnapshotMetaEpic {
+function makeMeta(): EarlyMetaEpic {
   return {
-    schemaVersion: "1.0",
     epicLight: {
       id: EPIC_ID,
       title: "Task",
@@ -744,15 +754,13 @@ function makeMeta(): SnapshotMetaEpic {
     repoMapping: [],
     workspaceFolders: [],
     unresolvedRepos: [],
-    hostStateVectorBase64: encodeBase64(Y.encodeStateVector(new Y.Doc())),
   };
 }
 
 const SESSION = openFixtureSession({
   epicId: EPIC_ID,
   userId: null,
-  meta: makeMeta(),
-  seedDoc: Y.encodeStateAsUpdate(new Y.Doc()),
+  context: makeMeta(),
 });
 handleHostIds.set(SESSION, HOST_ID);
 const THREAD_CHAT_ID = "courier-bubble-line-room-thread";

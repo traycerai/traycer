@@ -30,6 +30,7 @@ import { getChatSessionRegistry } from "@/lib/registries/chat-session-registry";
 import { createChatSessionStore } from "@/stores/chats/chat-session-store";
 import { IMMEDIATE_STREAM_FLUSH_COORDINATOR } from "@/stores/chats/stream-flush-coordinator";
 import { CHAT_STORE_TEST_ENVIRONMENT } from "@/stores/chats/test-support/chat-store-test-environment";
+import { silentLaneFactories } from "@/stores/epics/open-epic/test-support/lane-session-fixture";
 
 const hoisted = vi.hoisted(() => ({
   // The host RPC boundary: the real create hook and a real QueryClient sit
@@ -393,17 +394,7 @@ describe("ContinueOnOpencodeTwoTabMenu names the chat by its kind when there is 
     const task = openStoreForTest({
       epicId: "epic-1",
       userId: null,
-      factories: {
-        streamClientFactory: () => ({
-          applyUpdate: () => undefined,
-          awareness: () => undefined,
-          applyArtifactRoomUpdate: () => undefined,
-          artifactRoomAwareness: () => undefined,
-          retryMigration: () => undefined,
-          close: () => undefined,
-        }),
-        laneSelection: null,
-      },
+      factories: silentLaneFactories(),
       writeCommand: null,
     });
     tasks.push(task);

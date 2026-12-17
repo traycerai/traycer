@@ -1,7 +1,4 @@
 import {
-  useEffect,
-  useId,
-  useLayoutEffect,
   useMemo,
   useState,
   useSyncExternalStore,
@@ -12,7 +9,7 @@ import {
   pendingRowsWithParked,
   type ParkedEvictedSend,
 } from "@/hooks/chats/use-evicted-chat-send";
-import { useLowerSurfacesInsetHeight } from "@/components/chat/chat-dock-overlay-list";
+import { useMeasuredElementHeight } from "@/hooks/ui/use-measured-element-height";
 import { createRoot } from "react-dom/client";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import {
@@ -32,12 +29,12 @@ import type {
   ChatEvent,
 } from "@traycer/protocol/persistence/epic/schemas";
 import { COURIER_PERSON_RECIPIENT } from "@traycer/protocol/host/courier/constants";
-import { messageSchema } from "@traycer/protocol/persistence/epic/messages";
 import type {
   ChatActiveTurn,
   ChatQueuedItem,
   ChatQueuedPromptItem,
   ChatRunSettings,
+  BackgroundItem,
 } from "@traycer/protocol/host/agent/gui/subscribe";
 import type { ChatStreamCallbacks } from "@traycer-clients/shared/host-transport/chat-stream-client";
 import { ComposerFocusLayoutContext } from "@/components/home/composer/composer-focus-layout-context";
@@ -64,12 +61,6 @@ import { ChatDockCompactStripProvider } from "@/components/chat/chat-dock-compac
 import { ChatDiffTargetContext } from "@/components/chat/chat-diff-target";
 import { chatProjection } from "@/components/layout/tabs/side-strip/__tests__/warm-epic-fixture";
 import { ChatLowerDock } from "@/components/chat/chat-lower-dock";
-import { ChatLowerDock as RestoredChatLowerDock } from "@/components/chat/composer/restored-chat-composer";
-import {
-  CourierFloatingEye,
-  CourierViewEyeScope,
-} from "@/components/courier/courier-detailed-view-toggle";
-import type { StartupChatTile } from "@/lib/composer/startup-keys";
 import {
   localSendHiddenPromptIds,
   queueWithoutPersistedPrompts,
@@ -90,25 +81,12 @@ import {
 import { useChatDockChrome } from "@/components/epic-canvas/renderers/use-chat-dock-chrome";
 import type { ChatRestoreContextValue } from "@/components/chat/chat-restore-context-core";
 import {
+  SAMPLE_BACKGROUND_ITEMS,
   SAMPLE_NO_PENDING_STOPS,
   SAMPLE_RESTORE,
-  SAMPLE_TODO,
   sampleNoop,
   sampleNoopAction,
 } from "@/components/sample-workspace/sample-workspace-scene";
-import {
-  ChatDockRowLeadContext,
-  type ChatDockRowLead,
-} from "@/components/chat/chat-dock-compact-context";
-import {
-  CourierWorkerList,
-  CourierWorkingStatus,
-} from "@/components/courier/courier-working-line";
-import { courierWorkerLists } from "@/components/courier/__tests__/courier-workers-fixture";
-import { courierWorkerSections } from "@/components/courier/courier-worker-sections";
-import { useWorkerListOpen } from "@/stores/task-bots/working-agents-open-store";
-import { useLayoutStore } from "@/stores/layout/layout-store";
-import { cn } from "@/lib/utils";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import {
   composerTurnStatus,
@@ -127,6 +105,7 @@ import { LayoutOverrideContext } from "@/lib/layout-overrides";
 import { CourierSkinContext } from "@/components/courier/courier-skin-context";
 import { ThemeProvider } from "@/providers/theme-provider";
 import { useSettingsStore } from "@/stores/settings/settings-store";
+import { useLayoutStore } from "@/stores/layout/layout-store";
 import type { IDeviceDictationHost } from "@traycer-clients/shared/platform/runner-host";
 import "@/lib/theme-applier";
 import "@/index.css";
@@ -161,13 +140,8 @@ const SETTINGS: ChatRunSettings = {
 
 type ScenarioKind = "idle" | "background-only" | "activating" | "running";
 
-interface SendOptions {
-  readonly image: boolean;
-}
-
 interface SendDriver {
   open: (kind: ScenarioKind) => void;
-  send: (text: string, options: SendOptions) => string;
   /**
    * A message parked as the tile parks one for a chat its host dropped the
    * records of (`parkedSend`): nothing is sent, and the row is drawn through
@@ -178,6 +152,7 @@ interface SendDriver {
     accept: (messageId: string) => void;
     /** The host stores the message at this clock, after the rows before it. */
     acceptNow: (messageId: string) => void;
+    incomingAgentMessage: (text: string) => string;
     turnStarted: (messageId: string) => void;
     queueAdded: (messageId: string) => void;
     queueRemoved: () => void;
@@ -320,89 +295,19 @@ function earlierTurn(kind: "starting" | "running"): ChatActiveTurn {
   };
 }
 
-const SEED_TURNS = Number(
-  new URLSearchParams(window.location.search).get("seedTurns") ?? "36",
-);
-
-function seededAssistantMessage(
-  turn: number,
-  replyText: string,
-): Chat["messages"][number] {
-  const timestamp = 11 + turn * 2;
-  if (DOCK_OVERLAY && COURIER) {
-    return messageSchema.parse({
-      role: "assistant",
-      messageId: `seed-assistant-${String(turn)}`,
-      sender: {
-        type: "agent",
-        harnessId: "claude",
-        agentId: "claude",
-        displayName: "Claude",
-        reply: { expectsReply: false },
-        inReplyTo: null,
-      },
-      blocks: [
-        {
-          type: "tool_call",
-          blockId: `seed-send-${String(turn)}`,
-          status: "completed",
-          timestamp,
-          toolName: "mcp__traycer_a2a__traycer_send_message",
-          agentMessageSend: {
-            receiverAgentId: COURIER_PERSON_RECIPIENT,
-            message: replyText,
-            responseId: null,
-            expectReply: false,
-          },
-          agentMessageReceipt: null,
-          error: null,
-        },
-      ],
-      startedAt: timestamp,
-      timestamp,
-      turnId: `seed-turn-${String(turn)}`,
-      usage: null,
-      reasoningEffort: null,
-      serviceTier: null,
-      envCredentialVar: null,
-      imageResolutions: [],
-    });
-  }
-  return {
-    role: "assistant",
-    messageId: `seed-assistant-${String(turn)}`,
-    sender: {
-      type: "agent",
-      harnessId: "claude",
-      agentId: "claude",
-      displayName: "Claude",
-      reply: { expectsReply: false },
-      inReplyTo: null,
-    },
-    blocks: [
-      {
-        type: "text",
-        blockId: `seed-text-${String(turn)}`,
-        status: "completed",
-        timestamp,
-        text: replyText,
-        providerNotice: null,
-      },
-    ],
-    startedAt: timestamp,
-    timestamp,
-    turnId: `seed-turn-${String(turn)}`,
-    usage: null,
-    reasoningEffort: null,
-    serviceTier: null,
-    envCredentialVar: null,
-    imageResolutions: [],
-  };
-}
+const SEED_TURNS = 36;
 
 function seededMessages(withEarlier: boolean): Chat["messages"] {
   const out: Chat["messages"][number][] = [];
   for (let turn = 0; turn < SEED_TURNS; turn += 1) {
+    const replyText = DOCK_LIST
+      ? `Reply ${String(turn)}.`
+      : Array.from(
+          { length: 2 + (turn % 3) },
+          (_unused, paragraph) =>
+            `Reply ${String(turn)}, paragraph ${String(paragraph + 1)}. ` +
+            "The quick brown fox jumps over the lazy dog. ".repeat(5),
+        ).join("\n\n");
     out.push({
       role: "user",
       messageId: `seed-user-${String(turn)}`,
@@ -415,13 +320,36 @@ function seededMessages(withEarlier: boolean): Chat["messages"] {
       timestamp: 10 + turn * 2,
       sessionAnchor: null,
     });
-    const replyText = Array.from(
-      { length: 2 + (turn % 3) },
-      (_unused, paragraph) =>
-        `Reply ${String(turn)}, paragraph ${String(paragraph + 1)}. ` +
-        "The quick brown fox jumps over the lazy dog. ".repeat(5),
-    ).join("\n\n");
-    out.push(seededAssistantMessage(turn, replyText));
+    out.push({
+      role: "assistant",
+      messageId: `seed-assistant-${String(turn)}`,
+      sender: {
+        type: "agent",
+        harnessId: "claude",
+        agentId: "claude",
+        displayName: "Claude",
+        reply: { expectsReply: false },
+        inReplyTo: null,
+      },
+      blocks: [
+        {
+          type: "text",
+          blockId: `seed-text-${String(turn)}`,
+          status: "completed",
+          timestamp: 11 + turn * 2,
+          text: replyText,
+          providerNotice: null,
+        },
+      ],
+      startedAt: 11 + turn * 2,
+      timestamp: 11 + turn * 2,
+      turnId: `seed-turn-${String(turn)}`,
+      usage: null,
+      reasoningEffort: null,
+      serviceTier: null,
+      envCredentialVar: null,
+      imageResolutions: [],
+    });
   }
   if (withEarlier) {
     out.push({
@@ -532,6 +460,7 @@ function queuedItem(
 
 const sentTexts = new Map<string, string>();
 const sentContents = new Map<string, JsonContent>();
+let incomingAgentMessageCount = 0;
 
 function sentContent(messageId: string): JsonContent {
   return (
@@ -765,23 +694,6 @@ const driver: SendDriver = {
     ];
     for (const listener of parkedListeners) listener();
   },
-  send: (text, options) => {
-    const sent = handle.store.getState().sendMessage({
-      content: promptContent(text, options.image),
-      sender: { type: "user", userId: OWNER_ID },
-      settings: SETTINGS,
-      attachments: [],
-      deliveryPolicy: "auto",
-      restore: {
-        content: promptContent(text, options.image),
-        browserAnnotations: [],
-      },
-    });
-    if (sent === null) throw new Error("the send was refused");
-    sentTexts.set(sent.messageId, text);
-    sentContents.set(sent.messageId, promptContent(text, options.image));
-    return sent.messageId;
-  },
   host: {
     accept: (messageId) => {
       liveCallbacks().onMessageAccepted({
@@ -822,6 +734,94 @@ const driver: SendDriver = {
           sessionAnchor: null,
         },
       });
+    },
+    incomingAgentMessage: (text) => {
+      incomingAgentMessageCount += 1;
+      const messageId = `incoming-agent-${String(incomingAgentMessageCount)}`;
+      const timestamp = Date.now() + incomingAgentMessageCount;
+      const turnId = `turn-${messageId}`;
+      const blockId = `${messageId}-send`;
+      const toolName = "mcp__traycer_a2a__traycer_send_message";
+      const agentMessageSend = {
+        receiverAgentId: COURIER_PERSON_RECIPIENT,
+        message: text,
+        responseId: null,
+        expectReply: false,
+      };
+      const activeTurn: ChatActiveTurn = {
+        ...earlierTurn("running"),
+        turnId,
+        userMessageId: `seed-user-${String(SEED_TURNS - 1)}`,
+        startedAt: timestamp,
+        updatedAt: timestamp,
+      };
+      liveCallbacks().onTurnStateChanged({
+        kind: "turnStateChanged",
+        hasBinaryPayload: false,
+        epicId: EPIC_ID,
+        chatId: CHAT_ID,
+        runStatus: "running",
+        activeTurn,
+        turnInProgress: true,
+        sendWouldQueue: false,
+      });
+      if (COURIER) {
+        deliverDelta({
+          kind: "blockDelta",
+          hasBinaryPayload: false,
+          epicId: EPIC_ID,
+          chatId: CHAT_ID,
+          event: {
+            type: "tool_call.started",
+            blockId,
+            timestamp,
+            toolName,
+            input: {
+              receiverAgentId: COURIER_PERSON_RECIPIENT,
+              message: text,
+            },
+            agentMessageSend,
+          },
+        });
+        deliverDelta({
+          kind: "blockDelta",
+          hasBinaryPayload: false,
+          epicId: EPIC_ID,
+          chatId: CHAT_ID,
+          event: {
+            type: "tool_call.completed",
+            blockId,
+            timestamp: timestamp + 1,
+            toolName,
+            agentMessageSend,
+            imageResults: [],
+          },
+        });
+      } else {
+        deliverDelta({
+          kind: "blockDelta",
+          hasBinaryPayload: false,
+          epicId: EPIC_ID,
+          chatId: CHAT_ID,
+          event: {
+            type: "text.delta",
+            blockId: `${messageId}-text`,
+            timestamp: timestamp + 2,
+            delta: text,
+          },
+        });
+      }
+      liveCallbacks().onTurnStateChanged({
+        kind: "turnStateChanged",
+        hasBinaryPayload: false,
+        epicId: EPIC_ID,
+        chatId: CHAT_ID,
+        runStatus: "idle",
+        activeTurn: null,
+        turnInProgress: false,
+        sendWouldQueue: false,
+      });
+      return `assistant:turn-${messageId}`;
     },
     turnStarted: (messageId) => {
       liveCallbacks().onTurnStateChanged({
@@ -1096,6 +1096,17 @@ useSettingsStore.setState({ uiFontSize: 16 });
  * (a bot's chat with the Detailed view off).
  */
 const COURIER = new URLSearchParams(window.location.search).has("courier");
+const DOCK_LIST = new URLSearchParams(window.location.search).has("dock-list");
+const DOCK_BACKGROUND_ITEMS: ReadonlyArray<BackgroundItem> =
+  SAMPLE_BACKGROUND_ITEMS.flatMap((item) => [
+    item,
+    {
+      ...item,
+      taskId: `${item.taskId}-extra`,
+      blockId: `${item.blockId}-extra`,
+    },
+  ]);
+if (DOCK_LIST) useLayoutStore.getState().applyPreset("compact");
 
 /**
  * `?bot=<name>`: the task holds this chat as a bot with that name, so the
@@ -1260,238 +1271,12 @@ if (BOT_NAME !== null) {
 }
 
 const NO_BACKGROUND_STOPS = SAMPLE_NO_PENDING_STOPS;
-const DOCK_OVERLAY =
-  new URLSearchParams(window.location.search).get("dock") === "overlay";
-const DOCK_PRESET = new URLSearchParams(window.location.search).get("preset");
-const DOCK_WORKERS = Number(
-  new URLSearchParams(window.location.search).get("workers") ?? "11",
-);
-const DOCK_LONG_FILES =
-  new URLSearchParams(window.location.search).get("longFiles") === "1";
-const DOCK_STOPPED_CONTROL =
-  new URLSearchParams(window.location.search).get("stoppedControl") === "1";
-const DOCK_EYE = new URLSearchParams(window.location.search).get("eye") === "1";
-const DOCK_MINIMAP = new URLSearchParams(window.location.search).get("minimap");
-const DOCK_PANE_WIDTH = Number(
-  new URLSearchParams(window.location.search).get("paneWidth") ?? "0",
-);
-const DOCK_PANE_HEIGHT = Number(
-  new URLSearchParams(window.location.search).get("paneHeight") ?? "0",
-);
-const DOCK_PANE_STYLE =
-  DOCK_OVERLAY && DOCK_PANE_WIDTH > 0 && DOCK_PANE_HEIGHT > 0
-    ? { width: DOCK_PANE_WIDTH, height: DOCK_PANE_HEIGHT, flex: "none" }
-    : undefined;
-if (DOCK_OVERLAY) {
-  const layout = useLayoutStore.getState();
-  layout.applyPreset(DOCK_PRESET === "default" ? "default" : "compact");
-  if (DOCK_MINIMAP === "left" || DOCK_MINIMAP === "right") {
-    layout.setRegionValues("minimap", { shown: "shown" });
-    layout.setArrangement({
-      ...layout.arrangement,
-      minimapSide: DOCK_MINIMAP,
-    });
-  }
-}
-const DOCK_OVERLAY_TILE: StartupChatTile = {
-  epicId: EPIC_ID,
-  chatId: CHAT_ID,
-  viewTabId: "view-tab",
-  tileInstanceId: "follow-overlay-tile",
-};
-const OVERLAY_FILE_CHANGES = DOCK_LONG_FILES
-  ? Array.from({ length: 8 }, (_, repeat) =>
-      SAMPLE_RESTORE.accumulatedFileChanges.map((change, index) => ({
-        ...change,
-        filePath: `src/batch-${String(repeat + 1)}/file-${String(index + 1)}-${change.filePath.split("/").pop() ?? "item.ts"}`,
-      })),
-    ).flat()
-  : SAMPLE_RESTORE.accumulatedFileChanges;
 const RESTORE: ChatRestoreContextValue = {
   ...SAMPLE_RESTORE,
   activeHostId: HOST_ID,
-  accumulatedFileChanges: DOCK_OVERLAY ? OVERLAY_FILE_CHANGES : [],
+  accumulatedFileChanges: [],
 };
 const EMPTY_SET: ReadonlySet<string> = new Set();
-
-interface DockOverlayProbe {
-  readonly inset: () => number;
-  readonly setWorkers: (count: number) => void;
-  readonly switchChat: (chatId: string) => void;
-  readonly setMenuOpen: (open: boolean) => void;
-}
-
-interface DockOverlayWindow extends Window {
-  __dockOverlay?: DockOverlayProbe;
-}
-const dockOverlayWindow: DockOverlayWindow = window;
-
-interface DockOverlayState {
-  readonly activeChatId: string;
-  readonly layeredMenuOpen: boolean;
-  readonly rowLead: ChatDockRowLead | null;
-}
-
-function useDockOverlayState(): DockOverlayState {
-  const [activeChatId, setActiveChatId] = useState(CHAT_ID);
-  const [workerCount, setWorkerCount] = useState(
-    DOCK_OVERLAY ? DOCK_WORKERS : 0,
-  );
-  const [layeredMenuOpen, setLayeredMenuOpen] = useState(false);
-  useEffect(() => {
-    if (!DOCK_OVERLAY) return;
-    dockOverlayWindow.__dockOverlay = {
-      inset: () => {
-        const pane = document.querySelector<HTMLElement>("[data-chat-pane]");
-        return Number(pane?.dataset.composerOverlayHeight ?? "0");
-      },
-      setWorkers: (count) => {
-        setWorkerCount(count);
-      },
-      switchChat: (chatId) => {
-        setActiveChatId(chatId);
-      },
-      setMenuOpen: (open) => {
-        setLayeredMenuOpen(open);
-      },
-    };
-    return () => {
-      delete dockOverlayWindow.__dockOverlay;
-    };
-  }, []);
-  const rowListId = useId();
-  const rowOpen = useWorkerListOpen(EPIC_ID, activeChatId);
-  const rowWorkers = useMemo(
-    () => courierWorkerLists({ working: workerCount, waiting: 0, failed: 0 }),
-    [workerCount],
-  );
-  const rowShownList =
-    rowOpen !== null && rowWorkers[rowOpen].length > 0 ? rowOpen : null;
-  const rowLead: ChatDockRowLead | null =
-    DOCK_OVERLAY && workerCount > 0
-      ? {
-          status: (
-            <CourierWorkingStatus
-              working={false}
-              workers={rowWorkers.working.length}
-            />
-          ),
-          workerSections: courierWorkerSections({
-            epicId: EPIC_ID,
-            chatId: activeChatId,
-            workers: rowWorkers,
-            shownList: rowShownList,
-            listId: rowListId,
-          }),
-          list:
-            rowShownList === null ? null : (
-              <CourierWorkerList
-                epicId={EPIC_ID}
-                chatId={activeChatId}
-                list={rowShownList}
-                listId={rowListId}
-                workers={rowWorkers[rowShownList]}
-                stopTargets={[]}
-                self={{
-                  id: activeChatId,
-                  title: "Chat",
-                  activity: false,
-                  hostId: HOST_ID,
-                }}
-              />
-            ),
-        }
-      : null;
-  return { activeChatId, layeredMenuOpen, rowLead };
-}
-
-const OVERLAY_TODO = DOCK_OVERLAY ? SAMPLE_TODO : null;
-const OVERLAY_PANE_ATTR = DOCK_OVERLAY ? "" : undefined;
-const OVERLAY_PANE_CLASS = cn(
-  "relative flex min-h-0 min-w-0 flex-1 flex-col bg-canvas text-foreground",
-  DOCK_OVERLAY && "[container-type:size]",
-);
-
-function StoppedOutsideControl(): ReactElement | null {
-  const [clicks, setClicks] = useState(0);
-  if (!DOCK_OVERLAY || !DOCK_STOPPED_CONTROL) return null;
-  return (
-    <button
-      type="button"
-      data-testid="stopped-outside-control"
-      data-click-count={String(clicks)}
-      className="absolute left-4 top-2 z-20 rounded border border-r-8 border-border bg-card px-2 py-1 text-ui-xs"
-      onClick={(event) => {
-        event.stopPropagation();
-        setClicks((count) => count + 1);
-      }}
-    >
-      Stopped action
-    </button>
-  );
-}
-
-function LowerSurfacesShell(props: {
-  readonly onNode: (element: HTMLDivElement | null) => void;
-  readonly children: ReactElement;
-}): ReactElement {
-  const { children, onNode } = props;
-  const [node, setNode] = useState<HTMLDivElement | null>(null);
-  useLayoutEffect(() => {
-    onNode(node);
-  }, [node, onNode]);
-  if (DOCK_OVERLAY) {
-    return (
-      <RestoredChatLowerDock tile={DOCK_OVERLAY_TILE} onElement={setNode}>
-        {children}
-      </RestoredChatLowerDock>
-    );
-  }
-  return (
-    <div
-      ref={setNode}
-      className="pointer-events-none absolute inset-x-0 bottom-0 z-10"
-      data-chat-lower-surfaces-overlay=""
-    >
-      {children}
-    </div>
-  );
-}
-
-function OverlayFloatingEye(props: {
-  readonly chatId: string;
-  readonly loaded: boolean;
-  readonly hasMessages: boolean;
-  readonly dock: HTMLDivElement | null;
-}): ReactElement | null {
-  if (!DOCK_OVERLAY || !DOCK_EYE) return null;
-  return (
-    <CourierViewEyeScope
-      chatId={props.chatId}
-      loaded={props.loaded}
-      hasMessages={props.hasMessages}
-    >
-      <CourierFloatingEye hidden={false} dock={props.dock} />
-    </CourierViewEyeScope>
-  );
-}
-
-function DockOverlayMenu(props: {
-  readonly open: boolean;
-}): ReactElement | null {
-  if (!DOCK_OVERLAY || !props.open) return null;
-  return (
-    <div
-      role="menu"
-      data-testid="dock-overlay-menu"
-      className="absolute left-4 top-12 z-50 rounded border border-border bg-popover p-2"
-    >
-      <button type="button" role="menuitem">
-        Menu action
-      </button>
-    </div>
-  );
-}
 
 export function Fixture(): ReactElement {
   const state = useStore(handle.store);
@@ -1570,26 +1355,24 @@ export function Fixture(): ReactElement {
     setElement: setDockElement,
     element: dockElement,
     height: dockHeight,
-  } = useLowerSurfacesInsetHeight(false);
-  const effectiveInset = dockElement === null ? 0 : dockHeight;
-  const { activeChatId, layeredMenuOpen, rowLead } = useDockOverlayState();
+  } = useMeasuredElementHeight(false);
   const chrome = useChatDockChrome({
     snapshotLoaded: state.snapshotLoaded,
     epicId: EPIC_ID,
-    chatId: activeChatId,
+    chatId: CHAT_ID,
     restore: RESTORE,
     selfAgent: null,
     activeAgents: [],
     activeAgentsVisible: false,
-    backgroundVisible: false,
-    backgroundItems: [],
+    backgroundVisible: DOCK_LIST,
+    backgroundItems: DOCK_LIST ? DOCK_BACKGROUND_ITEMS : [],
     runningManagedCommands: [],
     heldManagedCommands: [],
     backgroundFailureToken: null,
     portForwardCount: 0,
     sandboxes: [],
     queue,
-    todo: DOCK_OVERLAY ? SAMPLE_TODO : null,
+    todo: null,
   });
   const waitingSend = useMemo((): WaitingSend | null => {
     if (!WAITING) return null;
@@ -1634,22 +1417,7 @@ export function Fixture(): ReactElement {
   return (
     <LayoutOverrideContext value={TIMESTAMPS_LAYOUT}>
       <CourierSkinContext value={COURIER}>
-        <div
-          data-chat-pane={OVERLAY_PANE_ATTR}
-          data-composer-overlay-height={
-            DOCK_OVERLAY ? String(effectiveInset) : undefined
-          }
-          style={DOCK_PANE_STYLE}
-          className={OVERLAY_PANE_CLASS}
-        >
-          <StoppedOutsideControl />
-          <DockOverlayMenu open={layeredMenuOpen} />
-          <OverlayFloatingEye
-            chatId={activeChatId}
-            loaded={state.snapshotLoaded}
-            hasMessages={state.messages.length > 0}
-            dock={dockElement}
-          />
+        <div className="relative flex min-h-0 min-w-0 flex-1 flex-col bg-canvas text-foreground">
           <div data-testid="probe-run-state" className="sr-only">
             {composerStatus ?? "none"}
           </div>
@@ -1668,7 +1436,7 @@ export function Fixture(): ReactElement {
                 preContent={null}
                 restoreContext={RESTORE}
                 node={{
-                  id: activeChatId,
+                  id: CHAT_ID,
                   instanceId: "probe-instance",
                   name: "Chat",
                 }}
@@ -1694,12 +1462,12 @@ export function Fixture(): ReactElement {
                 nextStepActions={{ canSend: false, onSend: () => false }}
                 planActions={{
                   epicId: EPIC_ID,
-                  chatId: activeChatId,
+                  chatId: CHAT_ID,
                   canSend: false,
                   pending: false,
                   onImplement: () => false,
                 }}
-                composerOverlayHeight={effectiveInset}
+                composerOverlayHeight={dockElement === null ? 0 : dockHeight}
                 subagentDrillIn={drillIn}
               />
             </WaitingSendContext>
@@ -1723,106 +1491,107 @@ export function Fixture(): ReactElement {
                 : null
             }
           />
-          <LowerSurfacesShell onNode={setDockElement}>
+          <div
+            ref={setDockElement}
+            className="pointer-events-none absolute inset-x-0 bottom-0 z-10"
+            data-chat-lower-surfaces-overlay=""
+          >
             <TabHostContext.Provider value={HOST_ID}>
               <ChatDiffTargetContext.Provider value={null}>
-                <ChatDockRowLeadContext value={rowLead}>
-                  <ChatDockCompactStripProvider value={chrome.strip}>
-                    <ChatLowerDock
-                      snapshotLoaded={state.snapshotLoaded}
-                      epicId={EPIC_ID}
-                      chatId={activeChatId}
+                <ChatDockCompactStripProvider value={chrome.strip}>
+                  <ChatLowerDock
+                    snapshotLoaded={state.snapshotLoaded}
+                    epicId={EPIC_ID}
+                    chatId={CHAT_ID}
+                    viewTabId="view-tab"
+                    selfAgent={null}
+                    activeAgents={[]}
+                    todo={null}
+                    restore={RESTORE}
+                    queue={queue}
+                    folded={chrome.folded}
+                    dockOrder={chrome.dockOrder}
+                    hotspots={chrome.hotspots}
+                    backgroundItems={DOCK_LIST ? DOCK_BACKGROUND_ITEMS : []}
+                    runningManagedCommandCount={
+                      DOCK_LIST ? DOCK_BACKGROUND_ITEMS.length : 0
+                    }
+                    heldManagedCommandCount={0}
+                    portForwardCount={0}
+                    sandboxes={[]}
+                    sandboxRow={() => null}
+                    backgroundStopPendingTaskIds={NO_BACKGROUND_STOPS}
+                    backgroundStopAllPending={false}
+                    backgroundSessionStopPending={false}
+                    activeTurnStatus={composerStatus}
+                    canAct
+                    readOnly={false}
+                    editingQueueItemId={null}
+                    topSpacing="normal"
+                    scrollRegionMaxHeightClass="max-h-[min(24dvh,12rem)]"
+                    onQueueLegacyResume={null}
+                    onQueueEdit={sampleNoop}
+                    onQueueCancel={sampleNoop}
+                    onQueueAbortSteer={sampleNoop}
+                    onQueueReorder={sampleNoop}
+                    onQueueSteerNow={
+                      WAITING
+                        ? (item) => {
+                            setAskedQueueItemId(item.queueItemId);
+                          }
+                        : sampleNoop
+                    }
+                    onBackgroundItemClick={sampleNoop}
+                    onBackgroundItemStop={sampleNoopAction}
+                    onBackgroundItemsStopAll={sampleNoopAction}
+                    onBackgroundSessionStop={sampleNoopAction}
+                  />
+                  <ComposerFocusLayoutContext value={FOCUS_ROW}>
+                    <ChatComposer
+                      taskId={CHAT_ID}
+                      isActive
+                      sendDisabled={false}
+                      sendDisabledHint={null}
+                      mentionRoots={[]}
+                      runWorkingDirectory={null}
+                      fallbackToGlobalMentionRoots={false}
+                      currentEpicId={EPIC_ID}
                       viewTabId="view-tab"
-                      selfAgent={null}
-                      activeAgents={[]}
-                      todo={OVERLAY_TODO}
-                      restore={RESTORE}
-                      queue={queue}
-                      folded={chrome.folded}
-                      dockOrder={chrome.dockOrder}
-                      hotspots={chrome.hotspots}
-                      backgroundItems={[]}
-                      runningManagedCommandCount={0}
-                      heldManagedCommandCount={0}
-                      portForwardCount={0}
-                      sandboxes={[]}
-                      sandboxRow={() => null}
-                      backgroundStopPendingTaskIds={NO_BACKGROUND_STOPS}
-                      backgroundStopAllPending={false}
-                      backgroundSessionStopPending={false}
+                      settingsSeed={SETTINGS}
+                      fallbackSettingsSeed={SETTINGS}
+                      providerFallback={NO_PROVIDER_FALLBACK}
+                      onSubmitMessage={submitFromComposer}
+                      onSideChat={null}
+                      onSettingsChange={null}
                       activeTurnStatus={composerStatus}
-                      canAct
-                      queueResumeRequested={false}
-                      queueKeepPausedRequested={false}
-                      readOnly={false}
+                      steerCapable={false}
+                      steerProtocolSupported={false}
+                      autoPermissionModeProtocolSupported={null}
+                      ultracodeProtocolSupported={false}
+                      getDraftBlobBridgeSupported={() => false}
+                      getActiveTurnForSteer={() => null}
                       editingQueueItemId={null}
+                      onCancelQueueEdit={null}
+                      hasPendingApprovals={false}
+                      stopDisabled={false}
+                      onStopTurn={() => {
+                        stopCount += 1;
+                        handle.store.getState().stopTurn();
+                      }}
+                      workspaceControls={null}
+                      workspaceAvailability={{
+                        status: "ready",
+                        disabledHint: null,
+                      }}
                       topSpacing="normal"
-                      scrollRegionMaxHeightClass="max-h-[min(24dvh,12rem)]"
-                      onQueuePause={() => null}
-                      onQueueResume={() => null}
-                      onQueueEdit={sampleNoop}
-                      onQueueCancel={sampleNoop}
-                      onQueueAbortSteer={sampleNoop}
-                      onQueueReorder={sampleNoop}
-                      onQueueSteerNow={
-                        WAITING
-                          ? (item) => {
-                              setAskedQueueItemId(item.queueItemId);
-                            }
-                          : sampleNoop
-                      }
-                      onBackgroundItemClick={sampleNoop}
-                      onBackgroundItemStop={sampleNoopAction}
-                      onBackgroundItemsStopAll={sampleNoopAction}
-                      onBackgroundSessionStop={sampleNoopAction}
+                      topSlot={null}
+                      restingSandbox={null}
                     />
-                    <ComposerFocusLayoutContext value={FOCUS_ROW}>
-                      <ChatComposer
-                        taskId={CHAT_ID}
-                        isActive
-                        sendDisabled={false}
-                        sendDisabledHint={null}
-                        mentionRoots={[]}
-                        runWorkingDirectory={null}
-                        fallbackToGlobalMentionRoots={false}
-                        currentEpicId={EPIC_ID}
-                        viewTabId="view-tab"
-                        settingsSeed={SETTINGS}
-                        fallbackSettingsSeed={SETTINGS}
-                        providerFallback={NO_PROVIDER_FALLBACK}
-                        onSubmitMessage={submitFromComposer}
-                        onSideChat={null}
-                        onSettingsChange={null}
-                        activeTurnStatus={composerStatus}
-                        steerCapable={false}
-                        steerProtocolSupported={false}
-                        autoPermissionModeProtocolSupported={null}
-                        ultracodeProtocolSupported={false}
-                        getDraftBlobBridgeSupported={() => false}
-                        getActiveTurnForSteer={() => null}
-                        editingQueueItemId={null}
-                        onCancelQueueEdit={null}
-                        hasPendingApprovals={false}
-                        stopDisabled={false}
-                        onStopTurn={() => {
-                          stopCount += 1;
-                          handle.store.getState().stopTurn();
-                        }}
-                        workspaceControls={null}
-                        workspaceAvailability={{
-                          status: "ready",
-                          disabledHint: null,
-                        }}
-                        topSpacing="normal"
-                        topSlot={null}
-                        restingSandbox={null}
-                      />
-                    </ComposerFocusLayoutContext>
-                  </ChatDockCompactStripProvider>
-                </ChatDockRowLeadContext>
+                  </ComposerFocusLayoutContext>
+                </ChatDockCompactStripProvider>
               </ChatDiffTargetContext.Provider>
             </TabHostContext.Provider>
-          </LowerSurfacesShell>
+          </div>
         </div>
       </CourierSkinContext>
     </LayoutOverrideContext>

@@ -450,7 +450,6 @@ export function SandboxKeepDialog(props: SandboxDialogProps): ReactNode {
             <p className="wrap-anywhere">{`${paidByLine(payer)} while awake.`}</p>
           )}
           <p>{idle}</p>
-          <p>Listed under Sandboxes you started</p>
           {configuration === null ? null : (
             <p className="text-ui-xs text-muted-foreground">
               {`${configurationLabel(configurationCopy(configuration))}'s defaults; change them on the row afterwards.`}

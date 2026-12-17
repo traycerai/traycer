@@ -29,10 +29,15 @@ import type { EnvironmentDescriptorV11 } from "@traycer/protocol/host/environmen
 import type { HostOwnershipResult } from "@traycer-clients/shared/host-client/host-ownership";
 import { recordNegotiatedHostManifest } from "@traycer-clients/shared/host-transport/negotiated-manifest-registry";
 import { sendableCodexHandlers } from "./landing-sendable-host";
+import {
+  installNewTaskRealScreen,
+  stackTerminalsUnderBots,
+} from "./new-task-real-screen-host";
 import { credentialsIdentityFromAuthenticatedUser } from "@traycer-clients/shared/auth/auth-validation";
 import { createAuthenticatedUserFixture } from "@traycer-clients/shared/test-fixtures/authenticated-user";
 import { LandingTerminalHost } from "@/components/home/terminal-panel/landing-terminal-host";
 import { TabNavigationRouteBridge } from "@/components/layout/bridges/tab-navigation-route-bridge";
+import { EpicSessionControllerBridge } from "@/providers/epic-session-controller-bridge";
 import { NewTaskActionHost } from "@/components/task-bots/new-conversation-actions-host";
 import { TopLevelSurfaceActivationProvider } from "@/components/layout/top-level-surface-activation-provider";
 import { TopLevelTabHost } from "@/components/layout/top-level-tab-host";
@@ -58,7 +63,12 @@ import { ThemeProvider } from "@/providers/theme-provider";
 import { useAuthStore, type EpicShareableTeam } from "@/stores/auth/auth-store";
 import { extractPlainTextFromComposerJSONContent } from "@/lib/composer/tiptap-json-content";
 import { useLandingDraftStore } from "@/stores/home/landing-draft-store";
+import { taskReservationsSnapshot } from "@/stores/home/pending-task";
+import { WsStreamClient } from "@traycer-clients/shared/host-transport/ws-stream-client";
+import { RemoteStreamClient } from "@traycer-clients/shared/host-transport/remote/remote-stream-client";
+import { getHeaderTabs } from "@/stores/tabs/use-header-tabs";
 import { tabItemId, type PersistedTabStripLayout } from "@/stores/tabs/layout";
+import { setNewBotsDetailedView } from "@/stores/courier/courier-detailed-view-store";
 import { useSettingsStore } from "@/stores/settings/settings-store";
 import { useTabsStore } from "@/stores/tabs/store";
 import { useComposerRunSettingsStore } from "@/stores/composer/composer-run-settings-store";
@@ -109,14 +119,24 @@ recordNegotiatedHostManifest(localHost.hostId, {
 useComposerRunSettingsStore
   .getState()
   .setGlobalRunSettings(localHost.hostId, PICKED_SETTINGS, Date.now());
-useWorkspaceFoldersStore.getState().addResolvedFolders(localHost.hostId, [
-  {
-    path: "/home/fixture/project",
-    name: "project",
-    repoIdentifier: null,
-    hostId: localHost.hostId,
-  },
-]);
+// `?folders=none`: a Start Page whose draft has chosen no folder.
+const noFolder =
+  new URLSearchParams(window.location.search).get("folders") === "none";
+if (!noFolder) {
+  useWorkspaceFoldersStore.getState().addResolvedFolders(localHost.hostId, [
+    {
+      path: "/home/fixture/project",
+      name: "project",
+      repoIdentifier: null,
+      hostId: localHost.hostId,
+    },
+  ]);
+}
+
+// `?view=detailed`: the Start Page's new bots start in the Detailed view.
+if (new URLSearchParams(window.location.search).get("view") === "detailed") {
+  setNewBotsDetailedView(true);
+}
 
 const windowsBridgeValue = { bridge: null, hasHydrated: true } as const;
 
@@ -195,21 +215,130 @@ if (ownerTeam) {
   );
 }
 const heldOwnershipReads: Array<(result: HostOwnershipResult) => void> = [];
-let createRequests = 0;
+/** Each `epic.create`'s opening message as plain text (null when it named none), in arrival order. */
+const createdMessages: Array<string | null> = [];
+
+/** A stream the page opened: its method, its params as JSON, and who opened it. */
+interface StreamOpen {
+  readonly method: string;
+  readonly params: string;
+  readonly opener: string;
+}
+const streamOpens: StreamOpen[] = [];
+
+/**
+ * Records every stream the app opens, which `MockHostMessenger.calls` does not
+ * see: they go through the durable stream transport's clients. The leaf
+ * clients are wrapped where a session is created, so a wrapper client that
+ * delegates is not counted twice.
+ */
+Error.stackTraceLimit = 60;
+function recordStreamOpens(prototype: object, names: readonly string[]): void {
+  for (const name of names) {
+    const original: unknown = Reflect.get(prototype, name);
+    if (typeof original !== "function") continue;
+    Reflect.set(
+      prototype,
+      name,
+      function recorded(this: object, ...args: unknown[]) {
+        const [method, ...rest] = args;
+        const params = rest.map((arg): unknown => {
+          if (typeof arg !== "function") return arg;
+          try {
+            return Reflect.apply(arg, undefined, []);
+          } catch {
+            return null;
+          }
+        });
+        streamOpens.push({
+          method: String(method),
+          params: JSON.stringify(params),
+          opener: (new Error().stack ?? "")
+            .split("\n")
+            .slice(2, 40)
+            .map((line) => line.trim())
+            .join(" | "),
+        });
+        const session: unknown = Reflect.apply(original, this, args);
+        return session;
+      },
+    );
+  }
+}
+recordStreamOpens(WsStreamClient.prototype, [
+  "subscribeWithParamsProviderInternal",
+]);
+recordStreamOpens(RemoteStreamClient.prototype, [
+  "subscribeAtVersion",
+  "subscribeWithParamsProvider",
+  "subscribeWithParamsProviderAtVersion",
+]);
+declare global {
+  interface Window {
+    __recordedStreams?: () => readonly StreamOpen[];
+  }
+}
+window.__recordedStreams = () => streamOpens;
+/** Every messenger the app built: their request logs are the page's own. */
+const messengers: MockHostMessenger<HostRpcRegistry>[] = [];
 
 const pendingMode =
   new URLSearchParams(window.location.search).get("pending") === "1";
 const heldUploads = Promise.withResolvers<void>();
 let uploadCount = 0;
 let uploadReleased = false;
+/** In `?pending=1`, the held `epic.create`'s answer, settled by the spec. */
+const pendingCreate = Promise.withResolvers<{
+  readonly roomInfo: null;
+  readonly refusal?: {
+    readonly kind: "local-store-unavailable";
+    readonly message: string;
+    readonly remedy: string;
+  };
+}>();
+let createSettled = false;
+interface InstantTaskSendApi {
+  readonly uploads: () => number;
+  readonly released: () => boolean;
+  readonly release: () => void;
+  /** Answers the held `epic.create` as the host does once the task exists. */
+  readonly resolveCreate: () => void;
+  /** Answers the held `epic.create` with a refusal. */
+  readonly failCreate: () => void;
+  /** The draft's task reservation, as its Send fixed it. */
+  readonly reservation: () => {
+    readonly draftId: string;
+    readonly epicId: string;
+    readonly chatId: string;
+    readonly tabId: string;
+    readonly state: "reserved" | "adopted";
+  } | null;
+  /** Requests of `method` whose params name `epicId`, over every messenger. */
+  readonly requestsFor: (method: string, epicId: string) => number;
+  /** Every request (`method`) and stream (`stream:method`) naming any of `ids`, in order. */
+  readonly methodsFor: (ids: readonly string[]) => readonly string[];
+  /** The name the strip would draw for the tab of `ref` (`draft:<id>`, `epic:<id>`). */
+  readonly headerTabName: (ref: string) => string | null;
+}
 declare global {
   interface Window {
-    __instantTaskSend?: {
-      readonly uploads: () => number;
-      readonly released: () => boolean;
-      readonly release: () => void;
-    };
+    __instantTaskSend?: InstantTaskSendApi;
   }
+}
+/** Requests and stream opens whose params name any of `ids`, streams as `stream:<method>`. */
+function callsFor(...ids: readonly string[]): readonly string[] {
+  const names = (params: string): boolean =>
+    ids.some((id) => params.includes(id));
+  return [
+    ...messengers.flatMap((messenger) =>
+      messenger.calls
+        .filter((call) => names(JSON.stringify(call.params)))
+        .map((call) => call.method),
+    ),
+    ...streamOpens
+      .filter((open) => names(open.params))
+      .map((open) => `stream:${open.method}`),
+  ];
 }
 if (pendingMode) {
   window.__instantTaskSend = {
@@ -219,8 +348,58 @@ if (pendingMode) {
       uploadReleased = true;
       heldUploads.resolve();
     },
+    resolveCreate: () => {
+      createSettled = true;
+      pendingCreate.resolve({ roomInfo: null });
+    },
+    failCreate: () => {
+      createSettled = true;
+      pendingCreate.resolve({
+        roomInfo: null,
+        refusal: {
+          kind: "local-store-unavailable",
+          message: "Unable to create epic.",
+          remedy: "Retry.",
+        },
+      });
+    },
+    reservation: () => {
+      const [reservation = null] = taskReservationsSnapshot().values();
+      return reservation === null
+        ? null
+        : {
+            draftId: reservation.draftId,
+            epicId: reservation.epicId,
+            chatId: reservation.chatId,
+            tabId: reservation.tabId,
+            state: reservation.state,
+          };
+    },
+    requestsFor: (method, epicId) =>
+      callsFor(epicId).filter((candidate) => candidate === method).length,
+    methodsFor: (ids) => callsFor(...ids),
+    headerTabName: (ref) =>
+      getHeaderTabs().find((tab) => `${tab.kind}:${tab.id}` === ref)?.name ??
+      null,
   };
 }
+
+// `?ack=held`: the create is answered by the spec (`window.__newTaskRealScreen`).
+const ackHeld =
+  new URLSearchParams(window.location.search).get("ack") === "held";
+if (new URLSearchParams(window.location.search).get("stack") === "terminals") {
+  stackTerminalsUnderBots();
+}
+const heldCreate = ackHeld
+  ? installNewTaskRealScreen({
+      hostId: localHost.hostId,
+      userId: FIXTURE_USER_ID,
+      snapshotArtifact:
+        new URLSearchParams(window.location.search).get("artifact") === "1",
+      priorDraft: new URLSearchParams(window.location.search).get("prior"),
+      noFolder,
+    })
+  : null;
 
 let requestCounter = 0;
 const handlers: MockHandlerMap<HostRpcRegistry> = {
@@ -261,18 +440,38 @@ const handlers: MockHandlerMap<HostRpcRegistry> = {
   }),
   "epic.getTaskContexts": () => ({ tasks: {} }),
   "terminal.list": () => ({ sessions: [], homeCwd: "/home/fixture" }),
-  "epic.create": () => {
-    createRequests += 1;
+  ...(heldCreate === null
+    ? {}
+    : {
+        "epic.readChatAttachment": heldCreate.readChatAttachmentHandler,
+        "epic.listTaskHosts": () => ({ hosts: [] }),
+        "epic.listCollaborators": () => ({
+          collaborators: [],
+          collaboratorsAvailable: true,
+        }),
+      }),
+  "epic.create": (request) => {
+    const initialMessage = request.chat?.initialMessage ?? null;
+    createdMessages.push(
+      initialMessage === null
+        ? null
+        : extractPlainTextFromComposerJSONContent(initialMessage.content),
+    );
+    if (heldCreate !== null) return heldCreate.createHandler(request);
+    if (pendingMode && !createSettled) return pendingCreate.promise;
     return new Promise<never>(() => undefined);
   },
 };
 
-const messengerFactory: MessengerFactory<HostRpcRegistry> = ({ registry }) =>
-  new MockHostMessenger<HostRpcRegistry>({
+const messengerFactory: MessengerFactory<HostRpcRegistry> = ({ registry }) => {
+  const messenger = new MockHostMessenger<HostRpcRegistry>({
     registry,
     requestId: () => `new-draft-shortcut-${String(++requestCounter)}`,
     handlers,
   });
+  messengers.push(messenger);
+  return messenger;
+};
 
 export function SignedIn(props: {
   readonly children: ReactNode;
@@ -356,8 +555,6 @@ interface NewDraftShortcutApi {
   readonly activeDraftIntro: () => string | null;
   /** What the stored draft behind `surface` is marked as: `task`, `factory`, or `null` unmarked. */
   readonly introOf: (surface: string) => string | null;
-  /** The environment id the active draft's intro is marked under, or `null`. */
-  readonly activeDraftEnvironmentId: () => string | null;
   readonly editorText: (surface: string) => string | null;
   /** What the stored draft behind `surface` holds, drawn or not. */
   readonly storedText: (surface: string) => string | null;
@@ -370,6 +567,7 @@ interface NewDraftShortcutApi {
     outcome: "personal" | "network-error",
   ) => void;
   readonly createRequests: () => number;
+  readonly createdMessages: () => ReadonlyArray<string | null>;
 }
 
 declare global {
@@ -396,13 +594,6 @@ window.__newDraftShortcut = {
       .getState()
       .drafts.find((candidate) => `draft:${candidate.id}` === surface)?.intro
       ?.kind ?? null,
-  activeDraftEnvironmentId: () => {
-    const { activeDraftId, drafts } = useLandingDraftStore.getState();
-    return (
-      drafts.find((draft) => draft.id === activeDraftId)?.intro?.environment
-        .id ?? null
-    );
-  },
   editorText: (surface) => {
     const editor = document.querySelector(
       `[data-surface-ref="${surface}"] [data-testid="composer-editor"]`,
@@ -440,7 +631,8 @@ window.__newDraftShortcut = {
         : { kind: "network-error" };
     for (const resolve of heldOwnershipReads.splice(0)) resolve(result);
   },
-  createRequests: () => createRequests,
+  createRequests: () => createdMessages.length,
+  createdMessages: () => createdMessages,
 };
 
 function seedStartPage(): string {
@@ -467,15 +659,9 @@ function seedStartPage(): string {
 }
 
 const firstDraftId = seedStartPage();
-if (pendingMode) {
+if (pendingMode || ackHeld) {
   useLandingDraftStore.getState().setDraftIntro(firstDraftId, {
     kind: "task",
-    environment: {
-      id: "personal",
-      bucket: "personal",
-      ownerId: null,
-      hostId: null,
-    },
     badgeColor: null,
     openedAt: Date.now(),
     accountId: "new-draft-shortcut-user",
@@ -567,6 +753,7 @@ function buildRouter() {
                     <SignedIn>
                       <TabNavigationRouteBridge />
                       <NewTaskActionHost />
+                      <EpicSessionControllerBridge />
                       <OwnershipAnswer>
                         <AppSurface />
                       </OwnershipAnswer>
@@ -580,18 +767,20 @@ function buildRouter() {
       </QueryClientProvider>
     ),
   });
-  const indexRoute = createRoute({
-    getParentRoute: () => rootRoute,
-    path: "/",
-    component: () => null,
-  });
-  const draftRoute = createRoute({
-    getParentRoute: () => rootRoute,
-    path: "/draft/$draftId",
-    component: () => null,
-  });
+  const routes = [
+    "/",
+    "/draft/$draftId",
+    "/epics/$epicId",
+    "/epics/$epicId/$tabId",
+  ].map((path) =>
+    createRoute({
+      getParentRoute: () => rootRoute,
+      path,
+      component: () => null,
+    }),
+  );
   return createRouter({
-    routeTree: rootRoute.addChildren([indexRoute, draftRoute]),
+    routeTree: rootRoute.addChildren(routes),
     history: createMemoryHistory({
       initialEntries: [`/draft/${firstDraftId}`],
     }),

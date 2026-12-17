@@ -10,6 +10,7 @@ import type {
   PerWindowStatePatch,
   PerWindowStateUpdateAcknowledgement,
 } from "../../../ipc-contracts/window-types";
+import * as durableFile from "../../app/durable-file-write";
 import { DesktopAuthSession } from "../../auth/desktop-auth-session";
 import { FakeClock } from "../../desktop-state/__tests__/desktop-state-test-support";
 import { DesktopStateAdmissions } from "../../desktop-state/desktop-state-admissions";
@@ -35,6 +36,9 @@ import {
   type PerWindowStateChange,
 } from "../per-window-state";
 import { landingStagingShown } from "../landing-staging-shown";
+import { landingDraftIntroSchema } from "@traycer-clients/shared/landing-draft-intro";
+import { parseJsonValue } from "../../../ipc-contracts/window-state-parsers";
+import { createDesktopPerWindowProjectionBridge } from "@/lib/windows/per-window-projection-debounce";
 
 const logger = {
   warn: vi.fn(),
@@ -342,6 +346,232 @@ describe("PerWindowState + EpicWindowOwnership persistence", () => {
     };
   }
 
+  function stagedSourceDraft() {
+    const base = pendingReturnDraft("staged-source");
+    const intro = {
+      kind: "factory",
+      accountId: "alice",
+      hostId: "host-a",
+      openedAt: 1,
+      badgeColor: "blue",
+    };
+    return {
+      ...base,
+      closed: false,
+      content: null,
+      deviceOnly: { content: base.content, intro },
+    };
+  }
+
+  async function openStagedSource() {
+    const { accounts, bind, close, sends, store, windows } =
+      await openReturnWindows(join(tempDir, "desktop-windows.json"));
+    const sourceDraft = stagedSourceDraft();
+    const { admissionId } = accounts.current();
+    try {
+      sends.load();
+      await bind("source");
+      await bind("destination");
+      const seed = windows.update("source", {
+        landingAdmissionId: admissionId,
+        landingDraftEdits: [
+          { kind: "create", draft: sourceDraft, clearRevision: 0 },
+        ],
+      });
+      await store.flush();
+      await seed;
+
+      const move = () =>
+        windows.moveLandingDraftWhenReady("source", "destination", {
+          draftId: sourceDraft.id,
+          current: () => true,
+          marked: {
+            attemptId: "attempt",
+            recoveryDraftId: "recovery",
+            ownershipEpoch: null,
+            clearRevision: 0,
+            witness: () => "witness",
+          },
+        });
+      return { close, windows, sourceDraft, admissionId, move };
+    } catch (error) {
+      await close();
+      throw error;
+    }
+  }
+
+  it("rejects the failed write but admits a marked move when the queued sibling save restores durability", async () => {
+    const { close, windows, sourceDraft, move } = await openStagedSource();
+    const failure = new Error("first window write failed");
+    const write = vi
+      .spyOn(durableFile, "writeFileDurably")
+      .mockRejectedValueOnce(failure);
+    try {
+      vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+      const first = windows.update("source", { activeRoute: "/settings" });
+      vi.advanceTimersToNextTimer();
+      const sibling = windows.update("destination", {
+        activeRoute: "/settings/general",
+      });
+      const pending = move();
+      vi.useRealTimers();
+
+      await expect(first).rejects.toBe(failure);
+      await sibling;
+      const transfer = await pending;
+      if (transfer === null) throw new Error("marked move proof was refused");
+      await transfer.accepted;
+      expect(transfer.draft.id).toBe(sourceDraft.id);
+      expect(transfer.readSourceMove?.("source", "reply")).toMatchObject({
+        attemptId: "attempt",
+        witnessId: "witness",
+      });
+    } finally {
+      vi.useRealTimers();
+      write.mockRestore();
+      await close();
+    }
+  });
+
+  it.each(
+    [100, 50, 20, 0].flatMap((batchMs) =>
+      [75, 110].flatMap((editAt) =>
+        ["marked move", "staged removal"].map((proof) => ({
+          batchMs,
+          editAt,
+          proof,
+        })),
+      ),
+    ),
+  )(
+    "waits for the sibling file edit before $proof (batch $batchMs ms, edit +$editAt ms)",
+    async ({ batchMs, editAt, proof }) => {
+      const { close, windows, sourceDraft, admissionId, move } =
+        await openStagedSource();
+      const projection = createDesktopPerWindowProjectionBridge({
+        update: (patch) =>
+          windows.update("source", {
+            ...patch,
+            landingAdmissionId: admissionId,
+          }),
+      });
+      try {
+        vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+        const schedule = globalThis.setTimeout;
+        const timer = vi
+          .spyOn(globalThis, "setTimeout")
+          .mockImplementation((handler, delay, ...args) =>
+            schedule(handler, delay === 100 ? batchMs : delay, ...args),
+          );
+        const sourceReceipt = projection.update({ activeRoute: "/settings" });
+        await vi.advanceTimersByTimeAsync(editAt);
+        const separate = editAt >= batchMs;
+        if (separate) await sourceReceipt;
+        const siblingReceipt = windows.update("destination", {
+          activeRoute: "/settings/general",
+        });
+        timer.mockRestore();
+        const ordinaryDrain = projection.flush();
+        if (!separate) await vi.advanceTimersByTimeAsync(batchMs - editAt);
+        await ordinaryDrain;
+        await sourceReceipt;
+
+        const expected = windows
+          .get("source")
+          .landingDrafts.find(({ id }) => id === sourceDraft.id);
+        if (expected === undefined) throw new Error("missing staged source");
+        const prove = async () => {
+          if (proof === "staged removal")
+            return windows.removeStagedLandingDraft(
+              "source",
+              "alice",
+              admissionId,
+              0,
+              expected,
+              () => true,
+            );
+          const transfer = await move();
+          if (transfer === null) return false;
+          await transfer.accepted;
+          return (
+            transfer.readSourceMove?.("source", "reply")?.attemptId ===
+            "attempt"
+          );
+        };
+        // Let the sibling write start, then return subsequent writes to real time.
+        if (!separate) vi.useRealTimers();
+        const result = prove();
+        if (separate) {
+          expect(windows.get("source").landingDrafts).toEqual([expected]);
+          vi.advanceTimersByTime(batchMs);
+          vi.useRealTimers();
+        }
+        await siblingReceipt;
+        await expect(result).resolves.toBe(true);
+      } finally {
+        vi.useRealTimers();
+        projection.dispose();
+        await close();
+      }
+    },
+  );
+
+  it("removes a staged draft whose saved marker still carries what an older build stored, against the marker as the renderer reads it", async () => {
+    const { accounts, bind, close, sends, store, windows } =
+      await openReturnWindows(join(tempDir, "desktop-windows.json"));
+    const base = stagedSourceDraft();
+    const savedIntro = {
+      ...base.deviceOnly.intro,
+      kind: "task",
+      badgeColor: null,
+      environment: {
+        id: "personal",
+        bucket: "personal",
+        ownerId: null,
+        hostId: null,
+      },
+      provisional: true,
+    };
+    const saved = {
+      ...base,
+      deviceOnly: { content: base.deviceOnly.content, intro: savedIntro },
+    };
+    // The renderer reads the marker through the shared schema when it hydrates
+    // the draft, and projects it back as it read it.
+    const readIntro = parseJsonValue(landingDraftIntroSchema.parse(savedIntro));
+    if (readIntro === undefined) throw new Error("the marker is not JSON");
+    const rendererProjection = {
+      ...saved,
+      deviceOnly: { content: base.deviceOnly.content, intro: readIntro },
+    };
+    const { admissionId } = accounts.current();
+    try {
+      sends.load();
+      await bind("source");
+      await windows.update("source", {
+        landingAdmissionId: admissionId,
+        landingDraftEdits: [{ kind: "create", draft: saved, clearRevision: 0 }],
+        activeLandingDraftId: saved.id,
+        activeRoute: `/draft/${saved.id}`,
+      });
+      await store.flush();
+
+      expect(
+        await windows.removeStagedLandingDraft(
+          "source",
+          "alice",
+          admissionId,
+          0,
+          rendererProjection,
+          () => true,
+        ),
+      ).toBe(true);
+      expect(windows.get("source").landingDrafts).toEqual([]);
+    } finally {
+      await close();
+    }
+  });
+
   it.each([
     "original",
     "moved in",
@@ -354,26 +584,8 @@ describe("PerWindowState + EpicWindowOwnership persistence", () => {
   ])("proves the staged removal for its own receipt: %s", async (lane) => {
     const { accounts, bind, close, sends, store, windows } =
       await openReturnWindows(join(tempDir, "desktop-windows.json"));
-    const base = pendingReturnDraft("staged-source");
-    const intro = {
-      kind: "factory",
-      environment: {
-        id: "personal",
-        bucket: "personal",
-        ownerId: null,
-        hostId: null,
-      },
-      accountId: "alice",
-      hostId: "host-a",
-      openedAt: 1,
-      badgeColor: "blue",
-    };
-    const draft = {
-      ...base,
-      closed: false,
-      content: null,
-      deviceOnly: { content: base.content, intro },
-    };
+    const draft = stagedSourceDraft();
+    const { intro } = draft.deviceOnly;
     const replacement = {
       ...draft,
       deviceOnly: { content: { type: "doc", content: [] }, intro },

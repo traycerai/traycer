@@ -2,12 +2,14 @@ import { describe, it, expect, afterEach, vi } from "vitest";
 import type { ReactNode } from "react";
 import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 import type {
+  PrActivityItem,
   PrActivitySection,
   PrDetailCore,
   PrReviewThread,
   PrReviewThreadsSection,
 } from "@traycer/protocol/host/pr-schemas";
 import { PrDetailConversation } from "@/components/epic-canvas/pr/pr-detail-conversation";
+import type { PrQuoteTo } from "@/lib/pr/pr-quote";
 
 /**
  * The Feedback tab, over the case that motivated review threads: a bot review
@@ -124,6 +126,15 @@ function thread(args: {
   };
 }
 
+const ONE_FINDING = thread({
+  id: "t1",
+  reviewId: "PRR_1",
+  isResolved: false,
+  line: 10,
+  body: "Note.",
+  totalCommentCount: 1,
+});
+
 function threads(list: readonly PrReviewThread[]): PrReviewThreadsSection {
   return { observedAt: 1_000, threads: [...list], isTruncated: false };
 }
@@ -131,15 +142,16 @@ function threads(list: readonly PrReviewThread[]): PrReviewThreadsSection {
 function renderTab(args: {
   readonly activity: PrActivitySection;
   readonly reviewThreads: PrReviewThreadsSection;
-  readonly onQuoteThread: ((thread: PrReviewThread) => void) | null;
+  readonly quoteActivity: PrQuoteTo<PrActivityItem> | null;
+  readonly quoteThread: PrQuoteTo<PrReviewThread> | null;
 }): void {
   render(
     <PrDetailConversation
       core={core()}
       activity={args.activity}
       reviewThreads={args.reviewThreads}
-      onQuoteItem={null}
-      onQuoteThread={args.onQuoteThread}
+      quoteActivity={args.quoteActivity}
+      quoteThread={args.quoteThread}
     />,
   );
 }
@@ -170,7 +182,8 @@ describe("PrDetailConversation review threads", () => {
           totalCommentCount: 1,
         }),
       ]),
-      onQuoteThread: null,
+      quoteActivity: null,
+      quoteThread: null,
     });
 
     // The review card is still one card...
@@ -212,7 +225,8 @@ describe("PrDetailConversation review threads", () => {
           totalCommentCount: 1,
         }),
       ]),
-      onQuoteThread: null,
+      quoteActivity: null,
+      quoteThread: null,
     });
 
     // The open one renders in full - the tab is about what is still blocking.
@@ -244,7 +258,8 @@ describe("PrDetailConversation review threads", () => {
           totalCommentCount: 1,
         }),
       ]),
-      onQuoteThread: null,
+      quoteActivity: null,
+      quoteThread: null,
     });
 
     expect(screen.queryByTestId("pr-detail-activity-event")).toBeNull();
@@ -265,7 +280,8 @@ describe("PrDetailConversation review threads", () => {
           totalCommentCount: 1,
         }),
       ]),
-      onQuoteThread: null,
+      quoteActivity: null,
+      quoteThread: null,
     });
 
     expect(screen.getByText("src/domain/git/git-service.ts:1120")).toBeTruthy();
@@ -285,7 +301,8 @@ describe("PrDetailConversation review threads", () => {
           totalCommentCount: 4,
         }),
       ]),
-      onQuoteThread: null,
+      quoteActivity: null,
+      quoteThread: null,
     });
 
     expect(screen.getByText(/3 more replies on GitHub/u)).toBeTruthy();
@@ -304,7 +321,8 @@ describe("PrDetailConversation review threads", () => {
           totalCommentCount: 1,
         }),
       ]),
-      onQuoteThread: null,
+      quoteActivity: null,
+      quoteThread: null,
     });
 
     expect(screen.getByTestId("pr-detail-orphan-threads")).toBeTruthy();
@@ -328,7 +346,8 @@ describe("PrDetailConversation review threads", () => {
           totalCommentCount: 1,
         }),
       ]),
-      onQuoteThread: () => {},
+      quoteActivity: null,
+      quoteThread: { recipientTitle: "Release helper", quote: () => {} },
     });
 
     const button = screen.getByTestId("pr-detail-thread-quote");
@@ -357,11 +376,61 @@ describe("PrDetailConversation review threads", () => {
     renderTab({
       activity: activity([botReview("PRR_1", "Actionable comments posted: 1")]),
       reviewThreads: threads([only]),
-      onQuoteThread: (each) => quoted.push(each),
+      quoteActivity: null,
+      quoteThread: {
+        recipientTitle: "Release helper",
+        quote: (each) => quoted.push(each),
+      },
     });
 
     fireEvent.click(screen.getByTestId("pr-detail-thread-quote"));
     expect(quoted).toEqual([only]);
+  });
+
+  it("names the recipient in each quote button's label, and quotes the review it sits on", () => {
+    const review = botReview("PRR_1", "Actionable comments posted: 1");
+    const quoted: PrActivityItem[] = [];
+    renderTab({
+      activity: activity([review]),
+      reviewThreads: threads([ONE_FINDING]),
+      quoteActivity: {
+        recipientTitle: "Release helper",
+        quote: (each) => quoted.push(each),
+      },
+      quoteThread: { recipientTitle: "Release helper", quote: () => {} },
+    });
+
+    fireEvent.click(
+      screen.getByRole("button", {
+        name: "Quote coderabbitai's review to Release helper",
+      }),
+    );
+    expect(quoted).toEqual([review]);
+    expect(
+      screen.getByRole("button", {
+        name: "Quote the inline comment on src/domain/git/git-service.ts:10 to Release helper",
+      }),
+    ).toBeTruthy();
+  });
+
+  it("disables the quote buttons while the task has no recipient to name", () => {
+    renderTab({
+      activity: activity([botReview("PRR_1", "Actionable comments posted: 1")]),
+      reviewThreads: threads([ONE_FINDING]),
+      quoteActivity: null,
+      quoteThread: null,
+    });
+
+    for (const name of [
+      "Quote coderabbitai's review",
+      "Quote the inline comment on src/domain/git/git-service.ts:10",
+    ]) {
+      expect(
+        screen
+          .getByRole<HTMLButtonElement>("button", { name })
+          .hasAttribute("disabled"),
+      ).toBe(true);
+    }
   });
 
   it("renders the anchoring hunk as a diff, not as a grey block of text", () => {
@@ -380,7 +449,8 @@ describe("PrDetailConversation review threads", () => {
           totalCommentCount: 1,
         }),
       ]),
-      onQuoteThread: null,
+      quoteActivity: null,
+      quoteThread: null,
     });
 
     const patch = screen.getByTestId("diff-patch");
@@ -407,7 +477,8 @@ describe("PrDetailConversation review threads", () => {
       reviewThreads: threads([
         { ...headerless, diffHunk: "+  const cap = 5;" },
       ]),
-      onQuoteThread: null,
+      quoteActivity: null,
+      quoteThread: null,
     });
 
     expect(
@@ -439,7 +510,8 @@ describe("PrDetailConversation review threads", () => {
           totalCommentCount: 1,
         }),
       ]),
-      onQuoteThread: null,
+      quoteActivity: null,
+      quoteThread: null,
     });
 
     expect(screen.queryAllByTestId("diff-patch")).toHaveLength(0);
@@ -471,7 +543,8 @@ describe("PrDetailConversation review threads", () => {
           totalCommentCount: 1,
         }),
       ]),
-      onQuoteThread: null,
+      quoteActivity: null,
+      quoteThread: null,
     });
 
     fireEvent.click(screen.getByText("src/domain/git/git-service.ts:10"));
@@ -508,7 +581,8 @@ describe("PrDetailConversation review threads", () => {
           totalCommentCount: 1,
         }),
       ]),
-      onQuoteThread: null,
+      quoteActivity: null,
+      quoteThread: null,
     });
 
     expect(screen.getAllByTestId("pr-detail-resolved-thread")).toHaveLength(2);
@@ -530,7 +604,8 @@ describe("PrDetailConversation review threads", () => {
           totalCommentCount: 1,
         }),
       ]),
-      onQuoteThread: null,
+      quoteActivity: null,
+      quoteThread: null,
     });
 
     // The review's own stamp and its finding's stamp.

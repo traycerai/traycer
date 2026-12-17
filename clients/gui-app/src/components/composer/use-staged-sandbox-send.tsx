@@ -12,6 +12,7 @@ import {
   type ReactNode,
 } from "react";
 import { queryOptions, useQueryClient } from "@tanstack/react-query";
+import { sandboxCapacityWait } from "@traycer-clients/shared/host-client/sandbox-control";
 import type {
   SandboxSummary,
   SandboxVerbGesture,
@@ -46,6 +47,7 @@ import { useRunnerHostOrNull } from "@/providers/use-runner-host";
 import {
   priceClause,
   stageBalanceMc,
+  stageNeedsCredits,
   stagePrice,
   stageProviderForShape,
   stageSmallestShape,
@@ -89,6 +91,7 @@ import {
   holdHandoffOwner,
   wakeHandoffOwner,
   markStagedSandboxInUse,
+  preparingDraft,
   stagedSandboxMoveInFlight,
   readStagedSandbox,
   stagedSandboxLineage,
@@ -120,6 +123,11 @@ export function stagedSandboxFallbackName(text: string): string {
 }
 
 export interface StagedSandboxSend {
+  /** Prepare a quoted sandbox without capturing a message or opening a terminal. */
+  readonly preparation: {
+    readonly run: (fresh: boolean) => void;
+    readonly costLine: string;
+  } | null;
   /**
    * Called first by a terminal's start. `true` when the stage took it (phase
    * 1 started, or is already running): the surface starts nothing. `false`
@@ -387,7 +395,7 @@ export function useStagedSandboxSend(input: {
           ownerId,
           sendTaken:
             (current.sendTaken && (current.chatLaunch ?? null) === null) ||
-            (claimsSend && !current.openTerminal),
+            (claimsSend && !current.openTerminal && !preparingDraft(current)),
         });
       }
       run(fresh);
@@ -530,7 +538,11 @@ export function useStagedSandboxSend(input: {
       </>
     );
 
-  return { intercept, line };
+  return {
+    intercept,
+    line,
+    preparation: facts?.canPrepare ? { run, costLine: facts.costLine } : null,
+  };
 }
 
 /**
@@ -553,6 +565,31 @@ function stopOffered(
   return row?.state === "awake" && !waking;
 }
 
+function stagedCapacityWaitSummary(
+  stage: StagedSandbox | null,
+  row: SandboxSummary | undefined,
+  listFailed: boolean,
+): SandboxSummary | undefined {
+  if (
+    stage?.phase !== "creating" ||
+    stage.failure !== null ||
+    listFailed ||
+    row === undefined ||
+    sandboxCapacityWait(row) === null
+  )
+    return undefined;
+  const hostId =
+    stage.createdHostId ??
+    (stage.target.kind === "existing" ? stage.target.hostId : null);
+  if (row.hostId !== hostId) return undefined;
+  if (
+    typeof stage.wakeOperationId === "string" &&
+    stage.wakeOperationId !== row.wakeOperationId
+  )
+    return undefined;
+  return row;
+}
+
 /**
  * The facts the setup line reads beyond its stage: the cost line, and for the
  * shape refusal the region, the shape and whether a smaller one is affordable.
@@ -560,7 +597,7 @@ function stopOffered(
  */
 export function useSetupLineFacts(
   stage: StagedSandbox | null,
-): SandboxSetupLineFacts | null {
+): (SandboxSetupLineFacts & { readonly canPrepare: boolean }) | null {
   const user = useAuthUser().data ?? null;
   const teamBalanceMc = useTeamBundleBalances();
   const catalogue = useSandboxCatalogue(stage !== null).data ?? null;
@@ -580,6 +617,11 @@ export function useSetupLineFacts(
   const sandboxResting =
     stageRow?.state === "suspended" || stageRow?.state === "stopped";
   const sandboxWakeRefusalMessage = stagedWakeRefusalMessage(stage, stageRow);
+  const capacityWaitSummary = stagedCapacityWaitSummary(
+    stage,
+    stageRow,
+    sandboxList.isError,
+  );
   const operation = useSandboxOperation(stageSandboxId ?? "");
   const sandboxStoppable = stopOffered(
     stage,
@@ -606,6 +648,7 @@ export function useSetupLineFacts(
     if (stage === null) return null;
     if (stage.target.kind === "existing" || catalogue === null) {
       return {
+        canPrepare: false,
         costLine: priceClause({
           configuration: stage.target.configuration,
           price: existingPrice,
@@ -622,6 +665,7 @@ export function useSetupLineFacts(
         sandboxStoppable,
         sandboxResting,
         sandboxWakeRefusalMessage,
+        capacityWaitSummary,
       };
     }
     const { shape, configuration } = stage.target;
@@ -632,6 +676,13 @@ export function useSetupLineFacts(
         (candidate) => candidate.id === shape.region,
       ) ?? null;
     return {
+      canPrepare:
+        configuration.kind === "personal" &&
+        price !== null &&
+        !stageNeedsCredits(
+          stageBalanceMc(user, configuration, teamBalanceMc),
+          price,
+        ),
       costLine: priceClause({
         configuration,
         price,
@@ -658,6 +709,7 @@ export function useSetupLineFacts(
       sandboxStoppable,
       sandboxResting,
       sandboxWakeRefusalMessage,
+      capacityWaitSummary,
     };
   }, [
     catalogue,
@@ -667,6 +719,7 @@ export function useSetupLineFacts(
     sandboxResting,
     sandboxStoppable,
     sandboxWakeRefusalMessage,
+    capacityWaitSummary,
     stage,
     teamBalanceMc,
     user,
@@ -1269,6 +1322,16 @@ function handoffLaunch(
   return { kind: "scope", scope: launchScope };
 }
 
+/** A modal prepares synchronously. A landing draft may still be binding its workspace. */
+function finishDraftPreparation(
+  surfaceKey: string,
+  stage: StagedSandbox,
+  prepared: boolean | void,
+): void {
+  if (prepared === false || readStagedSandbox(surfaceKey) !== stage) return;
+  useStagedSandboxStore.getState().clear(surfaceKey);
+}
+
 /** Record the surface's preparation for the new host while its stage still owns this lineage. */
 function recordHandoffPreparation(
   pass: HandoffPass,
@@ -1527,6 +1590,15 @@ export function useStagedSandboxHandoff(input: {
     if (gate.kind === "stop") {
       if (gate.forget) handedOffRef.current = null;
       return gate.release;
+    }
+    if (preparingDraft(current)) {
+      // A draft start only prepares the workspace. Send remains explicit.
+      finishDraftPreparation(
+        surfaceKey,
+        current,
+        prepareHandoff(preparedHostId),
+      );
+      return;
     }
     const retryAuthority = gate.retryAuthority;
     const launch = handoffLaunch(

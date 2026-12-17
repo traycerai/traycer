@@ -19,6 +19,7 @@ import type {
   ToolCallQuotedPersonMessage,
   ToolCallPersonReaction,
   ToolCallNextSteps,
+  ToolCallSkillChange,
   WorkflowActivityEntry,
   WorkflowMeta,
 } from "@traycer/protocol/persistence/epic/schemas";
@@ -237,6 +238,13 @@ function withNextSteps(steps: ToolCallNextSteps | undefined): {
   nextSteps?: ToolCallNextSteps;
 } {
   return steps === undefined ? {} : { nextSteps: steps };
+}
+
+/** The block's `skillChange` key: present only when there is one. */
+function withSkillChange(change: ToolCallSkillChange | undefined): {
+  skillChange?: ToolCallSkillChange;
+} {
+  return change === undefined ? {} : { skillChange: change };
 }
 
 // THE single rule for how a turn's terminal outcome maps to the status its
@@ -1139,6 +1147,7 @@ export function accumulateEvent(
             event.personReaction ?? existing.personReaction,
           ),
           ...withNextSteps(event.nextSteps ?? existing.nextSteps),
+          ...withSkillChange(event.skillChange ?? existing.skillChange),
           ...(event.externalReply === undefined
             ? {}
             : {
@@ -1192,6 +1201,7 @@ export function accumulateEvent(
           ...withQuotedPersonMessage(event.quotedPersonMessage),
           ...withPersonReaction(event.personReaction),
           ...withNextSteps(event.nextSteps),
+          ...withSkillChange(event.skillChange),
           ...(event.externalReply === undefined
             ? {}
             : { externalReply: event.externalReply }),

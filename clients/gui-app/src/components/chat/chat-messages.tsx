@@ -278,7 +278,14 @@ import {
 import { CourierThreadProvider } from "@/components/courier/courier-thread-provider";
 import { isTransientLiveAssistantMessageId } from "@/lib/chat/transient-live-assistant-message-id";
 import {
+  isExchangeOnly,
+  type CourierExchangePeers,
+} from "@/components/courier/courier-bot-exchanges";
+import { useCourierExchangePeers } from "@/components/courier/use-courier-exchange-peers";
+import {
   courierHidesUnloadedRow,
+  courierRowsAdjacent,
+  joinCourierLinesAcrossRows,
   projectCourierTranscript,
 } from "@/components/courier/courier-transcript-projection";
 import { requestIdOfAnswerMessage } from "@/components/chat/segments/use-request-session";
@@ -460,6 +467,10 @@ interface LayoutWaiter {
  */
 type RenderedWindow = "unmeasured" | "measured" | "empty";
 
+function isExchangeOnlyTurn(message: ChatMessageModel): boolean {
+  return message.role === "assistant" && isExchangeOnly(message.segments);
+}
+
 /**
  * What a conversation's list draws: the projection of its rows, except an
  * old chat's old part, which is drawn classic and so passes through whole.
@@ -468,20 +479,22 @@ type RenderedWindow = "unmeasured" | "measured" | "empty";
 function courierRenderedMessages(input: {
   readonly messages: readonly ChatMessageModel[];
   readonly judgingApprovalIds: ReadonlySet<string>;
+  readonly exchangePeers: CourierExchangePeers;
   readonly cut: OldHistoryCut | null;
 }): readonly ChatMessageModel[] {
-  const { messages, judgingApprovalIds, cut } = input;
-  if (cut === null) {
-    return projectCourierTranscript({ messages, judgingApprovalIds });
-  }
+  const { messages, judgingApprovalIds, exchangePeers, cut } = input;
+  const project = (rows: readonly ChatMessageModel[]) =>
+    projectCourierTranscript({
+      messages: rows,
+      judgingApprovalIds,
+      exchangePeers,
+    });
+  if (cut === null) return project(messages);
   const old = messages.filter((message) => isOldHistoryRow(cut, message));
   if (old.length === messages.length) return messages;
   return [
     ...old,
-    ...projectCourierTranscript({
-      messages: messages.filter((message) => !isOldHistoryRow(cut, message)),
-      judgingApprovalIds,
-    }),
+    ...project(messages.filter((message) => !isOldHistoryRow(cut, message))),
   ];
 }
 
@@ -3125,6 +3138,7 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
   // ordinal, so the window and its hydration do not move.
   const courierSkin = useCourierSkin();
   const judgingApprovalIds = useCourierJudgingApprovals();
+  const exchangePeers = useCourierExchangePeers();
   // An old chat's cut: its old part is drawn classic, whole until the person
   // writes again and folded after. The fold is closed whenever the chat opens.
   const oldHistory = useCourierOldHistory();
@@ -3182,11 +3196,18 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
           ? courierRenderedMessages({
               messages,
               judgingApprovalIds,
+              exchangePeers,
               cut: oldHistoryCutNow,
             })
           : messages,
       ),
-    [courierSkin, judgingApprovalIds, messages, oldHistoryCutNow],
+    [
+      courierSkin,
+      exchangePeers,
+      judgingApprovalIds,
+      messages,
+      oldHistoryCutNow,
+    ],
   );
   // Where each person's answer to a request sits against the request in what
   // this view draws, which decides whether the answer draws and whether the
@@ -3206,10 +3227,17 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
   // What the list draws. Every part-key lookup (the reader anchor, block
   // jumps, activity-group reveal) reads this same sequence so a bot view's
   // split turns resolve to the parts the list actually built.
-  const renderedMessages = useMemo(
-    () => withoutHiddenRequestAnswers(viewMessages, requestAnswers),
-    [viewMessages, requestAnswers],
-  );
+  // A bot view joins its lines last, once the answers it does not draw have
+  // left, so a hidden answer between two lines does not keep them apart.
+  const renderedMessages = useMemo(() => {
+    const shown = withoutHiddenRequestAnswers(viewMessages, requestAnswers);
+    return courierSkin
+      ? joinCourierLinesAcrossRows(
+          shown,
+          courierRowsAdjacent(messages, transcriptWindow),
+        )
+      : shown;
+  }, [courierSkin, messages, requestAnswers, transcriptWindow, viewMessages]);
   const [savedForView, setSavedForView] = useState(
     () => pendingHydrationRestore(identity) ?? peekSavedChatTabState(identity),
   );
@@ -8456,8 +8484,17 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
   // completions. They feed both the shared region and the "New reply" latch;
   // the separate fallback observer never changes that latch. It reads the rows
   // this view draws, so a bot turn the bot view hides announces nothing.
+  // A bot turn of nothing but lines naming the chats it messaged told the
+  // person nothing: no reply to announce, mark as new, run or read aloud.
+  const replyMessages = useMemo(
+    () =>
+      renderedMessages.some(isExchangeOnlyTurn)
+        ? renderedMessages.filter((message) => !isExchangeOnlyTurn(message))
+        : renderedMessages,
+    [renderedMessages],
+  );
   const announcement = useChatAnnouncements({
-    messages: renderedMessages,
+    messages: replyMessages,
     baselineEpoch,
     coldRewrittenMessageIds,
     hydrationSequence,
@@ -8466,12 +8503,12 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
   // fold is no new reply.
   const newestCompletionFolded = useRef(false);
   useLayoutEffect(() => {
-    const newest = renderedMessages.findLast(
+    const newest = replyMessages.findLast(
       (message) => message.role === "assistant",
     );
     newestCompletionFolded.current =
       newest !== undefined && hiddenByFold(newest);
-  }, [hiddenByFold, renderedMessages]);
+  }, [hiddenByFold, replyMessages]);
   useLayoutEffect(() => {
     if (announcement === null) return;
     // Turn completion below the fold stays anchored - no
@@ -8486,7 +8523,7 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
 
   // The last reply this view draws: a bot turn the bot view hides neither
   // runs nor rests as far as its reader is concerned.
-  const lastAssistantMessage = renderedMessages
+  const lastAssistantMessage = replyMessages
     .filter((message) => message.role === "assistant" && !hiddenByFold(message))
     .at(-1);
   const turnRunning =

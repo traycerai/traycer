@@ -20,12 +20,9 @@ export function NewTaskIdeas(props: {
   readonly boxHoldsAnything: boolean;
   /** A send in flight, or the draft is being sent from elsewhere. */
   readonly editorBusy: boolean;
-  /** A send held for the environment directory, which will take the box's text. */
-  readonly sendHeld: boolean;
   readonly onPick: (text: string) => void;
 }): ReactNode {
-  const offered =
-    !props.boxHoldsAnything && !props.editorBusy && !props.sendHeld;
+  const offered = !props.boxHoldsAnything && !props.editorBusy;
   return (
     <div
       data-testid="new-task-ideas"

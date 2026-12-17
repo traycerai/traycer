@@ -27,12 +27,14 @@ import {
   FileDiff,
   FilePlus,
   Eye,
+  EyeClosed,
   GitPullRequest,
   Lock,
   Smartphone,
   SplitSquareHorizontal,
   SplitSquareVertical,
   Trash2,
+  ArrowLeftRight,
   X,
 } from "lucide-react";
 import { LayoutGroup, useReducedMotion, type Transition } from "motion/react";
@@ -330,14 +332,19 @@ export function TabStrip(props: TabStripProps) {
   // `indicatorState` only ever answers about the rows its own host holds: the
   // active-host read left host B's `pendingFork` permanently dark and could
   // light a tab from an unrelated chat on A that shares its host-minted id.
+  const sessionReady = useMaybeOpenEpicHandle() !== null;
   const indicatorScopes = useMemo(
     () =>
-      chatIndicatorHostScopes(
-        tabs.flatMap((tab) =>
-          tab.type === "chat" ? [{ hostId: tab.hostId, chatId: tab.id }] : [],
-        ),
-      ),
-    [tabs],
+      sessionReady
+        ? chatIndicatorHostScopes(
+            tabs.flatMap((tab) =>
+              tab.type === "chat"
+                ? [{ hostId: tab.hostId, chatId: tab.id }]
+                : [],
+            ),
+          )
+        : [],
+    [sessionReady, tabs],
   );
   // Every chat tab on this strip belongs to the strip's epic; naming the owner lets each host layer ask for its exact
   // `home: local` partition in mixed mode instead of the pendingFork-only
@@ -548,8 +555,8 @@ function shortenedTitleClass(
 /**
  * A tab's icon in the canvas strip and wherever a tile is listed by its tab's
  * icon. A chat tab wears what {@link TaskChatTabIcon} decides: a bot its
- * mascot, a thread the thread mark, an agent the worker mark over its status;
- * anything else the tab kind's icon.
+ * mascot with its state on the corner, a thread the thread mark, an agent the
+ * worker mark over its status; anything else the tab kind's icon.
  */
 export function TabItemIcon(props: {
   readonly epicId: string;
@@ -569,6 +576,7 @@ export function TabItemIcon(props: {
   if (chat === null) return icon;
   return (
     <TaskChatTabIcon
+      epicId={props.epicId}
       tab={chat}
       worker={
         <WorkerTabIcon
@@ -578,6 +586,7 @@ export function TabItemIcon(props: {
         />
       }
       fallback={icon}
+      botStateTile={props.tab.type === "chat" ? props.tab : null}
     />
   );
 }
@@ -600,7 +609,8 @@ interface ActiveChatTile {
  * in, the pick is also the view the bots made after it start in.
  * `onSwitched` runs after the switch, for the menu drawn over the chat to get
  * out of its way. A separator heads it, drawn only with the item, since it
- * opens a group of its own.
+ * opens a group of its own. Its eye is the chat's: open in Detailed view,
+ * shut in the conversation.
  */
 export function DetailedViewMenuItem(props: {
   readonly chat: ActiveChatTile;
@@ -623,7 +633,7 @@ export function DetailedViewMenuItem(props: {
           props.onSwitched();
         }}
       >
-        <Eye aria-hidden />
+        {detailed ? <Eye aria-hidden /> : <EyeClosed aria-hidden />}
         {detailed ? "Leave detailed view" : "Detailed view"}
       </DropdownMenuItem>
     </>
@@ -1638,6 +1648,10 @@ function renderFixedTabIcon(
       return <Lock className="size-3.5 shrink-0 text-muted-foreground" />;
     case "deleted-artifacts":
       return <Trash2 className="size-3.5 shrink-0 text-muted-foreground" />;
+    case "agent-conversation":
+      return (
+        <ArrowLeftRight className="size-3.5 shrink-0 text-muted-foreground" />
+      );
     case "simulator":
       return <Smartphone className="size-3.5 shrink-0 text-muted-foreground" />;
     default:

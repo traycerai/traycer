@@ -552,7 +552,7 @@ describe("row text", () => {
     expect(unnamed.preview).toBe("Agent");
   });
 
-  it("falls back to New agent for an untyped modal draft", () => {
+  it("falls back to New bot for an untyped modal draft", () => {
     const [row] = list({
       scope: LANDING_SCOPE,
       filter: "all",
@@ -563,7 +563,7 @@ describe("row text", () => {
         }),
       },
     });
-    expect(row.preview).toBe("New agent");
+    expect(row.preview).toBe("New bot");
   });
 });
 

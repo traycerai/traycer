@@ -1,0 +1,915 @@
+import "../../../../../__tests__/test-browser-apis";
+import { act, screen, waitFor, within } from "@testing-library/react";
+import userEvent, { type UserEvent } from "@testing-library/user-event";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import {
+  requireViewingHostClient,
+  type TeamPageHarness,
+} from "@/components/settings/environment/__tests__/team-configuration-test-support";
+import { reachableHost } from "@/components/settings/environment/__tests__/mcp-skills-test-support";
+import { useLandingDraftStore } from "@/stores/home/landing-draft-store";
+import { hostScopeOptionFixture } from "@/components/settings/host-scope/host-scope-fixture";
+import type { HostScopeOption } from "@/components/settings/host-scope/host-scope-model";
+import { mountTestSelectionAuthority } from "@/lib/host/test-support/selection-authority-fixture";
+import { setMobileApp } from "@/lib/mobile-app";
+import { skillStoreQueryKeys } from "@/lib/query-keys";
+import { __resetTabNavigationControllerForTesting } from "@/lib/tab-navigation";
+import {
+  SkillStoreShell,
+  ENVIRONMENT_ID,
+  SIGNED_IN_USER,
+  answered,
+  byBot,
+  diffLines,
+  findListRow,
+  listedSkill,
+  minutesAgo,
+  mountSkillsPage,
+  mountSkillsPageWithHandlers,
+  unmountSkillsPage,
+  waitingChange,
+  type ListedSkill,
+  type WaitingChange,
+} from "./skill-store-test-support";
+
+const personalHost = vi.hoisted(() => ({ hosts: [] as HostScopeOption[] }));
+const routerNavigation = vi.hoisted(() => ({
+  navigate: vi.fn(() => Promise.resolve()),
+}));
+const originalMatchMedia = window.matchMedia.bind(window);
+const REVIEW_HOST = { ...reachableHost, hostId: "mock-remote" };
+
+vi.mock("@tanstack/react-router", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@tanstack/react-router")>()),
+  useNavigate: () => routerNavigation.navigate,
+  useRouter: () => ({
+    navigate: routerNavigation.navigate,
+    history: { back: vi.fn() },
+    state: { location: { state: undefined } },
+  }),
+  useRouterState: () => false,
+}));
+
+vi.mock(
+  "@/components/settings/host-scope/use-host-scope",
+  async (importOriginal) => {
+    const actual =
+      await importOriginal<
+        typeof import("@/components/settings/host-scope/use-host-scope")
+      >();
+    return {
+      ...actual,
+      usePersonalHostScope: () => ({ hosts: personalHost.hosts }),
+    };
+  },
+);
+
+vi.mock("@/hooks/host/use-host-client-for-host-id", () => ({
+  useHostClientForHostId: (hostId: string | null) =>
+    hostId === null ? null : requireViewingHostClient(),
+}));
+
+vi.mock("@/hooks/chats/use-cloud-chat-queries", async (importOriginal) => ({
+  ...(await importOriginal<
+    typeof import("@/hooks/chats/use-cloud-chat-queries")
+  >()),
+  useCloudChatViewerId: () => "user-me",
+}));
+
+vi.mock("@/components/diff/diff-content-primitive", async () => {
+  const { DiffStandIn, DiffFrameStandIn } = await import("./diff-stand-in");
+  return {
+    DiffContentFrame: DiffFrameStandIn,
+    DiffContentPrimitive: DiffStandIn,
+  };
+});
+
+afterEach(() => {
+  unmountSkillsPage();
+  __resetTabNavigationControllerForTesting();
+  useLandingDraftStore.setState({ drafts: [], activeDraftId: null });
+  personalHost.hosts = [];
+  setMobileApp(false);
+  Object.defineProperty(window, "matchMedia", {
+    configurable: true,
+    writable: true,
+    value: originalMatchMedia,
+  });
+});
+
+beforeEach(() => {
+  __resetTabNavigationControllerForTesting();
+  routerNavigation.navigate.mockClear();
+  useLandingDraftStore.setState({ drafts: [], activeDraftId: null });
+  personalHost.hosts = [];
+  setMobileApp(false);
+});
+
+const FILED_BY_TRAYCER = { person: null, bot: null, traycer: true } as const;
+
+function builtinSkill(
+  waiting: readonly WaitingChange[],
+  fields: Partial<ListedSkill>,
+): ListedSkill {
+  return listedSkill({
+    skillId: "traycer-review",
+    builtIn: { name: "traycer-review", settled: "app-v0" },
+    frozen: true,
+    shared: "ours-v1",
+    inUse: {
+      version: "ours-v1",
+      name: "traycer-review",
+      description: "our current wording",
+      places: [{ kind: "environment" }],
+      changedAt: minutesAgo(10),
+    },
+    waiting,
+    ...fields,
+  });
+}
+
+function shellWith(...skills: ListedSkill[]): SkillStoreShell {
+  const shell = new SkillStoreShell();
+  shell.skills = [...skills];
+  shell.addVersion(
+    "ours-v1",
+    { "SKILL.md": "our current wording\n" },
+    { name: "traycer-review" },
+  );
+  shell.addVersion(
+    "app-v0",
+    { "SKILL.md": "the settled wording\n" },
+    { name: "traycer-review" },
+  );
+  for (const skill of skills) {
+    for (const change of skill.waiting) {
+      shell.addVersion(
+        change.version,
+        { "SKILL.md": `${change.version} wording\n` },
+        { name: change.name },
+      );
+    }
+  }
+  return shell;
+}
+
+function ordinaryWaitingSkill(): ListedSkill {
+  return listedSkill({
+    skillId: "another-skill",
+    shared: "other-v1",
+    inUse: {
+      version: "other-v1",
+      name: "another-skill",
+      description: "Another skill.",
+      places: [{ kind: "environment" }],
+      changedAt: minutesAgo(10),
+    },
+    waiting: [
+      waitingChange({ version: "other-waiting", name: "another-skill" }),
+    ],
+  });
+}
+
+function mountReviewPage(shell: SkillStoreShell): TeamPageHarness {
+  return mountSkillsPageWithHandlers(shell, "team", "admin", {
+    "environment.host.list": () => ({ hosts: [REVIEW_HOST] }),
+    "environment.builtInSkills.list": () => ({
+      outcome: "listed",
+      release: "app-v1",
+      skills: [
+        {
+          id: "traycer-review",
+          name: "traycer-review",
+          description: "Review instructions.",
+        },
+      ],
+    }),
+  }).harness;
+}
+
+function traycerUpdate(version: string): WaitingChange {
+  return waitingChange({
+    version,
+    name: "traycer-review",
+    by: FILED_BY_TRAYCER,
+    reason: "",
+    at: minutesAgo(10),
+  });
+}
+
+/** A copy of traycer-review a person made under another name, which still follows Traycer's. */
+function copyUnderAnotherName(waiting: readonly WaitingChange[]): ListedSkill {
+  return builtinSkill(waiting, {
+    skillId: "review-ours",
+    builtIn: null,
+    followsBuiltIn: "traycer-review",
+    inUse: {
+      version: "ours-v1",
+      name: "review-ours",
+      description: "our current wording",
+      places: [{ kind: "environment" }],
+      changedAt: minutesAgo(10),
+    },
+  });
+}
+
+/** One personal computer that a new chat can start on. */
+function reachPersonalComputer(): void {
+  personalHost.hosts = [hostScopeOptionFixture({ hostId: "my-computer" })];
+  mountTestSelectionAuthority({
+    hosts: [
+      {
+        hostId: "my-computer",
+        kind: "local",
+        teamOwned: false,
+        route: "direct",
+      },
+    ],
+    localHostId: "my-computer",
+    readyComputers: ["my-computer"],
+    pool: "disabled",
+  });
+}
+
+async function openReview(
+  user: UserEvent,
+  skillId: string,
+): Promise<HTMLElement> {
+  const strip = await screen.findByRole("region", { name: "Needs approval" });
+  const skill = within(strip).getAllByRole("button", { name: skillId })[0];
+  const row = skill.parentElement?.parentElement;
+  if (!(row instanceof HTMLElement))
+    throw new Error(`Missing waiting row for ${skillId}`);
+  const decision =
+    within(row).queryByRole("button", { name: "Review" }) ??
+    within(row).getByRole("button", { name: "View" });
+  await user.click(decision);
+  return screen.findByRole("dialog");
+}
+
+describe("Traycer's update review", () => {
+  it.each([
+    {
+      button: "Keep yours",
+      resultVersion: "ours-v1",
+      reason: "Declined",
+      hint: "Keeps yours.",
+      takeTraycer: false,
+    },
+    {
+      button: "Take Traycer's",
+      resultVersion: "traycer-v1",
+      reason: "Accepted",
+      hint: "Replaces yours with Traycer's.",
+      takeTraycer: true,
+    },
+  ] as const)(
+    "$button reconciles the update to the selected version",
+    async ({ button, resultVersion, reason, hint, takeTraycer }) => {
+      const change = traycerUpdate("traycer-v1");
+      const other = ordinaryWaitingSkill();
+      const shell = shellWith(builtinSkill([change], {}), other);
+      const reconciledVersion = "reconciled-v2";
+      shell.onWrite = () => {
+        shell.skills = [
+          builtinSkill([], {
+            builtIn: { name: "traycer-review", settled: "traycer-v1" },
+            shared: reconciledVersion,
+            inUse: takeTraycer
+              ? null
+              : {
+                  version: reconciledVersion,
+                  name: "traycer-review",
+                  description: "our current wording",
+                  places: [{ kind: "environment" }],
+                  changedAt: minutesAgo(20),
+                },
+          }),
+          other,
+        ];
+        return answered({
+          outcome: "live",
+          skillId: "traycer-review",
+          version: reconciledVersion,
+        });
+      };
+      mountReviewPage(shell);
+      const user = userEvent.setup();
+      const review = await openReview(user, "traycer-review");
+
+      const choice = within(review).getByRole("button", { name: button });
+      await waitFor(() => {
+        if (choice.hasAttribute("disabled"))
+          throw new Error("Review choice is disabled");
+      });
+      await user.hover(choice);
+      expect(await screen.findByText(hint)).toBeTruthy();
+      await user.click(choice);
+
+      await waitFor(() => {
+        expect(shell.writes()).toEqual([
+          {
+            kind: "reconcile",
+            skillId: "traycer-review",
+            base: "ours-v1",
+            replaced: ["traycer-v1"],
+            result: { version: resultVersion },
+            reason,
+          },
+        ]);
+      });
+      await waitFor(() => {
+        const strip = screen.getByRole("region", { name: "Needs approval" });
+        expect(
+          within(strip).queryByRole("button", { name: "traycer-review" }),
+        ).toBeNull();
+        expect(
+          within(strip).getByRole("button", { name: "another-skill" }),
+        ).toBeTruthy();
+      });
+      // Taking Traycer's leaves the built-in following the app, not customized.
+      const row = await findListRow("traycer-review");
+      expect(within(row).queryByText("Customized") !== null).toBe(!takeTraycer);
+    },
+  );
+
+  it("keeps a built-in when its last wait settles, but drops a waiting-only ordinary skill", async () => {
+    const agentProposal = waitingChange({
+      version: "agent-v1",
+      name: "traycer-review",
+      by: byBot("Scribe"),
+    });
+    const builtIn = builtinSkill([agentProposal], {
+      shared: "app-v0",
+      inUse: null,
+      frozen: true,
+    });
+    const ordinary = listedSkill({
+      skillId: "new-ordinary",
+      shared: null,
+      inUse: null,
+      waiting: [
+        waitingChange({ version: "ordinary-waiting", name: "new-ordinary" }),
+      ],
+    });
+    const settledBuiltIn = builtinSkill([], {
+      builtIn: { name: "traycer-review", settled: "app-v0" },
+      frozen: true,
+      shared: "settled-v2",
+      inUse: null,
+    });
+    const shell = shellWith(builtIn, ordinary);
+    shell.addVersion(
+      "settled-v2",
+      { "SKILL.md": "the settled wording\n" },
+      { name: "traycer-review" },
+    );
+    let releaseList = (): void => {
+      throw new Error("The list read is not held.");
+    };
+    const harness = mountReviewPage(shell);
+    shell.onWrite = (operation) => {
+      const skillId = String(operation.skillId);
+      releaseList = shell.hold("list");
+      if (skillId === "traycer-review") {
+        shell.skills = [settledBuiltIn, ordinary];
+      } else {
+        shell.skills = [settledBuiltIn];
+      }
+      return answered({
+        outcome: "live",
+        skillId,
+        version: skillId === "traycer-review" ? "settled-v2" : "ordinary-v2",
+      });
+    };
+    const user = userEvent.setup();
+    const builtInReview = await openReview(user, "traycer-review");
+    const declineAgent = within(builtInReview).getByRole("button", {
+      name: "Decline",
+    });
+    await waitFor(() => {
+      if (declineAgent.hasAttribute("disabled"))
+        throw new Error("Review choice is disabled");
+    });
+    const beforeBuiltInWrite = shell.callsTo("list").length;
+    await user.click(declineAgent);
+    await waitFor(() =>
+      expect(shell.callsTo("list").length).toBeGreaterThan(beforeBuiltInWrite),
+    );
+    await waitFor(() => expect(shell.writes()).toHaveLength(1));
+    expect(shell.writes()[0]).toEqual({
+      kind: "reconcile",
+      skillId: "traycer-review",
+      base: "app-v0",
+      replaced: ["agent-v1"],
+      result: { version: "app-v0" },
+      reason: "Declined",
+    });
+
+    await waitFor(() => {
+      const strip = screen.getByRole("region", { name: "Needs approval" });
+      expect(
+        within(strip).queryByRole("button", { name: "traycer-review" }),
+      ).toBeNull();
+      expect(within(strip).getByText("new-ordinary")).toBeTruthy();
+    });
+    const retainedBuiltIn = await findListRow("traycer-review");
+    expect(within(retainedBuiltIn).getByLabelText("Frozen")).toBeTruthy();
+    await user.click(retainedBuiltIn);
+    const followingDetail = await screen.findByRole("dialog", {
+      name: "traycer-review",
+    });
+    expect(
+      within(followingDetail).getByRole("tab", { name: "History" }),
+    ).toBeTruthy();
+    await user.click(
+      within(followingDetail).getByRole("button", { name: "Close" }),
+    );
+    releaseList();
+    await waitFor(() => {
+      expect(
+        harness.queryClient.getQueryState(
+          skillStoreQueryKeys.list(SIGNED_IN_USER, ENVIRONMENT_ID),
+        )?.fetchStatus,
+      ).toBe("idle");
+    });
+
+    await user.click(screen.getByRole("tab", { name: /^Skills/ }));
+    const ordinaryStrip = await screen.findByRole("region", {
+      name: "Needs approval",
+    });
+    await user.click(
+      within(ordinaryStrip).getByRole("button", { name: "Review" }),
+    );
+    const ordinaryReview = await screen.findByRole("dialog");
+    const declineOrdinary = within(ordinaryReview).getByRole("button", {
+      name: "Decline",
+    });
+    await waitFor(() => {
+      if (declineOrdinary.hasAttribute("disabled"))
+        throw new Error("Review choice is disabled");
+    });
+    const beforeOrdinaryWrite = shell.callsTo("list").length;
+    await user.click(declineOrdinary);
+    await waitFor(() =>
+      expect(shell.callsTo("list").length).toBeGreaterThan(beforeOrdinaryWrite),
+    );
+    await waitFor(() => {
+      expect(
+        screen.queryByRole("region", { name: "Needs approval" }),
+      ).toBeNull();
+      expect(screen.getByText("Nothing here yet.")).toBeTruthy();
+    });
+    releaseList();
+  });
+
+  it("compares the current copy with Traycer's update, then the settled marker with the update", async () => {
+    const shell = shellWith(builtinSkill([traycerUpdate("traycer-v1")], {}));
+    mountSkillsPage(shell, "team", "admin");
+    const user = userEvent.setup();
+    const review = await openReview(user, "traycer-review");
+
+    expect(await within(review).findByText("Yours")).toBeTruthy();
+    expect(within(review).getByText("Traycer's")).toBeTruthy();
+    expect(within(review).queryByText(/Already in use on/)).toBeNull();
+    await waitFor(() => {
+      expect(diffLines()).toEqual({
+        removed: ["our current wording"],
+        added: ["traycer-v1 wording"],
+      });
+    });
+
+    await user.click(
+      within(review).getByRole("button", { name: "Traycer's changes" }),
+    );
+
+    expect(await within(review).findByText("Before")).toBeTruthy();
+    expect(within(review).getByText("Now")).toBeTruthy();
+    await waitFor(() => {
+      expect(diffLines()).toEqual({
+        removed: ["the settled wording"],
+        added: ["traycer-v1 wording"],
+      });
+    });
+  });
+
+  it.each([
+    { button: "Decline", resultVersion: "ours-v1", reason: "Declined" },
+    { button: "Accept", resultVersion: "agent-v1", reason: "Accepted" },
+  ] as const)(
+    "an agent's $button also drops the waiting Traycer update",
+    async ({ button, resultVersion, reason }) => {
+      const agentChange = waitingChange({
+        version: "agent-v1",
+        name: "traycer-review",
+        by: byBot("Scribe"),
+        at: minutesAgo(60),
+      });
+      const traycerChange = traycerUpdate("traycer-v1");
+      const sibling = ordinaryWaitingSkill();
+      const shell = shellWith(
+        builtinSkill([agentChange, traycerChange], {}),
+        sibling,
+      );
+      const reconciledVersion = "reconciled-v2";
+      shell.onWrite = () => {
+        shell.skills = [
+          builtinSkill([], {
+            builtIn: { name: "traycer-review", settled: "traycer-v1" },
+            shared: reconciledVersion,
+            inUse: {
+              version: reconciledVersion,
+              name: "traycer-review",
+              description:
+                resultVersion === "ours-v1"
+                  ? "our current wording"
+                  : "agent-v1 wording",
+              places: [{ kind: "environment" }],
+              changedAt: minutesAgo(20),
+            },
+          }),
+          sibling,
+        ];
+        return answered({
+          outcome: "live",
+          skillId: "traycer-review",
+          version: reconciledVersion,
+        });
+      };
+      mountReviewPage(shell);
+      const user = userEvent.setup();
+      const review = await openReview(user, "traycer-review");
+
+      expect(
+        within(review).getByText(
+          "Traycer's update is also waiting on this skill. Either choice drops it.",
+        ),
+      ).toBeTruthy();
+      const choice = within(review).getByRole("button", { name: button });
+      await waitFor(() => {
+        if (choice.hasAttribute("disabled"))
+          throw new Error("Review choice is disabled");
+      });
+
+      await user.click(choice);
+
+      await waitFor(() => {
+        expect(shell.writes()).toEqual([
+          {
+            kind: "reconcile",
+            skillId: "traycer-review",
+            base: "ours-v1",
+            replaced: ["agent-v1", "traycer-v1"],
+            result: { version: resultVersion },
+            reason,
+          },
+        ]);
+      });
+      await waitFor(() => {
+        const strip = screen.getByRole("region", { name: "Needs approval" });
+        expect(
+          within(strip).queryByRole("button", { name: "traycer-review" }),
+        ).toBeNull();
+        expect(
+          within(strip).getByRole("button", { name: "another-skill" }),
+        ).toBeTruthy();
+      });
+      const retained = await findListRow("traycer-review");
+      expect(retained.textContent).toContain(
+        resultVersion === "ours-v1"
+          ? "our current wording"
+          : "agent-v1 wording",
+      );
+    },
+  );
+
+  it("shows no decision to someone who is not a reviewer", async () => {
+    const shell = shellWith(
+      builtinSkill([traycerUpdate("traycer-v1")], { reviewer: false }),
+    );
+    mountSkillsPage(shell, "team", "editor");
+    const user = userEvent.setup();
+    const review = await openReview(user, "traycer-review");
+
+    expect(
+      within(review).queryByRole("button", { name: "Keep yours" }),
+    ).toBeNull();
+    expect(
+      within(review).queryByRole("button", { name: "Take Traycer's" }),
+    ).toBeNull();
+    expect(within(review).getByText("Waiting for an admin")).toBeTruthy();
+  });
+
+  it("opens a fresh host-pinned landing draft with the approved request and leaves it unsent", async () => {
+    personalHost.hosts = [
+      hostScopeOptionFixture({
+        hostId: "dead-computer",
+        isActive: true,
+        connectable: true,
+      }),
+      hostScopeOptionFixture({
+        hostId: "my-computer",
+        isActive: false,
+        connectable: true,
+      }),
+    ];
+    const authority = mountTestSelectionAuthority({
+      hosts: [
+        {
+          hostId: "dead-computer",
+          kind: "remote",
+          teamOwned: false,
+          route: "relay",
+        },
+        {
+          hostId: "my-computer",
+          kind: "local",
+          teamOwned: false,
+          route: "direct",
+        },
+      ],
+      localHostId: "my-computer",
+      readyComputers: ["my-computer"],
+      pool: "disabled",
+    });
+    authority.goCold("dead-computer");
+    const sibling = ordinaryWaitingSkill();
+    const shell = shellWith(
+      builtinSkill([traycerUpdate("traycer-v1")], {}),
+      sibling,
+    );
+    const harness = mountReviewPage(shell);
+    const user = userEvent.setup();
+    const review = await openReview(user, "traycer-review");
+
+    const merge = within(review).getByRole("button", {
+      name: "Merge with an agent",
+    });
+    await waitFor(() => {
+      if (merge.hasAttribute("disabled"))
+        throw new Error("Merge action is disabled");
+    });
+    await user.hover(merge);
+    expect(
+      await screen.findByText("Opens a new chat with the request written."),
+    ).toBeTruthy();
+    await user.click(merge);
+
+    await waitFor(() => {
+      expect(useLandingDraftStore.getState().activeDraftId).toBe(
+        useLandingDraftStore.getState().drafts[0]?.id,
+      );
+    });
+    const draft = useLandingDraftStore.getState().drafts[0];
+    expect(draft).toMatchObject({
+      content: {
+        type: "doc",
+        content: [
+          {
+            type: "paragraph",
+            content: [
+              {
+                type: "text",
+                text: "Traycer updated traycer-review, which we changed. Merge Traycer's update into ours and show me the result before you save it.",
+              },
+            ],
+          },
+        ],
+      },
+      namedHostId: "my-computer",
+      closed: false,
+    });
+    expect(shell.writes()).toEqual([]);
+    expect(screen.queryByRole("dialog")).toBeNull();
+
+    shell.skills = [
+      builtinSkill([], {
+        builtIn: { name: "traycer-review", settled: "traycer-v1" },
+        shared: "merged-v2",
+        inUse: {
+          version: "merged-v2",
+          name: "traycer-review",
+          description: "Saved merged copy.",
+          places: [{ kind: "environment" }],
+          changedAt: minutesAgo(1),
+        },
+      }),
+      sibling,
+    ];
+    await act(async () => {
+      await harness.queryClient.invalidateQueries({
+        queryKey: skillStoreQueryKeys.list(SIGNED_IN_USER, ENVIRONMENT_ID),
+      });
+    });
+    const merged = await findListRow("traycer-review");
+    expect(merged.textContent).toContain("Saved merged copy.");
+    const approvals = await screen.findByRole("region", {
+      name: "Needs approval",
+    });
+    expect(
+      within(approvals).queryByRole("button", { name: "traycer-review" }),
+    ).toBeNull();
+    expect(
+      within(approvals).getByRole("button", { name: "another-skill" }),
+    ).toBeTruthy();
+  });
+
+  it("names the built-in and the copy in the request it writes for a copy made under another name", async () => {
+    reachPersonalComputer();
+    const shell = shellWith(
+      copyUnderAnotherName([
+        { ...traycerUpdate("traycer-v1"), name: "review-ours" },
+      ]),
+    );
+    mountSkillsPage(shell, "team", "admin");
+    const user = userEvent.setup();
+    const review = await openReview(user, "review-ours");
+
+    const merge = within(review).getByRole("button", {
+      name: "Merge with an agent",
+    });
+    await waitFor(() => {
+      if (merge.hasAttribute("disabled"))
+        throw new Error("Merge action is disabled");
+    });
+    await user.click(merge);
+
+    await waitFor(() => {
+      expect(useLandingDraftStore.getState().drafts).toHaveLength(1);
+    });
+    expect(useLandingDraftStore.getState().drafts[0]).toMatchObject({
+      content: {
+        type: "doc",
+        content: [
+          {
+            type: "paragraph",
+            content: [
+              {
+                type: "text",
+                text: "Traycer updated traycer-review, which review-ours was made from. Merge Traycer's update into review-ours and show me the result before you save it.",
+              },
+            ],
+          },
+        ],
+      },
+      namedHostId: "my-computer",
+    });
+    expect(shell.writes()).toEqual([]);
+  });
+
+  it("names the shared copy when the local copy has an unapproved rename", async () => {
+    reachPersonalComputer();
+    const original = copyUnderAnotherName([
+      { ...traycerUpdate("traycer-v1"), name: "review-for-payments" },
+    ]);
+    if (original.inUse === null) throw new Error("No in-use copy");
+    const shell = shellWith({
+      ...original,
+      inUse: { ...original.inUse, name: "review-for-invoices" },
+    });
+    mountSkillsPage(shell, "team", "admin");
+    const user = userEvent.setup();
+    const review = await openReview(user, "review-for-invoices");
+    const merge = within(review).getByRole("button", {
+      name: "Merge with an agent",
+    });
+    await waitFor(() => expect(merge.hasAttribute("disabled")).toBe(false));
+    await user.click(merge);
+    await waitFor(() =>
+      expect(useLandingDraftStore.getState().drafts).toHaveLength(1),
+    );
+    expect(
+      JSON.stringify(useLandingDraftStore.getState().drafts[0].content),
+    ).toContain("Merge Traycer's update into review-for-payments");
+  });
+
+  it("does not show a scope move from a stale waiting update", async () => {
+    const bot = { kind: "bot", chatId: "bot-1", name: "Review bot" } as const;
+    const skill = copyUnderAnotherName([
+      { ...traycerUpdate("traycer-v1"), name: "review-ours" },
+    ]);
+    const shell = shellWith(skill);
+    shell.addVersion(
+      "ours-v1",
+      { "SKILL.md": "our current wording\n" },
+      { name: "review-ours", places: [bot] },
+    );
+    shell.addVersion(
+      "traycer-v1",
+      { "SKILL.md": "traycer-v1 wording\n" },
+      { name: "review-ours", places: [{ kind: "environment" }] },
+    );
+    mountSkillsPage(shell, "team", "admin");
+    const review = await openReview(userEvent.setup(), "review-ours");
+    await within(review).findByText("Yours");
+    await waitFor(() =>
+      expect(diffLines().added).toEqual(["traycer-v1 wording"]),
+    );
+    expect(within(review).queryByText(/Moves it from/)).toBeNull();
+  });
+
+  it("omits Merge with an agent when no personal computer is available", async () => {
+    const shell = shellWith(builtinSkill([traycerUpdate("traycer-v1")], {}));
+    mountSkillsPage(shell, "team", "admin");
+    const user = userEvent.setup();
+    const review = await openReview(user, "traycer-review");
+
+    expect(
+      within(review).queryByRole("button", { name: "Merge with an agent" }),
+    ).toBeNull();
+  });
+
+  it("omits Merge with an agent in the installed mobile app when a personal computer is available", async () => {
+    setMobileApp(true);
+    reachPersonalComputer();
+    const shell = shellWith(builtinSkill([traycerUpdate("traycer-v1")], {}));
+    mountSkillsPage(shell, "team", "admin");
+    const user = userEvent.setup();
+    const review = await openReview(user, "traycer-review");
+
+    expect(
+      within(review).queryByRole("button", { name: "Merge with an agent" }),
+    ).toBeNull();
+  });
+
+  it("keeps Merge with an agent in a narrow desktop or phone-sized browser with a reachable personal computer", async () => {
+    Object.defineProperty(window, "matchMedia", {
+      configurable: true,
+      writable: true,
+      value: (query: string) => ({
+        matches:
+          query === "(width < 768px)" || originalMatchMedia(query).matches,
+        media: query,
+        onchange: null,
+        addEventListener: () => undefined,
+        removeEventListener: () => undefined,
+        addListener: () => undefined,
+        removeListener: () => undefined,
+        dispatchEvent: () => false,
+      }),
+    });
+    expect(window.matchMedia("(width < 768px)").matches).toBe(true);
+    reachPersonalComputer();
+    const shell = shellWith(builtinSkill([traycerUpdate("traycer-v1")], {}));
+    mountSkillsPage(shell, "team", "admin");
+    const user = userEvent.setup();
+    const review = await openReview(user, "traycer-review");
+
+    expect(
+      await within(review).findByRole("button", {
+        name: "Merge with an agent",
+      }),
+    ).toBeTruthy();
+  });
+
+  it("disables Merge with an agent when every personal computer is dead", async () => {
+    personalHost.hosts = [
+      hostScopeOptionFixture({
+        hostId: "dead-computer-a",
+        isActive: true,
+        connectable: true,
+      }),
+      hostScopeOptionFixture({
+        hostId: "dead-computer-b",
+        isActive: false,
+        connectable: true,
+      }),
+    ];
+    const authority = mountTestSelectionAuthority({
+      hosts: [
+        {
+          hostId: "dead-computer-a",
+          kind: "remote",
+          teamOwned: false,
+          route: "relay",
+        },
+        {
+          hostId: "dead-computer-b",
+          kind: "remote",
+          teamOwned: false,
+          route: "relay",
+        },
+      ],
+      pool: "disabled",
+    });
+    authority.goCold("dead-computer-a");
+    authority.goCold("dead-computer-b");
+    const shell = shellWith(builtinSkill([traycerUpdate("traycer-v1")], {}));
+    mountSkillsPage(shell, "team", "admin");
+    const user = userEvent.setup();
+    const review = await openReview(user, "traycer-review");
+
+    const take = within(review).getByRole("button", {
+      name: "Take Traycer's",
+    });
+    await waitFor(() => {
+      if (take.hasAttribute("disabled"))
+        throw new Error("Traycer decision is not ready");
+    });
+    const merge = within(review).getByRole("button", {
+      name: "Merge with an agent",
+    });
+    expect(merge.hasAttribute("disabled")).toBe(true);
+    expect(useLandingDraftStore.getState().drafts).toEqual([]);
+  });
+});

@@ -353,6 +353,19 @@ export type EpicCanvasDropTargetData =
       readonly epicId: string;
       readonly viewTabId: string;
       readonly panelId: RootCreatePanelId;
+    }
+  | {
+      /**
+       * A display-only folder row in the artifacts tree. It is not an
+       * artifact, so nothing is dropped into it, and it covers the panel
+       * behind it: a drop here moves nothing. Hovering it opens it, as it
+       * does a row's children, so the drag can reach the rows inside.
+       */
+      readonly kind: "sidebar-reparent-folder";
+      readonly epicId: string;
+      readonly viewTabId: string;
+      readonly folderKey: string;
+      readonly panelId: RootCreatePanelId;
     };
 
 type EpicCanvasLeftPanelDropTargetData =
@@ -580,6 +593,10 @@ export function getSidebarReparentPanelDropId(
   panelId: RootCreatePanelId,
 ): string {
   return `sidebar-reparent-panel:${panelId}`;
+}
+
+export function getSidebarReparentFolderDropId(folderKey: string): string {
+  return `sidebar-reparent-folder:${folderKey}`;
 }
 
 function isNonNegativeInteger(value: unknown): value is number {
@@ -908,18 +925,17 @@ export function readEpicCanvasDropTargetData(
 
 type EpicCanvasSidebarReparentDropTargetData = Extract<
   EpicCanvasDropTargetData,
-  { readonly kind: "sidebar-reparent-row" | "sidebar-reparent-panel" }
+  {
+    readonly kind:
+      | "sidebar-reparent-row"
+      | "sidebar-reparent-panel"
+      | "sidebar-reparent-folder";
+  }
 >;
 
 function readSidebarReparentDropTargetData(
   value: Record<string, unknown>,
 ): EpicCanvasSidebarReparentDropTargetData | null {
-  if (
-    value.kind !== "sidebar-reparent-row" &&
-    value.kind !== "sidebar-reparent-panel"
-  ) {
-    return null;
-  }
   if (
     !isNonEmptyString(value.epicId) ||
     !isNonEmptyString(value.viewTabId) ||
@@ -927,22 +943,29 @@ function readSidebarReparentDropTargetData(
   ) {
     return null;
   }
-  if (value.kind === "sidebar-reparent-row") {
-    if (!isNonEmptyString(value.nodeId)) return null;
-    return {
-      kind: "sidebar-reparent-row",
-      epicId: value.epicId,
-      viewTabId: value.viewTabId,
-      nodeId: value.nodeId,
-      panelId: value.panelId,
-    };
-  }
-  return {
-    kind: "sidebar-reparent-panel",
+  const scope = {
     epicId: value.epicId,
     viewTabId: value.viewTabId,
     panelId: value.panelId,
   };
+  switch (value.kind) {
+    case "sidebar-reparent-row":
+      return isNonEmptyString(value.nodeId)
+        ? { kind: "sidebar-reparent-row", ...scope, nodeId: value.nodeId }
+        : null;
+    case "sidebar-reparent-folder":
+      return isNonEmptyString(value.folderKey)
+        ? {
+            kind: "sidebar-reparent-folder",
+            ...scope,
+            folderKey: value.folderKey,
+          }
+        : null;
+    case "sidebar-reparent-panel":
+      return { kind: "sidebar-reparent-panel", ...scope };
+    default:
+      return null;
+  }
 }
 
 function readLeftPanelDropTargetData(
@@ -1035,6 +1058,7 @@ export function getArtifactTabDropIndexFromPoint(
   if (target.kind === "left-panel-body") return null;
   if (target.kind === "sidebar-reparent-row") return null;
   if (target.kind === "sidebar-reparent-panel") return null;
+  if (target.kind === "sidebar-reparent-folder") return null;
   if (target.kind === "artifact-tab-strip-end") return target.index;
   if (rect === null) return target.index;
   if (pointerX < rect.left + rect.width / 2) return target.index;
@@ -1148,6 +1172,7 @@ export function getEpicCanvasDropPreview(
   // dnd-store reparent selectors), never a canvas drop preview.
   if (target.kind === "sidebar-reparent-row") return null;
   if (target.kind === "sidebar-reparent-panel") return null;
+  if (target.kind === "sidebar-reparent-folder") return null;
   return {
     kind: "artifact-tab-strip",
     groupId: target.groupId,

@@ -52,7 +52,7 @@ import {
   sampleNoop,
 } from "@/components/sample-workspace/sample-workspace-scene";
 import { useEpicDndStore } from "@/components/epic-canvas/dnd/dnd-store";
-import { useLowerSurfacesInsetHeight } from "@/components/chat/chat-dock-overlay-list";
+import { useMeasuredElementHeight } from "@/hooks/ui/use-measured-element-height";
 import {
   composerTurnStatus,
   resolvedTurnStatus,
@@ -72,8 +72,7 @@ import { QueryClient } from "@tanstack/react-query";
 import { recordNegotiatedHostManifest } from "@traycer-clients/shared/host-transport/negotiated-manifest-registry";
 import type { MockHandlerMap } from "@traycer-clients/shared/host-client/mock/mock-host-messenger";
 import type { HostRpcRegistry } from "@/lib/host";
-import * as Y from "yjs";
-import type { SnapshotMetaEpic } from "@traycer/protocol/host/epic/snapshot-meta";
+import type { EarlyMetaEpic } from "@traycer/protocol/host/epic/snapshot-meta";
 import { chatProjection } from "@/components/layout/tabs/side-strip/__tests__/warm-epic-fixture";
 import { TabHostContext } from "@/components/epic-canvas/hooks/use-tab-host-id";
 import { EpicViewTabContext } from "@/components/epic-canvas/view-tab-context";
@@ -225,13 +224,8 @@ const messengerFactory = createFixtureMessengerFactory({
   extra: TERMINAL_HANDLERS,
 });
 
-function encodeBase64(bytes: Uint8Array): string {
-  return btoa(String.fromCharCode(...bytes));
-}
-
-function makeMeta(): SnapshotMetaEpic {
+function makeMeta(): EarlyMetaEpic {
   return {
-    schemaVersion: "1.0",
     epicLight: {
       id: EPIC_ID,
       title: "Task",
@@ -252,7 +246,6 @@ function makeMeta(): SnapshotMetaEpic {
     repoMapping: [],
     workspaceFolders: [],
     unresolvedRepos: [],
-    hostStateVectorBase64: encodeBase64(Y.encodeStateVector(new Y.Doc())),
   };
 }
 
@@ -260,8 +253,7 @@ const SESSION = openFixtureSessionAtHost(
   {
     epicId: EPIC_ID,
     userId: null,
-    meta: makeMeta(),
-    seedDoc: Y.encodeStateAsUpdate(new Y.Doc()),
+    context: makeMeta(),
   },
   HOST_ID,
 );
@@ -1035,7 +1027,7 @@ export function ChatPane(props: { readonly chatId: string }): ReactNode {
   const state = useStore(handle.store);
   const drillIn = useSubagentDrillIn(state.snapshotLoaded);
   const { setElement: setLowerSurfacesElement, height: lowerSurfacesHeight } =
-    useLowerSurfacesInsetHeight(false);
+    useMeasuredElementHeight(false);
   const composerStatus = resolvedTurnStatus(
     state,
     composerTurnStatus(state.runStatus),

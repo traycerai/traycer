@@ -193,6 +193,7 @@ export interface EpicControlReplica extends Replica<
    * team memberships, which the early/cloud projection does not.
    */
   adoptSnapshotRole(role: PermissionRole | null): void;
+  noteControlSnapshot(): void;
   /**
    * Publish everything a landed snapshot settles on the control plane: the
    * role, the access-lost clear, the cleared fetch error, and the return to
@@ -395,7 +396,10 @@ export function createEpicControlReplica(
   // Flips true on the first successful connect so a later drop reads as
   // "reconnecting" rather than the bootstrap-only "connecting".
   let hasConnectedOnce = false;
+  // An open editor may retain local changes while the task waits
+  // for a matching pair of records and status frames.
   let currentRole: PermissionRole | null = null;
+  let laneRolePending = false;
   let hasFreshRootSnapshotForOpenCycle = false;
   let observedAtMs: number | null = null;
 
@@ -497,13 +501,15 @@ export function createEpicControlReplica(
   const facts: EpicSessionFacts = {
     transportStatus: () => transportStatus,
     permissionRole: () => currentRole,
-    writeGateRole: () => currentRole ?? sink.read().permissionRole,
-    isWritableRole: () => isWritablePermissionRole(currentRole),
+    writeGateRole: () =>
+      laneRolePending ? null : (currentRole ?? sink.read().permissionRole),
+    isWritableRole: () =>
+      !laneRolePending && isWritablePermissionRole(currentRole),
     hasFreshRootSnapshotForOpenCycle: () => hasFreshRootSnapshotForOpenCycle,
     canSendBodyWrites: () =>
       transportStatus === "open" &&
       hasFreshRootSnapshotForOpenCycle &&
-      isWritablePermissionRole(currentRole),
+      facts.isWritableRole(),
     degradedReason: () => {
       const state = sink.read();
       if (state.accessLost) return "access-lost";
@@ -754,19 +760,16 @@ export function createEpicControlReplica(
     effects.drainWritePathsAfterReconnect();
   }
 
-  /**
-   * This subscription cycle now holds a complete, authoritative answer.
-   *
-   * Both arms reach this: `@1` through the runtime's `applyRootSnapshot`, the
-   * lanes through a `control-snapshot` event. It is deliberately the ONLY
-   * writer of `hasFreshRootSnapshotForOpenCycle` to `true` - every other
-   * assignment clears it - because that latch is what the write gate and the
-   * reconnect drain read, and a second way to set it would be a second
-   * definition of "this session may write".
-   */
+  // A status snapshot settles overlays even if records are still pending.
+  // It alone cannot change the role of an already admitted document.
+  function noteControlSnapshot(): void {
+    hasFreshRootSnapshotForOpenCycle = true;
+  }
+
   function adoptSnapshotRole(role: PermissionRole | null): void {
     currentRole = role;
-    hasFreshRootSnapshotForOpenCycle = true;
+    laneRolePending = false;
+    noteControlSnapshot();
   }
 
   function applyPermissionChanged(role: PermissionRole | null): void {
@@ -776,6 +779,7 @@ export function createEpicControlReplica(
     if (role === null) {
       effects.clearLocalWritePathsAndCoverage();
       currentRole = null;
+      laneRolePending = false;
       publish({ permissionRole: null, accessLost: true });
       return;
     }
@@ -876,16 +880,16 @@ export function createEpicControlReplica(
           applyPermissionChanged(event.role);
           break;
         case "control-snapshot":
-          // The lane arm's route to the SAME adoption the `@1` arm performs
-          // inside `applyRootSnapshot`. One implementation, reached two ways:
-          // a second copy here would be a second answer to "may this session
-          // write", which is the one question this replica exists to answer
-          // once.
-          adoptSnapshotRole(event.role);
-          // A real re-grant restores access; a workspace-context response
-          // cannot. Leave the displayed role for the following permission
-          // event so its downgrade comparison still sees the previous role.
-          if (event.role !== null) publish({ accessLost: false });
+          // A missing half of the lane pair suspends actions without
+          // revoking access or discarding edits. Only permission-changed
+          // with an explicit loss may do that.
+          if (event.role === null) {
+            laneRolePending = true;
+            publish({ permissionRole: null });
+          } else {
+            adoptSnapshotRole(event.role);
+            publish({ permissionRole: event.role, accessLost: false });
+          }
           break;
         case "cloud-sync-status":
           applyCloudSyncStatus(event.status, event.durability);
@@ -969,6 +973,7 @@ export function createEpicControlReplica(
       hasFreshCloudSyncStatus = false;
       hasConnectedOnce = false;
       currentRole = null;
+      laneRolePending = false;
       hasFreshRootSnapshotForOpenCycle = false;
       currentStatus = deriveConnectionStatus(
         transportStatus,
@@ -990,6 +995,7 @@ export function createEpicControlReplica(
     },
 
     adoptSnapshotRole,
+    noteControlSnapshot,
 
     noteSnapshotLanded(role: PermissionRole | null): void {
       const state = sink.read();
@@ -1007,6 +1013,8 @@ export function createEpicControlReplica(
     },
 
     beginFreshCycle(): void {
+      if (laneRolePending) currentRole = null;
+      laneRolePending = false;
       transportStatus = "connecting";
       // Both legs, for the reason `reset` gives.
       controlTransportStatus = "connecting";
@@ -1052,6 +1060,7 @@ export function createEpicControlReplica(
     },
 
     beginAuthorityReplacementCycle(): void {
+      currentRole = null;
       // Deliberately NOT `transportStatus` / the two legs / `hasConnectedOnce`
       // / `cloudSyncStatus`: the sessions behind them are still open and will
       // not report again, so whatever they last reported stays the truth.

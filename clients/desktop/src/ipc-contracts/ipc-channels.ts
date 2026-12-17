@@ -138,6 +138,7 @@ export const RunnerHostInvoke = {
   updateSandboxVersionPolicy: "runnerHost:sandboxes:updateVersionPolicy",
   keepSandbox: "runnerHost:sandboxes:keep",
   runSandboxVerb: "runnerHost:sandboxes:verb",
+  cancelSandboxWake: "runnerHost:sandboxes:cancelWake",
   getSandboxAutomation: "runnerHost:sandboxes:automation:get",
   openSandboxAutomation: "runnerHost:sandboxes:automation:open",
   // The secrets broker (authn), from Electron main for the same reason.
@@ -230,6 +231,7 @@ export const RunnerHostInvoke = {
   perWindowStateGet: "runnerHost:windows:perWindowState:get",
   perWindowStateCapabilities: "runnerHost:windows:perWindowState:capabilities",
   perWindowStateUpdate: "runnerHost:windows:perWindowState:update",
+  perWindowStateRequestWrite: "runnerHost:windows:perWindowState:requestWrite",
   perWindowStateClear: "runnerHost:windows:perWindowState:clear",
   pendingLandingReturnPrepare: "runnerHost:pendingLandingReturn:prepare",
   draftImagesPut: "runnerHost:draftImages:put",

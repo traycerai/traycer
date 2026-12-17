@@ -30,6 +30,14 @@ import {
   EpicSessionHostClientContext,
 } from "@/lib/registries/epic-session-registry";
 import type { OpenEpicStoreHandle } from "@/stores/epics/open-epic/store";
+import { useAuthStore } from "@/stores/auth/auth-store";
+import {
+  registerInitialChatHandoff,
+  useInitialChatHandoffStore,
+  type InitialChatHandoffScope,
+} from "@/stores/epics/initial-chat-handoff-store";
+import { resetUndeliveredSendsForTests } from "@/lib/persist/undelivered-sends-port";
+import type { ChatRunSettings } from "@traycer/protocol/host/agent/gui/subscribe";
 import type { HostClient } from "@traycer-clients/shared/host-client/host-client";
 import type { HostRpcRegistry } from "@traycer/protocol/host/index";
 import {
@@ -497,6 +505,118 @@ describe("TileSurfaceSlot environment publish", () => {
     );
 
     // Layout effect has already run; no publish without a handle.
+    expect(getTileSurfaceEnvironment(INSTANCE_ID)).toBeNull();
+  });
+});
+
+describe("TileSurfaceSlot for a new task's first chat before its session handle", () => {
+  const USER_ID = "user-1";
+  const SCOPE: InitialChatHandoffScope = {
+    hostId: TEST_HOST_ID,
+    userId: USER_ID,
+    epicId: EPIC_ID,
+  };
+  const SETTINGS: ChatRunSettings = {
+    ultracode: false,
+    harnessId: "claude",
+    model: "claude-sonnet",
+    permissionMode: "supervised",
+    reasoningEffort: null,
+    serviceTier: null,
+    agentMode: "regular",
+    profileId: null,
+  };
+
+  function registerHandoff(chatId: string): void {
+    registerInitialChatHandoff({
+      ...SCOPE,
+      chatId,
+      content: { type: "doc", content: [] },
+      settings: SETTINGS,
+      worktreeIntent: null,
+      placement: null,
+      opensNewTask: true,
+      messageId: "message-first",
+      clientActionId: "action-first",
+      createdAt: 1,
+    });
+  }
+
+  function slotWith(handle: OpenEpicStoreHandle | null): ReactNode {
+    return (
+      <EpicSessionContext.Provider value={handle}>
+        <PaneVisibilityContext.Provider value>
+          <PaneSurfaceActivityContext.Provider
+            value={{ visible: true, focused: true }}
+          >
+            <TileSurfaceSlot
+              node={CHAT_NODE}
+              epicId={EPIC_ID}
+              paneId={PANE_ID}
+              viewTabId={VIEW_TAB_ID}
+              tabSelected
+              canvasPaneActive
+            />
+          </PaneSurfaceActivityContext.Provider>
+        </PaneVisibilityContext.Provider>
+      </EpicSessionContext.Provider>
+    );
+  }
+
+  beforeEach(() => {
+    resetAll();
+    seedMembership();
+    resetUndeliveredSendsForTests();
+    useInitialChatHandoffStore.getState().resetForTests();
+    useAuthStore.setState({
+      status: "signed-in",
+      profile: { userId: USER_ID, userName: "User", email: "u@example.com" },
+      contextMetadata: { userId: USER_ID, username: "User" },
+    });
+  });
+  afterEach(() => {
+    cleanup();
+    resetAll();
+    useInitialChatHandoffStore.getState().resetForTests();
+    useAuthStore.setState(useAuthStore.getInitialState(), true);
+  });
+
+  it("publishes a geometry-only environment while its first message is on its way, then publishes live with the handle", () => {
+    registerHandoff(CHAT_NODE.id);
+    const view = render(slotWith(null));
+
+    const early = getTileSurfaceEnvironment(INSTANCE_ID);
+    expect(early).not.toBeNull();
+    expect(early?.services.openEpicHandle).toBeNull();
+    expect(early?.services.geometryAnchorElement.isConnected).toBe(true);
+
+    view.rerender(slotWith(OPEN_EPIC_HANDLE));
+
+    const live = getTileSurfaceEnvironment(INSTANCE_ID);
+    expect(live?.services.openEpicHandle).toBe(OPEN_EPIC_HANDLE);
+    expect(live?.services.geometryAnchorElement).toBe(
+      early?.services.geometryAnchorElement,
+    );
+  });
+
+  it("publishes nothing without a handoff", () => {
+    render(slotWith(null));
+
+    expect(getTileSurfaceEnvironment(INSTANCE_ID)).toBeNull();
+  });
+
+  it("publishes nothing for a handoff that names a different chat", () => {
+    registerHandoff("another-chat");
+    render(slotWith(null));
+
+    expect(getTileSurfaceEnvironment(INSTANCE_ID)).toBeNull();
+  });
+
+  it("publishes nothing once the handoff failed", () => {
+    registerHandoff(CHAT_NODE.id);
+    useInitialChatHandoffStore.getState().markFailed(SCOPE, "boom");
+    render(slotWith(null));
+
     expect(getTileSurfaceEnvironment(INSTANCE_ID)).toBeNull();
   });
 });

@@ -255,6 +255,10 @@ import {
 } from "@/components/composer/use-staged-sandbox-send";
 import { useStagedWorkspaceGate } from "@/components/composer/use-staged-workspace-gate";
 import {
+  canPrepareDraftSandbox,
+  useDraftSandboxStart,
+} from "@/components/composer/use-draft-sandbox-start";
+import {
   ownerGoneOnUnmount,
   readStagedSandbox,
   useStagedSandbox,
@@ -1153,7 +1157,7 @@ function NewConversationModalDialog(props: {
             <XIcon className="size-3.5" />
           </Button>
         </DialogClose>
-        <DialogTitle className="sr-only">New agent</DialogTitle>
+        <DialogTitle className="sr-only">New bot</DialogTitle>
         {open ? (
           <div
             ref={attachBody}
@@ -1168,7 +1172,7 @@ function NewConversationModalDialog(props: {
 
 function NewConversationModalHeader() {
   return (
-    <div className="text-sm font-medium text-foreground">Start a new agent</div>
+    <div className="text-sm font-medium text-foreground">Start a new bot</div>
   );
 }
 
@@ -1618,6 +1622,7 @@ function ComputerNewConversationModalBody(
   );
   useComposerPickerItems({
     pickerStore,
+    stagedSurfaceKey: newConversationSurfaceKey(epicId),
     hostClient,
     settingsPending: false,
     harnessId,
@@ -1718,7 +1723,7 @@ function ComputerNewConversationModalBody(
     hasDraft: hasSubmittableContent,
     pin: composerPlacement.pin,
   });
-  usePoolSandboxDefault({
+  const poolDefault = usePoolSandboxDefault({
     hosts,
     surfaceKey: stagingSurfaceKey(sandboxStaging),
     landingDraftId: null,
@@ -1996,6 +2001,21 @@ function ComputerNewConversationModalBody(
     claimsSend: true,
     chooseAnotherHostLabel,
   });
+  const {
+    noteEdit: noteSandboxEdit,
+    line: sandboxChoice,
+    picker: sandboxPicker,
+  } = useDraftSandboxStart({
+    surfaceKey: stagingSurfaceKey(sandboxStaging),
+    ownerId: tabId,
+    eligible: canPrepareDraftSandbox({
+      poolDefault,
+      isSubmitting,
+      canMutate,
+    }),
+    hasDraft: hasSubmittableContent,
+    preparation: stagedSend.preparation,
+  });
   const composerDisabledHint =
     mutationDisabledHint(permissionRole, isDisconnected) ??
     workspaceGate.disabledHint ??
@@ -2146,7 +2166,7 @@ function ComputerNewConversationModalBody(
       if (records.length > 0 && !hostCreatesChatWithAnnotations(hostId)) {
         raiseHostNotice({
           kind: "refused",
-          message: "Update the host to start an agent with this capture.",
+          message: "Update the host to start a bot with this capture.",
           action: null,
         });
         return null;
@@ -2398,7 +2418,7 @@ function ComputerNewConversationModalBody(
                   { hostId: activeHostId, userId, epicId },
                   chatId,
                   clientActionId,
-                  "Couldn't create the agent.",
+                  "Couldn't create the bot.",
                 );
               return;
             }
@@ -2455,7 +2475,7 @@ function ComputerNewConversationModalBody(
                 { hostId: activeHostId, userId, epicId },
                 chatId,
                 clientActionId,
-                "Couldn't create the agent.",
+                "Couldn't create the bot.",
               );
           });
         // The toast (with the host's reason) is the shared create hook's, which
@@ -3049,8 +3069,9 @@ function ComputerNewConversationModalBody(
   const notePrestartEdit = prestart.noteEdit;
   const handleAuthoredDocumentChange = useCallback(() => {
     recordNewChatAuthoredEdit(epicId);
+    noteSandboxEdit();
     notePrestartEdit();
-  }, [epicId, notePrestartEdit]);
+  }, [epicId, notePrestartEdit, noteSandboxEdit]);
   const handleDocumentChange = useCallback(
     (content: JsonContent, selection: { from: number; to: number }) => {
       setContent(epicId, content);
@@ -3076,6 +3097,7 @@ function ComputerNewConversationModalBody(
   return (
     <ComposerStagedSurfaceKeyProvider
       surfaceKey={stagingSurfaceKey(sandboxStaging)}
+      sandboxPicker={sandboxPicker}
     >
       {prestart.connection}
       <ComposerBody
@@ -3146,6 +3168,7 @@ function ComputerNewConversationModalBody(
         onAuthoredDocumentChange={handleAuthoredDocumentChange}
         onSelectionChange={handleSelectionChange}
       />
+      {sandboxChoice}
     </ComposerStagedSurfaceKeyProvider>
   );
 }

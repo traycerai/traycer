@@ -78,7 +78,7 @@ export type PendingSandboxSendRequest =
     }
   /**
    * A new agent with the message as its first turn. `placement` is the pane
-   * the surface named for its tile (the in-pane New agent), or `null` for the
+   * the surface named for its tile (the in-pane New bot), or `null` for the
    * conversation placement setting, as the ordinary create takes it.
    */
   | {

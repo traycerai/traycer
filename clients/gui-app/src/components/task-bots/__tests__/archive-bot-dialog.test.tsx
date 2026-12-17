@@ -110,7 +110,7 @@ function mountDialog(working: ReadonlyArray<string>): void {
     }),
   );
   spineRef.value = spine;
-  const epic = newEmptyEpicSession(TASK_ID, HOST_ID);
+  const epic = newEmptyEpicSession(TASK_ID, HOST_ID).handle;
   epic.store.setState({
     chats: {
       allIds: CHATS.map((chat) => chat.id),
@@ -141,7 +141,6 @@ function mountDialog(working: ReadonlyArray<string>): void {
               epicId={TASK_ID}
               bot={bot}
               hostId={HOST_ID}
-              last={false}
               onOpenChange={() => undefined}
               onArchived={() => undefined}
               returnFocusTo={null}

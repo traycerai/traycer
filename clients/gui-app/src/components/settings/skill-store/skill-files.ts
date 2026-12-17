@@ -10,11 +10,87 @@ export type ChangedSkillFile = {
 };
 
 /** `SKILL.md` first, because it is the skill; the rest by path. */
-export function compareSkillPaths(left: string, right: string): number {
+function compareSkillPaths(left: string, right: string): number {
   if (left === right) return 0;
   if (left === SKILL_ENTRY_FILE) return -1;
   if (right === SKILL_ENTRY_FILE) return 1;
   return left.localeCompare(right);
+}
+
+/**
+ * What one folder of a skill holds, listed as a file system lists it: its
+ * files, then its folders, each by name, with `SKILL.md` first in the skill's
+ * own folder.
+ */
+export type SkillFolderListing<T> = {
+  readonly files: readonly { readonly name: string; readonly file: T }[];
+  readonly folders: readonly {
+    readonly name: string;
+    readonly listing: SkillFolderListing<T>;
+  }[];
+};
+
+type FolderBeingListed<T> = {
+  readonly files: { readonly name: string; readonly file: T }[];
+  readonly folders: Map<string, FolderBeingListed<T>>;
+};
+
+/**
+ * The skill's folder, nested from the flat paths a version carries
+ * (`references/guide.md`).
+ */
+export function skillFolderListing<T extends { readonly path: string }>(
+  files: readonly T[],
+): SkillFolderListing<T> {
+  const skillFolder: FolderBeingListed<T> = { files: [], folders: new Map() };
+  for (const file of files) {
+    const lastSlash = file.path.lastIndexOf("/");
+    const folderNames =
+      lastSlash === -1 ? [] : file.path.slice(0, lastSlash).split("/");
+    const folder = folderNames.reduce(
+      (parent, name) => subfolder(parent, name),
+      skillFolder,
+    );
+    folder.files.push({ name: file.path.slice(lastSlash + 1), file });
+  }
+  return listed(skillFolder);
+}
+
+/** The file listed first, so the Skill tab opens on `SKILL.md`. */
+export function firstListedFile<T>(
+  listing: SkillFolderListing<T>,
+): T | undefined {
+  const firstFile = listing.files.at(0);
+  if (firstFile !== undefined) return firstFile.file;
+  const firstFolder = listing.folders.at(0);
+  return firstFolder === undefined
+    ? undefined
+    : firstListedFile(firstFolder.listing);
+}
+
+function subfolder<T>(
+  parent: FolderBeingListed<T>,
+  name: string,
+): FolderBeingListed<T> {
+  const existing = parent.folders.get(name);
+  if (existing !== undefined) return existing;
+  const created: FolderBeingListed<T> = { files: [], folders: new Map() };
+  parent.folders.set(name, created);
+  return created;
+}
+
+function listed<T extends { readonly path: string }>(
+  folder: FolderBeingListed<T>,
+): SkillFolderListing<T> {
+  return {
+    files: folder.files.toSorted((left, right) =>
+      compareSkillPaths(left.file.path, right.file.path),
+    ),
+    folders: Array.from(folder.folders, ([name, child]) => ({
+      name,
+      listing: listed(child),
+    })).toSorted((left, right) => left.name.localeCompare(right.name)),
+  };
 }
 
 /**

@@ -34,6 +34,17 @@ import { emptySystemTabs, tabItemId } from "@/stores/tabs/layout";
 import type { SystemTabs } from "@/stores/tabs/layout";
 import { useTabsStore } from "@/stores/tabs/store";
 import type { TabRef } from "@/stores/tabs/types";
+import {
+  PendingTask,
+  clearTaskReservations,
+  taskReservationsSnapshot,
+} from "@/stores/home/pending-task";
+import {
+  SENDING_HOST_ID,
+  sendingAttempt,
+  sendingBeginInput,
+  textDocument,
+} from "@/stores/home/__tests__/sending-draft-fixture";
 import { KEYBOARD_FOCUS_OWNER_PROPS } from "@/hooks/ui/use-keyboard-focus-layout";
 import {
   holdScreenLandscape,
@@ -633,5 +644,100 @@ describe("MobileAppHeader", () => {
       expect(document.activeElement).toBe(screen.getByLabelText("Task title"));
       expect(appHeader().hidden).toBe(false);
     });
+  });
+});
+
+describe("MobileAppHeader on a draft whose Send is pending", () => {
+  const DRAFT_ID = "sending-draft";
+
+  beforeEach(() => {
+    setViewportWidth(PHONE_VIEWPORT_WIDTH);
+    useMobileHeaderStore.setState({ rightActionEntries: new Map() });
+    useLayoutStore.setState({ ...DEFAULT_LAYOUT_SNAPSHOT });
+    useAuthStore.setState({ status: "signed-in" });
+    headerTitleState.liveTitle = null;
+    focusTab({ kind: "draft", id: DRAFT_ID }, emptySystemTabs());
+    useEpicCanvasStore.setState({ tabsById: {} });
+  });
+  afterEach(() => {
+    cleanup();
+    clearTaskReservations();
+    setViewportWidth(DESKTOP_VIEWPORT_WIDTH);
+    useAuthStore.setState({ status: "signed-out" });
+    useMobileHeaderStore.setState({ rightActionEntries: new Map() });
+    presentNoTab();
+  });
+
+  /** Presses Send on the focused draft, and registers a control of the task's surface. */
+  function sendFocusedDraft(): {
+    readonly pending: PendingTask;
+    readonly tabId: string;
+  } {
+    const pending = new PendingTask(DRAFT_ID, () => undefined);
+    expect(pending.begin(sendingBeginInput(textDocument("hello")))).toBe(true);
+    const reservation = taskReservationsSnapshot().get(DRAFT_ID);
+    if (reservation === undefined) throw new Error("expected a reservation");
+    useMobileHeaderStore
+      .getState()
+      .registerRightActions(
+        epicTabRightActionsKey(reservation.tabId),
+        <button type="button">task action</button>,
+      );
+    return { pending, tabId: reservation.tabId };
+  }
+
+  function isInert(element: HTMLElement): boolean {
+    return element.closest("[inert]") !== null;
+  }
+
+  it("presents the task from the press: its name and its surface's controls, with the task's controls and title inert until the create is answered", async () => {
+    sendFocusedDraft();
+    renderAt("/");
+
+    const title = await screen.findByTestId("mobile-header-title");
+    expect(title.textContent).toBe("Untitled task");
+    expect(isInert(title)).toBe(true);
+    expect(isInert(screen.getByRole("button", { name: "task action" }))).toBe(
+      true,
+    );
+    expect(isInert(screen.getByRole("button", { name: "Open menu" }))).toBe(
+      false,
+    );
+    expect(isInert(screen.getByRole("button", { name: "Notifications" }))).toBe(
+      false,
+    );
+  });
+
+  it("takes nothing inert once the create is answered and the task is adopted", async () => {
+    const { pending, tabId } = sendFocusedDraft();
+    const draftAttempt = sendingAttempt(DRAFT_ID, textDocument("hello"));
+    pending.attach(draftAttempt, SENDING_HOST_ID);
+    const landed = pending.landed(draftAttempt);
+    if (landed === null) throw new Error("expected the reserved tab");
+    expect(useEpicCanvasStore.getState().adoptReservedEpicTab(landed.tab)).toBe(
+      true,
+    );
+    pending.settleLanded();
+    focusTab({ kind: "epic", id: tabId }, emptySystemTabs());
+    renderAt("/");
+
+    const title = await screen.findByTestId("mobile-header-title");
+    expect(isInert(title)).toBe(false);
+    expect(isInert(screen.getByRole("button", { name: "task action" }))).toBe(
+      false,
+    );
+  });
+
+  it("returns to the composer header, with no task title, when the Send ends without a task", async () => {
+    const { pending } = sendFocusedDraft();
+    renderAt("/");
+    await screen.findByTestId("mobile-header-title");
+
+    act(() => {
+      pending.edit();
+    });
+
+    expect(screen.queryByTestId("mobile-header-title")).toBeNull();
+    expect(screen.queryByRole("button", { name: "task action" })).toBeNull();
   });
 });

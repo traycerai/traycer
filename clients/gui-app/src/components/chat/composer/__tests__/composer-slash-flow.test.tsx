@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { Editor } from "@tiptap/core";
 import type { Node as ProseMirrorNode } from "@tiptap/pm/model";
 
@@ -82,6 +82,7 @@ function openDisabledOnlyPicker(pickerStore: ComposerPickerStore): void {
 }
 
 afterEach(() => {
+  vi.useRealTimers();
   editors.splice(0).forEach((editor) => editor.destroy());
   elements.splice(0).forEach((element) => element.remove());
 });
@@ -130,6 +131,29 @@ function skillCommand(name: string): SlashCommand {
 }
 
 describe("composer slash flow", () => {
+  it.each(["/", "$"])(
+    "opens no menu for %s while the box takes text only, and opens it for the next one once it takes more",
+    async (trigger) => {
+      vi.useFakeTimers();
+      const { editor, pickerStore } = makeFixture();
+      pickerStore.getState().setTextOnly(true);
+
+      editor.commands.insertContent(trigger);
+      await vi.advanceTimersByTimeAsync(0);
+
+      expect(pickerStore.getState().open).toBe(false);
+      expect(editor.getText()).toBe(trigger);
+
+      editor.commands.clearContent();
+      pickerStore.getState().setTextOnly(false);
+      editor.commands.insertContent(trigger);
+      await vi.advanceTimersByTimeAsync(0);
+
+      expect(pickerStore.getState().open).toBe(true);
+      expect(pickerStore.getState().kind).toBe("slash");
+    },
+  );
+
   it("opens picker when user types / at start of empty doc and tracks query", async () => {
     const { editor, pickerStore } = makeFixture();
     editor.commands.insertContent("/");

@@ -1,10 +1,18 @@
 import "../../../../../__tests__/test-browser-apis";
-import { screen, waitFor, within } from "@testing-library/react";
+import { renderHook, screen, waitFor, within } from "@testing-library/react";
 import userEvent, { type UserEvent } from "@testing-library/user-event";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
+  mountTeamPage,
+  poolSource,
+} from "@/components/settings/environment/__tests__/team-configuration-test-support";
+import { useSkillHistoryQuery } from "@/hooks/skill-store/use-skill-store-reads";
+import {
+  ENVIRONMENT_ID,
   SkillStoreShell,
+  BY_TRAYCER,
   answered,
+  byAgent,
   byBot,
   byPerson,
   diffLines,
@@ -14,9 +22,12 @@ import {
   listedSkill,
   minutesAgo,
   mountSkillsPage,
+  noticeIsShown,
+  signInAsPerson,
   unmountSkillsPage,
   type ListedSkill,
   type Place,
+  type SkillDerivation,
 } from "./skill-store-test-support";
 
 vi.mock("@/components/diff/diff-content-primitive", async () => {
@@ -42,7 +53,6 @@ function skillInUse(
       description: null,
       places: [{ kind: "environment" }],
       changedAt: minutesAgo(10),
-      usedInstead: null,
     },
     ...fields,
   });
@@ -110,7 +120,9 @@ describe("what History draws", () => {
     expect(entries[0]).toContain("3h");
     expect(entries[1]).toContain("Dana");
     expect(entries[1]).toContain("First draft");
+    expect(entries[0]).not.toContain("Created");
     expect(entries[1]).not.toContain("Current");
+    expect(entries[1]).toContain("Created");
     expect(entries[1]).not.toContain("Approved by");
     expect(within(dialog).queryByText("Declined")).toBeNull();
   });
@@ -161,6 +173,217 @@ describe("what History draws", () => {
   });
 });
 
+function entryNamed(dialog: HTMLElement, reason: string): HTMLElement {
+  const entry = within(dialog)
+    .getAllByRole("listitem")
+    .find((item) => item.textContent.includes(reason));
+  if (entry === undefined) throw new Error(`no History entry for ${reason}`);
+  return entry;
+}
+
+describe("who made each entry", () => {
+  function shellWithEntriesBy(): SkillStoreShell {
+    const shell = new SkillStoreShell();
+    shell.skills = [skillInUse("v5", { shared: "v5" })];
+    shell.histories.set("notes", [
+      historyVersion({
+        version: "v1",
+        reason: "A person's draft",
+        by: byPerson("Dana"),
+        at: minutesAgo(50 * 60),
+      }),
+      historyVersion({
+        version: "v2",
+        reason: "Traycer's text",
+        by: BY_TRAYCER,
+        at: minutesAgo(40 * 60),
+      }),
+      historyVersion({
+        version: "v3",
+        reason: "A worker's save",
+        by: byAgent({ name: "Reword steps" }),
+        at: minutesAgo(5),
+      }),
+      historyVersion({
+        version: "v4",
+        reason: "A save the viewer cannot trace",
+        by: byAgent({ name: null, botName: null }),
+        at: minutesAgo(3 * 60),
+      }),
+      historyVersion({
+        version: "v5",
+        reason: "A save before agents were recorded",
+        by: byBot("Scribe"),
+        at: minutesAgo(60),
+      }),
+    ]);
+    for (const version of ["v1", "v2", "v3", "v4", "v5"])
+      shell.addVersion(version, { "SKILL.md": `# ${version}\n` }, {});
+    return shell;
+  }
+
+  it("names an agent with the bot mark and its age, a person and Traycer without the mark, and an agent the viewer cannot open as A bot", async () => {
+    mountSkillsPage(shellWithEntriesBy(), "team", "admin");
+    const user = userEvent.setup();
+
+    const dialog = await openHistory(user);
+
+    const worker = entryNamed(dialog, "A worker's save");
+    expect(within(worker).getByText("Reword steps")).toBeTruthy();
+    expect(worker.textContent).toContain("5m");
+    expect(worker.querySelector("svg.lucide-bot")).not.toBeNull();
+    const unopenable = entryNamed(dialog, "A save the viewer cannot trace");
+    expect(within(unopenable).getByText("A bot")).toBeTruthy();
+    expect(unopenable.querySelector("svg.lucide-bot")).not.toBeNull();
+    const older = entryNamed(dialog, "A save before agents were recorded");
+    expect(within(older).getByText("Scribe")).toBeTruthy();
+    expect(older.querySelector("svg.lucide-bot")).not.toBeNull();
+    const person = entryNamed(dialog, "A person's draft");
+    expect(within(person).getByText("Dana")).toBeTruthy();
+    expect(person.querySelector("svg.lucide-bot")).toBeNull();
+    const traycer = entryNamed(dialog, "Traycer's text");
+    expect(within(traycer).getByText("Traycer")).toBeTruthy();
+    expect(traycer.querySelector("svg.lucide-bot")).toBeNull();
+  });
+
+  it("offers Open in chat on an entry saved by an agent the viewer can open, and on no other", async () => {
+    mountSkillsPage(shellWithEntriesBy(), "team", "admin");
+    const user = userEvent.setup();
+
+    const dialog = await openHistory(user);
+
+    expect(
+      within(dialog).getAllByRole("button", { name: "Open in chat" }),
+    ).toHaveLength(1);
+    expect(
+      within(entryNamed(dialog, "A worker's save")).getByRole("button", {
+        name: "Open in chat",
+      }),
+    ).toBeTruthy();
+  });
+
+  it("says Approved by the admin on an agent's change they accepted, beside the agent's name", async () => {
+    const shell = new SkillStoreShell();
+    shell.skills = [skillInUse("v2", { shared: "v2" })];
+    shell.histories.set("notes", [
+      historyVersion({ version: "v1", reason: "First draft" }),
+      historyVersion({
+        version: "v2",
+        by: byPerson("Dana"),
+        reason: "Accepted",
+        settled: {
+          took: "request",
+          by: byAgent({ name: "Reword steps" }),
+          reason: "Tightened the steps.",
+        },
+      }),
+    ]);
+    for (const version of ["v1", "v2"])
+      shell.addVersion(version, { "SKILL.md": `# ${version}\n` }, {});
+    mountSkillsPage(shell, "team", "admin");
+    const user = userEvent.setup();
+
+    const dialog = await openHistory(user);
+
+    const accepted = entryNamed(dialog, "Tightened the steps.");
+    expect(within(accepted).getByText("Reword steps")).toBeTruthy();
+    expect(accepted.textContent).toContain("Approved by Dana");
+    expect(
+      within(accepted).getByRole("button", { name: "Open in chat" }),
+    ).toBeTruthy();
+  });
+});
+
+describe("what a copied skill's first entry says", () => {
+  function copyShell(derivedFrom: SkillDerivation): SkillStoreShell {
+    const shell = new SkillStoreShell();
+    shell.skills = [skillInUse("v2", { shared: "v2" })];
+    shell.histories.set("notes", [
+      historyVersion({ version: "v1", reason: "Copied" }),
+      historyVersion({ version: "v2", reason: "Reworded" }),
+    ]);
+    for (const version of ["v1", "v2"])
+      shell.addVersion(version, { "SKILL.md": `# ${version}\n` }, {});
+    shell.derivations.set("notes", derivedFrom);
+    return shell;
+  }
+
+  it.each<{ readonly derivedFrom: SkillDerivation; readonly line: string }>([
+    {
+      derivedFrom: {
+        kind: "skill",
+        skillId: "base",
+        version: "base-v3",
+        name: "base-skill",
+      },
+      line: "Derived from base-skill",
+    },
+    {
+      derivedFrom: {
+        kind: "built_in",
+        name: "traycer-review",
+        release: "app-1",
+      },
+      line: "Derived from traycer-review",
+    },
+  ])(
+    "gives the oldest entry, and only it, a second line: $line",
+    async ({ derivedFrom, line }) => {
+      mountSkillsPage(copyShell(derivedFrom), "team", "admin");
+      const user = userEvent.setup();
+
+      const dialog = await openHistory(user);
+
+      expect(entryNamed(dialog, "Copied").textContent).toContain(line);
+      expect(entryNamed(dialog, "Copied").textContent).toContain("Created");
+      expect(entryNamed(dialog, "Reworded").textContent).not.toContain(
+        "Derived from",
+      );
+    },
+  );
+
+  it("keeps Created and the line on the oldest version when the copy in use here is that one, drawn on top of a newer shared version", async () => {
+    const shell = copyShell({
+      kind: "skill",
+      skillId: "base",
+      version: "base-v3",
+      name: "base-skill",
+    });
+    shell.skills = [skillInUse("v1", { shared: "v2" })];
+    mountSkillsPage(shell, "team", "admin");
+    const user = userEvent.setup();
+
+    const dialog = await openHistory(user);
+
+    const [onTop, last] = entriesOf(dialog);
+    expect(onTop).toContain("Copied");
+    expect(onTop).toContain("Current");
+    expect(onTop).toContain("Created");
+    expect(onTop).toContain("Derived from base-skill");
+    expect(last).toContain("Reworded");
+    expect(last).not.toContain("Created");
+    expect(last).not.toContain("Derived from");
+  });
+
+  it("leaves the line out when the source has no name to give", async () => {
+    mountSkillsPage(
+      copyShell({
+        kind: "skill",
+        skillId: "gone",
+        version: "gone-v1",
+        name: null,
+      }),
+      "team",
+      "admin",
+    );
+    const user = userEvent.setup();
+
+    const dialog = await openHistory(user);
+
+    expect(dialog.textContent).not.toContain("Derived from");
+  });
+});
+
 describe("what a chosen version shows", () => {
   function twoVersions(): SkillStoreShell {
     const shell = new SkillStoreShell();
@@ -206,6 +429,77 @@ describe("what a chosen version shows", () => {
     await waitFor(() => {
       expect(diffLines()).toEqual({ removed: [], added: ["first line"] });
     });
+  });
+
+  it("shows SKILL.md whole with its front matter, and a version that changed only the description shows that line changed", async () => {
+    const shell = twoVersions();
+    const skillMd = (description: string): string =>
+      [
+        "---",
+        "name: notes",
+        `description: ${description}`,
+        "---",
+        "# Writing notes",
+        "Short sentences only.",
+        "",
+      ].join("\n");
+    shell.addVersion("v1", { "SKILL.md": skillMd("Takes notes.") }, {});
+    shell.addVersion(
+      "v2",
+      { "SKILL.md": skillMd("Takes notes in meetings.") },
+      {},
+    );
+    mountSkillsPage(shell, "team", "admin");
+    const user = userEvent.setup();
+
+    await openHistory(user);
+
+    await waitFor(() => {
+      expect(diffLines()).toEqual({
+        removed: ["description: Takes notes."],
+        added: ["description: Takes notes in meetings."],
+      });
+    });
+    // The lines the version left alone are drawn too, front matter first.
+    const drawn = screen.getByTestId("diff-patch").textContent.split("\n");
+    expect(drawn).toContain(" name: notes");
+    expect(drawn).toContain(" # Writing notes");
+    expect(drawn.indexOf(" name: notes")).toBeLessThan(
+      drawn.indexOf(" # Writing notes"),
+    );
+  });
+
+  it("offers SKILL.md first with every version, even one that left it as it was", async () => {
+    const shell = twoVersions();
+    shell.addVersion(
+      "v1",
+      { "SKILL.md": "same line\n", "notes.txt": "old notes\n" },
+      {},
+    );
+    shell.addVersion(
+      "v2",
+      { "SKILL.md": "same line\n", "notes.txt": "new notes\n" },
+      {},
+    );
+    mountSkillsPage(shell, "team", "admin");
+    const user = userEvent.setup();
+
+    const dialog = await openHistory(user);
+
+    const skillFile = await within(dialog).findByRole("button", {
+      name: "SKILL.md",
+    });
+    const otherFile = within(dialog).getByRole("button", { name: "notes.txt" });
+    expect(
+      skillFile.compareDocumentPosition(otherFile) &
+        Node.DOCUMENT_POSITION_FOLLOWING,
+    ).toBeTruthy();
+    await waitFor(() => {
+      expect(screen.getByTestId("diff-patch").textContent).toContain(
+        " same line",
+      );
+    });
+    expect(diffLines()).toEqual({ removed: [], added: [] });
   });
 
   it("switches between the files a version changed", async () => {
@@ -336,6 +630,46 @@ describe("Restore this version", () => {
   });
 });
 
+describe("Restore this version for a member on a frozen skill", () => {
+  it("sends the restore, says Sent for approval and not Restored, and leaves the current version as it was", async () => {
+    const shell = new SkillStoreShell();
+    shell.skills = [skillInUse("v2", { reviewer: false, frozen: true })];
+    shell.histories.set("notes", [
+      historyVersion({ version: "v1", reason: "First draft" }),
+      historyVersion({ version: "v2", reason: "Second draft" }),
+    ]);
+    shell.addVersion("v1", { "SKILL.md": "first line\n" }, {});
+    shell.addVersion("v2", { "SKILL.md": "second line\n" }, {});
+    shell.onWrite = () =>
+      answered({ outcome: "waiting", skillId: "notes", version: "w1" });
+    mountSkillsPage(shell, "team", "editor");
+    const user = userEvent.setup();
+    const dialog = await openHistory(user);
+
+    await user.click(
+      await within(dialog).findByRole("button", { name: /First draft/ }),
+    );
+    await user.click(
+      await within(dialog).findByRole("button", {
+        name: "Restore this version",
+      }),
+    );
+
+    await findNotice("Sent for approval");
+    expect(noticeIsShown("Restored")).toBe(false);
+    expect(shell.writes()).toEqual([
+      {
+        kind: "restore",
+        skillId: "notes",
+        base: "v2",
+        version: "v1",
+        reason: "Restored",
+      },
+    ]);
+    expect(entryNamed(dialog, "Second draft").textContent).toContain("Current");
+  });
+});
+
 describe("a removal in History", () => {
   it("shows that the version removes the skill, and offers no Restore this version", async () => {
     const shell = new SkillStoreShell();
@@ -373,5 +707,50 @@ describe("a removal in History", () => {
         name: "Restore this version",
       }),
     ).toBeTruthy();
+  });
+});
+
+describe("what the History read keeps of a copy", () => {
+  async function readHistoryOf(shell: SkillStoreShell, skillId: string) {
+    const harness = mountTeamPage(poolSource("admin"), {});
+    signInAsPerson(harness, shell);
+    shell.environmentId = ENVIRONMENT_ID;
+    const { result } = renderHook(
+      () => useSkillHistoryQuery(ENVIRONMENT_ID, skillId),
+      { wrapper: harness.Wrapper },
+    );
+    await waitFor(() => {
+      expect(result.current.isSuccess).toBe(true);
+    });
+    return result.current.data;
+  }
+
+  it.each<SkillDerivation>([
+    { kind: "skill", skillId: "notes", version: "v2", name: "notes" },
+    { kind: "skill", skillId: "gone", version: "v4", name: null },
+    { kind: "built_in", name: "traycer-review", release: "app-v1" },
+  ])(
+    "carries what a copied skill was drafted from: %j",
+    async (derivedFrom) => {
+      const shell = new SkillStoreShell();
+      shell.histories.set("copy", [historyVersion({ version: "copy-v1" })]);
+      shell.derivations.set("copy", derivedFrom);
+
+      const history = await readHistoryOf(shell, "copy");
+
+      expect(history?.derivedFrom).toEqual(derivedFrom);
+      expect(history?.versions.map((entry) => entry.version)).toEqual([
+        "copy-v1",
+      ]);
+    },
+  );
+
+  it("reads null from a History answer that does not say", async () => {
+    const shell = new SkillStoreShell();
+    shell.histories.set("notes", [historyVersion({ version: "v1" })]);
+
+    const history = await readHistoryOf(shell, "notes");
+
+    expect(history?.derivedFrom).toBeNull();
   });
 });

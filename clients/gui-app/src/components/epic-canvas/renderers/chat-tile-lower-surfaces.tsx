@@ -21,11 +21,13 @@ import {
 } from "react";
 import { Lock } from "lucide-react";
 import { ReportIssueAction } from "@/components/report-issue/report-issue-action";
+import { useEpicSessionHostId } from "@/hooks/epic/use-epic-session-host-id";
+import { useMaybeEpicStore } from "@/hooks/use-epic-store";
 import { useChatMigrationRetry } from "@/components/epic-canvas/use-chat-migration-retry";
 import { AgentSpinningDots } from "@/components/ui/agent-spinning-dots";
 import {
   chatPowersNotice,
-  UNCHECKED_REPORT_CONTEXT,
+  uncheckedReportContext,
 } from "@/lib/bots-in-tasks/chat-powers";
 import { HostUpdateAction } from "@/components/settings/host-scope/host-update-required-action";
 import { useHostReachability } from "@/hooks/agent/use-host-reachability";
@@ -89,7 +91,6 @@ import { CHAT_SANDBOXES_ROW_CLASS } from "@/components/chat/chat-sandboxes-panel
 import { LiveSandboxStatusRow } from "@/components/sandboxes/live-sandbox-status-row";
 import { ChatDockCompactStripProvider } from "@/components/chat/chat-dock-compact-strip";
 import { dockMemberMaterialised } from "@/components/chat/chat-dock-fold";
-import { CHAT_DOCK_ROOM_STRIP_ATTRIBUTE } from "@/components/chat/chat-dock-overlay-list";
 import {
   useOwnerPrItems,
   type OwnerPrItem,
@@ -268,6 +269,11 @@ export interface ChatLowerInteractionSurfacesProps {
 
 export interface ChatLowerRuntimeState {
   readonly snapshotLoaded: boolean;
+  /**
+   * A new task's first message stands in for the snapshot (`drawsOpening`):
+   * the box and the working line show, and Enter queues behind it.
+   */
+  readonly opening?: boolean;
   readonly restoredDraft?: RestoredChatDraft | null;
 }
 
@@ -362,7 +368,8 @@ export interface ChatLowerTurnState {
   /** Reads the live turn lifecycle, including ID-less activation boundaries. */
   readonly getStopConfirmationTarget: () => ChatStopConfirmationTarget;
   readonly stopDisabled: boolean;
-  readonly onStopTurn: () => string | null;
+  /** None while nothing here can stop the turn: Stop is drawn, and inert. */
+  readonly onStopTurn: (() => string | null) | null;
 }
 
 export interface ChatLowerInterviewState {
@@ -418,10 +425,6 @@ export interface ChatLowerQueueState {
   /** The edit's folders cannot be saved on this host; see `QueueEditWorkspace`. */
   readonly editFoldersBlocked: boolean;
   readonly value: ChatSessionState["queue"];
-  readonly resumeRequested: boolean;
-  readonly keepPausedRequested: boolean;
-  readonly onPause: () => string | null;
-  readonly onResume: () => string | null;
   readonly onEdit: (item: OpenChatQueuedPromptItem) => void;
   readonly onCancel: (item: OpenChatQueuedItem) => void;
   readonly onAbortSteer: (item: OpenChatQueuedPromptItem) => void;
@@ -433,6 +436,7 @@ export interface ChatLowerQueueState {
     item: OpenChatQueuedItem,
     beforeQueueItemId: string | null,
   ) => void;
+  readonly onLegacyResume: (() => string | null) | null;
   readonly onSteerNow: (item: OpenChatQueuedPromptItem) => void;
 }
 
@@ -625,6 +629,7 @@ const ChatLowerInteractionSurfacesBody = memo(
     // sub-agents, raise the cascade prompt instead of stopping only its turn.
     // The button ignores the return value, so `null` here is just "handled".
     const requestStopTurn = useCallback((): string | null => {
+      if (turnOnStopTurn === null) return null;
       if (activeAgents.length > 0 || phoneLayout) {
         // The lifecycle revision distinguishes separate activations even when
         // both have a null turn ID. Keep it through the child-agent handoff too.
@@ -657,7 +662,7 @@ const ChatLowerInteractionSurfacesBody = memo(
         getActiveTurnForSteer: turnGetActiveTurnForSteer,
         getStopConfirmationTarget: turnGetStopConfirmationTarget,
         stopDisabled: turnStopDisabled,
-        onStopTurn: requestStopTurn,
+        onStopTurn: turnOnStopTurn === null ? null : requestStopTurn,
       }),
       [
         turnActiveTurnStatus,
@@ -670,6 +675,7 @@ const ChatLowerInteractionSurfacesBody = memo(
         turnGetActiveTurnForSteer,
         turnGetStopConfirmationTarget,
         turnStopDisabled,
+        turnOnStopTurn,
         requestStopTurn,
       ],
     );
@@ -771,6 +777,7 @@ const ChatLowerInteractionSurfacesBody = memo(
       epicId: props.epicId,
       chatId: props.chatId,
       snapshotLoaded: props.runtime.snapshotLoaded,
+      opening: props.runtime.opening === true,
       selfAgent: stopControls.self,
       workers: courierWorkers,
       stopTargets: activeAgents,
@@ -780,7 +787,8 @@ const ChatLowerInteractionSurfacesBody = memo(
     // What the open requests' reader, where they are answered, hands the line.
     const requestsShown = useOpenRequestsShown();
     const courierWorkingAnnouncer = useCourierWorkingAnnouncer({
-      snapshotLoaded: props.runtime.snapshotLoaded,
+      snapshotLoaded:
+        props.runtime.snapshotLoaded || props.runtime.opening === true,
       selfAgent: stopControls.self,
       workers: courierWorkers.working.length,
     });
@@ -810,7 +818,14 @@ const ChatLowerInteractionSurfacesBody = memo(
     // nothing whatever it holds.
     const onScreen = (section: ChatDockSection, hasContent: boolean): boolean =>
       hasContent && dockMemberMaterialised(chrome.hotspots[section]);
-    const frameContent: LowerSurfaceFrameInput = {
+    const {
+      pinnedStackVisible,
+      queueVisible,
+      dockAgentsVisible,
+      dockBackgroundVisible,
+      dockSandboxesVisible,
+      topSpacing: lowerSurfaceTopSpacing,
+    } = drawnDockFrame(dockShown, {
       folded: chrome.folded,
       openSection: chrome.openSection,
       todoHasContent: onScreen(
@@ -828,23 +843,7 @@ const ChatLowerInteractionSurfacesBody = memo(
         chrome.hotspots.sandboxes.hasContent,
       ),
       queueItemCount: props.queue.value.items.length,
-    };
-    // The open chip's list lies over the conversation, so the frame it joins
-    // (the composer's top edge) counts it, while everything that sizes the
-    // stack's own height reads the rows in flow without it: sized by the open
-    // list, the queue would shrink and the approval drop its padding as the
-    // list opens, and the conversation would move after all.
-    const { topSpacing: lowerSurfaceTopSpacing } = drawnDockFrame(
-      dockShown,
-      frameContent,
-    );
-    const {
-      pinnedStackVisible,
-      queueVisible,
-      dockAgentsVisible,
-      dockBackgroundVisible,
-      dockSandboxesVisible,
-    } = drawnDockFrame(dockShown, { ...frameContent, openSection: null });
+    });
     const dockLine = drawnDockLine({
       dockShown,
       belowDock: lowerSurfaceTopSpacing,
@@ -949,7 +948,6 @@ const ChatLowerInteractionSurfacesBody = memo(
             is a line high, and makes room for an open list beside its
             switcher, which then scrolls inside it when it is longer. */}
             <div
-              {...{ [CHAT_DOCK_ROOM_STRIP_ATTRIBUTE]: "" }}
               className={cn(
                 dockShown
                   ? "contents max-md:short-landscape:-mb-px max-md:short-landscape:block max-md:short-landscape:max-h-20 max-md:short-landscape:shrink-0 max-md:short-landscape:overflow-y-auto max-md:short-landscape:pb-px max-md:short-landscape:has-[[data-dock-list-open]]:max-h-[50dvh]"
@@ -993,18 +991,15 @@ const ChatLowerInteractionSurfacesBody = memo(
                       }
                       activeTurnStatus={props.turn.activeTurnStatus}
                       canAct={props.access.canAct}
-                      queueResumeRequested={props.queue.resumeRequested}
-                      queueKeepPausedRequested={props.queue.keepPausedRequested}
                       readOnly={props.access.isViewer}
                       editingQueueItemId={props.queue.editingItemId}
                       topSpacing={pinnedStackTopSpacing}
                       scrollRegionMaxHeightClass={scrollRegionMaxHeightClass}
-                      onQueuePause={props.queue.onPause}
-                      onQueueResume={props.queue.onResume}
                       onQueueEdit={props.queue.onEdit}
                       onQueueCancel={props.queue.onCancel}
                       onQueueAbortSteer={props.queue.onAbortSteer}
                       onQueueReorder={props.queue.onReorder}
+                      onQueueLegacyResume={props.queue.onLegacyResume}
                       onQueueSteerNow={props.queue.onSteerNow}
                       onBackgroundItemClick={props.onBackgroundItemClick}
                       onBackgroundItemStop={props.queue.onStopBackgroundItem}
@@ -1055,7 +1050,7 @@ const ChatLowerInteractionSurfacesBody = memo(
               onStopOnlyThis={() => {
                 setStopConfirmation(null);
                 if (!isConfirmedTurnCurrent()) return;
-                turnOnStopTurn();
+                turnOnStopTurn?.();
               }}
             />
             <ConfirmDestructiveDialog
@@ -1082,7 +1077,7 @@ const ChatLowerInteractionSurfacesBody = memo(
                   });
                   return;
                 }
-                turnOnStopTurn();
+                turnOnStopTurn?.();
               }}
             />
           </ChatDockCompactStripProvider>
@@ -1280,13 +1275,16 @@ interface CourierLine {
  * A bot's or thread's working line and its workers' segments, while its turn
  * runs, a worker of it works or waits, or one has failed. While it waits on
  * the person the card they answer says what it is doing, so the line drops
- * its step and keeps the workers' segments and lists. `null` when there is
- * none.
+ * its step and keeps the workers' segments and lists. It says the bot works
+ * before the bot's own agent is known, and a new task's first message draws
+ * it before the chat's snapshot. `null` when there is none.
  */
 function useCourierWorkingLine(props: {
   readonly epicId: string;
   readonly chatId: string;
   readonly snapshotLoaded: boolean;
+  /** A new task's first message stands in for the snapshot (`drawsOpening`). */
+  readonly opening: boolean;
   readonly selfAgent: AgentRow | null;
   readonly workers: CourierWorkerLists;
   /** What the lists' Stop may stop: the chat's own working descendants. */
@@ -1311,14 +1309,14 @@ function useCourierWorkingLine(props: {
     props.workers.working.length > 0 || props.workers.failed.length > 0;
   if (
     !courierLine ||
-    !props.snapshotLoaded ||
-    props.selfAgent === null ||
+    (!props.snapshotLoaded && !props.opening) ||
     (!hasWorkers && (!working || waitingOnPerson))
   ) {
     return null;
   }
   return courierLineParts({
     epicId: props.epicId,
+    chatId: props.selfAgent?.id ?? props.chatId,
     self: props.selfAgent,
     workers: props.workers,
     stopTargets: props.stopTargets,
@@ -1332,8 +1330,10 @@ function useCourierWorkingLine(props: {
 /** A bot's working line, built in its parts and as one row. */
 function courierLineParts(input: {
   readonly epicId: string;
-  /** The bot's or thread's own agent, whose lists these are. */
-  readonly self: AgentRow;
+  /** The bot's or thread's own chat, whose lists these are. */
+  readonly chatId: string;
+  /** Its own agent; `null` before it is known, when nothing is listed. */
+  readonly self: AgentRow | null;
   readonly workers: CourierWorkerLists;
   readonly stopTargets: ReadonlyArray<AgentRow>;
   readonly working: boolean;
@@ -1343,8 +1343,7 @@ function courierLineParts(input: {
   readonly open: WorkerList | null;
   readonly listId: string;
 }): CourierLine {
-  const { epicId, self, workers, open, listId } = input;
-  const chatId = self.id;
+  const { epicId, chatId, self, workers, open, listId } = input;
   const shownList = open !== null && workers[open].length > 0 ? open : null;
   return {
     lead: {
@@ -1362,7 +1361,7 @@ function courierLineParts(input: {
         listId,
       }),
       list:
-        shownList === null ? null : (
+        shownList === null || self === null ? null : (
           <CourierWorkerList
             epicId={epicId}
             chatId={chatId}
@@ -1753,29 +1752,20 @@ function ComposerSurface(props: {
 
 /**
  * The child agents' open permission cards, in a slot of their own above the
- * dock's line; none on a phone. While the requests' list is open their rows
- * in that list open them, so the cards are hidden and out of reach, but keep
- * their place: the list lies over the conversation, and a stack dropped from
- * under it would move every message down.
+ * dock's line; none on a phone, nor while the requests' list is open, where
+ * their rows in that list open them.
  */
 function ChildRequestStackSlot(props: {
   readonly shown: OpenRequestsShown | null;
 }): ReactNode {
   const phone = useIsMobileViewport();
   const { shown } = props;
-  if (phone || shown === null) return null;
+  if (phone || shown === null || shown.line.list !== null) return null;
   if (!shown.entries.some((entry) => entry.child !== null)) return null;
-  const listOpen = shown.line.list !== null;
   return (
-    <div
-      className={cn("contents", listOpen && "[&>*]:invisible")}
-      inert={listOpen}
-      aria-hidden={listOpen || undefined}
-    >
-      <ComposerSlotShell topSpacing="normal" bottomSpacing="none">
-        <ChildRequestStack entries={shown.entries} />
-      </ComposerSlotShell>
-    </div>
+    <ComposerSlotShell topSpacing="normal" bottomSpacing="none">
+      <ChildRequestStack entries={shown.entries} />
+    </ComposerSlotShell>
   );
 }
 
@@ -1794,7 +1784,7 @@ function DocklessLine(props: {
     <ComposerSlotShell topSpacing="normal" bottomSpacing="none">
       <div className="flex flex-wrap items-center justify-end gap-x-1.5 gap-y-2 pb-2">
         {courier === null ? null : (
-          <div className="flex min-w-0 flex-1 flex-wrap items-center gap-x-1.5">
+          <div className="flex min-w-0 flex-1 flex-wrap items-center gap-x-1.5 gap-y-2">
             {courier.row}
           </div>
         )}
@@ -1900,16 +1890,18 @@ function AgentChatNotice(props: {
                 type="button"
                 variant="outline"
                 size="xs"
-                disabled={turn.stopDisabled}
+                disabled={turn.stopDisabled || turn.onStopTurn === null}
                 onClick={() => {
-                  turn.onStopTurn();
+                  turn.onStopTurn?.();
                 }}
                 data-testid="chat-stop-button"
               >
                 {status === "stopping" ? "Stopping" : "Stop"}
               </Button>
             )}
-            {migrationReason === "unchecked" ? <UncheckedChatActions /> : null}
+            {migrationReason === "unchecked" ? (
+              <UncheckedChatActions chatId={props.chat.chatId} />
+            ) : null}
             {migrationReason === "unchecked-elsewhere" ? (
               <UncheckedChatReport />
             ) : null}
@@ -2024,11 +2016,33 @@ function OlderComputerNotice(props: { readonly hostId: string }): ReactNode {
   );
 }
 
-/** A chat that could not be checked: Try again where the host serves it, and Report. */
-function UncheckedChatActions(): ReactNode {
+function UncheckedChatActions({
+  chatId,
+}: {
+  readonly chatId: string;
+}): ReactNode {
+  const laneHostId = useEpicSessionHostId();
+  const canRetry = useMaybeEpicStore((state) => {
+    const row = state.chats.byId[chatId];
+    const result = state.chatMigration.result;
+    if (
+      !Object.hasOwn(state.chats.byId, chatId) ||
+      row.userId === null ||
+      laneHostId === null ||
+      row.hostId !== laneHostId ||
+      result === null
+    )
+      return false;
+    const entry = result.uncheckedChatIds.find(
+      (chat) => chat.chatId === chatId && chat.ownerUserId === row.userId,
+    );
+    return entry === undefined
+      ? result.outcome === "could-not-finish"
+      : entry.reason === "unreachable";
+  }, false);
   return (
     <>
-      <ChatMigrationTryAgain />
+      {canRetry ? <ChatMigrationTryAgain /> : null}
       <UncheckedChatReport />
     </>
   );
@@ -2036,9 +2050,10 @@ function UncheckedChatActions(): ReactNode {
 
 /** Report for a chat that could not be checked. */
 function UncheckedChatReport(): ReactNode {
+  const chatKind = useTileChatTitleKind();
   return (
     <ReportIssueAction
-      context={UNCHECKED_REPORT_CONTEXT}
+      context={uncheckedReportContext(chatKind)}
       presentation="text"
       variant="muted"
       className="shrink-0"
@@ -2077,7 +2092,8 @@ function composerSlotHidden(
   footerBlocksComposer: boolean,
 ): boolean {
   return (
-    !model.runtime.snapshotLoaded || (ownerUnavailable && footerBlocksComposer)
+    (!model.runtime.snapshotLoaded && model.runtime.opening !== true) ||
+    (ownerUnavailable && footerBlocksComposer)
   );
 }
 
@@ -2193,12 +2209,17 @@ function composerSendGate(
   const editing = model.queue.editingItem !== null;
   const restingMessage = model.access.restingSandbox !== undefined && !editing;
   const evictedMessage = model.access.parksEvictedSend === true && !editing;
+  // Before the chat can take it, a message queues behind the first one.
+  const openingMessage = model.runtime.opening === true && !editing;
   return {
     disabled:
       model.access.isViewer ||
-      (!model.access.canAct && !restingMessage && !evictedMessage),
+      (!model.access.canAct &&
+        !restingMessage &&
+        !evictedMessage &&
+        !openingMessage),
     hint:
-      restingMessage || evictedMessage
+      restingMessage || evictedMessage || openingMessage
         ? null
         : chatSendDisabledHint(model.access, chatKind),
   };

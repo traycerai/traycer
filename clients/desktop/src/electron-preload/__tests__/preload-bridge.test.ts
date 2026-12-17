@@ -152,6 +152,8 @@ interface PreloadBridge {
     perWindowState: {
       get(): Promise<unknown>;
       update(patch: unknown): Promise<void>;
+      project(patch: unknown): Promise<void>;
+      requestWrite(): Promise<void>;
       clear(): Promise<void>;
     };
     authSession: {
@@ -1039,7 +1041,17 @@ describe("preload new-capability wiring", () => {
       activeLandingDraftId: null,
     });
     await bridge.windows.perWindowState.update({ activeTabId: "tab-a" });
+    await bridge.windows.perWindowState.project({ activeTabId: "tab-b" });
+    expect(invokeFn).toHaveBeenCalledWith(
+      RunnerHostInvoke.perWindowStateUpdate,
+      { activeTabId: "tab-b" },
+      "projection",
+    );
+    await bridge.windows.perWindowState.requestWrite();
     await bridge.windows.perWindowState.clear();
+    expect(invokeFn).toHaveBeenCalledWith(
+      RunnerHostInvoke.perWindowStateRequestWrite,
+    );
     expect(invokeFn).toHaveBeenCalledWith(RunnerHostInvoke.perWindowStateClear);
     await expect(bridge.windows.authSession.get()).resolves.toEqual({
       status: "signed-out",

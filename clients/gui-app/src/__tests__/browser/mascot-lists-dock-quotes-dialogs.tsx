@@ -1,6 +1,5 @@
 import type { ReactNode } from "react";
 import { QueryClient } from "@tanstack/react-query";
-import * as Y from "yjs";
 import { credentialsIdentityFromAuthenticatedUser } from "@traycer-clients/shared/auth/auth-validation";
 import { MockRunnerHost } from "@traycer-clients/shared/host-client/mock/mock-runner-host";
 import { createAuthenticatedUserFixture } from "@traycer-clients/shared/test-fixtures/authenticated-user";
@@ -12,7 +11,7 @@ import type {
 } from "@traycer/protocol/host/agent/gui/subscribe";
 import type { JsonContent } from "@traycer/protocol/common/registry";
 import type { ChatAppearance } from "@traycer/protocol/host/epic/chat-appearance";
-import type { SnapshotMetaEpic } from "@traycer/protocol/host/epic/snapshot-meta";
+import type { EarlyMetaEpic } from "@traycer/protocol/host/epic/snapshot-meta";
 import type { UsageSummaryResponse } from "@/hooks/usage-analytics/use-usage-summary-query";
 import { ChatUsageDialog } from "@/components/chat/chat-usage-dialog";
 import { AgentStopList } from "@/components/chat/chat-agent-stop-list";
@@ -117,13 +116,8 @@ function modeOfPage(): Mode {
   return "inline";
 }
 
-function encodeBase64(bytes: Uint8Array): string {
-  return btoa(String.fromCharCode(...bytes));
-}
-
-function makeMeta(epicId: string): SnapshotMetaEpic {
+function makeMeta(epicId: string): EarlyMetaEpic {
   return {
-    schemaVersion: "1.0",
     epicLight: {
       id: epicId,
       title: "Task",
@@ -144,7 +138,6 @@ function makeMeta(epicId: string): SnapshotMetaEpic {
     repoMapping: [],
     workspaceFolders: [],
     unresolvedRepos: [],
-    hostStateVectorBase64: encodeBase64(Y.encodeStateVector(new Y.Doc())),
   };
 }
 
@@ -152,8 +145,7 @@ function openSession(epicId: string): OpenedStoreForTest {
   const session = openFixtureSession({
     epicId,
     userId: null,
-    meta: makeMeta(epicId),
-    seedDoc: Y.encodeStateAsUpdate(new Y.Doc()),
+    context: makeMeta(epicId),
   });
   handleHostIds.set(session, HOST_ID);
   return session;
@@ -726,20 +718,17 @@ function ReceivedChip(props: {
         queue={{ status: "running", items: [...props.items] }}
         activeTurnStatus="running"
         canAct
-        resumeRequested={false}
-        keepPausedRequested={false}
         readOnly={false}
         editingQueueItemId={null}
         scrollRegionMaxHeightClass="max-h-96"
         separated={false}
         open
         onOpenChange={() => undefined}
-        onPause={() => null}
-        onResume={() => null}
         onEdit={() => undefined}
         onCancel={() => undefined}
         onAbortSteer={() => undefined}
         onReorder={() => undefined}
+        onLegacyResume={null}
         onSteerNow={() => undefined}
       />
     </div>
@@ -925,7 +914,6 @@ function ArchiveBotModal(): ReactNode {
             epicId={EPIC_ID}
             bot={bot}
             hostId={HOST_ID}
-            last={false}
             onOpenChange={() => undefined}
             onArchived={() => undefined}
             returnFocusTo={null}

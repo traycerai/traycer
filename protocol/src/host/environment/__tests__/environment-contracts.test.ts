@@ -9,6 +9,7 @@ import { hostRpcRegistry } from "@traycer/protocol/host/index";
 import { RELEASED_FLOOR_METHOD_NAMES } from "@traycer/protocol/host/released-floor";
 import {
   decodeResponsePayload,
+  decodeResponsePayloadWithContext,
   prepareRequestPayload,
 } from "@traycer/protocol/host-transport/remote/rpc-codec";
 import {
@@ -34,15 +35,12 @@ import {
   environmentConfigurationSkillsListV10,
   environmentConfigurationSkillsListV11,
   environmentConfigurationSkillsRemoveV10,
-  environmentConfigurationSkillsRestoreBundledV10,
-  environmentConfigurationSkillsSearchV10,
   environmentConfigurationSkillsSetPolicyV10,
-  environmentConfigurationSkillsImportV10,
   environmentConfigurationSkillsSetProvidersV10,
-  environmentConfigurationSkillsStateV10,
-  environmentConfigurationSkillsUpdateV10,
   environmentBuiltInSkillsListV10,
+  environmentBuiltInSkillsListV11,
   environmentBuiltInSkillsReadV10,
+  environmentBuiltInSkillsReadV11,
   environmentConfigurationSkillsUploadV10,
   environmentHistoryV10,
   environmentPlansListV10,
@@ -1185,82 +1183,6 @@ const REDESIGN_WIRE_CASES: readonly RedesignWireCase[] = [
     badResponse: { outcome: "saved", reason: null },
   },
   {
-    method: "environment.configuration.skills.update",
-    contract: environmentConfigurationSkillsUpdateV10,
-    request: {
-      environmentId: TEAM.environmentId,
-      name: "release-notes",
-      confirm: true,
-    },
-    badRequest: { environmentId: TEAM.environmentId, name: "release-notes" },
-    response: { outcome: "refused", reason: "has_edits" },
-    badResponse: { outcome: "refused", reason: "too_large" },
-  },
-  {
-    method: "environment.configuration.skills.state",
-    contract: environmentConfigurationSkillsStateV10,
-    request: { environmentId: TEAM.environmentId, refresh: true },
-    badRequest: { environmentId: TEAM.environmentId },
-    response: {
-      outcome: "listed",
-      skills: [
-        { name: "release-notes", version: "1.0.0", updateAvailable: true },
-      ],
-      deletedBundled: ["old-skill"],
-    },
-    badResponse: { outcome: "listed", skills: [] },
-  },
-  {
-    method: "environment.configuration.skills.import",
-    contract: environmentConfigurationSkillsImportV10,
-    request: {
-      step: "inspect",
-      environmentId: TEAM.environmentId,
-      source: "owner/repo",
-    },
-    badRequest: { step: "inspect", environmentId: TEAM.environmentId },
-    response: {
-      outcome: "inspected",
-      token: "tok",
-      commitSha: "a".repeat(40),
-      candidates: [
-        {
-          name: "release-notes",
-          description: null,
-          relPath: "skills/release-notes",
-          installed: false,
-        },
-      ],
-    },
-    badResponse: { outcome: "imported" },
-  },
-  {
-    method: "environment.configuration.skills.search",
-    contract: environmentConfigurationSkillsSearchV10,
-    request: { query: "review", owner: null },
-    badRequest: { query: "r", owner: null },
-    response: {
-      outcome: "found",
-      skills: [
-        {
-          id: "acme/skills/review",
-          name: "review",
-          installs: 12,
-          source: "acme/skills",
-        },
-      ],
-    },
-    badResponse: { outcome: "found", skills: [{ id: "acme/skills/review" }] },
-  },
-  {
-    method: "environment.configuration.skills.restoreBundled",
-    contract: environmentConfigurationSkillsRestoreBundledV10,
-    request: { environmentId: TEAM.environmentId, name: "release-notes" },
-    badRequest: { environmentId: TEAM.environmentId, name: "" },
-    response: { outcome: "refused", reason: "not_deleted" },
-    badResponse: { outcome: "saved", reason: null },
-  },
-  {
     method: "environment.configuration.skills.upload",
     contract: environmentConfigurationSkillsUploadV10,
     request: {
@@ -1624,6 +1546,8 @@ describe("the environments redesign's new @1.0 methods", () => {
             : wire.method === "environment.configuration.mcpServers.put" ||
                 wire.method === "environment.configuration.guide.get" ||
                 wire.method === "environment.configuration.skills.list" ||
+                wire.method === "environment.builtInSkills.list" ||
+                wire.method === "environment.builtInSkills.read" ||
                 wire.method === "environment.plans.list" ||
                 wire.method === "environment.plans.unlink"
               ? 1
@@ -1695,14 +1619,6 @@ describe("the environments redesign's new @1.0 methods", () => {
         },
       ],
     });
-  });
-
-  it("skills.state answers forbidden to a caller who may not refresh", () => {
-    expect(
-      environmentConfigurationSkillsStateV10.responseSchema.safeParse({
-        outcome: "forbidden",
-      }).success,
-    ).toBe(true);
   });
 
   it("mcpServers.put@1.1 takes a picked secret and names the saved server; a 1.0 answer upgrades with no id", () => {
@@ -2345,92 +2261,131 @@ describe("environment.configuration.skills.list@1.1", () => {
   });
 });
 
-describe("environment.configuration.skills.import@1.0 and skills.update's fetch_failed", () => {
-  const importRegistry =
-    hostRpcRegistry["environment.configuration.skills.import"][1].versions[0]
-      .contract;
-
-  it("parses the install step and rejects an empty name list", () => {
-    const install = {
-      step: "install",
-      environmentId: TEAM.environmentId,
-      token: "tok",
-      names: ["release-notes"],
+describe("environment.builtInSkills.list@1.1", () => {
+  it("carries fixed ids and upgrades older responses using their names", () => {
+    const answer = {
+      outcome: "listed",
+      release: "1.4.0",
+      skills: [
+        {
+          id: "traycer-review",
+          name: "traycer-code-review",
+          description: "Review code",
+        },
+      ],
     };
-    expect(importRegistry.requestSchema.parse(install)).toEqual(install);
     expect(
-      importRegistry.requestSchema.safeParse({ ...install, names: [] }).success,
-    ).toBe(false);
-  });
-
-  it.each([
-    { outcome: "installed", names: ["release-notes"] },
-    { outcome: "refused", reason: "bundled_name", name: "release-notes" },
-    { outcome: "refused", reason: "expired", name: null },
-    { outcome: "stale" },
-    { outcome: "not_served" },
-    { outcome: "forbidden" },
-  ])("round-trips the $outcome answer", (answer) => {
-    expect(importRegistry.responseSchema.parse(answer)).toEqual(answer);
-  });
-
-  it("rejects a refusal reason it does not know", () => {
-    expect(
-      importRegistry.responseSchema.safeParse({
-        outcome: "refused",
-        reason: "unknown_reason",
-        name: null,
-      }).success,
-    ).toBe(false);
-  });
-
-  const inspected = (token: string, commitSha: string) => ({
-    outcome: "inspected",
-    token,
-    commitSha,
-    candidates: [],
-  });
-  const install = (token: string) => ({
-    step: "install",
-    environmentId: TEAM.environmentId,
-    token,
-    names: ["release-notes"],
-  });
-
-  it("takes a 128-character token on both ends and refuses 129", () => {
-    const long = "t".repeat(128);
-    expect(
-      importRegistry.responseSchema.parse(inspected(long, "a".repeat(40))),
-    ).toEqual(inspected(long, "a".repeat(40)));
-    expect(importRegistry.requestSchema.parse(install(long))).toEqual(
-      install(long),
-    );
-    const longer = "t".repeat(129);
-    expect(
-      importRegistry.responseSchema.safeParse(inspected(longer, "a".repeat(40)))
-        .success,
-    ).toBe(false);
-    expect(
-      importRegistry.requestSchema.safeParse(install(longer)).success,
-    ).toBe(false);
-  });
-
-  it.each([
-    ["39 characters", "a".repeat(39)],
-    ["41 characters", "a".repeat(41)],
-    ["uppercase hex", "A".repeat(40)],
-    ["a non-hex character", `${"a".repeat(39)}g`],
-  ])("refuses a commit of %s", (_, commitSha) => {
-    expect(
-      importRegistry.responseSchema.safeParse(inspected("tok", commitSha))
-        .success,
-    ).toBe(false);
-  });
-
-  it("parses fetch_failed as an update refusal", () => {
-    const answer = { outcome: "refused", reason: "fetch_failed" };
-    expect(
-      environmentConfigurationSkillsUpdateV10.responseSchema.parse(answer),
+      environmentBuiltInSkillsListV11.responseSchema.parse(answer),
     ).toEqual(answer);
+    const older = {
+      outcome: "listed",
+      release: "1.3.0",
+      skills: [{ name: "traycer-review", description: "Review code" }],
+    };
+    expect(
+      decodeResponsePayloadWithContext(
+        hostRpcRegistry["environment.builtInSkills.list"],
+        { major: 1, minor: 1 },
+        { major: 1, minor: 0 },
+        older,
+        "list-request",
+        "environment.builtInSkills.list",
+        { environmentId: TEAM.environmentId },
+        "host-1",
+      ),
+    ).toEqual({
+      ...older,
+      skills: [{ ...older.skills[0], id: "traycer-review" }],
+    });
+  });
+});
+
+describe("environment.builtInSkills.read@1.1", () => {
+  const ONE_ZERO = { major: 1, minor: 0 } as const;
+  const ONE_ONE = { major: 1, minor: 1 } as const;
+  const method = "environment.builtInSkills.read";
+  const registry = hostRpcRegistry[method];
+  const request = {
+    environmentId: TEAM.environmentId,
+    name: "traycer-review",
+  };
+  const files = [{ path: "SKILL.md", content: SKILL_MD_BASE64 }];
+
+  function decodeFromOlderComputer(answer: unknown): unknown {
+    return decodeResponsePayloadWithContext(
+      registry,
+      ONE_ONE,
+      ONE_ZERO,
+      answer,
+      "read-request",
+      method,
+      request,
+      "host-1",
+    );
+  }
+
+  it("accepts a fixed id alongside the requested name", () => {
+    expect(
+      environmentBuiltInSkillsReadV11.requestSchema.parse({
+        ...request,
+        id: "traycer-review",
+      }),
+    ).toEqual({ ...request, id: "traycer-review" });
+    expect(
+      environmentBuiltInSkillsReadV11.requestSchema.parse(request),
+    ).toEqual(request);
+  });
+
+  it("answers the built-in's fixed id beside its release and files, and refuses a read without one", () => {
+    const answer = {
+      outcome: "read",
+      id: "traycer-first-name",
+      release: "1.4.0",
+      files,
+    };
+    expect(
+      environmentBuiltInSkillsReadV11.responseSchema.parse(answer),
+    ).toEqual(answer);
+    for (const bad of [
+      { outcome: "read", release: "1.4.0", files },
+      { ...answer, id: "" },
+    ]) {
+      expect(
+        environmentBuiltInSkillsReadV11.responseSchema.safeParse(bad).success,
+      ).toBe(false);
+    }
+  });
+
+  it("gives an @1.0 computer's read the name asked for as its id", () => {
+    const answer = environmentBuiltInSkillsReadV10.responseSchema.parse({
+      outcome: "read",
+      release: "1.4.0",
+      files,
+    });
+    const upgraded = decodeFromOlderComputer(answer);
+    expect(upgraded).toEqual({ ...answer, id: request.name });
+    expect(
+      environmentBuiltInSkillsReadV11.responseSchema.parse(upgraded),
+    ).toEqual(upgraded);
+  });
+
+  it.each([{ outcome: "not_found" }, { outcome: "not_served" }])(
+    "passes an @1.0 computer's $outcome answer through unchanged",
+    (answer) => {
+      expect(decodeFromOlderComputer(answer)).toEqual(answer);
+    },
+  );
+
+  it("refuses to upgrade an @1.0 read when the request it answers is not known", () => {
+    expect(() =>
+      decodeResponsePayload(
+        registry,
+        ONE_ONE,
+        ONE_ZERO,
+        { outcome: "read", release: "1.4.0", files },
+        "read-request",
+        method,
+      ),
+    ).toThrow(/require the request/);
   });
 });
