@@ -109,8 +109,7 @@ function historyEntry(
   before: SkillHistoryVersion | null,
 ): HistoryEntry {
   const event = eventOf(version, before);
-  const accepted =
-    version.settled?.took === "request" ? version.settled : null;
+  const accepted = version.settled?.took === "request" ? version.settled : null;
   return {
     version: version.version,
     beforeVersion: before?.version ?? null,

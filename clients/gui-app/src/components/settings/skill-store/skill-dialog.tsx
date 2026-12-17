@@ -596,11 +596,7 @@ function SkillWaitingLine(props: {
   return waiting === undefined ? null : (
     <SkillDialogStrip
       action={
-        <Button
-          type="button"
-          size="sm"
-          onClick={() => props.onReview(waiting)}
-        >
+        <Button type="button" size="sm" onClick={() => props.onReview(waiting)}>
           {props.reviewer ? "Review" : "View"}
         </Button>
       }
