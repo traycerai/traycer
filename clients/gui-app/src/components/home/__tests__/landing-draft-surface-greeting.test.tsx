@@ -86,12 +86,6 @@ function makeDraft(intro: "none" | "task"): string {
   if (intro !== "none") {
     useLandingDraftStore.getState().setDraftIntro(id, {
       kind: "task",
-      environment: {
-        id: "personal",
-        bucket: "personal",
-        ownerId: null,
-        hostId: null,
-      },
       badgeColor: null,
       openedAt: 1,
       accountId: null,
@@ -209,12 +203,6 @@ describe("the landing surface's draft marked after it is drawn", () => {
     act(() => {
       useLandingDraftStore.getState().setDraftIntro(id, {
         kind: "task",
-        environment: {
-          id: "personal",
-          bucket: "personal",
-          ownerId: null,
-          hostId: null,
-        },
         badgeColor: null,
         openedAt: 2,
         accountId: null,

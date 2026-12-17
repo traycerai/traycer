@@ -119,7 +119,14 @@ function powersOf(rig: LaneRig, chatId: string): ChatPowers {
 describe("a chat's powers through the status apply path", () => {
   it("a chat the result names takes that reason before its record arrives and after", async () => {
     const rig = await openWindow();
-    await deliver(rig, result({ uncheckedChatIds: [named(OLD_CHAT)] }));
+    await deliver(
+      rig,
+      result({
+        uncheckedChatIds: [
+          { ...named(OLD_CHAT), reason: "no-evidence" as const },
+        ],
+      }),
+    );
     expect(powersOf(rig, OLD_CHAT)).toBe("unchecked");
 
     await holdRecords(rig, [kindless(OLD_CHAT)]);
@@ -163,7 +170,9 @@ describe("a chat's powers through the status apply path", () => {
       result({
         seq: 2,
         runId: 7,
-        uncheckedChatIds: [named("chat-unchecked")],
+        uncheckedChatIds: [
+          { ...named("chat-unchecked"), reason: "no-evidence" as const },
+        ],
         setAsideChatIds: [named("chat-set-aside")],
         counts: { labelled: 1, unchecked: 1, setAside: 1, waiting: 0 },
       }),

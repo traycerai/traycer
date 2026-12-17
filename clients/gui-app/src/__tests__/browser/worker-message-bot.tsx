@@ -42,8 +42,7 @@ import {
   openFixtureSession,
 } from "./chat-tree-fixture-session";
 import { Editor } from "@tiptap/core";
-import * as Y from "yjs";
-import type { SnapshotMetaEpic } from "@traycer/protocol/host/epic/snapshot-meta";
+import type { EarlyMetaEpic } from "@traycer/protocol/host/epic/snapshot-meta";
 import { setMobileApp } from "@/lib/mobile-app";
 import "@/lib/theme-applier";
 import "@/index.css";
@@ -138,12 +137,7 @@ const messengerFactory = createFixtureMessengerFactory({
   extra: {},
 });
 
-function encodeBase64(bytes: Uint8Array): string {
-  return btoa(String.fromCharCode(...bytes));
-}
-
-const META: SnapshotMetaEpic = {
-  schemaVersion: "1.0",
+const META: EarlyMetaEpic = {
   epicLight: {
     id: EPIC_ID,
     title: "Task",
@@ -164,14 +158,12 @@ const META: SnapshotMetaEpic = {
   repoMapping: [],
   workspaceFolders: [],
   unresolvedRepos: [],
-  hostStateVectorBase64: encodeBase64(Y.encodeStateVector(new Y.Doc())),
 };
 
 const SESSION = openFixtureSession({
   epicId: EPIC_ID,
   userId: null,
-  meta: META,
-  seedDoc: Y.encodeStateAsUpdate(new Y.Doc()),
+  context: META,
 });
 // The session's host is known, as it is in the app once the task has loaded.
 handleHostIds.set(SESSION, HOST_ID);
@@ -197,7 +189,7 @@ const CHATS = [
     title: "Fix the login redirect",
     hostId: HOST_ID,
     userId: OWNER_ID,
-    chatKind: "agent",
+    chatKind: REASON === "unchecked" ? undefined : "agent",
     parentId: RELEASE_ID,
     createdAt: NOW - 100_000,
     updatedAt: NOW - 50_000,
@@ -208,6 +200,32 @@ SESSION.store.setState({
     allIds: CHATS.map((chat) => chat.id),
     byId: Object.fromEntries(CHATS.map((chat) => [chat.id, chat])),
   },
+  ...(REASON === "unchecked"
+    ? {
+        chatMigration: {
+          generation: "generation-1",
+          seq: 1,
+          result: {
+            runId: 1,
+            quiet: false,
+            outcome: "done",
+            reason: null,
+            kindlessAreUpdating: false,
+            exemptChatIds: [],
+            uncheckedChatIds: [
+              {
+                ownerUserId: OWNER_ID,
+                chatId: WORKER_ID,
+                reason: "unreachable",
+              },
+            ],
+            setAsideChatIds: [],
+            counts: { labelled: 0, unchecked: 1, setAside: 0, waiting: 0 },
+          },
+          lastFinished: null,
+        },
+      }
+    : {}),
 });
 
 const VIEW_TAB_ID = useEpicCanvasStore.getState().openEpicTab(EPIC_ID, "Task");

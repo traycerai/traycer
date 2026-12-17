@@ -107,20 +107,3 @@ export function removeFromDeviceList<T extends DevicePreferenceListItem>(
   const next = list.filter((entry) => !sameItem(entry, item));
   return next.length === list.length ? list : next;
 }
-
-// A second window can have unticked another environment since the menu opened.
-export function changeEnvironmentTick(
-  excluded: readonly string[],
-  id: string,
-  ticked: boolean,
-  visibleIds: readonly string[],
-): readonly string[] {
-  if (ticked) return excluded.filter((entry) => entry !== id);
-  const hidden = new Set(excluded);
-  if (
-    hidden.has(id) ||
-    !visibleIds.some((entry) => entry !== id && !hidden.has(entry))
-  )
-    return excluded;
-  return [...excluded, id];
-}

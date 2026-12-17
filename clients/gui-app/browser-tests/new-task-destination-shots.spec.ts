@@ -76,13 +76,6 @@ for (const theme of ["dark", "light"] as const) {
 
     test("Personal new task from Ctrl+N", async ({ page }, testInfo) => {
       await startTaskAndType(page, fixture("new-draft-shortcut"), theme);
-      await expect
-        .poll(() =>
-          page.evaluate(() =>
-            window.__newDraftShortcut?.activeDraftEnvironmentId(),
-          ),
-        )
-        .toBe("personal");
       await nextFrames(page, 4);
 
       await page.screenshot({

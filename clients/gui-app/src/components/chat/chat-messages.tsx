@@ -481,18 +481,14 @@ function courierRenderedMessages(input: {
   readonly judgingApprovalIds: ReadonlySet<string>;
   readonly exchangePeers: CourierExchangePeers;
   readonly cut: OldHistoryCut | null;
-  readonly transcriptWindow: TranscriptWindow | null;
 }): readonly ChatMessageModel[] {
   const { messages, judgingApprovalIds, exchangePeers, cut } = input;
   const project = (rows: readonly ChatMessageModel[]) =>
-    joinCourierLinesAcrossRows(
-      projectCourierTranscript({
-        messages: rows,
-        judgingApprovalIds,
-        exchangePeers,
-      }),
-      courierRowsAdjacent(messages, input.transcriptWindow),
-    );
+    projectCourierTranscript({
+      messages: rows,
+      judgingApprovalIds,
+      exchangePeers,
+    });
   if (cut === null) return project(messages);
   const old = messages.filter((message) => isOldHistoryRow(cut, message));
   if (old.length === messages.length) return messages;
@@ -3202,7 +3198,6 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
               judgingApprovalIds,
               exchangePeers,
               cut: oldHistoryCutNow,
-              transcriptWindow,
             })
           : messages,
       ),
@@ -3212,7 +3207,6 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
       judgingApprovalIds,
       messages,
       oldHistoryCutNow,
-      transcriptWindow,
     ],
   );
   // Where each person's answer to a request sits against the request in what
@@ -3233,10 +3227,17 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
   // What the list draws. Every part-key lookup (the reader anchor, block
   // jumps, activity-group reveal) reads this same sequence so a bot view's
   // split turns resolve to the parts the list actually built.
-  const renderedMessages = useMemo(
-    () => withoutHiddenRequestAnswers(viewMessages, requestAnswers),
-    [viewMessages, requestAnswers],
-  );
+  // A bot view joins its lines last, once the answers it does not draw have
+  // left, so a hidden answer between two lines does not keep them apart.
+  const renderedMessages = useMemo(() => {
+    const shown = withoutHiddenRequestAnswers(viewMessages, requestAnswers);
+    return courierSkin
+      ? joinCourierLinesAcrossRows(
+          shown,
+          courierRowsAdjacent(messages, transcriptWindow),
+        )
+      : shown;
+  }, [courierSkin, messages, requestAnswers, transcriptWindow, viewMessages]);
   const [savedForView, setSavedForView] = useState(
     () => pendingHydrationRestore(identity) ?? peekSavedChatTabState(identity),
   );

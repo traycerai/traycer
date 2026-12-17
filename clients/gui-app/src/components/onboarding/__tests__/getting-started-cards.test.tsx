@@ -6,13 +6,7 @@ import type { GettingStartedEntry } from "../getting-started-checklist";
 import { GettingStartedCards } from "../getting-started-cards";
 
 const spies = vi.hoisted(() => ({
-  startNewTask:
-    vi.fn<
-      (options: {
-        readonly replace: boolean;
-        readonly environmentId: string | null;
-      }) => void
-    >(),
+  startNewTask: vi.fn<(options: { readonly replace: boolean }) => void>(),
   navigate: vi.fn(),
 }));
 
@@ -61,7 +55,6 @@ describe("the Getting started task card", () => {
       expect(spies.startNewTask).toHaveBeenCalledTimes(1);
       expect(spies.startNewTask).toHaveBeenCalledWith({
         replace: false,
-        environmentId: null,
       });
       // It does not route to a plain draft of its own.
       expect(spies.navigate).not.toHaveBeenCalled();

@@ -65,8 +65,8 @@ interface HostLocalTasksState {
   >;
   /**
    * The hosts a mounted task list has a group of computer-only tasks for,
-   * sorted: what the environment switcher lists beside Personal and the
-   * teams. Empty once no list is mounted.
+   * sorted: the list's environments beside Personal and the teams. Empty
+   * once no list is mounted.
    */
   readonly localGroupHostIds: ReadonlyArray<string>;
   /** Host `hostId`'s latest answer to `userId`, as its probe shows it. */

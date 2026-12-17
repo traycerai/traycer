@@ -3,6 +3,7 @@ import { TestEpicSessionTab } from "@/lib/registries/test-support/test-epic-sess
 import { EpicSessionGate } from "@/providers/epic-session-gate";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
+import { HarnessRecordListAnswer } from "./test-epic-session-record-list-answer";
 
 /**
  * The tab this wrapper's session belongs to when the suite names none.
@@ -33,6 +34,7 @@ export function TestEpicSessionWrapper(props: {
         epicId={props.epicId}
         tabId={props.tabId ?? defaultTabId}
       >
+        <HarnessRecordListAnswer epicId={props.epicId} />
         <EpicSessionGate fallback={null}>{props.children}</EpicSessionGate>
       </TestEpicSessionTab>
     </TooltipProvider>

@@ -16,7 +16,6 @@ import { usePaneVisible } from "@/components/epic-tabs/pane-visibility-context";
 import { taskChatRole } from "@/components/task-bots/chat-rows";
 import { useEpicStore, useMaybeEpicStore } from "@/hooks/use-epic-store";
 import { useEpicSessionHostId } from "@/hooks/epic/use-epic-session-host-id";
-import { hasStatedOrKeptRole } from "@/lib/bots-in-tasks/chat-powers";
 import { useChatCreatedHere } from "@/lib/bots-in-tasks/created-here";
 import {
   isNewTaskBotPending,
@@ -85,18 +84,8 @@ export function useIsCourierChat(chatId: string): boolean {
     const role = taskChatRole(s, chatId);
     if (role !== "bot" && role !== "thread") return false;
     const chat = s.chats.byId[chatId];
-    return hasStatedOrKeptRole(
-      {
-        chatId,
-        ownerUserId: chat.userId,
-        chatKind: chat.chatKind ?? null,
-        threadOf: chat.threadOf ?? null,
-      },
-      createdHere,
-      {
-        onLane: laneHostId !== null && chat.hostId === laneHostId,
-        result: s.chatMigration.result,
-      },
+    return (
+      createdHere || chat.chatKind !== undefined || chat.threadOf !== undefined
     );
   }, opening);
 }

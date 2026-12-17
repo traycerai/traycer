@@ -20,7 +20,7 @@ import {
   isOpenLandingDraft,
   useLandingDraftStore,
 } from "@/stores/home/landing-draft-store";
-import { openIntroDraft, type IntroDraftEnvironment } from "../intro-drafts";
+import { openIntroDraft } from "../intro-drafts";
 
 const world = vi.hoisted(() => ({
   queued: false,
@@ -54,26 +54,13 @@ vi.mock("@/lib/tab-navigation", async (importOriginal) => ({
 
 const navigate: UseNavigateResult<string> = vi.fn();
 
-const PERSONAL: IntroDraftEnvironment = {
-  id: "personal",
-  bucket: "personal",
-  ownerId: null,
-  hostId: null,
-};
-const TEAM: IntroDraftEnvironment = {
-  id: "env-acme",
-  bucket: "team",
-  ownerId: "org-acme",
-  hostId: null,
-};
-
 const HELLO: JsonContent = {
   type: "doc",
   content: [{ type: "paragraph", content: [{ type: "text", text: "Hello" }] }],
 };
 
 function press(): void {
-  openIntroDraft(navigate, { environment: TEAM }, undefined, false);
+  openIntroDraft(navigate, undefined);
 }
 
 function row(id: string) {
@@ -88,10 +75,9 @@ function writePress(): WritePress {
   };
 }
 
-function personalIntro() {
+function taskIntro() {
   return {
     kind: "task" as const,
-    environment: PERSONAL,
     badgeColor: null,
     openedAt: 1,
     accountId: "user-1",
@@ -150,12 +136,12 @@ describe("New task pressed while the resume draft is absent and its navigation w
 });
 
 describe("New task that resumed a synced draft with text", () => {
-  it("leaves a Personal draft restored by Undo and reopened inside the claim window as Personal", () => {
-    // A closed Personal draft, then the synced draft with text on top.
+  it("leaves a new task restored by Undo and reopened inside the claim window as it was", () => {
+    // A closed new task, then the synced draft with text on top.
     const store = useLandingDraftStore.getState();
     const personalId = store.createDraft(null);
     store.setDraftContent(personalId, HELLO, null);
-    store.setDraftIntro(personalId, personalIntro());
+    store.setDraftIntro(personalId, taskIntro());
     store.closeDraft(personalId);
     const synced = "synced-with-text";
     applyLandingHostDocuments([landingDocument(synced, 3, "synced words")]);
@@ -183,21 +169,18 @@ describe("New task that resumed a synced draft with text", () => {
     useLandingDraftStore.getState().openDraft(restored.id);
     vi.advanceTimersByTime(10_000);
 
-    expect(row(restored.id)?.intro).toMatchObject({
-      kind: "task",
-      environment: { id: PERSONAL.id },
-    });
+    expect(row(restored.id)?.intro).toEqual(taskIntro());
     expect(row(synced)?.intro).toBeUndefined();
   });
 });
 
 describe.each(["edit", "hold"] as const)(
-  "a New task under another environment pressed over a Personal task with an unwritten %s",
+  "a New task pressed over a new task with an unwritten %s",
   (work) => {
-    it("keeps its environment, and its content after the flush", () => {
+    it("keeps that task, marker and content, after the flush", () => {
       const store = useLandingDraftStore.getState();
       const id = store.createDraft(null);
-      store.setDraftIntro(id, personalIntro());
+      store.setDraftIntro(id, taskIntro());
       const runtime = draftRuntimeRegistry.attach(id);
       if (runtime === null) throw new Error("expected a runtime");
       const release = work === "hold" ? runtime.beginWork() : () => undefined;
@@ -210,10 +193,7 @@ describe.each(["edit", "hold"] as const)(
       draftRuntimeRegistry.flushAll();
 
       expect(useLandingDraftStore.getState().drafts).toHaveLength(1);
-      expect(row(id)?.intro).toMatchObject({
-        kind: "task",
-        environment: { id: PERSONAL.id },
-      });
+      expect(row(id)?.intro).toEqual(taskIntro());
       expect(row(id)?.content).toEqual(HELLO);
       draftRuntimeRegistry.detach(id);
     });

@@ -43,7 +43,7 @@ function chatNode(id: string) {
 
 beforeEach(() => {
   useEpicCanvasStore.setState(useEpicCanvasStore.getInitialState(), true);
-  const session = newEmptyEpicSession(EPIC_ID, "host-test");
+  const session = newEmptyEpicSession(EPIC_ID, "host-test").handle;
   session.store.getState().applyChatRecords([pendingChatRecord], null);
 });
 
