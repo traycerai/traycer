@@ -9,6 +9,7 @@ import {
   type SyntheticEvent,
 } from "react";
 import { createPortal } from "react-dom";
+import { RowMenuOpenContext } from "@/components/epic-canvas/sidebar/row-menu-open-context";
 import { ContextMenu, ContextMenuTrigger } from "@/components/ui/context-menu";
 import { useOverlayAnchorHold } from "@/components/ui/overlay-anchor-hold";
 
@@ -152,7 +153,9 @@ export function SidebarRowMenuHost(props: {
               <ContextMenuTrigger asChild>
                 <span ref={proxyRef} hidden />
               </ContextMenuTrigger>
-              {contextMenu}
+              <RowMenuOpenContext.Provider value={menuOpen}>
+                {contextMenu}
+              </RowMenuOpenContext.Provider>
             </ContextMenu>,
             document.body,
           )

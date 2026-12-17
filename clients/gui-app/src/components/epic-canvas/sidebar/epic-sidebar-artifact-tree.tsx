@@ -19,7 +19,6 @@ import {
   resolveDisabledPresentation,
 } from "@/lib/disabled-presentation";
 import { ARTIFACT_PANEL_EXCLUDED_TYPES } from "@/components/epic-canvas/add-node-options";
-import type { TreeDeleteDisclosure } from "@/lib/epic-tree-cascade";
 import {
   useMaybeOpenEpicHandle,
   useOpenEpicHandle,
@@ -38,7 +37,6 @@ import { useEpicSessionHostId } from "@/hooks/epic/use-epic-session-host-id";
 import { ArtifactPanelSearchShell } from "@/components/epic-canvas/sidebar/epic-sidebar-artifact-search";
 import { AgentSpinningDots } from "@/components/ui/agent-spinning-dots";
 import { Button } from "@/components/ui/button";
-import { LazySidebarConfirmDialog } from "@/components/epic-canvas/sidebar/lazy-sidebar-confirm-dialog";
 import { ContextMenuContent } from "@/components/ui/context-menu";
 import {
   useMenuAnchorHold,
@@ -164,14 +162,15 @@ import type {
   EpicTreeNodeType,
   TreeSlice,
 } from "@/stores/epics/open-epic/types";
-import {
-  SidebarContextMenuItems,
-  type SidebarRowMenuEntry,
-} from "@/components/epic-canvas/sidebar/sidebar-row-menu-items";
-import { SidebarRowMoreMenu } from "@/components/epic-canvas/sidebar/sidebar-row-more-menu";
+import { SidebarRowMoreMenuFrame } from "@/components/epic-canvas/sidebar/sidebar-row-more-menu";
 import { useSidebarRowDropdownMount } from "@/components/epic-canvas/sidebar/use-sidebar-row-dropdown-mount";
 import { useArtifactRenameDelete } from "@/components/epic-canvas/sidebar/use-artifact-rename-delete";
-import { useArtifactRowMenuEntries } from "@/components/epic-canvas/sidebar/use-artifact-row-menu-entries";
+import { ArtifactRowDeleteDialog } from "@/components/epic-canvas/sidebar/artifact-row-delete-dialog";
+import {
+  ArtifactRowMenuItems,
+  type ArtifactRowMenuInput,
+} from "@/components/epic-canvas/sidebar/artifact-row-menu-items";
+import { useEpicExportArtifacts } from "@/hooks/epic/use-epic-export-artifacts-mutation";
 
 interface ArtifactTreePanelBodyProps {
   readonly epicId: string;
@@ -1098,7 +1097,6 @@ const ArtifactNode = memo(function ArtifactNode(props: ArtifactNodeProps) {
     confirmDeleteOpen,
     renderDeleteDialog,
     changeConfirmDeleteOpen,
-    deleteDisclosure,
     deletePending,
     renameBusy,
   } = useArtifactRenameDelete({ epicId, tabId, nodeId, nodeName, canMutate });
@@ -1352,7 +1350,6 @@ const ArtifactNode = memo(function ArtifactNode(props: ArtifactNodeProps) {
       confirmDeleteOpen={confirmDeleteOpen}
       renderDeleteDialog={renderDeleteDialog}
       onConfirmDeleteOpenChange={changeConfirmDeleteOpen}
-      deleteDisclosure={deleteDisclosure}
       deletePending={deletePending}
       onConfirmDelete={confirmDelete}
       selectionMode={selectionMode}
@@ -1403,7 +1400,6 @@ interface ArtifactNodeShellProps {
   /** First-open latch: see the note beside `deleteDialogEverOpened`. */
   readonly renderDeleteDialog: boolean;
   readonly onConfirmDeleteOpenChange: (open: boolean) => void;
-  readonly deleteDisclosure: TreeDeleteDisclosure;
   readonly deletePending: boolean;
   readonly onConfirmDelete: () => void;
   readonly selectionMode: boolean;
@@ -1452,21 +1448,26 @@ function ArtifactNodeShell(props: ArtifactNodeShellProps) {
     confirmDeleteOpen,
     renderDeleteDialog,
     onConfirmDeleteOpenChange,
-    deleteDisclosure,
     deletePending,
     onConfirmDelete,
     selectionMode,
     isSelected,
     onToggleSelection,
   } = props;
-  const rowMenuEntries = useArtifactRowMenuEntries({
+  // Held by the row, not by the menu, so a running export outlasts the menu.
+  const exportArtifacts = useEpicExportArtifacts();
+  const menuInput: ArtifactRowMenuInput = {
+    epicId,
     nodeId,
     nodeName,
+    markdown: isMarkdownArtifactKind(artifactType),
     canMutate,
     renameBusy,
+    exportPending: exportArtifacts.isPending,
+    onExport: exportArtifacts.mutate,
     onStartRename,
     onPerformDelete,
-  });
+  };
 
   return (
     <div
@@ -1487,7 +1488,7 @@ function ArtifactNodeShell(props: ArtifactNodeShellProps) {
         contextMenu={
           !isRenaming && !selectionMode ? (
             <ContextMenuContent>
-              <SidebarContextMenuItems entries={rowMenuEntries} />
+              <ArtifactRowMenuItems input={menuInput} surface="context" />
             </ContextMenuContent>
           ) : null
         }
@@ -1548,20 +1549,17 @@ function ArtifactNodeShell(props: ArtifactNodeShellProps) {
           <ArtifactMoreMenu
             nodeId={nodeId}
             nodeName={nodeName}
-            entries={rowMenuEntries}
+            menuInput={menuInput}
           />
         ) : null}
       </SidebarReparentRowDropWrapper>
       {renderDeleteDialog ? (
-        <LazySidebarConfirmDialog
-          blockedReason={null}
+        <ArtifactRowDeleteDialog
+          epicId={epicId}
+          nodeId={nodeId}
+          title={`Delete ${artifactType} "${nodeName}"?`}
           open={confirmDeleteOpen}
           onOpenChange={onConfirmDeleteOpenChange}
-          title={`Delete ${artifactType} "${nodeName}"?`}
-          description={deleteDisclosure.description}
-          cascadeSummary={deleteDisclosure.cascadeSummary}
-          cascadeNestedUnder={deleteDisclosure.cascadeNestedUnder}
-          actionLabel="Delete"
           isPending={deletePending}
           onConfirm={onConfirmDelete}
         />
@@ -1964,22 +1962,23 @@ function ArtifactAddChildButton(props: ArtifactAddChildButtonProps) {
 function ArtifactMoreMenu(props: {
   readonly nodeId: string;
   readonly nodeName: string;
-  readonly entries: ReadonlyArray<SidebarRowMenuEntry>;
+  readonly menuInput: ArtifactRowMenuInput;
 }) {
-  const { nodeId, nodeName, entries } = props;
+  const { nodeId, nodeName, menuInput } = props;
   const revealed = useArtifactTreeSurface()?.revealRowControls ?? false;
   return (
-    <SidebarRowMoreMenu
+    <SidebarRowMoreMenuFrame
       nodeId={nodeId}
       label={`Artifact actions for ${nodeName}`}
       size={rowControlSize(revealed)}
-      entries={entries}
       className={cn(
         "absolute right-1 top-1/2 -translate-y-1/2 transition-opacity",
         revealed
           ? "opacity-100"
           : "opacity-0 focus-visible:opacity-100 group-hover/tree-item:opacity-100 aria-expanded:opacity-100",
       )}
-    />
+    >
+      <ArtifactRowMenuItems input={menuInput} surface="dropdown" />
+    </SidebarRowMoreMenuFrame>
   );
 }
