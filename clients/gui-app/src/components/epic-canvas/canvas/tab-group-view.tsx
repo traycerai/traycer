@@ -2006,6 +2006,7 @@ function usePublishedChatFallbackRef(args: PublishedChatFallbackOptions): {
           // Any row that keeps this tile live, or the open by address that
           // filed it.
           known: scoped.managed || addressOpen.isCloudKnown || isCloudKnown,
+          authorized: cloudChatsCloudAuthorized,
         },
       ),
     });
@@ -2535,7 +2536,9 @@ export function ActiveTabBody(props: ActiveTabBodyProps) {
       isSelfDeleted,
       isPendingCreate,
       recordHeld: heldRecordIds.has(activeTab.id),
-      retractedAsDeleted: tabRetraction === "deleted",
+      retractedAsDeleted:
+        tabRetraction === "deleted" &&
+        chatRemovalFacts.chatListCoverage === "whole",
     },
   });
   // The swap to the copy removes the live tile's message box, and a word
@@ -2832,9 +2835,10 @@ interface ComputeIsRemoteDeletedArgs {
    */
   readonly chatRemovalFact: ChatRemovalFact | null;
   /**
-   * The record plane said this chat was DELETED (a `remove`
-   * delta whose reason is `deleted`), as opposed to merely absent from a
-   * projection.
+   * Under `whole` coverage, the record plane said this chat was DELETED (a
+   * `remove` delta whose reason is `deleted`), as opposed to merely absent
+   * from a projection. Under `unarchived` a retraction reaches the body
+   * through `chatRemovalFact` instead, past the exemptions the sweep applies.
    */
   readonly retractedAsDeleted: boolean;
 }
@@ -2851,9 +2855,9 @@ function computeIsRemoteDeleted(args: ComputeIsRemoteDeletedArgs): boolean {
   } = args;
   if (!snapshotLoaded) return false;
   if (leafArtifact === null) return false;
-  // The chat record plane's deletion delta is positive evidence, including
-  // when the bound chat is cross-host or its published copy still exists, and
-  // so is every fact that outranks presence.
+  // Under `whole` coverage the chat record plane's deletion delta is positive
+  // evidence, including when the bound chat is cross-host or its published
+  // copy still exists. Under any coverage so is a fact that outranks presence.
   if (
     retractedAsDeleted ||
     (leafArtifact.type === "chat" &&

@@ -148,6 +148,16 @@ export interface TileRefLivenessCheck {
   readonly chatRemoval: (ref: EpicCanvasTileRef) => ChatRemovalFact | null;
 }
 
+/** Whether `ref` is a chat whose removal fact outranks every exemption. */
+export function chatRemovalOutranksPresence(
+  ref: EpicCanvasTileRef,
+  liveness: Pick<TileRefLivenessCheck, "chatRemoval">,
+): boolean {
+  return (
+    ref.type === "chat" && removalOutranksPresence(liveness.chatRemoval(ref))
+  );
+}
+
 /**
  * Whether this ref's record is HOST-AUTHORITATIVE - owned by one host's own
  * registry rather than by the shared epic document.
@@ -174,8 +184,7 @@ export function isTileRefRecordLive(
   projectionHostId: string | null,
 ): boolean {
   if (!isTileRefRecordBacked(ref)) return true;
-  const removal = ref.type === "chat" ? liveness.chatRemoval(ref) : null;
-  if (removalOutranksPresence(removal)) return false;
+  if (chatRemovalOutranksPresence(ref, liveness)) return false;
   // With no projection host yet, a disabled record query cannot classify a
   // ref as same-host or cross-host and therefore cannot prove it disappeared.
   if (isHostAuthoritativeRef(ref) && projectionHostId === null) return true;
@@ -198,7 +207,7 @@ export function isTileRefRecordLive(
   if (pendingCreateArtifactIds.has(ref.id)) return true;
   if (liveness.hasLiveRecord(ref.id)) return true;
   if (ref.type !== "chat") return false;
-  return removal === null;
+  return liveness.chatRemoval(ref) === null;
 }
 
 export function makeSelectEpicCanvas(tabId: string | undefined) {

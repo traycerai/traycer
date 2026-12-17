@@ -36,7 +36,10 @@ import {
   type AgentFocusOpen,
   type AgentFocusTarget,
 } from "@/components/epic-canvas/hooks/use-agent-focus-request";
-import { isTileRefRecordLive } from "@/stores/epics/canvas/canvas-selectors";
+import {
+  chatRemovalOutranksPresence,
+  isTileRefRecordLive,
+} from "@/stores/epics/canvas/canvas-selectors";
 import type {
   EpicCanvasTileRef,
   TileLayoutNode,
@@ -1146,6 +1149,7 @@ export function useEpicRouteSynchronization(
         chatRemovalFact(chatRemoval, chatRemovalSubjectOfTile(tile), {
           answered: cloudChatsAuthorizeSweep,
           known: isCloudKnown(tile.id),
+          authorized: cloudChatsCloudAuthorized,
         }),
     };
     const keepsTile = (tile: EpicCanvasTileRef) =>
@@ -1169,7 +1173,8 @@ export function useEpicRouteSynchronization(
     pruneRecoveryTiles(
       (tile, ownerEpicId) =>
         ownerEpicId === epicId &&
-        !pendingClosedInstances.has(tile.instanceId) &&
+        (!pendingClosedInstances.has(tile.instanceId) ||
+          chatRemovalOutranksPresence(tile, recordContext)) &&
         !keepsTile(tile),
     );
     for (const pane of collectPanes(canvas.root)) {
@@ -1186,6 +1191,7 @@ export function useEpicRouteSynchronization(
     chatRemovalFacts,
     chatRecordListAuthoritative,
     cloudChatsAuthorizeSweep,
+    cloudChatsCloudAuthorized,
     canvas,
     records,
     heldRecordIds,

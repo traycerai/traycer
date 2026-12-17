@@ -182,7 +182,11 @@ describe("isTileRefRecordLive", () => {
       chatRemovalFact(
         { ...NO_CHAT_REMOVAL_FACTS, chatRecordListAuthoritative: true },
         chatRemovalSubjectOfTile(ref),
-        { answered: true, known: ref.id === "chat-cloud-known" },
+        {
+          answered: true,
+          known: ref.id === "chat-cloud-known",
+          authorized: true,
+        },
       );
     const check = liveness({ chatRemoval });
 
@@ -204,19 +208,30 @@ describe("isTileRefRecordLive", () => {
     ).toBe(false);
   });
 
-  it("is dead for a chat bound to another host when a fact outranks presence, and live when the fact is a revocation", () => {
+  it("is dead for a chat bound to another host on an own delete, and live on a retraction", () => {
     const factFor = (fact: "deleted" | "ownDelete" | "revoked") =>
       liveness({ chatRemoval: () => fact });
     const remote = chatTile("chat-remote-fact", "host-b");
 
     expect(
-      isTileRefRecordLive(remote, new Set(), factFor("deleted"), "host-a"),
-    ).toBe(false);
-    expect(
       isTileRefRecordLive(remote, new Set(), factFor("ownDelete"), "host-a"),
     ).toBe(false);
     expect(
+      isTileRefRecordLive(remote, new Set(), factFor("deleted"), "host-a"),
+    ).toBe(true);
+    expect(
       isTileRefRecordLive(remote, new Set(), factFor("revoked"), "host-a"),
     ).toBe(true);
+  });
+
+  it("is dead for a non-chat ref with no record, however the chat removal answers", () => {
+    expect(
+      isTileRefRecordLive(
+        specTile("art-1"),
+        new Set(),
+        liveness({ chatRemoval: () => null }),
+        "host-a",
+      ),
+    ).toBe(false);
   });
 });

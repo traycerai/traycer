@@ -165,6 +165,22 @@ describe("ChatGreetingWatcher forgetting the greeting of a removed chat", () => 
     });
   });
 
+  describe("under whole coverage, when only a retraction changes", () => {
+    it("does not re-check greetings for a retraction of a chat that was never held", () => {
+      session.store.getState().applyChatRecords([record("held-chat")], null);
+      holdFacts({ chatRecordListAuthoritative: true });
+      mountWatcher();
+      const now = Date.now();
+      vi.setSystemTime(now - GRACE_MS - 1);
+      greet("late-chat");
+      vi.setSystemTime(now);
+
+      holdFacts({ chatRetractions: { "never-held": "deleted" } });
+
+      expect(readChatGreeting("late-chat")).not.toBeNull();
+    });
+  });
+
   describe("under unarchived coverage", () => {
     it("keeps the greeting of a chat with no removal fact, and forgets it once the session holds the chat as absent", () => {
       holdFacts({
@@ -178,6 +194,23 @@ describe("ChatGreetingWatcher forgetting the greeting of a removed chat", () => 
 
       expect(readChatGreeting("old-chat")).toBeNull();
       expect(readChatGreeting("held-chat")).not.toBeNull();
+    });
+
+    it("re-checks greetings when a retraction arrives", () => {
+      holdFacts({
+        chatListCoverage: "unarchived",
+        chatRecordListAuthoritative: true,
+      });
+      mountWatcher();
+      const now = Date.now();
+      vi.setSystemTime(now - GRACE_MS - 1);
+      greet("late-chat");
+      vi.setSystemTime(now);
+      expect(readChatGreeting("late-chat")).not.toBeNull();
+
+      holdFacts({ chatRetractions: { "late-chat": "deleted" } });
+
+      expect(readChatGreeting("late-chat")).toBeNull();
     });
   });
 });

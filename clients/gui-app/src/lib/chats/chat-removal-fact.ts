@@ -70,22 +70,30 @@ export interface ChatCloudEvidence {
    * this host's registry deleted.
    */
   readonly known: boolean;
+  /**
+   * Whether the viewer's session is verified for the cloud. Absence from a
+   * read by id counts only in a verified session; under `whole` coverage each
+   * reader's `answered` keeps its own rule, as before.
+   */
+  readonly authorized: boolean;
 }
 
 /** For a reader that consults no cloud chat list. */
 export const NO_CLOUD_EVIDENCE: ChatCloudEvidence = Object.freeze({
   answered: true,
   known: false,
+  authorized: true,
 });
 
 /**
  * Whether `fact` removes the chat whatever else a reader holds under its id,
- * and whichever host its tile is bound to. Only `unarchived` coverage answers
- * a deleted retraction or an own confirmed delete; a revoked chat keeps its
- * no-longer-shared banner.
+ * whichever host its tile is bound to, and while its create is still marked
+ * pending. Only an own confirmed delete does: it matches the chat's owner and
+ * host exactly. A retraction names a bare id, which another host or owner can
+ * share, so it removes only a chat no exemption keeps.
  */
 export function removalOutranksPresence(fact: ChatRemovalFact | null): boolean {
-  return fact === "deleted" || fact === "ownDelete";
+  return fact === "ownDelete";
 }
 
 /**
@@ -100,8 +108,9 @@ export function removalOutranksPresence(fact: ChatRemovalFact | null): boolean {
  * Under `unarchived` coverage a missing chat may only be archived. A
  * retraction or an own confirmed delete removes it whatever either list says.
  * An `absent` answer to a read by id counts as absence from the whole list
- * does: once the cloud list has answered, and not while a cloud row keeps the
- * chat live. A chat with none of these is unknown, never gone.
+ * does: once the cloud list has answered in a verified session, and not while
+ * a cloud row keeps the chat live. A chat with none of these is unknown, never
+ * gone.
  */
 export function chatRemovalFact(
   state: ChatRemovalState,
@@ -111,7 +120,10 @@ export function chatRemovalFact(
   if (state.chatListCoverage === "unarchived") {
     const removal = removalOf(state, subject);
     if (removal !== null) return removal;
-    return state.absentIds.has(subject.chatId) && cloud.answered && !cloud.known
+    return state.absentIds.has(subject.chatId) &&
+      cloud.answered &&
+      cloud.authorized &&
+      !cloud.known
       ? "absent"
       : null;
   }
@@ -121,19 +133,27 @@ export function chatRemovalFact(
   return Object.hasOwn(state.chats.byId, subject.chatId) ? null : "absent";
 }
 
+/**
+ * An own delete names one identity, so for that identity it wins over a
+ * retraction of the same id. An owner or host the reader does not know
+ * matches no own delete.
+ */
 function removalOf(
   state: ChatRemovalFacts,
   subject: ChatRemovalSubject,
 ): ChatRecordRemovalReason | "ownDelete" | null {
   const { chatId, ownerUserId, hostId } = subject;
-  if (Object.hasOwn(state.chatRetractions, chatId)) {
-    return state.chatRetractions[chatId];
-  }
-  const ownDelete = state.confirmedChatDeletions.some(
-    (deletion) =>
-      deletion.chatId === chatId &&
-      (ownerUserId === null || deletion.ownerUserId === ownerUserId) &&
-      (hostId === null || deletion.originHostId === hostId),
-  );
-  return ownDelete ? "ownDelete" : null;
+  const ownDelete =
+    ownerUserId !== null &&
+    hostId !== null &&
+    state.confirmedChatDeletions.some(
+      (deletion) =>
+        deletion.chatId === chatId &&
+        deletion.ownerUserId === ownerUserId &&
+        deletion.originHostId === hostId,
+    );
+  if (ownDelete) return "ownDelete";
+  return Object.hasOwn(state.chatRetractions, chatId)
+    ? state.chatRetractions[chatId]
+    : null;
 }

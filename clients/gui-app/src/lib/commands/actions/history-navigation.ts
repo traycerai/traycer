@@ -14,7 +14,15 @@ import {
   useEpicCanvasStore,
   type ClosedTilePayload,
 } from "@/stores/epics/canvas/store";
-import { isTileRefRecordLive } from "@/stores/epics/canvas/canvas-selectors";
+import {
+  chatRemovalOutranksPresence,
+  isTileRefRecordLive,
+  type TileRefLivenessCheck,
+} from "@/stores/epics/canvas/canvas-selectors";
+import {
+  authorizesCloudCapability,
+  useAuthStore,
+} from "@/stores/auth/auth-store";
 import { findPaneById } from "@/stores/epics/canvas/tile-tree";
 import {
   getEpicSessionHandleHostId,
@@ -187,15 +195,13 @@ function stepPlainHistory(history: RouterHistory, direction: -1 | 1): void {
 /**
  * Whether a preserved closed-tile payload still names a record worth
  * restoring. Lifted out of {@link reopenClosedTilePreview}, whose guard
- * sequence was over this repo's complexity ceiling; the checks and their order
- * are unchanged.
+ * sequence was over this repo's complexity ceiling.
  */
 export function preservedTileRecordIsLive(
   preserved: ClosedTilePayload,
   epicId: string,
   pendingCreateArtifactIds: ReadonlySet<string>,
 ): boolean {
-  if (preserved.pendingCreate) return true;
   const epicHandle = getOpenEpicRegistry().peek(epicId);
   const hasLiveRecord =
     epicHandle !== null && epicHandle.store.getState().snapshotLoaded
@@ -218,26 +224,33 @@ export function preservedTileRecordIsLive(
     null;
   const recordState = epicHandle?.store.getState();
   const cloud = cloudChatEvidence(activeHostId, epicId);
+  const liveness: TileRefLivenessCheck = {
+    hasLiveRecord,
+    chatRemoval: (ref) =>
+      recordState === undefined
+        ? null
+        : chatRemovalFact(recordState, chatRemovalSubjectOfTile(ref), {
+            answered: cloud.answered,
+            known: cloud.isKnown(ref.id),
+            authorized: cloud.authorized,
+          }),
+  };
+  // A create still in flight restores, unless this app has since deleted it.
+  if (preserved.pendingCreate) {
+    return !chatRemovalOutranksPresence(preserved.node, liveness);
+  }
   return isTileRefRecordLive(
     preserved.node,
     pendingCreateArtifactIds,
-    {
-      hasLiveRecord,
-      chatRemoval: (ref) =>
-        recordState === undefined
-          ? null
-          : chatRemovalFact(recordState, chatRemovalSubjectOfTile(ref), {
-              answered: cloud.answered,
-              known: cloud.isKnown(ref.id),
-            }),
-    },
+    liveness,
     activeHostId,
   );
 }
 
 /**
- * The same-host cloud-known exemption, and whether the cloud list has
- * answered, on the one path that has no hooks.
+ * The same-host cloud-known exemption, whether the cloud list has answered,
+ * and whether the viewer's session is verified for the cloud, on the one path
+ * that has no hooks.
  *
  * The route-sync reap and the tab-group-view substitution both get this from a
  * mounted `useCloudChatList`. This path cannot: it runs inside a synchronous
@@ -260,7 +273,11 @@ export function preservedTileRecordIsLive(
 function cloudChatEvidence(
   activeHostId: string | null,
   epicId: string,
-): { readonly answered: boolean; readonly isKnown: (id: string) => boolean } {
+): {
+  readonly answered: boolean;
+  readonly isKnown: (id: string) => boolean;
+  readonly authorized: boolean;
+} {
   const cloudKnownIds = readCloudKnownChatIds(queryClient, {
     hostId: activeHostId,
     viewerUserId: cloudChatViewerIdSnapshot(),
@@ -269,6 +286,7 @@ function cloudChatEvidence(
   return {
     answered: cloudKnownIds !== null,
     isKnown: (id) => cloudKnownIds?.has(id) === true,
+    authorized: authorizesCloudCapability(useAuthStore.getState().status),
   };
 }
 

@@ -3472,6 +3472,7 @@ describe("<TabGroupView /> published-copy fallback for a same-host chat with no 
     it("shows the deleted body for a record-less chat whose store holds a deleted retraction", async () => {
       testState.missingArtifactIds.add(CHAT.id);
       testState.sessionHostId = CHAT.hostId;
+      testState.chatRetractionByChatId.set(CHAT.id, "deleted");
       seedCanvas([CHAT], CHAT.instanceId);
       holdRetraction("deleted");
       const { container } = renderInSession();
@@ -3504,11 +3505,34 @@ describe("<TabGroupView /> published-copy fallback for a same-host chat with no 
       ).toBeNull();
     });
 
-    it("shows the deleted body for a chat bound to another host, held in the projection, on a deleted retraction", async () => {
+    it("shows the deleted body for a chat bound to another host, held in the projection, on this app's own delete", async () => {
+      const owned: EpicCanvasTileRef = {
+        id: CHAT.id,
+        instanceId: CHAT.instanceId,
+        type: "chat",
+        name: CHAT.name,
+        hostId: CHAT.hostId,
+        ownerUserId: "user-1",
+      };
       testState.sessionHostId = "host-other";
-      seedCanvas([CHAT], CHAT.instanceId);
-      holdRetraction("deleted");
-      const { container } = renderInSession();
+      seedCanvas([owned], owned.instanceId);
+      act(() => {
+        warmEpicHandle().store.setState({
+          chatListCoverage: "unarchived",
+          confirmedChatDeletions: [
+            {
+              ownerUserId: "user-1",
+              originHostId: owned.hostId,
+              chatId: owned.id,
+            },
+          ],
+        });
+      });
+      const { container } = render(
+        <EpicSessionContext.Provider value={warmEpicHandle()}>
+          {groupView([owned], owned.instanceId, true)}
+        </EpicSessionContext.Provider>,
+      );
 
       await waitFor(() => {
         expect(
@@ -3517,6 +3541,23 @@ describe("<TabGroupView /> published-copy fallback for a same-host chat with no 
       });
       expect(
         container.querySelector(`[data-testid="tile-${CHAT.id}"]`),
+      ).toBeNull();
+    });
+
+    it("keeps the live surface of a chat bound to another host on a deleted retraction of the same id", async () => {
+      testState.sessionHostId = "host-other";
+      testState.chatRetractionByChatId.set(CHAT.id, "deleted");
+      seedCanvas([CHAT], CHAT.instanceId);
+      holdRetraction("deleted");
+      const { container } = renderInSession();
+
+      await waitFor(() => {
+        expect(
+          container.querySelector(`[data-testid="tile-${CHAT.id}"]`),
+        ).not.toBeNull();
+      });
+      expect(
+        container.querySelector('[data-testid="deleted-node-body"]'),
       ).toBeNull();
     });
 
@@ -3563,6 +3604,19 @@ describe("<TabGroupView /> published-copy fallback for a same-host chat with no 
       expect(
         container.querySelector('[data-testid="deleted-node-body"]'),
       ).toBeNull();
+    });
+  });
+
+  it("shows the deleted body for a chat bound to another host on a deleted retraction, under whole coverage", async () => {
+    testState.sessionHostId = "host-other";
+    testState.chatRetractionByChatId.set(CHAT.id, "deleted");
+    seedCanvas([CHAT], CHAT.instanceId);
+    const { container } = render(groupView([CHAT], CHAT.instanceId, true));
+
+    await waitFor(() => {
+      expect(
+        container.querySelector('[data-testid="deleted-node-body"]'),
+      ).not.toBeNull();
     });
   });
 

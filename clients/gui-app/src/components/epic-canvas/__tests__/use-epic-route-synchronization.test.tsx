@@ -4923,9 +4923,32 @@ describe("useEpicRouteSynchronization closing a chat tab on a removal fact", () 
   });
 
   describe("under unarchived coverage, when a fact outranks presence", () => {
-    it("closes a tab bound to another host on a deleted retraction and prunes its recovery payload, but keeps one on a revoked retraction", async () => {
-      const deletedRemote = chatTabOn("outranks-deleted-remote", "host-2");
-      const revokedRemote = chatTabOn("outranks-revoked-remote", "host-2");
+    it("closes a tab bound to another host on this app's own delete and prunes its recovery payload", async () => {
+      const remote = chatTabOn("outranks-own-delete-remote", "host-2");
+      holdFacts({
+        chatListCoverage: "unarchived",
+        confirmedChatDeletions: [
+          { ownerUserId: OWNER, originHostId: "host-2", chatId: remote.id },
+        ],
+      });
+      openTabs([remote]);
+      recordClosedChat(remote);
+
+      mountSweep();
+
+      await expectClosed(remote);
+      expect(recoveredInstanceIds()).toEqual([]);
+    });
+
+    it("keeps a tab bound to another host and owned by another user on a retraction of the same id, with its recovery payload", async () => {
+      const deletedRemote = {
+        ...chatTabOn("outranks-deleted-remote", "host-2"),
+        ownerUserId: "user-2",
+      };
+      const revokedRemote = {
+        ...chatTabOn("outranks-revoked-remote", "host-2"),
+        ownerUserId: "user-2",
+      };
       const control = chatTab("outranks-control");
       holdFacts({
         chatListCoverage: "unarchived",
@@ -4941,10 +4964,131 @@ describe("useEpicRouteSynchronization closing a chat tab on a removal fact", () 
 
       mountSweep();
 
-      await expectClosed(deletedRemote);
       await expectClosed(control);
+      expectKeptOpen(deletedRemote);
       expectKeptOpen(revokedRemote);
-      expect(recoveredInstanceIds()).toEqual([revokedRemote.instanceId]);
+      expect(recoveredInstanceIds()).toEqual([
+        deletedRemote.instanceId,
+        revokedRemote.instanceId,
+      ]);
+    });
+
+    it("prunes the pending-create recovery payload of a chat this app deleted, and keeps one with no fact", async () => {
+      const deleted = chatTab("outranks-pending-deleted");
+      const unknown = chatTab("outranks-pending-unknown");
+      holdFacts({
+        chatListCoverage: "unarchived",
+        confirmedChatDeletions: [
+          { ownerUserId: OWNER, originHostId: "host-1", chatId: deleted.id },
+        ],
+      });
+      openTabs([chatTab("outranks-pending-open")]);
+      recordClosedChat(deleted);
+      recordClosedChat(unknown);
+      Object.assign(testState.canvasStore, {
+        closedTilePayloadsByTabId: {
+          [TAB_ID]: {
+            [deleted.instanceId]: { node: deleted, pendingCreate: true },
+            [unknown.instanceId]: { node: unknown, pendingCreate: true },
+          },
+        },
+      });
+
+      mountSweep();
+
+      await waitFor(() => {
+        expect(recoveredInstanceIds()).toEqual([unknown.instanceId]);
+      });
+    });
+
+    it("closes a tab bound to another host when a deleted retraction and this app's exact own delete name the same chat", async () => {
+      const remote = chatTabOn("outranks-both-remote", "host-2");
+      holdFacts({
+        chatListCoverage: "unarchived",
+        chatRetractions: { [remote.id]: "deleted" },
+        confirmedChatDeletions: [
+          { ownerUserId: OWNER, originHostId: "host-2", chatId: remote.id },
+        ],
+      });
+      openTabs([remote]);
+
+      mountSweep();
+
+      await expectClosed(remote);
+    });
+
+    it("closes a pending-create tab when a deleted retraction and this app's exact own delete name the same chat", async () => {
+      const pending = chatTab("outranks-both-pending");
+      holdFacts({
+        chatListCoverage: "unarchived",
+        chatRetractions: { [pending.id]: "deleted" },
+        confirmedChatDeletions: [
+          { ownerUserId: OWNER, originHostId: "host-1", chatId: pending.id },
+        ],
+      });
+      openTabs([pending]);
+      Object.assign(testState.canvasStore, {
+        pendingCreateArtifactIds: new Set([pending.id]),
+      });
+
+      mountSweep();
+
+      await expectClosed(pending);
+    });
+
+    it("keeps tabs for the same id that another owner or another host holds, when only a retraction applies to them", async () => {
+      const otherOwner = {
+        ...chatTabOn("outranks-same-id", "host-2"),
+        instanceId: "inst-other-owner",
+        ownerUserId: "user-2",
+      };
+      const otherHost = {
+        ...chatTabOn("outranks-same-id", "host-3"),
+        instanceId: "inst-other-host",
+      };
+      const control = chatTab("outranks-same-id-control");
+      holdFacts({
+        chatListCoverage: "unarchived",
+        chatRetractions: {
+          [otherOwner.id]: "deleted",
+          [control.id]: "deleted",
+        },
+        confirmedChatDeletions: [
+          { ownerUserId: OWNER, originHostId: "host-2", chatId: otherOwner.id },
+        ],
+      });
+      openTabs([otherOwner, otherHost, control]);
+
+      mountSweep();
+
+      await expectClosed(control);
+      expectKeptOpen(otherOwner);
+      expectKeptOpen(otherHost);
+    });
+
+    it("gives a tab with no known owner no own delete", async () => {
+      const ownerless: EpicCanvasTileRef = {
+        id: "outranks-ownerless",
+        instanceId: "inst-outranks-ownerless",
+        type: "chat",
+        name: "Ownerless",
+        hostId: "host-1",
+      };
+      const control = chatTab("outranks-ownerless-control");
+      holdFacts({
+        chatListCoverage: "unarchived",
+        chatRetractions: { [control.id]: "deleted" },
+        confirmedChatDeletions: [
+          { ownerUserId: OWNER, originHostId: "host-1", chatId: ownerless.id },
+        ],
+      });
+      openTabs([ownerless, control]);
+      testState.records = [{ id: "live-artifact" }, { id: ownerless.id }];
+
+      mountSweep();
+
+      await expectClosed(control);
+      expectKeptOpen(ownerless);
     });
 
     it("closes the tab of a chat this app deleted although a row under its id is held for another owner, and keeps that owner's tab", async () => {

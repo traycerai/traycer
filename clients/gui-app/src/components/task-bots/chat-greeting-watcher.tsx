@@ -1,4 +1,5 @@
 import { useEffect } from "react";
+import { useShallow } from "zustand/react/shallow";
 import { useSnapshotLoading } from "@/components/epic-canvas/snapshots/snapshot-loading-context-value";
 import { useEpicStore } from "@/hooks/use-epic-store";
 import { openAskedNewBot } from "@/lib/bots-in-tasks/start-thread";
@@ -8,10 +9,31 @@ import {
 } from "@/lib/chats/chat-removal-fact";
 import { useEpicChatRecordListAuthoritative } from "@/lib/epic-selectors";
 import { useOpenEpicHandle } from "@/providers/use-open-epic-handle";
+import type { OpenEpicState } from "@/stores/epics/open-epic/store";
 import {
   pruneChatGreetings,
   readChatGreeting,
 } from "@/stores/task-bots/chat-greeting-store";
+
+type UnarchivedRemovalFacts = Pick<
+  OpenEpicState,
+  "chatRetractions" | "absentIds" | "confirmedChatDeletions"
+> | null;
+
+/**
+ * The facts that can remove a chat the task still lists, or `null` under
+ * `whole` coverage, where only the held chats and the list's answer can.
+ */
+function selectUnarchivedRemovalFacts(
+  state: OpenEpicState,
+): UnarchivedRemovalFacts {
+  if (state.chatListCoverage !== "unarchived") return null;
+  return {
+    chatRetractions: state.chatRetractions,
+    absentIds: state.absentIds,
+    confirmedChatDeletions: state.confirmedChatDeletions,
+  };
+}
 
 /**
  * In a task's canvas, keeps the chat greetings in step with the task's chats:
@@ -27,11 +49,8 @@ export function ChatGreetingWatcher(props: {
   const chatRecordListAuthoritative = useEpicChatRecordListAuthoritative();
   const handle = useOpenEpicHandle();
   const chatIds = useEpicStore((state) => state.chats.allIds);
-  const chatListCoverage = useEpicStore((state) => state.chatListCoverage);
-  const chatRetractions = useEpicStore((state) => state.chatRetractions);
-  const absentIds = useEpicStore((state) => state.absentIds);
-  const confirmedChatDeletions = useEpicStore(
-    (state) => state.confirmedChatDeletions,
+  const unarchivedRemovalFacts = useEpicStore(
+    useShallow(selectUnarchivedRemovalFacts),
   );
 
   // A bot this tab asked for whose create's answer a reload lost opens here
@@ -45,38 +64,29 @@ export function ChatGreetingWatcher(props: {
   }, [chatIds, epicId, tabId]);
 
   // A chat is gone only on a removal fact: until the chat list has answered,
-  // a reload's rows can lag its snapshot. The prune reads which chats are
-  // held, not their rows, so a rename does not re-run it.
+  // a reload's rows can lag its snapshot. The prune re-runs when the held
+  // chats, the list's answer or an `unarchived` fact changes, never on a
+  // rename.
   useEffect(() => {
     if (!snapshotLoaded) return;
-    const removal = {
-      chatListCoverage,
-      chats: handle.store.getState().chats,
-      chatRetractions,
-      absentIds,
-      confirmedChatDeletions,
-      chatRecordListAuthoritative,
-    };
+    const state = handle.store.getState();
     pruneChatGreetings(
       epicId,
       (chatId) =>
         chatRemovalFact(
-          removal,
+          state,
           { chatId, ownerUserId: null, hostId: null },
           NO_CLOUD_EVIDENCE,
         ) !== null,
       Date.now(),
     );
   }, [
-    absentIds,
     chatIds,
-    chatListCoverage,
     chatRecordListAuthoritative,
-    chatRetractions,
-    confirmedChatDeletions,
     epicId,
     handle,
     snapshotLoaded,
+    unarchivedRemovalFacts,
   ]);
 
   return null;
