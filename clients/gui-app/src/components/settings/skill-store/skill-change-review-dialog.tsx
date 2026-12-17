@@ -27,6 +27,7 @@ import { useCompactRelativeTime } from "@/lib/relative-time";
 import {
   skillName,
   type ListedSkill,
+  type SkillOwner,
   type WaitingChange,
 } from "@/lib/skill-store/skill-store-answers";
 import {
@@ -48,6 +49,7 @@ import {
   type ComparedChange,
   type VersionChange,
 } from "./skill-version-change";
+import { SkillPlaceChip } from "./skill-place-chip";
 import { SkillVersionComparison } from "./skill-version-comparison";
 
 /**
@@ -122,6 +124,9 @@ export function SkillChangeReviewDialog(props: {
                 : changeFrom(authorName(props.change.by))}{" "}
               · {age}
             </span>
+            {/* Where the request would apply, in its chip's words, so a change
+                for one bot reads apart from one for every agent. */}
+            <RequestReach change={props.change} owner={props.skill.owner} />
           </div>
           <DialogClose asChild>
             <Button
@@ -204,6 +209,17 @@ export function SkillChangeReviewDialog(props: {
         )}
       </DialogContent>
     </Dialog>
+  );
+}
+
+function RequestReach(props: {
+  readonly change: WaitingChange;
+  readonly owner: SkillOwner;
+}): ReactNode {
+  const { places } = props.change;
+  const first = places.at(0);
+  return first === undefined ? null : (
+    <SkillPlaceChip places={[first, ...places.slice(1)]} owner={props.owner} />
   );
 }
 

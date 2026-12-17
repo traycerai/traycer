@@ -401,6 +401,15 @@ function OpenedBuiltIn(props: {
             version: change.version,
           });
       }}
+      onRestoredChange={(version) => {
+        if (skill !== null)
+          onSelectionChange({
+            kind: "built-in",
+            name: chosen.name,
+            historyAt: version,
+            restoredCopy: skill.skillId,
+          });
+      }}
     />
   );
 }

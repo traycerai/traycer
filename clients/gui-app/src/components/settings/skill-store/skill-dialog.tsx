@@ -175,6 +175,7 @@ export function SkillDialog(props: {
           canRestore={canChange}
           openedAt={props.historyAt}
           onClose={props.onClose}
+          onRestoredChange={null}
         />
       }
       opensOnHistory={props.historyAt !== null}
