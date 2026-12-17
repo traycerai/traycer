@@ -222,7 +222,7 @@ export function listRows(
  * beyond tasks and bots is the one they all get. A changed copy on some tasks
  * or bots overrides the built-in for those alone; the rest keep Traycer's own.
  */
-function standsInForAppFolder(skill: ListedSkill): boolean {
+export function standsInForAppFolder(skill: ListedSkill): boolean {
   return (
     skill.inUse === null ||
     skill.inUse.places.some(

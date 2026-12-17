@@ -45,6 +45,12 @@ type BuiltInFollowingDialogProps = {
   /** The version a chat's card asked for: the dialog opens on History with it chosen. */
   readonly historyAt: string | null;
   readonly storeStatus: SkillListsStatus;
+  /**
+   * The owner's changed copy of this built-in on some tasks or bots, when
+   * Traycer's own is opened beside it: changing the built-in here means
+   * changing that copy, which has its own row, so this shows the text only.
+   */
+  readonly overriddenBy: ListedSkill | null;
   readonly client: HostClient<HostRpcRegistry> | null;
   readonly onClose: () => void;
   readonly onRemoved: () => void;
@@ -101,13 +107,14 @@ export function BuiltInFollowingDialog(
           skill={props.skill}
           reviewer={props.reviewer}
           storeStatus={props.storeStatus}
-          canRead={canRead}
+          canRead={canRead && props.overriddenBy === null}
           read={reread}
         />
       }
       pending={following.writing}
       freezePending={freezing}
       canAct={
+        props.overriddenBy === null &&
         props.storeStatus !== "failed" &&
         (canRead || !frozen || waitingCount > 0)
       }

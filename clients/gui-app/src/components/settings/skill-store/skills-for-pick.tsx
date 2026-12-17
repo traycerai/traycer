@@ -62,12 +62,13 @@ import {
   type SkillsPick,
   type SkillsPickEnvironment,
 } from "@/lib/skill-store/skills-pick";
-import type {
-  DeletedSkill,
-  ListedSkill,
-  SkillDerivation,
-  SkillList,
-  SkillOwner,
+import {
+  builtInIdOf,
+  type DeletedSkill,
+  type ListedSkill,
+  type SkillDerivation,
+  type SkillList,
+  type SkillOwner,
 } from "@/lib/skill-store/skill-store-answers";
 import {
   listedRows,
@@ -338,7 +339,11 @@ function OpenedBuiltIn(props: {
   const rows =
     listing.list === undefined
       ? undefined
-      : listedRows(listing.list.groups).filter((row) => row.builtIn !== null);
+      : // A built-in opened by name is its own row, never a team's changed
+        // copy of it, which opens as a skill.
+        listedRows(listing.list.groups).filter(
+          (row) => row.builtIn !== null && !row.builtIn.customized,
+        );
   const openName = props.open?.kind === "built-in" ? props.open.name : null;
   const openedAt =
     props.open?.kind === "built-in" ? props.open.historyAt : undefined;
@@ -373,6 +378,7 @@ function OpenedBuiltIn(props: {
   ]);
   if (chosen === undefined || chosen.builtIn === null) return null;
   const { skill } = chosen;
+  const builtInId = chosen.builtIn.id;
   return (
     <BuiltInFollowingDialog
       key={`${chosen.builtIn.id}:${props.askCount}`}
@@ -385,6 +391,15 @@ function OpenedBuiltIn(props: {
       reviewer={props.list.reviewer}
       historyAt={openedAt ?? null}
       storeStatus={props.storeStatus}
+      overriddenBy={
+        skill === null
+          ? (props.list.skills.find(
+              (entry) =>
+                entry.builtIn !== null &&
+                builtInIdOf(entry.builtIn) === builtInId,
+            ) ?? null)
+          : null
+      }
       client={listing.client}
       onClose={() => onSelectionChange(null)}
       onRemoved={props.onRemoved}
@@ -411,14 +426,19 @@ function sourceRow(
   rows: readonly ListRow[],
   source: SkillDerivation,
 ): Pick<ListRow, "skill" | "opens"> | null {
-  if (source.kind === "built_in")
-    return (
-      rows.find(
-        (row) =>
-          row.builtIn !== null &&
-          (row.skill?.builtIn?.name ?? row.name) === source.name,
-      ) ?? null
+  if (source.kind === "built_in") {
+    const builtIns = rows.filter(
+      (row) =>
+        row.builtIn !== null &&
+        (row.skill?.builtIn?.name ?? row.name) === source.name,
     );
+    // Traycer's own where it is still listed beside a team's changed copy.
+    return (
+      builtIns.find((row) => row.builtIn?.customized === false) ??
+      builtIns.at(0) ??
+      null
+    );
+  }
   const row = rows.find((entry) => entry.skill?.skillId === source.skillId);
   if (row !== undefined) return row;
   const inUse = skills.find(
