@@ -1,5 +1,4 @@
 import {
-  useCallback,
   useEffect,
   useEffectEvent,
   useLayoutEffect,
@@ -136,21 +135,12 @@ export function SkillsForPick(props: {
     currentDeleted,
     setTab,
   });
-  const needsApproval = useNeedsApprovalAsk({
-    tab,
-    pickKey,
-    search,
-    open,
-    listing,
-    listState,
-    reread: list.refetch,
-  });
   // A bell row about the environment moves to its tab as a press on the tab
-  // does: Activity for the changed-without-approval line, Skills for several
-  // skills waiting, whose Needs approval list then comes into view.
+  // does: Activity for the changed-without-approval line; Skills for several
+  // skills waiting, whose Needs approval list leads that tab, with nothing
+  // open over it.
   const pageOpen = useAskedPage(environmentId, (asked) => {
     setTab(asked.opens === "activity" ? "activity" : "skills");
-    needsApproval.ask(asked.opens === "needs approval" ? asked.id : null);
     clearReview();
     setOpen(null);
   });
@@ -208,8 +198,6 @@ export function SkillsForPick(props: {
             onPick={props.onPick}
             onOpen={openManually}
             onOpenSkill={openSkill}
-            needsApprovalAsked={needsApproval.asked}
-            onNeedsApprovalShown={needsApproval.shown}
           />
         </TabsContent>
         <TabsContent value="deleted">
@@ -452,71 +440,6 @@ function sourceRow(
   return inUse === undefined
     ? null
     : { skill: inUse, opens: { kind: "skill", skillId: inUse.skillId } };
-}
-
-/**
- * The bell's ask for Needs approval, held until the list takes it (`shown`)
- * as it shows a waiting change. It lasts no longer than the first read after
- * it: a list with nothing waiting is read again at once, and an empty answer
- * drops the ask, so a change that arrives later does not pull the person to
- * the list. Any move off Skills or to another pick drops it too, also the
- * page's own (a removal that lands on Deleted, a skill card's open), and so
- * does anything the person does on the page first: opening a skill or a
- * review, or changing the search.
- */
-function useNeedsApprovalAsk(input: {
-  readonly tab: string;
-  readonly pickKey: string;
-  readonly search: string;
-  readonly open: OpenOverList | null;
-  readonly listing: PickListing;
-  readonly listState: { readonly dataUpdateCount: number } | undefined;
-  readonly reread: () => Promise<unknown>;
-}): {
-  readonly asked: number | null;
-  readonly ask: (id: number | null) => void;
-  readonly shown: () => void;
-} {
-  const [held, setHeld] = useState<{
-    readonly id: number;
-    readonly pickKey: string;
-    readonly search: string;
-    readonly reads: number;
-  } | null>(null);
-  const waiting = input.listing.list?.waiting.length ?? 0;
-  // Counted, not timed: two reads in one millisecond are still two.
-  const listReads = input.listState?.dataUpdateCount ?? 0;
-  if (
-    held !== null &&
-    (input.tab !== "skills" ||
-      held.pickKey !== input.pickKey ||
-      held.search !== input.search ||
-      input.open !== null ||
-      (listReads > held.reads && waiting === 0))
-  )
-    setHeld(null);
-  const waitsForRead =
-    held !== null && held.reads === listReads && waiting === 0;
-  const { reread } = input;
-  useEffect(() => {
-    if (waitsForRead) void reread();
-  }, [waitsForRead, reread]);
-  const shown = useCallback(() => setHeld(null), []);
-  return {
-    asked: held?.id ?? null,
-    ask: (id) =>
-      setHeld(
-        id === null
-          ? null
-          : {
-              id,
-              pickKey: input.pickKey,
-              search: input.search,
-              reads: listReads,
-            },
-      ),
-    shown,
-  };
 }
 
 /**

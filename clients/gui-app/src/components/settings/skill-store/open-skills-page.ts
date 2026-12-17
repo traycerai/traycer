@@ -75,8 +75,9 @@ export function openSkillActivity(environment: SkillsPickEnvironment): void {
 }
 
 /**
- * Opens an environment's Skills page with its Needs approval list in view, as
- * the bell's row for several skills waiting there does.
+ * Opens an environment's Skills page on its Skills tab with nothing open over
+ * it, where Needs approval leads, as the bell's row for several skills waiting
+ * there does.
  */
 export function openSkillsNeedsApproval(
   environment: SkillsPickEnvironment,
