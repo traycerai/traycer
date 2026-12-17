@@ -331,7 +331,37 @@ describe("<MobileCurrentTileBar trailing={null} />", () => {
       });
     }
 
+    function seedOwnedChat(): void {
+      mocks.handle.current?.store.setState({
+        chats: {
+          byId: {
+            [CHAT_TILE.id]: {
+              id: CHAT_TILE.id,
+              title: "Chat title",
+              parentId: null,
+              createdAt: 1,
+              updatedAt: 2,
+              userId: "u",
+              ownedByViewer: true,
+              hostId: "host-A",
+              isTitleEditedByUser: false,
+              docResident: false,
+              pendingMove: false,
+              settings: null,
+              archivedAt: null,
+            },
+          },
+          allIds: [CHAT_TILE.id],
+        },
+      });
+    }
+
     it("opens the title for editing on a hold, never on a tap", () => {
+      seedOwnedChat();
+      mountWriteGateFleet({
+        servedBy: { computer: "host-A" },
+        computers: { "host-A": "ready" },
+      });
       render(
         <MobileCurrentTileBar
           epicId="epic-1"
@@ -380,6 +410,11 @@ describe("<MobileCurrentTileBar trailing={null} />", () => {
     });
 
     it("drops an open edit when another tile takes the bar", () => {
+      seedOwnedChat();
+      mountWriteGateFleet({
+        servedBy: { computer: "host-A" },
+        computers: { "host-A": "ready" },
+      });
       const view = render(
         <MobileCurrentTileBar
           epicId="epic-1"
@@ -411,31 +446,6 @@ describe("<MobileCurrentTileBar trailing={null} />", () => {
     });
 
     describe("a chat whose computer cannot take the rename", () => {
-      function seedOwnedChat(): void {
-        mocks.handle.current?.store.setState({
-          chats: {
-            byId: {
-              [CHAT_TILE.id]: {
-                id: CHAT_TILE.id,
-                title: "Chat title",
-                parentId: null,
-                createdAt: 1,
-                updatedAt: 2,
-                userId: "u",
-                ownedByViewer: true,
-                hostId: "host-A",
-                isTitleEditedByUser: false,
-                docResident: false,
-                pendingMove: false,
-                settings: null,
-                archivedAt: null,
-              },
-            },
-            allIds: [CHAT_TILE.id],
-          },
-        });
-      }
-
       function renderChatBar(): void {
         render(
           <MobileCurrentTileBar
