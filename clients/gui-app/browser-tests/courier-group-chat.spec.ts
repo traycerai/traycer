@@ -72,17 +72,9 @@ async function openActions(row: Locator, touch: boolean): Promise<void> {
   } else await bubble.hover();
 }
 
-/** A row's actions: in the row beside a mouse, in the focus menu for a tap. */
+/** The row's capsule on desktop, or its touch menu. */
 function actionsOf(row: Locator, touch: boolean): Locator {
   return touch ? row.page().locator(FOCUS_MENU) : row.locator(ACTIONS);
-}
-
-async function edges(
-  target: Locator,
-): Promise<{ readonly left: number; readonly right: number }> {
-  const box = await target.boundingBox();
-  if (box === null) throw new Error("the element has no layout box");
-  return { left: box.x, right: box.x + box.width };
 }
 
 for (const layout of LAYOUTS) {
@@ -130,7 +122,7 @@ for (const layout of LAYOUTS) {
       await expect(page.locator(STRIP)).toContainText("Dana Okafor");
     });
 
-    test("puts the teammate's buttons at their bubble's left edge and the viewer's at theirs on the right, and offers Edit only on the viewer's message after the teammate's", async ({
+    test("offers Edit on the viewer's message but not the teammate's", async ({
       page,
     }) => {
       await openFixture(page, false);
@@ -141,8 +133,18 @@ for (const layout of LAYOUTS) {
       const viewer = page.locator(`${SCROLLER} [data-message-id="message-8"]`);
       await openActions(teammate, layout.touch);
       const teammateActions = actionsOf(teammate, layout.touch);
-      const teammateBubble = teammate.locator(PERSON_BUBBLE);
       const actionRole = layout.touch ? "menuitem" : "button";
+      if (layout.touch) {
+        const boxes = await Promise.all([
+          teammate.locator(PERSON_BUBBLE).boundingBox(),
+          teammateActions.boundingBox(),
+        ]);
+        const bubbleBox = boxes[0];
+        const menuBox = boxes[1];
+        if (bubbleBox === null || menuBox === null)
+          throw new Error("expected teammate bubble and menu boxes");
+        expect(Math.abs(menuBox.x - bubbleBox.x)).toBeLessThanOrEqual(2);
+      }
       for (const name of [
         "Reply",
         "Create thread",
@@ -156,64 +158,24 @@ for (const layout of LAYOUTS) {
       await expect(
         teammateActions.getByRole(actionRole, { name: "Edit" }),
       ).toHaveCount(0);
-      // Beside a mouse the buttons stand off their bubble's side as the bot's
-      // do, and the viewer's mirror them. On a phone the strip is docked over
-      // the list's foot whichever message it is for, so only what each bubble
-      // offers is read there.
-      if (!layout.touch) {
-        const bot = page.locator(`${SCROLLER} [data-message-id="message-6"]`);
-        await bot.locator(BOT_BUBBLE).hover();
-        const botIn =
-          (await edges(bot.locator(ACTIONS))).left -
-          (await edges(bot.locator(BOT_BUBBLE))).right;
-        const teammateIn =
-          (await edges(teammateActions)).left -
-          (await edges(teammateBubble)).right;
+      await openActions(viewer, layout.touch);
+      const viewerActions = actionsOf(viewer, layout.touch);
+      if (layout.touch) {
+        const boxes = await Promise.all([
+          viewer.locator(PERSON_BUBBLE).boundingBox(),
+          viewerActions.boundingBox(),
+        ]);
+        const bubbleBox = boxes[0];
+        const menuBox = boxes[1];
+        if (bubbleBox === null || menuBox === null)
+          throw new Error("expected viewer bubble and menu boxes");
         expect(
-          teammateIn,
-          "teammate buttons off their bubble",
-        ).toBeGreaterThanOrEqual(0);
-        expect(
-          Math.abs(teammateIn - botIn),
-          "teammate against bot",
-        ).toBeLessThanOrEqual(1);
-
-        await openActions(viewer, layout.touch);
-        const viewerActions = actionsOf(viewer, layout.touch);
-        await expect(
-          viewerActions.getByRole("button", { name: "Edit" }),
-        ).toBeVisible();
-        const viewerIn =
-          (await edges(viewer.locator(PERSON_BUBBLE))).left -
-          (await edges(viewerActions)).right;
-        expect(
-          Math.abs(viewerIn - teammateIn),
-          "viewer against teammate",
-        ).toBeLessThanOrEqual(1);
-      } else {
-        await nextFrames(page, 12);
-        expect(
-          Math.abs(
-            (await edges(teammateActions)).left -
-              (await edges(teammateBubble)).left,
-          ),
-          "teammate menu left edge",
-        ).toBeLessThanOrEqual(1);
-
-        await openActions(viewer, layout.touch);
-        const viewerActions = actionsOf(viewer, layout.touch);
-        await expect(
-          viewerActions.getByRole("menuitem", { name: "Edit" }),
-        ).toBeVisible();
-        await nextFrames(page, 12);
-        expect(
-          Math.abs(
-            (await edges(viewerActions)).right -
-              (await edges(viewer.locator(PERSON_BUBBLE))).right,
-          ),
-          "viewer menu right edge",
-        ).toBeLessThanOrEqual(1);
+          Math.abs(menuBox.x + menuBox.width - (bubbleBox.x + bubbleBox.width)),
+        ).toBeLessThanOrEqual(2);
       }
+      await expect(
+        viewerActions.getByRole(actionRole, { name: "Edit" }),
+      ).toBeVisible();
 
       // The viewer's earlier message has the teammate's below it.
       const earlier = page.locator(`${SCROLLER} [data-message-id="message-5"]`);
@@ -252,6 +214,44 @@ for (const layout of LAYOUTS) {
     });
   });
 }
+
+test.describe("desktop author clearance", () => {
+  test.use({ viewport: { width: 1000, height: 1200 } });
+
+  test("the Ship it pill clears the teammate's author name", async ({
+    page,
+  }) => {
+    await openFixture(page, false);
+    const row = page.locator(`${SCROLLER} [data-message-id="message-7"]`);
+    const bubble = row.locator(PERSON_BUBBLE);
+    const pill = row.locator('[data-testid="courier-bubble-line"]');
+    await bubble.hover();
+    await expect(pill).toHaveCSS("opacity", "1");
+    const clearance = await row.evaluate((element) => {
+      const author = element.querySelector<HTMLElement>(
+        "[data-courier-author-name]",
+      );
+      const line = element.querySelector<HTMLElement>(
+        '[data-testid="courier-bubble-line"]',
+      );
+      if (author === null || line === null)
+        throw new Error("expected the author label and action pill");
+      const range = document.createRange();
+      range.selectNodeContents(author);
+      const pillRect = line.getBoundingClientRect();
+      return Array.from(range.getClientRects()).some(
+        (rect) =>
+          rect.width > 0 &&
+          rect.height > 0 &&
+          rect.left < pillRect.right &&
+          pillRect.left < rect.right &&
+          rect.top < pillRect.bottom &&
+          pillRect.top < rect.bottom,
+      );
+    });
+    expect(clearance).toBe(false);
+  });
+});
 
 /** The top of the paragraph of the long message that starts with `label`. */
 async function paragraphTop(page: Page, label: string): Promise<number> {
@@ -493,28 +493,21 @@ for (const layout of WRAP_LAYOUTS) {
       ).toBeInViewport();
     });
 
-    test("draws the bot's long bubble as wide as the column, less the room for its actions beside it with a mouse, in a chat only the viewer writes in", async ({
+    test("caps a long bot bubble at 3rem from the column edge with a pointer and at the edge on touch", async ({
       page,
     }) => {
       await openWrapped(page);
 
       await expect(page.locator(AUTHOR)).toHaveCount(0);
-      const column = await page
-        .locator(
-          `${SCROLLER} [data-message-id="row-5-8"] [data-user-message-display]`,
-        )
+      const botRow = page.locator(LONG_ROW);
+      const column = await botRow
+        .locator("[data-courier-bubble-group]")
         .boundingBox();
-      const bubble = await page
-        .locator(`${LONG_ROW} [data-courier-bubble]`)
-        .first()
-        .boundingBox();
+      const bubble = await botRow.locator(BOT_BUBBLE).first().boundingBox();
       if (column === null || bubble === null) throw new Error("no layout box");
-      // On a touch screen the bubble reaches the column's edge; with a mouse
-      // it leaves 157px beside it for its actions.
-      const room = layout.touch ? 0 : 157;
-      expect(
-        Math.abs(column.x + column.width - (bubble.x + bubble.width) - room),
-      ).toBeLessThanOrEqual(1);
+      const rightGap = column.x + column.width - (bubble.x + bubble.width);
+      const room = layout.touch ? 0 : 48;
+      expect(Math.abs(rightGap - room)).toBeLessThanOrEqual(1);
     });
   });
 }

@@ -176,11 +176,11 @@ const READING_WIDTHS = [
 
 const PERSON_BUBBLE = "[data-user-message-display] > [tabindex]";
 const ACTION_BUTTONS = '[data-testid="courier-bubble-actions"] button';
+const ACTION_LINE = '[data-testid="courier-bubble-line"]';
 
 /**
- * Scrolls a person's bubble to the height of the rail's hit strip, which is
- * the one place the strip and a bubble's actions can meet, and returns the
- * bubble's message id.
+ * Aligns a person's top-edge pill with the minimap's hit strip and returns
+ * the bubble's message id.
  */
 async function scrollBubbleToRail(page: Page): Promise<string> {
   const scroller = page.locator(SCROLLER);
@@ -195,22 +195,22 @@ async function scrollBubbleToRail(page: Page): Promise<string> {
       if (strip === null || !(node instanceof HTMLElement))
         throw new Error("no strip or scroller");
       const stripRect = strip.getBoundingClientRect();
-      const target = (stripRect.top + stripRect.bottom) / 2;
-      let best: { id: string; bottom: number } | null = null;
+      const targetBubbleTop = (stripRect.top + stripRect.bottom) / 2 + 3;
+      let best: { id: string; top: number } | null = null;
       for (const row of node.querySelectorAll("[data-message-id]")) {
         const bubble = row.querySelector(bubbleSelector);
         const id = row.getAttribute("data-message-id");
         if (bubble === null || id === null) continue;
-        const bottom = bubble.getBoundingClientRect().bottom;
+        const top = bubble.getBoundingClientRect().top;
         if (
           best === null ||
-          Math.abs(bottom - target) < Math.abs(best.bottom - target)
+          Math.abs(top - targetBubbleTop) < Math.abs(best.top - targetBubbleTop)
         ) {
-          best = { id, bottom };
+          best = { id, top };
         }
       }
       if (best === null) throw new Error("no person's bubble mounted");
-      node.scrollTop += best.bottom - target;
+      node.scrollTop += best.top - targetBubbleTop;
       return best.id;
     },
     [SCROLLER, HIT_STRIP, PERSON_BUBBLE],
@@ -219,11 +219,11 @@ async function scrollBubbleToRail(page: Page): Promise<string> {
   return id;
 }
 
-test.describe("beside a person's bubble actions, 1280", () => {
+test.describe("person bubble actions and the minimap rail, 1280", () => {
   test.use({ viewport: { width: 1280, height: 900 } });
 
   for (const width of READING_WIDTHS) {
-    test(`${width.name}: the rail's hit strip leaves the bubble and its actions alone`, async ({
+    test(`${width.name}: the rail's hit strip does not cover a message action`, async ({
       page,
     }) => {
       await page.goto(`${fixture("courier-group-chat")}${width.query}`);
@@ -234,9 +234,16 @@ test.describe("beside a person's bubble actions, 1280", () => {
 
       await row.locator(PERSON_BUBBLE).hover();
       await expect(row.locator(ACTION_BUTTONS).first()).toBeVisible();
+      await expect(row.locator(ACTION_LINE)).toHaveCSS("opacity", "1");
 
       const reading = await page.evaluate(
-        ([stripSelector, rowSelector, bubbleSelector, buttonsSelector]) => {
+        ([
+          stripSelector,
+          rowSelector,
+          bubbleSelector,
+          buttonsSelector,
+          lineSelector,
+        ]) => {
           const box = (node: Element): Box => {
             const rect = node.getBoundingClientRect();
             return {
@@ -248,11 +255,17 @@ test.describe("beside a person's bubble actions, 1280", () => {
           };
           const strip = document.querySelector(stripSelector);
           const rowNode = document.querySelector(rowSelector);
-          const bubble = rowNode?.querySelector(bubbleSelector);
+          const bubble = rowNode?.querySelector(bubbleSelector) ?? null;
+          const line = rowNode?.querySelector(lineSelector) ?? null;
           const buttons = [
             ...(rowNode?.querySelectorAll(buttonsSelector) ?? []),
           ];
-          if (strip === null || !bubble || buttons.length === 0)
+          if (
+            strip === null ||
+            bubble === null ||
+            line === null ||
+            buttons.length === 0
+          )
             throw new Error("no strip, bubble or actions");
           const rightmost = buttons.reduce((best, node) =>
             node.getBoundingClientRect().right >
@@ -261,6 +274,8 @@ test.describe("beside a person's bubble actions, 1280", () => {
               : best,
           );
           const rightmostBox = box(rightmost);
+          const lineBox = box(line);
+          const bubbleBox = box(bubble);
           const centreY = (rightmostBox.top + rightmostBox.bottom) / 2;
           const hit = (x: number): boolean => {
             const found = document.elementFromPoint(x, centreY);
@@ -268,7 +283,8 @@ test.describe("beside a person's bubble actions, 1280", () => {
           };
           return {
             strip: box(strip),
-            bubble: box(bubble),
+            line: lineBox,
+            bubble: bubbleBox,
             buttons: buttons.map(box),
             hitAtCentre: hit((rightmostBox.left + rightmostBox.right) / 2),
             hitNearRightEdge: hit(rightmostBox.right - 2),
@@ -279,14 +295,20 @@ test.describe("beside a person's bubble actions, 1280", () => {
           `${SCROLLER} [data-message-id="${id}"]`,
           PERSON_BUBBLE,
           ACTION_BUTTONS,
+          ACTION_LINE,
         ],
       );
 
-      // The premise: the actions are at the strip's height, where it could cover them.
-      const heightOverlap = (a: Box, b: Box): boolean =>
-        a.top < b.bottom && b.top < a.bottom;
-      expect(heightOverlap(reading.strip, reading.buttons[0])).toBe(true);
-      expect(intersect(reading.strip, reading.bubble), "bubble").toBe(false);
+      // The rail may overlap the action pill's vertical span, but must not cover a key.
+      expect(
+        Math.min(reading.strip.bottom, reading.line.bottom) -
+          Math.max(reading.strip.top, reading.line.top),
+        "the top-edge pill overlaps the rail vertically",
+      ).toBeGreaterThan(0);
+      expect(
+        Math.abs(reading.line.bottom - reading.bubble.top - 13),
+        "the measured bubble owns the pill at its top edge",
+      ).toBeLessThanOrEqual(1);
       for (const button of reading.buttons) {
         expect(intersect(reading.strip, button), "action button").toBe(false);
       }
