@@ -77,6 +77,18 @@ export function SkillChangeReviewDialog(props: {
   const age = useCompactRelativeTime(props.change.at);
   const closeButton = useRef<HTMLButtonElement>(null);
   const focusClose = useCallback(() => closeButton.current?.focus(), []);
+  const content = useRef<HTMLDivElement>(null);
+  const changeKey = `${props.skill.skillId}:${props.change.version}`;
+  const focusedChange = useRef(changeKey);
+  useLayoutEffect(() => {
+    if (focusedChange.current === changeKey) return;
+    focusedChange.current = changeKey;
+    // A decision takes its button away with the change it decided, and the
+    // Settings dialog behind this one would catch the focus. A step keeps it
+    // on its arrow.
+    if (!content.current?.contains(document.activeElement))
+      content.current?.focus();
+  }, [changeKey]);
   return (
     <Dialog
       open
@@ -85,8 +97,14 @@ export function SkillChangeReviewDialog(props: {
       }}
     >
       {/* As tall as the change, up to most of the window; never so short
-          that it jumps while the change is read and drawn. */}
+          that it jumps while the change is read and drawn. It opens on
+          itself: its first control can be a Previous that leads nowhere. */}
       <DialogContent
+        ref={content}
+        onOpenAutoFocus={(event) => {
+          event.preventDefault();
+          content.current?.focus();
+        }}
         layout="banded"
         showCloseButton={false}
         aria-describedby={undefined}
@@ -128,7 +146,7 @@ export function SkillChangeReviewDialog(props: {
         {/* Each change is read and drawn afresh. The header stays, so a step
             leaves focus on the stepper. */}
         <ReviewedChange
-          key={`${props.skill.skillId}:${props.change.version}`}
+          key={changeKey}
           environmentId={props.environmentId}
           skill={props.skill}
           change={props.change}
