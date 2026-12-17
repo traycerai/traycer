@@ -83,6 +83,11 @@ function EnvironmentActivity(props: {
   const opensFor = (skill: ActivitySkill): OpenOverList | null =>
     endsRemoved(skill) ? null : (opens.get(skill.skillId) ?? null);
   const rows = look.shown === null ? [] : activityRows(pick, look.shown);
+  // View compares the skill as it was when pressed, but a later answer, read
+  // while View stays open, can report it removed, and what View may open
+  // follows that answer.
+  const currentSkill = (skill: ActivitySkill): ActivitySkill =>
+    rows.find((row) => row.skill.skillId === skill.skillId)?.skill ?? skill;
   return (
     <div className="flex flex-col gap-3">
       <ActivityToolbar
@@ -115,7 +120,7 @@ function EnvironmentActivity(props: {
           environmentId={environmentId}
           skill={viewing}
           period={period}
-          opens={opensFor(viewing)}
+          opens={opensFor(currentSkill(viewing))}
           onOpen={props.onOpen}
           onClose={() => setViewing(null)}
         />

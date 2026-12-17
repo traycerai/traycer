@@ -1,5 +1,5 @@
 import "../../../../../__tests__/test-browser-apis";
-import { screen, waitFor, within } from "@testing-library/react";
+import { fireEvent, screen, waitFor, within } from "@testing-library/react";
 import userEvent, { type UserEvent } from "@testing-library/user-event";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
@@ -474,6 +474,60 @@ describe("the Activity tab", () => {
     expect(
       within(dialog).queryByRole("button", { name: "Open skill" }),
     ).toBeNull();
+  });
+
+  it("takes Open skill away from an open View when a later answer says the skill was removed", async () => {
+    const shell = new SkillStoreShell();
+    const { readAt, at } = clock();
+    shell.addVersion(
+      "was",
+      { "SKILL.md": "old steps" },
+      { name: "migrations" },
+    );
+    shell.addVersion(
+      "now",
+      { "SKILL.md": "new steps" },
+      { name: "migrations" },
+    );
+    const edited = activityChange({ at: at(5), before: "was" });
+    answerPeriod(shell, readAt, null, [
+      activitySkill({ skillId: "migrations", now: "now", changes: [edited] }),
+    ]);
+    // The list keeps the skill throughout, as one read before the removal would.
+    shell.skills = [skillOn(TEAM_OWNER, "migrations", [WHOLE_ENVIRONMENT])];
+    mountSkillsPageForPick(
+      shell,
+      TEAM_PICK,
+      "admin",
+      shippedSkillsHandlers([]),
+    );
+    const user = userEvent.setup();
+
+    await user.click(await screen.findByRole("tab", { name: /^Activity/ }));
+    await user.click(await screen.findByRole("button", { name: "View" }));
+    const dialog = await screen.findByRole("dialog");
+    expect(
+      within(dialog).getByRole("button", { name: "Open skill" }),
+    ).toBeTruthy();
+
+    answerPeriod(shell, readAt, null, [
+      activitySkill({
+        skillId: "migrations",
+        now: null,
+        changes: [
+          activityChange({ at: at(1), kind: "removed", before: "now" }),
+          edited,
+        ],
+      }),
+    ]);
+    fireEvent.focus(window);
+
+    await waitFor(() => {
+      expect(
+        within(dialog).queryByRole("button", { name: "Open skill" }),
+      ).toBeNull();
+    });
+    expect(screen.getByRole("dialog")).toBe(dialog);
   });
 
   it("still says what happened when a removal did not last", async () => {
