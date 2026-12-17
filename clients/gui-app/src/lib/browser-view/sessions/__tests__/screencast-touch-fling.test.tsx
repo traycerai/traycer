@@ -542,4 +542,36 @@ describe("a touch fling", () => {
 
     expect(wheels(sent).length).toBe(dragged);
   });
+
+  it("keeps no momentum when a move at the same point follows a rest and the lift is 40 px on", () => {
+    const { overlay, sent } = armed();
+    touch(overlay, "pointerDown", 400);
+    for (let step = 1; step <= 3; step += 1) {
+      vi.advanceTimersByTime(16);
+      touch(overlay, "pointerMove", 400 - 80 * step);
+    }
+    vi.advanceTimersByTime(60);
+    touch(overlay, "pointerMove", 160);
+    vi.advanceTimersByTime(16);
+    touch(overlay, "pointerUp", 120);
+    const dragged = wheels(sent).length;
+    vi.advanceTimersByTime(5000);
+
+    expect(wheels(sent).length).toBe(dragged);
+  });
+
+  it("keeps no momentum when a finger held still for 600 ms lifts with a 12 px roll", () => {
+    const { overlay, sent } = armed();
+    touch(overlay, "pointerDown", 400);
+    for (let elapsed = 0; elapsed < 600; elapsed += 16) {
+      vi.advanceTimersByTime(16);
+      touch(overlay, "pointerMove", 400);
+    }
+    vi.advanceTimersByTime(16);
+    touch(overlay, "pointerUp", 388);
+    const dragged = wheels(sent).length;
+    vi.advanceTimersByTime(5000);
+
+    expect(wheels(sent).length).toBe(dragged);
+  });
 });
