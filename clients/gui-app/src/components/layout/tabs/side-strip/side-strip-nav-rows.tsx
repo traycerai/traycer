@@ -232,7 +232,7 @@ function InboxNavRow(props: {
             aria-label={inboxAccessibleLabel({
               count: needsYouCount,
               changedWithoutApproval,
-              attention: pill?.tone === "attention" ? pill.count : 0,
+              attention: attentionCount,
               quiet,
               unavailable,
             })}
