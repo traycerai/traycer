@@ -1,34 +1,62 @@
-import type { ReactNode } from "react";
+import { useRef, type ReactNode } from "react";
+import { Sparkles } from "lucide-react";
+import {
+  NotificationRowControlButton,
+  NotificationTimestamp,
+} from "@/components/notifications/notification-row";
 import {
   skillChangeFeedId,
   type SkillChangeLine,
 } from "@/stores/notifications/skill-change-lines-store";
+import { useHeadingFocusOnRemoval } from "./use-heading-focus-on-removal";
 
 /**
- * One environment's changed-without-approval line. The whole row is the one
- * button, so it is one stop for Tab, Up and Down and one touch target. Only
- * looking at that environment's Activity tab removes it: Mark read and Clear
- * act on notifications, and this is none.
+ * One environment's changed-without-approval line, as one of Recent
+ * activity's rows: drawn as an unread notification is, in the same words as
+ * the line. Only changes after the person's seen moment make a line, so it is
+ * always unread, and reading it removes it: pressing it opens that
+ * environment's Activity tab, which reads every change there, and its tick
+ * reads the changes the line counts. Removed while it holds focus, it hands
+ * focus to the center's heading.
  */
 export function SkillChangeLineItem(props: {
   readonly line: SkillChangeLine;
   readonly onOpen: (line: SkillChangeLine) => void;
+  readonly onMarkRead: (line: SkillChangeLine) => void;
 }): ReactNode {
+  const { line } = props;
+  const row = useRef<HTMLDivElement>(null);
+  useHeadingFocusOnRemoval(row);
   return (
-    <button
-      type="button"
+    <div
+      ref={row}
       data-testid="skill-change-line"
-      data-notification-id={skillChangeFeedId(props.line)}
-      onClick={() => props.onOpen(props.line)}
-      className="flex w-full min-w-0 items-start gap-2 rounded-lg px-2.5 py-2 text-left outline-none hover:bg-foreground/5 focus-visible:bg-foreground/5 focus-visible:ring-1 focus-visible:ring-ring/50 focus-visible:ring-inset active:press-scrim"
+      className="relative flex items-start gap-2.5 py-2.5 pr-4 pl-6 hover:bg-foreground/6 has-[:focus-visible]:bg-foreground/6 active:press-scrim pointer-coarse:touch-chrome"
     >
+      <span aria-hidden className="absolute inset-y-0 left-0 w-0.5 bg-primary" />
       <span
         aria-hidden
-        className="mt-1.5 size-1.5 shrink-0 rounded-full bg-info"
-      />
-      <span className="min-w-0 flex-1 text-ui-sm wrap-anywhere text-foreground">
-        {props.line.text}
+        className="flex size-6 shrink-0 items-center justify-center"
+      >
+        <Sparkles className="size-4 text-muted-foreground" />
       </span>
-    </button>
+      {/* The arrow keys land here, as on a notification's own button. */}
+      <button
+        type="button"
+        data-notification-id={skillChangeFeedId(line)}
+        onClick={() => props.onOpen(line)}
+        className="min-w-0 flex-1 rounded-sm text-left text-ui-sm leading-snug font-semibold wrap-anywhere text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50"
+      >
+        {line.text}
+      </button>
+      <div className="flex shrink-0 flex-col items-end gap-1 pt-0.5">
+        <NotificationTimestamp createdAt={line.at} />
+        <NotificationRowControlButton
+          label="Mark as read"
+          testId="skill-change-line-mark-read"
+          onClick={() => props.onMarkRead(line)}
+        />
+      </div>
+    </div>
   );
 }

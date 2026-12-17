@@ -31,6 +31,7 @@ export function useAttentionFeedItems(
 
 export function useRecentFeedItems(
   ids: readonly string[],
+  others: readonly TimedFeedRow[],
   relocatedIds: ReadonlySet<string>,
 ): readonly NotificationFeedItem[] {
   const rows = useMergedNotificationRows();
@@ -38,6 +39,6 @@ export function useRecentFeedItems(
   return useMemo(() => {
     const createdAtByFeedId = new Map<string, number>();
     for (const row of rows) createdAtByFeedId.set(row.feedId, row.createdAt);
-    return recentFeedItems(ids, createdAtByFeedId, now, relocatedIds);
-  }, [ids, now, relocatedIds, rows]);
+    return recentFeedItems(ids, others, createdAtByFeedId, now, relocatedIds);
+  }, [ids, now, others, relocatedIds, rows]);
 }

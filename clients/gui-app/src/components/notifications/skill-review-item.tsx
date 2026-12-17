@@ -1,4 +1,4 @@
-import { useId, useLayoutEffect, useRef, type ReactNode } from "react";
+import { useId, useRef, type ReactNode } from "react";
 import { useIsPresent } from "motion/react";
 import {
   skillReviewFeedId,
@@ -9,6 +9,7 @@ import {
 import { useCompactRelativeTime } from "@/lib/relative-time";
 import { skillName } from "@/lib/skill-store/skill-store-answers";
 import { authorName, requestLine } from "@/lib/skill-store/skill-store-words";
+import { useHeadingFocusOnRemoval } from "./use-heading-focus-on-removal";
 
 /**
  * A change waiting for this person's decision, among Needs attention's rows:
@@ -63,9 +64,7 @@ export function SkillReviewEnvironmentItem(props: {
  * leaving with it keeps any focus it holds but is marked departing, as a
  * notification row is, so Up and Down step on from it to a live row, and a
  * press no longer opens a change that is already decided. Removed while it
- * holds focus, it hands focus to the center's heading, where a keyboard open
- * lands, so Up and Down still reach the feed; not when the center itself is
- * closing, which takes its heading with it.
+ * holds focus, it hands focus to the center's heading.
  */
 function ReviewRow(props: {
   readonly testId: string;
@@ -80,25 +79,10 @@ function ReviewRow(props: {
   const detailId = useId();
   const leaving = !useIsPresent();
   const button = useRef<HTMLButtonElement>(null);
-  useLayoutEffect(() => {
-    const element = button.current;
-    return () => {
-      if (element === null || document.activeElement !== element) return;
-      const heading = element
-        .closest("[data-notification-center]")
-        ?.querySelector<HTMLElement>("[data-notification-center-heading]");
-      // Once the removal is committed: by then a closing center has taken the
-      // heading out, and focus that moved elsewhere is left where it went.
-      queueMicrotask(() => {
-        if (
-          heading?.isConnected === true &&
-          document.activeElement === document.body
-        )
-          heading.focus();
-      });
-    };
-  }, []);
+  useHeadingFocusOnRemoval(button);
   return (
+    // Inset from the feed's divided slot, so the pressable card floats in it.
+    <div className="px-2 py-1">
     <button
       ref={button}
       type="button"
@@ -137,5 +121,6 @@ function ReviewRow(props: {
         Review
       </span>
     </button>
+    </div>
   );
 }

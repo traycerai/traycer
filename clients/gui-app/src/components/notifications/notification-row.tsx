@@ -448,7 +448,7 @@ interface NotificationRowControlButtonProps {
  * same affordance visually. It is a sibling of the
  * navigable body button, never nested inside it, so a click can't activate the
  * row. */
-function NotificationRowControlButton(
+export function NotificationRowControlButton(
   props: NotificationRowControlButtonProps,
 ): ReactNode {
   return (
@@ -549,7 +549,9 @@ interface NotificationTimestampProps {
 // Isolated leaf so the shared 60s clock only re-renders this span - the
 // surrounding row, glyph, and button subtree stay still between ticks (and,
 // critically, never touch the frozen outer shell dimensions).
-function NotificationTimestamp(props: NotificationTimestampProps): ReactNode {
+export function NotificationTimestamp(
+  props: NotificationTimestampProps,
+): ReactNode {
   const label = useRelativeTimestamp(props.createdAt);
   return (
     <span
