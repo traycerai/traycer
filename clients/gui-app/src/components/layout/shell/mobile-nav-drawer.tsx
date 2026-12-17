@@ -58,7 +58,10 @@ import { useHistoryQuery } from "@/hooks/home/use-history-query";
 import { admitsLocalPlane, useAuthStore } from "@/stores/auth/auth-store";
 import { bellAccessibleLabel, bellMarkOf } from "@/lib/notifications/bell-mark";
 import { useNotificationBellState } from "@/stores/notifications/merged-notifications";
-import { useSkillsNeedsYouCount } from "@/stores/notifications/needs-you-task-count-store";
+import {
+  useChangedWithoutApprovalCount,
+  useSkillsNeedsYouCount,
+} from "@/stores/notifications/needs-you-task-count-store";
 import { useSignOutConfirmStore } from "@/stores/auth/sign-out-confirm-store";
 import { useEpicDeleteInFlightReader } from "@/hooks/epic/use-epic-batch-delete-mutation";
 import { useMobileNavStore } from "@/stores/layout/mobile-nav-store";
@@ -345,6 +348,7 @@ function MobileNavNotificationsRow(props: {
   const admitted = useAuthStore((state) => admitsLocalPlane(state.status));
   const bellState = useNotificationBellState();
   const needsYouCount = useSkillsNeedsYouCount();
+  const changedWithoutApproval = useChangedWithoutApprovalCount();
   const mark = bellMarkOf(bellState, needsYouCount);
   const openNotifications = useOpenMobileNotificationCenter();
   if (!admitted) return null;
@@ -354,7 +358,11 @@ function MobileNavNotificationsRow(props: {
       variant="ghost"
       className={cn(ROW_CLASS, "mb-1 shrink-0")}
       data-testid="mobile-nav-notifications"
-      aria-label={bellAccessibleLabel(bellState, needsYouCount)}
+      aria-label={bellAccessibleLabel(
+        bellState,
+        needsYouCount,
+        changedWithoutApproval,
+      )}
       onClick={() => {
         props.onOpen();
         openNotifications();
