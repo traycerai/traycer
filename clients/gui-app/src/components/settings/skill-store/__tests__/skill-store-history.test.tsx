@@ -395,6 +395,26 @@ describe("what a chosen version shows", () => {
     return shell;
   }
 
+  it("says a move from the whole environment to Everywhere with the page's reach words", async () => {
+    const shell = twoVersions();
+    shell.addVersion("v1", { "SKILL.md": "text\n" }, {});
+    shell.addVersion(
+      "v2",
+      { "SKILL.md": "text\n" },
+      { places: [{ kind: "all_users" }] },
+    );
+    mountSkillsPage(shell, "team", "admin");
+    const user = userEvent.setup();
+
+    const dialog = await openHistory(user);
+
+    expect(
+      await within(dialog).findByText(
+        "Moves it from All of Acme to Everywhere.",
+      ),
+    ).toBeTruthy();
+  });
+
   it("shows the first version as everything added, and a later one against the one before it, listing only the files that changed", async () => {
     const shell = twoVersions();
     shell.addVersion(
@@ -569,7 +589,9 @@ describe("what a chosen version shows", () => {
     ).toBeTruthy();
     await user.click(within(dialog).getByRole("button", { name: /Moved/ }));
     expect(
-      await within(dialog).findByText("Moves it from Team to Scribe."),
+      await within(dialog).findByText(
+        "Moves it from All of Acme to Only Scribe.",
+      ),
     ).toBeTruthy();
     await user.click(
       within(dialog).getByRole("button", { name: /Saved again/ }),

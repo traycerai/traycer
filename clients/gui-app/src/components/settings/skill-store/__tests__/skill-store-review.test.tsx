@@ -236,7 +236,7 @@ describe("the review of a change", () => {
 
     expect(
       await within(review).findByText(
-        "Renames it to renamed. Moves it from Team to Scribe.",
+        "Renames it to renamed. Moves it from All of Acme to Only Scribe.",
       ),
     ).toBeTruthy();
   });
@@ -701,7 +701,9 @@ describe("deciding", () => {
       const review = await openReview(user);
 
       expect(
-        await within(review).findByText("Moves it from Team to Scribe."),
+        await within(review).findByText(
+          "Moves it from All of Acme to Only Scribe.",
+        ),
       ).toBeTruthy();
       await expectDecidable(review);
     });
