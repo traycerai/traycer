@@ -1,0 +1,165 @@
+/**
+ * The older-host document arm as the comm graph reads it: a host that still
+ * carries a chat's run settings in the epic document. The listed row's harness
+ * decides which of the two a node believes.
+ */
+vi.mock("@/lib/host", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/lib/host")>()),
+  useHostBinding: () => null,
+}));
+
+import { act, cleanup, renderHook } from "@testing-library/react";
+import { QueryClientProvider } from "@tanstack/react-query";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import type { ReactNode } from "react";
+import * as Y from "yjs";
+import type { SnapshotMetaEpic } from "@traycer/protocol/host/epic/snapshot-meta";
+import type { ChatRunSettings } from "@traycer/protocol/persistence/epic/foundation";
+import { createTypedMap } from "@traycer/protocol/utils/yjs-utils";
+import type { EpicStreamCallbacks } from "@traycer-clients/shared/host-transport/epic-stream-client";
+import { useCommGraphAgents } from "@/components/epic-canvas/comm-graph/use-comm-graph-agents";
+import { createAppQueryClient } from "@/lib/query-client";
+import { EpicSessionContext } from "@/lib/registries/epic-session-registry";
+import { chatListRow } from "@/lib/registries/test-support/record-list-rows";
+import { type EpicStreamClientFactory } from "@/stores/epics/open-epic/store";
+import {
+  openStoreForTest,
+  type OpenedStoreForTest,
+} from "@/stores/epics/open-epic/test-support/open-store-for-test";
+
+const EPIC_ID = "epic-test";
+const HOST = "host-1";
+const CHAT_ID = "doc-chat";
+
+const SETTINGS: ChatRunSettings = {
+  ultracode: false,
+  harnessId: "claude",
+  model: "opus",
+  permissionMode: "full_access",
+  reasoningEffort: null,
+  serviceTier: null,
+  agentMode: "regular",
+  profileId: null,
+};
+
+function sessionMeta(): SnapshotMetaEpic {
+  return {
+    schemaVersion: "1.0",
+    epicLight: {
+      id: EPIC_ID,
+      title: "Epic test",
+      initialUserPrompt: "",
+      ticketCount: 0,
+      specCount: 0,
+      storyCount: 0,
+      reviewCount: 0,
+      status: "open",
+      createdAt: 0,
+      updatedAt: 0,
+      createdBy: "u",
+      version: "1",
+    },
+    permissionRole: "editor",
+    repos: [],
+    workspaces: [],
+    repoMapping: [],
+    workspaceFolders: [],
+    unresolvedRepos: [],
+    hostStateVectorBase64: btoa(
+      String.fromCharCode(...Y.encodeStateVector(new Y.Doc())),
+    ),
+  };
+}
+
+/** A session whose document holds one chat that carries run settings. */
+function sessionWithDocChat(): OpenedStoreForTest {
+  const captured: { value: EpicStreamCallbacks | null } = { value: null };
+  const factory: EpicStreamClientFactory = (_id, callbacks) => {
+    captured.value = callbacks;
+    return {
+      applyUpdate: () => undefined,
+      awareness: () => undefined,
+      applyArtifactRoomUpdate: () => undefined,
+      artifactRoomAwareness: () => undefined,
+      retryMigration: () => undefined,
+      close: () => undefined,
+    };
+  };
+  const handle = openStoreForTest({
+    epicId: EPIC_ID,
+    userId: null,
+    factories: { streamClientFactory: factory, laneSelection: null },
+    writeCommand: null,
+  });
+  if (captured.value === null) throw new Error("factory not invoked");
+  const donor = new Y.Doc();
+  const chat = new Y.Map<unknown>();
+  chat.set("id", CHAT_ID);
+  chat.set("title", "Doc chat");
+  chat.set("parentId", null);
+  chat.set("createdAt", 1);
+  chat.set("updatedAt", 1);
+  chat.set("isTitleEditedByUser", false);
+  chat.set("hostId", HOST);
+  chat.set("settings", createTypedMap(SETTINGS));
+  const chats = new Y.Map<unknown>();
+  chats.set(CHAT_ID, chat);
+  donor.getMap("epic").set("chats", chats);
+  captured.value.onSnapshot(sessionMeta(), Y.encodeStateAsUpdate(donor));
+  return handle;
+}
+
+let session: OpenedStoreForTest | null = null;
+
+afterEach(() => {
+  cleanup();
+  session?.dispose();
+  session = null;
+});
+
+function renderAgents(handle: OpenedStoreForTest) {
+  const queryClient = createAppQueryClient();
+  const wrapper = (props: { readonly children: ReactNode }) => (
+    <QueryClientProvider client={queryClient}>
+      <EpicSessionContext value={handle}>{props.children}</EpicSessionContext>
+    </QueryClientProvider>
+  );
+  return renderHook(() => useCommGraphAgents(false), { wrapper });
+}
+
+describe("useCommGraphAgents over an older host's document", () => {
+  it("reads the harness and model off a document chat's run settings", () => {
+    session = sessionWithDocChat();
+
+    const { result } = renderAgents(session);
+
+    const node = result.current.nodes.find((entry) => entry.id === CHAT_ID);
+    expect(node?.harnessId).toBe("claude");
+    expect(node?.model).toBe("opus");
+  });
+
+  it("leaves the document's model unknown once a listed record for the chat names another harness", async () => {
+    session = sessionWithDocChat();
+    const { result } = renderAgents(session);
+    const handle = session;
+
+    await act(async () => {
+      handle.store.getState().applyChatRecords(
+        [
+          {
+            ...chatListRow(CHAT_ID, "Doc chat", 0),
+            originHostId: HOST,
+            docResident: true,
+            runSettingsSummary: "codex",
+          },
+        ],
+        null,
+      );
+      await handle.flush();
+    });
+
+    const node = result.current.nodes.find((entry) => entry.id === CHAT_ID);
+    expect(node?.harnessId).toBe("codex");
+    expect(node?.model).toBeNull();
+  });
+});

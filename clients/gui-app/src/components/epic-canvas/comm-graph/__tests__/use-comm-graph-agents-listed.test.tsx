@@ -26,6 +26,10 @@ import {
   recordNegotiatedHostManifest,
   resetNegotiatedManifests,
 } from "@traycer-clients/shared/host-transport/negotiated-manifest-registry";
+import {
+  installHostConnectionRegistrySource,
+  resetHostConnectionRegistryForTest,
+} from "@traycer-clients/shared/host-client/host-connection-registry";
 import { createRequestContextFixture } from "@traycer-clients/shared/test-fixtures/request-context";
 import {
   GET_CHAT_RUN_SETTINGS_BATCH_MAX_IDS,
@@ -89,6 +93,8 @@ interface HostFixture {
 const hosts = new Map<string, HostFixture>();
 /** The hosts the directory can dial: a host outside it has no row yet. */
 const dialable = new Set<string>();
+/** The window's directory-change listeners: what a host row appearing wakes. */
+const directoryListeners = new Set<() => void>();
 let queryClient = createAppQueryClient();
 let session: OpenedStoreForTest;
 
@@ -131,6 +137,21 @@ function addHost(hostId: string, script: Script): HostFixture {
   dialable.add(hostId);
   recordNegotiatedHostManifest(hostId, { [BATCH]: SERVED_VERSION });
   return fixture;
+}
+
+/** The window's host directory, answering what the hosts can dial now. */
+function installDirectory(): void {
+  installHostConnectionRegistrySource({
+    directory: {
+      findById: (hostId) =>
+        dialable.has(hostId) ? { ...mockLocalHostEntry, hostId } : null,
+      onDirectoryChanged: (listener) => {
+        directoryListeners.add(listener);
+        return { dispose: () => directoryListeners.delete(listener) };
+      },
+    },
+    leases: null,
+  });
 }
 
 function installBinding(): void {
@@ -256,6 +277,8 @@ afterEach(() => {
   queryClient.clear();
   hosts.clear();
   dialable.clear();
+  directoryListeners.clear();
+  resetHostConnectionRegistryForTest();
   bindingMock.current = null;
   resetNegotiatedManifests();
   __getOpenEpicRegistryForTests().disposeAll();
@@ -510,19 +533,22 @@ describe("useCommGraphAgents model read", () => {
       answering(() => settingsOf(OPUS, "codex")),
     );
     dialable.delete(HOST_B);
+    installDirectory();
     installBinding();
     await listRows([
       listedRow("chat-a", "claude", VIEWER, HOST_A),
       listedRow("chat-b", "codex", VIEWER, HOST_B),
     ]);
-    const { result, rerender } = render(true);
+    const { result } = render(true);
     await waitFor(() => {
       expect(nodeOf(result.current.nodes, "chat-a")?.model).toBe(OPUS);
     });
     expect(hostB.asked).toEqual([]);
 
-    dialable.add(HOST_B);
-    rerender();
+    act(() => {
+      dialable.add(HOST_B);
+      for (const listener of [...directoryListeners]) listener();
+    });
 
     await waitFor(() => {
       expect(nodeOf(result.current.nodes, "chat-b")?.model).toBe(OPUS);

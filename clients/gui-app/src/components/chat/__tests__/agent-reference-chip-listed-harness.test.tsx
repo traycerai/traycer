@@ -41,6 +41,7 @@ function projectedRow(chatId: string, owner: string): ChatRecordSummaryV17 {
     ...chatListRow(chatId, "Projected", 1),
     ownerUserId: owner,
     originHostId: HOST_ID,
+    runSettingsSummary: "codex",
     parentChatId: "parent-not-in-the-task",
   };
 }
@@ -117,11 +118,6 @@ describe("a listed agent reference", () => {
 
   it("wears the harness of a collaborator's chat the viewer has no same-id row for", async () => {
     const handle = openEpicListing({ chats: [] });
-    act(() => {
-      handle.store
-        .getState()
-        .applyChatRecords([projectedRow(OTHER_CHAT_ID, TEAMMATE)], null);
-    });
     answerListWith(handle, [
       listedRefRow({
         chatId: OTHER_CHAT_ID,
