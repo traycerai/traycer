@@ -530,6 +530,7 @@ export class SkillStoreShell {
   /** A list for one environment; an environment with none answers `skills`. */
   skillsIn = new Map<string, ListedSkill[]>();
   reviewer = true;
+  newSkillsFrozen = false;
   /**
    * What the picker's search finds, in the order the server answers it. The
    * query and the filter narrow it and the page size cuts it into pages,
@@ -682,19 +683,30 @@ export class SkillStoreShell {
     };
   }
 
+  /**
+   * `places` searches across environments; the rest are one person's routes.
+   * Split so each method stays within the complexity limit. The answers are unchanged.
+   */
   private answerTo(
     route: SkillsRoute,
     body: Record<string, unknown>,
   ): ShellAnswer {
+    if (route === "places") return answered(this.placesAnswer(body));
+    return this.personAnswer(route, body);
+  }
+
+  private personAnswer(
+    route: Exclude<SkillsRoute, "places">,
+    body: Record<string, unknown>,
+  ): ShellAnswer {
     switch (route) {
-      case "places":
-        return answered(this.placesAnswer(body));
       case "list":
         return answered({
           skills:
             this.skillsIn.get(String(recordOf(body.caller).environmentId)) ??
             this.skills,
           reviewer: this.reviewer,
+          newSkillsFrozen: this.newSkillsFrozen,
         });
       case "deleted":
         return answered({ skills: this.deleted });
@@ -735,6 +747,9 @@ export class SkillStoreShell {
       }
       case "seen":
         return answered({ seenUpTo: Number(body.upTo) });
+      case "new-skills":
+        this.newSkillsFrozen = body.frozen === true;
+        return answered({ frozen: this.newSkillsFrozen });
     }
   }
 }

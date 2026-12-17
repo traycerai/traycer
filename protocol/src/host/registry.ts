@@ -1423,8 +1423,10 @@ import {
 } from "@traycer/protocol/host/chat-auto-archive/contracts";
 import {
   permissionAllowsListUpgradeV10ToV11,
+  permissionAllowsListUpgradeV11ToV12,
   permissionAllowsListV10,
   permissionAllowsListV11,
+  permissionAllowsListV12,
   permissionAllowsRemoveRuleV10,
   permissionAllowsRemoveV10,
 } from "@traycer/protocol/host/permission-allows/contracts";
@@ -7472,8 +7474,12 @@ const HOST_RPC_REGISTRY_BASE_DEFINITION = {
     degrade: { kind: "unsupported" },
     1: {
       // @1.0 is RELEASED with a strict one-arm union, so the "Always allow"
-      // rule row opens @1.1 rather than widening it in place.
-      latestMinor: 1,
+      // rule row opens @1.1 rather than widening it in place. @1.1 is
+      // RELEASED too (every host tag from `host-v2.0.0-staging.507` on), so
+      // the rule's `synced` opens @1.2. A new optional KEY, not value growth:
+      // a 1.1 caller's schema strips it and its code never reads it, so @1.2
+      // needs no projection or `responseGrowthProjectionGated`.
+      latestMinor: 2,
       versions: {
         0: {
           contract: permissionAllowsListV10,
@@ -7487,6 +7493,10 @@ const HOST_RPC_REGISTRY_BASE_DEFINITION = {
           // caller `projectPermissionAllowsListResponseToV10`, which drops
           // the rule rows.
           responseGrowthProjectionGated: true,
+        },
+        2: {
+          contract: permissionAllowsListV12,
+          upgradeFromPreviousVersion: permissionAllowsListUpgradeV11ToV12,
         },
       },
       downgradePathsFromLatest: {},

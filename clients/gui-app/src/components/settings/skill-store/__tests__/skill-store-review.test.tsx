@@ -168,7 +168,7 @@ describe("the review of a change", () => {
     });
   });
 
-  it("shows a new skill's change against nothing", async () => {
+  it("shows a new skill to read, not against an empty Now", async () => {
     const shell = new SkillStoreShell();
     shell.skills = [
       {
@@ -189,11 +189,12 @@ describe("the review of a change", () => {
     mountSkillsPage(shell, "team", "admin");
     const user = userEvent.setup();
 
-    await openReview(user);
+    const review = await openReview(user);
 
-    await waitFor(() => {
-      expect(diffLines()).toEqual({ removed: [], added: ["all new"] });
-    });
+    expect(await within(review).findByText("all new")).toBeTruthy();
+    expect(within(review).queryByText("Now")).toBeNull();
+    expect(within(review).queryByText("Proposed")).toBeNull();
+    expect(within(review).queryByTestId("diff-patch")).toBeNull();
   });
 
   it("says in one line that a waiting removal removes the skill, and shows its files as removed", async () => {
@@ -236,7 +237,7 @@ describe("the review of a change", () => {
 
     expect(
       await within(review).findByText(
-        "Renames it to renamed. Moves it from Team to Scribe.",
+        "Renames it to renamed. Moves it from All of Acme to Only Scribe.",
       ),
     ).toBeTruthy();
   });
@@ -444,6 +445,7 @@ describe("deciding", () => {
         replaced: ["w1", "w2"],
         result: { version: "w1" },
         reason: "Accepted",
+        frozen: null,
       },
     ]);
     await waitFor(() => {
@@ -481,6 +483,7 @@ describe("deciding", () => {
         replaced: ["w1", "w2"],
         result: { version: "v1" },
         reason: "Declined",
+        frozen: null,
       },
     ]);
     await waitFor(() => {
@@ -517,7 +520,7 @@ describe("deciding", () => {
     await expectDecidable(review);
     await user.click(within(review).getByRole("button", { name: "Decline" }));
 
-    await findNotice("Declined");
+    await findNotice("Declined. brand-new is not added.");
     expect(shell.writes()).toEqual([
       {
         kind: "reconcile",
@@ -526,6 +529,7 @@ describe("deciding", () => {
         replaced: ["w-new"],
         result: { gone: true },
         reason: "Declined",
+        frozen: null,
       },
     ]);
   });
@@ -701,7 +705,9 @@ describe("deciding", () => {
       const review = await openReview(user);
 
       expect(
-        await within(review).findByText("Moves it from Team to Scribe."),
+        await within(review).findByText(
+          "Moves it from All of Acme to Only Scribe.",
+        ),
       ).toBeTruthy();
       await expectDecidable(review);
     });

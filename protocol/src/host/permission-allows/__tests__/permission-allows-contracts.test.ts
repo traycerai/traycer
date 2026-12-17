@@ -4,8 +4,10 @@ import { hostRpcRegistry } from "@traycer/protocol/host/index";
 import { RELEASED_FLOOR_METHOD_NAMES } from "@traycer/protocol/host/released-floor";
 import {
   PERMISSION_ALLOW_TEXT_MAX_CHARS,
+  permissionAllowsListUpgradeV11ToV12,
   permissionAllowsListV10,
   permissionAllowsListV11,
+  permissionAllowsListV12,
   permissionAllowsRemoveRuleV10,
   permissionAllowsRemoveV10,
   projectPermissionAllowsListResponseToV10,
@@ -46,7 +48,7 @@ function listResponseWith(subject: unknown) {
 }
 
 describe("permission-allows protocol contracts", () => {
-  it("registers list at 1.1 over a 1.0 line, and remove and removeRule at 1.0, all off the released floor with unsupported degrade", () => {
+  it("registers list at 1.2 over 1.1 and 1.0, and remove and removeRule at 1.0, all off the released floor with unsupported degrade", () => {
     expect(() =>
       validateVersionedRpcRegistry({
         "permissionAllows.list": hostRpcRegistry["permissionAllows.list"],
@@ -57,12 +59,13 @@ describe("permission-allows protocol contracts", () => {
     ).not.toThrow();
 
     const list = hostRpcRegistry["permissionAllows.list"];
-    expect(list[1].latestMinor).toBe(1);
+    expect(list[1].latestMinor).toBe(2);
     expect(list[1].versions[0].contract).toBe(permissionAllowsListV10);
     expect(list[1].versions[1].contract).toBe(permissionAllowsListV11);
+    expect(list[1].versions[2].contract).toBe(permissionAllowsListV12);
 
     for (const [method, contract] of [
-      ["permissionAllows.list", permissionAllowsListV11],
+      ["permissionAllows.list", permissionAllowsListV12],
       ["permissionAllows.remove", permissionAllowsRemoveV10],
       ["permissionAllows.removeRule", permissionAllowsRemoveRuleV10],
     ] as const) {
@@ -152,6 +155,39 @@ describe("permission-allows protocol contracts", () => {
         complete: true,
       }).success,
     ).toBe(false);
+  });
+
+  it("parses a 1.2 rule row that is synced, not synced, or says nothing", () => {
+    const synced = {
+      ...RULE_ALLOW,
+      repo: "github.com/traycerai/traycer",
+      synced: true,
+    };
+    const local = { ...RULE_ALLOW, synced: false };
+    for (const row of [synced, local, RULE_ALLOW]) {
+      const parsed = permissionAllowsListV12.responseSchema.safeParse({
+        allows: [row],
+        complete: true,
+      });
+      expect(parsed.success).toBe(true);
+      expect(parsed.data?.allows).toEqual([row]);
+    }
+  });
+
+  it("reads a 1.1 answer as 1.2 with no synced on its rules, and a 1.1 reader drops the key", () => {
+    const upgraded = permissionAllowsListUpgradeV11ToV12.upgradeResponse({
+      allows: [CHAT_ALLOW, RULE_ALLOW],
+      complete: true,
+    });
+    expect(upgraded.allows[1]).toEqual(RULE_ALLOW);
+    expect(upgraded.allows[1]).not.toHaveProperty("synced");
+
+    const v11Read = permissionAllowsListV11.responseSchema.safeParse({
+      allows: [{ ...RULE_ALLOW, synced: true }],
+      complete: true,
+    });
+    expect(v11Read.success).toBe(true);
+    expect(v11Read.data?.allows[0]).not.toHaveProperty("synced");
   });
 
   it("serves a 1.0 caller the chat passes only, without their place", () => {

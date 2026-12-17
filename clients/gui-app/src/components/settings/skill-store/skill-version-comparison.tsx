@@ -1,6 +1,5 @@
 import { useEffect, useEffectEvent, useState, type ReactNode } from "react";
 import { ArrowRight } from "lucide-react";
-import { useConfigurationIsPersonal } from "@/components/settings/environment/configuration-source";
 import { SKILL_ENTRY_FILE } from "@/components/settings/panels/provider-skill-markdown";
 import { TeamReadFailed } from "@/components/settings/environment/team-read-failed";
 import { MutedAgentSpinner } from "@/components/ui/agent-spinning-dots";
@@ -11,7 +10,10 @@ import type {
   SkillOwner,
   SkillPlace,
 } from "@/lib/skill-store/skill-store-answers";
-import { placeWords } from "@/lib/skill-store/skill-store-words";
+import {
+  ownerEnvironmentName,
+  reachWords,
+} from "@/lib/skill-store/skill-store-words";
 import {
   NO_CHANGES,
   NO_FILE_CHANGES,
@@ -163,12 +165,11 @@ function BesidesFiles(props: {
   readonly movedAs: "sentence" | "chips";
   readonly owner: SkillOwner;
 }): ReactNode {
-  const personal = useConfigurationIsPersonal();
   const { change } = props;
   const movedChips = props.movedAs === "chips" ? change.moved : null;
   const shift = shiftLine(
     movedChips === null ? change : { ...change, moved: null },
-    (place) => placeWords(place, props.owner, personal).text,
+    ownerEnvironmentName(props.owner),
   );
   return (
     <>
@@ -336,20 +337,20 @@ function NoPreview(props: {
 /**
  * What a version does besides its files: a removal, or a new name or new
  * places. Null when it does neither, or when there is no live version before
- * it to compare with.
+ * it to compare with. A move with a side holding no place the person may see
+ * here goes unsaid, as its chips leave that side out.
  */
-function shiftLine(
-  change: VersionChange,
-  placeText: (place: SkillPlace) => string,
-): string | null {
+function shiftLine(change: VersionChange, environment: string): string | null {
   if (change.removes) return REMOVES_SKILL;
+  const from = change.moved === null ? null : nonEmptyPlaces(change.moved.from);
+  const to = change.moved === null ? null : nonEmptyPlaces(change.moved.to);
   const sentences = [
     change.renamedTo === null ? null : renamesTo(change.renamedTo),
-    change.moved === null
+    from === null || to === null
       ? null
       : movesBetween(
-          change.moved.from.map(placeText),
-          change.moved.to.map(placeText),
+          reachWords(from, environment).text,
+          reachWords(to, environment).text,
         ),
   ].filter((sentence) => sentence !== null);
   return sentences.length === 0 ? null : sentences.join(" ");

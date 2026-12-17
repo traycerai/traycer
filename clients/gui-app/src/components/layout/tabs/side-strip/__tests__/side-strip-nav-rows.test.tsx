@@ -57,6 +57,10 @@ import {
   __resetAgentActivityStoreForTests,
   __setAgentActivityStateForTests,
 } from "@/stores/agent-activity-store";
+import {
+  resetSkillBell,
+  seedSkillBell,
+} from "@/components/notifications/__tests__/skill-bell-fixtures";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
 import { useLandingDraftStore } from "@/stores/home/landing-draft-store";
@@ -449,6 +453,21 @@ describe("SideStripNavRows", () => {
       ).toBe("Notifications, 2 need you, status unavailable");
     });
 
+    it("says an unread prompt's task once, though its task and its row are both counted", async () => {
+      renderStrip("left");
+      await screen.findByTestId("side-tab-strip");
+
+      // One approval drives the task in the amber count and its unread row in
+      // the failures' count.
+      seedApprovals(1);
+
+      const row = screen.getByRole("button", {
+        name: "Notifications, 1 needs you",
+      });
+      const pill = within(row).getByTestId("side-strip-inbox-count");
+      expect(pill.textContent).toBe("1");
+    });
+
     it("does not label an unread Needs action row when that kind is switched off", async () => {
       useSettingsStore.setState({
         notificationNotify: {
@@ -528,6 +547,74 @@ describe("SideStripNavRows", () => {
       expect(
         screen.getByTestId("side-strip-inbox").getAttribute("aria-label"),
       ).toBe("Notifications");
+    });
+
+    describe("over skill decisions and changed-without-approval notices", () => {
+      afterEach(() => {
+        resetSkillBell();
+      });
+
+      it.each([
+        {
+          mix: "decisions only",
+          decisions: 1,
+          notices: 0,
+          attention: 0,
+          label: "Notifications, 1 needs you",
+          count: "1",
+        },
+        {
+          mix: "notices only",
+          decisions: 0,
+          notices: 2,
+          attention: 0,
+          label: "Notifications, 2 changed without approval",
+          count: "2",
+        },
+        {
+          mix: "both",
+          decisions: 4,
+          notices: 2,
+          attention: 0,
+          label: "Notifications, 4 need you, 2 changed without approval",
+          count: "6",
+        },
+        {
+          mix: "decisions and notices over a failure",
+          decisions: 1,
+          notices: 2,
+          attention: 1,
+          label: "Notifications, 1 needs you, 2 changed without approval",
+          count: "3",
+        },
+        {
+          mix: "none",
+          decisions: 0,
+          notices: 0,
+          attention: 0,
+          label: "Notifications",
+          count: null,
+        },
+      ])(
+        "$mix: says $label and counts the sum",
+        async ({ decisions, notices, attention, label, count }) => {
+          // A known summary: an unknown one adds "status unavailable" to the label.
+          act(() => {
+            useHostNotificationsStore.getState().applySnapshot({
+              attention: { entries: [], nextCursor: null },
+              recent: { entries: [], nextCursor: null },
+              summary: { unreadCount: 0, attentionCount: attention },
+            });
+          });
+          seedSkillBell("test-user", { decisions, notices });
+          renderStrip("left");
+          await screen.findByTestId("side-tab-strip");
+
+          const row = screen.getByRole("button", { name: label });
+          const pill = within(row).queryByTestId("side-strip-inbox-count");
+          expect(pill?.textContent ?? null).toBe(count);
+        },
+      );
     });
 
     it("shows the All tasks shortcut only when a binding exists", async () => {

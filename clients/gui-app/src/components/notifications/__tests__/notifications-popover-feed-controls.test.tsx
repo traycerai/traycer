@@ -38,10 +38,7 @@ import {
 } from "@/stores/notifications/notifications-store";
 import { useNotificationsPopoverStore } from "@/stores/notifications/notifications-popover-store";
 import { useSkillChangeLinesStore } from "@/stores/notifications/skill-change-lines-store";
-import {
-  useSkillReviewRequestsStore,
-  type SkillReviewRequest,
-} from "@/stores/notifications/skill-review-requests-store";
+import { useSkillReviewRequestsStore } from "@/stores/notifications/skill-review-requests-store";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import { useSettingsEnvironmentPickStore } from "@/stores/settings/settings-environment-pick-store";
 import { useSkillsPickStore } from "@/stores/settings/skills-pick-store";
@@ -65,6 +62,7 @@ import type {
 import { ALL_NOTIFICATION_CATEGORIES } from "@/lib/notifications/notification-category";
 import { useNotificationCenterGeometry } from "@/hooks/notifications/use-notification-center-geometry";
 import { Analytics, AnalyticsEvent } from "@/lib/analytics";
+import { waitingSkillRequest } from "./skill-bell-fixtures";
 
 const reconnectEngine = createHostReconnectEngine();
 
@@ -1511,7 +1509,7 @@ describe("NotificationsPopover feed controls (T05)", () => {
       });
       useSkillReviewRequestsStore.setState({
         userId: "user-a",
-        requests: [waitingNotesRequest()],
+        requests: [waitingSkillRequest("notes", "Notes")],
       });
       renderPopover();
       await screen.findByTestId("notification-entry");
@@ -2272,7 +2270,7 @@ describe("NotificationsPopover feed controls (T05)", () => {
 
     it.each([
       {
-        request: waitingNotesRequest(),
+        request: waitingSkillRequest("notes", "Notes"),
         skillsPick: {
           kind: "environment",
           environment: {
@@ -2285,7 +2283,7 @@ describe("NotificationsPopover feed controls (T05)", () => {
       },
       {
         request: {
-          ...waitingNotesRequest(),
+          ...waitingSkillRequest("notes", "Notes"),
           configurationId: PERSONAL_CONFIGURATION_ID,
           environmentId: "env-personal",
           environmentName: "Personal",
@@ -2322,47 +2320,3 @@ describe("NotificationsPopover feed controls (T05)", () => {
     );
   });
 });
-
-/** A change on Notes waiting for the signed-in reviewer: the bell's skill request. */
-function waitingNotesRequest(): SkillReviewRequest {
-  const change = {
-    version: "w1",
-    environment: { kind: "team" as const, name: "Acme", environmentId: null },
-    gone: false,
-    name: "Notes",
-    by: {
-      person: null,
-      bot: { chatId: "chat-scribe", name: "Scribe", appearance: null },
-      traycer: false,
-      agent: null,
-    },
-    reason: "",
-    at: 1_000,
-    places: [],
-  };
-  return {
-    configurationId: "env-team",
-    environmentId: "env-team",
-    environmentName: "Acme",
-    skill: {
-      skillId: "notes",
-      owner: { kind: "team", name: "Acme", environmentId: null },
-      frozen: false,
-      reviewer: true,
-      builtIn: null,
-      followsBuiltIn: null,
-      usedInstead: null,
-      shared: "v1",
-      inUse: {
-        version: "v1",
-        name: "Notes",
-        description: null,
-        places: [{ kind: "environment" }],
-        changedAt: 1_000,
-        by: null,
-      },
-      waiting: [change],
-    },
-    change,
-  };
-}

@@ -108,7 +108,7 @@ function PickedSkillsPage(props: { readonly pick: SkillsPick }): ReactNode {
     <SkillsPageShell
       actions={
         <div className="flex items-center gap-2">
-          <SkillsPageMenu />
+          <SkillsPageMenu environment={environment} />
           <AddSkillButton
             onAdd={canAdd ? () => setAddingIn(environmentId) : null}
           />
