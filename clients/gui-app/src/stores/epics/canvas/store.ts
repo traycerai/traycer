@@ -25,6 +25,12 @@ import {
 // - `canvas-title-timers.ts`  title-pending timers + visibility predicates
 // - `canvas-selectors.ts`  the selector/hook layer (re-exported below)
 import { create } from "zustand";
+import { toast } from "sonner";
+import { useAuthStore } from "@/stores/auth/auth-store";
+import {
+  closeChatDraft,
+  useChatDrafts,
+} from "@/stores/task-bots/chat-draft-store";
 import {
   createJSONStorage,
   persist,
@@ -270,6 +276,23 @@ function trackClosedCanvasTiles(
   Object.entries(before.tilesByInstanceId).forEach(([instanceId, tile]) => {
     if (tile === undefined) return;
     if (after !== undefined && instanceId in after.tilesByInstanceId) return;
+    if (tile.type === "chat-draft") {
+      const userId = useAuthStore.getState().profile?.userId;
+      const open = Object.values(
+        useEpicCanvasStore.getState().canvasByTabId,
+      ).some(
+        (canvas) =>
+          canvas &&
+          Object.values(canvas.tilesByInstanceId).some(
+            (other) => other?.id === tile.id,
+          ),
+      );
+      if (userId && !open)
+        void closeChatDraft(userId, tile.id).catch(() =>
+          toast.error("Couldn't remove the local draft."),
+        );
+      return;
+    }
     const target = analyticsTargetForCanvasTileType(tile.type);
     if (target === null) return;
     Analytics.getInstance().track(AnalyticsEvent.TabClosed, { target });
@@ -1386,6 +1409,8 @@ function captureClosedTilePayloads(
 ): EpicCanvasStore["closedTilePayloadsByTabId"] {
   const removed = Object.entries(before).flatMap(([instanceId, ref]) =>
     ref !== undefined &&
+    (ref.type !== "chat-draft" ||
+      useChatDrafts.getState().get(ref.id)?.submission) &&
     after[instanceId] === undefined &&
     !(ref.type === "browser-session" && ref.pending !== undefined)
       ? [ref]

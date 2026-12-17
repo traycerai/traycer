@@ -912,7 +912,6 @@ function CourierTextItem({
           <CourierThreadChip
             scope={scope}
             anchorId={segment.id}
-            anchorText={segment.markdown}
             align="start"
           />
         )}

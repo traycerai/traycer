@@ -30,6 +30,12 @@ export function commitSelection(
   // palette funnel through the identical host without threading it.
   const state = store.getState();
   const hostId = state.catalog.hostId;
+  state.onExplicitPick?.({
+    ...(modelSlug === null || harnessId !== state.selection.harnessId
+      ? { harnessId }
+      : {}),
+    ...(modelSlug === null ? {} : { model: modelSlug }),
+  });
   // Committing the account already shown chooses none: a default account stays a default.
   const accountChanged =
     harnessId !== state.selection.harnessId ||
@@ -85,6 +91,7 @@ export function commitProfileSelection(
   profileId: string | null,
 ): void {
   const state = store.getState();
+  state.onExplicitPick?.({ profileId });
   applyProfileSelection(store, profileId);
   store.getState().recordAccountPick();
   if (state.catalog.hostId !== null) {

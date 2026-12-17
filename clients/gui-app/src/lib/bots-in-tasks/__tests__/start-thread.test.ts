@@ -1,16 +1,16 @@
 import "./start-thread-stubs";
 import { describe, expect, it, vi } from "vitest";
+import { buildQuoteBlockquote } from "@/components/chat/quote/append-quote-to-draft";
 import type { WorktreeIntent } from "@traycer/protocol/host/worktree-schemas";
 import {
   threadPreviewTitle,
   type ThreadFork,
 } from "@/lib/bots-in-tasks/start-thread";
-import { OLDER_TASK_COMPUTER_NOTICE } from "@/lib/bots-in-tasks/older-computer";
 import {
   BOT_ID,
+  TASK_ID,
   chatRow,
   boot,
-  settle,
   installStartThreadLifecycle,
   type App,
   OTHER_HOST_ID,
@@ -18,89 +18,210 @@ import {
 
 installStartThreadLifecycle();
 
-describe("the thread plus", () => {
-  it("two quick clicks on the thread plus make one thread", async () => {
-    const app = await boot("answer");
-    app.putRows([(hostId) => chatRow(BOT_ID, {}, hostId)]);
+async function errorToasts(): Promise<string[]> {
+  const { toast } = await import("sonner");
+  return vi
+    .mocked(toast.error)
+    .mock.calls.map(([text]) => (typeof text === "string" ? text : "not text"));
+}
 
-    app.startFreshThread();
-    await settle();
-    expect(app.createChatRequests).toHaveLength(1);
-    const threadId = app.createChatRequests[0].chatId;
-    expect(app.chatTabIds()).toEqual([threadId]);
-    const session = app.acquireSession(threadId);
+async function clearToasts(): Promise<void> {
+  const { toast } = await import("sonner");
+  vi.mocked(toast.error).mockClear();
+}
 
-    app.startFreshThread();
-    await settle();
+describe("Add a bot", () => {
+  it("opens a draft tab in the bots pane and creates nothing: no chat tab and no chat row", async () => {
+    const app = await boot();
+    app.putRows([]);
 
-    expect(app.createChatRequests).toHaveLength(1);
-    session.loadEmpty();
-    await settle();
-    expect(app.chatTabIds()).toEqual([threadId]);
+    app.createTaskBot();
+    const [tab] = await app.draftTabsOpen(1);
+
+    expect(tab.pane).toBe("bots");
+    expect(tab.ref).toMatchObject({
+      type: "chat-draft",
+      hostId: app.taskHostId,
+      name: "New bot",
+    });
+    expect(app.hasChatTab()).toBe(false);
+    expect(app.taskChatIds()).toEqual([]);
+    const draft = await app.storedDraft(tab.ref.id);
+    expect(draft).toMatchObject({
+      epicId: "task-start-thread",
+      hostId: app.taskHostId,
+      thread: null,
+      fork: null,
+      destination: null,
+      issue: null,
+      submission: null,
+      revision: 0,
+    });
   });
 
-  it("a fresh thread whose tab is closed unused is kept, and the next thread plus makes a new one", async () => {
-    const app = await boot("answer");
-    app.putRows([(hostId) => chatRow(BOT_ID, {}, hostId)]);
-    app.mountWatcher();
-    app.startFreshThread();
-    await settle();
-    expect(app.createChatRequests).toHaveLength(1);
-    const threadId = app.createChatRequests[0].chatId;
-    app.putRows([
-      (hostId) => chatRow(BOT_ID, {}, hostId),
-      (hostId) =>
-        chatRow(
-          threadId,
-          { parentChatId: BOT_ID, threadOf: BOT_ID, chatKind: "thread" },
-          hostId,
-        ),
+  it("opens a draft of its own for each press, reusing none", async () => {
+    const app = await boot();
+
+    app.createTaskBot();
+    app.createTaskBot();
+    const tabs = await app.draftTabsOpen(2);
+
+    expect(new Set(tabs.map(({ ref }) => ref.id)).size).toBe(2);
+    expect(new Set(tabs.map(({ ref }) => ref.instanceId)).size).toBe(2);
+    const [first, second] = await Promise.all(
+      tabs.map(({ ref }) => app.storedDraft(ref.id)),
+    );
+    expect(first?.chatId).not.toBe(second?.chatId);
+    expect(first?.messageId).not.toBe(second?.messageId);
+  });
+
+  it("opens even where the task's computer runs an older Traycer: that is said when the draft is sent", async () => {
+    const app = await boot();
+    app.runOlderTraycerOnTaskHost();
+    await clearToasts();
+
+    app.createTaskBot();
+
+    await app.draftTabsOpen(1);
+    expect(await errorToasts()).toEqual([]);
+  });
+
+  it("says so, and opens nothing, when no one is signed in", async () => {
+    const app = await boot();
+    const { useAuthStore } = await import("@/stores/auth/auth-store");
+    useAuthStore.setState({ profile: null });
+    await clearToasts();
+
+    app.createTaskBot();
+    await app.quiet();
+
+    expect(app.draftTabs()).toEqual([]);
+    expect(await errorToasts()).toEqual([
+      "Open this task and sign in to start a conversation.",
     ]);
-    app.acquireSession(threadId).loadEmpty();
-    await settle();
+  });
+});
 
-    app.closeChatTab(threadId);
-    await settle();
-
-    expect(app.archiveRequests).toEqual([]);
-    expect(app.isLiveChat(threadId)).toBe(true);
+describe("the thread plus", () => {
+  it("opens a draft tab for a thread of the bot, in the side pane, and creates nothing", async () => {
+    const app = await boot();
+    app.putRows([(hostId) => chatRow(BOT_ID, {}, hostId)]);
 
     app.startFreshThread();
-    await settle();
-    expect(app.createChatRequests).toHaveLength(2);
-    expect(app.createChatRequests[1].chatId).not.toBe(threadId);
+    const [tab] = await app.draftTabsOpen(1);
+
+    expect(tab.pane).toBe("other");
+    expect(tab.ref).toMatchObject({
+      type: "chat-draft",
+      hostId: app.taskHostId,
+      name: "New thread",
+    });
+    expect(app.hasChatTab()).toBe(false);
+    expect(app.taskChatIds()).toEqual([BOT_ID]);
+    expect(await app.storedDraft(tab.ref.id)).toMatchObject({
+      thread: { botChatId: BOT_ID, anchorMessageId: null, anchorAt: null },
+      fork: null,
+    });
+  });
+
+  it("two quick clicks open two drafts, as no thread is reused or deduplicated before Send", async () => {
+    const app = await boot();
+    app.putRows([(hostId) => chatRow(BOT_ID, {}, hostId)]);
+
+    app.startFreshThread();
+    app.startFreshThread();
+    const tabs = await app.draftTabsOpen(2);
+
+    expect(new Set(tabs.map(({ ref }) => ref.id)).size).toBe(2);
+  });
+
+  it("opens a new draft after the last one is closed unused, and that one is deleted", async () => {
+    const app = await boot();
+    app.putRows([(hostId) => chatRow(BOT_ID, {}, hostId)]);
+    app.startFreshThread();
+    const [first] = await app.draftTabsOpen(1);
+
+    const { closeTaskTile } =
+      await import("@/lib/bots-in-tasks/open-task-pane");
+    closeTaskTile(TASK_ID, app.tabId, first.ref.instanceId);
+    expect(await app.storedDraft(first.ref.id)).toBeUndefined();
+
+    app.startFreshThread();
+    const [second] = await app.draftTabsOpen(1);
+    expect(second.ref.id).not.toBe(first.ref.id);
   });
 });
 
 describe("a thread's name", () => {
-  it("a thread branched from a message with a sentence is created with that message's name", async () => {
-    const app = await boot("answer");
+  it("is never taken from the message it branches from: the draft carries the anchor and the tab reads New thread", async () => {
+    const app = await boot();
     app.putRows([(hostId) => chatRow(BOT_ID, {}, hostId)]);
-    const text = "The export fails on Sundays. I traced it to the cron window.";
 
-    app.startThreadFrom("bot-message-1", text);
-    await settle();
-
-    expect(app.createChatRequests.map((request) => request.title)).toEqual([
-      "The export fails on Sundays",
-    ]);
-    expect(app.threadDisplayTitle("", text)).toBe(
-      "The export fails on Sundays",
+    app.startThreadFrom(
+      "bot-message-1",
+      "The export fails on Sundays. I traced it to the cron window.",
     );
+    const [tab] = await app.draftTabsOpen(1);
+
+    expect(tab.ref.name).toBe("New thread");
+    expect(await app.storedDraft(tab.ref.id)).toMatchObject({
+      thread: {
+        botChatId: BOT_ID,
+        anchorMessageId: "bot-message-1",
+        anchorAt: 1_000,
+      },
+    });
   });
 
-  it("a thread branched from a message with no text is created untitled, for its first message to name, and reads New thread until then", async () => {
-    const app = await boot("answer");
+  it("reads New thread for a message with no text too", async () => {
+    const app = await boot();
     app.putRows([(hostId) => chatRow(BOT_ID, {}, hostId)]);
 
     app.startThreadFrom("bot-message-2", "");
-    await settle();
+    const [tab] = await app.draftTabsOpen(1);
 
-    expect(app.createChatRequests.map((request) => request.title)).toEqual([
-      "",
+    expect(tab.ref.name).toBe("New thread");
+  });
+});
+
+describe("a thread quoted from a message", () => {
+  const quote = buildQuoteBlockquote({
+    text: "Question?",
+    fenceLanguage: null,
+  });
+
+  it("opens with the quote before an empty paragraph, as a draft nothing was sent for", async () => {
+    const app = await boot();
+    app.putRows([(hostId) => chatRow(BOT_ID, {}, hostId)]);
+
+    app.startThreadWithDraft(
+      { messageId: "anchor", text: "Question?" },
+      { draft: quote, fork: null },
+    );
+    const [tab] = await app.draftTabsOpen(1);
+
+    const draft = await app.storedDraft(tab.ref.id);
+    expect(draft?.content.content).toEqual([
+      quote,
+      expect.objectContaining({ type: "paragraph" }),
     ]);
-    expect(app.threadDisplayTitle("", "")).toBe("New thread");
-    expect(app.threadDisplayTitle("", null)).toBe("New thread");
+    expect(draft?.thread?.anchorMessageId).toBe("anchor");
+    expect(app.taskChatIds()).toEqual([BOT_ID]);
+  });
+
+  it("opens with only an empty paragraph where no quote is supplied", async () => {
+    const app = await boot();
+    app.putRows([(hostId) => chatRow(BOT_ID, {}, hostId)]);
+
+    app.startThreadWithDraft(
+      { messageId: "anchor", text: "Question?" },
+      { draft: null, fork: null },
+    );
+    const [tab] = await app.draftTabsOpen(1);
+
+    expect((await app.storedDraft(tab.ref.id))?.content.content).toEqual([
+      expect.objectContaining({ type: "paragraph" }),
+    ]);
   });
 });
 
@@ -128,82 +249,55 @@ describe("a thread forked from its bot or from a thread of it", () => {
     ],
   };
 
-  it("sends the anchor and the fork source together, with no workspace of its own", async () => {
-    const app = await boot("answer");
+  it("keeps the anchor and the fork source together in the draft, and creates nothing", async () => {
+    const app = await boot();
     app.putRows([(hostId) => chatRow(BOT_ID, {}, hostId)]);
 
     app.startForkedThread(
       { messageId: "block-1", text: "Enable caching?" },
       BOT_FORK,
     );
-    await settle();
+    const [tab] = await app.draftTabsOpen(1);
 
-    expect(app.createChatRequests).toHaveLength(1);
-    const request = app.createChatRequests[0];
-    expect(request.thread).toEqual({
-      botChatId: BOT_ID,
-      anchorMessageId: "block-1",
-      anchorAt: 1_000,
+    expect(await app.storedDraft(tab.ref.id)).toMatchObject({
+      thread: {
+        botChatId: BOT_ID,
+        anchorMessageId: "block-1",
+        anchorAt: 1_000,
+      },
+      fork: BOT_FORK,
     });
-    expect(request.forkSource).toEqual(BOT_FORK.forkSource);
-    expect(request.parentId).toBe(BOT_ID);
-    expect(request.worktreeIntent ?? null).toBeNull();
-    expect(request.workspaceMode ?? null).toBeNull();
+    expect(app.taskChatIds()).toEqual([BOT_ID]);
   });
 
-  it("sends a sibling thread's workspace with an unanchored fork of that thread", async () => {
-    const app = await boot("answer");
+  it("keeps a sibling thread's workspace with an unanchored fork of that thread", async () => {
+    const app = await boot();
     app.putRows([(hostId) => chatRow(BOT_ID, {}, hostId)]);
-
-    app.startForkedThread(null, {
+    const fork: ThreadFork = {
       forkSource: { ...BOT_FORK.forkSource, sourceChatId: "sibling-thread" },
       worktreeIntent: THREAD_INTENT,
-    });
-    await settle();
+    };
 
-    const request = app.createChatRequests[0];
-    expect(request.thread?.anchorMessageId).toBeNull();
-    expect(request.forkSource).toMatchObject({
-      sourceChatId: "sibling-thread",
-    });
-    expect(request.worktreeIntent).toEqual(THREAD_INTENT);
-    expect(request.workspaceMode).toBe("inherit");
+    app.startForkedThread(null, fork);
+    const [tab] = await app.draftTabsOpen(1);
+
+    const draft = await app.storedDraft(tab.ref.id);
+    expect(draft?.thread?.anchorMessageId).toBeNull();
+    expect(draft?.fork).toEqual(fork);
   });
 
-  it("retries once without the fork source when the host cannot fork, still a thread, anchored, in the same folders", async () => {
-    const app = await boot("fork-unavailable");
-    app.putRows([(hostId) => chatRow(BOT_ID, {}, hostId)]);
-
-    app.startForkedThread(
-      { messageId: "block-1", text: "Enable caching?" },
-      { ...BOT_FORK, worktreeIntent: THREAD_INTENT },
-    );
-    await settle();
-
-    expect(app.createChatRequests).toHaveLength(2);
-    const [first, retry] = app.createChatRequests;
-    expect(first.forkSource).toEqual(BOT_FORK.forkSource);
-    expect(retry.forkSource ?? null).toBeNull();
-    expect(retry.thread).toEqual(first.thread);
-    expect(retry.chatId).toBe(first.chatId);
-    expect(first.worktreeIntent).toEqual(THREAD_INTENT);
-    expect(retry.worktreeIntent).toEqual(THREAD_INTENT);
-    expect(retry.workspaceMode).toBe("inherit");
-  });
-
-  it("sends no fork source from the bot's thread plus or a message's thread", async () => {
-    const app = await boot("answer");
+  it("keeps no fork source from the bot's thread plus or a message's thread", async () => {
+    const app = await boot();
     app.putRows([(hostId) => chatRow(BOT_ID, {}, hostId)]);
 
     app.startFreshThread();
-    await settle();
     app.startThreadFrom("bot-message-1", "A sentence.");
-    await settle();
+    const tabs = await app.draftTabsOpen(2);
 
-    expect(app.createChatRequests.map((r) => r.forkSource ?? null)).toEqual([
-      null,
-      null,
-    ]);
+    const drafts = await Promise.all(
+      tabs.map(({ ref }) => app.storedDraft(ref.id)),
+    );
+    expect(drafts.map((draft) => draft?.fork)).toEqual([null, null]);
   });
 });
 
@@ -229,131 +323,75 @@ describe("a thread preview's cut", () => {
   });
 });
 
-describe("a thread the host refuses to make", () => {
-  it.each([
-    [
-      "its chat store cannot hold threads yet",
-      "store-not-ready",
-      "This task can't hold threads yet.",
-    ],
-    [
-      "its chats are still being updated",
-      "task-updating",
-      "This task's chats are still being updated. Try again after Traycer restarts on its computer.",
-    ],
-  ] as const)(
-    "when %s, says so in one sentence with nothing to report, and leaves no tab, no thread row and no held click",
-    async (_why, refusal, message) => {
-      const app = await boot(refusal);
-      app.putRows([(hostId) => chatRow(BOT_ID, {}, hostId)]);
-      const { useDesktopDialogStore } =
-        await import("@/stores/dialogs/desktop-dialog-store");
-      useDesktopDialogStore.setState({ reportIssueAvailable: true });
-      const { toast } = await import("sonner");
-      vi.mocked(toast.error).mockClear();
-
-      app.startFreshThread();
-      await settle();
-
-      expect(app.createChatRequests).toHaveLength(1);
-      expect(vi.mocked(toast.error).mock.calls.map(([text]) => text)).toEqual([
-        message,
-      ]);
-      expect(app.chatTabIds()).toEqual([]);
-      expect(app.taskChatIds()).toEqual([BOT_ID]);
-
-      app.startFreshThread();
-      await settle();
-
-      expect(app.createChatRequests).toHaveLength(2);
-    },
-  );
-});
-
-describe("a bot or thread on a task whose own computer runs an older Traycer", () => {
-  it("sends no create and says why, for Add a bot and for a thread", async () => {
-    const app = await boot("held");
-    app.putRows([(hostId) => chatRow(BOT_ID, {}, hostId)]);
-    app.runOlderTraycerOnTaskHost();
-    const { toast } = await import("sonner");
-    vi.mocked(toast.error).mockClear();
-
-    app.createTaskBot();
-    app.startFreshThread();
-    await settle();
-
-    expect(app.createChatRequests).toEqual([]);
-    expect(vi.mocked(toast.error).mock.calls.map(([text]) => text)).toEqual([
-      OLDER_TASK_COMPUTER_NOTICE,
-      OLDER_TASK_COMPUTER_NOTICE,
-    ]);
-    expect(app.taskChatIds()).toEqual([BOT_ID]);
-  });
-});
-
-describe("a thread asked for under a bot a person may not write to", () => {
-  async function errorToasts(): Promise<string[]> {
-    const { toast } = await import("sonner");
-    return vi
-      .mocked(toast.error)
-      .mock.calls.map(([text]) =>
-        typeof text === "string" ? text : "not text",
-      );
+describe("a thread asked for under a bot that cannot take it", () => {
+  async function refusedWith(
+    prepare: (app: App) => void,
+    start: (app: App) => void,
+    rows: Parameters<App["putRows"]>[0],
+  ): Promise<{ readonly app: App; readonly toasts: string[] }> {
+    const app = await boot();
+    app.putRows(rows);
+    prepare(app);
+    await clearToasts();
+    start(app);
+    await vi.waitFor(async () => {
+      expect((await errorToasts()).length).toBeGreaterThan(0);
+    });
+    await app.quiet();
+    return { app, toasts: await errorToasts() };
   }
 
-  it.each([
-    ["a click on New thread", (app: App) => app.startFreshThread()],
-    [
-      "a thread branched from a bubble",
-      (app: App) => app.startThreadFrom("m-1", "a sentence"),
-    ],
-  ] as const)(
-    "%s under a bot named unchecked sends no create and says the not-checked sentence",
-    async (_how, start) => {
-      const app = await boot("answer");
-      app.putRows([
-        (hostId) => chatRow(BOT_ID, { chatKind: undefined }, hostId),
-      ]);
-      app.nameBotUnchecked();
-      const { toast } = await import("sonner");
-      vi.mocked(toast.error).mockClear();
+  it("under a bot on another computer that runs an older Traycer opens no draft and says the older notice", async () => {
+    const { app, toasts } = await refusedWith(
+      (booted) => booted.runOlderTraycerOn(OTHER_HOST_ID),
+      (booted) => booted.startFreshThread(),
+      [() => chatRow(BOT_ID, {}, OTHER_HOST_ID)],
+    );
 
-      start(app);
-      await settle();
-
-      expect(app.createChatRequests).toEqual([]);
-      expect(await errorToasts()).toEqual([
-        "We couldn't finish checking this bot. It's read-only for now.",
-      ]);
-    },
-  );
-
-  it("under a bot on another computer that runs an older Traycer sends no create and says the older notice", async () => {
-    const app = await boot("answer");
-    app.putRows([() => chatRow(BOT_ID, {}, OTHER_HOST_ID)]);
-    app.runOlderTraycerOn(OTHER_HOST_ID);
-    const { toast } = await import("sonner");
-    vi.mocked(toast.error).mockClear();
-
-    app.startFreshThread();
-    await settle();
-
-    expect(app.createChatRequests).toEqual([]);
-    expect(await errorToasts()).toEqual([
+    expect(app.draftTabs()).toEqual([]);
+    expect(toasts).toEqual([
       "This bot is on another computer, which runs an older Traycer. Update Traycer there to use it from here.",
     ]);
   });
 
-  it("under a stated bot it starts the thread, as before", async () => {
-    const app = await boot("answer");
+  it.each([
+    ["is archived", { archived: true, archivedAt: 3 }],
+    ["states no kind, as one nothing has checked", { chatKind: undefined }],
+  ] as const)(
+    "under a bot that %s opens no draft and says the bot is unavailable",
+    async (_why, overrides) => {
+      const { app, toasts } = await refusedWith(
+        () => undefined,
+        (booted) => booted.startFreshThread(),
+        [(hostId) => chatRow(BOT_ID, overrides, hostId)],
+      );
+
+      expect(app.draftTabs()).toEqual([]);
+      expect(toasts).toEqual([
+        "This bot or its computer is unavailable. Reopen the bot and try again.",
+      ]);
+    },
+  );
+
+  it("under a stated bot opens the draft with no toast", async () => {
+    const app = await boot();
     app.putRows([(hostId) => chatRow(BOT_ID, {}, hostId)]);
-    const { toast } = await import("sonner");
-    vi.mocked(toast.error).mockClear();
+    await clearToasts();
 
     app.startFreshThread();
-    await settle();
 
-    expect(app.createChatRequests).toHaveLength(1);
+    await app.draftTabsOpen(1);
     expect(await errorToasts()).toEqual([]);
+  });
+
+  it("on the bot's own host, not the task's, opens the draft on the bot's host", async () => {
+    const app = await boot();
+    app.putRows([() => chatRow(BOT_ID, {}, OTHER_HOST_ID)]);
+
+    app.startFreshThread();
+    const [tab] = await app.draftTabsOpen(1);
+
+    expect(tab.ref.hostId).toBe(OTHER_HOST_ID);
+    expect((await app.storedDraft(tab.ref.id))?.hostId).toBe(OTHER_HOST_ID);
   });
 });

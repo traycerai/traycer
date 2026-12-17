@@ -26,7 +26,6 @@ function persistedEntry(
     script: "bot",
     at: 1,
     recordedAt: 2,
-    opensInTabId: null,
     ...extra,
   };
 }
@@ -78,7 +77,7 @@ describe("markEmptyBotUngreeted", () => {
       readonly mode: "fixed" | "none";
     },
   ): void {
-    store.recordChatGreeting({ ...input, at: 1, opensInTabId: null });
+    store.recordChatGreeting({ ...input, at: 1 });
   }
 
   it("turns a bot's fixed greeting of that task to none and keeps the rest of the entry", async () => {
