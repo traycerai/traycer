@@ -8,6 +8,7 @@ import type {
 import type { SkillReviewAsked } from "@/stores/tabs/settings-open-intent-store";
 import {
   standsInForAppFolder,
+  waitingOrder,
   type DeletedRow,
   type WaitingLine,
 } from "./skill-list-model";
@@ -129,53 +130,31 @@ export interface ReviewSteps {
 }
 
 /**
- * Null while the open review is not one of the changes listed, or is the only
- * one.
+ * Where `review` stands among `lines`, found by Needs approval's order rather
+ * than by looking it up, so a change that has just left the list still has
+ * its place: the change after it is the one that takes that place. Null when
+ * no other change waits.
  */
 export function reviewSteps(
-  open: OpenOverList | null,
+  review: Pick<WaitingLine, "skill" | "change">,
   lines: readonly WaitingLine[],
 ): ReviewSteps | null {
-  if (open?.kind !== "review") return null;
-  const at = lines.findIndex(
-    (line) =>
-      line.skill.skillId === open.skillId &&
-      line.change.version === open.version,
-  );
-  if (at === -1 || lines.length === 1) return null;
+  const before = lines.filter((line) => waitingOrder(line, review) < 0);
+  const after = lines.filter((line) => waitingOrder(line, review) > 0);
+  if (before.length + after.length === 0) return null;
   return {
-    position: at + 1,
-    count: lines.length,
-    previous: at === 0 ? null : reviewOfLine(lines.at(at - 1)),
-    next: reviewOfLine(lines.at(at + 1)),
+    position: before.length + 1,
+    count: before.length + 1 + after.length,
+    previous: reviewOfLine(before.at(-1)),
+    next: reviewOfLine(after.at(0)),
   };
 }
 
-/**
- * Where a review goes once its own decision takes its change out of the list:
- * the next change still waiting below it in Needs approval, which takes its
- * place. Null after the last one, which closes the review. The decision
- * settled every change on its skill, so those are passed over. `decided` is
- * the change as the review last showed it. `skills` is the list the selection
- * reads, which Needs approval's `lines` can trail by a read.
- */
-export function reviewAfterDecision(
-  open: OpenOverList | null,
-  decided: WaitingChange | null,
+export function isListed(
+  review: Pick<WaitingLine, "skill" | "change">,
   lines: readonly WaitingLine[],
-  skills: readonly ListedSkill[],
-): ReviewSelection | null {
-  if (open?.kind !== "review" || decided?.version !== open.version) return null;
-  const stillWaiting = lines.filter(
-    (line) =>
-      line.skill.skillId !== open.skillId &&
-      shownOverList(reviewOfLine(line), skills, undefined) !== null,
-  );
-  // Needs approval lists the oldest first, so what stood below it arrived no
-  // earlier.
-  return reviewOfLine(
-    stillWaiting.find((line) => line.change.at >= decided.at),
-  );
+): boolean {
+  return lines.some((line) => waitingOrder(line, review) === 0);
 }
 
 function reviewOfLine(line: WaitingLine | undefined): ReviewSelection | null {

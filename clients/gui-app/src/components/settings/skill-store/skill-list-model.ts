@@ -752,7 +752,24 @@ export function waitingLinesFor(
           : [];
       }),
     )
-    .sort((a, b) => a.change.at - b.change.at);
+    .sort(waitingOrder);
+}
+
+/**
+ * Needs approval's order: the longest waiting first, and changes made at the
+ * same moment by skill and version, so each change has one place a review
+ * steps from, also once it has left the list.
+ */
+export function waitingOrder(
+  a: Pick<WaitingLine, "skill" | "change">,
+  b: Pick<WaitingLine, "skill" | "change">,
+): number {
+  if (a.change.at !== b.change.at) return a.change.at - b.change.at;
+  if (a.skill.skillId !== b.skill.skillId)
+    return a.skill.skillId < b.skill.skillId ? -1 : 1;
+  if (a.change.version !== b.change.version)
+    return a.change.version < b.change.version ? -1 : 1;
+  return 0;
 }
 
 /** The sidebar's count: changes waiting on the skills this person reviews. */

@@ -1,4 +1,10 @@
-import { useState, type ReactNode } from "react";
+import {
+  useCallback,
+  useLayoutEffect,
+  useRef,
+  useState,
+  type ReactNode,
+} from "react";
 import { ChevronLeft, ChevronRight, XIcon } from "lucide-react";
 import { usePersonalHostScope } from "@/components/settings/host-scope/use-host-scope";
 import { useHostLeases } from "@/hooks/host/use-host-lease";
@@ -64,9 +70,13 @@ export function SkillChangeReviewDialog(props: {
   readonly change: WaitingChange;
   readonly steps: ReviewSteps | null;
   readonly onStep: (selection: OpenOverList) => void;
+  /** The reviewer's Accept or Decline landed. */
+  readonly onDecided: () => void;
   readonly onClose: () => void;
 }): ReactNode {
   const age = useCompactRelativeTime(props.change.at);
+  const closeButton = useRef<HTMLButtonElement>(null);
+  const focusClose = useCallback(() => closeButton.current?.focus(), []);
   return (
     <Dialog
       open
@@ -97,10 +107,15 @@ export function SkillChangeReviewDialog(props: {
             </span>
           </div>
           {props.steps === null ? null : (
-            <ReviewStepper steps={props.steps} onStep={props.onStep} />
+            <ReviewStepper
+              steps={props.steps}
+              onStep={props.onStep}
+              onWithdrawnWithFocus={focusClose}
+            />
           )}
           <DialogClose asChild>
             <Button
+              ref={closeButton}
               type="button"
               variant="muted"
               size="icon-sm"
@@ -117,6 +132,7 @@ export function SkillChangeReviewDialog(props: {
           environmentId={props.environmentId}
           skill={props.skill}
           change={props.change}
+          onDecided={props.onDecided}
           onClose={props.onClose}
         />
       </DialogContent>
@@ -124,42 +140,71 @@ export function SkillChangeReviewDialog(props: {
   );
 }
 
-/** "2 of 11", with the changes either side of it a press away. */
+/**
+ * "2 of 11", with the changes either side of it a press away. It goes when a
+ * re-read leaves one change; if it holds the focus then, the focus moves to
+ * the dialog's Close instead of falling out of the dialog.
+ */
 function ReviewStepper(props: {
   readonly steps: ReviewSteps;
   readonly onStep: (selection: OpenOverList) => void;
+  readonly onWithdrawnWithFocus: () => void;
 }): ReactNode {
   const { position, count, previous, next } = props.steps;
+  const { onWithdrawnWithFocus } = props;
+  const stepper = useRef<HTMLDivElement>(null);
+  useLayoutEffect(() => {
+    const node = stepper.current;
+    // A layout effect's cleanup runs before the stepper leaves the document,
+    // so it can still be asked whether it holds the focus.
+    return () => {
+      if (node?.contains(document.activeElement)) onWithdrawnWithFocus();
+    };
+  }, [onWithdrawnWithFocus]);
   return (
-    <div className="flex shrink-0 items-center gap-1 text-ui-xs text-muted-foreground tabular-nums">
-      <Button
-        type="button"
-        variant="outline"
-        size="icon-xs"
-        aria-label="Previous change"
-        disabled={previous === null}
-        onClick={() => {
-          if (previous !== null) props.onStep(previous);
-        }}
-      >
+    <div
+      ref={stepper}
+      className="flex shrink-0 items-center gap-1 text-ui-xs text-muted-foreground tabular-nums"
+    >
+      <StepButton label="Previous change" to={previous} onStep={props.onStep}>
         <ChevronLeft />
-      </Button>
+      </StepButton>
       <span>
         {position} of {count}
       </span>
-      <Button
-        type="button"
-        variant="outline"
-        size="icon-xs"
-        aria-label="Next change"
-        disabled={next === null}
-        onClick={() => {
-          if (next !== null) props.onStep(next);
-        }}
-      >
+      <StepButton label="Next change" to={next} onStep={props.onStep}>
         <ChevronRight />
-      </Button>
+      </StepButton>
     </div>
+  );
+}
+
+/**
+ * At the first or the last change it is `aria-disabled`, not `disabled`, and
+ * a press does nothing: Chromium drops the focus of a button that becomes
+ * `disabled`, and a step that reaches an end keeps the focus on this one.
+ */
+function StepButton(props: {
+  readonly label: string;
+  readonly to: OpenOverList | null;
+  readonly onStep: (selection: OpenOverList) => void;
+  readonly children: ReactNode;
+}): ReactNode {
+  const { to } = props;
+  return (
+    <Button
+      type="button"
+      variant="outline"
+      size="icon-xs"
+      aria-label={props.label}
+      aria-disabled={to === null || undefined}
+      className="aria-disabled:cursor-default aria-disabled:opacity-50"
+      onClick={() => {
+        if (to !== null) props.onStep(to);
+      }}
+    >
+      {props.children}
+    </Button>
   );
 }
 
@@ -167,6 +212,7 @@ function ReviewedChange(props: {
   readonly environmentId: string;
   readonly skill: ListedSkill;
   readonly change: WaitingChange;
+  readonly onDecided: () => void;
   readonly onClose: () => void;
 }): ReactNode {
   const [traycerChanges, setTraycerChanges] = useState(false);
@@ -262,6 +308,7 @@ function ReviewedChange(props: {
           skill={props.skill}
           change={props.change}
           shown={shown}
+          onDecided={props.onDecided}
           onClose={props.onClose}
         />
       ) : (
@@ -352,10 +399,11 @@ function DecisionNotes(props: {
 /**
  * Decline and Accept, once the change is on screen: nobody settles a change
  * they have not been shown, so a comparison that cannot be drawn leaves both
- * off. Either choice moves the review on to the next change waiting, or
- * closes it after the last, as the page sees the list drop this one; a choice
- * that came too late closes it. While any write on the skill is on its way,
- * neither can be pressed.
+ * off. A choice that lands tells the page, which moves the review on to the
+ * next change waiting; one that came too late closes the review. Both are
+ * known only once the list has been read again after the write. While any
+ * write on the skill is on its way, or once this one has landed, neither can
+ * be pressed.
  */
 function ReviewerFooter(props: {
   readonly environmentId: string;
@@ -363,14 +411,19 @@ function ReviewerFooter(props: {
   readonly change: WaitingChange;
   /** The comparison has been drawn, and its versions are still the ones read. */
   readonly shown: boolean;
+  readonly onDecided: () => void;
   readonly onClose: () => void;
 }): ReactNode {
   const settle = useSkillSettle(props.environmentId, props.skill);
   const writing = useSkillWriteOnItsWay(props.skill.skillId);
+  // The page holds a decided review until it can read what comes next.
+  const decided = settle.data?.kind === "written";
+  const unavailable = !props.shown || writing || decided;
   const choose = (settlement: SkillSettlement): void => {
     settle.mutate(settlement, {
       onSuccess: (result) => {
-        if (result.kind === "stale") props.onClose();
+        if (result.kind === "written") props.onDecided();
+        else props.onClose();
       },
     });
   };
@@ -386,7 +439,7 @@ function ReviewerFooter(props: {
         <Button
           type="button"
           variant="outline"
-          disabled={!props.shown || writing}
+          disabled={unavailable}
           onClick={() => choose({ choice: "decline" })}
         >
           {pending === "decline" ? <MutedAgentSpinner /> : null}
@@ -396,7 +449,7 @@ function ReviewerFooter(props: {
       {props.change.by.traycer ? (
         <MergeWithAgent
           request={mergeRequest(props.skill, props.change)}
-          disabled={!props.shown || writing}
+          disabled={unavailable}
           onClose={props.onClose}
         />
       ) : null}
@@ -410,7 +463,7 @@ function ReviewerFooter(props: {
       >
         <Button
           type="button"
-          disabled={!props.shown || writing}
+          disabled={unavailable}
           onClick={() => choose({ choice: "accept", change: props.change })}
         >
           {pending === "accept" ? <MutedAgentSpinner /> : null}

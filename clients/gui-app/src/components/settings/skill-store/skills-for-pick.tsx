@@ -47,7 +47,7 @@ import {
   resolveWaitingSelection,
   resolveChangedSelection,
   resolveProvisionalReview,
-  reviewAfterDecision,
+  isListed,
   reviewSteps,
   followingAt,
   followingName,
@@ -72,7 +72,6 @@ import {
   type SkillDerivation,
   type SkillList,
   type SkillOwner,
-  type WaitingChange,
 } from "@/lib/skill-store/skill-store-answers";
 import {
   listedRows,
@@ -128,6 +127,7 @@ export function SkillsForPick(props: {
     setOpen,
     shown,
     steps,
+    onDecided,
     openSkill,
     openManually,
     openListed,
@@ -299,6 +299,7 @@ export function SkillsForPick(props: {
             change={shown.change}
             steps={steps}
             onStep={openManually}
+            onDecided={onDecided}
             onClose={() => setOpen(null)}
           />
           <ReviewBack onClose={() => setOpen(null)} />
@@ -542,6 +543,8 @@ function usePageSelection(input: {
   readonly shown: ShownOverList | null;
   /** Where the open review stands among the changes Needs approval lists. */
   readonly steps: ReviewSteps | null;
+  /** The open review's own Accept or Decline landed; it moves on. */
+  readonly onDecided: () => void;
   readonly openSkill: (skill: ListedSkill, version: string) => void;
   readonly openManually: (selection: OpenOverList) => void;
   /** Opens a listed skill as its row would, clearing any review asked for. */
@@ -599,21 +602,26 @@ function usePageSelection(input: {
     },
   );
   const skills = list?.skills ?? [];
-  const shown =
-    shownOverList(open, skills, deletedRows) ??
-    shownFromConfirmed(
-      open,
-      skills,
-      listState?.dataUpdateCount ?? 0,
-      confirmed,
-    );
   const writing = useSkillWriteOnItsWay(selectedSkillId(open));
-  const queue = useReviewQueue({ listing, open, shown, skills });
+  const queue = useReviewQueue({
+    listing,
+    open,
+    shown:
+      shownOverList(open, skills, deletedRows) ??
+      shownFromConfirmed(
+        open,
+        skills,
+        listState?.dataUpdateCount ?? 0,
+        confirmed,
+      ),
+    writing,
+    setOpen,
+  });
+  const { shown } = queue;
   const deletedRead = currentDeleted !== undefined || deletedRefused;
   if (closedByRefusal(open, list, shown, deletedRefused)) setOpen(null);
   else if (goneFromLists(open, list, shown, deletedRead))
-    // With a write on it still on its way, the person's own action took it.
-    setOpen(writing ? queue.afterDecision : { kind: "gone" });
+    setOpen(writing ? null : { kind: "gone" });
   else {
     const resolved =
       resolveChangedSelection(open, list) ??
@@ -640,6 +648,7 @@ function usePageSelection(input: {
     setOpen,
     shown,
     steps: queue.steps,
+    onDecided: queue.onDecided,
     openSkill,
     openManually,
     openListed: (skill) => {
@@ -654,31 +663,101 @@ function usePageSelection(input: {
 
 /**
  * The open review's way through Needs approval: its place among the changes
- * listed, and where its own decision moves it. It keeps the change as last
- * read, because the decision takes that change out of the list before the
- * review moves on from where it stood.
+ * listed, and the change that takes its place once its own decision lands.
+ * That change is read from the listing as the decision's write left it, and
+ * not before the listing has been read at all: an unread listing is not an
+ * empty queue. None left closes the review.
  */
 function useReviewQueue(input: {
   readonly listing: PickListing;
   readonly open: OpenOverList | null;
   readonly shown: ShownOverList | null;
-  readonly skills: readonly ListedSkill[];
+  readonly writing: boolean;
+  readonly setOpen: (selection: OpenOverList | null) => void;
 }): {
+  /**
+   * What the list shows for the selection, or the review held for its
+   * decision.
+   */
+  readonly shown: ShownOverList | null;
   readonly steps: ReviewSteps | null;
-  readonly afterDecision: OpenOverList | null;
+  readonly onDecided: () => void;
 } {
-  const { open, shown, skills } = input;
-  const lines = input.listing.list?.waiting ?? [];
-  const [lastReviewed, setLastReviewed] = useState<WaitingChange | null>(null);
-  if (
-    shown?.kind === "review" &&
-    shown.change.version !== lastReviewed?.version
-  )
-    setLastReviewed(shown.change);
+  const { open, setOpen } = input;
+  const lines = input.listing.list?.waiting;
+  const hold = useHeldReview(open, input.shown, input.writing);
+  if (hold.decided !== null && lines !== undefined) {
+    hold.release();
+    setOpen(reviewSteps(hold.decided, lines)?.next ?? null);
+  }
+  const shown = input.shown ?? hold.held;
+  const review = shown?.kind === "review" ? shown : null;
+  // A held review has left the list, and keeps its place until it moves on.
+  const counted =
+    review !== null &&
+    lines !== undefined &&
+    (hold.held !== null || isListed(review, lines));
   return {
-    steps: reviewSteps(open, lines),
-    afterDecision: reviewAfterDecision(open, lastReviewed, lines, skills),
+    shown,
+    steps: counted ? reviewSteps(review, lines) : null,
+    onDecided: hold.onDecided,
   };
+}
+
+type ReviewShown = Extract<ShownOverList, { readonly kind: "review" }>;
+
+/**
+ * The review kept on screen as last shown while its own decision is on its
+ * way, since the write takes its change out of the list first, and once the
+ * decision has landed (`decided`) until the page moves it on.
+ */
+function useHeldReview(
+  open: OpenOverList | null,
+  shown: ShownOverList | null,
+  writing: boolean,
+): {
+  readonly held: ReviewShown | null;
+  readonly decided: ReviewShown | null;
+  readonly onDecided: () => void;
+  readonly release: () => void;
+} {
+  const [lastShown, setLastShown] = useState<ReviewShown | null>(null);
+  // The selection the decision was made on, by reference: a step or a close
+  // since replaces it, and the decision then moves nothing.
+  const [decidedOn, setDecidedOn] = useState<OpenOverList | null>(null);
+  const review = shown?.kind === "review" ? shown : null;
+  if (review !== null && !sameChange(review, lastShown)) setLastShown(review);
+  const lastShownOpen = reviewOf(lastShown, open) ? lastShown : null;
+  const decided =
+    decidedOn !== null && decidedOn === open ? lastShownOpen : null;
+  const held =
+    review === null && (writing || decided !== null) ? lastShownOpen : null;
+  return {
+    held,
+    decided,
+    onDecided: () => setDecidedOn(open),
+    release: () => setDecidedOn(null),
+  };
+}
+
+function sameChange(review: ReviewShown, other: ReviewShown | null): boolean {
+  return (
+    other !== null &&
+    review.skill.skillId === other.skill.skillId &&
+    review.change.version === other.change.version
+  );
+}
+
+function reviewOf(
+  review: ReviewShown | null,
+  open: OpenOverList | null,
+): boolean {
+  return (
+    review !== null &&
+    open?.kind === "review" &&
+    review.skill.skillId === open.skillId &&
+    review.change.version === open.version
+  );
 }
 
 function useBellReview(
