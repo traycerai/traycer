@@ -15,6 +15,7 @@ import type {
   SkillsRoute,
 } from "@traycer-clients/shared/host-client/skills-request";
 import type { EnvironmentListResponseV11 } from "@traycer/protocol/host/environment/contracts";
+import type { ChatAppearance } from "@traycer/protocol/host/epic/chat-appearance";
 import { reachableHost } from "@/components/settings/environment/__tests__/mcp-skills-test-support";
 import {
   mountTeamPage,
@@ -57,7 +58,16 @@ export type SavedByAgent = {
 /** The answers of `contract.md`, as the server sends them. */
 export type Author = {
   readonly person: string | null;
-  readonly bot: { readonly name: string | null } | null;
+  /**
+   * The bot that made it, by its chat and its saved look (null for none); the
+   * name, the look and, from a server before they were sent, the chat are
+   * each null or absent for a bot this person cannot open.
+   */
+  readonly bot: {
+    readonly name: string | null;
+    readonly chatId?: string | null;
+    readonly appearance?: ChatAppearance | null;
+  } | null;
   readonly traycer?: boolean;
   /** Absent from a server that predates agents being recorded, read as null. */
   readonly agent?: SavedByAgent | null;
@@ -85,6 +95,8 @@ export type Place =
       /** The task the bot is in; a server from before it was sent leaves it out. */
       readonly taskId?: string | null;
       readonly name: string | null;
+      /** The bot's saved look, null for none; a server from before it was sent leaves it out. */
+      readonly appearance?: ChatAppearance | null;
     };
 
 export type WaitingChange = {
@@ -211,6 +223,10 @@ export type PlaceRow =
       readonly taskId: string;
       readonly chatId: string;
       readonly name: string;
+      /** The bot's saved look, null for none; a server from before it was sent leaves it out. */
+      readonly appearance?: ChatAppearance | null;
+      /** The bot's task, by name; a server from before it was sent leaves it out. */
+      readonly taskName?: string;
       readonly environment: PlaceEnvironment;
     };
 
@@ -245,6 +261,7 @@ export function taskRow(
   return { kind: "task", taskId, name, environment };
 }
 
+/** A bot's row as a server from before bots named their task and look answers it. */
 export function botRow(
   taskId: string,
   chatId: string,
@@ -252,6 +269,18 @@ export function botRow(
   environment: PlaceEnvironment,
 ): PlaceRow {
   return { kind: "bot", taskId, chatId, name, environment };
+}
+
+/** A bot's row as the server answers it now: with its task's name and its saved look, null for none. */
+export function taskBotRow(fields: {
+  readonly taskId: string;
+  readonly taskName: string;
+  readonly chatId: string;
+  readonly name: string;
+  readonly appearance: ChatAppearance | null;
+  readonly environment: PlaceEnvironment;
+}): PlaceRow {
+  return { kind: "bot", ...fields };
 }
 
 const MINUTE = 60_000;
@@ -269,8 +298,18 @@ export function byPerson(person: string): Author {
   return { person, bot: null, traycer: false };
 }
 
+/** A bot as a server from before its chat and look were sent names it. */
 export function byBot(name: string | null): Author {
   return { person: null, bot: { name }, traycer: false };
+}
+
+/** A bot as the server names it now: by its chat, with its saved look (null for none). */
+export function byBotChat(
+  chatId: string,
+  name: string | null,
+  appearance: ChatAppearance | null,
+): Author {
+  return { person: null, bot: { chatId, name, appearance }, traycer: false };
 }
 
 /** One change that took effect, as `activity` sends it. */
@@ -1104,11 +1143,33 @@ export function pickerRow(panel: HTMLElement, name: string): HTMLElement {
   return within(panel).getByRole("button", { name: new RegExp(`^${name}`) });
 }
 
-/** The open picker's rows by name, top to bottom. */
+/**
+ * The open picker's rows by name, top to bottom. A row's name is the first
+ * text it draws: a bot's sprite before it has none.
+ */
 export function pickerRowNames(panel: HTMLElement): string[] {
   return within(panel)
     .getAllByRole("listitem")
-    .map((item) => item.querySelector("span")?.textContent ?? "");
+    .map(
+      (item) =>
+        [...item.querySelectorAll("span")].find(
+          (span) =>
+            span.children.length === 0 && span.textContent.trim() !== "",
+        )?.textContent ?? "",
+    );
+}
+
+/**
+ * The figure the sprite of the bot `chatId` draws inside `root`, as markup:
+ * its saved look, or the one its id alone gives.
+ */
+export function spriteIn(
+  root: HTMLElement,
+  chatId: string,
+): string | undefined {
+  return within(root)
+    .getByTestId(`bot-mascot-${chatId}`)
+    .querySelector('svg[data-slot="bot-mascot"]')?.innerHTML;
 }
 
 /** Opens the picker from the button that reads `current` and picks the row `name`. */

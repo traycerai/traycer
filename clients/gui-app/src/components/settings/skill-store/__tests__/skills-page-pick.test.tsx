@@ -21,7 +21,6 @@ import {
   mountSkillsPageInApp,
   pickInPicker,
   placesInTwoEnvironments,
-  taskRow,
   unmountSkillsPage,
   waitingChange,
 } from "./skill-store-test-support";
@@ -37,6 +36,7 @@ vi.mock("@/components/diff/diff-content-primitive", async () => {
 afterEach(() => {
   unmountSkillsPage();
   resetSettingsOpenIntentForTests();
+  window.localStorage.clear();
 });
 
 /** Personal and Acme each have a skill of their own, so the page shows which environment it reads. */
@@ -82,6 +82,35 @@ describe("where the Skills page opens", () => {
         environmentId: ENVIRONMENT_ID,
       });
     });
+  });
+});
+
+describe("a bot pick stored by an earlier build", () => {
+  it("opens the page on that bot, which had no saved look to store", async () => {
+    const shell = shellOfTwoEnvironments();
+    // What an earlier build wrote: no look, as the pick has none to name.
+    window.localStorage.setItem(
+      String(useSkillsPickStore.persist.getOptions().name),
+      JSON.stringify({
+        state: {
+          pick: {
+            kind: "bot",
+            taskId: "task-roadmap",
+            chatId: "chat-scribe",
+            name: "Scribe",
+            environment: ACME_PLACE,
+          },
+        },
+        version: useSkillsPickStore.persist.getOptions().version,
+      }),
+    );
+    await useSkillsPickStore.persist.rehydrate();
+
+    mountSkillsPageInApp(shell, "admin");
+
+    expect(await screen.findByRole("button", { name: /^Scribe/ })).toBeTruthy();
+    expect(await findListRow("acme-notes")).toBeTruthy();
+    expect(screen.queryByText("own-notes")).toBeNull();
   });
 });
 
@@ -139,7 +168,12 @@ describe("the page and the sidebar's Environment picker", () => {
 
   it("shows the environment itself, and not a task in it, when the sidebar's picker is changed", async () => {
     useSkillsPickStore.setState({
-      pick: taskRow("task-journal", "Journal", PERSONAL_PLACE),
+      pick: {
+        kind: "task",
+        taskId: "task-journal",
+        name: "Journal",
+        environment: PERSONAL_PLACE,
+      },
     });
     mountSkillsPageInApp(shellOfTwoEnvironments(), "admin");
     await screen.findByRole("button", { name: /^Journal/ });

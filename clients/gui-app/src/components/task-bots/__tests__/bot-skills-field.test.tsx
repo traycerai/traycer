@@ -13,8 +13,10 @@ import {
   SkillStoreShell,
   botRow,
   signInAsPerson,
+  taskBotRow,
 } from "@/components/settings/skill-store/__tests__/skill-store-test-support";
 import { BotSkillsField } from "@/components/task-bots/bot-skills-field";
+import { OWN_LOOK } from "./chat-mark-fixture";
 import { useSettingsEnvironmentPickStore } from "@/stores/settings/settings-environment-pick-store";
 import { useSkillsPickStore } from "@/stores/settings/skills-pick-store";
 import { setSystemTabModalApi } from "@/stores/tabs/system-tab-modal-bridge";
@@ -53,11 +55,25 @@ function mountField(shell: SkillStoreShell): TeamPageHarness {
 }
 
 describe("a bot's Skills line", () => {
-  it("opens Settings on Skills with the bot picked, found by the search among its task's bots", async () => {
+  it("opens Settings on Skills with the bot picked, with its saved look, found by the search among its task's bots", async () => {
     const shell = new SkillStoreShell();
     shell.places = [
-      botRow(TASK_ID, "chat-other", "Courier", ACME_PLACE),
-      botRow(TASK_ID, "chat-scribe", "Scribe", ACME_PLACE),
+      taskBotRow({
+        taskId: TASK_ID,
+        taskName: "Roadmap",
+        chatId: "chat-other",
+        name: "Courier",
+        appearance: null,
+        environment: ACME_PLACE,
+      }),
+      taskBotRow({
+        taskId: TASK_ID,
+        taskName: "Roadmap",
+        chatId: "chat-scribe",
+        name: "Scribe",
+        appearance: OWN_LOOK,
+        environment: ACME_PLACE,
+      }),
     ];
     mountField(shell);
 
@@ -78,16 +94,21 @@ describe("a bot's Skills line", () => {
       taskId: TASK_ID,
       cursor: null,
     });
-    expect(useSkillsPickStore.getState().pick).toEqual(
-      botRow(TASK_ID, "chat-scribe", "Scribe", ACME_PLACE),
-    );
+    expect(useSkillsPickStore.getState().pick).toMatchObject({
+      kind: "bot",
+      taskId: TASK_ID,
+      chatId: "chat-scribe",
+      name: "Scribe",
+      appearance: OWN_LOOK,
+      environment: ACME_PLACE,
+    });
     expect(useSettingsEnvironmentPickStore.getState().pick).toEqual({
       kind: "team",
       environmentId: ACME_PLACE.environmentId,
     });
   });
 
-  it("follows the search's pages until it finds the bot", async () => {
+  it("follows the search's pages until it finds the bot, which a server that sends no saved look names with none", async () => {
     const shell = new SkillStoreShell();
     shell.placesPageSize = 1;
     shell.places = [
@@ -101,9 +122,14 @@ describe("a bot's Skills line", () => {
       .click(screen.getByRole("button", { name: "Browse" }));
 
     await waitFor(() => {
-      expect(useSkillsPickStore.getState().pick).toEqual(
-        botRow(TASK_ID, "chat-scribe", "Scribe", ACME_PLACE),
-      );
+      expect(useSkillsPickStore.getState().pick).toMatchObject({
+        kind: "bot",
+        taskId: TASK_ID,
+        chatId: "chat-scribe",
+        name: "Scribe",
+        appearance: null,
+        environment: ACME_PLACE,
+      });
     });
     expect(shell.callsTo("places").map((call) => call.body.cursor)).toEqual([
       null,
