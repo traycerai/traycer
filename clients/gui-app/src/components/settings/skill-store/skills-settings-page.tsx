@@ -158,9 +158,13 @@ function BotPickFollowsItsRow(props: { readonly pick: BotPick }): null {
     environmentId: null,
     taskId: pick.taskId,
   });
-  const row = bots.data?.pages
-    .flatMap((page) => page.rows)
-    .find((place) => place.kind === "bot" && place.chatId === pick.chatId);
+  // Rows a previous mount read are still cached when this one first renders;
+  // only this mount's own read is newer than the pick.
+  const row = bots.isFetchedAfterMount
+    ? bots.data?.pages
+        .flatMap((page) => page.rows)
+        .find((place) => place.kind === "bot" && place.chatId === pick.chatId)
+    : undefined;
   // A refresh, not the person's choice: only its environment, if that
   // changed, moves the sidebar.
   useEffect(() => {
