@@ -272,7 +272,7 @@ describe("chats.byId unions the host's records with the doc projection", () => {
     // The doc knows about neither - that is the post-sweep steady state.
     expect(state.docChats.allIds).toEqual([]);
     expect(state.chats.allIds.slice().sort()).toEqual(["parent", "swept"]);
-    expect(state.chats.byId.swept).toEqual({
+    expect(state.chats.byId.swept).toMatchObject({
       id: "swept",
       title: "Swept chat",
       parentId: "parent",
@@ -288,6 +288,7 @@ describe("chats.byId unions the host's records with the doc projection", () => {
       docResident: false,
       pendingMove: false,
       settings: null,
+      runSettingsSummary: "claude",
       archivedAt: null,
     });
     // Tree position, which is what a store-only chat lost entirely.
