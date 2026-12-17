@@ -912,19 +912,16 @@ First edits of an absent model-routing item start from the selected
 environment's default draft. Resetting a saved policy deletes the item.
 Host-source panels preserve their existing behavior.
 
-Providers, on cloud-backed Personal or a team, lists every provider in the
-rail from `lg` up. Below `lg` that rail is one full-width `SettingsMasterSelect`
-labelled **Provider**. The header does not link to Secrets, and the pane has
-no keys list. Tabs are **Plans & limits**, **Env**, **MCP**, and **Pack
-version** when the provider has pack ids. A rate-limit card with no
-linked plan shows no empty-state sentence. Profiles is one **Profile** picker
-under
-**Profiles**; the selected profile's account name stays under it, and Use is a
-switch when the person can edit, otherwise On or Off as text. The executable
-path and version stay inside the rate-limit card. A rail subtitle reads **key**
-when a live key is set. When the provider has no profiles or linked plan,
-the rail can report **local sign-in** or **not signed in** from the computers'
-answers.
+Providers uses one searchable rail, provider header and section bar for
+Local, Personal and teams. A filter only changes which rows the rail shows.
+The selected computer supplies enablement and supported sections. An unknown
+enablement state appears under All only. Environment profiles, keys, variables
+and MCP remain available without a connected computer. **CLI & Args** includes
+the saved pack policy when the selected computer reports a pack.
+Viewers can navigate sections and inspect profiles, including disabled ones.
+They cannot change settings, toggle profiles or start sign-ins. The Account
+tab shows key status without an editable field for team viewers.
+
 Environment controls use the persisted configuration. MCP rows expose the
 server id and tool toggles; declarations and Add are absent. Provider Details
 uses the persisted kind and key. Personal rows offer it only when applied-item

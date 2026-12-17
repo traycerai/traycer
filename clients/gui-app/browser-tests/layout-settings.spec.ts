@@ -21,7 +21,7 @@ test.describe.configure({ mode: "default" });
 // (`settingsApp`). What is checked here is what jsdom cannot decide: where
 // things land, what fits in what, which control a width draws, and real
 // pointer, wheel and focus input. One test loads the REAL Settings > Providers
-// panel instead (`panel=providers`), to select a provider from its phone rail.
+// panel instead (`panel=providers`), to follow a provider selection from phone to desktop.
 //
 // WHAT IS NOT CHECKED HERE, AND WHERE IT LIVES INSTEAD (all jsdom):
 //  - every setting does something ("every setting changes the app column"):
@@ -400,8 +400,8 @@ function providerSelect(page: Page): Locator {
   return page.locator(PANE).getByRole("combobox", { name: "Provider" });
 }
 
-test.describe("below md, the Providers page's rail", () => {
-  test("selects a provider and shows its pane", async ({
+test.describe("the Providers page's rail", () => {
+  test("selects a provider and shows its pane across phone and desktop widths", async ({
     browser,
     baseURL,
   }) => {
@@ -439,6 +439,25 @@ test.describe("below md, the Providers page's rail", () => {
         }),
         "selecting Claude Code does not show its detail pane",
       ).toBeVisible();
+      await page.setViewportSize(DESKTOP);
+      await expect(select).toBeHidden();
+      await expect(
+        rail.getByRole("textbox", { name: "Search providers" }),
+      ).toBeVisible();
+      const selected = rail.getByRole("button", { name: /^Claude Code/ });
+      await expect(selected).toHaveAttribute("aria-current", "true");
+      const sections = page.locator(PANE).getByRole("tablist");
+      await expect(
+        sections.getByRole("tab", { name: "Profiles & Limits" }),
+      ).toBeVisible();
+      await expect(
+        sections.getByRole("tab", { name: "CLI & Args" }),
+      ).toBeVisible();
+      const railBox = await rail.boundingBox();
+      const tabsBox = await sections.boundingBox();
+      if (railBox === null || tabsBox === null)
+        throw new Error("Missing Providers navigation");
+      expect(tabsBox.x).toBeGreaterThanOrEqual(railBox.x + railBox.width);
       expect(
         errors,
         "the Providers page raised an uncaught error or an unhandled rejection during the test",

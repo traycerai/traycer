@@ -1,8 +1,6 @@
 import { useState, type ReactNode } from "react";
 import { useQueryClient } from "@tanstack/react-query";
-import { toast } from "sonner";
 import { releasedManagedProfileValue } from "@traycer-clients/shared/environment/authn-environment-schemas";
-import { PROFILE_RECORD_FAILURE_COPY } from "@traycer-clients/shared/host-client/profile-record-actions";
 import {
   providerProfileAccentColorSchema,
   type ProviderProfile,
@@ -55,12 +53,7 @@ function pickerProfile(item: ConfigurationItem): ProviderProfile {
   };
 }
 
-/**
- * A team's profiles in the personal profile picker. An editor turns each
- * profile on or off from its row and manages the selected one; a reader has the
- * switch too, and the host's refusal answers its press, with no Manage profile. A team profile has no sign-in, so there is
- * no Add a profile and no Sign in.
- */
+/** A viewer can inspect disabled profiles without changing their availability. */
 export function ConfigurationProfiles(props: {
   readonly providerLabel: string;
   readonly profiles: readonly ConfigurationItem[];
@@ -74,15 +67,11 @@ export function ConfigurationProfiles(props: {
   const source = useConfigurationSource();
   const canEdit = useCanEditConfiguration();
   const queries = useQueryClient();
-  // A reader's refused press says the permission sentence, not the generic save failure: this
-  // write keeps the refusal out of the shared toast and says the sentence itself. An editor's
-  // stale press is the page line's, as before.
   const setEnabledPut = useEnvironmentCloudMutation({
     method: "environment.configuration.items.put",
     mutationKey: environmentMutationKeys.configurationItemsPut(),
     errorMessage: "Couldn't save these settings.",
     invalidateMethods: [],
-    silentCodes: canEdit ? [] : ["E_ROLE_FORBIDDEN"],
   });
   const [pickedKey, setPickedKey] = useState<string | null>(
     props.focusProfileKey ?? null,
@@ -115,7 +104,7 @@ export function ConfigurationProfiles(props: {
   const profiles = props.profiles.map(pickerProfile);
   const value = configurationProfileValueSchema.parse(selected.value);
   const setEnabled = (profileId: string | null, enabled: boolean): void => {
-    if (source.kind !== "pool" || setEnabledPut.isPending) return;
+    if (!canEdit || source.kind !== "pool" || setEnabledPut.isPending) return;
     const item = props.profiles.find(
       (candidate) => candidate.key === profileId,
     );
@@ -137,19 +126,10 @@ export function ConfigurationProfiles(props: {
       },
       {
         onSuccess: (result) => {
-          // authn's 403 on an item write is an answer, not an error. A reader's refusal says the
-          // sentence and leaves nothing on the page: stored, it would read as lost access if the
-          // reader is promoted while the page is open.
-          if (!canEdit && result.outcome === "forbidden")
-            toast.error(PROFILE_RECORD_FAILURE_COPY.forbidden);
-          else props.onOutcome(result);
+          props.onOutcome(result);
           reread();
         },
-        onError: (error) => {
-          if (!canEdit && error.code === "E_ROLE_FORBIDDEN")
-            toast.error(PROFILE_RECORD_FAILURE_COPY.forbidden);
-          reread();
-        },
+        onError: reread,
       },
     );
   };
@@ -175,7 +155,7 @@ export function ConfigurationProfiles(props: {
         usagePresentation={null}
         eligibilityControls={{
           pending: () => setEnabledPut.isPending,
-          disabledReason: () => null,
+          disabledReason: () => (canEdit ? null : "You have view-only access."),
           onSetEnabled: setEnabled,
         }}
         admissionByProfileId={null}

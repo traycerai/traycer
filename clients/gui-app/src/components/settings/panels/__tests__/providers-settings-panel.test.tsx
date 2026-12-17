@@ -1265,7 +1265,7 @@ vi.mock("@/components/ui/dropdown-menu", async () => ({
 
 // These broad panel cases cover provider settings, not the separate Details
 // drawer. Its subject gate is exercised with a real team environment in the
-// TeamProviders suite; keep this host-scoped harness from issuing an unrelated
+// EnvironmentProviderSource suite; keep this host-scoped harness from issuing an unrelated
 // environment lookup for every selected profile.
 vi.mock(
   "@/components/settings/details/use-provider-row-details-subject",
@@ -1525,12 +1525,12 @@ vi.mock(
 // it would take the link.
 const teamPage = vi.hoisted(() => ({ drawn: false }));
 vi.mock(
-  "@/components/settings/environment/team-providers",
+  "@/components/settings/environment/environment-provider-source",
   async (importOriginal) => ({
     ...(await importOriginal<
-      typeof import("@/components/settings/environment/team-providers")
+      typeof import("@/components/settings/environment/environment-provider-source")
     >()),
-    TeamProviders: () => {
+    EnvironmentProviderSource: () => {
       teamPage.drawn = true;
       return <div data-testid="team-providers-page" />;
     },

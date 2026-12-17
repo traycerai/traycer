@@ -12,7 +12,7 @@ import type { EnvironmentHostListResponseV12 } from "@traycer/protocol/host/envi
 import type { EnvironmentProfileRecords } from "@traycer-clients/shared/host-client/profile-record-actions";
 import { environmentCloudQuery } from "@/hooks/environment/use-environment-cloud";
 import { cloudProviderKeyKeys } from "@/lib/query-keys/cloud-provider-key-keys";
-import { TeamProviders } from "@/components/settings/environment/team-providers";
+import { EnvironmentProviderSource } from "@/components/settings/environment/environment-provider-source";
 import { RetryableTransportError } from "@traycer-clients/shared/host-transport/host-messenger";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import { useProvidersFocusStore } from "@/stores/settings/providers-focus-store";
@@ -309,7 +309,7 @@ describe("team Providers usage sign-in", () => {
       }),
     });
     seedLocalSignInProfileRecords(harness);
-    render(<TeamProviders />, { wrapper: harness.Wrapper });
+    render(<EnvironmentProviderSource />, { wrapper: harness.Wrapper });
 
     const profileTrigger = await screen.findByRole("button", {
       name: "Antigravity profile: Team Antigravity",
@@ -417,7 +417,7 @@ describe("team Providers usage sign-in", () => {
       },
     });
     seedLocalSignInProfileRecords(harness);
-    render(<TeamProviders />, { wrapper: harness.Wrapper });
+    render(<EnvironmentProviderSource />, { wrapper: harness.Wrapper });
 
     await waitFor(() => {
       expect(
@@ -523,7 +523,7 @@ describe("team Providers usage sign-in", () => {
       const spine = requireTeamHostBinding().hostClient;
       const studio = spine.createRequesterForHostId(host.hostId);
       const dispatches = vi.spyOn(spine, "requestForWithOptions");
-      render(<TeamProviders />, { wrapper: harness.Wrapper });
+      render(<EnvironmentProviderSource />, { wrapper: harness.Wrapper });
 
       const heldStart = studio.request("providers.startLogin", {
         providerId: "antigravity",
@@ -646,7 +646,7 @@ describe("team Providers usage sign-in", () => {
       },
     });
     seedLocalSignInProfileRecords(harness);
-    render(<TeamProviders />, { wrapper: harness.Wrapper });
+    render(<EnvironmentProviderSource />, { wrapper: harness.Wrapper });
 
     await userEvent.click(
       await screen.findByRole("button", {
@@ -746,7 +746,7 @@ describe("team Providers usage sign-in", () => {
       },
     });
     seedLocalSignInProfileRecords(harness);
-    render(<TeamProviders />, { wrapper: harness.Wrapper });
+    render(<EnvironmentProviderSource />, { wrapper: harness.Wrapper });
 
     await userEvent.click(
       await screen.findByRole("button", {
@@ -849,7 +849,7 @@ describe("team Providers usage sign-in", () => {
       },
     });
     seedLocalSignInProfileRecords(harness);
-    render(<TeamProviders />, { wrapper: harness.Wrapper });
+    render(<EnvironmentProviderSource />, { wrapper: harness.Wrapper });
 
     await userEvent.click(
       await screen.findByRole("button", {
@@ -918,7 +918,7 @@ describe("team Providers usage sign-in", () => {
         },
       });
       seedLocalSignInProfileRecords(harness);
-      render(<TeamProviders />, { wrapper: harness.Wrapper });
+      render(<EnvironmentProviderSource />, { wrapper: harness.Wrapper });
       await userEvent.click(
         await screen.findByRole("button", {
           name: "Antigravity profile: Team Antigravity",
@@ -945,7 +945,7 @@ describe("team Providers usage sign-in", () => {
   it("opens the team profile's sign-in from a popover or comparison focus for an editor", async () => {
     const harness = await mountTeamAntigravity("editor", [reachableHost], {});
     armUsageSignInFocus(TEAM_PROFILE_ID);
-    render(<TeamProviders />, { wrapper: harness.Wrapper });
+    render(<EnvironmentProviderSource />, { wrapper: harness.Wrapper });
 
     const dialog = await screen.findByRole("dialog", {
       name: "Sign in again",
@@ -960,7 +960,7 @@ describe("team Providers usage sign-in", () => {
   it("opens the same sign-in from the team quota card's line for an editor", async () => {
     const harness = await mountTeamAntigravity("editor", [reachableHost], {});
     useProvidersFocusStore.getState().setFocusHarnessId("antigravity");
-    render(<TeamProviders />, { wrapper: harness.Wrapper });
+    render(<EnvironmentProviderSource />, { wrapper: harness.Wrapper });
 
     await userEvent.click(
       await screen.findByRole("button", { name: SIGN_IN_LINE }),
@@ -1009,7 +1009,7 @@ describe("team Providers usage sign-in", () => {
       ),
     };
     useProvidersFocusStore.getState().setFocusHarnessId("antigravity");
-    render(<TeamProviders />, { wrapper: harness.Wrapper });
+    render(<EnvironmentProviderSource />, { wrapper: harness.Wrapper });
     await screen.findByRole("button", {
       name: "Antigravity profile: Recorded account",
     });
@@ -1048,7 +1048,7 @@ describe("team Providers usage sign-in", () => {
     hostPersonNotice.current = "waiting";
     const harness = await mountTeamAntigravity("editor", [reachableHost], {});
     useProvidersFocusStore.getState().setFocusHarnessId("antigravity");
-    render(<TeamProviders />, { wrapper: harness.Wrapper });
+    render(<EnvironmentProviderSource />, { wrapper: harness.Wrapper });
 
     await act(async () => {
       await vi.advanceTimersByTimeAsync(5_001);
@@ -1081,7 +1081,7 @@ describe("team Providers usage sign-in", () => {
       body: recordWith("waiting"),
     };
     armUsageSignInFocus(TEAM_PROFILE_ID);
-    render(<TeamProviders />, { wrapper: harness.Wrapper });
+    render(<EnvironmentProviderSource />, { wrapper: harness.Wrapper });
 
     await act(async () => {
       await vi.advanceTimersByTimeAsync(5_001);
@@ -1111,7 +1111,7 @@ describe("team Providers usage sign-in", () => {
   it("gives a viewer a disabled quota line and no dialog, for the line and for a focus request", async () => {
     const harness = await mountTeamAntigravity("viewer", [reachableHost], {});
     armUsageSignInFocus(TEAM_PROFILE_ID);
-    render(<TeamProviders />, { wrapper: harness.Wrapper });
+    render(<EnvironmentProviderSource />, { wrapper: harness.Wrapper });
 
     const line = await screen.findByRole("button", { name: SIGN_IN_LINE });
     expect(line.hasAttribute("disabled")).toBe(true);
@@ -1141,7 +1141,7 @@ describe("team Providers usage sign-in", () => {
       profileId: TEAM_PROFILE_ID,
       startSignIn: true,
     });
-    render(<TeamProviders />, { wrapper: harness.Wrapper });
+    render(<EnvironmentProviderSource />, { wrapper: harness.Wrapper });
 
     await waitFor(() => {
       expect(hostIdsOf(harness, "providers.list")).toEqual(
@@ -1187,7 +1187,7 @@ describe("team Providers usage sign-in", () => {
       profileId: TEAM_PROFILE_ID,
       startSignIn: true,
     });
-    render(<TeamProviders />, { wrapper: harness.Wrapper });
+    render(<EnvironmentProviderSource />, { wrapper: harness.Wrapper });
 
     // The page settles on the host it can view, and nothing asks for a login.
     await screen.findByRole("button", { name: SIGN_IN_LINE });
@@ -1203,7 +1203,7 @@ describe("team Providers usage sign-in", () => {
     async function openAttempt(hosts: readonly EnvironmentHostRecordV12[]) {
       const harness = await mountTeamAntigravity("editor", hosts, {});
       armUsageSignInFocus(TEAM_PROFILE_ID);
-      render(<TeamProviders />, { wrapper: harness.Wrapper });
+      render(<EnvironmentProviderSource />, { wrapper: harness.Wrapper });
       await waitFor(() => {
         expect(harness.paramsOf("providers.startLogin")).toHaveLength(1);
       });
@@ -1306,7 +1306,7 @@ it("routes the named account after refreshing an older Team host list", async ()
   });
   // The parent has placed the link on this Team page.
   useProvidersFocusStore.getState().clearFocusHostId();
-  render(<TeamProviders />, { wrapper: harness.Wrapper });
+  render(<EnvironmentProviderSource />, { wrapper: harness.Wrapper });
 
   // The real host-list observer refreshes the prior listing.
   await waitFor(

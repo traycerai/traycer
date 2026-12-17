@@ -61,7 +61,7 @@ export function CloudProviderApiKeySection(props: {
     return null;
   return (
     <CloudProviderApiKeyField
-      key={`${props.scope.viewerId}:${props.scope.identityGeneration}:${props.scope.environmentId}:${props.providerId}`}
+      key={`${props.scope.canEdit}:${props.scope.viewerId}:${props.scope.identityGeneration}:${props.scope.environmentId}:${props.providerId}`}
       scope={props.scope}
       providerId={props.providerId}
       query={props.query}
@@ -74,6 +74,7 @@ function CloudProviderApiKeyField(props: {
   readonly providerId: ProviderKeyProviderId;
   readonly query: UseQueryResult<EnvironmentProfileRecords, HostRpcError>;
 }): ReactNode {
+  const source = useConfigurationSource();
   const inputId = useId();
   const [draft, setDraft] = useState("");
   const submitted = useSubmittedSecretInput<string>(
@@ -104,6 +105,12 @@ function CloudProviderApiKeyField(props: {
     (record) =>
       record.providerId === props.providerId && record.state === "live",
   );
+  if (
+    source.kind === "pool" &&
+    source.configuration === "team" &&
+    !props.scope.canEdit
+  )
+    return <p className="text-ui-sm">{configured ? "Key set" : "Not set"}</p>;
   const refusal = providerApiKeyRefusal(props.providerId, draft);
   const disabled = !props.scope.canEdit || mutation.isPending;
   const pendingAction = mutation.isPending ? mutation.variables.action : null;
