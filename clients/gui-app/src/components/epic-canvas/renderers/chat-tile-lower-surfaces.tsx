@@ -1370,6 +1370,7 @@ function courierLineParts(input: {
             workers={workers[shownList]}
             stopTargets={input.stopTargets}
             self={self}
+            surface="dock"
           />
         ),
     },

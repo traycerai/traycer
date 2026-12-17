@@ -107,6 +107,13 @@ for (const size of [
       await expect(
         page.locator(ROWS).nth(5).getByTestId("courier-worker-model"),
       ).toHaveCount(0);
+      if (size.isMobile) {
+        const noModelHeight = await page
+          .locator(ROWS)
+          .nth(5)
+          .evaluate((row) => row.getBoundingClientRect().height);
+        expect(Math.abs(noModelHeight - 44)).toBeLessThanOrEqual(1);
+      }
       await open(page, { ...size, models: true, nomodel: false });
       await expect(page.locator(ROWS)).toHaveCount(5);
       if (size.isMobile) {
@@ -135,6 +142,69 @@ for (const size of [
             );
           }, '[data-testid="courier-worker-model"]'),
         ).toBe(true);
+      }
+      if (size.isMobile) {
+        const phoneMetrics = await page.locator(ROWS).evaluateAll((rows) =>
+          rows.map((row) => {
+            const title = row.querySelector("[data-worker-open]");
+            const titleText = title?.querySelector("span") ?? title;
+            const model = row.querySelector(
+              '[data-testid="courier-worker-model"]',
+            );
+            const state = row.querySelector("small");
+            if (titleText === null || model === null || state === null)
+              throw new Error("touch row is missing title, model, or state");
+            const titleStyle = getComputedStyle(titleText);
+            const lineHeight = parseFloat(titleStyle.lineHeight);
+            return {
+              modelTop: model.getBoundingClientRect().top,
+              modelLeft: model.getBoundingClientRect().left,
+              titleTop: titleText.getBoundingClientRect().top,
+              titleBottom: titleText.getBoundingClientRect().bottom,
+              titleLeft: titleText.getBoundingClientRect().left,
+              titleScrollHeight: titleText.scrollHeight,
+              titleLineHeight: lineHeight,
+              stateTop: state.getBoundingClientRect().top,
+            };
+          }),
+        );
+        for (const metric of phoneMetrics) {
+          expect(metric.titleScrollHeight).toBeLessThanOrEqual(
+            metric.titleLineHeight + 1,
+          );
+          expect(metric.modelTop).toBeGreaterThanOrEqual(metric.titleBottom);
+          expect(
+            Math.abs(metric.modelLeft - metric.titleLeft),
+          ).toBeLessThanOrEqual(2);
+          expect(
+            Math.abs(metric.stateTop - metric.titleTop),
+          ).toBeLessThanOrEqual(2);
+        }
+        const list = page.locator(LIST);
+        await list.evaluate((element) => {
+          element.scrollTop = element.scrollHeight;
+        });
+        await nextFrames(page, 2);
+        const stopAllMetrics = await list.evaluate((element) => {
+          const button = element.querySelector(
+            '[data-testid="courier-workers-stop-all"]',
+          );
+          if (button === null) throw new Error("worker list lacks Stop all");
+          const listRect = element.getBoundingClientRect();
+          const buttonRect = button.getBoundingClientRect();
+          return {
+            listTop: listRect.top,
+            listBottom: listRect.bottom,
+            buttonTop: buttonRect.top,
+            buttonBottom: buttonRect.bottom,
+          };
+        });
+        expect(stopAllMetrics.buttonTop).toBeGreaterThanOrEqual(
+          stopAllMetrics.listTop,
+        );
+        expect(stopAllMetrics.buttonBottom).toBeLessThanOrEqual(
+          stopAllMetrics.listBottom,
+        );
       }
       const metrics = await page.locator(ROWS).evaluateAll((rows) =>
         rows.map((row) => {
@@ -168,9 +238,13 @@ for (const size of [
         }),
       );
       for (const metric of metrics) {
-        expect(
-          metric.titleScroll <= metric.titleClient || !metric.modelShown,
-        ).toBe(true);
+        // With a mouse the name comes first; on touch the model has its own
+        // line and the name is cut on its one line (asserted above).
+        if (!size.isMobile) {
+          expect(
+            metric.titleScroll <= metric.titleClient || !metric.modelShown,
+          ).toBe(true);
+        }
         if (metric.modelShown)
           expect(metric.modelWidth).toBeGreaterThanOrEqual(
             metric.minimumModelWidth - 0.5,

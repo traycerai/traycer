@@ -180,6 +180,7 @@ function PhoneDockHarness(props: PhoneDockHarnessProps) {
                 epicId={EPIC_ID}
                 chatId={CHAT_ID}
                 self={SAMPLE_SELF_AGENT}
+                surface="dock"
                 list={shownWorkerList}
                 listId={workerListId}
                 workers={workers[shownWorkerList]}

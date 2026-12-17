@@ -213,6 +213,7 @@ function UnifiedChipDockHarness(props: {
           epicId={props.epicId}
           chatId={props.chatId}
           self={SAMPLE_SELF_AGENT}
+          surface="dock"
           list={shownWorkerList}
           listId={workerListId}
           workers={WORKERS[shownWorkerList]}
