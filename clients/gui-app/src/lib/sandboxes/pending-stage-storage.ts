@@ -447,6 +447,7 @@ function webLocks(): LockManager | undefined {
 interface LiveHold {
   readonly name: string;
   owner: string;
+  lease: object;
   readonly release: () => Promise<void>;
 }
 
@@ -496,12 +497,24 @@ async function takeLiveLock(
   };
 }
 
+function releaseIfLease(
+  surfaceKey: string,
+  entry: LiveHold,
+  lease: object,
+): () => Promise<void> {
+  return () => {
+    if (liveHolds.get(surfaceKey) !== entry || entry.lease !== lease)
+      return Promise.resolve();
+    liveHolds.delete(surfaceKey);
+    return entry.release();
+  };
+}
+
 /**
- * Takes, or keeps, the live hold on `userId`'s request on `anchor` for the
- * run keyed `owner` on `surfaceKey`. Returns a release callback for the hold
- * this call installed (no-op if superseded, or if the surface already held
- * that lock), or `null` while another window holds it or `isCurrent()` turns
- * false.
+ * Takes, or adopts, the live hold on `userId`'s request on `anchor` for the
+ * run keyed `owner` on `surfaceKey`. Returns a lease-gated release callback
+ * for this call's hold (no-op if superseded or adopted by a newer call), or
+ * `null` while another window holds it or `isCurrent()` turns false.
  */
 export async function holdTerminalRequestLive(input: {
   readonly surfaceKey: string;
@@ -515,8 +528,10 @@ export async function holdTerminalRequestLive(input: {
   const name = liveLockName(terminalRequestKey(userId, anchor));
   const held = liveHolds.get(surfaceKey);
   if (held?.name === name) {
+    const lease = {};
     held.owner = owner;
-    return () => Promise.resolve();
+    held.lease = lease;
+    return releaseIfLease(surfaceKey, held, lease);
   }
   await releaseTerminalRequestLive(surfaceKey, null);
   if (!isCurrent()) return null;
@@ -527,14 +542,11 @@ export async function holdTerminalRequestLive(input: {
     return null;
   }
   const previous = liveHolds.get(surfaceKey);
-  const entry: LiveHold = { name, owner, release };
+  const lease = {};
+  const entry: LiveHold = { name, owner, lease, release };
   liveHolds.set(surfaceKey, entry);
   if (previous !== undefined) void previous.release();
-  return () => {
-    if (liveHolds.get(surfaceKey) !== entry) return Promise.resolve();
-    liveHolds.delete(surfaceKey);
-    return entry.release();
-  };
+  return releaseIfLease(surfaceKey, entry, lease);
 }
 
 /**

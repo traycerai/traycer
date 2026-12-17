@@ -5,17 +5,20 @@ import { openLandingStagedTerminal } from "@/components/composer/use-staged-sand
 import { useLandingReturnedSandbox } from "@/hooks/sandboxes/use-returned-sandbox-stage";
 import { installFakeWebLocks } from "@/lib/persist/test-support/fake-web-locks";
 import {
+  holdTerminalRequestLive,
   readTerminalRequest,
   swapTerminalRequest,
 } from "@/lib/sandboxes/pending-stage-storage";
 import {
   runStagedSandbox,
+  stagedRunActive,
   type StagedSandboxRunDeps,
 } from "@/lib/sandboxes/staged-sandbox-run";
 import {
   holdHandoffOwner,
   ownerGoneOnUnmount,
   readStagedSandbox,
+  stagedCreateNeedsFreshKey,
   useStagedSandboxStore,
 } from "@/stores/composer/staged-sandbox-store";
 import {
@@ -66,6 +69,7 @@ function installLocks() {
   const recorded: Promise<unknown>[] = [];
   const traps: Array<{
     readonly match: (name: string) => boolean;
+    readonly after: boolean;
     readonly requested: PromiseWithResolvers<void>;
     readonly release: PromiseWithResolvers<void>;
   }> = [];
@@ -82,10 +86,19 @@ function installLocks() {
         Promise.resolve(
           Reflect.apply(original, manager, [name, second, third]),
         );
-      const promise =
-        trap === null
-          ? run()
-          : (trap.requested.resolve(), trap.release.promise.then(run));
+      let promise: Promise<unknown>;
+      if (trap === null) {
+        promise = run();
+      } else if (trap.after) {
+        promise = run().then(async (value) => {
+          trap.requested.resolve();
+          await trap.release.promise;
+          return value;
+        });
+      } else {
+        trap.requested.resolve();
+        promise = trap.release.promise.then(run);
+      }
       recorded.push(promise);
       return promise;
     },
@@ -95,23 +108,35 @@ function installLocks() {
     locks.releaseAll();
     locks.restore();
   });
+  const addTrap = (match: (name: string) => boolean, after: boolean) => {
+    const requested = Promise.withResolvers<void>();
+    const release = Promise.withResolvers<void>();
+    traps.push({ match, after, requested, release });
+    onTestFinished(() => {
+      release.resolve();
+    });
+    return {
+      requested: requested.promise,
+      release: (): void => {
+        release.resolve();
+      },
+    };
+  };
   return {
     locks,
     mark: (): number => recorded.length,
-    /** Pauses the next lock request matching `match` until `release()` is called. */
-    pauseNext: (match: (name: string) => boolean) => {
-      const requested = Promise.withResolvers<void>();
-      const release = Promise.withResolvers<void>();
-      traps.push({ match, requested, release });
-      onTestFinished(() => {
-        release.resolve();
-      });
-      return {
-        requested: requested.promise,
-        release: (): void => {
-          release.resolve();
-        },
-      };
+    /** Pauses the next lock request matching `match` before it runs. */
+    pauseNext: (match: (name: string) => boolean) => addTrap(match, false),
+    /** Pauses the next lock request matching `match` after its callback ran, before it resolves. */
+    pauseAfterNext: (match: (name: string) => boolean) => addTrap(match, true),
+    /** Waits until every lock request started since `mark` (including follow-ups) has settled. */
+    drainFrom: async (mark: number): Promise<void> => {
+      let seen = mark;
+      while (seen < recorded.length) {
+        const batch = recorded.slice(seen);
+        seen = recorded.length;
+        await Promise.allSettled(batch);
+      }
     },
     /** Waits until a lock was asked for since `mark`, and every such ask has answered. */
     settled: async (mark: number): Promise<void> => {
@@ -833,6 +858,213 @@ describe("Start Page anchor preservation, rejoin during prepareCreate, and termi
         { timeout: 1_000 },
       );
       await vi.waitFor(() => expect(locks.heldNames()).toEqual([]));
+    },
+  );
+});
+
+describe("concurrent double-click rejoins, live-hold leases, and pre-entry Cancel + re-press", () => {
+  const target = { ...PERSONAL_NEW, name: "rejoin-double-target" };
+
+  async function cancelledLiveRunOnTab(name: string) {
+    signIn();
+    const tools = installLocks();
+    const tab = tabSurfaceKey("new-terminal", name);
+    const answer = Promise.withResolvers<SandboxCreateFetchResult>();
+    const a = harness({ createSandbox: () => answer.promise }, true, 1_000_000);
+    useStagedSandboxStore.getState().stage(tab, target);
+    const first = press(tab, "task-double", a.deps, THIS_WINDOW);
+    onTestFinished(async () => {
+      answer.resolve(LOST);
+      await first;
+      useStagedSandboxStore.getState().clear(tab);
+    });
+    await vi.waitFor(() => expect(a.auth.requests).toHaveLength(1));
+    const key = a.auth.requests[0].clientRequestId;
+    if (!key) throw new Error("expected a terminal create key");
+    useStagedSandboxStore.getState().cancel(tab);
+    await vi.waitFor(() =>
+      expect(readTerminalRequest("user-a", tab)).toBeNull(),
+    );
+    await vi.waitFor(() => expect(tools.locks.heldNames()).toEqual([]));
+    return { tools, tab, key, a };
+  }
+
+  it("keeps the saved key and live lock when a double-click rejoin lands after Click 1 wrote K1", async () => {
+    const { tools, tab, key, a } = await cancelledLiveRunOnTab(
+      "tab-double-rejoin-after-write",
+    );
+    const afterWrite = tools.pauseAfterNext(
+      (name) => !name.startsWith("traycer:terminal-live:"),
+    );
+
+    const click1 = press(tab, "task-double", a.deps, THIS_WINDOW);
+    await afterWrite.requested;
+    const click2 = press(tab, "task-double", a.deps, THIS_WINDOW);
+    const mark = tools.mark();
+    afterWrite.release();
+    await Promise.all([click1, click2]);
+    await tools.drainFrom(mark);
+
+    expect(readStagedSandbox(tab)?.phase).toBe("creating");
+    expect(readTerminalRequest("user-a", tab)?.clientRequestId).toBe(key);
+    expect(
+      tools.locks
+        .heldNames()
+        .some(
+          (name) =>
+            name.startsWith("traycer:terminal-live:") &&
+            name.includes("tab-double-rejoin-after-write"),
+        ),
+    ).toBe(true);
+  });
+
+  it("keeps the live lock held against another window when a double-click rejoin lands before Click 1 writes", async () => {
+    const { tools, tab, key, a } = await cancelledLiveRunOnTab(
+      "tab-double-rejoin-before-write",
+    );
+    const beforeWrite = tools.pauseNext(
+      (name) => !name.startsWith("traycer:terminal-live:"),
+    );
+
+    const click1 = press(tab, "task-double", a.deps, THIS_WINDOW);
+    await beforeWrite.requested;
+    const click2 = press(tab, "task-double", a.deps, THIS_WINDOW);
+    const mark = tools.mark();
+    beforeWrite.release();
+    await Promise.all([click1, click2]);
+    await tools.drainFrom(mark);
+
+    expect(readStagedSandbox(tab)?.phase).toBe("creating");
+    expect(readTerminalRequest("user-a", tab)?.clientRequestId).toBe(key);
+    expect(
+      tools.locks
+        .heldNames()
+        .some(
+          (name) =>
+            name.startsWith("traycer:terminal-live:") &&
+            name.includes("tab-double-rejoin-before-write"),
+        ),
+    ).toBe(true);
+
+    // Another window picking another host cannot retire K1 while Run 1 is live.
+    const b = await openWindow();
+    const picker = renderHook(() => b.returned.useTaskTerminalRequest(tab));
+    onTestFinished(() => {
+      picker.unmount();
+    });
+    const pickMark = tools.mark();
+    await b.staged.useStagedSandboxStore
+      .getState()
+      .pick(tab, { ...target, name: "other-host" }, null);
+    await tools.settled(pickMark);
+    expect(readTerminalRequest("user-a", tab)?.clientRequestId).toBe(key);
+  });
+
+  it("transfers live-hold release ownership to the adopting caller", async () => {
+    signIn();
+    const { locks } = installLocks();
+    const tab = tabSurfaceKey("new-terminal", "tab-live-lease");
+
+    const releaseFirst = await holdTerminalRequestLive({
+      surfaceKey: tab,
+      userId: "user-a",
+      anchor: tab,
+      owner: "key-lease",
+      isCurrent: () => true,
+    });
+    expect(releaseFirst).not.toBeNull();
+    const releaseAdopter = await holdTerminalRequestLive({
+      surfaceKey: tab,
+      userId: "user-a",
+      anchor: tab,
+      owner: "key-lease",
+      isCurrent: () => true,
+    });
+    expect(releaseAdopter).not.toBeNull();
+
+    // Prior caller releasing cannot drop the adopted hold.
+    await releaseFirst?.();
+    expect(
+      locks
+        .heldNames()
+        .some(
+          (name) =>
+            name.startsWith("traycer:terminal-live:") &&
+            name.includes("tab-live-lease"),
+        ),
+    ).toBe(true);
+
+    // Adopter releasing drops it cleanly.
+    await releaseAdopter?.();
+    expect(locks.heldNames()).toEqual([]);
+  });
+
+  it.each(["write-lock", "live-lock"] as const)(
+    "completes Press 2 without refusal or leaked live lock when Cancel and Press 2 run while Press 1 awaits %s",
+    async (pauseKind) => {
+      signIn();
+      const tools = installLocks();
+      const tab = tabSurfaceKey(
+        "new-terminal",
+        `tab-cancel-repress-${pauseKind}`,
+      );
+      const first = harness({ createSandbox: () => LOST }, true, 1_000_000);
+      const answer2 = Promise.withResolvers<SandboxCreateFetchResult>();
+      const second = harness(
+        { createSandbox: () => answer2.promise },
+        true,
+        1_000_000,
+      );
+      useStagedSandboxStore.getState().stage(tab, target);
+      onTestFinished(() => {
+        answer2.resolve(LOST);
+        useStagedSandboxStore.getState().clear(tab);
+      });
+
+      const trap = tools.pauseNext((name) =>
+        pauseKind === "live-lock"
+          ? name.startsWith("traycer:terminal-live:")
+          : !name.startsWith("traycer:terminal-live:"),
+      );
+      const press1 = press(tab, "task-pre-entry", first.deps, THIS_WINDOW);
+      await trap.requested;
+      expect(stagedRunActive(tab)).toBe(true);
+      const k1 = readStagedSandbox(tab)?.clientRequestId;
+      if (!k1) throw new Error("expected create key from Press 1");
+
+      // Cancel while Press 1 has not entered `running`, then press again.
+      useStagedSandboxStore.getState().cancel(tab);
+      const press2 = press(tab, "task-pre-entry", second.deps, THIS_WINDOW);
+      await vi.waitFor(() =>
+        expect(readTerminalRequest("user-a", tab)?.clientRequestId).toBe(k1),
+      );
+
+      // Unblock Press 1's stale lock and let both finish.
+      const mark = tools.mark();
+      trap.release();
+      await press1;
+      answer2.resolve(LOST);
+      await press2;
+      await tools.drainFrom(mark);
+
+      expect(first.auth.requests).toEqual([]);
+      expect(
+        second.auth.requests.map((request) => request.clientRequestId),
+      ).toEqual([k1]);
+      const stageAfter = readStagedSandbox(tab);
+      expect(stageAfter?.failure?.kind).not.toBe("refused");
+      expect(stageAfter !== null && stagedCreateNeedsFreshKey(stageAfter)).toBe(
+        false,
+      );
+      await vi.waitFor(() => expect(tools.locks.heldNames()).toEqual([]), {
+        timeout: 1_000,
+      });
+
+      // No live lock leaked: another window can immediately retire the saved record.
+      const saved = readTerminalRequest("user-a", tab);
+      expect(saved?.clientRequestId).toBe(k1);
+      expect(await swapTerminalRequest("user-a", tab, saved, null)).toBe(true);
+      expect(readTerminalRequest("user-a", tab)).toBeNull();
     },
   );
 });

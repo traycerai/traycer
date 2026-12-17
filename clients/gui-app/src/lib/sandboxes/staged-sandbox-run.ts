@@ -229,12 +229,28 @@ function sandboxSessionCurrent(
   );
 }
 
-/** Latest pending rejoin per surface; a newer press or run supersedes it. */
-const rejoinTokens = new Map<string, object>();
+interface ActiveRejoin {
+  readonly token: object;
+  readonly key: string;
+  readonly version: number;
+  readonly anchor: string | null;
+  promise: Promise<void>;
+}
 
-/** Whether a run in this window is driving the surface's stage. */
+/** In-flight rejoins per surface; a matching double-click shares the same wait. */
+const activeRejoins = new Map<string, ActiveRejoin>();
+
+/** Presses awaiting `holdTerminalRequest` before entering `running`. */
+const pendingHolds = new Map<string, object>();
+
+function clearPendingHold(surfaceKey: string, runToken: object): void {
+  if (pendingHolds.get(surfaceKey) === runToken)
+    pendingHolds.delete(surfaceKey);
+}
+
+/** Whether a run in this window is driving or entering the surface's stage. */
 export function stagedRunActive(surfaceKey: string): boolean {
-  return running.has(surfaceKey);
+  return running.has(surfaceKey) || pendingHolds.has(surfaceKey);
 }
 
 /**
@@ -290,23 +306,28 @@ export async function runStagedSandbox(
     .getState()
     .begin(surfaceKey, freshCreate, deps.now(), request.resume);
   if (clientRequestId === null) return;
-  rejoinTokens.delete(surfaceKey);
-  running.set(surfaceKey, clientRequestId);
+  activeRejoins.delete(surfaceKey);
+  const version = stagedSurfaceVersion(surfaceKey);
+  const runToken = {};
+  pendingHolds.set(surfaceKey, runToken);
   if (landingDraftIdOfOwnSurfaceKey(surfaceKey) !== null)
     ownStageDeps.set(surfaceKey, { deps, ...session });
   let enteredRun = false;
   try {
     if (
       terminal !== null &&
-      (await holdTerminalRequest(
+      !(await acquireRunEntry({
         terminal,
         picked,
         clientRequestId,
-        isRunCurrent(terminal, clientRequestId),
-      )) === null
+        runToken,
+        version,
+      }))
     )
       return;
+    clearPendingHold(surfaceKey, runToken);
     enteredRun = true;
+    running.set(surfaceKey, clientRequestId);
     await drivePreparedRun(
       { surfaceKey, clientRequestId, session, terminal, ...request },
       stage,
@@ -314,9 +335,12 @@ export async function runStagedSandbox(
       deps,
     );
   } finally {
-    if (running.get(surfaceKey) === clientRequestId) running.delete(surfaceKey);
-    if (enteredRun)
+    clearPendingHold(surfaceKey, runToken);
+    if (enteredRun) {
+      if (running.get(surfaceKey) === clientRequestId)
+        running.delete(surfaceKey);
       void releaseTerminalRequestLive(surfaceKey, clientRequestId);
+    }
     releaseOrphanedOwnStage(surfaceKey);
   }
 }
@@ -368,16 +392,21 @@ function prepareStagedPress(
   };
 }
 
-/** Whether an in-flight run is still the current press on its surface and anchor. */
-function isRunCurrent(
-  terminal: TerminalPress,
-  clientRequestId: string,
-): () => boolean {
+/** Whether a pre-entry press is still the current press on its surface and anchor. */
+function isRunCurrent(input: {
+  readonly terminal: TerminalPress;
+  readonly clientRequestId: string;
+  readonly runToken: object;
+  readonly version: number;
+}): () => boolean {
+  const { terminal, clientRequestId, runToken, version } = input;
   const { surfaceKey, userId, anchor } = terminal;
   return () => {
     if (
+      pendingHolds.get(surfaceKey) !== runToken ||
+      stagedSurfaceVersion(surfaceKey) !== version ||
+      running.has(surfaceKey) ||
       !stillCurrent(surfaceKey, clientRequestId) ||
-      running.get(surfaceKey) !== clientRequestId ||
       signedInUserId() !== userId
     )
       return false;
@@ -389,25 +418,93 @@ function isRunCurrent(
   };
 }
 
+/** Acquires the live hold and saved request for a fresh press before it enters `running`. */
+async function acquireRunEntry(input: {
+  readonly terminal: TerminalPress;
+  readonly picked: StagedSandbox;
+  readonly clientRequestId: string;
+  readonly runToken: object;
+  readonly version: number;
+}): Promise<boolean> {
+  const { terminal, picked, clientRequestId, runToken, version } = input;
+  const current = isRunCurrent({
+    terminal,
+    clientRequestId,
+    runToken,
+    version,
+  });
+  const releaseLive = await holdTerminalRequest(
+    terminal,
+    picked,
+    clientRequestId,
+    current,
+  );
+  if (releaseLive === null) return false;
+  if (!current()) {
+    void releaseLive();
+    return false;
+  }
+  return true;
+}
+
 /**
  * A repeat takes up the run still driving the stage's key after a Cancel.
- * If that run ended while this press took up its saved request, the press
- * runs again (`again`) on the same key.
+ * A matching double-click shares the active wait; if the cancelled run ended
+ * while this press took up its saved request, the press runs again (`again`)
+ * on the same key.
  */
-async function rejoinStagedRun(
+function rejoinStagedRun(
   surfaceKey: string,
   stage: StagedSandbox,
   terminal: TerminalPress | null,
   again: () => Promise<void>,
 ): Promise<void> {
   const joined = stage.clientRequestId;
-  if (stage.phase === "creating" || joined === null) return;
-  const token = {};
-  rejoinTokens.set(surfaceKey, token);
+  if (stage.phase === "creating" || joined === null) return Promise.resolve();
   const version = stagedSurfaceVersion(surfaceKey);
+  const anchor = terminal?.anchor ?? null;
+  const active = activeRejoins.get(surfaceKey);
+  if (
+    active !== undefined &&
+    active.key === joined &&
+    active.version === version &&
+    active.anchor === anchor
+  )
+    return active.promise;
+  const token = {};
+  const entry: ActiveRejoin = {
+    token,
+    key: joined,
+    version,
+    anchor,
+    promise: Promise.resolve(),
+  };
+  activeRejoins.set(surfaceKey, entry);
+  entry.promise = driveRejoinStagedRun({
+    surfaceKey,
+    stage,
+    terminal,
+    joined,
+    version,
+    token,
+    again,
+  });
+  return entry.promise;
+}
+
+async function driveRejoinStagedRun(input: {
+  readonly surfaceKey: string;
+  readonly stage: StagedSandbox;
+  readonly terminal: TerminalPress | null;
+  readonly joined: string;
+  readonly version: number;
+  readonly token: object;
+  readonly again: () => Promise<void>;
+}): Promise<void> {
+  const { surfaceKey, stage, terminal, joined, version, token, again } = input;
   const isCurrent = (): boolean => {
     if (
-      rejoinTokens.get(surfaceKey) !== token ||
+      activeRejoins.get(surfaceKey)?.token !== token ||
       stagedSurfaceVersion(surfaceKey) !== version ||
       (terminal !== null && signedInUserId() !== terminal.userId)
     )
@@ -440,11 +537,13 @@ async function rejoinStagedRun(
       useStagedSandboxStore.getState().rejoin(surfaceKey);
       return;
     }
-    if (rejoinTokens.get(surfaceKey) === token) rejoinTokens.delete(surfaceKey);
+    if (activeRejoins.get(surfaceKey)?.token === token)
+      activeRejoins.delete(surfaceKey);
     await again();
     if (running.get(surfaceKey) !== joined) void releaseLive?.();
   } finally {
-    if (rejoinTokens.get(surfaceKey) === token) rejoinTokens.delete(surfaceKey);
+    if (activeRejoins.get(surfaceKey)?.token === token)
+      activeRejoins.delete(surfaceKey);
   }
 }
 
