@@ -1078,6 +1078,8 @@ import {
   epicSetCommentThreadResolvedV10,
   epicSetCommentThreadResolvedV11,
   epicSetCommentThreadResolvedUpgradeV10ToV11,
+  epicListPinnedV10,
+  epicReorderPinnedV10,
   epicSetPinnedUpgradeV10ToV11,
   epicSetPinnedV10,
   epicSetPinnedV11,
@@ -9583,6 +9585,26 @@ const HOST_RPC_REGISTRY_BASE_MIDDLE_DEFINITION = {
       latestMinor: 0,
       versions: {
         0: { contract: epicSetTaskKindV10, upgradeFromPreviousVersion: null },
+      },
+      downgradePathsFromLatest: {},
+    },
+  },
+  "epic.listPinned": {
+    degrade: { kind: "unsupported" },
+    1: {
+      latestMinor: 0,
+      versions: {
+        0: { contract: epicListPinnedV10, upgradeFromPreviousVersion: null },
+      },
+      downgradePathsFromLatest: {},
+    },
+  },
+  "epic.reorderPinned": {
+    degrade: { kind: "unsupported" },
+    1: {
+      latestMinor: 0,
+      versions: {
+        0: { contract: epicReorderPinnedV10, upgradeFromPreviousVersion: null },
       },
       downgradePathsFromLatest: {},
     },

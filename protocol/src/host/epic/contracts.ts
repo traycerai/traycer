@@ -146,6 +146,10 @@ import {
   setCommentThreadResolvedRequestSchema,
   setCommentThreadResolvedRequestSchemaPreHtml,
   setCommentThreadResolvedResponseSchema,
+  listPinnedTasksRequestSchema,
+  listPinnedTasksResponseSchema,
+  reorderPinnedTasksRequestSchema,
+  reorderPinnedTasksResponseSchema,
   setEpicPinnedRequestSchema,
   setEpicPinnedResponseSchema,
   setEpicPinnedResponseSchemaPre11,
@@ -602,6 +606,24 @@ export const epicSetPinnedUpgradeV10ToV11 = defineUpgradePath<
   // remove, and it would survive a host that later serves the pin locally on a
   // still-`@1.0`-negotiated connection.
   upgradeResponse: (response) => response,
+});
+
+// Ordered list of the viewer's pinned tasks with the current pin version.
+// Optional/non-floor so older hosts keep the released handshake.
+export const epicListPinnedV10 = defineRpcContract({
+  method: "epic.listPinned",
+  schemaVersion: { major: 1, minor: 0 } as const,
+  requestSchema: listPinnedTasksRequestSchema,
+  responseSchema: listPinnedTasksResponseSchema,
+});
+
+// Saves a full pin order against the viewer's expected pin version.
+// Optional/non-floor so older hosts keep the released handshake.
+export const epicReorderPinnedV10 = defineRpcContract({
+  method: "epic.reorderPinned",
+  schemaVersion: { major: 1, minor: 0 } as const,
+  requestSchema: reorderPinnedTasksRequestSchema,
+  responseSchema: reorderPinnedTasksResponseSchema,
 });
 
 // Personal cloud recency. Optional/non-floor so older hosts remain compatible;
