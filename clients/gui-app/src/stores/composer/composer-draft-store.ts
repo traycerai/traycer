@@ -504,9 +504,10 @@ function rememberReadRows(
 
 /**
  * Counts main's projections of the drafts record this window applied: never
- * a local write or its rollback, nor a projection that holds nothing this
- * window did not already hold (its own edit coming back). A restore main
- * refused is asked again when this moves.
+ * a local write or its rollback, nor, while no restore main refused is
+ * outstanding, a projection that holds nothing this window did not already
+ * hold (its own edit coming back). A restore main refused is asked again when
+ * this moves.
  */
 export const useComposerDraftProjection = create<{ readonly revision: number }>(
   () => ({ revision: 0 }),
@@ -517,6 +518,13 @@ export const useComposerDraftProjection = create<{ readonly revision: number }>(
  * finishes hydrating: it is not counted as a projection.
  */
 let unchangedByRead: ComposerDraftStore | null = null;
+
+/**
+ * A restore main refused since the count last moved. Until the count moves
+ * again every read is counted, one that changes nothing included: the refusal
+ * can have waited on a write of this window's that main has applied since.
+ */
+let refusedRestoreOutstanding = false;
 
 /** `draft` as the record keeps it: a string on the desktop, a row elsewhere. */
 function savedRow(draft: DraftState): DraftState | string {
@@ -920,9 +928,10 @@ export const useComposerDraftStore = create<ComposerDraftStore>()(
 // Counted once the merged record is in the store, so a reader the count
 // wakes sees the projection it counts.
 useComposerDraftStore.persist.onFinishHydration((state) => {
-  const unchanged = state === unchangedByRead;
+  const unchanged = state === unchangedByRead && !refusedRestoreOutstanding;
   unchangedByRead = null;
   if (unchanged) return;
+  refusedRestoreOutstanding = false;
   useComposerDraftProjection.setState((projection) => ({
     revision: projection.revision + 1,
   }));
@@ -1050,6 +1059,16 @@ const RESTORE_ATTEMPTS = 3;
  * every window.
  */
 export function restoreComposerDraft(
+  address: ChatDraftAddress,
+  write: () => void,
+  claim: ChatDraftRestoreClaim | null,
+): ComposerDraftRestore {
+  const restored = admitComposerDraftRestore(address, write, claim);
+  if (restored === "refused") refusedRestoreOutstanding = true;
+  return restored;
+}
+
+function admitComposerDraftRestore(
   address: ChatDraftAddress,
   write: () => void,
   claim: ChatDraftRestoreClaim | null,

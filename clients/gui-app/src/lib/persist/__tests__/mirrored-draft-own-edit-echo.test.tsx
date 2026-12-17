@@ -406,3 +406,73 @@ it("a setup failure's recovery main refused is restored once, merged with what t
   ).toBeNull();
   expect((await savedRow(main)).content).toEqual(merged);
 });
+
+it("a withdrawn opening main refused because its own write of the row had not landed is restored once, merged with what the person typed, on the first keystroke", async () => {
+  const { main, ledger } = await newMain();
+  const w1 = await openWindow(main, ledger, "w1");
+  const { renderer } = w1;
+  await w1.mountTile();
+  const { act } = await import("@testing-library/react");
+
+  // The host mirror's row and the withdrawal arrive in one synchronous act:
+  // the restore reads main's slot before main has applied the write of that row.
+  act(() => {
+    renderer.composer.applyComposerHostDocument(
+      mirroredDraft({
+        draftId: "host-row",
+        kind: "chat-composer",
+        chatId: address.chatId,
+        content: composerDoc("from host"),
+      }),
+    );
+    withdrawOpening(renderer, "m-1", RESTORED);
+  });
+  await w1.act(() => main.flush());
+  expect(acks(renderer)).toBe(0);
+
+  await w1.act(async () => {
+    typeInto(renderer, "n");
+    await main.flush();
+  });
+
+  // The restore lands on the first key, merged with what was typed.
+  expect(renderer.composer.readComposerDraftSnapshot(address).content).toEqual({
+    type: "doc",
+    content: [...(RESTORED.content ?? []), ...composerDoc("n").content],
+  });
+  expect(acks(renderer)).toBe(1);
+
+  await w1.act(async () => {
+    typeInto(renderer, "ne");
+    await main.flush();
+  });
+  expect(acks(renderer)).toBe(1);
+});
+
+it("late echoes of earlier keystrokes wake no restore driver and roll nothing back", async () => {
+  const { main, ledger } = await newMain();
+  const held = holdComposerProjections(main, "w1");
+  const w1 = await openWindow(main, ledger, "w1");
+  const tile = await w1.mountTile();
+  held.hold();
+  for (const text of ["h", "hi", "hi!"]) {
+    await w1.act(() => typeInto(w1.renderer, text));
+    await w1.act(() => main.flush());
+  }
+  const pending = held.count();
+  expect(pending).toBeGreaterThan(0);
+  const before = tile.renders();
+
+  for (let index = 0; index < pending; index += 1) {
+    await w1.act(async () => {
+      held.deliver(1);
+      await main.flush();
+    });
+    expect(
+      w1.renderer.composer.readComposerDraftSnapshot(address).content,
+    ).toEqual(composerDoc("hi!"));
+  }
+
+  expect(tile.renders()).toBe(before);
+  held.release();
+});
