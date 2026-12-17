@@ -84,7 +84,7 @@ vi.mock("@/components/settings/panels/provider-rate-limit-section", () => ({
   EmbeddedProviderRateLimitForProvider: (props: {
     readonly profileId: string | null;
     readonly hostName?: string | null;
-    readonly canResetCredit?: boolean;
+    readonly canResetCredit: boolean;
     readonly fetchEligible: boolean;
     readonly usageUpdatedAt: number | null;
     readonly onSignIn?: (() => void) | null;
@@ -93,7 +93,7 @@ vi.mock("@/components/settings/panels/provider-rate-limit-section", () => ({
       embedded: true,
       profileId: props.profileId,
       hostName: props.hostName ?? null,
-      canResetCredit: props.canResetCredit ?? true,
+      canResetCredit: props.canResetCredit,
       fetchEligible: props.fetchEligible,
       usageUpdatedAt: props.usageUpdatedAt,
       onSignIn: props.onSignIn ?? null,
@@ -105,7 +105,7 @@ vi.mock("@/components/settings/panels/provider-rate-limit-section", () => ({
   ProviderRateLimitForProvider: (props: {
     readonly profileId: string | null;
     readonly hostName?: string | null;
-    readonly canResetCredit?: boolean;
+    readonly canResetCredit: boolean;
     readonly fetchEligible: boolean;
     readonly usageUpdatedAt: number | null;
     readonly onSignIn?: (() => void) | null;
@@ -114,7 +114,7 @@ vi.mock("@/components/settings/panels/provider-rate-limit-section", () => ({
       embedded: false,
       profileId: props.profileId,
       hostName: props.hostName ?? null,
-      canResetCredit: props.canResetCredit ?? true,
+      canResetCredit: props.canResetCredit,
       fetchEligible: props.fetchEligible,
       usageUpdatedAt: props.usageUpdatedAt,
       onSignIn: props.onSignIn ?? null,

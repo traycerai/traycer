@@ -34,7 +34,7 @@ export function ProviderRateLimitForProvider({
   readonly usageUpdatedAt: number | null;
   readonly fetchEligible: boolean;
   readonly hostName?: string | null;
-  readonly canResetCredit?: boolean;
+  readonly canResetCredit: boolean;
   readonly onOpenModelProviders?: () => void;
   readonly onSignIn?: (() => void) | null;
 }): ReactNode {
@@ -52,7 +52,7 @@ export function ProviderRateLimitForProvider({
       usageUpdatedAt={usageUpdatedAt}
       fetchEligible={fetchEligible}
       hostName={hostName ?? null}
-      canResetCredit={canResetCredit ?? true}
+      canResetCredit={canResetCredit}
       onOpenModelProviders={onOpenModelProviders ?? null}
       onSignIn={onSignIn ?? null}
     />
@@ -144,7 +144,7 @@ export function EmbeddedProviderRateLimitForProvider({
   readonly usageUpdatedAt: number | null;
   readonly fetchEligible: boolean;
   readonly hostName?: string | null;
-  readonly canResetCredit?: boolean;
+  readonly canResetCredit: boolean;
 }): ReactNode {
   const version = useHostNegotiatedMethodVersion(
     useHostClient(),
@@ -161,7 +161,7 @@ export function EmbeddedProviderRateLimitForProvider({
       usageUpdatedAt={usageUpdatedAt}
       fetchEligible={fetchEligible}
       hostName={hostName ?? null}
-      canResetCredit={canResetCredit ?? true}
+      canResetCredit={canResetCredit}
     />
   );
 }

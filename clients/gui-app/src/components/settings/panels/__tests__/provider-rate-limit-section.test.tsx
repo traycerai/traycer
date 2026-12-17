@@ -202,6 +202,7 @@ describe("ProviderRateLimitForProvider", () => {
         providerId="codex"
         profileId="work-profile"
         usageUpdatedAt={123}
+        canResetCredit
         fetchEligible
       />,
     );
@@ -227,6 +228,7 @@ describe("ProviderRateLimitForProvider", () => {
         providerId="traycer"
         profileId={null}
         usageUpdatedAt={null}
+        canResetCredit
         fetchEligible
       />,
     );
@@ -241,6 +243,7 @@ describe("ProviderRateLimitForProvider", () => {
         providerId="claude-code"
         profileId={null}
         usageUpdatedAt={null}
+        canResetCredit
         fetchEligible
       />,
     );
@@ -266,6 +269,7 @@ describe("ProviderRateLimitForProvider", () => {
           providerId="claude-code"
           profileId={null}
           usageUpdatedAt={null}
+          canResetCredit
           fetchEligible
         />
       </PersonalPageContext.Provider>,
@@ -284,6 +288,7 @@ describe("ProviderRateLimitForProvider", () => {
         providerId="claude-code"
         profileId="work-profile"
         usageUpdatedAt={Date.now() - 150_000}
+        canResetCredit
         fetchEligible
       />,
     );
@@ -303,6 +308,7 @@ describe("ProviderRateLimitForProvider", () => {
         providerId="claude-code"
         profileId="work-profile"
         usageUpdatedAt={Date.now() - 150_000}
+        canResetCredit
         fetchEligible
       />,
     );
@@ -318,6 +324,7 @@ describe("ProviderRateLimitForProvider", () => {
         providerId="claude-code"
         profileId="work-profile"
         usageUpdatedAt={updatedAt}
+        canResetCredit
         fetchEligible
       />,
     );
@@ -332,6 +339,7 @@ describe("ProviderRateLimitForProvider", () => {
         providerId="codex"
         profileId={null}
         usageUpdatedAt={null}
+        canResetCredit
         fetchEligible
       />,
     );
@@ -346,6 +354,7 @@ describe("ProviderRateLimitForProvider", () => {
         providerId="codex"
         profileId="work-profile"
         usageUpdatedAt={null}
+        canResetCredit
         fetchEligible
       />,
     );
@@ -367,6 +376,7 @@ describe("ProviderRateLimitForProvider", () => {
         providerId="claude-code"
         profileId={null}
         usageUpdatedAt={null}
+        canResetCredit
         fetchEligible
       />,
     );
@@ -381,6 +391,7 @@ describe("ProviderRateLimitForProvider", () => {
         providerId="claude-code"
         profileId={null}
         usageUpdatedAt={null}
+        canResetCredit
         fetchEligible
       />,
     );
@@ -404,6 +415,7 @@ describe("ProviderRateLimitForProvider", () => {
         providerId="claude-code"
         profileId={null}
         usageUpdatedAt={null}
+        canResetCredit
         fetchEligible
       />,
     );
@@ -421,6 +433,7 @@ describe("ProviderRateLimitForProvider", () => {
         providerId="claude-code"
         profileId={null}
         usageUpdatedAt={null}
+        canResetCredit
         fetchEligible
       />,
     );
@@ -434,6 +447,7 @@ describe("ProviderRateLimitForProvider", () => {
         providerId="claude-code"
         profileId={null}
         usageUpdatedAt={null}
+        canResetCredit
         fetchEligible
       />,
     );
@@ -470,6 +484,7 @@ describe("ProviderRateLimitForProvider", () => {
         providerId="claude-code"
         profileId={null}
         usageUpdatedAt={null}
+        canResetCredit
         fetchEligible
       />,
     );
@@ -488,6 +503,7 @@ describe("ProviderRateLimitForProvider", () => {
         providerId="claude-code"
         profileId={null}
         usageUpdatedAt={null}
+        canResetCredit
         fetchEligible
       />,
     );
@@ -504,6 +520,7 @@ describe("ProviderRateLimitForProvider", () => {
         providerId="codex"
         profileId={null}
         usageUpdatedAt={null}
+        canResetCredit
         fetchEligible
       />,
     );
@@ -522,6 +539,7 @@ describe("ProviderRateLimitForProvider", () => {
         providerId="codex"
         profileId={null}
         usageUpdatedAt={null}
+        canResetCredit
         fetchEligible
       />,
     );
@@ -553,6 +571,7 @@ describe("ProviderRateLimitForProvider", () => {
         providerId="codex"
         profileId={null}
         usageUpdatedAt={null}
+        canResetCredit
         fetchEligible
       />,
     );
@@ -573,6 +592,7 @@ describe("ProviderRateLimitForProvider", () => {
         providerId="codex"
         profileId={null}
         usageUpdatedAt={null}
+        canResetCredit
         fetchEligible
       />,
     );
@@ -593,6 +613,7 @@ describe("ProviderRateLimitForProvider", () => {
         providerId="codex"
         profileId={null}
         usageUpdatedAt={null}
+        canResetCredit
         fetchEligible
       />,
     );
@@ -615,6 +636,7 @@ describe("ProviderRateLimitForProvider", () => {
         providerId="claude-code"
         profileId={null}
         usageUpdatedAt={null}
+        canResetCredit
         fetchEligible
       />,
     );
@@ -631,6 +653,7 @@ describe("ProviderRateLimitForProvider", () => {
         providerId="codex"
         profileId={null}
         usageUpdatedAt={null}
+        canResetCredit
         fetchEligible
       />,
     );
@@ -645,6 +668,7 @@ describe("ProviderRateLimitForProvider", () => {
         providerId="codex"
         profileId={null}
         usageUpdatedAt={null}
+        canResetCredit
         fetchEligible
       />,
     );
@@ -659,6 +683,7 @@ describe("ProviderRateLimitForProvider", () => {
         providerId="codex"
         profileId={null}
         usageUpdatedAt={null}
+        canResetCredit
         fetchEligible
       />,
     );
@@ -674,6 +699,7 @@ describe("ProviderRateLimitForProvider", () => {
         providerId="codex"
         profileId={null}
         usageUpdatedAt={null}
+        canResetCredit
         fetchEligible
       />,
     );
@@ -706,6 +732,7 @@ describe("ProviderRateLimitForProvider", () => {
         providerId="codex"
         profileId={null}
         usageUpdatedAt={null}
+        canResetCredit
         fetchEligible
       />,
     );
@@ -738,6 +765,7 @@ describe("ProviderRateLimitForProvider", () => {
         providerId="codex"
         profileId={null}
         usageUpdatedAt={null}
+        canResetCredit
         fetchEligible
       />,
     );
@@ -755,6 +783,7 @@ describe("ProviderRateLimitForProvider", () => {
         providerId="codex"
         profileId={null}
         usageUpdatedAt={null}
+        canResetCredit
         fetchEligible
       />,
     );

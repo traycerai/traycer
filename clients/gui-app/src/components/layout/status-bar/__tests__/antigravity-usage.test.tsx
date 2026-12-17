@@ -290,6 +290,7 @@ function SettingsUsage(): ReactNode {
       providerId="antigravity"
       profileId="work"
       usageUpdatedAt={null}
+      canResetCredit
       fetchEligible
     />
   );

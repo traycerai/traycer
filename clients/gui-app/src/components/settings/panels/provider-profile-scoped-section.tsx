@@ -558,6 +558,7 @@ function SelectedProfileUsage(props: {
         onSignIn={props.canSignIn ? props.onSignIn : null}
         profileId={profileCommitId(props.profile)}
         usageUpdatedAt={props.profile.usageUpdatedAt}
+        canResetCredit
         fetchEligible={profileRateLimitFetchEligible(
           props.state,
           props.profile,
