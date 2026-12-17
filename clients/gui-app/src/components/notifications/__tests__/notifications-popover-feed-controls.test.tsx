@@ -2375,10 +2375,7 @@ describe("NotificationsPopover feed controls (T05)", () => {
 });
 
 /** `waitingSkillRequest` for `skillId`, asked at `at`. */
-function waitingRequestOf(
-  skillId: string,
-  at: number,
-): SkillReviewRequest {
+function waitingRequestOf(skillId: string, at: number): SkillReviewRequest {
   const request = waitingSkillRequest(skillId, skillId);
   const change = { ...request.change, at };
   return {
