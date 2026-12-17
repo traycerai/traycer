@@ -2348,6 +2348,77 @@ describe("NotificationsPopover feed controls (T05)", () => {
       }
     });
 
+    describe("on a changed-without-approval line", () => {
+      afterEach(() => {
+        useSkillsPickStore.setState({ pick: null });
+        useSettingsEnvironmentPickStore.setState({ pick: null });
+        resetSettingsOpenIntentForTests();
+      });
+
+      /** A line between two notifications, which the feed draws in that order. */
+      async function renderLineBetweenTwoNotifications(): Promise<{
+        readonly shell: HTMLElement;
+        readonly row: HTMLElement;
+        readonly rowId: string;
+      }> {
+        const now = Date.now();
+        applyHostSnapshot({
+          entries: [
+            hostDone("above", now - 60_000, null),
+            hostDone("below", now - 600_000, null),
+          ],
+          summary: { unreadCount: 2, attentionCount: 0 },
+          recentCursor: null,
+          attentionCursor: null,
+        });
+        signInUserA();
+        const line = changedWithoutApprovalLine(0, now - 120_000);
+        useSkillChangeLinesStore.setState({ userId: "user-a", lines: [line] });
+        renderPopover();
+        const row = await screen.findByTestId("skill-change-line");
+        return {
+          shell: screen.getByTestId("notifications-popover"),
+          row,
+          rowId: skillChangeFeedId(line),
+        };
+      }
+
+      it("steps on from its tick, Down to the notification below and Up to the one above", async () => {
+        const { shell, row } = await renderLineBetweenTwoNotifications();
+        const tick = within(row).getByRole("button", { name: "Mark as read" });
+
+        tick.focus();
+        expect(document.activeElement).toBe(tick);
+        fireEvent.keyDown(shell, { key: "ArrowDown" });
+        expect(focusedRowId()).toBe("host:below");
+
+        tick.focus();
+        fireEvent.keyDown(shell, { key: "ArrowUp" });
+        expect(focusedRowId()).toBe("host:above");
+      });
+
+      it("opens that environment's Activity on Enter on the row, and not on Enter on its tick", async () => {
+        const { shell, row, rowId } = await renderLineBetweenTwoNotifications();
+        for (const id of ["host:above", rowId]) {
+          fireEvent.keyDown(shell, { key: "ArrowDown" });
+          expect(focusedRowId()).toBe(id);
+        }
+        expect(document.activeElement).toBe(row);
+
+        fireEvent.keyDown(
+          within(row).getByRole("button", { name: "Mark as read" }),
+          { key: "Enter" },
+        );
+        expect(useSettingsOpenIntentStore.getState().intent).toBeNull();
+
+        fireEvent.keyDown(row, { key: "Enter" });
+        expect(useSettingsOpenIntentStore.getState().intent).toMatchObject({
+          section: "skills",
+          page: { environmentId: "env-0", opens: "activity" },
+        });
+      });
+    });
+
     it("leaves modified arrows to the rest of the app", async () => {
       seedTraversalFeed();
       renderPopover();
