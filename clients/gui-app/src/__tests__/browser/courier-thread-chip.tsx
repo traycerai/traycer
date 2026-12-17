@@ -145,7 +145,6 @@ export function ChipFixture(): ReactNode {
               canCreateThread: true,
             }}
             anchorId={ANCHOR_ID}
-            anchorText="Check the rollout plan"
             align="start"
           />
         </div>

@@ -69,9 +69,8 @@ function compareIds(left: string, right: string): number {
  * A row is a bot by its role (`cloudChatRoles`): a stated `bot`, or a row its
  * own computer has not labelled yet that sits at the top of the task, which
  * is listed marked as such. A `thread` is listed under the bot its
- * `threadOf` names under the same owner. An agent, a thread whose bot is not
- * listed and a thread nobody has written in yet (no title) stay in the side
- * list only.
+ * `threadOf` names under the same owner. Agents and threads whose bot is not
+ * listed stay in the side list only.
  */
 export function teammateTaskBots(
   rows: ReadonlyArray<CloudChatSummaryV13>,
@@ -87,7 +86,6 @@ export function teammateTaskBots(
   const threadsByBot = new Map<string, CloudChatSummaryV13[]>();
   for (const chat of listed) {
     if (chat.chatKind !== "thread" || chat.threadOf === undefined) continue;
-    if (chat.title === null || chat.title.length === 0) continue;
     const botKey = cloudChatRowKey({
       taskId: chat.identity.taskId,
       ownerUserId: chat.identity.ownerUserId,

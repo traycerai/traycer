@@ -561,7 +561,11 @@ const handoffState: StateCreator<
       // handoff. The web and the phone keep the whole map in Local Storage.
       storage: createJSONStorage(() =>
         desktopUndeliveredSends()
-          ? createDesktopRecordMapStorage("handoffs", () => [])
+          ? createDesktopRecordMapStorage(
+              "handoffs",
+              () => [],
+              () => true,
+            )
           : localStorage,
       ),
       migrate: (persisted) => migrateInitialChatHandoffState(persisted),

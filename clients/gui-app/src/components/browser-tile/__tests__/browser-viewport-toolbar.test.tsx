@@ -7,58 +7,26 @@ import {
   screen,
 } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import type { BrowserViewportState } from "@traycer/protocol/host/browser/viewport";
 import { BrowserViewportHandles } from "@/components/browser-tile/browser-viewport-handles";
 import { BrowserViewportToolbar } from "@/components/browser-tile/browser-viewport-toolbar";
 import type { BrowserViewportController } from "@/components/browser-tile/use-browser-viewport";
-
-function viewportState(
-  width: number,
-  height: number,
-  mode: "fixed" | "fit",
-): BrowserViewportState {
-  return {
-    sessionId: "session-1",
-    tabId: "tab-1",
-    intent: mode === "fixed" ? { mode, width, height } : { mode },
-    applied: mode === "fixed" ? { width, height, dpr: 1 } : null,
-    revision: 1,
-    source: "user",
-    fitOwnerId: null,
-    touch: false,
-  };
-}
-
-function makeController(
-  overrides: Partial<BrowserViewportController>,
-): BrowserViewportController {
-  const state = overrides.state ?? viewportState(390, 844, "fixed");
-  return {
-    state,
-    size: overrides.size === undefined ? state.applied : overrides.size,
-    expanded: true,
-    pending: false,
-    disabled: false,
-    error: null,
-    dismissError: vi.fn(),
-    previewScale: 1,
-    previewScaleSetting: null,
-    setPreviewScale: vi.fn(),
-    previewOrigin: null,
-    ratioLocked: false,
-    ratio: null,
-    resizeScale: 1,
-    setRatio: vi.fn(),
-    fitOwnedHere: true,
-    open: vi.fn(),
-    reset: vi.fn<BrowserViewportController["reset"]>(() => Promise.resolve()),
-    resize: vi.fn<BrowserViewportController["resize"]>(() => Promise.resolve()),
-    setRatioLocked: vi.fn(),
-    claim: vi.fn(),
-    setTrigger: vi.fn(),
-    ...overrides,
-  };
-}
+import { TapToDismissKeyboard } from "@/components/browser-tile/__tests__/tap-to-dismiss-keyboard";
+import {
+  OUTSIDE_THE_BOX,
+  boxAround,
+  fingerLiftsOn,
+  secondFinger,
+  secondFingerStartOn,
+  touchCancelOn,
+  touchEndOn,
+  touchStartOn,
+  uncancelableTouchStartOn,
+} from "@/components/browser-tile/__tests__/touch-press";
+import {
+  makeController,
+  viewportState,
+} from "@/components/browser-tile/__tests__/browser-viewport-fixture";
+import { setMobileApp } from "@/lib/mobile-app";
 
 function renderToolbar(controller: BrowserViewportController): void {
   render(<BrowserViewportToolbar controller={controller} />);
@@ -72,6 +40,15 @@ function dimensionInput(axis: "width" | "height"): HTMLInputElement {
   return input;
 }
 
+/** Chooses the explicit Fit entry of the real dimensions menu. */
+function chooseFit(): void {
+  fireEvent.pointerDown(
+    screen.getByRole("button", { name: "Viewport dimensions" }),
+    { button: 0 },
+  );
+  fireEvent.click(screen.getByRole("menuitem", { name: "Fit to pane" }));
+}
+
 function handlesScrollRef(clientWidth: number): { current: HTMLDivElement } {
   const element = document.createElement("div");
   Object.defineProperty(element, "clientWidth", { value: clientWidth });
@@ -81,6 +58,7 @@ function handlesScrollRef(clientWidth: number): { current: HTMLDivElement } {
 
 afterEach(() => {
   cleanup();
+  setMobileApp(false);
   vi.restoreAllMocks();
 });
 
@@ -129,26 +107,79 @@ describe("BrowserViewportToolbar", () => {
     expect(width.value).toBe("390");
   });
 
-  it("does not commit a stale draft when Reset to Fit or a preset is chosen", async () => {
+  it("renders no editor while the controller keeps it shut", () => {
+    renderToolbar(makeController({ expanded: false }));
+
+    expect(
+      screen.queryByRole("spinbutton", { name: "Viewport width" }),
+    ).toBeNull();
+    expect(
+      screen.queryByRole("button", { name: "Close size controls" }),
+    ).toBeNull();
+  });
+
+  it.each(["fixed", "fit"] as const)(
+    "closes a %s editor with the X alone, never resizing or resetting",
+    async (mode) => {
+      const resize = vi.fn<BrowserViewportController["resize"]>(() =>
+        Promise.resolve(),
+      );
+      const reset = vi.fn<BrowserViewportController["reset"]>(() =>
+        Promise.resolve(),
+      );
+      const close = vi.fn();
+      renderToolbar(
+        makeController({
+          state: viewportState(390, 844, mode),
+          size: { width: 390, height: 844 },
+          resize,
+          reset,
+          close,
+        }),
+      );
+      expect(screen.queryByRole("button", { name: "Reset to Fit" })).toBeNull();
+
+      fireEvent.click(
+        screen.getByRole("button", { name: "Close size controls" }),
+      );
+      await act(() => Promise.resolve());
+
+      expect(close).toHaveBeenCalledOnce();
+      expect(reset).not.toHaveBeenCalled();
+      expect(resize).not.toHaveBeenCalled();
+    },
+  );
+
+  it("does not commit a stale draft when the editor is closed, Fit to pane or a preset is chosen", async () => {
     const resize = vi.fn<BrowserViewportController["resize"]>(() =>
       Promise.resolve(),
     );
     const reset = vi.fn<BrowserViewportController["reset"]>(() =>
       Promise.resolve(),
     );
-    const controller = makeController({ resize, reset });
+    const close = vi.fn();
+    const controller = makeController({ resize, reset, close });
     renderToolbar(controller);
     const width = dimensionInput("width");
     fireEvent.focus(width);
     fireEvent.change(width, { target: { value: "500" } });
 
-    fireEvent.click(screen.getByRole("button", { name: "Reset to Fit" }));
+    fireEvent.click(
+      screen.getByRole("button", { name: "Close size controls" }),
+    );
     await act(() => Promise.resolve());
-    expect(reset).toHaveBeenCalledOnce();
+    expect(close).toHaveBeenCalledOnce();
     expect(resize).not.toHaveBeenCalledWith(500, 844, null);
 
     fireEvent.focus(width);
     fireEvent.change(width, { target: { value: "600" } });
+    chooseFit();
+    await act(() => Promise.resolve());
+    expect(reset).toHaveBeenCalledOnce();
+    expect(resize).not.toHaveBeenCalledWith(600, 844, null);
+
+    fireEvent.focus(width);
+    fireEvent.change(width, { target: { value: "700" } });
     fireEvent.pointerDown(
       screen.getByRole("button", { name: "Viewport dimensions" }),
       { button: 0 },
@@ -156,6 +187,7 @@ describe("BrowserViewportToolbar", () => {
     fireEvent.click(screen.getByRole("menuitem", { name: /Desktop/ }));
     await act(() => Promise.resolve());
     expect(resize).toHaveBeenCalledWith(1440, 900, null);
+    expect(resize).not.toHaveBeenCalledWith(700, 844, null);
   });
 
   it("latches ratio edits and rotates from the current host size", async () => {
@@ -190,6 +222,122 @@ describe("BrowserViewportToolbar", () => {
     fireEvent.click(screen.getByRole("button", { name: "Rotate viewport" }));
     await act(() => Promise.resolve());
     expect(resize).toHaveBeenCalledWith(844, 390, null);
+  });
+
+  describe("pressed by a finger while a text input has focus", () => {
+    function mountBesideTypingInput(
+      controller: BrowserViewportController,
+    ): HTMLTextAreaElement {
+      setMobileApp(true);
+      render(
+        <>
+          <TapToDismissKeyboard />
+          <textarea aria-label="Typing input" />
+          <BrowserViewportToolbar controller={controller} />
+        </>,
+      );
+      const typing = screen.getByLabelText<HTMLTextAreaElement>("Typing input");
+      typing.focus();
+      return typing;
+    }
+
+    it("closes the size controls and keeps focus on the input", () => {
+      const close = vi.fn();
+      const typing = mountBesideTypingInput(makeController({ close }));
+      const button = screen.getByRole("button", {
+        name: "Close size controls",
+      });
+      const point = boxAround(button);
+
+      expect(touchStartOn(button, point)).toBe(false);
+      touchEndOn(button, point);
+
+      expect(close).toHaveBeenCalledTimes(1);
+      expect(document.activeElement).toBe(typing);
+    });
+
+    it("rotates the viewport once and keeps focus on the input", () => {
+      const resize = vi.fn<BrowserViewportController["resize"]>(() =>
+        Promise.resolve(),
+      );
+      const typing = mountBesideTypingInput(makeController({ resize }));
+      const button = screen.getByRole("button", { name: "Rotate viewport" });
+      const point = boxAround(button);
+
+      expect(touchStartOn(button, point)).toBe(false);
+      touchEndOn(button, point);
+
+      expect(resize).toHaveBeenCalledTimes(1);
+      expect(resize).toHaveBeenCalledWith(844, 390, null);
+      expect(document.activeElement).toBe(typing);
+    });
+
+    it("runs nothing when a second finger lands on the button and the two lift separately", () => {
+      const close = vi.fn();
+      mountBesideTypingInput(makeController({ close }));
+      const button = screen.getByRole("button", {
+        name: "Close size controls",
+      });
+      const first = boxAround(button);
+      const second = secondFinger(first);
+
+      expect(touchStartOn(button, first)).toBe(false);
+      secondFingerStartOn(button, first, second);
+      fingerLiftsOn(button, first, second);
+      touchEndOn(button, second);
+
+      expect(close).not.toHaveBeenCalled();
+    });
+
+    it("runs nothing for a touch the system cancelled, and the next press still works", () => {
+      const close = vi.fn();
+      const typing = mountBesideTypingInput(makeController({ close }));
+      const button = screen.getByRole("button", {
+        name: "Close size controls",
+      });
+      const point = boxAround(button);
+
+      expect(touchStartOn(button, point)).toBe(false);
+      touchCancelOn(button, point);
+      touchEndOn(button, point);
+
+      expect(close).not.toHaveBeenCalled();
+      expect(document.activeElement).toBe(typing);
+
+      expect(touchStartOn(button, point)).toBe(false);
+      touchEndOn(button, point);
+
+      expect(close).toHaveBeenCalledTimes(1);
+    });
+
+    it("leaves a touch start the engine does not let a page cancel to the engine's own click", () => {
+      const close = vi.fn();
+      mountBesideTypingInput(makeController({ close }));
+      const button = screen.getByRole("button", {
+        name: "Close size controls",
+      });
+      const point = boxAround(button);
+
+      uncancelableTouchStartOn(button, point);
+      touchEndOn(button, point);
+
+      expect(close).not.toHaveBeenCalled();
+    });
+
+    it("runs nothing when the finger lifts outside the button", () => {
+      const close = vi.fn();
+      const typing = mountBesideTypingInput(makeController({ close }));
+      const button = screen.getByRole("button", {
+        name: "Close size controls",
+      });
+      const point = boxAround(button);
+
+      expect(touchStartOn(button, point)).toBe(false);
+      touchEndOn(button, OUTSIDE_THE_BOX);
+
+      expect(close).not.toHaveBeenCalled();
+      expect(document.activeElement).toBe(typing);
+    });
   });
 
   it("ignores a superseded resize result", async () => {
@@ -359,7 +507,7 @@ describe("BrowserViewportToolbar", () => {
       clientY: 10,
     });
     fireEvent.pointerUp(handle, { pointerId: 1 });
-    fireEvent.click(screen.getByRole("button", { name: "Reset to Fit" }));
+    chooseFit();
     act(() => {
       flushFrame?.(0);
     });

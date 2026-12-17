@@ -1891,8 +1891,8 @@ describe("a send that survives a reload", () => {
 
   it("keeps independent pending records when stale windows each persist one", () => {
     const name = persistKey(STORE_KEYS.pendingSandboxSend);
-    const first = createRecordMapStorage("sends");
-    const second = createRecordMapStorage("sends");
+    const first = createRecordMapStorage("sends", () => true);
+    const second = createRecordMapStorage("sends", () => true);
     first.getItem(name);
     second.getItem(name);
     const p = pendingSend({ id: "send-p" });
@@ -1906,7 +1906,7 @@ describe("a send that survives a reload", () => {
       name,
       JSON.stringify({ state: { sends: { [q.id]: q } }, version: 1 }),
     );
-    const newStorage = createRecordMapStorage("sends");
+    const newStorage = createRecordMapStorage("sends", () => true);
 
     expect(localStorage.getItem(recordMapStorageKey(name, p.id))).toBe(
       JSON.stringify(p),
@@ -1921,8 +1921,8 @@ describe("a send that survives a reload", () => {
 
   it("keeps a pending stage when a stale composer window persists its own pick", () => {
     const name = persistKey(STORE_KEYS.stagedSandboxSend);
-    const first = createRecordMapStorage("bySurface");
-    const second = createRecordMapStorage("bySurface");
+    const first = createRecordMapStorage("bySurface", () => true);
+    const second = createRecordMapStorage("bySurface", () => true);
     first.getItem(name);
     second.getItem(name);
     const pendingKey = pendingSendSurfaceKey("send-p");
@@ -1944,7 +1944,7 @@ describe("a send that survives a reload", () => {
         version: 1,
       }),
     );
-    const newStorage = createRecordMapStorage("bySurface");
+    const newStorage = createRecordMapStorage("bySurface", () => true);
 
     expect(localStorage.getItem(recordMapStorageKey(name, pendingKey))).toBe(
       JSON.stringify(pending),

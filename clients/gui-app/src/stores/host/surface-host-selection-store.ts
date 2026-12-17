@@ -84,6 +84,10 @@ export function isTaskPanelSurfaceKey(surfaceKey: string): boolean {
   );
 }
 
+export function isTaskTerminalSurface(key: string): boolean {
+  return key.startsWith(surfaceHostKey("new-terminal", ""));
+}
+
 /** Git-diff sidebar panel instance. `tileRef` is the view tab id. */
 export function gitDiffPanelSurfaceKey(tileRef: string): string {
   return tabSurfaceKey("git-diff", tileRef);

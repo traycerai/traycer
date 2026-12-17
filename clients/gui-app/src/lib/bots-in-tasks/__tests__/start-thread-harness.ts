@@ -1,36 +1,31 @@
 /**
  * The rig of the `start-thread*.test.ts` suites: a fresh module graph of the
- * app with one task open on one host, and the helpers that read it.
+ * app with one task open on one host, a fresh fake IndexedDB for the chat
+ * drafts, and the helpers that read the draft tabs a press opens.
  */
-import "./start-thread-stubs";
-import { createElement, type ReactNode } from "react";
+import "fake-indexeddb/auto";
+import { mockChatDraftStoreCreate } from "./start-thread-stubs";
+import { IDBFactory } from "fake-indexeddb";
 import { afterEach, beforeEach, vi } from "vitest";
-import { act, cleanup, render } from "@testing-library/react";
-import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import type { ChatStreamCallbacks } from "@traycer-clients/shared/host-transport/chat-stream-client";
-import type { HostRpcRegistry } from "@traycer/protocol/host/index";
-import type { SchemaVersion } from "@traycer/protocol/framework/index";
+import { cleanup } from "@testing-library/react";
+import type { JsonContent } from "@traycer/protocol/common/registry";
 import type { ChatRecordSummaryV110 } from "@traycer/protocol/host/epic/chat-records";
-import type {
-  CreateChatRequestV18,
-  SetChatArchivedRequest,
-} from "@traycer/protocol/host/epic/unary-schemas";
-import type { Chat } from "@traycer/protocol/persistence/epic/schemas";
+import type { ChatDraft } from "@/stores/task-bots/chat-draft-store";
+import type { ChatDraftTileRef } from "@/stores/epics/canvas/types";
 import type {
   SideConversation,
   ThreadFork,
 } from "@/lib/bots-in-tasks/start-thread";
 import {
   BASE_COMPUTER_METHODS,
+  BRANCH_COMPUTER_METHODS,
   manifestOf,
 } from "@/lib/bots-in-tasks/test-support/negotiated-methods";
-import { spineRef } from "./start-thread-stubs";
 
 export const TASK_ID = "task-start-thread";
 export const BOT_ID = "bot-start-thread";
+export const THREAD_ID = "thread-start-thread";
 export const OWNER_ID = "viewer-start-thread";
-const SCOPE_KEY = "start-thread-test";
-const SETTLE_MS = 1_000;
 /** A computer other than the one the task's session is served by. */
 export const OTHER_HOST_ID = "other-host";
 
@@ -63,278 +58,90 @@ export function chatRow(
   };
 }
 
-interface ChatSessionFixture {
-  readonly loadEmpty: () => void;
+/** A draft tab as the canvas holds it, and the pane it sits in. */
+export interface DraftTab {
+  readonly ref: ChatDraftTileRef;
+  readonly pane: "bots" | "other";
 }
 
 export interface App {
   readonly tabId: string;
-  /** Every `epic.createChat` the host was sent, in order. */
-  readonly createChatRequests: CreateChatRequestV18[];
-  /** Every `epic.setChatArchived` the host was sent, in order. */
-  readonly archiveRequests: SetChatArchivedRequest[];
-  /** Resolves every held `epic.createChat`, each with the chat id it asked for. */
-  readonly answerCreates: () => void;
-  /** Whether Add a bot focused an open, unused bot rather than send a create. */
-  readonly createTaskBot: () => boolean;
+  /** The host's id for the task's own computer. */
+  readonly taskHostId: string;
   /** The task's own computer shakes hands as a Traycer that labels no chats. */
   readonly runOlderTraycerOnTaskHost: () => void;
   /** `hostId` shakes hands as a Traycer that labels no chats. */
   readonly runOlderTraycerOn: (hostId: string) => void;
-  /** The task's status lane names the bot as one that could not be checked. */
-  readonly nameBotUnchecked: () => void;
-  readonly startFreshThread: () => void;
-  /** Where a `/btw` asked in `chatId`, shown on `hostId`, goes. */
-  readonly sideConversationOf: (
-    chatId: string,
-    hostId: string,
-  ) => SideConversation;
-  /** The host's id for the task's own computer. */
-  readonly taskHostId: string;
   /** `hostId` shakes hands with `epic.createChat` at `1.minor`. */
   readonly negotiateCreateChat: (hostId: string, minor: number) => void;
-  /**
-   * The connection `epic.createChat` rides shakes hands at `1.minor`, whatever
-   * the cached manifest says: a computer that rolled back since it was read.
-   */
-  readonly connectionNegotiatesCreateChat: (minor: number) => void;
+  /** The task's status lane names the bot as one that could not be checked. */
+  readonly nameBotUnchecked: () => void;
+  readonly createTaskBot: () => void;
+  readonly startFreshThread: () => void;
   /** The person branches a thread from the bot's message with `text`. */
   readonly startThreadFrom: (messageId: string, text: string) => void;
+  /** The person branches a thread from a message and quotes it into the draft. */
+  readonly startThreadWithDraft: (
+    anchor: { readonly messageId: string; readonly text: string } | null,
+    start: {
+      readonly draft: JsonContent | null;
+      readonly fork: ThreadFork | null;
+    },
+  ) => void;
   /** The person forks the bot into a thread, as Cross Question does at a card. */
   readonly startForkedThread: (
     anchor: { readonly messageId: string; readonly text: string } | null,
     fork: ThreadFork,
   ) => void;
-  /** What a thread with `title`, branched from `anchorText`, is called. */
-  readonly threadDisplayTitle: (
-    title: string,
-    anchorText: string | null,
-  ) => string;
-  readonly recordBotGreeting: (chatId: string) => void;
-  /** The task's own computer negotiates `epic.createChat` at `1.minor`. */
-  readonly negotiateCreateChatOnTaskHost: (minor: number) => void;
-  /** The run settings the composer remembers for this task on its computer. */
-  readonly rememberTaskSettings: (model: string) => void;
-  /** How the chat's recorded greeting greets, or `null` when none is recorded. */
-  readonly greetingMode: (chatId: string) => "fixed" | "none" | null;
+  /** Where a `/btw` asked in `chatId`, shown on `hostId`, goes. */
+  readonly sideConversationOf: (
+    chatId: string,
+    hostId: string,
+  ) => SideConversation;
   readonly putRows: (
     rows: ReadonlyArray<(hostId: string) => ChatRecordSummaryV110>,
   ) => void;
-  readonly markChatListAnswered: () => void;
-  /** Opens the chat's tab in the task's canvas, as a restored tab opens. */
-  readonly openChatTab: (chatId: string) => void;
-  /** The chat's session as its tab acquires it: present, not yet loaded. */
-  readonly acquireSession: (chatId: string) => ChatSessionFixture;
-  readonly chatTabIds: () => string[];
-  /** Every chat the task's store shows, pending creations included. */
+  /** Every chat the task's store shows. */
   readonly taskChatIds: () => string[];
-  /** Whether the task's store holds the chat, not archived. */
-  readonly isLiveChat: (chatId: string) => boolean;
-  /** Opens a chat in the task's bots pane, as a restored bot opens. */
-  readonly openBotsPaneTab: (chatId: string) => void;
-  /** The person closes the task's tab. */
-  readonly closeTask: () => void;
-  /** The person opens the task again, as a click on its row does. */
-  readonly reopenTask: () => void;
-  /** The person closes the chat's tab in the task's canvas. */
-  readonly closeChatTab: (chatId: string) => void;
-  readonly isTaskOpen: () => boolean;
-  readonly isTaskActive: () => boolean;
-  /**
-   * The task's status lane reports the chat update as `outcome`, as its
-   * `chatMigrationResult` frame does: the store's `chatMigration.result`.
-   */
-  readonly reportChatMigration: (
-    outcome: "waiting-for-next-open" | "done" | "updating" | "could-not-finish",
-  ) => void;
-  /** The chat shown in front in the bots pane, or null when none is. */
-  readonly botsPaneFrontChatId: () => string | null;
-  readonly mountWatcher: () => void;
+  /** Every draft tab in the task's canvas, in the order the panes hold them. */
+  readonly draftTabs: () => DraftTab[];
+  /** Whether any tab of the task's canvas is a chat. */
+  readonly hasChatTab: () => boolean;
+  /** The stored draft a tab's id names, or `undefined` once it is gone. */
+  readonly storedDraft: (id: string) => Promise<ChatDraft | undefined>;
+  /** Waits until the task's canvas holds `count` draft tabs. */
+  readonly draftTabsOpen: (count: number) => Promise<DraftTab[]>;
   readonly dispose: () => void;
 }
 
-/**
- * A fresh module graph of the app with one task open on one host. Booting
- * again is a reload: module state is gone, localStorage is not.
- */
-/**
- * How the host answers `epic.createChat`: at once, never, when the test
- * says, or refusing it (`CreateChatRefusal`).
- */
-export type CreateChatAnswer =
-  | "answer"
-  | "never"
-  | "held"
-  | "transport-error"
-  | "fork-unavailable"
-  | CreateChatRefusal;
-
-/**
- * A create the host refuses and writes nothing for: a thread the task's chat
- * store cannot hold yet, or any thread while the task's chats are still being
- * updated.
- */
-type CreateChatRefusal = "store-not-ready" | "task-updating";
-
-const REFUSAL_CODES = {
-  "store-not-ready": "CHAT_STORE_FEATURE_UNAVAILABLE",
-  "task-updating": "TASK_UPDATING",
-} as const;
-
-/** The task's host and `OTHER_HOST_ID`, the two computers this rig knows. */
-function hostEntryFor<Entry extends { readonly hostId: string }>(
-  id: string,
-  sessionHost: Entry,
-): Entry | null {
-  if (id === sessionHost.hostId) return sessionHost;
-  if (id === OTHER_HOST_ID) return { ...sessionHost, hostId: OTHER_HOST_ID };
-  return null;
-}
-
-async function bootApp(createChat: CreateChatAnswer): Promise<App> {
+async function bootApp(): Promise<App> {
   vi.resetModules();
+  globalThis.indexedDB = new IDBFactory();
+  mockChatDraftStoreCreate();
   const [
-    { HostClient: HostClientClass },
-    { FloorEnforcingMessenger },
-    { mockLocalHostEntry },
-    { createRequestContextFixture },
-    { hostRpcRegistry },
     manifests,
     startThread,
-    { closeTaskTile },
     { useEpicCanvasStore },
     { collectPanes, findPaneByRole },
     epicRegistry,
-    chatRegistry,
     { newEmptyEpicSession },
     { useAuthStore },
-    { createChatSessionStore },
-    { IMMEDIATE_STREAM_FLUSH_COORDINATOR },
-    { CHAT_STORE_TEST_ENVIRONMENT },
-    { recordChatGreeting, readChatGreeting },
-    { createHostQueryInvalidator },
-    { useComposerRunSettingsStore },
-    { ChatGreetingWatcher },
-    snapshotLoading,
-    { HostRpcError: HostRpcErrorClass },
+    { readChatDraft },
   ] = await Promise.all([
-    import("@traycer-clients/shared/host-client/host-client"),
-    import("@/hooks/config/__tests__/floor-enforcing-messenger"),
-    import("@traycer-clients/shared/host-client/mock/mock-host-directory"),
-    import("@traycer-clients/shared/test-fixtures/request-context"),
-    import("@traycer/protocol/host/index"),
     import("@traycer-clients/shared/host-transport/negotiated-manifest-registry"),
     import("@/lib/bots-in-tasks/start-thread"),
-    import("@/lib/bots-in-tasks/open-task-pane"),
     import("@/stores/epics/canvas/store"),
     import("@/stores/epics/canvas/tile-tree"),
     import("@/lib/registries/epic-session-registry"),
-    import("@/lib/registries/chat-session-registry"),
     import("@/stores/epics/open-epic/test-support/empty-epic-session"),
     import("@/stores/auth/auth-store"),
-    import("@/stores/chats/chat-session-store"),
-    import("@/stores/chats/stream-flush-coordinator"),
-    import("@/stores/chats/test-support/chat-store-test-environment"),
-    import("@/stores/task-bots/chat-greeting-store"),
-    import("@/lib/host/query-invalidator"),
-    import("@/stores/composer/composer-run-settings-store"),
-    import("@/components/task-bots/chat-greeting-watcher"),
-    import("@/components/epic-canvas/snapshots/snapshot-loading-context-value"),
-    import("@traycer-clients/shared/host-transport/host-messenger"),
+    import("@/stores/task-bots/chat-draft-store"),
   ]);
 
-  // The task's session is stamped with the harness's own host id.
   const hostId = "test-host";
-  const hostEntry = { ...mockLocalHostEntry, hostId };
-  const createChatRequests: CreateChatRequestV18[] = [];
-  const archiveRequests: SetChatArchivedRequest[] = [];
-  const heldCreates: Array<() => void> = [];
-  const handshake = new Map<string, SchemaVersion>([
-    ["epic.createChat", { major: 1, minor: 6 }],
-  ]);
-  const messenger = new FloorEnforcingMessenger<HostRpcRegistry>(
-    {
-      registry: hostRpcRegistry,
-      requestId: () => `start-thread-${String(createChatRequests.length)}`,
-      handlers: {
-        "worktree.listBindingsForEpic": () => ({
-          rows: [],
-          folderlessCwd: null,
-        }),
-        "epic.createChat": (request) => {
-          createChatRequests.push(request);
-          if (createChat === "never") return new Promise(() => undefined);
-          if (
-            createChat === "store-not-ready" ||
-            createChat === "task-updating"
-          ) {
-            throw new HostRpcErrorClass({
-              code: REFUSAL_CODES[createChat],
-              message: "The host refused this create. Nothing was changed.",
-              requestId: createChat,
-              method: "epic.createChat",
-              fatalDetails: null,
-            });
-          }
-          if (
-            createChat === "fork-unavailable" &&
-            (request.forkSource ?? null) !== null
-          ) {
-            throw new HostRpcErrorClass({
-              code: "E_FORK_CHECKPOINT_UNAVAILABLE",
-              message:
-                "Cannot fork chat because it has no assistant checkpoint.",
-              requestId: createChat,
-              method: "epic.createChat",
-              fatalDetails: null,
-            });
-          }
-          if (createChat === "held") {
-            return new Promise<{ chatId: string }>((resolve) => {
-              heldCreates.push(() => resolve({ chatId: request.chatId }));
-            });
-          }
-          if (createChat === "transport-error") {
-            throw new Error("The connection was lost.");
-          }
-          return { chatId: request.chatId };
-        },
-        "epic.setChatArchived": (request: SetChatArchivedRequest) => {
-          archiveRequests.push(request);
-          return { updated: true, outcome: "applied" as const };
-        },
-        "epic.listChatRecords": () => ({
-          kind: "snapshot" as const,
-          publicationRedirectRevision: null,
-          listStamp: null,
-          chats: [],
-        }),
-      },
-    },
-    handshake,
-  );
-  const queryClient = new QueryClient({
-    defaultOptions: {
-      queries: { retry: false },
-      mutations: { retry: false },
-    },
-  });
-  const spine = new HostClientClass<HostRpcRegistry>({
-    registry: hostRpcRegistry,
-    invalidator: createHostQueryInvalidator(queryClient),
-    findHostById: (id) => hostEntryFor(id, hostEntry),
-    messenger,
-  });
-  spine.setRequestContext(
-    createRequestContextFixture({
-      origin: "renderer",
-      bearerToken: "start-thread-token",
-    }),
-  );
-  spineRef.value = spine;
   for (const negotiatedHostId of [hostId, OTHER_HOST_ID]) {
     manifests.recordNegotiatedHostManifest(negotiatedHostId, {
-      "epic.createChat": { major: 1, minor: 6, supportedMajors: [1] },
+      "epic.createChat": { major: 1, minor: 8, supportedMajors: [1] },
       "epic.setChatArchived": { major: 1, minor: 1, supportedMajors: [1] },
     });
   }
@@ -350,78 +157,79 @@ async function bootApp(createChat: CreateChatAnswer): Promise<App> {
   const canvas = useEpicCanvasStore.getState();
   const tabId =
     canvas.resolveTabIdForEpic(TASK_ID) ?? canvas.openEpicTab(TASK_ID, "Task");
-  const sessionClient = spine.createRequester(hostEntry);
+
+  const older = (olderHostId: string): void => {
+    manifests.recordNegotiatedHostManifest(
+      olderHostId,
+      manifestOf(BASE_COMPUTER_METHODS, {
+        "epic.createChat": { major: 1, minor: 6 },
+      }),
+    );
+  };
+  const draftTabs = (): DraftTab[] => {
+    const tabCanvas = useEpicCanvasStore.getState().canvasByTabId[tabId];
+    if (tabCanvas === undefined) return [];
+    const botsPane = findPaneByRole(tabCanvas.root, "bots");
+    return collectPanes(tabCanvas.root).flatMap((pane) =>
+      pane.tabInstanceIds.flatMap((instanceId) => {
+        const ref = tabCanvas.tilesByInstanceId[instanceId];
+        return ref !== undefined && ref.type === "chat-draft"
+          ? [
+              {
+                ref,
+                pane:
+                  pane.id === botsPane?.id
+                    ? ("bots" as const)
+                    : ("other" as const),
+              },
+            ]
+          : [];
+      }),
+    );
+  };
 
   return {
     tabId,
-    createChatRequests,
-    archiveRequests,
-    answerCreates: () => {
-      for (const answer of heldCreates.splice(0)) answer();
-    },
+    taskHostId: hostId,
     runOlderTraycerOnTaskHost: () => {
-      manifests.recordNegotiatedHostManifest(
-        hostId,
-        manifestOf(BASE_COMPUTER_METHODS, {
-          "epic.createChat": { major: 1, minor: 6 },
-        }),
-      );
+      older(hostId);
     },
-    runOlderTraycerOn: (olderHostId) => {
+    runOlderTraycerOn: older,
+    negotiateCreateChat: (negotiatedHostId, minor) => {
       manifests.recordNegotiatedHostManifest(
-        olderHostId,
-        manifestOf(BASE_COMPUTER_METHODS, {
-          "epic.createChat": { major: 1, minor: 6 },
+        negotiatedHostId,
+        manifestOf(BRANCH_COMPUTER_METHODS, {
+          "epic.createChat": { major: 1, minor },
         }),
       );
     },
     nameBotUnchecked: () => {
-      act(() => {
-        epic.store.setState({
-          chatMigration: {
-            generation: "generation-1",
-            seq: 1,
-            result: {
-              runId: 1,
-              quiet: false,
-              outcome: "done",
-              reason: null,
-              kindlessAreUpdating: false,
-              exemptChatIds: [],
-              uncheckedChatIds: [
-                {
-                  ownerUserId: OWNER_ID,
-                  chatId: BOT_ID,
-                  reason: "no-evidence",
-                },
-              ],
-              setAsideChatIds: [],
-              counts: { labelled: 0, unchecked: 1, setAside: 0, waiting: 0 },
-            },
-            lastFinished: null,
+      epic.store.setState({
+        chatMigration: {
+          generation: "generation-1",
+          seq: 1,
+          result: {
+            runId: 1,
+            quiet: false,
+            outcome: "done",
+            reason: null,
+            kindlessAreUpdating: false,
+            exemptChatIds: [],
+            uncheckedChatIds: [
+              { ownerUserId: OWNER_ID, chatId: BOT_ID, reason: "no-evidence" },
+            ],
+            setAsideChatIds: [],
+            counts: { labelled: 0, unchecked: 1, setAside: 0, waiting: 0 },
           },
-        });
+          lastFinished: null,
+        },
       });
     },
     createTaskBot: () => {
-      return startThread.createTaskBot(TASK_ID);
+      startThread.createTaskBot(TASK_ID);
     },
     startFreshThread: () => {
       startThread.startFreshThread(TASK_ID, BOT_ID);
-    },
-    sideConversationOf: (chatId, chatHostId) =>
-      startThread.sideConversationOf(TASK_ID, chatId, chatHostId),
-    taskHostId: hostId,
-    connectionNegotiatesCreateChat: (minor) => {
-      handshake.set("epic.createChat", { major: 1, minor });
-    },
-    negotiateCreateChat: (negotiatedHostId, minor) => {
-      manifests.recordNegotiatedHostManifest(
-        negotiatedHostId,
-        manifestOf(BASE_COMPUTER_METHODS, {
-          "epic.createChat": { major: 1, minor },
-        }),
-      );
     },
     startThreadFrom: (messageId, text) => {
       startThread.createBotThread(
@@ -429,6 +237,14 @@ async function bootApp(createChat: CreateChatAnswer): Promise<App> {
         BOT_ID,
         { messageId, at: 1_000, text },
         null,
+      );
+    },
+    startThreadWithDraft: (anchor, start) => {
+      startThread.createBotThreadWithDraft(
+        TASK_ID,
+        BOT_ID,
+        anchor === null ? null : { ...anchor, at: 1_000 },
+        start,
       );
     },
     startForkedThread: (anchor, fork) => {
@@ -439,41 +255,8 @@ async function bootApp(createChat: CreateChatAnswer): Promise<App> {
         fork,
       );
     },
-    threadDisplayTitle: startThread.threadDisplayTitle,
-    negotiateCreateChatOnTaskHost: (minor) => {
-      manifests.recordNegotiatedHostManifest(hostId, {
-        "epic.createChat": { major: 1, minor, supportedMajors: [1] },
-        "epic.setChatArchived": { major: 1, minor: 1, supportedMajors: [1] },
-      });
-    },
-    rememberTaskSettings: (model) => {
-      useComposerRunSettingsStore.getState().setEpicRunSettings(
-        TASK_ID,
-        hostId,
-        {
-          harnessId: "claude",
-          model,
-          permissionMode: "supervised",
-          reasoningEffort: null,
-          serviceTier: null,
-          agentMode: "regular",
-          profileId: null,
-          ultracode: false,
-        },
-        1,
-      );
-    },
-    greetingMode: (chatId) => readChatGreeting(chatId)?.mode ?? null,
-    recordBotGreeting: (chatId) => {
-      recordChatGreeting({
-        chatId,
-        taskId: TASK_ID,
-        script: "bot",
-        mode: "fixed",
-        at: Date.now(),
-        opensInTabId: null,
-      });
-    },
+    sideConversationOf: (chatId, chatHostId) =>
+      startThread.sideConversationOf(TASK_ID, chatId, chatHostId),
     putRows: (rows) => {
       const state = epic.store.getState();
       state.applyChatRecords(
@@ -481,237 +264,54 @@ async function bootApp(createChat: CreateChatAnswer): Promise<App> {
         state.peekChatIngestSeq(),
       );
     },
-    markChatListAnswered: () => {
-      epic.store.getState().markChatRecordListAuthoritative();
-    },
-    openChatTab: (chatId) => {
-      useEpicCanvasStore.getState().openTileInTab(tabId, {
-        id: chatId,
-        instanceId: `inst-${chatId}`,
-        type: "chat",
-        name: "Chat",
-        hostId,
-      });
-    },
-    acquireSession: (chatId) => {
-      const captured: { value: ChatStreamCallbacks | null } = { value: null };
-      chatRegistry
-        .getChatSessionRegistry()
-        .acquire(
-          { epicId: TASK_ID, chatId, hostId, scopeKey: SCOPE_KEY },
-          (epicId, sessionChatId) =>
-            createChatSessionStore({
-              environment: CHAT_STORE_TEST_ENVIRONMENT,
-              hostId,
-              epicId,
-              chatId: sessionChatId,
-              userId: OWNER_ID,
-              onAuthError: null,
-              onProviderAuthError: null,
-              wakeTransport: null,
-              streamFlushCoordinator: IMMEDIATE_STREAM_FLUSH_COORDINATOR,
-              streamClientFactory: (_epicId, _chatId, callbacks) => {
-                captured.value = callbacks;
-                return {
-                  sendAction: () => undefined,
-                  sameTurnSteeringProtocolSupported: () => true,
-                  draftBlobBridgeSupported: () => true,
-                  requestTranscriptRange: () => undefined,
-                  requestResnapshot: () => undefined,
-                  heldRecordsLine: () => null,
-                  close: () => undefined,
-                };
-              },
-            }),
-        );
-      return {
-        loadEmpty: () => {
-          const callbacks = captured.value;
-          if (callbacks === null) throw new Error("stream never opened");
-          const chat: Chat = {
-            id: chatId,
-            parentId: null,
-            userId: OWNER_ID,
-            hostId,
-            title: "",
-            createdAt: 1,
-            updatedAt: 1,
-            isTitleEditedByUser: false,
-            settings: null,
-            activeSessionChain: null,
-            claudePendingWakes: [],
-            messages: [],
-            events: [],
-            archivedAt: null,
-            pinnedUserProviderHandle: null,
-          };
-          callbacks.onConnectionStatus("open", null, null, null);
-          callbacks.onSnapshot({
-            kind: "snapshot",
-            hasBinaryPayload: false,
-            epicId: TASK_ID,
-            chatId,
-            snapshot: {
-              chat,
-              access: { role: "owner", ownerUserId: OWNER_ID, canAct: true },
-              queue: { status: "idle", items: [] },
-              runStatus: "idle",
-              sendWouldQueue: false,
-              activeTurn: null,
-              pendingApprovals: [],
-              pendingInterviews: [],
-              pendingRequests: [],
-              worktreeBinding: null,
-              missingWorktreePaths: [],
-              pendingFileEditApprovals: [],
-              accumulatedFileChanges: [],
-              managedCommands: [],
-              heldUpdates: [],
-              portForwards: [],
-            },
-          });
-        },
-      };
-    },
     taskChatIds: () => epic.store.getState().chats.allIds.slice(),
-    isLiveChat: (chatId) => {
-      const chats = epic.store.getState().chats.byId;
-      return Object.hasOwn(chats, chatId) && chats[chatId].archivedAt === null;
-    },
-    chatTabIds: () => {
+    draftTabs,
+    hasChatTab: () => {
       const tabCanvas = useEpicCanvasStore.getState().canvasByTabId[tabId];
-      if (tabCanvas === undefined) return [];
-      return collectPanes(tabCanvas.root)
-        .flatMap((pane) => pane.tabInstanceIds)
-        .flatMap((instanceId) => {
-          const ref = tabCanvas.tilesByInstanceId[instanceId];
-          return ref !== undefined && ref.type === "chat" ? [ref.id] : [];
+      return (
+        tabCanvas !== undefined &&
+        Object.values(tabCanvas.tilesByInstanceId).some(
+          (ref) => ref?.type === "chat",
+        )
+      );
+    },
+    storedDraft: (id) => readChatDraft(OWNER_ID, id),
+    draftTabsOpen: (count) => {
+      const current = draftTabs();
+      if (current.length === count) return Promise.resolve(current);
+      return new Promise<DraftTab[]>((resolve) => {
+        const unsubscribe = useEpicCanvasStore.subscribe(() => {
+          const updated = draftTabs();
+          if (updated.length !== count) return;
+          unsubscribe();
+          resolve(updated);
         });
-    },
-    openBotsPaneTab: (chatId) => {
-      useEpicCanvasStore.getState().openBotsPaneTileInTab(tabId, {
-        id: chatId,
-        instanceId: `inst-${chatId}`,
-        type: "chat",
-        name: "Bot",
-        hostId,
-      });
-    },
-    closeTask: () => {
-      useEpicCanvasStore.getState().closeTab(tabId);
-    },
-    reopenTask: () => {
-      useEpicCanvasStore.getState().resolveTargetTabForEpic(TASK_ID, undefined);
-    },
-    closeChatTab: (chatId) => {
-      const tabCanvas = useEpicCanvasStore.getState().canvasByTabId[tabId];
-      if (tabCanvas === undefined) throw new Error("the task has no canvas");
-      const instanceId = Object.entries(tabCanvas.tilesByInstanceId).find(
-        ([, ref]) => ref?.type === "chat" && ref.id === chatId,
-      )?.[0];
-      if (instanceId === undefined) throw new Error(`no tab for ${chatId}`);
-      act(() => {
-        closeTaskTile(TASK_ID, tabId, instanceId);
-      });
-    },
-    isTaskOpen: () =>
-      useEpicCanvasStore.getState().openTabOrder.includes(tabId),
-    isTaskActive: () => useEpicCanvasStore.getState().activeTabId === tabId,
-    reportChatMigration: (outcome) => {
-      const held = epic.store.getState().chatMigration;
-      const result = {
-        runId: 1,
-        quiet: false,
-        outcome,
-        reason: outcome === "could-not-finish" ? ("storage" as const) : null,
-        // The file may still be old on every outcome but `done`.
-        kindlessAreUpdating: outcome !== "done",
-        exemptChatIds: [],
-        uncheckedChatIds: [],
-        setAsideChatIds: [],
-        counts: { labelled: 0, unchecked: 0, setAside: 0, waiting: 0 },
-      };
-      act(() => {
-        epic.store.setState({
-          chatMigration: {
-            generation: "generation-1",
-            seq: (held.seq ?? 0) + 1,
-            result,
-            lastFinished: outcome === "updating" ? held.lastFinished : result,
-          },
-        });
-      });
-    },
-    botsPaneFrontChatId: () => {
-      const tabCanvas = useEpicCanvasStore.getState().canvasByTabId[tabId];
-      if (tabCanvas === undefined) return null;
-      const frontInstanceId = findPaneByRole(
-        tabCanvas.root,
-        "bots",
-      )?.activeTabId;
-      if (frontInstanceId === undefined || frontInstanceId === null)
-        return null;
-      const ref = tabCanvas.tilesByInstanceId[frontInstanceId];
-      return ref !== undefined && ref.type === "chat" ? ref.id : null;
-    },
-    mountWatcher: () => {
-      const wrapper = (props: { readonly children: ReactNode }): ReactNode =>
-        createElement(
-          QueryClientProvider,
-          { client: queryClient },
-          createElement(
-            epicRegistry.EpicSessionContext.Provider,
-            { value: epic },
-            createElement(
-              epicRegistry.EpicSessionHostClientContext.Provider,
-              { value: sessionClient },
-              createElement(
-                snapshotLoading.SnapshotLoadingContext.Provider,
-                { value: { snapshotLoaded: true, snapshotFetchError: null } },
-                props.children,
-              ),
-            ),
-          ),
-        );
-      render(createElement(ChatGreetingWatcher, { epicId: TASK_ID, tabId }), {
-        wrapper,
       });
     },
     dispose: () => {
-      chatRegistry.getChatSessionRegistry().disposeAll();
       epicRegistry.__getOpenEpicRegistryForTests().disposeAll();
       manifests.resetNegotiatedManifests();
-      spineRef.value = null;
     },
   };
 }
 
 const booted: App[] = [];
 
-export async function boot(createChat: CreateChatAnswer): Promise<App> {
-  const app = await bootApp(createChat);
+export async function boot(): Promise<App> {
+  const app = await bootApp();
   booted.push(app);
   return app;
 }
 
-export async function settle(): Promise<void> {
-  await act(async () => {
-    await vi.advanceTimersByTimeAsync(SETTLE_MS);
-  });
-}
-
-/** Fake timers for every case, and each booted app taken down after it. */
+/** Each booted app taken down after its case. */
 export function installStartThreadLifecycle(): void {
   beforeEach(() => {
-    vi.useFakeTimers();
+    vi.useRealTimers();
   });
 
   afterEach(() => {
     cleanup();
     for (const app of booted.splice(0)) app.dispose();
     localStorage.clear();
-    vi.useRealTimers();
   });
 }
-
-export const THREAD_ID = "thread-start-thread";

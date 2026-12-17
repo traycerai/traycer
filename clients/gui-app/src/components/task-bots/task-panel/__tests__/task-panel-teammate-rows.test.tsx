@@ -71,14 +71,6 @@ const opened = vi.hoisted(() => ({
     readonly event: unknown;
   }>,
 }));
-const anchorLookups = vi.hoisted(() => ({
-  sources: [] as Array<{
-    readonly taskId: string;
-    readonly botChatId: string;
-    readonly botHostId: string | null;
-    readonly anchorMessageId: string | null;
-  }>,
-}));
 const surfaceOwner = vi.hoisted(() => ({ value: null as string | null }));
 
 vi.mock("@/lib/chats/chat-tile-surface-owner", async (importOriginal) => {
@@ -93,28 +85,6 @@ vi.mock("@/lib/chats/chat-tile-surface-owner", async (importOriginal) => {
     ) => surfaceOwner.value ?? original.readChatTileSurfaceOwner(query),
   };
 });
-
-vi.mock(
-  "@/components/courier/use-thread-anchor-text",
-  async (importOriginal) => {
-    const original =
-      await importOriginal<
-        typeof import("@/components/courier/use-thread-anchor-text")
-      >();
-    return {
-      ...original,
-      useThreadAnchorText: (source: {
-        readonly taskId: string;
-        readonly botChatId: string;
-        readonly botHostId: string | null;
-        readonly anchorMessageId: string | null;
-      }) => {
-        anchorLookups.sources.push(source);
-        return original.useThreadAnchorText(source);
-      },
-    };
-  },
-);
 
 vi.mock("@/lib/links/open-link", () => ({
   useOpenLink:
@@ -385,7 +355,6 @@ const LOCK_LINE =
   "On Dana's computer, not reachable from here. Opens read-only from the last published copy.";
 
 beforeEach(() => {
-  anchorLookups.sources = [];
   surfaceOwner.value = null;
   taskPanelLayout.reset();
   tooltipsSuppressed = false;
@@ -794,38 +763,6 @@ describe("external thread titles and links", () => {
       id: "legacy-parent",
       type: "chat",
       hostId: handle.hostId,
-    });
-  });
-
-  it("does not look up an anchor through a known mismatched parent", () => {
-    addThreadProjection(
-      chatProjection("same-id-other-host", {
-        title: "Other host parent",
-        userId: ME,
-        hostId: "host-b",
-        chatKind: "bot",
-      }),
-    );
-    addThreadProjection(
-      chatProjection("anchored-mismatch-thread", {
-        title: "Anchored mismatched thread",
-        userId: ME,
-        hostId: HOST,
-        chatKind: "thread",
-        threadOf: "same-id-other-host",
-        parentId: "same-id-other-host",
-        anchorMessageId: "private-anchor",
-      }),
-    );
-    renderThreadSurfaces(["anchored-mismatch-thread"], {
-      "anchored-mismatch-thread": ME,
-    });
-
-    expect(anchorLookups.sources.at(-1)).toEqual({
-      taskId: EPIC_ID,
-      botChatId: "same-id-other-host",
-      botHostId: HOST,
-      anchorMessageId: null,
     });
   });
 

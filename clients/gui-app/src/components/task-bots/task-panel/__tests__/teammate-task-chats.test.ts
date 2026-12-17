@@ -114,6 +114,31 @@ describe("teammateTaskBots", () => {
     ]);
   });
 
+  it("lists a teammate's thread with no title, as it is", () => {
+    const bots = listBots([
+      row({ chatId: "bot-a", kind: "bot" }),
+      row({
+        chatId: "thread-null-title",
+        kind: "thread",
+        threadOf: "bot-a",
+        title: null,
+        createdAt: 1,
+      }),
+      row({
+        chatId: "thread-empty-title",
+        kind: "thread",
+        threadOf: "bot-a",
+        title: "",
+        createdAt: 2,
+      }),
+    ]);
+
+    expect(ids(bots[0]?.threads.map((chat) => ({ chat })) ?? [])).toEqual([
+      "thread-empty-title",
+      "thread-null-title",
+    ]);
+  });
+
   it("lists bots in the order they were added", () => {
     const bots = listBots([
       row({ chatId: "bot-late", kind: "bot", createdAt: 900 }),
@@ -176,26 +201,6 @@ describe("teammateTaskBots", () => {
           }),
         ]),
       ).toEqual([]);
-    });
-
-    it("a thread nobody has written in yet, with no title", () => {
-      const bots = listBots([
-        row({ chatId: "bot-a", kind: "bot" }),
-        row({
-          chatId: "thread-untitled",
-          kind: "thread",
-          threadOf: "bot-a",
-          title: null,
-        }),
-        row({
-          chatId: "thread-empty-title",
-          kind: "thread",
-          threadOf: "bot-a",
-          title: "",
-        }),
-      ]);
-
-      expect(bots[0]?.threads).toEqual([]);
     });
 
     it("a thread whose origin names another owner's bot", () => {

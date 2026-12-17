@@ -51,10 +51,10 @@ vi.mock("@tanstack/react-virtual", async (importOriginal) =>
   ).mockReactVirtual(importOriginal),
 );
 
-// Starting a bot goes through the app's task list and the host; its own
-// suites (`start-thread.test.ts`) hold that. Here the add button's claim is
+// Starting a bot goes through the app's task list and opens a draft tab; its
+// own suites (`start-thread.test.ts`) hold that. Here the add button's claim is
 // that it asks for a bot in this task.
-const startNewBot = vi.hoisted(() => vi.fn<(taskId: string) => boolean>());
+const startNewBot = vi.hoisted(() => vi.fn<(taskId: string) => void>());
 vi.mock(
   "@/components/task-bots/new-conversation-actions",
   async (original) => ({
@@ -493,7 +493,7 @@ describe("the phone drawer's lists", () => {
     );
   });
 
-  it("closes after Add focuses an existing bot in the virtualized phone list", () => {
+  it("closes the phone drawer after Add, whatever bots the virtualized list already holds", () => {
     const bots = Array.from({ length: 180 }, (_, index) =>
       bot(`bot-${index}`, `Bot ${index}`),
     );
@@ -505,17 +505,9 @@ describe("the phone drawer's lists", () => {
     expect(screen.getAllByTestId("task-panel-bot-row").length).toBeLessThan(
       bots.length,
     );
-    const addButton = screen.getByRole("button", { name: "Add a bot" });
-    startNewBot.mockReturnValue(false);
-    fireEvent.click(addButton);
-    expect(closeDrawer).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole("button", { name: "Add a bot" }));
 
-    startNewBot.mockReturnValue(true);
-    fireEvent.click(addButton);
-
-    expect(startNewBot).toHaveBeenCalledTimes(2);
-    expect(startNewBot).toHaveBeenNthCalledWith(1, EPIC_ID);
-    expect(startNewBot).toHaveBeenNthCalledWith(2, EPIC_ID);
+    expect(startNewBot).toHaveBeenCalledExactlyOnceWith(EPIC_ID);
     expect(closeDrawer).toHaveBeenCalledOnce();
   });
 });
