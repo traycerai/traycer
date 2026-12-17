@@ -110,7 +110,7 @@ function rowsOf(layout: ArtifactIndexTreeLayout): ArtifactIndexTreeRow[] {
 function outline(layout: ArtifactIndexTreeLayout): string[] {
   return rowsOf(layout).map(
     (row) =>
-      `${"  ".repeat(row.depth)}${row.kind === "loading" ? "loading" : row.expansionKey}`,
+      `${"  ".repeat(row.depth)}${row.kind === "loading" || row.kind === "pending" ? row.kind : row.expansionKey}`,
   );
 }
 
@@ -193,9 +193,12 @@ describe("the layout's row count", () => {
 
     expect(layout.root.flatSize).toBe(3);
     const rows = rowsOf(layout);
-    expect(rows.every((row) => row.kind === "loading" || !row.expanded)).toBe(
-      true,
-    );
+    expect(
+      rows.every(
+        (row) =>
+          row.kind === "loading" || row.kind === "pending" || !row.expanded,
+      ),
+    ).toBe(true);
   });
 });
 
@@ -238,8 +241,10 @@ describe("the rows of the layout", () => {
 
     expect(
       rows.map((row) => [
-        row.kind === "loading" ? row.kind : row.expansionKey,
-        row.kind !== "loading" && row.expanded,
+        row.kind === "loading" || row.kind === "pending"
+          ? row.kind
+          : row.expansionKey,
+        row.kind !== "loading" && row.kind !== "pending" && row.expanded,
       ]),
     ).toEqual([
       [artifactIndexFolderKey({ kind: "root" }, "docs"), false],
@@ -385,10 +390,38 @@ function readLevel(
     count: 100,
     revision,
     total: rows.length,
+    folders: rows.filter((row) => row.row === "folder").length,
     rows,
     readAt: 1,
   });
 }
+
+it("does not subtract a stale deleted row again after a newer total arrives", () => {
+  const initial = readLevel(INITIAL_ARTIFACT_INDEX_STATE, ROOT_LEVEL, "r1", [
+    artifactRow("a", 0),
+    artifactRow("b", 0),
+    artifactRow("c", 0),
+  ]);
+  const view = {
+    sort: SORT_BY_NAME,
+    expanded: new Set<string>(),
+    deleted: new Set(["a"]),
+  };
+  const optimistic = layoutArtifactIndexTree(initial.levels, view);
+  expect(optimistic.root.flatSize).toBe(2);
+  expect(outline(optimistic)).toEqual(["b", "c"]);
+
+  const updated = applyIndexLevelChanged(
+    initial,
+    canonicalIndexLevelKey(ROOT_LEVEL),
+    "r2",
+    { total: 2, folders: 0 },
+  );
+  const afterTotal = layoutArtifactIndexTree(updated.levels, view);
+  expect(afterTotal.rootTotal).toBe(2);
+  expect(afterTotal.root.flatSize).toBe(2);
+  expect(artifactIndexTreeRowAt(afterTotal, 0)?.kind).toBe("loading");
+});
 
 describe("the layout of a level whose total went stale", () => {
   it("lays out and anchors the level of an expanded row that still counts children, though its cached total is 0", () => {
@@ -439,7 +472,7 @@ describe("the layout of an artifact two levels both list", () => {
       state,
       canonicalIndexLevelKey(under("A")),
       "r2",
-      1,
+      { total: 1, folders: 0 },
     );
     state = readLevel(state, under("B"), "r1", [artifactRow("C", 1)]);
     return readLevel(state, under("C"), "r1", [artifactRow("c1", 0)]);
@@ -496,7 +529,7 @@ describe("the layout of an artifact two levels both list", () => {
       movedState(),
       canonicalIndexLevelKey(under("B")),
       "r2",
-      1,
+      { total: 1, folders: 0 },
     );
 
     const layout = layoutArtifactIndexTree(state.levels, VIEW);
@@ -526,14 +559,14 @@ describe("the placement of an expanded artifact two levels list", () => {
       state,
       canonicalIndexLevelKey(under("A")),
       "r2",
-      1,
+      { total: 1, folders: 0 },
     );
     state = readLevel(state, under("B"), "r1", [artifactRow("C", 1)]);
     state = applyIndexLevelChanged(
       state,
       canonicalIndexLevelKey(under("B")),
       "r2",
-      1,
+      { total: 1, folders: 0 },
     );
     state = readLevel(state, under("C"), "r1", [artifactRow("c1", 0)]);
 
@@ -554,7 +587,7 @@ describe("the placement of an expanded artifact two levels list", () => {
       state,
       canonicalIndexLevelKey(ROOT_LEVEL),
       "r2",
-      1,
+      { total: 1, folders: 0 },
     );
     state = readLevel(state, under("A"), "r1", [artifactRow("B", 1)]);
     state = readLevel(state, under("B"), "r1", [artifactRow("A", 1)]);
@@ -602,7 +635,7 @@ describe("the keys of the rows of the layout", () => {
       state,
       canonicalIndexLevelKey(under("A")),
       "r2",
-      1,
+      { total: 1, folders: 0 },
     );
 
     const keys = keysOf(
@@ -643,6 +676,7 @@ describe("the keys of the rows of the layout", () => {
       count: 1,
       revision: "r1",
       total: 2,
+      folders: 0,
       rows: [artifactRow("C", 0)],
       readAt: 1,
     });
@@ -651,6 +685,7 @@ describe("the keys of the rows of the layout", () => {
       count: 1,
       revision: "r2",
       total: 2,
+      folders: 0,
       rows: [artifactRow("C", 0)],
       readAt: 2,
     });
@@ -701,7 +736,9 @@ describe("the keys of the rows of the layout", () => {
 
     expect(
       rows.map((row) =>
-        row.kind === "loading" ? "loading" : row.expansionKey,
+        row.kind === "loading" || row.kind === "pending"
+          ? row.kind
+          : row.expansionKey,
       ),
     ).toEqual([
       artifactIndexFolderKey({ kind: "root" }, "docs"),

@@ -32,6 +32,9 @@ export interface HeldIndexRange {
   readonly count: number;
   /** The revision these rows were read at. */
   readonly revision: EpicIndexRevision;
+  /** Total and leading folders read at this range's revision. */
+  readonly total: number;
+  readonly folders: number;
   readonly rows: readonly EpicIndexLevelRow[];
   /**
    * Whether these are the rows read for exactly this `start` and `count`,
@@ -63,6 +66,8 @@ export interface IndexLevel {
   readonly revision: EpicIndexRevision | null;
   /** The latest total the lane stated, `null` before any. */
   readonly total: number | null;
+  /** The number of leading folder rows at the latest stated total. */
+  readonly folders: number | null;
   /** Held ranges, ascending by `start`, disjoint. */
   readonly ranges: readonly HeldIndexRange[];
   readonly coverage: IndexLevelCoverage;
@@ -228,6 +233,7 @@ export function ensureIndexLevel(
     key,
     revision: null,
     total: null,
+    folders: null,
     ranges: [],
     coverage: { state: "uncovered" },
     usedAt: now,
@@ -269,6 +275,7 @@ export interface IndexRangeRead {
   readonly count: number;
   readonly revision: EpicIndexRevision;
   readonly total: number;
+  readonly folders: number;
   readonly rows: readonly EpicIndexLevelRow[];
   readonly readAt: number;
 }
@@ -315,6 +322,8 @@ export function applyIndexRange(
       start: read.start,
       count: read.count,
       revision: read.revision,
+      total: read.total,
+      folders: read.folders,
       rows: read.rows,
       readAt: read.readAt,
       readWhole: true,
@@ -324,6 +333,7 @@ export function applyIndexRange(
     ...level,
     revision: read.revision,
     total: read.total,
+    folders: read.folders,
     ranges,
     usedAt: read.readAt,
   });
@@ -343,13 +353,20 @@ export function applyIndexRangeUnchanged(
   const level = indexLevelOf(state, canonicalKey);
   if (level === null) return state;
   const { revision, readAt } = confirmed;
+  const range = level.ranges.find(
+    (held) =>
+      held.start === confirmed.start &&
+      held.count === confirmed.count &&
+      held.revision === revision,
+  );
+  if (range === undefined) return state;
   return withLevel(state, canonicalKey, {
     ...level,
     revision,
+    total: range.total,
+    folders: range.folders,
     ranges: level.ranges.map((held) =>
-      held.start === confirmed.start && held.count === confirmed.count
-        ? { ...held, revision, readAt }
-        : held,
+      held === range ? { ...held, readAt } : held,
     ),
     usedAt: readAt,
   });
@@ -363,11 +380,11 @@ export function applyIndexLevelChanged(
   state: ArtifactIndexState,
   canonicalKey: string,
   revision: EpicIndexRevision,
-  total: number,
+  counts: { readonly total: number; readonly folders: number },
 ): ArtifactIndexState {
   const level = indexLevelOf(state, canonicalKey);
   if (level === null) return state;
-  return withLevel(state, canonicalKey, { ...level, revision, total });
+  return withLevel(state, canonicalKey, { ...level, revision, ...counts });
 }
 
 /**
@@ -439,7 +456,7 @@ export function voidIndexForEpoch(
       Object.entries(state.levels).map(
         ([canonicalKey, level]): [string, IndexLevel] => [
           canonicalKey,
-          { ...level, revision: null, total: null, ranges: [] },
+          { ...level, revision: null, total: null, folders: null, ranges: [] },
         ],
       ),
     ),

@@ -397,7 +397,9 @@ export const EPIC_INDEX_MAX_SELECTION_PICKS =
  * spelling: its kind, then its artifact id or its parent and path, each its
  * own JSON value, compared by UTF-16 code unit.
  */
-function positionOrderKey(position: EpicIndexPosition): string {
+export function epicIndexSelectionPositionKey(
+  position: EpicIndexPosition,
+): string {
   switch (position.kind) {
     case "root":
       return JSON.stringify(["root"]);
@@ -480,7 +482,10 @@ export const epicIndexSelectionSchema = lazySchema(() =>
         .array(epicIndexSelectionPositionSchema)
         .max(EPIC_INDEX_MAX_SELECTION_POSITIONS)
         .superRefine((positions, ctx) => {
-          refineStrictlyAscending(positions.map(positionOrderKey), ctx);
+          refineStrictlyAscending(
+            positions.map(epicIndexSelectionPositionKey),
+            ctx,
+          );
         }),
       include: z
         .array(z.string().min(1))

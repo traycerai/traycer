@@ -29,6 +29,7 @@ import {
 
 /** A reader's flattened tree over the index lane. */
 export interface ArtifactIndexTree {
+  readonly layout: ArtifactIndexTreeLayout;
   /** Rows laid out: every offset of the root level and of each expanded level spliced in. */
   readonly count: number;
   /** The root level's total as the lane stated it, `null` before it states one. */
@@ -46,7 +47,7 @@ export interface ArtifactIndexTree {
    * none: each laid-out level is read around its part of them, and the rest
    * are held for their totals alone.
    */
-  setWindow(window: IndexLevelWindow | null): void;
+  readonly setWindow: (window: IndexLevelWindow | null) => void;
 }
 
 const NO_SUBSCRIPTION = (): (() => void) => () => undefined;
@@ -84,7 +85,7 @@ export function useArtifactIndexTree(
   session: ArtifactIndexSession | null,
   view: ArtifactIndexTreeView,
 ): ArtifactIndexTree {
-  const { sort, expanded } = view;
+  const { sort, expanded, pendingCreates, acknowledgedCreates, deleted } = view;
   // The levels alone: a pin or a connection status that moves leaves them,
   // and the layout, as they were.
   const levels = useSyncExternalStore(
@@ -92,8 +93,15 @@ export function useArtifactIndexTree(
     session === null ? NO_LEVELS : () => session.store.getState().levels,
   );
   const layout = useMemo(
-    () => layoutArtifactIndexTree(levels, { sort, expanded }),
-    [levels, sort, expanded],
+    () =>
+      layoutArtifactIndexTree(levels, {
+        sort,
+        expanded,
+        ...(pendingCreates === undefined ? {} : { pendingCreates }),
+        ...(acknowledgedCreates === undefined ? {} : { acknowledgedCreates }),
+        ...(deleted === undefined ? {} : { deleted }),
+      }),
+    [levels, sort, expanded, pendingCreates, acknowledgedCreates, deleted],
   );
   const holds = useRef(new Map<string, IndexLevelHold>());
   const drawnWindow = useRef<IndexLevelWindow | null>(null);
@@ -135,6 +143,7 @@ export function useArtifactIndexTree(
 
   return useMemo(
     () => ({
+      layout,
       count: layout.root.flatSize,
       rootTotal: layout.rootTotal,
       rowAt: (index: number) => artifactIndexTreeRowAt(layout, index),

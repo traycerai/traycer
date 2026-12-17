@@ -278,8 +278,8 @@ interface LevelHolds {
   sentRanges: readonly EpicIndexRange[];
   /** A re-read is due: the level moved, or the lane must cover it again. */
   dirty: boolean;
-  /** When a holder last drew rows of it. */
-  shownAt: number;
+  /** Order of the last drawn window, or the first hold for totals alone. */
+  shownOrder: number;
   /** Budget refusals since the lane last answered it. */
   refusals: number;
 }
@@ -392,6 +392,7 @@ export function createArtifactIndexSession(
   /** Ends every {@link ArtifactIndexSession.awaitPinAnswer} still waiting. */
   const pinWaits = new Set<() => void>();
   let nextRequestId = 0;
+  let nextShownOrder = 0;
   let flushScheduled = false;
   let disposed = false;
   /** This connection's reply time, for read-ahead; `null` before any reply. */
@@ -448,7 +449,7 @@ export function createArtifactIndexSession(
   function admittedLevels(plans: readonly LevelPlan[]): ReadonlySet<string> {
     const ordered = plans
       .filter(({ level }) => level.windows.size > 0)
-      .sort((a, b) => b.level.shownAt - a.level.shownAt);
+      .sort((a, b) => b.level.shownOrder - a.level.shownOrder);
     const admitted = new Set<string>();
     let ranges = 0;
     for (const { canonicalKey, pages } of ordered) {
@@ -844,7 +845,7 @@ export function createArtifactIndexSession(
         levelId: null,
         sentRanges: [],
         dirty: false,
-        shownAt: now(),
+        shownOrder: ++nextShownOrder,
         refusals: 0,
       };
       holds.set(canonicalKey, level);
@@ -888,7 +889,7 @@ export function createArtifactIndexSession(
                 ],
               },
         );
-        if (window !== null) held.shownAt = at;
+        if (window !== null) held.shownOrder = ++nextShownOrder;
         protectionChanged();
         scheduleFlush();
       },
@@ -1167,6 +1168,7 @@ export function createArtifactIndexSession(
           count: event.range.count,
           revision: event.revision,
           total: event.total,
+          folders: event.folders,
           rows: event.rows,
           readAt: now(),
         });
@@ -1187,12 +1189,10 @@ export function createArtifactIndexSession(
         return;
       case "level-changed":
         update((state) =>
-          applyIndexLevelChanged(
-            state,
-            canonicalKey,
-            event.revision,
-            event.total,
-          ),
+          applyIndexLevelChanged(state, canonicalKey, event.revision, {
+            total: event.total,
+            folders: event.folders,
+          }),
         );
         if (level === undefined) return;
         level.dirty = true;

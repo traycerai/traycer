@@ -1,3 +1,10 @@
+import { useArtifactIndexSession } from "@/stores/epics/artifact-index/artifact-index-session-context";
+import {
+  useArtifactIndexSelection,
+  useSidebarArtifactIndexTree,
+} from "./artifact-index-selection-context";
+import { ArtifactIndexSelectionProvider } from "./artifact-index-selection-provider";
+import { ArtifactIndexTreePanelBody } from "./artifact-index-tree-panel";
 import { useReactiveLocalHostId } from "@/hooks/host/use-reactive-local-host-id";
 import { ComputerNeededState } from "@/components/host/computer-needed-state";
 import { applyAccountWrite } from "@/lib/persist/preference-storage";
@@ -1193,6 +1200,18 @@ function LeftPanelSection(props: {
   readonly collapsible: boolean;
   readonly collapsed: boolean;
 }) {
+  const index = useArtifactIndexSession();
+  if (index !== null && props.panel.Actions === ArtifactsPanelActions) {
+    return (
+      <ArtifactIndexSelectionProvider
+        key={index.epicId}
+        session={index}
+        tabId={props.tabId}
+      >
+        <LeftPanelSectionContent {...props} />
+      </ArtifactIndexSelectionProvider>
+    );
+  }
   if (
     isSidebarBulkSelectionPanelId(props.panel.id) &&
     props.panel.Actions === ArtifactsPanelActions
@@ -1349,15 +1368,21 @@ function SidebarReparentPanelDropZone(props: {
 
 function ArtifactsPanelBody(props: LeftPanelBodyProps) {
   const handoff = useNewTaskHandoff(props.epicId);
+  const index = useSidebarArtifactIndexTree();
   const tree = (
     <SidebarReparentPanelDropZone
       epicId={props.epicId}
       viewTabId={props.tabId}
       panelId="artifacts"
     >
-      <ArtifactTreePanelBody epicId={props.epicId} tabId={props.tabId} />
+      {index === null ? (
+        <ArtifactTreePanelBody epicId={props.epicId} tabId={props.tabId} />
+      ) : (
+        <ArtifactIndexTreePanelBody epicId={props.epicId} tabId={props.tabId} />
+      )}
     </SidebarReparentPanelDropZone>
   );
+  if (index !== null) return tree;
   return (
     <SnapshotGate skeleton={handoff === null ? ARTIFACTS_PANEL_SKELETON : tree}>
       {tree}
@@ -2140,6 +2165,7 @@ function useCollapseAllPanelAction(
 }
 
 export function TreePanelActions(props: TreePanelActionsProps) {
+  const usesArtifactIndex = useSidebarArtifactIndexTree() !== null;
   const handoff = useNewTaskHandoff(props.epicId);
   const permissionRole = useEpicPermissionRole();
   const connectionStatus = useEpicConnectionStatus();
@@ -2205,7 +2231,8 @@ export function TreePanelActions(props: TreePanelActionsProps) {
         },
         onBeforeOpen,
         onOpened: () => {
-          clearAcknowledgedRootCreatePending(props.epicId, props.panelId);
+          if (!usesArtifactIndex)
+            clearAcknowledgedRootCreatePending(props.epicId, props.panelId);
         },
         onUnavailable: () => {
           clearAcknowledgedRootCreatePending(props.epicId, props.panelId);
@@ -2225,6 +2252,7 @@ export function TreePanelActions(props: TreePanelActionsProps) {
       props.epicId,
       props.panelId,
       props.tabId,
+      usesArtifactIndex,
     ],
   );
   const localRootPending = useLocalRootCreatePending(
@@ -2419,8 +2447,9 @@ function ArtifactHeaderMoreMenu(props: {
   readonly tabId: string;
   readonly searching: boolean;
   readonly onCollapseAll: () => void;
+  readonly canSelect: boolean;
+  readonly enterSelection: () => void;
 }) {
-  const selection = useSidebarBulkSelection();
   const searchAvailable = useArtifactSearchAvailable();
   const menu = useHeaderMenu(props.tabId, "artifacts");
   const placement = useHeaderMenuPlacement();
@@ -2456,8 +2485,8 @@ function ArtifactHeaderMoreMenu(props: {
           Collapse all
         </DropdownMenuItem>
         <DropdownMenuItem
-          disabled={!selection.canSelect}
-          onSelect={selection.enterSelectionMode}
+          disabled={!props.canSelect}
+          onSelect={props.enterSelection}
         >
           <ListChecks className="size-4" />
           Select artifacts
@@ -2492,9 +2521,50 @@ function OpeningArtifactActions(props: LeftPanelHeaderSlotProps) {
 }
 
 function ArtifactsPanelActions(props: LeftPanelHeaderSlotProps) {
+  const index = useSidebarArtifactIndexTree();
+  if (index !== null) return <IndexedArtifactsPanelActions {...props} />;
+  return <LegacyArtifactsPanelActions {...props} />;
+}
+
+function LegacyArtifactsPanelActions(props: LeftPanelHeaderSlotProps) {
   const selection = useSidebarBulkSelection();
   const collapseAll = useCollapseAllPanelAction(props.tabId, "artifacts");
   if (selection.selectionMode) return <SidebarBulkSelectionActions />;
+  return (
+    <ArtifactHeaderActions
+      {...props}
+      canSelect={selection.canSelect}
+      enterSelection={selection.enterSelectionMode}
+      collapseAll={collapseAll}
+    />
+  );
+}
+
+function IndexedArtifactsPanelActions(props: LeftPanelHeaderSlotProps) {
+  const index = useSidebarArtifactIndexTree();
+  const role = useEpicPermissionRole();
+  const connection = useEpicConnectionStatus();
+  if (index === null) return null;
+  if (index.state.active) return <SidebarBulkSelectionActions />;
+  return (
+    <ArtifactHeaderActions
+      {...props}
+      canSelect={
+        isEditableRole(role) && connection !== "closed" && index.tree.count > 0
+      }
+      enterSelection={() => index.dispatch({ type: "enter" })}
+      collapseAll={index.collapseAll}
+    />
+  );
+}
+
+function ArtifactHeaderActions(
+  props: LeftPanelHeaderSlotProps & {
+    readonly canSelect: boolean;
+    readonly enterSelection: () => void;
+    readonly collapseAll: () => void;
+  },
+) {
   return (
     <div className="flex items-center gap-0.5">
       {props.mode === "search" ? null : (
@@ -2513,7 +2583,9 @@ function ArtifactsPanelActions(props: LeftPanelHeaderSlotProps) {
         epicId={props.epicId}
         tabId={props.tabId}
         searching={props.mode === "search"}
-        onCollapseAll={collapseAll}
+        onCollapseAll={props.collapseAll}
+        canSelect={props.canSelect}
+        enterSelection={props.enterSelection}
       />
       <ArtifactSortMenu epicId={props.epicId} tabId={props.tabId} />
     </div>
@@ -2566,6 +2638,55 @@ function useBulkDeleteUnavailable(
 }
 
 function SidebarBulkSelectionActions() {
+  const lane = useArtifactIndexSelection();
+  if (lane !== null) return <IndexedBulkSelectionActions />;
+  return <LegacyBulkSelectionActions />;
+}
+
+function IndexedBulkSelectionActions() {
+  const selection = useArtifactIndexSelection();
+  const index = useSidebarArtifactIndexTree();
+  const role = useEpicPermissionRole();
+  const connection = useEpicConnectionStatus();
+  if (selection === null || index === null) return null;
+  return (
+    <div className="flex items-center gap-0.5">
+      <BulkSelectionHeaderControls
+        selectedCount={selection.selectedCount}
+        allSelected={index.allSelected}
+        canSelect={isEditableRole(role) && connection !== "closed"}
+        onToggleAll={() =>
+          index.dispatch({
+            type: index.allSelected ? "deselectAll" : "selectAll",
+          })
+        }
+        cancelDisabled={false}
+        cancelSelection={selection.cancelSelection}
+      />
+      <Button
+        type="button"
+        variant="ghost"
+        size="icon-sm"
+        aria-label="Export selected artifacts"
+        disabled
+      >
+        <Download className="size-4" />
+      </Button>
+      <Button
+        type="button"
+        variant="destructive-ghost"
+        size="icon-sm"
+        aria-label="Delete selected artifacts"
+        data-testid="epic-sidebar-delete-selected-artifacts"
+        disabled
+      >
+        <Trash2 className="size-4" />
+      </Button>
+    </div>
+  );
+}
+
+function LegacyBulkSelectionActions() {
   const placement = useColumnOverlayPlacement("row") ?? {
     side: undefined,
     align: "end" as const,
@@ -2604,45 +2725,18 @@ function SidebarBulkSelectionActions() {
   };
   return (
     <div className="flex items-center gap-0.5">
-      <span
-        className="mr-1 whitespace-nowrap text-ui-xs font-medium text-foreground @max-[21rem]:hidden"
-        data-testid="epic-sidebar-artifact-selection-count"
-        aria-live="polite"
-      >
-        {selection.selectedCount} selected
-      </span>
-      <Button
-        type="button"
-        variant="ghost"
-        size="xs"
-        disabled={!selection.canSelect}
-        onClick={
+      <BulkSelectionHeaderControls
+        selectedCount={selection.selectedCount}
+        allSelected={selection.allVisibleSelected}
+        canSelect={selection.canSelect}
+        onToggleAll={
           selection.allVisibleSelected
             ? selection.deselectAllVisible
             : selection.selectAllVisible
         }
-      >
-        {selection.allVisibleSelected ? "Deselect all" : "Select all"}
-      </Button>
-      <TooltipWrapper
-        label="Cancel selection"
-        side="top"
-        sideOffset={undefined}
-        align={undefined}
-      >
-        <span className="inline-flex">
-          <Button
-            type="button"
-            variant="ghost"
-            size="icon-sm"
-            aria-label="Cancel selection"
-            disabled={selection.deletePending}
-            onClick={selection.cancelSelection}
-          >
-            <X className="size-3.5" />
-          </Button>
-        </span>
-      </TooltipWrapper>
+        cancelDisabled={selection.deletePending}
+        cancelSelection={selection.cancelSelection}
+      />
       <DropdownMenu>
         <DropdownMenuTrigger asChild>
           <Button
@@ -2691,6 +2785,55 @@ function SidebarBulkSelectionActions() {
         readUnavailable={readUnavailable}
       />
     </div>
+  );
+}
+
+function BulkSelectionHeaderControls(props: {
+  readonly selectedCount: number;
+  readonly allSelected: boolean;
+  readonly canSelect: boolean;
+  readonly onToggleAll: () => void;
+  readonly cancelDisabled: boolean;
+  readonly cancelSelection: () => void;
+}) {
+  return (
+    <>
+      <span
+        className="mr-1 whitespace-nowrap text-ui-xs font-medium text-foreground @max-[21rem]:hidden"
+        data-testid="epic-sidebar-artifact-selection-count"
+        aria-live="polite"
+      >
+        {props.selectedCount} selected
+      </span>
+      <Button
+        type="button"
+        variant="ghost"
+        size="xs"
+        disabled={!props.canSelect}
+        onClick={props.onToggleAll}
+      >
+        {props.allSelected ? "Deselect all" : "Select all"}
+      </Button>
+      <TooltipWrapper
+        label="Cancel selection"
+        side="top"
+        sideOffset={undefined}
+        align={undefined}
+      >
+        <span className="inline-flex">
+          <Button
+            type="button"
+            variant="ghost"
+            size="icon-sm"
+            aria-label="Cancel selection"
+            disabled={props.cancelDisabled}
+            onClick={props.cancelSelection}
+          >
+            <X className="size-3.5" />
+          </Button>
+        </span>
+      </TooltipWrapper>
+    </>
   );
 }
 
