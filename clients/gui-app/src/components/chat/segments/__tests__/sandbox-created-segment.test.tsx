@@ -1329,6 +1329,7 @@ describe("the sandbox card of a create call", () => {
       expect(auth.destroySandbox).toHaveBeenCalledExactlyOnceWith(
         "sbx-destroy",
         false,
+        true,
       ),
     );
     expect(auth.runSandboxVerb).not.toHaveBeenCalled();
@@ -1343,6 +1344,7 @@ describe("the sandbox card of a create call", () => {
     expect(auth.destroySandbox).toHaveBeenCalledExactlyOnceWith(
       "sbx-making",
       false,
+      true,
     );
     expect(auth.runSandboxVerb).not.toHaveBeenCalled();
   });

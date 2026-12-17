@@ -1,4 +1,5 @@
 import type { ReactNode } from "react";
+import { useHostBinding } from "@/lib/host";
 import { RefreshIconButton } from "@/components/refresh-icon-button";
 import {
   useHostPickerRefresh,
@@ -29,5 +30,12 @@ export function SandboxListRefreshButton(): ReactNode {
       onRefresh={refresh.onRefresh}
       refreshing={refresh.refreshing}
     />
+  );
+}
+
+/** The refresh button every host picker carries; nothing without a host runtime. */
+export function HostPickerRefreshSlot(): ReactNode {
+  return useHostBinding() === null ? null : (
+    <HostPickerRefreshButton className="size-7" />
   );
 }

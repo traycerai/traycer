@@ -333,26 +333,39 @@ function sandboxFactsOf(
 }
 
 /**
- * The row's sandbox state: the registry's word, or the control plane's row
- * while it is still on its way to the destination the registry already reads
- * (`transitDestinationOf`) or once it has left a `creating` the registry still
- * reads, or the row's when the registry has said nothing.
+ * The row's sandbox state: the control plane's row when the list has one, the
+ * registry's word only when it has none. The row is the record; the registry's
+ * `sandboxState` is a projection of it.
  */
 export function sandboxStateOf(
   knownState: HostSandboxState | null,
   summary: SandboxSummary | null,
 ): HostSandboxState | null {
-  if (summary === null) return knownState;
-  if (knownState === null || sandboxCapacityWait(summary) !== null)
-    return summary.state;
-  // A sandbox is created once, so a row past `creating` is newer than a
-  // registry still reading it and never moves the card backwards.
-  if (knownState === "creating" && summary.state !== "creating") {
-    return summary.state;
+  return summary === null ? knownState : summary.state;
+}
+
+/**
+ * The state of a row snapshot taken at one moment (the answer to a create)
+ * set against the directory entry's later word: the entry's word, or the
+ * snapshot's while it is still on its way to the destination the entry already
+ * reads (`transitDestinationOf`) or once it has left a `creating` the entry
+ * still reads, or the snapshot's when the entry has said nothing. The snapshot
+ * is older than the entry by construction, so this is not the list's rule.
+ */
+export function sandboxStateOfSnapshotAgainstEntry(
+  entryState: HostSandboxState | null,
+  snapshot: SandboxSummary,
+): HostSandboxState {
+  if (entryState === null || sandboxCapacityWait(snapshot) !== null)
+    return snapshot.state;
+  // A sandbox is created once, so a row past `creating` is newer than an
+  // entry still reading it and never moves the card backwards.
+  if (entryState === "creating" && snapshot.state !== "creating") {
+    return snapshot.state;
   }
-  return transitDestinationOf(summary.state) === knownState
-    ? summary.state
-    : knownState;
+  return transitDestinationOf(snapshot.state) === entryState
+    ? snapshot.state
+    : entryState;
 }
 
 /**

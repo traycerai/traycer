@@ -1607,6 +1607,7 @@ export class MobileRunnerHost implements IRunnerHost {
     bearerToken: string,
     sandboxId: string,
     onlyIfIdle: boolean,
+    answerOnceRecorded: boolean | void,
   ): Promise<SandboxVerbFetchResult> {
     return destroySandboxViaHttp(
       this.serverBaseUrl,
@@ -1614,6 +1615,7 @@ export class MobileRunnerHost implements IRunnerHost {
       await this.iapProxyToken(),
       sandboxId,
       onlyIfIdle,
+      answerOnceRecorded,
     );
   }
 

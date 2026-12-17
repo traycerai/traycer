@@ -139,6 +139,12 @@ import {
   useSandboxVerb,
   type SandboxVerbOutcome,
 } from "@/hooks/sandboxes/use-sandbox-verb-mutation";
+import { useSandboxDestroy } from "@/hooks/sandboxes/use-sandbox-destroy-mutation";
+import {
+  useSandboxDestroyBatch,
+  type SandboxBatchResult,
+  type SandboxDestroyBatchRequest,
+} from "@/hooks/sandboxes/use-sandbox-destroy-batch-mutation";
 import { recordSandboxRowAnswer } from "@/hooks/sandboxes/use-sandbox-list-query";
 import { useTaskSandboxRows } from "@/hooks/sandboxes/use-task-sandbox-rows";
 import { useChatSandboxState } from "@/hooks/sandboxes/use-chat-sandbox-state";
@@ -262,6 +268,10 @@ function PickerStatus(): ReactNode {
 
 let sandboxActions: {
   readonly verb: (verb: SandboxLifecycleVerb) => Promise<SandboxVerbOutcome>;
+  readonly destroy: () => Promise<boolean>;
+  readonly batch: (
+    request: SandboxDestroyBatchRequest,
+  ) => Promise<readonly SandboxBatchResult[]>;
 } | null = null;
 let currentCards: readonly SandboxSummary[] = [];
 
@@ -286,10 +296,16 @@ function renderAgentSandboxRow(summary: SandboxSummary): ReactNode {
 
 function ActionAndTaskProbe(): ReactNode {
   const verb = useSandboxVerb(testRow("awake").id);
+  const destroy = useSandboxDestroy(testRow("awake"));
+  const batch = useSandboxDestroyBatch();
   const task = useTaskSandboxRows("epic");
   useEffect(() => {
-    sandboxActions = { verb: (name) => verb.mutateAsync(name) };
-  }, [verb]);
+    sandboxActions = {
+      verb: (name) => verb.mutateAsync(name),
+      destroy: () => destroy.mutateAsync(),
+      batch: (request) => batch.mutateAsync(request),
+    };
+  }, [verb, destroy, batch]);
   const cards = useChatAgentSandboxes("epic", "chat", false, true);
   useEffect(() => {
     currentCards = cards;
@@ -331,6 +347,10 @@ async function startPress<T>(run: () => Promise<T>, started: Promise<void>) {
     await Promise.race([started, completion.promise]);
   });
   return { done: completion.promise };
+}
+
+function chipWord(): string | null {
+  return screen.getByTestId("settings-host-switcher-status").textContent;
 }
 
 function taskWord(): string | null {
@@ -484,7 +504,7 @@ function holdSettleReads(harness: {
 }
 
 describe("a sandbox press the server answers with its row", () => {
-  it("shows the answered state on the chat card and the task row with no further read", async () => {
+  it("shows the answered state on the picker, the chat card and the task row with no further read", async () => {
     const harness = setup();
     harness.fetchRegisteredHosts.mockResolvedValue(registry("awake"));
     await harness.mount("live");
@@ -506,7 +526,13 @@ describe("a sandbox press the server answers with its row", () => {
       { gesture: null, answerOnceRecorded: true },
       expect.any(Number),
     );
-    // Neither re-read has answered: this is the 202 body's row alone.
+    // Neither re-read has answered: this is the 202 body's row alone, and the
+    // registry cached from before the press still reads awake.
+    expect(
+      harness.queryClient.getQueryData<HostListResponse>(harness.registryKey)
+        ?.hosts[0].sandboxState,
+    ).toBe("awake");
+    expect(chipWord()).toBe("Suspending");
     expect(taskWord()).toBe("Suspending");
     expect(currentCards[0]?.state).toBe("suspending");
     expect(
@@ -518,6 +544,7 @@ describe("a sandbox press the server answers with its row", () => {
       held.registered.answer(registry("awake"));
       await harness.settleReads(harness.listKey, harness.registryKey);
     });
+    expect(chipWord()).toBe("Suspending");
     expect(taskWord()).toBe("Suspending");
   });
 
@@ -537,6 +564,7 @@ describe("a sandbox press the server answers with its row", () => {
       await done;
       await Promise.all([held.list.started, held.registered.started]);
     });
+    expect(chipWord()).toBe("Suspended");
     expect(taskWord()).toBe("Suspended");
     expect(currentCards[0]?.state).toBe("suspended");
     await act(async () => {
@@ -564,6 +592,7 @@ describe("a sandbox press the server answers with its row", () => {
       await Promise.all([held.list.started, held.registered.started]);
     });
     expect(harness.queryClient.getQueryData(harness.listKey)).toBe(before);
+    expect(chipWord()).toBe("Awake");
     expect(taskWord()).toBe("Awake");
     expect(currentCards[0]?.state).toBe("awake");
     await act(async () => {
@@ -596,6 +625,77 @@ describe("a sandbox press the server answers with its row", () => {
       await done.catch(() => undefined);
     });
     expect(harness.queryClient.getQueryData(otherKey)).toBe(before);
+  });
+});
+
+describe("a destroy the server answers with its row", () => {
+  it.each(["card", "batch"] as const)(
+    "sends the once-recorded request and shows the destroying row at once, from the %s",
+    async (mode) => {
+      const harness = setup();
+      const resting = mode === "batch" ? "suspended" : "awake";
+      harness.binding.auth.listSandboxes.mockResolvedValue(listed(resting));
+      harness.fetchRegisteredHosts.mockResolvedValue(registry("awake"));
+      await harness.mount("live");
+      // The batch re-reads the list once before it destroys; the settle reads
+      // queue behind that one.
+      if (mode === "batch") {
+        harness.binding.auth.listSandboxes.mockResolvedValueOnce(
+          listed(resting),
+        );
+      }
+      const held = holdSettleReads(harness);
+      harness.binding.auth.destroySandbox.mockResolvedValueOnce({
+        kind: "ok",
+        settled: false,
+        sandbox: testRow("destroying"),
+      });
+      const row = testRow(resting);
+      const { done } = await startPress(async () => {
+        if (mode === "card") await actions().destroy();
+        else
+          await actions().batch({
+            startedBy: VIEWER,
+            targets: [
+              { sandboxId: row.id, hostId: row.hostId, name: row.displayName },
+            ],
+          });
+      }, Promise.resolve());
+      await act(async () => {
+        await done;
+        await Promise.all([held.list.started, held.registered.started]);
+      });
+      expect(
+        harness.binding.auth.destroySandbox,
+      ).toHaveBeenCalledExactlyOnceWith(row.id, mode === "batch", true);
+      expect(currentCards[0]?.state).toBe("destroying");
+      expect(taskWord()).toBe("Destroying");
+      expect(chipWord()).toBe("Destroying");
+    },
+  );
+
+  it("takes the row out of the list on a destroyed answer", async () => {
+    const harness = setup();
+    harness.fetchRegisteredHosts.mockResolvedValue(registry("awake"));
+    await harness.mount("live");
+    const held = holdSettleReads(harness);
+    harness.binding.auth.destroySandbox.mockResolvedValueOnce({
+      kind: "ok",
+      settled: true,
+      sandbox: testRow("destroyed"),
+    });
+    const { done } = await startPress(
+      () => actions().destroy(),
+      Promise.resolve(),
+    );
+    await act(async () => {
+      await done;
+      await Promise.all([held.list.started, held.registered.started]);
+    });
+    expect(
+      harness.queryClient.getQueryData<SandboxListResponse>(harness.listKey)
+        ?.sandboxes,
+    ).toEqual([]);
   });
 });
 

@@ -4976,12 +4976,15 @@ export class AuthService
   async destroySandbox(
     sandboxId: string,
     onlyIfIdle: boolean,
+    answerOnceRecorded: boolean | void,
   ): Promise<SandboxVerbFetchResult> {
     const bearer = this.cloudBearer();
     if (bearer === null) {
       throw new Error("Sign in to destroy this sandbox.");
     }
-    return this.runnerHost.destroySandbox(bearer, sandboxId, onlyIfIdle);
+    return answerOnceRecorded === true
+      ? this.runnerHost.destroySandbox(bearer, sandboxId, onlyIfIdle, true)
+      : this.runnerHost.destroySandbox(bearer, sandboxId, onlyIfIdle);
   }
 
   async patchSandbox(

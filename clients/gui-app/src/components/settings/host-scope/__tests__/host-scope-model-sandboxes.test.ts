@@ -4,6 +4,7 @@ import type { SandboxSummary } from "@traycer/protocol/host/sandbox-control";
 import { hostListItemToDirectoryEntry } from "@traycer-clients/shared/host-client/remote-fetcher";
 import {
   buildHostScopeOptions,
+  sandboxStateOfSnapshotAgainstEntry,
   type HostScopeOption,
 } from "@/components/settings/host-scope/host-scope-model";
 import {
@@ -65,6 +66,23 @@ function build(input: {
   return new Map(options.map((option) => [option.hostId, option]));
 }
 
+describe("sandboxStateOfSnapshotAgainstEntry", () => {
+  it("reads a create-time snapshot's creating as the directory entry's later word", () => {
+    const snapshot = sandboxSummaryFixture({ state: "creating" });
+    expect(sandboxStateOfSnapshotAgainstEntry("stopped", snapshot)).toBe(
+      "stopped",
+    );
+    expect(sandboxStateOfSnapshotAgainstEntry(null, snapshot)).toBe("creating");
+  });
+
+  it("keeps the snapshot while it is still on its way to the entry's destination", () => {
+    const snapshot = sandboxSummaryFixture({ state: "stopping" });
+    expect(sandboxStateOfSnapshotAgainstEntry("stopped", snapshot)).toBe(
+      "stopping",
+    );
+  });
+});
+
 describe("buildHostScopeOptions sandbox facts", () => {
   it("leaves a personal host with no sandbox facts", () => {
     const option = build({ registry: [item({})], sandboxes: [] }).get("host-a");
@@ -72,10 +90,11 @@ describe("buildHostScopeOptions sandbox facts", () => {
     expect(option?.sandbox).toBeNull();
   });
 
-  it("takes a sandbox's lifecycle from the registry row and its summary from the control plane's row for the same host", () => {
+  it("takes a sandbox's state and summary from the control plane's row for the same host, and the frozen flag from the registry", () => {
     const summary = sandboxSummaryFixture({
       id: "sbx_1",
       hostId: "sbx-host",
+      state: "suspended",
       burst: true,
     });
     const options = build({
@@ -107,9 +126,12 @@ describe("buildHostScopeOptions sandbox facts", () => {
     ["stopping", "stopped"],
     ["suspending", "suspended"],
     ["destroying", "destroyed"],
+    ["suspending", "awake"],
+    ["resuming", "suspended"],
+    ["starting", "stopped"],
   ] as const)(
-    "reads the control plane's %s while the registry already reads its destination %s",
-    (inFlight, destination) => {
+    "reads the control plane's %s while the registry still says %s",
+    (inFlight, registryState) => {
       const summary = sandboxSummaryFixture({
         id: "sbx_1",
         hostId: "sbx-host",
@@ -120,7 +142,7 @@ describe("buildHostScopeOptions sandbox facts", () => {
           item({
             hostId: "sbx-host",
             kind: "sandbox",
-            sandboxState: destination,
+            sandboxState: registryState,
           }),
         ],
         sandboxes: [summary],
@@ -128,22 +150,6 @@ describe("buildHostScopeOptions sandbox facts", () => {
       expect(option?.sandbox?.state).toBe(inFlight);
     },
   );
-
-  it("keeps the registry's state when the control plane's row is not on its way there", () => {
-    // A stale summary from before a wake: the registry's newer word stands.
-    const summary = sandboxSummaryFixture({
-      id: "sbx_1",
-      hostId: "sbx-host",
-      state: "stopping",
-    });
-    const option = build({
-      registry: [
-        item({ hostId: "sbx-host", kind: "sandbox", sandboxState: "awake" }),
-      ],
-      sandboxes: [summary],
-    }).get("sbx-host");
-    expect(option?.sandbox?.state).toBe("awake");
-  });
 
   it("reads a sandbox the registry still has as creating by the list row that is past it", () => {
     // The send to a new sandbox dispatches on the list's `awake`; the registry

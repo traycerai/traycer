@@ -1006,6 +1006,7 @@ export class MockRunnerHost implements IRunnerHost {
     bearerToken: string,
     sandboxId: string,
     onlyIfIdle: boolean,
+    answerOnceRecorded: boolean | void,
   ): Promise<SandboxVerbFetchResult> {
     return destroySandboxViaHttp(
       this.serverBaseUrl,
@@ -1013,6 +1014,7 @@ export class MockRunnerHost implements IRunnerHost {
       null,
       sandboxId,
       onlyIfIdle,
+      answerOnceRecorded,
     );
   }
 

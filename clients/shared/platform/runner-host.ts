@@ -669,6 +669,7 @@ export interface IRunnerHost extends SandboxSetupBuildCalls {
     bearerToken: string,
     sandboxId: string,
     onlyIfIdle: boolean,
+    answerOnceRecorded: boolean | void,
   ): Promise<SandboxVerbFetchResult>;
   patchSandbox(
     bearerToken: string,

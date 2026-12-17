@@ -1,4 +1,5 @@
 import { useTaskAwaitingFirstSession } from "@/stores/epics/use-new-task-handoff";
+import { HostPickerRefreshSlot } from "@/components/settings/host-scope/host-refresh-buttons";
 import { Check, ListFilter, RotateCcw, Search } from "lucide-react";
 import {
   useCallback,
@@ -312,6 +313,7 @@ function BrowserHostFilterChoices(props: {
         const choice = choices.find((row) => row.hostId === hostId);
         if (choice !== undefined && choose(choice)) props.onAccepted();
       }}
+      refreshControl={<HostPickerRefreshSlot />}
       onDismiss={props.onDismiss}
       renderRow={null}
       footer={actions}

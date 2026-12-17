@@ -1098,6 +1098,22 @@ describe("destroySandboxViaHttp", () => {
     });
   });
 
+  it("asks for the answered row in the body and returns the row the server sends", async () => {
+    const fetchMock = stubFetch(async () =>
+      jsonResponse(202, { sandbox: SUMMARY }),
+    );
+    expect(
+      await destroySandboxViaHttp(BASE, BEARER, null, "sbx_1", false, true),
+    ).toMatchObject({
+      kind: "ok",
+      settled: false,
+      sandbox: expect.objectContaining({ id: SUMMARY.id }),
+    });
+    expect(fetchMock.mock.calls[0][1]?.body).toBe(
+      JSON.stringify({ answerOnceRecorded: true }),
+    );
+  });
+
   it("refuses an id that is not one plain path segment before any request", async () => {
     // An empty id would otherwise DELETE the collection.
     const fetchMock = stubFetch(async () => jsonResponse(200, {}));

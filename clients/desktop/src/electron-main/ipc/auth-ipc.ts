@@ -974,18 +974,24 @@ function registerSandboxControlPlaneIpc(bridge: RunnerIpcBridge): void {
       bearerToken: unknown,
       sandboxId: unknown,
       onlyIfIdle: unknown,
+      answerOnceRecorded: unknown,
     ) => {
       assertString(bearerToken, "destroySandbox.bearerToken");
       assertString(sandboxId, "destroySandbox.sandboxId");
       const idle = onlyIfIdle === undefined ? false : onlyIfIdle;
       assertBoolean(idle, "destroySandbox.onlyIfIdle");
-      return destroySandboxViaHttp(
+      if (answerOnceRecorded !== undefined)
+        assertBoolean(answerOnceRecorded, "destroySandbox.answerOnceRecorded");
+      const args = [
         config.serverBaseUrl,
         bearerToken,
         await iapProxyToken(),
         sandboxId,
         idle,
-      );
+      ] as const;
+      return answerOnceRecorded === true
+        ? destroySandboxViaHttp(...args, true)
+        : destroySandboxViaHttp(...args);
     },
   );
 

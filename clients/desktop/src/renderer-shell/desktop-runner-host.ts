@@ -362,6 +362,7 @@ export interface DesktopPreloadBridge {
     bearerToken: string,
     sandboxId: string,
     onlyIfIdle: boolean,
+    answerOnceRecorded: boolean | void,
   ): Promise<SandboxVerbFetchResult>;
   patchSandbox(
     bearerToken: string,
@@ -1580,8 +1581,11 @@ export class DesktopRunnerHost implements IRunnerHost {
     bearerToken: string,
     sandboxId: string,
     onlyIfIdle: boolean,
+    answerOnceRecorded: boolean | void,
   ): Promise<SandboxVerbFetchResult> {
-    return this.bridge.destroySandbox(bearerToken, sandboxId, onlyIfIdle);
+    return answerOnceRecorded === true
+      ? this.bridge.destroySandbox(bearerToken, sandboxId, onlyIfIdle, true)
+      : this.bridge.destroySandbox(bearerToken, sandboxId, onlyIfIdle);
   }
 
   patchSandbox(

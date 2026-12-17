@@ -653,6 +653,7 @@ describe("team destroy", () => {
         expect(mocks.binding?.auth.destroySandbox).toHaveBeenCalledWith(
           "sbx_1",
           false,
+          true,
         );
       });
     },

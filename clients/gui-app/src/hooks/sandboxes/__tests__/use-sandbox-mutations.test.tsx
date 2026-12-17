@@ -649,6 +649,7 @@ describe("useSandboxDestroyBatch", () => {
     expect(state.binding?.auth.destroySandbox).toHaveBeenCalledWith(
       "sbx_1",
       true,
+      true,
     );
     expect(outcomes).toEqual(["destroyed", "skipped"]);
     expect(state.toastFromAuthError).not.toHaveBeenCalled();
@@ -755,6 +756,7 @@ describe("useSandboxDestroy", () => {
     expect(state.binding?.auth.destroySandbox).toHaveBeenCalledWith(
       "sbx_1",
       false,
+      true,
     );
     expect(gone).toBe(true);
     expect(state.binding?.directory.refresh).toHaveBeenCalledTimes(1);

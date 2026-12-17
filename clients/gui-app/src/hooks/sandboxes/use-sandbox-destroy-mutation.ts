@@ -24,7 +24,12 @@ import type { HostRuntimeBinding } from "@/providers/host-runtime-provider";
 import { toastFromAuthError } from "@/lib/auth-error-toast";
 import { useHostBinding, type HostDirectoryService } from "@/lib/host";
 import { requestFleetRefresh } from "@/lib/host/fleet-refresh";
-import { authQueryKeys, sandboxMutationKeys } from "@/lib/query-keys";
+import {
+  authQueryKeys,
+  sandboxMutationKeys,
+  sandboxQueryKeys,
+} from "@/lib/query-keys";
+import { recordSandboxRowAnswer } from "@/hooks/sandboxes/use-sandbox-list-query";
 import { useRunnerHost } from "@/providers/use-runner-host";
 import { useAccountFencedMutation } from "@/hooks/sandboxes/use-account-fenced-mutation";
 import { SandboxOperationError } from "@/hooks/sandboxes/sandbox-failure-copy";
@@ -152,6 +157,8 @@ export function sandboxDestroyMutationOptions(
           if (binding === null) {
             throw new Error("Sign in to destroy this sandbox.");
           }
+          const startedFor =
+            request === undefined ? signedInUserId() : request.startedBy;
           const target =
             request === undefined
               ? sandbox
@@ -176,12 +183,23 @@ export function sandboxDestroyMutationOptions(
               return binding.auth.destroySandbox(
                 sandboxId,
                 request !== undefined,
+                true,
               );
             },
           );
           // Ordinary Destroy is idempotent on a 404. A guarded batch cannot tell
           // an already destroyed row from lost authority, so it records a skip.
-          if (result.kind === "ok") return result.settled;
+          if (result.kind === "ok") {
+            // The server's own row, from the answer to this press, never a
+            // guess. It belongs to the account that pressed.
+            if (result.sandbox !== undefined && signedInUserId() === startedFor)
+              recordSandboxRowAnswer(
+                queryClient,
+                sandboxQueryKeys.list(binding.auth, startedFor),
+                result.sandbox,
+              );
+            return result.settled;
+          }
           if (
             result.kind === "refused" &&
             result.code === SANDBOX_REFUSAL_CODE_NOT_FOUND &&

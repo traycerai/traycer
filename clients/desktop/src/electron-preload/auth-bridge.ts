@@ -262,6 +262,7 @@ export interface AuthBridgeSurface {
     bearerToken: string,
     sandboxId: string,
     onlyIfIdle: boolean,
+    answerOnceRecorded: boolean | void,
   ): Promise<SandboxVerbFetchResult>;
   patchSandbox(
     bearerToken: string,
@@ -580,12 +581,13 @@ export function buildAuthBridge(): AuthBridgeSurface {
         request,
       ) as Promise<SandboxCreateFetchResult>,
 
-    destroySandbox: (bearerToken, sandboxId, onlyIfIdle) =>
+    destroySandbox: (bearerToken, sandboxId, onlyIfIdle, answerOnceRecorded) =>
       invokeRunnerHost(
         RunnerHostInvoke.destroySandbox,
         bearerToken,
         sandboxId,
         onlyIfIdle,
+        ...(answerOnceRecorded === true ? [true] : []),
       ) as Promise<SandboxVerbFetchResult>,
 
     patchSandbox: (bearerToken, sandboxId, request) =>

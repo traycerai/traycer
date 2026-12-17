@@ -25,7 +25,7 @@ import type { AuthService } from "@/lib/auth/auth-service";
 import { hostChoiceWakeTermsKey } from "@/components/settings/host-scope/host-choice-consequence";
 import { isSleepingSandboxPick } from "@/components/settings/host-scope/host-option-model";
 import {
-  sandboxStateOf,
+  sandboxStateOfSnapshotAgainstEntry,
   type HostScopeOption,
 } from "@/components/settings/host-scope/host-scope-model";
 import type { HostDirectoryService } from "@/lib/host";
@@ -627,7 +627,10 @@ export function wakeSandboxOnPickWithNotice(
   onOriginSignIn: () => boolean,
 ): Promise<SandboxWakeOutcome | null> | null {
   if (!onOriginSignIn() || !isRemoteHostDirectoryEntry(entry)) return null;
-  const state = sandboxStateOf(entry.sandbox?.state ?? null, sandbox);
+  const state = sandboxStateOfSnapshotAgainstEntry(
+    entry.sandbox?.state ?? null,
+    sandbox,
+  );
   if (
     !isSandboxAsleep(state) ||
     isSandboxFrozenInEffect(state, entry.sandbox?.frozen ?? sandbox.frozen)

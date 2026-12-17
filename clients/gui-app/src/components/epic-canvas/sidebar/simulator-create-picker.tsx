@@ -1,4 +1,5 @@
 import { useTaskAwaitingFirstSession } from "@/stores/epics/use-new-task-handoff";
+import { HostPickerRefreshSlot } from "@/components/settings/host-scope/host-refresh-buttons";
 import {
   useCallback,
   useEffect,
@@ -415,6 +416,7 @@ function PickerTopRow(props: {
               recordAccepted(next);
               setOpen(false);
             }}
+            refreshControl={<HostPickerRefreshSlot />}
             onDismiss={() => setOpen(false)}
             renderRow={null}
             footer={null}
