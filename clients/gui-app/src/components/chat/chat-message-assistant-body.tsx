@@ -2094,6 +2094,7 @@ export function AssistantSegment({
           mcpApp={segment.mcpApp}
           feedbackDraft={segment.feedbackDraft}
           connectorProposal={segment.connectorProposal}
+          triggerProposal={segment.triggerProposal}
           sandbox={segment.sandbox ?? null}
           skillChange={segment.skillChange ?? null}
           personNextSteps={

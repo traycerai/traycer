@@ -3,6 +3,7 @@ import {
   CHAT_SUBSCRIBE_CONNECTOR_PROPOSAL_MINOR,
   CHAT_SUBSCRIBE_REPLY_NEXT_STEPS_MINOR,
   CHAT_SUBSCRIBE_SKILL_CHANGE_MINOR,
+  CHAT_SUBSCRIBE_TRIGGER_PROPOSAL_MINOR,
 } from "./agent/gui/chat-subscribe-connector-minors";
 import { CHAT_SUBSCRIBE_HELD_RECORDS_MINOR } from "./agent/gui/chat-subscribe-held-records";
 import { epicSetTaskKindV10 } from "./epic/task-kind";
@@ -65,6 +66,7 @@ import {
   chatSubscribeV159,
   chatSubscribeV160,
   chatSubscribeV161,
+  chatSubscribeV162,
 } from "./agent/gui/subscribe";
 import type { RequiredHostMethodVersion } from "../host-transport/remote/rpc-types";
 import { chatPrestartRuntimeV10 } from "./agent/gui/prestart-runtime";
@@ -879,6 +881,7 @@ import {
   chatFeedbackDraftPreviewV10,
 } from "@traycer/protocol/host/chat/feedback-draft";
 import { chatConnectorProposalV10 } from "@traycer/protocol/host/chat/connector-proposal";
+import { chatTriggerProposalV10 } from "@traycer/protocol/host/chat/trigger-proposal";
 import {
   epicBatchDeleteUpgradeV10ToV11,
   epicBatchDeleteV10,
@@ -11651,6 +11654,19 @@ const HOST_RPC_REGISTRY_BASE_TAIL_DEFINITION = {
     },
     degrade: { kind: "unsupported" },
   },
+  "chat.triggerProposal": {
+    1: {
+      latestMinor: 0,
+      versions: {
+        0: {
+          contract: chatTriggerProposalV10,
+          upgradeFromPreviousVersion: null,
+        },
+      },
+      downgradePathsFromLatest: {},
+    },
+    degrade: { kind: "unsupported" },
+  },
   "chat.feedbackDraft.preview": {
     1: {
       latestMinor: 0,
@@ -17454,7 +17470,7 @@ const HOST_STREAM_RPC_REGISTRY_DEFINITION = {
   ...HOST_STREAM_RPC_REGISTRY_OTHER_DEFINITION,
   "chat.subscribe": {
     1: {
-      latestMinor: CHAT_SUBSCRIBE_SKILL_CHANGE_MINOR,
+      latestMinor: CHAT_SUBSCRIBE_TRIGGER_PROPOSAL_MINOR,
       versions: {
         0: {
           contract: chatSubscribeV10,
@@ -17724,6 +17740,9 @@ const HOST_STREAM_RPC_REGISTRY_DEFINITION = {
         // @1.61: a host-written card's `skillChange` (no such card below).
         [CHAT_SUBSCRIBE_SKILL_CHANGE_MINOR]: {
           contract: chatSubscribeV161,
+        },
+        [CHAT_SUBSCRIBE_TRIGGER_PROPOSAL_MINOR]: {
+          contract: chatSubscribeV162,
         },
       },
     },

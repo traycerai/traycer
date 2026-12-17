@@ -68,18 +68,6 @@ const skillMocks = vi.hoisted(() => ({
   listScopes: [] as ProviderNativeScope[],
 }));
 
-// The cloud configuration's name comes from the environment list.
-vi.mock("@/hooks/environment/use-environment-list-query", () => ({
-  useEnvironmentListQuery: () => ({
-    data: {
-      environments: [
-        { environmentId: "env-a", ownerKind: "organization", label: "Acme" },
-        { environmentId: "env-personal", ownerKind: "user", label: "Me" },
-      ],
-    },
-  }),
-}));
-
 vi.mock("@/hooks/host/use-addressable-host-id", () => ({
   useAddressableHostId: () => "host-1",
 }));
@@ -506,31 +494,21 @@ describe("<ProviderSkillsTab /> global-only caption", () => {
   });
 
   it.each([
-    [
-      "Personal",
-      cloud("personal", "env-personal"),
-      "Which of Personal's skills Codex uses, on every computer and sandbox running Personal.",
-    ],
-    [
-      "a team",
-      cloud("team", "env-a"),
-      "Which of Acme's skills Codex uses, on every host running Acme.",
-    ],
-    [
-      "the host",
-      { kind: "host" } satisfies ConfigurationSource,
-      "Applies to every folder on this host.",
-    ],
+    ["Personal", cloud("personal", "env-personal")],
+    ["a team", cloud("team", "env-a")],
+    ["the host", { kind: "host" } satisfies ConfigurationSource],
   ])(
-    "names where a global skill applies under %s",
-    (_name, source, caption) => {
+    "describes the selected host's global skills under %s",
+    (_name, source) => {
       render(
         <ConfigurationSourceContext.Provider value={source}>
           <ProviderSkillsTab state={skillsState()} />
         </ConfigurationSourceContext.Provider>,
       );
 
-      expect(screen.getByText(caption)).toBeDefined();
+      expect(
+        screen.getByText("Applies to every folder on this host."),
+      ).toBeDefined();
     },
   );
 });

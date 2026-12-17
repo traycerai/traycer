@@ -1,3 +1,4 @@
+import type { ChatProjection } from "@/stores/epics/open-epic/types";
 import { cn } from "@/lib/utils";
 import { useMaybeEpicStore } from "@/hooks/use-epic-store";
 import { chatPowersNotice } from "@/lib/bots-in-tasks/chat-powers";
@@ -281,11 +282,15 @@ import {
 import { useAccountContextStore } from "@/stores/auth/account-context-store";
 import {
   useChatById,
+  useEpicPermissionRole,
   useEpicChatPendingMove,
   useOpenEpicId,
   useOwnerCheckedLiveChatTitle,
   type ChatTitleOwner,
 } from "@/lib/epic-selectors";
+import { isEditableRole } from "@/lib/epic-permissions";
+import { connectorBotKeyOf } from "@/hooks/bot-connectors/connector-bot-key";
+import { TriggerProposalProvider } from "@/components/chat/segments/trigger-proposal-provider";
 import type { EpicNodeRef } from "@/stores/epics/canvas/types";
 import {
   mentionRootsFromWorktreeBinding,
@@ -1233,6 +1238,26 @@ function useChatTileOpenAdmission(input: {
   };
 }
 
+function triggerSession(
+  chat: ChatProjection | null,
+  session: ChatTileSessionValue | null,
+  canEditTask: boolean,
+  readOnlyNotice: string | null,
+) {
+  return {
+    bot:
+      chat === null || session === null
+        ? null
+        : connectorBotKeyOf(session.epicId, chat),
+    canEdit:
+      canEditTask &&
+      chat?.ownedByViewer === true &&
+      !chat.pendingMove &&
+      chat.archivedAt === null &&
+      readOnlyNotice === null,
+  };
+}
+
 function LiveChatTile(props: ChatTileProps) {
   const chipIdentityMismatch = useAgentChipIdentityMismatch(
     props.node.instanceId,
@@ -1264,6 +1289,7 @@ function LiveChatTile(props: ChatTileProps) {
   // substitution arm, which cannot even observe a `CHAT_NOT_VISIBLE`
   // terminate until this gate lets the open through).
   const chatRecord = useChatById(node.id);
+  const canEditTask = isEditableRole(useEpicPermissionRole());
   const tabHostId = useTabHostId();
   const { evidence, parked } = useChatTileOpenAdmission({
     epicId,
@@ -1572,23 +1598,33 @@ function LiveChatTile(props: ChatTileProps) {
               <PaneActivationFocusIntentContext value={loadFocusHold.intent}>
                 <ChatLoadAutofocusContext value={loadFocusHold.loadAutofocus}>
                   <ChatTileSessionContext value={tileSession}>
-                    <ChatTileCompositionContext value={composition}>
-                      <ChatTileSessionView
-                        titleOwner={titleOwner}
-                        handle={handle}
-                        node={node}
-                        viewTabId={viewTabId}
-                        tileId={props.tileId}
-                        isActive={isActive}
-                        currentEpicId={epicId}
-                        ownerHostId={tabHostId}
-                        restingSandbox={wakeOf(sandbox)}
-                        evictedSend={evictedSend}
-                        readOnlyNotice={readOnlyNotice}
-                        isLiveSession
-                        preContent={preContentFrame}
-                      />
-                    </ChatTileCompositionContext>
+                    <TriggerProposalProvider
+                      hostId={tabHostId}
+                      {...triggerSession(
+                        chatRecord,
+                        tileSession,
+                        canEditTask,
+                        readOnlyNotice,
+                      )}
+                    >
+                      <ChatTileCompositionContext value={composition}>
+                        <ChatTileSessionView
+                          titleOwner={titleOwner}
+                          handle={handle}
+                          node={node}
+                          viewTabId={viewTabId}
+                          tileId={props.tileId}
+                          isActive={isActive}
+                          currentEpicId={epicId}
+                          ownerHostId={tabHostId}
+                          restingSandbox={wakeOf(sandbox)}
+                          evictedSend={evictedSend}
+                          readOnlyNotice={readOnlyNotice}
+                          isLiveSession
+                          preContent={preContentFrame}
+                        />
+                      </ChatTileCompositionContext>
+                    </TriggerProposalProvider>
                   </ChatTileSessionContext>
                 </ChatLoadAutofocusContext>
               </PaneActivationFocusIntentContext>

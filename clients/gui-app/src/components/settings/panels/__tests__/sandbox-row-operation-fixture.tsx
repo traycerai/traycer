@@ -375,8 +375,7 @@ export function setup(
           (...args) => fakeBinding.auth.runSandboxVerb(...args),
         );
         vi.spyOn(runtimeBinding.auth, "destroySandbox").mockImplementation(
-          (sandboxId, onlyIfIdle) =>
-            fakeBinding.auth.destroySandbox(sandboxId, onlyIfIdle),
+          (...args) => fakeBinding.auth.destroySandbox(...args),
         );
         vi.spyOn(
           runtimeBinding.auth,

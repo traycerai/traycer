@@ -251,6 +251,7 @@ describe("the task's sandbox placement", () => {
       localHostSettingUp: false,
       localHostTerminalRunNote: null,
       sandboxes: [SUMMARY],
+      sandboxListFailed: false,
       nowMs: 0,
     });
 
@@ -282,6 +283,7 @@ describe("the task's sandbox placement", () => {
       localHostSettingUp: false,
       localHostTerminalRunNote: null,
       sandboxes: [SUMMARY],
+      sandboxListFailed: false,
       nowMs: 0,
     });
     fixture.nodes = new Set([HOST]);

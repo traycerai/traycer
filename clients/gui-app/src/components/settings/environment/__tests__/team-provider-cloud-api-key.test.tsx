@@ -29,7 +29,7 @@ import {
   ConfigurationSourceContext,
   type ConfigurationSource,
 } from "@/components/settings/environment/configuration-source";
-import { TeamProviders } from "@/components/settings/environment/team-providers";
+import { EnvironmentProviderSource } from "@/components/settings/environment/environment-provider-source";
 import { cloudProviderKeyKeys } from "@/lib/query-keys/cloud-provider-key-keys";
 import {
   configurationItem,
@@ -391,7 +391,7 @@ async function renderPage(
   harness: ProviderPageHarness,
 ): Promise<RenderResult<Queries, HTMLElement, HTMLElement>> {
   await signInOwnEnvironment(harness.runtime);
-  return render(<TeamProviders />, { wrapper: harness.wrapper });
+  return render(<EnvironmentProviderSource />, { wrapper: harness.wrapper });
 }
 
 async function renderPageWithNativeRequester(
@@ -401,7 +401,7 @@ async function renderPageWithNativeRequester(
   await signInOwnEnvironment(harness.runtime);
   const nativeFetch = manualRedirectFetch(globalThis.fetch, requester);
   globalThis.fetch = (input, init) => nativeFetch(input, init);
-  return render(<TeamProviders />, { wrapper: harness.wrapper });
+  return render(<EnvironmentProviderSource />, { wrapper: harness.wrapper });
 }
 
 async function selectProvider(name: "Cursor" | "OpenRouter"): Promise<void> {
@@ -443,7 +443,7 @@ afterEach(() => {
   useSelectionAuthorityStore.getState().reset();
 });
 
-describe("TeamProviders cloud API keys", () => {
+describe("EnvironmentProviderSource cloud API keys", () => {
   it("saves, reads back, and clears a Personal provider key", async () => {
     const harness = createHarness(noHostSource(PERSONAL_ENVIRONMENT));
     const view = await renderPage(harness);
@@ -579,7 +579,7 @@ describe("TeamProviders cloud API keys", () => {
       useAuthStore.setState({ status: "signed-out" });
     });
     harness.source.current = noHostSource(SECOND_PERSONAL_ENVIRONMENT);
-    view.rerender(<TeamProviders />);
+    view.rerender(<EnvironmentProviderSource />);
     await signInOwnEnvironmentAs(harness.runtime, "user-2", "user-2-token");
     await waitFor(() => {
       expect(harness.runtime.auth.chosenSignIn().userId).toBe("user-2");
@@ -655,7 +655,9 @@ describe("TeamProviders cloud API keys", () => {
         },
       },
     );
-    const view = render(<TeamProviders />, { wrapper: harness.wrapper });
+    const view = render(<EnvironmentProviderSource />, {
+      wrapper: harness.wrapper,
+    });
 
     await selectProvider("Cursor");
     expect(await screen.findByText("Key set")).toBeTruthy();
@@ -685,7 +687,7 @@ describe("TeamProviders cloud API keys", () => {
       useAuthStore.setState({ status: "signed-out" });
     });
     harness.source.current = noHostSource(SECOND_PERSONAL_ENVIRONMENT);
-    view.rerender(<TeamProviders />);
+    view.rerender(<EnvironmentProviderSource />);
     await signInOwnEnvironmentAs(harness.runtime, "user-2", "user-2-token");
     await waitFor(() => {
       expect(harness.runtime.auth.chosenSignIn().userId).toBe("user-2");
@@ -843,6 +845,14 @@ describe("TeamProviders cloud API keys", () => {
           within(rail).getByRole("button", { name: /Cursor/ }).textContent,
         ).toContain("key");
       });
+      expect(
+        screen
+          .getByRole("tab", { name: "Account" })
+          .getAttribute("aria-selected"),
+      ).toBe("true");
+      expect(
+        within(screen.getByRole("tabpanel")).getByText("Key set"),
+      ).toBeTruthy();
       expect(screen.queryByLabelText("API key")).toBeNull();
       expect(harness.state.writes).toEqual([]);
     };
@@ -854,7 +864,7 @@ describe("TeamProviders cloud API keys", () => {
     harness.state.keysByEnvironment.set("env-unknown-role", [
       keyWireRow("env-unknown-role", "cursor", "live", 2),
     ]);
-    view.rerender(<TeamProviders />);
+    view.rerender(<EnvironmentProviderSource />);
     await selectProvider("Cursor");
     await expectReadOnlySettlement("env-unknown-role");
     view.unmount();

@@ -824,7 +824,7 @@ describe("<SandboxTileStateFrame />", () => {
       expect(mocks.binding?.auth.runSandboxVerb).toHaveBeenCalledWith(
         "sbx_1",
         "resume",
-        null,
+        { gesture: null, answerOnceRecorded: true },
         expect.any(Number),
       );
     });
@@ -1349,7 +1349,7 @@ describe("<SandboxTileStateFrame /> on a row that advertises capacity waiting", 
       2,
       "sbx_1",
       "resume",
-      { gesture: null, waitForCapacity: true },
+      { gesture: null, waitForCapacity: true, answerOnceRecorded: true },
       expect.any(Number),
     );
 

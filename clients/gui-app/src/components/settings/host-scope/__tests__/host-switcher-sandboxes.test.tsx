@@ -190,6 +190,10 @@ function row(hostId: string): HTMLElement {
   return screen.getByTestId(`settings-host-switcher-option-${hostId}`);
 }
 
+vi.mock("@/hooks/host/use-refresh-host-directory-on-open", () => ({
+  useRefreshHostDirectoryOnOpen: () => undefined,
+}));
+
 describe("<HostSwitcher /> sandbox choices", () => {
   it("shows permitted personal and sandbox rows in one flat list, and never an unconfirmed or burst sandbox", () => {
     renderSwitcher({
@@ -455,6 +459,7 @@ describe("<HostSwitcher /> a sandbox no host row stands for", () => {
           environmentId: "env_1",
         }),
       ],
+      sandboxListFailed: false,
       nowMs: 0,
     });
     return [PERSONAL, ...built];

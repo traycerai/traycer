@@ -59,7 +59,7 @@ describe("sandbox row operations", () => {
       expect(binding.auth.runSandboxVerb).toHaveBeenCalledExactlyOnceWith(
         main.id,
         "start",
-        { gesture: null, waitForCapacity: true },
+        { gesture: null, waitForCapacity: true, answerOnceRecorded: true },
         expect.any(Number),
       ),
     );
@@ -707,8 +707,8 @@ describe("sandbox row operations", () => {
       expect(within(row).queryByRole("alert")).toBeNull();
       if (testCase.verb === "destroy") {
         expect(binding.auth.destroySandbox.mock.calls).toEqual([
-          ["sbx-build", false],
-          ["sbx-build", false],
+          ["sbx-build", false, true],
+          ["sbx-build", false, true],
         ]);
       } else {
         expect(

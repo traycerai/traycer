@@ -278,6 +278,7 @@ describe("a failed sandbox's chat actions", () => {
       expect(binding.auth.destroySandbox).toHaveBeenCalledWith(
         summary.id,
         false,
+        true,
       ),
     );
     expect(binding.auth.createSandbox).not.toHaveBeenCalled();

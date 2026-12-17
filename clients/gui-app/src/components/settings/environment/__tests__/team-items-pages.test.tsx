@@ -12,7 +12,7 @@ import userEvent from "@testing-library/user-event";
 import { toast } from "sonner";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { EnvironmentConfigurationItem } from "@traycer/protocol/host/environment/configuration-contracts";
-import { TeamProviders } from "@/components/settings/environment/team-providers";
+import { EnvironmentProviderSource } from "@/components/settings/environment/environment-provider-source";
 import { SkillsSettingsPage } from "@/components/settings/skill-store/skills-settings-page";
 import { PermissionsSettingsPanel } from "@/components/settings/panels/permissions-settings-panel";
 import { BrowserAgentAccessGroup } from "@/components/settings/panels/browser-agent-access-group";
@@ -153,7 +153,7 @@ describe("Environment page subtitles", () => {
   it.each([
     {
       pageName: "Providers",
-      page: <TeamProviders key="p" />,
+      page: <EnvironmentProviderSource key="p" />,
       team: "Sign-ins, keys and tools for each coding agent.",
       personal: "Sign-ins, keys and tools for each coding agent.",
       teamSplit: false,
@@ -330,7 +330,7 @@ describe("A cloud page's failed read", () => {
     "names %s and the page, and Retry reads again",
     async (_name, source, who) => {
       const harness = mountTeamPage(source, failingHandlers);
-      render(<TeamProviders />, { wrapper: harness.Wrapper });
+      render(<EnvironmentProviderSource />, { wrapper: harness.Wrapper });
 
       const failure = await screen.findByText(
         `Couldn't read ${who}'s providers.`,

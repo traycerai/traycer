@@ -11,7 +11,7 @@ import {
   PROVIDER_KEY_SECRET_NAMES,
   teamProviderStateWord,
 } from "@/components/settings/environment/team-provider-state-word";
-import { TeamProviders } from "@/components/settings/environment/team-providers";
+import { EnvironmentProviderSource } from "@/components/settings/environment/environment-provider-source";
 import { recordKeyCustodyLine } from "@/lib/providers/provider-key-custody";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import { useSelectionAuthorityStore } from "@/stores/host/selection-authority-store";
@@ -218,10 +218,11 @@ describe("Antigravity cloud API key helpers and CloudProviderApiKeySection", () 
     });
     admitCurrentUserToTeamWindow();
 
-    render(<TeamProviders />, { wrapper: boundary.Wrapper });
+    render(<EnvironmentProviderSource />, { wrapper: boundary.Wrapper });
     await userEvent.click(
       await screen.findByRole("button", { name: /^Antigravity/ }),
     );
+    await userEvent.click(await screen.findByRole("tab", { name: "Account" }));
     await screen.findByPlaceholderText("Paste your Gemini API key");
     expect(
       screen.queryByPlaceholderText("Paste your Antigravity API key"),

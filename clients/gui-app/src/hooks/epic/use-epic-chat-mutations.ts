@@ -1,3 +1,4 @@
+import { refreshConnectorUsage } from "@/hooks/bot-connectors/bot-connector-settings-read";
 import {
   QueryClient,
   useMutation,
@@ -540,6 +541,8 @@ function useCreateChatForClient<TVariables>(
           clearEpicCreateSeedPending(params.epicId, params.chatId);
           return;
         }
+        if ((params.thread ?? null) === null)
+          void refreshConnectorUsage(queryClient);
         retainCreatedChatUntilProjected(data, params, ctx.ownerUserId);
         invalidateBindingsForEpic(queryClient, ctx.hostId);
         // This surface's own backstop, armed at its own create's response and
@@ -863,6 +866,7 @@ export function useEpicRenameChat() {
         viewerHostId: sessionClient?.getActiveHostId() ?? null,
       }),
       onSuccess: (_data, variables, ctx) => {
+        void refreshConnectorUsage(queryClient);
         // The visible session too: it may have been replaced while the
         // rename travelled, and its list fetched before it landed.
         for (const hostId of new Set([
