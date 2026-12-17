@@ -133,22 +133,12 @@ export function useEpicArtifactRecords(
  * backed + pending-create-exempt" decision itself from drifting between the
  * two - only the presence lookup differs.
  *
- * `isCloudKnown` is the same shape, added for the SAME-host counterpart of
- * the cross-host exemption above: a chat can be
- * bound to THIS device's active host and still have no local record - a
- * leased identity that never adopted its rows - which is a different chat
- * than one this host's registry has genuinely tombstoned. `epic.listCloudChats`
- * already excludes locally-tombstoned rows (the host-side filter is the
- * source of truth for "deleted"; this predicate does not re-derive it), so
- * "still cloud-known" is sufficient here without a separate local-tombstone
- * check.
- *
- * A same-host chat that is neither is gone only when `isChatRemoved` says so:
- * the caller's answer from `chatRemovalFact`, the one place that decides it.
+ * A same-host chat with no record is gone only when `isChatRemoved` says so:
+ * the caller's answer from `chatRemovalFact`, the one place that decides it,
+ * with the cloud chat list the caller reads as its evidence.
  */
 export interface TileRefLivenessCheck {
   readonly hasLiveRecord: (id: string) => boolean;
-  readonly isCloudKnown: (id: string) => boolean;
   readonly isChatRemoved: (ref: EpicCanvasTileRef) => boolean;
 }
 
@@ -177,7 +167,6 @@ export function isTileRefRecordLive(
   liveness: TileRefLivenessCheck,
   projectionHostId: string | null,
 ): boolean {
-  const { hasLiveRecord, isCloudKnown } = liveness;
   if (!isTileRefRecordBacked(ref)) return true;
   // With no projection host yet, a disabled record query cannot classify a
   // ref as same-host or cross-host and therefore cannot prove it disappeared.
@@ -199,9 +188,8 @@ export function isTileRefRecordLive(
     return true;
   }
   if (pendingCreateArtifactIds.has(ref.id)) return true;
-  if (hasLiveRecord(ref.id)) return true;
+  if (liveness.hasLiveRecord(ref.id)) return true;
   if (ref.type !== "chat") return false;
-  if (isCloudKnown(ref.id)) return true;
   return !liveness.isChatRemoved(ref);
 }
 

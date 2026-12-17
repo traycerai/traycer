@@ -223,14 +223,12 @@ export function preservedTileRecordIsLive(
     pendingCreateArtifactIds,
     {
       hasLiveRecord,
-      isCloudKnown: cloud.isKnown,
       isChatRemoved: (ref) =>
         recordState !== undefined &&
-        chatRemovalFact(
-          recordState,
-          chatRemovalSubjectOfTile(ref),
-          cloud.answered,
-        ) !== null,
+        chatRemovalFact(recordState, chatRemovalSubjectOfTile(ref), {
+          answered: cloud.answered,
+          known: cloud.isKnown(ref.id),
+        }) !== null,
     },
     activeHostId,
   );

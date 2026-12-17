@@ -1923,11 +1923,7 @@ type PublishedChatFallbackOptions = {
   readonly chatRemoval: ChatRemovalState;
   readonly deletion: Omit<
     ComputeIsRemoteDeletedArgs,
-    | "leafArtifact"
-    | "liveArtifact"
-    | "projectionHostId"
-    | "isCloudKnown"
-    | "chatRemovalFact"
+    "leafArtifact" | "liveArtifact" | "projectionHostId" | "chatRemovalFact"
   >;
 };
 
@@ -1998,15 +1994,18 @@ function usePublishedChatFallbackRef(args: PublishedChatFallbackOptions): {
       leafArtifact: activeTab,
       liveArtifact,
       projectionHostId: activeHostId,
-      // Any row that keeps this tile live, or the open by address that filed it.
-      isCloudKnown: scoped.managed || addressOpen.isCloudKnown || isCloudKnown,
       chatRemovalFact: chatRemovalFact(
         args.chatRemoval,
         chatRemovalSubjectOfTile(activeTab),
-        cloudChatListAuthorizesRecordSweep(
-          cloudChats,
-          cloudChatsCloudAuthorized,
-        ),
+        {
+          answered: cloudChatListAuthorizesRecordSweep(
+            cloudChats,
+            cloudChatsCloudAuthorized,
+          ),
+          // Any row that keeps this tile live, or the open by address that
+          // filed it.
+          known: scoped.managed || addressOpen.isCloudKnown || isCloudKnown,
+        },
       ),
     });
   const admission = poolCopyAdmission({
@@ -2826,15 +2825,10 @@ interface ComputeIsRemoteDeletedArgs {
   /** The host whose projection `liveArtifact` was resolved from. */
   readonly projectionHostId: string | null;
   /**
-   * Same-host counterpart of the cross-host exemption below:
-   * true when this SAME-host chat has no local record but is
-   * still known to `epic.listCloudChats` (whose host-side filter already
-   * excludes anything this host's own registry has tombstoned - see
-   * `usePublishedChatFallbackRef`, which computes this alongside the
-   * substitution ref so the two never disagree).
+   * What `chatRemovalFact` says of the tab's id, read for a chat tab only.
+   * `usePublishedChatFallbackRef` gives it the cloud rows that keep this tile
+   * live, the ones its substitution ref reads, so the two never disagree.
    */
-  readonly isCloudKnown: boolean;
-  /** What `chatRemovalFact` says of the tab's id, read for a chat tab only. */
   readonly chatRemovalFact: ChatRemovalFact | null;
   /**
    * The record plane said this chat was DELETED (a `remove`
@@ -2852,7 +2846,6 @@ function computeIsRemoteDeleted(args: ComputeIsRemoteDeletedArgs): boolean {
     isSelfDeleted,
     isPendingCreate,
     projectionHostId,
-    isCloudKnown,
     retractedAsDeleted,
   } = args;
   if (!snapshotLoaded) return false;
@@ -2886,7 +2879,7 @@ function computeIsRemoteDeleted(args: ComputeIsRemoteDeletedArgs): boolean {
   if (isSelfDeleted) return false;
   if (isPendingCreate) return false;
   if (leafArtifact.type !== "chat") return true;
-  // Whether a chat with no record is gone is `chatRemovalFact`'s answer, which
-  // also waits on both record lists while the list covers every chat.
-  return !isCloudKnown && args.chatRemovalFact !== null;
+  // Whether a chat with no record is gone is `chatRemovalFact`'s answer. A
+  // revoked chat draws its no-longer-shared banner instead.
+  return args.chatRemovalFact !== null && args.chatRemovalFact !== "revoked";
 }

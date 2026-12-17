@@ -7,7 +7,6 @@ import type { ChatRecordSummaryV17 } from "@traycer/protocol/host/epic/chat-reco
 import { useAuthStore } from "@/stores/auth/auth-store";
 import {
   openStoreForTest,
-  openStoreForTestAtHost,
   type OpenedStoreForTest,
 } from "@/stores/epics/open-epic/test-support/open-store-for-test";
 
@@ -37,7 +36,7 @@ function record(chatId: string): ChatRecordSummaryV17 {
 
 const opened: OpenedStoreForTest[] = [];
 
-function openSession(hostId: string | null): OpenedStoreForTest {
+function openSession(): OpenedStoreForTest {
   const options = {
     epicId: EPIC_ID,
     userId: null,
@@ -54,19 +53,13 @@ function openSession(hostId: string | null): OpenedStoreForTest {
     },
     writeCommand: null,
   };
-  const handle =
-    hostId === null
-      ? openStoreForTest(options)
-      : openStoreForTestAtHost(options, hostId);
+  const handle = openStoreForTest(options);
   opened.push(handle);
   return handle;
 }
 
-function openAbsentSession(
-  absent: ReadonlyArray<string>,
-  hostId: string | null,
-): OpenedStoreForTest {
-  const handle = openSession(hostId);
+function openAbsentSession(absent: ReadonlyArray<string>): OpenedStoreForTest {
+  const handle = openSession();
   handle.store.setState({
     chatListCoverage: "unarchived",
     absentIds: new Set(absent),
@@ -91,7 +84,7 @@ afterEach(() => {
 
 describe("a chat id the session holds as absent", () => {
   it("is dropped, and only it, by a row from a list read", () => {
-    const { store } = openAbsentSession(["a", "b"], null);
+    const { store } = openAbsentSession(["a", "b"]);
 
     store.getState().applyChatRecords([record("a")], null);
 
@@ -100,7 +93,7 @@ describe("a chat id the session holds as absent", () => {
   });
 
   it("is dropped by an upsert from the record stream", () => {
-    const { store } = openAbsentSession(["a", "b"], null);
+    const { store } = openAbsentSession(["a", "b"]);
 
     store.getState().applyChatRecordDelta({
       kind: "upsert",
@@ -113,7 +106,7 @@ describe("a chat id the session holds as absent", () => {
   });
 
   it("is dropped by this app's own confirmed upsert", () => {
-    const { store } = openAbsentSession(["a", "b"], null);
+    const { store } = openAbsentSession(["a", "b"]);
 
     store.getState().applyConfirmedChatMutation({
       kind: "upsert",
@@ -125,7 +118,7 @@ describe("a chat id the session holds as absent", () => {
   });
 
   it("is kept by a row for another id", () => {
-    const { store } = openAbsentSession(["a"], null);
+    const { store } = openAbsentSession(["a"]);
 
     store.getState().applyChatRecords([record("other")], null);
 
@@ -135,7 +128,7 @@ describe("a chat id the session holds as absent", () => {
 
   it("are all dropped when the signed-in viewer changes", () => {
     signIn("user-a");
-    const { store } = openAbsentSession(["a", "b"], null);
+    const { store } = openAbsentSession(["a", "b"]);
 
     signIn("user-b");
 
@@ -144,26 +137,17 @@ describe("a chat id the session holds as absent", () => {
 
   it("are kept when the same viewer signs in again", () => {
     signIn("user-a");
-    const { store } = openAbsentSession(["a", "b"], null);
+    const { store } = openAbsentSession(["a", "b"]);
 
     signIn("user-a");
 
     expect([...store.getState().absentIds]).toEqual(["a", "b"]);
   });
-
-  it("starts empty on a new session for another host", () => {
-    const first = openAbsentSession(["a"], "host-first");
-
-    const second = openSession("host-second");
-
-    expect(second.store.getState().absentIds.size).toBe(0);
-    expect([...first.store.getState().absentIds]).toEqual(["a"]);
-  });
 });
 
 describe("a delete this app made and its host confirmed", () => {
   it("is recorded by record identity, once", () => {
-    const { store } = openAbsentSession([], null);
+    const { store } = openAbsentSession([]);
     const mutation = {
       kind: "remove",
       ownerUserId: "user-a",
@@ -182,7 +166,7 @@ describe("a delete this app made and its host confirmed", () => {
   });
 
   it("is not recorded for an upsert", () => {
-    const { store } = openAbsentSession([], null);
+    const { store } = openAbsentSession([]);
 
     store.getState().applyConfirmedChatMutation({
       kind: "upsert",

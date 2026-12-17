@@ -41,7 +41,6 @@ function liveness(
 ): TileRefLivenessCheck {
   return {
     hasLiveRecord: () => false,
-    isCloudKnown: () => false,
     isChatRemoved: () => true,
     ...overrides,
   };
@@ -143,36 +142,12 @@ describe("isTileRefRecordLive", () => {
     ).toBe(true);
   });
 
-  it("is live for a SAME-host CHAT ref with no local record but still cloud-known", () => {
-    expect(
-      isTileRefRecordLive(
-        chatTile("chat-local-cloud-known", "host-a"),
-        new Set(),
-        liveness({ isCloudKnown: (id) => id === "chat-local-cloud-known" }),
-        "host-a",
-      ),
-    ).toBe(true);
-  });
-
-  it("stays dead for a same-host CHAT ref that is neither locally live nor cloud-known", () => {
+  it("stays dead for a same-host CHAT ref that is with no local record that is reported removed", () => {
     expect(
       isTileRefRecordLive(
         chatTile("chat-local-gone", "host-a"),
         new Set(),
         liveness({}),
-        "host-a",
-      ),
-    ).toBe(false);
-  });
-
-  it("does not extend the cloud-known exemption to a non-chat ref", () => {
-    // The exemption is scoped to `ref.type === "chat"`. Artifact records are
-    // doc-shared, so a cloud-chat id match is not an exemption.
-    expect(
-      isTileRefRecordLive(
-        specTile("art-1"),
-        new Set(),
-        liveness({ isCloudKnown: () => true }),
         "host-a",
       ),
     ).toBe(false);

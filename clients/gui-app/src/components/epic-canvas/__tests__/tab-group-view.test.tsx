@@ -3434,6 +3434,15 @@ describe("<TabGroupView /> published-copy fallback for a same-host chat with no 
       );
     }
 
+    function holdRetraction(reason: "deleted" | "revoked"): void {
+      act(() => {
+        warmEpicHandle().store.setState({
+          chatListCoverage: "unarchived",
+          chatRetractions: { [CHAT.id]: reason },
+        });
+      });
+    }
+
     function holdAbsent(absentIds: ReadonlySet<string>): void {
       act(() => {
         warmEpicHandle().store.setState({
@@ -3453,6 +3462,41 @@ describe("<TabGroupView /> published-copy fallback for a same-host chat with no 
       await waitFor(() => {
         expect(
           container.querySelector(`[data-testid="tile-${CHAT.id}"]`),
+        ).not.toBeNull();
+      });
+      expect(
+        container.querySelector('[data-testid="deleted-node-body"]'),
+      ).toBeNull();
+    });
+
+    it("shows the deleted body for a record-less chat whose store holds a deleted retraction", async () => {
+      testState.missingArtifactIds.add(CHAT.id);
+      testState.sessionHostId = CHAT.hostId;
+      seedCanvas([CHAT], CHAT.instanceId);
+      holdRetraction("deleted");
+      const { container } = renderInSession();
+
+      await waitFor(() => {
+        expect(
+          container.querySelector('[data-testid="deleted-node-body"]'),
+        ).not.toBeNull();
+      });
+      expect(
+        container.querySelector(`[data-testid="tile-${CHAT.id}"]`),
+      ).toBeNull();
+    });
+
+    it("shows the no-longer-shared banner, not the deleted body, for a revoked chat", async () => {
+      testState.missingArtifactIds.add(CHAT.id);
+      testState.sessionHostId = CHAT.hostId;
+      testState.chatRetractionByChatId.set(CHAT.id, "revoked");
+      seedCanvas([CHAT], CHAT.instanceId);
+      holdRetraction("revoked");
+      const { container } = renderInSession();
+
+      await waitFor(() => {
+        expect(
+          container.querySelector(`[data-testid="chat-dead-tile-${CHAT.id}"]`),
         ).not.toBeNull();
       });
       expect(

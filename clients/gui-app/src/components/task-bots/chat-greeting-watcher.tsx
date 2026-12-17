@@ -5,6 +5,7 @@ import { useEpicStore } from "@/hooks/use-epic-store";
 import { openAskedNewBot } from "@/lib/bots-in-tasks/start-thread";
 import {
   chatRemovalFact,
+  NO_CLOUD_EVIDENCE,
   selectChatRemovalFacts,
 } from "@/lib/chats/chat-removal-fact";
 import { useEpicChatRecordListAuthoritative } from "@/lib/epic-selectors";
@@ -49,7 +50,7 @@ export function ChatGreetingWatcher(props: {
         chatRemovalFact(
           removal,
           { chatId, ownerUserId: null, hostId: null },
-          true,
+          NO_CLOUD_EVIDENCE,
         ) !== null,
       Date.now(),
     );

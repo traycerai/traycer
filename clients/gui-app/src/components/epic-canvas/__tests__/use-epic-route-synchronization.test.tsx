@@ -4856,4 +4856,45 @@ describe("useEpicRouteSynchronization closing a chat tab on a removal fact", () 
       expect(recoveredInstanceIds()).toEqual([]);
     });
   });
+
+  describe("under unarchived coverage, with the cloud chat list", () => {
+    it("closes a retracted chat's tab while the cloud list is pending, and closes an absent id's tab once it answers", async () => {
+      testState.cloudChatListAnswered = false;
+      const retracted = chatTab("cloud-pending-retracted");
+      const absent = chatTab("cloud-pending-absent");
+      holdFacts({
+        chatListCoverage: "unarchived",
+        chatRetractions: { [retracted.id]: "deleted" },
+        absentIds: new Set([absent.id]),
+      });
+      openTabs([retracted, absent]);
+
+      const hook = mountSweep();
+
+      await expectClosed(retracted);
+      expectKeptOpen(absent);
+
+      testState.cloudChatListAnswered = true;
+      hook.rerender();
+
+      await expectClosed(absent);
+    });
+
+    it("closes a retracted chat's tab that a cloud row keeps live, and keeps an absent id's tab that a cloud row keeps live", async () => {
+      const retracted = chatTab("cloud-known-retracted");
+      const absent = chatTab("cloud-known-absent");
+      testState.cloudChatIds = new Set([retracted.id, absent.id]);
+      holdFacts({
+        chatListCoverage: "unarchived",
+        chatRetractions: { [retracted.id]: "deleted" },
+        absentIds: new Set([absent.id]),
+      });
+      openTabs([retracted, absent]);
+
+      mountSweep();
+
+      await expectClosed(retracted);
+      expectKeptOpen(absent);
+    });
+  });
 });

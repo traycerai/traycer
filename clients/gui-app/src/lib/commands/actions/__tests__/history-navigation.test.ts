@@ -1534,7 +1534,7 @@ describe("back and forward over a closed chat tile and its removal facts", () =>
   /** Closes a chat tile, gives its task `seeding`, and goes back onto it. */
   function goBackOntoClosedChat(
     seeding: Seeding,
-    cloudList: "answered-empty" | "unanswered",
+    cloudList: "answered-empty" | "answered-with-row" | "unanswered",
   ): { readonly tabId: string; readonly chat: EpicNodeRef } {
     const hostId = bindActiveHost();
     const chat = chatRef(hostId);
@@ -1549,6 +1549,9 @@ describe("back and forward over a closed chat tile and its removal facts", () =>
     });
     seeding(handle, chat.id);
     if (cloudList === "answered-empty") seedCloudChatList(hostId, []);
+    if (cloudList === "answered-with-row") {
+      seedCloudChatList(hostId, [cloudRow(chat.id, true, hostId)]);
+    }
     const landing = nestedHref("e1", tabId, paneId, chat.instanceId);
     const history = seedPersistentHistory([landing, `/epics/e1/${tabId}`], 1);
     vi.spyOn(history, "go").mockImplementation(() => {});
@@ -1588,7 +1591,7 @@ describe("back and forward over a closed chat tile and its removal facts", () =>
         chatListCoverage: "unarchived",
         absentIds: new Set([chatId]),
       });
-    }, "unanswered");
+    }, "answered-empty");
 
     expect(payloadKept(tabId, chat)).toBe(false);
   });
@@ -1602,5 +1605,38 @@ describe("back and forward over a closed chat tile and its removal facts", () =>
     }, "unanswered");
 
     expect(payloadKept(tabId, chat)).toBe(false);
+  });
+
+  it("discards the payload of a retracted chat that a cloud row keeps live, under unarchived coverage", () => {
+    const { tabId, chat } = goBackOntoClosedChat((handle, chatId) => {
+      handle.store.setState({
+        chatListCoverage: "unarchived",
+        chatRetractions: { [chatId]: "deleted" },
+      });
+    }, "answered-with-row");
+
+    expect(payloadKept(tabId, chat)).toBe(false);
+  });
+
+  it("keeps the payload of an absent chat that a cloud row keeps live, under unarchived coverage", () => {
+    const { tabId, chat } = goBackOntoClosedChat((handle, chatId) => {
+      handle.store.setState({
+        chatListCoverage: "unarchived",
+        absentIds: new Set([chatId]),
+      });
+    }, "answered-with-row");
+
+    expect(requirePreviewTabId(tabId)).toBe(chat.instanceId);
+  });
+
+  it("keeps the payload of an absent chat while the cloud cache has not answered, under unarchived coverage", () => {
+    const { tabId, chat } = goBackOntoClosedChat((handle, chatId) => {
+      handle.store.setState({
+        chatListCoverage: "unarchived",
+        absentIds: new Set([chatId]),
+      });
+    }, "unanswered");
+
+    expect(requirePreviewTabId(tabId)).toBe(chat.instanceId);
   });
 });

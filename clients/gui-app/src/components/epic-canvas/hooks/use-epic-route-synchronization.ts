@@ -1099,12 +1099,17 @@ export function useEpicRouteSynchronization(
     cloudChats,
     cloudChatsCloudAuthorized,
   );
-  const recordSweepRuns =
-    cloudChatsAuthorizeSweep || !cloudChatsCloudAuthorized;
   const chatRemovalFacts = useStore(
     handle.store,
     useShallow(selectChatRemovalFacts),
   );
+  // Under `unarchived` coverage a retraction or an own delete closes a chat
+  // tab whatever the cloud list says, and absence waits for that list inside
+  // `chatRemovalFact`, so nothing here waits for it.
+  const recordSweepRuns =
+    cloudChatsAuthorizeSweep ||
+    !cloudChatsCloudAuthorized ||
+    chatRemovalFacts.chatListCoverage === "unarchived";
   useEffect(() => {
     if (!snapshotLoaded) return;
     if (!recordSweepRuns) return;
@@ -1137,13 +1142,11 @@ export function useEpicRouteSynchronization(
     const chatRemoval = { ...chatRemovalFacts, chatRecordListAuthoritative };
     const recordContext = {
       hasLiveRecord,
-      isCloudKnown,
       isChatRemoved: (tile: EpicCanvasTileRef) =>
-        chatRemovalFact(
-          chatRemoval,
-          chatRemovalSubjectOfTile(tile),
-          cloudChatsAuthorizeSweep,
-        ) !== null,
+        chatRemovalFact(chatRemoval, chatRemovalSubjectOfTile(tile), {
+          answered: cloudChatsAuthorizeSweep,
+          known: isCloudKnown(tile.id),
+        }) !== null,
     };
     const keepsTile = (tile: EpicCanvasTileRef) =>
       (isMarkdownArtifactKind(tile.type) && heldRecordIds.has(tile.id)) ||

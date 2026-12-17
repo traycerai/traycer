@@ -59,34 +59,56 @@ export function chatRemovalSubjectOfTile(
   };
 }
 
+/** What a reader knows of the task's cloud chat list for one chat. */
+export interface ChatCloudEvidence {
+  /** Whether the list has answered, so a chat missing from it is missing. */
+  readonly answered: boolean;
+  /**
+   * Whether a row of it keeps this chat's tile live. A chat can be bound to
+   * this host and have no record here, a leased identity that never adopted
+   * its rows, and still be a chat: the host-side list already leaves out what
+   * this host's registry deleted.
+   */
+  readonly known: boolean;
+}
+
+/** For a reader that consults no cloud chat list. */
+export const NO_CLOUD_EVIDENCE: ChatCloudEvidence = Object.freeze({
+  answered: true,
+  known: false,
+});
+
 /**
  * The one decision that a chat is gone. Every tab close, payload drop and
  * deleted body for a chat asks this.
  *
  * Under `whole` coverage the answered list holds every chat, so a chat it
- * does not hold is gone. A fact counts only once the record list, and the
- * cloud chat list when the reader consults one (`cloudListAnswered`; `true`
- * for a reader that consults none), have answered, and only while the chat
- * is not held.
+ * does not hold is `absent`. That counts only once the record list and the
+ * reader's cloud chat list have answered, and not while a cloud row keeps the
+ * chat live.
  *
- * Under `unarchived` coverage a missing chat may only be archived. It is gone
- * on a fact alone, in this order: a retraction, an own confirmed delete, an
- * `absent` answer to a read by id. A chat with none is unknown, never gone.
+ * Under `unarchived` coverage a missing chat may only be archived. A
+ * retraction or an own confirmed delete removes it whatever either list says.
+ * An `absent` answer to a read by id counts as absence from the whole list
+ * does: once the cloud list has answered, and not while a cloud row keeps the
+ * chat live. A chat with none of these is unknown, never gone.
  */
 export function chatRemovalFact(
   state: ChatRemovalState,
   subject: ChatRemovalSubject,
-  cloudListAnswered: boolean,
+  cloud: ChatCloudEvidence,
 ): ChatRemovalFact | null {
   if (state.chatListCoverage === "unarchived") {
-    return (
-      removalOf(state, subject) ??
-      (state.absentIds.has(subject.chatId) ? "absent" : null)
-    );
+    const removal = removalOf(state, subject);
+    if (removal !== null) return removal;
+    return state.absentIds.has(subject.chatId) && cloud.answered && !cloud.known
+      ? "absent"
+      : null;
   }
-  if (!state.chatRecordListAuthoritative || !cloudListAnswered) return null;
-  if (Object.hasOwn(state.chats.byId, subject.chatId)) return null;
-  return removalOf(state, subject) ?? "absent";
+  if (!state.chatRecordListAuthoritative || !cloud.answered || cloud.known) {
+    return null;
+  }
+  return Object.hasOwn(state.chats.byId, subject.chatId) ? null : "absent";
 }
 
 function removalOf(
