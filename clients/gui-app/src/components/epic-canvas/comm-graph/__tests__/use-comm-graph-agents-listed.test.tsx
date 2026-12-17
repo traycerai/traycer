@@ -15,7 +15,12 @@ vi.mock("@/lib/host", async (importOriginal) => ({
   useHostBinding: () => bindingMock.current,
 }));
 
-import { act, cleanup, renderHook, waitFor } from "@testing-library/react";
+vi.mock("@/hooks/host/use-tab-host-client", () => ({
+  useTabHostClient: () =>
+    hosts.get(HOST_A)?.spine.createRequesterForHostId(HOST_A) ?? null,
+}));
+
+import { act, cleanup, renderHook } from "@testing-library/react";
 import { QueryClientProvider } from "@tanstack/react-query";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { ReactNode } from "react";
@@ -37,6 +42,7 @@ import {
 } from "@traycer/protocol/host/epic/chat-records";
 import type { ChatRunSettings } from "@traycer/protocol/persistence/epic/foundation";
 import type { CommGraphAgentNode } from "@/lib/comm-graph/comm-graph-model";
+import { useEpicUpdateChatRunSettings } from "@/hooks/epic/use-epic-chat-mutations";
 import { useCommGraphAgents } from "@/components/epic-canvas/comm-graph/use-comm-graph-agents";
 import { streamedChatRecord } from "@/components/chat/__tests__/agent-reference-chip-support";
 import { hostRpcRegistry, type HostRpcRegistry } from "@/lib/host";
@@ -96,6 +102,7 @@ interface HostFixture {
   readonly messenger: MockHostMessenger<HostRpcRegistry>;
   /** The chats of each batch request this host received, in order. */
   readonly asked: string[][];
+  readonly writtenModels: Array<string | null>;
 }
 
 const hosts = new Map<string, HostFixture>();
@@ -116,6 +123,7 @@ function contextFor(userId: string) {
 
 function addHost(hostId: string, script: Script): HostFixture {
   const asked: string[][] = [];
+  const writtenModels: Array<string | null> = [];
   let requestCount = 0;
   const messenger = new MockHostMessenger<HostRpcRegistry>({
     registry: hostRpcRegistry,
@@ -127,6 +135,10 @@ function addHost(hostId: string, script: Script): HostFixture {
       [BATCH]: async (params) => {
         asked.push([...params.chatIds]);
         return { entries: await script(params.chatIds) };
+      },
+      "epic.updateChatRunSettings": ({ settings }) => {
+        writtenModels.push(settings.model);
+        return { updated: true };
       },
     },
   });
@@ -140,7 +152,7 @@ function addHost(hostId: string, script: Script): HostFixture {
     messenger,
   });
   spine.setRequestContext(contextFor(VIEWER));
-  const fixture = { spine, messenger, asked };
+  const fixture = { spine, messenger, asked, writtenModels };
   hosts.set(hostId, fixture);
   dialable.add(hostId);
   recordNegotiatedHostManifest(hostId, { [BATCH]: SERVED_VERSION });
@@ -198,6 +210,13 @@ function answerEach(held: HeldRequest, settings: ChatRunSettings | null) {
 async function settle() {
   await act(async () => {
     await vi.advanceTimersByTimeAsync(60_000);
+  });
+}
+
+/** Delivers TanStack's scheduled notifications without aging the batch. */
+async function flushModelUpdates() {
+  await act(async () => {
+    await vi.advanceTimersByTimeAsync(1);
   });
 }
 
@@ -464,13 +483,11 @@ describe("useCommGraphAgents model read", () => {
         origin: "foreign",
       },
     ]);
+    vi.useFakeTimers();
     const { result } = render(true);
 
-    await waitFor(() => {
-      expect(nodeOf(result.current.nodes, "chat-environment")?.model).toBe(
-        OPUS,
-      );
-    });
+    await flushModelUpdates();
+    expect(nodeOf(result.current.nodes, "chat-environment")?.model).toBe(OPUS);
     expect(nodeOf(result.current.nodes, "chat-own")?.model).toBe(OPUS);
     expect(nodeOf(result.current.nodes, "chat-refused")?.model).toBeNull();
     expect(host.asked).toEqual([
@@ -508,17 +525,18 @@ describe("useCommGraphAgents model read", () => {
     resetNegotiatedManifests();
     installBinding();
     await listRows([listedRow("chat-a", "claude", VIEWER, HOST_A)]);
+    vi.useFakeTimers();
     const { result } = render(true);
 
-    await waitFor(() => {
-      expect(nodeOf(result.current.nodes, "chat-a")?.model).toBe(OPUS);
-    });
+    await flushModelUpdates();
+    expect(nodeOf(result.current.nodes, "chat-a")?.model).toBe(OPUS);
   });
 
   it("leaves the model unknown while the read is in flight, and takes it once the host answers", async () => {
     const { request } = holdingHost(HOST_A);
     installBinding();
     await listRows([listedRow("chat-a", "claude", VIEWER, HOST_A)]);
+    vi.useFakeTimers();
     const { result } = render(true);
 
     const held = await request(0);
@@ -526,9 +544,8 @@ describe("useCommGraphAgents model read", () => {
 
     answerEach(held, settingsOf(OPUS, "claude"));
 
-    await waitFor(() => {
-      expect(nodeOf(result.current.nodes, "chat-a")?.model).toBe(OPUS);
-    });
+    await flushModelUpdates();
+    expect(nodeOf(result.current.nodes, "chat-a")?.model).toBe(OPUS);
   });
 
   it("asks a host that holds more than the cap in several requests and reads every chat's model", async () => {
@@ -539,13 +556,13 @@ describe("useCommGraphAgents model read", () => {
     );
     installBinding();
     await listRows(viewerChats(count, HOST_A));
+    vi.useFakeTimers();
     const { result } = render(true);
 
-    await waitFor(() => {
-      expect(
-        result.current.nodes.filter((node) => node.model === OPUS),
-      ).toHaveLength(count);
-    });
+    await flushModelUpdates();
+    expect(
+      result.current.nodes.filter((node) => node.model === OPUS),
+    ).toHaveLength(count);
     expect(host.asked.map((chatIds) => chatIds.length)).toEqual([
       GET_CHAT_RUN_SETTINGS_BATCH_MAX_IDS,
       1,
@@ -682,6 +699,142 @@ describe("useCommGraphAgents model read", () => {
     expect(nodeOf(result.current.nodes, "chat-a")?.model).toBe(HAIKU);
   });
 
+  it("refreshes a cold Office and Composer batch after a same-harness settings write", async () => {
+    const beforeWrite = Promise.withResolvers<void>();
+    const afterWrite = Promise.withResolvers<void>();
+    const readModels: string[] = [];
+    const host = addHost(HOST_A, async (chatIds) => {
+      const model = host.writtenModels.at(-1) ?? OPUS;
+      readModels.push(model);
+      await (model === OPUS ? beforeWrite.promise : afterWrite.promise);
+      return chatIds.map((chatId) => ({
+        chatId,
+        settings: settingsOf(model, "claude"),
+      }));
+    });
+    recordNegotiatedHostManifest(HOST_A, {
+      [BATCH]: SERVED_VERSION,
+      "epic.updateChatRunSettings": { major: 1, minor: 2 },
+    });
+    installBinding();
+    await listRows([listedRow("chat-a", "claude", VIEWER, HOST_A)]);
+    vi.useFakeTimers();
+    const graph = render(true);
+    const client = host.spine.createRequesterForHostId(HOST_A);
+    const composer = renderHook(
+      () =>
+        useChatRunSettingsBatch({
+          client,
+          epicId: EPIC_ID,
+          chatIds: ["chat-a"],
+          enabled: true,
+        }),
+      { wrapper },
+    );
+    const mutation = renderHook(() => useEpicUpdateChatRunSettings(), {
+      wrapper,
+    });
+    await flushModelUpdates();
+    expect(batchQueries(HOST_A).map(({ state }) => state.fetchStatus)).toEqual([
+      "fetching",
+      "fetching",
+    ]);
+    expect(readModels).toContain(OPUS);
+
+    await act(async () => {
+      await mutation.result.current.mutateAsync({
+        epicId: EPIC_ID,
+        chatId: "chat-a",
+        settings: settingsOf(HAIKU, "claude"),
+      });
+    });
+    expect(host.writtenModels).toEqual([HAIKU]);
+
+    // Release the pre-write answer while the post-write response is held.
+    beforeWrite.resolve();
+    await flushModelUpdates();
+    expect(nodeOf(graph.result.current.nodes, "chat-a")?.model).toBeNull();
+    expect(composer.result.current[0].data).toBeUndefined();
+    expect(readModels).toContain(HAIKU);
+
+    afterWrite.resolve();
+    await settle();
+    expect(nodeOf(graph.result.current.nodes, "chat-a")?.model).toBe(HAIKU);
+    expect(composer.result.current[0].data?.settings?.model).toBe(HAIKU);
+  });
+
+  it("refreshes a chunk once when Office and a retained conversation see a harness change", async () => {
+    let settings = settingsOf(OPUS, "claude");
+    const host = addHost(
+      HOST_A,
+      answering(() => settings),
+    );
+    installBinding();
+    await listRows([listedRow("chat-a", "claude", VIEWER, HOST_A)]);
+    vi.useFakeTimers();
+    const office = render(true);
+    const conversation = render(false);
+    await settle();
+    expect(host.asked).toEqual([["chat-a"]]);
+    expect(nodeOf(office.result.current.nodes, "chat-a")?.model).toBe(OPUS);
+    expect(
+      nodeOf(conversation.result.current.nodes, "chat-a")?.model,
+    ).toBeNull();
+
+    vi.useRealTimers();
+    settings = settingsOf(CODEX_MODEL, "codex");
+    await upsert("chat-a", HOST_A, {
+      revision: 2,
+      runSettingsSummary: "codex",
+      title: "chat-a",
+      updatedAt: 1,
+      createdAt: 1,
+    });
+    vi.useFakeTimers();
+    await settle();
+    expect(host.asked).toEqual([["chat-a"], ["chat-a"]]);
+    expect(nodeOf(office.result.current.nodes, "chat-a")?.model).toBe(
+      CODEX_MODEL,
+    );
+    expect(
+      nodeOf(conversation.result.current.nodes, "chat-a")?.model,
+    ).toBeNull();
+  });
+
+  it("refreshes a warm chunk when its requester returns to the directory", async () => {
+    const { host, request } = holdingHost(HOST_A);
+    installDirectory();
+    installBinding();
+    await listRows([listedRow("chat-a", "claude", VIEWER, HOST_A)]);
+    const { result } = render(true);
+    const first = await request(0);
+    vi.useFakeTimers();
+    answerEach(first, settingsOf(OPUS, "claude"));
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(1);
+    });
+    expect(nodeOf(result.current.nodes, "chat-a")?.model).toBe(OPUS);
+
+    await act(async () => {
+      dialable.delete(HOST_A);
+      for (const listener of directoryListeners) listener();
+      await vi.advanceTimersByTimeAsync(1);
+    });
+    expect(nodeOf(result.current.nodes, "chat-a")?.model).toBeNull();
+    act(() => {
+      dialable.add(HOST_A);
+      for (const listener of directoryListeners) listener();
+    });
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(1);
+    });
+    expect(host.asked).toEqual([["chat-a"], ["chat-a"]]);
+    expect(nodeOf(result.current.nodes, "chat-a")?.model).toBeNull();
+    answerEach(await request(1), settingsOf(HAIKU, "claude"));
+    await settle();
+    expect(nodeOf(result.current.nodes, "chat-a")?.model).toBe(HAIKU);
+  });
+
   it("recovers a cancelled cold batch when credentials leave and return before React disables it", async () => {
     const { host, request } = holdingHost(HOST_A);
     installBinding();
@@ -798,14 +951,17 @@ describe("useCommGraphAgents model read", () => {
     installBinding();
     await listRows(viewerChats(count, HOST_A));
     const { result } = render(true);
-    answerEach(await request(0), settingsOf(OPUS, "claude"));
-    answerEach(await request(1), settingsOf(OPUS, "claude"));
-    await waitFor(() => {
-      expect(
-        result.current.nodes.filter((node) => node.model === OPUS),
-      ).toHaveLength(count);
-    });
+    const first = await request(0);
+    const second = await request(1);
+    vi.useFakeTimers();
+    answerEach(first, settingsOf(OPUS, "claude"));
+    answerEach(second, settingsOf(OPUS, "claude"));
+    await flushModelUpdates();
+    expect(
+      result.current.nodes.filter((node) => node.model === OPUS),
+    ).toHaveLength(count);
 
+    vi.useRealTimers();
     await upsert("chat-000", HOST_A, {
       revision: 2,
       runSettingsSummary: "codex",
@@ -820,11 +976,11 @@ describe("useCommGraphAgents model read", () => {
     expect(nodeOf(result.current.nodes, "chat-000")?.model).toBeNull();
     expect(nodeOf(result.current.nodes, "chat-050")?.model).toBe(OPUS);
 
+    vi.useFakeTimers();
     answerEach(reasked, settingsOf(CODEX_MODEL, "codex"));
 
-    await waitFor(() => {
-      expect(nodeOf(result.current.nodes, "chat-000")?.model).toBe(CODEX_MODEL);
-    });
+    await flushModelUpdates();
+    expect(nodeOf(result.current.nodes, "chat-000")?.model).toBe(CODEX_MODEL);
     expect(host.asked).toHaveLength(3);
   });
 
@@ -834,12 +990,15 @@ describe("useCommGraphAgents model read", () => {
     installBinding();
     await listRows(viewerChats(count, HOST_A));
     const { result } = render(true);
-    answerEach(await request(0), settingsOf(OPUS, "claude"));
-    answerEach(await request(1), settingsOf(OPUS, "claude"));
-    await waitFor(() => {
-      expect(nodeOf(result.current.nodes, "chat-000")?.model).toBe(OPUS);
-    });
+    const first = await request(0);
+    const second = await request(1);
+    vi.useFakeTimers();
+    answerEach(first, settingsOf(OPUS, "claude"));
+    answerEach(second, settingsOf(OPUS, "claude"));
+    await flushModelUpdates();
+    expect(nodeOf(result.current.nodes, "chat-000")?.model).toBe(OPUS);
 
+    vi.useRealTimers();
     await upsert("chat-000", HOST_A, {
       revision: 2,
       runSettingsSummary: "codex",
@@ -865,59 +1024,59 @@ describe("useCommGraphAgents model read", () => {
     expect(nodeOf(result.current.nodes, "chat-050")?.model).toBe(OPUS);
     expect(batchQueries(HOST_A)).toHaveLength(2);
 
+    vi.useFakeTimers();
     answerEach(back, settingsOf(HAIKU, "claude"));
 
-    await waitFor(() => {
-      expect(nodeOf(result.current.nodes, "chat-000")?.model).toBe(HAIKU);
-    });
+    await flushModelUpdates();
+    expect(nodeOf(result.current.nodes, "chat-000")?.model).toBe(HAIKU);
     expect(host.asked).toHaveLength(4);
   });
 
   it("asks only the last chunk again when a chat created after the others joins a full host", async () => {
     const count = GET_CHAT_RUN_SETTINGS_BATCH_MAX_IDS + 1;
-    const host = addHost(
-      HOST_A,
-      answering(() => settingsOf(OPUS, "claude")),
-    );
+    const { host, request } = holdingHost(HOST_A);
     installBinding();
     await listRows(viewerChats(count, HOST_A));
     const { result } = render(true);
-    await waitFor(() => {
-      expect(
-        result.current.nodes.filter((node) => node.model === OPUS),
-      ).toHaveLength(count);
-    });
+    const first = await request(0);
+    const second = await request(1);
+    vi.useFakeTimers();
+    answerEach(first, settingsOf(OPUS, "claude"));
+    answerEach(second, settingsOf(OPUS, "claude"));
+    await flushModelUpdates();
+    expect(
+      result.current.nodes.filter((node) => node.model === OPUS),
+    ).toHaveLength(count);
 
+    vi.useRealTimers();
     await upsert("chat-newest", HOST_A, {
       revision: 1,
       runSettingsSummary: "claude",
       title: "chat-newest",
       updatedAt: 9,
-      createdAt: 9,
+      createdAt: 2,
     });
-
-    await waitFor(() => {
-      expect(nodeOf(result.current.nodes, "chat-newest")?.model).toBe(OPUS);
-    });
+    const extended = await request(2);
+    expect(extended.chatIds).toEqual(["chat-050", "chat-newest"]);
+    vi.useFakeTimers();
+    answerEach(extended, settingsOf(OPUS, "claude"));
+    await flushModelUpdates();
+    expect(nodeOf(result.current.nodes, "chat-newest")?.model).toBe(OPUS);
     expect(host.asked).toHaveLength(3);
-    expect(host.asked[2]).toEqual(["chat-050", "chat-newest"]);
   });
 
   it("asks again when a chat returns to a cached chunk after changing harness", async () => {
-    let settings = settingsOf(OPUS, "claude");
-    const host = addHost(
-      HOST_A,
-      answering((chatId) =>
-        chatId === "chat-a" ? settings : settingsOf(OPUS, "claude"),
-      ),
-    );
+    const { host, request } = holdingHost(HOST_A);
     installBinding();
     await listRows([listedRow("chat-a", "claude", VIEWER, HOST_A)]);
     const { result } = render(true);
-    await waitFor(() => {
-      expect(nodeOf(result.current.nodes, "chat-a")?.model).toBe(OPUS);
-    });
+    const first = await request(0);
+    vi.useFakeTimers();
+    answerEach(first, settingsOf(OPUS, "claude"));
+    await flushModelUpdates();
+    expect(nodeOf(result.current.nodes, "chat-a")?.model).toBe(OPUS);
 
+    vi.useRealTimers();
     await upsert("chat-b", HOST_A, {
       revision: 1,
       runSettingsSummary: "claude",
@@ -925,11 +1084,13 @@ describe("useCommGraphAgents model read", () => {
       updatedAt: 4,
       createdAt: 2,
     });
-    await waitFor(() => {
-      expect(nodeOf(result.current.nodes, "chat-b")?.model).toBe(OPUS);
-    });
+    const expanded = await request(1);
+    vi.useFakeTimers();
+    answerEach(expanded, settingsOf(OPUS, "claude"));
+    await flushModelUpdates();
+    expect(nodeOf(result.current.nodes, "chat-b")?.model).toBe(OPUS);
 
-    settings = settingsOf(CODEX_MODEL, "codex");
+    vi.useRealTimers();
     await upsert("chat-a", HOST_A, {
       revision: 2,
       runSettingsSummary: "codex",
@@ -937,10 +1098,21 @@ describe("useCommGraphAgents model read", () => {
       updatedAt: 5,
       createdAt: 1,
     });
-    await waitFor(() => {
-      expect(nodeOf(result.current.nodes, "chat-a")?.model).toBe(CODEX_MODEL);
-    });
+    const changed = await request(2);
+    vi.useFakeTimers();
+    changed.answer(
+      changed.chatIds.map((chatId) => ({
+        chatId,
+        settings:
+          chatId === "chat-a"
+            ? settingsOf(CODEX_MODEL, "codex")
+            : settingsOf(OPUS, "claude"),
+      })),
+    );
+    await flushModelUpdates();
+    expect(nodeOf(result.current.nodes, "chat-a")?.model).toBe(CODEX_MODEL);
 
+    vi.useRealTimers();
     await act(async () => {
       session.store.getState().applyChatRecordDelta({
         kind: "remove",
@@ -950,10 +1122,14 @@ describe("useCommGraphAgents model read", () => {
       });
       await session.flush();
     });
-    await waitFor(() => {
-      expect(nodeOf(result.current.nodes, "chat-a")?.model).toBe(CODEX_MODEL);
-      expect(host.asked.at(-1)).toEqual(["chat-a"]);
-    });
+    const returned = await request(3);
+    expect(returned.chatIds).toEqual(["chat-a"]);
+    expect(nodeOf(result.current.nodes, "chat-a")?.model).toBeNull();
+    vi.useFakeTimers();
+    answerEach(returned, settingsOf(CODEX_MODEL, "codex"));
+    await flushModelUpdates();
+    expect(nodeOf(result.current.nodes, "chat-a")?.model).toBe(CODEX_MODEL);
+    expect(host.asked).toHaveLength(4);
   });
 
   it.each([
@@ -1018,11 +1194,11 @@ describe("useCommGraphAgents model read", () => {
     );
     installBinding();
     await listRows([listedRow("chat-a", null, VIEWER, HOST_A)]);
+    vi.useFakeTimers();
     const { result } = render(true);
 
-    await waitFor(() => {
-      expect(nodeOf(result.current.nodes, "chat-a")?.model).toBe(OPUS);
-    });
+    await flushModelUpdates();
+    expect(nodeOf(result.current.nodes, "chat-a")?.model).toBe(OPUS);
     expect(nodeOf(result.current.nodes, "chat-a")?.harnessId).toBeNull();
   });
 

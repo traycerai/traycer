@@ -14,7 +14,7 @@ vi.mock("@/lib/host", async (importOriginal) => ({
   useHostBinding: () => bindingMock.current,
 }));
 
-import { act, cleanup, renderHook, waitFor } from "@testing-library/react";
+import { act, cleanup, renderHook } from "@testing-library/react";
 import { QueryClientProvider } from "@tanstack/react-query";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { ReactNode } from "react";
@@ -269,41 +269,57 @@ describe("useCommGraphAgents over an older host's document", () => {
     expect(node?.model).toBe("opus");
   });
 
-  it("keeps an authoritative null instead of a document model after a refresh fails", async () => {
-    session = sessionWithDocChat();
-    let fail = false;
-    bindHostAnsweringNoSettings(() => fail);
-    const { result } = renderAgents(session, true);
-    expect(
-      result.current.nodes.find((entry) => entry.id === CHAT_ID)?.model,
-    ).toBe("opus");
+  it.each(["invalidation", "credentials"] as const)(
+    "keeps an authoritative null when a refresh fails after %s",
+    async (refresh) => {
+      session = sessionWithDocChat();
+      let fail = false;
+      const host = bindHostAnsweringNoSettings(() => fail);
+      vi.useFakeTimers();
+      const { result } = renderAgents(session, true);
+      expect(
+        result.current.nodes.find((entry) => entry.id === CHAT_ID)?.model,
+      ).toBe("opus");
 
-    await waitFor(() => {
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(1);
+      });
       expect(
         result.current.nodes.find((entry) => entry.id === CHAT_ID)?.model,
       ).toBeNull();
-    });
-    expect(
-      result.current.nodes.find((entry) => entry.id === CHAT_ID)?.harnessId,
-    ).toBe("claude");
+      expect(
+        result.current.nodes.find((entry) => entry.id === CHAT_ID)?.harnessId,
+      ).toBe("claude");
 
-    vi.useFakeTimers();
-    fail = true;
-    const queryKey = hostQueryKeys.methodScope(
-      HOST,
-      "epic.getChatRunSettingsBatch",
-    );
-    await act(async () => {
-      await queryClient.invalidateQueries({ queryKey });
-      await vi.advanceTimersByTimeAsync(1);
-    });
-    const [query] = queryClient.getQueryCache().findAll({ queryKey });
-    expect([query.state.status, query.state.fetchStatus]).toEqual([
-      "error",
-      "idle",
-    ]);
-    expect(
-      result.current.nodes.find((entry) => entry.id === CHAT_ID)?.model,
-    ).toBeNull();
-  });
+      fail = true;
+      const queryKey = hostQueryKeys.methodScope(
+        HOST,
+        "epic.getChatRunSettingsBatch",
+      );
+      await act(async () => {
+        if (refresh === "credentials") {
+          for (const userId of ["other-1", "viewer-1"]) {
+            host.setRequestContext(
+              createRequestContextFixture({
+                origin: "renderer",
+                bearerToken: `tok-${userId}`,
+                identity: { userId, username: userId, providerHandle: null },
+              }),
+            );
+          }
+        } else {
+          await queryClient.invalidateQueries({ queryKey });
+        }
+        await vi.advanceTimersByTimeAsync(1);
+      });
+      const [query] = queryClient.getQueryCache().findAll({ queryKey });
+      expect([query.state.status, query.state.fetchStatus]).toEqual([
+        "error",
+        "idle",
+      ]);
+      expect(
+        result.current.nodes.find((entry) => entry.id === CHAT_ID)?.model,
+      ).toBeNull();
+    },
+  );
 });

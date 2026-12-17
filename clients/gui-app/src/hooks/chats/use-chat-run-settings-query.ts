@@ -355,8 +355,19 @@ export function useChatRunSettingsBatchByHost(args: {
       ),
     [epicId, hosts, officeIdentity],
   );
-  const activeChunks = enabled ? chunks : NO_CHAT_RUN_SETTINGS_CHUNKS;
-  const observations = useChunkObservations(queryClient, chunks, enabled);
+  const activeChunks = useMemo(
+    () =>
+      enabled
+        ? chunks.filter((chunk) => {
+            const requester = readiness[chunk.hostIndex];
+            return (
+              requester.hostId === chunk.hostId && requester.hasRpcEndpoint
+            );
+          })
+        : NO_CHAT_RUN_SETTINGS_CHUNKS,
+    [chunks, enabled, readiness],
+  );
+  const observations = useChunkObservations(queryClient, activeChunks);
   useReaskWhenCredentialsMatch(
     queryClient,
     activeChunks,
@@ -438,7 +449,9 @@ export function useChatRunSettingsBatchByHost(args: {
 /**
  * A credential round trip may cancel a cold chunk before its enabled flag
  * changes, or finish before a refused dispatch settles. Restart only this
- * observer's invalidated or unsettled chunks once the viewer returns.
+ * observer's invalidated or unsettled chunks once the viewer returns. The
+ * host has already cancelled outgoing work. Keep the viewer's settled answer
+ * until another read succeeds, including an explicit absence of settings.
  */
 function useReaskWhenCredentialsMatch(
   queryClient: QueryClient,
@@ -458,14 +471,17 @@ function useReaskWhenCredentialsMatch(
         }
         for (const chunk of chunks) {
           if (chunk.hostIndex !== index) continue;
-          void queryClient.resetQueries({
-            queryKey: chunk.queryKey,
-            exact: true,
-            predicate: ({ state }) =>
-              state.isInvalidated ||
-              state.status !== "success" ||
-              state.fetchStatus !== "idle",
-          });
+          void queryClient.invalidateQueries(
+            {
+              queryKey: chunk.queryKey,
+              exact: true,
+              predicate: ({ state }) =>
+                state.isInvalidated || state.status !== "success",
+            },
+            // If readiness already started a read for the restored viewer,
+            // let that read finish.
+            { cancelRefetch: false },
+          );
         }
       }),
     );
@@ -483,7 +499,6 @@ interface ChunkObservation {
 
 interface ChunkObservations {
   readonly chunks: ReadonlyArray<ChatRunSettingsChunk>;
-  readonly enabled: boolean;
   readonly byHash: ReadonlyMap<string, ChunkObservation>;
 }
 
@@ -495,43 +510,37 @@ interface ChunkObservations {
 function useChunkObservations(
   queryClient: QueryClient,
   chunks: ReadonlyArray<ChatRunSettingsChunk>,
-  enabled: boolean,
 ): ReadonlyMap<string, ChunkObservation> {
   const [held, setHeld] = useState<ChunkObservations>({
     chunks: NO_CHAT_RUN_SETTINGS_CHUNKS,
-    enabled: false,
     byHash: new Map(),
   });
   let current = held;
-  if (held.chunks !== chunks || held.enabled !== enabled) {
+  if (held.chunks !== chunks) {
     const byHash = new Map<string, ChunkObservation>();
     for (const chunk of chunks) {
       const previous = held.byHash.get(chunk.hash);
-      const attach = enabled && (!held.enabled || previous === undefined);
-      const harnessChanged =
+      if (
         previous !== undefined &&
-        chunk.chats.some(
+        chunk.chats.every(
           (chat, index) =>
-            chat.listedHarnessId !==
+            chat.listedHarnessId ===
             previous.chunk.chats[index].listedHarnessId,
-        );
-      if (previous !== undefined && !attach && !harnessChanged) {
+        )
+      ) {
         byHash.set(chunk.hash, previous);
         continue;
       }
-      const cached =
-        attach || harnessChanged
-          ? queryClient.getQueryState<GetChatRunSettingsBatchResponse>(
-              chunk.queryKey,
-            )
-          : undefined;
+      const cached = queryClient.getQueryState<GetChatRunSettingsBatchResponse>(
+        chunk.queryKey,
+      );
       byHash.set(chunk.hash, {
         chunk,
         previousData: cached?.data,
         reset: cached !== undefined,
       });
     }
-    current = { chunks, enabled, byHash };
+    current = { chunks, byHash };
     setHeld(current);
   }
   const { byHash } = current;
@@ -590,7 +599,7 @@ function chunksOf<T>(
 }
 
 /**
- * Drop this host's cached run-settings tuples after a write.
+ * Refresh this host's run-settings tuples after a write.
  *
  * The host store is the only thing a settings write updates - for a
  * registry-only chat the record row still summarises to a harness id, and for a
@@ -600,19 +609,26 @@ function chunksOf<T>(
  * mounted consumers showing the old values because a fresh cached entry does
  * not refetch merely because an observer is present.
  *
- * Method-scoped rather than per chat: the key carries the params AND the viewer,
- * so a `chatId`-precise invalidation would have to reconstruct both, and the
- * entries this drops are single small tuples refetched only while a passive
- * consumer needs them.
+ * The method prefixes include both observer kinds across chat membership and
+ * viewer keys. Cancel all matching reads before refetching active consumers.
+ * A cold query would otherwise reuse its pre-write fetch, and cancelling
+ * only one waiter could leave the old transport read alive.
  */
 export function invalidateChatRunSettings(
   queryClient: QueryClient,
   hostId: string | null,
 ): void {
-  void queryClient.invalidateQueries({
-    queryKey: hostQueryKeys.methodScope(hostId, "epic.getChatRunSettings"),
-  });
-  void queryClient.invalidateQueries({
-    queryKey: hostQueryKeys.methodScope(hostId, "epic.getChatRunSettingsBatch"),
-  });
+  const readScopes: ReadonlyArray<QueryKey> = [
+    hostQueryKeys.methodScope(hostId, "epic.getChatRunSettings"),
+    hostQueryKeys.methodScope(hostId, BATCH_METHOD),
+  ];
+  void Promise.all(
+    readScopes.map((queryKey) => queryClient.cancelQueries({ queryKey })),
+  ).then(() =>
+    Promise.all(
+      readScopes.map((queryKey) =>
+        queryClient.invalidateQueries({ queryKey }, { cancelRefetch: false }),
+      ),
+    ),
+  );
 }
