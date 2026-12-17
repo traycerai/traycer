@@ -681,23 +681,26 @@ export function forgetTerminalRequestAnchor(
     terminalRequestAnchors.delete(surfaceKey);
 }
 
+function savedAnchorBacked(entry: RememberedTerminalRequestAnchor): boolean {
+  const userId = signedInUserId();
+  return (
+    userId !== null &&
+    readTerminalRequest(userId, entry.anchor)?.clientRequestId ===
+      entry.clientRequestId &&
+    !isTerminalRequestRetiring(userId, entry.anchor, entry.clientRequestId)
+  );
+}
+
 function activeOwnerSavedAnchor(
   stage: StagedSandbox,
 ): RememberedTerminalRequestAnchor | undefined {
   if (stage.ownerId === null || stage.clientRequestId === null)
     return undefined;
-  const userId = signedInUserId();
-  if (
-    userId !== null &&
-    readTerminalRequest(userId, stage.ownerId)?.clientRequestId ===
-      stage.clientRequestId &&
-    !isTerminalRequestRetiring(userId, stage.ownerId, stage.clientRequestId)
-  )
-    return {
-      clientRequestId: stage.clientRequestId,
-      anchor: stage.ownerId,
-    };
-  return undefined;
+  const candidate: RememberedTerminalRequestAnchor = {
+    clientRequestId: stage.clientRequestId,
+    anchor: stage.ownerId,
+  };
+  return savedAnchorBacked(candidate) ? candidate : undefined;
 }
 
 function rememberOwnerAnchorBeforeChange(
@@ -705,13 +708,15 @@ function rememberOwnerAnchorBeforeChange(
   stage: StagedSandbox,
   nextOwnerId: string | null | undefined,
 ): void {
+  if (nextOwnerId === undefined || nextOwnerId === stage.ownerId) return;
+  const remembered = terminalRequestAnchors.get(surfaceKey);
   if (
-    nextOwnerId === undefined ||
-    stage.ownerId === null ||
-    nextOwnerId === stage.ownerId ||
-    stage.clientRequestId === null
+    remembered !== undefined &&
+    stage.phase !== "creating" &&
+    !savedAnchorBacked(remembered)
   )
-    return;
+    terminalRequestAnchors.delete(surfaceKey);
+  if (stage.ownerId === null || stage.clientRequestId === null) return;
   if (
     terminalRequestAnchors.get(surfaceKey)?.clientRequestId ===
     stage.clientRequestId
@@ -892,6 +897,9 @@ export const useStagedSandboxStore = create<StagedSandboxStoreState>()(
           surfaceKey,
           get().bySurface[surfaceKey] ?? null,
         );
+        const remembered = terminalRequestAnchors.get(surfaceKey);
+        if (remembered !== undefined && !savedAnchorBacked(remembered))
+          terminalRequestAnchors.delete(surfaceKey);
         set((state) => ({
           bySurface: withStage(state.bySurface, surfaceKey, (stage) => {
             forgetStageLaunch(stage);
@@ -1438,6 +1446,18 @@ export function stagedSandboxRecordMatches(
   return storedJsonEquals(raw, stored);
 }
 
+function stageSurfaceAnchor(
+  surfaceKey: string,
+  stage: StagedSandbox,
+): string | null {
+  if (stage.target.kind !== "new") return null;
+  if (isTaskTerminalSurface(surfaceKey)) return surfaceKey;
+  const startPage =
+    isWindowComposerSurfaceKey(surfaceKey) ||
+    landingDraftIdOfOwnSurfaceKey(surfaceKey) !== null;
+  return startPage ? stage.ownerId : null;
+}
+
 /**
  * The draft or task tab whose saved terminal request (`readTerminalRequest`)
  * `stage` may hold and must retire on handoff, replacement, close or failure.
@@ -1455,11 +1475,7 @@ export function terminalRequestRetireAnchor(
     remembered.clientRequestId === stage.clientRequestId
   )
     return remembered.anchor;
-  if (isTaskTerminalSurface(surfaceKey)) return surfaceKey;
-  const startPage =
-    isWindowComposerSurfaceKey(surfaceKey) ||
-    landingDraftIdOfOwnSurfaceKey(surfaceKey) !== null;
-  return startPage ? stage.ownerId : null;
+  return stageSurfaceAnchor(surfaceKey, stage);
 }
 
 /**
@@ -1472,7 +1488,7 @@ export function terminalRequestAnchor(
   surfaceKey: string,
   stage: StagedSandbox,
 ): string | null {
-  const anchor = terminalRequestRetireAnchor(surfaceKey, stage);
+  const anchor = stageSurfaceAnchor(surfaceKey, stage);
   if (anchor === null || isTaskTerminalSurface(surfaceKey)) return anchor;
   return stage.openTerminal && !stage.sendTaken ? anchor : null;
 }

@@ -1298,3 +1298,202 @@ describe("replacement press while superseded run is in flight and cross-draft Se
     },
   );
 });
+
+describe("stale remembered terminal anchor pruning after non-installed Cancel", () => {
+  it.each(["before-cancel", "after-cancel"] as const)(
+    "re-anchors to Draft 2 when another window retires an inherited Draft 1 key %s",
+    async (retireTiming) => {
+      signIn();
+      const { locks } = installLocks();
+      const draft1 = `draft-stale-anchor-1-${retireTiming}`;
+      const draft2 = `draft-stale-anchor-2-${retireTiming}`;
+      const surface = composerSurfaceKey(`stale-anchor-${retireTiming}`);
+      const drafts = useLandingDraftStore.getState();
+      drafts.createDraftWithId(draft1, null);
+      drafts.createDraftWithId(draft2, null);
+      onTestFinished(() => {
+        useLandingDraftStore.setState({
+          drafts: drafts.drafts,
+          activeDraftId: drafts.activeDraftId,
+        });
+        useStagedSandboxStore.getState().clear(surface);
+      });
+
+      const saved = {
+        target: { ...PERSONAL_NEW, name: `inherited-${retireTiming}` },
+        clientRequestId: `key-inherited-${retireTiming}`,
+        userId: "user-a",
+      };
+      expect(await swapTerminalRequest("user-a", draft1, null, saved)).toBe(
+        true,
+      );
+      useLandingDraftStore.setState({ activeDraftId: draft1 });
+      const restored = renderHook(() =>
+        useLandingReturnedSandbox(surface, draft1, true),
+      );
+      onTestFinished(() => {
+        restored.unmount();
+      });
+      expect(readStagedSandbox(surface)?.clientRequestId).toBe(
+        saved.clientRequestId,
+      );
+
+      // Window A presses on Draft 1 (remembering { K1, draft1 }) and fails with network-error.
+      const first = harness({ createSandbox: () => LOST }, true, 1_000_000);
+      const runs1: Promise<void>[] = [];
+      const firstAsk = openLandingStagedTerminal(
+        surface,
+        WINDOW_SURFACE_KEY,
+        (key, fresh, request) => {
+          runs1.push(
+            runStagedSandbox(key, fresh, request, {
+              ...first.deps,
+              userId: "user-a",
+            }),
+          );
+        },
+      );
+      expect(firstAsk.kind).toBe("taken");
+      await Promise.all(runs1);
+      await vi.waitFor(() => expect(locks.heldNames()).toEqual([]));
+      expect(first.auth.requests.map((r) => r.clientRequestId)).toEqual([
+        saved.clientRequestId,
+      ]);
+
+      // Retire K1 from draft1 either before or after Window A clicks Cancel.
+      if (retireTiming === "before-cancel") {
+        expect(await swapTerminalRequest("user-a", draft1, saved, null)).toBe(
+          true,
+        );
+        useStagedSandboxStore.getState().cancel(surface);
+      } else {
+        useStagedSandboxStore.getState().cancel(surface);
+        expect(await swapTerminalRequest("user-a", draft1, saved, null)).toBe(
+          true,
+        );
+      }
+      expect(readTerminalRequest("user-a", draft1)).toBeNull();
+
+      // Switch to Draft 2 and press Open terminal: must save under Draft 2, not Draft 1.
+      useLandingDraftStore.setState({ activeDraftId: draft2 });
+      const second = harness({ createSandbox: () => LOST }, true, 1_000_000);
+      const runs2: Promise<void>[] = [];
+      const secondAsk = openLandingStagedTerminal(
+        surface,
+        WINDOW_SURFACE_KEY,
+        (key, fresh, request) => {
+          runs2.push(
+            runStagedSandbox(key, fresh, request, {
+              ...second.deps,
+              userId: "user-a",
+            }),
+          );
+        },
+      );
+      expect(secondAsk.kind).toBe("taken");
+      await Promise.all(runs2);
+      await vi.waitFor(() => expect(locks.heldNames()).toEqual([]));
+
+      expect(readStagedSandbox(surface)?.ownerId).toBe(draft2);
+      expect(readTerminalRequest("user-a", draft2)?.clientRequestId).toBe(
+        saved.clientRequestId,
+      );
+      expect(readTerminalRequest("user-a", draft1)).toBeNull();
+    },
+  );
+
+  it("re-anchors to Draft 2 when Cancel and Draft 2 press land while Draft 1 awaits holdTerminalRequestLive", async () => {
+    signIn();
+    const tools = installLocks();
+    const draft1 = "draft-cancel-live-wait-1";
+    const draft2 = "draft-cancel-live-wait-2";
+    const surface = composerSurfaceKey("cancel-live-wait-reanchor");
+    const drafts = useLandingDraftStore.getState();
+    drafts.createDraftWithId(draft1, null);
+    drafts.createDraftWithId(draft2, null);
+    const releaseOwner = holdHandoffOwner(surface, draft2, ownerGoneOnUnmount);
+    const first = harness({ createSandbox: () => LOST }, true, 1_000_000);
+    const answer2 = Promise.withResolvers<SandboxCreateFetchResult>();
+    const second = harness(
+      { createSandbox: () => answer2.promise },
+      true,
+      1_000_000,
+    );
+    const runs: Promise<void>[] = [];
+    onTestFinished(async () => {
+      answer2.resolve(LOST);
+      await Promise.allSettled(runs);
+      releaseOwner();
+      useLandingDraftStore.setState({
+        drafts: drafts.drafts,
+        activeDraftId: drafts.activeDraftId,
+      });
+      useStagedSandboxStore.getState().clear(surface);
+    });
+
+    useLandingDraftStore.setState({ activeDraftId: draft1 });
+    useStagedSandboxStore.getState().stage(surface, PERSONAL_NEW);
+    const liveTrap = tools.pauseNext(
+      (name) =>
+        name.startsWith("traycer:terminal-live:") && name.includes(draft1),
+    );
+
+    const ask1 = openLandingStagedTerminal(
+      surface,
+      WINDOW_SURFACE_KEY,
+      (key, fresh, request) => {
+        runs.push(
+          runStagedSandbox(key, fresh, request, {
+            ...first.deps,
+            userId: "user-a",
+          }),
+        );
+      },
+    );
+    expect(ask1.kind).toBe("taken");
+    await liveTrap.requested;
+    const k1 = readStagedSandbox(surface)?.clientRequestId;
+    if (!k1) throw new Error("expected create key from Draft 1 press");
+
+    // Cancel before Press 1 acquires its live lock, switch to Draft 2, and press Open terminal.
+    useStagedSandboxStore.getState().cancel(surface);
+    useLandingDraftStore.setState({ activeDraftId: draft2 });
+    const ask2 = openLandingStagedTerminal(
+      surface,
+      WINDOW_SURFACE_KEY,
+      (key, fresh, request) => {
+        runs.push(
+          runStagedSandbox(key, fresh, request, {
+            ...second.deps,
+            userId: "user-a",
+          }),
+        );
+      },
+    );
+    expect(ask2.kind).toBe("taken");
+    await vi.waitFor(() => expect(second.auth.requests).toHaveLength(1), {
+      timeout: 1_000,
+    });
+
+    expect(second.auth.requests[0]?.clientRequestId).toBe(k1);
+    expect(readTerminalRequest("user-a", draft2)?.clientRequestId).toBe(k1);
+    expect(readTerminalRequest("user-a", draft1)).toBeNull();
+
+    // Resolving Press 1 afterward must not touch Draft 2's saved request or remembered anchor.
+    liveTrap.release();
+    await runs[0];
+    expect(first.auth.requests).toEqual([]);
+    expect(readTerminalRequest("user-a", draft2)?.clientRequestId).toBe(k1);
+    expect(readTerminalRequest("user-a", draft1)).toBeNull();
+
+    // Completing Press 2 cleanly retires Draft 2's saved request.
+    answer2.resolve(created);
+    await runs[1];
+    await vi.waitFor(
+      () => expect(readTerminalRequest("user-a", draft2)).toBeNull(),
+      { timeout: 1_000 },
+    );
+    expect(readTerminalRequest("user-a", draft1)).toBeNull();
+    await vi.waitFor(() => expect(tools.locks.heldNames()).toEqual([]));
+  });
+});
