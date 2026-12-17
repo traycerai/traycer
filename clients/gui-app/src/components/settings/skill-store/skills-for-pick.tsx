@@ -79,6 +79,7 @@ import {
   type DeletedRow,
   type ListRow,
   type SkillListsStatus,
+  type WaitingLine,
 } from "./skill-list-model";
 
 /**
@@ -619,11 +620,13 @@ function usePageSelection(input: {
         confirmed,
       ),
     writing,
-    setOpen,
   });
   const { shown } = queue;
   const deletedRead = currentDeleted !== undefined || deletedRefused;
-  if (closedByRefusal(open, list, shown, deletedRefused)) setOpen(null);
+  // The decided review's change has left the lists, and the page may rename
+  // its selection in the same read, so the checks below would undo the move.
+  if (queue.afterDecision !== undefined) setOpen(queue.afterDecision);
+  else if (closedByRefusal(open, list, shown, deletedRefused)) setOpen(null);
   else if (goneFromLists(open, list, shown, deletedRead))
     setOpen(writing ? null : { kind: "gone" });
   else {
@@ -678,7 +681,6 @@ function useReviewQueue(input: {
   readonly open: OpenOverList | null;
   readonly shown: ShownOverList | null;
   readonly writing: boolean;
-  readonly setOpen: (selection: OpenOverList | null) => void;
 }): {
   /**
    * What the list shows for the selection, or the review held for its
@@ -686,17 +688,17 @@ function useReviewQueue(input: {
    */
   readonly shown: ShownOverList | null;
   readonly steps: ReviewSteps | null;
+  /**
+   * Where a decision that has just landed takes the review; undefined when
+   * none has.
+   */
+  readonly afterDecision: OpenOverList | null | undefined;
   readonly onDecided: (review: ReviewShown) => void;
 } {
   const lines = input.listing.list?.waiting;
   const [decided, setDecided] = useState<ReviewShown | null>(null);
   const held = useHeldReview(input.open, input.shown, input.writing, decided);
-  if (decided !== null) {
-    setDecided(null);
-    const read = input.listsStatus === "ready" && lines !== undefined;
-    const next = read ? reviewSteps(decided, lines)?.next : null;
-    input.setOpen(next ?? null);
-  }
+  if (decided !== null) setDecided(null);
   const shown = input.shown ?? held;
   const review = shown?.kind === "review" ? shown : null;
   // A held review has left the list, and keeps its place until it moves on.
@@ -707,8 +709,25 @@ function useReviewQueue(input: {
   return {
     shown,
     steps: counted ? reviewSteps(review, lines) : null,
+    afterDecision:
+      decided === null
+        ? undefined
+        : reviewAfterDecision(decided, input.listsStatus, lines),
     onDecided: setDecided,
   };
+}
+
+/**
+ * The change after `decided` in Needs approval as the decision's reads left
+ * it, or null, which closes the review, when those reads did not both answer.
+ */
+function reviewAfterDecision(
+  decided: ReviewShown,
+  listsStatus: SkillListsStatus,
+  lines: readonly WaitingLine[] | undefined,
+): OpenOverList | null {
+  if (listsStatus !== "ready" || lines === undefined) return null;
+  return reviewSteps(decided, lines)?.next ?? null;
 }
 
 type ReviewShown = Extract<ShownOverList, { readonly kind: "review" }>;
@@ -747,7 +766,7 @@ function reviewOf(
 ): boolean {
   return (
     review !== null &&
-    open?.kind === "review" &&
+    (open?.kind === "review" || open?.kind === "built-in-waiting-review") &&
     review.skill.skillId === open.skillId &&
     review.change.version === open.version
   );
