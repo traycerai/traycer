@@ -278,6 +278,7 @@ describe("the worker->main calls", () => {
     const answered = worker.call("main/write-command", {
       commandId: "cmd-1",
       intent: { kind: "noop" },
+      attempt: 1,
     });
     await pair.flush();
 
@@ -290,6 +291,37 @@ describe("the worker->main calls", () => {
         kind: "unknown-outcome",
         reason: "keyed attempt went ambiguous",
       },
+    });
+    worker.dispose();
+  });
+
+  it("carries main's refusal at its last check as an abandoned resolution", async () => {
+    const pair = createFakeBridgePair("queued");
+    createMainBridgeEndpoint(
+      pair.main,
+      stubMainCallHandlers({
+        "main/write-command": () =>
+          Promise.resolve({
+            ok: false,
+            failure: { kind: "rejected", resolution: { kind: "abandoned" } },
+          }),
+      }),
+    );
+    const worker = createWorkerBridgeEndpoint(
+      pair.worker,
+      stubRuntimeWorkerCallHandlers({}),
+    );
+
+    const answered = worker.call("main/write-command", {
+      commandId: "cmd-1",
+      intent: { kind: "noop" },
+      attempt: 2,
+    });
+    await pair.flush();
+
+    await expect(answered).resolves.toEqual({
+      ok: false,
+      failure: { kind: "rejected", resolution: { kind: "abandoned" } },
     });
     worker.dispose();
   });
@@ -329,6 +361,7 @@ describe("the worker->main calls", () => {
     const pending = worker.call("main/write-command", {
       commandId: "cmd-1",
       intent: null,
+      attempt: 1,
     });
 
     await expect(pending).rejects.toThrow("The main thread answered");

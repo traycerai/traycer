@@ -20,6 +20,7 @@ const LANE = {
   pair: "state2Index1",
   authorityEpoch: "lane-epoch",
   baseline: { identity: { kind: "spec", createdAt: 10 }, value: "Original" },
+  destinationChain: null,
 } as const;
 
 beforeEach(() => {
@@ -143,7 +144,16 @@ it("reports a lane reparent among the writes the successor lost", async () => {
     kind: "reparent-artifact",
     artifactId: "a2",
     parentId: "a1",
-    lane: LANE,
+    lane: {
+      ...LANE,
+      destinationChain: [
+        {
+          artifactId: "a1",
+          identity: { kind: "spec", createdAt: 1 },
+          parentId: null,
+        },
+      ],
+    },
   };
   const { settlements, successor } = await replace(intent);
   try {

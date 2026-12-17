@@ -133,6 +133,24 @@ export const LEGACY_ROWS = {
   ],
 };
 
+/** A worker with a real store on its projection: main's end, and its writes. */
+export interface RecordsWorkerMain {
+  readonly hostId: string | null;
+  /** Answers each write the worker sends, with the attempt it carries. */
+  readonly writeCommand: (
+    commandId: string,
+    intent: unknown,
+    attempt: number,
+  ) => Promise<WriteCommandOutcome>;
+  /** Receives every projection publication, as the store's own handler. */
+  readonly projection: {
+    readonly apply: (
+      patch: Partial<EpicRuntimeProjection>,
+      revision: number,
+    ) => void;
+  } | null;
+}
+
 export async function openRecordsWorker(options: {
   readonly major: 1 | 2;
   readonly statusMinor: 3 | 4;
@@ -144,8 +162,37 @@ export async function openRecordsWorker(options: {
     intent: unknown,
   ) => Promise<WriteCommandOutcome>;
 }): Promise<RecordsWorker> {
+  const { writeCommand } = options;
+  return openRecordsWorkerWith(
+    {
+      major: options.major,
+      statusMinor: options.statusMinor,
+      waitForRecordsLead: options.waitForRecordsLead === true,
+    },
+    {
+      hostId: options.hostId ?? null,
+      writeCommand: (commandId, intent) =>
+        writeCommand?.(commandId, intent) ??
+        Promise.resolve({
+          ok: true,
+          hostId: options.hostId ?? "worker-records-host",
+        }),
+      projection: null,
+    },
+  );
+}
+
+/** {@link openRecordsWorker} with main's end given: a store, or `null`. */
+export async function openRecordsWorkerWith(
+  options: {
+    readonly major: 1 | 2;
+    readonly statusMinor: 3 | 4;
+    readonly waitForRecordsLead: boolean;
+  },
+  main: RecordsWorkerMain,
+): Promise<RecordsWorker> {
   const { major, statusMinor } = options;
-  const hostId = options.hostId ?? "worker-records-host";
+  const hostId = main.hostId ?? "worker-records-host";
   const recording = createRecordingStreamClient();
   const worker = bootProbeWorker();
   const applied: Partial<EpicRuntimeProjection>[] = [];
@@ -185,19 +232,17 @@ export async function openRecordsWorker(options: {
     body: { applyDocUpdate: () => {}, applyAwareness: () => {} },
     laneUnary: () =>
       Promise.resolve({ ok: false, reason: "Unavailable in fixture" }),
-    writeCommand: (commandId, intent) => {
+    writeCommand: (commandId, intent, attempt) => {
       writes.push(intent);
-      return (
-        options.writeCommand?.(commandId, intent) ??
-        Promise.resolve({ ok: true, hostId })
-      );
+      return main.writeCommand(commandId, intent, attempt);
     },
     projection: {
       accept: (value): Partial<EpicRuntimeProjection> | null =>
         typeof value === "object" && value !== null ? value : null,
-      apply: (patch) => {
+      apply: (patch, revision) => {
         applied.push(patch);
         view = { ...view, ...patch };
+        main.projection?.apply(patch, revision);
       },
       reject: (reason) => faults.push(reason),
     },
@@ -219,7 +264,7 @@ export async function openRecordsWorker(options: {
     await settle();
     const status = latest(STATUS);
     openOn(status, 1, statusMinor);
-    if (options.waitForRecordsLead !== true)
+    if (!options.waitForRecordsLead)
       openOn(latest(RECORDS), major, major === 1 ? 7 : 0);
     return {
       handle,

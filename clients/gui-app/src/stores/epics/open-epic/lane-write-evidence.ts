@@ -1,0 +1,404 @@
+/**
+ * What main gives the write queue to settle this device's lane writes on: the
+ * row pins of the artifacts a pending lane write names, heard and forwarded
+ * raw, and a mark for each attempt main hands to the transport. The queue
+ * judges; main never settles a write from here.
+ *
+ * - **Holds.** A write holds its artifact's pin, and a move each pin on its
+ *   destination path, from the moment it goes to the queue until the queue
+ *   settles it or stops listing it. Drawing holds pins of its own.
+ * - **Order.** Main numbers each answer when it first hears it. A resend
+ *   keeps the number, across record-mode cycles too, so an answer heard
+ *   before an attempt went out never reads as newer than that attempt's mark.
+ * - **Marks.** An attempt is marked once it passes main's last check, just
+ *   before its request goes out, with the newest number main had heard then.
+ *   An attempt refused before that has no mark.
+ * - **Coverage.** Answers go only under the current state@2 record mode;
+ *   while the pins answer for another authority, every named artifact is sent
+ *   as unanswered.
+ * - **The last check.** A move goes out only while current raw rows still
+ *   show every link of its destination path: a live pin that matches, or,
+ *   while the pin has no answer, a current listed row that matches. A write
+ *   whose artifact is deleted or replaced, or whose authority the pins no
+ *   longer answer for, does not go out either.
+ *
+ * The server does not say who wrote a value. An answer equal to a write's
+ * target, heard after the write went out, may be a peer's write of the same
+ * value, and the queue takes it as the write's echo.
+ */
+import type { EpicIndexArtifact } from "@traycer/protocol/host/epic/index-subscribe";
+import type { CommandRecord } from "@traycer-clients/shared/replica-runtime";
+import type {
+  LaneArtifactIdentity,
+  LaneDispatchMark,
+  LanePinEvidence,
+  LanePinObservation,
+} from "@traycer-clients/shared/replica-runtime/worker/bridge-protocol";
+import type { ArtifactRecordPort } from "./artifact-record";
+import {
+  sameLaneIdentity,
+  type EpicWriteCommandIntent,
+  type LaneChainLink,
+  type LaneWriteAdmission,
+  type LaneWriteIntent,
+} from "./runtime/epic-write-command";
+
+type PinAnswer = LanePinObservation["answer"];
+
+export function statusOf(artifact: EpicIndexArtifact): number | null {
+  return artifact.kind === "ticket" || artifact.kind === "story"
+    ? artifact.status
+    : null;
+}
+
+export function identityOf(artifact: EpicIndexArtifact): LaneArtifactIdentity {
+  return { kind: artifact.kind, createdAt: artifact.createdAt };
+}
+
+function sameAnswer(a: PinAnswer, b: PinAnswer): boolean {
+  if (a.state === "live" && b.state === "live") {
+    return (
+      sameLaneIdentity(a.identity, b.identity) &&
+      a.title === b.title &&
+      a.status === b.status &&
+      a.parentId === b.parentId
+    );
+  }
+  return a.state === b.state;
+}
+
+/** What main heard last of one artifact, numbered when it first heard it. */
+interface Heard {
+  /** The authority the pins answered for. */
+  readonly authorityEpoch: string | null;
+  readonly answer: PinAnswer;
+  readonly seq: number;
+}
+
+/** What was sent under one record mode. */
+interface SentEvidence {
+  readonly authorityEpoch: string;
+  readonly cycle: number;
+  /** By artifact, the number and state last sent. */
+  readonly pins: Map<string, string>;
+  /** By write, the attempt last sent. */
+  readonly marks: Map<string, number>;
+}
+
+/** The pins one write holds for evidence. */
+interface EvidenceHold {
+  readonly artifactIds: readonly string[];
+  readonly releases: readonly (() => void)[];
+  /** Whether the queue's records have listed the write. */
+  listed: boolean;
+}
+
+/** A write on its way to the queue, before the queue names it. */
+interface LaneEvidenceStart {
+  /** For the write's intent: see `LaneWriteAdmission.destinationChain`. */
+  readonly destinationChain: readonly LaneChainLink[] | null;
+  /** The queue took it as `commandId`. */
+  stamp(commandId: string): void;
+  /** The queue refused it. */
+  cancel(): void;
+}
+
+interface LaneWriteEvidence {
+  /**
+   * Holds the pins the write names and hears them, now. `null` for a move
+   * whose destination path current raw rows do not show up to the root, or
+   * that runs through the moved artifact.
+   */
+  begin(intent: LaneWriteIntent): LaneEvidenceStart | null;
+  /** Releases the pins of writes the queue has settled or no longer lists. */
+  followCommands(
+    commands: readonly CommandRecord<EpicWriteCommandIntent>[],
+  ): void;
+  /**
+   * The last check before `attempt` of a lane write goes out: `true` marks
+   * the attempt and lets it go, `false` sends nothing.
+   */
+  dispatch(
+    commandId: string,
+    attempt: number,
+    intent: LaneWriteIntent,
+    lane: LaneWriteAdmission,
+  ): boolean;
+  /** Hears the pins again and sends what the queue has not been sent. */
+  flush(): void;
+  dispose(): void;
+}
+
+interface LaneWriteEvidenceSources {
+  readonly records: ArtifactRecordPort;
+  /**
+   * The current state@2 record mode's authority and cycle, `null` while none
+   * is current: evidence is sent only under it.
+   */
+  readonly scope: () => {
+    readonly authorityEpoch: string;
+    readonly cycle: number;
+  } | null;
+  readonly observe: (evidence: LanePinEvidence) => void;
+}
+
+export function createLaneWriteEvidence(
+  sources: LaneWriteEvidenceSources,
+): LaneWriteEvidence {
+  const { records } = sources;
+  const starting = new Set<EvidenceHold>();
+  const holds = new Map<string, EvidenceHold>();
+  const heard = new Map<string, Heard>();
+  let heardThrough = 0;
+  /** Each write's last marked attempt. */
+  const marks = new Map<string, LaneDispatchMark>();
+  let commandsById: ReadonlyMap<
+    string,
+    CommandRecord<EpicWriteCommandIntent>
+  > = new Map();
+  let sent: SentEvidence | null = null;
+  let disposed = false;
+
+  /** The artifact as its live pin shows it, else as a current level lists it. */
+  function rawRowOf(artifactId: string): EpicIndexArtifact | null {
+    const pinned = records.pinnedRow(artifactId);
+    if (pinned !== null) return pinned.artifact;
+    const state = records.read(artifactId)?.state;
+    return state === "deleted" || state === "unknown"
+      ? null
+      : records.listedArtifact(artifactId);
+  }
+
+  function destinationChainOf(
+    intent: LaneWriteIntent,
+  ): readonly LaneChainLink[] | null | "unproven" {
+    if (intent.kind !== "reparent-artifact") return null;
+    const chain: LaneChainLink[] = [];
+    const visited = new Set([intent.artifactId]);
+    let next = intent.parentId;
+    while (next !== null) {
+      if (visited.has(next)) return "unproven";
+      visited.add(next);
+      const row = rawRowOf(next);
+      if (row === null) return "unproven";
+      chain.push({
+        artifactId: next,
+        identity: identityOf(row),
+        parentId: row.parentId,
+      });
+      next = row.parentId;
+    }
+    return chain;
+  }
+
+  function linkStands(link: LaneChainLink): boolean {
+    const row = rawRowOf(link.artifactId);
+    return (
+      row !== null &&
+      sameLaneIdentity(identityOf(row), link.identity) &&
+      row.parentId === link.parentId
+    );
+  }
+
+  function answerOf(artifactId: string): PinAnswer {
+    const record = records.read(artifactId);
+    if (record?.state === "deleted") return { state: "deleted" };
+    if (record?.state === "unknown") return { state: "unknownId" };
+    const pinned = records.pinnedRow(artifactId);
+    if (pinned === null) return { state: "unanswered" };
+    const { artifact } = pinned;
+    return {
+      state: "live",
+      identity: identityOf(artifact),
+      title: artifact.title,
+      status: statusOf(artifact),
+      parentId: artifact.parentId,
+    };
+  }
+
+  /** Numbers each named artifact's answer that changed since main heard it. */
+  function hear(): void {
+    const named = new Set(
+      [...starting, ...holds.values()].flatMap((hold) => hold.artifactIds),
+    );
+    for (const artifactId of [...heard.keys()]) {
+      if (!named.has(artifactId)) heard.delete(artifactId);
+    }
+    const authorityEpoch = records.authorityEpoch();
+    for (const artifactId of named) {
+      const answer: PinAnswer =
+        authorityEpoch === null
+          ? { state: "unanswered" }
+          : answerOf(artifactId);
+      const last = heard.get(artifactId);
+      if (
+        last?.authorityEpoch === authorityEpoch &&
+        sameAnswer(last.answer, answer)
+      ) {
+        continue;
+      }
+      heardThrough += 1;
+      heard.set(artifactId, { authorityEpoch, answer, seq: heardThrough });
+    }
+  }
+
+  /** Sends the answers and marks not yet sent under the current record mode. */
+  function send(): void {
+    const scope = sources.scope();
+    if (disposed || scope === null) return;
+    if (
+      sent?.authorityEpoch !== scope.authorityEpoch ||
+      sent.cycle !== scope.cycle
+    ) {
+      sent = { ...scope, pins: new Map(), marks: new Map() };
+    }
+    const pins = unsentPins(sent);
+    const dispatches = unsentMarks(sent);
+    if (pins.length > 0 || dispatches.length > 0) {
+      sources.observe({ ...scope, pins, dispatches });
+    }
+  }
+
+  function unsentPins(to: SentEvidence): LanePinObservation[] {
+    for (const artifactId of [...to.pins.keys()]) {
+      if (!heard.has(artifactId)) to.pins.delete(artifactId);
+    }
+    const pins: LanePinObservation[] = [];
+    for (const [artifactId, last] of heard) {
+      const answer: PinAnswer =
+        last.authorityEpoch === to.authorityEpoch
+          ? last.answer
+          : { state: "unanswered" };
+      const key = `${last.seq}:${answer.state}`;
+      if (to.pins.get(artifactId) === key) continue;
+      to.pins.set(artifactId, key);
+      pins.push({ artifactId, seq: last.seq, answer });
+    }
+    return pins;
+  }
+
+  function unsentMarks(to: SentEvidence): LaneDispatchMark[] {
+    const dispatches: LaneDispatchMark[] = [];
+    for (const mark of marks.values()) {
+      if (to.marks.get(mark.commandId) === mark.attempt) continue;
+      to.marks.set(mark.commandId, mark.attempt);
+      dispatches.push(mark);
+    }
+    return dispatches;
+  }
+
+  function flush(): void {
+    if (disposed) return;
+    hear();
+    send();
+  }
+
+  function release(commandId: string, hold: EvidenceHold): void {
+    holds.delete(commandId);
+    marks.delete(commandId);
+    sent?.marks.delete(commandId);
+    for (const releaseOne of hold.releases) releaseOne();
+  }
+
+  /** `true` when a hold was released. */
+  function releaseSettled(): boolean {
+    let released = false;
+    for (const [commandId, hold] of [...holds]) {
+      const command = commandsById.get(commandId);
+      if (command?.state === "pending") {
+        hold.listed = true;
+        continue;
+      }
+      // Not listed yet: the queue's records have not caught up with it.
+      if (command === undefined && !hold.listed) continue;
+      release(commandId, hold);
+      released = true;
+    }
+    return released;
+  }
+
+  return {
+    begin(intent) {
+      if (disposed) return null;
+      const destinationChain = destinationChainOf(intent);
+      if (destinationChain === "unproven") return null;
+      const artifactIds = [
+        intent.artifactId,
+        ...(destinationChain ?? []).map((link) => link.artifactId),
+      ];
+      const hold: EvidenceHold = {
+        artifactIds,
+        releases: artifactIds.map((artifactId) => records.hold(artifactId)),
+        listed: false,
+      };
+      starting.add(hold);
+      // Numbered now, so an attempt sent before the queue's answer arrives
+      // is marked after what was already showing.
+      hear();
+      // Settled once: a late call, after the other or after disposal, is
+      // ignored, and each pin is released once.
+      return {
+        destinationChain,
+        stamp(commandId) {
+          if (!starting.delete(hold)) return;
+          holds.set(commandId, hold);
+          // The queue forgot what it heard of these artifacts when it
+          // admitted the write, so their answers go again.
+          for (const artifactId of artifactIds) sent?.pins.delete(artifactId);
+          releaseSettled();
+          flush();
+        },
+        cancel() {
+          if (!starting.delete(hold)) return;
+          for (const releaseOne of hold.releases) releaseOne();
+          flush();
+        },
+      };
+    },
+    followCommands(commands) {
+      commandsById = new Map(
+        commands.map((command) => [command.commandId, command]),
+      );
+      if (releaseSettled()) flush();
+    },
+    dispatch(commandId, attempt, intent, lane) {
+      if (disposed || records.authorityEpoch() !== lane.authorityEpoch) {
+        return false;
+      }
+      if (records.read(intent.artifactId)?.state === "deleted") return false;
+      const pinned = records.pinnedRow(intent.artifactId);
+      if (
+        pinned !== null &&
+        lane.baseline !== null &&
+        !sameLaneIdentity(identityOf(pinned.artifact), lane.baseline.identity)
+      ) {
+        return false;
+      }
+      if (
+        lane.destinationChain !== null &&
+        !lane.destinationChain.every(linkStands)
+      ) {
+        return false;
+      }
+      hear();
+      marks.set(commandId, {
+        commandId,
+        attempt,
+        observedThrough: heardThrough,
+      });
+      send();
+      return true;
+    },
+    flush,
+    dispose() {
+      disposed = true;
+      for (const hold of starting) {
+        for (const releaseOne of hold.releases) releaseOne();
+      }
+      starting.clear();
+      for (const [commandId, hold] of [...holds]) release(commandId, hold);
+      heard.clear();
+      marks.clear();
+    },
+  };
+}

@@ -1,0 +1,210 @@
+/**
+ * A lane write through the whole seam: the store's overlay, the real runtime
+ * worker's queue and outcomes, and the store's dispatch hook in front of the
+ * host. The host is the test: it is handed each request and answers it.
+ *
+ * Out of reach here: the worker's 30 s bound (its timers are real and the
+ * worker publishes behind them), which `lane-write-outcomes.test.ts` runs on a
+ * virtual clock.
+ */
+import "@vitest/web-worker";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import {
+  entryOf,
+  markerOf,
+} from "@traycer-clients/shared/epic-lanes/__testing__/epic-index-fixtures";
+import type { EpicWriteCommandIntent } from "../runtime/epic-write-command";
+import {
+  COMMITTED_AT_SEAM,
+  SEAM_HOST,
+  openLaneSeam,
+  type LaneSeam,
+} from "./lane-seam-rig";
+
+const opened: LaneSeam[] = [];
+
+afterEach(() => {
+  for (const seam of opened.splice(0)) seam.dispose();
+});
+
+/** `a` and `b` and two shown holders, with the pins a tile would hold. */
+async function open(): Promise<LaneSeam> {
+  const seam = await openLaneSeam([
+    entryOf("a", { title: "base" }),
+    entryOf("b", { title: "other" }),
+    entryOf("p", {}),
+    entryOf("q", {}),
+  ]);
+  opened.push(seam);
+  for (const id of ["a", "b", "p", "q"]) seam.records.pin(id);
+  return seam;
+}
+
+async function enqueue(
+  seam: LaneSeam,
+  intent: EpicWriteCommandIntent,
+): Promise<string> {
+  const id = await seam.handle.store.getState().enqueueWriteCommand(intent);
+  if (id === null) throw new Error("the write was refused");
+  return id;
+}
+
+const MOVE_A_UNDER_P: EpicWriteCommandIntent = {
+  kind: "reparent-artifact",
+  artifactId: "a",
+  parentId: "p",
+};
+
+function renameOf(artifactId: string, title: string): EpicWriteCommandIntent {
+  return { kind: "rename-artifact", artifactId, title };
+}
+
+async function sentCount(seam: LaneSeam, count: number): Promise<void> {
+  await vi.waitFor(() => {
+    expect(seam.requests).toHaveLength(count);
+  });
+}
+
+async function reached(
+  seam: LaneSeam,
+  commandId: string,
+  expected: { readonly state: string },
+): Promise<void> {
+  await vi.waitFor(() => {
+    expect(seam.commandOf(commandId)).toMatchObject(expected);
+  });
+}
+
+async function lostReply(seam: LaneSeam, index: number): Promise<void> {
+  seam.requests.at(index)?.answer({
+    ok: false,
+    failure: { kind: "unknown-outcome", reason: "dropped" },
+  });
+  await vi.waitFor(() => {
+    const request = seam.requests.at(index);
+    if (request === undefined) throw new Error("no such request");
+    expect(seam.commandOf(request.commandId).delivery).toBe("unknown-outcome");
+  });
+}
+
+/** The next independent write goes to the host once, and only once. */
+async function expectNextWriteSentOnce(
+  seam: LaneSeam,
+  sentBefore: number,
+): Promise<void> {
+  const next = await enqueue(seam, renameOf("q", "next"));
+  await sentCount(seam, sentBefore + 1);
+  expect(seam.requests.at(-1)).toMatchObject({ commandId: next, attempt: 1 });
+  seam.requests.at(-1)?.answer(COMMITTED_AT_SEAM);
+  await reached(seam, next, { state: "committed" });
+  await seam.worker.settle();
+  expect(seam.requests).toHaveLength(sentBefore + 1);
+}
+
+describe("a retried attempt main refuses", () => {
+  it("settles abandoned with no second request, and a late attempt-1 mark and target-equal answer confirm nothing", async () => {
+    const seam = await open();
+    const move = await enqueue(seam, MOVE_A_UNDER_P);
+    await sentCount(seam, 1);
+    await lostReply(seam, 0);
+    // The ancestor goes while the worker has heard nothing of it.
+    seam.holdEvidence();
+    seam.records.lane.remove([markerOf("p")]);
+    seam.records.settle();
+
+    seam.handle.store.getState().retryWriteCommand(move);
+    await reached(seam, move, { state: "abandoned" });
+
+    expect(seam.requests).toHaveLength(1);
+    expect(seam.refused).toEqual([{ commandId: move, attempt: 2 }]);
+    seam.releaseEvidence();
+    await seam.redeclare();
+    seam.records.lane.upsert([entryOf("a", { title: "base", parentId: "p" })]);
+    seam.records.settle();
+    await seam.worker.settle();
+    expect(seam.commandOf(move)).toMatchObject({ state: "abandoned" });
+    await expectNextWriteSentOnce(seam, 1);
+  });
+});
+
+describe("an answer the pin showed before dispatch, and one that came after", () => {
+  it("is not an echo when a cycle change resends the cached answer before a lost reply", async () => {
+    const seam = await open();
+    const blocker = await enqueue(seam, renameOf("b", "blocker"));
+    await sentCount(seam, 1);
+    const queued = await enqueue(seam, renameOf("a", "new"));
+    // A peer has already written the target when the write goes out, and the
+    // worker has not heard it: main hears it before the dispatch.
+    seam.holdEvidence();
+    seam.records.lane.upsert([entryOf("a", { title: "new" })]);
+    seam.records.settle();
+    seam.requests[0]?.answer(COMMITTED_AT_SEAM);
+    await reached(seam, blocker, { state: "committed" });
+    await sentCount(seam, 2);
+    await lostReply(seam, 1);
+
+    seam.releaseEvidence();
+    await seam.redeclare();
+    await seam.worker.settle();
+
+    expect(seam.commandOf(queued)).toMatchObject({
+      state: "pending",
+      delivery: "unknown-outcome",
+    });
+  });
+
+  it("commits to the attempted host when the pin shows the target after dispatch, before the reply is lost", async () => {
+    const seam = await open();
+    const sent = await enqueue(seam, renameOf("a", "new"));
+    await sentCount(seam, 1);
+    seam.records.lane.upsert([entryOf("a", { title: "new" })]);
+    seam.records.settle();
+    await seam.worker.settle();
+
+    await lostReply(seam, 0).catch(() => undefined);
+
+    await reached(seam, sent, { state: "committed" });
+    expect(seam.commandOf(sent).resolution).toMatchObject({
+      kind: "committed",
+      hostId: SEAM_HOST,
+    });
+  });
+});
+
+describe("a move queued behind another write whose destination path changes before it sends", () => {
+  it.each([
+    [
+      "is deleted",
+      (seam: LaneSeam) => seam.records.lane.remove([markerOf("p")]),
+    ],
+    [
+      "has another parent",
+      (seam: LaneSeam) =>
+        seam.records.lane.upsert([entryOf("p", { parentId: "q" })]),
+    ],
+  ])(
+    "an ancestor that %s: abandons it with no host request, heard by the worker or only by main",
+    async (_label, change) => {
+      for (const workerHeardIt of [true, false]) {
+        const seam = await open();
+        const blocker = await enqueue(seam, renameOf("b", `blocker`));
+        await sentCount(seam, 1);
+        const move = await enqueue(seam, MOVE_A_UNDER_P);
+        if (!workerHeardIt) seam.holdEvidence();
+        change(seam);
+        seam.records.settle();
+        await seam.worker.settle();
+
+        seam.requests[0]?.answer(COMMITTED_AT_SEAM);
+        await reached(seam, blocker, { state: "committed" });
+        await reached(seam, move, { state: "abandoned" });
+
+        expect(seam.requests).toHaveLength(1);
+        expect(seam.refused).toHaveLength(workerHeardIt ? 0 : 1);
+        await expectNextWriteSentOnce(seam, 1);
+        seam.dispose();
+        opened.splice(opened.indexOf(seam), 1);
+      }
+    },
+  );
+});

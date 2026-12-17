@@ -117,6 +117,7 @@ import type { HostRequester } from "@traycer-clients/shared/host-client/host-cli
 import type {
   AdoptedCommand,
   CommandRecord,
+  CommandResolution,
 } from "@traycer-clients/shared/replica-runtime";
 import { commandOwesWork } from "@traycer-clients/shared/replica-runtime";
 import { basePersistOptions, openEpicKey } from "@/lib/persist";
@@ -256,6 +257,7 @@ import type {
 import type { EpicStreamClientFactory } from "./runtime/legacy-epic-stream-adapter";
 import type { ChatMigrationSlice } from "./runtime/chat-migration-slice";
 import {
+  isLaneWriteIntent,
   isUnconfirmedWriteExpiry,
   type EpicWriteCommandIntent,
 } from "./runtime/epic-write-command";
@@ -275,7 +277,6 @@ import {
 } from "./artifact-record";
 import {
   createLaneWriteOverlay,
-  isLaneWriteIntent,
   type LaneWriteOverlay,
   type LaneWriteStart,
 } from "./lane-write-overlay";
@@ -933,6 +934,17 @@ export interface OpenEpicState {
     commandId: string,
     send: Promise<WriteCommandOutcome>,
   ) => void;
+  /**
+   * The last check on an attempt of a write, as main hands it to the
+   * transport: `null` sends it, and for a lane write tells the write queue
+   * this attempt went out; otherwise the write settles with the resolution
+   * and nothing is sent.
+   */
+  dispatchLaneWrite: (
+    commandId: string,
+    attempt: number,
+    intent: EpicWriteCommandIntent,
+  ) => CommandResolution | null;
   writeCommandSend: (commandId: string) => Promise<WriteCommandOutcome> | null;
   waitForWriteCommand: (
     commandId: string,
@@ -2971,14 +2983,18 @@ export function createOpenEpicStore(
   /**
    * A rename, status change or move made while the task's artifact rows come
    * from the index lane, on the authority its pins answer for: its intent
-   * carries that record mode and the baseline it was made on, and the lane
-   * overlay holds the artifact's pin from now. `null` for any other write,
+   * carries that record mode, the baseline it was made on and a move's
+   * destination path, and the lane overlay holds its pins from now.
+   * `"refused"` where the overlay refuses it. `null` for any other write,
    * which the queue stamps on the projection.
    */
-  function beginLaneWrite(intent: EpicWriteCommandIntent): {
-    readonly intent: EpicWriteCommandIntent;
-    readonly start: LaneWriteStart;
-  } | null {
+  function beginLaneWrite(intent: EpicWriteCommandIntent):
+    | {
+        readonly intent: EpicWriteCommandIntent;
+        readonly start: LaneWriteStart;
+      }
+    | "refused"
+    | null {
     const mode = storeApi?.getState().artifactRecordMode ?? null;
     if (
       laneWrites === null ||
@@ -2989,6 +3005,7 @@ export function createOpenEpicStore(
       return null;
     }
     const start = laneWrites.begin(intent);
+    if (start === null) return "refused";
     return {
       start,
       intent: {
@@ -2997,6 +3014,7 @@ export function createOpenEpicStore(
           pair: "state2Index1",
           authorityEpoch: mode.authorityEpoch,
           baseline: start.baseline,
+          destinationChain: start.destinationChain,
         },
       },
     };
@@ -6367,6 +6385,7 @@ export function createOpenEpicStore(
            */
           enqueueWriteCommand: async (intent) => {
             const lane = beginLaneWrite(intent);
+            if (lane === "refused") return null;
             try {
               const answer = await runEpicWrite(() =>
                 callOrNullOnTeardown(() =>
@@ -6526,6 +6545,19 @@ export function createOpenEpicStore(
           ],
           retainWriteCommandSend: (commandId, send) => {
             commandWaiters.set(commandId, { send });
+          },
+          dispatchLaneWrite: (commandId, attempt, intent) => {
+            if (!isLaneWriteIntent(intent) || intent.lane === undefined) {
+              return null;
+            }
+            return laneWrites?.dispatch(
+              commandId,
+              attempt,
+              intent,
+              intent.lane,
+            ) === true
+              ? null
+              : { kind: "abandoned" };
           },
           writeCommandSend: (commandId) =>
             commandWaiters.get(commandId)?.send ?? null,

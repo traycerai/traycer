@@ -242,7 +242,7 @@ function openStoreOver(
   const worker = spawnEpicRuntimeWorker<Partial<EpicRuntimeProjection>>({
     createWorker: () => inProcessWorker.createWorker(),
     relay: { log: () => {}, fatal: () => {} },
-    writeCommand: async (commandId, intent) => {
+    writeCommand: async (commandId, intent, attempt) => {
       if (options.writeCommand === null) {
         return {
           ok: false,
@@ -272,6 +272,17 @@ function openStoreOver(
               retryable: false,
             },
           },
+        };
+      }
+      // Production's last check, so a lane write's attempt is marked or
+      // refused here exactly as `epic-session-handle-factory.ts` does.
+      const refusal = handle.store
+        .getState()
+        .dispatchLaneWrite(commandId, attempt, narrowed);
+      if (refusal !== null) {
+        return {
+          ok: false,
+          failure: { kind: "rejected", resolution: refusal },
         };
       }
       const sent = await options.writeCommand(commandId, narrowed);

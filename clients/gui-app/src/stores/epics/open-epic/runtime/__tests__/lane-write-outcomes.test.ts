@@ -7,11 +7,15 @@ import {
   type CommandSendFailure,
   type RuntimeEnvironment,
 } from "@traycer-clients/shared/replica-runtime";
-import type { LanePinObservation } from "@traycer-clients/shared/replica-runtime/worker/bridge-protocol";
+import type {
+  LaneDispatchMark,
+  LanePinObservation,
+} from "@traycer-clients/shared/replica-runtime/worker/bridge-protocol";
 import {
   EpicWriteCommandTransportUnavailableError,
   UNCONFIRMED_WRITE_EXPIRY,
   type EpicWriteCommandIntent,
+  type LaneChainLink,
   type LaneWriteBaseline,
 } from "../epic-write-command";
 import {
@@ -53,6 +57,9 @@ function classifyFailure(error: unknown): CommandSendFailure {
       };
 }
 
+/** A pin answer before main numbers it. */
+type HeardPin = Omit<LanePinObservation, "seq">;
+
 interface Harness {
   readonly queue: CommandQueue<EpicWriteCommandIntent>;
   readonly outcomes: LaneWriteOutcomes;
@@ -74,12 +81,27 @@ interface Harness {
     title: string,
     baseline: LaneWriteBaseline | null,
   ): CommandRecord<EpicWriteCommandIntent>;
+  /** `chain` is the destination path, or `null` for the path through a lone parent. */
   enqueueReparent(
     artifactId: string,
     parentId: string | null,
     baseline: LaneWriteBaseline | null,
+    chain: readonly LaneChainLink[] | null,
   ): CommandRecord<EpicWriteCommandIntent>;
-  observe(pins: readonly LanePinObservation[]): void;
+  /** The queue's answer to an intent, `null` when it refused to admit it. */
+  tryEnqueue(
+    intent: EpicWriteCommandIntent,
+  ): CommandRecord<EpicWriteCommandIntent> | null;
+  /** Main hears the answers, numbers them, and delivers the marks it owes. */
+  observe(pins: readonly HeardPin[]): void;
+  /** Main sends every answer it holds again, under the scope's cycle, with its marks. */
+  resend(): void;
+  /** Main delivers a mark it gave earlier again, after later ones. */
+  replayMark(commandId: string, attempt: number): void;
+  /** Main does not mark the command's next attempt: it never handed it over. */
+  skipMark(commandId: string): void;
+  /** The queue publications seen so far. */
+  readonly publications: { count: number };
 }
 
 async function nextMacrotask(): Promise<void> {
@@ -122,6 +144,14 @@ function makeHarness(): Harness {
   const gates = new Map<string, Deferred>();
   const refusals = new Set<string>();
   const hosts = new Map<string, string>();
+  /** What main holds: each artifact's newest answer, numbered when first heard. */
+  const heardPins = new Map<string, LanePinObservation>();
+  const marks = new Map<string, LaneDispatchMark>();
+  const markLog: LaneDispatchMark[] = [];
+  const owedMarks: LaneDispatchMark[] = [];
+  const unmarked = new Set<string>();
+  const publications = { count: 0 };
+  let numbered = 0;
   let outcomes: LaneWriteOutcomes | null = null;
   let nextId = 0;
   const queue = createCommandQueue<EpicWriteCommandIntent>({
@@ -129,10 +159,7 @@ function makeHarness(): Harness {
     idFactory: { next: () => `command-${++nextId}` },
     classifyFailure,
     accept: () => true,
-    onEnqueued: (command) => {
-      outcomes?.admitted(command);
-      return true;
-    },
+    onEnqueued: (command) => outcomes?.admit(command) ?? true,
     onUnknownOutcome: () => undefined,
     onResolved: () => undefined,
     // Async, as the runtime's send is: a refusal is a rejection, not a throw.
@@ -144,6 +171,13 @@ function makeHarness(): Harness {
       }
       hosts.set(command.commandId, `host-${command.attempts}`);
       outcomes?.sent(command);
+      if (!unmarked.delete(command.commandId)) {
+        owedMarks.push({
+          commandId: command.commandId,
+          attempt: command.attempts,
+          observedThrough: numbered,
+        });
+      }
       sent.push(`${command.commandId}#${command.attempts}`);
       const gate = deferred();
       gates.set(command.commandId, gate);
@@ -157,6 +191,21 @@ function makeHarness(): Harness {
     attemptedHost: (commandId) => hosts.get(commandId) ?? null,
   });
   outcomes = created;
+  queue.subscribe(() => {
+    publications.count += 1;
+  });
+
+  function evidence(pins: readonly LanePinObservation[]) {
+    const dispatches = owedMarks.splice(0);
+    for (const mark of dispatches) marks.set(mark.commandId, mark);
+    markLog.push(...dispatches);
+    return {
+      authorityEpoch: scope.current?.authorityEpoch ?? EPOCH,
+      cycle: scope.current?.cycle ?? 1,
+      pins,
+      dispatches,
+    };
+  }
 
   async function advance(ms: number): Promise<void> {
     const target = now + ms;
@@ -221,6 +270,8 @@ function makeHarness(): Harness {
     },
     settle: async () => {
       await nextMacrotask();
+      // Main delivers the marks it owes as soon as it hands a request over.
+      if (owedMarks.length > 0) created.observe(evidence([]));
       await advance(0);
     },
     advance,
@@ -230,18 +281,58 @@ function makeHarness(): Harness {
         kind: "rename-artifact",
         artifactId,
         title,
-        lane: { pair: "state2Index1", authorityEpoch: EPOCH, baseline },
+        lane: {
+          pair: "state2Index1",
+          authorityEpoch: EPOCH,
+          baseline,
+          destinationChain: null,
+        },
       }),
-    enqueueReparent: (artifactId, parentId, baseline) =>
+    enqueueReparent: (artifactId, parentId, baseline, chain) =>
       enqueue({
         kind: "reparent-artifact",
         artifactId,
         parentId,
-        lane: { pair: "state2Index1", authorityEpoch: EPOCH, baseline },
+        lane: {
+          pair: "state2Index1",
+          authorityEpoch: EPOCH,
+          baseline,
+          destinationChain: chain ?? pathThrough(parentId),
+        },
       }),
+    tryEnqueue: (intent) =>
+      queue.enqueue({ intent, expectedEntityVersion: null }),
     observe: (pins) => {
-      created.observe({ authorityEpoch: EPOCH, cycle: 1, pins });
+      const numberedPins = pins.map((pin) => {
+        const known = heardPins.get(pin.artifactId);
+        if (known !== undefined && sameAnswer(known.answer, pin.answer)) {
+          return known;
+        }
+        numbered += 1;
+        const next = { ...pin, seq: numbered };
+        heardPins.set(pin.artifactId, next);
+        return next;
+      });
+      created.observe(evidence(numberedPins));
     },
+    resend: () => {
+      created.observe({
+        ...evidence([...heardPins.values()]),
+        dispatches: [...marks.values()],
+      });
+    },
+    replayMark: (commandId, attempt) => {
+      const mark = markLog.find(
+        (entry) => entry.commandId === commandId && entry.attempt === attempt,
+      );
+      if (mark === undefined)
+        throw new Error(`no mark ${commandId}#${attempt}`);
+      created.observe({ ...evidence([]), dispatches: [mark] });
+    },
+    skipMark: (commandId) => {
+      unmarked.add(commandId);
+    },
+    publications,
   };
 
   function enqueue(
@@ -253,11 +344,25 @@ function makeHarness(): Harness {
   }
 }
 
+function sameAnswer(
+  a: LanePinObservation["answer"],
+  b: LanePinObservation["answer"],
+): boolean {
+  return JSON.stringify(a) === JSON.stringify(b);
+}
+
+/** A lone parent standing at the root, as a move into it shows its path. */
+function pathThrough(parentId: string | null): readonly LaneChainLink[] {
+  return parentId === null
+    ? []
+    : [{ artifactId: parentId, identity: IDENTITY, parentId: null }];
+}
+
 function baselineAt(value: string | null): LaneWriteBaseline {
   return { identity: IDENTITY, value };
 }
 
-function titled(artifactId: string, title: string): LanePinObservation {
+function titled(artifactId: string, title: string): HeardPin {
   return {
     artifactId,
     answer: {
@@ -270,10 +375,7 @@ function titled(artifactId: string, title: string): LanePinObservation {
   };
 }
 
-function parentedUnder(
-  artifactId: string,
-  parentId: string | null,
-): LanePinObservation {
+function parentedUnder(artifactId: string, parentId: string | null): HeardPin {
   return {
     artifactId,
     answer: {
@@ -289,7 +391,7 @@ function parentedUnder(
 function answered(
   artifactId: string,
   answer: LanePinObservation["answer"],
-): LanePinObservation {
+): HeardPin {
   return { artifactId, answer };
 }
 
@@ -454,7 +556,7 @@ describe("createLaneWriteOutcomes", () => {
     it("judges a chain with no baseline on a deletion alone", async () => {
       const h = makeHarness();
       const blocker = h.enqueueRename("z", "blocker", baselineAt(null));
-      const write = h.enqueueReparent("a", "p2", null);
+      const write = h.enqueueReparent("a", "p2", null, null);
       await h.settle();
 
       h.observe([parentedUnder("a", "p1")]);
@@ -631,14 +733,29 @@ describe("createLaneWriteOutcomes", () => {
       const h = makeHarness();
       h.enqueueRename("a", "head", baselineAt("base"));
       const tail = h.enqueueRename("a", "tail", baselineAt("base"));
-      const peer = [titled("a", "peer")];
+      const peer = [{ ...titled("a", "peer"), seq: 1 }];
 
-      h.outcomes.observe({ authorityEpoch: "epoch-2", cycle: 1, pins: peer });
-      h.outcomes.observe({ authorityEpoch: EPOCH, cycle: 2, pins: peer });
+      h.outcomes.observe({
+        authorityEpoch: "epoch-2",
+        cycle: 1,
+        pins: peer,
+        dispatches: [],
+      });
+      h.outcomes.observe({
+        authorityEpoch: EPOCH,
+        cycle: 2,
+        pins: peer,
+        dispatches: [],
+      });
       await h.settle();
       expect(h.command(tail.commandId).state).toBe("pending");
 
-      h.outcomes.observe({ authorityEpoch: EPOCH, cycle: 1, pins: peer });
+      h.outcomes.observe({
+        authorityEpoch: EPOCH,
+        cycle: 1,
+        pins: peer,
+        dispatches: [],
+      });
       await h.settle();
       expect(h.command(tail.commandId).state).toBe("superseded");
     });
@@ -692,6 +809,332 @@ describe("createLaneWriteOutcomes", () => {
         state: "superseded",
         resolution: SUPERSEDED_BY_PIN,
       });
+    });
+  });
+
+  describe("admission", () => {
+    // The baseline's artifact is a ticket.
+    const lane = {
+      pair: "state2Index1" as const,
+      authorityEpoch: EPOCH,
+      baseline: { identity: IDENTITY, value: 1 },
+      destinationChain: null,
+    };
+
+    it.each([
+      [
+        "a blank title",
+        { kind: "rename-artifact", artifactId: "a", title: "  \n", lane },
+      ],
+      [
+        "a status for another kind than the baseline's artifact",
+        {
+          kind: "update-artifact-status",
+          artifactId: "a",
+          artifactType: "story",
+          status: 2,
+          lane,
+        },
+      ],
+    ] as const)("refuses %s, and sends nothing", async (_label, intent) => {
+      const h = makeHarness();
+
+      expect(h.tryEnqueue(intent)).toBeNull();
+      await h.settle();
+
+      expect(h.queue.list()).toEqual([]);
+      expect(h.sent).toEqual([]);
+    });
+
+    it("admits a status for the kind of the baseline's artifact", async () => {
+      const h = makeHarness();
+
+      const record = h.tryEnqueue({
+        kind: "update-artifact-status",
+        artifactId: "a",
+        artifactType: "ticket",
+        status: 2,
+        lane,
+      });
+      await h.settle();
+
+      expect(record).not.toBeNull();
+      expect(h.sent).toHaveLength(1);
+    });
+  });
+
+  describe("authority epochs", () => {
+    it("never settles a write admitted under the old epoch on evidence under the new one, and still expires it", async () => {
+      const h = makeHarness();
+      const head = h.enqueueRename("a", "t1", baselineAt("base"));
+      const tail = h.enqueueRename("a", "t2", baselineAt("base"));
+      await h.loseOutcome(head.commandId);
+      await h.settle();
+
+      h.scope.current = { authorityEpoch: "epoch-2", cycle: 1 };
+      h.observe([titled("a", "peer")]);
+      h.observe([answered("a", { state: "deleted" })]);
+      await h.settle();
+
+      expect(h.command(head.commandId).state).toBe("pending");
+      expect(h.command(tail.commandId).state).toBe("pending");
+      await h.advance(SETTLE_MS);
+      expect(h.command(head.commandId)).toMatchObject({
+        state: "superseded",
+        resolution: { via: UNCONFIRMED_WRITE_EXPIRY },
+      });
+    });
+  });
+
+  describe("each write's own anchors", () => {
+    it("supersedes a later write that has a baseline when the pin leaves its anchors, though the first write has none", async () => {
+      const h = makeHarness();
+      const blocker = h.enqueueRename("z", "blocker", baselineAt("base"));
+      const first = h.enqueueRename("a", "t1", null);
+      const second = h.enqueueRename("a", "t2", baselineAt("base"));
+      await h.settle();
+
+      h.observe([titled("a", "peer")]);
+      await h.settle();
+
+      expect(h.command(first.commandId).state).toBe("pending");
+      expect(h.command(second.commandId)).toMatchObject({
+        state: "superseded",
+        resolution: SUPERSEDED_BY_PIN,
+      });
+      expect(h.command(blocker.commandId).state).toBe("pending");
+    });
+
+    it("anchors a write on its own baseline, and not an earlier write", async () => {
+      const h = makeHarness();
+      const blocker = h.enqueueRename("z", "blocker", baselineAt("base"));
+      const first = h.enqueueRename("a", "t1", baselineAt("A"));
+      const second = h.enqueueRename("a", "t2", baselineAt("B"));
+      await h.settle();
+
+      h.observe([titled("a", "B")]);
+      await h.settle();
+
+      expect(h.command(first.commandId)).toMatchObject({
+        state: "superseded",
+        resolution: SUPERSEDED_BY_PIN,
+      });
+      expect(h.command(second.commandId).state).toBe("pending");
+      expect(h.command(blocker.commandId).state).toBe("pending");
+    });
+
+    it("judges a write on the identity of its own baseline, and an earlier write on its own", async () => {
+      const h = makeHarness();
+      const blocker = h.enqueueRename("z", "blocker", baselineAt("base"));
+      const first = h.enqueueRename("a", "t1", baselineAt("A"));
+      const second = h.enqueueRename("a", "t2", {
+        identity: { kind: "ticket", createdAt: 101 },
+        value: "B",
+      });
+      await h.settle();
+
+      h.observe([
+        answered("a", {
+          state: "live",
+          identity: { kind: "ticket", createdAt: 101 },
+          title: "B",
+          status: null,
+          parentId: null,
+        }),
+      ]);
+      await h.settle();
+
+      expect(h.command(first.commandId).state).toBe("superseded");
+      expect(h.command(second.commandId).state).toBe("pending");
+      expect(h.command(blocker.commandId).state).toBe("pending");
+    });
+
+    it("keeps a committed write when the pin shows the target of this device's later write", async () => {
+      const h = makeHarness();
+      const first = h.enqueueRename("a", "t1", baselineAt("base"));
+      await h.commit(first.commandId);
+      const second = h.enqueueRename("a", "t2", baselineAt("t1"));
+      await h.commit(second.commandId);
+      await h.settle();
+
+      h.observe([titled("a", "t2")]);
+      await h.settle();
+
+      expect(h.command(first.commandId).state).toBe("committed");
+      expect(h.command(second.commandId).state).toBe("committed");
+    });
+  });
+
+  describe("main's marks", () => {
+    function echoRig() {
+      const h = makeHarness();
+      const head = h.enqueueRename("a", "t1", baselineAt("base"));
+      return { h, head };
+    }
+
+    it("does not take an answer heard before the dispatch for an echo, though it is sent again after a cycle change", async () => {
+      const h = makeHarness();
+      const blocker = h.enqueueRename("z", "blocker", baselineAt("base"));
+      // A write whose target is already a value the pin holds: an anchor.
+      const head = h.enqueueRename("a", "same", baselineAt("same"));
+      h.observe([titled("a", "same")]);
+      await h.commit(blocker.commandId);
+      await h.loseOutcome(head.commandId);
+      await h.settle();
+      h.resend();
+      await h.settle();
+
+      expect(h.command(head.commandId).state).toBe("pending");
+      await h.advance(SETTLE_MS);
+      expect(h.command(head.commandId)).toMatchObject({
+        state: "superseded",
+        resolution: { via: UNCONFIRMED_WRITE_EXPIRY },
+      });
+    });
+
+    it("never confirms a refused retry, on a late mark of the first attempt and an answer heard after it", async () => {
+      const { h, head } = echoRig();
+      await h.loseOutcome(head.commandId);
+      await h.settle();
+      // Main refuses attempt 2: it never hands it over, so it has no mark.
+      h.skipMark(head.commandId);
+      h.queue.retry(head.commandId);
+      await h.settle();
+      expect(h.command(head.commandId).attempts).toBe(2);
+
+      h.resend();
+      h.observe([titled("a", "t1")]);
+      await h.loseOutcome(head.commandId);
+      await h.settle();
+
+      expect(h.command(head.commandId).state).toBe("pending");
+      await h.advance(SETTLE_MS);
+      expect(h.command(head.commandId).state).toBe("superseded");
+    });
+
+    it("keeps the newer attempt's mark when the first attempt's arrives later", async () => {
+      const { h, head } = echoRig();
+      await h.loseOutcome(head.commandId);
+      await h.settle();
+      h.queue.retry(head.commandId);
+      await h.settle();
+      await h.loseOutcome(head.commandId);
+      await h.settle();
+
+      // The old mark arrives again, after attempt 2's, then the echo.
+      h.replayMark(head.commandId, 1);
+      h.observe([titled("a", "t1")]);
+      await h.settle();
+
+      expect(h.command(head.commandId)).toMatchObject({
+        state: "committed",
+        resolution: { hostId: "host-2" },
+      });
+    });
+  });
+
+  describe("a move's destination path at the send guard", () => {
+    const PARENT = "p";
+    const link = (parentId: string | null): LaneChainLink => ({
+      artifactId: PARENT,
+      identity: IDENTITY,
+      parentId,
+    });
+
+    async function queuedMove() {
+      const h = makeHarness();
+      const head = h.enqueueRename("x", "head", baselineAt("base"));
+      const move = h.enqueueReparent(
+        "m",
+        PARENT,
+        { identity: IDENTITY, value: null },
+        [link(null)],
+      );
+      const next = h.enqueueRename("y", "next", baselineAt("base"));
+      await h.settle();
+      return { h, head, move, next };
+    }
+
+    it.each([
+      ["deleted", answered(PARENT, { state: "deleted" })],
+      ["unknown to the lane", answered(PARENT, { state: "unknownId" })],
+      [
+        "another artifact",
+        answered(PARENT, {
+          state: "live",
+          identity: { kind: "ticket", createdAt: 101 },
+          title: "p",
+          status: null,
+          parentId: null,
+        }),
+      ],
+      ["under another parent", parentedUnder(PARENT, "elsewhere")],
+    ])(
+      "abandons the move, with no request, when an ancestor is %s",
+      async (_label, heard) => {
+        const { h, head, move, next } = await queuedMove();
+        h.observe([heard]);
+
+        await h.commit(head.commandId);
+        await h.settle();
+
+        expect(h.command(move.commandId).state).toBe("abandoned");
+        expect(h.command(move.commandId).attempts).toBe(1);
+        expect(h.sent).toEqual([`${head.commandId}#1`, `${next.commandId}#1`]);
+      },
+    );
+
+    it("sends the move when the ancestor's pin has no answer", async () => {
+      const { h, head, move } = await queuedMove();
+      h.observe([answered(PARENT, { state: "unanswered" })]);
+
+      await h.commit(head.commandId);
+      await h.settle();
+
+      expect(h.sent).toContain(`${move.commandId}#1`);
+    });
+
+    it("forgets what was heard of its path when the move is admitted", async () => {
+      const h = makeHarness();
+      const head = h.enqueueRename("x", "head", baselineAt("base"));
+      h.observe([answered(PARENT, { state: "deleted" })]);
+      const move = h.enqueueReparent(
+        "m",
+        PARENT,
+        { identity: IDENTITY, value: null },
+        [link(null)],
+      );
+
+      await h.commit(head.commandId);
+      await h.settle();
+
+      expect(h.sent).toContain(`${move.commandId}#1`);
+    });
+  });
+
+  describe("one publication", () => {
+    it("settles a superseded head and its tail in one queue publication at the send guard", async () => {
+      const h = makeHarness();
+      const head = h.enqueueRename("a", "head", baselineAt("base"));
+      const tail = h.enqueueRename("a", "tail", baselineAt("base"));
+      await h.settle();
+      h.observe([titled("a", "head")]);
+      await h.settle();
+      await h.failAfterSend(head.commandId);
+      const seen: string[] = [];
+      h.queue.subscribe(() => {
+        seen.push(
+          `${h.command(head.commandId).state}/${h.command(tail.commandId).state}`,
+        );
+      });
+
+      h.queue.retry(head.commandId);
+      await h.settle();
+
+      expect(h.command(head.commandId).state).toBe("superseded");
+      expect(h.command(tail.commandId).state).toBe("superseded");
+      expect(seen).not.toContain("superseded/pending");
+      expect(seen).not.toContain("pending/superseded");
     });
   });
 });

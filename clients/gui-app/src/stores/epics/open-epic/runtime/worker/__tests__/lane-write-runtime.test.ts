@@ -2,6 +2,7 @@ import "@vitest/web-worker";
 import { describe, expect, it, vi } from "vitest";
 import { POOL_HOST_ID } from "@traycer-clients/shared/host-client/host-directory";
 import type {
+  LaneDispatchMark,
   LanePinObservation,
   WriteCommandOutcome,
 } from "@traycer-clients/shared/replica-runtime/worker/bridge-protocol";
@@ -55,6 +56,7 @@ function renameIntent(artifactId: string, title: string, epoch: string) {
       pair: "state2Index1",
       authorityEpoch: epoch,
       baseline: { identity: IDENTITY, value: "Artifact" },
+      destinationChain: null,
     },
   };
 }
@@ -73,9 +75,14 @@ function commandOf(rig: RecordsWorker, commandId: string) {
   return found;
 }
 
+/** Main numbers each answer it hears, in order. */
+let heardCount = 0;
+
 function titled(artifactId: string, title: string): LanePinObservation {
+  heardCount += 1;
   return {
     artifactId,
+    seq: heardCount,
     answer: {
       state: "live",
       identity: IDENTITY,
@@ -96,10 +103,11 @@ function observe(
   rig: RecordsWorker,
   cycle: number,
   pins: readonly LanePinObservation[],
+  dispatches: readonly LaneDispatchMark[],
 ): void {
   rig.handle.command({
     kind: "observe-lane-pins",
-    payload: { authorityEpoch: EPOCH, cycle, pins },
+    payload: { authorityEpoch: EPOCH, cycle, pins, dispatches },
   });
 }
 
@@ -283,7 +291,7 @@ describe("a lane write in the real runtime", () => {
       }
     });
 
-    it("sends nothing and settles nothing while the records gate is closed", async () => {
+    it("refuses a lane write on a read-only role, and sends it once the role is granted and the write is made again", async () => {
       const { rig, held } = await openLane("worker-records-host");
       try {
         rig.status.emitFrame(
@@ -291,18 +299,20 @@ describe("a lane write in the real runtime", () => {
           null,
         );
         await rig.settle();
-        const queued = await enqueue(
-          rig,
-          renameIntent("artifact", "New", EPOCH),
-        );
+
+        await expect(
+          rig.handle.port.call(
+            "command/enqueue",
+            { intent: renameIntent("artifact", "New", EPOCH) },
+            [],
+          ),
+        ).resolves.toEqual({ outcome: "refused" });
         await rig.settle();
         expect(held).toHaveLength(0);
-        expect(commandOf(rig, queued)).toMatchObject({
-          state: "pending",
-          delivery: "queued",
-        });
 
         grantOwner(rig.status, 1);
+        await rig.settle();
+        await enqueue(rig, renameIntent("artifact", "New", EPOCH));
         await vi.waitFor(() => {
           expect(held).toHaveLength(1);
         });
@@ -322,7 +332,7 @@ describe("a lane write in the real runtime", () => {
           renameIntent("artifact", "New", EPOCH),
         );
 
-        observe(rig, currentCycle(rig), [titled("artifact", "peer")]);
+        observe(rig, currentCycle(rig), [titled("artifact", "peer")], []);
 
         await vi.waitFor(() => {
           expect(commandOf(rig, queued)).toMatchObject({
@@ -358,11 +368,11 @@ describe("a lane write in the real runtime", () => {
         const after = currentCycle(rig);
         expect(after).not.toBe(before);
 
-        observe(rig, before, [titled("artifact", "peer")]);
+        observe(rig, before, [titled("artifact", "peer")], []);
         await rig.settle();
         expect(commandOf(rig, queued).state).toBe("pending");
 
-        observe(rig, after, [titled("artifact", "peer")]);
+        observe(rig, after, [titled("artifact", "peer")], []);
         await vi.waitFor(() => {
           expect(commandOf(rig, queued).state).toBe("superseded");
         });
@@ -383,7 +393,13 @@ describe("a lane write in the real runtime", () => {
           expect(commandOf(rig, sent).delivery).toBe("unknown-outcome");
         });
 
-        observe(rig, currentCycle(rig), [titled("artifact", "New")]);
+        // Main handed the attempt over before it heard the echo.
+        observe(
+          rig,
+          currentCycle(rig),
+          [titled("artifact", "New")],
+          [{ commandId: sent, attempt: 1, observedThrough: 0 }],
+        );
 
         await vi.waitFor(() => {
           expect(commandOf(rig, sent)).toMatchObject({

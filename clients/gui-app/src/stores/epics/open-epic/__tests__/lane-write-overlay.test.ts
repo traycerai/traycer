@@ -23,10 +23,16 @@ import {
 } from "@/stores/epics/artifact-index/index-write-overlay";
 import {
   createLaneWriteOverlay,
-  type LaneWriteIntent,
   type LaneWriteOverlay,
+  type LaneWriteStart,
 } from "../lane-write-overlay";
-import type { EpicWriteCommandIntent } from "../runtime/epic-write-command";
+import type {
+  EpicWriteCommandIntent,
+  LaneChainLink,
+  LaneWriteBaseline,
+  LaneWriteIntent,
+} from "../runtime/epic-write-command";
+import type { ArtifactRecordPort } from "../artifact-record";
 import { openLaneRecords, type LaneRecords } from "./lane-write-rig";
 
 const ARTIFACT = "doc-1";
@@ -35,7 +41,47 @@ const TTL_MS = 30_000;
 const records: LaneRecords[] = [];
 const overlays: LaneWriteOverlay[] = [];
 
+/** The pins the overlay held and let go, by artifact. */
+interface HoldLog {
+  readonly acquired: Map<string, number>;
+  readonly released: Map<string, number>;
+  /** Releases of a hold that was already released. */
+  extraReleases: number;
+}
+
+function countHolds(port: ArtifactRecordPort): {
+  readonly port: ArtifactRecordPort;
+  readonly log: HoldLog;
+} {
+  const log: HoldLog = {
+    acquired: new Map(),
+    released: new Map(),
+    extraReleases: 0,
+  };
+  return {
+    log,
+    port: {
+      ...port,
+      hold: (artifactId) => {
+        log.acquired.set(artifactId, (log.acquired.get(artifactId) ?? 0) + 1);
+        const release = port.hold(artifactId);
+        let done = false;
+        return () => {
+          if (done) {
+            log.extraReleases += 1;
+            return;
+          }
+          done = true;
+          log.released.set(artifactId, (log.released.get(artifactId) ?? 0) + 1);
+          release();
+        };
+      },
+    },
+  };
+}
+
 interface Rig extends LaneRecords {
+  readonly holds: HoldLog;
   readonly overlay: LaneWriteOverlay;
   readonly published: IndexWrites[];
   readonly evidence: LanePinEvidence[];
@@ -47,13 +93,15 @@ function openRig(entries: readonly FakeIndexEntry[]): Rig {
   records.push(base);
   const published: IndexWrites[] = [];
   const evidence: LanePinEvidence[] = [];
+  const counted = countHolds(base.port);
   const rig: Rig = {
     ...base,
+    holds: counted.log,
     published,
     evidence,
     scope: null,
     overlay: createLaneWriteOverlay({
-      records: base.port,
+      records: counted.port,
       scheduler: base.scheduler,
       publish: (writes) => published.push(writes),
       scope: () => rig.scope,
@@ -101,9 +149,19 @@ function drawnTitle(rig: Rig, title: string): string {
   return drawnIndexArtifact(artifact, rig.overlay.writes()).title;
 }
 
+/** The write's start, which a case that is not about a refusal expects. */
+function begin(
+  overlay: LaneWriteOverlay,
+  intent: LaneWriteIntent,
+): LaneWriteStart {
+  const start = overlay.begin(intent);
+  if (start === null) throw new Error("the overlay refused the write");
+  return start;
+}
+
 /** `begin` then `stamp`, as the queue admits a write. */
 function write(rig: Rig, intent: LaneWriteIntent, commandId: string) {
-  const start = rig.overlay.begin(intent);
+  const start = begin(rig.overlay, intent);
   start.stamp(commandId);
   rig.settle();
   return start;
@@ -127,7 +185,7 @@ describe("begin", () => {
   });
 
   it("holds the artifact's pin at once, before the write is stamped, and releases it on cancel", () => {
-    const start = rig.overlay.begin(renameTo("new"));
+    const start = begin(rig.overlay, renameTo("new"));
 
     expect(pinned(rig, ARTIFACT)).toBe(true);
     start.cancel();
@@ -138,7 +196,7 @@ describe("begin", () => {
   it("takes its baseline from the pin's live answer", () => {
     rig.pin(ARTIFACT);
 
-    const start = rig.overlay.begin(renameTo("new"));
+    const start = begin(rig.overlay, renameTo("new"));
 
     expect(start.baseline).toEqual({
       identity: { kind: "spec", createdAt: 1 },
@@ -151,7 +209,7 @@ describe("begin", () => {
     rig.session.holdLevel(ROOT_LEVEL).setWindow({ start: 0, end: 10 });
     rig.settle();
 
-    const start = rig.overlay.begin(renameTo("new"));
+    const start = begin(rig.overlay, renameTo("new"));
 
     expect(start.baseline).toEqual({
       identity: { kind: "spec", createdAt: 1 },
@@ -161,7 +219,7 @@ describe("begin", () => {
   });
 
   it("has no baseline where neither says", () => {
-    const start = rig.overlay.begin(renameTo("new"));
+    const start = begin(rig.overlay, renameTo("new"));
 
     expect(start.baseline).toBeNull();
     start.cancel();
@@ -184,7 +242,7 @@ describe("a write begun with no baseline", () => {
 
   it("draws nothing, and releases its pin, when the command commits before any answer", () => {
     const rig = openRig([entryOf(ARTIFACT, { title: "base" })]);
-    const start = rig.overlay.begin(renameTo("new"));
+    const start = begin(rig.overlay, renameTo("new"));
     start.stamp("c1");
 
     rig.overlay.followCommands([committed(renameTo("new"), "c1")]);
@@ -196,7 +254,7 @@ describe("a write begun with no baseline", () => {
 
   it("does not take a first answer from another authority", () => {
     const rig = openRig([entryOf(ARTIFACT, { title: "base" })]);
-    const start = rig.overlay.begin(renameTo("new"));
+    const start = begin(rig.overlay, renameTo("new"));
     start.stamp("c1");
     rig.lane.changeAuthorityEpoch("another-authority");
     rig.settle();
@@ -206,7 +264,7 @@ describe("a write begun with no baseline", () => {
 
   it("draws as answered, and expires after the bound, when the command's outcome is unknown", () => {
     const rig = openRig([entryOf(ARTIFACT, { title: "base" })]);
-    const start = rig.overlay.begin(renameTo("new"));
+    const start = begin(rig.overlay, renameTo("new"));
     start.stamp("c1");
     rig.overlay.followCommands([
       command("c1", renameTo("new"), "pending", "unknown-outcome"),
@@ -443,8 +501,12 @@ describe("the artifact's state", () => {
 
 describe("the moved artifact's pinned row", () => {
   it("is republished when only the pinned row changes", () => {
-    const rig = openRig([entryOf(ARTIFACT, { title: "base" })]);
+    const rig = openRig([
+      entryOf(ARTIFACT, { title: "base" }),
+      entryOf("q", {}),
+    ]);
     rig.pin(ARTIFACT);
+    rig.pin("q");
     write(rig, moveTo("q"), "c1");
     const before = rig.overlay.writes().pinnedRows.get(ARTIFACT);
 
@@ -463,21 +525,34 @@ describe("the evidence the overlay forwards", () => {
     rig.scope = { authorityEpoch: rig.authority(), cycle };
   }
 
-  it("sends nothing without a scope, or under another authority", () => {
+  it("sends nothing without a scope, and every answer as unanswered, under the same number, while the pins answer for another authority", () => {
     const rig = openRig([entryOf(ARTIFACT, { title: "base" })]);
     rig.pin(ARTIFACT);
     write(rig, renameTo("new"), "c1");
     expect(rig.evidence).toEqual([]);
 
-    rig.scope = { authorityEpoch: "not-the-lanes", cycle: 1 };
-    // Our own target applied before its ack: the answer moves, the chain stays.
-    rig.lane.upsert([entryOf(ARTIFACT, { title: "new" })]);
-    rig.settle();
+    scoped(rig, 1);
+    rig.overlay.recordModeChanged();
+    const live = rig.evidence.at(-1)?.pins[0];
+    rig.scope = { authorityEpoch: "not-the-lanes", cycle: 2 };
+    rig.overlay.recordModeChanged();
 
-    expect(rig.evidence).toEqual([]);
+    expect(live).toMatchObject({ answer: { state: "live" } });
+    expect(rig.evidence.at(-1)).toEqual({
+      authorityEpoch: "not-the-lanes",
+      cycle: 2,
+      pins: [
+        {
+          artifactId: ARTIFACT,
+          seq: live?.seq,
+          answer: { state: "unanswered" },
+        },
+      ],
+      dispatches: [],
+    });
   });
 
-  it("sends a live answer with its identity, and a drawn value never", () => {
+  it("sends a live answer with its identity and number, and a drawn value never", () => {
     const rig = openRig([entryOf(ARTIFACT, { title: "base" })]);
     rig.pin(ARTIFACT);
     scoped(rig, 1);
@@ -491,6 +566,7 @@ describe("the evidence the overlay forwards", () => {
         pins: [
           {
             artifactId: ARTIFACT,
+            seq: 1,
             answer: {
               state: "live",
               identity: { kind: "spec", createdAt: 1 },
@@ -500,6 +576,7 @@ describe("the evidence the overlay forwards", () => {
             },
           },
         ],
+        dispatches: [],
       },
     ]);
   });
@@ -541,6 +618,7 @@ describe("the evidence the overlay forwards", () => {
 
     expect(rig.evidence).toHaveLength(2);
     expect(rig.evidence[1].cycle).toBe(2);
+    expect(rig.evidence[1].pins[0].seq).toBe(rig.evidence[0].pins[0].seq);
   });
 
   it.each(["deleted", "unknownId"] as const)(
@@ -556,7 +634,7 @@ describe("the evidence the overlay forwards", () => {
       else rig.lane.forget([ARTIFACT]);
       rig.settle();
 
-      expect(rig.evidence.at(-1)?.pins).toEqual([
+      expect(rig.evidence.at(-1)?.pins).toMatchObject([
         { artifactId: ARTIFACT, answer: { state: name } },
       ]);
     },
@@ -572,7 +650,7 @@ describe("the evidence the overlay forwards", () => {
     rig.lane.session.drop();
     rig.settle();
 
-    expect(rig.evidence.at(-1)?.pins).toEqual([
+    expect(rig.evidence.at(-1)?.pins).toMatchObject([
       { artifactId: ARTIFACT, answer: { state: "unanswered" } },
     ]);
   });
@@ -615,18 +693,24 @@ describe("the child counts a move in flight shifts", () => {
   it("moves them while the pin has not answered", () => {
     const rig = opened();
 
-    const start = rig.overlay.begin(moveTo("q"));
+    const start = begin(rig.overlay, moveTo("q"));
     start.stamp("c1");
 
     expect(deltas(rig)).toEqual({ p: -1, q: 1 });
   });
 
-  it("moves none once the move is answered", () => {
+  it("keeps the shift once the move is answered, until the pin leaves the old parent", () => {
     const rig = opened();
     rig.pin(ARTIFACT);
     write(rig, moveTo("q"), "c1");
 
     rig.overlay.followCommands([committed(moveTo("q"), "c1")]);
+    expect(deltas(rig)).toEqual({ p: -1, q: 1 });
+
+    // A peer moves it on, to a third parent: the old parent no longer holds it.
+    rig.lane.upsert([entryOf(ARTIFACT, { parentId: "r" })]);
+    rig.settleAllButFirst();
+    rig.advance(0);
 
     expect(deltas(rig)).toEqual({});
   });
@@ -643,50 +727,17 @@ describe("the child counts a move in flight shifts", () => {
     expect(deltas(rig)).toEqual({});
   });
 
-  it.each([
-    ["no current level lists it under the new parent", false, { p: -1, q: 1 }],
-    ["a current level lists it under the new parent", true, {}],
-  ] as const)(
-    "with the pin silent, shifts by the counts when %s",
-    (_name, listed, expected) => {
-      const row = entryOf(ARTIFACT, { parentId: "p" }).artifact;
-      const overlay = createLaneWriteOverlay({
-        records: {
-          read: () => ({ state: "live", kind: "spec" }),
-          pinnedRow: () => null,
-          listedArtifact: () => row,
-          listedUnder: () => listed,
-          authorityEpoch: () => "authority",
-          hold: () => () => undefined,
-          subscribe: () => () => undefined,
-        },
-        scheduler: {
-          schedule: () => ({ cancel: () => undefined }),
-          scheduleMicrotask: (run) => run(),
-        },
-        publish: () => undefined,
-        scope: () => null,
-        observe: () => undefined,
-      });
-      overlays.push(overlay);
-
-      overlay.begin(moveTo("q")).stamp("c1");
-
-      expect(Object.fromEntries(overlay.writes().childDeltas)).toEqual(
-        expected,
-      );
-    },
-  );
-
-  it("republishes when only the counts' shift changes, as a level comes to list the move", () => {
+  /** An overlay whose pin has no answer, over rows a test says a level lists. */
+  function withSilentPin(initiallyListed: boolean) {
     const row = entryOf(ARTIFACT, { parentId: "p" }).artifact;
-    let listed = false;
+    const destination = entryOf("q", {}).artifact;
+    let listed = initiallyListed;
     const listeners = new Set<() => void>();
     const overlay = createLaneWriteOverlay({
       records: {
         read: () => ({ state: "live", kind: "spec" }),
         pinnedRow: () => null,
-        listedArtifact: () => row,
+        listedArtifact: (id) => (id === "q" ? destination : row),
         listedUnder: () => listed,
         authorityEpoch: () => "authority",
         hold: () => () => undefined,
@@ -704,16 +755,328 @@ describe("the child counts a move in flight shifts", () => {
       observe: () => undefined,
     });
     overlays.push(overlay);
-    overlay.begin(moveTo("q")).stamp("c1");
-    expect(Object.fromEntries(overlay.writes().childDeltas)).toEqual({
-      p: -1,
-      q: 1,
-    });
+    return {
+      overlay,
+      list: () => {
+        listed = true;
+        for (const listener of listeners) listener();
+      },
+      deltas: () => Object.fromEntries(overlay.writes().childDeltas),
+    };
+  }
 
-    listed = true;
-    for (const listener of listeners) listener();
+  it.each([
+    ["no current level lists it under the new parent", false, { p: -1, q: 1 }],
+    ["a current level lists it under the new parent", true, {}],
+  ] as const)(
+    "with the pin silent, shifts by the counts when %s",
+    (_name, listed, expected) => {
+      const silent = withSilentPin(listed);
 
-    expect(Object.fromEntries(overlay.writes().childDeltas)).toEqual({});
-    expect(overlay.writes().overlay.size).toBe(1);
+      begin(silent.overlay, moveTo("q")).stamp("c1");
+
+      expect(silent.deltas()).toEqual(expected);
+    },
+  );
+
+  it("republishes when only the counts' shift changes, as a level comes to list the move", () => {
+    const silent = withSilentPin(false);
+    begin(silent.overlay, moveTo("q")).stamp("c1");
+    expect(silent.deltas()).toEqual({ p: -1, q: 1 });
+
+    silent.list();
+
+    expect(silent.deltas()).toEqual({});
+    expect(silent.overlay.writes().overlay.size).toBe(1);
+  });
+
+  it("keeps the shift of a committed move until a level lists it", () => {
+    const silent = withSilentPin(false);
+    begin(silent.overlay, moveTo("q")).stamp("c1");
+
+    silent.overlay.followCommands([committed(moveTo("q"), "c1")]);
+    expect(silent.deltas()).toEqual({ p: -1, q: 1 });
+
+    silent.list();
+    expect(silent.deltas()).toEqual({});
+  });
+});
+
+describe("the pins a write holds for evidence", () => {
+  function twoWrites(): Rig {
+    const rig = openRig([entryOf(ARTIFACT, { title: "base" })]);
+    rig.scope = { authorityEpoch: rig.authority(), cycle: 1 };
+    rig.pin(ARTIFACT);
+    write(rig, renameTo("one"), "c1");
+    write(rig, renameTo("two"), "c2");
+    return rig;
+  }
+
+  it("keeps the pin for a pending write when the first write's hold is released, and stops sending once it settles", () => {
+    const rig = twoWrites();
+    const before = rig.holds.released.get(ARTIFACT) ?? 0;
+
+    // The first write commits and stays in the queue's history; the second
+    // is still pending.
+    rig.overlay.followCommands([
+      committed(renameTo("one"), "c1"),
+      command("c2", renameTo("two"), "pending", "sending"),
+    ]);
+    rig.settle();
+
+    expect(rig.holds.released.get(ARTIFACT) ?? 0).toBe(before + 1);
+    expect(pinned(rig, ARTIFACT)).toBe(true);
+    rig.evidence.length = 0;
+    rig.lane.upsert([entryOf(ARTIFACT, { title: "two" })]);
+    rig.settle();
+    expect(rig.evidence).toHaveLength(1);
+
+    rig.overlay.followCommands([
+      committed(renameTo("one"), "c1"),
+      committed(renameTo("two"), "c2"),
+    ]);
+    rig.settle();
+    rig.evidence.length = 0;
+    rig.lane.upsert([entryOf(ARTIFACT, { title: "peer" })]);
+    rig.settle();
+    expect(rig.evidence).toEqual([]);
+  });
+
+  it("releases each hold once, whatever the order of a late stamp, cancel, settlement or disposal", () => {
+    const rig = openRig([entryOf(ARTIFACT, { title: "base" })]);
+    const stamped = begin(rig.overlay, renameTo("one"));
+    stamped.stamp("c1");
+    const cancelled = begin(rig.overlay, renameTo("two"));
+    cancelled.cancel();
+    const acquired = new Map(rig.holds.acquired);
+
+    rig.overlay.followCommands([committed(renameTo("one"), "c1")]);
+    rig.overlay.followCommands([]);
+    stamped.stamp("c1");
+    cancelled.stamp("c2");
+    cancelled.cancel();
+    rig.overlay.dispose();
+    stamped.stamp("c1");
+    stamped.cancel();
+    rig.overlay.followCommands([committed(renameTo("one"), "c1")]);
+
+    expect(rig.holds.extraReleases).toBe(0);
+    expect(rig.holds.acquired).toEqual(acquired);
+    expect(rig.holds.released).toEqual(acquired);
+  });
+
+  it("keeps its holds across a same-epoch re-open, which only sends the answers again", () => {
+    const rig = twoWrites();
+    const acquired = new Map(rig.holds.acquired);
+    const released = new Map(rig.holds.released);
+
+    rig.scope = { authorityEpoch: rig.authority(), cycle: 2 };
+    rig.overlay.recordModeChanged();
+
+    expect(rig.holds.acquired).toEqual(acquired);
+    expect(rig.holds.released).toEqual(released);
+    expect(rig.evidence.at(-1)?.cycle).toBe(2);
+  });
+});
+
+describe("the last check before a request goes out", () => {
+  const PATH = [
+    entryOf("r", {}),
+    entryOf("p", { parentId: "r" }),
+    entryOf(ARTIFACT, {}),
+  ];
+
+  /** A move into `p`, under `r`, queued and stamped, and the lane its intent carries. */
+  function queuedMove(): {
+    readonly rig: Rig;
+    readonly lane: {
+      readonly pair: "state2Index1";
+      readonly authorityEpoch: string;
+      readonly baseline: LaneWriteBaseline | null;
+      readonly destinationChain: readonly LaneChainLink[] | null;
+    };
+  } {
+    const rig = openRig(PATH);
+    rig.scope = { authorityEpoch: rig.authority(), cycle: 1 };
+    for (const id of [ARTIFACT, "p", "r"]) rig.pin(id);
+    const start = begin(rig.overlay, moveTo("p"));
+    start.stamp("c1");
+    rig.settle();
+    return {
+      rig,
+      lane: {
+        pair: "state2Index1",
+        authorityEpoch: rig.authority(),
+        baseline: start.baseline,
+        destinationChain: start.destinationChain,
+      },
+    };
+  }
+
+  it("shows a move's whole destination path in its intent", () => {
+    const { lane } = queuedMove();
+
+    expect(lane.destinationChain).toEqual([
+      {
+        artifactId: "p",
+        identity: { kind: "spec", createdAt: 1 },
+        parentId: "r",
+      },
+      {
+        artifactId: "r",
+        identity: { kind: "spec", createdAt: 1 },
+        parentId: null,
+      },
+    ]);
+  });
+
+  it("marks the attempt it lets go with the newest answer it had heard", () => {
+    const { rig, lane } = queuedMove();
+
+    expect(rig.overlay.dispatch("c1", 1, moveTo("p"), lane)).toBe(true);
+
+    const evidence = rig.evidence.at(-1);
+    const newest = Math.max(
+      ...rig.evidence.flatMap((batch) => batch.pins.map((pin) => pin.seq)),
+    );
+    expect(evidence?.dispatches).toEqual([
+      { commandId: "c1", attempt: 1, observedThrough: newest },
+    ]);
+  });
+
+  it.each([
+    ["an ancestor is deleted", (rig: Rig) => rig.lane.remove([markerOf("p")])],
+    [
+      "an ancestor has another parent",
+      (rig: Rig) => rig.lane.upsert([entryOf("p", { parentId: "elsewhere" })]),
+    ],
+    [
+      "an ancestor is another artifact",
+      (rig: Rig) =>
+        rig.lane.upsert([entryOf("p", { parentId: "r", createdAt: 9 })]),
+    ],
+    [
+      "the moved artifact is deleted",
+      (rig: Rig) => rig.lane.remove([markerOf(ARTIFACT)]),
+    ],
+    [
+      "the moved artifact is another artifact",
+      (rig: Rig) => rig.lane.upsert([entryOf(ARTIFACT, { createdAt: 9 })]),
+    ],
+    [
+      "the pins answer for another authority",
+      (rig: Rig) => rig.lane.changeAuthorityEpoch("another-authority"),
+    ],
+  ])("refuses the attempt, and marks nothing, when %s", (_label, change) => {
+    const { rig, lane } = queuedMove();
+    expect(rig.overlay.dispatch("c1", 1, moveTo("p"), lane)).toBe(true);
+    change(rig);
+    rig.settle();
+
+    expect(rig.overlay.dispatch("c1", 2, moveTo("p"), lane)).toBe(false);
+
+    // A resend under a new cycle carries the first attempt's mark only.
+    rig.scope = { authorityEpoch: rig.scope?.authorityEpoch ?? "", cycle: 2 };
+    rig.overlay.recordModeChanged();
+    expect(rig.evidence.at(-1)?.dispatches.map((mark) => mark.attempt)).toEqual(
+      [1],
+    );
+  });
+
+  it("refuses an ancestor that lost its coverage with no listed row to show it, and lets one go that a listed row still shows", () => {
+    const p = entryOf("p", { parentId: "r" }).artifact;
+    const moved = entryOf(ARTIFACT, {}).artifact;
+    const attempt = (listed: boolean) => {
+      const overlay = createLaneWriteOverlay({
+        records: {
+          read: () => ({ state: "live", kind: "spec" }),
+          pinnedRow: () => null,
+          listedArtifact: (id) => {
+            if (id === "p") return listed ? p : null;
+            return id === ARTIFACT ? moved : null;
+          },
+          listedUnder: () => false,
+          authorityEpoch: () => "authority",
+          hold: () => () => undefined,
+          subscribe: () => () => undefined,
+        },
+        scheduler: {
+          schedule: () => ({ cancel: () => undefined }),
+          scheduleMicrotask: (run) => run(),
+        },
+        publish: () => undefined,
+        scope: () => null,
+        observe: () => undefined,
+      });
+      overlays.push(overlay);
+      return overlay.dispatch("c1", 1, moveTo("p"), {
+        pair: "state2Index1",
+        authorityEpoch: "authority",
+        baseline: null,
+        destinationChain: [
+          {
+            artifactId: "p",
+            identity: { kind: "spec", createdAt: 1 },
+            parentId: "r",
+          },
+        ],
+      });
+    };
+
+    expect(attempt(false)).toBe(false);
+    expect(attempt(true)).toBe(true);
+  });
+});
+
+describe("a write the overlay refuses", () => {
+  const ENTRIES = [
+    entryOf(ARTIFACT, { title: "base" }),
+    entryOf("kid", { parentId: ARTIFACT }),
+    entryOf("q", {}),
+  ];
+
+  function shown(): Rig {
+    const rig = openRig(ENTRIES);
+    for (const id of [ARTIFACT, "kid", "q"]) rig.pin(id);
+    return rig;
+  }
+
+  it.each([
+    ["a rename to the title already shown", renameTo("base")],
+    ["a move into its own subtree", moveTo("kid")],
+    ["a move to an artifact no raw row shows", moveTo("ghost")],
+  ])("refuses %s, and holds no pin for it", (_label, intent) => {
+    const rig = shown();
+    const acquired = new Map(rig.holds.acquired);
+
+    expect(rig.overlay.begin(intent)).toBeNull();
+
+    expect(rig.holds.acquired).toEqual(acquired);
+  });
+
+  it("refuses a rename to the value another write of the artifact already draws", () => {
+    const rig = shown();
+    write(rig, renameTo("one"), "c1");
+
+    expect(rig.overlay.begin(renameTo("one"))).toBeNull();
+  });
+
+  it("starts a move to the root with an empty path, and a move under a shown artifact", () => {
+    const rig = shown();
+
+    expect(
+      rig.overlay.begin({
+        kind: "reparent-artifact",
+        artifactId: "kid",
+        parentId: null,
+      })?.destinationChain,
+    ).toEqual([]);
+    expect(rig.overlay.begin(moveTo("q"))?.destinationChain).toEqual([
+      {
+        artifactId: "q",
+        identity: { kind: "spec", createdAt: 1 },
+        parentId: null,
+      },
+    ]);
   });
 });

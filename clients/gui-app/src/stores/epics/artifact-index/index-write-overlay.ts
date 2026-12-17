@@ -297,7 +297,8 @@ function insertedRows(
       if (!hidden.has(offset)) artifacts.push({ offset, row: row.artifact });
     });
   }
-  const inserted: InsertedRow[] = [];
+  const inserted: (InsertedRow & { readonly artifact: EpicIndexArtifact })[] =
+    [];
   for (const id of reparentedIds(writes.overlay)) {
     const pinned = writes.pinnedRows.get(id);
     if (pinned === undefined || listed.has(id)) continue;
@@ -315,10 +316,16 @@ function insertedRows(
     );
     inserted.push({
       before: after?.offset ?? level.total,
+      artifact,
       row: { row: "artifact", artifact, childCount: pinned.childCount },
     });
   }
-  return inserted.sort((a, b) => a.before - b.before);
+  // Rows moved into the same gap are drawn in the level's own order.
+  return inserted.sort(
+    (a, b) =>
+      a.before - b.before ||
+      compareEpicIndexArtifacts(a.artifact, b.artifact, level.key.sort),
+  );
 }
 
 /**

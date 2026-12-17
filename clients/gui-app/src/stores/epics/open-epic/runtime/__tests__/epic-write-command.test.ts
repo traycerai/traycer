@@ -167,7 +167,20 @@ describe("readWriteCommandIntent", () => {
       pair: "state2Index1",
       authorityEpoch: "epoch-1",
       baseline: { identity: { kind: "ticket", createdAt: 100 }, value: "old" },
+      destinationChain: null,
     };
+    const IDENTITY = { kind: "spec", createdAt: 5 };
+    const link = (artifactId: string, parentId: string | null) => ({
+      artifactId,
+      identity: IDENTITY,
+      parentId,
+    });
+    const move = (parentId: string | null, destinationChain: unknown) => ({
+      kind: "reparent-artifact",
+      artifactId: "artifact-1",
+      parentId,
+      lane: { ...LANE, destinationChain },
+    });
     const rename = (lane: unknown) => ({
       kind: "rename-artifact",
       artifactId: "artifact-1",
@@ -185,6 +198,11 @@ describe("readWriteCommandIntent", () => {
       ["a wrong pair", { ...LANE, pair: "state1Index1" }],
       ["no epoch", { pair: LANE.pair, baseline: LANE.baseline }],
       ["a lane that is not an object", "state2Index1"],
+      [
+        "no destination chain on a rename",
+        { ...LANE, destinationChain: undefined },
+      ],
+      ["a destination chain on a rename", { ...LANE, destinationChain: [] }],
       ["a baseline without an identity", { ...LANE, baseline: { value: "x" } }],
       [
         "a baseline value that is not a title, status or parent",
@@ -192,6 +210,41 @@ describe("readWriteCommandIntent", () => {
       ],
     ])("refuses the intent on %s", (_label, lane) => {
       expect(readWriteCommandIntent(rename(lane))).toBeNull();
+    });
+
+    it("reads a move with the destination path it shows, and a move to the root with an empty one", () => {
+      const nested = move("p2", [link("p2", "p1"), link("p1", null)]);
+      expect(readWriteCommandIntent(nested)).toEqual(nested);
+      expect(readWriteCommandIntent(move(null, []))).toEqual(move(null, []));
+    });
+
+    it.each([
+      ["no chain on a move", move("p1", undefined)],
+      ["a null chain on a move", move("p1", null)],
+      ["an empty chain to a parent", move("p1", [])],
+      ["a chain that is not a list", move("p1", "p1")],
+      ["a link that is not an object", move("p1", ["p1"])],
+      [
+        "a link with no identity",
+        move("p1", [{ artifactId: "p1", parentId: null }]),
+      ],
+      ["a chain starting at another artifact", move("p1", [link("p9", null)])],
+      ["a chain that stops before the root", move("p2", [link("p2", "p1")])],
+      [
+        "a chain that skips an ancestor",
+        move("p2", [link("p2", "p1"), link("p0", null)]),
+      ],
+      [
+        "a chain through the moved artifact",
+        move("p2", [link("p2", "artifact-1"), link("artifact-1", null)]),
+      ],
+      [
+        "a chain that repeats an id",
+        move("p2", [link("p2", "p2"), link("p2", null)]),
+      ],
+      ["a move to the root with a path", move(null, [link("p1", null)])],
+    ])("refuses a move with %s", (_label, intent) => {
+      expect(readWriteCommandIntent(intent)).toBeNull();
     });
 
     it("reads an intent with no lane as before, without a lane field", () => {
@@ -237,12 +290,7 @@ describe("readWriteCommandIntent", () => {
         const requester = spine.createRequesterForHostId(POOL_HOST_ID);
         const intents = [
           readWriteCommandIntent(rename(LANE)),
-          readWriteCommandIntent({
-            kind: "reparent-artifact",
-            artifactId: "artifact-1",
-            parentId: "parent-1",
-            lane: LANE,
-          }),
+          readWriteCommandIntent(move("parent-1", [link("parent-1", null)])),
           readWriteCommandIntent({
             kind: "update-artifact-status",
             artifactId: "artifact-1",

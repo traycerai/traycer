@@ -26,6 +26,7 @@ import {
 import { isArtifactIndexRowSelected } from "@/stores/epics/artifact-index/artifact-index-selection";
 import {
   artifactIndexTreeIndexOf,
+  type ArtifactIndexTreeLayout,
   type ArtifactIndexTreeRow,
 } from "@/stores/epics/artifact-index/artifact-index-tree";
 import type {
@@ -375,6 +376,20 @@ function IndexedRow(props: IndexedRowProps) {
   );
 }
 
+/**
+ * The selection chain of the level the lane serves the artifact in, which is
+ * what a bulk action reads, not where a move in flight draws the row. `null`
+ * where no current level serves it.
+ */
+function servedSelectionChain(
+  served: ArtifactIndexTreeLayout,
+  artifactId: string,
+): readonly string[] | null {
+  const place = served.currentArtifacts.get(artifactId);
+  if (place === undefined) return null;
+  return served.levels.get(place.level)?.selectionChain ?? null;
+}
+
 function IndexedArtifactRow(
   props: IndexedRowProps & {
     readonly row: Extract<ArtifactIndexTreeRow, { kind: "artifact" }>;
@@ -398,10 +413,11 @@ function IndexedArtifactRow(
   const canMutate = canEdit && !disconnected;
   const childPending = index.childCreates.get(id) ?? null;
   if (level === undefined) return null;
-  const positionKey = level.selectionChain.at(-1);
+  const selectionChain = servedSelectionChain(index.tree.servedLayout, id);
+  const positionKey = selectionChain?.at(-1);
   const toggleSelection = (): void => {
-    if (canMutate)
-      index.dispatch({ type: "toggle", id, chain: level.selectionChain });
+    if (canMutate && selectionChain !== null)
+      index.dispatch({ type: "toggle", id, chain: selectionChain });
   };
   const toggleExpanded = (): void => {
     if (row.expanded) index.collapse(position);

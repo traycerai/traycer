@@ -130,6 +130,7 @@ describe("enqueueWriteCommand on a state@2 index session", () => {
         pair: "state2Index1",
         authorityEpoch: rig.records.authority(),
         baseline: { identity: { kind: "spec", createdAt: 1 }, value: "base" },
+        destinationChain: null,
       },
     });
   });
@@ -298,16 +299,31 @@ describe("a record mode change", () => {
     ]);
   });
 
-  it("sends nothing while the port's epoch differs from the mode's", async () => {
+  it("sends every answer as unanswered, under its first number, while the port's epoch differs from the mode's", async () => {
     const rig = openRig();
     enterMode(rig, rig.records.authority(), 1);
     rig.records.pin(ARTIFACT);
     await rig.handle.store.getState().enqueueWriteCommand(RENAME);
     rig.records.settle();
+    const first = rig.commands.at(-1);
     rig.commands.length = 0;
 
     enterMode(rig, "elsewhere", 2);
 
-    expect(rig.commands).toEqual([]);
+    expect(first).toMatchObject({
+      payload: { pins: [{ artifactId: ARTIFACT, seq: 1 }] },
+    });
+    expect(rig.commands).toMatchObject([
+      {
+        kind: "observe-lane-pins",
+        payload: {
+          authorityEpoch: "elsewhere",
+          cycle: 2,
+          pins: [
+            { artifactId: ARTIFACT, seq: 1, answer: { state: "unanswered" } },
+          ],
+        },
+      },
+    ]);
   });
 });

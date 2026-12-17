@@ -966,9 +966,14 @@ export function createEpicReplicaRuntime(
         if (lane !== null) {
           // Admitted on its own record mode, with no projection stamp and no
           // adoption proof: a replacement abandons it.
-          if (!laneModeAdmits(lane)) return false;
+          if (
+            !laneModeAdmits(lane) ||
+            !control.facts.isWritableRole() ||
+            !laneOutcomes.admit(command)
+          ) {
+            return false;
+          }
           if (onPool) unsentPoolCommands.add(command.commandId);
-          laneOutcomes.admitted(command);
           return true;
         }
         const baseline = onPool
@@ -1075,7 +1080,9 @@ export function createEpicReplicaRuntime(
    * write whose record mode is no longer the current one is refused: the task
    * now reads its records another way, as after a fall back to state 1, or
    * under another authority. What the evidence already received supersedes
-   * settles instead of being sent. `null` sends it.
+   * settles instead of being sent, and a move whose destination path it
+   * contradicts is abandoned. `null` sends it, and main checks it once more
+   * as the request goes out.
    */
   function laneSendVerdict(
     command: CommandRecord<EpicWriteCommandIntent>,
@@ -1109,6 +1116,7 @@ export function createEpicReplicaRuntime(
       const result = await writeCommandSender.send(
         command.commandId,
         command.intent,
+        command.attempts,
       );
       finishDeleteSend(command, result.deleted === true);
       const predecessor = predecessorSends.get(command.commandId);

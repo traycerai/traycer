@@ -665,6 +665,7 @@ function createDirtyEpicHandle(
     preparePoolReplacementWrites: () => new Map(),
     pendingPoolReplacementAdoptions: () => [],
     retainWriteCommandSend: () => undefined,
+    dispatchLaneWrite: () => null,
     writeCommandSend: () => null,
     followReplacementWrites: () => undefined,
     retryWriteCommand: () => undefined,

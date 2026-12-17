@@ -399,6 +399,24 @@ describe("a move between two whole, current, loaded levels", () => {
     ).toBe(7);
   });
 
+  it("draws rows moved into one gap in the level's own order, whatever order they were written in", () => {
+    const rig = opened();
+    const writes = moveOf(rig, ["n1", "m1"]);
+
+    const layout = rig.layout(writes, "p", "q");
+
+    expect(outline(layout)).toEqual([
+      "p",
+      "  p1",
+      "q",
+      "  folder:docs",
+      "  b1",
+      "  m1",
+      "  n1",
+      "  z1",
+    ]);
+  });
+
   it("keeps distinct offsets for two moves into one level", () => {
     const rig = opened();
     const writes = moveOf(rig, ["m1", "n1"]);

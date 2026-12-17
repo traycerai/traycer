@@ -1,17 +1,18 @@
 /**
  * This device's renames, status changes and moves on a task whose artifact
  * rows come from the index lane, kept as metadata overlay chains for the
- * readers to draw (`index-write-overlay.ts`), and the row pins those writes
- * name, forwarded raw to the write queue as the evidence it settles them on.
- * Display only otherwise: a selection, an export and every authority check
- * read the lane's own rows and pins.
+ * readers to draw (`index-write-overlay.ts`). Display only otherwise: a
+ * selection, an export and every authority check read the lane's own rows and
+ * pins. The evidence the write queue settles these writes on, and the last
+ * check before each goes out, are `lane-write-evidence.ts`'s.
  *
- * Each write holds its artifact's row pin from the moment it goes to the
- * queue until it is dropped. Its baseline is the value the pin answers live
- * then, else the value a current range of a held level lists, and travels in
- * the write's intent. A write with no baseline then takes the pin's first
- * live answer from the same authority for drawing, while it is unanswered;
- * one answered first draws nothing.
+ * A write the display already shows is refused. Each drawn write holds its
+ * artifact's row pin from the moment it goes to the queue until it is
+ * dropped. Its baseline is the value the pin answers live then, else the
+ * value a current range of a held level lists, and travels in the write's
+ * intent. A write with no baseline then takes the pin's first live answer
+ * from the same authority for drawing, while it is unanswered; one answered
+ * first draws nothing.
  *
  * A chain (one field of one artifact) is drawn while the pin allows it:
  * - a peer's value, the artifact deleted, or another artifact under its id
@@ -36,13 +37,17 @@ import type {
 import type {
   LaneArtifactIdentity,
   LanePinEvidence,
-  LanePinObservation,
 } from "@traycer-clients/shared/replica-runtime/worker/bridge-protocol";
 import {
   NO_INDEX_WRITES,
   type IndexWrites,
 } from "@/stores/epics/artifact-index/index-write-overlay";
 import type { ArtifactRecordPort } from "./artifact-record";
+import {
+  createLaneWriteEvidence,
+  identityOf,
+  statusOf,
+} from "./lane-write-evidence";
 import {
   mutationTarget,
   resolvePendingField,
@@ -51,9 +56,13 @@ import {
   type PendingRename,
   type PendingReparent,
 } from "./pending-metadata-overlay";
-import type {
-  EpicWriteCommandIntent,
-  LaneWriteBaseline,
+import {
+  sameLaneIdentity,
+  type EpicWriteCommandIntent,
+  type LaneChainLink,
+  type LaneWriteAdmission,
+  type LaneWriteBaseline,
+  type LaneWriteIntent,
 } from "./runtime/epic-write-command";
 
 /**
@@ -62,17 +71,6 @@ import type {
  * pin at the baseline is more plausibly a peer's write back than a stale one.
  */
 const LANDED_LANE_WRITE_TTL_MS = 30_000;
-
-/** The writes this overlay draws. */
-export type LaneWriteIntent = Extract<
-  EpicWriteCommandIntent,
-  {
-    readonly kind:
-      | "rename-artifact"
-      | "update-artifact-status"
-      | "reparent-artifact";
-  }
->;
 
 type LaneMutation = PendingRename | PendingArtifactStatus | PendingReparent;
 
@@ -94,6 +92,8 @@ interface LaneWrite {
 export interface LaneWriteStart {
   /** The written field's value when the write began, for its intent. */
   readonly baseline: LaneWriteBaseline | null;
+  /** For the write's intent: see `LaneWriteAdmission.destinationChain`. */
+  readonly destinationChain: readonly LaneChainLink[] | null;
   /** The queue took it as `commandId`. */
   stamp(commandId: string): void;
   /** The queue refused it. */
@@ -101,12 +101,23 @@ export interface LaneWriteStart {
 }
 
 export interface LaneWriteOverlay {
-  /** Holds the written artifact's pin and takes its baseline, now. */
-  begin(intent: LaneWriteIntent): LaneWriteStart;
+  /**
+   * Holds the pins the write names and takes its baseline, now. `null`
+   * refuses it: the display already shows its value, or it is a move whose
+   * destination path raw rows do not show.
+   */
+  begin(intent: LaneWriteIntent): LaneWriteStart | null;
   /** Follows the queue's records of the writes this overlay holds. */
   followCommands(
     commands: readonly CommandRecord<EpicWriteCommandIntent>[],
   ): void;
+  /** See `LaneWriteEvidence.dispatch`. */
+  dispatch(
+    commandId: string,
+    attempt: number,
+    intent: LaneWriteIntent,
+    lane: LaneWriteAdmission,
+  ): boolean;
   /** What readers draw; the same reference while nothing drawn changes. */
   writes(): IndexWrites;
   /** The record mode moved: evidence is sent again under the new one. */
@@ -127,35 +138,8 @@ export interface LaneWriteOverlaySources {
     readonly authorityEpoch: string;
     readonly cycle: number;
   } | null;
-  /** Called with the pin answers that changed for the written artifacts. */
+  /** Called with the evidence the write queue has not been sent. */
   readonly observe: (evidence: LanePinEvidence) => void;
-}
-
-export function isLaneWriteIntent(
-  intent: EpicWriteCommandIntent,
-): intent is LaneWriteIntent {
-  return (
-    intent.kind === "rename-artifact" ||
-    intent.kind === "update-artifact-status" ||
-    intent.kind === "reparent-artifact"
-  );
-}
-
-function statusOf(artifact: EpicIndexArtifact): number | null {
-  return artifact.kind === "ticket" || artifact.kind === "story"
-    ? artifact.status
-    : null;
-}
-
-function identityOf(artifact: EpicIndexArtifact): LaneArtifactIdentity {
-  return { kind: artifact.kind, createdAt: artifact.createdAt };
-}
-
-function sameIdentity(
-  a: LaneArtifactIdentity,
-  b: LaneArtifactIdentity,
-): boolean {
-  return a.kind === b.kind && a.createdAt === b.createdAt;
 }
 
 function fieldOf(
@@ -231,19 +215,15 @@ function chainKeyOf(intent: LaneWriteIntent): string {
   return JSON.stringify([mutationKindOf(intent), intent.artifactId]);
 }
 
-function sameAnswer(
-  a: LanePinObservation["answer"],
-  b: LanePinObservation["answer"],
-): boolean {
-  if (a.state === "live" && b.state === "live") {
-    return (
-      sameIdentity(a.identity, b.identity) &&
-      a.title === b.title &&
-      a.status === b.status &&
-      a.parentId === b.parentId
-    );
+function targetOf(intent: LaneWriteIntent): PendingMetadataValue {
+  switch (intent.kind) {
+    case "rename-artifact":
+      return intent.title;
+    case "update-artifact-status":
+      return intent.status;
+    case "reparent-artifact":
+      return intent.parentId;
   }
-  return a.state === b.state;
 }
 
 export function createLaneWriteOverlay(
@@ -254,18 +234,16 @@ export function createLaneWriteOverlay(
   const held = new Map<string, LaneWrite>();
   /** Chains whose settled value the pin has shown, by chain key. */
   const echoed = new Map<string, PendingMetadataValue>();
-  /** The answers last sent as evidence, and the authority they came from. */
-  let observed: {
-    readonly authorityEpoch: string;
-    readonly cycle: number;
-    readonly answers: Map<string, LanePinObservation["answer"]>;
-  } | null = null;
+  const evidence = createLaneWriteEvidence({
+    records,
+    scope: sources.scope,
+    observe: sources.observe,
+  });
   let published: IndexWrites = NO_INDEX_WRITES;
   let disposed = false;
   const unsubscribe = records.subscribe(() => {
-    // Evidence first: what drops a chain here, a deletion included, is what
-    // the queue settles on, and the drop releases the pin that heard it.
-    observePins();
+    // Evidence first: the queue settles on what drops a chain here.
+    evidence.flush();
     sweep();
     // A moved artifact's pin or listing can change what is drawn with no
     // chain changing.
@@ -369,7 +347,7 @@ export function createLaneWriteOverlay(
       chain.some(
         ([, write]) =>
           write.identity !== null &&
-          !sameIdentity(write.identity, identityOf(pinned.artifact)),
+          !sameLaneIdentity(write.identity, identityOf(pinned.artifact)),
       );
     if (isDeleted(artifactId) || replaced) {
       dropChain(key);
@@ -405,60 +383,24 @@ export function createLaneWriteOverlay(
     return false;
   }
 
-  function observationOf(artifactId: string): LanePinObservation["answer"] {
-    const record = records.read(artifactId);
-    if (record?.state === "deleted") return { state: "deleted" };
-    if (record?.state === "unknown") return { state: "unknownId" };
-    const pinned = records.pinnedRow(artifactId);
-    if (pinned === null) return { state: "unanswered" };
-    const { artifact } = pinned;
-    return {
-      state: "live",
-      identity: identityOf(artifact),
-      title: artifact.title,
-      status: statusOf(artifact),
-      parentId: artifact.parentId,
-    };
-  }
-
-  /**
-   * Sends the answers that moved since the last evidence, under the current
-   * record mode, and only while the pins answer for that mode's authority.
-   */
-  function observePins(): void {
-    if (disposed) return;
-    const scope = sources.scope();
-    if (scope === null || records.authorityEpoch() !== scope.authorityEpoch) {
-      return;
-    }
-    const { authorityEpoch, cycle } = scope;
-    if (
-      observed?.authorityEpoch !== authorityEpoch ||
-      observed.cycle !== cycle
-    ) {
-      observed = { authorityEpoch, cycle, answers: new Map() };
-    }
-    const artifactIds = new Set(
-      [...held.values()].map((write) => write.intent.artifactId),
-    );
-    for (const artifactId of [...observed.answers.keys()]) {
-      if (!artifactIds.has(artifactId)) observed.answers.delete(artifactId);
-    }
-    const pins: LanePinObservation[] = [];
-    for (const artifactId of artifactIds) {
-      const answer = observationOf(artifactId);
-      const previous = observed.answers.get(artifactId);
-      if (previous !== undefined && sameAnswer(previous, answer)) continue;
-      observed.answers.set(artifactId, answer);
-      pins.push({ artifactId, answer });
-    }
-    if (pins.length > 0) sources.observe({ authorityEpoch, cycle, pins });
+  /** The field as drawn now: the chain's last write, else the raw row. */
+  function drawnValue(
+    intent: LaneWriteIntent,
+  ): PendingMetadataValue | undefined {
+    const last = chainOf(chainKeyOf(intent))
+      .flatMap(([, write]) => (write.mutation === null ? [] : [write.mutation]))
+      .at(-1);
+    if (last !== undefined) return mutationTarget(last);
+    const from =
+      records.pinnedRow(intent.artifactId)?.artifact ??
+      records.listedArtifact(intent.artifactId);
+    return from === null ? undefined : fieldOf(mutationKindOf(intent), from);
   }
 
   /**
    * How far each parent's `childCount` moves for the moves no source shows
-   * yet: unanswered, the moved artifact's pin at its old parent or silent,
-   * and no current level listing it under its new parent.
+   * yet, answered or not: the moved artifact's pin at its old parent or
+   * silent, and no current level listing it under its new parent.
    */
   function childDeltas(): Map<string, number> {
     const deltas = new Map<string, number>();
@@ -479,7 +421,6 @@ export function createLaneWriteOverlay(
       if (
         first === undefined ||
         last === undefined ||
-        mutations.every((mutation) => mutation.landed) ||
         first.baseline === last.parentId
       ) {
         continue;
@@ -534,6 +475,9 @@ export function createLaneWriteOverlay(
 
   return {
     begin(intent) {
+      if (disposed || drawnValue(intent) === targetOf(intent)) return null;
+      const gathered = evidence.begin(intent);
+      if (gathered === null) return null;
       const release = records.hold(intent.artifactId);
       const authorityEpoch = records.authorityEpoch();
       const from =
@@ -549,17 +493,16 @@ export function createLaneWriteOverlay(
       let settled = false;
       return {
         baseline,
+        destinationChain: gathered.destinationChain,
         stamp(commandId) {
           if (settled) return;
           settled = true;
+          gathered.stamp(commandId);
           if (disposed) {
             release();
             return;
           }
           echoed.delete(chainKeyOf(intent));
-          // The queue forgets what it heard of the artifact when it admits a
-          // write on it, so its current answer goes again.
-          observed?.answers.delete(intent.artifactId);
           held.set(commandId, {
             intent,
             authorityEpoch,
@@ -572,18 +515,19 @@ export function createLaneWriteOverlay(
             timer: null,
             release,
           });
-          observePins();
           sweep();
           republish();
         },
         cancel() {
           if (settled) return;
           settled = true;
+          gathered.cancel();
           release();
         },
       };
     },
     followCommands(commands) {
+      evidence.followCommands(commands);
       const byId = new Map(
         commands.map((command) => [command.commandId, command]),
       );
@@ -625,16 +569,18 @@ export function createLaneWriteOverlay(
         if (write.mutation !== before) changed = true;
       }
       if (changed) {
-        observePins();
         sweep();
         republish();
       }
     },
+    dispatch: (commandId, attempt, intent, lane) =>
+      evidence.dispatch(commandId, attempt, intent, lane),
     writes: () => published,
-    recordModeChanged: observePins,
+    recordModeChanged: () => evidence.flush(),
     dispose() {
       disposed = true;
       unsubscribe();
+      evidence.dispose();
       for (const commandId of [...held.keys()]) drop(commandId);
       published = NO_INDEX_WRITES;
     },

@@ -26,6 +26,11 @@ import {
 } from "@/stores/epics/sidebar-node-reveal-store";
 import { useLeftPanelStore } from "@/stores/epics/left-panel-store";
 import { createArtifactIndexSession } from "@/stores/epics/artifact-index/artifact-index-session";
+import {
+  useArtifactIndexSelection,
+  useSidebarArtifactIndexTree,
+} from "@/components/epic-canvas/sidebar/artifact-index-selection-context";
+import { readArtifactPin } from "@/stores/epics/artifact-index/use-artifact-pin";
 
 const EPIC = "index-panel-test";
 const TAB = "index-panel-tab";
@@ -42,6 +47,38 @@ afterEach(() => {
     visibleByViewTabId: {},
   });
 });
+
+/**
+ * Selects the root level wholesale, then drops the level under `holder` from
+ * the selection, and prints what the bulk actions would act on.
+ */
+function SelectionProbe() {
+  const index = useSidebarArtifactIndexTree();
+  const selection = useArtifactIndexSelection();
+  if (index === null || selection === null) return null;
+  const holderKey = [...index.tree.servedLayout.levels.values()]
+    .find((level) => level.selectionChain.length === 2)
+    ?.selectionChain.at(-1);
+  return (
+    <>
+      <button
+        type="button"
+        data-testid="probe-root-only"
+        onClick={() => {
+          index.dispatch({ type: "selectAll" });
+          if (holderKey !== undefined)
+            index.dispatch({ type: "collapse", positionKey: holderKey });
+        }}
+      />
+      <output data-testid="probe-selection">
+        {JSON.stringify({
+          include: selection.selection.include,
+          exclude: selection.selection.exclude,
+        })}
+      </output>
+    </>
+  );
+}
 
 describe("the lane-backed artifact panel", () => {
   it("draws and expands lane rows without projection records and updates on a changed level", async () => {
@@ -202,6 +239,84 @@ describe("the lane-backed artifact panel", () => {
           nextParent: "child",
         }),
       ).toEqual({ valid: false, targetHasChildren: false });
+    } finally {
+      view.unmount();
+      session.dispose();
+      handle.dispose();
+    }
+  });
+
+  it("selects a row where the lane serves it, not where a move in flight draws it", async () => {
+    const lane = new FakeEpicIndexLane({ autoConnect: true, mode: "sync" });
+    const holder = entryOf("holder", {});
+    lane.upsert([
+      entryOf("mover", {}),
+      { ...holder, artifact: { ...holder.artifact, layout: "folder" } },
+      entryOf("resident", { parentId: "holder" }),
+    ]);
+    const session = createArtifactIndexSession({
+      epicId: EPIC,
+      streamClientFactory: indexStreamClientFactory(lane),
+      schedule: (task) => {
+        queueMicrotask(task);
+      },
+      now: () => 0,
+    });
+    const handle = openSeededArtifactStore(EPIC, [], null);
+    const view = render(
+      <QueryClientProvider client={new QueryClient()}>
+        <EpicSessionContext value={handle}>
+          <ArtifactIndexSelectionProvider session={session} tabId={TAB}>
+            <ArtifactIndexTreePanelBody epicId={EPIC} tabId={TAB} />
+            <SelectionProbe />
+          </ArtifactIndexSelectionProvider>
+        </EpicSessionContext>
+      </QueryClientProvider>,
+    );
+    try {
+      const holderRow = await screen.findByTestId("epic-sidebar-item-holder");
+      const chevron = holderRow.querySelector<HTMLElement>(
+        "span.cursor-pointer",
+      );
+      if (chevron === null) throw new Error("holder has no expansion control");
+      fireEvent.click(chevron);
+      await screen.findByTestId("epic-sidebar-item-resident");
+      session.acquirePin("mover", "row");
+      const pin = await waitFor(() => {
+        const read = readArtifactPin(session, "mover", "row");
+        if (read.state !== "live") throw new Error("mover has no live pin");
+        return read.row;
+      });
+      act(() => {
+        handle.store.setState({
+          indexWrites: {
+            overlay: new Map([
+              [
+                "move-mover",
+                {
+                  kind: "reparent",
+                  requestId: "move-mover",
+                  nodeId: "mover",
+                  parentId: "holder",
+                  baseline: null,
+                  landed: false,
+                },
+              ],
+            ]),
+            pinnedRows: new Map([["mover", pin]]),
+            childDeltas: new Map(),
+          },
+        });
+      });
+      const mover = await screen.findByTestId("epic-sidebar-item-mover");
+      expect(holderRow.contains(mover)).toBe(false);
+
+      fireEvent.click(screen.getByTestId("probe-root-only"));
+      fireEvent.click(mover, { ctrlKey: true });
+
+      expect(screen.getByTestId("probe-selection").textContent).toBe(
+        JSON.stringify({ include: [], exclude: ["mover"] }),
+      );
     } finally {
       view.unmount();
       session.dispose();

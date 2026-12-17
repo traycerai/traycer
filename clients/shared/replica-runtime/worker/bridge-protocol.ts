@@ -199,7 +199,8 @@ import type { ChatRecordDelta } from "../../host-transport/chat-records-stream-c
  * Main chooses by wire major and reports each state declaration to the worker.
  *
  * Version 30 adds `observe-lane-pins`, the index lane's pin answers for this
- * device's lane writes. An older worker throws on the unknown command, which
+ * device's lane writes and main's dispatch marks, and the attempt on
+ * `main/write-command`. An older worker throws on the unknown command, which
  * is fatal for the runtime.
  */
 export const RUNTIME_BRIDGE_PROTOCOL_VERSION = 30;
@@ -645,6 +646,12 @@ export interface LaneArtifactIdentity {
 /** One artifact's row pin as the index lane answers it now. */
 export interface LanePinObservation {
   readonly artifactId: string;
+  /**
+   * Main's order of this answer: when main first heard it. A resend keeps it,
+   * so an answer heard before a request went out never reads as newer than
+   * that request's {@link LaneDispatchMark}.
+   */
+  readonly seq: number;
   readonly answer:
     | {
         readonly state: "live";
@@ -669,6 +676,21 @@ export interface LanePinEvidence {
    */
   readonly cycle: number;
   readonly pins: readonly LanePinObservation[];
+  readonly dispatches: readonly LaneDispatchMark[];
+}
+
+/**
+ * Main handed attempt `attempt` of a lane write to the transport, past every
+ * check that could stop it, having heard every answer up to
+ * `observedThrough`. Only an answer with a greater
+ * {@link LanePinObservation.seq} was heard after that request went out. An
+ * attempt main never handed over has no mark.
+ */
+export interface LaneDispatchMark {
+  readonly commandId: string;
+  /** The worker's attempt, as `main/write-command` named it. */
+  readonly attempt: number;
+  readonly observedThrough: number;
 }
 
 export interface RuntimeCommandMap {
@@ -1633,6 +1655,8 @@ export interface MainCallMap {
       readonly commandId: string;
       /** The intent, already reduced to its clonable wire form by the caller. */
       readonly intent: unknown;
+      /** The queue's attempt this request is, which a lane write's mark names. */
+      readonly attempt: number;
     };
     readonly response: WriteCommandOutcome;
   };
@@ -1886,12 +1910,14 @@ function parseCommandSendFailure(value: unknown): CommandSendFailure | null {
 /**
  * Narrows a command resolution, arm by arm.
  *
- * Three arms, all plain data - checked at source rather than assumed, because
+ * Every arm is plain data - checked at source rather than assumed, because
  * `rejected` is the one that would have carried a live object across if the
- * authority's answer had ever been wrapped.
+ * authority's answer had ever been wrapped. `abandoned` is main's refusal to
+ * send a lane write at its last check.
  */
 function parseCommandResolution(value: unknown): CommandResolution | null {
   if (!isRecord(value)) return null;
+  if (value.kind === "abandoned") return { kind: "abandoned" };
   if (value.kind === "committed") {
     const { hostId, entityVersion } = value;
     if (typeof hostId !== "string") return null;

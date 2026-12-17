@@ -1,38 +1,42 @@
 /**
  * How the write queue settles a rename, status change or move admitted on an
  * index-lane session, whose server sends no artifact rows for the projection
- * overlay to judge it on. Its evidence is the artifact's row pin as main
- * heard it (`observe-lane-pins`), raw, from the current record mode's
- * authority and cycle; nothing else decides.
+ * overlay to judge it on. Its evidence is what main sends
+ * (`observe-lane-pins`) under the current record mode's authority and cycle:
+ * the artifact's row pin as main heard it, raw and numbered in the order main
+ * first heard each answer, and a mark for each attempt main handed to the
+ * transport. Nothing else decides.
  *
  * The rules are the projection overlay's chain rule, per field of one
- * artifact, with what the queue alone knows about each attempt:
- * - **Sent** means the request was handed to the transport on this attempt.
- *   A command the queue has marked sending is still unsent at its guard, and
- *   an attempt refused before the request went out or retried is unsent
- *   again.
- * - **Anchors** are the chain's baseline, the targets of its committed
- *   writes, and the target of a write being sent or whose outcome is unknown.
- *   A pin at an anchor supersedes nothing.
- * - **Superseded:** the artifact deleted, another artifact under its id, or
- *   a pin off every anchor settles every write of the chain that is not being
- *   sent, together; a write being sent is judged again once it settles. A
- *   chain with no baseline is judged on a deletion alone, and an id the lane
- *   does not know decides nothing.
- * - **Echo:** an answer received after an unknown attempt was sent, equal to
- *   its target, on the same artifact, commits that attempt to the host it
- *   went to, whatever is queued behind it.
+ * artifact under one authority, with what the queue alone knows about each
+ * attempt:
+ * - **Sending** means the request went to main on this attempt. A command the
+ *   queue has marked sending is still unsent at its guard, and an attempt
+ *   refused before the request went out, or retried, is unsent again.
+ * - **Anchors** of a write are the baselines of that write and of every
+ *   earlier write of its chain, and the target of every write of its chain
+ *   being sent, of unknown outcome, or committed. A pin at an anchor
+ *   supersedes nothing.
+ * - **Superseded:** the artifact deleted, another artifact under its id, or a
+ *   pin off every anchor of a write settles it unless it is being sent; a
+ *   write being sent is judged again once it settles. A write with no
+ *   baseline at or before it is judged on a deletion alone, and an id the
+ *   lane does not know decides nothing.
+ * - **Echo:** an answer equal to an unknown attempt's target, on the same
+ *   artifact, commits that attempt to the host it went to, whatever is queued
+ *   behind it, once main has marked that very attempt and numbered the answer
+ *   after the mark. A missing, older or mismatched mark confirms nothing.
  * - **Expiry:** an unknown attempt with no echo settles 30 s after it became
  *   unknown as {@link UNCONFIRMED_WRITE_EXPIRY}, which is never success; a
  *   retry ends that bound. A chain whose writes are all committed stops being
  *   judged once the pin shows its last value, or 30 s after the last of them
  *   committed.
- * A write is checked once more at its send guard, so evidence already
- * received stops a stale write before its request goes out. Evidence still on
- * its way, and a request already sent, are beyond reach: that window is
- * accepted. What was heard of an artifact is forgotten when a write on it is
- * admitted, since nothing was heard of it while no write named it, and until
- * main's answer arrives nothing decides.
+ * A write is checked again at its send guard, so evidence already received
+ * stops a stale write before its request goes out, and a move is abandoned
+ * there once evidence contradicts a link of its destination path. Main checks
+ * once more as the request goes out. What was heard of an artifact is
+ * forgotten when a write naming it is admitted, since nothing was heard of it
+ * while no write named it, and until main's answer arrives nothing decides.
  */
 import type {
   CommandQueue,
@@ -42,29 +46,23 @@ import type {
   RuntimeTimer,
 } from "@traycer-clients/shared/replica-runtime";
 import type {
+  LaneArtifactIdentity,
+  LaneDispatchMark,
   LanePinEvidence,
   LanePinObservation,
 } from "@traycer-clients/shared/replica-runtime/worker/bridge-protocol";
 import {
+  sameLaneIdentity,
   UNCONFIRMED_WRITE_EXPIRY,
   type EpicWriteCommandIntent,
   type LaneWriteAdmission,
+  type LaneWriteIntent,
 } from "./epic-write-command";
 
 const LANE_WRITE_SETTLE_MS = 30_000;
 
-type LaneIntent = Extract<
-  EpicWriteCommandIntent,
-  {
-    readonly kind:
-      | "rename-artifact"
-      | "update-artifact-status"
-      | "reparent-artifact";
-  }
->;
-
 type AdmittedCommand = CommandRecord<
-  LaneIntent & { readonly lane: LaneWriteAdmission }
+  LaneWriteIntent & { readonly lane: LaneWriteAdmission }
 >;
 
 /** The record mode a lane observation must have been heard under. */
@@ -86,7 +84,7 @@ export interface LaneWriteOutcomeSources {
 }
 
 export interface LaneWriteOutcomes {
-  /** Takes main's pin answers in, and settles what they decide. */
+  /** Takes main's evidence in, and settles what it decides. */
   observe(evidence: LanePinEvidence): void;
   /**
    * At the send guard, before the request goes out: `null` to send it, or
@@ -96,11 +94,13 @@ export interface LaneWriteOutcomes {
     command: CommandRecord<EpicWriteCommandIntent>,
   ): CommandResolution | null;
   /**
-   * The queue admitted the command: what was heard of its artifact before
-   * may be stale, and main sends its current answer after the admission.
+   * Whether the queue may admit the lane write: a title that is not blank, a
+   * status for the artifact's own kind. Admitting it forgets what was
+   * heard of the artifacts it names, and main sends their current answers
+   * after the admission.
    */
-  admitted(command: CommandRecord<EpicWriteCommandIntent>): void;
-  /** The command's current attempt was handed to the transport. */
+  admit(command: CommandRecord<EpicWriteCommandIntent>): boolean;
+  /** The command's current attempt went to main. */
   sent(command: CommandRecord<EpicWriteCommandIntent>): void;
   dispose(): void;
 }
@@ -109,7 +109,7 @@ type Phase = "unsent" | "sending" | "unknown" | "committed";
 
 interface HeardAnswer {
   readonly answer: LanePinObservation["answer"];
-  /** Receipt order, against which an attempt's send is placed. */
+  /** Main's number for the answer, against which a mark is placed. */
   readonly seq: number;
 }
 
@@ -119,6 +119,8 @@ interface Judgement {
   /** The pin shows the committed chain's last value: it is judged no more. */
   readonly finished: readonly AdmittedCommand[];
 }
+
+const NO_JUDGEMENT: Judgement = { superseded: [], echoed: [], finished: [] };
 
 function isAdmitted(
   command: CommandRecord<EpicWriteCommandIntent>,
@@ -132,7 +134,7 @@ function isAdmitted(
   );
 }
 
-function targetOf(intent: LaneIntent): string | number | null {
+function targetOf(intent: LaneWriteIntent): string | number | null {
   switch (intent.kind) {
     case "rename-artifact":
       return intent.title;
@@ -143,9 +145,11 @@ function targetOf(intent: LaneIntent): string | number | null {
   }
 }
 
+type LiveAnswer = Extract<LanePinObservation["answer"], { state: "live" }>;
+
 function heldValue(
-  intent: LaneIntent,
-  answer: Extract<LanePinObservation["answer"], { state: "live" }>,
+  intent: LaneWriteIntent,
+  answer: LiveAnswer,
 ): string | number | null {
   switch (intent.kind) {
     case "rename-artifact":
@@ -157,8 +161,33 @@ function heldValue(
   }
 }
 
-function chainKeyOf(intent: LaneIntent): string {
-  return JSON.stringify([intent.kind, intent.artifactId]);
+function chainKeyOf(command: AdmittedCommand): string {
+  return JSON.stringify([command.intent.kind, command.intent.artifactId]);
+}
+
+/** The artifacts whose pins the write is judged on. */
+function namedBy(command: AdmittedCommand): readonly string[] {
+  const { artifactId, lane } = command.intent;
+  return [
+    artifactId,
+    ...(lane.destinationChain ?? []).map((link) => link.artifactId),
+  ];
+}
+
+function isWellFormed(command: AdmittedCommand): boolean {
+  const { intent } = command;
+  switch (intent.kind) {
+    case "rename-artifact":
+      return intent.title.trim().length > 0;
+    case "update-artifact-status":
+      return (
+        intent.lane.baseline === null ||
+        intent.lane.baseline.identity.kind === intent.artifactType
+      );
+    case "reparent-artifact":
+      // Its destination path was checked when the intent was read.
+      return true;
+  }
 }
 
 /** Whether the command is still pending on this attempt. */
@@ -185,12 +214,10 @@ export function createLaneWriteOutcomes(
   const { environment, queue } = sources;
   let heardScope: LaneRecordScope | null = null;
   const heard = new Map<string, HeardAnswer>();
-  let receipts = 0;
-  /** Each command's sent attempt: its number, and the receipts before it. */
-  const sentAttempts = new Map<
-    string,
-    { readonly attempt: number; readonly after: number }
-  >();
+  /** Each command's attempt that went to main. */
+  const sentAttempts = new Map<string, number>();
+  /** Each command's latest attempt main marked as handed to the transport. */
+  const marks = new Map<string, LaneDispatchMark>();
   /** Each unknown attempt's bound. */
   const expiries = new Map<
     string,
@@ -213,10 +240,29 @@ export function createLaneWriteOutcomes(
   function phaseOf(command: AdmittedCommand): Phase {
     if (command.state === "committed") return "committed";
     if (command.delivery === "unknown-outcome") return "unknown";
-    const sent = sentAttempts.get(command.commandId);
-    return command.delivery === "sending" && sent?.attempt === command.attempts
+    return command.delivery === "sending" &&
+      sentAttempts.get(command.commandId) === command.attempts
       ? "sending"
       : "unsent";
+  }
+
+  /** A committed write too: a later peer value supersedes it. */
+  function isSettleable(command: AdmittedCommand): boolean {
+    return phaseOf(command) !== "sending";
+  }
+
+  /**
+   * Whether main marked this very attempt, and heard `seen` after it. Main
+   * marks only an attempt this side sent it.
+   */
+  function heardAfterDispatch(
+    command: AdmittedCommand,
+    seen: HeardAnswer,
+  ): boolean {
+    const mark = marks.get(command.commandId);
+    return (
+      mark?.attempt === command.attempts && seen.seq > mark.observedThrough
+    );
   }
 
   /**
@@ -238,72 +284,104 @@ export function createLaneWriteOutcomes(
     return true;
   }
 
-  /** The commands still judged, by chain, in issue order. */
+  /**
+   * The commands still judged, by chain, in issue order: only those admitted
+   * on the authority the current record mode answers for, so evidence from a
+   * later authority never settles an earlier one's write.
+   */
   function chains(): Map<string, AdmittedCommand[]> {
+    const authorityEpoch = sources.scope()?.authorityEpoch;
     const byChain = new Map<string, AdmittedCommand[]>();
     for (const command of queue.list()) {
       if (!isAdmitted(command) || finished.has(command.commandId)) continue;
       if (command.state !== "pending" && command.state !== "committed") {
         continue;
       }
-      const key = chainKeyOf(command.intent);
+      if (command.intent.lane.authorityEpoch !== authorityEpoch) continue;
+      const key = chainKeyOf(command);
       byChain.set(key, [...(byChain.get(key) ?? []), command]);
     }
     return byChain;
   }
 
   function judge(chain: readonly AdmittedCommand[]): Judgement {
-    const none: Judgement = { superseded: [], echoed: [], finished: [] };
     const first = chain.at(0);
-    if (first === undefined || !refreshScope()) return none;
+    if (first === undefined || !refreshScope()) return NO_JUDGEMENT;
     const seen = heard.get(first.intent.artifactId);
-    if (seen === undefined) return none;
-    const settleable = chain.filter(
-      (command) => phaseOf(command) !== "sending",
-    );
-    const baseline = first.intent.lane.baseline;
-    const { answer } = seen;
+    if (seen === undefined) return NO_JUDGEMENT;
+    const { answer, seq } = seen;
     if (answer.state === "unanswered" || answer.state === "unknownId") {
-      return none;
+      return NO_JUDGEMENT;
     }
-    if (
-      answer.state === "deleted" ||
-      (baseline !== null &&
-        (answer.identity.kind !== baseline.identity.kind ||
-          answer.identity.createdAt !== baseline.identity.createdAt))
-    ) {
-      return { superseded: settleable, echoed: [], finished: [] };
+    if (answer.state === "deleted") {
+      return { ...NO_JUDGEMENT, superseded: chain.filter(isSettleable) };
     }
-    const value = heldValue(first.intent, answer);
-    const echoed = chain.filter((command) => {
-      const sent = sentAttempts.get(command.commandId);
-      return (
-        phaseOf(command) === "unknown" &&
-        baseline !== null &&
-        sent?.attempt === command.attempts &&
-        seen.seq > sent.after &&
-        targetOf(command.intent) === value
-      );
-    });
-    const tail = chain.at(-1);
-    const finished =
-      tail !== undefined &&
-      targetOf(tail.intent) === value &&
-      chain.every((command) => command.state === "committed")
-        ? chain
-        : [];
-    if (baseline === null) return { superseded: [], echoed, finished };
-    const anchored =
-      baseline.value === value ||
-      chain.some(
-        (command) =>
-          phaseOf(command) !== "unsent" && targetOf(command.intent) === value,
-      );
-    return anchored
-      ? { superseded: [], echoed, finished }
-      : { superseded: settleable, echoed: [], finished: [] };
+    return judgeLive(first, chain, { answer, seq });
   }
 
+  /**
+   * Each write judged on its own anchors: the baselines up to it, and the
+   * target of every write of the chain that went out.
+   */
+  function judgeLive(
+    first: AdmittedCommand,
+    chain: readonly AdmittedCommand[],
+    seen: HeardAnswer & { readonly answer: LiveAnswer },
+  ): Judgement {
+    const value = heldValue(first.intent, seen.answer);
+    const superseded: AdmittedCommand[] = [];
+    const echoed: AdmittedCommand[] = [];
+    const anchors = new Set(
+      chain
+        .filter((command) => phaseOf(command) !== "unsent")
+        .map((command) => targetOf(command.intent)),
+    );
+    let identity: LaneArtifactIdentity | null = null;
+    for (const command of chain) {
+      const { baseline } = command.intent.lane;
+      if (baseline !== null) {
+        anchors.add(baseline.value);
+        identity = baseline.identity;
+      }
+      const phase = phaseOf(command);
+      if (identity === null) continue;
+      if (
+        !sameLaneIdentity(identity, seen.answer.identity) ||
+        !anchors.has(value)
+      ) {
+        if (isSettleable(command)) superseded.push(command);
+      } else if (
+        phase === "unknown" &&
+        targetOf(command.intent) === value &&
+        heardAfterDispatch(command, seen)
+      ) {
+        echoed.push(command);
+      }
+    }
+    const tail = chain.at(-1);
+    const done =
+      tail !== undefined &&
+      targetOf(tail.intent) === value &&
+      chain.every((command) => command.state === "committed");
+    return { superseded, echoed, finished: done ? chain : [] };
+  }
+
+  /** Whether evidence heard contradicts a link of the move's destination path. */
+  function contradictsPath(command: AdmittedCommand): boolean {
+    const path = command.intent.lane.destinationChain;
+    if (path === null || !refreshScope()) return false;
+    return path.some((link) => {
+      const answer = heard.get(link.artifactId)?.answer;
+      if (answer === undefined || answer.state === "unanswered") return false;
+      return (
+        answer.state !== "live" ||
+        !sameLaneIdentity(answer.identity, link.identity) ||
+        answer.parentId !== link.parentId
+      );
+    });
+  }
+
+  /** Settles every judgement's writes in one batch. */
   function settle(judgements: readonly Judgement[]): void {
     const now = environment.clock.now();
     const resolutions: {
@@ -368,7 +446,7 @@ export function createLaneWriteOutcomes(
     const timer = environment.scheduler.schedule(LANE_WRITE_SETTLE_MS, () => {
       chainTimers.delete(tail.commandId);
       if (disposed) return;
-      const current = chains().get(chainKeyOf(tail.intent)) ?? [];
+      const current = chains().get(chainKeyOf(tail)) ?? [];
       if (
         current.at(-1)?.commandId !== tail.commandId ||
         current.some((command) => command.state !== "committed")
@@ -380,18 +458,21 @@ export function createLaneWriteOutcomes(
     chainTimers.set(tail.commandId, timer);
   }
 
-  /** Forgets attempts, bounds and finished chains the queue has moved past. */
+  /** Forgets attempts, marks, bounds and chains the queue has moved past. */
   function forgetSettled(): void {
     const listed = new Map(
       queue.list().map((command) => [command.commandId, command]),
     );
-    for (const [commandId, sent] of [...sentAttempts]) {
+    for (const [commandId, attempt] of [...sentAttempts]) {
       const command = listed.get(commandId);
       const stillSent =
-        isPendingAttempt(command, sent.attempt) &&
+        isPendingAttempt(command, attempt) &&
         (command.delivery === "sending" ||
           command.delivery === "unknown-outcome");
       if (!stillSent) sentAttempts.delete(commandId);
+    }
+    for (const commandId of [...marks.keys()]) {
+      if (listed.get(commandId)?.state !== "pending") marks.delete(commandId);
     }
     for (const [commandId, armed] of [...expiries]) {
       if (!isUnknownAttempt(listed.get(commandId), armed.attempt)) {
@@ -407,18 +488,20 @@ export function createLaneWriteOutcomes(
   /** Brings attempts, bounds and chains up to the queue, then judges. */
   function follow(): void {
     forgetSettled();
+    for (const command of queue.list()) {
+      if (isAdmitted(command) && phaseOf(command) === "unknown") {
+        armExpiry(command);
+      }
+    }
     const judged = chains();
     const named = new Set(
-      [...judged.values()].map((chain) => chain[0].intent.artifactId),
+      [...judged.values()].flatMap((chain) => chain.flatMap(namedBy)),
     );
     for (const artifactId of [...heard.keys()]) {
       if (!named.has(artifactId)) heard.delete(artifactId);
     }
     const judgements: Judgement[] = [];
     for (const chain of judged.values()) {
-      for (const command of chain) {
-        if (phaseOf(command) === "unknown") armExpiry(command);
-      }
       if (chain.every((command) => command.state === "committed")) {
         armChainEnd(chain);
       }
@@ -439,49 +522,42 @@ export function createLaneWriteOutcomes(
         return;
       }
       refreshScope();
-      for (const { artifactId, answer } of evidence.pins) {
-        receipts += 1;
-        heard.set(artifactId, { answer, seq: receipts });
+      for (const { artifactId, answer, seq } of evidence.pins) {
+        heard.set(artifactId, { answer, seq });
       }
-      const named = new Set(evidence.pins.map((pin) => pin.artifactId));
-      const judgements = [...chains().values()]
-        .filter((chain) => named.has(chain[0].intent.artifactId))
-        .map(judge);
-      settle(judgements);
+      for (const mark of evidence.dispatches) {
+        const known = marks.get(mark.commandId);
+        if (known === undefined || known.attempt <= mark.attempt) {
+          marks.set(mark.commandId, mark);
+        }
+      }
+      settle([...chains().values()].map(judge));
     },
     beforeSend(command) {
       if (!isAdmitted(command)) return null;
-      const chain = chains().get(chainKeyOf(command.intent)) ?? [];
-      const { superseded } = judge(chain);
+      if (contradictsPath(command)) return { kind: "abandoned" };
+      const { superseded } = judge(chains().get(chainKeyOf(command)) ?? []);
       if (!superseded.some((other) => other.commandId === command.commandId)) {
         return null;
       }
-      // This command is the queue's head, so settling the rest of its chain
-      // here starts no other send.
-      settle([
-        {
-          superseded: superseded.filter(
-            (other) => other.commandId !== command.commandId,
-          ),
-          echoed: [],
-          finished: [],
-        },
-      ]);
+      // One batch with the rest of its chain. The queue ignores the verdict
+      // returned below for a command this has already settled.
+      settle([{ ...NO_JUDGEMENT, superseded }]);
       return {
         kind: "superseded",
         observedAtMs: environment.clock.now(),
         via: "authoritative-projection",
       };
     },
-    admitted(command) {
-      if (isAdmitted(command)) heard.delete(command.intent.artifactId);
+    admit(command) {
+      if (!isAdmitted(command) || !isWellFormed(command)) return false;
+      for (const artifactId of namedBy(command)) heard.delete(artifactId);
+      return true;
     },
     sent(command) {
-      if (!isAdmitted(command)) return;
-      sentAttempts.set(command.commandId, {
-        attempt: command.attempts,
-        after: receipts,
-      });
+      if (isAdmitted(command)) {
+        sentAttempts.set(command.commandId, command.attempts);
+      }
     },
     dispose() {
       disposed = true;
@@ -492,6 +568,7 @@ export function createLaneWriteOutcomes(
       expiries.clear();
       chainTimers.clear();
       heard.clear();
+      marks.clear();
     },
   };
 }
