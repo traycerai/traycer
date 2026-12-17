@@ -342,7 +342,7 @@ describe("the review of a new skill waiting for approval", () => {
     expect(onceAt).toBeGreaterThan(appliesAt);
     expect(matterAt).toBeGreaterThan(onceAt);
     expect(bodyAt).toBeGreaterThan(matterAt);
-    expect(within(review).getByText("Team")).toBeTruthy();
+    expect(within(review).getByText("All of Acme")).toBeTruthy();
     const matter = within(review).getByText(/name: pr-review/);
     expect(matter.tagName).toBe("PRE");
     expect(matter.textContent).toBe(

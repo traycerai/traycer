@@ -618,13 +618,23 @@ export class SkillStoreShell {
     };
   }
 
+  /**
+   * `places` searches across environments; the rest are one person's routes.
+   * Split so each method stays within the complexity limit. The answers are unchanged.
+   */
   private answerTo(
     route: SkillsRoute,
     body: Record<string, unknown>,
   ): ShellAnswer {
+    if (route === "places") return answered(this.placesAnswer(body));
+    return this.personAnswer(route, body);
+  }
+
+  private personAnswer(
+    route: Exclude<SkillsRoute, "places">,
+    body: Record<string, unknown>,
+  ): ShellAnswer {
     switch (route) {
-      case "places":
-        return answered(this.placesAnswer(body));
       case "list":
         return answered({
           skills:
