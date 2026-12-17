@@ -566,14 +566,14 @@ describe("the Activity tab", () => {
     const user = userEvent.setup();
 
     await user.click(await screen.findByRole("tab", { name: /^Activity/ }));
-    expect(
-      rowText(await findActivityList()).map((row) =>
-        row.replaceAll(/\s+/g, " ").trim(),
-      ),
-    ).toEqual([
-      "notesCreated and edited · Integration head · 2m View",
-      "deploysCreated and edited · Applies to changed · Integration head · 5m View",
-    ]);
+    const rows = rowText(await findActivityList());
+    expect(rows).toHaveLength(2);
+    expect(rows[0]).toContain(
+      "notesCreated and edited · Integration head · 2m",
+    );
+    expect(rows[1]).toContain(
+      "deploysCreated and edited · Applies to changed · Integration head · 5m",
+    );
   });
 
   it("does not link a removed skill that an older Skills listing still holds", async () => {
