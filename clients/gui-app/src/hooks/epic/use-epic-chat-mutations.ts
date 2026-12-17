@@ -18,7 +18,7 @@ import type {
   SetChatArchivedResponse,
   UpdateChatProfileRequest,
   UpdateChatProfileResponse,
-  UpdateChatRunSettingsRequestV12,
+  UpdateChatRunSettingsRequestV13,
   UpdateChatRunSettingsResponse,
 } from "@traycer/protocol/host/epic/unary-schemas";
 import type { HostClient } from "@traycer-clients/shared/host-client/host-client";
@@ -811,7 +811,7 @@ function invalidateBindingsForEpic(
 export function useEpicUpdateChatRunSettings(): UseMutationResult<
   UpdateChatRunSettingsResponse,
   HostRpcError,
-  UpdateChatRunSettingsRequestV12
+  UpdateChatRunSettingsRequestV13
 > {
   const client = useTabHostClient();
   const queryClient = useQueryClient();
@@ -819,7 +819,7 @@ export function useEpicUpdateChatRunSettings(): UseMutationResult<
     HostRpcRegistry,
     "epic.updateChatRunSettings",
     { hostId: string | null },
-    UpdateChatRunSettingsRequestV12
+    UpdateChatRunSettingsRequestV13
   >({
     client,
     method: "epic.updateChatRunSettings",

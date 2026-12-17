@@ -109,7 +109,7 @@ vi.mock("@/lib/host", () => ({
 // `use-cloud-epic-tasks-query.test.tsx` (the negotiated-version matrix), so
 // nothing is left unfalsified by pinning it here.
 vi.mock("@/hooks/host/use-host-negotiated-method-version", () => ({
-  useHostNegotiatedMethodVersion: () => ({ major: 1, minor: 6 }),
+  useHostNegotiatedMethodVersion: () => ({ major: 1, minor: 11 }),
 }));
 
 vi.mock("@/hooks/host/use-reactive-host-readiness", () => ({

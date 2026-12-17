@@ -72,14 +72,8 @@ import {
   providersListResponseSchemaV60,
 } from "@traycer/protocol/host/provider-schemas";
 import {
-  getChatRunSettingsResponseSchema,
-  getChatRunSettingsResponseSchemaV10,
-  getChatRunSettingsResponseSchemaV20,
-  getChatRunSettingsResponseSchemaV30,
-  getChatRunSettingsResponseSchemaV41,
-  getChatRunSettingsBatchResponseSchema,
-  getChatRunSettingsBatchResponseSchemaV10,
-  getChatRunSettingsBatchResponseSchemaV21,
+  getChatRunSettingsBatchResponseSchemaV22,
+  getChatRunSettingsResponseSchemaV42,
 } from "@traycer/protocol/host/epic/chat-records";
 import { FROZEN_CATALOG_LINE_SNAPSHOTS } from "./__fixtures__/frozen-catalog-lines";
 import { toCanonicalJsonSchema } from "@traycer/protocol/framework/json-schema-fingerprint";
@@ -349,39 +343,9 @@ const LIVE_FROZEN_EXPORTS = {
   "providers.usePackVersion@1.0": providersUsePackVersionResponseSchemaV10,
   // The head line: it names the LIVE response, so the next arm fails here first.
   "providers.usePackVersion@1.1": providersUsePackVersionResponseSchema,
-  // The fourth method (see the snapshot script for why it is here): its
-  // response carries the PERSISTED harness enum, it is off the released floor,
-  // and nothing local guarded it until Reasonix grew it and only the tag gate
-  // noticed.
-  "epic.getChatRunSettings@1.0": getChatRunSettingsResponseSchemaV10,
-  // 2.0 is RELEASED (the `1.3.0` tags shipped it), so it is frozen pre-`auto`
-  // rather than widened in place: it names its own hand-copied
-  // `chatRunSettingsSchemaV20`, whose `permissionMode` is pinned to
-  // `permissionModeSchemaPreAuto` for the same half-freeze reason its harness
-  // id is. Majors 3 and 4 are the only lines that may spell `auto`. What
-  // protects the released 1.0 reader is the identical pin on
-  // `chatRunSettingsSchemaV10` plus the V2->V1 bridge's existing
-  // `DOWNGRADE_UNSUPPORTED` refusal, which covers the mode dimension for free.
-  "epic.getChatRunSettings@2.0": getChatRunSettingsResponseSchemaV20,
-  // 3.0 froze when `commandcode` opened 4.0 (`1.5.0` shipped 3.0); its dump
-  // did not change by the freeze.
-  "epic.getChatRunSettings@3.0": getChatRunSettingsResponseSchemaV30,
-  // The head line: it names the LIVE response, so the next attempt to grow the
-  // settings tuple fails here first.
-  "epic.getChatRunSettings@4.0": getChatRunSettingsResponseSchema,
-  // 4.1 froze when the portable profile binding opened 4.2: its tuple carries
-  // the Ultracode request and no binding, so a released 4.1 reader never sees a
-  // key it cannot spell.
-  "epic.getChatRunSettings@4.1": getChatRunSettingsResponseSchemaV41,
-  // 1.0 froze when `commandcode` opened 2.0 (`1.5.0` shipped 1.0); its dump did
-  // not change by the freeze.
-  "epic.getChatRunSettingsBatch@1.0": getChatRunSettingsBatchResponseSchemaV10,
-  // The head line: it names the LIVE response, so the next attempt to grow a
-  // batch entry fails here first.
-  "epic.getChatRunSettingsBatch@2.0": getChatRunSettingsBatchResponseSchema,
-  // 2.1 froze when the portable profile binding opened 2.2, for the reason 4.1
-  // did above.
-  "epic.getChatRunSettingsBatch@2.1": getChatRunSettingsBatchResponseSchemaV21,
+  // Persisted harness enum lines that start at epoch 5's single installed minor.
+  "epic.getChatRunSettings@4.2": getChatRunSettingsResponseSchemaV42,
+  "epic.getChatRunSettingsBatch@2.2": getChatRunSettingsBatchResponseSchemaV22,
   "providers.list@1.0..6.0 request": providersListRequestSchemaBeforeV70,
   "providers.list@7.0 request": providersListRequestSchema,
   "providers.list@10.16..10.18 request": providersListRequestSchemaV1016,

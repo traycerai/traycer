@@ -590,59 +590,68 @@ describe("NotificationsBell", () => {
         mix: "decisions only",
         decisions: 1,
         notices: 0,
-        attention: 0,
-        label: "Notifications, 1 needs you",
-        badge: "1",
+        failures: 0,
+        label: "Notifications, 1 notification needs attention",
+        amber: null,
+        red: "1",
+      },
+      {
+        mix: "decisions and failures",
+        decisions: 1,
+        notices: 0,
+        failures: 2,
+        label: "Notifications, 3 notifications need attention",
+        amber: null,
+        red: "3",
       },
       {
         mix: "notices only",
         decisions: 0,
         notices: 2,
-        attention: 0,
+        failures: 0,
         label: "Notifications, 2 changed without approval",
-        badge: "2",
+        amber: "2",
+        red: null,
       },
       {
-        mix: "both",
-        decisions: 4,
-        notices: 2,
-        attention: 0,
-        label: "Notifications, 4 need you, 2 changed without approval",
-        badge: "6",
-      },
-      {
-        mix: "decisions and notices over a failure",
+        mix: "decisions, notices and a failure",
         decisions: 1,
         notices: 2,
-        attention: 1,
-        label: "Notifications, 1 needs you, 2 changed without approval",
-        badge: "3",
+        failures: 1,
+        label: "Notifications, 2 changed without approval",
+        amber: "2",
+        red: null,
       },
       {
         mix: "none",
         decisions: 0,
         notices: 0,
-        attention: 0,
+        failures: 0,
         label: "Notifications",
-        badge: null,
+        amber: null,
+        red: null,
       },
     ])(
-      "$mix: says $label and badges the sum",
-      ({ decisions, notices, attention, label, badge }) => {
+      "$mix: says $label, amber $amber and red $red",
+      ({ decisions, notices, failures, label, amber, red }) => {
         seedSkillBell(SKILL_BELL_USER_ID, { decisions, notices });
         // A known summary: an unknown one adds "status unavailable" to the label.
         useHostNotificationsStore.getState().applySnapshot({
           attention: { entries: [], nextCursor: null },
           recent: { entries: [], nextCursor: null },
-          summary: { unreadCount: 0, attentionCount: attention },
+          summary: { unreadCount: 0, attentionCount: failures },
         });
         mountBell(createRunnerHost(), undefined);
 
         const bell = screen.getByRole("button", { name: label });
-        const needsYouBadge = within(bell).queryByTestId(
+        const amberBadge = within(bell).queryByTestId(
           "notifications-needs-you-badge",
         );
-        expect(needsYouBadge?.textContent ?? null).toBe(badge);
+        const redBadge = within(bell).queryByTestId(
+          "notifications-attention-badge",
+        );
+        expect(amberBadge?.textContent ?? null).toBe(amber);
+        expect(redBadge?.textContent ?? null).toBe(red);
       },
     );
   });

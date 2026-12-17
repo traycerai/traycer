@@ -1,7 +1,9 @@
 import { PROFILE_DISABLED_HINT } from "@/components/providers/provider-profile-model";
 import { recordComposerAuthoredEdit } from "@/stores/composer/composer-draft-store";
-import { useUltracodeCarrierSupported } from "@/components/home/data/model-ultracode";
-import { useHostMethodSupport } from "@/hooks/host/use-host-supports-method";
+import {
+  useHostMethodSchemaVersion,
+  useHostMethodSupport,
+} from "@/hooks/host/use-host-supports-method";
 import { useChatPrestartRuntime } from "@/hooks/chats/use-chat-prestart-runtime";
 import { useAccountContextStore } from "@/stores/auth/account-context-store";
 import {
@@ -627,10 +629,9 @@ function useChatComposerToolbar(input: ChatComposerToolbarInput): {
     input.fallbackSettingsSeed,
     hostClient,
   );
-  const settingsWriteSupported = useUltracodeCarrierSupported(
-    input.hostId,
-    "epic.updateChatRunSettings",
-  );
+  const settingsWriteSupported =
+    useHostMethodSchemaVersion(input.hostId, "epic.updateChatRunSettings") !==
+    null;
   const { onSettingsChange } = input;
   const accountReady = useRef(input.defaultsSignedOutAccount !== true);
   const deferredEdit = useRef(false);

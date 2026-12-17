@@ -8,8 +8,8 @@ import {
 export type BellMark = "needsYou" | "attention" | "unknown" | "quietDot" | null;
 
 /**
- * The amber count of tasks, skill decisions and changed-without-approval
- * lines; else the red count of what needs attention, failures among it; else
+ * The amber count of tasks and changed-without-approval lines; else the red
+ * count of what needs attention, skill decisions and failures among it; else
  * the hollow `unknown` dot; else the quiet dot for anything unread.
  */
 export function bellMarkOf(

@@ -2,10 +2,12 @@ import {
   useEffect,
   useEffectEvent,
   useLayoutEffect,
+  useRef,
   useState,
   useSyncExternalStore,
   type Dispatch,
   type ReactNode,
+  type RefObject,
   type SetStateAction,
 } from "react";
 import { useQueryClient } from "@tanstack/react-query";
@@ -26,8 +28,10 @@ import {
   acknowledgeSettingsOpenIntent,
   skillReviewStillAsked,
   useSkillReviewAsked,
+  type SkillPageOpen,
   type SkillReviewIntent,
 } from "@/stores/tabs/settings-open-intent-store";
+import { PANEL_PANE_SELECTOR } from "@/components/settings/use-settings-anchor-reveal";
 import { ActivityTab, ActivityTabDot } from "./activity-tab";
 import { ReviewHistoryEntry } from "./review-history-entry";
 import { DeletedSkillsTab } from "./deleted-skills-tab";
@@ -52,7 +56,7 @@ import {
   type ShownOverList,
 } from "./skill-open-selection";
 import { RemovedSkillDialog, SkillDialog } from "./skill-dialog";
-import { useAskedActivity } from "./use-asked-activity";
+import { useAskedPage } from "./use-asked-page";
 import { SkillChangeReviewDialog } from "./skill-change-review-dialog";
 import { useSkillWriteOnItsWay } from "@/hooks/skill-store/use-skill-store-writes";
 import { sayChangedWhileLooking } from "@/lib/skill-store/skill-store-words";
@@ -135,12 +139,16 @@ export function SkillsForPick(props: {
     currentDeleted,
     setTab,
   });
-  // The bell's line moves to Activity as a press on its tab does.
-  const activityOpen = useAskedActivity(environmentId, () => {
-    setTab("activity");
+  // A bell row about the environment moves to its tab as a press on the tab
+  // does: Activity for the changed-without-approval line; Skills for several
+  // skills waiting, whose Needs approval list leads that tab, with nothing
+  // open over it.
+  const pageOpen = useAskedPage(environmentId, (asked) => {
+    setTab(asked.opens === "activity" ? "activity" : "skills");
     clearReview();
     setOpen(null);
   });
+  const page = useNeedsApprovalFromTop(pageOpen);
   useReviewWithoutComputer({
     noComputer: listing.noComputer,
     deletedRefused,
@@ -155,6 +163,7 @@ export function SkillsForPick(props: {
   return (
     <>
       <Tabs
+        ref={page}
         value={tab}
         onValueChange={(value) => {
           setTab(value);
@@ -209,7 +218,7 @@ export function SkillsForPick(props: {
         </TabsContent>
         <TabsContent value="activity">
           <ActivityTab
-            key={activityOpen}
+            key={pageOpen?.opens === "activity" ? pageOpen.id : null}
             pick={props.pick}
             listing={listing}
             onOpen={openManually}
@@ -446,6 +455,25 @@ function sourceRow(
   return inUse === undefined
     ? null
     : { skill: inUse, opens: { kind: "skill", skillId: inUse.skillId } };
+}
+
+/**
+ * Each press of the bell's row for several skills waiting brings the Settings
+ * pane back to its top, where Needs approval leads the Skills tab: Settings
+ * open as a tab may have been left scrolled down that tab. The returned ref
+ * goes on the page, so the pane found is the one around it.
+ */
+function useNeedsApprovalFromTop(
+  pageOpen: SkillPageOpen | null,
+): RefObject<HTMLDivElement | null> {
+  const page = useRef<HTMLDivElement>(null);
+  const askedId = pageOpen?.opens === "needs approval" ? pageOpen.id : null;
+  useEffect(() => {
+    if (askedId === null) return;
+    const pane = page.current?.closest(PANEL_PANE_SELECTOR);
+    if (pane !== null && pane !== undefined) pane.scrollTop = 0;
+  }, [askedId]);
+  return page;
 }
 
 /**

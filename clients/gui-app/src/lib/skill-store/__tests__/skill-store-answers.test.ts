@@ -47,7 +47,10 @@ const IN_USE = {
 };
 
 function nameOfOnly(skill: Record<string, unknown>): string {
-  const [listed] = skillListSchema.parse({ skills: [skill] }).skills;
+  const [listed] = skillListSchema.parse({
+    newSkillsFrozen: false,
+    skills: [skill],
+  }).skills;
   return skillName(listed);
 }
 
@@ -55,6 +58,7 @@ describe("the list answer's built-in fields", () => {
   it("keeps the list's reviewer, a built-in's name and settled version, and a Traycer author", () => {
     const parsed = skillListSchema.parse({
       reviewer: true,
+      newSkillsFrozen: false,
       skills: [
         wireSkill({
           inUse: { ...IN_USE, name: "bundled" },
@@ -79,6 +83,7 @@ describe("the list answer's built-in fields", () => {
 
   it("reads an answer from a server that sends none of them as an ordinary list", () => {
     const parsed = skillListSchema.parse({
+      newSkillsFrozen: false,
       skills: [
         wireSkill({
           inUse: IN_USE,
@@ -96,6 +101,7 @@ describe("the list answer's built-in fields", () => {
 
   it("keeps the built-in a copy under another name follows", () => {
     const [skill] = skillListSchema.parse({
+      newSkillsFrozen: false,
       skills: [
         wireSkill({
           inUse: IN_USE,

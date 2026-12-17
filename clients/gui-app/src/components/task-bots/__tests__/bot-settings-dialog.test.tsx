@@ -113,10 +113,10 @@ const NEW_CHAT_ID = "bot-settings-new-chat";
 const HOST_ID = mockLocalHostEntry.hostId;
 
 const MANIFEST = {
-  "epic.getChatRunSettings": { major: 1, minor: 0, supportedMajors: [1] },
+  "epic.getChatRunSettings": { major: 4, minor: 2, supportedMajors: [4] },
   "epic.setChatAppearance": { major: 1, minor: 0, supportedMajors: [1] },
   "epic.setChatDescription": { major: 1, minor: 0, supportedMajors: [1] },
-  "epic.updateChatRunSettings": { major: 1, minor: 0, supportedMajors: [1] },
+  "epic.updateChatRunSettings": { major: 1, minor: 3, supportedMajors: [1] },
   "epic.renameChat": { major: 1, minor: 1, supportedMajors: [1] },
   "epic.deleteChat": { major: 1, minor: 2, supportedMajors: [1] },
   "epic.setChatArchived": { major: 1, minor: 1, supportedMajors: [1] },

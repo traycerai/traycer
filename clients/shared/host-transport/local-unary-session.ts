@@ -36,6 +36,7 @@ import {
 import { asHostAnswer } from "./host-door-state";
 import { localShutdownResponseRefusal } from "./local-shutdown-refusal";
 import type { TimerHandle } from "./timer-handle";
+import { responseTimeoutMessage } from "./transport-config";
 import {
   decodeResponsePayloadWithContext,
   extractBearerOrThrowRpcError,
@@ -916,7 +917,7 @@ export class LocalUnarySession<Registry extends VersionedRpcRegistry> {
     }
     const error = new HostTransportFailureError({
       code: "RPC_ERROR",
-      message: `WebSocket frame timed out after ${entry.responseTimeoutMs}ms`,
+      message: responseTimeoutMessage(entry.responseTimeoutMs),
       requestId: entry.requestId,
       method: entry.method,
       fatalDetails: null,

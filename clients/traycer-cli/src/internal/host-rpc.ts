@@ -10,6 +10,7 @@ import {
   isManagedCliAuth,
   isManagedSignIn,
   managedSignInRefusal,
+  managedAnswerLate,
   managedHostStopped,
   managedWaiting,
   managedUnavailable,
@@ -70,7 +71,10 @@ import {
   NO_RETRY_TRANSPORT_POLICY,
   type TransportRetryPolicy,
 } from "../../../shared/host-transport/retrying-messenger";
-import { DEFAULT_DIAL_TIMEOUT_MS } from "../../../shared/host-transport/transport-config";
+import {
+  DEFAULT_DIAL_TIMEOUT_MS,
+  isResponseTimeoutMessage,
+} from "../../../shared/host-transport/transport-config";
 import {
   HostCapabilityMissingError,
   HostRpcError,
@@ -1059,6 +1063,14 @@ async function requestWithManagedHostAuth<
       if (refusal.fatalDetails?.retryable === true)
         throw managedUnavailable(true);
     }
+    // The door answered the open, so the account was confirmed; only the
+    // answer to the request itself is late.
+    if (
+      refusal instanceof HostTransportFailureError &&
+      mayHaveReachedHost(refusal) &&
+      isResponseTimeoutMessage(refusal.message)
+    )
+      throw managedAnswerLate(method);
     if (refusal instanceof HostTransportFailureError)
       throw managedUnavailable(true);
     if (refusal instanceof HostRpcError && refusal.code === "UNAUTHORIZED")
