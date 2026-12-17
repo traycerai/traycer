@@ -14,6 +14,7 @@
  * predecessor's frames arriving at a live successor; a throw here would be an
  * unhandled error inside a `message` listener with no route back to anyone.
  */
+import type { EpicStateDeclarationSession } from "@traycer-clients/shared/host-transport/epic-state-stream-client";
 import type { SchemaVersion } from "@traycer/protocol/framework/versioned-stream-rpc";
 import type { HostStreamRpcRegistry } from "@traycer/protocol/host/registry";
 import type { FatalErrorDetails } from "@traycer/protocol/framework/ws-protocol";
@@ -70,6 +71,7 @@ export interface WorkerStreamClientHandle {
   ): void;
   /** The per-session negotiated version, pushed before its status. */
   deliverSessionVersion(streamId: number, version: SchemaVersion | null): void;
+  deliverStateDeclaration(streamId: number): void;
   /** Client-wide versions, support and the doc arm. */
   deliverManifest(manifest: StreamProxyManifest): void;
   /** The last manifest main pushed, or `null` before the first. */
@@ -95,6 +97,7 @@ interface ProxiedSession {
     openRequestSent: boolean,
   ) => void;
   setVersion(version: SchemaVersion | null): void;
+  noteStateDeclaration(): void;
   /** Re-reads a params provider, if this session has one, and returns it. */
   readParams(): { readonly has: boolean; readonly params: unknown };
   markClosed(): void;
@@ -125,7 +128,12 @@ export function createWorkerStreamClient(
     let openRequestSent = false;
     let closed = false;
 
-    const session: IStreamSession = {
+    let stateDeclarations = 0;
+    let stateRedeclareHandler: (() => void) | null = null;
+    const session: EpicStateDeclarationSession = {
+      onStateRedeclare(handler): void {
+        stateRedeclareHandler = handler;
+      },
       sendClientFrame(envelope, binaryPayload): void {
         if (closed) return;
         const prepared =
@@ -184,6 +192,10 @@ export function createWorkerStreamClient(
       setVersion: (version) => {
         negotiated = version;
       },
+      noteStateDeclaration: () => {
+        stateDeclarations += 1;
+        if (stateDeclarations > 1) stateRedeclareHandler?.();
+      },
       readParams: () =>
         withParamsProvider
           ? { has: true, params: readParams() }
@@ -217,11 +229,19 @@ export function createWorkerStreamClient(
       method: Method,
       paramsProvider: StreamParamsProvider<HostStreamRpcRegistry, Method>,
     ): IStreamSession {
-      // `null`, and it has to be: the negotiation happens on MAIN, and this
-      // provider runs here in the worker so its value can be pushed across
-      // ahead of a re-declare (`StreamProxyOpen.withParamsProvider`). Every
-      // method this proxy carries is single-major, so no consumer of the
-      // argument is reachable through it - see `StreamParamsProvider`.
+      if (method === "epic.state.subscribe") {
+        // The state open shape varies by major. Main picks the candidate for
+        // the actual wire version, including after re-declare.
+        return open(
+          method,
+          () => ({
+            state1: paramsProvider({ major: 1, minor: 0 }),
+            state2: paramsProvider({ major: 2, minor: 0 }),
+          }),
+          true,
+        );
+      }
+      // Other proxied methods have a single supported major.
       return open(method, () => paramsProvider(null), true);
     },
     getMethodSchemaVersion<Method extends keyof HostStreamRpcRegistry & string>(
@@ -276,6 +296,9 @@ export function createWorkerStreamClient(
     },
     deliverSessionVersion(streamId, version): void {
       sessions.get(streamId)?.setVersion(version);
+    },
+    deliverStateDeclaration(streamId): void {
+      sessions.get(streamId)?.noteStateDeclaration();
     },
     deliverManifest(manifest): void {
       lastManifest = manifest;

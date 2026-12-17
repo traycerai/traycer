@@ -36,6 +36,7 @@ import type {
 import {
   EPIC_WORKER_STREAM_METHODS,
   OPEN_PARAMS_PARSERS,
+  parseStateOpenParams,
   parseStreamProxyFrame,
   STREAM_PROXY_CANNOT_PIN_CODE,
   STREAM_PROXY_UNKNOWN_METHOD_CODE,
@@ -112,7 +113,19 @@ function subscribeProxied(
   guarded: boolean,
   params: unknown,
   paramsProvider: (() => unknown) | null,
+  onStateDeclaration: () => void,
 ): IStreamSession | null {
+  if (method === "epic.state.subscribe") {
+    return streams.subscribeWithParamsProvider(method, (version) => {
+      const answer = parseStateOpenParams(
+        paramsProvider === null ? params : paramsProvider(),
+        version,
+        paramsProvider !== null,
+      );
+      onStateDeclaration();
+      return answer;
+    });
+  }
   if (!guarded) {
     return paramsProvider === null
       ? streams.subscribe(method, OPEN_PARAMS_PARSERS[method](params))
@@ -271,13 +284,21 @@ export function createStreamProxyHost(
           // time, so a pushed params value is validated on the same path as the
           // opening one rather than trusted because it arrived later.
           heldParams.set(streamId, params);
-          const epicId =
-            method !== "artifact.subscribe" &&
+          const timingParams =
+            method === "epic.state.subscribe" &&
+            withParamsProvider &&
             typeof params === "object" &&
             params !== null &&
-            "epicId" in params &&
-            typeof params.epicId === "string"
-              ? params.epicId
+            "state1" in params
+              ? params.state1
+              : params;
+          const epicId =
+            method !== "artifact.subscribe" &&
+            typeof timingParams === "object" &&
+            timingParams !== null &&
+            "epicId" in timingParams &&
+            typeof timingParams.epicId === "string"
+              ? timingParams.epicId
               : null;
           const mark =
             epicId === null
@@ -300,6 +321,11 @@ export function createStreamProxyHost(
                   // invokes it synchronously and a bridge round trip is not.
                   () => heldParams.get(streamId) ?? params
                 : null,
+              () =>
+                push(
+                  { kind: "stream/state-declaration", streamId },
+                  NO_TRANSFER,
+                ),
             );
           } catch (error) {
             mark?.failed();

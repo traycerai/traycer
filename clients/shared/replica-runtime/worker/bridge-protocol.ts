@@ -194,8 +194,11 @@ import type { ChatRecordDelta } from "../../host-transport/chat-records-stream-c
  * Version 28 adds `retry-chat-migration` and its `main/lane-unary` request. A
  * v27 worker throws on the unknown command, which is fatal for the runtime.
  * (It was 26 until main took 26 and 27.)
+ *
+ * Version 29 carries both state-resume candidates in provider-form params.
+ * Main chooses by wire major and reports each state declaration to the worker.
  */
-export const RUNTIME_BRIDGE_PROTOCOL_VERSION = 28;
+export const RUNTIME_BRIDGE_PROTOCOL_VERSION = 29;
 
 /**
  * The runtime facts main's books read between settlements.
@@ -351,6 +354,7 @@ export type MainToWorkerEvent =
       readonly version: StreamProxySessionVersion;
     }
   | { readonly kind: "stream/status"; readonly status: StreamProxyStatus }
+  | { readonly kind: "stream/state-declaration"; readonly streamId: number }
   | {
       /**
        * Client-wide versions, per-method support, and the doc arm - one event
@@ -925,6 +929,7 @@ const MAIN_TO_WORKER_EVENT_COVERAGE: {
   "stream/frame": true,
   "stream/session-version": true,
   "stream/status": true,
+  "stream/state-declaration": true,
   "stream/manifest": true,
   "accounting/demote": true,
   "runtime/command": true,

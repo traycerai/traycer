@@ -63,6 +63,7 @@ describe("the closed method union", () => {
       CLIENT_SERVED_STREAM_MAJORS,
     );
     for (const method of EPIC_WORKER_STREAM_METHOD_LIST) {
+      if (method === "epic.state.subscribe") continue;
       const advertised = manifest[method];
       const methodRegistry: unknown = hostStreamRpcRegistry[method];
       expect(isRecord(methodRegistry)).toBe(true);
@@ -122,13 +123,15 @@ describe("the bridge vocabulary and its version", () => {
     // 26 allows the renderer to repeat an unanswered held-body prepare.
     // 27 returns only captured bodies and their completeness in a carry
     // manifest. 28 sends the chat migration's Try again.
-    expect(RUNTIME_BRIDGE_PROTOCOL_VERSION).toBe(28);
+    // 29 carries separate state open candidates for the two wire majors.
+    expect(RUNTIME_BRIDGE_PROTOCOL_VERSION).toBe(29);
     expect(MAIN_TO_WORKER_EVENT_KINDS).toEqual([
       "bootstrap",
       "current-user",
       "stream/frame",
       "stream/session-version",
       "stream/status",
+      "stream/state-declaration",
       "stream/manifest",
       "accounting/demote",
       "runtime/command",

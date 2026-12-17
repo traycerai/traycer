@@ -36,13 +36,10 @@ type ExtractOpenRequest<MethodRegistry> =
  * that serves one line ignores it, so widening this cost existing providers
  * nothing.
  *
- * `null` means the transport cannot report a version: it is the runtime
- * worker's stream proxy, which invokes the provider on the WORKER side and
- * pushes the value across, where the negotiation is main's to observe. A
- * provider that gets `null` must answer with what it would send before any
- * handshake - its newest line - and never guess an older one; the proxy
- * carries only single-major epic methods, so no multi-major consumer is
- * reached through it.
+ * `null` means the transport cannot report a version. The runtime worker
+ * proxy uses it for single-major methods whose provider is evaluated before
+ * main negotiates. For multi-major state opens it sends candidates for both
+ * majors, and main picks by the actual negotiated version.
  */
 export type StreamParamsProvider<
   Registry extends VersionedStreamRpcRegistry,

@@ -19,6 +19,7 @@ import {
   type OccupiedWriteFields,
 } from "../write-field-key";
 import type { EpicAdapterArm } from "./epic-adapter-selection";
+import type { EpicArtifactPair } from "@traycer/protocol/host/epic/artifact-pair";
 import {
   EMPTY_CHAT_MIGRATION_SLICE,
   type ChatMigrationSlice,
@@ -491,6 +492,14 @@ export const INITIAL_CONTROL_PROJECTION: EpicControlProjection = Object.freeze({
  */
 export type PoolTaskUnserved = "lanes" | "task";
 
+export interface ArtifactRecordMode {
+  readonly pair: EpicArtifactPair;
+  readonly authorityEpoch: string;
+  readonly replicaGeneration: number;
+  /** The matched subscription cycle within this runtime. */
+  readonly cycle: number;
+}
+
 /**
  * Everything the three planes publish, as one object.
  *
@@ -502,6 +511,7 @@ export type PoolTaskUnserved = "lanes" | "task";
  */
 export interface EpicRuntimeProjection
   extends EpicRecordsProjection, EpicRoomsProjection, EpicControlProjection {
+  readonly artifactRecordMode: ArtifactRecordMode | null;
   /** Lead snapshot publication only. Removed before applying the store patch. */
   readonly snapshotAppliedAt?: number;
   /** Viewer generation whose full chat-record answer reached this worker. */
