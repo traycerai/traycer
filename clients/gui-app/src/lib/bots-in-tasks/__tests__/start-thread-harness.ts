@@ -4,7 +4,7 @@
  * drafts, and the helpers that read the draft tabs a press opens.
  */
 import "fake-indexeddb/auto";
-import "./start-thread-stubs";
+import { mockChatDraftStoreCreate } from "./start-thread-stubs";
 import { IDBFactory } from "fake-indexeddb";
 import { afterEach, beforeEach, vi } from "vitest";
 import { cleanup } from "@testing-library/react";
@@ -117,6 +117,7 @@ export interface App {
 async function bootApp(): Promise<App> {
   vi.resetModules();
   globalThis.indexedDB = new IDBFactory();
+  mockChatDraftStoreCreate();
   const [
     manifests,
     startThread,

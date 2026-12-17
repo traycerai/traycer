@@ -350,13 +350,13 @@ describe("sweeping the drafts of closed tabs", () => {
     });
     try {
       const closed = await inState(store, USER, "unsent");
+      const markedOpenDuringSweep = await inState(store, USER, "unsent");
       const liveOpenIds = new Set<string>();
 
       const sweeping = store.sweepClosedChatDrafts(USER, () => liveOpenIds);
       await snapshotStarted.promise;
 
       const createdDuringSweep = await store.createChatDraft(TARGET, null);
-      const markedOpenDuringSweep = await inState(store, USER, "unsent");
       liveOpenIds.add(markedOpenDuringSweep.id);
 
       snapshotAnswer.resolve([]);

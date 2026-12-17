@@ -838,6 +838,80 @@ describe("an edit made while the first Send is out", () => {
     expect(after.content).toEqual(doc("sent words, then more"));
     expect(after.issue).toMatchObject({ code: "unsent", retryable: false });
   });
+
+  it("folds an unpersisted edit from readPendingEdit atomically and saves the receipt even when flushLocalDraft rejects", async () => {
+    const r = await rig();
+
+    // Unpersisted keystroke remaining after flushLocalDraft resolves.
+    const draftMidFlush = await typed(r, THREAD_TARGET, "sent words");
+    const markSavedMidFlush = vi.fn();
+    await r.send.sendChatDraft(draftMidFlush, {
+      settings: null,
+      workspaceMode: null,
+      flushLocalDraft: () => Promise.resolve(),
+      readPendingEdit: () => ({
+        content: doc("typed during flush"),
+        selection: { from: 2, to: 2 },
+        markSaved: markSavedMidFlush,
+      }),
+      onFlushError: vi.fn(),
+      dispatch: created(draftMidFlush),
+    });
+    const afterMidFlush = await stored(r, draftMidFlush);
+    expect(afterMidFlush.destination).toBe(draftMidFlush.chatId);
+    expect(afterMidFlush.content).toEqual(doc("typed during flush"));
+    expect(afterMidFlush.issue).toMatchObject({
+      code: "unsent",
+      retryable: false,
+    });
+    expect(markSavedMidFlush).toHaveBeenCalledTimes(1);
+
+    // Rejected flushLocalDraft while readPendingEdit still holds an edit.
+    const draftRejectedWithEdit = await typed(r, THREAD_TARGET, "sent words");
+    const markSavedRejected = vi.fn();
+    const onFlushErrorWithEdit = vi.fn();
+    await r.send.sendChatDraft(draftRejectedWithEdit, {
+      settings: null,
+      workspaceMode: null,
+      flushLocalDraft: () => Promise.reject(new Error("save failed")),
+      readPendingEdit: () => ({
+        content: doc("unsaved after flush error"),
+        selection: null,
+        markSaved: markSavedRejected,
+      }),
+      onFlushError: onFlushErrorWithEdit,
+      dispatch: created(draftRejectedWithEdit),
+    });
+    const afterRejectedWithEdit = await stored(r, draftRejectedWithEdit);
+    expect(afterRejectedWithEdit.destination).toBe(
+      draftRejectedWithEdit.chatId,
+    );
+    expect(afterRejectedWithEdit.content).toEqual(
+      doc("unsaved after flush error"),
+    );
+    expect(afterRejectedWithEdit.issue).toMatchObject({
+      code: "unsent",
+      retryable: false,
+    });
+    expect(markSavedRejected).toHaveBeenCalledTimes(1);
+    expect(onFlushErrorWithEdit).not.toHaveBeenCalled();
+
+    // Rejected flushLocalDraft with nothing left to fold notifies onFlushError.
+    const draftRejectedEmpty = await typed(r, THREAD_TARGET, "sent words");
+    const onFlushErrorEmpty = vi.fn();
+    await r.send.sendChatDraft(draftRejectedEmpty, {
+      settings: null,
+      workspaceMode: null,
+      flushLocalDraft: () => Promise.reject(new Error("save failed")),
+      readPendingEdit: () => null,
+      onFlushError: onFlushErrorEmpty,
+      dispatch: created(draftRejectedEmpty),
+    });
+    const afterRejectedEmpty = await stored(r, draftRejectedEmpty);
+    expect(afterRejectedEmpty.destination).toBe(draftRejectedEmpty.chatId);
+    expect(afterRejectedEmpty.issue).toBeNull();
+    expect(onFlushErrorEmpty).toHaveBeenCalledTimes(1);
+  });
 });
 
 describe("a later edit once the sent chat is here", () => {

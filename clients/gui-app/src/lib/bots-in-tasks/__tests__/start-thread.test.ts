@@ -96,13 +96,15 @@ describe("Add a bot", () => {
   it("says so, and opens nothing, when no one is signed in", async () => {
     const app = await boot();
     const { useAuthStore } = await import("@/stores/auth/auth-store");
-    const { useChatDrafts } =
+    const { createChatDraft, useChatDrafts } =
       await import("@/stores/task-bots/chat-draft-store");
     useAuthStore.setState({ profile: null });
+    vi.mocked(createChatDraft).mockClear();
     await clearToasts();
 
     app.createTaskBot();
 
+    expect(vi.mocked(createChatDraft)).not.toHaveBeenCalled();
     expect(app.draftTabs()).toEqual([]);
     expect(useChatDrafts.getState().size).toBe(0);
     expect(await errorToasts()).toEqual([
@@ -370,12 +372,15 @@ describe("a thread asked for under a bot that cannot take it", () => {
     rows: Parameters<App["putRows"]>[0],
   ): Promise<{ readonly app: App; readonly toasts: string[] }> {
     const app = await boot();
-    const { useChatDrafts } =
+    const { createChatDraft, useChatDrafts } =
       await import("@/stores/task-bots/chat-draft-store");
     app.putRows(rows);
     prepare(app);
+    vi.mocked(createChatDraft).mockClear();
     await clearToasts();
     start(app);
+    expect(vi.mocked(createChatDraft)).not.toHaveBeenCalled();
+    expect(app.draftTabs()).toEqual([]);
     expect(useChatDrafts.getState().size).toBe(0);
     return { app, toasts: await errorToasts() };
   }

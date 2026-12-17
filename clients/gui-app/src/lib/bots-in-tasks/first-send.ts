@@ -42,11 +42,25 @@ export class FirstSendValidationError extends Error {
   }
 }
 
+export interface PendingLocalDraftEdit {
+  readonly content: JsonContent;
+  readonly selection: ChatDraft["selection"];
+  readonly markSaved: () => void;
+}
+
+export interface RecoverChatDraftOptions {
+  readonly uploadFiles: ((files: ChatDraft["files"]) => Promise<void>) | null;
+  readonly flushLocalDraft: (() => Promise<void> | void) | null;
+  readonly readPendingEdit: (() => PendingLocalDraftEdit | null) | null;
+}
+
 interface FirstSend {
   settings: ChatRunSettings | null;
   workspaceMode: WorktreeBindingWorkspaceMode | null;
   content?: JsonContent;
   flushLocalDraft: (() => Promise<void> | void) | null;
+  readPendingEdit?: (() => PendingLocalDraftEdit | null) | null;
+  onFlushError?: (() => void) | null;
   dispatch: (
     request: CreateChatRequestV18,
     files: ChatDraft["files"],
@@ -273,6 +287,32 @@ async function claim(draft: ChatDraft, input: FirstSend) {
   return pending?.token === token ? pending : null;
 }
 
+async function tryFlushLocalDraft(
+  flush: (() => Promise<void> | void) | null,
+): Promise<boolean> {
+  if (flush === null) return false;
+  try {
+    await flush();
+    return false;
+  } catch {
+    return true;
+  }
+}
+
+function withFoldedEdit(
+  current: ChatDraft,
+  edit: PendingLocalDraftEdit | null,
+): ChatDraft {
+  return edit === null
+    ? current
+    : {
+        ...current,
+        content: edit.content,
+        selection: edit.selection,
+        revision: current.revision + 1,
+      };
+}
+
 /** The proposal remains the retry address, even after a claim redirects it. */
 export async function sendChatDraft(
   draft: ChatDraft,
@@ -296,19 +336,37 @@ export async function sendChatDraft(
   } catch (error) {
     outcome = failure(error);
   }
-  if (input.flushLocalDraft !== null) await input.flushLocalDraft();
+  const flushFailed = await tryFlushLocalDraft(input.flushLocalDraft);
+  const folded: { edit: PendingLocalDraftEdit | null } = { edit: null };
   const saved = await changeChatDraft(pending, (current) => {
-    if (current.token !== pending.token) return current;
-    return recordOutcome(current, outcome, mismatch);
+    if (current.token !== pending.token) {
+      folded.edit = null;
+      return current;
+    }
+    folded.edit = input.readPendingEdit ? input.readPendingEdit() : null;
+    return recordOutcome(
+      withFoldedEdit(current, folded.edit),
+      outcome,
+      mismatch,
+    );
   });
-  if (
+  if (saved !== undefined && folded.edit !== null) {
+    folded.edit.markSaved();
+  } else if (flushFailed) {
+    input.onFlushError?.();
+  }
+  if (canAutoRecover(saved)) {
+    await recoverChatDraft(saved, null);
+  }
+}
+
+function canAutoRecover(saved: ChatDraft | undefined): saved is ChatDraft {
+  return Boolean(
     saved &&
     (saved.issue?.code === "unsent" || saved.transfer !== null) &&
     !saved.files.length &&
-    !saved.crops.length
-  ) {
-    await recoverChatDraft(saved, null);
-  }
+    !saved.crops.length,
+  );
 }
 
 function recordOutcome(
@@ -317,7 +375,10 @@ function recordOutcome(
   mismatch: ChatDraftAddress | null,
 ): ChatDraft {
   if (mismatch) {
-    if (mismatch.epicId === current.epicId && canRecover(current, mismatch)) {
+    if (
+      mismatch.epicId === current.epicId &&
+      canRecoverChatDraft(current, mismatch)
+    ) {
       return {
         ...current,
         destination: mismatch.chatId,
@@ -349,7 +410,10 @@ function recordOutcome(
   return { ...current, ...outcome };
 }
 
-function canRecover(saved: ChatDraft, destination: ChatDraftAddress): boolean {
+export function canRecoverChatDraft(
+  saved: Pick<ChatDraft, "userId" | "hostId">,
+  destination: ChatDraftAddress,
+): boolean {
   if (useAuthStore.getState().profile?.userId !== saved.userId) return false;
   const handle = getOpenEpicRegistry().peek(destination.epicId);
   const rows = handle?.store.getState().chats.byId;
@@ -375,14 +439,68 @@ function pendingTransferAddress(draft: ChatDraft): ChatDraftAddress | null {
   return null;
 }
 
+function normalizeRecoverOptions(
+  options:
+    | ((files: ChatDraft["files"]) => Promise<void>)
+    | RecoverChatDraftOptions
+    | null,
+): RecoverChatDraftOptions {
+  if (typeof options === "function" || options === null) {
+    return {
+      uploadFiles: options,
+      flushLocalDraft: null,
+      readPendingEdit: null,
+    };
+  }
+  return options;
+}
+
+function commitRecoveredDraft(
+  current: ChatDraft,
+  context: {
+    readonly snapshotRevision: number;
+    readonly address: ChatDraftAddress;
+    readonly readPendingEdit: (() => PendingLocalDraftEdit | null) | null;
+    edit: PendingLocalDraftEdit | null;
+  },
+): ChatDraft {
+  const { snapshotRevision, address, readPendingEdit } = context;
+  const target = pendingTransferAddress(current);
+  if (target?.epicId !== address.epicId || target.chatId !== address.chatId) {
+    context.edit = null;
+    return current;
+  }
+  context.edit = readPendingEdit ? readPendingEdit() : null;
+  if (context.edit !== null) return withFoldedEdit(current, context.edit);
+  if (
+    current.revision !== snapshotRevision ||
+    !canRecoverChatDraft(current, address) ||
+    !retainUnsentOpening(address, current.content, current.browserAnnotations)
+  )
+    return current;
+  return address.epicId === current.epicId
+    ? {
+        ...current,
+        destination: address.chatId,
+        transfer: null,
+        issue: null,
+      }
+    : { ...current, transfer: null };
+}
+
 /** Only the draft transfer may be repeated after a receipt, never the send.
  * Keep the source intact until the destination can take all of the edit. */
 export async function recoverChatDraft(
   draft: ChatDraft,
-  uploadFiles: ((files: ChatDraft["files"]) => Promise<void>) | null,
+  options:
+    | ((files: ChatDraft["files"]) => Promise<void>)
+    | RecoverChatDraftOptions
+    | null,
 ): Promise<void> {
+  const { uploadFiles, flushLocalDraft, readPendingEdit } =
+    normalizeRecoverOptions(options);
   const address = pendingTransferAddress(draft);
-  if (!address || !canRecover(draft, address)) return;
+  if (!address || !canRecoverChatDraft(draft, address)) return;
   const restore = draft.crops.length ? startImageRestore() : null;
   try {
     const files = attachedFiles(draft, draft.content);
@@ -398,32 +516,17 @@ export async function recoverChatDraft(
             throw new Error("Missing capture");
         }),
       );
-    await changeChatDraft(draft, (current) => {
-      const target = pendingTransferAddress(current);
-      if (
-        current.revision !== draft.revision ||
-        target?.epicId !== address.epicId ||
-        target.chatId !== address.chatId ||
-        !canRecover(current, address)
-      )
-        return current;
-      if (
-        !retainUnsentOpening(
-          address,
-          current.content,
-          current.browserAnnotations,
-        )
-      )
-        return current;
-      return address.epicId === current.epicId
-        ? {
-            ...current,
-            destination: address.chatId,
-            transfer: null,
-            issue: null,
-          }
-        : { ...current, transfer: null };
-    });
+    await tryFlushLocalDraft(flushLocalDraft);
+    const context = {
+      snapshotRevision: draft.revision,
+      address,
+      readPendingEdit,
+      edit: null as PendingLocalDraftEdit | null,
+    };
+    await changeChatDraft(draft, (current) =>
+      commitRecoveredDraft(current, context),
+    );
+    context.edit?.markSaved();
   } catch {
     // The durable unsent state offers another transfer, including after restart.
     return;

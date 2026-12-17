@@ -5,6 +5,7 @@ import {
   useMemo,
   useRef,
   useState,
+  useSyncExternalStore,
 } from "react";
 import { useQueryClient } from "@tanstack/react-query";
 import { useStore } from "zustand";
@@ -56,9 +57,11 @@ import { useWritePress, writePressEnded } from "@/hooks/use-write-press";
 import { useWriteSlot } from "@/hooks/use-write-slot";
 import { useWorktreeListBindingsForEpicForClient } from "@/hooks/worktree/use-worktree-list-bindings-for-epic-query";
 import {
+  canRecoverChatDraft,
   FirstSendValidationError,
   recoverChatDraft,
   sendChatDraft,
+  type PendingLocalDraftEdit,
 } from "@/lib/bots-in-tasks/first-send";
 import { makeChatOpenTileRef } from "@/lib/chats/chat-open-tile-ref";
 import {
@@ -67,12 +70,19 @@ import {
 } from "@/lib/composer/chat-run-settings";
 import { contentIsSubmittable } from "@/lib/composer/composer-content";
 import { containsPendingFileAttachment } from "@/lib/composer/file-attachments";
+import { isEmptyLandingDraftContent } from "@/lib/composer/landing-draft-empty";
 import { buildSubmittedChatJSONContent } from "@/lib/composer/tiptap-json-content";
 import { displayTitle } from "@/lib/display-title";
+import type { ChatDraftAddress } from "@/lib/drafts/chat-draft-address";
+import { getOpenEpicRegistry } from "@/lib/registries/epic-session-registry";
 import { invalidateBindingListingsExceptHeld } from "@/lib/worktree/pending-epic-create-seeds";
 import { deriveWorkspaceMode } from "@/lib/worktree/workspace-mode";
 import { useRunnerHost } from "@/providers/use-runner-host";
 import { useAuthStore } from "@/stores/auth/auth-store";
+import {
+  selectComposerDraft,
+  useComposerDraftStore,
+} from "@/stores/composer/composer-draft-store";
 import {
   readNewBotsDetailedView,
   startNewBotInView,
@@ -180,65 +190,181 @@ function ConfirmedDraft({
   );
 }
 
-function useRecoverDraft(draft: ChatDraft) {
+interface LocalDraftSync {
+  readonly flush: () => Promise<void>;
+  readonly readPendingEdit: () => PendingLocalDraftEdit | null;
+}
+
+function hasPendingRecovery(draft: ChatDraft): boolean {
+  return (
+    draft.transfer !== null ||
+    (draft.destination !== null && draft.issue?.code === "unsent")
+  );
+}
+
+function useDestinationComposerEmpty(
+  address: ChatDraftAddress | null,
+): boolean {
+  return useComposerDraftStore((s) => {
+    if (!address) return false;
+    const prior = selectComposerDraft(s.drafts, address);
+    return (
+      prior === undefined ||
+      (prior.draftId === null &&
+        prior.browserAnnotations.length === 0 &&
+        isEmptyLandingDraftContent(prior.content))
+    );
+  });
+}
+
+function useTransferTargetReady(draft: ChatDraft): boolean {
+  const transferEpicId = draft.transfer?.epicId ?? null;
+  const transferChatId = draft.transfer?.chatId ?? null;
+  const { userId, hostId } = draft;
+  const subscribe = useCallback(
+    (listener: () => void): (() => void) => {
+      if (transferEpicId === null) return () => undefined;
+      const registry = getOpenEpicRegistry();
+      let unsubscribeStore: (() => void) | null = null;
+      const bindStore = () => {
+        unsubscribeStore?.();
+        const handle = registry.peek(transferEpicId);
+        unsubscribeStore = handle ? handle.store.subscribe(listener) : null;
+      };
+      bindStore();
+      const unsubscribeRegistry = registry.subscribe(() => {
+        bindStore();
+        listener();
+      });
+      const unsubscribeAuth = useAuthStore.subscribe(listener);
+      return () => {
+        unsubscribeAuth();
+        unsubscribeRegistry();
+        unsubscribeStore?.();
+      };
+    },
+    [transferEpicId],
+  );
+  const getSnapshot = useCallback((): boolean => {
+    if (transferEpicId === null || transferChatId === null) return false;
+    return canRecoverChatDraft(
+      { userId, hostId },
+      { epicId: transferEpicId, chatId: transferChatId },
+    );
+  }, [hostId, transferChatId, transferEpicId, userId]);
+  return useSyncExternalStore(subscribe, getSnapshot, () => false);
+}
+
+function useRecoverDraft(draft: ChatDraft, localSync: LocalDraftSync | null) {
   const client = useTabHostClient();
   const put = usePutFileBlob(useDraftsPutFileBlob());
   const takePress = useWritePress();
   const { take, holder } = useWriteSlot<"move">();
-  const move = useCallback(() => {
-    const release = take("move");
-    if (!release) return;
-    const press = takePress();
-    const current = () =>
-      !writePressEnded(press) &&
-      client?.getActiveHostId() === draft.hostId &&
-      sendsAsQueueOwner(client, draft.userId);
-    void recoverChatDraft(draft, async (files) => {
-      if (!client || !current())
-        throw new Error("Reconnect to transfer attachments.");
-      await mapWithConcurrency(files, 1, (file) =>
-        uploadDraftFile({
-          file,
-          target: { hostId: draft.hostId, client },
-          put,
-          press,
-          current,
-        }),
-      );
-    }).finally(release);
-  }, [client, put, takePress, take, draft]);
+  const draftRef = useRef(draft);
+  const localSyncRef = useRef(localSync);
+  const activeRevisionRef = useRef<number | null>(null);
+  const queuedRetryRef = useRef(false);
+  const mountedRef = useRef(true);
+  useLayoutEffect(() => {
+    draftRef.current = draft;
+    localSyncRef.current = localSync;
+  });
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
+  const move = useCallback(
+    function runMove() {
+      const targetDraft =
+        useChatDrafts.getState().get(draftRef.current.id) ?? draftRef.current;
+      const release = take("move");
+      if (!release) {
+        if (
+          activeRevisionRef.current !== null &&
+          targetDraft.revision !== activeRevisionRef.current
+        ) {
+          queuedRetryRef.current = true;
+        }
+        return;
+      }
+      const movedRevision = targetDraft.revision;
+      activeRevisionRef.current = movedRevision;
+      queuedRetryRef.current = false;
+      const press = takePress();
+      const current = () =>
+        !writePressEnded(press) &&
+        client?.getActiveHostId() === targetDraft.hostId &&
+        sendsAsQueueOwner(client, targetDraft.userId);
+      const sync = localSyncRef.current;
+      void recoverChatDraft(targetDraft, {
+        uploadFiles: async (files) => {
+          if (!client || !current())
+            throw new Error("Reconnect to transfer attachments.");
+          await mapWithConcurrency(files, 1, (file) =>
+            uploadDraftFile({
+              file,
+              target: { hostId: targetDraft.hostId, client },
+              put,
+              press,
+              current,
+            }),
+          );
+        },
+        flushLocalDraft: sync ? sync.flush : null,
+        readPendingEdit: sync ? sync.readPendingEdit : null,
+      }).finally(() => {
+        activeRevisionRef.current = null;
+        release();
+        if (!mountedRef.current) return;
+        const latest =
+          useChatDrafts.getState().get(draftRef.current.id) ?? draftRef.current;
+        const shouldRetry =
+          (queuedRetryRef.current || latest.revision !== movedRevision) &&
+          hasPendingRecovery(latest);
+        queuedRetryRef.current = false;
+        if (shouldRetry) runMove();
+      });
+    },
+    [client, put, takePress, take],
+  );
   return { move, holder };
 }
 
-function usePendingTransfer(draft: ChatDraft) {
+function usePendingTransfer(draft: ChatDraft, localSync: LocalDraftSync) {
   const queryClient = useQueryClient();
   const transfer = draft.transfer;
-  const { move } = useRecoverDraft(draft);
-  const sameEpicRow = useEpicStore((s) =>
-    transfer?.epicId === draft.epicId &&
-    Object.hasOwn(s.chats.byId, transfer.chatId)
-      ? s.chats.byId[transfer.chatId]
-      : null,
-  );
+  const transferEpicId = transfer?.epicId ?? null;
+  const transferChatId = transfer?.chatId ?? null;
+  const { move, holder } = useRecoverDraft(draft, localSync);
+  const targetReady = useTransferTargetReady(draft);
+  const destinationEmpty = useDestinationComposerEmpty(transfer);
+  const eligible = targetReady && destinationEmpty;
+  const eligibleRevision = eligible ? draft.revision : -1;
   useEffect(() => {
-    if (!transfer) return;
+    if (transferEpicId === null || transferChatId === null) return;
     invalidateEpicChatRecords(queryClient, draft.hostId);
-  }, [draft.hostId, queryClient, transfer]);
+  }, [draft.hostId, queryClient, transferChatId, transferEpicId]);
   useEffect(() => {
-    if (!transfer) return;
-    if (transfer.epicId === draft.epicId && !sameEpicRow?.ownedByViewer) return;
+    if (!eligible || transferEpicId === null || transferChatId === null) return;
     move();
-  }, [draft.epicId, move, sameEpicRow, transfer]);
+  }, [eligible, eligibleRevision, move, transferChatId, transferEpicId]);
+  return { move, holder };
 }
 
 function UnsentEdit({ draft }: { draft: ChatDraft }) {
-  const started = useRef(false);
-  const { move, holder } = useRecoverDraft(draft);
+  const { move, holder } = useRecoverDraft(draft, null);
+  const destinationEmpty = useDestinationComposerEmpty(
+    draft.destination
+      ? { epicId: draft.epicId, chatId: draft.destination }
+      : null,
+  );
+  const eligibleRevision = destinationEmpty ? draft.revision : -1;
   useEffect(() => {
-    if (started.current) return;
-    started.current = true;
+    if (!destinationEmpty) return;
     move();
-  }, [move]);
+  }, [destinationEmpty, eligibleRevision, move]);
   return (
     <div className="p-4">
       {draft.issue?.message}{" "}
@@ -378,19 +504,47 @@ function useLocalDocument(initial: ChatDraft, saveFailed: () => void) {
   const flush = useCallback(() => {
     if (timer.current !== null) window.clearTimeout(timer.current);
     timer.current = null;
-    const document = dirty.current;
-    if (!document) return saving.current ?? Promise.resolve();
-    dirty.current = null;
-    const write = editChatDraft(initial, {
-      content: document,
-      selection: caret.current,
-    }).catch((error: unknown) => {
-      if (saving.current === write && !dirty.current) dirty.current = document;
-      throw error;
-    });
+    if (!dirty.current) return saving.current ?? Promise.resolve();
+    const restoreUnsaved = (document: JsonContent) => {
+      if (dirty.current === null) dirty.current = document;
+    };
+    const drain = async (): Promise<void> => {
+      if (saving.current !== null) {
+        await saving.current.catch(() => undefined);
+      }
+      while (dirty.current !== null) {
+        if (timer.current !== null) window.clearTimeout(timer.current);
+        timer.current = null;
+        const document = dirty.current;
+        const selection = caret.current;
+        dirty.current = null;
+        try {
+          await editChatDraft(initial, { content: document, selection });
+        } catch (error) {
+          restoreUnsaved(document);
+          throw error;
+        }
+      }
+    };
+    const write = drain();
     saving.current = write;
     return write;
   }, [initial]);
+  const readPendingEdit = useCallback((): PendingLocalDraftEdit | null => {
+    const document = dirty.current;
+    if (document === null) return null;
+    const selection = caret.current;
+    return {
+      content: document,
+      selection,
+      markSaved: () => {
+        if (dirty.current !== document) return;
+        dirty.current = null;
+        if (timer.current !== null) window.clearTimeout(timer.current);
+        timer.current = null;
+      },
+    };
+  }, []);
   const save = useCallback(() => {
     void flush().catch(saveFailed);
   }, [flush, saveFailed]);
@@ -404,6 +558,7 @@ function useLocalDocument(initial: ChatDraft, saveFailed: () => void) {
   return {
     content,
     flush,
+    readPendingEdit,
     onDocumentChange: (
       next: JsonContent,
       selection: ChatDraft["selection"],
@@ -519,7 +674,10 @@ function DraftEditor({ draft, active }: { draft: ChatDraft; active: boolean }) {
     draft,
     saveFailed,
   );
-  usePendingTransfer(draft);
+  const transferRecovery = usePendingTransfer(draft, {
+    flush: local.flush,
+    readPendingEdit: local.readPendingEdit,
+  });
   const selection = useStore(toolbarStore, (s) => s.selection);
   const picking = useStore(toolbarStore, (s) => s.pendingSettingsEmit);
   useComposerPickerItems({
@@ -604,6 +762,8 @@ function DraftEditor({ draft, active }: { draft: ChatDraft; active: boolean }) {
         settings,
         workspaceMode,
         flushLocalDraft: local.flush,
+        readPendingEdit: local.readPendingEdit,
+        onFlushError: saveFailed,
         dispatch: async (request, files) => {
           const current = () =>
             !writePressEnded(press) &&
@@ -659,6 +819,8 @@ function DraftEditor({ draft, active }: { draft: ChatDraft; active: boolean }) {
       problem={problem}
       retry={submit}
       pending={pending}
+      retryMove={draft.transfer !== null ? transferRecovery.move : null}
+      moving={transferRecovery.holder !== null}
       retrySave={() => {
         setProblem(null);
         void local.flush().catch(saveFailed);
@@ -802,12 +964,16 @@ function DraftNotice({
   retry,
   pending,
   retrySave,
+  retryMove,
+  moving,
 }: {
   draft: ChatDraft;
   problem: string | null;
   retry: () => void;
   pending: boolean;
   retrySave: () => void;
+  retryMove: (() => void) | null;
+  moving: boolean;
 }) {
   if (problem)
     return (
@@ -815,12 +981,31 @@ function DraftNotice({
         {problem} <Button onClick={retrySave}>Try again</Button>
       </div>
     );
-  if (!draft.issue || pending) return null;
+  if ((!draft.issue && retryMove === null) || pending) return null;
   const issue = draft.issue;
+  let issueAction = null;
+  if (issue) {
+    issueAction = issue.retryable ? (
+      <Button onClick={retry}>Retry</Button>
+    ) : (
+      <Button
+        onClick={() =>
+          reportableErrorToast(issue.message, undefined, {
+            title: "Couldn't send the opening message",
+            message: null,
+            code: issue.code ?? null,
+            source: "Composer",
+          })
+        }
+      >
+        Report
+      </Button>
+    );
+  }
   return (
     <div role="alert">
-      {issue.message}{" "}
-      {issue.code === "local-store-unavailable" ? (
+      {issue ? <>{issue.message} </> : null}
+      {issue?.code === "local-store-unavailable" ? (
         <Button
           onClick={() =>
             openLocalStoreRepair({
@@ -836,22 +1021,19 @@ function DraftNotice({
           Repair
         </Button>
       ) : null}
-      {issue.retryable ? (
-        <Button onClick={retry}>Retry</Button>
-      ) : (
-        <Button
-          onClick={() =>
-            reportableErrorToast(issue.message, undefined, {
-              title: "Couldn't send the opening message",
-              message: null,
-              code: issue.code ?? null,
-              source: "Composer",
-            })
-          }
-        >
-          Report
+      {retryMove !== null ? (
+        <Button disabled={moving} onClick={retryMove}>
+          {moving ? (
+            <AgentSpinningDots
+              className={undefined}
+              testId={undefined}
+              variant={undefined}
+            />
+          ) : null}
+          Retry moving edit
         </Button>
-      )}
+      ) : null}
+      {issueAction}
     </div>
   );
 }
