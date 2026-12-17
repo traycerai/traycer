@@ -44,9 +44,9 @@ export function parseRecordMapSnapshot(
  * Persist a map by record, writing only this window's changes. Replacing a
  * whole map from a stale window must not erase another window's new records.
  * Tombstones fence late writes and simultaneous legacy-snapshot migrations.
- * Only records `owns` names belong to the map: any other record in its
- * namespace is written by its own owner, and the map never reads, writes or
- * removes it.
+ * Only records `owns` names belong to the map: `getItem` and `setItem`
+ * ignore any other record in its namespace, which its own owner writes.
+ * `removeItem` still clears the whole namespace.
  */
 export function createRecordMapStorage(
   field: string,

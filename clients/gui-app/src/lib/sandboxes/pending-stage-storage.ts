@@ -344,7 +344,9 @@ export function readTerminalRequest(
  * Replaces `userId`'s saved request on `anchor` with `next` (`null` removes
  * it) only while it still holds `expected`: main's compare-and-set on the
  * desktop, under a lock no other window holds at once on the web. Resolves
- * whether storage now holds `next`. Without Web Locks nothing is saved.
+ * whether storage now holds `next`. Without Web Locks nothing is saved. A
+ * request another window's run holds live (`holdTerminalRequestLive`) is
+ * never removed.
  */
 export async function swapTerminalRequest(
   userId: string,
@@ -353,10 +355,30 @@ export async function swapTerminalRequest(
   next: StoredReturnedSandbox | null,
 ): Promise<boolean> {
   const key = terminalRequestKey(userId, anchor);
-  const value =
-    next === null
-      ? UNDELIVERED_SEND_TOMBSTONE
-      : JSON.stringify(returnedSandboxToJson(next));
+  if (next !== null)
+    return writeTerminalRequest(
+      key,
+      expected,
+      JSON.stringify(returnedSandboxToJson(next)),
+    );
+  const release = await takeLiveLock(liveLockName(key));
+  if (release === null) return false;
+  try {
+    return await writeTerminalRequest(
+      key,
+      expected,
+      UNDELIVERED_SEND_TOMBSTONE,
+    );
+  } finally {
+    await release();
+  }
+}
+
+async function writeTerminalRequest(
+  key: string,
+  expected: StoredReturnedSandbox | null,
+  value: string,
+): Promise<boolean> {
   const holdsExpected = (raw: string | null): boolean =>
     sameStoredReturnedSandbox(parseReturnedSandbox(parse(raw)), expected);
   try {
@@ -372,8 +394,7 @@ export async function swapTerminalRequest(
         (result.outcomes[0] === "written" || result.outcomes[0] === "unchanged")
       );
     }
-    const navigatorWithLocks: { readonly locks?: LockManager } = navigator;
-    const locks = navigatorWithLocks.locks;
+    const locks = webLocks();
     if (locks === undefined) return false;
     return await locks.request(`traycer:${key}`, () => {
       if (!holdsExpected(localStorage.getItem(key))) return false;
@@ -383,4 +404,107 @@ export async function swapTerminalRequest(
   } catch {
     return false;
   }
+}
+
+function webLocks(): LockManager | undefined {
+  const navigatorWithLocks: { readonly locks?: LockManager } = navigator;
+  return navigatorWithLocks.locks;
+}
+
+/**
+ * A run that may send a saved request's create holds it live, in one window
+ * at a time, from before it saves the request until the run ends: no other
+ * window adopts or removes the request meanwhile. Taken before the record's
+ * write lock, never while holding it.
+ */
+interface LiveHold {
+  readonly name: string;
+  owner: string;
+  readonly release: () => Promise<void>;
+}
+
+/** This window's live holds, by the surface whose run holds each. */
+const liveHolds = new Map<string, LiveHold>();
+/** A released hold's lock until the lock manager has let it go. */
+const liveReleases = new Map<string, Promise<void>>();
+/** A desktop window without Web Locks keeps its own runs apart; main's compare-and-set guards every write. */
+const localLiveNames = new Set<string>();
+
+function liveLockName(key: string): string {
+  return `traycer:terminal-live:${key}`;
+}
+
+async function takeLiveLock(
+  name: string,
+): Promise<(() => Promise<void>) | null> {
+  await liveReleases.get(name);
+  const locks = webLocks();
+  if (locks === undefined) {
+    if (!desktopUndeliveredSends() || localLiveNames.has(name)) return null;
+    localLiveNames.add(name);
+    return () => {
+      localLiveNames.delete(name);
+      return Promise.resolve();
+    };
+  }
+  const granted = Promise.withResolvers<boolean>();
+  const held = Promise.withResolvers<void>();
+  const done = locks
+    .request(name, { mode: "exclusive", ifAvailable: true }, async (lock) => {
+      granted.resolve(lock !== null);
+      if (lock !== null) await held.promise;
+    })
+    .then(
+      () => undefined,
+      () => granted.resolve(false),
+    );
+  if (!(await granted.promise)) return null;
+  return () => {
+    held.resolve();
+    liveReleases.set(name, done);
+    void done.then(() => {
+      if (liveReleases.get(name) === done) liveReleases.delete(name);
+    });
+    return done;
+  };
+}
+
+/**
+ * Takes, or keeps, the live hold on `userId`'s request on `anchor` for the
+ * run keyed `owner` on `surfaceKey`. False while another window holds it.
+ */
+export async function holdTerminalRequestLive(
+  surfaceKey: string,
+  userId: string,
+  anchor: string,
+  owner: string,
+): Promise<boolean> {
+  const name = liveLockName(terminalRequestKey(userId, anchor));
+  const held = liveHolds.get(surfaceKey);
+  if (held?.name === name) {
+    held.owner = owner;
+    return true;
+  }
+  await releaseTerminalRequestLive(surfaceKey, null);
+  const release = await takeLiveLock(name);
+  if (release === null) return false;
+  const previous = liveHolds.get(surfaceKey);
+  liveHolds.set(surfaceKey, { name, owner, release });
+  if (previous !== undefined) void previous.release();
+  return true;
+}
+
+/**
+ * Ends `surfaceKey`'s live hold: the run keyed `owner` as it ends, or
+ * (`null`) whatever the surface holds, before it retires its own request.
+ */
+export function releaseTerminalRequestLive(
+  surfaceKey: string,
+  owner: string | null,
+): Promise<void> {
+  const held = liveHolds.get(surfaceKey);
+  if (held === undefined || (owner !== null && held.owner !== owner))
+    return Promise.resolve();
+  liveHolds.delete(surfaceKey);
+  return held.release();
 }

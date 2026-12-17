@@ -30,13 +30,13 @@ function signIn(): void {
     status: "signed-in",
     contextMetadata: { userId: "user-a", username: "A" },
   });
-  onTestFinished(() =>
+  onTestFinished(() => {
     useAuthStore.setState({
       status: previous.status,
       profile: previous.profile,
       contextMetadata: previous.contextMetadata,
-    }),
-  );
+    });
+  });
 }
 
 function installLocks(): void {
@@ -70,7 +70,9 @@ describe("a terminal create key that must outlive other writers", () => {
     if (staleCopy === null) throw new Error("the draft was not saved");
 
     const answer = Promise.withResolvers<SandboxCreateFetchResult>();
-    onTestFinished(() => answer.resolve(LOST));
+    onTestFinished(() => {
+      answer.resolve(LOST);
+    });
     const first = harness(
       { createSandbox: () => answer.promise },
       true,
@@ -102,7 +104,9 @@ describe("a terminal create key that must outlive other writers", () => {
     const composer = renderHook(() =>
       useLandingReturnedSandbox(surfaceKey, draftId, true),
     );
-    onTestFinished(() => composer.unmount());
+    onTestFinished(() => {
+      composer.unmount();
+    });
     // Nothing restored means the person picks again.
     if (readStagedSandbox(surfaceKey) === null)
       useStagedSandboxStore.getState().stage(surfaceKey, target);
@@ -164,7 +168,9 @@ describe("a terminal create key that must outlive other writers", () => {
         if (this === localStorage) writeLocal(key, value);
         else writeSession(key, value);
       });
-    onTestFinished(() => spy.mockRestore());
+    onTestFinished(() => {
+      spy.mockRestore();
+    });
     const press = (): Promise<void> => {
       useStagedSandboxStore.getState().report(tabKey, { sendTaken: true });
       return runStagedSandbox(
@@ -178,10 +184,15 @@ describe("a terminal create key that must outlive other writers", () => {
     await press();
     const putsAfterFirst = saved.length;
     expect(dropped).toBe(true);
+    expect(auth.requests).toEqual([]);
 
     await press();
 
     expect(saved.length).toBeGreaterThan(putsAfterFirst);
-    expect(auth.requests.length).toBeGreaterThan(0);
+    const retriedKey = readStagedSandbox(tabKey)?.clientRequestId;
+    expect(retriedKey).toBeTruthy();
+    expect(auth.requests.map((request) => request.clientRequestId)).toEqual([
+      retriedKey,
+    ]);
   });
 });

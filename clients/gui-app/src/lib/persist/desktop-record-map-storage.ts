@@ -63,9 +63,9 @@ function storeName(name: string): UndeliveredSendStoreName {
  * reload that follows leaves no pre-clear record in memory for a later
  * continuation to act on.
  *
- * Only records `owns` names belong to the map: any other record in the
- * store is written by its own owner, and the map never reads, writes or
- * removes it.
+ * Only records `owns` names belong to the map: `getItem` and `setItem`
+ * ignore any other record in the store, which its own owner writes.
+ * `removeItem` still clears the whole store.
  */
 export function createDesktopRecordMapStorage(
   field: string,

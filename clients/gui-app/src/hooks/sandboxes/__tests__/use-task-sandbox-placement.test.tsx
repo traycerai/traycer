@@ -1,5 +1,5 @@
 import { act, renderHook } from "@testing-library/react";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import type { TaskHostsView } from "@/hooks/epic/use-task-hosts-view";
 import {
   hostLeaseFixture,
@@ -21,6 +21,16 @@ import {
   useStagedSandboxStore,
   type StagedSandboxTarget,
 } from "@/stores/composer/staged-sandbox-store";
+import { installFakeWebLocks } from "@/lib/persist/test-support/fake-web-locks";
+import { swapTerminalRequest } from "@/lib/sandboxes/pending-stage-storage";
+import { runStagedSandbox } from "@/lib/sandboxes/staged-sandbox-run";
+import {
+  harness,
+  PERSONAL_NEW,
+} from "@/lib/sandboxes/__tests__/staged-sandbox-run-harness";
+import { useTaskTerminalRequest } from "@/hooks/sandboxes/use-returned-sandbox-stage";
+import { useAuthStore } from "@/stores/auth/auth-store";
+import { tabSurfaceKey } from "@/stores/host/surface-host-selection-store";
 import {
   restingTargetFor,
   useStageTaskSandboxDefault,
@@ -319,5 +329,62 @@ describe("the task's sandbox placement", () => {
     act(() => useStagedSandboxStore.getState().stage(SURFACE, explicit));
     rerender({ host: null });
     expect(readStagedSandbox(SURFACE)?.target).toBe(explicit);
+  });
+});
+
+describe("a task tab with a saved terminal request and a resting sandbox", () => {
+  it("stages the saved request's New sandbox, not the resting one, and Open terminal sends its key", async () => {
+    const surface = tabSurfaceKey("new-terminal", "tab-saved-request");
+    const previous = useAuthStore.getState();
+    useAuthStore.setState({
+      status: "signed-in",
+      contextMetadata: { userId: "user-a", username: "A" },
+    });
+    const locks = installFakeWebLocks();
+    onTestFinished(() => {
+      useAuthStore.setState({
+        status: previous.status,
+        profile: previous.profile,
+        contextMetadata: previous.contextMetadata,
+      });
+      locks.releaseAll();
+      locks.restore();
+      useStagedSandboxStore.getState().clear(surface);
+    });
+    const saved = {
+      target: { ...PERSONAL_NEW, name: "saved-terminal" },
+      clientRequestId: "key-saved-terminal",
+      userId: "user-a",
+    };
+    expect(await swapTerminalRequest("user-a", surface, null, saved)).toBe(
+      true,
+    );
+
+    renderHook(() => {
+      useStageTaskSandboxDefault(surface, PERSONAL_STOPPED);
+      useTaskTerminalRequest(surface);
+    });
+
+    expect(readStagedSandbox(surface)).toMatchObject({
+      target: { kind: "new", name: "saved-terminal" },
+      clientRequestId: saved.clientRequestId,
+    });
+    const { auth, deps } = harness(
+      {
+        createSandbox: () => ({ kind: "network-error", detail: "reply lost" }),
+      },
+      true,
+      1_000_000,
+    );
+    useStagedSandboxStore.getState().report(surface, { sendTaken: true });
+    await runStagedSandbox(
+      surface,
+      false,
+      { taskId: TASK, resume: false },
+      { ...deps, userId: "user-a" },
+    );
+    expect(auth.requests.map((request) => request.clientRequestId)).toEqual([
+      saved.clientRequestId,
+    ]);
   });
 });

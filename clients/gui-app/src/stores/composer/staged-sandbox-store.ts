@@ -32,6 +32,7 @@ import { useAuthStore } from "@/stores/auth/auth-store";
 import {
   createPendingStageStorage,
   readTerminalRequest,
+  releaseTerminalRequestLive,
   requestPendingStageRetry,
   swapTerminalRequest,
   type PendingStageRetryRequest,
@@ -1367,7 +1368,10 @@ export function retireTerminalRequest(
     saved.clientRequestId !== stage?.clientRequestId
   )
     return;
-  void swapTerminalRequest(userId, anchor, saved, null);
+  // This surface's own run lets go first; another window's live run keeps it.
+  void releaseTerminalRequestLive(surfaceKey, null).then(() =>
+    swapTerminalRequest(userId, anchor, saved, null),
+  );
 }
 
 /** Cancel removes only a request this press saved; one held before it stays. */
@@ -1382,10 +1386,12 @@ function cancelInstalledTerminalRequest(
   )
     return;
   installedTerminalRequests.delete(surfaceKey);
-  void swapTerminalRequest(
-    installed.userId,
-    installed.anchor,
-    installed.request,
-    null,
+  void releaseTerminalRequestLive(surfaceKey, null).then(() =>
+    swapTerminalRequest(
+      installed.userId,
+      installed.anchor,
+      installed.request,
+      null,
+    ),
   );
 }

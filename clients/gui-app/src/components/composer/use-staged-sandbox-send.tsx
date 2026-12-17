@@ -82,6 +82,7 @@ import { useLandingDraftStore } from "@/stores/home/landing-draft-store";
 import { useLandingPanelStore } from "@/stores/home/landing-panel-store";
 import { useComposerSurfaceHostKey } from "@/hooks/host/use-composer-surface-host-pin";
 import {
+  isWindowComposerSurfaceKey,
   stagedSandboxPinSurfaceKey,
   useSurfaceHostSelectionStore,
 } from "@/stores/host/surface-host-selection-store";
@@ -289,9 +290,18 @@ export function openLandingStagedTerminal(
   if (stagedSandboxMoveInFlight(surfaceKey)) return { kind: "moving" };
   const draftId = useLandingDraftStore.getState().activeDraftId;
   const stage = readStagedSandbox(surfaceKey);
+  // The window's shared surface keeps a pick across drafts: a press saves it
+  // under the draft shown, not one shown before.
+  const ownerDue =
+    stage?.ownerId === null ||
+    (isWindowComposerSurfaceKey(surfaceKey) &&
+      stage?.phase === "staged" &&
+      !stage.sendTaken &&
+      stage.ownerId !== draftId);
   if (
     draftId !== null &&
-    stage?.ownerId === null &&
+    stage !== null &&
+    ownerDue &&
     stage.phase !== "handoff" &&
     stage.target.kind === "new"
   ) {
@@ -304,6 +314,8 @@ export function openLandingStagedTerminal(
     }),
   );
   if (ask.kind === "awake") {
+    // The terminal opens on the sandbox now: its saved request is done.
+    retireTerminalRequest(surfaceKey, readStagedSandbox(surfaceKey));
     markStagedSandboxInUse(surfaceKey, ask.hostId);
     const pinKey = stagedSandboxPinSurfaceKey(surfaceKey, windowSurfaceKey);
     useSurfaceHostSelectionStore.getState().setSelection(pinKey, ask.hostId);

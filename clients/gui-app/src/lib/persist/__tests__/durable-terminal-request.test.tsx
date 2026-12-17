@@ -60,12 +60,16 @@ describe("a terminal create key on the desktop", () => {
     if (!key) throw new Error("expected a terminal create key");
     expect(stagedValues().some((value) => value.includes(key))).toBe(true);
 
-    // Window 2 reloads its stage map and writes something unrelated.
+    // Window 2 reloads its stage map and writes a persisted pending-send stage.
+    const otherSend = second.pending.pendingSendSurfaceKey("window-2-other");
     await second.staged.useStagedSandboxStore.persist.rehydrate();
     second.staged.useStagedSandboxStore
       .getState()
-      .stage("composer:window-2-other", TARGET);
+      .stage(otherSend, { ...TARGET, name: "window-2-other" });
 
+    expect(
+      stagedValues().some((value) => value.includes("window-2-other")),
+    ).toBe(true);
     expect(stagedValues().some((value) => value.includes(key))).toBe(true);
 
     // A window opened later restores the tab and its Open sends the same key.
@@ -73,7 +77,9 @@ describe("a terminal create key on the desktop", () => {
     const { useTaskTerminalRequest } =
       await import("@/hooks/sandboxes/use-returned-sandbox-stage");
     const picker = renderHook(() => useTaskTerminalRequest(tab));
-    onTestFinished(() => picker.unmount());
+    onTestFinished(() => {
+      picker.unmount();
+    });
     const reopened = third.scripted.harness(
       { createSandbox: () => ({ kind: "network-error", detail: "lost" }) },
       true,

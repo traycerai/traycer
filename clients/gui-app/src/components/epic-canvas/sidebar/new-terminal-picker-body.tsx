@@ -65,6 +65,8 @@ import { useHostOptions } from "@/components/settings/host-scope/use-host-option
 import { OPEN_TERMINAL } from "@/lib/sandboxes/sandbox-strings";
 import type { ConsequencesInput } from "@/lib/sandboxes/sandbox-stage-model";
 import {
+  readStagedSandbox,
+  retireTerminalRequest,
   useStagedSandboxStore,
   type StagedSandbox,
 } from "@/stores/composer/staged-sandbox-store";
@@ -416,6 +418,8 @@ function useTerminalStagedLaunch(input: {
       epicId: input.epicId,
       open: (target: TerminalLaunchTarget) => {
         onLaunch(target);
+        // The terminal is open on the sandbox: its saved request is done.
+        retireTerminalRequest(surfaceKey, readStagedSandbox(surfaceKey));
         useStagedSandboxStore.getState().clear(surfaceKey);
       },
     }),

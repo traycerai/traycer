@@ -69,12 +69,26 @@ import { readinessCatalogue } from "@/lib/sandboxes/__tests__/sandbox-catalogue-
 import { sandboxSummaryFixture } from "@/hooks/sandboxes/__tests__/sandbox-fixtures";
 import { installFakeWebLocks } from "@/lib/persist/test-support/fake-web-locks";
 import { useAuthStore } from "@/stores/auth/auth-store";
+import {
+  readTerminalRequest,
+  swapTerminalRequest,
+} from "@/lib/sandboxes/pending-stage-storage";
 
 const sandboxInputs = vi.hoisted(() => ({
   catalogue: null as SandboxCatalogue | null,
 }));
 const hostOptionsInputs = vi.hoisted(() => ({
   hosts: null as HostScopeOption[] | null,
+}));
+const stagedSendInput = vi.hoisted(() => ({
+  current: null as {
+    readonly terminal: {
+      readonly open: (
+        target: { readonly hostId: string; readonly cwd: string },
+        provenance: "user" | "automatic",
+      ) => void;
+    } | null;
+  } | null,
 }));
 const sandboxWake = vi.hoisted(() => ({ pick: vi.fn() }));
 vi.mock("@/lib/sandboxes/sandbox-wake", async (importOriginal) => ({
@@ -166,7 +180,17 @@ vi.mock(
     ...(await importOriginal<
       typeof import("@/components/composer/use-staged-sandbox-send")
     >()),
-    useStagedSandboxSend: () => ({ intercept: () => false, line: null }),
+    useStagedSandboxSend: (input: {
+      readonly terminal: {
+        readonly open: (
+          target: { readonly hostId: string; readonly cwd: string },
+          provenance: "user" | "automatic",
+        ) => void;
+      } | null;
+    }) => {
+      stagedSendInput.current = input;
+      return { intercept: () => false, line: null };
+    },
   }),
 );
 
@@ -452,6 +476,7 @@ describe("<NewTerminalPicker />", () => {
     stubLoadedBindings();
     sandboxInputs.catalogue = null;
     hostOptionsInputs.hosts = null;
+    stagedSendInput.current = null;
     sandboxWake.pick.mockReset();
     sandboxDirectoryReady = true;
     useStagedSandboxStore.setState({ bySurface: {} });
@@ -506,13 +531,13 @@ describe("<NewTerminalPicker />", () => {
       status: "signed-in",
       contextMetadata: { userId: "user-a", username: "A" },
     });
-    onTestFinished(() =>
+    onTestFinished(() => {
       useAuthStore.setState({
         status: previousAuth.status,
         profile: previousAuth.profile,
         contextMetadata: previousAuth.contextMetadata,
-      }),
-    );
+      });
+    });
     const locks = installFakeWebLocks();
     onTestFinished(() => {
       locks.releaseAll();
@@ -573,6 +598,73 @@ describe("<NewTerminalPicker />", () => {
 
     await restart();
     expect(await press()).toEqual([key]);
+  });
+
+  it("retires the saved request when the setup line opens the terminal, so a reopened picker restores nothing", async () => {
+    const previousAuth = useAuthStore.getState();
+    useAuthStore.setState({
+      status: "signed-in",
+      contextMetadata: { userId: "user-a", username: "A" },
+    });
+    const locks = installFakeWebLocks();
+    onTestFinished(() => {
+      useAuthStore.setState({
+        status: previousAuth.status,
+        profile: previousAuth.profile,
+        contextMetadata: previousAuth.contextMetadata,
+      });
+      locks.releaseAll();
+      locks.restore();
+    });
+    mountTestSelectionAuthority({ hosts: [] });
+    sandboxInputs.catalogue = readinessCatalogue({
+      warm: 0,
+      coldCreateMeasuredMs: 60_000,
+    });
+    const tabId = useEpicCanvasStore.getState().openEpicTab("epic-1", "Epic");
+    const surfaceKey = tabSurfaceKey("new-terminal", tabId);
+    const saved = {
+      target: PERSONAL_NEW,
+      clientRequestId: "key-booting-terminal",
+      userId: "user-a",
+    };
+    expect(await swapTerminalRequest("user-a", surfaceKey, null, saved)).toBe(
+      true,
+    );
+    renderWithClient(
+      <TooltipProvider>
+        <NewTerminalPicker epicId="epic-1" tabId={tabId} onLaunched={null} />
+      </TooltipProvider>,
+    );
+    fireEvent.click(screen.getByTestId("epic-terminals-panel-add"));
+    expect(readStagedSandbox(surfaceKey)?.clientRequestId).toBe(
+      saved.clientRequestId,
+    );
+    // The setup line's Open terminal, as the picker hands it to the line.
+    await act(async () => {
+      stagedSendInput.current?.terminal?.open(
+        { hostId: SANDBOX_HOST, cwd: "/home/sandbox" },
+        "user",
+      );
+      await Promise.resolve();
+    });
+
+    expect(
+      tabTiles(tabId).filter((tile) => tile.type === "terminal"),
+    ).toHaveLength(1);
+    await vi.waitFor(() => expect(locks.heldNames()).toEqual([]));
+    cleanup();
+    usePanelHeaderMenuStore.setState({ openBySurfaceKey: {} });
+    useStagedSandboxStore.getState().clearAll();
+    await useStagedSandboxStore.persist.rehydrate();
+    renderWithClient(
+      <TooltipProvider>
+        <NewTerminalPicker epicId="epic-1" tabId={tabId} onLaunched={null} />
+      </TooltipProvider>,
+    );
+    fireEvent.click(screen.getByTestId("epic-terminals-panel-add"));
+    expect(readStagedSandbox(surfaceKey)).toBeNull();
+    expect(readTerminalRequest("user-a", surfaceKey)).toBeNull();
   });
 
   it("keeps New terminal enabled on the pool when a Personal New sandbox row can be staged", () => {

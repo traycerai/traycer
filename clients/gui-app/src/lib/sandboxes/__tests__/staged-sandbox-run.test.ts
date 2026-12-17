@@ -2758,6 +2758,9 @@ describe("terminal create keys across a restart", () => {
     expect(readStagedSandbox(terminalKey)?.clientRequestId).toBe(firstKey);
     const replacement = { ...target, name: "terminal-replacement" };
     await useStagedSandboxStore.getState().pick(terminalKey, replacement, null);
+    await vi.waitFor(() =>
+      expect(readTerminalRequest("user-a", terminalKey)).toBeNull(),
+    );
     useStagedSandboxStore.getState().report(terminalKey, { sendTaken: true });
     const next = harness(
       { createSandbox: () => refusal(502, "provider_failed") },
@@ -2905,7 +2908,9 @@ describe("terminal create keys across a restart", () => {
     );
     expect(handoff.auth.requests).toHaveLength(1);
     expect(handoff.auth.requests[0]?.clientRequestId).toBe(lostKey);
-    expect(readTerminalRequest("user-a", key)).toBeNull();
+    await vi.waitFor(() =>
+      expect(readTerminalRequest("user-a", key)).toBeNull(),
+    );
 
     store.clearAll();
     await useStagedSandboxStore.persist.rehydrate();
