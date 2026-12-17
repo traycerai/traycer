@@ -1728,7 +1728,6 @@ const providerProfileProjectionSchemaV1010 = lazySchema(() =>
 
 export const ANTIGRAVITY_LOGIN_METHODS = [
   "oauth-personal",
-  "oauth-business",
   "agent-platform",
 ] as const;
 
@@ -4532,9 +4531,9 @@ export const PROVIDERS_ANTIGRAVITY_LOGIN_METHOD_MIN_VERSION = {
 
 /**
  * `providers.startLogin@1.8` request - adds `antigravityMethod` so an
- * Antigravity CLI sign-in can choose personal Google OAuth, Gemini Enterprise,
- * or Google Cloud Application Default Credentials. Null/absent preserves
- * personal OAuth (or an existing profile's stored method).
+ * Antigravity CLI sign-in can choose personal Google OAuth or Google Cloud
+ * Application Default Credentials. Null/absent preserves personal OAuth (or an
+ * existing profile's stored method).
  */
 export const providersStartLoginRequestSchemaV18 = lazySchema(() =>
   providersStartLoginRequestSchemaV15.extend({

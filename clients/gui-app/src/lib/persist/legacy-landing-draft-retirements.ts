@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { persistKey, scopedPersistKey, STORE_KEYS } from "./keys";
+import { persistKey, STORE_KEYS } from "./keys";
 
 export const landingDraftRetirementPrefix = `${persistKey(STORE_KEYS.landingDraftRetirement)}:`;
 
@@ -14,17 +14,20 @@ const retirementSchema = z.object({
 export type LegacyLandingDraftRetirement = z.infer<typeof retirementSchema>;
 
 export function landingDraftRetirementKey(draftId: string): string {
-  return scopedPersistKey(
-    STORE_KEYS.landingDraftRetirement,
-    encodeURIComponent(draftId),
-  );
+  return landingDraftRetirementPrefix + encodeURIComponent(draftId);
 }
 
 export function readStoredLandingDraftRetirement(
   draftId: string,
 ): LegacyLandingDraftRetirement | undefined {
+  return readLandingRetirementAt(landingDraftRetirementKey(draftId));
+}
+
+export function readLandingRetirementAt(
+  key: string,
+): LegacyLandingDraftRetirement | undefined {
   try {
-    const raw = window.localStorage.getItem(landingDraftRetirementKey(draftId));
+    const raw = window.localStorage.getItem(key);
     if (raw === null) return undefined;
     const parsed = retirementSchema.safeParse(JSON.parse(raw));
     return parsed.success ? parsed.data : undefined;
@@ -34,14 +37,17 @@ export function readStoredLandingDraftRetirement(
 }
 
 export function storedLandingDraftRetirementIds(): readonly string[] {
+  return retirementIdsUnder(landingDraftRetirementPrefix);
+}
+
+export function retirementIdsUnder(prefix: string): readonly string[] {
   const ids: string[] = [];
   try {
     for (let index = 0; index < window.localStorage.length; index += 1) {
       const key = window.localStorage.key(index);
-      if (!key?.startsWith(landingDraftRetirementPrefix)) continue;
-      ids.push(
-        decodeURIComponent(key.slice(landingDraftRetirementPrefix.length)),
-      );
+      if (!key?.startsWith(prefix)) continue;
+      const id = key.slice(prefix.length);
+      if (!id.includes(":")) ids.push(decodeURIComponent(id));
     }
   } catch {
     // Receipts already read can still be offered.

@@ -114,6 +114,7 @@ declare global {
       /** The height the message box takes over the list's foot (`--transcript-end-inset`). */
       readonly setComposerInset: (px: number) => void;
       readonly hasThreadTab: () => boolean;
+      readonly hasThreadDraftTab: () => boolean;
     };
   }
 }
@@ -893,6 +894,17 @@ function Conversation(): ReactNode {
             canvas !== undefined &&
             Object.values(canvas.tilesByInstanceId).some(
               (tile) => tile?.type === "chat" && tile.id === THREAD_CHAT_ID,
+            ),
+        );
+      },
+      hasThreadDraftTab: () => {
+        const store = useEpicCanvasStore.getState();
+        return Object.values(store.canvasByTabId).some(
+          (canvas) =>
+            canvas !== undefined &&
+            Object.values(canvas.tilesByInstanceId).some(
+              (tile) =>
+                tile?.type === "chat-draft" && tile.name === "New thread",
             ),
         );
       },

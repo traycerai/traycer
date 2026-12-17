@@ -21,7 +21,12 @@ import { useAuthStore } from "@/stores/auth/auth-store";
 import { useSettingsEnvironmentPickStore } from "@/stores/settings/settings-environment-pick-store";
 import { useProvidersFocusStore } from "@/stores/settings/providers-focus-store";
 import type { ConfigurationSource } from "@/components/settings/environment/configuration-source";
-import { providerState, reachableHost } from "./mcp-skills-test-support";
+import {
+  negotiateMethods,
+  negotiateMethodsOn,
+  providerState,
+  reachableHost,
+} from "./mcp-skills-test-support";
 import type { SettingsSectionId } from "@/lib/settings-sections";
 import { setSystemTabModalApi } from "@/stores/tabs/system-tab-modal-bridge";
 import { resetNegotiatedManifests } from "@traycer-clients/shared/host-transport/negotiated-manifest-registry";
@@ -358,35 +363,93 @@ describe("Provider settings for an environment", () => {
     expect(railButton("Claude Code").getAttribute("aria-current")).toBe("true");
   });
 
-  it("orders Profiles & Limits as Profiles, then rate limits", async () => {
+  it("orders Profiles & Limits as Profiles, then the selected profile's rate limits inside the same card", async () => {
+    apiKeyPageHost.viewerId = "team-test-user";
+    const source = poolSource("editor");
     const harness = mountVerifiedTeamProvidersPage(
-      poolSource("editor"),
+      source,
       {
-        ...handlers(() => [cursorProfile("Cursor Work", 1)]),
+        ...handlers(() => [profile(true, 1)]),
+        "environment.host.list": () => ({ hosts: [reachableHost] }),
         "environment.secrets.list": () => ({
           secrets: [cursorKey],
           removed: [],
         }),
         "providers.list": () => ({
-          providers: [cursorProviderListRow()],
+          providers: [
+            {
+              ...providerState("claude-code", null),
+              enabled: true,
+              profiles: [
+                {
+                  profileId: "prof-1",
+                  kind: "managed",
+                  label: "Work",
+                  accentColor: null,
+                  enabled: true,
+                  authType: "oauth",
+                  auth: {
+                    status: "authenticated",
+                    badgeText: null,
+                    label: null,
+                    detail: null,
+                  },
+                  identity: null,
+                  usageUpdatedAt: null,
+                  rateLimitStatus: "unknown",
+                  rateLimitLimitedScopes: null,
+                  duplicateOfProfileId: null,
+                  ambientDriftNotice: null,
+                },
+              ],
+            },
+            cursorProviderListRow(),
+          ],
           native: null,
         }),
+        "host.getRateLimitUsage": () => ({
+          totalTokens: 0,
+          remainingTokens: 0,
+          providerRateLimits: {
+            provider: "claude-code" as const,
+            available: false as const,
+            reason: "not_signed_in" as const,
+          },
+        }),
       },
-      null,
+      {
+        "providers.list": { major: 10, minor: 20 },
+        "host.getRateLimitUsage": { major: 6, minor: 1 },
+      },
     );
+    negotiateMethods({
+      "providers.list": { major: 10, minor: 20 },
+      "host.getRateLimitUsage": { major: 6, minor: 1 },
+    });
+    negotiateMethodsOn(reachableHost.hostId, {
+      "providers.list": { major: 10, minor: 20 },
+      "host.getRateLimitUsage": { major: 6, minor: 1 },
+    });
+    seedLegacyProviderRecords(harness, source);
     render(<EnvironmentProviderSource />, { wrapper: harness.Wrapper });
 
     await waitFor(() => {
-      expect(railButton("Cursor").getAttribute("aria-current")).toBe("true");
+      expect(railButton("Claude Code").getAttribute("aria-current")).toBe(
+        "true",
+      );
     });
     expect(screen.queryByRole("heading", { name: "Key" })).toBeNull();
     expect(screen.queryByText("CURSOR_API_KEY")).toBeNull();
     const panel = screen.getByRole("tabpanel");
-    const labels = ["Profiles", "Rate limits"].map((name) =>
-      within(panel).getByRole("heading", { name }),
+    const profilesHeading = await within(panel).findByRole("heading", {
+      name: "Profiles",
+    });
+    const rateLimitsLabel = await within(panel).findByText("Rate limits");
+    expect(profilesHeading.closest("section")).toBe(
+      rateLimitsLabel.closest("section"),
     );
     expect(
-      labels[0]?.compareDocumentPosition(labels[1] ?? labels[0]) &
+      profilesHeading.compareDocumentPosition(rateLimitsLabel) &
         Node.DOCUMENT_POSITION_FOLLOWING,
     ).toBeTruthy();
     expect(within(panel).queryByRole("region", { name: "Key" })).toBeNull();

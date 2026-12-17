@@ -4,7 +4,7 @@
   "private": true,
   "description": "Traycer standalone desktop shell (Electron) hosting the gui-app renderer; host lifecycle is delegated to the Traycer CLI.",
   "homepage": "https://traycer.ai",
-  "license": "MIT",
+  "license": "MIT AND Unicode-3.0",
   "author": {
     "name": "Traycer AI",
     "email": "support@traycer.ai"

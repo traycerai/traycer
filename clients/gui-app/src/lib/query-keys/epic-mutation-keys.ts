@@ -4,6 +4,7 @@ export const epicMutationKeys = {
   discardCreated: () => ["epic.discardCreated"] as const,
   sweepWorktrees: () => ["epic.sweepWorktrees"] as const,
   setPinned: () => ["epic.setPinned"] as const,
+  reorderPinned: () => ["epic.reorderPinned"] as const,
   recordViewed: () => ["epic.recordViewed"] as const,
   sendQueuedInvites: () => ["epic.sendQueuedInvites"] as const,
   createChat: () => ["epic.createChat"] as const,

@@ -15,7 +15,6 @@ import {
 } from "@/stores/home/draft-runtime-registry";
 import * as landingDraftContent from "@/stores/home/landing-draft-content";
 import {
-  LANDING_DRAFT_PERSIST_KEY,
   applyLandingDraftDesktopProjection,
   applyLandingHostDelete,
   applyLandingHostDocument,
@@ -26,6 +25,11 @@ import {
 } from "@/stores/home/landing-draft-store";
 import { DesktopStateTestMain } from "@/lib/persist/__tests__/desktop-state-test-bridge";
 import { openDesktopPreferences } from "@/lib/persist/preference-storage";
+import { landingDraftKey } from "@/lib/persist";
+import { useAuthStore } from "@/stores/auth/auth-store";
+
+const TEST_OWNER = "draft-runtime-test-owner";
+const LANDING_DRAFT_PERSIST_KEY = landingDraftKey(TEST_OWNER);
 
 const PLACEMENT: DraftSubmissionPlacement = {
   refKey: "draft:test",
@@ -200,6 +204,11 @@ function spyRegistryWrites() {
 describe("DraftRuntimeRegistry", () => {
   beforeEach(() => {
     vi.useFakeTimers();
+    useAuthStore.setState({
+      status: "signed-in",
+      profile: { userId: TEST_OWNER, userName: TEST_OWNER, email: "" },
+      contextMetadata: { userId: TEST_OWNER, username: TEST_OWNER },
+    });
     draftRuntimeRegistry.resetForTesting();
     configureLandingDraftSource();
     resetLandingDraftsForTests();
@@ -211,6 +220,11 @@ describe("DraftRuntimeRegistry", () => {
     useLandingDraftStore.setState({ drafts: [], activeDraftId: null });
     vi.useRealTimers();
     vi.restoreAllMocks();
+    useAuthStore.setState({
+      status: "signed-out",
+      profile: null,
+      contextMetadata: null,
+    });
   });
 
   it("keeps two visible draft mirrors and their pending writes independent", () => {

@@ -41,7 +41,6 @@ import {
   getEpicSessionHandleHostClient,
 } from "@/lib/registries/epic-session-registry";
 import { holdArtifactBody } from "@/lib/epic-replica-reads";
-import { readNegotiatedMethodVersion } from "@/lib/host/read-negotiated-method-version";
 import { reportableErrorToast } from "@/lib/reportable-error-toast";
 import { useWritePress, writePressEnded } from "@/hooks/use-write-press";
 
@@ -123,11 +122,10 @@ function removeArtifactImagesAt(
 type AttachmentPresence = "present" | "missing" | "forbidden" | "unknown";
 
 /**
- * Asks `client`'s server for the bytes at the image's hash in its artifact.
- * `missing` is definite only from a server that tells it apart from bytes it
- * is still fetching (`1.1`); a `1.0` server, or a read that failed, says
- * nothing either way. It reads the bytes themselves, as no call answers
- * existence alone, which is why only a refusal or a lost answer asks.
+ * Asks `client`'s server for the bytes at the image's hash in its artifact. A
+ * read that failed says nothing either way. It reads the bytes themselves, as
+ * no call answers existence alone, which is why only a refusal or a lost
+ * answer asks.
  */
 async function attachmentPresence(
   client: NonNullable<ArtifactImageClient>,
@@ -135,23 +133,15 @@ async function attachmentPresence(
   artifactId: string,
   hash: string,
 ): Promise<AttachmentPresence> {
-  const hostId = client.getActiveHostId();
   try {
     const response = await client.request("epic.fetchArtifactAttachment", {
       epicId,
       artifactId,
       hash,
     });
-    if (response.ok || response.reason === "downloading") return "present";
-    const version =
-      hostId === null
-        ? null
-        : readNegotiatedMethodVersion(hostId, "epic.fetchArtifactAttachment");
-    return version !== null &&
-      version !== false &&
-      (version.major > 1 || version.minor >= 1)
-      ? "missing"
-      : "unknown";
+    return response.ok || response.reason === "downloading"
+      ? "present"
+      : "missing";
   } catch (error) {
     if (error instanceof HostRpcError && error.code === "FORBIDDEN")
       return "forbidden";

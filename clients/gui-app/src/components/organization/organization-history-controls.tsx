@@ -1,3 +1,4 @@
+import { labelNameKey } from "@traycer/protocol/host/organization/label-name";
 import { useHostQuery } from "@/hooks/host/use-host-query";
 import { MoreHorizontal, Tag } from "lucide-react";
 import {
@@ -51,11 +52,6 @@ export function OrganizationHistoryFilters(props: {
   if (!organization?.supported) return null;
   return <LabelHistoryFilters {...props} />;
 }
-function toggled(values: readonly string[], value: string) {
-  return values.includes(value)
-    ? values.filter((v) => v !== value)
-    : [...values, value];
-}
 type OrganizationFilterProps = {
   readonly search: HistorySearchState;
   readonly onSearchChange: (patch: HistorySearchPatch) => void;
@@ -76,18 +72,20 @@ function LabelHistoryFilters(props: OrganizationFilterProps) {
     options: { enabled: organization?.supported === true, staleTime: 30_000 },
   });
   const selectedLabels = props.search.labelNames ?? [];
-  const selectedLabelSet = new Set(selectedLabels);
+  const selectedLabelKeys = new Set(selectedLabels.map(labelNameKey));
   const labelNames = [
-    ...new Set([
-      ...(facets.data?.organizationFacets?.labelNames ?? []),
-      ...selectedLabels,
-    ]),
-  ].sort((a, b) => a.localeCompare(b));
+    ...new Map(
+      [
+        ...selectedLabels,
+        ...(facets.data?.organizationFacets?.labelNames ?? []),
+      ].map((name) => [labelNameKey(name), name]),
+    ),
+  ].sort(([, a], [, b]) => a.localeCompare(b));
   return (
     <FilterSection
       label="Labels"
       trailing={
-        selectedLabels.length > 1 ? (
+        selectedLabelKeys.size > 1 ? (
           <MatchModeToggle
             value={props.search.labelMode ?? "any"}
             selectedLabel="labels"
@@ -97,16 +95,20 @@ function LabelHistoryFilters(props: OrganizationFilterProps) {
       }
     >
       <div className="max-h-44 overflow-y-auto">
-        {labelNames.map((name) => (
+        {labelNames.map(([key, name]) => (
           <FilterOption
-            key={name}
+            key={key}
             label={name}
             truncateLabelFromStart={false}
             count={undefined}
-            checked={selectedLabelSet.has(name)}
+            checked={selectedLabelKeys.has(key)}
             onToggle={() =>
               props.onSearchChange({
-                labelNames: toggled(selectedLabels, name),
+                labelNames: selectedLabelKeys.has(key)
+                  ? selectedLabels.filter(
+                      (selected) => labelNameKey(selected) !== key,
+                    )
+                  : [...selectedLabels, name],
               })
             }
           />

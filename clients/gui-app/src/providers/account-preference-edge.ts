@@ -2,6 +2,7 @@ import {
   composerHarnessMemoryKey,
   composerRunSettingsKey,
   githubMentionFiltersKey,
+  historySearchKey,
   settingsSkillsPickKey,
   surfaceHostSelectionKey,
   worktreeIntentMemoryKey,
@@ -35,6 +36,7 @@ import {
 import { useComposerHarnessMemoryStore } from "@/stores/composer/composer-harness-memory-store";
 import { useComposerRunSettingsStore } from "@/stores/composer/composer-run-settings-store";
 import { useGithubMentionFilterStore } from "@/stores/composer/github-mention-filter-store";
+import { useHistorySearchStore } from "@/stores/home/history-search-store";
 import { useSkillsPickStore } from "@/stores/settings/skills-pick-store";
 import { useSurfaceHostSelectionStore } from "@/stores/host/surface-host-selection-store";
 import { useWorktreeIntentMemoryStore } from "@/stores/worktree/worktree-intent-memory-store";
@@ -89,6 +91,12 @@ function accountStore<State>(input: {
 
 /** The stores that persist through `accountPreferenceStorage`. */
 const ACCOUNT_STORES: readonly AccountStore[] = [
+  accountStore({
+    store: useHistorySearchStore,
+    nameOf: historySearchKey,
+    emailNamed: false,
+    mergesServedRecord: false,
+  }),
   accountStore({
     store: useComposerRunSettingsStore,
     nameOf: composerRunSettingsKey,

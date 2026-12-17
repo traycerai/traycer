@@ -55,7 +55,6 @@ import {
   type TaskChatRole,
 } from "@/lib/bots-in-tasks/classify-task-chat";
 import { taskChatCensus } from "@/lib/bots-in-tasks/task-chat-census";
-import { useCloudChatRowsStateKinds } from "@/lib/bots-in-tasks/unlabelled-cloud-chat";
 import {
   cloudChatOpensLive,
   makeChatOpenTileRef,
@@ -154,7 +153,6 @@ interface PartitionInputs {
   readonly ctx: CommandContext;
   readonly projection: OpenEpicState | null;
   readonly allCloudRows: ReadonlyArray<CloudChatSummaryV13>;
-  readonly statesKinds: boolean;
   readonly publicationChatIdByChatId: ReadonlyMap<string, string>;
   readonly collaboratorRows: ReadonlyArray<EpicCollaboratorView>;
   readonly activeHostId: string | null;
@@ -416,7 +414,6 @@ function classifyCloudChats(
     ctx,
     projection,
     allCloudRows,
-    statesKinds,
     publicationChatIdByChatId,
     collaboratorRows,
     defaultHostId,
@@ -433,7 +430,6 @@ function classifyCloudChats(
       : taskArtifactIds(projection);
   const cloudRoles = cloudChatRoles({
     rows: allCloudRows,
-    statesKinds,
     artifactIds,
     ownChatIds: localChatIds,
   });
@@ -893,13 +889,6 @@ export function useChatsOpenerItems(ctx: CommandContext): OpenerChatPartition {
   });
   const rawCloudRows = cloudChats.data?.chats;
   const allCloudRows = rawCloudRows ?? EMPTY_CLOUD_CHATS;
-  const statesKinds = useCloudChatRowsStateKinds({
-    taskId: epicId,
-    dataUpdatedAt: cloudChats.dataUpdatedAt,
-    isFetching: cloudChats.isFetching,
-    hasData: rawCloudRows !== undefined,
-    refetch: cloudChats.refetch,
-  });
   const localChatIds = projection?.chats.allIds ?? EMPTY_IDS;
   const recordListStore = useActiveEpicHandle(ctx.activeEpicId)?.store ?? null;
   const recordList = projection ?? EMPTY_RECORD_LIST_STATE;
@@ -937,7 +926,6 @@ export function useChatsOpenerItems(ctx: CommandContext): OpenerChatPartition {
         ctx,
         projection,
         allCloudRows,
-        statesKinds,
         publicationChatIdByChatId,
         collaboratorRows,
         activeHostId,
@@ -953,7 +941,6 @@ export function useChatsOpenerItems(ctx: CommandContext): OpenerChatPartition {
       ctx,
       projection,
       allCloudRows,
-      statesKinds,
       publicationChatIdByChatId,
       collaboratorRows,
       activeHostId,

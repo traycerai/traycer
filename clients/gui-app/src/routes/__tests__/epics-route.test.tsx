@@ -287,4 +287,30 @@ describe("/epics loader prefetch admission", () => {
     });
     expect(result.prefetchCalls).toBe(0);
   });
+
+  it("admits an unmarked incoming shell History link through the route guard", () => {
+    const beforeLoad = EpicsIndexRoute.options.beforeLoad as (args: {
+      context: {
+        getAuthSnapshot: () => {
+          status: AuthStatus;
+          contextMetadata: { readonly userId: string };
+        };
+      };
+      location: { readonly state: unknown };
+      search: Readonly<Record<string, unknown>>;
+    }) => unknown;
+
+    expect(() =>
+      beforeLoad({
+        context: {
+          getAuthSnapshot: () => ({
+            status: "signed-in",
+            contextMetadata: { userId: "test-user" },
+          }),
+        },
+        location: { state: {} },
+        search: { historyQuery: "shared link" },
+      }),
+    ).not.toThrow();
+  });
 });

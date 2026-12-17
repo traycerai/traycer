@@ -279,6 +279,64 @@ function threadDestination(
   return { kind: "thread", botChatId };
 }
 
+function sameHostLiveViewerBot(
+  bot: {
+    readonly ownedByViewer: boolean;
+    readonly userId: string | null;
+    readonly archivedAt: number | null;
+    readonly hostId: string | null;
+  },
+  source: {
+    readonly userId: string | null;
+    readonly hostId: string | null;
+  },
+  hostId: string,
+): boolean {
+  return (
+    bot.ownedByViewer &&
+    bot.userId === source.userId &&
+    bot.archivedAt === null &&
+    bot.hostId === hostId &&
+    source.hostId === hostId
+  );
+}
+
+/**
+ * Where `ChatForkDialog` routes an explicit Fork: a same-host fork of the
+ * viewer's live bot (or one of its threads) on a thread-capable computer makes
+ * a thread of that bot, while cross-host, teammate, archived, worker, older-host
+ * and unprojected forks stay plain forks.
+ */
+export function forkDestinationOf(
+  taskId: string,
+  chatId: string,
+  hostId: string,
+): SideConversation {
+  const handle = getOpenEpicRegistry().peek(taskId);
+  if (!handle) return { kind: "fork" };
+  const chats = handle.store.getState().chats.byId;
+  if (!Object.hasOwn(chats, chatId)) return { kind: "fork" };
+  const source = chats[chatId];
+  if (source.chatKind === "agent") return { kind: "fork" };
+  const botId = source.chatKind === "thread" ? source.threadOf : source.id;
+  if (!botId || !Object.hasOwn(chats, botId)) return { kind: "fork" };
+  const bot = chats[botId];
+  if (!sameHostLiveViewerBot(bot, source, hostId)) return { kind: "fork" };
+  const powers = readChatPowers(handle, bot.id, hostId);
+  if (powers !== "full")
+    return { kind: "refused", message: chatPowersNotice(powers, "bot") };
+  if (
+    bot.chatKind !== "bot" ||
+    !createsThreads(readNegotiatedMethodVersion(hostId, "epic.createChat"))
+  ) {
+    return { kind: "fork" };
+  }
+  const older = olderComputerCreateRefusal(taskId, hostId);
+  return older === null
+    ? { kind: "thread", botChatId: bot.id }
+    : { kind: "refused", message: older };
+}
+
 /**
  * Open the thread `chatId` this client is creating for `/btw` in the task's
  * side pane, as soon as it is asked. It is marked as being created, so the

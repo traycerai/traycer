@@ -72,6 +72,7 @@ export function SkillChangeReviewDialog(props: {
     beforeVersion,
     afterVersion: props.change.version,
     keepPlaces: props.change.by.traycer,
+    builtInCopy: props.skill.builtIn !== null,
   });
   const pair = `${beforeVersion ?? ""}:${props.change.version}:${String(traycerChanges)}`;
   const [drawnPair, setDrawnPair] = useState<string | null>(null);

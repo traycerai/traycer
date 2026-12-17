@@ -54,9 +54,9 @@ export function sameLandingDraftIntro(
 
 /**
  * Whether a draft with `intro` is shown while `signedInUserId` is signed in:
- * a marked draft of one account is hidden, and kept, while another account is
- * signed in. Unmarked drafts, and drafts marked while signed out, show to
- * anyone, as does any draft while no one is signed in.
+ * a marked draft of one account is hidden, and kept, while another account
+ * or no one is signed in. Unmarked drafts, and drafts marked while signed
+ * out, show to anyone.
  */
 export function landingDraftIntroShown(
   intro: LandingDraftIntro | undefined,
@@ -65,7 +65,6 @@ export function landingDraftIntroShown(
   return (
     intro === undefined ||
     intro.accountId === null ||
-    signedInUserId === null ||
     intro.accountId === signedInUserId
   );
 }
