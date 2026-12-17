@@ -683,22 +683,6 @@ describe("the settings-only retry's tuple", () => {
     expect(before.map((slot) => slot.settings)).toEqual([PRE_CLICK_SETTINGS]);
   });
 
-  it("sends no read, and falls to the stale tiers, when the client speaks for another person than the one who pressed Clone", async () => {
-    spine.setRequestContext(contextFor("someone-else"));
-    sourceComputer.answer = () =>
-      Promise.resolve({ settings: ANSWERED_SETTINGS });
-    const { requests, settled } = scriptCreateChat(checkpointUnavailable());
-
-    pressClone(FULL_ACCESS_SETTINGS);
-    await settled;
-
-    expect(sourceComputer.asked).toBe(0);
-    expect(requests.map((request) => request.settings)).toEqual([
-      null,
-      { ...FULL_ACCESS_SETTINGS, permissionMode: "supervised" },
-    ]);
-  });
-
   it("does not ask a source computer that does not serve the method", async () => {
     resetNegotiatedManifests();
     recordNegotiatedHostMethods(SOURCE_HOST, ["epic.createChat"]);

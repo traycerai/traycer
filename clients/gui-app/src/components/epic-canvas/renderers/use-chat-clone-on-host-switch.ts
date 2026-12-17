@@ -247,10 +247,13 @@ export function useChatCloneOnHostSwitch(
       },
       navigateNestedFocus,
       createChat: (request, callbacks) => {
-        createChat.mutate(request, {
-          onSuccess: callbacks.onSuccess,
-          onError: callbacks.onError,
-        });
+        createChat.mutate(
+          { ...request, expectedViewerUserId: viewerUserId },
+          {
+            onSuccess: callbacks.onSuccess,
+            onError: callbacks.onError,
+          },
+        );
       },
     });
     cancelRef.current = () => {

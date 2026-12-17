@@ -1,12 +1,21 @@
 import type { ReactNode } from "react";
 import { QueryClientProvider } from "@tanstack/react-query";
-import { act, cleanup, renderHook } from "@testing-library/react";
+import { act, cleanup, renderHook, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { HostClient } from "@traycer-clients/shared/host-client/host-client";
 import type { HostDirectoryEntry } from "@traycer-clients/shared/host-client/host-directory";
 import { MINIMUM_HOST_VERSION } from "@traycer-clients/shared/host-client/minimum-host-version";
 import { MockHostMessenger } from "@traycer-clients/shared/host-client/mock/mock-host-messenger";
 import { HostRpcError } from "@traycer-clients/shared/host-transport/host-messenger";
+import {
+  AUTHENTICATED_USER_FIXTURE_ID,
+  createAuthenticatedUserFixture,
+} from "@traycer-clients/shared/test-fixtures/authenticated-user";
+import {
+  recordNegotiatedHostMethods,
+  resetNegotiatedManifests,
+} from "@traycer-clients/shared/host-transport/negotiated-manifest-registry";
+import type { ChatRunSettings } from "@traycer/protocol/host/agent/gui/subscribe";
 import { createRequestContextFixture } from "@traycer-clients/shared/test-fixtures/request-context";
 import {
   hostRpcRegistry,
@@ -67,6 +76,29 @@ const CHAT_ID = "chat-1";
 const SOURCE_HOST = "source-host";
 const TARGET_HOST = "target-host";
 const MOVED_TO_HOST = "moved-to-host";
+const VIEWER = AUTHENTICATED_USER_FIXTURE_ID;
+const STALE_SETTINGS: ChatRunSettings = {
+  ultracode: false,
+  harnessId: "claude",
+  model: "stale-model",
+  permissionMode: "full_access",
+  reasoningEffort: null,
+  serviceTier: null,
+  agentMode: "regular",
+  profileId: null,
+};
+let sourceOnline = true;
+
+function contextFor(userId: string) {
+  const base = createAuthenticatedUserFixture(undefined);
+  return createRequestContextFixture({
+    origin: "renderer",
+    bearerToken: "tok-1",
+    user: createAuthenticatedUserFixture({
+      user: { ...base.user, id: userId },
+    }),
+  });
+}
 
 function hostEntry(hostId: string): HostDirectoryEntry {
   return {
@@ -85,7 +117,9 @@ const DIRECTORY = {
   getLocalHostId: () => null,
   list: () => Promise.resolve(KNOWN_HOSTS),
   findById: (hostId: string) =>
-    KNOWN_HOSTS.find((entry) => entry.hostId === hostId) ?? null,
+    hostId === SOURCE_HOST && !sourceOnline
+      ? null
+      : (KNOWN_HOSTS.find((entry) => entry.hostId === hostId) ?? null),
   refresh: () => Promise.resolve(KNOWN_HOSTS),
   refreshForEra: () => Promise.resolve(KNOWN_HOSTS),
   invalidateInFlightRefresh: () => undefined,
@@ -94,20 +128,43 @@ const DIRECTORY = {
 interface ReachedCreate {
   readonly hostId: string;
   readonly forked: boolean;
+  readonly settings: ChatRunSettings | null;
 }
 
 /** Every create request each computer was sent, and a promise for the
  *  settings-only retry reaching the computer Clone was pressed for. */
-function installComputers(): {
+function installComputers(deferCatalog: boolean): {
   readonly created: ReachedCreate[];
   readonly retryReachedTarget: Promise<void>;
+  readonly catalogReached: Promise<void>;
+  readonly releaseCatalog: () => void;
+  readonly sourceReads: () => number;
 } {
   const created: ReachedCreate[] = [];
   let retryReached: () => void = () => undefined;
   const retryReachedTarget = new Promise<void>((resolve) => {
     retryReached = resolve;
   });
+  let markCatalogReached: () => void = () => undefined;
+  const catalogReached = new Promise<void>((resolve) => {
+    markCatalogReached = resolve;
+  });
+  let releaseCatalog: () => void = () => undefined;
+  let sourceReads = 0;
   const messenger = new PeerMessenger();
+  messenger.addPeer(
+    SOURCE_HOST,
+    new MockHostMessenger<HostRpcRegistry>({
+      registry: hostRpcRegistry,
+      requestId: () => "req-source",
+      handlers: {
+        "epic.getChatRunSettings": () => {
+          sourceReads += 1;
+          return { settings: null };
+        },
+      },
+    }),
+  );
   for (const hostId of [TARGET_HOST, MOVED_TO_HOST]) {
     messenger.addPeer(
       hostId,
@@ -115,17 +172,29 @@ function installComputers(): {
         registry: hostRpcRegistry,
         requestId: () => `req-${hostId}`,
         handlers: {
+          "agent.gui.listHarnesses": () => {
+            if (!deferCatalog) throw new Error("catalog unavailable");
+            markCatalogReached();
+            return new Promise<never>((_resolve, reject) => {
+              releaseCatalog = () => reject(new Error("catalog unavailable"));
+            });
+          },
           "epic.createChat": (request) => {
             const forked = (request.forkSource ?? null) !== null;
-            created.push({ hostId, forked });
+            created.push({
+              hostId,
+              forked,
+              settings: request.settings ?? null,
+            });
             if (forked) {
-              throw new HostRpcError({
+              const error = new HostRpcError({
                 code: "E_FORK_CHECKPOINT_UNAVAILABLE",
                 message: "no assistant checkpoint yet",
                 requestId: "req-fork",
                 method: "epic.createChat",
                 fatalDetails: null,
               });
+              throw error;
             }
             if (hostId === TARGET_HOST) retryReached();
             return { chatId: "cloned-chat" };
@@ -140,11 +209,15 @@ function installComputers(): {
     findHostById: (hostId) => DIRECTORY.findById(hostId),
     messenger,
   });
-  spine.setRequestContext(
-    createRequestContextFixture({ origin: "renderer", bearerToken: "tok-1" }),
-  );
+  spine.setRequestContext(contextFor(VIEWER));
   mocks.spine.current = spine;
-  return { created, retryReachedTarget };
+  return {
+    created,
+    retryReachedTarget,
+    catalogReached,
+    releaseCatalog: () => releaseCatalog(),
+    sourceReads: () => sourceReads,
+  };
 }
 
 let queryClient = createAppQueryClient();
@@ -160,20 +233,24 @@ function Wrapper(props: { readonly children: ReactNode }): ReactNode {
 beforeEach(() => {
   queryClient = createAppQueryClient();
   mocks.effectiveHostId.current = TARGET_HOST;
+  sourceOnline = true;
+  recordNegotiatedHostMethods(SOURCE_HOST, ["epic.getChatRunSettings"]);
   useAuthStore.setState({
-    contextMetadata: { userId: "viewer-1", username: "viewer-1" },
+    contextMetadata: { userId: VIEWER, username: VIEWER },
   });
 });
 
 afterEach(() => {
   cleanup();
   mocks.spine.current = null;
+  resetNegotiatedManifests();
   useAuthStore.setState(useAuthStore.getInitialState(), true);
 });
 
 describe("a clone whose effective computer moves between the fork attempt and the retry", () => {
   it("sends the retry to the computer Clone was pressed for, through the real create mutation, and is not refused before it is sent", async () => {
-    const { created, retryReachedTarget } = installComputers();
+    sourceOnline = false;
+    const { created, retryReachedTarget } = installComputers(false);
     const rendered = renderHook(
       () =>
         useChatCloneOnHostSwitch({
@@ -181,7 +258,7 @@ describe("a clone whose effective computer moves between the fork attempt and th
           tabId: "tab-1",
           chatId: CHAT_ID,
           sourceHostId: SOURCE_HOST,
-          documentSettings: null,
+          documentSettings: STALE_SETTINGS,
           sourceTitle: "",
           sourceOwnerUserId: "user-1",
         }),
@@ -197,8 +274,64 @@ describe("a clone whose effective computer moves between the fork attempt and th
     await retryReachedTarget;
 
     expect(created).toEqual([
-      { hostId: TARGET_HOST, forked: true },
-      { hostId: TARGET_HOST, forked: false },
+      { hostId: TARGET_HOST, forked: true, settings: null },
+      {
+        hostId: TARGET_HOST,
+        forked: false,
+        settings: { ...STALE_SETTINGS, permissionMode: "supervised" },
+      },
+    ]);
+  });
+
+  it("sends no create or source read when the target credential differs at click", async () => {
+    const { created, sourceReads } = installComputers(false);
+    mocks.spine.current?.setRequestContext(contextFor("other-viewer"));
+    const rendered = renderHook(
+      () =>
+        useChatCloneOnHostSwitch({
+          epicId: EPIC_ID,
+          tabId: "tab-1",
+          chatId: CHAT_ID,
+          sourceHostId: SOURCE_HOST,
+          documentSettings: STALE_SETTINGS,
+          sourceTitle: "",
+          sourceOwnerUserId: "user-1",
+        }),
+      { wrapper: Wrapper },
+    );
+    act(() => {
+      rendered.result.current.clone();
+    });
+    await waitFor(() => expect(rendered.result.current.cloning).toBe(false));
+    expect(created).toEqual([]);
+    expect(sourceReads()).toBe(0);
+  });
+
+  it("sends only the fork when the RPC credential changes before the retry", async () => {
+    const { created, catalogReached, releaseCatalog } = installComputers(true);
+    const rendered = renderHook(
+      () =>
+        useChatCloneOnHostSwitch({
+          epicId: EPIC_ID,
+          tabId: "tab-1",
+          chatId: CHAT_ID,
+          sourceHostId: SOURCE_HOST,
+          documentSettings: STALE_SETTINGS,
+          sourceTitle: "",
+          sourceOwnerUserId: "user-1",
+        }),
+      { wrapper: Wrapper },
+    );
+    act(() => {
+      rendered.result.current.clone();
+    });
+    await catalogReached;
+    mocks.spine.current?.setRequestContext(contextFor("other-viewer"));
+    releaseCatalog();
+    await waitFor(() => expect(rendered.result.current.cloning).toBe(false));
+    expect(useAuthStore.getState().contextMetadata?.userId).toBe(VIEWER);
+    expect(created).toEqual([
+      { hostId: TARGET_HOST, forked: true, settings: null },
     ]);
   });
 });
