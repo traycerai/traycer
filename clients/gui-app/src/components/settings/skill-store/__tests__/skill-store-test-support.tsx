@@ -481,6 +481,7 @@ export class SkillStoreShell {
   /** A list for one environment; an environment with none answers `skills`. */
   skillsIn = new Map<string, ListedSkill[]>();
   reviewer = true;
+  newSkillsFrozen = false;
   /**
    * What the picker's search finds, in the order the server answers it. The
    * query and the filter narrow it and the page size cuts it into pages,
@@ -630,6 +631,7 @@ export class SkillStoreShell {
             this.skillsIn.get(String(recordOf(body.caller).environmentId)) ??
             this.skills,
           reviewer: this.reviewer,
+          newSkillsFrozen: this.newSkillsFrozen,
         });
       case "deleted":
         return answered({ skills: this.deleted });
@@ -670,6 +672,9 @@ export class SkillStoreShell {
       }
       case "seen":
         return answered({ seenUpTo: Number(body.upTo) });
+      case "new-skills":
+        this.newSkillsFrozen = body.frozen === true;
+        return answered({ frozen: this.newSkillsFrozen });
     }
   }
 }

@@ -211,9 +211,14 @@ export const skillListSchema = z.object({
    * leaves it out.
    */
   reviewer: z.boolean().default(false),
+  /** A new skill here starts Frozen and waits for an admin; false is Self-evolving. */
+  newSkillsFrozen: z.boolean(),
   skills: z.array(listedSkillSchema),
 });
 export type SkillList = z.infer<typeof skillListSchema>;
+
+/** `new-skills`: how new skills start here once the change is made. */
+export const newSkillsSettingSchema = z.object({ frozen: z.boolean() });
 
 const deletedSkillSchema = z.object({
   skillId: z.string(),
@@ -401,4 +406,15 @@ export function skillName(skill: ListedSkill): string {
   if (skill.inUse !== null) return skill.inUse.name;
   if (skill.builtIn !== null) return skill.builtIn.name;
   return skill.waiting[0].name;
+}
+
+/**
+ * A skill that waits to be added: nothing of it is shared or in use here. A
+ * built-in's copy stands for a skill already there, and a waiting restore has
+ * the removed version shared, so neither is new.
+ */
+export function isNewSkill(skill: ListedSkill): boolean {
+  return (
+    skill.shared === null && skill.inUse === null && skill.builtIn === null
+  );
 }

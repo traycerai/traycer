@@ -230,7 +230,7 @@ function answeredList(skills: readonly ListedSkill[]): SkillsRequestResult {
   return {
     kind: "answered",
     status: 200,
-    text: JSON.stringify({ skills }),
+    text: JSON.stringify({ newSkillsFrozen: false, skills }),
   };
 }
 
@@ -441,6 +441,7 @@ describe("a review opened from the bell onto the Skills page", () => {
       if (displayed === undefined || displayed === null)
         throw new Error("the Skills page did not load its displayed list");
       reviewConfirmation.answer = skillListSchema.parse({
+        newSkillsFrozen: false,
         skills: [skillWith([CHANGE])],
       });
 

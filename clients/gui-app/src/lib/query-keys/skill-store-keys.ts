@@ -135,6 +135,9 @@ export const skillStoreMutationKeys = {
     [...skillStoreMutationKeys.onSkill(skillId), action] as const,
   /** A move of the person's seen moment, in any environment. */
   seen: () => ["skillStore.seen"] as const,
+  /** A change of how new skills start, by this person in this environment: the menu holds its choices while one is on its way, across a close and reopen. */
+  newSkills: (userId: string | null, environmentId: string) =>
+    ["skillStore.newSkills", userId, environmentId] as const,
   /** A bot's settings finding its row for Settings ▸ Skills. */
   browseBot: (taskId: string, chatId: string) =>
     ["skillStore.browseBot", taskId, chatId] as const,

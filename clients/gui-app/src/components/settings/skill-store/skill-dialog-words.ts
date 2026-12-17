@@ -106,8 +106,16 @@ export function waitingLine(who: string, removes: boolean): string {
     : `${who} wants to change this.`;
 }
 
-export function changeFrom(who: string): string {
-  return `Change from ${who}`;
+export function changeFrom(who: string, newSkill: boolean): string {
+  return newSkill ? `New skill from ${who}` : `Change from ${who}`;
+}
+
+/** The review of a new skill: where it would apply, and the lock it keeps once accepted. */
+export const APPLIES_TO = "Applies to";
+export const ONCE_ACCEPTED = "Once accepted";
+
+export function whyLine(reason: string): string {
+  return `Why: ${reason}`;
 }
 
 /** What a version does besides its files, against the one before it. */

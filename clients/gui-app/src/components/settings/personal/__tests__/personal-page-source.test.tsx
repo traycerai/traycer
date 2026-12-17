@@ -447,7 +447,9 @@ function mountSection(options: {
     skillsRequest: (route, body, expectedUserId) => {
       skillsRequests.push({ route, body, expectedUserId });
       const answer =
-        route === "list" ? { reviewer: false, skills: [] } : { skills: [] };
+        route === "list"
+          ? { reviewer: false, newSkillsFrozen: false, skills: [] }
+          : { skills: [] };
       return Promise.resolve({
         kind: "answered",
         status: 200,

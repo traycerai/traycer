@@ -1,0 +1,54 @@
+import {
+  useMutation,
+  useQueryClient,
+  type UseMutationResult,
+} from "@tanstack/react-query";
+import { toast } from "sonner";
+import { toastFromAuthError } from "@/lib/auth-error-toast";
+import { SupersededAuthEraError } from "@/lib/auth/auth-service";
+import { skillStoreMutationKeys, skillStoreQueryKeys } from "@/lib/query-keys";
+import { writeNewSkillsSetting } from "@/lib/skill-store/skill-store-call";
+import {
+  useSkillStoreViewer,
+  type SkillListAnswer,
+} from "./use-skill-store-reads";
+
+/**
+ * Sets whether new skills in the environment start Frozen (`true`) or
+ * Self-evolving. The store refuses anyone but the environment's reviewer. The
+ * change stays pending until the list is read again, so the menu ticks what
+ * the store holds rather than what was pressed.
+ */
+export function useNewSkillsSettingChange(
+  environmentId: string,
+): UseMutationResult<boolean, Error, boolean> {
+  const { auth, userId } = useSkillStoreViewer();
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationKey: skillStoreMutationKeys.newSkills(userId, environmentId),
+    mutationFn: async (frozen: boolean) => {
+      if (auth === null || userId === null) throw new Error("Sign in again.");
+      return writeNewSkillsSetting({ auth, environmentId, userId }, frozen);
+    },
+    onSuccess: (frozen) => {
+      toast.success(
+        frozen ? "New skills start Frozen" : "New skills start Self-evolving",
+      );
+      const listKey = skillStoreQueryKeys.list(userId, environmentId);
+      // The store's answer is what it now holds, so the tick follows it even
+      // when the list's next read fails.
+      queryClient.setQueryData<SkillListAnswer>(listKey, (list) =>
+        list === undefined || list === null
+          ? list
+          : { ...list, newSkillsFrozen: frozen },
+      );
+      return queryClient.invalidateQueries({ queryKey: listKey });
+    },
+    onError: (error) => {
+      // The account changed before an answer: nothing here is this person's
+      // failure, and the change is not sent again.
+      if (error instanceof SupersededAuthEraError) return;
+      toastFromAuthError(error, "Couldn't change how new skills start.");
+    },
+  });
+}
