@@ -4,7 +4,6 @@ import type { ReactNode } from "react";
 
 import { TabHostProvider } from "@/components/epic-canvas/tab-host-provider";
 import { EpicSessionContext } from "@/lib/registries/epic-session-registry";
-import { type EpicStreamClientFactory } from "@/stores/epics/open-epic/store";
 import {
   openStoreForTest,
   type OpenedStoreForTest,
@@ -15,19 +14,11 @@ import { useNewConversationModalStore } from "@/stores/epics/new-conversation-mo
 
 import { useArtifactQuoteActions } from "../use-artifact-quote-actions";
 import type { ArtifactQuoteSnapshot } from "../artifact-quote-snapshot";
+import { silentLaneFactories } from "@/stores/epics/open-epic/test-support/lane-session-fixture";
 
 const EPIC_ID = "epic-1";
 const TAB_ID = "tab-1";
 const TAB_HOST_ID = "tab-host";
-
-const noopStreamClientFactory: EpicStreamClientFactory = () => ({
-  applyUpdate: () => undefined,
-  awareness: () => undefined,
-  applyArtifactRoomUpdate: () => undefined,
-  artifactRoomAwareness: () => undefined,
-  retryMigration: () => undefined,
-  close: () => undefined,
-});
 
 const SNAPSHOT: ArtifactQuoteSnapshot = {
   blocks: [
@@ -48,16 +39,11 @@ function wrapperFor(handle: OpenedStoreForTest) {
 }
 
 function renderActions() {
-  // The factories go to the COMPOSITION now, not the store: a suite that used
-  // to hand `createOpenEpicStore` a `streamClientFactory` has nothing to hand
-  // it. `writeCommand: null` is explicit - this suite never writes.
+  // `writeCommand: null` is explicit - this suite never writes.
   const handle = openStoreForTest({
     epicId: EPIC_ID,
     userId: null,
-    factories: {
-      streamClientFactory: noopStreamClientFactory,
-      laneSelection: null,
-    },
+    factories: silentLaneFactories(),
     writeCommand: null,
   });
   epicHandle = handle;
