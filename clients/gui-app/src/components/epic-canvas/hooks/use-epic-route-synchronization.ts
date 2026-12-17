@@ -1199,8 +1199,8 @@ export function useEpicRouteSynchronization(
         !keepsTile(tile),
     );
     // A close on a fact that outranks presence may rest on the owner this
-    // instance's own confirmed open names, which goes with the instance. Its
-    // reopen and Back/Forward entries are retired while the proof is held.
+    // instance's own confirmed open names, which goes with the instance. It
+    // is retired, not captured for Back/Forward, while the proof is held.
     const retired = new Set<string>();
     for (const pane of collectPanes(canvas.root)) {
       for (const instanceId of pane.tabInstanceIds) {
@@ -1209,8 +1209,9 @@ export function useEpicRouteSynchronization(
         if (keepsTile(tab)) continue;
         if (chatRemovalOutranksPresence(tab, recordContext)) {
           retired.add(tab.instanceId);
+        } else {
+          closeCanvasTab(tabId, pane.id, tab.instanceId);
         }
-        closeCanvasTab(tabId, pane.id, tab.instanceId);
       }
     }
     if (retired.size > 0) retireChatTileInstances(epicId, retired);

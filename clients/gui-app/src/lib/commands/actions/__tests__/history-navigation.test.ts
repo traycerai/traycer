@@ -693,6 +693,50 @@ describe("goBack / goForward — preview-reopen closed sub-tabs", () => {
     ).toBeUndefined();
   });
 
+  it("does not reopen a chat tile whose closed instance was retired, and reopens one that was not", () => {
+    const retiredChat: EpicNodeRef = {
+      id: "chat-retired",
+      instanceId: "inst-chat-retired",
+      type: "chat",
+      name: "Retired chat",
+      hostId: "test-host",
+    };
+    const keptChat: EpicNodeRef = {
+      id: "chat-kept",
+      instanceId: "inst-chat-kept",
+      type: "chat",
+      name: "Kept chat",
+      hostId: "test-host",
+    };
+    const store = useEpicCanvasStore.getState();
+    const tabId = store.openEpicTab("e1", "Task");
+    store.openTileInTab(tabId, SPEC_A);
+    store.openTileInTab(tabId, retiredChat);
+    store.openTileInTab(tabId, keptChat);
+    const paneId = requirePaneId(tabId);
+    store.closeCanvasTab(tabId, paneId, retiredChat.instanceId);
+    store.closeCanvasTab(tabId, paneId, keptChat.instanceId);
+
+    useEpicCanvasStore
+      .getState()
+      .retireChatTileInstances("e1", new Set([retiredChat.instanceId]));
+
+    const backOnto = (chat: EpicNodeRef): void => {
+      const landing = nestedHref("e1", tabId, paneId, chat.instanceId);
+      const history = seedPersistentHistory([landing, `/epics/e1/${tabId}`], 1);
+      vi.spyOn(history, "go").mockImplementation(() => {});
+      goBack({ history });
+    };
+
+    backOnto(retiredChat);
+    expect(tileByContentId(tabId, retiredChat.id)).toBeUndefined();
+
+    backOnto(keptChat);
+    expect(tileByContentId(tabId, keptChat.id)?.instanceId).toBe(
+      keptChat.instanceId,
+    );
+  });
+
   it("reopens into the closed tile's ORIGINAL pane, not the currently active pane", () => {
     const store = useEpicCanvasStore.getState();
     const tabId = store.openEpicTab("e1", "Task");

@@ -642,6 +642,7 @@ function resetStores(): void {
   testState.routerPathname = `/epics/${EPIC_ID}/${TAB_ID}`;
   vi.mocked(testState.canvasStore.applyNestedRouteFocus).mockClear();
   vi.mocked(testState.canvasStore.closeCanvasTab).mockClear();
+  vi.mocked(testState.canvasStore.retireChatTileInstances).mockClear();
   Object.assign(testState.canvasStore, {
     closedTilePayloadsByTabId: {},
     pendingCreateArtifactIds: new Set<string>(),
@@ -4717,12 +4718,33 @@ describe("useEpicRouteSynchronization closing a chat tab on a removal fact", () 
     });
   }
 
+  function retiredInstanceIds(): ReadonlyArray<string> {
+    return vi
+      .mocked(testState.canvasStore.retireChatTileInstances)
+      .mock.calls.flatMap(([epicId, instanceIds]) =>
+        epicId === EPIC_ID ? [...instanceIds] : [],
+      );
+  }
+
+  /** A close on a fact that outranks presence goes through the fake store's retire action. */
+  async function expectRetired(tile: EpicCanvasTileRef): Promise<void> {
+    await waitFor(() => {
+      expect(retiredInstanceIds()).toContain(tile.instanceId);
+    });
+    expect(testState.canvasStore.closeCanvasTab).not.toHaveBeenCalledWith(
+      TAB_ID,
+      "group-1",
+      tile.instanceId,
+    );
+  }
+
   function expectKeptOpen(tile: EpicCanvasTileRef): void {
     expect(testState.canvasStore.closeCanvasTab).not.toHaveBeenCalledWith(
       TAB_ID,
       "group-1",
       tile.instanceId,
     );
+    expect(retiredInstanceIds()).not.toContain(tile.instanceId);
   }
 
   function recoveredInstanceIds(): ReadonlyArray<string> {
@@ -4840,7 +4862,7 @@ describe("useEpicRouteSynchronization closing a chat tab on a removal fact", () 
       mountSweep();
 
       await expectClosed(control);
-      await expectClosed(deleted);
+      await expectRetired(deleted);
       expectKeptOpen(otherHost);
       expectKeptOpen(otherOwner);
     });
@@ -4954,7 +4976,7 @@ describe("useEpicRouteSynchronization closing a chat tab on a removal fact", () 
 
       mountSweep();
 
-      await expectClosed(remote);
+      await expectRetired(remote);
       expect(recoveredInstanceIds()).toEqual([]);
     });
 
@@ -5032,7 +5054,7 @@ describe("useEpicRouteSynchronization closing a chat tab on a removal fact", () 
 
       mountSweep();
 
-      await expectClosed(remote);
+      await expectRetired(remote);
     });
 
     it("closes a pending-create tab when a deleted retraction and this app's exact own delete name the same chat", async () => {
@@ -5051,7 +5073,7 @@ describe("useEpicRouteSynchronization closing a chat tab on a removal fact", () 
 
       mountSweep();
 
-      await expectClosed(pending);
+      await expectRetired(pending);
     });
 
     it("keeps tabs for the same id that another owner or another host holds, when only a retraction applies to them", async () => {
@@ -5270,6 +5292,143 @@ describe("useEpicRouteSynchronization closing a chat tab on a removal fact", () 
         );
       });
 
+      const SHARED_ID = "shared-id-chat";
+
+      /**
+       * Another host's chat whose own delete this app holds, retired by the
+       * first sweep, with this session's new chat of the same id open and
+       * pending create beside it when `withPending` is set.
+       */
+      async function retireOtherHostChatSharingId(
+        { store, tabId, mount }: RealCanvasHarness,
+        withPending: boolean,
+      ): Promise<{
+        readonly rerender: () => void;
+        readonly localInstanceId: string;
+      }> {
+        testState.autoOpenTarget = null;
+        const remote: EpicCanvasTileRef = {
+          id: SHARED_ID,
+          instanceId: "inst-shared-id-remote",
+          type: "chat",
+          name: "Remote chat",
+          hostId: REMOTE_HOST,
+        };
+        const local: EpicCanvasTileRef = {
+          id: SHARED_ID,
+          instanceId: "inst-shared-id-local",
+          type: "chat",
+          name: "New chat",
+          hostId: "host-1",
+        };
+        const remoteInstanceId = placeAdmitted(store, tabId, remote, true);
+        if (withPending) {
+          store.getState().placeTileInTabFromSource(tabId, local, "direct_ui", {
+            preview: false,
+            authority: undefined,
+          });
+        }
+        store.getState().markArtifactPendingCreate(SHARED_ID);
+        holdFacts({
+          chatListCoverage: "unarchived",
+          absentIds: new Set([SHARED_ID]),
+          confirmedChatDeletions: [
+            {
+              ownerUserId: CONFIRMED_OWNER,
+              originHostId: REMOTE_HOST,
+              chatId: SHARED_ID,
+            },
+          ],
+        });
+        const hook = mount(routeIntent(tabId, undefined, undefined));
+        await waitFor(() => {
+          expect(tileOf(store, tabId, remoteInstanceId)).toBeUndefined();
+        });
+        return {
+          rerender: () => {
+            holdFacts({
+              absentIds: new Set([SHARED_ID, "unrelated-absent-chat"]),
+            });
+            act(() => {
+              publishEpicState();
+            });
+            hook.rerender(routeIntent(tabId, undefined, undefined));
+          },
+          localInstanceId: local.instanceId,
+        };
+      }
+
+      it("keeps a pending-create tab of the same id open across later sweeps after retiring another host's chat of that id", async () => {
+        await withRealCanvas("Shared id", async (harness) => {
+          const { rerender, localInstanceId } =
+            await retireOtherHostChatSharingId(harness, true);
+
+          rerender();
+
+          expect(
+            tileOf(harness.store, harness.tabId, localInstanceId),
+          ).toBeDefined();
+          expect(
+            harness.store.getState().pendingCreateArtifactIds.has(SHARED_ID),
+          ).toBe(true);
+        });
+      });
+
+      it("lifts the pending-create mark of an id once its last open tile is retired", async () => {
+        await withRealCanvas("Shared id alone", async (harness) => {
+          await retireOtherHostChatSharingId(harness, false);
+
+          expect(
+            harness.store.getState().pendingCreateArtifactIds.has(SHARED_ID),
+          ).toBe(false);
+        });
+      });
+
+      it("keeps every closed tile's payload when a chat is retired with the tab's payload cache full", async () => {
+        await withRealCanvas("Full cache", async ({ store, tabId, mount }) => {
+          testState.autoOpenTarget = null;
+          const remote: EpicCanvasTileRef = {
+            id: "full-cache-chat",
+            instanceId: "inst-full-cache-chat",
+            type: "chat",
+            name: "Remote chat",
+            hostId: REMOTE_HOST,
+          };
+          const remoteInstanceId = placeAdmitted(store, tabId, remote, true);
+          const paneId = activePaneIdOf(store, tabId);
+          const closedInstanceIds: string[] = [];
+          for (let index = 0; index < 20; index += 1) {
+            const spec: EpicCanvasTileRef = {
+              id: `full-cache-spec-${index}`,
+              instanceId: `inst-full-cache-spec-${index}`,
+              type: "spec",
+              name: `Spec ${index}`,
+              hostId: "host-1",
+            };
+            store.getState().openTileInTab(tabId, spec);
+            store.getState().closeCanvasTab(tabId, paneId, spec.instanceId);
+            closedInstanceIds.push(spec.instanceId);
+          }
+          expect(
+            Object.keys(
+              store.getState().closedTilePayloadsByTabId[tabId] ?? {},
+            ),
+          ).toEqual(closedInstanceIds);
+          holdOwnDeleteAndRetraction(remote.id);
+
+          mount(routeIntent(tabId, undefined, undefined));
+          await waitFor(() => {
+            expect(tileOf(store, tabId, remoteInstanceId)).toBeUndefined();
+          });
+
+          expect(
+            Object.keys(
+              store.getState().closedTilePayloadsByTabId[tabId] ?? {},
+            ),
+          ).toEqual(closedInstanceIds);
+        });
+      });
+
       it("keeps an untagged tab for another host's chat that is admitted but not confirmed", async () => {
         await withRealCanvas(
           "Unconfirmed owner",
@@ -5335,7 +5494,7 @@ describe("useEpicRouteSynchronization closing a chat tab on a removal fact", () 
 
       mountSweep();
 
-      await expectClosed(mine);
+      await expectRetired(mine);
       expectKeptOpen(theirs);
     });
   });
