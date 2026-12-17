@@ -205,7 +205,6 @@ export function useHostsRunningConfigurationRead(
       hosts: model.hosts,
       isMemberAtDispatch,
       thisComputerUnread: unreadHostIds.size > 0,
-      collisions: model.collisions,
       state,
       readFailed: list.isError && !list.isFetching,
       retry,

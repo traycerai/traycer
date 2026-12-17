@@ -2,7 +2,7 @@ import { useEffect, type ReactNode } from "react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, cleanup, render, screen } from "@testing-library/react";
 import { afterEach, expect, it, vi } from "vitest";
-import { EnvironmentPickUpkeep } from "@/components/settings/environment-picker";
+import { EnvironmentPickUpkeep } from "@/components/settings/environment/environment-pick-upkeep";
 import { PersonalPageFrame } from "@/components/settings/personal/personal-page-frame";
 import { useSelectionAuthorityStore } from "@/stores/host/selection-authority-store";
 import { useSettingsEnvironmentPickStore } from "@/stores/settings/settings-environment-pick-store";

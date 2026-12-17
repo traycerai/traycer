@@ -1,21 +1,21 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import type { ReactElement, ReactNode } from "react";
-import { useSettingsHostScopeStore } from "@/stores/settings/settings-host-scope-store";
+import { useEffect, useLayoutEffect } from "react";
+import type { EnvironmentDescriptorV11 } from "@traycer/protocol/host/environment/contracts";
 import type { EnvironmentStatusResponseV11 } from "@traycer/protocol/host/environment-schemas";
 import {
   act,
   cleanup,
-  fireEvent,
   render as testingRender,
   type RenderResult,
   screen,
   waitFor,
   within,
 } from "@testing-library/react";
-import userEvent from "@testing-library/user-event";
-import { useEffect, useLayoutEffect } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { EnvironmentPicker } from "@/components/settings/environment-picker";
+import { EnvironmentPickUpkeep } from "@/components/settings/environment/environment-pick-upkeep";
+import { EnvironmentSidebarGroupTop } from "@/components/settings/environment/environment-sidebar-switcher";
+import { useEnvironmentPickerModel } from "@/components/settings/environment/use-environment-picker-model";
 import { SettingsDefaultHost } from "@/components/settings/settings-default-host";
 import type {
   HostsRunningConfiguration,
@@ -25,11 +25,17 @@ import {
   hostScopeFixture,
   hostScopeOptionFixture,
 } from "@/components/settings/host-scope/host-scope-fixture";
+import type { HostScope } from "@/components/settings/host-scope/use-host-scope";
 import { environmentStatusFixture } from "@/lib/environment/__tests__/environment-test-support";
 import type { NegotiatedMethodVersion } from "@/lib/host/read-negotiated-method-version";
-import { PERSONAL_PICK } from "@/lib/settings-environment-pages";
-import { useMoveSheetStore } from "@/stores/settings/move-sheet-store";
+import {
+  PERSONAL_PICK,
+  UNRESOLVED_PICK,
+} from "@/lib/settings-environment-pages";
+import { useSelectionAuthorityStore } from "@/stores/host/selection-authority-store";
+import { useEnvironmentsPageStore } from "@/stores/settings/environments-page-store";
 import { useSettingsEnvironmentPickStore } from "@/stores/settings/settings-environment-pick-store";
+import { useSettingsHostScopeStore } from "@/stores/settings/settings-host-scope-store";
 
 function render(ui: ReactElement) {
   const client = new QueryClient({
@@ -43,12 +49,10 @@ function render(ui: ReactElement) {
   return testingRender(ui, { wrapper: Wrapper });
 }
 
-// The two per-host reads the picker draws from are queries and a manifest
-// registry; they are the boundary, so the suite answers them directly.
 const reads = vi.hoisted(
   (): {
-    readonly statuses: Map<string, unknown>;
-    readonly versions: Map<string, unknown>;
+    readonly statuses: Map<string, EnvironmentStatusResponseV11 | null>;
+    readonly versions: Map<string, NegotiatedMethodVersion>;
     running: HostsRunningConfiguration | null;
     invitations: Array<{
       environmentId: string;
@@ -56,38 +60,39 @@ const reads = vi.hoisted(
       role: "admin" | "editor" | "viewer";
       paidPlan: boolean;
     }>;
-    acceptOutcome: "accepted" | "not_found";
-    accepted: string[];
-    /** While set, an Accept's answer waits until a test calls it. */
-    holdAccept: boolean;
-    heldAccept: (() => void) | null;
-    /** The account's configurations, as `environment.list` answers them. */
-    environments: Array<{
-      environmentId: string;
-      ownerKind: "user" | "organization";
-      label: string;
-    }>;
-    /** How many times anything asked for the invitations read. */
+    environments: EnvironmentDescriptorV11[];
     invitationReads: number;
+    scope: HostScope | null;
   } => ({
-    statuses: new Map<string, unknown>(),
-    versions: new Map<string, unknown>(),
+    statuses: new Map<string, EnvironmentStatusResponseV11 | null>(),
+    versions: new Map<string, NegotiatedMethodVersion>(),
     running: null,
     invitations: [],
-    acceptOutcome: "accepted",
-    accepted: [],
-    holdAccept: false,
-    heldAccept: null,
     environments: [],
     invitationReads: 0,
+    scope: null,
   }),
 );
-// The hosts running Personal come from one hook (its list is tested on its
-// own); the picker draws whatever it answers.
+
 vi.mock(
   "@/components/settings/environment/use-hosts-running-configuration",
   () => ({
     useHostsRunningPersonal: () => reads.running,
+    useHostsRunningConfigurationRead: () => ({
+      membership: {
+        ...(reads.running ?? {
+          hosts: [],
+          state: "ready" as const,
+          thisComputerUnread: false,
+          readFailed: false,
+          retry: () => undefined,
+        }),
+        isMemberAtDispatch: () => false,
+      },
+      listEntryHash: null,
+      refusalIdentity: null,
+      refusalCount: 0,
+    }),
   }),
 );
 vi.mock("@/hooks/environment/use-registered-host-environment-statuses", () => ({
@@ -96,8 +101,6 @@ vi.mock("@/hooks/environment/use-registered-host-environment-statuses", () => ({
 vi.mock("@/hooks/host/use-host-negotiated-method-version", () => ({
   useHostNegotiatedMethodVersions: () => reads.versions,
 }));
-// The invited rows and the Accept behind Review are the host's; this suite
-// answers them directly.
 vi.mock("@/hooks/environment/use-environment-invitations", () => ({
   useEnvironmentInvitationsQuery: () => {
     reads.invitationReads += 1;
@@ -106,49 +109,48 @@ vi.mock("@/hooks/environment/use-environment-invitations", () => ({
   useEnvironmentInvitationsEntryHash: () => "invitations-entry",
   useEnvironmentInvitationAcceptMutation: () => ({
     isPending: false,
-    mutate: (
-      variables: { environmentId: string },
-      options: {
-        onSuccess: (response: { outcome: "accepted" | "not_found" }) => void;
-      },
-    ) => {
-      reads.accepted.push(variables.environmentId);
-      const answer = (): void => {
-        options.onSuccess({ outcome: reads.acceptOutcome });
-      };
-      if (reads.holdAccept) reads.heldAccept = answer;
-      else answer();
-    },
+    mutate: () => undefined,
   }),
 }));
-// The team rows read the account's configuration list; this suite has none.
 vi.mock("@/hooks/environment/use-environment-list-query", () => ({
   useEnvironmentListQuery: () => ({
     data: { environments: reads.environments },
   }),
 }));
+vi.mock("@/hooks/environment/use-environment-status-lifecycle", () => ({
+  useEnvironmentStatusPlacementLists: () => undefined,
+}));
 vi.mock("@/lib/host", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@/lib/host")>()),
   useHostClient: () => null,
 }));
-/**
- * Where a press could take the surface, as the commands it would issue: a
- * pick moves nothing. `navigateToSettingsSection` is real and reaches this
- * bridge.
- */
-const surface = vi.hoisted(() => ({
-  openSettings: vi.fn(),
-  setSection: vi.fn(),
-}));
-vi.mock("@/stores/tabs/system-tab-modal-bridge", () => ({
-  getSystemTabModalApi: () => ({
-    isOverlayActive: () => false,
-    openSettings: surface.openSettings,
-    setSection: surface.setSection,
-    active: null,
-    close: () => undefined,
-  }),
-}));
+vi.mock("@/components/settings/host-scope/use-host-scope", async () => {
+  const { hostScopeFixture: makeScope } =
+    await import("@/components/settings/host-scope/host-scope-fixture");
+  return {
+    WINDOW_HOST_SELECTION: {
+      scopedHostId: null,
+      setScopedHostId: () => undefined,
+      defaultsToFirstHost: false,
+    },
+    useHostScopeFor: () => reads.scope ?? makeScope({}),
+    usePersonalHostScope: () => reads.scope ?? makeScope({}),
+  };
+});
+vi.mock("@/components/settings/host-scope/use-host-options", async () => {
+  const { hostOptionsFixture, hostScopeOptionFixture } =
+    await import("@/components/settings/host-scope/host-scope-fixture");
+  return {
+    useHostOptions: () =>
+      hostOptionsFixture({
+        hosts: [
+          ...(reads.scope?.hosts ?? []),
+          hostScopeOptionFixture({ hostId: "other", name: "Other desktop" }),
+          hostScopeOptionFixture({ hostId: "spare", name: "Spare desktop" }),
+        ],
+      }),
+  };
+});
 
 const V11 = { major: 1, minor: 1 } as const;
 const V10 = { major: 1, minor: 0 } as const;
@@ -160,6 +162,20 @@ function answer(
 ): void {
   reads.statuses.set(hostId, status);
   reads.versions.set(hostId, version);
+}
+
+function teamDescriptor(id: string, label: string): EnvironmentDescriptorV11 {
+  return {
+    environmentId: id,
+    ownerKind: "organization",
+    ownerId: `team-${id}`,
+    roomId: `room-${id}`,
+    label,
+    effectiveRole: "editor",
+    kind: "team",
+    hostCount: 1,
+    providerHandle: null,
+  };
 }
 
 const awaiting = environmentStatusFixture({
@@ -182,10 +198,6 @@ const partlyMoved = environmentStatusFixture({
     },
   ],
   setup: { stage: "moving_settings", state: "running" },
-  // No consent while a move runs: the status serves the migration
-  // MARKER's consent and the host writes that marker only once the upload
-  // has finished (`traycer-host/.../migration/migrator.ts`, step 5). A
-  // fixture that sets it here invites a reader to key on it.
 });
 const applyingStalled = environmentStatusFixture({
   principal: null,
@@ -194,22 +206,62 @@ const applyingStalled = environmentStatusFixture({
 });
 const running = environmentStatusFixture({ principal: { kind: "personal" } });
 
-function pickerElement(windowHostId: string) {
+function defaultScope(windowHostId: string): HostScope {
   const hosts = [
     hostScopeOptionFixture({ hostId: "mac", name: "MacBook Pro" }),
     hostScopeOptionFixture({ hostId: "dev", name: "dev-box" }),
     hostScopeOptionFixture({ hostId: "old", name: "Old laptop" }),
     hostScopeOptionFixture({ hostId: "tiny", name: "Tiny" }),
   ];
+  return hostScopeFixture({
+    hosts,
+    host: hosts[0],
+    activeHostId: windowHostId,
+  });
+}
+
+function LocalRowsProbe(props: { readonly scope: HostScope }): ReactNode {
+  const { picker } = useEnvironmentPickerModel(props.scope);
   return (
-    <EnvironmentPicker
-      scope={hostScopeFixture({
-        hosts,
-        host: hosts[0],
-        activeHostId: windowHostId,
-      })}
-    />
+    <ul data-testid="local-rows">
+      {picker.localRows.map((row) => (
+        <li
+          key={row.hostId}
+          data-testid={`local-row-${row.hostId}`}
+          data-kind={row.kind}
+          data-verb={row.verb ?? "none"}
+          data-needs-update={String(row.needsUpdate)}
+          data-defaults-to-local={String(row.defaultsToLocal)}
+        >
+          {`${row.name}|${row.subtitle}`}
+        </li>
+      ))}
+    </ul>
   );
+}
+
+function pickerElementForScope(scope: HostScope, withRowsProbe: boolean) {
+  reads.scope = scope;
+  return (
+    <>
+      <EnvironmentPickUpkeep />
+      <EnvironmentSidebarGroupTop
+        label="Environment"
+        globalScope={scope}
+        mode={{
+          kind: "modal",
+          activeSection: "providers",
+          onSelect: () => undefined,
+        }}
+        variant="rail"
+      />
+      {withRowsProbe ? <LocalRowsProbe scope={scope} /> : null}
+    </>
+  );
+}
+
+function pickerElement(windowHostId: string) {
+  return pickerElementForScope(defaultScope(windowHostId), false);
 }
 
 function renderPicker(windowHostId: string) {
@@ -235,38 +287,27 @@ function runningOn(
     state: "ready",
     thisComputerUnread: false,
     readFailed: false,
-    collisions: [],
     retry: () => undefined,
     ...overrides,
   };
-}
-
-function openMenu(): void {
-  fireEvent.pointerDown(screen.getByTestId("environment-picker-trigger"), {
-    button: 0,
-    ctrlKey: false,
-    pointerType: "mouse",
-  });
 }
 
 beforeEach(() => {
   reads.statuses.clear();
   reads.versions.clear();
   reads.invitations = [];
-  reads.acceptOutcome = "accepted";
-  reads.accepted = [];
-  reads.holdAccept = false;
-  reads.heldAccept = null;
   reads.environments = [];
   reads.invitationReads = 0;
+  reads.scope = null;
   runningOn([], {});
-  surface.openSettings.mockClear();
-  surface.setSection.mockClear();
+  useSelectionAuthorityStore.getState().reset();
+  useEnvironmentsPageStore.getState().reset();
   useSettingsEnvironmentPickStore.setState({
     pick: null,
-    defaultPick: PERSONAL_PICK,
+    defaultPick: UNRESOLVED_PICK,
+    defaultHostId: null,
+    acts: 0,
   });
-  useMoveSheetStore.setState({ target: null });
   useSettingsHostScopeStore.getState().reset();
 });
 
@@ -274,7 +315,7 @@ afterEach(() => {
   cleanup();
 });
 
-describe("<EnvironmentPicker />", () => {
+describe("useEnvironmentPickerModel, EnvironmentSidebarGroupTop, and EnvironmentPickUpkeep", () => {
   it("defaults a listed active sandbox to Personal without reading a Local status", () => {
     const host = hostScopeOptionFixture({
       hostId: "sandbox",
@@ -286,18 +327,16 @@ describe("<EnvironmentPicker />", () => {
         ownerKind: "unknown",
       },
     });
-    render(
-      <EnvironmentPicker
-        scope={hostScopeFixture({
-          hosts: [host],
-          host,
-          activeHostId: host.hostId,
-        })}
-      />,
-    );
-    expect(screen.getByTestId("environment-picker-trigger").textContent).toBe(
-      "Personal",
-    );
+    const scope = hostScopeFixture({
+      hosts: [host],
+      host,
+      activeHostId: host.hostId,
+    });
+    render(pickerElementForScope(scope, false));
+
+    expect(
+      screen.getByTestId("environment-picker-trigger").textContent,
+    ).toMatch(/^PersonalCloud/);
     expect(useSettingsEnvironmentPickStore.getState().defaultPick).toEqual(
       PERSONAL_PICK,
     );
@@ -312,125 +351,10 @@ describe("<EnvironmentPicker />", () => {
     );
     expect(trigger.textContent).not.toContain("Personal");
     expect(trigger.querySelector("[aria-hidden=true]")).not.toBeNull();
+
     answer("mac", awaiting, V11);
     view.rerender(pickerElement("mac"));
-    expect(trigger.textContent).toBe("MacBook ProRuns its own settings");
-  });
-
-  it("draws an awaiting_consent host under its own-settings group and opens the move sheet", () => {
-    answer("mac", running, V11);
-    answer("dev", running, V11);
-    answer("old", awaiting, V11);
-    runningOn(["MacBook Pro", "dev-box"], {});
-    renderPicker("mac");
-    openMenu();
-
-    const row = screen.getByTestId("environment-picker-local-old");
-    expect(row.textContent).toContain("Old laptop");
-    expect(row.textContent).toContain("its own settings, not in Personal yet");
-    expect(screen.getByTestId("environment-picker-personal").textContent).toBe(
-      "Personalyour settings · on MacBook Pro, dev-box",
-    );
-
-    fireEvent.click(screen.getByTestId("environment-picker-move-old"));
-    expect(useMoveSheetStore.getState().target).toEqual({
-      hostId: "old",
-      hostName: "Old laptop",
-    });
-  });
-
-  it("draws the Move to Personal verb after the row's subtitle, still its own menu item", () => {
-    answer("mac", running, V11);
-    answer("old", awaiting, V11);
-    renderPicker("mac");
-    openMenu();
-
-    const verb = screen.getByRole("menuitem", { name: "Move to Personal" });
-    expect(verb).toBe(screen.getByTestId("environment-picker-move-old"));
-    expect(verb.textContent).toBe("· Move to Personal");
-    expect(verb.querySelector("[aria-hidden]")?.textContent).toContain("·");
-  });
-
-  it("groups its own-settings computer as an unindented row without a badge", () => {
-    answer("mac", running, V11);
-    answer("old", awaiting, V11);
-    renderPicker("mac");
-    openMenu();
-
-    const row = screen.getByTestId("environment-picker-local-old");
-    expect(screen.getByText("Runs its own settings")).toBeTruthy();
-    expect(row.getAttribute("data-inset")).not.toBe("true");
-    expect(row.textContent).not.toContain("Local");
-  });
-
-  it("labels the trigger with the own-settings badge when the pick is local", async () => {
-    answer("old", awaiting, V11);
-    renderPicker("old");
-
-    await userEvent.hover(
-      within(screen.getByTestId("environment-picker-trigger")).getByText(
-        "Runs its own settings",
-      ),
-    );
-
-    expect((await screen.findByRole("tooltip")).textContent).toBe(
-      "Settings on this computer only",
-    );
-  });
-
-  it("shows the full name in a tooltip on the closed trigger", async () => {
-    const user = userEvent.setup();
-    answer("mac", running, V11);
-    renderPicker("mac");
-    await user.hover(
-      within(screen.getByTestId("environment-picker-trigger")).getByText(
-        "Personal",
-      ),
-    );
-    expect((await screen.findByRole("tooltip")).textContent).toBe("Personal");
-    cleanup();
-
-    answer("old", awaiting, V11);
-    renderPicker("old");
-    await user.hover(
-      within(screen.getByTestId("environment-picker-trigger")).getByText(
-        "Old laptop",
-      ),
-    );
-    expect((await screen.findByRole("tooltip")).textContent).toBe("Old laptop");
-    cleanup();
-
-    reads.environments = [
-      { environmentId: "env-a", ownerKind: "organization", label: "Acme" },
-    ];
-    useSettingsEnvironmentPickStore.setState({
-      pick: { kind: "team", environmentId: "env-a" },
-    });
-    answer("mac", running, V11);
-    renderPicker("mac");
-    await user.hover(
-      within(screen.getByTestId("environment-picker-trigger")).getByText(
-        "Acme",
-      ),
-    );
-    expect((await screen.findByRole("tooltip")).textContent).toBe("Acme");
-  });
-
-  it("draws a host whose consent is recorded as partly moved, and finish moving opens its Overview", () => {
-    answer("old", partlyMoved, V11);
-    renderPicker("mac");
-    openMenu();
-
-    expect(
-      screen.getByTestId("environment-picker-local-old").textContent,
-    ).toContain("partly in Personal");
-    expect(screen.queryByTestId("environment-picker-move-old")).toBeNull();
-
-    fireEvent.click(screen.getByTestId("environment-picker-finish-old"));
-    expect(useSettingsHostScopeStore.getState().pendingHostId).toBe("old");
-    expect(surface.openSettings).toHaveBeenCalledWith(
-      expect.objectContaining({ section: "host" }),
-    );
+    expect(trigger.textContent).toBe("MacBook ProLocal");
   });
 
   it("greys a host that cannot show its settings, and gives an applied 1.0 host no row", () => {
@@ -446,15 +370,12 @@ describe("<EnvironmentPicker />", () => {
       }),
       V10,
     );
-    renderPicker("mac");
-    openMenu();
+    render(pickerElementForScope(defaultScope("mac"), true));
 
-    const grey = screen.getByTestId("environment-picker-local-old");
-    expect(
-      within(grey).getByText("Update to view these settings."),
-    ).toBeTruthy();
-    expect(grey.getAttribute("aria-disabled")).toBe("true");
-    expect(screen.queryByTestId("environment-picker-local-tiny")).toBeNull();
+    const grey = screen.getByTestId("local-row-old");
+    expect(grey.textContent).toContain("Update to view these settings.");
+    expect(grey.getAttribute("data-needs-update")).toBe("true");
+    expect(screen.queryByTestId("local-row-tiny")).toBeNull();
   });
 
   it("makes the Local row the default pick for this window's own host only", () => {
@@ -466,7 +387,7 @@ describe("<EnvironmentPicker />", () => {
       hostName: "Old laptop",
     });
     expect(screen.getByTestId("environment-picker-trigger").textContent).toBe(
-      "Old laptopRuns its own settings",
+      "Old laptopLocal",
     );
     cleanup();
 
@@ -476,9 +397,9 @@ describe("<EnvironmentPicker />", () => {
     expect(useSettingsEnvironmentPickStore.getState().defaultPick).toEqual(
       PERSONAL_PICK,
     );
-    expect(screen.getByTestId("environment-picker-trigger").textContent).toBe(
-      "Personal",
-    );
+    expect(
+      screen.getByTestId("environment-picker-trigger").textContent,
+    ).toMatch(/^PersonalCloud/);
   });
 
   it("keeps the window's own computer as the default while its running move has planes left on it", () => {
@@ -583,7 +504,7 @@ describe("<EnvironmentPicker />", () => {
       answer("old", running, V11);
       view.rerender(pickerElement("mac"));
       expect(store.getState().pick).toEqual(PERSONAL_PICK);
-      expect(trigger.textContent).toBe("Personal");
+      expect(trigger.textContent).toMatch(/^PersonalCloud/);
       if (macAnswersFirst) {
         expect(store.getState().defaultPick).toEqual(macLocal);
         return;
@@ -593,7 +514,7 @@ describe("<EnvironmentPicker />", () => {
       view.rerender(pickerElement("mac"));
       expect(store.getState().defaultPick).toEqual(macLocal);
       expect(store.getState().pick).toEqual(PERSONAL_PICK);
-      expect(trigger.textContent).toBe("Personal");
+      expect(trigger.textContent).toMatch(/^PersonalCloud/);
     },
   );
 
@@ -610,21 +531,17 @@ describe("<EnvironmentPicker />", () => {
     });
     const trigger = screen.getByTestId("environment-picker-trigger");
     expect(within(trigger).getByText("MacBook Pro")).toBeTruthy();
-    expect(within(trigger).getByText("Setup")).toBeTruthy();
-    expect(within(trigger).queryByText("Runs its own settings")).toBeNull();
-
-    openMenu();
-    const row = screen.getByTestId("environment-picker-local-mac");
-    expect(screen.getByText("Computers")).toBeTruthy();
     expect(
-      within(row).getByText("Setup stopped while applying your settings."),
+      within(trigger).getByText("Setup stopped while applying your settings."),
     ).toBeTruthy();
-    expect(row.textContent).not.toContain("Runs its own settings");
-    fireEvent.click(row);
-    expect(useSettingsEnvironmentPickStore.getState().pick).toEqual({
-      kind: "local",
-      hostId: "mac",
-      hostName: "MacBook Pro",
+    expect(within(trigger).queryByText("Local")).toBeNull();
+
+    act(() => {
+      useSettingsEnvironmentPickStore.getState().setPick({
+        kind: "local",
+        hostId: "mac",
+        hostName: "MacBook Pro",
+      });
     });
 
     answer("mac", running, V11);
@@ -637,12 +554,10 @@ describe("<EnvironmentPicker />", () => {
         PERSONAL_PICK,
       );
     });
-    openMenu();
-    expect(screen.queryByTestId("environment-picker-local-mac")).toBeNull();
+    expect(trigger.textContent).toMatch(/^PersonalCloud/);
   });
 
   it("gives this window's own computer its Local row while the account's host list leaves it out, and no other unlisted computer", () => {
-    // A new computer registers before the account's host list names it.
     const hosts = [
       hostScopeOptionFixture({
         hostId: "mac",
@@ -662,106 +577,26 @@ describe("<EnvironmentPicker />", () => {
     answer("mac", awaiting, V11);
     answer("dev", awaiting, V11);
     render(
-      <EnvironmentPicker
-        scope={hostScopeFixture({ hosts, host: hosts[0], activeHostId: "mac" })}
-      />,
+      pickerElementForScope(
+        hostScopeFixture({ hosts, host: hosts[0], activeHostId: "mac" }),
+        true,
+      ),
     );
-    openMenu();
 
-    expect(
-      screen.getByTestId("environment-picker-local-mac").textContent,
-    ).toContain("its own settings, not in Personal yet");
-    expect(screen.queryByTestId("environment-picker-local-dev")).toBeNull();
-    fireEvent.click(screen.getByTestId("environment-picker-move-mac"));
-    expect(useMoveSheetStore.getState().target).toEqual({
+    const macRow = screen.getByTestId("local-row-mac");
+    expect(macRow.textContent).toContain(
+      "its own settings, not in Personal yet",
+    );
+    expect(macRow.getAttribute("data-verb")).toBe("move_to_personal");
+    expect(screen.queryByTestId("local-row-dev")).toBeNull();
+    expect(useSettingsEnvironmentPickStore.getState().defaultPick).toEqual({
+      kind: "local",
       hostId: "mac",
       hostName: "MacBook Pro",
     });
-  });
-
-  it("names the hosts the hook reports under Personal, and claims none while the list is unread", () => {
-    const cases: readonly [
-      readonly string[],
-      Partial<HostsRunningConfiguration>,
-      string,
-    ][] = [
-      [
-        ["MacBook Pro", "dev-box", "ci-box"],
-        {},
-        "Personalyour settings · on MacBook Pro, dev-box and 1 more",
-      ],
-      [[], {}, "Personalyour settings · not on any computer or sandbox"],
-      [["MacBook Pro"], { state: "loading" }, "Personalyour settings"],
-      [[], { state: "failed" }, "Personalyour settings"],
-    ];
-    for (const [names, overrides, text] of cases) {
-      runningOn(names, overrides);
-      renderPicker("mac");
-      openMenu();
-      expect(
-        screen.getByTestId("environment-picker-personal").textContent,
-      ).toBe(text);
-      cleanup();
-    }
-  });
-
-  it("offers Rename for two computers sharing a name, on this computer's Overview when it is one of them", () => {
-    reads.running = {
-      hosts: [runningHost("other", false), runningHost("mac", true)],
-      state: "ready",
-      thisComputerUnread: false,
-      readFailed: false,
-      collisions: [
-        { hostName: "windows-test-machine", hostIds: ["other", "mac"] },
-      ],
-      retry: () => undefined,
-    };
-    renderPicker("mac");
-    openMenu();
-
-    const line = screen.getByTestId("environment-picker-name-collision");
-    expect(line.textContent).toBe(
-      "Two computers are named windows-test-machine · Rename",
+    expect(screen.getByTestId("environment-picker-trigger").textContent).toBe(
+      "MacBook ProLocal",
     );
-    fireEvent.click(line);
-    expect(useSettingsHostScopeStore.getState().pendingHostId).toBe("mac");
-    expect(surface.openSettings).toHaveBeenCalledWith(
-      expect.objectContaining({ section: "host" }),
-    );
-    cleanup();
-
-    useSettingsHostScopeStore.getState().reset();
-    reads.running = {
-      hosts: [runningHost("other", false), runningHost("third", false)],
-      state: "ready",
-      thisComputerUnread: false,
-      readFailed: false,
-      collisions: [
-        { hostName: "windows-test-machine", hostIds: ["other", "third"] },
-      ],
-      retry: () => undefined,
-    };
-    renderPicker("mac");
-    openMenu();
-    fireEvent.click(screen.getByTestId("environment-picker-name-collision"));
-    expect(useSettingsHostScopeStore.getState().pendingHostId).toBe("other");
-  });
-
-  it("sets a picked Local row and leaves the surface where it is", () => {
-    answer("old", awaiting, V11);
-    renderPicker("mac");
-    openMenu();
-
-    act(() => {
-      fireEvent.click(screen.getByTestId("environment-picker-local-old"));
-    });
-    expect(useSettingsEnvironmentPickStore.getState().pick).toEqual({
-      kind: "local",
-      hostId: "old",
-      hostName: "Old laptop",
-    });
-    expect(surface.openSettings).not.toHaveBeenCalled();
-    expect(surface.setSection).not.toHaveBeenCalled();
   });
 
   describe("a computer known only from the account's host list", () => {
@@ -775,13 +610,14 @@ describe("<EnvironmentPicker />", () => {
         }),
       ];
       return render(
-        <EnvironmentPicker
-          scope={hostScopeFixture({
+        pickerElementForScope(
+          hostScopeFixture({
             hosts,
             host: hosts[0],
             activeHostId: "mac",
-          })}
-        />,
+          }),
+          true,
+        ),
       );
     }
 
@@ -789,19 +625,26 @@ describe("<EnvironmentPicker />", () => {
       answer("mac", running, V11);
       runningOn(["mac"], {});
       renderWith({ hostId: "old", name: "Old laptop", connectable: false });
-      openMenu();
 
-      const row = screen.getByTestId("environment-picker-local-old");
+      const row = screen.getByTestId("local-row-old");
       expect(row.textContent).toContain("Can't reach Old laptop from here");
-      expect(within(row).queryByText("Move to Personal")).toBeNull();
+      expect(row.getAttribute("data-verb")).toBe("none");
+
       act(() => {
-        fireEvent.click(row);
+        useSettingsEnvironmentPickStore.getState().setPick({
+          kind: "local",
+          hostId: "old",
+          hostName: "Old laptop",
+        });
       });
       expect(useSettingsEnvironmentPickStore.getState().pick).toEqual({
         kind: "local",
         hostId: "old",
         hostName: "Old laptop",
       });
+      expect(screen.getByTestId("environment-picker-trigger").textContent).toBe(
+        "Old laptopLocal",
+      );
     });
 
     it("lists no away computer that runs Personal, or while Personal's list is unread", () => {
@@ -812,14 +655,12 @@ describe("<EnvironmentPicker />", () => {
         name: "Old laptop",
         connectable: false,
       });
-      openMenu();
-      expect(screen.queryByTestId("environment-picker-local-old")).toBeNull();
+      expect(screen.queryByTestId("local-row-old")).toBeNull();
       view.unmount();
 
       runningOn([], { state: "loading" });
       renderWith({ hostId: "old", name: "Old laptop", connectable: false });
-      openMenu();
-      expect(screen.queryByTestId("environment-picker-local-old")).toBeNull();
+      expect(screen.queryByTestId("local-row-old")).toBeNull();
     });
 
     it("lists an away computer that the host list shows offline while it still has a route", () => {
@@ -836,11 +677,10 @@ describe("<EnvironmentPicker />", () => {
           tone: "idle",
         },
       });
-      openMenu();
 
-      expect(
-        screen.getByTestId("environment-picker-local-old").textContent,
-      ).toContain("Can't reach Old laptop from here");
+      expect(screen.getByTestId("local-row-old").textContent).toContain(
+        "Can't reach Old laptop from here",
+      );
     });
 
     it("offers no Local row for a computer whose account row names a team owner", () => {
@@ -870,31 +710,22 @@ describe("<EnvironmentPicker />", () => {
           updatePolicy: "manual",
         },
       });
-      openMenu();
 
-      expect(screen.queryByTestId("environment-picker-local-old")).toBeNull();
+      expect(screen.queryByTestId("local-row-old")).toBeNull();
     });
 
-    it("offers no Move to Personal for a team's computer whose status does not name the team yet", () => {
+    it("offers no Local row for a team's computer whose status does not name the team yet", () => {
       answer("mac", running, V11);
       answer("old", awaiting, V11);
       runningOn(["mac"], {});
       renderWith({ hostId: "old", name: "Old laptop", kind: "machine" });
-      openMenu();
 
-      expect(screen.queryByTestId("environment-picker-local-old")).toBeNull();
-      expect(screen.queryByText("Move to Personal")).toBeNull();
+      expect(screen.queryByTestId("local-row-old")).toBeNull();
     });
   });
 
-  // The invitations read is account-wide. The only thing that needs it before
-  // the dropdown opens is the trigger with a pick no membership can name, so
-  // a trigger naming a team the person is in must not ask for it: otherwise
-  // every Settings visit carries that request, for everyone, invited or not.
   it("asks for no invitations while the membership list names the pick", () => {
-    reads.environments = [
-      { environmentId: "env-a", ownerKind: "organization", label: "Acme" },
-    ];
+    reads.environments = [teamDescriptor("env-a", "Acme")];
     useSettingsEnvironmentPickStore.setState({
       pick: { kind: "team", environmentId: "env-a" },
     });
@@ -907,9 +738,6 @@ describe("<EnvironmentPicker />", () => {
     expect(reads.invitationReads).toBe(0);
   });
 
-  // And where no membership can name it — the pick the person was removed
-  // from and invited back to — the invitation still names it, which is the
-  // whole reason that read is reachable from here.
   it("names a team only an invitation can name", () => {
     reads.invitations = [
       {
@@ -928,88 +756,6 @@ describe("<EnvironmentPicker />", () => {
     expect(
       screen.getByTestId("environment-picker-trigger").textContent,
     ).toContain("Beta");
-  });
-
-  describe("an invited team", () => {
-    function inviteTo(environmentId: string, teamName: string): void {
-      reads.invitations = [
-        { environmentId, teamName, role: "editor", paidPlan: true },
-      ];
-      answer("mac", running, V11);
-      renderPicker("mac");
-      openMenu();
-    }
-
-    it("shows the invitation subtitle and Review as a separate action", () => {
-      inviteTo("env-beta", "Beta");
-
-      const row = screen.getByTestId("environment-invitation-env-beta");
-      expect(row.textContent).toContain("Beta");
-      expect(row.textContent).toContain(
-        "Invited you · not yours to edit until you accept",
-      );
-      expect(row.getAttribute("aria-disabled")).toBeNull();
-      expect(
-        screen.getByTestId("environment-invitation-review-env-beta"),
-      ).toBeTruthy();
-    });
-
-    it("opens the grant from Review, and picks the team once Accept joins it", async () => {
-      inviteTo("env-beta", "Beta");
-
-      fireEvent.click(
-        screen.getByTestId("environment-invitation-review-env-beta"),
-      );
-      expect(
-        await screen.findByRole("heading", { name: "You're invited to Beta" }),
-      ).toBeTruthy();
-      expect(reads.accepted).toEqual([]);
-
-      fireEvent.click(screen.getByTestId("invite-accept"));
-
-      expect(reads.accepted).toEqual(["env-beta"]);
-      expect(useSettingsEnvironmentPickStore.getState().pick).toEqual({
-        kind: "team",
-        environmentId: "env-beta",
-      });
-      expect(screen.queryByTestId("invite-accept-dialog")).toBeNull();
-    });
-
-    it("joins the team but keeps a pick made while its Accept was answering", async () => {
-      reads.holdAccept = true;
-      inviteTo("env-beta", "Beta");
-      fireEvent.click(
-        screen.getByTestId("environment-invitation-review-env-beta"),
-      );
-      fireEvent.click(await screen.findByTestId("invite-accept"));
-      act(() => {
-        useSettingsEnvironmentPickStore.getState().setPick(PERSONAL_PICK);
-      });
-
-      act(() => {
-        reads.heldAccept?.();
-      });
-
-      expect(reads.accepted).toEqual(["env-beta"]);
-      expect(useSettingsEnvironmentPickStore.getState().pick).toEqual(
-        PERSONAL_PICK,
-      );
-    });
-
-    it("says the invitation is gone, and keeps the pick, when it was withdrawn", async () => {
-      reads.acceptOutcome = "not_found";
-      inviteTo("env-beta", "Beta");
-
-      fireEvent.click(
-        screen.getByTestId("environment-invitation-review-env-beta"),
-      );
-      fireEvent.click(await screen.findByTestId("invite-accept"));
-
-      expect(
-        (await screen.findByTestId("invite-accept-gone")).textContent,
-      ).toBe("This invitation is no longer open.");
-      expect(useSettingsEnvironmentPickStore.getState().pick).toBeNull();
-    });
   });
 });
 
@@ -1434,7 +1180,7 @@ describe("a Local pick whose computer moved to Personal", () => {
     view.rerender(pickerElement("old"));
 
     expect(store.getState().defaultPick).toEqual(PERSONAL_PICK);
-    expect(trigger.textContent).toBe("Personal");
+    expect(trigger.textContent).toBe("PersonalCloud · 1 host");
     expect(shownUnderPersonal()).toEqual(oldShown);
   });
 

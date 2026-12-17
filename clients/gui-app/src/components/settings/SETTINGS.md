@@ -798,6 +798,18 @@ name, endpoint route and active byte counters inline with wrapping rows.
   `SettingsGroupDefinition`; `showTitle={false}` drops the label where the page
   heading already names the card. `tone: "danger"` gives Danger Zone its
   restrained-red card without a separate component.
+- `environments/environments-page.tsx` & `environments/environments.definitions.ts`
+  The two-pane **Environments** page (`/settings/environments`), preview-only on
+  row selection and search, with `<768px` phone single-column list → detail
+  drill-down, unified environment and host search (showing 4-character short IDs
+  on duplicate names and clearing stale selections when search changes), and
+  Zustand-backed preview state (`stores/settings/environments-page-store.ts`)
+  preserved across modal-to-tab promotion and reset on normal unmount.
+- `environment/environment-sidebar-switcher.tsx` &
+  `environment/environment-pick-upkeep.tsx` The sidebar's `ENVIRONMENT` heading
+  (`← <Env> · This Mac` quick return button whenever the active pick differs
+  from this Mac's environment), the Environment switcher card opening
+  `section: "environments"`, and the mounted pick upkeep.
 - `panels/*.definitions.ts` One section's search collection each - see Search.
 - `panels/*.tsx` Route-mounted settings sections.
 - `src/components/layout-editor/layout-search.definitions.ts` The layout launch results,
@@ -983,21 +995,25 @@ Account; the rest is the app itself.
   timeline is **Created** {relative} · **Last seen** {relative}, **Signed out**
   {relative}, or **Signing out**. The icon is decorative. **Sign out** is on
   the row; **Sign out everywhere** is on the list.
-- **Environment** (group id `personal`) - Providers, MCP servers, Skills,
-  Permissions, Agents (id `agents`:
-  the selection guide), Model routing, Variables & shells
+- **Environment** (group id `personal`) - Headed by the `ENVIRONMENT` line (with
+  `← <thisMacEnv> · This Mac` whenever viewing another environment) and the
+  Environment switcher card opening **Environments** (`environments`), followed
+  by Providers, Connectors (id `mcp-servers`), Skills, Permissions, Agents
+  (id `agents`: the selection guide), Model routing, Variables & shells
   (id `shell`), Secrets, Sandboxes, Storage, and Members on a team; a Local
-  row shows only Providers, Permissions, Agents,
-  Model routing, Variables & shells and Secrets. Browser agent access is the
-  Browser tab of Permissions (a region below the policy on a team, whose page
-  has no tabs). `agent-definitions`,
-  `browser-agent-access` and `machine-setup` are retired
-  (`RETIRED_SETTINGS_SECTION_IDS`): they redirect to Agents, Permissions and
-  Sandboxes (`RETIRED_SECTION_REPLACEMENTS`, and their routes). Machine
-  setup's per-OS script runs only on a sandbox without the newer sandbox
-  setup, which Sandboxes edits. These pages
-  read through the window's own host (`usePersonalHostScope()`), never
-  through the picker.
+  pick hides Sandboxes, Storage and Members while keeping Providers, Connectors
+  (local `MCP` rail), Skills (local provider-folder skills badged `Local`),
+  Permissions, Agents, Model routing, Variables & shells and Secrets. On
+  Personal or a team, `Skills` is scoped to the active environment (its cloud
+  Skill Store plus tasks and bots in that environment) and `SkillsSidebarCount`
+  counts waiting approvals for the active environment only. Browser agent access
+  is the Browser tab of Permissions (a region below the policy on a team, whose
+  page has no tabs). `agent-definitions`, `browser-agent-access` and
+  `machine-setup` are retired (`RETIRED_SETTINGS_SECTION_IDS`): they redirect to
+  Agents, Permissions and Sandboxes (`RETIRED_SECTION_REPLACEMENTS`, and their
+  routes). Machine setup's per-OS script runs only on a sandbox without the
+  newer sandbox setup, which Sandboxes edits. These pages read through the
+  window's own host (`usePersonalHostScope()`), never through the picker.
 - **Host** — the sidebar picker scopes Overview, Worktrees and Diagnostics.
   Its open menu names the configuration when known and offers **Add host**.
 
@@ -7059,16 +7075,18 @@ set-state-in-effect` forbids the effect form, and an effect would also
       and states the policy itself.
 
   - **Updates ▸ Update row** (`HostOverviewUpdateRow`), under the answer card
-    and above Auto-update. On the desktop app’s own machine, Traycer Desktop
-    shows the app updater. On other machines and in the web app, the same row
-    uses the selected machine’s display name and a live automatic or
-    support-floor attempt. An attempt waiting for activation already has its
-    target installed and shows “vY ready”. An attempt waiting for work shows
-    “vY ready” when the staged or installed version matches its target and
-    “vY available” otherwise. Restart activates the installed target or
-    continues the work wait. It asks before ending work and proceeds without
-    force when idle. Only the Updates tab shows these automatic parks.
-    Manual attempts keep their notices across tabs.
+    and above Auto-update. **Traycer Desktop** app version and app-updater
+    actions (`HostOverviewDesktopAppRow` via `DesktopAppUpdatesBridge`, gated by
+    `isDesktopAppUpdatesRowAvailable`) live on **General** (`GeneralSettingsPanel`),
+    while `traycer-host` version and host updates remain on Host Overview. On
+    machines without the local desktop bridge, the update row uses the selected
+    machine’s display name and a live automatic or support-floor attempt. An
+    attempt waiting for activation already has its target installed and shows
+    “vY ready”. An attempt waiting for work shows “vY ready” when the staged or
+    installed version matches its target and “vY available” otherwise. Restart
+    activates the installed target or continues the work wait. It asks before
+    ending work and proceeds without force when idle. Only the Updates tab shows
+    these automatic parks. Manual attempts keep their notices across tabs.
     - **Desktop source.** `host.isLocalMachine` and a desktop updater bridge
       (`useDesktopAppUpdates().bridge !== null`), decided in the panel. A
       remote host's page says nothing about the app in this window, and a

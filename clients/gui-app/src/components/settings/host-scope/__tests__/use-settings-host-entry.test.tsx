@@ -81,7 +81,6 @@ vi.mock(
         : harness.personalMembershipHostIds
       ).map((hostId) => ({ hostId, name: `Name ${hostId}` })),
       state: harness.membershipState,
-      collisions: [],
       retry: () => undefined,
       thisComputerUnread: false,
       readFailed: false,
@@ -92,7 +91,6 @@ vi.mock(
         state: "ready" as const,
         thisComputerUnread: false,
         readFailed: false,
-        collisions: [],
         retry: () => undefined,
       }),
       useHostsRunningConfiguration: membership,
@@ -242,11 +240,8 @@ vi.mock("@/hooks/environment/use-environment-list-query", () => ({
 }));
 let entryClient: HostClient<HostRpcRegistry>;
 
-import {
-  hostScopeFixture,
-  hostScopeOptionFixture,
-} from "@/components/settings/host-scope/host-scope-fixture";
-import { EnvironmentPicker } from "@/components/settings/environment-picker";
+import { hostScopeOptionFixture } from "@/components/settings/host-scope/host-scope-fixture";
+import { EnvironmentsPage } from "@/components/settings/environments/environments-page";
 import {
   useHostScope,
   type SettingsHostScope,
@@ -1853,22 +1848,12 @@ describe("Settings entry host resolution after a later pick in the sidebar", () 
     );
     render(
       <QueryClientProvider client={queryClient}>
-        <EnvironmentPicker
-          scope={hostScopeFixture({
-            hosts: [target, spare],
-            host: target,
-            activeHostId: "ambient",
-          })}
-        />
+        <EnvironmentsPage />
       </QueryClientProvider>,
     );
 
-    fireEvent.pointerDown(screen.getByTestId("environment-picker-trigger"), {
-      button: 0,
-      ctrlKey: false,
-      pointerType: "mouse",
-    });
-    fireEvent.click(screen.getByTestId("environment-picker-local-spare"));
+    fireEvent.click(screen.getByTestId("environments-row-local-spare"));
+    fireEvent.click(screen.getByTestId("environments-open-settings"));
     const sparePick = {
       kind: "local",
       hostId: "spare",

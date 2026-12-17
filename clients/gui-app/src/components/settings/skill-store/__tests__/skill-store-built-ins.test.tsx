@@ -1,7 +1,9 @@
 import "../../../../../__tests__/test-browser-apis";
 import { screen, within } from "@testing-library/react";
 import { afterEach, describe, expect, it } from "vitest";
+import { useSettingsEnvironmentPickStore } from "@/stores/settings/settings-environment-pick-store";
 import {
+  ENVIRONMENT_ID,
   SkillStoreShell,
   listedSkill,
   mountSidebarCount,
@@ -54,6 +56,9 @@ describe("a built-in's copy in the person's list", () => {
 
   it("counts a change waiting on it in the sidebar for a reviewer", async () => {
     const shell = shellWith(PENDING_BUILT_IN);
+    useSettingsEnvironmentPickStore.setState({
+      pick: { kind: "team", environmentId: ENVIRONMENT_ID },
+    });
 
     mountSidebarCount(shell);
 

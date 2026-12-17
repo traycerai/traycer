@@ -143,8 +143,8 @@ function renderNote(answer: () => EnvironmentStatusResponseV13): {
   });
   render(
     <QueryClientProvider client={queryClient}>
-      <LocalMovePageOr section="mcp-servers">
-        <p>Real MCP settings</p>
+      <LocalMovePageOr section="sandboxes">
+        <p>Real Sandboxes settings</p>
       </LocalMovePageOr>
     </QueryClientProvider>,
   );
@@ -189,7 +189,7 @@ describe("the status read while this computer's move runs", () => {
     const { queryClient } = renderNote(() => answer);
     await holdFor(0);
     expect(screen.getByTestId("local-move-page").textContent).toContain(
-      "Move Old laptop to Personal to add and use them here.",
+      "Move Old laptop to Personal and your sandboxes get the settings you set up here",
     );
 
     // The person presses Move to Personal: the host starts the upload.
@@ -217,7 +217,7 @@ describe("the status read while this computer's move runs", () => {
     const { reads } = renderNote(() => AWAITING_CONSENT);
     await holdFor(0);
     expect(screen.getByTestId("local-move-page").textContent).toContain(
-      "Move Old laptop to Personal to add and use them here.",
+      "Move Old laptop to Personal and your sandboxes get the settings you set up here",
     );
 
     await holdFor(BEFORE_THE_STEADY_READ_MS);
@@ -243,7 +243,7 @@ describe("the status read while this computer's move runs", () => {
     const { reads } = renderNote(() => stoppedSharing);
     await holdFor(0);
     expect(screen.getByTestId("local-move-page").textContent).toContain(
-      "Move Old laptop to Personal to add and use them here.",
+      "Move Old laptop to Personal and your sandboxes get the settings you set up here",
     );
 
     await holdFor(BEFORE_THE_STEADY_READ_MS);

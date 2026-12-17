@@ -2,6 +2,7 @@ import { Settings } from "lucide-react";
 import { SettingsModalContent } from "@/components/settings/settings-modal-content";
 import { consumeSettingsEscape } from "@/components/settings/settings-escape-consumers";
 import { isSettingsSearchActive } from "@/lib/settings-search/settings-search";
+import { useEnvironmentsPageStore } from "@/stores/settings/environments-page-store";
 import { useSettingsSearchStore } from "@/stores/settings/settings-search-store";
 import {
   beginRulesEditHandoff,
@@ -32,12 +33,14 @@ export const settingsOverlayModule: SystemOverlayModule<"settings"> = {
     prepare: () => {
       useSettingsSearchStore.getState().beginRevealHandoff();
       beginRulesEditHandoff();
+      useEnvironmentsPageStore.getState().beginHandoff();
     },
     // A refused promotion keeps the modal open, and no tab will take either
     // handoff: each ends here, so the modal's real close still resets.
     abandon: () => {
       useSettingsSearchStore.getState().endRevealHandoff();
       cancelRulesEditHandoff();
+      useEnvironmentsPageStore.getState().endHandoff();
     },
   },
 };

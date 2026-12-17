@@ -48,6 +48,7 @@ export type SettingsSectionId =
   | "opening-behavior"
   | "app-notifications"
   | "alerts"
+  | "environments"
   | "providers"
   | "secrets"
   | "sandboxes"
@@ -108,10 +109,10 @@ export const FALLBACK_SETTINGS_SECTION_ID =
  * The scopes are groups, not levels. Settings has already spent its nesting
  * budget inside Providers — that panel is a rail plus a per-provider tab bar,
  * so the sidebar itself gets exactly one level. Two groups carry a picker: the
- * Environment dropdown names the configuration its pages show
- * (`environment-picker.tsx`; Personal reads through the window's own host, a
- * Local row through that computer, via `usePersonalHostScope`), and the Host
- * picker names the machine its pages show. Account pages read through the
+ * Environment switcher opens the Environments page naming the configuration its
+ * pages show (`environments-page.tsx`; Personal reads through the window's own
+ * host, a Local row through that computer, via `usePersonalHostScope`), and the
+ * Host picker names the machine its pages show. Account pages read through the
  * window's own host.
  */
 export type SettingsSectionGroupId =
@@ -305,15 +306,6 @@ export const SETTINGS_SECTIONS: ReadonlyArray<SettingsSection> = [
     icon: Coins,
     group: "account",
   },
-  // Account, not Environment: the page has its own picker, which reaches
-  // every environment, task and bot the person can open, so it is not one
-  // configuration's page. The Environment picker follows it.
-  {
-    id: "skills",
-    label: "Skills",
-    icon: Sparkles,
-    group: "account",
-  },
   // Retired with notification hooks, the last thing it held
   // (`RETIRED_SETTINGS_SECTION_IDS`). The id stays so a remembered section, a
   // link and a host-surface row resolve, and all of them open Alerts.
@@ -335,10 +327,16 @@ export const SETTINGS_SECTIONS: ReadonlyArray<SettingsSection> = [
     group: "account",
   },
   // The Environment group (id `personal`): the configuration the Environment
-  // dropdown picks. Personal's pages read through the window's own host and
+  // switcher picks. Personal's pages read through the window's own host and
   // what they save applies wherever the person signs in; a Local row's read
   // through that computer and hide what only a cloud configuration has
   // (`environmentSectionShown`).
+  {
+    id: "environments",
+    label: "Environments",
+    icon: Cloud,
+    group: "personal",
+  },
   {
     id: "providers",
     label: "Providers",
@@ -352,6 +350,15 @@ export const SETTINGS_SECTIONS: ReadonlyArray<SettingsSection> = [
     id: "mcp-servers",
     label: "Connectors",
     icon: Plug,
+    group: "personal",
+  },
+  // Skills belong to the active environment: the cloud skill store (and that
+  // environment's tasks and bots) on Personal or a team, or local provider
+  // folder skills on a Local computer.
+  {
+    id: "skills",
+    label: "Skills",
+    icon: Sparkles,
     group: "personal",
   },
   // What an agent may do on its own: the mode a conversation starts in, the

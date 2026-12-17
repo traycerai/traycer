@@ -1,5 +1,4 @@
 import { act, cleanup, render, screen, waitFor } from "@testing-library/react";
-import userEvent from "@testing-library/user-event";
 import type { ReactNode } from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
@@ -7,21 +6,15 @@ import {
   type EnvironmentDescriptorV11,
   type EnvironmentListResponseV11,
 } from "@traycer/protocol/host/environment/contracts";
-import { requireTeamHostClient } from "./team-configuration-test-support";
 import {
   mountTeamPage,
   poolSource,
+  requireTeamHostClient,
   resetTeamPageHarness,
   type TeamPageHarness,
 } from "./team-configuration-test-support";
 import { useAuthStore } from "@/stores/auth/auth-store";
-import {
-  DropdownMenu,
-  DropdownMenuContent,
-  DropdownMenuRadioGroup,
-  DropdownMenuTrigger,
-} from "@/components/ui/dropdown-menu";
-import { TeamRows } from "@/components/settings/environment/team-rows";
+import { useSettingsEnvironmentPickStore } from "@/stores/settings/settings-environment-pick-store";
 import { usePickedTeamLabel } from "@/components/settings/environment/team-pick-label";
 import { ConfigurationSourceBoundary } from "@/components/settings/environment/configuration-source-boundary";
 import { useConfigurationSource } from "@/components/settings/environment/configuration-source";
@@ -84,7 +77,7 @@ function legacyTeamList(id: string, label: string): EnvironmentListResponseV11 {
 type ListHandler = () => Promise<EnvironmentListResponseV11>;
 
 function mountClient(list: ListHandler): {
-  readonly Wrapper: (p: { children: ReactNode }) => ReactNode;
+  readonly Wrapper: (p: { readonly children: ReactNode }) => ReactNode;
   readonly queryClient: TeamPageHarness["queryClient"];
 } {
   const harness = mountTeamPage(poolSource("admin"), {
@@ -109,133 +102,11 @@ afterEach(() => {
   cleanup();
   resetTeamPageHarness();
   useAuthStore.setState({ status: "signed-out", shareableTeams: [] });
-});
-
-describe("TeamRows", () => {
-  function PickerHarness(props: {
-    onPick: (pick: unknown) => void;
-  }): ReactNode {
-    return (
-      <DropdownMenu defaultOpen>
-        <DropdownMenuTrigger>open</DropdownMenuTrigger>
-        <DropdownMenuContent>
-          <DropdownMenuRadioGroup value="personal">
-            <TeamRows
-              pick={{ kind: "personal" }}
-              onPick={props.onPick}
-              onReview={() => undefined}
-              onConnectComputer={() => undefined}
-            />
-          </DropdownMenuRadioGroup>
-        </DropdownMenuContent>
-      </DropdownMenu>
-    );
-  }
-
-  it("lists teams only, with a role subtitle each, and picks the team by id", async () => {
-    const { Wrapper } = mountClient(() =>
-      Promise.resolve({
-        environments: [
-          personal,
-          team("admin", "Acme", "admin"),
-          team("editor", "Globex", "editor"),
-          team("viewer", "Initech", "viewer"),
-        ],
-      }),
-    );
-    useAuthStore.setState({
-      shareableTeams: [
-        { teamId: "team-admin", slug: "handle-admin", avatarUrl: null },
-        { teamId: "team-editor", slug: "handle-editor", avatarUrl: null },
-        { teamId: "team-viewer", slug: "handle-viewer", avatarUrl: null },
-      ],
-    });
-    const onPick = vi.fn();
-    render(<PickerHarness onPick={onPick} />, { wrapper: Wrapper });
-
-    const row = (id: string): HTMLElement =>
-      screen.getByTestId(`environment-team-env-${id}`);
-    await waitFor(() => {
-      expect(row("admin")).toBeTruthy();
-    });
-    expect(screen.queryByText("Personal")).toBeNull();
-    expect(row("admin").textContent).toContain("Acme");
-    expect(row("admin").textContent).toContain("You edit");
-    expect(row("editor").textContent).toContain("You edit");
-    expect(row("viewer").textContent).toContain("Read-only settings");
-
-    await userEvent.click(row("editor"));
-    expect(onPick).toHaveBeenCalledExactlyOnceWith({
-      kind: "team",
-      environmentId: "env-editor",
-    });
-  });
-
-  it("shows the read-only settings subtitle for a team from an @1.0 host", async () => {
-    const { Wrapper } = mountClient(() =>
-      Promise.resolve(legacyTeamList("old", "Hooli")),
-    );
-    render(<PickerHarness onPick={vi.fn()} />, { wrapper: Wrapper });
-
-    const row = await screen.findByTestId("environment-team-env-old");
-    expect(row.textContent).toContain("Read-only settings");
-  });
-
-  it("claims neither You edit nor Read-only for a writer's cached row after the environment list fails, and keeps a viewer's", async () => {
-    const failed = { current: false };
-    const { Wrapper, queryClient } = mountClient(() =>
-      failed.current
-        ? Promise.reject(new Error("Environment list unavailable"))
-        : Promise.resolve({
-            environments: [
-              personal,
-              team("admin", "Acme", "admin"),
-              team("editor", "Globex", "editor"),
-              team("viewer", "Initech", "viewer"),
-            ],
-          }),
-    );
-    render(<PickerHarness onPick={vi.fn()} />, { wrapper: Wrapper });
-
-    const adminRow = await screen.findByTestId("environment-team-env-admin");
-    const editorRow = screen.getByTestId("environment-team-env-editor");
-    const viewerRow = screen.getByTestId("environment-team-env-viewer");
-    expect(adminRow.textContent).toContain("You edit");
-    expect(editorRow.textContent).toContain("You edit");
-    const listQuery = queryClient
-      .getQueryCache()
-      .getAll()
-      .find((query) => query.queryKey.includes("environment.list"));
-    if (listQuery === undefined)
-      throw new Error("environment list was not read");
-
-    failed.current = true;
-    await act(async () => {
-      await queryClient.invalidateQueries({ queryKey: listQuery.queryKey });
-    });
-
-    await waitFor(() => expect(listQuery.state.status).toBe("error"));
-    for (const writerRow of [adminRow, editorRow]) {
-      expect(writerRow.textContent).not.toContain("You edit");
-      expect(writerRow.textContent).not.toContain("Read-only settings");
-    }
-    expect(viewerRow.textContent).toContain("Read-only settings");
-  });
-
-  it("renders no team rows when the user is in no team", async () => {
-    const { Wrapper } = mountClient(() =>
-      Promise.resolve({ environments: [personal] }),
-    );
-    render(<PickerHarness onPick={vi.fn()} />, { wrapper: Wrapper });
-    await screen.findByText("open");
-    await waitFor(() => {
-      expect(screen.queryAllByTestId(/^environment-team-/)).toHaveLength(0);
-    });
-  });
+  useSettingsEnvironmentPickStore.setState({ pick: null });
 });
 
 describe("usePickedTeamLabel", () => {
-  function Label(props: { id: string }): ReactNode {
+  function Label(props: { readonly id: string }): ReactNode {
     return (
       <span data-testid="label">{usePickedTeamLabel(props.id) ?? "none"}</span>
     );
@@ -405,6 +276,9 @@ describe("ConfigurationSourceBoundary", () => {
     expect((await screen.findByTestId("probe")).textContent).toBe(
       "env-a|room-a|handle-a|viewer|team",
     );
+    expect(
+      screen.getByText("You can see Acme's settings but not change them."),
+    ).toBeTruthy();
   });
 
   it("gives an @1.0 host's team the viewer role", async () => {

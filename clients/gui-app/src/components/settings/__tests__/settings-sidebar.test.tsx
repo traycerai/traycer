@@ -103,7 +103,6 @@ vi.mock(
     useHostsRunningPersonal: () => ({
       hosts: [],
       state: "ready",
-      collisions: [],
       retry: () => undefined,
     }),
   }),
@@ -125,12 +124,6 @@ vi.mock("@/components/settings/environment/team-pick-label", () => ({
 // which this suite does not mount.
 vi.mock("@/components/settings/skill-store/skills-sidebar-count", () => ({
   SkillsSidebarCount: () => null,
-}));
-vi.mock("@/components/settings/environment/team-rows", () => ({
-  TeamRows: () => null,
-}));
-vi.mock("@/components/settings/members/invite-accept-dialog", () => ({
-  InviteAcceptDialog: () => null,
 }));
 // The Guide group leaves the rail once every Getting started step is done;
 // the real answer reads several `useQuery`s and this suite mounts no query
@@ -758,11 +751,12 @@ const EXPECTED_SECTION_GROUPS: ReadonlyArray<
   ["link-phone", "account"],
   ["usage", "account"],
   ["credits", "account"],
-  ["skills", "account"],
   ["notifications", "account"],
   ["delete-account", "account"],
+  ["environments", "personal"],
   ["providers", "personal"],
   ["mcp-servers", "personal"],
+  ["skills", "personal"],
   ["permissions", "personal"],
   ["agents", "personal"],
   ["fallback", "personal"],
@@ -919,23 +913,25 @@ describe("<SettingsSidebar /> scope groups", () => {
       }
 
       // Desktop: Delete account is offered by the installed mobile app only.
+      // Environments is rendered as the Environment switcher card at the top
+      // of the Environment group (`environment-picker-trigger`), not as a
+      // `settings-sidebar-item-*` row; Machine setup, Agent definitions,
+      // Browser agent access and Notifications are retired from navigation;
+      // Members is a team's page, and the default pick is Personal.
+      const omittedIds = new Set<string>([
+        "delete-account",
+        "environments",
+        "machine-setup",
+        "agent-definitions",
+        "browser-agent-access",
+        "notifications",
+        "members",
+      ]);
       const expected = new Map<string, Array<string>>();
       for (const [id, group] of EXPECTED_SECTION_GROUPS) {
-        if (id === "delete-account") continue;
+        if (omittedIds.has(id)) continue;
         // Sounds holds only the soundtrack, so a build without one has no row.
         if (id === "app-notifications" && !soundtrackOffered) continue;
-        // Machine setup, Agent definitions, Browser agent access and
-        // Notifications are retired from navigation; Members is a team's page, and the default pick is
-        // Personal.
-        if (
-          id === "machine-setup" ||
-          id === "agent-definitions" ||
-          id === "browser-agent-access" ||
-          id === "notifications" ||
-          id === "members"
-        ) {
-          continue;
-        }
         const heading = GROUP_HEADING_BY_ID[group];
         expected.set(heading, [...(expected.get(heading) ?? []), id]);
       }
@@ -943,12 +939,14 @@ describe("<SettingsSidebar /> scope groups", () => {
     },
   );
 
-  it("lists Skills in the Account group, right after Credits, and not in Environment", async () => {
+  it("lists Skills in the Environment group, right after Connectors, and not in Account", async () => {
     await renderRail();
 
-    const account = rowsBetween("Account", "Environment");
-    expect(account.indexOf("Skills")).toBe(account.indexOf("Credits") + 1);
-    expect(rowsBetween("Environment", "Hosts")).not.toContain("Skills");
+    expect(rowsBetween("Account", "Environment")).not.toContain("Skills");
+    const environmentRows = rowsBetween("Environment", "Hosts");
+    expect(environmentRows.indexOf("Skills")).toBe(
+      environmentRows.indexOf("Connectors") + 1,
+    );
   });
 
   it("does not list the retired Notifications page, on any build", async () => {
@@ -1148,6 +1146,7 @@ describe("<SettingsSidebar /> Environment pick", () => {
   const PERSONAL_ROWS = [
     "Providers",
     "Connectors",
+    "Skills",
     "Permissions",
     "Agents",
     "Model routing",
@@ -1155,6 +1154,17 @@ describe("<SettingsSidebar /> Environment pick", () => {
     "Secrets",
     "Sandboxes",
     "Storage",
+  ];
+
+  const LOCAL_ROWS = [
+    "Providers",
+    "Connectors",
+    "Skills",
+    "Permissions",
+    "Agents",
+    "Model routing",
+    "Variables & shells",
+    "Secrets",
   ];
 
   it("lists Personal's Environment rows exactly, with no retired page and no Members", async () => {
@@ -1167,14 +1177,14 @@ describe("<SettingsSidebar /> Environment pick", () => {
     expect(present("credits")).toBe(true);
   });
 
-  it("keeps Connectors, Sandboxes and Storage visible under a Local pick, and hides Members", async () => {
+  it("keeps Connectors and Skills visible under a Local pick, and hides Sandboxes, Storage and Members", async () => {
     useSettingsEnvironmentPickStore.setState({
       pick: { kind: "local", hostId: "host-old", hostName: "Old laptop" },
     });
 
     await renderRail();
 
-    expect(environmentRows()).toEqual(PERSONAL_ROWS);
+    expect(environmentRows()).toEqual(LOCAL_ROWS);
   });
 
   it("shows Members when a team is picked", async () => {

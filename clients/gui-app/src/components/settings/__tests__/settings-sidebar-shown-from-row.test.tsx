@@ -232,7 +232,6 @@ vi.mock(
         harness.personalMembershipHostIds.includes(hostId),
       thisComputerUnread: false,
       readFailed: harness.membershipState === "failed",
-      collisions: [],
       retry: () => undefined,
     });
     return {
@@ -241,7 +240,6 @@ vi.mock(
         state: "ready" as const,
         thisComputerUnread: false,
         readFailed: false,
-        collisions: [],
         retry: () => undefined,
       }),
       useHostsRunningConfiguration: membership,
@@ -413,9 +411,14 @@ vi.mock("@/providers/keybinding-context", () => ({
 vi.mock("@/components/onboarding/getting-started-checklist", () => ({
   useGettingStartedGuideIsComplete: () => true,
 }));
-vi.mock("@/components/settings/environment-picker", () => ({
-  EnvironmentPicker: () => null,
-}));
+vi.mock(
+  "@/components/settings/environment/environment-sidebar-switcher",
+  () => ({
+    EnvironmentSidebarGroupTop: (props: { readonly label: string }) => (
+      <h2>{props.label}</h2>
+    ),
+  }),
+);
 vi.mock("@/components/settings/host-scope/add-host-dialog", () => ({
   AddHostDialog: () => null,
 }));

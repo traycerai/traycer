@@ -41,7 +41,8 @@ import { FallbackSettingsPanel } from "@/components/settings/panels/fallback-set
 import { UsageSettingsPanel } from "@/components/settings/panels/usage-settings-panel";
 import { CreditsSettingsPanel } from "@/components/settings/panels/credits-settings-panel";
 import { SandboxesSettingsPanel } from "@/components/settings/environment/sandboxes-page-slot";
-import { EnvironmentPickUpkeep } from "@/components/settings/environment-picker";
+import { EnvironmentPickUpkeep } from "@/components/settings/environment/environment-pick-upkeep";
+import { EnvironmentsPage } from "@/components/settings/environments/environments-page";
 import { LocalMovePageOr } from "@/components/settings/environment/local-move-page";
 import { StorageSettingsPanel } from "@/components/settings/environment/storage-settings-panel";
 import { MembersSettingsPanel } from "@/components/settings/environment/members-settings-panel";
@@ -123,6 +124,7 @@ const SETTINGS_PANELS = {
   "opening-behavior": OpeningBehaviorPanel,
   "app-notifications": AppNotificationsSettingsPanel,
   alerts: AlertsSettingsPanel,
+  environments: EnvironmentsPage,
   providers: ProvidersSettingsPanel,
   secrets: SecretsSettingsPanel,
   "mcp-servers": McpServersSettingsPanel,

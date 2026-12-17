@@ -68,7 +68,6 @@ vi.mock(
     useHostsRunningPersonal: () => ({
       hosts: [],
       state: "ready",
-      collisions: [],
       retry: () => undefined,
     }),
   }),
@@ -85,16 +84,10 @@ vi.mock("@/components/settings/move-sheet", () => ({
 vi.mock("@/components/settings/environment/team-pick-label", () => ({
   usePickedTeamLabel: () => null,
 }));
-vi.mock("@/components/settings/environment/team-rows", () => ({
-  TeamRows: () => null,
-}));
 // The Skills entry's count reads the skill store on the person's sign-in,
 // which this suite does not mount.
 vi.mock("@/components/settings/skill-store/skills-sidebar-count", () => ({
   SkillsSidebarCount: () => null,
-}));
-vi.mock("@/components/settings/members/invite-accept-dialog", () => ({
-  InviteAcceptDialog: () => null,
 }));
 // The Guide group leaves the rail once every Getting started step is done;
 // the real answer reads several `useQuery`s and this suite mounts no query

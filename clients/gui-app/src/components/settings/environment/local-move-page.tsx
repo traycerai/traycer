@@ -4,7 +4,6 @@ import { SANDBOXES } from "@/components/settings/environment/sandboxes-page.defi
 import { STORAGE } from "@/components/settings/environment/storage-page.definitions";
 import { MoveProgressLine } from "@/components/settings/move/move-progress-line";
 import { hostSettingsCardState } from "@/components/settings/panels/host-overview-settings-card-model";
-import { MCP_SERVERS } from "@/components/settings/panels/mcp-servers.definitions";
 import { SettingsPanelShell } from "@/components/settings/settings-panel-shell";
 import { UnreachableNotice } from "@/components/settings/host-scope/host-scope-gate";
 import {
@@ -28,26 +27,14 @@ interface LocalMovePageCopy {
   readonly afterMove: (hostName: string) => string;
 }
 
-function moveToUseHere(hostName: string): string {
-  return `Move ${hostName} to Personal to add and use them here.`;
-}
-
 /**
  * The pages a computer that has not moved has none of: a cloud
- * configuration's. Under a Local pick each says what it gives and offers the
- * one move that gives it.
+ * configuration's. Under a Local pick, Sandboxes and Storage are hidden from
+ * the rail and show this move offer if opened directly; Connectors shows the
+ * computer's own MCP servers instead.
  */
 const LOCAL_MOVE_PAGES: ReadonlyMap<SettingsSectionId, LocalMovePageCopy> =
   new Map<SettingsSectionId, LocalMovePageCopy>([
-    [
-      "mcp-servers",
-      {
-        title: MCP_SERVERS.page.label,
-        description: MCP_SERVERS.page.description,
-        gain: "Add an MCP server once and every coding agent can use it, on this computer, your other computers and your sandboxes.",
-        afterMove: moveToUseHere,
-      },
-    ],
     [
       "sandboxes",
       {
@@ -71,9 +58,10 @@ const LOCAL_MOVE_PAGES: ReadonlyMap<SettingsSectionId, LocalMovePageCopy> =
   ]);
 
 /**
- * `section`'s page under the Environment pick: on a Local pick, MCP servers,
- * Sandboxes and Storage are this offer in place of their panel;
- * every other page, and every page on any other pick, is `children`.
+ * `section`'s page under the Environment pick: on a Local pick, Sandboxes and
+ * Storage are this offer in place of their panel when visited directly; every
+ * other page (including Connectors and Skills), and every page on any other
+ * pick, is `children`.
  */
 export function LocalMovePageOr(props: {
   readonly section: SettingsSectionId;

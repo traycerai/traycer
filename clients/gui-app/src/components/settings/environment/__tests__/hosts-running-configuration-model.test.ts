@@ -1,7 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { EnvironmentHostRecordV12 } from "@traycer/protocol/host/environment/contracts";
 import {
-  collisionLine,
   hostsRunningConfiguration,
   type FirsthandHost,
 } from "@/components/settings/environment/hosts-running-configuration-model";
@@ -186,9 +185,6 @@ describe("hostsRunningConfiguration", () => {
       "windows-test-machine (this computer)",
       "windows-test-machine",
     ]);
-    expect(colliding.collisions).toEqual([
-      { hostName: "windows-test-machine", hostIds: ["own", "other"] },
-    ]);
     const unique = hostsRunningConfiguration({
       rows: [row("own", { hostLabel: "windows-test-machine" })],
       localHostIds: NO_LOCAL,
@@ -198,17 +194,5 @@ describe("hostsRunningConfiguration", () => {
       firsthand: [firsthand("own", { isLocalMachine: true })],
     });
     expect(unique.hosts[0]?.name).toBe("windows-test-machine");
-    expect(unique.collisions).toEqual([]);
-  });
-});
-
-describe("collisionLine", () => {
-  it("counts the computers that share a name", () => {
-    expect(collisionLine({ hostName: "m", hostIds: ["a", "b"] })).toBe(
-      "Two computers are named m",
-    );
-    expect(collisionLine({ hostName: "m", hostIds: ["a", "b", "c"] })).toBe(
-      "Three computers are named m",
-    );
   });
 });

@@ -98,7 +98,7 @@ vi.mock("@/components/settings/personal/personal-page-frame", () => ({
 // Every section mounts the pick's upkeep, which reads the window's host scope
 // and the account's queries; it has its own cases (`local-move-page.test.tsx`)
 // and this file holds the pick fixed.
-vi.mock("@/components/settings/environment-picker", () => ({
+vi.mock("@/components/settings/environment/environment-pick-upkeep", () => ({
   EnvironmentPickUpkeep: () => null,
 }));
 

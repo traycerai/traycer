@@ -13,6 +13,7 @@ import { requireViewingHostClient } from "@/components/settings/environment/__te
 import { reachableHost } from "@/components/settings/environment/__tests__/mcp-skills-test-support";
 import { environmentPick } from "@/lib/skill-store/skills-pick";
 import { useJustAddedSkillStore } from "@/stores/settings/just-added-skill-store";
+import { useSettingsEnvironmentPickStore } from "@/stores/settings/settings-environment-pick-store";
 import { useSkillsPickStore } from "@/stores/settings/skills-pick-store";
 import {
   ACME_PLACE,
@@ -139,6 +140,9 @@ describe("Add skill dialog", () => {
       environmentRow(ACME_PLACE),
       botRow("task-release", "chat-release", "Release bot", ACME_PLACE),
     ];
+    useSettingsEnvironmentPickStore.setState({
+      pick: { kind: "team", environmentId: ENVIRONMENT_ID },
+    });
     useSkillsPickStore.setState({
       pick: {
         kind: "bot",
@@ -410,13 +414,16 @@ describe("Add skill dialog", () => {
     unmountSkillsPage();
 
     const shell = new SkillStoreShell();
+    useSettingsEnvironmentPickStore.setState({
+      pick: { kind: "team", environmentId: ENVIRONMENT_ID },
+    });
     useSkillsPickStore.setState({ pick: environmentPick(ACME_PLACE) });
     mountSkillsPageInApp(shell, "admin");
     const user = userEvent.setup();
 
     await openAddDialog(user);
     act(() => {
-      useSkillsPickStore.getState().setPick(environmentPick(PERSONAL_PLACE));
+      useSettingsEnvironmentPickStore.getState().setPick({ kind: "personal" });
     });
 
     await waitFor(() => {

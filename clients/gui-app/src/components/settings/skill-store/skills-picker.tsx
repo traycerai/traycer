@@ -51,15 +51,14 @@ const KIND_FILTERS: readonly {
   readonly label: string;
 }[] = [
   { kind: "all", label: "All" },
-  { kind: "environments", label: "Environments" },
   { kind: "tasks", label: "Tasks" },
   { kind: "bots", label: "Bots" },
 ];
 
 /**
- * What the Skills page shows skills for, and the picker that changes it: one
- * search, run on the server, across the environments the person belongs to
- * and the tasks and bots they can open.
+ * What the Skills page shows skills for within the active environment, and the
+ * picker that changes it: one search, run on the server, across the active
+ * environment itself and the tasks and bots inside it.
  */
 export function SkillsPicker(props: {
   readonly pick: SkillsPick;
@@ -161,7 +160,7 @@ function SkillsPickerPanel({
   const places = useSkillPlacesQuery({
     query,
     kind,
-    environmentId: null,
+    environmentId: pick.environment.environmentId,
     taskId: null,
   });
   return (
@@ -189,8 +188,8 @@ function SkillsPickerPanel({
           type="search"
           value={search}
           onChange={(event) => setSearch(event.target.value)}
-          placeholder="Search environments, tasks and bots"
-          aria-label="Search environments, tasks and bots"
+          placeholder="Search tasks and bots"
+          aria-label="Search tasks and bots"
           autoComplete="off"
           spellCheck={false}
         />

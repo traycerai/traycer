@@ -90,7 +90,7 @@ const VOCABULARY: ReadonlyArray<VocabularyCell> = [
   {
     replaces: "Individual, Teams",
     matches: [{ copy: "Individual", kind: "exact-label" }],
-    guidance: "Teams remains the environment-picker group heading.",
+    guidance: "Teams remains the Environments page group heading.",
   },
   {
     replaces:
@@ -178,6 +178,23 @@ const ALLOWED_COPY: ReadonlyArray<VocabularyAllowance> = [
   // This single-row badge identifies the physical computer, not an environment scope.
   {
     file: "components/settings/host-scope/host-choice-list.tsx",
+    texts: ["Local"],
+  },
+  // Approved Round 3 Environments UX prototype copy for Local environments and local folder skills.
+  {
+    file: "components/settings/environment/environment-sidebar-switcher.tsx",
+    texts: ["Local"],
+  },
+  {
+    file: "components/settings/environments/environments-page.tsx",
+    texts: ["Local"],
+  },
+  {
+    file: "components/settings/environments/environments-page-model.ts",
+    texts: ["Local"],
+  },
+  {
+    file: "components/settings/panels/provider-skill-source-badge.ts",
     texts: ["Local"],
   },
   {

@@ -47,6 +47,7 @@ import {
   abandonRulesEditHandoff,
   beginRulesEditHandoff,
 } from "@/components/settings/panels/permissions/rules-edit-store";
+import { useEnvironmentsPageStore } from "@/stores/settings/environments-page-store";
 import {
   parseSystemTabOverlayView,
   withOverlayCleared,
@@ -517,6 +518,7 @@ export function useSystemPageBecomesModal(): void {
       if (useSettingsSearchStore.getState().pendingReveal !== null)
         useSettingsSearchStore.getState().beginRevealHandoff();
       beginRulesEditHandoff();
+      useEnvironmentsPageStore.getState().beginHandoff();
     }
     const { location } = router.state;
     const page = {
@@ -607,6 +609,10 @@ function abandonSettingsHandOver(): void {
     search.clearReveal();
   }
   abandonRulesEditHandoff();
+  const environmentsPage = useEnvironmentsPageStore.getState();
+  if (environmentsPage.handoffPending) {
+    environmentsPage.reset();
+  }
 }
 
 function isSystemPagePath(pathname: string): boolean {

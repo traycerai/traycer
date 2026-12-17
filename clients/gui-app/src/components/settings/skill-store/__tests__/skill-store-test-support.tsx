@@ -26,6 +26,10 @@ import {
 import { SkillsSettingsPage } from "@/components/settings/skill-store/skills-settings-page";
 import { SkillsSidebarCount } from "@/components/settings/skill-store/skills-sidebar-count";
 import {
+  PERSONAL_PICK,
+  UNRESOLVED_PICK,
+} from "@/lib/settings-environment-pages";
+import {
   environmentPick,
   type SkillsPick,
 } from "@/lib/skill-store/skills-pick";
@@ -716,7 +720,8 @@ function environmentListFor(
       {
         environmentId: PERSONAL_ENVIRONMENT_ID,
         ownerKind: "user",
-        ownerId: SIGNED_IN_USER,
+        ownerId:
+          useAuthStore.getState().contextMetadata?.userId ?? SIGNED_IN_USER,
         roomId: "room-personal",
         label: PERSONAL_PLACE.name,
         effectiveRole: "owner",
@@ -820,6 +825,12 @@ export function mountSkillsPageWithHandlers(
     ...handlers,
   });
   shell.environmentId = source.environmentId;
+  useSettingsEnvironmentPickStore.setState({
+    pick:
+      environment === "team"
+        ? { kind: "team", environmentId: ENVIRONMENT_ID }
+        : { kind: "personal" },
+  });
   useSkillsPickStore.setState({
     pick: environment === "team" ? environmentPick(ACME_PLACE) : null,
   });
@@ -857,6 +868,11 @@ export function mountSkillsPageForPick(
     ...handlers,
   });
   shell.environmentId = source.environmentId;
+  useSettingsEnvironmentPickStore.setState({
+    pick: pick.environment.personal
+      ? { kind: "personal" }
+      : { kind: "team", environmentId: pick.environment.environmentId },
+  });
   useSkillsPickStore.setState({ pick });
   signInAsPerson(harness, shell);
   render(
@@ -919,6 +935,13 @@ export function mountSkillsPageInApp(
   const harness = mountTeamPage(poolSource(teamRole), {
     "environment.list": () => environmentListFor(teamRole),
   });
+  if (
+    useSettingsEnvironmentPickStore.getState().defaultPick.kind === "unresolved"
+  ) {
+    useSettingsEnvironmentPickStore
+      .getState()
+      .setDefaultPick(PERSONAL_PICK, null);
+  }
   signInAsPerson(harness, shell);
   listEnvironmentsAnswer(harness);
   attendTheWindow();
@@ -946,6 +969,13 @@ export function mountSkillsPageBesideChat(
   const harness = mountTeamPage(poolSource(teamRole), {
     "environment.list": () => environmentListFor(teamRole),
   });
+  if (
+    useSettingsEnvironmentPickStore.getState().defaultPick.kind === "unresolved"
+  ) {
+    useSettingsEnvironmentPickStore
+      .getState()
+      .setDefaultPick(PERSONAL_PICK, null);
+  }
   signInAsPerson(harness, shell);
   listEnvironmentsAnswer(harness);
   attendTheWindow();
@@ -1072,7 +1102,11 @@ export function unmountSkillsPage(): void {
   cleanup();
   resetTeamPageHarness();
   useJustAddedSkillStore.setState({ skillId: null });
-  useSettingsEnvironmentPickStore.setState({ pick: null });
+  useSettingsEnvironmentPickStore.setState({
+    pick: null,
+    defaultPick: UNRESOLVED_PICK,
+    defaultHostId: null,
+  });
   useSkillsPickStore.setState({ pick: null });
   useSkillReviewRequestsStore.setState({ userId: null, requests: [] });
   useSkillChangeLinesStore.setState({ userId: null, lines: [] });

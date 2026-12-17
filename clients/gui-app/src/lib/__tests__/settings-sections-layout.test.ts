@@ -101,11 +101,12 @@ describe("Layout section placement and digit reassignment", () => {
     const providersIndex = sections.findIndex(
       (section) => section.id === "providers",
     );
-    // The five desktop Account pages sit ahead of Providers.
+    // Four desktop Account pages plus Environments sit ahead of Providers.
     expect(providersIndex).toBe(15);
     for (const id of [
       "devices",
       "link-phone",
+      "environments",
       "providers",
       "mcp-servers",
       "skills",
@@ -134,8 +135,10 @@ describe("Layout section placement and digit reassignment", () => {
       (section) => section.group === "personal",
     );
     expect(environment.map((section) => section.label)).toEqual([
+      "Environments",
       "Providers",
       "Connectors",
+      "Skills",
       "Permissions",
       "Agents",
       "Model routing",
@@ -158,13 +161,13 @@ describe("Layout section placement and digit reassignment", () => {
     expect(new Set(runs).size).toBe(runs.length);
   });
 
-  it("places Skills straight after Credits in Account, and not in Environment", () => {
+  it("places Skills straight after Connectors in Environment", () => {
     setMobileApp(false);
     const sections = visibleSettingsSections();
     const ids = sections.map((section) => section.id);
-    expect(ids.indexOf("skills")).toBe(ids.indexOf("credits") + 1);
+    expect(ids.indexOf("skills")).toBe(ids.indexOf("mcp-servers") + 1);
     expect(sections.find((section) => section.id === "skills")?.group).toBe(
-      "account",
+      "personal",
     );
   });
 
@@ -178,11 +181,11 @@ describe("Layout section placement and digit reassignment", () => {
     ).toBe("personal");
   });
 
-  it("pushes host (Overview) to index 27, past the single-digit leader limit", () => {
+  it("pushes host (Overview) to index 28, past the single-digit leader limit", () => {
     setMobileApp(false);
     const sections = visibleSettingsSections();
     const hostIndex = sections.findIndex((section) => section.id === "host");
-    expect(hostIndex).toBe(27);
+    expect(hostIndex).toBe(28);
   });
 
   it("no longer offers Notifications, and moves no leader digit by it", () => {

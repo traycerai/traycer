@@ -146,7 +146,6 @@ vi.mock(
       state: "ready",
       thisComputerUnread: false,
       readFailed: false,
-      collisions: [],
       retry: () => undefined,
     }),
   }),

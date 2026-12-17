@@ -58,7 +58,6 @@ import {
 import { HostOverviewUpdateAction } from "@/components/settings/panels/host-overview-updates";
 import { PreviousAccountRemoval } from "@/components/host/previous-account";
 import { useHostPreviousAccount } from "@/hooks/host/use-host-previous-account";
-import { HostOverviewDesktopAppRow } from "@/components/settings/panels/host-overview-desktop-app-row";
 import { HostOverviewUpdateRow } from "@/components/settings/panels/host-overview-update-row";
 import { HostOverviewNotices } from "@/components/settings/panels/host-overview-notices";
 import { HostEnvironmentSection } from "@/components/settings/panels/host-environment-section";
@@ -2032,16 +2031,7 @@ export function HostOverviewPanel(props: {
             }
       }
       inFlight={inFlightKind !== null}
-      updateRow={
-        desktopAppBridge === null ? (
-          machineUpdateRow
-        ) : (
-          <HostOverviewDesktopAppRow
-            bridge={desktopAppBridge}
-            snapshot={desktopUpdates.snapshot}
-          />
-        )
-      }
+      updateRow={desktopAppBridge === null ? machineUpdateRow : null}
       // An account write: no route needed, so it survives an outage.
       autoUpdate={
         registryItem === null

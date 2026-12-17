@@ -35,6 +35,7 @@ export const SETTINGS_PATHS = new Set([
   "dev-canvas-proof",
   "devices",
   "diagnostics",
+  "environments",
   "fallback",
   "general",
   "getting-started",

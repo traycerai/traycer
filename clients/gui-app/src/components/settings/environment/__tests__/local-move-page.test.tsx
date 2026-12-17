@@ -14,7 +14,7 @@ import {
 } from "@traycer-clients/shared/host-transport/negotiated-manifest-registry";
 import type { EnvironmentStatusResponseV13 } from "@traycer/protocol/host/environment-schemas";
 import { LocalMovePageOr } from "@/components/settings/environment/local-move-page";
-import { EnvironmentPickUpkeep } from "@/components/settings/environment-picker";
+import { EnvironmentPickUpkeep } from "@/components/settings/environment/environment-pick-upkeep";
 import { environmentPickerModel } from "@/components/settings/environment/environment-picker-model";
 import type { EnvironmentPickerModel } from "@/components/settings/environment/environment-picker-model";
 import {
@@ -88,7 +88,6 @@ vi.mock(
       state: "ready" as const,
       thisComputerUnread: false,
       readFailed: false,
-      collisions: [],
       retry: () => undefined,
     }),
   }),
@@ -148,12 +147,6 @@ afterEach(() => {
 describe("LocalMovePageOr", () => {
   it.each([
     [
-      "mcp-servers",
-      "Connectors",
-      "Add an MCP server once and every coding agent can use it, on this computer, your other computers and your sandboxes.",
-      "Move Old laptop to Personal to add and use them here.",
-    ],
-    [
       "sandboxes",
       "Sandboxes",
       "You can start a sandbox from any task now.",
@@ -209,7 +202,7 @@ describe("LocalMovePageOr", () => {
 
   it("shows no count while the move has registered no item", async () => {
     renderPage(
-      "mcp-servers",
+      "sandboxes",
       environmentStatusFixture({
         setup: { stage: "moving_settings", state: "running" },
       }),
@@ -224,7 +217,7 @@ describe("LocalMovePageOr", () => {
 
   it("says the move stopped, and not Move to Personal, once it stalled", async () => {
     renderPage(
-      "mcp-servers",
+      "sandboxes",
       environmentStatusFixture({
         setup: { stage: "moving_settings", state: "stalled" },
         items: [
@@ -244,8 +237,20 @@ describe("LocalMovePageOr", () => {
     ).toBeNull();
   });
 
-  it("keeps the real panel for a non-Local pick and an unrelated section", () => {
+  it("keeps the real panel for a non-Local pick, Connectors on Local, and an unrelated section", () => {
     useSettingsEnvironmentPickStore.setState({ pick: { kind: "personal" } });
+    render(
+      <QueryClientProvider client={new QueryClient()}>
+        <LocalMovePageOr section="sandboxes">
+          <p data-testid="normal-settings-panel">Real section panel</p>
+        </LocalMovePageOr>
+      </QueryClientProvider>,
+    );
+    expect(screen.getByTestId("normal-settings-panel")).toBeTruthy();
+    cleanup();
+    useSettingsEnvironmentPickStore.setState({
+      pick: { kind: "local", hostId: HOST_ID, hostName: "Old laptop" },
+    });
     render(
       <QueryClientProvider client={new QueryClient()}>
         <LocalMovePageOr section="mcp-servers">
@@ -315,13 +320,13 @@ describe("LocalMovePageOr", () => {
       render(
         <QueryClientProvider client={queryClient}>
           <EnvironmentPickUpkeep />
-          <LocalMovePageOr section="mcp-servers">
-            <p data-testid="real-mcp-servers-panel">MCP servers panel</p>
+          <LocalMovePageOr section="sandboxes">
+            <p data-testid="real-sandboxes-panel">Sandboxes panel</p>
           </LocalMovePageOr>
         </QueryClientProvider>,
       );
 
-      expect(await screen.findByTestId("real-mcp-servers-panel")).toBeTruthy();
+      expect(await screen.findByTestId("real-sandboxes-panel")).toBeTruthy();
       expect(screen.queryByTestId("local-move-page")).toBeNull();
       expect(useSettingsEnvironmentPickStore.getState().pick).toEqual(
         PERSONAL_PICK,

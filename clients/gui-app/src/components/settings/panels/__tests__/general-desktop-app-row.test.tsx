@@ -1,0 +1,273 @@
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import {
+  cleanup,
+  fireEvent,
+  render,
+  screen,
+  waitFor,
+} from "@testing-library/react";
+import {
+  afterEach,
+  beforeEach,
+  describe,
+  expect,
+  it,
+  vi,
+  type Mock,
+} from "vitest";
+import type { IRunnerHost } from "@traycer-clients/shared/platform/runner-host";
+import { createFakeRunnerHost } from "@/../__tests__/create-fake-runner-host";
+import { GeneralSettingsPanel } from "@/components/settings/panels/general-settings-panel";
+import { TooltipProvider } from "@/components/ui/tooltip";
+import { setMobileApp } from "@/lib/mobile-app";
+import type {
+  DesktopAppUpdateChannelChange,
+  DesktopAppUpdateCheckIntent,
+  DesktopAppUpdateSnapshot,
+  DesktopAppUpdatesBridge,
+  DesktopCompatRecoveryPlan,
+} from "@/lib/windows/types";
+import { RunnerHostProvider } from "@/providers/runner-host-provider";
+
+function makeUpdateSnapshot(input: {
+  readonly sequence: number;
+  readonly status: DesktopAppUpdateSnapshot["status"];
+  readonly currentVersion: string;
+  readonly latestVersion: string | null;
+}): DesktopAppUpdateSnapshot {
+  return {
+    sequence: input.sequence,
+    status: input.status,
+    currentVersion: input.currentVersion,
+    allowPrerelease: false,
+    latestVersion: input.latestVersion,
+    latestCompatibilityEpoch: null,
+    downloadProgress: null,
+    installBlockedReason: null,
+    installGuidance: null,
+    installInFlight: false,
+    errorMessage: null,
+    lastCheckedAt: null,
+    lastCheckIntent: null,
+  };
+}
+
+interface FakeAppUpdatesHarness {
+  readonly bridge: DesktopAppUpdatesBridge;
+  readonly checkForUpdates: Mock<
+    (intent: DesktopAppUpdateCheckIntent) => Promise<DesktopAppUpdateSnapshot>
+  >;
+  readonly downloadUpdate: Mock<() => Promise<DesktopAppUpdateSnapshot>>;
+  readonly installUpdate: Mock<() => Promise<DesktopAppUpdateSnapshot>>;
+  readonly emit: (next: DesktopAppUpdateSnapshot) => void;
+}
+
+function makeFakeAppUpdatesBridge(
+  initial: DesktopAppUpdateSnapshot,
+): FakeAppUpdatesHarness {
+  let current = initial;
+  const listeners = new Set<(snapshot: DesktopAppUpdateSnapshot) => void>();
+
+  const checkForUpdates = vi.fn(
+    (_intent: DesktopAppUpdateCheckIntent): Promise<DesktopAppUpdateSnapshot> =>
+      Promise.resolve(current),
+  );
+  const downloadUpdate = vi.fn((): Promise<DesktopAppUpdateSnapshot> =>
+    Promise.resolve(current),
+  );
+  const installUpdate = vi.fn((): Promise<DesktopAppUpdateSnapshot> =>
+    Promise.resolve(current),
+  );
+  const setAllowPrerelease = vi.fn((): Promise<DesktopAppUpdateChannelChange> =>
+    Promise.resolve({ outcome: "changed", snapshot: current }),
+  );
+  const resolveCompatRecovery = vi.fn((): Promise<DesktopCompatRecoveryPlan> =>
+    Promise.resolve({
+      route: "manual",
+      rcCandidateVersion: null,
+      stagedVersion: null,
+    }),
+  );
+
+  const bridge: DesktopAppUpdatesBridge = {
+    getSnapshot: vi.fn((): Promise<DesktopAppUpdateSnapshot> =>
+      Promise.resolve(current),
+    ),
+    checkForUpdates,
+    setAllowPrerelease,
+    downloadUpdate,
+    installUpdate,
+    resolveCompatRecovery,
+    onChange: (listener) => {
+      listeners.add(listener);
+      return {
+        dispose: () => {
+          listeners.delete(listener);
+        },
+      };
+    },
+  };
+
+  return {
+    bridge,
+    checkForUpdates,
+    downloadUpdate,
+    installUpdate,
+    emit: (next) => {
+      current = next;
+      for (const listener of [...listeners]) {
+        listener(next);
+      }
+    },
+  };
+}
+
+function makeRunnerHostWithUpdates(
+  bridge: DesktopAppUpdatesBridge | null,
+): IRunnerHost {
+  const base = createFakeRunnerHost({});
+  if (bridge === null) return base;
+  return Object.assign(base, { appUpdates: bridge });
+}
+
+function renderGeneralPanel(runnerHost: IRunnerHost | null): void {
+  const queryClient = new QueryClient({
+    defaultOptions: {
+      queries: { retry: false, gcTime: 0 },
+      mutations: { retry: false },
+    },
+  });
+  const content = (
+    <QueryClientProvider client={queryClient}>
+      <TooltipProvider>
+        <GeneralSettingsPanel />
+      </TooltipProvider>
+    </QueryClientProvider>
+  );
+  if (runnerHost === null) {
+    render(content);
+    return;
+  }
+  render(
+    <RunnerHostProvider runnerHost={runnerHost}>{content}</RunnerHostProvider>,
+  );
+}
+
+describe("GeneralSettingsPanel desktop app updates row", () => {
+  beforeEach(() => {
+    setMobileApp(false);
+  });
+
+  afterEach(() => {
+    cleanup();
+    setMobileApp(false);
+    vi.restoreAllMocks();
+  });
+
+  it("omits Traycer Desktop row when runnerHost lacks appUpdates bridge or in mobile app shell", () => {
+    renderGeneralPanel(makeRunnerHostWithUpdates(null));
+    expect(screen.queryByTestId("settings-general-desktop-app")).toBeNull();
+
+    cleanup();
+    renderGeneralPanel(null);
+    expect(screen.queryByTestId("settings-general-desktop-app")).toBeNull();
+
+    cleanup();
+    setMobileApp(true);
+    const harness = makeFakeAppUpdatesBridge(
+      makeUpdateSnapshot({
+        sequence: 0,
+        status: "idle",
+        currentVersion: "1.9.0",
+        latestVersion: null,
+      }),
+    );
+    renderGeneralPanel(makeRunnerHostWithUpdates(harness.bridge));
+    expect(screen.queryByTestId("settings-general-desktop-app")).toBeNull();
+  });
+
+  it("renders quiet version row and Check for updates button in idle and up-to-date states", async () => {
+    const harness = makeFakeAppUpdatesBridge(
+      makeUpdateSnapshot({
+        sequence: 0,
+        status: "idle",
+        currentVersion: "1.9.0",
+        latestVersion: null,
+      }),
+    );
+    renderGeneralPanel(makeRunnerHostWithUpdates(harness.bridge));
+
+    const section = await screen.findByTestId("settings-general-desktop-app");
+    expect(section.textContent).toContain("Traycer Desktop");
+    expect(await screen.findByText("Version 1.9.0")).not.toBeNull();
+    expect(screen.queryByTestId("host-overview-desktop-app-row")).toBeNull();
+
+    const checkButton = screen.getByTestId(
+      "settings-general-check-app-updates",
+    );
+    expect(checkButton.textContent).toContain("Check for updates");
+    fireEvent.click(checkButton);
+    expect(harness.checkForUpdates).toHaveBeenCalledWith("manual");
+
+    harness.emit(
+      makeUpdateSnapshot({
+        sequence: 1,
+        status: "up-to-date",
+        currentVersion: "1.9.0",
+        latestVersion: null,
+      }),
+    );
+    expect(
+      await screen.findByText("Version 1.9.0 · Up to date"),
+    ).not.toBeNull();
+    expect(
+      screen.getByTestId("settings-general-check-app-updates"),
+    ).not.toBeNull();
+  });
+
+  it("renders HostOverviewDesktopAppRow active update UI when status is available or ready", async () => {
+    const harness = makeFakeAppUpdatesBridge(
+      makeUpdateSnapshot({
+        sequence: 1,
+        status: "available",
+        currentVersion: "1.9.0",
+        latestVersion: "1.10.0",
+      }),
+    );
+    renderGeneralPanel(makeRunnerHostWithUpdates(harness.bridge));
+
+    const activeRow = await screen.findByTestId(
+      "host-overview-desktop-app-row",
+    );
+    expect(activeRow).not.toBeNull();
+    expect(
+      screen.getByTestId("host-overview-desktop-app-state").textContent,
+    ).toContain("v1.10.0 available");
+    expect(activeRow.textContent).toContain("This app is on v1.9.0.");
+    expect(
+      screen.queryByTestId("settings-general-check-app-updates"),
+    ).toBeNull();
+
+    fireEvent.click(screen.getByTestId("host-overview-desktop-app-action"));
+    await waitFor(() => {
+      expect(harness.downloadUpdate).toHaveBeenCalledTimes(1);
+    });
+
+    harness.emit(
+      makeUpdateSnapshot({
+        sequence: 2,
+        status: "ready",
+        currentVersion: "1.9.0",
+        latestVersion: "1.10.0",
+      }),
+    );
+    expect(
+      (await screen.findByTestId("host-overview-desktop-app-state"))
+        .textContent,
+    ).toContain("v1.10.0 ready");
+    fireEvent.click(screen.getByTestId("host-overview-desktop-app-action"));
+    await waitFor(() => {
+      expect(harness.installUpdate).toHaveBeenCalledTimes(1);
+    });
+  });
+});

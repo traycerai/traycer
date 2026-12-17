@@ -7,7 +7,7 @@ import {
   recordNegotiatedHostManifest,
   resetNegotiatedManifests,
 } from "@traycer-clients/shared/host-transport/negotiated-manifest-registry";
-import { EnvironmentPicker } from "@/components/settings/environment-picker";
+import { EnvironmentSidebarGroupTop } from "@/components/settings/environment/environment-sidebar-switcher";
 import {
   hostScopeFixture,
   hostScopeOptionFixture,
@@ -45,7 +45,6 @@ vi.mock(
       state: "ready" as const,
       thisComputerUnread: false,
       readFailed: false,
-      collisions: [],
       retry: () => undefined,
     }),
   }),
@@ -124,12 +123,19 @@ function mountRail(
   });
   const railFollowRef: RefObject<RailFollowOwner | null> = { current: null };
   const picker = (
-    <EnvironmentPicker
-      scope={hostScopeFixture({
+    <EnvironmentSidebarGroupTop
+      label="Environment"
+      globalScope={hostScopeFixture({
         hosts: [host],
         host,
         activeHostId: "old",
       })}
+      mode={{
+        kind: "modal",
+        activeSection: "host",
+        onSelect: () => undefined,
+      }}
+      variant="rail"
     />
   );
   const overview = (

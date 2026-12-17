@@ -20,22 +20,20 @@ import {
   createFakeEnvironmentCloudTransport,
 } from "../../../../__tests__/create-fake-runner-host";
 import type { AuthService } from "@/lib/auth/auth-service";
-import { TeamRows } from "@/components/settings/environment/team-rows";
-import {
-  DropdownMenu,
-  DropdownMenuContent,
-  DropdownMenuRadioGroup,
-  DropdownMenuTrigger,
-} from "@/components/ui/dropdown-menu";
+import { EnvironmentsPage } from "@/components/settings/environments/environments-page";
 import { hostQueryKeys } from "@/lib/query-keys";
-import { PERSONAL_PICK } from "@/lib/settings-environment-pages";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import { useEnvironmentInvitationAcceptMutation } from "../use-environment-invitations";
 
 const mocks = vi.hoisted(() => ({
   binding: null as {
     readonly auth: AuthService;
-    readonly directory: { readonly refresh: () => Promise<readonly never[]> };
+    readonly directory: {
+      readonly refresh: () => Promise<readonly never[]>;
+      readonly list: () => Promise<readonly never[]>;
+      readonly findById: () => null;
+      readonly onChange: () => { readonly dispose: () => void };
+    };
   } | null,
 }));
 
@@ -43,12 +41,32 @@ vi.mock("@/lib/host", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@/lib/host")>()),
   useHostBinding: () => mocks.binding,
 }));
-vi.mock("@/providers/use-runner-host", () => ({
-  useRunnerHost: () => ({
+vi.mock("@/components/settings/host-scope/use-host-scope", async () => {
+  const { hostScopeFixture } =
+    await import("@/components/settings/host-scope/host-scope-fixture");
+  const useScope = () => hostScopeFixture({});
+  return {
+    WINDOW_HOST_SELECTION: {
+      scopedHostId: null,
+      setScopedHostId: () => undefined,
+    },
+    useHostScope: useScope,
+    usePersonalHostScope: useScope,
+    useHostScopeFor: useScope,
+  };
+});
+vi.mock("@/providers/use-runner-host", () => {
+  const runnerHost = {
     hostManagement: null,
+    signInUrl: "",
+    onLocalHostChange: () => ({ dispose: () => undefined }),
     refreshHostFleet: () => Promise.resolve(),
-  }),
-}));
+  };
+  return {
+    useRunnerHost: () => runnerHost,
+    useRunnerHostOrNull: () => runnerHost,
+  };
+});
 
 const EPOCH = new Date(0);
 const BEARER = "t1";
@@ -215,31 +233,24 @@ describe("accepting an invitation reads the account before the environment list"
     });
     mocks.binding = {
       auth: service,
-      directory: { refresh: () => Promise.resolve([]) },
+      directory: {
+        refresh: () => Promise.resolve([]),
+        list: () => Promise.resolve([]),
+        findById: () => null,
+        onChange: () => ({ dispose: () => undefined }),
+      },
     };
     render(
       <QueryClientProvider client={queryClient}>
-        <DropdownMenu defaultOpen>
-          <DropdownMenuTrigger>open</DropdownMenuTrigger>
-          <DropdownMenuContent>
-            <AcceptButton />
-            <DropdownMenuRadioGroup value="personal">
-              <TeamRows
-                pick={PERSONAL_PICK}
-                onPick={() => undefined}
-                onReview={() => undefined}
-                onConnectComputer={() => undefined}
-              />
-            </DropdownMenuRadioGroup>
-          </DropdownMenuContent>
-        </DropdownMenu>
+        <AcceptButton />
+        <EnvironmentsPage />
       </QueryClientProvider>,
     );
     await waitFor(() => {
       expect(events).toEqual(["list-request"]);
       expect(queryClient.isFetching()).toBe(0);
     });
-    expect(screen.queryByTestId("environment-team-env-new")).toBeNull();
+    expect(screen.queryByTestId("environments-row-team-env-new")).toBeNull();
 
     return { events, joined };
   }
@@ -255,12 +266,12 @@ describe("accepting an invitation reads the account before the environment list"
     });
     try {
       await userEvent.click(screen.getByRole("button", { name: "Accept" }));
-      const row = await screen.findByTestId("environment-team-env-new");
+      const row = await screen.findByTestId("environments-row-team-env-new");
 
       expect(events).toEqual(["reread", "teams-in-store", "list-request"]);
       expect(row.textContent).toContain("Acme New");
-      expect(row.textContent).toContain("You edit");
-      expect(row.textContent).not.toContain("Read-only settings");
+      expect(row.textContent).toContain("Editor");
+      expect(row.textContent).not.toContain("Viewer");
       const lists = queryClient.getQueriesData<EnvironmentListResponseV11>({
         predicate: (query) =>
           hostQueryKeys.matchesMethodOnAnyHost(
@@ -293,12 +304,12 @@ describe("accepting an invitation reads the account before the environment list"
     });
     try {
       await userEvent.click(screen.getByRole("button", { name: "Accept" }));
-      const row = await screen.findByTestId("environment-team-env-new");
+      const row = await screen.findByTestId("environments-row-team-env-new");
 
       expect(events).toEqual(["reread", "list-request"]);
       expect(row.textContent).toContain("Acme New");
-      expect(row.textContent).toContain("You edit");
-      expect(row.textContent).not.toContain("Read-only settings");
+      expect(row.textContent).toContain("Editor");
+      expect(row.textContent).not.toContain("Viewer");
       const lists = queryClient.getQueriesData<EnvironmentListResponseV11>({
         predicate: (query) =>
           hostQueryKeys.matchesMethodOnAnyHost(

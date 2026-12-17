@@ -43,7 +43,7 @@ import { SettingsSearch } from "@/components/settings/settings-search-box";
 import { isSettingsSearchActive } from "@/lib/settings-search/settings-search";
 import { useSettingsSearchStore } from "@/stores/settings/settings-search-store";
 import { useRunnerHostOrNull } from "@/providers/use-runner-host";
-import { EnvironmentPicker } from "@/components/settings/environment-picker";
+import { EnvironmentSidebarGroupTop } from "@/components/settings/environment/environment-sidebar-switcher";
 import { useGettingStartedGuideIsComplete } from "@/components/onboarding/getting-started-checklist";
 import {
   environmentPickValue,
@@ -143,16 +143,12 @@ export function SettingsSidebar(props: SettingsSidebarProps) {
               {groupIndex === 0 || group.id === "host" ? null : (
                 <SettingsSidebarGroupRule />
               )}
-              {group.id !== "guide" ? (
-                <SettingsSidebarGroupHeader
-                  label={group.id === "host" ? "Hosts" : group.label}
-                />
-              ) : null}
-              {group.id === "personal" ? (
-                <div className="mb-1 px-1">
-                  <EnvironmentPicker scope={globalScope} />
-                </div>
-              ) : null}
+              {renderSidebarGroupHeader(
+                group,
+                globalScope,
+                props.mode,
+                props.variant,
+              )}
               {group.id === "host" ? (
                 <SettingsSidebarHostPicker
                   scope={scope}
@@ -172,6 +168,7 @@ export function SettingsSidebar(props: SettingsSidebarProps) {
               >
                 {sections.map((section, index) =>
                   section.group === group.id &&
+                  section.id !== "environments" &&
                   (group.id !== "personal" ||
                     environmentSectionShown(environmentPick, section.id)) ? (
                     <SettingsSidebarItem
@@ -306,6 +303,30 @@ function isSectionPathname(
  */
 function SettingsSidebarGroupRule(): ReactNode {
   return <div aria-hidden className="-mx-4 my-3 border-t border-border/60" />;
+}
+
+function renderSidebarGroupHeader(
+  group: { readonly id: string; readonly label: string },
+  globalScope: HostScope,
+  mode: SettingsSidebarMode,
+  variant: SettingsSidebarVariant,
+): ReactNode {
+  if (group.id === "personal") {
+    return (
+      <EnvironmentSidebarGroupTop
+        label={group.label}
+        globalScope={globalScope}
+        mode={mode}
+        variant={variant}
+      />
+    );
+  }
+  if (group.id === "guide") return null;
+  return (
+    <SettingsSidebarGroupHeader
+      label={group.id === "host" ? "Hosts" : group.label}
+    />
+  );
 }
 
 function SettingsSidebarGroupHeader(props: {

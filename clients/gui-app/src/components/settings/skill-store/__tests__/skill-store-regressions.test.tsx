@@ -1,7 +1,8 @@
 import "../../../../../__tests__/test-browser-apis";
-import { screen, waitFor, within } from "@testing-library/react";
+import { act, screen, waitFor, within } from "@testing-library/react";
 import userEvent, { type UserEvent } from "@testing-library/user-event";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { useSettingsEnvironmentPickStore } from "@/stores/settings/settings-environment-pick-store";
 import {
   ACME_PLACE,
   PERSONAL_PLACE,
@@ -17,7 +18,6 @@ import {
   minutesAgo,
   mountSkillsPage,
   noticeIsShown,
-  pickInPicker,
   searchBoxText,
   unmountSkillsPage,
   waitingChange,
@@ -423,7 +423,9 @@ describe("the search", () => {
     );
     expect(screen.getByText("No skills match.")).toBeTruthy();
 
-    await pickInPicker(user, "Acme", "Personal");
+    act(() => {
+      useSettingsEnvironmentPickStore.getState().setPick({ kind: "personal" });
+    });
 
     expect(await findListRow("notes")).toBeTruthy();
     expect(searchBoxText()).toBe("");
