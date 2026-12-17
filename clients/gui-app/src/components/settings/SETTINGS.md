@@ -912,19 +912,33 @@ First edits of an absent model-routing item start from the selected
 environment's default draft. Resetting a saved policy deletes the item.
 Host-source panels preserve their existing behavior.
 
-Providers, on cloud-backed Personal or a team, lists every provider in the
-rail from `lg` up. Below `lg` that rail is one full-width `SettingsMasterSelect`
-labelled **Provider**. The header does not link to Secrets, and the pane has
-no keys list. Tabs are **Plans & limits**, **Env**, **MCP**, and **Pack
-version** when the provider has pack ids. A rate-limit card with no
-linked plan shows no empty-state sentence. Profiles is one **Profile** picker
-under
-**Profiles**; the selected profile's account name stays under it, and Use is a
-switch when the person can edit, otherwise On or Off as text. The executable
-path and version stay inside the rate-limit card. A rail subtitle reads **key**
-when a live key is set. When the provider has no profiles or linked plan,
-the rail can report **local sign-in** or **not signed in** from the computers'
-answers.
+Providers uses one searchable rail, provider header and section bar for
+Local, Personal and teams. A filter only changes which rows the rail shows.
+The selected computer supplies enablement and supported sections. An unknown
+enablement state appears under All only. Environment profiles, keys, variables
+and MCP remain available without a connected computer. **CLI & Args** includes
+the saved pack policy when the selected computer reports a pack; the
+computer's own version menu is hidden there, since a computer refuses a pack
+change its environment holds. The header does not link to Secrets.
+The rail reads **off** when the provider is off on the selected computer, and
+that computer's own sections (Permissions, Plugins, Skills, Model Providers,
+and the computer's part of CLI & Args) are dimmed and inert until it is turned
+on; the environment's pack setting in CLI & Args stays live. Otherwise a subtitle
+reads **key** when a live key is set, and with no profiles or linked plan
+**local sign-in** or **not signed in** from the computers' answers.
+Admins and editors change the selected computer's own sections (including
+Skills, Plugins, Permissions, Model Providers and CLI & Args); the computer
+refuses a person once it no longer serves that team. Antigravity's Plugins and
+Skills tabs carry the selected computer's account picker so they list and act
+on the chosen account.
+Viewers can navigate every section, inspect profiles (including disabled ones),
+open skill details, search and filter lists without changing anything.
+Write controls stay disabled or hidden, and off-provider hints omit "Turn it on"
+when the person cannot enable the provider. The Account
+tab shows key status without an editable field for team viewers. Sign-ins run
+on the person's session, so a computer that serves the window read-only does
+not withhold them.
+
 Environment controls use the persisted configuration. MCP rows expose the
 server id and tool toggles; declarations and Add are absent. Provider Details
 uses the persisted kind and key. Personal rows offer it only when applied-item
@@ -1105,12 +1119,10 @@ under "On <host> only · not shared", what the provider holds on the viewing
 host by itself, at global scope and in each project and worktree this client
 opened there (`on-host-only-entries.tsx`), each with where it lives and "Add to
 <name>". A refused Add shows the host's own words beside the button, here and
-on a Local row; only a failed send toasts. On a team, and on Personal read from
-the cloud, a provider has no Skills tab: the configuration's skills are on its
-Skills page. On Personal read through the window's computer that runs it, a
-provider's Skills tab is that computer's own list, as on a Local row, where the
-provider's tabs are the computer's own, whole. The page's words live in
-`mcp-skills-copy.ts`.
+on a Local row; only a failed send toasts. A provider's Skills tab shows the
+selected computer's own skills (editable by owners, admins and editors;
+read-only for viewers), while shared environment skills live on the
+configuration's Skills page. The page's words live in `mcp-skills-copy.ts`.
 
 On a Local row's host tabs, a Personal entry the host passes on only Remove and an MCP server's tool
 switches. The MCP server switch is held off with "Change this in Settings ▸ Personal."

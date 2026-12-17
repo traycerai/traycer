@@ -145,6 +145,11 @@ export function useCloudProviderApiKeyMutation(
         scope.environmentId,
         providerId,
       ),
+      // Serialize key writes for one scope+provider so an older write cannot
+      // race and commit after a newer one across permission or tab changes.
+      scope: {
+        id: `cloud-provider-key:${scope.viewerId}:${String(scope.identityGeneration)}:${scope.environmentId}:${providerId}`,
+      },
       retry: false,
       mutationFn: (_variables, captured) =>
         executeCloudProviderKeyChange(auth, captured, handOver, () =>

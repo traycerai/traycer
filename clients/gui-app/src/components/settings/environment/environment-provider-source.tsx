@@ -12,13 +12,20 @@ import { isProviderKeyProviderId } from "@traycer-clients/shared/host-client/pro
 import {
   useCloudProviderApiKeyQuery,
   useCloudProviderKeyScope,
-  type CloudProviderKeyScope,
 } from "@/hooks/providers/use-cloud-provider-api-key-query";
 import { CloudProviderApiKeySection } from "./cloud-provider-api-key-section";
-import type {
-  ProviderId,
-  ProviderProfile,
+import {
+  PROVIDER_DISPLAY_NAMES,
+  stripAntigravityNativeCapabilitiesForPreV1016,
+  type ProviderCliState,
+  type ProviderId,
+  type ProviderProfile,
 } from "@traycer/protocol/host/provider-schemas";
+import { removedProfilesForProvider } from "@/components/providers/provider-profile-model";
+import {
+  useAntigravityAccountTabsAllowed,
+  type AntigravityAccountTabContext,
+} from "../panels/antigravity-account-selection";
 import { AMBIENT_PROFILE_ID_SENTINEL } from "@traycer/protocol/host/agent/shared";
 import type {
   EnvironmentOs,
@@ -28,10 +35,28 @@ import type {
   EnvironmentConfigurationItemWriteResponse,
   EnvironmentPlan,
 } from "@traycer/protocol/host/environment/configuration-contracts";
-import { SettingsPanelShell } from "@/components/settings/settings-panel-shell";
-import { providerSupportsManagedProfiles } from "@/components/settings/panels/provider-settings-tabs";
-import { SettingsMasterSelect } from "@/components/settings/settings-master-detail";
-import { HarnessIcon } from "@/components/home/pickers/harness-icon";
+import {
+  ProviderOffHint,
+  ProvidersShell,
+  ProvidersLayout,
+  ProviderSections,
+} from "../panels/providers-layout";
+import { cn } from "@/lib/utils";
+import {
+  ProviderEnabledAction,
+  ComputerProviderSection,
+} from "../panels/computer-provider-section";
+import { TeamViewingHostBinding } from "./team-viewing-host-binding";
+import { catalogLineKnowsAutoMode } from "@/components/home/data/landing-options";
+import { useHostMethodSchemaVersion } from "@/hooks/host/use-host-supports-method";
+import {
+  PROVIDERS_COPY,
+  providerTabInputs,
+  supportedTabsFor,
+  PROVIDER_TAB_ORDER,
+  type ProviderTabKey,
+  providerSupportsManagedProfiles,
+} from "@/components/settings/panels/provider-settings-tabs";
 import {
   useTeamViewingHostWithInventoryRetention,
   type TeamViewingHost,
@@ -41,13 +66,11 @@ import {
   PersonalProviderProfileLogin,
   type PersonalProfileLoginRequest,
 } from "./personal-provider-profile-login";
-import { Tabs, TabsList, TabsContent, TabsTrigger } from "@/components/ui/tabs";
 import { MutedAgentSpinner } from "@/components/ui/agent-spinning-dots";
 import { useBoundedRead } from "@/hooks/environment/team/use-bounded-read";
 import {
   ORDERED_PROVIDERS,
   guiHarnessIdToProviderId,
-  providerDisplayName,
   providerIdToGuiHarnessId,
   providerCliIdForHarness,
 } from "@/lib/provider-ordering";
@@ -57,7 +80,6 @@ import { useConfigurationPlansQuery } from "@/hooks/environment/team/use-plans-q
 import { useEnvironmentSecretsQuery } from "@/hooks/environment/team/use-secrets-query";
 import { useHostClient } from "@/lib/host";
 import { configurationProfileValueSchema } from "@/hooks/environment/team/configuration-item-values";
-import { cn } from "@/lib/utils";
 import { ConfigurationOsPicker } from "./configuration-os-picker";
 import { TeamProviderWriteFeedback } from "./configuration-write-feedback";
 import {
@@ -65,10 +87,7 @@ import {
   type ConfigurationWriteIssue,
 } from "./configuration-write-issue";
 import { ConfigurationVariableEditor } from "./configuration-variable-editor";
-import {
-  useConfigurationItemWrites,
-  type ConfigurationItemWrites,
-} from "./configuration-item-writes";
+import { useConfigurationItemWrites } from "./configuration-item-writes";
 import { TeamPackItem } from "./team-provider-items";
 import { EnvironmentProviderMcpTab } from "./environment-provider-mcp-tab";
 import { TeamProviderLiveFacts } from "./team-provider-live-facts";
@@ -96,6 +115,7 @@ import { PROVIDER_ENV_TAB_SUBTITLE } from "@/components/settings/panels/provider
 import {
   canManageTeamProviderAccounts,
   mayChangeConfiguration,
+  useCanEditConfiguration,
   useConfigurationIsPersonal,
   useConfigurationSource,
   type ConfigurationSource,
@@ -103,7 +123,6 @@ import {
 import {
   EnvironmentLocalSignInDialog,
   EnvironmentLocalSignIns,
-  type EnvironmentAccountDropdown,
 } from "./environment-local-sign-ins";
 import {
   computerProviderState,
@@ -120,7 +139,6 @@ type RailClass = "configured" | "unconfigured" | "unknown";
 
 interface ProviderRailRow {
   readonly providerId: ProviderId;
-  readonly harnessId: string;
   readonly railClass: RailClass;
   readonly subtitle: string | null;
 }
@@ -174,7 +192,7 @@ function useTeamSignInIntent(
   ]);
 }
 
-export function TeamProviders(): ReactNode {
+export function EnvironmentProviderSource(): ReactNode {
   const source = useConfigurationSource();
   const personal = useConfigurationIsPersonal();
   const canSignIn = canManageTeamProviderAccounts(source);
@@ -191,16 +209,17 @@ export function TeamProviders(): ReactNode {
     keyScope,
     personal,
   );
-  const canEditLocalSignIns =
-    source.kind === "pool" && mayChangeConfiguration(source.effectiveRole);
+  const canEdit = useCanEditConfiguration();
   const items = query.data ?? [];
   const [providerId, setProviderId] = useState<ProviderId>("claude-code");
-  const [activeTab, setActiveTab] = useState("plans");
-  const [signInRequest, setSignInRequest] = useState<TeamSignInRequest | null>(
-    null,
-  );
-  const [personalLogin, setPersonalLogin] =
-    useState<PersonalProfileLoginRequest | null>(null);
+  const [preferredTab, setPreferredTab] = useState<ProviderTabKey | null>(null);
+  const {
+    canEditSignIns,
+    signInRequest,
+    setSignInRequest,
+    personalLogin,
+    setPersonalLogin,
+  } = useSignInRequests(source);
   const [personalFocus, setPersonalFocus] = useState<string | null>(null);
   const [os, setOs] = useState<EnvironmentOs>("any");
   const [issue, setIssue] = useState<ConfigurationWriteIssue>(null);
@@ -212,18 +231,18 @@ export function TeamProviders(): ReactNode {
     (request: TeamSignInRequest): void => {
       setUserPicked(true);
       setProviderId(request.providerId);
-      setActiveTab("plans");
+      setPreferredTab("usage");
       if (personal && request.profileId !== AMBIENT_PROFILE_ID_SENTINEL) {
-        if (canEditLocalSignIns) setPersonalLogin(request);
+        if (canEditSignIns) setPersonalLogin(request);
         return;
       }
       const allowed =
         request.profileId === AMBIENT_PROFILE_ID_SENTINEL
-          ? canEditLocalSignIns
+          ? canEditSignIns
           : canSignIn;
       setSignInRequest(allowed ? request : null);
     },
-    [canSignIn, canEditLocalSignIns, personal],
+    [canSignIn, canEditSignIns, personal, setSignInRequest, setPersonalLogin],
   );
   useTeamSignInIntent(scope, personal, onSignInIntent);
   const [seenRailKey, setSeenRailKey] = useState<string | null>(null);
@@ -252,20 +271,25 @@ export function TeamProviders(): ReactNode {
     setSeenRailKey(adjustment.railKey);
     if (adjustment.providerId !== providerId) {
       setProviderId(adjustment.providerId);
+      setPreferredTab(null);
     }
   }
   const selectProvider = (next: ProviderId): void => {
     setUserPicked(true);
     setProviderId(next);
-    setActiveTab("plans");
+    const focus = useProvidersFocusStore.getState();
+    const tab = PROVIDER_TAB_ORDER.find((tab) => tab === focus.focusTab);
+    setPreferredTab(focus.startSignIn ? "usage" : (tab ?? null));
     setSignInRequest(null);
     setPersonalLogin(null);
     setPersonalFocus(null);
   };
   useProvidersDeepLinkSelection({
     providerId,
+    preferredTab,
     userPicked,
     selectProvider,
+    selectTab: setPreferredTab,
     scope,
     personal,
   });
@@ -297,7 +321,7 @@ export function TeamProviders(): ReactNode {
     });
   const localSignIns = {
     rows: accounts.localSignIns,
-    canEdit: canEditLocalSignIns,
+    canEdit: canEditSignIns,
     onSignIn: requestLocalSignIn,
   };
   const accountDropdown = {
@@ -311,63 +335,153 @@ export function TeamProviders(): ReactNode {
     computers.find(
       (computer) => computer.hostId === scope.viewingHost?.hostId,
     ) ?? null;
-  const { packs, packIds } = providerPacks(items, viewingComputer, providerId);
-  if (activeTab === "pack" && packIds.length === 0) setActiveTab("plans");
+  const onOutcome = (result: EnvironmentConfigurationItemWriteResponse): void =>
+    setIssue(configurationWriteIssue(result));
+  const { tabs, activeTab, action, footer, renderComputerSection } =
+    useComputerSections({
+      viewingComputer,
+      providerId,
+      preferredTab,
+      items,
+      canEdit,
+      keyAvailable: keyQuery.data?.profileSyncEnabled !== false,
+      onOutcome,
+    });
+  const profiles = (
+    <ConfigurationProfiles
+      key={personalFocusKey ?? undefined}
+      providerLabel={PROVIDER_DISPLAY_NAMES[providerId]}
+      profiles={profileRows.map(({ item }) => item)}
+      accounts={accountDropdown}
+      focusProfileKey={personalFocusKey}
+      onProfileSignIn={
+        personal &&
+        canEditSignIns &&
+        providerSupportsManagedProfiles(providerId)
+          ? (profileId) =>
+              setPersonalLogin({ providerId, profileId, hostId: null })
+          : undefined
+      }
+      onOutcome={onOutcome}
+    />
+  );
+  const renderSection = (tab: ProviderTabKey): ReactNode => {
+    switch (tab) {
+      case "usage":
+        return (
+          <div className="flex flex-col gap-4">
+            {personal ? (
+              profiles
+            ) : (
+              <TeamSyncedProviderProfiles
+                providerId={providerId}
+                accounts={accountDropdown}
+                signInRequest={
+                  signInRequest?.providerId === providerId &&
+                  signInRequest.profileId !== AMBIENT_PROFILE_ID_SENTINEL
+                    ? signInRequest
+                    : null
+                }
+                onSignInHandled={() => setSignInRequest(null)}
+                onOutcome={onOutcome}
+                fallback={profiles}
+              />
+            )}
+            <TeamProviderLiveFacts
+              providerId={providerId}
+              computer={viewingComputer}
+              onSignInProfile={(profileId, hostId) =>
+                setSignInRequest({ providerId, profileId, hostId })
+              }
+            />
+          </div>
+        );
+      case "account":
+        return (
+          <CloudProviderApiKeySection
+            scope={keyScope}
+            providerId={providerId}
+            query={keyQuery}
+          />
+        );
+      case "env":
+        return (
+          <div className="flex flex-col gap-3">
+            <p
+              className="text-ui-xs text-muted-foreground"
+              data-testid="team-provider-env-subtitle"
+            >
+              {PROVIDER_ENV_TAB_SUBTITLE}
+            </p>
+            <ConfigurationOsPicker value={os} onChange={setOs} />
+            <ConfigurationVariableEditor
+              items={items}
+              kind="env_override"
+              os={os}
+              providerId={harness}
+              writes={writes}
+              renderDetails={(item) => (
+                <ProviderRowDetails
+                  kind={item.kind}
+                  itemKey={item.key}
+                  title={item.key}
+                />
+              )}
+            />
+          </div>
+        );
+      case "mcp":
+        return <EnvironmentProviderMcpTab providerId={providerId} />;
+      default:
+        return renderComputerSection(tab);
+    }
+  };
   return (
     <TeamProviderRecordsContext.Provider value={records}>
-      <TeamProvidersView
-        providerId={providerId}
-        activeTab={activeTab}
-        onActiveTabChange={setActiveTab}
-        keyScope={keyScope}
-        keyQuery={keyQuery}
-        os={os}
-        onOsChange={setOs}
-        issue={issue}
-        readPending={read.pending || listing.waiting}
-        readFailed={read.failed}
-        onRetry={read.retry}
-        ready={listing.ready}
-        rows={rows}
-        onSelect={(next) => {
-          const focus = useProvidersFocusStore.getState();
-          focus.clearFocusHarnessId();
-          focus.clearFocusTab();
-          selectProvider(next);
-        }}
-        profiles={profileRows.map(({ item }) => item)}
-        accounts={accountDropdown}
-        personalFocusKey={personalFocusKey}
-        onPersonalProfileSignIn={
-          personal &&
-          canEditLocalSignIns &&
-          providerSupportsManagedProfiles(providerId)
-            ? (profileId) =>
-                setPersonalLogin({ providerId, profileId, hostId: null })
-            : undefined
-        }
-        viewingComputer={viewingComputer}
-        packIds={packIds}
-        packs={packs}
-        items={items}
-        writes={writes}
-        harness={harness}
-        onOutcome={(result) => setIssue(configurationWriteIssue(result))}
-        signInRequest={
-          signInRequest?.profileId === AMBIENT_PROFILE_ID_SENTINEL
-            ? null
-            : signInRequest
-        }
-        onSignInHandled={() => setSignInRequest(null)}
-        onSignInProfile={(profileId, hostId) =>
-          setSignInRequest({ providerId, profileId, hostId })
-        }
-      />
+      <ProvidersShell {...PROVIDERS_COPY} headerAction={null}>
+        <div className="flex flex-col md:h-full md:min-h-0">
+          <TeamProviderWriteFeedback issue={issue} />
+          {read.pending || listing.waiting ? <MutedAgentSpinner /> : null}
+          {read.failed ? (
+            <ConfigurationReadFailed page="providers" onRetry={read.retry} />
+          ) : null}
+          {listing.ready ? (
+            <div className="flex-1 md:min-h-0">
+              <ProvidersLayout
+                providerId={providerId}
+                rows={computerRailRows(rows, viewingComputer)}
+                onSelect={(next) => {
+                  const focus = useProvidersFocusStore.getState();
+                  focus.clearFocusHarnessId();
+                  focus.clearFocusTab();
+                  selectProvider(next);
+                }}
+              >
+                <ProviderSections
+                  key={providerId}
+                  providerId={providerId}
+                  badge={null}
+                  action={action}
+                  footer={footer}
+                  beforeTabs={null}
+                  tabs={tabs}
+                  activeTab={activeTab}
+                  onActiveTabChange={setPreferredTab}
+                  inertTabs={offComputerTabs(viewingComputer, providerId, tabs)}
+                  offHintNamesKey={false}
+                  canEnable={canEdit}
+                  renderSection={renderSection}
+                />
+              </ProvidersLayout>
+            </div>
+          ) : null}
+        </div>
+      </ProvidersShell>
       <ProviderSignInDialogs
         computers={computers}
         source={source}
         personal={personal}
-        canEdit={canEditLocalSignIns}
+        canEdit={canEditSignIns}
         signInRequest={signInRequest}
         personalLogin={personalLogin}
         profileRowsById={profileRowsById}
@@ -385,6 +499,76 @@ export function TeamProviders(): ReactNode {
       />
     </TeamProviderRecordsContext.Provider>
   );
+}
+
+interface SignInRequests {
+  readonly canEditSignIns: boolean;
+  readonly signInRequest: TeamSignInRequest | null;
+  readonly setSignInRequest: (request: TeamSignInRequest | null) => void;
+  readonly personalLogin: PersonalProfileLoginRequest | null;
+  readonly setPersonalLogin: (
+    request: PersonalProfileLoginRequest | null,
+  ) => void;
+}
+
+function useSignInRequests(source: ConfigurationSource): SignInRequests {
+  // A sign-in runs on the person's own session, so a computer that serves this
+  // window read-only (Personal on a team computer) does not withhold it.
+  const canEditSignIns =
+    source.kind === "pool" && mayChangeConfiguration(source.effectiveRole);
+  const [signInRequest, setSignInRequest] = useState<TeamSignInRequest | null>(
+    null,
+  );
+  const [personalLogin, setPersonalLogin] =
+    useState<PersonalProfileLoginRequest | null>(null);
+  // A sign-in dialog starts its login on mount, so a request kept across a
+  // lost permission would start again unpressed when the permission returns.
+  if (!canEditSignIns && (personalLogin !== null || signInRequest !== null)) {
+    setPersonalLogin(null);
+    setSignInRequest(null);
+  }
+  return {
+    canEditSignIns,
+    signInRequest,
+    setSignInRequest,
+    personalLogin,
+    setPersonalLogin,
+  };
+}
+
+/** The rail as the viewed computer reports it: a provider it has off reads "off". */
+function computerRailRows<
+  Row extends {
+    readonly providerId: ProviderId;
+    readonly subtitle: string | null;
+  },
+>(
+  rows: readonly Row[],
+  computer: EnvironmentProviderComputer | null,
+): readonly (Row & { readonly enabled: boolean | undefined })[] {
+  return rows.map((row) => {
+    const enabled = computerProviderState(computer, row.providerId)?.enabled;
+    return {
+      ...row,
+      enabled,
+      subtitle: enabled === false ? "off" : row.subtitle,
+    };
+  });
+}
+
+/**
+ * The viewed computer's own sections, inert while the provider is off there.
+ * CLI & Args is left out: it also holds the environment's pack setting, and
+ * dims only its computer part.
+ */
+function offComputerTabs(
+  computer: EnvironmentProviderComputer | null,
+  providerId: ProviderId,
+  tabs: readonly ProviderTabKey[],
+): readonly ProviderTabKey[] {
+  return computerProviderState(computer, providerId)?.enabled === false
+    ? tabs.filter((tab) => isComputerTab(tab) && tab !== "general")
+    : [];
 }
 
 function ProviderSignInDialogs(props: {
@@ -429,21 +613,270 @@ function ProviderSignInDialogs(props: {
   );
 }
 
-function providerPacks(
-  items: readonly ConfigurationItem[],
+interface ComputerSections {
+  readonly tabs: readonly ProviderTabKey[];
+  readonly activeTab: ProviderTabKey;
+  readonly action: ReactNode;
+  readonly footer: ReactNode;
+  readonly renderComputerSection: (
+    tab: Exclude<ProviderTabKey, "usage" | "account" | "env" | "mcp">,
+  ) => ReactNode;
+}
+
+/** Offline reports still identify local accounts, but cannot supply live controls. */
+function useComputerSections(input: {
+  readonly viewingComputer: EnvironmentProviderComputer | null;
+  readonly providerId: ProviderId;
+  readonly preferredTab: ProviderTabKey | null;
+  readonly items: readonly ConfigurationItem[];
+  readonly canEdit: boolean;
+  readonly keyAvailable: boolean;
+  readonly onOutcome: (
+    result: EnvironmentConfigurationItemWriteResponse,
+  ) => void;
+}): ComputerSections {
+  const {
+    viewingComputer,
+    providerId,
+    items,
+    preferredTab,
+    canEdit,
+    onOutcome,
+  } = input;
+  const report = computerProviderState(viewingComputer, providerId);
+  const live = useNormalizedLiveProviderState(viewingComputer, report);
+  const antigravityAccountContext = useAntigravityAccountContext(
+    viewingComputer,
+    providerId,
+    live,
+  );
+  const packId = report?.packId ?? null;
+  const pack =
+    items.find((item) => item.kind === "pack_policy" && item.key === packId) ??
+    null;
+  const permissionsLine = useHostMethodSchemaVersion(
+    viewingComputer?.hostId ?? null,
+    "agent.gui.listHarnesses",
+  );
+  const advertised =
+    live === undefined
+      ? []
+      : supportedTabsFor(
+          providerTabInputs(live, catalogLineKnowsAutoMode(permissionsLine)),
+        );
+  const tabs = environmentTabs({
+    providerId,
+    advertised,
+    packId,
+    keyAvailable: input.keyAvailable,
+  });
+  const defaultTab = providerSupportsManagedProfiles(providerId)
+    ? "usage"
+    : tabs[0];
+  const activeTab =
+    preferredTab !== null && tabs.includes(preferredTab)
+      ? preferredTab
+      : defaultTab;
+  const renderComputerSection: ComputerSections["renderComputerSection"] = (
+    tab,
+  ) => {
+    return (
+      <div className="flex flex-col gap-3">
+        {tab === "general" && packId !== null ? (
+          <TeamPackItem
+            key={`${packId}:${pack?.revision ?? "new"}`}
+            packId={packId}
+            item={pack}
+            onOutcome={onOutcome}
+          />
+        ) : null}
+        {live !== undefined &&
+        viewingComputer?.list !== undefined &&
+        (tab !== "general" ||
+          live.nativeCapabilities.supportedTabs.includes("general")) ? (
+          <TeamViewingHostBinding unavailable={null}>
+            {/* CLI & Args also holds the environment's pack setting, which
+                stays live; only the computer's part dims while it is off. */}
+            {tab === "general" && !live.enabled ? (
+              <ProviderOffHint
+                providerId={providerId}
+                namesKey={false}
+                canEnable={canEdit}
+              />
+            ) : null}
+            <fieldset
+              key={viewingComputer.hostId}
+              disabled={!live.enabled}
+              inert={!live.enabled}
+              className={cn(
+                "min-w-0",
+                !live.enabled && "pointer-events-none opacity-50",
+              )}
+            >
+              <ComputerProviderSection
+                tab={tab}
+                state={live}
+                providers={viewingComputer.list.providers}
+                hostId={viewingComputer.hostId}
+                accountContext={antigravityAccountContext}
+                packVersionMenu={false}
+              />
+            </fieldset>
+          </TeamViewingHostBinding>
+        ) : null}
+      </div>
+    );
+  };
+  return {
+    tabs,
+    activeTab,
+    renderComputerSection,
+    action: (
+      <EnvironmentEnablement
+        computer={viewingComputer}
+        providerId={providerId}
+        canEdit={canEdit}
+      />
+    ),
+    footer:
+      viewingComputer === null ? null : (
+        <span className="text-ui-xs text-muted-foreground">
+          {viewingComputer.name}
+        </span>
+      ),
+  };
+}
+
+function EnvironmentEnablement(props: {
+  readonly computer: EnvironmentProviderComputer | null;
+  readonly providerId: ProviderId;
+  readonly canEdit: boolean;
+}): ReactNode {
+  const { computer, providerId, canEdit } = props;
+  const state = computerProviderState(computer, providerId);
+  if (
+    computer?.list === undefined ||
+    computer.offline ||
+    computer.query.isError ||
+    state === undefined
+  )
+    return null;
+  return (
+    <TeamViewingHostBinding unavailable={null}>
+      <ProviderEnabledAction
+        key={computer.hostId}
+        state={state}
+        providers={computer.list.providers}
+        hostId={computer.hostId}
+        canEdit={canEdit}
+        disabledLocalProfile={state.localSignIn?.disabledProfile !== undefined}
+      />
+    </TeamViewingHostBinding>
+  );
+}
+
+const ENVIRONMENT_TABS: ReadonlySet<ProviderTabKey> = new Set([
+  "usage",
+  "account",
+  "env",
+  "mcp",
+]);
+
+/** A tab that shows the viewed computer's own settings, not the environment's. */
+function isComputerTab(tab: ProviderTabKey): boolean {
+  return !ENVIRONMENT_TABS.has(tab);
+}
+
+/** Match the host panel's Antigravity capability gate and terminal-profile de-duping. */
+function useNormalizedLiveProviderState(
+  viewingComputer: EnvironmentProviderComputer | null,
+  report: ProviderCliState | undefined,
+): ProviderCliState | undefined {
+  const antigravityAccountTabsAllowed = useAntigravityAccountTabsAllowed(
+    viewingComputer?.hostId ?? null,
+  );
+  if (
+    viewingComputer?.offline !== false ||
+    viewingComputer.query.isError ||
+    report === undefined
+  ) {
+    return undefined;
+  }
+  const gated = antigravityAccountTabsAllowed
+    ? report
+    : stripAntigravityNativeCapabilitiesForPreV1016(report);
+  if (
+    !gated.profiles.some(
+      (profile) =>
+        profile.kind === "managed" &&
+        "terminalOnThisComputer" in profile &&
+        profile.terminalOnThisComputer === true,
+    )
+  ) {
+    return gated;
+  }
+  return {
+    ...gated,
+    profiles: gated.profiles.filter((profile) => profile.kind !== "ambient"),
+  };
+}
+
+function useAntigravityAccountContext(
   viewingComputer: EnvironmentProviderComputer | null,
   providerId: ProviderId,
-): {
-  readonly packs: readonly ConfigurationItem[];
-  readonly packIds: readonly string[];
-} {
-  const packId =
-    computerProviderState(viewingComputer, providerId)?.packId ?? null;
-  if (packId === null) return { packs: [], packIds: [] };
-  const packs = items.filter(
-    (item) => item.kind === "pack_policy" && item.key === packId,
-  );
-  return { packs, packIds: [packId] };
+  live: ProviderCliState | undefined,
+): AntigravityAccountTabContext | null {
+  const [selection, setSelection] = useState<{
+    readonly hostId: string;
+    readonly profileId: string | null;
+  } | null>(null);
+  if (
+    live === undefined ||
+    providerId !== "antigravity" ||
+    viewingComputer?.list === undefined
+  ) {
+    return null;
+  }
+  const hostId = viewingComputer.hostId;
+  return {
+    state: live,
+    removedProfiles: removedProfilesForProvider(
+      viewingComputer.list,
+      providerId,
+    ),
+    selectedProfileId:
+      selection !== null && selection.hostId === hostId
+        ? selection.profileId
+        : null,
+    onSelectedProfileIdChange: (profileId) =>
+      setSelection({ hostId, profileId }),
+    onAddProfile: null,
+    canAddProfile: false,
+    addProfileDisabledReason: null,
+    profileEnablementAvailable: false,
+    profileEnablementPending: () => false,
+    onSetProfileEnabled: () => undefined,
+    computerName: viewingComputer.name,
+  };
+}
+
+/** Environment-backed sections remain available while every computer is offline. */
+function environmentTabs(input: {
+  readonly providerId: ProviderId;
+  readonly advertised: readonly ProviderTabKey[];
+  readonly packId: string | null;
+  readonly keyAvailable: boolean;
+}): readonly ProviderTabKey[] {
+  const { providerId, advertised, packId, keyAvailable } = input;
+  const supported = new Set(advertised);
+  supported.add("usage");
+  supported.add("env");
+  supported.add("mcp");
+  if (packId !== null) supported.add("general");
+  if (keyAvailable && isProviderKeyProviderId(providerId))
+    supported.add("account");
+  else supported.delete("account");
+  return PROVIDER_TAB_ORDER.filter((tab) => supported.has(tab));
 }
 
 /**
@@ -452,16 +885,29 @@ function providerPacks(
  */
 function useProvidersDeepLinkSelection(input: {
   readonly providerId: ProviderId;
+  readonly preferredTab: ProviderTabKey | null;
   readonly userPicked: boolean;
   readonly selectProvider: (providerId: ProviderId) => void;
+  readonly selectTab: (tab: ProviderTabKey) => void;
   readonly scope: TeamViewingHost;
   readonly personal: boolean;
 }): void {
   const focusHarnessId = useProvidersFocusStore((s) => s.focusHarnessId);
+  const focusTab = useProvidersFocusStore((s) => s.focusTab);
+  const startSignIn = useProvidersFocusStore((s) => s.startSignIn);
   const focused =
     focusHarnessId === null ? null : guiHarnessIdToProviderId(focusHarnessId);
   if (focused !== null && (focused !== input.providerId || !input.userPicked)) {
     input.selectProvider(focused);
+  } else if (
+    focused === input.providerId &&
+    focusTab !== null &&
+    !startSignIn
+  ) {
+    const tab = PROVIDER_TAB_ORDER.find((candidate) => candidate === focusTab);
+    if (tab !== undefined && tab !== input.preferredTab) {
+      input.selectTab(tab);
+    }
   }
   useLayoutEffect(() => {
     if (focusHarnessId === null) return;
@@ -482,246 +928,7 @@ function useProvidersDeepLinkSelection(input: {
       return;
     focus.clearFocusHarnessId();
     focus.clearFocusTab();
-  }, [focusHarnessId, input.scope, input.personal]);
-}
-
-function TeamProvidersView(props: {
-  readonly signInRequest: {
-    readonly providerId: ProviderId;
-    readonly profileId: string;
-    readonly hostId: string;
-  } | null;
-  readonly onSignInHandled: () => void;
-  readonly onSignInProfile: (profileId: string, hostId: string) => void;
-  readonly activeTab: string;
-  readonly onActiveTabChange: (tab: string) => void;
-  readonly keyScope: CloudProviderKeyScope;
-  readonly keyQuery: UseQueryResult<EnvironmentProfileRecords, HostRpcError>;
-  readonly providerId: ProviderId;
-  readonly os: EnvironmentOs;
-  readonly onOsChange: (os: EnvironmentOs) => void;
-  readonly issue: ConfigurationWriteIssue;
-  readonly readPending: boolean;
-  readonly readFailed: boolean;
-  readonly onRetry: () => void;
-  readonly ready: boolean;
-  readonly rows: readonly ProviderRailRow[];
-  readonly onSelect: (providerId: ProviderId) => void;
-  readonly profiles: readonly ConfigurationItem[];
-  readonly accounts: EnvironmentAccountDropdown;
-  readonly personalFocusKey: string | null;
-  readonly onPersonalProfileSignIn:
-    | ((profileId: string | null) => void)
-    | undefined;
-  readonly viewingComputer: EnvironmentProviderComputer | null;
-  readonly packIds: readonly string[];
-  readonly packs: readonly ConfigurationItem[];
-  readonly items: readonly ConfigurationItem[];
-  readonly writes: ConfigurationItemWrites;
-  readonly harness: string;
-  readonly onOutcome: (
-    result: EnvironmentConfigurationItemWriteResponse,
-  ) => void;
-}): ReactNode {
-  const {
-    providerId,
-    os,
-    onOsChange,
-    issue,
-    readPending,
-    readFailed,
-    onRetry,
-    ready,
-    rows,
-    onSelect,
-    profiles,
-    packIds,
-    packs,
-    items,
-    writes,
-    harness,
-    onOutcome,
-  } = props;
-  const source = useConfigurationSource();
-  return (
-    <SettingsPanelShell
-      title="Providers"
-      description="Sign-ins, keys and tools for each coding agent."
-      bodyClassName="flex flex-col gap-4 overflow-visible rounded-none border-none bg-transparent"
-    >
-      <TeamProviderWriteFeedback issue={issue} />
-      {readPending ? <MutedAgentSpinner /> : null}
-      {readFailed ? (
-        <ConfigurationReadFailed page="providers" onRetry={onRetry} />
-      ) : null}
-      {ready ? (
-        <>
-          <div className="lg:hidden">
-            <SettingsMasterSelect
-              label="Provider"
-              value={providerId}
-              options={rows.map((row) => ({
-                value: row.providerId,
-                label: providerDisplayName(row.providerId),
-                icon: <HarnessIcon harnessId={row.harnessId} />,
-                trailing: null,
-              }))}
-              onSelect={onSelect}
-            />
-          </div>
-          <div className="grid min-w-0 gap-4 lg:grid-cols-[minmax(0,1fr)_minmax(0,3fr)]">
-            <nav
-              aria-label="Providers"
-              className="hidden min-w-0 flex-col gap-1 lg:flex"
-            >
-              {rows.map((row) => (
-                <ProviderRailButton
-                  key={row.providerId}
-                  row={row}
-                  selected={providerId === row.providerId}
-                  onSelect={onSelect}
-                />
-              ))}
-            </nav>
-            <Tabs
-              key={providerId}
-              value={props.activeTab}
-              onValueChange={props.onActiveTabChange}
-              className="min-w-0 gap-3"
-            >
-              <TabsList
-                variant="line"
-                className="h-auto w-full max-w-full flex-wrap justify-start"
-              >
-                <TabsTrigger value="plans">Plans & limits</TabsTrigger>
-                <TabsTrigger value="env">Env</TabsTrigger>
-                <TabsTrigger value="mcp">MCP</TabsTrigger>
-                {packIds.length > 0 ? (
-                  <TabsTrigger value="pack">Pack version</TabsTrigger>
-                ) : null}
-              </TabsList>
-              <TabsContent value="plans" className="flex flex-col gap-4">
-                {source.kind === "pool" && source.configuration === "team" ? (
-                  <TeamSyncedProviderProfiles
-                    providerId={providerId}
-                    accounts={props.accounts}
-                    signInRequest={
-                      props.signInRequest?.providerId === providerId
-                        ? props.signInRequest
-                        : null
-                    }
-                    onSignInHandled={props.onSignInHandled}
-                    onOutcome={onOutcome}
-                    fallback={
-                      <ConfigurationProfiles
-                        providerLabel={providerDisplayName(providerId)}
-                        profiles={profiles}
-                        accounts={props.accounts}
-                        onOutcome={onOutcome}
-                      />
-                    }
-                  />
-                ) : (
-                  <ConfigurationProfiles
-                    key={props.personalFocusKey ?? undefined}
-                    providerLabel={providerDisplayName(providerId)}
-                    profiles={profiles}
-                    accounts={props.accounts}
-                    focusProfileKey={props.personalFocusKey}
-                    onProfileSignIn={props.onPersonalProfileSignIn}
-                    onOutcome={onOutcome}
-                  />
-                )}
-                {/* A team's Viewer, or a role the app does not know, sees no key field. */}
-                {source.kind === "pool" &&
-                source.configuration === "team" &&
-                !props.keyScope.canEdit ? null : (
-                  <CloudProviderApiKeySection
-                    scope={props.keyScope}
-                    providerId={providerId}
-                    query={props.keyQuery}
-                  />
-                )}
-                <TeamProviderLiveFacts
-                  providerId={providerId}
-                  computer={props.viewingComputer}
-                  onSignInProfile={props.onSignInProfile}
-                />
-              </TabsContent>
-              <TabsContent value="env" className="flex flex-col gap-3">
-                <p
-                  className="text-ui-xs text-muted-foreground"
-                  data-testid="team-provider-env-subtitle"
-                >
-                  {PROVIDER_ENV_TAB_SUBTITLE}
-                </p>
-                <ConfigurationOsPicker value={os} onChange={onOsChange} />
-                <ConfigurationVariableEditor
-                  items={items}
-                  kind="env_override"
-                  os={os}
-                  providerId={harness}
-                  writes={writes}
-                  renderDetails={(item) => (
-                    <ProviderRowDetails
-                      kind={item.kind}
-                      itemKey={item.key}
-                      title={item.key}
-                    />
-                  )}
-                />
-              </TabsContent>
-              <TabsContent value="mcp">
-                <EnvironmentProviderMcpTab providerId={providerId} />
-              </TabsContent>
-              <TabsContent value="pack" className="flex flex-col gap-3">
-                {packIds.map((id) => (
-                  <TeamPackItem
-                    key={`${id}:${packs.find((item) => item.key === id)?.revision ?? "new"}`}
-                    packId={id}
-                    item={packs.find((item) => item.key === id) ?? null}
-                    onOutcome={onOutcome}
-                  />
-                ))}
-              </TabsContent>
-            </Tabs>
-          </div>
-        </>
-      ) : null}
-    </SettingsPanelShell>
-  );
-}
-
-function ProviderRailButton(props: {
-  readonly row: ProviderRailRow;
-  readonly selected: boolean;
-  readonly onSelect: (providerId: ProviderId) => void;
-}): ReactNode {
-  const name = providerDisplayName(props.row.providerId);
-  return (
-    <button
-      type="button"
-      aria-current={props.selected ? "true" : undefined}
-      onClick={() => props.onSelect(props.row.providerId)}
-      className={railButtonClass(props.selected)}
-    >
-      <span className="min-w-0 whitespace-normal break-words">{name}</span>
-      {props.row.subtitle === null ? null : (
-        <span className="min-w-0 whitespace-normal break-words text-ui-xs text-muted-foreground">
-          {props.row.subtitle}
-        </span>
-      )}
-    </button>
-  );
-}
-
-function railButtonClass(selected: boolean): string {
-  return cn(
-    "flex h-auto w-full min-w-0 flex-col items-start gap-0.5 rounded-md px-2.5 py-2 text-left text-ui-sm whitespace-normal break-words transition-colors focus-visible:outline-2 focus-visible:-outline-offset-1 focus-visible:outline-ring",
-    selected
-      ? "bg-accent text-accent-foreground"
-      : "text-foreground/70 hover:bg-accent/60 hover:text-accent-foreground",
-  );
+  }, [focusHarnessId, focusTab, input.scope, input.personal]);
 }
 
 /**
@@ -901,7 +1108,6 @@ function providerRailRows(input: {
         : null;
     return {
       providerId: provider.providerId,
-      harnessId: provider.harnessId,
       railClass:
         localStatus === "local sign-in"
           ? "configured"

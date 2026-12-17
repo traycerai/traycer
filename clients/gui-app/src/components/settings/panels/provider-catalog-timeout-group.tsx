@@ -27,6 +27,7 @@ import {
 } from "@/hooks/config/use-config-catalog-set-mutation";
 import { trackSettingChanged } from "@/lib/analytics";
 import { useHostClient, type HostRpcRegistry } from "@/lib/host";
+import { useCanEditConfiguration } from "@/components/settings/environment/configuration-source";
 import { HostReadFailure } from "@/components/settings/host-scope/host-scope-gate";
 
 const CATALOG_GET = "config.catalog.get";
@@ -92,6 +93,7 @@ function CatalogTimeoutRows(props: {
   readonly harnessId: string;
 }): ReactNode {
   const { client, hostId, harnessId } = props;
+  const canEdit = useCanEditConfiguration();
   const query = useHostQuery<HostRpcRegistry, "config.catalog.get">({
     cacheKeyIdentity: undefined,
     client,
@@ -112,13 +114,14 @@ function CatalogTimeoutRows(props: {
       : null;
   const sameForAll = ownSeconds === null;
   const shownSeconds = ownSeconds ?? state?.probeTimeoutSeconds ?? null;
-  const disabled = state === null || writeOutstanding;
+  const disabled = state === null || writeOutstanding || !canEdit;
   const options = catalogTimeoutOptions(state?.bounds ?? null, shownSeconds);
 
   const write = (
     request: ConfigCatalogSetRequest,
     setting: "catalogProbeTimeout" | "catalogProbeTimeoutSameForAll",
   ): void => {
+    if (!canEdit) return;
     trackSettingChanged("providers", setting);
     setCatalogTimeout.mutate(request);
   };
