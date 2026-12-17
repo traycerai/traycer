@@ -19,6 +19,7 @@ import {
   answeringWorkspaceContext,
   createLaneSessionDriver,
   emptyWorkspaceContext,
+  laneStateSnapshot,
   laneTask,
   type LaneSessionDriver,
 } from "@/stores/epics/open-epic/test-support/lane-session-fixture";
@@ -27,7 +28,12 @@ interface ControlledEpicStore {
   readonly handle: OpenedStoreForTest;
   /** The host serves the task to an editor. */
   readonly serveToEditor: () => void;
-  /** The status lane states a new role, as the host does on a grant change. */
+  /**
+   * The status lane states a new role at a new security epoch, as the host
+   * does on a grant change. A granted role shows only once the records
+   * stream the client reopens has delivered fresh records, so the host
+   * answers it: open, then the records snapshot.
+   */
   readonly changePermission: (role: PermissionRole | null) => void;
 }
 
@@ -67,6 +73,20 @@ function openControlledEpicStore(epicId: string): ControlledEpicStore {
         throw new Error(`expected a permission change, got ${frame.kind}`);
       }
       lanes.statusCallbacks().onTransition(frame, true);
+      if (role === null) return;
+      const records = lanes.stateCallbacks();
+      records.onConnectionStatus("open", null, null, null);
+      records.onSnapshot(
+        laneStateSnapshot({
+          authorityEpoch: "epoch-1",
+          basis: "cold",
+          position: 0,
+          title: "Task",
+          artifactRecords: [],
+          deletedArtifacts: [],
+          commentThreads: [],
+        }),
+      );
     },
   };
 }
@@ -132,6 +152,10 @@ describe("useCloseRealTabsWhenNotEditable", () => {
 
     act(() => {
       store.changePermission("owner");
+    });
+    // The premise of the re-arm: the task really is editable again.
+    await waitFor(() => {
+      expect(store.handle.store.getState().permissionRole).toBe("owner");
     });
     expect(closeSpy).toHaveBeenCalledTimes(1);
 
