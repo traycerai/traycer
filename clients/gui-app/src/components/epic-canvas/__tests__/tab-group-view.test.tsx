@@ -6327,6 +6327,7 @@ describe("<TabGroupView /> reading an artifact tab through the index lane", () =
         {
           artifactId: SPEC.id,
           source: task,
+          sourceRecord: null,
           binding: undefined,
           ownsBinding: () => true,
           release: () => undefined,

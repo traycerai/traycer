@@ -22,11 +22,15 @@ import { ARTIFACT_SUBSCRIBE_METHOD } from "@traycer-clients/shared/host-transpor
 import {
   createOpenEpicStore,
   isProjectionPatch,
+  type HeldDisplayedWriter,
   type OpenEpicState,
   type OpenEpicStoreHandle,
 } from "@/stores/epics/open-epic/store";
+import type { IHostStreamClient } from "@traycer-clients/shared/host-transport/host-stream-client";
+import type { HostStreamRpcRegistry } from "@traycer/protocol/host/registry";
 import type { HostClient } from "@traycer-clients/shared/host-client/host-client";
 import type { AttributableDurableStreamTransport } from "@/lib/host/durable-stream-transport";
+import type { ArtifactRecordPort } from "@/stores/epics/open-epic/artifact-record";
 import type { HostRpcRegistry } from "@traycer/protocol/host/index";
 import {
   getEpicRuntimeWorkerFactory,
@@ -132,10 +136,15 @@ export interface EpicSessionHandleSpec {
    */
   readonly readRequesterTarget: () => EpicSessionRequesterTarget;
   readonly isDisplayedMovePending?: (artifactId: string) => boolean;
-  readonly readHeldDisplayedWriters?: () => readonly {
-    readonly artifactId: string;
-    readonly source: OpenEpicStoreHandle;
-  }[];
+  readonly readHeldDisplayedWriters?: () => readonly HeldDisplayedWriter[];
+  /**
+   * The handle's artifact records from its index lane (see the store's
+   * option), built on the session's stream client, which decides whether
+   * the session reads through the lane.
+   */
+  readonly artifactRecordsFor?: (
+    client: IHostStreamClient<HostStreamRpcRegistry>,
+  ) => ArtifactRecordPort;
   /**
    * The host terminated the epic stream with `UNAUTHORIZED`, so the current
    * context bearer is no longer accepted. The caller re-validates the live
@@ -492,6 +501,9 @@ export function createEpicSessionHandle(
       ...(spec.readHeldDisplayedWriters === undefined
         ? {}
         : { readHeldDisplayedWriters: spec.readHeldDisplayedWriters }),
+      ...(spec.artifactRecordsFor === undefined
+        ? {}
+        : { artifactRecords: spec.artifactRecordsFor(wsStreamClient) }),
       // The same value the runtime binding above was built with - see its own
       // comment. Carried onto the handle so the registry's cap-guard can tell
       // whether the activity plane speaks for this session.

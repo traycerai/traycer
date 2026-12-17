@@ -1,0 +1,60 @@
+import type { OpenEpicState } from "./store";
+
+/**
+ * What a session says of one artifact's record: it holds it, of a kind
+ * (`live`), holds its deletion (`deleted`), holds neither (`unknown`), or has
+ * not said yet (`pending`). `pending` decides nothing: a check that needs the
+ * record waits, and one that would revoke on it changes nothing.
+ */
+export type ArtifactRecord =
+  | { readonly state: "live"; readonly kind: string }
+  | { readonly state: "deleted" }
+  | { readonly state: "unknown" }
+  | { readonly state: "pending" };
+
+export const PENDING_ARTIFACT_RECORD: ArtifactRecord = { state: "pending" };
+const DELETED_RECORD: ArtifactRecord = { state: "deleted" };
+const UNKNOWN_RECORD: ArtifactRecord = { state: "unknown" };
+
+/**
+ * The records of a handle whose server sends no artifact rows, read from its
+ * index lane's row pins. Built per handle by the session controller.
+ */
+export interface ArtifactRecordPort {
+  /**
+   * The artifact's record from its row pin, or `null` where the handle's
+   * server sends artifact rows and its projection holds the record.
+   */
+  readonly read: (artifactId: string) => ArtifactRecord | null;
+  /** Keeps the artifact's record answered until the release. */
+  readonly hold: (artifactId: string) => () => void;
+  /** Calls `listener` whenever `read` may answer differently. */
+  readonly subscribe: (listener: () => void) => () => void;
+}
+
+/** An artifact's record as a projection that holds every record says it. */
+export function projectedArtifactRecord(
+  state: Pick<OpenEpicState, "artifacts" | "deletedArtifacts">,
+  artifactId: string,
+): ArtifactRecord {
+  if (Object.hasOwn(state.deletedArtifacts.byId, artifactId)) {
+    return DELETED_RECORD;
+  }
+  if (Object.hasOwn(state.artifacts.byId, artifactId)) {
+    return { state: "live", kind: state.artifacts.byId[artifactId].kind };
+  }
+  return UNKNOWN_RECORD;
+}
+
+export function sameArtifactRecord(
+  a: ArtifactRecord,
+  b: ArtifactRecord,
+): boolean {
+  if (a.state === "live" && b.state === "live") return a.kind === b.kind;
+  return a.state === b.state;
+}
+
+/** Whether two records both stand live, of different kinds. */
+export function liveKindsDiffer(a: ArtifactRecord, b: ArtifactRecord): boolean {
+  return a.state === "live" && b.state === "live" && a.kind !== b.kind;
+}

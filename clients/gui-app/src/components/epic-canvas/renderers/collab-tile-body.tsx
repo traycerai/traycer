@@ -1058,8 +1058,13 @@ function CollabTileBodyEditor(props: CollabTileBodyEditorProps) {
   const canRestoreFocus = useEffectEvent(() => focusAvailable);
   useLayoutEffect(() => {
     if (editor === null) return undefined;
-    return observeArtifactBodyEditorMount(node.id, activeHandle, heldSource);
-  }, [activeHandle, editor, heldSource, node.id]);
+    return observeArtifactBodyEditorMount(
+      node.id,
+      node.type,
+      activeHandle,
+      heldSource,
+    );
+  }, [activeHandle, editor, heldSource, node.id, node.type]);
   useLayoutEffect(() => {
     if (!editable || editor === null) return undefined;
     // A restore that ends after this registration's cleanup (the tile turned

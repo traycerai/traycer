@@ -756,6 +756,20 @@ export class FakeEpicIndexLane implements IStreamClient<HostStreamRpcRegistry> {
   }
 
   /**
+   * Drop artifacts with no marker, as an index that holds neither the row nor
+   * its deletion: a pin on one is answered `unknownId`.
+   */
+  forget(artifactIds: readonly string[]): void {
+    for (const id of artifactIds) {
+      this.entries.delete(id);
+      this.localContent.delete(id);
+      if (this.deleted.delete(id)) this.deletionsRevision += 1;
+    }
+    this.indexVersion += 1;
+    this.publish(false);
+  }
+
+  /**
    * Play a computer serving the task or Traycer cloud; every pin whose answer
    * changes is answered again.
    */
