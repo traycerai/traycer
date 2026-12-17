@@ -7,6 +7,8 @@ import {
   useStagedSandboxStore,
 } from "@/stores/composer/staged-sandbox-store";
 import { STAGED_NEW_TARGET } from "@/stores/composer/__tests__/staged-sandbox-fixtures";
+import { pendingTasks } from "@/stores/home/pending-task";
+import { useAuthStore } from "@/stores/auth/auth-store";
 import { usePendingSandboxSendStore } from "@/stores/sandboxes/pending-sandbox-send-store";
 import {
   setLandingDraftDesktopProjectionBridge,
@@ -377,5 +379,69 @@ describe("a signed-out Terminal login submitted from the landing composer", () =
         settings: { harnessId: "codex" },
       }),
     );
+  });
+});
+
+describe("a web Send whose account signs out before a refusal answers", () => {
+  it("dispatches epic.create for the edited draft after the same account signs back in", async () => {
+    const desktopSends = vi
+      .spyOn(landingSendsPort, "desktopLandingSends")
+      .mockReturnValue(false);
+    onTestFinished(() => desktopSends.mockRestore());
+    const firstAnswer = Promise.withResolvers<unknown>();
+    createEpic.mockImplementationOnce(() => firstAnswer.promise);
+    createEpic.mockImplementation(() => new Promise(() => undefined));
+    mountComposer(null, null);
+    await prepareComposerContent();
+
+    await clickComposerSend();
+    await waitFor(() => expect(createEpic).toHaveBeenCalledTimes(1));
+
+    act(() => {
+      useAuthStore.setState({
+        status: "signed-out",
+        contextMetadata: null,
+        profile: null,
+      });
+    });
+    const task = [...pendingTasks.getState().values()].at(0);
+    if (task === undefined) throw new Error("the Send began no pending task");
+    const pressEnded = Promise.withResolvers<void>();
+    const stopWatching = task.view.subscribe((view) => {
+      if (view?.failed === true) pressEnded.resolve();
+    });
+    onTestFinished(stopWatching);
+    await act(async () => {
+      firstAnswer.resolve({ refusal: { message: "refused" } });
+      await pressEnded.promise;
+    });
+    act(() => {
+      useAuthStore.setState({
+        status: "signed-in",
+        contextMetadata: { userId: "user-a", username: "user-a" },
+        profile: {
+          userId: "user-a",
+          userName: "user-a",
+          email: "user-a@example.com",
+        },
+      });
+    });
+    editComposerContent({
+      type: "doc",
+      content: [
+        { type: "paragraph", content: [{ type: "text", text: "hello again" }] },
+      ],
+    });
+    await waitFor(() =>
+      expect(
+        screen.getByRole<HTMLButtonElement>("button", {
+          name: "Submit landing",
+        }).disabled,
+      ).toBe(false),
+    );
+
+    await clickComposerSend();
+
+    await waitFor(() => expect(createEpic).toHaveBeenCalledTimes(2));
   });
 });

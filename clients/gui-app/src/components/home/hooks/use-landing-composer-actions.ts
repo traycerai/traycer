@@ -1728,6 +1728,9 @@ export function useLandingComposerActions(
                 ) {
                   if (response.refusal === undefined && clearPassed())
                     recordConfirmedDelivery();
+                  // A refusal made nothing, whoever is signed in now.
+                  if (response.refusal !== undefined)
+                    runtime.pendingTask.madeNothing(attempt);
                   discardRetiredLandingEpic({ epicId, chatId });
                   draftRuntimeRegistry.complete(attempt);
                   return;
