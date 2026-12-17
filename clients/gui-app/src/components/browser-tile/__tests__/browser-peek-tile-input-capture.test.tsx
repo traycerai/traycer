@@ -1,4 +1,5 @@
 import "../../../../__tests__/test-browser-apis";
+import { getMobileAppPlatform, setMobileAppPlatform } from "@/lib/mobile-app";
 import { act, cleanup, fireEvent, screen } from "@testing-library/react";
 import { renderPeekTile } from "@/components/browser-tile/__tests__/browser-peek-tile-render";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -355,6 +356,7 @@ function installAnimationFrameQueue(): {
 }
 
 describe("BrowserPeekTile input capture", () => {
+  const originalPlatform = getMobileAppPlatform();
   beforeEach(() => {
     hookState.visible = true;
     inputCaptureNode = nextInputCaptureNode();
@@ -366,6 +368,7 @@ describe("BrowserPeekTile input capture", () => {
 
   afterEach(() => {
     cleanup();
+    setMobileAppPlatform(originalPlatform);
     Reflect.deleteProperty(navigator, "clipboard");
     vi.restoreAllMocks();
   });
@@ -420,55 +423,61 @@ describe("BrowserPeekTile input capture", () => {
     expect(readText).toHaveBeenCalledTimes(1);
   });
 
-  it("keeps the keyboard's field focused and pastes once when Paste is pressed", async () => {
-    const matchMedia = window.matchMedia.bind(window);
-    vi.spyOn(window, "matchMedia").mockImplementation((query) => ({
-      ...matchMedia(query),
-      matches: query === "(pointer: coarse)",
-    }));
-    const readText = vi.fn(() => Promise.resolve("pasted once"));
-    Object.defineProperty(navigator, "clipboard", {
-      configurable: true,
-      value: { readText },
-    });
-    renderInputTile();
-    const stream = liveStream();
-    armPeekTile(stream);
-    emitMirroredField(stream);
-    imeInput().focus();
-    const paste = screen.getByRole("button", { name: "Paste" });
-    let signalTextEdit: () => void = () => {};
-    const textEditSent = new Promise<void>((resolve) => {
-      signalTextEdit = resolve;
-    });
-    const deliver = stream.sendClientFrame.bind(stream);
-    vi.spyOn(stream, "sendClientFrame").mockImplementation((frame, payload) => {
-      deliver(frame, payload);
-      if (frame.kind === "textEdit") signalTextEdit();
-    });
+  it.each(["android", "ios"] as const)(
+    "keeps the keyboard's field focused and pastes once on %s",
+    async (platform) => {
+      setMobileAppPlatform(platform);
+      const matchMedia = window.matchMedia.bind(window);
+      vi.spyOn(window, "matchMedia").mockImplementation((query) => ({
+        ...matchMedia(query),
+        matches: query === "(pointer: coarse)",
+      }));
+      const readText = vi.fn(() => Promise.resolve("pasted once"));
+      Object.defineProperty(navigator, "clipboard", {
+        configurable: true,
+        value: { readText },
+      });
+      renderInputTile();
+      const stream = liveStream();
+      armPeekTile(stream);
+      emitMirroredField(stream);
+      imeInput().focus();
+      const paste = screen.getByRole("button", { name: "Paste" });
+      let signalTextEdit: () => void = () => {};
+      const textEditSent = new Promise<void>((resolve) => {
+        signalTextEdit = resolve;
+      });
+      const deliver = stream.sendClientFrame.bind(stream);
+      vi.spyOn(stream, "sendClientFrame").mockImplementation(
+        (frame, payload) => {
+          deliver(frame, payload);
+          if (frame.kind === "textEdit") signalTextEdit();
+        },
+      );
 
-    // jsdom moves no focus on a mouse-down, so the platform's default (the
-    // focused field blurs unless the mouse-down is cancelled) is applied here.
-    expect(
-      fireEvent.pointerDown(paste, {
-        pointerType: "touch",
-        isPrimary: true,
-        cancelable: true,
-      }),
-    ).toBe(true);
-    if (fireEvent.mouseDown(paste)) imeInput().blur();
-    fireEvent.pointerUp(paste);
-    fireEvent.mouseUp(paste);
-    expect(document.activeElement).toBe(imeInput());
-    fireEvent.click(screen.getByRole("button", { name: "Paste" }));
+      // jsdom moves no focus on a mouse-down, so the platform's default (the
+      // focused field blurs unless the mouse-down is cancelled) is applied here.
+      expect(
+        fireEvent.pointerDown(paste, {
+          pointerType: "touch",
+          isPrimary: true,
+          cancelable: true,
+        }),
+      ).toBe(true);
+      if (fireEvent.mouseDown(paste)) imeInput().blur();
+      fireEvent.pointerUp(paste);
+      fireEvent.mouseUp(paste);
+      expect(document.activeElement).toBe(imeInput());
+      fireEvent.click(screen.getByRole("button", { name: "Paste" }));
 
-    await textEditSent;
-    expect(framesOfKind(stream, "textEdit")).toMatchObject([
-      { kind: "textEdit", text: "pasted once" },
-    ]);
-    expect(readText).toHaveBeenCalledTimes(1);
-    expect(screen.queryByRole("button", { name: "Paste" })).not.toBeNull();
-  });
+      await textEditSent;
+      expect(framesOfKind(stream, "textEdit")).toMatchObject([
+        { kind: "textEdit", text: "pasted once" },
+      ]);
+      expect(readText).toHaveBeenCalledTimes(1);
+      expect(screen.queryByRole("button", { name: "Paste" })).not.toBeNull();
+    },
+  );
 
   it.each(["caret move", "typing"] as const)(
     "pastes a delayed same-target paste where the caret is after %s",

@@ -53,6 +53,7 @@ import { ScreencastSurface } from "@/components/epic-canvas/renderers/screencast
 import { useScreencastTileChrome } from "@/components/epic-canvas/renderers/use-screencast-tile-chrome";
 import { AgentSpinningDots } from "@/components/ui/agent-spinning-dots";
 import { Button } from "@/components/ui/button";
+import { getMobileAppPlatform } from "@/lib/mobile-app";
 import { useCoarsePointer } from "@/hooks/ui/use-coarse-pointer";
 import type { HostDirectoryEntry } from "@traycer-clients/shared/host-client/host-directory";
 import { useHostDirectoryEntry } from "@/hooks/host/use-host-directory-entry";
@@ -690,6 +691,14 @@ function BrowserPeekViewer(props: BrowserPeekViewerProps) {
     session.afterPressReachesHost(() => viewport.onInteraction(event));
   };
 
+  const keyboard = screencastKeyboardInput({
+    session,
+    inputOwnerId,
+    showStartPage,
+    watchOnly,
+    unavailable,
+    claimFitOn,
+  });
   return (
     <div
       ref={tileRef}
@@ -764,6 +773,7 @@ function BrowserPeekViewer(props: BrowserPeekViewerProps) {
         focusRect={session.textFieldRect}
         caretRect={session.textFieldCaret}
         keyboardInputRef={session.refs.imeInputRef}
+        pinnedKeyboardInput={keyboard.pinned}
         onPinchStart={session.cancelTouchForPinch}
       >
         <div
@@ -796,7 +806,7 @@ function BrowserPeekViewer(props: BrowserPeekViewerProps) {
               watchOnly={watchOnly}
               overlay={status.overlay}
               showStartPage={showStartPage}
-              inputOwnerId={inputOwnerId}
+              keyboardInput={keyboard.inline}
               awaitingOwnSize={awaitingOwnSize}
               videoSnapshot={retainedPicture(
                 snapshot.image,
@@ -1105,6 +1115,65 @@ function PeekNativeElsewhereGate(props: {
   );
 }
 
+function screencastKeyboardInput({
+  session,
+  inputOwnerId,
+  showStartPage,
+  watchOnly,
+  unavailable,
+  claimFitOn,
+}: {
+  readonly session: ScreencastSession;
+  readonly inputOwnerId: string | null;
+  readonly showStartPage: boolean;
+  readonly watchOnly: boolean;
+  readonly unavailable: boolean;
+  readonly claimFitOn: (event: SyntheticEvent) => void;
+}): { readonly pinned: ReactNode; readonly inline: ReactNode } {
+  // After resizing for the keyboard, Android WebView may scroll the focused
+  // textarea into view. Keep it outside the picture's scrollport so that
+  // reveal cannot undo the pan to the remote field.
+  const pinKeyboard = getMobileAppPlatform() === "android";
+  const keyInputProps = {
+    ...(inputOwnerId === null
+      ? {}
+      : screencastArmedInputAttributes(inputOwnerId)),
+    autoComplete: "off",
+    autoCapitalize: "none",
+    autoCorrect: "off",
+    spellCheck: false,
+    // Without a hint the soft keyboard's action key can be "Next", which moves
+    // focus to the app's next field instead of sending Enter to the page.
+    enterKeyHint: "enter" as const,
+    disabled: showStartPage || watchOnly || unavailable,
+    "aria-disabled": session.inputAccess !== "all" || undefined,
+    className: "pointer-events-none absolute left-0 top-0 size-px opacity-0",
+    ...session.imeHandlers,
+  };
+  const keyboardInput = (
+    <textarea
+      ref={session.refs.imeInputRef}
+      aria-label="Browser IME input"
+      {...keyInputProps}
+      onKeyDown={(event) => {
+        session.imeHandlers.onKeyDown(event);
+        // A printable key sends its text on input, after the browser decides
+        // whether the key types or starts a composition.
+        if (event.key.length !== 1 || event.defaultPrevented) claimFitOn(event);
+      }}
+      onInput={(event) => {
+        session.imeHandlers.onInput(event);
+        claimFitOn(event);
+      }}
+    />
+  );
+  if (!pinKeyboard) return { inline: keyboardInput, pinned: null };
+  return {
+    inline: null,
+    pinned: session.lifecycle === "complete" ? null : keyboardInput,
+  };
+}
+
 interface ScreencastPeekSurfaceProps {
   readonly claimFitOn: (event: SyntheticEvent) => void;
   readonly session: ScreencastSession;
@@ -1113,8 +1182,7 @@ interface ScreencastPeekSurfaceProps {
   readonly watchOnly: boolean;
   readonly overlay: string | null;
   readonly showStartPage: boolean;
-  /** The armed tile's owner id, `null` while unarmed. */
-  readonly inputOwnerId: string | null;
+  readonly keyboardInput: ReactNode;
   /** The opening's claim is out and its picture is not up yet. */
   readonly awaitingOwnSize: boolean;
   readonly videoSnapshot: string | null;
@@ -1168,28 +1236,11 @@ function ScreencastPeekSurface(props: ScreencastPeekSurfaceProps) {
     presentation === "live" || presentation === "held"
       ? fieldEditStatus(session)
       : null;
-  const inputOwnerId = props.inputOwnerId;
-  const { overlayButtonRef, imeInputRef } = session.refs;
+  const { overlayButtonRef } = session.refs;
   const frameSize = session.frameSize;
   // During a recoverable hold the same IME must keep the keyboard and focus.
   const controlsDisabled = props.watchOnly || props.unavailable;
   const pageDisabled = session.inputAccess !== "all";
-  const keyInputProps = {
-    ...(inputOwnerId === null
-      ? {}
-      : screencastArmedInputAttributes(inputOwnerId)),
-    autoComplete: "off",
-    autoCapitalize: "none",
-    autoCorrect: "off",
-    spellCheck: false,
-    // Without a hint the soft keyboard's action key can be "Next", which moves
-    // focus to the app's next field instead of sending Enter to the page.
-    enterKeyHint: "enter" as const,
-    disabled: props.showStartPage || controlsDisabled,
-    "aria-disabled": pageDisabled || undefined,
-    className: "pointer-events-none absolute left-0 top-0 size-px opacity-0",
-    ...session.imeHandlers,
-  };
   return (
     <>
       <button
@@ -1227,22 +1278,7 @@ function ScreencastPeekSurface(props: ScreencastPeekSurfaceProps) {
           Connecting
         </span>
       ) : null}
-      <textarea
-        ref={imeInputRef}
-        aria-label="Browser IME input"
-        {...keyInputProps}
-        onKeyDown={(event) => {
-          session.imeHandlers.onKeyDown(event);
-          // A printable key sends its text on input, after the browser decides
-          // whether the key types or starts a composition.
-          if (event.key.length !== 1 || event.defaultPrevented)
-            props.claimFitOn(event);
-        }}
-        onInput={(event) => {
-          session.imeHandlers.onInput(event);
-          props.claimFitOn(event);
-        }}
-      />
+      {props.keyboardInput}
       {fieldStatus !== null ? (
         <div
           aria-live="polite"

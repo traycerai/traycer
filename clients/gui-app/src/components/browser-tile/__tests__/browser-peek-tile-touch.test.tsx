@@ -26,6 +26,7 @@ import {
 } from "@/components/epic-canvas/renderers/browser-sessions-context";
 import type { BrowserViewportState } from "@traycer/protocol/host/browser/viewport";
 import { browserTabId } from "@/lib/browser-tab-identity";
+import { getMobileAppPlatform, setMobileAppPlatform } from "@/lib/mobile-app";
 import { setNativeKeyboardSnapshot } from "@/lib/native-keyboard";
 import {
   sessionInfo,
@@ -509,6 +510,7 @@ function armViaTouchDown(
 }
 
 describe("BrowserPeekTile touch translation", () => {
+  const originalPlatform = getMobileAppPlatform();
   beforeEach(() => {
     hookState.visible = true;
     hookState.streamClient = new ScreencastLineStreamClient(
@@ -519,6 +521,7 @@ describe("BrowserPeekTile touch translation", () => {
 
   afterEach(() => {
     cleanup();
+    setMobileAppPlatform(originalPlatform);
     setNativeKeyboardSnapshot({ open: false, transitioning: false }, 0);
     vi.restoreAllMocks();
     vi.useRealTimers();
@@ -913,6 +916,62 @@ describe("BrowserPeekTile touch translation", () => {
         expect(document.activeElement).toBe(ime);
         expect(scroll.scrollTop).toBe(0);
       }
+    },
+  );
+
+  it.each(["android", "ios"] as const)(
+    "keeps the low field visible and focused through keyboard reveal on %s",
+    (platform) => {
+      setMobileAppPlatform(platform);
+      vi.spyOn(HTMLElement.prototype, "clientWidth", "get").mockReturnValue(
+        800,
+      );
+      vi.spyOn(HTMLElement.prototype, "clientHeight", "get").mockReturnValue(
+        600,
+      );
+      const reportViewport = vi.fn<BrowserSessionsState["reportViewport"]>();
+      const stream = renderNativeTouchTile(CURRENT_SCREENCAST_LINE, {
+        reportViewport,
+      });
+      const { scroll } = viewportScrollAndFrame();
+      const ime = imeInput();
+      act(() => {
+        stream.emit(
+          { kind: "textFieldReady", hasBinaryPayload: false, supported: true },
+          null,
+        );
+      });
+      const field = { x: 360, y: 480, width: 120, height: 40 };
+      fireEvent.pointerDown(overlayButton(), {
+        ...touchInit({ clientX: 400, clientY: 500, buttons: 1 }),
+        isPrimary: true,
+      });
+      emitArmed(stream);
+      fireEvent.pointerUp(
+        overlayButton(),
+        touchInit({ clientX: 400, clientY: 500, buttons: 0 }),
+      );
+      act(() => stream.emit(browserTextFieldFrame(field, null), null));
+      reportViewport.mockClear();
+      act(() => {
+        setNativeKeyboardSnapshot({ open: true, transitioning: false }, 280);
+      });
+      expect(document.activeElement).toBe(ime);
+      const pan = scroll.scrollTop;
+      expect(pan).toBeGreaterThan(0);
+      if (platform === "ios") expect(scroll.contains(ime)).toBe(true);
+      // WebView reveals the textarea after resize. Only its scroll ancestors
+      // can move to expose the proxy at their origin. iOS overlays the keyboard.
+      if (platform === "android" && scroll.contains(ime)) {
+        scroll.scrollTop = 0;
+        fireEvent.scroll(scroll);
+      }
+      expect(scroll.scrollTop).toBe(pan);
+      expect(field.y + field.height - scroll.scrollTop).toBeLessThanOrEqual(
+        scroll.getBoundingClientRect().height,
+      );
+      expect(document.activeElement).toBe(ime);
+      expect(reportViewport).not.toHaveBeenCalled();
     },
   );
 
