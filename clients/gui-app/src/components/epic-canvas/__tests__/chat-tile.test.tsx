@@ -11413,7 +11413,7 @@ describe("<ChatTile />", () => {
       expect(workspaceSelectorTestState.hasActiveTurn).toBe(false);
     });
 
-    it("locks from Enter, before any host frame answers the send", async () => {
+    it("reports a turn from Enter, before any host frame answers the send", async () => {
       renderChatTile();
       await waitForChatTileLoaded();
 
