@@ -37,6 +37,7 @@ import {
   openNotificationsStream,
 } from "@/stores/notifications/notifications-store";
 import { useNotificationsPopoverStore } from "@/stores/notifications/notifications-popover-store";
+import { useSkillChangeLinesStore } from "@/stores/notifications/skill-change-lines-store";
 import {
   useSkillReviewRequestsStore,
   type SkillReviewRequest,
@@ -542,6 +543,10 @@ describe("NotificationsPopover feed controls (T05)", () => {
     cleanup();
     hostBindingState.current = null;
     __resetHostNotificationsStoreForTests();
+    useSkillChangeLinesStore.setState(
+      useSkillChangeLinesStore.getInitialState(),
+      true,
+    );
     useSkillReviewRequestsStore.setState(
       useSkillReviewRequestsStore.getInitialState(),
       true,

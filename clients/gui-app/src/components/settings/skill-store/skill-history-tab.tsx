@@ -228,6 +228,7 @@ function EntryComparison(props: {
       skill={props.skill}
       compared={compared}
       headings={HISTORY_DIFF_HEADINGS}
+      movedAs="sentence"
       readFailed={READ_SKILL_FAILED}
       action={
         compared.kind === "read" && !compared.change.gone ? props.action : null

@@ -31,9 +31,18 @@ import {
   useRecentFeedItems,
 } from "@/hooks/notifications/use-notification-feed-items";
 import { NeedsYouItem } from "@/components/notifications/needs-you-item";
+import { SkillChangeLineItem } from "@/components/notifications/skill-change-line-item";
 import { SkillReviewItem } from "@/components/notifications/skill-review-item";
-import { openSkillReview } from "@/components/settings/skill-store/open-skills-page";
+import {
+  openSkillActivity,
+  openSkillReview,
+} from "@/components/settings/skill-store/open-skills-page";
 import { PERSONAL_CONFIGURATION_ID } from "@/lib/settings-environment-pages";
+import {
+  skillChangeFeedId,
+  useSkillChangeLines,
+  type SkillChangeLine,
+} from "@/stores/notifications/skill-change-lines-store";
 import {
   skillReviewFeedId,
   useSkillReviewRequests,
@@ -380,6 +389,7 @@ export function NotificationsPopover(
   // No notification row stands for a skill request, so the center draws
   // them under Needs you too, where the drawer draws its prompts.
   const skillRequests = useSkillReviewRequests();
+  const skillChangeLines = useSkillChangeLines();
   const allAttentionIds = useAttentionNotificationIds();
   const allRecentIds = useRecentNotificationIds();
   const attentionIds = useWithoutNeedsYouRows(allAttentionIds, needsYouItems);
@@ -492,17 +502,19 @@ export function NotificationsPopover(
     [setOpen, shellRef],
   );
 
-  // Combined render order (Needs you in the Notifications drawer, then Attention, then
-  // Recent) - must match DOM order exactly, since scroll anchoring measures
-  // rows by this sequence and arrivals count the rows it names.
+  // Combined render order (Needs you, then Changed without approval, then
+  // Attention, then Recent) - must match DOM order exactly, since scroll
+  // anchoring measures rows by this sequence and arrivals count the rows it
+  // names.
   const orderedFeedIds = useMemo(
     () => [
       ...needsYouItems.map((item) => item.row.feedId),
       ...skillRequests.map(skillReviewFeedId),
+      ...skillChangeLines.map(skillChangeFeedId),
       ...attentionIds,
       ...recentIds,
     ],
-    [needsYouItems, skillRequests, attentionIds, recentIds],
+    [needsYouItems, skillRequests, skillChangeLines, attentionIds, recentIds],
   );
   const {
     scrollRef: feedScrollRef,
@@ -702,6 +714,18 @@ export function NotificationsPopover(
     [onNavigate],
   );
 
+  const handleOpenSkillChanges = useCallback(
+    (line: SkillChangeLine) => {
+      onNavigate();
+      openSkillActivity({
+        environmentId: line.environmentId,
+        name: line.environmentName,
+        personal: line.configurationId === PERSONAL_CONFIGURATION_ID,
+      });
+    },
+    [onNavigate],
+  );
+
   // Alerts, not the host's Notifications page: what a person reaches for from
   // the bell is which kinds interrupt them, and that is this device's setting.
   const handleOpenSettings = useCallback(() => {
@@ -718,7 +742,16 @@ export function NotificationsPopover(
   const isFiltered =
     unreadOnly || categories.size < ALL_NOTIFICATION_CATEGORIES.size;
   const isEmpty = fullOccurrenceOrder.length === 0;
-  const nothingToShow = isEmpty && skillRequests.length === 0;
+  const skillItemCount = skillRequests.length + skillChangeLines.length;
+  const nothingToShow = isEmpty && skillItemCount === 0;
+  // Drawn among the sections, and above whatever says the feed is empty: the
+  // group shows whether or not anything else does.
+  const skillChangesGroup = (
+    <ChangedWithoutApprovalGroup
+      lines={skillChangeLines}
+      onOpen={handleOpenSkillChanges}
+    />
+  );
   const isRecentFilteredEmpty =
     !isEmpty && recentIds.length === 0 && isFiltered;
 
@@ -817,6 +850,7 @@ export function NotificationsPopover(
           <NotificationsFeedContent
             isEmpty={nothingToShow}
             presentation={feedStatus}
+            skillChanges={skillChangesGroup}
           >
             <NotificationsFeedSections
               needsYou={
@@ -827,6 +861,7 @@ export function NotificationsPopover(
                   onReview={handleReview}
                 />
               }
+              skillChanges={skillChangesGroup}
               attentionLabel={chrome.attentionLabel}
               attentionIds={attentionIds}
               recentIds={recentIds}
@@ -880,6 +915,8 @@ export function NotificationsPopover(
 interface NotificationsFeedSectionsProps {
   /** The Needs you group, above everything else. */
   readonly needsYou: ReactNode;
+  /** The Changed without approval group, under Needs you. */
+  readonly skillChanges: ReactNode;
   readonly attentionLabel: string;
   readonly attentionIds: ReadonlyArray<string>;
   readonly recentIds: ReadonlyArray<string>;
@@ -906,6 +943,7 @@ function NotificationsFeedSections(
   return (
     <LayoutGroup id="notifications-feed">
       {props.needsYou}
+      {props.skillChanges}
       <AnimatePresence initial={false}>
         {isAttentionSectionVisible({
           loadedAttentionCount: props.attentionIds.length,
@@ -1221,20 +1259,33 @@ function NotificationFeedStatusBanner(props: {
   return <NotificationFeedStatus presentation={props.presentation} compact />;
 }
 
+/**
+ * The feed's sections, or with nothing in them, the Changed without approval
+ * group above the full-height status or the caught-up view.
+ */
 function NotificationsFeedContent(props: {
   readonly isEmpty: boolean;
   readonly presentation: NotificationFeedStatusPresentation | null;
+  readonly skillChanges: ReactNode;
   readonly children: ReactNode;
 }): ReactNode {
   if (!props.isEmpty) return props.children;
-  if (props.presentation !== null) {
-    return (
-      <NotificationFeedStatus
-        presentation={props.presentation}
-        compact={false}
-      />
-    );
-  }
+  return (
+    <div className="flex h-full min-h-0 flex-col">
+      {props.skillChanges}
+      {props.presentation === null ? (
+        <CaughtUp />
+      ) : (
+        <NotificationFeedStatus
+          presentation={props.presentation}
+          compact={false}
+        />
+      )}
+    </div>
+  );
+}
+
+function CaughtUp(): ReactNode {
   return (
     <div
       className="flex h-full min-h-0 flex-1 flex-col items-center justify-center gap-2 px-4 py-8 text-center text-muted-foreground"
@@ -1382,6 +1433,51 @@ function NeedsYouGroup(props: {
           />
         ))}
       </div>
+    </section>
+  );
+}
+
+/**
+ * Skills that changed without anyone's approval since the person last
+ * looked, one line per environment, apart from what needs their decision.
+ */
+function ChangedWithoutApprovalGroup(props: {
+  readonly lines: readonly SkillChangeLine[];
+  readonly onOpen: (line: SkillChangeLine) => void;
+}): ReactNode {
+  // The one decision on the empty group: drawn, saying so. `return null`
+  // here hides it while empty, as Needs you is hidden.
+  if (props.lines.length === 0)
+    return (
+      <ChangedWithoutApprovalSection>
+        <p className="py-1 text-ui-xs text-muted-foreground">Nothing new.</p>
+      </ChangedWithoutApprovalSection>
+    );
+  return (
+    <ChangedWithoutApprovalSection>
+      <div className="-mx-2 flex flex-col">
+        {props.lines.map((line) => (
+          <SkillChangeLineItem
+            key={skillChangeFeedId(line)}
+            line={line}
+            onOpen={props.onOpen}
+          />
+        ))}
+      </div>
+    </ChangedWithoutApprovalSection>
+  );
+}
+
+function ChangedWithoutApprovalSection(props: {
+  readonly children: ReactNode;
+}): ReactNode {
+  return (
+    <section
+      data-testid="changed-without-approval-group"
+      className="flex flex-col px-4 pt-3"
+    >
+      <SectionLabel>Changed without approval</SectionLabel>
+      {props.children}
     </section>
   );
 }
