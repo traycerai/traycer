@@ -1,3 +1,5 @@
+import type { CloudChatTranscriptState } from "@/hooks/chats/use-cloud-chat-transcript";
+import { TabHostContext } from "@/components/epic-canvas/hooks/use-tab-host-id";
 import {
   act,
   cleanup,
@@ -196,6 +198,21 @@ let canvasCloneWire: {
   readonly directory: IHostDirectoryService;
   readonly hostId: string;
 } | null = null;
+
+let canvasPublishedRead: CloudChatTranscriptState | null = null;
+
+vi.mock("@/hooks/chats/use-cloud-chat-transcript", async (importOriginal) => {
+  const actual =
+    await importOriginal<
+      typeof import("@/hooks/chats/use-cloud-chat-transcript")
+    >();
+  return {
+    ...actual,
+    useCloudChatTranscript: (
+      args: Parameters<typeof actual.useCloudChatTranscript>[0],
+    ) => canvasPublishedRead ?? actual.useCloudChatTranscript(args),
+  };
+});
 
 // The `use-cloud-chat-queries` mock below spreads `...actual`, so
 // `useCloudChatHasCloudAuthorization` / `cloudChatListAuthorizesRecordSweep` /
@@ -397,12 +414,23 @@ vi.mock("@/components/epic-canvas/canvas/browser-tab-presentation", () => ({
 
 // TabItem resolves the tab's bound-host client for terminal renames; these
 // tests render outside a <HostRuntimeProvider>, so stub the host seam.
-vi.mock("@/hooks/host/use-host-client-for-host-id", () => ({
-  useHostClientForHostId: (hostId: string | null) =>
-    canvasCloneWire === null || hostId === null
-      ? null
-      : canvasCloneWire.spine.createRequesterForHostId(hostId),
-}));
+vi.mock("@/hooks/host/use-host-client-for-host-id", async (importOriginal) => {
+  const actual =
+    await importOriginal<
+      typeof import("@/hooks/host/use-host-client-for-host-id")
+    >();
+  return {
+    ...actual,
+    useHostClientForHostId: (hostId: string | null) =>
+      canvasCloneWire === null || hostId === null
+        ? null
+        : canvasCloneWire.spine.createRequesterForHostId(hostId),
+    useHostDirectoryEntryForHostId: (hostId: string | null) =>
+      canvasPublishedRead === null
+        ? actual.useHostDirectoryEntryForHostId(hostId)
+        : (testState.directoryEntries.get(hostId ?? "") ?? null),
+  };
+});
 
 vi.mock("@/lib/host", async (importOriginal) => {
   const actual = await importOriginal<typeof import("@/lib/host")>();
@@ -776,6 +804,8 @@ vi.mock("@/components/epic-canvas/renderers/epic-node-tile", async () => {
   const React = await import("react");
   const { usePaneCloseAutoFocusGuard } =
     await import("@/components/epic-tabs/pane-visibility-context");
+  const { PublishedChatTile } =
+    await import("@/components/epic-canvas/renderers/published-chat-tile");
   function MockTile(props: { readonly id: string }) {
     const closeAutoFocusGuard = usePaneCloseAutoFocusGuard(undefined);
     React.useEffect(() => {
@@ -832,8 +862,19 @@ vi.mock("@/components/epic-canvas/renderers/epic-node-tile", async () => {
 
   function MockEpicNodeTile(props: {
     readonly node: EpicCanvasTileRef;
+    readonly epicId: string;
+    readonly viewTabId: string;
+    readonly tileId: string;
+    readonly isActive: boolean;
   }): ReactNode {
     testState.renderedTileRefs.set(props.node.id, props.node);
+    if (canvasPublishedRead !== null && props.node.type === "published-chat") {
+      return (
+        <TabHostContext value={props.node.hostId}>
+          <PublishedChatTile {...props} node={props.node} />
+        </TabHostContext>
+      );
+    }
     return <MockTile id={props.node.id} />;
   }
 
@@ -2272,17 +2313,25 @@ describe("<TabGroupView /> published-copy fallback for an unreachable bound host
   const PUBLISHED_COPY_TILE_ID = "published-chat:epic-1:user-1:chat-1";
 
   it.each([
-    ["same host", CHAT.hostId, "epic-1"],
-    ["cross host", "host-B", "epic-1"],
-    ["cross host with a mismatched task", "host-B", "other-epic"],
+    ["same-host retained list", CHAT.hostId, "epic-1", false],
+    ["cross-host retained list", "host-B", "epic-1", false],
+    [
+      "cross-host retained list for a different task",
+      "host-B",
+      "other-epic",
+      false,
+    ],
+    ["matching published head only", "host-B", "epic-1", true],
+    ["published head for a different task", "host-B", "other-epic", true],
   ] as const)(
-    "clones through the substituted banner with a retained listing: %s",
-    async (_scenario, taskHostId, listedTaskId) => {
+    "clones through the substituted banner with %s",
+    async (_scenario, taskHostId, listedTaskId, headOnly) => {
       const target = listedCloneComputer("destination-host", "user-1");
       const previous = boundAccountPreferences();
       canvasCloneWire = { ...target, hostId: "destination-host" };
       onTestFinished(() => {
         canvasCloneWire = null;
+        canvasPublishedRead = null;
         testState.sessionHostClient = null;
         testState.retainedCloudRows = null;
         testState.otherCloudRows.length = 0;
@@ -2324,8 +2373,23 @@ describe("<TabGroupView /> published-copy fallback for an unreachable bound host
         runSettingsSummary: "traycer",
         title: "Published team title",
       };
-      testState.retainedCloudRows = [listed];
-      testState.otherCloudRows.push(listed);
+      if (headOnly) {
+        canvasPublishedRead = {
+          kind: "refused",
+          read: {
+            chat: listed,
+            outcome: {
+              kind: "corrupt",
+              reason: "part-missing",
+              message: "The transcript part is missing.",
+              diagnostic: "missing test part",
+            },
+          },
+        };
+      } else {
+        testState.retainedCloudRows = [listed];
+        testState.otherCloudRows.push(listed);
+      }
       testState.missingArtifactIds.add(CHAT.id);
       testState.tileSessionAddresses.set(CHAT.instanceId, CHAT.id);
       testState.ownerPoolState = "ready";

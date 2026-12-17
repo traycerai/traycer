@@ -37,16 +37,13 @@ export function useCloneSourceProjection(
     useShallow((state) => {
       if (handle?.epicId !== source.epicId || !source.sourceOwnerUserId)
         return null;
-      const record = ownedSourceRow(state.chats, source);
-      if (record === null) return null;
-
       // The union can carry settings from a separate doc entry under this id.
       // Qualify the entry itself. A hostless one belongs to its serving replica.
       const doc = ownedSourceRow(state.docChats, source);
       const documentHostId = doc?.hostId ?? getEpicSessionHandleHostId(handle);
       const sourceDoc = documentHostId === source.sourceHostId ? doc : null;
-      if (record.hostId === null) return sourceDoc;
-      if (record.hostId !== source.sourceHostId) return null;
+      const record = ownedSourceRow(state.chats, source);
+      if (record?.hostId !== source.sourceHostId) return sourceDoc;
       const settings = sourceDoc?.settings ?? null;
       return record.settings === settings ? record : { ...record, settings };
     }),

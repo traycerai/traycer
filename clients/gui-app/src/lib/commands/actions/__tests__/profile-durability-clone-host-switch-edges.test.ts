@@ -52,6 +52,7 @@ import { hostQueryKeys } from "@/lib/query-keys";
 import { hostQueryOptions } from "@/hooks/host/use-host-queries";
 import { readHostReadiness } from "@/hooks/host/use-reactive-host-readiness";
 import { readVerifiedModelCatalog } from "@/lib/query/model-catalog-evidence";
+import { modelCatalogGeneration } from "@/lib/query/model-catalog-invalidation";
 import {
   bindAccountPreferences,
   boundAccountPreferences,
@@ -988,6 +989,68 @@ describe("cloneChatOnHostSwitch: listed harness fallback", () => {
       expect(current.requests[1].settings?.model).toBe("new-peer-model");
     },
   );
+
+  it("keeps catalog proof during a refetch that the invalidation filters did not select", async () => {
+    const queryClient = createAppQueryClient();
+    const refetchStarted = Promise.withResolvers<void>();
+    const refetch = Promise.withResolvers<ListGuiAgentModelsResponse>();
+    const initial = modelAnswer(["verified-model"]);
+    const readModels = vi.fn<
+      () => ListGuiAgentModelsResponse | Promise<ListGuiAgentModelsResponse>
+    >(() => initial);
+    readModels
+      .mockImplementationOnce(() => initial)
+      .mockImplementationOnce(() => {
+        refetchStarted.resolve();
+        return refetch.promise;
+      });
+    const client = buildClient(targetHostId, { ...TARGET_ANSWERS, readModels });
+    const catalog = catalogQuery({ queryClient, client, ...targetModelParams });
+    await queryClient.fetchQuery(catalog);
+    const query = queryClient
+      .getQueryCache()
+      .find({ queryKey: catalog.queryKey, exact: true });
+    if (query === undefined) throw new Error("expected the active catalog");
+    const generation = modelCatalogGeneration(query);
+    const unsubscribe = new QueryObserver(queryClient, {
+      ...catalog,
+      staleTime: Infinity,
+    }).subscribe(() => undefined);
+    try {
+      const pending = queryClient.invalidateQueries({
+        queryKey: catalog.queryKey,
+        exact: true,
+        type: "inactive",
+        refetchType: "active",
+      });
+      await refetchStarted.promise;
+      const whileFetching = startListedClone({
+        queryClient,
+        globalClient: client,
+      });
+      await whileFetching.settled;
+
+      refetch.reject(unrelatedError("catalog-refetch"));
+      await pending;
+      expect(queryClient.getQueryState(catalog.queryKey)).toMatchObject({
+        status: "error",
+        // TanStack itself marks an errored query invalidated.
+        isInvalidated: true,
+        data: initial,
+      });
+      expect(modelCatalogGeneration(query)).toBe(generation);
+      const afterFailure = startListedClone({
+        queryClient,
+        globalClient: client,
+      });
+      await afterFailure.settled;
+
+      expect(whileFetching.requests[1].settings?.model).toBe("verified-model");
+      expect(afterFailure.requests[1].settings).toBeNull();
+    } finally {
+      unsubscribe();
+    }
+  });
 
   it.each(["initial", "repeated"])(
     "rejects a cold answer after an %s provider selection invalidation",

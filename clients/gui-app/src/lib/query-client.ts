@@ -1,9 +1,9 @@
 import {
   MutationCache,
   type MutationCacheNotifyEvent,
+  notifyManager,
   QueryCache,
   QueryClient,
-  type Query,
   type InvalidateOptions,
   type InvalidateQueryFilters,
   type QueryKey,
@@ -69,25 +69,28 @@ class AppQueryClient extends QueryClient {
     )
       return super.invalidateQueries(filters, options);
 
-    // TanStack visits the same filter again for active refetches and emits
-    // no state change for an already-invalidated query. Count each call once,
-    // using its own matching passes so a caller's filter is evaluated as usual.
-    const noted = new Set<Query>();
+    // Count even repeated invalidations. The refetch pass can select a
+    // different set, so only the base invalidation pass tracks generations.
     const matches = filters?.predicate;
-    return super.invalidateQueries(
-      {
-        ...filters,
-        predicate: (query) => {
-          if (matches !== undefined && !matches(query)) return false;
-          if (isModelCatalogQuery(query) && !noted.has(query)) {
-            noted.add(query);
-            noteModelCatalogInvalidation(query);
-          }
-          return true;
+    return notifyManager.batch(() => {
+      const invalidated = super.invalidateQueries(
+        {
+          ...filters,
+          refetchType: "none",
+          predicate: (query) => {
+            if (matches !== undefined && !matches(query)) return false;
+            if (isModelCatalogQuery(query)) noteModelCatalogInvalidation(query);
+            return true;
+          },
         },
-      },
-      options,
-    );
+        options,
+      );
+      if (filters?.refetchType === "none") return invalidated;
+      return this.refetchQueries(
+        { ...filters, type: filters?.refetchType ?? filters?.type ?? "active" },
+        options,
+      );
+    });
   }
 }
 

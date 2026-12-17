@@ -32,6 +32,7 @@ import {
 } from "./published-chat-tile-test-support";
 
 import {
+  act,
   screen,
   waitFor,
   within,
@@ -548,6 +549,15 @@ describe("PublishedChatTile - dead-tile host banner", () => {
   });
 
   it("passes the ref's independent owner and matching published listing to the banner", async () => {
+    useAuthStore.getState().setSignedIn(
+      {
+        userId: NODE.ownerUserId,
+        userName: "Owner",
+        email: "owner@example.com",
+      },
+      { userId: NODE.ownerUserId, username: "Owner" },
+      [],
+    );
     const listing = await publishedListingForNode();
     mockUseCloudChatTranscript.mockReturnValue({
       kind: "refused",
@@ -1900,10 +1910,10 @@ describe("PublishedChatTile - the sandbox's own state", () => {
     });
   }
 
-  function mountCopy(transcript: CloudChatTranscriptState): void {
+  function mountCopy(transcript: CloudChatTranscriptState): RenderResult {
     mockUseCloudChatTranscript.mockReturnValue(transcript);
     mockUseChatReplicaRead.mockReturnValue(replicaOk());
-    render(
+    return render(
       <PublishedChatTile
         node={NODE}
         viewTabId="tab-1"
@@ -1914,20 +1924,22 @@ describe("PublishedChatTile - the sandbox's own state", () => {
     );
   }
 
-  it("passes the matched listing to the destroyed sandbox's footer actions", async () => {
-    sandboxSurface.state = {
-      kind: "destroyed",
-      ended: {
-        name: "e2e-sbx-p3",
-        end: {
-          state: "destroyed",
-          destroyedAt: new Date(2026, 9, 28, 0, 55).getTime(),
-          cause: "resting",
-          actor: null,
-          idleMinutes: null,
-        },
+  const DESTROYED: ChatSandboxState = {
+    kind: "destroyed",
+    ended: {
+      name: "e2e-sbx-p3",
+      end: {
+        state: "destroyed",
+        destroyedAt: new Date(2026, 9, 28, 0, 55).getTime(),
+        cause: "resting",
+        actor: null,
+        idleMinutes: null,
       },
-    };
+    },
+  };
+
+  it("passes the matched listing to the destroyed sandbox's footer actions", async () => {
+    sandboxSurface.state = DESTROYED;
     signInAsOwner();
     mountCopy({
       kind: "refused",
@@ -1947,6 +1959,55 @@ describe("PublishedChatTile - the sandbox's own state", () => {
     expect(actions.getAttribute("data-source-host")).toBe("owner-host-1");
     expect(actions.getAttribute("data-source-owner")).toBe(NODE.ownerUserId);
     expect(actions.getAttribute("data-source-harness")).toBe("codex");
+  });
+
+  it("keeps the displayed copy's listing during refresh and clears it when cloud authorization is withdrawn", async () => {
+    sandboxSurface.state = DESTROYED;
+    signInAsOwner();
+    const listing = await publishedListingForNode();
+    const original = await readyState([FIRST_COHORT]);
+    if (original.kind !== "ready")
+      throw new Error("expected a ready transcript");
+    const { rerender } = mountCopy({
+      ...original,
+      read: { ...original.read, chat: listing },
+    });
+    await waitFor(() => {
+      expect(
+        screen
+          .getByTestId("sandbox-end-actions")
+          .getAttribute("data-source-harness"),
+      ).toBe("codex");
+    });
+
+    mockUseCloudChatTranscript.mockReturnValue({ kind: "loading" });
+    rerender(
+      <PublishedChatTile
+        node={NODE}
+        viewTabId="tab-1"
+        tileId="pane-1"
+        isActive
+        epicId="epic-1"
+      />,
+    );
+    expect(
+      screen
+        .getByTestId("sandbox-end-actions")
+        .getAttribute("data-source-harness"),
+    ).toBe("codex");
+
+    act(() => useAuthStore.setState({ status: "unverified" }));
+    expect(
+      screen
+        .getByTestId("sandbox-end-actions")
+        .getAttribute("data-source-harness"),
+    ).toBeNull();
+    act(signInAsOwner);
+    expect(
+      screen
+        .getByTestId("sandbox-end-actions")
+        .getAttribute("data-source-harness"),
+    ).toBeNull();
   });
 
   it("passes a resting sandbox to the session view so the composer can send, with no offline banner and no lock sentence", () => {

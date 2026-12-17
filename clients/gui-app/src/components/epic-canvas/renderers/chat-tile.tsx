@@ -641,7 +641,10 @@ import { SurfaceActivityProvider } from "@/components/home/composer/surface-acti
 import { chatTileCatalogActivity } from "./chat-tile-surface-activity";
 import { tileIntent } from "@/lib/canvas/tile-open/intent";
 import { chatNoun } from "@/lib/display-title";
-import { useChatTitleKind } from "@/lib/bots-in-tasks/use-chat-title-kind";
+import {
+  useChatTitleKind,
+  useChatTitleKindForProjection,
+} from "@/lib/bots-in-tasks/use-chat-title-kind";
 import { chatTitleKindForTask } from "@/lib/bots-in-tasks/chat-title-kind-for-task";
 import { ChatTitleKindContext } from "@/lib/bots-in-tasks/chat-title-kind-context";
 import {
@@ -996,7 +999,13 @@ function useChatTileStreamEvidence(handle: ChatSessionStoreHandle | null) {
     subscribe,
     () => handle?.store.getState().poolChatIdentityMismatch === true,
   );
-  return { snapshotLoaded, identityMismatch };
+  const snapshotOwnerUserId = useSyncExternalStore(subscribe, () => {
+    const snapshot = handle?.store.getState();
+    return snapshot?.snapshotLoaded
+      ? (snapshot.access?.ownerUserId ?? null)
+      : null;
+  });
+  return { snapshotLoaded, identityMismatch, snapshotOwnerUserId };
 }
 
 /**
@@ -1284,6 +1293,7 @@ function LiveChatTile(props: ChatTileProps) {
     eviction,
     snapshotLoaded,
     identityMismatch,
+    snapshotOwnerUserId,
   } = useChatTileTranscript(node, servingKey, evidence, {
     parked,
     composing: composition.composing,
@@ -1469,7 +1479,9 @@ function LiveChatTile(props: ChatTileProps) {
         tabId={viewTabId}
         chatId={node.id}
         sourceHostId={tabHostId}
-        sourceOwnerUserId={titleOwner.ownerUserId ?? undefined}
+        sourceOwnerUserId={
+          titleOwner.ownerUserId ?? snapshotOwnerUserId ?? undefined
+        }
         ended={sandboxState.ended}
       />
     ) : null,
@@ -1823,7 +1835,7 @@ function useDeadTileCloneOffer(props: DeadTileOfferSource) {
     source,
     props.publishedSourceListing ?? null,
   );
-  const projectedKind = useChatTitleKind(chatRecord?.id ?? null);
+  const projectedKind = useChatTitleKindForProjection(chatRecord);
   const chatKind =
     chatRecord === null && published !== null
       ? statedChatTitleKind(published)
@@ -3868,9 +3880,11 @@ function useChatTileSessionViewModel(
     sourceHostId: chatHostId,
     sourceOwnerUserId,
   });
-  const chatKind = useChatTitleKind(
-    sourceOwnerUserId === null ? node.id : (qualifiedRecord?.id ?? null),
+  const unqualifiedKind = useChatTitleKind(
+    sourceOwnerUserId === null ? node.id : null,
   );
+  const qualifiedKind = useChatTitleKindForProjection(qualifiedRecord);
+  const chatKind = sourceOwnerUserId === null ? unqualifiedKind : qualifiedKind;
   // A chat whose STATED kind is agent takes no person's message, from anyone
   // (its record's kind, or the kind its exempt entry names, never its position
   // under a bot). It switches in place when the record is labelled. A chat of

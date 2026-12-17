@@ -2,7 +2,7 @@ import type { ReactNode } from "react";
 import { useChatCloneOnHostSwitch } from "@/components/epic-canvas/renderers/use-chat-clone-on-host-switch";
 import { Button } from "@/components/ui/button";
 import { useCloneSourceProjection } from "@/hooks/chats/use-clone-source-listing";
-import { useChatTitleKind } from "@/lib/bots-in-tasks/use-chat-title-kind";
+import { useChatTitleKindForProjection } from "@/lib/bots-in-tasks/use-chat-title-kind";
 
 /** The chat a notice stands for: its task, the view tab it shows in, and its id. */
 export interface NoticeChat {
@@ -30,7 +30,7 @@ export function OlderComputerCloneAction(props: {
     sourceHostId: props.sourceHostId,
     sourceOwnerUserId,
   });
-  const sourceChatKind = useChatTitleKind(record?.id ?? null);
+  const sourceChatKind = useChatTitleKindForProjection(record);
   const offer = useChatCloneOnHostSwitch({
     epicId: props.chat.epicId,
     tabId: props.chat.tabId,

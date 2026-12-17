@@ -1696,6 +1696,86 @@ describe("ChatDeadTileBannerContainer - the clone's run settings", () => {
     ]);
   });
 
+  it.each([
+    ["source document behind another host's row", SOURCE_HOST_ID, "other-host"],
+    [
+      "another host's document behind the source row",
+      "other-host",
+      SOURCE_HOST_ID,
+    ],
+  ] as const)(
+    "qualifies the document separately: %s",
+    async (_scenario, documentHost, rowHost) => {
+      mountCloneTarget();
+      const target = listedCloneComputer(
+        WINDOW_COMPUTER.hostId,
+        VIEWER_USER_ID,
+      );
+      listedWire = target;
+      cloneTargetState.realClone = true;
+      const epicId = `epic-banner-container-${++epicSeq}`;
+      const legacy = legacyChatSession({
+        epicId,
+        chatId: CHAT_ID,
+        hostId: documentHost,
+        owner: VIEWER_USER_ID,
+        title: "Frozen document title",
+        settings: DOC_SETTINGS,
+      });
+      onTestFinished(() => legacy.dispose());
+      const store = legacy.store;
+      await waitFor(() =>
+        expect(store.getState().chats.byId[CHAT_ID]?.settings).toEqual(
+          DOC_SETTINGS,
+        ),
+      );
+      act(() => {
+        store.getState().applyChatRecords(
+          [
+            {
+              ...chatListRow(CHAT_ID, "Displayed row title", 1),
+              ownerUserId: VIEWER_USER_ID,
+              originHostId: rowHost,
+              origin: "own",
+              docResident: true,
+            },
+          ],
+          null,
+        );
+      });
+      await waitFor(() =>
+        expect(store.getState().chats.byId[CHAT_ID]).toMatchObject({
+          hostId: rowHost,
+          title: "Displayed row title",
+          settings: DOC_SETTINGS,
+        }),
+      );
+      renderContainer({
+        epicId,
+        ownerUserId: VIEWER_USER_ID,
+        providedOwnerUserId: VIEWER_USER_ID,
+        showsPublishedCopy: false,
+        reason: "chat-not-visible",
+        session: legacy,
+      });
+
+      await userEvent
+        .setup()
+        .click(await screen.findByRole("button", { name: "Clone" }));
+      await target.retried;
+
+      const fromSourceDocument = documentHost === SOURCE_HOST_ID;
+      expect(target.requests[1].settings).toEqual(
+        fromSourceDocument
+          ? { ...DOC_SETTINGS, permissionMode: "supervised" }
+          : null,
+      );
+      expect(target.requests[1].title).toContain(
+        fromSourceDocument ? "Frozen document title" : "Displayed row title",
+      );
+    },
+  );
+
   it.each([SOURCE_HOST_ID, "another-task-host"])(
     "only uses a hostless frozen tuple when its document is served on the source host (%s)",
     async (servingHostId) => {

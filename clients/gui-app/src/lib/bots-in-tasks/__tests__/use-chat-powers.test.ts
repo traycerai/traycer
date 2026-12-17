@@ -168,30 +168,54 @@ describe("chatPowersIn", () => {
     ).toBe("unknown");
   });
 
-  it("reads the kind of a row with no host, a legacy or carried row, as this chat's", () => {
-    const carried = {
-      ...STATE,
-      chats: {
-        allIds: [CHAT],
-        byId: {
-          [CHAT]: {
-            ...chatProjection(CHAT, { hostId: null, userId: OWNER }),
-            chatKind: "bot" as const,
+  it.each([
+    [
+      "the lane host and opened owner",
+      { hostId: LANE_HOST, ownerUserId: OWNER, laneHostId: LANE_HOST },
+      { powers: "full", statedKind: "bot" },
+    ],
+    [
+      "a namesake on another host",
+      { hostId: "host-b", ownerUserId: OWNER, laneHostId: LANE_HOST },
+      { powers: "unknown", statedKind: null },
+    ],
+    [
+      "a namesake for another owner",
+      { hostId: LANE_HOST, ownerUserId: "other-owner", laneHostId: LANE_HOST },
+      { powers: "unknown", statedKind: null },
+    ],
+    [
+      "a task session with no known host",
+      { hostId: LANE_HOST, ownerUserId: OWNER, laneHostId: null },
+      { powers: "unknown", statedKind: null },
+    ],
+  ] as const)(
+    "qualifies a hostless chat by its task session for %s",
+    (
+      _scenario,
+      { hostId, ownerUserId, laneHostId },
+      { powers, statedKind },
+    ) => {
+      const carried = {
+        ...STATE,
+        chats: {
+          allIds: [CHAT],
+          byId: {
+            [CHAT]: chatProjection(CHAT, {
+              hostId: null,
+              userId: OWNER,
+              chatKind: "bot",
+            }),
           },
         },
-      },
-      chatMigration: { ...STATE.chatMigration, result: null },
-    };
+        chatMigration: { ...STATE.chatMigration, result: null },
+      };
+      const chat = { chatId: CHAT, hostId, ownerUserId };
 
-    expect(
-      chatPowersIn(
-        carried,
-        { chatId: CHAT, hostId: LANE_HOST },
-        LANE_HOST,
-        NONE,
-      ),
-    ).toBe("full");
-  });
+      expect(chatPowersIn(carried, chat, laneHostId, NONE)).toBe(powers);
+      expect(statedKindOn(carried, chat, laneHostId)).toBe(statedKind);
+    },
+  );
 });
 
 describe("statedKindOn", () => {

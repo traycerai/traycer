@@ -259,6 +259,7 @@ export const hostState: {
   /** The chat's shells. */
   shells: ReadonlyArray<ManagedCommand>;
   boundFolder: BoundFolder;
+  sessionSettings: ChatRunSettings | null;
   /** Whether the chat runs with no folder by choice: its binding has no entries. */
   folderless: boolean;
   /**
@@ -272,6 +273,7 @@ export const hostState: {
   turnRunning: true,
   shells: [],
   boundFolder: LOCAL_FOLDER,
+  sessionSettings: QUEUED_SETTINGS,
   folderless: false,
   begunQueuedMessageIds: [],
   queuePaused: false,
@@ -299,7 +301,7 @@ export function emitChatSnapshot(
         archivedAt: null,
         pinnedUserProviderHandle: null,
         isTitleEditedByUser: false,
-        settings: QUEUED_SETTINGS,
+        settings: hostState.sessionSettings,
         activeSessionChain: null,
         claudePendingWakes: [],
         messages: [
@@ -527,6 +529,7 @@ export function resetQueueEditTileTest(): void {
   createChatCapture.calls.length = 0;
   createChatMutationTestState.mutateAsync = null;
   hostState.boundFolder = LOCAL_FOLDER;
+  hostState.sessionSettings = QUEUED_SETTINGS;
   hostState.folderless = false;
   hostState.shells = [];
   hostState.begunQueuedMessageIds = [];

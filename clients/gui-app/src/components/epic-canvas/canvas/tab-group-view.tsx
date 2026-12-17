@@ -43,6 +43,7 @@ import {
   useRef,
   useState,
   useSyncExternalStore,
+  type ComponentProps,
   type Dispatch,
   type ReactNode,
   type SetStateAction,
@@ -102,6 +103,7 @@ import type { HostRpcRegistry } from "@/lib/host";
 import { useCloseRefusedAddressOpen } from "@/components/chat/use-close-refused-address-open";
 import { useChatTileCopySurface } from "@/lib/chats/chat-tile-surface-owner";
 import { SubstitutedChatOccurrenceContext } from "../renderers/use-chat-tile-load-wait";
+import { PublishedCloneListingContext } from "../renderers/published-clone-listing-context";
 import { useHostDirectoryEntry } from "@/hooks/host/use-host-directory-entry";
 import { useHostRefusesEpicStore } from "@/hooks/chats/use-host-refuses-epic-store";
 import {
@@ -2453,6 +2455,32 @@ function useTabRetraction(
   return useEpicChatRetraction(activeTab.type === "chat" ? activeTab.id : null);
 }
 
+function SubstitutedPublishedChatBanner(props: {
+  readonly banner: ComponentProps<typeof ChatDeadTileBannerContainer> | null;
+  readonly children: ReactNode;
+}) {
+  const [publishedHead, setPublishedHead] = useState<CloudChatSummary | null>(
+    null,
+  );
+  return (
+    <>
+      {props.banner !== null ? (
+        <ChatDeadTileBannerContainer
+          {...props.banner}
+          publishedSourceListing={
+            publishedHead ?? props.banner.publishedSourceListing
+          }
+        />
+      ) : null}
+      <PublishedCloneListingContext
+        value={props.banner === null ? null : setPublishedHead}
+      >
+        {props.children}
+      </PublishedCloneListingContext>
+    </>
+  );
+}
+
 /**
  * Renders one tile body with the desktop remote-deleted guard and `isActive`
  * computation. Exported so the mobile single-tile view
@@ -2708,45 +2736,53 @@ export function ActiveTabBody(props: ActiveTabBodyProps) {
       <>
         {poolStreamProbe}
         <div className="flex h-full min-h-0 flex-1 flex-col">
-          {substitutionBanner !== null ? (
-            <ChatDeadTileBannerContainer
-              epicId={epicId}
-              tabId={tabId}
-              chatId={activeTab.id}
-              sourceHostId={activeTab.hostId}
-              hostLabel={ownerHostLabel}
-              reason={substitutionBanner}
-              showsPublishedCopy
-              testId={`chat-dead-tile-${activeTab.id}`}
-              // The owner the opening row already resolved (the fallback ref is
-              // only built once one exists) - threading it means the banner's
-              // ownership verdict cannot disagree with the copy rendered under
-              // it, and does not depend on the container's own cloud lookup.
-              sourceOwnerUserId={publishedFallbackRef.ownerUserId}
-              publishedSourceListing={sourceListing}
-            />
-          ) : null}
-          {catchingUp !== null ? (
-            <SubstitutedCatchingUpBanner
-              epicId={epicId}
-              chatId={activeTab.id}
-              ownerHostId={publishedFallbackRef.ownerHostId}
-              reason={catchingUp}
-              testId={`chat-catching-up-${activeTab.id}`}
-            />
-          ) : null}
-          <QualifiedPublishedCopyContext value={qualifiedCopy}>
-            <SubstitutedChatOccurrenceContext value={activeTab.instanceId}>
-              <EpicNodeTile
-                key={poolCopyEpisodeId}
-                node={publishedFallbackRef}
-                viewTabId={tabId}
-                tileId={groupId}
+          <SubstitutedPublishedChatBanner
+            key={JSON.stringify([
+              activeTab.instanceId,
+              publishedFallbackRef.id,
+              publishedFallbackRef.ownerHostId,
+              publishedFallbackRef.hostId,
+              poolCopyEpisodeId,
+            ])}
+            banner={
+              substitutionBanner === null
+                ? null
+                : {
+                    epicId,
+                    tabId,
+                    chatId: activeTab.id,
+                    sourceHostId: activeTab.hostId,
+                    hostLabel: ownerHostLabel,
+                    reason: substitutionBanner,
+                    showsPublishedCopy: true,
+                    testId: `chat-dead-tile-${activeTab.id}`,
+                    sourceOwnerUserId: publishedFallbackRef.ownerUserId,
+                    publishedSourceListing: sourceListing,
+                  }
+            }
+          >
+            {catchingUp !== null ? (
+              <SubstitutedCatchingUpBanner
                 epicId={epicId}
-                isActive={isActive}
+                chatId={activeTab.id}
+                ownerHostId={publishedFallbackRef.ownerHostId}
+                reason={catchingUp}
+                testId={`chat-catching-up-${activeTab.id}`}
               />
-            </SubstitutedChatOccurrenceContext>
-          </QualifiedPublishedCopyContext>
+            ) : null}
+            <QualifiedPublishedCopyContext value={qualifiedCopy}>
+              <SubstitutedChatOccurrenceContext value={activeTab.instanceId}>
+                <EpicNodeTile
+                  key={poolCopyEpisodeId}
+                  node={publishedFallbackRef}
+                  viewTabId={tabId}
+                  tileId={groupId}
+                  epicId={epicId}
+                  isActive={isActive}
+                />
+              </SubstitutedChatOccurrenceContext>
+            </QualifiedPublishedCopyContext>
+          </SubstitutedPublishedChatBanner>
           <CopyOwnerRecovery
             node={publishedFallbackRef}
             occurrenceId={activeTab.instanceId}

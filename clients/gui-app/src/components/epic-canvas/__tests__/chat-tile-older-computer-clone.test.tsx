@@ -25,6 +25,7 @@ import {
 import { forgetChatCreatedHere } from "@/lib/bots-in-tasks/created-here";
 import { BASE_COMPUTER_METHODS } from "@/lib/bots-in-tasks/test-support/negotiated-methods";
 import type { ChatMigrationResult } from "@/stores/epics/open-epic/runtime/chat-migration-slice";
+import type { ChatSandboxState } from "@/lib/sandboxes/chat-sandbox-state";
 import { sessionRunSettings } from "./../renderers/clone-retry-settings";
 import type { UseChatCloneOnHostSwitchArgs } from "./../renderers/use-chat-clone-on-host-switch";
 import {
@@ -114,6 +115,32 @@ vi.mock(
   },
 );
 
+const liveSandbox = vi.hoisted(() => ({
+  state: null as ChatSandboxState | null,
+}));
+
+vi.mock(
+  "@/hooks/sandboxes/use-live-chat-sandbox-state",
+  async (importActual) => {
+    const actual =
+      await importActual<
+        typeof import("@/hooks/sandboxes/use-live-chat-sandbox-state")
+      >();
+    return {
+      ...actual,
+      useLiveChatSandboxState: (
+        epicId: string,
+        chatId: string,
+        hostId: string,
+        reachable: boolean,
+      ) =>
+        liveSandbox.state === null
+          ? actual.useLiveChatSandboxState(epicId, chatId, hostId, reachable)
+          : { state: liveSandbox.state, reachable: false },
+    };
+  },
+);
+
 const DONE: ChatMigrationResult = {
   runId: 1,
   quiet: false,
@@ -136,6 +163,7 @@ beforeEach(() => {
   cloneOffer.unavailableOnPool = false;
   cloneOffer.readUnavailableOnPool = false;
   cloneOffer.real = false;
+  liveSandbox.state = null;
   liveCloneFixture.current = null;
 });
 afterEach(() => {
@@ -245,6 +273,91 @@ const OLDER_BY_DIRECTORY: Setup = {
   handshakeOlder: false,
   directoryOlder: true,
 };
+
+it.each([
+  ["snapshot owner", undefined, OWNER, "traycer"],
+  ["explicit owner", "other-owner", "other-owner", null],
+] as const)(
+  "continues a destroyed sandbox from the %s through the real create retry",
+  async (_scenario, taggedOwner, expectedOwner, harnessId) => {
+    const target = listedCloneComputer("destination-host", OWNER);
+    liveCloneFixture.current = {
+      hostId: "destination-host",
+      spine: target.spine,
+      directory: target.directory,
+    };
+    cloneOffer.real = true;
+    hostState.sessionSettings = null;
+    liveSandbox.state = {
+      kind: "destroyed",
+      ended: {
+        name: "Source sandbox",
+        end: {
+          state: "destroyed",
+          destroyedAt: 1,
+          actor: "you",
+          cause: "verb",
+          idleMinutes: null,
+        },
+      },
+    };
+    const previous = boundAccountPreferences();
+    bindAccountPreferences({ accountId: OWNER, legacyEmail: null });
+    onTestFinished(() => bindAccountPreferences(previous));
+    useComposerRunSettingsStore.getState().setGlobalRunSettings(
+      "destination-host",
+      {
+        ...QUEUED_SETTINGS,
+        harnessId: "traycer",
+        model: "target-model",
+        profileId: null,
+        profileBinding: undefined,
+      },
+      Date.now(),
+    );
+    renderChatTileForOwner(taggedOwner);
+    const registry = __getChatSessionRegistryForTests();
+    await waitFor(() => {
+      const source = registry
+        .listHandlesForHost(EPIC_ID, CHAT_ARTIFACT.hostId)
+        .find((handle) => handle.chatId === CHAT_ARTIFACT.id);
+      expect(source?.store.getState()).toMatchObject({
+        snapshotLoaded: true,
+        access: { ownerUserId: OWNER },
+        chat: { settings: null },
+      });
+    });
+    act(() => {
+      liveHandle()
+        .store.getState()
+        .applyChatRecordRefs(
+          [
+            {
+              chatId: CHAT_ARTIFACT.id,
+              ownerUserId: OWNER,
+              originHostId: CHAT_ARTIFACT.hostId,
+              title: "Source sandbox chat",
+              runSettingsSummary: "traycer",
+              pendingMove: false,
+            },
+          ],
+          null,
+          false,
+          OWNER,
+        );
+    });
+
+    fireEvent.click(
+      await screen.findByRole("button", { name: "Continue on another host" }),
+    );
+    await target.retried;
+
+    expect(target.requests[0].forkSource?.sourceOwnerUserId).toBe(
+      expectedOwner,
+    );
+    expect(target.requests[1].settings?.harnessId ?? null).toBe(harnessId);
+  },
+);
 
 describe("a chat that states no kind, on a computer this app reached that runs an older Traycer", () => {
   it("clones the tile owner's listed harness when another owner has the same chat id", async () => {

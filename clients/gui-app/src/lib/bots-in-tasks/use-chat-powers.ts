@@ -39,9 +39,8 @@ interface ChatPowersAddress {
  * status lane bound to `laneHostId`.
  *
  * The task's rows hold one chat per id, so a chat with the same id on another
- * host can hold that slot; its kind and reason are not this chat's. A row with
- * no host (a legacy one, or one carried while the session re-points) is read
- * as this chat's.
+ * host can hold that slot; its kind and reason are not this chat's. For an
+ * owner-qualified address, a hostless row belongs to the task session's host.
  *
  * A new task's first chat this window made on that host in this task
  * (`new-task-bot.ts`) has no row yet and counts as created here until its row
@@ -54,7 +53,7 @@ export function chatPowersIn(
   facts: ChatPowersFacts,
 ): ChatPowers {
   const { chatId, hostId } = chat;
-  const row = chatRowOn(state, chat);
+  const row = chatRowOn(state, chat, laneHostId);
   const ownerUserId = chat.ownerUserId ?? row?.userId ?? null;
   const record =
     row === null && ownerUserId === null
@@ -81,14 +80,18 @@ export function chatPowersIn(
 function chatRowOn(
   state: Pick<OpenEpicState, "chats">,
   chat: ChatPowersAddress,
+  laneHostId: string | null,
 ): ChatProjection | null {
   const { chatId, hostId, ownerUserId } = chat;
   const chats = state.chats.byId;
   if (!Object.hasOwn(chats, chatId)) return null;
   const row = chats[chatId];
-  if (ownerUserId !== undefined && ownerUserId !== null)
-    return row.userId === ownerUserId && row.hostId === hostId ? row : null;
-  return row.hostId === hostId || row.hostId === null ? row : null;
+  if (row.hostId !== null && row.hostId !== hostId) return null;
+  if (ownerUserId === undefined || ownerUserId === null) return row;
+  if (row.userId !== ownerUserId) return null;
+  return row.hostId !== null || (hostId !== null && hostId === laneHostId)
+    ? row
+    : null;
 }
 
 /**
@@ -102,7 +105,7 @@ export function statedKindOn(
   laneHostId: string | null,
 ): ChatKind | null {
   const { chatId, hostId } = chat;
-  const row = chatRowOn(state, chat);
+  const row = chatRowOn(state, chat, laneHostId);
   const kind = row?.chatKind ?? null;
   if (kind !== null || hostId === null || hostId !== laneHostId) return kind;
   return exemptKindOf(
