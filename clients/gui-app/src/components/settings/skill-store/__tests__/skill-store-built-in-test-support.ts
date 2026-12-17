@@ -141,7 +141,6 @@ export function changedSkill(
       description: "Changed copy description.",
       places: [{ kind: "environment" }],
       changedAt: minutesAgo(20),
-      usedInstead: null,
     },
     ...fields,
   });
@@ -158,7 +157,6 @@ export function ordinarySkill(waiting: ListedSkill["waiting"]): ListedSkill {
       description: "An ordinary skill.",
       places: [{ kind: "environment" }],
       changedAt: minutesAgo(20),
-      usedInstead: null,
     },
     waiting,
   });
@@ -345,10 +343,6 @@ export function hostQueryKey(harness: TeamPageHarness, method: string) {
   return query.queryKey;
 }
 
-export async function openBuiltIn(user: UserEvent): Promise<void> {
-  await user.click(await screen.findByRole("tab", { name: "Built-in" }));
-}
-
 export async function openShippedSkill(
   user: UserEvent,
   name: string,
@@ -366,7 +360,7 @@ export async function openPendingBuiltIn(
   user: UserEvent,
   name: string,
 ): Promise<HTMLElement> {
-  const panel = screen.getByRole("tabpanel", { name: "Built-in" });
+  const panel = await screen.findByRole("tabpanel", { name: /^Skills/ });
   const row = await within(panel).findByRole("button", {
     name: new RegExp(`^A change is waiting\\..*${name}`),
   });
