@@ -27,8 +27,9 @@
  *   taken where an earlier move from this device on the same authority puts
  *   its artifact elsewhere, since the rows may not show that move yet: the
  *   latest committed one still holding evidence, unless an answer heard
- *   after its last attempt went out has shown its parent, or any not yet
- *   answered. A move not yet answered cannot undo one already committed.
+ *   after its last attempt went out has shown its parent or a later
+ *   committed move's, or any not yet answered. A move not yet answered
+ *   cannot undo one already committed.
  * - **The last check.** A move goes out only while current raw rows still
  *   show every link of its path: a live pin that matches, or, while the pin
  *   has no answer, a current listed row that matches. A write whose artifact
@@ -154,10 +155,24 @@ interface EvidenceHold {
   timer: RuntimeTimer | null;
   expired: boolean;
   /**
-   * The attempt an answer heard after its mark showed the write's value for:
-   * the rows have shown that attempt.
+   * A later write of the same field on the same artifact, committed, has
+   * been shown: the rows are past this one, and stay so once that write's
+   * hold goes.
    */
-  shownAttempt: number | null;
+  passed: boolean;
+}
+
+/** The attempt of a write main last handed to the transport. */
+interface MarkedWrite {
+  readonly mark: LaneDispatchMark;
+  readonly intent: LaneWriteIntent;
+  readonly lane: LaneWriteAdmission;
+  /**
+   * An answer heard after the mark, under the record mode current then, has
+   * shown this attempt's value: the rows have shown it. Noted from the mark
+   * on, before the queue's answer names the write's hold too.
+   */
+  shown: boolean;
 }
 
 /** A write on its way to the queue, before the queue names it. */
@@ -221,7 +236,7 @@ export function createLaneWriteEvidence(
   const heard = new Map<string, Heard>();
   let heardThrough = 0;
   /** Each write's last marked attempt. */
-  const marks = new Map<string, LaneDispatchMark>();
+  const marks = new Map<string, MarkedWrite>();
   let commandsById: ReadonlyMap<
     string,
     CommandRecord<EpicWriteCommandIntent>
@@ -251,8 +266,8 @@ export function createLaneWriteEvidence(
       const target = movesOf(hold);
       if (target === undefined) continue;
       if (commandsById.get(commandId)?.state === "committed") {
-        // A move the rows have shown is no longer ahead of them.
-        committed = isShown(commandId, hold) ? undefined : target;
+        // A move the rows have shown, or passed, is no longer ahead of them.
+        committed = isShown(commandId) || hold.passed ? undefined : target;
       } else if (target !== parentId) {
         return true;
       }
@@ -425,7 +440,7 @@ export function createLaneWriteEvidence(
 
   function unsentMarks(to: SentEvidence): LaneDispatchMark[] {
     const dispatches: LaneDispatchMark[] = [];
-    for (const mark of marks.values()) {
+    for (const { mark } of marks.values()) {
       if (to.marks.get(mark.commandId) === mark.attempt) continue;
       to.marks.set(mark.commandId, mark.attempt);
       dispatches.push(mark);
@@ -437,6 +452,7 @@ export function createLaneWriteEvidence(
     if (disposed) return;
     hear();
     noteShown();
+    notePassed();
     // What was heard last reaches the queue before a release stops hearing
     // the artifact.
     send();
@@ -457,53 +473,81 @@ export function createLaneWriteEvidence(
    * Whether the pin shows the write's value, on the artifact and authority
    * the write was made on.
    */
-  function showsValue(hold: EvidenceHold): boolean {
-    const last = heard.get(hold.intent.artifactId);
+  function showsValue(
+    intent: LaneWriteIntent,
+    lane: LaneWriteAdmission,
+  ): boolean {
+    const last = heard.get(intent.artifactId);
     if (
       last === undefined ||
-      last.authorityEpoch !== hold.authorityEpoch ||
-      hold.identity === null
+      last.authorityEpoch !== lane.authorityEpoch ||
+      lane.identity === null
     ) {
       return false;
     }
     const { answer } = last;
     return (
       answer.state === "live" &&
-      sameLaneIdentity(answer.identity, hold.identity) &&
-      answerField(hold.intent, answer) === writeTarget(hold.intent)
+      sameLaneIdentity(answer.identity, lane.identity) &&
+      answerField(intent, answer) === writeTarget(intent)
     );
   }
 
   /**
-   * Notes each write whose value an answer shows that main heard after its
-   * last mark, under the record mode still current. An answer heard while
-   * none was current, or under an earlier one, shows nothing.
+   * Notes each marked attempt whose value an answer shows that main heard
+   * after the mark, under the record mode still current. An answer heard
+   * while none was current, or under an earlier one, shows nothing.
    */
   function noteShown(): void {
     const scope = sources.scope();
-    for (const [commandId, hold] of holds) {
-      const mark = marks.get(commandId);
-      const last = heard.get(hold.intent.artifactId);
+    if (scope === null) return;
+    for (const marked of marks.values()) {
+      const last = heard.get(marked.intent.artifactId);
       if (
-        scope !== null &&
-        mark !== undefined &&
         last !== undefined &&
         last.heardUnder?.authorityEpoch === scope.authorityEpoch &&
         last.heardUnder.cycle === scope.cycle &&
-        last.seq > mark.observedThrough &&
-        showsValue(hold)
+        last.seq > marked.mark.observedThrough &&
+        showsValue(marked.intent, marked.lane)
       ) {
-        hold.shownAttempt = mark.attempt;
+        marked.shown = true;
       }
     }
   }
 
   /** Whether the rows have shown the write's last marked attempt. */
-  function isShown(commandId: string, hold: EvidenceHold): boolean {
-    return (
-      hold.shownAttempt !== null &&
-      hold.shownAttempt === marks.get(commandId)?.attempt
-    );
+  function isShown(commandId: string): boolean {
+    return marks.get(commandId)?.shown === true;
+  }
+
+  /**
+   * Marks each committed write that a later committed and shown write of the
+   * same field, on the same artifact, has passed.
+   */
+  function notePassed(): void {
+    const ordered = [...holds];
+    ordered.forEach(([commandId, hold], index) => {
+      const { identity } = hold;
+      if (
+        identity === null ||
+        commandsById.get(commandId)?.state !== "committed" ||
+        !isShown(commandId)
+      ) {
+        return;
+      }
+      for (const [earlierId, earlier] of ordered.slice(0, index)) {
+        if (
+          earlier.intent.kind === hold.intent.kind &&
+          earlier.intent.artifactId === hold.intent.artifactId &&
+          earlier.authorityEpoch === hold.authorityEpoch &&
+          (earlier.identity === null ||
+            sameLaneIdentity(earlier.identity, identity)) &&
+          commandsById.get(earlierId)?.state === "committed"
+        ) {
+          earlier.passed = true;
+        }
+      }
+    });
   }
 
   /** Whether the queue may still judge the write. */
@@ -555,7 +599,7 @@ export function createLaneWriteEvidence(
         listed: false,
         timer: null,
         expired: false,
-        shownAttempt: null,
+        passed: false,
       };
       starting.add(hold);
       // Numbered now, so an attempt sent before the queue's answer arrives
@@ -592,11 +636,13 @@ export function createLaneWriteEvidence(
         return false;
       }
       if (records.read(intent.artifactId)?.state === "deleted") return false;
-      const pinned = records.pinnedRow(intent.artifactId);
+      // Another artifact under the id, as any current row shows it, whether
+      // the write's artifact came from its baseline or an earlier write.
+      const row = rawRowOf(intent.artifactId);
       if (
-        pinned !== null &&
-        lane.baseline !== null &&
-        !sameLaneIdentity(identityOf(pinned.artifact), lane.baseline.identity)
+        row !== null &&
+        lane.identity !== null &&
+        !sameLaneIdentity(identityOf(row), lane.identity)
       ) {
         return false;
       }
@@ -608,9 +654,10 @@ export function createLaneWriteEvidence(
       }
       hear();
       marks.set(commandId, {
-        commandId,
-        attempt,
-        observedThrough: heardThrough,
+        mark: { commandId, attempt, observedThrough: heardThrough },
+        intent,
+        lane,
+        shown: false,
       });
       send();
       return true;

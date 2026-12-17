@@ -78,7 +78,10 @@ interface LaneWrite {
   readonly intent: LaneWriteIntent;
   /** The authority a baseline taken later must come from. */
   readonly authorityEpoch: string | null;
-  /** The artifact the write was made against, `null` until a row says. */
+  /**
+   * The artifact the write was made against: as its intent names it, else
+   * as the first row says; `null` until then.
+   */
   identity: LaneArtifactIdentity | null;
   /** `null` while the baseline waits on the pin's first live answer. */
   mutation: LaneMutation | null;
@@ -320,7 +323,15 @@ export function createLaneWriteOverlay(
       const pinned = records.pinnedRow(write.intent.artifactId);
       if (pinned === null || records.authorityEpoch() !== write.authorityEpoch)
         continue;
-      write.identity = identityOf(pinned.artifact);
+      // A late baseline comes only from the artifact the write was made on;
+      // the chain's judgement drops it for another one.
+      const identity = identityOf(pinned.artifact);
+      if (
+        write.identity !== null &&
+        !sameLaneIdentity(write.identity, identity)
+      )
+        continue;
+      write.identity = identity;
       write.mutation = laneMutation(
         commandId,
         write.intent,
@@ -506,7 +517,7 @@ export function createLaneWriteOverlay(
           held.set(commandId, {
             intent,
             authorityEpoch,
-            identity: baseline?.identity ?? null,
+            identity: gathered.identity,
             mutation:
               baseline === null
                 ? null

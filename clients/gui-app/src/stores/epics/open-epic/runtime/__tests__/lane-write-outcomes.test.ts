@@ -2018,6 +2018,119 @@ describe("createLaneWriteOutcomes", () => {
     });
   });
 
+  describe("a rename with an inherited identity and no baseline of its own", () => {
+    /** a→B shown and finished, then B→C queued behind a write on another artifact, and the pin of `a` returns. */
+    async function afterFinished(returning: HeardPin) {
+      const h = makeHarness();
+      const first = h.enqueueRename("a", "B", baselineAt("base"));
+      await h.settle();
+      h.observe([titled("a", "B")]);
+      await h.commit(first.commandId);
+      await h.settle();
+      const blocker = h.enqueueRename("other", "x", baselineAt("base"));
+      const inherited = h.tryEnqueue({
+        kind: "rename-artifact",
+        artifactId: "a",
+        title: "C",
+        lane: {
+          pair: "state2Index1",
+          authorityEpoch: EPOCH,
+          baseline: null,
+          identity: IDENTITY,
+          destinationChain: null,
+        },
+      });
+      if (inherited === null) throw new Error("the rename was refused");
+      await h.settle();
+      h.observe([returning]);
+      await h.commit(blocker.commandId);
+      await h.settle();
+      return { h, inherited };
+    }
+
+    it("is not superseded by the unchanged pin returning at the first value, and goes out once", async () => {
+      const { h, inherited } = await afterFinished(titled("a", "B"));
+
+      expect(
+        h.sent.filter((id) => id === `${inherited.commandId}#1`),
+      ).toHaveLength(1);
+      expect(h.command(inherited.commandId).state).not.toBe("superseded");
+    });
+
+    it("is superseded by the same value from another incarnation", async () => {
+      const { h, inherited } = await afterFinished(
+        answered("a", {
+          state: "live",
+          identity: { kind: "ticket", createdAt: 101 },
+          title: "B",
+          status: null,
+          parentId: null,
+        }),
+      );
+
+      expect(h.command(inherited.commandId).state).toBe("superseded");
+      expect(h.sent).not.toContain(`${inherited.commandId}#1`);
+    });
+  });
+
+  describe("a move acknowledged with no show, then passed by a later one that an answer shows", () => {
+    const ancestor = (artifactId: string) =>
+      [{ artifactId, identity: IDENTITY, parentId: null }] as const;
+    const throughX: EpicWriteCommandIntent = {
+      kind: "reparent-artifact",
+      artifactId: "z",
+      parentId: "x",
+      lane: {
+        pair: "state2Index1",
+        authorityEpoch: EPOCH,
+        baseline: baselineAt(null),
+        identity: IDENTITY,
+        destinationChain: [
+          { artifactId: "x", identity: IDENTITY, parentId: "q" },
+          { artifactId: "q", identity: IDENTITY, parentId: null },
+        ],
+      },
+    };
+
+    async function shownBehindAcknowledged(pendingBehind: boolean) {
+      const h = makeHarness();
+      const toP = h.enqueueReparent("x", "p", baselineAt(null), ancestor("p"));
+      const toR = h.enqueueReparent("x", "r", baselineAt(null), ancestor("r"));
+      if (pendingBehind) {
+        h.enqueueReparent("x", "q", baselineAt(null), ancestor("q"));
+      }
+      await h.settle();
+      await h.commit(toP.commandId);
+      await h.settle();
+      h.observe([parentedUnder("x", "r")]);
+      await h.commit(toR.commandId);
+      await h.settle();
+      h.observe([parentedUnder("x", "q")]);
+      await h.settle();
+      return { h, toP, toR };
+    }
+
+    it("keeps the earlier move passed when a move of the chain is still pending and the shown one is dismissed", async () => {
+      const { h, toR } = await shownBehindAcknowledged(true);
+      expect(h.tryEnqueue(throughX)).not.toBeNull();
+
+      h.queue.discard(toR.commandId);
+      await h.settle();
+
+      expect(h.tryEnqueue(throughX)).not.toBeNull();
+    });
+
+    it("admits a path through x under q, and still does once the shown move is dismissed", async () => {
+      const { h, toR } = await shownBehindAcknowledged(false);
+      expect(h.tryEnqueue(throughX)).not.toBeNull();
+
+      h.queue.discard(toR.commandId);
+      await h.settle();
+
+      expect(h.tryEnqueue(throughX)).not.toBeNull();
+    });
+  });
+
   describe("a move committed while no mode is current", () => {
     const path = (parentId: string | null): readonly LaneChainLink[] => [
       { artifactId: "x", identity: IDENTITY, parentId },

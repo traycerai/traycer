@@ -19,8 +19,9 @@
  *   it was made on: another artifact once under the same id anchors nothing.
  *   A pin at an anchor supersedes nothing.
  * - **Superseded:** the artifact deleted, another artifact under its id, or a
- *   pin off every anchor of a write settles it unless it is being sent or an
- *   answer has shown its attempt; a write being sent is judged again once it
+ *   pin off every anchor of a write once a baseline at or before it has shown
+ *   a value of its artifact, settles it unless it is being sent or an answer
+ *   has shown its attempt; a write being sent is judged again once it
  *   settles. A write whose intent names no artifact is judged on a deletion
  *   alone, and an id the lane does not know decides nothing.
  * - **Echo:** an answer main first heard after it marked an attempt, under
@@ -281,6 +282,12 @@ export function createLaneWriteOutcomes(
   let left: LaneRecordScope | null = null;
   /** Committed chains no longer judged, by their last write's id. */
   const finished = new Set<string>();
+  /**
+   * Committed writes a later committed and shown write of the same field, on
+   * the same artifact, has passed: kept while the queue lists them, whatever
+   * becomes of that later write.
+   */
+  const passed = new Set<string>();
   const chainTimers = new Map<string, RuntimeTimer>();
   let followScheduled: RuntimeTimer | null = null;
   let disposed = false;
@@ -413,17 +420,29 @@ export function createLaneWriteOutcomes(
     );
     const superseded: AdmittedCommand[] = [];
     const echoed: AdmittedCommand[] = [];
+    /** The artifacts a baseline at or before the write has shown a value of. */
+    const witnessed: LaneArtifactIdentity[] = [];
     for (const command of chain) {
       const { baseline, identity } = command.intent.lane;
-      if (baseline !== null) anchors.push(baseline);
+      if (baseline !== null) {
+        anchors.push(baseline);
+        witnessed.push(baseline.identity);
+      }
       if (isShownUnknown(command)) {
         echoed.push(command);
-      } else if (
-        !isShown(command) &&
-        identity !== null &&
-        (!sameLaneIdentity(identity, answer.identity) ||
-          !isAnchored(anchors, identity, value)) &&
-        isSettleable(command)
+        continue;
+      }
+      if (isShown(command) || identity === null || !isSettleable(command)) {
+        continue;
+      }
+      // A value says nothing of a peer until a baseline has shown what the
+      // write's artifact held.
+      const valueKnown = witnessed.some((known) =>
+        sameLaneIdentity(known, identity),
+      );
+      if (
+        !sameLaneIdentity(identity, answer.identity) ||
+        (valueKnown && !isAnchored(anchors, identity, value))
       ) {
         superseded.push(command);
       }
@@ -522,8 +541,11 @@ export function createLaneWriteOutcomes(
         earlier.state === "committed" &&
         !finished.has(earlier.commandId)
       ) {
-        // A move the rows have shown is no longer ahead of them.
-        committed = isShown(earlier) ? undefined : earlier.intent.parentId;
+        // A move the rows have shown, or passed, is no longer ahead of them.
+        committed =
+          isShown(earlier) || passed.has(earlier.commandId)
+            ? undefined
+            : earlier.intent.parentId;
       }
     }
     return committed !== undefined && committed !== link.parentId;
@@ -594,12 +616,51 @@ export function createLaneWriteOutcomes(
     }
   }
 
+  /** Notes each committed write a later committed and shown one has passed. */
+  function notePassed(): void {
+    for (const chain of everyChain()) {
+      chain.forEach((command, index) => {
+        const { identity } = command.intent.lane;
+        if (
+          identity === null ||
+          command.state !== "committed" ||
+          !isShown(command)
+        ) {
+          return;
+        }
+        for (const earlier of chain.slice(0, index)) {
+          const own = earlier.intent.lane.identity;
+          if (
+            earlier.state === "committed" &&
+            (own === null || sameLaneIdentity(own, identity))
+          ) {
+            passed.add(earlier.commandId);
+          }
+        }
+      });
+    }
+  }
+
+  /** Every chain still judged, on whichever authority it was admitted under. */
+  function everyChain(): AdmittedCommand[][] {
+    const authorities = new Set(
+      queue
+        .list()
+        .filter(isAdmitted)
+        .map((command) => command.intent.lane.authorityEpoch),
+    );
+    return [...authorities].flatMap((authorityEpoch) => [
+      ...chainsOn(authorityEpoch).values(),
+    ]);
+  }
+
   /**
    * Every chain under the current record mode, after the attempts an answer
    * has shown on any authority: a shown attempt settles while no mode is
    * current too.
    */
   function judgeAll(): Judgement[] {
+    notePassed();
     const shownUnknown = queue
       .list()
       .filter(isAdmitted)
@@ -686,8 +747,11 @@ export function createLaneWriteOutcomes(
         expiries.delete(commandId);
       }
     }
-    for (const commandId of [...finished]) {
-      if (!listed.has(commandId)) finished.delete(commandId);
+    for (const commandId of [...finished, ...passed]) {
+      if (!listed.has(commandId)) {
+        finished.delete(commandId);
+        passed.delete(commandId);
+      }
     }
   }
 
@@ -707,17 +771,9 @@ export function createLaneWriteOutcomes(
       if (!named.has(artifactId)) heard.delete(artifactId);
     }
     // Bounded on each chain's own authority, whatever mode is current.
-    const authorities = new Set(
-      queue
-        .list()
-        .filter(isAdmitted)
-        .map((command) => command.intent.lane.authorityEpoch),
-    );
-    for (const authorityEpoch of authorities) {
-      for (const chain of chainsOn(authorityEpoch).values()) {
-        if (chain.every((command) => command.state === "committed")) {
-          armChainEnd(chain);
-        }
+    for (const chain of everyChain()) {
+      if (chain.every((command) => command.state === "committed")) {
+        armChainEnd(chain);
       }
     }
     settle(judgeAll());

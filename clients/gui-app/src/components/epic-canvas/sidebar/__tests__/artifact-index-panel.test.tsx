@@ -7,8 +7,13 @@ import {
   waitFor,
 } from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { useMemo, useState, type ReactNode } from "react";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { FakeEpicIndexLane } from "@traycer-clients/shared/epic-lanes/__testing__/fake-epic-index-lane";
+import { epicIndexSelectionPositionKey } from "@traycer/protocol/host/epic/index-questions";
+import {
+  FakeEpicIndexLane,
+  type FakeIndexEntry,
+} from "@traycer-clients/shared/epic-lanes/__testing__/fake-epic-index-lane";
 import {
   entryOf,
   indexStreamClientFactory,
@@ -28,9 +33,16 @@ import { useLeftPanelStore } from "@/stores/epics/left-panel-store";
 import { useEpicSidebarExpansionStore } from "@/stores/epics/epic-sidebar-expansion-store";
 import { createArtifactIndexSession } from "@/stores/epics/artifact-index/artifact-index-session";
 import {
+  SidebarIndexTreeContext,
   useArtifactIndexSelection,
   useSidebarArtifactIndexTree,
 } from "@/components/epic-canvas/sidebar/artifact-index-selection-context";
+import {
+  artifactIndexAllSelected,
+  artifactIndexSelectionReducer,
+  createArtifactIndexSelection,
+} from "@/stores/epics/artifact-index/artifact-index-selection";
+import { artifactIndexTreeSelectionLayout } from "@/stores/epics/artifact-index/artifact-index-tree";
 import { readArtifactPin } from "@/stores/epics/artifact-index/use-artifact-pin";
 
 const EPIC = "index-panel-test";
@@ -100,6 +112,102 @@ function SelectionProbe() {
     </>
   );
 }
+
+/**
+ * Runs the real selection reducer over the served layout of the real tree,
+ * and, once told, over that layout with the levels under `evicted` gone, as
+ * if the lane dropped them, while the rows still draw as the tree has them.
+ */
+function EvictableSelection(props: {
+  readonly evicted: readonly string[];
+  readonly children: ReactNode;
+}) {
+  const base = useSidebarArtifactIndexTree();
+  const [evict, setEvict] = useState(false);
+  const [selection, setSelection] = useState(() =>
+    createArtifactIndexSelection(EPIC),
+  );
+  const served = base?.tree.servedLayout;
+  const { evicted } = props;
+  const servedNow = useMemo(() => {
+    if (served === undefined) return undefined;
+    const gone = new Set(
+      evicted.map((artifactId) =>
+        epicIndexSelectionPositionKey({ kind: "artifact", artifactId }),
+      ),
+    );
+    const levels = new Map(
+      [...served.levels].filter(
+        ([, laid]) =>
+          !evict || !laid.selectionChain.some((key) => gone.has(key)),
+      ),
+    );
+    return {
+      ...served,
+      levels,
+      currentArtifacts: new Map(
+        [...served.currentArtifacts].filter(([, place]) =>
+          levels.has(place.level),
+        ),
+      ),
+    };
+  }, [served, evicted, evict]);
+  const layout = useMemo(
+    () =>
+      servedNow === undefined
+        ? undefined
+        : artifactIndexTreeSelectionLayout(servedNow),
+    [servedNow],
+  );
+  if (base === null || servedNow === undefined || layout === undefined) {
+    return null;
+  }
+  const state = artifactIndexSelectionReducer(selection, {
+    type: "layout",
+    layout,
+  });
+  if (state !== selection) setSelection(state);
+  const dispatch: typeof base.dispatch = (action) => {
+    setSelection((previous) => artifactIndexSelectionReducer(previous, action));
+  };
+  return (
+    <SidebarIndexTreeContext.Provider
+      value={{
+        ...base,
+        tree: { ...base.tree, servedLayout: servedNow },
+        state,
+        allSelected: artifactIndexAllSelected(state),
+        dispatch,
+      }}
+    >
+      <button
+        type="button"
+        data-testid="evictable-select-all"
+        onClick={() => {
+          dispatch({ type: "enter" });
+          dispatch({ type: "selectAll" });
+        }}
+      />
+      <button
+        type="button"
+        data-testid="evictable-evict"
+        onClick={() => {
+          setEvict(true);
+        }}
+      />
+      <output data-testid="evictable-selection">
+        {JSON.stringify({
+          include: state.selection.include,
+          exclude: state.selection.exclude,
+          positions: state.selection.positions,
+        })}
+      </output>
+      {props.children}
+    </SidebarIndexTreeContext.Provider>
+  );
+}
+
+const EVICTED: readonly string[] = ["outer", "inner"];
 
 describe("the lane-backed artifact panel", () => {
   it("draws and expands lane rows without projection records and updates on a changed level", async () => {
@@ -645,6 +753,131 @@ describe("the lane-backed artifact panel", () => {
 
       expect(screen.getByTestId("probe-selection").textContent).toBe(
         JSON.stringify({ include: [], exclude: ["mover"] }),
+      );
+    } finally {
+      view.unmount();
+      session.dispose();
+      handle.dispose();
+    }
+  });
+
+  it("keeps a row checked by Select All, and excludes it on a toggle, when the two levels above its source have left the layout during a move", async () => {
+    const lane = new FakeEpicIndexLane({ autoConnect: true, mode: "queued" });
+    const folder = (entry: FakeIndexEntry): FakeIndexEntry => ({
+      ...entry,
+      artifact: { ...entry.artifact, layout: "folder" },
+    });
+    lane.upsert([
+      folder(entryOf("outer", { updatedAt: 3000 })),
+      folder(entryOf("inner", { parentId: "outer", updatedAt: 3000 })),
+      entryOf("mover", { parentId: "inner", updatedAt: 3000 }),
+      folder(entryOf("dest", { updatedAt: 2000 })),
+      entryOf("resident", { parentId: "dest", updatedAt: 2000 }),
+      ...Array.from({ length: 400 }, (_, index) =>
+        entryOf(`filler-${String(index).padStart(3, "0")}`, {
+          title: `m${String(index).padStart(3, "0")}`,
+        }),
+      ),
+    ]);
+    const session = createArtifactIndexSession({
+      epicId: EPIC,
+      streamClientFactory: indexStreamClientFactory(lane),
+      schedule: (task) => {
+        queueMicrotask(task);
+      },
+      now: () => 0,
+    });
+    const handle = openSeededArtifactStore(EPIC, [], null);
+    const view = render(
+      <QueryClientProvider client={new QueryClient()}>
+        <EpicSessionContext value={handle}>
+          <ArtifactIndexSelectionProvider session={session} tabId={TAB}>
+            <EvictableSelection evicted={EVICTED}>
+              <ArtifactIndexTreePanelBody epicId={EPIC} tabId={TAB} />
+            </EvictableSelection>
+          </ArtifactIndexSelectionProvider>
+        </EpicSessionContext>
+      </QueryClientProvider>,
+    );
+    const answerLane = (): void => {
+      act(() => {
+        lane.flush();
+      });
+    };
+    const expand = async (id: string, child: string): Promise<void> => {
+      const row = await waitFor(() => {
+        answerLane();
+        return screen.getByTestId(`epic-sidebar-item-${id}`);
+      });
+      const chevron = row.querySelector<HTMLElement>("span.cursor-pointer");
+      if (chevron === null) throw new Error(`${id} has no expansion control`);
+      fireEvent.click(chevron);
+      await waitFor(() => {
+        answerLane();
+        screen.getByTestId(`epic-sidebar-item-${child}`);
+      });
+    };
+    try {
+      await expand("outer", "inner");
+      await expand("inner", "mover");
+      await expand("dest", "resident");
+      session.acquirePin("mover", "row");
+      const pin = await waitFor(() => {
+        answerLane();
+        const read = readArtifactPin(session, "mover", "row");
+        if (read.state !== "live") throw new Error("mover has no live pin");
+        return read.row;
+      });
+      fireEvent.click(screen.getByTestId("evictable-select-all"));
+      expect(screen.getByTestId("epic-sidebar-select-mover")).toHaveProperty(
+        "checked",
+        true,
+      );
+
+      // The move draws the row under `dest`, and the lane then drops the
+      // levels of `outer` and `inner` while the root stays incomplete.
+      act(() => {
+        handle.store.setState({
+          indexWrites: {
+            overlay: new Map([
+              [
+                "move-mover",
+                {
+                  kind: "reparent",
+                  requestId: "move-mover",
+                  nodeId: "mover",
+                  parentId: "dest",
+                  baseline: "inner",
+                  landed: false,
+                },
+              ],
+            ]),
+            pinnedRows: new Map([["mover", pin]]),
+            childDeltas: new Map(),
+          },
+        });
+      });
+      fireEvent.click(screen.getByTestId("evictable-evict"));
+
+      await screen.findByTestId("epic-sidebar-item-mover");
+      expect(screen.getByTestId("epic-sidebar-select-mover")).toHaveProperty(
+        "checked",
+        true,
+      );
+      fireEvent.click(screen.getByTestId("epic-sidebar-select-mover"));
+
+      const selection = JSON.parse(
+        screen.getByTestId("evictable-selection").textContent,
+      ) as { include: string[]; exclude: string[]; positions: unknown[] };
+      expect(selection.include).toEqual([]);
+      expect(selection.exclude).toEqual(["mover"]);
+      expect(selection.positions).toContainEqual({
+        kind: "artifact",
+        artifactId: "inner",
+      });
+      expect(screen.getByTestId("epic-sidebar-select-mover")).toHaveProperty(
+        "checked",
+        false,
       );
     } finally {
       view.unmount();
