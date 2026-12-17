@@ -12,6 +12,7 @@ import {
   AnimatePresence,
   LayoutGroup,
   m,
+  useIsPresent,
   useReducedMotion,
 } from "motion/react";
 import { BellOff, CheckCheck, Settings, Trash2 } from "lucide-react";
@@ -985,12 +986,9 @@ function NotificationsFeedSections(
           loadedAttentionCount: props.attentionItems.length,
           canLoadMoreAttention: props.canLoadMoreAttention,
         }) ? (
-          <m.section
+          <AttentionSection
             key="attention-section"
-            layout={shouldReduceMotion ? false : "position"}
-            exit={shouldReduceMotion ? undefined : { height: 0, opacity: 0 }}
-            transition={{ duration: 0.2, ease: "easeOut" }}
-            className="overflow-hidden px-4 pt-3"
+            shouldReduceMotion={shouldReduceMotion}
           >
             <SectionLabel>{props.attentionLabel}</SectionLabel>
             <NotificationFeedWindow
@@ -1010,7 +1008,7 @@ function NotificationsFeedSections(
                 testId="notifications-load-more-attention"
               />
             ) : null}
-          </m.section>
+          </AttentionSection>
         ) : null}
       </AnimatePresence>
 
@@ -1427,6 +1425,29 @@ function useWithoutNeedsYouRows(
     const shown = new Set(items.map((item) => item.row.feedId));
     return feedIds.filter((feedId) => !shown.has(feedId));
   }, [feedIds, items]);
+}
+
+/**
+ * Needs attention's section. While it fades out it still draws the rows it
+ * had, so it is inert from the moment it starts leaving: a Review in it can
+ * no longer be pressed or reached by the keys for a change already decided.
+ */
+function AttentionSection(props: {
+  readonly shouldReduceMotion: boolean;
+  readonly children: ReactNode;
+}): ReactNode {
+  const isPresent = useIsPresent();
+  return (
+    <m.section
+      layout={props.shouldReduceMotion ? false : "position"}
+      exit={props.shouldReduceMotion ? undefined : { height: 0, opacity: 0 }}
+      transition={{ duration: 0.2, ease: "easeOut" }}
+      inert={!isPresent}
+      className="overflow-hidden px-4 pt-3"
+    >
+      {props.children}
+    </m.section>
+  );
 }
 
 /** The environment a bell row about skills names, as the Skills page picks it. */

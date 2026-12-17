@@ -31,6 +31,10 @@ import {
 } from "@/components/settings/environment/__tests__/team-configuration-test-support";
 import { SkillsSettingsPage } from "@/components/settings/skill-store/skills-settings-page";
 import { RunnerHostProvider } from "@/providers/runner-host-provider";
+import {
+  __resetHostNotificationsStoreForTests,
+  useHostNotificationsStore,
+} from "@/stores/notifications/host-notifications-store";
 import { useSkillChangeLinesStore } from "@/stores/notifications/skill-change-lines-store";
 import { useSkillsPickStore } from "@/stores/settings/skills-pick-store";
 import { useSettingsOpenIntentStore } from "@/stores/tabs/settings-open-intent-store";
@@ -222,6 +226,13 @@ function mountBell(
   );
 }
 
+/** The bell's Needs attention section, where its skill rows sit among the notifications. */
+function needsAttentionSection(): HTMLElement {
+  const section = screen.getByText("Needs attention").closest("section");
+  if (section === null) throw new Error("Needs attention has no section");
+  return section;
+}
+
 function activityList(): HTMLElement {
   const list = document.querySelector('[aria-label="Activity"]');
   if (!(list instanceof HTMLElement)) throw new Error("Activity has no rows");
@@ -287,7 +298,7 @@ describe("the bell's Changed without approval line", () => {
       }),
     ).toBe(true);
     // With nothing else in the feed, the panel says the person is caught up.
-    // The group is hidden once it has no line, as Needs you is.
+    // The group is hidden once it has no line.
     expect(
       within(await screen.findByTestId("notifications-empty")).getByText(
         "You're all caught up",
@@ -459,7 +470,7 @@ describe("the bell's Changed without approval line", () => {
     expect(document.querySelector("[data-sonner-toast]")).toBeNull();
   });
 
-  it("shows the waiting decision under Needs you and hides Changed without approval", async () => {
+  it("shows the waiting decision as a row among Needs attention's and hides Changed without approval", async () => {
     const shell = new SkillStoreShell();
     const { readAt, at } = clock();
     shell.skillsIn.set(ENVIRONMENT_ID, [
@@ -486,11 +497,10 @@ describe("the bell's Changed without approval line", () => {
     );
     mountBell(shell, [PERSONAL, TRAYCERAI]);
 
-    expect(await screen.findByText(/Needs you/)).toBeTruthy();
-    // The waiting skill is also on the Skills page, so the name is read from the bell.
-    expect(screen.getByTestId("notifications-popover").textContent).toContain(
-      "pending",
-    );
+    await screen.findByTestId("skill-review-item");
+    // The waiting skill is also on the Skills page, so the name is read from the bell's section.
+    expect(within(needsAttentionSection()).getByText("pending")).toBeTruthy();
+    expect(screen.queryByTestId("needs-you-group")).toBeNull();
     expect(screen.queryByTestId("changed-without-approval-group")).toBeNull();
     expect(screen.queryByText("Changed without approval")).toBeNull();
     expect(screen.queryByTestId("skill-change-line")).toBeNull();
@@ -610,9 +620,10 @@ describe("the bell's row for several skills waiting in one environment", () => {
 
   afterEach(() => {
     scrollIntoView.mockRestore();
+    __resetHostNotificationsStoreForTests();
   });
 
-  it("draws the team's two skills as one row named for its newest request, beside Personal's own row, and counts every change", async () => {
+  it("draws the team's two skills as one row named for its newest request, beside Personal's own row, among Needs attention's", async () => {
     mountWaitingInTeamAndPersonal();
 
     const group = await screen.findByTestId("skill-review-environment-item");
@@ -626,7 +637,7 @@ describe("the bell's row for several skills waiting in one environment", () => {
     expect(within(group).getByText("10m")).toBeTruthy();
     // One Review for the row, not one for each skill.
     expect(within(group).getByText("Review")).toBeTruthy();
-    const rows = within(screen.getByTestId("needs-you-group")).getAllByTestId(
+    const rows = within(needsAttentionSection()).getAllByTestId(
       /^skill-review(-environment)?-item$/,
     );
     expect(rows.map((row) => row.dataset.testid)).toEqual([
@@ -634,8 +645,38 @@ describe("the bell's row for several skills waiting in one environment", () => {
       "skill-review-item",
     ]);
     expect(within(rows[1]).getByText("journal")).toBeTruthy();
-    // Every waiting change counts: alpha's two and gamma's one, and journal's.
-    expect(screen.getByText("Needs you · 4")).toBeTruthy();
+    expect(screen.queryByTestId("needs-you-group")).toBeNull();
+  });
+
+  it("counts each skill row once in the red number, not each waiting change", async () => {
+    // A known summary: while the feed's state is unknown, skill rows leave it so.
+    useHostNotificationsStore.getState().applySnapshot({
+      attention: { entries: [], nextCursor: null },
+      recent: { entries: [], nextCursor: null },
+      summary: { unreadCount: 0, attentionCount: 0 },
+    });
+    // alpha waits twice, gamma and journal once: four changes, two rows.
+    mountWaitingInTeamAndPersonal();
+
+    const bell = await screen.findByRole("button", {
+      name: "Notifications, 2 notifications need attention",
+    });
+    expect(
+      within(bell).getByTestId("mobile-notifications-attention-badge")
+        .textContent,
+    ).toBe("2");
+  });
+
+  it("leaves the bell unknown while the feed's state is unknown, though skills wait", async () => {
+    mountWaitingInTeamAndPersonal();
+
+    await screen.findByTestId("skill-review-environment-item");
+    const bell = screen.getByRole("button", {
+      name: "Notifications, status unavailable",
+    });
+    expect(
+      within(bell).queryByTestId("mobile-notifications-attention-badge"),
+    ).toBeNull();
   });
 
   it("opens the team's Needs approval list on the Skills tab with no review open, and brings it into view with focus", async () => {
@@ -689,9 +730,12 @@ describe("the bell's row for several skills waiting in one environment", () => {
     ]);
     mountBell(shell, [PERSONAL, TRAYCERAI]);
 
-    expect(await screen.findAllByTestId("skill-review-item")).toHaveLength(2);
+    const rows = await screen.findAllByTestId("skill-review-item");
+    expect(rows).toHaveLength(2);
     expect(screen.queryByTestId("skill-review-environment-item")).toBeNull();
-    expect(screen.getByText("Needs you · 2")).toBeTruthy();
+    expect(
+      within(needsAttentionSection()).getAllByTestId("skill-review-item"),
+    ).toEqual(rows);
   });
 
   it("keeps two team skills that only Personal has listed as two rows, and Review opens the change itself", async () => {
@@ -705,9 +749,12 @@ describe("the bell's row for several skills waiting in one environment", () => {
     mountBell(shell, [PERSONAL, TRAYCERAI]);
     const user = userEvent.setup({ pointerEventsCheck: 0 });
 
-    expect(await screen.findAllByTestId("skill-review-item")).toHaveLength(2);
+    const rows = await screen.findAllByTestId("skill-review-item");
+    expect(rows).toHaveLength(2);
     expect(screen.queryByTestId("skill-review-environment-item")).toBeNull();
-    expect(screen.getByText("Needs you · 2")).toBeTruthy();
+    expect(
+      within(needsAttentionSection()).getAllByTestId("skill-review-item"),
+    ).toEqual(rows);
 
     await user.click(screen.getByText("gamma"));
 

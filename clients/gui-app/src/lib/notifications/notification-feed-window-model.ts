@@ -76,28 +76,38 @@ interface NotificationFeedRowPlacement {
   readonly setSize: number;
 }
 
+/** Where a notification sorts in Attention: its tier, then newest first. */
+export interface AttentionPlace {
+  readonly createdAt: number;
+  readonly blocking: boolean;
+}
+
 /**
- * Attention's notification rows in the order given, with each of `others`
- * placed by its time: before the first notification older than it, so it
- * sits among them as one of them would. A notification whose time is missing
- * places nothing.
+ * Attention's notification rows in the order given (blocking first, newest
+ * first within a tier), with each of `others` sorted in as a blocking row of
+ * its time: it waits on the person as a prompt does. So it comes after the
+ * newer blocking rows and before the older ones and every failure. A
+ * notification whose place is unknown places nothing.
  */
 export function attentionFeedItems(
   ids: readonly string[],
   others: readonly TimedFeedRow[],
-  createdAtByFeedId: ReadonlyMap<string, number>,
+  placeByFeedId: ReadonlyMap<string, AttentionPlace>,
 ): readonly NotificationFeedItem[] {
   const waiting = others.toSorted((a, b) => b.at - a.at);
   const items: NotificationFeedItem[] = [];
-  const placeNewerThan = (at: number): void => {
-    while (waiting.length > 0 && waiting[0].at > at) {
+  const placeBefore = (place: AttentionPlace): void => {
+    while (
+      waiting.length > 0 &&
+      (!place.blocking || waiting[0].at > place.createdAt)
+    ) {
       const other = waiting.shift();
       if (other !== undefined) items.push(otherItem(other.feedId));
     }
   };
   for (const feedId of ids) {
-    const createdAt = createdAtByFeedId.get(feedId);
-    if (createdAt !== undefined) placeNewerThan(createdAt);
+    const place = placeByFeedId.get(feedId);
+    if (place !== undefined) placeBefore(place);
     items.push({
       kind: "row",
       key: feedId,

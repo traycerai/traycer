@@ -10,9 +10,10 @@ import type {
 import { signedInUserId, useAuthStore } from "@/stores/auth/auth-store";
 
 /**
- * One change waiting for this person's decision: an item in the bell's Needs
- * you group. It is read from the store's lists and never kept as a
- * notification, so it goes for every reviewer the moment one of them decides.
+ * One change waiting for this person's decision, drawn among the bell's
+ * Needs attention rows. It is read from the store's lists and never kept as
+ * a notification, so it goes for every reviewer the moment one of them
+ * decides.
  */
 export interface SkillReviewRequest {
   /** Where Review opens: Personal, or the team's configuration. */
@@ -55,7 +56,7 @@ export function skillReviewFeedId(request: SkillReviewRequest): string {
   return `skill-review:${request.skill.skillId}:${request.change.version}`;
 }
 
-/** An environment where more than one skill waits, drawn as one row of the Needs you group. */
+/** An environment where more than one skill waits, drawn as one of Needs attention's rows. */
 export interface SkillReviewEnvironmentRow {
   readonly kind: "environment";
   /** How many skills wait there. */
@@ -64,13 +65,13 @@ export interface SkillReviewEnvironmentRow {
   readonly latest: SkillReviewRequest;
 }
 
-/** A row of the Needs you group for skills: one request, or an environment's several. */
+/** A skill row among Needs attention's: one request, or an environment's several. */
 export type SkillReviewRow =
   | { readonly kind: "request"; readonly request: SkillReviewRequest }
   | SkillReviewEnvironmentRow;
 
 /**
- * The Needs you group's rows for `requests`, newest first as they are. An
+ * The bell's skill rows for `requests`, newest first as they are. An
  * environment where more than one skill waits is one row, where its newest
  * request would be, and its Review opens that environment's Needs approval
  * list. A skill waiting alone keeps its own row, one for each change of it,

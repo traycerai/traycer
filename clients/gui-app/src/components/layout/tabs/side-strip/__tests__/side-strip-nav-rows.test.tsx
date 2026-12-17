@@ -559,51 +559,56 @@ describe("SideStripNavRows", () => {
           mix: "decisions only",
           decisions: 1,
           notices: 0,
-          attention: 0,
-          label: "Notifications, 1 needs you",
+          failures: 0,
+          label: "Notifications, 1 needs attention",
           count: "1",
+          tone: "attention",
+        },
+        {
+          mix: "decisions and failures",
+          decisions: 1,
+          notices: 0,
+          failures: 2,
+          label: "Notifications, 3 need attention",
+          count: "3",
+          tone: "attention",
         },
         {
           mix: "notices only",
           decisions: 0,
           notices: 2,
-          attention: 0,
+          failures: 0,
           label: "Notifications, 2 changed without approval",
           count: "2",
+          tone: "needs-you",
         },
         {
-          mix: "both",
-          decisions: 4,
-          notices: 2,
-          attention: 0,
-          label: "Notifications, 4 need you, 2 changed without approval",
-          count: "6",
-        },
-        {
-          mix: "decisions and notices over a failure",
+          mix: "decisions, notices and a failure",
           decisions: 1,
           notices: 2,
-          attention: 1,
-          label: "Notifications, 1 needs you, 2 changed without approval",
-          count: "3",
+          failures: 1,
+          label: "Notifications, 2 changed without approval",
+          count: "2",
+          tone: "needs-you",
         },
         {
           mix: "none",
           decisions: 0,
           notices: 0,
-          attention: 0,
+          failures: 0,
           label: "Notifications",
           count: null,
+          tone: null,
         },
       ])(
-        "$mix: says $label and counts the sum",
-        async ({ decisions, notices, attention, label, count }) => {
+        "$mix: says $label, with the count $count in $tone",
+        async ({ decisions, notices, failures, label, count, tone }) => {
           // A known summary: an unknown one adds "status unavailable" to the label.
           act(() => {
             useHostNotificationsStore.getState().applySnapshot({
               attention: { entries: [], nextCursor: null },
               recent: { entries: [], nextCursor: null },
-              summary: { unreadCount: 0, attentionCount: attention },
+              summary: { unreadCount: 0, attentionCount: failures },
             });
           });
           seedSkillBell("test-user", { decisions, notices });
@@ -613,6 +618,7 @@ describe("SideStripNavRows", () => {
           const row = screen.getByRole("button", { name: label });
           const pill = within(row).queryByTestId("side-strip-inbox-count");
           expect(pill?.textContent ?? null).toBe(count);
+          expect(pill?.dataset.tone ?? null).toBe(tone);
         },
       );
     });
