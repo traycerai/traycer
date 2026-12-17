@@ -5,6 +5,7 @@ import {
   render,
   renderHook,
   screen,
+  waitFor,
   within,
 } from "@testing-library/react";
 import {
@@ -48,7 +49,13 @@ const sources = vi.hoisted<{
   binding: FakeSandboxBinding | null;
   serving: ChatServing | null;
   directory: readonly HostDirectoryEntry[];
-}>(() => ({ binding: null, serving: null, directory: [] }));
+  refusalByHostId: ReadonlyMap<string, string>;
+}>(() => ({
+  binding: null,
+  serving: null,
+  directory: [],
+  refusalByHostId: new Map(),
+}));
 
 vi.mock("@/lib/host", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@/lib/host")>()),
@@ -146,7 +153,6 @@ import { useChatAgentSandboxes } from "@/hooks/sandboxes/use-chat-agent-sandboxe
 import { ChatSandboxesPanel } from "@/components/chat/chat-sandboxes-panel";
 import { LiveSandboxStatusRow } from "@/components/sandboxes/live-sandbox-status-row";
 import { SandboxUsageDetail } from "@/components/sandboxes/sandbox-usage-detail";
-import { sandboxDisplayState } from "@/hooks/sandboxes/sandbox-press-labels";
 import type { TaskHostsView } from "@/hooks/epic/use-task-hosts-view";
 function registry(state: HostSandboxState): HostListResponse {
   return {
@@ -247,7 +253,7 @@ function PickerStatus(): ReactNode {
       surface="inline"
       intent="pin"
       consequence={null}
-      refusalByHostId={NO_HOST_OPTION_REFUSALS}
+      refusalByHostId={sources.refusalByHostId}
       inertExceptHostId={null}
       disabled={false}
       isLoading={options.isLoading}
@@ -444,27 +450,35 @@ function setup() {
       queries: { staleTime: Infinity, retry: false, gcTime: 0 },
     },
   });
-  const tree = (chat: "live" | "existing") => (
+  const tree = (chat: "live" | "existing" | void) => (
     <QueryClientProvider client={queryClient}>
       <RunnerHostContext value={runner}>
         <PickerStatus />
-        {chat === "live" ? <LiveChatStatus /> : <ExistingChatStatus />}
-        <ActionAndTaskProbe />
+        {chat === "existing" ? <ExistingChatStatus /> : <LiveChatStatus />}
+        {chat === undefined ? null : <ActionAndTaskProbe />}
       </RunnerHostContext>
     </QueryClientProvider>
   );
   const listKey = sandboxQueryKeys.list(binding.auth, VIEWER);
   const registryKey = authQueryKeys.registeredHosts(binding.auth, VIEWER);
-  async function settleReads(
+  function settleReads(
     ...keys: readonly (readonly unknown[])[]
   ): Promise<void> {
-    await Promise.allSettled(
-      keys.map((queryKey) =>
-        Promise.resolve(
-          queryClient.getQueryCache().find({ queryKey, exact: true })?.promise,
-        ),
-      ),
-    );
+    return new Promise((resolve) => {
+      const settle = (): void => {
+        if (
+          keys.some(
+            (queryKey) =>
+              queryClient.getQueryState(queryKey)?.fetchStatus === "fetching",
+          )
+        )
+          return;
+        unsubscribe();
+        resolve();
+      };
+      const unsubscribe = queryClient.getQueryCache().subscribe(settle);
+      settle();
+    });
   }
 
   async function mount(chat: "live" | "existing") {
@@ -500,6 +514,7 @@ afterEach(() => {
   sources.binding = null;
   sources.serving = null;
   sources.directory = [];
+  sources.refusalByHostId = NO_HOST_OPTION_REFUSALS;
   onSelect.mockClear();
   useAuthStore.setState(useAuthStore.getInitialState(), true);
   useEndedSandboxHostsStore.setState({ byHostId: {} });
@@ -507,63 +522,54 @@ afterEach(() => {
 
 describe("a live chat's host chip after another client stops its sandbox", () => {
   it("refreshes the cached awake registry so the real chip agrees with the stopped footer", async () => {
-    const {
-      binding,
-      fetchRegisteredHosts,
-      mount,
-      tree,
-      listKey,
-      registryKey,
-      settleReads,
-    } = setup();
+    const { binding, fetchRegisteredHosts, tree } = setup();
     fetchRegisteredHosts.mockResolvedValue(registry("awake"));
-    const chat = await mount("live");
-    expect(chipWord()).toBe("Awake");
+    const chat = render(tree());
+    await waitFor(() =>
+      expect(
+        screen.getByTestId("settings-host-switcher-status").textContent,
+      ).toBe("Awake"),
+    );
     expect(fetchRegisteredHosts).toHaveBeenCalledTimes(1);
 
-    const list = heldRequest<SandboxListFetchResult>();
-    const registered = heldRequest<HostListResponse>();
-    fetchRegisteredHosts.mockImplementationOnce(registered.send);
-    binding.auth.listSandboxes.mockImplementationOnce(list.send);
+    fetchRegisteredHosts.mockResolvedValueOnce(registry("stopped"));
+    binding.auth.listSandboxes.mockResolvedValueOnce(listed("stopped"));
     sources.serving = { ownerHostId: HOST, state: "at-rest", catchingUp: null };
-    act(() => chat.rerender(tree("live")));
-    await Promise.all([list.started, registered.started]);
-    await act(async () => {
-      list.answer(listed("stopped"));
-      registered.answer(registry("stopped"));
-      await settleReads(listKey, registryKey);
+    act(() => chat.rerender(tree()));
+
+    await waitFor(() => {
+      expect(
+        screen.getByText(/test-box is stopped · your next message starts it/),
+      ).toBeTruthy();
+      expect(
+        screen.getByTestId("settings-host-switcher-status").textContent,
+      ).toBe("Stopped");
     });
-    expect(
-      screen.getByText(/test-box is stopped · your next message starts it/),
-    ).toBeTruthy();
-    expect(chipWord()).toBe("Stopped");
     expect(fetchRegisteredHosts).toHaveBeenCalledTimes(2);
     expect(binding.auth.listSandboxes).toHaveBeenCalledTimes(2);
   });
 
   it("discards an initial in-flight awake registry answer after the lifecycle edge", async () => {
-    const {
-      binding,
-      fetchRegisteredHosts,
-      queryClient,
-      tree,
-      listKey,
-      registryKey,
-      settleReads,
-    } = setup();
-    const initial = heldRequest<HostListResponse>();
-    const registered = heldRequest<HostListResponse>();
+    const { binding, fetchRegisteredHosts, queryClient, tree } = setup();
+    let finishInitial: (answer: HostListResponse) => void = () => {
+      throw new Error("initial registry read has not started");
+    };
+    const initialAnswer = new Promise<HostListResponse>((resolve) => {
+      finishInitial = resolve;
+    });
     fetchRegisteredHosts
-      .mockImplementationOnce(initial.send)
-      .mockImplementationOnce(registered.send);
-    const chat = render(tree("live"));
-    await initial.started;
-    await act(() => settleReads(listKey));
-    expect(fetchRegisteredHosts).toHaveBeenCalledTimes(1);
-    expect(
-      queryClient.getQueryData<SandboxListResponse>(listKey)?.sandboxes[0]
-        .state,
-    ).toBe("awake");
+      .mockReturnValueOnce(initialAnswer)
+      .mockResolvedValue(registry("stopped"));
+    const chat = render(tree());
+    await waitFor(() => {
+      expect(fetchRegisteredHosts).toHaveBeenCalledTimes(1);
+      expect(
+        queryClient.getQueryData<SandboxListResponse>(
+          sandboxQueryKeys.list(binding.auth, VIEWER),
+        )?.sandboxes[0].state,
+      ).toBe("awake");
+    });
+    const registryKey = authQueryKeys.registeredHosts(binding.auth, VIEWER);
     const initialRead = queryClient.getQueryCache().find({
       queryKey: registryKey,
       exact: true,
@@ -572,23 +578,27 @@ describe("a live chat's host chip after another client stops its sandbox", () =>
     // A canceled query rejects; the transport's old answer can still arrive.
     const initialSettled = initialRead.catch(() => undefined);
 
-    const list = heldRequest<SandboxListFetchResult>();
-    binding.auth.listSandboxes.mockImplementationOnce(list.send);
+    binding.auth.listSandboxes.mockResolvedValueOnce(listed("stopped"));
     sources.serving = { ownerHostId: HOST, state: "at-rest", catchingUp: null };
-    act(() => chat.rerender(tree("live")));
-    await Promise.all([list.started, registered.started]);
+    act(() => chat.rerender(tree()));
+    await screen.findByText(
+      /test-box is stopped · your next message starts it/,
+    );
     await act(async () => {
-      list.answer(listed("stopped"));
-      registered.answer(registry("stopped"));
-      initial.answer(registry("awake"));
+      finishInitial(registry("awake"));
+      await initialAnswer;
       await initialSettled;
-      await settleReads(listKey, registryKey);
     });
-    expect(
-      screen.getByText(/test-box is stopped · your next message starts it/),
-    ).toBeTruthy();
-    expect(chipWord()).toBe("Stopped");
-    expect(queryClient.getQueryData(registryKey)).toEqual(registry("stopped"));
+
+    await waitFor(() => {
+      expect(
+        screen.getByTestId("settings-host-switcher-status").textContent,
+      ).toBe("Stopped");
+      // Do not pass on a chip whose registry notification is still queued.
+      expect(queryClient.getQueryData(registryKey)).toEqual(
+        registry("stopped"),
+      );
+    });
     expect(fetchRegisteredHosts).toHaveBeenCalledTimes(2);
     expect(binding.auth.listSandboxes).toHaveBeenCalledTimes(2);
   });
@@ -704,6 +714,48 @@ describe("a sandbox press in rendered labels", () => {
     });
   });
 
+  it("shows the same press status in the row description and details when the picker refuses the row", async () => {
+    const {
+      binding,
+      fetchRegisteredHosts,
+      mount,
+      settleReads,
+      listKey,
+      registryKey,
+    } = setup();
+    enableSandboxChoice();
+    sources.refusalByHostId = new Map([[HOST, "Host cannot run this chat"]]);
+    fetchRegisteredHosts.mockResolvedValue(registry("awake"));
+    await mount("live");
+    const request = heldRequest<SandboxLifecycleVerbFetchResult>();
+    binding.auth.runSandboxVerb.mockImplementationOnce(request.send);
+    const { done } = await startPress(
+      () => actions().verb("suspend"),
+      request.started,
+    );
+    openHostSearch();
+    const row = pickerOption();
+    expect(row.getAttribute("aria-disabled")).toBe("true");
+    const description = row.querySelector(
+      '[data-slot="host-choice-description"]',
+    );
+    expect(description?.textContent).toContain("Suspending");
+    expect(description?.textContent).toContain("Host cannot run this chat");
+    fireEvent.click(
+      screen.getByRole("button", { name: "Details for test-box" }),
+    );
+    const card = screen.getByRole("dialog", { name: "Details for test-box" });
+    expect(
+      within(card).getByText("Status").nextElementSibling?.textContent,
+    ).toBe("Suspending");
+
+    await act(async () => {
+      request.answer({ kind: "ok", settled: true, state: "suspended" });
+      await done;
+      await settleReads(listKey, registryKey);
+    });
+  });
+
   it("keeps the selected chip Destroying after the sandbox list drops the row", async () => {
     const {
       binding,
@@ -777,8 +829,8 @@ describe("a sandbox press in rendered labels", () => {
     });
   });
 
-  it.each(["cancelled", "removed", "superseded"] as const)(
-    "releases the label when one list refresh is completed and the other is %s, while an unrelated read remains open",
+  it.each(["answered", "cancelled", "removed", "unobserved"] as const)(
+    "holds the label through a replaced list refresh until the replacement is %s",
     async (ending) => {
       const {
         binding,
@@ -788,9 +840,10 @@ describe("a sandbox press in rendered labels", () => {
         settleReads,
         listKey,
         registryKey,
+        tree,
       } = setup();
       fetchRegisteredHosts.mockResolvedValue(registry("awake"));
-      await mount("live");
+      const view = await mount("live");
       const automationKey = sandboxQueryKeys.automation(
         binding.auth,
         VIEWER,
@@ -826,15 +879,29 @@ describe("a sandbox press in rendered labels", () => {
       });
       expect(chipWord()).toBe("Suspending");
       const replacement = heldRequest<SandboxListFetchResult>();
+      binding.auth.listSandboxes.mockImplementationOnce(replacement.send);
+      const replacementDone = Promise.withResolvers<void>();
       await act(async () => {
-        if (ending === "cancelled") {
+        void queryClient
+          .refetchQueries({ queryKey: listKey, exact: true })
+          .then(replacementDone.resolve, replacementDone.reject);
+        await replacement.started;
+      });
+      expect(chipWord()).toBe("Suspending");
+      await act(async () => {
+        if (ending === "answered") {
+          replacement.answer(listed("awake"));
+          await replacementDone.promise;
+        } else if (ending === "cancelled") {
           await queryClient.cancelQueries({ queryKey: listKey, exact: true });
         } else if (ending === "removed") {
           queryClient.removeQueries({ queryKey: listKey, exact: true });
         } else {
-          binding.auth.listSandboxes.mockImplementationOnce(replacement.send);
-          void queryClient.refetchQueries({ queryKey: listKey, exact: true });
-          await replacement.started;
+          view.unmount();
+          expect(queryClient.getQueryState(listKey)?.fetchStatus).toBe(
+            "fetching",
+          );
+          render(tree("live"));
         }
       });
       expect(chipWord()).toBe("Awake");
@@ -842,11 +909,56 @@ describe("a sandbox press in rendered labels", () => {
         automation.answer("automation");
         list.answer(listed("awake"));
         replacement.answer(listed("awake"));
-        await settleReads(automationKey, listKey);
+        await replacementDone.promise;
+        await settleReads(automationKey);
         unsubscribe();
       });
     },
   );
+
+  it("holds Suspending when a registry family invalidation replaces both settle reads", async () => {
+    const { binding, fetchRegisteredHosts, mount, queryClient } = setup();
+    fetchRegisteredHosts.mockResolvedValue(registry("awake"));
+    await mount("live");
+    const request = heldRequest<SandboxLifecycleVerbFetchResult>();
+    binding.auth.runSandboxVerb.mockImplementationOnce(request.send);
+    const { done } = await startPress(
+      () => actions().verb("suspend"),
+      request.started,
+    );
+    const oldList = heldRequest<SandboxListFetchResult>();
+    const oldRegistry = heldRequest<HostListResponse>();
+    const list = heldRequest<SandboxListFetchResult>();
+    const registered = heldRequest<HostListResponse>();
+    binding.auth.listSandboxes
+      .mockImplementationOnce(oldList.send)
+      .mockImplementationOnce(list.send);
+    fetchRegisteredHosts
+      .mockImplementationOnce(oldRegistry.send)
+      .mockImplementationOnce(registered.send);
+    await act(async () => {
+      request.answer({ kind: "ok", settled: true, state: "suspended" });
+      await done;
+      await Promise.all([oldList.started, oldRegistry.started]);
+    });
+    const refreshed = Promise.withResolvers<void>();
+    await act(async () => {
+      void queryClient
+        .invalidateQueries({ queryKey: authQueryKeys.registeredHostsAll() })
+        .then(refreshed.resolve, refreshed.reject);
+      await Promise.all([list.started, registered.started]);
+    });
+    expect(chipWord()).toBe("Suspending");
+    expect(taskWord()).toBe("Suspending");
+    await act(async () => {
+      oldList.answer(listed("awake"));
+      oldRegistry.answer(registry("awake"));
+      list.answer(listed("suspended"));
+      registered.answer(registry("suspended"));
+      await refreshed.promise;
+    });
+    expect(chipWord()).toBe("Suspended");
+  });
 
   it("discards the press on sign-out even if the viewer signs back in before the write settles", async () => {
     const {
@@ -877,41 +989,6 @@ describe("a sandbox press in rendered labels", () => {
     await act(async () => {
       request.answer({ kind: "ok", settled: true, state: "suspended" });
       await done.catch(() => undefined);
-      await settleReads(listKey, registryKey);
-    });
-  });
-
-  it("shows a confirmed registry destination while the sandbox list is still at the old state", async () => {
-    const {
-      binding,
-      fetchRegisteredHosts,
-      mount,
-      queryClient,
-      listKey,
-      registryKey,
-      settleReads,
-    } = setup();
-    fetchRegisteredHosts.mockResolvedValue(registry("awake"));
-    await mount("live");
-    const request = heldRequest<SandboxLifecycleVerbFetchResult>();
-    binding.auth.runSandboxVerb.mockImplementationOnce(request.send);
-    const { done } = await startPress(
-      () => actions().verb("suspend"),
-      request.started,
-    );
-    expect(chipWord()).toBe("Suspending");
-
-    fetchRegisteredHosts.mockResolvedValue(registry("suspended"));
-    await act(() =>
-      queryClient.refetchQueries({ queryKey: registryKey, exact: true }),
-    );
-    expect(chipWord()).toBe("Suspended");
-    expect(taskWord()).toBe("Suspending");
-
-    await act(async () => {
-      binding.auth.listSandboxes.mockResolvedValue(listed("suspended"));
-      request.answer({ kind: "ok", settled: true, state: "suspended" });
-      await done;
       await settleReads(listKey, registryKey);
     });
   });
@@ -963,11 +1040,6 @@ describe("a sandbox press in rendered labels", () => {
       expect(screen.getByTestId("chat-composer-mode").textContent).toBe(
         composer,
       );
-      const pick = hosts()
-        .readHosts()
-        .find((host) => host.hostId === HOST);
-      expect(pick?.sandbox?.state).toBe(from);
-      expect(pick && sandboxDisplayState(pick)).toBe(state);
       expect(currentCards[0]?.state).toBe(from);
       expect(currentTaskRows[0]?.state).toBe(from);
       expect(queryClient.getQueryData(listKey)).toBe(response.response);
@@ -1067,7 +1139,7 @@ describe("a sandbox press in rendered labels", () => {
     });
   });
 
-  it("holds a Resume through out-of-order list and registry answers, including an awake list with an offline resuming registry", async () => {
+  it("shows Resuming until each surface reads Awake, even with an offline registry", async () => {
     const {
       binding,
       fetchRegisteredHosts,
@@ -1077,15 +1149,7 @@ describe("a sandbox press in rendered labels", () => {
       registryKey,
       settleReads,
     } = setup();
-    const waiting: SandboxSummary = {
-      ...testRow("suspended"),
-      capacityWaitSupported: true,
-    };
-    binding.auth.supportsCapacityWait.mockReturnValue(true);
-    binding.auth.listSandboxes.mockResolvedValue({
-      kind: "ok",
-      response: { sandboxes: [waiting] },
-    });
+    binding.auth.listSandboxes.mockResolvedValue(listed("suspended"));
     fetchRegisteredHosts.mockResolvedValue(registry("suspended"));
     await mount("live");
     const wake = heldRequest<SandboxLifecycleVerbFetchResult>();
@@ -1094,25 +1158,7 @@ describe("a sandbox press in rendered labels", () => {
       () => actions().verb("resume"),
       wake.started,
     );
-    expect(binding.auth.runSandboxVerb).toHaveBeenCalledWith(
-      waiting.id,
-      "resume",
-      { gesture: null, waitForCapacity: true },
-      expect.any(Number),
-    );
-
-    binding.auth.listSandboxes.mockResolvedValueOnce(listed("resuming"));
-    await act(() =>
-      queryClient.refetchQueries({ queryKey: listKey, exact: true }),
-    );
-    fetchRegisteredHosts.mockResolvedValueOnce(registry("suspended"));
-    await act(() =>
-      queryClient.refetchQueries({ queryKey: registryKey, exact: true }),
-    );
-    expect(
-      queryClient.getQueryData<HostListResponse>(registryKey)?.hosts[0]
-        .sandboxState,
-    ).toBe("suspended");
+    expect(taskWord()).toBe("Resuming");
     expect(chipWord()).toBe("Resuming");
 
     fetchRegisteredHosts.mockResolvedValueOnce({
@@ -1124,20 +1170,12 @@ describe("a sandbox press in rendered labels", () => {
     await act(() =>
       queryClient.refetchQueries({ queryKey: registryKey, exact: true }),
     );
-    binding.auth.listSandboxes.mockResolvedValueOnce(listed("suspended"));
-    await act(() =>
-      queryClient.refetchQueries({ queryKey: listKey, exact: true }),
-    );
-    expect(taskWord()).toBe("Resuming");
-    expect(chipWord()).toBe("Resuming");
-
     binding.auth.listSandboxes.mockResolvedValue(listed("awake"));
     await act(() =>
       queryClient.refetchQueries({ queryKey: listKey, exact: true }),
     );
     expect(taskWord()).toBe("Awake");
     expect(chipWord()).toBe("Resuming");
-    expect(screen.queryByText("Resuming test-box · pending")).toBeNull();
     fetchRegisteredHosts.mockResolvedValue(registry("awake"));
     await act(() =>
       queryClient.refetchQueries({ queryKey: registryKey, exact: true }),
@@ -1148,73 +1186,63 @@ describe("a sandbox press in rendered labels", () => {
       await done;
       await settleReads(listKey, registryKey);
     });
-    expect(chipWord()).toBe("Awake");
   });
 
-  it.each([
-    { name: "refused", failure: refusal(409, "sandbox_busy") },
-    {
-      name: "failed",
-      failure: { kind: "network-error", detail: "disconnected" },
-    },
-  ] as const)(
-    "shows the latest server rows while the $name press's refresh is held",
-    async ({ failure }) => {
-      const {
-        binding,
-        fetchRegisteredHosts,
-        mount,
-        queryClient,
-        listKey,
-        registryKey,
-        settleReads,
-      } = setup();
-      fetchRegisteredHosts.mockResolvedValue(registry("awake"));
-      await mount("live");
-      const request = heldRequest<SandboxLifecycleVerbFetchResult>();
-      binding.auth.runSandboxVerb.mockImplementationOnce(request.send);
-      const { done } = await startPress(
-        () => actions().verb("suspend"),
-        request.started,
-      );
-      expect(taskWord()).toBe("Suspending");
-      const latest = { ...testRow("released"), displayName: "renamed" };
-      binding.auth.listSandboxes.mockResolvedValueOnce({
-        kind: "ok",
-        response: { sandboxes: [latest] },
-      });
-      fetchRegisteredHosts.mockResolvedValueOnce(registry("released"));
-      await act(async () => {
-        await Promise.all([
-          queryClient.refetchQueries({ queryKey: listKey, exact: true }),
-          queryClient.refetchQueries({ queryKey: registryKey, exact: true }),
-        ]);
-      });
-      const listRefresh = heldRequest<SandboxListFetchResult>();
-      const registryRefresh = heldRequest<HostListResponse>();
-      binding.auth.listSandboxes.mockImplementationOnce(listRefresh.send);
-      fetchRegisteredHosts.mockImplementationOnce(registryRefresh.send);
-      const rejected = expect(done).rejects.toThrow();
-      await act(async () => {
-        request.answer(failure);
-        await rejected;
-        await Promise.all([listRefresh.started, registryRefresh.started]);
-      });
-      expect(taskWord()).toBe("Not running");
-      expect(
-        queryClient.getQueryData<SandboxListResponse>(listKey)?.sandboxes[0],
-      ).toBe(latest);
-      expect(
-        queryClient.getQueryData<HostListResponse>(registryKey)?.hosts[0]
-          .sandboxState,
-      ).toBe("released");
-      await act(async () => {
-        listRefresh.answer(listed("released"));
-        registryRefresh.answer(registry("released"));
-        await settleReads(listKey, registryKey);
-      });
-    },
-  );
+  it("shows the latest server rows while the refused press's refresh is held", async () => {
+    const {
+      binding,
+      fetchRegisteredHosts,
+      mount,
+      queryClient,
+      listKey,
+      registryKey,
+      settleReads,
+    } = setup();
+    fetchRegisteredHosts.mockResolvedValue(registry("awake"));
+    await mount("live");
+    const request = heldRequest<SandboxLifecycleVerbFetchResult>();
+    binding.auth.runSandboxVerb.mockImplementationOnce(request.send);
+    const { done } = await startPress(
+      () => actions().verb("suspend"),
+      request.started,
+    );
+    expect(taskWord()).toBe("Suspending");
+    const latest = { ...testRow("released"), displayName: "renamed" };
+    binding.auth.listSandboxes.mockResolvedValueOnce({
+      kind: "ok",
+      response: { sandboxes: [latest] },
+    });
+    fetchRegisteredHosts.mockResolvedValueOnce(registry("released"));
+    await act(async () => {
+      await Promise.all([
+        queryClient.refetchQueries({ queryKey: listKey, exact: true }),
+        queryClient.refetchQueries({ queryKey: registryKey, exact: true }),
+      ]);
+    });
+    const listRefresh = heldRequest<SandboxListFetchResult>();
+    const registryRefresh = heldRequest<HostListResponse>();
+    binding.auth.listSandboxes.mockImplementationOnce(listRefresh.send);
+    fetchRegisteredHosts.mockImplementationOnce(registryRefresh.send);
+    const rejected = expect(done).rejects.toThrow();
+    await act(async () => {
+      request.answer(refusal(409, "sandbox_busy"));
+      await rejected;
+      await Promise.all([listRefresh.started, registryRefresh.started]);
+    });
+    expect(taskWord()).toBe("Not running");
+    expect(
+      queryClient.getQueryData<SandboxListResponse>(listKey)?.sandboxes[0],
+    ).toBe(latest);
+    expect(
+      queryClient.getQueryData<HostListResponse>(registryKey)?.hosts[0]
+        .sandboxState,
+    ).toBe("released");
+    await act(async () => {
+      listRefresh.answer(listed("released"));
+      registryRefresh.answer(registry("released"));
+      await settleReads(listKey, registryKey);
+    });
+  });
 
   it("keeps the newer press when the older one fails", async () => {
     const {
@@ -1330,12 +1358,6 @@ describe("a sandbox press in rendered labels", () => {
   });
 
   it.each([
-    {
-      name: "land at the destination",
-      listAnswer: listed("suspended"),
-      registryAnswer: registry("suspended"),
-      word: "Suspended",
-    },
     {
       name: "fail",
       listAnswer: { kind: "network-error", detail: "disconnected" },

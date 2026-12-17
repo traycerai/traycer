@@ -234,8 +234,7 @@ export function hostOptionDisplayedStatusWord(
     display === undefined ||
     status === null ||
     host.settingUp ||
-    status === WAITING_FOR_CAPACITY ||
-    (surfaceState.kind === "refused" && status === surfaceState.word)
+    status === WAITING_FOR_CAPACITY
   )
     return status;
   return hostSandboxStateWord(display);

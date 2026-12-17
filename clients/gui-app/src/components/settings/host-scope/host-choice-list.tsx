@@ -115,11 +115,17 @@ function renderedChoiceStatus(choice: HostChoice, cue: string | null) {
   const fields = baseDetail.split(" · ");
   const index = fields.lastIndexOf(status);
   if (index !== -1) fields[index] = display;
+  if (surfaceState.kind === "refused" && surfaceState.word === status)
+    fields.push(surfaceState.word);
   const nextDetail = detail?.startsWith(baseDetail)
     ? fields.join(" · ") + detail.slice(baseDetail.length)
     : detail;
   const compactStatus = status.charAt(0).toUpperCase() + status.slice(1);
-  if (status === HOST_SANDBOX_STATE_WORDS.awake || cue === null)
+  if (
+    surfaceState.kind === "refused" ||
+    status === HOST_SANDBOX_STATE_WORDS.awake ||
+    cue === null
+  )
     return { cue, detail: nextDetail };
   const hasStatus =
     cue === compactStatus || cue.endsWith(` · ${compactStatus}`);

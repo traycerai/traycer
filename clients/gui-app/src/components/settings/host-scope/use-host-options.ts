@@ -35,8 +35,6 @@ import {
 } from "@/components/settings/host-scope/host-scope-status";
 import { useSandboxList } from "@/hooks/sandboxes/use-sandbox-list-query";
 import {
-  labelSandboxRows,
-  readSandboxPresses,
   sandboxPressForHost,
   useSandboxPressLabels,
   withSandboxDisplayState,
@@ -403,7 +401,7 @@ export function useHostOptions(): HostOptions {
           : queryClient.getQueryData<HostInstalledRecord | null>(
               runnerQueryKeys.hostInstalledRecord(management),
             );
-      const listed = buildHostScopeOptions({
+      return buildHostScopeOptions({
         directory,
         registry: registry?.hosts ?? [],
         localHostId:
@@ -424,11 +422,6 @@ export function useHostOptions(): HostOptions {
         sandboxes: sandboxes?.sandboxes ?? null,
         nowMs,
       });
-      return labelSandboxRows(
-        listed,
-        readSandboxPresses(userId),
-        labelHostOption,
-      );
     },
     isLoading:
       directoryQuery.isLoading || registryQuery.isLoading || sandboxesPending,

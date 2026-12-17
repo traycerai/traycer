@@ -1,5 +1,5 @@
 import { useMemo, useSyncExternalStore } from "react";
-import type { Query, QueryClient } from "@tanstack/react-query";
+import type { QueryClient } from "@tanstack/react-query";
 import type { HostSandboxState } from "@traycer/protocol/host/host-status";
 import type { SandboxLifecycleVerb } from "@traycer/protocol/host/sandbox-control";
 import { useAuthStore } from "@/stores/auth/auth-store";
@@ -41,7 +41,7 @@ function publish(
   for (const listener of listeners) listener();
 }
 
-export function readSandboxPresses(userId: string | null): SandboxPresses {
+function readSandboxPresses(userId: string | null): SandboxPresses {
   return userId === null
     ? emptyPresses
     : (accountPresses.get(userId) ?? emptyPresses);
@@ -92,7 +92,7 @@ export function refreshSandboxPressLists(
   scope: { readonly auth: object | null; readonly userId: string | null },
   presses: Iterable<SandboxPressLifetime>,
 ): void {
-  const refresh = client.invalidateQueries({
+  void client.invalidateQueries({
     queryKey: authQueryKeys.registeredHostsAll(),
   });
   const activePresses = Array.from(presses).filter(
@@ -101,16 +101,20 @@ export function refreshSandboxPressLists(
   if (activePresses.length === 0) return;
 
   const cache = client.getQueryCache();
-  const pending = new Map<string, Query>();
+  const pending = new Map<string, readonly unknown[]>();
   if (scope.auth !== null) {
     const keys = [
       sandboxQueryKeys.list(scope.auth, scope.userId),
       authQueryKeys.registeredHosts(scope.auth, scope.userId),
     ];
     for (const queryKey of keys) {
-      const query = cache.find({ queryKey, exact: true });
-      if (query?.state.fetchStatus === "fetching" && query.isActive())
-        pending.set(query.queryHash, query);
+      const query = cache.find({
+        queryKey,
+        exact: true,
+        type: "active",
+        fetchStatus: "fetching",
+      });
+      if (query !== undefined) pending.set(query.queryHash, queryKey);
     }
   }
 
@@ -126,17 +130,21 @@ export function refreshSandboxPressLists(
   const stopIfCleared = (): void => {
     if (activePresses.every((press) => press.signal.aborted)) stop();
   };
-  const settle = (queryHash: string): void => {
-    if (pending.delete(queryHash) && pending.size === 0) finish();
-  };
   const unsubscribe = cache.subscribe(({ query, type }) => {
+    const queryKey = pending.get(query.queryHash);
+    if (queryKey === undefined) return;
+    const lostObserver =
+      (type === "observerRemoved" || type === "observerOptionsUpdated") &&
+      cache.find({ queryKey, exact: true, type: "active" }) === undefined;
+    // A refetch can replace the transport while the query is still fetching.
     if (
-      pending.has(query.queryHash) &&
-      (type === "removed" ||
-        query.state.fetchStatus !== "fetching" ||
-        !query.isActive())
-    )
-      settle(query.queryHash);
+      type === "removed" ||
+      query.state.fetchStatus !== "fetching" ||
+      lostObserver
+    ) {
+      pending.delete(query.queryHash);
+      if (pending.size === 0) finish();
+    }
   });
   if (pending.size === 0) {
     finish();
@@ -144,12 +152,6 @@ export function refreshSandboxPressLists(
   }
   for (const press of activePresses)
     press.signal.addEventListener("abort", stopIfCleared);
-  for (const [queryHash, query] of pending) {
-    // The retryer's own promise rejects when superseded even if the
-    // invalidation follows its replacement fetch.
-    void query.promise?.catch(() => settle(queryHash));
-  }
-  void refresh.then(finish, finish);
 }
 
 const transitions = {
@@ -230,7 +232,7 @@ export function useSandboxPress(
   );
 }
 
-export function labelSandboxRows<T>(
+function labelSandboxRows<T>(
   rows: readonly T[],
   presses: SandboxPresses,
   label: (row: T, presses: SandboxPresses) => T,
