@@ -8,6 +8,10 @@ import {
   within,
 } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import {
+  ConfigurationSourceContext,
+  type ConfigurationSource,
+} from "@/components/settings/environment/configuration-source";
 import { ProviderSkillsTab } from "@/components/settings/panels/provider-skills-tab";
 import { useSettingsEnvironmentPickStore } from "@/stores/settings/settings-environment-pick-store";
 
@@ -154,10 +158,33 @@ describe("a shared folder's skill on a host that runs environments", () => {
   });
 });
 
+const VIEWER_SOURCE: ConfigurationSource = {
+  kind: "pool",
+  configuration: "team",
+  environmentId: "env-team",
+  roomId: "room-team",
+  providerHandle: null,
+  effectiveRole: "viewer",
+};
+
 describe("a shared folder's skill under Personal", () => {
-  it("shows its path and no sentence about managing it elsewhere", () => {
+  it("shows its path and says Traycer only reads that folder", () => {
     useSettingsEnvironmentPickStore.setState({ pick: { kind: "personal" } });
     render(<ProviderSkillsTab state={state()} />);
+
+    const dialog = within(openRow("Open hand-placed (Shared)"));
+
+    expect(dialog.getByText(HAND_PLACED.path)).toBeDefined();
+    expect(dialog.getByText(/Traycer reads this folder/)).toBeDefined();
+  });
+
+  it("shows a viewer its path and no sentence about managing it elsewhere", () => {
+    useSettingsEnvironmentPickStore.setState({ pick: { kind: "personal" } });
+    render(
+      <ConfigurationSourceContext.Provider value={VIEWER_SOURCE}>
+        <ProviderSkillsTab state={state()} />
+      </ConfigurationSourceContext.Provider>,
+    );
 
     const dialog = within(openRow("Open hand-placed (Shared)"));
 
