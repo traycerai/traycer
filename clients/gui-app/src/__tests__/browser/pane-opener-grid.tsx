@@ -140,8 +140,6 @@ useAuthStore.setState({
   contextMetadata: { userId: VIEWER_ID, username: VIEWER_ID },
 });
 
-// The cloud list answers at the minor that states each chat's kind, so a row
-// with no kind is read by its position; recovery needs all three methods at 2.
 recordNegotiatedHostManifest(HOST_ID, {
   ...manifestOf(BRANCH_COMPUTER_METHODS, {
     "epic.listCloudChats": { major: 1, minor: 3 },

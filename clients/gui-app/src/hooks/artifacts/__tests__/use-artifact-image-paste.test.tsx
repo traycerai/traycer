@@ -36,10 +36,6 @@ import {
   subscribeArtifactImageSettlement,
 } from "@/hooks/artifacts/artifact-image-settlement-barrier";
 import { useAuthStore } from "@/stores/auth/auth-store";
-import {
-  recordNegotiatedHostManifest,
-  resetNegotiatedManifests,
-} from "@traycer-clients/shared/host-transport/negotiated-manifest-registry";
 
 const sessionHost = vi.hoisted(() => ({
   activeHostId: null as string | null,
@@ -278,7 +274,6 @@ afterEach(() => {
   sessionHost.requestUserId = null;
   sessionHost.request.mockReset();
   activeSessionClient.current = sessionClient;
-  resetNegotiatedManifests();
   useAuthStore.setState({ status: "signed-out" });
   resolveDroppedFilePaths.mockReset();
   resolveDroppedFilePaths.mockResolvedValue([]);
@@ -287,16 +282,10 @@ afterEach(() => {
 /** The host the tile's session is served by, unless a case names the pool. */
 const TILE_HOST_ID = "tile-host";
 
-/**
- * What `epic.fetchArtifactAttachment` answers for the session's server, and
- * the version it negotiated for that method.
- */
+/** What `epic.fetchArtifactAttachment` answers for the session's server. */
 function serveAttachment(answer: Record<string, unknown> | Error): void {
   const hostId = sessionHost.activeHostId ?? TILE_HOST_ID;
   sessionHost.activeHostId = hostId;
-  recordNegotiatedHostManifest(hostId, {
-    "epic.fetchArtifactAttachment": { major: 1, minor: 1 },
-  });
   if (answer instanceof Error) sessionHost.request.mockRejectedValue(answer);
   else sessionHost.request.mockResolvedValue(answer);
 }
@@ -304,7 +293,7 @@ function serveAttachment(answer: Record<string, unknown> | Error): void {
 const ATTACHMENT_MISSING = { ok: false, reason: "missing" } as const;
 
 beforeEach(() => {
-  // A server at 1.1 that holds no bytes for the hash: a refusal removes.
+  // A server that holds no bytes for the hash: a refusal removes.
   serveAttachment(ATTACHMENT_MISSING);
   prepareBytes.mockClear();
   commit.mockResolvedValue(

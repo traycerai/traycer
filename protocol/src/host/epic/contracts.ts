@@ -1834,10 +1834,10 @@ export const epicSearchArtifactsUpgradeV10ToV11 = defineUpgradePath<
 
 // ---- Cloud chat reads (host as byte pipe) ------------------------------ //
 //
-// Five brand-new v1.0 methods, none on `RELEASED_FLOOR_METHOD_NAMES`, all
-// registered with `degrade: { kind: "unsupported" }` in `registry.ts` - a new
-// method NAME is handshake-fatal against a released peer, so the whole surface
-// rides the optional-capability channel.
+// Five methods, none on `RELEASED_FLOOR_METHOD_NAMES`, all registered with
+// `degrade: { kind: "unsupported" }` in `registry.ts` - a new method NAME is
+// handshake-fatal against a released peer, so the whole surface rides the
+// optional-capability channel.
 //
 // Missing-peer behavior is a designed state rather than a backstop: a host
 // without these answers `E_HOST_UNSUPPORTED`, and the client's contract is to
@@ -1900,10 +1900,10 @@ export const epicReadCloudChatPayloadV10 = defineRpcContract({
   responseSchema: readCloudChatPayloadResponseSchema,
 });
 
-// Visibility mutations sit beside the five cloud-chat reads. Same channel:
-// brand-new names, `{major:1, minor:0}`, `degrade: unsupported`. The five
-// reads plus these two freeze together at the next release. Request keys
-// use `taskId` (cloud-chat convention), not `epicId`.
+// Visibility mutations sit beside the five cloud-chat reads on the same
+// optional-capability channel (`degrade: unsupported`). The five reads plus
+// these two freeze together at the next release. Request keys use `taskId`
+// (cloud-chat convention), not `epicId`.
 
 export const epicSetCloudChatVisibilityV11 = defineRpcContract({
   method: "epic.setCloudChatVisibility",
@@ -2343,9 +2343,6 @@ export const epicReadChatAttachmentUpgradeV10ToV11 = defineUpgradePath<
   upgradeResponse: (response) => response,
 });
 
-// Artifact attachment bytes remain canonical in the root document during the
-// @2 rollout, but no longer travel on `epic.subscribe`. The artifact id is the
-// authorization subject; the hash is only a content address.
 // Artifact attachment bytes remain canonical in the root document during the
 // @2 rollout, but no longer travel on `epic.subscribe`. The artifact id is the
 // authorization subject; the hash is only a content address. A `downloading`

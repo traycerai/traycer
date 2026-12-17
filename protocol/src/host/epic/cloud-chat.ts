@@ -478,10 +478,10 @@ export type ReadCloudChatPayloadResponse = z.infer<
 
 // ---- Visibility mutations ---------------------------------------------- //
 //
-// Same optional-capability channel as the five reads above. New method names,
-// both `{major:1, minor:0}`, both `degrade: { kind: "unsupported" }`: a host
-// that predates them answers `E_HOST_UNSUPPORTED` and the client hides Share /
-// Mark-all-private rather than rendering a failure.
+// Same optional-capability channel as the five reads above, both registered
+// with `degrade: { kind: "unsupported" }`: a host that predates them answers
+// `E_HOST_UNSUPPORTED` and the client hides Share / Mark-all-private rather
+// than rendering a failure.
 //
 // Request keys follow the cloud-chat convention (`taskId`, not `epicId`). The
 // host is a bearer pass-through; the server owns owner-binding and ACL.

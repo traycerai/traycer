@@ -15,6 +15,7 @@ import {
 import { useUnlabelledCloudChat } from "@/lib/bots-in-tasks/unlabelled-cloud-chat";
 import { hostRpcRegistry, type HostRpcRegistry } from "@/lib/host";
 import { createHostQueryInvalidator } from "@/lib/host/query-invalidator";
+import { hostQueryKeys } from "@/lib/query-keys/host-query-keys";
 import {
   __getOpenEpicRegistryForTests,
   EpicSessionContext,
@@ -151,8 +152,18 @@ describe("useUnlabelledCloudChat", () => {
 
   it("is false without asking when the chat has no owner", () => {
     const unowned = unlabelledAnswer(UNLABELLED, null);
+    const listQueries = queryClient.getQueryCache().findAll({
+      predicate: (query) =>
+        hostQueryKeys.matchesMethodOnAnyHost(
+          query.queryKey,
+          "epic.listCloudChats",
+        ),
+    });
 
     expect(unowned.result.current).toBe(false);
+    expect(listQueries.map((query) => query.state.fetchStatus)).toEqual([
+      "idle",
+    ]);
     expect(listRequests).toBe(0);
   });
 });
