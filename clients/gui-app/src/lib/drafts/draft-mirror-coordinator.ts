@@ -2392,7 +2392,8 @@ export async function submitComposerDraft(
   const hostId =
     before.draftId === null ? null : hostIdForDraft(before.draftId);
   const store = useComposerDraftStore.getState();
-  store.clearDraft(address);
+  if (!store.clearSubmittedRevision(address, before.draftId, before.revision))
+    return;
   if (before.draftId === null || hostId === null) return;
   // A row the tab host does not own (a replica, or another host's row),
   // submitted without an edit that would have forked it: `drafts.delete`

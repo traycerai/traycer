@@ -19,6 +19,7 @@ import {
   installIdbWorking,
 } from "@/lib/browser-view/annotation/__tests__/browser-annotation-idb-fixtures";
 import {
+  retainUnsentOpening,
   useComposerDraftStore,
   type DraftState,
 } from "../composer-draft-store";
@@ -41,6 +42,15 @@ vi.mock("idb-keyval", async () => {
 const EMPTY_DOC: DraftState["content"] = {
   type: "doc",
   content: [{ type: "paragraph" }],
+};
+const EDITED_DOC: DraftState["content"] = {
+  type: "doc",
+  content: [
+    {
+      type: "paragraph",
+      content: [{ type: "text", text: "typed after Send" }],
+    },
+  ],
 };
 
 let urlCounter = 0;
@@ -478,6 +488,68 @@ describe("composer draft store browserAnnotations", () => {
     expect(after.resetEpoch).toBe(before.resetEpoch + 1);
     expect(after.revision).toBe(before.revision + 1);
     expect(hasLandingImageBytes(attached.hash)).toBe(true);
+  });
+
+  it("Late create success clears only the submitted revision: an edit typed after Send survives", async () => {
+    const address = epic1Chat("chat-late");
+    const store = useComposerDraftStore.getState();
+    store.setSnapshot(address, EMPTY_DOC, { from: 1, to: 1 });
+    // Send freezes this revision, then the person keeps typing and annotating.
+    const submitted = draftOf("chat-late");
+    store.setSnapshot(address, EDITED_DOC, { from: 2, to: 2 });
+    await attachNamed("chat-late", {
+      annotationId: "ann-late",
+      tabId: "tab-late",
+      sessionId: "session-late",
+      comment: "added after Send",
+    });
+    const edited = draftOf("chat-late");
+
+    // The create's answer arrives late, naming the revision it submitted.
+    const cleared = store.clearSubmittedRevision(
+      address,
+      submitted.draftId,
+      submitted.revision,
+    );
+
+    expect(cleared).toBe(false);
+    expect(draftOf("chat-late").content).toEqual(EDITED_DOC);
+    expect(draftOf("chat-late").browserAnnotations).toEqual(
+      edited.browserAnnotations,
+    );
+    expect(draftOf("chat-late").revision).toBe(edited.revision);
+  });
+
+  it("Create success on an untouched draft clears it, annotations included", async () => {
+    const address = epic1Chat("chat-untouched");
+    await attachNamed("chat-untouched", {
+      annotationId: "ann-untouched",
+      tabId: "tab-untouched",
+      sessionId: "session-untouched",
+      comment: "sent with the message",
+    });
+    const submitted = draftOf("chat-untouched");
+
+    expect(
+      useComposerDraftStore
+        .getState()
+        .clearSubmittedRevision(address, submitted.draftId, submitted.revision),
+    ).toBe(true);
+    expect(draftOf("chat-untouched").browserAnnotations).toEqual([]);
+    expect(draftOf("chat-untouched").content).toEqual(EMPTY_DOC);
+  });
+
+  it("A mismatched edit is kept unsent at its destination, and never overwrites a draft already there", () => {
+    const free = epic1Chat("chat-mismatch-free");
+    const occupied = epic1Chat("chat-mismatch-occupied");
+    useComposerDraftStore.getState().setSnapshot(occupied, EDITED_DOC, null);
+    const before = draftOf("chat-mismatch-occupied");
+
+    expect(retainUnsentOpening(free, EDITED_DOC, [])).toBe(true);
+    expect(retainUnsentOpening(occupied, EMPTY_DOC, [])).toBe(false);
+
+    expect(draftOf("chat-mismatch-free").content).toEqual(EDITED_DOC);
+    expect(draftOf("chat-mismatch-occupied")).toEqual(before);
   });
 
   it("Rejected send: restoreBrowserAnnotations puts records back without duplication", async () => {

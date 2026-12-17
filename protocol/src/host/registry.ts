@@ -15,12 +15,16 @@ import {
   epicCreateV14,
   epicCreateUpgradeV13ToV14,
   epicCreateV15,
+  epicCreateV16,
+  epicCreateUpgradeV15ToV16,
   epicCreateUpgradeV14ToV15,
   epicCreateChatV14,
   epicCreateChatUpgradeV13ToV14,
   epicCreateChatV15,
   epicCreateChatUpgradeV14ToV15,
   epicCreateChatV16,
+  epicCreateChatV17,
+  epicCreateChatUpgradeV16ToV17,
   epicCreateChatUpgradeV15ToV16,
   epicUpdateChatRunSettingsV12,
   epicUpdateChatRunSettingsV13,
@@ -9671,7 +9675,7 @@ const HOST_RPC_REGISTRY_BASE_MIDDLE_DEFINITION = {
   "epic.create": {
     degrade: { kind: "unsupported" },
     1: {
-      latestMinor: 5,
+      latestMinor: 6,
       versions: {
         0: {
           contract: epicCreateV10,
@@ -9709,6 +9713,12 @@ const HOST_RPC_REGISTRY_BASE_MIDDLE_DEFINITION = {
         5: {
           contract: epicCreateV15,
           upgradeFromPreviousVersion: epicCreateUpgradeV14ToV15,
+        },
+        6: {
+          contract: epicCreateV16,
+          upgradeFromPreviousVersion: epicCreateUpgradeV15ToV16,
+          // The host throws on a mismatched opening below this minor.
+          responseGrowthProjectionGated: true,
         },
       },
       downgradePathsFromLatest: {},
@@ -10125,7 +10135,7 @@ const HOST_RPC_REGISTRY_BASE_MIDDLE_DEFINITION = {
   "epic.createChat": {
     degrade: { kind: "unsupported" },
     1: {
-      latestMinor: 6,
+      latestMinor: 7,
       versions: {
         0: {
           contract: epicCreateChatV10,
@@ -10174,6 +10184,12 @@ const HOST_RPC_REGISTRY_BASE_MIDDLE_DEFINITION = {
         6: {
           contract: epicCreateChatV16,
           upgradeFromPreviousVersion: epicCreateChatUpgradeV15ToV16,
+        },
+        7: {
+          contract: epicCreateChatV17,
+          upgradeFromPreviousVersion: epicCreateChatUpgradeV16ToV17,
+          // The host throws on a mismatched opening below this minor.
+          responseGrowthProjectionGated: true,
         },
       },
       downgradePathsFromLatest: {},

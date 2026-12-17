@@ -6,9 +6,9 @@ import {
   type UseMutationResult,
 } from "@tanstack/react-query";
 import type {
-  CreateChatRequestV16,
+  CreateChatRequestV17,
   CreateChatResponse,
-  CreateChatResponseV12,
+  CreateChatResponseV17,
   DeleteChatRequest,
   DeleteChatResponse,
   RenameChatRequest,
@@ -69,7 +69,10 @@ import {
   clearPendingChatCreation,
 } from "@/lib/chats/pending-chat-creations";
 import { isRecoverableLatestForkRefusal } from "@/lib/chats/recoverable-fork-refusal";
-import { reportEpicCreateRefusal } from "@/lib/epics/report-epic-create-refusal";
+import {
+  reportEpicCreateRefusal,
+  reportOpeningMismatch,
+} from "@/lib/epics/report-epic-create-refusal";
 import { hashOnlyImageHashes } from "@/lib/composer/image-atoms";
 import {
   currentDraftBlobOwnerId,
@@ -112,7 +115,7 @@ import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
  * is rejected through the mutation error channel instead of creating the chat
  * on the wrong machine.
  */
-export type CreateChatMutationInput = CreateChatRequestV16;
+export type CreateChatMutationInput = CreateChatRequestV17;
 
 /**
  * A durable sandbox dispatch's create. Only `request` is sent.
@@ -253,7 +256,7 @@ function isInlineForkRefusal(error: HostRpcError): boolean {
  * create on the tab's own bound host client.
  */
 export function useEpicCreateChatForHost(): UseMutationResult<
-  CreateChatResponseV12,
+  CreateChatResponseV17,
   HostRpcError,
   CreateChatMutationInput,
   CreateChatMutationContext
@@ -284,7 +287,7 @@ export function useEpicCreateChatForHost(): UseMutationResult<
  * PLACEMENT - it must be sent on the client the placement resolved, never
  * on a host read separately from the chip.
  *
- * RESOLVES `CreateChatResponseV12`, whose `refusal` key `@1.0`/`@1.1` do not
+ * RESOLVES `CreateChatResponseV17`, whose `refusal` key `@1.0`/`@1.1` do not
  * have at all - so a refused create's body is `{ chatId, refusal }` and its
  * `chatId` names a chat that was never made. A caller whose request carries an
  * `initialMessage` with hash-only images MUST read `refusal` before treating
@@ -296,7 +299,7 @@ export function useEpicCreateChatForHost(): UseMutationResult<
 export function useEpicCreateChatForHostClient(
   client: HostClient<HostRpcRegistry> | null,
 ): UseMutationResult<
-  CreateChatResponseV12,
+  CreateChatResponseV17,
   HostRpcError,
   CreateChatMutationInput,
   CreateChatMutationContext
@@ -470,7 +473,15 @@ function useCreateChatForClient<TVariables>(
         // belongs to the caller, which is the only side that knows what it
         // registered.
         if (data.refusal !== undefined) {
-          if (data.refusal.kind !== "missing-attachment-bytes")
+          if (data.refusal.kind === "mismatch") {
+            if (ctx.ownerUserId === currentProfileUserId())
+              reportOpeningMismatch(
+                data.refusal,
+                params.initialMessage,
+                params.hostId,
+                client?.getActiveHostId() ?? null,
+              );
+          } else if (data.refusal.kind !== "missing-attachment-bytes")
             reportEpicCreateRefusal(data.refusal, ctx.hostId);
           clearEpicCreateSeedPending(params.epicId, params.chatId);
           return;

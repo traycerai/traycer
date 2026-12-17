@@ -1,4 +1,8 @@
 import {
+  createChatRequestSchemaV17,
+  createChatResponseSchemaV17,
+  createEpicRequestSchemaV16,
+  createEpicResponseSchemaV16,
   createChatRequestSchemaV14,
   createChatRequestSchemaV15,
   createChatRequestSchemaV16,
@@ -2901,6 +2905,36 @@ export const epicCreateChatUpgradeV15ToV16 = defineUpgradePath<
   from: epicCreateChatV15.schemaVersion,
   to: epicCreateChatV16.schemaVersion,
   upgradeRequest: (request) => createChatRequestSchemaV16.parse(request),
+  upgradeResponse: (response) => response,
+});
+export const epicCreateV16 = defineRpcContract({
+  method: "epic.create",
+  schemaVersion: { major: 1, minor: 6 } as const,
+  requestSchema: createEpicRequestSchemaV16,
+  responseSchema: createEpicResponseSchemaV16,
+});
+export const epicCreateUpgradeV15ToV16 = defineUpgradePath<
+  typeof epicCreateV15,
+  typeof epicCreateV16
+>({
+  from: epicCreateV15.schemaVersion,
+  to: epicCreateV16.schemaVersion,
+  upgradeRequest: (request) => request,
+  upgradeResponse: (response) => response,
+});
+export const epicCreateChatV17 = defineRpcContract({
+  method: "epic.createChat",
+  schemaVersion: { major: 1, minor: 7 } as const,
+  requestSchema: createChatRequestSchemaV17,
+  responseSchema: createChatResponseSchemaV17,
+});
+export const epicCreateChatUpgradeV16ToV17 = defineUpgradePath<
+  typeof epicCreateChatV16,
+  typeof epicCreateChatV17
+>({
+  from: epicCreateChatV16.schemaVersion,
+  to: epicCreateChatV17.schemaVersion,
+  upgradeRequest: (request) => request,
   upgradeResponse: (response) => response,
 });
 export const epicUpdateChatRunSettingsV12 = defineRpcContract({
