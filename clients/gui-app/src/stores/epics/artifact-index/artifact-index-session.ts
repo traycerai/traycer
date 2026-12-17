@@ -10,7 +10,9 @@
  *   declared again, whole, for the next, and keeps the lane's budgets: at
  *   most {@link EPIC_INDEX_MAX_RANGES_PER_LEVEL} pages a level, and when the
  *   levels held exceed the lane's aggregate budgets, the ones shown least
- *   recently stop being covered and keep their rows as a stale cache.
+ *   recently stop being covered and keep their rows as a stale cache. Rows
+ *   neither covered nor drawn are a cache of at most
+ *   {@link CACHED_INDEX_ROWS} rows (`boundIndexCache`).
  * - **Pins** ({@link ArtifactIndexSession.acquirePin}): an id at a grade, while
  *   a component is mounted. Reference-counted; the wire holds each id once at
  *   the grade that covers every holder. Past the pin budget, holders wait:
@@ -53,13 +55,15 @@ import {
   applyIndexPinAnswer,
   applyIndexRange,
   applyIndexRangeUnchanged,
+  boundIndexCache,
   canonicalIndexLevelKey,
   clearIndexPinAnswer,
   ensureIndexLevel,
-  evictIndexLevels,
   heldRangeRevision,
+  indexLevelCachedRows,
   indexLevelOf,
   indexPinOf,
+  releaseIndexLevel,
   removeIndexPin,
   setIndexLevelCoverage,
   setIndexPinGrade,
@@ -68,7 +72,10 @@ import {
   voidIndexForEpoch,
   type ArtifactIndexState,
   type ArtifactPinAnswer,
+  type IndexCacheProtection,
   type IndexLevelCoverage,
+  type IndexRangeRead,
+  type IndexSpan,
 } from "./artifact-index-store";
 import { artifactPinView, type ArtifactPinView } from "./use-artifact-pin";
 
@@ -76,6 +83,12 @@ import { artifactPinView, type ArtifactPinView } from "./use-artifact-pin";
 const INDEX_LEVEL_PAGE_SIZE = 100;
 /** Rows beyond a window's edges that are read ahead of a scroll. */
 const INDEX_LEVEL_OVERSCAN = 40;
+/**
+ * Rows the store keeps beyond what the lane covers and readers draw: room for
+ * one full coverage, the most the lane can cover at once, for what leaves the
+ * screen to be drawn again without a read while it fits.
+ */
+const CACHED_INDEX_ROWS = EPIC_INDEX_MAX_RANGES * INDEX_LEVEL_PAGE_SIZE;
 /** Released pins whose last answer is kept to draw a re-pinned id at once. */
 const RECENT_PIN_ANSWERS = 512;
 /**
@@ -271,12 +284,20 @@ export function createArtifactIndexSession(
   let nextRequestId = 0;
   let flushScheduled = false;
   let disposed = false;
+  /** {@link cacheProtection}'s map, `null` once a hold, window or coverage changed. */
+  let protection: IndexCacheProtection | null = null;
+  /** Rows the store holds outside the protection, `null` until counted again. */
+  let cachedRows: number | null = null;
   function update(
     transition: (state: ArtifactIndexState) => ArtifactIndexState,
   ): void {
     const current = store.getState();
-    const next = transition(current);
-    if (next !== current) store.setState(next, true);
+    let next = transition(current);
+    if (next === current) return;
+    // A hold, window or coverage moved since the cache was last counted: trim
+    // before publishing, so no subscriber sees the cache over its bound.
+    if (cachedRows === null) next = boundCache(next);
+    store.setState(next, true);
   }
 
   const adapter: EpicIndexLaneAdapter = createEpicIndexLaneAdapter({
@@ -327,11 +348,101 @@ export function createArtifactIndexSession(
     return planIndexLevelPages([...level.windows.values()], total);
   }
 
+  /**
+   * Per level a reader holds, the spans the cache bound never evicts: the
+   * pages the lane covers now and the windows its holders draw. Built once
+   * and kept until a hold, a window or a coverage changes.
+   */
+  function cacheProtection(): IndexCacheProtection {
+    if (protection !== null) return protection;
+    const spans = new Map<string, readonly IndexSpan[]>();
+    for (const [canonicalKey, level] of holds) {
+      const levelSpans: IndexSpan[] = level.sentRanges.map((range) => ({
+        start: range.start,
+        end: range.start + range.count,
+      }));
+      for (const window of level.windows.values()) {
+        if (window !== null && window.end > window.start) {
+          levelSpans.push(window);
+        }
+      }
+      spans.set(canonicalKey, levelSpans);
+    }
+    protection = spans;
+    return spans;
+  }
+
+  /** A hold, a window or a coverage changed: what the bound protects moved. */
+  function protectionChanged(): void {
+    protection = null;
+    cachedRows = null;
+  }
+
+  function boundCache(state: ArtifactIndexState): ArtifactIndexState {
+    const bounded = boundIndexCache(
+      state,
+      cacheProtection(),
+      CACHED_INDEX_ROWS,
+    );
+    cachedRows = bounded.cachedRows;
+    return bounded.state;
+  }
+
+  /**
+   * A range read, with the cache bound in the same update. While the cached
+   * row count is known and the read keeps it within the bound, only the read
+   * level is counted again.
+   */
+  function applyRange(canonicalKey: string, read: IndexRangeRead): void {
+    update((state) => {
+      const next = applyIndexRange(state, canonicalKey, read);
+      if (next === state) return state;
+      if (cachedRows !== null && read.rows.length > 0) {
+        const spans = cacheProtection().get(canonicalKey);
+        const counted =
+          cachedRows -
+          indexLevelCachedRows(indexLevelOf(state, canonicalKey), spans) +
+          indexLevelCachedRows(indexLevelOf(next, canonicalKey), spans);
+        if (counted <= CACHED_INDEX_ROWS) {
+          cachedRows = counted;
+          return next;
+        }
+      }
+      return boundCache(next);
+    });
+  }
+
+  /**
+   * The levels the lane no longer covers and the levels no reader holds now,
+   * with the cache bound in the same update. Also trims for coverage that
+   * moved, so nothing published after it counts rows the new coverage left.
+   */
+  function uncoverLevels(
+    uncovered: readonly string[],
+    released: readonly string[],
+  ): void {
+    if (uncovered.length > 0 || released.length > 0) protectionChanged();
+    if (cachedRows !== null) return;
+    const releasedAt = now();
+    update((state) => {
+      let next = state;
+      for (const canonicalKey of uncovered) {
+        next = setIndexLevelCoverage(next, canonicalKey, UNCOVERED);
+      }
+      for (const canonicalKey of released) {
+        next = releaseIndexLevel(next, canonicalKey, releasedAt);
+      }
+      return boundCache(next);
+    });
+  }
+
   function flushLevels(): void {
     const admitted = admittedLevels();
     const unwatch: string[] = [];
     const watch: EpicIndexLevelCoverage[] = [];
     const watchedKeys: string[] = [];
+    const uncovered: string[] = [];
+    const released: string[] = [];
     for (const [canonicalKey, level] of [...holds]) {
       if (!admitted.has(canonicalKey)) {
         if (level.levelId !== null) {
@@ -339,11 +450,12 @@ export function createArtifactIndexSession(
           levelKeyById.delete(level.levelId);
           level.levelId = null;
           level.sentRanges = [];
+          uncovered.push(canonicalKey);
         }
-        if (level.windows.size === 0) holds.delete(canonicalKey);
-        update((state) =>
-          setIndexLevelCoverage(state, canonicalKey, UNCOVERED),
-        );
+        if (level.windows.size === 0) {
+          holds.delete(canonicalKey);
+          released.push(canonicalKey);
+        }
         continue;
       }
       const pages = plannedPages(canonicalKey, level);
@@ -372,6 +484,8 @@ export function createArtifactIndexSession(
       watch.push({ levelId: level.levelId, key: level.key, ranges: pages });
       watchedKeys.push(canonicalKey);
     }
+    if (watch.length > 0) protectionChanged();
+    uncoverLevels(uncovered, released);
     if (unwatch.length > 0) adapter.unwatch(unwatch);
     if (watch.length === 0) return;
     // Covered before the watch goes: a refusal can arrive while it is being
@@ -389,8 +503,8 @@ export function createArtifactIndexSession(
         held.levelId = null;
         held.sentRanges = [];
       }
-      update((state) => setIndexLevelCoverage(state, canonicalKey, UNCOVERED));
     }
+    uncoverLevels(watchedKeys, []);
   }
 
   function holdLevel(key: EpicIndexLevelKey): IndexLevelHold {
@@ -410,6 +524,7 @@ export function createArtifactIndexSession(
       holds.set(canonicalKey, level);
     }
     level.windows.set(token, null);
+    protectionChanged();
     update((state) => ensureIndexLevel(state, key, now()));
     scheduleFlush();
     let released = false;
@@ -431,12 +546,14 @@ export function createArtifactIndexSession(
         }
         held.windows.set(token, window);
         if (window !== null) held.shownAt = now();
+        protectionChanged();
         scheduleFlush();
       },
       release() {
         if (released) return;
         released = true;
         holds.get(canonicalKey)?.windows.delete(token);
+        protectionChanged();
         scheduleFlush();
       },
     };
@@ -608,10 +725,6 @@ export function createArtifactIndexSession(
 
   // ─── Lane events ────────────────────────────────────────────────────────
 
-  function coveredRanges(canonicalKey: string): readonly EpicIndexRange[] {
-    return holds.get(canonicalKey)?.sentRanges ?? [];
-  }
-
   function onStanding(
     event: Extract<EpicIndexLaneEvent, { readonly kind: "standing" }>,
   ): void {
@@ -620,15 +733,19 @@ export function createArtifactIndexSession(
       before.authorityEpoch !== null &&
       before.authorityEpoch !== event.authorityEpoch;
     if (newEpoch) recentAnswers.clear();
-    update((state) => ({
-      ...(newEpoch
-        ? voidIndexForEpoch(state, event.authorityEpoch)
-        : { ...state, authorityEpoch: event.authorityEpoch }),
-      indexConfirmed: event.indexConfirmed,
-      indexConfirmations:
-        state.indexConfirmations +
-        (event.indexConfirmed && !state.indexConfirmed ? 1 : 0),
-    }));
+    update((state) => {
+      const next = {
+        ...(newEpoch
+          ? voidIndexForEpoch(state, event.authorityEpoch)
+          : { ...state, authorityEpoch: event.authorityEpoch }),
+        indexConfirmed: event.indexConfirmed,
+        indexConfirmations:
+          state.indexConfirmations +
+          (event.indexConfirmed && !state.indexConfirmed ? 1 : 0),
+      };
+      // The new epoch voided every row: the levels left with none go now.
+      return newEpoch ? boundCache(next) : next;
+    });
   }
 
   function onStatus(connection: StreamConnectionStatus): void {
@@ -652,7 +769,7 @@ export function createArtifactIndexSession(
       level.levelId = null;
       level.sentRanges = [];
     }
-    update((state) => setIndexLevelCoverage(state, canonicalKey, UNCOVERED));
+    uncoverLevels([canonicalKey], []);
     if (level === undefined) return;
     if (level.refusals >= LEVEL_REFUSAL_RETRIES) return;
     level.refusals += 1;
@@ -678,21 +795,14 @@ export function createArtifactIndexSession(
     switch (event.kind) {
       case "range":
         if (level !== undefined) level.refusals = 0;
-        update((state) =>
-          applyIndexRange(
-            state,
-            canonicalKey,
-            {
-              start: event.range.start,
-              count: event.range.count,
-              revision: event.revision,
-              total: event.total,
-              rows: event.rows,
-              readAt: now(),
-            },
-            coveredRanges(canonicalKey),
-          ),
-        );
+        applyRange(canonicalKey, {
+          start: event.range.start,
+          count: event.range.count,
+          revision: event.revision,
+          total: event.total,
+          rows: event.rows,
+          readAt: now(),
+        });
         // A total learned for the first time can move the pages a window needs.
         scheduleFlush();
         return;
@@ -787,7 +897,8 @@ export function createArtifactIndexSession(
     if (disposed) return;
     flushLevels();
     flushPins();
-    update((state) => evictIndexLevels(state, new Set(holds.keys())));
+    // A window that moved or a holder that let go leaves rows to count.
+    if (cachedRows === null) update(boundCache);
   }
 
   adapter.attach({ emit: handleEvent });
