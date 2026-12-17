@@ -62,14 +62,19 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, cleanup, render, renderHook } from "@testing-library/react";
-import * as Y from "yjs";
-import type { EpicStreamCallbacks } from "@traycer-clients/shared/host-transport/epic-stream-client";
-import type { SnapshotMetaEpic } from "@traycer/protocol/host/epic/snapshot-meta";
 import { EpicSessionContext } from "@/lib/registries/epic-session-registry";
 import { useAncestorIds } from "@/lib/epic-selectors";
 import { ArtifactTreePanelBody } from "@/components/epic-canvas/sidebar/epic-sidebar-artifact-tree";
 import { useLeftPanelStore } from "@/stores/epics/left-panel-store";
-import { type EpicStreamClientFactory } from "@/stores/epics/open-epic/store";
+import {
+  answeringWorkspaceContext,
+  createLaneSessionDriver,
+  emptyWorkspaceContext,
+  laneArtifactRecord,
+  laneTask,
+  NO_LANE_STATE_CHANGES,
+  type LaneSessionDriver,
+} from "@/stores/epics/open-epic/test-support/lane-session-fixture";
 import {
   openStoreForTest,
   type OpenedStoreForTest,
@@ -124,84 +129,84 @@ const FIELD_ROW_IDS: readonly string[] = Array.from(
 );
 const FIELD_BUMPED_IDS: readonly string[] = FIELD_ROW_IDS.slice(0, 12);
 
-function makeMeta(): SnapshotMetaEpic {
-  return {
-    schemaVersion: "1.0",
-    epicLight: {
-      id: EPIC_ID,
-      title: "Panel path memo churn",
-      initialUserPrompt: "",
-      ticketCount: 0,
-      specCount: 0,
-      storyCount: 0,
-      reviewCount: 0,
-      status: "open",
-      createdAt: 0,
-      updatedAt: 0,
-      createdBy: "user",
-      version: "1",
-    },
-    permissionRole: "editor",
-    repos: [],
-    workspaces: [],
-    repoMapping: [],
-    workspaceFolders: [],
-    unresolvedRepos: [],
-    hostStateVectorBase64: "AA==",
-  };
+interface PanelSession {
+  readonly handle: OpenedStoreForTest;
+  readonly lanes: LaneSessionDriver;
+  /** The next revision a row of this session is upserted at. */
+  nextRevision: number;
 }
 
-function artifactEntry(id: string): Y.Map<unknown> {
-  const entry = new Y.Map<unknown>();
-  entry.set("id", id);
-  entry.set("kind", "spec");
-  entry.set("title", `Artifact ${id}`);
-  entry.set("parentId", null);
-  entry.set("createdAt", 1);
-  entry.set("updatedAt", 1);
-  return entry;
+function artifactRow(
+  id: string,
+  title: string,
+  parentId: string | null,
+  revision: number,
+) {
+  return laneArtifactRecord({ id, kind: "spec", title, parentId, revision });
 }
 
-function seedDoc(ids: readonly string[]): Uint8Array {
-  const donor = new Y.Doc();
-  const epic = donor.getMap<unknown>("epic");
-  const artifacts = new Y.Map<unknown>();
-  epic.set("artifacts", artifacts);
-  for (const id of ids) artifacts.set(id, artifactEntry(id));
-  return Y.encodeStateAsUpdate(donor);
-}
-
-function createSession(ids: readonly string[]): OpenedStoreForTest {
-  const captured: { value: EpicStreamCallbacks | null } = { value: null };
-  const factory: EpicStreamClientFactory = (_id, callbacks) => {
-    captured.value = callbacks;
-    return {
-      applyUpdate: () => undefined,
-      awareness: () => undefined,
-      applyArtifactRoomUpdate: () => undefined,
-      artifactRoomAwareness: () => undefined,
-      retryMigration: () => undefined,
-      close: () => undefined,
-    };
-  };
+async function createSession(ids: readonly string[]): Promise<PanelSession> {
+  const lanes = createLaneSessionDriver({
+    onLanesOpened: null,
+    unaries: answeringWorkspaceContext(
+      emptyWorkspaceContext({
+        epicId: EPIC_ID,
+        title: "Panel path memo churn",
+        permissionRole: "editor",
+      }),
+    ),
+  });
   const handle = openStoreForTest({
     epicId: EPIC_ID,
     userId: null,
-    factories: { streamClientFactory: factory, laneSelection: null },
+    factories: lanes.factories,
     writeCommand: null,
   });
-  if (captured.value === null) throw new Error("factory not invoked");
-  captured.value.onSnapshot(makeMeta(), seedDoc(ids));
-  return handle;
+  lanes.serve(
+    laneTask({
+      title: "Panel path memo churn",
+      permissionRole: "editor",
+      artifactRecords: ids.map((id) =>
+        artifactRow(id, `Artifact ${id}`, null, 1),
+      ),
+    }),
+  );
+  await handle.flush();
+  return { handle, lanes, nextRevision: 2 };
 }
 
-function artifactsMap(handle: OpenedStoreForTest): Y.Map<unknown> {
-  const epic = handle.doc.getMap<unknown>("epic");
-  const artifacts = epic.get("artifacts");
-  if (!(artifacts instanceof Y.Map)) {
-    throw new Error("the seeded doc has no artifacts map");
-  }
-  return artifacts;
+/**
+ * One records-lane commit that upserts each row `change` names, as the host
+ * echoes a write: the new title, and an `updatedAt` stamp where one is given.
+ */
+async function upsertRows(
+  session: PanelSession,
+  changes: readonly {
+    readonly id: string;
+    readonly title: string;
+    readonly parentId: string | null;
+    readonly updatedAt: number | null;
+  }[],
+): Promise<void> {
+  const revision = session.nextRevision;
+  session.nextRevision += 1;
+  await act(async () => {
+    session.lanes.deliverStateDelta({
+      ...NO_LANE_STATE_CHANGES,
+      artifactUpserts: changes.map((change) => {
+        const row = artifactRow(
+          change.id,
+          change.title,
+          change.parentId,
+          revision,
+        );
+        return change.updatedAt === null
+          ? row
+          : { ...row, updatedAt: change.updatedAt };
+      }),
+    });
+    await session.handle.flush();
+  });
 }
 
 describe("a memoized sidebar row, through the panel", () => {
@@ -214,18 +219,16 @@ describe("a memoized sidebar row, through the panel", () => {
     rowRenders.clear();
   });
 
-  function sessionForHook(): OpenedStoreForTest {
-    const handle = createSession(ROW_IDS);
-    opened.push(handle);
-    return handle;
+  async function sessionFor(ids: readonly string[]): Promise<PanelSession> {
+    const session = await createSession(ids);
+    opened.push(session.handle);
+    return session;
   }
 
-  function renderPanel(): OpenedStoreForTest {
-    const handle = createSession(ROW_IDS);
-    opened.push(handle);
+  function renderPanelOf(session: PanelSession): void {
     render(
       <QueryClientProvider client={new QueryClient()}>
-        <EpicSessionContext.Provider value={handle}>
+        <EpicSessionContext.Provider value={session.handle}>
           <ArtifactTreePanelBody epicId={EPIC_ID} tabId={TAB_ID} />
         </EpicSessionContext.Provider>
       </QueryClientProvider>,
@@ -235,7 +238,12 @@ describe("a memoized sidebar row, through the panel", () => {
     for (const id of ROW_IDS) {
       expect(rowRenders.get(id) ?? 0).toBeGreaterThan(0);
     }
-    return handle;
+  }
+
+  async function renderPanel(): Promise<PanelSession> {
+    const session = await sessionFor(ROW_IDS);
+    renderPanelOf(session);
+    return session;
   }
 
   // NOTE: this case does NOT cover the field, and must not be read as doing so.
@@ -245,18 +253,21 @@ describe("a memoized sidebar row, through the panel", () => {
   // a sibling's change when nothing about the list moved - and it stays for
   // that. The field's stimulus is the last case in this file.
   it("does not re-render when a DIFFERENT row's record changes", async () => {
-    const handle = renderPanel();
+    const session = await renderPanel();
     const before = new Map(rowRenders);
 
     // Four record changes, as a body-write burst produces. One would leave the
     // result ambiguous between "held still" and "coalesced".
-    await act(async () => {
-      const { renameArtifact } = handle.store.getState();
-      await renameArtifact(BUMPED_ID, "Stamped once");
-      await renameArtifact(BUMPED_ID, "Stamped twice");
-      await renameArtifact(BUMPED_ID, "Stamped thrice");
-      await renameArtifact(BUMPED_ID, "Stamped again");
-    });
+    for (const title of [
+      "Stamped once",
+      "Stamped twice",
+      "Stamped thrice",
+      "Stamped again",
+    ]) {
+      await upsertRows(session, [
+        { id: BUMPED_ID, title, parentId: null, updatedAt: null },
+      ]);
+    }
 
     // THE PIN. These rows are memoized, none of their props changed, and none
     // of them reads the bumped row. Any render here arrived through the parent.
@@ -280,18 +291,19 @@ describe("a memoized sidebar row, through the panel", () => {
     //
     // That is the whole of what stabilizes `forcedExpandedIds`, which is the
     // only thing this chain contributes to `expandedIds`.
-    const handle = sessionForHook();
-    act(() => {
-      handle.doc.transact(() => {
-        const child = artifactEntry("art-2-child");
-        child.set("parentId", ROW_IDS[1]);
-        artifactsMap(handle).set("art-2-child", child);
-      });
-    });
+    const session = await sessionFor(ROW_IDS);
+    await upsertRows(session, [
+      {
+        id: "art-2-child",
+        title: "Artifact art-2-child",
+        parentId: ROW_IDS[1],
+        updatedAt: null,
+      },
+    ]);
 
     const { result } = renderHook(() => useAncestorIds("art-2-child"), {
       wrapper: ({ children }) => (
-        <EpicSessionContext.Provider value={handle}>
+        <EpicSessionContext.Provider value={session.handle}>
           {children}
         </EpicSessionContext.Provider>
       ),
@@ -301,9 +313,9 @@ describe("a memoized sidebar row, through the panel", () => {
     // free, proving nothing. This one has a real member.
     expect([...before]).toEqual([ROW_IDS[1]]);
 
-    await act(async () => {
-      await handle.store.getState().renameArtifact(BUMPED_ID, "Stamped");
-    });
+    await upsertRows(session, [
+      { id: BUMPED_ID, title: "Stamped", parentId: null, updatedAt: null },
+    ]);
 
     // THE PIN. A different root's record moved; `art-2-child`'s ancestry did
     // not, so the very same Set must come back.
@@ -328,24 +340,20 @@ describe("a memoized sidebar row, through the panel", () => {
     // part of what it draws (`aria-posinset`), so a row that MOVED re-renders
     // legitimately; this case is about the 28 that neither moved nor were
     // touched.
-    const handle = createSession(FIELD_ROW_IDS);
-    opened.push(handle);
-    render(
-      <QueryClientProvider client={new QueryClient()}>
-        <EpicSessionContext.Provider value={handle}>
-          <ArtifactTreePanelBody epicId={EPIC_ID} tabId={TAB_ID} />
-        </EpicSessionContext.Provider>
-      </QueryClientProvider>,
-    );
+    const session = await sessionFor(FIELD_ROW_IDS);
+    const handle = session.handle;
+    renderPanelOf(session);
     const before = new Map(rowRenders);
     expect(before.size).toBe(FIELD_ROW_IDS.length);
     const rootsBefore = handle.store.getState().tree.rootIds;
     const burstedIds = rootsBefore.slice(0, FIELD_BUMPED_IDS.length);
 
-    await act(async () => {
-      const { renameArtifact } = handle.store.getState();
-      for (const id of burstedIds) await renameArtifact(id, `burst ${id}`);
-    });
+    // One commit per bursted row: the field's burst lands as separate writes.
+    for (const [index, id] of burstedIds.entries()) {
+      await upsertRows(session, [
+        { id, title: `burst ${id}`, parentId: null, updatedAt: 2000 + index },
+      ]);
+    }
 
     // Non-vacuity, and the whole premise: the burst must actually have
     // reordered the roots while leaving the membership alone. If this stops
@@ -371,13 +379,11 @@ describe("a memoized sidebar row, through the panel", () => {
     ["a kind filter is on", true],
   ] as const)(
     "holds even the BURSTED rows still when only `updatedAt` moves and %s",
-    (_label, filtered) => {
+    async (_label, filtered) => {
       // The field's write is a BODY append: it stamps `updatedAt` and changes
-      // nothing the row displays. `renameArtifact` cannot express that - the row
-      // renders the title, so a rename must re-render it - so this drives the
-      // stimulus directly, replacing each entry with an identical one whose
-      // `updatedAt` has moved. A top-level `set` on the artifacts map is what
-      // reaches the projection in this harness.
+      // nothing the row displays. A rename cannot express that - the row
+      // renders the title, so a rename must re-render it - so this upserts each
+      // row again with the same title and an `updatedAt` that has moved.
       //
       // The row's render inputs are `type` and `title`, both unchanged here, and
       // the unread marker answers with a VARIANT rather than a timestamp - so a
@@ -390,36 +396,34 @@ describe("a memoized sidebar row, through the panel", () => {
       if (filtered) {
         useLeftPanelStore.getState().toggleArtifactKind(EPIC_ID, "spec");
       }
-      const handle = createSession(FIELD_ROW_IDS);
-      opened.push(handle);
-      render(
-        <QueryClientProvider client={new QueryClient()}>
-          <EpicSessionContext.Provider value={handle}>
-            <ArtifactTreePanelBody epicId={EPIC_ID} tabId={TAB_ID} />
-          </EpicSessionContext.Provider>
-        </QueryClientProvider>,
-      );
+      const session = await sessionFor(FIELD_ROW_IDS);
+      const handle = session.handle;
+      renderPanelOf(session);
       const before = new Map(rowRenders);
       expect(before.size).toBe(FIELD_ROW_IDS.length);
       // The twelve at the head of the recency order, stamped so that they keep
       // it: a row's place is part of what it draws, so a stamp that reordered
       // the list would re-render the rows that moved, which is not this claim.
+      // Every row is listed at `updatedAt` 1000, so the stamps sit above it and
+      // fall from the first stamped row to the last.
       const rootsBefore = handle.store.getState().tree.rootIds;
       const stampedIds = rootsBefore.slice(0, FIELD_BUMPED_IDS.length);
+      const stamps = stampedIds.map(
+        (_unused, index) => 2000 + stampedIds.length - index,
+      );
       const titlesBefore = stampedIds.map(
         (id) => handle.store.getState().tree.nodeById[id].title,
       );
 
-      act(() => {
-        handle.doc.transact(() => {
-          const artifacts = artifactsMap(handle);
-          stampedIds.forEach((id, index) => {
-            const entry = artifactEntry(id);
-            entry.set("updatedAt", 100 + stampedIds.length - index);
-            artifacts.set(id, entry);
-          });
-        });
-      });
+      await upsertRows(
+        session,
+        stampedIds.map((id, index) => ({
+          id,
+          title: titlesBefore[index],
+          parentId: null,
+          updatedAt: stamps[index],
+        })),
+      );
 
       // Non-vacuity: the stamps really landed in the projection, and really left
       // the titles alone. Without this the case could pass by doing nothing.
@@ -427,9 +431,7 @@ describe("a memoized sidebar row, through the panel", () => {
       expect(stampedIds.map((id) => nodesAfter[id].title)).toEqual(
         titlesBefore,
       );
-      expect(stampedIds.map((id) => nodesAfter[id].updatedAt)).toEqual(
-        stampedIds.map((_unused, index) => 100 + stampedIds.length - index),
-      );
+      expect(stampedIds.map((id) => nodesAfter[id].updatedAt)).toEqual(stamps);
       expect(handle.store.getState().tree.rootIds).toEqual(rootsBefore);
 
       // THE PIN: no row re-renders at all - not the 28 bystanders, and not the
@@ -446,12 +448,12 @@ describe("a memoized sidebar row, through the panel", () => {
   it("still re-renders the row whose OWN record changed", async () => {
     // The counterpart. A fix that froze the panel's props wholesale would pass
     // the case above and leave the renamed row showing its old title.
-    const handle = renderPanel();
+    const session = await renderPanel();
     const before = rowRenders.get(BUMPED_ID) ?? 0;
 
-    await act(async () => {
-      await handle.store.getState().renameArtifact(BUMPED_ID, "Renamed");
-    });
+    await upsertRows(session, [
+      { id: BUMPED_ID, title: "Renamed", parentId: null, updatedAt: null },
+    ]);
 
     expect(rowRenders.get(BUMPED_ID) ?? 0).toBeGreaterThan(before);
   });

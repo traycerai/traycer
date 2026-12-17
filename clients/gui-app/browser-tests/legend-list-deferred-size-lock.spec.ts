@@ -23,6 +23,8 @@ type Release =
   | "two-reports"
   | "own-write-first"
   | "queued-zero-report"
+  | "layout-pass-first"
+  | "layout-pass-queued-report"
   | "structural-first";
 
 interface ArmPlan {
@@ -90,6 +92,17 @@ declare global {
     __lastListLabel?: () => string | null;
     __resizeRow?: (index: number, height: number) => void;
     __measureRowNow?: (index: number, height: number) => void;
+    __endMeasuredFrameInHeader?: () => Promise<{
+      waiting: ListView | null;
+      afterReport: ListView | null;
+      afterFrame: ListView | null;
+      cached: boolean;
+    }>;
+    __handoffAfterInnerShift?: () => {
+      waiting: ListView | null;
+      afterReport: ListView | null;
+      adjustment: number;
+    };
     __listAdjustLanding?: () => number | null;
     __firstVisibleIndex?: () => number | null;
     __scrollToOffset?: (offset: number) => void;
@@ -1556,7 +1569,12 @@ test.describe("reports the lock's release reads", () => {
   async function gapGrowsUnderReader(
     page: Page,
     readerDelta: number,
-    release: "none" | "own-write-first" | "queued-zero-report",
+    release:
+      | "none"
+      | "own-write-first"
+      | "queued-zero-report"
+      | "layout-pass-first"
+      | "layout-pass-queued-report",
   ): Promise<void> {
     const samplesFrom = await sampleCount(page);
     await page.evaluate(
@@ -1767,6 +1785,77 @@ test.describe("reports the lock's release reads", () => {
     const p1 = await blockTop(page, "row-30", "p1");
     if (p1 === null) throw new Error("no P1");
     expect(Math.abs(p1 - (p1Offset - 400))).toBeLessThanOrEqual(1);
+  });
+
+  test("a list layout pass between the measure and the reader's scroll keeps the pre-resize element", async ({
+    page,
+  }) => {
+    await open(page);
+    const p1Offset = await tallRowAtP1(page);
+    await gapGrowsUnderReader(page, -150, "layout-pass-first");
+    await expectRowTopAt(page, "row-30", -500);
+    const p1 = await blockTop(page, "row-30", "p1");
+    if (p1 === null) throw new Error("no P1");
+    expect(Math.abs(p1 - (p1Offset - 400))).toBeLessThanOrEqual(1);
+  });
+
+  test("a list layout pass before a queued browser report at the same offset keeps the pre-resize element", async ({
+    page,
+  }) => {
+    await open(page);
+    const p1Offset = await tallRowAtP1(page);
+    await gapGrowsUnderReader(page, -150, "layout-pass-queued-report");
+    expect(await page.evaluate(() => window.__zeroReportTrusted)).toBe(true);
+    await expectRowTopAt(page, "row-30", -500);
+    const p1 = await blockTop(page, "row-30", "p1");
+    if (p1 === null) throw new Error("no P1");
+    expect(Math.abs(p1 - (p1Offset - 400))).toBeLessThanOrEqual(1);
+  });
+
+  test("a fresh handoff ignores a measurement retired before a cached header return", async ({
+    page,
+  }) => {
+    await page.goto(
+      `${fixture("legend-list-deferred-size-lock")}?header=100&draw=1000`,
+    );
+    await expect(page.locator('[data-row="row-0"]')).toBeAttached();
+    const sizesFrom = await sizeLogLength(page);
+    await page.evaluate(() => {
+      const row = document.querySelector<HTMLElement>('[data-row="row-0"]');
+      if (row === null) throw new Error("no reading row");
+      for (const [name, height] of [
+        ["p2", 120],
+        ["gap", 60],
+        ["p1", 300],
+      ] as const) {
+        const block = document.createElement("div");
+        block.dataset.block = name;
+        block.style.height = `${String(height)}px`;
+        row.append(block);
+      }
+      row.style.height = "480px";
+    });
+    await waitForRowSize(page, "row-0", 480, sizesFrom);
+    await writeScrollTop(page, 350);
+    await expectRowTopAt(page, "row-0", -250);
+
+    const first = await page.evaluate(() =>
+      window.__endMeasuredFrameInHeader?.(),
+    );
+    expect(first?.waiting).toEqual({
+      lock: { id: "row-1" },
+      framePending: true,
+    });
+    expect(first?.afterReport).toEqual({ lock: null, framePending: true });
+    expect(first?.afterFrame).toEqual({ lock: null, framePending: false });
+    expect(first?.cached).toBe(true);
+
+    const next = await page.evaluate(() => window.__handoffAfterInnerShift?.());
+    expect(next).toEqual({
+      waiting: { lock: { id: "row-1" }, framePending: true },
+      afterReport: { lock: null, framePending: false },
+      adjustment: 0,
+    });
   });
 
   test("a reader who scrolls further than the view from where the list's own write landed resets the lock and the deferred frame", async ({

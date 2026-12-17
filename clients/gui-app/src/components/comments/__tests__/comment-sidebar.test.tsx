@@ -38,10 +38,7 @@ import {
   EpicSessionContext,
   handleHostIds,
 } from "@/lib/registries/epic-session-registry";
-import {
-  type EpicStreamClientFactory,
-  type OpenEpicStoreHandle,
-} from "@/stores/epics/open-epic/store";
+import { type OpenEpicStoreHandle } from "@/stores/epics/open-epic/store";
 import type { OpenedStoreForTest } from "@/stores/epics/open-epic/test-support/open-store-for-test";
 import { openStoreForTest } from "@/stores/epics/open-epic/test-support/open-store-for-test";
 import { useCommentThreadsStore } from "@/stores/comments/comment-threads-store";
@@ -56,6 +53,7 @@ import type { EpicStateStreamCallbacks } from "@traycer-clients/shared/host-tran
 import type { EpicStatusStreamCallbacks } from "@traycer-clients/shared/host-transport/epic-status-stream-client";
 import type { EpicLaneSelectionSources } from "@/stores/epics/open-epic/runtime/epic-replica-runtime";
 import { absentLaneUnaries } from "@/stores/epics/open-epic/test-support/absent-lane-unaries";
+import { silentLaneFactories } from "@/stores/epics/open-epic/test-support/lane-session-fixture";
 
 const EPIC_ID = "epic-1";
 const ARTIFACT_ID = "artifact-1";
@@ -192,10 +190,7 @@ beforeEach(() => {
   defaultEpicHandle = openStoreForTest({
     epicId: EPIC_ID,
     userId: "user-1",
-    factories: {
-      streamClientFactory: noopEpicStreamClientFactory,
-      laneSelection: null,
-    },
+    factories: silentLaneFactories(),
     writeCommand: null,
   });
   // Cloud-backed epics leave durability unset; only local lifecycle states
@@ -246,15 +241,6 @@ afterEach(() => {
     draftByEpicId: {},
     artifactByEpicId: {},
   });
-});
-
-const noopEpicStreamClientFactory: EpicStreamClientFactory = () => ({
-  applyUpdate: () => undefined,
-  awareness: () => undefined,
-  applyArtifactRoomUpdate: () => undefined,
-  artifactRoomAwareness: () => undefined,
-  retryMigration: () => undefined,
-  close: () => undefined,
 });
 
 /**
@@ -376,9 +362,6 @@ function openCommentRecordsLane(): {
     epicId: EPIC_ID,
     userId: "user-1",
     factories: {
-      streamClientFactory: () => {
-        throw new Error("legacy stream opened for a records-lane test");
-      },
       laneSelection,
     },
     writeCommand: null,
@@ -1629,10 +1612,7 @@ describe("<CommentSidebar /> local durability honesty", () => {
     epicHandle = openStoreForTest({
       epicId: EPIC_ID,
       userId: "user-1",
-      factories: {
-        streamClientFactory: noopEpicStreamClientFactory,
-        laneSelection: null,
-      },
+      factories: silentLaneFactories(),
       writeCommand: null,
     });
   });

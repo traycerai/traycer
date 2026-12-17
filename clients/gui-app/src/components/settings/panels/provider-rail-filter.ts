@@ -6,10 +6,7 @@
  * without rendering the pane, and so the rows, the empty state and the
  * result-count announcement all derive from ONE definition of "matches".
  */
-import type {
-  ProviderCliState,
-  ProviderId,
-} from "@traycer/protocol/host/provider-schemas";
+import type { ProviderId } from "@traycer/protocol/host/provider-schemas";
 import { providerDisplayName } from "@/lib/provider-ordering";
 
 export const PROVIDER_RAIL_STATUS = {
@@ -71,9 +68,14 @@ function matchesQuery(providerId: ProviderId, needle: string): boolean {
   return providerId.toLowerCase().includes(needle);
 }
 
-function matchesStatus(enabled: boolean, status: ProviderRailStatus): boolean {
+function matchesStatus(
+  enabled: boolean | undefined,
+  status: ProviderRailStatus,
+): boolean {
   if (status === PROVIDER_RAIL_STATUS.All) return true;
-  return status === PROVIDER_RAIL_STATUS.Enabled ? enabled : !enabled;
+  return status === PROVIDER_RAIL_STATUS.Enabled
+    ? enabled === true
+    : enabled === false;
 }
 
 /**
@@ -81,10 +83,12 @@ function matchesStatus(enabled: boolean, status: ProviderRailStatus): boolean {
  * identity) while no filter is active, so the common case costs nothing and
  * memoized consumers don't churn.
  */
-export function filterProviderRail(
-  providers: readonly ProviderCliState[],
-  view: ProviderRailView,
-): readonly ProviderCliState[] {
+export function filterProviderRail<
+  Row extends {
+    readonly enabled: boolean | undefined;
+    readonly providerId: ProviderId;
+  },
+>(providers: readonly Row[], view: ProviderRailView): readonly Row[] {
   if (!isProviderRailViewActive(view)) return providers;
   const needle = view.query.trim().toLowerCase();
   return providers.filter(

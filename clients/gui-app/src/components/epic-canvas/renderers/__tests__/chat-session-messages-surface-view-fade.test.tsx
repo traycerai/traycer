@@ -24,7 +24,6 @@ import {
   openStoreForTest,
   type OpenedStoreForTest,
 } from "@/stores/epics/open-epic/test-support/open-store-for-test";
-import type { EpicStreamClientFactory } from "@/stores/epics/open-epic/store";
 import { chatProjection } from "@/components/layout/tabs/side-strip/__tests__/warm-epic-fixture";
 import { makeMessageAt } from "@/components/chat/__tests__/chat-message-fixtures";
 import {
@@ -32,6 +31,7 @@ import {
   restoreLegendListTestClock,
 } from "@/components/chat/__tests__/legend-list-test-environment";
 import { useThemeLibraryStore } from "@/stores/settings/theme-library-store";
+import { silentLaneFactories } from "@/stores/epics/open-epic/test-support/lane-session-fixture";
 
 const EPIC_ID = "epic-fade";
 const CHAT_ID = "chat-fade";
@@ -58,15 +58,6 @@ const EMPTY_RESTORE: ChatRestoreContextValue = {
   accumulatedSetComplete: true,
   revertFileChanges: () => null,
 };
-
-const noopStreamClientFactory: EpicStreamClientFactory = () => ({
-  applyUpdate: () => undefined,
-  awareness: () => undefined,
-  applyArtifactRoomUpdate: () => undefined,
-  artifactRoomAwareness: () => undefined,
-  retryMigration: () => undefined,
-  close: () => undefined,
-});
 
 const SAMPLE_MESSAGES = [makeMessageAt(1, "user", Date.UTC(2026, 0, 1, 12, 0))];
 
@@ -243,10 +234,7 @@ describe("ChatSessionMessagesSurface view-switch transcript fade", () => {
     epicHandle = openStoreForTest({
       epicId: EPIC_ID,
       userId: null,
-      factories: {
-        streamClientFactory: noopStreamClientFactory,
-        laneSelection: null,
-      },
+      factories: silentLaneFactories(),
       writeCommand: null,
     });
     handleHostIds.set(epicHandle, HOST_ID);

@@ -1,3 +1,4 @@
+import { useTabsStore } from "@/stores/tabs/store";
 import {
   useCallback,
   useEffect,
@@ -219,12 +220,19 @@ export function useRouteHistorySearchState(
   // the gate and the viewport here, not from the flag the modal host
   // publishes, which a sibling mounted before it would not see yet.
   //
+  // A History tab the person opened from the modal is no such flash: it is
+  // History on the wide window, so its search is the memory, as the phone's
+  // page's is.
+  //
   // Nor once the person has left History: the page stays mounted with the
   // search it last had, and the memory may since hold what they typed on the
   // way out, which that older search must not overwrite.
   const gateOpen = useDefaultHostGateOpen();
   const isMobile = useIsMobileViewport();
-  const historyShowsAsModal = gateOpen && !isMobile;
+  const historyHeldAsTab = useTabsStore(
+    (state) => state.systemTabs.history?.openedAsTab === true,
+  );
+  const historyShowsAsModal = gateOpen && !isMobile && !historyHeldAsTab;
   const onHistoryRoute = useRouterState({
     select: (state) => isHistoryPath(state.location.pathname),
   });

@@ -74,6 +74,16 @@ function chatsSlice(entries: readonly ChatProjection[]): ChatsSlice {
 }
 
 describe("chatProjectionFromPendingCreation", () => {
+  it("projects the harness the record will state", () => {
+    const projection = chatProjectionFromPendingCreation(
+      retained({
+        pending: pendingCreation({ chatId: "c", harnessId: "codex" }),
+      }),
+    );
+
+    expect(projection.runSettingsSummary).toBe("codex");
+  });
+
   it("projects the submitted facts, with settings null, both timestamps at createdAt and no kind the host has not stated", () => {
     const projection = chatProjectionFromPendingCreation(
       retained({

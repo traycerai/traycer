@@ -20,6 +20,13 @@ import { workerListOpen } from "@/stores/task-bots/__tests__/worker-list-open-pr
 import { courierWorker } from "./courier-workers-fixture";
 
 const openTaskChat = vi.hoisted(() => vi.fn());
+vi.mock("@/components/courier/worker-models", async (importOriginal) => ({
+  ...(await importOriginal<
+    typeof import("@/components/courier/worker-models")
+  >()),
+  WorkerModelsReader: () => null,
+}));
+
 vi.mock("@/components/task-bots/task-panel/task-panel-open", () => ({
   openTaskChat,
 }));

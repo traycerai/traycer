@@ -916,3 +916,15 @@ since without its stamp it would draw as a second row of the agent's own call.
 No reader floor: an older chat-sync reader keeps the raw block,
 which its preserved variant re-emits verbatim. The legacy epic record is
 unchanged and never carries the key.
+
+### Trigger proposal (chat-sync 1.26)
+
+An optional `triggerProposal` on the host's own tool block describes one
+rule, its dismissal state and the set of installation keys the host observed
+or an explicit disconnected state. A reopened card must compare these keys
+with current offers before allowing a selection. A disconnected card first
+needs a connection decision. The block ID identifies the proposal. Older
+chat-sync readers preserve the raw block, so there is no reader floor. The
+legacy epic record is unchanged. Registered `chat.subscribe` lines keep
+their frozen leaves. Below 1.62, the host omits the
+completion and the row projection omits that block.

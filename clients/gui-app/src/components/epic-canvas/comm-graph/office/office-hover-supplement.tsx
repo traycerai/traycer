@@ -26,7 +26,12 @@ const STATUS_LABELS: Readonly<Record<OfficeAgentStatus, string>> = {
 
 export interface OfficeHoverSupplementProps {
   readonly status: OfficeAgentStatus;
-  readonly modelTier: OfficeModelTier;
+  /**
+   * The size class of the agent's model, or `null` when the model is not
+   * known: the line then names the status alone, though the desk is drawn
+   * with the ordinary monitor.
+   */
+  readonly modelTier: OfficeModelTier | null;
   /**
    * WHERE this agent is, in the words its own floor plan uses - its room, the
    * quiet stack, or wherever it has walked to. `null` before the first layout,
@@ -44,7 +49,8 @@ export function OfficeHoverSupplement(props: OfficeHoverSupplementProps) {
   return (
     <div data-testid="comm-graph-office-hover-supplement">
       <p className="text-ui-xs text-muted-foreground">
-        {STATUS_LABELS[status]} · {modelTier} model
+        {STATUS_LABELS[status]}
+        {modelTier === null ? null : ` · ${modelTier} model`}
       </p>
       {whereabouts === null ? null : (
         <p

@@ -1734,6 +1734,58 @@ describe("runStagedSandbox settling", () => {
       expect(stageOf().failure).toBeNull();
     });
 
+    it("waits for the current revision even when every item receipt is applied", async () => {
+      useStagedSandboxStore.getState().stage(surfaceKey, PERSONAL_NEW);
+      const { deps, clock } = harness({}, true);
+      const oldReceipt = {
+        ...statusOf(5, [item("variable", "REGION", "applied")]),
+        sandboxSettingsOperationId: "settings-op",
+        desiredRevision: 6,
+        receivedRevision: 6,
+      };
+      let reads = 0;
+
+      await run(false, {
+        ...deps,
+        readSettings: () =>
+          Promise.resolve(
+            reads++ === 0
+              ? oldReceipt
+              : {
+                  ...oldReceipt,
+                  appliedRevision: 6,
+                },
+          ),
+      });
+
+      expect(clock.sleeps).toBe(1);
+      expect(stageOf().phase).toBe("handoff");
+    });
+
+    it("fails a failed applying setup immediately despite old applied item receipts", async () => {
+      useStagedSandboxStore.getState().stage(surfaceKey, PERSONAL_NEW);
+      const { deps, clock } = harness({}, true);
+      const failedSetup = {
+        ...statusOf(5, [item("variable", "REGION", "applied")]),
+        sandboxSettingsOperationId: "settings-op",
+        desiredRevision: 6,
+        setup: { stage: "applying", state: "failed" },
+      };
+
+      await run(false, {
+        ...deps,
+        readSettings: () => Promise.resolve(failedSetup),
+      });
+
+      expect(clock.sleeps).toBe(0);
+      expect(stageOf().failure).toEqual({
+        kind: "settings",
+        code: "SBX-0520",
+        steps: { applied: [], notApplied: ["Sandbox setup"] },
+      });
+      expect(stageOf().phase).toBe("creating");
+    });
+
     it.each([
       ["a read that failed", () => Promise.resolve(null)],
       [

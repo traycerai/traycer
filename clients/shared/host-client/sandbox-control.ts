@@ -1,5 +1,6 @@
 import type { HostSandboxState } from "@traycer/protocol/host/host-status";
 import {
+  SANDBOX_ANSWER_ONCE_RECORDED_KEY,
   SANDBOX_CAPACITY_WAIT_CANCELLED,
   SANDBOX_REFUSAL_CODE_FROZEN,
   SANDBOX_REFUSAL_CODE_INSUFFICIENT_CREDIT,
@@ -7,6 +8,7 @@ import {
   SANDBOX_REFUSAL_CODE_PROVIDER_UNAVAILABLE,
   SANDBOX_REFUSAL_CODE_SHAPE_NOT_OFFERED,
   SANDBOX_REFUSAL_CODE_PROVIDER_FAILED,
+  SANDBOX_IMAGE_VERIFICATION_FAILURE_CODE,
   SANDBOX_START_SLOT_UNAVAILABLE,
   SANDBOX_RESUME_SLOT_UNAVAILABLE,
   SANDBOX_REFUSAL_CODE_TRANSITION_CONFLICT,
@@ -21,6 +23,7 @@ import {
   sandboxLifecycleVerbResponseSchema,
   sandboxListResponseSchema,
   sandboxRefusalBodySchema,
+  isSandboxImageVerificationFailure,
   sandboxUpdatePolicyResponseSchema,
   userSandboxCostSchema,
   type SandboxAutomationOpenTarget,
@@ -185,7 +188,12 @@ export type SandboxAutomationOpenFetchResult =
  * moving at the server's deadline).
  */
 export type SandboxVerbFetchResult =
-  | { readonly kind: "ok"; readonly settled: boolean }
+  | {
+      readonly kind: "ok";
+      readonly settled: boolean;
+      /** A destroy's answered row, absent when its body did not carry one. */
+      readonly sandbox?: SandboxSummary;
+    }
   | SandboxControlFailure;
 
 export type SandboxCancelWakeFetchResult =
@@ -203,6 +211,8 @@ export type SandboxLifecycleVerbFetchResult =
       readonly kind: "ok";
       readonly settled: boolean;
       readonly state: HostSandboxState | null;
+      /** The validated row from the 200/202 body, absent when it did not parse. */
+      readonly sandbox?: SandboxSummary;
       readonly wakeOperationId?: string;
     }
   | SandboxControlFailure;
@@ -917,6 +927,8 @@ function parseCreate(raw: RawCall): SandboxCreateFetchResult {
  * `ok`; the list shows the rest), `404 sandbox_not_found` when it is already
  * gone, which the caller decides how to read. `onlyIfIdle` asks the server
  * to refuse unless its state CAS still starts from suspended or stopped.
+ * `answerOnceRecorded` asks it to answer once the destroy is recorded; the
+ * answer's row, when it carries one, comes back as `sandbox`.
  */
 export async function destroySandboxViaHttp(
   serverBaseUrl: string,
@@ -924,6 +936,7 @@ export async function destroySandboxViaHttp(
   proxyToken: string | null,
   sandboxId: string,
   onlyIfIdle: boolean,
+  answerOnceRecorded: boolean | void,
 ): Promise<SandboxVerbFetchResult> {
   if (!SANDBOX_ID_PATTERN.test(sandboxId)) return INVALID_SANDBOX_ID;
   const raw = await call(
@@ -933,7 +946,10 @@ export async function destroySandboxViaHttp(
     ),
     {
       method: "DELETE",
-      body: null,
+      body:
+        answerOnceRecorded === true
+          ? JSON.stringify({ [SANDBOX_ANSWER_ONCE_RECORDED_KEY]: true })
+          : null,
       timeoutMs: SANDBOX_DESTROY_FETCH_TIMEOUT_MS,
     },
     bearerToken,
@@ -941,7 +957,16 @@ export async function destroySandboxViaHttp(
   );
   if (raw.kind === "network-error") return raw;
   if (!isSuccess(raw.status)) return failureOf(raw.status, raw.body);
-  return { kind: "ok", settled: raw.status !== 202 };
+  const parsed = sandboxLifecycleVerbResponseSchema.safeParse(raw.body);
+  const sandbox =
+    parsed.success && parsed.data.sandbox.id === sandboxId
+      ? parsed.data.sandbox
+      : null;
+  return {
+    kind: "ok",
+    settled: raw.status !== 202,
+    ...(sandbox === null ? {} : { sandbox }),
+  };
 }
 
 /**
@@ -1068,6 +1093,7 @@ export async function runSandboxVerbViaHttp(
   gesture: SandboxVerbGesture | null,
   timeoutMs: number,
   waitForCapacity: boolean | void,
+  answerOnceRecorded: boolean | void,
 ): Promise<SandboxLifecycleVerbFetchResult> {
   return runSandboxVerbViaHttpWithSignal(
     serverBaseUrl,
@@ -1079,6 +1105,7 @@ export async function runSandboxVerbViaHttp(
     timeoutMs,
     null,
     waitForCapacity,
+    answerOnceRecorded,
   );
 }
 
@@ -1092,6 +1119,7 @@ export async function runSandboxVerbViaHttpWithSignal(
   timeoutMs: number,
   signal: AbortSignal | null,
   waitForCapacity: boolean | void,
+  answerOnceRecorded: boolean | void,
 ): Promise<SandboxLifecycleVerbFetchResult> {
   if (!SANDBOX_ID_PATTERN.test(sandboxId)) return INVALID_SANDBOX_ID;
   const raw = await call(
@@ -1102,6 +1130,9 @@ export async function runSandboxVerbViaHttpWithSignal(
         ...(gesture === null ? {} : { gesture }),
         ...(waitForCapacity === true && (verb === "start" || verb === "resume")
           ? { waitForCapacity: true }
+          : {}),
+        ...(answerOnceRecorded === true
+          ? { [SANDBOX_ANSWER_ONCE_RECORDED_KEY]: true }
           : {}),
       }),
       signal,
@@ -1124,6 +1155,7 @@ export async function runSandboxVerbViaHttpWithSignal(
     kind: "ok",
     settled: raw.status !== 202,
     state: sandbox?.state ?? null,
+    ...(sandbox === null ? {} : { sandbox }),
     ...(sandbox?.wakeOperationId === undefined
       ? {}
       : { wakeOperationId: sandbox.wakeOperationId }),
@@ -1439,13 +1471,47 @@ export const SANDBOX_FROZEN_MESSAGE =
 /** Said with no remedy, where the reader cannot buy credits or the sandbox may not be theirs. */
 export const SANDBOX_OUT_OF_CREDITS = "This sandbox is out of credits.";
 
-export function sandboxWakeCapacityRefusalMessage(
+/** A create or a Resume refused because the sandbox image failed verification. */
+const SANDBOX_IMAGE_VERIFICATION_CREATE_LINE =
+  "The sandbox image failed verification. It couldn't start.";
+
+/** A sandbox that is stopped because its image failed verification. */
+const SANDBOX_IMAGE_VERIFICATION_STOPPED_LINE =
+  "The sandbox image failed verification. The sandbox was stopped.";
+
+/**
+ * The sentence for a refused image verification, by what was refused. A
+ * refused Start leaves the sandbox stopped; a refused create or Resume does
+ * not (a Resume leaves it suspended). A retry is refused the same way, so
+ * neither sentence promises one.
+ */
+export function sandboxImageVerificationMessage(
+  failureCode: string | null | undefined,
+): string | null {
+  return failureCode === `start:${SANDBOX_IMAGE_VERIFICATION_FAILURE_CODE}`
+    ? SANDBOX_IMAGE_VERIFICATION_STOPPED_LINE
+    : isSandboxImageVerificationFailure(failureCode)
+      ? SANDBOX_IMAGE_VERIFICATION_CREATE_LINE
+      : null;
+}
+
+/** The sentence for a row that rests stopped, whichever verb was refused. */
+export function sandboxImageVerificationStoppedMessage(
+  failureCode: string | null | undefined,
+): string | null {
+  return isSandboxImageVerificationFailure(failureCode)
+    ? SANDBOX_IMAGE_VERIFICATION_STOPPED_LINE
+    : null;
+}
+
+/** What a refused wake says: no room, or an image that failed verification. */
+export function sandboxWakeRefusalMessage(
   failureCode: string | null | undefined,
 ): string | null {
   return failureCode === SANDBOX_START_SLOT_UNAVAILABLE ||
     failureCode === SANDBOX_RESUME_SLOT_UNAVAILABLE
     ? "No room to start this sandbox right now. Try again in a few minutes."
-    : null;
+    : sandboxImageVerificationMessage(failureCode);
 }
 
 /**

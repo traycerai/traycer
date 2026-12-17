@@ -101,7 +101,6 @@ vi.mock("@/lib/epic-selectors", () => ({
   useEpicAgentActivityTiers: () => new Map<string, string>(),
   // Read by the archive rule the Show facet brings with it.
   useEpicArchivedNodeIds: (): ReadonlyArray<string> => [],
-  useEpicChatHarnessId: () => null,
   // `type` matters here and not in the sibling list suite: the fuzzy title
   // search reads it to decide which nodes are searchable at all.
   useEpicTreeIndex: () => ({
@@ -152,9 +151,6 @@ vi.mock("@/components/epic-canvas/mobile/use-switcher-activate", () => ({
 }));
 vi.mock("@/components/epic-canvas/mobile/switcher-row-actions", () => ({
   SwitcherRowActions: () => null,
-}));
-vi.mock("@/components/epic-canvas/mobile/switcher-agent-icon", () => ({
-  SwitcherAgentIcon: () => null,
 }));
 vi.mock("@/components/epic-canvas/mobile/switcher-create-actions", () => ({
   SwitcherNewArtifactMenu: () => (

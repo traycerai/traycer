@@ -1,13 +1,9 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { act, cleanup, render, waitFor } from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import * as Y from "yjs";
 import type { ReactNode } from "react";
 import type { JsonContent } from "@traycer/protocol/common/registry";
-import type { SnapshotMetaEpic } from "@traycer/protocol/host/epic/snapshot-meta";
-import type { WirePermissionRole } from "@traycer/protocol/host/epic/unary-schemas";
 import type { ChatRunSettings } from "@traycer/protocol/host/agent/gui/subscribe";
-import type { EpicStreamCallbacks } from "@traycer-clients/shared/host-transport/epic-stream-client";
 import { TestEpicSessionTab } from "@/lib/registries/test-support/test-epic-session-tab";
 import { EpicSessionGate } from "@/providers/epic-session-gate";
 import { __getOpenEpicRegistryForTests } from "@/lib/registries/epic-session-registry";
@@ -16,6 +12,19 @@ import {
   getEpicRuntimeWorkerFactoryOverride,
 } from "@/lib/registries/epic-runtime-worker-factory-slot";
 import { createInProcessEpicRuntimeWorker } from "@/stores/epics/open-epic/test-support/in-process-epic-runtime-worker";
+import {
+  answeringWorkspaceContext,
+  createLaneSessionDriver,
+  emptyWorkspaceContext,
+  laneStateSnapshot,
+  laneStatusSnapshot,
+  laneTask,
+  listChatRecords,
+  listedChatRecord,
+  LIVE_TASK,
+  type LanePermissionRole,
+  type LaneSessionDriver,
+} from "@/stores/epics/open-epic/test-support/lane-session-fixture";
 import type { RuntimeWorkerLike } from "@/stores/epics/open-epic/runtime/worker/spawn-epic-runtime-worker";
 import { startSideChat } from "@/lib/commands/actions/start-side-chat";
 import { openAskedThread } from "@/lib/bots-in-tasks/start-thread";
@@ -160,41 +169,6 @@ function renderWithProviders(children: ReactNode): QueryClient {
   return queryClient;
 }
 
-function makeMeta(
-  permissionRole: WirePermissionRole | "supervisor" | null,
-): SnapshotMetaEpic {
-  // `"supervisor"` stands for a role nothing recognises. It never parses on the
-  // wire, so it is handed over the way a decoder that let it through would.
-  const meta: SnapshotMetaEpic = {
-    schemaVersion: "1.0",
-    epicLight:
-      permissionRole === null
-        ? null
-        : {
-            id: EPIC_ID,
-            title: "New Epic",
-            initialUserPrompt: "",
-            ticketCount: 0,
-            specCount: 0,
-            storyCount: 0,
-            reviewCount: 0,
-            status: "open",
-            createdAt: 0,
-            updatedAt: 0,
-            createdBy: USER_ID,
-            version: "1",
-          },
-    permissionRole: null,
-    repos: [],
-    workspaces: [],
-    repoMapping: [],
-    workspaceFolders: [],
-    unresolvedRepos: [],
-    hostStateVectorBase64: "AA==",
-  };
-  return Object.assign(meta, { permissionRole });
-}
-
 function registerPendingHandoff(): void {
   registerPendingHandoffCreatedAt(Date.now());
 }
@@ -218,22 +192,87 @@ function registerPendingHandoffCreatedAt(createdAt: number): void {
   });
 }
 
-function seedDocWithChat(doc: Y.Doc, chatId: string): void {
-  const epic = doc.getMap("epic");
-  const chat = new Y.Map<unknown>();
-  chat.set("id", chatId);
-  chat.set("userId", USER_ID);
-  chat.set("title", "New chat");
-  chat.set("parentId", null);
-  chat.set("createdAt", 2);
-  chat.set("updatedAt", 2);
-  chat.set("type", "gui");
-  chat.set("messages", new Y.Array());
-  const chats = new Y.Map<unknown>();
-  chats.set(chatId, chat);
-  epic.set("title", "New Epic");
-  epic.set("artifacts", new Y.Map());
-  epic.set("chats", chats);
+/**
+ * The host lists a chat it created: a registry row at revision 1, with the
+ * kind the create gave it and, for a thread, the bot it belongs to.
+ */
+function listChat(
+  chatId: string,
+  identity:
+    | { readonly chatKind: "bot" }
+    | { readonly chatKind: "thread"; readonly threadOf: string },
+): void {
+  const handle = __getOpenEpicRegistryForTests().peek(EPIC_ID);
+  if (handle === null) throw new Error("expected the task's session");
+  listChatRecords(handle, [
+    {
+      ...listedChatRecord({
+        chatId,
+        title: "New chat",
+        parentChatId: identity.chatKind === "thread" ? identity.threadOf : null,
+        ownerUserId: USER_ID,
+        originHostId: HOST_ID,
+        docResident: false,
+      }),
+      createdAt: 2,
+      updatedAt: 2,
+      ...identity,
+    },
+  ]);
+}
+
+/** The records answer arrives; the status answer, with the role, has not yet. */
+function deliverRecordsLead(lanes: LaneSessionDriver): void {
+  lanes.stateCallbacks().onSnapshot(
+    laneStateSnapshot({
+      authorityEpoch: "epoch-1",
+      basis: "cold",
+      position: 0,
+      title: "New Epic",
+      artifactRecords: [],
+      deletedArtifacts: [],
+      commentThreads: [],
+    }),
+  );
+}
+
+function serveTask(
+  lanes: LaneSessionDriver,
+  permissionRole: LanePermissionRole,
+): void {
+  lanes.serve(laneTask({ title: "New Epic", permissionRole }));
+}
+
+/** The status and records snapshots, after the lanes have opened. */
+function deliverLeadSnapshots(
+  lanes: LaneSessionDriver,
+  permissionRole: LanePermissionRole,
+): void {
+  lanes.statusCallbacks().onSnapshot(
+    laneStatusSnapshot({
+      authorityEpoch: "epoch-1",
+      permissionRole,
+      deletion: LIVE_TASK,
+      chatMigrationGeneration: null,
+    }),
+    true,
+  );
+  lanes.stateCallbacks().onSnapshot(
+    laneStateSnapshot({
+      authorityEpoch: "epoch-1",
+      basis: "cold",
+      position: 0,
+      title: "New Epic",
+      artifactRecords: [],
+      deletedArtifacts: [],
+      commentThreads: [],
+    }),
+  );
+}
+
+function openConnection(lanes: LaneSessionDriver): void {
+  lanes.statusCallbacks().onConnectionStatus("open", null, null, null);
+  lanes.stateCallbacks().onConnectionStatus("open", null, null, null);
 }
 
 function resetCanvasStore(): void {
@@ -268,13 +307,18 @@ function canvasChatTabs() {
 }
 
 describe("initial chat handoff route coordinator", () => {
-  let callbacks: EpicStreamCallbacks | null = null;
+  let driver: LaneSessionDriver | null = null;
+
+  function openedLanes(): LaneSessionDriver {
+    if (driver === null) throw new Error("expected the session's lanes");
+    return driver;
+  }
   /** The jsdom setup file's coreless worker, put back in `afterEach`. */
   let previousWorkerFactory: (() => RuntimeWorkerLike) | null = null;
 
   beforeEach(() => {
     window.localStorage.clear();
-    callbacks = null;
+    driver = null;
     testState.events.length = 0;
     testState.request.mockClear();
     testState.navigateNested.mockClear();
@@ -294,28 +338,25 @@ describe("initial chat handoff route coordinator", () => {
       contextMetadata: { userId: USER_ID, username: "Owner" },
     });
     previousWorkerFactory = getEpicRuntimeWorkerFactoryOverride();
-    // A FRESH helper per spawn, supplied at the WORKER seam: a stream factory
-    // built on MAIN cannot cross `postMessage` to a runtime living in the
-    // worker, so it goes to the worker's own composition. The factory body is
-    // unchanged, and it still records `epic.subscribe` on the same
-    // `testState.events` timeline the handoff assertions read.
-    __setEpicRuntimeWorkerFactoryForTests(() =>
-      createInProcessEpicRuntimeWorker({
-        streamClientFactory: (_epicId, nextCallbacks) => {
-          testState.events.push("epic.subscribe");
-          callbacks = nextCallbacks;
-          return {
-            applyUpdate: () => undefined,
-            awareness: () => undefined,
-            applyArtifactRoomUpdate: () => undefined,
-            artifactRoomAwareness: () => undefined,
-            retryMigration: () => undefined,
-            close: () => undefined,
-          };
+    // A FRESH driver per spawn, supplied at the WORKER seam. Its lane open is
+    // recorded on the same `testState.events` timeline the handoff assertions
+    // read.
+    __setEpicRuntimeWorkerFactoryForTests(() => {
+      const spawned = createLaneSessionDriver({
+        unaries: answeringWorkspaceContext(
+          emptyWorkspaceContext({
+            epicId: EPIC_ID,
+            title: "New Epic",
+            permissionRole: "owner",
+          }),
+        ),
+        onLanesOpened: () => {
+          testState.events.push("epic lanes open");
         },
-        laneSelection: null,
-      }).createWorker(),
-    );
+      });
+      driver = spawned;
+      return createInProcessEpicRuntimeWorker(spawned.factories).createWorker();
+    });
   });
 
   afterEach(() => {
@@ -345,18 +386,13 @@ describe("initial chat handoff route coordinator", () => {
       </TestEpicSessionTab>,
     );
 
-    expect(testState.events).toEqual(["epic.subscribe"]);
-    if (callbacks === null) throw new Error("expected epic callbacks");
-    const epicCallbacks = callbacks;
+    expect(testState.events).toEqual(["epic lanes open"]);
+    const lanes = openedLanes();
 
     // Owner snapshot with no chat seeded yet (epic.create's chat write has not
     // projected). The hook eager-opens the tab but must not create a chat.
     act(() => {
-      epicCallbacks.onConnectionStatus("open", null, true, null);
-      epicCallbacks.onSnapshot(
-        makeMeta("owner"),
-        Y.encodeStateAsUpdate(new Y.Doc()),
-      );
+      serveTask(lanes, "owner");
     });
 
     await waitFor(() => {
@@ -376,7 +412,7 @@ describe("initial chat handoff route coordinator", () => {
       "epic.createChat",
       expect.anything(),
     );
-    expect(testState.events).toEqual(["epic.subscribe"]);
+    expect(testState.events).toEqual(["epic lanes open"]);
     // No chat projected yet → still pending.
     expect(handoffStatus()).toBe("pending");
     queryClient.clear();
@@ -391,14 +427,11 @@ describe("initial chat handoff route coordinator", () => {
         </EpicSessionGate>
       </TestEpicSessionTab>,
     );
-    if (callbacks === null) throw new Error("expected epic callbacks");
-    const epicCallbacks = callbacks;
+    const lanes = openedLanes();
 
-    const donor = new Y.Doc();
-    seedDocWithChat(donor, CHAT_ID);
     act(() => {
-      epicCallbacks.onConnectionStatus("open", null, true, null);
-      epicCallbacks.onSnapshot(makeMeta("owner"), Y.encodeStateAsUpdate(donor));
+      serveTask(lanes, "owner");
+      listChat(CHAT_ID, { chatKind: "bot" });
     });
 
     await waitFor(() => {
@@ -427,7 +460,7 @@ describe("initial chat handoff route coordinator", () => {
     queryClient.clear();
   });
 
-  it("does not advance while the epic is still loading or the snapshot names a role nothing recognises", async () => {
+  it("does not advance while the epic is still loading or the snapshot states no role", async () => {
     registerPendingHandoff();
     const queryClient = renderWithProviders(
       <TestEpicSessionTab epicId={EPIC_ID} tabId={EPIC_ID}>
@@ -436,22 +469,28 @@ describe("initial chat handoff route coordinator", () => {
         </EpicSessionGate>
       </TestEpicSessionTab>,
     );
-    if (callbacks === null) throw new Error("expected epic callbacks");
-    const epicCallbacks = callbacks;
+    const lanes = openedLanes();
 
-    const donor = new Y.Doc();
-    seedDocWithChat(donor, CHAT_ID);
+    // Live and loaded, the chat listed, the role still pending: the lanes are
+    // open and the records answer has landed, the status answer has not.
     act(() => {
-      epicCallbacks.onConnectionStatus("open", null, true, null);
-      // A role nothing recognises decodes to no role, which is not
-      // `epicReady`, so adoption must not advance the handoff.
-      epicCallbacks.onSnapshot(
-        makeMeta("supervisor"),
-        Y.encodeStateAsUpdate(donor),
-      );
+      openConnection(lanes);
+      deliverRecordsLead(lanes);
+      listChat(CHAT_ID, { chatKind: "bot" });
     });
-
-    await Promise.resolve();
+    await waitFor(() => {
+      const state = __getOpenEpicRegistryForTests()
+        .peek(EPIC_ID)
+        ?.store.getState();
+      expect(state?.chats.byId[CHAT_ID]).toBeDefined();
+      expect(state?.snapshotLoaded).toBe(true);
+      expect(state?.connectionStatus).toBe("open");
+    });
+    expect(
+      __getOpenEpicRegistryForTests().peek(EPIC_ID)?.store.getState()
+        .permissionRole,
+    ).toBeNull();
+    await act(async () => {});
     expect(handoffStatus()).toBe("pending");
     queryClient.clear();
   });
@@ -465,17 +504,11 @@ describe("initial chat handoff route coordinator", () => {
         </EpicSessionGate>
       </TestEpicSessionTab>,
     );
-    if (callbacks === null) throw new Error("expected epic callbacks");
-    const epicCallbacks = callbacks;
+    const lanes = openedLanes();
 
-    const donor = new Y.Doc();
-    seedDocWithChat(donor, CHAT_ID);
     act(() => {
-      epicCallbacks.onConnectionStatus("open", null, true, null);
-      epicCallbacks.onSnapshot(
-        makeMeta("viewer"),
-        Y.encodeStateAsUpdate(donor),
-      );
+      serveTask(lanes, "viewer");
+      listChat(CHAT_ID, { chatKind: "bot" });
     });
 
     await waitFor(() => {
@@ -493,8 +526,7 @@ describe("initial chat handoff route coordinator", () => {
         </EpicSessionGate>
       </TestEpicSessionTab>,
     );
-    if (callbacks === null) throw new Error("expected epic callbacks");
-    const epicCallbacks = callbacks;
+    const lanes = openedLanes();
 
     // The coordinator's first transition opens the tile as soon as it
     // mounts (handoffChatId is registered pre-render) - through the
@@ -521,11 +553,9 @@ describe("initial chat handoff route coordinator", () => {
     // projectedChatTitle change) and the follow-on pending -> waitingChat
     // status advance. Neither may re-open / re-navigate the already-open
     // tile.
-    const donor = new Y.Doc();
-    seedDocWithChat(donor, CHAT_ID);
     act(() => {
-      epicCallbacks.onConnectionStatus("open", null, true, null);
-      epicCallbacks.onSnapshot(makeMeta("owner"), Y.encodeStateAsUpdate(donor));
+      serveTask(lanes, "owner");
+      listChat(CHAT_ID, { chatKind: "bot" });
     });
 
     await waitFor(() => {
@@ -599,17 +629,12 @@ describe("initial chat handoff route coordinator", () => {
         </EpicSessionGate>
       </TestEpicSessionTab>,
     );
-    if (callbacks === null) throw new Error("expected epic callbacks");
-    const epicCallbacks = callbacks;
+    const lanes = openedLanes();
 
     // Owner snapshot, live connection, and NO chat in the projection: the
     // epic is ready and the chat still is not there.
     act(() => {
-      epicCallbacks.onConnectionStatus("open", null, true, null);
-      epicCallbacks.onSnapshot(
-        makeMeta("owner"),
-        Y.encodeStateAsUpdate(new Y.Doc()),
-      );
+      serveTask(lanes, "owner");
     });
 
     await waitFor(() => {
@@ -638,9 +663,9 @@ describe("initial chat handoff route coordinator", () => {
     // timer callback is a macrotask, React's effect cleanup lands on commit.
     // The scope-keyed `markFailed` would then kill the replacement's fresh,
     // still-pending handoff. To pin that interleaving deterministically the
-    // epic mounts under REAL timers with the connection still closed (the
-    // deadline effect gates on `epicReady`, so nothing is armed yet), then the
-    // open transition arms the already-expired deadline under FAKE timers, and
+    // epic mounts under REAL timers with its lanes open but nothing served
+    // (the deadline effect gates on `epicReady`, so nothing is armed yet), then
+    // serving the task arms the already-expired deadline under FAKE timers, and
     // the replacement lands and the original deadline fires inside one act
     // block - before any effect cleanup can run.
     registerPendingHandoffCreatedAt(Date.now() - 120_000);
@@ -651,18 +676,14 @@ describe("initial chat handoff route coordinator", () => {
         </EpicSessionGate>
       </TestEpicSessionTab>,
     );
-    if (callbacks === null) throw new Error("expected epic callbacks");
-    const epicCallbacks = callbacks;
+    const lanes = openedLanes();
 
-    // Snapshot only - the connection stays closed so `epicReady` holds the
-    // deadline back while the session gate settles on real timers. The
+    // The lanes open with nothing served yet - no role, so `epicReady` holds
+    // the deadline back while the session settles on real timers. The
     // eager-open of the canvas tab has no readiness gate, so it doubles as the
     // "coordinator is mounted and its effects ran" signal.
     act(() => {
-      epicCallbacks.onSnapshot(
-        makeMeta("owner"),
-        Y.encodeStateAsUpdate(new Y.Doc()),
-      );
+      openConnection(lanes);
     });
     await waitFor(() => {
       expect(canvasChatTabs().filter((tab) => tab.id === CHAT_ID)).toHaveLength(
@@ -671,13 +692,14 @@ describe("initial chat handoff route coordinator", () => {
     });
     expect(handoffStatus()).toBe("pending");
 
-    // Arm the expired deadline under fake timers: the open transition re-runs
-    // the deadline effect, which sees an already-passed deadline and arms a
-    // 0ms timer this test now controls.
+    // Arm the expired deadline under fake timers: serving the task re-runs the
+    // deadline effect, which sees an already-passed deadline and arms a 0ms
+    // timer this test now controls - the only timer the serve arms.
     vi.useFakeTimers();
     act(() => {
-      epicCallbacks.onConnectionStatus("open", null, true, null);
+      deliverLeadSnapshots(lanes, "owner");
     });
+    expect(vi.getTimerCount()).toBe(1);
 
     act(() => {
       useInitialChatHandoffStore.getState().register({
@@ -730,14 +752,9 @@ describe("initial chat handoff route coordinator", () => {
         </EpicSessionGate>
       </TestEpicSessionTab>,
     );
-    if (callbacks === null) throw new Error("expected epic callbacks");
-    const epicCallbacks = callbacks;
+    const lanes = openedLanes();
     act(() => {
-      epicCallbacks.onSnapshot(
-        makeMeta("owner"),
-        Y.encodeStateAsUpdate(new Y.Doc()),
-      );
-      epicCallbacks.onConnectionStatus("open", null, true, null);
+      serveTask(lanes, "owner");
     });
     await act(async () => {
       await vi.advanceTimersByTimeAsync(0);
@@ -782,15 +799,10 @@ describe("initial chat handoff route coordinator", () => {
         </EpicSessionGate>
       </TestEpicSessionTab>,
     );
-    if (callbacks === null) throw new Error("expected epic callbacks");
-    const epicCallbacks = callbacks;
+    const lanes = openedLanes();
 
     act(() => {
-      epicCallbacks.onConnectionStatus("open", null, true, null);
-      epicCallbacks.onSnapshot(
-        makeMeta("owner"),
-        Y.encodeStateAsUpdate(new Y.Doc()),
-      );
+      serveTask(lanes, "owner");
     });
 
     await waitFor(() => {
@@ -832,7 +844,7 @@ describe("initial chat handoff route coordinator", () => {
         </EpicSessionGate>
       </TestEpicSessionTab>,
     );
-    if (callbacks === null) throw new Error("expected epic callbacks");
+    openedLanes();
 
     // Wait for the coordinator to mount and its canvas-handoff effect to
     // run at least once - the pending-create mark fires regardless of
@@ -859,14 +871,9 @@ describe("initial chat handoff route coordinator", () => {
         </EpicSessionGate>
       </TestEpicSessionTab>,
     );
-    if (callbacks === null) throw new Error("expected epic callbacks");
-    const epicCallbacks = callbacks;
+    const lanes = openedLanes();
     act(() => {
-      epicCallbacks.onConnectionStatus("open", null, true, null);
-      epicCallbacks.onSnapshot(
-        makeMeta("owner"),
-        Y.encodeStateAsUpdate(new Y.Doc()),
-      );
+      serveTask(lanes, "owner");
     });
 
     // The real action asks the question in a new thread of a bot, and opens
@@ -900,6 +907,8 @@ describe("initial chat handoff route coordinator", () => {
             ownerUserId: USER_ID,
           });
         },
+        // Only a bare `/btw` opens its thread once it is made.
+        openCreated: () => undefined,
       },
     });
     const create = creates.at(0);
@@ -927,10 +936,8 @@ describe("initial chat handoff route coordinator", () => {
     expect(threadTabs()).toEqual([]);
 
     // The thread arrives in the task: it is not opened again anywhere.
-    const donor = new Y.Doc();
-    seedDocWithChat(donor, threadId);
     act(() => {
-      epicCallbacks.onSnapshot(makeMeta("owner"), Y.encodeStateAsUpdate(donor));
+      listChat(threadId, { chatKind: "thread", threadOf: "bot-1" });
     });
     await waitFor(() => {
       expect(handoffStatus()).toBe("waitingChat");

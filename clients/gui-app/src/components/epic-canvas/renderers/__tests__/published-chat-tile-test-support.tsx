@@ -720,10 +720,16 @@ vi.mock("@/components/epic-canvas/renderers/chat-tile", async () => {
     },
     // The real actions run the clone offer, like the container below; their
     // own buttons are pinned by `dead-tile-banner-container.test.tsx`.
-    SandboxEndActions: (props: { readonly sourceHostId: string }) => (
+    SandboxEndActions: (props: {
+      readonly sourceHostId: string;
+      readonly sourceOwnerUserId: string;
+      readonly publishedSourceListing: CloudChatSummary | null;
+    }) => (
       <span
         data-testid="sandbox-end-actions"
         data-source-host={props.sourceHostId}
+        data-source-owner={props.sourceOwnerUserId}
+        data-source-harness={props.publishedSourceListing?.runSettingsSummary}
       />
     ),
     // Stubbed at the container boundary - the real container runs the clone

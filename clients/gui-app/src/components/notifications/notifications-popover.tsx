@@ -31,9 +31,18 @@ import {
   useRecentFeedItems,
 } from "@/hooks/notifications/use-notification-feed-items";
 import { NeedsYouItem } from "@/components/notifications/needs-you-item";
+import { SkillChangeLineItem } from "@/components/notifications/skill-change-line-item";
 import { SkillReviewItem } from "@/components/notifications/skill-review-item";
-import { openSkillReview } from "@/components/settings/skill-store/open-skills-page";
+import {
+  openSkill,
+  openSkillActivity,
+} from "@/components/settings/skill-store/open-skills-page";
 import { PERSONAL_CONFIGURATION_ID } from "@/lib/settings-environment-pages";
+import {
+  skillChangeFeedId,
+  useSkillChangeLines,
+  type SkillChangeLine,
+} from "@/stores/notifications/skill-change-lines-store";
 import {
   skillReviewFeedId,
   useSkillReviewRequests,
@@ -380,6 +389,7 @@ export function NotificationsPopover(
   // No notification row stands for a skill request, so the center draws
   // them under Needs you too, where the drawer draws its prompts.
   const skillRequests = useSkillReviewRequests();
+  const skillChangeLines = useSkillChangeLines();
   const allAttentionIds = useAttentionNotificationIds();
   const allRecentIds = useRecentNotificationIds();
   const attentionIds = useWithoutNeedsYouRows(allAttentionIds, needsYouItems);
@@ -492,17 +502,19 @@ export function NotificationsPopover(
     [setOpen, shellRef],
   );
 
-  // Combined render order (Needs you in the Notifications drawer, then Attention, then
-  // Recent) - must match DOM order exactly, since scroll anchoring measures
-  // rows by this sequence and arrivals count the rows it names.
+  // Combined render order (Needs you, then Changed without approval, then
+  // Attention, then Recent) - must match DOM order exactly, since scroll
+  // anchoring measures rows by this sequence and arrivals count the rows it
+  // names.
   const orderedFeedIds = useMemo(
     () => [
       ...needsYouItems.map((item) => item.row.feedId),
       ...skillRequests.map(skillReviewFeedId),
+      ...skillChangeLines.map(skillChangeFeedId),
       ...attentionIds,
       ...recentIds,
     ],
-    [needsYouItems, skillRequests, attentionIds, recentIds],
+    [needsYouItems, skillRequests, skillChangeLines, attentionIds, recentIds],
   );
   const {
     scrollRef: feedScrollRef,
@@ -686,18 +698,27 @@ export function NotificationsPopover(
   const handleReview = useCallback(
     (request: SkillReviewRequest) => {
       onNavigate();
-      openSkillReview(
+      openSkill(
         {
           environmentId: request.environmentId,
           name: request.environmentName,
           personal: request.configurationId === PERSONAL_CONFIGURATION_ID,
         },
-        {
-          environmentId: request.environmentId,
-          skillId: request.skill.skillId,
-          version: request.change.version,
-        },
+        request.skill.skillId,
+        { kind: "review", version: request.change.version },
       );
+    },
+    [onNavigate],
+  );
+
+  const handleOpenSkillChanges = useCallback(
+    (line: SkillChangeLine) => {
+      onNavigate();
+      openSkillActivity({
+        environmentId: line.environmentId,
+        name: line.environmentName,
+        personal: line.configurationId === PERSONAL_CONFIGURATION_ID,
+      });
     },
     [onNavigate],
   );
@@ -718,7 +739,8 @@ export function NotificationsPopover(
   const isFiltered =
     unreadOnly || categories.size < ALL_NOTIFICATION_CATEGORIES.size;
   const isEmpty = fullOccurrenceOrder.length === 0;
-  const nothingToShow = isEmpty && skillRequests.length === 0;
+  const skillItemCount = skillRequests.length + skillChangeLines.length;
+  const nothingToShow = isEmpty && skillItemCount === 0;
   const isRecentFilteredEmpty =
     !isEmpty && recentIds.length === 0 && isFiltered;
 
@@ -827,6 +849,12 @@ export function NotificationsPopover(
                   onReview={handleReview}
                 />
               }
+              skillChanges={
+                <ChangedWithoutApprovalGroup
+                  lines={skillChangeLines}
+                  onOpen={handleOpenSkillChanges}
+                />
+              }
               attentionLabel={chrome.attentionLabel}
               attentionIds={attentionIds}
               recentIds={recentIds}
@@ -880,6 +908,8 @@ export function NotificationsPopover(
 interface NotificationsFeedSectionsProps {
   /** The Needs you group, above everything else. */
   readonly needsYou: ReactNode;
+  /** The Changed without approval group, under Needs you. */
+  readonly skillChanges: ReactNode;
   readonly attentionLabel: string;
   readonly attentionIds: ReadonlyArray<string>;
   readonly recentIds: ReadonlyArray<string>;
@@ -906,6 +936,7 @@ function NotificationsFeedSections(
   return (
     <LayoutGroup id="notifications-feed">
       {props.needsYou}
+      {props.skillChanges}
       <AnimatePresence initial={false}>
         {isAttentionSectionVisible({
           loadedAttentionCount: props.attentionIds.length,
@@ -1379,6 +1410,35 @@ function NeedsYouGroup(props: {
             key={skillReviewFeedId(request)}
             request={request}
             onReview={props.onReview}
+          />
+        ))}
+      </div>
+    </section>
+  );
+}
+
+/**
+ * Skills that changed without anyone's approval since the person last
+ * looked, one line per environment, apart from what needs their decision.
+ * Hidden while there is none, as Needs you is.
+ */
+function ChangedWithoutApprovalGroup(props: {
+  readonly lines: readonly SkillChangeLine[];
+  readonly onOpen: (line: SkillChangeLine) => void;
+}): ReactNode {
+  if (props.lines.length === 0) return null;
+  return (
+    <section
+      data-testid="changed-without-approval-group"
+      className="flex flex-col px-4 pt-3"
+    >
+      <SectionLabel>Changed without approval</SectionLabel>
+      <div className="-mx-2 flex flex-col">
+        {props.lines.map((line) => (
+          <SkillChangeLineItem
+            key={skillChangeFeedId(line)}
+            line={line}
+            onOpen={props.onOpen}
           />
         ))}
       </div>

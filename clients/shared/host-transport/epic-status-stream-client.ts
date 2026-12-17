@@ -82,6 +82,7 @@ export interface EpicStatusStreamCallbacks {
     peerServesDurabilityLegs: boolean,
   ) => void;
   readonly onConnectionStatus: StatusChangeHandler;
+  readonly onHandshake?: (supports: (method: string) => boolean | null) => void;
 }
 
 export interface EpicStatusStreamClientOptions {
@@ -105,6 +106,10 @@ export class EpicStatusStreamClient {
       this.handleServerFrame(envelope, binaryPayload);
     });
     this.session.onStatusChange((status, reason, retryCause, continuity) => {
+      if (status === "open")
+        this.callbacks.onHandshake?.(
+          (method) => this.session.getHandshakeMethodSupport?.(method) ?? null,
+        );
       this.callbacks.onConnectionStatus(status, reason, retryCause, continuity);
     });
   }

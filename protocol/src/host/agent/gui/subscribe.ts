@@ -3,6 +3,7 @@ import {
   CHAT_SUBSCRIBE_CONNECTOR_PROPOSAL_MINOR,
   CHAT_SUBSCRIBE_REPLY_NEXT_STEPS_MINOR,
   CHAT_SUBSCRIBE_SKILL_CHANGE_MINOR,
+  CHAT_SUBSCRIBE_TRIGGER_PROPOSAL_MINOR,
 } from "./chat-subscribe-connector-minors";
 import { CHAT_SUBSCRIBE_HELD_RECORDS_MINOR } from "./chat-subscribe-held-records";
 import {
@@ -145,6 +146,7 @@ import {
   openRuntimeEventSchemaPreConnectorProposal,
   openRuntimeEventSchemaPreNextSteps,
   openRuntimeEventSchemaPreSkillChange,
+  openRuntimeEventSchemaPreTriggerProposal,
   openRuntimeEventSchemaPreSandboxSetupProposal,
   openRuntimeEventSchemaPreSandbox,
   openRuntimeEventSchemaPreNotApplied,
@@ -205,6 +207,7 @@ import {
   openChatRangeResponseSchemaPreHeldRecords,
   openChatRangeResponseSchemaPreNextSteps,
   openChatRangeResponseSchemaPreSkillChange,
+  openChatRangeResponseSchemaPreTriggerProposal,
   openChatRangeResponseSchemaPreRemoteShell,
   openChatRangeResponseSchemaPreQuotedPerson,
   openChatRangeResponseSchemaPreRequest,
@@ -229,6 +232,7 @@ import {
   openChatTranscriptWindowSchemaPreConnectorProposal,
   openChatTranscriptWindowSchemaPreNextSteps,
   openChatTranscriptWindowSchemaPreSkillChange,
+  openChatTranscriptWindowSchemaPreTriggerProposal,
   openChatTranscriptWindowSchemaPreRemoteShell,
   openChatTranscriptWindowSchemaPreQuotedPerson,
   openChatTranscriptWindowSchemaPreRequest,
@@ -9972,6 +9976,28 @@ const openChatSubscribeWindowedServerFrameSchemaV161 = lazySchema(() =>
     ...composeOpenChatWindowedServerFrameSchema({
       snapshot: openChatWindowedSnapshotSchema.extend({
         ...accountWaitFieldsV146,
+        tail: openChatTranscriptWindowSchemaPreTriggerProposal,
+        ...pendingRequestsFields,
+      }),
+      turnState: chatSubscribeTurnStateChangedServerFrameSchemaV155,
+      range: openChatRangeResponseSchemaPreTriggerProposal,
+      runtimeEvent: openRuntimeEventSchemaPreTriggerProposal,
+      managedCommandsChanged:
+        chatSubscribeManagedCommandsChangedServerFrameSchemaV151,
+      common: chatSubscribeCommonServerFrameSchemasOpenHarnessV155,
+      skeletonChunk: chatSubscribeSkeletonChunkServerFrameSchemaV153,
+      indexChanged: chatSubscribeIndexChangedServerFrameSchemaV153,
+    }).options,
+    chatSubscribePersonWriteChangedServerFrameSchema,
+  ]),
+);
+
+/** A host-stamped trigger proposal on rows and live completions. */
+const openChatSubscribeWindowedServerFrameSchemaV162 = lazySchema(() =>
+  z.discriminatedUnion("kind", [
+    ...composeOpenChatWindowedServerFrameSchema({
+      snapshot: openChatWindowedSnapshotSchema.extend({
+        ...accountWaitFieldsV146,
         tail: openChatTranscriptWindowSchema,
         ...pendingRequestsFields,
       }),
@@ -10617,6 +10643,17 @@ export const chatSubscribeV161 = defineStreamRpcContract({
   openRequestSchema: chatSubscribeV160.openRequestSchema,
   serverFrameSchema: openChatSubscribeWindowedServerFrameSchemaV161,
   clientFrameSchema: chatSubscribeV160.clientFrameSchema,
+});
+
+export const chatSubscribeV162 = defineStreamRpcContract({
+  method: "chat.subscribe",
+  schemaVersion: {
+    major: 1,
+    minor: CHAT_SUBSCRIBE_TRIGGER_PROPOSAL_MINOR,
+  } as const,
+  openRequestSchema: chatSubscribeV161.openRequestSchema,
+  serverFrameSchema: openChatSubscribeWindowedServerFrameSchemaV162,
+  clientFrameSchema: chatSubscribeV161.clientFrameSchema,
 });
 
 // The closed live common frames: the 1.54 action set and the request frames.

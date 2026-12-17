@@ -17,6 +17,8 @@ export const SKILLS_ROUTES = [
   "files",
   "write",
   "places",
+  "activity",
+  "seen",
 ] as const;
 
 export type SkillsRoute = (typeof SKILLS_ROUTES)[number];

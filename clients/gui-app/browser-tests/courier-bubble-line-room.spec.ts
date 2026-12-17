@@ -724,11 +724,11 @@ async function expectPillClear(
   expect(Math.abs(reading.topOffset)).toBeLessThanOrEqual(1);
   expect(reading.pillHeight).toBeCloseTo(36, 0);
   if (bubbleCase.onItsWay) {
-    // While held by the host, the corner reads "Waiting" in place of the time
+    // While held by the host, the corner shows the waiting bar in place of the time
     // (no "waiting for" text); the bar is drawn over the bubble.
     const stamp = subject.group.locator("[data-courier-bubble-stamp]");
     await expect(stamp.locator("time")).toHaveCount(0);
-    await expect(stamp.getByTestId("courier-waiting")).toHaveText("Waiting");
+    await expect(stamp.getByTestId("courier-waiting-bar")).toBeVisible();
     await expect(stamp).not.toContainText("waiting for");
     await expect(
       subject.group.locator('[data-testid="courier-sending-bar"]'),

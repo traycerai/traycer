@@ -55,6 +55,7 @@ export function ArtifactChangeRow(props: { row: ArtifactChangeRowModel }) {
           beforeHash={row.beforeHash}
           afterHash={row.afterHash}
           title={display.title}
+          subject={null}
         />
       ) : null}
     </>
@@ -174,6 +175,7 @@ function ArtifactBundleMemberRow(props: {
           beforeHash={row.beforeHash}
           afterHash={row.afterHash}
           title={label}
+          subject={null}
         />
       ) : null}
     </>

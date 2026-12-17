@@ -3,7 +3,7 @@ import { act, cleanup, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { resetTeamPageHarness } from "@/components/settings/environment/__tests__/team-configuration-test-support";
-import { openSkillReview } from "@/components/settings/skill-store/open-skills-page";
+import { openSkill } from "@/components/settings/skill-store/open-skills-page";
 import { environmentPick } from "@/lib/skill-store/skills-pick";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import { useSettingsEnvironmentPickStore } from "@/stores/settings/settings-environment-pick-store";
@@ -208,7 +208,6 @@ describe("a Review from the bell", () => {
           description: null,
           places: [{ kind: "environment" }],
           changedAt: 1_000,
-          usedInstead: null,
         },
         waiting: [
           waitingChange({
@@ -226,11 +225,7 @@ describe("a Review from the bell", () => {
     await findListRow("own-notes");
 
     act(() => {
-      openSkillReview(ACME_PLACE, {
-        environmentId: ENVIRONMENT_ID,
-        skillId: "notes",
-        version: "w1",
-      });
+      openSkill(ACME_PLACE, "notes", { kind: "review", version: "w1" });
     });
 
     expect(await screen.findByRole("dialog", { name: "notes" })).toBeTruthy();

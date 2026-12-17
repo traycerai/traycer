@@ -7,7 +7,6 @@ import {
   mountBuiltInPage,
   mountBuiltInPageWithOptions,
   pendingRemovedShell,
-  openBuiltIn,
   openShippedSkill,
 } from "./skill-store-built-in-test-support";
 import { act, screen, waitFor, within } from "@testing-library/react";
@@ -30,7 +29,7 @@ import {
   whenQueryState,
 } from "./skill-store-test-support";
 
-describe("the Built-in tab", () => {
+describe("built-ins on the Skills tab", () => {
   it("declines a pending restore for a removed built-in, then restores it from Deleted", async () => {
     const pending = listedSkill({
       skillId: "copy-removed",
@@ -104,7 +103,6 @@ describe("the Built-in tab", () => {
         version: "restored-v3",
       });
     };
-    const releaseDeleted = shell.hold("deleted");
     mountBuiltInPage(shell, true, "admin");
     const user = userEvent.setup();
     const strip = await screen.findByRole("region", { name: "Needs approval" });
@@ -112,9 +110,6 @@ describe("the Built-in tab", () => {
     await user.click(
       within(strip).getByRole("button", { name: "traycer-removed" }),
     );
-    await waitFor(() => expect(shell.callsTo("deleted")).toHaveLength(1));
-    expect(screen.queryByRole("dialog")).toBeNull();
-    releaseDeleted();
 
     const review = await screen.findByRole("dialog", {
       name: "traycer-removed",
@@ -127,7 +122,7 @@ describe("the Built-in tab", () => {
     expect(
       within(waitingDeleted).queryByRole("button", { name: "Restore" }),
     ).toBeNull();
-    await user.click(await screen.findByRole("tab", { name: "Built-in" }));
+    await user.click(await screen.findByRole("tab", { name: /^Skills/ }));
     const pendingStrip = await screen.findByRole("region", {
       name: "Needs approval",
     });
@@ -165,17 +160,17 @@ describe("the Built-in tab", () => {
       base: "declined-gone-v2",
       version: "marker-v1",
     });
-    expect(await screen.findByText("Nothing deleted.")).toBeTruthy();
-    await user.click(await screen.findByRole("tab", { name: "Built-in" }));
+    expect(await screen.findByText("Nothing removed.")).toBeTruthy();
+    await user.click(await screen.findByRole("tab", { name: /^Skills/ }));
     const restored = await openShippedSkill(user, "traycer-removed");
-    expect(within(restored).getByText("Follows Traycer")).toBeTruthy();
+    expect(within(restored).getByText("Built-in")).toBeTruthy();
+    expect(within(restored).queryByText("Customized")).toBeNull();
   });
 
   it("waits for the current Deleted answer before opening a pending built-in restore", async () => {
     const shell = shellWith();
     const harness = mountBuiltInPage(shell, true, "admin");
     const user = userEvent.setup();
-    await openBuiltIn(user);
     await waitFor(() => {
       expect(
         harness.queryClient.getQueryState(
@@ -292,8 +287,8 @@ describe("the Built-in tab", () => {
     const user = userEvent.setup();
     await screen.findByRole("region", { name: "Needs approval" });
     await user.click(await screen.findByRole("tab", { name: /^Deleted/ }));
-    expect(await screen.findByText("Nothing deleted.")).toBeTruthy();
-    await user.click(await screen.findByRole("tab", { name: "Built-in" }));
+    expect(await screen.findByText("Nothing removed.")).toBeTruthy();
+    await user.click(await screen.findByRole("tab", { name: /^Skills/ }));
 
     shell.deleted = [
       {
@@ -359,7 +354,7 @@ describe("the Built-in tab", () => {
       expect(comparison.textContent).not.toContain(
         "First proposal instructions.",
       );
-      expect(screen.queryByText("Follows Traycer")).toBeNull();
+      expect(within(review).queryByText("Built-in")).toBeNull();
     } finally {
       releaseDeleted();
       releaseList();
@@ -370,18 +365,15 @@ describe("the Built-in tab", () => {
     {
       condition: "the host does not serve built-in skills",
       options: { listNotServed: true },
-      holdDeleted: true,
     },
     {
       condition: "no viewing computer is available",
       options: { hosts: [] },
-      holdDeleted: false,
     },
   ])(
     "opens the clicked waiting built-in comparison when $condition",
-    async ({ options, holdDeleted }) => {
+    async ({ options }) => {
       const shell = pendingRemovedShell();
-      const releaseDeleted = holdDeleted ? shell.hold("deleted") : null;
       const harness = mountBuiltInPageWithOptions(
         shell,
         true,
@@ -393,6 +385,7 @@ describe("the Built-in tab", () => {
         SIGNED_IN_USER,
         ENVIRONMENT_ID,
       );
+      const listKey = skillStoreQueryKeys.list(SIGNED_IN_USER, ENVIRONMENT_ID);
       const expectSecondProposalShown = async (
         review: HTMLElement,
       ): Promise<void> => {
@@ -407,122 +400,46 @@ describe("the Built-in tab", () => {
           "First proposal instructions.",
         );
       };
-      const deletedStarted = whenQueryState(
-        harness,
-        deletedKey,
-        () =>
-          harness.queryClient.getQueryState(deletedKey)?.fetchStatus ===
-          "fetching",
+
+      const strip = await screen.findByRole("region", {
+        name: "Needs approval",
+      });
+      const secondLine = within(strip)
+        .getByText(/Second submitter/)
+        .closest("div");
+      if (secondLine === null) throw new Error("No row for Second submitter");
+      await user.click(
+        within(secondLine).getByRole("button", {
+          name: "traycer-removed",
+        }),
       );
-      try {
-        if (holdDeleted) await deletedStarted;
-        else {
-          await user.click(
-            await screen.findByRole("tab", { name: /^Deleted/ }),
-          );
-          expect(await screen.findByText("Nothing deleted.")).toBeTruthy();
-          await user.click(await screen.findByRole("tab", { name: /^Skills/ }));
-        }
 
-        const strip = await screen.findByRole("region", {
-          name: "Needs approval",
-        });
-        if (holdDeleted)
-          expect(harness.queryClient.getQueryState(deletedKey)).toMatchObject({
-            status: "pending",
-            fetchStatus: "fetching",
-            data: undefined,
-          });
-        const secondLine = within(strip)
-          .getByText(/Second submitter/)
-          .closest("div");
-        if (secondLine === null) throw new Error("No row for Second submitter");
-        await user.click(
-          within(secondLine).getByRole("button", {
-            name: "traycer-removed",
-          }),
+      await expectSecondProposalShown(
+        await screen.findByRole("dialog", { name: "traycer-removed" }),
+      );
+
+      shell.failing.set("deleted", {
+        kind: "answered",
+        status: 403,
+        text: JSON.stringify({ code: "environment_action_forbidden" }),
+      });
+      const deletedRefused = whenQueryState(harness, deletedKey, () => {
+        const state = harness.queryClient.getQueryState(deletedKey);
+        return state?.fetchStatus === "idle" && state.data === null;
+      });
+      await act(async () => {
+        window.dispatchEvent(new Event("focus"));
+        await deletedRefused;
+        await whenQueryState(
+          harness,
+          listKey,
+          () =>
+            harness.queryClient.getQueryState(listKey)?.fetchStatus === "idle",
         );
-
-        await expectSecondProposalShown(
-          await screen.findByRole("dialog", { name: "traycer-removed" }),
-        );
-        if (releaseDeleted !== null) {
-          expect(harness.queryClient.getQueryState(deletedKey)).toMatchObject({
-            status: "pending",
-            fetchStatus: "fetching",
-            data: undefined,
-          });
-          const listKey = skillStoreQueryKeys.list(
-            SIGNED_IN_USER,
-            ENVIRONMENT_ID,
-          );
-          shell.failing.set("deleted", {
-            kind: "answered",
-            status: 403,
-            text: JSON.stringify({ code: "environment_action_forbidden" }),
-          });
-          const deletedRefused = whenQueryState(harness, deletedKey, () => {
-            const state = harness.queryClient.getQueryState(deletedKey);
-            return state?.fetchStatus === "idle" && state.data === null;
-          });
-          await act(async () => {
-            releaseDeleted();
-            await deletedRefused;
-          });
-          expect(screen.queryByRole("dialog")).toBeNull();
-          expect(screen.getByText("Couldn't read Acme's skills.")).toBeTruthy();
-          const retryButton = screen.getByRole("button", { name: "Retry" });
-          expect(retryButton.hasAttribute("disabled")).toBe(false);
-
-          shell.failing.delete("deleted");
-          const deletedRecovered = whenQueryState(harness, deletedKey, () => {
-            const state = harness.queryClient.getQueryState(deletedKey);
-            return state?.fetchStatus === "idle" && Array.isArray(state.data);
-          });
-          await user.click(retryButton);
-          await deletedRecovered;
-          await whenQueryState(
-            harness,
-            listKey,
-            () =>
-              harness.queryClient.getQueryState(listKey)?.fetchStatus ===
-              "idle",
-          );
-          await expectSecondProposalShown(
-            await screen.findByRole("dialog", { name: "traycer-removed" }),
-          );
-
-          shell.failing.set("deleted", {
-            kind: "answered",
-            status: 403,
-            text: JSON.stringify({ code: "environment_action_forbidden" }),
-          });
-          const deletedRefusedAfterSettle = whenQueryState(
-            harness,
-            deletedKey,
-            () => {
-              const state = harness.queryClient.getQueryState(deletedKey);
-              return state?.fetchStatus === "idle" && state.data === null;
-            },
-          );
-          await act(async () => {
-            window.dispatchEvent(new Event("focus"));
-            await deletedRefusedAfterSettle;
-            await whenQueryState(
-              harness,
-              listKey,
-              () =>
-                harness.queryClient.getQueryState(listKey)?.fetchStatus ===
-                "idle",
-            );
-          });
-          await expectSecondProposalShown(
-            screen.getByRole("dialog", { name: "traycer-removed" }),
-          );
-        }
-      } finally {
-        releaseDeleted?.();
-      }
+      });
+      await expectSecondProposalShown(
+        screen.getByRole("dialog", { name: "traycer-removed" }),
+      );
     },
   );
 
@@ -537,7 +454,7 @@ describe("the Built-in tab", () => {
       ENVIRONMENT_ID,
     );
     await user.click(await screen.findByRole("tab", { name: /^Deleted/ }));
-    expect(await screen.findByText("Nothing deleted.")).toBeTruthy();
+    expect(await screen.findByText("Nothing removed.")).toBeTruthy();
     await user.click(await screen.findByRole("tab", { name: /^Skills/ }));
     await screen.findByRole("region", { name: "Needs approval" });
 
@@ -693,7 +610,7 @@ describe("the Built-in tab", () => {
     expect(
       within(deleted).queryByRole("button", { name: "Restore" }),
     ).toBeNull();
-    await user.click(await screen.findByRole("tab", { name: "Built-in" }));
+    await user.click(await screen.findByRole("tab", { name: /^Skills/ }));
     const strip = await screen.findByRole("region", { name: "Needs approval" });
     expect(
       within(strip).getByRole("button", { name: "traycer-removed" }),
@@ -756,7 +673,6 @@ describe("the Built-in tab", () => {
             description: "Restored ordinary skill.",
             places: [{ kind: "environment" }],
             changedAt: Date.now(),
-            usedInstead: null,
           },
         }),
       ];
@@ -791,7 +707,7 @@ describe("the Built-in tab", () => {
         },
       ]);
     });
-    expect(await screen.findByText("Nothing deleted.")).toBeTruthy();
+    expect(await screen.findByText("Nothing removed.")).toBeTruthy();
   });
 
   it.each(["list", "deleted"] as const)(
@@ -1012,7 +928,6 @@ describe("the Built-in tab", () => {
             description: "Restored ordinary skill.",
             places: [{ kind: "environment" }],
             changedAt: Date.now(),
-            usedInstead: null,
           },
         }),
       ];
@@ -1052,67 +967,58 @@ describe("the Built-in tab", () => {
     });
   });
 
-  it.each([
-    { action: "Reset", menu: "Reset" },
-    { action: "Remove", menu: "Remove" },
-  ])(
-    "disables an open $action confirmation while the list refreshes",
-    async ({ action, menu }) => {
-      const shell = shellWith(changedSkill({ frozen: true }));
-      const waiting = waitingChange({
-        version: "traycer-next-v1",
-        name: "traycer-changed",
-        by: FILED_BY_TRAYCER,
-      });
-      const harness = mountBuiltInPage(shell, true, "admin");
-      const user = userEvent.setup();
-      await openBuiltIn(user);
-      const detail = await openShippedSkill(user, "traycer-changed");
-      await user.click(within(detail).getByRole("button", { name: "More" }));
-      await user.click(await screen.findByRole("menuitem", { name: menu }));
-      const confirmation = await screen.findByRole("dialog", {
-        name: `${action} traycer-changed?`,
-      });
+  it("disables an open Remove confirmation while the list refreshes", async () => {
+    const shell = shellWith(changedSkill({ frozen: true }));
+    const waiting = waitingChange({
+      version: "traycer-next-v1",
+      name: "traycer-changed",
+      by: FILED_BY_TRAYCER,
+    });
+    const harness = mountBuiltInPage(shell, true, "admin");
+    const user = userEvent.setup();
+    const detail = await openShippedSkill(user, "traycer-changed");
+    await user.click(within(detail).getByRole("button", { name: "More" }));
+    await user.click(await screen.findByRole("menuitem", { name: "Remove" }));
+    const confirmation = await screen.findByRole("dialog", {
+      name: "Remove traycer-changed?",
+    });
 
-      shell.skills = [changedSkill({ frozen: true, waiting: [waiting] })];
-      const releaseList = shell.hold("list");
-      act(() => {
-        window.dispatchEvent(new Event("focus"));
-      });
-      await waitFor(() =>
-        expect(
-          harness.queryClient.getQueryState(
-            skillStoreQueryKeys.list(SIGNED_IN_USER, ENVIRONMENT_ID),
-          )?.fetchStatus,
-        ).toBe("fetching"),
-      );
-
-      try {
-        const confirm = within(confirmation).getByRole("button", {
-          name: action,
-        });
-        expect(confirm.hasAttribute("disabled")).toBe(true);
-        await user.click(confirm);
-        expect(shell.writes()).toEqual([]);
-      } finally {
-        releaseList();
-      }
-
-      await waitFor(() =>
-        expect(
-          screen.queryByRole("dialog", {
-            name: `${action} traycer-changed?`,
-          }),
-        ).toBeNull(),
-      );
-      expect(shell.writes()).toEqual([]);
+    shell.skills = [changedSkill({ frozen: true, waiting: [waiting] })];
+    const releaseList = shell.hold("list");
+    act(() => {
+      window.dispatchEvent(new Event("focus"));
+    });
+    await waitFor(() =>
       expect(
-        within(
-          screen.getByRole("dialog", { name: "traycer-changed" }),
-        ).getByText("Traycer has an update."),
-      ).toBeTruthy();
-    },
-  );
+        harness.queryClient.getQueryState(
+          skillStoreQueryKeys.list(SIGNED_IN_USER, ENVIRONMENT_ID),
+        )?.fetchStatus,
+      ).toBe("fetching"),
+    );
+
+    try {
+      const confirm = within(confirmation).getByRole("button", {
+        name: "Remove",
+      });
+      expect(confirm.hasAttribute("disabled")).toBe(true);
+      await user.click(confirm);
+      expect(shell.writes()).toEqual([]);
+    } finally {
+      releaseList();
+    }
+
+    await waitFor(() =>
+      expect(
+        screen.queryByRole("dialog", { name: "Remove traycer-changed?" }),
+      ).toBeNull(),
+    );
+    expect(shell.writes()).toEqual([]);
+    expect(
+      within(screen.getByRole("dialog", { name: "traycer-changed" })).getByText(
+        "Traycer has an update.",
+      ),
+    ).toBeTruthy();
+  });
 
   it("withholds Deleted Restore while a current list refresh is still in flight", async () => {
     const shell = shellWith();
@@ -1175,7 +1081,7 @@ describe("the Built-in tab", () => {
     expect(shell.writes()).toEqual([]);
   });
 
-  it("shows a failed Deleted refresh beside the live built-in row and withholds stale Restore", async () => {
+  it("keeps the live built-in row on Skills, says the failed Deleted refresh there and on Deleted with Retry, and withholds stale Restore", async () => {
     const shell = shellWith();
     const removed = deletedBuiltIn({
       skillId: "copy-changed",
@@ -1190,7 +1096,6 @@ describe("the Built-in tab", () => {
     ];
     const harness = mountBuiltInPage(shell, false, "editor");
     const user = userEvent.setup();
-    await openBuiltIn(user);
     await waitFor(() =>
       expect(
         harness.queryClient.getQueryState(
@@ -1251,7 +1156,6 @@ describe("the Built-in tab", () => {
     ]);
     const harness = mountBuiltInPage(shell, true, "admin");
     const user = userEvent.setup();
-    await openBuiltIn(user);
     const detail = await openShippedSkill(user, "traycer-changed");
     await user.click(within(detail).getByRole("tab", { name: "History" }));
     await user.click(
@@ -1357,7 +1261,6 @@ describe("the Built-in tab", () => {
           description: "Changed copy.",
           places: [{ kind: "environment" }],
           changedAt: minutesAgo(20),
-          usedInstead: null,
         },
         builtIn: { name: "traycer-changed", settled: "app-v0" },
         waiting: [update],
@@ -1427,7 +1330,6 @@ describe("the Built-in tab", () => {
               description: "Changed copy.",
               places: [{ kind: "environment" }],
               changedAt: minutesAgo(20),
-              usedInstead: null,
             },
             builtIn: { name: "traycer-changed", settled: "traycer-v1" },
             waiting: [],
@@ -1472,7 +1374,6 @@ describe("the Built-in tab", () => {
         screen.queryByRole("region", { name: "Needs approval" }),
       ).toBeNull(),
     );
-    await openBuiltIn(user);
     const detail = await openShippedSkill(user, "traycer-changed");
     await user.click(within(detail).getByRole("tab", { name: "History" }));
     const teamVersion = await within(detail).findByRole("button", {
@@ -1509,10 +1410,10 @@ describe("the Built-in tab", () => {
     expect(screen.queryByRole("region", { name: "Needs approval" })).toBeNull();
     expect(
       screen
-        .getByRole("tab", { name: "Built-in", hidden: true })
+        .getByRole("tab", { name: /^Skills/, hidden: true })
         .getAttribute("aria-selected"),
     ).toBe("true");
     const following = await openShippedSkill(user, "traycer-changed");
-    expect(within(following).getByText("Follows Traycer")).toBeTruthy();
+    expect(within(following).getByText("Built-in")).toBeTruthy();
   });
 });

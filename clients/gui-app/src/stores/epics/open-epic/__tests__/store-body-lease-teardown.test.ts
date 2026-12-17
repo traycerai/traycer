@@ -34,7 +34,6 @@ import type {
 } from "@traycer-clients/shared/host-transport/epic-status-stream-client";
 import { artifactSubscribeServerFrameSchemaV10 } from "@traycer/protocol/host/epic/artifact-subscribe";
 import { epicStatusSubscribeServerFrameSchemaV11 } from "@traycer/protocol/host/epic/status-subscribe";
-import type { SnapshotMetaEpic } from "@traycer/protocol/host/epic/snapshot-meta";
 import { ArtifactBodyUnavailableError } from "@/lib/epic-replica-reads";
 import {
   openStoreForTest,
@@ -43,7 +42,6 @@ import {
 import type { EpicLaneSelectionSources } from "@/stores/epics/open-epic/runtime/epic-replica-runtime";
 import { encodeDocStateVectorBase64 } from "@/stores/epics/open-epic/runtime/dirty-watermark";
 import { artifactBodyFragmentName } from "@traycer/protocol/persistence/epic/artifacts";
-import { type EpicStreamClientFactory } from "@/stores/epics/open-epic/store";
 import { absentLaneUnaries } from "@/stores/epics/open-epic/test-support/absent-lane-unaries";
 
 const ARTIFACT = "art-1";
@@ -132,9 +130,6 @@ function createLaneRig(epicId: string): LaneRig {
     epicId,
     userId: null,
     factories: {
-      streamClientFactory: () => {
-        throw new Error("the legacy stream must not open on the lane arm");
-      },
       laneSelection,
     },
     writeCommand: null,
@@ -175,65 +170,6 @@ function createLaneRig(epicId: string): LaneRig {
     },
     subscribeCount: () => subscribes,
   };
-}
-
-function encodeBase64ForTests(bytes: Uint8Array): string {
-  return btoa(String.fromCharCode(...bytes));
-}
-
-/** The shape `write-command-delivery.test.ts` uses to open a legacy-arm store. */
-function legacySnapshotMeta(epicId: string): SnapshotMetaEpic {
-  return {
-    schemaVersion: "1.0",
-    epicLight: {
-      id: epicId,
-      title: "Epic test",
-      initialUserPrompt: "",
-      ticketCount: 0,
-      specCount: 0,
-      storyCount: 0,
-      reviewCount: 0,
-      status: "open",
-      createdAt: 0,
-      updatedAt: 0,
-      createdBy: "u",
-      version: "1",
-    },
-    permissionRole: "editor",
-    repos: [],
-    workspaces: [],
-    repoMapping: [],
-    workspaceFolders: [],
-    unresolvedRepos: [],
-    hostStateVectorBase64: encodeBase64ForTests(
-      Y.encodeStateVector(new Y.Doc()),
-    ),
-  };
-}
-
-/** A legacy-arm store whose write/body gates are open, but no artifact exists. */
-function openLegacyRigWithNoArtifact(epicId: string): OpenedStoreForTest {
-  const factory: EpicStreamClientFactory = (_id, callbacks) => {
-    callbacks.onConnectionStatus("open", null, false, null);
-    callbacks.onSnapshot(
-      legacySnapshotMeta(epicId),
-      Y.encodeStateAsUpdate(new Y.Doc()),
-    );
-    return {
-      applyUpdate: () => undefined,
-      awareness: () => undefined,
-      applyArtifactRoomUpdate: () => undefined,
-      artifactRoomAwareness: () => undefined,
-      retryMigration: () => undefined,
-      close: () => undefined,
-    };
-  };
-  return openStoreForTest({
-    epicId,
-    userId: null,
-    factories: { streamClientFactory: factory, laneSelection: null },
-    writeCommand: null,
-  });
 }
 
 describe("acquireResidentArtifactBodyLease teardown", () => {
@@ -373,11 +309,10 @@ describe("acquireResidentArtifactBodyLease teardown", () => {
     lease.release();
   });
 
-  it("PIN 6 (CONTROL, green both sides) - an unavailable grant (no body for this artifact) rejects - store.ts:1182-1184", async () => {
-    const handle = openLegacyRigWithNoArtifact("epic-body-lease-unavailable");
-    opened.push(handle);
+  it("rejects a resident lease when the task has not established its body lane", async () => {
+    const rig = rigUnderTest("epic-body-lease-unavailable");
 
-    const lease = handle.store
+    const lease = rig.handle.store
       .getState()
       .acquireResidentArtifactBodyLease("no-such-artifact", "linger");
 

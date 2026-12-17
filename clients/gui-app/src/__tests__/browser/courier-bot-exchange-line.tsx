@@ -16,10 +16,14 @@ import {
   type CourierChatScope,
 } from "@/components/courier/courier-chat-scope";
 import { CourierSkinContext } from "@/components/courier/courier-skin-context";
+import { useAgentConversationFocus } from "@/components/agent-conversation/agent-conversation-focus";
+import type { AgentConversationTarget } from "@/components/agent-conversation/agent-conversation-focus";
 import { TabHostContext } from "@/components/epic-canvas/hooks/use-tab-host-id";
 import { EpicViewTabContext } from "@/components/epic-canvas/view-tab-context";
 import { TileMinimapScope } from "@/components/epic-canvas/tile-minimap/tile-minimap-scope";
 import { chatProjection } from "@/components/layout/tabs/side-strip/__tests__/warm-epic-fixture";
+import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
+import { agentConversationTileId } from "@/stores/epics/canvas/tile-schema/agent-conversation-tile";
 import {
   EpicSessionContext,
   handleHostIds,
@@ -58,7 +62,7 @@ import "@/components/layout/shell/mobile-shell-touch-targets.css";
 const EPIC_ID = "exchange-line-epic";
 const CHAT_ID = "exchange-line-bot";
 const HOST_ID = "exchange-line-host";
-const VIEW_TAB_ID = "exchange-line-tab";
+const VIEW_TAB_ID = useEpicCanvasStore.getState().openEpicTab(EPIC_ID, "Task");
 const INSTANCE_ID = "exchange-line-instance";
 const PARAMS = new URLSearchParams(window.location.search);
 const CASE = PARAMS.get("case") ?? "one";
@@ -396,6 +400,42 @@ SESSION.store.setState({
     byId: Object.fromEntries(CHATS.map((chat) => [chat.id, chat])),
   },
 });
+
+useEpicCanvasStore.getState().openBotsPaneTileInTab(VIEW_TAB_ID, {
+  id: CHAT_ID,
+  instanceId: INSTANCE_ID,
+  type: "chat",
+  name: "Release bot",
+  hostId: HOST_ID,
+});
+
+declare global {
+  interface Window {
+    __exchangeProbe?: {
+      readonly tiles: () => ReadonlyArray<{
+        readonly id: string;
+        readonly type: string;
+      }>;
+      readonly targets: () => Readonly<Record<string, AgentConversationTarget>>;
+      readonly conversationId: (peerId: string) => string;
+    };
+  }
+}
+
+window.__exchangeProbe = {
+  tiles: () =>
+    Object.values(useEpicCanvasStore.getState().canvasByTabId).flatMap(
+      (canvas) =>
+        canvas === undefined
+          ? []
+          : Object.values(canvas.tilesByInstanceId).flatMap((tile) =>
+              tile === undefined ? [] : [{ id: tile.id, type: tile.type }],
+            ),
+    ),
+  targets: () => useAgentConversationFocus.getState().targets,
+  conversationId: (peerId) =>
+    agentConversationTileId(EPIC_ID, [CHAT_ID, peerId]),
+};
 
 useSettingsStore
   .getState()

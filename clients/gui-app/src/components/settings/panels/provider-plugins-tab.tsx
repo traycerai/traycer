@@ -35,8 +35,15 @@ import {
   type McpScopeTarget,
 } from "./provider-mcp-scope-picker";
 import { useProviderNativeScope } from "./use-provider-native-scope";
+import {
+  useCanEditConfiguration,
+  useConfigurationSource,
+} from "@/components/settings/environment/configuration-source";
 import { HostReadFailure } from "@/components/settings/host-scope/host-scope-gate";
-import type { HostRpcError } from "@traycer-clients/shared/host-transport/host-messenger";
+import {
+  HostMethodVersionUnsatisfiedError,
+  type HostRpcError,
+} from "@traycer-clients/shared/host-transport/host-messenger";
 import { isProviderNativeRpcError } from "@/hooks/providers/native-response-map";
 import { AntigravityAccountScopeBar } from "./antigravity-account-scope-bar";
 import {
@@ -156,7 +163,7 @@ function PluginsScopeToolbar(props: {
   readonly canAdd: boolean;
   readonly projectNeedsWorkspace: boolean;
   readonly isMutating: boolean;
-  readonly onBrowse: () => void;
+  readonly onBrowse: (() => void) | null;
   readonly onScopeChange: (scope: ProviderNativeScope) => void;
   readonly onWorkspaceRootChange: (path: string) => void;
   readonly onToggleAdd: () => void;
@@ -217,6 +224,8 @@ function ProviderPluginsTabBody({
   readonly caps: ProviderPluginsCapabilities;
   readonly accountContext: AntigravityAccountTabContext | null;
 }): ReactNode {
+  const source = useConfigurationSource();
+  const canEdit = useCanEditConfiguration();
   const accountSelection = antigravityAccountSelectionFor(accountContext);
   const requiresAccount = providerId === "antigravity";
   const activeAccount = accountSelection?.account ?? null;
@@ -236,7 +245,9 @@ function ProviderPluginsTabBody({
     listEnabled,
     workspacesLoading,
   } = scopeState;
-  const { isReadOnly, canAdd } = pluginCapabilityFlags(caps, effectiveScope);
+  const capabilityFlags = pluginCapabilityFlags(caps, effectiveScope);
+  const isReadOnly = !canEdit || capabilityFlags.isReadOnly;
+  const canAdd = canEdit && capabilityFlags.canAdd;
 
   const listQuery = useProvidersPluginsList({
     providerId,
@@ -303,11 +314,13 @@ function ProviderPluginsTabBody({
 
   const runMutation = useCallback(
     (mutation: ProvidersPluginsMutateAction, trackId: string | null): void => {
+      if (!canEdit) return;
       setLocalError(null);
       if (trackId !== null) markPending(trackId, true);
       mutate.mutate(
         {
           providerId,
+          environmentId: source.kind === "pool" ? source.environmentId : null,
           scope: effectiveScope,
           workspaceRoot: listWorkspaceRoot,
           account: activeAccount,
@@ -326,21 +339,28 @@ function ProviderPluginsTabBody({
           },
           onError: (err) => {
             if (trackId !== null) markPending(trackId, false);
-            setLocalError(err.message);
+            setLocalError(
+              err instanceof HostMethodVersionUnsatisfiedError
+                ? "Changing plugins needs an updated host."
+                : err.message,
+            );
           },
         },
       );
     },
     [
       activeAccount,
+      canEdit,
       effectiveScope,
       listWorkspaceRoot,
       markPending,
       mutate,
       providerId,
+      source,
     ],
   );
 
+  const removeDialogOpen = canEdit && removeTarget !== null;
   const listLoading =
     accountReady && (listQuery.isLoading || listQuery.isPending);
 
@@ -351,7 +371,7 @@ function ProviderPluginsTabBody({
           context={accountContext}
           selection={accountSelection}
           surfaceLabel="plugins"
-          listOnly={false}
+          listOnly={!canEdit}
         />
       ) : null}
       {/*
@@ -377,7 +397,7 @@ function ProviderPluginsTabBody({
         canAdd={canAddHere}
         projectNeedsWorkspace={projectNeedsWorkspace}
         isMutating={isMutating}
-        onBrowse={handleBrowse}
+        onBrowse={canEdit ? handleBrowse : null}
         onScopeChange={setScope}
         onWorkspaceRootChange={setWorkspaceRoot}
         onToggleAdd={() => {
@@ -428,7 +448,7 @@ function ProviderPluginsTabBody({
 
       <ConfirmDestructiveDialog
         blockedReason={null}
-        open={removeTarget !== null}
+        open={removeDialogOpen}
         onOpenChange={(open) => {
           if (!open) setRemoveTarget(null);
         }}

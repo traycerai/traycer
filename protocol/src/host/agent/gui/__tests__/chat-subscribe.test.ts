@@ -2426,7 +2426,7 @@ describe("chat.subscribe registry membership", () => {
     // next steps, stripped for every `<=1.58` peer, `60` held records,
     // stripped for every `<=1.59` peer, and `61` a host-written card's skill
     // change, stripped for every `<=1.60` peer.
-    expect(entry[1].latestMinor).toBe(61);
+    expect(entry[1].latestMinor).toBe(62);
     expect(entry[1].versions[6].contract).toBe(chatSubscribeV16);
     expect(entry[1].versions[7].contract).toBe(chatSubscribeV17);
     expect(entry[1].versions[8].contract).toBe(chatSubscribeV18);

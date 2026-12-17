@@ -47,7 +47,7 @@ import type {
   ChatRecordSummaryV17,
   CompatibleChatRecordSummary,
 } from "@traycer/protocol/host/epic/chat-records";
-import type { EpicStreamClientFactory, OpenEpicStoreHandle } from "../store";
+import type { OpenEpicStoreHandle } from "../store";
 import type {
   EpicLaneSelectionSources,
   EpicLaneUnaries,
@@ -55,10 +55,6 @@ import type {
 import type { EpicRuntimeStreamFactories } from "../runtime/worker/epic-runtime-composition";
 import { absentLaneUnaries } from "./absent-lane-unaries";
 import type { OpenedStoreForTest } from "./open-store-for-test";
-
-const retiredLegacyStreamFactory: EpicStreamClientFactory = () => {
-  throw new Error("epic.subscribe must not open: suites run on the lane arm");
-};
 
 const inertArtifactStreamFactory: ArtifactStreamClientFactory = () => ({
   applyUpdate: () => undefined,
@@ -363,7 +359,6 @@ function laneSelection(
 /** Lane factories whose lanes never answer. */
 export function silentLaneFactories(): EpicRuntimeStreamFactories {
   return {
-    streamClientFactory: retiredLegacyStreamFactory,
     laneSelection: laneSelection(
       absentLaneUnaries(),
       () => ({ close: () => undefined }),
@@ -420,7 +415,6 @@ export function createLaneSessionDriver(options: {
 
   return {
     factories: {
-      streamClientFactory: retiredLegacyStreamFactory,
       laneSelection: laneSelection(
         options.unaries,
         (_epicId, callbacks) => {

@@ -1,5 +1,4 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import * as Y from "yjs";
 import { act, renderHook } from "@testing-library/react";
 import { createElement, type ReactNode } from "react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
@@ -19,7 +18,6 @@ import type {
   EpicDeletedArtifactRecord,
 } from "@traycer/protocol/host/epic/state-subscribe";
 import type { TicketStatus } from "@traycer/protocol/common/registry";
-import type { SnapshotMetaEpic } from "@traycer/protocol/host/epic/snapshot-meta";
 import { POOL_HOST_ID } from "@traycer-clients/shared/host-client/host-directory";
 import { FakeStreamClient } from "@traycer-clients/shared/host-transport/__testing__/fake-stream-client";
 import {
@@ -30,7 +28,6 @@ import {
   EPIC_STATUS_SUBSCRIBE_METHOD,
   EpicStatusStreamClient,
 } from "@traycer-clients/shared/host-transport/epic-status-stream-client";
-import type { EpicStreamCallbacks } from "@traycer-clients/shared/host-transport/epic-stream-client";
 import type {
   CommandRecord,
   CommandSendFailure,
@@ -57,11 +54,6 @@ import {
 import { writeFieldKey } from "@/stores/epics/open-epic/write-field-key";
 import { readWriteFieldBusy } from "@/hooks/epic/use-write-field-busy";
 import { absentLaneUnaries } from "../test-support/absent-lane-unaries";
-import {
-  ensureMap,
-  getEpicMap,
-} from "@/stores/epics/open-epic/projection-helpers";
-import { createArtifactInDocForTests } from "./projection-helpers-test-shims";
 import {
   EpicSessionContext,
   EpicSessionHostClientContext,
@@ -351,9 +343,6 @@ function makeRig(
       epicId: EPIC_ID,
       userId: null,
       factories: {
-        streamClientFactory: () => {
-          throw new Error("the legacy stream must not open for a lane session");
-        },
         laneSelection: {
           support: () => "supported",
           subscribeSupport: () => () => {},
@@ -539,131 +528,6 @@ function makeRig(
     emitArtifactReplacement,
     emitResumeTooOld,
     emitStatusAuthority,
-  };
-}
-
-interface LegacyDeleteRig {
-  readonly handle: OpenedStoreForTest;
-  readonly artifactId: string;
-  readonly dispatched: Promise<SentWrite>;
-  readonly emitRemoteRemoval: () => void;
-  readonly emitRemoteReappearance: () => void;
-}
-
-function legacySnapshotMeta(doc: Y.Doc): SnapshotMetaEpic {
-  const stateVector = Y.encodeStateVector(doc);
-  const hostStateVectorBase64 = btoa(String.fromCharCode(...stateVector));
-  return {
-    schemaVersion: "1.0",
-    epicLight: {
-      id: EPIC_ID,
-      title: INITIAL_TITLE,
-      initialUserPrompt: "",
-      ticketCount: 0,
-      specCount: 1,
-      storyCount: 0,
-      reviewCount: 0,
-      status: "open",
-      createdAt: 0,
-      updatedAt: 0,
-      createdBy: "test-user",
-      version: "1",
-    },
-    permissionRole: "editor",
-    repos: [],
-    workspaces: [],
-    repoMapping: [],
-    workspaceFolders: [],
-    unresolvedRepos: [],
-    hostStateVectorBase64,
-  };
-}
-
-function makeLegacyDeleteRig(): LegacyDeleteRig {
-  const remoteDoc = new Y.Doc();
-  const artifactId = createArtifactInDocForTests(remoteDoc, "spec", null);
-  const artifacts = ensureMap(getEpicMap(remoteDoc), "artifacts");
-  const originalArtifact = artifacts.get(artifactId);
-  if (!(originalArtifact instanceof Y.Map)) {
-    throw new Error("the producer fixture did not create a spec artifact");
-  }
-
-  const captured: { value: EpicStreamCallbacks | null } = { value: null };
-  const dispatched = deferred<SentWrite>();
-  let handle: OpenedStoreForTest | null = null;
-  const streamClientFactory = (
-    _epicId: string,
-    callbacks: EpicStreamCallbacks,
-  ) => {
-    captured.value = callbacks;
-    return {
-      applyUpdate: () => undefined,
-      awareness: () => undefined,
-      applyArtifactRoomUpdate: () => undefined,
-      artifactRoomAwareness: () => undefined,
-      retryMigration: () => undefined,
-      close: () => undefined,
-    };
-  };
-  handle = openStoreForTestAtHost(
-    {
-      epicId: EPIC_ID,
-      userId: null,
-      factories: { streamClientFactory, laneSelection: null },
-      writeCommand: (commandId, intent) => {
-        if (handle === null) throw new Error("the legacy handle is not ready");
-        const answer = deferred<WriteReply>();
-        const commandStatesAtDispatch = new Map<string, string>();
-        for (const record of handle.store.getState().writeCommands) {
-          commandStatesAtDispatch.set(record.commandId, record.state);
-        }
-        dispatched.resolve({
-          commandId,
-          intent,
-          resolve: answer.resolve,
-          completion: answer.promise,
-          commandStatesAtDispatch,
-        });
-        return answer.promise;
-      },
-    },
-    COMPUTER_HOST,
-  );
-  const callbacks = captured.value;
-  if (callbacks === null) throw new Error("legacy stream factory not invoked");
-  callbacks.onConnectionStatus("open", null, false, null);
-  callbacks.onSnapshot(
-    legacySnapshotMeta(remoteDoc),
-    Y.encodeStateAsUpdate(remoteDoc),
-  );
-
-  function emitRemoteUpdate(mutate: () => void): void {
-    const updateCallbacks = captured.value;
-    if (updateCallbacks === null) {
-      throw new Error("legacy stream factory not invoked");
-    }
-    const before = Y.encodeStateVector(remoteDoc);
-    remoteDoc.transact(mutate);
-    updateCallbacks.onUpdate(Y.encodeStateAsUpdate(remoteDoc, before));
-  }
-
-  return {
-    handle,
-    artifactId,
-    dispatched: dispatched.promise,
-    emitRemoteRemoval: () =>
-      emitRemoteUpdate(() => artifacts.delete(artifactId)),
-    emitRemoteReappearance: () =>
-      emitRemoteUpdate(() => {
-        const restored = new Y.Map<unknown>();
-        restored.set("id", artifactId);
-        restored.set("kind", "spec");
-        restored.set("title", originalArtifact.get("title"));
-        restored.set("parentId", originalArtifact.get("parentId"));
-        restored.set("createdAt", originalArtifact.get("createdAt"));
-        restored.set("updatedAt", originalArtifact.get("updatedAt"));
-        artifacts.set(artifactId, restored);
-      }),
   };
 }
 
@@ -3266,47 +3130,29 @@ describe("artifact write echo holds through the real records lane and queue", ()
     },
   );
 
-  it("releases a legacy computer delete hold when the artifact reappears remotely", async () => {
-    const rig = makeLegacyDeleteRig();
+  it("releases a computer delete hold when a replacement authority serves the artifact", async () => {
+    const rig = makeRig(COMPUTER_HOST, undefined);
     try {
-      const intent: QueuedArtifactIntent = {
-        kind: "delete-artifact",
-        artifactId: rig.artifactId,
-      };
-      expect(
-        Object.hasOwn(
-          rig.handle.store.getState().artifacts.byId,
-          rig.artifactId,
-        ),
-      ).toBe(true);
-
-      const commandId = await enqueueArtifactWrite(rig.handle, intent);
-      expect(recordFor(rig.handle, commandId)).toMatchObject({
-        state: "pending",
-        delivery: "sending",
-      });
-      const sent = await rig.dispatched;
+      await seedArtifactScenario(rig, DELETE_HOLD);
+      const dispatch = rig.nextDispatch();
+      const commandId = await enqueueArtifactWrite(
+        rig.handle,
+        DELETE_HOLD.intent,
+      );
+      const sent = await dispatch;
       const result = rig.handle.store.getState().waitForWriteCommand(commandId);
 
-      rig.emitRemoteRemoval();
+      await emitScenarioTarget(rig, DELETE_HOLD, 3);
       expect(recordFor(rig.handle, commandId)).toMatchObject({
         state: "pending",
         delivery: "sending",
       });
-      expect(
-        Object.hasOwn(
-          rig.handle.store.getState().artifacts.byId,
-          rig.artifactId,
-        ),
-      ).toBe(false);
 
-      rig.emitRemoteReappearance();
-      expect(
-        Object.hasOwn(
-          rig.handle.store.getState().artifacts.byId,
-          rig.artifactId,
-        ),
-      ).toBe(true);
+      await rig.emitArtifactChanges(DELETE_HOLD.changedUpserts, [], 4);
+      DELETE_HOLD.expectTarget(rig);
+
+      await rig.emitArtifactReplacement(DELETE_HOLD.changedUpserts);
+      DELETE_HOLD.expectChanged(rig);
       expect(await result).toMatchObject({
         state: "superseded",
         delivery: "settled",

@@ -145,7 +145,7 @@ function buildRouter(initialPath: string): MockRouter {
       } else if (intent.kind === "sample-workspace") {
         calls.push({ kind: "home", epicId: null, sectionId: null });
         pathname = "/sample-workspace";
-      } else {
+      } else if (intent.kind === "settings") {
         calls.push({
           kind: "section",
           epicId: null,

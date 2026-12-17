@@ -1,257 +1,314 @@
 import "../../../../../__tests__/test-browser-apis";
-import { screen, waitFor, within } from "@testing-library/react";
+import { act, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { afterEach, describe, expect, it } from "vitest";
-
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { reachableHost } from "@/components/settings/environment/__tests__/mcp-skills-test-support";
+import { requireViewingHostClient } from "@/components/settings/environment/__tests__/team-configuration-test-support";
+import { useSkillsPickStore } from "@/stores/settings/skills-pick-store";
+import {
+  DOCS_BOT,
+  EVERYWHERE,
+  RELEASE_BOT,
+  RELEASE_BOT_PICK,
+  RELEASE_TASK,
+  RELEASE_TASK_PICK,
+  SHIPPED,
+  TEAM_OWNER,
+  TEAM_PICK,
+  WHOLE_ENVIRONMENT,
+  newSkillWaiting,
+  skillOn,
+  skillWithCopy,
+  teamSkills,
+} from "./skill-list-world";
 import {
   SkillStoreShell,
-  findListRow,
-  levelPill,
+  byPerson,
+  deletedSkill,
   listedSkill,
-  type ListedSkill,
-  type Place,
   minutesAgo,
-  mountSkillsPage,
-  pageTab,
+  mountSkillsPageForPick,
+  searchBoxText,
+  shippedSkillsHandlers,
+  tooltipOf,
   unmountSkillsPage,
-  waitingChange,
 } from "./skill-store-test-support";
+
+vi.mock("@/hooks/host/use-host-client-for-host-id", () => ({
+  useHostClientForHostId: (hostId: string | null) =>
+    hostId === null ? null : requireViewingHostClient(),
+}));
+
+vi.mock("@/hooks/chats/use-cloud-chat-queries", async (importOriginal) => ({
+  ...(await importOriginal<
+    typeof import("@/hooks/chats/use-cloud-chat-queries")
+  >()),
+  useCloudChatViewerId: () => "user-me",
+}));
 
 afterEach(unmountSkillsPage);
 
-function skillAt(
-  name: string,
-  places: Place[],
-  fields: { readonly description: string | null; readonly changedAt: number },
-): ListedSkill {
-  return listedSkill({
-    skillId: name,
-    inUse: {
-      version: `${name}-v1`,
-      name,
-      description: fields.description,
-      places,
-      changedAt: fields.changedAt,
-      usedInstead: null,
-    },
-  });
-}
-
-const BOT = (name: string | null, chatId: string): Place => ({
-  kind: "bot",
-  chatId,
-  name,
-});
-const TASK = (name: string | null, taskId: string): Place => ({
-  kind: "factory",
-  taskId,
-  name,
-});
-
-/** Two skills for the whole environment, three for bots, one for a task. */
-function mixedShell(): SkillStoreShell {
+function shellWith(skills: SkillStoreShell["skills"]): SkillStoreShell {
   const shell = new SkillStoreShell();
-  shell.skills = [
-    skillAt("zeta", [{ kind: "environment" }], {
-      description: "Last in the alphabet.",
-      changedAt: minutesAgo(3 * 60),
-    }),
-    skillAt("t1", [TASK("Build", "task-build")], {
-      description: null,
-      changedAt: minutesAgo(2 * 24 * 60),
-    }),
-    skillAt("b2", [BOT("Scribe", "chat-scribe")], {
-      description: "Checks the diff.",
-      changedAt: minutesAgo(10),
-    }),
-    skillAt("alpha", [{ kind: "environment" }], {
-      description: null,
-      changedAt: minutesAgo(0),
-    }),
-    skillAt("c1", [BOT("Atlas", "chat-atlas")], {
-      description: null,
-      changedAt: minutesAgo(10),
-    }),
-    skillAt("b1", [BOT("Scribe", "chat-scribe")], {
-      description: null,
-      changedAt: minutesAgo(10),
-    }),
-  ];
+  shell.skills = skills;
   return shell;
 }
 
-function skillList(): HTMLElement {
-  return screen.getByLabelText("Skills");
+function tabTexts(): (string | null)[] {
+  return screen.getAllByRole("tab").map((tab) => tab.textContent);
 }
 
-/** The skills' names in the order the list draws them. */
-function namesInOrder(names: readonly string[]): string[] {
-  const rows = within(skillList()).getAllByRole("button");
-  return rows.map((row) => {
-    const name = names.find((candidate) =>
-      row.textContent.startsWith(candidate),
-    );
-    if (name === undefined)
-      throw new Error(`unexpected row: ${row.textContent}`);
-    return name;
-  });
-}
-
-/** The list top to bottom: a group's heading as its text, a row as its skill's name. */
-function groupedRows(names: readonly string[]): string[] {
-  return Array.from(skillList().children).map((child) => {
-    if (child.tagName !== "BUTTON") return child.textContent;
-    const name = names.find((candidate) =>
-      child.textContent.startsWith(candidate),
-    );
-    if (name === undefined)
-      throw new Error(`unexpected row: ${child.textContent}`);
-    return name;
-  });
-}
-
-describe("the list of skills", () => {
-  it("draws the whole environment's skills first, then bots', then tasks', each by name, with bots and tasks grouped under their names", async () => {
-    mountSkillsPage(mixedShell(), "team", "admin");
-    const user = userEvent.setup();
-    await screen.findByLabelText("Skills");
-    await screen.findByText("alpha");
-
-    expect(namesInOrder(["alpha", "zeta", "c1", "b1", "b2", "t1"])).toEqual([
-      "alpha",
-      "zeta",
-      "c1",
-      "b1",
-      "b2",
-      "t1",
-    ]);
-
-    await user.click(screen.getByRole("button", { name: /^Bots/ }));
-    expect(skillList().textContent).toMatch(/^Atlas.*c1.*Scribe.*b1.*b2/s);
-    expect(within(skillList()).queryByText("alpha")).toBeNull();
-  });
-
-  it("counts every filter over the whole list, whatever is typed in the search", async () => {
-    mountSkillsPage(mixedShell(), "team", "admin");
-    const user = userEvent.setup();
-    await screen.findByText("alpha");
-
-    expect(levelPill("All", 6).getAttribute("aria-pressed")).toBe("true");
-    expect(levelPill("Team", 2)).toBeTruthy();
-    expect(levelPill("Bots", 3)).toBeTruthy();
-    expect(levelPill("Tasks", 1)).toBeTruthy();
-
-    await user.type(
-      screen.getByRole("searchbox", { name: "Search skills" }),
-      "alpha",
+describe("the page's tabs", () => {
+  it("count the rows listed and the removed skills, with no Built-in tab and no level filters", async () => {
+    const shell = shellWith(teamSkills());
+    shell.deleted = [
+      deletedSkill({ skillId: "gone-1" }),
+      deletedSkill({ skillId: "gone-2" }),
+    ];
+    mountSkillsPageForPick(
+      shell,
+      TEAM_PICK,
+      "admin",
+      shippedSkillsHandlers(SHIPPED),
     );
 
-    expect(levelPill("All", 6)).toBeTruthy();
-    expect(levelPill("Bots", 3)).toBeTruthy();
-  });
-
-  it("chooses one level at a time and shows only its skills", async () => {
-    mountSkillsPage(mixedShell(), "team", "admin");
-    const user = userEvent.setup();
-    await screen.findByText("alpha");
-
-    await user.click(screen.getByRole("button", { name: /^Tasks/ }));
-
+    // Eleven rows: the skill on two bots is one row under each, and
+    // Traycer's built-in is one more.
+    await waitFor(() => {
+      expect(tabTexts()).toEqual(["Skills11", "Deleted2", "Activity"]);
+    });
     expect(
-      screen
-        .getByRole("button", { name: /^Tasks/ })
-        .getAttribute("aria-pressed"),
-    ).toBe("true");
-    expect(
-      screen.getByRole("button", { name: /^All/ }).getAttribute("aria-pressed"),
-    ).toBe("false");
-    expect(namesInOrder(["t1"])).toEqual(["t1"]);
+      screen.queryByRole("button", {
+        name: /^(All|Team|Personal|Bots|Tasks)\s*\d+$/,
+      }),
+    ).toBeNull();
   });
 
-  it("reads Personal where a person's own environment reads Team", async () => {
-    mountSkillsPage(mixedShell(), "personal", "owner");
-    await screen.findByText("alpha");
-
-    expect(levelPill("Personal", 2)).toBeTruthy();
-    expect(screen.queryByRole("button", { name: /^Team/ })).toBeNull();
-  });
-
-  it("narrows by name, by description and by place as it is typed, says so when nothing matches, and brings everything back when cleared", async () => {
-    mountSkillsPage(mixedShell(), "team", "admin");
+  it("show no number at zero, and an empty Deleted says nothing was removed", async () => {
+    const empty = new SkillStoreShell();
+    mountSkillsPageForPick(
+      empty,
+      TEAM_PICK,
+      "admin",
+      shippedSkillsHandlers([]),
+    );
     const user = userEvent.setup();
-    await screen.findByText("alpha");
-    const search = screen.getByRole("searchbox", { name: "Search skills" });
-    const everyName = ["alpha", "zeta", "c1", "b1", "b2", "t1"];
 
-    await user.type(search, "zet");
-    expect(namesInOrder(everyName)).toEqual(["zeta"]);
+    await screen.findByText("Nothing here yet.");
+    await waitFor(() => {
+      expect(empty.callsTo("deleted")).toHaveLength(1);
+    });
+    await user.click(screen.getByRole("tab", { name: "Deleted" }));
 
-    await user.clear(search);
-    await user.type(search, "the diff");
-    expect(namesInOrder(everyName)).toEqual(["b2"]);
-
-    await user.clear(search);
-    await user.type(search, "scribe");
-    expect(namesInOrder(everyName)).toEqual(["b1", "b2"]);
-
-    await user.clear(search);
-    await user.type(search, "no such skill");
-    expect(screen.getByText("No skills match.")).toBeTruthy();
-    expect(within(skillList()).queryAllByRole("button")).toEqual([]);
-
-    await user.clear(search);
-    expect(namesInOrder(everyName)).toHaveLength(6);
+    expect(await screen.findByText("Nothing removed.")).toBeTruthy();
+    expect(tabTexts()).toEqual(["Skills", "Deleted", "Activity"]);
   });
 
-  it("says there are no skills yet, and draws no strip, for an empty store", async () => {
-    mountSkillsPage(new SkillStoreShell(), "team", "admin");
+  it("count a new skill that only waits in no tab, because it has no row", async () => {
+    mountSkillsPageForPick(
+      shellWith([newSkillWaiting("brand-new", [WHOLE_ENVIRONMENT], 5)]),
+      TEAM_PICK,
+      "admin",
+      shippedSkillsHandlers([]),
+    );
 
-    expect(await screen.findByText("No skills yet.")).toBeTruthy();
+    await screen.findByRole("region", { name: "Needs approval" });
+    expect(tabTexts()).toEqual(["Skills", "Deleted", "Activity"]);
+  });
+});
+
+describe("the groups of a pick", () => {
+  it.each([
+    {
+      name: "an environment",
+      pick: TEAM_PICK,
+      notShown: [],
+      headings: [
+        ["For all of traycerai", "Skills every agent in traycerai uses."],
+        [
+          "For specific tasks and bots in traycerai",
+          "Skills that only specific tasks or bots in traycerai use.",
+        ],
+        [
+          "From outside traycerai",
+          "Skills that reach traycerai from somewhere else.",
+        ],
+      ],
+    },
+    {
+      name: "a task",
+      pick: RELEASE_TASK_PICK,
+      notShown: [],
+      headings: [
+        ["For Release 2.1", "Skills every agent in Release 2.1 uses."],
+        [
+          "For specific bots in Release 2.1",
+          "Skills that only specific bots in Release 2.1 use.",
+        ],
+        [
+          "From outside Release 2.1",
+          "Skills that reach Release 2.1 from somewhere else.",
+        ],
+      ],
+    },
+    {
+      // A bot has nothing inside it to list.
+      name: "a bot",
+      pick: RELEASE_BOT_PICK,
+      notShown: [/^For specific/],
+      headings: [
+        ["For Release bot", "Skills only Release bot uses."],
+        [
+          "From outside Release bot",
+          "Skills that reach Release bot from somewhere else.",
+        ],
+      ],
+    },
+  ])(
+    "head $name's list with its three headings, each marked with its line",
+    async ({ pick, headings, notShown }) => {
+      mountSkillsPageForPick(
+        shellWith(teamSkills()),
+        pick,
+        "admin",
+        shippedSkillsHandlers(SHIPPED),
+      );
+
+      for (const [heading, line] of headings) {
+        const group = await screen.findByText(heading);
+        expect(within(group).getByRole("button", { name: line })).toBeTruthy();
+      }
+      for (const heading of notShown)
+        expect(screen.queryByText(heading)).toBeNull();
+    },
+  );
+
+  it("says nothing is here yet under an empty first group, and draws no Needs approval strip with nothing waiting", async () => {
+    mountSkillsPageForPick(
+      shellWith([skillOn(TEAM_OWNER, "release-checklist", [RELEASE_TASK])]),
+      TEAM_PICK,
+      "admin",
+      shippedSkillsHandlers([]),
+    );
+
+    expect(await screen.findByText("Nothing here yet.")).toBeTruthy();
     expect(screen.queryByRole("region", { name: "Needs approval" })).toBeNull();
   });
 
-  it("writes a row's place, one line of its description and its age", async () => {
-    mountSkillsPage(mixedShell(), "team", "admin");
-    await screen.findByText("alpha");
-    const row = within(skillList()).getByRole("button", { name: /^b2/ });
+  it("picks a task from its sub-heading, and leaves Traycer's built-ins as plain words", async () => {
+    mountSkillsPageForPick(
+      shellWith(teamSkills()),
+      TEAM_PICK,
+      "admin",
+      shippedSkillsHandlers(SHIPPED),
+    );
+    const user = userEvent.setup();
 
-    expect(within(row).getByText("Scribe")).toBeTruthy();
-    expect(within(row).getByText("Checks the diff.")).toBeTruthy();
-    expect(within(row).getByText("10m")).toBeTruthy();
+    await user.click(
+      await screen.findByRole("button", { name: "Task · Release 2.1" }),
+    );
+    expect(useSkillsPickStore.getState().pick).toEqual(RELEASE_TASK_PICK);
+    expect(await screen.findByText("For Release 2.1")).toBeTruthy();
+
+    await user.click(await screen.findByText("From Traycer · built-in"));
     expect(
-      within(
-        within(skillList()).getByRole("button", { name: /^t1/ }),
-      ).getByText("2d"),
-    ).toBeTruthy();
-    expect(
-      within(
-        within(skillList()).getByRole("button", { name: /^zeta/ }),
-      ).getByText("3h"),
-    ).toBeTruthy();
-    expect(
-      within(
-        within(skillList()).getByRole("button", { name: /^alpha/ }),
-      ).getByText("now"),
-    ).toBeTruthy();
+      screen.queryByRole("button", { name: "From Traycer · built-in" }),
+    ).toBeNull();
+    expect(useSkillsPickStore.getState().pick).toEqual(RELEASE_TASK_PICK);
   });
+});
 
-  it("draws a description's later lines on the one line the row shows", async () => {
-    const shell = new SkillStoreShell();
-    shell.skills = [
-      skillAt("careful", [{ kind: "environment" }], {
-        description: "Review before merging.\nThen label it.",
-        changedAt: minutesAgo(10),
+describe("the search", () => {
+  function describedSkills(): SkillStoreShell["skills"] {
+    return [
+      skillOn(TEAM_OWNER, "release-notes", [RELEASE_TASK]),
+      skillWithCopy(TEAM_OWNER, "triage", {
+        places: [RELEASE_BOT],
+        description: "Sort notes by urgency.",
+      }),
+      skillWithCopy(TEAM_OWNER, "style-guide", {
+        places: [WHOLE_ENVIRONMENT],
+        description: "Keep the build green.",
       }),
     ];
-    mountSkillsPage(shell, "team", "admin");
+  }
+
+  it("leaves only the rows whose name or description match, hides the headings, and says so when none does", async () => {
+    mountSkillsPageForPick(
+      shellWith(describedSkills()),
+      TEAM_PICK,
+      "admin",
+      shippedSkillsHandlers([]),
+    );
+    const user = userEvent.setup();
+    const search = await screen.findByRole("searchbox", {
+      name: "Search skills",
+    });
+    await screen.findByRole("button", { name: /^style-guide/ });
+
+    await user.type(search, "NOTES");
+
+    expect(screen.getByRole("button", { name: /^release-notes/ })).toBeTruthy();
+    expect(screen.getByRole("button", { name: /^triage/ })).toBeTruthy();
+    expect(screen.queryByRole("button", { name: /^style-guide/ })).toBeNull();
+    expect(screen.queryByText("For all of traycerai")).toBeNull();
+    expect(
+      screen.queryByRole("button", { name: "Task · Release 2.1" }),
+    ).toBeNull();
+
+    await user.clear(search);
+    await user.type(search, "no such skill");
+
+    expect(screen.getByText("No skills match.")).toBeTruthy();
+    expect(screen.queryByRole("button", { name: /^triage/ })).toBeNull();
+
+    await user.clear(search);
+
+    expect(await screen.findByText("For all of traycerai")).toBeTruthy();
+    expect(screen.getByRole("button", { name: /^style-guide/ })).toBeTruthy();
+  });
+
+  it("lists a skill that is on two bots once", async () => {
+    mountSkillsPageForPick(
+      shellWith([
+        skillOn(TEAM_OWNER, "shared-on-bots", [RELEASE_BOT, DOCS_BOT]),
+      ]),
+      TEAM_PICK,
+      "admin",
+      shippedSkillsHandlers([]),
+    );
+    const user = userEvent.setup();
+    await screen.findAllByRole("button", { name: /^shared-on-bots/ });
+
+    await user.type(
+      screen.getByRole("searchbox", { name: "Search skills" }),
+      "shared",
+    );
+
+    expect(
+      screen.getAllByRole("button", { name: /^shared-on-bots/ }),
+    ).toHaveLength(1);
+  });
+
+  it("matches a description's later lines as one line", async () => {
+    mountSkillsPageForPick(
+      shellWith([
+        skillWithCopy(TEAM_OWNER, "careful", {
+          places: [WHOLE_ENVIRONMENT],
+          description: "Review before merging.\nThen label it.",
+        }),
+      ]),
+      TEAM_PICK,
+      "admin",
+      shippedSkillsHandlers([]),
+    );
+    const user = userEvent.setup();
 
     const row = await screen.findByRole("button", { name: /^careful/ });
-
     expect(
       within(row).getByText("Review before merging. Then label it."),
     ).toBeTruthy();
 
-    const user = userEvent.setup();
     await user.type(
       screen.getByRole("searchbox", { name: "Search skills" }),
       "merging. Then",
@@ -260,186 +317,199 @@ describe("the list of skills", () => {
     expect(screen.getByRole("button", { name: /^careful/ })).toBeTruthy();
   });
 
-  it("names a bot or task the person cannot open only as a bot or a task", async () => {
-    const shell = new SkillStoreShell();
-    shell.skills = [
-      skillAt("private-bot", [BOT(null, "chat-x")], {
-        description: null,
-        changedAt: minutesAgo(10),
+  it("keeps showing that built-ins are still being read while searching, then lists a matching one once read", async () => {
+    const reading = Promise.withResolvers<{
+      readonly outcome: "listed";
+      readonly release: string;
+      readonly skills: {
+        readonly id: string;
+        readonly name: string;
+        readonly description: string;
+      }[];
+    }>();
+    mountSkillsPageForPick(shellWith([]), TEAM_PICK, "admin", {
+      "environment.host.list": () => ({
+        hosts: [{ ...reachableHost, hostId: "mock-remote" }],
       }),
-      skillAt("private-task", [TASK(null, "task-x")], {
-        description: null,
-        changedAt: minutesAgo(10),
-      }),
-    ];
-    mountSkillsPage(shell, "team", "admin");
-
-    const bot = await screen.findByRole("button", { name: /^private-bot/ });
-    const task = screen.getByRole("button", { name: /^private-task/ });
-
-    expect(within(bot).getByText("A bot")).toBeTruthy();
-    expect(within(task).getByText("A task")).toBeTruthy();
-  });
-
-  it("words a skill's place for the team's environment and for a person's own", async () => {
-    const shell = new SkillStoreShell();
-    shell.skills = [
-      skillAt("everywhere", [{ kind: "all_users" }], {
-        description: null,
-        changedAt: minutesAgo(10),
-      }),
-      skillAt("whole", [{ kind: "environment" }], {
-        description: null,
-        changedAt: minutesAgo(10),
-      }),
-    ];
-    mountSkillsPage(shell, "team", "admin");
-
-    const everywhere = await screen.findByRole("button", {
-      name: /^everywhere/,
+      "environment.builtInSkills.list": () => reading.promise,
     });
-    const whole = screen.getByRole("button", { name: /^whole/ });
-
-    expect(within(everywhere).getByText("Everywhere")).toBeTruthy();
-    expect(within(whole).getByText("Team")).toBeTruthy();
-  });
-
-  it("words a team's skill in a person's own environment with the team's name, or A team without one", async () => {
-    const shell = new SkillStoreShell();
-    shell.skills = [
-      {
-        ...skillAt("from-acme", [{ kind: "all_users" }], {
-          description: null,
-          changedAt: minutesAgo(10),
-        }),
-        owner: { kind: "team", name: "Acme" },
-      },
-      {
-        ...skillAt("from-nobody", [{ kind: "all_users" }], {
-          description: null,
-          changedAt: minutesAgo(10),
-        }),
-        owner: { kind: "team", name: null },
-      },
-      skillAt("mine", [{ kind: "environment" }], {
-        description: null,
-        changedAt: minutesAgo(10),
-      }),
-    ];
-    mountSkillsPage(shell, "personal", "owner");
-
-    expect(
-      within(
-        await screen.findByRole("button", { name: /^from-acme/ }),
-      ).getByText("Acme"),
-    ).toBeTruthy();
-    expect(
-      within(screen.getByRole("button", { name: /^from-nobody/ })).getByText(
-        "A team",
-      ),
-    ).toBeTruthy();
-    expect(
-      within(screen.getByRole("button", { name: /^mine/ })).getByText(
-        "Personal",
-      ),
-    ).toBeTruthy();
-  });
-
-  it("shows a skill that applies in more than one place by its widest, with +N for the rest", async () => {
-    const shell = new SkillStoreShell();
-    shell.skills = [
-      skillAt(
-        "wide",
-        [
-          BOT("Scribe", "chat-scribe"),
-          { kind: "environment" },
-          TASK("Build", "task-build"),
-        ],
-        { description: null, changedAt: minutesAgo(10) },
-      ),
-    ];
-    mountSkillsPage(shell, "team", "admin");
-
-    const row = await screen.findByRole("button", { name: /^wide/ });
-
-    expect(within(row).getByText("Team +2")).toBeTruthy();
-  });
-});
-
-describe("the Bots and Tasks filters", () => {
-  it("show every skill that applies to a bot or task, each under every bot or task it is given to, and count each skill once", async () => {
-    const shell = new SkillStoreShell();
-    shell.skills = [
-      skillAt(
-        "alpha-skill",
-        [BOT("Atlas", "chat-atlas"), BOT("Scribe", "chat-scribe")],
-        { description: null, changedAt: minutesAgo(10) },
-      ),
-      skillAt(
-        "beta-skill",
-        [BOT("Atlas", "chat-atlas"), TASK("Build", "task-build")],
-        { description: null, changedAt: minutesAgo(10) },
-      ),
-    ];
-    mountSkillsPage(shell, "team", "admin");
     const user = userEvent.setup();
-    await findListRow("alpha-skill");
+    const search = await screen.findByRole("searchbox", {
+      name: "Search skills",
+    });
 
-    expect(levelPill("All", 2)).toBeTruthy();
-    expect(levelPill("Bots", 2)).toBeTruthy();
-    expect(levelPill("Tasks", 1)).toBeTruthy();
+    await user.type(search, "traycer");
 
-    await user.click(levelPill("Bots", 2));
-    expect(groupedRows(["alpha-skill", "beta-skill"])).toEqual([
-      "Atlas",
-      "alpha-skill",
-      "beta-skill",
-      "Scribe",
-      "alpha-skill",
-    ]);
+    const panel = screen.getByRole("tabpanel", { name: /^Skills/ });
+    expect(within(panel).getByText("No skills match.")).toBeTruthy();
+    expect(panel.querySelector('[aria-hidden="true"]')).not.toBeNull();
 
-    await user.click(levelPill("Tasks", 1));
-    expect(groupedRows(["alpha-skill", "beta-skill"])).toEqual([
-      "Build",
-      "beta-skill",
-    ]);
+    reading.resolve({
+      outcome: "listed",
+      release: "app-v1",
+      skills: [
+        {
+          id: "traycer-review",
+          name: "traycer-review",
+          description: "Reviews a change.",
+        },
+      ],
+    });
+
+    expect(
+      await within(panel).findByRole("button", { name: /^traycer-review/ }),
+    ).toBeTruthy();
+    expect(within(panel).queryByText("No skills match.")).toBeNull();
   });
-});
 
-describe("what marks a row", () => {
-  it("marks a skill used instead of another as Not in use, muted but still openable, and leaves the other unmarked", async () => {
-    const shell = new SkillStoreShell();
-    const used = skillAt("review", [{ kind: "environment" }], {
-      description: "Current copy",
-      changedAt: minutesAgo(10),
+  it("reads the built-ins as loading while the environment's computers are still being read, then says they need a computer once none answers", async () => {
+    const computers = Promise.withResolvers<{ readonly hosts: [] }>();
+    mountSkillsPageForPick(shellWith([]), TEAM_PICK, "admin", {
+      "environment.host.list": () => computers.promise,
     });
-    const overridden = listedSkill({
-      skillId: "review-old",
-      owner: { kind: "team", name: "Elsewhere" },
-      inUse: {
-        version: "review-old-v1",
-        name: "review",
-        description: "Displaced copy",
-        places: [{ kind: "all_users" }],
-        changedAt: minutesAgo(10),
-        usedInstead: "review",
-      },
+    await screen.findByRole("searchbox", { name: "Search skills" });
+
+    expect(
+      screen.queryByText("Skills need a host running traycerai."),
+    ).toBeNull();
+    expect(
+      screen
+        .getByRole("tabpanel", { name: /^Skills/ })
+        .querySelector('[aria-hidden="true"]'),
+    ).not.toBeNull();
+
+    computers.resolve({ hosts: [] });
+
+    expect(
+      await screen.findByText("Skills need a host running traycerai."),
+    ).toBeTruthy();
+  });
+
+  it("keeps showing that built-ins need a computer while searching", async () => {
+    mountSkillsPageForPick(shellWith([]), TEAM_PICK, "admin", {
+      "environment.host.list": () => ({ hosts: [] }),
     });
-    shell.skills = [used, overridden];
-    shell.addVersion(
-      "review-old-v1",
-      {
-        "SKILL.md":
-          "# Displaced instructions\n\nPreview unique: review-old-v1 text.",
-      },
-      {},
+    const user = userEvent.setup();
+    const search = await screen.findByRole("searchbox", {
+      name: "Search skills",
+    });
+
+    await user.type(search, "traycer");
+
+    const panel = screen.getByRole("tabpanel", { name: /^Skills/ });
+    expect(within(panel).getByText("No skills match.")).toBeTruthy();
+    expect(within(panel).getByRole("status").textContent).toContain(
+      "Skills need a host running traycerai.",
     );
-    mountSkillsPage(shell, "team", "admin");
+  });
+
+  it("keeps showing built-ins' read failure and Retry while searching, and lists a matching one after Retry", async () => {
+    let attempts = 0;
+    mountSkillsPageForPick(shellWith([]), TEAM_PICK, "admin", {
+      "environment.host.list": () => ({
+        hosts: [{ ...reachableHost, hostId: "mock-remote" }],
+      }),
+      "environment.builtInSkills.list": () => {
+        attempts += 1;
+        if (attempts === 1) throw new Error("catalog down");
+        return {
+          outcome: "listed",
+          release: "app-v1",
+          skills: [
+            {
+              id: "traycer-review",
+              name: "traycer-review",
+              description: "Reviews a change.",
+            },
+          ],
+        };
+      },
+    });
     const user = userEvent.setup();
+    const search = await screen.findByRole("searchbox", {
+      name: "Search skills",
+    });
+    await screen.findByText("Couldn't read traycerai's skills.");
+
+    await user.type(search, "traycer");
+
+    const panel = screen.getByRole("tabpanel", { name: /^Skills/ });
+    expect(within(panel).getByText("No skills match.")).toBeTruthy();
+    expect(
+      within(panel).getByText("Couldn't read traycerai's skills."),
+    ).toBeTruthy();
+
+    await user.click(within(panel).getByRole("button", { name: "Retry" }));
+
+    expect(
+      await within(panel).findByRole("button", { name: /^traycer-review/ }),
+    ).toBeTruthy();
+    expect(
+      within(panel).queryByText("Couldn't read traycerai's skills."),
+    ).toBeNull();
+  });
+});
+
+describe("a new pick", () => {
+  it("starts on Skills with nothing searched, where a trip through Deleted keeps the search", async () => {
+    mountSkillsPageForPick(
+      shellWith(teamSkills()),
+      TEAM_PICK,
+      "admin",
+      shippedSkillsHandlers([]),
+    );
+    const user = userEvent.setup();
+    const search = await screen.findByRole("searchbox", {
+      name: "Search skills",
+    });
+    await user.type(search, "notes");
+
+    await user.click(screen.getByRole("tab", { name: /^Deleted/ }));
+    await user.click(await screen.findByRole("tab", { name: /^Skills/ }));
+    expect(searchBoxText()).toBe("notes");
+
+    await user.click(screen.getByRole("tab", { name: /^Deleted/ }));
+    act(() => {
+      useSkillsPickStore.getState().setPick(RELEASE_TASK_PICK);
+    });
+
+    expect(
+      screen
+        .getByRole("tab", { name: /^Skills/ })
+        .getAttribute("aria-selected"),
+    ).toBe("true");
+    expect(searchBoxText()).toBe("");
+    expect(await screen.findByText("For Release 2.1")).toBeTruthy();
+  });
+});
+
+describe("a skill another of its name wins over", () => {
+  it("reads not in use, muted, while the skill that is used reads nothing", async () => {
+    const used = skillWithCopy(TEAM_OWNER, "review", {
+      places: [WHOLE_ENVIRONMENT],
+      description: "Current copy",
+    });
+    const overridden = {
+      ...skillWithCopy(
+        { kind: "team", name: "Elsewhere", environmentId: "env-elsewhere" },
+        "review-old",
+        {
+          version: "review-old-v1",
+          name: "review",
+          places: [EVERYWHERE],
+          description: "Displaced copy",
+        },
+      ),
+      usedInstead: "review",
+    };
+    mountSkillsPageForPick(
+      shellWith([used, overridden]),
+      TEAM_PICK,
+      "admin",
+      shippedSkillsHandlers([]),
+    );
 
     const rows = await screen.findAllByRole("button", { name: /^review/ });
-
-    expect(rows).toHaveLength(2);
     const currentRow = rows.find(
       (row) => within(row).queryByText("Current copy") !== null,
     );
@@ -448,225 +518,110 @@ describe("what marks a row", () => {
     );
     if (currentRow === undefined || overriddenRow === undefined)
       throw new Error("could not identify the two skill rows");
-    expect(within(currentRow).queryByText("Not in use")).toBeNull();
-    expect(within(overriddenRow).getByText("Not in use")).toBeTruthy();
+
+    expect(within(currentRow).queryByText("not in use")).toBeNull();
+    const mark = within(overriddenRow).getByText("not in use");
     expect(within(overriddenRow).getByText("review").className).toContain(
       "text-muted-foreground",
     );
+    expect(await tooltipOf(mark)).toBe("traycerai's review is used instead.");
+  });
+});
 
-    await user.click(within(overriddenRow).getByText("Not in use"));
-    const dialog = await screen.findByRole("dialog");
+describe("a built-in another skill of its name wins over", () => {
+  it("reads not in use while it follows the app", async () => {
+    const wins = skillOn(TEAM_OWNER, "traycer-review", [WHOLE_ENVIRONMENT]);
+    const follower = {
+      ...listedSkill({
+        skillId: "copy-traycer-review",
+        owner: TEAM_OWNER,
+        builtIn: { name: "traycer-review", settled: "s1" },
+        inUse: null,
+      }),
+      usedInstead: wins.skillId,
+    };
+    mountSkillsPageForPick(
+      shellWith([wins, follower]),
+      TEAM_PICK,
+      "admin",
+      shippedSkillsHandlers(SHIPPED),
+    );
+
+    // The one that is used is listed first, among the environment's own.
+    await screen.findByText("not in use");
+    const rows = screen.getAllByRole("button", { name: /^traycer-review/ });
+
     expect(
-      await within(dialog).findByText("Preview unique: review-old-v1 text."),
-    ).toBeTruthy();
+      rows.map((row) => within(row).queryByText("not in use") !== null),
+    ).toEqual([false, true]);
   });
 
-  it("marks a frozen skill with a lock", async () => {
+  it("marks a stock built-in not in use when a same-name skill reaches the whole environment, and keeps it active when scoped only to a bot or task", async () => {
+    const shipped = [
+      { name: "traycer-review", description: "Shipped review." },
+      { name: "traycer-bot", description: "Shipped bot." },
+      { name: "traycer-task", description: "Shipped task." },
+    ];
+    mountSkillsPageForPick(
+      shellWith([
+        skillOn(TEAM_OWNER, "traycer-review", [WHOLE_ENVIRONMENT]),
+        skillOn(TEAM_OWNER, "traycer-bot", [RELEASE_BOT]),
+        skillOn(TEAM_OWNER, "traycer-task", [RELEASE_TASK]),
+      ]),
+      TEAM_PICK,
+      "admin",
+      shippedSkillsHandlers(shipped),
+    );
+
+    await screen.findByText("not in use");
+    const envRows = screen.getAllByRole("button", { name: /^traycer-review/ });
+    const botRows = screen.getAllByRole("button", { name: /^traycer-bot/ });
+    const taskRows = screen.getAllByRole("button", { name: /^traycer-task/ });
+
+    expect(
+      envRows.map((row) => within(row).queryByText("not in use") !== null),
+    ).toEqual([false, true]);
+    expect(await tooltipOf(within(envRows[1]).getByText("not in use"))).toBe(
+      "Another skill with this name is used instead.",
+    );
+    expect(
+      botRows.map((row) => within(row).queryByText("not in use") !== null),
+    ).toEqual([false, false]);
+    expect(
+      taskRows.map((row) => within(row).queryByText("not in use") !== null),
+    ).toEqual([false, false]);
+  });
+});
+
+describe("Deleted", () => {
+  it("lists a removed skill with who removed it and how long ago, and Restore", async () => {
     const shell = new SkillStoreShell();
-    shell.skills = [
-      {
-        ...skillAt("frozen-one", [{ kind: "environment" }], {
-          description: null,
-          changedAt: minutesAgo(10),
-        }),
-        frozen: true,
-      },
-      skillAt("loose-one", [{ kind: "environment" }], {
-        description: null,
-        changedAt: minutesAgo(10),
+    shell.deleted = [
+      deletedSkill({
+        skillId: "old-rule",
+        deleted: {
+          version: "old-rule-gone",
+          by: byPerson("Dana"),
+          at: minutesAgo(2 * 60),
+        },
       }),
     ];
-    mountSkillsPage(shell, "team", "admin");
-
-    const frozen = await screen.findByRole("button", { name: /^frozen-one/ });
-    const loose = screen.getByRole("button", { name: /^loose-one/ });
-
-    expect(within(frozen).getByLabelText("Frozen")).toBeTruthy();
-    expect(within(loose).queryByLabelText("Frozen")).toBeNull();
-  });
-});
-
-describe("the Needs approval strip", () => {
-  it("lists one line per waiting change, longest-waiting first, with who asked and how long ago", async () => {
-    const shell = new SkillStoreShell();
-    shell.skills = [
-      {
-        ...skillAt("alpha", [{ kind: "environment" }], {
-          description: null,
-          changedAt: minutesAgo(10),
-        }),
-        waiting: [
-          waitingChange({
-            version: "w-a",
-            by: { person: null, bot: { name: "Scribe" } },
-            at: minutesAgo(5),
-          }),
-        ],
-      },
-      {
-        ...skillAt("beta", [{ kind: "environment" }], {
-          description: null,
-          changedAt: minutesAgo(10),
-        }),
-        waiting: [
-          waitingChange({
-            version: "w-b",
-            by: { person: "Dana", bot: null },
-            at: minutesAgo(3 * 60),
-          }),
-        ],
-      },
-      {
-        ...skillAt("gamma", [{ kind: "environment" }], {
-          description: null,
-          changedAt: minutesAgo(10),
-        }),
-        waiting: [
-          waitingChange({
-            version: "w-c",
-            by: { person: null, bot: { name: null } },
-            at: minutesAgo(60),
-          }),
-        ],
-      },
-      {
-        ...skillAt("delta", [{ kind: "environment" }], {
-          description: null,
-          changedAt: minutesAgo(10),
-        }),
-        waiting: [
-          waitingChange({
-            version: "w-d",
-            by: { person: null, bot: null },
-            at: minutesAgo(2),
-          }),
-        ],
-      },
-    ];
-    mountSkillsPage(shell, "team", "admin");
-
-    const strip = await screen.findByRole("region", { name: "Needs approval" });
-
-    expect(strip.textContent).toMatch(/^Needs approval4 waiting/);
-    expect(strip.textContent).toMatch(
-      /beta.*Dana · 3h.*gamma.*A bot · 1h.*alpha.*Scribe · 5m.*delta.*Someone · 2m/s,
+    mountSkillsPageForPick(
+      shell,
+      TEAM_PICK,
+      "admin",
+      shippedSkillsHandlers([]),
     );
-  });
-
-  it("opens the skill from its name on a line", async () => {
-    const shell = new SkillStoreShell();
-    shell.skills = [
-      {
-        ...skillAt("alpha", [{ kind: "environment" }], {
-          description: null,
-          changedAt: minutesAgo(10),
-        }),
-        waiting: [waitingChange({ version: "w-a" })],
-      },
-    ];
-    shell.addVersion("alpha-v1", { "SKILL.md": "# Alpha\n" }, {});
-    mountSkillsPage(shell, "team", "admin");
     const user = userEvent.setup();
 
-    const strip = await screen.findByRole("region", { name: "Needs approval" });
-    await user.click(within(strip).getByRole("button", { name: "alpha" }));
+    await user.click(await screen.findByRole("tab", { name: /^Deleted/ }));
+    const panel = await screen.findByRole("tabpanel", { name: /^Deleted/ });
 
-    expect(await screen.findByRole("dialog", { name: "alpha" })).toBeTruthy();
-  });
-
-  it("draws a new skill that only waits as a line whose name opens nothing, with no row", async () => {
-    const shell = new SkillStoreShell();
-    shell.skills = [
-      {
-        skillId: "brand-new",
-        owner: { kind: "team", name: "Acme" },
-        frozen: true,
-        reviewer: true,
-        shared: null,
-        inUse: null,
-        waiting: [waitingChange({ version: "w-new", name: "brand-new" })],
-      },
-    ];
-    shell.addVersion("w-new", { "SKILL.md": "# Brand new\n" }, {});
-    mountSkillsPage(shell, "team", "admin");
-
-    const strip = await screen.findByRole("region", { name: "Needs approval" });
-
-    expect(within(strip).getByText("brand-new")).toBeTruthy();
-    expect(
-      within(strip).queryByRole("button", { name: "brand-new" }),
-    ).toBeNull();
-    expect(screen.getByText("No skills yet.")).toBeTruthy();
-    expect(within(strip).getByRole("button", { name: "Review" })).toBeTruthy();
-  });
-});
-
-describe("the page's tabs", () => {
-  it("opens on Skills, and counts the skills and the deleted", async () => {
-    const shell = mixedShell();
-    shell.deleted = [
-      {
-        skillId: "gone-1",
-        name: "gone-1",
-        deleted: {
-          version: "g1",
-          by: { person: "Dana", bot: null },
-          at: minutesAgo(60),
-        },
-        restore: "g1-v1",
-      },
-      {
-        skillId: "gone-2",
-        name: "gone-2",
-        deleted: {
-          version: "g2",
-          by: { person: "Dana", bot: null },
-          at: minutesAgo(90),
-        },
-        restore: null,
-      },
-    ];
-    mountSkillsPage(shell, "team", "admin");
-
-    await waitFor(() => {
-      pageTab("Skills", 6);
-      pageTab("Deleted", 2);
-    });
-    expect(pageTab("Skills", 6).getAttribute("aria-selected")).toBe("true");
-  });
-
-  it("shows no number on Skills or Deleted at zero", async () => {
-    const empty = new SkillStoreShell();
-    mountSkillsPage(empty, "team", "admin");
-    const user = userEvent.setup();
-
-    await screen.findByText("No skills yet.");
-    await waitFor(() => {
-      expect(empty.callsTo("deleted")).toHaveLength(1);
-    });
-    await user.click(pageTab("Deleted", 0));
-    await screen.findByText("Nothing deleted.");
-
-    pageTab("Skills", 0);
-    pageTab("Deleted", 0);
-  });
-
-  it("counts a new skill that only waits in no tab, because it has no row", async () => {
-    const shell = new SkillStoreShell();
-    shell.skills = [
-      {
-        skillId: "brand-new",
-        owner: { kind: "team", name: "Acme" },
-        frozen: true,
-        reviewer: true,
-        shared: null,
-        inUse: null,
-        waiting: [waitingChange({ version: "w-new" })],
-      },
-    ];
-    mountSkillsPage(shell, "team", "admin");
-
-    await screen.findByRole("region", { name: "Needs approval" });
-    expect(screen.getAllByRole("tab")[0].textContent).toBe("Skills");
+    expect(within(panel).getByText("old-rule")).toBeTruthy();
+    expect(within(panel).getByRole("button", { name: "Restore" })).toBeTruthy();
+    expect(await tooltipOf(within(panel).getByText("Dana"))).toBe(
+      "Removed by Dana, 2h ago.",
+    );
+    expect(within(panel).getByText(/2h$/)).toBeTruthy();
   });
 });

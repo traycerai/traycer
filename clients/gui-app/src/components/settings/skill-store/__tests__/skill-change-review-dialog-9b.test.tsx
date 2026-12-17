@@ -21,6 +21,7 @@ import {
   answered,
   byBot,
   diffLines,
+  findListRow,
   listedSkill,
   minutesAgo,
   mountSkillsPage,
@@ -123,7 +124,6 @@ function builtinSkill(
       description: "our current wording",
       places: [{ kind: "environment" }],
       changedAt: minutesAgo(10),
-      usedInstead: null,
     },
     waiting,
     ...fields,
@@ -165,7 +165,6 @@ function ordinaryWaitingSkill(): ListedSkill {
       description: "Another skill.",
       places: [{ kind: "environment" }],
       changedAt: minutesAgo(10),
-      usedInstead: null,
     },
     waiting: [
       waitingChange({ version: "other-waiting", name: "another-skill" }),
@@ -212,7 +211,6 @@ function copyUnderAnotherName(waiting: readonly WaitingChange[]): ListedSkill {
       description: "our current wording",
       places: [{ kind: "environment" }],
       changedAt: minutesAgo(10),
-      usedInstead: null,
     },
   });
 }
@@ -287,7 +285,6 @@ describe("Traycer's update review", () => {
                   description: "our current wording",
                   places: [{ kind: "environment" }],
                   changedAt: minutesAgo(20),
-                  usedInstead: null,
                 },
           }),
           other,
@@ -332,15 +329,9 @@ describe("Traycer's update review", () => {
           within(strip).getByRole("button", { name: "another-skill" }),
         ).toBeTruthy();
       });
-      if (takeTraycer) {
-        await user.click(screen.getByRole("tab", { name: "Built-in" }));
-        await user.click(
-          await screen.findByRole("button", { name: /^Changed/ }),
-        );
-        expect(
-          screen.queryByRole("button", { name: /^traycer-review/ }),
-        ).toBeNull();
-      }
+      // Taking Traycer's leaves the built-in following the app, not customized.
+      const row = await findListRow("traycer-review");
+      expect(within(row).queryByText("Customized") !== null).toBe(!takeTraycer);
     },
   );
 
@@ -424,10 +415,7 @@ describe("Traycer's update review", () => {
       ).toBeNull();
       expect(within(strip).getByText("new-ordinary")).toBeTruthy();
     });
-    await user.click(screen.getByRole("tab", { name: "Built-in" }));
-    const retainedBuiltIn = await screen.findByRole("button", {
-      name: /^traycer-review/,
-    });
+    const retainedBuiltIn = await findListRow("traycer-review");
     expect(within(retainedBuiltIn).getByLabelText("Frozen")).toBeTruthy();
     await user.click(retainedBuiltIn);
     const followingDetail = await screen.findByRole("dialog", {
@@ -472,7 +460,7 @@ describe("Traycer's update review", () => {
       expect(
         screen.queryByRole("region", { name: "Needs approval" }),
       ).toBeNull();
-      expect(screen.getByText("No skills yet.")).toBeTruthy();
+      expect(screen.getByText("Nothing here yet.")).toBeTruthy();
     });
     releaseList();
   });
@@ -540,7 +528,6 @@ describe("Traycer's update review", () => {
                   : "agent-v1 wording",
               places: [{ kind: "environment" }],
               changedAt: minutesAgo(20),
-              usedInstead: null,
             },
           }),
           sibling,
@@ -589,11 +576,7 @@ describe("Traycer's update review", () => {
           within(strip).getByRole("button", { name: "another-skill" }),
         ).toBeTruthy();
       });
-      await user.click(screen.getByRole("tab", { name: "Built-in" }));
-      await user.click(await screen.findByRole("button", { name: /^Changed/ }));
-      const retained = await screen.findByRole("button", {
-        name: /^traycer-review/,
-      });
+      const retained = await findListRow("traycer-review");
       expect(retained.textContent).toContain(
         resultVersion === "ours-v1"
           ? "our current wording"
@@ -711,7 +694,6 @@ describe("Traycer's update review", () => {
           description: "Saved merged copy.",
           places: [{ kind: "environment" }],
           changedAt: minutesAgo(1),
-          usedInstead: null,
         },
       }),
       sibling,
@@ -721,11 +703,7 @@ describe("Traycer's update review", () => {
         queryKey: skillStoreQueryKeys.list(SIGNED_IN_USER, ENVIRONMENT_ID),
       });
     });
-    await user.click(screen.getByRole("tab", { name: "Built-in" }));
-    await user.click(await screen.findByRole("button", { name: /^Changed/ }));
-    const merged = await screen.findByRole("button", {
-      name: /^traycer-review/,
-    });
+    const merged = await findListRow("traycer-review");
     expect(merged.textContent).toContain("Saved merged copy.");
     const approvals = await screen.findByRole("region", {
       name: "Needs approval",

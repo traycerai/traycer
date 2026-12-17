@@ -9,13 +9,24 @@ import { mkdtemp, readdir, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createEpicRequestSchemaV13 } from "@traycer/protocol/host/epic/unary-schemas";
+import {
+  clientFrameSchema,
+  type SchemaVersion,
+} from "@traycer/protocol/framework";
+import {
+  SERVES_EVERY_INSTALLED_MAJOR,
+  splitConnectionManifest,
+} from "@traycer/protocol/framework/capability-manifest";
+import { getLatestContract } from "@traycer/protocol/framework/versioned-rpc";
+import { RELEASED_FLOOR_METHOD_NAMES } from "@traycer/protocol/host/released-floor";
+import { hostRpcRegistry } from "@traycer/protocol/host/registry";
 import { chatRunSettingsSchema } from "@traycer/protocol/persistence/epic/foundation";
 import {
   markMayHaveReachedHost,
   markNeverSent,
   mayHaveReachedHost,
 } from "@traycer/protocol/host-transport/remote/rpc-types";
-import type { IWebSocketFactory } from "../../../../shared/host-transport/ws-factory";
+import type { WebSocketLike } from "../../../../shared/host-transport/ws-factory";
 import { buildTaskCreateCommand } from "../task-create";
 import { resolveHostAuth } from "../../internal/host-auth";
 import {
@@ -31,7 +42,8 @@ import {
 } from "../../../../shared/host-transport/host-messenger";
 import { RetryEpisodeOutcomeUnknownError } from "../../../../shared/host-transport/retrying-messenger";
 import { CLI_ERROR_CODES, CliError } from "../../runner/errors";
-import type { CommandContext } from "../../runner/runner";
+import { runCommandWithExit, type CommandContext } from "../../runner/runner";
+import * as stdWrite from "../../runner/std-write";
 import { noopLogger } from "../../logger";
 import type { HostTokenTable } from "../../../../shared/auth/host-token-store";
 import {
@@ -82,6 +94,9 @@ vi.mock("../../internal/host-rpc", async (importOriginal) => {
 });
 
 const socketRequest = vi.hoisted(() => vi.fn());
+const liveHostSocket = vi.hoisted(() => ({
+  create: null as null | (() => WebSocketLike),
+}));
 
 vi.mock(
   "../../../../shared/host-transport/ws-rpc-client",
@@ -90,62 +105,78 @@ vi.mock(
       await importOriginal<
         typeof import("../../../../shared/host-transport/ws-rpc-client")
       >();
+    class StubWsRpcClient {
+      private readonly live: InstanceType<typeof actual.WsRpcClient> | null;
+      constructor(
+        private readonly options: ConstructorParameters<
+          typeof actual.WsRpcClient
+        >[0],
+      ) {
+        this.live =
+          liveHostSocket.create === null
+            ? null
+            : new actual.WsRpcClient(options);
+      }
+      // A real client has written the request frame before any failure that
+      // may have reached the host: a send that was acknowledged by no
+      // answer, or whose end carries the host's mark. The stub writes that
+      // one frame, through the factory it was given, before it rejects as
+      // it always did. A refusal before the request is written writes none.
+      request = async (
+        ...args: Parameters<InstanceType<typeof actual.WsRpcClient>["request"]>
+      ): Promise<unknown> => {
+        if (this.live !== null) return this.live.request(...args);
+        try {
+          return await socketRequest(...args);
+        } catch (error) {
+          if (
+            mayHaveReachedHost(error) ||
+            (error instanceof RetryableTransportError &&
+              error.replaySafetyFromKey)
+          )
+            this.options.webSocketFactory
+              .create("ws://127.0.0.1:9/rpc", "interactive")
+              .send(
+                JSON.stringify({
+                  kind: "request",
+                  requestId: "req-a",
+                  method: "epic.create",
+                  schemaVersion: 1,
+                  params: {},
+                }),
+              );
+          throw error;
+        }
+      };
+      // The CLI finally calls this after every real send. A missing method
+      // throws and replaces the call's result.
+      releaseIdleLocalSessions(): void {
+        this.live?.releaseIdleLocalSessions();
+      }
+    }
     return {
       ...actual,
-      WsRpcClient: class {
-        constructor(
-          private readonly options: {
-            readonly webSocketFactory: IWebSocketFactory;
-          },
-        ) {}
-        // A real client has written the request frame before any failure that
-        // may have reached the host: a send that was acknowledged by no
-        // answer, or whose end carries the host's mark. The stub writes that
-        // one frame, through the factory it was given, before it rejects as
-        // it always did. A refusal before the request is written writes none.
-        request = async (...args: unknown[]): Promise<unknown> => {
-          try {
-            return await socketRequest(...args);
-          } catch (error) {
-            if (
-              mayHaveReachedHost(error) ||
-              (error instanceof RetryableTransportError &&
-                error.replaySafetyFromKey)
-            )
-              this.options.webSocketFactory
-                .create("ws://127.0.0.1:9/rpc", "interactive")
-                .send(
-                  JSON.stringify({
-                    kind: "request",
-                    requestId: "req-a",
-                    method: "epic.create",
-                    schemaVersion: 1,
-                    params: {},
-                  }),
-                );
-            throw error;
-          }
-        };
-        // The CLI finally calls this after every real send. A missing method
-        // throws and replaces the call's result.
-        releaseIdleLocalSessions(): void {}
-      },
+      WsRpcClient: StubWsRpcClient,
     };
   },
 );
 
-// The socket the stub client's frame is written to: it keeps nothing.
+// The socket the stub client's frame is written to: it keeps nothing, unless a
+// case installs a live host socket for the real WsRpcClient.
 vi.mock("../../../../shared/host-transport/whatwg-ws-factory", () => {
   const factory = () => ({
-    create: () => ({
-      onopen: null,
-      onmessage: null,
-      onerror: null,
-      onclose: null,
-      dialStarted: Promise.resolve(),
-      send: () => undefined,
-      close: () => undefined,
-    }),
+    create: (): WebSocketLike =>
+      liveHostSocket.create !== null
+        ? liveHostSocket.create()
+        : {
+            onopen: null,
+            onmessage: null,
+            onerror: null,
+            onclose: null,
+            dialStarted: Promise.resolve(),
+            send: () => undefined,
+            close: () => undefined,
+          },
   });
   return {
     createWhatwgWebSocketFactory: factory,
@@ -422,6 +453,7 @@ afterEach(async () => {
   vi.clearAllMocks();
   // A one-attempt send leaves a queued socket answer unread.
   socketRequest.mockReset();
+  liveHostSocket.create = null;
   storeRotate.mockReset();
   landed.credentials = null;
   await rm(keysDir.current, { recursive: true, force: true });
@@ -527,6 +559,105 @@ describe("task create: the request", () => {
   it("writes no key record without --idempotency-key", async () => {
     await run({});
     expect(await recordFiles()).toEqual([]);
+  });
+
+  it("creates the Task and reports its ids against a host serving the latest epic.create minor", async () => {
+    const send = realSend.call;
+    if (send === null) throw new Error("real send path not captured");
+    rpcMock.mockImplementation(send);
+    const latestCreate = getLatestContract(
+      hostRpcRegistry["epic.create"],
+      undefined,
+    );
+    const served = splitConnectionManifest(
+      hostRpcRegistry,
+      RELEASED_FLOOR_METHOD_NAMES,
+      SERVES_EVERY_INSTALLED_MAJOR,
+    );
+    let negotiatedCreateVersion: SchemaVersion | null = null;
+    let createdTaskId = "";
+    let createdAgentId = "";
+    liveHostSocket.create = (): WebSocketLike => {
+      const socket: WebSocketLike = {
+        onopen: null,
+        onmessage: null,
+        onerror: null,
+        onclose: null,
+        dialStarted: Promise.resolve(),
+        close: () => undefined,
+        send: (raw: string) => {
+          const frame = clientFrameSchema.parse(JSON.parse(raw));
+          if (frame.kind === "open") {
+            queueMicrotask(() => {
+              socket.onmessage?.({
+                data: JSON.stringify({
+                  kind: "openAck",
+                  manifest: frame.manifest,
+                  optionalManifest: served.optionalManifest,
+                }),
+              });
+            });
+            return;
+          }
+          if (frame.kind === "request" && frame.method === "epic.create") {
+            negotiatedCreateVersion = frame.schemaVersion;
+            const parsedRequest = latestCreate.requestSchema.parse(
+              frame.params,
+            );
+            createdTaskId = parsedRequest.epic.id;
+            createdAgentId = parsedRequest.chat?.chatId ?? "";
+            const answer = latestCreate.responseSchema.parse({
+              roomInfo: null,
+              task: null,
+              initialTurnStarted: true,
+            });
+            queueMicrotask(() => {
+              socket.onmessage?.({
+                data: JSON.stringify({
+                  kind: "response",
+                  requestId: frame.requestId,
+                  method: "epic.create",
+                  schemaVersion: frame.schemaVersion,
+                  result: answer,
+                  error: null,
+                }),
+              });
+            });
+          }
+        },
+      };
+      queueMicrotask(() => {
+        socket.onopen?.({ type: "open" });
+      });
+      return socket;
+    };
+
+    const stdout: string[] = [];
+    const writeSpy = vi
+      .spyOn(stdWrite, "writeStdout")
+      .mockImplementation((text: string) => {
+        stdout.push(text);
+      });
+    const exitCodes: number[] = [];
+    try {
+      await runCommandWithExit(
+        buildTaskCreateCommand({ ...FLAGS, profile: "ambient" }),
+        { json: false, quiet: false, noProgress: false, noBootstrap: false },
+        async (code) => {
+          exitCodes.push(code);
+        },
+      );
+    } finally {
+      writeSpy.mockRestore();
+    }
+
+    expect(negotiatedCreateVersion).toEqual(
+      served.optionalManifest["epic.create"],
+    );
+    expect(createdTaskId.length).toBeGreaterThan(0);
+    expect(createdAgentId.length).toBeGreaterThan(0);
+    expect(exitCodes).toEqual([0]);
+    expect(stdout).toEqual([`${createdTaskId} ${createdAgentId}\n`]);
   });
 });
 
@@ -749,6 +880,33 @@ describe("task create --idempotency-key", () => {
     expect(await recordFiles()).toEqual([]);
     expect((await run({ idempotencyKey: "slot-1" })).exitCode).toBe(0);
     expect(rpcMock).toHaveBeenCalledTimes(4);
+  });
+
+  it("exits with the host's message on a mismatch refusal and keeps the key record, since a Task may exist under the ids", async () => {
+    answerFirstCreate({
+      roomInfo: null,
+      refusal: {
+        kind: "mismatch",
+        message: "A different request already holds these ids.",
+        remedy: "Check the Task before sending again.",
+        destination: null,
+      },
+    });
+
+    const error = await rejection(run({ idempotencyKey: "slot-1" }));
+
+    expect(error.message).toContain(
+      "A different request already holds these ids.",
+    );
+    expect(error.message).toContain("Check the Task before sending again.");
+    const written = JSON.parse(
+      await readFile(
+        taskCreateKeyRecordPath(keysDir.current, person.userId, "slot-1"),
+        "utf8",
+      ),
+    ) as { state: string; taskId: string };
+    expect(written.state).toBe("intent");
+    expect(written.taskId).toBe(sentRequest(0).epic.id);
   });
 
   it("dispatches on the preflighted host and clears the key on a failure proven to precede the frame", async () => {

@@ -48,6 +48,8 @@ vi.mock("@/lib/host", () => ({
       refresh: () => Promise.resolve([]),
       getLocalHostId: () => null,
       onChange: () => ({ dispose: () => undefined }),
+      isRefreshing: () => false,
+      onRefreshStateChange: () => ({ dispose: () => undefined }),
     },
   }),
   useHostClient: () => ({

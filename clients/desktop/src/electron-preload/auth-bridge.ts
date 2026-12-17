@@ -262,6 +262,7 @@ export interface AuthBridgeSurface {
     bearerToken: string,
     sandboxId: string,
     onlyIfIdle: boolean,
+    answerOnceRecorded: boolean | void,
   ): Promise<SandboxVerbFetchResult>;
   patchSandbox(
     bearerToken: string,
@@ -284,6 +285,7 @@ export interface AuthBridgeSurface {
     gesture: SandboxVerbGesture | null,
     timeoutMs: number,
     waitForCapacity: boolean | void,
+    answerOnceRecorded: boolean | void,
   ): Promise<SandboxLifecycleVerbFetchResult>;
   cancelSandboxWake(
     bearerToken: string,
@@ -579,12 +581,13 @@ export function buildAuthBridge(): AuthBridgeSurface {
         request,
       ) as Promise<SandboxCreateFetchResult>,
 
-    destroySandbox: (bearerToken, sandboxId, onlyIfIdle) =>
+    destroySandbox: (bearerToken, sandboxId, onlyIfIdle, answerOnceRecorded) =>
       invokeRunnerHost(
         RunnerHostInvoke.destroySandbox,
         bearerToken,
         sandboxId,
         onlyIfIdle,
+        ...(answerOnceRecorded === true ? [true] : []),
       ) as Promise<SandboxVerbFetchResult>,
 
     patchSandbox: (bearerToken, sandboxId, request) =>
@@ -617,6 +620,7 @@ export function buildAuthBridge(): AuthBridgeSurface {
       gesture,
       timeoutMs,
       waitForCapacity,
+      answerOnceRecorded,
     ) =>
       invokeRunnerHost(
         RunnerHostInvoke.runSandboxVerb,
@@ -625,7 +629,11 @@ export function buildAuthBridge(): AuthBridgeSurface {
         verb,
         gesture,
         timeoutMs,
-        ...(waitForCapacity === true ? [true] : []),
+        ...(answerOnceRecorded === true
+          ? [waitForCapacity === true, true]
+          : waitForCapacity === true
+            ? [true]
+            : []),
       ) as Promise<SandboxLifecycleVerbFetchResult>,
 
     cancelSandboxWake: (bearerToken, sandboxId, operationId) =>

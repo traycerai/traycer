@@ -79,7 +79,10 @@ import {
   noteSystemModalRequest,
 } from "@/stores/tabs/system-tab-modal-bridge";
 import { useHistorySearchStore } from "@/stores/home/history-search-store";
-import { parseHistorySearch } from "@/lib/history-search";
+import {
+  historySearchToParams,
+  parseHistorySearch,
+} from "@/lib/history-search";
 import {
   historyStamp,
   isStaleHistory,
@@ -101,6 +104,8 @@ export {
   openExactEpicTabIntent,
   openEpicTabIntent,
   openPhaseMigrationIntent,
+  promoteHistoryTabIntent,
+  promoteSettingsTabIntent,
   resourceEpicTabIntent,
   settingsTabIntent,
   type EpicPostResolvePreparation,
@@ -428,12 +433,13 @@ function isLandingPath(pathname: string): boolean {
  * `pathname` shows REPLACES it with the page beneath and the modal over that,
  * instead of opening over it: the phone's Settings and History pages, the
  * landing, and the signed-out quit surface handing off once admitted are no
- * page to keep under the modal.
+ * page to keep under the modal. A Settings or History tab the person opened
+ * (`systemTabHeldAsTab`) is a page like any other.
  */
 export function systemModalReplacesPath(pathname: string): boolean {
   return (
-    isSettingsPath(pathname) ||
-    isHistoryPath(pathname) ||
+    (isSettingsPath(pathname) && !systemTabHeldAsTab("settings")) ||
+    (isHistoryPath(pathname) && !systemTabHeldAsTab("history")) ||
     isLandingPath(pathname) ||
     pathname === "/when-you-quit"
   );
@@ -643,10 +649,28 @@ export function systemModalsShowAsModals(): boolean {
 }
 
 /**
+ * Whether this window holds the `kind` tab the person opened from its modal
+ * ("Open as a tab"). That tab is `kind`'s form on every width: opening `kind`
+ * selects it, and its route shows it rather than the modal.
+ */
+export function systemTabHeldAsTab(kind: SystemModalKind): boolean {
+  return useTabsStore.getState().systemTabs[kind]?.openedAsTab === true;
+}
+
+/**
+ * Whether opening `kind` shows its modal: modals show
+ * (`systemModalsShowAsModals`) and the person has not opened `kind` as a tab
+ * (`systemTabHeldAsTab`).
+ */
+export function systemShowsAsModal(kind: SystemModalKind): boolean {
+  return systemModalsShowAsModals() && !systemTabHeldAsTab(kind);
+}
+
+/**
  * Removes the `kind` tab, a split's pane included (the split collapses to its
- * other side): a wide window shows Settings and History only as modals, so a
- * page of either it still holds (restored from an earlier build or from the
- * phone width) is dropped.
+ * other side): a wide window shows Settings and History as modals, so a page
+ * of either it still holds (restored from the phone width, or from a gated
+ * startup) is dropped. Never called for a tab the person opened as one.
  */
 export function dropSystemTab(kind: SystemModalKind): void {
   if (!tabCommandCoordinator.closeRef({ kind, id: kind }))
@@ -758,14 +782,22 @@ function routeSearch(
 }
 
 function systemActivationTarget(
-  intent: Extract<TabNavigationIntent, { kind: "history" | "settings" }>,
+  intent: Extract<
+    TabActivationIntent,
+    {
+      kind: "history" | "settings" | "promote-settings" | "promote-history";
+    }
+  >,
 ): CoordinatedTabActivationTarget {
-  if (intent.kind === "history") {
+  if (intent.kind === "history" || intent.kind === "promote-history") {
     return {
       kind: "system",
       systemKind: "history",
       name: DEFAULT_HISTORY_TAB_NAME,
       lastPath: "/epics",
+      ...(intent.kind === "promote-history"
+        ? { openedAsTab: true as const }
+        : {}),
     };
   }
   return {
@@ -773,6 +805,9 @@ function systemActivationTarget(
     systemKind: "settings",
     name: DEFAULT_SETTINGS_TAB_NAME,
     lastPath: `/settings/${intent.section}`,
+    ...(intent.kind === "promote-settings"
+      ? { openedAsTab: true as const }
+      : {}),
   };
 }
 
@@ -1259,7 +1294,12 @@ export class TabNavigationController {
         name: intent.name,
       };
     }
-    if (intent.kind === "history" || intent.kind === "settings") {
+    if (
+      intent.kind === "history" ||
+      intent.kind === "settings" ||
+      intent.kind === "promote-settings" ||
+      intent.kind === "promote-history"
+    ) {
       return systemActivationTarget(intent);
     }
     if (intent.kind === "home") return { kind: "home" };
@@ -1297,6 +1337,14 @@ export class TabNavigationController {
         nestedFocus: requested.includeNestedFocus ? nestedFocus : null,
       });
     }
+    if (requested.kind === "promote-settings") {
+      return ref.kind === "settings"
+        ? settingsTabIntent(requested.section)
+        : null;
+    }
+    if (requested.kind === "promote-history") {
+      return ref.kind === "history" ? historyTabIntent() : null;
+    }
     if (requested.kind === "open-phase-migration") {
       if (ref.kind !== "epic") return null;
       return existingEpicTabIntentWithNestedFocus({
@@ -1326,10 +1374,20 @@ export class TabNavigationController {
     ref: TabRef,
     requestedSearch: TabNavigationOptions["search"],
   ): TabNavigationOptions["search"] {
-    const rememberedHistorySearch =
+    const committedHistorySearch =
       intent.kind === "history"
         ? this.latestRouteByRef.get(tabRefKey(ref))?.committedSearch
         : undefined;
+    // The person's History tab keeps its search in the History memory too,
+    // with what was typed but not yet written to the address when they left
+    // it (`useHistorySearchState`), so going back shows that.
+    const rememberedHistorySearch =
+      committedHistorySearch !== undefined && systemTabHeldAsTab("history")
+        ? {
+            ...committedHistorySearch,
+            ...historySearchToParams(useHistorySearchStore.getState().search),
+          }
+        : committedHistorySearch;
     if (
       typeof requestedSearch === "function" &&
       rememberedHistorySearch !== undefined
@@ -2071,29 +2129,30 @@ export class TabNavigationController {
 
   /**
    * Opens the modal a Settings or History intent asks for while they show as
-   * modals (`systemModalsShowAsModals`); `false` for any other intent, or
-   * while they show as pages.
+   * modals (`systemShowsAsModal`); `false` for any other intent, or while
+   * that one shows as its page or as the tab the person opened.
    */
   private openSystemModalFor(
     navigate: NavigateFn,
     intent: TabActivationIntent,
   ): boolean {
-    if (!systemModalsShowAsModals()) return false;
+    if (intent.kind !== "settings" && intent.kind !== "history") return false;
+    if (!systemShowsAsModal(intent.kind)) {
+      if (systemModalsShowAsModals()) noteSystemModalRequest();
+      return false;
+    }
     if (intent.kind === "settings") {
       noteSystemModalRequest();
       useSettingsSectionStore.getState().setSection(intent.section);
       this.showSystemModal(navigate, "settings");
       return true;
     }
-    if (intent.kind === "history") {
-      // A plain History open starts on all scopes, as `openHistory` does; a
-      // link carries its own scope through `prepareSystemPageModal`.
-      noteSystemModalRequest();
-      armHistoryModalScope("all");
-      this.showSystemModal(navigate, "history");
-      return true;
-    }
-    return false;
+    // A plain History open starts on all scopes, as `openHistory` does; a
+    // link carries its own scope through `prepareSystemPageModal`.
+    noteSystemModalRequest();
+    armHistoryModalScope("all");
+    this.showSystemModal(navigate, "history");
+    return true;
   }
 
   private showSystemPageAsModalAt(
@@ -2157,8 +2216,8 @@ export class TabNavigationController {
     kind: "history" | "settings",
     navigate: NavigateFn,
   ): void {
-    if (systemModalsShowAsModals()) {
-      noteSystemModalRequest();
+    if (systemModalsShowAsModals()) noteSystemModalRequest();
+    if (systemShowsAsModal(kind)) {
       this.showSystemPageAsModalAt(navigate, location);
       return;
     }

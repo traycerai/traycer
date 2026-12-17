@@ -1,3 +1,5 @@
+import { useMemo } from "react";
+import { listedSandboxRows } from "@/lib/sandboxes/listed-sandbox-rows";
 import {
   useSandboxList,
   useSandboxReadsEnabled,
@@ -8,6 +10,8 @@ import {
 } from "@/hooks/epic/use-task-hosts-view";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import type { SandboxSummary } from "@traycer/protocol/host/sandbox-control";
+
+const NO_ROWS: readonly SandboxSummary[] = [];
 
 export interface TaskSandboxRows {
   readonly hosts: TaskHostsView;
@@ -25,10 +29,13 @@ export function useTaskSandboxRows(epicId: string): TaskSandboxRows {
   const hosts = useTaskHostsView(epicId);
   const enabled = useSandboxReadsEnabled();
   const userId = useAuthStore((state) => state.contextMetadata?.userId ?? null);
-  const rows =
-    !enabled || userId === null || list.isError
-      ? []
-      : (list.data?.sandboxes ?? []);
+  const data = list.data;
+  const listed = useMemo(
+    () =>
+      data === undefined || data === null ? NO_ROWS : listedSandboxRows(data),
+    [data],
+  );
+  const rows = !enabled || userId === null || list.isError ? NO_ROWS : listed;
   const hostIds = new Set(
     hosts.kind === "hosts"
       ? hosts.hosts

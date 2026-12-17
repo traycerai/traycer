@@ -1148,11 +1148,5 @@ export const epicSubscribeV16 = defineStreamRpcContract({
 // had no consumer; collaboration carets bind the ARTIFACT doc's awareness,
 // which `artifact.subscribe` carries.
 //
-// `@1.0`-`@1.3` above are RELEASED and stay installed and frozen. The host
-// keeps serving them indefinitely for GUIs that have not updated; only the
-// GUI's `@1` legacy adapter has a realistic sunset, once `@1`-only hosts age
-// out of the fleet. The protocol definitions are never deleted on either path.
-//
-// Consequence for `CLIENT_SERVED_STREAM_MAJORS`: with one installed major left,
-// the `"epic.subscribe": [1]` pin becomes PERMANENT rather than a temporary
-// hold on an unimplemented client half.
+// The released `@1.0`-`@1.3` shapes stay installed and frozen for clients
+// that still open this subscription. The GUI opens the separate lane methods.

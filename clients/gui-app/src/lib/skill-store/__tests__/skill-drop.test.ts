@@ -1,0 +1,273 @@
+import { zipSync } from "fflate";
+import { describe, expect, it } from "vitest";
+import {
+  readSkillDrop,
+  type DroppedEntry,
+  type DroppedSkill,
+  type SkillDrop,
+  type SkillFolderFile,
+} from "../skill-drop";
+
+const encoder = new TextEncoder();
+
+function bytes(text: string): Uint8Array {
+  return encoder.encode(text);
+}
+
+function validSkillMarkdown(name: string, description: string): Uint8Array {
+  return bytes(
+    `---\nname: ${name}\ndescription: ${description}\n---\nFollow these steps.\n`,
+  );
+}
+
+function zipFile(
+  name: string,
+  entries: Readonly<Record<string, Uint8Array>>,
+): DroppedEntry {
+  return { kind: "file", name, bytes: zipSync({ ...entries }) };
+}
+
+function folder(
+  name: string,
+  files: readonly { readonly path: string; readonly bytes: Uint8Array }[],
+): DroppedEntry {
+  return { kind: "folder", name, files };
+}
+
+function filePaths(files: readonly SkillFolderFile[]): string[] {
+  return files.map((file) => file.path);
+}
+
+function expectSkill(result: SkillDrop): DroppedSkill {
+  expect(result.kind).toBe("skill");
+  if (result.kind !== "skill") {
+    throw new Error(`Expected skill drop, got ${result.kind}`);
+  }
+  return result;
+}
+
+describe("accepted skill drops", () => {
+  const skillMd = validSkillMarkdown(
+    "deploy-notes",
+    "Checklist before shipping.",
+  );
+
+  it("accepts a folder with SKILL.md at its root", () => {
+    const result = expectSkill(
+      readSkillDrop([
+        folder("deploy-notes", [
+          { path: "SKILL.md", bytes: skillMd },
+          { path: "references/checklist.md", bytes: bytes("Item 1\n") },
+        ]),
+      ]),
+    );
+
+    expect(result.label).toBe("deploy-notes");
+    expect(result.name).toBe("deploy-notes");
+    expect(result.description).toBe("Checklist before shipping.");
+    expect(filePaths(result.files)).toEqual([
+      "SKILL.md",
+      "references/checklist.md",
+    ]);
+  });
+
+  it("accepts a zip with SKILL.md at its root", () => {
+    const result = expectSkill(
+      readSkillDrop([
+        zipFile("deploy-notes.zip", {
+          "SKILL.md": skillMd,
+          "guide.md": bytes("Guide\n"),
+        }),
+      ]),
+    );
+
+    expect(result.name).toBe("deploy-notes");
+    expect(filePaths(result.files)).toEqual(["SKILL.md", "guide.md"]);
+  });
+
+  it("accepts a zip with one top folder holding SKILL.md and strips that folder", () => {
+    const result = expectSkill(
+      readSkillDrop([
+        zipFile("deploy-notes.zip", {
+          "deploy-notes/SKILL.md": skillMd,
+          "deploy-notes/notes/extra.md": bytes("Extra\n"),
+        }),
+      ]),
+    );
+
+    expect(result.name).toBe("deploy-notes");
+    expect(filePaths(result.files)).toEqual(["SKILL.md", "notes/extra.md"]);
+  });
+
+  it("accepts a zip with backslash separators or leading ./", () => {
+    const backslash = expectSkill(
+      readSkillDrop([
+        zipFile("windows.zip", {
+          "deploy-notes\\SKILL.md": skillMd,
+          "deploy-notes\\notes\\extra.md": bytes("Extra\n"),
+        }),
+      ]),
+    );
+    expect(filePaths(backslash.files)).toEqual(["SKILL.md", "notes/extra.md"]);
+
+    const dotSlash = expectSkill(
+      readSkillDrop([
+        zipFile("dotslash.zip", {
+          "./SKILL.md": skillMd,
+          "./guide.md": bytes("Guide\n"),
+        }),
+      ]),
+    );
+    expect(filePaths(dotSlash.files)).toEqual(["SKILL.md", "guide.md"]);
+  });
+
+  it("accepts a zip containing a root ./ or .\\ directory entry alongside SKILL.md", () => {
+    const withDotSlash = expectSkill(
+      readSkillDrop([
+        zipFile("root-dot-slash.zip", {
+          "./": new Uint8Array(0),
+          "./SKILL.md": skillMd,
+        }),
+      ]),
+    );
+    expect(filePaths(withDotSlash.files)).toEqual(["SKILL.md"]);
+
+    const withDotBackslash = expectSkill(
+      readSkillDrop([
+        zipFile("root-dot-backslash.zip", {
+          ".\\": new Uint8Array(0),
+          ".\\SKILL.md": skillMd,
+        }),
+      ]),
+    );
+    expect(filePaths(withDotBackslash.files)).toEqual(["SKILL.md"]);
+  });
+
+  it("accepts a single SKILL.md", () => {
+    const result = expectSkill(
+      readSkillDrop([{ kind: "file", name: "SKILL.md", bytes: skillMd }]),
+    );
+
+    expect(result.label).toBe("SKILL.md");
+    expect(result.name).toBe("deploy-notes");
+    expect(filePaths(result.files)).toEqual(["SKILL.md"]);
+  });
+});
+
+describe("refused drops", () => {
+  const skillMd = validSkillMarkdown(
+    "deploy-notes",
+    "Checklist before shipping.",
+  );
+
+  it("refuses a .txt file", () => {
+    expect(
+      readSkillDrop([
+        { kind: "file", name: "notes.txt", bytes: bytes("hello") },
+      ]),
+    ).toEqual({ kind: "not-a-skill", label: "notes.txt" });
+  });
+
+  it("refuses SKILL.md with no name, an invalid name, or no description", () => {
+    const missingName = bytes(
+      "---\ndescription: Has description.\n---\nBody\n",
+    );
+    const invalidName = bytes(
+      "---\nname: Bad_Name\ndescription: Has description.\n---\nBody\n",
+    );
+    const missingDescription = bytes("---\nname: valid-name\n---\nBody\n");
+
+    expect(
+      readSkillDrop([{ kind: "file", name: "SKILL.md", bytes: missingName }]),
+    ).toEqual({ kind: "not-a-skill", label: "SKILL.md" });
+    expect(
+      readSkillDrop([{ kind: "file", name: "SKILL.md", bytes: invalidName }]),
+    ).toEqual({ kind: "not-a-skill", label: "SKILL.md" });
+    expect(
+      readSkillDrop([
+        { kind: "file", name: "SKILL.md", bytes: missingDescription },
+      ]),
+    ).toEqual({ kind: "not-a-skill", label: "SKILL.md" });
+  });
+
+  it("refuses a zip with two skills", () => {
+    const second = validSkillMarkdown("other-skill", "Second skill.");
+    expect(
+      readSkillDrop([
+        zipFile("two-skills.zip", {
+          "first/SKILL.md": skillMd,
+          "second/SKILL.md": second,
+        }),
+      ]),
+    ).toEqual({ kind: "not-a-skill", label: "two-skills.zip" });
+
+    expect(
+      readSkillDrop([
+        zipFile("nested-skill.zip", {
+          "SKILL.md": skillMd,
+          "sub/SKILL.md": second,
+        }),
+      ]),
+    ).toEqual({ kind: "not-a-skill", label: "nested-skill.zip" });
+  });
+
+  it("refuses two dropped items", () => {
+    expect(
+      readSkillDrop([
+        { kind: "file", name: "SKILL.md", bytes: skillMd },
+        folder("extra", [{ path: "SKILL.md", bytes: skillMd }]),
+      ]),
+    ).toEqual({ kind: "not-a-skill", label: "SKILL.md, extra" });
+  });
+
+  it("refuses paths the store cannot hold: case-only duplicates and a file that is also a folder", () => {
+    expect(
+      readSkillDrop([
+        folder("case-dup", [
+          { path: "SKILL.md", bytes: skillMd },
+          { path: "Notes.md", bytes: bytes("A") },
+          { path: "notes.md", bytes: bytes("B") },
+        ]),
+      ]),
+    ).toEqual({ kind: "not-a-skill", label: "case-dup" });
+
+    expect(
+      readSkillDrop([
+        folder("file-and-folder", [
+          { path: "SKILL.md", bytes: skillMd },
+          { path: "docs", bytes: bytes("file") },
+          { path: "docs/guide.md", bytes: bytes("nested") },
+        ]),
+      ]),
+    ).toEqual({ kind: "not-a-skill", label: "file-and-folder" });
+  });
+});
+
+describe("left-out files", () => {
+  const skillMd = validSkillMarkdown(
+    "deploy-notes",
+    "Checklist before shipping.",
+  );
+
+  it("omits dot files, __MACOSX, node_modules and editor temporaries so the file count reflects what is sent", () => {
+    const result = expectSkill(
+      readSkillDrop([
+        zipFile("deploy-notes.zip", {
+          "deploy-notes/SKILL.md": skillMd,
+          "deploy-notes/guide.md": bytes("Keep me\n"),
+          "deploy-notes/.DS_Store": bytes("junk"),
+          "deploy-notes/.git/HEAD": bytes("ref: refs/heads/main"),
+          "__MACOSX/deploy-notes/._SKILL.md": bytes("mac"),
+          "deploy-notes/node_modules/pkg/index.js": bytes(
+            "module.exports = {}",
+          ),
+          "deploy-notes/.SKILL.md.swp": bytes("swap"),
+          "deploy-notes/guide.md~": bytes("backup"),
+          "deploy-notes/.subl42.tmp": bytes("tmp"),
+        }),
+      ]),
+    );
+
+    expect(filePaths(result.files)).toEqual(["SKILL.md", "guide.md"]);
+  });
+});

@@ -1,3 +1,5 @@
+import { MessageSquare, Plus } from "lucide-react";
+import type { ConnectorProviderId } from "@traycer/protocol/environment/connector-bindings";
 import type { ConnectorBotKey } from "@traycer/protocol/environment/connector-bot-settings";
 import { BotTriggerService } from "@/components/task-bots/bot-triggers/bot-trigger-service";
 import { AgentSpinningDots } from "@/components/ui/agent-spinning-dots";
@@ -11,12 +13,14 @@ import { hashAppQueryKey } from "@/lib/query/query-key-hash";
 import { botConnectorQueryKeys } from "@/lib/query-keys";
 
 export function BotTriggersSection(props: {
+  readonly onAsk?: (() => void) | null;
   readonly controller: BotTriggersController;
   readonly bot: ConnectorBotKey | null;
-  readonly saveMode: "button" | "hint" | "none";
-  readonly onConnectors: () => void;
+  readonly saveMode: "button" | "none";
+  readonly onConnectors: (provider: ConnectorProviderId) => void;
 }) {
   const { controller } = props;
+  const { adding, setAdding } = controller;
   const bot = props.bot;
   const viewer = useBotConnectorViewer();
   const showSave = props.saveMode === "button" && controller.phase === "ready";
@@ -30,18 +34,12 @@ export function BotTriggersSection(props: {
       className="flex flex-col gap-3"
       data-testid="bot-triggers"
     >
-      <h2 className="text-ui-sm font-medium text-foreground">Triggers</h2>
-      {controller.needsSetup ? (
-        <p className="text-ui-xs text-muted-foreground">
-          In Connectors, select Personal or this bot’s team before connecting a
-          service.
-        </p>
-      ) : null}
-      {props.saveMode === "hint" ? (
-        <p role="status" className="text-ui-xs text-muted-foreground">
-          Select Save to apply your trigger changes.
-        </p>
-      ) : null}
+      <TriggerHeading
+        onAsk={props.onAsk}
+        controller={controller}
+        adding={adding}
+        onToggle={() => setAdding(!adding)}
+      />
       {controller.loadFailed ? (
         <LoadFailed
           fetching={controller.loadFetching}
@@ -85,6 +83,7 @@ export function BotTriggersSection(props: {
                       service.installKey ?? service.provider,
                     )
               }
+              adding={adding}
               service={service}
               bot={bot}
               controller={controller}
@@ -148,6 +147,56 @@ function LoadFailed(props: {
           />
         ) : null}
       </Button>
+    </div>
+  );
+}
+
+function TriggerHeading({
+  onAsk,
+  controller,
+  adding,
+  onToggle,
+}: {
+  readonly onAsk: (() => void) | null | undefined;
+  readonly controller: BotTriggersController;
+  readonly adding: boolean;
+  readonly onToggle: () => void;
+}) {
+  return (
+    <div className="flex flex-wrap items-center justify-between gap-2">
+      <h2 className="text-ui-sm font-medium text-foreground">
+        {onAsk !== undefined &&
+        controller.phase === "ready" &&
+        controller.bindings.length === 0
+          ? "No triggers"
+          : "Event triggers"}
+      </h2>
+      {controller.canEdit &&
+      controller.services.some((service) => service.provider !== "webhook") ? (
+        <div className="flex flex-wrap gap-2">
+          {onAsk !== undefined ? (
+            <Button
+              type="button"
+              size="sm"
+              variant={controller.bindings.length === 0 ? "default" : "outline"}
+              disabled={onAsk === null || controller.saving}
+              onClick={onAsk ?? undefined}
+            >
+              <MessageSquare aria-hidden /> Ask in chat
+            </Button>
+          ) : null}
+          <Button
+            type="button"
+            size="sm"
+            variant="outline"
+            aria-expanded={adding}
+            onClick={onToggle}
+          >
+            {!adding ? <Plus aria-hidden /> : null}
+            {adding ? "Done" : "Add by hand"}
+          </Button>
+        </div>
+      ) : null}
     </div>
   );
 }

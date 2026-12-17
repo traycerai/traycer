@@ -141,7 +141,7 @@ export function legacyControlEventOf(event: ControlEvent): EpicControlEvent {
       // The ATOMIC arm, not the delta arm - see the module doc. This is the
       // authority's complete answer, so it establishes the fact, and its empty
       // room list is a true statement about a wire that has no per-room detail.
-      return { kind: "dirty-snapshot", rootDirty: event.dirty, rooms: [] };
+      return { kind: "dirty-snapshot", rootDirty: event.dirty };
     case "epic-deleted":
       return {
         kind: "epic-deleted",

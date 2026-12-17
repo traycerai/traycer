@@ -193,6 +193,7 @@ vi.mock("@/components/settings/host-scope/use-host-options", async () => {
             localHostSettingUp: false,
             localHostTerminalRunNote: null,
             sandboxes: [],
+            sandboxListFailed: false,
             nowMs: 0,
           }),
         };

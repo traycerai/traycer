@@ -51,13 +51,6 @@ export function stubRuntimeWorkerCallHandlers(
     // Nothing held, so a swap carries nothing.
     "chat-creations/read": () =>
       Promise.resolve({ value: { creations: [] }, transfer: NO_TRANSFER }),
-    "root/encode": () =>
-      Promise.resolve({
-        value: { update: new Uint8Array() },
-        transfer: NO_TRANSFER,
-      }),
-    "root/apply": () =>
-      Promise.resolve({ value: { applied: false }, transfer: NO_TRANSFER }),
     "attachment/read": () =>
       Promise.resolve({ value: { bytes: null }, transfer: NO_TRANSFER }),
     "body/materialize": () =>
