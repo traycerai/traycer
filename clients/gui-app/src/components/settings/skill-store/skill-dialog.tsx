@@ -418,7 +418,7 @@ export function RemovedSkillDialog(props: {
           inUseVersion={removal}
           markerVersion={null}
           openedAt={props.historyAt}
-          restoreAction={null}
+          restore={null}
         />
       }
       opensOnHistory

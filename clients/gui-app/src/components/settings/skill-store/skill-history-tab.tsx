@@ -53,31 +53,37 @@ export function SkillHistoryTab(props: {
       inUseVersion={skill.inUse?.version ?? skill.shared ?? ""}
       markerVersion={skill.builtIn?.settled ?? null}
       openedAt={props.openedAt}
-      restoreAction={
+      restore={
         changeable === null
           ? null
-          : (version) => (
-              <RestoreThisVersion
-                environmentId={props.environmentId}
-                skill={changeable}
-                version={version}
-                available={props.canRestore}
-                onRestored={(restored) => {
-                  if (skill.builtIn?.settled === restored) props.onClose();
-                }}
-              />
-            )
+          : {
+              skill: changeable,
+              available: props.canRestore,
+              onRestored: (restored) => {
+                if (skill.builtIn?.settled === restored) props.onClose();
+              },
+            }
       }
     />
   );
 }
 
 /**
+ * What "Restore this version" writes to: the skill as it can change, whether
+ * the person may restore now, and what follows a restore.
+ */
+type RestoreTarget = {
+  readonly skill: ChangeableSkill;
+  readonly available: boolean;
+  readonly onRestored: (version: string) => void;
+};
+
+/**
  * A skill's History: its entries, newest first, and what the chosen one
  * changed. It opens on the entry for `openedAt`, the version itself or the
- * waiting change it accepted, and otherwise on the newest. `restoreAction`
- * is what sits beside a version the skill can go back to; null where it
- * cannot.
+ * waiting change it accepted, and otherwise on the newest. `restore` offers
+ * "Restore this version" beside a version the skill can go back to; null
+ * where it cannot.
  */
 export function SkillHistory(props: {
   readonly environmentId: string;
@@ -86,7 +92,7 @@ export function SkillHistory(props: {
   readonly inUseVersion: string;
   readonly markerVersion: string | null;
   readonly openedAt: string | null;
-  readonly restoreAction: ((version: string) => ReactNode) | null;
+  readonly restore: RestoreTarget | null;
 }): ReactNode {
   const history = useSkillHistoryQuery(props.environmentId, props.skillId);
   const [chosenVersion, setChosenVersion] = useState<string | null>(null);
@@ -174,9 +180,7 @@ export function SkillHistory(props: {
             skillId={props.skillId}
             owner={props.owner}
             entry={chosen}
-            restoreAction={
-              chosen.version === currentVersion ? null : props.restoreAction
-            }
+            restore={chosen.version === currentVersion ? null : props.restore}
           />
         )}
       </div>
@@ -269,14 +273,15 @@ function OpenInChat(props: { readonly agent: SavedByAgent }): ReactNode {
 
 /**
  * What History says of the chosen entry: a removal or a restore, which it
- * was; a version, what it changed, with `restoreAction` beside it.
+ * was; a version, what it changed, with "Restore this version" beside it
+ * where `restore` allows.
  */
 function ChosenEntry(props: {
   readonly environmentId: string;
   readonly skillId: string;
   readonly owner: SkillOwner;
   readonly entry: HistoryEntry;
-  readonly restoreAction: ((version: string) => ReactNode) | null;
+  readonly restore: RestoreTarget | null;
 }): ReactNode {
   const { entry } = props;
   if (entry.event !== null)
@@ -293,7 +298,15 @@ function ChosenEntry(props: {
       beforeVersion={entry.beforeVersion}
       version={entry.version}
       action={
-        props.restoreAction === null ? null : props.restoreAction(entry.version)
+        props.restore === null ? null : (
+          <RestoreThisVersion
+            environmentId={props.environmentId}
+            skill={props.restore.skill}
+            version={entry.version}
+            available={props.restore.available}
+            onRestored={props.restore.onRestored}
+          />
+        )
       }
     />
   );
