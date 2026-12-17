@@ -60,7 +60,7 @@ function FrozenSandboxFooter(props: {
   readonly state: RestingChatSandbox;
 }): ReactNode {
   const { sandbox, configuration } = props.state;
-  const verb = useSandboxVerb(sandbox.id);
+  const verb = useSandboxVerb(sandbox);
   const operation = useSandboxOperation(sandbox.id);
   const pending = operation?.kind === "pending";
   const wakeVerb = sandbox.state === "stopped" ? "start" : "resume";
@@ -138,7 +138,7 @@ function UnreachableSandboxFooter(props: {
     lastSeenAt === null
       ? null
       : Math.max(0, Math.floor((now - lastSeenAt) / 60_000));
-  const stop = useSandboxVerb(sandbox.id);
+  const stop = useSandboxVerb(sandbox);
   const operation = useSandboxOperation(sandbox.id);
   const pending = operation?.kind === "pending";
   const retryVerb =

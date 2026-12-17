@@ -1,3 +1,4 @@
+import { NO_EXCHANGE_PEERS } from "@/components/courier/courier-bot-exchanges";
 import { describe, expect, it } from "vitest";
 import { botGreetingMessageId } from "@traycer/protocol/host/courier/constants";
 import { buildRowSkeleton } from "@traycer/protocol/persistence/chat-transcript/build-skeleton";
@@ -104,6 +105,7 @@ function botsView(input: {
   readonly shown: readonly TranscriptListRow[];
 } {
   const drawn = projectCourierTranscript({
+    exchangePeers: NO_EXCHANGE_PEERS,
     messages: input.all,
     judgingApprovalIds: new Set(),
   });
@@ -315,6 +317,7 @@ describe("courierHidesUnloadedRow agrees with the projection of the same record"
   function projectedAway(record: ChatMessageModel): boolean {
     return (
       projectCourierTranscript({
+        exchangePeers: NO_EXCHANGE_PEERS,
         messages: [record],
         judgingApprovalIds: new Set(),
       }).length === 0

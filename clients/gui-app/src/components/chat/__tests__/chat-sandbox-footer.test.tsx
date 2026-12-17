@@ -21,8 +21,8 @@ const h = vi.hoisted(() => ({
 }));
 
 vi.mock("@/hooks/sandboxes/use-sandbox-verb-mutation", () => ({
-  useSandboxVerb: (sandboxId: string) => {
-    h.verbSandboxId.push(sandboxId);
+  useSandboxVerb: (sandbox: { readonly id: string }) => {
+    h.verbSandboxId.push(sandbox.id);
     return { mutate: h.mutate, isPending: false };
   },
 }));

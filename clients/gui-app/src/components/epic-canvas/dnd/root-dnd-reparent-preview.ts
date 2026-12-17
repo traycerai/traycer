@@ -27,7 +27,12 @@ import type { RootCreatePanelId } from "@/stores/epics/left-panel-store";
 
 export type SidebarReparentTarget = Extract<
   EpicCanvasDropTargetData,
-  { readonly kind: "sidebar-reparent-row" | "sidebar-reparent-panel" }
+  {
+    readonly kind:
+      | "sidebar-reparent-row"
+      | "sidebar-reparent-panel"
+      | "sidebar-reparent-folder";
+  }
 >;
 
 export function readSidebarReparentTarget(
@@ -37,7 +42,8 @@ export function readSidebarReparentTarget(
   if (target === null) return null;
   if (
     target.kind === "sidebar-reparent-row" ||
-    target.kind === "sidebar-reparent-panel"
+    target.kind === "sidebar-reparent-panel" ||
+    target.kind === "sidebar-reparent-folder"
   ) {
     return target;
   }
@@ -85,11 +91,29 @@ export function clearSpringLoad(
 }
 
 /**
- * Spring-load: while a VALID reparent row stays hovered, arm a timer that
- * expands it so the dragger can reach nested children mid-drag. Gated on
- * "has children" (read from the projected tree); `expand` is idempotent, so an
- * already-expanded parent is a harmless no-op. Re-arms only when the hovered
- * nodeId changes; cleared on target change / drag end / cancel.
+ * Spring-load: while a row that holds others stays hovered, arm a timer that
+ * expands it so the dragger can reach nested children mid-drag. `expand` is
+ * idempotent, so an already-expanded row is a harmless no-op. Re-arms only
+ * when the hovered key changes; cleared on target change / drag end / cancel.
+ */
+function armSpringLoad(
+  key: string,
+  panelId: RootCreatePanelId,
+  viewTabId: string,
+  springLoadRef: RefObject<SpringLoadEntry | null>,
+): void {
+  if (springLoadRef.current?.nodeId === key) return;
+  clearSpringLoad(springLoadRef);
+  const timer = window.setTimeout(() => {
+    springLoadRef.current = null;
+    useEpicSidebarExpansionStore.getState().expand(viewTabId, panelId, key);
+  }, SPRING_LOAD_DELAY_MS);
+  springLoadRef.current = { nodeId: key, timer };
+}
+
+/**
+ * A VALID reparent row spring-loads only when it has children (read from the
+ * projected tree).
  */
 function armSpringLoadForRow(
   target: Extract<
@@ -99,21 +123,22 @@ function armSpringLoadForRow(
   springLoadRef: RefObject<SpringLoadEntry | null>,
 ): void {
   if (springLoadRef.current?.nodeId === target.nodeId) return;
-  clearSpringLoad(springLoadRef);
   const handle = getOpenEpicRegistry().peek(target.epicId);
-  if (handle === null) return;
-  const childrenByParent = handle.store.getState().tree.childrenByParent;
-  if (!Object.hasOwn(childrenByParent, target.nodeId)) return;
-  if (childrenByParent[target.nodeId].length === 0) return;
-  const { nodeId, panelId, viewTabId } = target;
-  const timer = window.setTimeout(() => {
-    springLoadRef.current = null;
-    useEpicSidebarExpansionStore.getState().expand(viewTabId, panelId, nodeId);
-  }, SPRING_LOAD_DELAY_MS);
-  springLoadRef.current = { nodeId, timer };
+  const childrenByParent =
+    handle === null ? null : handle.store.getState().tree.childrenByParent;
+  if (
+    childrenByParent === null ||
+    !Object.hasOwn(childrenByParent, target.nodeId) ||
+    childrenByParent[target.nodeId].length === 0
+  ) {
+    clearSpringLoad(springLoadRef);
+    return;
+  }
+  armSpringLoad(target.nodeId, target.panelId, target.viewTabId, springLoadRef);
 }
 
-export function clearSidebarReparentPreview(refs: ReparentRefs): void {
+/** Clears the row/panel highlight and the drop the commit would read. */
+function clearSidebarReparentDrop(refs: ReparentRefs): void {
   useEpicDndStore.getState().sidebarReparentPreviewChanged({
     targetNodeId: null,
     targetViewTabId: null,
@@ -121,6 +146,10 @@ export function clearSidebarReparentPreview(refs: ReparentRefs): void {
     rootViewTabId: null,
   });
   refs.lastReparent.current = null;
+}
+
+export function clearSidebarReparentPreview(refs: ReparentRefs): void {
+  clearSidebarReparentDrop(refs);
   clearSpringLoad(refs.springLoad);
 }
 
@@ -170,8 +199,6 @@ export function updateSidebarReparentPreview(
   dndStore.dropPreviewChanged(null);
   refs.lastResolved.current = null;
 
-  const newParentId =
-    target.kind === "sidebar-reparent-row" ? target.nodeId : null;
   if (
     source.epicId !== target.epicId ||
     source.viewTabId !== target.viewTabId
@@ -179,6 +206,21 @@ export function updateSidebarReparentPreview(
     clearSidebarReparentPreview(refs);
     return;
   }
+  // A folder row holds no drop of its own and covers the panel behind it, so
+  // nothing is recorded to commit; it only opens to let the drag reach in.
+  if (target.kind === "sidebar-reparent-folder") {
+    // Every move over the same folder lands here; the hover timer runs on.
+    clearSidebarReparentDrop(refs);
+    armSpringLoad(
+      target.folderKey,
+      target.panelId,
+      target.viewTabId,
+      refs.springLoad,
+    );
+    return;
+  }
+  const newParentId =
+    target.kind === "sidebar-reparent-row" ? target.nodeId : null;
   const handle = getOpenEpicRegistry().peek(source.epicId);
   const tree = handle === null ? null : handle.store.getState().tree;
   if (

@@ -53,6 +53,9 @@ const CHAT_ID = "chat-1";
 const HOST = "host-1";
 const OWNER = "owner-1";
 const NAMED = [{ ownerUserId: OWNER, chatId: CHAT_ID }];
+const NAMED_UNCHECKED = [
+  { ownerUserId: OWNER, chatId: CHAT_ID, reason: "no-evidence" as const },
+];
 // The task's row for chat-1 states no kind and has no parent: a bot.
 const SET_ASIDE_NOTICE =
   "This bot couldn't be updated to the new version. Nothing in it was deleted. Report it so we can fix it.";
@@ -164,7 +167,7 @@ describe("a snapshot diff of a chat with a reason", () => {
 
   it.each([
     ["being updated", { kindlessAreUpdating: true }],
-    ["not checked", { uncheckedChatIds: NAMED }],
+    ["not checked", { uncheckedChatIds: NAMED_UNCHECKED }],
   ] as const)("keeps the session of a chat %s", (_name, result) => {
     setResult(result);
 

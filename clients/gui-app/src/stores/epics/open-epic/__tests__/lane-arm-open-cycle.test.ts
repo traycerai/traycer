@@ -106,12 +106,25 @@ interface LaneRigOptions {
   readonly hostId?: string;
 }
 
+type StatusSnapshotOverrides = Partial<
+  Pick<
+    EpicStatusSnapshotFrame,
+    "authorityEpoch" | "permissionRole" | "deletion"
+  >
+>;
+
 interface LaneRig {
   readonly handle: OpenedStoreForTest;
   readonly received: { commandId: string; intent: EpicWriteCommandIntent }[];
   readonly openLanes: () => void;
   /** The records lane's half of `openLanes`, for a suite that owns the status lane. */
   readonly openStateLane: () => void;
+  /** The status lane's half of `openLanes`; the overrides restate the snapshot's fields. */
+  readonly openStatusLane: (overrides: StatusSnapshotOverrides) => void;
+  /** A `resumed` lead frame on the records lane, as a resumed cursor delivers it. */
+  readonly emitStateResumed: () => void;
+  /** Pins the records lane's current callbacks; the returned call delivers a snapshot through them, even once retired. */
+  readonly captureStateLane: () => () => void;
   /**
    * A transport drop and return on the CONTROL lane - the policy's named
    * `reconnect` trigger. Only a return to `open` after the transport had left
@@ -257,29 +270,55 @@ function openLaneRig(options: LaneRigOptions): LaneRig {
       : openStoreForTestAtHost(storeOptions, options.hostId);
 
   function openLanes(): void {
-    if (statusCallbacks === null || stateCallbacks === null) {
-      throw new Error("the lane factories were not invoked");
-    }
     // Transport BEFORE the snapshots, for the reason the legacy delivery suite
     // documents: the control replica clears the open-cycle freshness on every
     // transport-status transition, so opening afterwards would wipe what the
     // snapshot established and this suite would fail for the wrong reason.
+    openStatusLane({});
+    openStateLane();
+  }
+
+  function openStatusLane(overrides: StatusSnapshotOverrides): void {
+    if (statusCallbacks === null) {
+      throw new Error("the status lane factory was not invoked");
+    }
     statusCallbacks.onConnectionStatus("open", null, null, null);
-    stateCallbacks.onConnectionStatus("open", null, null, null);
     statusCallbacks.onSnapshot(
-      // `statusRole` is optional on `LaneRigOptions` (defaults the pre-existing
-      // suites did not have to change); the fallback moves here since
-      // `statusSnapshot` itself may not default its own parameter. The
-      // initial snapshot establishes the rig's starting epoch (1) without
-      // advancing it.
-      statusSnapshot(
-        options.migration,
-        options.statusRole ?? "editor",
-        currentSecurityEpoch,
-      ),
+      {
+        ...statusSnapshot(
+          options.migration,
+          options.statusRole ?? "editor",
+          currentSecurityEpoch,
+        ),
+        ...overrides,
+      },
       true,
     );
-    stateCallbacks.onSnapshot(stateSnapshot());
+  }
+
+  function captureStateLane(): () => void {
+    const pinned = stateCallbacks;
+    if (pinned === null) {
+      throw new Error("the state lane factory was not invoked");
+    }
+    return () => pinned.onSnapshot(stateSnapshot());
+  }
+
+  function emitStateResumed(): void {
+    if (stateCallbacks === null) {
+      throw new Error("the state lane factory was not invoked");
+    }
+    const parsed = epicStateSubscribeServerFrameSchemaV11.parse({
+      kind: "resumed",
+      hasBinaryPayload: false,
+      authorityEpoch: EPOCH,
+      position: 1,
+      reconciledWithCloud: true,
+    });
+    if (parsed.kind !== "resumed") {
+      throw new Error(`expected a resumed frame, got ${parsed.kind}`);
+    }
+    stateCallbacks.onResumed(parsed);
   }
 
   function openStateLane(): void {
@@ -416,6 +455,9 @@ function openLaneRig(options: LaneRigOptions): LaneRig {
     received,
     openLanes,
     openStateLane,
+    openStatusLane,
+    emitStateResumed,
+    captureStateLane,
     reconnectControlLane,
     holdControlLane,
     continueControlLane,
@@ -427,6 +469,14 @@ function openLaneRig(options: LaneRigOptions): LaneRig {
     emitStatusFatal,
     emitStateFatal,
   };
+}
+
+function enqueueTitle(rig: LaneRig, title: string): Promise<string | null> {
+  return rig.handle.store.getState().enqueueWriteCommand({
+    kind: "update-epic-title",
+    title,
+    updatedAt: 8000,
+  });
 }
 
 async function settle(handle: OpenedStoreForTest): Promise<void> {
@@ -580,60 +630,38 @@ describe("a lane-selected session completes an open cycle over the remote transp
   });
 });
 
-describe("only the CONTROL lane's own reconnect may close the write gate (ownsControlCycle)", () => {
-  it("the records lane's own reconnect leaves freshness intact; the control lane's own reconnect clears it", async () => {
-    // ABSENT unaries, as above - neither assertion depends on a workspace
-    // context.
+describe("a lane reconnect returns the task to pending until its own lead frame lands", () => {
+  it("waits for the records resume and then for the reconnecting status stream", async () => {
     const rig = openLaneRig({ unaries: absentLaneUnaries(), migration: null });
     rig.openLanes();
     await settle(rig.handle);
-
-    // The write gate is open: the control snapshot from openLanes() already
-    // established `hasFreshRootSnapshotForOpenCycle`.
-    const first = await rig.handle.store.getState().enqueueWriteCommand({
-      kind: "update-epic-title",
-      title: "before any reconnect",
-      updatedAt: 1000,
-    });
-    expect(first).not.toBeNull();
+    expect(await enqueueTitle(rig, "before any reconnect")).not.toBeNull();
     await settle(rig.handle);
-    expect(rig.received).toHaveLength(1);
 
-    // The RECORDS lane alone drops and returns - `ownsControlCycle: false`
-    // on this lane's transport-status event. Only the status (control) lane
-    // may clear this cycle's snapshot freshness, because only a CONTROL
-    // snapshot can restore it; a lane that can clear it but cannot restore
-    // it is a one-way door.
     rig.reconnectStateLane();
     await settle(rig.handle);
-
-    const second = await rig.handle.store.getState().enqueueWriteCommand({
-      kind: "update-epic-title",
-      title: "after the records lane reconnected alone",
-      updatedAt: 2000,
+    expect(rig.handle.store.getState()).toMatchObject({
+      permissionRole: null,
+      accessLost: false,
     });
-    expect(second).not.toBeNull();
-    await settle(rig.handle);
-    // Freshness SURVIVED the records lane's own reconnect: the write reached
-    // the host. Before the fix, `applyTransportStatus` cleared
-    // `hasFreshRootSnapshotForOpenCycle` on EVERY transport-status frame
-    // regardless of which lane reported it, so this command would have been
-    // refused before dispatch and never appear in `rig.received`.
-    expect(rig.received).toHaveLength(2);
+    expect(await enqueueTitle(rig, "before the records lead")).toBeNull();
 
-    // The CONTROL lane's own reconnect DOES own the cycle and clears it - no
-    // status snapshot has arrived since, so nothing re-establishes it.
+    rig.emitStateResumed();
+    await settle(rig.handle);
+    expect(await enqueueTitle(rig, "after the records lead")).not.toBeNull();
+
     rig.reconnectControlLane();
     await settle(rig.handle);
+    expect(rig.handle.store.getState().accessLost).toBe(false);
+    expect(await enqueueTitle(rig, "before the control snapshot")).toBeNull();
 
-    await rig.handle.store.getState().enqueueWriteCommand({
-      kind: "update-epic-title",
-      title: "after the control lane reconnected",
-      updatedAt: 3000,
-    });
+    rig.openStatusLane({});
     await settle(rig.handle);
-    // The write gate is now shut: the third command never reached the host.
-    expect(rig.received).toHaveLength(2);
+    expect(
+      await enqueueTitle(rig, "after the control snapshot"),
+    ).not.toBeNull();
+    await settle(rig.handle);
+    expect(rig.received).toHaveLength(3);
 
     rig.handle.dispose();
   });
@@ -1043,8 +1071,15 @@ describe("accessLost clears on a real snapshot regrant, not on a workspace-conte
     expect(rig.handle.store.getState().permissionRole).toBeNull();
     expect(rig.handle.store.getState().accessLost).toBe(true);
 
-    // The host actually regrants: a real status snapshot.
+    // The host regrants with a real status snapshot. A changed security epoch
+    // retires the records generation, so a snapshot from it grants nothing.
+    const retiredRecords = rig.captureStateLane();
     rig.emitStatusSnapshot("owner");
+    retiredRecords();
+    await settle(rig.handle);
+    expect(rig.handle.store.getState().permissionRole).toBeNull();
+    expect(rig.handle.store.getState().accessLost).toBe(true);
+    rig.openStateLane();
     await settle(rig.handle);
     expect(rig.handle.store.getState().permissionRole).toBe("owner");
     expect(rig.handle.store.getState().accessLost).toBe(false);
@@ -1087,7 +1122,7 @@ describe("pool status retry followed by confirmed access loss", () => {
     );
     expect(rig.handle.store.getState().snapshotFetchError).toBeNull();
     expect(rig.handle.store.getState().accessLost).toBe(false);
-    expect(rig.handle.store.getState().permissionRole).toBe("editor");
+    expect(rig.handle.store.getState().permissionRole).toBeNull();
     expect(rig.handle.store.getState().poolTaskStatus).toBe("status-ready");
 
     rig.emitStatusFatal({
@@ -1157,7 +1192,7 @@ describe("pool status retry followed by confirmed access loss", () => {
     await settle(rig.handle);
 
     expect(rig.handle.store.getState().accessLost).toBe(false);
-    expect(rig.handle.store.getState().permissionRole).toBe("editor");
+    expect(rig.handle.store.getState().permissionRole).toBeNull();
     expect(rig.handle.store.getState().poolTaskStatus).toBe("status-ready");
     rig.handle.dispose();
   });
@@ -1191,9 +1226,91 @@ describe("pool status retry followed by confirmed access loss", () => {
 
     expect(rig.handle.store.getState()).toMatchObject({
       ...admitted,
+      permissionRole: null,
       controlTransportStatus: "closed",
       snapshotFetchError: { code: "EPIC_ACCESS_DENIED" },
     });
+    rig.handle.dispose();
+  });
+});
+
+describe("the task role is joined with the task state", () => {
+  const PENDING = { permissionRole: null, accessLost: false };
+
+  it.each([
+    ["state", "status"],
+    ["status", "state"],
+  ] as const)(
+    "keeps actions pending when %s arrives before %s",
+    async (first, second) => {
+      const rig = openLaneRig({
+        unaries: absentLaneUnaries(),
+        migration: null,
+        statusRole: "owner",
+      });
+      const open = {
+        state: rig.openStateLane,
+        status: () => rig.openStatusLane({}),
+      };
+      open[first]();
+      await settle(rig.handle);
+      expect(rig.handle.store.getState()).toMatchObject({
+        ...PENDING,
+        snapshotLoaded: first === "state",
+      });
+      expect(await enqueueTitle(rig, "pending")).toBeNull();
+      open[second]();
+      await settle(rig.handle);
+      expect(rig.handle.store.getState()).toMatchObject({
+        snapshotLoaded: true,
+        permissionRole: "owner",
+        accessLost: false,
+      });
+      expect(await enqueueTitle(rig, "joined")).not.toBeNull();
+      await settle(rig.handle);
+      expect(rig.received).toHaveLength(1);
+      rig.handle.dispose();
+    },
+  );
+
+  it.each([
+    [
+      "a snapshot with no role",
+      { permissionRole: null, deletion: { state: "unknown" } },
+    ],
+    ["another authority epoch", { authorityEpoch: "authority-epoch-other" }],
+  ] as const)("stays pending for %s", async (_name, overrides) => {
+    const rig = openLaneRig({
+      unaries: absentLaneUnaries(),
+      migration: null,
+      statusRole: "owner",
+    });
+    rig.openStatusLane(overrides);
+    rig.openStateLane();
+    await settle(rig.handle);
+    expect(rig.handle.store.getState()).toMatchObject(PENDING);
+    expect(await enqueueTitle(rig, "pending")).toBeNull();
+    expect(rig.received).toHaveLength(0);
+    rig.handle.dispose();
+  });
+
+  it("lets a revocation win over a state snapshot that lands after it", async () => {
+    const rig = openLaneRig({
+      unaries: absentLaneUnaries(),
+      migration: null,
+      statusRole: "owner",
+    });
+    rig.openLanes();
+    await settle(rig.handle);
+    rig.emitPermissionChanged(null);
+    rig.reconnectStateLane();
+    rig.openStateLane();
+    await settle(rig.handle);
+    expect(rig.handle.store.getState()).toMatchObject({
+      permissionRole: null,
+      accessLost: true,
+    });
+    expect(await enqueueTitle(rig, "revoked")).toBeNull();
     rig.handle.dispose();
   });
 });

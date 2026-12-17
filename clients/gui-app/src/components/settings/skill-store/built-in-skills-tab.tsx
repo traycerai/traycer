@@ -15,10 +15,11 @@ import { useTeamViewingHost } from "@/hooks/environment/team/use-team-viewing-ho
 import { useHostQuery } from "@/hooks/host/use-host-query";
 import { useCompactRelativeTime } from "@/lib/relative-time";
 import type { HostRpcRegistry } from "@/lib/host";
-import type {
-  DeletedSkill,
-  ListedSkill,
-  SkillList,
+import {
+  builtInIdOf,
+  type DeletedSkill,
+  type ListedSkill,
+  type SkillList,
 } from "@/lib/skill-store/skill-store-answers";
 import { FROZEN_LOCK_TOOLTIP } from "@/lib/skill-store/skill-store-words";
 import { NeedsApproval, SkillSearch } from "./skill-list-tab";
@@ -43,38 +44,44 @@ type BuiltInTabProps = {
 };
 
 type BuiltInRow = {
+  readonly id: string;
   readonly name: string;
   readonly description: string;
   readonly skill: ListedSkill | null;
 };
 
 function builtInRows(
-  shipped: readonly { readonly name: string; readonly description: string }[],
+  shipped: readonly {
+    readonly id: string;
+    readonly name: string;
+    readonly description: string;
+  }[],
   skills: readonly ListedSkill[],
   deleted: readonly DeletedSkill[],
 ): BuiltInRow[] {
   const removed = new Set(
-    deleted.filter((skill) => skill.builtIn).map((skill) => skill.name),
+    deleted.flatMap((skill) => {
+      if (skill.builtInId !== null) return [skill.builtInId];
+      return skill.builtIn ? [skill.name] : [];
+    }),
   );
   const rows = new Map<string, BuiltInRow>();
   for (const skill of shipped)
-    if (!removed.has(skill.name))
-      rows.set(skill.name, { ...skill, skill: null });
+    if (!removed.has(skill.id)) rows.set(skill.id, { ...skill, skill: null });
   for (const skill of skills) {
-    if (
-      skill.builtIn === null ||
-      (skill.inUse === null && removed.has(skill.builtIn.name))
-    )
-      continue;
+    if (skill.builtIn === null) continue;
+    const id = builtInIdOf(skill.builtIn);
+    if (skill.inUse === null && removed.has(id)) continue;
     const name = skill.builtIn.name;
-    const existing = rows.get(name);
+    const existing = rows.get(id);
     if (
       existing === undefined &&
       skill.inUse === null &&
       skill.waiting.length === 0
     )
       continue;
-    rows.set(name, {
+    rows.set(id, {
+      id,
       name,
       description:
         skill.inUse !== null
@@ -274,8 +281,9 @@ function BuiltInList(props: {
       />
       {chosen === undefined ? null : (
         <BuiltInFollowingDialog
-          key={chosen.name}
+          key={chosen.id}
           environmentId={props.environmentId}
+          builtInId={chosen.id}
           name={chosen.name}
           skill={chosen.skill}
           reviewer={props.list.reviewer}
@@ -308,7 +316,7 @@ function BuiltInEntries(props: {
       ) : (
         props.rows.map((row) => (
           <BuiltInEntry
-            key={row.name}
+            key={row.id}
             row={row}
             onOpen={() => props.onOpen(row)}
           />

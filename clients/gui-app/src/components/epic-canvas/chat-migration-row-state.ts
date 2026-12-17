@@ -30,6 +30,7 @@ export type ChatMigrationRowState =
   | {
       readonly kind: "leftovers";
       readonly unchecked: number;
+      readonly canRetry: boolean;
       readonly setAside: number;
       readonly progress: ChatMigrationProgress | null;
     };
@@ -73,6 +74,9 @@ export function chatMigrationRowState(
         : {
             kind: "leftovers",
             unchecked,
+            canRetry: lastFinished.uncheckedChatIds.some(
+              (entry) => entry.reason === "unreachable",
+            ),
             setAside,
             progress: lastFinished.progress ?? null,
           };
@@ -180,7 +184,7 @@ export function chatMigrationRowCopy(
       ].join(" ");
       return {
         text,
-        offersRetry: state.unchecked > 0,
+        offersRetry: state.canRetry,
         report: report(text, "chat-migration:done"),
       };
     }

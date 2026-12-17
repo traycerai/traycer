@@ -21,6 +21,8 @@ import {
 } from "react";
 import { Lock } from "lucide-react";
 import { ReportIssueAction } from "@/components/report-issue/report-issue-action";
+import { useEpicSessionHostId } from "@/hooks/epic/use-epic-session-host-id";
+import { useMaybeEpicStore } from "@/hooks/use-epic-store";
 import { useChatMigrationRetry } from "@/components/epic-canvas/use-chat-migration-retry";
 import { AgentSpinningDots } from "@/components/ui/agent-spinning-dots";
 import {
@@ -1897,7 +1899,9 @@ function AgentChatNotice(props: {
                 {status === "stopping" ? "Stopping" : "Stop"}
               </Button>
             )}
-            {migrationReason === "unchecked" ? <UncheckedChatActions /> : null}
+            {migrationReason === "unchecked" ? (
+              <UncheckedChatActions chatId={props.chat.chatId} />
+            ) : null}
             {migrationReason === "unchecked-elsewhere" ? (
               <UncheckedChatReport />
             ) : null}
@@ -2012,11 +2016,33 @@ function OlderComputerNotice(props: { readonly hostId: string }): ReactNode {
   );
 }
 
-/** A chat that could not be checked: Try again where the host serves it, and Report. */
-function UncheckedChatActions(): ReactNode {
+function UncheckedChatActions({
+  chatId,
+}: {
+  readonly chatId: string;
+}): ReactNode {
+  const laneHostId = useEpicSessionHostId();
+  const canRetry = useMaybeEpicStore((state) => {
+    const row = state.chats.byId[chatId];
+    const result = state.chatMigration.result;
+    if (
+      !Object.hasOwn(state.chats.byId, chatId) ||
+      row.userId === null ||
+      laneHostId === null ||
+      row.hostId !== laneHostId ||
+      result === null
+    )
+      return false;
+    const entry = result.uncheckedChatIds.find(
+      (chat) => chat.chatId === chatId && chat.ownerUserId === row.userId,
+    );
+    return entry === undefined
+      ? result.outcome === "could-not-finish"
+      : entry.reason === "unreachable";
+  }, false);
   return (
     <>
-      <ChatMigrationTryAgain />
+      {canRetry ? <ChatMigrationTryAgain /> : null}
       <UncheckedChatReport />
     </>
   );

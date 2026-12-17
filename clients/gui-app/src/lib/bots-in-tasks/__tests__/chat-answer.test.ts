@@ -5,7 +5,6 @@ import {
   statedKindOn,
 } from "@/lib/bots-in-tasks/use-chat-powers";
 import {
-  hasStatedOrKeptRole,
   type ChatPowers,
   type ChatPowersFacts,
 } from "@/lib/bots-in-tasks/chat-powers";
@@ -28,6 +27,9 @@ const RETIRED = "host-retired";
 const OWNER = "owner-1";
 const CHAT = "chat-1";
 const NAMED = [{ ownerUserId: OWNER, chatId: CHAT }];
+const NAMED_UNCHECKED = [
+  { ownerUserId: OWNER, chatId: CHAT, reason: "no-evidence" as const },
+];
 
 const DONE: ChatMigrationResult = {
   runId: 1,
@@ -145,7 +147,9 @@ describe("a kind-less chat of the lane's host", () => {
   });
 
   it("row 6: is unchecked when the result names it, including a chat that can never be proved", () => {
-    expect(answer({ result: { uncheckedChatIds: NAMED } })).toBe("unchecked");
+    expect(answer({ result: { uncheckedChatIds: NAMED_UNCHECKED } })).toBe(
+      "unchecked",
+    );
   });
 
   it("row 7: is set aside when the result names it", () => {
@@ -215,19 +219,25 @@ describe("the task's own computer and a team's", () => {
     ).toBe("older");
   });
 
-  it("row 20: a team computer's chat keeps the powers it had, on the task's own once its host says it never sorts its chats, and elsewhere when an environment owns it", () => {
-    expect(answer({ result: { sortsChats: false } })).toBe("full");
-    expect(
-      answer({ row: { userId: "env_team" }, result: { sortsChats: false } }),
-    ).toBe("full");
-    expect(answer({ row: { userId: "env_team" } })).toBe("updating");
+  it("row 20: a team computer's kind-less chat is not kept open: unknown elsewhere, as the lane says on its own", () => {
     expect(
       answer({
         row: { userId: "env_team" },
         hostId: ELSEWHERE,
         result: "none",
       }),
-    ).toBe("full");
+    ).toBe("unknown");
+    expect(answer({ row: { userId: "env_team" } })).toBe("updating");
+    expect(
+      answer({
+        row: { userId: "env_team" },
+        result: {
+          uncheckedChatIds: [
+            { ownerUserId: "env_team", chatId: CHAT, reason: "team" },
+          ],
+        },
+      }),
+    ).toBe("unchecked");
   });
 });
 
@@ -241,15 +251,6 @@ describe("a chat the lane's host names, wherever its kind is stated", () => {
 
 describe("what a row's position alone decides", () => {
   it("is where a kind-less chat is listed, never whether it is open", () => {
-    const record = {
-      chatId: CHAT,
-      ownerUserId: OWNER,
-      chatKind: null,
-      threadOf: null,
-    } as const;
-    expect(
-      hasStatedOrKeptRole(record, false, { onLane: true, result: DONE }),
-    ).toBe(false);
     expect(answer({ row: { parentId: null } })).toBe("updating");
     expect(answer({ row: { parentId: "bot-1" } })).toBe("updating");
   });

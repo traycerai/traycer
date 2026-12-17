@@ -255,7 +255,11 @@ export function nameBotUnchecked(): void {
           kindlessAreUpdating: false,
           exemptChatIds: [],
           uncheckedChatIds: [
-            { ownerUserId: OWNER_ID, chatId: CHAT_ARTIFACT.id },
+            {
+              ownerUserId: OWNER_ID,
+              chatId: CHAT_ARTIFACT.id,
+              reason: "no-evidence",
+            },
           ],
           setAsideChatIds: [],
           counts: { labelled: 0, unchecked: 1, setAside: 0, waiting: 0 },
