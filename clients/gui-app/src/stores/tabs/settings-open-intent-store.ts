@@ -182,9 +182,7 @@ export interface SkillPageOpen {
  * The open asked of the Skills page showing `environmentId`, while it is
  * still the person's newest act.
  */
-export function useSkillPageAsked(
-  environmentId: string,
-): SkillPageOpen | null {
+export function useSkillPageAsked(environmentId: string): SkillPageOpen | null {
   const intent = useSettingsOpenIntent("skills");
   const acts = useSettingsEnvironmentPickStore((state) => state.acts);
   if (
@@ -245,10 +243,7 @@ export function useSkillReviewEndsWithSkills(
   useEffect(() => {
     if (previous.current === "skills" && section !== "skills") {
       const { intent } = useSettingsOpenIntentStore.getState();
-      if (
-        intent !== null &&
-        (intent.review !== null || intent.page !== null)
-      )
+      if (intent !== null && (intent.review !== null || intent.page !== null))
         acknowledgeSettingsOpenIntent(intent.id);
     }
     previous.current = section;
