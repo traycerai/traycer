@@ -19,6 +19,7 @@ export type EpicIndexQuestionMethod =
   | "epic.index.resolvePaths"
   | "epic.index.searchTitles"
   | "epic.index.summarizeSubtrees"
+  | "epic.index.canExportSelection"
   | "epic.index.firstOpenable";
 
 const EPIC_INDEX_ANSWER_STALE_MS = 5_000;

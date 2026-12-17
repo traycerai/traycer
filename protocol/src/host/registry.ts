@@ -962,6 +962,7 @@ import {
   epicIndexResolvePathsV10,
   epicIndexSearchTitlesV10,
   epicIndexSummarizeSubtreesV10,
+  epicIndexCanExportSelectionV10,
   epicIndexFirstOpenableV10,
   epicIndexDeleteSubtreeV10,
   epicGetChatRunSettingsDowngradeV20ToV10,
@@ -10676,6 +10677,19 @@ const HOST_RPC_REGISTRY_BASE_TAIL_DEFINITION = {
       versions: {
         0: {
           contract: epicIndexSummarizeSubtreesV10,
+          upgradeFromPreviousVersion: null,
+        },
+      },
+      downgradePathsFromLatest: {},
+    },
+    degrade: { kind: "unsupported" },
+  },
+  "epic.index.canExportSelection": {
+    1: {
+      latestMinor: 0,
+      versions: {
+        0: {
+          contract: epicIndexCanExportSelectionV10,
           upgradeFromPreviousVersion: null,
         },
       },

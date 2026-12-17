@@ -245,6 +245,8 @@ import {
   epicIndexDeleteSubtreeResponseSchema,
 } from "@traycer/protocol/host/epic/index-delete";
 import {
+  epicIndexCanExportSelectionRequestSchema,
+  epicIndexCanExportSelectionResponseSchema,
   epicIndexFirstOpenableRequestSchema,
   epicIndexFirstOpenableResponseSchema,
   epicIndexResolvePathsRequestSchema,
@@ -2254,6 +2256,13 @@ export const epicIndexSummarizeSubtreesV10 = defineRpcContract({
   schemaVersion: { major: 1, minor: 0 } as const,
   requestSchema: epicIndexSummarizeSubtreesRequestSchema,
   responseSchema: epicIndexSummarizeSubtreesResponseSchema,
+});
+
+export const epicIndexCanExportSelectionV10 = defineRpcContract({
+  method: "epic.index.canExportSelection",
+  schemaVersion: { major: 1, minor: 0 } as const,
+  requestSchema: epicIndexCanExportSelectionRequestSchema,
+  responseSchema: epicIndexCanExportSelectionResponseSchema,
 });
 
 export const epicIndexFirstOpenableV10 = defineRpcContract({

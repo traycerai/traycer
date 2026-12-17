@@ -834,6 +834,7 @@ export const HOST_UNARY_RPC_ROUTES = {
   // The artifact index questions and the checked delete follow the computer
   // serving the task's index lane (`epic.index.subscribe`), which answers them
   // from the same index and honours the subtree tokens it minted.
+  "epic.index.canExportSelection": "addressed-peer",
   "epic.index.deleteSubtree": "addressed-peer",
   "epic.index.firstOpenable": "addressed-peer",
   "epic.index.resolvePaths": "addressed-peer",

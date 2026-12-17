@@ -15,6 +15,7 @@ const METHODS = [
   "epic.index.resolvePaths",
   "epic.index.searchTitles",
   "epic.index.summarizeSubtrees",
+  "epic.index.canExportSelection",
   "epic.index.firstOpenable",
 ] as const;
 
@@ -553,6 +554,58 @@ describe("epic.index.summarizeSubtrees", () => {
         contractOf(method).responseSchema.safeParse(oversizedEntry).success,
       ).toBe(false);
     }
+  });
+});
+
+describe("epic.index.canExportSelection", () => {
+  const { requestSchema, responseSchema } = contractOf(
+    "epic.index.canExportSelection",
+  );
+  const selection: EpicIndexSelection = {
+    positions: [{ kind: "root" }],
+    include: ["child", "parent"],
+    exclude: ["other"],
+  };
+
+  it("takes a canonical level selection and directly included rows", () => {
+    const request = { epicId: "epic", selection };
+    expect(requestSchema.parse(request)).toEqual(request);
+    expect(
+      requestSchema.safeParse({
+        ...request,
+        selection: { ...selection, include: ["parent", "child"] },
+      }).success,
+    ).toBe(false);
+    expect(
+      requestSchema.safeParse({
+        ...request,
+        selection: { ...selection, exclude: ["child"] },
+      }).success,
+    ).toBe(false);
+  });
+
+  it("bounds the full request in UTF-8 bytes before dropping unknown fields", () => {
+    const request = { epicId: "", selection };
+    const room =
+      EPIC_INDEX_PIN_FRAME_TARGET_BYTES -
+      new TextEncoder().encode(JSON.stringify(request)).length;
+    const epicId = "界".repeat(Math.floor(room / 3)) + "a".repeat(room % 3);
+    const exactFit = { ...request, epicId };
+    expect(requestSchema.safeParse(exactFit).success).toBe(true);
+    expect(
+      requestSchema.safeParse({ ...exactFit, epicId: epicId + "a" }).success,
+    ).toBe(false);
+    expect(requestSchema.safeParse({ ...exactFit, extra: "" }).success).toBe(
+      false,
+    );
+  });
+
+  it("returns a boolean answer for a confirmed positive or negative", () => {
+    const positive = { kind: "answer", eligible: true };
+    const negative = { kind: "answer", eligible: false };
+    expect(responseSchema.parse(positive)).toEqual(positive);
+    expect(responseSchema.parse(negative)).toEqual(negative);
+    expect(responseSchema.safeParse({ kind: "answer" }).success).toBe(false);
   });
 });
 
