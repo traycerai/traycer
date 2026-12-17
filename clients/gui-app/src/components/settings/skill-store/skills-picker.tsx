@@ -12,6 +12,7 @@ import {
 } from "lucide-react";
 import { UnreadCountBadge } from "@/components/notifications/unread-count-badge";
 import { TeamReadFailed } from "@/components/settings/environment/team-read-failed";
+import { BotMascot } from "@/components/task-bots/bot-mascot";
 import { MutedAgentSpinner } from "@/components/ui/agent-spinning-dots";
 import { Button } from "@/components/ui/button";
 import {
@@ -33,9 +34,11 @@ import {
 import { useSkillsWaitingCounts } from "@/hooks/skill-store/use-skills-waiting-counts";
 import { isCoarsePointer } from "@/hooks/ui/use-coarse-pointer";
 import { useDebouncedValue } from "@/hooks/ui/use-debounced-value";
+import { useIsTextTruncated } from "@/hooks/ui/use-is-text-truncated";
 import {
   skillsPickKey,
   skillsPickName,
+  type SkillPlaceRow,
   type SkillPlacesKind,
   type SkillsPick,
 } from "@/lib/skill-store/skills-pick";
@@ -294,7 +297,7 @@ function PlaceList(props: {
 }
 
 function PlaceRow(props: {
-  readonly row: SkillsPick;
+  readonly row: SkillPlaceRow;
   readonly picked: boolean;
   /** Changes waiting for the viewer to decide; only an environment has any. */
   readonly waiting: number;
@@ -308,17 +311,68 @@ function PlaceRow(props: {
       onClick={props.onPick}
       className="flex h-9 w-full min-w-0 items-center gap-2.5 rounded-md px-2 text-left outline-none hover:bg-foreground/5 focus-visible:bg-foreground/5 focus-visible:ring-2 focus-visible:ring-ring/50 focus-visible:ring-inset"
     >
-      <PickIcon pick={row} />
-      <span className="min-w-0 flex-1 truncate">{skillsPickName(row)}</span>
-      {row.kind === "environment" ? (
-        <WaitingCount count={props.waiting} />
+      {row.kind === "bot" ? (
+        <BotMascot chatId={row.chatId} appearance={row.appearance} />
       ) : (
-        <span className="max-w-[40%] min-w-0 truncate text-ui-xs text-muted-foreground">
-          {row.environment.name}
-        </span>
+        <PickIcon pick={row} />
+      )}
+      {row.kind === "bot" && row.taskName !== null ? (
+        <BotPlaceLine
+          name={row.name}
+          taskName={row.taskName}
+          environmentName={row.environment.name}
+        />
+      ) : (
+        <>
+          <span className="min-w-0 flex-1 truncate">{skillsPickName(row)}</span>
+          {row.kind === "environment" ? (
+            <WaitingCount count={props.waiting} />
+          ) : (
+            <span className="max-w-[40%] min-w-0 truncate text-ui-xs text-muted-foreground">
+              {row.environment.name}
+            </span>
+          )}
+        </>
       )}
       {props.picked ? <Check aria-hidden className="size-4 shrink-0" /> : null}
     </button>
+  );
+}
+
+/**
+ * A bot's name, then "<task> · <environment>" at the right, so two bots of one
+ * name in different tasks are told apart. The task's name gives way first,
+ * cut to nothing before the name is cut at all; past that the name and the
+ * environment share the width.
+ */
+function BotPlaceLine(props: {
+  readonly name: string;
+  readonly taskName: string;
+  readonly environmentName: string;
+}): ReactNode {
+  const { ref, isTruncated } = useIsTextTruncated<HTMLSpanElement>(
+    props.taskName,
+  );
+  return (
+    <span className="grid min-w-0 flex-1 grid-cols-[minmax(0,max-content)_minmax(0,1fr)_minmax(0,max-content)] items-center">
+      <span className="truncate pe-2.5">{props.name}</span>
+      <TooltipWrapper
+        label={isTruncated ? props.taskName : null}
+        side="top"
+        sideOffset={undefined}
+        align="end"
+      >
+        <span
+          ref={ref}
+          className="truncate text-right text-ui-xs text-muted-foreground"
+        >
+          {props.taskName}
+        </span>
+      </TooltipWrapper>
+      <span className="truncate text-ui-xs text-muted-foreground">
+        &nbsp;·&nbsp;{props.environmentName}
+      </span>
+    </span>
   );
 }
 

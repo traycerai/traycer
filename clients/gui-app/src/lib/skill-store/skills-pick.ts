@@ -1,4 +1,15 @@
 import { z } from "zod";
+import { chatAppearanceSchema } from "@traycer/protocol/host/epic/chat-appearance";
+
+/**
+ * A bot's saved look, null for none. A server from before it was sent, or a
+ * look this build cannot read, reads as none, so the bot is drawn as its chat
+ * id alone draws it.
+ */
+export const savedBotAppearanceSchema = chatAppearanceSchema
+  .nullable()
+  .default(null)
+  .catch(null);
 
 /**
  * What the Skills page shows skills for: an environment, a task or a bot. A
@@ -13,30 +24,49 @@ const skillsPickEnvironmentSchema = z.object({
 });
 export type SkillsPickEnvironment = z.infer<typeof skillsPickEnvironmentSchema>;
 
+const environmentPickSchema = z.object({
+  kind: z.literal("environment"),
+  environment: skillsPickEnvironmentSchema,
+});
+
+const taskPickSchema = z.object({
+  kind: z.literal("task"),
+  taskId: z.string().min(1),
+  name: z.string(),
+  environment: skillsPickEnvironmentSchema,
+});
+
+const botPickSchema = z.object({
+  kind: z.literal("bot"),
+  taskId: z.string().min(1),
+  chatId: z.string().min(1),
+  name: z.string(),
+  appearance: savedBotAppearanceSchema,
+  environment: skillsPickEnvironmentSchema,
+});
+
 export const skillsPickSchema = z.discriminatedUnion("kind", [
-  z.object({
-    kind: z.literal("environment"),
-    environment: skillsPickEnvironmentSchema,
-  }),
-  z.object({
-    kind: z.literal("task"),
-    taskId: z.string().min(1),
-    name: z.string(),
-    environment: skillsPickEnvironmentSchema,
-  }),
-  z.object({
-    kind: z.literal("bot"),
-    taskId: z.string().min(1),
-    chatId: z.string().min(1),
-    name: z.string(),
-    environment: skillsPickEnvironmentSchema,
-  }),
+  environmentPickSchema,
+  taskPickSchema,
+  botPickSchema,
 ]);
 export type SkillsPick = z.infer<typeof skillsPickSchema>;
 
+/**
+ * A row of the picker's search: the pick it makes, and on a bot's row the
+ * name of its task, which only the row shows; null from a server from before
+ * it was sent.
+ */
+const skillPlaceRowSchema = z.discriminatedUnion("kind", [
+  environmentPickSchema,
+  taskPickSchema,
+  botPickSchema.extend({ taskName: z.string().nullable().default(null) }),
+]);
+export type SkillPlaceRow = z.infer<typeof skillPlaceRowSchema>;
+
 /** One page of the picker's search. `nextCursor` is null on the last page. */
 export const skillPlacesAnswerSchema = z.object({
-  rows: z.array(skillsPickSchema),
+  rows: z.array(skillPlaceRowSchema),
   nextCursor: z.string().nullable(),
 });
 export type SkillPlacesAnswer = z.infer<typeof skillPlacesAnswerSchema>;

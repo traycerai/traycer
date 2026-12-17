@@ -633,6 +633,7 @@ function insideGroupOf(pick: SkillsPick, place: TaskOrBotPlace): Placed {
             taskId: place.taskId,
             chatId: place.chatId,
             name: place.name,
+            appearance: place.appearance,
             environment: pick.environment,
           },
     rank: 1,
