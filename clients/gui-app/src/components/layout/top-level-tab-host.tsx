@@ -40,6 +40,11 @@ import { startNewTask } from "@/components/task-bots/new-conversation-actions";
 import { draftTabIntent, navigateToTabIntent } from "@/lib/tab-navigation";
 import { resumableLandingDraftId } from "@/stores/home/landing-draft-store";
 import { tabCommandCoordinator } from "@/stores/tabs/tab-command-coordinator";
+import {
+  evictedSurfaceMountKey,
+  getEvictedSurfaceHold,
+  subscribeEvictedSurfaceHold,
+} from "@/stores/tabs/evicted-surface-hold";
 import { subscribeTabStructuralLocks } from "@/stores/tabs/tab-structural-lock";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
 // Side-effect import: installs renderer parking's open-tab mirror.
@@ -164,7 +169,16 @@ export function TopLevelTabHost() {
         .filter((key) => tabsByRefKey.has(key)),
     [renderedActiveItem, tabsByRefKey],
   );
-  const mountedRefKeys = useMountedSurfaceKeys(availableRefKeys, activeRefKeys);
+  const evictionHold = useSyncExternalStore(
+    subscribeEvictedSurfaceHold,
+    getEvictedSurfaceHold,
+    getEvictedSurfaceHold,
+  );
+  const mountedRefKeys = useMountedSurfaceKeys(
+    availableRefKeys,
+    activeRefKeys,
+    evictionHold.held,
+  );
   const homeMount = useMemo<MountedTopLevelSurface>(
     () => ({
       tab: homeHeaderTab(),
@@ -246,7 +260,10 @@ export function TopLevelTabHost() {
       ) : null}
       {mounts.map((mount) => (
         <TopLevelSurfaceMount
-          key={tabRefKey(mount.tab)}
+          key={evictedSurfaceMountKey(
+            tabRefKey(mount.tab),
+            evictionHold.incarnations,
+          )}
           mount={mount}
           activateSurface={activateSurface}
           surfaceFocusIntents={surfaceFocusIntents}
@@ -565,6 +582,7 @@ function useHomeTabDisabledFallback(
 function useMountedSurfaceKeys(
   availableRefKeys: ReadonlyArray<string>,
   activeRefKeys: ReadonlyArray<string>,
+  heldRefKeys: ReadonlySet<string>,
 ): ReadonlyArray<string> {
   const activeSignature = activeRefKeys.join("\u001f");
   const [seenActiveSignature, setSeenActiveSignature] =
@@ -578,10 +596,35 @@ function useMountedSurfaceKeys(
     );
   }
 
-  return useMemo(
+  const retained = useMemo(
     () => retainedTopLevelSurfaceKeys(availableRefKeys, activeRefKeys, recency),
     [activeRefKeys, availableRefKeys, recency],
   );
+  // A tab the cap has just evicted stays mounted, hidden as it already was,
+  // while its unmount is held (`stores/tabs/evicted-surface-hold.ts`). Only a
+  // surface that is mounted now can be kept: a hold never mounts one. The
+  // previous answer is adjusted during render, as `recency` is above.
+  const [mountedBefore, setMountedBefore] =
+    useState<ReadonlyArray<string>>(retained);
+  const mounted = useMemo(() => {
+    const kept = availableRefKeys.filter(
+      (key) =>
+        heldRefKeys.has(key) &&
+        !retained.includes(key) &&
+        mountedBefore.includes(key),
+    );
+    if (kept.length === 0) return retained;
+    return availableRefKeys.filter(
+      (key) => retained.includes(key) || kept.includes(key),
+    );
+  }, [availableRefKeys, heldRefKeys, mountedBefore, retained]);
+  if (
+    mounted.length !== mountedBefore.length ||
+    mounted.some((key, index) => mountedBefore[index] !== key)
+  ) {
+    setMountedBefore(mounted);
+  }
+  return mounted;
 }
 
 function FillableSplitSlots(props: {
