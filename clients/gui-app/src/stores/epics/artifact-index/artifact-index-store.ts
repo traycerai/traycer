@@ -196,6 +196,15 @@ function withLevel(
   return { ...state, levels: { ...state.levels, [canonicalKey]: level } };
 }
 
+/** The rows the store holds: each held range's rows, and one per pin. */
+export function indexHeldRowCount(state: ArtifactIndexState): number {
+  let rows = Object.keys(state.pins).length;
+  for (const level of Object.values(state.levels)) {
+    for (const range of level.ranges) rows += range.rows.length;
+  }
+  return rows;
+}
+
 /** The pin the store holds for an artifact, if any. */
 export function indexPinOf(
   state: ArtifactIndexState,

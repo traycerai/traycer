@@ -1,8 +1,5 @@
-import { useEffect, useMemo, useSyncExternalStore } from "react";
-import type {
-  EpicIndexArtifact,
-  EpicIndexLevelKey,
-} from "@traycer/protocol/host/epic/index-subscribe";
+import { useMemo, useSyncExternalStore } from "react";
+import type { EpicIndexArtifact } from "@traycer/protocol/host/epic/index-subscribe";
 import { useEpicIndexFirstOpenable } from "@/hooks/epic/use-epic-index-first-openable-query";
 import { epicIndexConfirmationOf } from "@/hooks/epic/use-epic-index-question";
 import { useEpicSessionHostClient } from "@/hooks/epic/use-epic-session-host-client";
@@ -17,19 +14,8 @@ import { UNKNOWN_HOST_PLACEHOLDER } from "@/lib/host/constants";
 import { getEpicSessionHandleHostId } from "@/lib/registries/epic-session-registry";
 import { useOpenEpicHandle } from "@/providers/use-open-epic-handle";
 import { useArtifactIndexSession } from "@/stores/epics/artifact-index/artifact-index-session-context";
-import {
-  canonicalIndexLevelKey,
-  indexLevelOf,
-} from "@/stores/epics/artifact-index/artifact-index-store";
+import { useArtifactIndexRootTotal } from "@/stores/epics/artifact-index/use-artifact-index-root-total";
 import { useArtifactPin } from "@/stores/epics/artifact-index/use-artifact-pin";
-
-/** The task's root level, read for its total alone. */
-const ROOT_LEVEL_KEY: EpicIndexLevelKey = {
-  position: { kind: "root" },
-  sort: { field: "updated", direction: "desc" },
-  filter: { statuses: [], kinds: [] },
-};
-const ROOT_LEVEL_CANONICAL_KEY = canonicalIndexLevelKey(ROOT_LEVEL_KEY);
 
 const NO_SUBSCRIPTION = (): (() => void) => () => undefined;
 const NO_RECORDS: ReadonlyArray<EpicTreeRecord> = [];
@@ -75,20 +61,7 @@ export function useLandingIndexArtifacts(args: {
   const requestPin = useArtifactPin(pinnable(requestedArtifactId), "row");
   const persistedPin = useArtifactPin(pinnable(persistedFocus), "row");
 
-  useEffect(() => {
-    if (session === null) return undefined;
-    // A new hold draws no rows: the level is read for its total alone.
-    const hold = session.holdLevel(ROOT_LEVEL_KEY);
-    return () => hold.release();
-  }, [session]);
-  const rootTotal = useSyncExternalStore(
-    session === null ? NO_SUBSCRIPTION : session.store.subscribe,
-    () =>
-      session === null
-        ? null
-        : (indexLevelOf(session.store.getState(), ROOT_LEVEL_CANONICAL_KEY)
-            ?.total ?? null),
-  );
+  const rootTotal = useArtifactIndexRootTotal(session);
 
   const pinnedRecords = useMemo(() => {
     const live = [requestPin, persistedPin].flatMap((pin) =>

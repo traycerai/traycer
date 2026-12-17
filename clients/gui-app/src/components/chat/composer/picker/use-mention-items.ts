@@ -913,6 +913,7 @@ function useIndexedCurrentEpicArtifactEntries(args: {
       : MARKDOWN_ARTIFACT_KINDS,
     limit: MENTION_RESULT_LIMIT,
     enabled: currentEpicId !== null && args.requested,
+    keepPreviousAnswer: false,
   });
   const answer = titleSearch.data;
   const entries = useMemo(() => {

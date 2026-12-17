@@ -20,6 +20,8 @@ export interface UseEpicIndexSearchTitlesArgs {
   readonly kinds: readonly EpicArtifactKind[];
   readonly limit: number;
   readonly enabled: boolean;
+  /** Shows the previous hits while the next query is answered (`useEpicIndexQuestion`). */
+  readonly keepPreviousAnswer: boolean;
 }
 
 /**
@@ -52,5 +54,6 @@ export function useEpicIndexSearchTitles(
     method: "epic.index.searchTitles",
     params,
     enabled: args.enabled,
+    keepPreviousAnswer: args.keepPreviousAnswer,
   });
 }

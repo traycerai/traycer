@@ -27,6 +27,9 @@ import {
   createArtifactIndexSession,
   type ArtifactIndexSession,
 } from "@/stores/epics/artifact-index/artifact-index-session";
+import { indexHeldRowCount } from "@/stores/epics/artifact-index/artifact-index-store";
+import { createRendererRuntimeEnvironment } from "@/stores/epics/open-epic/runtime/runtime-environment";
+import { ensureProcessMemoryRuntime } from "@/stores/replica-memory/process-memory-accountant";
 
 /** Where a task session's index lane comes from. */
 export interface ArtifactIndexLaneSource {
@@ -69,12 +72,15 @@ export const SESSION_ARTIFACT_INDEX_LANE: ArtifactIndexLaneSource = {
   streamClientFor: (client) => client,
 };
 
-/** An index session for `epicId` on `streamClient`. */
+/**
+ * An index session for `epicId` on `streamClient`, its rows counted in the
+ * process's memory telemetry until it is disposed.
+ */
 export function openArtifactIndexSession(
   epicId: string,
   streamClient: IStreamClient<HostStreamRpcRegistry>,
 ): ArtifactIndexSession {
-  return createArtifactIndexSession({
+  const session = createArtifactIndexSession({
     epicId,
     streamClientFactory: (laneEpicId, callbacks) =>
       new EpicIndexStreamClient({
@@ -85,4 +91,14 @@ export function openArtifactIndexSession(
     schedule: queueMicrotask,
     now: () => performance.now(),
   });
+  const stopCounting = ensureProcessMemoryRuntime(
+    createRendererRuntimeEnvironment(),
+  ).artifactIndexes.attach(() => indexHeldRowCount(session.store.getState()));
+  return {
+    ...session,
+    dispose: () => {
+      stopCounting();
+      session.dispose();
+    },
+  };
 }

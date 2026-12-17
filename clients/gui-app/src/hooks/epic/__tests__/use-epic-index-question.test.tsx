@@ -75,6 +75,7 @@ function useTitleSearch(
     kinds: [],
     limit: 25,
     enabled,
+    keepPreviousAnswer: false,
   });
 }
 
@@ -283,6 +284,26 @@ describe("an epic.index question's gate", () => {
     },
   );
 
+  it("leaves the failure of a spent recovery ask set over the cached `loading` answer, with nothing in flight", async () => {
+    // Only the recovery ask, the second request, fails, and fails retryably.
+    rig.questions.answer("searchTitles", () => {
+      if (requestCount() === 2) throw new Error("the connection dropped");
+      return { kind: "unavailable", reason: "loading" };
+    });
+
+    const view = mount(true);
+    await settle(0);
+    await settle(10_000);
+
+    expect(requestCount()).toBe(2);
+    expect(view.result.current.error).not.toBeNull();
+    expect(view.result.current.data).toEqual({
+      kind: "unavailable",
+      reason: "loading",
+    });
+    expect(view.result.current.fetchStatus).toBe("idle");
+  });
+
   it("spends one recovery ask on an entry, not one for each later unavailable answer", async () => {
     // Only the recovery ask, the second request, finds the index loaded.
     rig.questions.answer("searchTitles", () =>
@@ -392,6 +413,42 @@ describe("an epic.index question's gate", () => {
     expect(requestCount()).toBe(2);
   });
 
+  it("settles a retryably failed recovery ask at once, so a host sweep in the window a retry would wait cannot revert it", async () => {
+    rig.questions.answer("searchTitles", () => {
+      if (requestCount() === 2) throw new Error("the connection dropped");
+      return { kind: "unavailable", reason: "loading" };
+    });
+    const view = mount(true);
+    await settle(0);
+
+    createHostQueryInvalidator(rig.queryClient).invalidateHostScope(null, {
+      refetchActive: true,
+      recovery: "reconnect",
+    });
+    await settle(FAR_PAST_ANY_RETRY_MS);
+
+    expect(requestCount()).toBe(2);
+    expect(view.result.current.error).not.toBeNull();
+    expect(view.result.current.data).toEqual({
+      kind: "unavailable",
+      reason: "loading",
+    });
+    expect(view.result.current.fetchStatus).toBe("idle");
+  });
+
+  it("retries a first ask that fails retryably, and shows its answer", async () => {
+    rig.questions.answer("searchTitles", () => {
+      if (requestCount() === 1) throw new Error("the connection dropped");
+      return hitsFor(["Alpha"]);
+    });
+    const view = mount(true);
+    await settle(0);
+    await settle(FAR_PAST_ANY_RETRY_MS);
+
+    expect(requestCount()).toBe(2);
+    expect(shownTitles(view.result.current.data)).toEqual(["Alpha"]);
+  });
+
   it("keeps an `unavailable` answer when its recovery ask fails, and sends nothing more", async () => {
     rig.questions.answer("searchTitles", () => {
       if (requestCount() > 1) throw new Error("the connection dropped");
@@ -496,6 +553,7 @@ describe("an epic.index question's gate", () => {
         kinds: [],
         limit: 25,
         enabled: true,
+        keepPreviousAnswer: false,
       });
     }
 
@@ -616,6 +674,98 @@ describe("an epic.index question's gate", () => {
 
       expect(requestCount()).toBe(1);
     });
+  });
+
+  it("drops a recovery ask queued behind an older call quietly when its reader goes first, and keeps it spent", async () => {
+    const first = rig.questions.holdNext("searchTitles");
+    const rawCall = rig.questions.holdNext("searchTitles");
+    const view = mount(true);
+    await settle(0);
+
+    expect(requestCount()).toBe(1);
+
+    // An older call for the same question, behind the reader's own ask.
+    void rig.questions.hostClient.requestWithSignal(
+      "epic.index.searchTitles",
+      { epicId: EPIC_ID, query: "q", kinds: [], limit: 25, cursor: null },
+      new AbortController().signal,
+    );
+    await settle(0);
+    first.release({ kind: "unavailable", reason: "loading" });
+    await settle(0);
+
+    // The raw call is in flight and the recovery ask waits behind it.
+    expect(requestCount()).toBe(2);
+
+    view.rerender({ enabled: false });
+    await settle(0);
+    rawCall.release(hitsFor(["Raw"]));
+    await settle(FAR_PAST_ANY_RETRY_MS);
+
+    expect(requestCount()).toBe(2);
+    expect(view.result.current.error).toBeNull();
+    expect(view.result.current.data).toEqual({
+      kind: "unavailable",
+      reason: "loading",
+    });
+    expect(view.result.current.fetchStatus).toBe("idle");
+
+    view.rerender({ enabled: true });
+    await settle(FAR_PAST_ANY_RETRY_MS);
+
+    expect(requestCount()).toBe(2);
+    expect(view.result.current.error).toBeNull();
+  });
+
+  it("drops a queued recovery ask quietly even when its reader is wanted again by the time the drop settles", async () => {
+    const first = rig.questions.holdNext("searchTitles");
+    const rawCall = rig.questions.holdNext("searchTitles");
+    const view = mount(true);
+    await settle(0);
+    void rig.questions.hostClient.requestWithSignal(
+      "epic.index.searchTitles",
+      { epicId: EPIC_ID, query: "q", kinds: [], limit: 25, cursor: null },
+      new AbortController().signal,
+    );
+    await settle(0);
+    first.release({ kind: "unavailable", reason: "loading" });
+    await settle(0);
+
+    expect(requestCount()).toBe(2);
+
+    // The scheduler finds the reader gone once, and the reader is wanted again
+    // from then on, before the dropped send's rejection reaches the read.
+    const entry = rig.queryClient
+      .getQueryCache()
+      .getAll()
+      .find((query) => query.state.data !== undefined);
+    if (entry === undefined) throw new Error("expected the cached answer");
+    const wasActive = entry.isActive.bind(entry);
+    let sawReaderGone = false;
+    vi.spyOn(entry, "isActive").mockImplementation(() => {
+      if (sawReaderGone) return true;
+      const active = wasActive();
+      if (!active) sawReaderGone = true;
+      return active;
+    });
+    view.rerender({ enabled: false });
+    await settle(0);
+    rawCall.release(hitsFor(["Raw"]));
+    await settle(FAR_PAST_ANY_RETRY_MS);
+
+    expect(sawReaderGone).toBe(true);
+    expect(requestCount()).toBe(2);
+    expect(view.result.current.error).toBeNull();
+    expect(view.result.current.data).toEqual({
+      kind: "unavailable",
+      reason: "loading",
+    });
+
+    view.rerender({ enabled: true });
+    await settle(FAR_PAST_ANY_RETRY_MS);
+
+    expect(requestCount()).toBe(2);
+    expect(view.result.current.error).toBeNull();
   });
 
   it("leaves the cached answer at its ordinary freshness when a reply is cancelled before Query commits it", async () => {
