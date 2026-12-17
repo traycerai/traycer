@@ -164,9 +164,14 @@ import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
 import { TITLE_GENERATION_PENDING_TIMEOUT_MS } from "@/stores/epics/canvas/canvas-title-timers";
 import {
   claimDesktopEpicOwnership,
+  currentOwnershipAdmission,
   getDesktopEpicOwnershipBridge,
   releaseDesktopEpicOwnership,
 } from "@/lib/windows/desktop-epic-ownership";
+import {
+  desktopRestoredRouteRevision,
+  subscribeDesktopRestoredRoute,
+} from "@/stores/tabs/desktop-tabs-persistence";
 import {
   attributeEpicSessionTransportClose,
   getEpicSessionHandleHostId,
@@ -302,6 +307,8 @@ interface TabMembership {
   ownership: TabOwnership;
   /** A desktop claim this tab holds and must release when it leaves. */
   claimHeld: boolean;
+  restoredClaimRequested: boolean;
+  claimAdmission?: number | undefined;
 }
 
 interface MountedSessionState {
@@ -729,6 +736,8 @@ function createEpicSessionController(): EpicSessionController {
   const surfaces = new Map<string, Set<string>>();
   const listeners = new Set<() => void>();
   const deniedListeners = new Set<(epicId: string, tabId: string) => void>();
+  /** Tab ids whose release main refused for want of an admission. */
+  const refusedReleases = new Set<string>();
   const returnPauseLifecycle = createReturnPauseLifecycle();
   let environment: EpicSessionControllerEnvironment | null = null;
   /**
@@ -1188,26 +1197,38 @@ function createEpicSessionController(): EpicSessionController {
    */
   function claimTabsInDemand(entry: ControllerEntry): void {
     const surfaced = surfaces.get(entry.epicId);
+    const canClaimRestored = !signedOutFence && readUserId() !== null;
     for (const [tabId, membership] of entry.tabs) {
       if (membership.ownership !== "unclaimed") continue;
       const shown = surfaced?.has(tabId) === true;
       const holdsMetadataDemand = !entry.suspended && !tabHasRealName(tabId);
       const holdsOwedDemand =
         !entry.suspended && registry.owedWrites.has(entry.epicId);
-      if (shown || holdsMetadataDemand || holdsOwedDemand)
+      const holdsRestoredRequest =
+        canClaimRestored && membership.restoredClaimRequested;
+      if (
+        shown ||
+        holdsMetadataDemand ||
+        holdsOwedDemand ||
+        holdsRestoredRequest
+      )
         claimTab(entry, tabId);
     }
   }
 
   function claimRestoredTab(epicId: string, tabId: string): void {
     const entry = entries.get(epicId);
+    const membership = entry?.tabs.get(tabId);
     if (
       signedOutFence ||
       readUserId() === null ||
-      entry?.tabs.get(tabId)?.ownership !== "unclaimed" ||
+      entry === undefined ||
+      membership === undefined ||
+      membership.ownership !== "unclaimed" ||
       getDesktopEpicOwnershipBridge() === null
     )
       return;
+    membership.restoredClaimRequested = true;
     claimTab(entry, tabId);
   }
 
@@ -1215,6 +1236,7 @@ function createEpicSessionController(): EpicSessionController {
     const membership = entry.tabs.get(tabId);
     if (membership === undefined) return;
     if (getDesktopEpicOwnershipBridge() === null) {
+      membership.restoredClaimRequested = false;
       membership.ownership = "browser";
       return;
     }
@@ -1226,6 +1248,7 @@ function createEpicSessionController(): EpicSessionController {
     // long-lived controller has no effect cleanup to cancel this continuation
     // when the identity it was issued under ends.
     const issuedEpoch = authEpoch;
+    const issuedRoute = desktopRestoredRouteRevision();
     void claimDesktopEpicOwnership(tabId, entry.epicId).then((claim) => {
       const live = entries.get(entry.epicId);
       const current = live?.tabs.get(tabId);
@@ -1241,15 +1264,25 @@ function createEpicSessionController(): EpicSessionController {
           live === entry &&
           current !== undefined &&
           (current.ownership === "claiming" || current.ownership === "claimed");
-        if (claim.ok && !heldByNewer) void releaseDesktopEpicOwnership(tabId);
+        if (claim.ok && !heldByNewer) sendRelease(tabId, claim.admission);
         return;
       }
       if (claim.ok) {
+        membership.restoredClaimRequested = false;
         membership.claimHeld = true;
+        membership.claimAdmission = claim.admission;
         membership.ownership = "claimed";
         requestReconcile(entry.epicId);
         return;
       }
+      if ("unadmitted" in claim) {
+        // Main had no admission for it yet: claimed again once one is applied.
+        membership.ownership = "unclaimed";
+        if (issuedRoute !== desktopRestoredRouteRevision())
+          requestReconcile(entry.epicId);
+        return;
+      }
+      membership.restoredClaimRequested = false;
       membership.ownership = "denied";
       denyTab(entry, tabId, claim.currentOwner);
     });
@@ -1304,10 +1337,15 @@ function createEpicSessionController(): EpicSessionController {
         membership.ownership !== "claimed" &&
         membership.ownership !== "claiming"
       ) {
+        if (releaseHeld) membership.restoredClaimRequested = false;
         continue;
       }
       if (releaseHeld) releaseTabClaim(tabId, membership);
-      entry.tabs.set(tabId, { ownership: "unclaimed", claimHeld: false });
+      entry.tabs.set(tabId, {
+        ownership: "unclaimed",
+        claimHeld: false,
+        restoredClaimRequested: false,
+      });
     }
   }
 
@@ -1375,7 +1413,38 @@ function createEpicSessionController(): EpicSessionController {
   function releaseTabClaim(tabId: string, membership: TabMembership): void {
     if (membership.claimHeld) {
       membership.claimHeld = false;
-      void releaseDesktopEpicOwnership(tabId);
+      sendRelease(tabId, membership.claimAdmission);
+    }
+  }
+
+  /**
+   * A release main refused for want of an admission leaves this window the
+   * tab's owner there, so it is kept and sent again once one is applied.
+   */
+  function sendRelease(tabId: string, admission: number | undefined): void {
+    const issuedRoute = desktopRestoredRouteRevision();
+    void releaseDesktopEpicOwnership(tabId, admission).then((result) => {
+      if (result === undefined || result.released) return;
+      refusedReleases.add(tabId);
+      const latest = currentOwnershipAdmission();
+      // Refused after an admission was already applied: no later one comes.
+      if (
+        issuedRoute !== desktopRestoredRouteRevision() ||
+        (latest !== undefined && latest !== admission)
+      )
+        resendRefusedReleases();
+    });
+  }
+
+  /** A tab this window holds again keeps its claim: its old release goes. */
+  function resendRefusedReleases(): void {
+    for (const tabId of Array.from(refusedReleases)) {
+      refusedReleases.delete(tabId);
+      const heldAgain = Array.from(entries.values()).some((entry) => {
+        const ownership = entry.tabs.get(tabId)?.ownership;
+        return ownership === "claiming" || ownership === "claimed";
+      });
+      if (!heldAgain) sendRelease(tabId, currentOwnershipAdmission());
     }
   }
 
@@ -1482,6 +1551,7 @@ function createEpicSessionController(): EpicSessionController {
         ownership:
           getDesktopEpicOwnershipBridge() === null ? "browser" : "unclaimed",
         claimHeld: false,
+        restoredClaimRequested: false,
       });
       joined.push(tabId);
     }
@@ -1522,6 +1592,7 @@ function createEpicSessionController(): EpicSessionController {
       if (tabIds.includes(tabId)) continue;
       // A departing membership releases only ITS claim; the session stays
       // for the tabs that remain.
+      membership.restoredClaimRequested = false;
       entry.tabs.delete(tabId);
       entry.lastTabSnapshots.delete(tabId);
       releaseTabClaim(tabId, membership);
@@ -3934,6 +4005,11 @@ function createEpicSessionController(): EpicSessionController {
     }
   });
   subscribeEpicOwnershipReleased(onOwnershipReleased);
+  // Releases first, so a stale owner is gone before this window claims again.
+  subscribeDesktopRestoredRoute(() => {
+    resendRefusedReleases();
+    requestReconcileAll();
+  });
   // A same-host public-key rotation is a ROW change (R-1), observed the same
   // way a host move is.
   subscribeAnyHostRowChanged(requestReconcileAll);
@@ -4012,6 +4088,7 @@ function createEpicSessionController(): EpicSessionController {
       }
       entries.clear();
       surfaces.clear();
+      refusedReleases.clear();
       registry.owedWrites.clear();
       pendingReconcile.clear();
       reconcileAllPending = false;

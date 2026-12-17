@@ -179,6 +179,7 @@ export function SkillHistory(props: {
             environmentId={props.environmentId}
             skillId={props.skillId}
             owner={props.owner}
+            builtInCopy={props.markerVersion !== null}
             entry={chosen}
             restore={chosen.version === currentVersion ? null : props.restore}
           />
@@ -280,6 +281,7 @@ function ChosenEntry(props: {
   readonly environmentId: string;
   readonly skillId: string;
   readonly owner: SkillOwner;
+  readonly builtInCopy: boolean;
   readonly entry: HistoryEntry;
   readonly restore: RestoreTarget | null;
 }): ReactNode {
@@ -295,6 +297,7 @@ function ChosenEntry(props: {
       environmentId={props.environmentId}
       skillId={props.skillId}
       owner={props.owner}
+      builtInCopy={props.builtInCopy}
       beforeVersion={entry.beforeVersion}
       version={entry.version}
       action={
@@ -317,6 +320,7 @@ function EntryComparison(props: {
   readonly environmentId: string;
   readonly skillId: string;
   readonly owner: SkillOwner;
+  readonly builtInCopy: boolean;
   readonly beforeVersion: string | null;
   readonly version: string;
   readonly action: ReactNode;
@@ -327,6 +331,7 @@ function EntryComparison(props: {
     beforeVersion: props.beforeVersion,
     afterVersion: props.version,
     keepPlaces: false,
+    builtInCopy: props.builtInCopy,
   });
   return (
     <SkillVersionComparison

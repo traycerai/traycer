@@ -183,9 +183,6 @@ vi.mock("../../windows/window-geometry", () => ({
   resolvePrimaryWindowPlacement: () => ({}),
   resolveSecondaryWindowPlacement: () => ({}),
 }));
-vi.mock("../../windows/epic-window-ownership", () => ({
-  EpicWindowOwnership: class {},
-}));
 interface StartupAuthSnapshot {
   readonly status: "signed-in" | "signed-out" | "signing-in" | "unverified";
   readonly token: string | null;

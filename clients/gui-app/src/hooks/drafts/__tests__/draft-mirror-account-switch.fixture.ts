@@ -27,6 +27,7 @@ import {
   RELEASED_DRAFT_UPSERT_OPTIONS,
 } from "@/lib/drafts/draft-capability";
 import { remoteAwareOwnerIdentity } from "@/lib/host/transport-key";
+import { landingDraftKey } from "@/lib/persist";
 
 export const host = mockLocalHostEntry;
 export const previous = "account-before";
@@ -373,7 +374,6 @@ export async function openWindow(
     await import("@/hooks/drafts/use-draft-mirror-for-host");
   const mirror = await import("@/lib/drafts/draft-mirror-coordinator");
   const {
-    LANDING_DRAFT_PERSIST_KEY,
     applyLandingDraftDesktopProjection,
     emptyLandingDraftWorkspaceSnapshot,
     resetLandingDraftsForTests,
@@ -466,7 +466,7 @@ export async function openWindow(
       await Promise.all([projected, projectionTarget?.flushDisk?.()]);
     },
     storedBrowserDrafts: () =>
-      window.localStorage.getItem(LANDING_DRAFT_PERSIST_KEY),
+      window.localStorage.getItem(landingDraftKey(accountId)),
     moveCaret: () =>
       useLandingDraftStore
         .getState()

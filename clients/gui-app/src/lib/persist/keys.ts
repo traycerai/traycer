@@ -73,6 +73,16 @@ export const worktreeIntentMemoryKey = (identity: string | null): string =>
 export const worktreeIntentStagingKey = (identity: string | null): string =>
   scopedPersistKey("worktree-intent-staging", scopeBucket(identity));
 
+export const historySearchKey = (identity: string | null): string =>
+  scopedPersistKey(STORE_KEYS.historySearch, scopeBucket(identity));
+
+export const landingDraftKey = (identity: string | null): string =>
+  scopedPersistKey(
+    STORE_KEYS.landingDraft,
+    "account",
+    encodeURIComponent(scopeBucket(identity)),
+  );
+
 export const epicCanvasKey = (identity: string | null): string =>
   scopedPersistKey("epic-canvas", scopeBucket(identity));
 
@@ -276,7 +286,7 @@ export const PERSIST_STORES = [
     leaf: "sandbox-failed-row-retry",
     kind: "scoped",
   },
-  // ── Scoped zustand stores (11) ───────────────────────────────────────────
+  // ── Scoped zustand stores ───────────────────────────────────────────
   {
     camelName: "composerRunSettings",
     leaf: "composer-run-settings",
@@ -297,6 +307,8 @@ export const PERSIST_STORES = [
     leaf: "worktree-intent-staging",
     kind: "scoped",
   },
+  { camelName: "historySearch", leaf: "history-search", kind: "scoped" },
+  { camelName: "landingDraft", leaf: "draft", kind: "scoped" },
   { camelName: "epicCanvas", leaf: "epic-canvas", kind: "scoped" },
   {
     camelName: "landingTerminals",
@@ -350,7 +362,7 @@ export const PERSIST_STORES = [
     kind: "scoped",
   },
 
-  // ── Static zustand stores (34) ───────────────────────────────────────────
+  // ── Static zustand stores ───────────────────────────────────────────
   { camelName: "onboarding", leaf: "onboarding", kind: "static" },
   { camelName: "commandPalette", leaf: "command-palette", kind: "static" },
   // Chat drafts keyed by task and chat (`chatDraftKey`).
@@ -439,8 +451,6 @@ export const PERSIST_STORES = [
     kind: "static",
   },
   { camelName: "fileTree", leaf: "file-tree", kind: "static" },
-  { camelName: "historySearch", leaf: "history-search", kind: "static" },
-  { camelName: "landingDraft", leaf: "draft", kind: "static" },
   {
     camelName: "hostUpdateBanner",
     leaf: "host-update-banner",

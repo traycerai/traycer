@@ -67,8 +67,6 @@ export function createDesktopPerWindowProjectionBridge(
     {
       value: ProjectedValue;
       send: number;
-      admission: number | null;
-      landing: boolean;
     }
   >();
   /**
@@ -86,8 +84,6 @@ export function createDesktopPerWindowProjectionBridge(
       owed.set(projectedId(value, sent), {
         value,
         send: sent,
-        admission: patch.landingAdmissionId ?? null,
-        landing: isLandingValue(value),
       });
     }
     const settle = (): void => {
@@ -112,11 +108,10 @@ export function createDesktopPerWindowProjectionBridge(
         owed.set(projectedId(value, sent), {
           value,
           send: sent,
-          admission: patch.landingAdmissionId ?? null,
-          landing: true,
         });
       }
-      unwrittenSend = Math.max(unwrittenSend ?? 0, sent);
+      if ((patch.landingAdmissionId ?? null) === landingAdmission)
+        unwrittenSend = Math.max(unwrittenSend ?? 0, sent);
       throw error;
     };
     const confirmations = patch.landingDraftEdits?.filter(
@@ -192,21 +187,13 @@ export function createDesktopPerWindowProjectionBridge(
       unresolvedRefusal !== null
     )
       throw new Error("landing projection admission changed or was refused");
-    if (owed.size > 0) {
-      const entries = [...owed.entries()].filter(
-        ([, entry]) => !entry.landing || entry.admission === admission,
-      );
-      for (const [key] of entries) owed.delete(key);
-      if (entries.length > 0) {
-        const retry = send({
-          ...patchOf(entries.map(([, entry]) => entry.value)),
-          ...(admission === null ? {} : { landingAdmissionId: admission }),
-        });
-        requestWrite();
-        await retry;
-      }
-    } else if (unwrittenSend !== null) {
-      const retry = send({});
+    if (owed.size > 0 || unwrittenSend !== null) {
+      const values = [...owed.values()].map((entry) => entry.value);
+      owed.clear();
+      const retry = send({
+        ...patchOf(values),
+        ...(admission === null ? {} : { landingAdmissionId: admission }),
+      });
       requestWrite();
       await retry;
     }
@@ -226,33 +213,17 @@ export function createDesktopPerWindowProjectionBridge(
       sendPending();
       accountScoped = true;
       landingAdmission = id;
-      for (const [key, entry] of owed)
-        if (entry.landing && entry.admission !== id) owed.delete(key);
+      unwrittenSend = null;
+      owed.clear();
       unresolvedRefusal = null;
     },
     update: (patch) => {
       if (disposed) return Promise.resolve();
-      if (
-        accountScoped &&
-        landingAdmission === null &&
-        ("landingDrafts" in patch ||
-          "landingDraftEdits" in patch ||
-          "landingLineageEdits" in patch ||
-          "activeLandingDraftId" in patch)
-      ) {
-        const {
-          landingDrafts: _rows,
-          landingDraftEdits: _edits,
-          landingLineageEdits: _lineage,
-          activeLandingDraftId: _active,
-          ...neutral
-        } = patch;
-        if (Object.keys(neutral).length > 0)
-          void bridge.update(neutral).catch(() => undefined);
+      if (accountScoped && landingAdmission === null) {
         refusalVersion += 1;
         unresolvedRefusal = sendCount;
         const refusal = Promise.reject(
-          new Error("The window has no admitted draft account"),
+          new Error("The window has no admitted account"),
         );
         void refusal.catch(() => undefined);
         return refusal;
@@ -285,15 +256,6 @@ export function createDesktopPerWindowProjectionBridge(
       [...owed.values()].some(({ value }) => blocksClear(value)),
   );
   return bridge;
-}
-
-function isLandingValue(value: ProjectedValue): boolean {
-  return (
-    value.key === "landingDrafts" ||
-    value.key === "activeLandingDraftId" ||
-    value.key === "landingDraftEdits" ||
-    value.key === "landingLineageEdits"
-  );
 }
 
 function blocksClear(value: ProjectedValue): boolean {

@@ -303,6 +303,7 @@ export interface IpcPerWindowState
       | "holdsNoTabs"
       | "landingProjection"
       | "requiresLandingAdmission"
+      | "isLandingBound"
       | "landingMoveLifetime"
       | "landingDraftMoveAdmission"
       | "waitForLandingDraftMove"
@@ -317,7 +318,7 @@ export interface IpcPerWindowState
   capabilities(): PerWindowStateCapabilities;
   update(
     windowId: string,
-    patch: PerWindowStatePatch,
+    patch: PerWindowStatePatch & { readonly seedFrom?: string },
   ):
     | PerWindowStateUpdateAcknowledgement
     | void
@@ -1948,7 +1949,11 @@ export class RunnerIpcBridge {
       return false;
     }
     try {
-      record.window.webContents.send(channel, payload);
+      // Clear stale ownership in unbound windows on replay and fan-out.
+      const withholdOwnership =
+        channel === RunnerHostEvent.ownershipChange &&
+        !this.perWindowState.isLandingBound(windowId);
+      record.window.webContents.send(channel, withholdOwnership ? [] : payload);
       return true;
     } catch (err) {
       log.warn("[runner-ipc] webContents.send failed", {

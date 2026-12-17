@@ -15,6 +15,7 @@ import type {
   OpenDraftInNewWindowResult,
   OpenEpicInNewWindowResult,
   PerWindowEpicViewTab,
+  PerWindowStatePatch,
 } from "../../ipc-contracts/window-types";
 import {
   assertString,
@@ -220,6 +221,20 @@ async function openEpicInNewWindow(
   title: string,
   tabId: string,
 ): Promise<OpenEpicInNewWindowResult> {
+  const sourceSnapshot =
+    bridge.perWindowState.landingProjection(sourceWindowId);
+  const { landingAdmissionId } = sourceSnapshot;
+  const current = bridge.perWindowState.landingMoveLifetime(
+    sourceWindowId,
+    landingAdmissionId,
+  );
+  const sourceTab = sourceSnapshot.epicTabs.find((tab) => tab.id === tabId);
+  if (
+    !current() ||
+    (bridge.perWindowState.requiresLandingAdmission() &&
+      sourceTab?.epicId !== epicId)
+  )
+    return { result: "queued-discard", windowId: "" };
   const currentOwner = bridge.ownership.getOwner(tabId);
   if (currentOwner !== null && currentOwner !== sourceWindowId) {
     if (bridge.windowRegistry.focusById(currentOwner)) {
@@ -228,8 +243,6 @@ async function openEpicInNewWindow(
     bridge.ownership.release(tabId, currentOwner);
   }
 
-  const sourceSnapshot = bridge.perWindowState.get(sourceWindowId);
-  const sourceTab = sourceSnapshot.epicTabs.find((tab) => tab.id === tabId);
   const movedTabId = sourceTab?.id ?? tabId;
   const destinationTab: PerWindowEpicViewTab = {
     id: movedTabId,
@@ -254,75 +267,131 @@ async function openEpicInNewWindow(
       : sourceActiveTabId;
 
   const destination = { windowId: null as string | null };
+  // Both updates apply synchronously before their durability promises settle.
+  // A save failure is a warning, including a synchronous throw from a bridge.
+  const save = async (
+    windowId: string,
+    patch: PerWindowStatePatch,
+  ): Promise<void> => {
+    try {
+      await bridge.perWindowState.update(windowId, {
+        ...patch,
+        landingAdmissionId,
+        ...(windowId === sourceWindowId ? {} : { seedFrom: sourceWindowId }),
+      });
+    } catch (error) {
+      log.warn("[windows-ipc] tab move state persistence failed", {
+        windowId,
+        error: loggableError(error),
+      });
+    }
+  };
+  const canvasByTabId =
+    destinationCanvas === undefined ? {} : { [movedTabId]: destinationCanvas };
+  const route = buildEpicInitialRoute(epicId, movedTabId);
+  const removeSource = () =>
+    save(sourceWindowId, {
+      ...(sourceSnapshot.activeRoute?.split(/[?#]/u, 1)[0] === route
+        ? { activeRoute: null }
+        : {}),
+      epicTabs: remainingTabs,
+      activeTabId: nextSourceActiveTabId,
+      canvasByTabId: { [movedTabId]: null },
+    });
+  const restoreSource = () => {
+    if (landingAdmissionId === undefined || sourceTab === undefined) return;
+    const live = bridge.perWindowState.get(sourceWindowId);
+    if (live.epicTabs.some((tab) => tab.id === movedTabId)) return;
+    const tabs = [...live.epicTabs];
+    tabs.splice(sourceSnapshot.epicTabs.indexOf(sourceTab), 0, sourceTab);
+    void save(sourceWindowId, {
+      epicTabs: tabs,
+      canvasByTabId,
+      // Restore the old selection and layout only if no edit followed removal.
+      ...(live.revision === (sourceSnapshot.revision ?? 0) + 1
+        ? {
+            activeTabId: sourceActiveTabId,
+            activeRoute: sourceSnapshot.activeRoute,
+            // The projected strip alone cannot reconstruct draft placements.
+            ...((sourceSnapshot.landingPlacements?.length ?? 0) === 0
+              ? { tabStripLayout: sourceSnapshot.tabStripLayout }
+              : {}),
+          }
+        : {}),
+    });
+  };
+  let seeded = false;
   let destinationWindowId: string;
   try {
     destinationWindowId = await bridge.windowRegistry.create({
-      initialRoute: buildEpicInitialRoute(epicId, movedTabId),
+      initialRoute: landingAdmissionId === undefined ? route : null,
       beforeLoad: (windowId) => {
         destination.windowId = windowId;
+        if (!current()) return;
         if (currentOwner === sourceWindowId) {
           bridge.ownership.transfer(movedTabId, sourceWindowId, windowId);
         } else {
           bridge.ownership.claim(movedTabId, epicId, windowId);
         }
-        // `IpcPerWindowState.update` is allowed to be synchronous, so it is
-        // invoked inside the `then` callback. Passed directly as the
-        // `Promise.resolve(...)` argument it runs before `.catch` is attached,
-        // and a synchronous throw would escape this handler and abort
-        // `beforeLoad` - failing the whole move over a persistence warning.
-        void Promise.resolve()
-          .then(() =>
-            bridge.perWindowState.update(windowId, {
-              epicTabs: [destinationTab],
-              activeTabId: movedTabId,
-              tabStripLayout: null,
-              canvasByTabId:
-                destinationCanvas === undefined
-                  ? {}
-                  : { [movedTabId]: destinationCanvas },
-              landingDrafts: [],
-              activeLandingDraftId: null,
-            }),
-          )
-          .catch((error: unknown) => {
-            log.warn(
-              "[windows-ipc] destination move state persistence failed",
-              {
-                windowId,
-                error: loggableError(error),
-              },
-            );
-          });
+        void save(windowId, {
+          activeRoute: landingAdmissionId === undefined ? null : route,
+          epicTabs: [destinationTab],
+          activeTabId: movedTabId,
+          tabStripLayout: null,
+          canvasByTabId,
+          landingDrafts: [],
+          activeLandingDraftId: null,
+        });
+        seeded = true;
+        if (landingAdmissionId !== undefined) void removeSource();
       },
     });
   } catch (err) {
-    await rollbackFailedEpicMove(
-      bridge,
-      movedTabId,
-      sourceWindowId,
-      currentOwner,
-      destination.windowId,
-    );
+    const failed = destination.windowId;
+    if (failed !== null && current()) {
+      let rolledBack = false;
+      await bridge.windowRegistry.forceCloseById(failed, () => {
+        if (!current()) return false;
+        if (bridge.ownership.getOwner(movedTabId) === failed) {
+          rolledBack = true;
+          restoreSource();
+          if (currentOwner === sourceWindowId) {
+            bridge.ownership.transfer(movedTabId, failed, sourceWindowId);
+          } else {
+            bridge.ownership.release(movedTabId, failed);
+          }
+        }
+        bridge.perWindowState.clear(failed);
+        return true;
+      });
+      // A native close during load can leave forceCloseById no window to close.
+      if (
+        !rolledBack &&
+        landingAdmissionId !== undefined &&
+        current() &&
+        bridge.windowRegistry.getRecordById(failed) === null &&
+        bridge.ownership.getOwner(movedTabId) === null
+      ) {
+        bridge.perWindowState.clear(failed);
+        restoreSource();
+        if (currentOwner === sourceWindowId && current())
+          bridge.ownership.claim(movedTabId, epicId, sourceWindowId);
+      }
+    } else if (failed !== null && !seeded) {
+      await bridge.windowRegistry.forceCloseById(failed, () => true);
+    }
     throw err;
   }
 
-  // Deferred for the same reason as the destination write above: the move has
-  // already succeeded here, so a synchronous throw from a synchronous `update`
-  // implementation must not reject the completed move.
-  void Promise.resolve()
-    .then(() =>
-      bridge.perWindowState.update(sourceWindowId, {
-        epicTabs: remainingTabs,
-        activeTabId: nextSourceActiveTabId,
-        canvasByTabId: { [movedTabId]: null },
-      }),
-    )
-    .catch((error: unknown) => {
-      log.warn("[windows-ipc] source move state persistence failed", {
-        windowId: sourceWindowId,
-        error: loggableError(error),
-      });
-    });
+  if (!current()) {
+    if (!seeded)
+      await bridge.windowRegistry.forceCloseById(
+        destinationWindowId,
+        () => true,
+      );
+    return { result: "queued-discard", windowId: "" };
+  }
+  if (landingAdmissionId === undefined) void removeSource();
   bridge.windowRegistry.focusById(destinationWindowId);
   return { result: "moved", windowId: destinationWindowId };
 }
@@ -591,27 +660,6 @@ async function closeWindowHoldingNoTabs(
   await windowRegistry.forceCloseById(windowId, () => {
     if (!perWindowState.holdsNoTabs(windowId)) return false;
     perWindowState.clear(windowId);
-    return true;
-  });
-}
-
-async function rollbackFailedEpicMove(
-  bridge: RunnerIpcBridge,
-  tabId: string,
-  sourceWindowId: string,
-  previousOwner: string | null,
-  destinationWindowId: string | null,
-): Promise<void> {
-  if (destinationWindowId === null) return;
-  await bridge.windowRegistry.forceCloseById(destinationWindowId, () => {
-    if (bridge.ownership.getOwner(tabId) === destinationWindowId) {
-      if (previousOwner === sourceWindowId) {
-        bridge.ownership.transfer(tabId, destinationWindowId, sourceWindowId);
-      } else {
-        bridge.ownership.release(tabId, destinationWindowId);
-      }
-    }
-    bridge.perWindowState.clear(destinationWindowId);
     return true;
   });
 }

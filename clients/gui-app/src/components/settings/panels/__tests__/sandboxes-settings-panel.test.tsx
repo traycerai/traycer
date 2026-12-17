@@ -440,10 +440,8 @@ import {
   __resetTabSyncCoordinatorForTesting,
   installTabSyncCoordinator,
 } from "@/lib/tab-sync/tab-sync-coordinator";
-import {
-  LANDING_DRAFT_PERSIST_KEY,
-  useLandingDraftStore,
-} from "@/stores/home/landing-draft-store";
+import { useLandingDraftStore } from "@/stores/home/landing-draft-store";
+import { browserLandingDraftKey } from "@/stores/home/__tests__/browser-draft-storage.fixture";
 import { SandboxSetupOffer } from "@/components/sandbox-setup/sandbox-setup-offer";
 import { tabItemId } from "@/stores/tabs/layout";
 import { useTabsStore } from "@/stores/tabs/store";
@@ -2341,7 +2339,7 @@ describe("<SandboxesSettingsPanel />", () => {
     expect(readDraft()?.sandboxSetupOrigin).toEqual(draft.sandboxSetupOrigin);
 
     const persisted: unknown = JSON.parse(
-      localStorage.getItem(LANDING_DRAFT_PERSIST_KEY) ?? "null",
+      localStorage.getItem(browserLandingDraftKey()) ?? "null",
     );
     expect(persisted).toHaveProperty("state.drafts[0].id", draftId);
     expect(persisted).toHaveProperty(

@@ -72,6 +72,8 @@ type BuiltInCatalogState = {
   readonly skills: readonly BuiltInCatalogEntry[];
 };
 type BuiltInMountOptions = {
+  /** The environment the page is for; a team's when left out. */
+  readonly environment?: "team" | "personal";
   readonly hosts?: readonly (typeof VIEWING_HOST)[];
   readonly release?: string;
   readonly catalog?: BuiltInCatalogState;
@@ -240,7 +242,8 @@ export function mountBuiltInPageWithOptions(
 ): TeamPageHarness {
   shell.reviewer = reviewer;
   let mountedHarness: TeamPageHarness | null = null;
-  const mounted = mountSkillsPageWithHandlers(shell, "team", role, {
+  const environment = options.environment ?? "team";
+  const mounted = mountSkillsPageWithHandlers(shell, environment, role, {
     "environment.host.list": () => ({
       hosts: [...(options.hosts ?? [VIEWING_HOST])],
     }),

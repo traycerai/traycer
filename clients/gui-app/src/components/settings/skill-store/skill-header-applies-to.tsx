@@ -38,7 +38,8 @@ interface Narrowing {
  * the skill stood on when the panel opened, so one made meanwhile makes it
  * stale. A choice that takes the skill from no agent is sent at once; one
  * that takes it from some asks once first, with the line saying who loses
- * it; one that changes nothing sends nothing.
+ * it; one that changes nothing sends nothing. A built-in its owner changed
+ * is taken from no agent: those it leaves out keep Traycer's own.
  */
 export function SkillHeaderAppliesTo(props: {
   readonly name: string;
@@ -46,6 +47,8 @@ export function SkillHeaderAppliesTo(props: {
   readonly places: SkillInUse["places"];
   /** The version a change builds on now; null for a built-in with no copy yet. */
   readonly base: string | null;
+  /** A built-in its owner changed: the agents a narrowing leaves out keep Traycer's own. */
+  readonly othersKeepTraycers: boolean;
   /** Drawn but off, as Remove is: while something the person can see waits, a write is on its way, or the list cannot be acted on. */
   readonly disabled: boolean;
   readonly pending: boolean;
@@ -65,7 +68,9 @@ export function SkillHeaderAppliesTo(props: {
     if (opened === null) return;
     setOpened(null);
     if (sameAppliesTo(appliesNow, to)) return;
-    const line = consequenceLine(appliesNow, to, props.environment.name);
+    const line = props.othersKeepTraycers
+      ? null
+      : consequenceLine(appliesNow, to, props.environment.name);
     if (line === null) props.onApply(to, opened);
     else setNarrowing({ to, line, opened });
   };
@@ -75,6 +80,7 @@ export function SkillHeaderAppliesTo(props: {
         environment={props.environment}
         appliesTo={appliesNow}
         appliesNow={appliesNow}
+        othersKeepTraycers={props.othersKeepTraycers}
         place="header"
         trigger={trigger}
         open={opened !== null}

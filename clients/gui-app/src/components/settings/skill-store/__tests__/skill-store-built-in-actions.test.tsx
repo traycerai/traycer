@@ -12,7 +12,7 @@ import {
   openShippedSkill,
 } from "./skill-store-built-in-test-support";
 import { act, screen, waitFor, within } from "@testing-library/react";
-import userEvent from "@testing-library/user-event";
+import userEvent, { type UserEvent } from "@testing-library/user-event";
 import { describe, expect, it, vi } from "vitest";
 import { skillStoreQueryKeys } from "@/lib/query-keys";
 import type { SkillList } from "@/lib/skill-store/skill-store-answers";
@@ -25,11 +25,13 @@ import {
   listedSkill,
   lockOf,
   lockState,
+  minutesAgo,
   signInAsPerson,
   SIGNED_IN_USER,
   waitingChange,
   whenQueryState,
   type ListedSkill,
+  type Place,
 } from "./skill-store-test-support";
 
 describe("built-ins on the Skills tab", () => {
@@ -1396,5 +1398,88 @@ describe("built-ins on the Skills tab", () => {
 
     expect(within(dialog).queryByRole("button", { name: "More" })).toBeNull();
     expect(within(dialog).getByRole("button", { name: "Review" })).toBeTruthy();
+  });
+});
+
+describe("Remove on a built-in its owner changed", () => {
+  const CHANGED = "traycer-changed";
+
+  /** The changed copy as its owner applies it at `places`. */
+  const changedAt = (
+    places: readonly Place[],
+    owner: ListedSkill["owner"],
+  ): ListedSkill =>
+    changedSkill({
+      owner,
+      inUse: {
+        version: "copy-v2",
+        name: CHANGED,
+        description: "Changed copy description.",
+        places,
+        changedAt: minutesAgo(20),
+      },
+    });
+
+  const TEAM: ListedSkill["owner"] = { kind: "team", name: "Acme" };
+  const PERSON: ListedSkill["owner"] = { kind: "user", name: null };
+
+  async function openMore(user: UserEvent): Promise<void> {
+    const dialog = await openShippedSkill(user, CHANGED);
+    await user.click(within(dialog).getByRole("button", { name: "More" }));
+  }
+
+  it.each([
+    [
+      "a bot only",
+      [{ kind: "bot", taskId: "task-1", chatId: "chat-1", name: "Scribe" }],
+    ],
+    ["a task only", [{ kind: "factory", taskId: "task-1", name: "Roadmap" }]],
+  ] as const)(
+    "offers Reset and no Remove on a change that applies to %s, which leaves the rest of the environment on Traycer's own",
+    async (_where, places) => {
+      mountBuiltInPage(shellWith(changedAt(places, TEAM)), true, "admin");
+      const user = userEvent.setup();
+
+      await openMore(user);
+
+      expect(
+        await screen.findByRole("menuitem", { name: "Reset to Traycer's" }),
+      ).toBeTruthy();
+      expect(screen.queryByRole("menuitem", { name: "Remove" })).toBeNull();
+    },
+  );
+
+  it.each([
+    ["the team's environment", [{ kind: "environment" }]],
+    ["every environment of its team", [{ kind: "all_environments" }]],
+    ["all users", [{ kind: "all_users" }]],
+  ] as const)(
+    "offers Remove on a change that applies to %s",
+    async (_where, places) => {
+      mountBuiltInPage(shellWith(changedAt(places, TEAM)), true, "admin");
+      const user = userEvent.setup();
+
+      await openMore(user);
+
+      expect(
+        await screen.findByRole("menuitem", { name: "Remove" }),
+      ).toBeTruthy();
+    },
+  );
+
+  it("offers a person Remove on a change that applies to their Personal", async () => {
+    mountBuiltInPageWithOptions(
+      shellWith(changedAt([{ kind: "environment" }], PERSON)),
+      true,
+      "owner",
+      { environment: "personal" },
+    );
+    const user = userEvent.setup();
+
+    await openMore(user);
+
+    expect(
+      await screen.findByRole("menuitem", { name: "Remove" }),
+    ).toBeTruthy();
   });
 });
