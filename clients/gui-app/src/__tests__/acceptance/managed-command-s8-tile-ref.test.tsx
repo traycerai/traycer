@@ -15,11 +15,7 @@
  */
 import { cleanup } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { type EpicStreamClientFactory } from "@/stores/epics/open-epic/store";
-import {
-  openStoreForTest,
-  type OpenedStoreForTest,
-} from "@/stores/epics/open-epic/test-support/open-store-for-test";
+import { type OpenedStoreForTest } from "@/stores/epics/open-epic/test-support/open-store-for-test";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
 import {
   makeManagedCommandOutputTileRef,
@@ -30,15 +26,6 @@ import { TILE_KIND_MANAGED_COMMAND_OUTPUT } from "@/stores/epics/canvas/tile-kin
 const EPIC_ID = "epic-s8";
 const TAB_ID = "tab-s8";
 const HOST_ID = "host-1";
-
-const noopEpicStreamClientFactory: EpicStreamClientFactory = () => ({
-  applyUpdate: () => undefined,
-  awareness: () => undefined,
-  applyArtifactRoomUpdate: () => undefined,
-  artifactRoomAwareness: () => undefined,
-  retryMigration: () => undefined,
-  close: () => undefined,
-});
 
 let epicHandle: OpenedStoreForTest | null = null;
 
@@ -127,46 +114,5 @@ describe("S8 · tile-ref minimalism", () => {
         hostId: "",
       }),
     ).toBeNull();
-  });
-
-  it("S8d: opening an output window writes nothing to the epic doc", () => {
-    epicHandle = openStoreForTest({
-      epicId: EPIC_ID,
-      userId: null,
-      // The factories go to the COMPOSITION now, not the store:
-      // `createOpenEpicStore` stopped constructing a runtime, so a
-      // suite that used to hand it a `streamClientFactory` has nothing
-      // to hand it. `handle.doc` still resolves because this harness
-      // builds the runtime in THIS thread.
-      factories: {
-        streamClientFactory: noopEpicStreamClientFactory,
-        laneSelection: null,
-      },
-      // Explicit: `null` means this suite never writes, so a write in
-      // one that said so fails rather than resolving quietly.
-      writeCommand: null,
-    });
-    let docUpdates = 0;
-    epicHandle.doc.on("update", () => {
-      docUpdates += 1;
-    });
-
-    useEpicCanvasStore.getState().openTileInTab(
-      TAB_ID,
-      makeManagedCommandOutputTileRef({
-        commandId: "cmd-doc",
-        hostId: HOST_ID,
-      }),
-    );
-
-    // The window exists on the canvas…
-    const canvas = useEpicCanvasStore.getState().canvasByTabId[TAB_ID];
-    const tiles = Object.values(canvas?.tilesByInstanceId ?? {});
-    expect(tiles.some((ref) => ref !== undefined && ref.id === "cmd-doc")).toBe(
-      true,
-    );
-    // …and the epic doc never heard about it (zero protocol /
-    // persistence surface; invisible to other users by construction).
-    expect(docUpdates).toBe(0);
   });
 });

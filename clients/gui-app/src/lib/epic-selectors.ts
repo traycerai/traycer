@@ -925,7 +925,14 @@ export function useEpicChatPublicationRedirectRevisionSupported():
 }
 
 export function useEpicSnapshotFetchError(): SnapshotFetchError | null {
-  return useMaybeEpicStore((s) => s.snapshotFetchError, null);
+  return useMaybeEpicStore(
+    (s) =>
+      s.migration.status === "error" &&
+      s.snapshotFetchError?.code === "INCOMPATIBLE"
+        ? null
+        : s.snapshotFetchError,
+    null,
+  );
 }
 
 export function useEpicRequestFreshSnapshot(): () => void {

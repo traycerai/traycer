@@ -4,6 +4,7 @@ import {
 } from "@traycer/protocol/persistence/epic/canvas-layout";
 import type { ArtifactObjectRef } from "@traycer/protocol/persistence/epic/artifacts";
 import type { OpenEpicStoreHandle } from "@/stores/epics/open-epic/store";
+import { silentLaneFactories } from "@/stores/epics/open-epic/test-support/lane-session-fixture";
 import { openStoreForTest } from "@/stores/epics/open-epic/test-support/open-store-for-test";
 import {
   createCanvasProofFixture,
@@ -109,17 +110,7 @@ export function createCanvasEditingProofFixture(): CanvasEditingProofFixture {
   const epic = openStoreForTest({
     epicId: CANVAS_PROOF_EPIC_ID,
     userId: null,
-    factories: {
-      laneSelection: null,
-      streamClientFactory: () => ({
-        applyUpdate: () => undefined,
-        awareness: () => undefined,
-        applyArtifactRoomUpdate: () => undefined,
-        artifactRoomAwareness: () => undefined,
-        retryMigration: () => undefined,
-        close: () => undefined,
-      }),
-    },
+    factories: silentLaneFactories(),
     writeCommand: null,
   });
   epic.store.setState({

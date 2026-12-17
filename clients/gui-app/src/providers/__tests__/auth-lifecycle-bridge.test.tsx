@@ -8,7 +8,6 @@ import {
   noteNewTaskBot,
 } from "@/lib/bots-in-tasks/new-task-bot";
 import { useChatPowers } from "@/lib/bots-in-tasks/use-chat-powers";
-import { INERT_ROOT_STATE_PORT } from "@/stores/epics/open-epic/test-support/root-state-port-fixture";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { act, cleanup, render, renderHook } from "@testing-library/react";
 
@@ -103,7 +102,6 @@ function fakeOpenEpicHandle(id: string): OpenEpicStoreHandle & {
     wakeTransport: () => undefined,
     isClean: () => true,
     hotArtifactRoomIdsForTests: () => [],
-    ...INERT_ROOT_STATE_PORT,
     disposeCount: 0,
   };
   return h;

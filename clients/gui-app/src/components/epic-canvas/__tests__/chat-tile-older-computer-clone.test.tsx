@@ -28,6 +28,7 @@ import {
   __getOpenEpicRegistryForTests,
   handleHostIds,
 } from "@/lib/registries/epic-session-registry";
+import { chatRecordKey } from "@/stores/epics/open-epic/chat-record-head";
 import { forgetChatCreatedHere } from "@/lib/bots-in-tasks/created-here";
 import { BASE_COMPUTER_METHODS } from "@/lib/bots-in-tasks/test-support/negotiated-methods";
 import type { ChatMigrationResult } from "@/stores/epics/open-epic/runtime/chat-migration-slice";
@@ -35,7 +36,7 @@ import type { ChatSandboxState } from "@/lib/sandboxes/chat-sandbox-state";
 import { sessionRunSettings } from "./../renderers/clone-retry-settings";
 import type { UseChatCloneOnHostSwitchArgs } from "./../renderers/use-chat-clone-on-host-switch";
 import {
-  legacyChatSession,
+  listedCloneSession,
   listedCloneComputer,
 } from "../renderers/__tests__/listed-clone-wire-test-support";
 import { liveCloneFixture } from "./chat-tile-queue-edit-captures";
@@ -444,19 +445,13 @@ describe("a chat that states no kind, on a computer this app reached that runs a
       directory: target.directory,
     };
     cloneOffer.real = true;
-    const legacy = legacyChatSession({
-      epicId: EPIC_ID,
-      chatId: CHAT_ARTIFACT.id,
-      hostId: CHAT_ARTIFACT.hostId,
-      owner: OWNER,
-      title: "Personal legacy title",
-      settings: QUEUED_SETTINGS,
-    });
-    onTestFinished(() => legacy.dispose());
-    handleHostIds.set(legacy, CHAT_ARTIFACT.hostId);
+    const session = listedCloneSession(EPIC_ID);
+    onTestFinished(() => session.dispose());
+    handleHostIds.set(session, TASK_HOST);
+    directory.older.add(CHAT_ARTIFACT.hostId);
     forgetChatCreatedHere(CHAT_ARTIFACT.id);
     recordNegotiatedHostMethods(CHAT_ARTIFACT.hostId, BASE_COMPUTER_METHODS);
-    legacy.store.setState({
+    session.store.setState({
       chatMigration: {
         generation: null,
         seq: null,
@@ -464,18 +459,12 @@ describe("a chat that states no kind, on a computer this app reached that runs a
         lastFinished: null,
       },
     });
-    renderChatTileWithSession("team-owner", legacy);
-    await waitFor(() =>
-      expect(
-        legacy.store.getState().chats.byId[CHAT_ARTIFACT.id]?.settings,
-      ).toEqual(QUEUED_SETTINGS),
-    );
     act(() => {
-      legacy.store.getState().applyChatRecords(
+      session.store.getState().applyChatRecords(
         [
           {
             ...record("bot", CHAT_ARTIFACT.hostId),
-            title: "Personal legacy title",
+            title: "Personal title",
             revision: 0,
             docResident: true,
             origin: "own",
@@ -486,18 +475,18 @@ describe("a chat that states no kind, on a computer this app reached that runs a
     });
     await waitFor(() =>
       expect(
-        legacy.store.getState().chats.byId[CHAT_ARTIFACT.id]?.chatKind,
-      ).toBe("bot"),
+        session.store.getState().chats.byId[CHAT_ARTIFACT.id],
+      ).toMatchObject({
+        chatKind: "bot",
+        title: "Personal title",
+        settings: null,
+      }),
     );
-    expect(legacy.store.getState().chats.byId[CHAT_ARTIFACT.id].title).toBe(
-      "Personal legacy title",
-    );
-    __getChatSessionRegistryForTests().disposeAll();
     const previous = boundAccountPreferences();
     bindAccountPreferences({ accountId: OWNER, legacyEmail: null });
     onTestFinished(() => bindAccountPreferences(previous));
     act(() => {
-      legacy.store.getState().applyChatRecordRefs(
+      session.store.getState().applyChatRecordRefs(
         [
           {
             chatId: CHAT_ARTIFACT.id,
@@ -532,10 +521,24 @@ describe("a chat that states no kind, on a computer this app reached that runs a
         Date.now(),
       );
     });
+    expect(
+      session.store.getState().chatRecordRefs.byKey[
+        chatRecordKey("team-owner", CHAT_ARTIFACT.id)
+      ],
+    ).toMatchObject({
+      hostId: CHAT_ARTIFACT.hostId,
+      runSettingsSummary: "traycer",
+      pendingMove: false,
+    });
+    renderChatTileWithSession("team-owner", session);
+    const clone = await screen.findByTestId("chat-older-computer-clone");
     expect(cloneOffer.seen.at(-1)).toMatchObject({
+      epicId: EPIC_ID,
+      sourceHostId: CHAT_ARTIFACT.hostId,
       listedSourceOwnerUserId: "team-owner",
     });
-    fireEvent.click(screen.getByTestId("chat-older-computer-clone"));
+    __getChatSessionRegistryForTests().disposeAll();
+    fireEvent.click(clone);
     await target.retried;
     expect(target.requests).toHaveLength(2);
     expect(target.requests[0].settings).toBeNull();
@@ -573,13 +576,6 @@ describe("a chat that states no kind, on a computer this app reached that runs a
       sourceOwnerUserId: OWNER,
     });
     expect(typeof args.tabId).toBe("string");
-    // The clone's retry reads the chat's settings when it needs them, from the
-    // chat's computer: this entry point hands the hook only the document
-    // entry's tuple, which a registry chat has none of.
-    expect(args.documentSettings).toBeNull();
-    expect(Object.keys(args)).not.toContain("askSourceComputer");
-    expect(Object.keys(args)).not.toContain("sourceSettings");
-    expect(Object.keys(args)).not.toContain("settings");
   });
 
   it("leaves the open tile's own session as the first stale place a clone's retry reads the chat's settings", async () => {

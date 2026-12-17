@@ -59,7 +59,6 @@ import {
   __setAgentActivityPlaneAnsweringForTests,
 } from "@/stores/agent-activity-store";
 import { openStoreForTest } from "@/stores/epics/open-epic/test-support/open-store-for-test";
-import { INERT_ROOT_STATE_PORT } from "@/stores/epics/open-epic/test-support/root-state-port-fixture";
 import {
   answeringWorkspaceContext,
   createLaneSessionDriver,
@@ -229,7 +228,6 @@ function buildParkableSession(): ParkableSession {
         realDispose();
       },
       hotArtifactRoomIdsForTests: () => [],
-      ...INERT_ROOT_STATE_PORT,
     },
     get disposed() {
       return disposed;

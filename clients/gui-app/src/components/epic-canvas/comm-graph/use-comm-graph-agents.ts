@@ -93,24 +93,14 @@ function sameHostChatReads(
   );
 }
 
-/**
- * The model the chat's own host answered for the viewer, an answer of no
- * settings included; before an answer, the document entry's, which only an
- * older host's document arm carries. A tuple for a harness other than the one
- * the row lists can be stale, so its model is unknown. Use the raw summary
- * here because a harness this build does not recognize still rules out a
- * tuple for another harness.
- */
+/** A model from the chat's host must agree with any harness the listing names. */
 function chatModel(
   chat: ChatProjection,
   runSettings: ChatRunSettingsByHost,
 ): string | null {
   const answered =
     chat.hostId === null ? undefined : runSettings.get(chat.hostId);
-  const tuple =
-    answered?.has(chat.id) === true
-      ? (answered.get(chat.id) ?? null)
-      : chat.settings;
+  const tuple = answered?.get(chat.id) ?? null;
   if (tuple === null) return null;
   const listedHarnessId = chat.runSettingsSummary ?? chat.listedHarnessId;
   if (listedHarnessId !== undefined && tuple.harnessId !== listedHarnessId) {
@@ -174,7 +164,7 @@ function mergedNodes(
 
 /**
  * `readsModels` is whether the caller draws models (the office). Off, no host
- * is asked and every node's model is the document entry's or unknown.
+ * is asked and each model stays unknown.
  */
 export function useCommGraphAgents(readsModels: boolean): CommGraphAgents {
   const chats = useEpicChatRecords();

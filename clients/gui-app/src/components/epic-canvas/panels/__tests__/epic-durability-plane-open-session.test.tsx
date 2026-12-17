@@ -506,9 +506,6 @@ async function openStatusRigForEpic(
       epicId,
       userId: "user-a",
       factories: {
-        streamClientFactory: () => {
-          throw new Error("the real status lane must own the control snapshot");
-        },
         laneSelection,
       },
       writeCommand,

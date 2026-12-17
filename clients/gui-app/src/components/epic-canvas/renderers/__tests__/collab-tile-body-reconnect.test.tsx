@@ -618,9 +618,6 @@ function createBodyRig(
     epicId: EPIC_ID,
     userId,
     factories: {
-      streamClientFactory: () => {
-        throw new Error("the legacy stream must not open on the lane arm");
-      },
       laneSelection,
     },
     writeCommand: null,
@@ -4165,7 +4162,6 @@ describe("CollabTileBody reconnect copy (real store, fake transport)", () => {
       registry.replaceMounted(EPIC_ID, outgoing.handle, incoming.handle, {
         hostStamp: "host-a",
         ownerIdentityKey: "owner-a",
-        editsTransferredToReplacement: false,
       }),
     ).toBe(true);
     expect(registry.retainedQueueSizesForTests(EPIC_ID)).toEqual([

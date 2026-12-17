@@ -7,7 +7,6 @@ import {
 } from "react";
 import { useQueryClient } from "@tanstack/react-query";
 import { toast } from "sonner";
-import type { ChatRunSettings } from "@traycer/protocol/host/agent/gui/subscribe";
 import { useHostBinding } from "@/lib/host";
 import { useEffectiveHostId } from "@/hooks/host/use-effective-host-id";
 import { useHostClientForHostId } from "@/hooks/host/use-host-client-for-host-id";
@@ -79,10 +78,6 @@ export interface UseChatCloneOnHostSwitchArgs {
   readonly tabId: string;
   readonly chatId: string;
   readonly sourceHostId: string;
-  /** The tuple a pre-pivot document entry still holds for the chat, or
-   *  `null`. Frozen when that entry was, so it is the last and stalest
-   *  source for a settings-only retry, and never sent on the fork attempt. */
-  readonly documentSettings: ChatRunSettings | null;
   /** The source chat's RAW stored title, or `""` when this banner has no
    *  record to read one from - a dead tile whose record was retracted is
    *  exactly that case. Empty leaves the clone's name to the host's
@@ -281,7 +276,6 @@ export function useChatCloneOnHostSwitch(
       chatId: args.chatId,
       sourceHostId: args.sourceHostId,
     };
-    const documentSettings = args.documentSettings;
     // One deadline from the click for everything asked of the source, so the
     // retry never waits on it longer than the budget whatever it asks.
     const cancel = new AbortController();
@@ -340,14 +334,13 @@ export function useChatCloneOnHostSwitch(
       directory: binding.directory,
       // The source's answer to this clone's own read is the one live tuple.
       // Then the stale tiers: a session's snapshot, this window's newest
-      // cached answer, and the frozen document tuple.
+      // cached answer.
       readRetryTuple: async () => {
         const answered = await sourceAnswer;
         if (answered !== null) return { settings: answered, live: true };
         const stale =
           sessionRunSettings(source) ??
-          cachedRunSettings(queryClient, source, viewerUserId) ??
-          documentSettings;
+          cachedRunSettings(queryClient, source, viewerUserId);
         return stale === null ? null : { settings: stale, live: false };
       },
       listedFallback: !listedHarness
@@ -434,7 +427,6 @@ export function useChatCloneOnHostSwitch(
     // sends the `null` this closed over on the first pass.
     args.sourceOwnerUserId,
     args.sourceHostId,
-    args.documentSettings,
     args.sourceTitle,
     args.sourceTitleFromPublished,
   ]);

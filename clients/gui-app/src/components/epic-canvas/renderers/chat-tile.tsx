@@ -1894,7 +1894,6 @@ function useDeadTileCloneOffer(props: DeadTileOfferSource) {
     tabId: props.tabId,
     chatId: props.chatId,
     sourceHostId: props.sourceHostId,
-    documentSettings: chatRecord?.settings ?? null,
     listedSourceOwnerUserId: source.sourceOwnerUserId,
     publishedSourceListing: published,
     // Raw stored title, `""` when this dead tile has no record left to read

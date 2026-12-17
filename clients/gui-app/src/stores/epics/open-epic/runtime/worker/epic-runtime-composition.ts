@@ -3,7 +3,7 @@
  *
  * Two halves, deliberately separable:
  *
- *   - {@link buildProxiedStreamFactories} constructs the four typed stream
+ *   - {@link buildProxiedStreamFactories} constructs the three typed stream
  *     wrappers over a proxied `IStreamClient`. This is the code that moved out
  *     of `epic-session-provider.tsx` - and moving it is the POINT, because the
  *     method-typed zod decode lives in those wrappers and it is the CPU this
@@ -27,12 +27,10 @@
  */
 import type { HostStreamRpcRegistry } from "@traycer/protocol/host/registry";
 import type { IStreamClient } from "@traycer-clients/shared/host-transport/i-stream-client";
-import { EpicStreamClient } from "@traycer-clients/shared/host-transport/epic-stream-client";
 import { EpicStateStreamClient } from "@traycer-clients/shared/host-transport/epic-state-stream-client";
 import { EpicStatusStreamClient } from "@traycer-clients/shared/host-transport/epic-status-stream-client";
 import { ArtifactStreamClient } from "@traycer-clients/shared/host-transport/artifact-stream-client";
 import type { RuntimeEnvironment } from "@traycer-clients/shared/replica-runtime/runtime-environment";
-import type { EpicDocRecordArms } from "../../projection-helpers";
 import type { CommandIdFactory } from "@traycer-clients/shared/replica-runtime/command-overlay";
 import {
   createEpicReplicaRuntime,
@@ -41,22 +39,12 @@ import {
   type EpicReplicaRuntime,
   type EpicReplicaRuntimeOptions,
 } from "../epic-replica-runtime";
-import type { EpicStreamClientFactory } from "../legacy-epic-stream-adapter";
 import type { EpicRuntimeDelivery } from "../projection-delivery";
 import type { EpicWriteCommandSender } from "../epic-write-command";
 import type { EpicRuntimeAccountingPort } from "../epic-runtime-accounting-port";
 
-/**
- * The four factories, as one value.
- *
- * `laneSelection` is nullable as a whole rather than as three members, matching
- * `EpicReplicaRuntimeOptions`: a support reader with no stream clients cannot
- * open anything, and stream clients with no support reader could never be
- * selected. `null` is a fact about the CALLER.
- */
 export interface EpicRuntimeStreamFactories {
-  readonly streamClientFactory: EpicStreamClientFactory;
-  readonly laneSelection: EpicLaneSelectionSources | null;
+  readonly laneSelection: EpicLaneSelectionSources;
 }
 
 export interface ProxiedStreamFactoryOptions {
@@ -91,30 +79,6 @@ export function buildProxiedStreamFactories(
 ): EpicRuntimeStreamFactories {
   const streams = options.streams;
   return {
-    streamClientFactory: (epicId, callbacks, seedOfferProvider) => {
-      const client = new EpicStreamClient({
-        wsStreamClient: streams,
-        epicId,
-        callbacks,
-        seedOfferProvider,
-      });
-      return {
-        applyUpdate: (updateBytes) => client.applyUpdate(updateBytes),
-        awareness: (awarenessBytes) => client.awareness(awarenessBytes),
-        applyArtifactRoomUpdate: (artifactRoomId, updateBytes) =>
-          client.applyArtifactRoomUpdate(artifactRoomId, updateBytes),
-        artifactRoomAwareness: (artifactRoomId, awarenessBytes) =>
-          client.artifactRoomAwareness(artifactRoomId, awarenessBytes),
-        retryMigration: () => client.retryMigration(),
-        // CLIENT ONLY, exactly as on main. `requestFreshSnapshot` calls this
-        // between discarding the replica and re-subscribing, so closing the
-        // socket here would turn a local reseed into a reconnect - and over the
-        // proxy it would close a real session main still owns.
-        close: () => {
-          client.close();
-        },
-      };
-    },
     laneSelection: {
       support: options.support,
       subscribeSupport: options.subscribeSupport,
@@ -180,22 +144,13 @@ export interface EpicRuntimeCompositionOptions {
    * the absence, which is the same reason main reads it live today.
    */
   readonly getCurrentUserId: () => string | null;
-  /**
-   * The doc-arm verdict, read live from the pushed manifest.
-   *
-   * This was ruled worker-resident while the transport was moving, on the
-   * grounds that pushing it would create two deciders. The transport stayed, so
-   * the manifest stayed with it and there is exactly one decider - main's. The
-   * predicate reads a snapshot rather than negotiating anything.
-   */
-  readonly getDocArm: () => EpicDocRecordArms;
   readonly onAuthError: (() => void) | null;
   readonly writeCommandSender: EpicWriteCommandSender;
   readonly commandIdFactory: CommandIdFactory;
   /**
    * Where the composed runtime reports its bytes.
    *
-   * Explicit and with NO default, for the same reason the four factories are:
+   * Explicit and with NO default, for the same reason the stream factories are:
    * a default here would be a value import of the process accountant from a
    * module the worker composes, which is precisely the singleton fork 4e
    * exists to close. Today both arms are handed the main-side,
@@ -211,7 +166,6 @@ export function createEpicRuntimeComposition(
   return createEpicReplicaRuntime({
     epicId: options.epicId,
     environment: options.environment,
-    streamClientFactory: options.factories.streamClientFactory,
     delivery: options.delivery,
     ...(options.onBodyCutCoverage === undefined
       ? {}
@@ -221,7 +175,6 @@ export function createEpicRuntimeComposition(
       : { onBodyOffered: options.onBodyOffered }),
     accounting: options.accounting,
     getCurrentUserId: options.getCurrentUserId,
-    getDocArm: options.getDocArm,
     onAuthError: options.onAuthError,
     commandIdFactory: options.commandIdFactory,
     writeCommandSender: options.writeCommandSender,

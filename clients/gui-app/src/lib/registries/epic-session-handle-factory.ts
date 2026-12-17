@@ -584,6 +584,12 @@ export function createEpicSessionHandle(
     };
     detachSessionHealthy = created.store.subscribe(noteSessionHealth);
     noteSessionHealth(created.store.getState());
+    transport.subscribeHostRedial?.(() => {
+      runtimeWorker.command({
+        kind: "request-fresh-snapshot",
+        payload: { hostChanged: true },
+      });
+    });
 
     // Construction-honest stamp, written exactly once: the transport above was
     // opened with this run's `hostId`, so the stamp IS the handle's transport

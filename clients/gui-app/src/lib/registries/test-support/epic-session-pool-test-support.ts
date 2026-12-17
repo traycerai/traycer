@@ -1,4 +1,3 @@
-import type { EpicStreamClientFactory } from "@/stores/epics/open-epic/runtime/legacy-epic-stream-adapter";
 import type { EpicStatusStreamCallbacks } from "@traycer-clients/shared/host-transport/epic-status-stream-client";
 import type { EpicStateStreamCallbacks } from "@traycer-clients/shared/host-transport/epic-state-stream-client";
 import type { ArtifactStreamCallbacks } from "@traycer-clients/shared/host-transport/artifact-stream-client";
@@ -278,7 +277,6 @@ export interface CapturedPoolTaskSession {
 
 export interface PoolTaskTransportSpy {
   readonly sessions: CapturedPoolTaskSession[];
-  readonly legacyOpenEpicIds: string[];
   readonly workers: InProcessEpicRuntimeWorker[];
   waitForSession(index: number): Promise<CapturedPoolTaskSession>;
   waitForBodyLane(
@@ -338,7 +336,6 @@ export function installPoolTaskTransportSpy(
     `${String(index)}:${artifactId}`;
   const spy: PoolTaskTransportSpy = {
     sessions: [],
-    legacyOpenEpicIds: [],
     workers: [],
     waitForSession: (index) => {
       const session = spy.sessions.at(index);
@@ -388,17 +385,6 @@ export function installPoolTaskTransportSpy(
     ["artifact.subscribe", initialManifest["artifact.subscribe"]],
     ["epic.status.subscribe", initialManifest["epic.status.subscribe"]],
   ]);
-  const streamClientFactory: EpicStreamClientFactory = (epicId) => {
-    spy.legacyOpenEpicIds.push(epicId);
-    return {
-      applyUpdate: () => undefined,
-      awareness: () => undefined,
-      applyArtifactRoomUpdate: () => undefined,
-      artifactRoomAwareness: () => undefined,
-      retryMigration: () => undefined,
-      close: () => undefined,
-    };
-  };
   const laneSelection: Pick<
     EpicLaneSelectionSources,
     "support" | "subscribeSupport" | "unaries"
@@ -487,7 +473,6 @@ export function installPoolTaskTransportSpy(
       },
     };
     const factories: EpicRuntimeStreamFactories = {
-      streamClientFactory,
       laneSelection: workerLaneSelection,
     };
     const worker = createInProcessEpicRuntimeWorker(factories);

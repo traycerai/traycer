@@ -5957,6 +5957,16 @@ export class RemoteSession<
         ? prepared.onWireVersion
         : schemaVersionSchema.parse(prepared.onWireVersion);
     stream.updateSchemaVersion(onWireVersion);
+    stream.recordHandshakeMethodSupport(
+      (method) =>
+        checkStreamMethodCompatibility(
+          this.options.streamRegistry,
+          selectedClientManifest,
+          hostManifest.stream,
+          "client",
+          method,
+        ).ok,
+    );
     if (this.stallReopenedStreamIds.has(stream.streamId)) {
       this.inboundTransfers.noteSubscribeQueued(
         stream.streamId,

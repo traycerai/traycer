@@ -16,7 +16,6 @@
  */
 import type { SchemaVersion } from "@traycer/protocol/framework/versioned-stream-rpc";
 import type { HostStreamRpcRegistry } from "@traycer/protocol/host/registry";
-import type { FatalErrorDetails } from "@traycer/protocol/framework/ws-protocol";
 import type {
   IStreamClient,
   StreamParamsProvider,
@@ -25,9 +24,6 @@ import type {
   IStreamSession,
   ServerFrameHandler,
   StatusChangeHandler,
-  StreamCloseReason,
-  StreamConnectionStatus,
-  StreamContinuity,
 } from "@traycer-clients/shared/host-transport/i-stream-session";
 import type { ParamsOf } from "@traycer-clients/shared/host-transport/ws-stream-client";
 import type { StreamProxyWorkerEvent } from "./bridge-protocol";
@@ -35,6 +31,7 @@ import {
   parseStreamProxyFrame,
   type StreamProxyFrame,
   type StreamProxyManifest,
+  type StreamProxyStatus,
 } from "./stream-proxy-protocol";
 import { takeBytesForTransfer, NO_TRANSFER } from "./transferable-bytes";
 
@@ -60,14 +57,7 @@ export interface WorkerStreamClientHandle {
    */
   deliverFrame(frame: StreamProxyFrame): void;
   /** A status transition from main. Dropped if that session is gone. */
-  deliverStatus(
-    streamId: number,
-    status: StreamConnectionStatus,
-    reason: StreamCloseReason | null,
-    retryCause: FatalErrorDetails | null,
-    continuity: StreamContinuity,
-    openRequestSent: boolean,
-  ): void;
+  deliverStatus(transition: StreamProxyStatus): void;
   /** The per-session negotiated version, pushed before its status. */
   deliverSessionVersion(streamId: number, version: SchemaVersion | null): void;
   /** Client-wide versions, support and the doc arm. */
@@ -87,13 +77,7 @@ export interface WorkerStreamClientHandle {
 interface ProxiedSession {
   readonly session: IStreamSession;
   readonly deliverFrame: ServerFrameHandler;
-  readonly deliverStatus: (
-    status: StreamConnectionStatus,
-    reason: StreamCloseReason | null,
-    retryCause: FatalErrorDetails | null,
-    continuity: StreamContinuity,
-    openRequestSent: boolean,
-  ) => void;
+  deliverStatus(transition: StreamProxyStatus): void;
   setVersion(version: SchemaVersion | null): void;
   /** Re-reads a params provider, if this session has one, and returns it. */
   readParams(): { readonly has: boolean; readonly params: unknown };
@@ -122,6 +106,8 @@ export function createWorkerStreamClient(
     let frameHandler: ServerFrameHandler | null = null;
     let statusHandler: StatusChangeHandler | null = null;
     let negotiated: SchemaVersion | null = null;
+    let handshakeSupport: Readonly<Partial<Record<string, boolean>>> | null =
+      null;
     let openRequestSent = false;
     let closed = false;
 
@@ -157,6 +143,9 @@ export function createWorkerStreamClient(
       getNegotiatedSchemaVersion(): SchemaVersion | null {
         return negotiated;
       },
+      getHandshakeMethodSupport(method): boolean | null {
+        return handshakeSupport?.[method] ?? null;
+      },
       // As of the last status main relayed. The worker's close reaches main
       // only after the transport re-sent, so a stream whose open request
       // starts work cannot stop that replay from here; every method this
@@ -177,8 +166,10 @@ export function createWorkerStreamClient(
       deliverFrame: (envelope, binaryPayload) => {
         frameHandler?.(envelope, binaryPayload);
       },
-      deliverStatus: (status, reason, retryCause, continuity, sent) => {
-        openRequestSent = sent;
+      deliverStatus: (transition) => {
+        const { status, reason, retryCause, continuity } = transition;
+        openRequestSent = transition.openRequestSent;
+        handshakeSupport = transition.handshakeSupport ?? null;
         statusHandler?.(status, reason, retryCause, continuity);
       },
       setVersion: (version) => {
@@ -246,23 +237,11 @@ export function createWorkerStreamClient(
         .get(parsed.frame.streamId)
         ?.deliverFrame(parsed.frame.envelope, parsed.frame.binaryPayload);
     },
-    deliverStatus(
-      streamId,
-      status,
-      reason,
-      retryCause,
-      continuity,
-      openRequestSent,
-    ): void {
+    deliverStatus(transition): void {
+      const { streamId } = transition;
       const entry = sessions.get(streamId);
       if (entry === undefined) return;
-      entry.deliverStatus(
-        status,
-        reason,
-        retryCause,
-        continuity,
-        openRequestSent,
-      );
+      entry.deliverStatus(transition);
       // A status transition is when a re-declare becomes imminent, so it is
       // where a params provider is re-read. Pushed AFTER the handler runs: the
       // handler is what applies the state the provider reads, so reading first

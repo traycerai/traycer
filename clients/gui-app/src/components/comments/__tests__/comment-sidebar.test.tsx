@@ -362,9 +362,6 @@ function openCommentRecordsLane(): {
     epicId: EPIC_ID,
     userId: "user-1",
     factories: {
-      streamClientFactory: () => {
-        throw new Error("legacy stream opened for a records-lane test");
-      },
       laneSelection,
     },
     writeCommand: null,

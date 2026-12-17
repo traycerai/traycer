@@ -12,7 +12,6 @@ import {
 import { act, cleanup, render, screen, waitFor } from "@testing-library/react";
 import { useEffect, type ReactNode } from "react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import * as Y from "yjs";
 import type { ChatRunSettings } from "@traycer/protocol/host/agent/gui/subscribe";
 import { HostRpcError } from "@traycer-clients/shared/host-transport/host-messenger";
 import { chatListRow } from "@/lib/registries/test-support/record-list-rows";
@@ -25,12 +24,7 @@ import { MockRunnerHost } from "@traycer-clients/shared/host-client/mock/mock-ru
 import { ChatDeadTileBannerContainer } from "@/components/epic-canvas/renderers/chat-tile";
 import type { ChatDeadTileBannerReason } from "@/components/epic-canvas/renderers/dead-tile-banner";
 import { TestEpicSessionWrapper } from "@/components/epic-canvas/__tests__/test-epic-session";
-import type { EpicStreamCallbacks } from "@traycer-clients/shared/host-transport/epic-stream-client";
-import type { SnapshotMetaEpic } from "@traycer/protocol/host/epic/snapshot-meta";
-import type {
-  EpicStreamClientFactory,
-  OpenEpicStoreHandle,
-} from "@/stores/epics/open-epic/store";
+import type { OpenEpicStoreHandle } from "@/stores/epics/open-epic/store";
 import {
   openStoreForTest,
   type OpenedStoreForTest,
@@ -50,6 +44,9 @@ import {
 import type { TaskSandboxHost } from "@/hooks/epic/use-task-sandbox-end";
 import type { SandboxConfigurations } from "@/hooks/sandboxes/use-sandbox-configurations";
 import { sandboxSummaryFixture } from "@/hooks/sandboxes/__tests__/sandbox-fixtures";
+import { useChatRunSettings } from "@/hooks/chats/use-chat-run-settings-query";
+import { getChatSessionRegistry } from "@/lib/registries/chat-session-registry";
+import { createAuthenticatedUserFixture } from "@traycer-clients/shared/test-fixtures/authenticated-user";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import { useMaybeOpenEpicHandle } from "@/providers/use-open-epic-handle";
 import { useSelectionAuthorityStore } from "@/stores/host/selection-authority-store";
@@ -70,8 +67,8 @@ import type { CollaboratorEntry } from "@traycer/protocol/host/epic/unary-schema
 import { createHostQueryInvalidator } from "@/lib/host/query-invalidator";
 import { hostRpcSchedulingPolicy } from "@/lib/host-rpc-policy/host-method-policy-table";
 import {
-  legacyChatSession,
   listedCloneComputer,
+  listedCloneSession,
 } from "./listed-clone-wire-test-support";
 import { useComposerRunSettingsStore } from "@/stores/composer/composer-run-settings-store";
 import {
@@ -82,7 +79,6 @@ import {
   __getOpenEpicRegistryForTests,
   EpicSessionContext,
   EpicSessionHostClientContext,
-  handleHostIds,
 } from "@/lib/registries/epic-session-registry";
 import type { EnvironmentListResponse } from "@traycer/protocol/host/environment/contracts";
 import type { ChatRecordSummaryV17 } from "@traycer/protocol/host/epic/chat-records";
@@ -629,65 +625,6 @@ function renderContainer(input: {
     </TestRouterProvider>,
   );
   return rendered;
-}
-
-/** An open epic store whose host delivered `document` as the epic's replica,
- *  the way an unrecorded host does: the document is a chat source there. */
-function openStoreWithDocument(
-  epicId: string,
-  document: Y.Doc,
-): OpenedStoreForTest {
-  const capturedCallbacks: { value: EpicStreamCallbacks | null } = {
-    value: null,
-  };
-  const streamClientFactory: EpicStreamClientFactory = (_id, value) => {
-    capturedCallbacks.value = value;
-    return {
-      applyUpdate: () => undefined,
-      awareness: () => undefined,
-      applyArtifactRoomUpdate: () => undefined,
-      artifactRoomAwareness: () => undefined,
-      retryMigration: () => undefined,
-      close: () => undefined,
-    };
-  };
-  const opened = openStoreForTest({
-    epicId,
-    userId: null,
-    factories: { streamClientFactory, laneSelection: null },
-    writeCommand: null,
-  });
-  if (capturedCallbacks.value === null)
-    throw new Error("expected the epic stream client");
-  const snapshotMeta: SnapshotMetaEpic = {
-    schemaVersion: "1.0",
-    epicLight: {
-      id: epicId,
-      title: "Ownership epic",
-      initialUserPrompt: "",
-      ticketCount: 0,
-      specCount: 0,
-      storyCount: 0,
-      reviewCount: 0,
-      status: "open",
-      createdAt: 0,
-      updatedAt: 0,
-      createdBy: "viewer-user",
-      version: "1",
-    },
-    permissionRole: "editor",
-    repos: [],
-    workspaces: [],
-    repoMapping: [],
-    workspaceFolders: [],
-    unresolvedRepos: [],
-    hostStateVectorBase64: "AA==",
-  };
-  capturedCallbacks.value.onSnapshot(
-    snapshotMeta,
-    Y.encodeStateAsUpdate(document),
-  );
-  return opened;
 }
 
 /** The harness delivers its snapshot on a `setTimeout(0)`; flush it so the
@@ -1398,7 +1335,7 @@ describe("ChatDeadTileBannerContainer - answered-host reasons", () => {
 
 describe("ChatDeadTileBannerContainer - the clone's run settings", () => {
   const SOURCE_HOST_ID = "owner-host-1";
-  const DOC_SETTINGS: ChatRunSettings = {
+  const CACHED_SETTINGS: ChatRunSettings = {
     ultracode: false,
     harnessId: "codex",
     model: "gpt-doc",
@@ -1511,7 +1448,9 @@ describe("ChatDeadTileBannerContainer - the clone's run settings", () => {
 
   /** The dead tile for a listed chat the viewer owns, once the epic store
    *  holds it. */
-  async function renderListedChat() {
+  async function renderListedChat(
+    probe: ((epicId: string) => ReactNode) | undefined,
+  ) {
     mountCloneTarget();
     const epicId = `epic-banner-container-${++epicSeq}`;
     const projected = Promise.withResolvers<OpenEpicStoreHandle["store"]>();
@@ -1521,7 +1460,12 @@ describe("ChatDeadTileBannerContainer - the clone's run settings", () => {
       providedOwnerUserId: undefined,
       showsPublishedCopy: false,
       reason: "chat-not-visible",
-      probe: <ProjectedChatProbe onProjected={projected.resolve} />,
+      probe: (
+        <>
+          <ProjectedChatProbe onProjected={projected.resolve} />
+          {probe?.(epicId)}
+        </>
+      ),
     });
     const store = await projected.promise;
     // A registry row a host can send (revision >= 1), listing the chat's
@@ -1533,6 +1477,8 @@ describe("ChatDeadTileBannerContainer - the clone's run settings", () => {
             ...chatListRow(CHAT_ID, "Owned chat", 1),
             ownerUserId: VIEWER_USER_ID,
             originHostId: SOURCE_HOST_ID,
+            docResident: true,
+            revision: 0,
             runSettingsSummary: "claude",
           },
         ],
@@ -1548,26 +1494,14 @@ describe("ChatDeadTileBannerContainer - the clone's run settings", () => {
     listedWire = target;
     cloneTargetState.realClone = true;
     const epicId = `epic-banner-container-${++epicSeq}`;
-    const legacy = legacyChatSession({
-      epicId,
-      chatId: CHAT_ID,
-      hostId: SOURCE_HOST_ID,
-      owner: VIEWER_USER_ID,
-      title: "Personal legacy title",
-      settings: DOC_SETTINGS,
-    });
-    onTestFinished(() => legacy.dispose());
-    const store = legacy.store;
-    await waitFor(() =>
-      expect(store.getState().chats.byId[CHAT_ID]?.settings).toEqual(
-        DOC_SETTINGS,
-      ),
-    );
+    const session = listedCloneSession(epicId);
+    onTestFinished(() => session.dispose());
+    const store = session.store;
     act(() => {
       store.getState().applyChatRecords(
         [
           {
-            ...chatListRow(CHAT_ID, "Personal legacy title", 0),
+            ...chatListRow(CHAT_ID, "Personal title", 0),
             ownerUserId: VIEWER_USER_ID,
             originHostId: SOURCE_HOST_ID,
             origin: "own",
@@ -1579,7 +1513,11 @@ describe("ChatDeadTileBannerContainer - the clone's run settings", () => {
       );
     });
     await waitFor(() =>
-      expect(store.getState().chats.byId[CHAT_ID]?.chatKind).toBe("bot"),
+      expect(store.getState().chats.byId[CHAT_ID]).toMatchObject({
+        chatKind: "bot",
+        title: "Personal title",
+        settings: null,
+      }),
     );
     renderContainer({
       epicId,
@@ -1587,7 +1525,7 @@ describe("ChatDeadTileBannerContainer - the clone's run settings", () => {
       providedOwnerUserId: COLLABORATOR_USER_ID,
       showsPublishedCopy: false,
       reason: "chat-not-visible",
-      session: legacy,
+      session,
     });
     const previous = boundAccountPreferences();
     bindAccountPreferences({ accountId: VIEWER_USER_ID, legacyEmail: null });
@@ -1619,7 +1557,7 @@ describe("ChatDeadTileBannerContainer - the clone's run settings", () => {
       useComposerRunSettingsStore.getState().setGlobalRunSettings(
         WINDOW_COMPUTER.hostId,
         {
-          ...DOC_SETTINGS,
+          ...CACHED_SETTINGS,
           harnessId: "traycer",
           model: "target-model",
           profileId: null,
@@ -1646,7 +1584,7 @@ describe("ChatDeadTileBannerContainer - the clone's run settings", () => {
   });
 
   it("sends the latest-checkpoint fork with no settings, and the retry names none either, though the listed chat names a harness", async () => {
-    const store = await renderListedChat();
+    const store = await renderListedChat(undefined);
 
     const requests = await pressCloneAndReplay();
 
@@ -1678,11 +1616,11 @@ describe("ChatDeadTileBannerContainer - the clone's run settings", () => {
     };
     recordNegotiatedHostMethods(SOURCE_HOST_ID, ["epic.getChatRunSettings"]);
     const answered: ChatRunSettings = {
-      ...DOC_SETTINGS,
+      ...CACHED_SETTINGS,
       model: "from-the-source",
     };
     runSettingsAnswer.current = answered;
-    await renderListedChat();
+    await renderListedChat(undefined);
 
     const requests = await pressCloneAndReplay();
 
@@ -1696,138 +1634,103 @@ describe("ChatDeadTileBannerContainer - the clone's run settings", () => {
     ]);
   });
 
-  it.each([
-    ["source document behind another host's row", SOURCE_HOST_ID, "other-host"],
-    [
-      "another host's document behind the source row",
-      "other-host",
-      SOURCE_HOST_ID,
-    ],
-  ] as const)(
-    "qualifies the document separately: %s",
-    async (_scenario, documentHost, rowHost) => {
-      mountCloneTarget();
-      const target = listedCloneComputer(
-        WINDOW_COMPUTER.hostId,
-        VIEWER_USER_ID,
-      );
-      listedWire = target;
-      cloneTargetState.realClone = true;
-      const epicId = `epic-banner-container-${++epicSeq}`;
-      const legacy = legacyChatSession({
-        epicId,
-        chatId: CHAT_ID,
-        hostId: documentHost,
-        owner: VIEWER_USER_ID,
-        title: "Frozen document title",
-        settings: DOC_SETTINGS,
-      });
-      onTestFinished(() => legacy.dispose());
-      const store = legacy.store;
-      await waitFor(() =>
-        expect(store.getState().chats.byId[CHAT_ID]?.settings).toEqual(
-          DOC_SETTINGS,
-        ),
-      );
-      act(() => {
-        store.getState().applyChatRecords(
-          [
-            {
-              ...chatListRow(CHAT_ID, "Displayed row title", 1),
-              ownerUserId: VIEWER_USER_ID,
-              originHostId: rowHost,
-              origin: "own",
-              docResident: true,
-            },
-          ],
-          null,
-        );
-      });
-      await waitFor(() =>
-        expect(store.getState().chats.byId[CHAT_ID]).toMatchObject({
-          hostId: rowHost,
-          title: "Displayed row title",
-          settings: DOC_SETTINGS,
+  function RunSettingsReader(props: {
+    readonly client: HostClient<HostRpcRegistry>;
+    readonly epicId: string;
+    readonly onRead: (settings: ChatRunSettings) => void;
+  }): null {
+    const { client, epicId, onRead } = props;
+    const { data } = useChatRunSettings({
+      client,
+      epicId,
+      chatId: CHAT_ID,
+      enabled: true,
+    });
+    useEffect(() => {
+      if (data?.settings) onRead(data.settings);
+    }, [data, onRead]);
+    return null;
+  }
+
+  it("uses the viewer and source computer's cached tuple after losing the source, with a supervised retry", async () => {
+    const source: HostDirectoryEntry = {
+      hostId: SOURCE_HOST_ID,
+      label: "Owner",
+      kind: "local",
+      websocketUrl: "ws://127.0.0.1:0/owner",
+      version: MINIMUM_HOST_VERSION,
+      transportDialability: "dialable",
+    };
+    addressableSource.current = source;
+    recordNegotiatedHostMethods(SOURCE_HOST_ID, ["epic.getChatRunSettings"]);
+    const readSettings = vi.fn(() => {
+      if (addressableSource.current === null)
+        throw new Error("source is offline");
+      return { settings: CACHED_SETTINGS };
+    });
+    const messenger = new MockHostMessenger<HostRpcRegistry>({
+      registry: hostRpcRegistry,
+      requestId: () => "source-run-settings",
+      handlers: { "epic.getChatRunSettings": readSettings },
+    });
+    const client = new HostClient<HostRpcRegistry>({
+      registry: hostRpcRegistry,
+      invalidator: { invalidateHostScope: () => undefined },
+      findHostById: MOCK_HOST_DIRECTORY.findById,
+      messenger,
+    });
+    const fixture = createAuthenticatedUserFixture(undefined);
+    client.setRequestContext(
+      createRequestContextFixture({
+        origin: "renderer",
+        bearerToken: "tok-1",
+        user: createAuthenticatedUserFixture({
+          user: { ...fixture.user, id: VIEWER_USER_ID },
         }),
+      }),
+    );
+    const cached = Promise.withResolvers<ChatRunSettings>();
+    let sourceEpicId = "";
+    const store = await renderListedChat((epicId) => {
+      sourceEpicId = epicId;
+      return (
+        <RunSettingsReader
+          client={client.createRequester(source)}
+          epicId={epicId}
+          onRead={cached.resolve}
+        />
       );
-      renderContainer({
-        epicId,
-        ownerUserId: VIEWER_USER_ID,
-        providedOwnerUserId: VIEWER_USER_ID,
-        showsPublishedCopy: false,
-        reason: "chat-not-visible",
-        session: legacy,
-      });
+    });
+    expect(await cached.promise).toEqual(CACHED_SETTINGS);
+    expect(readSettings).toHaveBeenCalledOnce();
+    expect(store.getState().chats.byId[CHAT_ID].settings).toBeNull();
+    addressableSource.current = null;
+    expect(MOCK_HOST_DIRECTORY.findById(SOURCE_HOST_ID)).toBeNull();
+    expect(
+      getChatSessionRegistry()
+        .listHandlesForHost(sourceEpicId, SOURCE_HOST_ID)
+        .filter((handle) => handle.chatId === CHAT_ID),
+    ).toEqual([]);
 
-      await userEvent
-        .setup()
-        .click(await screen.findByRole("button", { name: "Clone" }));
-      await target.retried;
+    const requests = await pressCloneAndReplay();
 
-      const fromSourceDocument = documentHost === SOURCE_HOST_ID;
-      expect(target.requests[1].settings).toEqual(
-        fromSourceDocument
-          ? { ...DOC_SETTINGS, permissionMode: "supervised" }
-          : null,
-      );
-      expect(target.requests[1].title).toContain(
-        fromSourceDocument ? "Frozen document title" : "Displayed row title",
-      );
-    },
-  );
-
-  it.each([SOURCE_HOST_ID, "another-task-host"])(
-    "only uses a hostless frozen tuple when its document is served on the source host (%s)",
-    async (servingHostId) => {
-      mountCloneTarget();
-      const target = listedCloneComputer(
-        WINDOW_COMPUTER.hostId,
-        VIEWER_USER_ID,
-      );
-      listedWire = target;
-      cloneTargetState.realClone = true;
-      const epicId = `epic-banner-container-${++epicSeq}`;
-      const document = new Y.Doc();
-      const chats = new Y.Map<unknown>();
-      const chat = new Y.Map<unknown>();
-      chat.set("id", CHAT_ID);
-      chat.set("title", "Owned chat");
-      chat.set("parentId", null);
-      chat.set("createdAt", 0);
-      chat.set("updatedAt", 0);
-      chat.set("userId", VIEWER_USER_ID);
-      chat.set("messages", new Y.Array<unknown>());
-      // A pre-pivot entry: the host persisted its settings as a nested map.
-      chat.set("settings", new Y.Map(Object.entries(DOC_SETTINGS)));
-      chats.set(CHAT_ID, chat);
-      document.getMap("epic").set("title", "Ownership epic");
-      document.getMap("epic").set("artifacts", new Y.Map<unknown>());
-      document.getMap("epic").set("chats", chats);
-      accountSwitchSession = openStoreWithDocument(epicId, document);
-      handleHostIds.set(accountSwitchSession, servingHostId);
-      expect(
-        accountSwitchSession.store.getState().chats.byId[CHAT_ID],
-      ).toMatchObject({ hostId: null, settings: DOC_SETTINGS });
-      renderContainer({
-        epicId,
-        ownerUserId: VIEWER_USER_ID,
-        providedOwnerUserId: VIEWER_USER_ID,
-        showsPublishedCopy: false,
-        reason: "chat-not-visible",
-        session: accountSwitchSession,
-      });
-
-      await userEvent
-        .setup()
-        .click(await screen.findByRole("button", { name: "Clone" }));
-      await target.retried;
-
-      expect(target.requests.map((request) => request.settings)).toEqual([
-        null,
-        servingHostId === SOURCE_HOST_ID
-          ? { ...DOC_SETTINGS, permissionMode: "supervised" }
-          : null,
-      ]);
-    },
-  );
+    expect(readSettings).toHaveBeenCalledOnce();
+    expect(
+      cloneTargetState.continueRequest.mock.calls.map(([method]) => method),
+    ).not.toContain("epic.getChatRunSettings");
+    expect(requests).toEqual([
+      {
+        forkSource: {
+          boundary: "latest",
+          sourceChatId: CHAT_ID,
+          sourceOwnerUserId: VIEWER_USER_ID,
+        },
+        settings: null,
+      },
+      {
+        forkSource: null,
+        settings: { ...CACHED_SETTINGS, permissionMode: "supervised" },
+      },
+    ]);
+  });
 });
