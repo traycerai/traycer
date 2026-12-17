@@ -497,3 +497,42 @@ it("rolls back the owner's adopted draft when saving the remaining shared entry 
   expect(draftIds()).toEqual([]);
   expect(savedIds(OWNER_A)).toEqual([]);
 });
+
+it("does not reopen an omitted draft whose close is requested when the shared entry holds an open row with the same id", () => {
+  const closingOmitted = {
+    id: "closing-draft",
+    adoptionHostId: OWNER_HOST_ID,
+    closed: "requested" as const,
+  };
+  window.localStorage.setItem(
+    landingDraftKey(OWNER_A),
+    JSON.stringify({
+      version: 1,
+      state: {
+        drafts: [],
+        omittedDrafts: [closingOmitted],
+        activeDraftId: null,
+        resumeDraftId: null,
+      },
+    }),
+  );
+  seedSharedEntry([{ id: "closing-draft", text: "open text" }]);
+  editSavedLandingState(LANDING_DRAFT_PERSIST_KEY, {
+    activeDraftId: "closing-draft",
+    resumeDraftId: "closing-draft",
+  });
+
+  bindOwner(OWNER_A);
+
+  expect(draftIds()).toEqual([]);
+  expect(
+    useLandingDraftStore.getState().omittedDrafts.get("closing-draft"),
+  ).toEqual(closingOmitted);
+  expect(useLandingDraftStore.getState().activeDraftId).toBeNull();
+  expect(useLandingDraftStore.getState().resumeDraftId).toBeNull();
+  expect(savedLandingState(landingDraftKey(OWNER_A))).toMatchObject({
+    drafts: [],
+    omittedDrafts: [closingOmitted],
+  });
+  expectSharedEntryGone();
+});

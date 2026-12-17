@@ -319,9 +319,15 @@ export function useSystemModalPromotion(
       const stillCurrent = (): boolean =>
         accountWriteLifetimeCurrent(originLifetime) &&
         appliedClearCount() === originClearCount;
+      const abortHandoff = (): void => {
+        if (kind === "settings") abandonSettingsHandOver();
+      };
       const reopen = (): void => {
+        if (!stillCurrent()) {
+          abortHandoff();
+          return;
+        }
         onRejected();
-        if (!stillCurrent()) return;
         void router.navigate({
           to: ".",
           replace: true,
@@ -347,7 +353,10 @@ export function useSystemModalPromotion(
           search: (prev) => withOverlayCleared(prev),
         })
         .then(() => {
-          if (!stillCurrent()) return;
+          if (!stillCurrent()) {
+            abortHandoff();
+            return;
+          }
           if (kind === "history") {
             activateTabIntent(router.navigate, promoteHistoryTabIntent(), {
               search: historyParams,

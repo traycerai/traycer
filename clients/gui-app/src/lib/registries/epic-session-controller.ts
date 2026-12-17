@@ -307,6 +307,7 @@ interface TabMembership {
   ownership: TabOwnership;
   /** A desktop claim this tab holds and must release when it leaves. */
   claimHeld: boolean;
+  restoredClaimRequested: boolean;
   claimAdmission?: number | undefined;
 }
 
@@ -1196,26 +1197,38 @@ function createEpicSessionController(): EpicSessionController {
    */
   function claimTabsInDemand(entry: ControllerEntry): void {
     const surfaced = surfaces.get(entry.epicId);
+    const canClaimRestored = !signedOutFence && readUserId() !== null;
     for (const [tabId, membership] of entry.tabs) {
       if (membership.ownership !== "unclaimed") continue;
       const shown = surfaced?.has(tabId) === true;
       const holdsMetadataDemand = !entry.suspended && !tabHasRealName(tabId);
       const holdsOwedDemand =
         !entry.suspended && registry.owedWrites.has(entry.epicId);
-      if (shown || holdsMetadataDemand || holdsOwedDemand)
+      const holdsRestoredRequest =
+        canClaimRestored && membership.restoredClaimRequested;
+      if (
+        shown ||
+        holdsMetadataDemand ||
+        holdsOwedDemand ||
+        holdsRestoredRequest
+      )
         claimTab(entry, tabId);
     }
   }
 
   function claimRestoredTab(epicId: string, tabId: string): void {
     const entry = entries.get(epicId);
+    const membership = entry?.tabs.get(tabId);
     if (
       signedOutFence ||
       readUserId() === null ||
-      entry?.tabs.get(tabId)?.ownership !== "unclaimed" ||
+      entry === undefined ||
+      membership === undefined ||
+      membership.ownership !== "unclaimed" ||
       getDesktopEpicOwnershipBridge() === null
     )
       return;
+    membership.restoredClaimRequested = true;
     claimTab(entry, tabId);
   }
 
@@ -1223,6 +1236,7 @@ function createEpicSessionController(): EpicSessionController {
     const membership = entry.tabs.get(tabId);
     if (membership === undefined) return;
     if (getDesktopEpicOwnershipBridge() === null) {
+      membership.restoredClaimRequested = false;
       membership.ownership = "browser";
       return;
     }
@@ -1254,6 +1268,7 @@ function createEpicSessionController(): EpicSessionController {
         return;
       }
       if (claim.ok) {
+        membership.restoredClaimRequested = false;
         membership.claimHeld = true;
         membership.claimAdmission = claim.admission;
         membership.ownership = "claimed";
@@ -1267,6 +1282,7 @@ function createEpicSessionController(): EpicSessionController {
           requestReconcile(entry.epicId);
         return;
       }
+      membership.restoredClaimRequested = false;
       membership.ownership = "denied";
       denyTab(entry, tabId, claim.currentOwner);
     });
@@ -1321,10 +1337,15 @@ function createEpicSessionController(): EpicSessionController {
         membership.ownership !== "claimed" &&
         membership.ownership !== "claiming"
       ) {
+        if (releaseHeld) membership.restoredClaimRequested = false;
         continue;
       }
       if (releaseHeld) releaseTabClaim(tabId, membership);
-      entry.tabs.set(tabId, { ownership: "unclaimed", claimHeld: false });
+      entry.tabs.set(tabId, {
+        ownership: "unclaimed",
+        claimHeld: false,
+        restoredClaimRequested: false,
+      });
     }
   }
 
@@ -1530,6 +1551,7 @@ function createEpicSessionController(): EpicSessionController {
         ownership:
           getDesktopEpicOwnershipBridge() === null ? "browser" : "unclaimed",
         claimHeld: false,
+        restoredClaimRequested: false,
       });
       joined.push(tabId);
     }
@@ -1570,6 +1592,7 @@ function createEpicSessionController(): EpicSessionController {
       if (tabIds.includes(tabId)) continue;
       // A departing membership releases only ITS claim; the session stays
       // for the tabs that remain.
+      membership.restoredClaimRequested = false;
       entry.tabs.delete(tabId);
       entry.lastTabSnapshots.delete(tabId);
       releaseTabClaim(tabId, membership);

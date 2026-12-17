@@ -1574,4 +1574,27 @@ describe("History filters follow the account that saved them", () => {
     );
     expect(savedAccount("window-a")).toBe(ACCOUNT_B);
   });
+
+  it("keeps distinct held-query History entries separate when pruning a dead entry between them before account resolution", () => {
+    const FILTERED_ALPHA = "/epics?historyQuery=alpha";
+    const FILTERED_BETA = "/epics?historyQuery=beta";
+    const DEAD = "/draft/dead";
+
+    bindAccount(ACCOUNT_A);
+    seedStack("window-a", [FILTERED_ALPHA, DEAD, FILTERED_BETA]).destroy();
+    bindAccount(null);
+
+    const history = createPersistentMemoryHistory(null, "window-a");
+    const controller = controllerOf(history);
+    expect(controller.getEntries()).toEqual(["/epics", DEAD, "/epics"]);
+
+    expect(controller.prune((href) => href === DEAD)).toBe(true);
+    expect(controller.getEntries()).toEqual(["/epics", "/epics"]);
+
+    bindAccount(ACCOUNT_A);
+
+    expect(controller.getEntries()).toEqual([FILTERED_ALPHA, FILTERED_BETA]);
+    expect(history.location.search).toBe("?historyQuery=beta");
+    expect(savedAccount("window-a")).toBe(ACCOUNT_A);
+  });
 });

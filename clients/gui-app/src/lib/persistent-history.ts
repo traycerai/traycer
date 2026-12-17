@@ -450,11 +450,12 @@ interface PruneSurvivor {
  */
 function collapseAdjacentDuplicates(
   survivors: ReadonlyArray<PruneSurvivor>,
+  effectiveHref: (entry: PruneSurvivor) => string,
 ): PruneSurvivor[] {
   return survivors.reduce<PruneSurvivor[]>((collapsed, entry) => {
     if (collapsed.length === 0) return [entry];
     const previous = collapsed[collapsed.length - 1];
-    if (previous.href !== entry.href) {
+    if (effectiveHref(previous) !== effectiveHref(entry)) {
       return [...collapsed, entry];
     }
     if (entry.wasCurrent) {
@@ -791,6 +792,7 @@ export function createPersistentMemoryHistory(
           state: states[i],
           wasCurrent: i === index,
         })),
+        (entry) => entry.href,
       ),
     );
     if (collapsedIndex !== null) index = collapsedIndex;
@@ -838,11 +840,18 @@ export function createPersistentMemoryHistory(
       // Collapse any adjacent byte-identical entries the dead-entry removal
       // left behind (or that were already present), so the stack never ends
       // up with two neighbouring entries that render the same location - a
-      // dead back/forward step.
+      // dead back/forward step. While filters are still held for an account
+      // that has not resolved yet, compare each entry's held href so two
+      // distinct filtered History entries do not collapse onto `/epics`.
+      const effectivePruneHref = (entry: PruneSurvivor): string => {
+        if (heldByKey.size === 0) return entry.href;
+        const key = stateEntryKey(entry.state);
+        return (key === null ? undefined : heldByKey.get(key)) ?? entry.href;
+      };
       const nextIndex = applyCollapsedInPlace(
         entries,
         states,
-        collapseAdjacentDuplicates(survivors),
+        collapseAdjacentDuplicates(survivors, effectivePruneHref),
       );
       if (nextIndex === null) return false;
       index = nextIndex;

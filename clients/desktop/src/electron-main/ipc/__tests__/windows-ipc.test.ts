@@ -1365,6 +1365,54 @@ describe("account-bound epic tab moves", () => {
     }
   });
 
+  it("force-closes an unseeded destination window when the account changes before beforeLoad", async () => {
+    const directory = await mkdtemp(
+      join(tmpdir(), "traycer-epic-move-unseeded-"),
+    );
+    const windows = await registerDraftWindows(directory, true, true);
+    const moved = { id: "tab-a", epicId: "epic-a", name: "Alpha" };
+    const stayed = { id: "tab-b", epicId: "epic-b", name: "Beta" };
+    try {
+      await loadDraftPicks(windows, 101);
+      await admittedWindowUpdate(windows, 101, {
+        epicTabs: [moved, stayed],
+        activeTabId: moved.id,
+        canvasByTabId: { [moved.id]: { layout: "split" } },
+      });
+      windows.registry.beforeDestinationLoad = () => {
+        setAccountSession(windows.session, "account-b", "fixture-b", true);
+        return Promise.resolve();
+      };
+      await expect(
+        draftWindowInvoke(
+          RunnerHostInvoke.windowsRequestOpenEpicInNewWindow,
+          101,
+          moved.epicId,
+          moved.name,
+          moved.id,
+        ),
+      ).resolves.toEqual({ result: "queued-discard", windowId: "" });
+
+      expect(windows.registry.forceCloseRequests).toEqual(["created-1"]);
+      expect(windows.registry.getRecordById("created-1")).toBeNull();
+      expect(windows.perWindowState.get("created-1").epicTabs).toEqual([]);
+      expect(windows.bridge.ownership.getOwner(moved.id)).toBeNull();
+
+      setAccountSession(windows.session, ACCOUNT, "fixture-a-return", true);
+      await loadDraftPicks(windows, 101);
+      expect(windows.perWindowState.get("window-a").epicTabs).toEqual([
+        moved,
+        stayed,
+      ]);
+      expect(windows.perWindowState.get("window-a").canvasByTabId).toEqual({
+        [moved.id]: { layout: "split" },
+      });
+    } finally {
+      await closeDraftWindows(windows);
+      await rm(directory, { recursive: true, force: true });
+    }
+  });
+
   it("rolls a seeded tab back to its source when destination creation fails", async () => {
     const directory = await mkdtemp(
       join(tmpdir(), "traycer-epic-move-rollback-"),

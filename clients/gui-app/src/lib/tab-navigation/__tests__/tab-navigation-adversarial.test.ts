@@ -2657,4 +2657,114 @@ describe("adversarial navigation: external supersede + POP + envelope fields", (
       bindAccountPreferences(null);
     }
   });
+
+  it("stamps unstamped external or restored History routes under the active account so they do not leak after switching accounts", () => {
+    const nav = makeDeferredNavigate();
+    bindAccountPreferences({
+      accountId: "tab-nav-unstamped-a",
+      legacyEmail: null,
+    });
+    try {
+      const secretSearch = {
+        historyQuery: "secret-unstamped",
+        historyScope: "tasks",
+      };
+      commitExternal({
+        navigate: nav.asNavigate,
+        pathname: "/epics",
+        action: "REPLACE",
+        key: "restored-history-a",
+        index: 0,
+        search: secretSearch,
+      });
+
+      bindAccountPreferences({
+        accountId: "tab-nav-unstamped-b",
+        legacyEmail: null,
+      });
+
+      activateTabIntent(nav.asNavigate, historyTabIntent(), undefined);
+      expect(nav.lastOptions().search).toBeUndefined();
+
+      commitExternal({
+        navigate: nav.asNavigate,
+        pathname: "/draft/missing-draft",
+        action: "PUSH",
+        key: "missing-after-switch",
+        index: 1,
+        search: undefined,
+      });
+      expect(nav.lastOptions().to).toBe("/epics");
+      expect(nav.lastOptions().search).toBeUndefined();
+    } finally {
+      bindAccountPreferences(null);
+    }
+  });
+
+  it("preserves the originating account stamp when retrying a failed History correction after an account switch", async () => {
+    const nav = makeDeferredNavigate();
+    bindAccountPreferences({
+      accountId: "tab-nav-retry-a",
+      legacyEmail: null,
+    });
+    try {
+      const querySearch = { historyQuery: "retry-secret-a" };
+      activateTabIntent(nav.asNavigate, historyTabIntent(), {
+        search: querySearch,
+      });
+      const initialUpdater = nav.optionsAt(0).state;
+      if (typeof initialUpdater !== "function") {
+        throw new Error("expected navigate state updater function");
+      }
+      const initialState = initialUpdater(emptyParsedHistoryState());
+      tabNavigationController.setLocationReader(() => ({
+        pathname: "/epics",
+        state: initialState,
+        search: querySearch,
+      }));
+      await nav.resolve(0);
+
+      commitExternal({
+        navigate: nav.asNavigate,
+        pathname: "/draft/missing-draft",
+        action: "PUSH",
+        key: "bad-route-for-correction",
+        index: 1,
+        search: undefined,
+      });
+      expect(nav.calls.length).toBe(2);
+      expect(nav.optionsAt(1).to).toBe("/epics");
+      expect(nav.optionsAt(1).search).toEqual(querySearch);
+
+      bindAccountPreferences({
+        accountId: "tab-nav-retry-b",
+        legacyEmail: null,
+      });
+
+      await nav.reject(1);
+      expect(nav.calls.length).toBe(3);
+      const retryUpdater = nav.optionsAt(2).state;
+      expect(typeof retryUpdater).toBe("function");
+      if (typeof retryUpdater !== "function") {
+        throw new Error("expected retry state updater function");
+      }
+      const retryState = retryUpdater(emptyParsedHistoryState());
+      expect(retryState).toMatchObject({
+        historySearchScope: "tab-nav-retry-a",
+      });
+      expect(isStaleHistory({ state: retryState }, undefined)).toBe(true);
+
+      tabNavigationController.setLocationReader(() => ({
+        pathname: "/epics",
+        state: retryState,
+        search: querySearch,
+      }));
+      await nav.resolve(2);
+
+      activateTabIntent(nav.asNavigate, historyTabIntent(), undefined);
+      expect(nav.lastOptions().search).toBeUndefined();
+    } finally {
+      bindAccountPreferences(null);
+    }
+  });
 });

@@ -320,6 +320,7 @@ async function openEpicInNewWindow(
         : {}),
     });
   };
+  let seeded = false;
   let destinationWindowId: string;
   try {
     destinationWindowId = await bridge.windowRegistry.create({
@@ -341,6 +342,7 @@ async function openEpicInNewWindow(
           landingDrafts: [],
           activeLandingDraftId: null,
         });
+        seeded = true;
         if (landingAdmissionId !== undefined) void removeSource();
       },
     });
@@ -375,11 +377,20 @@ async function openEpicInNewWindow(
         if (currentOwner === sourceWindowId && current())
           bridge.ownership.claim(movedTabId, epicId, sourceWindowId);
       }
+    } else if (failed !== null && !seeded) {
+      await bridge.windowRegistry.forceCloseById(failed, () => true);
     }
     throw err;
   }
 
-  if (!current()) return { result: "queued-discard", windowId: "" };
+  if (!current()) {
+    if (!seeded)
+      await bridge.windowRegistry.forceCloseById(
+        destinationWindowId,
+        () => true,
+      );
+    return { result: "queued-discard", windowId: "" };
+  }
   if (landingAdmissionId === undefined) void removeSource();
   bridge.windowRegistry.focusById(destinationWindowId);
   return { result: "moved", windowId: destinationWindowId };

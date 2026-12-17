@@ -1035,16 +1035,15 @@ export class DesktopStateStore {
     }
     const section = this.payload.landingByAccount?.[hash];
     const windows = { ...this.payload.windows };
-    // Tabs saved before accounts name no owner: the first mount takes them,
-    // verified or not, before its windows are served, and its next write
-    // moves them into its section. A held mount's windows were served already.
-    const taken = !this.landingOwnerIndexHeld;
+    // Tabs saved before accounts name no owner: the first unheld mount takes
+    // them, verified or not, merging them after any tabs its windows already
+    // hold, and its next write moves them into its section.
     const unowned = Object.fromEntries(
-      Object.entries(taken ? this.unownedTasks : {}).filter(([, tasks]) =>
+      Object.entries(this.unownedTasks).filter(([, tasks]) =>
         showsTasks(tasks),
       ),
     );
-    if (taken) this.unownedTasks = {};
+    this.unownedTasks = {};
     const saved = { ...section?.windows };
     for (const id of Object.keys(unowned))
       saved[id] ??= splitLandingSnapshot(
@@ -2296,7 +2295,7 @@ export class DesktopStateStore {
           ([owner, section]) =>
             owner !== this.landingOwner &&
             (this.retiredAccounts.has(owner)
-              ? section.windows[windowId]?.tasks !== undefined
+              ? showsTasks(section.windows[windowId]?.tasks)
               : hasStoredLandingWindow(section.windows[windowId])),
         );
         if (
@@ -3322,7 +3321,7 @@ function accountSectionTasks(
 ): AccountLandingSection | undefined {
   const windows: Record<string, AccountLandingWindow> = {};
   for (const [id, { tasks }] of Object.entries(section.windows))
-    if (tasks !== undefined)
+    if (showsTasks(tasks))
       windows[id] = {
         tasks,
         landingDrafts: [],
@@ -3349,7 +3348,7 @@ function emptyWindowAtRevision(snapshot: PerWindowSnapshot): PerWindowSnapshot {
   return { ...emptyPerWindowSnapshot(), revision: snapshot.revision ?? 0 };
 }
 
-function showsTasks(tasks: TaskWindow | undefined): boolean {
+function showsTasks(tasks: TaskWindow | undefined): tasks is TaskWindow {
   return (
     tasks !== undefined &&
     (tasks.epicTabs.length > 0 ||
@@ -3381,6 +3380,10 @@ function withHeldTabs(
       own.tabStripLayout ?? null,
       held.tabStripLayout ?? null,
       new Set(added.map(({ id }) => id)),
+      {
+        epicTabIds: own.epicTabs.map(({ id }) => id),
+        activeTabId: own.activeTabId,
+      },
     ),
   };
 }

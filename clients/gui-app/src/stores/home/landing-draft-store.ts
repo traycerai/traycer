@@ -957,6 +957,20 @@ function rollbackOwnBucket(name: string, own: string | null): void {
   }
 }
 
+function pendingCloseOmittedIds(
+  state: Record<string, unknown>,
+): readonly string[] {
+  if (!Array.isArray(state.omittedDrafts)) return [];
+  const ids: string[] = [];
+  for (const row of state.omittedDrafts) {
+    if (isRecord(row) && row.closed === "requested") {
+      const id = rowId(row);
+      if (id !== null) ids.push(id);
+    }
+  }
+  return ids;
+}
+
 // Every account shared one entry before entries were per account. Its rows
 // with this account's mark or none land here by id before they leave it, so a
 // pass repeated or cut short between the writes makes no second copy.
@@ -976,12 +990,17 @@ function adoptSharedLandingDrafts(name: string): void {
   )
     return;
   const own = readDraftEntry(name);
-  const held = new Set(entryRows(own).map(rowId));
+  const closingOmitted = pendingCloseOmittedIds(entryState(own));
+  const closingOmittedIds = new Set<string | null>(closingOmitted);
+  const held = new Set([...entryRows(own).map(rowId), ...closingOmitted]);
   const taken = rows.filter((row) =>
     [null, browserOwner].some((account) => account === rowAccount(row)),
   );
   const fresh = taken.filter((row) => !held.has(rowId(row)));
-  const view = withSharedView(own, sharedEntry, new Set(taken.map(rowId)));
+  const adoptedIds = new Set(
+    taken.filter((row) => !closingOmittedIds.has(rowId(row))).map(rowId),
+  );
+  const view = withSharedView(own, sharedEntry, adoptedIds);
   const merged = joinDeviceOnlyDrafts(view.value, JSON.stringify(fresh));
   let wroteOwn = false;
   if ((fresh.length > 0 || view.carried) && merged !== null) {

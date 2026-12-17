@@ -236,6 +236,7 @@ interface CorrectionRequest {
   readonly kind: CorrectionKind;
   readonly attempt: 0 | 1;
   readonly correctionKey: string;
+  readonly historyOriginStamp: HistoryStamp | null | undefined;
 }
 
 const HISTORY_ENVELOPE_KEY = "__traycerTabNavigation";
@@ -596,6 +597,16 @@ function currentBackingMatches(destination: TabNavigationDestination): boolean {
   if (destination.kind === "route") return isLandingPath(destination.pathname);
   const ref = backingRefOfLayout(currentLayout());
   return ref !== null && tabRefKey(ref) === destination.refKey;
+}
+
+function hasHistoryStamp(
+  location: { readonly state: unknown } | undefined,
+): boolean {
+  return (
+    location !== undefined &&
+    isRecord(location.state) &&
+    "historySearchScope" in location.state
+  );
 }
 
 function originHistoryStamp(
@@ -1594,6 +1605,7 @@ export class TabNavigationController {
           kind: "repair-replace",
           attempt: 0,
           correctionKey: locationIdentity(location),
+          historyOriginStamp: undefined,
         });
         return;
       }
@@ -1660,6 +1672,7 @@ export class TabNavigationController {
         kind: "repair-replace",
         attempt: 0,
         correctionKey: locationIdentity(current),
+        historyOriginStamp: undefined,
       });
     }
   }
@@ -1711,6 +1724,7 @@ export class TabNavigationController {
       kind: "repair-replace",
       attempt: 0,
       correctionKey: key,
+      historyOriginStamp: undefined,
     });
   }
 
@@ -1794,7 +1808,10 @@ export class TabNavigationController {
       expectedRef: navigation.ref,
       intent: navigation.intent,
       routeOptions,
-      historyOriginStamp: originHistoryStamp(navigation.intent, routeOptions),
+      historyOriginStamp:
+        request.historyOriginStamp !== undefined
+          ? request.historyOriginStamp
+          : originHistoryStamp(navigation.intent, routeOptions),
       activation: null,
       preparedSwap: null,
       preparedPair: null,
@@ -1838,6 +1855,7 @@ export class TabNavigationController {
         attempt: 1,
         correctionKey:
           correctionKey ?? locationIdentity(this.currentLocationOrLanding()),
+        historyOriginStamp: live.historyOriginStamp,
       });
       return;
     }
@@ -1987,6 +2005,7 @@ export class TabNavigationController {
       kind: "repair-replace",
       attempt: 0,
       correctionKey: locationIdentity(location),
+      historyOriginStamp: undefined,
     });
   }
 
@@ -2074,6 +2093,7 @@ export class TabNavigationController {
       kind: "external-replace",
       attempt: 0,
       correctionKey: locationIdentity(location),
+      historyOriginStamp: undefined,
     });
   }
 
@@ -2208,6 +2228,7 @@ export class TabNavigationController {
       kind: "landing-replace",
       attempt: 0,
       correctionKey: locationIdentity(location),
+      historyOriginStamp: undefined,
     });
   }
 
@@ -2289,6 +2310,7 @@ export class TabNavigationController {
         kind: "external-replace",
         attempt: 0,
         correctionKey: locationIdentity(location),
+        historyOriginStamp: undefined,
       });
       return;
     }
@@ -2327,6 +2349,7 @@ export class TabNavigationController {
       kind: resolved === null ? "landing-replace" : "external-replace",
       attempt: 0,
       correctionKey: locationIdentity(location),
+      historyOriginStamp: undefined,
     });
   }
 
@@ -2390,6 +2413,7 @@ export class TabNavigationController {
       kind: "landing-replace",
       attempt: 0,
       correctionKey: locationIdentity(location),
+      historyOriginStamp: undefined,
     });
   }
 
@@ -2429,7 +2453,12 @@ export class TabNavigationController {
     // A system modal open over the tab is not part of its route: a later
     // return to the tab must not reopen it.
     const search = committedSearch && withOverlayCleared(committedSearch);
-    const history = intent.kind === "history" ? historyLocation : undefined;
+    let history: { readonly state: unknown } | undefined;
+    if (intent.kind === "history") {
+      history = hasHistoryStamp(historyLocation)
+        ? historyLocation
+        : { state: historyStamp() };
+    }
     this.latestRouteByRef.set(tabRefKey(ref), {
       intent,
       get committedSearch() {

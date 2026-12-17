@@ -25,6 +25,15 @@ function closedTaskRoute(
   }
 }
 
+export interface TaskTabStripFallback {
+  readonly epicTabIds: readonly string[];
+  readonly activeTabId: string | null;
+}
+
+function isEmptySplitSide(side: unknown): boolean {
+  return isRecord(side) && side.kind === "empty";
+}
+
 function sideTaskTabId(side: unknown, ids: ReadonlySet<string>): string | null {
   if (!isRecord(side) || side.kind !== "tab") return null;
   const id = taskTabId(side.ref);
@@ -35,6 +44,23 @@ function epicTabItem(id: string): JsonValue {
   return { kind: "tab", id: `tab:epic:${id}`, ref: { kind: "epic", id } };
 }
 
+function appendedSplitItem(
+  item: JsonValue & Record<string, unknown>,
+  ids: ReadonlySet<string>,
+): JsonValue | null {
+  const left = sideTaskTabId(item.left, ids);
+  const right = sideTaskTabId(item.right, ids);
+  if (left !== null) {
+    return right !== null || isEmptySplitSide(item.right)
+      ? item
+      : epicTabItem(left);
+  }
+  if (right !== null) {
+    return isEmptySplitSide(item.left) ? item : epicTabItem(right);
+  }
+  return null;
+}
+
 function appendedItem(
   item: JsonValue,
   ids: ReadonlySet<string>,
@@ -42,12 +68,47 @@ function appendedItem(
   if (!isRecord(item)) return null;
   if (item.kind === "tab")
     return sideTaskTabId(item, ids) === null ? null : item;
-  if (item.kind !== "split") return null;
-  const left = sideTaskTabId(item.left, ids);
-  const right = sideTaskTabId(item.right, ids);
-  if (left !== null && right !== null) return item;
-  const added = left ?? right;
-  return added === null ? null : epicTabItem(added);
+  if (item.kind === "split") return appendedSplitItem(item, ids);
+  return null;
+}
+
+function collectAppendedItems(
+  from: JsonValue | null,
+  ids: ReadonlySet<string>,
+): readonly JsonValue[] {
+  if (!isRecord(from) || !Array.isArray(from.items)) return [];
+  const items: readonly JsonValue[] = from.items;
+  return items.flatMap((item) => {
+    const kept = appendedItem(item, ids);
+    return kept === null ? [] : [kept];
+  });
+}
+
+function fallbackActiveItemId(fallback: TaskTabStripFallback): string | null {
+  const { activeTabId, epicTabIds } = fallback;
+  if (activeTabId === null || !epicTabIds.includes(activeTabId)) return null;
+  return `tab:epic:${activeTabId}`;
+}
+
+function buildFallbackTaskStrip(
+  from: JsonValue | null,
+  held: readonly JsonValue[],
+  fallback: TaskTabStripFallback | null,
+): JsonValue | null {
+  if (
+    fallback === null ||
+    fallback.epicTabIds.length === 0 ||
+    held.length === 0
+  )
+    return null;
+  if (!isRecord(from) || from.version !== 2) return null;
+  return {
+    version: 2,
+    items: [...fallback.epicTabIds.map(epicTabItem), ...held],
+    activeItemId: fallbackActiveItemId(fallback),
+    systemTabs: { history: null, settings: null },
+    activationHistory: [],
+  };
 }
 
 /** `into`'s strip with `from`'s items for the tabs in `ids` added at its end. */
@@ -55,15 +116,16 @@ export function appendTaskTabItems(
   into: JsonValue | null,
   from: JsonValue | null,
   ids: ReadonlySet<string>,
+  fallback: TaskTabStripFallback | null,
 ): JsonValue | null {
-  if (!isRecord(into) || !Array.isArray(into.items)) return into;
-  const items: readonly JsonValue[] =
-    isRecord(from) && Array.isArray(from.items) ? from.items : [];
-  const held = items.flatMap((item) => {
-    const kept = appendedItem(item, ids);
-    return kept === null ? [] : [kept];
-  });
-  return { ...into, items: [...into.items, ...held] };
+  const held = collectAppendedItems(from, ids);
+  if (isRecord(into) && Array.isArray(into.items)) {
+    return held.length === 0
+      ? into
+      : { ...into, items: [...into.items, ...held] };
+  }
+  if (into !== null) return into;
+  return buildFallbackTaskStrip(from, held, fallback);
 }
 
 /** The renderer can send the strip and the open tabs in either order. */
