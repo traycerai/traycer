@@ -164,32 +164,31 @@ export async function resolveClonedChatSettings(
 ): Promise<ClonedChatSettingsResolution> {
   const { settings } = input.tuple;
   const managedProvider = managedProviderOf(settings);
-  const [harnesses, targetProviders, sourceList] = await Promise.all([
-    input.targetReads.catalog,
-    input.targetReads.providers,
-    sourceProviderList(input, managedProvider),
-  ]);
-  if (
-    harnesses !== null &&
-    !harnesses.some((harness) => harness.id === settings.harnessId)
-  )
+  // Start identifying a named account while the target reads are in flight.
+  const sourceList = sourceProviderList(input, managedProvider);
+  const harnesses = await input.targetReads.catalog;
+  const targetRow =
+    harnesses?.find((harness) => harness.id === settings.harnessId) ?? null;
+  if (harnesses !== null && targetRow === null)
     return { status: "ready", settings: null, fallenBackToAmbient: false };
   const clamped = permissionModeForTarget({
     tuple: input.tuple,
     sourceHostId: input.sourceHostId,
     targetHostId: input.targetHostId,
-    targetRow:
-      harnesses?.find((harness) => harness.id === settings.harnessId) ?? null,
+    targetRow,
   });
   if ("status" in clamped) return clamped;
+  // Terminal and harnesses without managed accounts need no account match.
+  if (managedProvider === null) return onTerminalSignIn(clamped, false);
+
+  const targetProviders = await input.targetReads.providers;
   return accountForRetry({
     settings: clamped,
-    managedProvider,
     targetList:
-      targetProviders === null || managedProvider === null
+      targetProviders === null
         ? null
         : providerListOf(targetProviders, managedProvider),
-    sourceList,
+    sourceList: targetProviders === null ? null : await sourceList,
     remembered: input.targetRememberedProfile,
   });
 }
@@ -237,21 +236,11 @@ function sourceProviderList(
  *  target's account list has answered. */
 function accountForRetry(input: {
   readonly settings: ChatRunSettings;
-  readonly managedProvider: ProviderId | null;
   readonly targetList: ProviderList | null;
   readonly sourceList: ProviderList | null;
   readonly remembered: RememberedProfile | null;
 }): ResolvedClonedChatSettings {
   const { settings } = input;
-  if (
-    [null, AMBIENT_PROFILE_ID_SENTINEL].includes(settings.profileId) ||
-    input.managedProvider === null
-  )
-    // A Terminal selection stays one, and a harness whose accounts this window
-    // cannot model runs on the Terminal sign-in, the one account a create can
-    // name without a list. With no list there is no evidence the source's
-    // account is absent, so nothing is reported.
-    return onTerminalSignIn(settings, false);
   // A list that did not answer is no evidence the source's account is absent:
   // take the target's remembered choice as it stands, with no notice. A
   // remembered account the target has since removed is refused by the target

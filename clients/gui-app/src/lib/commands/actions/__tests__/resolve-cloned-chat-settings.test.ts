@@ -1221,6 +1221,125 @@ describe("resolveClonedChatSettings when the target is slow to answer", () => {
   });
 });
 
+describe("resolveClonedChatSettings while account reads are held", () => {
+  beforeEach(() => {
+    resetNegotiatedManifests();
+    vi.useFakeTimers();
+  });
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  it("keeps Terminal without waiting for the target's account list", async () => {
+    const targetClient = clientForMessenger(
+      new MockHostMessenger<HostRpcRegistry>({
+        registry: hostRpcRegistry,
+        requestId: () => "terminal-held",
+        handlers: {
+          "agent.gui.listHarnesses": () => ({
+            harnesses: [harnessOption({ supportedPermissionModes: [] })],
+          }),
+          "providers.list": () => new Promise<never>(() => {}),
+        },
+      }),
+    );
+    expect(
+      await resolve({
+        sourceSettings: BASE_SETTINGS,
+        sourceClient: null,
+        targetClient,
+        targetRememberedProfile: null,
+      }),
+    ).toEqual({
+      status: "ready",
+      settings: BASE_SETTINGS,
+      fallenBackToAmbient: false,
+    });
+  });
+
+  it("starts both account reads alongside the catalog and returns defaults for a missing harness without waiting for them", async () => {
+    const sourceReached = Promise.withResolvers<void>();
+    const targetReached = Promise.withResolvers<void>();
+    const catalog = Promise.withResolvers<{ harnesses: GuiHarnessOption[] }>();
+    const sourceClient = clientForMessenger(
+      new MockHostMessenger<HostRpcRegistry>({
+        registry: hostRpcRegistry,
+        requestId: () => "held-source",
+        handlers: {
+          "providers.list": () => {
+            sourceReached.resolve();
+            return new Promise<never>(() => {});
+          },
+        },
+      }),
+    );
+    const targetClient = clientForMessenger(
+      new MockHostMessenger<HostRpcRegistry>({
+        registry: hostRpcRegistry,
+        requestId: () => "held-target",
+        handlers: {
+          "agent.gui.listHarnesses": () => catalog.promise,
+          "providers.list": () => {
+            targetReached.resolve();
+            return new Promise<never>(() => {});
+          },
+        },
+      }),
+    );
+    const pending = resolve({
+      sourceSettings: { ...BASE_SETTINGS, profileId: "source-work-uuid" },
+      sourceClient,
+      targetClient,
+      targetRememberedProfile: null,
+    });
+    await Promise.all([sourceReached.promise, targetReached.promise]);
+    catalog.resolve({
+      harnesses: [harnessOption({ id: "codex", supportedPermissionModes: [] })],
+    });
+    expect(await pending).toEqual({
+      status: "ready",
+      settings: null,
+      fallenBackToAmbient: false,
+    });
+  });
+
+  it("refuses an unsupported permission mode before either account list answers", async () => {
+    const sourceClient = clientForMessenger(
+      new MockHostMessenger<HostRpcRegistry>({
+        registry: hostRpcRegistry,
+        requestId: () => "held-source",
+        handlers: { "providers.list": () => new Promise<never>(() => {}) },
+      }),
+    );
+    const targetClient = clientForMessenger(
+      new MockHostMessenger<HostRpcRegistry>({
+        registry: hostRpcRegistry,
+        requestId: () => "held-target",
+        handlers: {
+          "agent.gui.listHarnesses": () => ({
+            harnesses: [
+              harnessOption({ supportedPermissionModes: ["full_access"] }),
+            ],
+          }),
+          "providers.list": () => new Promise<never>(() => {}),
+        },
+      }),
+    );
+    expect(
+      await resolve({
+        sourceSettings: { ...BASE_SETTINGS, profileId: "source-work-uuid" },
+        sourceClient,
+        targetClient,
+        targetRememberedProfile: null,
+      }),
+    ).toEqual({
+      status: "permission-mode-unsupported",
+      harnessId: "claude",
+      attemptedModes: ["supervised"],
+    });
+  });
+});
+
 describe("resolveClonedChatSettings permission mode", () => {
   beforeEach(() => {
     resetNegotiatedManifests();
