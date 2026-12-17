@@ -258,7 +258,14 @@ import {
 } from "@traycer/protocol/host/epic/artifact-subscribe";
 import { artifactBodyFragmentName } from "@traycer/protocol/persistence/epic/artifacts";
 import { encodeDocStateVectorBase64 } from "@/stores/epics/open-epic/runtime/dirty-watermark";
-import { setDesktopEpicOwnershipBridge } from "@/lib/windows/desktop-epic-ownership";
+import {
+  setDesktopEpicOwnershipBridge,
+  setOwnershipAdmission,
+} from "@/lib/windows/desktop-epic-ownership";
+import {
+  clearDesktopTabsPersistence,
+  observeDesktopLandingRoute,
+} from "@/stores/tabs/desktop-tabs-persistence";
 import type {
   DesktopOwnershipClaimResult,
   DesktopOwnershipEntry,
@@ -18144,6 +18151,163 @@ describe("EpicSessionController: session lifecycle with no surface mounted", () 
       expect(calls.releases).not.toContain(TAB_GRANTED);
     } finally {
       unsubscribeDenied();
+    }
+  });
+
+  /** Main applies an admission to this window, as its landing snapshot does. */
+  function applyLandingAdmission(admission: number): void {
+    observeDesktopLandingRoute({
+      epicTabs: [],
+      activeTabId: null,
+      canvasByTabId: {},
+      landingDrafts: [],
+      activeLandingDraftId: null,
+      landingAdmissionId: admission,
+    });
+  }
+
+  it("keeps a tab whose claim main refused for want of an admission, and claims it again once one is applied", async () => {
+    const EPIC_ID = "epic-unadmitted-claim";
+    const TAB_ID = "tab-unadmitted-claim";
+    const controller = getEpicSessionController();
+    let admitted = false;
+    const calls: TestDesktopBridgeCalls = {
+      claims: [],
+      releases: [],
+      focusRequests: [],
+    };
+    setDesktopEpicOwnershipBridge(
+      createTestDesktopBridge(calls, () =>
+        Promise.resolve(
+          admitted ? { ok: true } : { ok: false, unadmitted: true },
+        ),
+      ),
+    );
+    openTestEpicTab(TAB_ID, EPIC_ID, "Named tab");
+    const denied: string[] = [];
+    const unsubscribeDenied = controller.subscribeOwnershipDenied(
+      (_epicId, tabId) => {
+        denied.push(tabId);
+      },
+    );
+    try {
+      controller.attachSurface(EPIC_ID, TAB_ID);
+      await waitFor(() => {
+        expect(calls.claims.length).toBeGreaterThan(0);
+      });
+
+      admitted = true;
+      applyLandingAdmission(1);
+      await waitFor(() => {
+        expect(
+          controller.readTabSnapshot(EPIC_ID, TAB_ID).handle,
+        ).not.toBeNull();
+      });
+      expect(calls.claims.length).toBeGreaterThan(1);
+      expect(denied).toEqual([]);
+      expect(calls.focusRequests).toEqual([]);
+      expect(useEpicCanvasStore.getState().tabsById[TAB_ID]).toBeDefined();
+    } finally {
+      unsubscribeDenied();
+      clearDesktopTabsPersistence();
+    }
+  });
+
+  it("claims again a tab whose unadmitted refusal lands after the admission was applied", async () => {
+    const EPIC_ID = "epic-late-unadmitted-claim";
+    const TAB_ID = "tab-late-unadmitted-claim";
+    const controller = getEpicSessionController();
+    let admitted = false;
+    const refusals: Array<(result: DesktopOwnershipClaimResult) => void> = [];
+    const calls: TestDesktopBridgeCalls = {
+      claims: [],
+      releases: [],
+      focusRequests: [],
+    };
+    setDesktopEpicOwnershipBridge(
+      createTestDesktopBridge(calls, () =>
+        admitted
+          ? Promise.resolve({ ok: true })
+          : new Promise<DesktopOwnershipClaimResult>((resolve) => {
+              refusals.push(resolve);
+            }),
+      ),
+    );
+    openTestEpicTab(TAB_ID, EPIC_ID, "Named tab");
+    try {
+      controller.attachSurface(EPIC_ID, TAB_ID);
+      await waitFor(() => {
+        expect(refusals).toHaveLength(1);
+      });
+
+      admitted = true;
+      applyLandingAdmission(1);
+      const refuse = refusals.at(0);
+      if (refuse === undefined) throw new Error("expected a pending claim");
+      refuse({ ok: false, unadmitted: true });
+
+      await waitFor(() => {
+        expect(
+          controller.readTabSnapshot(EPIC_ID, TAB_ID).handle,
+        ).not.toBeNull();
+      });
+      expect(calls.focusRequests).toEqual([]);
+    } finally {
+      clearDesktopTabsPersistence();
+    }
+  });
+
+  it("sends a release main refused for want of an admission again, under the admission applied next", async () => {
+    const EPIC_ID = "epic-refused-release";
+    const TAB_ID = "tab-refused-release";
+    const controller = getEpicSessionController();
+    let admitted = false;
+    const calls: TestDesktopBridgeCalls = {
+      claims: [],
+      releases: [],
+      focusRequests: [],
+    };
+    const bridge = createTestDesktopBridge(calls, () =>
+      Promise.resolve({ ok: true }),
+    );
+    const sentWith: Array<number | undefined> = [];
+    setDesktopEpicOwnershipBridge({
+      ...bridge,
+      ownership: {
+        ...bridge.ownership,
+        // As main: a release without the window's admission is refused.
+        release: (tabId, admission) => {
+          sentWith.push(admission);
+          return bridge.ownership
+            .release(tabId, admission)
+            .then(() => ({ released: admission !== undefined }));
+        },
+      },
+    });
+    setOwnershipAdmission(() => (admitted ? 7 : undefined));
+    resetAuth("signed-in", "refused-release@example.com");
+    setTestEffectiveHost(null, false);
+    openTestEpicTab(TAB_ID, EPIC_ID, "Named restored tab");
+    try {
+      controller.claimRestoredTab(EPIC_ID, TAB_ID);
+      await waitFor(() => {
+        expect(
+          controller.readTabSnapshot(EPIC_ID, TAB_ID).desktopOwnershipClaimed,
+        ).toBe(true);
+      });
+      closeTestEpicTab(TAB_ID);
+      await waitFor(() => {
+        expect(sentWith).toEqual([undefined]);
+      });
+
+      admitted = true;
+      applyLandingAdmission(7);
+      await waitFor(() => {
+        expect(sentWith).toEqual([undefined, 7]);
+      });
+      expect(calls.releases).toEqual([TAB_ID, TAB_ID]);
+    } finally {
+      clearDesktopTabsPersistence();
     }
   });
 

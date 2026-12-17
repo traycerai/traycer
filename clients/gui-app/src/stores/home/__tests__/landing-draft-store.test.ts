@@ -6,7 +6,6 @@ import {
   collectUnadoptedLandingDrafts,
   emptyLandingDraftWorkspaceSnapshot,
   EMPTY_LANDING_DRAFT_CONTENT,
-  LANDING_DRAFT_PERSIST_KEY as LEGACY_LANDING_DRAFT_PERSIST_KEY,
   mergeLandingDraftWorkspaceFolders,
   resumableLandingDraftId,
   removeLandingDraftWorkspaceFolder,
@@ -563,49 +562,6 @@ describe("useLandingDraftStore", () => {
 
     const DEVICE_ONLY_KEY = `${LANDING_DRAFT_PERSIST_KEY}:device-only`;
 
-    it("leaves unscoped legacy drafts and their private half unclaimed", async () => {
-      const row = {
-        id: "legacy-unclaimed",
-        content: TYPED,
-        selection: null,
-        lastTouchedAt: 1,
-        settings: null,
-        workspace: emptyLandingDraftWorkspaceSnapshot(),
-        closed: false,
-      };
-      const legacyShared = JSON.stringify({
-        state: { drafts: [row], activeDraftId: row.id },
-        version: useLandingDraftStore.persist.getOptions().version,
-      });
-      const legacyPrivate = JSON.stringify([
-        { ...row, id: "legacy-private-unclaimed", intro: INTRO },
-      ]);
-      window.localStorage.setItem(
-        LEGACY_LANDING_DRAFT_PERSIST_KEY,
-        legacyShared,
-      );
-      window.localStorage.setItem(
-        `${LEGACY_LANDING_DRAFT_PERSIST_KEY}:device-only`,
-        legacyPrivate,
-      );
-
-      await useLandingDraftStore.persist.rehydrate();
-
-      expect(draftOf(row.id)).toBeUndefined();
-      expect(draftOf("legacy-private-unclaimed")).toBeUndefined();
-      expect(collectUnadoptedLandingDrafts().map(({ id }) => id)).not.toContain(
-        row.id,
-      );
-      expect(
-        window.localStorage.getItem(LEGACY_LANDING_DRAFT_PERSIST_KEY),
-      ).toBe(legacyShared);
-      expect(
-        window.localStorage.getItem(
-          `${LEGACY_LANDING_DRAFT_PERSIST_KEY}:device-only`,
-        ),
-      ).toBe(legacyPrivate);
-    });
-
     it("restores both owner-scoped draft halves only after returning to their owner", async () => {
       const id = useLandingDraftStore.getState().createDraft(null);
       useLandingDraftStore.getState().setDraftIntro(id, INTRO);
@@ -993,17 +949,18 @@ describe("useLandingDraftStore", () => {
       });
     });
 
-    it("a marker stored with the environment and provisional flag an older build gave it loads with both as stored, and its desktop payload carries them unchanged", async () => {
-      const stored = {
-        ...INTRO,
-        environment: {
-          id: "env-acme",
-          bucket: "team",
-          ownerId: "org-acme",
-          hostId: null,
-        },
-        provisional: true,
-      };
+    const OLDER_BUILD_MARKER: LandingDraftIntro = {
+      ...INTRO,
+      environment: {
+        id: "env-acme",
+        bucket: "team",
+        ownerId: "org-acme",
+        hostId: null,
+      },
+      provisional: true,
+    };
+
+    it("a marker stored with the environment and provisional flag an older build gave it loads with both as stored", async () => {
       window.localStorage.setItem(
         DEVICE_ONLY_KEY,
         JSON.stringify([
@@ -1014,21 +971,32 @@ describe("useLandingDraftStore", () => {
             lastTouchedAt: 1,
             settings: HAIKU_SETTINGS,
             composerMode: "chat",
-            intro: stored,
+            intro: OLDER_BUILD_MARKER,
           },
         ]),
       );
 
+      await useLandingDraftStore.persist.rehydrate();
+
+      expect(introOf("old-task")).toStrictEqual(OLDER_BUILD_MARKER);
+    });
+
+    it("a marker with the environment and provisional flag reaches main unchanged and comes back with both from the window's projection", async () => {
       const main = projectToMainWindow();
       try {
-        await useLandingDraftStore.persist.rehydrate();
-
-        expect(introOf("old-task")).toStrictEqual(stored);
+        const { createDraft, setDraftContent, setDraftIntro } =
+          useLandingDraftStore.getState();
+        const id = createDraft(null);
+        setDraftContent(id, TYPED, null);
+        setDraftIntro(id, OLDER_BUILD_MARKER);
         const saved = await main.saved();
         expect(
-          saved.landingDrafts.find((draft) => draft.id === "old-task")
-            ?.deviceOnly,
-        ).toStrictEqual({ content: TYPED, intro: stored });
+          saved.landingDrafts.find((draft) => draft.id === id)?.deviceOnly,
+        ).toStrictEqual({ content: TYPED, intro: OLDER_BUILD_MARKER });
+
+        resetStore();
+        applyLandingDraftDesktopProjection(saved);
+        expect(introOf(id)).toStrictEqual(OLDER_BUILD_MARKER);
       } finally {
         setLandingDraftDesktopProjectionBridge(null);
       }

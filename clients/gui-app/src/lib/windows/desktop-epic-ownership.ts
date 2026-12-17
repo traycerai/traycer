@@ -1,5 +1,6 @@
 import type {
   DesktopOwnershipClaimResult,
+  DesktopOwnershipReleaseResult,
   DesktopWindowsBridge,
 } from "@/lib/windows/types";
 
@@ -15,6 +16,11 @@ export function setDesktopEpicOwnershipBridge(
 
 export function setOwnershipAdmission(read: () => number | undefined): void {
   readAdmission = read;
+}
+
+/** The admission a claim or release from this window is sent with now. */
+export function currentOwnershipAdmission(): number | undefined {
+  return readAdmission?.();
 }
 
 export function getDesktopEpicOwnershipBridge(): DesktopWindowsBridge | null {
@@ -34,9 +40,9 @@ export async function claimDesktopEpicOwnership(
 export async function releaseDesktopEpicOwnership(
   tabId: string,
   admission: number | undefined,
-): Promise<void> {
+): Promise<DesktopOwnershipReleaseResult | void> {
   if (desktopWindowsBridge === null) return;
-  await desktopWindowsBridge.ownership.release(tabId, admission);
+  return desktopWindowsBridge.ownership.release(tabId, admission);
 }
 
 export async function releaseDesktopEpicOwnershipForEpic(

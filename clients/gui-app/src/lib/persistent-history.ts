@@ -6,6 +6,10 @@ import {
 } from "@tanstack/react-router";
 import { appLogger, describeLogError } from "@/lib/logger";
 import { clearHistorySearchParams, isHistoryPath } from "@/lib/history-search";
+import {
+  captureAccountWriteLifetime,
+  subscribeAccountPreferences,
+} from "@/lib/persist/preference-storage";
 
 /**
  * `ParsedHistoryState` is not exported from `@tanstack/react-router`, so we
@@ -145,8 +149,13 @@ const MAX_ENTRIES = 100;
 type LocationState = HistoryLocation["state"];
 
 interface PersistedState {
+  /** The stack as seeded: History filters stripped. */
   readonly entries: ReadonlyArray<string>;
   readonly index: number;
+  /** The account whose History filters the saved stack holds. */
+  readonly account: string | null;
+  /** The saved entries as they were, filters and all. */
+  readonly saved: ReadonlyArray<string>;
 }
 
 function buildStorageKey(windowId: string): string {
@@ -186,8 +195,15 @@ function loadPersistedState(windowId: string | null): PersistedState | null {
       Math.max(parsed.index, 0),
       parsed.entries.length - 1,
     );
-    // Older builds saved filters here. Strip them before seeding unmarked entries.
-    return { entries: parsed.entries.map(sharedHistoryHref), index: safeIndex };
+    return {
+      entries: parsed.entries.map(sharedHistoryHref),
+      index: safeIndex,
+      account:
+        "account" in parsed && typeof parsed.account === "string"
+          ? parsed.account
+          : null,
+      saved: parsed.entries,
+    };
   } catch (error) {
     appLogger.warn("[history] persisted route state load failed", {
       windowId,
@@ -223,7 +239,9 @@ function isRecord(value: unknown): value is Record<string, unknown> {
   return value !== null && typeof value === "object" && !Array.isArray(value);
 }
 
-function isPersistedState(value: unknown): value is PersistedState {
+function isPersistedState(
+  value: unknown,
+): value is Pick<PersistedState, "entries" | "index"> {
   if (!isRecord(value)) return false;
   const entries = value.entries;
   if (!Array.isArray(entries)) return false;
@@ -252,6 +270,7 @@ function persistState(
   windowId: string | null,
   entries: ReadonlyArray<string>,
   index: number,
+  account: string | null,
 ): void {
   if (typeof window === "undefined") return;
   if (windowId === null) return;
@@ -274,7 +293,11 @@ function persistState(
     // entry when the cursor sits outside the retained window.
     window.localStorage.setItem(
       buildStorageKey(windowId),
-      JSON.stringify({ entries: entries.map(sharedHistoryHref), index }),
+      JSON.stringify(
+        account === null
+          ? { entries: entries.map(sharedHistoryHref), index }
+          : { entries, index, account },
+      ),
     );
   } catch (error) {
     appLogger.warn("[history] persisted route state write failed", {
@@ -530,6 +553,20 @@ export function createPersistentMemoryHistory(
     clearPersistedState(windowId);
   }
 
+  // The account whose History filters the live stack holds. The saved
+  // stack's filters wait in `held` until the window's account is known: a
+  // marked stack on disk is not overwritten before then.
+  let mark = persisted?.account ?? null;
+  let held =
+    persisted !== null &&
+    persisted.account !== null &&
+    persisted.saved.some((href, i) => href !== persisted.entries[i])
+      ? persisted.saved
+      : null;
+  const save = (): void => {
+    if (held === null) persistState(windowId, entries, index, mark);
+  };
+
   const seed = computeSeededStack(persisted, shellOverride);
   const entries: string[] = seed.entries;
   const states: LocationState[] = entries.map((_entry, i) =>
@@ -551,7 +588,7 @@ export function createPersistentMemoryHistory(
     controllerSubscribers.forEach((cb) => cb());
   };
 
-  persistState(windowId, entries, index);
+  save();
 
   const history = createHistory({
     getLocation: () =>
@@ -574,7 +611,7 @@ export function createPersistentMemoryHistory(
       if (entries[index] === path) {
         states[index] = state;
         restampIndices(states);
-        persistState(windowId, entries, index);
+        save();
         notifyController();
         return;
       }
@@ -589,7 +626,7 @@ export function createPersistentMemoryHistory(
       // `history.notify()`) may have left stale. Re-stamping keeps the stack's
       // `__TSR_index` contiguous regardless of that cache.
       restampIndices(states);
-      persistState(windowId, entries, index);
+      save();
       notifyController();
     },
     replaceState: (path: string, state: ParsedHistoryState) => {
@@ -629,22 +666,22 @@ export function createPersistentMemoryHistory(
       // non-collapsing replace stores the stale index and an array position
       // diverges from its stamp until the next structural mutation.
       restampIndices(states);
-      persistState(windowId, entries, index);
+      save();
       notifyController();
     },
     back: () => {
       index = Math.max(index - 1, 0);
-      persistState(windowId, entries, index);
+      save();
       notifyController();
     },
     forward: () => {
       index = Math.min(index + 1, entries.length - 1);
-      persistState(windowId, entries, index);
+      save();
       notifyController();
     },
     go: (n) => {
       index = Math.min(Math.max(index + n, 0), entries.length - 1);
-      persistState(windowId, entries, index);
+      save();
       notifyController();
     },
     createHref: (path) => path,
@@ -652,7 +689,39 @@ export function createPersistentMemoryHistory(
     setBlockers: (newBlockers) => {
       blockers = newBlockers;
     },
+    destroy: () => {
+      stopListening?.();
+    },
   });
+  // Once per account the window takes: the account that saved the held
+  // filters gets them back; an account that follows another's stack gets it
+  // without them. Both change the entries in place, so each entry keeps its
+  // state and key. A stack nobody owns yet passes to the first account as it is.
+  let resolvedAccount: string | null = null;
+  const resolveAccount = (): void => {
+    const { accountId } = captureAccountWriteLifetime();
+    if (accountId === null || accountId === resolvedAccount) return;
+    resolvedAccount = accountId;
+    const restored = mark === accountId ? held : null;
+    const strip = mark !== null && mark !== accountId;
+    const before = [...entries];
+    entries.forEach((href, i) => {
+      const saved = restored?.[i];
+      if (saved !== undefined && sharedHistoryHref(saved) === href)
+        entries[i] = saved;
+      else if (strip) entries[i] = sharedHistoryHref(href);
+    });
+    mark = accountId;
+    held = null;
+    save();
+    if (entries.some((href, i) => href !== before[i]))
+      history.notify({ type: "REPLACE" });
+  };
+  let stopListening: (() => void) | null = null;
+  if (windowId !== null) {
+    resolveAccount();
+    stopListening = subscribeAccountPreferences(resolveAccount);
+  }
 
   const controller: PersistentHistoryController = {
     getEntries: () => [...entries],
@@ -704,7 +773,7 @@ export function createPersistentMemoryHistory(
       restampIndices(states);
       index = nextIndex;
 
-      persistState(windowId, entries, index);
+      save();
       notifyController();
       return true;
     },

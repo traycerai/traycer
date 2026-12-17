@@ -25,6 +25,22 @@ function closedTaskRoute(
   }
 }
 
+/** `into`'s strip with `from`'s items for the tabs in `ids` added at its end. */
+export function appendTaskTabItems(
+  into: JsonValue | null,
+  from: JsonValue | null,
+  ids: ReadonlySet<string>,
+): JsonValue | null {
+  if (!isRecord(into) || !Array.isArray(into.items)) return into;
+  const items = isRecord(from) && Array.isArray(from.items) ? from.items : [];
+  const held = items.filter((item) => {
+    const id =
+      isRecord(item) && item.kind === "tab" ? taskTabId(item.ref) : null;
+    return id !== null && ids.has(id);
+  });
+  return { ...into, items: [...into.items, ...held] };
+}
+
 /** The renderer can send the strip and the open tabs in either order. */
 export function reconcileTaskTabLayout(
   snapshot: PerWindowSnapshot,

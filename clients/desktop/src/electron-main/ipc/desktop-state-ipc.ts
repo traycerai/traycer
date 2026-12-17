@@ -240,6 +240,8 @@ export function registerDesktopStateIpc(
   const windowOf = (event: IpcMainInvokeEvent): string | null =>
     bridge.windowRegistry.getRecordByWebContentsId(event.sender.id)?.windowId ??
     null;
+  /** The window that sent each Clear still being accepted. */
+  const clearingWindows = new Map<string, string>();
 
   // Judged in the operation's own turn, so a write that waited behind a
   // sign-out, a switch or a clear is refused even though it arrived first.
@@ -466,15 +468,19 @@ export function registerDesktopStateIpc(
 
   bridge.handleInvoke(
     RunnerHostInvoke.desktopStateClear,
-    async (_event, raw): Promise<DesktopStateClearResult> => {
+    async (event, raw): Promise<DesktopStateClearResult> => {
       const request = clearSchema.parse(raw);
+      const windowId = windowOf(event);
+      if (windowId !== null) clearingWindows.set(request.requestId, windowId);
       // The clear is accepted and proven first, so a refused clear deletes
       // nothing. Real tabs' remote partitions go next, guests closed, data and
       // index rows proven on disk, before the reply, so a reply still means
       // they are gone too. Then this desktop names itself anew to every home.
       // The primary jar is not touched here, so neither are the sign-outs from
       // it a home has not answered: each stays held until its home answers.
-      const done = await service.clear({ requestId: request.requestId });
+      const done = await service
+        .clear({ requestId: request.requestId })
+        .finally(() => clearingWindows.delete(request.requestId));
       const reply = { ...done, admission: accounts.current() };
       await removeRemotePartitions(() => true);
       await renewRemotePartitionWriterId();
@@ -565,6 +571,14 @@ export function registerDesktopStateIpc(
             error: loggableError(error),
           });
         });
+        // Under the admission the Clear was accepted in, as main emptied it.
+        const pressed = clearingWindows.get(change.requestId);
+        if (pressed !== undefined)
+          windows?.clearPressedWindow(pressed).catch((error: unknown) => {
+            log.error("[desktop-state] could not clear the pressing window", {
+              error: loggableError(error),
+            });
+          });
         accounts.renew(change.revision);
       }
       publishChange(bridge, accounts, change);

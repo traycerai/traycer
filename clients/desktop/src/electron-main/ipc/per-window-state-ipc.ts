@@ -117,8 +117,8 @@ export function registerPerWindowStateIpc(bridge: RunnerIpcBridge): void {
       log.warn("[runner-ipc] perWindowState.clear from unknown window", {});
       return;
     }
-    // The accepted Clear already emptied every account window. Replaying
-    // this delayed renderer call could erase a later account's fresh work.
+    // The accepted Clear emptied the pressing window and every window's drafts.
+    // Replaying this delayed renderer call could erase a later account's work.
     if (bridge.perWindowState.requiresLandingAdmission()) return;
     const current = bridge.perWindowState.get(windowId);
     const { revision: _revision, ...empty } = createEmptyPerWindowSnapshot();

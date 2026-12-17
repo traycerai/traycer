@@ -111,6 +111,7 @@ let admittedLandingRoute: string | null = null;
 let admittedLandingAdmission: number | null = null;
 let admittedLandingClearRevision = 0;
 let appliedLandingAdmission: number | null = null;
+let accountScopedLanding = false;
 interface AppliedPendingLandingDraft {
   readonly id: string;
   readonly admission: number;
@@ -225,6 +226,8 @@ export function observeDesktopLandingRoute(
   snapshot: DesktopPerWindowSnapshot,
 ): void {
   const applied = snapshot.landingAdmissionId ?? null;
+  if (snapshot.landingRoutePending === true || applied !== null)
+    accountScopedLanding = true;
   let changed = appliedLandingAdmission !== applied;
   appliedLandingAdmission = applied;
   if (changed) activeController?.offerDeclinedWrite();
@@ -821,6 +824,7 @@ export function clearDesktopTabsPersistence(): void {
   admittedLandingAdmission = null;
   admittedLandingClearRevision = 0;
   appliedLandingAdmission = null;
+  accountScopedLanding = false;
   appliedPendingLandingDraft = null;
   startupNavigation = false;
   startupNavigationId = 0;
@@ -925,7 +929,7 @@ function createDesktopTabsPersistenceController(
     );
     // A new account can already be installed while the strip still shows the old one.
     if (
-      desktopWriteAdmission() !== null &&
+      (accountScopedLanding || desktopWriteAdmission() !== null) &&
       (landingAdmission === null ||
         landingAdmission !== appliedLandingAdmission)
     ) {
@@ -1030,6 +1034,7 @@ function createDesktopTabsPersistenceController(
         configureDesktopTabsAuthority(false);
       } else {
         acknowledgedSequence = Math.max(acknowledgedSequence, sequence);
+        if (pending === null) schedule();
       }
       throw error;
     });

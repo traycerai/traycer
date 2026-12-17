@@ -1,5 +1,5 @@
 import { landingDraftContentFingerprint } from "@traycer-clients/shared/landing-send-operations";
-import { reconcileTaskTabLayout } from "./task-tab-layout";
+import { appendTaskTabItems, reconcileTaskTabLayout } from "./task-tab-layout";
 import { savedJsonEquals } from "../app/json-file-store";
 import { credentialAccountHash } from "@traycer/protocol/config/credentials-wal";
 import { isRecord } from "../browser-view/guards";
@@ -554,9 +554,12 @@ export class DesktopStateStore {
       this.sealLandingAccount();
       changed = true;
     }
-    if (this.payload.landingByAccount?.[hash] !== undefined) {
+    const section = this.payload.landingByAccount?.[hash];
+    if (section !== undefined) {
       const sections = { ...this.payload.landingByAccount };
-      delete sections[hash];
+      const kept = accountSectionTasks(section);
+      if (kept === undefined) delete sections[hash];
+      else sections[hash] = kept;
       this.payload = { ...this.payload, landingByAccount: sections };
       changed = true;
     }
@@ -568,8 +571,8 @@ export class DesktopStateStore {
       changed = true;
     }
     if (changed || this.unread !== null) {
-      // A late read drops retired accounts' landing sections before they are
-      // written or served.
+      // A late read strips retired accounts' landing drafts before they are
+      // written or served, while keeping their task windows.
       this.dirty = true;
       this.changes += 1;
     }
@@ -631,11 +634,15 @@ export class DesktopStateStore {
         throw error;
       }
       const payload = recoverWindowArchive(raw);
-      const landingByAccount = Object.fromEntries(
-        Object.entries(payload.landingByAccount ?? {}).filter(
-          ([hash]) => !this.retiredAccounts.has(hash),
-        ),
-      );
+      const landingByAccount: Record<string, AccountLandingSection> = {};
+      for (const [hash, section] of Object.entries(
+        payload.landingByAccount ?? {},
+      )) {
+        const kept = this.retiredAccounts.has(hash)
+          ? accountSectionTasks(section)
+          : section;
+        if (kept !== undefined) landingByAccount[hash] = kept;
+      }
       const text = JSON.stringify({ ...payload, landingByAccount }, null, 2);
       if (!savedJsonEquals(raw, text)) await this.writeWindowFile(path, text);
     }
@@ -1052,7 +1059,7 @@ export class DesktopStateStore {
         ? mergeLandingWindow(splitAccountWindow(neutral).landing, landing)
         : landing;
       const own = merged.tasks ?? neutral;
-      const tasks = own.epicTabs.length > 0 ? own : (unowned[id] ?? own);
+      const tasks = withHeldTabs(own, unowned[id]);
       windows[id] = {
         ...neutral,
         ...tasks,
@@ -1747,8 +1754,7 @@ export class DesktopStateStore {
 
   /** `keepLanding` keeps the mounted account's drafts under this window. */
   deleteWindowSnapshot(windowId: string, keepLanding: boolean): void {
-    // The writer also enumerates legacy tasks outside the mounted section.
-    delete this.unownedTasks[windowId];
+    // Tabs saved before accounts stay held until an account takes them.
     this.unread?.closedWindows.add(windowId);
     const windows: Record<string, PerWindowSnapshot> = {
       ...this.payload.windows,
@@ -2273,8 +2279,9 @@ export class DesktopStateStore {
         const inDiskSection = Object.entries(disk.landingByAccount ?? {}).some(
           ([owner, section]) =>
             owner !== this.landingOwner &&
-            !this.retiredAccounts.has(owner) &&
-            hasStoredLandingWindow(section.windows[windowId]),
+            (this.retiredAccounts.has(owner)
+              ? section.windows[windowId]?.tasks !== undefined
+              : hasStoredLandingWindow(section.windows[windowId])),
         );
         if (
           this.landingIsolated &&
@@ -2352,7 +2359,13 @@ export class DesktopStateStore {
           : { pendingLineageWrites }),
       };
     }
-    for (const hash of this.retiredAccounts) delete sections[hash];
+    for (const hash of this.retiredAccounts) {
+      const section = sections[hash];
+      if (section === undefined) continue;
+      const kept = accountSectionTasks(section);
+      if (kept === undefined) delete sections[hash];
+      else sections[hash] = kept;
+    }
     const { pendingLandingWrites: diskPending, ...diskWithoutPending } = disk;
     const pendingLandingWrites = {
       ...diskPending,
@@ -3287,29 +3300,60 @@ function keptLandingRows(
   return saved !== undefined && saved.landingDrafts.length > 0 ? saved : null;
 }
 
+/** What a Clear or account retirement leaves of a section: its task tabs, no drafts. */
+function accountSectionTasks(
+  section: AccountLandingSection,
+): AccountLandingSection | undefined {
+  const windows: Record<string, AccountLandingWindow> = {};
+  for (const [id, { tasks }] of Object.entries(section.windows))
+    if (tasks !== undefined)
+      windows[id] = {
+        tasks,
+        landingDrafts: [],
+        activeLandingDraftId: null,
+        activeRoute: null,
+        placements: [],
+      };
+  return Object.keys(windows).length > 0 ? { windows, lineage: {} } : undefined;
+}
+
 /** What a Clear leaves of each account's section: its task tabs, no drafts. */
 function sectionTasks(
   sections: Readonly<Record<string, AccountLandingSection>>,
 ): Record<string, AccountLandingSection> {
   const kept: Record<string, AccountLandingSection> = {};
   for (const [hash, section] of Object.entries(sections)) {
-    const windows: Record<string, AccountLandingWindow> = {};
-    for (const [id, { tasks }] of Object.entries(section.windows))
-      if (tasks !== undefined)
-        windows[id] = {
-          tasks,
-          landingDrafts: [],
-          activeLandingDraftId: null,
-          activeRoute: null,
-          placements: [],
-        };
-    if (Object.keys(windows).length > 0) kept[hash] = { windows, lineage: {} };
+    const tasks = accountSectionTasks(section);
+    if (tasks !== undefined) kept[hash] = tasks;
   }
   return kept;
 }
 
 function emptyWindowAtRevision(snapshot: PerWindowSnapshot): PerWindowSnapshot {
   return { ...emptyPerWindowSnapshot(), revision: snapshot.revision ?? 0 };
+}
+
+/**
+ * A window's own tasks with the held ones it lacks added after them, the
+ * person's selection kept; the held ones alone when it has no task tab.
+ */
+function withHeldTabs(
+  own: TaskWindow,
+  held: TaskWindow | undefined,
+): TaskWindow {
+  if (held === undefined || own.epicTabs.length === 0) return held ?? own;
+  const ids = new Set(own.epicTabs.map(({ id }) => id));
+  const added = held.epicTabs.filter(({ id }) => !ids.has(id));
+  return {
+    ...own,
+    epicTabs: [...own.epicTabs, ...added],
+    canvasByTabId: { ...held.canvasByTabId, ...own.canvasByTabId },
+    tabStripLayout: appendTaskTabItems(
+      own.tabStripLayout ?? null,
+      held.tabStripLayout ?? null,
+      new Set(added.map(({ id }) => id)),
+    ),
+  };
 }
 
 function taskWindow(snapshot: PerWindowSnapshot): TaskWindow | undefined {

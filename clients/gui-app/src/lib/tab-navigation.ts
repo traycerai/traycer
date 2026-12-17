@@ -107,6 +107,10 @@ export {
 
 type NavigateFn = UseNavigateResult<string>;
 type HistoryAction = "PUSH" | "REPLACE" | "BACK" | "FORWARD" | "GO";
+
+function isHistoryStepAction(action: HistoryAction): boolean {
+  return action === "BACK" || action === "FORWARD" || action === "GO";
+}
 type CorrectionKind = "repair-replace" | "external-replace" | "landing-replace";
 
 export type TabNavigationDestination =
@@ -918,7 +922,7 @@ export class TabNavigationController {
       return;
     }
 
-    if (["BACK", "FORWARD", "GO"].includes(action)) {
+    if (isHistoryStepAction(action)) {
       this.establishExternalAuthority();
       // The one caller that is a STEP: the user moved through their own
       // history. Every other path into the resolver is the app arriving

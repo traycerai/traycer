@@ -1033,6 +1033,67 @@ function recordingBridge(
 // The admission this binds stays observed for the rest of the file's module
 // state, so these cases stay last.
 describe("desktop tabs persistence before the landing admission is agreed", () => {
+  // First: no admission has been observed yet in this file's module state.
+  it("sends no tab write before any admission, and writes it once under the admission applied later", async () => {
+    expect(preferenceStorage.desktopWriteAdmission()).toBeNull();
+    const { tabA, tabB } = openTwoEpicTabs();
+    useTabsStore.getState().setStripOrder([
+      { kind: "epic", id: tabA },
+      { kind: "epic", id: tabB },
+    ]);
+    useTabsStore.getState().focusRef({ kind: "epic", id: tabA });
+    const updates: DesktopPerWindowStatePatch[] = [];
+    let revision = 0;
+    installDesktopTabsPersistence(
+      {
+        perWindowState: {
+          get: () => Promise.resolve(emptySnapshot()),
+          capabilities: () => Promise.resolve(CAPABILITIES),
+          // As main: a tab write without the window's admission is refused.
+          update: (patch) => {
+            updates.push(patch);
+            if (patch.landingAdmissionId === undefined)
+              return Promise.resolve({
+                capabilities: CAPABILITIES,
+                revision,
+                landingRejected: true,
+              });
+            revision += 1;
+            return Promise.resolve({ capabilities: CAPABILITIES, revision });
+          },
+          onChange: () => ({ dispose: () => undefined }),
+        },
+      },
+      0,
+    );
+    observeDesktopLandingRoute({
+      ...emptySnapshot(),
+      landingRoutePending: true,
+    });
+
+    updateDesktopTabsActiveRoute("/epics/epic-a/tab-a");
+    useTabsStore.getState().focusRef({ kind: "epic", id: tabB });
+    updateDesktopTabsActiveRoute("/epics/epic-b/tab-b");
+    await vi.advanceTimersByTimeAsync(100);
+    expect(updates).toEqual([]);
+
+    const admission = await bindAdmittedAccount("tabs-admission-account");
+    observeDesktopLandingRoute({
+      ...emptySnapshot(),
+      landingAdmissionId: admission,
+    });
+    await vi.advanceTimersByTimeAsync(100);
+
+    expect(updates).toHaveLength(1);
+    expect(updates[0]).toMatchObject({
+      activeRoute: "/epics/epic-b/tab-b",
+      tabStripLayout: { activeItemId: "tab:epic:tab-b" },
+      landingAdmissionId: admission,
+    });
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(updates).toHaveLength(1);
+  });
+
   it("writes a change made before the admission was agreed, once, when the agreed admission arrives", async () => {
     const admission = await bindAdmittedAccount("tabs-admission-account");
     const { tabA, tabB } = openTwoEpicTabs();

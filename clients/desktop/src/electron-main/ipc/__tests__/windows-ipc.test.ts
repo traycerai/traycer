@@ -2,10 +2,19 @@ import { createHash } from "node:crypto";
 import { EventEmitter } from "node:events";
 import { isDeepStrictEqual } from "node:util";
 import { credentialAccountHash } from "@traycer/protocol/config/credentials-wal";
+import type { RemovedAccountCredentials } from "@traycer/protocol/config/credentials-mutation";
+import type {
+  AccountCredentialDeletion,
+  CredentialsMigrationOutcome,
+  SignInSaveResult,
+  StoredCredentials,
+  TokenRotateResult,
+} from "@traycer-clients/shared/platform/runner-host";
 import {
   chatRecoveryDraftId,
   type LandingSendsRequest,
 } from "@traycer-clients/shared/landing-send-operations";
+import { bindDesktopAccountRetirement } from "../../desktop-state/desktop-account-retirement";
 import { LandingSendStore } from "../../desktop-state/landing-send-store";
 import {
   nodeUndeliveredSendsFs,
@@ -34,6 +43,7 @@ import {
 } from "../../../ipc-contracts/ipc-channels";
 import type { DesktopPublishedHostSnapshot } from "../../../ipc-contracts/host-types";
 import type {
+  IpcAuthTokenStore,
   IpcManagedWindow,
   IpcWindowRecord,
   IpcWindowRegistry,
@@ -46,6 +56,7 @@ import {
   type PerWindowStateChange,
 } from "../../windows/per-window-state";
 import type {
+  JsonValue,
   MarkedDraftMoveRequest,
   PerWindowLandingDraft,
   PerWindowSnapshot,
@@ -533,9 +544,78 @@ function setAccountSession(
   }
 }
 
-async function buildBridgeWithState(
+class SignOutTokenStore implements IpcAuthTokenStore {
+  private readonly removalListeners = new Set<
+    (removed: RemovedAccountCredentials) => void
+  >();
+
+  get(): Promise<StoredCredentials | null> {
+    return Promise.resolve(null);
+  }
+
+  getSignInStorageLow(): boolean {
+    return false;
+  }
+
+  subscribeSignInStorageLow(): () => void {
+    return () => undefined;
+  }
+
+  signIn(): Promise<SignInSaveResult> {
+    return Promise.resolve("saved");
+  }
+
+  rotate(): Promise<TokenRotateResult> {
+    return Promise.resolve({
+      outcome: "deleted",
+      pair: null,
+      rejection: null,
+      diskPressure: null,
+    });
+  }
+
+  delete(): Promise<void> {
+    return Promise.resolve();
+  }
+
+  deleteIfToken(): Promise<"deleted" | "kept"> {
+    return Promise.resolve("kept");
+  }
+
+  deleteIfAccount(): Promise<AccountCredentialDeletion> {
+    return Promise.resolve({ kind: "absent" });
+  }
+
+  onCredentialRemoved(
+    listener: (removed: RemovedAccountCredentials) => void,
+  ): () => void {
+    this.removalListeners.add(listener);
+    return () => {
+      this.removalListeners.delete(listener);
+    };
+  }
+
+  emitRemoved(removed: RemovedAccountCredentials): void {
+    for (const listener of [...this.removalListeners]) listener(removed);
+  }
+
+  subscribe(): () => void {
+    return () => undefined;
+  }
+
+  migrateLegacyCredentials(): Promise<CredentialsMigrationOutcome> {
+    return Promise.resolve("identity-unknown");
+  }
+
+  dispose(): void {
+    this.removalListeners.clear();
+  }
+}
+
+async function buildBridgeWithTokenStore(
   registry: FakeWindowRegistry,
   perWindowState: PerWindowState,
+  authTokenStore: IpcAuthTokenStore | undefined,
 ) {
   const mod = await import("../register-runner-ipc");
   const session = new DesktopAuthSession();
@@ -546,7 +626,7 @@ async function buildBridgeWithState(
     authRedirectUri: null,
     tray: null,
     zoomController: undefined,
-    authTokenStore: undefined,
+    authTokenStore,
     windowRegistry: registry,
     ownership: new EpicWindowOwnership(null),
     perWindowState,
@@ -554,6 +634,13 @@ async function buildBridgeWithState(
     quitState: { isQuitting: () => registry.quitting },
   });
   return { bridge, perWindowState, session };
+}
+
+async function buildBridgeWithState(
+  registry: FakeWindowRegistry,
+  perWindowState: PerWindowState,
+) {
+  return buildBridgeWithTokenStore(registry, perWindowState, undefined);
 }
 
 const RUN_SETTINGS = "traycer-gui-app:composer-run-settings";
@@ -577,10 +664,11 @@ function registerDurableDraftWindows(directory: string) {
   return registerDraftWindows(directory, false, true);
 }
 
-async function registerDraftWindows(
+async function registerDraftWindowsWithTokenStore(
   directory: string,
   followImportIndex: boolean,
   verifiedSession: boolean,
+  authTokenStore: IpcAuthTokenStore | undefined,
 ) {
   const filePath = join(directory, "desktop-windows.json");
   const logger = { info: vi.fn(), warn: vi.fn(), error: vi.fn() };
@@ -602,9 +690,10 @@ async function registerDraftWindows(
   const source = buildWindow();
   registry.add("window-a", 101, source);
   const perWindowState = new PerWindowState(snapshots);
-  const { bridge, session } = await buildBridgeWithState(
+  const { bridge, session } = await buildBridgeWithTokenStore(
     registry,
     perWindowState,
+    authTokenStore,
   );
   const accounts = new DesktopStateAdmissions(session);
   const stopFollowingLandingAccounts = perWindowState.followAccounts(accounts);
@@ -629,6 +718,19 @@ async function registerDraftWindows(
     stopRefreshingVerifiedLanding: () =>
       session.off("change", refreshVerifiedLanding),
   };
+}
+
+async function registerDraftWindows(
+  directory: string,
+  followImportIndex: boolean,
+  verifiedSession: boolean,
+) {
+  return registerDraftWindowsWithTokenStore(
+    directory,
+    followImportIndex,
+    verifiedSession,
+    undefined,
+  );
 }
 
 function draftWindowInvoke(
@@ -1413,13 +1515,15 @@ describe("ownership IPC window admission", () => {
       ).toEqual([{ channel: RunnerHostEvent.ownershipChange, payload: [] }]);
 
       const focus = vi.spyOn(windows.registry, "focusById");
-      await draftWindowInvoke(
-        RunnerHostInvoke.ownershipClaim,
-        202,
-        "unowned-tab",
-        "unowned-epic",
-        admissionId,
-      );
+      await expect(
+        draftWindowInvoke(
+          RunnerHostInvoke.ownershipClaim,
+          202,
+          "unowned-tab",
+          "unowned-epic",
+          admissionId,
+        ),
+      ).resolves.toEqual({ ok: false, unadmitted: true });
       await draftWindowInvoke(
         RunnerHostInvoke.ownershipClaim,
         202,
@@ -1476,6 +1580,71 @@ describe("ownership IPC window admission", () => {
           expect.objectContaining({ tabId: "tab-b", epicId: "epic-b" }),
         ]),
       );
+    } finally {
+      await closeDraftWindows(windows);
+      await rm(directory, { recursive: true, force: true });
+    }
+  });
+
+  it("answers a release refused for a stale admission, and a release sent again under the current one frees the tab for another window", async () => {
+    const directory = await mkdtemp(
+      join(tmpdir(), "traycer-ownership-stale-release-"),
+    );
+    const windows = await registerDraftWindows(directory, true, true);
+    windows.registry.add("window-b", 202, buildWindow());
+    try {
+      await loadDraftPicks(windows, 101);
+      const claimedUnder = windows.accounts.current().admissionId;
+      await expect(
+        draftWindowInvoke(
+          RunnerHostInvoke.ownershipClaim,
+          101,
+          "tab-a",
+          "epic-a",
+          claimedUnder,
+        ),
+      ).resolves.toEqual({ ok: true });
+
+      windows.accounts.renewCurrentAccount();
+      await expect(
+        draftWindowInvoke(
+          RunnerHostInvoke.ownershipRelease,
+          101,
+          "tab-a",
+          claimedUnder,
+        ),
+      ).resolves.toEqual({ released: false });
+      await loadDraftPicks(windows, 202);
+      const current = windows.accounts.current().admissionId;
+      await expect(
+        draftWindowInvoke(
+          RunnerHostInvoke.ownershipClaim,
+          202,
+          "tab-a",
+          "epic-a",
+          current,
+        ),
+      ).resolves.toEqual({ ok: false, currentOwner: "window-a" });
+
+      await loadWindowAccount(windows, 101, ACCOUNT, "rebind-after-renewal");
+      await expect(
+        draftWindowInvoke(
+          RunnerHostInvoke.ownershipRelease,
+          101,
+          "tab-a",
+          current,
+        ),
+      ).resolves.toEqual({ released: true });
+      await expect(
+        draftWindowInvoke(
+          RunnerHostInvoke.ownershipClaim,
+          202,
+          "tab-a",
+          "epic-a",
+          current,
+        ),
+      ).resolves.toEqual({ ok: true });
+      expect(windows.bridge.ownership.getOwner("tab-a")).toBe("window-b");
     } finally {
       await closeDraftWindows(windows);
       await rm(directory, { recursive: true, force: true });
@@ -5935,6 +6104,350 @@ describe("account-aware per-window reset", () => {
         await reopenedStore.flush();
       }
     } finally {
+      await closeDraftWindows(windows);
+      await rm(directory, { recursive: true, force: true });
+    }
+  });
+
+  it("empties the window that pressed an accepted Clear, and leaves another window of the account its tabs", async () => {
+    const directory = await mkdtemp(join(tmpdir(), "traycer-pressed-clear-"));
+    const windows = await registerDraftWindows(directory, true, true);
+    windows.registry.add("window-b", 202, buildWindow());
+    windows.perWindowState.followAcceptedClear(() =>
+      windows.preferences.publishedClearRevision(),
+    );
+    const opened = (name: string) => ({
+      epicTabs: [{ id: `tab-${name}`, epicId: `epic-${name}`, name }],
+      activeTabId: `tab-${name}`,
+      canvasByTabId: { [`tab-${name}`]: { layout: "split" } },
+      tabStripLayout: {
+        version: 2,
+        items: [
+          {
+            kind: "tab",
+            id: `tab:epic:tab-${name}`,
+            ref: { kind: "epic", id: `tab-${name}` },
+          },
+        ],
+      },
+      activeRoute: `/epics/epic-${name}/tab-${name}`,
+      landingDraftEdits: [
+        {
+          kind: "create" as const,
+          draft: buildDraft(`draft-${name}`),
+          clearRevision: windows.preferences.publishedClearRevision(),
+        },
+      ],
+    });
+    try {
+      for (const senderId of [101, 202])
+        await loadWindowAccount(windows, senderId, ACCOUNT, `bind-${senderId}`);
+      await admittedWindowUpdate(windows, 101, opened("a"));
+      await admittedWindowUpdate(windows, 202, opened("b"));
+
+      expect(
+        await draftWindowInvoke(RunnerHostInvoke.desktopStateClear, 101, {
+          requestId: "clear-pressed-in-window-a",
+        }),
+      ).toMatchObject({ revision: expect.any(Number) });
+      for (const senderId of [101, 202])
+        await loadWindowAccount(
+          windows,
+          senderId,
+          ACCOUNT,
+          `rebind-${senderId}`,
+        );
+
+      const emptied = {
+        epicTabs: [],
+        activeTabId: null,
+        canvasByTabId: {},
+        tabStripLayout: null,
+        activeRoute: null,
+        landingDrafts: [],
+      };
+      expect(
+        await draftWindowInvoke(RunnerHostInvoke.perWindowStateGet, 101),
+      ).toMatchObject(emptied);
+      const kept = {
+        epicTabs: opened("b").epicTabs,
+        canvasByTabId: opened("b").canvasByTabId,
+        activeRoute: opened("b").activeRoute,
+        landingDrafts: [],
+      };
+      expect(
+        await draftWindowInvoke(RunnerHostInvoke.perWindowStateGet, 202),
+      ).toMatchObject(kept);
+
+      await windows.snapshots.flush();
+      const reopenedStore = new DesktopStateStore({
+        filePath: join(directory, "desktop-windows.json"),
+        logger: { warn: vi.fn(), error: vi.fn() },
+      });
+      await reopenedStore.load();
+      const reopened = await bindReopenedLandingAccount(
+        reopenedStore,
+        "window-a",
+        ACCOUNT,
+      );
+      try {
+        expect(reopened.state.get("window-a")).toMatchObject(emptied);
+        expect(reopenedStore.getWindowSnapshots()["window-b"]).toMatchObject(
+          kept,
+        );
+      } finally {
+        reopened.dispose();
+        await reopenedStore.flush();
+      }
+    } finally {
+      await closeDraftWindows(windows);
+      await rm(directory, { recursive: true, force: true });
+    }
+  });
+
+  it("keeps task tabs, strip layout, canvases and route through live sign-out for the returning account, hides them from another account, and clears them on Clear", async () => {
+    const directory = await mkdtemp(join(tmpdir(), "traycer-signout-tabs-"));
+    const tokenStore = new SignOutTokenStore();
+    const windows = await registerDraftWindowsWithTokenStore(
+      directory,
+      true,
+      true,
+      tokenStore,
+    );
+    windows.perWindowState.followAcceptedClear(() =>
+      windows.preferences.publishedClearRevision(),
+    );
+    const undelivered = new UndeliveredSendsStore({
+      directory,
+      fs: nodeUndeliveredSendsFs,
+      clock: systemDesktopStateClock,
+      logger: { info: vi.fn(), warn: vi.fn(), error: vi.fn() },
+      ledger: windows.preferences,
+    });
+    undelivered.load();
+    const landing = new LandingSendStore({
+      directory,
+      fs: nodeUndeliveredSendsFs,
+      clock: systemDesktopStateClock,
+      logger: { info: vi.fn(), warn: vi.fn(), error: vi.fn() },
+      ledger: windows.preferences,
+    });
+    landing.load();
+    const stopRetirement = bindDesktopAccountRetirement(
+      windows.preferences,
+      windows.session,
+      {
+        undelivered,
+        landing,
+        windows: windows.snapshots,
+        liveWindows: () => windows.perWindowState,
+      },
+    );
+    const epicItem = {
+      kind: "tab",
+      id: "tab:epic:tab-a",
+      ref: { kind: "epic", id: "tab-a" },
+    } satisfies JsonValue;
+    const draftItem = {
+      kind: "tab",
+      id: "tab:draft:draft-a",
+      ref: { kind: "draft", id: "draft-a" },
+    } satisfies JsonValue;
+    const mixedLayout = {
+      version: 2,
+      items: [epicItem, draftItem],
+      activeItemId: "tab:epic:tab-a",
+      systemTabs: { history: null, settings: null },
+      activationHistory: [
+        { kind: "epic", id: "tab-a" },
+        { kind: "draft", id: "draft-a" },
+      ],
+    } satisfies JsonValue;
+    const neutralLayout = {
+      version: 2,
+      items: [epicItem],
+      activeItemId: "tab:epic:tab-a",
+      systemTabs: { history: null, settings: null },
+      activationHistory: [{ kind: "epic", id: "tab-a" }],
+    } satisfies JsonValue;
+    const expectedTasks = {
+      epicTabs: [{ id: "tab-a", epicId: "epic-a", name: "Alpha" }],
+      activeTabId: "tab-a",
+      canvasByTabId: { "tab-a": { layout: "split" } },
+      tabStripLayout: neutralLayout,
+      activeRoute: "/epics/epic-a/tab-a",
+    };
+    const emptied = {
+      epicTabs: [],
+      activeTabId: null,
+      canvasByTabId: {},
+      tabStripLayout: null,
+      activeRoute: null,
+      landingDrafts: [],
+      activeLandingDraftId: null,
+    };
+    try {
+      await loadWindowAccount(windows, 101, ACCOUNT, "bind-alice-signout");
+      await admittedWindowUpdate(windows, 101, {
+        ...expectedTasks,
+        tabStripLayout: mixedLayout,
+        activeLandingDraftId: "draft-a",
+        landingDraftEdits: [
+          {
+            kind: "create",
+            draft: buildDraft("draft-a"),
+            clearRevision: windows.preferences.publishedClearRevision(),
+          },
+        ],
+      });
+      await windows.snapshots.flush();
+      const windowsPath = join(directory, "desktop-windows.json");
+      expect(
+        JSON.parse(await readFile(windowsPath, "utf8")).landingByAccount[
+          credentialAccountHash(ACCOUNT)
+        ].windows["window-a"],
+      ).toMatchObject({
+        landingDrafts: [{ id: "draft-a" }],
+        activeLandingDraftId: "draft-a",
+        placements: [{ ref: { kind: "draft", id: "draft-a" } }],
+      });
+
+      tokenStore.emitRemoved({
+        accountId: ACCOUNT,
+        token: "fixture",
+        legacyEmail: "",
+      });
+      await windows.preferences.flush();
+      expect(windows.preferences.sharedAccountRecordsReady()).toBe(true);
+      expect(windows.session.get().status).toBe("signed-out");
+      expect(
+        await draftWindowInvoke(RunnerHostInvoke.perWindowStateGet, 101),
+      ).toMatchObject(emptied);
+
+      const savedAfterSignOut = await readFile(windowsPath, "utf8");
+      expect(savedAfterSignOut).not.toContain("draft-a");
+      expect(JSON.parse(savedAfterSignOut)).toMatchObject({
+        windows: { "window-a": emptied },
+        landingByAccount: {
+          [credentialAccountHash(ACCOUNT)]: {
+            windows: {
+              "window-a": {
+                tasks: expectedTasks,
+                landingDrafts: [],
+                activeLandingDraftId: null,
+                activeRoute: null,
+                placements: [],
+              },
+            },
+            lineage: {},
+          },
+        },
+      });
+
+      // Another account signing in while Alice is signed out does not see
+      // Alice's kept tabs, strip layout, canvases or route (in-session or cold).
+      setAccountSession(windows.session, "bob", "fixture-bob", true);
+      await loadWindowAccount(windows, 101, "bob", "bind-bob-after-signout");
+      expect(
+        await draftWindowInvoke(RunnerHostInvoke.perWindowStateGet, 101),
+      ).toMatchObject(emptied);
+
+      const coldBobStore = new DesktopStateStore({
+        filePath: windowsPath,
+        logger: { warn: vi.fn(), error: vi.fn() },
+      });
+      await coldBobStore.load();
+      const coldBob = await bindReopenedLandingAccount(
+        coldBobStore,
+        "window-a",
+        "bob",
+      );
+      try {
+        expect(coldBob.state.get("window-a")).toMatchObject(emptied);
+        expect(coldBobStore.getRestorableWindowEntries()).toEqual([]);
+      } finally {
+        coldBob.dispose();
+        await coldBobStore.flush();
+      }
+
+      // Alice returning gets her tabs, strip layout, canvases and route back
+      // (in-session and on a cold start), without her retired draft/placements.
+      setAccountSession(windows.session, ACCOUNT, "fixture-alice-return", true);
+      await loadWindowAccount(windows, 101, ACCOUNT, "bind-alice-return");
+      expect(
+        await draftWindowInvoke(RunnerHostInvoke.perWindowStateGet, 101),
+      ).toMatchObject({
+        ...expectedTasks,
+        landingDrafts: [],
+        activeLandingDraftId: null,
+        landingPlacements: [],
+      });
+
+      const coldAliceStore = new DesktopStateStore({
+        filePath: windowsPath,
+        logger: { warn: vi.fn(), error: vi.fn() },
+      });
+      await coldAliceStore.load();
+      const coldAlice = await bindReopenedLandingAccount(
+        coldAliceStore,
+        "window-a",
+        ACCOUNT,
+      );
+      try {
+        expect(
+          coldAliceStore
+            .getRestorableWindowEntries()
+            .map(({ windowId }) => windowId),
+        ).toEqual(["window-a"]);
+        expect(coldAlice.state.get("window-a")).toMatchObject({
+          ...expectedTasks,
+          landingDrafts: [],
+          activeLandingDraftId: null,
+          landingPlacements: [],
+        });
+      } finally {
+        coldAlice.dispose();
+        await coldAliceStore.flush();
+      }
+
+      // Pressing Clear local data in Alice's window after she returns removes
+      // her kept tabs, strip layout, canvases and route (in-session and cold).
+      expect(
+        await draftWindowInvoke(RunnerHostInvoke.desktopStateClear, 101, {
+          requestId: "clear-alice-after-signout-return",
+        }),
+      ).toMatchObject({ revision: expect.any(Number) });
+      await loadWindowAccount(
+        windows,
+        101,
+        ACCOUNT,
+        "rebind-alice-after-clear",
+      );
+      expect(
+        await draftWindowInvoke(RunnerHostInvoke.perWindowStateGet, 101),
+      ).toMatchObject(emptied);
+
+      await windows.snapshots.flush();
+      const coldClearedStore = new DesktopStateStore({
+        filePath: windowsPath,
+        logger: { warn: vi.fn(), error: vi.fn() },
+      });
+      await coldClearedStore.load();
+      const coldCleared = await bindReopenedLandingAccount(
+        coldClearedStore,
+        "window-a",
+        ACCOUNT,
+      );
+      try {
+        expect(coldCleared.state.get("window-a")).toMatchObject(emptied);
+      } finally {
+        coldCleared.dispose();
+        await coldClearedStore.flush();
+      }
+    } finally {
+      stopRetirement();
+      landing.dispose();
+      undelivered.dispose();
       await closeDraftWindows(windows);
       await rm(directory, { recursive: true, force: true });
     }

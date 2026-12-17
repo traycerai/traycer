@@ -1,14 +1,12 @@
 import type { HistoryState } from "@tanstack/react-router";
-import { v4 as uuidv4 } from "uuid";
 import { captureAccountWriteLifetime } from "@/lib/persist/preference-storage";
-// History clones state. Stamp the existing scope with an opaque name.
-const scopeNames = new WeakMap<object, string>();
 
-export function historyStamp(): HistoryState & { historySearchScope: string } {
-  const { scope } = captureAccountWriteLifetime();
-  const name = scopeNames.get(scope) ?? uuidv4();
-  scopeNames.set(scope, name);
-  return { historySearchScope: name };
+// An entry is stamped with the account it was made under, so the same account
+// finds its filters again after signing out and back in within one session.
+export function historyStamp(): HistoryState & {
+  historySearchScope: string | null;
+} {
+  return { historySearchScope: captureAccountWriteLifetime().accountId };
 }
 
 export function isStaleHistory(
@@ -18,9 +16,9 @@ export function isStaleHistory(
   const state = location?.state;
   if (!state || typeof state !== "object" || !("historySearchScope" in state))
     return false;
-  const current = captureAccountWriteLifetime();
-  return (
-    (owner !== undefined && current.accountId !== owner) ||
-    state.historySearchScope !== scopeNames.get(current.scope)
-  );
+  const { accountId } = captureAccountWriteLifetime();
+  // The route loads once before the window binds its account.
+  if (owner !== undefined && accountId !== null && accountId !== owner)
+    return true;
+  return state.historySearchScope !== (owner === undefined ? accountId : owner);
 }

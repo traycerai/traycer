@@ -353,6 +353,38 @@ describe("retained History across account-scoped Back", () => {
     ).toBe(true);
   });
 
+  it("keeps the committed search through Back after the same account signs out and in again", async () => {
+    const owner = { current: historyOwners.first };
+    bindAccountPreferences({ accountId: owner.current, legacyEmail: null });
+    const { router } = await mountHistoryRouter(owner);
+
+    commitVisibleQuery();
+    await act(async () => {
+      await settleRouterLoad(router, "committing History search");
+    });
+    await act(async () => {
+      await bounded(
+        router.navigate({ href: "/epics/target-epic/tab-2" }),
+        "leaving History",
+      );
+    });
+    act(() => bindAccountPreferences(null));
+    act(() =>
+      bindAccountPreferences({ accountId: owner.current, legacyEmail: null }),
+    );
+    act(() => router.history.back());
+    await act(async () => {
+      await settleRouterLoad(router, "Back after signing in again");
+    });
+
+    expect(router.state.location.pathname).toBe("/epics");
+    expect(parseHistorySearch(router.state.location.search)).toMatchObject({
+      query: outgoingQuery,
+      ownershipScopes: ["shared"],
+    });
+    expect(screen.getByTestId("history-query").textContent).toBe(outgoingQuery);
+  });
+
   it("rejects switched-owner Back before the retained surface or prefetch can reuse the outgoing search", async () => {
     const owner = { current: historyOwners.first };
     bindAccountPreferences({ accountId: owner.current, legacyEmail: null });
@@ -387,7 +419,9 @@ describe("retained History across account-scoped Back", () => {
 
     const beforeGuard = harness.getPreGuardObservation();
     expect(beforeGuard).not.toBeNull();
-    expect(beforeGuard?.backHref).toContain(`historyQuery=${outgoingQuery}`);
+    expect(beforeGuard?.backHref).not.toContain(
+      `historyQuery=${outgoingQuery}`,
+    );
     expect(beforeGuard?.host === retainedHost).toBe(true);
     expect(beforeGuard?.hostHref).toBe(beforeGuard?.backHref);
     expect.soft(beforeGuard?.visibleQuery).not.toBe(outgoingQuery);

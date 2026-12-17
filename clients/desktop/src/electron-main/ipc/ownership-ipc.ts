@@ -31,9 +31,9 @@ export function registerOwnershipIpc(bridge: RunnerIpcBridge): void {
         return { ok: false, currentOwner: "" };
       }
       if (!canChange(windowId, admission))
-        return { ok: false, currentOwner: "" };
+        return { ok: false, unadmitted: true };
       const result = bridge.ownership.claim(tabId, epicId, windowId);
-      if (!result.ok) {
+      if ("currentOwner" in result) {
         bridge.windowRegistry.focusById(result.currentOwner);
       }
       return result;
@@ -47,10 +47,12 @@ export function registerOwnershipIpc(bridge: RunnerIpcBridge): void {
       const windowId = bridge.resolveSenderWindowId(event);
       if (windowId === null) {
         log.warn("[runner-ipc] ownership.release from unknown window", {});
-        return;
+        return { released: false };
       }
-      if (canChange(windowId, admission))
-        bridge.ownership.release(tabId, windowId);
+      // A refusal is answered, so the window sends it again once admitted.
+      if (!canChange(windowId, admission)) return { released: false };
+      bridge.ownership.release(tabId, windowId);
+      return { released: true };
     },
   );
 

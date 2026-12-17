@@ -856,6 +856,42 @@ function entryRows(value: string | null): readonly unknown[] {
     : [];
 }
 
+function entryState(value: string | null): Record<string, unknown> {
+  const parsed: unknown = value === null ? null : JSON.parse(value);
+  return isRecord(parsed) && isRecord(parsed.state) ? parsed.state : {};
+}
+
+/**
+ * `own` with what the shared entry kept beside its rows: the host drafts it
+ * listed without a cached row, and its selection when that draft is adopted.
+ */
+function withSharedView(
+  own: string | null,
+  shared: string | null,
+  adopted: ReadonlySet<string | null>,
+): { readonly value: string; readonly carried: boolean } {
+  const into = entryState(own);
+  const from = entryState(shared);
+  const listed = (state: Record<string, unknown>): readonly unknown[] =>
+    Array.isArray(state.omittedDrafts) ? state.omittedDrafts : [];
+  const known = new Set([...entryRows(own), ...listed(into)].map(rowId));
+  const added = listed(from).filter((row) => !known.has(rowId(row)));
+  const pick = (key: string): unknown =>
+    into[key] ?? (adopted.has(rowId({ id: from[key] })) ? from[key] : null);
+  return {
+    value: JSON.stringify({
+      version: CURRENT_PERSIST_VERSION,
+      state: {
+        ...into,
+        omittedDrafts: [...listed(into), ...added],
+        activeDraftId: pick("activeDraftId"),
+        resumeDraftId: pick("resumeDraftId"),
+      },
+    }),
+    carried: added.length > 0,
+  };
+}
+
 /** The account a row names: its New task mark, else its returned sandbox's. */
 function rowAccount(row: unknown): unknown {
   if (!isRecord(row)) return null;
@@ -871,7 +907,8 @@ function rowAccount(row: unknown): unknown {
 // pass repeated or cut short between the writes makes no second copy.
 function adoptSharedLandingDrafts(name: string): void {
   const shared = LANDING_DRAFT_PERSIST_KEY;
-  const rows = entryRows(readDraftEntry(shared));
+  const sharedEntry = readDraftEntry(shared);
+  const rows = entryRows(sharedEntry);
   if (rows.length === 0) return;
   const own = readDraftEntry(name);
   const held = new Set(entryRows(own).map(rowId));
@@ -879,8 +916,9 @@ function adoptSharedLandingDrafts(name: string): void {
     [null, browserOwner].some((account) => account === rowAccount(row)),
   );
   const fresh = taken.filter((row) => !held.has(rowId(row)));
-  const merged = joinDeviceOnlyDrafts(own, JSON.stringify(fresh));
-  if (fresh.length > 0 && merged !== null)
+  const view = withSharedView(own, sharedEntry, new Set(taken.map(rowId)));
+  const merged = joinDeviceOnlyDrafts(view.value, JSON.stringify(fresh));
+  if ((fresh.length > 0 || view.carried) && merged !== null)
     landingDraftStorage.setItem(name, merged);
   const left = rows.filter((row) => !taken.includes(row));
   const rest = joinDeviceOnlyDrafts(null, JSON.stringify(left));
@@ -3496,11 +3534,45 @@ useAuthStore.subscribe((auth) => {
       error: describeLogError(error),
     });
   }
+  if (browserOwner !== null && !savedForAccount(browserOwner))
+    unsavedByAccount.set(browserOwner, landingDraftView());
   resetLandingDraftsForAccountChange();
   browserOwner = next;
   useLandingDraftStore.persist.setOptions({ name: landingDraftKey(next) });
-  if (next !== null) void useLandingDraftStore.persist.rehydrate();
+  if (next !== null)
+    void useLandingDraftStore.persist.rehydrate().then(() => {
+      const kept = unsavedByAccount.get(next);
+      unsavedByAccount.delete(next);
+      if (kept !== undefined && browserOwner === next)
+        useLandingDraftStore.setState(kept);
+    });
 });
+
+// A full storage cannot save an account's last edits at a switch. They stay
+// in this tab under that account, out of the store, until it signs in again.
+const unsavedByAccount = new Map<string, Partial<LandingDraftStoreState>>();
+
+function landingDraftView(): Partial<LandingDraftStoreState> {
+  const { drafts, omittedDrafts, activeDraftId, resumeDraftId } =
+    useLandingDraftStore.getState();
+  return { drafts, omittedDrafts, activeDraftId, resumeDraftId };
+}
+
+function savedForAccount(owner: string): boolean {
+  const { partialize, version } = useLandingDraftStore.persist.getOptions();
+  try {
+    landingDraftStorage.setItem(
+      landingDraftKey(owner),
+      JSON.stringify({
+        state: partialize?.(useLandingDraftStore.getState()),
+        version,
+      }),
+    );
+    return true;
+  } catch {
+    return false;
+  }
+}
 
 // A clear in any window empties this window's landing drafts, and the
 // subscription above removes them from the main process's copy of the window.

@@ -164,9 +164,14 @@ import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
 import { TITLE_GENERATION_PENDING_TIMEOUT_MS } from "@/stores/epics/canvas/canvas-title-timers";
 import {
   claimDesktopEpicOwnership,
+  currentOwnershipAdmission,
   getDesktopEpicOwnershipBridge,
   releaseDesktopEpicOwnership,
 } from "@/lib/windows/desktop-epic-ownership";
+import {
+  desktopRestoredRouteRevision,
+  subscribeDesktopRestoredRoute,
+} from "@/stores/tabs/desktop-tabs-persistence";
 import {
   attributeEpicSessionTransportClose,
   getEpicSessionHandleHostId,
@@ -732,6 +737,8 @@ function createEpicSessionController(): EpicSessionController {
   const surfaces = new Map<string, Set<string>>();
   const listeners = new Set<() => void>();
   const deniedListeners = new Set<(epicId: string, tabId: string) => void>();
+  /** Tab ids whose release main refused for want of an admission. */
+  const refusedReleases = new Set<string>();
   const returnPauseLifecycle = createReturnPauseLifecycle();
   let environment: EpicSessionControllerEnvironment | null = null;
   /**
@@ -1229,6 +1236,7 @@ function createEpicSessionController(): EpicSessionController {
     // long-lived controller has no effect cleanup to cancel this continuation
     // when the identity it was issued under ends.
     const issuedEpoch = authEpoch;
+    const issuedRoute = desktopRestoredRouteRevision();
     void claimDesktopEpicOwnership(tabId, entry.epicId).then((claim) => {
       const live = entries.get(entry.epicId);
       const current = live?.tabs.get(tabId);
@@ -1244,8 +1252,7 @@ function createEpicSessionController(): EpicSessionController {
           live === entry &&
           current !== undefined &&
           (current.ownership === "claiming" || current.ownership === "claimed");
-        if (claim.ok && !heldByNewer)
-          void releaseDesktopEpicOwnership(tabId, claim.admission);
+        if (claim.ok && !heldByNewer) sendRelease(tabId, claim.admission);
         return;
       }
       if (claim.ok) {
@@ -1253,6 +1260,13 @@ function createEpicSessionController(): EpicSessionController {
         membership.claimAdmission = claim.admission;
         membership.ownership = "claimed";
         requestReconcile(entry.epicId);
+        return;
+      }
+      if ("unadmitted" in claim) {
+        // Main had no admission for it yet: claimed again once one is applied.
+        membership.ownership = "unclaimed";
+        if (issuedRoute !== desktopRestoredRouteRevision())
+          requestReconcile(entry.epicId);
         return;
       }
       membership.ownership = "denied";
@@ -1380,7 +1394,34 @@ function createEpicSessionController(): EpicSessionController {
   function releaseTabClaim(tabId: string, membership: TabMembership): void {
     if (membership.claimHeld) {
       membership.claimHeld = false;
-      void releaseDesktopEpicOwnership(tabId, membership.claimAdmission);
+      sendRelease(tabId, membership.claimAdmission);
+    }
+  }
+
+  /**
+   * A release main refused for want of an admission leaves this window the
+   * tab's owner there, so it is kept and sent again once one is applied.
+   */
+  function sendRelease(tabId: string, admission: number | undefined): void {
+    const issuedRoute = desktopRestoredRouteRevision();
+    void releaseDesktopEpicOwnership(tabId, admission).then((result) => {
+      if (result === undefined || result.released) return;
+      refusedReleases.add(tabId);
+      // Refused after an admission was already applied: no later one comes.
+      if (issuedRoute !== desktopRestoredRouteRevision())
+        resendRefusedReleases();
+    });
+  }
+
+  /** A tab this window holds again keeps its claim: its old release goes. */
+  function resendRefusedReleases(): void {
+    for (const tabId of Array.from(refusedReleases)) {
+      refusedReleases.delete(tabId);
+      const heldAgain = Array.from(entries.values()).some((entry) => {
+        const ownership = entry.tabs.get(tabId)?.ownership;
+        return ownership === "claiming" || ownership === "claimed";
+      });
+      if (!heldAgain) sendRelease(tabId, currentOwnershipAdmission());
     }
   }
 
@@ -3934,6 +3975,11 @@ function createEpicSessionController(): EpicSessionController {
     }
   });
   subscribeEpicOwnershipReleased(onOwnershipReleased);
+  // Releases first, so a stale owner is gone before this window claims again.
+  subscribeDesktopRestoredRoute(() => {
+    resendRefusedReleases();
+    requestReconcileAll();
+  });
   // A same-host public-key rotation is a ROW change (R-1), observed the same
   // way a host move is.
   subscribeAnyHostRowChanged(requestReconcileAll);

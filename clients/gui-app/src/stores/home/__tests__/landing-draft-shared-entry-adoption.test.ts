@@ -25,8 +25,10 @@ import {
   useLandingDraftStore,
 } from "@/stores/home/landing-draft-store";
 import {
+  editSavedLandingState,
   moveOwnerEntryToSharedEntry,
   savedLandingDraftIds,
+  savedLandingState,
 } from "./shared-landing-entry.fixture";
 
 const OWNER_A = "adoption-owner-a";
@@ -357,4 +359,52 @@ it("keeps an adopted closed row closed, and keeps it closed when the host's clos
   expect(draftIds()).toEqual(["put-away"]);
   expect(rowOf("put-away")?.closed).toBe(true);
   expect(useLandingDraftStore.getState().activeDraftId).not.toBe("put-away");
+});
+
+const HOST_ONLY_DRAFT = {
+  id: "host-only",
+  adoptionHostId: "host-elsewhere",
+  closed: false,
+};
+
+it("carries the shared entry's omitted drafts and selection to the first account that loads", () => {
+  seedSharedEntry([{ id: "chosen", text: "chosen text" }]);
+  editSavedLandingState(LANDING_DRAFT_PERSIST_KEY, {
+    omittedDrafts: [HOST_ONLY_DRAFT],
+    activeDraftId: "chosen",
+    resumeDraftId: "chosen",
+  });
+
+  bindOwner(OWNER_A);
+
+  const state = useLandingDraftStore.getState();
+  expect([...state.omittedDrafts.keys()]).toEqual(["host-only"]);
+  expect(state.activeDraftId).toBe("chosen");
+  expect(state.resumeDraftId).toBe("chosen");
+  expect(savedLandingState(landingDraftKey(OWNER_A))).toMatchObject({
+    omittedDrafts: [HOST_ONLY_DRAFT],
+    activeDraftId: "chosen",
+    resumeDraftId: "chosen",
+  });
+});
+
+it("keeps the selection an account already had when the shared entry's omitted drafts arrive", () => {
+  bindOwner(OWNER_A);
+  const store = useLandingDraftStore.getState();
+  store.createDraftWithId("own-row", null);
+  store.setDraftContent("own-row", typed("own text"), null);
+  bindOwner(null);
+  seedSharedEntry([{ id: "chosen", text: "chosen text" }]);
+  editSavedLandingState(LANDING_DRAFT_PERSIST_KEY, {
+    omittedDrafts: [HOST_ONLY_DRAFT],
+    activeDraftId: "chosen",
+  });
+
+  bindOwner(OWNER_A);
+
+  expect(draftIds()).toEqual(["chosen", "own-row"]);
+  expect(useLandingDraftStore.getState().activeDraftId).toBe("own-row");
+  expect([...useLandingDraftStore.getState().omittedDrafts.keys()]).toEqual([
+    "host-only",
+  ]);
 });

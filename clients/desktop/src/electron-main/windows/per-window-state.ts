@@ -721,6 +721,25 @@ export class PerWindowState {
   }
 
   /**
+   * The window that pressed an accepted Clear loses its tabs, strip, route
+   * and canvases, written only while it is bound under that Clear's admission.
+   */
+  clearPressedWindow(
+    windowId: string,
+  ): Promise<PerWindowStateUpdateAcknowledgement> {
+    return this.update(windowId, {
+      landingAdmissionId: this.landingBindings.get(windowId)?.writeAdmissionId,
+      epicTabs: [],
+      activeTabId: null,
+      tabStripLayout: null,
+      activeRoute: null,
+      canvasByTabId: Object.fromEntries(
+        Object.keys(this.get(windowId).canvasByTabId).map((key) => [key, null]),
+      ),
+    });
+  }
+
+  /**
    * A clear of local app state removed every unsent draft: every window's
    * landing drafts go, a move made before it can no longer be rolled back,
    * and an edit or a snapshot from before it brings none back.

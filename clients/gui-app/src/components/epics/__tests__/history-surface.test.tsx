@@ -172,8 +172,7 @@ describe("<HistorySurface />", () => {
     const args = testState.navigate.mock.calls[0][0];
     expect(args.to).toBe("/epics");
     expect(args.replace).toBe(true);
-    const scopeMatcher: unknown = expect.any(String);
-    expect(args.state).toEqual({ historySearchScope: scopeMatcher });
+    expect(args.state).toEqual({ historySearchScope: null });
     expect(args.search({ historyQuery: "api" })).toEqual({
       historyQuery: "api",
       historyScope: "messages",

@@ -46,3 +46,27 @@ export function savedLandingDraftIds(key: string): string[] {
     ...(deviceOnly === null ? [] : rowIds(JSON.parse(deviceOnly))),
   ];
 }
+
+/** The `state` of the payload saved under `key`; `{}` when there is none. */
+export function savedLandingState(key: string): Record<string, unknown> {
+  const payload = window.localStorage.getItem(key);
+  const parsed: unknown = payload === null ? null : JSON.parse(payload);
+  return isRecord(parsed) && isRecord(parsed.state) ? parsed.state : {};
+}
+
+/** Adds `edit` to the `state` of the saved payload under `key`. */
+export function editSavedLandingState(
+  key: string,
+  edit: Record<string, unknown>,
+): void {
+  const payload = window.localStorage.getItem(key);
+  const parsed: unknown = payload === null ? null : JSON.parse(payload);
+  if (!isRecord(parsed)) throw new Error("expected a saved landing entry");
+  window.localStorage.setItem(
+    key,
+    JSON.stringify({
+      ...parsed,
+      state: { ...savedLandingState(key), ...edit },
+    }),
+  );
+}
