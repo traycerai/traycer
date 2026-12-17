@@ -29,14 +29,19 @@ afterEach(() => {
   vi.clearAllMocks();
 });
 const TASK = "exchange-line-component-task";
-function mount(peers: string[], direction: "sent" | "received") {
-  return mountWithTitles(peers, direction, new Map());
+function mount(
+  peers: string[],
+  direction: "sent" | "received" | "both",
+  messages: number,
+) {
+  return mountWithTitles(peers, direction, new Map(), messages);
 }
 
 function mountWithTitles(
   peers: string[],
-  direction: "sent" | "received",
+  direction: "sent" | "received" | "both",
   titles: ReadonlyMap<string, string>,
+  messages: number,
 ) {
   const chats = peers.map((id, index) =>
     chatProjection(id, {
@@ -66,7 +71,7 @@ function mountWithTitles(
     <EpicSessionContext value={handle}>
       <CourierChatScopeContext value={scope}>
         <CourierBotExchangeLine
-          exchange={{ direction, peers, messageId: "message-1" }}
+          exchange={{ direction, peers, messages, messageId: "message-1" }}
         />
       </CourierChatScopeContext>
     </EpicSessionContext>,
@@ -83,20 +88,21 @@ describe("CourierBotExchangeLine", () => {
     mount(
       Array.from({ length: count }, (_, index) => `peer-${index + 1}`),
       "sent",
+      1,
     );
     const lineText =
       screen.getByText("Messaged").parentElement?.textContent ?? "";
     expect(lineText.replace(/[\s,]/g, "")).toBe(expected.replace(/[\s,]/g, ""));
   });
   it("names a thread and opens the named task chat", () => {
-    mount(["peer-thread"], "sent");
+    mount(["peer-thread"], "sent", 1);
     fireEvent.click(screen.getByRole("button", { name: /Peer 1/ }));
     expect(openTaskChat).toHaveBeenCalledWith(TASK, "peer-thread", null);
     expect(openConversation).not.toHaveBeenCalled();
   });
 
   it("opens the conversation from the line's own button, by pointer or key", async () => {
-    mount(["peer-1"], "sent");
+    mount(["peer-1"], "sent", 1);
     fireEvent.click(
       screen.getByRole("button", { name: "Read these messages" }),
     );
@@ -108,7 +114,7 @@ describe("CourierBotExchangeLine", () => {
     });
     cleanup();
     vi.clearAllMocks();
-    mount(["peer-1"], "sent");
+    mount(["peer-1"], "sent", 1);
     const chevron = screen.getByRole("button", { name: "Read these messages" });
     expect(screen.queryByRole("menu")).toBeNull();
     const user = userEvent.setup();
@@ -123,7 +129,7 @@ describe("CourierBotExchangeLine", () => {
   });
 
   it("offers and opens each conversation from a line with multiple peers", async () => {
-    mount(["peer-1", "peer-2"], "sent");
+    mount(["peer-1", "peer-2"], "sent", 1);
     const user = userEvent.setup();
     const open = screen.getByRole("button", { name: "Read these messages" });
     await user.click(open);
@@ -152,7 +158,7 @@ describe("CourierBotExchangeLine", () => {
   });
 
   it("opens a multiple-peer menu only on completed pointer, click, or key activation", async () => {
-    mount(["peer-1", "peer-2"], "sent");
+    mount(["peer-1", "peer-2"], "sent", 1);
     const open = screen.getByRole("button", { name: "Read these messages" });
 
     fireEvent.pointerDown(open, {
@@ -184,10 +190,20 @@ describe("CourierBotExchangeLine", () => {
     expect(screen.getAllByRole("menuitem")).toHaveLength(2);
   });
   it("reads received peers as Heard from names", () => {
-    mount(["peer-1", "peer-2"], "received");
+    mount(["peer-1", "peer-2"], "received", 1);
     const lineText =
       screen.getByText("Heard from").parentElement?.textContent ?? "";
     expect(lineText.replace(/[\s,]/g, "")).toBe("HeardfromPeer1andPeer2");
+  });
+
+  it("shows the count for one peer in both directions", () => {
+    mount(["peer-1"], "both", 4);
+    expect(screen.getByText("Exchanged 4 messages with")).toBeTruthy();
+  });
+
+  it("shows a sent count after the peer name", () => {
+    mount(["peer-1"], "sent", 2);
+    expect(screen.getByText("twice", { exact: true })).toBeTruthy();
   });
 
   it.each(["sent", "received"] as const)(
@@ -197,6 +213,7 @@ describe("CourierBotExchangeLine", () => {
         ["reserved-chat-123"],
         direction,
         new Map([["reserved-chat-123", "Traycer"]]),
+        1,
       );
       const line = screen.getByText(
         direction === "sent" ? "Messaged" : "Heard from",
@@ -207,14 +224,19 @@ describe("CourierBotExchangeLine", () => {
   );
 
   it("uses New bot for a peer with an empty title", () => {
-    mountWithTitles(["peer-empty"], "received", new Map([["peer-empty", ""]]));
+    mountWithTitles(
+      ["peer-empty"],
+      "received",
+      new Map([["peer-empty", ""]]),
+      1,
+    );
     expect(screen.getByText("Heard from").parentElement?.textContent).toContain(
       "New bot",
     );
   });
 
   it("opens once on middle click and ignores a press moved beyond the click slop", () => {
-    mount(["peer-1"], "sent");
+    mount(["peer-1"], "sent", 1);
     const button = screen.getByRole("button", { name: /Peer 1/ });
     fireEvent(
       button,
@@ -228,7 +250,7 @@ describe("CourierBotExchangeLine", () => {
   });
 
   it("labels received conversation lines as heard from their peer", () => {
-    mount(["peer-1"], "received");
+    mount(["peer-1"], "received", 1);
     expect(screen.getByText("Heard from").parentElement?.textContent).toContain(
       "Peer 1",
     );

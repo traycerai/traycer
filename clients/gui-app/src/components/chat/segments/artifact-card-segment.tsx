@@ -632,7 +632,8 @@ const NO_CARD_DRAG: ObjectCardDrag = {
  * skill's (`SkillChangeCard`). The icon, the title over its kind line, an
  * action beside the badge, and the badge, named `label`. `onOpen` null: the
  * title opens nothing. `drag` null: nothing is dragged from the card (a
- * changed skill's). `badge` null: no badge (a change that never took effect).
+ * changed skill's). `badge` null: no badge (a change that has not taken
+ * effect).
  */
 export function ObjectCardFrame(props: {
   readonly tone: ObjectCardTone;

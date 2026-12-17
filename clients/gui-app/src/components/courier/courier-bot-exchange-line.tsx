@@ -3,6 +3,7 @@ import { Bot, ChevronRight } from "lucide-react";
 import { useOpenAgentConversation } from "@/components/agent-conversation/use-open-agent-conversation";
 import {
   courierPeerName,
+  exchangeLineWords,
   type CourierExchange,
 } from "@/components/courier/courier-bot-exchanges";
 import { useCourierChatScope } from "@/components/courier/courier-chat-scope";
@@ -32,17 +33,19 @@ const NAMED_PEERS = 3;
  * conversation: one quiet
  * centred line, as the day between messages is, naming each by its mark and
  * name, a bot by its mascot and a thread by the thread mark: "Messaged A",
- * "A and B", "A, B and C", "A, B and 2 others". It has no time and no
- * actions; a name opens that chat. The line never wraps: names shorten
- * instead, so on touch each name's taller hit area covers only that name. A
- * line is itself a button, behind its names, opening the tab of this chat's
- * conversation with the chat it names, at the line's message, or with
- * several chats a menu of those conversations; its chevron says so.
+ * "A and B", "A, B and C", "A, B and 2 others". A back and forth with one
+ * chat is one line counting its messages (`exchangeLineWords`). It has no
+ * time and no actions; a name opens that chat. The line never wraps: names
+ * shorten instead, so on touch each name's taller hit area covers only that
+ * name. A line is itself a button, behind its names, opening the tab of this
+ * chat's conversation with the chat it names, at the line's first message,
+ * or with several chats a menu of those conversations; its chevron says so.
  */
 export function CourierBotExchangeLine(props: {
   readonly exchange: CourierExchange;
 }): ReactNode {
   const { direction, peers, messageId } = props.exchange;
+  const words = exchangeLineWords(props.exchange);
   const named =
     peers.length > NAMED_PEERS ? peers.slice(0, NAMED_PEERS - 1) : peers;
   const others = peers.length - named.length;
@@ -68,8 +71,12 @@ export function CourierBotExchangeLine(props: {
       data-mobile-shell-touch-scope=""
       // On touch the names' taller hit areas reach past the line into the
       // bubble drawn after it, so the line stands above that bubble there.
-      className="flex w-full justify-center px-4 py-1.5 pointer-coarse:relative pointer-coarse:z-10"
+      className="relative flex w-full justify-center px-4 py-1.5 pointer-coarse:z-10"
     >
+      {/* What a reader's place holds on to when the line is at the top of
+          the view: the line's own box, with no words, since its words change
+          as the run grows and a place is held by the words it was read at. */}
+      <span aria-hidden className="pointer-events-none absolute inset-0" />
       <div className="relative flex max-w-full min-w-0">
         {/* The whole line opens the conversation, or with several chats a
             menu of them; the names, drawn above it, open their own chats. */}
@@ -86,9 +93,7 @@ export function CourierBotExchangeLine(props: {
             open !== null && "pointer-events-none",
           )}
         >
-          <span className="shrink-0">
-            {direction === "sent" ? "Messaged" : "Heard from"}
-          </span>
+          <span className="shrink-0">{words.before}</span>
           {named.map((peer, index) => {
             const last = index === named.length - 1;
             // A comma after every name but the last two, and "and" before
@@ -108,6 +113,9 @@ export function CourierBotExchangeLine(props: {
           })}
           {others === 0 ? null : (
             <span className="shrink-0">and {others} others</span>
+          )}
+          {words.after === null ? null : (
+            <span className="shrink-0">{words.after}</span>
           )}
           {open === null ? null : (
             <ChevronRight className="size-3 shrink-0" aria-hidden />

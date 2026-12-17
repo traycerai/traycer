@@ -16,6 +16,7 @@ export const SKILLS_ROUTES = [
   "version",
   "files",
   "write",
+  "new-skills",
   "places",
   "activity",
   "seen",
