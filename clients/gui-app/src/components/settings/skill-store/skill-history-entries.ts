@@ -29,6 +29,7 @@ export type HistoryEntry = {
  * in use is the decline itself, which is shared, so it is never drawn. An
  * accepted change is one line naming the agent that asked and the admin who
  * approved. Current is resolved before adding the settled Traycer marker.
+ * `createdVersion` is the oldest version drawn, whatever its place on top.
  */
 export function historyEntries(
   history: SkillHistory,
@@ -37,6 +38,7 @@ export function historyEntries(
 ): {
   readonly entries: HistoryEntry[];
   readonly currentVersion: string | null;
+  readonly createdVersion: string | null;
 } {
   const versions = history.versions;
   const inUseIndex = versions.findIndex(
@@ -55,18 +57,21 @@ export function historyEntries(
       : inUse;
   const entries: HistoryEntry[] = [];
   let currentEntry: HistoryEntry | null = null;
+  let createdVersion: string | null = null;
   let beforeVersion: string | null = null;
   for (const version of versions) {
     const shared = isSharedContent(version);
+    const drawn =
+      version === current || shared || version.version === markerVersion;
+    if (drawn) createdVersion ??= version.version;
     if (version === current)
       currentEntry = historyEntry(version, beforeVersion);
-    else if (shared || version.version === markerVersion)
-      entries.push(historyEntry(version, beforeVersion));
+    else if (drawn) entries.push(historyEntry(version, beforeVersion));
     if (shared) beforeVersion = version.version;
   }
   entries.reverse();
   if (currentEntry !== null) entries.unshift(currentEntry);
-  return { entries, currentVersion: current?.version ?? null };
+  return { entries, currentVersion: current?.version ?? null, createdVersion };
 }
 
 function isSharedContent(version: SkillHistoryVersion): boolean {

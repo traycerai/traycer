@@ -61,14 +61,13 @@ export function SkillHistoryTab(props: {
       </div>
     );
   }
-  const { entries, currentVersion } = historyEntries(
+  const { entries, currentVersion, createdVersion } = historyEntries(
     history.data,
     props.skill.inUse?.version ?? props.skill.shared ?? "",
     props.skill.builtIn?.settled ?? null,
   );
   const chosen =
     entries.find((entry) => entry.version === chosenVersion) ?? entries.at(0);
-  const created = entries.at(-1);
   const derivedFrom =
     history.data.derivedFrom === null
       ? null
@@ -84,8 +83,8 @@ export function SkillHistoryTab(props: {
             <HistoryEntryButton
               entry={entry}
               current={entry.version === currentVersion}
-              created={entry === created}
-              derivedFrom={entry === created ? derivedFrom : null}
+              created={entry.version === createdVersion}
+              derivedFrom={entry.version === createdVersion ? derivedFrom : null}
               chosen={entry === chosen}
               onChoose={() => setChosenVersion(entry.version)}
             />
